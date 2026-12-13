@@ -39,7 +39,7 @@ class AppsImageGuards(unittest.TestCase):
         self.source = self.root / "source"
         self.source.mkdir()
         (self.source / "keep").write_bytes(b"source data\n")
-        self.output = self.root / "mixos-apps.img"
+        self.output = self.root / "diamond-apps.img"
 
     def test_destinations_inside_the_source_are_rejected_without_changes(self):
         before = snapshot(self.source)
@@ -143,8 +143,8 @@ class AppsImageFilesystemTests(unittest.TestCase):
         os.link(cls.source / "browser/resource.bin", cls.source / "browser/resource-alias")
         (cls.source / "browser/config-link").symlink_to("../etc/app.conf")
         cls.before = snapshot(cls.source)
-        cls.compact = cls.root / "compact/mixos-apps.img"
-        cls.legacy = cls.root / "legacy/mixos-apps.img"
+        cls.compact = cls.root / "compact/diamond-apps.img"
+        cls.legacy = cls.root / "legacy/diamond-apps.img"
         cls.compact_receipt = apps.build(cls.source, cls.compact)
         cls.legacy_receipt = apps.build(cls.source, cls.legacy, mode="legacy")
 
@@ -218,7 +218,7 @@ class AppsImageFilesystemTests(unittest.TestCase):
 
     def test_extra_headroom_is_bounded_by_the_partition_capacity(self):
         with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "mixos-apps.img"
+            output = Path(directory) / "diamond-apps.img"
             with patch.object(apps, "PARTITION_BYTES", 64 * apps.MIB):
                 receipt = apps.build(self.source, output, headroom_mib=256)
                 self.assertEqual(receipt["image_bytes"], 64 * apps.MIB)
@@ -246,7 +246,7 @@ class AppsImageFilesystemTests(unittest.TestCase):
             for number in range(53):
                 (source / f"link-{number}").symlink_to("large")
             before = snapshot(source)
-            image = root / "output/mixos-apps.img"
+            image = root / "output/diamond-apps.img"
             receipt = apps.build(source, image)
             inventory = receipt["source_inventory"]
             self.assertEqual(inventory["regular_files"], 2270)
@@ -277,7 +277,7 @@ class AppsImageFilesystemTests(unittest.TestCase):
             with (source / "oversize").open("wb") as stream:
                 for _ in range(70):
                     stream.write(b"X" * apps.MIB)
-            output, report = root / "mixos-apps.img", root / "apps-image.json"
+            output, report = root / "diamond-apps.img", root / "apps-image.json"
             output.write_bytes(b"previous image")
             report.write_bytes(b"previous report")
             # A reduced test-only slot exercises the actual mke2fs ENOSPC path
@@ -302,7 +302,7 @@ class AppsImageFilesystemTests(unittest.TestCase):
             for number in range(4000):
                 (source / f"link-{number}").symlink_to("x" * 60)
             before = snapshot(source)
-            image = root / "output/mixos-apps.img"
+            image = root / "output/diamond-apps.img"
             receipt = apps.build(source, image, partition_bytes=64 * apps.MIB)
             self.assertEqual(receipt["source_inventory"]["symlinks"], 4000)
             self.assertLess(receipt["image_bytes"], 64 * apps.MIB)
@@ -327,7 +327,7 @@ class AppsImageFilesystemTests(unittest.TestCase):
                 path = source / f"file-{number}"
                 path.touch()
                 os.setxattr(path, "user.review", value)
-            image = root / "output/mixos-apps.img"
+            image = root / "output/diamond-apps.img"
             receipt = apps.build(source, image, partition_bytes=64 * apps.MIB)
             self.assertEqual(receipt["source_inventory"]["unique_regular_file_bytes"], 0)
             self.assertEqual(receipt["source_inventory"]["extended_attribute_value_bytes"], 4000 * 3000)
@@ -345,7 +345,7 @@ class AppsImageFilesystemTests(unittest.TestCase):
             source = root / "source"
             source.mkdir()
             (source / "data").write_bytes(b"original")
-            output, report = root / "mixos-apps.img", root / "apps-image.json"
+            output, report = root / "diamond-apps.img", root / "apps-image.json"
             output.write_bytes(b"previous image")
             report.write_bytes(b"previous report")
             original_run = apps.run

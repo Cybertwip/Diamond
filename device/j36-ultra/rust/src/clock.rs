@@ -75,5 +75,5 @@ pub fn set(value: [u64; 5]) -> io::Result<Option<String>> {
         if unsafe { ioctl(rtc.as_raw_fd(), 0x4024_700a, tm.as_ptr()) } != 0 { return Err(io::Error::last_os_error()); }
         Ok(())
     })();
-    Ok(rtc_result.err().map(|error| { eprintln!("MixOS: RTC save: {error}"); "CLOCK SET / RTC SAVE FAILED".into() }))
+    Ok(rtc_result.err().map(|error| { eprintln!("Diamond: RTC save: {error}"); "CLOCK SET / RTC SAVE FAILED".into() }))
 }

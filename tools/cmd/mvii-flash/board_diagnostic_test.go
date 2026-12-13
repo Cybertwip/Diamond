@@ -40,8 +40,8 @@ func newDiagnosticFixture(t *testing.T) *boardFixture {
 	f.release.Kernel.DeviceTreeSHA256 = boardTestHash(boot[6144:6656])
 	f.release.Kernel.URL, f.release.Kernel.Branch, f.release.Kernel.Commit, f.release.Kernel.Version = "", "", "", ""
 	f.release.Images = map[string]boardImageRecord{"diagnostic": image}
-	delete(f.files, "mixos-apps.img")
-	if err := os.Remove(filepath.Join(f.dir, "mixos-apps.img")); err != nil {
+	delete(f.files, "diamond-apps.img")
+	if err := os.Remove(filepath.Join(f.dir, "diamond-apps.img")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(f.dir, f.dir+"-diagnostic"); err != nil {

@@ -15,7 +15,7 @@ use std::{
 };
 
 #[cfg(feature = "alcatel-9006w")]
-const TOOL: &str = "/opt/mixos/runtime/usr/bin/7zz";
+const TOOL: &str = "/opt/diamond/runtime/usr/bin/7zz";
 #[cfg(not(feature = "alcatel-9006w"))]
 const TOOL: &str = "/usb/system/bin/7zz";
 const WORKER_GID: u32 = 65534;
@@ -52,7 +52,7 @@ pub fn is_archive(path: &Path) -> bool {
 
 impl Job {
     pub fn start(path: &Path) -> io::Result<Self> {
-        if !path.is_absolute() || !is_archive(path) || mixos_j36::library::private_path(path) {
+        if !path.is_absolute() || !is_archive(path) || diamond_j36::library::private_path(path) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Not a supported archive"));
         }
         let path = path.to_owned();
@@ -210,7 +210,7 @@ fn storage_root(path: &Path) -> io::Result<PathBuf> {
         if path.starts_with(library) && Path::new("/storage-local").exists() {
             return library.canonicalize();
         }
-        if let Some(volume) = mixos_j36::library::removable_root(path) {
+        if let Some(volume) = diamond_j36::library::removable_root(path) {
             let metadata = fs::symlink_metadata(&volume)?;
             if metadata.is_dir() && metadata.dev()!=fs::metadata("/storage")?.dev() {
                 return volume.canonicalize();
@@ -230,7 +230,7 @@ fn extract_with(path: &Path, phase: &Arc<Phase>, sandbox: &Sandbox<'_>) -> io::R
     #[cfg(not(test))]
     let check_storage = true;
     if check_storage && (!canonical_parent.starts_with(storage_root(path)?) ||
-        mixos_j36::library::private_path(&canonical_parent)) {
+        diamond_j36::library::private_path(&canonical_parent)) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Archive is outside the storage volume"));
     }
     let directory = OpenOptions::new().read(true).custom_flags(O_DIRECTORY | O_NOFOLLOW).open(&canonical_parent)?;

@@ -36,11 +36,11 @@ use std::{cell::RefCell, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     sync::mpsc, thread, time::{Duration, Instant}};
 
 const UI_REVISION: &str = "r22.3.50-app-switcher";
-const STATE_DIR: &str = "/run/mixos-userdata/mixos";
-const SETTINGS: &str = "/run/mixos-userdata/mixos/alcatel-ui.settings";
+const STATE_DIR: &str = "/run/diamond-userdata/diamond";
+const SETTINGS: &str = "/run/diamond-userdata/diamond/alcatel-ui.settings";
 const FILE_ROOT: &str = "/storage/Device";
-const USB_SHARE: &str = "/run/mixos-usb-share";
-const TARGET_HELPER: &str = "/sbin/mixos-target";
+const USB_SHARE: &str = "/run/diamond-usb-share";
+const TARGET_HELPER: &str = "/sbin/diamond-target";
 const TITLE_HEIGHT: i32 = 78;
 const DEVICE_INFO_ROWS: usize = 11;
 const TILE_COUNT: usize = view::HOME_COUNT;
@@ -232,7 +232,7 @@ fn battery_read(class: &Path) -> io::Result<Battery> {
     let present=match bounded_text(path.join("present"),16).ok().as_deref(){Some("0")=>Some(false),Some("1")=>Some(true),_=>None};
     if present==Some(false) {return Ok(Battery{description:"No battery".into(),capacity:None,voltage:None,present,charging:false,estimated:false});}
     let status=bounded_text(path.join("status"),64).unwrap_or_else(|_|"Status unknown".into());
-    let capacity=mixos_j36::battery_gauge::reported_capacity(&path).map(u32::from);
+    let capacity=diamond_j36::battery_gauge::reported_capacity(&path).map(u32::from);
     let voltage=bounded_text(path.join("voltage_now"),32).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|(1_000_000..=6_000_000).contains(value));
     let charging=status=="Charging";
     let measured=capacity;
@@ -274,7 +274,7 @@ fn storage_description(application:Option<&str>,preferences:Option<&str>)->Strin
 }
 
 fn read_volume() -> Option<volume_control::Level> {
-    let data:serde_json::Value=serde_json::from_str(&bounded_text("/run/mixos-audio/status.json",4096).ok()?).ok()?;
+    let data:serde_json::Value=serde_json::from_str(&bounded_text("/run/diamond-audio/status.json",4096).ok()?).ok()?;
     if data["available"].as_bool()!=Some(true){return None;}
     let levels=data["levels"].as_array()?;
     if levels.len()!=3{return None;}
@@ -312,7 +312,7 @@ impl Status {
             }
         }
         let uptime=attribute("/proc/uptime");
-        let radio=radio_status::read(Path::new("/run/mixos-radio-status"),radio_status::uptime_ms(&uptime));
+        let radio=radio_status::read(Path::new("/run/diamond-radio-status"),radio_status::uptime_ms(&uptime));
         Self {
             kernel: attribute("/proc/sys/kernel/osrelease"),
             battery_meter:battery.as_ref().map(Battery::meter).unwrap_or_else(|_|"BAT ?".into()),
@@ -325,9 +325,9 @@ impl Status {
             backlight: light.map(|(current, maximum)| format!("{current} / {maximum}"))
                 .unwrap_or_else(|e| format!("Unavailable: {e}")),
             orientation:String::new(),
-            storage:storage_description(bounded_text("/run/mixos-storage-kind",16).ok().as_deref(),
-                bounded_text("/run/mixos-preferences-ready",16).ok().as_deref()),
-            active_calls:bounded_text("/run/mixos-call-active",16).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|*value<=64).unwrap_or(0),
+            storage:storage_description(bounded_text("/run/diamond-storage-kind",16).ok().as_deref(),
+                bounded_text("/run/diamond-preferences-ready",16).ok().as_deref()),
+            active_calls:bounded_text("/run/diamond-call-active",16).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|*value<=64).unwrap_or(0),
         }
     }
 }
@@ -365,7 +365,7 @@ enum Edge { Bottom, Left }
 struct FileEntry { name:String,path:PathBuf,directory:bool }
 impl FileEntry {
     fn archive_row(&self, kind:FileKind) -> Option<view::ArchiveRow> {
-        if kind!=FileKind::Storage || self.directory || mixos_j36::library::private_path(&self.path)
+        if kind!=FileKind::Storage || self.directory || diamond_j36::library::private_path(&self.path)
             || !archive_extract::is_archive(&self.path) {
             return None;
         }
@@ -570,7 +570,7 @@ impl App {
         let shared=self.file_directory.starts_with(USB_SHARE);
         let root=Path::new(if shared {USB_SHARE}else{FILE_ROOT});
         if shared&&self.usb.mode=="pc" {self.notice("USB share is owned by the PC. Eject and disconnect first.");return;}
-        if !self.file_directory.starts_with(root)||mixos_j36::library::private_path(&self.file_directory) {self.notice("File location unavailable");return;}
+        if !self.file_directory.starts_with(root)||diamond_j36::library::private_path(&self.file_directory) {self.notice("File location unavailable");return;}
         let canonical_root=match root.canonicalize(){Ok(path)=>path,Err(error)=>{self.notice(format!("Device files unavailable: {error}"));return;}};
         match fs::read_dir(&self.file_directory) {
             Ok(entries) => {
@@ -578,7 +578,7 @@ impl App {
                     let Ok(kind) = entry.file_type() else { continue; };
                     if !kind.is_file()&&!kind.is_dir() {continue;}
                     let Ok(canonical)=entry.path().canonicalize() else {continue;};
-                    if !canonical.starts_with(&canonical_root)||mixos_j36::library::private_path(&canonical)||mixos_j36::library::private_path(&entry.path()) {continue;}
+                    if !canonical.starts_with(&canonical_root)||diamond_j36::library::private_path(&canonical)||diamond_j36::library::private_path(&entry.path()) {continue;}
                     let path=entry.path();
                     let label = entry.file_name().to_string_lossy().chars()
                         .filter(|c| !c.is_control()).take(128).collect::<String>();
@@ -1549,7 +1549,7 @@ fn action_worker() -> (mpsc::Sender<Work>,mpsc::Sender<Work>,mpsc::Receiver<(Wor
                 // The absolute setter retains the original root-only card and
                 // 0 dB validation. The dashboard never waits on this process.
                 if gain>volume_control::MAX_GAIN {Err("Invalid volume target".into())}
-                else{match Command::new("/sbin/mixos-volume").arg("set").arg(gain.to_string()).stdin(Stdio::null()).output(){
+                else{match Command::new("/sbin/diamond-volume").arg("set").arg(gain.to_string()).stdin(Stdio::null()).output(){
                     Ok(output) if output.status.success()=>{
                         if read_volume()==Some(volume_control::Level{gain,muted:false}){Ok(String::new())}
                         else{Err("Volume readback does not match requested gain".into())}
@@ -1803,7 +1803,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             let Some(entry)=app.files.get(index) else{return Ok(());};
             let path=entry.path.clone();
             let archive=entry.archive_row(kind);
-            if mixos_j36::library::private_path(&path){app.notice("File location unavailable");return Ok(());}
+            if diamond_j36::library::private_path(&path){app.notice("File location unavailable");return Ok(());}
             if entry.directory{app.file_directory=path;app.files_scroll=0;app.refresh_files();}
             else if path.starts_with(USB_SHARE){app.notice("USB Share is read-only on Diamond; use the PC to manage these files.");}
             else if archive==Some(view::ArchiveRow::Extract)&&!entry.zipped_game() {
@@ -2084,7 +2084,7 @@ fn run_live(options: Options) -> io::Result<()> {
         if gpu_enabled&&!gpu_attempted&&ready&&splash_released&&app.rotation==framebuffer.rotation&&!framebuffer.turning()
             &&app.power_transition.is_none()
             &&screen.gpu.is_none()&&!screen.gpu_failed&&!screen.gpu_scanout_unconfirmed&&gpu_released
-            &&gpu_pending.is_none()&&polled>=gpu_retry&&Path::new("/run/mixos-gpu-firmware-ready").is_file() {
+            &&gpu_pending.is_none()&&polled>=gpu_retry&&Path::new("/run/diamond-gpu-firmware-ready").is_file() {
             gpu_attempted=true;
             let(tx,rx)=mpsc::sync_channel(1);let rotation=app.rotation;
             let(width,height)=(screen.width,screen.height);
@@ -2922,7 +2922,7 @@ mod tests {
         let entry=|path:&str,directory|FileEntry{name:"Fixture".into(),path:path.into(),directory};
         assert_eq!(entry("/storage/Device/Downloads/files.tar.gz",false).archive_row(FileKind::Storage),Some(view::ArchiveRow::Extract));
         assert_eq!(entry("/storage/Device/Downloads/game.zip",false).archive_row(FileKind::Games),None);
-        assert_eq!(entry("/run/mixos-usb-share/fixture.zip",false).archive_row(FileKind::Storage),Some(view::ArchiveRow::ReadOnly));
+        assert_eq!(entry("/run/diamond-usb-share/fixture.zip",false).archive_row(FileKind::Storage),Some(view::ArchiveRow::ReadOnly));
         assert_eq!(entry("/storage/Device/.diamond-box86/private.zip",false).archive_row(FileKind::Storage),None);
         assert_eq!(entry("/storage/Device/empty.zip",true).archive_row(FileKind::Storage),None);
         let mut app=App::new(true,Rotation::R90);

@@ -159,7 +159,7 @@ Alcatel diagnostic uses the separate alcatel-pixi7-diagnostic package, writes
 only the BOOT image prefix and preserves its final 2 MiB of persistent logs.
 Splash is an explicit separate write with a complete original partition backup.
 Alcatel splash requires the inspected OEM aboot; it never writes aboot. J36 splash
-installs mixos-lk.img in UBOOT only after a live named PMT confirms its location.
+installs diamond-lk.img in UBOOT only after a live named PMT confirms its location.
 Reference scatter offsets alone cannot authorize a J36 splash write.
 On macOS, connect only one J36; its native USB path uses unique-device selection.`)
 }
@@ -835,11 +835,11 @@ func validateBoardRelease(r boardRelease, board string) error {
 		}
 		name := "boot.img"
 		if action == "apps" {
-			name = "mixos-apps.img"
+			name = "diamond-apps.img"
 		} else if action == "splash" {
 			name = "splash.img"
 			if board == "j36-ultra" {
-				name = "mixos-lk.img"
+				name = "diamond-lk.img"
 			}
 		}
 		if image.Filename != name || !validBoardSHA(image.SHA256) || image.SizeBytes == 0 || image.SizeBytes%512 != 0 || image.SectorSize != 512 || image.PhysicalPartition != 0 || image.PartitionSectors == 0 || image.PartitionSectors > ^uint64(0)/512 || image.StartSector > ^uint64(0)-image.PartitionSectors {
@@ -973,7 +973,7 @@ func (p *boardFlashPlan) validateApps(inventory map[string]string) error {
 	if _, err = f.ReadAt(sb, 1024); err != nil {
 		return err
 	}
-	if err := validateMixOSAppsSuperblock(sb); err != nil {
+	if err := validateDiamondAppsSuperblock(sb); err != nil {
 		return err
 	}
 	shift := binary.LittleEndian.Uint32(sb[24:28])

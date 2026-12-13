@@ -25,7 +25,7 @@ MIB = 1 << 20
 BLOCK_BYTES = 4096
 PARTITION_BYTES = 1200 * MIB
 DEFAULT_HEADROOM_MIB = 0
-LABEL = b"MIXOS_APPS"
+LABEL = b"DIAMOND_APPS"
 
 
 def inventory(source):
@@ -234,7 +234,7 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".apps-image-", dir=output.parent) as directory:
         temporary = Path(directory)
-        image = temporary / "mixos-apps.img"
+        image = temporary / "diamond-apps.img"
         with image.open("xb") as stream:
             stream.truncate(construction["initial_bytes"] if construction else partition_bytes)
         command = [tools["mke2fs"], "-q", "-F", "-t", "ext4", "-b", BLOCK_BYTES,

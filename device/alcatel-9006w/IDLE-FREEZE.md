@@ -36,7 +36,7 @@ or issue a reboot.
    still enumerated but unresponsive. On the first restart, save the bounded
    previous-boot log (persistent eMMC Diamond data required):
    ```sh
-   cat /run/mixos-data/system/diagnostics/previous.log
+   cat /run/diamond-data/system/diagnostics/previous.log
    ```
    It includes the boot ID, system uptime, last heartbeat with frame counts,
    dashboard memory and scheduling state, USB binding, radio state, and the
@@ -50,11 +50,11 @@ Use the existing explicit persistent diagnostic markers from the root serial
 shell. Create only the marker for the test, then sync and restart normally:
 
 - Compare framebuffer-only versus Adreno: create a root-owned empty
-  `/run/mixos-data/system/diagnostic-gpu-off` with mode `0600`.
+  `/run/diamond-data/system/diagnostic-gpu-off` with mode `0600`.
   Confirm `framebuffer-recovery` in
   `/run/diagnostics/dashboard-renderer-policy`.
 - Compare WCNSS omitted versus started: remove the GPU marker before creating
-  a root-owned empty `/run/mixos-data/system/diagnostic-wifi-off` with mode
+  a root-owned empty `/run/diamond-data/system/diagnostic-wifi-off` with mode
   `0600`. Confirm `WCNSS cold-start omitted` in
   `/run/diagnostics/services-state.json`. This test turns off Wi-Fi but
   does not turn off the modem.

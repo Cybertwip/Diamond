@@ -30,7 +30,7 @@ REPO = Path(__file__).resolve().parents[2]
 BOARDS = ("j36-ultra", "alcatel-pixi7")
 DEFAULT_MAX_JOBS = 8
 J36_KERNEL_FILES = ("zImage", "zImage-j36-ultra", "mt6592-j36-ultra.dtb", "kernel.config")
-J36_RELEASE_FILES = ("boot.img", "boot-layout.json", "mixos-apps.img", "apps-image.json", "initramfs-j36-ultra.cpio.compressed",
+J36_RELEASE_FILES = ("boot.img", "boot-layout.json", "diamond-apps.img", "apps-image.json", "initramfs-j36-ultra.cpio.compressed",
                      "debug-hello", "firmware-version.txt")
 J36_FEED_RECEIPT = "feed-loader-build.json"
 VM_ROOT = "/home/ubuntu/diamond-work"
@@ -202,7 +202,7 @@ def parse_args(argv=None):
     if update not in ("0", "1"):
         parser.error("DIAMOND_UPDATE_KERNEL / legacy UPDATE_KERNEL must be 0 or 1")
     args.update_kernel = args.update_kernel or update == "1"
-    args.vm = args.vm or selected_environment(args.target, "VM", "darkos-r36")
+    args.vm = args.vm or selected_environment(args.target, "VM", "diamond")
     if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,62}", args.vm):
         parser.error("invalid Multipass instance name")
     args.work_root = (args.work_root or Path(os.environ.get("DIAMOND_WORK_ROOT", REPO / "build/stage/diamond"))).expanduser().resolve()
@@ -527,7 +527,7 @@ def prepare_j36_host(args):
                        LK_STOCK_RECOVERY="0", LK_PANEL="jd9365", CARGO_BUILD_JOBS=str(args.jobs))
     run(["bash", REPO / "MVII/lk/build.sh", args.stage / "release-lk"], env=environment, cwd=REPO)
     prepare_j36_feed(args)
-    return sha256(args.stage / "release-lk/mixos-lk.img")
+    return sha256(args.stage / "release-lk/diamond-lk.img")
 
 
 def j36_package(args, artifacts, destination):
@@ -535,11 +535,11 @@ def j36_package(args, artifacts, destination):
     # is built separately. The common pipeline hashes that file in the export.
     verify_j36_artifacts(artifacts)
     payload, feed_receipt = verify_j36_feed(args)
-    loader = args.stage / "release-lk/mixos-lk.img"
+    loader = args.stage / "release-lk/diamond-lk.img"
     if args.raw_images_only:
         # The existing board flash path takes the raw images and verified
         # source-built loaders directly. Only update.ctw needs the key.
-        for source in (artifacts / "boot.img", artifacts / "mixos-apps.img",
+        for source in (artifacts / "boot.img", artifacts / "diamond-apps.img",
                        artifacts / "apps-image.json", artifacts / "firmware-version.txt",
                        loader, payload):
             if not stat.S_ISREG(source.lstat().st_mode) or not source.stat().st_size:
@@ -558,7 +558,7 @@ def j36_package(args, artifacts, destination):
         shutil.copy2(artifacts / name, destination / name)
     tools = destination / "tools"
     tools.mkdir()
-    for name in ("mixos-debug", "mixos-media"):
+    for name in ("diamond-debug", "diamond-media"):
         shutil.copy2(REPO / "tools" / (name + ".py"), tools / name)
         (tools / name).chmod(0o755)
     examples = destination / "examples/usb-debug"

@@ -71,7 +71,7 @@ def helper_request(identity, operation, **args):
     if len(encoded) > 262144:
         raise ContactFailure("The SIM contact batch is too large.")
     try:
-        process = subprocess.run(["/usr/bin/python3", "/opt/mixos/libexec/sim_uim.py"], input=encoded,
+        process = subprocess.run(["/usr/bin/python3", "/opt/diamond/libexec/sim_uim.py"], input=encoded,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120, check=False)
     except (OSError, subprocess.TimeoutExpired):
         raise ContactFailure("SIM contact access did not complete; refresh the SIM before trying again.",

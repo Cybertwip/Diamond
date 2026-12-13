@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 TOOLS = ROOT / "device/j36-ultra/tools"
-spec = importlib.util.spec_from_file_location("mixos_debug", ROOT / "tools/mixos-debug.py")
+spec = importlib.util.spec_from_file_location("diamond_debug", ROOT / "tools/diamond-debug.py")
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 
@@ -92,7 +92,7 @@ int main(int argc, char **argv) {
         self.ready.touch()
         port = self.open(True)
         with bridge.connection(port) as ch:
-            self.assertEqual(bridge.request(ch, "hello"), "MixOS Pixi7 debug 1\n")
+            self.assertEqual(bridge.request(ch, "hello"), "Diamond Pixi7 debug 1\n")
             self.assertIn("Alcatel Pixi 7 (9006W)", bridge.request(ch, "identity"))
             self.assertIn("typed-apps-v1", bridge.request(ch, "capabilities"))
             self.assertEqual(self.prove(ch), "unpaired")

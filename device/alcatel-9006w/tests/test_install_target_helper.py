@@ -79,7 +79,7 @@ class Peer:
             if self.fault == "hash":
                 self.reply("ERROR HASH_MISMATCH")
             else:
-                self.reply(f"INSTALLED {len(decoded)} {hashlib.sha256(decoded).hexdigest()} /run/mixos-helper-{TOKEN}/mixos-target")
+                self.reply(f"INSTALLED {len(decoded)} {hashlib.sha256(decoded).hexdigest()} /run/diamond-helper-{TOKEN}/diamond-target")
         else:
             nonce, sequence, payload = line.rstrip(b"\n").split(b":", 2)
             assert nonce.decode() == TOKEN and int(sequence) == self.sequence
@@ -138,7 +138,7 @@ class InstallerTests(unittest.TestCase):
         result, peer, events, clock = self.execute(data)
         self.assertEqual(base64.b64decode(peer.payload64), data)
         self.assertEqual(result["sha256"], hashlib.sha256(data).hexdigest())
-        self.assertEqual(result["path"], f"/run/mixos-helper-{TOKEN}/mixos-target")
+        self.assertEqual(result["path"], f"/run/diamond-helper-{TOKEN}/diamond-target")
         self.assertLessEqual(max(map(len, peer.lines)), uploader.COMMAND_LIMIT)
         self.assertTrue(peer.closed)
         self.assertTrue(peer.dtr)
@@ -146,7 +146,7 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(peer.settings["rtscts"])
         self.assertFalse(peer.settings["xonxoff"])
         wire = b"".join(peer.lines)
-        self.assertNotIn(b"/sbin/mixos-target", wire)
+        self.assertNotIn(b"/sbin/diamond-target", wire)
         self.assertNotIn(b" reboot-edl", wire)
         self.assertNotIn(b" edl\n", wire)
         self.assertNotIn(b"/dev/block", wire)
@@ -206,7 +206,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_static_elf_validation_and_dry_run_opens_nothing(self):
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "mixos-target"
+            path = Path(temp) / "diamond-target"
             path.write_bytes(elf())
             data, digest = uploader.validate_helper(path)
             self.assertEqual(digest, hashlib.sha256(data).hexdigest())

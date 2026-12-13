@@ -72,32 +72,32 @@ void j36_decompress_splash_setup(void *fdt, unsigned long heap_end)
 	chosen = fdt_path_offset(fdt, "/chosen");
 	args = fdt_getprop_w(fdt, chosen, "bootargs", &len);
 	if (!args || len < 1 || args[len-1]) return;
-	phase = argument(args, "mixos.phase=");
+	phase = argument(args, "diamond.phase=");
 	if (!phase || strlen(phase) < 4 || (phase[4] && phase[4] != ' ')) return;
 	j36_boot_frame.phase_arg = phase;
 	j36_boot_frame.phase = number(phase) & 1023;
-	zoom = number(argument(args, "mixos.zoom="));
+	zoom = number(argument(args, "diamond.zoom="));
 	j36_boot_frame.zoom = (zoom >= 45 && zoom <= 100 ? zoom : 85) * 100;
-	face = number(argument(args, "mixos.splash="));
+	face = number(argument(args, "diamond.splash="));
 	j36_boot_frame.tint = colors[face < 5 ? face : 0];
 	j36_boot_frame.start_tick = j36_boot_frame.last_tick = ticks();
 	j36_boot_frame.pixels = (unsigned int *)0x82700000;
     {
-        char *field = argument(args, "mixos.lk_ms=");
+        char *field = argument(args, "diamond.lk_ms=");
         unsigned int ms = 0, n = 0;
         while (field && n < 6 && field[n] >= '0' && field[n] <= '9') {
             ms = ms * 10 + field[n++] - '0';
         }
         j36_boot_frame.hold_ms = ms < 5000 ? 5000 - ms : 0;
     }
-    j36_boot_frame.zoom_arg = argument(args,"mixos.zoom=");
-    j36_boot_frame.face_arg = argument(args,"mixos.splash=");
+    j36_boot_frame.zoom_arg = argument(args,"diamond.zoom=");
+    j36_boot_frame.face_arg = argument(args,"diamond.splash=");
     /* The relocated zImage, its output, stack and heap must all fit below LK.
      * The loader's IRQ stack and vectors survive the ARM boot ABI handoff. */
     unsigned long vbar, control;
     asm volatile("mrc p15,0,%0,c12,c0,0" : "=r"(vbar));
     asm volatile("mrc p15,0,%0,c1,c0,0" : "=r"(control));
-    if (number(argument(args,"mixos.frameirq="))==1 && !(control & (1<<13)) &&
+    if (number(argument(args,"diamond.frameirq="))==1 && !(control & (1<<13)) &&
         vbar>=0x81e00000 && vbar<LK_SPLASH && heap_end>0x80008000 && heap_end<=0x81e00000 &&
         *(volatile unsigned int *)LK_SPLASH==0x4a365301 &&
         *(volatile unsigned int *)(LK_SPLASH+4)==vbar) {

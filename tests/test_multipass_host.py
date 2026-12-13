@@ -16,7 +16,7 @@ host = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host)
 HAS_TERMINAL = host._has_terminal
 CLI = '/installed/multipass'
-VM = 'darkos-r36'
+VM = 'diamond'
 
 
 def response(states=None, error='', code=0):
@@ -122,7 +122,7 @@ class MultipassStartupTests(unittest.TestCase):
 
     def test_malformed_listing_never_launches_a_vm(self):
         for text in ('', '{}', '{"list": [], "errors": ["backend unavailable"]}',
-                     '{"list": [{"name": "darkos-r36"}]}', '{"list": 7}'):
+                     '{"list": [{"name": "diamond"}]}', '{"list": 7}'):
             with self.subTest(text=text):
                 self.calls.clear()
                 self.list_responses = [subprocess.CompletedProcess([], 0, text, '')]

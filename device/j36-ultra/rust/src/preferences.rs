@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn late_storage_keeps_unedited_fields_after_dashboard_restart() {
-        let root = std::env::temp_dir().join(format!("mixos-prefs-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("diamond-prefs-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let disk = root.join("userdata/settings");
         let journal = root.join("staged");

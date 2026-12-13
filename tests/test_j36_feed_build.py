@@ -60,7 +60,7 @@ class J36FeedBuildTests(unittest.TestCase):
         elif command[1] == str(self.repo / "MVII/lk/build.sh"):
             output = Path(command[-1])
             output.mkdir(parents=True, exist_ok=True)
-            (output / "mixos-lk.img").write_bytes(b"fixture LK".ljust(512, b"\0"))
+            (output / "diamond-lk.img").write_bytes(b"fixture LK".ljust(512, b"\0"))
         elif command[1] == str(self.repo / "device/j36-ultra/build-update.py"):
             return subprocess.run(command, check=True, **options)
         else:
@@ -77,7 +77,7 @@ class J36FeedBuildTests(unittest.TestCase):
         for name in (*build.J36_KERNEL_FILES, *build.J36_RELEASE_FILES):
             (directory / name).write_bytes(name.encode())
         (directory / "boot.img").write_bytes(b"fixture boot".ljust(512, b"\0"))
-        with (directory / "mixos-apps.img").open("wb") as stream:
+        with (directory / "diamond-apps.img").open("wb") as stream:
             stream.truncate(1024 * 1024)
         (directory / "firmware-version.txt").write_text("Diamond 20261209-12000000\n")
         build.write_checksums(directory)
@@ -160,14 +160,14 @@ class J36FeedBuildTests(unittest.TestCase):
         examples.mkdir(parents=True)
         for name in ("message.txt", "expected-result.txt"):
             (examples / name).write_text("fixture")
-        for name in ("mixos-debug.py", "mixos-media.py"):
+        for name in ("diamond-debug.py", "diamond-media.py"):
             (self.repo / "tools" / name).write_text("fixture")
         artifacts = self.artifacts()
         destination = self.root / "internal package"
         with patch.object(build, "run", side_effect=self.compile_host), \
              patch.dict(os.environ, {"J36_UPDATE_KEY": str(key), "OPENSSL": shutil.which("openssl")}):
             loader_id = build.prepare_j36_host(self.args)
-            self.assertEqual(loader_id, build.sha256(self.args.stage / "release-lk/mixos-lk.img"))
+            self.assertEqual(loader_id, build.sha256(self.args.stage / "release-lk/diamond-lk.img"))
             build.j36_package(self.args, artifacts, destination)
         update = next(command for command in self.commands if command[1] == str(board / "build-update.py"))
         self.assertEqual(update[-1], str(self.args.stage / "release-feed/MVIIFlash.bin"))

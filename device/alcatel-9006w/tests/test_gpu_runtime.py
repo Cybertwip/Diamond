@@ -22,19 +22,19 @@ class FirmwareExposure(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="diamond-gpu-fixture-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.source = self.root / "opt/mixos/runtime/usr/lib/firmware/qcom"
+        self.source = self.root / "opt/diamond/runtime/usr/lib/firmware/qcom"
         self.source.mkdir(parents=True)
         (self.root / "run").mkdir()
         (self.root / "proc/device-tree").mkdir(parents=True)
         self.compatible = self.root / "proc/device-tree/compatible"
         self.compatible.write_bytes(b"alcatel,9006w\0qcom,msm8916\0")
-        receipt = self.root / "opt/mixos/runtime/opt/mixos/gpu-firmware.json"
+        receipt = self.root / "opt/diamond/runtime/opt/diamond/gpu-firmware.json"
         receipt.parent.mkdir(parents=True)
         receipt.write_text("{}\n")
         for i, name in enumerate(runtime.GPU_FIRMWARE_FILES):
             (self.source / name).write_bytes(bytes([i + 1]) * 256)
         self.target = self.root / "lib/firmware/qcom"
-        self.ready = self.root / "run/mixos-gpu-firmware-ready"
+        self.ready = self.root / "run/diamond-gpu-firmware-ready"
         commands = {name: shutil.which(name) for name in ("tr", "grep", "mkdir", "stat", "cmp", "cp", "chmod")}
         self.assertTrue(all(commands.values()))
         shim = self.root / "busybox-fixture"
@@ -48,11 +48,11 @@ command=([os.environ["QEMU_ARM"], arm, applet] if arm else [commands[applet]]) +
 os.execv(command[0], command)
 ''')
         shim.chmod(0o755)
-        script = (BOARD / "runtime/mixos-gpu-firmware.sh").read_text()
+        script = (BOARD / "runtime/diamond-gpu-firmware.sh").read_text()
         script = script.replace("BB=/bin/busybox", "BB=" + str(shim))
         # Only redirect absolute filesystem roots. The shell control flow,
         # actual applet arguments and firmware bytes are the production code.
-        for name in ("/opt/mixos/runtime", "/proc/device-tree/compatible", "/lib/firmware/qcom", "/run/mixos-gpu-firmware-ready"):
+        for name in ("/opt/diamond/runtime", "/proc/device-tree/compatible", "/lib/firmware/qcom", "/run/diamond-gpu-firmware-ready"):
             script = script.replace(name, str(self.root) + name)
         # The source path suffix contains /lib/firmware too; it must remain
         # relative to ROOT rather than receive a second fixture prefix.
@@ -124,8 +124,8 @@ class FirmwarePackaging(unittest.TestCase):
             self.assertEqual(report["authenticated_packages"], records)
             for name in runtime.GPU_FIRMWARE_FILES:
                 self.assertEqual(report["files"][name]["sha256"], runtime.sha256(installed / name))
-            self.assertEqual((root / "opt/mixos/licenses/gpu-firmware/copyright").read_text(), "fixture notice\n")
-            self.assertEqual(json.loads((root / "opt/mixos/gpu-firmware.json").read_text()), report)
+            self.assertEqual((root / "opt/diamond/licenses/gpu-firmware/copyright").read_text(), "fixture notice\n")
+            self.assertEqual(json.loads((root / "opt/diamond/gpu-firmware.json").read_text()), report)
             # Only the explicit production option adds the one APQ8016 image.
             self.assertFalse((installed / "apq8016").exists())
             apq = firmware / "apq8016"
@@ -140,8 +140,8 @@ class FirmwarePackaging(unittest.TestCase):
                 runtime.prepare_gpu_firmware(root, work, include_wcnss=True)
             self.assertEqual(sorted(p.name for p in (installed / "apq8016").iterdir()), ["wcnss.mbn"])
             self.assertEqual((installed / "apq8016/wcnss.mbn").read_bytes(), image)
-            self.assertEqual((root / "opt/mixos/wcnss-firmware.sha256").read_text().strip(), runtime.sha256(installed / "apq8016/wcnss.mbn"))
-            wifi = json.loads((root / "opt/mixos/wcnss-firmware.json").read_text())
+            self.assertEqual((root / "opt/diamond/wcnss-firmware.sha256").read_text().strip(), runtime.sha256(installed / "apq8016/wcnss.mbn"))
+            wifi = json.loads((root / "opt/diamond/wcnss-firmware.json").read_text())
             self.assertEqual(wifi["authenticated_packages"], records)
             self.assertEqual(wifi["file"], "qcom/apq8016/wcnss.mbn")
             candidate = installed / "apq8016/wcnss.mbn"
@@ -154,7 +154,7 @@ class FirmwarePackaging(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 runtime.validated_wcnss_image(root)
             candidate.write_bytes(image)
-            (root / "opt/mixos/wcnss-firmware.sha256").unlink()
+            (root / "opt/diamond/wcnss-firmware.sha256").unlink()
             with self.assertRaises(RuntimeError):
                 runtime.validated_wcnss_image(root)
 

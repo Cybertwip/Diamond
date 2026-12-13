@@ -583,7 +583,7 @@ class RadioSnapshotTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.path = self.root / "mixos-radio-status"
+        self.path = self.root / "diamond-radio-status"
 
     def test_initial_unknown_snapshot_is_small_readable_and_boottime_stamped(self):
         with patch.object(services.time, "clock_gettime_ns", return_value=123_456_000_000) as clock:

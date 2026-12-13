@@ -192,7 +192,7 @@ func prepareModemUdevRules(source, destination string) error {
 }
 
 func (m *serviceManager) startModemUdev() error {
-	if err := prepareModemUdevRules("/opt/mixos/runtime/usr/lib/udev/rules.d", "/run/diamond-services/udev-rules"); err != nil {
+	if err := prepareModemUdevRules("/opt/diamond/runtime/usr/lib/udev/rules.d", "/run/diamond-services/udev-rules"); err != nil {
 		return err
 	}
 	if err := os.MkdirAll("/run/udev/rules.d", 0755); err != nil {
@@ -292,11 +292,11 @@ func (m *serviceManager) monitorModemPorts(processor string, manager *servicePro
 			return os.WriteFile(filepath.Join(port.sysfs, "uevent"), []byte("add\n"), 0200)
 		},
 		properties: func(port modemPort) ([]byte, error) {
-			return m.run(2*time.Second, "/sbin/mixos-app", "service", "udevadm", "info", "--query=property", "--path="+port.sysfs)
+			return m.run(2*time.Second, "/sbin/diamond-app", "service", "udevadm", "info", "--query=property", "--path="+port.sysfs)
 		},
 		nodeReady: func(port modemPort) bool { return modemPortNodeReady("/dev", port) },
 		report: func(action string, port modemPort) error {
-			_, err := m.run(3*time.Second, "/sbin/mixos-app", "service", "mmcli", "--report-kernel-event="+port.event(action))
+			_, err := m.run(3*time.Second, "/sbin/diamond-app", "service", "mmcli", "--report-kernel-event="+port.event(action))
 			return err
 		},
 	}

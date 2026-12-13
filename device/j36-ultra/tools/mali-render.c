@@ -25,7 +25,7 @@ static GLuint shader(GLenum type, const char *source)
     if (!ok) {
         char log[512];
         glGetShaderInfoLog(id, sizeof(log), NULL, log);
-        fprintf(stderr, "MixOS Mali shader: %s\n", log);
+        fprintf(stderr, "Diamond Mali shader: %s\n", log);
         exit(1);
     }
     return id;
@@ -33,7 +33,7 @@ static GLuint shader(GLenum type, const char *source)
 
 static int egl_failure(const char *stage)
 {
-    fprintf(stderr, "MixOS Mali %s: EGL error 0x%x\n", stage, eglGetError());
+    fprintf(stderr, "Diamond Mali %s: EGL error 0x%x\n", stage, eglGetError());
     return 1;
 }
 
@@ -59,9 +59,9 @@ int main(int argc, char **argv)
     if (!atlas || fread(atlas, 1, ATLAS_SIDE * ATLAS_SIDE, stdin) != ATLAS_SIDE * ATLAS_SIDE) return 1;
     int fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
     if (fd < 0) fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
-    if (fd < 0) { perror("MixOS Mali DRM open"); return 1; }
+    if (fd < 0) { perror("Diamond Mali DRM open"); return 1; }
     struct gbm_device *gbm = gbm_create_device(fd);
-    if (!gbm) { perror("MixOS Mali GBM device"); return 1; }
+    if (!gbm) { perror("Diamond Mali GBM device"); return 1; }
     PFNEGLGETPLATFORMDISPLAYEXTPROC platform = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
     EGLDisplay display = platform ? platform(EGL_PLATFORM_GBM_KHR, gbm, NULL) : eglGetDisplay((EGLNativeDisplayType)gbm);
     EGLint attr[] = {EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,EGL_SURFACE_TYPE,0,EGL_NONE};
@@ -76,10 +76,10 @@ int main(int argc, char **argv)
     if (!eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,context)) return egl_failure("make current");
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     if (!renderer || (!strstr(renderer,"Mali") && !strstr(renderer,"lima") && !strstr(renderer,"Lima"))) {
-        fprintf(stderr, "MixOS Mali unexpected renderer: %s\n", renderer ? renderer : "none");
+        fprintf(stderr, "Diamond Mali unexpected renderer: %s\n", renderer ? renderer : "none");
         return 1;
     }
-    fprintf(stderr,"MixOS renderer: %s\n",renderer);
+    fprintf(stderr,"Diamond renderer: %s\n",renderer);
     GLuint program = glCreateProgram();
     glAttachShader(program,shader(GL_VERTEX_SHADER,"attribute vec4 pos; attribute vec3 color; attribute vec2 uv; attribute float opacity; varying vec3 rgb; varying vec2 tex; varying float alpha; void main(){gl_Position=pos;rgb=color;tex=uv;alpha=opacity;}"));
     glAttachShader(program,shader(GL_FRAGMENT_SHADER,"precision mediump float;uniform sampler2D glyphs;uniform sampler2D artwork;varying vec3 rgb;varying vec2 tex;varying float alpha;void main(){if(tex.x>=2.0){vec4 image=texture2D(artwork,vec2(tex.x-2.0,tex.y));gl_FragColor=vec4(rgb*image.rgb,alpha*image.a);}else{float coverage=tex.x<0.0?1.0:texture2D(glyphs,tex).a;gl_FragColor=vec4(rgb,alpha*coverage);}}"));

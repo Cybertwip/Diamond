@@ -96,7 +96,7 @@ def alcatel_details(args, staged):
     images = {
         "diamond": image_record(staged, args.output_name,
                                 ("boot", partitions["boot"]["start_sector"], partitions["boot"]["num_sectors"])),
-        "apps": image_record(staged, "mixos-apps.img",
+        "apps": image_record(staged, "diamond-apps.img",
                              ("system", partitions["system"]["start_sector"], partitions["system"]["num_sectors"])),
     }
     # A separate optional action preserves compatibility with already built
@@ -147,7 +147,7 @@ def alcatel_details(args, staged):
         spec.loader.exec_module(verifier)
         require(apps.get("verity_full_verification") == "passed" and apps.get("veritysetup_verification") == "passed",
                 "Alcatel apps verity seal was not independently verified")
-        verifier.verify(staged / "mixos-apps.img", fields)
+        verifier.verify(staged / "diamond-apps.img", fields)
     require(bool(re.fullmatch(r"[0-9a-f]{64}", fields["release_id"]))
             and bool(re.fullmatch(r"[0-9a-f]{64}", fields["manifest_sha256"]))
             and str(uuid.UUID(fields["filesystem_uuid"])) == fields["filesystem_uuid"]
@@ -208,10 +208,10 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
     if not args.kernel_only:
         if args.target == "j36-ultra":
             manifest["images"] = {"diamond": image_record(staged, "boot.img", J36_BOOT),
-                                  "apps": image_record(staged, "mixos-apps.img", J36_APPS)}
-            manifest["images"]["splash"] = image_record(staged, "mixos-lk.img", J36_SPLASH)
+                                  "apps": image_record(staged, "diamond-apps.img", J36_APPS)}
+            manifest["images"]["splash"] = image_record(staged, "diamond-lk.img", J36_SPLASH)
             manifest["loader"] = dict(file_record(staged, "MVIIFlash.bin"), kind="mvii-feed")
-            keep.update(("boot.img", "mixos-apps.img", "MVIIFlash.bin", "mixos-lk.img", "firmware-version.txt"))
+            keep.update(("boot.img", "diamond-apps.img", "MVIIFlash.bin", "diamond-lk.img", "firmware-version.txt"))
             if getattr(args, "raw_images_only", False):
                 require("update.ctw" not in {p.relative_to(staged).as_posix() for p in source_files},
                         "raw J36 package unexpectedly contains update.ctw")
@@ -250,7 +250,7 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
                                            "enabled": log["kernel_logger_enabled"],
                                            "format": profile["format"],
                                            "tail_offset_bytes": log["image_limit_bytes"]}
-            keep.update((args.output_name, "mixos-apps.img", "prog_firehose.mbn", "firmware-version.txt"))
+            keep.update((args.output_name, "diamond-apps.img", "prog_firehose.mbn", "firmware-version.txt"))
             if "splash" in manifest["images"]:
                 keep.add("splash.img")
         for name in keep:

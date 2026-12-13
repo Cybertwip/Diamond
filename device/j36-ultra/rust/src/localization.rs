@@ -39,7 +39,7 @@ pub fn save_device_language(index: usize) -> std::io::Result<()> {
 #[cfg(not(target_os = "none"))]
 pub fn boot_language() -> Option<usize> {
     std::fs::read_to_string("/proc/cmdline").ok()?.split_whitespace()
-        .find_map(|arg| arg.strip_prefix("mixos.lang=").and_then(parse))
+        .find_map(|arg| arg.strip_prefix("diamond.lang=").and_then(parse))
 }
 
 pub fn translate(text: &str) -> &str {

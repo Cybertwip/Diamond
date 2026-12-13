@@ -1473,7 +1473,7 @@ func TestBootStatusMarkerSeparatesDisplayDiagFromStage1(t *testing.T) {
 }
 
 func TestAppsFlashConfinedToAndroidUserSlot(t *testing.T) {
-	image := "mixos-apps.img"
+	image := "diamond-apps.img"
 	off, auto, err := mtkFeedTargetOffset(config{}, image, mtkLegacyEMMCPartUser)
 	if err != nil || !auto || off != 0x5000000 {
 		t.Fatalf("unexpected apps slot %#x, %v, %v", off, auto, err)

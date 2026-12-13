@@ -39,7 +39,7 @@ def prepare(repo=REPO, go="go"):
     destination = repo / "build/package/tools"
     checked_directory(destination, repo)
     output = destination / "flash"
-    for path in (output, destination / "mixos-debug"):
+    for path in (output, destination / "diamond-debug"):
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f"existing host tool is not a regular file and was preserved: {path}")
     environment = child_environment()
@@ -74,11 +74,11 @@ def prepare(repo=REPO, go="go"):
             if not stat.S_ISREG(binary.lstat().st_mode) or binary.stat().st_size == 0:
                 raise ValueError("Go did not produce a regular, nonempty flash executable")
             binary.chmod(0o755)
-            helper = temporary / "mixos-debug"
-            shutil.copyfile(repo / "tools/mixos-debug.py", helper)
+            helper = temporary / "diamond-debug"
+            shutil.copyfile(repo / "tools/diamond-debug.py", helper)
             helper.chmod(0o755)
             os.replace(binary, output)
-            os.replace(helper, destination / "mixos-debug")
+            os.replace(helper, destination / "diamond-debug")
     print(f"Host tools ready: {output}", flush=True)
     return output
 

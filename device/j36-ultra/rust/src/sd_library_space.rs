@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// Resize only an offline MixOS FAT disk. Build a separate inode, retaining
+// Resize only an offline Diamond FAT disk. Build a separate inode, retaining
 // directory entries, attributes, timestamps, volume identity and file bytes.
 use super::{check_storage_transition, share_partition, SHARE_LABEL};
 use std::{
@@ -154,7 +154,7 @@ pub(super) fn reserve_native_space(path: &Path, target: u64, available: u64) -> 
     backup[65] = (backup[65] & !1) | (boot[65] & 1);
     backup[71..82].copy_from_slice(&boot[71..82]);
     if boot != backup
-        || &boot[3..11] != b"MIXOS   "
+        || &boot[3..11] != b"DIAMOND "
         || &boot[71..82] != SHARE_LABEL
         || boot[11..13] != [0, 2]
         || boot[14..17] != [32, 0, 2]
@@ -218,7 +218,7 @@ pub(super) fn reserve_native_space(path: &Path, target: u64, available: u64) -> 
             layout.links.push(link);
         }
     }
-    let next = path.with_file_name(".mixos-sd-layout.tmp");
+    let next = path.with_file_name(".diamond-sd-layout.tmp");
     match fs::remove_file(&next) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         result => result?,
@@ -411,7 +411,7 @@ mod tests {
         );
         let mut buf = [0; 4];
         assert_eq!(
-            mixos_j36::virtua::prefix(
+            diamond_j36::virtua::prefix(
                 &path,
                 Path::new("/share/media/VERIFY.BIN"),
                 Path::new("/share"),

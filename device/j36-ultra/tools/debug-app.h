@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
-#ifndef MIXOS_DEBUG_APP_H
-#define MIXOS_DEBUG_APP_H
+#ifndef DIAMOND_DEBUG_APP_H
+#define DIAMOND_DEBUG_APP_H
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -9,13 +9,13 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #ifdef MIXDBG_PIXI7
-#define DEBUG_ROOT "/run/mixos-data/system/usb-debug"
+#define DEBUG_ROOT "/run/diamond-data/system/usb-debug"
 #define DEBUG_FILES DEBUG_ROOT "/files"
 #define DEBUG_APPS DEBUG_ROOT "/apps"
 #define DEBUG_LAUNCH "/run/diamond-usb-debug/launch"
 #else
-#define DEBUG_FILES "/run/mixos-library-card/.mixos-deploy/files"
-#define DEBUG_APPS "/run/mixos-library-card/.mixos-deploy/apps"
+#define DEBUG_FILES "/run/diamond-library-card/.diamond-deploy/files"
+#define DEBUG_APPS "/run/diamond-library-card/.diamond-deploy/apps"
 #define DEBUG_LAUNCH "/run/j36/debug-launch"
 #endif
 static int app_name(const char *name)

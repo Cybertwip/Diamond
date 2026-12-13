@@ -11,10 +11,10 @@ extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
-pub const FAULT: &str = "/run/mixos-runtime-fault";
+pub const FAULT: &str = "/run/diamond-runtime-fault";
 
 fn runtime_fault(pid: i32, status: ExitStatus, uptime: &str) -> String {
-    let message = format!("MixOS runtime {pid} exited with {status} at uptime {}\n", uptime.trim());
+    let message = format!("Diamond runtime {pid} exited with {status} at uptime {}\n", uptime.trim());
     #[cfg(target_os = "linux")]
     let mut message = message;
     #[cfg(target_os = "linux")]

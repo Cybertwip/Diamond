@@ -67,7 +67,7 @@ class AppsFilesystemTests(unittest.TestCase):
         cls.root = f.path
         cls.capture_path = f.output / "capture.json"
         cls.inputs = {}
-        for name in ("dashboard", "mixos-target", "busybox"):
+        for name in ("dashboard", "diamond-target", "busybox"):
             path = cls.root / name
             path.write_bytes(elf() + name.encode())
             if name == "busybox":
@@ -82,7 +82,7 @@ class AppsFilesystemTests(unittest.TestCase):
     @classmethod
     def build(cls, **overrides):
         arguments = {"capture_path": cls.capture_path, "dashboard": cls.inputs["dashboard"],
-                     "target_helper": cls.inputs["mixos-target"], "busybox": cls.inputs["busybox"],
+                     "target_helper": cls.inputs["diamond-target"], "busybox": cls.inputs["busybox"],
                      "kernel_report": cls.kernel, "package": cls.package, "stage": cls.stage}
         arguments.update(overrides)
         return apps.build_apps(**arguments)
@@ -90,11 +90,11 @@ class AppsFilesystemTests(unittest.TestCase):
     def extract(self, name):
         output = self.root / ("extracted-" + name.replace("/", "_"))
         subprocess.run([shutil.which("debugfs"), "-R", f"dump /{name} {output}",
-                        str(self.package / "mixos-apps.img")], check=True, capture_output=True)
+                        str(self.package / "diamond-apps.img")], check=True, capture_output=True)
         return output.read_bytes()
 
     def test_real_filesystem_contains_exact_compiled_inputs_and_pinned_manifest(self):
-        image = self.package / "mixos-apps.img"
+        image = self.package / "diamond-apps.img"
         receipt = json.loads((self.package / "apps-image.json").read_text())
         self.assertEqual(receipt["board"], "alcatel-pixi7")
         self.assertEqual(receipt["partition_capacity_bytes"], 64 * 1024 * 1024)
@@ -103,7 +103,7 @@ class AppsFilesystemTests(unittest.TestCase):
         self.assertEqual(image.stat().st_size % (1024*1024), 0)
         self.assertLess(receipt["flash_alignment_padding_bytes"], 1024*1024)
         for name, source in self.inputs.items():
-            self.assertEqual(self.extract("opt/mixos/bin/" + name), source.read_bytes())
+            self.assertEqual(self.extract("opt/diamond/bin/" + name), source.read_bytes())
         manifest = self.extract("etc/diamond-apps.sha256")
         config = apps.validate_config(self.config_path.read_bytes())
         self.assertEqual(hashlib.sha256(manifest).hexdigest(), config["manifest_sha256"])
@@ -120,10 +120,10 @@ class AppsFilesystemTests(unittest.TestCase):
         root = ET.fromstring((self.package / "rawprogram-apps.xml").read_bytes())
         self.assertEqual([entry.tag for entry in root], ["program"])
         row = root[0].attrib
-        self.assertEqual(row["filename"], "mixos-apps.img")
+        self.assertEqual(row["filename"], "diamond-apps.img")
         self.assertEqual(row["label"], "system")
         self.assertEqual(int(row["start_sector"]), 256)
-        self.assertEqual(int(row["num_partition_sectors"]) * 512, (self.package / "mixos-apps.img").stat().st_size)
+        self.assertEqual(int(row["num_partition_sectors"]) * 512, (self.package / "diamond-apps.img").stat().st_size)
         self.assertEqual(row["physical_partition_number"], "0")
         self.assertEqual(self.report["capture_sha256"], apps.file_sha256(self.capture_path))
         metadata = json.loads((self.package / "rawprogram-apps.xml.json").read_text())
@@ -132,19 +132,19 @@ class AppsFilesystemTests(unittest.TestCase):
 
     def test_ramdisk_binds_apps_without_removing_embedded_console_or_dashboard(self):
         entries = {name: (data, mode) for name, data, mode in packager.archive_entries(
-            self.inputs["busybox"], None, None, self.inputs["mixos-target"], self.inputs["dashboard"],
+            self.inputs["busybox"], None, None, self.inputs["diamond-target"], self.inputs["dashboard"],
             "configfs", self.config_path)}
-        self.assertEqual(entries["etc/mixos-apps.conf"][0], self.config_path.read_bytes())
-        self.assertEqual(entries["sbin/mixos-apps-mount"][1], stat.S_IFREG | 0o755)
-        self.assertEqual(entries["opt/mixos/bin/dashboard"][0], self.inputs["dashboard"].read_bytes())
-        self.assertIn("sbin/mixos-target", entries)
-        self.assertIn("sbin/mixos-usb-console-mainline", entries)
+        self.assertEqual(entries["etc/diamond-apps.conf"][0], self.config_path.read_bytes())
+        self.assertEqual(entries["sbin/diamond-apps-mount"][1], stat.S_IFREG | 0o755)
+        self.assertEqual(entries["opt/diamond/bin/dashboard"][0], self.inputs["dashboard"].read_bytes())
+        self.assertIn("sbin/diamond-target", entries)
+        self.assertIn("sbin/diamond-usb-console-mainline", entries)
         with self.assertRaises(ValueError):
-            packager.archive_entries(self.inputs["busybox"], None, None, self.inputs["mixos-target"],
+            packager.archive_entries(self.inputs["busybox"], None, None, self.inputs["diamond-target"],
                                      self.inputs["dashboard"], "android", self.config_path)
 
     def test_incompatible_executable_or_kernel_preserves_existing_image(self):
-        image_hash = apps.file_sha256(self.package / "mixos-apps.img")
+        image_hash = apps.file_sha256(self.package / "diamond-apps.img")
         wrong = self.root / "wrong-arm64"
         wrong.write_bytes(elf("arm64"))
         missing_applets = self.root / "busybox-without-apps-applets"
@@ -153,11 +153,11 @@ class AppsFilesystemTests(unittest.TestCase):
                         {"busybox": missing_applets}):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 self.build(**options)
-            self.assertEqual(apps.file_sha256(self.package / "mixos-apps.img"), image_hash)
+            self.assertEqual(apps.file_sha256(self.package / "diamond-apps.img"), image_hash)
 
     def test_destination_inside_capture_is_rejected_without_mutating_backups(self):
         before = apps.file_sha256(self.capture_path.parent / "stock-boot.img")
         with self.assertRaises(ValueError):
             self.build(package=self.capture_path.parent)
         self.assertEqual(apps.file_sha256(self.capture_path.parent / "stock-boot.img"), before)
-        self.assertFalse((self.capture_path.parent / "mixos-apps.img").exists())
+        self.assertFalse((self.capture_path.parent / "diamond-apps.img").exists())

@@ -792,7 +792,7 @@ static int j36_register_controls(struct input_dev *input)
 }
 
 #ifndef MODULE
-extern void mixos_splash_release_controls(void);
+extern void diamond_splash_release_controls(void);
 #endif
 static int j36_input_probe(struct platform_device *pdev)
 {
@@ -889,7 +889,7 @@ static int j36_input_probe(struct platform_device *pdev)
 	 * window in which writing a pad the block owns is legitimate.
 	 */
 #ifndef MODULE
-	mixos_splash_release_controls();
+	diamond_splash_release_controls();
 #endif
 	ret = j36_setup_pads(j36);
 	if (ret)
@@ -941,5 +941,5 @@ static struct platform_driver j36_input_driver = {
 module_platform_driver(j36_input_driver);
 
 MODULE_DESCRIPTION("J36 Ultra MT6592 polled gamepad adapter");
-MODULE_AUTHOR("MixOS / PowerEngine integration");
+MODULE_AUTHOR("Diamond / PowerEngine integration");
 MODULE_LICENSE("GPL");

@@ -313,8 +313,8 @@ static void refresh_resolver(int directory, const char *target) {
 /* The preferences service has already verified the internal userdata layout.
  * Settings/history and credentials are separate private mounts. */
 static void bind_xbox_profile(void) {
-    if (access("/run/mixos-preferences-ready",F_OK)!=0) return;
-    int parent=open("/run/mixos-userdata/mixos",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (access("/run/diamond-preferences-ready",F_OK)!=0) return;
+    int parent=open("/run/diamond-userdata/diamond",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if (parent<0) return;
     struct stat info, run, profile;
     if (fstat(parent,&info) || stat("/run",&run) || info.st_dev==run.st_dev ||
@@ -342,9 +342,9 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
         char profile[128];
-        snprintf(profile,sizeof profile,ROOT "%s/mixos-profile",browser_dir);
-        if (bind_path("/opt/mixos/volumes", ROOT "/volumes", MS_REC)<0 ||
-            bind_path("/opt/mixos/browser-profile", profile, 0)<0 ||
+        snprintf(profile,sizeof profile,ROOT "%s/diamond-profile",browser_dir);
+        if (bind_path("/opt/diamond/volumes", ROOT "/volumes", MS_REC)<0 ||
+            bind_path("/opt/diamond/browser-profile", profile, 0)<0 ||
             mount(NULL, profile, NULL,
                   MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)<0) return -1;
         if (umount2("/share", MNT_DETACH)<0 && errno!=EINVAL && errno!=ENOENT) return -1;
@@ -429,14 +429,14 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     if (xbox) {
         bind_xbox_profile();
         if (mkdir(ROOT "/tmp/xbox-credentials",0700)<0) return -1;
-        if (access("/run/mixos-preferences-ready",F_OK)==0)
-            xbox_credentials=diamond_bind_xbox_credentials("/run/mixos-userdata/mixos",ROOT "/tmp/xbox-credentials",65534,true);
+        if (access("/run/diamond-preferences-ready",F_OK)==0)
+            xbox_credentials=diamond_bind_xbox_credentials("/run/diamond-userdata/diamond",ROOT "/tmp/xbox-credentials",65534,true);
         fprintf(stderr,"Xbox: %s\n",xbox_credentials?"private internal credential storage ready":"verified credential storage unavailable; temporary sign-in only");
     }
     if (browser) {
         const char *const private_dirs[][2] = {
             {"/usb/storage/browser-cache", ROOT "/tmp/home/cache"},
-            {access("/usb/mixos-apps.marker", F_OK)==0 ? "/run/mixos-userdata/mixos/firefox-profile" : "/usb/storage/firefox-profile", ROOT "/tmp/home/profile"},
+            {access("/usb/diamond-apps.marker", F_OK)==0 ? "/run/diamond-userdata/diamond/firefox-profile" : "/usb/storage/firefox-profile", ROOT "/tmp/home/profile"},
         };
         for (unsigned i=0; i<2; ++i) {
             const char *backing=private_dirs[i][0], *target=private_dirs[i][1];
@@ -483,7 +483,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
             close(local);
             close(library_fd);
         } else {
-            const char *installed=ROOT "/opt/mixos-debug";
+            const char *installed=ROOT "/opt/diamond-debug";
             if (bind_path(DEBUG_APPS,installed,0)<0 ||
                 mount(NULL,installed,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)<0) return -1;
         }
@@ -494,9 +494,9 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
                 mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
         }
     } else if (!browser && !xbox && !android && !box86 && !camera) {
-        const char *player = "/opt/mixos/bin/music-player";
+        const char *player = "/opt/diamond/bin/music-player";
         if (!access(player, X_OK)) {
-            const char *target = ROOT "/tmp/mixos-music";
+            const char *target = ROOT "/tmp/diamond-music";
             int fd = open(target, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, 0755);
             if (fd < 0) return -1;
             close(fd);
@@ -1019,7 +1019,7 @@ static struct browser_wm start_browser_wm(Display *d, Window root) {
     XChangeProperty(d,root,check,XA_WINDOW,32,PropModeReplace,(unsigned char*)&owner,1);
     XChangeProperty(d,owner,check,XA_WINDOW,32,PropModeReplace,(unsigned char*)&owner,1);
     XChangeProperty(d,owner,XInternAtom(d,"_NET_WM_NAME",False),XInternAtom(d,"UTF8_STRING",False),
-                    8,PropModeReplace,(const unsigned char*)"MixOS",5);
+                    8,PropModeReplace,(const unsigned char*)"Diamond",sizeof "Diamond" - 1);
     struct browser_wm wm={XInternAtom(d,"_NET_WM_STATE",False),XInternAtom(d,"_NET_WM_STATE_FULLSCREEN",False)};
     Atom supported[]={check,wm.state,wm.fullscreen};
     XChangeProperty(d,root,XInternAtom(d,"_NET_SUPPORTED",False),XA_ATOM,32,PropModeReplace,
@@ -1153,7 +1153,7 @@ static bool probe_app_gl(const char *node) {
     if (child==0) {
         stop_with_parent(parent);
         if (dup2(output[1],STDOUT_FILENO)<0) _exit(1);
-        execl("/usr/bin/mixos-gl-device","mixos-gl-device",node,(char*)NULL);
+        execl("/usr/bin/diamond-gl-device","diamond-gl-device",node,(char*)NULL);
         _exit(1);
     }
     close(output[1]);
@@ -1178,7 +1178,7 @@ static bool probe_app_gl(const char *node) {
     child=fork();
     if (child==0) {
         stop_with_parent(parent);
-        execl("/usr/bin/mixos-gl-device","mixos-gl-device","--present",(char*)NULL);
+        execl("/usr/bin/diamond-gl-device","diamond-gl-device","--present",(char*)NULL);
         _exit(1);
     }
     if (child>0) {
@@ -1190,14 +1190,14 @@ static bool probe_app_gl(const char *node) {
     return false;
 }
 static bool configure_app_gl(void) {
-    if (access("/usr/bin/mixos-gl-device",X_OK)) return false;
-    const char *vendor="/usr/share/glvnd/egl_vendor.d/50_mixos.json";
+    if (access("/usr/bin/diamond-gl-device",X_OK)) return false;
+    const char *vendor="/usr/share/glvnd/egl_vendor.d/50_diamond.json";
     if (!access(vendor,R_OK)) setenv("__EGL_VENDOR_LIBRARY_FILENAMES",vendor,1);
     if (*render_node) {
         unsetenv("LIBGL_ALWAYS_SOFTWARE");
-        setenv("MIXOS_LIMA_GLX","1",1);
+        setenv("DIAMOND_LIMA_GLX","1",1);
         if (probe_app_gl(render_node)) return true;
-        unsetenv("MIXOS_LIMA_GLX");
+        unsetenv("DIAMOND_LIMA_GLX");
         fprintf(stderr,"Mali X11 presentation unavailable; selecting software rendering\n");
     }
     setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
@@ -1216,9 +1216,9 @@ static int prepare_browser(void) {
     setenv("XDG_CONFIG_HOME",home,1);
     setenv("XDG_CACHE_HOME","/tmp/home/cache",1);
     setenv("XDG_DATA_HOME",home,1);
-    setenv("USER","mixos",1); setenv("LOGNAME","mixos",1);
-    if (copy_file("mixos-profile/user.js", "/tmp/home/profile/user.js")<0 ||
-        (access("/tmp/home/profile/bookmarks.html",F_OK)<0 && copy_file("mixos-profile/bookmarks.html", "/tmp/home/profile/bookmarks.html")<0)) return -1;
+    setenv("USER","diamond",1); setenv("LOGNAME","diamond",1);
+    if (copy_file("diamond-profile/user.js", "/tmp/home/profile/user.js")<0 ||
+        (access("/tmp/home/profile/bookmarks.html",F_OK)<0 && copy_file("diamond-profile/bookmarks.html", "/tmp/home/profile/bookmarks.html")<0)) return -1;
     // Firefox selects its compositor in its GPU process. VirtualGL interposition
     // also wraps its content, decoder and sandbox helper processes.
     if (*render_node) unsetenv("LIBGL_ALWAYS_SOFTWARE");
@@ -1409,7 +1409,7 @@ int main(int argc,char **argv) {
     if (browser || xbox) {
         prefetch_startup(browser ? ROOT "/opt/firefox/libxul.so" : ROOT "/usr/bin/openxcloud", 4 << 20);
     }
-    if(enter_runtime(browser, xbox, android, box86, camera, debug_app && !debug_apk, library_fd, debug_windows ? package : -1, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL, debug_apk ? program : -1, debug_apk || debug_windows ? guest_source : NULL)<0) { perror("MixOS app environment"); return 1; }
+    if(enter_runtime(browser, xbox, android, box86, camera, debug_app && !debug_apk, library_fd, debug_windows ? package : -1, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL, debug_apk ? program : -1, debug_apk || debug_windows ? guest_source : NULL)<0) { perror("Diamond app environment"); return 1; }
     if (*snapshot) argv[2] = snapshot;
     int gamepads = -1;
     if ((debug_app && !debug_apk) || xbox) {
@@ -1422,7 +1422,7 @@ int main(int argc,char **argv) {
         /* Never fchdir to an open directory from outside the guest mount.
          * Reopen on the guest side and confirm the pinned inode identity. */
         int local = debug_windows ? open("/tmp/game", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                                  : debug_open_package("/opt/mixos-debug", argv[2]);
+                                  : debug_open_package("/opt/diamond-debug", argv[2]);
         struct stat before, after;
         if (local < 0 || fstat(package, &before) || fstat(local, &after) ||
             before.st_dev != after.st_dev || before.st_ino != after.st_ino) {
@@ -1497,7 +1497,7 @@ int main(int argc,char **argv) {
     }
     if (!browser && !xbox && !compat && !debug_app && !camera) {
         const char *extension = strrchr(argv[2],'.');
-        music_controls = extension && !strcasecmp(extension,".mp3") && !access("/tmp/mixos-music",X_OK);
+        music_controls = extension && !strcasecmp(extension,".mp3") && !access("/tmp/diamond-music",X_OK);
         controls_until = monotonic_ms() + 4000;
     }
     fprintf(stderr,"X11 display ready (%ux%u)\n",var.xres,var.yres);
@@ -1507,7 +1507,7 @@ int main(int argc,char **argv) {
     struct video_scanout *video=MAP_FAILED;
     size_t video_bytes=(size_t)var.xres*var.yres*4;
     if (!browser && !xbox && !compat && !debug_app && !camera && !music_controls && overlay && overlay->bytes_per_line==(int)var.xres*4) {
-        video_fd=memfd_create("mixos-video-scanout",MFD_CLOEXEC|MFD_ALLOW_SEALING);
+        video_fd=memfd_create("diamond-video-scanout",MFD_CLOEXEC|MFD_ALLOW_SEALING);
         size_t bytes=video_mapping_size(var.xres,var.yres);
         if (video_fd>=0 && !ftruncate(video_fd,(off_t)bytes) &&
             !fcntl(video_fd,F_ADD_SEALS,F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL)) {
@@ -1536,7 +1536,7 @@ int main(int argc,char **argv) {
             diamond_debug_apk_exec(false, true);
         } else if (debug_windows) {
             if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || fchdir(package) ||
-                setenv("MIXOS_DEBUG_APP_ID", argv[2], 1) || setenv("MIXOS_EXCHANGE", "/tmp/bridge-files", 1)) {
+                setenv("DIAMOND_DEBUG_APP_ID", argv[2], 1) || setenv("DIAMOND_EXCHANGE", "/tmp/bridge-files", 1)) {
                 perror("Windows application environment"); _exit(126);
             }
             char *leaf = strrchr(executable, '/');
@@ -1550,7 +1550,7 @@ int main(int argc,char **argv) {
             if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || (*executable && fchdir(package))) {
                 perror("Debug application environment"); _exit(126);
             }
-            if (setenv("MIXOS_DEBUG_APP_ID",argv[2],1) || setenv("MIXOS_EXCHANGE","/tmp/bridge-files",1) ||
+            if (setenv("DIAMOND_DEBUG_APP_ID",argv[2],1) || setenv("DIAMOND_EXCHANGE","/tmp/bridge-files",1) ||
                 (*executable && setenv("LD_LIBRARY_PATH","$ORIGIN:$ORIGIN/lib:./lib:/lib/arm-linux-gnueabihf",1))) {
                 perror("Debug application environment"); _exit(126);
             }
@@ -1579,7 +1579,7 @@ int main(int argc,char **argv) {
         } else if(camera) {
             if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) _exit(126);
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
-            execl("/usr/bin/python3","python3","/opt/mixos/bin/diamond-camera.py",(char*)NULL);
+            execl("/usr/bin/python3","python3","/opt/diamond/bin/diamond-camera.py",(char*)NULL);
         } else if(box86) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0) _exit(126);
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
@@ -1606,22 +1606,22 @@ int main(int argc,char **argv) {
                 snprintf(width,sizeof width,"%u",var.xres);
                 snprintf(height,sizeof height,"%u",var.yres);
                 if (music_controls)
-                    execl("/tmp/mixos-music","mixos-music",source,width,height,argv[2],(char*)NULL);
+                    execl("/tmp/diamond-music","diamond-music",source,width,height,argv[2],(char*)NULL);
                 if (video!=MAP_FAILED && fcntl(video_fd,F_SETFD,0)==0) {
                     char fd_text[32];
                     snprintf(fd_text,sizeof fd_text,"%d",video_fd);
-                    setenv("MIXOS_VIDEO_SCANOUT_FD",fd_text,1);
+                    setenv("DIAMOND_VIDEO_SCANOUT_FD",fd_text,1);
                 } else if (*render_node && configure_app_gl()) {
-                    setenv("MIXOS_MEDIA_GL","1",1);
+                    setenv("DIAMOND_MEDIA_GL","1",1);
                     setenv("SDL_RENDER_DRIVER","opengl",1);
                 }
-                execl("/usr/bin/mixos-video","mixos-video",source,width,height,(char*)NULL);
+                execl("/usr/bin/diamond-video","diamond-video",source,width,height,(char*)NULL);
                 // Earlier cards have ffplay but no preparation helper.
                 if (errno==ENOENT) execl("/usr/bin/ffplay","ffplay","-noborder","-x",width,"-y",height,
                     "-sync","audio","-framedrop","-af","aresample=48000","-autoexit",source,(char*)NULL);
             }
         }
-        perror("MixOS launch"); _exit(127);
+        perror("Diamond launch"); _exit(127);
     }
     if (debug_app && app>0) {
         char message[32];

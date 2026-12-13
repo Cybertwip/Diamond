@@ -1,16 +1,16 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # Read OEM radio firmware/calibration without modifying OEM filesystems.
-# Installs at /sbin/mixos-firmware. Profile is generated from the captured GPT.
+# Installs at /sbin/diamond-firmware. Profile is generated from the captured GPT.
 set -eu
 BB=/bin/busybox
-PROFILE=/etc/mixos/firmware-profile.conf
-RUN=/run/mixos-firmware
+PROFILE=/etc/diamond/firmware-profile.conf
+RUN=/run/diamond-firmware
 FILES=$RUN/files
 STATUS=$RUN/status
 
-fail() { printf 'mixos-firmware: %s\n' "$*" >&2; exit 1; }
-note() { printf 'mixos-firmware: %s\n' "$*" >&2; }
+fail() { printf 'diamond-firmware: %s\n' "$*" >&2; exit 1; }
+note() { printf 'diamond-firmware: %s\n' "$*" >&2; }
 record() { printf '%s\n' "$*" >> "$STATUS"; note "$*"; }
 numeric() { case "$1" in ''|*[!0-9]*|??????????*) return 1;; esac; [ "$1" -gt 0 ]; }
 
@@ -64,7 +64,7 @@ load_profile() {
     [ -b /dev/mmcblk0 ] || fail 'eMMC block device is absent'
     if [ "$LAYOUT_MODE" = model-crc ]; then
         [ -z "$GPT_PREFIX_SHA256" ] || fail 'model firmware profile must not pin a donor GPT hash'
-        $BB timeout 15 /sbin/mixos-target layout-check >/dev/null || fail 'live GPT/board differs from device.json; no firmware mount attempted'
+        $BB timeout 15 /sbin/diamond-target layout-check >/dev/null || fail 'live GPT/board differs from device.json; no firmware mount attempted'
     else
         [ "${#GPT_PREFIX_SHA256}" = 64 ] || fail 'invalid GPT hash'
         case "$GPT_PREFIX_SHA256" in *[!0-9a-f]*) fail 'invalid GPT hash';; esac
@@ -235,11 +235,11 @@ remoteproc_path() {
 }
 
 wifi_firmware_profile() {
-    upstream_marker=/run/mixos-data/system/wifi-upstream-firmware
-    oem_marker=/run/mixos-data/system/wifi-oem-firmware
-    upstream_root=/opt/mixos/runtime
+    upstream_marker=/run/diamond-data/system/wifi-upstream-firmware
+    oem_marker=/run/diamond-data/system/wifi-oem-firmware
+    upstream_root=/opt/diamond/runtime
     upstream_image=$upstream_root/usr/lib/firmware/qcom/apq8016/wcnss.mbn
-    upstream_receipt=$upstream_root/opt/mixos/wcnss-firmware.sha256
+    upstream_receipt=$upstream_root/opt/diamond/wcnss-firmware.sha256
     # Explicit overrides remain private eMMC diagnostic settings. A malformed
     # or conflicting override is a configuration error, not a silent fallback.
     explicit_upstream=0; explicit_oem=0
@@ -247,7 +247,7 @@ wifi_firmware_profile() {
         if [ -e "$marker" ] || [ -L "$marker" ]; then
             [ -f "$marker" ] && [ ! -L "$marker" ] && \
                 [ "$($BB stat -c '%a:%s:%u' "$marker")" = 600:0:0 ] && \
-                [ "$($BB cat /run/mixos-storage-kind 2>/dev/null)" = emmc ] || {
+                [ "$($BB cat /run/diamond-storage-kind 2>/dev/null)" = emmc ] || {
                 record "Invalid private eMMC Wi-Fi firmware marker: ${marker##*/}"; return 1;
             }
             if [ "$marker" = "$upstream_marker" ]; then explicit_upstream=1; else explicit_oem=1; fi
@@ -316,11 +316,11 @@ start_remoteproc() {
     # A Wi-Fi-only cold boot must never start or stop the modem. Mirror the
     # supervisor's opt-in gate here, before any recovery or state writes.
     if [ "$family" = modem ]; then
-        isolation_marker=/run/mixos-data/system/wifi-isolate-modem
+        isolation_marker=/run/diamond-data/system/wifi-isolate-modem
         if [ -e "$isolation_marker" ] || [ -L "$isolation_marker" ]; then
             if [ -f "$isolation_marker" ] && [ ! -L "$isolation_marker" ] && \
                 [ "$($BB stat -c '%a:%s' "$isolation_marker")" = 600:0 ] && \
-                [ "$($BB cat /run/mixos-storage-kind 2>/dev/null)" = emmc ]; then
+                [ "$($BB cat /run/diamond-storage-kind 2>/dev/null)" = emmc ]; then
                 record 'Wi-Fi isolation: modem startup deliberately omitted'
             else
                 record 'Invalid Wi-Fi isolation marker; modem startup refused'
@@ -344,10 +344,10 @@ start_remoteproc() {
     # Never change voltages, frequencies, remoteproc recovery or authentication.
     if [ "$family" = wifi ]; then
         vote_param=/sys/module/qcom_wcnss_pil/parameters/diamond_hold_boot_votes
-        vote_marker=/run/mixos-data/system/wifi-hold-boot-votes
-        control_marker=/run/mixos-data/system/wifi-control-only
+        vote_marker=/run/diamond-data/system/wifi-hold-boot-votes
+        control_marker=/run/diamond-data/system/wifi-control-only
         legacy_param=/sys/module/wcnss_ctrl/parameters/diamond_legacy_nv_header
-        legacy_marker=/run/mixos-data/system/wifi-legacy-nv-header
+        legacy_marker=/run/diamond-data/system/wifi-legacy-nv-header
         wifi_firmware_profile || return 1
         if [ "$selected_wifi_profile" = upstream ]; then
             # Legacy CTRL framing and boot vote changes are OEM experiments.
@@ -369,7 +369,7 @@ start_remoteproc() {
             if [ -e "$legacy_marker" ] || [ -L "$legacy_marker" ]; then
                 [ -f "$legacy_marker" ] && [ ! -L "$legacy_marker" ] && \
                     [ "$( $BB stat -c '%a:%s' "$legacy_marker" )" = 600:0 ] && \
-                    [ "$( $BB cat /run/mixos-storage-kind 2>/dev/null )" = emmc ] && \
+                    [ "$( $BB cat /run/diamond-storage-kind 2>/dev/null )" = emmc ] && \
                     [ ! -e "$vote_marker" ] && [ ! -L "$vote_marker" ] || {
                     record 'WCNSS legacy NV experiment requires a private eMMC marker and no boot-vote marker'; return 1;
                 }
@@ -385,7 +385,7 @@ start_remoteproc() {
                     [ -f "$control_marker" ] && [ ! -L "$control_marker" ] && \
                     [ "$($BB stat -c '%a:%s' "$vote_marker")" = 600:0 ] && \
                     [ "$($BB stat -c '%a:%s' "$control_marker")" = 600:0 ] && \
-                    [ "$($BB cat /run/mixos-storage-kind 2>/dev/null)" = emmc ] || {
+                    [ "$($BB cat /run/diamond-storage-kind 2>/dev/null)" = emmc ] || {
                     record 'WCNSS boot-vote experiment requires private eMMC control-only markers'; return 1;
                 }
                 [ -w "$vote_param" ] || { record 'WCNSS boot-vote experiment requires matching kernel'; return 1; }
@@ -413,32 +413,32 @@ start_remoteproc() {
 }
 
 case "${1:-start}" in
-    prepare) [ "$#" = 1 ] || fail 'usage: mixos-firmware prepare'; prepare;;
+    prepare) [ "$#" = 1 ] || fail 'usage: diamond-firmware prepare'; prepare;;
     start)
-        [ "$#" -le 1 ] || fail 'usage: mixos-firmware start'
+        [ "$#" -le 1 ] || fail 'usage: diamond-firmware start'
         prepare
         [ -e "$FILES/wcnss.mdt" ] && [ -e "$FILES/wlan/prima/WCNSS_qcom_wlan_nv.bin" ] || exit 1
         start_remoteproc wifi;;
     modem-start)
-        [ "$#" = 1 ] || fail 'usage: mixos-firmware modem-start'
-        [ -f /run/mixos/rmtfs.ready ] && [ ! -L /run/mixos/rmtfs.ready ] && $BB pidof rmtfs >/dev/null || fail 'modem stays stopped until the remote-filesystem service is ready'
+        [ "$#" = 1 ] || fail 'usage: diamond-firmware modem-start'
+        [ -f /run/diamond/rmtfs.ready ] && [ ! -L /run/diamond/rmtfs.ready ] && $BB pidof rmtfs >/dev/null || fail 'modem stays stopped until the remote-filesystem service is ready'
         [ -e "$FILES/mba.mbn" ] && [ -e "$FILES/modem.mdt" ] || fail 'prepare matching OEM modem firmware first'
         start_remoteproc modem;;
     partition)
-        [ "$#" = 2 ] || fail 'usage: mixos-firmware partition modem|persist|modemst1|modemst2|fsg|fsc|tctpersist|tunning'
+        [ "$#" = 2 ] || fail 'usage: diamond-firmware partition modem|persist|modemst1|modemst2|fsg|fsc|tctpersist|tunning'
         load_profile
         partition "$2";;
     wifi-address)
-        [ "$#" = 1 ] || fail 'usage: mixos-firmware wifi-address'
+        [ "$#" = 1 ] || fail 'usage: diamond-firmware wifi-address'
         load_profile
         mount_readonly tctpersist ext4 ro,noload,nodev,nosuid,noexec || fail 'OEM Wi-Fi address filesystem is unavailable'
         factory_wifi_address;;
     status)
-        [ "$#" = 1 ] || fail 'usage: mixos-firmware status'
+        [ "$#" = 1 ] || fail 'usage: diamond-firmware status'
         if [ -f "$STATUS" ]; then $BB cat "$STATUS"; else note 'firmware has not been prepared in this boot'; fi
         for family in wifi modem; do
             path=$(remoteproc_path "$family") || { printf '%s: unavailable\n' "$family"; continue; }
             printf '%s: ' "$family"; $BB cat "$path/state"
         done;;
-    *) fail 'usage: mixos-firmware start|prepare|modem-start|wifi-address|status|partition NAME';;
+    *) fail 'usage: diamond-firmware start|prepare|modem-start|wifi-address|status|partition NAME';;
 esac

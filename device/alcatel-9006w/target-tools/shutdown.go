@@ -50,21 +50,21 @@ func quiescedTargetAction(action string, request func() error) error {
 	if !targetCanReboot {
 		return fmt.Errorf("shutdown requires an ARM32 Linux target build")
 	}
-	f, err := os.OpenFile("/run/mixos-shutdown", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := os.OpenFile("/run/diamond-shutdown", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("create shutdown marker (another shutdown may be in progress): %w", err)
 	}
-	defer os.Remove("/run/mixos-shutdown") // successful power-off never returns
+	defer os.Remove("/run/diamond-shutdown") // successful power-off never returns
 	if _, err := f.WriteString(action + "\n"); err != nil {
 		f.Close()
 		return err
 	}
 	f.Close()
 	powerTransitionStage(action, "stopping-services")
-	if _, err := os.Stat("/sbin/mixos-services"); err == nil {
+	if _, err := os.Stat("/sbin/diamond-services"); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), shutdownRequestTimeout)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "/bin/sh", "/sbin/mixos-services", "stop")
+		cmd := exec.CommandContext(ctx, "/bin/sh", "/sbin/diamond-services", "stop")
 		cmd.Env = []string{"PATH=/bin:/sbin:/usr/bin:/usr/sbin"}
 		cmd.WaitDelay = 2 * time.Second
 		output, err := cmd.CombinedOutput()

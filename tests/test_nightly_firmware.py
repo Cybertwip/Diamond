@@ -15,8 +15,8 @@ class NightlyZipTests(unittest.TestCase):
     def package(self, root, board):
         package = root / board
         package.mkdir()
-        names = {"diamond": "boot.img", "apps": "mixos-apps.img",
-                 "splash": "mixos-lk.img" if board == "j36-ultra" else "splash.img"}
+        names = {"diamond": "boot.img", "apps": "diamond-apps.img",
+                 "splash": "diamond-lk.img" if board == "j36-ultra" else "splash.img"}
         for filename in names.values():
             (package / filename).write_bytes(filename.encode().ljust(512, b"\x00"))
         loader, kind = ("MVIIFlash.bin", "mvii-feed") if board == "j36-ultra" else ("prog_firehose.mbn", "firehose")

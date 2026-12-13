@@ -1,24 +1,24 @@
 ## Licenses
 
-MixOS is a compact Linux-based gaming OS assembled from open-source components. Each
+Diamond is a compact Linux-based gaming OS assembled from open-source components. Each
 component is provided under its own licence, and a finished card is an aggregate of
 all of them. This file says which is which.
 
-The MixOS source work is licensed for commercial use under the terms below.
+The Diamond source work is licensed for commercial use under the terms below.
 Separately identified vendor firmware retains its own terms and is outside that
 grant; see the vendor-source and firmware notices below.
 
 ---
 
-### The MixOS work — dual-licensed, MPL-2.0 or GPL-2.0-or-later
+### The Diamond work — dual-licensed, MPL-2.0 or GPL-2.0-or-later
 
-Copyright (c) 2025-present the MixOS project and contributors
+Copyright (c) 2025-present the Diamond project and contributors
 
 ```
 SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 ```
 
-The original MixOS work — the J36 Ultra scripts, Rust runtime, and documentation
+The original Diamond work — the J36 Ultra scripts, Rust runtime, and documentation
 listed in the device license, and the J36 build entry points — may be used under **either** of:
 
 * the [Mozilla Public License, version 2.0](https://www.mozilla.org/MPL/2.0/), or
@@ -30,16 +30,16 @@ covered is in [`device/j36-ultra/LICENSE`](device/j36-ultra/LICENSE).
 **Why a dual licence.** Three requirements had to hold at once:
 
 1. **Commercial use stays permitted.** Neither licence has a non-commercial clause.
-   MixOS may be sold, shipped inside a product, and built into a device offered for
+   Diamond may be sold, shipped inside a product, and built into a device offered for
    money.
 2. **The source stays under control.** MPL-2.0 is file-level copyleft: modify a
-   MixOS file and the modified file must be published under MPL-2.0, so improvements
+   Diamond file and the modified file must be published under MPL-2.0, so improvements
    return. MPL-2.0 §3.3 explicitly permits combining that file with proprietary code
    in a Larger Work, so a vendor's own application is not conscripted by shipping it
    on the same card or in the same binary.
 3. **It has to be combinable with Linux.** This is what forced the change away from
    the Microsoft Public License. Ms-PL is not GPL-compatible — its §3(D) imposes a
-   condition GPLv2 §6 forbids adding — so MixOS code could never be moved into,
+   condition GPLv2 §6 forbids adding — so Diamond code could never be moved into,
    linked with or derived from the kernel it runs on. MPL-2.0 is built for exactly
    this case: §1.12 and §3.3 define GPL-family licences as *Secondary Licenses*, so
    MPL-2.0 code may be relicensed under the GPL when combined with GPL code, and
@@ -51,9 +51,9 @@ the terms are the dual MPL-2.0 / GPL-2.0-or-later grant above.
 
 ---
 
-### The GPL MixOS inherits, and cannot license around
+### The GPL Diamond inherits, and cannot license around
 
-Two of the things MixOS is made of are GPL, and that reaches every card.
+Two of the things Diamond is made of are GPL, and that reaches every card.
 
 #### The Linux kernel — GPL-2.0-only, not relicensed
 
@@ -81,13 +81,13 @@ The shared source selection is implemented in `device/common/kernel_source.py`.
 
 The Alcatel mainline panel driver, board DT and kernel patch under
 `device/alcatel-9006w/mainline/` retain their file-level GPL-2.0-only notices.
-They are Linux kernel work, outside the MixOS dual grant. The cumulative source
+They are Linux kernel work, outside the Diamond dual grant. The cumulative source
 ZIP includes these adaptations and the build scripts; the upstream kernel tree
 is fetched by the build and is not bundled as a snapshot.
 
 #### Rust runtime and build components
 
-The J36 images include the MixOS Rust init and dashboard. The Alcatel r9
+The J36 images include the Diamond Rust init and dashboard. The Alcatel r9
 image includes the same Diamond dashboard with a separate board backend. These
 Rust executables link against Rust's standard library and musl. Those upstream components retain their own
 licenses (Rust standard library MIT/Apache-2.0, musl MIT). The Linux build host
@@ -111,8 +111,8 @@ previously distributed copies retain their original terms.
 
 dArkOS is in turn a Debian-based continuation of
 [ArkOS](https://github.com/christianhaitian/arkos/wiki) by christianhaitian.
-Neither dArkOS nor ArkOS endorses MixOS, is affiliated with it, or is responsible
-for it, and neither should receive MixOS bug reports.
+Neither dArkOS nor ArkOS endorses Diamond, is affiliated with it, or is responsible
+for it, and neither should receive Diamond bug reports.
 
 ---
 
@@ -131,18 +131,18 @@ retains its original file-level licenses and notices. Its source commit, importe
 file hashes, and the boundaries between imported material and new board tooling
 are recorded in that target's provenance and license files. The Android HAL and
 firmware files are source/reference inputs, not replacements for a missing
-device-specific Linux kernel. They are not relicensed by the MixOS dual grant.
+device-specific Linux kernel. They are not relicensed by the Diamond dual grant.
 
 The signed TCL/Qualcomm Firehose binary in
 `device/alcatel-9006w/firehose/prog_firehose.mbn` is an unmodified public collection
 artifact. That collection supplies no license grant for the binary. Its original
-firmware terms apply; it is outside both the MixOS dual grant and qdl's BSD license.
+firmware terms apply; it is outside both the Diamond dual grant and qdl's BSD license.
 The adjacent `evidence.json` and `SHA256SUMS` record its pinned source, original
 filename, cryptographic identity, and limits of the compatibility checks.
 
 `device/j36-ultra/mvii-board/` holds verbatim MediaTek/MVII board headers and driver
 sources, redistributed unmodified so the device tree generator can be seen to parse
-real vendor source. They are inputs, not MixOS work, and they carry whatever terms
+real vendor source. They are inputs, not Diamond work, and they carry whatever terms
 their authors set; `mvii-board/PROVENANCE.txt` records a SHA-256 for each.
 
 The extracted MVIIFlash source in `MVII/flash/` retains the original terms
@@ -150,7 +150,7 @@ in `MVII/LICENSE.md`. Original file hashes are in its provenance record.
 
 The local original J36 LK backup in `MVII/lk/stock/lk.bin` and its padded
 build artifact retain the original firmware terms. The backup is excluded
-from Git and is outside the MixOS source license. Its original local source is
+from Git and is outside the Diamond source license. Its original local source is
 `Hardware/Virtua/Standalone/lk.bin`: 248,268 bytes, including the 512-byte MTK
 header, SHA-256 `91bb0d3512ac150ddf7a816a34117f215b9444a8983135d76025ce80f93a4e06`.
 No source license or redistribution grant has been established for that binary.
@@ -172,5 +172,5 @@ this repository belongs to its respective owner, including "Microsoft", "X", "xA
 "MediaTek", "Rockchip", "Debian" and "Qt". Naming them identifies the hardware, the
 software and the parties involved; it transfers nothing.
 
-MixOS is not affiliated with or endorsed by the Debian project, MediaTek Inc.,
+Diamond is not affiliated with or endorsed by the Debian project, MediaTek Inc.,
 Rockchip, the Mozilla Foundation or the Qt Company.

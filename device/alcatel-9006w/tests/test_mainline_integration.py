@@ -124,8 +124,8 @@ class MainlineIntegrationTests(unittest.TestCase):
         self.assertFalse((self.stage / "driver-config-report.json").exists())
 
     def test_mainline_default_console_does_not_activate_the_inert_stock_uart_token(self):
-        self.assertEqual(builder.mainline_command_line("console=ttyHSL0,115200,n8 androidboot.hardware=qcom mixos.ui=off"),
-                         "androidboot.hardware=qcom mixos.ui=off console=tty0")
+        self.assertEqual(builder.mainline_command_line("console=ttyHSL0,115200,n8 androidboot.hardware=qcom diamond.ui=off"),
+                         "androidboot.hardware=qcom diamond.ui=off console=tty0")
         self.assertEqual(builder.mainline_command_line("console=tty0 quiet"), "console=tty0 quiet")
         self.assertEqual(builder.mainline_command_line("quiet"), "quiet console=tty0")
         self.assertEqual(builder.mainline_command_line("console=ttyMSM0,115200n8"), "console=tty0")
@@ -133,10 +133,10 @@ class MainlineIntegrationTests(unittest.TestCase):
     def test_mainline_console_adaptation_removes_early_uart_writers_and_preserves_values(self):
         source = ('earlyprintk console=ttyHSL0,115200,n8 earlycon=msm_serial_dm,0x78b0000 '
                   'androidboot.console=ttyHSL0 androidboot.hardware=qcom '
-                  'label="two  words" mixos.ui=off console=ttyMSM1,9600n8')
+                  'label="two  words" diamond.ui=off console=ttyMSM1,9600n8')
         self.assertEqual(builder.mainline_command_line(source),
                          'androidboot.console=ttyHSL0 androidboot.hardware=qcom '
-                         'label="two  words" mixos.ui=off console=tty0')
+                         'label="two  words" diamond.ui=off console=tty0')
         self.assertEqual(builder.mainline_command_line('earlyprintk=serial earlycon console=tty0'),
                          'console=tty0')
 

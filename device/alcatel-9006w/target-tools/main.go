@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 // Copyright (c) 2026, Cybertwip contributors.
 
-// mixos-target is an initramfs helper for the Alcatel 9006W. Its normal commands
+// diamond-target is an initramfs helper for the Alcatel 9006W. Its normal commands
 // only read bounded, named procfs/sysfs files. The separate, explicit edl
 // command is compiled to a reboot syscall only for ARM32 Linux targets.
 package main
@@ -15,18 +15,18 @@ import (
 	"runtime"
 )
 
-const usage = `Usage: mixos-target status
-       mixos-target poweroff
-       mixos-target reboot
-       mixos-target edl
-       mixos-target reboot-edl
-       mixos-target boot-keys
-       mixos-target charger-wait
-       mixos-target clock-set RFC3339
-       mixos-target apps-verify ROOT RELEASE MANIFEST_SHA256
-       mixos-target apps-verity-open DEVICE BLOCKS ROOT_HASH SALT SECTORS
-       mixos-target apps-verity-close ROOT_HASH
-       mixos-target --help
+const usage = `Usage: diamond-target status
+       diamond-target poweroff
+       diamond-target reboot
+       diamond-target edl
+       diamond-target reboot-edl
+       diamond-target boot-keys
+       diamond-target charger-wait
+       diamond-target clock-set RFC3339
+       diamond-target apps-verify ROOT RELEASE MANIFEST_SHA256
+       diamond-target apps-verity-open DEVICE BLOCKS ROOT_HASH SALT SECTORS
+       diamond-target apps-verity-close ROOT_HASH
+       diamond-target --help
 
 status      Read kernel, USB, framebuffer, input, backlight, power and RTC
             information from procfs/sysfs. No device nodes are opened.
@@ -70,17 +70,17 @@ type dependencies struct {
 }
 
 func runEntrypoint(name string, args []string, output io.Writer, deps dependencies) error {
-	if filepath.Base(name) != "mixos-status" {
+	if filepath.Base(name) != "diamond-status" {
 		return run(args, output, deps)
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		_, err := io.WriteString(output, mixosStatusUsage)
+		_, err := io.WriteString(output, diamondStatusUsage)
 		return err
 	}
 	if len(args) != 0 {
-		return fmt.Errorf("mixos-status accepts no device path or action; use mixos-status --help")
+		return fmt.Errorf("diamond-status accepts no device path or action; use diamond-status --help")
 	}
-	return printMixosStatus(output, deps)
+	return printDiamondStatus(output, deps)
 }
 
 func run(args []string, output io.Writer, deps dependencies) error {
@@ -121,7 +121,7 @@ func run(args []string, output io.Writer, deps dependencies) error {
 		return setDeviceClock(args[1], output)
 	}
 	if len(args) != 1 {
-		return fmt.Errorf("expected one command; use mixos-target --help")
+		return fmt.Errorf("expected one command; use diamond-target --help")
 	}
 	switch args[0] {
 	case "status":
@@ -221,7 +221,7 @@ func run(args []string, output io.Writer, deps dependencies) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q; use mixos-target --help", args[0])
+		return fmt.Errorf("unknown command %q; use diamond-target --help", args[0])
 	}
 }
 
@@ -239,7 +239,7 @@ func main() {
 		chargerWait:     chargerWait,
 	})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "mixos-target:", err)
+		fmt.Fprintln(os.Stderr, "diamond-target:", err)
 		os.Exit(1)
 	}
 }

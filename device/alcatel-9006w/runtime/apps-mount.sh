@@ -29,7 +29,7 @@ case "$#:${1:-}" in
             exit 2
         fi
         BUSYBOX="$ROOT/mock-busybox"
-        WAIT_ATTEMPTS=${MIXOS_APPS_TEST_WAIT:-0}
+        WAIT_ATTEMPTS=${DIAMOND_APPS_TEST_WAIT:-0}
         case "$WAIT_ATTEMPTS" in
             [0-5]) ;;
             *) printf 'apps-mount: fixture wait must be 0 to 5.\n' >&2; exit 2 ;;
@@ -41,9 +41,9 @@ esac
 SYSFS="$ROOT/sys"
 DEV="$ROOT/dev"
 MOUNTS="$ROOT/proc/mounts"
-CONFIG="$ROOT/etc/mixos-apps.conf"
-MOUNTPOINT="$ROOT/run/mixos-apps"
-TARGET="$ROOT/opt/mixos"
+CONFIG="$ROOT/etc/diamond-apps.conf"
+MOUNTPOINT="$ROOT/run/diamond-apps"
+TARGET="$ROOT/opt/diamond"
 work=
 mounted=0
 bound=0
@@ -63,7 +63,7 @@ cleanup() {
             "$BUSYBOX" umount "$MOUNTPOINT" || log 'Could not detach the read-only apps filesystem.'
         fi
         if [ "$verity_open" -eq 1 ]; then
-            "$ROOT/sbin/mixos-target" apps-verity-close "$verity_root_hash" || log 'Could not remove the apps verity mapping.'
+            "$ROOT/sbin/diamond-target" apps-verity-close "$verity_root_hash" || log 'Could not remove the apps verity mapping.'
         fi
         log 'Apps were not activated. Embedded Diamond and the USB console remain available.'
     fi
@@ -251,13 +251,13 @@ is_readonly_mount() {
 verify_release() {
     # Use the trusted helper from the boot ramdisk, never an executable from
     # the apps image before its complete file and link inventory is verified.
-    "$ROOT/sbin/mixos-target" apps-verify "$MOUNTPOINT" "$release_id" "$manifest_sha256" 2>&1
+    "$ROOT/sbin/diamond-target" apps-verify "$MOUNTPOINT" "$release_id" "$manifest_sha256" 2>&1
 }
 
 main() {
     read_config || return 1
-    if [ -e "$ROOT/etc/mixos/device-layout.json" ] || [ -L "$ROOT/etc/mixos/device-layout.json" ]; then
-        "$BUSYBOX" timeout 15 "$ROOT/sbin/mixos-target" layout-check || {
+    if [ -e "$ROOT/etc/diamond/device-layout.json" ] || [ -L "$ROOT/etc/diamond/device-layout.json" ]; then
+        "$BUSYBOX" timeout 15 "$ROOT/sbin/diamond-target" layout-check || {
             fail 'Live board/GPT does not match the portable device model.'
             return 1
         }
@@ -287,14 +287,14 @@ main() {
         fi
     done
     "$BUSYBOX" mkdir -p "$MOUNTPOINT" "$TARGET" || return 1
-    work=$("$BUSYBOX" mktemp -d "$ROOT/run/mixos-apps-check.XXXXXX") || return 1
+    work=$("$BUSYBOX" mktemp -d "$ROOT/run/diamond-apps-check.XXXXXX") || return 1
     "$BUSYBOX" find "$MOUNTPOINT" -mindepth 1 -maxdepth 1 -print >"$work/existing" || return 1
     if [ -s "$work/existing" ]; then
         fail 'Apps staging mount point is not empty; its contents were preserved.'
         return 1
     fi
     if [ -n "$verity_data_blocks" ]; then
-        mapped=$("$ROOT/sbin/mixos-target" apps-verity-open "$device" "$verity_data_blocks" \
+        mapped=$("$ROOT/sbin/diamond-target" apps-verity-open "$device" "$verity_data_blocks" \
             "$verity_root_hash" "$verity_salt" "$num_sectors") || {
             fail 'Boot-pinned verity activation failed; raw mount is prohibited.'
             return 1
@@ -320,15 +320,15 @@ main() {
         [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
         [ "$("$BUSYBOX" stat -c %s "$marker")" = 65 ] || return 1
         [ "$("$BUSYBOX" cat "$marker")" = "$release_id" ] || return 1
-        [ -d "$MOUNTPOINT/opt/mixos" ] && [ ! -L "$MOUNTPOINT/opt" ] &&
-            [ ! -L "$MOUNTPOINT/opt/mixos" ] || return 1
+        [ -d "$MOUNTPOINT/opt/diamond" ] && [ ! -L "$MOUNTPOINT/opt" ] &&
+            [ ! -L "$MOUNTPOINT/opt/diamond" ] || return 1
     else
         log 'Legacy image: full SHA-256 verification required.'
         verify_release || return 1
     fi
-    "$BUSYBOX" mount -o bind "$MOUNTPOINT/opt/mixos" "$TARGET" || return 1
+    "$BUSYBOX" mount -o bind "$MOUNTPOINT/opt/diamond" "$TARGET" || return 1
     bound=1
-    "$BUSYBOX" mount -o remount,bind,ro,nodev,nosuid "$MOUNTPOINT/opt/mixos" "$TARGET" || return 1
+    "$BUSYBOX" mount -o remount,bind,ro,nodev,nosuid "$MOUNTPOINT/opt/diamond" "$TARGET" || return 1
     if ! is_readonly_mount "$TARGET"; then
         fail 'The apps bind mount did not retain the requested read-only restrictions.'
         return 1

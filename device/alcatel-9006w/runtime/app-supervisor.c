@@ -40,10 +40,10 @@
 #include "../../j36-ultra/tools/debug-app.h"
 
 #ifndef DIAMOND_RUNTIME_ROOT
-#define DIAMOND_RUNTIME_ROOT "/opt/mixos/runtime"
+#define DIAMOND_RUNTIME_ROOT "/opt/diamond/runtime"
 #endif
 #define RUNTIME DIAMOND_RUNTIME_ROOT
-#define SESSION "/run/mixos-app/session"
+#define SESSION "/run/diamond-app/session"
 #define APP_UID 65534
 #define NATIVE_UID 1000
 #define POLKIT_UID 103
@@ -119,7 +119,7 @@ static void fail_message(const char *format, ...) {
     va_start(arguments, format);
     vsnprintf(failure, sizeof failure, format, arguments);
     va_end(arguments);
-    fprintf(stderr, "mixos-app: %s\n", failure);
+    fprintf(stderr, "diamond-app: %s\n", failure);
 }
 
 static void kmsg_fragment(int fd, const char *label, const unsigned char *bytes, size_t count) {
@@ -330,10 +330,10 @@ static int shared_runtime(bool service) {
             bind_mount("/dev", RUNTIME "/dev", false) ||
             mount("tmpfs", RUNTIME "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=32m")) return -1;
     } else {
-        const char *home_source = native_app() ? "/run/mixos-data/native" : "/run/mixos-data/apps";
-        const char *home_target = native_app() ? RUNTIME "/home/diamond" : RUNTIME "/home/mixos";
+        const char *home_source = native_app() ? "/run/diamond-data/native" : "/run/diamond-data/apps";
+        const char *home_target = native_app() ? RUNTIME "/home/diamond" : RUNTIME "/home/diamond-app";
         if (!debug_id && !camera_app() && strcmp(app_id,"android") && strcmp(app_id,"box86") && (bind_mount(home_source, home_target, false) ||
-            bind_mount("/run/mixos-data/media", RUNTIME "/storage/Device", false))) return -1;
+            bind_mount("/run/diamond-data/media", RUNTIME "/storage/Device", false))) return -1;
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false) ||
             bind_mount(SESSION "/scanout", RUNTIME "/tmp/scanout", false) ||
             bind_mount(SESSION "/x11", RUNTIME "/tmp/.X11-unix", false) ||
@@ -354,15 +354,15 @@ static int shared_runtime(bool service) {
         }
         if (!strcmp(app_id,"xbox")) {
             if (new_directory(RUNTIME "/tmp/xbox-credentials",0700,0)) return -1;
-            if (storage_ready("/run/mixos-storage-kind",0)) {
+            if (storage_ready("/run/diamond-storage-kind",0)) {
                 char kind[8]={0};
-                int marker=open("/run/mixos-storage-kind",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+                int marker=open("/run/diamond-storage-kind",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
                 ssize_t count=marker<0?-1:read(marker,kind,sizeof kind-1);
                 if(marker>=0)close(marker);
                 if(count==5&&!memcmp(kind,"emmc\n",5))
-                    xbox_credentials=diamond_bind_xbox_credentials("/run/mixos-data/system",RUNTIME "/tmp/xbox-credentials",APP_UID,true);
+                    xbox_credentials=diamond_bind_xbox_credentials("/run/diamond-data/system",RUNTIME "/tmp/xbox-credentials",APP_UID,true);
                 else if(count==4&&!memcmp(kind,"ram\n",4))
-                    xbox_credentials=diamond_bind_xbox_credentials("/run/mixos-data/system",RUNTIME "/tmp/xbox-credentials",APP_UID,false);
+                    xbox_credentials=diamond_bind_xbox_credentials("/run/diamond-data/system",RUNTIME "/tmp/xbox-credentials",APP_UID,false);
             }
             fprintf(stderr,"Xbox: %s\n",xbox_credentials?"private credential storage ready":"verified credential storage unavailable; temporary sign-in only");
         }
@@ -412,7 +412,7 @@ static int shared_runtime(bool service) {
 static void environment(uid_t uid) {
     clearenv();
     setenv("PATH", "/usr/bin:/usr/sbin:/bin:/sbin", 1);
-    const char *home = uid == NATIVE_UID ? "/home/diamond" : "/home/mixos";
+    const char *home = uid == NATIVE_UID ? "/home/diamond" : "/home/diamond-app";
     setenv("HOME", home, 1); setenv("TMPDIR", "/tmp", 1);
     setenv("LANG", "C.UTF-8", 1); setenv("LC_ALL", "C.UTF-8", 1);
     setenv("DISPLAY", display_name, 1);
@@ -435,7 +435,7 @@ static void environment(uid_t uid) {
     setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt", 1);
 }
 static void child_error(const char *role, const char *operation) {
-    fprintf(stderr, "mixos-app: %s %s failed: %s\n", role, operation, strerror(errno));
+    fprintf(stderr, "diamond-app: %s %s failed: %s\n", role, operation, strerror(errno));
     _exit(126);
 }
 static int debug_exec(void) {
@@ -446,7 +446,7 @@ static int debug_exec(void) {
     }
     if (setenv("HOME","/tmp/home",1)||setenv("XDG_CONFIG_HOME","/tmp/home/config",1)||
         setenv("XDG_DATA_HOME","/tmp/home/data",1)||setenv("XDG_CACHE_HOME","/tmp/home/cache",1)||
-        setenv("MIXOS_DEBUG_APP_ID",debug_id,1)) return -1;
+        setenv("DIAMOND_DEBUG_APP_ID",debug_id,1)) return -1;
     // Reopen from the private mount (original userdata descriptor remains
     // on a noexec mount) and compare with the pinned package entry.
     int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
@@ -614,8 +614,8 @@ static bool wait_session_bus(int fd, pid_t session_bus, pid_t xvfb, pid_t input)
     return false;
 }
 static int prepare_session(void) {
-    if (directory("/run/mixos-app", 0700, 0)) return -1;
-    int lock = open("/run/mixos-app/lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (directory("/run/diamond-app", 0700, 0)) return -1;
+    int lock = open("/run/diamond-app/lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) return -1;
     // Retain the lock in this supervisor, but never in its exec'd children.
     struct stat st;
@@ -635,7 +635,7 @@ static int prepare_session(void) {
 
 static int control_open(void) {
     struct sockaddr_un address = {.sun_family = AF_UNIX};
-    strcpy(address.sun_path, "/run/mixos-app/control.sock");
+    strcpy(address.sun_path, "/run/diamond-app/control.sock");
     unlink(address.sun_path);
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
@@ -660,7 +660,7 @@ static void control_poll(void) {
     close(client);
 }
 static int wait_session_stopped(void) {
-    int fd = open("/run/mixos-app/lock", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int fd = open("/run/diamond-app/lock", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return errno == ENOENT ? 0 : 1;
     struct stat st;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != 0) { close(fd); return 1; }
@@ -671,13 +671,13 @@ static int wait_session_stopped(void) {
         usleep(20000);
     } while (now_ms() < deadline);
     close(fd);
-    fprintf(stderr, "mixos-app: application shutdown did not finish before its deadline\n");
+    fprintf(stderr, "diamond-app: application shutdown did not finish before its deadline\n");
     return 1;
 }
 static int stop_session(void) {
     if (geteuid() != 0) return 1;
     struct sockaddr_un address = {.sun_family = AF_UNIX};
-    strcpy(address.sun_path, "/run/mixos-app/control.sock");
+    strcpy(address.sun_path, "/run/diamond-app/control.sock");
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return 1;
     if (connect(fd, (struct sockaddr *)&address, sizeof address)) {
@@ -699,7 +699,7 @@ static int launch(void) {
     session_owned = true;
     if ((control_fd = control_open()) < 0 || shared_runtime(false)) {
         fail_message("Prepare application runtime failed: %s", strerror(errno)); save_failure(false, false);
-        unlink("/run/mixos-app/control.sock");
+        unlink("/run/diamond-app/control.sock");
         if (control_fd >= 0) close(control_fd);
         close(lock); return 1;
     }
@@ -733,7 +733,7 @@ static int launch(void) {
             if (reaped==0) usleep(20000);
         }
         if (waitpid(-1,&done_status,WNOHANG)==0) kill(-outer_pid,SIGKILL);
-        unlink("/run/mixos-app/control.sock"); close(control_fd); close(lock); return status;
+        unlink("/run/diamond-app/control.sock"); close(control_fd); close(lock); return status;
     }
     char geometry[40], w[16], h[16];
     snprintf(geometry, sizeof geometry, "%ux%ux24", width, height);
@@ -741,7 +741,7 @@ static int launch(void) {
     int notify[2];
     if (pipe2(notify, O_CLOEXEC | O_NONBLOCK)) {
         fail_message("Xvfb readiness pipe failed: %s", strerror(errno)); save_failure(false, false);
-        unlink("/run/mixos-app/control.sock"); close(control_fd); close(lock); return 1;
+        unlink("/run/diamond-app/control.sock"); close(control_fd); close(lock); return 1;
     }
     char notify_number[16]; snprintf(notify_number, sizeof notify_number, "%d", notify[1]);
     char *xargv[] = {"/usr/bin/Xvfb", "-displayfd", notify_number, "-screen", "0", geometry, "-fbdir", "/tmp/scanout",
@@ -753,7 +753,7 @@ static int launch(void) {
     close(notify[0]);
     uint64_t deadline;
     if (!display_ready) goto cleanup;
-    fprintf(stderr, "mixos-app: Xvfb initialized display %s (%ux%u)\n", display_name, width, height);
+    fprintf(stderr, "diamond-app: Xvfb initialized display %s (%ux%u)\n", display_name, width, height);
     char *iargv[] = {"/usr/bin/diamond-app-input", "--socket", "/tmp/bridge/input.sock",
                      "--ready", "/tmp/bridge/input-ready", "--width", w, "--height", h,
                      (native_app() || camera_app() || debug_id || !strcmp(app_id,"android") || !strcmp(app_id,"box86")) ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
@@ -787,14 +787,14 @@ static int launch(void) {
                            !strcasecmp(media_ext, ".avi") || !strcasecmp(media_ext, ".mov") ||
                            !strcasecmp(media_ext, ".webm") || !strcasecmp(media_ext, ".m4v") ||
                            !strcasecmp(media_ext, ".mpeg") || !strcasecmp(media_ext, ".mpg"));
-    char *media_music[] = {"/usr/bin/mixos-music", "/tmp/selected", w, h, selected_name, NULL};
-    char *media_video[] = {"/usr/bin/mixos-video", "/tmp/selected", w, h, selected_name, NULL};
+    char *media_music[] = {"/usr/bin/diamond-music", "/tmp/selected", w, h, selected_name, NULL};
+    char *media_video[] = {"/usr/bin/diamond-video", "/tmp/selected", w, h, selected_name, NULL};
     char *media_fallback[] = {"/usr/bin/ffplay", "-noborder", "-autoexit", "-x", w, "-y", h, "/tmp/selected", NULL};
     char **media = music_media ? media_music : visual_media ? media_video : media_fallback;
     char *games[] = {"/tmp/selected", NULL};
-    char script[128]; snprintf(script, sizeof script, "/opt/mixos/libexec/%s.py", app_id);
+    char script[128]; snprintf(script, sizeof script, "/opt/diamond/libexec/%s.py", app_id);
     char *native[] = {"/usr/bin/python3", script, NULL};
-    char *camera[] = {"/usr/bin/python3", "/opt/mixos/bin/diamond-camera.py", NULL};
+    char *camera[] = {"/usr/bin/python3", "/opt/diamond/bin/diamond-camera.py", NULL};
     char *android[] = {"/opt/diamond-apk/bin/apk-starter", NULL};
     char *box86[] = {"/opt/diamond-apk/bin/diamond-box86", NULL};
     char **command = camera_app() ? camera : !strcmp(app_id,"box86") ? box86 : !strcmp(app_id,"android") ? android : native_app() ? native :
@@ -823,7 +823,7 @@ static int launch(void) {
     FILE *ready = fopen(SESSION "/ready", "wx");
     if (!ready) { fail_message("Application readiness marker failed: %s", strerror(errno)); goto cleanup; }
     fprintf(ready, "%ld\n", (long)outer_pid); fclose(ready);
-    fprintf(stderr, "mixos-app: %s running on private %ux%u X11 display\n", app_id, width, height);
+    fprintf(stderr, "diamond-app: %s running on private %ux%u X11 display\n", app_id, width, height);
     for (;;) {
         control_poll();
         int child_status;
@@ -847,7 +847,7 @@ cleanup:
     if (status && failure[0]) save_failure(xvfb > 0, input > 0);
     unlink(SESSION "/ready");
     unlink(SESSION "/debug-pid");
-    unlink("/run/mixos-app/control.sock");
+    unlink("/run/diamond-app/control.sock");
     if (control_fd >= 0) close(control_fd);
     // This process owns its group, established in main. The dashboard's group
     // is never signalled. Subreaper + PDEATHSIG also cover ordinary child exits.
@@ -878,7 +878,7 @@ static int modem_udev_rules(void) {
 }
 static int service(int argc, char **argv) {
     const char *binary = service_binary(argv[0]);
-    if (!binary) { fprintf(stderr, "mixos-app: unknown service\n"); return 2; }
+    if (!binary) { fprintf(stderr, "diamond-app: unknown service\n"); return 2; }
     if (shared_runtime(true)) { perror("Prepare service runtime"); return 1; }
     if (!strcmp(argv[0], "systemd-udevd") && modem_udev_rules()) {
         perror("Prepare modem-only udev rules"); return 1;
@@ -886,20 +886,20 @@ static int service(int argc, char **argv) {
     if (chroot(RUNTIME) || chdir("/")) { perror("Enter service runtime"); return 1; }
     environment(0); unsetenv("DISPLAY"); unsetenv("DBUS_SESSION_BUS_ADDRESS");
     if (!strcmp(argv[0], "diamond-services")) {
-        if (argc != 1) { fprintf(stderr, "mixos-app: diamond-services accepts no additional arguments\n"); return 2; }
-        char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/services.py", "--daemon", NULL};
+        if (argc != 1) { fprintf(stderr, "diamond-app: diamond-services accepts no additional arguments\n"); return 2; }
+        char *command[] = {"/usr/bin/python3", "/opt/diamond/libexec/services.py", "--daemon", NULL};
         execv(command[0], command);
     } else if (!strcmp(argv[0], "diamond-diagnostics")) {
         if (argc != 1) return 2;
-        char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/modem_diagnostics.py", NULL};
+        char *command[] = {"/usr/bin/python3", "/opt/diamond/libexec/modem_diagnostics.py", NULL};
         execv(command[0], command);
     } else if (!strcmp(argv[0], "diamond-sim-prepare")) {
         if (argc != 2 || (strcmp(argv[1], "prepare") && strcmp(argv[1], "status"))) return 2;
-        char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/sim_prepare.py", argv[1], NULL};
+        char *command[] = {"/usr/bin/python3", "/opt/diamond/libexec/sim_prepare.py", argv[1], NULL};
         execv(command[0], command);
     } else if (!strcmp(argv[0], "diamond-audio")) {
         if (!audio_arguments(argc - 1, argv + 1)) return 2;
-        char *command[] = {"/usr/bin/python3", "/opt/mixos/libexec/audio.py", argv[1], argc == 3 ? argv[2] : NULL, NULL};
+        char *command[] = {"/usr/bin/python3", "/opt/diamond/libexec/audio.py", argv[1], argc == 3 ? argv[2] : NULL, NULL};
         execv(command[0], command);
     } else if (!strcmp(argv[0], "systemd-udevd")) {
         if (argc != 1) return 2;
@@ -932,7 +932,7 @@ int main(int argc, char **argv) {
     bool plan = argc > 1 && !strcmp(argv[1], "--plan");
     if (plan) { argc--; argv++; }
     if (argc == 2 && !strcmp(argv[1], "stop")) return plan ? 0 : stop_session();
-    if (argc < 3) { fprintf(stderr, "Usage: mixos-app launch APP [FILE] --width W --height H | service NAME [ARGS] | debug-launch ID W H -- [ARGS]\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "Usage: diamond-app launch APP [FILE] --width W --height H | service NAME [ARGS] | debug-launch ID W H -- [ARGS]\n"); return 2; }
     if (!strcmp(argv[1], "service")) {
         if (!service_binary(argv[2]) || (!strcmp(argv[2], "diamond-services") && argc != 3) ||
             (!strcmp(argv[2], "polkitd") && argc != 3) ||
@@ -941,7 +941,7 @@ int main(int argc, char **argv) {
             (!strcmp(argv[2], "diamond-audio") && !audio_arguments(argc - 3, argv + 3)) ||
             (!strcmp(argv[2], "diamond-sim-prepare") && (argc != 4 || (strcmp(argv[3], "prepare") && strcmp(argv[3], "status"))))) return 2;
         if (plan) { printf("service=%s binary=%s uid=%u\n", argv[2], service_binary(argv[2]), !strcmp(argv[2], "polkitd") ? POLKIT_UID : 0); return 0; }
-        if (geteuid() != 0) { fprintf(stderr, "mixos-app: service commands require root\n"); return 1; }
+        if (geteuid() != 0) { fprintf(stderr, "diamond-app: service commands require root\n"); return 1; }
         return service(argc - 2, argv + 2);
     }
     const char *file = NULL;
@@ -962,16 +962,16 @@ int main(int argc, char **argv) {
     if (width < 320 || height < 200 || width > 1920 || height > 1200 || width < height) return 2;
     bool needs_file = !strcmp(app_id, "media") || !strcmp(app_id, "games");
     if (file && strncmp(file, "/storage/Device/", 16)) return 2;
-    if (needs_file != (file != NULL)) { fprintf(stderr, "mixos-app: media/games require one selected file\n"); return 2; }
+    if (needs_file != (file != NULL)) { fprintf(stderr, "diamond-app: media/games require one selected file\n"); return 2; }
     gamepad = !strcmp(app_id, "xbox") || !strcmp(app_id, "games");
     if (plan&&debug_id) {
         printf("app=usb-debug id=%s width=%u height=%u uid=%u argv=%d\n",debug_id,width,height,APP_UID,argc-6);
         return 0;
     }
     if (plan) { printf("app=%s width=%u height=%u uid=%u gamepad=%u file=%s\n", app_id, width, height, native_app() ? NATIVE_UID : APP_UID, gamepad, file ? "selected" : "none"); return 0; }
-    if (geteuid() != 0) { fprintf(stderr, "mixos-app: launch supervisor requires root\n"); return 1; }
-    if (access("/run/mixos-shutdown", F_OK) == 0 || !storage_ready("/run/mixos-storage-kind", 0)) {
-        fprintf(stderr, "mixos-app: application storage is not prepared or shutdown is in progress; inspect /run/diagnostics/storage.log\n");
+    if (geteuid() != 0) { fprintf(stderr, "diamond-app: launch supervisor requires root\n"); return 1; }
+    if (access("/run/diamond-shutdown", F_OK) == 0 || !storage_ready("/run/diamond-storage-kind", 0)) {
+        fprintf(stderr, "diamond-app: application storage is not prepared or shutdown is in progress; inspect /run/diagnostics/storage.log\n");
         return 1;
     }
     if (debug_id && debug_prepare()) {perror("Open installed USB Debug application");return 1;}

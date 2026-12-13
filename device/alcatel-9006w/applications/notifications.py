@@ -25,7 +25,7 @@ import uuid
 
 from device_api import DeviceError, MM, MP, MODEM, number, text
 
-SOCKET_PATH = Path("/run/mixos-services/notifications.sock")
+SOCKET_PATH = Path("/run/diamond-services/notifications.sock")
 MAX_REQUEST = 8192
 MAX_RESPONSE = 65536
 REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,64}\Z")

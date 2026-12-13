@@ -139,7 +139,7 @@ class DeviceModelTests(unittest.TestCase):
             runtime.archive_entries(binary, None, None, usb_stack="configfs", device=DEFAULT)
         entries = {name: data for name, data, _ in runtime.archive_entries(
             binary, None, None, target_helper=binary, usb_stack="configfs", device=DEFAULT)}
-        self.assertEqual(json.loads(entries["etc/mixos/device-layout.json"]), runtime_layout(self.model))
+        self.assertEqual(json.loads(entries["etc/diamond/device-layout.json"]), runtime_layout(self.model))
         self.assertNotIn("etc/diamond-bootlog.json", entries)
 
     def test_normal_board_build_needs_no_capture_or_stock_image(self):

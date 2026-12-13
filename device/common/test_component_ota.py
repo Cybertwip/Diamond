@@ -124,7 +124,7 @@ class OTATests(unittest.TestCase):
                 f.writestr("release.json", json.dumps({"board": "j36-ultra", "images": {
                     label: {"filename": filename, "size_bytes": item["size"], "sha256": item["sha256"]}
                     for label, filename, item in [("diamond", "boot.img", boot),
-                                                   ("apps", "mixos-apps.img", apps)]}}))
+                                                   ("apps", "diamond-apps.img", apps)]}}))
                 f.writestr("SHA256SUMS", "fixture; checked by actual native preflight")
                 f.writestr("MVIIFlash.bin", "mock loader")
             contents = meta.getvalue()
@@ -147,7 +147,7 @@ class OTATests(unittest.TestCase):
                 calls.append(cmd)
                 stage = Path(cmd[cmd.index("--package")+1])
                 self.assertEqual((stage/"boot.img").read_bytes(), updated)
-                self.assertFalse((stage/"mixos-apps.img").exists())
+                self.assertFalse((stage/"diamond-apps.img").exists())
                 self.assertEqual((stage/"MVIIFlash.bin").read_bytes(), b"mock loader")
 
             args = ["j36-ultra", "--feed-dir", str(feed_dir), "--installed", str(root/"latest.json"),

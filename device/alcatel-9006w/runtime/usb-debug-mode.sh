@@ -3,7 +3,7 @@
 # Sourced only by the single USB-mode owner. No USB request starts a shell.
 DEBUG_GADGET=$G/diamond-debug
 DEBUG_RUN=$RUN/diamond-usb-debug
-DEBUG_STORE=$RUN/mixos-data/system/usb-debug
+DEBUG_STORE=$RUN/diamond-data/system/usb-debug
 DEBUG_HELPER=$RUNTIME/usr/bin/diamond-usb-debug
 DEBUG_PID=
 DEBUG_OWNED=0
@@ -14,16 +14,16 @@ debug_dir() {
 }
 
 debug_prepare_store() {
-    [ "$("$BB" cat "$RUN/mixos-storage-kind" 2>/dev/null)" = emmc ] || return 1
-    disk=$("$BB" cat "$RUN/mixos-data/volume-device" 2>/dev/null) || return 1
+    [ "$("$BB" cat "$RUN/diamond-storage-kind" 2>/dev/null)" = emmc ] || return 1
+    disk=$("$BB" cat "$RUN/diamond-data/volume-device" 2>/dev/null) || return 1
     case "$disk" in /dev/mmcblk0p*) ;; *) return 1;; esac
     # Verify the exact root of the dedicated bind, never the Android mount or
     # RAM fallback. Require the active mount itself to be read/write ext4.
-    "$BB" awk -v p="$RUN/mixos-data/system" -v d="$disk" '
+    "$BB" awk -v p="$RUN/diamond-data/system" -v d="$disk" '
       $5 == p { seen++; if ($4 == "/Diamond/system" && $6 ~ /(^|,)rw(,|$)/)
         for (i=7;i<NF-2;i++) if ($i == "-" && $(i+1) == "ext4" && $(i+2) == d) good++ }
       END {exit !(seen == 1 && good == 1)}' /proc/self/mountinfo || return 1
-    [ "$("$BB" stat -c '%u:%a' "$RUN/mixos-data/system")" = 0:700 ] &&
+    [ "$("$BB" stat -c '%u:%a' "$RUN/diamond-data/system")" = 0:700 ] &&
         debug_dir "$DEBUG_STORE" 700 &&
         debug_dir "$DEBUG_STORE/apps" 755 &&
         debug_dir "$DEBUG_STORE/files" 770 &&

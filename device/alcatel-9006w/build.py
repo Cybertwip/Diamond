@@ -23,7 +23,7 @@ from safe_output import check_output_paths, write_atomic
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 MODEL_DEFCONFIGS = ("lineage_9006w_defconfig", "cyanogenmod_9006W_defconfig")
-CONFIG_FRAGMENTS = ("mixos.config", "msm8916-drivers.config", "msm8916-modem.config")
+CONFIG_FRAGMENTS = ("diamond.config", "msm8916-drivers.config", "msm8916-modem.config")
 RUNTIME_SYMBOLS = ("CONFIG_DEVTMPFS", "CONFIG_TMPFS", "CONFIG_VT", "CONFIG_TTY",
                    "CONFIG_SERIAL_MSM_HSL", "CONFIG_SERIAL_MSM_HSL_CONSOLE",
                    "CONFIG_USB_GADGET", "CONFIG_USB_G_ANDROID", "CONFIG_USB_F_ACM",
@@ -466,7 +466,7 @@ def run(command: list[str], **kwargs) -> None:
 def build_target_helper(args, inputs: list[Path]) -> Path:
     """Cross-compile only this small stdlib module; never run an ARM executable."""
     source = HERE / "target-tools"
-    destination = args.stage / "mixos-target"
+    destination = args.stage / "diamond-target"
     check_output_paths([destination], inputs + [source])
     executable = shutil.which(args.go)
     if executable is None:
@@ -482,7 +482,7 @@ def build_target_helper(args, inputs: list[Path]) -> Path:
     # Go's -o writes only into a fresh staging directory. Atomic publication
     # below does not truncate a file behind a destination symlink/hardlink.
     with tempfile.TemporaryDirectory(prefix="target-tools-", dir=args.stage) as temporary:
-        built = Path(temporary) / "mixos-target"
+        built = Path(temporary) / "diamond-target"
         run([executable, "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w",
              "-o", str(built), "."], cwd=source, env=env)
         check_output_paths([destination], inputs + [source])
@@ -565,7 +565,7 @@ def main() -> int:
     p.add_argument("--firmware-profile", type=Path, help="Capture-bound OEM firmware profile")
     p.add_argument("--storage-profile", type=Path, help="Capture-bound existing userdata profile")
     p.add_argument("--with-target-tools", action="store_true", help="Cross-build the static status/explicit EDL helper when generating a BusyBox ramdisk (enabled by make alcatel-pixi7)")
-    p.add_argument("--target-helper", type=Path, default=env_path("ALCATEL_TARGET_HELPER"), help="Use this prebuilt static mixos-target instead of cross-building; must match the kernel architecture")
+    p.add_argument("--target-helper", type=Path, default=env_path("ALCATEL_TARGET_HELPER"), help="Use this prebuilt static diamond-target instead of cross-building; must match the kernel architecture")
     p.add_argument("--bootlog-config", type=Path, help="Validated read-only recovery profile for the reserved BOOT log tail")
     p.add_argument("--go", default=os.environ.get("GO", "go"), help="Go compiler for --with-target-tools; no module downloads are needed")
     p.add_argument("--dt-image", type=Path, default=env_path("ALCATEL_DT_IMAGE"), help="Matching QCDT or raw .dtb; captured stock QCDT is reused with its stock kernel")
@@ -600,7 +600,7 @@ def main() -> int:
         if not args.kernel_only and args.busybox:
             package_outputs.append(stage / "initramfs.cpio.gz")
             if args.with_target_tools and args.target_helper is None:
-                package_outputs.append(stage / "mixos-target")
+                package_outputs.append(stage / "diamond-target")
         preflight_build_outputs(stage, inputs, bool(args.kernel_source),
                                 package_outputs)
         for path in (args.ramdisk, args.busybox, args.dt_image, args.target_helper, args.dashboard, args.apps_config, args.bootlog_config,
@@ -734,7 +734,7 @@ def main() -> int:
                                if args.busybox and args.target_helper else None,
                            "diamond_ui_included": bool(args.dashboard) if args.busybox else None,
                            "dashboard_sha256": hashlib.sha256(args.dashboard.read_bytes()).hexdigest() if args.dashboard else None,
-                           "dashboard_path": "/opt/mixos/bin/dashboard" if args.dashboard else None,
+                           "dashboard_path": "/opt/diamond/bin/dashboard" if args.dashboard else None,
                            "apps_mount_config_sha256": hashlib.sha256(args.apps_config.read_bytes()).hexdigest() if args.apps_config else None,
                            "apps_mount_mode": "ro,noload,nodev,nosuid" if args.apps_config else None,
                            "settings_storage": "existing-userdata-with-ram-fallback" if args.application_supervisor else "ram" if args.dashboard else None,

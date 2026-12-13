@@ -522,5 +522,5 @@ static struct platform_driver j36_wifi_driver = {
 module_platform_driver(j36_wifi_driver);
 
 MODULE_DESCRIPTION("J36 Ultra MT6592 CONSYS Wi-Fi bring-up (power, BTIF/STP/WMT, ROM patches, WLAN firmware)");
-MODULE_AUTHOR("MixOS / PowerEngine integration");
+MODULE_AUTHOR("Diamond / PowerEngine integration");
 MODULE_LICENSE("GPL");

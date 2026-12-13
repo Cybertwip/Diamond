@@ -15,13 +15,13 @@ import release_package
 
 IMAGES = {
     "alcatel-pixi7": ("splash.img", "prog_firehose.mbn", "firehose"),
-    "j36-ultra": ("mixos-lk.img", "MVIIFlash.bin", "mvii-feed"),
+    "j36-ultra": ("diamond-lk.img", "MVIIFlash.bin", "mvii-feed"),
 }
 
 
 def bundle(board: str, package: Path, output: Path) -> None:
     splash, loader, kind = IMAGES[board]
-    roles = {"diamond": "boot.img", "apps": "mixos-apps.img", "splash": splash}
+    roles = {"diamond": "boot.img", "apps": "diamond-apps.img", "splash": splash}
     allowed = set(roles.values()) | {loader, "release.json", "firmware-version.txt", "SHA256SUMS"}
     require = release_package.require
     require(package.is_dir() and not package.is_symlink(), "package is not a regular directory")

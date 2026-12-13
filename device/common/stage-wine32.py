@@ -25,9 +25,9 @@ WINE_VERSION = "10.0~repack-6"
 KEY = HERE.parent / "alcatel-9006w/keys/debian-archive-keyring.gpg"
 KEY_SHA256 = "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017"
 TREES = ("usr/lib/wine", "usr/lib/i386-linux-gnu", "usr/share/wine")
-RECEIPT = "opt/mixos/wine32-debian-packages.json"
-LICENSES = "opt/mixos/licenses/wine32"
-SQUASHFS = "opt/mixos/wine32-runtime.squashfs"
+RECEIPT = "opt/diamond/wine32-debian-packages.json"
+LICENSES = "opt/diamond/licenses/wine32"
+SQUASHFS = "opt/diamond/wine32-runtime.squashfs"
 MAX_BYTES = 1024**3
 MAX_FILES = 20000
 

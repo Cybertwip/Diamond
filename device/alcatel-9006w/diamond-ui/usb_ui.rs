@@ -4,12 +4,12 @@ use super::{bounded_text,view,Screen,Gamepad,Rect,Touch,Event,text_width};
 use super::input::ContactPoint;
 use view::{GamepadProtocol,USB_MODES};
 use std::{fs,io,time::{Duration,Instant}};
-const REQUEST:&str="/run/mixos-usb-mode-request";
-const PAD:&str="/run/mixos-usb-touch-pad";
-const STATE:&str="/run/mixos-usb-mode-state";
-const ATTACH:&str="/run/mixos-usb-attachment";
-const DEBUG_AVAILABLE:&str="/run/mixos-usb-debug-available";
-const ERROR:&str="/run/mixos-usb-mode-error";
+const REQUEST:&str="/run/diamond-usb-mode-request";
+const PAD:&str="/run/diamond-usb-touch-pad";
+const STATE:&str="/run/diamond-usb-mode-state";
+const ATTACH:&str="/run/diamond-usb-attachment";
+const DEBUG_AVAILABLE:&str="/run/diamond-usb-debug-available";
+const ERROR:&str="/run/diamond-usb-mode-error";
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Hit{Mode(usize),Close,Standard}
 pub struct Change{pub changed:bool,pub notice:Option<String>}

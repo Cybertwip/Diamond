@@ -14,7 +14,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_R11, UC_ARM_REG_R12,
 )
 
-lk = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("build/stage/lk/mixos-lk.elf")
+lk = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("build/stage/lk/diamond-lk.elf")
 nm = os.environ.get("LLVM_NM") or shutil.which("llvm-nm") or "nm"
 symbols = {v[2]: int(v[0], 16) for line in subprocess.check_output(
     [nm, "-n", str(lk)], text=True).splitlines() if len(v := line.split()) == 3}

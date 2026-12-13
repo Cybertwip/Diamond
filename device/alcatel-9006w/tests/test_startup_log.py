@@ -24,7 +24,7 @@ class StartupLogTests(unittest.TestCase):
         self.kmsg = self.root / "dev/kmsg"
         self.calls = self.root / "calls.jsonl"
         self.put("dev/kmsg", b"")
-        self.put("etc/mixos-usb-stack", b"configfs\n")
+        self.put("etc/diamond-usb-stack", b"configfs\n")
         self.put("sys/firmware/devicetree/base/compatible", b"alcatel,9006w\0qcom,msm8916\0")
         self.put("proc/uptime", b"3.25 9.00\n")
         self.put("run/diagnostics/boot.log", b"[usb-console-mainline] Bound CDC ACM on ci_hdrc.0\n")
@@ -34,7 +34,7 @@ class StartupLogTests(unittest.TestCase):
         self.put("sys/kernel/diamond_edl/ready", b"msm8916-scm-edl-v1\n")
         self.put("sys/kernel/diamond_edl/method", b"scm-boot\n")
         self.put("proc/asound/cards", b"--- no soundcards ---\n")
-        self.put("run/mixos-audio/status.json", b'{"available":false,"error":"QDSP6 card has not registered"}\n')
+        self.put("run/diamond-audio/status.json", b'{"available":false,"error":"QDSP6 card has not registered"}\n')
         self.put("sys/class/udc/ci_hdrc.0/state", b"not attached\n")
         self.put("sys/class/udc/ci_hdrc.0/current_speed", b"UNKNOWN\n")
         self.put("sys/class/udc/ci_hdrc.0/function", b"configfs-gadget.diamond-9006w\n")
@@ -83,12 +83,12 @@ if applet not in commands:
 os.execv(commands[applet], [commands[applet], *args])
 """)
         self.busybox.chmod(0o755)
-        self.env = dict(os.environ, MIXOS_BUSYBOX=str(self.busybox),
-                        MIXOS_SYSFS_ROOT=str(self.root / "sys"),
-                        MIXOS_RUN_ROOT=str(self.root / "run"),
-                        MIXOS_DEV_ROOT=str(self.root / "dev"),
-                        MIXOS_ETC_ROOT=str(self.root / "etc"),
-                        MIXOS_PROC_ROOT=str(self.root / "proc"))
+        self.env = dict(os.environ, DIAMOND_BUSYBOX=str(self.busybox),
+                        DIAMOND_SYSFS_ROOT=str(self.root / "sys"),
+                        DIAMOND_RUN_ROOT=str(self.root / "run"),
+                        DIAMOND_DEV_ROOT=str(self.root / "dev"),
+                        DIAMOND_ETC_ROOT=str(self.root / "etc"),
+                        DIAMOND_PROC_ROOT=str(self.root / "proc"))
 
     def put(self, name, data):
         path = self.root / name
@@ -171,7 +171,7 @@ os.execv(commands[applet], [commands[applet], *args])
         cases = ("android", "other-board", "not-character", "wrong-device-number", "symlink")
         for case in cases:
             with self.subTest(case=case):
-                self.put("etc/mixos-usb-stack", b"configfs\n")
+                self.put("etc/diamond-usb-stack", b"configfs\n")
                 self.put("sys/firmware/devicetree/base/compatible", b"alcatel,9006w\0qcom,msm8916\0")
                 self.env.pop("TEST_IS_CHARACTER", None)
                 self.env.pop("TEST_DEVICE_NUMBER", None)
@@ -179,7 +179,7 @@ os.execv(commands[applet], [commands[applet], *args])
                 self.kmsg.unlink(missing_ok=True)
                 self.kmsg.write_bytes(b"")
                 if case == "android":
-                    self.put("etc/mixos-usb-stack", b"android\n")
+                    self.put("etc/diamond-usb-stack", b"android\n")
                 elif case == "other-board":
                     self.put("sys/firmware/devicetree/base/compatible", b"other,board\0qcom,msm8916\0")
                 elif case == "not-character":

@@ -4,7 +4,7 @@
 use std::{io::{BufRead, BufReader, Read, Write}, os::unix::net::UnixStream,
     sync::mpsc, thread, time::{Duration, Instant}};
 
-const SOCKET: &str = "/run/mixos-services/notifications.sock";
+const SOCKET: &str = "/run/diamond-services/notifications.sock";
 const TIMEOUT: Duration = Duration::from_secs(2);
 const REFRESH: Duration = Duration::from_secs(5);
 const MAX_REPLY: u64 = 1024;

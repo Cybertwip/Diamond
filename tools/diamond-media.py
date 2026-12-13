@@ -22,7 +22,7 @@ def source_tag(source):
                 raise OSError("Source changed while reading")
             for value in sample:
                 digest = ((digest ^ value) * 0x100000001b3) & 0xffffffffffffffff
-    return struct.pack(">I4s16s", 40, b"free", b"MixOS preview v1") + struct.pack("<QQ", size, digest)
+    return struct.pack(">I4s16s", 40, b"free", b"Diamond media v1") + struct.pack("<QQ", size, digest)
 
 
 def main():
@@ -49,7 +49,7 @@ def main():
     audio = next((s for s in streams if s["codec_type"] == "audio"), None)
     audio_args = ["-c:a", "copy"] if audio and audio.get("codec_name") == "aac" else [
         "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "160k"]
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".mixos-media-") as tmp:
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".diamond-media-") as tmp:
         encoded = Path(tmp) / "movie.mp4"
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", source, "-map", "0:v:0",
                         "-map", "0:a:0?", "-vf", "scale=640:480:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",

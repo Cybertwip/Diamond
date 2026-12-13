@@ -22,17 +22,17 @@ class SplashHandoff(unittest.TestCase):
             (runtime / "diagnostics").mkdir(parents=True)
             animator = root / "dashboard"
             animator.write_text("""#!/bin/sh
-cat "$HANDOFF_RUN/mixos-splash-release" >"$HANDOFF_RUN/observed-before-start"
+cat "$HANDOFF_RUN/diamond-splash-release" >"$HANDOFF_RUN/observed-before-start"
 printf '%s\\n' "$@" >"$HANDOFF_RUN/animator-args"
 case "$HANDOFF_BEHAVIOR" in
-    confirmed|unconfirmed) printf '%s\\n' "$HANDOFF_BEHAVIOR" >"$HANDOFF_RUN/mixos-splash-release" ;;
+    confirmed|unconfirmed) printf '%s\\n' "$HANDOFF_BEHAVIOR" >"$HANDOFF_RUN/diamond-splash-release" ;;
     crash) exit 1 ;;
 esac
 """)
             animator.chmod(0o755 if executable else 0o644)
-            launch = launch.replace("/opt/mixos/bin/dashboard", str(animator))
+            launch = launch.replace("/opt/diamond/bin/dashboard", str(animator))
             launch = launch.replace("/run/", str(runtime) + "/")
-            script = 'mixos_ui=$HANDOFF_UI\ncharge_only=$HANDOFF_CHARGE_ONLY\nmixos_root=$HANDOFF_ROOT\nmixos_rotation=270\n' + launch + "\nwait\n"
+            script = 'diamond_ui=$HANDOFF_UI\ncharge_only=$HANDOFF_CHARGE_ONLY\ndiamond_root=$HANDOFF_ROOT\ndiamond_rotation=270\n' + launch + "\nwait\n"
             env = dict(os.environ, HANDOFF_RUN=str(runtime), HANDOFF_BEHAVIOR=behavior,
                        HANDOFF_UI=enabled, HANDOFF_ROOT=external_root, HANDOFF_CHARGE_ONLY=charge_only)
             result = subprocess.run(["sh", "-c", script], env=env, capture_output=True,
@@ -44,14 +44,14 @@ esac
         result = self.run_launch("confirmed")
         self.assertEqual(result["observed-before-start"], "pending\n")
         self.assertEqual(result["animator-args"].splitlines(), ["--boot-splash", "--rotation", "270"])
-        self.assertEqual(result["mixos-splash-release"], "confirmed\n")
+        self.assertEqual(result["diamond-splash-release"], "confirmed\n")
 
     def test_reaped_cpu_only_animator_can_release_without_gpu_restoration(self):
         for behavior in ("crash", "no-ack", "unconfirmed"):
             with self.subTest(behavior=behavior):
                 result = self.run_launch(behavior)
                 self.assertEqual(result["observed-before-start"], "pending\n")
-                self.assertEqual(result["mixos-splash-release"], "unconfirmed\n" if behavior == "unconfirmed" else "cpu-exited\n")
+                self.assertEqual(result["diamond-splash-release"], "unconfirmed\n" if behavior == "unconfirmed" else "cpu-exited\n")
 
     def test_dashboard_prepares_then_releases_then_commits_before_starting_clients(self):
         ui = (INIT.parents[1] / "diamond-ui/ui.rs").read_text().split("fn run_live(options:", 1)[1]
@@ -74,7 +74,7 @@ esac
         for options in ({"enabled": "off"}, {"executable": False}, {"external_root": "/external"}, {"charge_only": "1"}):
             with self.subTest(options=options):
                 result = self.run_launch("confirmed", **options)
-                self.assertEqual(result["mixos-splash-release"], "not-started\n")
+                self.assertEqual(result["diamond-splash-release"], "not-started\n")
                 self.assertNotIn("observed-before-start", result)
 
 

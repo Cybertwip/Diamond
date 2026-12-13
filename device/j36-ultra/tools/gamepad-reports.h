@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
-#ifndef MIXOS_GAMEPAD_REPORTS_H
-#define MIXOS_GAMEPAD_REPORTS_H
+#ifndef DIAMOND_GAMEPAD_REPORTS_H
+#define DIAMOND_GAMEPAD_REPORTS_H
 #include <stdint.h>
 #include <string.h>
 

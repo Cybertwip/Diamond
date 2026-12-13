@@ -63,7 +63,7 @@ class NativeSevenZipTests(unittest.TestCase):
                                      LICENSE_SHA256=hashlib.sha256(license_text).hexdigest()):
                 with mock.patch.object(sevenzip.urllib.request, "urlopen", side_effect=AssertionError("cache must not fetch")):
                     destinations = ((root / "j36/system/bin", root / "j36/system/licenses/7zip"),
-                                    (root / "pixi/opt/mixos/runtime/usr/bin", root / "pixi/opt/mixos/runtime/opt/mixos/licenses/7zip"))
+                                    (root / "pixi/opt/diamond/runtime/usr/bin", root / "pixi/opt/diamond/runtime/opt/diamond/licenses/7zip"))
                     for commands, notices in destinations:
                         receipt = sevenzip.prepare(install_cache, commands, notices)
                         self.assertEqual((commands / "7zz").read_bytes(), static)

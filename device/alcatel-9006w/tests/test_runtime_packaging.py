@@ -63,7 +63,7 @@ class RuntimePackagingTests(unittest.TestCase):
         self.path = Path(self.temporary.name)
         self.busybox = self.path / "busybox"
         self.busybox.write_bytes(elf())
-        self.helper = self.path / "mixos-target"
+        self.helper = self.path / "diamond-target"
         self.helper.write_bytes(elf() + b"target-helper-marker")
         self.helper.chmod(0o644)  # Packaging must not require executing it.
         self.output = self.path / "initramfs.cpio.gz"
@@ -78,11 +78,11 @@ class RuntimePackagingTests(unittest.TestCase):
 
     def test_usb_helper_and_convenience_links_are_always_packaged(self):
         entries = {name: (data, mode) for name, data, mode in packager.archive_entries(self.busybox, None, None)}
-        content, mode = entries["sbin/mixos-usb-console"]
+        content, mode = entries["sbin/diamond-usb-console"]
         self.assertEqual(content, (ROOT / "runtime/usb-console.sh").read_bytes())
         self.assertEqual(mode, stat.S_IFREG | 0o755)
-        self.assertNotIn("sbin/mixos-target", entries)
-        self.assertNotIn("sbin/mixos-startup-log", entries)
+        self.assertNotIn("sbin/diamond-target", entries)
+        self.assertNotIn("sbin/diamond-startup-log", entries)
         for applet in ("rm", "chmod", "mknod", "ln", "mdev", "stty", "cttyhack", "tail"):
             self.assertEqual(entries[f"bin/{applet}"], (b"busybox", stat.S_IFLNK | 0o777))
 
@@ -90,8 +90,8 @@ class RuntimePackagingTests(unittest.TestCase):
         result = subprocess.run(self.command(), text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         entries = unpack_newc(gzip.decompress(self.output.read_bytes()))
-        self.assertEqual(entries["sbin/mixos-target"], (self.helper.read_bytes(), stat.S_IFREG | 0o755))
-        self.assertEqual(entries["sbin/mixos-usb-console"][1], stat.S_IFREG | 0o755)
+        self.assertEqual(entries["sbin/diamond-target"], (self.helper.read_bytes(), stat.S_IFREG | 0o755))
+        self.assertEqual(entries["sbin/diamond-usb-console"][1], stat.S_IFREG | 0o755)
         self.assertEqual(entries["init"][0], (ROOT / "runtime/init").read_bytes())
         self.assertEqual(self.helper.stat().st_mode & 0o777, 0o644)
         self.assertEqual(entries["dev/console"][1], stat.S_IFCHR | 0o600)
@@ -116,14 +116,14 @@ class RuntimePackagingTests(unittest.TestCase):
         result = subprocess.run(self.command() + ["--usb-stack", "configfs"], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         entries = unpack_newc(gzip.decompress(self.output.read_bytes()))
-        self.assertEqual(entries["etc/mixos-usb-stack"][0], b"configfs\n")
-        self.assertEqual(entries["sbin/mixos-usb-console-mainline"],
+        self.assertEqual(entries["etc/diamond-usb-stack"][0], b"configfs\n")
+        self.assertEqual(entries["sbin/diamond-usb-console-mainline"],
                          ((ROOT / "runtime/usb-console-mainline.sh").read_bytes(), stat.S_IFREG | 0o755))
-        self.assertEqual(entries["sbin/mixos-startup-log"],
+        self.assertEqual(entries["sbin/diamond-startup-log"],
                          ((ROOT / "runtime/startup-log.sh").read_bytes(), stat.S_IFREG | 0o755))
-        self.assertIn("sbin/mixos-usb-console", entries)
-        self.assertIn(b"/etc/mixos-usb-stack", entries["init"][0])
-        self.assertIn(b"mixos_usb_helper=/sbin/mixos-usb-console-mainline", entries["init"][0])
+        self.assertIn("sbin/diamond-usb-console", entries)
+        self.assertIn(b"/etc/diamond-usb-stack", entries["init"][0])
+        self.assertIn(b"diamond_usb_helper=/sbin/diamond-usb-console-mainline", entries["init"][0])
 
     def test_wrong_helper_architecture_fails_without_output(self):
         self.helper.write_bytes(elf("arm64"))
@@ -144,7 +144,7 @@ class RuntimePackagingTests(unittest.TestCase):
             packager.archive_entries(self.busybox, None, None, self.helper)
         self.helper.write_bytes(elf(static_pie=True))
         entries = {name: (data, mode) for name, data, mode in packager.archive_entries(self.busybox, None, None, self.helper)}
-        self.assertEqual(entries["sbin/mixos-target"][0], self.helper.read_bytes())
+        self.assertEqual(entries["sbin/diamond-target"][0], self.helper.read_bytes())
 
     def test_arm64_helper_and_busybox_are_supported(self):
         self.busybox.write_bytes(elf("arm64"))
@@ -152,7 +152,7 @@ class RuntimePackagingTests(unittest.TestCase):
         result = subprocess.run(self.command(arch="arm64"), text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         entries = unpack_newc(gzip.decompress(self.output.read_bytes()))
-        self.assertEqual(packager.require_static_arm(entries["sbin/mixos-target"][0]), "arm64")
+        self.assertEqual(packager.require_static_arm(entries["sbin/diamond-target"][0]), "arm64")
 
     def test_helper_input_aliases_are_preserved(self):
         original = self.helper.read_bytes()
@@ -172,13 +172,13 @@ class RuntimePackagingTests(unittest.TestCase):
         result = subprocess.run(self.command() + ["--dashboard", str(dashboard)], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         entries = unpack_newc(gzip.decompress(self.output.read_bytes()))
-        self.assertEqual(entries["opt/mixos/bin/dashboard"], (dashboard.read_bytes(), stat.S_IFREG | 0o755))
-        self.assertEqual(entries["sbin/mixos-diamond-session"], ((ROOT / "runtime/diamond-session.sh").read_bytes(), stat.S_IFREG | 0o755))
-        self.assertIn(b"/sbin/mixos-diamond-session", entries["init"][0])
-        self.assertIn("sbin/mixos-usb-console", entries)
+        self.assertEqual(entries["opt/diamond/bin/dashboard"], (dashboard.read_bytes(), stat.S_IFREG | 0o755))
+        self.assertEqual(entries["sbin/diamond-session"], ((ROOT / "runtime/diamond-session.sh").read_bytes(), stat.S_IFREG | 0o755))
+        self.assertIn(b"/sbin/diamond-session", entries["init"][0])
+        self.assertIn("sbin/diamond-usb-console", entries)
         self.assertIn("usr/share/licenses/diamond/LICENSE_DEJAVU", entries)
         self.assertIn("usr/share/licenses/diamond/LICENSE_UNIFONT", entries)
-        self.assertNotIn("sbin/mixos-j36-init", entries)
+        self.assertNotIn("sbin/diamond-j36-init", entries)
 
     def test_diamond_requires_matching_static_arm_and_recovery_helper(self):
         dashboard = self.path / "dashboard"
@@ -187,7 +187,7 @@ class RuntimePackagingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 packager.archive_entries(self.busybox, None, None, self.helper, dashboard)
         dashboard.write_bytes(elf())
-        with self.assertRaisesRegex(ValueError, "requires the matching mixos-target helper"):
+        with self.assertRaisesRegex(ValueError, "requires the matching diamond-target helper"):
             packager.archive_entries(self.busybox, None, None, None, dashboard)
 
     def test_diamond_output_alias_does_not_overwrite_the_executable(self):

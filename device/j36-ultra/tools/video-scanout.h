@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-#ifndef MIXOS_VIDEO_SCANOUT_H
-#define MIXOS_VIDEO_SCANOUT_H
+#ifndef DIAMOND_VIDEO_SCANOUT_H
+#define DIAMOND_VIDEO_SCANOUT_H
 
 #include <stdatomic.h>
 #include <stdint.h>

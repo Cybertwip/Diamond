@@ -39,17 +39,17 @@ class ReleasePublicationTests(unittest.TestCase):
         (staged / "zImage").write_bytes(b"kernel fixture")
         if not kernel_only:
             (staged / "boot.img").write_bytes(b"boot fixture".ljust(512, b"\0"))
-            (staged / "mixos-apps.img").write_bytes(b"filesystem fixture".ljust(1024, b"\0"))
+            (staged / "diamond-apps.img").write_bytes(b"filesystem fixture".ljust(1024, b"\0"))
             (staged / "firmware-version.txt").write_text("Diamond fixture\n")
             (staged / "apps-image.json").write_text('{"image_bytes":1024}\n')
             if board == "j36-ultra":
-                for name in ("MVIIFlash.bin", "mixos-lk.img", "update.ctw"):
+                for name in ("MVIIFlash.bin", "diamond-lk.img", "update.ctw"):
                     data = name.encode()
-                    if name == "mixos-lk.img":
+                    if name == "diamond-lk.img":
                         data = data.ljust(512, b"\0")
                     (staged / name).write_bytes(data)
                 (staged / "tools").mkdir()
-                (staged / "tools/mixos-debug").write_text("#!/usr/bin/env python3\n")
+                (staged / "tools/diamond-debug").write_text("#!/usr/bin/env python3\n")
             else:
                 (staged / "prog_firehose.mbn").write_bytes(b"programmer fixture")
                 capture = {
@@ -76,7 +76,7 @@ class ReleasePublicationTests(unittest.TestCase):
                     "filesystem_uuid": identity["filesystem_uuid"], "release_id": identity["release_id"],
                     "manifest_sha256": identity["manifest_sha256"], "kernel_sha256": "c" * 64,
                     "kernel_release": "6.12.121-fixture", "image": {
-                        "filename": "mixos-apps.img", "sha256": build.sha256(staged / "mixos-apps.img"), "size_bytes": 1024}}))
+                        "filename": "diamond-apps.img", "sha256": build.sha256(staged / "diamond-apps.img"), "size_bytes": 1024}}))
                 (staged / "rawprogram0.xml").write_text('<data><program filename="boot.img"/></data>\n')
         build.write_checksums(staged)
         return args, staged
@@ -86,8 +86,8 @@ class ReleasePublicationTests(unittest.TestCase):
             with self.subTest(board=board):
                 args, staged = self.fixture(board)
                 build.publish_release(args, staged)
-                expected = {"boot.img", "mixos-apps.img", "firmware-version.txt", "SHA256SUMS", "release.json"}
-                expected |= {"MVIIFlash.bin", "mixos-lk.img", "update.ctw"} if board == "j36-ultra" else {"prog_firehose.mbn"}
+                expected = {"boot.img", "diamond-apps.img", "firmware-version.txt", "SHA256SUMS", "release.json"}
+                expected |= {"MVIIFlash.bin", "diamond-lk.img", "update.ctw"} if board == "j36-ultra" else {"prog_firehose.mbn"}
                 self.assertEqual({p.name for p in args.package_dir.iterdir()}, expected)
                 self.assertTrue(all(p.is_file() for p in args.package_dir.iterdir()))
                 self.assertTrue((args.reports_dir / "kernel.config").is_file())
@@ -108,7 +108,7 @@ class ReleasePublicationTests(unittest.TestCase):
                     self.assertEqual(manifest["images"]["apps"]["partition_sectors"], 2457600)
                     self.assertEqual(manifest["images"]["apps"]["partition"], "ANDROID")
                     self.assertEqual(manifest["images"]["splash"]["partition"], "UBOOT")
-                    self.assertEqual(manifest["images"]["splash"]["filename"], "mixos-lk.img")
+                    self.assertEqual(manifest["images"]["splash"]["filename"], "diamond-lk.img")
                 else:
                     self.assertEqual(manifest["images"]["apps"]["partition"], "system")
                     self.assertEqual(manifest["images"]["apps"]["start_sector"], 2000)
@@ -142,7 +142,7 @@ class ReleasePublicationTests(unittest.TestCase):
         apps = json.loads((staged / "apps-build.json").read_text())
         for changes, reason in (({"capture_sha256": "f" * 64}, "validated device input"),
                                 ({"partition": {"name": "system", "start_sector": 2001, "num_sectors": 200}}, "system partition"),
-                                ({"image": {"filename": "mixos-apps.img", "sha256": "f" * 64, "size_bytes": 1024}}, "build report"),
+                                ({"image": {"filename": "diamond-apps.img", "sha256": "f" * 64, "size_bytes": 1024}}, "build report"),
                                 ({"read_mode": "guess"}, "read mode"),
                                 ({"filesystem_uuid": "22345678-1234-5678-1234-567812345678"}, "boot-pinned apps identity"),
                                 ({"kernel_sha256": "f" * 64}, "different compiled kernel")):

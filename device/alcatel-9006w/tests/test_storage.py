@@ -99,7 +99,7 @@ class StorageRuntimeTests(unittest.TestCase):
         (self.root / "config.json").write_text(json.dumps(values))
 
     def run_storage(self, command="start"):
-        return subprocess.run(["sh", str(BOARD / "runtime/mixos-storage.sh"), command], env=self.env,
+        return subprocess.run(["sh", str(BOARD / "runtime/diamond-storage.sh"), command], env=self.env,
                               capture_output=True, text=True, timeout=15)
 
     def calls(self):
@@ -107,10 +107,10 @@ class StorageRuntimeTests(unittest.TestCase):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def status(self):
-        return json.loads((self.root / "run/mixos-data/status.json").read_text())
+        return json.loads((self.root / "run/diamond-data/status.json").read_text())
 
     def marker(self):
-        return (self.root / "run/mixos-storage-kind").read_text().strip()
+        return (self.root / "run/diamond-storage-kind").read_text().strip()
 
     def make_owned_diamond(self):
         base = self.root / "userdata/Diamond"
@@ -131,7 +131,7 @@ class StorageRuntimeTests(unittest.TestCase):
         for failure in ("read", "hash"):
             with self.subTest(failure=failure):
                 self.configure(dd_failure=failure == "read")
-                (self.root / "run/mixos-data/status.json").unlink(missing_ok=True)
+                (self.root / "run/diamond-data/status.json").unlink(missing_ok=True)
                 if failure == "hash":
                     (self.root / "dev/mmcblk0").write_bytes(b"different GPT".ljust(len(self.gpt), b"\0"))
                 result = self.run_storage()
@@ -142,7 +142,7 @@ class StorageRuntimeTests(unittest.TestCase):
         for filesystem in ("crypto_LUKS", "", "f2fs"):
             with self.subTest(filesystem=filesystem):
                 self.configure(filesystem=filesystem)
-                (self.root / "run/mixos-data/status.json").unlink(missing_ok=True)
+                (self.root / "run/diamond-data/status.json").unlink(missing_ok=True)
                 self.assert_ram(self.run_storage())
         self.assertIn("unencrypted ext4", self.status()["reason"])
         self.assertFalse(any(call[0] in ("mount", "mkfs", "fsck", "mke2fs") for call in self.calls()))
@@ -165,7 +165,7 @@ class StorageRuntimeTests(unittest.TestCase):
         self.assertIn("journal replay", self.status()["reason"])
         self.assertTrue((self.root / "userdata/Diamond").is_symlink())
         self.assertEqual((self.root / "outside/keep.txt").read_text(), "Outside data must stay intact.")
-        self.assertFalse(any(call[0] in ("chmod", "chown", "mkdir") and any("/mixos-data-volume/Diamond" in value for value in call[1:]) for call in self.calls()))
+        self.assertFalse(any(call[0] in ("chmod", "chown", "mkdir") and any("/diamond-data-volume/Diamond" in value for value in call[1:]) for call in self.calls()))
 
     def test_existing_owned_state_is_bound_persistently_without_overwriting_files(self):
         self.make_owned_diamond()
@@ -174,7 +174,7 @@ class StorageRuntimeTests(unittest.TestCase):
         self.assertEqual(self.marker(), "emmc")
         self.assertTrue(self.status()["persistent"])
         for name in ("native", "apps", "media", "system"):
-            self.assertEqual((self.root / f"run/mixos-data/{name}/keep.txt").read_text(), f"Existing {name} state")
+            self.assertEqual((self.root / f"run/diamond-data/{name}/keep.txt").read_text(), f"Existing {name} state")
         original_calls = self.calls()
         result = self.run_storage()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -201,7 +201,7 @@ class StorageRuntimeTests(unittest.TestCase):
         self.assert_ram(self.run_storage())
         self.assertIn("bind failed", self.status()["reason"])
         unmounts = [Path(call[1]).name for call in self.calls() if call[0] == "umount"]
-        self.assertEqual(unmounts, ["mixos-data-volume", "apps", "native", "mixos-data-volume"])
+        self.assertEqual(unmounts, ["diamond-data-volume", "apps", "native", "diamond-data-volume"])
         self.assertEqual((self.root / "userdata/Diamond/apps/keep.txt").read_text(), "Existing apps state")
 
     def test_failed_rollback_is_unavailable_not_a_false_ram_success(self):
@@ -213,7 +213,7 @@ class StorageRuntimeTests(unittest.TestCase):
         self.assertIn("native", (self.root / "proc/self/mountinfo").read_text())
 
     def test_foreign_mount_and_mismatched_idempotence_marker_are_never_detached(self):
-        self.write("proc/self/mountinfo", f"11 1 8:1 / {self.root}/run/mixos-data/apps rw - ext4 /dev/foreign rw\n")
+        self.write("proc/self/mountinfo", f"11 1 8:1 / {self.root}/run/diamond-data/apps rw - ext4 /dev/foreign rw\n")
         result = self.run_storage()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.marker(), "unavailable")
@@ -223,13 +223,13 @@ class StorageRuntimeTests(unittest.TestCase):
         self.make_owned_diamond()
         self.assertEqual(self.run_storage().returncode, 0)
         before = len(self.calls())
-        self.write("run/mixos-storage-kind", "ram\n")
+        self.write("run/diamond-storage-kind", "ram\n")
         result = self.run_storage()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.marker(), "unavailable")
         new_calls = self.calls()[before:]
         self.assertFalse(any(call[0] in ("mount", "umount") for call in new_calls))
-        self.assertFalse(any(call[0] in ("chmod", "chown") and call[-1] == str(self.root / "run/mixos-data-volume") for call in new_calls))
+        self.assertFalse(any(call[0] in ("chmod", "chown") and call[-1] == str(self.root / "run/diamond-data-volume") for call in new_calls))
 
     def test_marked_diamond_with_symlink_child_is_preserved_without_chown_or_rw_mount(self):
         diamond = self.make_owned_diamond()
@@ -239,7 +239,7 @@ class StorageRuntimeTests(unittest.TestCase):
         self.assert_ram(self.run_storage())
         self.assertTrue((diamond / "apps").is_symlink())
         self.assertFalse(any(call[0] == "mount" and "rw,nodev,nosuid,noexec" in call for call in self.calls()))
-        self.assertFalse(any(call[0] == "chown" and any("mixos-data-volume/Diamond" in value for value in call[1:]) for call in self.calls()))
+        self.assertFalse(any(call[0] == "chown" and any("diamond-data-volume/Diamond" in value for value in call[1:]) for call in self.calls()))
 
     def test_userdata_already_mounted_elsewhere_is_not_mounted_again(self):
         elsewhere = self.root / "manual-mount"
@@ -254,7 +254,7 @@ class StorageRuntimeTests(unittest.TestCase):
         self.profile.write_text(self.profile.read_text().replace("SECTORS=2048", "SECTORS=4096"))
         self.assert_ram(self.run_storage())
         self.assertFalse(any(call[0] in ("dd", "mount") for call in self.calls()))
-        (self.root / "run/mixos-data/status.json").unlink()
+        (self.root / "run/diamond-data/status.json").unlink()
         self.profile.write_text(self.profile.read_text() + "START=512\n")
         self.assert_ram(self.run_storage())
         self.assertIn("duplicate", self.status()["reason"])

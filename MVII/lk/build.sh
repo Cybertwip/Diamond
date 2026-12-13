@@ -10,7 +10,7 @@ out="${1:-$default_out}"
 mkdir -p "$out" "$root/build/stage/lk"
 out="$(cd "$out" && pwd)"
 if [[ "${LK_STOCK_RECOVERY:-0}" == 1 ]]; then
-    python3 "$here/stock_image.py" "$here/stock/lk.bin" "$out/mixos-lk-stock-recovery.img"
+    python3 "$here/stock_image.py" "$here/stock/lk.bin" "$out/diamond-lk-stock-recovery.img"
     exit 0
 fi
 work="$root/build/stage/lk"
@@ -25,23 +25,23 @@ fi
 sources=("$here/startup.S" "$here/board_led.c" "$here/park_charge.c" "$here/mt6592_smp.c" "$here/../flash/mt6592_msdc.c" "$here/../flash/mt6592_uart.c" "$here/../flash/mt6592_pwrap.c")
 if [[ "${LK_HEADLESS:-0}" == 1 ]]; then
     cargo_flags+=(--no-default-features)
-    stem=mixos-lk-headless
+    stem=diamond-lk-headless
     if [[ "${LK_POWER_TEST:-0}" == 1 ]]; then
         cargo_flags+=(--features power-test)
-        stem=mixos-lk-power-test
+        stem=diamond-lk-power-test
     fi
 else
     if [[ "${LK_POWER_TEST:-0}" == 1 ]]; then
         echo "Power test requires LK_HEADLESS=1" >&2; exit 2
     fi
-    stem=mixos-lk
+    stem=diamond-lk
     sources+=("$here/display.c" "$here/splash_keys.c" "$here/splash_clock.c")
     for driver in backlight lcd_drv; do sources+=("$here/../flash/$driver.c"); done
     if [[ "$panel" == jd9365 ]]; then
         sources+=("$root/device/j36-ultra/mvii-board/dsi_drv.c")
     else
         sources+=("$here/../flash/dsi_drv.c")
-        stem=mixos-lk-nv3051f
+        stem=diamond-lk-nv3051f
     fi
     if [[ "${LK_DISPLAY_TEST:-0}" == 1 ]]; then
         cargo_flags+=(--features display-test)
@@ -74,6 +74,6 @@ for source in "${sources[@]}"; do
     "$clang" "${flags[@]}" -I"$here/../flash" -c "$source" -o "$object"
     objects+=("$object")
 done
-"$clang" --target=armv7a-none-eabi -mcpu=cortex-a7 -marm -mfloat-abi=soft -fuse-ld=lld -nostdlib -static -Wl,--build-id=none -Wl,--gc-sections -T"$linker" -Wl,-Map="$work/$stem.map" "${objects[@]}" "$work/cargo/armv7a-none-eabi/release/libmixos_lk.a" -o "$work/$stem.elf"
+"$clang" --target=armv7a-none-eabi -mcpu=cortex-a7 -marm -mfloat-abi=soft -fuse-ld=lld -nostdlib -static -Wl,--build-id=none -Wl,--gc-sections -T"$linker" -Wl,-Map="$work/$stem.map" "${objects[@]}" "$work/cargo/armv7a-none-eabi/release/libdiamond_lk.a" -o "$work/$stem.elf"
 "${LLVM_OBJCOPY:-llvm-objcopy}" -O binary "$work/$stem.elf" "$work/$stem.bin"
 python3 "$here/pack.py" "$work/$stem.bin" "$out/$stem.img"

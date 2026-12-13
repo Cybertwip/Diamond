@@ -81,7 +81,7 @@ def deploy(call, stage, *, yes=False, reboot=False, dry_run=False, confirm=input
     if dry_run:
         print('Read-only identity check passed. No deployment or reboot performed.')
         return None
-    binaries = {name: local_binary(stage / name) for name in ('busybox', 'mixos-target')}
+    binaries = {name: local_binary(stage / name) for name in ('busybox', 'diamond-target')}
     if hashlib.sha256(binaries['busybox']).hexdigest() != BUSYBOX_SHA:
         raise DeploymentError('BusyBox does not match the pinned build already tested on the J13.')
     if not yes and confirm('Deploy diagnostics to Android temporary storage' + (' and reboot Android' if reboot else '') + '? [y/N] ').strip().lower() not in ('y', 'yes'):
@@ -139,7 +139,7 @@ def deploy(call, stage, *, yes=False, reboot=False, dry_run=False, confirm=input
     result = call('shell', remote + '/busybox', 'uname', '-m')
     if result != 'armv7l':
         raise DeploymentError(f'Unexpected runtime architecture: {result!r}. No reboot.')
-    status = json.loads(call('shell', remote + '/mixos-target', 'status'))
+    status = json.loads(call('shell', remote + '/diamond-target', 'status'))
     if status.get('board') != 'joinet-j13' or status.get('kernel') != '3.4.0+' or status.get('flash_enabled') is not False:
         raise DeploymentError('Unexpected diagnostic status. No reboot.')
     print(json.dumps(status, sort_keys=True))

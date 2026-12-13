@@ -144,7 +144,7 @@ static inline int diamond_debug_windows_exec(int program_fd, const char *entry_l
     if (!S_ISDIR(home.st_mode) || home.st_uid!=geteuid() || (home.st_mode&0077)) {
         errno=EPERM; return -1;
     }
-    const char *id=getenv("MIXOS_DEBUG_APP_ID");
+    const char *id=getenv("DIAMOND_DEBUG_APP_ID");
     size_t idlen=id?strlen(id):0;
     if (!idlen || idlen>64 || id[0]=='.' ||
         strspn(id,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")!=idlen) {

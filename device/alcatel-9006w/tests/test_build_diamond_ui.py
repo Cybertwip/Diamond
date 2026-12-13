@@ -87,7 +87,7 @@ class BuildTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0)
         if command[1] == "clean":
             self.assertIn("--package", command)
-            self.assertIn("mixos-j36", command)
+            self.assertIn("diamond-j36", command)
             self.assertIn("--release", command)
             self.assertIn(builder.TARGET, command)
             self.assertIn("--locked", command)

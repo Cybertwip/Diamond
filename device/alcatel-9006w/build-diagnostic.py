@@ -4,7 +4,7 @@
 
 Normal `make alcatel-pixi7` remains the shared source-built Diamond target.
 This separate package reuses only this tablet's validated original stock
-kernel/QCDT, builds the current BusyBox shell and mixos-status helper, and
+kernel/QCDT, builds the current BusyBox shell and diamond-status helper, and
 preserves the final 2 MiB of BOOT when flashed through the diagnostic action.
 """
 from __future__ import annotations
@@ -156,7 +156,7 @@ def build(args) -> Path:
         manifest = diagnostic_release(package, capture, stock, stock_meta)
         (package / "firmware-version.txt").write_text(
             "Diamond Alcatel Pixi7 diagnostic recovery\n"
-            "Original captured ARM32 kernel and QCDT; current BusyBox USB shell and mixos-status.\n"
+            "Original captured ARM32 kernel and QCDT; current BusyBox USB shell and diamond-status.\n"
             "Normal Diamond remains the source-built alcatel-pixi7 target.\n"
             f"Protected BOOT log tail: {RESERVED_TAIL_BYTES} bytes\n")
         shutil.move(str(package / "boot.img.json"), str(reports / "boot.img.json"))
@@ -177,7 +177,7 @@ def build(args) -> Path:
         write_checksums(package)
         release_package.publish_pair(package, reports, package_destination, reports_destination, work, verify_checksums)
     print("Recovery ready: ./flash alcatel-pixi7 diagnostic --yes --reboot", flush=True)
-    print("At the recovered USB shell, run mixos-status to read the saved console log.", flush=True)
+    print("At the recovered USB shell, run diamond-status to read the saved console log.", flush=True)
     return package_destination
 
 

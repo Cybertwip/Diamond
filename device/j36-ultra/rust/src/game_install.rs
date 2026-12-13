@@ -8,9 +8,9 @@ use std::{
     time::Duration,
 };
 
-pub const APPS: &str = "/run/mixos-library-card/.mixos-deploy/apps";
-const RECEIPTS: &str = "/run/mixos-library-card/.mixos-deploy/published-games";
-const OWNER: &str = ".mixos-package-owner";
+pub const APPS: &str = "/run/diamond-library-card/.diamond-deploy/apps";
+const RECEIPTS: &str = "/run/diamond-library-card/.diamond-deploy/published-games";
+const OWNER: &str = ".diamond-package-owner";
 
 pub fn app_id(path: &Path) -> Option<&str> {
     let id = path.file_name()?.to_str()?;
@@ -195,7 +195,7 @@ fn publish(
     version: &str,
     check: &impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
-    let stage = games.join(format!(".mixos-install-{id}"));
+    let stage = games.join(format!(".diamond-install-{id}"));
     let target = games.join(id);
     let owned = |dir: &Path| fs::read(dir.join(OWNER)).is_ok_and(|s| s == id.as_bytes());
     check()?;
@@ -287,7 +287,7 @@ mod tests {
     use super::*;
     #[test]
     fn interrupted_update_resumes_and_preserves_unmanaged_games() {
-        let tmp = std::env::temp_dir().join(format!("mixos-game-publish-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("diamond-game-publish-{}", std::process::id()));
         let src = tmp.join("apps/game");
         let games = tmp.join("games");
         fs::create_dir_all(&src).unwrap();

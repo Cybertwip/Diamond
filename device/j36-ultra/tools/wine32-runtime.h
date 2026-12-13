@@ -7,7 +7,7 @@
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
 
-#define WINE32_ARCHIVE ROOT "/opt/mixos/wine32-runtime.squashfs"
+#define WINE32_ARCHIVE ROOT "/opt/diamond/wine32-runtime.squashfs"
 #define WINE32_WORK ROOT "/tmp/.wine32-runtime"
 #define WINE32_MOUNT WINE32_WORK "/image"
 #define WINE32_MOUNT_FLAGS (MS_RDONLY | MS_NOSUID | MS_NODEV)

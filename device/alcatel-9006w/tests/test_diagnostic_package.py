@@ -124,7 +124,7 @@ class DiagnosticPackageTests(unittest.TestCase):
 
     def test_status_alias_and_recovery_profile_are_packaged(self):
         runtime = self.path / "busybox"
-        helper = self.path / "mixos-target"
+        helper = self.path / "diamond-target"
         runtime.write_bytes(busybox("arm"))
         helper.write_bytes(busybox("arm", b"target-helper test fixture"))
         profile = {**PROFILE, "partition_number": 14, "partition_start_sector": 400480,
@@ -135,10 +135,10 @@ class DiagnosticPackageTests(unittest.TestCase):
         config.write_text(json.dumps(profile))
         entries = {name: (data, mode) for name, data, mode in ramdisk.archive_entries(
             runtime, None, None, helper, bootlog_config=config)}
-        self.assertEqual(entries["sbin/mixos-status"], (b"mixos-target", stat.S_IFLNK | 0o777))
+        self.assertEqual(entries["sbin/diamond-status"], (b"diamond-target", stat.S_IFLNK | 0o777))
         self.assertEqual(json.loads(entries["etc/diamond-bootlog.json"][0]), profile)
-        self.assertNotIn("etc/mixos-usb-stack", entries)
-        self.assertNotIn("opt/mixos/bin/dashboard", entries)
+        self.assertNotIn("etc/diamond-usb-stack", entries)
+        self.assertNotIn("opt/diamond/bin/dashboard", entries)
         with self.assertRaisesRegex(ValueError, "target helper"):
             ramdisk.archive_entries(runtime, None, None, bootlog_config=config)
 

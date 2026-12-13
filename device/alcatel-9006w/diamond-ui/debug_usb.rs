@@ -134,7 +134,7 @@ impl DebugUsb {
     pub fn poll(&mut self, app:&mut App, now:Instant,w:usize,h:usize)->bool {
         let was_active=self.active();
         let enabled=app.usb.mode=="debug" && !app.usb.token.is_empty() &&
-            !Path::new("/run/mixos-shutdown").exists();
+            !Path::new("/run/diamond-shutdown").exists();
         let clear=!enabled||app.screen_lock.captures_input()||
             matches!(app.page,Page::Power|Page::Calibration)||app.busy||app.pending_system.is_some();
         if self.prompt.as_ref().is_some_and(|p| clear||p.expires<=now||!check_peer(&p.peer)) {self.cancel();}

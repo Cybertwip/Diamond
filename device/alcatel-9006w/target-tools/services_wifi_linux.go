@@ -344,15 +344,15 @@ func (m *serviceManager) prepareWifiAddress(iface string) error {
 			return m.queryFirmware("wifi-address")
 		},
 		local: func() (net.HardwareAddr, error) {
-			return localWifiAddress(m.ctx, "/run/mixos-data/system/wifi-mac", randomWithContext)
+			return localWifiAddress(m.ctx, "/run/diamond-data/system/wifi-mac", randomWithContext)
 		},
 		apply: func(address net.HardwareAddr) error {
-			_, err := m.run(3*time.Second, "/sbin/mixos-app", "service", "ip", "link", "set", "dev", iface, "address", address.String())
+			_, err := m.run(3*time.Second, "/sbin/diamond-app", "service", "ip", "link", "set", "dev", iface, "address", address.String())
 			return err
 		},
 	})
 	if result.Source == "persistent-locally-administered-fallback" {
-		kind, _ := os.ReadFile("/run/mixos-storage-kind")
+		kind, _ := os.ReadFile("/run/diamond-storage-kind")
 		if strings.TrimSpace(string(kind)) != "emmc" {
 			result.Source = "temporary-locally-administered-fallback"
 		}

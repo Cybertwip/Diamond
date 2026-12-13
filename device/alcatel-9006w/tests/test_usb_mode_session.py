@@ -20,13 +20,13 @@ class UsbModeSession(unittest.TestCase):
         (self.run / "diagnostics").mkdir(parents=True)
         sys = root / "sys"
         self.gadget = sys / "kernel/config/usb_gadget"
-        self.pad = self.gadget / "mixos-pad"
+        self.pad = self.gadget / "diamond-pad"
         self.pc = self.gadget / "diamond-pc"
-        image_dir = self.run / "mixos-data/system/usb-share"
+        image_dir = self.run / "diamond-data/system/usb-share"
         image_dir.mkdir(parents=True)
         self.image = image_dir / "public.img"
         self.image.touch()
-        (self.run / "mixos-storage-kind").write_text("emmc\n")
+        (self.run / "diamond-storage-kind").write_text("emmc\n")
         self.lun = self.pc / "functions/mass_storage.share/lun.0"
         self.acm = self.gadget / "diamond-9006w"
         self.acm.mkdir(parents=True)
@@ -93,9 +93,9 @@ esac
         busybox.chmod(0o755)
         fixture = root / "usb-mode.sh"
         fixture.write_text(SCRIPT.read_text().replace("/sys/", str(sys)+"/")
-                           .replace("/sbin/mixos-usb-debug-mode", str(SCRIPT.with_name("usb-debug-mode.sh")))
+                           .replace("/sbin/diamond-usb-debug-mode", str(SCRIPT.with_name("usb-debug-mode.sh")))
                            .replace("RUN=/run\n", f"RUN={self.run}\n")
-                           .replace("RUNTIME=/opt/mixos/runtime", f"RUNTIME={runtime}")
+                           .replace("RUNTIME=/opt/diamond/runtime", f"RUNTIME={runtime}")
                            .replace("BB=/bin/busybox", f"BB={busybox}"))
         diagnostic = (root / "supervisor.log").open("w+")
         self.addCleanup(diagnostic.close)
@@ -103,10 +103,10 @@ esac
         self.child = subprocess.Popen(["sh", str(fixture), "fixture-udc"], stderr=diagnostic,
                                       stdout=diagnostic, start_new_session=True)
         self.addCleanup(self.stop)
-        self.wait_for("mixos-usb-attachment", "1")
+        self.wait_for("diamond-usb-attachment", "1")
 
     def stop(self):
-        (self.run / "mixos-shutdown").touch()
+        (self.run / "diamond-shutdown").touch()
         try:
             self.child.wait(timeout=3)
         except subprocess.TimeoutExpired:
@@ -130,7 +130,7 @@ esac
     def request(self, text):
         incoming = self.run / "dashboard-new"
         incoming.write_text(text + "\n")
-        incoming.replace(self.run / "mixos-usb-mode-request")
+        incoming.replace(self.run / "diamond-usb-mode-request")
 
     def pad_process(self, count):
         end = time.monotonic() + 4
@@ -145,22 +145,22 @@ esac
 
     def test_gamepad_retries_same_protocol_then_falls_back_to_standard_not_pc(self):
         self.request("1 gip")
-        self.wait_for("mixos-usb-mode-state", "gip")
+        self.wait_for("diamond-usb-mode-state", "gip")
         for launch in (1, 2, 3):
             pid = self.pad_process(launch)
-            self.assertEqual("gip", self.lines("mixos-usb-mode-state"))
-            self.assertEqual("1", self.lines("mixos-usb-attachment"))
+            self.assertEqual("gip", self.lines("diamond-usb-mode-state"))
+            self.assertEqual("1", self.lines("diamond-usb-attachment"))
             self.assertEqual("", (self.acm / "UDC").read_text().strip())
             os.kill(pid, signal.SIGKILL)
-        self.wait_for("mixos-usb-mode-state", "standard")
-        self.assertIn("unavailable after retry", self.lines("mixos-usb-mode-error"))
+        self.wait_for("diamond-usb-mode-state", "standard")
+        self.assertIn("unavailable after retry", self.lines("diamond-usb-mode-error"))
         self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
 
     def test_transient_power_report_does_not_reset_active_modes(self):
         for mode in ("pc", "charge", "gip", "hid"):
             with self.subTest(mode=mode):
                 self.request(f"1 {mode}")
-                self.wait_for("mixos-usb-mode-state", mode)
+                self.wait_for("diamond-usb-mode-state", mode)
                 before = self.samples.read_text().splitlines().count("0")
                 self.power.write_text("0\n")
                 end = time.monotonic() + 4
@@ -171,8 +171,8 @@ esac
                 finally:
                     self.power.write_text("1\n")
                 time.sleep(0.12)
-                self.assertEqual("1", self.lines("mixos-usb-attachment"))
-                self.assertEqual(mode, self.lines("mixos-usb-mode-state"))
+                self.assertEqual("1", self.lines("diamond-usb-attachment"))
+                self.assertEqual(mode, self.lines("diamond-usb-mode-state"))
                 self.assertEqual("", (self.acm / "UDC").read_text().strip())
                 if mode == "pc":
                     self.assertEqual(str(self.image), (self.lun / "file").read_text().strip())
@@ -181,17 +181,17 @@ esac
 
     def test_charge_only_ignores_stale_requests_and_rearms_on_cable_removal(self):
         self.request("1 charge")
-        self.wait_for("mixos-usb-mode-state", "charge")
+        self.wait_for("diamond-usb-mode-state", "charge")
         self.assertEqual("", (self.acm / "UDC").read_text().strip())
         self.request("2 gip")
-        self.wait_for("mixos-usb-mode-request", "")
-        self.assertEqual("charge", self.lines("mixos-usb-mode-state"))
+        self.wait_for("diamond-usb-mode-request", "")
+        self.assertEqual("charge", self.lines("diamond-usb-mode-state"))
         self.power.write_text("0\n")
-        self.wait_for("mixos-usb-mode-state", "standard")
-        self.assertEqual("", self.lines("mixos-usb-attachment"))
+        self.wait_for("diamond-usb-mode-state", "standard")
+        self.assertEqual("", self.lines("diamond-usb-attachment"))
         self.power.write_text("1\n")
-        self.wait_for("mixos-usb-attachment", "2")
-        self.assertEqual("standard", self.lines("mixos-usb-mode-state"))
+        self.wait_for("diamond-usb-attachment", "2")
+        self.assertEqual("standard", self.lines("diamond-usb-mode-state"))
 
 
 if __name__ == "__main__":

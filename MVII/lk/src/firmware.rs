@@ -79,7 +79,7 @@ fn halt() -> ! {
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     unsafe { lk_led_set(LED_RED) };
-    log(b"MixOS LK: panic\r\n\0");
+    log(b"Diamond LK: panic\r\n\0");
     shutdown_board()
 }
 
@@ -151,7 +151,7 @@ fn shutdown_board() -> ! {
     unsafe { lk_splash_clock_stop() };
     if cfg!(feature = "display-test") || POWERING_OFF.swap(true, Relaxed) { halt(); }
     if !BOOT_PMIC_READY.load(Relaxed) && unsafe { mt6592_pwrap_init() } != 0 {
-        log(b"MixOS LK: PMIC unavailable for power-off\r\n\0");
+        log(b"Diamond LK: PMIC unavailable for power-off\r\n\0");
         halt();
     }
     unsafe { lk_led_set(LED_OFF) };
@@ -163,10 +163,10 @@ fn shutdown_board() -> ! {
 #[no_mangle]
 pub extern "C" fn lk_fatal_exception(vector: u32) -> ! {
     log(match vector {
-        1 => b"MixOS LK: undefined instruction\r\n\0",
-        3 => b"MixOS LK: prefetch abort\r\n\0",
-        4 => b"MixOS LK: data abort\r\n\0",
-        _ => b"MixOS LK: unexpected exception\r\n\0",
+        1 => b"Diamond LK: undefined instruction\r\n\0",
+        3 => b"Diamond LK: prefetch abort\r\n\0",
+        4 => b"Diamond LK: data abort\r\n\0",
+        _ => b"Diamond LK: unexpected exception\r\n\0",
     });
     shutdown_board()
 }
@@ -388,7 +388,7 @@ fn trace_value(label: &'static [u8], value: Option<u32>) {
 
 #[cfg(feature = "power-test")]
 fn power_probe(reason: Option<u32>, usbdl: u32, reset_control: u32, watchdog_mode: u32) {
-    log(b"MixOS LK: battery power diagnostic; Linux not started\n\0");
+    log(b"Diamond LK: battery power diagnostic; Linux not started\n\0");
     trace_value(b"Preloader boot reason: \0", reason);
     trace_value(b"USBDL at entry: \0", Some(usbdl));
     trace_value(b"RESET_CTL at entry: \0", Some(reset_control));
@@ -460,8 +460,8 @@ fn prepare_boot_pmic() -> bool {
     BOOT_PMIC_READY.store(true, core::sync::atomic::Ordering::Relaxed);
     match unsafe { lk_rtc_complete_power_on() } {
         0 => {},
-        1 => log(b"MixOS LK: restored RTC power hold\r\n\0"),
-        _ => log(b"MixOS LK: RTC handoff incomplete\r\n\0"),
+        1 => log(b"Diamond LK: restored RTC power hold\r\n\0"),
+        _ => log(b"Diamond LK: RTC handoff incomplete\r\n\0"),
     }
     unsafe { lk_park_charger_service() };
     BOOT_CHARGER_LAST.store(splash_ticks(), core::sync::atomic::Ordering::Relaxed);
@@ -497,7 +497,7 @@ fn boot_key_shortcut() {
     // already hold the two volume switches when LK first samples them. Linux
     // has the separate bounded startup window for an older installed LK.
     if unsafe { lk_boot_volume_sample() } != 3 { return; }
-    log(b"MixOS LK: hold both volume keys for two seconds\r\n\0");
+    log(b"Diamond LK: hold both volume keys for two seconds\r\n\0");
     paint_boot_key_prompt("HOLD BOTH VOLUME KEYS FOR BROM");
     let started = splash_ticks();
     let mut chord = Chord::new(0);
@@ -515,20 +515,20 @@ fn boot_key_shortcut() {
         });
         if action == Action::Release && previous != action {
             unsafe { lk_led_set(LED_GREEN) };
-            log(b"MixOS LK: release both volume keys to enter BROM\r\n\0");
+            log(b"Diamond LK: release both volume keys to enter BROM\r\n\0");
             paint_boot_key_prompt("RELEASE BOTH VOLUME KEYS FOR BROM");
         }
         previous = action;
         if action == Action::Request {
-            log(b"MixOS LK: requesting verified MT6592 BROM restart\r\n\0");
+            log(b"Diamond LK: requesting verified MT6592 BROM restart\r\n\0");
             paint_boot_key_prompt("ENTERING BROM DOWNLOAD MODE");
             let result = unsafe { lk_boot_brom_request() };
             if result == -1 {
-                log(b"MixOS LK: BROM latch rejected; original state restored\r\n\0");
+                log(b"Diamond LK: BROM latch rejected; original state restored\r\n\0");
             } else if result == -2 {
-                log(b"MixOS LK: BROM reset did not complete; original state restored\r\n\0");
+                log(b"Diamond LK: BROM reset did not complete; original state restored\r\n\0");
             } else {
-                log(b"MixOS LK: BROM request state unverified; normal boot stopped\r\n\0");
+                log(b"Diamond LK: BROM request state unverified; normal boot stopped\r\n\0");
                 paint_boot_key_prompt("BROM REQUEST ERROR - POWER CYCLE");
                 loop {
                     unsafe { lk_park_charger_service(); lk_boot_key_wait(100); }
@@ -537,7 +537,7 @@ fn boot_key_shortcut() {
             return;
         }
         if action == Action::Done {
-            log(b"MixOS LK: boot-key window ended without a request\r\n\0");
+            log(b"Diamond LK: boot-key window ended without a request\r\n\0");
             return;
         }
         if ticks.wrapping_sub(charger_at) >= SECOND {
@@ -545,7 +545,7 @@ fn boot_key_shortcut() {
             charger_at = ticks;
         }
         if unsafe { lk_boot_key_wait(20) } != 0 {
-            log(b"MixOS LK: boot-key timer unavailable; request canceled\r\n\0");
+            log(b"Diamond LK: boot-key timer unavailable; request canceled\r\n\0");
             return;
         }
     }
@@ -559,7 +559,7 @@ fn charge_park(reason: Option<u32>, intent: i32) {
         match unsafe { lk_boot_charger_present() } { 1 => Some(true), 0 => Some(false), _ => None }
     } else { None };
     if !charge_park_requested(reason, cable, intent) { return; }
-    log(b"MixOS LK: entering charge park\r\n\0");
+    log(b"Diamond LK: entering charge park\r\n\0");
     let mut key = if pmic_ready && power_key_sample() == Some(false) {
         ParkPowerKey::Released
     } else { ParkPowerKey::AwaitRelease };
@@ -582,7 +582,7 @@ fn charge_park(reason: Option<u32>, intent: i32) {
         if DISPLAY_READY.load(core::sync::atomic::Ordering::Relaxed) {
             unsafe { mt6592_backlight_on(brightness) };
         } else {
-            log(b"MixOS LK: retrying charge park display\r\n\0");
+            log(b"Diamond LK: retrying charge park display\r\n\0");
         }
     }
     loop {
@@ -649,16 +649,16 @@ fn update_boot_led() {
 }
 
 fn boot() -> Result<(), Error> {
-    phase(2, b"MixOS LK: reading Linux boot container\r\n\0");
+    phase(2, b"Diamond LK: reading Linux boot container\r\n\0");
     let mut header = [0u32; PAGE / 4];
     let header = unsafe { slice::from_raw_parts_mut(header.as_mut_ptr().cast::<u8>(), PAGE) };
     let mut timing=LoadTime::default();
     read(0, header, &mut timing)?;
     let image = Boot::parse(header)?;
     let mut hash = Sha1::new();
-    phase(3, b"MixOS LK: loading kernel\r\n\0");
+    phase(3, b"Diamond LK: loading kernel\r\n\0");
     load(PAGE, image.kernel_size, b"KERNEL", KERNEL_ADDR, &mut hash, &mut timing)?;
-    phase(4, b"MixOS LK: loading ramdisk\r\n\0");
+    phase(4, b"Diamond LK: loading ramdisk\r\n\0");
     load(
         image.ramdisk_offset,
         image.ramdisk_size,
@@ -667,7 +667,7 @@ fn boot() -> Result<(), Error> {
         &mut hash,
         &mut timing,
     )?;
-    phase(5, b"MixOS LK: verifying image\r\n\0");
+    phase(5, b"Diamond LK: verifying image\r\n\0");
     verify_digest(hash, image.digest)?;
     if image.kernel_size - SECTOR < 0x28
         || unsafe { core::ptr::read_volatile((KERNEL_ADDR + 0x24) as *const u32) } != 0x016f2818
@@ -679,39 +679,39 @@ fn boot() -> Result<(), Error> {
     // entry point; never branch them into the single-core zImage decompressor.
     // Leave speculative pre-powering opt-in until tested on the physical board.
     // Linux still brings up every detected CPU through its SMP entry point.
-    if image.cmdline.split(|b| b.is_ascii_whitespace()).any(|arg| arg == b"mixos.lk_smp=prepare")
+    if image.cmdline.split(|b| b.is_ascii_whitespace()).any(|arg| arg == b"diamond.lk_smp=prepare")
         && !image.cmdline.split(|b| b.is_ascii_whitespace()).any(|arg|
         arg == b"nosmp" || arg.starts_with(b"maxcpus=") || arg.starts_with(b"nr_cpus=")) {
-        log(b"MixOS LK: preparing secondary CPU domains\r\n\0");
+        log(b"Diamond LK: preparing secondary CPU domains\r\n\0");
         if unsafe { mt6592_prepare_secondary_rails() } == 1 {
-            log(b"MixOS LK: both CPU clusters prepared\r\n\0");
+            log(b"Diamond LK: both CPU clusters prepared\r\n\0");
         } else {
-            log(b"MixOS LK: secondary preparation deferred to Linux\r\n\0");
+            log(b"Diamond LK: secondary preparation deferred to Linux\r\n\0");
         }
     }
     // Keep the PMIC wrapper ready for Linux's RTC/battery driver. The
     // inherited ready path does not reset a working link.
     if unsafe { mt6592_pwrap_init() } != 0 {
-        log(b"MixOS LK: PMIC wrapper unavailable at handoff\r\n\0");
+        log(b"Diamond LK: PMIC wrapper unavailable at handoff\r\n\0");
     } else {
         unsafe { lk_park_charger_service() };
     }
     update_boot_led();
-    phase(6, b"MixOS LK: verified boot image; entering Linux\r\n\0");
+    phase(6, b"Diamond LK: verified boot image; entering Linux\r\n\0");
     let tags = unsafe { slice::from_raw_parts_mut(TAGS_ADDR as *mut u32, 176) };
     let mut command = [0u8; 640];
     let language = DEVICE_LANGUAGE.load(core::sync::atomic::Ordering::Relaxed);
     let locale = language.checked_sub(1).map(|index| localization::CODES[index].as_bytes());
-    let locale_prefix = b" mixos.lang=";
+    let locale_prefix = b" diamond.lang=";
     let base_length = image.cmdline.len();
     let locale_end = base_length + locale.map_or(0, |code| locale_prefix.len() + code.len());
     #[cfg(feature = "logo")]
     let splash_option: &[u8] = match SPLASH_FACE.load(core::sync::atomic::Ordering::Relaxed) {
-        1 => b" mixos.splash=1",
-        2 => b" mixos.splash=2",
-        3 => b" mixos.splash=3",
-        4 => b" mixos.splash=4",
-        _ => b" mixos.splash=0",
+        1 => b" diamond.splash=1",
+        2 => b" diamond.splash=2",
+        3 => b" diamond.splash=3",
+        4 => b" diamond.splash=4",
+        _ => b" diamond.splash=0",
     };
     #[cfg(not(feature = "logo"))]
     let splash_option: &[u8] = b"";
@@ -726,19 +726,19 @@ fn boot() -> Result<(), Error> {
     #[cfg(feature = "logo")]
     let length = {
         let length = if DISPLAY_READY.load(core::sync::atomic::Ordering::Relaxed) {
-            let token=b" mixos.frameirq=1";
+            let token=b" diamond.frameirq=1";
             command.get_mut(length..length+token.len()).ok_or(Error::Tags)?.copy_from_slice(token);
             length+token.len()
         } else { length };
         let zoom = (SPLASH_ZOOM.load(core::sync::atomic::Ordering::Relaxed) as usize + 50) / 100;
-        let mut option = *b" mixos.zoom=000";
+        let mut option = *b" diamond.zoom=000";
         let n = option.len();
         option[n-3] += (zoom/100) as u8;
         option[n-2] += (zoom/10%10) as u8;
         option[n-1] += (zoom%10) as u8;
         command.get_mut(length..length+n).ok_or(Error::Tags)?.copy_from_slice(&option);
         let phase = SPLASH_PHASE.load(core::sync::atomic::Ordering::Relaxed);
-        let mut phase_arg = *b" mixos.phase=0000";
+        let mut phase_arg = *b" diamond.phase=0000";
         let mut value = phase;
         for digit in phase_arg.iter_mut().rev().take(4) {
             *digit += (value % 10) as u8;
@@ -747,9 +747,9 @@ fn boot() -> Result<(), Error> {
         let end = length + n + phase_arg.len();
         command.get_mut(length+n..end).ok_or(Error::Tags)?.copy_from_slice(&phase_arg);
         let elapsed=splash_ticks().wrapping_sub(SPLASH_START.load(core::sync::atomic::Ordering::Relaxed));
-        let end=append_time(&mut command,end,b" mixos.lk_ms=",elapsed)?;
-        let end=append_time(&mut command,end,b" mixos.lk_read_ms=",timing.read)?;
-        append_time(&mut command,end,b" mixos.lk_verify_ms=",timing.verify)?
+        let end=append_time(&mut command,end,b" diamond.lk_ms=",elapsed)?;
+        let end=append_time(&mut command,end,b" diamond.lk_read_ms=",timing.read)?;
+        append_time(&mut command,end,b" diamond.lk_verify_ms=",timing.verify)?
     };
     atags(tags, image.ramdisk_size - SECTOR, &command[..length])?;
     #[cfg(feature = "logo")]
@@ -761,7 +761,7 @@ fn show_logo() {
     // Limit the startup load until Linux has initialized the power driver and
     // the dashboard can restore the user's saved brightness.
     const BOOT_BRIGHTNESS: u32 = 35;
-    log(b"MixOS LK: drawing boot splash\r\n\0");
+    log(b"Diamond LK: drawing boot splash\r\n\0");
     if BOOT_PMIC_READY.load(core::sync::atomic::Ordering::Relaxed) {
         let ready = unsafe { lk_splash_keys_init() } != 0;
         SPLASH_KEYS_READY.store(ready, core::sync::atomic::Ordering::Relaxed);
@@ -777,9 +777,9 @@ fn show_logo() {
     let result = unsafe { lk_display(FB as u32, BOOT_BRIGHTNESS) };
     if result != 0 {
         log(match result {
-            -3 => b"MixOS LK: display clocks failed\r\n\0",
-            -4 => b"MixOS LK: DSI panel initialization failed\r\n\0",
-            _ => b"MixOS LK: scanout failed\r\n\0",
+            -3 => b"Diamond LK: display clocks failed\r\n\0",
+            -4 => b"Diamond LK: DSI panel initialization failed\r\n\0",
+            _ => b"Diamond LK: scanout failed\r\n\0",
         });
         return;
     }
@@ -814,11 +814,11 @@ pub extern "C" fn lk_main(bootarg: usize) -> ! {
             mt6592_uart_init();
         }
     }
-    log(b"MixOS LK: starting\r\n\0");
+    log(b"Diamond LK: starting\r\n\0");
     let intent = unsafe { lk_take_boot_intent() };
     let boot_reason = preloader_boot_reason(bootarg);
     if unsafe { core::ptr::read_volatile(0x10002030 as *const u32) & 1 != 0 || core::ptr::read_volatile(0x10002058 as *const u32) & 1 != 0 } {
-        log(b"MixOS LK: BROM download flag clear failed\r\n\0");
+        log(b"Diamond LK: BROM download flag clear failed\r\n\0");
     }
     #[cfg(feature = "power-test")]
     power_probe(boot_reason, usbdl, reset_control, watchdog_mode);
@@ -844,13 +844,13 @@ pub extern "C" fn lk_main(bootarg: usize) -> ! {
             Error::Io => 7,
         }, true);
         log(match error {
-            Error::Header => b"MixOS LK: invalid MixOS boot container\r\n\0",
-            Error::Bounds => b"MixOS LK: image exceeds slot\r\n\0",
-            Error::Component => b"MixOS LK: invalid MTK component\r\n\0",
-            Error::Digest => b"MixOS LK: boot image hash mismatch\r\n\0",
-            Error::Kernel => b"MixOS LK: invalid ARM zImage\r\n\0",
-            Error::Tags => b"MixOS LK: ATAGS overflow\r\n\0",
-            Error::Io => b"MixOS LK: eMMC read failed\r\n\0",
+            Error::Header => b"Diamond LK: invalid Diamond boot container\r\n\0",
+            Error::Bounds => b"Diamond LK: image exceeds slot\r\n\0",
+            Error::Component => b"Diamond LK: invalid MTK component\r\n\0",
+            Error::Digest => b"Diamond LK: boot image hash mismatch\r\n\0",
+            Error::Kernel => b"Diamond LK: invalid ARM zImage\r\n\0",
+            Error::Tags => b"Diamond LK: ATAGS overflow\r\n\0",
+            Error::Io => b"Diamond LK: eMMC read failed\r\n\0",
         });
     }
     shutdown_board()

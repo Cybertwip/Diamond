@@ -43,7 +43,7 @@ import json, os, pathlib, sys
 applet, arguments = sys.argv[1], sys.argv[2:]
 with open(os.environ['FAKE_CALLS'], 'a') as stream:
     stream.write(json.dumps([applet, *arguments]) + '\\n')
-configfs = pathlib.Path(os.environ['MIXOS_SYSFS_ROOT']) / 'kernel/config'
+configfs = pathlib.Path(os.environ['DIAMOND_SYSFS_ROOT']) / 'kernel/config'
 gadget = configfs / 'usb_gadget/diamond-9006w'
 def attributes(path, names):
     for name in names:
@@ -82,9 +82,9 @@ if applet == 'sleep':
     counter = pathlib.Path(os.environ['FAKE_SLEEP_COUNT'])
     count = int(counter.read_text()) + 1 if counter.exists() else 1
     counter.write_text(str(count))
-    pathlib.Path(os.environ['MIXOS_USB_UPTIME_PATH']).write_text(str(100 + count) + '.00 0.00\\n')
+    pathlib.Path(os.environ['DIAMOND_USB_UPTIME_PATH']).write_text(str(100 + count) + '.00 0.00\\n')
     if count == int(os.environ.get('FAKE_UDC_AFTER_WAITS', '-1')):
-        root = pathlib.Path(os.environ['MIXOS_SYSFS_ROOT'])
+        root = pathlib.Path(os.environ['DIAMOND_SYSFS_ROOT'])
         target = root / 'devices/platform/soc/78d9000.usb/ci_hdrc.0/udc/ci_hdrc.0'
         (root / 'class/udc/ci_hdrc.0').symlink_to(target)
     sys.exit(0)
@@ -100,11 +100,11 @@ os.execv(commands[applet], [commands[applet], *arguments])
 """)
         self.busybox.chmod(0o755)
         self.env = {**os.environ,
-                    "MIXOS_SYSFS_ROOT": str(self.sysfs), "MIXOS_DEV_ROOT": str(self.device),
-                    "MIXOS_RUN_ROOT": str(self.runtime), "MIXOS_BUSYBOX": str(self.busybox),
-                    "MIXOS_USB_UDC_WAIT": "0", "MIXOS_USB_TTY_WAIT": "0",
-                    "MIXOS_USB_UPTIME_PATH": str(self.uptime),
-                    "MIXOS_USB_CONSOLE": "on", "MIXOS_USB_CONSOLE_HELPER": str(self.helper),
+                    "DIAMOND_SYSFS_ROOT": str(self.sysfs), "DIAMOND_DEV_ROOT": str(self.device),
+                    "DIAMOND_RUN_ROOT": str(self.runtime), "DIAMOND_BUSYBOX": str(self.busybox),
+                    "DIAMOND_USB_UDC_WAIT": "0", "DIAMOND_USB_TTY_WAIT": "0",
+                    "DIAMOND_USB_UPTIME_PATH": str(self.uptime),
+                    "DIAMOND_USB_CONSOLE": "on", "DIAMOND_USB_CONSOLE_HELPER": str(self.helper),
                     "FAKE_CALLS": str(self.calls), "FAKE_HELPER_CALLS": str(self.helper_calls),
                     "FAKE_SLEEP_COUNT": str(self.sleep_count)}
         self.add_udc("ci_hdrc.0")
@@ -159,7 +159,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
         self.assertEqual(sum(call[0] == "ln" for call in self.read_calls()), 1)
 
     def test_explicit_disable_does_not_mount_or_change_usb(self):
-        result = self.run_helper("--configure-only", MIXOS_USB_CONSOLE="off")
+        result = self.run_helper("--configure-only", DIAMOND_USB_CONSOLE="off")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.read_calls(), [])
         self.assertFalse(self.configfs.exists())
@@ -167,7 +167,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
     def test_invalid_options_do_not_change_usb(self):
         for arguments, environment in [(["--serve-only"], {}),
                                        (["--configure-only", "extra"], {}),
-                                       (["--configure-only"], {"MIXOS_USB_UDC_WAIT": "61"})]:
+                                       (["--configure-only"], {"DIAMOND_USB_UDC_WAIT": "61"})]:
             with self.subTest(arguments=arguments, environment=environment):
                 result = self.run_helper(*arguments, **environment)
                 self.assertNotEqual(result.returncode, 0)
@@ -188,7 +188,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
 
     def test_udc_name_alone_is_not_identity_and_wait_is_bounded(self):
         (self.sysfs / "devices/platform/soc/78d9000.usb/of_node/compatible").write_bytes(b"test,ci-hdrc\0")
-        result = self.run_helper("--configure-only", MIXOS_USB_UDC_WAIT="2")
+        result = self.run_helper("--configure-only", DIAMOND_USB_UDC_WAIT="2")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("No Qualcomm ChipIdea UDC", result.stdout)
         self.assertIn("2s elapsed (2 polling waits)", result.stdout)
@@ -196,7 +196,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
         self.assertFalse(self.configfs.exists())
 
     def test_default_wait_allows_controller_after_initial_deferred_probe_window(self):
-        del self.env["MIXOS_USB_UDC_WAIT"]
+        del self.env["DIAMOND_USB_UDC_WAIT"]
         (self.sysfs / "class/udc/ci_hdrc.0").unlink()
         result = self.run_helper("--configure-only", FAKE_UDC_AFTER_WAITS="12")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -206,7 +206,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
         self.assertEqual((self.gadget / "UDC").read_text(), "ci_hdrc.0\n")
 
     def test_default_wait_stops_at_sixty_without_touching_usb(self):
-        del self.env["MIXOS_USB_UDC_WAIT"]
+        del self.env["DIAMOND_USB_UDC_WAIT"]
         (self.sysfs / "class/udc/ci_hdrc.0").unlink()
         result = self.run_helper("--configure-only")
         self.assertNotEqual(result.returncode, 0)
@@ -217,7 +217,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
 
     def test_explicit_zero_wait_does_not_poll_for_a_late_controller(self):
         (self.sysfs / "class/udc/ci_hdrc.0").unlink()
-        result = self.run_helper("--configure-only", MIXOS_USB_UDC_WAIT="0")
+        result = self.run_helper("--configure-only", DIAMOND_USB_UDC_WAIT="0")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(call[0] == "sleep" for call in self.read_calls()))
         self.assertNotIn("Waiting up to", result.stdout)
@@ -291,7 +291,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
         self.assertFalse((self.sysfs / "class/android_usb").exists())
 
     def test_failure_in_shared_tty_setup_unbinds_only_the_console_gadget(self):
-        result = self.run_helper(MIXOS_USB_CONSOLE_HELPER=str(CONSOLE))
+        result = self.run_helper(DIAMOND_USB_CONSOLE_HELPER=str(CONSOLE))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("kernel did not expose", result.stdout)
         self.assertIn("configfs gadget was unbound", result.stdout)
@@ -302,7 +302,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
         tty_attribute = self.sysfs / "class/tty/ttyGS0/dev"
         tty_attribute.parent.mkdir(parents=True)
         tty_attribute.write_text("246:7\n")
-        result = self.run_helper(MIXOS_USB_CONSOLE_HELPER=str(CONSOLE))
+        result = self.run_helper(DIAMOND_USB_CONSOLE_HELPER=str(CONSOLE))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(["mknod", str(self.device / "ttyGS0"), "c", "246", "7"], self.read_calls())
         self.assertEqual((self.gadget / "UDC").read_text(), "\n")
@@ -312,7 +312,7 @@ os.execv(commands[applet], [commands[applet], *arguments])
         tty_attribute = self.sysfs / "class/tty/ttyGS0/dev"
         tty_attribute.parent.mkdir(parents=True)
         tty_attribute.write_text("246:7:8\n")
-        result = self.run_helper(MIXOS_USB_CONSOLE_HELPER=str(CONSOLE))
+        result = self.run_helper(DIAMOND_USB_CONSOLE_HELPER=str(CONSOLE))
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(call[0] == "mknod" for call in self.read_calls()))
         self.assertEqual((self.gadget / "UDC").read_text(), "\n")

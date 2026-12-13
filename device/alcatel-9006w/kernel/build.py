@@ -24,7 +24,7 @@ from kernel_config import extract_kernel_config, _gunzip
 from device_tree import BATTERY_FILES, battery_includes, build_qcdt, digest, stock_tree
 
 PINS = json.loads((HERE / "manifest.json").read_text())
-FRAGMENTS = [BOARD / "linux/mixos.config", BOARD / "linux/msm8916-drivers.config",
+FRAGMENTS = [BOARD / "linux/diamond.config", BOARD / "linux/msm8916-drivers.config",
              BOARD / "linux/msm8916-modem.config", HERE / "config/9006w.config"]
 DRIVERS = [
     ("MSM8916 SDHCI", "CONFIG_MMC_SDHCI_MSM", "drivers/mmc/host/sdhci-msm.o"),

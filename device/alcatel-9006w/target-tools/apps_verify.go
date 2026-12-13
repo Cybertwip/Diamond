@@ -20,8 +20,8 @@ const (
 	appsBoard    = "etc/diamond-apps-board"
 	appsKernel   = "etc/diamond-apps-kernel"
 	appsLinks    = "etc/diamond-apps.links"
-	appsTree     = "opt/mixos"
-	appsRuntime  = "opt/mixos/runtime"
+	appsTree     = "opt/diamond"
+	appsRuntime  = "opt/diamond/runtime"
 )
 
 func appsHex(s string) bool {
@@ -293,7 +293,7 @@ func verifyAppsTree(root, release, pinned string, out io.Writer) error {
 	if len(expectedLinks) != 0 {
 		return fmt.Errorf("Apps links differ from the exact boot-pinned link inventory: %d missing", len(expectedLinks))
 	}
-	for _, name := range []string{"dashboard", "mixos-target"} {
+	for _, name := range []string{"dashboard", "diamond-target"} {
 		info, err := os.Lstat(filepath.Join(root, appsTree, "bin", name))
 		if err != nil || !appsIndependent(info) || info.Mode().Perm()&0111 == 0 {
 			return fmt.Errorf("Apps release has no executable %s", name)

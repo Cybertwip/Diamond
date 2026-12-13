@@ -15,19 +15,19 @@
 #include <sys/ioctl.h>
 #include <sys/vfs.h>
 #include <linux/magic.h>
-#define DEBUG_HELLO "MixOS Pixi7 debug 1\n"
+#define DEBUG_HELLO "Diamond Pixi7 debug 1\n"
 #define DEBUG_NAME "Alcatel Pixi 7 (9006W)"
-#define DEBUG_RUNTIME "/opt/mixos/runtime"
+#define DEBUG_RUNTIME "/opt/diamond/runtime"
 #define DEBUG_VERSION "/run/diagnostics/dashboard-ui-revision"
 #define DEBUG_SERIAL "/run/diamond-usb-debug/serial"
 #define DEBUG_OFFLINE "Verified Pixi 7 internal ext4 app storage is unavailable."
 #else
-#define DEBUG_HELLO "MixOS J36 debug 1\n"
+#define DEBUG_HELLO "Diamond J36 debug 1\n"
 #define DEBUG_NAME "Virtua J36 Ultra"
 #define DEBUG_RUNTIME "/usb/system/apps"
 #define DEBUG_VERSION "/firmware-version"
 #define DEBUG_SERIAL "/run/j36/usb-serial"
-#define DEBUG_OFFLINE "MixOS app storage is offline. Insert a valid VIRTUA SD card."
+#define DEBUG_OFFLINE "Diamond app storage is offline. Insert a valid VIRTUA SD card."
 #endif
 #include "debug-app.h"
 #include "../../common/debug-apk.h"
@@ -105,7 +105,7 @@ static int snapshot(const char *command, int app_storage)
     if (!strcmp(command, "media")) return log_tail("/usb/config/media.log");
     if (!strcmp(command, "dashboard-crash")) return log_tail("/usb/config/dashboard-crash.log");
     if (!strcmp(command, "init-crash")) {
-        int n = log_tail("/run/mixos-runtime-fault");
+        int n = log_tail("/run/diamond-runtime-fault");
         return n >= 0 ? n : log_tail("/usb/config/init-crash.log");
     }
     if (!strcmp(command, "last-kernel")) return log_tail("/usb/config/last-kernel.log");
@@ -120,15 +120,15 @@ static int snapshot(const char *command, int app_storage)
     if (!strcmp(command, "status")) {
         field(out, "Firmware", DEBUG_VERSION);
 #ifdef MIXDBG_PIXI7
-        field(out, "Storage", "/run/mixos-storage-kind");
+        field(out, "Storage", "/run/diamond-storage-kind");
 #else
         FILE *cmdline = fopen("/proc/cmdline", "r");
         char option[256];
         while (cmdline && fscanf(cmdline, "%255s", option) == 1) {
             unsigned long ms;
-            if (sscanf(option,"mixos.lk_ms=%lu",&ms)==1) fprintf(out,"LK loading and verification (ms): %lu\n",ms);
-            if (sscanf(option,"mixos.lk_read_ms=%lu",&ms)==1) fprintf(out,"LK eMMC reads (ms): %lu\n",ms);
-            if (sscanf(option,"mixos.lk_verify_ms=%lu",&ms)==1) fprintf(out,"LK SHA-1 (ms): %lu\n",ms);
+            if (sscanf(option,"diamond.lk_ms=%lu",&ms)==1) fprintf(out,"LK loading and verification (ms): %lu\n",ms);
+            if (sscanf(option,"diamond.lk_read_ms=%lu",&ms)==1) fprintf(out,"LK eMMC reads (ms): %lu\n",ms);
+            if (sscanf(option,"diamond.lk_verify_ms=%lu",&ms)==1) fprintf(out,"LK SHA-1 (ms): %lu\n",ms);
         }
         if (cmdline) fclose(cmdline);
 #endif
@@ -136,9 +136,9 @@ static int snapshot(const char *command, int app_storage)
         field(out, "Present CPUs", "/sys/devices/system/cpu/present");
         field(out, "Uptime", "/proc/uptime");
 #ifndef MIXDBG_PIXI7
-        field(out, "Recovery", "/run/mixos-recovery-reason");
-        field(out, "Settings volume", "/run/mixos-preferences-volume");
-        field(out, "Settings storage error", "/run/mixos-preferences-error");
+        field(out, "Recovery", "/run/diamond-recovery-reason");
+        field(out, "Settings volume", "/run/diamond-preferences-volume");
+        field(out, "Settings storage error", "/run/diamond-preferences-error");
         field(out, "First dashboard frame (s)", "/first-dashboard-frame");
 #endif
         struct statvfs space;
@@ -147,12 +147,12 @@ static int snapshot(const char *command, int app_storage)
     }
     if (strcmp(command, "power")) {
 #ifdef MIXDBG_PIXI7
-        field(out, "USB mode", "/run/mixos-usb-mode-state");
-        field(out, "USB debug error", "/run/mixos-usb-mode-error");
+        field(out, "USB mode", "/run/diamond-usb-mode-state");
+        field(out, "USB debug error", "/run/diamond-usb-mode-error");
 #else
         field(out, "Storage mode", "/storage-mode");
         field(out, "Storage error", "/storage-error");
-        field(out, "USB debug error", "/run/mixos-debug-error");
+        field(out, "USB debug error", "/run/diamond-debug-error");
         fprintf(out, "VIRTUA exported: %s\n", access("/storage-exported", F_OK) ? "no" : "yes");
 #endif
         DIR *udcs = opendir("/sys/class/udc");
@@ -292,8 +292,8 @@ int main(int argc, char **argv)
 #else
     const char *tty_path = "/dev/ttyGS0";
     if (argc >= 2 && !strncmp(argv[1],"--ctw-",6)) return update_command(argc,argv);
-    const struct trust_paths trust = { "/run/mixos-userdata/mixos/paired-hosts", "/run/j36/paired-hosts",
-        "/run/mixos-preferences-ready", DEBUG_LAUNCH };
+    const struct trust_paths trust = { "/run/diamond-userdata/diamond/paired-hosts", "/run/j36/paired-hosts",
+        "/run/diamond-preferences-ready", DEBUG_LAUNCH };
     int flash = argc == 2 && !strcmp(argv[1], "--flash");
     if (argc != 1 && !flash) return 2;
 #endif

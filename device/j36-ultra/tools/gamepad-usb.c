@@ -26,13 +26,13 @@
 #define CONFIGFS_MAGIC 0x62656570
 #endif
 #define CONFIG "/sys/kernel/config"
-#define ROOT CONFIG "/usb_gadget/mixos-pad"
+#define ROOT CONFIG "/usb_gadget/diamond-pad"
 #ifndef FFS_PARENT
 #define FFS_PARENT "/run/j36"
 #endif
 #define FFS FFS_PARENT "/gip"
 #ifndef TOUCH_REPORT_PATH
-#define TOUCH_REPORT_PATH "/run/mixos-usb-touch-pad"
+#define TOUCH_REPORT_PATH "/run/diamond-usb-touch-pad"
 #endif
 static volatile sig_atomic_t stopping;
 static void stop(int sig) { (void)sig; stopping=1; }
@@ -275,7 +275,7 @@ int main(int argc,char **argv) {
     bool listening=false;
     const char *fn=gip?"functions/ffs.gip":"functions/hid.pad";
     if(directory(ROOT)||chdir(ROOT)||attr("idVendor","0x1209")||attr("idProduct",gip?"0x0001":"0x0002")||
-       directory("strings/0x409")||attr("strings/0x409/manufacturer","MixOS")||
+       directory("strings/0x409")||attr("strings/0x409/manufacturer","Diamond")||
        attr("strings/0x409/product",touch?(gip?"Diamond Touch GIP Gamepad":"Diamond Touch Gamepad"):(gip?"Virtua J36 GIP Gamepad":"Virtua J36 Gamepad"))||
        attr("strings/0x409/serialnumber",argv[3])||directory("configs/c.1")||
        attr("configs/c.1/MaxPower","100")||directory(fn))goto done;

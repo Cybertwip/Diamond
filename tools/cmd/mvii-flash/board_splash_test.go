@@ -89,7 +89,7 @@ func (f *boardFixture) addSplash(t *testing.T) {
 	data := splashTestImage(f.release.Board)
 	image := boardImageRecord{SHA256: boardTestHash(data), SizeBytes: uint64(len(data)), SectorSize: 512}
 	if f.release.Board == "j36-ultra" {
-		image.Filename, image.Partition = "mixos-lk.img", "UBOOT"
+		image.Filename, image.Partition = "diamond-lk.img", "UBOOT"
 		image.StartSector, image.PartitionSectors = j36UltraScatterLKOffset/512, j36UltraScatterLKSize/512
 	} else {
 		f.release.Layout.DiskSectors = 16000000
@@ -203,7 +203,7 @@ func TestSplashBackupFailureNeverProducesCompleteReceipt(t *testing.T) {
 	}
 }
 func TestSplashGateFailurePreventsAnyMTKStart(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "mixos-lk.img")
+	path := filepath.Join(t.TempDir(), "diamond-lk.img")
 	data := splashTestImage("j36-ultra")
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)

@@ -52,11 +52,11 @@ class CompactProducerTests(unittest.TestCase):
         # Production uses a seventeen-byte version token.
         (self.artifacts / "firmware-version.txt").write_text("Diamond 20261208-12000000\n")
         self.assertEqual(len((self.artifacts / "firmware-version.txt").read_text().split()[-1]), 17)
-        self.loader = self.root / "mixos-lk.img"
+        self.loader = self.root / "diamond-lk.img"
         self.loader.write_bytes(b"test loader")
         self.payload = self.root / "MVIIFlash.bin"
         self.payload.write_bytes(b"test payload")
-        self.apps = self.artifacts / "mixos-apps.img"
+        self.apps = self.artifacts / "diamond-apps.img"
         self.boot = self.artifacts / "boot.img"
         self.environment = dict(os.environ, OPENSSL=shutil.which("openssl"), J36_UPDATE_KEY=str(self.key))
 

@@ -85,9 +85,9 @@ class VerityTests(unittest.TestCase):
 
     def test_tree_rejects_escape_and_hardlink(self):
         root = Path(self.tmp.name)/"tree"
-        b = root/"opt/mixos/bin"; r = root/"opt/mixos/runtime"
+        b = root/"opt/diamond/bin"; r = root/"opt/diamond/runtime"
         b.mkdir(parents=True); r.mkdir()
-        for name in ("dashboard", "mixos-target"):
+        for name in ("dashboard", "diamond-target"):
             p = b/name; p.write_bytes(b"exe"); p.chmod(0o755)
         (r/"lib").write_bytes(b"lib")
         (r/"alias").symlink_to("lib")

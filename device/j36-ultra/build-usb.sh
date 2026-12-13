@@ -44,13 +44,13 @@ for file in "$init" "$dashboard"; do
         exit 1
     fi
 done
-stage="$(mktemp -d "$WORK/mixos-stage.XXXXXX")"
+stage="$(mktemp -d "$WORK/diamond-stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/init/"{dev,proc,sys,usb,modules,gadget-modules,power-modules,share} "$stage/usb/"{games,config,storage,system/bin,system/assets/audio}
 install -m 755 "$init" "$stage/init/init"
-mkdir -p "$stage/init/opt/mixos/volumes/downloads"
-mkdir -p "$stage/init/opt/mixos/"{bin,etc} "$stage/init/run/mixos-userdata"
-install -m 755 "$dashboard" "$stage/init/opt/mixos/bin/dashboard"
+mkdir -p "$stage/init/opt/diamond/volumes/downloads"
+mkdir -p "$stage/init/opt/diamond/"{bin,etc} "$stage/init/run/diamond-userdata"
+install -m 755 "$dashboard" "$stage/init/opt/diamond/bin/dashboard"
 # Native archive tooling lives on the read-only apps volume, never in BOOTIMG.
 python3 "$ROOT/../common/prepare-sevenzip.py" --cache "$SHARED_BUILD_CACHE/sevenzip" \
     --bin-dir "$stage/usb/system/bin" --notice-dir "$stage/usb/system/licenses/7zip"
@@ -65,8 +65,8 @@ else
 fi
 install -m 755 "$shared_busybox" "$stage/usb/system/bin/busybox"
 install -Dm644 "$shared_busybox.provenance.json" "$stage/usb/system/licenses/busybox/provenance.json"
-printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/mixos/etc/settings"
-printf 'ctrl_interface=/run/mixos-wifi\nupdate_config=1\n' > "$stage/init/opt/mixos/etc/wifi.conf"
+printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/diamond/etc/settings"
+printf 'ctrl_interface=/run/diamond-wifi\nupdate_config=1\n' > "$stage/init/opt/diamond/etc/wifi.conf"
 mkdir -p "$stage/usb/system/assets/ui"
 cp "$ROOT/assets/ui/font.a8" "$ROOT/assets/ui/LICENSE_DEJAVU" "$ROOT/assets/ui/LICENSE_UNIFONT" "$stage/usb/system/assets/ui/"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/mixer.c" -o "$stage/usb/system/bin/mixer"
@@ -87,7 +87,7 @@ network="$stage/usb/system/network"
 mkdir -p "$network/bin"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -s "$ROOT/tools/wifi-psk.c" \
     -Wl,-rpath-link,"$SYSROOT/usr/lib/arm-linux-gnueabihf" \
-    "$SYSROOT/usr/lib/arm-linux-gnueabihf/libcrypto.so.3" -o "$network/bin/mixos-psk"
+    "$SYSROOT/usr/lib/arm-linux-gnueabihf/libcrypto.so.3" -o "$network/bin/diamond-psk"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -static -s "$ROOT/tools/dhcp-hook.c" -o "$network/dhcp-hook"
 python3 "$ROOT/stage-network.py" "$SYSROOT" "$network"
 # Fullscreen applications run in an isolated ARM runtime, with only the public
@@ -154,7 +154,7 @@ if [[ "$win32" == 1 ]]; then
         --apps-root "$apps" --squashfs --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}"
 fi
 python3 "$ROOT/../common/build-android-runtime.py" --work "$SHARED_BUILD_CACHE/android-build" --output "$apps" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}" --stage-dependencies
-install -Dm644 "$ROOT/../common/diamond-camera.py" "$apps/opt/mixos/bin/diamond-camera.py"
+install -Dm644 "$ROOT/../common/diamond-camera.py" "$apps/opt/diamond/bin/diamond-camera.py"
 install -Dm644 "$ROOT/../../apps/box86/LICENSE" "$apps/licenses/box86/LICENSE"
 mkdir -p "$apps/licenses/openxcloud"
 cp "$ROOT"/../../apps/openxcloud/{LICENSE,THIRD_PARTY_NOTICES.md} "$apps/licenses/openxcloud/"
@@ -172,7 +172,7 @@ arm_lib="$SYSROOT/usr/lib/arm-linux-gnueabihf"
 arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s "$ROOT/tools/volume-label.c" \
     -Wl,--dynamic-linker=/usb/system/apps/lib/ld-linux-armhf.so.3 \
     -Wl,--disable-new-dtags,-rpath,/usb/system/apps/lib/arm-linux-gnueabihf \
-    "$apps/lib/arm-linux-gnueabihf/libblkid.so.1" -o "$stage/init/opt/mixos/bin/volume-label"
+    "$apps/lib/arm-linux-gnueabihf/libblkid.so.1" -o "$stage/init/opt/diamond/bin/volume-label"
 # Module CRCs and the apps layout determine compatibility for boot-only updates.
 {
     cat "$WORK/kernel-build/Module.symvers"
@@ -185,18 +185,18 @@ arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s "$ROOT/tools/volume-label.c
 cp "$stage/init/apps-module-abi" "$stage/usb/system/apps-module-abi"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -s -I"$SYSROOT/usr/include" \
     -I"$SYSROOT/usr/include/arm-linux-gnueabihf" "$ROOT/tools/app-gl-device.c" \
-    -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" "$arm_lib/libEGL.so.1" "$arm_lib/libGL.so.1" "$arm_lib/libX11.so.6" -o "$apps/usr/bin/mixos-gl-device"
+    -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" "$arm_lib/libEGL.so.1" "$arm_lib/libGL.so.1" "$arm_lib/libX11.so.6" -o "$apps/usr/bin/diamond-gl-device"
 arm-linux-gnueabihf-gcc -O2 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Wall -Wextra -Werror -s \
     -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" "$ROOT/tools/video-player.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" -Wl,-rpath-link,"$arm_lib" \
     "$arm_lib/libSDL2-2.0.so.0" "$arm_lib/libavformat.so.61" "$arm_lib/libavcodec.so.61" \
-    "$arm_lib/libavutil.so.59" "$arm_lib/libswscale.so.8" -o "$apps/usr/bin/mixos-video"
+    "$arm_lib/libavutil.so.59" "$arm_lib/libswscale.so.8" -o "$apps/usr/bin/diamond-video"
 arm-linux-gnueabihf-gcc -O2 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Wall -Wextra -Werror -s \
     -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" \
     -I"$SYSROOT/usr/include/freetype2" "$ROOT/tools/music-player.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" -Wl,-rpath-link,"$arm_lib" \
     "$arm_lib/libSDL2-2.0.so.0" "$arm_lib/libmpg123.so.0" \
-    "$arm_lib/libfreetype.so.6" "$arm_lib/libavformat.so.61" -lm -o "$stage/init/opt/mixos/bin/music-player"
+    "$arm_lib/libfreetype.so.6" "$arm_lib/libavformat.so.61" -lm -o "$stage/init/opt/diamond/bin/music-player"
 mkdir -p "$stage/usb/system/bin"
 damage_headers="$WORK/armhf-display-dev"
 if [[ ! -f "$damage_headers/usr/include/X11/extensions/Xdamage.h" || ! -f "$damage_headers/usr/include/X11/extensions/Xfixes.h" ]]; then
@@ -213,18 +213,18 @@ arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werr
     -Wl,--disable-new-dtags,-rpath,/usb/system/apps/lib/arm-linux-gnueabihf \
     "$SYSROOT/usr/lib/arm-linux-gnueabihf/libX11.so.6" \
     "$SYSROOT/usr/lib/arm-linux-gnueabihf/libXtst.so.6" "$arm_lib/libXdamage.so.1" \
-    -o "$stage/init/opt/mixos/bin/app-runner"
-mkdir -p "$apps/opt/mixos-debug" "$stage/usb/config/debug-files"
+    -o "$stage/init/opt/diamond/bin/app-runner"
+mkdir -p "$apps/opt/diamond-debug" "$stage/usb/config/debug-files"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -s \
     -I"$SYSROOT/usr/include" -I"$SYSROOT/usr/include/arm-linux-gnueabihf" \
     -I"$music_headers/usr/include/SDL2" -I"$music_headers/usr/include/arm-linux-gnueabihf" "$ROOT/examples/usb-debug/hello.c" \
     -Wl,-rpath-link,"$apps/lib/arm-linux-gnueabihf" -Wl,-rpath-link,"$arm_lib" \
     "$arm_lib/libSDL2-2.0.so.0" "$arm_lib/libX11.so.6" -o "$ARTIFACTS/debug-hello"
-ln -s /opt/mixos/bin/app-runner "$stage/usb/system/bin/app-runner"
+ln -s /opt/diamond/bin/app-runner "$stage/usb/system/bin/app-runner"
 
 
-printf 'MixOS J36 Ultra v1\n' > "$stage/usb/mixos.marker"
-printf 'MixOS eMMC apps v1\n' > "$stage/usb/mixos-apps.marker"
+printf 'Diamond J36 Ultra v1\n' > "$stage/usb/diamond.marker"
+printf 'Diamond eMMC apps v1\n' > "$stage/usb/diamond-apps.marker"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/modules"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb-phy-modules" j36_mt6592_usb_phy
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb-pc-modules" mediatek
@@ -250,11 +250,11 @@ arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -mthumb -Wall -Wext
     -static -s -nostdinc -isystem "$musl_root/usr/include/arm-linux-musleabihf" -nostdlib \
     "$musl_lib/crt1.o" "$musl_lib/crti.o" -I"$stage" "$ROOT/tools/usb-debug.c" -Wl,--gc-sections \
     -Wl,--start-group "$WORK/bridge-crypto/libsodium.a" "$musl_lib/libc.a" -lgcc -Wl,--end-group "$musl_lib/crtn.o" \
-    -o "$stage/init/opt/mixos/bin/usb-debug"
-install -m 755 "$stage/init/opt/mixos/bin/usb-debug" "$stage/usb/system/bin/usb-debug"
-mkdir -p "$stage/init/opt/mixos/licenses"
-install -m 644 "$musl_root/usr/share/doc/musl-dev/copyright" "$stage/init/opt/mixos/licenses/musl"
-install -m 644 "$WORK/bridge-crypto/LICENSE" "$stage/init/opt/mixos/licenses/libsodium"
+    -o "$stage/init/opt/diamond/bin/usb-debug"
+install -m 755 "$stage/init/opt/diamond/bin/usb-debug" "$stage/usb/system/bin/usb-debug"
+mkdir -p "$stage/init/opt/diamond/licenses"
+install -m 644 "$musl_root/usr/share/doc/musl-dev/copyright" "$stage/init/opt/diamond/licenses/musl"
+install -m 644 "$WORK/bridge-crypto/LICENSE" "$stage/init/opt/diamond/licenses/libsodium"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/power-modules" j36_mt6592_pmic j36_mt6592_backlight j36_mt6592_input
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/boot-power-modules" j36_mt6592_pmic
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/boot-input-modules" j36_mt6592_input
@@ -284,13 +284,13 @@ cat "$ARTIFACTS/zImage" "$stage/release.dtb" > "$stage/release.zImage"
 # Bring both clusters online as soon as PMIC telemetry permits.
 smp=${J36_APP_SMP:-staged}
 case "$smp" in staged|mp0|apps) ;; *) echo "J36_APP_SMP must be staged, mp0 or apps" >&2; exit 2;; esac
-cmdline="mixos.usb=standard maxcpus=1 mixos.smp=$smp"
+cmdline="diamond.usb=standard maxcpus=1 diamond.smp=$smp"
 # Use a sortable, numeric UTC build version for support and retain the content
 # signature for warm-boot integrity. Reproducible builds may set SOURCE_DATE_EPOCH.
 version=$(python3 -c 'import datetime, os, time; print(datetime.datetime.fromtimestamp(int(os.environ.get("SOURCE_DATE_EPOCH") or time.time()), datetime.timezone.utc).strftime("%Y.%m.%d.%H%M%S"))')
 printf '%s\n' "$version" > "$stage/init/firmware-version"
 install -m 644 "$stage/init/firmware-version" "$stage/usb/system/firmware-version"
-printf 'MixOS Virtua %s\n' "$version" > "$stage/firmware-version.txt"
+printf 'Diamond Virtua %s\n' "$version" > "$stage/firmware-version.txt"
 # Hash the complete staged release, including links, modes and the host-built LK.
 # The two ID files are added only after computing the digest.
 python3 - "$stage" "${J36_LK_ID:-}" "$cmdline" <<'FIRMWARE_ID'
@@ -304,7 +304,7 @@ h = hashlib.sha256()
 def field(value):
     h.update(len(value).to_bytes(8, 'little'))
     h.update(value)
-field(b'MixOS firmware identity v1')
+field(b'Diamond firmware identity v1')
 field(sys.argv[2].encode())
 field(sys.argv[3].encode())
 for path in [root / 'release.zImage', *sorted((root / 'init').rglob('*')), *sorted((root / 'usb').rglob('*'))]:
@@ -357,14 +357,14 @@ pack_boot
 # Keep the verified 1200 MiB ANDROID partition, while publishing only the
 # filesystem bytes needed by this release. Legacy mode retains full-size
 # images for a device still using the original signed-update verifier.
-python3 "$ROOT/build-apps-image.py" --source "$stage/usb" --output "$stage/mixos-apps.img"
-files=(boot.img boot-layout.json mixos-apps.img apps-image.json initramfs-j36-ultra.cpio.compressed firmware-version.txt)
+python3 "$ROOT/build-apps-image.py" --source "$stage/usb" --output "$stage/diamond-apps.img"
+files=(boot.img boot-layout.json diamond-apps.img apps-image.json initramfs-j36-ultra.cpio.compressed firmware-version.txt)
 for file in "${files[@]}"; do
     mv "$stage/$file" "$ARTIFACTS/$file"
 done
 (cd "$ARTIFACTS"; sha256sum "${files[@]}" zImage zImage-j36-ultra mt6592-j36-ultra.dtb kernel.config > SHA256SUMS)
 # Keep previously built diagnostic firmware recoverable, outside the release.
-for file in boot-pc.img boot-charge.img boot-novbus.img boot-1cpu.img boot-4cpu.img mixos-usb.img mixos-usb-mali.img; do
+for file in boot-pc.img boot-charge.img boot-novbus.img boot-1cpu.img boot-4cpu.img diamond-usb.img diamond-usb-mali.img; do
     if [[ -f "$ARTIFACTS/$file" ]]; then
         recovery="${recovery:-$(mktemp -d "$(dirname "$ARTIFACTS")/previous-images.XXXXXX")}"
         mv "$ARTIFACTS/$file" "$recovery/$file"

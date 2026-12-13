@@ -7,14 +7,14 @@
 # Stock Android's multifunction USB product IDs do not describe this pure ACM
 # composition: preserve the descriptors exported by the kernel instead.
 
-BUSYBOX=${MIXOS_BUSYBOX:-/bin/busybox}
-SYSFS=${MIXOS_SYSFS_ROOT:-/sys}
-DEVROOT=${MIXOS_DEV_ROOT:-/dev}
-RUNROOT=${MIXOS_RUN_ROOT:-/run}
+BUSYBOX=${DIAMOND_BUSYBOX:-/bin/busybox}
+SYSFS=${DIAMOND_SYSFS_ROOT:-/sys}
+DEVROOT=${DIAMOND_DEV_ROOT:-/dev}
+RUNROOT=${DIAMOND_RUN_ROOT:-/run}
 GADGET="$SYSFS/class/android_usb/android0"
 TTY="$DEVROOT/ttyGS0"
 DIAGNOSTICS="$RUNROOT/diagnostics"
-WAIT_ATTEMPTS=${MIXOS_USB_TTY_WAIT:-10}
+WAIT_ATTEMPTS=${DIAMOND_USB_TTY_WAIT:-10}
 touched=0
 mode=serve
 
@@ -31,12 +31,12 @@ if [ "$#" -gt 1 ]; then
     printf 'Usage: %s [--configure-only|--serve-only]\n' "$0" >&2
     exit 2
 fi
-case "${MIXOS_USB_CONSOLE:-on}" in
+case "${DIAMOND_USB_CONSOLE:-on}" in
     off|0|disabled) log 'Disabled explicitly; USB configuration was left unchanged.'; exit 0 ;;
 esac
 case "$WAIT_ATTEMPTS" in
     [0-9]|[1-5][0-9]|60) ;;
-    *) fail 'MIXOS_USB_TTY_WAIT must be an integer from 0 to 60.'; exit 1 ;;
+    *) fail 'DIAMOND_USB_TTY_WAIT must be an integer from 0 to 60.'; exit 1 ;;
 esac
 
 write_attribute() {
@@ -165,11 +165,11 @@ serve_tty() {
             printf '\nDiamond 9006W USB diagnostic console (r8)\n'
             printf 'Starting BusyBox shell. Internal filesystems remain unmounted.\n'
             printf 'Logs: /run/diagnostics/boot.log and /run/diagnostics/dmesg.log\n'
-            printf 'Status: /sbin/mixos-target status\n'
-            printf 'Return to Qualcomm EDL: /sbin/mixos-target edl\n\n'
-            if [ -x /opt/mixos/bin/dashboard ]; then
+            printf 'Status: /sbin/diamond-target status\n'
+            printf 'Return to Qualcomm EDL: /sbin/diamond-target edl\n\n'
+            if [ -x /opt/diamond/bin/dashboard ]; then
                 printf 'Diamond UI log: /run/diagnostics/diamond.log\n'
-                printf 'UI commit marker: /run/mixos-ui-ready\n\n'
+                printf 'UI commit marker: /run/diamond-ui-ready\n\n'
             fi
             # Attach the known tty directly. cttyhack searches the kernel's
             # active console and may select an unrelated UART or virtual tty.

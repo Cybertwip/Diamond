@@ -118,25 +118,25 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
     entries["etc"] = b"", stat.S_IFDIR | 0o755
     entries["etc/mdev.conf"] = (HERE / "runtime/mdev.conf").read_bytes(), stat.S_IFREG | 0o644
     entries["init"] = (HERE / "runtime/init").read_bytes(), stat.S_IFREG | 0o755
-    entries["sbin/mixos-usb-console"] = (HERE / "runtime/usb-console.sh").read_bytes(), stat.S_IFREG | 0o755
+    entries["sbin/diamond-usb-console"] = (HERE / "runtime/usb-console.sh").read_bytes(), stat.S_IFREG | 0o755
     if usb_stack == "configfs":
         entries["etc"] = b"", stat.S_IFDIR | 0o755
-        entries["etc/mixos-usb-stack"] = b"configfs\n", stat.S_IFREG | 0o644
-        entries["sbin/mixos-usb-console-mainline"] = (HERE / "runtime/usb-console-mainline.sh").read_bytes(), stat.S_IFREG | 0o755
-        entries["sbin/mixos-usb-debug-mode"] = (HERE / "runtime/usb-debug-mode.sh").read_bytes(), stat.S_IFREG | 0o755
-        entries["sbin/mixos-usb-mode"] = (HERE / "runtime/usb-mode.sh").read_bytes(), stat.S_IFREG | 0o755
-        entries["sbin/mixos-startup-log"] = (HERE / "runtime/startup-log.sh").read_bytes(), stat.S_IFREG | 0o755
-        entries["sbin/mixos-persistent-diagnostics"] = (HERE / "runtime/persistent-diagnostics.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["etc/diamond-usb-stack"] = b"configfs\n", stat.S_IFREG | 0o644
+        entries["sbin/diamond-usb-console-mainline"] = (HERE / "runtime/usb-console-mainline.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["sbin/diamond-usb-debug-mode"] = (HERE / "runtime/usb-debug-mode.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["sbin/diamond-usb-mode"] = (HERE / "runtime/usb-mode.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["sbin/diamond-startup-log"] = (HERE / "runtime/startup-log.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["sbin/diamond-persistent-diagnostics"] = (HERE / "runtime/persistent-diagnostics.sh").read_bytes(), stat.S_IFREG | 0o755
     if helper_binary is not None:
-        entries["sbin/mixos-target"] = helper_binary, stat.S_IFREG | 0o755
-        entries["sbin/mixos-status"] = b"mixos-target", stat.S_IFLNK | 0o777
+        entries["sbin/diamond-target"] = helper_binary, stat.S_IFREG | 0o755
+        entries["sbin/diamond-status"] = b"diamond-target", stat.S_IFLNK | 0o777
     if device is not None:
         if helper_binary is None or arch != "arm" or usb_stack != "configfs":
             raise ValueError("Portable device layout checks require the ARM32 mainline target helper")
         from device_profile import load_device, runtime_layout
         model = load_device(device)
-        entries["etc/mixos"] = b"", stat.S_IFDIR | 0o755
-        entries["etc/mixos/device-layout.json"] = (json.dumps(runtime_layout(model), sort_keys=True) + "\n").encode(), stat.S_IFREG | 0o644
+        entries["etc/diamond"] = b"", stat.S_IFDIR | 0o755
+        entries["etc/diamond/device-layout.json"] = (json.dumps(runtime_layout(model), sort_keys=True) + "\n").encode(), stat.S_IFREG | 0o644
     if bootlog_config is not None:
         if helper_binary is None:
             raise ValueError("Persistent boot-log status requires the matching target helper")
@@ -154,12 +154,12 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         if arch != "arm":
             raise ValueError("The Alcatel Diamond dashboard build currently requires ARM32")
         if helper_binary is None:
-            raise ValueError("Diamond runtime requires the matching mixos-target helper")
-        for directory in ("opt", "opt/mixos", "opt/mixos/bin", "storage", "usr", "usr/share",
+            raise ValueError("Diamond runtime requires the matching diamond-target helper")
+        for directory in ("opt", "opt/diamond", "opt/diamond/bin", "storage", "usr", "usr/share",
                           "usr/share/licenses", "usr/share/licenses/diamond"):
             entries[directory] = b"", stat.S_IFDIR | 0o755
-        entries["opt/mixos/bin/dashboard"] = dashboard_binary, stat.S_IFREG | 0o755
-        entries["sbin/mixos-diamond-session"] = (HERE / "runtime/diamond-session.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["opt/diamond/bin/dashboard"] = dashboard_binary, stat.S_IFREG | 0o755
+        entries["sbin/diamond-session"] = (HERE / "runtime/diamond-session.sh").read_bytes(), stat.S_IFREG | 0o755
         for license_file in FONT_LICENSES:
             entries["usr/share/licenses/diamond/" + license_file.name] = license_file.read_bytes(), stat.S_IFREG | 0o644
     if apps_config is not None:
@@ -169,8 +169,8 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         from apps import validate_config
         config_data = apps_config.read_bytes()
         validate_config(config_data)
-        entries["etc/mixos-apps.conf"] = config_data, stat.S_IFREG | 0o644
-        entries["sbin/mixos-apps-mount"] = (HERE / "runtime/apps-mount.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["etc/diamond-apps.conf"] = config_data, stat.S_IFREG | 0o644
+        entries["sbin/diamond-apps-mount"] = (HERE / "runtime/apps-mount.sh").read_bytes(), stat.S_IFREG | 0o755
     if application_supervisor is not None:
         require_full_runtime_applets(binary)
         if apps_config is None or helper_binary is None or arch != "arm" or usb_stack != "configfs":
@@ -178,27 +178,27 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         supervisor = application_supervisor.read_bytes()
         if require_static_arm(supervisor, "Application supervisor") != arch:
             raise ValueError("Application supervisor architecture differs from kernel")
-        entries["sbin/mixos-app"] = (HERE / "runtime/mixos-app.sh").read_bytes(), stat.S_IFREG | 0o755
-        entries["sbin/diamond-diagnostics"] = (b"#!/bin/sh\nexec /sbin/mixos-app service diamond-diagnostics \"$@\"\n", stat.S_IFREG | 0o755)
+        entries["sbin/diamond-app"] = (HERE / "runtime/diamond-app.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["sbin/diamond-diagnostics"] = (b"#!/bin/sh\nexec /sbin/diamond-app service diamond-diagnostics \"$@\"\n", stat.S_IFREG | 0o755)
         # These programs are ARMhf userspace binaries in the verified apps
         # filesystem, not necessarily compiled BusyBox applets.
         for utility in ("ip", "iw", "qrtr-lookup"):
-            entries["sbin/" + utility] = (f'#!/bin/sh\nexec /sbin/mixos-app service {utility} "$@"\n'.encode(), stat.S_IFREG | 0o755)
-        entries["etc/mixos"] = b"", stat.S_IFDIR | 0o755
+            entries["sbin/" + utility] = (f'#!/bin/sh\nexec /sbin/diamond-app service {utility} "$@"\n'.encode(), stat.S_IFREG | 0o755)
+        entries["etc/diamond"] = b"", stat.S_IFDIR | 0o755
         for name, path in (("firmware-profile.conf", firmware_profile), ("storage-profile.conf", storage_profile)):
             if path is None or path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8192:
                 raise ValueError("Full runtime requires bounded capture profiles: " + name)
             data = path.read_bytes()
             if b"\x00" in data or any(c > 127 for c in data):
                 raise ValueError("Capture profile is not ASCII data")
-            entries["etc/mixos/" + name] = data, stat.S_IFREG | 0o644
-        for name in ("mixos-firmware", "mixos-storage", "mixos-services", "mixos-volume", "mixos-gpu-firmware"):
+            entries["etc/diamond/" + name] = data, stat.S_IFREG | 0o644
+        for name in ("diamond-firmware", "diamond-storage", "diamond-services", "diamond-volume", "diamond-gpu-firmware"):
             entries["sbin/" + name] = (HERE / "runtime" / (name + ".sh")).read_bytes(), stat.S_IFREG | 0o755
-        entries["etc/mixos-application-runtime"] = b"full-v1\n", stat.S_IFREG | 0o644
+        entries["etc/diamond-application-runtime"] = b"full-v1\n", stat.S_IFREG | 0o644
         # Add only a tiny BusyBox-shell companion. The ARMhf 7-Zip executable
         # lives on the verified apps volume and is not a BusyBox applet.
         tool = (b'#!/bin/sh\n'
-                b'archive_tool=/opt/mixos/runtime/usr/bin/7zz\n'
+                b'archive_tool=/opt/diamond/runtime/usr/bin/7zz\n'
                 b'[ -x "$archive_tool" ] || { echo "7-Zip apps volume is unavailable." >&2; exit 127; }\n'
                 b'exec "$archive_tool" "$@"\n')
         entries["bin/7zz"] = tool, stat.S_IFREG | 0o755
@@ -206,7 +206,7 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         # Ordinary shell power commands use the same typed kernel action as
         # the menu. BusyBox poweroff otherwise signals our non-BusyBox PID 1.
         for verb in ("poweroff", "reboot"):
-            entries["sbin/" + verb] = f'#!/bin/sh\nexec /sbin/mixos-target {verb} "$@"\n'.encode(), stat.S_IFREG | 0o755
+            entries["sbin/" + verb] = f'#!/bin/sh\nexec /sbin/diamond-target {verb} "$@"\n'.encode(), stat.S_IFREG | 0o755
     optional_applets = tuple(name for name in DIAGNOSTIC_APPLETS
                              if b"\0" + name.encode() + b"\0" in binary)
     for applet in APPLETS + CONSOLE_APPLETS + optional_applets:
@@ -241,10 +241,10 @@ def main() -> int:
     p.add_argument("--arch", choices=("arm", "arm64"), help="Check BusyBox against the actual device kernel architecture")
     p.add_argument("--modules", type=Path, help="Contents of matching kernel lib/modules (version directories)")
     p.add_argument("--firmware", type=Path, help="Verified device firmware files; upstream donor blobs are never auto-installed")
-    p.add_argument("--target-helper", type=Path, help="Static ARM/ARM64 mixos-target helper matching BusyBox and the actual kernel")
+    p.add_argument("--target-helper", type=Path, help="Static ARM/ARM64 diamond-target helper matching BusyBox and the actual kernel")
     p.add_argument("--dashboard", type=Path, help="Static ARM32 Diamond dashboard built with the alcatel-9006w feature")
     p.add_argument("--apps-config", type=Path, help="Validated read-only apps filesystem contract from this board build")
-    p.add_argument("--bootlog-config", type=Path, help="Validated BOOT-tail console-log geometry for mixos-status")
+    p.add_argument("--bootlog-config", type=Path, help="Validated BOOT-tail console-log geometry for diamond-status")
     p.add_argument("--device", type=Path, help="Portable model database for live, read-only GPT validation")
     p.add_argument("--application-supervisor", type=Path, help="Static ARM application/service supervisor")
     p.add_argument("--firmware-profile", type=Path, help="Capture-bound OEM firmware partition profile")

@@ -85,4 +85,4 @@ joinet-j13-busybox:
 joinet-j13-target:
 	@test "$(J13_BUSYBOX_ARCH)" = arm || { echo 'The identified J13 is ARMv7; use J13_BUSYBOX_ARCH=arm.' >&2; exit 2; }
 	mkdir -p build/stage/joinet-j13
-	cd device/joinet-j13/target-tools && CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 $(GO) build -trimpath -o ../../../build/stage/joinet-j13/mixos-target .
+	cd device/joinet-j13/target-tools && CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 $(GO) build -trimpath -o ../../../build/stage/joinet-j13/diamond-target .

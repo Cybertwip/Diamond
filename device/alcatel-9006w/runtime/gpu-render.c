@@ -254,7 +254,7 @@ int main(int argc,char **argv) {
     unsigned char *atlas=NULL,*app_pixels=NULL; float *vertices=NULL; size_t capacity=0,app_capacity=0;
     const char *renderer=NULL,*stage="ownership"; double started=seconds(),last_report=started; unsigned long frames=0;
     startup_phase(role,stage);
-    owner=open("/run/mixos-gpu-owner.lock",O_RDWR|O_CREAT|O_CLOEXEC,0600);
+    owner=open("/run/diamond-gpu-owner.lock",O_RDWR|O_CREAT|O_CLOEXEC,0600);
     if (owner<0 || flock(owner,LOCK_EX|LOCK_NB)) { fprintf(stderr,"Diamond Adreno: previous presenter still owns scanout\n");goto out; }
     stage="find-native-panel"; startup_phase(role,stage);
     for (int i=0;i<16;i++) {

@@ -4,15 +4,15 @@
 # Configure one local ACM port, then share the proven RDWR/setsid console.
 # Neither this adapter nor the console requests a reboot or accesses storage.
 
-BUSYBOX=${MIXOS_BUSYBOX:-/bin/busybox}
-SYSFS=${MIXOS_SYSFS_ROOT:-/sys}
+BUSYBOX=${DIAMOND_BUSYBOX:-/bin/busybox}
+SYSFS=${DIAMOND_SYSFS_ROOT:-/sys}
 CONFIGFS="$SYSFS/kernel/config"
 GADGET="$CONFIGFS/usb_gadget/diamond-9006w"
-CONSOLE=${MIXOS_USB_CONSOLE_HELPER:-/sbin/mixos-usb-console}
+CONSOLE=${DIAMOND_USB_CONSOLE_HELPER:-/sbin/diamond-usb-console}
 # Deferred suppliers can become available only after the kernel's module
 # fallback timeout. Keep this background supervisor alive beyond that window.
-WAIT_ATTEMPTS=${MIXOS_USB_UDC_WAIT:-60}
-UPTIME_PATH=${MIXOS_USB_UPTIME_PATH:-/proc/uptime}
+WAIT_ATTEMPTS=${DIAMOND_USB_UDC_WAIT:-60}
+UPTIME_PATH=${DIAMOND_USB_UPTIME_PATH:-/proc/uptime}
 mode=serve
 touched=0
 console_pid=
@@ -52,12 +52,12 @@ if [ "$#" -gt 1 ]; then
     printf 'Usage: %s [--configure-only|--mode-owner]\n' "$0" >&2
     exit 2
 fi
-case "${MIXOS_USB_CONSOLE:-on}" in
+case "${DIAMOND_USB_CONSOLE:-on}" in
     off|0|disabled) log 'Disabled explicitly; USB configuration was left unchanged.'; exit 0 ;;
 esac
 case "$WAIT_ATTEMPTS" in
     [0-9]|[1-5][0-9]|60) ;;
-    *) fail 'MIXOS_USB_UDC_WAIT must be an integer from 0 to 60.'; exit 1 ;;
+    *) fail 'DIAMOND_USB_UDC_WAIT must be an integer from 0 to 60.'; exit 1 ;;
 esac
 
 cleanup() {
@@ -259,10 +259,10 @@ if [ "$mode" = configure ]; then exit 0; fi
 # The integrated path never starts the ttyGS0 reader. Keep its ACM function
 # allocated so the separate Debug function cannot turn into that console.
 if [ "$mode" = owner ]; then
-    if [ "$SYSFS" = /sys ] && [ -x /sbin/mixos-usb-mode ]; then
+    if [ "$SYSFS" = /sys ] && [ -x /sbin/diamond-usb-mode ]; then
         debug_policy=none
-        [ ! -f /etc/mixos-application-runtime ] || debug_policy=debug
-        exec /bin/sh /sbin/mixos-usb-mode "$SELECTED_UDC" "$debug_policy" >>/run/diagnostics/usb-mode.log 2>&1
+        [ ! -f /etc/diamond-application-runtime ] || debug_policy=debug
+        exec /bin/sh /sbin/diamond-usb-mode "$SELECTED_UDC" "$debug_policy" >>/run/diagnostics/usb-mode.log 2>&1
     fi
     exit 1
 fi
@@ -273,10 +273,10 @@ fi
 "$BUSYBOX" sh "$CONSOLE" --serve-only &
 console_pid=$!
 # Only the real board uses the mode supervisor, not configfs fixtures.
-if [ "$SYSFS" = /sys ] && [ -x /sbin/mixos-usb-mode ]; then
+if [ "$SYSFS" = /sys ] && [ -x /sbin/diamond-usb-mode ]; then
     # Explicit recovery may expose an unauthenticated ttyGS0 shell. Never
     # offer the paired developer service for the same boot.
-    /bin/sh /sbin/mixos-usb-mode "$SELECTED_UDC" none >>/run/diagnostics/usb-mode.log 2>&1 &
+    /bin/sh /sbin/diamond-usb-mode "$SELECTED_UDC" none >>/run/diagnostics/usb-mode.log 2>&1 &
     mode_pid=$!
 fi
 wait "$console_pid"

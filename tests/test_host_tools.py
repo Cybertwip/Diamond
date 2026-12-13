@@ -26,7 +26,7 @@ class NativeHostToolTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.repo = Path(self.temporary.name) / "checkout with spaces"
         (self.repo / "tools").mkdir(parents=True)
-        (self.repo / "tools/mixos-debug.py").write_text("#!/usr/bin/env python3\n")
+        (self.repo / "tools/diamond-debug.py").write_text("#!/usr/bin/env python3\n")
         self.calls = []
 
     def tool(self, name, path=None):
@@ -45,10 +45,10 @@ class NativeHostToolTests(unittest.TestCase):
              patch.object(helper.subprocess, "run", side_effect=self.process), redirect_stdout(io.StringIO()):
             output = helper.prepare(self.repo)
         self.assertEqual(output, self.repo / "build/package/tools/flash")
-        self.assertEqual({p.name for p in output.parent.iterdir()}, {"flash", "mixos-debug"})
+        self.assertEqual({p.name for p in output.parent.iterdir()}, {"flash", "diamond-debug"})
         self.assertEqual(output.read_bytes(), b"native executable fixture")
         self.assertEqual(output.stat().st_mode & 0o777, 0o755)
-        self.assertEqual((output.parent / "mixos-debug").stat().st_mode & 0o777, 0o755)
+        self.assertEqual((output.parent / "diamond-debug").stat().st_mode & 0o777, 0o755)
         build_call = next(call for call in self.calls if call[0][1] == "build")
         self.assertIn("libusb", build_call[0])
         self.assertIn("-ldflags=-s -w", build_call[0])

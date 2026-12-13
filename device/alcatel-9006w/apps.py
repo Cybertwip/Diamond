@@ -138,7 +138,7 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
         raise ValueError("Captured Firehose read framing is unsupported")
     runtime = load_module("alcatel_apps_initramfs", HERE / "build-initramfs.py")
     sources = {"dashboard": Path(dashboard).resolve(strict=True),
-               "mixos-target": Path(target_helper).resolve(strict=True),
+               "diamond-target": Path(target_helper).resolve(strict=True),
                "busybox": Path(busybox).resolve(strict=True)}
     runtime_tree = Path(application_runtime).resolve(strict=True) if application_runtime else None
     application_report = dict(application_report or {})
@@ -147,7 +147,7 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
         _entries, runtime_digest = runtime_builder.runtime_inventory(runtime_tree)
         if runtime_digest != application_report.get("runtime_sha256"):
             raise ValueError("Application runtime changed after its build report was produced")
-        sources["mixos-app-supervisor"] = Path(application_report["supervisor"]).resolve(strict=True)
+        sources["diamond-app-supervisor"] = Path(application_report["supervisor"]).resolve(strict=True)
     identities = {}
     for name, path in sources.items():
         if not path.is_file() or runtime.require_static_arm(path.read_bytes(), name) != "arm":
@@ -157,7 +157,7 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
     kernel_release = kernel_report.get("kernel_release") or kernel_report.get("release")
     if not isinstance(kernel_release, str) or not re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", kernel_release):
         raise ValueError("Compiled kernel report has no usable release string")
-    version = "MixOS Diamond alcatel-pixi7 " + kernel_release
+    version = "Diamond alcatel-pixi7 " + kernel_release
     identity = {"board": "alcatel-pixi7", "architecture": 32, "kernel_release": kernel_release,
                 "kernel": kernel_report["kernel"]["sha256"], "executables": identities,
                 **input_binding, "partition": partition,
@@ -171,7 +171,7 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
         for source in protected_directories:
             if directory == source or source in directory.parents:
                 raise ValueError("Apps output must not be inside sources or captured inputs")
-    image = package / "mixos-apps.img"
+    image = package / "diamond-apps.img"
     config = stage / "apps-runtime.conf"
     outputs = [image, package / "apps-image.json", package / "apps-build.json", config,
                package / "rawprogram-apps.xml", package / "rawprogram-apps.xml.json",
@@ -182,26 +182,26 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
     image_builder = load_module("alcatel_shared_apps_image", HERE.parent / "j36-ultra/build-apps-image.py")
     with tempfile.TemporaryDirectory(prefix="apps-source-", dir=stage) as temporary:
         tree = Path(temporary)
-        for name in ("etc", "opt/mixos/bin", "opt/mixos/share/licenses"):
+        for name in ("etc", "opt/diamond/bin", "opt/diamond/share/licenses"):
             (tree / name).mkdir(parents=True, exist_ok=True)
         for name, source in sources.items():
-            destination = tree / "opt/mixos/bin" / name
+            destination = tree / "opt/diamond/bin" / name
             shutil.copyfile(source, destination)
             destination.chmod(0o755)
         if runtime_tree:
-            shutil.copytree(runtime_tree, tree / "opt/mixos/runtime", symlinks=True)
-        info = tree / "opt/mixos/bin/mixos-info"
-        info.write_text("#!/bin/sh\n/opt/mixos/bin/busybox uname -a\nexec /opt/mixos/bin/mixos-target status\n")
+            shutil.copytree(runtime_tree, tree / "opt/diamond/runtime", symlinks=True)
+        info = tree / "opt/diamond/bin/diamond-info"
+        info.write_text("#!/bin/sh\n/opt/diamond/bin/busybox uname -a\nexec /opt/diamond/bin/diamond-target status\n")
         info.chmod(0o755)
         (tree / "etc/diamond-apps-release").write_text(release_id + "\n")
         (tree / "etc/diamond-apps-board").write_text("alcatel-pixi7\narm\n")
         (tree / "etc/diamond-apps-kernel").write_text(kernel_release + "\n")
-        (tree / "opt/mixos/firmware-version").write_text(version + "\n")
+        (tree / "opt/diamond/firmware-version").write_text(version + "\n")
         for source in runtime.FONT_LICENSES:
-            shutil.copyfile(source, tree / "opt/mixos/share/licenses" / source.name)
+            shutil.copyfile(source, tree / "opt/diamond/share/licenses" / source.name)
         if runtime_tree:
             links = []
-            for path in sorted((tree / "opt/mixos/runtime").rglob("*")):
+            for path in sorted((tree / "opt/diamond/runtime").rglob("*")):
                 if path.is_symlink():
                     links.append(f"{path.relative_to(tree).as_posix()}\t{os.readlink(path)}\n")
             (tree / "etc/diamond-apps.links").write_text("".join(links))

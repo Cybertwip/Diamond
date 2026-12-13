@@ -84,7 +84,7 @@ fn device_number(name: &str) -> io::Result<String> {
 fn enabled() -> bool {
     Path::new("/sys/power/resume_offset").exists()
         && super::layout::preferences_ready()
-        && mixos_j36::preferences::read(Path::new(super::layout::settings()))
+        && diamond_j36::preferences::read(Path::new(super::layout::settings()))
             .is_ok_and(|fields| fields.get("warm_boot").is_none_or(|value| value == "1"))
         && !super::boot_option("noresume")
 }

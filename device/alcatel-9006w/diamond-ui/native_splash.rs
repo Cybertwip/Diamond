@@ -2,7 +2,7 @@
 // Rasterize vector facets at the actual output dimensions. The CPU fallback
 // caches its static background and uses four coverage samples only at edges.
 use super::super::Screen;
-use mixos_j36::boot_splash::{self,Viewport,Facet,Style};
+use diamond_j36::boot_splash::{self,Viewport,Facet,Style};
 
 pub struct Scene {viewport:Viewport,base:Vec<u8>,width:usize,height:usize,first:bool}
 impl Scene {
@@ -77,13 +77,13 @@ fn caption(screen:&mut Screen,viewport:Viewport,text:&str) {
     // Use the same 5x7/Unicode boot glyphs and two-design-pixel sizing as
     // J36, scaled from their original logical positions rather than UI font.
     let(_,bottom,_,_)=viewport.artwork_bounds();
-    let label=mixos_j36::localization::translate(text);
+    let label=diamond_j36::localization::translate(text);
     let scale=2usize.min((640/(6*label.chars().count().max(1))).max(1));
     let count=label.chars().count().min(640/(6*scale));
     let start=(640-count*6*scale)/2;
     for (i,ch) in label.chars().take(count).enumerate(){
-        let unicode=mixos_j36::font::unicode_glyph(ch);
-        let glyph=mixos_j36::font::glyph(ch);
+        let unicode=diamond_j36::font::unicode_glyph(ch);
+        let glyph=diamond_j36::font::glyph(ch);
         for dy in 0..7*scale {
             for dx in 0..6*scale {
                 let set=if let Some(rows)=&unicode{rows[dy*16/(7*scale)]&(1<<(15-dx*16/(6*scale)))!=0}

@@ -2,7 +2,7 @@
 use super::{attach_loop, check_power_transition, ext4_size_at, layout, mount_with_options, umount, MEDIA_MOUNT_FLAGS};
 use std::{fs, io::{self, Read, Write}, os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt}, path::Path, sync::{mpsc, Mutex}, thread, time::Duration};
 
-const MOUNT: &str = "/run/mixos-userdata";
+const MOUNT: &str = "/run/diamond-userdata";
 const START: u64 = 0x6a800000 / 512;
 const RESERVED_TAIL: u64 = 0x01500000; // stock BMTPOOL, at the end of eMMC USER
 static MOUNT_LOCK: Mutex<()> = Mutex::new(());
@@ -88,7 +88,7 @@ pub fn update_slots() -> io::Result<[(String, fs::File); 2]> {
 }
 
 fn compatible_apps() -> bool {
-    if fs::read_to_string("/usb/mixos-apps.marker").as_deref().ok() != Some("MixOS eMMC apps v1\n") {
+    if fs::read_to_string("/usb/diamond-apps.marker").as_deref().ok() != Some("Diamond eMMC apps v1\n") {
         return false;
     }
     // Existing v1 images predate the module ABI record. Check their actual
@@ -113,7 +113,7 @@ pub fn mount_apps() -> io::Result<String> {
     let disk = apps_disk()?;
     let mut label = [0; 16];
     disk.read_exact_at(&mut label, OFFSET + 1024 + 120)?;
-    if &label != b"MIXOS_APPS\0\0\0\0\0\0" { return Err(io::ErrorKind::NotFound.into()); }
+    if &label != b"DIAMOND_APPS\0\0\0\0" { return Err(io::ErrorKind::NotFound.into()); }
     check_ext4(&disk, OFFSET, BYTES)?;
     let (source, _handle) = attach_loop(&disk, Some((OFFSET, BYTES)))?;
     mount_with_options(&source, "/usb", "ext4", MEDIA_MOUNT_FLAGS | super::MS_RDONLY, None)?;
@@ -192,7 +192,7 @@ fn apply_factory_reset(dir:&Path, files:&Path, internal_apps:Option<&Path>, boot
     let marker=dir.join(layout::RESET_REQUEST);
     let pending=dir.join("reset-internal-apps");
     if marker.try_exists()? {
-        let request=mixos_j36::preferences::read(&marker)?;
+        let request=diamond_j36::preferences::read(&marker)?;
         if request.get("requested_in").is_none_or(|id| id.is_empty() || id==boot) {return Ok(());}
         for entry in fs::read_dir(dir)? {
             let p=entry?.path();
@@ -210,7 +210,7 @@ fn apply_factory_reset(dir:&Path, files:&Path, internal_apps:Option<&Path>, boot
     if let Some(root)=internal_apps.filter(|_| pending.is_file() || dir.join("reset-card-profiles").is_file()) {
         // These are the writable areas used by earlier eMMC releases. Retain
         // the empty package mountpoint required by the isolated app runner.
-        let packages=root.join("system/apps/opt/mixos-debug");
+        let packages=root.join("system/apps/opt/diamond-debug");
         if packages.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             for entry in fs::read_dir(&packages)? { remove_reset_entry(&entry?.path())?; }
             fs::File::open(packages)?.sync_all()?;
@@ -236,8 +236,8 @@ fn mount_preferences(import: bool, internal_apps: bool, generation: u64) -> io::
     if !mounted() {
         fs::create_dir_all(MOUNT)?;
         let volume = mount_userdata(Path::new("/sys/class/block"), Path::new("/dev"), MOUNT)?;
-        let _ = fs::write("/run/mixos-preferences-volume", volume);
-        eprintln!("MixOS: settings mounted on internal {volume}");
+        let _ = fs::write("/run/diamond-preferences-volume", volume);
+        eprintln!("Diamond: settings mounted on internal {volume}");
     }
     let dir = Path::new(layout::PREFS);
     match fs::DirBuilder::new().mode(0o700).create(dir) {
@@ -255,12 +255,12 @@ fn mount_preferences(import: bool, internal_apps: bool, generation: u64) -> io::
     if dir.join(layout::RESET_REQUEST).try_exists()? || dir.join("reset-internal-apps").try_exists()? || dir.join("reset-card-profiles").try_exists()? {
         let boot=fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
         apply_factory_reset(dir, files, internal_apps.then_some(Path::new("/usb")), boot.trim(), || {
-            mixos_j36::localization::save_device_language(0)?;
-            mixos_j36::localization::set(0);
+            diamond_j36::localization::save_device_language(0)?;
+            diamond_j36::localization::set(0);
             Ok(())
         })?;
     }
-    if import && Path::new("/usb/mixos.marker").is_file() && !dir.join("migrated").try_exists()? {
+    if import && Path::new("/usb/diamond.marker").is_file() && !dir.join("migrated").try_exists()? {
         migrate(dir)?;
     }
     let current = DISCOVERY.lock().unwrap();
@@ -271,7 +271,7 @@ fn mount_preferences(import: bool, internal_apps: bool, generation: u64) -> io::
 }
 
 fn migrate(dir: &Path) -> io::Result<()> {
-    for (name, legacy) in [("settings", "mixos.settings"), ("wifi.conf", "mixos.wifi.conf"), ("usb-debug-enabled", "mixos.usb-debug")] {
+    for (name, legacy) in [("settings", "diamond.settings"), ("wifi.conf", "diamond.wifi.conf"), ("usb-debug-enabled", "diamond.usb-debug")] {
         let target = dir.join(name);
         if target.try_exists()? { continue; }
         let source = if Path::new("/usb/system").is_dir() { Path::new("/usb/config").join(name) } else { Path::new("/usb").join(legacy) };
@@ -323,7 +323,7 @@ pub fn prepare(import: bool, internal_apps: bool) -> Option<Retry> {
                     if generation != *current { break; }
                     let message = e.to_string();
                     if message != last {
-                        eprintln!("MixOS: internal preferences: {message}");
+                        eprintln!("Diamond: internal preferences: {message}");
                         let _ = fs::write(layout::PREFS_ERROR, &message);
                         last = message;
                     }
@@ -337,7 +337,7 @@ pub fn prepare(import: bool, internal_apps: bool) -> Option<Retry> {
 
 fn unmount() -> bool {
     let _ = fs::remove_file(layout::PREFS_READY);
-    !mounted() || unsafe { umount(b"/run/mixos-userdata\0".as_ptr().cast()) == 0 }
+    !mounted() || unsafe { umount(b"/run/diamond-userdata\0".as_ptr().cast()) == 0 }
 }
 
 pub fn close() -> bool {
@@ -349,14 +349,14 @@ pub fn close() -> bool {
 #[cfg(test)]
 #[test]
 fn factory_reset_defers_until_reboot_and_preserves_the_public_library() {
-    let base = std::env::temp_dir().join(format!("mixos-reset-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("diamond-reset-{}", std::process::id()));
     fs::create_dir(&base).unwrap();
-    let settings = base.join("mixos");
+    let settings = base.join("diamond");
     let files = base.join("Files");
     let private = base.join("storage");
     let public = base.join("VIRTUA");
     for d in [&settings,&files,&private,&public] { fs::create_dir(d).unwrap(); }
-    let packages=base.join("system/apps/opt/mixos-debug");
+    let packages=base.join("system/apps/opt/diamond-debug");
     fs::create_dir_all(packages.join(".mixdbg-pkg-interrupted")).unwrap();
     fs::write(packages.join("old-game"), "payload").unwrap();
     fs::create_dir_all(base.join("config/game-sessions/1")).unwrap();
@@ -403,7 +403,7 @@ mod tests {
     #[test]
     #[ignore = "requires a private Linux mount namespace and loop devices"]
     fn expanded_userdata_and_cache_survive_remount() {
-        let root = std::env::temp_dir().join(format!("mixos-emmc-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("diamond-emmc-test-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let block = root.join("sys");
         let dev = root.join("dev");
@@ -440,9 +440,9 @@ mod tests {
         let c_target = CString::new(target).unwrap();
         for volume in ["expanded-userdata","internal-cache"] {
             mount_userdata(&block, &dev, target).unwrap();
-            let pref = dest.join("mixos/settings");
+            let pref = dest.join("diamond/settings");
             assert!(!pref.exists(), "expected a different filesystem");
-            fs::create_dir(dest.join("mixos")).unwrap();
+            fs::create_dir(dest.join("diamond")).unwrap();
             fs::write(&pref, volume).unwrap();
             assert_eq!(unsafe { umount(c_target.as_ptr()) }, 0);
             mount_userdata(&block, &dev, target).unwrap();

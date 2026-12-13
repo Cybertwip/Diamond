@@ -24,7 +24,7 @@ func boardVerityFixture() ([]byte, map[string]string) {
 	binary.LittleEndian.PutUint32(data[1028:1032], 256)
 	binary.LittleEndian.PutUint32(data[1048:1052], 2)
 	binary.LittleEndian.PutUint16(data[1080:1082], 0xef53)
-	copy(data[1144:1160], "MIXOS_APPS\x00\x00\x00\x00\x00\x00")
+	copy(data[1144:1160], "DIAMOND_APPS\x00\x00\x00\x00")
 	salt := bytes.Repeat([]byte{0x37}, 32)
 	digest := func(b []byte) [32]byte { return sha256.Sum256(append(append([]byte{}, salt...), b...)) }
 	leaves := make([]byte, 8192)
@@ -94,7 +94,7 @@ func boardVerityBoot(t *testing.T, entries []string) string {
 		}
 	}
 	for _, s := range entries {
-		entry("etc/mixos-apps.conf", s, 0100644)
+		entry("etc/diamond-apps.conf", s, 0100644)
 	}
 	entry("TRAILER!!!", "", 0)
 	var compressed bytes.Buffer

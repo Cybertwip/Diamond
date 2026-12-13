@@ -222,7 +222,7 @@ pub fn paste(selection: &Selection, destination: &Path, cut: bool, progress: &Co
     static NEXT_COPY: AtomicU64 = AtomicU64::new(0);
     let scratch = loop {
         let sequence = NEXT_COPY.fetch_add(1, Ordering::Relaxed);
-        let path = destination.path.join(format!(".mixos-copy-{}-{sequence}", std::process::id()));
+        let path = destination.path.join(format!(".diamond-copy-{}-{sequence}", std::process::id()));
         match fs::create_dir(&path) {
             Ok(()) => break path,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -246,7 +246,7 @@ pub fn paste(selection: &Selection, destination: &Path, cut: bool, progress: &Co
         .and_then(|()| rename_new(&pending, &target));
     let cleanup = fs::remove_dir_all(&scratch);
     result?;
-    if let Err(error) = cleanup { eprintln!("MixOS: copy staging cleanup: {error}"); }
+    if let Err(error) = cleanup { eprintln!("Diamond: copy staging cleanup: {error}"); }
     destination.file.sync_all()?;
     if cut {
         if let Err(error) = verify_destination().and_then(|()| check_transfer_state())

@@ -5,7 +5,7 @@ use std::{fs::OpenOptions, io::Read, os::unix::fs::{MetadataExt, OpenOptionsExt}
 use super::{Screen, touch_controls::{Gamepad,Rect,XboxLayout}};
 use super::super::{fit_text,text_width};
 
-const PLAYING:&str="/run/mixos-app/session/tmp/user-runtime/xbox-touch-state";
+const PLAYING:&str="/run/diamond-app/session/tmp/user-runtime/xbox-touch-state";
 const NONBLOCK_NOFOLLOW:i32=0x20800;
 const APP_UID:u32=65534;
 

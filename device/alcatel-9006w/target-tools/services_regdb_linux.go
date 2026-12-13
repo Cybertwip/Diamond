@@ -104,7 +104,7 @@ func (m *serviceManager) reloadRegulatoryDB() {
 		b, _ := json.Marshal(report)
 		_ = os.WriteFile("/run/diagnostics/wifi-regdb.json", append(b, '\n'), 0644)
 	}()
-	err := stageRegulatoryPair("/opt/mixos/runtime/usr/lib/firmware", "/lib/firmware")
+	err := stageRegulatoryPair("/opt/diamond/runtime/usr/lib/firmware", "/lib/firmware")
 	if err != nil {
 		report["error"] = err.Error()
 		m.state("wifi-regdb", "upstream regulatory database unavailable: "+err.Error())
@@ -112,7 +112,7 @@ func (m *serviceManager) reloadRegulatoryDB() {
 	}
 	report["staged"] = true
 	// cfg80211 was initialized before the application image mounted.
-	out, err := m.run(5*time.Second, "/sbin/mixos-app", "service", "iw", "reg", "reload")
+	out, err := m.run(5*time.Second, "/sbin/diamond-app", "service", "iw", "reg", "reload")
 	if err != nil {
 		report["error"] = wifiLinkFailure(err, out)
 		m.state("wifi-regdb", "reload request failed; kernel regulatory rules remain authoritative")

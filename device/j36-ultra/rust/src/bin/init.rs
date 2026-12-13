@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #![deny(warnings)]
-use mixos_j36::boot_splash;
+use diamond_j36::boot_splash;
 #[path = "../clock.rs"]
 mod clock;
-use mixos_j36::layout;
-use mixos_j36::usb::{ensure_bound, PHY_DEVICE, PHY_DRIVER, controller_child, is_otg_controller_path, otg_udc, MUSB_DEVICE, MUSB_DRIVER};
+use diamond_j36::layout;
+use diamond_j36::usb::{ensure_bound, PHY_DEVICE, PHY_DRIVER, controller_child, is_otg_controller_path, otg_udc, MUSB_DEVICE, MUSB_DRIVER};
 #[path = "../warm_boot.rs"]
 mod warm_boot;
 #[path = "../userdata.rs"]
@@ -53,8 +53,8 @@ extern "C" {
 const MEDIA_MOUNT_FLAGS: c_ulong = 2 | 4; // MS_NOSUID | MS_NODEV
 const MS_RDONLY: c_ulong = 1;
 const MS_BIND: c_ulong = 4096;
-const BROWSER_VOLUMES: &str = "/opt/mixos/volumes";
-const BROWSER_DOWNLOADS: &str = "/opt/mixos/volumes/downloads";
+const BROWSER_VOLUMES: &str = "/opt/diamond/volumes";
+const BROWSER_DOWNLOADS: &str = "/opt/diamond/volumes/downloads";
 const MS_REMOUNT: c_ulong = 32;
 fn shutting_down() -> bool { Path::new("/power-transition").exists() }
 
@@ -99,7 +99,7 @@ impl RemovableDisk {
             .is_ok_and(|s| matches!(s.trim(), "offline" | "transport-offline" | "cancel" | "deleted")) {
             return None;
         }
-        let sequence = mixos_j36::library::disk_sequence(&path)?;
+        let sequence = diamond_j36::library::disk_sequence(&path)?;
         Some(Self { path, sequence })
     }
 
@@ -183,7 +183,7 @@ fn removable_storage(
                     retry_at = std::time::Instant::now() + Duration::from_secs(1);
                     probing_upstream = true;
                     if let Err(error) = arm_discovery_reader() {
-                        eprintln!("MixOS: USB upstream discovery: {error}");
+                        eprintln!("Diamond: USB upstream discovery: {error}");
                     }
                 }
             } else if probing_upstream && host_id == Some(true) {
@@ -201,7 +201,7 @@ fn removable_storage(
                         retry_at = std::time::Instant::now() + Duration::from_secs(3);
                         let message = error.to_string();
                         if host_error.as_ref() != Some(&message) {
-                            eprintln!("MixOS: USB host: {message}");
+                            eprintln!("Diamond: USB host: {message}");
                         }
                         let _ = fs::write("/usb-host-error", &message);
                         host_error = Some(message);
@@ -217,7 +217,7 @@ fn removable_storage(
             // start the optional camera stack; no new role/power changes.
             if Path::new(modules).join("load.order").is_file() && usb_camera_attached() {
                 if let Err(error) = load_modules_for_role(modules, false, false) {
-                    eprintln!("MixOS: USB camera modules: {error}");
+                    eprintln!("Diamond: USB camera modules: {error}");
                 }
             }
         }
@@ -231,7 +231,7 @@ fn removable_storage(
                         mirror = Command::new("/usb/system/bin/j36-mixmirror").args(["-n", "udl"]).spawn().ok();
                     }
                     Ok(()) => {},
-                    Err(error) => eprintln!("MixOS: USB graphics: {error}"),
+                    Err(error) => eprintln!("Diamond: USB graphics: {error}"),
                 }
             }
         }
@@ -241,7 +241,7 @@ fn removable_storage(
                 .filter_map(|entry| {
                     let path = entry.path();
                     let kind = media_kind(&path)?;
-                    if kind == "SD" && Path::new("/usb/mixos-apps.marker").exists() { return None; }
+                    if kind == "SD" && Path::new("/usb/diamond-apps.marker").exists() { return None; }
                     if boot.is_none() && kind != "USB" { return None; }
                     let physical = path.canonicalize().ok()?;
                     if boot.as_ref().is_some_and(|boot| physical.starts_with(boot)) { return None; }
@@ -318,18 +318,18 @@ fn removable_storage(
                 unsafe { mount(source.as_ptr(), destination.as_ptr(), kind.as_ptr(),
                     MEDIA_MOUNT_FLAGS | MS_RDONLY | 8, data) == 0 } // MS_NOEXEC
             });
-            let os_media = kind.is_some() && (target.join("system/bin/dashboard").exists() || target.join("dashboard").exists() || target.join("mixos.marker").is_file());
+            let os_media = kind.is_some() && (target.join("system/bin/dashboard").exists() || target.join("dashboard").exists() || target.join("diamond.marker").is_file());
             if let Some(kind) = kind.filter(|_| !os_media) {
-                // Check for MixOS on a read-only mount first. Filesystems that
+                // Check for Diamond on a read-only mount first. Filesystems that
                 // need repair remain available for copying files out.
                 let source = format!("/dev/{name}");
                 if let Err(error) = mount_fs(&source, &target.to_string_lossy(), kind, MEDIA_MOUNT_FLAGS | MS_REMOUNT | 8) {
-                    eprintln!("MixOS: {name} remains read-only: {error}");
+                    eprintln!("Diamond: {name} remains read-only: {error}");
                 }
                 let label = volume_label(&source).unwrap_or_else(|| if identity.on_otg() { "USB drive" } else { "SD card" }.into());
                 let labels = Path::new(layout::VOLUME_LABELS);
                 let _ = fs::create_dir_all(labels).and_then(|_| fs::write(labels.join(&name), label));
-                eprintln!("MixOS: mounted removable storage {name}");
+                eprintln!("Diamond: mounted removable storage {name}");
                 mounted.insert(name, identity);
             } else {
                 if os_media { unsafe { umount2(destination.as_ptr(), 2); } }
@@ -337,7 +337,7 @@ fn removable_storage(
                 // A delayed device node or temporary I/O error must not blacklist
                 // a drive for its entire connection. OS media remain excluded.
                 let retry = (!os_media).then(|| std::time::Instant::now() + Duration::from_secs(10));
-                eprintln!("MixOS: removable storage {name}: {}", if os_media { "OS media excluded" } else { "mount failed; retrying" });
+                eprintln!("Diamond: removable storage {name}: {}", if os_media { "OS media excluded" } else { "mount failed; retrying" });
                 rejected.insert(name, (identity, retry));
             }
         }
@@ -356,8 +356,8 @@ fn removable_storage(
                 if let Some(file) = bundle {
                     let offer = update::identify(&file).unwrap_or_else(|_| "INVALID".into());
                     if offer.split_once(' ').is_some_and(|(_,v)| fs::read_to_string("/firmware-version").is_ok_and(|cur|cur.trim()==v)) { continue; }
-                    let _ = fs::write("/run/mixos-update.tmp", offer)
-                        .and_then(|_| fs::rename("/run/mixos-update.tmp",layout::UPDATE_OFFER));
+                    let _ = fs::write("/run/diamond-update.tmp", offer)
+                        .and_then(|_| fs::rename("/run/diamond-update.tmp",layout::UPDATE_OFFER));
                 }
             }
         }
@@ -371,7 +371,7 @@ fn removable_storage(
             else if saw_attachment { "USB DISCONNECTED" }
             else if host_error.is_some() { "USB HOST UNAVAILABLE" }
             else { "" };
-        if status != reported_status && fs::write(mixos_j36::USB_HOST_STATUS, status).is_ok() {
+        if status != reported_status && fs::write(diamond_j36::USB_HOST_STATUS, status).is_ok() {
             reported_status = status;
         }
         thread::sleep(Duration::from_millis(500));
@@ -381,9 +381,9 @@ fn removable_storage(
     // PC mode can insert the prepared disk into this same empty reader.
     // Keeping the UDC up also preserves physical attachment during slow SD I/O.
     if probing_upstream && !fs::read_to_string("/storage-mode").is_ok_and(|s|s.trim()=="pc") {
-        if let Err(error) = stop_gadget() { eprintln!("MixOS: release discovery reader: {error}"); }
+        if let Err(error) = stop_gadget() { eprintln!("Diamond: release discovery reader: {error}"); }
     }
-    let _ = fs::remove_file(mixos_j36::USB_HOST_STATUS);
+    let _ = fs::remove_file(diamond_j36::USB_HOST_STATUS);
     if let Some(child) = mirror.as_mut() {
         let _ = child.kill();
         let _ = child.wait();
@@ -397,7 +397,7 @@ fn boot_option(option: &str) -> bool {
 }
 
 fn load_modules(directory: &str, best_effort: bool) -> io::Result<()> {
-    load_modules_for_role(directory, best_effort, boot_option("mixos.usb=peripheral"))
+    load_modules_for_role(directory, best_effort, boot_option("diamond.usb=peripheral"))
 }
 
 fn load_modules_for_role(directory: &str, best_effort: bool, peripheral: bool) -> io::Result<()> {
@@ -423,7 +423,7 @@ fn load_modules_with_gadget(directory: &str, best_effort: bool, peripheral: bool
         } else if name == "j36_mt6592_usb_phy.ko" {
             "vbus=0"
         } else if name == "mediatek.ko" {
-            if peripheral { "mixos_peripheral=1" } else { "mixos_peripheral=0" }
+            if peripheral { "diamond_peripheral=1" } else { "diamond_peripheral=0" }
         } else if name == "j36_mt6592_pmic.ko" {
             // J36 Ultra has a dedicated DC inlet. OTG observations must
             // never select a charging current or take ownership of D+/D-.
@@ -434,17 +434,17 @@ fn load_modules_with_gadget(directory: &str, best_effort: bool, peripheral: bool
         let args = CString::new(args).unwrap();
         let bytes = match fs::read(Path::new(directory).join(name)) {
             Ok(bytes) => bytes,
-            Err(error) if best_effort => { eprintln!("MixOS: module {name}: {error}"); continue; }
+            Err(error) if best_effort => { eprintln!("Diamond: module {name}: {error}"); continue; }
             Err(e) => return Err(io::Error::new(e.kind(), format!("Reading {directory}/{name}: {e}"))),
         };
         let started = std::time::Instant::now();
-        eprintln!("MixOS: loading {name}");
+        eprintln!("Diamond: loading {name}");
         let result = unsafe { syscall(INIT_MODULE, bytes.as_ptr(), bytes.len(), args.as_ptr()) };
         let error = (result != 0).then(io::Error::last_os_error);
-        eprintln!("MixOS: {name} returned after {:?}", started.elapsed());
+        eprintln!("Diamond: {name} returned after {:?}", started.elapsed());
         if let Some(error) = error {
             if error.raw_os_error() == Some(17) { continue; }
-            eprintln!("MixOS: module {name}: {error}");
+            eprintln!("Diamond: module {name}: {error}");
             if !best_effort { return Err(io::Error::new(error.kind(), format!("Loading {name}: {error}"))); }
         }
     }
@@ -454,7 +454,7 @@ fn load_modules_with_gadget(directory: &str, best_effort: bool, peripheral: bool
 // Classify the whole disk behind a device or partition. MMC card type is
 // authoritative independently of the slot card-detect mechanism.
 fn volume_label(source: &str) -> Option<String> {
-    let out = Command::new("/opt/mixos/bin/volume-label").arg(source).output().ok()?;
+    let out = Command::new("/opt/diamond/bin/volume-label").arg(source).output().ok()?;
     if !out.status.success() { return None; }
     let label: String = String::from_utf8_lossy(&out.stdout).chars()
         .filter(|c| !c.is_control()).take(64).collect();
@@ -487,7 +487,7 @@ fn media_kind(disk: &Path) -> Option<&'static str> {
     None
 }
 
-// Raw MixOS images put ext4 directly on the media. Never grow a partition
+// Raw Diamond images put ext4 directly on the media. Never grow a partition
 // or a disk with a partition table, even if it contains a copied dashboard.
 fn expandable_media_sectors(name: &str) -> Option<u64> {
     let disk = Path::new("/sys/class/block").join(name);
@@ -539,7 +539,7 @@ fn expand_media(device: &str, target: &str, sectors: u64) -> io::Result<()> {
         let next = current.saturating_add(step).min(capacity);
         let message = format!("EXPANDING STORAGE {} / {} MiB",
             next * block_size / 1048576, capacity * block_size / 1048576);
-        println!("MixOS: {message}");
+        println!("Diamond: {message}");
         if unsafe { ioctl(root.as_raw_fd(), EXT4_IOC_RESIZE_FS, &next as *const u64) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -549,7 +549,7 @@ fn expand_media(device: &str, target: &str, sectors: u64) -> io::Result<()> {
             return Err(io::Error::other("ext4 resize did not reach the requested capacity"));
         }
     }
-    println!("MixOS: media expansion complete");
+    println!("Diamond: media expansion complete");
     Ok(())
 }
 
@@ -558,11 +558,11 @@ fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>
         if let Ok(name) = userdata::mount_apps() { return Ok(("eMMC", name)); }
     }
     if let Some(source) = mounted_source("/usb") {
-        if source.starts_with("/dev/loop") && Path::new("/usb/mixos-apps.marker").is_file() {
+        if source.starts_with("/dev/loop") && Path::new("/usb/diamond-apps.marker").is_file() {
             return Ok(("eMMC", source[5..].to_owned()));
         }
-        if let Some(name) = source.strip_prefix("/dev/").filter(|_| boot_option("mixos.legacy_media=on")) {
-            if fs::read_to_string("/usb/mixos.marker").is_ok_and(|s| s.trim() == "MixOS J36 Ultra v1") {
+        if let Some(name) = source.strip_prefix("/dev/").filter(|_| boot_option("diamond.legacy_media=on")) {
+            if fs::read_to_string("/usb/diamond.marker").is_ok_and(|s| s.trim() == "Diamond J36 Ultra v1") {
                 if let Some(kind) = media_kind(&Path::new("/sys/class/block").join(name)) {
                     return Ok((kind, name.to_owned()));
                 }
@@ -571,7 +571,7 @@ fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>
     }
     // Retail boots trust only the internal runtime. Removable media may
     // supply signed updates, never executable fallback system files.
-    if !boot_option("mixos.legacy_media=on") { return Err("INTERNAL APPS OFFLINE".into()); }
+    if !boot_option("diamond.legacy_media=on") { return Err("INTERNAL APPS OFFLINE".into()); }
     let mut devices: Vec<_> = match fs::read_dir("/sys/class/block") {
         Ok(entries) => entries.flatten().filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
@@ -610,7 +610,7 @@ fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>
             failure = Some(format!("{name}: {error}"));
             continue;
         }
-        if fs::read_to_string("/usb/mixos.marker").ok().as_deref().map(str::trim) == Some("MixOS J36 Ultra v1")
+        if fs::read_to_string("/usb/diamond.marker").ok().as_deref().map(str::trim) == Some("Diamond J36 Ultra v1")
             && (Path::new(layout::path("/usb/system/bin/dashboard", "/usb/dashboard")).is_file()
                 || (Path::new(layout::DASHBOARD).is_file() && Path::new("/usb/system/apps").is_dir())) {
             // Read-only discovery must never replay the journal before resume.
@@ -620,26 +620,26 @@ fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>
             }
             if let Some((resume_device, offset)) = snapshot {
                 if let Some(splash) = splash { splash.update(7, "RESTORING SYSTEM"); }
-                if let Err(error) = warm_boot::resume(&resume_device, offset) { eprintln!("MixOS: resume: {error}"); }
+                if let Err(error) = warm_boot::resume(&resume_device, offset) { eprintln!("Diamond: resume: {error}"); }
             }
             mount_fs(&device, "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_RDONLY)
                 .map_err(|error| format!("{name}: {error}"))?;
-            println!("MixOS: dashboard on {kind} ({device})");
+            println!("Diamond: dashboard on {kind} ({device})");
             return Ok((kind, name));
         }
-        failure = Some(format!("{name}: MIXOS FILES MISSING"));
+        failure = Some(format!("{name}: DIAMOND FILES MISSING"));
         unsafe { umount(b"/usb\0".as_ptr().cast()); }
     }
     Err(failure.unwrap_or_else(|| {
         let hosts = fs::read_dir("/sys/class/mmc_host").map(|entries| entries.flatten().count()).unwrap_or(0);
         if hosts == 0 { "SD CONTROLLER NOT READY".into() }
-        else if peripheral { "INSERT MIXOS SD CARD".into() }
-        else { "INSERT MIXOS SD OR USB MEDIA".into() }
+        else if peripheral { "INSERT DIAMOND SD CARD".into() }
+        else { "INSERT DIAMOND SD OR USB MEDIA".into() }
     }))
 }
 
 fn expand_dashboard(name: &str, retry: bool) -> io::Result<()> {
-    let marker = fs::read_to_string(layout::path("/usb/storage/expand", "/usb/mixos.expand")).unwrap_or_default();
+    let marker = fs::read_to_string(layout::path("/usb/storage/expand", "/usb/diamond.expand")).unwrap_or_default();
     if marker == "resize-failed-v1\n" && !retry {
         return Err(io::Error::other("Previous expansion failed"));
     }
@@ -653,9 +653,9 @@ fn expand_dashboard(name: &str, retry: bool) -> io::Result<()> {
 }
 
 fn write_expansion_marker(marker: &str) -> io::Result<()> {
-    fs::write(layout::path("/usb/storage/.expand.tmp", "/usb/.mixos.expand.tmp"), marker)?;
-    fs::File::open(layout::path("/usb/storage/.expand.tmp", "/usb/.mixos.expand.tmp"))?.sync_all()?;
-    fs::rename(layout::path("/usb/storage/.expand.tmp", "/usb/.mixos.expand.tmp"), layout::path("/usb/storage/expand", "/usb/mixos.expand"))?;
+    fs::write(layout::path("/usb/storage/.expand.tmp", "/usb/.diamond.expand.tmp"), marker)?;
+    fs::File::open(layout::path("/usb/storage/.expand.tmp", "/usb/.diamond.expand.tmp"))?.sync_all()?;
+    fs::rename(layout::path("/usb/storage/.expand.tmp", "/usb/.diamond.expand.tmp"), layout::path("/usb/storage/expand", "/usb/diamond.expand"))?;
     fs::File::open(Path::new(share_path()).parent().unwrap())?.sync_all()
 }
 
@@ -708,18 +708,18 @@ mod share_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires a private mount namespace and empty ext4 loop volume mounted at /run/mixos-userdata"]
+    #[ignore = "requires a private mount namespace and empty ext4 loop volume mounted at /run/diamond-userdata"]
     fn private_swap_is_reusable_and_lower_priority_than_zram() -> io::Result<()> {
-        assert!(mounted_source("/run/mixos-userdata").is_some_and(|s| s.starts_with("/dev/loop")));
-        assert!(Path::new("/run/mixos-userdata/.swap-test-volume").is_file());
+        assert!(mounted_source("/run/diamond-userdata").is_some_and(|s| s.starts_with("/dev/loop")));
+        assert!(Path::new("/run/diamond-userdata/.swap-test-volume").is_file());
         assert!(!Path::new(RUNTIME_SWAP).exists());
         fs::create_dir_all(layout::PREFS)?;
-        fs::write("/run/mixos-preferences-volume", "userdata")?;
+        fs::write("/run/diamond-preferences-volume", "userdata")?;
         start_runtime_swap()?;
         assert!(runtime_swap_active()?);
         struct Release;
         impl Drop for Release {
-            fn drop(&mut self) { unsafe { swapoff(c"/run/mixos-userdata/mixos/runtime.swap".as_ptr()); } }
+            fn drop(&mut self) { unsafe { swapoff(c"/run/diamond-userdata/diamond/runtime.swap".as_ptr()); } }
         }
         let _release = Release;
         let before = fs::metadata(RUNTIME_SWAP)?;
@@ -727,7 +727,7 @@ mod share_tests {
         let swaps = fs::read_to_string("/proc/swaps")?;
         let line = swaps.lines().find(|l| l.split_whitespace().next() == Some(RUNTIME_SWAP)).unwrap();
         assert_eq!(line.split_whitespace().last(), Some("10"));
-        assert_eq!(unsafe { swapoff(c"/run/mixos-userdata/mixos/runtime.swap".as_ptr()) }, 0);
+        assert_eq!(unsafe { swapoff(c"/run/diamond-userdata/diamond/runtime.swap".as_ptr()) }, 0);
         start_runtime_swap()?;
         use std::os::unix::fs::MetadataExt;
         assert_eq!(fs::metadata(RUNTIME_SWAP)?.ino(), before.ino());
@@ -737,7 +737,7 @@ mod share_tests {
     #[test]
     fn repairing_an_existing_share_changes_only_the_missing_signature() -> io::Result<()> {
         let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
-        let path = std::env::temp_dir().join(format!("mixos-share-{}-{}", std::process::id(), timestamp.as_nanos()));
+        let path = std::env::temp_dir().join(format!("diamond-share-{}-{}", std::process::id(), timestamp.as_nanos()));
         let image = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
         fs::remove_file(path)?;
         let mut original = [0xa5; 1024];
@@ -779,7 +779,7 @@ fn format_share(file: &fs::File, bytes: u64) -> io::Result<()> {
     mbr[510..].copy_from_slice(&[0x55,0xaa]);
     file.write_all_at(&mbr,0)?;
     let mut boot = [0u8;512];
-    boot[..11].copy_from_slice(b"\xeb\x58\x90MIXOS   ");
+    boot[..11].copy_from_slice(b"\xeb\x58\x90DIAMOND ");
     put16(&mut boot,11,512); boot[13]=cluster as u8; put16(&mut boot,14,RESERVED as u16);
     boot[16]=2; boot[21]=0xf8; put16(&mut boot,24,63); put16(&mut boot,26,255);
     put32(&mut boot,28,START); put32(&mut boot,32,sectors); put32(&mut boot,36,fat);
@@ -844,11 +844,11 @@ fn prepare_share() -> io::Result<()> {
             rename_share(&image)?;
             return ensure_share_disk_signature(&image);
         }
-        if metadata.len() != 64*1024*1024 || Path::new(layout::path("/usb/storage/share.legacy.img", "/usb/mixos-share.legacy.img")).exists() {
+        if metadata.len() != 64*1024*1024 || Path::new(layout::path("/usb/storage/share.legacy.img", "/usb/diamond-share.legacy.img")).exists() {
             return Err(io::Error::other("Unrecognized share; back up before replacing"));
         }
     }
-    let temporary = layout::path("/usb/storage/.share.tmp", "/usb/.mixos-share.tmp");
+    let temporary = layout::path("/usb/storage/.share.tmp", "/usb/.diamond-share.tmp");
     match fs::remove_file(temporary) {
         Ok(()) => {}, Err(error) if error.kind() == io::ErrorKind::NotFound => {}, Err(error) => return Err(error),
     }
@@ -869,14 +869,14 @@ fn prepare_share() -> io::Result<()> {
             if error != 0 { return Err(io::Error::from_raw_os_error(error)); }
             reserved += length;
             if reserved % (256*1024*1024) == 0 || reserved == bytes {
-                eprintln!("MixOS: reserved {} / {} MiB for VIRTUA", reserved/1048576, bytes/1048576);
+                eprintln!("Diamond: reserved {} / {} MiB for VIRTUA", reserved/1048576, bytes/1048576);
             }
         }
         format_share(&file, bytes)?;
         file.sync_all()?;
-        if Path::new(share_path()).exists() { fs::rename(share_path(),layout::path("/usb/storage/share.legacy.img", "/usb/mixos-share.legacy.img"))?; }
+        if Path::new(share_path()).exists() { fs::rename(share_path(),layout::path("/usb/storage/share.legacy.img", "/usb/diamond-share.legacy.img"))?; }
         if let Err(error) = fs::rename(temporary, share_path()) {
-            if Path::new(layout::path("/usb/storage/share.legacy.img", "/usb/mixos-share.legacy.img")).exists() { let _ = fs::rename(layout::path("/usb/storage/share.legacy.img", "/usb/mixos-share.legacy.img"), share_path()); }
+            if Path::new(layout::path("/usb/storage/share.legacy.img", "/usb/diamond-share.legacy.img")).exists() { let _ = fs::rename(layout::path("/usb/storage/share.legacy.img", "/usb/diamond-share.legacy.img"), share_path()); }
             return Err(error);
         }
         fs::File::open(Path::new(share_path()).parent().unwrap())?.sync_all()
@@ -1037,11 +1037,11 @@ fn mount_local_share() -> io::Result<fs::File> {
     // Preserve existing files and only create missing public directories.
     for dir in ["/share/games", "/share/media", "/share/downloads"] {
         if let Err(error) = fs::create_dir_all(dir) {
-            eprintln!("MixOS: share directory {dir}: {error}");
+            eprintln!("Diamond: share directory {dir}: {error}");
         }
     }
     if let Err(error) = publish_downloads() {
-        eprintln!("MixOS: publish browser downloads: {error}");
+        eprintln!("Diamond: publish browser downloads: {error}");
     }
     let _ = fs::write("/storage-local", "1");
     Ok(device)
@@ -1050,7 +1050,7 @@ fn mount_local_share() -> io::Result<fs::File> {
 // The SD remains mounted while the USB controller changes ownership.
 fn detach_share(local: &mut Option<fs::File>) -> io::Result<()> {
     if let Some(device) = local.as_ref() {
-        if unsafe { umount(b"/opt/mixos/volumes/downloads\0".as_ptr().cast()) } != 0 {
+        if unsafe { umount(b"/opt/diamond/volumes/downloads\0".as_ptr().cast()) } != 0 {
             let error = io::Error::last_os_error();
             if !matches!(error.raw_os_error(), Some(2 | 22)) { return Err(error); }
         }
@@ -1089,7 +1089,7 @@ fn stop_gadget() -> io::Result<()> {
     Ok(())
 }
 
-const MUSB_ROLE: &str = "/sys/module/mediatek/parameters/mixos_peripheral";
+const MUSB_ROLE: &str = "/sys/module/mediatek/parameters/diamond_peripheral";
 const USB_PHY_PARAMS: &str = "/sys/module/j36_mt6592_usb_phy/parameters";
 const USB_HOST_ID: &str = "/sys/bus/platform/devices/11210800.usb-phy/otg_host";
 const USB_EXTERNAL_VBUS: &str = "/sys/bus/platform/devices/11210800.usb-phy/external_vbus";
@@ -1099,7 +1099,7 @@ static USB_ROLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 enum UsbRole { Peripheral, Host }
 
 fn usb_host_requested() -> io::Result<bool> {
-    if boot_option("mixos.usb=novbus") { return Ok(true); }
+    if boot_option("diamond.usb=novbus") { return Ok(true); }
     if !Path::new(USB_PHY_PARAMS).is_dir() {
         load_modules_for_role("/usb-phy-modules", false, false)?;
     }
@@ -1284,7 +1284,7 @@ impl PoweredCable {
             // block the runtime supervisor until the boot RNG is initialized.
             let Ok(uptime) = fs::read_to_string("/proc/uptime") else { self.attached=false; return None; };
             let token=format!("otg-{}-{}", std::process::id(), uptime.split_whitespace().next()?);
-            let tmp="/run/mixos-otg-attachment.new";
+            let tmp="/run/diamond-otg-attachment.new";
             if fs::write(tmp,token).and_then(|_|fs::rename(tmp,layout::USB_ATTACHMENT)).is_err() {
                 self.attached=false;
                 return None;
@@ -1295,7 +1295,7 @@ impl PoweredCable {
         } else {
             let _=fs::remove_file(layout::USB_ATTACHMENT);
             let _=fs::remove_file(layout::USB_SEEN);
-            eprintln!("MixOS: upstream USB attachment ended; returning to Standard");
+            eprintln!("Diamond: upstream USB attachment ended; returning to Standard");
             Some(StorageSession::Standard)
         }
     }
@@ -1522,7 +1522,7 @@ fn switch_usb(role: UsbRole) -> io::Result<()> {
     check_storage_transition()?;
     let peripheral = role == UsbRole::Peripheral;
     let mode = if peripheral { "1" } else { "0" };
-    let supply = if !peripheral && !boot_option("mixos.usb=novbus") { "1" } else { "0" };
+    let supply = if !peripheral && !boot_option("diamond.usb=novbus") { "1" } else { "0" };
     let driver = Path::new(MUSB_DRIVER);
     let phy = Path::new(USB_PHY_PARAMS);
     load_modules_for_role("/usb-phy-modules", false, peripheral)?;
@@ -1732,14 +1732,14 @@ fn monitor_gadget_connection() {
                 }
                 let log_status = format!("VIRTUA exported: {exported}\nOTG VBUS: {}\nUSB state: {}\nUSB speed: {}\n{}\n", vbus.trim(), state.trim(), speed.trim(), error.trim());
                 if log_status != last_status {
-                    let log = layout::path("/usb/config/pc-mode.log", "/usb/mixos.pc-mode.log");
+                    let log = layout::path("/usb/config/pc-mode.log", "/usb/diamond.pc-mode.log");
                     if fs::write(log, &log_status).is_ok() { last_status = log_status; }
                 }
             } else {
                 link_seen = false;
                 last_status.clear();
             }
-            if status != reported && fs::write(mixos_j36::USB_PC_STATUS, status).is_ok() {
+            if status != reported && fs::write(diamond_j36::USB_PC_STATUS, status).is_ok() {
                 reported = status;
             }
             thread::sleep(Duration::from_millis(500));
@@ -1783,7 +1783,7 @@ fn wait_for_stage(marker: &str) -> io::Result<()> {
 }
 
 fn gadget_marker() -> &'static str {
-    layout::path("/usb/config/storage-export-pending", "/usb/mixos.storage-export-pending")
+    layout::path("/usb/config/storage-export-pending", "/usb/diamond.storage-export-pending")
 }
 
 fn mark_gadget_active() -> io::Result<()> {
@@ -1865,9 +1865,9 @@ impl DebugBridge {
             Ok(())
         };
         if let Err(error) = result {
-            let _ = fs::write("/run/mixos-debug-error", error.to_string());
-        } else if Path::new("/run/mixos-debug-error").exists() {
-            let _ = fs::remove_file("/run/mixos-debug-error");
+            let _ = fs::write("/run/diamond-debug-error", error.to_string());
+        } else if Path::new("/run/diamond-debug-error").exists() {
+            let _ = fs::remove_file("/run/diamond-debug-error");
         }
     }
     fn maintain(service: &mut Option<Self>, flash: bool) -> io::Result<()> {
@@ -1875,7 +1875,7 @@ impl DebugBridge {
             if bridge.1 == flash && bridge.0.try_wait()?.is_none() { return Ok(()); }
             *service = None;
         }
-        let mut command = Command::new("/opt/mixos/bin/usb-debug");
+        let mut command = Command::new("/opt/diamond/bin/usb-debug");
         if flash { command.arg("--flash"); }
         let child = match command.spawn() {
             Err(e) if !flash && e.kind() == io::ErrorKind::NotFound => Command::new("/usb/system/bin/usb-debug").spawn()?,
@@ -1950,7 +1950,7 @@ impl StorageSession {
     }
 }
 
-const DEBUG_PREFERENCE_PENDING: &str = "/run/mixos-debug.pending";
+const DEBUG_PREFERENCE_PENDING: &str = "/run/diamond-debug.pending";
 
 fn save_debug_preference() -> io::Result<()> {
     if !layout::preferences_ready() || !Path::new(DEBUG_PREFERENCE_PENDING).exists() { return Ok(()); }
@@ -1995,7 +1995,7 @@ fn board_usb_serial() -> Option<String> {
 fn reader_options() -> String {
     // Existing Power Engine clients match this product name and the ACM/MS
     // VID/PID. The public filesystem has its own volume label, VIRTUA.
-    let mut args = String::from("removable=1 luns=1 ro=0 stall=0 iProduct=MixOS-Debug");
+    let mut args = String::from("removable=1 luns=1 ro=0 stall=0 iProduct=Diamond-Debug");
     let serial = board_usb_serial();
     if let Some(id) = serial.as_ref() {
         let _ = fs::create_dir_all("/run/j36").and_then(|_| fs::write("/run/j36/usb-serial",id));
@@ -2013,7 +2013,7 @@ fn arm_pc_reader() -> io::Result<()> {
         let options = reader_options();
         if let Err(error) = load_modules_with_gadget("/debug-modules", false, true, Some(&options)) {
             check_storage_transition()?;
-            eprintln!("MixOS: composite USB reader unavailable: {error}");
+            eprintln!("Diamond: composite USB reader unavailable: {error}");
             load_modules_with_gadget("/gadget-modules", false, true, Some(&options))?;
         }
     }
@@ -2168,7 +2168,7 @@ fn maintain_gamepad(session: StorageSession) {
             Ok(())
         })();
         if let Err(error) = result {
-            eprintln!("MixOS: gamepad: {error}");
+            eprintln!("Diamond: gamepad: {error}");
             let _ = fs::write(GAMEPAD_STATUS,"CONTROLLER UNAVAILABLE");
         }
         for _ in 0..5 {
@@ -2187,7 +2187,7 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
         }
         let _ = fs::remove_file("/storage-done");
 
-        if Path::new("/usb/mixos-apps.marker").is_file() {
+        if Path::new("/usb/diamond-apps.marker").is_file() {
             emmc_library::serve(session);
             return None;
         }
@@ -2228,7 +2228,7 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
             match result {
                 Ok(()) => prepared = true,
                 Err(error) => {
-                    eprintln!("MixOS: storage preparation: {error}");
+                    eprintln!("Diamond: storage preparation: {error}");
                     let _ = fs::write("/storage-error", format!("Preparing VIRTUA: {error}"));
 
                     let retry = Duration::from_secs(2);
@@ -2315,7 +2315,7 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
                     continue;
                 }
                 Err(error) => {
-                    eprintln!("MixOS: automatic storage connection: {error}");
+                    eprintln!("Diamond: automatic storage connection: {error}");
                     let _ = fs::write("/storage-error", format!("Exporting VIRTUA: {error}"));
                     // PC mode retains exclusive ownership across retries.
                     // Do not remount the image while preparing another bind.
@@ -2336,7 +2336,7 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
 
 struct SplashFramebuffer {
     fb: fs::File, var: [u32; 40], stride: usize, pixels: Vec<u32>, frame: Vec<u8>,
-    mapped: Option<mixos_j36::framebuffer::Scanout>,
+    mapped: Option<diamond_j36::framebuffer::Scanout>,
     previous: Option<(usize, String, String, usize)>,
     kernel_handed_off: bool,
     full_frame_presented: bool,
@@ -2361,12 +2361,12 @@ fn open() -> io::Result<Self> {
     // fb_fix_screeninfo.smem_len (32-bit Linux). Map only the native scanout.
     // Keep a RAM render buffer and a shadow of the last presented frame.
     let mapped = if var[5] == 0 {
-        mixos_j36::framebuffer::Scanout::map(&fb, frame_len, fix[5] as usize)
+        diamond_j36::framebuffer::Scanout::map(&fb, frame_len, fix[5] as usize)
     } else { None };
     Ok(Self { fb, var, stride, pixels: vec![0; boot_splash::WIDTH * boot_splash::HEIGHT], frame: vec![0; frame_len], mapped, previous: None, kernel_handed_off: false, full_frame_presented: false })
 }
 fn draw_title(&mut self, stage: usize, title: &str, caption: &str, phase: usize, style: boot_splash::Style) -> io::Result<()> {
-    let language = mixos_j36::localization::current();
+    let language = diamond_j36::localization::current();
     let animated = self.full_frame_presented && self.previous.as_ref().is_some_and(|(old_stage, old_title, old_caption, old_language)|
         *old_stage == stage && old_title == title && old_caption == caption && *old_language == language);
     if animated {
@@ -2379,7 +2379,7 @@ fn draw_title(&mut self, stage: usize, title: &str, caption: &str, phase: usize,
     Ok(())
 }
 fn present(&mut self, animated: bool) -> io::Result<()> {
-    self.present_with_handoff(animated, mixos_j36::framebuffer::release_kernel_splash)
+    self.present_with_handoff(animated, diamond_j36::framebuffer::release_kernel_splash)
 }
 fn present_with_handoff(&mut self, animated: bool, claim: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     // A failed claim or partial write must never let a retry paint only the
@@ -2563,7 +2563,7 @@ mod splash_handoff_tests {
     fn mapped_commit_keeps_firmware_until_claim_succeeds() {
         let (mut framebuffer, path) = fixture(32);
         let length = framebuffer.frame.len();
-        framebuffer.mapped = mixos_j36::framebuffer::Scanout::map(&framebuffer.fb, length, length);
+        framebuffer.mapped = diamond_j36::framebuffer::Scanout::map(&framebuffer.fb, length, length);
         assert!(framebuffer.mapped.is_some());
         framebuffer.pixels.fill(0xff00ff00);
         framebuffer.present_with_handoff(false, || {
@@ -2600,7 +2600,7 @@ mod splash_handoff_tests {
         fs::write(&path, &before).unwrap();
         if mapped {
             assert_eq!(yoffset, 0, "production maps only the first visible page");
-            framebuffer.mapped = mixos_j36::framebuffer::Scanout::map(
+            framebuffer.mapped = diamond_j36::framebuffer::Scanout::map(
                 &framebuffer.fb, stride*height, before.len());
             assert!(framebuffer.mapped.is_some());
         }
@@ -2664,7 +2664,7 @@ mod splash_handoff_tests {
 const BOOT_SPLASH_STYLE: boot_splash::Style = boot_splash::Style::BOOT;
 
 fn kernel_splash_state() -> Option<(boot_splash::Style, usize)> {
-    let path = Path::new("/sys/kernel/mixos_splash");
+    let path = Path::new("/sys/kernel/diamond_splash");
     if !path.exists() { return None; }
     // Observe style without stopping the producer. The worker releases it only
     // after preparing its first complete framebuffer replacement.
@@ -2797,7 +2797,7 @@ impl Splash {
                 })();
                 if let Err(error) = result {
                     framebuffer = None;
-                    if !reported { eprintln!("MixOS: splash: {error}"); reported = true; }
+                    if !reported { eprintln!("Diamond: splash: {error}"); reported = true; }
                 } else {
                     frames += 1;
                 }
@@ -2809,7 +2809,7 @@ impl Splash {
                 }
                 thread::sleep(deadline.saturating_duration_since(now));
             }
-            eprintln!("MixOS: splash presented {frames} frames in {:.2}s ({:.1} FPS)",
+            eprintln!("Diamond: splash presented {frames} frames in {:.2}s ({:.1} FPS)",
                 started.elapsed().as_secs_f64(), frames as f64 / started.elapsed().as_secs_f64().max(0.001));
         });
         Self { state, stop, worker: Some(worker) }
@@ -2856,10 +2856,10 @@ fn compute_power_ready() -> bool {
 fn activate_boot_cpus(recovery: bool) -> bool {
     let command = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let options: Vec<_> = command.split_whitespace().collect();
-    let app_mode = options.contains(&"mixos.smp=apps") && !recovery;
+    let app_mode = options.contains(&"diamond.smp=apps") && !recovery;
     let defer_mp1 = app_mode && !Path::new("/app-cpu-request").exists();
-    let mp0_only = options.contains(&"mixos.smp=mp0") || recovery || defer_mp1;
-    if (!mp0_only && !app_mode && !options.contains(&"mixos.smp=staged"))
+    let mp0_only = options.contains(&"diamond.smp=mp0") || recovery || defer_mp1;
+    if (!mp0_only && !app_mode && !options.contains(&"diamond.smp=staged"))
         || options.iter().filter(|arg| arg.starts_with("maxcpus=")).copied().collect::<Vec<_>>() != ["maxcpus=1"]
         || options.iter().any(|arg| *arg == "nosmp" || arg.starts_with("nr_cpus=")) {
         return false;
@@ -2872,7 +2872,7 @@ fn activate_boot_cpus(recovery: bool) -> bool {
         thread::sleep(Duration::from_millis(100));
     }
     if !power_telemetry_ready() {
-        eprintln!("MixOS: PMIC telemetry unavailable; postponing secondary CPU startup");
+        eprintln!("Diamond: PMIC telemetry unavailable; postponing secondary CPU startup");
         return true;
     }
     let present = fs::read_to_string("/sys/devices/system/cpu/present").unwrap_or_default();
@@ -2884,9 +2884,9 @@ fn activate_boot_cpus(recovery: bool) -> bool {
         for cpu in first..=if mp0_only { last.min(3) } else { last } {
             if cpu == 0 || fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/online")).is_ok_and(|value| value.trim() == "1") { continue; }
             if shutting_down() || !compute_power_ready() { return true; }
-            eprintln!("MixOS: activating CPU {cpu}; battery {:?}% ({:?} uV)", battery_capacity(), battery_voltage());
+            eprintln!("Diamond: activating CPU {cpu}; battery {:?}% ({:?} uV)", battery_capacity(), battery_voltage());
             if let Err(error) = fs::write(control, cpu.to_string()) {
-                eprintln!("MixOS: CPU {cpu} activation failed: {error}; retrying after the power check");
+                eprintln!("Diamond: CPU {cpu} activation failed: {error}; retrying after the power check");
                 thread::sleep(Duration::from_secs(5));
                 return true;
             }
@@ -2899,7 +2899,7 @@ fn activate_boot_cpus(recovery: bool) -> bool {
         return true;
     }
     if !defer_mp1 {
-        eprintln!("MixOS: staged CPUs online: {}", online.trim());
+        eprintln!("Diamond: staged CPUs online: {}", online.trim());
     }
     defer_mp1
 }
@@ -2907,14 +2907,14 @@ fn activate_boot_cpus(recovery: bool) -> bool {
 fn optional_hardware(gpu_requested: bool, wifi_enabled: bool) {
     let mut gpu_pending = gpu_requested && !Path::new("/sys/module/lima").is_dir();
     let mut wifi_retry = std::time::Instant::now();
-    let app_gpu_allowed = !boot_option("mixos.gpu=off") && Path::new("/usb/system/gpu/mfgpower").is_file();
+    let app_gpu_allowed = !boot_option("diamond.gpu=off") && Path::new("/usb/system/gpu/mfgpower").is_file();
     while !shutting_down() && (gpu_pending || wifi_enabled || app_gpu_allowed) {
         let app_gpu = app_gpu_allowed && Path::new("/app-gpu-request").exists();
         if (gpu_pending || app_gpu) && power_telemetry_ready() && check_storage_transition().is_ok() {
             let loaded=Path::new("/sys/module/lima").is_dir();
             if !loaded && Command::new(layout::path("/usb/system/gpu/mfgpower", "/usb/gpu/mfgpower")).status().is_ok_and(|s| s.success()) {
                 if let Err(error) = load_modules(layout::path("/usb/system/gpu/modules","/usb/gpu/modules"),false) {
-                    eprintln!("MixOS: GPU modules: {error}");
+                    eprintln!("Diamond: GPU modules: {error}");
                 }
             }
             gpu_pending=false;
@@ -2924,7 +2924,7 @@ fn optional_hardware(gpu_requested: bool, wifi_enabled: bool) {
             Path::new("/usb/system/wifi-modules").is_dir() && !Path::new("/sys/class/net/wlan0").exists() {
             wifi_retry=std::time::Instant::now()+Duration::from_secs(5);
             if let Err(error)=load_modules("/usb/system/wifi-modules",false) {
-                eprintln!("MixOS: Wi-Fi modules: {error}");
+                eprintln!("Diamond: Wi-Fi modules: {error}");
             }
         }
         thread::sleep(Duration::from_millis(250));
@@ -2957,7 +2957,7 @@ fn power_key_pressed() -> Option<bool> {
 }
 
 fn reboot_marker() -> &'static str {
-    layout::path("/usb/config/reboot-requested", "/usb/mixos.reboot-requested")
+    layout::path("/usb/config/reboot-requested", "/usb/diamond.reboot-requested")
 }
 
 fn persist_reboot_request() -> io::Result<()> {
@@ -3001,14 +3001,14 @@ impl KernelCrashLog {
 
     fn archive(&mut self) {
         if self.records.is_empty() { return; }
-        let path = layout::path("/usb/config/last-kernel.log", "/usb/mixos.last-kernel.log");
+        let path = layout::path("/usb/config/last-kernel.log", "/usb/diamond.last-kernel.log");
         // Preserve the last failure across ordinary console-only reboots.
         let crash = self.records.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("dmesg-ramoops")));
         let runtime_fault = String::from_utf8_lossy(&self.log).lines()
-            .any(|line| line.contains("MixOS runtime ") && line.contains("exited with signal"));
+            .any(|line| line.contains("Diamond runtime ") && line.contains("exited with signal"));
         if crash || runtime_fault || !Path::new(path).exists() {
             if let Err(error) = persist_log(path, &self.log) {
-                eprintln!("MixOS: archive kernel log: {error}");
+                eprintln!("Diamond: archive kernel log: {error}");
                 return;
             }
         }
@@ -3021,7 +3021,7 @@ fn close_system_storage() -> bool {
     if unsafe { umount(b"/usb\0".as_ptr().cast()) } == 0 { return true; }
     let error = io::Error::last_os_error();
     if error.raw_os_error() == Some(22) { return true; }
-    eprintln!("MixOS: close system storage: {error}");
+    eprintln!("Diamond: close system storage: {error}");
     mount_fs("none", "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_REMOUNT | MS_RDONLY).is_ok()
 }
 
@@ -3038,7 +3038,7 @@ fn request_power_transition(restart: bool, clean: bool, splash: Option<&Splash>)
         // If a kernel device shutdown callback hangs, use an emergency restart.
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(if clean { 8 } else { 20 }));
-            eprintln!("MixOS: kernel restart stalled; emergency restart (clean={clean})");
+            eprintln!("Diamond: kernel restart stalled; emergency restart (clean={clean})");
             let _ = fs::write("/proc/sysrq-trigger", "b");
         });
     }
@@ -3048,12 +3048,12 @@ fn request_power_transition(restart: bool, clean: bool, splash: Option<&Splash>)
         }
     }
     unsafe { reboot(if restart { 0x01234567 } else { 0x4321fedc }); }
-    eprintln!("MixOS: power transition syscall: {}", io::Error::last_os_error());
+    eprintln!("Diamond: power transition syscall: {}", io::Error::last_os_error());
     loop { thread::sleep(Duration::from_secs(1)); }
 }
 
 #[cfg(target_os = "linux")]
-const RUNTIME_SWAP: &str = "/run/mixos-userdata/mixos/runtime.swap";
+const RUNTIME_SWAP: &str = "/run/diamond-userdata/diamond/runtime.swap";
 
 #[cfg(target_os = "linux")]
 fn swap_header(size: u64) -> [u8; 4096] {
@@ -3075,12 +3075,12 @@ fn start_runtime_swap() -> io::Result<()> {
     if runtime_swap_active()? { return Ok(()); }
     let path = Path::new(RUNTIME_SWAP);
     let dir = path.parent().unwrap();
-    if !dir.is_dir() || mounted_source("/run/mixos-userdata").is_none() ||
-        !fs::read_to_string("/run/mixos-preferences-volume").is_ok_and(|s| s.trim()=="userdata") {
+    if !dir.is_dir() || mounted_source("/run/diamond-userdata").is_none() ||
+        !fs::read_to_string("/run/diamond-preferences-volume").is_ok_and(|s| s.trim()=="userdata") {
         return Err(io::Error::other("Internal userdata is unavailable"));
     }
     if !path.try_exists()? {
-        let free = available_bytes(c"/run/mixos-userdata")?;
+        let free = available_bytes(c"/run/diamond-userdata")?;
         let mib = (free.saturating_sub(256 * MIB) / MIB).min(3072);
         if mib < 64 { return Ok(()); }
         let size = mib * MIB;
@@ -3114,10 +3114,10 @@ fn start_runtime_swap() -> io::Result<()> {
         return Err(io::Error::other("Invalid private runtime swap file"));
     }
     check_power_transition()?;
-    if unsafe { swapon(c"/run/mixos-userdata/mixos/runtime.swap".as_ptr(), 0x8000 | 10) } != 0 {
+    if unsafe { swapon(c"/run/diamond-userdata/diamond/runtime.swap".as_ptr(), 0x8000 | 10) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    eprintln!("MixOS: internal userdata swap online ({} MiB)", meta.len()/MIB);
+    eprintln!("Diamond: internal userdata swap online ({} MiB)", meta.len()/MIB);
     Ok(())
 }
 
@@ -3144,7 +3144,7 @@ fn setup_zram() -> io::Result<()> {
         file.write_all_at(&swap_header(size), 0)?;
         let device = CString::new("/dev/zram0").unwrap();
         if unsafe { swapon(device.as_ptr(), 0x8000 | 100) } != 0 { return Err(io::Error::last_os_error()); }
-        eprintln!("MixOS: compressed RAM swap online ({} MiB)", size / 1024 / 1024);
+        eprintln!("Diamond: compressed RAM swap online ({} MiB)", size / 1024 / 1024);
         Ok(())
     })();
     if result.is_err() { let _ = fs::write(sys.join("reset"), "1"); }
@@ -3161,7 +3161,7 @@ fn main() {
     };
     if let Some(result) = media_result {
         if let Err(error) = result {
-            eprintln!("MixOS SD: {error}");
+            eprintln!("Diamond SD: {error}");
             std::process::exit(1);
         }
         return;
@@ -3170,7 +3170,7 @@ fn main() {
     let started = std::time::Instant::now();
     for (source, target, kind) in [("devtmpfs", "/dev", "devtmpfs"), ("proc", "/proc", "proc"), ("sysfs", "/sys", "sysfs")] {
         if recovering_runtime && mounted_source(target).is_some() { continue; }
-        if let Err(error) = mount_fs(source, target, kind, 0) { eprintln!("MixOS: mount {target}: {error}"); }
+        if let Err(error) = mount_fs(source, target, kind, 0) { eprintln!("Diamond: mount {target}: {error}"); }
     }
     let _ = fs::write("/proc/sys/kernel/print-fatal-signals", "1");
     // The kernel may have entered the initramfs before /dev/console existed.
@@ -3181,7 +3181,7 @@ fn main() {
         if console.as_raw_fd() <= 2 { std::mem::forget(console); }
     }
     std::panic::set_hook(Box::new(|info| {
-        let message = format!("MixOS init panic: {info}\n");
+        let message = format!("Diamond init panic: {info}\n");
         eprint!("{message}");
         let _ = fs::write("/dev/kmsg", format!("<2>{message}"));
         let _ = persist_log(layout::path("/usb/config/init-crash.log", "/usb/init-crash.log"), message.as_bytes());
@@ -3193,7 +3193,7 @@ fn main() {
     if let Err(error) = fs::create_dir_all(BROWSER_DOWNLOADS)
         .and_then(|_| mount_fs(BROWSER_VOLUMES, BROWSER_VOLUMES, "none", MS_BIND))
         .and_then(|_| mount_fs("none", BROWSER_VOLUMES, "none", 1 << 20)) { // MS_SHARED
-        eprintln!("MixOS: browser volume propagation: {error}");
+        eprintln!("Diamond: browser volume propagation: {error}");
     }
     }
     if mounted_source("/sys/fs/pstore").is_none() { let _ = mount_fs("pstore", "/sys/fs/pstore", "pstore", 0); }
@@ -3202,17 +3202,17 @@ fn main() {
     let _ = fs::write("/proc/sys/kernel/print-fatal-signals", "1");
     if mounted_source("/sys/kernel/debug").is_none() { let _ = mount_fs("debugfs", "/sys/kernel/debug", "debugfs", MEDIA_MOUNT_FLAGS | 8); }
     let mut kernel_crash = KernelCrashLog::read();
-    if let Some(language) = mixos_j36::localization::boot_language() {
-        mixos_j36::localization::set(language);
+    if let Some(language) = diamond_j36::localization::boot_language() {
+        diamond_j36::localization::set(language);
     }
     let mut splash = Some(Splash::boot(kernel_splash_state().unwrap_or((BOOT_SPLASH_STYLE, 0))));
     // Preserve PMIC as the first hardware probe. The framebuffer worker only
     // accesses the existing scanout and runs concurrently with module loading.
-    eprintln!("MixOS: initializing power");
+    eprintln!("Diamond: initializing power");
     if let Err(error) = load_modules("/boot-power-modules", true) {
-        eprintln!("MixOS: early power module: {error}");
+        eprintln!("Diamond: early power module: {error}");
     }
-    let all_boot_cpus = boot_option("mixos.smp=staged");
+    let all_boot_cpus = boot_option("diamond.smp=staged");
     if all_boot_cpus {
         thread::spawn(|| {
             // A restarted runtime can inherit a transient power-transition marker.
@@ -3221,41 +3221,41 @@ fn main() {
             }
         });
     }
-    if let Err(error) = clock::restore() { eprintln!("MixOS: RTC: {error}"); }
-    if let Some(language) = mixos_j36::localization::device_language().ok().flatten()
-        .or_else(mixos_j36::localization::boot_language) {
-        mixos_j36::localization::set(language);
+    if let Err(error) = clock::restore() { eprintln!("Diamond: RTC: {error}"); }
+    if let Some(language) = diamond_j36::localization::device_language().ok().flatten()
+        .or_else(diamond_j36::localization::boot_language) {
+        diamond_j36::localization::set(language);
     }
     if let Err(error) = load_modules("/boot-input-modules", true) {
-        eprintln!("MixOS: early input modules: {error}");
+        eprintln!("Diamond: early input modules: {error}");
     }
     // Boot-key recovery is synchronous and finishes before updates, writable
     // userdata, removable media, gadget workers or applications can start.
     match boot_download::check(recovering_runtime, |text| {
-        eprintln!("MixOS: {text}");
+        eprintln!("Diamond: {text}");
         if let Some(animation) = &splash { animation.update(7, text); }
     }) {
         Ok(true) => if let Err(error) = boot_download::request_brom() {
-            eprintln!("MixOS: BROM boot shortcut: {error}");
+            eprintln!("Diamond: BROM boot shortcut: {error}");
         },
         Ok(false) => {},
-        Err(error) => eprintln!("MixOS: boot-key check unavailable: {error}"),
+        Err(error) => eprintln!("Diamond: boot-key check unavailable: {error}"),
     }
     if let Some(animation) = &splash { animation.update(7, "CHECKING STORAGE"); }
     for field in ["possible", "present", "online"] {
         let path = format!("/sys/devices/system/cpu/{field}");
-        eprintln!("MixOS: CPUs {field}: {}", fs::read_to_string(path).unwrap_or_else(|_| "unknown".into()).trim());
+        eprintln!("Diamond: CPUs {field}: {}", fs::read_to_string(path).unwrap_or_else(|_| "unknown".into()).trim());
     }
     if !recovering_runtime {
         update::boot(&mut splash);
     }
     monitor_gadget_connection();
     if let Some(animation) = &splash { animation.update(7, "CHECKING STORAGE"); }
-    eprintln!("MixOS: base modules ready after {:?}; CPUs online: {}", started.elapsed(),
+    eprintln!("Diamond: base modules ready after {:?}; CPUs online: {}", started.elapsed(),
         fs::read_to_string("/sys/devices/system/cpu/online").unwrap_or_else(|_| "unknown".into()).trim());
 
-    let mut peripheral = boot_option("mixos.usb=peripheral");
-    println!("MixOS: insert the J36 dashboard media");
+    let mut peripheral = boot_option("diamond.usb=peripheral");
+    println!("Diamond: insert the J36 dashboard media");
     loop {
         let mut animation = Some(splash.take().unwrap_or_else(Splash::start));
         let mut flash_dashboard: Option<std::process::Child> = None;
@@ -3278,7 +3278,7 @@ fn main() {
                         flash_stop.store(true, std::sync::atomic::Ordering::Release);
                         request_power_transition(status.code() == Some(73), false, None);
                     }
-                    eprintln!("MixOS: embedded dashboard exited {status}; retrying");
+                    eprintln!("Diamond: embedded dashboard exited {status}; retrying");
                     flash_dashboard = None;
                     let _ = fs::remove_file("/dashboard-ready");
                 }
@@ -3292,14 +3292,14 @@ fn main() {
             } else { peripheral };
             match find_dashboard(pc, kernel_crash.fatal || flash_started, animation.as_ref()) {
                 Ok(media) => break media,
-                Err(error) if error != previous => { eprintln!("MixOS: storage: {error}"); previous = error; }
+                Err(error) if error != previous => { eprintln!("Diamond: storage: {error}"); previous = error; }
                 Err(_) => {},
             }
             if flash_dashboard.is_none() && Path::new(layout::DASHBOARD).is_file() &&
                 std::time::Instant::now() >= next_flash_attempt {
                 if !flash_started && flash_preferences.is_none() { flash_preferences = userdata::prepare(false, false); }
                 match Command::new(layout::DASHBOARD).current_dir("/")
-                    .env("MIXOS_MEDIA", "FLASH").env("MIXOS_WIFI_ENABLED", "0").spawn() {
+                    .env("DIAMOND_MEDIA", "FLASH").env("DIAMOND_WIFI_ENABLED", "0").spawn() {
                     Ok(child) => {
                         flash_dashboard = Some(child);
                         flash_started = true;
@@ -3308,7 +3308,7 @@ fn main() {
                             flash_usb = Some(thread::spawn(move || flash_usb_session(stop)));
                         }
                     }
-                    Err(error) => eprintln!("MixOS: flash dashboard: {error}"),
+                    Err(error) => eprintln!("Diamond: flash dashboard: {error}"),
                 }
                 next_flash_attempt = std::time::Instant::now() + Duration::from_secs(2);
             }
@@ -3327,12 +3327,12 @@ fn main() {
                         match switch_usb(UsbRole::Host) {
                             Ok(()) => { peripheral = false; if let Some(a) = &animation { a.update(7, "CHECKING EXTERNAL STORAGE"); } }
                             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {},
-                            Err(error) => eprintln!("MixOS: USB boot modules: {error}"),
+                            Err(error) => eprintln!("Diamond: USB boot modules: {error}"),
                         }
                     }
                     Ok(false) if usb_host_ready() => { let _ = park_usb_controller(); }
                     Ok(_) => {},
-                    Err(error) => eprintln!("MixOS: USB cable detection: {error}"),
+                    Err(error) => eprintln!("Diamond: USB cable detection: {error}"),
                 }
             }
             thread::sleep(Duration::from_millis(if flash_started { 500 } else if scan_started.elapsed() < Duration::from_secs(30) { 50 } else { 250 }));
@@ -3355,27 +3355,27 @@ fn main() {
             selected
         });
         drop(flash_preferences);
-        if mixos_j36::localization::device_language().ok().flatten().is_none()
-            && mixos_j36::localization::boot_language().is_none() {
+        if diamond_j36::localization::device_language().ok().flatten().is_none()
+            && diamond_j36::localization::boot_language().is_none() {
         if let Ok(settings) = fs::read_to_string(layout::settings()) {
-            if let Some(language) = settings.lines().find_map(|line| line.strip_prefix("language=").and_then(mixos_j36::localization::parse)) {
-                mixos_j36::localization::set(language);
-                if let Err(error) = mixos_j36::localization::save_device_language(language) {
-                    eprintln!("MixOS: migrate device language: {error}");
+            if let Some(language) = settings.lines().find_map(|line| line.strip_prefix("language=").and_then(diamond_j36::localization::parse)) {
+                diamond_j36::localization::set(language);
+                if let Err(error) = diamond_j36::localization::save_device_language(language) {
+                    eprintln!("Diamond: migrate device language: {error}");
                 }
             }
         }
         }
         if let Some(a) = &animation { a.update(8, "OPENING DASHBOARD"); }
-        eprintln!("MixOS: opening system volume after {:?}", started.elapsed());
+        eprintln!("Diamond: opening system volume after {:?}", started.elapsed());
         let mut writable = mount_fs("none", "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_REMOUNT)
-            .map_err(|error| eprintln!("MixOS: settings storage: {error}")).is_ok();
+            .map_err(|error| eprintln!("Diamond: settings storage: {error}")).is_ok();
         let mut warm_recovery = false;
         if writable {
             if let Err(error) = warm_boot::invalidate() {
-                eprintln!("MixOS: invalidate warm boot: {error}; starting storage recovery");
+                eprintln!("Diamond: invalidate warm boot: {error}; starting storage recovery");
                 if let Err(error) = mount_fs("none", "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_REMOUNT | MS_RDONLY) {
-                    eprintln!("MixOS: remount recovery media read-only: {error}");
+                    eprintln!("Diamond: remount recovery media read-only: {error}");
                 }
                 writable = false;
                 warm_recovery = true;
@@ -3388,7 +3388,7 @@ fn main() {
                 let store=fs::create_dir_all(layout::SD_ROOT)
                     .and_then(|_| mount_fs("/usb", layout::SD_ROOT, "none", MS_BIND))
                     .and_then(|_| emmc_library::prepare_deploy_store());
-                if let Err(e)=store { eprintln!("MixOS: SD deployment store: {e}"); }
+                if let Err(e)=store { eprintln!("Diamond: SD deployment store: {e}"); }
             }
         }
         let mut preferences_retry = userdata::prepare(true, media == "eMMC" && writable);
@@ -3401,11 +3401,11 @@ fn main() {
             && gadget_lun().and_then(fs::read_to_string).is_ok_and(|s| s.trim() == share_path());
         let live_debug = live_export && Path::new(layout::DEBUG_SELECTED).exists();
         if local_share.is_some() { let _ = fs::write("/storage-local", "1"); }
-        let boot_pending = layout::path("/usb/config/boot-pending", "/usb/mixos.boot-pending");
+        let boot_pending = layout::path("/usb/config/boot-pending", "/usb/diamond.boot-pending");
         let recovered_panic = std::mem::take(&mut kernel_crash.fatal);
         let interrupted_startup = (recovering_runtime || Path::new(boot_pending).exists())
             && !Path::new("/first-media-dashboard-frame").exists();
-        let recovery = warm_recovery || ((recovered_panic || interrupted_startup) && !boot_option("mixos.recovery=retry"));
+        let recovery = warm_recovery || ((recovered_panic || interrupted_startup) && !boot_option("diamond.recovery=retry"));
         if recovering_runtime {
             if let Ok(fault) = fs::read(init_supervisor::FAULT) {
                 let _ = persist_log(layout::path("/usb/config/init-crash.log", "/usb/init-crash.log"), &fault);
@@ -3413,9 +3413,9 @@ fn main() {
         }
         if recovery {
             let reason = if recovered_panic { "Previous kernel panic" } else if warm_recovery { "Warm boot invalidation failed" } else { "Previous Dashboard startup interrupted" };
-            let _ = fs::write("/run/mixos-recovery-reason", reason);
+            let _ = fs::write("/run/diamond-recovery-reason", reason);
         } else {
-            let _ = fs::remove_file("/run/mixos-recovery-reason");
+            let _ = fs::remove_file("/run/diamond-recovery-reason");
         }
         // Consume an interrupted-boot marker once. Recovery is a single boot.
         if recovery && writable {
@@ -3428,13 +3428,13 @@ fn main() {
             fs::write(boot_pending, "boot initialization pending\n")?;
             fs::File::open(boot_pending)?.sync_all()?;
             fs::File::open(Path::new(boot_pending).parent().unwrap())?.sync_all()
-        })().map_err(|error| eprintln!("MixOS: boot recovery marker: {error}")).is_ok();
-        if recovery { eprintln!("MixOS: interrupted boot; recovery mode enabled"); }
+        })().map_err(|error| eprintln!("Diamond: boot recovery marker: {error}")).is_ok();
+        if recovery { eprintln!("Diamond: interrupted boot; recovery mode enabled"); }
         // Keep the default dashboard on the framebuffer, including on media
         // with the old, automatically installed GPU enable file.
-        let gpu_requested = !recovery && boot_option("mixos.gpu=on") && !boot_option("mixos.gpu=off");
-        let wifi_enabled = !recovery && !boot_option("mixos.wifi=off");
-        for marker in ["/dashboard-ready", "/setup-complete", "/audio-ready", "/usb-hardware-ready", "/storage-notice", "/storage-notice-seen", "/storage-error", "/storage-done", "/storage-prepared", "/storage-local", "/storage-exported", "/storage-cancel", layout::MODE_REQUEST, layout::DEBUG_SELECTED, "/storage-mode", "/power-transition", "/app-cpu-request", mixos_j36::USB_HOST_STATUS, mixos_j36::USB_PC_STATUS] {
+        let gpu_requested = !recovery && boot_option("diamond.gpu=on") && !boot_option("diamond.gpu=off");
+        let wifi_enabled = !recovery && !boot_option("diamond.wifi=off");
+        for marker in ["/dashboard-ready", "/setup-complete", "/audio-ready", "/usb-hardware-ready", "/storage-notice", "/storage-notice-seen", "/storage-error", "/storage-done", "/storage-prepared", "/storage-local", "/storage-exported", "/storage-cancel", layout::MODE_REQUEST, layout::DEBUG_SELECTED, "/storage-mode", "/power-transition", "/app-cpu-request", diamond_j36::USB_HOST_STATUS, diamond_j36::USB_PC_STATUS] {
             if marker == layout::MODE_REQUEST && flash_started && matches!(media, "SD" | "eMMC") { continue; }
             if (marker == "/storage-exported" && live_export) || (marker == "/storage-local" && local_share.is_some()) { continue; }
             let _ = fs::remove_file(marker);
@@ -3453,7 +3453,7 @@ fn main() {
         let mut peripherals = Some(thread::spawn(move || {
             let _ = fs::write("/usb-hardware-ready", "1");
             #[cfg(target_os = "linux")]
-            if let Err(error) = setup_zram() { eprintln!("MixOS: compressed swap unavailable: {error}"); }
+            if let Err(error) = setup_zram() { eprintln!("Diamond: compressed swap unavailable: {error}"); }
             // Let the Dashboard draw before loading optional peripherals.
             while !Path::new("/dashboard-ready").exists() {
                 if shutting_down() { return; }
@@ -3461,12 +3461,12 @@ fn main() {
             }
             if shutting_down() { return; }
             if let Err(error) = load_modules("/usb/system/modules", true) {
-                eprintln!("MixOS: dashboard audio and backlight modules: {error}");
+                eprintln!("Diamond: dashboard audio and backlight modules: {error}");
             }
             if Path::new("/dev/snd/controlC0").exists() || Path::new("/sys/class/backlight/j36-backlight").exists() {
                 let _ = fs::write("/audio-ready", "1");
             }
-            eprintln!("MixOS: dashboard audio and backlight stage after {:?}", started.elapsed());
+            eprintln!("Diamond: dashboard audio and backlight stage after {:?}", started.elapsed());
             thread::scope(|scope| {
                 #[cfg(target_os = "linux")]
                 if disk_swap {
@@ -3476,7 +3476,7 @@ fn main() {
                             thread::sleep(Duration::from_millis(200));
                         }
                         if let Err(error) = start_runtime_swap() {
-                            eprintln!("MixOS: internal userdata swap unavailable: {error}");
+                            eprintln!("Diamond: internal userdata swap unavailable: {error}");
                         }
                     });
                 }
@@ -3498,7 +3498,7 @@ fn main() {
         let _ = fs::create_dir_all("/storage");
         let _ = std::os::unix::fs::symlink("/share", "/storage/Library");
         let mut removable_worker = None;
-        eprintln!("MixOS: dashboard launch after {:?}", started.elapsed());
+        eprintln!("Diamond: dashboard launch after {:?}", started.elapsed());
         let mut dashboard_retries = 0u8;
         let _ = session.publish();
         let mut requested_mode = None;
@@ -3508,15 +3508,15 @@ fn main() {
             let launched = std::time::Instant::now();
             let notice = if recovery { "BOOT RECOVERY" } else if dashboard_retries > 0 { "DASHBOARD RESTARTED" } else { "" };
             let launched_dashboard = Command::new(layout::dashboard()).current_dir("/usb")
-                .env("MIXOS_MEDIA", media)
-                .env("MIXOS_USB_MODE", session.mode_name())
+                .env("DIAMOND_MEDIA", media)
+                .env("DIAMOND_USB_MODE", session.mode_name())
                 // Older dashboards on an independently updated app card
                 // accept this legacy hint; it only means a real PC session.
-                .env("MIXOS_PC_MODE", if session.is_pc() { "1" } else { "0" })
-                .env("MIXOS_NOTICE", notice)
-                .env("MIXOS_WIFI_ENABLED", if wifi_enabled { "1" } else { "0" })
-                .env("MIXOS_GPU", if gpu_requested && dashboard_retries == 0 { "1" } else { "0" })
-                .env("MIXOS_BOOT_PENDING", if tracked_boot { boot_pending } else { "" }).spawn();
+                .env("DIAMOND_PC_MODE", if session.is_pc() { "1" } else { "0" })
+                .env("DIAMOND_NOTICE", notice)
+                .env("DIAMOND_WIFI_ENABLED", if wifi_enabled { "1" } else { "0" })
+                .env("DIAMOND_GPU", if gpu_requested && dashboard_retries == 0 { "1" } else { "0" })
+                .env("DIAMOND_BOOT_PENDING", if tracked_boot { boot_pending } else { "" }).spawn();
             let spawn_failed = launched_dashboard.is_err();
             let result = match launched_dashboard {
                 Ok(mut dashboard) => loop {
@@ -3536,7 +3536,7 @@ fn main() {
                         if Path::new(DEBUG_PREFERENCE_PENDING).exists() && std::time::Instant::now() >= next_debug_save {
                             next_debug_save = std::time::Instant::now() + Duration::from_secs(1);
                             if let Err(error) = save_debug_preference() {
-                                eprintln!("MixOS: saving USB debug preference: {error}");
+                                eprintln!("Diamond: saving USB debug preference: {error}");
                             }
                         }
                     }
@@ -3570,20 +3570,20 @@ fn main() {
                     }
                     if let Some((target, report_at)) = requested_mode.filter(|_| !shutting_down()) {
                         if storage.is_none() && removable_worker.is_none() {
-                            for status in ["/storage-done", "/storage-prepared", "/storage-notice", mixos_j36::USB_HOST_STATUS] {
+                            for status in ["/storage-done", "/storage-prepared", "/storage-notice", diamond_j36::USB_HOST_STATUS] {
                                 let _ = fs::remove_file(status);
                             }
                             session = target;
                             cable.changing_descriptors();
                             peripheral = session != StorageSession::Standard;
-                            eprintln!("MixOS: applying USB mode {}", session.mode_name());
+                            eprintln!("Diamond: applying USB mode {}", session.mode_name());
                             let _ = session.publish();
                             let _ = fs::remove_file("/storage-cancel");
                             let _ = fs::remove_file("/storage-error");
                             storage = Some(storage_worker(device_name.clone(), session, local_share.take(), warm_recovery));
                             requested_mode = None;
                         } else if report_at.is_some_and(|at| std::time::Instant::now() >= at) {
-                            eprintln!("MixOS: USB mode selected; previous storage operations are still closing");
+                            eprintln!("Diamond: USB mode selected; previous storage operations are still closing");
                             requested_mode = Some((target, None));
                         }
                     }
@@ -3606,8 +3606,8 @@ fn main() {
             };
             let code = result.as_ref().ok().and_then(|status| status.code());
             match &result {
-                Ok(status) => eprintln!("MixOS: dashboard exit {status}; signal {:?}", status.signal()),
-                Err(error) => eprintln!("MixOS: dashboard launch failed: {error}"),
+                Ok(status) => eprintln!("Diamond: dashboard exit {status}; signal {:?}", status.signal()),
+                Err(error) => eprintln!("Diamond: dashboard launch failed: {error}"),
             }
             if peripherals.as_ref().is_some_and(|worker| worker.is_finished()) {
                 let _ = peripherals.take().unwrap().join();
@@ -3628,21 +3628,21 @@ fn main() {
                 eprint!("{crash}");
                 let _ = fs::write("/dev/kmsg", format!("<2>{crash}"));
                 if let Err(error) = persist_log(layout::path("/usb/config/dashboard-crash.log", "/usb/dashboard-crash.log"), crash.as_bytes()) {
-                    eprintln!("MixOS: archive Dashboard crash: {error}");
+                    eprintln!("Diamond: archive Dashboard crash: {error}");
                 }
                 if Path::new("/dashboard-ready").exists() || launched.elapsed() >= Duration::from_secs(60) { dashboard_retries = 0; }
                 if !shutting_down() && (result.is_ok() || spawn_failed) && dashboard_retries < 2 {
                     dashboard_retries += 1;
                     let _ = fs::remove_file("/app-cpu-request");
-                    eprintln!("MixOS: relaunching Dashboard on the framebuffer (retry {dashboard_retries})");
+                    eprintln!("Diamond: relaunching Dashboard on the framebuffer (retry {dashboard_retries})");
                     thread::sleep(Duration::from_millis(500 * u64::from(dashboard_retries)));
                     continue;
                 }
             }
             let restarting = code == Some(73);
             {
-                if let Ok(Some(language)) = mixos_j36::localization::device_language() {
-                    mixos_j36::localization::set(language);
+                if let Ok(Some(language)) = diamond_j36::localization::device_language() {
+                    diamond_j36::localization::set(language);
                 }
                 let power_splash = Splash::titled(if restarting { "RESTARTING" } else { "SHUTTING DOWN" });
                 power_splash.update(5, "STOPPING SERVICES");
@@ -3662,7 +3662,7 @@ fn main() {
                     || removable_worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
                     // Do not unmount a filesystem under a live worker. Request
                     // normal kernel shutdown/restart with a timed emergency fallback.
-                    eprintln!("MixOS: service shutdown timed out");
+                    eprintln!("Diamond: service shutdown timed out");
                     power_splash.update(8, "REQUESTING KERNEL POWER TRANSITION");
                     request_power_transition(restarting, false, Some(&power_splash));
                 }
@@ -3686,12 +3686,12 @@ fn main() {
                     let mut clean = true;
                     if active_gadget().is_some() || Path::new(gadget_marker()).exists() {
                         if let Err(error) = stop_share() {
-                            eprintln!("MixOS: gadget shutdown: {error}");
+                            eprintln!("Diamond: gadget shutdown: {error}");
                             clean = false;
                         }
                     }
                     if let Err(error) = detach_share(&mut share) {
-                        eprintln!("MixOS: share shutdown: {error}");
+                        eprintln!("Diamond: share shutdown: {error}");
                         clean = false;
                     }
                     if !clean {
@@ -3699,12 +3699,12 @@ fn main() {
                         return;
                     }
                     if restarting {
-                        if let Err(error) = persist_reboot_request() { eprintln!("MixOS: restart marker: {error}"); }
+                        if let Err(error) = persist_reboot_request() { eprintln!("Diamond: restart marker: {error}"); }
                     }
                     *progress.lock().unwrap() = (7, "SAVING STORAGE".into());
                     #[cfg(target_os = "linux")]
-                    if runtime_swap_active().unwrap_or(false) && unsafe { swapoff(c"/run/mixos-userdata/mixos/runtime.swap".as_ptr()) } != 0 {
-                        eprintln!("MixOS: internal userdata swap shutdown: {}", io::Error::last_os_error());
+                    if runtime_swap_active().unwrap_or(false) && unsafe { swapoff(c"/run/diamond-userdata/diamond/runtime.swap".as_ptr()) } != 0 {
+                        eprintln!("Diamond: internal userdata swap shutdown: {}", io::Error::last_os_error());
                         let _ = tx.send(false);
                         return;
                     }
@@ -3714,7 +3714,7 @@ fn main() {
                     if clean && !boot_from_usb {
                         *progress.lock().unwrap() = (8, "DISCONNECTING STORAGE".into());
                         if let Err(error) = unbind_usb() {
-                            eprintln!("MixOS: USB controller shutdown: {error}");
+                            eprintln!("Diamond: USB controller shutdown: {error}");
                             clean = false;
                         }
                     }
@@ -3723,7 +3723,7 @@ fn main() {
                 let clean = match rx.recv_timeout(Duration::from_secs(15)) {
                     Ok(clean) => clean,
                     Err(error) => {
-                        eprintln!("MixOS: storage shutdown: {error}");
+                        eprintln!("Diamond: storage shutdown: {error}");
                         power_splash.update(8, "REQUESTING KERNEL POWER TRANSITION");
                         request_power_transition(restarting, false, Some(&power_splash));
                     }
@@ -3742,7 +3742,7 @@ fn main() {
                             let _ = fs::remove_file("/power-transition");
                             break;
                         }
-                        Err(error) => eprintln!("MixOS: warm boot unavailable: {error}"),
+                        Err(error) => eprintln!("Diamond: warm boot unavailable: {error}"),
                     }
                     clean = close_system_storage();
                 }

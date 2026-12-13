@@ -42,7 +42,7 @@ static int __init splash_lk_elapsed(char *value)
     if (!kstrtouint(value, 10, &parsed)) lk_logo_ms = min(parsed, 5000U);
     return 1;
 }
-__setup("mixos.lk_ms=", splash_lk_elapsed);
+__setup("diamond.lk_ms=", splash_lk_elapsed);
 static int __init splash_initial_phase(char *value)
 {
 	unsigned int parsed;
@@ -50,7 +50,7 @@ static int __init splash_initial_phase(char *value)
 		phase = parsed;
 	return 1;
 }
-__setup("mixos.phase=", splash_initial_phase);
+__setup("diamond.phase=", splash_initial_phase);
 static struct task_struct *splash_task;
 static DEFINE_MUTEX(splash_lock);
 static DEFINE_SPINLOCK(controls_lock);
@@ -74,10 +74,10 @@ static int __init splash_controls_present(char *s)
     inherited_input = !strcmp(s,"1");
     return 1;
 }
-__setup("mixos.frameirq=",splash_controls_present);
+__setup("diamond.frameirq=",splash_controls_present);
 
-void mixos_splash_release_controls(void);
-void mixos_splash_release_controls(void)
+void diamond_splash_release_controls(void);
+void diamond_splash_release_controls(void)
 {
     unsigned long flags;
     spin_lock_irqsave(&controls_lock,flags);
@@ -95,7 +95,7 @@ static int __init splash_initial_tint(char *value)
 		tint = face_tints[face];
 	return 1;
 }
-__setup("mixos.splash=", splash_initial_tint);
+__setup("diamond.splash=", splash_initial_tint);
 
 static int __init splash_initial_zoom(char *value)
 {
@@ -104,7 +104,7 @@ static int __init splash_initial_zoom(char *value)
         zoom = percent * 100;
     return 1;
 }
-__setup("mixos.zoom=", splash_initial_zoom);
+__setup("diamond.zoom=", splash_initial_zoom);
 /* Follow evdev once the board input driver takes over the keypad and ADC. */
 static void splash_input_event(struct input_handle *handle, unsigned int type,
                                unsigned int code, int value)
@@ -141,7 +141,7 @@ static int splash_input_connect(struct input_handler *handler,
         return -ENOMEM;
     handle->dev = dev;
     handle->handler = handler;
-    handle->name = "mixos-splash";
+    handle->name = "diamond-splash";
     ret = input_register_handle(handle);
     if (ret)
         goto free;
@@ -186,7 +186,7 @@ static struct input_handler splash_input_handler = {
     .event = splash_input_event,
     .connect = splash_input_connect,
     .disconnect = splash_input_disconnect,
-    .name = "mixos-splash",
+    .name = "diamond-splash",
     .id_table = splash_input_ids,
 };
 
@@ -224,7 +224,7 @@ static void stop_splash(void)
 	}
 	if (splash_task) {
 		kthread_stop(splash_task);
-		mixos_splash_release_controls();
+		diamond_splash_release_controls();
 		if (early_adc) iounmap(early_adc);
 		if (early_keys) iounmap(early_keys);
 		iounmap(scanout);
@@ -266,11 +266,11 @@ static struct attribute *splash_attrs[] = {
 };
 
 static const struct attribute_group splash_group = {
-	.name = "mixos_splash",
+	.name = "diamond_splash",
 	.attrs = splash_attrs,
 };
 
-static int __init mixos_splash_input_start(void)
+static int __init diamond_splash_input_start(void)
 {
 	int ret;
 
@@ -279,14 +279,14 @@ static int __init mixos_splash_input_start(void)
 	ret = input_register_handler(&splash_input_handler);
 	handler_registered = !ret;
 	if (ret)
-		pr_warn("MixOS: splash input registration failed: %d\n", ret);
+		pr_warn("Diamond: splash input registration failed: %d\n", ret);
 	ret = sysfs_create_group(kernel_kobj, &splash_group);
 	handoff_registered = !ret;
 	if (ret)
-		pr_warn("MixOS: splash handoff registration failed: %d\n", ret);
+		pr_warn("Diamond: splash handoff registration failed: %d\n", ret);
 	return 0;
 }
-subsys_initcall_sync(mixos_splash_input_start);
+subsys_initcall_sync(diamond_splash_input_start);
 
 static int splash_loop(void *unused)
 {
@@ -338,7 +338,7 @@ static int splash_loop(void *unused)
 	return 0;
 }
 
-static int __init mixos_splash_start(void)
+static int __init diamond_splash_start(void)
 {
 	struct device_node *node;
 	struct resource res;
@@ -368,7 +368,7 @@ static int __init mixos_splash_start(void)
         early_keys=ioremap(0x10011000,64);
         if (early_adc && !input_claimed) splash_axes_start((u32)div_u64(ktime_get_ns(),1000));
     }
-	splash_task = kthread_run(splash_loop, NULL, "mixos-splash");
+	splash_task = kthread_run(splash_loop, NULL, "diamond-splash");
 	if (!IS_ERR(splash_task)) {
 		WRITE_ONCE(poll_power, true);
 		schedule_delayed_work(&power_work, 0);
@@ -379,12 +379,12 @@ static int __init mixos_splash_start(void)
 	scanout = NULL;
 	return 0;
 }
-early_initcall(mixos_splash_start);
+early_initcall(diamond_splash_start);
 
-static int __init mixos_splash_stop(void)
+static int __init diamond_splash_stop(void)
 {
 	if (!handoff_registered)
 		stop_splash();
 	return 0;
 }
-late_initcall_sync(mixos_splash_stop);
+late_initcall_sync(diamond_splash_stop);

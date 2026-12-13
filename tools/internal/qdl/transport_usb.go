@@ -4,7 +4,7 @@
 // Copyright (c) 2016-2017, Linaro Ltd.
 // Copyright (c) 2016, Bjorn Andersson <bjorn@kryo.se>
 // Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-// Go adaptation Copyright (c) 2026 the MixOS project and contributors.
+// Go adaptation Copyright (c) 2026 the Diamond project and contributors.
 // USB identity and ZLP behavior are adapted from qualcomm/qdl src/usb.c.
 
 package qdl

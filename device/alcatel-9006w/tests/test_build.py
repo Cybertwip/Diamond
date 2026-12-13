@@ -139,7 +139,7 @@ class BuildDiscoveryTests(unittest.TestCase):
         self.assertEqual(output[metadata["dt_offset"]:metadata["dt_offset"] + 104], qcdt())
         self.assertEqual(metadata["kernel_arch"], "arm64")
         runtime = gzip.decompress((self.stage / "initramfs.cpio.gz").read_bytes())
-        self.assertIn(b"Diamond / MixOS - Alcatel Qualcomm bring-up", runtime)
+        self.assertIn(b"Diamond - Alcatel Qualcomm bring-up", runtime)
         self.assertIn(b"first runtime", runtime)
         report = json.loads(self.output.with_suffix(".img.json").read_text())
         self.assertEqual(report["inputs"]["kernel_origin"], "captured-stock")
@@ -257,7 +257,7 @@ class BuildDiscoveryTests(unittest.TestCase):
 
     def test_new_staged_outputs_are_preflighted_before_stock_kernel_staging(self):
         for name, flags in (("observed-kernel.config", []),
-                            ("mixos-target", ["--with-target-tools"]),
+                            ("diamond-target", ["--with-target-tools"]),
                             ("initramfs.cpio.gz", [])):
             with self.subTest(name=name):
                 self.stage.mkdir(exist_ok=True)

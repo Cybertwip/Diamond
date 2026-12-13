@@ -9,7 +9,7 @@ SYS_ROOT=${DIAMOND_SYS_ROOT:-/sys}
 DEV_ROOT=${DIAMOND_DEV_ROOT:-/dev}
 RUN_ROOT=${DIAMOND_RUN_ROOT:-/run}
 STORAGE_ROOT=${DIAMOND_STORAGE_ROOT:-/storage}
-DASHBOARD=${DIAMOND_DASHBOARD:-/opt/mixos/bin/dashboard}
+DASHBOARD=${DIAMOND_DASHBOARD:-/opt/diamond/bin/dashboard}
 ROTATION=${DIAMOND_ROTATION:-}
 
 case "$ROTATION" in 0) ROTATION=90;; 180) ROTATION=270;; ''|90|270) ;; *) echo 'Invalid DIAMOND_ROTATION.' >&2; exit 2;; esac
@@ -54,46 +54,46 @@ make_node() {
 }
 
 prepare() {
-    for directory in "$RUN_ROOT/diagnostics" "$RUN_ROOT/mixos-userdata" "$STORAGE_ROOT" "$DEV_ROOT/input"; do
+    for directory in "$RUN_ROOT/diagnostics" "$RUN_ROOT/diamond-userdata" "$STORAGE_ROOT" "$DEV_ROOT/input"; do
         plain_directory "$directory" || { log "Existing non-directory path preserved: $directory"; return 1; }
     done
-    "$BUSYBOX" mkdir -p "$RUN_ROOT/diagnostics" "$RUN_ROOT/mixos-userdata" \
+    "$BUSYBOX" mkdir -p "$RUN_ROOT/diagnostics" "$RUN_ROOT/diamond-userdata" \
         "$STORAGE_ROOT" "$DEV_ROOT/input" || return 1
-    media="$RUN_ROOT/mixos-userdata/Files"
-    kind=$("$BUSYBOX" cat "$RUN_ROOT/mixos-storage-kind" 2>/dev/null || true)
+    media="$RUN_ROOT/diamond-userdata/Files"
+    kind=$("$BUSYBOX" cat "$RUN_ROOT/diamond-storage-kind" 2>/dev/null || true)
     data_ready=no
-    if [ ! -L "$RUN_ROOT/mixos-data/status.json" ] && [ -f "$RUN_ROOT/mixos-data/status.json" ] &&
-       plain_directory "$RUN_ROOT/mixos-data" && plain_directory "$RUN_ROOT/mixos-data/native" &&
-       plain_directory "$RUN_ROOT/mixos-data/media" && [ -d "$RUN_ROOT/mixos-data/native" ] && [ -d "$RUN_ROOT/mixos-data/media" ]; then
+    if [ ! -L "$RUN_ROOT/diamond-data/status.json" ] && [ -f "$RUN_ROOT/diamond-data/status.json" ] &&
+       plain_directory "$RUN_ROOT/diamond-data" && plain_directory "$RUN_ROOT/diamond-data/native" &&
+       plain_directory "$RUN_ROOT/diamond-data/media" && [ -d "$RUN_ROOT/diamond-data/native" ] && [ -d "$RUN_ROOT/diamond-data/media" ]; then
         case "$kind" in
-            emmc) "$BUSYBOX" grep -Fq '"persistent":true' "$RUN_ROOT/mixos-data/status.json" && data_ready=yes;;
-            ram) "$BUSYBOX" grep -Fq '"kind":"ram"' "$RUN_ROOT/mixos-data/status.json" && data_ready=yes;;
+            emmc) "$BUSYBOX" grep -Fq '"persistent":true' "$RUN_ROOT/diamond-data/status.json" && data_ready=yes;;
+            ram) "$BUSYBOX" grep -Fq '"kind":"ram"' "$RUN_ROOT/diamond-data/status.json" && data_ready=yes;;
         esac
     fi
     if [ "$data_ready" = yes ]; then
-        plain_directory "$RUN_ROOT/mixos-data/native/diamond" || {
+        plain_directory "$RUN_ROOT/diamond-data/native/diamond" || {
             log 'Existing native/diamond path preserved; preferences are not redirected through a link'; return 1;
         }
-        "$BUSYBOX" mkdir -p "$RUN_ROOT/mixos-data/native/diamond" || return 1
-        "$BUSYBOX" chown 1000:1000 "$RUN_ROOT/mixos-data/native/diamond" || return 1
-        map_directory "$RUN_ROOT/mixos-userdata/mixos" "$RUN_ROOT/mixos-data/native/diamond" || return 1
-        media="$RUN_ROOT/mixos-data/media"
+        "$BUSYBOX" mkdir -p "$RUN_ROOT/diamond-data/native/diamond" || return 1
+        "$BUSYBOX" chown 1000:1000 "$RUN_ROOT/diamond-data/native/diamond" || return 1
+        map_directory "$RUN_ROOT/diamond-userdata/diamond" "$RUN_ROOT/diamond-data/native/diamond" || return 1
+        media="$RUN_ROOT/diamond-data/media"
     else
-        plain_directory "$RUN_ROOT/mixos-userdata/mixos" && plain_directory "$media" || {
+        plain_directory "$RUN_ROOT/diamond-userdata/diamond" && plain_directory "$media" || {
             log 'Existing recovery data paths were preserved'; return 1;
         }
-        "$BUSYBOX" mkdir -p "$RUN_ROOT/mixos-userdata/mixos" "$media" || return 1
+        "$BUSYBOX" mkdir -p "$RUN_ROOT/diamond-userdata/diamond" "$media" || return 1
         kind=ram
         # Do not conceal an unavailable persistent app namespace from services.
-        if [ ! -e "$RUN_ROOT/mixos-storage-kind" ] && [ ! -L "$RUN_ROOT/mixos-storage-kind" ]; then
-            printf 'ram\n' >"$RUN_ROOT/mixos-storage-kind" || return 1
+        if [ ! -e "$RUN_ROOT/diamond-storage-kind" ] && [ ! -L "$RUN_ROOT/diamond-storage-kind" ]; then
+            printf 'ram\n' >"$RUN_ROOT/diamond-storage-kind" || return 1
         fi
     fi
     map_directory "$STORAGE_ROOT/Device" "$media" || return 1
     # The storage service owns mount validation; this only maps its prepared
     # directories. A recovery-only session has its own explicit RAM scope.
-    [ ! -L "$RUN_ROOT/mixos-preferences-ready" ] || return 1
-    printf '%s\n' "$kind" >"$RUN_ROOT/mixos-preferences-ready" || return 1
+    [ ! -L "$RUN_ROOT/diamond-preferences-ready" ] || return 1
+    printf '%s\n' "$kind" >"$RUN_ROOT/diamond-preferences-ready" || return 1
     make_node "$SYS_ROOT/class/graphics/fb0/dev" "$DEV_ROOT/fb0" || return 1
     for entry in "$SYS_ROOT"/class/input/event*; do
         [ -d "$entry" ] || continue
@@ -123,9 +123,9 @@ stop() {
 }
 trap stop TERM INT
 
-log "Starting Diamond for Alcatel 9006W; rotation=${ROTATION:-saved/default}; storage=$("$BUSYBOX" cat "$RUN_ROOT/mixos-storage-kind")."
+log "Starting Diamond for Alcatel 9006W; rotation=${ROTATION:-saved/default}; storage=$("$BUSYBOX" cat "$RUN_ROOT/diamond-storage-kind")."
 while true; do
-    [ ! -e "$RUN_ROOT/mixos-shutdown" ] || { "$BUSYBOX" sleep 1; continue; }
+    [ ! -e "$RUN_ROOT/diamond-shutdown" ] || { "$BUSYBOX" sleep 1; continue; }
     # A framebuffer or input driver may register after the initial mdev scan.
     prepare || log 'Device-node preparation incomplete; the dashboard will report the missing interface.'
     printf '%s\n' launching-dashboard >"$RUN_ROOT/diagnostics/dashboard-startup"

@@ -37,12 +37,12 @@ GO_ARCHIVES = {
     "x86_64": ("amd64", "9e9b755d63b36acf30c12a9a3fc379243714c1c6d3dd72861da637f336ebb35b"),
     "aarch64": ("arm64", "b00b694903d126c588c378e72d3545549935d3982635ba3f7a964c9fa23fe3b9"),
 }
-PACKAGE_FILES = {"dashboard", "dashboard.json", "mixos-target", "driver-config-report.json",
+PACKAGE_FILES = {"dashboard", "dashboard.json", "diamond-target", "driver-config-report.json",
                  "splash.img", "splash-image.json",
                  "kernel-build-manifest.json", "kernel.config", "diamond-build.json",
                  "kernel-config-report.json", "kernel-dt-report.json",
                  "emmc-bootlog.json",
-                 "rawprogram0.xml", "rawprogram0.xml.json", "mixos-apps.img", "apps-image.json",
+                 "rawprogram0.xml", "rawprogram0.xml.json", "diamond-apps.img", "apps-image.json",
                  "apps-build.json", "apps-runtime.conf", "rawprogram-apps.xml", "rawprogram-apps.xml.json",
                  "application-runtime.json", "oem-firmware.json", "storage-profile.json",
                  "prog_firehose.mbn", "firmware-version.txt"}
@@ -237,7 +237,7 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     exports = {
         "dashboard": dashboard,
         "dashboard.json": dashboard.with_suffix(dashboard.suffix + ".json"),
-        "mixos-target": helper,
+        "diamond-target": helper,
         "apps-runtime.conf": apps_config,
         "driver-config-report.json": args.stage / "image/driver-config-report.json",
         "kernel-build-manifest.json": kernel_manifest,
@@ -259,7 +259,7 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     for name, source_file in exports.items():
         destination = package / name
         write_atomic(destination, source_file.read_bytes())
-        destination.chmod(0o755 if name in ("dashboard", "mixos-target") else 0o644)
+        destination.chmod(0o755 if name in ("dashboard", "diamond-target") else 0o644)
     xml = package / "rawprogram0.xml"
     run([sys.executable, HERE / "generate-gpt-rawprogram.py", *input_options(args),
          "--image", args.output, "--output", xml])
@@ -280,7 +280,7 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
               "flashed": False}
     write_atomic(package / "diamond-build.json", (json.dumps(report, indent=2) + "\n").encode())
     names = [args.output.name, args.output.name + ".json", "rawprogram0.xml", "rawprogram0.xml.json",
-             "diamond-build.json", "mixos-apps.img", "apps-image.json", "apps-build.json",
+             "diamond-build.json", "diamond-apps.img", "apps-image.json", "apps-build.json",
              "splash.img", "splash-image.json",
              "rawprogram-apps.xml", "rawprogram-apps.xml.json", "firmware-version.txt", *exports]
     sums = "".join(f"{sha256(package/name)}  {name}\n" for name in sorted(set(names)))
@@ -439,7 +439,7 @@ def main(argv=None):
     p.add_argument("--cargo")
     p.add_argument("--rustc")
     p.add_argument("--go", default=os.environ.get("GO", "go"))
-    p.add_argument("--vm", default=os.environ.get("DIAMOND_VM") or os.environ.get("ALCATEL_VM") or os.environ.get("J36_VM", "darkos-r36"))
+    p.add_argument("--vm", default=os.environ.get("DIAMOND_VM") or os.environ.get("ALCATEL_VM") or os.environ.get("J36_VM", "diamond"))
     p.add_argument("--host", choices=("auto", "linux", "mac"), default="auto", help="Shared runner worker selection")
     args = p.parse_args(argv)
     if args.architecture != 32:

@@ -5,7 +5,7 @@
 
 static SDL_AudioDeviceID open_media_audio(int samples)
 {
-    SDL_AudioSpec format = { .freq = MIXOS_OUTPUT_RATE, .channels = MIXOS_OUTPUT_CHANNELS,
+    SDL_AudioSpec format = { .freq = DIAMOND_OUTPUT_RATE, .channels = DIAMOND_OUTPUT_CHANNELS,
                              .format = AUDIO_S16SYS, .samples = samples };
     // The dashboard's final selection sound can still own the hardware PCM.
     for (int attempt = 0; attempt < 6; ++attempt) {

@@ -5,6 +5,6 @@ case "${1:-}" in
     set)
         [ "$#" = 2 ] || exit 2
         case "$2" in [0-9]|[0-7][0-9]|8[0-4]) ;; *) exit 2;; esac;;
-    *) echo 'Usage: mixos-volume up|down|mute|status | set GAIN (0..84)' >&2; exit 2;;
+    *) echo 'Usage: diamond-volume up|down|mute|status | set GAIN (0..84)' >&2; exit 2;;
 esac
-exec /sbin/mixos-app service diamond-audio "$@"
+exec /sbin/diamond-app service diamond-audio "$@"

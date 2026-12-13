@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const clockAnchorPath = "/run/mixos-data/system/clock-anchor"
+const clockAnchorPath = "/run/diamond-data/system/clock-anchor"
 const clockMin int64 = 1577836800 // 2020-01-01 UTC
 const clockMax int64 = 3976214400 // 2096-01-01 UTC
 const clockRawMax int64 = 4294967295
@@ -77,7 +77,7 @@ func readClockCounter() (int64, error) {
 }
 
 func persistentClockStorage() error {
-	kind, err := os.ReadFile("/run/mixos-storage-kind")
+	kind, err := os.ReadFile("/run/diamond-storage-kind")
 	if err != nil || strings.TrimSpace(string(kind)) != "emmc" {
 		return errors.New("persistent eMMC storage not ready")
 	}
@@ -198,7 +198,7 @@ func setDeviceClock(value string, out io.Writer) error {
 // whether the persisted offset agrees with the current RTC/system sample.
 func clockLiveStatus(now, raw int64, anchor *clockAnchor) string {
 	if !validClock(now) {
-		return "UTC not established; set date/time in Settings or via mixos-target clock-set"
+		return "UTC not established; set date/time in Settings or via diamond-target clock-set"
 	}
 	if anchor != nil {
 		if predicted, err := anchor.restore(raw); err == nil && predicted >= now-5 && predicted <= now+5 {

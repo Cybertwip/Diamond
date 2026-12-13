@@ -91,7 +91,7 @@ func boardReadVerityPin(path string) (map[string]string, error) {
 			break
 		}
 		// The builder emits this exact path (no leading slash or ./ alias).
-		if name == "etc/mixos-apps.conf" {
+		if name == "etc/diamond-apps.conf" {
 			if config != nil || mode&0170000 != 0100000 || size == 0 || size > 2048 {
 				return nil, errors.New("invalid or duplicate boot-pinned apps config")
 			}

@@ -19,8 +19,8 @@ import time
 import unittest
 
 BOARD = Path(__file__).resolve().parents[1]
-CLIENT = BOARD.parents[1] / "tools" / "mixos-debug.py"
-spec = importlib.util.spec_from_file_location("mixos_debug", CLIENT)
+CLIENT = BOARD.parents[1] / "tools" / "diamond-debug.py"
+spec = importlib.util.spec_from_file_location("diamond_debug", CLIENT)
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 
@@ -29,8 +29,8 @@ class HostAppInstall(unittest.TestCase):
     def test_discovery_and_hello_are_board_specific(self):
         self.assertTrue(bridge.is_debug_device(0x1209,0x0004,"Diamond Pixi 7 USB Debug"))
         self.assertFalse(bridge.is_debug_device(0x1209,0x0004,"Diamond diag"))
-        self.assertTrue(bridge.is_debug_device(0x1d6b,0x0106,"MixOS-Debug"))
-        for identity in ("MixOS J36 debug 1\n","MixOS Pixi7 debug 1\n"):
+        self.assertTrue(bridge.is_debug_device(0x1d6b,0x0106,"Diamond-Debug"))
+        for identity in ("Diamond J36 debug 1\n","Diamond Pixi7 debug 1\n"):
             with patch.object(bridge,"request",side_effect=[identity,"pair-v1 typed-apps-v1"]):
                 self.assertEqual(bridge.greet(object()),["pair-v1","typed-apps-v1"])
 
@@ -44,7 +44,7 @@ class HostAppInstall(unittest.TestCase):
                 @contextlib.contextmanager
                 def connection(*args,**kwargs):
                     yield object()
-                args=["mixos-debug","--port","fixture","install","file.apk","dev.apk"]
+                args=["diamond-debug","--port","fixture","install","file.apk","dev.apk"]
                 with patch.object(sys,"argv",args), patch.object(bridge,"connection",connection), \
                      patch.object(bridge,"greet",return_value=["typed-apps-v1","apk-install-v1","logs-v3"]), \
                      patch.object(bridge,"authenticate"), patch.object(bridge,"operation") as deploy, \
@@ -268,8 +268,8 @@ int main(int argc, char **argv) {
 
     @staticmethod
     def elf():
-        if os.environ.get("MIXOS_TEST_APP"):
-            return Path(os.environ["MIXOS_TEST_APP"]).read_bytes()
+        if os.environ.get("DIAMOND_TEST_APP"):
+            return Path(os.environ["DIAMOND_TEST_APP"]).read_bytes()
         header=struct.pack("<16sHHIIIIIHHHHHH",b"\x7fELF\x01\x01\x01",2,40,1,0x1000,52,0,0,52,32,1,0,0,0)
         return header+struct.pack("<8I",1,0,0x1000,0,84,84,5,4)
 
@@ -426,13 +426,13 @@ int main(int argc, char **argv) {
                 worker.join(6)
         self.assertNotEqual(self.cli("run", "missing", check=False).returncode, 0)
 
-    @unittest.skipUnless(all(os.environ.get(k) for k in ("DISPLAY", "MIXOS_TEST_APP", "MIXOS_QEMU_SYSROOT")),
+    @unittest.skipUnless(all(os.environ.get(k) for k in ("DISPLAY", "DIAMOND_TEST_APP", "DIAMOND_QEMU_SYSROOT")),
                          "requires an ARM GUI executable, its sysroot and a running X server")
     def test_gui_round_trip(self):
         example = BOARD / "examples" / "usb-debug"
         package=self.base/"gui"
         (package/"bin").mkdir(parents=True)
-        shutil.copy(os.environ["MIXOS_TEST_APP"],package/"bin/demo")
+        shutil.copy(os.environ["DIAMOND_TEST_APP"],package/"bin/demo")
         shutil.copy(example/"message.txt",package/"message.txt")
         self.cli("push",package,"assets")
         self.cli("deploy",package,"demo","--exec","bin/demo")
@@ -447,8 +447,8 @@ int main(int argc, char **argv) {
                     return
                 root=self.apps/"demo"
                 prog=root/(root/".mixdbg-entry").read_text()
-                process=subprocess.Popen(["qemu-arm-static","-L",os.environ["MIXOS_QEMU_SYSROOT"],prog],
-                    cwd=root,env=dict(os.environ,MIXOS_EXCHANGE=str(self.files)),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                process=subprocess.Popen(["qemu-arm-static","-L",os.environ["DIAMOND_QEMU_SYSROOT"],prog],
+                    cwd=root,env=dict(os.environ,DIAMOND_EXCHANGE=str(self.files)),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
                 children.append(process)
                 launcher.sendto(b"OK abcdef0123456789",peer)
                 for channel in ("stdout","stderr"):

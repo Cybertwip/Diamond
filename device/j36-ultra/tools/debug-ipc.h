@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
-#ifndef MIXOS_DEBUG_IPC_H
-#define MIXOS_DEBUG_IPC_H
+#ifndef DIAMOND_DEBUG_IPC_H
+#define DIAMOND_DEBUG_IPC_H
 #include <sys/socket.h>
 #include <sys/un.h>
 

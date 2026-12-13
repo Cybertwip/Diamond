@@ -210,9 +210,9 @@ def inode(next_node, size, name, kind=2, child=0):
 def write_fixture(path, signer, apps=2 * CHUNK, boot=CHUNK + 512, magic=b"J36CTW02", sparse=False):
     """Create actual ROMFS bytes and a real signed chunk/ROM hash manifest."""
     rom_size=(128+apps+boot+1023) & ~1023
-    header=bytearray(b"-rom1fs-"+struct.pack(">II",rom_size,0)+b"MIXOS_J36".ljust(16,b"\0"))
+    header=bytearray(b"-rom1fs-"+struct.pack(">II",rom_size,0)+b"DIAMOND_J36".ljust(16,b"\0"))
     header+=inode(0,0,b".",kind=1,child=64)
-    header+=inode(96+apps,apps,b"mixos-apps.img")
+    header+=inode(96+apps,apps,b"apps.img")
     prefix=header+bytes([0 if sparse else 65])*(512-len(header))
     struct.pack_into(">I",header,12,-sum(struct.unpack(">128I",prefix)) & 0xffffffff)
     digest=hashlib.sha256()

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
-#ifndef MIXOS_DEBUG_FILES_H
-#define MIXOS_DEBUG_FILES_H
+#ifndef DIAMOND_DEBUG_FILES_H
+#define DIAMOND_DEBUG_FILES_H
 #include <stdint.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -378,7 +378,7 @@ extern int crypto_hash_sha256_final(void *,unsigned char *);
 
 static int matches_digest(int fd,const char *hex)
 {
-    static const char attr[]="user.mixos.sha256";
+    static const char attr[]="user.diamond.sha256";
     static const char alphabet[]="0123456789abcdef";
     unsigned char digest[32],block[32768];
     char text[64];

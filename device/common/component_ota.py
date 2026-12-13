@@ -244,7 +244,7 @@ def stage_package(feed, cache, staged, board, components, actions, source=None):
             continue
         record = release["images"].get(command, {})
         item = components[name]
-        expected_name = "mixos-apps.img" if name == "apps" else "boot.img"
+        expected_name = "diamond-apps.img" if name == "apps" else "boot.img"
         need(isinstance(record, dict) and record.get("filename") == expected_name and
              record.get("sha256") == item["sha256"] and record.get("size_bytes") == item["size"],
              f"{name} differs from the native flash receipt")

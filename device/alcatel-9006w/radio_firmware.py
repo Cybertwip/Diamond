@@ -39,7 +39,7 @@ def profile_for_inputs(capture_path: Path) -> dict:
         "mount_policy": {"modem": "vfat:ro,nodev,nosuid,noexec,shortname=lower",
                          "persist": "ext4:ro,noload,nodev,nosuid,noexec",
                          "tctpersist": "ext4:ro,noload,nodev,nosuid,noexec"},
-        "firmware_view": "/run/mixos-firmware/files",
+        "firmware_view": "/run/diamond-firmware/files",
         "firmware_families": ["wcnss", "mba", "modem"],
         "nv_policy": "Same-device persist or modem only; imported Android-tree NV is not verified and is not a fallback.",
         "wifi_address_source": "Same-device tctpersist/data/param/macaddr, as used by the captured board's wcnss_qmi_client.c; validate unicast address before use.",

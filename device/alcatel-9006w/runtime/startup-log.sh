@@ -4,16 +4,16 @@
 # existing kernel console backend decides whether printk is persisted. This
 # helper never opens storage, configures USB, or requests a restart.
 
-BUSYBOX=${MIXOS_BUSYBOX:-/bin/busybox}
-SYSFS=${MIXOS_SYSFS_ROOT:-/sys}
-RUNROOT=${MIXOS_RUN_ROOT:-/run}
-DEVROOT=${MIXOS_DEV_ROOT:-/dev}
-ETCROOT=${MIXOS_ETC_ROOT:-/etc}
-PROCROOT=${MIXOS_PROC_ROOT:-/proc}
+BUSYBOX=${DIAMOND_BUSYBOX:-/bin/busybox}
+SYSFS=${DIAMOND_SYSFS_ROOT:-/sys}
+RUNROOT=${DIAMOND_RUN_ROOT:-/run}
+DEVROOT=${DIAMOND_DEV_ROOT:-/dev}
+ETCROOT=${DIAMOND_ETC_ROOT:-/etc}
+PROCROOT=${DIAMOND_PROC_ROOT:-/proc}
 KMSG="$DEVROOT/kmsg"
 
 [ "$#" -eq 0 ] || exit 2
-[ "$("$BUSYBOX" head -c 16 "$ETCROOT/mixos-usb-stack" 2>/dev/null)" = configfs ] || exit 0
+[ "$("$BUSYBOX" head -c 16 "$ETCROOT/diamond-usb-stack" 2>/dev/null)" = configfs ] || exit 0
 if ! "$BUSYBOX" head -c 256 "$SYSFS/firmware/devicetree/base/compatible" 2>/dev/null |
      "$BUSYBOX" tr '\000' '\n' | "$BUSYBOX" grep -qx 'alcatel,9006w'; then
     exit 0
@@ -106,7 +106,7 @@ extcon_snapshot() {
 }
 
 binding_snapshot() {
-    if [ -f "$RUNROOT/mixos-ui-ready" ]; then
+    if [ -f "$RUNROOT/diamond-ui-ready" ]; then
         printf 'ui-ready=present'
     else
         printf 'ui-ready=absent'
@@ -161,7 +161,7 @@ audio_snapshot() {
     printf 'cards='
     attribute "$PROCROOT/asound/cards" 64
     printf ' status='
-    attribute "$RUNROOT/mixos-audio/status.json" 80
+    attribute "$RUNROOT/diamond-audio/status.json" 80
 }
 
 checkpoint=0

@@ -31,7 +31,7 @@ def main():
     p.add_argument("payload", type=Path)
     args = p.parse_args()
     root = args.artifacts
-    images = [root / "mixos-apps.img", root / "boot.img"]
+    images = [root / "diamond-apps.img", root / "boot.img"]
     apps, boot = (f.stat().st_size for f in images)
     if not 0 < apps <= APPS_LIMIT or apps % CHUNK or not 0 < boot <= BOOT_LIMIT or boot % 512:
         raise ValueError("Invalid J36 image geometry")
@@ -54,9 +54,9 @@ def main():
         tmp = Path(tmp)
         rom = tmp / "update.ctw"
         size = (128 + apps + boot + 1023) & ~1023
-        header = bytearray(b"-rom1fs-" + struct.pack(">II", size, 0) + b"MIXOS_J36".ljust(16,b"\0"))
+        header = bytearray(b"-rom1fs-" + struct.pack(">II", size, 0) + b"DIAMOND_J36".ljust(16,b"\0"))
         header += inode(0, 1, 64, 0, b".")
-        header += inode(96 + apps, 2, 0, apps, b"mixos-apps.img")
+        header += inode(96 + apps, 2, 0, apps, b"apps.img")
         with images[0].open("rb") as f:
             prefix = header + f.read(512 - len(header))
         struct.pack_into(">I", header, 12, -sum(struct.unpack(">128I", prefix)) & 0xffffffff)

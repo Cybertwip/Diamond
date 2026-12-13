@@ -18,8 +18,8 @@ import subprocess
 import sys
 import time
 
-RUN = Path("/run/mixos-audio")
-STATE = Path("/run/mixos-data/system/audio.json")
+RUN = Path("/run/diamond-audio")
+STATE = Path("/run/diamond-data/system/audio.json")
 PROC_CARDS = Path("/proc/asound/cards")
 SOUND_DEVICES = Path("/dev/snd")
 REMOTEPROC = Path("/sys/class/remoteproc")

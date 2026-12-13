@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const serviceRoot = "/run/mixos-services"
+const serviceRoot = "/run/diamond-services"
 const serviceSocket = serviceRoot + "/control"
 
 // Services are actual owned child processes, never PIDs recovered from files.
@@ -99,7 +99,7 @@ func (m *serviceManager) start(name string, args ...string) (*serviceProcess, er
 		return nil, err
 	}
 	command := append([]string{"service", name}, args...)
-	cmd := exec.Command("/sbin/mixos-app", command...)
+	cmd := exec.Command("/sbin/diamond-app", command...)
 	cmd.Env = []string{"PATH=/bin:/sbin:/usr/bin:/usr/sbin"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	log := &boundedLog{f: f, remaining: remaining}
@@ -147,7 +147,7 @@ func (m *serviceManager) run(timeout time.Duration, path string, args ...string)
 func (m *serviceManager) queryFirmware(args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(m.ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"/sbin/mixos-firmware"}, args...)...)
+	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"/sbin/diamond-firmware"}, args...)...)
 	cmd.Env = []string{"PATH=/bin:/sbin:/usr/bin:/usr/sbin"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -211,7 +211,7 @@ func dbusNameOwned(data []byte) bool {
 func (m *serviceManager) busNameOwned(name string) bool {
 	// Query the bus itself; never trigger activation of the service being
 	// checked through the deliberately non-setuid dbus launch helper.
-	out, err := m.run(2*time.Second, "/sbin/mixos-app", "service", "dbus-send", "--system", "--type=method_call", "--print-reply",
+	out, err := m.run(2*time.Second, "/sbin/diamond-app", "service", "dbus-send", "--system", "--type=method_call", "--print-reply",
 		"--dest=org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.NameHasOwner", "string:"+name)
 	return err == nil && dbusNameOwned(out)
 }
@@ -256,19 +256,19 @@ func (m *serviceManager) startObserved(name string, args ...string) {
 }
 
 func (m *serviceManager) startup() {
-	// Directory ownership is established by mixos-storage before app sessions.
-	if out, err := m.run(40*time.Second, "/bin/sh", "/sbin/mixos-storage", "start"); err != nil {
+	// Directory ownership is established by diamond-storage before app sessions.
+	if out, err := m.run(40*time.Second, "/bin/sh", "/sbin/diamond-storage", "start"); err != nil {
 		m.state("storage", fmt.Sprintf("%v: %s", err, out))
 		return
 	}
-	m.state("storage", "prepared; see /run/mixos-data/status.json")
+	m.state("storage", "prepared; see /run/diamond-data/status.json")
 	if source, err := restorePersistentClock(); err == nil {
 		m.state("clock", source)
 	} else {
-		m.state("clock", "UTC not established; set date/time in Settings or via mixos-target clock-set")
+		m.state("clock", "UTC not established; set date/time in Settings or via diamond-target clock-set")
 	}
 	go m.monitorClock()
-	for _, path := range []string{"/run/dbus", "/run/diamond-services", "/run/diamond-services/var", "/run/mixos",
+	for _, path := range []string{"/run/dbus", "/run/diamond-services", "/run/diamond-services/var", "/run/diamond",
 		"/run/diamond-services/var/lib/dbus", "/run/diamond-services/var/lib/ModemManager",
 		"/run/diamond-services/var/lib/dhcpcd", "/run/diamond-services/var/log"} {
 		if err := os.MkdirAll(path, 0755); err != nil {
@@ -311,22 +311,22 @@ func (m *serviceManager) startup() {
 
 	// IPv4 loopback is required for local resolver/Chrony command traffic.
 	// Failure does not block radio initialization.
-	if _, err := m.run(3*time.Second, "/sbin/mixos-app", "service", "ip", "link", "set", "dev", "lo", "up"); err != nil {
+	if _, err := m.run(3*time.Second, "/sbin/diamond-app", "service", "ip", "link", "set", "dev", "lo", "up"); err != nil {
 		m.state("loopback", "could not enable local interface")
 	} else {
 		m.state("loopback", "up")
 	}
 	chrony := "pool 2.debian.pool.ntp.org iburst\nmakestep 1.0 3\nrtcsync\n" +
-		"driftfile /run/mixos-data/system/chrony.drift\nlogdir /run/diagnostics\n"
+		"driftfile /run/diamond-data/system/chrony.drift\nlogdir /run/diagnostics\n"
 	if err := os.WriteFile(serviceRoot+"/chrony.conf", []byte(chrony), 0600); err == nil {
 		m.startObserved("chronyd", "-d", "-u", "root", "-f", serviceRoot+"/chrony.conf")
 	}
 	// Explicit diagnostic isolation only: a cold boot without starting WCNSS
 	// distinguishes remoteproc/USB/system hangs from dashboard rendering.
 	// Still stage the modem firmware and start all independent services.
-	wifiOff, wifiOffErr := wifiControlOnly("/run/mixos-data/system/diagnostic-wifi-off")
+	wifiOff, wifiOffErr := wifiControlOnly("/run/diamond-data/system/diagnostic-wifi-off")
 	if wifiOff {
-		kind, err := os.ReadFile("/run/mixos-storage-kind")
+		kind, err := os.ReadFile("/run/diamond-storage-kind")
 		if err != nil || strings.TrimSpace(string(kind)) != "emmc" {
 			wifiOffErr = errors.New("Wi-Fi isolation marker requires persistent storage")
 		}
@@ -341,7 +341,7 @@ func (m *serviceManager) startup() {
 			m.state("wifi", "Wi-Fi disabled explicitly for this diagnostic boot")
 		}
 	}
-	out, radioErr := m.run(50*time.Second, "/bin/sh", "/sbin/mixos-firmware", firmwareAction)
+	out, radioErr := m.run(50*time.Second, "/bin/sh", "/sbin/diamond-firmware", firmwareAction)
 	_ = os.WriteFile("/run/diagnostics/firmware.log", out, 0600)
 	if radioErr != nil {
 		m.state("firmware", radioErr.Error())
@@ -429,9 +429,9 @@ func (m *serviceManager) startWifi() {
 	go m.monitorWifi(processor)
 	// The board-specific firmware staging helper rejects malformed NV before
 	// any link attempt. Keep this failure separate from cellular startup.
-	nv, err := os.Stat("/run/mixos-firmware/files/wlan/prima/WCNSS_qcom_wlan_nv.bin")
+	nv, err := os.Stat("/run/diamond-firmware/files/wlan/prima/WCNSS_qcom_wlan_nv.bin")
 	if err != nil || !nv.Mode().IsRegular() || nv.Size() != 29816 {
-		m.state("wifi", "Missing complete 9006W Wi-Fi NV table; inspect mixos-firmware status")
+		m.state("wifi", "Missing complete 9006W Wi-Fi NV table; inspect diamond-firmware status")
 		return
 	}
 	m.reloadRegulatoryDB()
@@ -461,7 +461,7 @@ func (m *serviceManager) startWifi() {
 	}
 	// Optional local A/B diagnostic. Keep WCNSS, its control-channel setup,
 	// watchdog and health monitoring running, but do not issue WLAN link-up.
-	controlOnly, markerErr := wifiControlOnly("/run/mixos-data/system/wifi-control-only")
+	controlOnly, markerErr := wifiControlOnly("/run/diamond-data/system/wifi-control-only")
 	if markerErr != nil {
 		m.state("wifi", "Invalid Wi-Fi diagnostic marker; no link attempt")
 		return
@@ -492,7 +492,7 @@ func (m *serviceManager) startWifi() {
 		m.state("wifi-trace", "SMD/HAL metadata trace requested during startup; inspect private kernel snapshot")
 	}
 	out, err := wifiLinkBringup(m.ctx, func() ([]byte, error) {
-		return m.run(wifiLinkDeadline, "/sbin/mixos-app", "service", "ip", "link", "set", "dev", iface, "up")
+		return m.run(wifiLinkDeadline, "/sbin/diamond-app", "service", "ip", "link", "set", "dev", iface, "up")
 	})
 	endTrace()
 	if err != nil {
@@ -529,7 +529,7 @@ func (m *serviceManager) startWifi() {
 		return
 	}
 	// dhcpcd owns address/routes; our hook updates only the shared resolver.
-	_, err = m.start("dhcpcd", "-B", "--script", "/opt/mixos/libexec/dhcp-hook.sh", iface)
+	_, err = m.start("dhcpcd", "-B", "--script", "/opt/diamond/libexec/dhcp-hook.sh", iface)
 	if err != nil {
 		m.state("wifi", err.Error())
 		return
@@ -643,7 +643,7 @@ func modemNVFiles() [][2]string {
 }
 
 func (m *serviceManager) prepareNV() error {
-	directory := "/run/mixos-data/system/rmtfs"
+	directory := "/run/diamond-data/system/rmtfs"
 	if i, err := os.Lstat(directory); err == nil && !i.IsDir() {
 		return errors.New("NV directory is not a directory")
 	}
@@ -694,7 +694,7 @@ func (m *serviceManager) startModem() {
 	}
 	// Keep the complete modem service chain out of the diagnostic boot.
 	// Never stop an already-running processor to manufacture a valid test.
-	isolate, isolationErr := wifiModemIsolation("/run/mixos-data/system/wifi-isolate-modem", "/run/mixos-storage-kind")
+	isolate, isolationErr := wifiModemIsolation("/run/diamond-data/system/wifi-isolate-modem", "/run/diamond-storage-kind")
 	if isolationErr != nil {
 		m.state("wifi-isolation", "invalid isolation marker; modem startup refused")
 		m.state("modem", "startup omitted due to invalid Wi-Fi isolation marker")
@@ -714,7 +714,7 @@ func (m *serviceManager) startModem() {
 		m.state("wifi-isolation", "invalid test: modem offline state not confirmed")
 		return
 	}
-	if _, err := os.Stat("/run/mixos-firmware/files/modem.mdt"); err != nil {
+	if _, err := os.Stat("/run/diamond-firmware/files/modem.mdt"); err != nil {
 		m.state("modem", "OEM modem firmware missing")
 		return
 	}
@@ -735,23 +735,23 @@ func (m *serviceManager) startModem() {
 	// start the obsolete userspace name server (kernel integration since 5.7).
 	// RMTFS is still required and its actual service registration is checked.
 	m.state("qrtr-ns", "kernel name service; RMTFS registration required")
-	rmt, err := m.start("rmtfs", "-o", "/run/mixos-data/system/rmtfs")
+	rmt, err := m.start("rmtfs", "-o", "/run/diamond-data/system/rmtfs")
 	if err != nil {
 		return
 	}
 	// Observe the actual QRTR registration; an empty successful lookup and a
 	// merely living process do not establish remote-filesystem readiness.
 	if err = m.ready(rmt, func() bool {
-		out, e := m.run(2*time.Second, "/sbin/mixos-app", "service", "qrtr-lookup", "14")
+		out, e := m.run(2*time.Second, "/sbin/diamond-app", "service", "qrtr-lookup", "14")
 		return e == nil && qrtrServiceListed(out, 14)
 	}, 10*time.Second); err != nil {
 		m.state("modem", err.Error())
 		return
 	}
-	if err = os.WriteFile("/run/mixos/rmtfs.ready", []byte(fmt.Sprint(rmt.cmd.Process.Pid)+"\n"), 0600); err != nil {
+	if err = os.WriteFile("/run/diamond/rmtfs.ready", []byte(fmt.Sprint(rmt.cmd.Process.Pid)+"\n"), 0600); err != nil {
 		return
 	}
-	out, err := m.run(40*time.Second, "/bin/sh", "/sbin/mixos-firmware", "modem-start")
+	out, err := m.run(40*time.Second, "/bin/sh", "/sbin/diamond-firmware", "modem-start")
 	_ = os.WriteFile("/run/diagnostics/modem-start.log", out, 0600)
 	if err != nil {
 		m.state("modem", err.Error())
@@ -780,7 +780,7 @@ func (m *serviceManager) startModem() {
 	// provisioning session itself. Inspect it before ModemManager owns the
 	// QMI port. A missing/locked/ambiguous SIM never blocks manager startup.
 	if !m.busNameOwned("org.freedesktop.ModemManager1") {
-		_, err := m.run(40*time.Second, "/sbin/mixos-app", "service", "diamond-sim-prepare", "prepare")
+		_, err := m.run(40*time.Second, "/sbin/diamond-app", "service", "diamond-sim-prepare", "prepare")
 		if err != nil {
 			m.state("sim-preparation", "not completed; inspect sim-preparation.json")
 		} else {
@@ -895,7 +895,7 @@ func qrtrServiceListed(data []byte, service uint64) bool {
 
 func isMsm8916ModemCompatible(data []byte) bool {
 	// Match one complete DT string, including the upstream PIL suffix. The
-	// same exact compatible identifies modem-start in mixos-firmware.sh.
+	// same exact compatible identifies modem-start in diamond-firmware.sh.
 	for _, compatible := range strings.Split(string(data), "\x00") {
 		if compatible == "qcom,msm8916-mss-pil" {
 			return true
@@ -929,7 +929,7 @@ func (m *serviceManager) stopStage(stage string) {
 
 func (m *serviceManager) stop() error {
 	m.stopStage("stopping foreground application")
-	if out, err := runShutdownCommand(12*time.Second, "/sbin/mixos-app", "stop"); err != nil {
+	if out, err := runShutdownCommand(12*time.Second, "/sbin/diamond-app", "stop"); err != nil {
 		return fmt.Errorf("foreground app did not stop: %w: %s; services and data retained", err, strings.TrimSpace(string(out)))
 	}
 	m.stopStage("stopping modem while remote storage is available")
@@ -976,11 +976,11 @@ func (m *serviceManager) stop() error {
 			return errors.New("owned services have not exited after termination; data mounts retained")
 		}
 	}
-	_ = os.Remove("/run/mixos/rmtfs.ready")
+	_ = os.Remove("/run/diamond/rmtfs.ready")
 	// Mount namespaces held by children have now gone away. Flush/unmount the
 	// private data bind mounts before requesting kernel poweroff.
 	m.stopStage("syncing and unmounting persistent storage")
-	out, err := runShutdownCommand(20*time.Second, "/bin/sh", "/sbin/mixos-storage", "stop")
+	out, err := runShutdownCommand(20*time.Second, "/bin/sh", "/sbin/diamond-storage", "stop")
 	if err != nil {
 		return fmt.Errorf("storage stop: %v: %s", err, out)
 	}

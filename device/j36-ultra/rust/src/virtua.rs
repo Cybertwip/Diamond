@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn reads_long_names_and_changes_without_mounting_the_image() {
-        let path = std::env::temp_dir().join(format!("mixos-fat-view-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("diamond-fat-view-{}", std::process::id()));
         let file = OpenOptions::new()
             .read(true)
             .write(true)

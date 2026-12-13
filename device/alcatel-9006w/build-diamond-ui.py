@@ -316,9 +316,9 @@ def build_ui(output: Path, stage: Path, *, cargo: str | Path | None = None,
     if cached_source != before_hash:
         preflight_paths(output, stage, sources)
         stamp.unlink(missing_ok=True)
-        print("Dashboard source receipt changed; rebuilding mixos-j36 package.", flush=True)
+        print("Dashboard source receipt changed; rebuilding diamond-j36 package.", flush=True)
         subprocess.run([str(cargo_path), "clean", "--manifest-path", str(crate / "Cargo.toml"),
-                        "--package", "mixos-j36", "--target", TARGET, "--release",
+                        "--package", "diamond-j36", "--target", TARGET, "--release",
                         "--locked", "--offline"], env=env, cwd=ROOT, check=True, timeout=1200)
     command = [str(cargo_path), "build", "--manifest-path", str(crate / "Cargo.toml"),
                "--locked", "--offline", "--release", "--target", TARGET,

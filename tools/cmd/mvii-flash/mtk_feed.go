@@ -2279,7 +2279,7 @@ func feedPayloadMTKSerial(cfg config, image string, imageInfo os.FileInfo) error
 		cfg.rawOffset = fmt.Sprintf("0x%x", targetOffset)
 		if strings.TrimSpace(cfg.mtkPreloadProfile) != "" {
 			fmt.Printf("Using MTK preloader profile raw offset 0x%x.\n", targetOffset)
-		} else if isMixOSAppsImage(image) {
+		} else if isDiamondAppsImage(image) {
 			fmt.Printf("Using stock ANDROID raw offset 0x%x.\n", targetOffset)
 		} else if isJ36LKSlotImagePath(cfg, image) {
 			fmt.Printf("Using J36 Ultra stock scatter UBOOT/LK raw offset 0x%x.\n", targetOffset)
@@ -2350,7 +2350,7 @@ func feedPayloadMTKSerial(cfg config, image string, imageInfo os.FileInfo) error
 	if sparse {
 		feedFlags |= mtkFeedFlagSparseStream
 	}
-	resumable := isJ36BootSlotImagePath(cfg, image) && targetOffset == j36UltraScatterBootImageOffset || isMixOSAppsImage(image) && targetOffset == j36AppsStart
+	resumable := isJ36BootSlotImagePath(cfg, image) && targetOffset == j36UltraScatterBootImageOffset || isDiamondAppsImage(image) && targetOffset == j36AppsStart
 	// Only the board splash path supplies the live-PMT-and-backup gate. Legacy
 	// raw LK writes cannot opt into the verified board transaction by filename.
 	if cfg.mtkBeforeBoardWrite != nil && cfg.mtkNoWriteRetry && cfg.mtkFeedNoReset && cfg.mtkBoardContext != nil &&
@@ -2414,7 +2414,7 @@ func feedPayloadMTKSerial(cfg config, image string, imageInfo os.FileInfo) error
 		if err != nil {
 			return err
 		}
-		if transferLength > sessionLimit || cfg.mtkFeedResume || isMixOSAppsImage(image) {
+		if transferLength > sessionLimit || cfg.mtkFeedResume || isDiamondAppsImage(image) {
 			return feedPayloadMTKSerialSegmented(cfg, payload, image, readSize, targetOffset,
 				transferLength, emmcPart, chunkSize, cfg.mtkFeedExtraFlags, sessionLimit, connect)
 		}
@@ -2574,7 +2574,7 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 				return err
 			}
 		}
-		if isMixOSAppsImage(image) {
+		if isDiamondAppsImage(image) {
 			next, err = verifyAppsSlot(c, next)
 			if err != nil {
 				stop()
@@ -2985,8 +2985,8 @@ func isDefaultMVIILKImage(cfg config, image string) bool {
 const j36AppsStart uint64 = 0x05000000
 const j36AppsSize uint64 = 0x4b000000
 
-func isMixOSAppsImage(image string) bool {
-	return strings.EqualFold(filepath.Base(image), "mixos-apps.img")
+func isDiamondAppsImage(image string) bool {
+	return strings.EqualFold(filepath.Base(image), "diamond-apps.img")
 }
 
 // Check the live stock MBR and logical ANDROID entry before the first
@@ -3013,7 +3013,7 @@ func verifyAppsSlot(c *mtkSerialClient, seq uint32) (uint32, error) {
 }
 
 func mtkFeedTargetOffset(cfg config, image string, emmcPart byte) (uint64, bool, error) {
-	if isMixOSAppsImage(image) {
+	if isDiamondAppsImage(image) {
 		if emmcPart != mtkLegacyEMMCPartUser {
 			return 0, false, errors.New("apps require eMMC USER")
 		}
@@ -3026,12 +3026,12 @@ func mtkFeedTargetOffset(cfg config, image string, emmcPart byte) (uint64, bool,
 		}
 		return n, false, nil
 	}
-	if isMixOSLKImagePath(image) {
+	if isDiamondLKImagePath(image) {
 		if emmcPart != mtkLegacyEMMCPartUser {
-			return 0, false, errors.New("MixOS LK requires the eMMC USER partition")
+			return 0, false, errors.New("Diamond LK requires the eMMC USER partition")
 		}
 		if cfg.rawOffset == "" {
-			return 0, false, errors.New("MixOS LK requires an explicit, independently verified UBOOT -raw-offset")
+			return 0, false, errors.New("Diamond LK requires an explicit, independently verified UBOOT -raw-offset")
 		}
 	}
 	if cfg.rawOffset != "" {
@@ -3055,13 +3055,13 @@ func mtkFeedTargetOffset(cfg config, image string, emmcPart byte) (uint64, bool,
 	return 0, false, errors.New("-mtk-feed-payload requires an explicit -raw-offset unless flashing lk.bin to the J36 Ultra stock UBOOT slot or boot.img to the BOOTIMG slot")
 }
 
-func isMixOSLKImagePath(image string) bool {
+func isDiamondLKImagePath(image string) bool {
 	base := strings.ToLower(filepath.Base(image))
-	return base == "mixos-lk.img" || base == "mixos-lk-rust.img" || base == "mixos-lk-headless.img" || base == "mixos-lk-stock-recovery.img"
+	return base == "diamond-lk.img" || base == "diamond-lk-rust.img" || base == "diamond-lk-headless.img" || base == "diamond-lk-stock-recovery.img"
 }
 
 func isJ36LKSlotImagePath(cfg config, image string) bool {
-	return isMixOSLKImagePath(image) || isLegacyJ36LKSlotImagePath(cfg, image)
+	return isDiamondLKImagePath(image) || isLegacyJ36LKSlotImagePath(cfg, image)
 }
 
 // Only the original diagnostic LK uses the persistent boot-status sector.
@@ -3091,7 +3091,7 @@ func isJ36AssetSlotImagePath(cfg config, image string) bool {
 }
 
 func validateJ36StockScatterFeedTarget(cfg config, image string, targetOffset, transferLength uint64) error {
-	if isMixOSAppsImage(image) && (targetOffset != j36AppsStart || transferLength > j36AppsSize) {
+	if isDiamondAppsImage(image) && (targetOffset != j36AppsStart || transferLength > j36AppsSize) {
 		return errors.New("apps image exceeds the stock ANDROID extent")
 	}
 	if envFlag("MVII_MTK_IGNORE_SCATTER_OFFSET") {
@@ -3302,15 +3302,15 @@ const (
 	mtkFeedImageRockchipPackage mtkFeedFlashImageKind = "Rockchip firmware package"
 )
 
-func validateMixOSAppsSuperblock(sb []byte) error {
-	if binary.LittleEndian.Uint16(sb[56:58]) != 0xef53 || string(bytes.TrimRight(sb[120:136], "\x00")) != "MIXOS_APPS" {
-		return errors.New("expected a MIXOS_APPS ext4 image")
+func validateDiamondAppsSuperblock(sb []byte) error {
+	if binary.LittleEndian.Uint16(sb[56:58]) != 0xef53 || string(bytes.TrimRight(sb[120:136], "\x00")) != "DIAMOND_APPS" {
+		return errors.New("expected a DIAMOND_APPS ext4 image")
 	}
 	return nil
 }
 
 func validateMTKFeedImageForTarget(path string) error {
-	if isMixOSAppsImage(path) {
+	if isDiamondAppsImage(path) {
 		f, err := os.Open(path)
 		if err != nil {
 			return err
@@ -3320,7 +3320,7 @@ func validateMTKFeedImageForTarget(path string) error {
 		if _, err := f.ReadAt(sb[:], 1024); err != nil {
 			return err
 		}
-		if err := validateMixOSAppsSuperblock(sb[:]); err != nil {
+		if err := validateDiamondAppsSuperblock(sb[:]); err != nil {
 			return err
 		}
 	}

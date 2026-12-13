@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
 /*
- * Copyright (c) 2025-2026 the MixOS project and contributors
+ * Copyright (c) 2025-2026 the Diamond project and contributors
  * See device/j36-ultra/LICENSE for the licence text and what it covers.
  *
  * j36-mixmirror.c -- put whatever is on the panel onto a USB-HDMI adapter too.

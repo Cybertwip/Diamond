@@ -35,7 +35,7 @@ def copy(source, dest):
 
 queue = [copy(sysroot / 'usr/sbin' / name, output / 'bin' / name)
          for name in ('wpa_supplicant', 'dhcpcd')]
-queue.append(output / 'bin/mixos-psk')
+queue.append(output / 'bin/diamond-psk')
 names = {'ld-linux-armhf.so.3', 'libnss_files.so.2', 'libnss_dns.so.2'}
 done = set()
 while queue or names:

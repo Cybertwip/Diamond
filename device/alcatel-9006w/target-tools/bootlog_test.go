@@ -436,11 +436,11 @@ func TestBootlogCorruptGPTStopsBeforePartitionAndChangingCursorFails(t *testing.
 	}
 }
 
-func TestMixosStatusAliasIsReadOnlyAndLegacyRoutingRetained(t *testing.T) {
+func TestDiamondStatusAliasIsReadOnlyAndLegacyRoutingRetained(t *testing.T) {
 	for _, args := range [][]string{{"--help"}, {"edl"}, {"--device", "mmcblk0"}, {"status"}} {
 		files := &observedFS{FS: fstest.MapFS{}}
 		var out bytes.Buffer
-		err := runEntrypoint("/sbin/mixos-status", args, &out, dependencies{files: files, rebootSupported: true})
+		err := runEntrypoint("/sbin/diamond-status", args, &out, dependencies{files: files, rebootSupported: true})
 		if (err == nil) != (len(args) == 1 && args[0] == "--help") || len(files.opened) != 0 {
 			t.Fatalf("alias routing %v: %v, opens=%v", args, err, files.opened)
 		}
@@ -451,7 +451,7 @@ func TestMixosStatusAliasIsReadOnlyAndLegacyRoutingRetained(t *testing.T) {
 	closed := 0
 	open := bootlogFakeOpener(t, prefix, testBootlogHeader(""), testBootlogZone(testBootlogMarker(bootlogOtherID), -1), &reads, &opened, &closed, false)
 	var out bytes.Buffer
-	if err := runEntrypoint("mixos-status", nil, &out, dependencies{files: testBootlogFS(p), readBlock: open}); err != nil {
+	if err := runEntrypoint("diamond-status", nil, &out, dependencies{files: testBootlogFS(p), readBlock: open}); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"Current status snapshot", "Saved eMMC kernel console", "saved-image-unbound", bootlogOtherID, "No checksum", "not proof of the current boot attempt"} {
@@ -463,7 +463,7 @@ func TestMixosStatusAliasIsReadOnlyAndLegacyRoutingRetained(t *testing.T) {
 		t.Fatalf("unclosed devices %d", closed)
 	}
 	out.Reset()
-	if err := runEntrypoint("mixos-target", nil, &out, dependencies{}); err != nil || !strings.Contains(out.String(), "Usage: mixos-target status") {
+	if err := runEntrypoint("diamond-target", nil, &out, dependencies{}); err != nil || !strings.Contains(out.String(), "Usage: diamond-target status") {
 		t.Fatalf("legacy help changed %v", err)
 	}
 }

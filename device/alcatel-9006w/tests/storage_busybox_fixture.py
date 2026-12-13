@@ -133,8 +133,8 @@ elif command in ("cat", "mkdir", "tr", "grep", "awk", "readlink"):
         raise RuntimeError(f"missing ordinary host fixture helper: {command}")
     os.execv(executable, [executable, *args])
 elif command == "rm":
-    if args != ["-f", str(ROOT / "run/mixos-data/volume-device")]:
+    if args != ["-f", str(ROOT / "run/diamond-data/volume-device")]:
         raise RuntimeError(f"unexpected fixture removal: {args}")
-    (ROOT / "run/mixos-data/volume-device").unlink(missing_ok=True)
+    (ROOT / "run/diamond-data/volume-device").unlink(missing_ok=True)
 else:
     raise RuntimeError(f"unmodeled storage operation: {command} {args}")

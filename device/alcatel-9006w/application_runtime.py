@@ -49,7 +49,7 @@ SDK_PACKAGES = (
     "libsdl2-dev", "libmpg123-dev", "libfreetype-dev",
 )
 REQUIRED_ELF = (
-    "usr/bin/Xvfb", "usr/bin/ffplay", "usr/bin/mixos-music", "usr/bin/mixos-video",
+    "usr/bin/Xvfb", "usr/bin/ffplay", "usr/bin/diamond-music", "usr/bin/diamond-video",
     "usr/bin/openxcloud", "usr/bin/box86", "usr/bin/7zz", "usr/bin/diamond-app-input", "usr/bin/python3.13",
     "usr/bin/dbus-daemon", "usr/bin/dbus-uuidgen", "usr/bin/dbus-send", "usr/lib/polkit-1/polkitd",
     "usr/lib/systemd/systemd-udevd", "usr/bin/udevadm",
@@ -258,7 +258,7 @@ def prepare_certificate_bundle(root: Path):
     certificates = sorted(directory.rglob("*.crt"))
     if not certificates:
         raise RuntimeError("CA package has no trust certificates")
-    previous = root / "opt/mixos/certificate-paths.json"
+    previous = root / "opt/diamond/certificate-paths.json"
     aliases = json.loads(previous.read_text()) if previous.is_file() else []
     for certificate in certificates:
         if all(32 <= ord(c) <= 126 for c in certificate.relative_to(root).as_posix()):
@@ -319,7 +319,7 @@ def configure_supervised_system_bus(root: Path):
 def prepare_runtime(root: Path, records):
     normalize_links(root, remove_dangling=True)
     # Copyright notices remain available even when optional documentation goes.
-    licenses = root / "opt/mixos/licenses/debian"
+    licenses = root / "opt/diamond/licenses/debian"
     licenses.mkdir(parents=True, exist_ok=True)
     for path in (root / "usr/share/doc").glob("*/copyright"):
         if path.is_file():
@@ -340,9 +340,9 @@ def prepare_runtime(root: Path, records):
                 path.chmod(stat.S_IMODE(mode) & ~(stat.S_ISUID | stat.S_ISGID))
             if path.suffix in (".a", ".la"):
                 path.unlink()
-    for name in ("tmp", "dev", "proc", "sys", "run", "home/mixos", "home/diamond",
+    for name in ("tmp", "dev", "proc", "sys", "run", "home/diamond-app", "home/diamond",
                  "storage/Device", "etc/ssl/certs", "etc/dbus-1/system.d", "var/lib/dbus",
-                 "opt/mixos/libexec"):
+                 "opt/diamond/libexec"):
         (root / name).mkdir(parents=True, exist_ok=True)
     (root / "tmp").chmod(0o1777)
     for name in ("etc/resolv.conf", "etc/machine-id"):
@@ -351,8 +351,8 @@ def prepare_runtime(root: Path, records):
     machine = root / "var/lib/dbus/machine-id"
     _remove(machine)
     machine.symlink_to("../../../etc/machine-id")
-    (root / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\nmessagebus:x:102:102:D-Bus:/nonexistent:/usr/sbin/nologin\npolkitd:x:103:103:PolicyKit:/nonexistent:/usr/sbin/nologin\ndiamond:x:1000:1000:Diamond native apps:/home/diamond:/usr/sbin/nologin\nmixos:x:65534:65534:Diamond apps:/home/mixos:/usr/sbin/nologin\n")
-    (root / "etc/group").write_text("root:x:0:\nmessagebus:x:102:\npolkitd:x:103:\ndiamond:x:1000:\nmixos:x:65534:\n")
+    (root / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\nmessagebus:x:102:102:D-Bus:/nonexistent:/usr/sbin/nologin\npolkitd:x:103:103:PolicyKit:/nonexistent:/usr/sbin/nologin\ndiamond:x:1000:1000:Diamond native apps:/home/diamond:/usr/sbin/nologin\ndiamond-app:x:65534:65534:Diamond apps:/home/diamond-app:/usr/sbin/nologin\n")
+    (root / "etc/group").write_text("root:x:0:\nmessagebus:x:102:\npolkitd:x:103:\ndiamond:x:1000:\ndiamond-app:x:65534:\n")
     # No package postinst/tmpfiles runs in this private image. Policy rules
     # contain no secrets; make them readable by the explicitly supervised
     # polkitd account, independent of a Debian build host's numeric group.
@@ -366,15 +366,15 @@ def prepare_runtime(root: Path, records):
     (root / "etc/nsswitch.conf").write_text("passwd: files\ngroup: files\nshadow: files\nhosts: files dns\nnetworks: files\n")
     (root / "etc/hosts").write_text("127.0.0.1 localhost\n::1 localhost\n")
     prepare_certificate_bundle(root)
-    (root / "opt/mixos/licenses/openxcloud").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(REPO / "apps/openxcloud/LICENSE", root / "opt/mixos/licenses/openxcloud/LICENSE")
-    shutil.copyfile(REPO / "apps/openxcloud/Cargo.lock", root / "opt/mixos/licenses/openxcloud/Cargo.lock")
+    (root / "opt/diamond/licenses/openxcloud").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(REPO / "apps/openxcloud/LICENSE", root / "opt/diamond/licenses/openxcloud/LICENSE")
+    shutil.copyfile(REPO / "apps/openxcloud/Cargo.lock", root / "opt/diamond/licenses/openxcloud/Cargo.lock")
     applications = HERE / "applications"
     for path in applications.glob("*.py"):
-        shutil.copyfile(path, root / "opt/mixos/libexec" / path.name)
+        shutil.copyfile(path, root / "opt/diamond/libexec" / path.name)
     for path in applications.glob("*.sh"):
-        shutil.copyfile(path, root / "opt/mixos/libexec" / path.name)
-        (root / "opt/mixos/libexec" / path.name).chmod(0o755)
+        shutil.copyfile(path, root / "opt/diamond/libexec" / path.name)
+        (root / "opt/diamond/libexec" / path.name).chmod(0o755)
     for library, folder in (("libblas.so.3", "blas"), ("liblapack.so.3", "lapack")):
         candidate = root / "usr/lib" / TRIPLET / folder / library
         link = root / "usr/lib" / TRIPLET / library
@@ -386,7 +386,7 @@ def prepare_runtime(root: Path, records):
     for path in applications.glob("*.conf"):
         shutil.copyfile(path, root / "etc/dbus-1/system.d" / path.name)
     configure_supervised_system_bus(root)
-    (root / "opt/mixos/debian-packages.json").write_text(json.dumps(records, indent=2) + "\n")
+    (root / "opt/diamond/debian-packages.json").write_text(json.dumps(records, indent=2) + "\n")
     normalize_links(root, remove_dangling=True)
 
 
@@ -406,7 +406,7 @@ def compile_helpers(sdk: Path, destination: Path, cross_compile: str):
     common = [cross_compile + "gcc", "--sysroot=" + str(sdk), "-Os", "-std=c11",
               "-Wall", "-Wextra", "-Werror", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2",
               "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard"]
-    supervisor = destination / "mixos-app-supervisor"
+    supervisor = destination / "diamond-app-supervisor"
     helper = destination / "diamond-app-input"
     run([*common, "-static", HERE / "runtime/app-supervisor.c", "-o", supervisor])
     run([*common, "-I" + str(sdk / "usr/include"), "-I" + str(sdk / "usr/include" / TRIPLET),
@@ -431,7 +431,7 @@ def compile_usb_debug(sdk: Path, root: Path, cross_compile: str):
          sources / "usb-debug.c", library, "-o", output])
     run([cross_compile + "strip", "--strip-unneeded", output])
     require_arm_elf(output, static=True)
-    notices = root / "opt/mixos/licenses/libsodium"
+    notices = root / "opt/diamond/licenses/libsodium"
     notices.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(sdk / "usr/share/doc/libsodium-dev/copyright", notices / "copyright")
     return output
@@ -463,8 +463,8 @@ def compile_media_players(sdk: Path, destination: Path, cross_compile: str):
               "-I" + str(include / "SDL2"), "-I" + str(include / TRIPLET), "-I" + str(include / "freetype2"),
               "-L" + str(libraries), "-Wl,-rpath-link," + str(libraries)]
     for source, name, deps in (
-        ("music-player.c", "mixos-music", ["-lmpg123", "-lfreetype", "-lm"]),
-        ("video-player.c", "mixos-video", ["-lavcodec", "-lavutil", "-lswscale"]),
+        ("music-player.c", "diamond-music", ["-lmpg123", "-lfreetype", "-lm"]),
+        ("video-player.c", "diamond-video", ["-lavcodec", "-lavutil", "-lswscale"]),
     ):
         output = destination / name
         run([*common, tools / source, "-lSDL2", "-lavformat", *deps, "-o", output])
@@ -498,7 +498,7 @@ def prepare_gpu_firmware(root: Path, work: Path, *, include_wcnss=False):
                 raise RuntimeError("Conflicting A300 GPU firmware package paths")
             shutil.copyfile(matching[0], output / name)
             files[name] = {"sha256": sha256(output / name), "bytes": (output / name).stat().st_size}
-        licenses = root / "opt/mixos/licenses/gpu-firmware"
+        licenses = root / "opt/diamond/licenses/gpu-firmware"
         licenses.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / "usr/share/doc/firmware-qcom-soc/copyright", licenses / "copyright")
         if include_wcnss:
@@ -520,14 +520,14 @@ def prepare_gpu_firmware(root: Path, work: Path, *, include_wcnss=False):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(matching[0], target)
             target.chmod(0o644)
-            (root / "opt/mixos/wcnss-firmware.sha256").write_text(digest + "\n", encoding="ascii")
+            (root / "opt/diamond/wcnss-firmware.sha256").write_text(digest + "\n", encoding="ascii")
             wifi_report = {"file": relative.as_posix(), "sha256": digest,
                            "bytes": target.stat().st_size, "authenticated_packages": records,
                            "policy": "default 9006W upstream WCNSS when installed; same-device OEM NV; hardware PAS authentication required"}
-            (root / "opt/mixos/wcnss-firmware.json").write_text(json.dumps(wifi_report, indent=2) + "\n")
+            (root / "opt/diamond/wcnss-firmware.json").write_text(json.dumps(wifi_report, indent=2) + "\n")
     report = {"files": files, "authenticated_packages": records,
               "purpose": "Adreno 3xx command processor; no modem or per-device NV substitution; WCNSS has its own optional receipt"}
-    (root / "opt/mixos/gpu-firmware.json").write_text(json.dumps(report, indent=2) + "\n")
+    (root / "opt/diamond/gpu-firmware.json").write_text(json.dumps(report, indent=2) + "\n")
     return report
 
 
@@ -680,7 +680,7 @@ def runtime_inventory(root: Path):
 def validated_wcnss_image(root: Path):
     """Distinguish the one authenticated DSP image from userspace executables."""
     image = root / "usr/lib/firmware/qcom/apq8016/wcnss.mbn"
-    receipt = root / "opt/mixos/wcnss-firmware.sha256"
+    receipt = root / "opt/diamond/wcnss-firmware.sha256"
     if not os.path.lexists(image) and not os.path.lexists(receipt):
         return None
     if (not image.is_file() or image.is_symlink() or image.stat().st_mode & 0o111
@@ -704,7 +704,7 @@ def validate_runtime(root: Path, *, staged_wine32=False):
     for name in ("phone.py", "network.py", "alice.py", "notifications.py", "wifi_service.py", "services.py", "device_api.py", "touchui.py", "comms_ui.py", "audio.py", "dhcp-hook.sh",
                  "sim_contacts.py", "sim_uim.py", "sim_prepare.py", "sim_records.py", "contact_transfer.py", "contact_ui.py",
                  "modem_diagnostics.py"):
-        if not (root / "opt/mixos/libexec" / name).is_file():
+        if not (root / "opt/diamond/libexec" / name).is_file():
             raise RuntimeError(f"Native application/service source missing: {name}")
     if not (root / "etc/dbus-1/system.d/org.diamond.Services1.conf").is_file():
         raise RuntimeError("Native application D-Bus service policy is missing")
@@ -779,7 +779,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         usb_debug = compile_usb_debug(sdk, root, cross_compile)
         # Stage the same pinned stand-alone ARMhf executable as J36. This
         # private app root will be part of the sealed ext4 image, not initramfs.
-        sevenzip_notices = root / "opt/mixos/licenses/7zip"
+        sevenzip_notices = root / "opt/diamond/licenses/7zip"
         run(["python3", HERE.parent / "common/prepare-sevenzip.py",
              "--cache", shared / "sevenzip", "--bin-dir", root / "usr/bin",
              "--notice-dir", sevenzip_notices])
@@ -797,7 +797,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         if wine32:
             run(["python3", HERE.parent / "common/stage-wine32.py",
                  "--work", shared / "wine32", "--apps-root", root])
-        box86_license = root / "opt/mixos/licenses/box86"
+        box86_license = root / "opt/diamond/licenses/box86"
         box86_license.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / "apps/box86/LICENSE", box86_license / "LICENSE")
         run(["python3", HERE.parent / "common/build-android-runtime.py",
@@ -820,7 +820,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
             run(["mkfs.fat", "-F", "32", "-n", "DIAMOND", image])
             with template.open("wb") as file:
                 subprocess.run(["gzip", "-n", "-c", image], stdout=file, check=True)
-        camera = root / "opt/mixos/bin/diamond-camera.py"
+        camera = root / "opt/diamond/bin/diamond-camera.py"
         camera.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(HERE.parent / "common/diamond-camera.py", camera)
         camera.chmod(0o644)
@@ -841,7 +841,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "display": "private Xvfb/XTest; dashboard composites XWD below its landscape title bar",
               "rendering": "Applications: private Xvfb software bridge. Dashboard/spinner: native Freedreno EGL/GBM/KMS worker, hardware renderer checked at runtime.",
               "gpu_renderer_sha256": sha256(gpu_renderer), "gpu_firmware": gpu_firmware,
-              "wcnss_firmware": json.loads((final / "opt/mixos/wcnss-firmware.json").read_text()),
+              "wcnss_firmware": json.loads((final / "opt/diamond/wcnss-firmware.json").read_text()),
               "applications": ["openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)", "Box86 Apps (Linux i386)"],
               "box86_payload_sha256": sha256(final / "usr/bin/box86"),
               "wine32_staged": wine32,
@@ -849,7 +849,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "usb_debug_sha256": usb_debug_sha256,
               "native_apps_uid": 1000, "external_apps_uid": 65534,
               "system_bus_activation": "explicit supervised services; packaged authorization policies retained; no setuid activation helper",
-              "certificate_paths": json.loads((final / "opt/mixos/certificate-paths.json").read_text()),
+              "certificate_paths": json.loads((final / "opt/diamond/certificate-paths.json").read_text()),
               "project_sources": {p.relative_to(HERE).as_posix(): sha256(p) for p in
                                   sorted([HERE / "runtime/app-supervisor.c", HERE / "runtime/app-input.c", HERE / "runtime/gpu-render.c",
                                           *(HERE / "applications").glob("*.py"),

@@ -26,21 +26,21 @@ class AppsMountTests(unittest.TestCase):
             raise unittest.SkipTest("Go is required to test the actual native verifier")
         cls.tools = tempfile.TemporaryDirectory(prefix="diamond-apps-native-")
         cls.addClassCleanup(cls.tools.cleanup)
-        cls.helper = Path(cls.tools.name) / "mixos-target"
+        cls.helper = Path(cls.tools.name) / "diamond-target"
         subprocess.run(["go", "build", "-o", str(cls.helper), "."],
                        cwd=BOARD / "target-tools", check=True, timeout=120)
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="diamond-apps-fixture-")
         self.root = Path(self.temporary.name)
-        for name in ("etc", "dev", "proc", "run", "sbin", "opt/mixos/bin", "sys/class/block"):
+        for name in ("etc", "dev", "proc", "run", "sbin", "opt/diamond/bin", "sys/class/block"):
             (self.root / name).mkdir(parents=True)
         (self.root / "diamond-apps-mount-fixture-v1").touch()
         (self.root / "proc/mounts").write_text("")
-        self.fallback = self.root / "opt/mixos/bin/dashboard"
+        self.fallback = self.root / "opt/diamond/bin/dashboard"
         self.fallback.write_text("embedded fallback remains available\n")
         self.calls = self.root / "calls.jsonl"
-        helper = self.root / "sbin/mixos-target"
+        helper = self.root / "sbin/diamond-target"
         helper.write_text(f"""#!{sys.executable}
 import json, os, sys
 with open({str(self.calls)!r}, 'a') as stream:
@@ -61,7 +61,7 @@ os.execv({str(self.helper)!r}, [{str(self.helper)!r}, *sys.argv[1:]])
 """)
         helper.chmod(0o755)
         self.image = self.root / "image-content"
-        for name in ("etc", "opt/mixos/bin", "opt/mixos/share"):
+        for name in ("etc", "opt/diamond/bin", "opt/diamond/share"):
             (self.image / name).mkdir(parents=True)
         self.release_id = "a" * 64
         self.uuid = "12345678-90ab-cdef-1234-567890abcdef"
@@ -69,13 +69,13 @@ os.execv({str(self.helper)!r}, [{str(self.helper)!r}, *sys.argv[1:]])
             "etc/diamond-apps-release": self.release_id + "\n",
             "etc/diamond-apps-board": "alcatel-pixi7\n",
             "etc/diamond-apps-kernel": "b" * 64 + "\n",
-            "opt/mixos/bin/dashboard": "verified dashboard fixture\n",
-            "opt/mixos/bin/mixos-target": "verified recovery helper fixture\n",
-            "opt/mixos/share/ordinary file.txt": "a normal filename may contain a space\n",
+            "opt/diamond/bin/dashboard": "verified dashboard fixture\n",
+            "opt/diamond/bin/diamond-target": "verified recovery helper fixture\n",
+            "opt/diamond/share/ordinary file.txt": "a normal filename may contain a space\n",
         }.items():
             (self.image / name).write_text(data)
-        for name in ("dashboard", "mixos-target"):
-            (self.image / "opt/mixos/bin" / name).chmod(0o755)
+        for name in ("dashboard", "diamond-target"):
+            (self.image / "opt/diamond/bin" / name).chmod(0o755)
         self.config = {
             "board": "alcatel-pixi7", "architecture": "arm", "start_sector": "1048576",
             "num_sectors": "2097152", "filesystem_uuid": self.uuid,
@@ -96,8 +96,8 @@ with open(root / 'calls.jsonl', 'a') as stream:
     stream.write(json.dumps([applet, *args]) + '\\n')
 mounts = root / 'proc/mounts'
 device = root / ('dev/dm-0' if (root/'dev/dm-0').exists() else 'dev/mmcblk0p25')
-staging = root / 'run/mixos-apps'
-target = root / 'opt/mixos'
+staging = root / 'run/diamond-apps'
+target = root / 'opt/diamond'
 def add_mount(path, options):
     mounts.write_text(mounts.read_text() + f'{{device}} {{path}} ext4 {{options}} 0 0\\n')
 def remove_mount(path):
@@ -108,19 +108,19 @@ if applet == 'mount':
         if os.environ.get('FAKE_VERITY_MOUNT_FAIL'): sys.exit(47)
         shutil.copytree(root / 'image-content', staging, symlinks=True, dirs_exist_ok=True)
         special = os.environ.get('FAKE_POST_MOUNT_SPECIAL', '')
-        extra = staging / 'opt/mixos/bin/unexpected'
+        extra = staging / 'opt/diamond/bin/unexpected'
         if special == 'hardlink':
-            os.link(staging / 'opt/mixos/bin/dashboard', extra)
+            os.link(staging / 'opt/diamond/bin/dashboard', extra)
         elif special == 'fifo':
             os.mkfifo(extra)
         add_mount(staging, os.environ.get('FAKE_INITIAL_OPTIONS', 'ro,noload,nodev,nosuid'))
         sys.exit(0)
-    if args == ['-o', 'bind', str(staging / 'opt/mixos'), str(target)]:
+    if args == ['-o', 'bind', str(staging / 'opt/diamond'), str(target)]:
         if os.environ.get('FAKE_FAIL_BIND'):
             sys.exit(47)
         add_mount(target, 'ro,nodev,nosuid')
         sys.exit(0)
-    if args == ['-o', 'remount,bind,ro,nodev,nosuid', str(staging / 'opt/mixos'), str(target)]:
+    if args == ['-o', 'remount,bind,ro,nodev,nosuid', str(staging / 'opt/diamond'), str(target)]:
         if os.environ.get('FAKE_FAIL_REMOUNT'):
             sys.exit(47)
         remove_mount(target)
@@ -152,7 +152,7 @@ if applet == 'sleep':
 if applet == 'rm':
     assert args[0] == '-rf' and len(args) == 2, args
     assert pathlib.Path(args[1]).parent == root / 'run', args
-    assert pathlib.Path(args[1]).name.startswith('mixos-apps-check.'), args
+    assert pathlib.Path(args[1]).name.startswith('diamond-apps-check.'), args
 commands = {commands!r}
 if applet not in commands or commands[applet] is None:
     raise SystemExit('Unexpected applet in fixture: ' + applet)
@@ -172,7 +172,7 @@ os.execv(command[0], command)
         self.temporary.cleanup()
 
     def write_config(self):
-        (self.root / "etc/mixos-apps.conf").write_text(
+        (self.root / "etc/diamond-apps.conf").write_text(
             "".join(f"{key}={value}\n" for key, value in self.config.items()))
 
     def rebuild_manifest(self, text=None):
@@ -227,10 +227,10 @@ os.execv(command[0], command)
         self.assertEqual(self.fallback.read_text(), "embedded fallback remains available\n")
 
     def test_portable_layout_gate_runs_before_any_mount_and_failure_keeps_fallback(self):
-        (self.root / "etc/mixos").mkdir()
-        (self.root / "etc/mixos/device-layout.json").write_text("layout checked by the helper fixture\n")
+        (self.root / "etc/diamond").mkdir()
+        (self.root / "etc/diamond/device-layout.json").write_text("layout checked by the helper fixture\n")
         (self.root / "sbin").mkdir(exist_ok=True)
-        helper = self.root / "sbin/mixos-target"
+        helper = self.root / "sbin/diamond-target"
         helper.write_text("#!/bin/sh\n[ \"$1\" = layout-check ] || exit 91\nexit 73\n")
         helper.chmod(0o755)
         result = self.run_helper()
@@ -246,11 +246,11 @@ os.execv(command[0], command)
         self.assertEqual(len(mounts), 3, calls)
         self.assertEqual(mounts[0][1:5], ["-t", "ext4", "-o", "ro,noload,nodev,nosuid"])
         self.assertEqual(mounts[1][1:3], ["-o", "bind"])
-        checksum = ["apps-verify", str(self.root / "run/mixos-apps"), self.release_id, self.config["manifest_sha256"]]
+        checksum = ["apps-verify", str(self.root / "run/diamond-apps"), self.release_id, self.config["manifest_sha256"]]
         self.assertLess(calls.index(checksum), calls.index(mounts[1]))
         self.assertFalse(any(call[0] == "umount" for call in calls))
         self.assertEqual(len((self.root / "proc/mounts").read_text().splitlines()), 2)
-        self.assertEqual(list((self.root / "run").glob("mixos-apps-check.*")), [])
+        self.assertEqual(list((self.root / "run").glob("diamond-apps-check.*")), [])
 
     def enable_verity(self):
         self.config.update(verity_data_blocks="129", verity_root_hash="c"*64, verity_salt="d"*64)
@@ -326,7 +326,7 @@ os.execv(command[0], command)
         self.assertEqual(len(self.mounts()), 3)
 
     def test_invalid_config_is_data_and_never_sourced(self):
-        original = (self.root / "etc/mixos-apps.conf").read_text()
+        original = (self.root / "etc/diamond-apps.conf").read_text()
         variants = [original.replace("architecture=arm", "architecture=arm64"),
                     original.replace("board=alcatel-pixi7", "board=j36-ultra"),
                     original.replace("start_sector=1048576", "start_sector=01048576"),
@@ -335,7 +335,7 @@ os.execv(command[0], command)
                     original + f"$(touch {self.root}/should-not-exist)=value\n"]
         for text in variants:
             with self.subTest(text=text):
-                (self.root / "etc/mixos-apps.conf").write_text(text)
+                (self.root / "etc/diamond-apps.conf").write_text(text)
                 self.assert_failed_without_mount(self.run_helper())
         self.assertFalse((self.root / "should-not-exist").exists())
 
@@ -362,7 +362,7 @@ os.execv(command[0], command)
 
     def test_device_wait_is_bounded_to_five_seconds(self):
         (self.root / "sys/class/block/mmcblk0p25").unlink()
-        result = self.run_helper(MIXOS_APPS_TEST_WAIT="5")
+        result = self.run_helper(DIAMOND_APPS_TEST_WAIT="5")
         self.assert_failed_without_mount(result)
         self.assertEqual(sum(call[0] == "sleep" for call in self.read_calls()), 5)
 
@@ -382,7 +382,7 @@ os.execv(command[0], command)
         self.assert_failed_after_readonly_mount(self.run_helper())
 
     def test_modified_apps_file_fails_before_bind(self):
-        (self.image / "opt/mixos/bin/dashboard").write_text("changed after packaging\n")
+        (self.image / "opt/diamond/bin/dashboard").write_text("changed after packaging\n")
         result = self.run_helper()
         self.assert_failed_after_readonly_mount(result)
         self.assertIn("Apps file checksum verification failed", result.stdout)
@@ -396,10 +396,10 @@ os.execv(command[0], command)
 
     def test_manifest_paths_cannot_escape_or_omit_metadata(self):
         original = (self.image / "etc/diamond-apps.sha256").read_text()
-        variants = [original.replace("opt/mixos/bin/dashboard", "opt/mixos/../outside"),
-                    original.replace("opt/mixos/bin/dashboard", "/opt/mixos/bin/dashboard"),
-                    original.replace("opt/mixos/bin/dashboard", "opt/mixos/./bin/dashboard"),
-                    original.replace("opt/mixos/bin/dashboard", "etc/unexpected"),
+        variants = [original.replace("opt/diamond/bin/dashboard", "opt/diamond/../outside"),
+                    original.replace("opt/diamond/bin/dashboard", "/opt/diamond/bin/dashboard"),
+                    original.replace("opt/diamond/bin/dashboard", "opt/diamond/./bin/dashboard"),
+                    original.replace("opt/diamond/bin/dashboard", "etc/unexpected"),
                     original + original.splitlines()[0] + "\n",
                     "\n".join(row for row in original.splitlines() if "etc/diamond-apps-board" not in row) + "\n"]
         for text in variants:
@@ -413,7 +413,7 @@ os.execv(command[0], command)
                 self.assertFalse(any(call[:3] == ["mount", "-o", "bind"] for call in self.read_calls()))
 
     def test_symlink_apps_are_not_followed_or_bound(self):
-        (self.image / "opt/mixos/bin/alias").symlink_to("dashboard")
+        (self.image / "opt/diamond/bin/alias").symlink_to("dashboard")
         result = self.run_helper()
         self.assert_failed_after_readonly_mount(result)
         self.assertIn("unsupported link", result.stdout)
@@ -429,13 +429,13 @@ os.execv(command[0], command)
                 self.assertEqual((self.root / "proc/mounts").read_text(), "")
 
     def test_unmanifested_apps_file_is_not_activated(self):
-        (self.image / "opt/mixos/bin/extra").write_text("not included in the release manifest\n")
+        (self.image / "opt/diamond/bin/extra").write_text("not included in the release manifest\n")
         result = self.run_helper()
         self.assert_failed_after_readonly_mount(result)
         self.assertIn("does not cover exactly", result.stdout)
 
     def test_newline_filename_cannot_impersonate_manifest_rows(self):
-        (self.image / "opt/mixos/bin/first\nsecond").write_text("not a valid manifest name\n")
+        (self.image / "opt/diamond/bin/first\nsecond").write_text("not a valid manifest name\n")
         result = self.run_helper()
         self.assert_failed_after_readonly_mount(result)
         self.assertIn("unsupported filename", result.stdout)
@@ -450,8 +450,8 @@ os.execv(command[0], command)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(self.mounts()), 3)
         unmounts = [call for call in self.read_calls() if call[0] == "umount"]
-        self.assertEqual(unmounts, [["umount", str(self.root / "opt/mixos")],
-                                   ["umount", str(self.root / "run/mixos-apps")]])
+        self.assertEqual(unmounts, [["umount", str(self.root / "opt/diamond")],
+                                   ["umount", str(self.root / "run/diamond-apps")]])
         self.assertEqual((self.root / "proc/mounts").read_text(), "")
         self.assertEqual(self.fallback.read_text(), "embedded fallback remains available\n")
 

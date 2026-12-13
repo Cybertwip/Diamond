@@ -7,7 +7,7 @@ use std::{
 };
 use super::input::Touch;
 
-const SESSION_ROOT: &str = "/run/mixos-app/session";
+const SESSION_ROOT: &str = "/run/diamond-app/session";
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const O_NOFOLLOW: i32 = 0x20000;
 extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
@@ -127,8 +127,8 @@ impl Session {
             log = OpenOptions::new().create_new(true).append(true).mode(0o600)
                 .custom_flags(O_NOFOLLOW).open("/run/diagnostics/apps-runtime.log")?;
         }
-        writeln!(log, "mixos-app: starting {id} ({width}x{height})")?;
-        let mut command = Command::new("/sbin/mixos-app");
+        writeln!(log, "diamond-app: starting {id} ({width}x{height})")?;
+        let mut command = Command::new("/sbin/diamond-app");
         command.arg("launch").arg(id);
         if let Some(path) = path { command.arg(path); }
         let child = command.arg("--width").arg(width.to_string()).arg("--height").arg(height.to_string())
@@ -138,7 +138,7 @@ impl Session {
     }
 
     pub fn spawn_debug(id:&str,args:&[String],width:usize,height:usize,output:Output)->io::Result<Self> {
-        let mut child=Command::new("/sbin/mixos-app")
+        let mut child=Command::new("/sbin/diamond-app")
             .args(["debug-launch",id,&width.to_string(),&height.to_string(),"--"])
             .args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .process_group(0).spawn()?;

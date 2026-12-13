@@ -9,16 +9,16 @@ SYS=${DIAMOND_SYS_ROOT:-/sys}
 DEV=${DIAMOND_DEV_ROOT:-/dev}
 PROC=${DIAMOND_PROC_ROOT:-/proc}
 RUNTIME=${DIAMOND_RUN_ROOT:-/run}
-RUN=$RUNTIME/mixos-data
-VOLUME=$RUNTIME/mixos-data-volume
-PROFILE=${DIAMOND_STORAGE_PROFILE:-/etc/mixos/storage-profile.conf}
+RUN=$RUNTIME/diamond-data
+VOLUME=$RUNTIME/diamond-data-volume
+PROFILE=${DIAMOND_STORAGE_PROFILE:-/etc/diamond/storage-profile.conf}
 MOUNTS=$PROC/self/mountinfo
 BOUND=
 VOLUME_OWNED=no
 COMMITTED=no
 PERSISTENT='{"persistent":true,"kind":"ext4","directory":"userdata/Diamond","original_files_preserved":true}'
 
-log() { printf 'mixos-storage: %s\n' "$*" >&2; }
+log() { printf 'diamond-storage: %s\n' "$*" >&2; }
 number() { case "$1" in ''|0*|*[!0-9]*|???????????*) return 1;; esac; [ "$1" -gt 0 ]; }
 plain_directory() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -d "$1" ]; }; }
 mounted() { "$BB" awk -v p="$1" '$5==p {found=1} END {exit !found}' "$MOUNTS"; }
@@ -55,14 +55,14 @@ trap on_exit EXIT
 unavailable() {
     log "$1; existing mount/state was preserved"
     printf '{"persistent":false,"kind":"unavailable","reason":"%s"}\n' "$1" >"$RUN/status.json"
-    printf 'unavailable\n' >"$RUNTIME/mixos-storage-kind"
+    printf 'unavailable\n' >"$RUNTIME/diamond-storage-kind"
     return 1
 }
 fallback() {
     if ! rollback; then unavailable 'persistent mount rollback failed'; return 1; fi
     log "$1; using temporary RAM data"
     printf '{"persistent":false,"kind":"ram","reason":"%s"}\n' "$1" >"$RUN/status.json"
-    printf 'ram\n' >"$RUNTIME/mixos-storage-kind"
+    printf 'ram\n' >"$RUNTIME/diamond-storage-kind"
 }
 directories() {
     directory_base=$1
@@ -107,7 +107,7 @@ prepare_paths() {
     "$BB" chmod 755 "$RUN"
     # A repeated start/stop must never chmod the mounted Android userdata root.
     if ! mounted "$VOLUME"; then "$BB" chmod 700 "$VOLUME"; fi
-    for marker_path in "$RUN/status.json" "$RUN/volume-device" "$RUNTIME/mixos-storage-kind"; do
+    for marker_path in "$RUN/status.json" "$RUN/volume-device" "$RUNTIME/diamond-storage-kind"; do
         [ ! -L "$marker_path" ] && { [ ! -e "$marker_path" ] || [ -f "$marker_path" ]; } || return 1
     done
 }
@@ -115,11 +115,11 @@ start() {
     prepare_paths || return 1
     if [ -f "$RUN/status.json" ]; then
         if [ "$("$BB" cat "$RUN/status.json")" = "$PERSISTENT" ] && current_persistent_mounts &&
-           [ "$("$BB" cat "$RUNTIME/mixos-storage-kind" 2>/dev/null)" = emmc ]; then
+           [ "$("$BB" cat "$RUNTIME/diamond-storage-kind" 2>/dev/null)" = emmc ]; then
             return 0
         fi
         if ! any_mount && "$BB" grep -Fq '"kind":"ram"' "$RUN/status.json" &&
-           [ "$("$BB" cat "$RUNTIME/mixos-storage-kind" 2>/dev/null)" = ram ]; then return 0; fi
+           [ "$("$BB" cat "$RUNTIME/diamond-storage-kind" 2>/dev/null)" = ram ]; then return 0; fi
         unavailable 'storage marker does not match owned mounts'; return 1
     fi
     if any_mount; then unavailable 'pre-existing storage mount'; return 1; fi
@@ -154,7 +154,7 @@ start() {
     case "$LAYOUT_MODE" in
         model-crc)
             [ -z "$GPT_SHA256" ] || { fallback 'model profile contains unit GPT hash'; return; }
-            "$BB" timeout 15 /sbin/mixos-target layout-check || { fallback 'live model GPT validation failed'; return; }
+            "$BB" timeout 15 /sbin/diamond-target layout-check || { fallback 'live model GPT validation failed'; return; }
             ;;
         '')
             [ "${#GPT_SHA256}" = 64 ] || { fallback 'invalid GPT hash'; return; }
@@ -210,7 +210,7 @@ start() {
     done
     printf '%s\n' "$block" >"$RUN/volume-device"
     printf '%s\n' "$PERSISTENT" >"$RUN/status.json"
-    printf 'emmc\n' >"$RUNTIME/mixos-storage-kind"
+    printf 'emmc\n' >"$RUNTIME/diamond-storage-kind"
     COMMITTED=yes
     log 'using only userdata/Diamond for app data; no filesystem was formatted'
 }
@@ -239,4 +239,4 @@ stop() {
     "$BB" rm -f "$RUN/volume-device"
     fallback 'persistent storage stopped'
 }
-case "${1:-}" in start) start;; stop) stop;; *) log 'usage: mixos-storage start|stop'; exit 2;; esac
+case "${1:-}" in start) start;; stop) stop;; *) log 'usage: diamond-storage start|stop'; exit 2;; esac

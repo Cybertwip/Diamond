@@ -41,10 +41,10 @@ class USBConsoleTests(unittest.TestCase):
                                 "*) printf 'Unexpected applet in fake-hardware test: %s\\n' \"$1\" >&2; exit 99 ;;\n"
                                 "esac\n")
         self.busybox.chmod(0o755)
-        self.env = {**os.environ, "MIXOS_SYSFS_ROOT": str(self.root / "sys"),
-                    "MIXOS_DEV_ROOT": str(self.device), "MIXOS_RUN_ROOT": str(self.runtime),
-                    "MIXOS_BUSYBOX": str(self.busybox), "MIXOS_USB_TTY_WAIT": "0",
-                    "MIXOS_USB_CONSOLE": "on"}
+        self.env = {**os.environ, "DIAMOND_SYSFS_ROOT": str(self.root / "sys"),
+                    "DIAMOND_DEV_ROOT": str(self.device), "DIAMOND_RUN_ROOT": str(self.runtime),
+                    "DIAMOND_BUSYBOX": str(self.busybox), "DIAMOND_USB_TTY_WAIT": "0",
+                    "DIAMOND_USB_CONSOLE": "on"}
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -69,7 +69,7 @@ class USBConsoleTests(unittest.TestCase):
 
     def test_explicit_disable_makes_no_changes(self):
         before = self.snapshot()
-        result = self.run_helper("--configure-only", MIXOS_USB_CONSOLE="off")
+        result = self.run_helper("--configure-only", DIAMOND_USB_CONSOLE="off")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.snapshot(), before)
         self.assertIn("left unchanged", result.stdout)
@@ -109,7 +109,7 @@ class USBConsoleTests(unittest.TestCase):
 
     def test_invalid_arguments_and_wait_limit_do_not_change_usb(self):
         before = self.snapshot()
-        for args, env in [(["--unexpected"], {}), (["--configure-only"], {"MIXOS_USB_TTY_WAIT": "61"})]:
+        for args, env in [(["--unexpected"], {}), (["--configure-only"], {"DIAMOND_USB_TTY_WAIT": "61"})]:
             result = self.run_helper(*args, **env)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(self.snapshot(), before)

@@ -11,7 +11,7 @@ static executable is installed as `7zz` with a relative `7z` alias.
 | Board | Native executable in a complete firmware release |
 | --- | --- |
 | J36 Ultra | `/usb/system/bin/7zz` on the read-only apps volume; `/usb/system/bin/7z` is also available to a shell on that system |
-| Pixi 7 | `/opt/mixos/runtime/usr/bin/7zz` on the verified apps volume. A tiny `/bin/7zz` BusyBox-shell shim and `/bin/7z` link forward to it |
+| Pixi 7 | `/opt/diamond/runtime/usr/bin/7zz` on the verified apps volume. A tiny `/bin/7zz` BusyBox-shell shim and `/bin/7z` link forward to it |
 
 This is an external command next to BusyBox, not a new BusyBox applet. Only
 the tiny Pixi shell forwarder touches its ramdisk; the binary, source

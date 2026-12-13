@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-use mixos_j36::{layout, library, virtua};
+use diamond_j36::{layout, library, virtua};
 use std::{
     fs::File, io::{self, BufRead, BufReader, Read, Write}, net::{TcpListener,TcpStream,UdpSocket},
     os::{fd::AsRawFd,unix::{fs::{FileExt,MetadataExt},process::CommandExt}}, path::Path, process::Command,
@@ -32,7 +32,7 @@ fn prepared(original:&mut Source, path:&Path, shared:bool)->Option<(std::path::P
     let mut source=Source::open(&alternate,shared).ok()?;
     let mut box_data=[0;40];
     if source.read_at(&mut box_data,source.size().checked_sub(40)?).ok()?!=40 ||
-        box_data[..24]!=*b"\0\0\0\x28freeMixOS preview v1" ||
+        box_data[..24]!=*b"\0\0\0\x28freeDiamond media v1" ||
         box_data[24..32]!=original.size().to_le_bytes() { return None; }
     let mut bytes=[0;4096];
     let n=original.size().min(bytes.len() as u64) as usize;
@@ -50,7 +50,7 @@ mod tests {
     use super::*;
     #[test]
     fn prepared_movie_must_match_the_selected_source() {
-        let dir=std::env::temp_dir().canonicalize().unwrap().join(format!("mixos-preview-{}",std::process::id()));
+        let dir=std::env::temp_dir().canonicalize().unwrap().join(format!("diamond-preview-{}",std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         struct Cleanup(std::path::PathBuf);
         impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
@@ -59,7 +59,7 @@ mod tests {
         let alternate=dir.join("movie-j36.mp4");
         std::fs::write(&name,b"abc").unwrap();
         let mut original=Source::open(&name,false).unwrap();
-        let mut tag=b"\0\0\0\x28freeMixOS preview v1".to_vec();
+        let mut tag=b"\0\0\0\x28freeDiamond media v1".to_vec();
         tag.extend_from_slice(&3u64.to_le_bytes());
         let hash=b"abcabcabc".iter().fold(0xcbf29ce484222325u64,|h,b|(h^u64::from(*b)).wrapping_mul(0x100000001b3));
         tag.extend_from_slice(&hash.to_le_bytes());

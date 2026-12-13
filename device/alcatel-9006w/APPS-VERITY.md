@@ -6,7 +6,7 @@ Linux dm-verity format-1 SHA-256 tree on the existing system partition. The
 on-disk superblock, and starts immediately after the filesystem. Zero padding
 after the tree rounds the flash file to a whole MiB; it is not mapped as data
 or part of the hash tree and is checked by the offline verifier. The trusted
-boot ramdisk's `/etc/mixos-apps.conf` pins the data block count, root digest,
+boot ramdisk's `/etc/diamond-apps.conf` pins the data block count, root digest,
 salt, filesystem UUID, release identity, and captured partition geometry.
 
 ## Build and installation
@@ -50,7 +50,7 @@ Offline image verification (regular image or exact regular readback file):
 
 ```sh
 python3 device/alcatel-9006w/apps_verity.py verify \
-  build/package/arm/alcatel-pixi7/mixos-apps.img \
+  build/package/arm/alcatel-pixi7/diamond-apps.img \
   build/reports/arm/alcatel-pixi7/apps-runtime.conf
 ```
 
@@ -58,9 +58,9 @@ Explicit maintenance/recovery file-inventory verification on an already
 verified mount, if requested:
 
 ```sh
-release=$(/bin/busybox sed -n 's/^release_id=//p' /etc/mixos-apps.conf)
-manifest=$(/bin/busybox sed -n 's/^manifest_sha256=//p' /etc/mixos-apps.conf)
-/sbin/mixos-target apps-verify /run/mixos-apps "$release" "$manifest"
+release=$(/bin/busybox sed -n 's/^release_id=//p' /etc/diamond-apps.conf)
+manifest=$(/bin/busybox sed -n 's/^manifest_sha256=//p' /etc/diamond-apps.conf)
+/sbin/diamond-target apps-verify /run/diamond-apps "$release" "$manifest"
 ```
 
 ## Check boot
@@ -68,7 +68,7 @@ manifest=$(/bin/busybox sed -n 's/^manifest_sha256=//p' /etc/mixos-apps.conf)
 ```sh
 cat /run/diagnostics/boot-timing.log
 cat /run/diagnostics/apps.log
-cat /proc/mounts | /bin/busybox grep -E 'mixos-apps|/opt/mixos'
+cat /proc/mounts | /bin/busybox grep -E 'diamond-apps|/opt/diamond'
 for d in /sys/class/block/dm-*; do
     [ -d "$d/dm" ] || continue
     cat "$d/dm/name" "$d/ro" "$d/size"

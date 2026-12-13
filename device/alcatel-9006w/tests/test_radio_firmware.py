@@ -39,7 +39,7 @@ class FirmwareProfile(unittest.TestCase):
         self.assertEqual(part["num_sectors"], 3072)
         self.assertEqual(profile["device_write_operations"], [])
         self.assertIn(f"TUNNING_START={part['start_sector']}\n", render_profile(profile))
-        source = (BOARD / "runtime/mixos-firmware.sh").read_text()
+        source = (BOARD / "runtime/diamond-firmware.sh").read_text()
         self.assertIn('tunning) start=$TUNNING_START; sectors=$TUNNING_SECTORS;;', source)
 
     def test_invalid_geometry_is_rejected_before_rendering(self):
@@ -67,8 +67,8 @@ class FirmwareProfile(unittest.TestCase):
 
 class MachineReadableProfile(unittest.TestCase):
     def test_model_validation_preserves_exit_status_and_silences_success_banner(self):
-        source = (BOARD / "runtime/mixos-firmware.sh").read_text()
-        line = next(line.strip() for line in source.splitlines() if "/sbin/mixos-target layout-check" in line)
+        source = (BOARD / "runtime/diamond-firmware.sh").read_text()
+        line = next(line.strip() for line in source.splitlines() if "/sbin/diamond-target layout-check" in line)
         # Run the exact shell line with an innocuous shim for BusyBox, then
         # simulate a machine-readable result. Never open a real device.
         with tempfile.TemporaryDirectory() as td:
@@ -96,7 +96,7 @@ class FirmwareView(unittest.TestCase):
         shim = self.root / "busybox"
         shim.write_text('#!/bin/sh\nexec "$@"\n')
         shim.chmod(0o755)
-        source = (BOARD / "runtime/mixos-firmware.sh").read_text()
+        source = (BOARD / "runtime/diamond-firmware.sh").read_text()
         # Execute the production functions, but not the hardware entry point.
         source = source.split('\ncase "${1:-start}" in', 1)[0]
         source = source.replace("/sys/module/firmware_class/parameters/path", str(self.firmware_path))
@@ -179,7 +179,7 @@ class FactoryWifiAddress(unittest.TestCase):
         shim = self.root / "busybox"
         shim.write_text('#!/bin/sh\nexec "$@"\n')
         shim.chmod(0o755)
-        source = (BOARD / "runtime/mixos-firmware.sh").read_text().split('\ncase "${1:-start}" in', 1)[0]
+        source = (BOARD / "runtime/diamond-firmware.sh").read_text().split('\ncase "${1:-start}" in', 1)[0]
         source += f'\nBB={shlex.quote(str(shim))}\nRUN={shlex.quote(str(self.run))}\nfactory_wifi_address\n'
         self.script = self.root / "address-test.sh"
         self.script.write_text(source)
@@ -250,14 +250,14 @@ class RemoteprocDiscovery(unittest.TestCase):
             'fi\n'
             + 'exec ' + (shlex.join(command) + ' ' if command else '') + '"$@"\n')
         shim.chmod(0o755)
-        source = (BOARD / "runtime/mixos-firmware.sh").read_text()
+        source = (BOARD / "runtime/diamond-firmware.sh").read_text()
         source = source.split('\ncase "${1:-start}" in', 1)[0]
         source = source.replace("/sys/class/remoteproc", str(self.devices))
         self.runtime = self.root / "app-runtime"
         self.firmware_files = self.root / "firmware/files"
         self.firmware_files.mkdir(parents=True)
-        source = source.replace("/opt/mixos/runtime", str(self.runtime))
-        source = source.replace("RUN=/run/mixos-firmware", "RUN=" + shlex.quote(str(self.firmware_files.parent)))
+        source = source.replace("/opt/diamond/runtime", str(self.runtime))
+        source = source.replace("RUN=/run/diamond-firmware", "RUN=" + shlex.quote(str(self.firmware_files.parent)))
         self.system = self.root / "system"
         self.system.mkdir()
         self.storage_kind = self.root / "storage-kind"
@@ -265,8 +265,8 @@ class RemoteprocDiscovery(unittest.TestCase):
         self.vote_param = self.root / "hold-boot-votes"
         self.legacy_param = self.root / "legacy-nv-header"
         source = source.replace("/sys/module/wcnss_ctrl/parameters/diamond_legacy_nv_header", str(self.legacy_param))
-        source = source.replace("/run/mixos-data/system", str(self.system))
-        source = source.replace("/run/mixos-storage-kind", str(self.storage_kind))
+        source = source.replace("/run/diamond-data/system", str(self.system))
+        source = source.replace("/run/diamond-storage-kind", str(self.storage_kind))
         source = source.replace("/sys/module/qcom_wcnss_pil/parameters/diamond_hold_boot_votes", str(self.vote_param))
         source += f'\nBB={shlex.quote(str(shim))}\nSTATUS={shlex.quote(str(self.status))}\n"$2" "$1"\n'
         self.script = self.root / "discovery-test.sh"
@@ -445,7 +445,7 @@ class RemoteprocDiscovery(unittest.TestCase):
         source = self.runtime / "usr/lib/firmware/qcom/apq8016/wcnss.mbn"
         source.parent.mkdir(parents=True)
         source.write_bytes(b"\x7fELF\x01\x01" + b"fixture" * 20)
-        receipt = self.runtime / "opt/mixos/wcnss-firmware.sha256"
+        receipt = self.runtime / "opt/diamond/wcnss-firmware.sha256"
         receipt.parent.mkdir(parents=True)
         receipt.write_text(hashlib.sha256(source.read_bytes()).hexdigest() + "\n")
         nv = self.firmware_files / "wlan/prima/WCNSS_qcom_wlan_nv.bin"

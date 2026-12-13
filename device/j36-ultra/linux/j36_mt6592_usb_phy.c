@@ -2928,5 +2928,5 @@ static struct platform_driver j36_usb_phy_driver = {
 module_platform_driver(j36_usb_phy_driver);
 
 MODULE_DESCRIPTION("J36 Ultra MT6592 USB 2.0 PHY for drivers/usb/musb");
-MODULE_AUTHOR("MixOS / PowerEngine integration");
+MODULE_AUTHOR("Diamond / PowerEngine integration");
 MODULE_LICENSE("GPL");

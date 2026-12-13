@@ -7,18 +7,18 @@ BB=/bin/busybox
 G=/sys/kernel/config/usb_gadget
 ACM=$G/diamond-9006w
 PC=$G/diamond-pc
-PAD=$G/mixos-pad
+PAD=$G/diamond-pad
 RUN=/run
-REQ=$RUN/mixos-usb-mode-request
-PROCESSING=$RUN/mixos-usb-mode-processing
-STATE=$RUN/mixos-usb-mode-state
-ATTACH=$RUN/mixos-usb-attachment
-ERROR=$RUN/mixos-usb-mode-error
+REQ=$RUN/diamond-usb-mode-request
+PROCESSING=$RUN/diamond-usb-mode-processing
+STATE=$RUN/diamond-usb-mode-state
+ATTACH=$RUN/diamond-usb-attachment
+ERROR=$RUN/diamond-usb-mode-error
 PWR=/sys/class/power_supply/pm8916-usb/online
-RUNTIME=/opt/mixos/runtime
-IMAGE_DIR=$RUN/mixos-data/system/usb-share
+RUNTIME=/opt/diamond/runtime
+IMAGE_DIR=$RUN/diamond-data/system/usb-share
 IMAGE=$IMAGE_DIR/public.img
-LOCAL=$RUN/mixos-usb-share
+LOCAL=$RUN/diamond-usb-share
 PAD_HELPER=$RUNTIME/usr/bin/diamond-gamepad-usb
 UDC=${1:-}
 DEBUG_ALLOWED=${2:-none}
@@ -51,7 +51,7 @@ detach_local() {
     done
 }
 attach_local() {
-    [ "$("$BB" cat "$RUN/mixos-storage-kind" 2>/dev/null)" = emmc ] || return 0
+    [ "$("$BB" cat "$RUN/diamond-storage-kind" 2>/dev/null)" = emmc ] || return 0
     [ -d "$IMAGE_DIR" ] && [ ! -L "$IMAGE_DIR" ] || return 0
     [ "$("$BB" stat -c '%u:%a' "$IMAGE_DIR" 2>/dev/null)" = 0:700 ] || return 1
     [ -f "$IMAGE" ] && [ ! -L "$IMAGE" ] || return 0
@@ -68,8 +68,8 @@ attach_local() {
 }
 
 prepare_image() {
-    [ "$("$BB" cat "$RUN/mixos-storage-kind" 2>/dev/null)" = emmc ] || return 1
-    [ -d "$RUN/mixos-data/system" ] && [ ! -L "$RUN/mixos-data/system" ] || return 1
+    [ "$("$BB" cat "$RUN/diamond-storage-kind" 2>/dev/null)" = emmc ] || return 1
+    [ -d "$RUN/diamond-data/system" ] && [ ! -L "$RUN/diamond-data/system" ] || return 1
     [ ! -L "$IMAGE_DIR" ] || return 1
     "$BB" mkdir -p "$IMAGE_DIR" || return 1
     [ "$("$BB" stat -c '%u:%a' "$IMAGE_DIR" 2>/dev/null)" = 0:700 ] || return 1
@@ -124,7 +124,7 @@ start_pc() {
     "$BB" ln -s "$PC/functions/mass_storage.share" "$PC/configs/c.1/share" &&
     attr "$PC/UDC" "$UDC"
 }
-. /sbin/mixos-usb-debug-mode
+. /sbin/diamond-usb-debug-mode
 
 stop_pad() {
     if [ -n "$PAD_PID" ]; then
@@ -139,11 +139,11 @@ stop_pad() {
         PAD_PID=
     fi
     [ ! -d "$PAD" ] || "$PAD_HELPER" --clean || return 1
-    "$BB" rm -f "$RUN/mixos-usb-touch-pad"
+    "$BB" rm -f "$RUN/diamond-usb-touch-pad"
 }
 start_pad() {
     [ -x "$PAD_HELPER" ] && [ ! -d "$PAD" ] || return 1
-    "$BB" rm -f "$RUN/mixos-usb-touch-pad"
+    "$BB" rm -f "$RUN/diamond-usb-touch-pad"
     "$PAD_HELPER" "$1" "$UDC" DIAMOND9006W touch >>"$RUN/diagnostics/usb-gamepad.log" 2>&1 &
     PAD_PID=$!
     count=0
@@ -203,16 +203,16 @@ shutdown_modes() {
         error "USB mode cleanup incomplete"
     fi
     "$BB" sync
-    "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$STATE" "$RUN/mixos-usb-debug-available"
+    "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$STATE" "$RUN/diamond-usb-debug-available"
 }
 trap 'shutdown_modes; exit 0' INT TERM HUP
 publish "$STATE" standard
-[ "$DEBUG_ALLOWED" != debug ] || publish "$RUN/mixos-usb-debug-available" enabled
+[ "$DEBUG_ALLOWED" != debug ] || publish "$RUN/diamond-usb-debug-available" enabled
 "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$ERROR"
 last=unknown
 stable=0
 local_checked=0
-while [ ! -e "$RUN/mixos-shutdown" ]; do
+while [ ! -e "$RUN/diamond-shutdown" ]; do
     online=$("$BB" cat "$PWR" 2>/dev/null || :)
     case "$online" in
         0|1)
@@ -257,7 +257,7 @@ while [ ! -e "$RUN/mixos-shutdown" ]; do
     fi
     # The USB console can start before the persistent storage service.
     if [ "$local_checked" = 0 ] && [ "$MODE" = standard ] &&
-       [ "$("$BB" cat "$RUN/mixos-storage-kind" 2>/dev/null)" = emmc ]; then
+       [ "$("$BB" cat "$RUN/diamond-storage-kind" 2>/dev/null)" = emmc ]; then
         local_checked=1
         attach_local || error "Public USB share unavailable"
     fi

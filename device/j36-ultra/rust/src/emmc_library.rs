@@ -80,7 +80,7 @@ pub(super) fn public_image() -> io::Result<String> {
                 return Err(io::Error::other("Invalid existing VIRTUA library"));
             }
             if m.len() > public_target + (32 << 20) {
-                sd_library_space::reserve_native_space(&path, public_target, available_bytes(c"/run/mixos-library-card")?)?;
+                sd_library_space::reserve_native_space(&path, public_target, available_bytes(c"/run/diamond-library-card")?)?;
             }
             let image = fs::OpenOptions::new().read(true).write(true).open(&path)?;
             let meta = image.metadata()?;
@@ -89,7 +89,7 @@ pub(super) fn public_image() -> io::Result<String> {
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let available = available_bytes(c"/run/mixos-library-card")?;
+            let available = available_bytes(c"/run/diamond-library-card")?;
             // Keep independent space for native games while a PC owns VIRTUA.
             let bytes = ((available / 2) / 512)
                 .min(u64::from(u32::MAX))
@@ -192,8 +192,8 @@ fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
                     .map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()))
                 .unwrap_or_else(|| "Unnamed SD card".into());
             let token = format!("{identity}\n{label}");
-            fs::write("/run/mixos-sd-offer.tmp", &token)?;
-            fs::rename("/run/mixos-sd-offer.tmp", layout::SD_OFFER)?;
+            fs::write("/run/diamond-sd-offer.tmp", &token)?;
+            fs::rename("/run/diamond-sd-offer.tmp", layout::SD_OFFER)?;
             token
         }
     };
@@ -300,7 +300,7 @@ fn initialize_card(disk: &Path, sequence: &str, sectors: u64) -> io::Result<()> 
             "-E",
             "nodiscard",
             "-L",
-            "MIXOS_SD",
+            "DIAMOND_SD",
             &device,
         ])
         .status()?;
@@ -343,7 +343,7 @@ impl Library {
             let backing = match prepare_public_image().and_then(|path| { prepare_deploy_store()?; Ok(path) }) {
                 Ok(path) => path,
                 Err(error) => {
-                    release_mount(c"/run/mixos-library-card", false)?;
+                    release_mount(c"/run/diamond-library-card", false)?;
                     return Err(error);
                 }
             };
@@ -427,13 +427,13 @@ fn release_mount(target: &std::ffi::CStr, removed: bool) -> io::Result<()> {
 
 fn release(removed: bool, keep_reader: bool) -> io::Result<()> {
     if !keep_reader || !empty_pc_reader() { stop_gadget()?; }
-    release_mount(c"/opt/mixos/volumes/downloads", removed)?;
+    release_mount(c"/opt/diamond/volumes/downloads", removed)?;
     release_mount(c"/share", removed)?;
-    if let Err(error) = release_mount(c"/run/mixos-library-card", removed) {
+    if let Err(error) = release_mount(c"/run/diamond-library-card", removed) {
         if error.raw_os_error() != Some(16) || shutting_down() { return Err(error); }
         // Native SD games can hold the outer ext4 mount across a cable change.
         // The exported FAT and its downloads bind have already been released.
-        release_mount(c"/run/mixos-library-card", true)?;
+        release_mount(c"/run/diamond-library-card", true)?;
     }
     for path in [
         layout::PUBLIC_SD,
@@ -531,6 +531,6 @@ pub fn serve(session: StorageSession) {
     if let Err(error) = release(library.is_some_and(|l| {
         diskseq(&l.source).is_ok_and(|seq| seq != l.diskseq) || !Path::new(&l.source).exists()
     }), keep_reader) {
-        eprintln!("MixOS: releasing public SD: {error}");
+        eprintln!("Diamond: releasing public SD: {error}");
     }
 }

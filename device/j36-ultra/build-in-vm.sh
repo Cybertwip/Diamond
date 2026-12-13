@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-# Copyright (c) 2025-2026 the MixOS project.  MPL-2.0 or GPL-2.0-or-later, at your
+# Copyright (c) 2025-2026 the Diamond project.  MPL-2.0 or GPL-2.0-or-later, at your
 # option; see device/j36-ultra/LICENSE for the full text and for what it does not
 # cover.
 # Incremental J36 Ultra ARMv7 kernel builder. Run inside Ubuntu, normally via
@@ -18,7 +18,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 WORK="${J36_WORK_DIR:-$HOME/j36-ultra-work}"
 # The MVII board sources are vendored in this checkout, so nothing here reaches
 # outside it. They used to be rsynced into the VM from a PowerEngine tree on the
-# host, which made a MixOS build depend on a sibling repository being present.
+# host, which made a Diamond build depend on a sibling repository being present.
 DRIVERS="${J36_DRIVERS_DIR:-$ROOT/device/j36-ultra/mvii-board}"
 # Both boards resolve source through device/common/kernel_source.py. Its moving
 # stable-branch defaults apply unless the shared or legacy override is explicit.
@@ -40,7 +40,7 @@ die() { printf '\n[build-j36-ultra] ERROR: %s\n' "$*" >&2; exit 1; }
 # file settles once instead of something each make call rediscovers.  J36_JOBS
 # overrides it, which is what a machine that has to stay usable while this runs
 # wants:  J36_JOBS=4 ./build-j36-ultra.sh.  Unset, it is the VM's own core count,
-# which is DARKOS_VM_CPUS -- 8 -- unless the operator narrowed that too.
+# which the Diamond builder caps at 8 when creating the VM.
 #
 # It is expanded HERE, natively, and the literal number is what crosses into the
 # armhf chroot.  nproc does work under qemu-arm -- /proc is bound for it, see
@@ -251,11 +251,11 @@ done
 
 # The built-in splash passes scanout ownership to /init over sysfs.
 # Keep the source in the board tree and update the persistent kernel checkout.
-for source in mixos_boot_splash.c j36_splash_diamond.h j36_splash_axes.h; do
+for source in diamond_boot_splash.c j36_splash_diamond.h j36_splash_axes.h; do
     install_kernel_input "$ROOT/device/j36-ultra/linux/$source" "$KERNEL_SRC/init/$source"
 done
-if ! grep -qxF 'obj-y += mixos_boot_splash.o' "$KERNEL_SRC/init/Makefile"; then
-    printf '\nobj-y += mixos_boot_splash.o\n' >> "$KERNEL_SRC/init/Makefile"
+if ! grep -qxF 'obj-y += diamond_boot_splash.o' "$KERNEL_SRC/init/Makefile"; then
+    printf '\nobj-y += diamond_boot_splash.o\n' >> "$KERNEL_SRC/init/Makefile"
 fi
 
 # Input must exist during kernel initialization, before PID 1 and the dashboard.
@@ -362,7 +362,7 @@ for symbol in ARM_ARCH_TIMER HIGH_RES_TIMERS NO_HZ_IDLE; do
     config_y "$symbol"
 done
 
-# ── The black screen between the LK's logo and the MixOS splash ───────────────
+# ── The black screen between the LK's logo and the Diamond splash ───────────────
 #
 # Preserve the LK framebuffer until the animated userspace splash owns it.
 # Kernel diagnostics remain available through the serial console.
@@ -517,7 +517,7 @@ config_m SCSI
 config_m BLK_DEV_SD
 
 # NTFS3, and it is the one filesystem here that is NOT for this card.  Every
-# partition MixOS writes is ext2, vfat or exfat and all three are =y above; this
+# partition Diamond writes is ext2, vfat or exfat and all three are =y above; this
 # is for the disk somebody plugs in, which on any desk with a Windows machine on
 # it is NTFS more often than not.  ntfs3 is the in-tree read-write driver (the old
 # read-only fs/ntfs was deleted in 6.9, so there is no second option), it selects
@@ -537,7 +537,7 @@ config_n NTFS_FS
 config_m NTFS3_FS
 #
 # A dirty volume -- one Windows fast-booted out of rather than shut down -- is
-# refused read-write by design.  mixos-automount handles that by falling back to
+# refused read-write by design.  diamond-automount handles that by falling back to
 # a read-only mount rather than forcing it, which is the difference between a
 # disk you can read and a filesystem with two owners.
 
@@ -753,7 +753,7 @@ config_m SND_DUMMY
 #
 # The rest are dead weight, and named explicitly rather than left to the prune so
 # that the intent survives a kernel bump that renames one of them.  Nothing in the
-# MixOS rootfs opens /dev/dsp or /dev/sequencer.
+# Diamond rootfs opens /dev/dsp or /dev/sequencer.
 for symbol in SND_SUPPORT_OLD_API SND_PCM_OSS SND_MIXER_OSS SND_SEQUENCER \
     SND_VERBOSE_PROCFS SND_DEBUG; do
     config_n "$symbol"
@@ -1014,7 +1014,7 @@ done
 #
 # =y AND NOT =m, which is the opposite of the rule every driver in this file
 # follows.  There is no modprobe on this rootfs: modules are staged into
-# /opt/mixos/j36/<word>/ and busybox-insmodded by /init behind a cmdline word, off
+# /opt/diamond/j36/<word>/ and busybox-insmodded by /init behind a cmdline word, off
 # a partition /init has to find first.  Swap wants to exist before anything has
 # allocated, which is before that search has even started, so the one payload that
 # cannot be a payload is this one.  zram and zsmalloc together are on the order of
@@ -1242,7 +1242,7 @@ fi
 # ZRAM_BACKEND_ZSTD is deliberately NOT asserted.  It is the runtime escape hatch
 # described in the swap section, not a requirement -- a tree that spells it
 # differently should cost the escape hatch and not the build, and section 7 of
-# mixos-log.txt dumps comp_algorithm so the board says which ones it really has.
+# diamond-log.txt dumps comp_algorithm so the board says which ones it really has.
 grep -q '^CONFIG_ZRAM_DEF_COMP="lz4"$' "$CONFIG" || \
     die "CONFIG_ZRAM_DEF_COMP is not \"lz4\" after olddefconfig; zram would come up on lzo-rle, and on a Cortex-A7 the compressor is the whole difference between swap that helps and swap that stalls"
 

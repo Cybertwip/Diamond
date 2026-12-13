@@ -168,8 +168,8 @@ diff --git a/drivers/usb/musb/mediatek.c b/drivers/usb/musb/mediatek.c
  };
  
 +/* J36: set while the controller is unbound. -1 preserves the DT role. */
-+static int mixos_peripheral = -1;
-+module_param(mixos_peripheral, int, 0644);
++static int diamond_peripheral = -1;
++module_param(diamond_peripheral, int, 0644);
 +
 +static void mtk_unregister_usb_phy(void *data)
 +{
@@ -198,8 +198,8 @@ diff --git a/drivers/usb/musb/mediatek.c b/drivers/usb/musb/mediatek.c
  	pdata->platform_ops = &mtk_musb_ops;
  	pdata->mode = usb_get_dr_mode(dev);
 +	if (of_device_is_compatible(np, "mediatek,mt6592-musb") &&
-+	    mixos_peripheral >= 0)
-+		pdata->mode = mixos_peripheral ? USB_DR_MODE_PERIPHERAL : USB_DR_MODE_HOST;
++	    diamond_peripheral >= 0)
++		pdata->mode = diamond_peripheral ? USB_DR_MODE_PERIPHERAL : USB_DR_MODE_HOST;
  
  	if (IS_ENABLED(CONFIG_USB_MUSB_HOST))
  		pdata->mode = USB_DR_MODE_HOST;

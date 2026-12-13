@@ -525,8 +525,8 @@ func TestReadRawToFileResume(t *testing.T) {
 	}
 }
 
-func TestMixOSLKTarget(t *testing.T) {
-	for _, image := range []string{"mixos-lk.img", "mixos-lk-rust.img", "mixos-lk-headless.img", "mixos-lk-stock-recovery.img"} {
+func TestDiamondLKTarget(t *testing.T) {
+	for _, image := range []string{"diamond-lk.img", "diamond-lk-rust.img", "diamond-lk-headless.img", "diamond-lk-stock-recovery.img"} {
 		cfg := config{}
 		if !isJ36LKSlotImagePath(cfg, image) || isLegacyJ36LKSlotImagePath(cfg, image) {
 			t.Fatal("incorrect LK classification")

@@ -30,7 +30,7 @@ func boardTestApps() []byte {
 	binary.LittleEndian.PutUint32(data[1028:1032], 256)
 	binary.LittleEndian.PutUint32(data[1048:1052], 2)
 	binary.LittleEndian.PutUint16(data[1080:1082], 0xef53)
-	copy(data[1144:1160], "MIXOS_APPS")
+	copy(data[1144:1160], "DIAMOND_APPS")
 	return data
 }
 
@@ -43,7 +43,7 @@ type boardFixture struct {
 
 func newBoardFixture(t *testing.T, board string) *boardFixture {
 	t.Helper()
-	f := &boardFixture{root: t.TempDir(), files: map[string][]byte{"boot.img": boardTestBoot(), "mixos-apps.img": boardTestApps()}}
+	f := &boardFixture{root: t.TempDir(), files: map[string][]byte{"boot.img": boardTestBoot(), "diamond-apps.img": boardTestApps()}}
 	f.dir = filepath.Join(f.root, "build/package/arm", board)
 	if err := os.MkdirAll(f.dir, 0700); err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func newBoardFixture(t *testing.T, board string) *boardFixture {
 	for action, item := range map[string]struct {
 		name, partition string
 		start, size     uint64
-	}{"diamond": {"boot.img", bootName, bootStart, bootSize}, "apps": {"mixos-apps.img", appsName, appsStart, appsSize}} {
+	}{"diamond": {"boot.img", bootName, bootStart, bootSize}, "apps": {"diamond-apps.img", appsName, appsStart, appsSize}} {
 		f.release.Images[action] = boardImageRecord{Filename: item.name, SHA256: boardTestHash(f.files[item.name]), SizeBytes: uint64(len(f.files[item.name])), Partition: item.partition, StartSector: item.start, PartitionSectors: item.size, SectorSize: 512}
 	}
 	f.release.Loader.SHA256 = boardTestHash(f.files[f.release.Loader.Filename])
@@ -222,7 +222,7 @@ func TestBoardImageOverrideValidation(t *testing.T) {
 	if err := os.WriteFile(o.imagePath, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareBoardFlash(f.root, o); err == nil || !strings.Contains(err.Error(), "MIXOS_APPS") {
+	if _, err := prepareBoardFlash(f.root, o); err == nil || !strings.Contains(err.Error(), "DIAMOND_APPS") {
 		t.Fatal("renamed apps image escaped label validation", err)
 	}
 	o.action = "diamond"
@@ -290,14 +290,14 @@ func TestBoardRejectsChangedSymlinkOrInvalidImages(t *testing.T) {
 				f.write(t)
 			case "apps-size":
 				action = "apps"
-				binary.LittleEndian.PutUint32(f.files["mixos-apps.img"][1028:1032], 255)
+				binary.LittleEndian.PutUint32(f.files["diamond-apps.img"][1028:1032], 255)
 				image := f.release.Images[action]
 				image.SHA256 = boardTestHash(f.files[image.Filename])
 				f.release.Images[action] = image
 				f.write(t)
 			case "apps-label":
 				action = "apps"
-				f.files["mixos-apps.img"][1144] = 'X'
+				f.files["diamond-apps.img"][1144] = 'X'
 				image := f.release.Images[action]
 				image.SHA256 = boardTestHash(f.files[image.Filename])
 				f.release.Images[action] = image

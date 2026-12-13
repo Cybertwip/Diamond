@@ -44,7 +44,7 @@ class FakeADB:
             pass
         elif args[0] == 'shell' and args[1].endswith('/busybox'):
             return 'armv7l'
-        elif args[0] == 'shell' and args[1].endswith('/mixos-target'):
+        elif args[0] == 'shell' and args[1].endswith('/diamond-target'):
             return json.dumps({'board':'joinet-j13', 'kernel':'3.4.0+', 'flash_enabled':self.status_error})
         elif args != ('reboot',):
             raise AssertionError(args)
@@ -58,7 +58,7 @@ class DeployTests(unittest.TestCase):
         elf = bytearray(64)
         elf[:6] = b'\x7fELF\x01\x01'
         elf[18:20] = b'\x28\x00'
-        for name in ('busybox','mixos-target'):
+        for name in ('busybox','diamond-target'):
             (self.stage/name).write_bytes(elf)
         self.sha_patch = patch.object(j13, 'BUSYBOX_SHA', hashlib.sha256(elf).hexdigest())
         self.sha_patch.start()
@@ -114,7 +114,7 @@ class DeployTests(unittest.TestCase):
         with self.assertRaises(j13.DeploymentError): j13.deploy(a,self.stage,yes=True,reboot=True)
         self.assertNotIn(('reboot',),a.calls)
     def test_bad_local_elf(self):
-        (self.stage/'mixos-target').write_bytes(b'bad')
+        (self.stage/'diamond-target').write_bytes(b'bad')
         a=FakeADB()
         with self.assertRaises(j13.DeploymentError): j13.deploy(a,self.stage,yes=True)
         self.assertFalse(any(c[0]=='push' for c in a.calls))

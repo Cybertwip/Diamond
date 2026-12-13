@@ -3828,7 +3828,7 @@ static int j36_rtc_soc_save(struct j36_pmic *p, int pct)
 }
 
 /* MediaTek RTC_NEW_SPARE1 is the battery-backed upper byte of AL_DOM.
- * The stock RTC map reserves this byte. Use A1..A9 for MixOS locale IDs,
+ * The stock RTC map reserves this byte. Use A1..A9 for Diamond locale IDs,
  * keeping the alarm day and the separate fuel-gauge byte intact.
  * See Android MediaTek mtk_rtc_common.c (android-4.4.4_r3). */
 static ssize_t device_language_show(struct device *dev,
@@ -4460,5 +4460,5 @@ static struct platform_driver j36_pmic_driver = {
 module_platform_driver(j36_pmic_driver);
 
 MODULE_DESCRIPTION("J36 Ultra MT6592 PMIC battery, charger and power-off");
-MODULE_AUTHOR("MixOS / PowerEngine integration");
+MODULE_AUTHOR("Diamond / PowerEngine integration");
 MODULE_LICENSE("GPL");

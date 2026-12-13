@@ -12,9 +12,9 @@ only while developing.
   attachment popup still offers only PC Mode, Charge Only and Gamepad.
   Automatic Standard does not start an unpaired root console on a normal
   full boot. For the old miniterm console, explicitly boot with
-  `mixos.usb_console=on`; that diagnostic boot does not offer paired USB Debug.
-- Run `python3 tools/mixos-debug.py devices --json` then
-  `python3 tools/mixos-debug.py pair`. Compare the pairing prompt to the
+  `diamond.usb_console=on`; that diagnostic boot does not offer paired USB Debug.
+- Run `python3 tools/diamond-debug.py devices --json` then
+  `python3 tools/diamond-debug.py pair`. Compare the pairing prompt to the
   host fingerprint before approving. Use `--port` when more than one board
   is connected.
 
@@ -24,11 +24,11 @@ transport also requires pyserial. Firmware and the app image must match.
 ## APK / ATL
 
 ```sh
-python3 tools/mixos-debug.py install ./demo.apk app-demo
-python3 tools/mixos-debug.py run app-demo --follow
-python3 tools/mixos-debug.py app-status app-demo --json
-python3 tools/mixos-debug.py logs app-demo --follow
-python3 tools/mixos-debug.py stop app-demo
+python3 tools/diamond-debug.py install ./demo.apk app-demo
+python3 tools/diamond-debug.py run app-demo --follow
+python3 tools/diamond-debug.py app-status app-demo --json
+python3 tools/diamond-debug.py logs app-demo --follow
+python3 tools/diamond-debug.py stop app-demo
 ```
 
 `install` stages one APK and waits for the exact supervised guest installer
@@ -44,12 +44,12 @@ format; split sets and other signing formats need a different installer.
 ## Windows / Box86
 
 ```sh
-python3 tools/mixos-debug.py deploy ./demo.exe win-demo
-python3 tools/mixos-debug.py deploy ./portable-folder win-demo --exec bin/demo.exe
-python3 tools/mixos-debug.py run win-demo --follow
-python3 tools/mixos-debug.py app-status win-demo --json
-python3 tools/mixos-debug.py logs win-demo --follow
-python3 tools/mixos-debug.py stop win-demo
+python3 tools/diamond-debug.py deploy ./demo.exe win-demo
+python3 tools/diamond-debug.py deploy ./portable-folder win-demo --exec bin/demo.exe
+python3 tools/diamond-debug.py run win-demo --follow
+python3 tools/diamond-debug.py app-status win-demo --json
+python3 tools/diamond-debug.py logs win-demo --follow
+python3 tools/diamond-debug.py stop win-demo
 ```
 
 This path targets portable **32-bit x86 PE executables** and their adjacent
@@ -74,10 +74,10 @@ use **authorized stock ADB** for supported APKs, without enabling a fake
 MIXDBG endpoint or writing firmware:
 
 ```sh
-python3 tools/mixos-debug.py --stock-j13 install ./demo.apk
-python3 tools/mixos-debug.py --stock-j13 run com.example.demo
-python3 tools/mixos-debug.py --stock-j13 app-status com.example.demo
-python3 tools/mixos-debug.py --stock-j13 stop com.example.demo
+python3 tools/diamond-debug.py --stock-j13 install ./demo.apk
+python3 tools/diamond-debug.py --stock-j13 run com.example.demo
+python3 tools/diamond-debug.py --stock-j13 app-status com.example.demo
+python3 tools/diamond-debug.py --stock-j13 stop com.example.demo
 ```
 
 The helper validates the stock model, build, and kernel before any app

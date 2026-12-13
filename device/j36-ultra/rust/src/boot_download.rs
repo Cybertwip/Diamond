@@ -199,7 +199,7 @@ impl Inputs {
 pub fn check(recovering_runtime: bool, mut status: impl FnMut(&'static str)) -> io::Result<bool> {
     if recovering_runtime { return Ok(false); }
     if !kernel_ready() {
-        eprintln!("MixOS: BROM boot shortcut unavailable: J36 board/reset readiness ABI is absent");
+        eprintln!("Diamond: BROM boot shortcut unavailable: J36 board/reset readiness ABI is absent");
         return Ok(false);
     }
     fs::create_dir_all("/run")?;

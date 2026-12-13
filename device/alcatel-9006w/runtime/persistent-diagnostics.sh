@@ -3,7 +3,7 @@
 # Bounded previous-boot evidence for portable builds. The already validated
 # userdata/Diamond/system bind is the only persistent destination.
 BB=/bin/busybox
-ROOT=/run/mixos-data/system
+ROOT=/run/diamond-data/system
 DIR=$ROOT/diagnostics
 RUN=/run/diagnostics
 umask 077
@@ -12,7 +12,7 @@ safe_file() {
     [ ! -e "$1" ] || { [ -f "$1" ] && [ "$("$BB" stat -c '%u:%h' "$1")" = 0:1 ]; }
 }
 persistent_mount() {
-    [ "$("$BB" cat /run/mixos-storage-kind 2>/dev/null)" = emmc ] &&
+    [ "$("$BB" cat /run/diamond-storage-kind 2>/dev/null)" = emmc ] &&
     "$BB" awk -v p="$ROOT" '
         $5==p { count++; if ($4=="/Diamond/system" && $6 ~ /^rw(,|$)/)
             for(i=7;i<NF;i++) if ($i=="-" && $(i+1)=="ext4") valid++ }
@@ -64,7 +64,7 @@ snapshot() {
             ' "/proc/$dashboard_pid/status"
         fi
         for f in "$RUN"/dashboard-heartbeat "$RUN"/dashboard-startup "$RUN"/dashboard-last-exit \
-                 "$RUN"/dashboard-renderer-policy /run/mixos-gpu-scanout-unconfirmed \
+                 "$RUN"/dashboard-renderer-policy /run/diamond-gpu-scanout-unconfirmed \
                  "$RUN"/gpu-dashboard-phase "$RUN"/gpu-dashboard-startup.json "$RUN"/renderer.json "$RUN"/gpu-frame-timing.json \
                  "$RUN"/dashboard-cpu-timing.json "$RUN"/boot-timing.log "$RUN"/modem-health.json \
                  "$RUN"/services-state.json "$RUN"/diamond.log "$RUN"/usb-mode.log; do
@@ -86,7 +86,7 @@ snapshot() {
     "$BB" sync -d "$DIR/.snapshot.tmp" 2>/dev/null || :
     "$BB" mv -f "$DIR/.snapshot.tmp" "$DIR/current.log"
 }
-while [ ! -e /run/mixos-shutdown ]; do
+while [ ! -e /run/diamond-shutdown ]; do
     snapshot || exit 1
     "$BB" sleep 20
 done

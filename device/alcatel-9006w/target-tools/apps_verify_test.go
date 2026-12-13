@@ -31,7 +31,7 @@ func makeAppsFixture(t *testing.T) (root, release string) {
 	writeAppsFixture(t, root, appsBoard, "alcatel-pixi7\n")
 	writeAppsFixture(t, root, appsKernel, strings.Repeat("b", 64)+"\n")
 	writeAppsFixture(t, root, appsTree+"/bin/dashboard", "dashboard")
-	writeAppsFixture(t, root, appsTree+"/bin/mixos-target", "helper")
+	writeAppsFixture(t, root, appsTree+"/bin/diamond-target", "helper")
 	writeAppsFixture(t, root, appsRuntime+"/usr/lib/lib example.so.1", "library")
 	return root, release
 }

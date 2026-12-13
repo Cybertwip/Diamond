@@ -178,8 +178,8 @@ static bool start_audio(struct audio *a, const char *input, double seek, int str
 }
 static bool pump_audio(struct audio *a, uint64_t *silence, bool buffered) {
     unsigned char buf[16384];
-    const unsigned frame_bytes=sizeof(int16_t)*MIXOS_OUTPUT_CHANNELS;
-    while (!a->eof && SDL_GetQueuedAudioSize(a->device)<MIXOS_OUTPUT_RATE*frame_bytes/2) {
+    const unsigned frame_bytes=sizeof(int16_t)*DIAMOND_OUTPUT_CHANNELS;
+    while (!a->eof && SDL_GetQueuedAudioSize(a->device)<DIAMOND_OUTPUT_RATE*frame_bytes/2) {
         ssize_t n;
         if (*silence) {
             size_t frames=*silence<sizeof buf/frame_bytes ? (size_t)*silence : sizeof buf/frame_bytes;
@@ -200,7 +200,7 @@ static bool pump_audio(struct audio *a, uint64_t *silence, bool buffered) {
         if (SDL_QueueAudio(a->device,buf,(Uint32)n)<0) return false;
         a->bytes+=(uint64_t)n;
     }
-    if (!a->started && buffered && (a->eof || SDL_GetQueuedAudioSize(a->device)>=MIXOS_OUTPUT_RATE*frame_bytes/5)) {
+    if (!a->started && buffered && (a->eof || SDL_GetQueuedAudioSize(a->device)>=DIAMOND_OUTPUT_RATE*frame_bytes/5)) {
         SDL_PauseAudioDevice(a->device,0);a->started=true;
     }
     return true;
@@ -213,12 +213,12 @@ static int fallback(char **argv) {
     perror("Media player"); return 127;
 }
 static struct video_scanout *open_scanout(int width, int height) {
-    const char *value=getenv("MIXOS_VIDEO_SCANOUT_FD");
+    const char *value=getenv("DIAMOND_VIDEO_SCANOUT_FD");
     if (!value) return MAP_FAILED;
     char *end;
     long fd=strtol(value,&end,10);
     bool valid=*value && !*end && fd>=3 && fd<=INT_MAX;
-    unsetenv("MIXOS_VIDEO_SCANOUT_FD");
+    unsetenv("DIAMOND_VIDEO_SCANOUT_FD");
     if (!valid) return MAP_FAILED;
     size_t bytes=video_mapping_size(width,height);
     struct video_scanout *scan=MAP_FAILED;
@@ -322,7 +322,7 @@ int main(int argc, char **argv) {
     struct SwsContext *recovery_scaler=NULL;
     unsigned back=2;
     v.capacity=FRAME_CAPACITY;
-    if (!standalone && direct==MAP_FAILED && getenv("MIXOS_MEDIA_GL")) {
+    if (!standalone && direct==MAP_FAILED && getenv("DIAMOND_MEDIA_GL")) {
         renderer=SDL_CreateRenderer(win,-1,SDL_RENDERER_ACCELERATED);
         if (renderer) {
             yuv=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_IYUV,SDL_TEXTUREACCESS_STREAMING,v.width,v.height);
@@ -369,7 +369,7 @@ int main(int argc, char **argv) {
             if(av_seek_frame(v.file,stream,ts,AVSEEK_FLAG_BACKWARD)<0){rc=1;break;}
             avcodec_flush_buffers(v.codec);
         }
-        uint64_t silence=audio_start>target ? (uint64_t)((audio_start-target)*MIXOS_OUTPUT_RATE) : 0;
+        uint64_t silence=audio_start>target ? (uint64_t)((audio_start-target)*DIAMOND_OUTPUT_RATE) : 0;
         if(a.device && !start_audio(&a,argv[1],target,audio)) {rc=1;break;}
         SDL_Thread *worker=SDL_CreateThread(decode_video,"video-decode",&v);
         if(!worker){rc=1;break;}
@@ -451,7 +451,7 @@ int main(int argc, char **argv) {
                 if(!pump_audio(&a,&silence,buffered && !paused)){rc=1;running=false;break;}
                 uint64_t queued=SDL_GetQueuedAudioSize(a.device);
                 clock=target+(a.bytes>=queued ? a.bytes-queued : 0)/
-                    (double)(sizeof(int16_t)*MIXOS_OUTPUT_CHANNELS*MIXOS_OUTPUT_RATE);
+                    (double)(sizeof(int16_t)*DIAMOND_OUTPUT_CHANNELS*DIAMOND_OUTPUT_RATE);
                 if(a.eof && !queued) {audio_tail=true;elapsed=clock-target;}
             } else clock=target+elapsed;
             if (paused) {

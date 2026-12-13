@@ -4,15 +4,15 @@
 // modeset. Readiness is published only after the dashboard commits a frame.
 // A prepared userspace frame replaces the kernel's static Microsoft frame.
 use super::fbdev::{Framebuffer, Rotation};
-use mixos_j36::boot_splash;
+use diamond_j36::boot_splash;
 use std::{fs::{self, File, OpenOptions}, io, os::fd::AsRawFd,
     path::Path, thread, time::{Duration, Instant}};
 
-pub const READY: &str = "/run/mixos-ui-ready";
-pub const RELEASE: &str = "/run/mixos-splash-release";
-pub const HANDOFF: &str = "/run/mixos-dashboard-handoff";
+pub const READY: &str = "/run/diamond-ui-ready";
+pub const RELEASE: &str = "/run/diamond-splash-release";
+pub const HANDOFF: &str = "/run/diamond-dashboard-handoff";
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(12);
-const LOCK: &str = "/run/mixos-display.lock";
+const LOCK: &str = "/run/diamond-display.lock";
 extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
 
 pub struct DisplayLock(File);
@@ -67,7 +67,7 @@ pub fn request_handoff()->io::Result<()> {
 }
 
 fn retire_requested()->bool {
-    Path::new(HANDOFF).is_file() || Path::new("/run/mixos-shutdown").exists()
+    Path::new(HANDOFF).is_file() || Path::new("/run/diamond-shutdown").exists()
 }
 
 // Clear/present the complete queried logical framebuffer. The shared artwork
@@ -121,7 +121,7 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
             }
             framebuffer.present_spinner(&screen.pixels,dirty,retain_scanout)?;
             if !ready {
-                fs::write("/run/mixos-splash-ready","diamond-first-frame-committed\n")?;
+                fs::write("/run/diamond-splash-ready","diamond-first-frame-committed\n")?;
                 eprintln!("Diamond spinner: first frame ready; CPU-only startup, retained scanout: {retain_scanout}");
                 ready=true;
             }

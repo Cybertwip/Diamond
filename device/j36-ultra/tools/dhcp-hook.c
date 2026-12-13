@@ -25,17 +25,17 @@ int main(void) {
         }
         free(copy);
         if (fclose(out) != 0 || rename("/etc/.resolv.conf.new", "/etc/resolv.conf") != 0) return 1;
-        out = fopen("/run/mixos-wifi/.lease.new", "w");
+        out = fopen("/run/diamond-wifi/.lease.new", "w");
         if (!out) return 1;
         fprintf(out, "%s\n", ip_address);
         if (fclose(out) != 0) return 1;
-        return rename("/run/mixos-wifi/.lease.new", "/run/mixos-wifi/lease") != 0;
+        return rename("/run/diamond-wifi/.lease.new", "/run/diamond-wifi/lease") != 0;
     }
     if (!strcmp(reason, "EXPIRE") || !strcmp(reason, "NAK") || !strcmp(reason, "STOP") ||
         !strcmp(reason, "NOCARRIER") || !strcmp(reason, "DEPARTED") ||
         !strcmp(reason, "RELEASE") || !strcmp(reason, "FAIL")) {
         unlink("/etc/resolv.conf");
-        unlink("/run/mixos-wifi/lease");
+        unlink("/run/diamond-wifi/lease");
     }
     return 0;
 }

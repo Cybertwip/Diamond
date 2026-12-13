@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
-/* Copyright (c) 2025-2026 the MixOS project.  MPL-2.0 or GPL-2.0-or-later, at your
+/* Copyright (c) 2025-2026 the Diamond project.  MPL-2.0 or GPL-2.0-or-later, at your
  * option; see device/j36-ultra/LICENSE for the texts and for what they do not
  * cover. */
 /*
@@ -2057,7 +2057,7 @@ static void m_rot_y(float *m, float a)
  * GL_CCW/GL_BACK pair expects.  Get that backwards and the cube renders
  * inside-out, which looks like a depth bug and is not one.
  *
- * The colours are MixOS's six accents, so the cube is recognisably this project's
+ * The colours are Diamond's six accents, so the cube is recognisably this project's
  * and each face is distinguishable in a photograph.
  */
 static float cube_verts[36 * 6];

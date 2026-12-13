@@ -1,7 +1,7 @@
 {
   "kernel_revision": "9f357467cef16b34bae36692f20cc6d51d555a67",
   "fragment_sha256": {
-    "mixos.config": "2924f7271804d4d685a425764a2f2b128baaafeadad419a1367a9fc9b86b00b2",
+    "diamond.config": "2924f7271804d4d685a425764a2f2b128baaafeadad419a1367a9fc9b86b00b2",
     "msm8916-drivers.config": "68134240c71b6fdc6355b258d1b2daf261e828acd00a6be344d7aa8975ba735b",
     "msm8916-modem.config": "fd771f16afd9308a62838d15a49cc3eaf12fe30e9594397de2ff80462ee64abf"
   },

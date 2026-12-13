@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-const deviceLayoutPath = "etc/mixos/device-layout.json"
+const deviceLayoutPath = "etc/diamond/device-layout.json"
 
 type modelIdentity struct {
 	Compatible []string `json:"compatible"`

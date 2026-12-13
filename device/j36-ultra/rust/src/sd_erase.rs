@@ -113,7 +113,7 @@ pub(super) fn erase(file: &fs::File, disk: &Path, bytes: u64) -> io::Result<()> 
             if length > 0 {
                 match card.range(file, offset, length) {
                     Ok(()) => { offset += length; continue; }
-                    Err(error) => eprintln!("MixOS: SD erase at {offset}: {error}; using block zero-fill"),
+                    Err(error) => eprintln!("Diamond: SD erase at {offset}: {error}; using block zero-fill"),
                 }
             }
             native = None;

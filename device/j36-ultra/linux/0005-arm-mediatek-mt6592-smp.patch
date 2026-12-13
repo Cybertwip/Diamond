@@ -34,7 +34,7 @@ releasing its first CPU. Use the MT6592 secondary ROM entry to enable DVM
 and verify coherency on the arriving cluster before enabling the MMU. Keep the helpers available after kernel init so
 Linux can online CPUs after the board PMIC is initialized.
 
-Signed-off-by: MixOS J36 Ultra bring-up
+Signed-off-by: Diamond J36 Ultra bring-up
 ---
 diff --git a/arch/arm/mach-mediatek/platsmp.c b/arch/arm/mach-mediatek/platsmp.c
 --- a/arch/arm/mach-mediatek/platsmp.c

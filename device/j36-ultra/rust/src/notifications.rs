@@ -7,7 +7,7 @@ use std::{collections::{BTreeSet, VecDeque}, io::{self, Read, Write},
     os::unix::net::UnixStream, sync::{mpsc, Arc, Mutex}, thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
-const SOCKET: &str = "/run/mixos-services/notifications.sock";
+const SOCKET: &str = "/run/diamond-services/notifications.sock";
 const MAX_REPLY: usize = 65536;
 const MAX_TEXT: usize = 4096;
 const CALL_STALE: Duration = Duration::from_secs(5);

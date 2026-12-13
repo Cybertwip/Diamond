@@ -58,7 +58,7 @@ def select_sd(*, sys=Path("/sys"), dev=Path("/dev")):
 
 class SDTransfer:
     """Short-lived private mount; no internal contact file or fallback copy."""
-    def __init__(self, *, writable=False, sys=Path("/sys"), dev=Path("/dev"), base=Path("/run/mixos-services")):
+    def __init__(self, *, writable=False, sys=Path("/sys"), dev=Path("/dev"), base=Path("/run/diamond-services")):
         self.sys, self.dev, self.base, self.writable = sys, dev, base, writable
         self.name = self.identity = self.point = None
         self.fd = self.rootfd = self.folderfd = None

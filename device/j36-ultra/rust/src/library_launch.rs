@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-use mixos_j36::{layout, library, virtua};
+use diamond_j36::{layout, library, virtua};
 use std::{fs::{self,File}, io::{self,Write}, os::{fd::{AsRawFd,BorrowedFd},unix::{fs::{DirBuilderExt,PermissionsExt},process::CommandExt}},
     path::{Path,PathBuf}, process::{Command,ExitStatus}, time::{Duration,Instant}};
 
@@ -10,7 +10,7 @@ impl Generation {
     fn new() -> io::Result<Self> {
         let backing=Path::new(layout::SD_DEPLOY);
         let base=if backing.is_dir() { backing.join("game-sessions") }
-            else { PathBuf::from("/run/mixos-game-sessions") };
+            else { PathBuf::from("/run/diamond-game-sessions") };
         match fs::DirBuilder::new().mode(0o700).create(&base) {
             Err(e) if e.kind()!=io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}

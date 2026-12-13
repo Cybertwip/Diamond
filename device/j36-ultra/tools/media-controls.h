@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
-#ifndef MIXOS_MEDIA_CONTROLS_H
-#define MIXOS_MEDIA_CONTROLS_H
+#ifndef DIAMOND_MEDIA_CONTROLS_H
+#define DIAMOND_MEDIA_CONTROLS_H
 #include <stdbool.h>
 #include <stdlib.h>
 

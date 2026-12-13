@@ -142,19 +142,19 @@ if [[ -n ${3:-} ]]; then
     [[ ! -f "$vendor_build/meson-private/coredata.dat" ]] || vendor_setup=(--reconfigure)
     meson setup "${vendor_setup[@]}" "$vendor_build" "$SOURCE/mesa-$VERSION" --cross-file "$SOURCE/armhf.ini" \
         --prefix=/usr --libdir="$LIBDIR" --buildtype=minsize --strip -Dplatforms= -Dglx=disabled \
-        -Degl=enabled -Dgbm=enabled -Dglvnd=enabled -Dglvnd-vendor-name=mixos -Dopengl=true \
+        -Degl=enabled -Dgbm=enabled -Dglvnd=enabled -Dglvnd-vendor-name=diamond -Dopengl=true \
         -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=lima,softpipe -Dllvm=disabled -Dvulkan-drivers= \
         -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled -Dgallium-va=disabled -Dgallium-vdpau=disabled \
         -Dvideo-codecs= -Dbuild-tests=false -Dtools=
     ninja -C "$vendor_build" -j "${J36_MESA_JOBS:-8}"
     DESTDIR="$vendor_prefix" meson install -C "$vendor_build" --no-rebuild
     vendor_lib="$vendor_prefix/usr/$LIBDIR"
-    for lib in libEGL_mixos.so.0 libgallium-$VERSION.so libglapi.so.0; do
+    for lib in libEGL_diamond.so.0 libgallium-$VERSION.so libglapi.so.0; do
         install -m 755 "$(readlink -f "$vendor_lib/$lib")" "$3/lib/arm-linux-gnueabihf/$lib"
     done
-    install -m 644 "$vendor_prefix/usr/share/glvnd/egl_vendor.d/50_mixos.json" "$3/usr/share/glvnd/egl_vendor.d/"
-    install -m 644 "$SOURCE/mesa-$VERSION/docs/license.rst" "$3/licenses/Mesa-mixos.rst"
-    for lib in libEGL_mixos.so.0 libgallium-$VERSION.so libglapi.so.0; do
+    install -m 644 "$vendor_prefix/usr/share/glvnd/egl_vendor.d/50_diamond.json" "$3/usr/share/glvnd/egl_vendor.d/"
+    install -m 644 "$SOURCE/mesa-$VERSION/docs/license.rst" "$3/licenses/Mesa-diamond.rst"
+    for lib in libEGL_diamond.so.0 libgallium-$VERSION.so libglapi.so.0; do
         if readelf -d "$3/lib/arm-linux-gnueabihf/$lib" | grep -q 'Shared library: \[libLLVM'; then
             echo "Unexpected LLVM dependency in the app EGL vendor" >&2; exit 1
         fi

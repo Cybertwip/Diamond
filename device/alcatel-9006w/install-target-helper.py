@@ -4,7 +4,7 @@
 
 Leave the tablet shell at its prompt, then close miniterm. This uses the existing
 pyserial installation. It never runs the uploaded helper, reboots, flashes,
-replaces /sbin/mixos-target, or opens tablet block devices. The temporary helper
+replaces /sbin/diamond-target, or opens tablet block devices. The temporary helper
 disappears at reboot. --dry-run needs no pyserial and opens no serial port.
 """
 from __future__ import annotations
@@ -40,7 +40,7 @@ say() { printf '\n%s%s %s\n' 'MXHELP/' "$t" "$*"; }
 fail() { say "ERROR $1"; exit 1; }
 case "$t" in ''|*[!0-9a-f]*) exit 1;; esac
 [ "${#t}" -eq 16 ] || exit 1
-[ "$d" = "/run/mixos-helper-$t" ] || exit 1
+[ "$d" = "/run/diamond-helper-$t" ] || exit 1
 case "$n" in ''|*[!0-9]*) exit 1;; esac
 [ "$n" -gt 0 ] && [ "$n" -le 8388608 ] || exit 1
 case "$h" in ''|*[!0-9a-f]*) exit 1;; esac
@@ -48,7 +48,7 @@ case "$h" in ''|*[!0-9a-f]*) exit 1;; esac
 s=$($B stty -g) || fail STTY_READ
 cleanup() {
     $B stty "$s" || true
-    $B rm -f "$d/payload.b64" "$d/mixos-target.part"
+    $B rm -f "$d/payload.b64" "$d/diamond-target.part"
 }
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
@@ -74,14 +74,14 @@ while [ "$seen" -lt "$total" ]; do
 done
 IFS= read -r -t 5 -n 900 line || fail FINAL_TIMEOUT
 [ "$line" = "$t:END:$n:$h" ] || fail FINAL_FRAME
-$B base64 -d "$d/payload.b64" >"$d/mixos-target.part" || fail DECODE
-actual=$($B wc -c <"$d/mixos-target.part") || fail SIZE_READ
+$B base64 -d "$d/payload.b64" >"$d/diamond-target.part" || fail DECODE
+actual=$($B wc -c <"$d/diamond-target.part") || fail SIZE_READ
 [ "$actual" -eq "$n" ] || fail SIZE_MISMATCH
-sum=$($B sha256sum "$d/mixos-target.part") || fail HASH_READ
+sum=$($B sha256sum "$d/diamond-target.part") || fail HASH_READ
 [ "${sum%% *}" = "$h" ] || fail HASH_MISMATCH
-$B chmod 700 "$d/mixos-target.part" || fail CHMOD
-$B mv "$d/mixos-target.part" "$d/mixos-target" || fail PUBLISH
-say "INSTALLED $n $h $d/mixos-target"
+$B chmod 700 "$d/diamond-target.part" || fail CHMOD
+$B mv "$d/diamond-target.part" "$d/diamond-target" || fail PUBLISH
+say "INSTALLED $n $h $d/diamond-target"
 '''.encode("ascii")
 
 
@@ -181,8 +181,8 @@ def transfer(data: bytes, options: dict, factory, report, clock=time.monotonic,
     token = token or secrets.token_hex(8)
     if not re.fullmatch("[0-9a-f]{16}", token):
         raise ValueError("invalid transfer nonce")
-    directory = "/run/mixos-helper-" + token
-    destination = directory + "/mixos-target"
+    directory = "/run/diamond-helper-" + token
+    destination = directory + "/diamond-target"
     digest = hashlib.sha256(data).hexdigest()
     encoded = base64.b64encode(data)
     deadline = clock() + options["seconds"]
@@ -315,8 +315,8 @@ def supervise(data, options, output=sys.stdout, context=None):
                     print("After this tool exits, reopen the console. To request EDL explicitly, run:", file=output, flush=True)
                     print("  " + event["path"] + " edl", file=output, flush=True)
                     print("Optional alias for this tablet shell session:", file=output, flush=True)
-                    print("  alias mixos-target=" + shlex.quote(event["path"]), file=output, flush=True)
-                    print("Then the short command is: mixos-target edl", file=output, flush=True)
+                    print("  alias diamond-target=" + shlex.quote(event["path"]), file=output, flush=True)
+                    print("Then the short command is: diamond-target edl", file=output, flush=True)
                 else:
                     print(("ERROR: " if kind == "error" else "") + event["text"], file=output, flush=True)
             elif not process.is_alive():
@@ -340,7 +340,7 @@ def supervise(data, options, output=sys.stdout, context=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", help="Explicit local USB serial device; required unless --dry-run")
-    parser.add_argument("--helper", type=Path, required=True, help="Corrected, statically linked Linux ARM32 mixos-target executable")
+    parser.add_argument("--helper", type=Path, required=True, help="Corrected, statically linked Linux ARM32 diamond-target executable")
     parser.add_argument("--sha256", help="Optional expected SHA-256 of the local helper")
     parser.add_argument("--seconds", type=float, default=180, help="Global transfer budget, 10..600 seconds (default 180)")
     parser.add_argument("--dry-run", action="store_true", help="Validate the local ELF and print the transfer plan without opening a port")
@@ -361,7 +361,7 @@ def main(argv=None):
     encoded_size = 4 * ((len(data) + 2) // 3)
     print(json.dumps({"helper_bytes": len(data), "sha256": digest, "base64_bytes": encoded_size,
                       "frames": (encoded_size + FRAME_BYTES - 1) // FRAME_BYTES,
-                      "destination": "/run/mixos-helper-<nonce>/mixos-target", "executes_helper": False,
+                      "destination": "/run/diamond-helper-<nonce>/diamond-target", "executes_helper": False,
                       "deadline_seconds": args.seconds}, indent=2), flush=True)
     if args.dry_run:
         return 0

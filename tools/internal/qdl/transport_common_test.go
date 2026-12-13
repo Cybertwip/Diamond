@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Copyright (c) 2026 the MixOS project and contributors.
+// Copyright (c) 2026 the Diamond project and contributors.
 
 package qdl
 

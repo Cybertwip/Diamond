@@ -52,49 +52,49 @@ static uint32_t lk_panel_power_on(void) {
 #endif
 
 int lk_display(uint32_t fb, uint32_t brightness) {
-    mt6592_uart_puts("MixOS LK: PMIC\n");
+    mt6592_uart_puts("Diamond LK: PMIC\n");
     /* Match MVIILoaderLK's warm-entry sequence. An already initialized
      * preloader may leave rails usable even when a diagnostic probe fails. */
     if (mt6592_pwrap_init() != 0)
-        mt6592_uart_puts("MixOS LK: PMIC init failed\n");
+        mt6592_uart_puts("Diamond LK: PMIC init failed\n");
     /* Microsoft MVIILoaderLK enables LCD rails before display clocks. */
 #if !MVII_J36_LK_JD9365
     uint32_t rails = mt6592_backlight_power_rails();
 #endif
-    mt6592_uart_puts("MixOS LK: display clocks\n");
+    mt6592_uart_puts("Diamond LK: display clocks\n");
     if (mt6592_lcd_clocks_on() != 0) {
-        mt6592_uart_puts("MixOS LK: display clock init failed\n");
+        mt6592_uart_puts("Diamond LK: display clock init failed\n");
         return -3;
     }
 #if MVII_J36_LK_JD9365
-    mt6592_uart_puts("MixOS LK: JD9365 power and reset\n");
+    mt6592_uart_puts("Diamond LK: JD9365 power and reset\n");
     uint32_t rails = lk_panel_power_on();
 #else
     /* Microsoft stage1_lcm_reset() is a no-op in its default LK build.
      * Do not apply GPIOs from a different panel profile. */
-    mt6592_uart_puts("MixOS LK: Microsoft NV3051F three-lane profile\n");
+    mt6592_uart_puts("Diamond LK: Microsoft NV3051F three-lane profile\n");
 #endif
     if (rails != 0) {
-        mt6592_uart_puts("MixOS LK: panel rail failure mask ");
+        mt6592_uart_puts("Diamond LK: panel rail failure mask ");
         mt6592_uart_put_hex32(rails);
         mt6592_uart_puts("\n");
     }
-    mt6592_uart_puts("MixOS LK: DSI setup\n");
+    mt6592_uart_puts("Diamond LK: DSI setup\n");
     mt6592_dsi_video_setup();
 #if !MVII_J36_LK_JD9365
     mt6592_backlight_on(brightness);
 #endif
-    mt6592_uart_puts("MixOS LK: panel init\n");
+    mt6592_uart_puts("Diamond LK: panel init\n");
     if (mt6592_dsi_panel_init() != 0) return -4;
 #if MVII_J36_LK_JD9365
-    mt6592_uart_puts("MixOS LK: DSI busy samples ");
+    mt6592_uart_puts("Diamond LK: DSI busy samples ");
     mt6592_uart_put_hex32(mt6592_dsi_busy_stalls());
     mt6592_uart_puts("\n");
 #else
     /* Explicit DISPON follows the NV3051F program in Microsoft stage1. */
     // Original stage1 continues after the extra DISPON command.
     if (DSI_dcs_write_short(DSI_DCS_DISPON, 0, 0) != 0)
-        mt6592_uart_puts("MixOS LK: extra DISPON failed\n");
+        mt6592_uart_puts("Diamond LK: extra DISPON failed\n");
 #endif
 #if MVII_J36_LK_JD9365 && MVII_LK_DISPLAY_TEST
     /* Prove the DSI and display route without a framebuffer memory fetch. */
@@ -108,7 +108,7 @@ int lk_display(uint32_t fb, uint32_t brightness) {
     /* Rust has already rendered the diamond into the framebuffer. */
     mt6592_lcd_clean_fb(fb, 640u * 480u * 4u);
     /* Microsoft stage1 deliberately uses posted framebuffer cache cleans. */
-    mt6592_uart_puts("MixOS LK: scanout\n");
+    mt6592_uart_puts("Diamond LK: scanout\n");
     if (mt6592_lcd_scanout(fb, 0) != 0) return -5;
 #endif
     mt6592_backlight_on(brightness);
@@ -119,7 +119,7 @@ int lk_display(uint32_t fb, uint32_t brightness) {
     uint32_t regs[8];
 #endif
     mt6592_dsi_readback(regs);
-    mt6592_uart_puts("MixOS LK: DSI readback");
+    mt6592_uart_puts("Diamond LK: DSI readback");
     for (uint32_t i = 0; i < sizeof(regs) / sizeof(regs[0]); ++i) {
         mt6592_uart_puts(" ");
         mt6592_uart_put_hex32(regs[i]);
@@ -135,9 +135,9 @@ int lk_display(uint32_t fb, uint32_t brightness) {
         }
         mtk_delay_ms(1u);
     }
-    mt6592_uart_puts(frames == 2u ? "MixOS LK: RDMA frames active\n" :
-                    "MixOS LK: RDMA frame timeout\n");
-    mt6592_uart_puts("MixOS LK: OVL SRC / RDMA GLOBAL / RDMA MEM\n");
+    mt6592_uart_puts(frames == 2u ? "Diamond LK: RDMA frames active\n" :
+                    "Diamond LK: RDMA frame timeout\n");
+    mt6592_uart_puts("Diamond LK: OVL SRC / RDMA GLOBAL / RDMA MEM\n");
     mt6592_uart_put_hex32(mtk_read32(MTK_OVL0_BASE + MTK_OVL_SRC_CON));
     mt6592_uart_puts(" ");
     mt6592_uart_put_hex32(mtk_read32(MTK_RDMA0_BASE + MTK_RDMA_GLOBAL_CON));

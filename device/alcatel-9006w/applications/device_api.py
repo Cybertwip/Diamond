@@ -164,7 +164,7 @@ class BusTransport:
 
 
 class DeviceAPI:
-    def __init__(self, transport, *, state=Path("/run/mixos-data/system"),
+    def __init__(self, transport, *, state=Path("/run/diamond-data/system"),
                  sys=Path("/sys"), run=Path("/run"), proc=Path("/proc"), contact_resolver=None):
         self.t = transport
         self.state, self.sys, self.run, self.proc = map(Path, (state, sys, run, proc))
@@ -429,7 +429,7 @@ class DeviceAPI:
                   "voice_supported": MODEM + ".Voice" in objects,
                   "sms_supported": MODEM + ".Messaging" in objects,
                   "calls": [], "messages": [],
-                  "audio_route_ready": self._read(self.run / "mixos-audio/voice-ready", 64) == "ready"}
+                  "audio_route_ready": self._read(self.run / "diamond-audio/voice-ready", 64) == "ready"}
         for cp in list(objects.get(MODEM + ".Voice", {}).get("Calls", []))[:16]:
             try:
                 c = self.t.props(MM, str(cp), MM + ".Call", timeout=1)
@@ -466,7 +466,7 @@ class DeviceAPI:
         if not result["phone"].get("available"):
             result["phone"].update(self.sim_presence())
         try:
-            result["storage"] = json.loads(self._read(self.run / "mixos-data/status.json", 2048))
+            result["storage"] = json.loads(self._read(self.run / "diamond-data/status.json", 2048))
         except ValueError:
             pass
         result["services"] = self._read(self.run / "diagnostics/services-state.json", 8192)

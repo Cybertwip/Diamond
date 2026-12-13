@@ -4,7 +4,7 @@ The firmware targets are the **J36 Ultra (MT6592)** and **Alcatel OneTouch Pixi 
 
 ## Build
 
-Use macOS with Multipass, or Linux with the required [build tools](../device/common/build.py). The host flash tool needs Go 1.23+, Python 3, `pkg-config` and libusb development files. On macOS, the builder uses the `darkos-r36` Multipass VM by default; set `DIAMOND_VM` to use a different instance. Keep your existing J36 update key (`J36_UPDATE_KEY`) and custom ARMhf sysroot (`J36_ARM_SYSROOT`) if you configured them.
+Use macOS with Multipass, or Linux with the required [build tools](../device/common/build.py). The host flash tool needs Go 1.23+, Python 3, `pkg-config` and libusb development files. On macOS, the builder uses the `diamond` Multipass VM by default; set `DIAMOND_VM` to use a different instance. Keep your existing J36 update key (`J36_UPDATE_KEY`) and custom ARMhf sysroot (`J36_ARM_SYSROOT`) if you configured them.
 
 Keep the same Multipass VM between builds. The first build fills the cache; later builds can reuse the Debian runtime packages, the Android base libraries, and a completed ART build when their inputs are unchanged. A new source-transfer ID does not reset these caches. Look for `Reusing Android base checkpoint`, `Reusing Android art checkpoint`, or `Reusing extracted Debian runtime packages` in the build output.
 
@@ -39,7 +39,7 @@ To select an individual file on either board, pass `--image FILE`. Relative path
 ./flash alcatel-pixi7 diamond --image path/to/boot.img --dry-run
 ```
 
-The tool still uses the loader and partition layout from `build/package/arm/<board>/` or `--package DIR`. [Sealed Pixi 7 apps](../device/alcatel-9006w/APPS-VERITY.md) must match that package's `boot.img`. For J36, the `splash` action takes an LK image (`mixos-lk.img`).
+The tool still uses the loader and partition layout from `build/package/arm/<board>/` or `--package DIR`. [Sealed Pixi 7 apps](../device/alcatel-9006w/APPS-VERITY.md) must match that package's `boot.img`. For J36, the `splash` action takes an LK image (`diamond-lk.img`).
 
 An explicit image can differ from the package checksum. Verify the displayed SHA-256 against your trusted source before writing. Omit `--dry-run` to write and add `--yes` to skip the confirmation prompt.
 

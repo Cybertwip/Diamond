@@ -46,5 +46,5 @@ selection. Standard is still automatic and is not a popup option.
    issue persists, capture the board and build, selected protocol, timestamp
    and Device Manager identity. On Pixi capture
    `/run/diagnostics/usb-mode.log`; on J36 capture the init log around
-   `MixOS: applying USB mode` / `upstream USB attachment ended` and the
+   `Diamond: applying USB mode` / `upstream USB attachment ended` and the
    `/usb/config/pc-mode.log` file when available.

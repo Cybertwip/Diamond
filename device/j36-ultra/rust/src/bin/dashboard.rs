@@ -19,17 +19,17 @@ mod wifi;
 mod library_launch;
 #[path = "../clock.rs"]
 mod clock;
-use mixos_j36::preferences;
+use diamond_j36::preferences;
 #[path = "../keyboard.rs"]
 mod keyboard;
 #[path = "../debug_bridge.rs"]
 mod debug_bridge;
-use mixos_j36::{game_install, layout, library};
+use diamond_j36::{game_install, layout, library};
 #[path = "../power.rs"]
 mod power;
 #[path = "../storage.rs"]
 mod storage;
-use mixos_j36::{boot_splash, localization};
+use diamond_j36::{boot_splash, localization};
 const ATLAS_SIDE: usize = 1024;
 const FONT_ATLAS: &[u8; ATLAS_SIDE * ATLAS_SIDE] = include_bytes!("../../../assets/ui/font.a8");
 use preferences::Fields;
@@ -53,7 +53,7 @@ extern "C" { fn prctl(option: c_int, ...) -> c_int; fn getppid() -> c_int; }
 // carries one batch of position/colour vertices per frame, then a status byte.
 const GPU_RETIRE_GRACE:Duration=Duration::from_secs(5);
 #[cfg(feature = "alcatel-9006w")]
-const GPU_SCANOUT_UNCONFIRMED:&str="/run/mixos-gpu-scanout-unconfirmed";
+const GPU_SCANOUT_UNCONFIRMED:&str="/run/diamond-gpu-scanout-unconfirmed";
 
 struct RetiringGpu { child:Option<Child>, deadline:Instant, killed:bool, wait_error:bool }
 impl RetiringGpu {
@@ -172,8 +172,8 @@ impl Gpu {
     }
     #[cfg(feature = "alcatel-9006w")]
     fn open_alcatel(width: usize,height: usize,rotation: u16,role: &str) -> io::Result<Self> {
-        let root="/opt/mixos/runtime";
-        if !Path::new("/run/mixos-gpu-firmware-ready").is_file() {
+        let root="/opt/diamond/runtime";
+        if !Path::new("/run/diamond-gpu-firmware-ready").is_file() {
             return Err(io::Error::new(io::ErrorKind::NotFound,"Adreno firmware is not ready"));
         }
         let libraries=format!("{root}/usr/lib/arm-linux-gnueabihf:{root}/lib/arm-linux-gnueabihf");
@@ -184,7 +184,7 @@ impl Gpu {
             .env("GBM_BACKENDS_PATH",format!("{root}/usr/lib/arm-linux-gnueabihf/gbm"))
             .env("__EGL_VENDOR_LIBRARY_FILENAMES",format!("{root}/usr/share/glvnd/egl_vendor.d/50_mesa.json"))
             .env("MESA_LOADER_DRIVER_OVERRIDE","msm").env("GALLIUM_DRIVER","freedreno")
-            .env("EGL_PLATFORM","gbm").env("MESA_SHADER_CACHE_DIR","/run/mixos-gpu-cache")
+            .env("EGL_PLATFORM","gbm").env("MESA_SHADER_CACHE_DIR","/run/diamond-gpu-cache")
             .env_remove("LIBGL_ALWAYS_SOFTWARE").env_remove("LD_PRELOAD");
         Self::spawn(command,7)
     }
@@ -424,7 +424,7 @@ fn fit_text(text: &str, scale: i32, width: i32) -> &str {
 
 struct Screen {
     file: File,
-    mapped: Option<mixos_j36::framebuffer::Scanout>,
+    mapped: Option<diamond_j36::framebuffer::Scanout>,
     width: usize,
     height: usize,
     stride: usize,
@@ -453,7 +453,7 @@ impl Screen {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "Expected J36 x8r8g8b8 framebuffer"));
         }
         let len = stride.checked_mul(height).ok_or(io::ErrorKind::InvalidData)?;
-        let mapped = mixos_j36::framebuffer::Scanout::map(&file, len, fix[5] as usize);
+        let mapped = diamond_j36::framebuffer::Scanout::map(&file, len, fix[5] as usize);
         Ok(Self { file, mapped, width, height, stride, pixels: vec![0; len], gpu: None, retiring: None,
             #[cfg(feature = "alcatel-9006w")] gpu_scanout_unconfirmed:false,
             gpu_failed: false, framebuffer_retry: Instant::now(), dashboard_ready: false, light: false })
@@ -674,8 +674,8 @@ impl Screen {
                 }
                 let (sw, sh) = (6 * atlas_scale, 7 * atlas_scale);
                 let columns = ATLAS_SIDE / (sw + 2);
-                let index = mixos_j36::font::glyph_index(c)
-                    .or_else(|| mixos_j36::font::glyph_index('?')).unwrap_or(0);
+                let index = diamond_j36::font::glyph_index(c)
+                    .or_else(|| diamond_j36::font::glyph_index('?')).unwrap_or(0);
                 let sx = index % columns * (sw + 2) + 1;
                 let sy = [0, 80, 288][atlas_scale - 1] + index / columns * (sh + 2) + 1;
                 if sx + sw > ATLAS_SIDE || sy + sh > ATLAS_SIDE { left += w; continue; }
@@ -722,7 +722,7 @@ impl Screen {
     fn present(&mut self) -> io::Result<()> {
         if let Some(gpu) = &mut self.gpu {
             if let Err(error) = gpu.present() {
-                eprintln!("MixOS: Mali frame failed: {error}; switching to CPU");
+                eprintln!("Diamond: Mali frame failed: {error}; switching to CPU");
                 self.gpu_failed = true;
                 self.retire_gpu();
             }
@@ -741,7 +741,7 @@ impl Screen {
             // The dashboard may win the first-frame race against the PID1
             // spinner. It too must retire the old producer only with a ready
             // frame and the scanout lock held.
-            if !self.dashboard_ready { mixos_j36::framebuffer::release_kernel_splash()?; }
+            if !self.dashboard_ready { diamond_j36::framebuffer::release_kernel_splash()?; }
             if self.stride == self.width * 4 {
                 match &mut self.mapped {
                     Some(scanout) => scanout.write(0, &self.pixels),
@@ -764,7 +764,7 @@ impl Screen {
             // Publish ownership before unlocking, otherwise the spinner can
             // acquire the lock and paint over this completed dashboard frame.
             self.dashboard_ready = fs::write("/dashboard-ready", "1").is_ok();
-            if std::env::var("MIXOS_MEDIA").is_ok_and(|medium| matches!(medium.as_str(), "SD" | "USB" | "eMMC")) {
+            if std::env::var("DIAMOND_MEDIA").is_ok_and(|medium| matches!(medium.as_str(), "SD" | "USB" | "eMMC")) {
                 let _ = fs::write("/first-media-dashboard-frame", "1");
             }
         }
@@ -790,7 +790,7 @@ impl Screen {
     fn recover_framebuffer(&mut self, error: io::Error) {
         if Instant::now() < self.framebuffer_retry { return; }
         self.framebuffer_retry = Instant::now() + Duration::from_secs(2);
-        eprintln!("MixOS: framebuffer write: {error}; retrying display");
+        eprintln!("Diamond: framebuffer write: {error}; retrying display");
         if let Ok(reopened) = Self::open() {
             if (self.width, self.height, self.stride) == (reopened.width, reopened.height, reopened.stride) {
                 self.file = reopened.file;
@@ -813,7 +813,7 @@ mod fullscreen_splash_tests {
         let before = vec![0x5a;stride*height+19];
         fs::write(&path,&before).unwrap();
         let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
-        let scanout = if mapped { mixos_j36::framebuffer::Scanout::map(&file,stride*height,before.len()) } else { None };
+        let scanout = if mapped { diamond_j36::framebuffer::Scanout::map(&file,stride*height,before.len()) } else { None };
         assert_eq!(scanout.is_some(),mapped);
         (Screen { file,mapped:scanout,width,height,stride,pixels:vec![0x33;stride*height],
             gpu:None,retiring:None,
@@ -1074,7 +1074,7 @@ impl FileBrowser {
             }
             if image_browsable() && path.starts_with("/storage/Library") {
                 let root = if media { "/share" } else { "/storage/Library" };
-                let entries = mixos_j36::virtua::library_entries(Path::new(layout::share_image()), &path, Path::new(root), Some(show_hidden), None);
+                let entries = diamond_j36::virtua::library_entries(Path::new(layout::share_image()), &path, Path::new(root), Some(show_hidden), None);
                 let _ = tx.send(entries.map(|mut entries| {
                     entries.sort_by(|a,b| (!a.1, &a.0).cmp(&(!b.1, &b.0)));
                     entries
@@ -1211,7 +1211,7 @@ impl FileBrowser {
                             let (path, _) = self.entries.get(self.selected)?;
                             let source = match storage::Selection::new(path.clone()) {
                                 Ok(source) => source,
-                                Err(error) => { eprintln!("MixOS: storage selection: {error}"); return Some("FILE UNAVAILABLE"); }
+                                Err(error) => { eprintln!("Diamond: storage selection: {error}"); return Some("FILE UNAVAILABLE"); }
                             };
                             match command {
                                 FileCommand::Copy | FileCommand::Cut => {
@@ -1646,7 +1646,7 @@ impl SettingsSave {
             // /run is private to this boot. Stage before Home is shown so a
             // Dashboard relaunch can resume even during card discovery.
             if let Err(e) = preferences::write(Path::new(layout::SETTINGS_PENDING), &self.changes.pending) {
-                eprintln!("MixOS: staging settings: {e}");
+                eprintln!("Diamond: staging settings: {e}");
             }
         }
         self.disk.submit((generation, self.changes.pending.clone()));
@@ -1838,7 +1838,7 @@ fn volume_overlay(screen: &mut Screen, settings: &Settings, game: bool) -> io::R
         for row in y as usize..(y+60) as usize {
             let start = row * screen.stride + x as usize * 4;
             if let Err(error) = screen.file.write_all_at(&screen.pixels[start..start+800],start as u64) {
-                eprintln!("MixOS: volume overlay: {error}");
+                eprintln!("Diamond: volume overlay: {error}");
                 break;
             }
         }
@@ -2221,7 +2221,7 @@ fn signal_game(game: &Option<Child>, control: &mut Option<AppControl>, signal: c
         Ok(())
     })();
     if let Err(error) = result {
-        eprintln!("MixOS: application lifecycle: {error}");
+        eprintln!("Diamond: application lifecycle: {error}");
         if signal==19 {
             // A delayed pause ACK can arrive after the menu key. Restore the
             // foreground owner and leave the app available on the next press.
@@ -2362,7 +2362,7 @@ impl StorageStatus {
             if mode == "pc" { "VIRTUA EXPORT FAILED" } else { "LOCAL STORAGE UNAVAILABLE" }.into()
         } else { read("/storage-notice") };
         let usb = if switching { String::new() } else {
-            read(if mode == "pc" { mixos_j36::USB_PC_STATUS } else { mixos_j36::USB_HOST_STATUS })
+            read(if mode == "pc" { diamond_j36::USB_PC_STATUS } else { diamond_j36::USB_HOST_STATUS })
         };
         Self {
             mode, switching, ready, local: ready && Path::new("/storage-local").exists(), notice, usb,
@@ -2487,7 +2487,7 @@ fn power_overlay(screen: &mut Screen, selected: usize, game: bool) -> io::Result
         for row in y as usize..(y+212) as usize {
             let start = row*screen.stride+x as usize*4;
             if let Err(error) = screen.file.write_all_at(&screen.pixels[start..start+296*4],start as u64) {
-                eprintln!("MixOS: power overlay: {error}");
+                eprintln!("Diamond: power overlay: {error}");
                 break;
             }
         }
@@ -2535,7 +2535,7 @@ fn device_info() -> Vec<(String, String)> {
     let version = |path| fs::read_to_string(path).ok().map(|v| v.trim().to_owned());
     let boot = version("/firmware-version");
     let system = version("/usb/system/firmware-version");
-    rows.push(("Firmware".into(), format!("MixOS Virtua {}", boot.as_deref().unwrap_or("(earlier build)"))));
+    rows.push(("Firmware".into(), format!("Diamond Virtua {}", boot.as_deref().unwrap_or("(earlier build)"))));
     if boot != system {
         rows.push(("System card".into(), system.unwrap_or_else(|| if Path::new("/usb/system").is_dir() {
             "Earlier build".into()
@@ -2552,9 +2552,9 @@ fn device_info() -> Vec<(String, String)> {
         if let Ok(source) = fs::read_to_string("/sys/class/power_supply/usb/source_kind") {
             rows.push(("Power source".into(),source.trim().to_owned()));
         }
-        let udc = mixos_j36::usb::otg_udc().ok();
+        let udc = diamond_j36::usb::otg_udc().ok();
         if mode.trim() == "pc" && udc.is_none() {
-            let controller = match mixos_j36::usb::controller_child() {
+            let controller = match diamond_j36::usb::controller_child() {
                 Ok(path) if path.join("driver").exists() => "MUSB driver bound, no UDC".into(),
                 Ok(_) => "MUSB child has no driver".into(),
                 Err(error) => error.to_string(),
@@ -2565,7 +2565,7 @@ fn device_info() -> Vec<(String, String)> {
             let mut devices = None;
             if let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") {
                 for path in entries.flatten().map(|e| e.path()) {
-                    if path.join("idVendor").is_file() && path.canonicalize().is_ok_and(|p| mixos_j36::usb::is_otg_controller_path(&p)) {
+                    if path.join("idVendor").is_file() && path.canonicalize().is_ok_and(|p| diamond_j36::usb::is_otg_controller_path(&p)) {
                         let count = devices.get_or_insert(0);
                         if !path.file_name().unwrap_or_default().to_string_lossy().starts_with("usb") { *count += 1; }
                     }
@@ -2677,11 +2677,11 @@ impl Notifications {
         let message = match result {
             Ok(storage::Transfer::Complete) => "FILE OPERATION COMPLETE",
             Ok(storage::Transfer::SourceCleanupFailed(error)) => {
-                eprintln!("MixOS: cut source cleanup: {error}");
+                eprintln!("Diamond: cut source cleanup: {error}");
                 "COPIED / CUT INCOMPLETE"
             }
             Err(error) => {
-                eprintln!("MixOS: file operation: {error}");
+                eprintln!("Diamond: file operation: {error}");
                 match error.kind() {
                     io::ErrorKind::AlreadyExists => "DESTINATION ALREADY EXISTS",
                     io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => "STORAGE IS READ-ONLY",
@@ -2845,7 +2845,7 @@ fn main() -> io::Result<()> {
         return media_stream::play(Path::new(&path));
     }
     std::panic::set_hook(Box::new(|info| {
-        eprintln!("MixOS dashboard panic: {info}");
+        eprintln!("Diamond dashboard panic: {info}");
         let _ = fs::write(layout::path("/usb/config/dashboard-panic.log", "/usb/dashboard-panic.log"), info.to_string());
     }));
     // The scanout may still be coming up after the kernel splash handoff.
@@ -2859,7 +2859,7 @@ fn main() -> io::Result<()> {
                     return Err(io::Error::new(error.kind(), format!("Dashboard framebuffer unavailable: {error}")));
                 }
                 if !waiting {
-                    eprintln!("MixOS: waiting for Dashboard framebuffer: {error}");
+                    eprintln!("Diamond: waiting for Dashboard framebuffer: {error}");
                     waiting = true;
                 }
                 thread::sleep(Duration::from_millis(100));
@@ -2885,7 +2885,7 @@ fn main() -> io::Result<()> {
     let (notice_tx, notice_rx) = mpsc::sync_channel::<String>(8);
     let reporter = |name: &'static str, result: io::Result<()>, tx: &mpsc::SyncSender<String>| {
         if let Err(error) = result {
-            eprintln!("MixOS: {name}: {error}");
+            eprintln!("Diamond: {name}: {error}");
             let _ = tx.try_send(format!("{name} ERROR"));
         }
     };
@@ -2894,7 +2894,7 @@ fn main() -> io::Result<()> {
     let display_tx = notice_tx.clone();
     let display = Service::new(move |s: Option<Settings>| reporter("DISPLAY",
         match s { Some(s) => s.display(), None => fs::write(format!("{BACKLIGHT}/brightness"), "0") }, &display_tx));
-    let factory = preferences::read(Path::new("/opt/mixos/etc/settings")).unwrap_or_default();
+    let factory = preferences::read(Path::new("/opt/diamond/etc/settings")).unwrap_or_default();
     let path = Path::new(layout::settings());
     let internal = layout::preferences_ready().then(|| preferences::read(path));
     let mut loaded_preferences = matches!(internal, Some(Ok(_)));
@@ -2916,13 +2916,13 @@ fn main() -> io::Result<()> {
         }),
     };
     let splash_locale = Service::new(|language| {
-        if let Err(e) = localization::save_device_language(language) { eprintln!("MixOS: boot splash language: {e}"); }
+        if let Err(e) = localization::save_device_language(language) { eprintln!("Diamond: boot splash language: {e}"); }
     });
     if let Some(language) = settings.language { splash_locale.submit(language); }
     let (clock_tx, clock_rx) = mpsc::channel();
     let clock_service = Service::new(move |value| { let _ = clock_tx.send(clock::set(value)); });
     let calibration_service = Service::new(move |()| {
-        let _ = notice_tx.try_send(recalibrate().map(|_| "STICKS RECENTERED".into()).unwrap_or_else(|error| { eprintln!("MixOS: calibration: {error}"); "CALIBRATION FAILED".into() }));
+        let _ = notice_tx.try_send(recalibrate().map(|_| "STICKS RECENTERED".into()).unwrap_or_else(|error| { eprintln!("Diamond: calibration: {error}"); "CALIBRATION FAILED".into() }));
     });
     let mut generation = u64::from(!save.changes.pending.is_empty());
     let mut committed = 0;
@@ -2950,7 +2950,7 @@ fn main() -> io::Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         s.set_nonblocking(true)?;
         Ok(s)
-    })().inspect_err(|e| eprintln!("MixOS: debug app launcher: {e}")).ok();
+    })().inspect_err(|e| eprintln!("Diamond: debug app launcher: {e}")).ok();
     let mut pairing: Option<PairPrompt> = None;
     let mut waiting_pair: Option<PairPrompt> = None;
     let mut waiting_power_menu = false;
@@ -2963,7 +2963,7 @@ fn main() -> io::Result<()> {
     let mut browser_retry_at = Instant::now();
     let mut native_display = None;
     let mut browser_keyboard: Option<(keyboard::Keyboard, bool)> = None;
-    let mut notice = std::env::var("MIXOS_NOTICE").unwrap_or_default();
+    let mut notice = std::env::var("DIAMOND_NOTICE").unwrap_or_default();
     let mut notifications = Notifications { previous_storage: fs::read_to_string("/storage-notice-seen").unwrap_or_default(), ..Notifications::default() };
     let mut settings_dirty = false;
     let mut settings_completion = (generation > 0).then_some(generation);
@@ -2972,11 +2972,11 @@ fn main() -> io::Result<()> {
     let mut pad_controls = false;
     let mut gip_view = gamepad_view::View::default();
     let mut storage_status = StorageStatus {
-        mode: StorageStatus::read_mode(&std::env::var("MIXOS_USB_MODE").unwrap_or_default(), "standard"),
+        mode: StorageStatus::read_mode(&std::env::var("DIAMOND_USB_MODE").unwrap_or_default(), "standard"),
         ..StorageStatus::default()
     };
     let storage_updates = storage_status.monitor();
-    let can_switch_usb = matches!(std::env::var("MIXOS_MEDIA").as_deref(), Ok("SD" | "FLASH" | "eMMC"));
+    let can_switch_usb = matches!(std::env::var("DIAMOND_MEDIA").as_deref(), Ok("SD" | "FLASH" | "eMMC"));
     let mut restore_menu: Option<RestoreMenu> = None;
     let mut usb_prompt: Option<UsbPrompt> = None;
     let mut usb_ack=fs::read_to_string(layout::USB_SEEN).unwrap_or_default();
@@ -3041,7 +3041,7 @@ fn main() -> io::Result<()> {
     let mut recent_selection: Option<usize> = None;
     let mut native_volume_snapshot: Option<Vec<u8>> = None;
     let mut overlay_until = Instant::now();
-    let gpu_requested = std::env::var("MIXOS_GPU").as_deref() == Ok("1");
+    let gpu_requested = std::env::var("DIAMOND_GPU").as_deref() == Ok("1");
     let mut gpu_retry = Instant::now() + Duration::from_secs(15);
     let mut gpu_pending: Option<mpsc::Receiver<io::Result<Gpu>>> = None;
     let mut power_button = PowerButton::new();
@@ -3050,7 +3050,7 @@ fn main() -> io::Result<()> {
     let mut standby = false;
     let mut preview_until = None;
     let mut preview_capacity = None;
-    let mut boot_pending = std::env::var("MIXOS_BOOT_PENDING").ok().filter(|p| !p.is_empty());
+    let mut boot_pending = std::env::var("DIAMOND_BOOT_PENDING").ok().filter(|p| !p.is_empty());
     let mut clear_retry = Instant::now();
     let (boot_clear_tx, boot_clear_rx) = mpsc::channel();
     let mut boot_clear_in_flight = false;
@@ -3108,7 +3108,7 @@ fn main() -> io::Result<()> {
             boot_clear_in_flight = false;
             match result {
                 Ok(()) => boot_pending = None,
-                Err(error) => { eprintln!("MixOS: boot marker: {error}"); clear_retry = frame + Duration::from_secs(2); }
+                Err(error) => { eprintln!("Diamond: boot marker: {error}"); clear_retry = frame + Duration::from_secs(2); }
             }
         }
         if !boot_clear_in_flight && boot_pending.is_some() && screen.dashboard_ready && Path::new("/dashboard-ready").exists() {
@@ -3195,7 +3195,7 @@ fn main() -> io::Result<()> {
                     next_save_attempt = None;
                     if !save.changes.pending.is_empty() {
                         if let Err(e) = fs::remove_file(layout::SETTINGS_PENDING) {
-                            if e.kind() != io::ErrorKind::NotFound { eprintln!("MixOS: clear staged settings: {e}"); }
+                            if e.kind() != io::ErrorKind::NotFound { eprintln!("Diamond: clear staged settings: {e}"); }
                         }
                         save.changes.pending.clear();
                     }
@@ -3234,7 +3234,7 @@ fn main() -> io::Result<()> {
                     next_save_attempt = Some(frame + Duration::from_secs(3));
                     if !pending_notice && !save.changes.pending.is_empty() {
                         pending_notice = true;
-                        eprintln!("MixOS: saving settings: {error}");
+                        eprintln!("Diamond: saving settings: {error}");
                         notifications.enqueue("SETTINGS SAVE PENDING");
                     }
                 }
@@ -3278,7 +3278,7 @@ fn main() -> io::Result<()> {
                         settings_dirty = true;
                     }
                 }
-                Err(error) => { eprintln!("MixOS: clock: {error}"); notice = "CLOCK ERROR / RETRY".into(); },
+                Err(error) => { eprintln!("Diamond: clock: {error}"); notice = "CLOCK ERROR / RETRY".into(); },
             }
         }
         if let Some(player) = &cue {
@@ -3293,7 +3293,7 @@ fn main() -> io::Result<()> {
             pad_controls = pad_mode.is_some();
             gip_view = gamepad_view::View::default();
         }
-        let debug_selected=settings_open && match fs::read_to_string("/run/mixos-debug.pending") {
+        let debug_selected=settings_open && match fs::read_to_string("/run/diamond-debug.pending") {
             Ok(value)=>value.trim()!="off",
             Err(_)=>Path::new(layout::debug_marker()).exists() || Path::new(layout::DEBUG_SELECTED).exists(),
         };
@@ -3444,7 +3444,7 @@ fn main() -> io::Result<()> {
         let gpu_released = screen.gpu_released();
         if let Some(code) = exit_pending {
             if power_exit_started.is_some_and(|start: Instant| start.elapsed() >= Duration::from_secs(8)) {
-                eprintln!("MixOS: dashboard service shutdown deadline reached");
+                eprintln!("Diamond: dashboard service shutdown deadline reached");
                 std::process::exit(code);
             }
             if (committed >= generation || failed == Some(generation)) && gpu_released && gpu_pending.is_none() && child.is_none() && cue.is_none() && wifi.stopped()
@@ -3525,7 +3525,7 @@ fn main() -> io::Result<()> {
                     })();
                     match channel {
                         Ok(channel) => app_control = Some(channel),
-                        Err(error) => { if let Some(log)=&debug_output { log.failed(&error); } eprintln!("MixOS: application: {error}"); notice = "APPLICATION ERROR".into(); browser_running = false; continue; }
+                        Err(error) => { if let Some(log)=&debug_output { log.failed(&error); } eprintln!("Diamond: application: {error}"); notice = "APPLICATION ERROR".into(); browser_running = false; continue; }
                     }
                     command.env("LD_LIBRARY_PATH", "/usb/system/apps/lib/arm-linux-gnueabihf");
                     let log = match args.first().and_then(|arg| arg.to_str()) {
@@ -3563,7 +3563,7 @@ fn main() -> io::Result<()> {
                         active_output = debug_output;
                         child=Some(game);
                     }
-                    Err(error) => { if let Some(log)=&debug_output { log.failed(&error); } eprintln!("MixOS: application: {error}"); notice = "APPLICATION ERROR".into(); browser_running = false; app_control = None; }
+                    Err(error) => { if let Some(log)=&debug_output { log.failed(&error); } eprintln!("Diamond: application: {error}"); notice = "APPLICATION ERROR".into(); browser_running = false; app_control = None; }
                 }
             }
         }
@@ -3684,11 +3684,11 @@ fn main() -> io::Result<()> {
                 Ok(Ok(gpu)) => {
                     if usb_prompt.is_none() && child.is_none() && exit_pending.is_none() && launch_pending.is_none() && !setup_required && !language_picker && !pc_mode {
                         screen.gpu = Some(gpu); gpu_retry=frame;
-                        eprintln!("MixOS: Mali dashboard renderer active");
+                        eprintln!("Diamond: Mali dashboard renderer active");
                     } else { screen.retiring = gpu.retire(); }
                     gpu_pending = None;
                 }
-                Ok(Err(error)) => { eprintln!("MixOS: Mali startup: {error}"); notice = "GRAPHICS FALLBACK ACTIVE".into(); gpu_pending = None; screen.gpu_failed = true; }
+                Ok(Err(error)) => { eprintln!("Diamond: Mali startup: {error}"); notice = "GRAPHICS FALLBACK ACTIVE".into(); gpu_pending = None; screen.gpu_failed = true; }
                 Err(mpsc::TryRecvError::Disconnected) => { gpu_pending = None; screen.gpu_failed = true; }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -3702,12 +3702,12 @@ fn main() -> io::Result<()> {
             } else if let Some(control) = &mut app_control {
                 let timeout = Duration::from_secs(if control.ready { 30 } else { 90 });
                 if let Err(error) = control.poll() {
-                    eprintln!("MixOS: application control polling: {error}");
+                    eprintln!("Diamond: application control polling: {error}");
                     unsafe { kill(-(game.id() as c_int), 9); }
                 }
                 if !control.suspended && (control.last_progress.elapsed() >= timeout ||
                     (!control.ready&&launch_splash.as_ref().is_some_and(|(_,start,_)|start.elapsed()>=Duration::from_secs(90)))) {
-                    eprintln!("MixOS: application renderer stalled; stopping process group");
+                    eprintln!("Diamond: application renderer stalled; stopping process group");
                     launch_timed_out=!control.ready;
                     unsafe { kill(-(game.id() as c_int), 9); }
                 }
@@ -3720,8 +3720,8 @@ fn main() -> io::Result<()> {
                     }
                     unsafe { kill(-(game.id() as c_int), 9); }
                     notice = if launch_timed_out { "APPLICATION STARTUP TIMED OUT".into() } else if status.success() || app_exiting.is_some() { String::new() }
-                    else if browser_running { eprintln!("MixOS: browser exited: {status}; config/browser.log"); "FIREFOX EXITED".into() }
-                    else { eprintln!("MixOS: application exited: {status}"); "APPLICATION EXITED".into() };
+                    else if browser_running { eprintln!("Diamond: browser exited: {status}; config/browser.log"); "FIREFOX EXITED".into() }
+                    else { eprintln!("Diamond: application exited: {status}"); "APPLICATION EXITED".into() };
                     let retry = browser_running && app_control.as_ref().is_some_and(|c| c.ready)
                         && app_exiting.is_none() && !status.success() && !browser_start_retried
                         && !standby && !power_menu && paused.is_none() && exit_pending.is_none();
@@ -3734,14 +3734,14 @@ fn main() -> io::Result<()> {
                         launch_splash=None;
                         browser_retry_at=Instant::now()+Duration::from_secs(1);
                         notice.clear();
-                        eprintln!("MixOS: Xbox exited before first frame; one clean retry: {status}");
+                        eprintln!("Diamond: Xbox exited before first frame; one clean retry: {status}");
                     }
                     if retry {
                         browser_start_retried = true;
                         launch_pending = active_identity.clone();
                         browser_retry_at = Instant::now() + Duration::from_secs(2);
                         notice.clear();
-                        eprintln!("MixOS: retrying browser after abnormal exit: {status}");
+                        eprintln!("Diamond: retrying browser after abnormal exit: {status}");
                     }
                     child = None;
                     active_identity = None;
@@ -3754,7 +3754,7 @@ fn main() -> io::Result<()> {
                     browser_running = false;
                 }
                 Ok(None) => {},
-                Err(error) => { eprintln!("MixOS: application: {error}"); notice = "APPLICATION ERROR".into(); unsafe { kill(-(game.id() as c_int), 9); } child = None; active_identity = None; native_volume_snapshot = None; app_control = None; app_exiting = None; paused = None; browser_keyboard = None; browser_running = false; let _ = keys(&mut devices); }
+                Err(error) => { eprintln!("Diamond: application: {error}"); notice = "APPLICATION ERROR".into(); unsafe { kill(-(game.id() as c_int), 9); } child = None; active_identity = None; native_volume_snapshot = None; app_control = None; app_exiting = None; paused = None; browser_keyboard = None; browser_running = false; let _ = keys(&mut devices); }
             }
         }
         if browser_running && app_exiting.is_none() && !standby && !power_menu && paused.is_none() && browser_keyboard.is_none() {
@@ -3890,8 +3890,8 @@ fn main() -> io::Result<()> {
                         28 | 0x130 if !*confirm => *confirm = true,
                         0x134 if *confirm => {
                             if fs::read_to_string(layout::SD_OFFER).as_deref().ok() == Some(id.as_str()) {
-                                dismissed = fs::write("/run/mixos-sd-initialize.tmp", id.as_bytes())
-                                    .and_then(|_| fs::rename("/run/mixos-sd-initialize.tmp", layout::SD_INITIALIZE)).is_ok();
+                                dismissed = fs::write("/run/diamond-sd-initialize.tmp", id.as_bytes())
+                                    .and_then(|_| fs::rename("/run/diamond-sd-initialize.tmp", layout::SD_INITIALIZE)).is_ok();
                             }
                         }
                         _ => continue,
@@ -4219,7 +4219,7 @@ fn main() -> io::Result<()> {
                             if device {
                                 match preferences::request_factory_reset() {
                                     Ok(()) => { power_requested=Some(73); break; },
-                                    Err(err) => { eprintln!("MixOS: factory reset: {err}"); notice="DEVICE RESET UNAVAILABLE".into(); }
+                                    Err(err) => { eprintln!("Diamond: factory reset: {err}"); notice="DEVICE RESET UNAVAILABLE".into(); }
                                 }
                             } else {
                                 let clock_configured=settings.clock_configured;
@@ -4349,7 +4349,7 @@ fn main() -> io::Result<()> {
                         0 => { home = false; games.refresh(); },
                         1 => browsing = Some(FileBrowser::new(true)),
                         4 => {
-                            if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
+                            if std::env::var("DIAMOND_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
                             } else {
                                 let _=fs::write("/app-gpu-request","1");
@@ -4364,7 +4364,7 @@ fn main() -> io::Result<()> {
                         5 => alerts.open_inbox(),
                         6 => alerts.open_phone_placeholder(),
                         7 | 8 => {
-                            if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
+                            if std::env::var("DIAMOND_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
                             } else {
                                 screen.retire_gpu();
@@ -4372,7 +4372,7 @@ fn main() -> io::Result<()> {
                             }
                         },
                         9 => {
-                            if std::env::var("MIXOS_MEDIA").as_deref() == Ok("FLASH") {
+                            if std::env::var("DIAMOND_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
                             } else {
                                 screen.retire_gpu();
@@ -4468,7 +4468,7 @@ fn main() -> io::Result<()> {
         if child.is_some() || (launch_pending.is_some() && paused.is_some()) {
             if power_menu { let _ = power_overlay(&mut screen,power_row,true); }
             else if let Some(menu) = &paused {
-                if let Err(error) = menu.draw(&mut screen, &status, &mut alerts) { eprintln!("MixOS: application pause overlay: {error}"); }
+                if let Err(error) = menu.draw(&mut screen, &status, &mut alerts) { eprintln!("Diamond: application pause overlay: {error}"); }
                 if Instant::now() < overlay_until { let _ = volume_overlay(&mut screen,&settings,true); }
             } else if let Some(snapshot) = &native_volume_snapshot {
                 screen.pixels.copy_from_slice(snapshot);
@@ -4495,7 +4495,7 @@ fn main() -> io::Result<()> {
                     Ok(false) => { thread::sleep(Duration::from_millis(2)); continue; },
                     Ok(true) => {},
                     Err(error) => {
-                        eprintln!("MixOS: dashboard GPU completion: {error}");
+                        eprintln!("Diamond: dashboard GPU completion: {error}");
                         screen.gpu_failed = true;
                         screen.retire_gpu();
                     }

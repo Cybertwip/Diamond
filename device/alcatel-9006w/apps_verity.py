@@ -194,7 +194,7 @@ def sizes_for_layer(n, size):
 def validate_tree_policy(tree):
     """Preserve the previous boot verifier's path/link policy at build time."""
     tree = Path(tree).resolve(strict=True)
-    runtime = tree / "opt/mixos/runtime"
+    runtime = tree / "opt/diamond/runtime"
     metadata = {"etc/diamond-apps-release", "etc/diamond-apps-board",
                 "etc/diamond-apps-kernel", "etc/diamond-apps.links", "etc/diamond-apps.sha256"}
     for base, dirs, files in os.walk(tree, followlinks=False):
@@ -210,16 +210,16 @@ def validate_tree_policy(tree):
                 target = os.readlink(path)
                 if (not target or os.path.isabs(target) or
                         any(not 32 <= ord(c) <= 126 or c == "\\" for c in target) or
-                        not rel.startswith("opt/mixos/runtime/") or
+                        not rel.startswith("opt/diamond/runtime/") or
                         not Path(os.path.abspath(path.parent / target)).is_relative_to(runtime) or
                         not path.resolve(strict=True).is_relative_to(runtime) or
                         path.resolve(strict=True) == runtime):
                     raise ValueError(f"unsupported or escaping apps link: {rel}")
             elif (not stat.S_ISREG(mode) or path.lstat().st_nlink != 1 or
-                  not (rel in metadata or rel.startswith("opt/mixos/"))):
+                  not (rel in metadata or rel.startswith("opt/diamond/"))):
                 raise ValueError(f"unsupported apps object: {rel}")
-    for name in ("dashboard", "mixos-target"):
-        info = (tree / "opt/mixos/bin" / name).lstat()
+    for name in ("dashboard", "diamond-target"):
+        info = (tree / "opt/diamond/bin" / name).lstat()
         if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111:
             raise ValueError(f"missing executable apps file: {name}")
 

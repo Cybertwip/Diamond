@@ -16,7 +16,7 @@ extern "C" {
 /// this optional producer needs no handoff; a rejected handoff must not be
 /// followed by competing userspace writes.
 pub fn release_kernel_splash() -> io::Result<()> {
-    match std::fs::write("/sys/kernel/mixos_splash/handoff", "1") {
+    match std::fs::write("/sys/kernel/diamond_splash/handoff", "1") {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }

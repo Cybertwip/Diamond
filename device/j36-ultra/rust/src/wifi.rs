@@ -9,12 +9,12 @@ use std::{
 
 const ROOT: &str = "/usb/system/network";
 fn conf_path() -> &'static str { super::layout::wifi_config() }
-const RUN: &str = "/run/mixos-wifi";
-const SERVER: &str = "/run/mixos-wifi/wlan0";
-const CLIENT: &str = "/run/mixos-wifi/client";
-const EVENTS: &str = "/run/mixos-wifi/events";
-const LEASE: &str = "/run/mixos-wifi/lease";
-const DHCP_CONFIG: &str = "/run/mixos-wifi/dhcpcd.conf";
+const RUN: &str = "/run/diamond-wifi";
+const SERVER: &str = "/run/diamond-wifi/wlan0";
+const CLIENT: &str = "/run/diamond-wifi/client";
+const EVENTS: &str = "/run/diamond-wifi/events";
+const LEASE: &str = "/run/diamond-wifi/lease";
+const DHCP_CONFIG: &str = "/run/diamond-wifi/dhcpcd.conf";
 
 #[derive(Clone)]
 struct Network { ssid: String, bssid: String, secure: bool, supported: bool, signal: i32 }
@@ -249,7 +249,7 @@ fn decode_ssid(s: &str) -> io::Result<Vec<u8>> {
 // The bundled helper reads length-prefixed binary input on stdin and returns
 // the WPA2 PBKDF2-HMAC-SHA1 result. No credential is passed on the command line.
 fn psk_hex(password: &[u8], ssid: &[u8]) -> io::Result<String> {
-    let mut child = command("mixos-psk").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let mut child = command("diamond-psk").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     if let Some(mut input) = child.stdin.take() {
         input.write_all(&[password.len() as u8, ssid.len() as u8])?;
         input.write_all(password)?;
@@ -351,8 +351,8 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                 let _ = fs::remove_file(SERVER);
                 awaiting_preferences = !preferences_ready;
                 let cfg = preferences_ready.then(|| fs::read(conf_path()).ok()).flatten()
-                    .or_else(|| fs::read("/opt/mixos/etc/wifi.conf").ok())
-                    .unwrap_or_else(|| b"ctrl_interface=/run/mixos-wifi\nupdate_config=1\n".to_vec());
+                    .or_else(|| fs::read("/opt/diamond/etc/wifi.conf").ok())
+                    .unwrap_or_else(|| b"ctrl_interface=/run/diamond-wifi\nupdate_config=1\n".to_vec());
                 let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(format!("{RUN}/wpa.conf"))?;
                 f.write_all(&cfg)?;
                 supplicant = Some(command("wpa_supplicant").args(["-i", "wlan0", "-D", "nl80211", "-c", &format!("{RUN}/wpa.conf")]).stderr(Stdio::inherit()).spawn()?);
@@ -380,7 +380,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                 Err(io::Error::other("Supplicant not ready"))
             })();
             if let Err(error)=result {
-                eprintln!("MixOS: starting Wi-Fi: {error}");
+                eprintln!("Diamond: starting Wi-Fi: {error}");
                 stop_child(&mut supplicant);
                 state.message = "WI-FI RECONNECTING".into();
             }
@@ -418,7 +418,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                                 next_dhcp = Instant::now() + Duration::from_secs(5);
                                 clear_lease();
                                 dhcp = command("dhcpcd").args(["-B", "-4", "-t", "0", "-f", DHCP_CONFIG, "-c", "/usb/system/network/dhcp-hook", "wlan0"])
-                                    .stderr(Stdio::inherit()).spawn().map_err(|e| eprintln!("MixOS: DHCP: {e}")).ok();
+                                    .stderr(Stdio::inherit()).spawn().map_err(|e| eprintln!("Diamond: DHCP: {e}")).ok();
                             }
                         } else if dhcp.is_some() { stop_dhcp(&mut dhcp); }
                         let ip = dhcp.is_some() && fs::read_to_string(LEASE).ok().is_some_and(|lease| {
@@ -440,7 +440,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                                 let _ = ok(sock, "ENABLE_NETWORK all");
                                 if ok(sock, "SAVE_CONFIG").is_ok() {
                                     if let Err(error) = fs::read(format!("{RUN}/wpa.conf")).and_then(|bytes| save_config(&bytes)) {
-                                        eprintln!("MixOS: saving Wi-Fi configuration: {error}");
+                                        eprintln!("Diamond: saving Wi-Fi configuration: {error}");
                                     }
                                 }
                                 saved_networks = true;
@@ -489,7 +489,7 @@ impl Wifi {
         let stop = Arc::clone(&stopping);
         let panel_open = Arc::new(AtomicBool::new(false));
         let scan = Arc::clone(&panel_open);
-        let enabled = std::env::var("MIXOS_WIFI_ENABLED").as_deref() != Ok("0");
+        let enabled = std::env::var("DIAMOND_WIFI_ENABLED").as_deref() != Ok("0");
         let worker = enabled.then(|| thread::spawn(move || worker(requests, updates, stop, scan)));
         let state = Snapshot { message: if enabled { "WAITING FOR WI-FI" } else { "WI-FI DISABLED FOR THIS BOOT" }.into(), ..Default::default() };
         Self { active: false, selection: 0, keyboard: None, tx, rx, state, worker, stopping, panel_open }
@@ -564,7 +564,7 @@ pub struct Status { signal: Option<i32>, connected: bool, battery: String, pub c
 impl Status {
     pub fn read() -> Self {
         let read = |path: &str| fs::read_to_string(path).unwrap_or_default().trim().to_owned();
-        let capacity = mixos_j36::battery_gauge::reported_capacity(std::path::Path::new("/sys/class/power_supply/battery"));
+        let capacity = diamond_j36::battery_gauge::reported_capacity(std::path::Path::new("/sys/class/power_supply/battery"));
         let charging = read("/sys/class/power_supply/battery/status") == "Charging";
         let battery = capacity.map(|v| format!("{}{}%",if charging {"+"} else {""},v)).unwrap_or_else(|| "BAT ?".into());
         Self { battery, capacity, ..Self::default() }

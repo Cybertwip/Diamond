@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
-#ifndef MIXOS_DEBUG_PAIR_H
-#define MIXOS_DEBUG_PAIR_H
+#ifndef DIAMOND_DEBUG_PAIR_H
+#define DIAMOND_DEBUG_PAIR_H
 #include <sys/random.h>
 #include <time.h>
 #include "debug-ipc.h"
@@ -115,7 +115,7 @@ static int pairing_command(struct pairing *p, char *command, const struct trust_
         p->challenge = 0;
         *sig++ = 0;
         if (hex_decode(key,p->key,32) || hex_decode(sig,signature,64)) return pair_error(EINVAL);
-        static const unsigned char prefix[] = "SSHSIG\0\0\0\x09mixos-usb\0\0\0\0\0\0\0\x06sha512\0\0\0\x40";
+        static const unsigned char prefix[] = "SSHSIG\0\0\0\x0b" "diamond-usb\0\0\0\0\0\0\0\x06sha512\0\0\0\x40";
         unsigned char signed_message[sizeof prefix - 1 + 64];
         memcpy(signed_message, prefix, sizeof prefix - 1);
         crypto_hash_sha512(signed_message + sizeof prefix - 1, p->nonce, sizeof p->nonce);

@@ -82,20 +82,20 @@ time.sleep(30)
     def test_no_node_fixture_prepares_ram_state_without_running_dashboard(self):
         result = self.run_session("--prepare-only")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for relative in ("diagnostics", "mixos-userdata/mixos", "mixos-userdata/Files"):
+        for relative in ("diagnostics", "diamond-userdata/diamond", "diamond-userdata/Files"):
             self.assertTrue((self.runtime / relative).is_dir())
-        self.assertEqual((self.runtime / "mixos-preferences-ready").read_text(), "ram\n")
-        self.assertEqual((self.runtime / "mixos-storage-kind").read_text(), "ram\n")
+        self.assertEqual((self.runtime / "diamond-preferences-ready").read_text(), "ram\n")
+        self.assertEqual((self.runtime / "diamond-storage-kind").read_text(), "ram\n")
         self.assertTrue((self.storage / "Device").is_symlink())
-        self.assertEqual((self.storage / "Device").resolve(), self.runtime / "mixos-userdata/Files")
+        self.assertEqual((self.storage / "Device").resolve(), self.runtime / "diamond-userdata/Files")
         self.assertFalse(self.launches.exists())
         self.assertFalse(any(call[0] in ("mknod", "mount", "dd", "rm") for call in self.recorded()))
 
     def test_repeat_preparation_preserves_existing_preferences_and_device_files(self):
         self.assertEqual(self.run_session("--prepare-only").returncode, 0)
-        settings = self.runtime / "mixos-userdata/mixos/alcatel-ui.settings"
+        settings = self.runtime / "diamond-userdata/diamond/alcatel-ui.settings"
         settings.write_text("theme=light\nrotation=90\n")
-        document = self.runtime / "mixos-userdata/Files/keep.txt"
+        document = self.runtime / "diamond-userdata/Files/keep.txt"
         document.write_text("user content")
         self.assertEqual(self.run_session("--prepare-only").returncode, 0)
         self.assertEqual(settings.read_text(), "theme=light\nrotation=90\n")
@@ -171,11 +171,11 @@ time.sleep(30)
                 self.assertFalse(self.calls.exists())
 
     def prepared_data(self, kind="emmc"):
-        base = self.runtime / "mixos-data"
+        base = self.runtime / "diamond-data"
         for name in ("native", "apps", "media", "system"):
             (base / name).mkdir(parents=True, exist_ok=True)
         (base / "status.json").write_text(json.dumps({"persistent": kind == "emmc", "kind": "ext4" if kind == "emmc" else kind}, separators=(",", ":")))
-        (self.runtime / "mixos-storage-kind").write_text(kind + "\n")
+        (self.runtime / "diamond-storage-kind").write_text(kind + "\n")
         return base
 
     def test_prepared_persistent_state_maps_exact_runtime_folders_and_survives_repeat(self):
@@ -187,9 +187,9 @@ time.sleep(30)
         for _ in range(2):
             result = self.run_session("--prepare-only")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((self.runtime / "mixos-userdata/mixos").resolve(), base / "native/diamond")
+        self.assertEqual((self.runtime / "diamond-userdata/diamond").resolve(), base / "native/diamond")
         self.assertEqual((self.storage / "Device").resolve(), base / "media")
-        self.assertEqual((self.runtime / "mixos-preferences-ready").read_text(), "emmc\n")
+        self.assertEqual((self.runtime / "diamond-preferences-ready").read_text(), "emmc\n")
         self.assertEqual(settings.read_text(), "theme=light\nrotation=270\n")
         self.assertEqual((base / "media/movie.mkv").read_text(), "existing media")
 
@@ -208,7 +208,7 @@ time.sleep(30)
 
     def test_existing_preferences_directory_is_preserved_instead_of_silently_redirected(self):
         self.prepared_data()
-        existing = self.runtime / "mixos-userdata/mixos"
+        existing = self.runtime / "diamond-userdata/diamond"
         existing.mkdir(parents=True)
         (existing / "settings").write_text("keep old state")
         result = self.run_session("--prepare-only")
@@ -220,9 +220,9 @@ time.sleep(30)
         self.prepared_data("unavailable")
         result = self.run_session("--prepare-only")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((self.runtime / "mixos-storage-kind").read_text(), "unavailable\n")
-        self.assertEqual((self.runtime / "mixos-preferences-ready").read_text(), "ram\n")
-        self.assertEqual((self.storage / "Device").resolve(), self.runtime / "mixos-userdata/Files")
+        self.assertEqual((self.runtime / "diamond-storage-kind").read_text(), "unavailable\n")
+        self.assertEqual((self.runtime / "diamond-preferences-ready").read_text(), "ram\n")
+        self.assertEqual((self.storage / "Device").resolve(), self.runtime / "diamond-userdata/Files")
 
     def test_default_launch_preserves_saved_orientation_and_explicit_overrides(self):
         for rotation, expected in ((None, []), ("", []), ("0", ["--rotation", "90"]),

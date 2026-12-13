@@ -19,8 +19,8 @@ import struct
 import tempfile
 import zlib
 
-PRODUCT = "MixOS-Debug"
-PRODUCT_NAMES = (PRODUCT, "MixOS_Debug")
+PRODUCT = "Diamond-Debug"
+PRODUCT_NAMES = (PRODUCT, "Diamond_Debug")
 USB_PRODUCTS = {(0x1d6b, 0x0106): PRODUCT_NAMES,
                 (0x1209, 0x0004): ("Diamond Pixi 7 USB Debug",)}
 APP_KINDS = ("linux", "apk", "windows")
@@ -106,7 +106,7 @@ def serial_transport(port, io_timeout=3):
 
 def config_dir():
     default = Path(os.environ.get("APPDATA", Path.home() / ".config")) if os.name == "nt" else Path.home() / ".config"
-    return Path(os.environ.get("XDG_CONFIG_HOME", default)) / "mixos-debug"
+    return Path(os.environ.get("XDG_CONFIG_HOME", default)) / "diamond-debug"
 
 
 def port_record(port):
@@ -144,7 +144,7 @@ def connection(port, timeout=5, io_timeout=3, transferring=False):
                 break
             except (BlockingIOError,PermissionError):
                 if time.monotonic()>=deadline:
-                    raise PortBusy("MixOS debug port is busy") from None
+                    raise PortBusy("Diamond debug port is busy") from None
                 time.sleep(.05)
         # An editor Stop or lost client can leave the gadget reading binary
         # payload. Retain this marker across process death. Even a greeting
@@ -196,7 +196,7 @@ def response_header(channel, version):
         header.extend(exact(channel, 1))
     match = re.fullmatch(rb"MIXDBG/" + version + rb" (OK|ERR|READY) ([0-9]{1,19})\n", header)
     if not match:
-        raise OSError("Invalid MixOS debug response")
+        raise OSError("Invalid Diamond debug response")
     return match[1], int(match[2])
 
 
@@ -234,7 +234,7 @@ def host_identity(create):
     key = config / "id_ed25519"
     if not key.exists():
         if not create:
-            raise CommandError("Pair this computer first with mixos-debug pair")
+            raise CommandError("Pair this computer first with diamond-debug pair")
         config.mkdir(parents=True, mode=0o700, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=config) as tmp:
             new = Path(tmp) / "key"
@@ -247,12 +247,12 @@ def host_identity(create):
     algorithm, rest = ssh_field(base64.b64decode(fields[1], validate=True))
     public, end = ssh_field(rest)
     if algorithm != b"ssh-ed25519" or len(public) != 32 or end:
-        raise CommandError("Invalid MixOS host identity")
+        raise CommandError("Invalid Diamond host identity")
     return key, public
 
 
 def sign_challenge(key, nonce):
-    result = subprocess.run(["ssh-keygen","-Y","sign","-n","mixos-usb","-O","hashalg=sha512","-f",str(key)],
+    result = subprocess.run(["ssh-keygen","-Y","sign","-n","diamond-usb","-O","hashalg=sha512","-f",str(key)],
                             input=nonce, capture_output=True, check=True)
     lines = result.stdout.splitlines()
     data = base64.b64decode(b"".join(lines[1:-1]), validate=True)
@@ -265,7 +265,7 @@ def sign_challenge(key, nonce):
         fields.append(value)
     kind, value = ssh_field(fields[4])
     signature, end = ssh_field(value)
-    if rest or end or fields[1:4] != [b"mixos-usb", b"", b"sha512"] or kind != b"ssh-ed25519" or len(signature)!=64:
+    if rest or end or fields[1:4] != [b"diamond-usb", b"", b"sha512"] or kind != b"ssh-ed25519" or len(signature)!=64:
         raise CommandError("Unexpected OpenSSH signature format")
     return signature
 
@@ -298,7 +298,7 @@ def authenticate(channel, capabilities, enroll=False, name=None, inspect=False):
     if inspect and state=="unpaired":
         return False
     if state != "unpaired" or not enroll:
-        raise CommandError("The handheld has not approved this computer. Run mixos-debug pair.")
+        raise CommandError("The handheld has not approved this computer. Run diamond-debug pair.")
     name = name or computer_name()
     if not name.strip() or len(name.encode("utf-8")) > 63 or not name.isprintable():
         raise CommandError("Use --name with a printable computer name of 1 to 63 UTF-8 bytes")
@@ -319,7 +319,7 @@ def authenticate(channel, capabilities, enroll=False, name=None, inspect=False):
 
 
 def greet(channel):
-    if request(channel,"hello") not in ("MixOS J36 debug 1\n","MixOS Pixi7 debug 1\n"):
+    if request(channel,"hello") not in ("Diamond J36 debug 1\n","Diamond Pixi7 debug 1\n"):
         raise OSError("Unexpected bridge identity")
     try:
         return request(channel,"capabilities").split()
@@ -437,7 +437,7 @@ def operation(channel, name, args, capabilities, entry=None, kind=None):
     if "flash-diagnostics" in capabilities:
         raise CommandError("Diamond app storage is offline. Connect the board’s writable deployment volume. USB diagnostics are available.")
     if required not in capabilities:
-        raise CommandError("Install the matching MixOS USB debug service on the handheld")
+        raise CommandError("Install the matching Diamond USB debug service on the handheld")
     if name in ("deploy","push"):
         source=Path(args[0])
         mode=source.lstat().st_mode
@@ -672,7 +672,7 @@ def main():
             if len(candidates) > 1:
                 raise SystemExit("Several Diamond devices are connected. Select one with --port.")
             if not candidates:
-                raise OSError("No MixOS debug interface detected")
+                raise OSError("No Diamond debug interface detected")
             # Writeback and atomic publication on a large SD card can take
             # tens of seconds. This limits an individual period of inactivity.
             transferring = args.command in ("push","pull","deploy","install") and not deployed

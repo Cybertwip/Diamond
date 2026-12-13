@@ -12,9 +12,9 @@ import (
 // service logs are deliberately outside this status report.
 var runtimeStatusPaths = [...]string{
 	"run/diagnostics/boot-phase",
-	"run/mixos-ui-ready",
-	"run/mixos-splash-release",
-	"run/mixos-dashboard-handoff",
+	"run/diamond-ui-ready",
+	"run/diamond-splash-release",
+	"run/diamond-dashboard-handoff",
 	"run/diagnostics/dashboard-startup",
 	"run/diagnostics/dashboard-heartbeat",
 	"run/diagnostics/dashboard-renderer-policy",
@@ -25,10 +25,10 @@ var runtimeStatusPaths = [...]string{
 	"run/diagnostics/modem-health.json",
 	"run/diagnostics/wifi-regdb.json",
 	"run/diagnostics/services-state.json",
-	"run/mixos-data/status.json",
-	"run/mixos-audio/status.json",
-	"run/mixos-call-active",
-	"run/mixos-radio-status",
+	"run/diamond-data/status.json",
+	"run/diamond-audio/status.json",
+	"run/diamond-call-active",
+	"run/diamond-radio-status",
 }
 
 func printRuntimeStatus(output io.Writer, files fs.FS) error {

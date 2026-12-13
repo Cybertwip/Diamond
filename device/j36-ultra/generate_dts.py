@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-# Copyright (c) 2025-2026 the MixOS project.  MPL-2.0 or GPL-2.0-or-later, at your
+# Copyright (c) 2025-2026 the Diamond project.  MPL-2.0 or GPL-2.0-or-later, at your
 # option; see device/j36-ultra/LICENSE for the texts and for what they do not cover.
 """Generate the J36 Ultra MT6592 bring-up DTS from the MVII driver sources.
 
@@ -598,7 +598,7 @@ def generate(sources: dict[str, str]) -> str:
 \t\t * CONFIG_MEDIATEK_WATCHDOG was already y -- multi_v7_defconfig keeps it
 \t\t * under ARCH_MEDIATEK -- so the driver was built in the whole time and
 \t\t * simply had nothing to probe. That matters for the first-boot scripts as
-\t\t * much as for a user reboot: MixOS expands its partitions in two stages
+\t\t * much as for a user reboot: Diamond expands its partitions in two stages
 \t\t * with a reboot between them, and a reboot that halts turns that into a
 \t\t * power-cycle by hand.
 \t\t *
@@ -1299,7 +1299,7 @@ def generate(sources: dict[str, str]) -> str:
 \t *
 \t * The slot has no supported GPIO card-detect. Poll using the MMC
 \t * core's broken-cd fallback, including cards inserted after startup.
-\t * Keep the card inserted while MixOS is running.
+\t * Keep the card inserted while Diamond is running.
 \t */
 \tmsdc0_vmmc: regulator-msdc0-vmmc {{
 \t\tcompatible = "regulator-fixed";

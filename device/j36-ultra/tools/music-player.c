@@ -88,8 +88,8 @@ static void stamp(char *buf,size_t cap,int64_t seconds) {
     else snprintf(buf,cap,"%lld:%02lld",(long long)(seconds/60),(long long)(seconds%60));
 }
 static int64_t position(struct player *p) {
-    int64_t frames=SDL_GetQueuedAudioSize(p->audio)/(sizeof(int16_t)*MIXOS_OUTPUT_CHANNELS);
-    int64_t queued=frames*p->rate/MIXOS_OUTPUT_RATE;
+    int64_t frames=SDL_GetQueuedAudioSize(p->audio)/(sizeof(int16_t)*DIAMOND_OUTPUT_CHANNELS);
+    int64_t queued=frames*p->rate/DIAMOND_OUTPUT_RATE;
     return p->cursor>queued ? p->cursor-queued : 0;
 }
 static int open_audio(struct player *p) {
@@ -98,7 +98,7 @@ static int open_audio(struct player *p) {
         encoding!=MPG123_ENC_SIGNED_16 || p->rate<=0 || p->channels<1 || p->channels>2) return -1;
     if (!p->audio) p->audio=open_media_audio(1024);
     if (!p->audio) return -1;
-    p->converter=SDL_NewAudioStream(AUDIO_S16SYS,p->channels,p->rate,AUDIO_S16SYS,MIXOS_OUTPUT_CHANNELS,MIXOS_OUTPUT_RATE);
+    p->converter=SDL_NewAudioStream(AUDIO_S16SYS,p->channels,p->rate,AUDIO_S16SYS,DIAMOND_OUTPUT_CHANNELS,DIAMOND_OUTPUT_RATE);
     return p->converter ? 0 : -1;
 }
 static int queue_converted(struct player *p) {
@@ -116,7 +116,7 @@ static int finish_format(struct player *p) {
 }
 static int fill_audio(struct player *p) {
     int16_t pcm[4096];
-    while (!p->ended && SDL_GetQueuedAudioSize(p->audio)<MIXOS_OUTPUT_RATE*MIXOS_OUTPUT_CHANNELS*sizeof(int16_t)/4) {
+    while (!p->ended && SDL_GetQueuedAudioSize(p->audio)<DIAMOND_OUTPUT_RATE*DIAMOND_OUTPUT_CHANNELS*sizeof(int16_t)/4) {
         size_t bytes=0;
         int rc=mpg123_read(p->decoder,(unsigned char *)pcm,sizeof pcm,&bytes);
         if (rc==MPG123_NEW_FORMAT) {
@@ -428,7 +428,7 @@ int main(int argc,char **argv) {
     }
 
 done:
-    if (rc) fprintf(stderr,"MixOS Music: %s / %s\n",SDL_GetError(),p.decoder?mpg123_strerror(p.decoder):"decoder unavailable");
+    if (rc) fprintf(stderr,"Diamond Music: %s / %s\n",SDL_GetError(),p.decoder?mpg123_strerror(p.decoder):"decoder unavailable");
     if (p.audio) SDL_CloseAudioDevice(p.audio);
     if (p.converter) SDL_FreeAudioStream(p.converter);
     if (p.decoder) mpg123_delete(p.decoder);

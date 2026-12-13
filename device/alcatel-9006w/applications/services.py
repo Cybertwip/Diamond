@@ -17,7 +17,7 @@ from device_api import BusTransport, DeviceAPI, DeviceError, MM, MP, MODEM, empt
 
 BUS = "org.diamond.Services1"
 OBJECT = "/org/diamond/Services1"
-RADIO_STATUS = Path("/run/mixos-radio-status")
+RADIO_STATUS = Path("/run/diamond-radio-status")
 
 # Keep the SIM state vocabulary shared with the device API.
 from device_api import SIM_STATES, sim_status_label
@@ -394,7 +394,7 @@ def main():
     contacts = ContactsBackend(api_factory)
     contacts_ref[0] = contacts
     try:
-        inbox = Inbox(Path("/run/mixos-data/system"))
+        inbox = Inbox(Path("/run/diamond-data/system"))
         notifications = NotificationBackend(inbox, api_factory, contact_resolver=contact_name)
     except Exception as error:
         print("Diamond broker: private inbox unavailable (" + type(error).__name__ + "); preserving messages", flush=True)
@@ -433,7 +433,7 @@ def main():
     print("Diamond broker: acquiring system bus name", flush=True)
     name = dbus.service.BusName(BUS, bus=bus, do_not_queue=True)
     broker = Broker(name, OBJECT)
-    ready = Path("/run/mixos-services/broker-ready")
+    ready = Path("/run/diamond-services/broker-ready")
     ready.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     write_radio_status(RADIO_STATUS, empty_radio_status())
     def changed(*_args, **_kwargs):
@@ -479,9 +479,9 @@ def main():
                         props = api.t.props(MM, str(path), MM + ".Call", timeout=1)
                         if int(props.get("State", 0)) not in (0, 7):
                             count += 1
-                    Path("/run/mixos-call-active").write_text(str(count) + "\n")
+                    Path("/run/diamond-call-active").write_text(str(count) + "\n")
                 except Exception:
-                    Path("/run/mixos-call-active").unlink(missing_ok=True)
+                    Path("/run/diamond-call-active").unlink(missing_ok=True)
             requests.stop.wait(3)
     threading.Thread(target=radio_worker, name="diamond-radio-status", daemon=True).start()
 
@@ -517,9 +517,9 @@ def main():
         try:
             with inbox.lock:
                 count = len(inbox.calls) if time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000 - inbox.sampled_at <= 5000 else 0
-            Path("/run/mixos-call-active").write_text(str(count) + "\n")
+            Path("/run/diamond-call-active").write_text(str(count) + "\n")
         except Exception:
-            Path("/run/mixos-call-active").unlink(missing_ok=True)
+            Path("/run/diamond-call-active").unlink(missing_ok=True)
         return True
     GLib.timeout_add_seconds(3, call_indicator)
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -539,7 +539,7 @@ def main():
             match.remove()
         ready.unlink(missing_ok=True)
         RADIO_STATUS.unlink(missing_ok=True)
-        Path("/run/mixos-call-active").unlink(missing_ok=True)
+        Path("/run/diamond-call-active").unlink(missing_ok=True)
         broker.remove_from_connection()
 
 

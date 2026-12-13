@@ -59,7 +59,7 @@ class RuntimeLinkTests(unittest.TestCase):
 
     def test_ca_filename_conversion_preserves_certificate_and_references(self):
         root = self.root
-        for directory in ("usr/share/ca-certificates/vendor", "etc/ssl/certs", "opt/mixos"):
+        for directory in ("usr/share/ca-certificates/vendor", "etc/ssl/certs", "opt/diamond"):
             (root / directory).mkdir(parents=True, exist_ok=True)
         certificate = root / "usr/share/ca-certificates/vendor/cert-é.crt"
         data = b"-----BEGIN CERTIFICATE-----\nfixture bytes\n-----END CERTIFICATE-----\n"
@@ -144,9 +144,9 @@ class RuntimeMountLinkTests(unittest.TestCase):
         self.fixture = test_apps_mount.AppsMountTests()
         self.fixture.setUp()
         self.root = self.fixture.image
-        (self.root / "opt/mixos/runtime/usr/lib").mkdir(parents=True)
-        (self.root / "opt/mixos/runtime/usr/lib/real.so").write_text("real fixture library\n")
-        self.link = self.root / "opt/mixos/runtime/usr/lib/alias.so"
+        (self.root / "opt/diamond/runtime/usr/lib").mkdir(parents=True)
+        (self.root / "opt/diamond/runtime/usr/lib/real.so").write_text("real fixture library\n")
+        self.link = self.root / "opt/diamond/runtime/usr/lib/alias.so"
         self.link.symlink_to("real.so")
 
     def tearDown(self):

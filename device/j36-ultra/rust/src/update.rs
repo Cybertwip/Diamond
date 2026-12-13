@@ -2,7 +2,7 @@
 use super::*;
 use std::time::Instant;
 
-const VERIFIER: &str = "/opt/mixos/bin/usb-debug";
+const VERIFIER: &str = "/opt/diamond/bin/usb-debug";
 
 pub fn identify(file: &Path) -> io::Result<String> {
     let out = Command::new(VERIFIER)
@@ -77,7 +77,7 @@ fn offer(file: &Path, requested: Option<&str>) -> io::Result<String> {
 }
 
 fn install(splash: &Splash, requested: Option<&str>) -> io::Result<()> {
-    let dir = "/run/mixos-recovery-usb";
+    let dir = "/run/diamond-recovery-usb";
     fs::create_dir_all(dir)?;
     splash.update(2, "CONNECT UPDATE DRIVE");
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -127,7 +127,7 @@ fn install(splash: &Splash, requested: Option<&str>) -> io::Result<()> {
                     Err(io::Error::other("Update verification or write failed"))
                 }
             })();
-            let closed = unsafe { umount(c"/run/mixos-recovery-usb".as_ptr()) };
+            let closed = unsafe { umount(c"/run/diamond-recovery-usb".as_ptr()) };
             if closed != 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -222,7 +222,7 @@ pub fn boot(animation: &mut Option<Splash>) {
                         continue;
                     }
                     if choice == 2 {
-                        mixos_j36::preferences::request_factory_reset()
+                        diamond_j36::preferences::request_factory_reset()
                     } else {
                         reset_settings()
                     }
@@ -231,7 +231,7 @@ pub fn boot(animation: &mut Option<Splash>) {
             _ => Ok(()),
         };
         if let Err(e) = result {
-            eprintln!("MixOS recovery: {e}");
+            eprintln!("Diamond recovery: {e}");
             splash.update(1, &format!("{e} / B BACK"));
             next_press();
             continue;
@@ -251,14 +251,14 @@ pub fn boot(animation: &mut Option<Splash>) {
 }
 
 fn reset_settings() -> io::Result<()> {
-    use mixos_j36::preferences;
+    use diamond_j36::preferences;
     let path = Path::new(layout::settings());
     let old = preferences::read(path)?;
-    let mut defaults = preferences::read(Path::new("/opt/mixos/etc/settings"))?;
+    let mut defaults = preferences::read(Path::new("/opt/diamond/etc/settings"))?;
     if let Some(clock) = old.get("clock_configured") {
         defaults.insert("clock_configured".into(), clock.clone());
     }
     defaults.insert("language".into(), "en".into());
     preferences::write(path, &defaults)?;
-    mixos_j36::localization::save_device_language(0)
+    diamond_j36::localization::save_device_language(0)
 }

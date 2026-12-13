@@ -81,14 +81,14 @@ class CommonBuildTests(unittest.TestCase):
                                                           "apps_mount_mode": "ro,noload,nodev,nosuid"},
                 "inputs": {"stock_boot_sha256": "b" * 64, "kernel_origin": "source-built",
                            "kernel_build_manifest_sha256": build.sha256(path)}}))
-            (directory / "mixos-apps.img").write_bytes(b"apps".ljust(512, b"\0"))
+            (directory / "diamond-apps.img").write_bytes(b"apps".ljust(512, b"\0"))
             (directory / "prog_firehose.mbn").write_bytes(b"programmer")
             (directory / "firmware-version.txt").write_text("Diamond Alcatel fixture\n")
             capture = json.loads(args.capture.read_text())
             (directory / "apps-build.json").write_text(json.dumps({
                 "schema": "diamond.alcatel9006w.apps.v1", "board": args.target,
                 "architecture": args.architecture, "kernel_arch": args.kernel_arch,
-                "image": {"filename": "mixos-apps.img", "sha256": build.sha256(directory / "mixos-apps.img"), "size_bytes": 512},
+                "image": {"filename": "diamond-apps.img", "sha256": build.sha256(directory / "diamond-apps.img"), "size_bytes": 512},
                 "partition": capture["partitions"][1], "capture_sha256": build.sha256(args.capture),
                 "disk_guid": capture["disk_guid"], "runtime_config_sha256": runtime_config_sha,
                 "filesystem_uuid": app_identity["filesystem_uuid"], "release_id": app_identity["release_id"],
@@ -102,7 +102,7 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual(j36.kernel_branch, "linux-6.12.y")
         self.assertEqual(j36.kernel_branch, alcatel.kernel_branch)
         self.assertEqual(j36.cache, alcatel.cache)
-        self.assertEqual(j36.vm, "darkos-r36")
+        self.assertEqual(j36.vm, "diamond")
         self.assertEqual(j36.vm, alcatel.vm)
         self.assertNotEqual(j36.stage, alcatel.stage)
         self.assertEqual(j36.stage, self.repo / "build/stage/j36-ultra")
@@ -402,7 +402,7 @@ class CommonBuildTests(unittest.TestCase):
                 sums = artifacts / "SHA256SUMS"
                 sums.write_text("".join(line + "\n" for line in sums.read_text().splitlines()
                                         if not line.endswith("  debug-hello")))
-                runtime = artifacts / "sd-root/opt/mixos/bin"
+                runtime = artifacts / "sd-root/opt/diamond/bin"
                 runtime.mkdir(parents=True)
                 (runtime / "mixshutdown").symlink_to("/bin/busybox")
             else:
@@ -412,7 +412,7 @@ class CommonBuildTests(unittest.TestCase):
                 (destination / "boot.img").write_bytes(b"signed boot package")
                 (destination / "MVIIFlash.bin").write_bytes(payload.read_bytes())
 
-        for name in ("mixos-debug.py", "mixos-media.py"):
+        for name in ("diamond-debug.py", "diamond-media.py"):
             (self.repo / "tools").mkdir(exist_ok=True)
             (self.repo / "tools" / name).write_text("#!/usr/bin/env python3\n")
         examples = self.repo / "device/j36-ultra/examples/usb-debug"
@@ -424,7 +424,7 @@ class CommonBuildTests(unittest.TestCase):
              patch.object(build, "run", side_effect=command_run):
             build.linux_build(args, destination, loader_id="loader-sha")
         self.assertEqual(len(commands), 2)
-        self.assertTrue((destination / "tools/mixos-debug").is_file())
+        self.assertTrue((destination / "tools/diamond-debug").is_file())
         self.assertFalse((destination / "update").exists())
         build.verify_checksums(destination)
 
@@ -463,7 +463,7 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual(len(worker_calls), 2)
         paths = [next(value for value in call if value.endswith("/device/common/build.py")) for call in worker_calls]
         self.assertNotEqual(paths[0], paths[1])
-        self.assertTrue(all(call[2] == "darkos-r36" for call in worker_calls))
+        self.assertTrue(all(call[2] == "diamond" for call in worker_calls))
         self.assertTrue(all("/home/ubuntu/diamond-work" in call for call in worker_calls))
         self.assertEqual(len([call for call in calls if "rm" in call]), 2)  # early input archives
         cleanups = [call for call in calls if "diamond-session-cleanup" in call]
@@ -639,7 +639,7 @@ class CommonBuildTests(unittest.TestCase):
 
         def compile_worker(command, **options):
             self.j36_artifacts(artifacts)
-            runtime = artifacts / "sd-root/opt/mixos/bin"
+            runtime = artifacts / "sd-root/opt/diamond/bin"
             runtime.mkdir(parents=True)
             (runtime / "mixshutdown").symlink_to("/bin/busybox")
             (runtime / "external").symlink_to(self.root)
@@ -651,7 +651,7 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual({p.name for p in destination.iterdir()},
                          set(build.J36_KERNEL_FILES + build.J36_RELEASE_FILES) | {"kernel-source.json", "SHA256SUMS"})
         build.verify_checksums(destination)
-        self.assertTrue((artifacts / "sd-root/opt/mixos/bin/mixshutdown").is_symlink())
+        self.assertTrue((artifacts / "sd-root/opt/diamond/bin/mixshutdown").is_symlink())
         self.assertEqual((artifacts / "old-diagnostic.img").read_bytes(), b"keep in work directory")
 
     def test_j36_artifact_inventory_rejects_stale_or_unexpected_entries(self):

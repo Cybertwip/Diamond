@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 use super::Screen;
-use mixos_j36::localization::translate;
+use diamond_j36::localization::translate;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page { Letters, Numbers, Symbols }

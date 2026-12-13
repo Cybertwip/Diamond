@@ -6,7 +6,7 @@ use super::super::keyboard::{Keyboard,Outcome};
 use serde_json::{json,Value};
 use std::{collections::{BTreeSet,VecDeque},io::{self,BufRead,BufReader,Read,Write},os::unix::net::UnixStream,
     sync::{mpsc,Arc,Mutex},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
-const SOCKET:&str="/run/mixos-services/notifications.sock";
+const SOCKET:&str="/run/diamond-services/notifications.sock";
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct Network{ssid:String,hex:String,security:String,signal:i32,connected:bool}
 #[derive(Clone,Debug,PartialEq,Eq)]

@@ -98,9 +98,9 @@ int main(void)
 {
     Display *display=XOpenDisplay(NULL);
     if (!display) { fputs("Cannot open X display\n",stderr); return 1; }
-    const char *exchange=getenv("MIXOS_EXCHANGE");
+    const char *exchange=getenv("DIAMOND_EXCHANGE");
     if (!exchange) exchange="/tmp/bridge-files";
-    char path[4096], message[96]="Hello from MixOS";
+    char path[4096], message[96]="Hello from Diamond";
     if (snprintf(path,sizeof path,"%s/message.txt",exchange)>=(int)sizeof path) return 1;
     FILE *input=fopen(path,"r");
     if (!input) input=fopen("message.txt","r");
@@ -111,7 +111,7 @@ int main(void)
     int screen=DefaultScreen(display);
     Window win=XCreateSimpleWindow(display,RootWindow(display,screen),0,0,
         DisplayWidth(display,screen),DisplayHeight(display,screen),0,0,0x101927);
-    XStoreName(display,win,"MixOS Bridge Demo");
+    XStoreName(display,win,"Diamond Bridge Demo");
     XSelectInput(display,win,ExposureMask|KeyPressMask);
     XMapRaised(display,win);
     GC gc=XCreateGC(display,win,0,NULL);

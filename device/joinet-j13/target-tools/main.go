@@ -19,7 +19,7 @@ func field(path string) string {
 }
 func run(args []string, out, errOut io.Writer) int {
 	if len(args) != 1 {
-		fmt.Fprintln(errOut, "Usage: mixos-target status | battery | brom | adfu")
+		fmt.Fprintln(errOut, "Usage: diamond-target status | battery | brom | adfu")
 		return 2
 	}
 	switch args[0] {

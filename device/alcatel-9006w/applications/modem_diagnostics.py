@@ -245,7 +245,7 @@ def platform_status():
                 ipcrtr.append({'processor': p.name.split(':')[0], 'qrtr_driver_bound': 'qrtr' in driver})
             except OSError:
                 ipcrtr.append({'processor': p.name.split(':')[0], 'qrtr_driver_bound': False})
-    nv = Path('/run/mixos-firmware/files/wlan/prima/WCNSS_qcom_wlan_nv.bin')
+    nv = Path('/run/diamond-firmware/files/wlan/prima/WCNSS_qcom_wlan_nv.bin')
     try:
         size = nv.stat().st_size
     except OSError:
@@ -269,7 +269,7 @@ def platform_status():
                      'control_nv_ack_observed': 'Diamond WCNSS CTRL NV ack=1' in log},
             'clock': {'system_utc_valid': 1577836800 <= time.time() < 3976214400,
                       'rtc_counter': int(rtc) if re.fullmatch(r'\d{1,10}', rtc) else None,
-                      'anchor_present': Path('/run/mixos-data/system/clock-anchor').is_file()},
+                      'anchor_present': Path('/run/diamond-data/system/clock-anchor').is_file()},
             'network_rejects_observed_in_this_boot_log': reasons}
 
 

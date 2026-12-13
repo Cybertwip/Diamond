@@ -110,7 +110,7 @@ impl<'a> Boot<'a> {
         }
         let cmd = &header[64..576];
         let end = cmd.iter().position(|&b| b == 0).ok_or(Error::Header)?;
-        // This loader has exactly one OS entry: the MixOS removable-media init.
+        // This loader has exactly one OS entry: the Diamond removable-media init.
         let mut init_found = false;
         for arg in cmd[..end].split(|b| b.is_ascii_whitespace()) {
             if arg.starts_with(b"init=") {
