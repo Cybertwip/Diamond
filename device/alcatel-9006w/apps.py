@@ -62,7 +62,7 @@ def validate_config(data):
         if key not in CONFIG_KEYS | apps_verity.KEYS or key in values or not value:
             raise ValueError("Unknown, duplicate or empty apps runtime field")
         values[key] = value
-    if set(values) not in (CONFIG_KEYS, CONFIG_KEYS | apps_verity.KEYS) or values["board"] != "alcatel-pixi7" or values["architecture"] != "arm":
+    if set(values) not in (CONFIG_KEYS, CONFIG_KEYS | apps_verity.KEYS) or values["board"] != "alcatel-pixi7" or values["architecture"] not in ("arm", "arm64"):
         raise ValueError("Apps runtime configuration is not the complete Alcatel ARM32 profile")
     for key in ("start_sector", "num_sectors"):
         if not re.fullmatch(r"[1-9][0-9]{0,14}", values[key]):
@@ -79,8 +79,8 @@ def validate_config(data):
     return values
 
 
-def make_config(partition, receipt, release_id, manifest_sha256):
-    values = {"board": "alcatel-pixi7", "architecture": "arm",
+def make_config(partition, receipt, release_id, manifest_sha256, architecture="arm"):
+    values = {"board": "alcatel-pixi7", "architecture": architecture,
               "start_sector": str(partition["start_sector"]),
               "num_sectors": str(partition["num_sectors"]),
               "filesystem_uuid": receipt["filesystem"]["uuid"],
@@ -129,8 +129,10 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
     capture = load_layout(capture_path)
     input_binding = binding(capture_path)
     partition = system_partition(capture)
-    if kernel_report.get("profile") != "msm8916-mainline" or kernel_report.get("arch") != "arm":
-        raise ValueError("Alcatel apps require the matching compiled mainline ARM32 kernel profile")
+    arch = kernel_report.get("arch")
+    bits = 64 if arch == "arm64" else 32
+    if kernel_report.get("profile") != "msm8916-mainline" or arch not in ("arm", "arm64"):
+        raise ValueError("Alcatel apps require the matching compiled mainline kernel profile")
     if not re.fullmatch(r"[0-9a-f]{64}", kernel_report.get("kernel", {}).get("sha256", "")):
         raise ValueError("Compiled kernel report has no valid image hash")
     read_mode = load_device(capture_path)["firmware"]["read_mode"] if model_mode else capture.get("device", {}).get("read_mode", "direct")
@@ -142,6 +144,8 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
                "busybox": Path(busybox).resolve(strict=True)}
     runtime_tree = Path(application_runtime).resolve(strict=True) if application_runtime else None
     application_report = dict(application_report or {})
+    if application_report.get("kernel_arch", "arm") != arch or (bits == 64 and not runtime_tree):
+        raise ValueError("Application runtime does not match the selected kernel architecture")
     if runtime_tree:
         runtime_builder = load_module("alcatel_application_runtime_packaging", HERE / "application_runtime.py")
         _entries, runtime_digest = runtime_builder.runtime_inventory(runtime_tree)
@@ -158,7 +162,7 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
     if not isinstance(kernel_release, str) or not re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", kernel_release):
         raise ValueError("Compiled kernel report has no usable release string")
     version = "Diamond alcatel-pixi7 " + kernel_release
-    identity = {"board": "alcatel-pixi7", "architecture": 32, "kernel_release": kernel_release,
+    identity = {"board": "alcatel-pixi7", "architecture": bits, "kernel_release": kernel_release,
                 "kernel": kernel_report["kernel"]["sha256"], "executables": identities,
                 **input_binding, "partition": partition,
                 "application_runtime": application_report.get("runtime_sha256")}
@@ -194,7 +198,7 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
         info.write_text("#!/bin/sh\n/opt/diamond/bin/busybox uname -a\nexec /opt/diamond/bin/diamond-target status\n")
         info.chmod(0o755)
         (tree / "etc/diamond-apps-release").write_text(release_id + "\n")
-        (tree / "etc/diamond-apps-board").write_text("alcatel-pixi7\narm\n")
+        (tree / "etc/diamond-apps-board").write_text(f"alcatel-pixi7\n{arch}\n")
         (tree / "etc/diamond-apps-kernel").write_text(kernel_release + "\n")
         (tree / "opt/diamond/firmware-version").write_text(version + "\n")
         for source in runtime.FONT_LICENSES:
@@ -234,10 +238,10 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
             write_atomic(sealed_report, (json.dumps(receipt, indent=2) + "\n").encode())
             os.replace(sealed, image)
             os.replace(sealed_report, package / "apps-image.json")
-    config_data = make_config(partition, receipt, release_id, manifest_sha256)
+    config_data = make_config(partition, receipt, release_id, manifest_sha256, arch)
     write_atomic(config, config_data)
     report = {"schema": "diamond.alcatel9006w.apps.v1", "board": "alcatel-pixi7",
-              "architecture": 32, "kernel_arch": "arm", "release_id": release_id,
+              "architecture": bits, "kernel_arch": arch, "release_id": release_id,
               "kernel_release": kernel_release, "kernel_sha256": kernel_report["kernel"]["sha256"],
               **input_binding,
               "disk_sectors": capture["disk_sectors"], "gpt": capture["gpt"], "read_mode": read_mode,
@@ -247,7 +251,7 @@ def build_apps(capture_path, dashboard, target_helper, busybox, kernel_report, p
               "verity": receipt["verity"], "verity_full_verification": "passed",
               "veritysetup_verification": "passed",
               "runtime_config_sha256": hashlib.sha256(config_data).hexdigest(),
-              "executables": identities, "payload": "compiled Diamond dashboard, target helper, BusyBox and actual ARMhf app runtime" if runtime_tree else "compiled Diamond dashboard, target helper and static BusyBox utilities",
+              "executables": identities, "payload": f"compiled Diamond dashboard, target helper, BusyBox and {arch} app runtime" if runtime_tree else "compiled Diamond dashboard, target helper and static BusyBox utilities",
               "application_runtime": application_report or None,
               "browser_media_game_ports_included": bool(runtime_tree), "mounted_read_only": True,
               "hardware_tested": False, "source_inventory": receipt["source_inventory"]}

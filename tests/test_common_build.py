@@ -63,7 +63,7 @@ class CommonBuildTests(unittest.TestCase):
     def alcatel_products(self, args, directory, report):
         directory.mkdir(parents=True, exist_ok=True)
         manifest = {"schema": "diamond.alcatel9006w.kernel-build.v1", "profile": "msm8916-mainline",
-                    "arch": "arm", "source": {"commit": report["commit"], "url": report["url"]},
+                    "arch": args.kernel_arch, "source": {"commit": report["commit"], "url": report["url"]},
                     "stock_boot_sha256": "b" * 64, "kernel": {"sha256": "c" * 64}, "kernel_release": "6.12.121-fixture"}
         path = directory / "kernel-build-manifest.json"
         path.write_text(json.dumps(manifest))
@@ -77,7 +77,7 @@ class CommonBuildTests(unittest.TestCase):
             (directory / "apps-runtime.conf").write_text("".join(f"{key}={value}\n" for key, value in sorted(app_identity.items())))
             runtime_config_sha = build.sha256(directory / "apps-runtime.conf")
             image.with_suffix(image.suffix + ".json").write_text(json.dumps({
-                "sha256": build.sha256(image), "runtime": {"kind": "diamond", "apps_mount_config_sha256": runtime_config_sha,
+                "sha256": build.sha256(image), "kernel_arch": args.kernel_arch, "runtime": {"kind": "diamond", "apps_mount_config_sha256": runtime_config_sha,
                                                           "apps_mount_mode": "ro,noload,nodev,nosuid"},
                 "inputs": {"stock_boot_sha256": "b" * 64, "kernel_origin": "source-built",
                            "kernel_build_manifest_sha256": build.sha256(path)}}))
@@ -121,9 +121,7 @@ class CommonBuildTests(unittest.TestCase):
                 self.args("alcatel-pixi7", "--reports-dir", str(forbidden))
 
     def test_architecture64_refusal_precedes_every_build_side_effect(self):
-        for board, reason in (("j36-ultra", "cannot execute an ARM64 kernel"),
-                              ("alcatel-pixi7", "ARM64 port is not implemented or validated"),
-                              ("alcatel-9006w", "ARM64 port is not implemented or validated")):
+        for board, reason in (("j36-ultra", "cannot execute an ARM64 kernel"),):
             for host in ("linux", "mac"):
                 with self.subTest(board=board, host=host):
                     error = io.StringIO()
@@ -147,14 +145,25 @@ class CommonBuildTests(unittest.TestCase):
         with patch.dict(os.environ, {"DIAMOND_ARCHITECTURE": "64", "ARCHITECTURE": "32"}):
             explicit = self.args("alcatel-pixi7", "--architecture", "32")
             self.assertEqual(explicit.architecture, 32)
-            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                self.args("alcatel-pixi7")
+            self.assertEqual(self.args("alcatel-pixi7").architecture, 64)
         with patch.dict(os.environ, {"DIAMOND_ARCHITECTURE": "32", "ARCHITECTURE": "64"}):
             self.assertEqual(self.args("j36-ultra").architecture, 32)
         with patch.dict(os.environ, {"ARCHITECTURE": "64"}), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.args("j36-ultra")
         with patch.dict(os.environ, {"DIAMOND_ARCHITECTURE": "arm64"}), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.args("alcatel-pixi7")
+
+    def test_pixi_arm64_isolated_namespaces_and_worker(self):
+        for board in ("alcatel-pixi7", "alcatel-9006w"):
+            args = self.args(board, "--architecture", "64", "--jobs", "12")
+            self.assertEqual(args.kernel_arch, "arm64")
+            self.assertEqual(args.package_dir, self.repo / "build/package/arm64/alcatel-pixi7")
+            self.assertEqual(args.stage, args.work_root / "boards/arm64/alcatel-pixi7")
+            with patch.dict(os.environ, {"DIAMOND_WIN32": "1"}):
+                command = build.vm_worker_command(args, "/remote")
+            self.assertEqual(command[command.index("--architecture") + 1], "64")
+            self.assertIn("DIAMOND_WIN32=1", command)
+            self.assertIn(build.VM_ROOT + "/boards/arm64/alcatel-pixi7", command)
 
     def test_read_only_architecture_check_creates_nothing(self):
         with patch.object(Path, "mkdir") as mkdir, patch.object(build, "run") as command, \
@@ -499,6 +508,21 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual(len(cleanups), 2)
         self.assertNotEqual(cleanups[0][-3], cleanups[1][-3])
         self.assertTrue(all("flock" in call for call in worker_calls))
+
+    def test_alcatel_arm64_package_binds_both_images_and_rejects_mixed_architecture(self):
+        args = self.args("alcatel-pixi7", "--architecture", "64")
+        self.capture(args)
+        directory = self.root / "alcatel-64"
+        report = self.report(args)
+        self.alcatel_products(args, directory, report)
+        build.validate_alcatel_package(args, directory, report)
+        for filename in ("boot.img.json", "apps-build.json"):
+            path = directory / filename
+            metadata = json.loads(path.read_text())
+            path.write_text(json.dumps(dict(metadata, kernel_arch="arm")))
+            with self.assertRaisesRegex(ValueError, "architecture"):
+                build.validate_alcatel_package(args, directory, report)
+            path.write_text(json.dumps(metadata))
 
     def test_alcatel_export_binds_capture_source_runtime_and_custom_image(self):
         args = self.args("alcatel-pixi7", "--output", str(self.repo / "build/package/arm/alcatel-pixi7/custom.img"))

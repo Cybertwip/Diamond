@@ -101,6 +101,7 @@ read_config() {
         return 1
     fi
     seen='|'
+    expected_arch=arm
     board= architecture= start_sector= num_sectors= filesystem_uuid= release_id= manifest_sha256=
     verity_data_blocks= verity_root_hash= verity_salt=
     while IFS= read -r line || [ -n "$line" ]; do
@@ -123,7 +124,7 @@ read_config() {
             *) fail "Unknown apps configuration key: $key"; return 1 ;;
         esac
     done <"$CONFIG"
-    if [ "$board" != alcatel-pixi7 ] || [ "$architecture" != arm ] ||
+    if [ "$board" != alcatel-pixi7 ] || [ "$architecture" != "$expected_arch" ] ||
        ! is_sector_count "$start_sector" || ! is_sector_count "$num_sectors" ||
        ! is_hex_sha256 "$release_id" || ! is_hex_sha256 "$manifest_sha256" ||
        ! printf '%s\n' "$filesystem_uuid" | "$BUSYBOX" grep -Eq \

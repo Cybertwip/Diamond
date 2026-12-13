@@ -30,8 +30,9 @@ class AppsContractTests(unittest.TestCase):
     def test_config_is_strict_and_never_shell_evaluated(self):
         data = self.config()
         self.assertEqual(apps.validate_config(data)["architecture"], "arm")
+        self.assertEqual(apps.validate_config(data.replace(b"architecture=arm", b"architecture=arm64"))["architecture"], "arm64")
         for invalid in (data + b"board=alcatel-pixi7\n", data + b"other=value\n",
-                        data.replace(b"architecture=arm", b"architecture=arm64"),
+                        data.replace(b"architecture=arm", b"architecture=x86_64"),
                         data.replace(b"start_sector=192", b"start_sector=$(touch bad)"),
                         data.replace(b"num_sectors=131072", b"num_sectors=0"),
                         data.replace(b"filesystem_uuid=cf83b238-bad8-4cb9-9e34-50a7f21cf17b",

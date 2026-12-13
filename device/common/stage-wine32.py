@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Opt-in, build-time staging of the signed Debian i386 Wine guest.
+"""Stage signed Debian Wine32 or x86-64 Wine with both WoW64 PE trees.
 
 Never add multiarch to the host, run package maintainer scripts, read from a
 debug payload or install after sealing a Diamond apps filesystem.
@@ -34,6 +34,10 @@ TREES = ("usr/lib/wine", "usr/lib/i386-linux-gnu", "usr/share/wine")
 RECEIPT = "opt/diamond/wine32-debian-packages.json"
 LICENSES = "opt/diamond/licenses/wine32"
 SQUASHFS = "opt/diamond/wine32-runtime.squashfs"
+WOW64_TREES = ("usr/lib/wine", "usr/lib/x86_64-linux-gnu", "usr/share/wine")
+WOW64_ROOT = "usr/lib/x86_64-linux-gnu/wine"
+WOW64_RECEIPT = "opt/diamond/wow64-debian-packages.json"
+WOW64_SQUASHFS = "opt/diamond/wow64-runtime.squashfs"
 MAX_BYTES = 1024**3
 MAX_FILES = 20000
 
@@ -48,15 +52,15 @@ def call(command, capture=False):
                           stdout=subprocess.PIPE if capture else None).stdout
 
 
-def package_options(work):
+def package_options(work, arch="i386"):
     for directory in ("lists/partial", "archives/partial", "cache", "log"):
         (work / directory).mkdir(parents=True, exist_ok=True)
     status = work / "status"
     status.write_text("")
     sources = work / "sources.list"
-    sources.write_text("".join(f"deb [arch=i386 signed-by={KEY}] {repo}\n" for repo in SOURCES))
+    sources.write_text("".join(f"deb [arch={arch} signed-by={KEY}] {repo}\n" for repo in SOURCES))
     settings = [
-        "APT::Architecture=i386", "APT::Architectures=i386", "Dir::Etc::sourceparts=-",
+        f"APT::Architecture={arch}", f"APT::Architectures={arch}", "Dir::Etc::sourceparts=-",
         f"Dir::Etc::sourcelist={sources}", f"Dir::State::lists={work/'lists'}",
         f"Dir::State::status={status}", f"Dir::Cache={work/'cache'}",
         f"Dir::Cache::archives={work/'archives'}", f"Dir::Log={work/'log'}",
@@ -67,33 +71,34 @@ def package_options(work):
     return [item for setting in settings for item in ("-o",setting)]
 
 
-def packages(work):
+def packages(work, arch="i386"):
     if not KEY.is_file() or KEY.is_symlink() or sha256(KEY) != KEY_SHA256:
         raise ValueError("Bundled Debian archive key did not verify")
-    request = f"wine32={WINE_VERSION}"
+    package = {"i386": "wine32", "amd64": "wine64"}[arch]
+    request = f"{package}={WINE_VERSION}"
     with lock(work / ".download.lock"):
-        return debian_cache.resolve(work, work / "archives", arch="i386", packages=[request],
+        return debian_cache.resolve(work, work / "archives", arch=arch, packages=[request],
                                     sources=SOURCES, keyring_sha256=KEY_SHA256,
-                                    fetch=lambda: _download(work, request))
+                                    fetch=lambda: _download(work, request, arch))
 
 
-def _download(work, request):
-    opts = package_options(work)
+def _download(work, request, arch="i386"):
+    opts = package_options(work, arch)
     common = ["apt-get", *opts]
     call([*common,"update"])
     selected = re.findall(r"^Inst ([a-z0-9][a-z0-9+.:\-]*) \(([^ ]+) ",
                           call([*common,"--simulate","--no-install-recommends","-y","install",request],capture=True),re.M)
     expected = {(name.partition(":")[0],version) for name,version in selected}
-    if not (0 < len(expected) <= 512 and {("wine32",WINE_VERSION),("libwine",WINE_VERSION)} <= expected):
-        raise ValueError("APT did not resolve the paired Wine32/libwine release")
+    if not (0 < len(expected) <= 512 and {(request.partition("=")[0],WINE_VERSION),("libwine",WINE_VERSION)} <= expected):
+        raise ValueError("APT did not resolve the paired Wine/libwine release")
     index = call(["apt-cache",*opts,"show",*[f"{name}={version}" for name,version in sorted(expected)]],capture=True)
     hashes = {}
     for record in index.split("\n\n"):
         values = dict(line.split(": ",1) for line in record.splitlines()
                       if line.startswith(("Package: ", "Version: ", "Architecture: ", "SHA256: ")))
-        if values.get("Architecture") in ("i386","all") and re.fullmatch(r"[a-f0-9]{64}",values.get("SHA256","")):
+        if values.get("Architecture") in (arch,"all") and re.fullmatch(r"[a-f0-9]{64}",values.get("SHA256","")):
             hashes[(values["Package"],values["Version"],values["Architecture"])] = values["SHA256"]
-    if not all((name,version,"i386") in hashes or (name,version,"all") in hashes for name,version in expected):
+    if not all((name,version,arch) in hashes or (name,version,"all") in hashes for name,version in expected):
         raise ValueError("Wine dependencies missing from the signed Debian index")
     call([*common,"--download-only","--no-install-recommends","-y","install",request])
     result = []
@@ -119,15 +124,16 @@ def elf(path, machine):
         raise ValueError(f"Missing real ELF file: {path}")
     with path.open("rb") as stream:
         header = stream.read(52)
-    if (len(header)!=52 or header[:7]!=b"\x7fELF\x01\x01\x01" or
+    elf_class = 2 if machine in (62, 183) else 1
+    if (len(header)!=52 or header[:7]!=b"\x7fELF" + bytes((elf_class, 1, 1)) or
             struct.unpack_from("<H",header,16)[0] not in (2,3) or
             struct.unpack_from("<H",header,18)[0]!=machine or
             machine==40 and not struct.unpack_from("<I",header,36)[0]&0x400):
         raise ValueError(f"Wrong executable architecture: {path}")
 
 
-def copy_guest(source, staged):
-    roots = tuple(PurePosixPath(p) for p in TREES)
+def copy_guest(source, staged, trees=TREES, max_bytes=MAX_BYTES):
+    roots = tuple(PurePosixPath(p) for p in trees)
     count = total = 0
     for top in roots:
         origin = source / top
@@ -145,14 +151,14 @@ def copy_guest(source, staged):
                 target.mkdir(exist_ok=True)
             elif stat.S_ISREG(info.st_mode):
                 total += info.st_size
-                if total>MAX_BYTES: raise ValueError("Wine guest exceeds 1 GiB")
+                if total>max_bytes: raise ValueError("Wine guest exceeds staging bound")
                 shutil.copyfile(path,target)
                 target.chmod(0o755 if info.st_mode&0o111 else 0o644)
             elif stat.S_ISLNK(info.st_mode):
                 link = path.readlink()
                 if link.is_absolute():
                     name = PurePosixPath(str(link).lstrip("/"))
-                    if name.is_relative_to("lib/i386-linux-gnu"):
+                    if name.is_relative_to("lib/i386-linux-gnu") or name.is_relative_to("lib/x86_64-linux-gnu"):
                         name = PurePosixPath("usr") / name
                     resolved = (source / name).resolve()
                 else:
@@ -169,9 +175,29 @@ def copy_guest(source, staged):
     return count,total
 
 
-def verify_guest(staged):
+def check_pe(path, machine):
+    """Validate the CPU and PE optional-header class, including WoW64 DLLs."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Missing Wine PE module: {path}")
+    with path.open("rb") as stream:
+        dos = stream.read(64)
+        if len(dos) != 64 or dos[:2] != b"MZ":
+            raise ValueError(f"Invalid DOS header: {path}")
+        offset = struct.unpack_from("<I", dos, 60)[0]
+        if not 64 <= offset <= 1024 * 1024:
+            raise ValueError(f"Invalid PE offset: {path}")
+        stream.seek(offset)
+        header = stream.read(26)
+    if (len(header) != 26 or header[:4] != b"PE\0\0" or
+            struct.unpack_from("<H", header, 4)[0] != machine or
+            struct.unpack_from("<H", header, 24)[0] != (0x20b if machine == 0x8664 else 0x10b)):
+        raise ValueError(f"Wrong Wine PE architecture: {path}")
+
+
+def verify_guest(staged, *, wow64=False):
     libraries, objects = set(), []
-    for tree in TREES[:2]:
+    machine = 62 if wow64 else 3
+    for tree in (WOW64_TREES if wow64 else TREES)[:2]:
         for path in (staged / tree).rglob("*"):
             if path.is_symlink() and path.is_file():
                 libraries.add(path.name)
@@ -179,33 +205,104 @@ def verify_guest(staged):
                 with path.open("rb") as stream:
                     is_elf = stream.read(4) == b"\x7fELF"
                 if is_elf:
-                    elf(path,3)
+                    elf(path, machine)
                     libraries.add(path.name)
                     objects.append(path)
-    for name in ("usr/lib/wine/wine","usr/lib/wine/wineserver32",
-                 "usr/lib/i386-linux-gnu/wine/i386-unix/ntdll.so"):
-        elf(staged/name,3)
-    with (staged/"usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll").open("rb") as dll:
-        if dll.read(2)!=b"MZ":
-            raise ValueError("Wine core PE DLL is missing")
+    if wow64:
+        for name in ("usr/lib/wine/wine64", "usr/lib/wine/wineserver64", WOW64_ROOT + "/x86_64-unix/ntdll.so"):
+            elf(staged / name, 62)
+        for directory, cpu in (("x86_64-windows", 0x8664), ("i386-windows", 0x14c)):
+            for module in ("ntdll.dll", "kernel32.dll", "kernelbase.dll", "wineboot.exe", "cmd.exe", "zlib1.dll"):
+                check_pe(staged / WOW64_ROOT / directory / module, cpu)
+        for name in ("wow64.dll", "wow64cpu.dll", "wow64win.dll"):
+            check_pe(staged / WOW64_ROOT / "x86_64-windows" / name, 0x8664)
+    else:
+        for name in ("usr/lib/wine/wine", "usr/lib/wine/wineserver32",
+                     "usr/lib/i386-linux-gnu/wine/i386-unix/ntdll.so"):
+            elf(staged / name, 3)
+        with (staged / "usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll").open("rb") as dll:
+            if dll.read(2) != b"MZ":
+                raise ValueError("Wine core PE DLL is missing")
     for path in objects:
         needed = re.findall(r"\(NEEDED\).*?\[([^\]]+)\]",call(["readelf","-dW",str(path)],capture=True))
         missing = set(needed) - libraries
         if missing:
-            raise ValueError(f"Unresolved Wine32 dependencies in {path.relative_to(staged)}: {', '.join(sorted(missing))}")
+            raise ValueError(f"Unresolved Wine dependencies in {path.relative_to(staged)}: {', '.join(sorted(missing))}")
     return len(objects)
 
 
 def create_squashfs(staged, work, jobs):
     # Pack only runtime directories. Notices and receipts remain accessible
     # without opening a guest filesystem. All guest files were already checked.
-    packed = work / "wine32-runtime.squashfs"
+    packed = work / "wine-runtime.squashfs"
     call(["mksquashfs", str(staged), str(packed), "-noappend", "-no-recovery",
           "-all-root", "-no-xattrs", "-comp", "zstd", "-Xcompression-level", "10",
           "-b", "131072", "-processors", str(jobs), "-no-progress", "-quiet"])
     if not packed.is_file() or not 0 < packed.stat().st_size <= MAX_BYTES:
-        raise ValueError("Invalid Wine32 SquashFS size")
+        raise ValueError("Invalid Wine SquashFS size")
     return packed
+
+
+def stage_wow64(destination, work, jobs):
+    """Wine's 64-bit Unix loader runs both PE architectures through WoW64."""
+    elf(destination / "usr/bin/box64", 183)
+    for name in (*WOW64_TREES, WOW64_SQUASHFS, WOW64_RECEIPT):
+        target = destination / name
+        if not target.parent.resolve().is_relative_to(destination) or os.path.lexists(target):
+            raise ValueError(f"Unsafe or occupied WoW64 destination: {target}")
+    amd64 = packages(work / "amd64", "amd64")
+    # Only PE modules from the matching i386 release belong in the guest.
+    i386 = [(p, r) for p, r in packages(work / "i386") if r["package"] == "libwine"]
+    if not any(r["package"] == "libwine" and r["version"] == WINE_VERSION and r["architecture"] == "i386"
+               for _, r in i386):
+        raise ValueError("WoW64 requires matching i386 libwine")
+    records = [r for _, r in amd64 + i386]
+
+    def populate(staged, temp):
+        guest = temp / "guest"
+        for arch, resolved in (("amd64", amd64), ("i386", i386)):
+            raw = temp / arch
+            for path, record in resolved:
+                call(["dpkg-deb", "--extract", str(path), str(raw)])
+            licenses = staged / "opt/diamond/licenses/wow64" / arch
+            licenses.mkdir(parents=True)
+            for _, record in resolved:
+                notice = raw / "usr/share/doc" / record["package"] / "copyright"
+                if notice.is_file() and notice.resolve().is_relative_to(raw):
+                    shutil.copyfile(notice, licenses / record["package"])
+        count, size = copy_guest(temp / "amd64", guest, WOW64_TREES, 2 * MAX_BYTES)
+        pe32 = "usr/lib/i386-linux-gnu/wine/i386-windows"
+        count32, size32 = copy_guest(temp / "i386", temp / "pe", (pe32,))
+        (temp / "pe" / pe32).rename(guest / WOW64_ROOT / "i386-windows")
+        # Debian installs these outside the Wine trees. No package scripts
+        # run during staging, so supply the DLL for each PE width explicitly.
+        for machine, directory in (("i686", "i386-windows"), ("x86_64", "x86_64-windows")):
+            dll = temp / "amd64/usr" / f"{machine}-w64-mingw32/lib/zlib1.dll"
+            target = guest / WOW64_ROOT / directory / "zlib1.dll"
+            if not target.exists():
+                if dll.is_symlink() or not dll.is_file():
+                    raise ValueError(f"Missing Debian {machine} zlib1.dll")
+                shutil.copyfile(dll, target)
+                size += dll.stat().st_size
+                count += 1
+        checked = verify_guest(guest, wow64=True)
+        packed = create_squashfs(guest, temp, jobs)
+        for name in WOW64_TREES:
+            (staged / name).mkdir(parents=True)
+        output = staged / WOW64_SQUASHFS
+        packed.rename(output)
+        output.chmod(0o644)
+        report = {"schema": "diamond.wow64-staging.v1", "debian_version": WINE_VERSION,
+                  "unix_architecture": "amd64", "pe_architectures": ["i386", "amd64"],
+                  "required_host": "AArch64 Box64", "files": count + count32, "bytes": size + size32,
+                  "amd64_elf_objects_checked": checked, "packages": records,
+                  "storage": {"format": "squashfs-zstd", "path": WOW64_SQUASHFS,
+                              "bytes": output.stat().st_size, "sha256": sha256(output)},
+                  "application_compatibility_tested_on_device": False}
+        (staged / WOW64_RECEIPT).write_text(json.dumps(report, indent=2) + "\n")
+        print(f"Staged Wine WoW64 {WINE_VERSION} ({output.stat().st_size} compressed bytes)")
+
+    debian_cache.stage_payload(work / "wow64-staged", [sha256(Path(__file__)), records], populate, destination)
 
 
 def stage(destination, work, *, squashfs=False, jobs=None):
@@ -269,6 +366,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--apps-root",required=True,type=Path)
     p.add_argument("--work",required=True,type=Path)
+    p.add_argument("--wow64", action="store_true",
+                   help="Stage the compressed x86-64 Wine guest and matching i386 PE modules for Box64")
     p.add_argument("--squashfs", action="store_true",
                    help="Store the validated guest in a read-only SquashFS for J36")
     p.add_argument("--jobs", type=int, default=int(os.environ.get("DIAMOND_JOBS") or min(128, os.cpu_count() or 1)))
@@ -279,7 +378,10 @@ def main():
         p.error("give a separate staging apps tree and transient package cache, never the host root")
     if not 1 <= args.jobs <= 128:
         p.error("--jobs must be in the range 1 through 128")
-    stage(root,work,squashfs=args.squashfs,jobs=args.jobs)
+    if args.wow64:
+        stage_wow64(root, work, args.jobs)
+    else:
+        stage(root, work, squashfs=args.squashfs, jobs=args.jobs)
 
 
 if __name__=="__main__":

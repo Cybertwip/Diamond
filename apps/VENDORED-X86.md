@@ -20,18 +20,24 @@ with `DIAMOND_TEST_BOX64=/usr/bin/box64 python3 tests/test_box64_execution.py`.
 The variable can also contain a QEMU command followed by the Box64 path.
 The test checks both guest widths with the dynamic recompiler on and off.
 
-## Proposed Windows runtime for ARM64
+## Pixi 7 Windows runtime for ARM64
 
-Use an x86-64 [Wine WoW64 build](box64/docs/WINE.md) under Box64 for both
-PE32 and PE32+ applications. Wine handles the 32-bit Windows environment,
-so the Windows path can operate independently of experimental Box32.
-Box64's CMake `WOW64` option produces a separate PE component for a different
-Wine configuration. Diamond builds the Linux executable here.
+The experimental [Pixi 7 firmware profile](../docs/build-and-flash.md#experimental-pixi-7-arm64-build)
+uses the Linux Box64 executable and x86-64 Wine 10. Wine provides WoW64 for
+32-bit Windows apps. Box32 handles 32-bit Linux guests. Box64's CMake
+`WOW64` option builds a separate Windows PE component and stays off.
 
-Before enabling Windows on an ARM64 board, stage and verify Wine and its
-dependencies, update the deploy validator and launcher for both PE widths,
-and test both on the device. The current ARMhf boards retain their existing
-Box86 and i386 Wine path.
+The stager verifies matching signed Debian AMD64 and i386 Wine releases.
+It packages the x86-64 Unix loader and server, both widths of Windows modules,
+and the WoW64 DLLs in a compressed read-only filesystem. The supervisor mounts
+it privately for a Windows launch. Deploy a directory with
+`./diamond-debug install path/to/app --exec Game.exe`. Both PE32 and PE32+
+use a per-app `prefix64` under `.diamond-windows` on the ext4 SD card.
+The existing ARMhf Box86 and Wine32 path uses its original `prefix`.
+Linux x86 apps keep the shared `.diamond-box86/apps` SD location.
+
+The ARM64 profile needs hardware boot and guest execution tests before use
+on a tablet. The standalone emulator command above only builds Box64.
 
 ## Box64 source snapshot
 

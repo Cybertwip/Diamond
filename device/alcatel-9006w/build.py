@@ -15,9 +15,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from boot_image import build_image, kernel_architecture, parse_stock
+from boot_image import build_image, kernel_architecture, parse_stock, pixi7_arm64_layout
 from kernel_config import extract_kernel_config
-from kernel_products import MAINLINE_RUNTIME_REQUIRED, load_products, validate_mainline_runtime
+from kernel_products import mainline_runtime_required, load_products, validate_mainline_runtime
 from safe_output import check_output_paths, write_atomic
 
 HERE = Path(__file__).resolve().parent
@@ -98,9 +98,9 @@ def prepare_inputs(args) -> tuple[bytes | None, dict | None, dict | None]:
         args.modules_directory = products["modules"]
         args.mainline_config_report = (products["config_report"]
                                       if args.kernel_build_report.get("profile") == "msm8916-mainline" else None)
-        if args.arch not in (None, "arm"):
-            raise ValueError("source-built 9006W kernel manifest requires ARM32")
-        args.arch = "arm"
+        if args.arch not in (None, args.kernel_build_report["arch"]):
+            raise ValueError("Requested architecture differs from kernel manifest")
+        args.arch = args.kernel_build_report["arch"]
     if args.kernel_source and args.kernel_image:
         raise ValueError("select one of --kernel-source/ALCATEL_KERNEL_SOURCE or --kernel-image/ALCATEL_KERNEL_IMAGE")
     if args.ramdisk and args.busybox:
@@ -155,8 +155,12 @@ def prepare_inputs(args) -> tuple[bytes | None, dict | None, dict | None]:
     if meta is not None:
         if getattr(args, "mainline_config_report", None):
             memory = args.kernel_build_report.get("kernel_memory")
+            if args.arch == "arm64":
+                meta, expected = pixi7_arm64_layout(meta, args.kernel_image.read_bytes())
+                if memory != expected:
+                    raise ValueError("ARM64 kernel memory span differs from Image header")
             fields = ("memory_size_bytes", "physical_start", "physical_end", "ramdisk_address")
-            if (not isinstance(memory, dict) or memory.get("source") != "vmlinux-symbols" or
+            if (not isinstance(memory, dict) or (args.arch == "arm" and memory.get("source") != "vmlinux-symbols") or
                     any(type(memory.get(key)) is not int for key in fields) or
                     memory["memory_size_bytes"] <= 0 or
                     memory["physical_start"] != meta["kernel_address"] or
@@ -409,7 +413,7 @@ def write_mainline_driver_report(stage: Path, kernel: Path, config: Path,
     validate_config(actual, required)
     # These are essential to the packaged ARM32 RAM runtime and USB shell,
     # independently of optional feature declarations in a build receipt.
-    critical = MAINLINE_RUNTIME_REQUIRED
+    critical = mainline_runtime_required(actual)
     validate_mainline_runtime(actual)
     feature_records = evidence.get("features")
     if not isinstance(feature_records, dict) or not feature_records:
@@ -474,10 +478,11 @@ def build_target_helper(args, inputs: list[Path]) -> Path:
                          "for a previously built static helper matching the kernel architecture")
     executable = str(Path(executable).resolve())
     env = dict(os.environ)
-    env.update({"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": args.arch,
+    target_arch = "arm" if getattr(args, "mainline_config_report", None) else args.arch
+    env.update({"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": target_arch,
                 "GOWORK": "off", "GOTOOLCHAIN": "local", "GOPROXY": "off", "GOSUMDB": "off",
                 "GOFLAGS": ""})
-    if args.arch == "arm":
+    if target_arch == "arm":
         env["GOARM"] = "7"
     # Go's -o writes only into a fresh staging directory. Atomic publication
     # below does not truncate a file behind a destination symlink/hardlink.
@@ -653,13 +658,18 @@ def main() -> int:
         if bootlog_binding is not None and not args.busybox:
             raise ValueError("bootlog recovery configuration requires the assembled BusyBox runtime")
         if args.busybox:
+            compat = bool(getattr(args, "mainline_config_report", None) and args.arch == "arm64")
+            if args.apps_config:
+                from apps import validate_config
+                if validate_config(args.apps_config.read_bytes())["architecture"] != args.arch:
+                    raise ValueError("Apps configuration and kernel architecture differ")
             if args.with_target_tools and args.target_helper is None:
                 args.target_helper = build_target_helper(args, inputs + [kernel])
             args.ramdisk = stage / "initramfs.cpio.gz"
             check_output_paths([args.output, metadata_path, args.ramdisk], inputs + [kernel] +
                                ([args.target_helper] if args.target_helper else []) + ([args.dashboard] if args.dashboard else []))
             runtime_command = [sys.executable, str(HERE / "build-initramfs.py"), "--busybox", str(args.busybox),
-                               "--arch", args.arch, "--output", str(args.ramdisk)]
+                               "--arch", "arm" if compat else args.arch, "--output", str(args.ramdisk)]
             if getattr(args, "mainline_config_report", None):
                 runtime_command += ["--usb-stack", "configfs"]
             if modules:
@@ -694,7 +704,12 @@ def main() -> int:
             from mainline.display_handoff import validate_display_handoff_cmdline
             display_handoff_command_line = validate_display_handoff_cmdline(
                 stock_meta["cmdline"] if command_line is None else command_line)
-        if args.device_model is not None:
+        if getattr(args, "mainline_config_report", None) and args.arch == "arm64":
+            # prepare_inputs has bound this layout to both the stock input and
+            # the hashed Image. Keep generic stock repacking architecture-strict.
+            from boot_image import _build_image
+            image_builder, image_input = _build_image, stock_meta
+        elif args.device_model is not None:
             from boot_image import build_image_from_model
             image_builder, image_input = build_image_from_model, args.device_model
         else:

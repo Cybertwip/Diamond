@@ -114,6 +114,37 @@ def parse_stock(data: bytes) -> dict:
             "cmdline": cmdline.decode("ascii", "strict"), "header": data[:page]}
 
 
+def pixi7_arm64_layout(stock: dict, image: bytes) -> tuple[dict, dict]:
+    """Derive the experimental layout only for the bound mainline board build.
+
+    The stock ARM32 zImage address cannot be used for a raw AArch64 Image.
+    Reserve the first 2 MiB for firmware/DT, and stay below the first captured
+    external image region at 0x86000000. This does not change CPU entry state.
+    """
+    if (stock["kernel_arch"] != "arm" or stock["kernel_address"] != 0x80008000
+            or stock["ramdisk_address"] != 0x81000000 or stock["tags_address"] != 0x80000100
+            or stock["dt_layout"] != "separate-qcdt" or stock["dt_version"] != 3):
+        raise ValueError("ARM64 profile requires the Pixi 7 stock QCDT layout")
+    if kernel_architecture(image) != "arm64":
+        raise ValueError("ARM64 profile requires a raw ARM64 Image")
+    offset, size, flags = struct.unpack_from("<QQQ", image, 8)
+    if flags & 7 != 2 or offset >= 0x200000 or offset % 4096 or size < len(image):
+        raise ValueError("Invalid little-endian 4K ARM64 Image header or memory span")
+    start = 0x80200000 + offset
+    ramdisk = 0x82800000
+    if start + size > ramdisk:
+        raise ValueError("ARM64 Image memory span overlaps the ramdisk")
+    header = bytearray(stock["header"])
+    struct.pack_into("<I", header, 12, start)
+    struct.pack_into("<I", header, 20, ramdisk)
+    layout = dict(stock, kernel_arch="arm64", kernel_address=start,
+                  ramdisk_address=ramdisk, header=bytes(header))
+    span = {"source": "arm64-image-header", "memory_size_bytes": size,
+            "physical_start": start, "physical_end": start + size,
+            "ramdisk_address": ramdisk, "text_offset": offset}
+    return layout, span
+
+
 def build_image(stock: bytes, kernel: bytes, ramdisk: bytes, dt: bytes, partition_size: int,
                 cmdline: str | None = None, *, kernel_memory_size: int | None = None) -> tuple[bytes, dict]:
     meta = parse_stock(stock)
@@ -157,8 +188,10 @@ def _build_image(meta: dict, kernel: bytes, ramdisk: bytes, dt: bytes, partition
         if meta["appended_dtb"] and not has_appended_fdt(kernel):
             raise ValueError("stock kernel contains an appended DTB; supply matching --dt-image or a kernel with its DTB")
     if kernel_memory_size is not None:
-        if arch != "arm" or type(kernel_memory_size) is not int or not len(kernel) <= kernel_memory_size <= 0xFFFFFFFF:
-            raise ValueError("ARM32 kernel memory size must cover the compressed image and fit the physical address space")
+        if arch == "arm64" and kernel_memory_size != struct.unpack_from("<Q", kernel, 16)[0]:
+            raise ValueError("ARM64 memory span differs from Image header")
+        if type(kernel_memory_size) is not int or not len(kernel) <= kernel_memory_size <= 0xFFFFFFFF:
+            raise ValueError("Kernel memory size must cover the image and fit the physical address space")
     else:
         kernel_memory_size = max(len(kernel), struct.unpack_from("<Q", kernel, 16)[0]) if arch == "arm64" else len(kernel)
     kernel_end = meta["kernel_address"] + kernel_memory_size

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import struct
 import sys
 import tempfile
 import unittest
@@ -210,6 +211,65 @@ class MainlineIntegrationTests(unittest.TestCase):
                                                      'cpuidle.off=0 console=ttyMSM0 earlycon'),
                          'lpm_levels.sleep_disabled=1 console=tty0 cpuidle.off=1 -- '
                          'cpuidle.off=0 console=ttyMSM0 earlycon')
+
+    def test_arm64_model_repack_checks_compat_and_image_memory(self):
+        from boot_image import pixi7_arm64_layout, build_image_from_model
+        from device_profile import DEFAULT, binding, boot_metadata, load_device
+        from kernel_products import ARM64_REQUIRED, ARM32_REQUIRED
+        model = load_device(DEFAULT)
+        original = boot_metadata(model)
+        raw = bytearray(kernel())
+        struct.pack_into("<QQQ", raw, 8, 0x80000, 0x1200000, 0xa)
+        layout, span = pixi7_arm64_layout(original, raw)
+        self.assertEqual(original["kernel_address"], 0x80008000)
+        self.assertEqual(layout["kernel_address"], 0x80280000)
+        for offset, size, flags in ((1, 4096, 2), (0, 0, 2), (0, 4096, 3), (0, 0x3000000, 2)):
+            bad = bytearray(raw)
+            struct.pack_into("<QQQ", bad, 8, offset, size, flags)
+            with self.assertRaises(ValueError):
+                pixi7_arm64_layout(original, bad)
+        dt = bytearray(104)
+        struct.pack_into("<4sII", dt, 0, b"QCDT", 3, 1)
+        struct.pack_into("<II", dt, 44, 64, 40)
+        struct.pack_into(">II", dt, 64, 0xD00DFEED, 40)
+        with self.assertRaisesRegex(ValueError, "architecture"):
+            build_image_from_model(model, raw, b"ramdisk", dt, 32768)
+
+        values = {k: v for k, v in self.values.items() if k not in ARM32_REQUIRED}
+        values.update(dict.fromkeys(ARM64_REQUIRED, "y"))
+        def record(name, data):
+            (self.root / name).write_bytes(data)
+            return {"path": name, "sha256": hashlib.sha256(data).hexdigest()}
+        manifest = {"schema": "diamond.alcatel9006w.kernel-build.v1", "arch": "arm64",
+                    "profile": "msm8916-mainline", "source": {"commit": "1" * 40},
+                    **binding(DEFAULT), "stock_boot_sha256": model["provenance"]["stock_boot_sha256"],
+                    "kernel": record("Image", raw), "dt_image": record("dt.img", dt),
+                    "kernel_memory": span, "config": record("config", "".join(f"{k}={v}\n" for k, v in values.items()).encode()),
+                    "config_report": record("report", json.dumps(dict(self.evidence, required=values)).encode()),
+                    "compiled_drivers": [{"name": "display", "config_symbol": "CONFIG_DRM_MSM",
+                                          "config_value": "y", "status": "compiled",
+                                          "object": record("drm.o", b"fixture")}], "modules": None}
+        manifest_path = self.root / "manifest.json"
+        ramdisk = self.root / "ramdisk"
+        ramdisk.write_bytes(b"fixture")
+        output = self.root / "out/boot.img"
+        def pack():
+            manifest_path.write_text(json.dumps(manifest))
+            return subprocess.run([sys.executable, str(builder.HERE / "build.py"), "--device", str(DEFAULT),
+                                   "--input-dir", str(self.root / "inputs"), "--kernel-build-manifest", str(manifest_path),
+                                   "--ramdisk", str(ramdisk), "--stage", str(self.stage), "--output", str(output)],
+                                  capture_output=True, text=True,
+                                  env={k: v for k, v in os.environ.items() if not k.startswith("ALCATEL_")})
+        result = pack()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        parsed = parse_stock(output.read_bytes())
+        for key in ("kernel_arch", "kernel_address", "ramdisk_address", "tags_address", "dt_version"):
+            self.assertEqual(parsed[key], layout[key])
+        manifest["kernel_memory"] = dict(span, memory_size_bytes=10)
+        self.assertIn("memory span", pack().stderr)
+        manifest["kernel_memory"] = span
+        manifest["config"] = record("config", (self.root / "config").read_bytes().replace(b"CONFIG_COMPAT=y", b"CONFIG_COMPAT=n"))
+        self.assertIn("CONFIG_COMPAT", pack().stderr)
 
     def test_mainline_packaging_adapts_defaults_but_preserves_complete_cmdline_overrides(self):
         inputs = self.root / 'inputs'

@@ -7,7 +7,13 @@
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
 
+#ifdef DIAMOND_BOX64
+#define WINE32_ARCHIVE ROOT "/opt/diamond/wow64-runtime.squashfs"
+#define WINE_UNIX_TREE "/usr/lib/x86_64-linux-gnu"
+#else
 #define WINE32_ARCHIVE ROOT "/opt/diamond/wine32-runtime.squashfs"
+#define WINE_UNIX_TREE "/usr/lib/i386-linux-gnu"
+#endif
 #define WINE32_WORK ROOT "/tmp/.wine32-runtime"
 #define WINE32_MOUNT WINE32_WORK "/image"
 #define WINE32_MOUNT_FLAGS (MS_RDONLY | MS_NOSUID | MS_NODEV)
@@ -76,7 +82,11 @@ static int wine32_attach_loop(int image)
 static int wine32_prepare_runtime(void)
 {
     const int image = open(WINE32_ARCHIVE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+#ifdef DIAMOND_BOX64
+    if (image < 0) return -1;
+#else
     if (image < 0) return errno == ENOENT ? 0 : -1;
+#endif
     struct stat info;
     struct statvfs flags;
     int device = -1, result = -1;
@@ -100,7 +110,7 @@ static int wine32_prepare_runtime(void)
     /* Preserve both original loader paths and relative package symlinks.
      * The staging recipe precreates just these directory mountpoints. */
     static const char *const subtrees[] = {
-        "/usr/lib/wine", "/usr/lib/i386-linux-gnu", "/usr/share/wine",
+        "/usr/lib/wine", WINE_UNIX_TREE, "/usr/share/wine",
     };
     for (unsigned i = 0; i < sizeof subtrees / sizeof *subtrees; ++i) {
         char from[128], target[128];

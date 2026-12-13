@@ -48,6 +48,16 @@ def pe32():
     return data
 
 
+def pe64():
+    data = pe32()
+    struct.pack_into("<H", data, 0x84, 0x8664)
+    struct.pack_into("<H", data, 0x94, 240)
+    struct.pack_into("<H", data, 0x98, 0x20B)
+    struct.pack_into("<I", data, 0x98 + 92, 0)
+    struct.pack_into("<I", data, 0x98 + 108, 16)
+    return data
+
+
 class WindowsRuntimeAdapter(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -79,6 +89,25 @@ int main(int argc, char **argv) {
         subprocess.run(["cc", "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", str(COMMON),
                         str(source), "-o", str(cls.check)], check=True)
 
+        cls.wow = cls.base / "wow"
+        subprocess.run(["cc", "-std=c99", "-Wall", "-Wextra", "-Werror", "-DDIAMOND_BOX64",
+                        "-I", str(COMMON), str(source), "-o", str(cls.wow)], check=True)
+
+    def test_wow64_accepts_both_pe_widths_and_checks_optional_header(self):
+        def check(data):
+            self.exe.write_bytes(data)
+            return subprocess.run([self.wow, "peek", self.exe]).returncode
+        self.assertEqual(check(pe32()), 0)
+        self.assertEqual(check(pe64()), 0)
+        self.assertEqual(self.invoke("peek", pe64()).returncode, 1)
+        for offset, fmt, value in ((0x84, "<H", 0x14c), (0x84, "<H", 0xaa64),
+                                   (0x98, "<H", 0x10b), (0x94, "<H", 111),
+                                   (0x98 + 108, "<I", 17), (0x98 + 224, "<I", 512)):
+            data = pe64()
+            struct.pack_into(fmt, data, offset, value)
+            with self.subTest(offset=offset, value=value):
+                self.assertEqual(check(data), 1)
+
     def invoke(self, mode, content):
         self.exe.write_bytes(content)
         return subprocess.run([self.check, mode, self.exe], capture_output=True, text=True)
@@ -108,6 +137,72 @@ int main(int argc, char **argv) {
 
 
 class WineStager(unittest.TestCase):
+    def test_wow64_uses_only_amd64_unix_and_both_pe_trees(self):
+        def executable(cpu):
+            data = bytearray(64)
+            data[:7] = b"\x7fELF\x02\x01\x01"
+            struct.pack_into("<HH", data, 16, 3, cpu)
+            return data
+
+        def resolved(work, arch="i386"):
+            return [(arch, {"architecture": arch, "package": "libwine", "version": wine.WINE_VERSION})]
+
+        def put(path, data):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+        packed = []
+        def package_tool(command, capture=False):
+            if command[0] == "readelf":
+                return ""
+            if command[0] == "mksquashfs":
+                guest = Path(command[1])
+                self.assertFalse((guest / "usr/lib/i386-linux-gnu").exists())
+                self.assertFalse((guest / wine.WOW64_ROOT / "i386-unix").exists())
+                self.assertEqual(command[command.index("-processors") + 1], "12")
+                packed.append(wine.verify_guest(guest, wow64=True))
+                dll = guest / wine.WOW64_ROOT / "i386-windows/ntdll.dll"
+                original = dll.read_bytes()
+                dll.write_bytes(pe64())
+                with self.assertRaisesRegex(ValueError, "PE architecture"):
+                    wine.verify_guest(guest, wow64=True)
+                dll.write_bytes(original)
+                Path(command[2]).write_bytes(b"packed guest")
+                return
+            self.assertEqual(command[0], "dpkg-deb")
+            root = Path(command[-1])
+            if command[-2] == "amd64":
+                payload = pe64()
+                directory = root / wine.WOW64_ROOT / "x86_64-windows"
+                for name in ("usr/lib/wine/wine64", "usr/lib/wine/wineserver64",
+                             wine.WOW64_ROOT + "/x86_64-unix/ntdll.so"):
+                    put(root / name, executable(62))
+                for name in ("wow64.dll", "wow64cpu.dll", "wow64win.dll"):
+                    put(directory / name, payload)
+                put(root / "usr/share/wine/wine.inf", b"wine")
+                put(root / "usr/i686-w64-mingw32/lib/zlib1.dll", pe32())
+                put(root / "usr/x86_64-w64-mingw32/lib/zlib1.dll", pe64())
+            else:
+                payload = pe32()
+                directory = root / "usr/lib/i386-linux-gnu/wine/i386-windows"
+                put(directory.parent / "i386-unix/ntdll.so", b"exclude")
+            for name in ("ntdll.dll", "kernel32.dll", "kernelbase.dll", "wineboot.exe", "cmd.exe"):
+                put(directory / name, payload)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(wine, "packages", side_effect=resolved), \
+                patch.object(wine, "call", side_effect=package_tool):
+            base = Path(tmp).resolve()
+            for name in ("first", "reused"):
+                dest = base / name
+                put(dest / "usr/bin/box64", executable(183))
+                wine.stage_wow64(dest, base / "cache", 12)
+                receipt = json.loads((dest / wine.WOW64_RECEIPT).read_text())
+                self.assertEqual(receipt["pe_architectures"], ["i386", "amd64"])
+                self.assertEqual(receipt["storage"]["sha256"], wine.sha256(dest / wine.WOW64_SQUASHFS))
+                for tree in wine.WOW64_TREES:
+                    self.assertEqual(list((dest / tree).iterdir()), [])
+            self.assertEqual(packed, [3])
+
     def test_compressed_guest_and_mount_directories_reused_across_builds(self):
         calls = []
 

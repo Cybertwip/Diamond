@@ -80,6 +80,20 @@ class UserspaceABI(unittest.TestCase):
         config = kernel_build.settings(Path(__file__).with_name("pixi7.config").read_text())
         self.assertEqual(kernel_build.validate_userspace_abi(config)["required_options"], self.config)
 
+    def test_arm64_profile_retains_armhf_compat_handlers(self):
+        config = kernel_build.settings(kernel_build.board_config("arm64"))
+        self.assertNotIn("CONFIG_ARM_THUMB", config)
+        self.assertNotIn("CONFIG_ARM_QCOM_SPM_CPUIDLE", config)
+        self.assertEqual(config["CONFIG_SQUASHFS_ZSTD"], "y")
+        symbols = {"__arm64_" + k: v for k, v in self.symbols.items()}
+        result = kernel_build.validate_userspace_abi(config, symbols)
+        self.assertEqual(result["required_options"]["CONFIG_COMPAT"], "y")
+        with self.assertRaisesRegex(ValueError, "CONFIG_COMPAT"):
+            kernel_build.validate_userspace_abi(dict(config, CONFIG_COMPAT="n"), symbols)
+        symbols["__arm64_sys_futex_time32"] = symbols["__arm64_sys_ni_syscall"]
+        with self.assertRaisesRegex(ValueError, "ENOSYS"):
+            kernel_build.validate_userspace_abi(config, symbols)
+
     def test_required_options_cannot_be_missing_disabled_or_modules(self):
         for symbol in self.config:
             for value in (None, "n", "m"):
@@ -122,6 +136,15 @@ class ManagedOverlay(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("# upstream content\n")
+
+    def test_arm64_registers_native_dts_without_arm32_smp_wrapper(self):
+        makefile = self.root / "arch/arm64/boot/dts/qcom/Makefile"
+        makefile.parent.mkdir(parents=True)
+        makefile.write_text("# upstream\n")
+        for _ in range(2):
+            install_source(self.root, "header\n", "data\n", arch="arm64")
+        self.assertEqual(makefile.read_text().count(" += msm8916-alcatel-pixi7.dtb"), 1)
+        self.assertNotIn("qcom-msm8916-smp", makefile.with_name("msm8916-alcatel-pixi7.dts").read_text())
 
     def test_idempotent_install(self):
         first = install_source(self.root, "/* header1 */\n", "/* dt1 */\n")

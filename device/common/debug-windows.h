@@ -16,11 +16,27 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define DIAMOND_WIN_BOX86 "/usr/bin/box86"
+#ifdef DIAMOND_BOX64
+#define DIAMOND_WIN_BOX "/usr/bin/box64"
+#define DIAMOND_WIN_LOADER "/usr/lib/wine/wine64"
+#define DIAMOND_WIN_SERVER "/usr/lib/wine/wineserver64"
+#define DIAMOND_WIN_LIB "/usr/lib/x86_64-linux-gnu/wine"
+#define DIAMOND_WIN_NTDLL DIAMOND_WIN_LIB "/x86_64-unix/ntdll.so"
+#define DIAMOND_WIN_HOST_CPU 183
+#define DIAMOND_WIN_GUEST_CPU 62
+#define DIAMOND_WIN_ARCH "win64"
+#define DIAMOND_WIN_PREFIX "prefix64"
+#else
+#define DIAMOND_WIN_BOX "/usr/bin/box86"
 #define DIAMOND_WIN_LOADER "/usr/lib/wine/wine"
 #define DIAMOND_WIN_SERVER "/usr/lib/wine/wineserver32"
 #define DIAMOND_WIN_LIB "/usr/lib/i386-linux-gnu/wine"
 #define DIAMOND_WIN_NTDLL DIAMOND_WIN_LIB "/i386-unix/ntdll.so"
+#define DIAMOND_WIN_HOST_CPU 40
+#define DIAMOND_WIN_GUEST_CPU 3
+#define DIAMOND_WIN_ARCH "win32"
+#define DIAMOND_WIN_PREFIX "prefix"
+#endif
 #define DIAMOND_WIN_KERNEL32 DIAMOND_WIN_LIB "/i386-windows/kernel32.dll"
 #define DIAMOND_WIN_HOME "/tmp/diamond-windows"
 #define DIAMOND_WIN_ARGS 32
@@ -47,31 +63,36 @@ static inline int diamond_win_read(int fd, void *data, size_t len, off_t offset)
     return 0;
 }
 
-/* Admit native x86 PE32 GUI/console .exe only. Not PE32+, Windows ARM,
- * managed executables (keep the Wine Mono download disabled), or drivers. */
+/* Only native x86 GUI/console programs. WoW64 also accepts AMD64 PE32+.
+ * Both profiles reject DLLs, drivers and managed entry points. */
 static inline int diamond_debug_windows_pe32(int file)
 {
     struct stat st;
-    unsigned char dos[64], coff[24], optional[224];
+    unsigned char dos[64], coff[24], optional[240];
     if (fstat(file,&st)<0) return -1;
     if (!S_ISREG(st.st_mode) || st.st_size<512 || st.st_size>512L*1024*1024 ||
         diamond_win_read(file,dos,sizeof dos,0)<0 || memcmp(dos,"MZ",2)) goto invalid;
     uint32_t pos=diamond_win_le32(dos+0x3c);
     if (pos<sizeof dos || pos>1024*1024 || (off_t)pos>(st.st_size-(off_t)sizeof coff) ||
-        diamond_win_read(file,coff,sizeof coff,pos)<0 || memcmp(coff,"PE\0\0",4) ||
-        diamond_win_le16(coff+4)!=0x014c) goto invalid;
+        diamond_win_read(file,coff,sizeof coff,pos)<0 || memcmp(coff,"PE\0\0",4)) goto invalid;
+    unsigned machine=diamond_win_le16(coff+4), base=96;
+#ifdef DIAMOND_BOX64
+    if (machine==0x8664) base=112;
+    else
+#endif
+    if (machine!=0x014c) goto invalid;
     uint16_t sections=diamond_win_le16(coff+6), size=diamond_win_le16(coff+20),
              flags=diamond_win_le16(coff+22);
     if (!sections || sections>96 || (flags&2)==0 || (flags&0x3000)!=0 ||
-        size<96 || size>sizeof optional ||
+        size<base || size>base+16*8 ||
         (uint64_t)pos+sizeof coff+size+40u*sections>(uint64_t)st.st_size ||
         diamond_win_read(file,optional,size,(off_t)pos+sizeof coff)<0 ||
-        diamond_win_le16(optional)!=0x10b || diamond_win_le32(optional+16)==0) goto invalid;
+        diamond_win_le16(optional)!=(base==112 ? 0x20b : 0x10b) || diamond_win_le32(optional+16)==0) goto invalid;
 
     uint16_t subsystem=diamond_win_le16(optional+68);
-    uint32_t directories=diamond_win_le32(optional+92);
-    if ((subsystem!=2 && subsystem!=3) || directories>((uint32_t)size-96u)/8u ||
-        (directories>14 && (diamond_win_le32(optional+208)||diamond_win_le32(optional+212))))
+    uint32_t directories=diamond_win_le32(optional+base-4);
+    if ((subsystem!=2 && subsystem!=3) || directories>((uint32_t)size-base)/8u ||
+        (directories>14 && (diamond_win_le32(optional+base+112)||diamond_win_le32(optional+base+116))))
         goto invalid;
     return 0;
 invalid:
@@ -90,7 +111,8 @@ static inline int diamond_win_trusted_file(const char *path, unsigned machine, i
     }
     if (!rc && machine) {
         unsigned char elf[52];
-        if (diamond_win_read(fd,elf,sizeof elf,0)<0 || memcmp(elf,"\x7f" "ELF\x01\x01\x01",7) ||
+        if (diamond_win_read(fd,elf,sizeof elf,0)<0 || memcmp(elf,"\x7f" "ELF",4) ||
+            elf[4] != ((machine==183 || machine==62) ? 2 : 1) || elf[5]!=1 || elf[6]!=1 ||
             (diamond_win_le16(elf+16)!=2 && diamond_win_le16(elf+16)!=3) ||
             diamond_win_le16(elf+18)!=machine || (machine==40 && !(diamond_win_le32(elf+36)&0x400))) {
             rc=-1; error=ENOEXEC;
@@ -106,16 +128,22 @@ static inline int diamond_win_trusted_file(const char *path, unsigned machine, i
 static inline int diamond_debug_windows_preflight(int program_fd)
 {
     if (diamond_debug_windows_pe32(program_fd)<0) {
-        fprintf(stderr,"Windows deploy requires a native 32-bit x86 PE executable (not .NET, a driver, DLL or PE32+).\n");
+        fprintf(stderr,"Windows deploy requires a native x86 executable supported by this image.\n");
         errno=ENOEXEC; return -1;
     }
-    if (diamond_win_trusted_file(DIAMOND_WIN_BOX86,40,1) ||
-        diamond_win_trusted_file(DIAMOND_WIN_LOADER,3,1) ||
-        diamond_win_trusted_file(DIAMOND_WIN_SERVER,3,1) ||
-        diamond_win_trusted_file(DIAMOND_WIN_NTDLL,3,0) ||
+    if (diamond_win_trusted_file(DIAMOND_WIN_BOX,DIAMOND_WIN_HOST_CPU,1) ||
+        diamond_win_trusted_file(DIAMOND_WIN_LOADER,DIAMOND_WIN_GUEST_CPU,1) ||
+        diamond_win_trusted_file(DIAMOND_WIN_SERVER,DIAMOND_WIN_GUEST_CPU,1) ||
+        diamond_win_trusted_file(DIAMOND_WIN_NTDLL,DIAMOND_WIN_GUEST_CPU,0) ||
+#ifdef DIAMOND_BOX64
+        diamond_win_trusted_file(DIAMOND_WIN_LIB "/x86_64-windows/kernel32.dll",0,0) ||
+        diamond_win_trusted_file(DIAMOND_WIN_LIB "/x86_64-windows/wow64.dll",0,0) ||
+        diamond_win_trusted_file(DIAMOND_WIN_LIB "/x86_64-windows/wow64cpu.dll",0,0) ||
+        diamond_win_trusted_file(DIAMOND_WIN_LIB "/x86_64-windows/wow64win.dll",0,0) ||
+#endif
         diamond_win_trusted_file(DIAMOND_WIN_KERNEL32,0,0)) {
         int error=errno;
-        fprintf(stderr,"Windows runtime unavailable: the trusted apps image needs ARMhf Box86 and i386 Wine with its guest libraries.\n");
+        fprintf(stderr,"Windows runtime unavailable: the trusted apps image needs matching Box and Wine binaries.\n");
         errno=error; return -1;
     }
     return 0;
@@ -150,9 +178,9 @@ static inline int diamond_debug_windows_exec(int program_fd, const char *entry_l
         strspn(id,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")!=idlen) {
         errno=EINVAL; return -1;
     }
-    char home_path[sizeof DIAMOND_WIN_HOME+65], prefix[sizeof home_path+7];
+    char home_path[sizeof DIAMOND_WIN_HOME+65], prefix[sizeof home_path+sizeof DIAMOND_WIN_PREFIX];
     snprintf(home_path,sizeof home_path,DIAMOND_WIN_HOME "/%s",id);
-    snprintf(prefix,sizeof prefix,"%s/prefix",home_path);
+    snprintf(prefix,sizeof prefix,"%s/" DIAMOND_WIN_PREFIX,home_path);
     if (mkdir(home_path,0700)<0 && errno!=EEXIST) return -1;
     if (lstat(home_path,&home)<0) return -1;
     if (!S_ISDIR(home.st_mode) || home.st_uid!=geteuid() || (home.st_mode&0077)) {
@@ -165,7 +193,7 @@ static inline int diamond_debug_windows_exec(int program_fd, const char *entry_l
     } else if (errno!=ENOENT) return -1;
     char guest[NAME_MAX+3];
     guest[0]='.'; guest[1]='/'; memcpy(guest+2,entry_leaf,n+1);
-    char *argv[DIAMOND_WIN_ARGS+4]={(char *)DIAMOND_WIN_BOX86,(char *)DIAMOND_WIN_LOADER,guest};
+    char *argv[DIAMOND_WIN_ARGS+4]={(char *)DIAMOND_WIN_BOX,(char *)DIAMOND_WIN_LOADER,guest};
     size_t i=0;
     if (args) for (; args[i]; ++i) {
         if (i==DIAMOND_WIN_ARGS) { errno=E2BIG; return -1; }
@@ -174,21 +202,28 @@ static inline int diamond_debug_windows_exec(int program_fd, const char *entry_l
     argv[i+3]=NULL;
     const char *const clear[]={
         "LD_PRELOAD","LD_AUDIT","LD_LIBRARY_PATH","BOX86_BASH","BOX86_LD_PRELOAD",
+        "BOX64_BASH","BOX64_LD_PRELOAD",
         "WINELOADERNOEXEC","WINEWRAPPER","WINEPATH","XDG_CONFIG_HOME","XDG_CACHE_HOME","XDG_DATA_HOME"
     };
     for (size_t j=0;j<sizeof clear/sizeof *clear;++j) if (unsetenv(clear[j])) return -1;
     const char *const environment[][2]={
         {"PATH","/usr/lib/wine:/usr/bin:/bin"},{ "HOME",home_path },
-        {"WINEPREFIX",prefix},{ "WINEARCH","win32" },
+        {"WINEPREFIX",prefix},{ "WINEARCH",DIAMOND_WIN_ARCH },
         {"WINELOADER",DIAMOND_WIN_LOADER},{ "WINESERVER",DIAMOND_WIN_SERVER },
         {"WINEDLLPATH",DIAMOND_WIN_LIB},{ "WINEDLLOVERRIDES","mscoree,mshtml=" },
-        {"WINEDEBUG","fixme-all"},{ "BOX86_NORCFILES","1" },
+        {"WINEDEBUG","fixme-all"},
+#ifdef DIAMOND_BOX64
+        {"BOX64_NORCFILES","1"},{"BOX64_PATH","/usr/lib/wine"},
+        {"BOX64_LD_LIBRARY_PATH","/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu"},
+#else
+        { "BOX86_NORCFILES","1" },
         {"BOX86_PATH","/usr/lib/wine"},{ "BOX86_LD_LIBRARY_PATH","/usr/lib/i386-linux-gnu:/lib/i386-linux-gnu" },
+#endif
     };
     for (size_t j=0;j<sizeof environment/sizeof *environment;++j)
         if (setenv(environment[j][0],environment[j][1],1)) return -1;
     umask(0077);
-    execv(DIAMOND_WIN_BOX86,argv);
+    execv(DIAMOND_WIN_BOX,argv);
     return -1;
 }
 #endif

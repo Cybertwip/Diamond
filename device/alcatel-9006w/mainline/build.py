@@ -30,7 +30,7 @@ BOARD = HERE.parent
 sys.path.insert(0, str(BOARD))
 sys.path.insert(0, str(BOARD.parent / "common"))
 from kernel_ccache import configure as kernel_cache, locate_compiler
-from boot_image import kernel_architecture
+from boot_image import kernel_architecture, pixi7_arm64_layout
 from kernel_config import extract_kernel_config
 from kernel_products import MAINLINE_FBDEV_REQUIRED, validate_mainline_runtime
 from emmc_bootlog import profile_for_capture, validate_profile
@@ -50,7 +50,7 @@ config DRM_PANEL_DIAMOND_HX8279A
 BOOTLOG_KCONFIG = """\n# Diamond 9006W persistent console begin
 config DIAMOND_BOOTLOG
 	bool "Alcatel 9006W bounded BOOT-tail console"
-	depends on ARM && ARCH_QCOM && OF && BLOCK && PSTORE=y && PSTORE_CONSOLE
+	depends on (ARM || ARM64) && ARCH_QCOM && OF && BLOCK && PSTORE=y && PSTORE_CONSOLE
 	select PSTORE_ZONE
 	help
 	  Persist console messages in a capture-bound 2 MiB BOOT tail only when
@@ -243,17 +243,21 @@ def settings(value: str) -> dict:
 
 def validate_userspace_abi(config: dict, final_symbols: dict | None = None) -> dict:
     """Reject kernels that compile drivers but cannot support the bundled ABI."""
-    required = FEATURES["userspace_abi"]["symbols"]
+    arm64 = config.get("CONFIG_ARM64") == "y"
+    required = (["CONFIG_COMPAT", "CONFIG_KUSER_HELPERS", "CONFIG_COMPAT_32BIT_TIME"]
+                if arm64 else FEATURES["userspace_abi"]["symbols"])
     missing = [symbol for symbol in required if config.get(symbol) != "y"]
     if missing:
         raise ValueError("required ARM userspace ABI options are not built in: " + ", ".join(missing))
     result = {"required_options": {symbol: "y" for symbol in required}}
     if final_symbols is not None:
-        unavailable = final_symbols.get("sys_ni_syscall")
+        prefix = "__arm64_" if arm64 else ""
+        unavailable = final_symbols.get(prefix + "sys_ni_syscall")
         if not isinstance(unavailable, int) or unavailable <= 0:
             raise ValueError("cannot validate ARM syscall handlers without sys_ni_syscall")
         handlers = {}
         for name in ("sys_futex_time32", "sys_nanosleep_time32", "sys_clock_gettime32"):
+            name = prefix + name
             address = final_symbols.get(name)
             if not isinstance(address, int) or address <= 0 or address == unavailable:
                 raise ValueError("required ARM userspace syscall is missing or resolves to ENOSYS: " + name)
@@ -396,7 +400,7 @@ def bootlog_header(profile: dict, page_size: int) -> str:
     return "\n".join(lines + ["#endif", ""])
 
 
-def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, *, preflight_only=False) -> list[dict]:
+def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, *, preflight_only=False, arch="arm") -> list[dict]:
     """Update only absent, identical, or previously managed overlay content.
 
     All destinations are checked before any write. Managed Kconfig/Makefile
@@ -470,6 +474,9 @@ def install_source(source: Path, header: str, captured_dtsi: str, bootlog: str, 
         "drivers/power/reset/Kconfig": POWEROFF_KCONFIG,
         "drivers/power/reset/Makefile": "\n# Diamond 9006W verified PM8916 shutdown\nobj-$(CONFIG_POWER_RESET_DIAMOND_PM8916) += pm8916-diamond-poweroff.o\n",
     }
+    if arch == "arm64":
+        additions["arch/arm64/boot/dts/qcom/Makefile"] = (
+            "\n# Diamond 9006W ARM64 board\ndtb-$(CONFIG_ARCH_QCOM) += msm8916-alcatel-pixi7.dtb\n")
     for relative, addition in additions.items():
         old_bytes = read_existing(relative)
         if old_bytes is None:
@@ -582,11 +589,12 @@ def install_edl_patch(source: Path) -> dict:
     return install_kernel_patch(source, "edl.patch", "EDL")
 
 
-def elf_arm(path: Path):
+def elf_arm(path: Path, arch="arm"):
     with path.open("rb") as stream:
         header = stream.read(20)
-    if len(header) < 20 or header[:6] != b"\x7fELF\x01\x01" or struct.unpack_from("<H", header, 18)[0] != 40:
-        raise ValueError(f"not an ARM32 little-endian ELF: {path}")
+    bits, machine = (2, 183) if arch == "arm64" else (1, 40)
+    if len(header) < 20 or header[:6] != b"\x7fELF" + bytes((bits, 1)) or struct.unpack_from("<H", header, 18)[0] != machine:
+        raise ValueError(f"not a little-endian {arch} ELF: {path}")
 
 
 def symbols(prefix: str, path: Path, *, include_nontext=False) -> dict[str, int]:
@@ -628,7 +636,25 @@ def kernel_memory_span(defined_symbols: dict, metadata: dict) -> dict:
             "source": "vmlinux-symbols"}
 
 
+def board_config(arch):
+    text = (HERE / "pixi7.config").read_text()
+    if arch == "arm":
+        return text
+    # Reuse the reviewed peripheral set. AArch64 uses the native MSM8916 DTS
+    # and PSCI instead of the downstream ARMv7 CPU bring-up mechanism.
+    arm_only = {"KERNEL_GZIP", "ARCH_MULTIPLATFORM", "ARCH_MULTI_V7", "USE_OF",
+                "AEABI", "ARM_THUMB", "HIGHMEM", "VFP", "NEON", "ARM_QCOM_SPM_CPUIDLE",
+                "RTC_HCTOSYS_TIME32_LIMIT"}
+    common = [line for line in text.splitlines() if line.split("=")[0].removeprefix("CONFIG_") not in arm_only]
+    return "\n".join(common).replace("upstream ARM32 profile", "upstream ARM64 profile") + "\n" + (
+        HERE / "pixi7-arm64.config").read_text()
+
+
 def compile_kernel(args):
+    arm64 = getattr(args, "architecture", 32) == 64
+    arch = "arm64" if arm64 else "arm"
+    image_name = "Image" if arm64 else "zImage"
+    dt_target = "qcom/msm8916-alcatel-pixi7.dtb" if arm64 else "qcom/qcom-msm8916-alcatel-pixi7.dtb"
     source = args.source.resolve(strict=True)
     output = args.output_dir.resolve()
     from device_profile import DEFAULT, binding, load_device
@@ -657,13 +683,13 @@ def compile_kernel(args):
         raise ValueError("mainline profile requires Linux 6.12 or later; legacy kernels are not accepted")
     compiler = locate_compiler(args.cross_compile + "gcc", os.environ)
     if not compiler:
-        raise ValueError("ARM32 cross compiler not found: " + args.cross_compile + "gcc")
+        raise ValueError(f"{arch} cross compiler not found: " + args.cross_compile + "gcc")
     located_compiler = Path(compiler).absolute()
     prefix = str(located_compiler)[:-3]
     compiler = located_compiler.resolve()
     target = subprocess.check_output([str(compiler), "-dumpmachine"], text=True).strip()
-    if not target.startswith("arm") or target.startswith("aarch64"):
-        raise ValueError("cross compiler must target ARM32")
+    if not target.startswith("aarch64-" if arm64 else "arm"):
+        raise ValueError(f"cross compiler must target {arch}")
     if device_path is not None:
         from captured import generate_from_profile
         device_path = Path(device_path).resolve(strict=True)
@@ -693,7 +719,7 @@ def compile_kernel(args):
     # An old successful manifest must not survive a failed rebuild.
     (output / "manifest.json").unlink(missing_ok=True)
     # Preflight every overlay before applying even a separate source patch.
-    install_source(source, header, captured_dtsi, generated_bootlog, preflight_only=True)
+    install_source(source, header, captured_dtsi, generated_bootlog, preflight_only=True, arch=arch)
     patch_inputs = (("edl.patch", "EDL"), ("pm8941-initial-key-state.patch", "already-held 9006W Volume Down"),
                     ("pixi7-deferred-smp.patch", "9006W SCM-ready secondary CPU startup"),
                     ("usb-phy-init-seq.patch", "USB PHY initialization"),
@@ -712,10 +738,12 @@ def compile_kernel(args):
                     ("drm-arm32-dma-domain.patch", "ARM32 display and GPU IOMMU ownership"),
                     ("drm-initial-splash.patch", "Microsoft initial scanout without framebuffer text console"),
                     ("drm-takeover-backlight.patch", "9006W backlight guard before MDSS reset and child DMA setup"))
+    if arm64:
+        patch_inputs = [item for item in patch_inputs if item[0] != "pixi7-deferred-smp.patch"]
     for filename, description in patch_inputs:
         install_kernel_patch(source, filename, description, preflight_only=True)
     patches = [install_kernel_patch(source, filename, description) for filename, description in patch_inputs]
-    installed = install_source(source, header, captured_dtsi, generated_bootlog)
+    installed = install_source(source, header, captured_dtsi, generated_bootlog, arch=arch)
     # Multiple independent board patches can touch different hunks of one
     # upstream file (for example the VBAT and thermistor VADC channels). Record
     # the final source compiled below, never an intermediate patch state.
@@ -725,7 +753,7 @@ def compile_kernel(args):
     atomic(output / "generated" / "panel-diamond-hx8279a-data.h", header.encode())
     atomic(output / "generated" / "msm8916-alcatel-pixi7-captured.dtsi", captured_dtsi.encode())
     atomic(output / "generated" / "diamond-bootlog-profile.h", generated_bootlog.encode())
-    config_text = (HERE / "pixi7.config").read_text()
+    config_text = board_config(arch)
     if bootlog_profile is None:
         # PSTORE_ZONE is a hidden Kconfig symbol selected by the per-unit backend.
         # The portable profile has no such backend; retain the generic pstore frontend.
@@ -737,9 +765,9 @@ def compile_kernel(args):
     environment = dict(os.environ, LC_ALL="C", KBUILD_BUILD_USER="diamond", KBUILD_BUILD_HOST="builder",
                        KBUILD_BUILD_VERSION="1", KCONFIG_ALLCONFIG=str(effective_config))
     environment.pop("KCONFIG_CONFIG", None)
-    compiler_options, environment, cache_note = kernel_cache("arm", str(located_compiler), environment)
+    compiler_options, environment, cache_note = kernel_cache(arch, str(located_compiler), environment)
     print(f"[diamond-kernel-cache] {cache_note}", file=sys.stderr, flush=True)
-    make = ["make", "-C", str(source), f"O={output}", "ARCH=arm", f"CROSS_COMPILE={prefix}", *compiler_options]
+    make = ["make", "-C", str(source), f"O={output}", f"ARCH={arch}", f"CROSS_COMPILE={prefix}", *compiler_options]
     log_path = output / "build.log"
     with log_path.open("wb") as log:
         def stage(name, targets):
@@ -755,7 +783,7 @@ def compile_kernel(args):
         fingerprint_path = output / "configuration-input.sha256"
         if (not (output / ".config").exists() or not fingerprint_path.exists()
                 or fingerprint_path.read_text().strip() != fingerprint):
-            stage("resolve explicit upstream ARM32 profile", ["allnoconfig"])
+            stage(f"resolve explicit upstream {arch} profile", ["allnoconfig"])
         else:
             stage("refresh upstream configuration", ["olddefconfig"])
         actual = settings((output / ".config").read_text())
@@ -770,13 +798,13 @@ def compile_kernel(args):
         validate_mainline_runtime(actual)
         gpu_configuration = validate_gpu_config(actual)
         atomic(fingerprint_path, (fingerprint + "\n").encode())
-        stage("compile upstream kernel, 9006W DT and modules", [f"-j{args.jobs}", "zImage", "qcom/qcom-msm8916-alcatel-pixi7.dtb", "modules"])
-    image = output / "arch/arm/boot/zImage"
-    if kernel_architecture(image.read_bytes()) != "arm":
-        raise ValueError("compiled kernel is not an ARM32 zImage")
+        stage("compile upstream kernel, 9006W DT and modules", [f"-j{args.jobs}", image_name, dt_target, "modules"])
+    image = output / "arch" / arch / "boot" / image_name
+    if kernel_architecture(image.read_bytes()) != arch:
+        raise ValueError(f"compiled kernel is not a {arch} {image_name}")
     if extract_kernel_config(image.read_bytes()) != (output / ".config").read_text():
         raise ValueError("compiled IKCONFIG differs from the resolved upstream configuration")
-    dtb_path = output / "arch/arm/boot/dts/qcom/qcom-msm8916-alcatel-pixi7.dtb"
+    dtb_path = image.parent / "dts" / dt_target
     dtb = dtb_path.read_bytes()
     usb_phy = validate_usb_phy_dtb(dtb)
     usb_vbus = validate_usb_vbus_dtb(dtb)
@@ -790,15 +818,16 @@ def compile_kernel(args):
     hardware_wiring["radio_memory"] = validate_radio_memory_dtb(dtb, parse_fdt)
     boot_recovery = validate_boot_recovery_dtb(dtb, parse_fdt)
     dt_image = qcdt_image(dtb, metadata["page_size"], entries)
-    atomic(output / "zImage", image.read_bytes())
+    atomic(output / image_name, image.read_bytes())
     atomic(output / "dt.img", dt_image)
     atomic(output / "kernel.config", (output / ".config").read_bytes())
     atomic(output / "board.dtb", dtb)
-    elf_arm(output / "vmlinux")
+    elf_arm(output / "vmlinux", arch)
     final_symbols = symbols(prefix, output / "vmlinux", include_nontext=True)
     userspace_abi = validate_userspace_abi(actual, final_symbols)
     framebuffer_device = validate_framebuffer_device(actual, final_symbols)
-    kernel_memory = kernel_memory_span(final_symbols, metadata)
+    kernel_memory = (pixi7_arm64_layout(metadata, image.read_bytes())[1] if arm64
+                     else kernel_memory_span(final_symbols, metadata))
     for name in ("qcom_scm_msm8916_edl", "qcom_scm_msm8916_edl_available", "qcom_scm_msm8916_edl_method",
                  "msm_edl_prepare", "pm8941_pwrkey_open"):
         if name not in final_symbols:
@@ -817,7 +846,7 @@ def compile_kernel(args):
         path = output / relative
         if actual.get(config) != "y" or not path.is_file():
             raise ValueError(f"required driver was not built in: {name}: {config}, {relative}")
-        elf_arm(path)
+        elf_arm(path, arch)
         object_symbols = symbols(prefix, path)
         all_linked = set(object_symbols) & set(final_symbols)
         linked = sorted(value for value in all_linked if not value.startswith(("__", "$")))
@@ -849,7 +878,9 @@ def compile_kernel(args):
     config_report = {
         "profile": "msm8916-mainline", "required": {key: value for key, value in requested.items() if value in ("y", "m")},
         "requested_options": requested, "all_requested_options_resolved": True,
-        "features": {**FEATURES, "persistent_console": FEATURES["persistent_console"] if bootlog_profile is not None else {
+        "features": {**FEATURES,
+                     "userspace_abi": {**FEATURES["userspace_abi"], "symbols": list(userspace_abi["required_options"])},
+                     "persistent_console": FEATURES["persistent_console"] if bootlog_profile is not None else {
             "symbols": [], "enabled": False, "reason": "portable model has no per-unit GPT/partition identity"}},
         "userspace_abi": userspace_abi,
         "framebuffer_device": framebuffer_device,
@@ -883,12 +914,12 @@ def compile_kernel(args):
     source_url = subprocess.check_output(["git", "-C", str(source), "config", "--get", "remote.origin.url"], text=True).strip()
     tracked_diff = subprocess.check_output(["git", "-C", str(source), "diff", "--binary", "HEAD"])
     report = {
-        "schema": "diamond.alcatel9006w.kernel-build.v1", "profile": "msm8916-mainline", "arch": "arm",
+        "schema": "diamond.alcatel9006w.kernel-build.v1", "profile": "msm8916-mainline", "arch": arch,
         "kernel_release": release, "source": {"commit": commit, "url": source_url,
                                               "policy": "moving upstream branch resolved by the shared J36 pipeline",
                                               "board_source_files": installed, "patches": patches,
                                               "tracked_diff_sha256": sha(tracked_diff)},
-        "kernel": product("zImage"), "dt_image": product("dt.img"), "config": product("kernel.config"),
+        "kernel": product(image_name), "dt_image": product("dt.img"), "config": product("kernel.config"),
         "vmlinux": product("vmlinux"), "config_report": product("config-report.json"), "dt_report": product("dt-report.json"),
         "modules": {"path": "modules", "files": module_files} if module_files else None,
         **input_binding, "stock_boot_sha256": stock_sha, "compiled_drivers": compiled,
@@ -905,6 +936,7 @@ def compile_kernel(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--architecture", type=int, choices=(32, 64), default=32)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--cross-compile", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)

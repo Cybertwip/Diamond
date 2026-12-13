@@ -168,9 +168,11 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         require_apps_applets(binary)
         from apps import validate_config
         config_data = apps_config.read_bytes()
-        validate_config(config_data)
+        kernel_arch = validate_config(config_data)["architecture"]
+        mount_script = (HERE / "runtime/apps-mount.sh").read_bytes()
+        mount_script = mount_script.replace(b"expected_arch=arm\n", f"expected_arch={kernel_arch}\n".encode())
         entries["etc/diamond-apps.conf"] = config_data, stat.S_IFREG | 0o644
-        entries["sbin/diamond-apps-mount"] = (HERE / "runtime/apps-mount.sh").read_bytes(), stat.S_IFREG | 0o755
+        entries["sbin/diamond-apps-mount"] = mount_script, stat.S_IFREG | 0o755
     if application_supervisor is not None:
         require_full_runtime_applets(binary)
         if apps_config is None or helper_binary is None or arch != "arm" or usb_stack != "configfs":

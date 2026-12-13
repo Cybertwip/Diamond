@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("box86_launcher", Path(__file__).with_name("box86-launcher.py"))
 launcher = importlib.util.module_from_spec(spec)
@@ -20,6 +21,7 @@ class Box86Environment(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 launcher.check_mount(card, invalid)
 
+    @patch.object(launcher, "BOX64", False)
     def test_catalog_only_linux_elf32_i386(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -37,6 +39,13 @@ class Box86Environment(unittest.TestCase):
             (root / "x64").write_bytes(header)
             (root / "windows.exe").write_bytes(b"MZ")
             self.assertEqual(launcher.catalog(root), [root / "x86"])
+            with patch.object(launcher, "BOX64", True):
+                self.assertEqual(launcher.catalog(root), [root / "x86"])  # truncated ELF64
+                (root / "x64").write_bytes(header.ljust(64, b"\0"))
+                self.assertEqual(set(launcher.catalog(root)), {root / "x86", root / "x64"})
+                header[4] = 1
+                (root / "x64").write_bytes(header.ljust(64, b"\0"))
+                self.assertEqual(launcher.catalog(root), [root / "x86"])
 
 
 if __name__ == "__main__":

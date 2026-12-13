@@ -143,21 +143,20 @@ class BuildBoundaryTests(unittest.TestCase):
                 builder.mac_build(args, capture, stock)
         run.assert_not_called()
 
-    def test_arm64_is_rejected_before_capture_or_build_side_effects(self):
+    def test_arm64_uses_isolated_profile_without_starting_a_build(self):
         for arguments, environment in ((["--architecture", "64"], {}),
                                        ([], {"DIAMOND_ARCHITECTURE": "64", "ARCHITECTURE": "32"}),
                                        ([], {"ARCHITECTURE": "64"})):
             with self.subTest(arguments=arguments, environment=environment), \
                     mock.patch.dict(os.environ, environment, clear=True), \
-                    mock.patch.object(builder, "checked_inputs") as checked, \
-                    mock.patch.object(builder, "linux_build") as build, \
-                    contextlib.redirect_stderr(io.StringIO()) as error:
-                with self.assertRaises(SystemExit) as result:
-                    builder.main(arguments)
-                self.assertEqual(result.exception.code, 2)
-                self.assertIn("supports --architecture 32 only", error.getvalue())
-                checked.assert_not_called()
-                build.assert_not_called()
+                    mock.patch.object(builder.platform, "system", return_value="Linux"), \
+                    mock.patch.object(builder, "linux_build") as build:
+                self.assertEqual(builder.main(["--input-dir", str(self.inputs), "--capture", str(self.inputs / "capture.json"), *arguments]), 0)
+                args, stock = build.call_args.args
+                self.assertEqual((args.architecture, args.kernel_arch), (64, "arm64"))
+                self.assertEqual(args.output, self.repo / "build/package/arm64/alcatel-pixi7/boot.img")
+                self.assertTrue(args.stage.name.endswith("-arm64"))
+                self.assertEqual(stock, self.stock)
         self.assertFalse((self.repo / "build").exists())
 
     def test_default_and_explicit_arm32_use_arm_package_namespace(self):

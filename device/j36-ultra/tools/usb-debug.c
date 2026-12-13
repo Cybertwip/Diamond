@@ -31,6 +31,9 @@
 #endif
 #include "debug-app.h"
 #include "../../common/debug-apk.h"
+#ifdef DIAMOND_BOX64
+#include "../../common/debug-windows.h"
+#endif
 #include <termios.h>
 #include <unistd.h>
 
@@ -64,11 +67,16 @@ static int debug_guest_ready(enum debug_app_kind kind)
 {
     if (kind==DEBUG_APP_APK) return !diamond_debug_apk_available(DEBUG_RUNTIME);
     if (kind==DEBUG_APP_WINDOWS)
+#ifdef DIAMOND_BOX64
+        return !access(DEBUG_RUNTIME DIAMOND_WIN_BOX,X_OK) &&
+            !access(DEBUG_RUNTIME "/opt/diamond/wow64-runtime.squashfs",R_OK);
+#else
         return !access(DEBUG_RUNTIME "/usr/bin/box86",X_OK) &&
             !access(DEBUG_RUNTIME "/usr/lib/wine/wine",X_OK) &&
             !access(DEBUG_RUNTIME "/usr/lib/wine/wineserver32",X_OK) &&
             !access(DEBUG_RUNTIME "/usr/lib/i386-linux-gnu/wine/i386-unix/ntdll.so",R_OK) &&
             !access(DEBUG_RUNTIME "/usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll",R_OK);
+#endif
     return kind==DEBUG_APP_LINUX;
 }
 

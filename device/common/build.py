@@ -37,10 +37,11 @@ J36_RELEASE_FILES = ("boot.img", "boot-layout.json", "diamond-apps.img", "apps-i
                      "debug-hello", "firmware-version.txt")
 J36_FEED_RECEIPT = "feed-loader-build.json"
 VM_ROOT = "/home/ubuntu/diamond-work"
-VM_DEPENDENCIES_MARKER = VM_ROOT + "/dependencies-v5"
+VM_DEPENDENCIES_MARKER = VM_ROOT + "/dependencies-v6"
 VM_DEPENDENCIES = ("build-essential", "python3", "git", "ca-certificates", "curl", "bc", "bison",
                    "flex", "libssl-dev", "libelf-dev", "libyaml-dev", "bzip2", "xz-utils", "gzip", "cpio", "ccache",
-                   "device-tree-compiler", "gcc-arm-linux-gnueabihf", "g++-arm-linux-gnueabihf",
+                   "device-tree-compiler", "gcc-aarch64-linux-gnu", "libc6-dev-arm64-cross", "squashfs-tools",
+                   "gcc-arm-linux-gnueabihf", "g++-arm-linux-gnueabihf",
                    "rsync", "zstd", "lz4", "kmod", "e2fsprogs", "dosfstools", "cmake",
                    "meson", "ninja-build", "pkg-config", "python3-mako", "python3-ply", "python3-jinja2",
                    "debian-archive-keyring", "clang", "libclang-dev", "patch", "dpkg-dev", "cryptsetup-bin", "mmdebstrap", "qemu-user-static", "binfmt-support", "libglib2.0-bin")
@@ -134,11 +135,11 @@ def kernel_architecture(architecture):
 
 
 def validate_board_architecture(board, architecture):
-    if board == "kernel-refresh" or architecture == 32:
+    if board in ("kernel-refresh", "alcatel-pixi7") or architecture == 32:
         return
     if board == "j36-ultra":
         raise ValueError("J36 Ultra's MediaTek MT6592 uses ARMv7 Cortex-A7 cores and cannot execute an ARM64 kernel; use --architecture 32. No build was started.")
-    raise ValueError("Alcatel Pixi 7 / 9006W currently has only an ARM32 kernel, boot layout, device-tree and runtime profile. Its ARM64 port is not implemented or validated; use --architecture 32. No build was started.")
+    raise ValueError(f"Unknown ARM64 board: {board}")
 
 
 def validate_output_architecture(path, kernel_arch):
@@ -242,8 +243,7 @@ def parse_args(argv=None):
     if args.architecture == 32 or args.target == "kernel-refresh":
         board_work = REPO / "build/stage/j36-ultra" if args.target == "j36-ultra" else args.work_root / "boards" / args.target
     else:
-        # Reserved for an explicitly implemented future board port. ARM64 may
-        # not reuse an ARM32 kernel output or the established J36 ARMhf sysroot.
+        # Keep ARM64 kernel configuration and mixed-ABI staging isolated.
         board_work = args.work_root / "boards" / args.kernel_arch / args.target
     args.stage = (args.stage or (Path(legacy_work) if legacy_work else board_work)).expanduser().resolve()
     package_env = os.environ.get("J36_PACKAGE_DIR" if args.target == "j36-ultra" else "ALCATEL_PACKAGE_DIR")
@@ -400,8 +400,8 @@ def validate_alcatel_package(args, directory, source_report):
     manifest_path = directory / "kernel-build-manifest.json"
     manifest = json.loads(manifest_path.read_text())
     if (manifest.get("schema") != "diamond.alcatel9006w.kernel-build.v1"
-            or manifest.get("profile") != "msm8916-mainline" or manifest.get("arch") != "arm"):
-        raise ValueError("Alcatel package is not the requested mainline ARM32 board profile")
+            or manifest.get("profile") != "msm8916-mainline" or manifest.get("arch") != args.kernel_arch):
+        raise ValueError("Alcatel package is not the requested mainline board architecture")
     source = manifest.get("source", {})
     if source.get("commit") != source_report["commit"] or source.get("url") != source_report["url"]:
         raise ValueError("Alcatel compiled source differs from the shared pipeline selection")
@@ -417,6 +417,8 @@ def validate_alcatel_package(args, directory, source_report):
             or any(inputs.get(key) != value for key, value in expected_binding.items())
             or inputs.get("kernel_build_manifest_sha256") != sha256(manifest_path)):
         raise ValueError("Alcatel boot metadata is not bound to its capture and compiled kernel products")
+    if metadata.get("kernel_arch") != args.kernel_arch:
+        raise ValueError("Alcatel boot image has the wrong kernel architecture")
     if inputs.get("kernel_origin") != "source-built" or metadata.get("runtime", {}).get("kind") != "diamond":
         raise ValueError("Alcatel boot package does not contain the requested source-built Diamond runtime")
     if metadata.get("sha256") != sha256(image):
@@ -690,7 +692,7 @@ def prepare_alcatel_runtime(args):
     if args.kernel_only:
         return
     command = [sys.executable, REPO / "device/alcatel-9006w/prepare-busybox.py",
-               "--arch", args.kernel_arch, "--output", args.busybox]
+               "--arch", "arm", "--output", args.busybox]
     if getattr(args, "device", None):
         command += ["--device", args.device]
     else:
@@ -775,7 +777,7 @@ def vm_worker_command(args, remote, loader_id=None):
                  "DIAMOND_KERNEL_CCACHE"):
         if os.environ.get(name):
             command.append(name + "=" + os.environ[name])
-    if args.target in BOARDS and args.architecture == 32 and not getattr(args, "kernel_only", False):
+    if args.target in BOARDS and not getattr(args, "kernel_only", False):
         # Normalize before crossing the host/VM boundary; a stale VM-local
         # default cannot override the caller's explicit 0.
         command.append("DIAMOND_WIN32=" + win32_setting())

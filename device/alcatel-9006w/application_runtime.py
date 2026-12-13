@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.append(str(HERE.parent / "common"))
 import debian_cache
+import box_runtime
 TRIPLET = "arm-linux-gnueabihf"
 TARGET = "armv7-unknown-linux-gnueabihf"
 ARCHIVE_KEYRING_SHA256 = "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017"
@@ -52,7 +53,7 @@ SDK_PACKAGES = (
 )
 REQUIRED_ELF = (
     "usr/bin/Xvfb", "usr/bin/ffplay", "usr/bin/diamond-music", "usr/bin/diamond-video",
-    "usr/bin/openxcloud", "usr/bin/box86", "usr/bin/7zz", "usr/bin/diamond-app-input", "usr/bin/python3.13",
+    "usr/bin/openxcloud", "usr/bin/7zz", "usr/bin/diamond-app-input", "usr/bin/python3.13",
     "usr/bin/dbus-daemon", "usr/bin/dbus-uuidgen", "usr/bin/dbus-send", "usr/lib/polkit-1/polkitd",
     "usr/lib/systemd/systemd-udevd", "usr/bin/udevadm",
     "usr/bin/amixer", "usr/sbin/ModemManager", "usr/bin/mmcli", "usr/bin/qmicli",
@@ -96,11 +97,13 @@ def archive_keyring():
     return keyring, receipt
 
 
-def apt_download(work: Path, packages, *, refresh=None, components=("main",)):
-    """Resolve a full ARMhf closure with no reliance on host installed packages."""
+def apt_download(work: Path, packages, *, refresh=None, components=("main",), arch="armhf"):
+    """Resolve a target closure without using host installed packages."""
+    if arch not in ("armhf", "arm64", "amd64", "i386"):
+        raise ValueError("Unsupported Debian runtime architecture")
     work = Path(work).resolve()
     shared = os.environ.get("DIAMOND_SHARED_BUILD_CACHE")
-    archives = (Path(shared) / "apt/debian-trixie-armhf/archives") if shared else work / "archives"
+    archives = (Path(shared) / f"apt/debian-trixie-{arch}/archives") if shared else work / "archives"
     archives = archives.resolve()
     (archives / "partial").mkdir(parents=True, exist_ok=True)
     with (archives.parent / ".download.lock").open("a") as lock:
@@ -113,22 +116,22 @@ def apt_download(work: Path, packages, *, refresh=None, components=("main",)):
                    for repo, suite in (("debian", "trixie"), ("debian-security", "trixie-security"))]
         def fetch():
             paths, records = _apt_download(work, archives, packages, refresh=refresh is not False,
-                                           keyring=keyring, sources=sources)
+                                           keyring=keyring, sources=sources, arch=arch)
             return zip(paths, records, strict=True)
-        resolved = debian_cache.resolve(work, archives, arch="armhf", packages=packages,
+        resolved = debian_cache.resolve(work, archives, arch=arch, packages=packages,
                                         sources=sources, keyring_sha256=ARCHIVE_KEYRING_SHA256,
                                         fetch=fetch, force=refresh is True)
         return [p for p, _ in resolved], [record for _, record in resolved]
 
 
-def _apt_download(work, archive_dir, packages, *, refresh, keyring, sources):
+def _apt_download(work, archive_dir, packages, *, refresh, keyring, sources, arch="armhf"):
     for name in ("lists/partial", "cache", "log"):
         (work / name).mkdir(parents=True, exist_ok=True)
     source_file = work / "sources.list"
-    source_file.write_text("".join(f"deb [arch=armhf signed-by={keyring}] {repo}\n" for repo in sources))
+    source_file.write_text("".join(f"deb [arch={arch} signed-by={keyring}] {repo}\n" for repo in sources))
     (work / "status").write_text("")
     # Do not permit a host apt.conf to change roots, architectures, or trust.
-    options = ["-o", "APT::Architecture=armhf", "-o", "APT::Architectures=armhf",
+    options = ["-o", f"APT::Architecture={arch}", "-o", f"APT::Architectures={arch}",
                "-o", f"Dir::Etc::sourcelist={source_file}", "-o", "Dir::Etc::sourceparts=-",
                "-o", f"Dir::State::lists={work / 'lists'}", "-o", f"Dir::State::status={work / 'status'}",
                "-o", f"Dir::Cache={work / 'cache'}",
@@ -144,13 +147,13 @@ def _apt_download(work, archive_dir, packages, *, refresh, keyring, sources):
     selected = [(name.split(":", 1)[0], version) for name, version in
                 re.findall(r"^Inst ([^ ]+) \(([^ ]+) ", plan, re.M)]
     if not selected:
-        raise RuntimeError("APT provided no exact ARMhf package resolution")
+        raise RuntimeError("APT provided no exact target package resolution")
     index = run(["apt-cache", *options, "show", *[f"{name}={version}" for name, version in selected]], capture=True)
     authenticated = {}
     for stanza in index.split("\n\n"):
         values = dict(line.split(": ", 1) for line in stanza.splitlines()
                       if line.startswith(("Package: ", "Version: ", "Architecture: ", "SHA256: ")))
-        if values.get("Architecture") in ("armhf", "all") and re.fullmatch(r"[0-9a-f]{64}", values.get("SHA256", "")):
+        if values.get("Architecture") in (arch, "all") and re.fullmatch(r"[0-9a-f]{64}", values.get("SHA256", "")):
             authenticated[(values["Package"], values["Version"])] = values["SHA256"]
     if any(key not in authenticated for key in selected):
         raise RuntimeError("A selected application package has no hash in the authenticated Debian index")
@@ -158,7 +161,7 @@ def _apt_download(work, archive_dir, packages, *, refresh, keyring, sources):
     names = {name for name, _ in selected}
     archives = sorted(path for path in archive_dir.glob("*.deb") if path.name.partition("_")[0] in names)
     if not archives:
-        raise RuntimeError("APT did not provide an authenticated ARMhf package closure")
+        raise RuntimeError("APT did not provide an authenticated target package closure")
     records = []
     accepted = []
     seen = set()
@@ -168,7 +171,7 @@ def _apt_download(work, archive_dir, packages, *, refresh, keyring, sources):
         key = (values["Package"], values["Version"])
         if key not in selected or key in seen:
             continue
-        if values["Architecture"] not in ("armhf", "all"):
+        if values["Architecture"] not in (arch, "all"):
             raise RuntimeError(f"Foreign architecture in application package set: {archive.name}")
         actual_hash = sha256(archive)
         if actual_hash != authenticated[key]:
@@ -410,14 +413,14 @@ def require_arm_elf(path: Path, *, static=False):
             raise ValueError(f"Application supervisor must be statically linked: {path}")
 
 
-def compile_helpers(sdk: Path, destination: Path, cross_compile: str):
+def compile_helpers(sdk: Path, destination: Path, cross_compile: str, *, arm64=False):
     destination.mkdir(parents=True, exist_ok=True)
     common = [cross_compile + "gcc", "--sysroot=" + str(sdk), "-Os", "-std=c11",
               "-Wall", "-Wextra", "-Werror", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2",
               "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard"]
     supervisor = destination / "diamond-app-supervisor"
     helper = destination / "diamond-app-input"
-    run([*common, "-static", HERE / "runtime/app-supervisor.c", "-o", supervisor])
+    run([*common, *(["-DDIAMOND_BOX64"] if arm64 else []), "-static", HERE / "runtime/app-supervisor.c", "-o", supervisor])
     run([*common, "-I" + str(sdk / "usr/include"), "-I" + str(sdk / "usr/include" / TRIPLET),
          HERE / "runtime/app-input.c", "-L" + str(sdk / "usr/lib" / TRIPLET),
          "-Wl,-rpath-link," + str(sdk / "usr/lib" / TRIPLET), "-lX11", "-lXtst", "-o", helper])
@@ -427,7 +430,7 @@ def compile_helpers(sdk: Path, destination: Path, cross_compile: str):
     return supervisor, helper
 
 
-def compile_usb_debug(sdk: Path, root: Path, cross_compile: str):
+def compile_usb_debug(sdk: Path, root: Path, cross_compile: str, *, arm64=False):
     """Compile the same Diamond USB Debug bridge against authenticated Debian ARMhf libsodium."""
     sources = HERE.parent / "j36-ultra/tools"
     output = root / "usr/bin/diamond-usb-debug"
@@ -437,7 +440,7 @@ def compile_usb_debug(sdk: Path, root: Path, cross_compile: str):
     run([cross_compile + "gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-static",
          "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
          "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard", "-DDIAMOND_DEBUG_PIXI7",
-         sources / "usb-debug.c", library, "-o", output])
+         *(["-DDIAMOND_BOX64"] if arm64 else []), sources / "usb-debug.c", library, "-o", output])
     run([cross_compile + "strip", "--strip-unneeded", output])
     require_arm_elf(output, static=True)
     notices = root / "opt/diamond/licenses/libsodium"
@@ -708,9 +711,49 @@ def validated_wcnss_image(root: Path):
     return image
 
 
-def validate_runtime(root: Path, *, staged_wine32=False, jobs=None):
+AARCH64_LIB = "usr/lib/aarch64-linux-gnu"
+AARCH64_LOADER = "ld-linux-aarch64.so.1"
+
+
+def stage_arm64_libraries(root, work):
+    # Box64 is a Linux AArch64 program. Keep its native loader and wrapped
+    # libraries separate from the ARMhf UI and the x86 Wine guest.
+    packages = ("libc6", "libgcc-s1", "libstdc++6", "libx11-6", "libxext6", "libxrender1",
+                "libxrandr2", "libxi6", "libxcursor1", "libxfixes3", "libxinerama1",
+                "libfreetype6", "libfontconfig1", "libasound2t64", "libgl1", "libegl1",
+                "libvulkan1", "libudev1", "libxkbcommon0", "libxcomposite1", "libxss1")
+    archives, records = apt_download(work / "apt-arm64", packages, arch="arm64")
+
+    def populate(staged, raw):
+        extract_packages(archives, raw)
+        normalize_links(raw, remove_dangling=True)
+        target = staged / AARCH64_LIB
+        shutil.copytree(raw / AARCH64_LIB, target, symlinks=True)
+        (target.parent / AARCH64_LOADER).symlink_to(f"{target.name}/{AARCH64_LOADER}")
+        notices = staged / "opt/diamond/licenses/debian-arm64"
+        notices.mkdir(parents=True)
+        for path in (raw / "usr/share/doc").glob("*/copyright"):
+            if path.is_file() and path.resolve().is_relative_to(raw):
+                shutil.copyfile(path, notices / path.parent.name)
+        normalize_links(staged, remove_dangling=True)
+        box_runtime.require_elf(target / AARCH64_LOADER, 64)
+
+    debian_cache.stage_payload(work / "arm64-libraries", [1, records], populate, root)
+    return records
+
+
+def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture=32):
     normalize_links(root)
     wcnss_image = validated_wcnss_image(root)
+    box = root / "usr/bin" / box_runtime.TARGETS[architecture].name
+    box_runtime.require_elf(box, architecture)
+    if architecture == 64:
+        loader = root / "lib" / AARCH64_LOADER
+        if loader.resolve(strict=True) != (root / AARCH64_LIB / AARCH64_LOADER).resolve(strict=True):
+            raise RuntimeError("Invalid Box64 dynamic loader path")
+        program = subprocess.check_output(["readelf", "-lW", str(box)], text=True)
+        if f"Requesting program interpreter: /lib/{AARCH64_LOADER}]" not in program:
+            raise RuntimeError("Box64 requires the staged AArch64 interpreter")
     for name in REQUIRED_ELF:
         require_arm_elf(root / name, static=name == "usr/bin/7zz")
     for name in ("phone.py", "network.py", "alice.py", "notifications.py", "wifi_service.py", "services.py", "device_api.py", "touchui.py", "comms_ui.py", "audio.py", "dhcp-hook.sh",
@@ -723,8 +766,10 @@ def validate_runtime(root: Path, *, staged_wine32=False, jobs=None):
     # All ELF DT_NEEDED names must be satisfiable inside this runtime. Xorg
     # modules, Python extensions and Firefox libraries are covered, not merely
     # the directly launched executable. No host ldd execution is involved.
-    libraries = {}
-    objects = []
+    libraries = {32: set(), 64: set()}
+    objects = {}
+    def bits(path):
+        return 64 if architecture == 64 and (path == box or path.is_relative_to(root / AARCH64_LIB)) else 32
     guest_roots = (root / "usr/lib/wine", root / "usr/lib/i386-linux-gnu") if staged_wine32 else ()
     for path in root.rglob("*"):
         # Signed Wine32 is checked as a separate i386 dependency closure by
@@ -742,31 +787,41 @@ def validate_runtime(root: Path, *, staged_wine32=False, jobs=None):
             # PAS-loaded remote-processor firmware is not an ARMhf program
             # and cannot supply a userspace DT_NEEDED library.
             continue
-        require_arm_elf(path)
-        libraries.setdefault(path.name, []).append(path)
-        objects.append(path)
+        abi = bits(path)
+        if abi == 64:
+            box_runtime.require_elf(path, 64)
+        else:
+            require_arm_elf(path)
+        libraries[abi].add(path.name)
+        objects[path] = abi
     for path in root.rglob("*"):
         if (path.is_symlink() and path.is_file() and
                 not any(path.is_relative_to(guest) or path.resolve().is_relative_to(guest) for guest in guest_roots)):
-            libraries.setdefault(path.name, []).append(path)
+            target = path.resolve()
+            if target in objects:
+                libraries[objects[target]].add(path.name)
     missing = []
     def needed(path):
         data = subprocess.check_output(["readelf", "-dW", str(path)], text=True, stderr=subprocess.DEVNULL)
         return path, re.findall(r"\(NEEDED\).*\[([^]]+)\]", data)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs or os.cpu_count() or 1) as pool:
         for path, names in pool.map(needed, objects):
-            missing.extend(f"{path.relative_to(root)}: {name}" for name in names if name not in libraries)
+            missing.extend(f"{path.relative_to(root)}: {name}" for name in names if name not in libraries[objects[path]])
     if missing:
         raise RuntimeError("Application runtime has unresolved ELF dependencies:\n" + "\n".join(missing[:40]))
-    return {"arm_elf_objects_checked": len(objects), "unresolved_needed": [], "method": "readelf DT_NEEDED inventory inside ARMhf private root"}
+    return {"arm_elf_objects_checked": len(objects), "aarch64_elf_objects_checked": sum(v == 64 for v in objects.values()),
+            "unresolved_needed": [], "method": "readelf DT_NEEDED inventory per ABI inside private root"}
 
 
-def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jobs=None):
+def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jobs=None,
+                              architecture=32, box_compiler=None):
+    profile = box_runtime.TARGETS[architecture]
+    arm64 = architecture == 64
     if jobs is None:
         jobs = int(os.environ.get("DIAMOND_JOBS") or os.cpu_count() or 1)
     if platform.system() != "Linux":
         raise RuntimeError("Application payloads build inside the shared Linux/Multipass worker")
-    wine32 = subprocess.check_output(
+    windows = subprocess.check_output(
         [sys.executable, str(HERE.parent / "common/win32_config.py")], text=True
     ).strip() == "1"
     work = Path(stage).resolve() / "app-runtime"
@@ -786,11 +841,11 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
             extract_packages(sdk_archives, sdk)
             normalize_links(sdk, remove_dangling=True)
             (sdk / ".diamond-sdk").write_text(marker)
-        supervisor, helper = compile_helpers(sdk, work / "bin", cross_compile)
+        supervisor, helper = compile_helpers(sdk, work / "bin", cross_compile, arm64=arm64)
         gpu_renderer = compile_gpu_renderer(sdk, work / "bin", cross_compile)
         xcloud, xcloud_report = build_xcloud(work, sdk, cross_compile, jobs)
         prepare_runtime(root, packages)
-        usb_debug = compile_usb_debug(sdk, root, cross_compile)
+        usb_debug = compile_usb_debug(sdk, root, cross_compile, arm64=arm64)
         # Stage the same pinned stand-alone ARMhf executable as J36. This
         # private app root will be part of the sealed ext4 image, not initramfs.
         sevenzip_notices = root / "opt/diamond/licenses/7zip"
@@ -805,15 +860,17 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         gpu_firmware = prepare_gpu_firmware(root, work, include_wcnss=True)
         for name in ("usr/bin/diamond-app-input", "usr/bin/openxcloud", "usr/bin/diamond-gpu-render"):
             (root / name).chmod(0o755)
-        run(["python3", HERE.parent / "common/build-box86.py",
-             "--work", shared / "box86-build", "--output", root / "usr/bin/box86",
-             "--compiler", cross_compile + "gcc", "--jobs", str(jobs)])
-        if wine32:
+        native64 = stage_arm64_libraries(root, shared) if arm64 else []
+        run(["python3", HERE.parent / "common/box_runtime.py", "--architecture", str(architecture),
+             "--work", shared / f"{profile.name}-build", "--output", root / "usr/bin" / profile.name,
+             "--compiler", box_compiler or (profile.compiler if arm64 else cross_compile + "gcc"), "--jobs", str(jobs)])
+        if windows:
             run(["python3", HERE.parent / "common/stage-wine32.py",
-                 "--work", shared / "wine32", "--apps-root", root, "--jobs", str(jobs)])
-        box86_license = root / "opt/diamond/licenses/box86"
-        box86_license.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(REPO / "apps/box86/LICENSE", box86_license / "LICENSE")
+                 "--work", shared / ("wow64" if arm64 else "wine32"), "--apps-root", root,
+                 "--jobs", str(jobs), *(["--wow64"] if arm64 else [])])
+        notices = root / "opt/diamond/licenses" / profile.name
+        notices.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / "apps" / profile.name / "LICENSE", notices / "LICENSE")
         run(["python3", HERE.parent / "common/build-android-runtime.py",
              "--work", shared / "android-build", "--output", root, "--jobs", str(jobs)])
         # The Qualcomm UDC uses the same GIP/HID encoder as the J36. Build
@@ -838,14 +895,15 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         camera.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(HERE.parent / "common/diamond-camera.py", camera)
         camera.chmod(0o644)
-        dependencies = validate_runtime(root, staged_wine32=wine32, jobs=jobs)
+        dependencies = validate_runtime(root, staged_wine32=windows and not arm64, jobs=jobs, architecture=architecture)
         # Hash the staged binary before publishing the tree renames its path.
         usb_debug_sha256 = sha256(usb_debug)
         entries, identity = runtime_inventory(root)
         final = work / "root"
         _remove(final)
         root.rename(final)
-    report = {"schema": "diamond.alcatel.application-runtime.v1", "architecture": "armhf",
+    report = {"schema": "diamond.alcatel.application-runtime.v1", "architecture": "arm64+armhf" if arm64 else "armhf",
+              "kernel_arch": "arm64" if arm64 else "arm", "arm64_packages": native64,
               "distribution": "Debian trixie + trixie-security", "authenticated_apt": True,
               "apt_trust": archive_keyring()[1],
               "requested_packages": list(RUNTIME_PACKAGES), "packages": packages,
@@ -856,9 +914,10 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "rendering": "Applications: private Xvfb software bridge. Dashboard/spinner: native Freedreno EGL/GBM/KMS worker, hardware renderer checked at runtime.",
               "gpu_renderer_sha256": sha256(gpu_renderer), "gpu_firmware": gpu_firmware,
               "wcnss_firmware": json.loads((final / "opt/diamond/wcnss-firmware.json").read_text()),
-              "applications": ["openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)", "Box86 Apps (Linux i386)"],
-              "box86_payload_sha256": sha256(final / "usr/bin/box86"),
-              "wine32_staged": wine32,
+              "applications": ["openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)", "Box64 Apps (Linux i386 and x86-64)" if arm64 else "Box86 Apps (Linux i386)"],
+              f"{profile.name}_payload_sha256": sha256(final / "usr/bin" / profile.name),
+              "wine32_staged": windows and not arm64, "wow64_staged": windows and arm64,
+              "windows": json.loads((final / "opt/diamond/wow64-debian-packages.json").read_text()) if windows and arm64 else None,
               "sevenzip": sevenzip_report,
               "usb_debug_sha256": usb_debug_sha256,
               "native_apps_uid": 1000, "external_apps_uid": 65534,

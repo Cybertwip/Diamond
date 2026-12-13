@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Launch Linux i386 programs from Diamond's separate SD-card environment."""
+"""Launch Linux x86 programs from Diamond's separate SD-card environment."""
 import os
 from pathlib import Path
 import stat
@@ -8,7 +8,10 @@ import subprocess
 import sys
 
 CARD = Path("/tmp/diamond-box86")
-BOX86 = "/usr/bin/box86"
+# Keep the existing app ID and SD layout when moving between images.
+BOX64 = Path("/usr/bin/box64").is_file()
+NAME = "Box64" if BOX64 else "Box86"
+EMULATOR = "/usr/bin/" + NAME.lower()
 
 
 def check_mount(card, mountinfo):
@@ -25,7 +28,7 @@ def check_mount(card, mountinfo):
             or not fs[1].startswith("/dev/mmcblk")
             or not {"rw", "nodev", "nosuid"} <= set(fields[5].split(","))
             or "rw" not in fs[2].split(",")):
-        raise RuntimeError("Box86 requires its private writable SD environment.")
+        raise RuntimeError(f"{NAME} requires its private writable SD environment.")
 
 
 def private_dir(path):
@@ -33,12 +36,12 @@ def private_dir(path):
     info = path.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
             or stat.S_IMODE(info.st_mode) & 0o077):
-        raise RuntimeError(f"Unsafe Box86 profile directory: {path}")
+        raise RuntimeError(f"Unsafe {NAME} profile directory: {path}")
 
 
 def configure(card=CARD):
     if os.getuid() == 0:
-        raise RuntimeError("Box86 must run without root privileges.")
+        raise RuntimeError(f"{NAME} must run without root privileges.")
     check_mount(card, Path("/proc/self/mountinfo").read_text())
     private_dir(card)
     for name in ("apps", "lib", "home", "config", "data", "cache", "tmp"):
@@ -59,11 +62,14 @@ def is_x86_elf(path):
         if not stat.S_ISREG(path.lstat().st_mode):
             return False
         with path.open("rb") as fp:
-            head = fp.read(52)
-        return (len(head) == 52 and head[:7] == b"\x7fELF\x01\x01\x01"
-                and head[16:18] in (b"\x02\x00", b"\x03\x00")
-                and head[18:20] == b"\x03\x00"
-                and head[24:28] != b"\x00" * 4)
+            head = fp.read(64)
+        if (len(head) < 52 or head[:4] != b"\x7fELF" or head[5:7] != b"\x01\x01"
+                or head[16:18] not in (b"\x02\x00", b"\x03\x00")):
+            return False
+        if head[4] == 1 and head[18:20] == b"\x03\x00":
+            return any(head[24:28])
+        return (BOX64 and len(head) == 64 and head[4] == 2
+                and head[18:20] == b"\x3e\x00" and any(head[24:32]))
     except OSError:
         return False
 
@@ -93,21 +99,21 @@ def main():
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, GLib, Gtk
 
-    app = Gtk.Application(application_id="org.diamond.Box86",
+    app = Gtk.Application(application_id="org.diamond." + NAME,
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
     root = CARD / "apps"
 
     def activate(application):
         window = Gtk.ApplicationWindow(application=application)
-        window.set_title("Box86 Apps")
+        window.set_title(f"{NAME} Apps")
         window.set_default_size(580, 360)
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         for side in ("top", "bottom", "start", "end"):
             getattr(panel, f"set_margin_{side}")(12)
         window.set_child(panel)
-        info = Gtk.Label(label="Linux x86 (32-bit) • SD card")
+        info = Gtk.Label(label="Linux x86 (32/64-bit) • SD card" if BOX64 else "Linux x86 (32-bit) • SD card")
         panel.append(info)
-        description = Gtk.Label(label="Copy i386 Linux apps into .diamond-box86/apps on your SD card. "
+        description = Gtk.Label(label="Copy x86 Linux apps into .diamond-box86/apps on your SD card. "
                                       "Include their required guest libraries.")
         description.set_wrap(True)
         panel.append(description)
@@ -152,7 +158,7 @@ def main():
                 return True
             code = child.returncode
             child = None
-            status.set_text(f"Box86 exited with status {code}")
+            status.set_text(f"{NAME} exited with status {code}")
             launch.set_sensitive(bool(paths))
             window.present()
             return False
@@ -169,10 +175,10 @@ def main():
                         or not is_x86_elf(program)):
                     raise RuntimeError("The selected executable is no longer available.")
                 guest = dict(env)
-                guest["BOX86_PATH"] = str(program.parent)
-                guest["BOX86_LD_LIBRARY_PATH"] = ":".join(
+                guest[NAME.upper() + "_PATH"] = str(program.parent)
+                guest[NAME.upper() + "_LD_LIBRARY_PATH"] = ":".join(
                     str(p) for p in (program.parent, program.parent / "lib", CARD / "lib"))
-                child = subprocess.Popen([BOX86, str(program)], cwd=program.parent, env=guest)
+                child = subprocess.Popen([EMULATOR, str(program)], cwd=program.parent, env=guest)
             except (OSError, RuntimeError) as exc:
                 status.set_text(str(exc))
                 return
@@ -201,5 +207,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (RuntimeError, OSError) as exc:
-        print(f"Diamond Box86: {exc}", file=sys.stderr)
+        print(f"Diamond {NAME}: {exc}", file=sys.stderr)
         sys.exit(1)

@@ -22,8 +22,12 @@ MAINLINE_FBDEV_REQUIRED = (
 # compatible ARM libraries too. APCS also needs its declared A53 PLL supplier;
 # omitting it delays the RPM mailbox dependency chain and prevents the APCS
 # clock from binding. Importing an older product must recheck these requirements.
-MAINLINE_RUNTIME_REQUIRED = (
-    "CONFIG_ARM", "CONFIG_ARM_THUMB", "CONFIG_KUSER_HELPERS",
+ARM32_REQUIRED = ("CONFIG_ARM", "CONFIG_ARM_THUMB")
+ARM64_REQUIRED = ("CONFIG_ARM64", "CONFIG_64BIT", "CONFIG_ARM64_4K_PAGES",
+                  "CONFIG_ARM64_VA_BITS_48", "CONFIG_COMPAT", "CONFIG_ARM_PSCI_FW",
+                  "CONFIG_BLK_DEV_LOOP", "CONFIG_SQUASHFS", "CONFIG_SQUASHFS_ZSTD")
+COMMON_REQUIRED = (
+    "CONFIG_KUSER_HELPERS",
     "CONFIG_COMPAT_32BIT_TIME", "CONFIG_BLK_DEV_INITRD", "CONFIG_RD_GZIP",
     "CONFIG_DEVTMPFS", "CONFIG_TMPFS", "CONFIG_BINFMT_ELF",
     "CONFIG_USB_GADGET", "CONFIG_USB_CONFIGFS", "CONFIG_USB_CONFIGFS_ACM",
@@ -37,6 +41,8 @@ MAINLINE_RUNTIME_REQUIRED = (
     *MAINLINE_FBDEV_REQUIRED,
 )
 
+MAINLINE_RUNTIME_REQUIRED = ARM32_REQUIRED + COMMON_REQUIRED
+
 # An old receipt must not silently restore the unverified UART polling console.
 # Disabled bools may be omitted from the parsed list of enabled .config values.
 MAINLINE_RUNTIME_DISABLED = ("CONFIG_SERIAL_MSM_CONSOLE", "CONFIG_FRAMEBUFFER_CONSOLE")
@@ -45,9 +51,14 @@ BOOTLOG_REQUIRED = ("CONFIG_DIAMOND_BOOTLOG", "CONFIG_PSTORE",
                     "CONFIG_PSTORE_ZONE", "CONFIG_PSTORE_CONSOLE")
 
 
+def mainline_runtime_required(config: dict[str, str]):
+    return (ARM64_REQUIRED if config.get("CONFIG_ARM64") == "y" else ARM32_REQUIRED) + COMMON_REQUIRED
+
+
 def validate_mainline_runtime(config: dict[str, str]) -> None:
+    required = mainline_runtime_required(config)
     missing = [f"{name}=y (resolved {config.get(name, 'unset')})"
-               for name in MAINLINE_RUNTIME_REQUIRED if config.get(name) != "y"]
+               for name in required if config.get(name) != "y"]
     if missing:
         raise ValueError("mainline kernel lacks required runtime support: " + "; ".join(missing)
                          + "; rebuild with the current board profile")
@@ -63,8 +74,10 @@ def load_products(manifest: Path) -> tuple[dict, dict]:
     if not manifest.is_file() or manifest.stat().st_size > 2 * 1024 * 1024:
         raise ValueError("kernel build manifest is not a bounded regular file")
     report = json.loads(manifest.read_text())
-    if not isinstance(report, dict) or report.get("schema") != SCHEMA or report.get("arch") != "arm":
-        raise ValueError("kernel build manifest must describe a source-built ARM32 9006W kernel")
+    if not isinstance(report, dict) or report.get("schema") != SCHEMA or report.get("arch") not in ("arm", "arm64"):
+        raise ValueError("kernel build manifest must describe a source-built ARM 9006W kernel")
+    if report["arch"] == "arm64" and report.get("profile") != "msm8916-mainline":
+        raise ValueError("ARM64 requires the mainline Pixi 7 profile")
     if report.get("profile") not in (None, "msm8916-mainline"):
         raise ValueError("kernel build manifest has an unsupported board profile")
     if report.get("profile") == "msm8916-mainline" and "config_report" not in report:
@@ -135,6 +148,12 @@ def load_products(manifest: Path) -> tuple[dict, dict]:
     config = dict(re.findall(r"^(CONFIG_[A-Za-z0-9_]+)=(.+)$", products["config"].read_text(), re.MULTILINE))
     if report.get("profile") == "msm8916-mainline":
         validate_mainline_runtime(config)
+        if (config.get("CONFIG_ARM64") == "y") != (report["arch"] == "arm64"):
+            raise ValueError("Kernel architecture does not match the resolved configuration")
+        if report["arch"] == "arm64":
+            from boot_image import kernel_architecture
+            if kernel_architecture(products["kernel"].read_bytes()) != "arm64" or config.get("CONFIG_ARM") == "y":
+                raise ValueError("ARM64 kernel manifest requires a native Image and configuration")
     objects = set()
     for driver in drivers:
         if (not isinstance(driver, dict) or not isinstance(driver.get("name"), str)

@@ -152,6 +152,9 @@ invalid:
 
 static int windows_application(int fd)
 {
+#ifdef DIAMOND_BOX64
+    return diamond_debug_windows_pe32(fd);
+#else
     unsigned char dos[64], coff[26];
     struct stat st;
     if (fstat(fd,&st) || !S_ISREG(st.st_mode) || pread(fd,dos,sizeof dos,0)!=sizeof dos ||
@@ -164,6 +167,7 @@ static int windows_application(int fd)
     return 0;
 invalid:
     errno=ENOEXEC; return -1;
+#endif
 }
 
 static int application_kind(const char *name,enum debug_app_kind kind,int fd)
@@ -493,7 +497,7 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
         if (!ok) return v2_reply(fd,"ERR","Application is missing or invalid");
         if (!debug_guest_ready(kind)) return v2_reply(fd,"ERR",
             kind==DEBUG_APP_APK ? "The matching APK Starter/ATL apps image is required" :
-            "Windows runtime not present in the apps image; install the build with i386 Wine and ARMhf Box86");
+            "Windows runtime not present in the apps image. Install the matching Diamond Wine runtime.");
         if (install) {
             char message[128];
             /* The dashboard uses its normal supervised launch path. This is

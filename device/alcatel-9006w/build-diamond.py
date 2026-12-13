@@ -159,7 +159,9 @@ def linux_build(args, stock):
     args.stage.mkdir(parents=True, exist_ok=True)
     source = args.kernel_source or (Path(os.environ["DIAMOND_KERNEL_SOURCE"])
                                    if os.environ.get("DIAMOND_KERNEL_SOURCE") else None)
-    cross = args.cross_compile or os.environ.get("CROSS_COMPILE", "arm-linux-gnueabihf-")
+    bits = args.architecture
+    armhf = "arm-linux-gnueabihf-"
+    cross = args.cross_compile or os.environ.get("CROSS_COMPILE") or ("aarch64-linux-gnu-" if bits == 64 else armhf)
     if source is None:
         common = module("diamond_kernel_source", "../common/kernel_source.py")
         values = common.prepare(
@@ -172,7 +174,7 @@ def linux_build(args, stock):
         write_atomic(args.stage / "kernel-source.json", (json.dumps(values, indent=2) + "\n").encode())
     source = source.expanduser().resolve(strict=True)
     kernel_work = (args.kernel_work or args.stage / "kernel-products").expanduser().resolve()
-    run([sys.executable, HERE / "mainline/build.py", "--source", source, "--cross-compile", cross,
+    run([sys.executable, HERE / "mainline/build.py", "--architecture", str(bits), "--source", source, "--cross-compile", cross,
          "--output-dir", kernel_work, "--jobs", str(args.jobs),
          *input_options(args), *(["--stock-boot", stock] if stock is not None else []),
          "--panel", getattr(args, "panel", "preferred")])
@@ -195,7 +197,8 @@ def linux_build(args, stock):
     products, kernel_report = load_products(kernel_manifest)
     application_builder = module("alcatel_application_builder", "application_runtime.py")
     application_tree, application_report = application_builder.build_application_runtime(
-        args.stage / "applications", cross_compile=cross, jobs=args.jobs)
+        args.stage / "applications", cross_compile=armhf if bits == 64 else cross,
+        jobs=args.jobs, architecture=bits, box_compiler=cross + "gcc")
     assemble_release(args, stock, kernel_manifest, products, kernel_report,
                      dashboard, ui_report, helper, application_tree, application_report)
 
@@ -266,7 +269,7 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     splash_report = build_microsoft_splash(package, board_input(args))
     report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r22.3.14",
               "pipeline": "diamond-shared", "kernel_profile": "msm8916-mainline",
-              "architecture": 32, "kernel_arch": "arm",
+              "architecture": apps_report["architecture"], "kernel_arch": kernel_report["arch"],
               "kernel_compiled_from_source": True, "kernel_source": kernel_report["source"],
               "kernel_manifest_sha256": sha256(kernel_manifest), "dashboard": ui_report,
               "boot_image": {"filename": args.output.name, "sha256": sha256(args.output),
@@ -274,7 +277,7 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
               "apps_image": apps_report["image"], "apps_release_id": apps_report["release_id"],
               "runtime": "diamond", "hardware_boot_tested": False,
               "telephony_userspace_included": True,
-              "application_runtime": "verified-native-armhf",
+              "application_runtime": "arm64+armhf" if kernel_report["arch"] == "arm64" else "verified-native-armhf",
               "radio_audio_hardware_tested": False, "poweroff_hardware_tested": False,
               "splash": splash_report,
               "flashed": False}
@@ -402,7 +405,7 @@ def mac_build(args, capture, stock):
     if args.kernel_source:
         raise ValueError("a custom local kernel checkout is Linux-only; use DIAMOND_KERNEL_URL/DIAMOND_KERNEL_BRANCH for the shared VM source selection")
     command = [sys.executable, REPO / "device/common/build.py", "alcatel-pixi7",
-               "--architecture", "32",
+               "--architecture", str(getattr(args, "architecture", 32)),
                "--input-dir", args.input_dir, *input_options(args),
                "--stage", args.stage, "--output", args.output, "--jobs", str(args.jobs),
                "--vm", args.vm, "--panel", getattr(args, "panel", "preferred")]
@@ -421,13 +424,13 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--architecture", type=int, choices=(32, 64),
                    default=os.environ.get("DIAMOND_ARCHITECTURE") or os.environ.get("ARCHITECTURE") or "32",
-                   help="Target architecture in bits; the current 9006W source-build profile supports 32")
+                   help="Kernel architecture in bits (experimental ARM64, ARMhf compatibility userspace)")
     p.add_argument("--input-dir", type=Path, default=Path(os.environ.get("ALCATEL_INPUT_DIR", REPO / "firmware/alcatel-9006w")))
     p.add_argument("--capture", type=Path)
     p.add_argument("--device", type=Path, help="Portable model; defaults to the bundled device.json")
     p.add_argument("--busybox", type=Path, default=Path(os.environ["ALCATEL_BUSYBOX"]) if os.environ.get("ALCATEL_BUSYBOX") else None)
-    p.add_argument("--stage", type=Path, default=REPO / "build/stage/alcatel-9006w-diamond")
-    p.add_argument("--output", type=Path, default=REPO / "build/package/arm/alcatel-pixi7/boot.img")
+    p.add_argument("--stage", type=Path)
+    p.add_argument("--output", type=Path)
     p.add_argument("--jobs", type=int, default=default_jobs())
     p.add_argument("--panel", choices=("preferred", "hx8279a", "txd-boe"),
                    default=os.environ.get("ALCATEL_PANEL", "preferred"),
@@ -442,10 +445,9 @@ def main(argv=None):
     p.add_argument("--vm", default=os.environ.get("DIAMOND_VM") or os.environ.get("ALCATEL_VM") or os.environ.get("J36_VM", "diamond"))
     p.add_argument("--host", choices=("auto", "linux", "mac"), default="auto", help="Shared runner worker selection")
     args = p.parse_args(argv)
-    if args.architecture != 32:
-        p.error("alcatel-pixi7 currently supports --architecture 32 only; the captured 9006W boot layout "
-                "and mainline board profile do not establish an ARM64 boot path")
-    args.kernel_arch = "arm"
+    args.kernel_arch = "arm64" if args.architecture == 64 else "arm"
+    args.stage = args.stage or REPO / "build/stage" / ("alcatel-9006w-diamond" + ("-arm64" if args.architecture == 64 else ""))
+    args.output = args.output or REPO / "build/package" / args.kernel_arch / "alcatel-pixi7/boot.img"
     if args.jobs < 1:
         p.error("--jobs must be positive")
     try:

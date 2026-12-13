@@ -25,6 +25,34 @@ make alcatel-pixi7  # Pixi 7 / 9006W
 
 For the default ARM32 build, packages land in `build/package/arm/<board>/` and reports in `build/reports/arm/<board>/`. Use `boot.img` and `diamond-apps.img` from the same build. The flash tool also accepts earlier packages with their original filenames. Keep those packages intact so the filenames and checksums match the manifest.
 
+### Experimental Pixi 7 ARM64 build
+
+Run the following command from the repository root.
+
+```sh
+make alcatel-pixi7 ARCHITECTURE=64 -j12
+```
+
+The kernel-only command is `make alcatel-kernel ARCHITECTURE=64 -j12`.
+Packages go to `build/package/arm64/alcatel-pixi7/` and reports go to
+`build/reports/arm64/alcatel-pixi7/`. The Linux worker needs both ARMhf and
+AArch64 cross compilers, the ARM64 libc development sysroot and `squashfs-tools`.
+The Multipass worker installs these dependencies automatically.
+
+This profile builds an uncompressed AArch64 Linux `Image`, the native
+MSM8916 device tree and an apps image with Box64, Box32 and Wine WoW64.
+The dashboard, recovery utilities, services and Android runtime stay ARMhf
+and use the kernel's AArch32 compatibility support. Set `DIAMOND_WIN32=0`
+to omit Wine. ARM32 remains the default for both boards.
+
+**Build and inspect only.** The stock Pixi 7 boot path is ARM32. The ARM64
+profile derives a separate load layout from the Linux Image header and
+retains the captured QCDT selectors and partition bounds. The stock firmware's
+ability to start Linux in AArch64 with working PSCI has yet to be verified.
+See the [Linux AArch64 boot requirements](https://docs.kernel.org/arch/arm64/booting.html).
+The flash tool accepts ARM32 releases. Keep the experimental outputs separate
+from the installation steps below.
+
 ### Build only the x86 emulator
 
 Run `make x86-runtime ARCHITECTURE=64 -j12` to cross-compile Box64 with
@@ -33,9 +61,8 @@ Python 3, CMake, Make, rsync and `aarch64-linux-gnu-gcc` with its Linux sysroot.
 The result is `build/stage/diamond/x86-runtime/arm64/usr/bin/box64`.
 Use `ARCHITECTURE=32` and `arm-linux-gnueabihf-gcc` for Box86.
 
-This target produces a component for testing. Both existing firmware profiles
-remain ARM32. See the [runtime choices and source revision](../apps/VENDORED-X86.md)
-for the proposed Windows path on ARM64.
+See the [runtime choices and source revision](../apps/VENDORED-X86.md) for
+the Linux and Windows guest layouts.
 
 ## Install
 

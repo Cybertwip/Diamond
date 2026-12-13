@@ -430,8 +430,8 @@ def build(work, output, jobs, dependencies):
         run(["glib-compile-schemas", "--strict", schemas])
         if not (schemas / "gschemas.compiled").is_file():
             raise RuntimeError("GTK schema compilation did not produce a cache")
-        if not (output / "usr/bin/box86").is_file():
-            raise RuntimeError("Missing ARMhf Box86 binary in apps image")
+        if sum((output / "usr/bin" / name).is_file() for name in ("box86", "box64")) != 1:
+            raise RuntimeError("Apps image requires exactly one Box86 or Box64 binary")
         launcher = destination / "bin/diamond-box86"
         shutil.copyfile(HERE / "box86-launcher.py", launcher)
         launcher.chmod(0o755)
