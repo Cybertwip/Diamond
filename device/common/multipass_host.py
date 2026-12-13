@@ -228,7 +228,7 @@ def ensure_vm(name, jobs):
                 observed = True
                 deadline = time.monotonic() + VM_WAIT_SECONDS
                 continue
-            command = [cli, 'launch', VM_IMAGE, '--name', name, '--cpus', str(min(8, jobs)),
+            command = [cli, 'launch', VM_IMAGE, '--name', name, '--cpus', str(min(12, jobs)),
                        '--memory', '8G', '--disk', '40G']
         elif state in ('Stopped', 'Suspended'):
             if not started:

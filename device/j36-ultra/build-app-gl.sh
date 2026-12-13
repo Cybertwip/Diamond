@@ -40,7 +40,7 @@ cmake -S "$src" -B "$build/target" -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROC
     -DCMAKE_SHARED_LINKER_FLAGS="-L$extra -L$lib -Wl,-rpath-link,$extra -Wl,-rpath-link,$lib" \
     -DTJPEG_LIBRARY="$extra/libturbojpeg.so" -DTJPEG_INCLUDE_DIR="$dev/usr/include" \
     -DVGL_FAKEXCB=OFF -DVGL_FAKEOPENCL=OFF -DVGL_USEXV=OFF -DCMAKE_BUILD_TYPE=Release
-cmake --build "$build/target" --target vglfaker dlfaker --parallel "${J36_JOBS:-4}"
+cmake --build "$build/target" --target vglfaker dlfaker --parallel "${J36_JOBS:-$(nproc)}"
 mkdir -p "$output/usr/lib/$arch" "$output/usr/share/doc/virtualgl"
 for so in libvglfaker.so libdlfaker.so; do
     file=$(find "$build/target" -name "$so" -print -quit)

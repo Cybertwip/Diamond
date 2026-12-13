@@ -145,15 +145,15 @@ cloud_cache=$(diamond_openxcloud_target "$WORK/openxcloud-build")
 cloud_target="$cloud_cache/armv7-unknown-linux-gnueabihf/release/openxcloud"
 install -Dm755 "$cloud_target" "$game_libs/usr/bin/openxcloud"
 arm-linux-gnueabihf-strip "$game_libs/usr/bin/openxcloud"
-python3 "$ROOT/../common/build-box86.py" --work "$SHARED_BUILD_CACHE/box86-build" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}" --output "$game_libs/usr/bin/box86"
+python3 "$ROOT/../common/build-box86.py" --work "$SHARED_BUILD_CACHE/box86-build" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-$(nproc)}}" --output "$game_libs/usr/bin/box86"
 python3 "$ROOT/stage-apps.py" "$SYSROOT" "$apps" "$game_libs"
 if [[ "$win32" == 1 ]]; then
     grep -qx 'CONFIG_SQUASHFS=y' "$ARTIFACTS/kernel.config"
     grep -qx 'CONFIG_SQUASHFS_ZSTD=y' "$ARTIFACTS/kernel.config"
     python3 "$ROOT/../common/stage-wine32.py" --work "$SHARED_BUILD_CACHE/wine32" \
-        --apps-root "$apps" --squashfs --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}"
+        --apps-root "$apps" --squashfs --jobs "${DIAMOND_JOBS:-${J36_JOBS:-$(nproc)}}"
 fi
-python3 "$ROOT/../common/build-android-runtime.py" --work "$SHARED_BUILD_CACHE/android-build" --output "$apps" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}" --stage-dependencies
+python3 "$ROOT/../common/build-android-runtime.py" --work "$SHARED_BUILD_CACHE/android-build" --output "$apps" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-$(nproc)}}" --stage-dependencies
 install -Dm644 "$ROOT/../common/diamond-camera.py" "$apps/opt/diamond/bin/diamond-camera.py"
 install -Dm644 "$ROOT/../../apps/box86/LICENSE" "$apps/licenses/box86/LICENSE"
 mkdir -p "$apps/licenses/openxcloud"

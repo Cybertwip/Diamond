@@ -53,7 +53,7 @@ mount --bind "$cache" "$root/diamond-cache"
 chroot --userspec="$user" "$root" /usr/bin/env -i HOME=/build PATH=/usr/lib/ccache:/usr/bin:/bin \
     LANG=C.UTF-8 LC_ALL=C.UTF-8 DIAMOND_JOBS="$jobs" CCACHE_DIR=/diamond-cache/ccache \
     DIAMOND_APK_STAGE_CACHE=/diamond-cache/stages DIAMOND_APK_BASE_KEY="$base_key" DIAMOND_APK_ART_KEY="$art_key" \
-    CCACHE_COMPILERCHECK=content CCACHE_BASEDIR=/build MAKEFLAGS=--output-sync=target \
+    CCACHE_COMPILERCHECK=content CCACHE_BASEDIR=/build MAKEFLAGS="--output-sync=target -j$jobs" \
     /bin/sh -eu -c '
         cd /build/src
         trap "ccache --show-stats || :" EXIT
@@ -245,6 +245,9 @@ def bootstrap_chroot(root, spec, keyring, archives, sudo):
                 run([*sudo, "mmdebstrap", "--mode=root", "--architectures=armhf",
                      "--variant=" + spec["variant"], "--include=" + ",".join(spec["packages"]),
                      "--skip=essential/unlink", "--setup-hook=set -eu; " + setup,
+                     # Save downloaded archives before emulated package installation.
+                     # An interrupted install can still reuse its downloads.
+                     "--extract-hook=set -eu; " + collect,
                      "--customize-hook=set -eu; " + collect, "--keyring=" + str(sandbox_keyring),
                      spec["suite"], temporary, *spec["mirrors"]])
         run([*sudo, "chmod", "0755", temporary])
@@ -438,7 +441,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--jobs", type=int, default=int(os.environ.get("DIAMOND_JOBS") or min(128, os.cpu_count() or 1)))
     parser.add_argument("--stage-dependencies", action="store_true")
     args = parser.parse_args()
     build(args.work, args.output, args.jobs, args.stage_dependencies)

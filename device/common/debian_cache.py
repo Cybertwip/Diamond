@@ -53,27 +53,27 @@ def resolve(work, archives, *, arch, packages, sources, keyring_sha256, fetch, f
     return result
 
 
-def _merge(source, destination):
+def _merge(source, destination, replace):
     # Keep shared parent modes and never follow an existing output link.
     destination.mkdir(parents=True, exist_ok=True)
     for path in source.iterdir():
         target = destination / path.name
-        if target.is_symlink() or (target.exists() and not target.is_dir()):
+        if target.is_symlink():
             raise FileExistsError(target)
         if path.is_symlink():
             target.symlink_to(os.readlink(path))
         elif path.is_dir():
             if target.is_dir():
-                _merge(path, target)
+                _merge(path, target, replace)
             else:
                 shutil.copytree(path, target, symlinks=True)
-        elif target.exists():
+        elif target.exists() and not (replace and target.is_file() and target.stat().st_nlink == 1):
             raise FileExistsError(target)
         else:
             shutil.copy2(path, target)
 
 
-def stage_payload(cache, inputs, populate, destination):
+def stage_payload(cache, inputs, populate, destination, *, replace=False):
     """Publish only completed overlays. Each build gets a separate writable copy."""
     key = identity(inputs)
     entry = cache / key
@@ -95,4 +95,4 @@ def stage_payload(cache, inputs, populate, destination):
                 populate(tree, scratch)
                 (bundle / "sha256").write_text(fingerprint_tree(tree, lambda _: True))
                 bundle.rename(entry)
-        _merge(payload, destination)
+        _merge(payload, destination, replace)

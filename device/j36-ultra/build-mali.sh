@@ -110,7 +110,7 @@ meson setup "${setup[@]}" "$BUILD" "$SOURCE/mesa-$VERSION" --cross-file "$SOURCE
     -Dglvnd=disabled -Dllvm=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
     -Dzstd=disabled -Dgallium-va=disabled -Dgallium-vdpau=disabled \
     -Dvideo-codecs= -Dbuild-tests=false -Dtools=
-ninja -C "$BUILD" -j "${J36_MESA_JOBS:-8}"
+ninja -C "$BUILD" -j "${J36_MESA_JOBS:-${J36_JOBS:-$(nproc)}}"
 DESTDIR="$PREFIX" meson install -C "$BUILD" --no-rebuild
 LIB="$PREFIX/usr/$LIBDIR"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -I"$PREFIX/usr/include" \
@@ -146,7 +146,7 @@ if [[ -n ${3:-} ]]; then
         -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=lima,softpipe -Dllvm=disabled -Dvulkan-drivers= \
         -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled -Dgallium-va=disabled -Dgallium-vdpau=disabled \
         -Dvideo-codecs= -Dbuild-tests=false -Dtools=
-    ninja -C "$vendor_build" -j "${J36_MESA_JOBS:-8}"
+    ninja -C "$vendor_build" -j "${J36_MESA_JOBS:-${J36_JOBS:-$(nproc)}}"
     DESTDIR="$vendor_prefix" meson install -C "$vendor_build" --no-rebuild
     vendor_lib="$vendor_prefix/usr/$LIBDIR"
     for lib in libEGL_diamond.so.0 libgallium-$VERSION.so libglapi.so.0; do

@@ -34,7 +34,7 @@ def checked_directory(path, root):
             raise ValueError(f"host tool output is not a regular directory: {root}")
 
 
-def prepare(repo=REPO, go="go"):
+def prepare(repo=REPO, go="go", jobs=None):
     repo = Path(repo).resolve()
     destination = repo / "build/package/tools"
     checked_directory(destination, repo)
@@ -43,6 +43,8 @@ def prepare(repo=REPO, go="go"):
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f"existing host tool is not a regular file and was preserved: {path}")
     environment = child_environment()
+    if jobs is not None:
+        environment["GOMAXPROCS"] = str(jobs)
     go_path = shutil.which(go, path=environment.get("PATH"))
     if not go_path:
         raise ValueError("Go compiler is missing; install Go, then rerun the same make command")

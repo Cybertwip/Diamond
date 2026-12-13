@@ -247,6 +247,20 @@ class CommonBuildTests(unittest.TestCase):
                     command = build.vm_worker_command(args, "/remote-run")
                     self.assertEqual(command[command.index("--jobs") + 1], "16")
 
+    def test_macos_make_381_loses_job_count_in_makeflags(self):
+        with patch.object(build.sys, "platform", "darwin"), patch.dict(os.environ, {"MAKELEVEL": "1"}), \
+                patch.object(build.subprocess, "check_output") as parent, patch.object(build.os, "cpu_count", return_value=16):
+            for option, count in (("-j12", 12), ("-j 4", 4), ("--jobs=6", 6), ("-j1", 1)):
+                os.environ["MAKEFLAGS"] = " --jobserver-fds=3,4 -j" if count > 1 else ""
+                parent.return_value = f"/usr/bin/make alcatel-pixi7 {option}"
+                self.assertEqual(build.default_jobs("alcatel-pixi7"), count)
+            parent.return_value = "/bin/sh build-device.sh -j6"
+            self.assertEqual(build.default_jobs("j36-ultra"), 16)
+            parent.side_effect = PermissionError()
+            self.assertEqual(build.default_jobs("j36-ultra"), 16)
+            os.environ["MAKEFLAGS"] = "-j7 --jobserver-auth=3,4"
+            self.assertEqual(build.default_jobs("j36-ultra"), 7)
+
     def test_job_precedence_is_cli_shared_legacy_make_then_bounded_cpu(self):
         for target, legacy in (("j36-ultra", "J36_JOBS"), ("alcatel-pixi7", "ALCATEL_JOBS")):
             with self.subTest(target=target):
@@ -257,6 +271,19 @@ class CommonBuildTests(unittest.TestCase):
                     self.assertEqual(build.parse_args([target, "--host", "linux"]).jobs, 10)
                 with patch.object(build.os, "cpu_count", return_value=192):
                     self.assertEqual(build.parse_args([target, "--host", "linux"]).jobs, build.DEFAULT_MAX_JOBS)
+
+    def test_worker_limits_parallelism_to_allocated_cpus_and_preserves_lower_requests(self):
+        with patch.object(build.os, "sched_getaffinity", return_value=set(range(12)), create=True):
+            for target in build.BOARDS:
+                for request, expected in ((16, 12), (12, 12), (3, 3)):
+                    worker = build.parse_args([target, "--host", "linux", "--worker", "--jobs", str(request)])
+                    self.assertEqual(worker.jobs, expected)
+                    with patch.object(build.subprocess, "run") as child:
+                        build.run(["builder"], env=build.job_environment(worker.jobs))
+                    environment = child.call_args.kwargs["env"]
+                    self.assertEqual(environment["MAKEFLAGS"], f"-j{expected}")
+                    for key in ("DIAMOND_JOBS", "CARGO_BUILD_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL", "GOMAXPROCS"):
+                        self.assertEqual(environment[key], str(expected))
 
     def test_unlimited_or_malformed_makeflags_use_bounded_cpu_fallback(self):
         for flags in ("-j --jobserver-auth=3,4", "--jobs=0", "-j0", "unclosed'", "-- VAR=-j99"):
@@ -286,7 +313,9 @@ class CommonBuildTests(unittest.TestCase):
                 self.assertEqual(options["env"]["DIAMOND_KERNEL_SOURCE"], report["source_directory"])
                 self.assertEqual(options["env"]["DIAMOND_UPDATE_KERNEL"], "0")
                 self.assertEqual(options["env"]["DIAMOND_ARCHITECTURE"], "32")
+                self.assertEqual(options["env"]["DIAMOND_JOBS"], str(args.jobs))
                 if board == "j36-ultra":
+                    self.assertEqual(options["env"]["J36_MESA_JOBS"], str(args.jobs))
                     artifacts = args.stage / "artifacts"
                     artifacts.mkdir()
                     for name in build.J36_KERNEL_FILES:

@@ -911,7 +911,7 @@ def main():
     parser.add_argument("--stock-boot", type=Path, help="Legacy capture input only")
     parser.add_argument("--capture", type=Path, help="Strict legacy per-unit capture (optional)")
     parser.add_argument("--device", type=Path, help="Portable model database; defaults to the bundled device.json")
-    parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 8))
+    parser.add_argument("--jobs", type=int, default=int(os.environ.get("DIAMOND_JOBS") or min(128, os.cpu_count() or 1)))
     parser.add_argument("--panel", choices=("preferred", "hx8279a", "txd-boe"), default="preferred")
     args = parser.parse_args()
     try:

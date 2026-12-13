@@ -538,7 +538,8 @@ def prepare_gpu_firmware(root: Path, work: Path, *, include_wcnss=False):
         report = {"files": files, "authenticated_packages": records,
                   "purpose": "Adreno 3xx command processor; no modem or per-device NV substitution; WCNSS has its own optional receipt"}
         (root / "opt/diamond/gpu-firmware.json").write_text(json.dumps(report, indent=2) + "\n")
-    debian_cache.stage_payload(work / "gpu-firmware", [1, records, GPU_FIRMWARE_FILES, include_wcnss], populate, root)
+    debian_cache.stage_payload(work / "gpu-firmware", [1, records, GPU_FIRMWARE_FILES, include_wcnss],
+                                populate, root, replace=True)
     return json.loads((root / "opt/diamond/gpu-firmware.json").read_text())
 
 
@@ -707,7 +708,7 @@ def validated_wcnss_image(root: Path):
     return image
 
 
-def validate_runtime(root: Path, *, staged_wine32=False):
+def validate_runtime(root: Path, *, staged_wine32=False, jobs=None):
     normalize_links(root)
     wcnss_image = validated_wcnss_image(root)
     for name in REQUIRED_ELF:
@@ -752,7 +753,7 @@ def validate_runtime(root: Path, *, staged_wine32=False):
     def needed(path):
         data = subprocess.check_output(["readelf", "-dW", str(path)], text=True, stderr=subprocess.DEVNULL)
         return path, re.findall(r"\(NEEDED\).*\[([^]]+)\]", data)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs or os.cpu_count() or 1) as pool:
         for path, names in pool.map(needed, objects):
             missing.extend(f"{path.relative_to(root)}: {name}" for name in names if name not in libraries)
     if missing:
@@ -760,7 +761,9 @@ def validate_runtime(root: Path, *, staged_wine32=False):
     return {"arm_elf_objects_checked": len(objects), "unresolved_needed": [], "method": "readelf DT_NEEDED inventory inside ARMhf private root"}
 
 
-def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jobs=4):
+def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jobs=None):
+    if jobs is None:
+        jobs = int(os.environ.get("DIAMOND_JOBS") or os.cpu_count() or 1)
     if platform.system() != "Linux":
         raise RuntimeError("Application payloads build inside the shared Linux/Multipass worker")
     wine32 = subprocess.check_output(
@@ -835,7 +838,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         camera.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(HERE.parent / "common/diamond-camera.py", camera)
         camera.chmod(0o644)
-        dependencies = validate_runtime(root, staged_wine32=wine32)
+        dependencies = validate_runtime(root, staged_wine32=wine32, jobs=jobs)
         # Hash the staged binary before publishing the tree renames its path.
         usb_debug_sha256 = sha256(usb_debug)
         entries, identity = runtime_inventory(root)
@@ -878,7 +881,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--cross-compile", default="arm-linux-gnueabihf-")
-    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--jobs", type=int)
     args = parser.parse_args()
     tree, report = build_application_runtime(args.stage, cross_compile=args.cross_compile, jobs=args.jobs)
     print(f"Built actual ARMhf application runtime: {tree} ({report['regular_file_bytes']} file bytes)")

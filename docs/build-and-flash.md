@@ -10,6 +10,10 @@ On macOS, the builder uses the `diamond` Multipass VM by default. Set `DIAMOND_V
 
 Keep the same Multipass VM between builds. The first build fills the cache; later builds can reuse the Debian runtime packages, the Android base libraries, and a completed ART build when their inputs are unchanged. A new source-transfer ID does not reset these caches. Look for `Reusing Android base checkpoint`, `Reusing Android art checkpoint`, or `Reusing extracted Debian runtime packages` in the build output.
 
+The worker uses up to its allocated CPUs. For example, `make alcatel-pixi7 -j12` uses 12 jobs on a 12-core VM. Use `DIAMOND_JOBS=6` to set a lower limit explicitly. New Multipass workers get up to 12 CPUs by default.
+
+Matching Debian 13 (Trixie) package selections stay pinned in the worker cache. Rebuilds verify the archive hashes locally and reuse the staged Wine32 and GPU firmware files. Runtime dependency changes are independent of the Android compiler environment. To pick up Debian updates, including security fixes, choose a new refresh label such as `DIAMOND_RUNTIME_REFRESH=2026-12 make alcatel-pixi7 -j12` and keep that label for subsequent builds. Removing the VM also removes its local caches.
+
 Run from the repository root:
 
 ```sh

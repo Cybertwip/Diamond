@@ -1,5 +1,6 @@
 """Focused host checks for the shared Windows debug gate and stager."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -7,6 +8,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMON = ROOT / "device/common"
@@ -106,6 +108,38 @@ int main(int argc, char **argv) {
 
 
 class WineStager(unittest.TestCase):
+    def test_compressed_guest_and_mount_directories_reused_across_builds(self):
+        calls = []
+
+        def package_tool(command):
+            calls.append(command[0])
+            if command[0] == "dpkg-deb":
+                for name in wine.TREES:
+                    directory = Path(command[-1]) / name
+                    directory.mkdir(parents=True)
+                    (directory / "fixture").write_bytes(b"guest")
+            else:
+                self.assertEqual(command[0], "mksquashfs")
+                self.assertEqual(command[command.index("-processors") + 1], "12")
+                Path(command[2]).write_bytes(b"packed")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(wine.shutil, "which", return_value="mksquashfs"), \
+                patch.object(wine, "elf"), patch.object(wine, "verify_guest", return_value=1), \
+                patch.object(wine, "packages", return_value=[("wine.deb", {"package": "wine32"})]), \
+                patch.object(wine, "call", side_effect=package_tool):
+            base = Path(tmp).resolve()
+            for name in ("cold", "warm"):
+                destination = base / name
+                destination.mkdir()
+                wine.stage(destination, base / "cache", squashfs=True, jobs=12)
+                packed = destination / wine.SQUASHFS
+                storage = json.loads((destination / wine.RECEIPT).read_text())["storage"]
+                self.assertEqual(storage["sha256"], wine.sha256(packed))
+                self.assertEqual(packed.read_bytes(), b"packed")
+                for tree in wine.TREES:
+                    self.assertEqual(list((destination / tree).iterdir()), [])
+            self.assertEqual(calls, ["dpkg-deb", "mksquashfs"])
+
     def test_closure_copy_never_link_aliases_into_native_libraries(self):
         with tempfile.TemporaryDirectory(prefix="diamond-wine-copy-") as tmp:
             base = Path(tmp)

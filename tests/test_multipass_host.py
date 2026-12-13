@@ -133,7 +133,7 @@ class MultipassStartupTests(unittest.TestCase):
     def test_only_successful_missing_lookup_launches_selected_vm(self):
         self.list_responses = [response({'another-vm': 'Running'}), response(), response({VM: 'Running'})]
         host.ensure_vm(VM, 16)
-        self.assertEqual(self.actions(), [[CLI, 'launch', '24.04', '--name', VM, '--cpus', '8', '--memory', '8G', '--disk', '40G']])
+        self.assertEqual(self.actions(), [[CLI, 'launch', '24.04', '--name', VM, '--cpus', '12', '--memory', '8G', '--disk', '40G']])
         self.assertIn([CLI, 'wait-ready', '--timeout', '30'], self.commands())
 
     def test_old_client_waits_for_the_release_image_before_launch(self):

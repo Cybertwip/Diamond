@@ -208,7 +208,9 @@ def create_squashfs(staged, work, jobs):
     return packed
 
 
-def stage(destination, work, *, squashfs=False, jobs=2):
+def stage(destination, work, *, squashfs=False, jobs=None):
+    if jobs is None:
+        jobs = int(os.environ.get("DIAMOND_JOBS") or min(128, os.cpu_count() or 1))
     if squashfs and not shutil.which("mksquashfs"):
         raise ValueError("Missing mksquashfs; install the squashfs-tools build dependency")
     for path in (*TREES, RECEIPT, LICENSES, SQUASHFS):
@@ -257,7 +259,7 @@ def stage(destination, work, *, squashfs=False, jobs=2):
                 (staged / path).mkdir()
         (staged/RECEIPT).write_text(json.dumps(report,indent=2)+"\n")
         print(f"Staged signed Wine32 {WINE_VERSION} payload: {count} files, {size} bytes" +
-              (f"; stored in {packed.stat().st_size} SquashFS bytes" if packed else ""))
+              (f"; stored in {report['storage']['bytes']} SquashFS bytes" if packed else ""))
 
     inputs = [sha256(Path(__file__)), squashfs, [record for _, record in resolved]]
     debian_cache.stage_payload(work / "wine32-staged", inputs, populate, destination)
@@ -269,14 +271,14 @@ def main():
     p.add_argument("--work",required=True,type=Path)
     p.add_argument("--squashfs", action="store_true",
                    help="Store the validated guest in a read-only SquashFS for J36")
-    p.add_argument("--jobs", default=2, type=int)
+    p.add_argument("--jobs", type=int, default=int(os.environ.get("DIAMOND_JOBS") or min(128, os.cpu_count() or 1)))
     args=p.parse_args()
     root=args.apps_root.resolve(strict=True)
     work=args.work.resolve()
     if root==Path("/") or root==Path("/usr") or not root.is_dir() or work.is_relative_to(root):
         p.error("give a separate staging apps tree and transient package cache, never the host root")
-    if not 1 <= args.jobs <= 64:
-        p.error("--jobs must be in the range 1 through 64")
+    if not 1 <= args.jobs <= 128:
+        p.error("--jobs must be in the range 1 through 128")
     stage(root,work,squashfs=args.squashfs,jobs=args.jobs)
 
 

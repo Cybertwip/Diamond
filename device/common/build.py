@@ -28,7 +28,9 @@ from win32_config import win32_setting
 
 REPO = Path(__file__).resolve().parents[2]
 BOARDS = ("j36-ultra", "alcatel-pixi7")
-DEFAULT_MAX_JOBS = 8
+# Upper bound accepted by the kernel and Android builders. A Multipass
+# worker also applies its actual CPU allocation before spawning any tools.
+DEFAULT_MAX_JOBS = 128
 J36_KERNEL_FILES = ("zImage", "zImage-j36-ultra", "mt6592-j36-ultra.dtb", "kernel.config")
 J36_RELEASE_FILES = ("boot.img", "boot-layout.json", "diamond-apps.img", "apps-image.json", "initramfs-j36-ultra.cpio.compressed",
                      "debug-hello", "firmware-version.txt")
@@ -46,7 +48,12 @@ VM_DEPENDENCIES = ("build-essential", "python3", "git", "ca-certificates", "curl
 def run(command, **kwargs):
     command = list(map(str, command))
     print("+ " + shlex.join(command), flush=True)
+    requested_flags = (kwargs.get("env") or {}).get("MAKEFLAGS", "")
     kwargs["env"] = host_tools.child_environment(kwargs.get("env"))
+    # Only pass the standalone job count we generated. A parent make's
+    # jobserver file descriptors do not survive the Python/VM boundary.
+    if re.fullmatch(r"-j[1-9][0-9]*", requested_flags):
+        kwargs["env"]["MAKEFLAGS"] = requested_flags
     return subprocess.run(command, check=True, **kwargs)
 
 
@@ -86,11 +93,26 @@ def default_jobs(board):
         if jobs < 1:
             raise ValueError("DIAMOND_JOBS / legacy JOBS must be a positive integer")
         return jobs
-    jobs = max(1, min(DEFAULT_MAX_JOBS, os.cpu_count() or 1))
     try:
-        flags = shlex.split(os.environ.get("MAKEFLAGS", ""))
+        jobs = make_jobs(shlex.split(os.environ.get("MAKEFLAGS", "")))
     except ValueError:
-        flags = []
+        jobs = None
+    if jobs is None and sys.platform == "darwin" and os.environ.get("MAKELEVEL"):
+        # Apple's Make 3.81 exports a bare -j with jobserver FDs, and
+        # nothing for -j1. Check only the make process running this recipe.
+        try:
+            parent = subprocess.check_output(
+                ["/bin/ps", "-ww", "-p", str(os.getppid()), "-o", "command="],
+                stderr=subprocess.DEVNULL, text=True).split()
+            if parent and Path(parent[0]).name in ("make", "gmake"):
+                jobs = make_jobs(parent[1:])
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            pass
+    return jobs or max(1, min(DEFAULT_MAX_JOBS, os.cpu_count() or 1))
+
+
+def make_jobs(flags):
+    jobs = None
     for index, flag in enumerate(flags):
         if flag == "--":
             break
@@ -128,6 +150,12 @@ def validate_output_architecture(path, kernel_arch):
             if part in ("package", "reports") and parts[index + 1] in ("arm", "arm64"):
                 if parts[index + 1] != kernel_arch:
                     raise ValueError(f"output namespace {candidate} declares {parts[index + 1]}, but this build targets {kernel_arch}")
+
+
+def job_environment(jobs):
+    count = str(jobs)
+    return dict(DIAMOND_JOBS=count, CARGO_BUILD_JOBS=count, CMAKE_BUILD_PARALLEL_LEVEL=count,
+                GOMAXPROCS=count, MAKEFLAGS="-j" + count)
 
 
 def parse_args(argv=None):
@@ -188,6 +216,9 @@ def parse_args(argv=None):
             parser.error(str(exc))
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    if args.worker:
+        available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+        args.jobs = min(args.jobs, available, DEFAULT_MAX_JOBS)
     if args.target != "j36-ultra" and args.mali:
         parser.error("--mali belongs to the J36 MediaTek board")
     if args.kernel_only and args.mali:
@@ -524,7 +555,7 @@ def prepare_j36_feed(args):
 def prepare_j36_host(args):
     run([sys.executable, REPO / "device/j36-ultra/generate-localized-font.py", "--check"], cwd=REPO)
     environment = dict(os.environ, LK_HEADLESS="0", LK_DISPLAY_TEST="0",
-                       LK_STOCK_RECOVERY="0", LK_PANEL="jd9365", CARGO_BUILD_JOBS=str(args.jobs))
+                       LK_STOCK_RECOVERY="0", LK_PANEL="jd9365", **job_environment(args.jobs))
     run(["bash", REPO / "MVII/lk/build.sh", args.stage / "release-lk"], env=environment, cwd=REPO)
     prepare_j36_feed(args)
     return sha256(args.stage / "release-lk/diamond-lk.img")
@@ -595,10 +626,11 @@ def linux_build(args, destination, loader_id=None):
     environment = dict(os.environ, DIAMOND_KERNEL_SOURCE=report["source_directory"],
                        DIAMOND_KERNEL_URL=report["url"], DIAMOND_KERNEL_BRANCH=report["branch"],
                        DIAMOND_ARCHITECTURE=str(args.architecture), ARCHITECTURE=str(args.architecture),
-                       DIAMOND_UPDATE_KERNEL="0", PYTHONDONTWRITEBYTECODE="1", CARGO_BUILD_JOBS=str(args.jobs),
+                       DIAMOND_UPDATE_KERNEL="0", PYTHONDONTWRITEBYTECODE="1", **job_environment(args.jobs),
                        DIAMOND_SHARED_BUILD_CACHE=str(args.work_root / "shared-build-cache" / args.kernel_arch))
     if args.target == "j36-ultra":
         environment.update(J36_WORK_DIR=str(args.stage), J36_JOBS=str(args.jobs),
+                           J36_MESA_JOBS=str(args.jobs),
                            J36_APP_SMP=os.environ.get("J36_APP_SMP", "staged"))
         if loader_id:
             environment["J36_LK_ID"] = loader_id
@@ -882,7 +914,7 @@ def main(argv=None):
             if args.target == "alcatel-pixi7":
                 capture_files(args, include_busybox=False)
             if not args.worker:
-                host_tools.prepare(REPO, args.go)
+                host_tools.prepare(REPO, args.go, args.jobs)
             if args.target == "alcatel-pixi7":
                 prepare_alcatel_runtime(args)
                 capture_files(args)

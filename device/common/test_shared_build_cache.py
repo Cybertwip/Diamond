@@ -54,6 +54,25 @@ class SharedToolchainTests(unittest.TestCase):
         self.assertNotEqual(guest, android.toolchain_paths(
             self.root, android.bootstrap_spec(self.packages, self.keyring, "default"), "old")[0])
 
+    def test_runtime_packages_do_not_reprovision_compiler(self):
+        native = android.native_packages()
+        with mock.patch.object(android, "RUNTIME_PACKAGES", ["extra-device-package"]):
+            self.assertEqual(android.native_packages(), native)
+        guest, _ = android.toolchain_paths(self.root, self.spec, "fixture")
+        status = guest / "var/lib/dpkg/status"
+        status.parent.mkdir(parents=True)
+        (guest / ".diamond-bootstrap.json").write_text(json.dumps(self.spec))
+        more = android.bootstrap_spec(self.packages + ["openssl"], self.keyring, "default")
+        installed = "".join(f"Package: {pkg}\nArchitecture: armhf\nStatus: install ok installed\n\n"
+                            for pkg in more["packages"])
+        status.write_text(installed)
+        self.assertEqual(android.reusable_spec(self.root, more), self.spec)
+        for changed in (dict(more, refresh="new"), dict(more, arch="arm64"),
+                        dict(more, keyring_sha256="new")):
+            self.assertEqual(android.reusable_spec(self.root, changed), changed)
+        status.write_text(installed.replace("install ok installed", "install ok unpacked"))
+        self.assertEqual(android.reusable_spec(self.root, more), more)
+
     def test_unchanged_stages_survive_new_art_and_atl_source_inputs(self):
         status = self.root / "var/lib/dpkg/status"
         status.parent.mkdir(parents=True)
@@ -97,6 +116,7 @@ class SharedToolchainTests(unittest.TestCase):
             path.mkdir()
         (projects["wolfssl"] / "configure").touch()
         calls = []
+        jobs = str(min(3, len(os.sched_getaffinity(0))))
         real_run = subprocess.run
 
         def fake_command(command, **kwargs):
@@ -111,6 +131,10 @@ class SharedToolchainTests(unittest.TestCase):
                     raise subprocess.CalledProcessError(99, "ATL fixture stops before finishing")
                 build_dir.mkdir(parents=True)
                 (build_dir / "build.ninja").touch()
+            if tool == "meson" and command[1] == "compile":
+                self.assertEqual(command[command.index("-j") + 1], jobs)
+            if tool == "make" and "install" not in command:
+                self.assertIn(f"-j{jobs}", command)
             if tool == "meson" and command[1] == "install":
                 stage = Path(command[command.index("--destdir") + 1]) / "opt/diamond-apk/lib"
                 stage.mkdir(parents=True, exist_ok=True)
@@ -133,6 +157,7 @@ class SharedToolchainTests(unittest.TestCase):
                                    stage=workspace / "stage", prefix="/opt/diamond-apk",
                                    jdk="/usr/lib/jvm/test", diamond_arm32=True, digitalis=False)
             with mock.patch.dict(os.environ, {
+                "DIAMOND_JOBS": "3",
                 "DIAMOND_APK_STAGE_CACHE": str(self.root / "stages"),
                 "DIAMOND_APK_BASE_KEY": "b" * 64,
                 "DIAMOND_APK_ART_KEY": art_key,
@@ -183,6 +208,8 @@ class SharedToolchainTests(unittest.TestCase):
             installed = dest / "var/cache/apt/archives"
             self.assertEqual((installed / "existing.deb").read_bytes(), b"cached")
             (installed / "debian-package.deb").write_bytes(b"new")
+            hook("--extract-hook")
+            self.assertEqual((pool / "debian-package.deb").read_bytes(), b"new")
             hook("--customize-hook")
 
         with mock.patch.object(android, "run", side_effect=run), \
@@ -293,6 +320,58 @@ class SharedToolchainTests(unittest.TestCase):
 
 
 class SharedAptTests(unittest.TestCase):
+    def test_verified_selection_skips_resolver_and_refreshes_explicitly(self):
+        cache = apt_runtime.debian_cache
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            path = work / "demo_1_i386.deb"
+            def fetch():
+                path.write_bytes(b"verified")
+                return [(path, {"package":"demo", "version":"1", "architecture":"i386",
+                                "sha256":cache.digest_file(path)})]
+            resolver = mock.Mock(side_effect=fetch)
+            def resolve(**overrides):
+                opts = dict(arch="i386", packages=["demo=1"], sources=["trixie main"],
+                            keyring_sha256="pinned", fetch=resolver)
+                return cache.resolve(work, work, **dict(opts, **overrides))
+            first = resolve()
+            self.assertEqual(resolve(), first)
+            resolver.assert_called_once()
+            path.unlink()
+            self.assertEqual(resolve(), first)
+            self.assertEqual(resolver.call_count, 2)
+            resolve(keyring_sha256="replacement")
+            resolve(sources=["trixie main non-free-firmware"])
+            with mock.patch.dict(os.environ, DIAMOND_RUNTIME_REFRESH="refresh-test"):
+                resolve()
+                resolve()
+            self.assertEqual(resolver.call_count, 5)
+            path.write_bytes(b"changed")
+            with self.assertRaisesRegex(RuntimeError, "authenticated Debian index"):
+                resolve()
+
+    def test_staging_reuses_only_completed_unmodified_payloads(self):
+        cache = apt_runtime.debian_cache
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = ["v1", "firmware"]
+            def stage(tree, _):
+                (tree / "bin").mkdir()
+                (tree / "bin/tool").write_bytes(b"original")
+            populate = mock.Mock(side_effect=stage)
+            output = root / "cache"
+            cache.stage_payload(output, key, populate, root / "first")
+            (root / "first/bin/tool").write_bytes(b"modified")
+            cache.stage_payload(output, key, populate, root / "second")
+            self.assertEqual((root / "second/bin/tool").read_bytes(), b"original")
+            populate.assert_called_once()
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                cache.stage_payload(output, ["v2"], mock.Mock(side_effect=RuntimeError("interrupted")), root/"third")
+            self.assertFalse((output / cache.identity(["v2"])).exists())
+            (output / cache.identity(key) / "payload/bin/tool").write_bytes(b"changed")
+            with self.assertRaisesRegex(RuntimeError, "Damaged staged payload"):
+                cache.stage_payload(output, key, populate, root/"fourth")
+
     @unittest.skipUnless(platform.system() == 'Linux', 'GNU worker utilities required')
     def test_extracted_packages_reused_only_for_the_same_authenticated_set(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -348,6 +427,9 @@ class SharedAptTests(unittest.TestCase):
             with mock.patch.dict(os.environ, DIAMOND_SHARED_BUILD_CACHE=str(pool)), \
                  mock.patch.object(apt_runtime, "run", side_effect=run):
                 paths_a, records_a = apt_runtime.apt_download(left, ["sample"])
+                before = len(commands)
+                self.assertEqual(apt_runtime.apt_download(left, ["sample"]), (paths_a, records_a))
+                self.assertEqual(len(commands), before)
                 paths_b, records_b = apt_runtime.apt_download(right, ["sample"])
                 self.assertEqual(paths_a, paths_b)
                 self.assertEqual(records_a, records_b)

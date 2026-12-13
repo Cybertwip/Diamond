@@ -125,11 +125,11 @@ def javac_rspfile(bdir: Path) -> None:
                                        " rspfile = $FOR_JAR.rsp\n rspfile_content = $in\n"), encoding="utf-8")
 
 
-def meson_component(src: Path, bdir: Path, prefix: str, stage: Path, env: dict, opts: list[str] = ()) -> None:
+def meson_component(src: Path, bdir: Path, prefix: str, stage: Path, env: dict, jobs: str, opts: list[str] = ()) -> None:
     if not (bdir / "build.ninja").is_file():
         run(["meson", "setup", bdir, src, f"--prefix={prefix}", "--libdir=lib", "--buildtype=release", *opts], env)
     javac_rspfile(bdir)
-    run(["meson", "compile", "-C", bdir], env)
+    run(["meson", "compile", "-C", bdir, "-j", jobs], env)
     run(["meson", "install", "-C", bdir, "--destdir", stage, "--no-rebuild"], env)
 
 
@@ -300,7 +300,7 @@ def build(a: argparse.Namespace) -> None:
         bdir = atl / f"_build-{hashlib.sha256(str(bld).encode()).hexdigest()[:8]}"
         bridge = ([f"-Dnative_bridge={prefix}/lib/digitalis/system/lib64/libberberis_arm64.so",
                    "-Dnative_bridge_abi=arm64-v8a"] if a.digitalis else [])
-        meson_component(atl, bdir, prefix, stage, env, [*wrap_mode,
+        meson_component(atl, bdir, prefix, stage, env, jobs, [*wrap_mode,
             "-Ddownload_tool_deps=false", f"-Dasm_jar_path={jars['asm.jar']}",
             f"-Dasm_tree_jar_path={jars['asm-tree.jar']}", f"-Dgetopt_jar_path={jars['java-getopt.jar']}", *bridge])
 
@@ -308,7 +308,7 @@ def build(a: argparse.Namespace) -> None:
         b = bld / "atl-doctor"
         if not (b / "build.ninja").is_file():
             run(["meson", "setup", b, doctor / "agent", f"--prefix={prefix}", f"-Djdk={jdk}", *wrap_mode], env)
-        run(["ninja", "-C", b, "libatl_doctor_agent.so", "atl-doctor-tracecount"], env)
+        run(["ninja", "-C", b, "-j", jobs, "libatl_doctor_agent.so", "atl-doctor-tracecount"], env)
         (sp / "lib/atl-doctor").mkdir(parents=True, exist_ok=True)
         for f in ("libatl_doctor_agent.so", "atl-doctor-tracecount"):
             shutil.copy2(b / f, sp / "lib/atl-doctor" / f)
@@ -350,9 +350,9 @@ def build(a: argparse.Namespace) -> None:
     elif restore_phase(base_snapshot, stage, stamps, base_stamps, env):
         rewrite_pc(sp, prefix, pcdir)
     step("wolfssl", wolfssl_rev, do_wolfssl)
-    step("bionic_translation", bionic_rev, lambda: meson_component(bionic, bld / "bionic", prefix, stage, env, wrap_mode))
+    step("bionic_translation", bionic_rev, lambda: meson_component(bionic, bld / "bionic", prefix, stage, env, jobs, wrap_mode))
     step("libopensles-standalone", opensles_rev,
-         lambda: meson_component(opensles, bld / "opensles", prefix, stage, env, wrap_mode))
+         lambda: meson_component(opensles, bld / "opensles", prefix, stage, env, jobs, wrap_mode))
     if not art_started.exists():
         save_phase(base_snapshot, stage, base_stamps, env)
     art_started.touch()

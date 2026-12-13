@@ -40,7 +40,7 @@ die() { printf '\n[build-j36-ultra] ERROR: %s\n' "$*" >&2; exit 1; }
 # file settles once instead of something each make call rediscovers.  J36_JOBS
 # overrides it, which is what a machine that has to stay usable while this runs
 # wants:  J36_JOBS=4 ./build-j36-ultra.sh.  Unset, it is the VM's own core count,
-# which the Diamond builder caps at 8 when creating the VM.
+# as seen by the Linux worker.
 #
 # It is expanded HERE, natively, and the literal number is what crosses into the
 # armhf chroot.  nproc does work under qemu-arm -- /proc is bound for it, see
@@ -49,8 +49,9 @@ die() { printf '\n[build-j36-ultra] ERROR: %s\n' "$*" >&2; exit 1; }
 # a bare `-j', and a bare `-j' is make's "unlimited": it forks a compile for every
 # source file at once, which on an emulated toolchain is how a build machine runs
 # out of memory rather than how it goes faster.  A literal number cannot do that.
-JOBS="${J36_JOBS:-$(nproc 2>/dev/null || echo 4)}"
-[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || JOBS=4
+JOBS="${DIAMOND_JOBS:-${J36_JOBS:-$(nproc)}}"
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || die "Invalid job count"
+export DIAMOND_JOBS="$JOBS" J36_JOBS="$JOBS" CARGO_BUILD_JOBS="$JOBS" CMAKE_BUILD_PARALLEL_LEVEL="$JOBS"
 
 [[ "$(uname -s)" == Linux ]] || die "build-in-vm.sh must run on Linux"
 [[ -d "$DRIVERS" ]] || die "MVII J36 Drivers not found: $DRIVERS"

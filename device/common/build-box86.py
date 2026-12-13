@@ -112,7 +112,7 @@ def main():
     parser.add_argument("--work", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--compiler", default="arm-linux-gnueabihf-gcc")
-    parser.add_argument("--jobs", type=int, default=max(1, os.cpu_count() or 1))
+    parser.add_argument("--jobs", type=int, default=int(os.environ.get("DIAMOND_JOBS") or min(128, os.cpu_count() or 1)))
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
