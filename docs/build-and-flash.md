@@ -8,15 +8,38 @@ Choose the exact board. Back up your data, charge to at least 50% and use a USB 
 | J36 Ultra | `make j36-ultra -j16` | [MediaTek BROM](#pixi-7-and-j36-ultra) |
 | Joinet J13 | `make joinet-j13 -j16` after [stock capture](../device/joinet-j13/KERNEL_PORT.md#build-from-the-tablet) | [Stock recovery](#joinet-j13) · experimental |
 
-On Linux or macOS with Multipass, run `make tools` and the build command for your board. A matching [nightly ZIP](nightly-firmware.md) can replace the board build for Pixi 7 or J36.
+Build firmware on Linux or on macOS with Multipass. Alternatively, download matching [nightly artifacts](nightly-firmware.md) for your board and architecture.
 
-Board files live in `build/package/arm/<board>/`. Pixi 7 and J13 use one
+Board files live in `build/package/arm/<board>/`. All three ARM32 builds share
 `build/package/arm/apps.img`. The experimental Pixi build with `ARCHITECTURE=64`
 uses `build/package/arm64/alcatel-pixi7/` and `build/package/arm64/apps.img`.
 The flasher accepts ARM32 packages only. If a new apps build changes the digest,
-rebuild the other board before flashing it to refresh its boot image and manifest.
+rebuild the other boards before flashing them to refresh their boot images and manifests.
+
+## Host tools
+
+Run `make tools` for the project launcher `./flash`. For standalone packages, choose a platform.
+
+```sh
+make tools PLATFORM=macos
+make tools PLATFORM=windows
+make tools PLATFORM=linux
+```
+
+Outputs go to `build/package/tools/<platform>/`. Keep the support folder next to `flash` or `flash.exe`.
+Use Go, Python 3, a C compiler and pkg-config. Native builds require libusb development files.
+Build macOS tools on a Mac with the Apple SDK. Cross builds target x86-64 and require
+`x86_64-w64-mingw32-gcc` for Windows or `x86_64-linux-gnu-gcc` for Linux.
+The cross builder downloads a hash-pinned libusb source archive and bundles the Windows DLL.
+Linux requires the libusb runtime. J13 recovery writes also need ADB and the local stock backup.
+On Windows install pyserial for `diamond-debug.py`.
 
 ## Pixi 7 and J36 Ultra
+
+J36 uses LK for the splash. Its 2 GB eMMC has a 1,200 MiB ANDROID slot.
+If the apps dry run reports that the shared image exceeds this slot, skip the apps write.
+The embedded dashboard can run from boot alone. For a signed J36 update using an image that fits,
+use `bash build-device.sh j36-ultra --mali` with the signing key.
 
 1. Set `board` once and check the package offline.
 

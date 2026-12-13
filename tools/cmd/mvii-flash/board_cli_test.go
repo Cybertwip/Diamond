@@ -89,6 +89,21 @@ func newBoardFixture(t *testing.T, board string) *boardFixture {
 	f.write(t)
 	return f
 }
+func TestSharedAppsCannotBlockJ36BootOrOverrunPartition(t *testing.T) {
+	f := newBoardFixture(t, "j36-ultra")
+	apps := f.release.Images["apps"]
+	apps.Filename = sharedAppsName
+	apps.SizeBytes = j36AppsSize + (1 << 20)
+	f.release.Images["apps"] = apps
+	f.write(t)
+	if _, err := prepareBoardFlash(f.root, f.options("diamond")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareBoardFlash(f.root, f.options("apps")); err == nil || !strings.Contains(err.Error(), "ANDROID partition") {
+		t.Fatalf("expected the write boundary before file access, got %v", err)
+	}
+}
+
 func TestArchitectureAppsImage(t *testing.T) {
 	for _, board := range []string{"alcatel-pixi7", "j36-ultra"} {
 		t.Run(board, func(t *testing.T) {

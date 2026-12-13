@@ -35,7 +35,7 @@ TRIPLET = "arm-linux-gnueabihf"
 TARGET = "armv7-unknown-linux-gnueabihf"
 ARCHIVE_KEYRING_SHA256 = "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017"
 RUNTIME_PACKAGES = (
-    "dash", "ffmpeg", "xvfb", "x11-xkb-utils", "libgl1-mesa-dri",
+    "dash", "ffmpeg", "xvfb", "x11-xkb-utils", "libgl1-mesa-dri", "e2fsprogs", "libblkid1",
     "libegl-mesa0", "libegl1", "libgbm1", "libgles2", "libglu1-mesa", "libglut3.12", "libxtst6", "libxdamage1", "libxkbcommon-x11-0",
     "libnss3", "python3", "python3-tk", "python3-dbus", "python3-gi",
     "modemmanager", "libqmi-utils", "dbus-daemon", "dbus-bin", "polkitd", "udev", "wpasupplicant", "iw", "iproute2",
@@ -352,7 +352,7 @@ def prepare_runtime(root: Path, records):
                 path.unlink()
     for name in ("tmp", "dev", "proc", "sys", "run", "home/diamond-app", "home/diamond",
                  "storage/Device", "etc/ssl/certs", "etc/dbus-1/system.d", "var/lib/dbus",
-                 "opt/diamond/libexec"):
+                 "opt/diamond/libexec", "opt/diamond-debug", "volumes", "share"):
         (root / name).mkdir(parents=True, exist_ok=True)
     (root / "tmp").chmod(0o1777)
     for name in ("etc/resolv.conf", "etc/machine-id"):
@@ -691,6 +691,7 @@ def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture
 
 
 def prepare_sdk(work):
+    work.mkdir(parents=True, exist_ok=True)
     sdk = work / "sdk"
     sdk_archives, sdk_packages = apt_download(work / "apt-sdk", SDK_PACKAGES)
     marker = hashlib.sha256("".join(record["sha256"] for record in sdk_packages).encode()).hexdigest()

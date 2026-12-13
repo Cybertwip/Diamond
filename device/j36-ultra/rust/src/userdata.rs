@@ -3,6 +3,7 @@ use super::{attach_loop, check_power_transition, ext4_size_at, layout, mount_wit
 use std::{fs, io::{self, Read, Write}, os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt}, path::Path, sync::{mpsc, Mutex}, thread, time::Duration};
 
 const MOUNT: &str = "/run/diamond-userdata";
+pub const APPS_MOUNT: &str = "/run/diamond-apps";
 const START: u64 = 0x6a800000 / 512;
 const RESERVED_TAIL: u64 = 0x01500000; // stock BMTPOOL, at the end of eMMC USER
 static MOUNT_LOCK: Mutex<()> = Mutex::new(());
@@ -79,7 +80,7 @@ fn apps_disk() -> io::Result<fs::File> {
 // Open bounded loop devices only after checking the J36's internal controller
 // and stock USER partition map. Recovery runs before the apps mount exists.
 pub fn update_slots() -> io::Result<[(String, fs::File); 2]> {
-    if super::mounted_source("/usb").is_some() {
+    if super::mounted_source("/usb").is_some() || super::mounted_source(APPS_MOUNT).is_some() {
         return Err(io::Error::other("System image in use"));
     }
     let disk = apps_disk()?;
@@ -116,6 +117,18 @@ pub fn mount_apps() -> io::Result<String> {
     if &label != b"DIAMOND_APPS\0\0\0\0" { return Err(io::ErrorKind::NotFound.into()); }
     check_ext4(&disk, OFFSET, BYTES)?;
     let (source, _handle) = attach_loop(&disk, Some((OFFSET, BYTES)))?;
+    // The shared filesystem contains userland only. Leave /usb/system on
+    // the ramdisk so the kernel always gets its own drivers and firmware.
+    if Path::new("/usb/system/apps").is_symlink() {
+        fs::create_dir_all(APPS_MOUNT)?;
+        mount_with_options(&source, APPS_MOUNT, "ext4", MEDIA_MOUNT_FLAGS | super::MS_RDONLY, Some("noload"))?;
+        if fs::read_to_string("/run/diamond-apps/etc/diamond-apps-board").as_deref().ok()
+            == Some("diamond-tablet\narm\n") && Path::new("/usb/system/apps/usr/bin/diamond-music").is_file() {
+            return Ok(source.trim_start_matches("/dev/").to_owned());
+        }
+        unsafe { umount(c"/run/diamond-apps".as_ptr()); }
+        return Err(io::Error::other("Expected the shared ARM32 apps image"));
+    }
     mount_with_options(&source, "/usb", "ext4", MEDIA_MOUNT_FLAGS | super::MS_RDONLY, None)?;
     if compatible_apps() {
         return Ok(source.trim_start_matches("/dev/").to_owned());

@@ -685,6 +685,9 @@ func (p *boardFlashPlan) selectImage(inventory map[string]string) error {
 	limit := p.release.imageLimit(action)
 	var err error
 	if p.options.imagePath == "" {
+		if p.selected.SizeBytes > limit {
+			return fmt.Errorf("%s image is %d bytes, exceeding the %d-byte %s partition", action, p.selected.SizeBytes, limit, p.selected.Partition)
+		}
 		_, local := inventory[sharedAppsName]
 		if action == "apps" && p.selected.Filename == sharedAppsName && !local {
 			// release.json is checksummed locally. Only a standard architecture
@@ -913,7 +916,10 @@ func validateBoardRelease(r boardRelease, board string) error {
 		if image.Filename != name || !validBoardSHA(image.SHA256) || image.SizeBytes == 0 || image.SizeBytes%512 != 0 || image.SectorSize != 512 || image.PhysicalPartition != 0 || image.PartitionSectors == 0 || image.PartitionSectors > ^uint64(0)/512 || image.StartSector > ^uint64(0)-image.PartitionSectors {
 			return errors.New("invalid release image name, hash or partition bounds")
 		}
-		if limit := r.imageLimit(action); image.SizeBytes > limit {
+		// A shared ARM image does not constrain an independent J36 boot or
+		// LK update. The selected image is always bounded before hashing.
+		sharedJ36 := board == "j36-ultra" && action == "apps" && name == sharedAppsName
+		if limit := r.imageLimit(action); !sharedJ36 && image.SizeBytes > limit {
 			return fmt.Errorf("%s image exceeds the writable limit of %d bytes", action, limit)
 		}
 		if action == "apps" && image.SizeBytes%(1024*1024) != 0 {
@@ -1056,6 +1062,14 @@ func (p *boardFlashPlan) validateApps(inventory map[string]string) error {
 	}
 	if blocks*(1024<<shift) == p.bytes {
 		return nil // Original full-size ext4 image.
+	}
+	if p.options.board == "j36-ultra" && p.selected.Filename == sharedAppsName && shift == 2 {
+		// The J36 manifest pins the digest of the entire sealed image,
+		// including the hash tree and padding beyond the ext4 blocks.
+		if p.imageHash != p.release.Images["apps"].SHA256 {
+			return errors.New("shared ARM32 apps differ from the J36 release")
+		}
+		return nil
 	}
 	if p.options.board != "alcatel-pixi7" || shift != 2 {
 		return errors.New("apps filesystem size differs from its image")

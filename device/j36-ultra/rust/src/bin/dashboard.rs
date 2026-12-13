@@ -168,6 +168,10 @@ impl Gpu {
             .env("GBM_BACKENDS_PATH", layout::path("/usb/system/gpu/gbm", "/usb/gpu/gbm"))
             .env("MESA_LOADER_DRIVER_OVERRIDE", "lima")
             .env("MESA_SHADER_CACHE_DISABLE", "true");
+        if Path::new("/usb/system/apps").is_symlink() {
+            command.env("LIBGL_DRIVERS_PATH", "/usb/system/apps/usr/lib/arm-linux-gnueabihf/dri")
+                .env("__EGL_VENDOR_LIBRARY_FILENAMES", "/usb/system/apps/usr/share/glvnd/egl_vendor.d/50_mesa.json");
+        }
         Self::spawn(command, 8)
     }
     #[cfg(feature = "alcatel-9006w")]

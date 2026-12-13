@@ -43,12 +43,11 @@ Diamond receives funding from Microsoft.
 
 ## Build
 
-[![32-bit firmware build](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware.yml/badge.svg?branch=master)](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware.yml)
-[![64-bit firmware build](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware-arm64.yml/badge.svg?branch=master)](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware-arm64.yml)
+[![Firmware and host tools](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware.yml/badge.svg?branch=master)](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware.yml)
 
-[GitHub Actions](docs/nightly-firmware.md) checks J36 Ultra and Pixi 7 in 32-bit mode, plus the experimental 64-bit Pixi 7 build. Run the 32-bit workflow on demand for ZIPs that expire after one day. Scheduled runs do not retain firmware ZIPs.
+[GitHub Actions](docs/nightly-firmware.md) publishes four board packages, shared ARM32 and ARM64 apps images and tools for macOS, Windows and Linux. Each run keeps its artifacts for one day.
 
-From the repository root, build the host tools and choose your board:
+Run `make tools` for the current host or select `PLATFORM=macos`, `PLATFORM=windows` or `PLATFORM=linux`. See [host prerequisites](docs/build-and-flash.md#host-tools) for cross builds.
 
 ```sh
 make tools
@@ -59,7 +58,7 @@ make alcatel-pixi7  # Pixi 7 / 9006W
 make joinet-j13 -j16
 ```
 
-The default ARM32 packages are in `build/package/arm/<board>/`.
+The default ARM32 packages are in `build/package/arm/<board>/` and share `build/package/arm/apps.img`.
 For the [experimental Pixi 7 ARM64 profile](docs/build-and-flash.md#experimental-pixi-7-arm64-build),
 use `make alcatel-pixi7 ARCHITECTURE=64 -j12`. Bootloader support is unverified.
 Firmware builds skip test suites and test-only binaries. Run `make test-build-pipeline` separately for build and packaging tests.

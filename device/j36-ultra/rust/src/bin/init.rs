@@ -554,6 +554,9 @@ fn expand_media(device: &str, target: &str, sectors: u64) -> io::Result<()> {
 }
 
 fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>) -> Result<(&'static str, String), String> {
+    if let Some(source) = mounted_source(userdata::APPS_MOUNT) {
+        return Ok(("eMMC", source.trim_start_matches("/dev/").to_owned()));
+    }
     if mounted_source("/usb").is_none() {
         if let Ok(name) = userdata::mount_apps() { return Ok(("eMMC", name)); }
     }
@@ -3070,6 +3073,11 @@ impl KernelCrashLog {
 
 fn close_system_storage() -> bool {
     unsafe { sync(); }
+    if mounted_source(userdata::APPS_MOUNT).is_some() {
+        // This mount is always read-only, even if a process still holds it.
+        unsafe { umount(c"/run/diamond-apps".as_ptr()); }
+        return true;
+    }
     if unsafe { umount(b"/usb\0".as_ptr().cast()) } == 0 { return true; }
     let error = io::Error::last_os_error();
     if error.raw_os_error() == Some(22) { return true; }
@@ -3424,7 +3432,8 @@ fn main() {
         }
         if let Some(a) = &animation { a.update(8, "OPENING DASHBOARD"); }
         eprintln!("Diamond: opening system volume after {:?}", started.elapsed());
-        let mut writable = mount_fs("none", "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_REMOUNT)
+        let mut writable = mounted_source(userdata::APPS_MOUNT).is_none()
+            && mount_fs("none", "/usb", "ext4", MEDIA_MOUNT_FLAGS | MS_REMOUNT)
             .map_err(|error| eprintln!("Diamond: settings storage: {error}")).is_ok();
         let mut warm_recovery = false;
         if writable {

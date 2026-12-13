@@ -43,6 +43,10 @@ class ReleasePublicationTests(unittest.TestCase):
             (staged / "firmware-version.txt").write_text("Diamond fixture\n")
             (staged / "apps-image.json").write_text('{"image_bytes":1024}\n')
             if board == "j36-ultra":
+                (staged / "apps-image.json").write_text(json.dumps({
+                    "image_bytes": 1024, "image_sha256": build.sha256(staged / "diamond-apps.img"),
+                    "board": "diamond-tablet", "architecture": "arm",
+                }))
                 for name in ("MVIIFlash.bin", "diamond-lk.img", "update.ctw"):
                     data = name.encode()
                     if name == "diamond-lk.img":
@@ -87,8 +91,7 @@ class ReleasePublicationTests(unittest.TestCase):
                 args, staged = self.fixture(board)
                 build.publish_release(args, staged)
                 expected = {"boot.img", "firmware-version.txt", "SHA256SUMS", "release.json"}
-                if board == "j36-ultra":
-                    expected.add("diamond-apps.img")
+                self.assertTrue((args.package_dir.parent / "apps.img").is_file())
                 expected |= {"MVIIFlash.bin", "diamond-lk.img", "update.ctw"} if board == "j36-ultra" else {"prog_firehose.mbn"}
                 self.assertEqual({p.name for p in args.package_dir.iterdir()}, expected)
                 self.assertTrue(all(p.is_file() for p in args.package_dir.iterdir()))

@@ -223,6 +223,9 @@ def main():
     receipt, report, _ = build(args.output, cache, bits=args.architecture, jobs=args.jobs,
                                export_bundle=not args.worker_export)
     if args.worker_export:
+        # Fresh board runners import the filesystem without building a runtime.
+        # Only the headers and link libraries are needed for the J36 boot helpers.
+        runtime.prepare_sdk(cache / "tablet-apps" / arch / "app-runtime")
         for name, value in (("apps-image.json", receipt), ("application-runtime.json", report)):
             (args.output / name).write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
 

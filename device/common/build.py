@@ -566,7 +566,7 @@ def j36_package(args, artifacts, destination):
 
 
 def ensure_veritysetup():
-    """Install the independent verifier before a full native Pixi 7 build."""
+    """Install the independent verifier for the shared apps builder."""
     if shutil.which("veritysetup"):
         return
     if not shutil.which("apt-get"):
@@ -584,7 +584,7 @@ def ensure_veritysetup():
 
 
 def linux_build(args, destination, loader_id=None):
-    if args.target == "alcatel-pixi7" and not args.kernel_only:
+    if not args.kernel_only:
         ensure_veritysetup()
     report = kernel_source.prepare(args.cache, args.stage / "kernel-sources", args.kernel_url,
                                    args.kernel_branch, update=args.update_kernel)

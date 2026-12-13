@@ -51,6 +51,22 @@ class SharedImageTests(unittest.TestCase):
                 for bits in (32, 64):
                     build(bits, "board-a")
                     build(bits, "board-b")
+                    bundle = root / ("ci-" + apps.ARCH[bits])
+                    apps.build(bundle, root / "cache", bits=bits, jobs=2, export_bundle=True)
+                    self.assertEqual((bundle / "apps.img").read_bytes(), apps.ARCH[bits].encode())
+                    self.assertFalse((bundle / apps.IMAGE).exists())
+                    with patch.dict(os.environ, DIAMOND_PREBUILT_APPS=str(bundle)):
+                        # A clean runner has neither the SDK nor the producer's cache.
+                        dest = root / ("worker-" + apps.ARCH[bits])
+                        apps.build(dest, root / "empty", bits=bits, jobs=2,
+                                   supervisor_output=dest / "supervisor")
+                        self.assertEqual((dest / apps.IMAGE).read_bytes(), apps.ARCH[bits].encode())
+                        self.assertTrue(os.access(dest / "supervisor", os.X_OK))
+                        with self.assertRaises(ValueError):
+                            apps.build(dest, root / "empty", bits=96-bits, jobs=2)
+                        (bundle / "apps.img").write_bytes(b"changed")
+                        with self.assertRaises(ValueError):
+                            build(bits, "board-a")
                 self.assertEqual(compile_apps.call_count, 2)
                 (root / "cache/tablet-apps/arm64/current" / apps.IMAGE).write_bytes(b"changed")
                 build(32, "board-a")

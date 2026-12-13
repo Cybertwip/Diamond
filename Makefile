@@ -20,7 +20,7 @@ x86-runtime:
 	$(PYTHON) device/common/box_runtime.py --architecture "$(ARCHITECTURE)"
 
 j36-ultra:
-	bash build-device.sh j36-ultra --architecture "$(ARCHITECTURE)" --mali
+	bash build-device.sh j36-ultra --architecture "$(ARCHITECTURE)" --mali --raw-images-only
 kernel:
 	bash build-device.sh j36-ultra --architecture "$(ARCHITECTURE)" --kernel-only
 kernel-refresh:

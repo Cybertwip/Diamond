@@ -97,12 +97,12 @@ def file_record(directory, name):
     return {"filename": name, "sha256": sha256(path), "size_bytes": path.stat().st_size}
 
 
-def image_record(directory, name, geometry):
+def image_record(directory, name, geometry, *, shared_reference=False):
     partition, start, sectors = geometry
     require(type(start) is int and type(sectors) is int and 0 < start < 2**64 and 0 < sectors < 2**64 - start,
             "release partition geometry is invalid")
     result = file_record(directory, name)
-    require(result["size_bytes"] % 512 == 0 and result["size_bytes"] <= sectors * 512,
+    require(result["size_bytes"] % 512 == 0 and (shared_reference or result["size_bytes"] <= sectors * 512),
             f"{name} does not fit its validated partition")
     result.update(partition=partition, start_sector=start, partition_sectors=sectors,
                   sector_size=512, physical_partition=0)
@@ -252,10 +252,20 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
                 "kernel": {key: source[key] for key in ("url", "branch", "commit", "version")}}
     require(bool(re.fullmatch(r"[0-9a-f]{40}", manifest["kernel"]["commit"])), "release source commit is invalid")
     keep = set()
+    shared = (not args.kernel_only and
+              architecture_layout(getattr(args, "package_dir", None), args.target, args.kernel_arch))
     if not args.kernel_only:
         if args.target == "j36-ultra":
-            manifest["images"] = {"diamond": image_record(staged, "boot.img", J36_BOOT),
-                                  "apps": image_record(staged, "diamond-apps.img", J36_APPS)}
+            # A shared image is referenced by this release. Only the apps
+            # flash action needs it to fit the device's ANDROID partition.
+            apps = image_record(staged, "diamond-apps.img", J36_APPS, shared_reference=shared)
+            if shared:
+                receipt = json_file(staged / "apps-image.json")
+                require(receipt.get("board") == "diamond-tablet" and receipt.get("architecture") == "arm"
+                        and receipt.get("image_sha256") == apps["sha256"]
+                        and receipt.get("image_bytes") == apps["size_bytes"],
+                        "J36 expected the verified shared ARM32 apps image")
+            manifest["images"] = {"diamond": image_record(staged, "boot.img", J36_BOOT), "apps": apps}
             manifest["images"]["splash"] = image_record(staged, "diamond-lk.img", J36_SPLASH)
             manifest["loader"] = dict(file_record(staged, "MVIIFlash.bin"), kind="mvii-feed")
             keep.update(("boot.img", "diamond-apps.img", "MVIIFlash.bin", "diamond-lk.img", "firmware-version.txt"))
@@ -304,8 +314,6 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
             file_record(staged, name)
     else:
         manifest["images"] = {}
-    shared = (not args.kernel_only and args.target == "alcatel-pixi7" and
-              architecture_layout(getattr(args, "package_dir", None), args.target, args.kernel_arch))
     if shared:
         # release.json binds the external image by digest and size. SHA256SUMS
         # continues to inventory only the files inside the board directory.

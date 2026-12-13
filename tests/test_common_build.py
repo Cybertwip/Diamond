@@ -413,7 +413,8 @@ class CommonBuildTests(unittest.TestCase):
         with patch.object(build.kernel_source, "prepare", return_value=report), patch.object(build, "run", side_effect=command_run):
             build.linux_build(args, destination)
 
-    def test_j36_full_release_keeps_mali_hook_and_packages_at_board_root(self):
+    @patch.object(build, "ensure_veritysetup", return_value=None)
+    def test_j36_full_release_keeps_mali_hook_and_packages_at_board_root(self, verifier):
         args = self.args("j36-ultra")
         args.stage.mkdir(parents=True)
         destination = self.root / "release staging"
@@ -696,7 +697,8 @@ class CommonBuildTests(unittest.TestCase):
         sums.write_text("".join(line + "\n" for line in sums.read_text().splitlines()
                                 if not line.endswith("  debug-hello")))
 
-    def test_j36_worker_exports_only_leaf_files_with_symlinked_runtime_staging(self):
+    @patch.object(build, "ensure_veritysetup", return_value=None)
+    def test_j36_worker_exports_only_leaf_files_with_symlinked_runtime_staging(self, verifier):
         args = self.args("j36-ultra", "--worker")
         destination = self.root / "worker export"
         destination.mkdir()
