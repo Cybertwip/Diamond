@@ -84,13 +84,27 @@ func TestAlcatelOriginalBackupHeaderAndExtent(t *testing.T) {
 		}
 	}
 }
+func (f *boardFixture) addSplash(t *testing.T) {
+	t.Helper()
+	data := splashTestImage(f.release.Board)
+	image := boardImageRecord{SHA256: boardTestHash(data), SizeBytes: uint64(len(data)), SectorSize: 512}
+	if f.release.Board == "j36-ultra" {
+		image.Filename, image.Partition = "mixos-lk.img", "UBOOT"
+		image.StartSector, image.PartitionSectors = j36UltraScatterLKOffset/512, j36UltraScatterLKSize/512
+	} else {
+		f.release.Layout.DiskSectors = 16000000
+		f.release.Layout.Backup.StartSector = f.release.Layout.DiskSectors - f.release.Layout.Backup.NumSectors
+		image.Filename, image.Partition = "splash.img", "splash"
+		image.StartSector, image.PartitionSectors = alcatelSplashStart, alcatelSplashSectors
+	}
+	f.files[image.Filename] = data
+	f.release.Images["splash"] = image
+	f.write(t)
+}
+
 func TestSplashDryRunCreatesNoBackupAndNeverEnumerates(t *testing.T) {
 	f := newBoardFixture(t, "alcatel-pixi7")
-	f.release.Layout.DiskSectors = 16000000
-	f.release.Layout.Backup.StartSector = f.release.Layout.DiskSectors - f.release.Layout.Backup.NumSectors
-	f.files["splash.img"] = splashTestImage("alcatel-pixi7")
-	f.release.Images["splash"] = boardImageRecord{Filename: "splash.img", SHA256: boardTestHash(f.files["splash.img"]), SizeBytes: alcatelSplashImageBytes, Partition: "splash", StartSector: alcatelSplashStart, PartitionSectors: alcatelSplashSectors, SectorSize: 512}
-	f.write(t)
+	f.addSplash(t)
 	o := f.options("splash")
 	o.dryRun = true
 	if err := executeBoardCommand(context.Background(), f.root, o, strings.NewReader(""), io.Discard, boardServices{}); err != nil {

@@ -30,9 +30,9 @@ const boardMetadataLimit = 4 * 1024 * 1024
 const boardGPTLimit = 8 * 1024 * 1024
 
 type boardOptions struct {
-	board, action, device, packageDir string
-	dryRun, help, yes, reboot         bool
-	noPreRead, deviceDigest           bool
+	board, action, device, packageDir, imagePath string
+	dryRun, help, yes, reboot                    bool
+	noPreRead, deviceDigest                      bool
 }
 
 type boardMTKDevice struct{ ID, Description string }
@@ -128,15 +128,18 @@ func printBoardHelp(out io.Writer) {
 Usage:
   flash j36-ultra --reboot [--device ID] [--dry-run]
   flash alcatel-pixi7 --reboot [--device ID] [--dry-run]
-  flash j36-ultra diamond [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
-  flash j36-ultra apps|splash [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
-  flash alcatel-pixi7 diamond|apps|splash|diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash j36-ultra diamond|apps|splash [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash alcatel-pixi7 diamond|apps|splash [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash alcatel-pixi7 diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash list [j36-ultra|alcatel-pixi7]
 
-Images come from build/package/arm/<board>. Every image action computes an in-memory
-SHA-256 block plan. Without a verified live baseline the full image remains selected.
-Each write checks its package,
-asks for confirmation before waiting, then waits until a device connects.
+Packages default to build/package/arm/<board>. Use --package DIR to select another.
+--image FILE replaces just the selected image and can differ from the package
+checksum. The package still supplies the loader, layout and matching boot image
+for sealed Pixi 7 apps. Relative paths start in the current working directory.
+Every image action computes an in-memory SHA-256 block plan. Without a verified
+live baseline the full image remains selected. Each write checks its inputs,
+asks for confirmation, then waits until a device connects.
 Use --yes to skip typing FLASH. Ctrl+C cancels waiting. Start the command before
 connecting the powered-off J36 or entering Qualcomm EDL. Reboot is disabled by
 default. Use --reboot on the last image to request normal boot after successful
@@ -200,7 +203,7 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 				} else {
 					o.dryRun = true
 				}
-			case "device", "package":
+			case "device", "package", "image":
 				if !hasValue {
 					i++
 					if i == len(args) {
@@ -211,10 +214,13 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 				if strings.TrimSpace(value) == "" || strings.HasPrefix(value, "--") {
 					return o, fmt.Errorf("--%s needs a value", name)
 				}
-				if name == "device" {
+				switch name {
+				case "device":
 					o.device = value
-				} else {
+				case "package":
 					o.packageDir = value
+				case "image":
+					o.imagePath = value
 				}
 			default:
 				return o, fmt.Errorf("unsupported option %q; use flash --help", a)
@@ -242,7 +248,7 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 				return o, errors.New("reboot-only does not use --package; omit it")
 			}
 		} else if len(positional) != 2 {
-			return o, errors.New("usage: flash <board> diamond|apps|splash|diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]; diagnostic is Alcatel-only")
+			return o, errors.New("usage: flash <board> diamond|apps|splash [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]; see flash --help for Alcatel diagnostic")
 		} else {
 			o.board, o.action = canonicalBoard(positional[0]), positional[1]
 			if o.action == "reboot" {
@@ -255,6 +261,9 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 	}
 	if o.action != "list" && o.action != "reboot" && o.action != "diamond" && o.action != "apps" && o.action != "splash" && !(o.action == "diagnostic" && o.board == "alcatel-pixi7") {
 		return o, fmt.Errorf("unsupported action %q; use diamond, apps, splash or Alcatel diagnostic", o.action)
+	}
+	if o.imagePath != "" && o.action != "diamond" && o.action != "apps" && o.action != "splash" {
+		return o, errors.New("--image only applies to diamond, apps or splash")
 	}
 	if o.deviceDigest && (o.board != "alcatel-pixi7" || (o.action != "diamond" && o.action != "apps")) {
 		return o, errors.New("--device-digest only applies to Pixi 7 diamond/apps writes")
@@ -361,6 +370,9 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 		reboot = "enabled after successful readback (--reboot)"
 	}
 	fmt.Fprintf(out, "Board: %s\nImage: %s (%d bytes)\nDestination: %s (%s)\nSHA-256: %s\nAutomatic reboot: %s\n", o.board, plan.image, plan.bytes, plan.selected.Partition, o.action, plan.imageHash, reboot)
+	if o.imagePath != "" && plan.imageHash != plan.release.Images[o.action].SHA256 {
+		fmt.Fprintf(out, "Warning: --image differs from the %s image in %s. Check the SHA-256 above before flashing.\n", o.action, plan.directory)
+	}
 	// Plan every image action automatically, including dry runs. The plan is
 	// logical-only: until a transport supplies an authenticated live baseline,
 	// no bytes can be skipped. The existing write contract remains unchanged.
@@ -621,6 +633,43 @@ func (p *boardFlashPlan) requireFile(inventory map[string]string, name string, m
 	p.files[path] = digest
 	return path, info, nil
 }
+
+func (p *boardFlashPlan) selectImage(inventory map[string]string) error {
+	action := p.options.action
+	var ok bool
+	p.selected, ok = p.release.Images[action]
+	if !ok {
+		return fmt.Errorf("package has no %s image", action)
+	}
+	p.capacity = p.selected.PartitionSectors * 512
+	limit := p.release.imageLimit(action)
+	var err error
+	if p.options.imagePath == "" {
+		p.image, p.imageInfo, err = p.requireFile(inventory, p.selected.Filename, limit)
+		if err != nil {
+			return err
+		}
+		if uint64(p.imageInfo.Size()) != p.selected.SizeBytes || p.files[p.image] != p.selected.SHA256 {
+			return errors.New("selected image does not match release.json")
+		}
+	} else {
+		// Only the source bytes change. Keep the release's partition and
+		// canonical snapshot filename for both transport backends.
+		p.image, err = filepath.Abs(p.options.imagePath)
+		if err != nil {
+			return err
+		}
+		p.selected.SHA256, p.imageInfo, err = hashBoardFile(p.image, limit)
+		if err != nil {
+			return fmt.Errorf("--image: %w", err)
+		}
+		p.selected.SizeBytes = uint64(p.imageInfo.Size())
+		p.files[p.image] = p.selected.SHA256
+	}
+	p.bytes, p.imageHash = p.selected.SizeBytes, p.selected.SHA256
+	return nil
+}
+
 func (p *boardFlashPlan) revalidate() error {
 	for path, expected := range p.files {
 		digest, _, err := hashBoardFile(path, 2*1024*1024*1024)
@@ -692,20 +741,8 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 	if (o.action == "diagnostic") != (p.release.Role == "diagnostic") {
 		return nil, errors.New("diagnostic packages require the diagnostic action; normal Diamond/apps packages cannot be substituted")
 	}
-	var selectedOK bool
-	p.selected, selectedOK = p.release.Images[o.action]
-	if !selectedOK {
-		return nil, fmt.Errorf("package has no %s image", o.action)
-	}
-	p.capacity = p.selected.PartitionSectors * 512
-	p.image, p.imageInfo, err = p.requireFile(inventory, p.selected.Filename, p.capacity)
-	if err != nil {
+	if err := p.selectImage(inventory); err != nil {
 		return nil, err
-	}
-	p.bytes = uint64(p.imageInfo.Size())
-	p.imageHash = p.files[p.image]
-	if p.bytes != p.selected.SizeBytes || p.imageHash != p.selected.SHA256 {
-		return nil, errors.New("selected image does not match release.json")
 	}
 	if o.action == "apps" {
 		if err := p.validateApps(inventory); err != nil {
@@ -736,7 +773,7 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 		if _, err := loadMTKFeedPayload(cfg); err != nil {
 			return nil, fmt.Errorf("package payload: %w", err)
 		}
-		if err := validateJ36StockScatterFeedTarget(cfg, p.image, p.selected.StartSector*512, p.bytes); err != nil {
+		if err := validateJ36StockScatterFeedTarget(cfg, p.selected.Filename, p.selected.StartSector*512, p.bytes); err != nil {
 			return nil, err
 		}
 	} else {
@@ -746,6 +783,21 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 		}
 	}
 	return p, nil
+}
+
+// Apply the same writable extent to packaged images and explicit --image files.
+func (r *boardRelease) imageLimit(action string) uint64 {
+	capacity := r.Images[action].PartitionSectors * 512
+	if action == "apps" {
+		return min(capacity, 2<<30)
+	}
+	if action == "diamond" || action == "diagnostic" {
+		if capacity <= r.ReservedBootTailBytes {
+			return 0
+		}
+		capacity -= r.ReservedBootTailBytes
+	}
+	return min(capacity, 256<<20)
 }
 
 func validateBoardRelease(r boardRelease, board string) error {
@@ -790,17 +842,14 @@ func validateBoardRelease(r boardRelease, board string) error {
 				name = "mixos-lk.img"
 			}
 		}
-		if image.Filename != name || !validBoardSHA(image.SHA256) || image.SizeBytes == 0 || image.SizeBytes%512 != 0 || image.SectorSize != 512 || image.PhysicalPartition != 0 || image.PartitionSectors == 0 || image.PartitionSectors > ^uint64(0)/512 || image.SizeBytes > image.PartitionSectors*512 || image.StartSector > ^uint64(0)-image.PartitionSectors {
+		if image.Filename != name || !validBoardSHA(image.SHA256) || image.SizeBytes == 0 || image.SizeBytes%512 != 0 || image.SectorSize != 512 || image.PhysicalPartition != 0 || image.PartitionSectors == 0 || image.PartitionSectors > ^uint64(0)/512 || image.StartSector > ^uint64(0)-image.PartitionSectors {
 			return errors.New("invalid release image name, hash or partition bounds")
 		}
-		if action == "apps" && (image.SizeBytes%(1024*1024) != 0 || image.SizeBytes > 2*1024*1024*1024) {
-			return errors.New("apps image must be whole MiB and at most 2 GiB")
+		if limit := r.imageLimit(action); image.SizeBytes > limit {
+			return fmt.Errorf("%s image exceeds the writable limit of %d bytes", action, limit)
 		}
-		if action != "apps" && image.SizeBytes > 256*1024*1024 {
-			return errors.New("boot image exceeds supported capacity")
-		}
-		if (action == "diamond" || action == "diagnostic") && r.ReservedBootTailBytes != 0 && (image.PartitionSectors*512 <= r.ReservedBootTailBytes || image.SizeBytes > image.PartitionSectors*512-r.ReservedBootTailBytes) {
-			return errors.New("boot image overlaps the protected final 2 MiB of BOOT")
+		if action == "apps" && image.SizeBytes%(1024*1024) != 0 {
+			return errors.New("apps image must be whole MiB")
 		}
 		if board == "j36-ultra" {
 			offset, capacity, partition := j36UltraScatterBootImageOffset, j36UltraScatterBootImageSize, "BOOTIMG"
@@ -912,7 +961,7 @@ func (p *boardFlashPlan) validateApps(inventory map[string]string) error {
 	if p.bytes%(1024*1024) != 0 {
 		return errors.New("apps image must have whole-MiB geometry")
 	}
-	if err := validateMTKFeedImageForTarget(p.image); err != nil {
+	if err := rejectRockchipImage(p.image); err != nil {
 		return err
 	}
 	f, err := os.Open(p.image)
@@ -922,6 +971,9 @@ func (p *boardFlashPlan) validateApps(inventory map[string]string) error {
 	defer f.Close()
 	sb := make([]byte, 1024)
 	if _, err = f.ReadAt(sb, 1024); err != nil {
+		return err
+	}
+	if err := validateMixOSAppsSuperblock(sb); err != nil {
 		return err
 	}
 	shift := binary.LittleEndian.Uint32(sb[24:28])

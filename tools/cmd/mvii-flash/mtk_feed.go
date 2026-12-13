@@ -3302,6 +3302,13 @@ const (
 	mtkFeedImageRockchipPackage mtkFeedFlashImageKind = "Rockchip firmware package"
 )
 
+func validateMixOSAppsSuperblock(sb []byte) error {
+	if binary.LittleEndian.Uint16(sb[56:58]) != 0xef53 || string(bytes.TrimRight(sb[120:136], "\x00")) != "MIXOS_APPS" {
+		return errors.New("expected a MIXOS_APPS ext4 image")
+	}
+	return nil
+}
+
 func validateMTKFeedImageForTarget(path string) error {
 	if isMixOSAppsImage(path) {
 		f, err := os.Open(path)
@@ -3313,10 +3320,14 @@ func validateMTKFeedImageForTarget(path string) error {
 		if _, err := f.ReadAt(sb[:], 1024); err != nil {
 			return err
 		}
-		if binary.LittleEndian.Uint16(sb[56:58]) != 0xef53 || string(bytes.TrimRight(sb[120:136], "\x00")) != "MIXOS_APPS" {
-			return errors.New("expected a MIXOS_APPS ext4 image")
+		if err := validateMixOSAppsSuperblock(sb[:]); err != nil {
+			return err
 		}
 	}
+	return rejectRockchipImage(path)
+}
+
+func rejectRockchipImage(path string) error {
 	kind, err := detectMTKFeedFlashImageKind(path)
 	if err != nil {
 		return err
