@@ -1,0 +1,27 @@
+diff --git a/drivers/usb/chipidea/udc.c b/drivers/usb/chipidea/udc.c
+--- a/drivers/usb/chipidea/udc.c
++++ b/drivers/usb/chipidea/udc.c
+@@ -1849,6 +1849,13 @@
+ 		if (ci->driver) {
+ 			hw_device_state(ci, ci->ep0out->qh.dma);
+ 			usb_gadget_set_state(_gadget, USB_STATE_POWERED);
++			/* The Pixi 7 can receive VBUS without a host reset.
++			 * Start with one USB 2.0 unit load while powered.
++			 * Configuration, suspend and disconnect replace it.
++			 */
++			if (!ci->usb_phy && ci->vbus_active && !ci->suspended &&
++			    of_machine_is_compatible("alcatel,9006w"))
++				usb_gadget_vbus_draw(_gadget, 100);
+ 			spin_unlock_irq(&ci->lock);
+ 			usb_udc_vbus_handler(_gadget, true);
+ 		} else {
+@@ -2157,6 +2164,9 @@
+ 	ci->driver = NULL;
+ 
+ 	if (ci->vbus_active) {
++		/* Unbind can precede physical disconnect. */
++		if (!ci->usb_phy && of_machine_is_compatible("alcatel,9006w"))
++			usb_gadget_vbus_draw(gadget, 0);
+ 		hw_device_state(ci, 0);
+ 		spin_unlock_irqrestore(&ci->lock, flags);
+ 		if (ci->platdata->notify_event)

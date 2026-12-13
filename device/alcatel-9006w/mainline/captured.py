@@ -279,7 +279,7 @@ def generate(stock: bytes, panel_choice: str = "preferred") -> tuple[str, str, d
         "radio_memory": radio_memory,
         "gpu": gpu,
         "boot_recovery": boot_recovery,
-        "battery_charging": "Native TCP032B2-only PM8916 policy uses captured limits/thermistor curve, live ID/voltage/temperature, actual USB descriptor budget, hardware protections and232min timer. Generic LBC/BMS stay disabled; physical charging unverified; no capacity estimate.",
+        "battery_charging": "The TCP032B2 policy uses live ID, voltage and temperature, captured limits, hardware protections and a 232-minute timer. The powered USB gadget starts at 100 mA until a later USB event changes the budget. Generic LBC/BMS stay disabled. Physical charging is unverified.",
         "telephony": "Upstream modem transport drivers compile; OEM firmware, remote filesystem service and telephony userspace are separate.",
         "hardware_boot_tested": False,
     }

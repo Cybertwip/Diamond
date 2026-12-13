@@ -1115,7 +1115,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     let pressed=if app.app_menu||app.page==Page::Power{None}else{app.pressed_action()};
     match page {
         Page::Home=>{
-            let storage=if app.preview {"STANDARD MODE"}else if app.status.usb.eq_ignore_ascii_case("configured"){ "STANDARD MODE / CONNECTED" }else{"STANDARD MODE"};
+            let storage=if app.usb.mode!="standard" {view::usb_label(&app.usb.mode)}
+                else if !app.preview&&app.status.usb.eq_ignore_ascii_case("configured"){ "STANDARD MODE / CONNECTED" }else{"STANDARD MODE"};
             let areas=view::home_pressed(screen,view::Home{models:&assets.models,carousel:app.carousel,angles:&app.angles,
                 focus:&app.focus,phase,slide:0,storage},match pressed{Some(Action::Activate(i))=>Some(i),_=>None});
             for(index,rect)in areas {
@@ -1719,7 +1720,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             if app.usb.available&&!app.usb.token.is_empty(){
                 app.release_input(width as i32,height as i32);
                 app.usb.open_settings();
-            }else{app.notice("Connect USB to select a mode.");}
+            }else{app.notice("Connect a USB host to select a mode.");}
         },
         Action::Info(text)=>app.notice(text),
         Action::LockScreen=>app.lock_screen(w,h),
@@ -2560,6 +2561,30 @@ mod tests {
         assert!(backlight_directory(&fixture.0).is_err());
         fixture.write("leds/lcd-backlight/max_brightness", b"255\n");
         assert_eq!(backlight_directory(&fixture.0).unwrap(), fixture.0.join("leds/lcd-backlight"));
+    }
+    #[test]
+    fn usb_prompt_requires_live_host_and_opens_once_per_power_session() {
+        let fixture = SysfsFixture::new();
+        fixture.write("kernel/config/usb_gadget/diamond-9006w/UDC", b"ci_hdrc.0\n");
+        let power = "class/power_supply/pm8916-usb/online";
+        let link = "class/udc/ci_hdrc.0/state";
+        let mut usb = usb_ui::UsbUi::new();
+        usb.token = "1".into();
+        fixture.write(power, b"1\n");
+        fixture.write(link, b"powered\n");
+        assert!(!usb.prompt_host(&fixture.0));
+        fixture.write(link, b"configured\n");
+        fixture.write(power, b"0\n");
+        assert!(!usb.prompt_host(&fixture.0));
+        fixture.write(power, b"1\n");
+        assert!(usb.prompt_host(&fixture.0));
+        usb.event(&Event::Key(1), 1024, 600).unwrap();
+        assert!(!usb.prompt_host(&fixture.0));
+        usb.token = "2".into();
+        usb.mode = "charge".into();
+        assert!(!usb.prompt_host(&fixture.0));
+        usb.mode = "standard".into();
+        assert!(usb.prompt_host(&fixture.0));
     }
     #[test]
     fn usb_status_follows_our_bound_mainline_controller_and_preserves_legacy() {

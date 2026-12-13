@@ -3,7 +3,7 @@
 use super::{bounded_text,view,Screen,Gamepad,Rect,Touch,Event,text_width};
 use super::input::ContactPoint;
 use view::{GamepadProtocol,USB_MODES};
-use std::{fs,io,time::{Duration,Instant}};
+use std::{fs,io,path::Path,time::{Duration,Instant}};
 const REQUEST:&str="/run/diamond-usb-mode-request";
 const PAD:&str="/run/diamond-usb-touch-pad";
 const STATE:&str="/run/diamond-usb-mode-state";
@@ -18,7 +18,7 @@ pub struct UsbUi {
     pub protocol:GamepadProtocol,
     selected:Option<usize>,pressed:Option<Hit>,settings:bool,
     pad:Gamepad,last_poll:Option<Instant>,last_report:Option<Instant>,
-    last_error:String,pending_prompt:bool,await_release:bool,
+    last_error:String,prompted:String,await_release:bool,
 }
 fn atomic(path:&str,bytes:&[u8])->io::Result<()> {
     let tmp=format!("{path}.dashboard-{}",std::process::id());
@@ -33,11 +33,21 @@ fn standard_button(w:i32)->Rect{Rect{x:w-168,y:42,w:148,h:40}}
 impl UsbUi {
     pub fn new()->Self{Self{available:false,debug_available:false,mode:"standard".into(),token:String::new(),selected:None,
         protocol:GamepadProtocol::default(),pressed:None,settings:false,pad:Gamepad::new(),last_poll:None,last_report:None,
-        last_error:String::new(),pending_prompt:false,await_release:true}}
+        last_error:String::new(),prompted:String::new(),await_release:true}}
     pub fn active(&self)->bool{self.selected.is_some()||self.pad.visible}
     fn mode_count(&self)->usize{USB_MODES.len()+usize::from(self.debug_available&&self.settings)}
     pub fn open(&mut self){self.settings=false;self.selected=Some(0);self.pressed=None;self.await_release=true;}
     pub fn open_settings(&mut self){self.open();self.settings=true;}
+    // The screen may have been locked since the supervisor first saw a PC.
+    // Recheck the live discovery gadget before opening a deferred prompt.
+    pub(super) fn prompt_host(&mut self,sysfs:&Path)->bool {
+        if self.token.is_empty()||self.token==self.prompted||self.mode!="standard" {return false;}
+        if !bounded_text(sysfs.join("class/power_supply/pm8916-usb/online"),16).is_ok_and(|s|s=="1")
+            || !super::usb_state(sysfs).is_ok_and(|s|s.eq_ignore_ascii_case("configured")) {return false;}
+        self.prompted.clone_from(&self.token);
+        self.open();
+        true
+    }
     pub fn poll(&mut self,now:Instant,can_open:bool)->Change {
         let mut change=Change{changed:false,notice:None};
         if self.last_poll.is_some_and(|last|now.duration_since(last)<Duration::from_millis(200)){return change;}
@@ -57,7 +67,6 @@ impl UsbUi {
         let token=if available{bounded_text(ATTACH,128).unwrap_or_default()}else{String::new()};
         if token!=self.token {
             self.token=token;self.selected=None;self.pressed=None;self.await_release=true;
-            self.pending_prompt=!self.token.is_empty();
             if self.token.is_empty(){self.pad=Gamepad::new();}
             change.changed=true;
         }
@@ -69,7 +78,7 @@ impl UsbUi {
             change.changed=true;
             if was_connected {change.notice=Some(view::usb_label(&self.mode).into());}
         }
-        if self.pending_prompt&&can_open{self.pending_prompt=false;self.open();change.changed=true;}
+        if can_open&&self.prompt_host(Path::new("/sys")){change.changed=true;}
         let error=bounded_text(ERROR,512).unwrap_or_default();
         if error!=self.last_error {
             self.last_error=error;

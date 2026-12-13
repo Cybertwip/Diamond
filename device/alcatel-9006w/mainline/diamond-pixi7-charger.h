@@ -5,7 +5,8 @@
 #include <linux/errno.h>
 #include <linux/kconfig.h>
 
-/* Actual USB gadget descriptor budget, including reset/suspend/disconnect.
+/* USB gadget budget from powered attach, configuration, reset, suspend,
+ * disconnect or unbind.
  * IRQ-safe: the provider queues policy work and never accesses SPMI here.
  */
 #if IS_ENABLED(CONFIG_BATTERY_DIAMOND_PM8916_MONITOR)

@@ -1126,9 +1126,8 @@ fn otg_voltage() -> Option<bool> {
     sample
 }
 
-// Only the OTG port or an enumerated host can establish a new attachment.
-// CHRDET may also see the dedicated DC inlet. Use it to hold an existing
-// attachment across a USB reset only after observing it on that data link.
+// OTG power can hold an existing session across a reset. CHRDET may also
+// see the dedicated DC inlet, so only use it after seeing it on a data link.
 fn upstream_power(host_id: Option<bool>, sourcing: Option<bool>, port: Option<bool>,
                   link: bool, correlated_charger: Option<bool>) -> Option<bool> {
     match (host_id, sourcing) {
@@ -1158,6 +1157,7 @@ impl GadgetRebind {
 }
 
 struct PoweredCable {
+    power_only: bool,
     charge_fallback: bool,
     port_power_seen: bool,
     link_seen: bool,
@@ -1188,7 +1188,7 @@ impl PoweredCable {
         }
     }
     fn new() -> Self {
-        Self { disconnects:None, charge_fallback:false, port_power_seen:false, link_seen:false,
+        Self { disconnects:None, power_only:false, charge_fallback:false, port_power_seen:false, link_seen:false,
             stale_link:false, peer_missing_since:None, supply_went_low:false, host_frames:None, last_traffic:None, attached:Path::new(layout::USB_ATTACHMENT).is_file(),
             candidate:None, next:std::time::Instant::now(), rebind:None }
     }
@@ -1213,7 +1213,8 @@ impl PoweredCable {
         if receiving && new_frames { self.last_traffic = Some(now); }
         if link == Some(false) || new_frames { self.stale_link = false; }
         let connected = link == Some(true) && !self.stale_link;
-        if receiving && (connected || port == Some(true)) {
+        self.power_only = receiving && port == Some(true) && !connected;
+        if receiving && (connected || (self.attached && port == Some(true))) {
             self.charge_fallback |= charger == Some(true);
             self.port_power_seen |= port == Some(true);
         }
@@ -1248,7 +1249,9 @@ impl PoweredCable {
         }
         let lost_peer = self.peer_missing_since.is_some_and(|since|
             now.duration_since(since) >= Duration::from_secs(2));
-        let sample = if lost_supply || lost_peer { Some(false) } else {
+        // A wall adapter and a slow host both supply VBUS. Keep the empty
+        // discovery reader available until a host actually configures it.
+        let sample = if lost_supply || lost_peer || (!self.attached && !connected) { Some(false) } else {
             upstream_power(host_id, sourcing, port, connected, correlated)
         };
         // Preserve quick physical replug detection with a real port-power
@@ -1275,11 +1278,18 @@ impl PoweredCable {
         }
         Some(edge)
     }
-    fn poll(&mut self) -> Option<StorageSession> {
+    fn poll(&mut self, selected: StorageSession) -> Option<StorageSession> {
         let now=std::time::Instant::now();
         if now<self.next {return None;}
         self.next=now+Duration::from_millis(100);
-        if self.transition(now, CableInput::read())? {
+        let previous = self.power_only;
+        let edge = self.transition(now, CableInput::read(self.attached));
+        // Power-only discovery keeps the local library and the empty reader.
+        // A manual Charge Only selection instead releases the reader.
+        if previous != self.power_only && selected == StorageSession::Standard {
+            let _ = selected.publish(self);
+        }
+        if edge? {
             // This is an attachment ID in tmpfs. Reading random/uuid here can
             // block the runtime supervisor until the boot RNG is initialized.
             let Ok(uptime) = fs::read_to_string("/proc/uptime") else { self.attached=false; return None; };
@@ -1295,7 +1305,7 @@ impl PoweredCable {
         } else {
             let _=fs::remove_file(layout::USB_ATTACHMENT);
             let _=fs::remove_file(layout::USB_SEEN);
-            eprintln!("Diamond: upstream USB attachment ended; returning to Standard");
+            eprintln!("Diamond: upstream USB attachment ended; resuming USB detection");
             Some(StorageSession::Standard)
         }
     }
@@ -1313,13 +1323,13 @@ struct CableInput {
 }
 
 impl CableInput {
-    fn read() -> Self {
+    fn read(attached: bool) -> Self {
         let counter = |name: &str| fs::read_to_string(Path::new("/sys/module/musb_hdrc/parameters").join(name))
             .ok().and_then(|v| v.trim().parse().ok());
         let sourcing = usb_bit("/sys/class/power_supply/usb/vbus_sourcing");
         Self { host_id: usb_bit(USB_HOST_ID), sourcing, port: otg_voltage(),
             charger: if sourcing == Some(false) { usb_bit("/sys/class/power_supply/usb/charger_present") } else { None },
-            link: gadget_link(), frames: counter("j36_host_frames"), disconnects: counter("j36_disconnects") }
+            link: gadget_link(attached), frames: counter("j36_host_frames"), disconnects: counter("j36_disconnects") }
     }
 }
 
@@ -1369,6 +1379,29 @@ mod cable_reconnect_tests {
     }
 
     #[test]
+    fn wall_power_stays_quiet_until_a_host_configures_the_reader() {
+        let start = Instant::now();
+        let mut cable = PoweredCable { attached:false, ..PoweredCable::new() };
+        let mut input = CableInput { port:Some(true), link:None, ..pc() };
+        for ms in [0, 500, 5000] {
+            assert_eq!(cable.transition(start + Duration::from_millis(ms), input), None);
+            assert_eq!(StorageSession::Standard.mode_name(&cable), "charge");
+        }
+        input.link = Some(true);
+        assert_eq!(cable.transition(start + Duration::from_millis(5100), input), None);
+        assert_eq!(cable.transition(start + Duration::from_millis(5400), input), Some(true));
+        assert_eq!(StorageSession::Standard.mode_name(&cable), "standard");
+        input.sourcing = Some(true);
+        assert_eq!(cable.transition(start + Duration::from_millis(6000), input), None);
+        assert_eq!(cable.transition(start + Duration::from_millis(6300), input), Some(false));
+        input.link = Some(false);
+        for ms in [6600, 7000] {
+            assert_eq!(cable.transition(start + Duration::from_millis(ms), input), None);
+            assert_eq!(StorageSession::Standard.mode_name(&cable), "standard");
+        }
+    }
+
+    #[test]
     fn powered_windows_reset_does_not_retire_attachment_during_or_after_rebind() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
@@ -1400,6 +1433,8 @@ mod cable_reconnect_tests {
         assert_eq!(cable.transition(at(8300), input), Some(false));
         input.port = Some(true);
         assert_eq!(cable.transition(at(8700), input), None);
+        input.link = Some(true);
+        assert_eq!(cable.transition(at(8750), input), None);
         assert_eq!(cable.transition(at(9000), input), Some(true));
     }
 
@@ -1463,8 +1498,9 @@ mod cable_reconnect_tests {
     fn fast_charge_only_replug_rearms_once_without_a_disconnect_irq() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
-        let mut input = CableInput { port:Some(true), link:None, ..pc() };
+        let mut input = CableInput { port:Some(true), ..pc() };
         let mut cable = attached(start, input);
+        input.link = None; // explicit Charge Only unbound the discovery reader
         input.port = Some(false);
         input.charger = Some(false);
         assert_eq!(cable.transition(at(500), input), None);
@@ -1472,6 +1508,8 @@ mod cable_reconnect_tests {
         input.charger = Some(true);
         assert_eq!(cable.transition(at(600), input), Some(false));
         assert_eq!(cable.transition(at(700), input), None);
+        input.link = Some(true);
+        assert_eq!(cable.transition(at(750), input), None);
         assert_eq!(cable.transition(at(1000), input), Some(true));
         assert_eq!(cable.transition(at(2000), input), None);
     }
@@ -1678,14 +1716,14 @@ fn usb_data_link(speed: &str, state: &str) -> bool {
 }
 
 fn pc_has_data_link() -> bool {
-    gadget_link() == Some(true)
+    gadget_link(true) == Some(true)
 }
 
-fn gadget_link() -> Option<bool> {
+fn gadget_link(attached: bool) -> Option<bool> {
     let udc = otg_udc().ok()?;
     let speed = fs::read_to_string(udc.join("current_speed")).ok()?;
     let state = fs::read_to_string(udc.join("state")).ok()?;
-    if usb_data_link(&speed, &state) { return Some(true); }
+    if usb_data_link(&speed, &state) && (attached || state.trim() == "configured") { return Some(true); }
     if state.trim() == "not attached" &&
         fs::read_to_string(udc.join("function")).is_ok_and(|f| !f.trim().is_empty()) { return Some(false); }
     None
@@ -1904,17 +1942,18 @@ impl StorageSession {
         if !pc { Self::Standard } else if debug { Self::Debug } else { Self::Pc }
     }
 
-    fn publish(self) -> io::Result<()> {
+    fn publish(self, cable: &PoweredCable) -> io::Result<()> {
         if self == Self::Debug {
             fs::write(layout::DEBUG_SELECTED, "1")?;
         } else if Path::new(layout::DEBUG_SELECTED).exists() {
             fs::remove_file(layout::DEBUG_SELECTED)?;
         }
-        fs::write("/storage-mode", self.mode_name())
+        fs::write("/storage-mode", self.mode_name(cable))
     }
 
-    fn mode_name(self) -> &'static str {
+    fn mode_name(self, cable: &PoweredCable) -> &'static str {
         match self {
+            Self::Standard if cable.power_only => "charge",
             Self::Standard => "standard", Self::Charge => "charge", Self::Hid => "hid", Self::Gip => "gip", Self::Pc | Self::Debug => "pc"
         }
     }
@@ -1945,7 +1984,6 @@ impl StorageSession {
             "standard" => Self::Standard,
             _ => return None,
         };
-        let _ = target.publish();
         Some(target)
     }
 }
@@ -2041,12 +2079,13 @@ fn flash_usb_session(stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> (Po
     let host_stop = Arc::new(AtomicBool::new(false));
     let mut host: Option<thread::JoinHandle<()>> = None;
     let _ = fs::write("/usb-hardware-ready", "1");
-    let _ = selected.publish();
+    let _ = selected.publish(&cable);
     while !stop.load(Ordering::Acquire) && !shutting_down() {
-        if let Some(target) = cable.poll() { selected=target; chosen=false; let _=selected.publish(); }
+        if let Some(target) = cable.poll(selected) { selected=target; chosen=false; let _=selected.publish(&cable); }
         if let Some(target) = selected.request(&mut debug) {
             if target != selected && !(selected.is_pc() && target.is_pc()) { cable.changing_descriptors(); }
             selected = target;
+            let _ = selected.publish(&cable);
             chosen = true;
         }
         if Path::new(DEBUG_PREFERENCE_PENDING).exists() { restore = false; }
@@ -2055,7 +2094,7 @@ fn flash_usb_session(stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> (Po
             debug=Path::new(layout::debug_marker()).exists();
             if matches!(selected, StorageSession::Pc | StorageSession::Debug) {
                 selected = StorageSession::select(true, debug);
-                let _ = selected.publish();
+                let _ = selected.publish(&cable);
             }
         }
         let _ = save_debug_preference();
@@ -3500,7 +3539,7 @@ fn main() {
         let mut removable_worker = None;
         eprintln!("Diamond: dashboard launch after {:?}", started.elapsed());
         let mut dashboard_retries = 0u8;
-        let _ = session.publish();
+        let _ = session.publish(&cable);
         let mut requested_mode = None;
         let mut next_debug_save = std::time::Instant::now();
         loop {
@@ -3509,7 +3548,7 @@ fn main() {
             let notice = if recovery { "BOOT RECOVERY" } else if dashboard_retries > 0 { "DASHBOARD RESTARTED" } else { "" };
             let launched_dashboard = Command::new(layout::dashboard()).current_dir("/usb")
                 .env("DIAMOND_MEDIA", media)
-                .env("DIAMOND_USB_MODE", session.mode_name())
+                .env("DIAMOND_USB_MODE", session.mode_name(&cable))
                 // Older dashboards on an independently updated app card
                 // accept this legacy hint; it only means a real PC session.
                 .env("DIAMOND_PC_MODE", if session.is_pc() { "1" } else { "0" })
@@ -3525,8 +3564,8 @@ fn main() {
                     let mut mode_request = None;
                     let mut retry_export = false;
                     if !shutting_down() && matches!(media, "SD" | "eMMC") {
-                        mode_request=cable.poll();
                         let selected = requested_mode.map_or(session, |(target, _)| target);
+                        mode_request=cable.poll(selected);
                         if let Some(target) = selected.request(&mut debug_enabled) {
                             retry_export = target.is_pc() && target == selected && !Path::new(DEBUG_PREFERENCE_PENDING).exists()
                                 && requested_mode.is_none() && !Path::new("/storage-exported").exists();
@@ -3559,12 +3598,12 @@ fn main() {
                         if target.is_pc() && selected.is_pc() && !retry_export {
                             if let Some((pending, _)) = requested_mode.as_mut() { *pending = target; }
                             else { session = target; }
-                            let _ = target.publish();
+                            let _ = target.publish(&cable);
                         } else if target != selected || retry_export {
                             cable.changing_descriptors();
                             let _ = fs::write("/storage-cancel", "1");
                             removable_stop.store(true, std::sync::atomic::Ordering::Release);
-                            let _ = target.publish();
+                            let _ = target.publish(&cable);
                             requested_mode = Some((target, Some(std::time::Instant::now() + Duration::from_secs(12))));
                         }
                     }
@@ -3576,8 +3615,8 @@ fn main() {
                             session = target;
                             cable.changing_descriptors();
                             peripheral = session != StorageSession::Standard;
-                            eprintln!("Diamond: applying USB mode {}", session.mode_name());
-                            let _ = session.publish();
+                            eprintln!("Diamond: applying USB mode {}", session.mode_name(&cable));
+                            let _ = session.publish(&cable);
                             let _ = fs::remove_file("/storage-cancel");
                             let _ = fs::remove_file("/storage-error");
                             storage = Some(storage_worker(device_name.clone(), session, local_share.take(), warm_recovery));

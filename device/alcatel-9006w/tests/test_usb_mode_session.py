@@ -31,7 +31,8 @@ class UsbModeSession(unittest.TestCase):
         self.acm = self.gadget / "diamond-9006w"
         self.acm.mkdir(parents=True)
         (self.acm / "UDC").write_text("fixture-udc\n")
-        (sys / "class/udc/fixture-udc").mkdir(parents=True)
+        self.link = sys / "class/udc/fixture-udc/state"
+        self.link.parent.mkdir(parents=True)
         self.power = sys / "class/power_supply/pm8916-usb/online"
         self.power.parent.mkdir(parents=True)
         self.power.write_text("1\n")
@@ -97,13 +98,27 @@ esac
                            .replace("RUN=/run\n", f"RUN={self.run}\n")
                            .replace("RUNTIME=/opt/diamond/runtime", f"RUNTIME={runtime}")
                            .replace("BB=/bin/busybox", f"BB={busybox}"))
-        diagnostic = (root / "supervisor.log").open("w+")
-        self.addCleanup(diagnostic.close)
+        self.fixture = fixture
         self.diag = root / "supervisor.log"
-        self.child = subprocess.Popen(["sh", str(fixture), "fixture-udc"], stderr=diagnostic,
+
+    def start(self, link="configured", power="1"):
+        if link is not None:
+            self.link.write_text(link + "\n")
+        self.power.write_text(power + "\n")
+        diagnostic = self.diag.open("w+")
+        self.addCleanup(diagnostic.close)
+        self.child = subprocess.Popen(["sh", str(self.fixture), "fixture-udc"], stderr=diagnostic,
                                       stdout=diagnostic, start_new_session=True)
         self.addCleanup(self.stop)
-        self.wait_for("diamond-usb-attachment", "1")
+        if link == "configured" and power == "1":
+            self.wait_for("diamond-usb-attachment", "1")
+
+    def wait_samples(self, count):
+        end = time.monotonic() + 4
+        before = len(self.lines("power-samples").splitlines())
+        while len(self.lines("power-samples").splitlines()) < before + count:
+            self.assertLess(time.monotonic(), end, self.diag.read_text())
+            time.sleep(0.01)
 
     def stop(self):
         (self.run / "diamond-shutdown").touch()
@@ -144,6 +159,7 @@ esac
         self.fail(f"expected {count} launches; saw {self.lines('pad-start')!r}")
 
     def test_gamepad_retries_same_protocol_then_falls_back_to_standard_not_pc(self):
+        self.start()
         self.request("1 gip")
         self.wait_for("diamond-usb-mode-state", "gip")
         for launch in (1, 2, 3):
@@ -157,6 +173,7 @@ esac
         self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
 
     def test_transient_power_report_does_not_reset_active_modes(self):
+        self.start()
         for mode in ("pc", "charge", "gip", "hid"):
             with self.subTest(mode=mode):
                 self.request(f"1 {mode}")
@@ -180,6 +197,7 @@ esac
                     self.assertFalse(self.pc.exists())
 
     def test_charge_only_ignores_stale_requests_and_rearms_on_cable_removal(self):
+        self.start()
         self.request("1 charge")
         self.wait_for("diamond-usb-mode-state", "charge")
         self.assertEqual("", (self.acm / "UDC").read_text().strip())
@@ -191,6 +209,56 @@ esac
         self.assertEqual("", self.lines("diamond-usb-attachment"))
         self.power.write_text("1\n")
         self.wait_for("diamond-usb-attachment", "2")
+        self.assertEqual("standard", self.lines("diamond-usb-mode-state"))
+
+    def test_wall_power_never_prompts_and_late_configuration_works(self):
+        self.start(link=None)
+        self.wait_for("diamond-usb-mode-state", "charge")
+        for state in ("not attached", "powered", "default", "addressed", "suspended", "unknown"):
+            self.link.write_text(state + "\n")
+            self.wait_samples(3)
+            self.assertEqual("", self.lines("diamond-usb-attachment"))
+            self.assertEqual("charge", self.lines("diamond-usb-mode-state"))
+        self.request("1 pc")
+        self.wait_for("diamond-usb-mode-request", "")
+        self.assertFalse(self.pc.exists())
+        self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
+        self.link.write_text("configured\n")
+        self.wait_for("diamond-usb-attachment", "1")
+        self.assertEqual("standard", self.lines("diamond-usb-mode-state"))
+
+    def test_no_incoming_power_even_with_stale_usb_state(self):
+        self.start(power="0")
+        self.wait_samples(4)
+        self.assertEqual("", self.lines("diamond-usb-attachment"))
+        self.assertEqual("standard", self.lines("diamond-usb-mode-state"))
+        self.link.write_text("powered\n")
+        self.power.write_text("1\n")
+        self.wait_for("diamond-usb-mode-state", "charge")
+        self.wait_samples(4)
+        self.assertEqual("", self.lines("diamond-usb-attachment"))
+        self.power.write_text("0\n")
+        self.wait_for("diamond-usb-mode-state", "standard")
+
+    def test_recheck_power_before_standard_and_preserve_session_on_reset(self):
+        self.start()
+        self.link.write_text("suspended\n")
+        self.wait_samples(11)
+        self.assertEqual("1", self.lines("diamond-usb-attachment"))
+        self.link.write_text("powered\n")
+        self.wait_samples(3)
+        self.assertEqual("1", self.lines("diamond-usb-attachment"))
+        self.link.write_text("configured\n")
+        self.request("1 gip")
+        self.wait_for("diamond-usb-mode-state", "gip")
+        self.link.write_text("not attached\n")
+        self.wait_samples(11)
+        self.assertEqual("gip", self.lines("diamond-usb-mode-state"))
+        self.request("1 standard")
+        self.wait_for("diamond-usb-mode-state", "charge")
+        self.assertEqual("", self.lines("diamond-usb-attachment"))
+        self.link.write_text("configured\n")
+        self.wait_for("diamond-usb-attachment", "1")
         self.assertEqual("standard", self.lines("diamond-usb-mode-state"))
 
 

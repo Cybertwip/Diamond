@@ -22,16 +22,20 @@ LOCAL=$RUN/diamond-usb-share
 PAD_HELPER=$RUNTIME/usr/bin/diamond-gamepad-usb
 UDC=${1:-}
 DEBUG_ALLOWED=${2:-none}
-MODE=standard
+MODE=
 PAD_PID=
 PAD_RECOVERIES=0
+POWERED=0
 ATTACHED=0
 TOKEN=0
+configured=0
+unconfigured=0
 LOCAL_OWNED=0
 umask 077
 
 case "$UDC" in ''|*[!a-zA-Z0-9_.:-]*) exit 2;; esac
 [ -d "/sys/class/udc/$UDC" ] && [ "$("$BB" cat "$ACM/UDC" 2>/dev/null)" = "$UDC" ] || exit 1
+LINK=/sys/class/udc/$UDC/state
 
 publish() { printf '%s\n' "$2" >"$1.tmp" && "$BB" mv "$1.tmp" "$1"; }
 error() { printf '[usb-mode] %s\n' "$*" >&2; publish "$ERROR" "$*"; }
@@ -165,16 +169,46 @@ recover_pad() {
         printf '[usb-mode] gamepad exited; retry %s in %s mode\n' "$PAD_RECOVERIES" "$stopping_mode" >&2
         if stop_pad && start_pad "$stopping_mode"; then return 0; fi
     done
-    error "USB gamepad unavailable after retry; restoring Standard Mode"
+    error "USB gamepad unavailable after retry"
     standard || error "USB gamepad cleanup incomplete"
+}
+# This board's ChipIdea port is peripheral-only. PM8916 reports incoming
+# power, while only a configured UDC proves a host selected a configuration.
+# Keep the discovery ACM bound for a late host. Explicit Charge Only, in
+# contrast, unbinds ACM and keeps its existing session until a real unplug.
+automatic_mode() {
+    if [ "$POWERED" = 0 ] && [ "$online" = 0 ]; then
+        idle=standard
+    elif [ "$POWERED" = 1 ] && [ "$online" = 1 ] && [ "$link" = configured ]; then
+        idle=standard
+    else
+        idle=charge
+    fi
+    if [ "$idle" = charge ] && [ "$ATTACHED" = 1 ]; then
+        ATTACHED=0
+        "$BB" rm -f "$ATTACH" "$REQ"
+    fi
+    if [ "$MODE" != "$idle" ]; then
+        MODE=$idle
+        publish "$STATE" "$MODE"
+    fi
+    if [ "$idle" = standard ] && [ "$POWERED" = 1 ] && [ "$ATTACHED" = 0 ] &&
+       [ "$configured" -ge 2 ]; then
+        publish "$ATTACH" "$TOKEN" && ATTACHED=1
+    fi
 }
 standard() {
     stop_debug && stop_pad && stop_pc || return 1
     current=$("$BB" cat "$ACM/UDC" 2>/dev/null) || return 1
     [ "$current" = "$UDC" ] || { [ -z "$current" ] && attr "$ACM/UDC" "$UDC"; } || return 1
-    MODE=standard
+    # Teardown can take seconds. Recheck both inputs before announcing a
+    # fallback, including after a helper failure or a cable change.
+    online=$("$BB" cat "$PWR" 2>/dev/null || :)
+    link=$("$BB" cat "$LINK" 2>/dev/null || :)
+    configured=0
+    unconfigured=0
     PAD_RECOVERIES=0
-    publish "$STATE" "$MODE"
+    automatic_mode
     attach_local || :
 }
 switch_mode() {
@@ -198,7 +232,6 @@ shutdown_modes() {
     if stop_debug && stop_pad && stop_pc && detach_local; then
         current=$("$BB" cat "$ACM/UDC" 2>/dev/null || :)
         [ -n "$current" ] || attr "$ACM/UDC" "$UDC" || :
-        publish "$STATE" standard
     else
         error "USB mode cleanup incomplete"
     fi
@@ -206,9 +239,8 @@ shutdown_modes() {
     "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$STATE" "$RUN/diamond-usb-debug-available"
 }
 trap 'shutdown_modes; exit 0' INT TERM HUP
-publish "$STATE" standard
 [ "$DEBUG_ALLOWED" != debug ] || publish "$RUN/diamond-usb-debug-available" enabled
-"$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$ERROR"
+"$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$ERROR" "$STATE"
 last=unknown
 stable=0
 local_checked=0
@@ -217,24 +249,45 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
     case "$online" in
         0|1)
             if [ "$online" = "$last" ]; then stable=$((stable+1)); else stable=1;last=$online;fi
-            # pm8916 supplies our only physical-attachment witness. Require
-            # nine low samples over at least two seconds before treating a
-            # power dip as unplug. Keep the existing quick attach edge.
+            # Require nine low samples over at least two seconds before
+            # treating a power dip as unplug, even for an unbound gadget.
             required=2
             [ "$online" = 1 ] || required=9
-            if [ "$stable" -ge "$required" ] && [ "$online" != "$ATTACHED" ]; then
-                ATTACHED=$online
+            if [ "$stable" -ge "$required" ] && [ "$online" != "$POWERED" ]; then
+                POWERED=$online
                 if [ "$online" = 1 ]; then
-                    TOKEN=$((TOKEN+1)); publish "$ATTACH" "$TOKEN"
+                    TOKEN=$((TOKEN+1))
                 else
+                    ATTACHED=0
                     "$BB" rm -f "$ATTACH" "$REQ"
-                    standard || error "Could not restore Standard Mode after cable removal"
+                    standard || error "Could not restore USB detection after cable removal"
                 fi
             fi;;
         *) last=unknown;stable=0;;
     esac
+    # Only the idle gadget participates in discovery. A host reset during a
+    # mode change must never withdraw a live disk or restart the gamepad.
+    if [ "$ATTACHED" = 0 ] || [ "$MODE" = standard ]; then
+        link=$("$BB" cat "$LINK" 2>/dev/null || :)
+        case "$online:$link" in
+            1:configured)
+                [ "$configured" -ge 2 ] || configured=$((configured+1))
+                unconfigured=0;;
+            1:suspended)
+                configured=0; unconfigured=0;;
+            1:*)
+                configured=0
+                [ "$unconfigured" -ge 9 ] || unconfigured=$((unconfigured+1));;
+            *) configured=0; unconfigured=0;;
+        esac
+        if [ "$ATTACHED" = 0 ] || [ "$unconfigured" -ge 9 ]; then
+            if [ "$online" = 1 ] || { [ "$POWERED" = 0 ] && [ "$online" = 0 ]; }; then
+                automatic_mode
+            fi
+        fi
+    fi
     if [ -n "$DEBUG_PID" ] && ! kill -0 "$DEBUG_PID" 2>/dev/null; then
-        error "USB Debug service stopped; restoring Standard Mode"
+        error "USB Debug service stopped"
         standard || error "USB Debug cleanup incomplete"
     fi
     if [ -n "$PAD_PID" ] && ! kill -0 "$PAD_PID" 2>/dev/null; then
@@ -250,13 +303,13 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
         requested=${request#* }
         if [ "$ATTACHED" = 1 ] && [ "$request_token" = "$TOKEN" ]; then
             if ! switch_mode "$requested"; then
-                error "USB mode $requested unavailable; restoring Standard Mode"
+                error "USB mode $requested unavailable"
                 standard || error "USB mode cleanup incomplete"
             fi
         fi
     fi
     # The USB console can start before the persistent storage service.
-    if [ "$local_checked" = 0 ] && [ "$MODE" = standard ] &&
+    if [ "$local_checked" = 0 ] && { [ "$MODE" = standard ] || [ "$ATTACHED" = 0 ]; } &&
        [ "$("$BB" cat "$RUN/diamond-storage-kind" 2>/dev/null)" = emmc ]; then
         local_checked=1
         attach_local || error "Public USB share unavailable"

@@ -205,6 +205,7 @@ def capture_hardware(entries: list[dict]) -> dict:
                     "native_policy": {"normal_target_microvolt": 4200000,
                                       "maximum_programmed_ibat_microamp": 450000,
                                       "host_usb_budget_required": True,
+                                      "powered_gadget_budget_microamp": 100000,
                                       "usb_input_current_measured_or_proven": False,
                                       "hardware_timer_minutes": 232,
                                       "software_timeout_includes_suspended_time": True,
