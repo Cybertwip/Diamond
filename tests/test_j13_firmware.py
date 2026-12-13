@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Exercise the offline J13 builders without a tablet or a vendor binary."""
+
+import gzip
+import importlib.util
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+
+J13 = Path(__file__).resolve().parents[1] / "device/joinet-j13"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, J13 / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ramdisk = load("build-initramfs")
+kernel = load("build-kernel")
+
+
+def executable(marker):
+    body = bytearray(256)
+    body[:7] = b"\x7fELF\x01\x01\x01"
+    struct.pack_into("<HHI", body, 16, 2, 40, 1)
+    struct.pack_into("<III", body, 24, 0x10001, 52, 0)
+    struct.pack_into("<IHHHH", body, 36, 0x05000400, 52, 32, 1, 0)
+    struct.pack_into("<8I", body, 52, 1, 0, 0x10000, 0x10000, len(body), len(body), 5, 4096)
+    body[100:100+len(marker)] = marker
+    return bytes(body)
+
+
+class RamdiskTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.stage = self.root / "stage"
+        self.stage.mkdir()
+        self.out = self.root / "output/initramfs.cpio.gz"
+        box = "\0" + "\0".join(ramdisk.APPLETS) + "\0"
+        (self.stage / "busybox").write_bytes(executable(box.encode()))
+        (self.stage / "diamond-target").write_bytes(executable(b"joinet-j13 watch-radio watch-touch"))
+        app = executable(b"Joinet J13")
+        (self.stage / "dashboard").write_bytes(app)
+        (self.stage / "dashboard.json").write_text(json.dumps({
+            "feature": "joinet-j13", "sha256": ramdisk.digest(app),
+        }))
+        validate = mock.patch.object(ramdisk.busybox, "validate_binary")
+        validate.start()
+        self.addCleanup(validate.stop)
+
+    def test_ram_only_deterministic_and_no_implicit_i2c_driver(self):
+        first = ramdisk.build(self.stage, self.out)
+        self.assertEqual(ramdisk.build(self.stage, self.out), first)
+        raw = gzip.decompress(self.out.read_bytes())
+        self.assertTrue(raw.startswith(b"070701"))
+        self.assertEqual(len(raw), first["expanded_size_bytes"])
+        self.assertIn(b"dev/console\0", raw)
+        self.assertTrue({"init", "sbin/diamond-target", "opt/diamond/bin/dashboard"} <= first["files"].keys())
+        self.assertNotIn("etc/j13-modules", first["files"])
+        self.assertNotIn("etc/j13-touch.axes", first["files"])
+        self.assertFalse(first["flash_enabled"])
+        self.assertIsNone(first["stock_boot_sha256"])
+
+    def test_fallback_requires_exclusive_selection_and_matching_helper(self):
+        files = {p: b for p, b, _ in ramdisk.entries(self.stage, touch_fallback=True)}
+        self.assertEqual(files["etc/j13-touch.axes"], b"0 2048 0 2048\n")
+        with self.assertRaisesRegex(ValueError, "native GSLX680"):
+            ramdisk.entries(self.stage, self.root, True)
+        (self.stage / "diamond-target").write_bytes(executable(b"joinet-j13 watch-radio"))
+        with self.assertRaisesRegex(ValueError, "optional GSLX680"):
+            ramdisk.entries(self.stage, touch_fallback=True)
+
+    def test_other_board_and_unverified_image_rejected(self):
+        (self.stage / "dashboard.json").write_text('{"feature":"alcatel-9006w"}')
+        with self.assertRaisesRegex(ValueError, "receipt"):
+            ramdisk.build(self.stage, self.out)
+        self.assertFalse(self.out.exists())
+        (self.root / "misc").mkdir()
+        (self.root / "misc/boot.img").write_bytes(b"different stock build")
+        with self.assertRaisesRegex(ValueError, "stock boot"):
+            ramdisk.stock_drivers(self.root)
+
+    def test_pinned_stock_modules_order_parameters_and_tampering(self):
+        stock = self.root / "stock"
+        modules = stock / "misc/modules"
+        modules.mkdir(parents=True)
+        profile_dir = self.root / "board/kernel"
+        profile_dir.mkdir(parents=True)
+        header = b"\x7fELF\x01\x01\x01".ljust(16, b"\0") + b"\x01\x00\x28\x00"
+        profile = {"kernel_version": "Linux test", "vermagic": "test", "modules": [], "resources": {}}
+        for filename, dep in (("asoc_de.ko", b""), ("asoc_fb.ko", b"asoc_de"), ("camera_gc0309.ko", b"")):
+            data = header + b"\0vermagic=test\0depends=" + dep + b"\0"
+            (modules / filename).write_bytes(data)
+            profile["modules"].append({"file": filename, "sha256": ramdisk.digest(data)})
+        profile["modules"][-1]["parameter"] = "camera_front_back=3"
+        (modules / "nanddisk.ko").write_bytes(b"unselected")
+        template = b"Android boot image fixture\nLinux test"
+        (stock / "misc/boot.img").write_bytes(template)
+        manifest = profile_dir / "stock.json"
+        manifest.write_text(json.dumps(profile))
+        with mock.patch.object(ramdisk, "HERE", profile_dir.parent), mock.patch.dict(
+                ramdisk.BOARD["boot"], {"stock_boot_sha256": ramdisk.digest(template)}):
+            drivers = ramdisk.stock_drivers(stock)
+            self.assertNotIn("misc/modules/nanddisk.ko", drivers)
+            self.assertEqual(drivers["etc/j13-modules"].splitlines(), [
+                b"/misc/modules/asoc_de.ko", b"/misc/modules/asoc_fb.ko",
+                b"/misc/modules/camera_gc0309.ko camera_front_back=3"])
+            profile["modules"].reverse()
+            manifest.write_text(json.dumps(profile))
+            with self.assertRaisesRegex(ValueError, "dependency"):
+                ramdisk.stock_drivers(stock)
+            (modules / "camera_gc0309.ko").write_bytes(b"damaged")
+            with self.assertRaisesRegex(ValueError, "module hash"):
+                ramdisk.stock_drivers(stock)
+
+    def test_stock_profile_and_init(self):
+        profile = json.loads((J13 / "kernel/stock.json").read_text())
+        names = {m["file"] for m in profile["modules"]}
+        self.assertTrue({"asoc_fb.ko", "ctp_gslX680.ko", "gsensor_mc3230.ko", "atc260x_power.ko",
+                         "camera_gc0309.ko", "wlan_8703bs.ko"} <= names)
+        self.assertFalse(names & {"mmc_block.ko", "miscinfos.ko", "g_android.ko", "adfu_udc.ko"})
+        self.assertFalse(any("nand" in name for name in names))
+        init = J13 / "runtime/init"
+        subprocess.run(["sh", "-n", init], check=True)
+        text = init.read_text()
+        self.assertLess(text.index("/proc/version"), text.index("insmod"))
+        self.assertNotIn("/dev/act", text)
+
+    def test_pixi_standalone_build_does_not_require_j13_files(self):
+        self.assertNotIn(J13 / "tablet.rs", ramdisk.ui.input_files())
+        self.assertIn(J13 / "tablet.rs", ramdisk.ui.input_files("joinet-j13"))
+
+
+class KernelTests(unittest.TestCase):
+    base = "CONFIG_ARM=y\nCONFIG_CPU_V7=y\nCONFIG_ARCH_LEOPARD=y\nCONFIG_MACH_LEOPARD_EVB=y\n"
+
+    def test_preserves_bsp_and_checks_required_symbols(self):
+        config, required = kernel.merge(self.base + "CONFIG_LOCALVERSION=\"+\"\n", Path("/tmp/test.cpio"), True)
+        self.assertIn('CONFIG_LOCALVERSION="+"', config)
+        self.assertIn("CONFIG_INPUT_UINPUT=y", config)
+        self.assertIn("CONFIG_INPUT_EVDEV=y", config)
+        self.assertIn("CONFIG_MACH_LEOPARD_EVB=y", config)
+        kernel.verify_config(config, required)
+        with self.assertRaisesRegex(ValueError, "CONFIG_ARM"):
+            kernel.verify_config(config.replace("CONFIG_ARM=y", "CONFIG_ARM=n"), required)
+        for config in (self.base + "CONFIG_ARM64=y\n", "CONFIG_ARM=y\nCONFIG_CPU_V7=y\n"):
+            with self.assertRaises(ValueError):
+                kernel.merge(config, Path("/tmp/test.cpio"))
+
+    def test_arm32_zimage_bounds(self):
+        image = bytearray(128)
+        struct.pack_into("<III", image, 0x24, 0x016F2818, 0, len(image))
+        kernel.verify_image(image)
+        with self.assertRaisesRegex(ValueError, "header"):
+            kernel.verify_image(image[:-1])
+
+
+if __name__ == "__main__":
+    unittest.main()
