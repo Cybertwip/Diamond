@@ -191,9 +191,21 @@ impl Layout {
             if used & bits != 0 { return Err(invalid("overlapping framebuffer color channels")); }
             used |= bits;
         }
+        // The stock J13 display engine scans red and blue in the opposite
+        // order to act_fb's bitfields. Correct only the CPU packing layout,
+        // leaving the driver's mode and the shared renderer untouched.
+        let mut red = var.red;
+        let mut blue = var.blue;
+        if cfg!(feature = "joinet-j13") && fix.id.starts_with(b"act_fb\0")
+            && (var.xres, var.yres, var.bits_per_pixel) == (1024, 600, 32)
+            && (red.length, var.green.length, blue.length) == (8, 8, 8)
+            && matches!((red.offset, var.green.offset, blue.offset), (0, 8, 16) | (16, 8, 0))
+        {
+            std::mem::swap(&mut red, &mut blue);
+        }
         Ok(Self { width: var.xres as usize, height: var.yres as usize, stride, bytes_per_pixel,
             xoffset: var.xoffset as usize, yoffset: var.yoffset as usize, mapped_len,
-            red: var.red, green: var.green, blue: var.blue, alpha: var.transp })
+            red, green: var.green, blue, alpha: var.transp })
     }
 
     fn pack(&self, rgb: u32) -> u32 {
@@ -554,6 +566,42 @@ mod tests {
          FixInfo { line_length: 2432, smem_len: 2432 * 2048, visual: 2, ..FixInfo::default() })
     }
 
+    #[test]
+    fn only_j13_act_fb_swaps_red_and_blue_for_both_landscapes() {
+        let (mut var, mut fix) = fixture();
+        var.xres = 1024;
+        var.yres = 600;
+        var.xres_virtual = 1024;
+        var.yres_virtual = 1800;
+        fix.line_length = 4096;
+        fix.smem_len = fix.line_length * var.yres_virtual;
+        let mut source = vec![0; 1024 * 600 * 4];
+        // Blue Windows pane, green, white and red in the renderer's 0x00RRGGBB.
+        let colors = [0x209cf0u32, 0x00ff00, 0xffffff, 0xff0000];
+        for (pixel, color) in source.chunks_exact_mut(4).zip(colors) {
+            pixel.copy_from_slice(&color.to_le_bytes());
+        }
+        for driver in [b"act_fb", b"drm_fb"] {
+            fix.id[..6].copy_from_slice(driver);
+            let layout = Layout::validate(&var, &fix).unwrap();
+            let mut target = vec![0; layout.mapped_len];
+            for rotation in [Rotation::R0, Rotation::R180] {
+                layout.copy_rgb_region(&mut target, &source, rotation, (0, 0, 4, 1)).unwrap();
+                for (x, color) in colors.iter().enumerate() {
+                    let (px, py) = rotation.to_physical(x, 0, 1024, 600);
+                    let start = py * layout.stride + px * 4;
+                    let [b, g, r, _] = color.to_le_bytes();
+                    let expected = if cfg!(feature = "joinet-j13") && driver == b"act_fb" {
+                        [b, g, r, 255]
+                    } else {
+                        [r, g, b, 255]
+                    };
+                    assert_eq!(&target[start..start + 4], &expected);
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "joinet-j13")]
     #[test]
     fn j13_act_fb_preserves_the_selected_page_in_a_triple_buffer() {
@@ -562,6 +610,7 @@ mod tests {
         var.yres = 600;
         var.xres_virtual = 1024;
         var.yres_virtual = 1800;
+        fix.id[..6].copy_from_slice(b"act_fb");
         fix.line_length = 4096;
         fix.smem_len = fix.line_length * var.yres_virtual;
         for yoffset in [0, 600, 1200] {

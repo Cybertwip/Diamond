@@ -54,6 +54,8 @@ def make_splash():
             raise ValueError("expected the shared 1024x600 landscape RGB splash")
         # The J13 bootloader scans boot_pic.bin in native panel order.
         # Match the dashboard's initial landscape side before sensors start.
+        # The bootloader expects RGBA. The act_fb channel swap only applies
+        # after Linux takes over the display.
         pixels = image.transpose(Image.Transpose.ROTATE_180).convert("RGBA").tobytes()
     data = bytearray(SPLASH_BYTES)
     struct.pack_into("<8I", data, 0, 0, WIDTH, HEIGHT, 4, SPLASH_BYTES, 0, 0, 0)

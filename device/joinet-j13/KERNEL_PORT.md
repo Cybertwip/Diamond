@@ -7,8 +7,9 @@ Diamond reuses the Pixi 7 touch dashboard and packages the J13's own Linux
 and has no appended DTB.
 
 The owner confirmed dashboard boot, automatic landscape flips and custom splash
-display on the tablet. The corrected splash orientation, apps and stock restore
-still need hardware tests.
+display on the tablet. The bootloader takes RGBA splash pixels. The Linux
+dashboard corrects the red and blue channels on act_fb. Apps and stock
+restore still need hardware tests.
 See the [short flash guide](../../docs/build-and-flash.md#joinet-j13).
 
 ## Build from the tablet
@@ -39,7 +40,7 @@ the previous package.
 | --- | --- |
 | `boot.img` | Stock ARM kernel with a new Diamond ramdisk. Includes BusyBox, drivers and the touch dashboard. The intended file is `/misc/boot.img`. |
 | `diamond-apps.img` | Read-only Linux 3.4-compatible ext4 loop image for `/data/diamond/diamond-apps.img`. The Pixi system partition layout does not apply. |
-| `splash.img` | Shared 1024 × 600 art rotated 180° for the dashboard's starting position. The J13 `/misc/boot_pic.bin` layout uses a 32-byte header, four-byte pixels, sector padding and an additive checksum. |
+| `splash.img` | Shared 1024 × 600 art rotated 180° for the dashboard's starting position. The J13 `/misc/boot_pic.bin` layout uses a 32-byte header, RGBA pixels, sector padding and an additive checksum. |
 | `release.json`, `SHA256SUMS`, `firmware-version.txt` | File destinations, integrity hashes, hardware verification status and version |
 
 Use `make joinet-j13 J13_APPS=0` to publish a smaller boot and splash
@@ -165,7 +166,7 @@ selected modules. The Android startup scripts are never executed.
 
 | Subsystem | J13 behavior |
 | --- | --- |
-| Display | Load the Actions display engine, backlight, LCD and framebuffer in stock order. Query fb0 for color channels and offsets. The observed act_fb mode is 1024 × 600, 32 bits per pixel, 4096 bytes per line and 1800 virtual lines. Render by CPU and use act_pwm_backlight for brightness. |
+| Display | Load the Actions display engine, backlight, LCD and framebuffer in stock order. The observed act_fb mode is 1024 × 600, 32 bits per pixel, 4096 bytes per line and 1800 virtual lines. In this mode the CPU renderer swaps the reported red and blue channels because the blue Windows icon appeared yellow. Brightness uses act_pwm_backlight. |
 | Touch and keys | Use the native GSLX680 module on I²C 1, address 0x40. The captured evdev interface has ten slots and both axes span 0–2048. The driver owns the board XML transform. Diamond maps evdev to the active framebuffer and offers first-use calibration. Use the ATC260x keypad and on/off switch for hardware controls. |
 | Motion | The MC3230 reports X near +60 in normal landscape. The dashboard starts at 180° for positive X and flips to 0° for negative X after a stable half-second. Portrait and flat positions hold the current side. Use Landscape Side for manual control. |
 | Power and audio | Load ATC260x power, gauge, clock, codec, sound and headset modules. Report the kernel's measured battery capacity and available audio nodes. Stock Android exposed no ALSA cards, so no mixer gains are programmed. |
