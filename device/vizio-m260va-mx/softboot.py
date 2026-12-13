@@ -64,7 +64,7 @@ def fat16(package):
     return disk
 
 
-def inputs(offline, local):
+def inputs(offline, local, extra=()):
     if not local:
         return {name: fetch(name, offline) for name in HASHES}, {"sources": HASHES}
     manifest = json.loads((KERNEL_STAGE / "manifest.json").read_text())
@@ -72,13 +72,26 @@ def inputs(offline, local):
             manifest.get("cpu") != "arm926" or manifest.get("flashable") is not False):
         raise ValueError("Build the ARM926 kernel first with make vizio-kernel")
     files = {}
-    for name in HASHES:
+    for name in (*HASHES, *extra):
         data = (KERNEL_STAGE / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != manifest["sha256"].get(name):
             raise ValueError(f"{name} differs from the MT5387 build")
         files[name] = data
     return files, {"sources": manifest["sha256"], "linux": manifest["version"],
                    "commit": manifest["commit"]}
+
+
+def prepare_versatile(dt, original, rd_start, rd_size):
+    dt.write_bytes(original)
+    nodes = subprocess.check_output(["fdtget", "-l", dt, "/"], text=True).splitlines()
+    memory = [name for name in nodes if name in ("memory", "memory@0")]
+    if len(memory) != 1:
+        raise ValueError("Expected a single Versatile RAM node")
+    port.run(dt.parent, "fdtput", "-t", "x", dt, "/" + memory[0], "reg", "0", "4000000")
+    port.run(dt.parent, "fdtput", "-t", "s", dt, "/chosen", "bootargs",
+             "console=ttyAMA0,115200 rdinit=/init panic=-1")
+    for field, address in (("start", rd_start), ("end", rd_start + rd_size)):
+        port.run(dt.parent, "fdtput", "-t", "x", dt, "/chosen", "linux,initrd-" + field, f"{address:x}")
 
 
 def build(offline, local):
@@ -95,16 +108,7 @@ def build(offline, local):
         link = ["-nostdlib", "-Wl,--build-id=none,-z,noexecstack,--gc-sections"]
         ramdisk = diagnostic_initramfs(qemu=True)
         dt = folder / "versatile-pb.dtb"
-        dt.write_bytes(pieces[dt.name])
-        nodes = subprocess.check_output(["fdtget", "-l", dt, "/"], text=True).splitlines()
-        memory = [name for name in nodes if name in ("memory", "memory@0")]
-        if len(memory) != 1:
-            raise ValueError("Expected a single Versatile RAM node")
-        run("fdtput", "-t", "x", dt, "/" + memory[0], "reg", "0", "4000000")
-        run("fdtput", "-t", "s", dt, "/chosen", "bootargs",
-            "console=ttyAMA0,115200 rdinit=/init panic=-1")
-        run("fdtput", "-t", "x", dt, "/chosen", "linux,initrd-start", "3000000")
-        run("fdtput", "-t", "x", dt, "/chosen", "linux,initrd-end", f"{0x3000000+len(ramdisk):x}")
+        prepare_versatile(dt, pieces[dt.name], 0x03000000, len(ramdisk))
         payload = update.linux_payload(pieces["zImage"], dt.read_bytes(), ramdisk)
         key, public = port.test_key(folder)
         files = {}
@@ -131,7 +135,7 @@ CASES = {
 SCHEMA = "diamond.tv.linux-ram.v3"
 
 
-def drive_menu(proc, folder, path, prompt):
+def drive_menu(proc, folder, path, prompt, stop_at_init=False):
     log = path / "serial.log"
 
     def wait_for(marker, offset=0):
@@ -170,11 +174,18 @@ def drive_menu(proc, folder, path, prompt):
             press("ret", prompt)
             qmp(stream, "screendump", filename=str(path / "confirmation.ppm"))
             press("ret")
+            if stop_at_init:
+                wait_for("Diamond Linux PID 1 ready, kernel ")
+                qmp(stream, "quit")
     proc.wait(timeout=65)
 
 
-def boot(files, name, interactive=False):
-    prompt, marker, path = CASES[name]
+def boot(files, name, interactive=False, *, verify_tv=False):
+    if verify_tv:
+        prompt = "OK   Run Linux in RAM"
+        marker, path = "MT5387 RAM handoff prepared", REPORT / "signed"
+    else:
+        prompt, marker, path = CASES[name]
     path.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="diamond-tv-") as tmp:
         folder = Path(tmp)
@@ -196,7 +207,7 @@ def boot(files, name, interactive=False):
             proc = subprocess.Popen([*cmd, "-display", "none", "-qmp", "unix:control.sock,server=on,wait=off"],
                                     cwd=folder, stdout=output, stderr=subprocess.STDOUT)
             try:
-                drive_menu(proc, folder, path, prompt)
+                drive_menu(proc, folder, path, prompt, stop_at_init=verify_tv)
             finally:
                 if proc.poll() is None:
                     proc.kill()
