@@ -7,6 +7,8 @@ struct tv_inputs {
     enum tv_source active, hdmi_mux;
     enum tv_presence hdmi1, hdmi2, tuner_lock;
     enum tv_tuner_model tuner;
+    struct tv_av_status av;
+    struct tv_hdmi_status rx;
 };
 
 void board_inputs(struct tv_inputs *out);

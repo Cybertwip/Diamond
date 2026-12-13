@@ -12,7 +12,10 @@ static enum tv_source simulated_input = TV_HDMI1;
 
 void board_inputs(struct tv_inputs *out) {
     *out = (struct tv_inputs){.active = simulated_input, .hdmi1 = TV_PRESENT, .hdmi2 = TV_ABSENT,
+        .av = {TV_PRESENT, TV_PRESENT, TV_ABSENT, TV_PRESENT, 32},
         .hdmi_mux = simulated_input == TV_HDMI2 ? TV_HDMI2 : TV_HDMI1};
+    if (simulated_input == TV_HDMI1)
+        out->rx = (struct tv_hdmi_status){TV_PRESENT, TV_PRESENT, TV_ABSENT, 1280, 720};
 }
 
 int board_select(enum tv_source source) {

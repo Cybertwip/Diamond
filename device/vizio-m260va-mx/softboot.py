@@ -41,7 +41,7 @@ def fetch(name, offline):
 
 
 def fat16(package):
-    """Model the USB block device at the sector boundary, in memory only."""
+    """Build a disposable FAT16 image for a read-only QEMU USB drive."""
     if not 0 < len(package) <= 4 << 20:
         raise ValueError("Trial image exceeds QEMU staging area")
     disk = bytearray(16384*512)
@@ -92,12 +92,13 @@ def build(offline):
         run(*cc, "-c", *port.CRYPTO)
         run(*cc, *port.CHECKS, *link, "-T", HERE / "virtual.ld", HERE / "start.S",
             HERE / "ram_boot.c", HERE / "linux_jump.S", HERE / "usb_fat.c", HERE / "usb_update.c",
+            HERE / "usb_storage.c", HERE / "versatile_usb.c",
             *sorted(folder.glob("*.o")), "-lc", "-lgcc", "-lnosys", "-o", "handoff.elf")
         files["handoff.elf"] = (folder / "handoff.elf").read_bytes()
         publish(PACKAGE, files, {"schema": "diamond.tv.linux-ram.v2", "flashable": False,
                                  "machine": "versatilepb", "board": "qemu-versatile",
                                  "cpu": "arm926", "ram_mib": 64, "sources": HASHES,
-                                 "signing": "ephemeral test key", "media": "FAT16 in RAM"})
+                                 "signing": "ephemeral test key", "media": "USB mass storage FAT16"})
         return files
 
 
@@ -110,7 +111,9 @@ def boot(offline):
         cmd = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", "64",
                "-nodefaults", "-no-reboot", "-display", "none", "-nic", "none", "-audio", "none",
                "-monitor", "none", "-serial", "stdio", "-kernel", "handoff.elf",
-               "-device", "loader,file=media.fat,addr=0x01000000,force-raw=on"]
+               "-device", "pci-ohci,id=hc,addr=0xc",
+               "-drive", "file=media.fat,format=raw,if=none,id=stick,readonly=on",
+               "-device", "usb-storage,bus=hc.0,port=1,drive=stick"]
         for name, marker, path in [
             ("boot-test.ctw", "Linux RAM package verified, no writes", REPORT),
             ("upgrade-test.ctw", "Linux test update verified in inactive RAM bank", REPORT / "trial"),
@@ -121,7 +124,7 @@ def boot(offline):
             with log.open("wb") as output:
                 subprocess.run(cmd, cwd=folder, stdout=output, stderr=subprocess.STDOUT, timeout=65, check=True)
             serial = log.read_text(errors="replace")
-            for expected in (marker, "Diamond RAM boot -> Linux ARMv5", "Linux version ",
+            for expected in ("USB mass storage ready", marker, "Diamond RAM boot -> Linux ARMv5", "Linux version ",
                              "Diamond Linux PID 1 ready, kernel "):
                 line = next((s for s in serial.splitlines() if expected in s), None)
                 if not line:

@@ -20,9 +20,9 @@ static void test_keys(void) {
         enum tv_button button;
         enum key key;
     } cases[] = {
-        {  9, 63, TV_BUTTON_POWER, NONE },
+        {  9, 63, TV_BUTTON_POWER, POWER_KEY },
         { 24, 63, TV_BUTTON_MENU, SELECT },
-        { 39, 63, TV_BUTTON_INPUT, BACK },
+        { 39, 63, TV_BUTTON_INPUT, INPUT_KEY },
         { 63, 51, TV_BUTTON_CH_UP, LEFT },
         { 63, 37, TV_BUTTON_CH_DOWN, RIGHT },
         { 63, 22, TV_BUTTON_VOL_UP, RIGHT },
@@ -69,6 +69,97 @@ static void test_keys(void) {
     assert(sample(&s, 200000, 24, 63) == TV_BUTTON_MENU);
 }
 
+static void test_refresh(void) {
+    struct tv_buttons keys = {0};
+    uint32_t regs[0x400 / 4] = {0}, saved[0x400 / 4];
+    uint32_t *a = &regs[0x374 / 4], *b = &regs[0x384 / 4];
+    *a = 0x1ff;
+    *b = 0x2ff;
+    regs[0x304 / 4] = 1;
+    memcpy(saved, regs, sizeof(regs));
+    assert(tv_buttons_refresh(&keys, regs, 0) == TV_BUTTON_NONE);
+    assert(!memcmp(regs, saved, sizeof(regs)) && !keys.converting);
+    regs[0x304 / 4] = 0x19;
+    regs[0x380 / 4] = 34;
+    memcpy(saved, regs, sizeof(regs));
+    assert(tv_buttons_poll(&keys, regs, 0) == TV_BUTTON_NONE);
+    assert(!memcmp(regs, saved, sizeof(regs))); /* Default path never writes */
+    assert(tv_buttons_refresh(&keys, regs, UINT32_MAX - 49) == TV_BUTTON_NONE);
+    saved[0x374 / 4] = 0x1c0;
+    saved[0x384 / 4] = 0x2c0;
+    assert(!memcmp(regs, saved, sizeof(regs))); /* Upper bits and ADC 3 preserved */
+    *a |= 63;
+    *b |= 63;
+    assert(tv_buttons_refresh(&keys, regs, 34) == TV_BUTTON_NONE && *a == 0x1ff);
+    assert(tv_buttons_refresh(&keys, regs, 35) == TV_BUTTON_NONE && *a == 0x1c0);
+    *a |= 63;
+    *b |= 63;
+    assert(tv_buttons_refresh(&keys, regs, 30035) == TV_BUTTON_NONE && keys.armed);
+    *a |= 39;
+    *b |= 63;
+    assert(tv_buttons_refresh(&keys, regs, 40035) == TV_BUTTON_NONE);
+    *a |= 39;
+    *b |= 63;
+    assert(tv_buttons_refresh(&keys, regs, 260035) == TV_BUTTON_INPUT); /* Slow redraw */
+    *a |= 63;
+    *b |= 63;
+    assert(tv_buttons_refresh(&keys, regs, 270035) == TV_BUTTON_NONE);
+    *a |= 63;
+    *b |= 63;
+    assert(tv_buttons_refresh(&keys, regs, 300035) == TV_BUTTON_NONE && keys.armed);
+    *a |= 24;
+    assert(tv_buttons_refresh(&keys, regs, 310035) == TV_BUTTON_NONE && *a == 0x1d8);
+    assert(tv_buttons_refresh(&keys, regs, 400035) == TV_BUTTON_NONE && !keys.armed);
+    assert(!memcmp(regs, saved, sizeof(regs))); /* Stuck ADC 4 timed out */
+    *a |= 24;
+    *b |= 63;
+    assert(tv_buttons_refresh(&keys, regs, 410035) == TV_BUTTON_NONE);
+    *a |= 24;
+    *b |= 63;
+    assert(tv_buttons_refresh(&keys, regs, 440035) == TV_BUTTON_NONE);
+    *a |= 63;
+    *b |= 63;
+    assert(tv_buttons_refresh(&keys, regs, 450035) == TV_BUTTON_NONE);
+    *a |= 63;
+    *b |= 63;
+    assert(tv_buttons_refresh(&keys, regs, 480035) == TV_BUTTON_NONE && keys.armed);
+    *a |= 24;
+    *b |= 63;
+    assert(tv_buttons_refresh(&keys, regs, 490035) == TV_BUTTON_NONE);
+    *a |= 24;
+    *b |= 63;
+    assert(tv_buttons_refresh(&keys, regs, 990035) == TV_BUTTON_NONE && !keys.armed);
+    assert(tv_buttons_refresh(&keys, NULL, 1000035) == TV_BUTTON_NONE && !keys.converting);
+}
+
+static void test_av(void) {
+    struct tv_av_status av = tv_av_read(NULL, NULL);
+    assert(av.ambient_adc < 0 && av.headphones == TV_UNKNOWN);
+    uint32_t ckgen[0x130 / 4] = {0};
+    uint32_t panel[0x400 / 4] = {0};
+    ckgen[0x118 / 4] = (1u << 17) | (1u << 15);
+    ckgen[0x108 / 4] = 1u << 15;
+    ckgen[0x124 / 4] = 1u << 17;
+    panel[0x80 / 4] = panel[0x84 / 4] = 8;
+    panel[0x304 / 4] = 8;
+    panel[0x380 / 4] = 0x80 | 35;
+    av = tv_av_read(ckgen, panel);
+    assert(av.lvds_power == TV_PRESENT && av.backlight == TV_PRESENT);
+    assert(av.headphones == TV_ABSENT && av.amp_gate == TV_PRESENT && av.ambient_adc == 35);
+    ckgen[0x108 / 4] = 1u << 17;
+    ckgen[0x124 / 4] = 0;
+    panel[0x84 / 4] = panel[0x304 / 4] = 0;
+    av = tv_av_read(ckgen, panel);
+    assert(av.lvds_power == TV_ABSENT && av.backlight == TV_ABSENT);
+    assert(av.headphones == TV_PRESENT && av.amp_gate == TV_ABSENT && av.ambient_adc == -1);
+    panel[0xb4 / 4] = 1u << 14;
+    ckgen[2] = 0x80000001;
+    ckgen[0x118 / 4] = 1u << 15;
+    av = tv_av_read(ckgen, panel);
+    assert(av.amp_gate == TV_UNKNOWN && av.headphones == TV_UNKNOWN);
+    assert(av.lvds_power == TV_UNKNOWN && av.backlight == TV_UNKNOWN);
+}
+
 static void test_inputs(void) {
     const enum tv_source rotation[] = {
         TV_RF, TV_COMPOSITE, TV_COMPONENT, TV_HDMI1, TV_HDMI2, TV_RGB, TV_PHOTO, TV_RF
@@ -112,6 +203,32 @@ static void test_inputs(void) {
     ckgen[1] = 0;
     ckgen[0x100 / 4] |= 0x20;
     assert(tv_hdmi_selected(ckgen) == TV_SOURCE_UNKNOWN);
+}
+
+static void test_receiver(void) {
+    uint32_t rx[0x58 / 4] = {0};
+    rx[0x4c / 4] = (1280u << 16) | 34;
+    rx[0x50 / 4] = 0xf000 | 720;
+    assert(tv_hdmi_read(NULL).clock == TV_UNKNOWN);
+    rx[0x04 / 4] = UINT32_MAX;
+    assert(tv_hdmi_read(rx).sync == TV_UNKNOWN);
+    rx[0x04 / 4] = 0x20000;
+    struct tv_hdmi_status status = tv_hdmi_read(rx);
+    assert(status.clock == TV_PRESENT && status.sync == TV_ABSENT);
+    assert(!status.pixels && !status.lines && status.interlaced == TV_UNKNOWN);
+    rx[0x04 / 4] = 0x30000;
+    status = tv_hdmi_read(rx);
+    assert(status.sync == TV_PRESENT && status.interlaced == TV_ABSENT);
+    assert(status.pixels == 1280 && status.lines == 720);
+    rx[0x08 / 4] = 0x10;
+    rx[0x4c / 4] = 960u << 16;
+    rx[0x50 / 4] = 540;
+    rx[0x54 / 4] = 0x400;
+    status = tv_hdmi_read(rx);
+    assert(status.pixels == 1920 && status.lines == 540 && status.interlaced == TV_PRESENT);
+    rx[0x04 / 4] = 0x10000;
+    status = tv_hdmi_read(rx);
+    assert(status.clock == TV_ABSENT && !status.lines && !status.pixels);
 }
 
 struct bus {
@@ -167,8 +284,11 @@ static void test_tuner(void) {
 
 int main(void) {
     test_keys();
+    test_refresh();
+    test_av();
     test_inputs();
+    test_receiver();
     test_tuner();
-    puts("Vizio key ladders, source cycle, HDMI GPIO and tuner PLL tests passed");
+    puts("Vizio buttons, A/V controls, source cycle, HDMI GPIO, receiver and tuner PLL tests passed");
     return 0;
 }

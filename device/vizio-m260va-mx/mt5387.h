@@ -37,6 +37,9 @@ struct tv_services {
     void *context;
     const struct tv_upgrade *upgrade;
     const struct tv_tuner *tuner;
+    volatile uint32_t *exclusive_key_adc; /* NULL leaves the keypad read-only. */
+    /* Return NULL when the HDMI block is powered down or inaccessible. */
+    const volatile uint32_t *(*enabled_receiver)(void *context);
     enum tv_source (*active_source)(void *context);
     int (*select_source)(void *context, enum tv_source source);
     int (*standby)(void *context);

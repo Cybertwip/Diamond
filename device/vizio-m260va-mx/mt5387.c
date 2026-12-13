@@ -103,8 +103,10 @@ enum key mt5387_read_key(struct mt5387 *tv) {
         (((code >> 16) ^ (code >> 24)) & 255) != 255) return NONE;
     enum key key;
     switch ((code >> 16) & 255) {
-    case 0x45: case 0x47: key = LEFT; break;
-    case 0x46: case 0x48: key = RIGHT; break;
+    case 0x00: case 0x03: case 0x45: case 0x47: key = LEFT; break;
+    case 0x01: case 0x02: case 0x46: case 0x48: key = RIGHT; break;
+    case 0x08: key = POWER_KEY; break;
+    case 0x2f: key = INPUT_KEY; break;
     case 0x43: case 0x44: key = SELECT; break; /* Menu or OK */
     case 0x49: case 0x4a: key = BACK; break;   /* Exit or Back */
     default: return NONE;
@@ -138,20 +140,24 @@ int mt5387_start(const struct tv_osd *arena, uint32_t timer_hz, const struct tv_
 }
 
 enum key board_key(void) {
-    enum tv_button button = tv_buttons_poll(&keys, pdwnc, tv.timer.micros);
+    enum tv_button button = services && services->exclusive_key_adc ?
+                            tv_buttons_refresh(&keys, services->exclusive_key_adc, tv.timer.micros) :
+                            tv_buttons_poll(&keys, pdwnc, tv.timer.micros);
     enum key remote = mt5387_read_key(&tv);
-    if (button == TV_BUTTON_POWER) return POWER_KEY;
-    if (button == TV_BUTTON_INPUT) return INPUT_KEY;
     enum key local = tv_button_key(button);
     return local != NONE ? local : remote;
 }
 
 void board_inputs(struct tv_inputs *out) {
     const struct tv_tuner *tuner = services ? services->tuner : NULL;
+    const volatile uint32_t *ckgen = (const volatile uint32_t *)TV_CKGEN;
+    const volatile uint32_t *rx = services && services->enabled_receiver ?
+                                  services->enabled_receiver(services->context) : NULL;
     *out = (struct tv_inputs){
         .active = services && services->active_source ?
                   services->active_source(services->context) : TV_SOURCE_UNKNOWN,
-        .hdmi_mux = tv_hdmi_selected((const volatile uint32_t *)TV_CKGEN),
+        .hdmi_mux = tv_hdmi_selected(ckgen),
+        .av = tv_av_read(ckgen, pdwnc), .rx = tv_hdmi_read(rx),
         .hdmi1 = tv_hdmi_power(pdwnc, TV_HDMI1),
         .hdmi2 = tv_hdmi_power(pdwnc, TV_HDMI2),
         .tuner_lock = tv_tuner_pll_lock(tuner),

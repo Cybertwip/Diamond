@@ -229,7 +229,49 @@ static void system_info(unsigned now, const char *update) {
         rect(88,239+50*i,848,1,0x252e38);
     }
     text(88,480,update,2,MINT);
-    text(88,516,"Back   Home",2,MUTED);
+    text(88,516,"Arrows   Hardware      Back   Home",2,MUTED);
+}
+
+static const char *state(enum tv_presence present) {
+    return present == TV_PRESENT ? "Yes" : present == TV_ABSENT ? "No" : "Unknown";
+}
+
+static char *decimal(char *dst, unsigned value) {
+    if (value >= 10) dst = decimal(dst, value/10);
+    *dst++ = '0' + value%10;
+    *dst = 0;
+    return dst;
+}
+
+static void hardware_status(unsigned now) {
+    struct tv_inputs info;
+    board_inputs(&info);
+    char size[24] = "Unknown", ambient[12] = "Unknown";
+    if (info.rx.pixels && info.rx.lines) {
+        char *end = decimal(size, info.rx.pixels);
+        *end++ = 'x';
+        decimal(end, info.rx.lines);
+    }
+    if (info.av.ambient_adc >= 0) decimal(ambient, (unsigned)info.av.ambient_adc);
+    background(now);
+    text(62,118,"Hardware",4,WHITE);
+#ifndef TV_MT5387
+    text(732,128,"SIMULATED VALUES",2,MUTED);
+#endif
+    const char *rows[][2] = {
+        {"HDMI switch", tv_source_name(info.hdmi_mux)}, {"Clock", state(info.rx.clock)},
+        {"Sync", state(info.rx.sync)}, {"Active counts", size},
+        {"Interlaced", state(info.rx.interlaced)}, {"Panel requested", state(info.av.lvds_power)},
+        {"Backlight request", state(info.av.backlight)}, {"Headphones", state(info.av.headphones)},
+        {"Amplifier gate", state(info.av.amp_gate)}, {"Ambient ADC", ambient}
+    };
+    for (int i = 0; i < 10; ++i) {
+        int x = 64 + 468*(i/5), y = 202 + 55*(i%5);
+        text(x, y, rows[i][0], 2, MUTED);
+        text(x+250, y, rows[i][1], 2, WHITE);
+        rect(x, y+33, 424, 1, 0x303842);
+    }
+    text(64,512,"Arrows   System      Back   Home",2,MINT);
 }
 
 void dashboard(void) {
@@ -285,8 +327,14 @@ void dashboard(void) {
                 if (key == RIGHT) source = tv_source_next(source);
                 if (key == SELECT && board_select(source))
                     input_message = "Source unavailable. Current input preserved.";
-            } else if (page == DEVICE && key == SELECT) {
-                status = messages[board_update(&pending)];
+            } else if (page == DEVICE) {
+                if (key == LEFT || key == RIGHT) {
+                    pending.version = 0;
+                    mode ^= 1;
+                    status = "OK   Check USB for updates";
+                } else if (key == SELECT && !mode) {
+                    status = messages[board_update(&pending)];
+                }
             } else if (page == DISPLAY) {
                 mode = (mode + (key == LEFT ? 5 : 1)) % 6;
             } else if (page == TIMER) {
@@ -298,7 +346,10 @@ void dashboard(void) {
             canvas = frames[buffer ^= 1];
             if (page == HOME) home(selected, now);
             if (page == DISPLAY) pattern(mode);
-            if (page == DEVICE) system_info(now, status);
+            if (page == DEVICE) {
+                if (mode) hardware_status(now);
+                else system_info(now, status);
+            }
             if (page == INPUTS) input_status(now, source, input_message);
             if (page == SLEEP) rect(0, 0, WIDTH, HEIGHT, 0);
             if (page == TIMER) {
@@ -316,7 +367,7 @@ void dashboard(void) {
             board_display(&canvas[0][0]);
             if (dirty) {
                 static const char *const pages[] = {"HOME","STOPWATCH","DISPLAY","SYSTEM","INPUTS","SLEEP"};
-                board_log(pages[page]);
+                board_log(page == DEVICE && mode ? "HARDWARE" : pages[page]);
             }
             dirty = 0;
             last_second = now;

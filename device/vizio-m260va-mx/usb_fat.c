@@ -6,6 +6,8 @@
 struct volume {
     const struct tv_upgrade *io;
     uint32_t fat, fat_size, root, root_sectors, data, clusters, spc, fat32;
+    uint32_t chain_lba;
+    uint8_t chain[512];
     uint8_t sector[512];
 };
 
@@ -59,9 +61,15 @@ static int valid(const struct volume *v, uint32_t cluster) {
 
 static int next(struct volume *v, uint32_t *cluster) {
     uint32_t per = v->fat32 ? 128 : 256;
-    if (!valid(v, *cluster) || !read_block(v, v->fat + *cluster / per)) return 0;
+    if (!valid(v, *cluster)) return 0;
+    uint32_t lba = v->fat + *cluster / per;
+    if (lba != v->chain_lba) {
+        if (!read_block(v, lba)) return 0;
+        memcpy(v->chain, v->sector, 512);
+        v->chain_lba = lba;
+    }
     unsigned slot = *cluster % per;
-    uint32_t n = v->fat32 ? u32(v->sector + slot*4) & 0xfffffffu : u16(v->sector + slot*2);
+    uint32_t n = v->fat32 ? u32(v->chain + slot*4) & 0xfffffffu : u16(v->chain + slot*2);
     if (n >= (v->fat32 ? 0xffffff8u : 0xfff8u)) n = 0;
     else if (!valid(v, n) || n == *cluster) return 0;
     *cluster = n;

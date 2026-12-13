@@ -1,11 +1,16 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
-/* QEMU Versatile/PB only. A FAT image, staging buffer and trial bank live
- * entirely in guest RAM. None of these addresses describe the Vizio. */
+/* QEMU Versatile/PB only. The FAT volume is a read-only USB device.
+ * The staging buffer and trial bank live entirely in guest RAM. */
 #include "usb_update.h"
+#include "usb_storage.h"
 #include <string.h>
 
+extern int versatile_usb_open(struct tv_msc *disk);
+extern void versatile_usb_stop(void);
+static struct tv_msc disk;
+
 enum {
-    MEDIA = 0x01000000, SECTORS = 16384, STAGING = 0x01800000,
+    STAGING = 0x01800000,
     TRIAL = 0x01c00000, BANK_SIZE = 0x00400000,
     KERNEL = 0x02000000, FDT = 0x02f00000, INITRD = 0x03000000
 };
@@ -27,9 +32,7 @@ void board_log(const char *message) {
 
 static int sector(void *ctx, uint32_t lba, uint8_t *out) {
     (void)ctx;
-    if (lba >= SECTORS) return -1;
-    memcpy(out, (const uint8_t *)MEDIA + lba * 512, 512);
-    return 0;
+    return tv_msc_sector(&disk, lba, out);
 }
 
 static int prepare(void *ctx, uint32_t bytes) {
@@ -74,16 +77,22 @@ static void handoff(void *ctx, const struct tv_linux *image) {
     memcpy((void *)KERNEL, image->kernel, image->kernel_size);
     memcpy((void *)FDT, image->dtb, image->dtb_size);
     memcpy((void *)INITRD, image->initrd, image->initrd_size);
+    versatile_usb_stop();
     board_log("Diamond RAM boot -> Linux ARMv5");
     tv_linux_jump((void *)KERNEL, (void *)FDT);
     board_log("Unsupported CPU state");
 }
 
 void dashboard(void) {
+    if (versatile_usb_open(&disk)) {
+        board_log("USB storage unavailable");
+        return;
+    }
+    board_log("USB mass storage ready");
     struct trial bank = {0};
     struct tv_pending pending = {0};
     const struct tv_upgrade io = {
-        .context = &bank, .sector = sector, .sectors = SECTORS,
+        .context = &bank, .sector = sector, .sectors = disk.sectors,
         .staging = (uint8_t *)STAGING, .capacity = BANK_SIZE, .running_version = 1,
         .bank_bytes = BANK_SIZE, .prepare_inactive = prepare, .write_inactive = stage,
         .read_inactive = readback, .schedule_trial = schedule, .run_linux = handoff
