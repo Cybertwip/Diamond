@@ -1,0 +1,196 @@
+--- a/modutils/modutils.c
++++ b/modutils/modutils.c
+@@ -95,26 +95,22 @@
+ char* FAST_FUNC filename2modname(const char *filename, char *modname)
+ {
+ 	char local_modname[MODULE_NAME_LEN];
++	char *out = modname ? modname : local_modname;
+ 	int i;
+ 	const char *from;
+ 
+ 	if (filename == NULL)
+ 		return NULL;
+-	if (modname == NULL)
+-		modname = local_modname;
+ 	// Disabled since otherwise "modprobe dir/name" would work
+ 	// as if it is "modprobe name". It is unclear why
+ 	// 'basenamization' was here in the first place.
+ 	//from = bb_get_last_path_component_nostrip(filename);
+ 	from = filename;
+ 	for (i = 0; i < (MODULE_NAME_LEN-1) && from[i] != '\0' && from[i] != '.'; i++)
+-		modname[i] = (from[i] == '-') ? '_' : from[i];
+-	modname[i] = '\0';
++		out[i] = (from[i] == '-') ? '_' : from[i];
++	out[i] = '\0';
+ 
+-	if (modname == local_modname)
+-		return xstrdup(modname);
+-
+-	return modname;
++	return modname ? modname : xstrdup(local_modname);
+ }
+ 
+ #if ENABLE_FEATURE_CMDLINE_MODULE_OPTIONS
+--- a/miscutils/i2c_tools.c
++++ b/miscutils/i2c_tools.c
+@@ -1132,10 +1132,10 @@
+ 
+ static void NORETURN list_i2c_busses_and_exit(void)
+ {
+-	const char *const i2cdev_path = "/sys/class/i2c-dev";
+-
+-	char path[NAME_MAX], name[128];
++	static const char i2cdev_path[] = "/sys/class/i2c-dev";
+ 	struct dirent *de, *subde;
++	char path[sizeof(i2cdev_path) + 2 * sizeof(de->d_name) + sizeof("//device//name")];
++	char name[128];
+ 	enum adapter_type adt;
+ 	DIR *dir, *subdir;
+ 	int rv, bus;
+@@ -1154,11 +1154,11 @@
+ 			continue;
+ 
+ 		/* Simple version for ISA chips. */
+-		snprintf(path, NAME_MAX, "%s/%s/name",
++		snprintf(path, sizeof(path), "%s/%s/name",
+ 			 i2cdev_path, de->d_name);
+ 		fp = fopen_for_read(path);
+ 		if (fp == NULL) {
+-			snprintf(path, NAME_MAX,
++			snprintf(path, sizeof(path),
+ 				 "%s/%s/device/name",
+ 				 i2cdev_path, de->d_name);
+ 			fp = fopen_for_read(path);
+@@ -1166,7 +1166,7 @@
+ 
+ 		/* Non-ISA chips require the hard-way. */
+ 		if (fp == NULL) {
+-			snprintf(path, NAME_MAX,
++			snprintf(path, sizeof(path),
+ 				 "%s/%s/device/name",
+ 				 i2cdev_path, de->d_name);
+ 			subdir = opendir(path);
+@@ -1178,7 +1178,7 @@
+ 					continue;
+ 
+ 				if (is_prefixed_with(subde->d_name, "i2c-")) {
+-					snprintf(path, NAME_MAX,
++					snprintf(path, sizeof(path),
+ 						 "%s/%s/device/%s/name",
+ 						 i2cdev_path, de->d_name,
+ 						 subde->d_name);
+--- a/procps/powertop.c
++++ b/procps/powertop.c
+@@ -178,7 +178,8 @@
+ 		if (len < 3 || len > BIG_SYSNAME_LEN)
+ 			continue;
+ 
+-		sprintf(buf, "%s/%s/power", "/proc/acpi/processor", d->d_name);
++		snprintf(buf, sizeof(buf), "/proc/acpi/processor/%.*s/power",
++				BIG_SYSNAME_LEN, d->d_name);
+ 		fp = fopen_for_read(buf);
+ 		if (!fp)
+ 			continue;
+--- a/util-linux/volume_id/btrfs.c
++++ b/util-linux/volume_id/btrfs.c
+@@ -93,7 +93,7 @@
+ 	struct btrfs_super_block *sb;
+ 	unsigned off = 64;
+ 
+-	while (off < 64*1024*1024) {
++	do {
+ 		off *= 1024;
+ 		dbg("btrfs: probing at offset 0x%x", off);
+ 
+@@ -103,7 +103,7 @@
+ 
+ 		if (memcmp(sb->magic, BTRFS_MAGIC, 8) != 0)
+ 			return -1;
+-	}
++	} while (off < 64*1024*1024);
+ 
+ 	// N.B.: btrfs natively supports 256 (>VOLUME_ID_LABEL_SIZE) size labels
+ 	volume_id_set_label_string(id, sb->label, VOLUME_ID_LABEL_SIZE);
+--- a/networking/tftp.c
++++ b/networking/tftp.c
+@@ -883,7 +883,7 @@
+ 	len_and_sockaddr *our_lsa;
+ 	len_and_sockaddr *peer_lsa;
+ 	char *mode, *user_opt;
+-	char *local_file = local_file;
++	char *local_file = NULL;
+ 	const char *error_msg;
+ 	int opt, result, opcode;
+ 	IF_FEATURE_TFTP_BLOCKSIZE(int blksize = TFTP_BLKSIZE_DEFAULT;)
+--- a/networking/tc.c
++++ b/networking/tc.c
+@@ -177,27 +177,6 @@
+ 	return 0;
+ }
+ 
+-static void print_rate(char *buf, int len, uint32_t rate)
+-{
+-	double tmp = (double)rate*8;
+-
+-	if (use_iec) {
+-		if (tmp >= 1000*1024*1024)
+-			snprintf(buf, len, "%.0fMibit", tmp/(1024*1024));
+-		else if (tmp >= 1000*1024)
+-			snprintf(buf, len, "%.0fKibit", tmp/1024);
+-		else
+-			snprintf(buf, len, "%.0fbit", tmp);
+-	} else {
+-		if (tmp >= 1000*1000000)
+-			snprintf(buf, len, "%.0fMbit", tmp/1000000);
+-		else if (tmp >= 1000*1000)
+-			snprintf(buf, len, "%.0fKbit", tmp/1000);
+-		else
+-			snprintf(buf, len, "%.0fbit",  tmp);
+-	}
+-}
+-
+ #if 0
+ /* This is "pfifo_fast".  */
+ static int prio_parse_opt(int argc, char **argv, struct nlmsghdr *n)
+@@ -227,6 +206,27 @@
+ 
+ #if 0
+ /* Class Based Queue */
++static void print_rate(char *buf, int len, uint32_t rate)
++{
++	double tmp = (double)rate*8;
++
++	if (use_iec) {
++		if (tmp >= 1000*1024*1024)
++			snprintf(buf, len, "%.0fMibit", tmp/(1024*1024));
++		else if (tmp >= 1000*1024)
++			snprintf(buf, len, "%.0fKibit", tmp/1024);
++		else
++			snprintf(buf, len, "%.0fbit", tmp);
++	} else {
++		if (tmp >= 1000*1000000)
++			snprintf(buf, len, "%.0fMbit", tmp/1000000);
++		else if (tmp >= 1000*1000)
++			snprintf(buf, len, "%.0fKbit", tmp/1000);
++		else
++			snprintf(buf, len, "%.0fbit",  tmp);
++	}
++}
++
+ static int cbq_parse_opt(int argc, char **argv, struct nlmsghdr *n)
+ {
+ 	return 0;
+--- a/shell/hush.c
++++ b/shell/hush.c
+@@ -6637,9 +6637,9 @@
+ 	char *p;
+ 	char *var;
+ 	char exp_op;
+-	char exp_save = exp_save; /* for compiler */
++	char exp_save = '\0';
+ 	char *exp_saveptr; /* points to expansion operator */
+-	char *exp_word = exp_word; /* for compiler */
++	char *exp_word = NULL;
+ 	char arg0;
+ 
+ 	val = NULL;

@@ -269,12 +269,12 @@ class PACKED(8) ImageHeader {
   ArtMethod* GetImageMethod(ImageMethod index) const;
 
   ImageSection& GetImageSection(ImageSections index) {
-    DCHECK_LT(static_cast<size_t>(index), kSectionCount);
+    DCHECK_LT(static_cast<size_t>(index), static_cast<size_t>(kSectionCount));
     return sections_[index];
   }
 
   const ImageSection& GetImageSection(ImageSections index) const {
-    DCHECK_LT(static_cast<size_t>(index), kSectionCount);
+    DCHECK_LT(static_cast<size_t>(index), static_cast<size_t>(kSectionCount));
     return sections_[index];
   }
 

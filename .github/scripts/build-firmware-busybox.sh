@@ -39,6 +39,13 @@ sources=("$work/source"/busybox-*/)
 [[ ${#sources[@]} == 1 && -f ${sources[0]}/Makefile ]]
 src=${sources[0]}
 version=$(cd "$src" && dpkg-parsechangelog -S Version)
+# Apply the audited source fixes only to the Debian source revision tested.
+# This does not pin resolution: a newer authenticated Debian release still builds.
+warning_patch=
+if [[ $version == 1:1.37.0-6 ]]; then
+  warning_patch="$root/.github/scripts/patches/busybox-1.37.0-6-warnings.patch"
+  patch -d "$src" -p1 --batch --forward --fuzz=0 -i "$warning_patch"
+fi
 export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH=$(cd "$src" && dpkg-parsechangelog -S Timestamp)
 mk=(make -C "$src" ARCH=arm CROSS_COMPILE="$compiler")
@@ -69,6 +76,9 @@ install -m 0644 "${BASH_SOURCE[0]}" "$output/build-firmware-busybox.sh"
 install -m 0644 "$src/LICENSE" "$output/COPYING"
 mkdir "$output/debian-source"
 install -m 0644 "$work/source"/busybox_*.{dsc,tar.*} "$output/debian-source/"
+if [[ -n $warning_patch ]]; then
+  install -m 0644 "$warning_patch" "$output/debian-source/"
+fi
 python3 - "$root" "$output" "$version" "$("${compiler}gcc" -dumpfullversion)" <<'PY'
 import hashlib, importlib.util, json, pathlib, sys
 root, out = map(pathlib.Path, sys.argv[1:3])
