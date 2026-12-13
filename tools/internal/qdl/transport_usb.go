@@ -12,6 +12,21 @@ package qdl
 /*
 #cgo pkg-config: libusb-1.0
 #include <libusb.h>
+
+static void LIBUSB_CALL qdl_zlp_complete(struct libusb_transfer *transfer) {
+	*(int *)transfer->user_data = 1;
+}
+
+static int qdl_submit_zlp(struct libusb_transfer *transfer, libusb_device_handle *handle,
+                          unsigned char endpoint, int *done, unsigned int timeout) {
+	libusb_fill_bulk_transfer(transfer, handle, endpoint, NULL, 0, qdl_zlp_complete, done, timeout);
+	return libusb_submit_transfer(transfer);
+}
+
+static int qdl_poll_zlp(libusb_context *ctx, int *done, unsigned int ms) {
+	struct timeval wait = { ms / 1000, (ms % 1000) * 1000 };
+	return libusb_handle_events_timeout_completed(ctx, &wait, done);
+}
 */
 import "C"
 
@@ -19,6 +34,8 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"math"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -331,21 +348,24 @@ func usbReadString(ctx context.Context, handle *C.libusb_device_handle, index ui
 }
 
 func usbPollMillis(ctx context.Context) (C.uint, error) {
+	ms, err := usbTimeoutMillis(ctx)
+	return C.uint(min(ms, uint32(usbPollInterval/time.Millisecond))), err
+}
+
+func usbTimeoutMillis(ctx context.Context) (uint32, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	duration := usbPollInterval
+	duration := usbOperationTimeout
 	if deadline, ok := ctx.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		duration = time.Until(deadline)
+		if duration <= 0 {
 			return 0, context.DeadlineExceeded
 		}
-		if remaining < duration {
-			duration = remaining
-		}
+		duration = min(duration, math.MaxUint32*time.Millisecond)
 	}
 	// Round up: libusb interprets a zero timeout as an unlimited wait.
-	return C.uint((duration + time.Millisecond - 1) / time.Millisecond), nil
+	return uint32((duration + time.Millisecond - 1) / time.Millisecond), nil
 }
 
 func operationContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -472,19 +492,90 @@ func (p *usbTransport) Write(ctx context.Context, data []byte) (int, error) {
 	if len(data)%int(p.info.OutMaxPacketSize) == 0 {
 		// Core config uses ZlpAwareHost=1, matching qdl's default. Only the
 		// original logical Write gets a ZLP; internal chunks do not.
-		if p.closing.Load() {
-			return written, ErrTransportClosed
-		}
-		ms, err := usbPollMillis(ctx)
-		if err != nil {
-			return written, err
-		}
-		var actual C.int
-		if rc := C.libusb_bulk_transfer(p.handle, C.uchar(p.info.OutEndpoint), nil, 0, &actual, ms); rc != 0 {
-			return written, usbError("terminate EDL transfer with ZLP", rc)
+		if err := p.writeZLP(ctx); err != nil {
+			return written, fmt.Errorf("terminate EDL transfer with ZLP: %w", err)
 		}
 	}
 	return written, nil
+}
+
+// A zero-length transfer has no partial byte count to tell us whether it
+// arrived. Submit it once with the remaining write deadline and poll for
+// completion without reissuing it while the programmer is busy.
+func (p *usbTransport) writeZLP(ctx context.Context) error {
+	transfer := C.libusb_alloc_transfer(0)
+	if transfer == nil {
+		return usbError("allocate transfer", C.LIBUSB_ERROR_NO_MEM)
+	}
+	var done C.int
+	var pin runtime.Pinner
+	pin.Pin(&done)
+	defer pin.Unpin()
+	defer C.libusb_free_transfer(transfer)
+	submit := func(ms uint32) error {
+		if rc := C.qdl_submit_zlp(transfer, p.handle, C.uchar(p.info.OutEndpoint), &done, C.uint(ms)); rc != 0 {
+			return usbError("submit transfer", rc)
+		}
+		return nil
+	}
+	poll := func() (bool, error) {
+		rc := C.qdl_poll_zlp(p.ctx, &done, C.uint(usbPollInterval/time.Millisecond))
+		if rc != 0 && rc != C.LIBUSB_ERROR_INTERRUPTED {
+			return done != 0, usbError("handle USB events", rc)
+		}
+		return done != 0, nil
+	}
+	cancel := func() { C.libusb_cancel_transfer(transfer) }
+	if err := p.sendZLP(ctx, submit, poll, cancel); err != nil {
+		return err
+	}
+	switch transfer.status {
+	case C.LIBUSB_TRANSFER_COMPLETED:
+		return nil
+	case C.LIBUSB_TRANSFER_TIMED_OUT:
+		return context.DeadlineExceeded
+	case C.LIBUSB_TRANSFER_NO_DEVICE:
+		return usbError("transfer", C.LIBUSB_ERROR_NO_DEVICE)
+	case C.LIBUSB_TRANSFER_STALL:
+		return usbError("transfer", C.LIBUSB_ERROR_PIPE)
+	default:
+		return fmt.Errorf("USB transfer failed (status %d)", transfer.status)
+	}
+}
+
+// Write owns this libusb context under p.mu. Even after cancellation, keep
+// processing events until the callback releases the transfer and its flag.
+func (p *usbTransport) sendZLP(ctx context.Context, submit func(uint32) error, poll func() (bool, error), cancel func()) error {
+	if p.closing.Load() {
+		return ErrTransportClosed
+	}
+	ms, err := usbTimeoutMillis(ctx)
+	if err != nil {
+		return err
+	}
+	if err := submit(ms); err != nil {
+		return err
+	}
+	var stopped error
+	for {
+		done, err := poll()
+		if stopped == nil {
+			switch {
+			case ctx.Err() != nil:
+				stopped = ctx.Err()
+			case p.closing.Load():
+				stopped = ErrTransportClosed
+			default:
+				stopped = err
+			}
+			if stopped != nil && !done {
+				cancel()
+			}
+		}
+		if done {
+			return stopped
+		}
+	}
 }
 
 func (p *usbTransport) Close() error {
