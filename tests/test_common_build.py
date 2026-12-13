@@ -489,7 +489,7 @@ class CommonBuildTests(unittest.TestCase):
 
         with patch.object(build.platform, "machine", return_value="x86_64"), patch.object(build.shutil, "which", return_value="/mock/multipass"), \
              patch.object(build.multipass_host, "ensure_vm") as startup, \
-             patch.object(build, "source_archive", side_effect=lambda path, unused: path.write_bytes(b"source archive")), \
+             patch.object(build, "source_archive", side_effect=lambda path, unused, ota: path.write_bytes(b"source archive")), \
              patch.object(build.subprocess, "run", side_effect=fake_process):
             for count in range(2):
                 destination = self.root / ("host result " + str(count))
@@ -717,7 +717,7 @@ class CommonBuildTests(unittest.TestCase):
              patch.object(build, "run", side_effect=compile_worker):
             build.linux_build(args, destination)
         self.assertEqual({p.name for p in destination.iterdir()},
-                         set(build.J36_KERNEL_FILES + build.J36_RELEASE_FILES) | {"kernel-source.json", "SHA256SUMS"})
+                         set(build.J36_KERNEL_FILES + build.J36_RELEASE_FILES) | {"kernel-source.json", "ctw-version.txt", "SHA256SUMS"})
         build.verify_checksums(destination)
         self.assertTrue((artifacts / "sd-root/opt/diamond/bin/diamond-shutdown").is_symlink())
         self.assertEqual((artifacts / "old-diagnostic.img").read_bytes(), b"keep in work directory")

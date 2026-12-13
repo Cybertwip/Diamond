@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "device/common"))
 import split_ctw as ctw
+import update_package
 sys.path.pop(0)
 
 
@@ -66,6 +67,51 @@ class SplitUpdateTests(unittest.TestCase):
 
     def part(self, data):
         return self.directory / (digest(data).hex() + ".ctw")
+
+    def test_pack_preserves_signed_index_omits_zero_and_duplicate_blocks(self):
+        for arch in (32, 64):
+            with self.subTest(arch=arch):
+                folder = self.root / f"arm{arch}"
+                folder.mkdir()
+                image = folder / "apps.img"
+                a = b"A" * BLOCK
+                image.write_bytes(bytes(BLOCK) + a + a + bytes(BLOCK) + b"tail")
+                with patch.dict(os.environ, DIAMOND_CTW_VERSION="100"):
+                    self.assertEqual(update_package.stamp_apps(image, arch), 100)
+                    with self.assertRaises(ValueError):
+                        update_package.stamp_apps(image, arch)
+                self.assertEqual(update_package.apps_version(image, arch), 100)
+                with self.assertRaises(ValueError):
+                    update_package.apps_version(image, 96 - arch)
+                index = ctw.publish_apps(image, folder / "update", arch, 100, **self.keys)
+                output = folder / "apps.ctwpack"
+                update_package.pack(folder, arch, "apps", output, self.public)
+                first = image.read_bytes()[:BLOCK]
+                expected = index.read_bytes() + b"".join(
+                    PREFIX.pack(b"DMBLK003", arch, 100) + block for block in (first, a, b"tail"))
+                self.assertEqual(output.read_bytes(), expected)
+                part = index.parent / (digest(a).hex() + ".ctw")
+                with part.open("r+b") as stream:
+                    stream.seek(-1, 2)
+                    stream.write(b"x")
+                with self.assertRaises(ValueError):
+                    update_package.pack(folder, arch, "apps", output, self.public)
+                self.assertEqual(output.read_bytes(), expected)
+
+    def test_pack_boot_checks_architecture_and_payload_before_publication(self):
+        self.image.write_bytes(b"boot image")
+        board = "alcatel-pixi7"
+        path = self.root / board / "update.ctw"
+        ctw.publish_boot(self.image, path, 64, board, 100, **self.keys)
+        output = self.root / "boot.ctwpack"
+        with self.assertRaises(ValueError):
+            update_package.pack(path.parent, 32, board, output, self.public)
+        self.assertFalse(output.exists())
+        update_package.pack(path.parent, 64, board, output, self.public)
+        self.assertEqual(output.read_bytes(), path.read_bytes())
+        path.write_bytes(path.read_bytes()[:-1] + b"x")
+        with self.assertRaises(ValueError):
+            update_package.pack(path.parent, 64, board, output, self.public)
 
     def test_signed_boot_per_board_and_architecture(self):
         data = b"a" * BLOCK + b"short last block"

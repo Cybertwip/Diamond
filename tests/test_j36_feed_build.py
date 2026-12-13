@@ -79,6 +79,11 @@ class J36FeedBuildTests(unittest.TestCase):
         (directory / "boot.img").write_bytes(b"fixture boot".ljust(512, b"\0"))
         with (directory / "diamond-apps.img").open("wb") as stream:
             stream.truncate(1024 * 1024)
+        image = directory / "diamond-apps.img"
+        (directory / "apps-image.json").write_text(json.dumps({
+            "board": "diamond-tablet", "architecture": "arm",
+            "image_sha256": build.sha256(image), "image_bytes": image.stat().st_size,
+        }))
         (directory / "firmware-version.txt").write_text("Diamond 20261209-12000000\n")
         build.write_checksums(directory)
         return directory

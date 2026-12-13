@@ -50,7 +50,7 @@ class J36WorkerGuards(unittest.TestCase):
             patch_dir.mkdir(parents=True)
             (patch_dir / "test.patch").write_text("diff --git a/driver.c b/driver.c\n--- a/driver.c\n+++ b/driver.c\n@@ -1 +1 @@\n-upstream\n+board patch\n")
             start = SCRIPT.index("apply_kernel_patch() {")
-            end = SCRIPT.index("\n}\napply_kernel_patch", start) + 2
+            end = SCRIPT.index("\n}\n", start) + 2
             body = "set -euo pipefail\nlog() { :; }\ndie() { echo \"$*\" >&2; exit 1; }\n" + SCRIPT[start:end]
             body += "\napply_kernel_patch test.patch test\n"
             result = subprocess.run(["bash", "-c", body], text=True, capture_output=True,

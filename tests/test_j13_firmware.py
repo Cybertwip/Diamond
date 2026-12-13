@@ -111,6 +111,9 @@ class RamdiskTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires the verified stock"):
             ramdisk.build(self.stage, self.out, apps=path)
         stock = self.root / "stock"
+        (self.stage / "apps").mkdir(exist_ok=True)
+        (self.stage / "apps/diamond-update").write_bytes(executable(b"update"))
+        (self.stage / "apps/libsodium-copyright").write_bytes(b"fixture license")
         with mock.patch.object(ramdisk, "stock_drivers", return_value={}) as modules:
             receipt = ramdisk.build(self.stage, self.out, stock=stock, apps=path)
             modules.assert_called_once_with(stock, with_apps=True)
@@ -119,6 +122,8 @@ class RamdiskTests(unittest.TestCase):
             self.assertEqual(receipt["apps_path"], "/data/diamond/diamond-apps.img")
             files = receipt["files"]
             self.assertIn("sbin/diamond-app", files)
+            self.assertIn("sbin/diamond-update", files)
+            self.assertIn("etc/diamond-ctw-version", files)
             self.assertEqual(files["etc/j13-apps"], ramdisk.digest(f"{digest}\n{len(data)}\n".encode()))
             self.assertTrue({"opt/diamond/bin/dashboard", "sbin/diamond-target", "bin/busybox"} <= files.keys())
             self.assertFalse(any(name.endswith(".img") for name in files))
