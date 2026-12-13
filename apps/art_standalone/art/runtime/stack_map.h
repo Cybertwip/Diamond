@@ -50,8 +50,6 @@ class ArtMethod;
 class CodeInfo;
 class Stats;
 
-std::ostream& operator<<(std::ostream& stream, const DexRegisterLocation& reg);
-
 // Information on Dex register locations for a specific PC.
 // Effectively just a convenience wrapper for DexRegisterLocation vector.
 // If the size is small enough, it keeps the data on the stack.
