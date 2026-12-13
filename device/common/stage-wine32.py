@@ -222,7 +222,8 @@ def verify_guest(staged, *, wow64=False):
         for name in ("usr/lib/wine/wine64", "usr/lib/wine/wineserver64", WOW64_ROOT + "/x86_64-unix/ntdll.so"):
             elf(staged / name, 62)
         for directory, cpu in (("x86_64-windows", 0x8664), ("i386-windows", 0x14c)):
-            for module in ("ntdll.dll", "kernel32.dll", "kernelbase.dll", "wineboot.exe", "cmd.exe", "zlib1.dll"):
+            for module in ("ntdll.dll", "kernel32.dll", "kernelbase.dll", "wineboot.exe", "cmd.exe",
+                           "zlib1.dll", "msiexec.exe", "msi.dll"):
                 check_pe(staged / WOW64_ROOT / directory / module, cpu)
         for name in ("wow64.dll", "wow64cpu.dll", "wow64win.dll"):
             check_pe(staged / WOW64_ROOT / "x86_64-windows" / name, 0x8664)
@@ -230,9 +231,8 @@ def verify_guest(staged, *, wow64=False):
         for name in ("usr/lib/wine/wine", "usr/lib/wine/wineserver32",
                      "usr/lib/i386-linux-gnu/wine/i386-unix/ntdll.so"):
             elf(staged / name, 3)
-        with (staged / "usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll").open("rb") as dll:
-            if dll.read(2) != b"MZ":
-                raise ValueError("Wine core PE DLL is missing")
+        for module in ("kernel32.dll", "msiexec.exe", "msi.dll"):
+            check_pe(staged / "usr/lib/i386-linux-gnu/wine/i386-windows" / module, 0x14c)
     for path in objects:
         needed = re.findall(r"\(NEEDED\).*?\[([^\]]+)\]",call(["readelf","-dW",str(path)],capture=True))
         missing = set(needed) - libraries

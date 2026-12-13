@@ -211,7 +211,8 @@ class WineStager(unittest.TestCase):
                 payload = pe32()
                 directory = root / "usr/lib/i386-linux-gnu/wine/i386-windows"
                 put(directory.parent / "i386-unix/ntdll.so", b"exclude")
-            for name in ("ntdll.dll", "kernel32.dll", "kernelbase.dll", "wineboot.exe", "cmd.exe"):
+            for name in ("ntdll.dll", "kernel32.dll", "kernelbase.dll", "wineboot.exe", "cmd.exe",
+                         "msiexec.exe", "msi.dll"):
                 put(directory / name, payload)
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(wine, "packages", side_effect=resolved), \
