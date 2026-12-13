@@ -131,10 +131,11 @@ def _download(work, request, arch="i386"):
 def elf(path, machine):
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"Missing real ELF file: {path}")
-    with path.open("rb") as stream:
-        header = stream.read(52)
     elf_class = 2 if machine in (62, 183) else 1
-    if (len(header)!=52 or header[:7]!=b"\x7fELF" + bytes((elf_class, 1, 1)) or
+    size = 64 if elf_class == 2 else 52
+    with path.open("rb") as stream:
+        header = stream.read(size)
+    if (len(header)!=size or header[:7]!=b"\x7fELF" + bytes((elf_class, 1, 1)) or
             struct.unpack_from("<H",header,16)[0] not in (2,3) or
             struct.unpack_from("<H",header,18)[0]!=machine or
             machine==40 and not struct.unpack_from("<I",header,36)[0]&0x400):

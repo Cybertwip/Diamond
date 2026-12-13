@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Build the 9006W upstream ARM32 profile from the shared moving kernel checkout."""
+"""Build the 9006W ARM32 or experimental ARM64 upstream kernel profile."""
 from __future__ import annotations
 
 import argparse
@@ -103,7 +103,7 @@ DRIVERS = [
     ("Adreno GPU thermal cooling", "CONFIG_DEVFREQ_THERMAL", "drivers/thermal/devfreq_cooling.o"),
     ("9006W early MDSS backlight guard", "CONFIG_DRM_DIAMOND_PIXI7_SPLASH", "drivers/gpu/drm/msm/msm_mdss.o"),
     ("9006W Microsoft initial display frame", "CONFIG_DRM_DIAMOND_PIXI7_SPLASH", "drivers/gpu/drm/msm/diamond-pixi7-splash.o"),
-    ("ARM32 display and GPU IOMMU ownership", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_iommu.o"),
+    ("Display and GPU IOMMU ownership", "CONFIG_DRM_MSM", "drivers/gpu/drm/msm/msm_iommu.o"),
     ("Framebuffer userspace character driver", "CONFIG_FB_DEVICE", "drivers/video/fbdev/core/fb_chrdev.o"),
     ("Framebuffer device-node registration", "CONFIG_FB_DEVICE", "drivers/video/fbdev/core/fbsysfs.o"),
     ("9006W HX8279A panel", "CONFIG_DRM_PANEL_DIAMOND_HX8279A", "drivers/gpu/drm/panel/panel-diamond-hx8279a.o"),
@@ -163,7 +163,7 @@ CAMERA_LINK_PROOFS = {
 
 FEATURES = {
     "camera_control_groundwork": {"symbols": ["CONFIG_I2C_QCOM_CCI"],
-                                  "note": "MSM8916 CCI compiled; production CCI and CAMSS remain disabled with no sensor endpoints. Upstream CAMSS DMA support is unavailable on this ARM32 profile."},
+                                  "note": "MSM8916 CCI compiled. Production CCI and CAMSS remain disabled with no sensor endpoints."},
     "usb_camera": {"symbols": ["CONFIG_USB_CHIPIDEA_HOST", "CONFIG_VIDEO_DEV", "CONFIG_USB_VIDEO_CLASS"],
                    "note": "ARM V4L2/UVC and host support built in. The production DT remains fixed peripheral; physical USB capture needs verified board-level OTG ID/VBUS/role wiring. No onboard sensor is enabled or tested."},
     "persistent_console": {"symbols": ["CONFIG_PSTORE", "CONFIG_PSTORE_CONSOLE", "CONFIG_PSTORE_ZONE", "CONFIG_DIAMOND_BOOTLOG"],
@@ -928,7 +928,8 @@ def compile_kernel(args):
         "emmc_bootlog_report": product("emmc-bootlog.json"),
         "toolchain": {"compiler_version": subprocess.check_output([str(compiler), "--version"], text=True).splitlines()[0],
                       "target": target, "gcc_sha256": file_hash(compiler)},
-        "hardware_validation": "Build/link/DT checks only; mainline hardware boot, display, input, modem and charging are not verified.",
+        "hardware_validation": ("Experimental ARM64 profile. Firmware AArch64 entry and PSCI are unverified. "
+                                if arm64 else "") + "Hardware boot, display, input, modem and charging are unverified.",
     }
     write_json(output / "manifest.json", report)
     return report

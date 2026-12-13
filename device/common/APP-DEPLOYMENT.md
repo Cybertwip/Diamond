@@ -50,7 +50,7 @@ with `run`. Use `deploy` to stage a package without installing it. The CLI app
 ID names the deployment. A compatible APK Starter/ATL apps image and a writable
 ext4 Android environment are required.
 
-## Windows / Box86
+## Windows apps
 
 ```sh
 python3 tools/diamond-debug.py install ./portable-folder win-demo --exec bin/demo.exe
@@ -64,15 +64,19 @@ Windows install copies the complete directory, including libraries and assets.
 The saved executable path is relative to that directory. You can omit
 `--exec` when there is exactly one executable. Add `--run` for immediate launch.
 
-This path targets portable **32-bit x86 PE executables** and their adjacent
-assets; it does not accept x64, ARM PE, DLLs as entry points, or MSI packages.
-Box86 by itself executes Linux x86 binaries, not Windows PE. Running a
-Windows package also needs a trusted 32-bit Wine runtime in the apps image
-and a writable ext4 Windows profile volume. Normal J36 and Pixi ARM32
-apps builds include Wine by default (`DIAMOND_WIN32=1`). Use
-`DIAMOND_WIN32=0` for a lean image; partition-capacity checks still apply.
-The app runner refuses Windows launches when those prerequisites are missing. Transport success alone only confirms
-staging.
+| Image | Portable Windows executables | Runtime |
+| --- | --- | --- |
+| J36 and Pixi 7 ARM32 | x86 PE32 | Box86 and Wine32 |
+| [Experimental Pixi 7 ARM64](../../docs/build-and-flash.md#experimental-pixi-7-arm64-build) | x86 PE32 and x64 PE32+ | Box64 and Wine WoW64 |
+
+Use a native GUI or console executable. The runner rejects DLLs, drivers,
+managed executables, ARM PE and MSI entry points. Each app needs a writable
+ext4 profile volume. The ARM64 image uses a separate `prefix64` directory
+for each app to preserve existing Wine32 profiles.
+
+Apps builds include Wine by default (`DIAMOND_WIN32=1`). Set
+`DIAMOND_WIN32=0` to omit it. A successful transfer confirms staging.
+Launching requires the matching runtime on the device.
 
 Both types use the same start/stop/status and stdout/stderr launch logs as
 native Linux debug deployments. This does not add a general remote shell,

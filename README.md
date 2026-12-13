@@ -57,6 +57,8 @@ make alcatel-pixi7  # Pixi 7 / 9006W
 ```
 
 The default ARM32 packages are in `build/package/arm/<board>/`.
+For the [experimental Pixi 7 ARM64 profile](docs/build-and-flash.md#experimental-pixi-7-arm64-build),
+use `make alcatel-pixi7 ARCHITECTURE=64 -j12`. Bootloader support is unverified.
 Firmware builds skip test suites and test-only binaries. Run `make test-build-pipeline` separately for build and packaging tests.
 The ARM32 Android runtime uses [vendored app sources](apps/VENDORED-ANDROID.md), with no Git fetches or submodules for app dependencies.
 

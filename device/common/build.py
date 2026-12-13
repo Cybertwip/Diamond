@@ -165,7 +165,7 @@ def parse_args(argv=None):
     parser.add_argument("target", choices=(*BOARDS, "alcatel-9006w", "kernel-refresh"))
     parser.add_argument("--architecture", choices=("32", "64"),
                         default=os.environ.get("DIAMOND_ARCHITECTURE") or os.environ.get("ARCHITECTURE") or "32",
-                        help="Target kernel bits; both current board profiles require 32")
+                        help="Target kernel bits (32 by default, experimental 64 for Pixi 7)")
     parser.add_argument("--check-architecture", action="store_true",
                         help="Validate the board architecture without building or creating directories")
     parser.add_argument("--kernel-only", action="store_true")
@@ -903,6 +903,9 @@ def mac_build(args, destination, loader_id=None):
 
 def main(argv=None):
     args = parse_args(argv)
+    if args.target == "alcatel-pixi7" and args.architecture == 64 and not args.worker:
+        print("Experimental Pixi 7 ARM64 build. Stock bootloader AArch64 handoff is unverified. "
+              "The flash tool accepts ARM32 packages.", file=sys.stderr, flush=True)
     if args.check_architecture:
         print("Shared upstream source selection is architecture-independent." if args.target == "kernel-refresh" else
               f"{args.target}: ARM{args.architecture} profile ({args.kernel_arch}).")

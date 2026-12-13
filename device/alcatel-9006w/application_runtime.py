@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Build the Alcatel ARMhf application runtime on the shared Linux worker.
+"""Build the Alcatel ARMhf or mixed ARM64/ARMhf application runtime on the shared Linux worker.
 
 Debian release signatures authenticate application packages; their complete
 version/hash receipt is retained. Project executables are compiled from source.
@@ -939,10 +939,13 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", type=Path, required=True)
-    parser.add_argument("--cross-compile", default="arm-linux-gnueabihf-")
+    parser.add_argument("--architecture", type=int, choices=(32, 64), default=32)
+    parser.add_argument("--cross-compile", default="arm-linux-gnueabihf-", help="ARMhf helper compiler prefix")
+    parser.add_argument("--box-compiler", help="Override the selected Box86 or Box64 compiler")
     parser.add_argument("--jobs", type=int)
     args = parser.parse_args()
-    tree, report = build_application_runtime(args.stage, cross_compile=args.cross_compile, jobs=args.jobs)
+    tree, report = build_application_runtime(args.stage, cross_compile=args.cross_compile, jobs=args.jobs,
+                                             architecture=args.architecture, box_compiler=args.box_compiler)
     print(f"Built actual ARMhf application runtime: {tree} ({report['regular_file_bytes']} file bytes)")
 
 
