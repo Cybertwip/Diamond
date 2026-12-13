@@ -172,6 +172,17 @@ impl Gpu {
     }
     #[cfg(feature = "alcatel-9006w")]
     fn open_alcatel(width: usize,height: usize,rotation: u16,role: &str) -> io::Result<Self> {
+        if cfg!(feature="joinet-j13") {
+            if (width,height)!=(1024,600) || !matches!(rotation,0|180) || role!="dashboard" {
+                return Err(io::Error::other("unsupported J13 display mode"));
+            }
+            let mut command=Command::new("/opt/diamond/bin/pvr-render");
+            let log=OpenOptions::new().create(true).append(true).open("/run/diagnostics/powervr.log")?;
+            command.arg(rotation.to_string()).stderr(log)
+                .env("LD_LIBRARY_PATH","/system/vendor/lib/egl:/system/vendor/lib:/system/lib")
+                .env_remove("LD_PRELOAD");
+            return Self::spawn(command,9);
+        }
         let root="/opt/diamond/runtime";
         if !Path::new("/run/diamond-gpu-firmware-ready").is_file() {
             return Err(io::Error::new(io::ErrorKind::NotFound,"Adreno firmware is not ready"));
@@ -465,7 +476,9 @@ impl Screen {
         if let Some(child) = &mut self.retiring {
             let Some(status)=child.poll() else{return false;};
             #[cfg(feature = "alcatel-9006w")]
-            if !restored_scanout(status) {
+            // The J13 only copies to the existing fbdev page. It cannot
+            // leave a DRM framebuffer owned by the retiring process.
+            if !cfg!(feature="joinet-j13") && !restored_scanout(status) {
                 self.gpu_scanout_unconfirmed=true;self.gpu_failed=true;
                 let message=format!("GPU exit {status}; scanout restoration unconfirmed; input/display transitions inhibited until recovery\n");
                 eprintln!("Diamond: {message}");let _=fs::write(GPU_SCANOUT_UNCONFIRMED,message);

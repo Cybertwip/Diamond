@@ -49,7 +49,6 @@ work=
 mounted=0
 bound=0
 complete=0
-verity_open=0
 
 log() { printf '[apps-mount] %s\n' "$*"; }
 fail() { log "$*"; return 1; }
@@ -62,9 +61,6 @@ cleanup() {
         fi
         if [ "$mounted" -eq 1 ]; then
             "$BUSYBOX" umount "$MOUNTPOINT" || log 'Could not detach the read-only apps filesystem.'
-        fi
-        if [ "$verity_open" -eq 1 ]; then
-            "$ROOT/sbin/diamond-target" apps-verity-close "$verity_root_hash" || log 'Could not remove the apps verity mapping.'
         fi
         log 'Apps were not activated. Embedded Diamond and the USB console remain available.'
     fi
@@ -134,7 +130,7 @@ read_config() {
         return 1
     fi
     # An old, trusted boot contract can still use its original complete scan.
-    # A partial or invalid verity contract must never fall back to raw ext4.
+    # Keep the flash contract well-formed even though boot never builds a mapping.
     case "$seen" in
         *'|verity_data_blocks|'*|*'|verity_root_hash|'*|*'|verity_salt|'*)
             if ! is_sector_count "$verity_data_blocks" ||
@@ -250,11 +246,6 @@ is_readonly_mount() {
     ' "$MOUNTS"
 }
 
-verify_release() {
-    # Use the trusted helper from the boot ramdisk, never an executable from
-    # the apps image before its complete file and link inventory is verified.
-    "$ROOT/sbin/diamond-target" apps-verify "$MOUNTPOINT" "$release_id" "$manifest_sha256" 2>&1
-}
 
 main() {
     read_config || return 1
@@ -279,9 +270,7 @@ main() {
     done
     validate_device_node || return 1
     check_existing_mounts || return 1
-    if [ -z "$verity_data_blocks" ]; then
-        verify_uuid || return 1
-    fi
+    verify_uuid || return 1
     for directory in "$ROOT/run" "$ROOT/opt" "$ROOT/opt/diamond" "$ROOT/opt/diamond/bin" "$MOUNTPOINT" "$TARGET"; do
         if [ -L "$directory" ] || { [ -e "$directory" ] && [ ! -d "$directory" ]; }; then
             fail "Apps mount path is linked or not a directory: $directory"
@@ -295,48 +284,31 @@ main() {
         fail 'Apps staging mount point is not empty; its contents were preserved.'
         return 1
     fi
-    if [ -n "$verity_data_blocks" ]; then
-        mapped=$("$ROOT/sbin/diamond-target" apps-verity-open "$device" "$verity_data_blocks" \
-            "$verity_root_hash" "$verity_salt" "$num_sectors") || {
-            fail 'Boot-pinned verity activation failed; raw mount is prohibited.'
-            return 1
-        }
-        verity_open=1
-        case "$mapped" in "$DEV"/dm-[0-9]*) ;; *) fail 'Unexpected verity mapping path.'; return 1 ;; esac
-        case "${mapped#"$DEV"/dm-}" in ''|*[!0-9]*) return 1 ;; esac
-        device=$mapped
-        check_existing_mounts || return 1
-        verify_uuid || return 1
-        log 'Activated read-only dm-verity mapping; integrity is verified on demand.'
-    fi
     "$BUSYBOX" mount -t ext4 -o ro,noload,nodev,nosuid "$device" "$MOUNTPOINT" || return 1
     mounted=1
     if ! is_readonly_mount "$MOUNTPOINT"; then
         fail 'The apps filesystem did not acquire the requested read-only mount restrictions.'
         return 1
     fi
-    if [ "$verity_open" -eq 1 ]; then
-        # Only read a small authenticated identity marker. All ext4 metadata,
-        # executables and other content pass through dm-verity as accessed.
-        marker="$MOUNTPOINT/etc/diamond-apps-release"
-        [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
-        [ "$("$BUSYBOX" stat -c %s "$marker")" = 65 ] || return 1
-        [ "$("$BUSYBOX" cat "$marker")" = "$release_id" ] || return 1
-        marker="$MOUNTPOINT/etc/diamond-apps-board"
-        [ -f "$marker" ] && [ ! -L "$marker" ] &&
-            [ "$("$BUSYBOX" cat "$marker")" = "$(printf 'diamond-tablet\n%s' "$architecture")" ] || {
-            fail 'Apps image is for a different platform or architecture.'
-            return 1
-        }
-        [ -d "$MOUNTPOINT/opt/diamond" ] && [ ! -L "$MOUNTPOINT/opt" ] &&
-            [ ! -L "$MOUNTPOINT/opt/diamond" ] || return 1
-    else
-        log 'Legacy image: full SHA-256 verification required.'
-        verify_release || return 1
-    fi
+    # The flash tool verifies the payload. Read only bounded release markers
+    # here, without hashing files or installing a device-mapper target.
+    [ -d "$MOUNTPOINT/etc" ] && [ ! -L "$MOUNTPOINT/etc" ] || return 1
+    marker="$MOUNTPOINT/etc/diamond-apps-release"
+    [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+    [ "$("$BUSYBOX" stat -c %s "$marker")" = 65 ] || return 1
+    [ "$("$BUSYBOX" cat "$marker")" = "$release_id" ] || return 1
+    marker="$MOUNTPOINT/etc/diamond-apps-board"
+    [ -f "$marker" ] && [ ! -L "$marker" ] &&
+        [ "$("$BUSYBOX" stat -c %s "$marker")" -le 32 ] &&
+        [ "$("$BUSYBOX" cat "$marker")" = "$(printf 'diamond-tablet\n%s' "$architecture")" ] || {
+        fail 'Apps image is for a different platform or architecture.'
+        return 1
+    }
+    [ -d "$MOUNTPOINT/opt/diamond" ] && [ ! -L "$MOUNTPOINT/opt" ] &&
+        [ ! -L "$MOUNTPOINT/opt/diamond" ] || return 1
     # Leave the dashboard, board helpers and firmware in the boot ramdisk.
     # Only the chroot needs its own bind mount. The static supervisor runs
-    # directly from the authenticated, read-only staging mount.
+    # directly from the read-only staging mount.
     source_tree="$MOUNTPOINT/opt/diamond/runtime"
     supervisor="$MOUNTPOINT/opt/diamond/bin/diamond-app-supervisor"
     [ -d "$source_tree" ] && [ ! -L "$source_tree" ] &&
@@ -352,7 +324,7 @@ main() {
     fi
     "$BUSYBOX" ln -s "$supervisor" "$SUPERVISOR" || return 1
     complete=1
-    log "Activated verified read-only apps release $release_id from $SELECTED."
+    log "Activated read-only apps release $release_id from $SELECTED."
 }
 
 main

@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+// SGX540 on the GS702C. Use the tablet's own Bionic and vendor EGL in a
+// separate process. No SurfaceFlinger, modeset or ownership of DRM resources.
+// The dashboard continues on fbdev if the GLES handshake fails.
+#define EGL_NO_X11
+#include <EGL/egl.h>
+#include <GLES2/gl2.h>
+#include <linux/fb.h>
+#include <stdint.h>
+#include <stddef.h>
+
+// The stock Android EABI is softfp. Do not include host or armhf libc headers.
+extern int read(int, void *, size_t);
+extern int write(int, const void *, size_t);
+extern int open(const char *, int, ...);
+extern int ioctl(int, unsigned, ...);
+extern void *mmap(void *, size_t, int, int, int, int);
+extern void *realloc(void *, size_t);
+extern void *memcpy(void *, const void *, size_t);
+extern int strcmp(const char *, const char *);
+extern char *strstr(const char *, const char *);
+extern int fdprintf(int, const char *, ...);
+
+enum { WIDTH = 1024, HEIGHT = 600, ATLAS = 1024, ART = 128, MAX_VERTICES = 1000000 };
+static uint8_t pixels[HEIGHT][WIDTH * 4];
+static struct fb_var_screeninfo var;
+static struct fb_fix_screeninfo fix;
+static uint8_t *page;
+static int fb;
+
+static int receive(void *dest, size_t size) {
+    uint8_t *p = dest;
+    while (size) {
+        int n = read(0, p, size);
+        if (n <= 0) return 0;
+        p += n;
+        size -= n;
+    }
+    return 1;
+}
+
+static int reply(uint8_t code) {
+    return write(1, &code, 1) == 1;
+}
+
+static int framebuffer(void) {
+    fb = open("/dev/fb0", 2);
+    if (fb < 0) fb = open("/dev/graphics/fb0", 2);
+    if (fb < 0 || ioctl(fb, FBIOGET_FSCREENINFO, &fix) || ioctl(fb, FBIOGET_VSCREENINFO, &var))
+        return 0;
+    // Match the dashboard's act_fb correction and retain the selected page.
+    if (fix.id[sizeof(fix.id)-1] || strcmp(fix.id,"act_fb") || fix.type != FB_TYPE_PACKED_PIXELS ||
+        fix.visual != FB_VISUAL_TRUECOLOR || var.xres != WIDTH || var.yres != HEIGHT ||
+        var.bits_per_pixel != 32 || var.xoffset || var.xres_virtual < WIDTH ||
+        var.yoffset > var.yres_virtual || var.yres_virtual-var.yoffset < HEIGHT ||
+        var.red.length != 8 || var.green.length != 8 || var.blue.length != 8 ||
+        var.green.offset != 8 || !((var.red.offset == 0 && var.blue.offset == 16) ||
+                                  (var.red.offset == 16 && var.blue.offset == 0)) ||
+        fix.line_length < WIDTH*4 || fix.smem_len > 128*1024*1024 ||
+        (uint64_t)fix.line_length * (var.yoffset + HEIGHT) > fix.smem_len) return 0;
+    void *base = mmap(NULL, fix.smem_len, 3 /* read/write */, 1 /* shared */, fb, 0);
+    if (base == (void *)-1) return 0;
+    page = (uint8_t *)base + var.yoffset * fix.line_length;
+    return 1;
+}
+
+static int context(void) {
+    EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (d == EGL_NO_DISPLAY || !eglInitialize(d, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API))
+        return 0;
+    const EGLint attrs[] = {
+        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_DEPTH_SIZE, 16, EGL_NONE
+    };
+    const EGLint size[] = { EGL_WIDTH, WIDTH, EGL_HEIGHT, HEIGHT, EGL_NONE };
+    const EGLint version[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    EGLConfig config;
+    EGLint count;
+    if (!eglChooseConfig(d,attrs,&config,1,&count) || !count) return 0;
+    EGLSurface s = eglCreatePbufferSurface(d,config,size);
+    EGLContext c = eglCreateContext(d,config,EGL_NO_CONTEXT,version);
+    if (s == EGL_NO_SURFACE || c == EGL_NO_CONTEXT || !eglMakeCurrent(d,s,s,c)) return 0;
+    const char *renderer = (const char *)glGetString(GL_RENDERER);
+    if (!renderer || !strstr(renderer,"PowerVR") || !strstr(renderer,"540")) return 0;
+    fdprintf(2, "Diamond GLES2 renderer %s\n",renderer);
+    return 1;
+}
+
+static int attach(GLuint program, GLenum type, const char *src) {
+    GLuint shader = glCreateShader(type);
+    glShaderSource(shader,1,&src,NULL);
+    glCompileShader(shader);
+    GLint ok;
+    glGetShaderiv(shader,GL_COMPILE_STATUS,&ok);
+    if (!ok) {
+        char log[512] = {0};
+        glGetShaderInfoLog(shader,sizeof(log),NULL,log);
+        fdprintf(2,"SGX shader compile failed %s\n", log);
+        return 0;
+    }
+    glAttachShader(program,shader);
+    glDeleteShader(shader);
+    return 1;
+}
+
+static void texture(GLuint program, const char *name, unsigned unit, GLint filter) {
+    GLuint id;
+    glGenTextures(1,&id);
+    glActiveTexture(GL_TEXTURE0+unit);
+    glBindTexture(GL_TEXTURE_2D,id);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,filter);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,filter);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glUniform1i(glGetUniformLocation(program,name),unit);
+}
+
+static int setup(int inverted) {
+    // glReadPixels starts at the bottom. Flip in the shader and output the
+    // actual panel channel order so the CPU only copies contiguous rows.
+    GLuint p = glCreateProgram();
+    if (!attach(p,GL_VERTEX_SHADER,
+        "attribute vec4 pos; attribute vec3 color; attribute vec2 uv; attribute float opacity;"
+        "uniform vec2 flip; varying mediump vec3 rgb; varying mediump vec2 tex; varying mediump float alpha;"
+        "void main(){gl_Position=vec4(pos.xy*flip,pos.zw);rgb=color;tex=uv;alpha=opacity;}") ||
+        !attach(p,GL_FRAGMENT_SHADER,
+        "precision mediump float; uniform sampler2D glyphs,artwork,app; uniform bool swap_rb;"
+        "varying vec3 rgb; varying vec2 tex; varying float alpha;"
+        "void main(){vec4 c=vec4(rgb,alpha);"
+        "if(tex.x>=4.0)c=vec4(texture2D(app,vec2(tex.x-4.0,tex.y)).bgr,1.0);"
+        "else if(tex.x>=2.0)c*=texture2D(artwork,vec2(tex.x-2.0,tex.y));"
+        "else if(tex.x>=0.0)c.a*=texture2D(glyphs,tex).a;"
+        "gl_FragColor=swap_rb?c.bgra:c;}")) return 0;
+    const char *names[] = {"pos","color","uv","opacity"};
+    for (unsigned i=0;i<4;i++) glBindAttribLocation(p,i,names[i]);
+    glLinkProgram(p);
+    GLint ok;
+    glGetProgramiv(p,GL_LINK_STATUS,&ok);
+    if (!ok) return 0;
+    glUseProgram(p);
+    glUniform2f(glGetUniformLocation(p,"flip"), inverted ? -1.f : 1.f, inverted ? 1.f : -1.f);
+    glUniform1i(glGetUniformLocation(p,"swap_rb"),var.red.offset == 0);
+    glViewport(0,0,WIDTH,HEIGHT);
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ZERO,GL_ONE);
+    glClearColor(0,0,0,1);
+    GLuint vbo;
+    glGenBuffers(1,&vbo);
+    glBindBuffer(GL_ARRAY_BUFFER,vbo);
+    const int sizes[] = {4,3,2,1};
+    for (unsigned i=0,off=0;i<4;i++) {
+        glEnableVertexAttribArray(i);
+        glVertexAttribPointer(i,sizes[i],GL_FLOAT,GL_FALSE,40,(const void *)(uintptr_t)off);
+        off += sizes[i]*4;
+    }
+    texture(p,"glyphs",0,GL_LINEAR);
+    if (!receive(pixels, ATLAS*ATLAS)) return 0;
+    glTexImage2D(GL_TEXTURE_2D,0,GL_ALPHA,ATLAS,ATLAS,0,GL_ALPHA,GL_UNSIGNED_BYTE,pixels);
+    if (glGetError() != GL_NO_ERROR || !reply(9)) return 0;
+    texture(p,"artwork",1,GL_LINEAR);
+    if (!receive(pixels,ART*ART*4)) return 0;
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ART,ART,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    texture(p,"app",2,GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    return glGetError() == GL_NO_ERROR && reply(1);
+}
+
+static int frames(void) {
+    float *v = NULL;
+    size_t capacity = 0;
+    uint32_t header;
+    while (receive(&header,sizeof(header)) && header) {
+        uint32_t n = header & 0x7fffffff;
+        if (!n || n > MAX_VERTICES || n%3) return 1;
+        size_t bytes = n*40;
+        if (bytes > capacity) {
+            v = realloc(v,bytes);
+            if (!v) return 1;
+            capacity = bytes;
+        }
+        if (!receive(v,bytes)) return 1;
+        if (header >> 31) {
+            uint32_t dims[2];
+            if (!receive(dims,sizeof(dims)) || !dims[0] || !dims[1] ||
+                dims[0]>WIDTH || dims[1]>HEIGHT || !receive(pixels,dims[0]*dims[1]*4)) return 1;
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,dims[0],dims[1],0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+        }
+        glBufferData(GL_ARRAY_BUFFER,bytes,v,GL_STREAM_DRAW);
+        glClear(GL_COLOR_BUFFER_BIT);
+        // Preserve UI ordering. Only groups of perspective vertices use depth.
+        for (uint32_t first=0;first<n;) {
+            int depth = v[first*10+3] != 1.f;
+            uint32_t end=first+3;
+            while (end<n && (v[end*10+3] != 1.f)==depth) end+=3;
+            if (depth) { glEnable(GL_DEPTH_TEST); glClear(GL_DEPTH_BUFFER_BIT); }
+            else glDisable(GL_DEPTH_TEST);
+            glDrawArrays(GL_TRIANGLES,first,end-first);
+            first=end;
+        }
+        glReadPixels(0,0,WIDTH,HEIGHT,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+        if (glGetError()!=GL_NO_ERROR) return 1;
+        for (unsigned y=0;y<HEIGHT;y++) memcpy(page+y*fix.line_length,pixels[y],WIDTH*4);
+        __sync_synchronize();
+        if (ioctl(fb,FBIOPAN_DISPLAY,&var) || !reply(1)) return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv, char **envp) {
+    (void)envp;
+    if (argc != 2 || (strcmp(argv[1],"0") && strcmp(argv[1],"180"))) return 1;
+    if (!framebuffer()) { fdprintf(2,"SGX unsupported framebuffer\n"); return 1; }
+    if (!context()) { fdprintf(2,"SGX EGL initialization failed 0x%x\n",eglGetError()); return 1; }
+    if (!setup(!strcmp(argv[1],"180"))) { fdprintf(2,"SGX setup failed\n"); return 1; }
+    return frames();
+}

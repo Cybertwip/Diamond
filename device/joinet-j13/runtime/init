@@ -41,6 +41,25 @@ echo ram > /run/diamond-preferences-ready
 # The dashboard presents directly to act_fb. No separate DRM boot presenter.
 echo not-started > /run/diamond-splash-release
 
+# The matched PowerVR driver uses Android's Bionic ABI. Keep it isolated
+# from the static dashboard and never wait for GPU readiness to show UI.
+if [ -x /opt/diamond/bin/pvr-render ]; then
+    (
+        # Expand only the boot-bundled vendor libraries into the RAM root.
+        /bin/busybox tar -xzf /etc/pvr-libs.tar.gz -C / || exit 1
+        /bin/busybox cp -p /etc/pvr-properties /dev/__properties__ || exit 1
+        insmod /misc/modules/kitkat/pvrsrvkm.ko || exit 1
+        mdev -s
+        [ -c /dev/pvrsrvkm ] || exit 1
+        if [ -c /dev/fb0 ] && [ ! -e /dev/graphics/fb0 ]; then
+            /bin/busybox ln -s /dev/fb0 /dev/graphics/fb0
+        fi
+        export LD_LIBRARY_PATH=/system/vendor/lib/egl:/system/vendor/lib:/system/lib
+        /system/vendor/bin/pvrsrvctl --start || exit 1
+        echo sgx540 > /run/diamond-gpu-firmware-ready
+    ) > /run/diagnostics/powervr.log 2>&1 &
+fi
+
 mount_apps() {
     # Storage is optional and can take time. Let the built-in touch dashboard
     # start independently. Never start Android or run a filesystem repair.
@@ -56,7 +75,7 @@ mount_apps() {
 }
 if [ -f /etc/j13-apps ]; then
     mkdir -p /run/diamond-data/media
-    echo checking > /run/diamond-apps-state
+    echo mounting > /run/diamond-apps-state
     (
         if mount_apps; then
             echo ready > /run/diamond-apps-state

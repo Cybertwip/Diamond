@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import re
@@ -21,13 +20,6 @@ REPO = HERE.parents[1]
 CONFIG_KEYS = {"board", "architecture", "start_sector", "num_sectors",
                "filesystem_uuid", "release_id", "manifest_sha256"}
 MIB = 1024 * 1024
-
-
-def load_module(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def system_partition(capture):
@@ -172,8 +164,8 @@ def bind_apps(capture_path, kernel_report, package, stage, receipt, application_
               "partition": partition,
               "image": {"filename": image.name, "sha256": receipt["image_sha256"], "size_bytes": image.stat().st_size},
               "filesystem_uuid": receipt["filesystem"]["uuid"], "manifest_sha256": manifest_sha256,
-              "verity": receipt["verity"], "verity_full_verification": "passed",
-              "veritysetup_verification": "passed",
+              "verity": receipt["verity"], "verity_full_verification": receipt["verity_full_verification"],
+              "veritysetup_verification": receipt["veritysetup_verification"],
               "runtime_config_sha256": hashlib.sha256(config_data).hexdigest(),
               "executables": receipt["executables"], "payload": f"shared {arch} tablet userspace and app supervisor",
               "application_runtime": application_report,

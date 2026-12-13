@@ -20,16 +20,6 @@ SCRIPT = BOARD / "runtime/apps-mount.sh"
 
 
 class AppsMountTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if not shutil.which("go"):
-            raise unittest.SkipTest("Go is required to test the actual native verifier")
-        cls.tools = tempfile.TemporaryDirectory(prefix="diamond-apps-native-")
-        cls.addClassCleanup(cls.tools.cleanup)
-        cls.helper = Path(cls.tools.name) / "diamond-target"
-        subprocess.run(["go", "build", "-o", str(cls.helper), "."],
-                       cwd=BOARD / "target-tools", check=True, timeout=120)
-
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="diamond-apps-fixture-")
         self.root = Path(self.temporary.name)
@@ -45,19 +35,7 @@ class AppsMountTests(unittest.TestCase):
 import json, os, sys
 with open({str(self.calls)!r}, 'a') as stream:
     stream.write(json.dumps(sys.argv[1:]) + '\\n')
-if sys.argv[1] == 'apps-verity-open':
-    if os.environ.get('FAKE_VERITY_FAIL'): sys.exit(1)
-    root = os.environ['APPS_FIXTURE_ROOT']
-    assert sys.argv[2] == root + '/dev/mmcblk0p25'
-    assert sys.argv[3:] == ['129', 'c'*64, 'd'*64, '2097152']
-    open(root+'/dev/dm-0', 'w').close()
-    print(root+'/dev/dm-0')
-    sys.exit(0)
-if sys.argv[1] == 'apps-verity-close':
-    assert sys.argv[2:] == ['c'*64]
-    os.unlink(os.environ['APPS_FIXTURE_ROOT']+'/dev/dm-0')
-    sys.exit(0)
-os.execv({str(self.helper)!r}, [{str(self.helper)!r}, *sys.argv[1:]])
+raise SystemExit('Unexpected boot helper: ' + sys.argv[1])
 """)
         helper.chmod(0o755)
         self.image = self.root / "image-content"
@@ -67,16 +45,12 @@ os.execv({str(self.helper)!r}, [{str(self.helper)!r}, *sys.argv[1:]])
         self.uuid = "12345678-90ab-cdef-1234-567890abcdef"
         for name, data in {
             "etc/diamond-apps-release": self.release_id + "\n",
-            "etc/diamond-apps-board": "alcatel-pixi7\n",
-            "etc/diamond-apps-kernel": "b" * 64 + "\n",
-            "opt/diamond/bin/dashboard": "verified dashboard fixture\n",
-            "opt/diamond/bin/diamond-target": "verified recovery helper fixture\n",
+            "etc/diamond-apps-board": "diamond-tablet\narm\n",
             "opt/diamond/bin/diamond-app-supervisor": "generic supervisor\n",
             "opt/diamond/share/ordinary file.txt": "a normal filename may contain a space\n",
         }.items():
             (self.image / name).write_text(data)
-        for name in ("dashboard", "diamond-target", "diamond-app-supervisor"):
-            (self.image / "opt/diamond/bin" / name).chmod(0o755)
+        (self.image / "opt/diamond/bin/diamond-app-supervisor").chmod(0o755)
         self.config = {
             "board": "alcatel-pixi7", "architecture": "arm", "start_sector": "1048576",
             "num_sectors": "2097152", "filesystem_uuid": self.uuid,
@@ -96,7 +70,7 @@ applet, args = sys.argv[1], sys.argv[2:]
 with open(root / 'calls.jsonl', 'a') as stream:
     stream.write(json.dumps([applet, *args]) + '\\n')
 mounts = root / 'proc/mounts'
-device = root / ('dev/dm-0' if (root/'dev/dm-0').exists() else 'dev/mmcblk0p25')
+device = root / 'dev/mmcblk0p25'
 staging = root / 'run/diamond-apps'
 target = root / 'opt/diamond/runtime'
 def add_mount(path, options):
@@ -108,12 +82,6 @@ if applet == 'mount':
     if args == ['-t', 'ext4', '-o', 'ro,noload,nodev,nosuid', str(device), str(staging)]:
         if os.environ.get('FAKE_VERITY_MOUNT_FAIL'): sys.exit(47)
         shutil.copytree(root / 'image-content', staging, symlinks=True, dirs_exist_ok=True)
-        special = os.environ.get('FAKE_POST_MOUNT_SPECIAL', '')
-        extra = staging / 'opt/diamond/bin/unexpected'
-        if special == 'hardlink':
-            os.link(staging / 'opt/diamond/bin/dashboard', extra)
-        elif special == 'fifo':
-            os.mkfifo(extra)
         add_mount(staging, os.environ.get('FAKE_INITIAL_OPTIONS', 'ro,noload,nodev,nosuid'))
         sys.exit(0)
     if args == ['-o', 'bind', str(staging / 'opt/diamond/runtime'), str(target)]:
@@ -238,57 +206,45 @@ os.execv(command[0], command)
         self.assert_failed_without_mount(result)
         self.assertIn(["timeout", "15", str(helper), "layout-check"], self.read_calls())
 
-    def test_mounts_exact_captured_device_readonly_and_verifies_before_binding(self):
+    def test_mounts_only_runtime_from_captured_device_readonly(self):
         result = self.run_helper()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Activated verified read-only apps release", result.stdout)
+        self.assertIn("Activated read-only apps release", result.stdout)
         calls = self.read_calls()
         mounts = self.mounts()
         self.assertEqual(len(mounts), 3, calls)
         self.assertEqual(mounts[0][1:5], ["-t", "ext4", "-o", "ro,noload,nodev,nosuid"])
         self.assertEqual(mounts[1][1:3], ["-o", "bind"])
-        checksum = ["apps-verify", str(self.root / "run/diamond-apps"), self.release_id, self.config["manifest_sha256"]]
-        self.assertLess(calls.index(checksum), calls.index(mounts[1]))
+        self.assertFalse(any(c[0] in ("apps-verify", "apps-verity-open", "sha256sum") for c in calls))
         self.assertFalse(any(call[0] == "umount" for call in calls))
         self.assertEqual(len((self.root / "proc/mounts").read_text().splitlines()), 2)
         self.assertEqual(list((self.root / "run").glob("diamond-apps-check.*")), [])
 
     def enable_verity(self):
-        (self.image / "etc/diamond-apps-board").write_text("diamond-tablet\narm\n")
-        for name in ("etc/diamond-apps-kernel", "opt/diamond/bin/dashboard", "opt/diamond/bin/diamond-target"):
-            (self.image / name).unlink()
         self.config.update(verity_data_blocks="129", verity_root_hash="c"*64, verity_salt="d"*64)
         self.write_config()
 
-    def test_verity_mount_only_uses_authenticated_device_and_skips_full_scan(self):
+    def test_sealed_image_does_not_rescan_or_map_the_payload(self):
         self.enable_verity()
         result = self.run_helper()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.read_calls()
-        self.assertEqual(self.mounts()[0][5], str(self.root / "dev/dm-0"))
+        self.assertEqual(self.mounts()[0][5], str(self.root / "dev/mmcblk0p25"))
         self.assertFalse(any(c[0] == "apps-verify" for c in calls))
-        self.assertEqual([c[1] for c in calls if c[0] == "blkid"], [str(self.root/"dev/dm-0")])
-        self.assertIn("integrity is verified on demand", result.stdout)
+        self.assertEqual([c[1] for c in calls if c[0] == "blkid"], [str(self.root/"dev/mmcblk0p25")])
+        self.assertFalse(any(c[0] in ("sha256sum", "apps-verity-open", "apps-verity-close") for c in calls))
         self.assertEqual(self.mounts()[1][-1], str(self.root / "opt/diamond/runtime"))
         self.assertEqual(self.fallback.read_text(), "embedded fallback remains available\n")
         self.assertEqual((self.fallback.parent / "diamond-app-supervisor").read_text(), "generic supervisor\n")
         second = self.run_helper()
         self.assertNotEqual(second.returncode, 0)
-        self.assertEqual(sum(c[0]=="apps-verity-open" for c in self.read_calls()), 1)
-        self.assertTrue((self.root/"dev/dm-0").exists())
-
-    def test_verity_activation_failure_never_mounts_raw_partition(self):
-        self.enable_verity()
-        result = self.run_helper(FAKE_VERITY_FAIL="1")
-        self.assert_failed_without_mount(result)
-        self.assertIn("raw mount is prohibited", result.stdout)
+        self.assertFalse((self.root/"dev/dm-0").exists())
 
     def test_verity_foreign_architecture_is_rejected_before_bind(self):
         self.enable_verity()
         (self.image / "etc/diamond-apps-board").write_text("diamond-tablet\narm64\n")
         self.assert_failed_after_readonly_mount(self.run_helper())
         self.assertFalse((self.fallback.parent / "diamond-app-supervisor").is_symlink())
-        self.assertFalse(any(c[0]=="blkid" for c in self.read_calls()))
 
     def test_partial_verity_config_never_falls_back(self):
         self.enable_verity()
@@ -298,11 +254,11 @@ os.execv(command[0], command)
         self.assert_failed_without_mount(result)
         self.assertFalse(any(c[0]=="apps-verity-open" for c in self.read_calls()))
 
-    def test_verity_uuid_failure_removes_only_new_mapping(self):
+    def test_sealed_image_uuid_failure_before_mount(self):
         self.enable_verity()
         result = self.run_helper(FAKE_BLKID="incorrect")
         self.assert_failed_without_mount(result)
-        self.assertIn(["apps-verity-close", "c"*64], self.read_calls())
+        self.assertFalse(any(c[0].startswith("apps-verity-") for c in self.read_calls()))
         self.assertFalse((self.root/"dev/dm-0").exists())
 
     def test_verity_mount_failure_does_not_fall_back(self):
@@ -310,19 +266,19 @@ os.execv(command[0], command)
         result = self.run_helper(FAKE_VERITY_MOUNT_FAIL="1")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(self.mounts()), 1)
-        self.assertEqual(self.mounts()[0][5], str(self.root / "dev/dm-0"))
-        self.assertIn(["apps-verity-close", "c"*64], self.read_calls())
+        self.assertEqual(self.mounts()[0][5], str(self.root / "dev/mmcblk0p25"))
+        self.assertFalse(any(c[0].startswith("apps-verity-") for c in self.read_calls()))
         self.assertFalse((self.root/"dev/dm-0").exists())
         self.assertEqual(self.fallback.read_text(), "embedded fallback remains available\n")
 
-    def test_verity_wrong_authenticated_release_marker_is_not_bound(self):
+    def test_sealed_image_wrong_release_marker_is_not_bound(self):
         self.enable_verity()
         (self.image/"etc/diamond-apps-release").write_text("f"*64+"\n")
         result = self.run_helper()
         self.assert_failed_after_readonly_mount(result)
-        self.assertIn(["apps-verity-close", "c"*64], self.read_calls())
+        self.assertFalse(any(c[0].startswith("apps-verity-") for c in self.read_calls()))
 
-    def test_supplied_arm_busybox_executes_all_verification_applets(self):
+    def test_supplied_arm_busybox_executes_mount_applets(self):
         busybox = os.environ.get("DIAMOND_TEST_ARM_BUSYBOX")
         qemu = os.environ.get("QEMU_ARM")
         if not busybox or not qemu:
@@ -389,69 +345,29 @@ os.execv(command[0], command)
             with self.subTest(environment=environment):
                 self.assert_failed_without_mount(self.run_helper(**environment))
 
-    def test_wrong_release_and_changed_manifest_fail_before_bind(self):
+    def test_wrong_release_fails_before_bind(self):
         release = self.image / "etc/diamond-apps-release"
         release.write_text("c" * 64 + "\n")
         self.assert_failed_after_readonly_mount(self.run_helper())
 
-    def test_modified_apps_file_fails_before_bind(self):
-        (self.image / "opt/diamond/bin/dashboard").write_text("changed after packaging\n")
+    def test_boot_does_not_verify_the_apps_manifest_or_inventory(self):
+        (self.image / "etc/diamond-apps.sha256").unlink()
+        (self.image / "opt/diamond/runtime/extra").write_text("not in inventory")
         result = self.run_helper()
-        self.assert_failed_after_readonly_mount(result)
-        self.assertIn("Apps file checksum verification failed", result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(any(call[0] in ("apps-verify", "sha256sum") for call in self.read_calls()))
 
-    def test_changed_manifest_is_rejected_by_pinned_hash(self):
-        manifest = self.image / "etc/diamond-apps.sha256"
-        manifest.write_text(manifest.read_text() + "\n")
-        result = self.run_helper()
-        self.assert_failed_after_readonly_mount(result)
-        self.assertIn("manifest hash differs", result.stdout)
+    def test_linked_supervisor_is_not_activated(self):
+        supervisor = self.image / "opt/diamond/bin/diamond-app-supervisor"
+        supervisor.unlink()
+        supervisor.symlink_to(self.fallback)
+        self.assert_failed_after_readonly_mount(self.run_helper())
 
-    def test_manifest_paths_cannot_escape_or_omit_metadata(self):
-        original = (self.image / "etc/diamond-apps.sha256").read_text()
-        variants = [original.replace("opt/diamond/bin/dashboard", "opt/diamond/../outside"),
-                    original.replace("opt/diamond/bin/dashboard", "/opt/diamond/bin/dashboard"),
-                    original.replace("opt/diamond/bin/dashboard", "opt/diamond/./bin/dashboard"),
-                    original.replace("opt/diamond/bin/dashboard", "etc/unexpected"),
-                    original + original.splitlines()[0] + "\n",
-                    "\n".join(row for row in original.splitlines() if "etc/diamond-apps-board" not in row) + "\n"]
-        for text in variants:
-            with self.subTest(text=text):
-                self.rebuild_manifest(text)
-                before = len(self.mounts())
-                result = self.run_helper()
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(len(self.mounts()) - before, 1)
-                self.assertEqual((self.root / "proc/mounts").read_text(), "")
-                self.assertFalse(any(call[:3] == ["mount", "-o", "bind"] for call in self.read_calls()))
-
-    def test_symlink_apps_are_not_followed_or_bound(self):
-        (self.image / "opt/diamond/bin/alias").symlink_to("dashboard")
-        result = self.run_helper()
-        self.assert_failed_after_readonly_mount(result)
-        self.assertIn("unsupported link", result.stdout)
-
-    def test_hardlink_and_fifo_apps_are_rejected(self):
-        for kind in ("hardlink", "fifo"):
-            with self.subTest(kind=kind):
-                before = len(self.mounts())
-                result = self.run_helper(FAKE_POST_MOUNT_SPECIAL=kind)
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(len(self.mounts()) - before, 1)
-                self.assertIn("link or special file", result.stdout)
-                self.assertEqual((self.root / "proc/mounts").read_text(), "")
-
-    def test_unmanifested_apps_file_is_not_activated(self):
-        (self.image / "opt/diamond/bin/extra").write_text("not included in the release manifest\n")
-        result = self.run_helper()
-        self.assert_failed_after_readonly_mount(result)
-        self.assertIn("does not cover exactly", result.stdout)
-
-    def test_newline_filename_cannot_impersonate_manifest_rows(self):
-        (self.image / "opt/diamond/bin/first\nsecond").write_text("not a valid manifest name\n")
-        result = self.run_helper()
-        self.assert_failed_after_readonly_mount(result)
-        self.assertIn("unsupported filename", result.stdout)
+    def test_linked_identity_marker_is_not_followed(self):
+        marker = self.image / "etc/diamond-apps-board"
+        marker.rename(self.root / "marker")
+        marker.symlink_to(self.root / "marker")
+        self.assert_failed_after_readonly_mount(self.run_helper())
 
     def test_initial_mount_must_actually_be_readonly(self):
         result = self.run_helper(FAKE_INITIAL_OPTIONS="rw,nodev,nosuid")
@@ -468,7 +384,7 @@ os.execv(command[0], command)
         self.assertEqual((self.root / "proc/mounts").read_text(), "")
         self.assertEqual(self.fallback.read_text(), "embedded fallback remains available\n")
 
-    def test_repeated_call_leaves_existing_verified_mounts_in_place(self):
+    def test_repeated_call_leaves_existing_readonly_mounts_in_place(self):
         first = self.run_helper()
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         mounts_before = (self.root / "proc/mounts").read_text()

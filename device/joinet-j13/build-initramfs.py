@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 PIXI = HERE.parent / "alcatel-9006w"
 sys.path[:0] = [str(HERE), str(PIXI)]
 from package import apps_data_blocks
+import graphics
 from safe_output import check_output_paths, write_atomic
 
 
@@ -149,7 +150,7 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
     files["storage/Device"] = b"/run/Device", stat.S_IFLNK | 0o777
     if pin:
         if b"mount-apps" not in helper:
-            raise ValueError("diamond-target lacks the J13 apps verifier")
+            raise ValueError("diamond-target lacks the J13 apps mount helper")
         files["etc/j13-apps"] = f"{pin[0]}\n{pin[1]}\n".encode(), stat.S_IFREG | 0o600
         files["sbin/diamond-app"] = (HERE / "runtime/diamond-app").read_bytes(), stat.S_IFREG | 0o755
         files["storage/Device"] = b"/run/diamond-data/media", stat.S_IFLNK | 0o777
@@ -163,6 +164,7 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
                 if directory != Path("."):
                     files[str(directory)] = b"", stat.S_IFDIR | 0o755
             files[path] = data, stat.S_IFREG | 0o600
+        graphics.add_to_boot(files, stage, stock)
     elif touch_fallback:
         if b"watch-touch" not in helper:
             raise ValueError("diamond-target lacks the optional GSLX680 driver")

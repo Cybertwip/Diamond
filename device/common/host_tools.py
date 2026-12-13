@@ -62,13 +62,20 @@ def prepare(repo=REPO, go="go", jobs=None):
     if host.get("GOHOSTOS") not in ("linux", "darwin") or not host.get("GOHOSTARCH"):
         raise ValueError("flash host tools require a native Linux or macOS Go compiler")
     environment.update(GOOS=host["GOHOSTOS"], GOARCH=host["GOHOSTARCH"], CGO_ENABLED="1", GOFLAGS="")
+    link_flags = "-s -w"
+    # Both USB backends get libusb from pkg-config. Apple's newer linker
+    # warns when cgo combines their identical library flags.
+    if host["GOHOSTOS"] == "darwin" and shutil.which("ld") and subprocess.run(
+            ["ld", "-no_warn_duplicate_libraries", "-v"], env=environment,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        link_flags += " -extldflags=-Wl,-no_warn_duplicate_libraries"
     for name in ("GOARM", "GOARM64", "GOAMD64"):
         environment.pop(name, None)
     with kernel_source._lock(repo / "build/stage/diamond/host-tools.lock"):
         destination.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".flash-build-", dir=destination) as temporary:
             temporary = Path(temporary)
-            command = [go_path, "build", "-buildvcs=false", "-trimpath", "-tags", "libusb", "-ldflags=-s -w",
+            command = [go_path, "build", "-buildvcs=false", "-trimpath", "-tags", "libusb", "-ldflags=" + link_flags,
                        "-o", str(temporary / "flash"), "./cmd/mvii-flash"]
             print("Preparing native flash tool (MediaTek and Qualcomm USB).", flush=True)
             subprocess.run(command, cwd=repo / "tools", env=environment, check=True)

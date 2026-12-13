@@ -133,8 +133,8 @@ func mountApps(root fs.FS, out io.Writer) (result error) {
 	if err := verifyMount(actdMount, syscall.MS_NOEXEC); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Checking %d bytes of J13 apps data\n", pin.size)
-	image, err := verifiedImage(actdMount, pin)
+	fmt.Fprintf(out, "Attaching %d-byte J13 apps image read-only\n", pin.size)
+	image, err := openAppsImage(actdMount, pin)
 	if err != nil {
 		return err
 	}

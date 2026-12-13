@@ -59,7 +59,7 @@ func TestAppsOnlyOnMatchingAndUnusedJ13Media(t *testing.T) {
 	}
 }
 
-func TestAppsPinAndWholeImage(t *testing.T) {
+func TestAppsPinAndReadOnlyOpenWithoutImageScan(t *testing.T) {
 	data := make([]byte, appsAlignment)
 	digest := fmt.Sprintf("%x", sha256.Sum256(data))
 	pin, err := parseAppsPin(digest + "\n1048576\n")
@@ -76,7 +76,7 @@ func TestAppsPinAndWholeImage(t *testing.T) {
 	}
 	root := t.TempDir()
 	writeAppsFile(t, root, appsFilename, data, 0600)
-	f, err := verifiedImage(root, pin)
+	f, err := openAppsImage(root, pin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,12 +84,21 @@ func TestAppsPinAndWholeImage(t *testing.T) {
 		t.Error("opened userdata file writable")
 	}
 	f.Close()
+	// A same-length change is the flash verifier's responsibility. Mounting
+	// must neither hash the payload nor advance the file offset.
 	data[len(data)-1]++
-	for _, bad := range [][]byte{data, data[:2048]} {
-		writeAppsFile(t, root, appsFilename, bad, 0600)
-		if _, err := verifiedImage(root, pin); err == nil {
-			t.Error("accepted damaged image")
-		}
+	writeAppsFile(t, root, appsFilename, data, 0600)
+	f, err = openAppsImage(root, pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if offset, err := f.Seek(0, 1); err != nil || offset != 0 {
+		t.Error("read image payload during boot")
+	}
+	f.Close()
+	writeAppsFile(t, root, appsFilename, data[:2048], 0600)
+	if _, err := openAppsImage(root, pin); err == nil {
+		t.Error("accepted truncated image")
 	}
 }
 
@@ -127,7 +136,6 @@ func TestAppsRelease(t *testing.T) {
 	for name, replacement := range map[string]string{
 		"etc/diamond-apps-board":   "diamond-tablet\narm64\n",
 		"etc/diamond-apps-release": strings.Repeat("B", 64) + "\n",
-		"etc/diamond-apps.sha256":  "",
 		appsSupervisor:             "wrong ELF type",
 	} {
 		before, err := os.ReadFile(filepath.Join(root, name))

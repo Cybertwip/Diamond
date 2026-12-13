@@ -204,7 +204,7 @@ def linux_build(args, stock):
     compiler = armhf if bits == 64 else cross
     receipt, application_report, supervisor = tablet_apps.build(
         args.output.parent, cache, bits=bits, jobs=args.jobs, compiler=compiler,
-        box_compiler=cross + "gcc")
+        box_compiler=cross + "gcc", supervisor_output=args.stage / "diamond-app-supervisor")
     with tempfile.TemporaryDirectory(prefix="boot-drivers-", dir=args.stage) as temp:
         drivers = Path(temp)
         board_drivers.build(drivers, cache / "tablet-apps" / arch / "app-runtime", compiler, bits == 64)

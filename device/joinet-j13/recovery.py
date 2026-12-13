@@ -295,7 +295,9 @@ class Recovery:
                 available += previous_size - stock.stat().st_size
                 steps.append((stock, stock_sha))
         if available < required:
-            raise ValueError("not enough room to stage a verified replacement")
+            raise ValueError(f"not enough room to stage a verified replacement on {vol}. "
+                             f"Need {required} bytes including the {RESERVE}-byte reserve, "
+                             f"have {available} bytes after staging. Existing file preserved.")
         if steps:
             print("Limited boot space. Installing and verifying the smaller stock boot first.")
         steps.append((source, digest))

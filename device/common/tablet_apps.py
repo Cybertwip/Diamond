@@ -35,9 +35,12 @@ def source_key(bits, compiler, box_compiler):
              TABLET / "openxcloud-device-code.patch", J36 / "build-apps-image.py",
              J36 / "openxcloud-gl.patch", J36 / "openxcloud-handheld.patch", *LICENSES]
     files.extend(HERE / name for name in (
+        "android-sd.h", "camera-device.h", "debug-apk.h", "debug-guest-mount.h",
+        "debug-windows.h", "xbox-credentials.h", "win32_config.py", "openxcloud-profile.sh",
         "openxcloud-session-lifecycle.patch", "android-runtime-packages.txt", "stage-wine32.py",
         "diamond-camera.py", "debian_cache.py", "box_runtime.py", "prepare-sevenzip.py"))
     files.extend(J36 / "tools" / name for name in (
+        "debug-app.h", "wine32-runtime.h",
         "music-player.c", "video-player.c", "media-controls.h", "media-audio.h",
         "audio-output.h", "video-scale.h", "video-scanout.h"))
     def include(path):
@@ -143,7 +146,8 @@ def cached_bundle(bundle, key, arch):
     return None
 
 
-def build(output, cache, *, bits, jobs, compiler="arm-linux-gnueabihf-", box_compiler=None):
+def build(output, cache, *, bits, jobs, compiler="arm-linux-gnueabihf-", box_compiler=None,
+          supervisor_output=None):
     """Serialize competing boards, then export the same sealed bytes to each package."""
     arch = ARCH[bits]
     box_compiler = box_compiler or (runtime.box_runtime.TARGETS[bits].compiler if bits == 64 else compiler + "gcc")
@@ -185,4 +189,8 @@ def build(output, cache, *, bits, jobs, compiler="arm-linux-gnueabihf-", box_com
             if digest_file(image) != receipt["image_sha256"]:
                 raise ValueError("Exported tablet apps image differs from sealed image")
             os.replace(image, output / IMAGE)
-        return receipt, report, bundle / SUPERVISOR
+        # A subsequent build can replace current as soon as we drop the lock.
+        # Give any boot assembler its own copy of this exact supervisor.
+        if supervisor_output is not None:
+            shutil.copyfile(bundle / SUPERVISOR, supervisor_output)
+        return receipt, report, supervisor_output

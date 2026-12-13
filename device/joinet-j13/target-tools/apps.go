@@ -2,7 +2,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -23,8 +22,7 @@ const (
 )
 
 type appsPin struct {
-	sha256 string
-	size   int64
+	size int64
 }
 
 func hexDigest(s string) bool {
@@ -44,7 +42,8 @@ func parseAppsPin(data string) (appsPin, error) {
 	if err != nil || size < appsAlignment || size >= actdSectors*512 || size%appsAlignment != 0 || lines[1] != strconv.FormatInt(size, 10) {
 		return appsPin{}, errors.New("invalid J13 apps size")
 	}
-	return appsPin{lines[0], size}, nil
+	// The digest binds the package at flash time. Boot only needs the extent.
+	return appsPin{size: size}, nil
 }
 
 // Only inspect known paths on the two read-only mounts. A symlink in
@@ -70,9 +69,9 @@ func plainEntry(root, relative string, directory bool) (os.FileInfo, error) {
 	return entry, nil
 }
 
-// Keep the verified file open until LOOP_SET_FD. The loop device is given
+// Keep the read-only file open until LOOP_SET_FD. The loop device is given
 // this same descriptor, never a second lookup of a filename from Android.
-func verifiedImage(root string, pin appsPin) (*os.File, error) {
+func openAppsImage(root string, pin appsPin) (*os.File, error) {
 	info, err := plainEntry(root, appsFilename, false)
 	if err != nil {
 		return nil, err
@@ -89,14 +88,7 @@ func verifiedImage(root string, pin appsPin) (*os.File, error) {
 		f.Close()
 		return nil, errors.New("J13 apps image changed while opening")
 	}
-	// The stock J13 kernel mounts only the ext4 prefix. Authenticate the
-	// shared image's entire hash tree and alignment padding here as well.
-	h := sha256.New()
-	n, err := io.CopyBuffer(h, io.LimitReader(f, pin.size+1), make([]byte, 256*1024))
-	if err != nil || n != pin.size || hex.EncodeToString(h.Sum(nil)) != pin.sha256 {
-		f.Close()
-		return nil, errors.New("J13 apps image failed whole-file SHA256 verification")
-	}
+	// Flash already verified the complete image. Do not stream it again on boot.
 	return f, nil
 }
 
@@ -122,9 +114,6 @@ func appsRelease(root string) (string, error) {
 	id, err := readMarker("etc/diamond-apps-release", 65)
 	if err != nil || !strings.HasSuffix(id, "\n") || !hexDigest(id[:64]) {
 		return "", errors.New("invalid J13 apps release ID")
-	}
-	if m, err := plainEntry(root, "etc/diamond-apps.sha256", false); err != nil || m.Size() == 0 {
-		return "", errors.New("missing J13 apps manifest")
 	}
 	if _, err := plainEntry(root, appsRuntime, true); err != nil {
 		return "", err

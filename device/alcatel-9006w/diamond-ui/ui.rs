@@ -1934,7 +1934,7 @@ fn present_frame(framebuffer:&mut Framebuffer,screen:&mut Screen,display_lock:&b
             Ok(true)=>frame_clock.submitted(now),
             Ok(false)=>frame_clock.invalidate(),
             Err(error)=>{
-                eprintln!("Diamond: Adreno submit failed: {error}");
+                eprintln!("Diamond: GPU submit failed: {error}");
                 screen.gpu_failed=true;screen.retire_gpu();
                 frame_clock.hardware_pacing(false);frame_clock.invalidate();
             },
@@ -2070,9 +2070,14 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut volume_visual=(false,None);
     let mut last_pressed_visual:Option<Action>=None;
     let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
-    let gpu_enabled=!J13 && !matches!(std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref(),Some("0"|"off"));
-    eprintln!("Diamond: renderer policy {}",if gpu_enabled{"Adreno preferred"}else{"native framebuffer recovery"});
-    let _=fs::write("/run/diagnostics/dashboard-renderer-policy",if gpu_enabled{"adreno-preferred\n"}else{"framebuffer-recovery\n"});
+    let gpu_enabled=if J13 {
+        Path::new("/opt/diamond/bin/pvr-render").is_file()
+    }else{
+        !matches!(std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref(),Some("0"|"off"))
+    };
+    let policy=if !gpu_enabled {"framebuffer-recovery"} else if J13 {"sgx540-preferred"} else {"adreno-preferred"};
+    eprintln!("Diamond: renderer policy {policy}");
+    let _=fs::write("/run/diagnostics/dashboard-renderer-policy",format!("{policy}\n"));
     let mut gpu_retry=started;
     let mut gpu_attempted=false;
     let mut gpu_start_failures=0u8;
@@ -2107,7 +2112,7 @@ fn run_live(options: Options) -> io::Result<()> {
         match completion {
             Some(Ok(true))=>frame_clock.completed(),
             Some(Err(error))=>{
-                eprintln!("Diamond: Adreno completion failed: {error}");
+                eprintln!("Diamond: GPU completion failed: {error}");
                 screen.gpu_failed=true;screen.retire_gpu();
                 frame_clock.hardware_pacing(false);frame_clock.invalidate();
             },
@@ -2141,7 +2146,7 @@ fn run_live(options: Options) -> io::Result<()> {
                     if *rotation==app.rotation&&*rotation==framebuffer.rotation
                         &&splash_released&&!screen.gpu_scanout_unconfirmed&&app.power_transition.is_none() {
                         screen.gpu=Some(gpu);gpu_start_failures=0;frame_clock.hardware_pacing(true);frame_clock.invalidate();
-                        eprintln!("Diamond dashboard: native Adreno EGL/GBM/KMS renderer active");
+                        eprintln!("Diamond dashboard: {} renderer active",if J13 {"PowerVR SGX540 GLES2"} else {"Adreno EGL/GBM/KMS"});
                     }else{screen.retiring=gpu.retire();}
                     gpu_pending=None;
                 },
@@ -2514,7 +2519,9 @@ fn run_live(options: Options) -> io::Result<()> {
                 }
             }
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
-            if let Some(gpu)=screen.gpu.as_ref(){perf_samples+=1;perf_render+=render_started.elapsed().as_secs_f64()*1000.;perf_bytes+=gpu.vertices.len() as u64;}
+            perf_samples+=1;
+            perf_render+=render_started.elapsed().as_secs_f64()*1000.;
+            perf_bytes+=screen.gpu.as_ref().map_or(0,|gpu|gpu.vertices.len() as u64);
             let submitted=frame_clock.submitted_frames();
             let before=frame_clock.completed_frames().saturating_add(
                 screen.gpu.as_ref().map_or(0,|gpu|gpu.frames_before_next_alcatel()));

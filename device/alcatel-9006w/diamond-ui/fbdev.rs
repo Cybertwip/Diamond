@@ -269,6 +269,30 @@ impl Layout {
     fn copy_converted<const N:usize,F:Fn(u32)->u32>(&self,target:&mut[u8],source:&[u8],rotation:Rotation,
         (left,top,right,bottom):(usize,usize,usize,usize),pack:F) {
         let (width,_)=rotation.logical_size(self.width,self.height);
+        // Both J13 orientations have contiguous source rows. Keep the inner
+        // loop linear so ARM can vectorize packing and combine screen writes.
+        if matches!(rotation, Rotation::R0 | Rotation::R180) {
+            for y in top..bottom {
+                let start = (y + self.yoffset) * self.stride + (left + self.xoffset) * N;
+                let dst = target[start..start + (right-left)*N].chunks_exact_mut(N);
+                let offset = if rotation == Rotation::R0 {
+                    (y * width + left) * 4
+                } else {
+                    ((self.height-y) * width - right) * 4
+                };
+                let src = source[offset..offset + (right-left)*4].chunks_exact(4);
+                let write = |(pixel, rgb): (&mut [u8], &[u8])| {
+                    let value = pack(u32::from_le_bytes(rgb.try_into().unwrap()));
+                    pixel.copy_from_slice(&value.to_le_bytes()[..N]);
+                };
+                if rotation == Rotation::R0 {
+                    dst.zip(src).for_each(write);
+                } else {
+                    dst.zip(src.rev()).for_each(write);
+                }
+            }
+            return;
+        }
         // Write contiguous physical rows, in small tiles. The old 90/270 path
         // jumped one framebuffer stride per pixel into write-combined memory.
         // A tiled transpose also bounds the working set of the source columns.
@@ -278,8 +302,7 @@ impl Layout {
                 let count=TILE.min(right-bx);
                 for py in by..(by+TILE).min(bottom) {
                     let (start,step)=match rotation {
-                        Rotation::R0=>((py*width+bx)*4,4isize),
-                        Rotation::R180=>(((self.height-1-py)*width+self.width-1-bx)*4,-4),
+                        Rotation::R0 | Rotation::R180 => unreachable!(),
                         Rotation::R90=>(((self.width-1-bx)*width+py)*4,-(width as isize)*4),
                         Rotation::R270=>((bx*width+self.height-1-py)*4,(width as isize)*4),
                     };
@@ -295,6 +318,27 @@ impl Layout {
             }
         }
     }
+}
+
+// Compare cached pixels in normal RAM. Reading act_fb back is much slower.
+// Round to groups of 32 pixels so a small animation can use bulk comparisons.
+fn changed_region(prev: &[u8], pixels: &[u8], width: usize) -> Option<(usize,usize,usize,usize)> {
+    const BLOCK: usize = 32;
+    let stride = width * 4;
+    let (mut left, mut top, mut right, mut bottom) = (width, usize::MAX, 0, 0);
+    for (y,(old,new)) in prev.chunks_exact(stride).zip(pixels.chunks_exact(stride)).enumerate() {
+        if old == new { continue; }
+        top = top.min(y);
+        bottom = y + 1;
+        if left == 0 && right == width { continue; }
+        let mut blocks = old.chunks(BLOCK*4).zip(new.chunks(BLOCK*4)).enumerate();
+        if let Some((first,_)) = blocks.find(|(_, (a,b))| a != b) {
+            let last = blocks.rfind(|(_, (a,b))| a != b).map_or(first, |(i,_)| i);
+            left = left.min(first*BLOCK);
+            right = right.max(((last+1)*BLOCK).min(width));
+        }
+    }
+    (bottom != 0).then_some((left,top,right,bottom))
 }
 
 pub struct Framebuffer {
@@ -450,7 +494,14 @@ impl Framebuffer {
     fn present_raw(&mut self, pixels: &[u8]) -> io::Result<()> {
         // Static X11 pages may be sampled more often than they change. Do not
         // transpose/write/commit an identical frame to the display again.
-        if self.previous_rotation==Some(self.rotation)&&self.previous==pixels{return Ok(());}
+        if self.previous_rotation == Some(self.rotation) && self.previous.len() == pixels.len() {
+            if cfg!(feature="joinet-j13") {
+                let Some(region) = changed_region(&self.previous, pixels, self.dimensions().0)
+                    else { return Ok(()); };
+                return self.present_spinner(pixels, region, false);
+            }
+            if self.previous == pixels { return Ok(()); }
+        }
         let target = unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.layout.mapped_len) };
         self.layout.copy_rgb(target, pixels, self.rotation)?;
         fence(Ordering::SeqCst);
@@ -564,6 +615,31 @@ mod tests {
             blue: Bitfield { offset: 16, length: 8, msb_right: 0 },
             transp: Bitfield { offset: 24, length: 8, msb_right: 0 }, ..VarInfo::default() },
          FixInfo { line_length: 2432, smem_len: 2432 * 2048, visual: 2, ..FixInfo::default() })
+    }
+
+    #[test]
+    fn incremental_landscape_copy_matches_full_frame_with_padding_and_page_offset() {
+        let (mut var, mut fix) = fixture();
+        var.xres=199; var.yres=167; var.yoffset=5; var.xoffset=2;
+        let layout=Layout::validate(&var,&fix).unwrap();
+        let mut cached=vec![0;199*167*4];
+        let mut frame=cached.clone();
+        assert_eq!(changed_region(&cached,&frame,199),None);
+        for (x,y) in [(40,1),(87,1),(198,4),(36,3)] {
+            frame[(y*199+x)*4..(y*199+x+1)*4].copy_from_slice(&[17,71,123,0]);
+        }
+        let region=changed_region(&cached,&frame,199).unwrap();
+        assert_eq!(region,(32,1,199,5));
+        for rotation in [Rotation::R0,Rotation::R180] {
+            let mut full=vec![0x55;layout.mapped_len];
+            let mut delta=full.clone();
+            layout.copy_rgb(&mut full,&frame,rotation).unwrap();
+            layout.copy_rgb(&mut delta,&cached,rotation).unwrap();
+            layout.copy_rgb_region(&mut delta,&frame,rotation,region).unwrap();
+            assert!(full==delta);
+        }
+        cached[0]=1;
+        assert_eq!(changed_region(&cached,&frame,199),Some((0,0,199,5)));
     }
 
     #[test]
