@@ -33,7 +33,7 @@ test-samsung: samsung
 		./emulate "$$board" --diagnostic --native-resolution; \
 	done
 
-.PHONY: vizio-m260va vizio-m260va-mx test-vizio vizio-usb-photos vizio-inspect vizio-stock
+.PHONY: vizio-m260va vizio-m260va-mx test-vizio vizio-usb-photos vizio-inspect vizio-stock vizio-records
 # Both model names select the same QEMU prototype. No TV firmware is packaged.
 vizio-m260va: vizio-m260va-mx
 vizio-m260va-mx test-vizio vizio-usb-photos: ARCHITECTURE = 32
@@ -48,6 +48,8 @@ vizio-inspect:
 	@$(PYTHON) device/vizio-m260va-mx/inspect_firmware.py
 vizio-stock:
 	@$(PYTHON) device/vizio-m260va-mx/stock.py
+vizio-records:
+	@$(PYTHON) device/vizio-m260va-mx/stock.py --records
 
 .PHONY: apps
 apps:

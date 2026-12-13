@@ -145,7 +145,9 @@ make vizio-stock
 ```
 
 `vizio-inspect` reads the files in that directory. For unknown formats it
-reports candidate strings only. `vizio-stock` reads `VIZIO_M260VA.bin` and
+reports candidate strings only. To inspect an individual file elsewhere, use
+`python3 device/vizio-m260va-mx/inspect_firmware.py "/path/to/update.pkg"`.
+`vizio-stock` reads `VIZIO_M260VA.bin` and
 checks the boot area, X935 loader, P935 payload and decoded firmware using
 the original checksums. The decoder implements [MediaTek LZHS](https://github.com/openlgtv/epk2extract/tree/master/include/lzhs).
 The report and original inner component are saved under
@@ -168,3 +170,13 @@ components. It does not include a verified distribution package.
 either one cannot supply the outer package. A usable Diamond update still
 needs the correct TPV package format and packaging tools, a hardware port of
 the TV drivers, and verification on the target panel with a recovery path.
+
+### Comparing TPV packages
+
+The [AOC LE32D3330 support page](https://aoc.portaltpv.com.br/produto/le32d3330)
+provides a useful **incompatible** example in its V2.05 ZIP archive.
+The inspector verifies the boot checksum and decodes the X935 loader inside
+`upgrade_loader.pkg`. Its product family is `AOC_MT5366_LINUX_BZ_GINGA`.
+The Vizio requires `VIZIO_VA`. Matching loader formats alone cannot establish
+that the outer package or the firmware is compatible. Keep this reference
+away from the TV and off any update drive.

@@ -12,6 +12,7 @@ import struct
 import tempfile
 
 import lzhs
+import tpv
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_INPUT = ROOT / "firmware/vizio-m260va-mx/VIZIO_M260VA.bin"
@@ -22,6 +23,8 @@ TRAILER = 0x23780
 FIRM = 0x30000
 RESOURCES = 0x5e0000
 PICTURE = 0x600000
+CONFIG = 0x700000
+BLOCK_BYTES = 0x10000
 HEADER_BYTES = 0x90
 
 
@@ -106,15 +109,46 @@ def parse_backup(data):
     return report, component
 
 
-def extract(source):
+def component_records(data, component):
+    """Reconstruct a candidate record stream for offline comparison only."""
+    config = data[CONFIG:CONFIG+BLOCK_BYTES].rstrip(b"\xff")
+    if tpv.storage_map(config) != {"pqda": {"medium": "nor", "index": 5}}:
+        raise ValueError("Unrecognized NOR component map")
+    # Preserve the entire final occupied PQHD block. The exact length in
+    # an original Vizio distribution is unknown.
+    picture_bytes = len(data[PICTURE:CONFIG].rstrip(b"\xff"))
+    picture_bytes = (picture_bytes + BLOCK_BYTES - 1) // BLOCK_BYTES * BLOCK_BYTES
+    sections = [(b"load", data[:TRAILER+128]), (b"firm", component),
+                (b"pqda", data[PICTURE:PICTURE+picture_bytes])]
+    records = [tpv.Record(b"cfig", config)]
+    for tag, payload in sections:
+        records.append(tpv.Record(tag, tpv.MEDIA.pack(b"iMtK", 0) + payload))
+    stream = b"".join(record.encode() for record in records)
+    if [(record.tag, record.payload()) for record in tpv.records(stream)] != [
+            (b"cfig", config), *sections]:
+        raise ValueError("Reconstructed TPV records failed byte comparison")
+    return stream
+
+
+def extract(source, *, include_records=False):
     info = source.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_size != NOR_SIZE:
         raise ValueError("Expected a regular 8 MiB NOR backup file")
-    report, component = parse_backup(source.read_bytes())
+    data = source.read_bytes()
+    report, component = parse_backup(data)
+    artifacts = {"stock-firm.p935": component}
+    if include_records:
+        stream = component_records(data, component)
+        artifacts["stock.tpv-records"] = stream
+        report["candidate_records"] = {
+            "source": "Vizio NOR components in the observed TPV record layout",
+            "note": "No USB envelope. Order and PQHD extent inferred. Offline comparison only.",
+            "sha256": hashlib.sha256(stream).hexdigest(), **tpv.inventory(stream),
+        }
+    artifacts["report.json"] = (json.dumps(report, indent=2) + "\n").encode()
     REPORT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=REPORT) as tmp:
-        for name, content in [("stock-firm.p935", component),
-                              ("report.json", (json.dumps(report, indent=2) + "\n").encode())]:
+        for name, content in artifacts.items():
             path = Path(tmp) / name
             path.write_bytes(content)
             os.replace(path, REPORT / name)
@@ -124,7 +158,10 @@ def extract(source):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, nargs="?", default=DEFAULT_INPUT)
+    parser.add_argument("--records", action="store_true",
+                        help="Reconstruct unwrapped component records for offline comparison")
+    args = parser.parse_args()
     try:
-        print(json.dumps(extract(parser.parse_args().input), indent=2))
+        print(json.dumps(extract(args.input, include_records=args.records), indent=2))
     except (OSError, ValueError) as error:
         parser.exit(1, f"Stock firmware extraction failed: {error}\n")

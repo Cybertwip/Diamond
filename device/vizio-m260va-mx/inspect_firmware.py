@@ -8,8 +8,11 @@ import mmap
 from pathlib import Path
 import re
 import stat
+import struct
 
+import lzhs
 import stock
+import tpv
 
 ROOT = Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "firmware/vizio-m260va-mx"
@@ -28,6 +31,48 @@ REFERENCE = re.compile(
 WIDE = re.compile(rb"[ -~](?:\x00[ -~]){3,}")
 
 
+def tpv_loader(data):
+    """Identify an embedded TPV boot area without trusting the file name."""
+    trailer = data.find(b"TPV".ljust(16, b"\0") + b"#DH@FiRm".ljust(16, b"\0"))
+    if trailer < 0:
+        return None
+    end = trailer + 128
+    if end > len(data):
+        raise ValueError("Truncated TPV loader trailer")
+    family = data[trailer+32:trailer+64].split(b"\0", 1)[0]
+    if not re.fullmatch(rb"[A-Z0-9_-]{1,32}", family):
+        return None
+    offset = data.rfind(b"X935", 0, trailer)
+    if offset < 0 or offset + 64 + lzhs.HEADER.size > trailer:
+        return None
+    length, codec = struct.unpack_from("<II", data, offset + 4)
+    start = offset + 64
+    if codec != 2 or start + length > trailer:
+        raise ValueError("Invalid embedded X935 header")
+    # Known offsets within the boot area, independent of the USB envelope.
+    # The AOC package starts the area at an unaligned offset in the file.
+    bases = []
+    for prefix in (stock.LOADER, 0x4000):
+        base = offset - prefix
+        if base < 0 or (end - base) % 4 or end - base > stock.NOR_SIZE:
+            continue
+        if stock.word_sum(data[base:end]) == 0xffffffff:
+            bases.append(base)
+    if not bases:
+        raise ValueError("Embedded boot area checksum mismatch")
+    if len(bases) != 1:
+        raise ValueError("Ambiguous TPV boot area offset")
+    # Some X935 sections contain extra data following the compressed member.
+    packed = lzhs.HEADER.unpack_from(data, start)[1] + lzhs.HEADER.size
+    if packed > length:
+        raise ValueError("LZHS member extends beyond embedded X935 section")
+    decoded = lzhs.decode(data[start:start+packed])
+    if family + b"\0" not in decoded:
+        raise ValueError("TPV loader and trailer disagree on product family")
+    return {"family": family.decode("ascii"), "boot_offset": bases[0], "offset": offset,
+            "decoded_bytes": len(decoded), "checksums_verified": ["boot area", "loader LZHS"]}
+
+
 def references(data):
     def matches(text, encoding, base, stride):
         for match in REFERENCE.finditer(text):
@@ -37,6 +82,25 @@ def references(data):
     yield from matches(data, "ascii", 0, 1)
     for run in WIDE.finditer(data):
         yield from matches(run[0][::2], "wide-ascii", run.start(), 2)
+
+
+def inspect_records(data, offset):
+    result = tpv.inventory(data, offset)
+    result.update({"format": "TPV component records", "envelope_bytes": offset,
+                   "flashable": False, "note": "USB envelope and board compatibility unverified."
+                   if offset else "Unwrapped records for offline comparison only."})
+    for item in result["records"]:
+        if item["tag"] != "load":
+            continue
+        start = item["payload_offset"]
+        loader = tpv_loader(data[start:start+item["payload_bytes"]])
+        if loader:
+            loader["boot_offset"] += start
+            loader["offset"] += start
+            result["loader"] = loader
+            if loader["family"] != "VIZIO_VA":
+                result["note"] = "Incompatible product family. Expected VIZIO_VA."
+    return result
 
 
 def inspect_image(path):
@@ -54,6 +118,17 @@ def inspect_image(path):
     found = {}
     with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
         digest = hashlib.sha256(data).hexdigest()
+        for offset in (0, tpv.ENVELOPE_BYTES):
+            if data[offset:offset+4] in (b"cfig", b"load", b"firm", b"pqda"):
+                return {"file": path.name, "bytes": info.st_size, "sha256": digest,
+                        **inspect_records(data, offset)}
+        loader = tpv_loader(data)
+        if loader:
+            wrong_family = loader["family"] != "VIZIO_VA"
+            return {"file": path.name, "bytes": info.st_size, "sha256": digest,
+                    "format": "Embedded TPV X935", "loader": loader, "flashable": False,
+                    "note": ("Incompatible product family. Expected VIZIO_VA." if wrong_family else
+                             "VIZIO_VA loader found. USB package and panel compatibility unverified.")}
         for item in references(data):
             found.setdefault((item["value"], item["encoding"]), item)
     return {"file": path.name, "bytes": info.st_size, "sha256": digest,

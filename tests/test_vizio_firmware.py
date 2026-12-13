@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
@@ -11,8 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "device/vizio-m260va-mx"))
 import lzhs
 import stock
-from inspect_firmware import inspect_image
+import tpv
+from inspect_firmware import inspect_image, tpv_loader
 sys.path.pop(0)
+
+AOC_REFERENCE = ROOT / "build/stage/emulator/reference-only/aoc-le32d3330/upgrade_loader.pkg"
 
 
 class VizioFirmwareTests(unittest.TestCase):
@@ -47,6 +51,73 @@ class VizioFirmwareTests(unittest.TestCase):
             "mt5387_fbm_profiles_mib": [64], "nucleus_plus": False,
         })
 
+    def test_foreign_tpv_loader_with_vizio_filename(self):
+        # Synthetic loader containing the literal string AOC_TEST and a NUL.
+        member = lzhs.HEADER.pack(9, 10, 0x72, bytes(7)) + bytes.fromhex(
+            "9f ce 38 ed b4 39 9d 06 84 40")
+        area = bytearray(0x4100)
+        area[:4] = b"TEST"
+        struct.pack_into("<4sII", area, 0x4000, b"X935", len(member) + 8, 2)
+        area[0x4040:0x4040+len(member)] = member
+        struct.pack_into("<16s16s32s", area, len(area)-128, b"TPV", b"#DH@FiRm", b"AOC_TEST")
+        struct.pack_into("<I", area, len(area)-4, 0xffffffff - stock.word_sum(area))
+        data = b"abc" + area
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "VIZIO_VA19222426_USA_MT5387_ALL_ATSC_test.pkg"
+            container = bytes(tpv.ENVELOPE_BYTES) + tpv.Record(b"load", b"iMtK" + bytes(4) + data).encode()
+            path.write_bytes(container)
+            report = inspect_image(path)
+            self.assertFalse(report["flashable"])
+            self.assertEqual(report["loader"]["family"], "AOC_TEST")
+            self.assertEqual(report["loader"]["boot_offset"], len(container) - len(area))
+            self.assertIn("Incompatible", report["note"])
+        with self.assertRaisesRegex(ValueError, "Truncated"):
+            tpv_loader(data[:-1])
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            tpv_loader(data[:-1] + bytes([data[-1] ^ 1]))
+        area[:4] = bytes(4)
+        struct.pack_into("<I", area, len(area)-4, 0)
+        struct.pack_into("<I", area, len(area)-4, 0xffffffff - stock.word_sum(area))
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            tpv_loader(area)
+
+    def test_record_layout_and_storage_map(self):
+        config = b"START\npqda\nnor\n5\nEND\n"
+        body = (struct.pack("<4sII", b"cfig", 0, len(config)) + config +
+                struct.pack("<4sII4sI", b"firm", 3, 12, b"iMtK", 0) + b"P935")
+        image = bytes(152) + body
+        items = list(tpv.records(image, tpv.ENVELOPE_BYTES))
+        self.assertEqual(items[1].flags, 3)
+        self.assertEqual(items[1].payload(), b"P935")
+        self.assertEqual(b"".join(item.encode() for item in items), body)
+        report = tpv.inventory(image, tpv.ENVELOPE_BYTES)
+        self.assertEqual(report["storage_map"], {"pqda": {"medium": "nor", "index": 5}})
+        self.assertEqual(report["records"][1]["payload_offset"], len(image)-4)
+
+    def test_record_errors(self):
+        valid = tpv.Record(b"firm", b"P935").encode()
+        for data in [b"", valid[:-1], valid[:8], valid + b"x", valid * 2,
+                     valid[:8] + b"\xff"*4 + valid[12:], b"\x00bad" + valid[4:],
+                     tpv.Record(b"cfig", b"START\nfoo\nEND\n").encode(),
+                     tpv.Record(b"firm", b"iMtK").encode(),
+                     tpv.Record(b"firm", b"iMtK\x01\0\0\0x").encode()]:
+            with self.subTest(data=data[:20]), self.assertRaises(ValueError):
+                tpv.inventory(data)
+
+    @unittest.skipUnless(AOC_REFERENCE.is_file(), "requires the local TPV comparison package")
+    def test_tpv_reference_round_trip(self):
+        data = AOC_REFERENCE.read_bytes()
+        digest = hashlib.sha256(data[:tpv.ENVELOPE_BYTES])
+        for record in tpv.records(data, tpv.ENVELOPE_BYTES):
+            digest.update(record.encode())
+        self.assertEqual(digest.hexdigest(), hashlib.sha256(data).hexdigest())
+        report = inspect_image(AOC_REFERENCE)
+        self.assertFalse(report["flashable"])
+        self.assertEqual(len(report["records"]), 14)
+        self.assertEqual(report["storage_map"]["pqda"], {"medium": "nand", "index": 14})
+        self.assertEqual(report["loader"]["family"], "AOC_MT5366_LINUX_BZ_GINGA")
+        self.assertEqual(report["loader"]["boot_offset"], 341)
+
     @unittest.skipUnless(stock.DEFAULT_INPUT.is_file(), "requires the local Vizio backup")
     def test_stock_backup(self):
         raw = stock.DEFAULT_INPUT.read_bytes()
@@ -56,6 +127,17 @@ class VizioFirmwareTests(unittest.TestCase):
         self.assertEqual(report["usb_loader"]["default_filename"], "upgrade.pkg")
         self.assertEqual(component, raw[stock.FIRM:stock.FIRM + report["firm"]["bytes"]])
         self.assertTrue(component.startswith(b"P935"))
+        stream = stock.component_records(raw, component)
+        self.assertEqual([item.tag for item in tpv.records(stream)],
+                         [b"cfig", b"load", b"firm", b"pqda"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stock.tpv-records"
+            path.write_bytes(stream)
+            info = inspect_image(path)
+        self.assertFalse(info["flashable"])
+        self.assertEqual(info["envelope_bytes"], 0)
+        self.assertEqual(info["loader"]["family"], "VIZIO_VA")
+        self.assertEqual(info["records"][2]["sha256"], report["firm"]["sha256"])
         for offset in (stock.LOADER + 128, stock.FIRM + stock.HEADER_BYTES):
             damaged = bytearray(raw)
             damaged[offset] ^= 1
