@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -16,6 +17,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+if ROOT.name == "support":
+    ROOT = Path(os.environ.get("DIAMOND_FLASH_ROOT", Path.cwd()))
 sys.path[:0] = [str(HERE.parent / "common"), str(HERE.parent / "alcatel-9006w")]
 import apps_verity
 import release_package

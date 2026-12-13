@@ -29,7 +29,7 @@ dtb:
 	bash build-device.sh j36-ultra --architecture "$(ARCHITECTURE)" --check-architecture
 	bash build-j36-ultra-dtb.sh
 tools:
-	$(PYTHON) device/common/host_tools.py --go "$(GO)"
+	$(PYTHON) device/common/host_tools.py --go "$(GO)" $(if $(PLATFORM),--platform "$(PLATFORM)")
 tools-qualcomm: tools
 tools-gui:
 	pkg-config --exists libusb-1.0

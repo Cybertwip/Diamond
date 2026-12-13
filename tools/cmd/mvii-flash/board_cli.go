@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -151,6 +152,7 @@ Usage:
   flash alcatel-pixi7 --reboot [--device ID] [--dry-run]
   flash j36-ultra diamond|apps|splash [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash alcatel-pixi7 diamond|apps|splash [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash joinet-j13 verify|recovery|diamond|apps|splash [--package DIR] [--yes] [--dry-run]
   flash alcatel-pixi7 diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash list [j36-ultra|alcatel-pixi7]
 
@@ -300,6 +302,9 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 }
 
 func runBoardFlash(args []string, in io.Reader, out, stderr io.Writer) error {
+	if len(args) != 0 && args[0] == "joinet-j13" {
+		return runJoinet(args[1:], in, out, stderr)
+	}
 	if len(args) > 0 && strings.HasPrefix(args[0], "_capture-") {
 		return runBoardCapture(args, in, out, stderr)
 	}
@@ -323,6 +328,30 @@ func runBoardFlash(args []string, in io.Reader, out, stderr io.Writer) error {
 	return executeBoardCommand(ctx, root, o, in, out, defaultBoardServices())
 }
 
+func runJoinet(args []string, in io.Reader, out, stderr io.Writer) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	script := filepath.Join(filepath.Dir(exe), "support/device/joinet-j13/flash.py")
+	if !regularBoardMarker(script) {
+		return errors.New("missing Joinet support files next to flash, use the project launcher or a complete platform package")
+	}
+	python := os.Getenv("PYTHON")
+	if python == "" {
+		python = "python3"
+		if runtime.GOOS == "windows" {
+			python = "python"
+		}
+	}
+	cmd := exec.Command(python, append([]string{"-B", script}, args...)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, stderr
+	if root, err := findBoardRoot(); err == nil {
+		cmd.Env = append(os.Environ(), "DIAMOND_FLASH_ROOT="+root)
+	}
+	return cmd.Run()
+}
+
 func findBoardRoot() (string, error) {
 	executable, err := os.Executable()
 	if err != nil {
@@ -336,6 +365,9 @@ func findBoardRoot() (string, error) {
 	// the caller happened to stand in that checkout's directory.
 	for _, start := range []string{filepath.Dir(executable), cwd} {
 		for dir := start; dir != ""; dir = filepath.Dir(dir) {
+			if info, statErr := os.Stat(filepath.Join(dir, "build/package/arm")); statErr == nil && info.IsDir() {
+				return dir, nil
+			}
 			if regularBoardMarker(filepath.Join(dir, "device/common/build.py")) && regularBoardMarker(filepath.Join(dir, "tools/go.mod")) {
 				return dir, nil
 			}
@@ -517,7 +549,7 @@ func listBoardMTKDevices() ([]boardMTKDevice, error) {
 		return devices, err
 	}
 	if runtime.GOOS != "linux" {
-		return nil, errors.New("J36 native USB access requires a libusb-enabled macOS build or Linux tty USB support")
+		return nil, errors.New("J36 requires a libusb-enabled macOS or Windows build, or Linux tty USB support")
 	}
 	return listLinuxBoardMTKDevices("/sys/class/tty", "/dev")
 }

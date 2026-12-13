@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,17 @@ import subprocess
 import sys
 import tempfile
 
-import kernel_source
+import host_usb
+if os.name != "nt":
+    import kernel_source
+
+TARGETS = {"macos": "darwin", "windows": "windows", "linux": "linux"}
+JOINET_SUPPORT = {
+    "joinet-j13": ("flash.py", "package.py", "recovery.py", "misc_volume.py",
+                   "build-boot.py", "device.json", "kernel/stock.json"),
+    "common": ("release_package.py",),
+    "alcatel-9006w": ("apps_verity.py", "boot_image.py", "safe_output.py"),
+}
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -34,12 +45,16 @@ def checked_directory(path, root):
             raise ValueError(f"host tool output is not a regular directory: {root}")
 
 
-def prepare(repo=REPO, go="go", jobs=None):
+def prepare(repo=REPO, go="go", jobs=None, platform=None):
     repo = Path(repo).resolve()
     destination = repo / "build/package/tools"
+    if platform:
+        destination /= platform
     checked_directory(destination, repo)
-    output = destination / "flash"
-    for path in (output, destination / "diamond-debug"):
+    windows = platform == "windows" or (not platform and os.name == "nt")
+    output = destination / ("flash.exe" if windows else "flash")
+    debug_name = "diamond-debug.py" if windows else "diamond-debug"
+    for path in (output, destination / debug_name):
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f"existing host tool is not a regular file and was preserved: {path}")
     environment = child_environment()
@@ -51,43 +66,64 @@ def prepare(repo=REPO, go="go", jobs=None):
     pkg_config = shlex.split(environment.get("PKG_CONFIG", "pkg-config"))
     if not pkg_config or not shutil.which(pkg_config[0], path=environment.get("PATH")):
         raise ValueError("pkg-config is missing; install pkg-config and libusb, then rerun the same make command")
-    check = subprocess.run([*pkg_config, "--exists", "libusb-1.0"], env=environment,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    if check.returncode:
-        raise ValueError("libusb development files are missing; on macOS run brew install libusb pkg-config, then rerun the same make command")
     # Host tools must remain native even when a target build exports GOOS/GOARCH.
     settings = subprocess.run([go_path, "env", "-json", "GOHOSTOS", "GOHOSTARCH"],
                               check=True, env=environment, capture_output=True, text=True)
     host = json.loads(settings.stdout)
-    if host.get("GOHOSTOS") not in ("linux", "darwin") or not host.get("GOHOSTARCH"):
-        raise ValueError("flash host tools require a native Linux or macOS Go compiler")
-    environment.update(GOOS=host["GOHOSTOS"], GOARCH=host["GOHOSTARCH"], CGO_ENABLED="1", GOFLAGS="")
+    if host.get("GOHOSTOS") not in TARGETS.values() or not host.get("GOHOSTARCH"):
+        raise ValueError("flash tools require a Linux, macOS or Windows Go compiler")
+    target = TARGETS[platform] if platform else host["GOHOSTOS"]
+    cross = target != host["GOHOSTOS"]
+    if cross and target == "darwin":
+        raise ValueError("PLATFORM=macos requires a Mac with the Apple SDK")
+    environment.update(GOOS=target, GOARCH="amd64" if cross else host["GOHOSTARCH"],
+                       CGO_ENABLED="1", GOFLAGS="")
     link_flags = "-s -w"
     # Both USB backends get libusb from pkg-config. Apple's newer linker
     # warns when cgo combines their identical library flags.
-    if host["GOHOSTOS"] == "darwin" and shutil.which("ld") and subprocess.run(
+    if target == "darwin" and shutil.which("ld") and subprocess.run(
             ["ld", "-no_warn_duplicate_libraries", "-v"], env=environment,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
         link_flags += " -extldflags=-Wl,-no_warn_duplicate_libraries"
     for name in ("GOARM", "GOARM64", "GOAMD64"):
         environment.pop(name, None)
-    with kernel_source._lock(repo / "build/stage/diamond/host-tools.lock"):
+    stage = repo / "build/stage/diamond"
+    with (kernel_source._lock(stage / "host-tools.lock") if os.name != "nt" else nullcontext()):
+        extras = host_usb.prepare(stage / "host-usb", target, environment,
+                                  jobs or os.cpu_count() or 1) if cross else ()
+        check = subprocess.run([*pkg_config, "--exists", "libusb-1.0"], env=environment,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if check.returncode:
+            raise ValueError("libusb development files are missing; on macOS run brew install libusb pkg-config, then rerun the same make command")
         destination.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".flash-build-", dir=destination) as temporary:
             temporary = Path(temporary)
             command = [go_path, "build", "-buildvcs=false", "-trimpath", "-tags", "libusb", "-ldflags=" + link_flags,
-                       "-o", str(temporary / "flash"), "./cmd/mvii-flash"]
-            print("Preparing native flash tool (MediaTek and Qualcomm USB).", flush=True)
+                       "-o", str(temporary / output.name), "./cmd/mvii-flash"]
+            print(f"Preparing {target}/{environment['GOARCH']} flash tool (MediaTek and Qualcomm USB).", flush=True)
             subprocess.run(command, cwd=repo / "tools", env=environment, check=True)
-            binary = temporary / "flash"
+            binary = temporary / output.name
             if not stat.S_ISREG(binary.lstat().st_mode) or binary.stat().st_size == 0:
                 raise ValueError("Go did not produce a regular, nonempty flash executable")
             binary.chmod(0o755)
-            helper = temporary / "diamond-debug"
+            helper = temporary / debug_name
             shutil.copyfile(repo / "tools/diamond-debug.py", helper)
             helper.chmod(0o755)
+            if platform:
+                for folder, files in JOINET_SUPPORT.items():
+                    for name in files:
+                        relative = Path("device") / folder / name
+                        target_file = destination / "support" / relative
+                        checked_directory(target_file.parent, destination)
+                        target_file.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(repo / relative, temporary / "support-file")
+                        os.replace(temporary / "support-file", target_file)
+            for source in extras:
+                name = source.name if source.suffix == ".dll" else "libusb-COPYING.txt"
+                shutil.copyfile(source, temporary / name)
+                os.replace(temporary / name, destination / name)
             os.replace(binary, output)
-            os.replace(helper, destination / "diamond-debug")
+            os.replace(helper, destination / debug_name)
     print(f"Host tools ready: {output}", flush=True)
     return output
 
@@ -95,9 +131,10 @@ def prepare(repo=REPO, go="go", jobs=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--go", default=os.environ.get("GO", "go"))
+    parser.add_argument("--platform", choices=TARGETS)
     args = parser.parse_args(argv)
     try:
-        prepare(go=args.go)
+        prepare(go=args.go, platform=args.platform)
         return 0
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print(f"Host tool preparation failed: {exc}", file=sys.stderr)
