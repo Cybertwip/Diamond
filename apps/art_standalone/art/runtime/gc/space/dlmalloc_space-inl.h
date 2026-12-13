@@ -29,45 +29,48 @@ inline mirror::Object* DlMallocSpace::AllocNonvirtual(Thread* self, size_t num_b
                                                       size_t* bytes_allocated,
                                                       size_t* usable_size,
                                                       size_t* bytes_tl_bulk_allocated) {
-  mirror::Object* obj;
+  void* storage;
   {
     MutexLock mu(self, lock_);
-    obj = AllocWithoutGrowthLocked(self, num_bytes, bytes_allocated, usable_size,
-                                   bytes_tl_bulk_allocated);
+    storage = AllocWithoutGrowthLocked(self, num_bytes, bytes_allocated, usable_size,
+                                       bytes_tl_bulk_allocated);
   }
-  if (LIKELY(obj != nullptr)) {
+  if (LIKELY(storage != nullptr)) {
     // Zero freshly allocated memory, done while not holding the space's lock.
-    memset(obj, 0, num_bytes);
+    memset(storage, 0, num_bytes);
   }
-  return obj;
+  return static_cast<mirror::Object*>(storage);
 }
 
 inline size_t DlMallocSpace::AllocationSizeNonvirtual(mirror::Object* obj, size_t* usable_size) {
-  void* obj_ptr = const_cast<void*>(reinterpret_cast<const void*>(obj));
-  size_t size = mspace_usable_size(obj_ptr);
+  return AllocationSizeFromStorage(obj, usable_size);
+}
+
+inline size_t DlMallocSpace::AllocationSizeFromStorage(void* storage, size_t* usable_size) {
+  size_t size = mspace_usable_size(storage);
   if (usable_size != nullptr) {
     *usable_size = size;
   }
   return size + kChunkOverhead;
 }
 
-inline mirror::Object* DlMallocSpace::AllocWithoutGrowthLocked(
+inline void* DlMallocSpace::AllocWithoutGrowthLocked(
     Thread* /*self*/, size_t num_bytes,
     size_t* bytes_allocated,
     size_t* usable_size,
     size_t* bytes_tl_bulk_allocated) {
-  mirror::Object* result = reinterpret_cast<mirror::Object*>(mspace_malloc(mspace_, num_bytes));
-  if (LIKELY(result != nullptr)) {
+  void* storage = mspace_malloc(mspace_, num_bytes);
+  if (LIKELY(storage != nullptr)) {
     if (kDebugSpaces) {
-      CHECK(Contains(result)) << "Allocation (" << reinterpret_cast<void*>(result)
+      CHECK(Contains(static_cast<mirror::Object*>(storage))) << "Allocation (" << storage
             << ") not in bounds of allocation space " << *this;
     }
-    size_t allocation_size = AllocationSizeNonvirtual(result, usable_size);
+    size_t allocation_size = AllocationSizeFromStorage(storage, usable_size);
     DCHECK(bytes_allocated != nullptr);
     *bytes_allocated = allocation_size;
     *bytes_tl_bulk_allocated = allocation_size;
   }
-  return result;
+  return storage;
 }
 
 }  // namespace space
