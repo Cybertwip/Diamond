@@ -179,6 +179,29 @@ class ReleasePublicationTests(unittest.TestCase):
             self.assertEqual(checksum.read_text(), "keep this file")
             self.assertEqual(checksum.is_symlink(), linked)
 
+    def test_j36_shared_apps_extent_tracks_verified_size(self):
+        _, staged = self.fixture("j36-ultra")
+        package = build.release_package
+        digest = "d" * 64
+        for mib in (1200, 1201, 1712, 1713):
+            size = mib << 20
+            receipt = {"board": "diamond-tablet", "architecture": "arm",
+                       "image_sha256": digest, "image_bytes": size}
+            (staged / "apps-image.json").write_text(json.dumps(receipt))
+            record = {"filename": "diamond-apps.img", "sha256": digest, "size_bytes": size}
+            with self.subTest(mib=mib), patch.object(package, "file_record", return_value=record):
+                apps = package.j36_apps_record(staged, shared=True)
+                self.assertEqual(apps["start_sector"] * 512, 80 << 20)
+                self.assertEqual(apps["partition"], "ANDROID" if mib <= 1200 else "DIAMOND_APPS")
+                self.assertEqual(apps["partition_sectors"] * 512, (1200 if mib <= 1200 else 1712) << 20)
+                if mib > 1200:
+                    with self.assertRaisesRegex(ValueError, "does not fit"):
+                        package.j36_apps_record(staged, shared=False)
+                    receipt["architecture"] = "arm64"
+                    (staged / "apps-image.json").write_text(json.dumps(receipt))
+                    with self.assertRaisesRegex(ValueError, "verified shared ARM32"):
+                        package.j36_apps_record(staged, shared=True)
+
     def test_raw_j36_has_all_flash_targets_without_an_ota_container(self):
         args, staged = self.fixture("j36-ultra")
         args.raw_images_only = True
