@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 )
 
@@ -22,27 +23,63 @@ var errKeep = errors.New("the drive contains an unrecognized or pending update, 
 
 type inventory map[string]os.FileInfo
 
-// A completed download is flat, with at most 512 app parts, two signed
-// headers, a stock image and our receipt. Do not follow links or cross mounts.
-func contents(dir *os.File) (inventory, error) {
-	info, err := dir.Stat()
+// Whole images are flat. Components have exactly one directory level below
+// update/. Open that directory relative to its pinned parent on each use.
+func openComponent(dir *os.File, slug string, expected os.FileInfo) (*os.File, error) {
+	if !validSlug(slug) || expected == nil || !expected.IsDir() {
+		return nil, errKeep
+	}
+	child, err := openDir(filepath.Join(anchor(dir), slug))
 	if err != nil {
 		return nil, err
 	}
-	entries, err := dir.ReadDir(517)
-	if err != nil && err != io.EOF || len(entries) >= 517 {
+	if info, err := child.Stat(); err != nil || !unchanged(expected, info) {
+		child.Close()
 		return nil, errKeep
 	}
+	return child, nil
+}
+
+func contents(dir *os.File) (inventory, error) {
 	out := make(inventory)
-	for _, e := range entries {
-		fi, err := e.Info()
-		if err != nil || !fi.Mode().IsRegular() || fi.Sys().(*syscall.Stat_t).Nlink != 1 ||
-			fi.Sys().(*syscall.Stat_t).Dev != info.Sys().(*syscall.Stat_t).Dev {
-			return nil, errKeep
-		}
-		out[e.Name()] = fi
+	if err := out.scan(dir, ""); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+func (out inventory) scan(dir *os.File, prefix string) error {
+	info, err := dir.Stat()
+	if err != nil {
+		return err
+	}
+	entries, err := dir.ReadDir(517)
+	if err != nil && err != io.EOF || len(entries) >= 517 {
+		return errKeep
+	}
+	dirs := 0
+	for _, e := range entries {
+		fi, err := e.Info()
+		if err != nil || fi.Sys().(*syscall.Stat_t).Dev != info.Sys().(*syscall.Stat_t).Dev {
+			return errKeep
+		}
+		if fi.IsDir() && prefix == "" && dirs < maxComponents {
+			child, err := openComponent(dir, e.Name(), fi)
+			if err != nil {
+				return errKeep
+			}
+			err = out.scan(child, e.Name()+"/")
+			child.Close()
+			if err != nil {
+				return err
+			}
+			dirs++
+		} else if !fi.Mode().IsRegular() || fi.Sys().(*syscall.Stat_t).Nlink != 1 {
+			return errKeep
+		}
+		out[prefix+e.Name()] = fi
+	}
+	return nil
 }
 
 // The receipt identifies the board and the exact set of files, including
@@ -83,10 +120,19 @@ func unchanged(a, b os.FileInfo) bool {
 }
 
 func (p *previous) read(name string, check func(io.Reader) error) error {
-	if p.files[name] == nil {
+	if p.files[name] == nil || !p.files[name].Mode().IsRegular() {
 		return errKeep
 	}
-	f, err := os.OpenFile(filepath.Join(anchor(p.dir), name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	dir, file := p.dir, name
+	if slug, leaf, ok := strings.Cut(name, "/"); ok {
+		child, err := openComponent(dir, slug, p.files[slug])
+		if err != nil {
+			return err
+		}
+		defer child.Close()
+		dir, file = child, leaf
+	}
+	f, err := os.OpenFile(filepath.Join(anchor(dir), file), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
@@ -118,10 +164,42 @@ func (c *client) verifyPrevious(ctx context.Context, p *previous, local installe
 		o, err = decodeOffer(data[len(prefix):])
 		return err
 	})
-	if err != nil || o.Apps == nil && o.Boot == nil {
+	if err != nil || o.Apps == nil && o.Boot == nil && len(o.Components) == 0 ||
+		o.Apps != nil && len(o.Components) != 0 {
 		return errKeep
 	}
 	expected := 1 // receipt
+	if len(o.Components) > 0 {
+		buf := make([]byte, blockSize)
+		for _, item := range o.Components {
+			floor, err := c.componentFloor(item.Slug, local.apps)
+			if err != nil {
+				return errKeep
+			}
+			var m *manifest
+			err = p.read(item.Slug+"/"+componentIndex, func(r io.Reader) error {
+				var err error
+				m, err = c.verifyComponent(item, r)
+				return err
+			})
+			if err != nil || m.version > floor {
+				return errKeep
+			}
+			expected += 2 + len(m.parts) // directory, manifest and unique payloads
+			for _, part := range m.parts {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				name := fmt.Sprintf("%s/%x.ctw", item.Slug, part.hash)
+				if err := p.read(name, func(r io.Reader) error {
+					var tag [17]byte
+					return c.readPart(r, m, part.hash, tag[:], buf[:part.size])
+				}); err != nil {
+					return errKeep
+				}
+			}
+		}
+	}
 	for kind, img := range map[byte]*image{boot: o.Boot, apps: o.Apps} {
 		if img == nil {
 			continue
@@ -129,6 +207,11 @@ func (c *client) verifyPrevious(ctx context.Context, p *previous, local installe
 		name, installedVersion := "apps.ctw", local.apps
 		if kind == boot {
 			name, installedVersion = "update.ctw", local.boot
+		} else if c.componentDir != "" {
+			installedVersion, err = c.componentFloor("", local.apps)
+			if err != nil {
+				return errKeep
+			}
 		}
 		blocks := (img.Bytes + blockSize - 1) / blockSize
 		var m *manifest
@@ -273,10 +356,30 @@ func publish(root *os.File, temp, dest string, old *previous) error {
 	if !old.matchesDir(retired) {
 		return errKeep
 	}
-	// Delete only checked names via the open directory. Never follow a
-	// substituted path or recursively delete contents supplied by the drive.
-	for name, info := range old.files {
-		path := filepath.Join(anchor(retired), name)
+	return old.files.retire(retired, "")
+}
+
+// Remove only checked names via the open directory. Never follow a
+// substituted path or recursively delete contents supplied by the drive.
+func (files inventory) retire(dir *os.File, prefix string) error {
+	for name, info := range files {
+		leaf, ok := strings.CutPrefix(name, prefix)
+		if !ok || strings.Contains(leaf, "/") {
+			continue
+		}
+		if info.IsDir() {
+			child, err := openComponent(dir, leaf, info)
+			if err != nil {
+				return err
+			}
+			err = files.retire(child, name+"/")
+			child.Close()
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		path := filepath.Join(anchor(dir), leaf)
 		current, err := os.Lstat(path)
 		if err != nil || !unchanged(current, info) {
 			return errKeep
@@ -285,8 +388,8 @@ func publish(root *os.File, temp, dest string, old *previous) error {
 			return err
 		}
 	}
-	if !sameDir(retired) {
+	if !sameDir(dir) {
 		return errKeep
 	}
-	return syscall.Rmdir(backup)
+	return syscall.Rmdir(dir.Name())
 }

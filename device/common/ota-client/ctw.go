@@ -30,7 +30,8 @@ type manifest struct {
 	*image
 	signed  []byte
 	version uint64
-	body    io.ReadCloser // boot payload only, when staging
+	body    io.ReadCloser   // boot payload only, when staging
+	parts   []componentPart // unique component blocks in first-occurrence order
 }
 
 func requireEOF(r io.Reader) error {
@@ -140,7 +141,9 @@ func (c *client) part(ctx context.Context, dir string, m *manifest, hash [32]byt
 	if seen[hash] {
 		return nil
 	}
-	seen[hash] = true
+	if seen != nil {
+		seen[hash] = true
+	}
 	return save(path, func(f *os.File) error {
 		if _, err := f.Write(tag[:]); err != nil {
 			return err
@@ -155,7 +158,8 @@ func (c *client) readPart(r io.Reader, m *manifest, hash [32]byte, tag, data []b
 		return err
 	}
 	version := binary.LittleEndian.Uint64(tag[9:])
-	if string(tag[:8]) != "DMBLK003" || tag[8] != c.bits || version == 0 || version > m.version {
+	if string(tag[:8]) != "DMBLK003" || tag[8] != c.bits || version == 0 || version > m.version ||
+		m.parts != nil && version != m.version {
 		return errors.New("incompatible app block header")
 	}
 	if _, err := io.ReadFull(r, data); err != nil {
@@ -235,6 +239,9 @@ func (c *client) payload(ctx context.Context, dir string, m *manifest, dst, curr
 }
 
 func (c *client) download(ctx context.Context, dir string, o offer, current *os.File) error {
+	if len(o.Components) > 0 && (o.Apps != nil || c.componentDir == "") {
+		return errors.New("cannot stage these components on this installation")
+	}
 	if o.Boot != nil {
 		m, err := c.readManifest(ctx, boot, o.Boot, false)
 		if err != nil {
@@ -285,6 +292,14 @@ func (c *client) download(ctx context.Context, dir string, o offer, current *os.
 			_, err := f.Write(m.signed)
 			return err
 		})
+	}
+	if len(o.Components) > 0 {
+		buf := make([]byte, blockSize)
+		for _, item := range o.Components {
+			if err := c.downloadComponent(ctx, dir, item, buf); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

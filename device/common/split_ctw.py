@@ -153,6 +153,14 @@ def full_directory(directory: Path) -> Path:
     return full if full.is_dir() else directory
 
 
+def finder_metadata(path):
+    # Opening the package in Finder must not block the next signed publish.
+    if path.name != ".DS_Store" or path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as stream:
+        return stream.read(8) == b"\0\0\0\1Bud1"
+
+
 def _prior(directory, public_key):
     if not directory.exists() or not any(directory.iterdir()):
         return None
@@ -160,6 +168,8 @@ def _prior(directory, public_key):
     previous = _read(full / "apps.ctw", public_key)
     allowed = {"apps.ctw", *(h.hex() + ".ctw" for h in previous.hashes)}
     for item in directory.iterdir():
+        if finder_metadata(item):
+            continue
         if full != directory and item.is_dir():
             if item != full:
                 ctw_components.validate_previous(item, public_key, previous.arch, previous.version)
@@ -174,7 +184,7 @@ def _prior(directory, public_key):
     if full != directory:
         for item in full.iterdir():
             _require_regular(item)
-            if item.name not in allowed:
+            if item.name not in allowed and not finder_metadata(item):
                 raise ValueError(f"Unexpected file in full CTW directory: {item}")
     return previous
 
@@ -248,7 +258,7 @@ def _component_listing(directory, meta, public_key):
              "For a complete replacement copy the contents of full/ into an empty update/.", "",
              f"{'Component folder':36} {'Files':>7} {'Blocks':>7} {'Payload bytes':>15}"]
     for folder in sorted(directory.iterdir()):
-        if folder.name in (CONTENTS_FILE, "full"):
+        if folder.name in (CONTENTS_FILE, "full") or finder_metadata(folder):
             continue
         child = ctw_components.read_manifest(folder, public_key)
         if (child.slug, child.arch, child.version) != (folder.name, meta.arch, meta.version):

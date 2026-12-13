@@ -18,7 +18,17 @@ unset DIAMOND_UPDATE_KEY
 kind=$1
 package=$2
 if [[ "$kind" == boot ]]; then
-  test -s "$RUNNER_TEMP/apps/update/apps.ctw"
+  python3 - "$RUNNER_TEMP/apps/update" "$3" <<'PY'
+from pathlib import Path
+import sys
+
+sys.path.insert(0, "device/common")
+import split_ctw
+
+index = split_ctw.full_directory(Path(sys.argv[1])) / "apps.ctw"
+if split_ctw._read(index, split_ctw.PUBLIC_KEY).arch != int(sys.argv[2]):
+    raise SystemExit("Boot and apps updates must target the same architecture")
+PY
 fi
 (
   umask 077
@@ -53,7 +63,7 @@ root = Path(package)
 if kind == "apps":
     receipt = json.loads((root / "apps-image.json").read_text())
     version = receipt["ctw_version"]
-    index = root / "update/apps.ctw"
+    index = split_ctw.full_directory(root / "update") / "apps.ctw"
     role, board = split_ctw.APPS, 0
 else:
     version = int((root / "ctw-version.txt").read_text())

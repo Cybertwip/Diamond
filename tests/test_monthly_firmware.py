@@ -117,7 +117,7 @@ class MonthlyArtifacts(unittest.TestCase):
         self.artifacts.mkdir()
         self.common = self.root / "device/common"
         self.common.mkdir(parents=True)
-        for name in ("update_package.py", "release_package.py", "split_ctw.py", "ctw_contents.py"):
+        for name in ("update_package.py", "release_package.py", "split_ctw.py", "ctw_contents.py", "ctw_components.py"):
             shutil.copyfile(monthly.COMMON / name, self.common / name)
         self.public = self.root / "device/j36-ultra/resources/update-public.pem"
         self.public.parent.mkdir(parents=True)
@@ -165,6 +165,97 @@ class MonthlyArtifacts(unittest.TestCase):
         subprocess.run(["bash", ROOT / ".github/scripts/sign-firmware-update.sh", "checksums", self.output],
                        check=True, cwd=self.root, env=dict(os.environ, DIAMOND_UPDATE_KEY=self.key.read_text(),
                                                           RUNNER_TEMP=str(self.root)))
+
+    def component_fixture(self, bits, *, version=2, slug="books", component_arch=None, repeated=False):
+        ctw, app = monthly.split_ctw, monthly.ctw_components
+        source = self.artifacts / f"apps-arm{bits}"
+        update = source / "update"
+        if not (update / "full").exists():
+            update.rename(source / "full")
+            update.mkdir()
+            (source / "full").rename(update / "full")
+            (update / ctw.CONTENTS_FILE).write_text(ctw.CONTENTS_TITLE + "\n")
+        folder = update / slug
+        folder.mkdir()
+        arch = component_arch or bits
+        name = f"opt/diamond/runtime/apps/{slug}".encode()
+        size = 3 * ctw.BLOCK + 9 if repeated else 17
+        record = app.RECORD.pack(app.FILE, len(name), 0o755, size) + name
+        hashes, unique = [], {}
+        for block in app._blocks([record, bytes(size)]):
+            digest = hashlib.sha256(block).digest()
+            part = ctw.PART.pack(ctw.PART_MAGIC, arch, version) + block
+            (folder / (digest.hex() + ".ctw")).write_bytes(part)
+            hashes.append(digest)
+            unique[digest] = part
+        body = app.HEADER.pack(app.MAGIC, arch, version, size + len(record), ctw.BLOCK, 1, slug.encode())
+        body += b"".join(hashes)
+        signed = body + ctw._signature(body, **self.keys)
+        (folder / app.MANIFEST).write_bytes(signed)
+        monthly.release_package.write_checksums(source)
+        return signed + b"".join(unique.values())
+
+    def test_per_app_packs_and_signed_inventory(self):
+        self.fixtures()
+        expected = {
+            "diamond-arm-app-books.ctwpack": self.component_fixture(32, repeated=True),
+            "diamond-arm-app-phone-dialer.ctwpack": self.component_fixture(32, slug="phone-dialer"),
+            "diamond-arm64-app-books.ctwpack": self.component_fixture(64),
+        }
+        with patch.object(monthly, "COMMON", self.common):
+            monthly.package(self.artifacts, self.output)
+        self.sign_checksums()
+        listed = (self.output / "SHA256SUMS").read_text().splitlines()
+        self.assertEqual(len(listed), 15 + len(expected))
+        for name, content in expected.items():
+            self.assertEqual((self.output / name).read_bytes(), content)
+            self.assertIn(f"{hashlib.sha256(content).hexdigest()}  {name}", listed)
+        for bits, arch in ((32, "arm"), (64, "arm64")):
+            full = self.artifacts / f"apps-arm{bits}/update/full"
+            index = (full / "apps.ctw").read_bytes()
+            part = next(p for p in full.glob("*.ctw") if p.name != "apps.ctw")
+            self.assertEqual((self.output / f"diamond-{arch}-apps.ctwpack").read_bytes(),
+                             index + part.read_bytes())
+        with patch.object(monthly, "MAX_ASSETS", len(listed) + 1), self.assertRaisesRegex(ValueError, "Too many"):
+            list(monthly.files(self.output))
+        (self.output / "diamond-arm-app-unknown--slug.ctwpack").write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "Unexpected release asset"):
+            list(monthly.files(self.output))
+
+    def test_component_pack_rejects_mismatched_or_damaged_parts(self):
+        self.fixtures()
+        self.component_fixture(32, slug="wrong-version", version=3)
+        self.component_fixture(32, slug="wrong-arch", component_arch=64)
+        self.component_fixture(32, slug="damaged")
+        source = self.artifacts / "apps-arm32"
+        broken = next((source / "update/damaged").glob("?" * 64 + ".ctw"))
+        broken.write_bytes(broken.read_bytes() + b"extra")
+        for slug in ("wrong-version", "wrong-arch", "damaged", "../bad"):
+            with self.subTest(slug=slug):
+                dest = self.root / "output.ctwpack"
+                result = subprocess.run([sys.executable, self.common / "update_package.py", "pack", source,
+                                         "32", "app-" + slug, dest], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ValueError", result.stderr)
+                self.assertFalse(dest.exists())
+
+    @unittest.skipUnless(shutil.which("sha256sum"), "sha256sum required")
+    def test_boot_signing_accepts_flat_and_full_indexes(self):
+        self.fixtures()
+        board = self.artifacts / "boot-j36-ultra-arm32"
+        (board / "ctw-version.txt").write_text("2\n")
+        monthly.release_package.write_checksums(board)
+        shutil.copytree(self.artifacts / "apps-arm32", self.root / "apps")
+        for layout in ("legacy", "full"):
+            if layout == "full":
+                update = self.root / "apps/update"
+                update.rename(self.root / "full")
+                update.mkdir()
+                (self.root / "full").rename(update / "full")
+            with self.subTest(layout=layout):
+                subprocess.run(["bash", ROOT / ".github/scripts/sign-firmware-update.sh",
+                                "boot", board, "32", "j36-ultra"], check=True, cwd=self.root,
+                               env=dict(os.environ, DIAMOND_UPDATE_KEY=self.key.read_text(), RUNNER_TEMP=str(self.root)))
 
     def test_real_packs_and_portable_layout(self):
         self.fixtures()

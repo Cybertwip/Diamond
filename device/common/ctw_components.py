@@ -52,7 +52,7 @@ def read_manifest(path, public_key):
         slug = raw_slug.rstrip(b"\0").decode("ascii")
         if (magic != MAGIC or header[9:16] != bytes(7) or block != ctw.BLOCK
                 or not 0 < count <= MAX_FILES or size < count * (RECORD.size + 1)
-                or len(slug) > 63 or slug == "full" or not SLUG.fullmatch(slug)):
+                or len(slug) > 63 or slug in ("base", "full") or not SLUG.fullmatch(slug)):
             raise ValueError("Invalid CTW component header")
         ctw._check_target(ctw.APPS, arch, 0, version)
         chunks = (size + block - 1) // block
@@ -77,7 +77,7 @@ def validate_previous(directory, public_key, arch=None, version=None):
             or version is not None and version != meta.version):
         raise ValueError("CTW component identity mismatch")
     expected = {MANIFEST, *(h.hex() + ".ctw" for h in meta.hashes)}
-    if {p.name for p in directory.iterdir()} != expected:
+    if {p.name for p in directory.iterdir() if not ctw.finder_metadata(p)} != expected:
         raise ValueError(f"Missing or unexpected file in CTW component: {directory}")
     for index, digest in enumerate(meta.hashes):
         path = directory / (digest.hex() + ".ctw")
@@ -239,7 +239,7 @@ def publish(image: Path, destination: Path, arch: int, version: int, *, key, pub
     labels = {}
     for label, entries in sorted(groups.items()):
         slug = re.sub(r"[^a-z0-9]+", "-", label.lower().split(" (")[0]).strip("-")
-        if not SLUG.fullmatch(slug) or len(slug) > 63 or slug in labels or slug == "full":
+        if not SLUG.fullmatch(slug) or len(slug) > 63 or slug in labels or slug in ("base", "full"):
             raise ValueError(f"Invalid or duplicate CTW component name: {label}")
         expected = sum(RECORD.size + len(e.path.encode()) + e.size for e in entries)
         if len(entries) > MAX_FILES or expected > MAX_CHUNKS * ctw.BLOCK:

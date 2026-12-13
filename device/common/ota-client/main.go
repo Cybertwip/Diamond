@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,7 +25,7 @@ const (
 	bootVersion = "/etc/diamond-ctw-version"
 	appsVersion = "/run/diamond-apps-version"
 	appsDevice  = "/run/diamond-apps-device"
-	maxJSON     = 2048
+	maxJSON     = 32 << 10
 )
 
 type target struct {
@@ -49,15 +50,17 @@ type image struct {
 }
 
 type offer struct {
-	Apps *image `json:"apps"`
-	Boot *image `json:"boot"`
+	Apps       *image      `json:"apps"`
+	Boot       *image      `json:"boot"`
+	Components []component `json:"components,omitempty"`
 }
 
 type client struct {
 	target
-	http     *http.Client
-	key      ed25519.PublicKey
-	progress io.Writer
+	http         *http.Client
+	key          ed25519.PublicKey
+	progress     io.Writer
+	componentDir string // empty when the running boot verifier only handles whole images
 }
 
 type installed struct {
@@ -80,39 +83,48 @@ func readDecimal(path string) (uint64, error) {
 	return decimal(strings.TrimSuffix(string(b), "\n"))
 }
 
+func validImage(img *image, minBytes, maxBytes int64) bool {
+	v, err := decimal(img.Version)
+	if err != nil || v == 0 || len(img.SHA256) != 64 || strings.ToLower(img.SHA256) != img.SHA256 {
+		return false
+	}
+	_, err = hex.DecodeString(img.SHA256)
+	return err == nil && img.Bytes >= minBytes && img.Bytes <= maxBytes
+}
+
 // Bound all lengths before computing the signed header size on 32-bit systems.
 func decodeOffer(data []byte) (offer, error) {
 	var o offer
 	var fields map[string]json.RawMessage
-	if len(data) > maxJSON || json.Unmarshal(data, &fields) != nil || len(fields) != 2 || fields["apps"] == nil || fields["boot"] == nil {
+	if len(data) > maxJSON || json.Unmarshal(data, &fields) != nil || fields["apps"] == nil || fields["boot"] == nil ||
+		len(fields) != 2 && (len(fields) != 3 || fields["components"] == nil) {
 		return o, errors.New("invalid update offer")
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&o) != nil {
+	if dec.Decode(&o) != nil || len(o.Components) > maxComponents ||
+		fields["components"] != nil && o.Components == nil {
 		return o, errors.New("invalid update metadata")
 	}
-	for kind, img := range map[byte]*image{apps: o.Apps, boot: o.Boot} {
-		if img == nil {
-			continue
+	if o.Apps != nil && !validImage(o.Apps, 1024, 2<<30) ||
+		o.Boot != nil && !validImage(o.Boot, 8, 32<<20) {
+		return o, errors.New("invalid update image")
+	}
+	seen := make(map[string]bool)
+	for _, part := range o.Components {
+		if !validSlug(part.Slug) || seen[part.Slug] || !validImage(&part.image, 17, 2<<30) {
+			return o, errors.New("invalid or duplicate component")
 		}
-		v, err := decimal(img.Version)
-		if err != nil || v == 0 || len(img.SHA256) != 64 || strings.ToLower(img.SHA256) != img.SHA256 {
-			return o, errors.New("invalid update version or digest")
-		}
-		if _, err := hex.DecodeString(img.SHA256); err != nil {
-			return o, errors.New("invalid update digest")
-		}
-		if kind == apps && (img.Bytes < 1024 || img.Bytes > 2<<30) ||
-			kind == boot && (img.Bytes < 8 || img.Bytes > 32<<20) {
-			return o, errors.New("update image length is outside the supported range")
-		}
+		seen[part.Slug] = true
 	}
 	return o, nil
 }
 
 func (c *client) latest(ctx context.Context, local installed) (offer, error) {
 	path := "/updates?board=" + c.board + "&arch=" + c.arch
+	if c.componentDir != "" {
+		path += "&components=1"
+	}
 	response, err := c.get(ctx, path, 0)
 	if err != nil {
 		return offer{}, err
@@ -136,6 +148,9 @@ func (c *client) latest(ctx context.Context, local installed) (offer, error) {
 			o.Boot = nil
 		}
 	}
+	if err := c.selectComponents(&o, local.apps); err != nil {
+		return offer{}, err
+	}
 	// These are the usable slots in ctw-boot.h. Pixi reserves 2 MiB for
 	// the console, while the J13 uses the stock kernel and a 16 MiB ramdisk.
 	bootLimit := map[uint16]int64{1: 30 << 20, 2: 9 << 20, 3: 8962048 + 16<<20}
@@ -151,12 +166,17 @@ func (c *client) check(ctx context.Context, local installed) error {
 	if err != nil {
 		return err
 	}
-	// Authenticate both offers without downloading the boot body or any app parts.
+	// Authenticate the selected manifests before offering any downloads.
 	for kind, img := range map[byte]*image{apps: o.Apps, boot: o.Boot} {
 		if img != nil {
 			if _, err := c.readManifest(ctx, kind, img, true); err != nil {
 				return err
 			}
+		}
+	}
+	for _, part := range o.Components {
+		if _, err := c.readComponent(ctx, part); err != nil {
+			return err
 		}
 	}
 	return json.NewEncoder(c.progress).Encode(o)
@@ -171,14 +191,15 @@ func (c *client) confirm(ctx context.Context, local installed, raw string) (offe
 	if err != nil {
 		return offer{}, err
 	}
-	if requested.Apps == nil && requested.Boot == nil {
+	if requested.Apps == nil && requested.Boot == nil && len(requested.Components) == 0 {
 		return offer{}, errors.New("no updates selected")
 	}
 	fresh, err := c.latest(ctx, local)
 	if err != nil {
 		return offer{}, err
 	}
-	if !same(requested.Apps, fresh.Apps) || !same(requested.Boot, fresh.Boot) {
+	if !same(requested.Apps, fresh.Apps) || !same(requested.Boot, fresh.Boot) ||
+		!slices.Equal(requested.Components, fresh.Components) {
 		return offer{}, errors.New("the update offer changed, check again before downloading")
 	}
 	return fresh, nil
@@ -210,7 +231,13 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	c := client{target, transport, key, os.Stdout}
+	c := client{target: target, http: transport, key: key, progress: os.Stdout}
+	if flag, err := os.Lstat("/etc/diamond-ctw-components"); av > 0 && err == nil && flag.Mode().IsRegular() {
+		c.componentDir = "/run/diamond-apps/.diamond-ctw"
+		if target.board == "joinet-j13" {
+			c.componentDir = "/mnt/apps/.diamond-ctw"
+		}
+	}
 	if args[0] == "check" {
 		return c.check(ctx, local)
 	}

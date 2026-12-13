@@ -45,7 +45,7 @@ func newFixture(t *testing.T, board, arch string) *fixture {
 		t.Fatal(err)
 	}
 	f.private = private
-	f.client = client{target, &http.Client{Transport: f, CheckRedirect: noRedirect}, key, &f.output}
+	f.client = client{target: target, http: &http.Client{Transport: f, CheckRedirect: noRedirect}, key: key, progress: &f.output}
 	return f
 }
 
@@ -57,7 +57,8 @@ func (f *fixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	f.calls[path]++
 	status := 200
 	data, ok := f.files[path]
-	if path == "/updates?board="+f.board+"&arch="+f.arch {
+	query := "/updates?board=" + f.board + "&arch=" + f.arch
+	if path == query || path == query+"&components=1" {
 		data, _ = json.Marshal(f.o)
 	} else if !ok {
 		status = 404

@@ -10,6 +10,7 @@ import struct
 import tempfile
 import time
 
+import ctw_components
 import release_package
 import split_ctw as ctw
 
@@ -70,14 +71,52 @@ def sign_boot(directory, arch, board):
     print(f"Signed {board} ARM{arch} boot update {version}", flush=True)
 
 
+def _pack_app(folder, arch, version, output, public_key):
+    """Keep every distinct signed component block, including all-zero blocks."""
+    meta = ctw_components.validate_previous(folder, public_key, arch, version)
+    header = ctw.PART.pack(ctw.PART_MAGIC, arch, version)
+    with ctw._stage(output) as stage:
+        path = stage / "release"
+        with path.open("xb") as target:
+            target.write(meta.signed)
+            seen = set()
+            for i, digest in enumerate(meta.hashes):
+                if digest in seen:
+                    continue
+                seen.add(digest)
+                part = folder / (digest.hex() + ".ctw")
+                ctw._require_regular(part)
+                size = min(ctw.BLOCK, meta.size - i * ctw.BLOCK)
+                if target.tell() + len(header) + size >= 2 << 30:
+                    raise ValueError("CTW pack exceeds the GitHub release asset limit")
+                with part.open("rb") as stream:
+                    if stream.read(len(header)) != header:
+                        raise ValueError("Changed CTW component header")
+                    block = stream.read(size + 1)
+                if len(block) != size or hashlib.sha256(block).digest() != digest:
+                    raise ValueError("Changed CTW component block")
+                target.write(header)
+                target.write(block)
+        os.replace(path, output)
+
+
 def pack(directory, arch, component, output, public_key=ctw.PUBLIC_KEY):
     """Store the signed index and distinct parts in first-use order for HTTP ranges."""
-    apps = component == "apps"
-    index = directory / ("update/apps.ctw" if apps else "update.ctw")
+    single = component.startswith("app-")
+    apps = component == "apps" or single
+    if not apps and component not in ctw.BOARDS:
+        raise ValueError("Expected apps, app-<slug> or a supported board")
+    index = ctw.full_directory(directory / "update") / "apps.ctw" if apps else directory / "update.ctw"
     meta = ctw._read(index, public_key, ctw.APPS if apps else ctw.BOOT,
                      0 if apps else ctw.BOARDS[component])
     if meta.arch != arch:
         raise ValueError("Wrong update architecture")
+    if single:
+        slug = component.removeprefix("app-")
+        if (index.parent.name != "full" or not ctw_components.SLUG.fullmatch(slug)
+                or slug == "full" or len(slug) > 63):
+            raise ValueError("Invalid CTW component or missing full update")
+        return _pack_app(directory / "update" / slug, arch, meta.version, output, public_key)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as stage:
         path = Path(stage) / "release"
@@ -130,9 +169,10 @@ def main():
         group = sub.add_parser(action)
         group.add_argument("directory", type=Path)
         group.add_argument("arch", type=int, choices=(32, 64))
-        if action != "apps":
-            group.add_argument("component", choices=list(ctw.BOARDS) + (["apps"] if action == "pack" else []))
+        if action == "boot":
+            group.add_argument("component", choices=list(ctw.BOARDS))
         if action == "pack":
+            group.add_argument("component", help="apps, app-<slug> or a supported board")
             group.add_argument("output", type=Path)
     args = parser.parse_args()
     if args.action == "pack":

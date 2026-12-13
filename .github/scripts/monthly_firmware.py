@@ -15,6 +15,7 @@ import zipfile
 
 COMMON = Path(__file__).resolve().parents[2] / "device/common"
 sys.path.insert(0, str(COMMON))
+import ctw_components
 import release_package
 import split_ctw
 sys.path.pop(0)
@@ -32,6 +33,8 @@ BOARD_FILES = {"alcatel-pixi7": ("splash.img", "prog_firehose.mbn"),
                "joinet-j13": ("splash.img", "stock-boot.img")}
 PLATFORMS = ("linux", "windows", "macos")
 LIMIT = 2 << 30
+MAX_ASSETS = 1000
+APP_ASSET = re.compile(r"diamond-(?:arm|arm64)-app-([a-z0-9-]{1,63})\.ctwpack")
 
 
 def api(path, *, pages=False, method="GET", body=None):
@@ -143,11 +146,48 @@ def files(directory):
         arch = "arm" if bits == 32 else "arm64"
         names.update(f"diamond-{arch}-{component}.{ext}"
                      for component in components for ext in ("ctwpack", "zip"))
+    for path in directory.iterdir():
+        if path.name in names or path.name in ("SHA256SUMS", "SHA256SUMS.sig"):
+            continue
+        match = APP_ASSET.fullmatch(path.name)
+        if not match or match[1] == "full" or not ctw_components.SLUG.fullmatch(match[1]):
+            raise ValueError(f"Unexpected release asset {path.name}")
+        names.add(path.name)
+    if len(names) + 2 > MAX_ASSETS:
+        raise ValueError("Too many release assets including signed checksums")
     for name in sorted(names):
         path = directory / name
         if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size < LIMIT:
             raise ValueError(f"Missing, empty or oversized release asset {name} (must be under 2 GiB)")
         yield path
+
+
+def apps_inputs(source):
+    update = source / "update"
+    full = split_ctw.full_directory(update)
+    required = ["apps.img", (full / "apps.ctw").relative_to(source).as_posix()]
+    if full == update:
+        if update.is_dir() and any(path.is_dir() for path in update.iterdir()):
+            raise ValueError("Component folders require a signed full apps update")
+        return required, []
+    contents = update / split_ctw.CONTENTS_FILE
+    split_ctw._require_regular(contents)
+    with contents.open("rb") as stream:
+        if stream.readline(64) != (split_ctw.CONTENTS_TITLE + "\n").encode():
+            raise ValueError("Invalid CTW contents listing")
+    required.append(contents.relative_to(source).as_posix())
+    slugs = []
+    for folder in sorted(update.iterdir()):
+        if folder in (full, contents):
+            continue
+        if (folder.is_symlink() or not folder.is_dir() or len(folder.name) > 63
+                or not ctw_components.SLUG.fullmatch(folder.name)):
+            raise ValueError(f"Unexpected entry in CTW release: {folder.name}")
+        required.append(f"update/{folder.name}/{ctw_components.MANIFEST}")
+        slugs.append(folder.name)
+    if not slugs:
+        raise ValueError("Missing signed app components")
+    return required, slugs
 
 
 def package(artifacts, output):
@@ -161,8 +201,10 @@ def package(artifacts, output):
             source = artifacts / f"{artifact}-arm{bits}"
             name = f"diamond-{arch}-{component}"
             image = "apps.img" if apps else "boot.img"
-            required = (image, "update/apps.ctw") if apps else (
-                image, "update.ctw", "release.json", *BOARD_FILES[component])
+            if apps:
+                required, slugs = apps_inputs(source)
+            else:
+                required = (image, "update.ctw", "release.json", *BOARD_FILES[component])
             release_package.verify_checksums(source, required=required)
             if not apps:
                 receipt = release_package.json_file(source / "release.json")
@@ -179,6 +221,12 @@ def package(artifacts, output):
                 raise ValueError(f"Signed update differs from raw {name}")
             if apps:
                 shared_digest = header[-1].hex()
+                for slug in slugs:
+                    asset = output / f"diamond-{arch}-app-{slug}.ctwpack"
+                    subprocess.run([sys.executable, COMMON / "update_package.py", "pack", source,
+                                    str(bits), f"app-{slug}", asset], check=True)
+                    if not asset.is_file():
+                        raise ValueError(f"Missing component pack {asset.name}")
             prefix = Path(arch) if apps else Path(arch) / component
             archive(source, prefix, output / f"{name}.zip", apps_digest=shared_digest if apps else None)
     for platform in PLATFORMS:
@@ -213,9 +261,9 @@ def publish(output, tag, sha):
             raise ValueError("Monthly tag already points to another revision")
     title = f"Diamond {tag.removeprefix('diamond-')}"
     notes = (f"Firmware through {tag[8:12]}-{tag[-2:]}-25 UTC at {sha}.\n\n"
-             "For flashing, extract one board ZIP and the matching apps ZIP into "
-             "the same package directory. Choose the tools ZIP for your host. "
-             "The signed CTW packs are for component updates.\n\n"
+             "Choose the tools ZIP for your host. Extract the apps ZIP and any "
+             "board ZIP into the same package directory. Apps can also be flashed separately. "
+             "Use app-<name> CTW packs for individual updates or apps for a full replacement.\n\n"
              "ARM64 Pixi builds are experimental. Check partition capacity before installing apps.")
     draft = current.get(tag)
     if not draft:
