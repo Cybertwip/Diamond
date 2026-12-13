@@ -160,7 +160,6 @@ public final class UiccAccessRule implements Parcelable {
                 long accessType = input.readLong();
                 accessRules[i] = new UiccAccessRule(certificateHash, packageName, accessType);
             }
-            input.close();
             return accessRules;
         } catch (IOException e) {
             throw new IllegalStateException(
