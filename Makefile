@@ -34,10 +34,13 @@ test-samsung: samsung
 	done
 
 .PHONY: vizio-m260va vizio-m260va-mx test-vizio vizio-usb-photos vizio-inspect vizio-stock vizio-records
-.PHONY: vizio-emulator vizio-ram-update test-vizio-package
+.PHONY: vizio-emulator vizio-ram-update test-vizio-package vizio-fit
 # The stock USB folder is reserved for Vizio firmware. CTWs require Diamond.
 vizio-m260va: vizio-m260va-mx
 vizio-m260va-mx: vizio-emulator vizio-ram-update
+ifneq ($(wildcard firmware/vizio-m260va-mx/VIZIO_M260VA.bin),)
+	$(PYTHON) device/vizio-m260va-mx/fit.py
+endif
 	@echo "MT5387 bring-up only. No stock Vizio USB package was generated."
 vizio-emulator vizio-ram-update test-vizio vizio-usb-photos: ARCHITECTURE = 32
 vizio-emulator:
@@ -48,6 +51,8 @@ vizio-ram-update: vizio-drivers vizio-kernel
 	$(PYTHON) device/vizio-m260va-mx/package.py
 test-vizio-package:
 	$(PYTHON) device/vizio-m260va-mx/package.py --verify-only
+vizio-fit: vizio-drivers
+	$(PYTHON) device/vizio-m260va-mx/fit.py
 test-vizio: vizio-emulator
 	./emulate vizio-m260va-mx --smoke
 vizio-usb-photos: test-vizio

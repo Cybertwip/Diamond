@@ -4,9 +4,11 @@
 extern const uint8_t embedded_ctw[], embedded_end[];
 
 int warm_main(uint32_t tag, struct tv_warm *board) {
-    if (tag != TV_WARM_V1 || !board ||
-        (board->action != TV_PREPARE && board->action != TV_RUN)) return -1;
+    if (tag != TV_WARM_V1 || !board) return -1;
     board->prepared_fdt = 0;
+    if (board->action == TV_MENU && board->services)
+        return mt5387_start(&board->arena, board->timer_hz, board->services);
+    if (board->action != TV_PREPARE && board->action != TV_RUN) return -1;
     struct tv_linux image;
     size_t bytes = (uintptr_t)embedded_end - (uintptr_t)embedded_ctw;
     if (tv_linux_verify(embedded_ctw, bytes, &image)) return -2;

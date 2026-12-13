@@ -61,6 +61,37 @@ class VizioFirmwareTests(unittest.TestCase):
                       bytes.fromhex("00 00 00 f0 00 f8 ff f7 fb ff 80")):
             self.assertEqual(lzhs.decode(lzhs.encode(plain)), plain)
 
+    def test_warm_component_round_trip(self):
+        header = bytearray(stock.HEADER_BYTES)
+        struct.pack_into("<4sIII", header, 0, b"P935", 0, 2, 0x10000)
+        struct.pack_into("<16s32s16s", header, 32, b"TPV", b"VIZIO_VA", b"IDTV")
+        raw = bytes(4) + stock.WARM_ID + bytes(range(256))
+        with self.assertRaisesRegex(ValueError, "warm entry"):
+            stock.warm_record(header, b"not a launcher")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.tpv-records"
+            path.write_bytes(stock.warm_record(header, raw))
+            report = inspect_image(path)
+            self.assertFalse(report["flashable"])
+            self.assertEqual(report["envelope_bytes"], 0)
+            self.assertEqual(report["firm"]["format"], "Diamond MT5387 warm P935")
+            record, = tpv.records(path.read_bytes())
+            self.assertEqual(record.tag, b"firm")
+            self.assertEqual(stock.decode_p935(record.payload()), raw)
+            with self.assertRaisesRegex(ValueError, "P935 firmware checksum"):
+                stock.decode_p935(record.payload()[:-1] + bytes([record.payload()[-1] ^ 1]))
+
+    def test_erased_tail_measurement(self):
+        raw = bytearray(b"\xff" * stock.RESOURCES)
+        base = b"X" * (stock.RESOURCES - stock.FIRM - 2*stock.BLOCK_BYTES - 3)
+        layout = stock.fit_report(raw, base, bytes(stock.BLOCK_BYTES + 1))
+        self.assertTrue(layout["fits_erased_tail"])
+        self.assertEqual(layout["rounded_bytes"], 2*stock.BLOCK_BYTES)
+        self.assertFalse(stock.fit_report(raw, base, bytes(2*stock.BLOCK_BYTES+1))["fits_erased_tail"])
+        raw[-1] = 0
+        with self.assertRaisesRegex(ValueError, "Unexpected data"):
+            stock.fit_report(raw, base, b"x")
+
     def test_matching_project_required(self):
         boot = b"VIZIO_VA\x005387DTD_example_A\0"
         other = b"VIZIO_VA\x005387DTD_example_B\0"
