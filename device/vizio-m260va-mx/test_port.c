@@ -69,6 +69,51 @@ static void test_display(void) {
     puts("MT5387 simulated OSD, timer wrap and NEC input passed");
 }
 
+static void test_linux(void) {
+    _Alignas(16) uint8_t osd[4096], dest[8192], tree[4096];
+    FILE *input = fopen("board.dtb", "rb");
+    assert(input);
+    uint32_t size = fread(tree, 1, sizeof(tree), input);
+    assert(size > 40 && size < 4000 && feof(input));
+    fclose(input);
+    const uint8_t kernel[57] = {1}, initrd[64] = {2};
+    struct tv_linux image = {kernel, tree, initrd, sizeof(kernel), size, sizeof(initrd)};
+    struct mt5387 tv = {
+        .osd = {osd, 0x03800000, sizeof(osd)},
+        .screen = {osd+32, 4, 4, 16, 2},
+        .timer = {.hz = 54000000}
+    };
+    uint32_t base = 0x02000000, fdt = 0;
+    assert(mt5387_prepare_linux(&tv, &image, dest, base, 4159, &fdt));
+    assert(mt5387_prepare_linux(&tv, &image, dest, base-4096, sizeof(dest), &fdt));
+    assert(mt5387_prepare_linux(&tv, &image, dest, 0x03fff000, sizeof(dest), &fdt));
+    assert(mt5387_prepare_linux(&tv, &image, dest, tv.osd.physical-4096, sizeof(dest), &fdt));
+    assert(mt5387_prepare_linux(&tv, &image, tree, base, sizeof(dest), &fdt));
+    tv.screen.pixels = osd+sizeof(osd)-32;
+    assert(mt5387_prepare_linux(&tv, &image, dest, base, sizeof(dest), &fdt));
+    tv.screen.pixels = osd+32;
+    for (uint32_t i = 0; i+15 <= size; i++) {
+        if (!memcmp(tree+i, "vizio,m260va-mx", 15)) {
+            tree[i] ^= 1;
+            assert(mt5387_prepare_linux(&tv, &image, dest, base, sizeof(dest), &fdt));
+            tree[i] ^= 1;
+            break;
+        }
+    }
+    tree[8] ^= 0x80;  /* invalid FDT structure offset */
+    assert(mt5387_prepare_linux(&tv, &image, dest, base, sizeof(dest), &fdt));
+    tree[8] ^= 0x80;
+    assert(!fdt);
+    for (int bpp = 2; bpp <= 4; bpp += 2) {
+        tv.screen.pixel_bytes = bpp;
+        assert(!mt5387_prepare_linux(&tv, &image, dest, base, sizeof(dest), &fdt));
+        assert(fdt == base+64 && !memcmp(kernel, dest, sizeof(kernel)) &&
+               !memcmp(initrd, dest+4096, sizeof(initrd)));
+        FILE *output = fopen(bpp == 2 ? "handoff2.dtb" : "handoff4.dtb", "wb");
+        assert(output && fwrite(dest+64, 1, size, output) == size && !fclose(output));
+    }
+}
+
 static volatile uint32_t regs[0x1000/4];
 static int respond;
 static uint32_t clock_us(void) {
@@ -270,6 +315,7 @@ static void test_updates(int fat32) {
 
 int main(void) {
     test_display();
+    test_linux();
     test_usb_host();
     test_updates(0);
     test_updates(1);
