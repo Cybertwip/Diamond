@@ -92,6 +92,8 @@ static void test_linux(void) {
     struct tv_linux overlap = image;
     overlap.dtb = dest+32;
     assert(mt5387_prepare_linux(&tv, &overlap, dest, base, sizeof(dest), &fdt));
+    assert(mt5387_prepare_headless(&overlap, dest, &fdt));
+    assert(mt5387_prepare_linux(NULL, &image, dest, base, sizeof(dest), &fdt));
     tv.screen.pixels = osd+sizeof(osd)-32;
     assert(mt5387_prepare_linux(&tv, &image, dest, base, sizeof(dest), &fdt));
     tv.screen.pixels = osd+32;
@@ -105,8 +107,14 @@ static void test_linux(void) {
     }
     tree[8] ^= 0x80;  /* invalid FDT structure offset */
     assert(mt5387_prepare_linux(&tv, &image, dest, base, sizeof(dest), &fdt));
+    assert(mt5387_prepare_headless(&image, dest, &fdt));
     tree[8] ^= 0x80;
     assert(!fdt);
+    assert(!mt5387_prepare_headless(&image, dest, &fdt));
+    assert(fdt == TV_BOOT_BASE+TV_FDT_OFFSET && !memcmp(kernel, dest, sizeof(kernel)) &&
+           !memcmp(initrd, dest+TV_INITRD_OFFSET, sizeof(initrd)));
+    FILE *headless = fopen("headless.dtb", "wb");
+    assert(headless && fwrite(dest+TV_FDT_OFFSET, 1, size, headless) == size && !fclose(headless));
     for (int bpp = 2; bpp <= 4; bpp += 2) {
         tv.screen.pixel_bytes = bpp;
         assert(!mt5387_prepare_linux(&tv, &image, dest, base, sizeof(dest), &fdt));

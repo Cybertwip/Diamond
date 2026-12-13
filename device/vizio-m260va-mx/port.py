@@ -56,25 +56,26 @@ def test(folder):
         HERE / "test_port.c", *sorted(folder.glob("*.o")), "-o", "test_port")
     run(folder, "dtc", "-I", "dts", "-O", "dtb", "-o", "board.dtb", HERE / "linux/mt5387-vizio-m260va-mx.dts")
     run(folder, folder / "test_port")
-    for bpp, fmt in [(2, "r5g6b5"), (4, "a8r8g8b8")]:
+    for bpp, fmt in [(0, "a8r8g8b8"), (2, "r5g6b5"), (4, "a8r8g8b8")]:
+        dtb = folder / (f"handoff{bpp}.dtb" if bpp else "headless.dtb")
         for node, prop, expected in (
             ("/chosen", "linux,initrd-start", "2600000"),
             ("/chosen", "linux,initrd-end", "2600040"),
-            ("/reserved-memory/osd@0", "reg", "3800000 1000"),
-            ("/chosen/framebuffer@0", "reg", "3800020 40"),
-            ("/chosen/framebuffer@0", "width", "4"),
-            ("/chosen/framebuffer@0", "height", "4"),
-            ("/chosen/framebuffer@0", "stride", "10"),
+            ("/reserved-memory/osd@0", "reg", "3800000 1000" if bpp else "3000000 1000000"),
+            ("/chosen/framebuffer@0", "reg", "3800020 40" if bpp else "0 0"),
+            ("/chosen/framebuffer@0", "width", "4" if bpp else "0"),
+            ("/chosen/framebuffer@0", "height", "4" if bpp else "0"),
+            ("/chosen/framebuffer@0", "stride", "10" if bpp else "0"),
             ("/chosen/framebuffer@0", "format", fmt),
-            ("/chosen/framebuffer@0", "status", "okay"),
-            ("/soc/timer@20008060", "clock-frequency", f"{54000000:x}"),
+            ("/chosen/framebuffer@0", "status", "okay" if bpp else "disabled"),
+            ("/soc/timer@20008060", "clock-frequency", f"{54000000 if bpp else 27000000:x}"),
         ):
             kind = "s" if prop in ("format", "status") else "x"
-            value = subprocess.check_output(["fdtget", "-t", kind, folder / f"handoff{bpp}.dtb",
+            value = subprocess.check_output(["fdtget", "-t", kind, dtb,
                                              node, prop], text=True).strip()
             if value != expected:
                 raise ValueError(f"Unexpected {node} {prop}: {value!r} != {expected!r}")
-    print("MT5387 RAM layout, timer and both Linux framebuffer formats passed")
+    print("MT5387 RAM layout, timer, headless entry and both Linux framebuffer formats passed")
 
 
 def build(folder):

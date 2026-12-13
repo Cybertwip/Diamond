@@ -100,8 +100,8 @@ static int overlaps(const void *a, uint32_t an, const void *b, uint32_t bn) {
     return x <= y ? y-x < an : x-y < bn;
 }
 
-static int configure_display(const struct mt5387 *tv, uint8_t **p, void *dest,
-                             uint32_t physical, uint32_t used) {
+static int check_display(const struct mt5387 *tv, void *dest, uint32_t physical,
+                         uint32_t used, uint32_t *pixel_address) {
     const struct tv_osd *osd = &tv->osd;
     const struct tv_screen *s = &tv->screen;
     if (!osd->cpu || !s->pixels || osd->physical < LOW_RESERVED || osd->physical >= RAM_SIZE ||
@@ -115,17 +115,23 @@ static int configure_display(const struct mt5387 *tv, uint8_t **p, void *dest,
         s->pitch > (osd->bytes-delta)/s->height ||
         (tv->timer.hz != 27000000 && tv->timer.hz != 54000000)) return -1;
 
+    *pixel_address = osd->physical+delta;
+    return 0;
+}
+
+static void configure_display(const struct mt5387 *tv, uint8_t **p, uint32_t pixel_address) {
+    const struct tv_osd *osd = &tv->osd;
+    const struct tv_screen *s = &tv->screen;
     put32(p[CLOCK_HZ], tv->timer.hz);
     put32(p[OSD_REG], osd->physical);
     put32(p[OSD_REG]+4, osd->bytes);
-    put32(p[FB_REG], osd->physical+delta);
+    put32(p[FB_REG], pixel_address);
     put32(p[FB_REG]+4, s->pitch*s->height);
     put32(p[WIDTH_PROP], s->width);
     put32(p[HEIGHT_PROP], s->height);
     put32(p[STRIDE], s->pitch);
     memcpy(p[FORMAT], s->pixel_bytes == 4 ? "a8r8g8b8" : "r5g6b5\0\0", 9);
     memcpy(p[STATUS], "okay\0\0\0\0", 9);
-    return 0;
 }
 
 static int prepare_linux(const struct mt5387 *tv, const struct tv_linux *image,
@@ -138,6 +144,8 @@ static int prepare_linux(const struct mt5387 *tv, const struct tv_linux *image,
     const uint32_t tree = TV_FDT_OFFSET, rd = TV_INITRD_OFFSET;
     if (rd > bytes || image->initrd_size > bytes-rd) return -1;
     uint32_t used = rd+image->initrd_size;
+    uint32_t pixel_address = 0;
+    if (tv && check_display(tv, dest, physical, used, &pixel_address)) return -1;
     if (overlaps(dest, used, image->kernel, image->kernel_size) ||
         overlaps(dest, used, image->dtb, image->dtb_size) ||
         overlaps(dest, used, image->initrd, image->initrd_size)) return -1;
@@ -150,7 +158,7 @@ static int prepare_linux(const struct mt5387 *tv, const struct tv_linux *image,
     put32(p[RD_START], physical+rd);
     put32(p[RD_END], physical+used);
     if (tv) {
-        if (configure_display(tv, p, dest, physical, used)) return -1;
+        configure_display(tv, p, pixel_address);
     } else {
         /* The X935 entry supplies neither an active plane nor its memory bounds.
          * Leave simplefb disabled and retain the signed board clock setting. */

@@ -9,28 +9,46 @@ _start:
     .asciz "Diamond MT5387 warm v1"
     .balign 4
 enter:
+    /* The VA X935 loader calls its P935 load address with blx r0.
+     * Only a Diamond caller supplies a pointer to a tv_warm in r1. */
+    ldr r2, =_start
+    cmp r0, r2
+    beq check_state
     ldr r2, =0x314d5744
     cmp r0, r2
     bne reject
+check_state:
     mrc p15, 0, r2, c1, c0, 0
     tst r2, #5
     bne reject
-    mrs r2, cpsr
-    and r2, r2, #0x1f
+    mrs r3, cpsr
+    and r2, r3, #0x1f
     cmp r2, #0x13
     bne reject
+    ldr r2, =_start
+    cmp r0, r2
+    orreq r2, r3, #0xc0
+    msreq cpsr_c, r2
     mov r2, sp
     ldr sp, =__stack
-    push {r2, lr}
+    push {r2, r3, r4, lr}
     ldr r2, =__zero
     ldr r3, =__end
     mov ip, #0
 1:  cmp r2, r3
     strlo ip, [r2], #4
     blo 1b
+    ldr r2, =_start
+    cmp r0, r2
+    bne warm
+    bl stock_main
+    b restore
+warm:
     bl warm_main
-    pop {r2, lr}
+restore:
+    pop {r2, r3, r4, lr}
     mov sp, r2
+    msr cpsr_c, r3
     bx lr
 reject:
     mvn r0, #0

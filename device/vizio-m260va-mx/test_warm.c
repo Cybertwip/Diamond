@@ -2,6 +2,7 @@
 /* Separate QEMU caller for the exact bytes recovered from the P935 record.
  * This file is never linked into the board payload. */
 #include "warm.h"
+#include <string.h>
 
 __asm__(".section .text.start,\"ax\"\n"
         ".global _start\n"
@@ -17,9 +18,37 @@ static void serial(const char *text) {
     }
 }
 
+#ifdef TEST_X935
+/* Only fit.py's exact, locally verified X935 can be mapped here. Exercise
+ * its read-only configuration and filename helpers in isolation. No loader
+ * startup, package processing, USB hardware or flash device is involved. */
+static int check_discovery(void) {
+    uintptr_t (*config)(unsigned) = (void *)0x00d0406b;
+    const char *(*find)(const char *, const char *) = (void *)0x00d05af1;
+    int (*family)(const char *) = (void *)0x00d05b33;
+    static const char good[64] = "VIZIO_VA19222426_USA_MT5387_ALL_ATSC_TEST.pkg";
+    static const char wrong[64] = "VIZIO_VA19222426_USA_MT5366_ALL_ATSC_TEST.pkg";
+    static const char short_name[64] = "VIZIO_VA19222426_USA_MT5387_ALL_ATSC.pkg";
+    return config(47) == 1 && config(49) == 0x00d0493c &&
+           !strcmp((const char *)config(49), "upgrade.pkg") &&
+           find(good, ".pkg") && !find(good, ".PKG") &&
+           family(good) && !family(wrong) && !family(short_name);
+}
+#endif
+
 void fixture(void) {
     typedef int (*warm_entry)(uint32_t, struct tv_warm *);
     const warm_entry enter = (warm_entry)0x10000;
+#ifdef TEST_X935
+    if (!check_discovery()) {
+        serial("Discovery failed\n");
+    } else {
+        serial("X935 startup scan and filename checks passed\n");
+        /* The final X935 call is blx r0. No valid Diamond board pointer. */
+        enter(0x10000, (struct tv_warm *)(uintptr_t)0xffffffff);
+        serial("Boot entry failed\n");
+    }
+#else
     uint32_t *desc = (uint32_t *)0x03800000;
     const uint32_t plane[] = {1, (uintptr_t)desc >> 4};
     desc[0] = 14u << 28;
@@ -39,5 +68,6 @@ void fixture(void) {
         serial("MT5387 tree prepared, switching to Versatile/PB peripherals\n");
         tv_linux_jump((void *)(uintptr_t)request.kernel_base, (void *)0x03400000);
     }
+#endif
     for (;;) {}
 }
