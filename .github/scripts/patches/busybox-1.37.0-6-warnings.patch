@@ -194,3 +194,116 @@
  	char arg0;
  
  	val = NULL;
+--- a/applets/usage.c
++++ b/applets/usage.c
+@@ -4,7 +4,7 @@
+  *
+  * Licensed under GPLv2, see file LICENSE in this source tree.
+  */
+-#include <unistd.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -48,8 +48,11 @@
+ 	qsort(usage_array,
+ 		num_messages, sizeof(usage_array[0]),
+ 		compare_func);
+-	for (i = 0; i < num_messages; i++)
+-		write(STDOUT_FILENO, usage_array[i].usage, strlen(usage_array[i].usage) + 1);
++	for (i = 0; i < num_messages; i++) {
++		size_t len = strlen(usage_array[i].usage) + 1;
++		if (fwrite(usage_array[i].usage, 1, len, stdout) != len)
++			return EXIT_FAILURE;
++	}
+ 
+-	return 0;
++	return fflush(stdout) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+ }
+--- a/console-tools/dumpkmap.c
++++ b/console-tools/dumpkmap.c
+@@ -65,7 +65,7 @@
+ 	/* Can use sizeof, or sizeof-1. sizeof is even, using that */
+ 	/****/ sizeof("bkeymap\1\1\1\0\1\1\1\0\1\1\1\0\1")
+ 	);
+-	write(STDOUT_FILENO, flags, 7 + MAX_NR_KEYMAPS);
++	xwrite(STDOUT_FILENO, flags, 7 + MAX_NR_KEYMAPS);
+ #define flags7 (flags + 7)
+ 
+ 	for (i = 0; i < 13; i++) {
+@@ -77,7 +77,7 @@
+ 						"ioctl(KDGKBENT{%d,%d}) failed",
+ 						j, i)
+ 				) {
+-					write(STDOUT_FILENO, &ke.kb_value, 2);
++					xwrite(STDOUT_FILENO, &ke.kb_value, 2);
+ 				}
+ 			}
+ 		}
+--- a/console-tools/resize.c
++++ b/console-tools/resize.c
+@@ -53,7 +53,7 @@
+ {
+ 	struct termios new;
+ 	struct winsize w = { 0, 0, 0, 0 };
+-	int ret;
++	int ret, matched;
+ 
+ 	INIT_G();
+ 
+@@ -96,9 +96,13 @@
+ 	 */
+ 	fprintf(stderr, ESC"7" ESC"[r" ESC"[999;999H" ESC"[6n");
+ 	alarm(3); /* Just in case terminal won't answer */
+-//BUG: death by signal won't restore termios
+-	scanf(ESC"[%hu;%huR", &w.ws_row, &w.ws_col);
++	matched = scanf(ESC"[%hu;%huR", &w.ws_row, &w.ws_col);
++	alarm(0);
+ 	fprintf(stderr, ESC"8");
++	if (matched != 2) {
++		tcsetattr(STDERR_FILENO, TCSANOW, old_termios_p);
++		return EXIT_FAILURE;
++	}
+ 
+ 	/* BTW, other versions of resize recalculate w.ws_xpixel, ws.ws_ypixel
+ 	 * by calculating character cell HxW from old values
+--- a/editors/vi.c
++++ b/editors/vi.c
+@@ -2371,13 +2371,8 @@
+ 		return -1;
+ 	cnt = last - first + 1;
+ 	charcnt = full_write(fd, first, cnt);
+-	ftruncate(fd, charcnt);
+-	if (charcnt == cnt) {
+-		// good write
+-		//modified_count = FALSE;
+-	} else {
++	if (charcnt != cnt || ftruncate(fd, charcnt) != 0)
+ 		charcnt = 0;
+-	}
+ 	close(fd);
+ 	return charcnt;
+ }
+--- a/util-linux/mkfs_minix.c
++++ b/util-linux/mkfs_minix.c
+@@ -527,13 +527,18 @@
+ {
+ 	FILE *listfile;
+ 	unsigned long blockno;
++	int matched;
+ 
+ 	listfile = xfopen_for_read(filename);
+-	while (!feof(listfile)) {
+-		fscanf(listfile, "%lu\n", &blockno);
++	while ((matched = fscanf(listfile, "%lu", &blockno)) == 1) {
++		if (blockno < SB_FIRSTZONE || blockno >= G.total_blocks)
++			bb_error_msg_and_die("bad block %lu outside data area", blockno);
+ 		mark_zone(blockno);
+ 		G.badblocks++;
+ 	}
++	if (matched != EOF || ferror(listfile))
++		bb_error_msg_and_die("cannot read bad block list '%s'", filename);
++	fclose(listfile);
+ 	printf("%d bad block(s)\n", G.badblocks);
+ }
+ 
