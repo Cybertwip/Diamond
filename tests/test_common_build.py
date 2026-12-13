@@ -27,7 +27,7 @@ class CommonBuildTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="diamond common build ")
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         self.repo = self.root / "Diamond checkout"
         self.repo.mkdir()
         self.repo_patch = patch.object(build, "REPO", self.repo)
@@ -519,7 +519,7 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual(len([call for call in calls if "rm" in call]), 2)  # early input archives
         cleanups = [call for call in calls if "diamond-session-cleanup" in call]
         self.assertEqual(len(cleanups), 2)
-        self.assertNotEqual(cleanups[0][-3], cleanups[1][-3])
+        self.assertNotEqual(cleanups[0][-2], cleanups[1][-2])
         self.assertTrue(all("flock" in call for call in worker_calls))
 
     def test_alcatel_arm64_package_binds_both_images_and_rejects_mixed_architecture(self):
