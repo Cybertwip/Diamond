@@ -262,7 +262,10 @@ def stage(destination, work, *, squashfs=False, jobs=None):
               (f"; stored in {report['storage']['bytes']} SquashFS bytes" if packed else ""))
 
     inputs = [sha256(Path(__file__)), squashfs, [record for _, record in resolved]]
-    debian_cache.stage_payload(work / "wine32-staged", inputs, populate, destination)
+    # J36 stages ARM libraries in lib/ and exposes them via usr/lib -> ../lib.
+    # Install the Wine subdirectories there without replacing that alias.
+    debian_cache.stage_payload(work / "wine32-staged", inputs, populate, destination,
+                               directory_aliases={Path("usr/lib"): Path("lib")})
 
 
 def main():
