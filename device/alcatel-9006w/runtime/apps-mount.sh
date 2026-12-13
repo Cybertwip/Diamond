@@ -218,7 +218,7 @@ verify_uuid() {
     actual_type=${type_tail%%\"*}
     case "${uuid_tail#*\"}" in *' UUID="'*) fail 'blkid returned repeated UUID fields.'; return 1 ;; esac
     case "${type_tail#*\"}" in *' TYPE="'*) fail 'blkid returned repeated TYPE fields.'; return 1 ;; esac
-    if [ "$actual_uuid" != "$filesystem_uuid" ] || [ "$actual_type" != ext4 ]; then
+    if { [ "$installed_version" = 0 ] && [ "$actual_uuid" != "$filesystem_uuid" ]; } || [ "$actual_type" != ext4 ]; then
         fail 'System filesystem UUID/type does not match this apps release.'
         return 1
     fi
@@ -270,6 +270,10 @@ main() {
     done
     validate_device_node || return 1
     check_existing_mounts || return 1
+    installed_version=0
+    if [ -z "$ROOT" ] && [ -f /etc/diamond-ctw-version ]; then
+        installed_version=$(/opt/diamond/drivers/usr/bin/diamond-usb-debug --ctw-current "$device") || return 1
+    fi
     verify_uuid || return 1
     for directory in "$ROOT/run" "$ROOT/opt" "$ROOT/opt/diamond" "$ROOT/opt/diamond/bin" "$MOUNTPOINT" "$TARGET"; do
         if [ -L "$directory" ] || { [ -e "$directory" ] && [ ! -d "$directory" ]; }; then
@@ -296,7 +300,10 @@ main() {
     marker="$MOUNTPOINT/etc/diamond-apps-release"
     [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
     [ "$("$BUSYBOX" stat -c %s "$marker")" = 65 ] || return 1
-    [ "$("$BUSYBOX" cat "$marker")" = "$release_id" ] || return 1
+    actual_release=$("$BUSYBOX" cat "$marker") || return 1
+    is_hex_sha256 "$actual_release" || return 1
+    [ "$installed_version" != 0 ] || [ "$actual_release" = "$release_id" ] || return 1
+    release_id=$actual_release
     marker="$MOUNTPOINT/etc/diamond-apps-board"
     [ -f "$marker" ] && [ ! -L "$marker" ] &&
         [ "$("$BUSYBOX" stat -c %s "$marker")" -le 32 ] &&
@@ -323,6 +330,8 @@ main() {
         return 1
     fi
     "$BUSYBOX" ln -s "$supervisor" "$SUPERVISOR" || return 1
+    printf '%s\n' "$device" > "$ROOT/run/diamond-apps-device"
+    printf '%s\n' "$installed_version" > "$ROOT/run/diamond-apps-version"
     complete=1
     log "Activated read-only apps release $release_id from $SELECTED."
 }

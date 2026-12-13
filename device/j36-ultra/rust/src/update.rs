@@ -144,6 +144,40 @@ fn install(splash: &Splash, requested: Option<&str>) -> io::Result<()> {
     Err(io::Error::other("No update.ctw on USB"))
 }
 
+// Keep the recovery chord and factory reset UI available before applying updates.
+pub fn removable(splash: Option<&Splash>) -> io::Result<()> {
+    if !Path::new("/etc/diamond-ctw-version").is_file()
+        || battery_capacity().is_some_and(|v| v < MIN_BOOT_PERCENT) { return Ok(()); }
+    if usb_host_requested().unwrap_or(false) && !usb_storage_ready() {
+        if let Err(error) = switch_usb(UsbRole::Host) {
+            eprintln!("Diamond: update drive unavailable: {error}");
+        } else {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < deadline {
+                if fs::read_dir("/sys/class/block")?.flatten().any(|e|
+                    media_kind(&e.path()) == Some("USB") && e.path().join("partition").exists()) { break; }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    if !fs::read_dir("/sys/class/block")?.flatten().any(|e| media_kind(&e.path()).is_some()) {
+        return Ok(());
+    }
+    if let Some(s) = splash { s.update(7, "CHECKING UPDATES"); }
+    let slots = userdata::update_slots()?;
+    let status = Command::new(VERIFIER).arg("--ctw-scan").arg(&slots[0].0).arg(&slots[1].0).status()?;
+    drop(slots);
+    match status.code() {
+        Some(0 | 10) => Ok(()),
+        Some(11) => request_power_transition(true, true, splash),
+        Some(20) | None => {
+            if let Some(s) = splash { s.update(7, "UPDATE INTERRUPTED - REINSERT MEDIA AND RESTART"); }
+            loop { thread::sleep(Duration::from_secs(1)); }
+        }
+        _ => Err(io::Error::other("Update media could not be scanned")),
+    }
+}
+
 pub fn boot(animation: &mut Option<Splash>) {
     // Sample held key state even when Linux emitted the press before init.
     let prefs = userdata::prepare(false, false);

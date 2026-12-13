@@ -60,9 +60,8 @@ if [ -x /opt/diamond/bin/pvr-render ]; then
     ) > /run/diagnostics/powervr.log 2>&1 &
 fi
 
-mount_apps() {
-    # Storage is optional and can take time. Let the built-in touch dashboard
-    # start independently. Never start Android or run a filesystem repair.
+prepare_storage() {
+    # Updates need exclusive access to actb/actd before the apps loop mount.
     while read -r module; do
         insmod "$module" || return 1
     done < /etc/j13-storage-modules
@@ -71,19 +70,29 @@ mount_apps() {
         sleep 1
     done
     mdev -s
-    /sbin/diamond-target mount-apps
+    if [ -x /sbin/diamond-update ]; then
+        /sbin/diamond-update >>/run/diagnostics/update.log 2>&1
+        case $? in
+            11) /bin/busybox sync; /bin/busybox reboot -f; park reboot ;;
+            20) park interrupted-update ;;
+        esac
+    fi
 }
 if [ -f /etc/j13-apps ]; then
     mkdir -p /run/diamond-data/media
     echo mounting > /run/diamond-apps-state
+    if prepare_storage; then
     (
-        if mount_apps; then
+        if /sbin/diamond-target mount-apps; then
             echo ready > /run/diamond-apps-state
         else
             echo failed > /run/diamond-apps-state
             echo 'Apps unavailable. The embedded J13 dashboard remains active.'
         fi
     ) > /run/diagnostics/apps.log 2>&1 &
+    else
+        echo failed > /run/diamond-apps-state
+    fi
 fi
 /sbin/diamond-target watch-radio &
 if [ -f /etc/j13-touch.axes ]; then

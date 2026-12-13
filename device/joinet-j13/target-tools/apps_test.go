@@ -133,6 +133,15 @@ func TestUpdatedAppsExtent(t *testing.T) {
 		}
 		image[offset] = save
 	}
+	copy(image[512:], "DMPEND03")
+	for _, magic := range []string{"DMAPP003", "\x00\x00\x00\x00\x00\x00\x00\x00"} {
+		copy(image, magic)
+		writeAppsFile(t, root, appsFilename, image, 0600)
+		if f, err := openAppsImage(root, appsPin{size: int64(len(image))}); err == nil {
+			f.Close()
+			t.Error("accepted an interrupted update")
+		}
+	}
 }
 
 func TestAppsRejectLinksAtEveryLevel(t *testing.T) {

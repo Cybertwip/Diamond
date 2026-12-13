@@ -21,10 +21,12 @@ def compile_usb_debug(sdk: Path, root: Path, cross_compile: str, *, arm64=False)
     library = sdk / "usr/lib" / TRIPLET / "libsodium.a"
     if not library.is_file():
         raise RuntimeError("Authenticated Debian ARMhf libsodium archive is missing")
-    run([cross_compile + "gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-static",
+    run(["python3", sources.parent / "update-key-header.py", root / "update-key.h"])
+    run([cross_compile + "gcc", "-I", root, "-DDIAMOND_CTW_BOOT", "-Os", "-Wall", "-Wextra", "-Werror", "-static",
          "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
          "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard", "-DDIAMOND_DEBUG_PIXI7",
          *(["-DDIAMOND_BOX64"] if arm64 else []), sources / "usb-debug.c", library, "-o", output])
+    (root / "update-key.h").unlink()
     run([cross_compile + "strip", "--strip-unneeded", output])
     require_arm_elf(output, static=True)
     notices = root / "opt/diamond/licenses/libsodium"

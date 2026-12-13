@@ -115,6 +115,11 @@ pub fn mount_apps() -> io::Result<String> {
     let mut label = [0; 16];
     disk.read_exact_at(&mut label, OFFSET + 1024 + 120)?;
     if &label != b"DIAMOND_APPS\0\0\0\0" { return Err(io::ErrorKind::NotFound.into()); }
+    let mut tag = [0u8; 17];
+    let mut pending = [0u8; 8];
+    disk.read_exact_at(&mut tag, OFFSET)?;
+    disk.read_exact_at(&mut pending, OFFSET + 512)?;
+    if &pending == b"DMPEND03" { return Err(io::Error::other("Apps update interrupted")); }
     check_ext4(&disk, OFFSET, BYTES)?;
     let (source, _handle) = attach_loop(&disk, Some((OFFSET, BYTES)))?;
     // The shared filesystem contains userland only. Leave /usb/system on
@@ -124,6 +129,11 @@ pub fn mount_apps() -> io::Result<String> {
         mount_with_options(&source, APPS_MOUNT, "ext4", MEDIA_MOUNT_FLAGS | super::MS_RDONLY, Some("noload"))?;
         if fs::read_to_string("/run/diamond-apps/etc/diamond-apps-board").as_deref().ok()
             == Some("diamond-tablet\narm\n") && Path::new("/usb/system/apps/usr/bin/diamond-music").is_file() {
+            if &tag[..8] == b"DMAPP003" && tag[8] == 32 {
+                let version = u64::from_le_bytes(tag[9..].try_into().unwrap());
+                let _ = fs::write("/run/diamond-apps-version", version.to_string());
+                let _ = fs::write("/run/diamond-apps-device", &source);
+            }
             return Ok(source.trim_start_matches("/dev/").to_owned());
         }
         unsafe { umount(c"/run/diamond-apps".as_ptr()); }

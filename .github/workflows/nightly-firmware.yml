@@ -4,6 +4,16 @@ on:
   schedule:
     - cron: '37 08 * * *'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+    secrets:
+      DIAMOND_UPDATE_KEY:
+        required: true
+      J13_STOCK_URL:
+        required: false
   push:
     branches: [master, ci/nightly-firmware, 'ci/nightly-firmware-*', ci/arm64-runner-parallelism]
     paths:
@@ -20,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly-firmware-${{ github.ref }}
+  group: nightly-firmware-${{ inputs.source_sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'push' && github.ref_name == 'master' }}
 
 jobs:
@@ -38,6 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
           submodules: recursive
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
@@ -52,6 +63,17 @@ jobs:
           output="$RUNNER_TEMP/apps"
           make -j"$DIAMOND_JOBS" apps ARCHITECTURE="$ARCHITECTURE" APPS_BUNDLE="$output"
           bash .github/scripts/build-firmware-busybox.sh "$output/busybox"
+          # The helper is added after the initial apps receipt is sealed.
+          # Verify that receipt before including the new directory in the inventory.
+          python3 - "$output" <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "device/common")
+          import release_package
+          directory = Path(sys.argv[1])
+          release_package.verify_checksums(directory, complete=False)
+          release_package.write_checksums(directory)
+          PY
       - name: Sign the shared apps update when configured
         if: github.event.repository.fork == false && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         env:
@@ -86,6 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
           submodules: recursive
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
@@ -150,6 +173,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:

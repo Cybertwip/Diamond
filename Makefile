@@ -115,6 +115,6 @@ joinet-j13-boot: joinet-j13-initramfs
 	@test -n "$(strip $(J13_STOCK))" || { echo 'Capture the J13 stock files with ./flash joinet-j13 kernel-info --capture-stock $(J13_STAGE)/stock first.' >&2; exit 2; }
 	$(PYTHON) device/joinet-j13/build-boot.py --stock "$(J13_STOCK)" --ramdisk $(J13_REPORT)/initramfs-joinet-j13.cpio.gz --output $(J13_REPORT)/boot.img
 joinet-j13-package: joinet-j13-boot
-	$(PYTHON) device/joinet-j13/package.py --report $(J13_REPORT) --output $(J13_PACKAGE) $(if $(filter 1,$(J13_APPS)),--apps $(J13_APPS_IMAGE))
+	$(PYTHON) device/joinet-j13/package.py --report $(J13_REPORT) --output $(J13_PACKAGE) --stock "$(J13_STOCK)" $(if $(filter 1,$(J13_APPS)),--apps $(J13_APPS_IMAGE))
 joinet-j13-kernel: joinet-j13-initramfs
 	$(PYTHON) device/joinet-j13/build-kernel.py --source "$(J13_KERNEL_SOURCE)" --config "$(J13_KERNEL_CONFIG)" --ramdisk $(J13_REPORT)/initramfs-joinet-j13.cpio.gz --stage $(J13_STAGE)/kernel --output $(J13_REPORT)/kernel $(J13_KERNEL_ARGS)

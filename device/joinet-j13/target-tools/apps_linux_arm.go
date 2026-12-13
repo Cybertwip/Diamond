@@ -190,6 +190,11 @@ func mountApps(root fs.FS, out io.Writer) (result error) {
 			return err
 		}
 	}
+	var header [17]byte
+	if _, err := image.ReadAt(header[:], 0); err == nil && string(header[:8]) == "DMAPP003" {
+		_ = os.WriteFile("/run/diamond-apps-version", []byte(fmt.Sprintln(binary.LittleEndian.Uint64(header[9:]))), 0600)
+		_ = os.WriteFile("/run/diamond-apps-device", []byte(loopPath+"\n"), 0600)
+	}
 	if err := os.WriteFile("/run/diamond-apps-ready", []byte(id+"\n"), 0600); err != nil {
 		return err
 	}

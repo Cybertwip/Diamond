@@ -593,6 +593,8 @@ def linux_build(args, destination, loader_id=None):
                        DIAMOND_ARCHITECTURE=str(args.architecture), ARCHITECTURE=str(args.architecture),
                        DIAMOND_UPDATE_KERNEL="0", PYTHONDONTWRITEBYTECODE="1", **job_environment(args.jobs),
                        DIAMOND_SHARED_BUILD_CACHE=str(args.work_root / "shared-build-cache" / args.kernel_arch))
+    import update_package
+    environment["DIAMOND_CTW_VERSION"] = str(update_package.build_version())
     if args.target == "j36-ultra":
         environment.update(J36_WORK_DIR=str(args.stage), J36_JOBS=str(args.jobs),
                            J36_MESA_JOBS=str(args.jobs),
@@ -623,6 +625,8 @@ def linux_build(args, destination, loader_id=None):
         run(command, env=environment, cwd=REPO)
         verify_checksums(destination)
         validate_alcatel_package(args, destination, report)
+    if not args.kernel_only:
+        (destination / update_package.VERSION_FILE).write_text(environment["DIAMOND_CTW_VERSION"] + "\n")
     attach_source_receipt(destination, report, args)
 
 
@@ -668,7 +672,7 @@ def prepare_alcatel_runtime(args):
     run(command, cwd=REPO)
 
 
-def source_archive(path, args):
+def source_archive(path, args, ota=None):
     selections = ([REPO / "device/common"] if args.target == "kernel-refresh" else
                   [REPO / "build-j36-ultra-dtb.sh", REPO / "device/common", REPO / "device/j36-ultra",
                    REPO / "device/alcatel-9006w", REPO / "apps/openxcloud",
@@ -677,7 +681,8 @@ def source_archive(path, args):
                    REPO / "apps/bionic_translation", REPO / "apps/libopensles-standalone",
                    REPO / "apps/wolfssl", REPO / "apps/atl-doctor"])
     if args.target == "joinet-j13":
-        selections += [REPO / "device/joinet-j13/build-apps.py", REPO / "device/joinet-j13/device.json"]
+        selections += [REPO / "device/joinet-j13" / name for name in
+                       ("build-apps.py", "device.json", "ctw-main.c", "ctw-slots.h")]
     with tarfile.open(path, "w:gz") as archive:
         for selection in selections:
             candidates = sorted(selection.rglob("*")) if selection.is_dir() else [selection]
@@ -710,6 +715,8 @@ def source_archive(path, args):
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
                 elif candidate.is_file() and not candidate.is_symlink() and candidate.suffix != ".pyc":
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
+        if ota is not None:
+            archive.add(ota, arcname="inputs/diamond-ota", recursive=False)
         if args.target == "alcatel-pixi7":
             for name, source in capture_files(args).items():
                 archive.add(source, arcname="inputs/" + name, recursive=False)
@@ -741,6 +748,8 @@ def vm_worker_command(args, remote, loader_id=None):
                  "DIAMOND_KERNEL_CCACHE"):
         if os.environ.get(name):
             command.append(name + "=" + os.environ[name])
+    if args.target != "kernel-refresh" and not getattr(args, "kernel_only", False):
+        command.append("DIAMOND_OTA_CLIENT=" + remote + "/inputs/diamond-ota")
     if args.target == "apps":
         arch = kernel_architecture(args.architecture)
         return command + ["DIAMOND_WIN32=" + win32_setting(),
@@ -831,7 +840,14 @@ def mac_build(args, destination, loader_id=None):
     try:
         with tempfile.TemporaryDirectory(prefix="vm-transfer-", dir=args.stage) as temporary:
             local = Path(temporary)
-            source_archive(local / "input.tar.gz", args)
+            ota = None
+            if args.target != "kernel-refresh" and not getattr(args, "kernel_only", False):
+                # The VM need not carry a second copy of the host Go SDK.
+                ota = local / "diamond-ota"
+                run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
+                     "-ldflags=-s -w", "-o", ota, "."], cwd=REPO / "device/common/ota-client",
+                    env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0"})
+            source_archive(local / "input.tar.gz", args, ota)
             run(["multipass", "transfer", local / "input.tar.gz", args.vm + ":" + remote_input])
             run(["multipass", "exec", args.vm, "--", "mkdir", "-p", remote])
             run(["multipass", "exec", args.vm, "--", "flock", "--exclusive", "--no-fork", remote,
@@ -869,6 +885,7 @@ def mac_build(args, destination, loader_id=None):
                 validate_alcatel_package(args, imported, report)
             if args.target == "j36-ultra" and not args.kernel_only:
                 j36_package(args, imported, destination)
+                shutil.copy2(imported / "ctw-version.txt", destination)
                 attach_source_receipt(destination, report, args)
             else:
                 shutil.copytree(imported, destination, dirs_exist_ok=True)

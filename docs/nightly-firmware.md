@@ -53,9 +53,9 @@ Apps and boot carry independent increasing versions. The workflow checks each
 signed target and version against its build receipt. For a tablet with the
 split updater installed, copy the contents of the matching apps `update/`
 folder into `update/` at the root of the SD card or USB drive. Add the
-matching board's `update.ctw` there only when updating boot. Keep the SD card
-and USB drive in mind when testing because the updater checks SD first.
-The updater skips versions already installed and refuses downgrades.
+matching board's `update.ctw` there only when updating boot. The updater checks
+SD first and tries USB if there is no eligible SD update. It skips installed
+versions and refuses downgrades.
 
 To transfer only changed app blocks, save the previous installed release's
 `apps.ctw` before extracting the new release. Run this example for ARM32 with

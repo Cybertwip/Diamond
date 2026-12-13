@@ -1,0 +1,224 @@
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Exercise release selection, signing and draft publication without GitHub I/O."""
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / ".github/scripts"))
+import monthly_firmware as monthly
+sys.path.pop(0)
+
+REF = "refs/heads/master"
+SHA = "8" * 40
+TAG = "diamond-2027.01"
+CUTOFF = datetime(2027, 1, 26, tzinfo=timezone.utc)
+
+
+def push(day, revision, number=1, ref=REF):
+    return {"ref": ref, "after": revision, "before": "1" * 40,
+            "id": number, "timestamp": day + "Z"}
+
+
+class MonthlySelection(unittest.TestCase):
+    @patch.object(subprocess, "run")
+    def test_use_server_ref_timestamps_and_final_default_branch_head(self, run):
+        events = [push("2027-01-25T23:59:59", SHA, number=5),
+                  push("2027-01-25T23:59:59", "6" * 40, number=4),
+                  push("2027-01-25T23:59:59", "7" * 40, number=6, ref="refs/heads/other"),
+                  push("2027-01-26T00:00:00", "9" * 40, number=7)]
+        run.return_value.returncode = 1
+        selected = monthly.cutoff_revision(CUTOFF, REF, events, "diamond-2026.12")
+        self.assertEqual(selected, SHA)
+        self.assertEqual(run.call_args_list[0].args[0], ["git", "merge-base", "--is-ancestor", SHA, "HEAD"])
+        self.assertIn("refs/tags/diamond-2026.12^{commit}", run.call_args.args[0])
+
+    @patch.object(subprocess, "run")
+    def test_bootstrap_includes_previous_cooldown_and_skips_unchanged_sources(self, run):
+        events = [push("2026-12-25T23:59:59", "2" * 40)]
+        self.assertIsNone(monthly.cutoff_revision(CUTOFF, REF, events, None))
+        run.assert_not_called()
+        events.append(push("2026-12-26T00:00:00", SHA))
+        run.return_value.returncode = 1
+        self.assertEqual(monthly.cutoff_revision(CUTOFF, REF, events, None), SHA)
+        self.assertIn(events[-1]["before"], run.call_args.args[0])
+        run.return_value.returncode = 0
+        self.assertIsNone(monthly.cutoff_revision(CUTOFF, REF, events, "diamond-2026.11"))
+
+    def test_path_filter_ignores_docs_and_covers_apps_board_and_tool_code(self):
+        with tempfile.TemporaryDirectory() as temp:
+            subprocess.run(["git", "init", "-q", temp], check=True)
+            def git(*args, data=b""):
+                return subprocess.check_output(["git", "-C", temp, *args], input=data).decode().strip()
+            empty = git("mktree")
+            for name in ("README.md", "device/README.md", "tests/test.py", "apps/main.py",
+                         "device/common/update_package.py", "tools/main.go", "Makefile"):
+                path = Path(temp) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("change\n")
+                git("read-tree", "--empty")
+                git("add", name)
+                changed = git("diff", "--cached", "--name-only", empty, "--", *monthly.SOURCES)
+                self.assertEqual(changed, "" if name.endswith(".md") or name.startswith("tests/") else name)
+
+    @patch.object(monthly, "api")
+    def test_published_tag_stops_rebuild_even_on_reruns(self, api):
+        api.side_effect = [{"created_at": "2027-01-27T12:00:00Z"}, [{"tag_name": TAG, "draft": False}]]
+        with patch.dict(os.environ, GITHUB_RUN_ID="42"):
+            monthly.plan()
+        self.assertEqual(api.call_count, 2)
+
+    def test_scheduled_release_uses_all_three_matrices_at_the_same_sha(self):
+        nightly = (ROOT / ".github/workflows/nightly-firmware.yml").read_text()
+        workflow = (ROOT / ".github/workflows/monthly-firmware.yml").read_text()
+        self.assertEqual(nightly.count("ref: " + "$" + "{{ inputs.source_sha || github.sha }}"), 3)
+        self.assertIn("uses: ./.github/workflows/nightly-firmware.yml", workflow)
+        self.assertIn("26-28 * *", workflow)
+        self.assertNotIn("workflow_dispatch:", workflow)
+        self.assertIn("github.repository == 'cybertwip/Diamond'", workflow)
+        self.assertIn("needs.firmware.result == 'success'", workflow)
+        self.assertEqual(workflow.count("contents: write"), 1)
+
+
+@unittest.skipUnless(shutil.which(monthly.split_ctw.openssl()), "OpenSSL required")
+class MonthlyArtifacts(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.artifacts, self.output = self.root / "download", self.root / "assets"
+        self.artifacts.mkdir()
+        self.common = self.root / "device/common"
+        self.common.mkdir(parents=True)
+        for name in ("update_package.py", "release_package.py", "split_ctw.py"):
+            shutil.copyfile(monthly.COMMON / name, self.common / name)
+        self.public = self.root / "device/j36-ultra/resources/update-public.pem"
+        self.public.parent.mkdir(parents=True)
+        self.key = self.root / "temporary.pem"
+        openssl = monthly.split_ctw.openssl()
+        subprocess.run([openssl, "genpkey", "-algorithm", "Ed25519", "-out", self.key], check=True)
+        subprocess.run([openssl, "pkey", "-in", self.key, "-pubout", "-out", self.public], check=True)
+        self.keys = dict(key=self.key, public_key=self.public)
+
+    def fixtures(self):
+        ctw = monthly.split_ctw
+        stock = b"test-recovery"
+        device = self.root / "device/joinet-j13/device.json"
+        device.parent.mkdir()
+        device.write_text(json.dumps({"boot": {"stock_boot_sha256": hashlib.sha256(stock).hexdigest()}}))
+        for bits, components in monthly.COMPONENTS.items():
+            for component in components:
+                if component == "apps":
+                    source = self.artifacts / f"apps-arm{bits}"
+                    source.mkdir()
+                    image = source / "apps.img"
+                    image.write_bytes(ctw.PART.pack(b"DMAPP003", bits, 2) + bytes(2048))
+                    shared = monthly.release_package.file_record(source, "apps.img")
+                    ctw.publish_apps(image, source / "update", bits, 2, **self.keys)
+                else:
+                    source = self.artifacts / f"boot-{component}-arm{bits}"
+                    source.mkdir()
+                    image = source / "boot.img"
+                    image.write_bytes(b"ANDROID!" + component.encode())
+                    ctw.publish_boot(image, source / "update.ctw", bits, component, 1, **self.keys)
+                    (source / "release.json").write_text(json.dumps(
+                        {"board": component, "images": {"apps": shared}}))
+                    for name in monthly.BOARD_FILES[component]:
+                        (source / name).write_bytes(stock if name == "stock-boot.img" else b"fixture")
+                monthly.release_package.write_checksums(source)
+        for platform in monthly.PLATFORMS:
+            bundle = self.artifacts / f"tools-{platform}"
+            bundle.mkdir()
+            names = ("flash.exe", "diamond-debug.py", "libusb-1.0.dll") if platform == "windows" else (
+                "flash", "diamond-debug")
+            for name in names:
+                (bundle / name).write_bytes(b"tool")
+
+    def sign_checksums(self):
+        subprocess.run(["bash", ROOT / ".github/scripts/sign-firmware-update.sh", "checksums", self.output],
+                       check=True, cwd=self.root, env=dict(os.environ, DIAMOND_UPDATE_KEY=self.key.read_text(),
+                                                          RUNNER_TEMP=str(self.root)))
+
+    def test_real_packs_and_portable_layout(self):
+        self.fixtures()
+        with patch.object(monthly, "COMMON", self.common):
+            monthly.package(self.artifacts, self.output)
+        self.sign_checksums()
+        self.assertEqual(len(list(monthly.files(self.output))), 15)
+        packs = {p.name for p in self.output.glob("*.ctwpack")}
+        self.assertEqual(packs, {"diamond-arm-apps.ctwpack", "diamond-arm64-apps.ctwpack",
+                                 "diamond-arm-alcatel-pixi7.ctwpack", "diamond-arm64-alcatel-pixi7.ctwpack",
+                                 "diamond-arm-j36-ultra.ctwpack", "diamond-arm-joinet-j13.ctwpack"})
+        with zipfile.ZipFile(self.output / "diamond-arm64-apps.zip") as archive:
+            self.assertEqual(archive.namelist(), ["arm64/apps.img"])
+        with zipfile.ZipFile(self.output / "diamond-arm-joinet-j13.zip") as archive:
+            self.assertIn("arm/joinet-j13/splash.img", archive.namelist())
+        with zipfile.ZipFile(self.output / "diamond-tools-linux.zip") as archive:
+            self.assertTrue((archive.getinfo("tools/linux/flash").external_attr >> 16) & 0o111)
+        with patch.object(monthly, "LIMIT", 10), self.assertRaisesRegex(ValueError, "2 GiB"):
+            list(monthly.files(self.output))
+
+    def test_unsigned_input_prevents_packaging(self):
+        self.fixtures()
+        source = self.artifacts / "apps-arm32"
+        (source / "update/apps.ctw").unlink()
+        with self.assertRaises(ValueError):
+            monthly.package(self.artifacts, self.output)
+        self.assertFalse((self.output / "SHA256SUMS").exists())
+
+    def test_mismatched_board_and_apps_artifacts_prevent_packaging(self):
+        self.fixtures()
+        source = self.artifacts / "boot-alcatel-pixi7-arm32"
+        receipt = source / "release.json"
+        changed = json.loads(receipt.read_text())
+        changed["images"]["apps"]["sha256"] = "a" * 64
+        receipt.write_text(json.dumps(changed))
+        monthly.release_package.write_checksums(source)
+        with patch.object(monthly, "COMMON", self.common), self.assertRaisesRegex(ValueError, "shared apps"):
+            monthly.package(self.artifacts, self.output)
+        self.assertFalse((self.output / "SHA256SUMS").exists())
+
+    def test_retry_draft_only_after_all_remote_assets_match(self):
+        self.fixtures()
+        with patch.object(monthly, "COMMON", self.common):
+            monthly.package(self.artifacts, self.output)
+        self.sign_checksums()
+        complete = [{"name": p.name, "size": p.stat().st_size, "state": "uploaded",
+                     "digest": "sha256:" + monthly.release_package.sha256(p)} for p in self.output.iterdir()]
+        draft = {"id": 89, "draft": True, "target_commitish": SHA, "tag_name": TAG,
+                 "name": "Diamond 2027.01"}
+        run = subprocess.run
+        def fake_upload(command, **kwargs):
+            if command[0] == "gh":
+                self.assertEqual(command[1:4], ["release", "upload", TAG])
+                return
+            return run(command, **kwargs)
+        with patch.object(monthly.split_ctw, "PUBLIC_KEY", self.public), \
+                patch.object(monthly, "api") as api, patch.object(subprocess, "run", fake_upload):
+            api.side_effect = [[], [], draft, complete[:-1]]
+            with self.assertRaisesRegex(ValueError, "remains a draft"):
+                monthly.publish(self.output, TAG, SHA)
+            self.assertEqual(api.call_args_list[2].kwargs["method"], "POST")
+            api.reset_mock()
+            api.side_effect = [[draft], [], complete, {}]
+            monthly.publish(self.output, TAG, SHA)
+            self.assertEqual(api.call_args.kwargs["method"], "PATCH")
+            self.assertFalse(api.call_args.kwargs["body"]["draft"])
+            api.reset_mock()
+            api.side_effect = [[dict(draft, draft=False)]]
+            monthly.publish(self.output, TAG, SHA)
+            self.assertEqual(api.call_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

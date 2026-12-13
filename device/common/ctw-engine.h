@@ -28,7 +28,7 @@ extern int crypto_hash_sha256_final(void *, unsigned char *);
 enum {
     CTW3_APPS = 1, CTW3_BOOT = 2,
     CTW3_BLOCK = 4u << 20, CTW3_BLOCKS = 512,
-    CTW3_HEADER = 64, CTW3_SIGNATURE = 64, CTW3_TAG = 17
+    CTW3_HEADER = 64, CTW3_SIGNATURE = 64, CTW3_TAG = 17, CTW3_SECTOR = 512
 };
 
 struct ctw3_image {
@@ -58,6 +58,11 @@ static int ctw3_io(int fd, unsigned char *buf, size_t n, off_t off, int writing)
 }
 
 static int ctw3_file(int dirfd, const char *name, struct stat *st) {
+    if (fstatat(dirfd, name, st, AT_SYMLINK_NOFOLLOW)) return -1;
+    if (!S_ISREG(st->st_mode)) {
+        errno = EINVAL;
+        return -1;
+    }
     int fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd >= 0 && (fstat(fd, st) || !S_ISREG(st->st_mode))) {
         close(fd);
@@ -82,7 +87,7 @@ static int ctw3_open(struct ctw3_image *im, int dirfd, unsigned board, unsigned 
         p[8] != kind || ctw3_le(p + 28, 4) != CTW3_BLOCK) goto out;
     im->version = ctw3_le(p + 12, 8);
     im->length = ctw3_le(p + 20, 8);
-    if (!im->version || im->length < (kind == CTW3_APPS ? CTW3_TAG : 8u) ||
+    if (!im->version || im->length < (kind == CTW3_APPS ? 2 * CTW3_SECTOR : 8u) ||
         im->length > (kind == CTW3_APPS ? 2ull << 30 : 32ull << 20)) goto out;
     im->blocks = (unsigned)((im->length + CTW3_BLOCK - 1) / CTW3_BLOCK);
     size_t body = CTW3_HEADER + 32 * im->blocks;
@@ -112,6 +117,28 @@ static inline int ctw3_check(int dirfd, unsigned board, unsigned arch, int kind,
         close(im.manifest);
     }
     return ret;
+}
+
+/* ext4 reserves the first KiB. Sector zero identifies the installed release.
+ * During an in-place update, sector one holds a durable DMPEND03 flag until
+ * readback succeeds. Never mount a pending image. Allow resumption from the
+ * exact attempted version (or newer), even if sector zero was overwritten.
+ * Return 1 for a floor, 0 for an unversioned legacy image, -1 on error. */
+static inline int ctw3_installed(int fd, unsigned arch, uint64_t *version) {
+    unsigned char tag[CTW3_TAG], pending[25];
+    if (ctw3_io(fd, pending, sizeof pending, CTW3_SECTOR, 0)) return -1;
+    if (!memcmp(pending, "DMPEND03", 8)) {
+        uint64_t previous = ctw3_le(pending + 8, 8), attempted = ctw3_le(pending + 16, 8);
+        if (pending[24] != arch || attempted <= previous) return -1;
+        *version = attempted - 1;
+        return 1;
+    }
+    if (ctw3_io(fd, tag, sizeof tag, 0, 0)) return -1;
+    if (memcmp(tag, "DMAPP003", 8)) return memcmp(tag, "DMAPP", 5) ? 0 : -1;
+    uint64_t current = ctw3_le(tag + 9, 8);
+    if (tag[8] != arch || !current) return -1;
+    *version = current;
+    return 1;
 }
 
 static size_t ctw3_length(const struct ctw3_image *im, unsigned i) {
@@ -181,6 +208,7 @@ static int ctw3_preflight(struct ctw3_image *im, int fd, uint64_t existing, unsi
             if (im->data[8] == CTW3_BOOT) {
                 if (memcmp(buf, "ANDROID!", 8)) goto out;
             } else if (memcmp(buf, "DMAPP003", 8) || buf[8] != im->data[9] ||
+                       !memcmp(buf + CTW3_SECTOR, "DMPEND03", 8) ||
                        ctw3_le(buf + 9, 8) != im->version) goto out;
         }
         if (crypto_hash_sha256_update(state, buf, n)) goto out;
@@ -202,6 +230,36 @@ static int ctw3_sync(int fd, int block_device) {
     return 0;
 }
 
+static int ctw3_mark_pending(const struct ctw3_image *im, int fd, int block_device,
+                             uint64_t previous, unsigned char *buf) {
+    unsigned char pending[CTW3_SECTOR] = "DMPEND03";
+    for (unsigned i = 0; i < 8; ++i) pending[8 + i] = (unsigned char)(previous >> (8 * i));
+    memcpy(pending + 16, im->data + 12, 8);
+    pending[24] = im->data[9];
+    return ctw3_io(fd, pending, sizeof pending, CTW3_SECTOR, 1) || ctw3_sync(fd, block_device) ||
+           ctw3_io(fd, buf, sizeof pending, CTW3_SECTOR, 0) || memcmp(pending, buf, sizeof pending);
+}
+
+/* Verify the first block with the intended final marker sector still in
+ * memory. Write that one sector last, then verify its actual contents. */
+static int ctw3_commit(const struct ctw3_image *im, int fd, int block_device,
+                       unsigned char *buf) {
+    size_t n = ctw3_length(im, 0);
+    if (im->data[8] == CTW3_APPS) {
+        const size_t body = 2 * CTW3_SECTOR;
+        if (ctw3_io(fd, buf + body, n - body, body, 1) ||
+            ctw3_io(fd, buf, CTW3_SECTOR, 0, 1) || ctw3_sync(fd, block_device) ||
+            ctw3_io(fd, buf + body, n - body, body, 0) ||
+            ctw3_io(fd, buf, CTW3_SECTOR, 0, 0) || !ctw3_matches(im, 0, buf)) return -1;
+        return ctw3_io(fd, buf + CTW3_SECTOR, CTW3_SECTOR, CTW3_SECTOR, 1) ||
+               ctw3_sync(fd, block_device) ||
+               ctw3_io(fd, buf + CTW3_SECTOR, CTW3_SECTOR, CTW3_SECTOR, 0) ||
+               !ctw3_matches(im, 0, buf);
+    }
+    return ctw3_io(fd, buf, n, 0, 1) || ctw3_sync(fd, block_device) ||
+           ctw3_io(fd, buf, n, 0, 0) || !ctw3_matches(im, 0, buf);
+}
+
 /* 0 absent, different target or old. 1 installed. -1 refused before mutation.
  * -2 installation interrupted or readback failed. Never mount after -2.
  * Only a caller-authorized regular image file may change length. */
@@ -215,12 +273,23 @@ static inline int ctw3_apply(int dirfd, int fd, uint64_t capacity, int regular_f
     unsigned char *buf = NULL;
     struct stat st;
     int flags = fcntl(fd, F_GETFL);
-    if (im.length > capacity || fstat(fd, &st) || (flags & (O_ACCMODE | O_APPEND)) != O_RDWR ||
+    if (im.length > capacity || fstat(fd, &st) || flags < 0 || (flags & (O_ACCMODE | O_APPEND)) != O_RDWR ||
         (!S_ISREG(st.st_mode) && (regular_file || !S_ISBLK(st.st_mode)))) goto out;
     uint64_t existing = S_ISREG(st.st_mode) ? (uint64_t)st.st_size : capacity;
+    int block_device = S_ISBLK(st.st_mode);
     if (!regular_file && existing < im.length) goto out;
+    if (kind == CTW3_APPS && existing >= 2 * CTW3_SECTOR) {
+        uint64_t floor = 0;
+        if (ctw3_installed(fd, arch, &floor) < 0) goto out;
+        if (floor > installed) installed = floor;
+        if (im.version <= installed) { result = 0; goto out; }
+    }
     buf = malloc(CTW3_BLOCK);
     if (!buf || ctw3_preflight(&im, fd, existing, buf)) goto out;
+    if (kind == CTW3_APPS) {
+        result = -2;
+        if (ctw3_mark_pending(&im, fd, block_device, installed, buf)) goto out;
+    }
     if (regular_file && existing != im.length) {
         if (ftruncate(fd, (off_t)im.length)) goto out;
         result = -2;
@@ -228,20 +297,20 @@ static inline int ctw3_apply(int dirfd, int fd, uint64_t capacity, int regular_f
     /* Keep the previous header/version until all other changed blocks have
      * been flushed and verified. Recheck each removable-media read immediately
      * before writing the exact same buffer to the bounded slot. */
-    for (unsigned pass = 0; pass < 2; ++pass) {
-        unsigned first = pass ? 0 : 1, end = pass ? 1 : im.blocks;
-        for (unsigned i = first; i < end; ++i) {
-            if (!im.changed[i]) continue;
-            if (ctw3_source(&im, i, buf)) goto out;
-            result = -2;
-            if (ctw3_io(fd, buf, ctw3_length(&im, i), (off_t)i * CTW3_BLOCK, 1)) goto out;
-        }
-        if (ctw3_sync(fd, S_ISBLK(st.st_mode))) goto out;
-        for (unsigned i = first; i < end; ++i) {
-            if (im.changed[i] && (ctw3_io(fd, buf, ctw3_length(&im, i), (off_t)i * CTW3_BLOCK, 0) ||
-                                  !ctw3_matches(&im, i, buf))) goto out;
-        }
+    for (unsigned i = 1; i < im.blocks; ++i) {
+        if (!im.changed[i]) continue;
+        if (ctw3_source(&im, i, buf)) goto out;
+        result = -2;
+        if (ctw3_io(fd, buf, ctw3_length(&im, i), (off_t)i * CTW3_BLOCK, 1)) goto out;
     }
+    if (im.blocks > 1 && ctw3_sync(fd, block_device)) goto out;
+    for (unsigned i = 1; i < im.blocks; ++i) {
+        if (im.changed[i] && (ctw3_io(fd, buf, ctw3_length(&im, i), (off_t)i * CTW3_BLOCK, 0) ||
+                              !ctw3_matches(&im, i, buf))) goto out;
+    }
+    if (ctw3_source(&im, 0, buf)) goto out;
+    result = -2;
+    if (ctw3_commit(&im, fd, block_device, buf)) goto out;
     result = 1;
 out:
     free(buf);

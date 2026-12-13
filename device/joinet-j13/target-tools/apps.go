@@ -97,6 +97,13 @@ func openAppsImage(root string, pin appsPin) (*os.File, error) {
 // Signatures and increasing versions are checked at installation time. Read
 // only the reserved boot area and superblock here, leaving the loop fd at zero.
 func checkAppsExtent(f *os.File, size int64, pin appsPin) error {
+	var pending [8]byte
+	if _, err := f.ReadAt(pending[:], 512); err != nil {
+		return err
+	}
+	if string(pending[:]) == "DMPEND03" {
+		return errors.New("incomplete J13 apps update")
+	}
 	var tag [17]byte
 	if _, err := f.ReadAt(tag[:], 0); err != nil {
 		return err

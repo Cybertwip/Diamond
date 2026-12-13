@@ -291,8 +291,43 @@ static int pixi_app_store(void)
 #include "ctw.h"
 #endif
 
+#ifdef DIAMOND_CTW_BOOT
+#ifdef DIAMOND_DEBUG_PIXI7
+#include "update-key.h"
+#define CTW_BOARD 1
+#ifdef DIAMOND_BOX64
+#define CTW_ARCH 64
+#else
+#define CTW_ARCH 32
+#endif
+#else
+#define CTW_BOARD 2
+#define CTW_ARCH 32
+#endif
+#include "../../common/ctw-boot.h"
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef DIAMOND_CTW_BOOT
+#ifdef DIAMOND_DEBUG_PIXI7
+    if (argc == 2 && !strcmp(argv[1],"--ctw-scan")) return ctw_scan(NULL,NULL);
+    if (argc == 3 && !strcmp(argv[1],"--ctw-current")) {
+        int fd = open(argv[2],O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        uint64_t version = 0;
+        unsigned char pending[8];
+        if (fd < 0 || ctw3_io(fd,pending,sizeof pending,512,0) ||
+            !memcmp(pending,"DMPEND03",8) || ctw3_installed(fd,CTW_ARCH,&version)<0) return 1;
+        close(fd);
+        printf("%llu\n",(unsigned long long)version);
+        return 0;
+    }
+#else
+    if (argc == 4 && !strcmp(argv[1],"--ctw-scan")) return ctw_scan(argv[2],argv[3]);
+    // Legacy combined payloads lack independent anti-rollback versions.
+    if (argc >= 2 && !strcmp(argv[1],"--ctw-install") && !access("/etc/diamond-ctw-version", F_OK)) return 1;
+#endif
+#endif
     const struct debug_paths paths = { DEBUG_FILES, DEBUG_APPS, DEBUG_LAUNCH };
 #ifdef DIAMOND_DEBUG_PIXI7
     /* The mode owner passes the port allocated to the separate ACM function.

@@ -756,6 +756,16 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         android_cache = shared.parent / "arm" if shared.name == "arm64" else shared
         run(["python3", HERE.parent / "common/build-android-runtime.py",
              "--work", android_cache / "android-build", "--output", root, "--jobs", str(jobs)])
+        if ota := os.environ.get("DIAMOND_OTA_CLIENT"):
+            shutil.copyfile(ota, root / "usr/bin/diamond-ota")
+            (root / "usr/bin/diamond-ota").chmod(0o755)
+        else:
+            run(["go", "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w",
+                 "-o", root / "usr/bin/diamond-ota", "."],
+                cwd=HERE.parent / "common/ota-client",
+                env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0",
+                     "GOTOOLCHAIN": "local"})
+        require_arm_elf(root / "usr/bin/diamond-ota", static=True)
         camera = root / "opt/diamond/bin/diamond-camera.py"
         camera.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(HERE.parent / "common/diamond-camera.py", camera)

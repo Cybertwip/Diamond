@@ -3308,6 +3308,9 @@ fn main() {
     }
     if !recovering_runtime {
         update::boot(&mut splash);
+        if let Err(error) = update::removable(splash.as_ref()) {
+            eprintln!("Diamond: removable update unavailable: {error}");
+        }
     }
     monitor_gadget_connection();
     if let Some(animation) = &splash { animation.update(7, "CHECKING STORAGE"); }

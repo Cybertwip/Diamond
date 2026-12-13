@@ -5,6 +5,10 @@
 set +x
 set -euo pipefail
 if [[ -z "${DIAMOND_UPDATE_KEY:-}" ]]; then
+  if [[ "$1" == checksums ]]; then
+    echo '::error::Monthly releases require DIAMOND_UPDATE_KEY'
+    exit 1
+  fi
   echo 'No update signing key configured. Publishing raw images.'
   exit 0
 fi
@@ -23,9 +27,16 @@ fi
   trap 'exit 130' HUP INT TERM
   printf '%s\n' "$pem" > "$key"
   unset pem
-  DIAMOND_UPDATE_KEY="$key" python3 device/common/update_package.py "$@"
+  if [[ "$kind" == checksums ]]; then
+    openssl pkeyutl -sign -rawin -inkey "$key" -in "$package/SHA256SUMS" -out "$package/SHA256SUMS.sig"
+    openssl pkeyutl -verify -rawin -pubin -inkey device/j36-ultra/resources/update-public.pem \
+      -in "$package/SHA256SUMS" -sigfile "$package/SHA256SUMS.sig"
+  else
+    DIAMOND_UPDATE_KEY="$key" python3 device/common/update_package.py "$@"
+  fi
 )
 unset pem
+if [[ "$kind" == checksums ]]; then exit 0; fi
 
 # Check the signed header against the component's original build receipt.
 # Apps and boot advance independently, even when shipped in the same run.

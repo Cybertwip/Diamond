@@ -32,6 +32,10 @@ def verify_package(board: str, package: Path, architecture: int = 32) -> set[str
     shared = name == shared_name and not (package / name).exists()
     roles = {"diamond": "boot.img", "apps": name, "splash": splash}
     allowed = set(roles.values()) | {loader, "release.json", "firmware-version.txt", "SHA256SUMS"}
+    if (package / "ctw-version.txt").is_file():
+        allowed.add("ctw-version.txt")
+        if (package / "update.ctw").is_file():
+            allowed.add("update.ctw")
     local = allowed - {name} if shared else allowed
     require({p.name for p in package.iterdir()} == local,
             "nightly package is incomplete or contains files outside the raw flash set")

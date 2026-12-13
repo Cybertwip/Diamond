@@ -79,7 +79,7 @@ if [[ -f "$SYSROOT/usr/lib/arm-linux-gnueabihf/libsodium.a" ]]; then
     # compiler has libc. No apps root or network downloads are needed.
     python3 "$ROOT/update-key-header.py" "$stage/update-key.h"
     arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -mthumb -Wall -Wextra -Werror \
-        -ffunction-sections -fdata-sections -static -s -I"$stage" "$ROOT/tools/usb-debug.c" \
+        -ffunction-sections -fdata-sections -static -s -DDIAMOND_CTW_BOOT -I"$stage" "$ROOT/tools/usb-debug.c" \
         -Wl,--gc-sections "$SYSROOT/usr/lib/arm-linux-gnueabihf/libsodium.a" -o "$stage/init/opt/diamond/bin/usb-debug"
     install -Dm644 "$SYSROOT/usr/share/doc/libsodium-dev/copyright" "$stage/init/opt/diamond/licenses/libsodium"
 else
@@ -100,7 +100,7 @@ musl_lib="$musl_root/usr/lib/arm-linux-musleabihf"
 bash "$ROOT/build-debug-crypto.sh" "$WORK" "$SYSROOT" "$musl_root"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -mthumb -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -static -s -nostdinc -isystem "$musl_root/usr/include/arm-linux-musleabihf" -nostdlib \
-    "$musl_lib/crt1.o" "$musl_lib/crti.o" -I"$stage" "$ROOT/tools/usb-debug.c" -Wl,--gc-sections \
+    "$musl_lib/crt1.o" "$musl_lib/crti.o" -DDIAMOND_CTW_BOOT -I"$stage" "$ROOT/tools/usb-debug.c" -Wl,--gc-sections \
     -Wl,--start-group "$WORK/bridge-crypto/libsodium.a" "$musl_lib/libc.a" -lgcc -Wl,--end-group "$musl_lib/crtn.o" \
     -o "$stage/init/opt/diamond/bin/usb-debug"
 mkdir -p "$stage/init/opt/diamond/licenses"
@@ -139,6 +139,8 @@ if $boot_only; then cmdline+=" diamond.boot_only=1"; fi
 # signature for warm-boot integrity. Reproducible builds may set SOURCE_DATE_EPOCH.
 version=$(python3 -c 'import datetime, os, time; print(datetime.datetime.fromtimestamp(int(os.environ.get("SOURCE_DATE_EPOCH") or time.time()), datetime.timezone.utc).strftime("%Y.%m.%d.%H%M%S"))')
 printf '%s\n' "$version" > "$stage/init/firmware-version"
+mkdir -p "$stage/init/etc"
+printf '%s\n' "${DIAMOND_CTW_VERSION:-$(date +%s%N)}" > "$stage/init/etc/diamond-ctw-version"
 printf 'Diamond Virtua %s\n' "$version" > "$stage/firmware-version.txt"
 # Hash the complete staged release, including links, modes and the host-built LK.
 # The two ID files are added only after computing the digest.

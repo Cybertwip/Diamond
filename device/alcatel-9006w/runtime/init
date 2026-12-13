@@ -268,6 +268,15 @@ if [ -z "$diamond_root" ] && [ "$(cat /etc/diamond-usb-stack 2>/dev/null)" = con
         fi
     ) >>/run/diagnostics/cpu-startup.log 2>&1 &
 fi
+updater=/opt/diamond/drivers/usr/bin/diamond-usb-debug
+if [ -x "$updater" ] && [ -f /etc/diamond-ctw-version ]; then
+    boot_phase checking-signed-updates
+    "$updater" --ctw-scan >>/run/diagnostics/update.log 2>&1
+    case $? in
+        11) /bin/busybox sync; /bin/busybox reboot -f; while :; do sleep 60; done ;;
+        20) echo "Update interrupted. Reinsert the update media and restart."; while :; do sleep 60; done ;;
+    esac
+fi
 boot_phase activating-application-image
 if [ -f /etc/diamond-apps.conf ] && [ -f /sbin/diamond-apps-mount ]; then
     /bin/sh /sbin/diamond-apps-mount >>/run/diagnostics/apps.log 2>&1 ||

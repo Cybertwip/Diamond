@@ -235,6 +235,8 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
                 or not board_drivers.is_dir()):
             raise ValueError("Board drivers require a real Pixi boot payload directory")
         entries["sbin/diamond-gpu-firmware"] = (HERE / "runtime/diamond-gpu-firmware.sh").read_bytes(), stat.S_IFREG | 0o755
+        if version := os.environ.get("DIAMOND_CTW_VERSION"):
+            entries["etc/diamond-ctw-version"] = (str(int(version)) + "\n").encode(), stat.S_IFREG | 0o444
         root = "opt/diamond/drivers"
         entries[root] = b"", stat.S_IFDIR | 0o755
         for path in sorted(board_drivers.rglob("*")):

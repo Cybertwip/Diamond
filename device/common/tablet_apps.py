@@ -22,6 +22,7 @@ J36 = HERE.parent / "j36-ultra"
 sys.path.append(str(TABLET))
 import application_runtime as runtime
 import apps_verity
+import update_package
 from build_cache import digest_file, fingerprint_tree, identity, lock, write_marker
 from win32_config import win32_setting
 
@@ -55,7 +56,7 @@ def source_key(bits, compiler, box_compiler):
         "refresh": runtime.debian_cache.refresh_label(), "android": android["source_id"](),
         "files": {p.relative_to(ROOT).as_posix(): digest_file(p) for p in files},
         "trees": {p.relative_to(ROOT).as_posix(): fingerprint_tree(p, include) for p in (
-            TABLET / "applications", TABLET / "keys", ROOT / "apps/openxcloud",
+            HERE / "ota-client", TABLET / "applications", TABLET / "keys", ROOT / "apps/openxcloud",
             ROOT / "apps" / runtime.box_runtime.TARGETS[bits].name)},
     })
 
@@ -113,6 +114,7 @@ def seal_runtime(source, report, output, capacity=apps_verity.MAX_BYTES):
         manifest_hash = digest_file(manifest)
         receipt = builder["build"](tree, image, mode="compact", board="diamond-tablet",
                                    partition_bytes=apps_verity.data_capacity(capacity))
+    version = update_package.stamp_apps(image, 64 if arch == "arm64" else 32)
     fields = apps_verity.seal(image, capacity)
     apps_verity.verify_standard(image, {**fields, "num_sectors": str(capacity // 512)})
     total = image.stat().st_size
@@ -120,7 +122,7 @@ def seal_runtime(source, report, output, capacity=apps_verity.MAX_BYTES):
     sizes = dict(image_bytes=total, verity_hash_tree_bytes=end - receipt["filesystem"]["filesystem_bytes"],
                  flash_alignment_padding_bytes=total - end)
     receipt["size_breakdown"].update(sizes)
-    receipt.update(sizes, architecture=arch, release_id=release, manifest_sha256=manifest_hash,
+    receipt.update(sizes, ctw_version=version, architecture=arch, release_id=release, manifest_sha256=manifest_hash,
                    runtime_sha256=report["runtime_sha256"], executables={SUPERVISOR: report["supervisor_sha256"]},
                    image_sha256=digest_file(image), partition_capacity_bytes=capacity,
                    bytes_saved_against_full_slot=capacity-total, layout_policy="content-sized-dm-verity-v1",
@@ -222,6 +224,8 @@ def publish_apps(bundle, destination, arch):
         raise ValueError("Export did not match the requested apps architecture or digest")
     with lock(destination.parent / ".apps.lock"):
         release_package.publish_shared_image(image, destination, receipt["image_sha256"])
+        if "ctw_version" in receipt and update_package.signing_enabled():
+            update_package.sign_apps(destination, 64 if arch == "arm64" else 32)
     print(f"Published {arch} apps: {destination} ({receipt['image_sha256']})", flush=True)
 
 

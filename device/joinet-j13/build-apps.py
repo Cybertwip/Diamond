@@ -11,6 +11,7 @@ import platform
 import re
 import subprocess
 import sys
+import shutil
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -33,6 +34,17 @@ def build_image(output, cache, jobs):
                    target_path="/data/diamond/" + IMAGE)
     for name, value in (("apps-image.json", receipt), ("application-runtime.json", report)):
         (output / name).write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
+    # Cross-build the early installer on the Linux worker, beside the apps
+    # export. It goes in the ramdisk and never changes the shared apps image.
+    sdk = tablet_apps.runtime.prepare_sdk(cache / "tablet-apps/arm/app-runtime")
+    subprocess.run([sys.executable, HERE.parent / "j36-ultra/update-key-header.py",
+                    output / "update-key.h"], check=True)
+    subprocess.run(["arm-linux-gnueabihf-gcc", "-Os", "-Wall", "-Wextra", "-Werror",
+                    "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-static", "-s",
+                    "-I", output, HERE / "ctw-main.c", sdk / "usr/lib/arm-linux-gnueabihf/libsodium.a",
+                    "-o", output / "diamond-update"], check=True)
+    (output / "update-key.h").unlink()
+    shutil.copyfile(sdk / "usr/share/doc/libsodium-dev/copyright", output / "libsodium-copyright")
     pipeline.write_checksums(output)
 
 

@@ -314,6 +314,8 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
             file_record(staged, name)
     else:
         manifest["images"] = {}
+    if not args.kernel_only and (staged / "ctw-version.txt").is_file():
+        keep.add("ctw-version.txt")
     if shared:
         # release.json binds the external image by digest and size. SHA256SUMS
         # continues to inventory only the files inside the board directory.
@@ -367,7 +369,19 @@ def publish_pair(package, reports, package_destination, reports_destination, wor
         shared = (shared_image, destination, record["sha256"])
         guard = lock(destination.parent / ".apps.lock")
     with guard:
+        # Signing belongs on the publishing host. Never send the signing key
+        # to a VM, a board builder, or an application chroot.
+        sign = False
+        if shared and (package / "ctw-version.txt").is_file() and not (package / "update.ctw").exists():
+            import update_package
+            sign = update_package.signing_enabled()
+            if sign:
+                bits = 64 if arch == "arm64" else 32
+                update_package.sign_boot(package, bits, manifest["board"])
+                write_checksums(package)
         _publish(sources, shared, verify_checksums)
+        if sign:
+            update_package.sign_apps(destination, bits)
     print(f"Published images: {package_destination}", flush=True)
     if reports is not None:
         print(f"Build reports: {reports_destination}", flush=True)

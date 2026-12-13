@@ -149,6 +149,14 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
     files["etc/mdev.conf"] = (PIXI / "runtime/mdev.conf").read_bytes(), stat.S_IFREG | 0o644
     files["storage/Device"] = b"/run/Device", stat.S_IFLNK | 0o777
     if pin:
+        import update_package
+        updater = regular(stage / "apps/diamond-update", 2 * 1024 * 1024)
+        if cpio.require_static_arm(updater, "diamond-update") != "arm":
+            raise ValueError("J13 requires an ARM32 static update helper")
+        files["sbin/diamond-update"] = updater, stat.S_IFREG | 0o755
+        files["usr/share/licenses/diamond/libsodium"] = regular(stage / "apps/libsodium-copyright", 256 * 1024), stat.S_IFREG | 0o644
+        version = str(update_package.build_version()) + "\n"
+        files["etc/diamond-ctw-version"] = version.encode(), stat.S_IFREG | 0o444
         if b"mount-apps" not in helper:
             raise ValueError("diamond-target lacks the J13 apps mount helper")
         files["etc/j13-apps"] = f"{pin[0]}\n{pin[1]}\n".encode(), stat.S_IFREG | 0o600
@@ -198,6 +206,8 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
         "files": {name: digest(blob) for name, blob, mode in content if stat.S_ISREG(mode)},
     }
     if pin:
+        version = next(data for name, data, _ in content if name == "etc/diamond-ctw-version")
+        write_atomic(output.parent / "ctw-version.txt", version)
         metadata.update(apps_sha256=pin[0], apps_size_bytes=pin[1], apps_storage="read-only loop on actd",
                         apps_path="/data/diamond/diamond-apps.img")
     write_atomic(output, data)

@@ -29,7 +29,7 @@ HARNESS = r"""
 #include <unistd.h>
 
 static uint64_t written, last;
-static int corrupt;
+static int corrupt_after;
 static ssize_t record_write(int fd, const void *data, size_t n, off_t off) {
     ssize_t r = pwrite(fd, data, n, off);
     if (r > 0) { written += r; last = off; }
@@ -37,12 +37,11 @@ static ssize_t record_write(int fd, const void *data, size_t n, off_t off) {
 }
 static int record_sync(int fd) {
     if (fsync(fd)) return -1;
-    if (corrupt >= 0 && written) {
+    if (corrupt_after > 0 && --corrupt_after == 0) {
         unsigned char byte;
-        if (pread(corrupt, &byte, 1, last) != 1) return -1;
+        if (pread(fd, &byte, 1, last) != 1) return -1;
         byte ^= 1;
-        if (pwrite(corrupt, &byte, 1, last) != 1) return -1;
-        corrupt = -1;
+        if (pwrite(fd, &byte, 1, last) != 1) return -1;
     }
     return 0;
 }
@@ -53,14 +52,13 @@ static int record_sync(int fd) {
 
 int exercise(int directory, int target, uint64_t capacity, int resize, unsigned board,
              unsigned bits, int kind, uint64_t installed, const unsigned char *key,
-             int corrupt_fd, uint64_t *stats) {
+             int corrupt, uint64_t *stats) {
     struct stat st;
     if (target == -1)
         return ctw3_check(directory, board, bits, kind, installed, key, &stats[0]);
     if (fstat(target, &st) || !S_ISREG(st.st_mode)) return -99;
-    if (corrupt_fd >= 0 && (fstat(corrupt_fd, &st) || !S_ISREG(st.st_mode))) return -99;
     written = last = 0;
-    corrupt = corrupt_fd;
+    corrupt_after = corrupt;
     int result = ctw3_apply(directory, target, capacity, resize, board, bits, kind, installed, key);
     stats[0] = written;
     stats[1] = last;
@@ -111,14 +109,14 @@ class EngineTests(unittest.TestCase):
         self.slot.write_bytes(b"original")
 
     def exercise(self, *, installed=1, arch=32, board=1, kind=ctw.APPS, check=False,
-                 capacity=2 << 30, resize=True, corrupt=None):
+                 capacity=2 << 30, resize=True, corrupt_after=0):
         directory = os.open(self.media, os.O_DIRECTORY | os.O_RDONLY)
         try:
             with self.slot.open("r+b") as target:
                 self.stats = (ctypes.c_uint64 * 2)()
                 return self.engine(directory, -1 if check else target.fileno(), capacity, resize,
                                    board, arch, kind, installed, self.public,
-                                   target.fileno() if corrupt else -1, self.stats)
+                                   corrupt_after, self.stats)
         finally:
             os.close(directory)
 
@@ -143,7 +141,8 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.stats[0], len(new))
         self.assertEqual(self.exercise(capacity=len(new), resize=False), 1)
         self.assertEqual(self.slot.read_bytes(), new + b"guard")
-        self.assertEqual(list(self.stats), [len(new) - block, 0])
+        # One extra sector records an interrupted installation on power loss.
+        self.assertEqual(list(self.stats), [len(new) - block + 512, 512])
         # A missing delta baseline must be detected before any writes.
         self.slot.write_bytes(apps(1, bytes(block) + b"x" * block + b"old"))
         self.assertEqual(self.exercise(), -1)
@@ -218,16 +217,30 @@ class EngineTests(unittest.TestCase):
     def test_regular_image_shrink_and_64_bit_target(self):
         data = apps(2, b"ok", 64)
         self.publish(data, arch=64)
-        self.slot.write_bytes(data[:10] + bytes(len(data)))
+        self.slot.write_bytes(apps(1, b"longer payload", 64))
         self.assertEqual(self.exercise(arch=64), 1)
         self.assertEqual(self.slot.read_bytes(), data)
 
-    def test_readback_error_prevents_commit_of_new_version(self):
+    def test_target_version_prevents_rollback_even_when_caller_floor_is_stale(self):
+        self.publish(apps(2, b"older"))
+        newer = apps(3, b"newer")
+        self.slot.write_bytes(newer)
+        self.assertEqual(self.exercise(installed=0), 0)
+        self.assertEqual(self.stats[0], 0)
+        self.assertEqual(self.slot.read_bytes(), newer)
+
+    def test_readback_error_leaves_pending_flag_and_allows_same_release_retry(self):
         old = apps(1, b"old")
-        self.slot.write_bytes(old)
-        self.publish(apps(2, b"new"))
-        self.assertEqual(self.exercise(corrupt=True), -2)
-        self.assertEqual(self.slot.read_bytes()[:ctw.BLOCK], old[:ctw.BLOCK])
+        new = apps(8, b"new")
+        self.publish(new, 8)
+        # Force a failure on the trailing payload, then on the first block.
+        for phase in (2, 3):
+            with self.subTest(phase=phase):
+                self.slot.write_bytes(old)
+                self.assertEqual(self.exercise(corrupt_after=phase), -2)
+                self.assertEqual(self.slot.read_bytes()[512:520], b"DMPEND03")
+                self.assertEqual(self.exercise(), 1)
+                self.assertEqual(self.slot.read_bytes(), new)
 
 
 if __name__ == "__main__":

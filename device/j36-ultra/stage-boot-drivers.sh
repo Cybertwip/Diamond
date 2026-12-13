@@ -11,6 +11,7 @@ artifacts=$4
 system="$init/usb/system"
 mkdir -p "$system"/{bin,assets/audio,gpu,network/bin} "$init/usb/config/debug-files"
 ln -s /run/diamond-apps/opt/diamond/runtime "$system/apps"
+ln -s /run/diamond-apps/opt/diamond/runtime "$init/opt/diamond/runtime"
 ln -s /run/diamond-apps/etc/diamond-apps-board "$init/usb/diamond-apps.marker"
 ln -s /usb/system/apps/usr/bin/7zz "$system/bin/7zz"
 ln -s /usb/system/apps/usr/bin/diamond-music "$init/opt/diamond/bin/music-player"

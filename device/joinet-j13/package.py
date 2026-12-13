@@ -194,7 +194,7 @@ def verify(directory):
     return release
 
 
-def publish(report, output, apps):
+def publish(report, output, apps, stock=None):
     if output.resolve() != PACKAGE or output.is_symlink():
         raise ValueError("publish only to the J13 ARM package directory")
     meta = json.loads((report / "boot.img.json").read_text())
@@ -211,6 +211,12 @@ def publish(report, output, apps):
         if release["images"]["diamond"]["sha256"] != meta["sha256"]:
             raise ValueError("J13 boot receipt mismatch")
         if apps:
+            if stock is not None:
+                fallback = stock / "misc/boot.img"
+                if release_package.sha256(fallback) != BOARD["boot"]["stock_boot_sha256"]:
+                    raise ValueError("J13 recovery fallback does not match the factory boot")
+                shutil.copyfile(fallback, directory / "stock-boot.img")
+                shutil.copyfile(report / "ctw-version.txt", directory / "ctw-version.txt")
             for name in ("apps-image.json", "application-runtime.json"):
                 shutil.copyfile(apps.parent / name, report / name)
         (directory / "release.json").write_text(json.dumps(release, indent=2, sort_keys=True) + "\n")
@@ -227,8 +233,9 @@ if __name__ == "__main__":
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--apps", type=Path)
+    parser.add_argument("--stock", type=Path)
     args = parser.parse_args()
     try:
-        publish(args.report, args.output, args.apps)
+        publish(args.report, args.output, args.apps, args.stock)
     except (OSError, ValueError, ImportError, KeyError) as exc:
         sys.exit(f"J13 publication failed: {exc}")
