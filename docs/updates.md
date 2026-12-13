@@ -53,9 +53,8 @@ USB port runs in peripheral mode. See [board limitations](build-and-flash.md).
 ## Release and publish
 
 1. Configure [GitHub Actions](nightly-firmware.md) with the signing PEM in
-   `DIAMOND_UPDATE_KEY` and the verified J13 input archive URL and digest.
-   The service needs public access to the release packs. Confirm permission
-   to redistribute the stock J13 boot fallback before publishing.
+   `DIAMOND_UPDATE_KEY`. The [J13 inputs](nightly-firmware.md#joinet-j13-arm32)
+   are bundled in the repository. The service needs public access to the release packs.
 2. The monthly workflow uses the last default-branch push through the 25th
    UTC. It runs on the 26th with retries on the 27th and 28th. Later pushes
    enter the next cycle. No source changes means no new release. The release

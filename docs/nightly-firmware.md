@@ -71,18 +71,18 @@ python3 device/common/split_ctw.py delta build/package/arm/update previous-apps.
 Use `arm64` for the corresponding ARM64 build. Keep the complete apps artifact
 available for devices on other versions.
 
-## J13 runner inputs
+## Joinet J13 ARM32
 
-The J13 needs its matching stock kernel, modules and PowerVR libraries.
-Create the minimal archive from a [verified capture](../device/joinet-j13/KERNEL_PORT.md#build-from-the-tablet).
+**Joinet J13 ARM32 inputs** starts alongside the apps builds. It checks the
+62 files in [stock-inputs.zip](../device/joinet-j13/kernel/stock-inputs.zip)
+against the board's pinned hashes and verifies the ARM32 kernel inside the
+stock boot image. The runner needs no separate download URL or J13 secret.
 
-```sh
-python3 device/joinet-j13/ci-inputs.py export build/j13-inputs.zip --stock firmware/joinet-j13/stock
-```
+**Joinet J13 ARM32** starts when the input check and **Apps ARM32** succeed.
+It verifies the finished package and checks that the shared apps image is
+unchanged. ARM64 runs independently. Download `boot-joinet-j13-arm32` and
+`apps-arm32` from the same run.
 
-Make this ZIP available to the runner over HTTPS only if redistribution of
-the required files is permitted. Configure the repository secret or variable
-`J13_STOCK_URL` with the download URL and the variable `J13_STOCK_SHA256`
-with the printed digest. The runner checks the ZIP and every input against
-the pinned hashes. The raw NAND backups and recovery image stay local.
-The J13 job reports a missing configuration independently of the other boards.
+The archive contains the stock boot image, kernel modules, board resources
+and PowerVR files. Keep the tablet's [recovery backup](../device/joinet-j13/KERNEL_PORT.md#stock-recovery)
+local for flashing and rollback.

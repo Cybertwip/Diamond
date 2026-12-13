@@ -19,6 +19,7 @@ on:
       - .github/workflows/firmware-apps.yml
       - .github/workflows/firmware-board.yml
       - '.github/scripts/**'
+      - tests/test_j13_ci_inputs.py
       - Makefile
       - build-device.sh
       - 'apps/**'
@@ -49,7 +50,7 @@ jobs:
             device/alcatel-9006w
             tests
       - name: Verify the bundled kernel, modules and PowerVR files
-        run: python3 -m unittest discover -s tests -p test_j13_ci_inputs.py -v
+        run: PYTHONPATH=tests python3 -m unittest -v test_j13_ci_inputs
 
   apps-arm32:
     name: Apps ARM32
