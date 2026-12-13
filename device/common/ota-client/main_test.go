@@ -228,6 +228,56 @@ func TestOfferFilteringAndConfirmation(t *testing.T) {
 	}
 }
 
+func TestJ36AppsLimitedByInstalledLoop(t *testing.T) {
+	root := t.TempDir()
+	marker := filepath.Join(root, "diamond-apps-device")
+	slot := filepath.Join(root, "loop12")
+	if err := os.Mkdir(slot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, value string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const stock, expanded = 1200 << 20, 1712 << 20
+	if !j36AppsFit(stock, marker, root) || j36AppsFit(stock+1, marker, root) {
+		t.Fatal("unknown installation should allow only stock-sized updates")
+	}
+	write(marker, "/dev/loop12")
+	size := filepath.Join(slot, "size")
+	for _, sectors := range []string{"", "2457600", "3506175", "3506177", "4194304", "3506176 bytes"} {
+		write(size, sectors+"\n")
+		if j36AppsFit(stock+1, marker, root) {
+			t.Fatalf("accepted unexpected capacity %q", sectors)
+		}
+	}
+	write(size, fmt.Sprintf("%d\n", expanded/512))
+	if !j36AppsFit(stock+1, marker, root) || !j36AppsFit(expanded, marker, root) ||
+		j36AppsFit(expanded+1, marker, root) {
+		t.Fatal("incorrect expanded apps boundary")
+	}
+	for _, device := range []string{"loop12", "/dev/mmcblk0", "/dev/loop0/../loop12", "/dev/loop12\nextra"} {
+		write(marker, device)
+		if j36AppsFit(expanded, marker, root) {
+			t.Fatalf("accepted unexpected device %q", device)
+		}
+	}
+}
+
+func TestJ36RejectsOversizeOffersBeforeDownload(t *testing.T) {
+	for _, board := range []string{"alcatel-pixi7", "joinet-j13", "j36-ultra"} {
+		f := newFixture(t, board, "arm")
+		f.sign(apps, 3, appData(2048, 32, 3))
+		f.o.Apps.Bytes = (1712 << 20) + 1
+		_, err := f.latest(context.Background(), installed{})
+		if (err != nil) != (board == "j36-ultra") || len(f.calls) != 1 {
+			t.Fatalf("unexpected offer result for %s: %v, requests %v", board, err, f.calls)
+		}
+	}
+}
+
 func TestFullDownloadAndEmptyUpdateDirectory(t *testing.T) {
 	f := newFixture(t, "j36-ultra", "arm")
 	app := appData(blockSize+513, 32, 8)

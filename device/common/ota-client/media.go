@@ -20,6 +20,29 @@ var (
 	sdDisk     = regexp.MustCompile(`/(mmcblk[0-9]+)(/mmcblk[0-9]+p[0-9]+)?$`)
 )
 
+// Only PID 1's bounded apps loop identifies an expanded J36 installation.
+// Missing or unexpected geometry keeps the original ANDROID limit.
+func j36AppsFit(bytes int64, marker, blockRoot string) bool {
+	const expanded = 1712 << 20
+	if bytes <= 1200<<20 {
+		return true
+	}
+	if bytes > expanded {
+		return false
+	}
+	data, err := os.ReadFile(marker)
+	number, ok := strings.CutPrefix(strings.TrimSuffix(string(data), "\n"), "/dev/loop")
+	if err != nil || !ok {
+		return false
+	}
+	if _, err := decimal(number); err != nil {
+		return false
+	}
+	// Linux reports block device sizes in 512-byte sectors.
+	sectors, err := readDecimal(filepath.Join(blockRoot, "loop"+number, "size"))
+	return err == nil && sectors == expanded/512
+}
+
 // Reading the installed device is an optimization only. Never follow a
 // symlink, probe arbitrary devices or request a writable descriptor.
 func openInstalled() *os.File {

@@ -77,22 +77,26 @@ static int ctw_pixi_slots(char paths[2][96]) {
 #if CTW_BOARD != 3
 static int ctw_slot(int media, int kind, const char *path, uint64_t version) {
     const uint64_t capacity = kind == CTW3_APPS ?
-        (CTW_BOARD == 1 ? 2048ULL : 1200ULL) << 20 :
+        (CTW_BOARD == 1 ? 2048ULL : 1712ULL) << 20 :
         (CTW_BOARD == 1 ? 32ULL : 9ULL) << 20;
-    const uint64_t limit = capacity - ((CTW_BOARD == 1 && kind == CTW3_BOOT) ? 2ULL<<20 : 0);
+    const uint64_t reserve = (CTW_BOARD == 1 && kind == CTW3_BOOT) ? 2ULL<<20 : 0;
     uint64_t actual = 0, bytes;
     if (kind == CTW3_APPS) version = 0;
     int result = ctw3_check(media, CTW_BOARD, CTW_ARCH, kind, version, release_key, &bytes);
     if (result != 1) return result;
-    if (bytes > limit) return -1;
+    if (bytes > capacity - reserve) return -1;
     int fd = open(path, O_RDWR|O_CLOEXEC|O_EXCL|O_NOFOLLOW);
     if (fd < 0) return -1;
     struct stat st;
     result = -1;
+    /* J36 init bounds the loop to the installed layout. A signed update
+     * cannot grant itself the additional space on a stock installation. */
     if (!fstat(fd, &st) && S_ISBLK(st.st_mode) &&
-        !ioctl(fd, _IOR(0x12,114,size_t), &actual) && actual == capacity &&
+        !ioctl(fd, _IOR(0x12,114,size_t), &actual) &&
+        (actual == capacity || (CTW_BOARD == 2 && kind == CTW3_APPS && actual == (1200ULL << 20))) &&
+        bytes <= actual - reserve &&
         (kind != CTW3_APPS || ctw3_installed(fd, CTW_ARCH, &version) >= 0)) {
-        result = ctw3_apply(media,fd,limit,0,CTW_BOARD,CTW_ARCH,kind,version,release_key);
+        result = ctw3_apply(media,fd,actual - reserve,0,CTW_BOARD,CTW_ARCH,kind,version,release_key);
     }
     if (close(fd) && result == 1) result = -2;
     return result;

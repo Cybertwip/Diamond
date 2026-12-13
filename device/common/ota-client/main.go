@@ -72,7 +72,7 @@ func decimal(s string) (uint64, error) {
 	return v, nil
 }
 
-func readVersion(path string) (uint64, error) {
+func readDecimal(path string) (uint64, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err
@@ -140,7 +140,7 @@ func (c *client) latest(ctx context.Context, local installed) (offer, error) {
 	// the console, while the J13 uses the stock kernel and a 16 MiB ramdisk.
 	bootLimit := map[uint16]int64{1: 30 << 20, 2: 9 << 20, 3: 8962048 + 16<<20}
 	if o.Boot != nil && o.Boot.Bytes > bootLimit[c.id] ||
-		o.Apps != nil && c.id == 2 && o.Apps.Bytes > 1200<<20 {
+		o.Apps != nil && c.id == 2 && !j36AppsFit(o.Apps.Bytes, appsDevice, "/sys/class/block") {
 		return offer{}, errors.New("update exceeds this board's available space")
 	}
 	return o, nil
@@ -192,11 +192,11 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	av, err := readVersion(appsVersion)
+	av, err := readDecimal(appsVersion)
 	if err != nil {
 		return fmt.Errorf("installed apps version: %w", err)
 	}
-	bv, err := readVersion(bootVersion)
+	bv, err := readDecimal(bootVersion)
 	if err != nil {
 		return fmt.Errorf("installed boot version: %w", err)
 	}
