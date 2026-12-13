@@ -105,10 +105,13 @@ def panel_profiles(data, boot, main):
         if row != main[second:second+64]:
             raise ValueError("VA loader and application panel timings disagree")
         width, height = struct.unpack_from("<HH", row)
+        # The GAID records use an additional separator for the TPV 26.
+        picture_name = name.replace(b"TPV26_", b"TPV_26_")
+        picture = data.find(b"GAID" + bytes(4) + picture_name + b"\0", PICTURE, CONFIG)
         profiles.append({
             "index": index, "name": name.decode("ascii"), "width": width, "height": height,
             "loader_table_offset": first, "main_table_offset": second,
-            "picture_data": name+b"\0" in data[PICTURE:CONFIG],
+            "picture_data_offset": picture if picture >= 0 else None,
         })
     return {"profiles": profiles, "selected": None,
             "note": "Compiled choices only. The live panel ID is not established by the NOR backup."}

@@ -205,7 +205,7 @@ class VizioFirmwareTests(unittest.TestCase):
             (135, "PANEL_TPT_260_LEDTWR13"), (136, "PANEL_TPT_260_LEDB2L01")])
         for panel in display["profiles"]:
             self.assertEqual((panel["width"], panel["height"]), (1366, 768))
-            self.assertTrue(panel["picture_data"])
+            self.assertTrue(raw.startswith(b"GAID", panel["picture_data_offset"]))
         self.assertEqual(component, raw[stock.FIRM:stock.FIRM + report["firm"]["bytes"]])
         self.assertTrue(component.startswith(b"P935"))
         stream = stock.component_records(raw, component)
