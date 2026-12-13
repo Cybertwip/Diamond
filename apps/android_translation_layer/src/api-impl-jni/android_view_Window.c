@@ -88,8 +88,10 @@ static void set_brightness_done(GObject *source_object, GAsyncResult *res, gpoin
 			}
 			g_free(path);
 			int max = 0;
-			fscanf(fp, "%d", &max);
+			int fields = fscanf(fp, "%d", &max);
 			fclose(fp);
+			if (fields != 1 || max <= 0)
+				continue;
 
 			path = g_build_filename("/sys/class/backlight/", name, "/brightness", NULL);
 			fp = fopen(path, "w");

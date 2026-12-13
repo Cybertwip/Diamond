@@ -477,10 +477,14 @@ static void dynamic_launcher_ready_callback(GObject *portal, GAsyncResult *res, 
 		exit(1);
 	}
 	// run update-desktop-database to add the new x-scheme-handler entries to ~/.local/share/applications/mimeinfo.cache
-	char *update_desktop_database = g_strdup_printf("update-desktop-database %s/applications", g_get_user_data_dir());
-	printf("running: `%s`\n", update_desktop_database);
-	system(update_desktop_database);
-	g_free(update_desktop_database);
+	g_autofree char *applications = g_build_filename(g_get_user_data_dir(), "applications", NULL);
+	char *argv[] = { "update-desktop-database", applications, NULL };
+	int status;
+	if (!g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, &status, &err) ||
+	    !g_spawn_check_wait_status(status, &err)) {
+		fprintf(stderr, "failed to refresh desktop database: %s\n", err->message);
+		g_clear_error(&err);
+	}
 
 	exit(0);
 }
