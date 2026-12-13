@@ -45,6 +45,13 @@ def checked_directory(path, root):
             raise ValueError(f"host tool output is not a regular directory: {root}")
 
 
+def require_libusb(pkg_config, environment):
+    check = subprocess.run([*pkg_config, "--exists", "libusb-1.0"], env=environment,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if check.returncode:
+        raise ValueError("libusb development files are missing. On macOS run brew install libusb pkg-config")
+
+
 def prepare(repo=REPO, go="go", jobs=None, platform=None):
     repo = Path(repo).resolve()
     destination = repo / "build/package/tools"
@@ -66,7 +73,9 @@ def prepare(repo=REPO, go="go", jobs=None, platform=None):
     pkg_config = shlex.split(environment.get("PKG_CONFIG", "pkg-config"))
     if not pkg_config or not shutil.which(pkg_config[0], path=environment.get("PATH")):
         raise ValueError("pkg-config is missing; install pkg-config and libusb, then rerun the same make command")
-    # Host tools must remain native even when a target build exports GOOS/GOARCH.
+    if not platform:
+        require_libusb(pkg_config, environment)
+    # A firmware build may export GOOS/GOARCH. Only PLATFORM selects a cross build.
     settings = subprocess.run([go_path, "env", "-json", "GOHOSTOS", "GOHOSTARCH"],
                               check=True, env=environment, capture_output=True, text=True)
     host = json.loads(settings.stdout)
@@ -91,10 +100,8 @@ def prepare(repo=REPO, go="go", jobs=None, platform=None):
     with (kernel_source._lock(stage / "host-tools.lock") if os.name != "nt" else nullcontext()):
         extras = host_usb.prepare(stage / "host-usb", target, environment,
                                   jobs or os.cpu_count() or 1) if cross else ()
-        check = subprocess.run([*pkg_config, "--exists", "libusb-1.0"], env=environment,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        if check.returncode:
-            raise ValueError("libusb development files are missing; on macOS run brew install libusb pkg-config, then rerun the same make command")
+        if platform:
+            require_libusb(pkg_config, environment)
         destination.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".flash-build-", dir=destination) as temporary:
             temporary = Path(temporary)
