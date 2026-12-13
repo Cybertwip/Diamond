@@ -3,7 +3,12 @@
 set -euo pipefail
 
 board=${1:-}
-case "$board" in alcatel-pixi7|j36-ultra) ;; *) echo "Usage: $0 alcatel-pixi7|j36-ultra" >&2; exit 2;; esac
+architecture=${2:-32}
+case "$board:$architecture" in
+  alcatel-pixi7:32|alcatel-pixi7:64|j36-ultra:32) ;;
+  j36-ultra:64) echo "J36 Ultra only supports ARM32." >&2; exit 2;;
+  *) echo "Usage: $0 alcatel-pixi7|j36-ultra [32|64]" >&2; exit 2;;
+esac
 [[ "$(uname -m)" == x86_64 ]] || { echo "Firmware CI requires an x86-64 Linux runner." >&2; exit 1; }
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 
@@ -16,7 +21,12 @@ ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
 [[ -s "$ubuntu_sources" ]] || { echo "Missing Ubuntu archive configuration: $ubuntu_sources" >&2; exit 1; }
 apt_sources=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o Dir::Etc::sourceparts=-)
 board_build_tools=()
-if [[ "$board" == j36-ultra ]]; then board_build_tools+=(squashfs-tools); fi
+if [[ "$board" == j36-ultra || "$architecture" == 64 ]]; then
+  board_build_tools+=(squashfs-tools)
+fi
+if [[ "$architecture" == 64 ]]; then
+  board_build_tools+=(gcc-aarch64-linux-gnu libc6-dev-arm64-cross)
+fi
 sudo apt-get "${apt_sources[@]}" update -qq --no-list-cleanup
 sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_sources[@]}" install -y --no-install-recommends \
   arch-test autoconf automake bc binfmt-support bison build-essential bzip2 ca-certificates \

@@ -1,4 +1,4 @@
-name: Nightly firmware
+name: Nightly firmware (32-bit)
 
 on:
   schedule:
@@ -82,6 +82,7 @@ jobs:
         board: [alcatel-pixi7, j36-ultra]
     env:
       DIAMOND_JOBS: '3'
+      ARCHITECTURE: '32'
       BOARD: ${{ matrix.board }}
     steps:
       - name: Check out the exact firmware sources and pinned submodule
@@ -112,7 +113,7 @@ jobs:
           printf 'ALCATEL_BUSYBOX=%s\nDIAMOND_CI_BUSYBOX=%s\n' "$cache/busybox" "$cache/busybox" >> "$GITHUB_ENV"
 
       - name: Prepare the Linux and Debian ARMhf builders
-        run: bash .github/scripts/prepare-firmware-runner.sh "$BOARD"
+        run: bash .github/scripts/prepare-firmware-runner.sh "$BOARD" "$ARCHITECTURE"
 
       - name: Build full firmware
         run: |
@@ -124,10 +125,10 @@ jobs:
           (
             set -e
             if [[ "$BOARD" == alcatel-pixi7 ]]; then
-              make alcatel-pixi7
+              make alcatel-pixi7 ARCHITECTURE="$ARCHITECTURE"
             else
               # Raw flash images require no signing secret or signed update.ctw.
-              bash build-device.sh j36-ultra --architecture 32 --mali --raw-images-only
+              bash build-device.sh j36-ultra --architecture "$ARCHITECTURE" --mali --raw-images-only
             fi
           ) 2>&1 | tee "$log"
           statuses=("${PIPESTATUS[@]}")

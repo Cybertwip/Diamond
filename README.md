@@ -43,9 +43,10 @@ Diamond receives funding from Microsoft.
 
 ## Build
 
-[![Nightly firmware build](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware.yml/badge.svg?branch=master)](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware.yml)
+[![32-bit firmware build](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware.yml/badge.svg?branch=master)](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware.yml)
+[![64-bit firmware build](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware-arm64.yml/badge.svg?branch=master)](https://github.com/Cybertwip/Diamond/actions/workflows/nightly-firmware-arm64.yml)
 
-[GitHub Actions](docs/nightly-firmware.md) builds both boards daily. Run the workflow on demand for downloadable firmware ZIPs; they expire after one day. Scheduled runs do not retain firmware ZIPs.
+[GitHub Actions](docs/nightly-firmware.md) checks J36 Ultra and Pixi 7 in 32-bit mode, plus the experimental 64-bit Pixi 7 build. Run the 32-bit workflow on demand for ZIPs that expire after one day. Scheduled runs do not retain firmware ZIPs.
 
 From the repository root, build the host tools and choose your board:
 
