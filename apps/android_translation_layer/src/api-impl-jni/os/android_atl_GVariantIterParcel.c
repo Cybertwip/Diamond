@@ -6,7 +6,7 @@
 
 JNIEXPORT jbyte JNICALL Java_android_atl_GVariantIterParcel_native_1readByte(JNIEnv *env, jclass clazz, jlong iter_ptr)
 {
-	GVariantIter *iter = (GVariantIter *)iter_ptr;
+	GVariantIter *iter = _PTR(iter_ptr);
 	jbyte b = 0;
 	if (iter)
 		g_variant_iter_next(iter, "y", &b);
@@ -15,7 +15,7 @@ JNIEXPORT jbyte JNICALL Java_android_atl_GVariantIterParcel_native_1readByte(JNI
 
 JNIEXPORT jint JNICALL Java_android_atl_GVariantIterParcel_native_1readInt(JNIEnv *env, jclass clazz, jlong iter_ptr)
 {
-	GVariantIter *iter = (GVariantIter *)iter_ptr;
+	GVariantIter *iter = _PTR(iter_ptr);
 	jint i = 0;
 	if (iter)
 		g_variant_iter_next(iter, "i", &i);
@@ -24,7 +24,7 @@ JNIEXPORT jint JNICALL Java_android_atl_GVariantIterParcel_native_1readInt(JNIEn
 
 JNIEXPORT jstring JNICALL Java_android_atl_GVariantIterParcel_native_1readString(JNIEnv *env, jclass clazz, jlong iter_ptr)
 {
-	GVariantIter *iter = (GVariantIter *)iter_ptr;
+	GVariantIter *iter = _PTR(iter_ptr);
 	gboolean b = FALSE;
 	const char *s = NULL;
 	if (iter) {

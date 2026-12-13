@@ -76,6 +76,7 @@ JNIEXPORT jlong JNICALL Java_android_media_MediaCodec_native_1constructor(JNIEnv
 	return _INTPTR(ctx);
 }
 
+#if HAVE_LIBVA
 /* whether FFmpeg's decoder can decode with a VA-API device */
 static gboolean decoder_has_vaapi(const char *name)
 {
@@ -90,7 +91,6 @@ static gboolean decoder_has_vaapi(const char *name)
 
 /* MediaCodecList's hardware codecs (the index of the type in MediaCodecList.HARDWARE_TYPES), the VA-API profile
  * FFmpeg decodes a stream of the Android profile (MediaCodecInfo.CodecProfileLevel) with, and FFmpeg's decoder */
-#if HAVE_LIBVA
 static const struct {
 	int type;
 	const char *decoder;

@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <inttypes.h>
 #include <stdio.h>
 
 #include <gtk/gtk.h>
@@ -125,7 +126,7 @@ JNIEXPORT jboolean JNICALL Java_android_view_View_native_1hasAndroidLayout(JNIEn
 
 bool view_dispatch_motionevent(JNIEnv *env, WrapperWidget *wrapper, GtkPropagationPhase phase, jobject motion_event, gpointer event, int action)
 {
-	int ret;
+	bool ret = false;
 
 	jobject this = wrapper->jobj;
 	bool is_synthetic = event == motion_event;
@@ -441,7 +442,7 @@ static gboolean on_pointer_event(GtkEventControllerLegacy *event_controller, Gdk
 	}
 
 	if (id >= MAX_POINTERS) {
-		fprintf(stderr, "exiting - event sequence %w64d larger than %d, did Gtk implementation change?", id, MAX_POINTERS);
+		fprintf(stderr, "exiting - event sequence %" PRIuPTR " larger than %d, did Gtk implementation change?", id, MAX_POINTERS);
 		exit(1);
 	}
 
@@ -740,10 +741,10 @@ static void get_raw_position(GtkEventControllerMotion *controller, WrapperWidget
 	GtkNative *native = gtk_widget_get_native(GTK_WIDGET(wrapper));
 	graphene_point_t p = GRAPHENE_POINT_INIT(x, y);
 	double off_x = 0, off_y = 0;
-	if (native) {
-		gtk_widget_compute_point(GTK_WIDGET(wrapper), GTK_WIDGET(native), &GRAPHENE_POINT_INIT(x, y), &p);
+	if (native && gtk_widget_compute_point(GTK_WIDGET(wrapper), GTK_WIDGET(native), &GRAPHENE_POINT_INIT(x, y), &p))
 		gtk_native_get_surface_transform(native, &off_x, &off_y);
-	}
+	else
+		p = GRAPHENE_POINT_INIT(x, y);
 	*raw_x = p.x + off_x;
 	*raw_y = p.y + off_y;
 }

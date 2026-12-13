@@ -54,7 +54,7 @@ JNIEXPORT void JNICALL Java_android_view_Window_set_1layout(JNIEnv *env, jobject
 
 JNIEXPORT void JNICALL Java_android_view_Window_set_1jobject(JNIEnv *env, jclass this, jlong window, jobject window_jobj)
 {
-	g_object_set_data(G_OBJECT(window), "jobject", _WEAK_REF(window_jobj));
+	g_object_set_data(G_OBJECT(_PTR(window)), "jobject", _WEAK_REF(window_jobj));
 }
 
 JNIEXPORT void JNICALL Java_android_view_Window_remove_1gtk_1background(JNIEnv *env, jobject this, jlong window)
@@ -63,12 +63,10 @@ JNIEXPORT void JNICALL Java_android_view_Window_remove_1gtk_1background(JNIEnv *
 		gtk_widget_add_css_class(GTK_WIDGET(_PTR(window)), "ATL-no-background");
 }
 
-#define FLOAT_TO_POINTER(f) GINT_TO_POINTER(*(uint32_t *)(&f))
-#define POINTER_TO_FLOAT(p) (*((float *)(&p)))
-
-void set_brightness_done(GObject *source_object, GAsyncResult *res, gpointer data)
+static void set_brightness_done(GObject *source_object, GAsyncResult *res, gpointer data)
 {
-	float brightness = POINTER_TO_FLOAT(data);
+	const jfloat brightness = *(jfloat *)data;
+	g_free(data);
 	GVariant *result = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source_object), res, NULL);
 	if (result) {
 		g_variant_unref(result);
@@ -117,7 +115,7 @@ JNIEXPORT void JNICALL Java_android_view_Window_set_1screen_1brightness(JNIEnv *
 
 	g_dbus_connection_call(connection, "org.gnome.SettingsDaemon.Power", "/org/gnome/SettingsDaemon/Power", "org.freedesktop.DBus.Properties", "Set",
 	                       g_variant_new("(ssv)", "org.gnome.SettingsDaemon.Power.Screen", "Brightness", g_variant_new_int32(brightness * 100)),
-	                       NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, set_brightness_done, FLOAT_TO_POINTER(brightness));
+	                       NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, set_brightness_done, g_memdup2(&brightness, sizeof(brightness)));
 
 	g_object_unref(connection);
 }

@@ -885,8 +885,8 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	const char *atl_process_name = getenv("ATL_PROCESS_NAME");
 	if (!atl_process_name && uri_option && *uri_option && forward_uri_to_running_app(G_APPLICATION(app), uri_option))
 		exit(0);
-	const char *package_name;
-	jobject activity_object;
+	const char *package_name = NULL;
+	jobject activity_object = NULL;
 	jobject application_object;
 
 	char **apk_classpaths = g_new0(gchar *, nfiles + 1); // +1 for NULL terminator for g_strjoinv
@@ -1076,7 +1076,7 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		if (uri_option)
 			g_free(uri_option);
 
-		if (d->extra_string_keys) {
+		if (activity_object && d->extra_string_keys) {
 			jobject intent = _GET_OBJ_FIELD(activity_object, "intent", "Landroid/content/Intent;");
 			parse_string_extras(env, d->extra_string_keys, intent);
 			g_strfreev(d->extra_string_keys);
@@ -1258,7 +1258,7 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 	// set package name as application id for window icon on Wayland. Needs a {package_name}.desktop file defining the icon
 	const char *app_id = g_application_get_application_id(G_APPLICATION(app));
 	GdkToplevel *toplevel = GDK_TOPLEVEL(gtk_native_get_surface(GTK_NATIVE(window)));
-	if (GDK_IS_WAYLAND_TOPLEVEL(toplevel) && !d->apk_instrumentation_class && !strcmp(app_id, "com.example.demo_application")) {
+	if (package_name && GDK_IS_WAYLAND_TOPLEVEL(toplevel) && g_strcmp0(app_id, "com.example.demo_application") == 0) {
 		gdk_wayland_toplevel_set_application_id(GDK_WAYLAND_TOPLEVEL(toplevel), package_name);
 	}
 
@@ -1298,7 +1298,7 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
 		}
 	}
 
-	if (!d->apk_instrumentation_class && !atl_process_name) {
+	if (activity_object) {
 		activity_start(env, activity_object);
 
 		g_timeout_add(10, G_SOURCE_FUNC(hacky_on_window_focus_changed_callback), env);

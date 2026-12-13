@@ -14,6 +14,7 @@
 
 #define _GNU_SOURCE // memfd_create()
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -64,18 +65,24 @@ static GHashTable *surfaces; /* VkSurfaceKHR -> struct remote_surface */
 static GHashTable *swapchains; /* VkSwapchainKHR -> struct remote_swapchain */
 static GHashTable *device_physical; /* VkDevice -> VkPhysicalDevice */
 
+/* Remote handles encode a local pointer. A driver's 64-bit non-dispatchable
+ * handle must never alias that pointer after truncation on 32-bit hosts. */
 static struct remote_surface *find_surface(VkSurfaceKHR surface)
 {
+	if ((VkSurfaceKHR)(uintptr_t)surface != surface)
+		return NULL;
 	g_mutex_lock(&lock);
-	struct remote_surface *ret = surfaces ? g_hash_table_lookup(surfaces, (void *)surface) : NULL;
+	struct remote_surface *ret = surfaces ? g_hash_table_lookup(surfaces, (void *)(uintptr_t)surface) : NULL;
 	g_mutex_unlock(&lock);
 	return ret;
 }
 
 static struct remote_swapchain *find_swapchain(VkSwapchainKHR swapchain)
 {
+	if ((VkSwapchainKHR)(uintptr_t)swapchain != swapchain)
+		return NULL;
 	g_mutex_lock(&lock);
-	struct remote_swapchain *ret = swapchains ? g_hash_table_lookup(swapchains, (void *)swapchain) : NULL;
+	struct remote_swapchain *ret = swapchains ? g_hash_table_lookup(swapchains, (void *)(uintptr_t)swapchain) : NULL;
 	g_mutex_unlock(&lock);
 	return ret;
 }
@@ -99,7 +106,7 @@ VkResult atl_vk_create_remote_surface(VkInstance instance, struct ANativeWindow 
 	ANativeWindow_acquire(window);
 	surface->window = window;
 	table_set(&surfaces, surface, surface);
-	*out_surface = (VkSurfaceKHR)surface;
+	*out_surface = (VkSurfaceKHR)(uintptr_t)surface;
 	return VK_SUCCESS;
 }
 
@@ -421,8 +428,8 @@ static VkResult atl_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreat
 	if (surface->window->remote_fd >= 0)
 		ANativeWindow_remoteSetHandler(surface->window, remote_message, swapchain);
 	table_set(&swapchains, swapchain, swapchain);
-	surface->swapchain = (VkSwapchainKHR)swapchain;
-	*out_swapchain = (VkSwapchainKHR)swapchain;
+	surface->swapchain = (VkSwapchainKHR)(uintptr_t)swapchain;
+	*out_swapchain = surface->swapchain;
 	fprintf(stderr, "vkCreateSwapchainKHR: %u images %ux%u on the window of %s\n", swapchain->num_images, swapchain->extent.width, swapchain->extent.height,
 	        surface->window->remote_fd >= 0 ? "a SurfaceTexture or of another process" : "a SurfaceView");
 	return VK_SUCCESS;

@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <jni.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -48,7 +49,7 @@ static void print_threads(void)
 	while (dir && (entry = readdir(dir))) {
 		if (entry->d_name[0] == '.')
 			continue;
-		char path[64], name[32] = "";
+		char path[sizeof("/proc/self/task//comm") + NAME_MAX], name[32] = "";
 		snprintf(path, sizeof(path), "/proc/self/task/%s/comm", entry->d_name);
 		FILE *f = fopen(path, "re");
 		if (f) {

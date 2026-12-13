@@ -33,13 +33,15 @@ test-samsung: samsung
 		./emulate "$$board" --diagnostic --native-resolution; \
 	done
 
-.PHONY: vizio-m260va-mx test-vizio
-vizio-m260va-mx test-vizio: ARCHITECTURE = 32
+.PHONY: vizio-m260va-mx test-vizio vizio-usb-photos
+vizio-m260va-mx test-vizio vizio-usb-photos: ARCHITECTURE = 32
 vizio-m260va-mx:
 	@test "$(ARCHITECTURE)" = 32 || { echo 'The ARM926 prototype requires ARCHITECTURE=32.'; exit 1; }
 	$(PYTHON) device/vizio-m260va-mx/build.py
 test-vizio: vizio-m260va-mx
 	./emulate vizio-m260va-mx --smoke
+vizio-usb-photos: test-vizio
+	$(PYTHON) device/vizio-m260va-mx/photos.py
 
 .PHONY: apps
 apps:

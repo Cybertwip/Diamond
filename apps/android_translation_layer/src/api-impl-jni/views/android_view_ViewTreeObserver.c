@@ -106,7 +106,7 @@ JNIEXPORT void JNICALL Java_android_view_ViewTreeObserver_native_1set_1have_1glo
 		disconnect_from_frame_clock(window, signal_handle);
 		_SET_LONG_FIELD(this, "onGlobalLayout_signal_handle", 0);
 	} else {
-		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1global_1layout_1listeners: invalid state: have_listeners: %d, signal_handle: 0x%016w64x\n", have_listeners, signal_handle);
+		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1global_1layout_1listeners: invalid state: have_listeners: %d, signal_handle: 0x%016lx\n", have_listeners, signal_handle);
 		exit(1);
 	}
 }
@@ -132,7 +132,7 @@ JNIEXPORT void JNICALL Java_android_view_ViewTreeObserver_native_1set_1have_1pre
 		disconnect_from_frame_clock(window, signal_handle);
 		_SET_LONG_FIELD(this, "onPreDraw_signal_handle", 0);
 	} else {
-		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1predraw_1listeners: invalid state: have_listeners: %d, signal_handle: 0x%016w64x\n", have_listeners, signal_handle);
+		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1predraw_1listeners: invalid state: have_listeners: %d, signal_handle: 0x%016lx\n", have_listeners, signal_handle);
 		exit(1);
 	}
 }
