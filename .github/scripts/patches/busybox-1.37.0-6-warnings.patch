@@ -386,3 +386,71 @@
  		}
  	}
  
+--- a/runit/runsv.c
++++ b/runit/runsv.c
+@@ -200,7 +200,12 @@
+ 		if (s->pid) {
+ 			char spid[sizeof(int)*3 + 2];
+ 			int size = sprintf(spid, "%u\n", (unsigned)s->pid);
+-			write(fd, spid, size);
++			if (full_write(fd, spid, size) != size) {
++				warn2_cannot("write ", fpidnew);
++				close(fd);
++				unlink(fpidnew);
++				return;
++			}
+ 		}
+ 		close(fd);
+ 		if (rename_or_warn(fpidnew, fpid))
+@@ -210,10 +215,7 @@
+ 
+ 	/* stat */
+ 	fd = open_trunc_or_warn(fstatnew);
+-	if (fd < -1)
+-		return;
+-
+-	{
++	if (fd >= 0) {
+ 		char stat_buf[sizeof("finish, paused, got TERM, want down\n")];
+ 		char *p = stat_buf;
+ 		switch (s->state) {
+@@ -241,12 +243,17 @@
+ 				break;
+ 			}
+ 		*p++ = '\n';
+-		write(fd, stat_buf, p - stat_buf);
+-		close(fd);
++		sz = full_write(fd, stat_buf, p - stat_buf);
++		if (sz != p - stat_buf) {
++			warn2_cannot("write ", fstatnew);
++			close(fd);
++			unlink(fstatnew);
++		} else {
++			close(fd);
++			rename_or_warn(fstatnew, f_stat);
++		}
+ 	}
+ 
+-	rename_or_warn(fstatnew, f_stat);
+-
+ 	/* supervise compatibility */
+ 	memset(&status, 0, sizeof(status));
+ 	status.time_be64 = SWAP_BE64(s->start.tv_sec + 0x400000000000000aULL);
+--- a/networking/nslookup.c
++++ b/networking/nslookup.c
+@@ -996,9 +996,12 @@
+ 			//UNUSED: ns->failures++;
+ 			if (servfail_retry) {
+ 				servfail_retry--;
+-				write(pfd.fd, G.query[qn].query, G.query[qn].qlen);
+-				dbg("query %u resent\n", qn);
+-				goto next;
++				if (safe_write(pfd.fd, G.query[qn].query, G.query[qn].qlen)
++				 == (ssize_t)G.query[qn].qlen
++				) {
++					dbg("query %u resent\n", qn);
++					goto next;
++				}
+ 			}
+ 		}
+ 
