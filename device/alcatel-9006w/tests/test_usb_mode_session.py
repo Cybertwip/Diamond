@@ -87,7 +87,14 @@ case "$1" in
       *) exit 127;;
     esac;;
   awk) exit 1;; # no mounts in the fixture
-  mount) exit 1;; # never operate on a real disk
+  mount)
+    # Fake only the temporary folder setup mount. Never touch a real disk.
+    [ "$6" = '{self.image}' ] && [ "$7" = '{image_dir}/setup' ] &&
+        [ -f '{self.run}/simulate-setup' ] || exit 1
+    echo "$5" >'{self.run}/setup-mounted';;
+  umount)
+    [ "$2" = '{image_dir}/setup' ] && [ -f '{self.run}/setup-mounted' ] || exit 1
+    mv '{self.run}/setup-mounted' '{self.run}/setup-detached';;
   ln|mv|rm) applet=$1; shift; exec "$applet" "$@";;
   *) echo "unexpected fixture applet: $*" >&2; exit 127;;
 esac
@@ -172,6 +179,23 @@ esac
         self.wait_for("diamond-usb-mode-state", "standard")
         self.assertIn("unavailable after retry", self.lines("diamond-usb-mode-error"))
         self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
+
+    def test_pc_adds_public_folders_to_existing_share_before_export(self):
+        setup = self.image.parent / "setup"
+        (setup / "books").mkdir(parents=True)
+        (setup / "books/keep.epub").write_bytes(b"existing data")
+        (setup / "windows/Game").mkdir(parents=True)
+        (setup / "windows/Game/data.cab").write_bytes(b"cab")
+        (self.run / "simulate-setup").touch()
+        self.start()
+        self.request("1 pc")
+        self.wait_for("diamond-usb-mode-state", "pc")
+        self.assertEqual(self.lines("setup-detached"), "loop,rw,nodev,nosuid,noexec")
+        self.assertFalse((self.run / "setup-mounted").exists())
+        self.assertTrue((setup / "android").is_dir())
+        self.assertEqual((setup / "books/keep.epub").read_bytes(), b"existing data")
+        self.assertEqual((setup / "windows/Game/data.cab").read_bytes(), b"cab")
+        self.assertEqual(str(self.image), (self.lun / "file").read_text().strip())
 
     def test_pc_waits_for_the_last_private_mount_to_release(self):
         self.start()

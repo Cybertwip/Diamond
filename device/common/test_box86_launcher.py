@@ -31,6 +31,7 @@ class Box86Environment(unittest.TestCase):
             (folder / "helper.dll").write_bytes(b"MZ")
             (folder / ".hidden.exe").write_bytes(b"MZ")
             (folder / "alias.exe").symlink_to(exe)
+            (root / "loose.exe").write_bytes(b"MZ")
             (root / "alias").symlink_to(folder)
             check.return_value.returncode = 0
             self.assertEqual(launcher.catalog(root, windows=True), [exe])
@@ -44,9 +45,11 @@ class Box86Environment(unittest.TestCase):
 
     def test_windows_launch_rechecks_file_and_isolates_prefixes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            card = Path(tmp).resolve()
+            card = Path(tmp).resolve() / "state"
+            root = card.parent / "DIAMOND/windows"
+            card.mkdir()
             mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
-            with patch.object(launcher, "WINDOWS_CARD", card), patch.object(
+            with patch.object(launcher, "WINDOWS_FOLDERS", (root,)), patch.object(launcher, "WINDOWS_CARD", card), patch.object(
                     Path, "read_text", return_value=mount) as mounts, patch.object(
                     launcher.subprocess, "run") as check, patch.object(
                     launcher.subprocess, "Popen") as spawn:
@@ -54,7 +57,7 @@ class Box86Environment(unittest.TestCase):
                 ids = []
                 env = {"DISPLAY": ":1"}
                 for game in ("one", "two", "one"):
-                    folder = card / "apps" / game
+                    folder = root / game
                     folder.mkdir(parents=True, exist_ok=True)
                     exe = folder / "Start Here.exe"
                     exe.write_bytes(b"MZ")
@@ -75,13 +78,66 @@ class Box86Environment(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     launcher.start_program(exe, env, windows=True)
                 check.return_value.returncode = 0
-                (card / "apps" / "alias").symlink_to(folder)
+                (root / "alias").symlink_to(folder)
                 with self.assertRaises(RuntimeError):
-                    launcher.start_program(card / "apps" / "alias" / exe.name, env, windows=True)
+                    launcher.start_program(root / "alias" / exe.name, env, windows=True)
                 mounts.return_value = mount.replace(".diamond-windows", ".diamond-box86")
                 with self.assertRaises(RuntimeError):
                     launcher.start_program(exe, env, windows=True)
                 spawn.assert_not_called()
+
+    def test_msi_flat_and_nested_keep_companions_and_installed_apps(self):
+        for box64 in (False, True):
+            with self.subTest(box64=box64), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                card = base / "state"
+                card.mkdir()
+                usb, sd = base / "DIAMOND/windows", base / "SD/windows"
+                usb.mkdir(parents=True)
+                nested = sd / "Tools" / "Installer files"
+                nested.mkdir(parents=True)
+                flat = usb / "Setup.MSI"
+                setup = nested / "My Setup.msi"
+                flat.touch()
+                setup.touch()
+                (nested / "Data.cab").touch()
+                (nested / "alias.msi").symlink_to(setup)
+                mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+                with patch.object(launcher, "WINDOWS_FOLDERS", (usb, sd)), \
+                        patch.object(launcher, "WINDOWS_CARD", card), patch.object(launcher, "BOX64", box64), \
+                        patch.object(Path, "read_text", return_value=mount), \
+                        patch.object(launcher.subprocess, "run") as check, \
+                        patch.object(launcher.subprocess, "Popen") as spawn:
+                    check.return_value.returncode = 0
+                    self.assertEqual(list(launcher.windows_catalog()), [
+                        (flat, "Install · DIAMOND / Setup.MSI"),
+                        (setup, "Install · SD / Tools/Installer files/My Setup.msi")])
+                    spawn.assert_not_called()
+                    profiles = []
+                    for package in (flat, setup):
+                        launcher.start_program(package, {}, windows=True)
+                        args, opts = spawn.call_args
+                        self.assertEqual(args, ([launcher.WINDOWS_LAUNCHER, "--install", package.name],))
+                        self.assertEqual(opts["cwd"], package.parent)
+                        profiles.append(opts["env"]["DIAMOND_DEBUG_APP_ID"])
+                        package.unlink()
+                    self.assertNotEqual(*profiles)
+                    drive = card / profiles[1] / ("prefix64" if box64 else "prefix") / "drive_c"
+                    installed = drive / "Program Files/Example/Run.exe"
+                    installed.parent.mkdir(parents=True)
+                    installed.touch()
+                    (installed.parent / "uninstall.exe").touch()
+                    (installed.parent / "extra.msi").touch()
+                    self.assertEqual(list(launcher.windows_catalog()), [(installed, "Installed / Example/Run.exe")])
+                    launcher.start_program(installed, {}, windows=True)
+                    args, opts = spawn.call_args
+                    self.assertEqual(args, ([launcher.WINDOWS_LAUNCHER, "--run", installed.name],))
+                    self.assertEqual(opts["env"]["DIAMOND_DEBUG_APP_ID"], profiles[1])
+                    check.return_value.returncode = 1
+                    flat.touch()
+                    with self.assertRaises(RuntimeError):
+                        launcher.start_program(flat, {}, windows=True)
+                    self.assertEqual(spawn.call_count, 3)
 
     @patch.object(launcher, "BOX64", False)
     def test_catalog_only_linux_elf32_i386(self):
