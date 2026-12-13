@@ -7,8 +7,10 @@ app lifecycle commands, not a shell. The old diagnostic console (where
 available) and BusyBox are separate tools. Debug mode should be enabled
 only while developing.
 
-Use the `diamond-debug` tool from the matching firmware release. When upgrading
-from an earlier tool name, pair again so the device recognizes the new host key.
+Run `./diamond-debug` at the repository root or use the packaged
+`build/package/tools/diamond-debug`. Both recognize the original MixOS and
+current Diamond USB greetings. When upgrading from an earlier tool name,
+pair again so the device recognizes the new host key.
 
 - J36: turn on **PC Debug** and select **PC Mode**.
 - Pixi: connect the cable and use **Settings → USB → USB Debug**. The

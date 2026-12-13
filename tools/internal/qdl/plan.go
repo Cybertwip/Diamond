@@ -456,6 +456,31 @@ func (p *Plan) fingerprint() string {
 	return hex.EncodeToString(h[:])
 }
 
+// ProgramRange narrows one sealed raw program operation. The source and
+// destination move together and neither can extend past the original data.
+func (p *Plan) ProgramRange(offset, length uint64) (*Plan, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	if len(p.Operations) != 1 {
+		return nil, errors.New("expected a single raw program operation")
+	}
+	op := p.Operations[0]
+	start, numeric := numericSector(op.StartSector)
+	if op.Kind != "program" || op.FillValue != nil || !numeric || length == 0 ||
+		offset%op.SectorSize != 0 || length%op.SectorSize != 0 ||
+		offset >= op.DataBytes || length > op.DataBytes-offset {
+		return nil, errors.New("invalid raw program range")
+	}
+	op.StartSector = strconv.FormatUint(start+offset/op.SectorSize, 10)
+	op.FileOffset += offset
+	op.DataBytes = length
+	op.NumSectors = length / op.SectorSize
+	sub := &Plan{Operations: []Operation{op}, TotalBytes: length, files: p.files}
+	sub.seal = sub.fingerprint()
+	return sub, nil
+}
+
 // Validate rechecks the plan before hardware access or execution. Modification
 // after preflight requires loading a new plan and reviewing its new summary.
 func (p *Plan) Validate() error {

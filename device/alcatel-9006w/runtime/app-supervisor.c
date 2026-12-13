@@ -304,13 +304,20 @@ static int select_file(const char *path, bool executable) {
     }
     return 0;
 }
+static bool guest_storage_failed;
 static int debug_mount(void) {
     if (debug_kind==DEBUG_APP_APK) {
-        return diamond_bind_android_sd(RUNTIME "/tmp/diamond-android",RUNTIME "/tmp/diamond-sd-mount",APP_UID) ||
-            diamond_debug_apk_mount(debug_program,debug_source,RUNTIME) ? -1 : 0;
+        if (diamond_bind_android_sd(RUNTIME "/tmp/diamond-android",RUNTIME "/tmp/diamond-sd-mount",APP_UID)) {
+            guest_storage_failed=true;
+            return -1;
+        }
+        return diamond_debug_apk_mount(debug_program,debug_source,RUNTIME);
     }
     if (debug_kind==DEBUG_APP_WINDOWS &&
-        diamond_bind_sd_environment(RUNTIME DIAMOND_WIN_HOME,RUNTIME "/tmp/diamond-sd-mount",APP_UID,".diamond-windows")) return -1;
+        diamond_bind_sd_environment(RUNTIME DIAMOND_WIN_HOME,RUNTIME "/tmp/diamond-sd-mount",APP_UID,".diamond-windows")) {
+        guest_storage_failed=true;
+        return -1;
+    }
     const char *target=RUNTIME DEBUG_TARGET;
     if (*debug_entry ? new_directory(target,0755,0) : regular(target,0755)) return -1;
     // Native ELF execution and Wine PE mappings need executable pages.
@@ -346,10 +353,12 @@ static int shared_runtime(bool service) {
         }
         if (!strcmp(app_id,"android")) {
             if (diamond_bind_android_sd(RUNTIME "/tmp/diamond-android",RUNTIME "/tmp/diamond-sd-mount",APP_UID)) {
+                guest_storage_failed=true;
                 fprintf(stderr,"Android requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
             }
         }
         if (!strcmp(app_id,"box86") && diamond_bind_box86_sd(RUNTIME "/tmp/diamond-box86",RUNTIME "/tmp/diamond-sd-mount",APP_UID)) {
+            guest_storage_failed=true;
             fprintf(stderr,"Box86 requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
         }
         if (!strcmp(app_id,"xbox")) {
@@ -698,7 +707,11 @@ static int launch(void) {
     if (lock < 0) { fail_message("Prepare application session failed: %s", strerror(errno)); save_failure(false, false); return 1; }
     session_owned = true;
     if ((control_fd = control_open()) < 0 || shared_runtime(false)) {
-        fail_message("Prepare application runtime failed: %s", strerror(errno)); save_failure(false, false);
+        if (guest_storage_failed)
+            fail_message("A writable ext4 SD card is required. Check the card and try again.");
+        else
+            fail_message("Prepare application runtime failed: %s", strerror(errno));
+        save_failure(false, false);
         unlink("/run/diamond-app/control.sock");
         if (control_fd >= 0) close(control_fd);
         close(lock); return 1;

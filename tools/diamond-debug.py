@@ -17,12 +17,21 @@ import sys
 import time
 import struct
 import tempfile
+import zipfile
 import zlib
 
 PRODUCT = "Diamond-Debug"
-PRODUCT_NAMES = (PRODUCT, "Diamond_Debug")
+PRODUCT_NAMES = (PRODUCT, "Diamond_Debug", "MixOS-Debug", "MixOS_Debug")
 USB_PRODUCTS = {(0x1d6b, 0x0106): PRODUCT_NAMES,
                 (0x1209, 0x0004): ("Diamond Pixi 7 USB Debug",)}
+# The Pixi USB product name stayed the same across the rename. Only the
+# exact protocol greeting identifies the signing namespace for this link.
+BRIDGE_NAMESPACES = {
+    "Diamond J36 debug 1\n": "diamond-usb",
+    "Diamond Pixi7 debug 1\n": "diamond-usb",
+    "MixOS J36 debug 1\n": "mixos-usb",
+    "MixOS Pixi7 debug 1\n": "mixos-usb",
+}
 APP_KINDS = ("linux", "apk", "windows")
 APK_INSTALL_TIMEOUT = 240
 
@@ -251,8 +260,10 @@ def host_identity(create):
     return key, public
 
 
-def sign_challenge(key, nonce):
-    result = subprocess.run(["ssh-keygen","-Y","sign","-n","diamond-usb","-O","hashalg=sha512","-f",str(key)],
+def sign_challenge(key, nonce, namespace="diamond-usb"):
+    if namespace not in BRIDGE_NAMESPACES.values():
+        raise CommandError("Unknown debug bridge protocol")
+    result = subprocess.run(["ssh-keygen","-Y","sign","-n",namespace,"-O","hashalg=sha512","-f",str(key)],
                             input=nonce, capture_output=True, check=True)
     lines = result.stdout.splitlines()
     data = base64.b64decode(b"".join(lines[1:-1]), validate=True)
@@ -265,7 +276,7 @@ def sign_challenge(key, nonce):
         fields.append(value)
     kind, value = ssh_field(fields[4])
     signature, end = ssh_field(value)
-    if rest or end or fields[1:4] != [b"diamond-usb", b"", b"sha512"] or kind != b"ssh-ed25519" or len(signature)!=64:
+    if rest or end or fields[1:4] != [namespace.encode("ascii"), b"", b"sha512"] or kind != b"ssh-ed25519" or len(signature)!=64:
         raise CommandError("Unexpected OpenSSH signature format")
     return signature
 
@@ -278,7 +289,7 @@ def computer_name():
     return socket.gethostname()
 
 
-def authenticate(channel, capabilities, enroll=False, name=None, inspect=False):
+def authenticate(channel, capabilities, enroll=False, name=None, inspect=False, *, namespace="diamond-usb"):
     if "pair-v1" not in capabilities:
         if enroll:
             raise CommandError("The running firmware predates USB pairing")
@@ -289,7 +300,7 @@ def authenticate(channel, capabilities, enroll=False, name=None, inspect=False):
     nonce = request(channel,"challenge")
     if not re.fullmatch("[0-9a-f]{64}",nonce):
         raise CommandError("Invalid handheld challenge")
-    signature = sign_challenge(key,bytes.fromhex(nonce))
+    signature = sign_challenge(key,bytes.fromhex(nonce),namespace)
     state = request(channel,f"prove {public.hex()} {signature.hex()}").strip()
     if state == "trusted":
         if enroll:
@@ -319,12 +330,15 @@ def authenticate(channel, capabilities, enroll=False, name=None, inspect=False):
 
 
 def greet(channel):
-    if request(channel,"hello") not in ("Diamond J36 debug 1\n","Diamond Pixi7 debug 1\n"):
-        raise OSError("Unexpected bridge identity")
+    identity = request(channel,"hello")
+    namespace = BRIDGE_NAMESPACES.get(identity)
+    if namespace is None:
+        raise OSError(f"Unexpected bridge identity {ascii(identity[:80])}")
     try:
-        return request(channel,"capabilities").split()
+        caps = request(channel,"capabilities").split()
     except CommandError:
-        return []
+        caps = []
+    return caps, namespace
 
 
 def describe_port(port):
@@ -333,13 +347,13 @@ def describe_port(port):
     cache=port_record(port).with_suffix(".json")
     try:
         with connection(port,timeout=0) as channel:
-            caps=greet(channel)
+            caps, namespace=greet(channel)
             if "identity-v1" in caps:
                 fields = dict(line.split(": ",1) for line in request(channel,"identity").splitlines() if ": " in line)
                 for prop in ("name","platform","architecture","serial","version"):
                     if fields.get(prop.capitalize()):
                         device[prop]=fields[prop.capitalize()]
-            device["paired"]=authenticate(channel,caps,inspect=True)
+            device["paired"]=authenticate(channel,caps,inspect=True,namespace=namespace)
             device["capabilities"]=caps
             with tempfile.NamedTemporaryFile(mode="w",dir=cache.parent,delete=False) as out:
                 json.dump(device,out)
@@ -432,6 +446,25 @@ def package_manifest(source, tree, entry, kind="linux"):
     return hashes,manifest
 
 
+def check_apkm(path):
+    """Preflight the container. The guest verifies the original signed APKs."""
+    limit = 512 * 1024 * 1024
+    if path.stat().st_size > limit:
+        raise CommandError("APKM exceeds the 512 MiB upload limit")
+    try:
+        with zipfile.ZipFile(path) as bundle:
+            parts = [f for f in bundle.infolist() if f.filename.lower().endswith(".apk")]
+            names = [f.filename for f in parts]
+            if names.count("base.apk") != 1 or "AndroidManifest.xml" in bundle.namelist():
+                raise CommandError("Select a complete APKM with one base.apk at the archive root")
+            if len(parts) > 200 or len(set(names)) != len(parts) or sum(f.file_size for f in parts) > limit:
+                raise CommandError("APKM contains duplicate or excessive APK parts")
+            if any(f.flag_bits & 1 for f in parts):
+                raise CommandError("Encrypted APKM files are unsupported")
+    except (zipfile.BadZipFile, zipfile.LargeZipFile):
+        raise CommandError("Select a valid, unencrypted .apkm archive") from None
+
+
 def operation(channel, name, args, capabilities, entry=None, kind=None):
     required = "apps-v2" if name in ("deploy","run") else "files-v2"
     if "flash-diagnostics" in capabilities:
@@ -447,7 +480,7 @@ def operation(channel, name, args, capabilities, entry=None, kind=None):
         if not single and not stat.S_ISDIR(mode):
             raise CommandError("Select a regular file or a directory")
         suffix=Path(source.name if single else entry or "").suffix.lower()
-        kind=(kind or {".apk":"apk",".exe":"windows"}.get(suffix,"linux")) if package else "linux"
+        kind=(kind or {".apk":"apk",".apkm":"apk",".exe":"windows"}.get(suffix,"linux")) if package else "linux"
         if single and entry:
             raise CommandError("--exec selects the executable inside a package directory")
         if single and kind=="linux":
@@ -457,8 +490,12 @@ def operation(channel, name, args, capabilities, entry=None, kind=None):
             raise CommandError("Update this board’s paired bridge for APK and Windows deployments")
         if ("packages-v3" if package else "dirs-v3") not in capabilities:
             raise CommandError("Install the directory-capable USB bridge on the handheld")
-        if kind=="apk" and (not single or suffix!=".apk"):
-            raise CommandError("APK deployment expects a single .apk file")
+        if kind=="apk" and (not single or suffix not in (".apk",".apkm")):
+            raise CommandError("Select a standalone .apk or the complete .apkm bundle")
+        if kind=="apk" and suffix==".apkm":
+            if "apkm-v1" not in capabilities:
+                raise CommandError("Update the device’s Diamond boot and apps images for APKM support")
+            check_apkm(source)
         if kind=="windows" and suffix!=".exe":
             raise CommandError("Windows deployment needs an x86 .exe; with a directory select --exec")
         if single:
@@ -622,7 +659,7 @@ def main():
         raise SystemExit(subprocess.call([sys.executable,str(helper),*argv]))
     parser = argparse.ArgumentParser(description=__doc__,epilog="For stock Joinet J13, use --stock-j13 with authorized ADB.")
     parser.add_argument("command", choices=COMMANDS + ("pair","unpair","push","pull","deploy","install","run","logs","app-status","stop"), nargs="?", default="status")
-    parser.add_argument("paths", nargs="*", help="deploy SOURCE APP_ID; install FILE.apk [APP_ID]; run/logs APP_ID")
+    parser.add_argument("paths", nargs="*", help="deploy SOURCE APP_ID, install FILE.apk|FILE.apkm [APP_ID], install FOLDER [APP_ID] --exec GAME.exe [--run], run/logs APP_ID")
     parser.add_argument("--port", help="Use a specific serial port")
     parser.add_argument("--json", action="store_true", help="Machine-readable discovery or application status")
     parser.add_argument("--name", help="Computer name shown on the handheld when pairing")
@@ -633,11 +670,30 @@ def main():
     parser.add_argument("-f","--follow", action="store_true", help="Follow diagnostics or a launch's stdout and stderr")
     args=parser.parse_intermixed_args()
     counts={"push":2,"pull":2,"deploy":2,"install":2,"run":1,"logs":1,"app-status":1,"stop":1}
+    if args.command in ("install","deploy") and args.paths and re.fullmatch(r"split_config\..+\.apk",Path(args.paths[0]).name,re.I):
+        parser.error("This is a configuration split. Select the complete .apkm archive containing base.apk.")
     if args.command=="install" and len(args.paths)==1:
         stem=re.sub(r"[^a-zA-Z0-9._-]+","-",Path(args.paths[0]).stem).strip(".-")
-        args.paths.append((stem or "android-app")[:64])
+        args.paths.append((stem or "diamond-app")[:64])
     if len(args.paths)!=counts.get(args.command,0):
         parser.error(f"{args.command} expects {counts.get(args.command,0)} arguments")
+    if args.command=="install" and (args.entry or args.kind=="windows" or Path(args.paths[0]).is_dir()
+                                    or Path(args.paths[0]).suffix.lower()==".exe"):
+        # A Windows install publishes an entire portable app generation.
+        # Launches use the saved relative entry, including on later runs.
+        folder=Path(args.paths[0])
+        if args.kind not in (None,"windows") or not folder.is_dir() or folder.is_symlink():
+            parser.error("Windows install needs the app directory and --exec path/to/game.exe")
+        if not args.entry:
+            candidates=[p for p,is_dir in directory_tree(folder) if not is_dir and p.lower().endswith(".exe")]
+            if len(candidates)!=1:
+                parser.error("Select the Windows executable with --exec path/to/game.exe relative to the app directory")
+            args.entry=candidates[0]
+        args.entry=args.entry.replace("\\","/")
+        if not args.entry.lower().endswith(".exe") or args.entry.startswith("/") or any(
+                part in ("",".","..") or ":" in part for part in args.entry.split("/")):
+            parser.error("--exec must name a relative .exe inside the Windows app directory")
+        args.command,args.kind="deploy","windows"
     if args.arg and not (args.command=="run" or (args.command=="deploy" and args.run)):
         parser.error("--arg requires run or deploy --run")
     if len(args.arg)>32 or any("\0" in value for value in args.arg):
@@ -677,8 +733,8 @@ def main():
             # tens of seconds. This limits an individual period of inactivity.
             transferring = args.command in ("push","pull","deploy","install") and not deployed
             with connection(candidates[0], io_timeout=120 if transferring else 3, transferring=transferring) as channel:
-                caps=greet(channel)
-                authenticate(channel,caps,args.command=="pair",args.name)
+                caps, namespace=greet(channel)
+                authenticate(channel,caps,args.command=="pair",args.name,namespace=namespace)
                 if args.command=="pair":
                     return
                 if args.command=="unpair":
@@ -693,8 +749,12 @@ def main():
                         output(result+"\n")
                     return
                 if args.command in counts:
+                    if args.command=="install" and "flash-diagnostics" in caps:
+                        raise CommandError("USB is in diagnostics-only mode. Verified app storage is offline. Check the Diamond boot and apps images and the writable deployment volume.")
                     if args.command=="install" and ("apk-install-v1" not in caps or "logs-v3" not in caps):
-                        raise CommandError("This board does not advertise a supervised APK installer")
+                        raise CommandError("APK installation requires a matching Diamond apps image with APK Starter and ATL")
+                    if args.command=="install" and Path(args.paths[0]).suffix.lower()==".apkm" and "apkm-install-v1" not in caps:
+                        raise CommandError("Update the device’s Diamond boot and apps images for APKM installation")
                     if args.command in ("deploy","install") and not deployed:
                         operation(channel,"deploy",args.paths,caps,args.entry,"apk" if args.command=="install" else args.kind)
                         deployed=True
@@ -773,7 +833,7 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         pass
-    except (OSError, subprocess.SubprocessError) as error:
+    except (OSError, CommandError, subprocess.SubprocessError) as error:
         raise SystemExit(str(error)) from None
     except ModuleNotFoundError as error:
         raise SystemExit("Windows serial transport requires pyserial (py -m pip install pyserial).") from error

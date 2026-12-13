@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "${PYTHON:-python3}" "$root/tools/diamond-debug.py" "$@"

@@ -1,4 +1,4 @@
-"""APK Signature Scheme v2 check (standard library only): the signer's certificate and the RSA signature over the
+"""APK Signature Scheme v2 check: the signer's certificate and the signature over the
 digests of the APK's contents, as apksigner verifies them. Used for downloads whose signer is known in advance
 (Aurora Store from F-Droid), so that a changed or exchanged file is refused.
 
@@ -7,6 +7,8 @@ import hashlib
 import mmap
 import os
 import struct
+import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,10 +18,10 @@ from .i18n import _
 MAGIC = b"APK Sig Block 42"
 V2_ID = 0x7109871A
 CHUNK = 1 << 20
-# signature algorithm ids: RSASSA-PKCS1-v1_5 with SHA2-256 / SHA2-512 (others are not accepted here)
+# RSASSA-PKCS1-v1_5 with SHA2-256 / SHA2-512 and DSA with SHA2-256.
 RSA_PKCS1 = {0x0103: ("sha256", bytes.fromhex("3031300d060960864801650304020105000420")),
              0x0104: ("sha512", bytes.fromhex("3051300d060960864801650304020305000440"))}
-DIGEST_OF = {0x0103: 0x0103, 0x0104: 0x0104}
+DSA_SHA256 = 0x0301
 MAX_APK = 2 << 30
 MAX_SIGNING_BLOCK = 2 << 20
 
@@ -77,6 +79,7 @@ def _children(b: bytes, start: int, end: int) -> list[tuple[int, int, int]]:
 
 
 RSA_OID = bytes.fromhex("2a864886f70d010101")
+DSA_OID = bytes.fromhex("2a8648ce380401")
 
 
 def _der_start(b: bytes, start: int, index: int) -> int:
@@ -95,8 +98,7 @@ def _der_start(b: bytes, start: int, index: int) -> int:
         o, k = e, k + 1
 
 
-def rsa_public_key(cert: bytes, spki: list[bytes] | None = None) -> tuple[int, int]:
-    """(modulus, exponent) from an X.509 certificate with an RSA key."""
+def _certificate_key(cert: bytes, expected_oid: bytes, spki: list[bytes] | None) -> bytes:
     try:
         _t, s, e = _der(cert, 0)
         tbs_tag, ts, te = _children(cert, s, e)[0]
@@ -109,10 +111,20 @@ def rsa_public_key(cert: bytes, spki: list[bytes] | None = None) -> tuple[int, i
         alg, key = _children(cert, ss, se)
         _t, as_, ae = alg
         oid = _children(cert, as_, ae)[0]
-        if cert[oid[1]:oid[2]] != RSA_OID:
-            raise _bad("not an RSA key")
-        _t, ks, ke = key                                # BIT STRING: unused-bits byte, then RSAPublicKey
-        rsa = cert[ks + 1:ke]
+        if oid[0] != 6 or cert[oid[1]:oid[2]] != expected_oid:
+            raise _bad("unexpected certificate key algorithm")
+        tag, ks, ke = key
+        if tag != 3 or ks >= ke or cert[ks] != 0:
+            raise _bad("certificate public key")
+        return cert[ks + 1:ke]
+    except (IndexError, ValueError):
+        raise _bad("certificate") from None
+
+
+def rsa_public_key(cert: bytes, spki: list[bytes] | None = None) -> tuple[int, int]:
+    """(modulus, exponent) from an X.509 certificate with an RSA key."""
+    try:
+        rsa = _certificate_key(cert, RSA_OID, spki)
         _t, rs, re_ = _der(rsa, 0)
         (_t1, ns, ne), (_t2, es, ee) = _children(rsa, rs, re_)
         return int.from_bytes(rsa[ns:ne], "big"), int.from_bytes(rsa[es:ee], "big")
@@ -134,6 +146,20 @@ def _verify_rsa(cert: bytes, algorithm: int, message: bytes, signature: bytes) -
         raise _bad("RSA signature")
 
 
+def _verify_dsa(public_key: bytes, message: bytes, signature: bytes) -> None:
+    """Use the guest's OpenSSL for legacy Android DSA signatures."""
+    with tempfile.TemporaryDirectory(prefix="apk-v2-") as tmp:
+        key, sig = Path(tmp) / "public.der", Path(tmp) / "signature.der"
+        key.write_bytes(public_key)
+        sig.write_bytes(signature)
+        try:
+            subprocess.run(["openssl", "dgst", "-sha256", "-keyform", "DER",
+                            "-verify", key, "-signature", sig], input=message,
+                           check=True, capture_output=True, timeout=15)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise _bad("DSA signature verification failed") from error
+
+
 def _content_digest(data: memoryview, sections: list[tuple[int, int]], cd_offset_fix: tuple[int, int],
                     hash_name: str) -> bytes:
     """The v2 top-level digest: each section in 1 MiB chunks (0xa5, length, data), then 0x5a, count, chunk digests.
@@ -150,7 +176,7 @@ def _content_digest(data: memoryview, sections: list[tuple[int, int]], cd_offset
 
 
 def verify(path: Path) -> Signer:
-    """Checks the v2 signature (one signer, RSA) and returns the signer; raises ApkError if it is missing or wrong."""
+    """Check the v2 signature (one signer) and return the verified signer."""
     # A full APK may be larger than a handheld's available RAM. Only
     # fixed-size digest chunks and the bounded signing block are copied.
     with Path(path).open("rb") as stream:
@@ -201,25 +227,30 @@ def _verify_v2(data) -> Signer:
     best = None
     for sig in _seq(signatures):
         alg = struct.unpack_from("<I", sig, 0)[0]
-        if alg in RSA_PKCS1:
+        if alg in RSA_PKCS1 or alg == DSA_SHA256:
             best = (alg, _lp(sig, 4)[0])
     if best is None:
         raise _bad("no supported signature algorithm")
     alg, signature = best
     spki: list[bytes] = []
-    rsa_public_key(cert, spki)
+    _certificate_key(cert, DSA_OID if alg == DSA_SHA256 else RSA_OID, spki)
     if spki[0] != public_key:
         raise _bad("the public key is not the certificate's")
-    _verify_rsa(cert, alg, signed_data, signature)
+    if alg == DSA_SHA256:
+        _verify_dsa(public_key, signed_data, signature)
+        hash_name = "sha256"
+    else:
+        _verify_rsa(cert, alg, signed_data, signature)
+        hash_name = RSA_PKCS1[alg][0]
     want = None
     for d in _seq(digests_seq):
-        if struct.unpack_from("<I", d, 0)[0] == DIGEST_OF[alg]:
+        if struct.unpack_from("<I", d, 0)[0] == alg:
             want = _lp(d, 4)[0]
     if want is None:
         raise _bad("no content digest")
     with memoryview(data) as view:
         got = _content_digest(view, [(0, block_start), (cd_offset, eocd), (eocd, len(data))], (eocd, block_start),
-                              RSA_PKCS1[alg][0])
+                              hash_name)
     if got != want:
         raise _bad("the contents were changed")
     return Signer(hashlib.sha256(cert).hexdigest())

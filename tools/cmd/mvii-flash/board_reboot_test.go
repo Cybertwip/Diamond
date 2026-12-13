@@ -73,6 +73,8 @@ func (s *boardRebootSession) Read(ctx context.Context, lun uint32, start, count,
 		label = "primary"
 	} else if start == s.fixture.release.Layout.Backup.StartSector {
 		label = "backup"
+	} else if apps := s.fixture.release.Images["apps"]; start == apps.StartSector+apps.PartitionSectors-1 {
+		label = "hashlist"
 	}
 	s.events = append(s.events, label)
 	err := s.boardFakeSession.Read(ctx, lun, start, count, sector, out)
@@ -129,7 +131,11 @@ func TestBoardQualcommRebootRequiresSuccessfulReadback(t *testing.T) {
 				}
 				err = verifyAndWriteBoardQualcomm(ctx, p, session, io.Discard)
 				if mode == "success" || mode == "reset-error" {
-					if session.resets != 1 || strings.Join(session.events, ",") != "primary,backup,write,readback,reset" {
+					events := "primary,backup,write,readback,reset"
+					if action == "apps" {
+						events = "primary,backup,hashlist,write,readback,reset"
+					}
+					if session.resets != 1 || strings.Join(session.events, ",") != events {
 						t.Fatal(session.events, session.resets, err)
 					}
 				} else if session.resets != 0 {

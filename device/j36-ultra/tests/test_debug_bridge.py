@@ -30,9 +30,28 @@ class HostAppInstall(unittest.TestCase):
         self.assertTrue(bridge.is_debug_device(0x1209,0x0004,"Diamond Pixi 7 USB Debug"))
         self.assertFalse(bridge.is_debug_device(0x1209,0x0004,"Diamond diag"))
         self.assertTrue(bridge.is_debug_device(0x1d6b,0x0106,"Diamond-Debug"))
-        for identity in ("Diamond J36 debug 1\n","Diamond Pixi7 debug 1\n"):
-            with patch.object(bridge,"request",side_effect=[identity,"pair-v1 typed-apps-v1"]):
-                self.assertEqual(bridge.greet(object()),["pair-v1","typed-apps-v1"])
+        self.assertTrue(bridge.is_debug_device(0x1d6b,0x0106,"MixOS_Debug"))
+        for brand, namespace in (("Diamond","diamond-usb"), ("MixOS","mixos-usb")):
+            for model in ("J36","Pixi7"):
+                identity = f"{brand} {model} debug 1\n"
+                with patch.object(bridge,"request",side_effect=[identity,"pair-v1 typed-apps-v1"]):
+                    self.assertEqual(bridge.greet(object()),(["pair-v1","typed-apps-v1"],namespace))
+        for identity in ("MixOS Pixi7 debug 2\n", "Diamond Unknown debug 1\n", "Diamond J36 debug 1\nextra"):
+            with patch.object(bridge,"request",return_value=identity) as request:
+                with self.assertRaisesRegex(OSError, "Unexpected bridge identity"):
+                    bridge.greet(object())
+                request.assert_called_once()
+
+    def test_legacy_pairing_namespace_is_scoped_to_the_connection(self):
+        for brand, namespace in (("MixOS","mixos-usb"), ("Diamond","diamond-usb")):
+            responses=[f"{brand} Pixi7 debug 1\n", "pair-v1", "ab"*32, "unpaired"]
+            with patch.object(bridge,"request",side_effect=responses), \
+                 patch.object(bridge,"host_identity",return_value=("fixture",bytes(32))), \
+                 patch.object(bridge,"sign_challenge",return_value=bytes(64)) as sign:
+                caps, protocol=bridge.greet(None)
+                with self.assertRaisesRegex(bridge.CommandError,"not approved"):
+                    bridge.authenticate(None,caps,namespace=protocol)
+                sign.assert_called_once_with("fixture",bytes.fromhex("ab"*32),namespace)
 
     def test_install_waits_for_exact_process_result(self):
         for code in (0,37):
@@ -46,7 +65,7 @@ class HostAppInstall(unittest.TestCase):
                     yield object()
                 args=["diamond-debug","--port","fixture","install","file.apk","dev.apk"]
                 with patch.object(sys,"argv",args), patch.object(bridge,"connection",connection), \
-                     patch.object(bridge,"greet",return_value=["typed-apps-v1","apk-install-v1","logs-v3"]), \
+                     patch.object(bridge,"greet",return_value=(["typed-apps-v1","apk-install-v1","logs-v3"],"diamond-usb")), \
                      patch.object(bridge,"authenticate"), patch.object(bridge,"operation") as deploy, \
                      patch.object(bridge,"reply_command",side_effect=reply), \
                      patch.object(bridge.LaunchLogs,"read",return_value=True), patch.object(bridge,"output") as out:
@@ -59,6 +78,19 @@ class HostAppInstall(unittest.TestCase):
                         out.assert_called_once_with("Installed dev.apk\n")
                     self.assertEqual(deploy.call_args.args[-1],"apk")
                 self.assertEqual(commands,["INSTALLAPK dev.apk","RUNSTATUS dev.apk 0123456789abcdef"])
+
+    def test_apkm_preflight_requires_complete_bundle_and_matching_bridge(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"app.apkm"
+            with zipfile.ZipFile(path,"w") as z:
+                z.writestr("split_config.armeabi_v7a.apk",b"split")
+            with self.assertRaisesRegex(bridge.CommandError,"base.apk"):
+                bridge.check_apkm(path)
+            with zipfile.ZipFile(path,"a") as z:
+                z.writestr("base.apk",b"base")
+            bridge.check_apkm(path)
+            with self.assertRaisesRegex(bridge.CommandError,"APKM support"):
+                bridge.operation(None,"deploy",[path,"example"],["apps-v2","typed-apps-v1","packages-v3"])
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux gadget and O_TMPFILE required")
 class BridgeTest(unittest.TestCase):
@@ -355,6 +387,18 @@ int main(int argc, char **argv) {
         struct.pack_into("<HHH",image,116,96,2,0x010b)
         return image
 
+    def test_typed_apkm_preserves_the_complete_archive(self):
+        bundle = self.base/"example.apkm"
+        with zipfile.ZipFile(bundle,"w") as app:
+            app.writestr("base.apk",b"base")
+            app.writestr("split_config.armeabi_v7a.apk",b"armv7")
+            app.writestr("split_config.arm64_v8a.apk",b"arm64")
+        self.preapprove_fixture_key()
+        self.cli("deploy",bundle,"example")
+        installed=self.apps/"example"
+        self.assertEqual((installed/".mixdbg-kind").read_text(),"apk\n")
+        self.assertEqual((installed/"example.apkm").read_bytes(),bundle.read_bytes())
+
     def test_typed_app_store_requires_pairing_and_preserves_old_generations(self):
         apk=self.base/"sample.apk"
         with zipfile.ZipFile(apk,"w") as app:
@@ -365,9 +409,9 @@ int main(int argc, char **argv) {
         self.assertFalse((self.apps/"android.demo").exists())
         self.preapprove_fixture_key()
         with bridge.connection(self.port) as ch:
-            caps=bridge.greet(ch)
+            caps, namespace=bridge.greet(ch)
             self.assertIn("typed-apps-v1",caps)
-            bridge.authenticate(ch,caps)
+            bridge.authenticate(ch,caps,namespace=namespace)
         self.cli("deploy",apk,"android.demo")
         installed=self.apps/"android.demo"
         self.assertEqual((installed/".mixdbg-kind").read_text(),"apk\n")
@@ -391,6 +435,12 @@ int main(int argc, char **argv) {
         stored=self.apps/"desktop.demo"
         self.assertEqual((stored/".mixdbg-kind").read_text(),"windows\n")
         self.assertEqual((stored/"asset.txt").read_bytes(),b"asset")
+        (package/"bin").mkdir()
+        (package/"bin"/"play.exe").write_bytes(self.fp_exe())
+        self.assertNotEqual(self.cli("install",package,"win.game",check=False).returncode,0)
+        self.cli("install",package,"win.game","--exec","bin/play.exe")
+        self.assertEqual((self.apps/"win.game"/".mixdbg-entry").read_text(),"bin/play.exe")
+        self.assertEqual((self.apps/"win.game"/"asset.txt").read_bytes(),b"asset")
         exe.write_bytes(self.fp_exe(0x8664))
         self.assertNotEqual(self.cli("deploy",exe,"desktop.demo",check=False).returncode,0)
         self.assertEqual((stored/"test.exe").read_bytes(),self.fp_exe())

@@ -48,7 +48,7 @@ impl Setting {
             Self::Brightness => (Icon::Brightness, "BRIGHTNESS"),
             Self::Input => (Icon::Joystick, "INPUT"),
             Self::Usb => (Icon::Storage, "USB"),
-            Self::GamepadProtocol => (Icon::Joystick, "GAMEPAD PROTOCOL"),
+            Self::GamepadProtocol => (Icon::Joystick, "GAMEPAD"),
             Self::Wifi => (Icon::Wifi, "WI-FI"),
             Self::DateTime => (Icon::Clock, "DATE / TIME"),
             Self::DeviceInfo => (Icon::Settings, "DEVICE INFO"),
@@ -666,7 +666,7 @@ pub enum GamepadProtocol { #[default] Gip, Hid }
 impl GamepadProtocol {
     pub fn parse(value: &str) -> Self { if value == "hid" { Self::Hid } else { Self::Gip } }
     pub fn wire(self) -> &'static str { match self { Self::Gip=>"gip",Self::Hid=>"hid" } }
-    pub fn label(self) -> &'static str { match self { Self::Gip=>"GIP",Self::Hid=>"HID (MACOS)" } }
+    pub fn label(self) -> &'static str { match self { Self::Gip=>"Input Protocol",Self::Hid=>"Human Interface" } }
     pub fn next(self) -> Self { match self { Self::Gip=>Self::Hid,Self::Hid=>Self::Gip } }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -726,6 +726,7 @@ fn usb_popup_labels_never_disclose_protocol_and_only_gamepad_uses_it() {
     assert_eq!(usb_label("gip"),usb_label("hid"));
     assert_eq!(usb_label("standard"),"STANDARD MODE");
     assert_eq!(GamepadProtocol::parse("unknown"),Gip);
+    assert_eq!([Gip.label(),Hid.label()],["Input Protocol","Human Interface"]);
     assert_eq!(Gip.next().next(),Gip);
 }
 

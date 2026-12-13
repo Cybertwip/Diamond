@@ -52,6 +52,17 @@ func TestBadGeometry(t *testing.T) {
 		t.Fatal("accepted length mismatch")
 	}
 }
+func TestUpdateReusesOnlyCompleteMatchingPrefix(t *testing.T) {
+	data := make([]byte, 2*BlockBytes+512)
+	short, long := manifest(t, data[:BlockBytes+512]), manifest(t, data)
+	for _, pair := range [][2]Manifest{{short, long}, {long, short}} {
+		p, err := CompareUpdate(pair[0], &pair[1])
+		if err != nil || p.UnchangedBytes != BlockBytes || p.Bytes != pair[0].Size-BlockBytes ||
+			len(p.Ranges) != 1 || p.Ranges[0].Offset != BlockBytes {
+			t.Fatal(p, err)
+		}
+	}
+}
 func TestGroupsBounded(t *testing.T) {
 	m := Manifest{Size: GroupBytes + BlockBytes, Blocks: make([][32]byte, GroupBytes/BlockBytes+1)}
 	p, e := Compare(m, nil)

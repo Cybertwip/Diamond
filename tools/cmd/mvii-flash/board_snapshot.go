@@ -87,19 +87,27 @@ func (p *boardFlashPlan) snapshot() (*boardFlashPlan, func(), error) {
 		result.payload = loader
 	} else {
 		result.programmer = loader
-		// Only this internally generated single program operation reaches qdl.
-		xml := fmt.Sprintf("<?xml version=\"1.0\"?><data><program SECTOR_SIZE_IN_BYTES=\"512\" file_sector_offset=\"0\" filename=\"%s\" label=\"%s\" num_partition_sectors=\"%d\" physical_partition_number=\"0\" start_sector=\"%d\" sparse=\"false\"/></data>\n", p.selected.Filename, p.selected.Partition, p.bytes/512, p.selected.StartSector)
-		descriptor := filepath.Join(directory, "program.xml")
-		if err := os.WriteFile(descriptor, []byte(xml), 0400); err != nil {
-			return fail(err)
-		}
-		result.qualcomm, err = qdl.LoadPlan([]string{descriptor}, nil)
+		result.qualcomm, err = boardProgram(result.image, p.selected.Partition, p.selected.StartSector, p.bytes)
 		if err != nil {
 			return fail(err)
 		}
-		if len(result.qualcomm.Operations) != 1 || result.qualcomm.Operations[0].Kind != "program" {
-			return fail(errors.New("internal board descriptor is invalid"))
-		}
 	}
 	return &result, cleanup, nil
+}
+
+// Only host-generated descriptors in a private staging directory reach qdl.
+func boardProgram(path, label string, sector, length uint64) (*qdl.Plan, error) {
+	xml := fmt.Sprintf("<?xml version=\"1.0\"?><data><program SECTOR_SIZE_IN_BYTES=\"512\" file_sector_offset=\"0\" filename=\"%s\" label=\"%s\" num_partition_sectors=\"%d\" physical_partition_number=\"0\" start_sector=\"%d\" sparse=\"false\"/></data>\n", filepath.Base(path), label, length/512, sector)
+	descriptor := filepath.Join(filepath.Dir(path), "program.xml")
+	if err := os.WriteFile(descriptor, []byte(xml), 0400); err != nil {
+		return nil, err
+	}
+	plan, err := qdl.LoadPlan([]string{descriptor}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(plan.Operations) != 1 || plan.Operations[0].Kind != "program" || plan.Operations[0].DataBytes != length || plan.TotalBytes != length {
+		return nil, errors.New("internal board descriptor is invalid")
+	}
+	return plan, nil
 }

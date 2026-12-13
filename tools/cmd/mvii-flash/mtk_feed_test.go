@@ -15,23 +15,25 @@ import (
 // Simulate the resident payload's START/DATA/FINISH protocol, including
 // a transport failure partway through a transaction.
 type segmentedFeedTestPort struct {
-	t           *testing.T
-	image       []byte
-	storage     []byte
-	base        uint64
-	limit       uint64
-	completed   *[]feedSession
-	starts      *[]uint64
-	failed      *bool
-	failAt      uint64
-	failReadAt  uint64
-	rebootFinal bool
-	response    bytes.Buffer
-	seq         uint32
-	start       uint64
-	length      uint64
-	received    uint64
-	closed      bool
+	t            *testing.T
+	image        []byte
+	storage      []byte
+	base         uint64
+	limit        uint64
+	completed    *[]feedSession
+	starts       *[]uint64
+	failed       *bool
+	failAt       uint64
+	failReadAt   uint64
+	rebootFinal  bool
+	response     bytes.Buffer
+	seq          uint32
+	start        uint64
+	length       uint64
+	received     uint64
+	readBytes    uint64
+	markerOffset uint64
+	closed       bool
 }
 
 func (p *segmentedFeedTestPort) ReadExact(n int, _ time.Duration) ([]byte, error) {
@@ -75,7 +77,11 @@ func (p *segmentedFeedTestPort) WriteAll(data []byte, _ time.Duration) error {
 			p.t.Fatalf("unexpected DATA at 0x%x, stream 0x%x", offset, stream)
 		}
 		begin := offset - p.base
-		if !bytes.Equal(chunk, p.image[begin:begin+uint64(len(chunk))]) {
+		expected := p.image[begin : begin+uint64(len(chunk))]
+		if p.markerOffset != 0 && offset == p.markerOffset && len(*p.starts) == 1 {
+			expected = append(bytes.Clone(expected[:48]), make([]byte, 512-48)...)
+		}
+		if !bytes.Equal(chunk, expected) {
 			p.t.Fatalf("incorrect image bytes at 0x%x", offset)
 		}
 		p.received += uint64(len(chunk))
@@ -98,6 +104,7 @@ func (p *segmentedFeedTestPort) WriteAll(data []byte, _ time.Duration) error {
 			return errors.New("simulated USB disconnect during READ")
 		}
 		length := binary.LittleEndian.Uint32(frame.Payload[8:])
+		p.readBytes += uint64(length)
 		if length > 0x10000 || length == 0 || length%512 != 0 || offset%512 != 0 {
 			p.t.Fatalf("invalid READ geometry: 0x%x/0x%x", offset, length)
 		}

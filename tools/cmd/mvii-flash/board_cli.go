@@ -115,6 +115,8 @@ type boardFlashPlan struct {
 	root, directory, image, payload, programmer string
 	imageInfo                                   os.FileInfo
 	imageHash                                   string
+	manifest                                    imageplan.Manifest
+	splashBaseline                              *imageplan.Manifest
 	bytes, capacity                             uint64
 	files                                       map[string]string
 	release                                     boardRelease
@@ -153,9 +155,10 @@ Packages default to build/package/arm/<board>. Use --package DIR to select anoth
 --image FILE replaces just the selected image and can differ from the package
 checksum. The package still supplies the loader, layout and matching boot image
 for sealed Pixi 7 apps. Relative paths start in the current working directory.
-Every image action computes an in-memory SHA-256 block plan. Without a verified
-live baseline the full image remains selected. Each write checks its inputs,
-asks for confirmation, then waits until a device connects.
+Apps and diamond use a SHA-256 hash list in unused partition space to skip
+unchanged 1 MiB blocks. A missing list selects a full write. The complete
+image is verified before publishing the new list. Splash uses its live backup.
+Each write checks its inputs, asks for confirmation, then waits for a device.
 Use --yes to skip typing FLASH. Ctrl+C cancels waiting. Start the command before
 connecting the powered-off J36 or entering Qualcomm EDL. Reboot is disabled by
 default. Use --reboot on the last image to request normal boot after successful
@@ -389,29 +392,14 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 	if o.imagePath != "" && plan.imageHash != plan.release.Images[o.action].SHA256 {
 		fmt.Fprintf(out, "Warning: --image differs from the %s image in %s. Check the SHA-256 above before flashing.\n", o.action, plan.directory)
 	}
-	// Plan every image action automatically, including dry runs. The plan is
-	// logical-only: until a transport supplies an authenticated live baseline,
-	// no bytes can be skipped. The existing write contract remains unchanged.
-	image, err := os.Open(plan.image)
-	if err != nil {
-		return err
+	fmt.Fprintf(out, "Automatic plan: %d SHA-256 blocks (1 MiB each, final block may be shorter).\n", len(plan.manifest.Blocks))
+	if slot, ok := plan.hashListSlot(); ok {
+		fmt.Fprintf(out, "Hash list: %s sector %d (%d bytes). Reuse matching blocks if present. Save only in blank or Diamond-owned space after verification.\n", plan.selected.Partition, slot.sector, slot.length)
+	} else if o.action == "splash" {
+		fmt.Fprintln(out, "The original partition backup will supply the comparison hashes.")
+	} else {
+		fmt.Fprintln(out, "Full image selected. No hash list will be stored.")
 	}
-	manifest, hashErr := imageplan.Hash(image, plan.bytes)
-	closeErr := image.Close()
-	if hashErr != nil {
-		return hashErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if hex.EncodeToString(manifest.Digest[:]) != plan.imageHash {
-		return errors.New("image changed during automatic planning")
-	}
-	autoPlan, err := imageplan.Compare(manifest, nil)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "Automatic plan (in memory): %d SHA-256 blocks, %d logical groups, %d bytes selected; no verified live baseline, full image required.\n", len(manifest.Blocks), len(autoPlan.Ranges), autoPlan.Bytes)
 	if o.dryRun {
 		fmt.Fprintln(out, "Dry run passed. No device was opened or modified.")
 		return nil
@@ -442,6 +430,7 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 	} else {
 		cfg := plan.mtkConfig(o.device)
 		cfg.mtkBoardContext = ctx
+		cfg.mtkBoardPlan = plan
 		if o.action == "splash" {
 			cfg.mtkBeforeBoardWrite = func(client *mtkSerialClient, seq uint32) (uint32, error) {
 				return prepareJ36SplashWrite(ctx, plan, client, seq, out)
@@ -797,6 +786,18 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 		if err := qdl.ValidateProgrammer(loader); err != nil {
 			return nil, err
 		}
+	}
+	image, err := os.Open(p.image)
+	if err != nil {
+		return nil, err
+	}
+	defer image.Close()
+	p.manifest, err = imageplan.Hash(image, p.bytes)
+	if err != nil {
+		return nil, err
+	}
+	if hex.EncodeToString(p.manifest.Digest[:]) != p.imageHash {
+		return nil, errors.New("image changed during automatic planning")
 	}
 	return p, nil
 }

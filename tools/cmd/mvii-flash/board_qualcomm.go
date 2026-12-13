@@ -206,10 +206,62 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 			return err
 		}
 	}
-	fmt.Fprintf(out, "Verified live GPT and %s partition. Writing %d bytes...\n", p.selected.Partition, p.bytes)
-	if err := session.Execute(ctx, p.qualcomm); err != nil {
-		return fmt.Errorf("flash stopped: %w; %s may be incomplete; no reset was requested", err, p.selected.Partition)
+	fmt.Fprintf(out, "Verified live GPT and %s partition.\n", p.selected.Partition)
+	update, err := p.planUpdate(out, func(slot boardHashSlot) ([]byte, error) {
+		var b bytes.Buffer
+		err := session.Read(ctx, 0, slot.sector, slot.length/512, 512, &b)
+		return b.Bytes(), err
+	})
+	if err != nil {
+		return fmt.Errorf("%w; no image write was requested", err)
 	}
+	writeAndVerify := func() error {
+		write := func(plan *qdl.Plan) error {
+			if err := session.Execute(ctx, plan); err != nil {
+				return fmt.Errorf("flash stopped: %w; %s may be incomplete; no reset was requested", err, p.selected.Partition)
+			}
+			return nil
+		}
+		if update.Bytes == p.bytes {
+			if err := write(p.qualcomm); err != nil {
+				return err
+			}
+		} else {
+			for _, r := range update.Ranges {
+				sub, err := p.qualcomm.ProgramRange(r.Offset, r.Length)
+				if err != nil {
+					return err
+				}
+				if err := write(sub); err != nil {
+					return err
+				}
+			}
+		}
+		return verifyBoardQualcommImage(ctx, p, session, out)
+	}
+	writeList := func(file *os.File, length uint64, _ bool) error {
+		plan, err := boardProgram(file.Name(), "diamond-hashlist", update.slot.sector, length)
+		if err != nil {
+			return err
+		}
+		return session.Execute(ctx, plan)
+	}
+	if err := update.apply(ctx, p, out, writeAndVerify, writeList); err != nil {
+		return err
+	}
+	if p.options.reboot {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("image readback verified; no reset was requested: %w", err)
+		}
+		fmt.Fprintln(out, "Readback verified. Requesting normal reboot (--reboot)...")
+		if err := session.Reset(ctx); err != nil {
+			return &boardRebootUnconfirmedError{err: err}
+		}
+	}
+	return nil
+}
+
+func verifyBoardQualcommImage(ctx context.Context, p *boardFlashPlan, session boardQualcommSession, out io.Writer) error {
 	verified := false
 	if p.options.deviceDigest {
 		if device, ok := session.(interface {
@@ -234,16 +286,7 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 			return fmt.Errorf("image was written but readback could not be verified: %w; no reset was requested", err)
 		}
 		if hex.EncodeToString(hash.Sum(nil)) != p.imageHash {
-			return errors.New("image readback does not match; no reset was requested")
-		}
-	}
-	if p.options.reboot {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("image readback verified; no reset was requested: %w", err)
-		}
-		fmt.Fprintln(out, "Readback verified. Requesting normal reboot (--reboot)...")
-		if err := session.Reset(ctx); err != nil {
-			return &boardRebootUnconfirmedError{err: err}
+			return fmt.Errorf("%w; no reset was requested", errBoardImageMismatch)
 		}
 	}
 	return nil
@@ -270,7 +313,7 @@ func verifyQualcommRangeDigests(ctx context.Context, p *boardFlashPlan, digest f
 			return err
 		}
 		if !bytes.Equal(actual[:], expected.Sum(nil)) {
-			return fmt.Errorf("SHA-256 mismatch at sector %d", p.selected.StartSector+offset)
+			return fmt.Errorf("%w: SHA-256 mismatch at sector %d", errBoardImageMismatch, p.selected.StartSector+offset)
 		}
 		offset += count
 	}

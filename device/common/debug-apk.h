@@ -26,7 +26,9 @@ static inline int diamond_debug_apk_check(int fd, const char *entry)
     struct stat st;
     const char *extension = strrchr(entry, '.');
     unsigned char zip[4];
-    if (!extension || strcasecmp(extension, ".apk")) { errno = ENOEXEC; return -1; }
+    if (!extension || (strcasecmp(extension, ".apk") && strcasecmp(extension, ".apkm"))) {
+        errno = ENOEXEC; return -1;
+    }
     if (fstat(fd, &st)) return -1;
     if (!S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 022) ||
         st.st_size <= 22 || st.st_size > 512LL * 1024 * 1024 ||

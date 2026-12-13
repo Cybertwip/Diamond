@@ -13,6 +13,17 @@ debug_dir() {
         [ "$("$BB" stat -c '%u:%a' "$1")" = "0:$2" ]
 }
 
+debug_files_dir() {
+    # Early builds created files with 0770. The Pixi bridge requires a
+    # root-owned, private directory and otherwise serves diagnostics only.
+    files_dir=$DEBUG_STORE/files
+    if [ ! -L "$files_dir" ] && [ -d "$files_dir" ] &&
+       [ "$("$BB" stat -c '%u:%g:%a' "$files_dir")" = 0:0:770 ]; then
+        "$BB" chmod 700 "$files_dir" || return 1
+    fi
+    debug_dir "$files_dir" 700
+}
+
 debug_prepare_store() {
     [ "$("$BB" cat "$RUN/diamond-storage-kind" 2>/dev/null)" = emmc ] || return 1
     disk=$("$BB" cat "$RUN/diamond-data/volume-device" 2>/dev/null) || return 1
@@ -26,7 +37,7 @@ debug_prepare_store() {
     [ "$("$BB" stat -c '%u:%a' "$RUN/diamond-data/system")" = 0:700 ] &&
         debug_dir "$DEBUG_STORE" 700 &&
         debug_dir "$DEBUG_STORE/apps" 755 &&
-        debug_dir "$DEBUG_STORE/files" 770 &&
+        debug_files_dir &&
         debug_dir "$DEBUG_STORE/paired-hosts" 700 &&
         publish "$DEBUG_RUN/persistent" enabled
 }

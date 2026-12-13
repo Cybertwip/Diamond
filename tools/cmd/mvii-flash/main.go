@@ -75,6 +75,7 @@ type config struct {
 	mtkRebootAfterVerify bool // Explicit board --reboot: final range readback precedes normal-boot FINISH.
 	mtkBoardSkipPreRead  bool // Skip resume comparison, not post-write verification.
 	mtkBoardContext      context.Context
+	mtkBoardPlan         *boardFlashPlan
 	mtkSessionConnect    func(config, mtkFeedPayloadImage) (*mtkSerialClient, mtkFeedHello, func(), error)
 	mtkBeforeBoardWrite  func(*mtkSerialClient, uint32) (uint32, error)
 	mtkFeedBootPreloader bool

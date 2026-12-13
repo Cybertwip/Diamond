@@ -297,7 +297,7 @@ def install_parts(paths: Paths, info: ApkInfo, parts: tuple[tuple[str, Path], ..
         restoring = offload.KEY in meta
         if debug_signer is not None:
             from .debug_install import check_existing
-            if check_existing(paths, info, debug_signer, meta, os.environ if env is None else env):
+            if check_existing(paths, info, debug_signer, meta, os.environ if env is None else env, parts):
                 return info
         if not restoring:
             check_signer(paths, info)

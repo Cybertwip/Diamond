@@ -114,7 +114,7 @@ static uint32_t le32(const unsigned char *p) { return le16(p) | (uint32_t)le16(p
 /* Sanity-check the transport type only. The isolated Android runtime still
  * owns parsing, signature/app identity policy, and installation. Do not
  * unpack or execute any guest content in the privileged USB process. */
-static int apk_application(int fd)
+static int apk_application(int fd, int bundle)
 {
     struct stat st;
     unsigned char local[4], tail[65557], c[46], name[19];
@@ -129,7 +129,7 @@ static int apk_application(int fd)
             !le16(e+6) && le16(e+8)==le16(e+10) && le16(e+10)<=16384) {
             uint64_t off=le32(e+16), end=off+le32(e+12);
             if (end>(uint64_t)tail_at+at) goto invalid;
-            int manifest=0;
+            int manifest=0, base=0;
             for (unsigned i=0;i<le16(e+10);i++) {
                 if (off+sizeof c>end || pread(fd,c,sizeof c,(off_t)off)!=sizeof c ||
                     memcmp(c,"PK\001\002",4)) goto invalid;
@@ -137,9 +137,11 @@ static int apk_application(int fd)
                 if (next>end) goto invalid;
                 if (le16(c+28)==sizeof name && pread(fd,name,sizeof name,(off_t)(off+sizeof c))==sizeof name &&
                     !memcmp(name,"AndroidManifest.xml",sizeof name)) manifest++;
+                if (le16(c+28)==8 && pread(fd,name,8,(off_t)(off+sizeof c))==8 &&
+                    !memcmp(name,"base.apk",8)) base++;
                 off=next;
             }
-            if (manifest==1 && off==end) return 0;
+            if (off==end && (bundle ? (base==1 && !manifest) : manifest==1)) return 0;
             goto invalid;
         }
         if (!at) break;
@@ -168,7 +170,8 @@ static int application_kind(const char *name,enum debug_app_kind kind,int fd)
 {
     if (kind==DEBUG_APP_LINUX) return arm_application(fd);
     const char *extension=strrchr(name,'.');
-    if (extension && kind==DEBUG_APP_APK && !strcasecmp(extension,".apk")) return apk_application(fd);
+    if (extension && kind==DEBUG_APP_APK && !strcasecmp(extension,".apk")) return apk_application(fd,0);
+    if (extension && kind==DEBUG_APP_APK && !strcasecmp(extension,".apkm")) return apk_application(fd,1);
     if (extension && kind==DEBUG_APP_WINDOWS && !strcasecmp(extension,".exe")) return windows_application(fd);
     errno=ENOEXEC; return -1;
 }

@@ -5,6 +5,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zipfile
 
 import pytest
 
@@ -37,15 +38,17 @@ def identities(tmp_path_factory):
     return result
 
 
-def _signed_apk(path, identity, package=PKG, content=b"hello from Diamond"):
+def _signed_apk(path, identity, package=PKG, content=b"hello from Diamond", *,
+                split=None, version=7, algorithm=0x0103):
     key, cert, pub = identity
-    make_apk(path, manifest=axml_manifest(package=package), files={"assets/fixture.txt": content})
+    make_apk(path, manifest=axml_manifest(package=package, split=split, version_code=version),
+             files={"assets/fixture.txt": content})
     data = path.read_bytes()
     eocd = data.rindex(b"PK\x05\x06")
     central = struct.unpack_from("<I", data, eocd + 16)[0]
     ranges = [(0, central), (central, eocd), (eocd, len(data))]
     digest = apksig._content_digest(data, ranges, (eocd, central), "sha256")
-    algo = struct.pack("<I", 0x0103)  # RSA PKCS#1 v1.5 with SHA-256
+    algo = struct.pack("<I", algorithm)
     signed_data = _lp(_lp(algo + _lp(digest))) + _lp(_lp(cert)) + _lp(b"")
     signature = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key], input=signed_data,
                                check=True, capture_output=True).stdout
@@ -65,6 +68,63 @@ def debug_profile(box, monkeypatch):  # noqa: F811
     monkeypatch.setattr(debug_install, "APK", payload)
     box.env["DIAMOND_APK_ENVIRONMENT"] = "1"
     return payload, Paths.from_env(box.env)
+
+
+def test_apkm_verified_armv7_install_and_update(box, debug_profile, identities, monkeypatch):  # noqa: F811
+    payload, paths = debug_profile
+    monkeypatch.setattr(debug_install.splits.platform, "machine", lambda: "armv7l")
+    base = _signed_apk(box.tmp / "base.apk", identities[0])
+    other = _signed_apk(box.tmp / "arm64.apk", identities[0], split="config.arm64_v8a")
+    for content in (b"first", b"changed"):
+        arm = _signed_apk(box.tmp / "arm.apk", identities[0], split="config.armeabi_v7a", content=content)
+        with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr("info.json", '{"pname":"incorrect"}')
+            bundle.write(base, "base.apk")
+            bundle.write(other, "split_config.arm64_v8a.apk")
+            bundle.write(arm, "split_config.armeabi_v7a.apk")
+        assert main(["--diamond-debug-install"], env=box.env) == 0
+        assert paths.apk(PKG).read_bytes() == base.read_bytes()
+        assert paths.installed_splits(PKG) == [paths.splits_dir(PKG) / "config.armeabi_v7a.apk"]
+        assert paths.installed_splits(PKG)[0].read_bytes() == arm.read_bytes()
+        assert not box.record.exists()
+
+
+@pytest.mark.parametrize("invalid", ["wrong-signer", "wrong-version", "wrong-package", "corrupt", "missing-base"])
+def test_bad_apkm_never_replaces_base(box, debug_profile, identities, invalid):  # noqa: F811
+    payload, paths = debug_profile
+    _signed_apk(payload, identities[0])
+    assert main(["--diamond-debug-install"], env=box.env) == 0
+    old = paths.apk(PKG).read_bytes()
+    base = _signed_apk(box.tmp / "base.apk", identities[0], content=b"new")
+    part = _signed_apk(box.tmp / "lang.apk", identities[int(invalid == "wrong-signer")],
+                       split="config.en", version=8 if invalid == "wrong-version" else 7,
+                       package="org.other.app" if invalid == "wrong-package" else PKG)
+    with zipfile.ZipFile(payload, "w") as bundle:
+        if invalid != "missing-base":
+            bundle.write(base, "base.apk")
+        bundle.writestr("split_config.en.apk", b"bad" * 100 if invalid == "corrupt" else part.read_bytes())
+    assert main(["--diamond-debug-install"], env=box.env) != 0
+    assert paths.apk(PKG).read_bytes() == old
+    assert not paths.installed_splits(PKG)
+
+
+def test_dsa_v2_signature_and_content(tmp_path):
+    if not shutil.which("openssl"):
+        pytest.skip("OpenSSL is required to generate a DSA fixture")
+    key, params = tmp_path / "key", tmp_path / "params"
+    subprocess.run(["openssl", "genpkey", "-genparam", "-algorithm", "DSA", "-pkeyopt",
+                    "dsa_paramgen_bits:2048", "-out", params], check=True, capture_output=True)
+    subprocess.run(["openssl", "genpkey", "-paramfile", params, "-out", key], check=True, capture_output=True)
+    cert = subprocess.check_output(["openssl", "req", "-new", "-x509", "-key", key, "-subj", "/CN=DSA",
+                                   "-outform", "DER"])
+    pub = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
+    signed = _signed_apk(tmp_path / "app.apk", (key, cert, pub), algorithm=0x0301)
+    assert apksig.verify(signed).cert_sha256 in apksig.signers(signed)
+    data = bytearray(signed.read_bytes())
+    data[35] ^= 1
+    signed.write_bytes(data)
+    with pytest.raises(apksig.ApkError):
+        apksig.verify(signed)
 
 
 def test_signed_headless_install_and_real_launch_dispatch(box, debug_profile, identities, capsys):  # noqa: F811

@@ -24,6 +24,31 @@ func loadTestPlan(t *testing.T, dir, xmlText string) (*Plan, error) {
 	return LoadPlan([]string{path}, nil)
 }
 
+func TestProgramRangeBoundToOriginalPlan(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "boot.img"), make([]byte, 4096), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := loadTestPlan(t, dir, `<data><program filename="boot.img" start_sector="100" num_partition_sectors="8" physical_partition_number="0" SECTOR_SIZE_IN_BYTES="512"/></data>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range [][2]uint64{{1, 512}, {0, 0}, {0, 1}, {512, 4096}, {4096, 512}, {512, ^uint64(0) - 511}} {
+		if _, err := p.ProgramRange(r[0], r[1]); err == nil {
+			t.Fatalf("accepted %v", r)
+		}
+	}
+	sub, err := p.ProgramRange(1024, 1536)
+	if err != nil || sub.Validate() != nil || sub.TotalBytes != 1536 || sub.Operations[0].StartSector != "102" ||
+		sub.Operations[0].FileOffset != 1024 || sub.Operations[0].NumSectors != 3 {
+		t.Fatal(sub, err)
+	}
+	sub.Operations[0].StartSector = "101"
+	if sub.Validate() == nil || p.Validate() != nil {
+		t.Fatal("derived plan did not have an independent seal")
+	}
+}
+
 func TestPreflightRejectsMissingOversizeOverflowAndUnknownCommands(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "boot.img"), bytes.Repeat([]byte{1}, 513), 0600); err != nil {

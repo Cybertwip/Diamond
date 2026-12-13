@@ -78,8 +78,8 @@ static int snapshot(const char *command, int app_storage)
     if (!strcmp(command, "capabilities")) {
         if (!app_storage) return snprintf(reply,sizeof reply,"pair-v1 identity-v1 flash-diagnostics\n");
         return snprintf(reply,sizeof reply,
-            "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1 typed-apps-v1%s%s\n",
-            debug_guest_ready(DEBUG_APP_APK) ? " apk-install-v1" : "",
+            "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1 typed-apps-v1 apkm-v1%s%s\n",
+            debug_guest_ready(DEBUG_APP_APK) ? " apk-install-v1 apkm-install-v1" : "",
             debug_guest_ready(DEBUG_APP_WINDOWS) ? " windows-runtime-v1" : "");
     }
     if (!strcmp(command,"identity")) {

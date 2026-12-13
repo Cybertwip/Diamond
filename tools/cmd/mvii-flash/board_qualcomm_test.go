@@ -81,6 +81,9 @@ func (s *boardFakeSession) Read(_ context.Context, lun uint32, start, count, sec
 		data = s.fixture.primary
 	case s.fixture.release.Layout.Backup.StartSector:
 		data = s.fixture.backup
+	case s.fixture.release.Images["apps"].StartSector + s.fixture.release.Images["apps"].PartitionSectors - 1:
+		// The small legacy fixture has an occupied, one-sector metadata area.
+		data = bytes.Repeat([]byte{0x4a}, 512)
 	default:
 		if s.readbackError {
 			return errors.New("readback failed")
@@ -123,7 +126,11 @@ func TestBoardQualcommGeneratedPlanGPTAndReadback(t *testing.T) {
 			if err := verifyAndWriteBoardQualcomm(context.Background(), p, session, &out); err != nil {
 				t.Fatal(err)
 			}
-			if session.writes != 1 || session.reads != 3 || len(session.plan.Operations) != 1 {
+			reads := 3
+			if action == "apps" {
+				reads++ // one hash list lookup, preserve the occupied sector
+			}
+			if session.writes != 1 || session.reads != reads || len(session.plan.Operations) != 1 {
 				t.Fatal(session.writes, session.reads, session.plan)
 			}
 			op := session.plan.Operations[0]

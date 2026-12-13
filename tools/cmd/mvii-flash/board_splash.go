@@ -230,7 +230,7 @@ func prepareJ36SplashWrite(ctx context.Context, p *boardFlashPlan, client *mtkSe
 	if err := validateJ36SplashPartitions(parts); err != nil {
 		return seq, err
 	}
-	_, err = saveBoardSplashBackup(ctx, p, out, func(w io.Writer) error {
+	backup, err := saveBoardSplashBackup(ctx, p, out, func(w io.Writer) error {
 		for offset := uint64(0); offset < p.capacity; offset += 64 * 1024 {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -251,7 +251,10 @@ func prepareJ36SplashWrite(ctx context.Context, p *boardFlashPlan, client *mtkSe
 		}
 		return nil
 	})
-	return seq, err
+	if err != nil {
+		return seq, err
+	}
+	return seq, p.hashSplashBackup(backup)
 }
 
 func prepareAlcatelSplashWrite(ctx context.Context, p *boardFlashPlan, session boardQualcommSession, out io.Writer) error {
@@ -275,7 +278,10 @@ func prepareAlcatelSplashWrite(ctx context.Context, p *boardFlashPlan, session b
 	if err := validateAlcatelSplashBackup(backup); err != nil {
 		return fmt.Errorf("original backup retained at %s; no image write requested: %w", backup, err)
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return p.hashSplashBackup(backup)
 }
 
 func validateAlcatelSplashBackup(path string) error {

@@ -57,24 +57,32 @@ func valid(m Manifest) bool {
 	return m.Size > 0 && m.Size <= 2*1024*1024*1024 && uint64(len(m.Blocks)) == (m.Size+BlockBytes-1)/BlockBytes
 }
 
-// Compare accepts only a caller-verified local baseline. A nil baseline yields
-// a conservative full-image plan; no block is skipped on the basis of a cache.
-// This package cannot authenticate a baseline or authorize device operations.
+// Compare requires identical geometry for callers comparing fixed-size images.
 func Compare(desired Manifest, baseline *Manifest) (Plan, error) {
+	if baseline != nil && baseline.Size != desired.Size {
+		return Plan{}, errors.New("baseline geometry differs")
+	}
+	return CompareUpdate(desired, baseline)
+}
+
+// CompareUpdate also handles growing or shrinking images. Only equal-length
+// blocks at the same offset can match. A nil baseline selects the full image.
+// The caller must independently verify storage before accepting the result.
+func CompareUpdate(desired Manifest, baseline *Manifest) (Plan, error) {
 	var p Plan
 	if !valid(desired) {
 		return p, errors.New("invalid desired manifest")
 	}
 	if baseline != nil {
-		if !valid(*baseline) || baseline.Size != desired.Size {
-			return p, errors.New("baseline geometry differs")
+		if !valid(*baseline) {
+			return p, errors.New("invalid baseline manifest")
 		}
 		p.BaselineKnown = true
 	}
 	for i, digest := range desired.Blocks {
 		offset := uint64(i) * BlockBytes
 		length := min(uint64(BlockBytes), desired.Size-offset)
-		if baseline != nil && baseline.Blocks[i] == digest {
+		if baseline != nil && offset < baseline.Size && length == min(uint64(BlockBytes), baseline.Size-offset) && baseline.Blocks[i] == digest {
 			p.UnchangedBytes += length
 			continue
 		}
@@ -86,7 +94,7 @@ func Compare(desired Manifest, baseline *Manifest) (Plan, error) {
 			p.Ranges = append(p.Ranges, Range{offset, length})
 		}
 	}
-	if baseline != nil && p.Bytes == 0 && baseline.Digest != desired.Digest {
+	if baseline != nil && baseline.Size == desired.Size && (p.Bytes == 0) != (baseline.Digest == desired.Digest) {
 		return Plan{}, errors.New("inconsistent whole-image digest")
 	}
 	return p, nil

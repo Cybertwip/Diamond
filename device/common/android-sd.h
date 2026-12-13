@@ -17,7 +17,7 @@
 /* Only actual SD cards, never eMMC, loop devices or the RAM fallback.
  * This runs in an already private mount namespace, before dropping uid.
  * Use an existing writable ext4 mount if available. Otherwise mount the
- * single unambiguous SD partition privately; never format or repair media. */
+ * single unambiguous SD volume privately. Never format or repair media. */
 static bool diamond_sd_device(dev_t dev) {
     char path[PATH_MAX], real[PATH_MAX], type[8];
     snprintf(path,sizeof path,"/sys/dev/block/%u:%u",major(dev),minor(dev));
@@ -77,20 +77,37 @@ static int diamond_sd_mounted_root(void) {
     return fd;
 }
 
+/* A whole-card filesystem has no partition node. Never try the parent of
+ * a partitioned card, even when its partitions are busy or inaccessible. */
+static bool diamond_sd_whole_volume(const char *name) {
+    char path[PATH_MAX];
+    if(snprintf(path,sizeof path,"/sys/class/block/%s",name)>=(int)sizeof path)return false;
+    DIR *dir=opendir(path);
+    if(!dir)return false;
+    const size_t len=strlen(name);
+    struct dirent *entry;
+    errno=0;
+    while((entry=readdir(dir))) {
+        if(!strncmp(entry->d_name,name,len)&&entry->d_name[len]=='p')break;
+    }
+    bool whole=!entry&&!errno;
+    closedir(dir);
+    return whole;
+}
+
 static int diamond_sd_unmounted_root(const char *mountpoint) {
     DIR *dir=opendir("/sys/class/block");if(!dir)return -1;
     struct dirent *entry;char candidate[PATH_MAX]="";unsigned count=0;
     while((entry=readdir(dir))) {
         if(strncmp(entry->d_name,"mmcblk",6))continue;
-        /* The whole card may coexist with its partitions. Prefer partition
-         * nodes; a partitionless SD is supported when already mounted. */
         const char *n=entry->d_name+6;
         if(*n<'0'||*n>'9')continue;
         while(*n>='0'&&*n<='9')n++;
-        if(*n!='p')continue;
-        n++;if(*n<'0'||*n>'9')continue;
-        while(*n>='0'&&*n<='9')n++;
-        if(*n)continue;
+        if(*n) {
+            if(*n++!='p'||*n<'0'||*n>'9')continue;
+            while(*n>='0'&&*n<='9')n++;
+            if(*n)continue;
+        } else if(!diamond_sd_whole_volume(entry->d_name))continue;
         char path[PATH_MAX];struct stat st;
         if(snprintf(path,sizeof path,"/dev/%s",entry->d_name)>=(int)sizeof path||
            stat(path,&st)||!S_ISBLK(st.st_mode)||!diamond_sd_device(st.st_rdev)||

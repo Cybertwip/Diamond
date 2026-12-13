@@ -2526,10 +2526,6 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 		return err
 	}
 	defer source.Close()
-	sessions := planFeedSessions(transferLength, sessionLimit)
-	fmt.Printf("Large image: streaming 0x%x bytes as %d MVIIFlash transactions of up to 0x%x; USB stays connected between transactions.\n",
-		transferLength, len(sessions), sessionLimit)
-
 	var client *mtkSerialClient
 	var stopInterruptReset func()
 	seq := uint32(1)
@@ -2586,6 +2582,42 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 		return nil
 	}
 
+	if p := cfg.mtkBoardPlan; p != nil {
+		if !cfg.mtkNoWriteRetry || !cfg.mtkFeedNoReset || !cfg.mtkFeedResume || cfg.mtkBoardContext == nil ||
+			extraFlags != 0 || emmcPart != mtkLegacyEMMCPartUser || targetOffset != p.selected.StartSector*512 ||
+			p.bytes != readSize || readSize != transferLength || p.image != image {
+			return errors.New("board image or verified write policy differs from the selected plan")
+		}
+		// The live EBR or PMT checks and any required backup precede planning.
+		if err := ensureSession(); err != nil {
+			return err
+		}
+		update, err := p.planUpdate(os.Stdout, func(slot boardHashSlot) ([]byte, error) {
+			if slot.length > mtkFeedDefaultChunkSize {
+				return nil, errors.New("hash list exceeds one MVIIFlash READ")
+			}
+			data, next, err := client.readMTKFeedBytes(seq, slot.sector*512, uint32(slot.length), emmcPart, "Diamond hash list")
+			seq = next
+			return data, err
+		})
+		if err != nil {
+			return err
+		}
+		if update.slot.length != 0 {
+			return client.flashBoardUpdate(&seq, cfg, source, update, chunkSize, sessionLimit)
+		}
+		// Full slots and foreign tails retain bounded write/readback and
+		// verified reboot. A J36 splash fits in one hash block, already read
+		// during the mandatory UBOOT backup.
+		if update.Bytes == 0 && !cfg.mtkRebootAfterVerify {
+			return nil
+		}
+		cfg.mtkBoardSkipPreRead = true
+	}
+
+	sessions := planFeedSessions(transferLength, sessionLimit)
+	fmt.Printf("Streaming 0x%x bytes as %d MVIIFlash transactions of up to 0x%x; USB stays connected between transactions.\n",
+		transferLength, len(sessions), sessionLimit)
 	for i, session := range sessions {
 		final := i == len(sessions)-1
 		// Legacy callers may retry a transaction. A normal board write has one
@@ -2663,6 +2695,52 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 	return nil
 }
 
+func (c *mtkSerialClient) flashBoardUpdate(seq *uint32, cfg config, source *os.File, update boardUpdate, chunkSize int, limit uint64) error {
+	p, ctx := cfg.mtkBoardPlan, cfg.mtkBoardContext
+	const part = mtkLegacyEMMCPartUser
+	base := p.selected.StartSector * 512
+	writeAndVerify := func() error {
+		var sessions []feedSession
+		for _, r := range update.Ranges {
+			for _, session := range planFeedSessions(r.Length, limit) {
+				session.Start += r.Offset
+				sessions = append(sessions, session)
+			}
+		}
+		for i, session := range sessions {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := feedPayloadMTKSerialSession(c, seq, cfg, source, p.bytes, base, session, part, chunkSize, 0, i+1, len(sessions), false); err != nil {
+				return fmt.Errorf("flash incomplete at eMMC offset 0x%x: %w", base+session.Start, err)
+			}
+		}
+		fmt.Println("Verifying the complete image in one sequential readback pass...")
+		matched, err := c.matchMTKFeedRange(seq, source, p.bytes, base, feedSession{Length: p.bytes}, part, chunkSize)
+		if err != nil {
+			return err
+		}
+		if !matched {
+			return errBoardImageMismatch
+		}
+		return nil
+	}
+	writeList := func(file *os.File, length uint64, final bool) error {
+		sessions := planFeedSessions(length, limit)
+		for i, session := range sessions {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := feedPayloadMTKSerialSession(c, seq, cfg, file, length, update.slot.sector*512, session, part, chunkSize,
+				0, i+1, len(sessions), final && i == len(sessions)-1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return update.apply(ctx, p, os.Stdout, writeAndVerify, writeList)
+}
+
 // matchMTKFeedRange compares the actual eMMC contents against the same padded
 // file bytes used by the writer. A successful match is safe across process
 // restarts and does not depend on a previous run's progress log.
@@ -2682,7 +2760,7 @@ func (c *mtkSerialClient) matchMTKFeedRange(seq *uint32, src io.ReaderAt, readSi
 				return false, err
 			}
 		}
-		got, next, err := c.readMTKFeedBytes(*seq, targetOffset+pos, uint32(count), part, "BOOTIMG verification")
+		got, next, err := c.readMTKFeedBytes(*seq, targetOffset+pos, uint32(count), part, "image verification")
 		*seq = next
 		if err != nil {
 			return false, err

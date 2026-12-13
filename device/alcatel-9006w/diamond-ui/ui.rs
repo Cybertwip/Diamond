@@ -1325,9 +1325,9 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             };
             if !presented {
                 let message=app.app_error.clone().or_else(||app.session.as_ref().and_then(|session|session.error.clone()));
-                if message.is_some() {
+                if let Some(reason)=message {
                     screen.text_case(40,TITLE_HEIGHT+65,"Application could not continue",2,0xe1f1eb);
-                    wrapped(screen,40,TITLE_HEIGHT+110,"The application did not start or stopped unexpectedly. Go back or try again.",2,w-80,0xdfc0ac);
+                    wrapped(screen,40,TITLE_HEIGHT+110,&reason,2,w-80,0xdfc0ac);
                     if app.session.is_none() {button(screen,app,Rect{x:40,y:h-105,w:170,h:50},"Try again",Action::Retry,true);}
                 } else if app.preview {
                     screen.text_case(40,TITLE_HEIGHT+65,"Application preview",2,0xe1f1eb);
