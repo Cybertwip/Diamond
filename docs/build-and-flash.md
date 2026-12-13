@@ -4,7 +4,9 @@ The firmware targets are the **J36 Ultra (MT6592)** and **Alcatel OneTouch Pixi 
 
 ## Build
 
-Use macOS with Multipass, or Linux with the required [build tools](../device/common/build.py). The host flash tool needs Go 1.23+, Python 3, `pkg-config` and libusb development files. On macOS, the builder uses the `diamond` Multipass VM by default; set `DIAMOND_VM` to use a different instance. Keep your existing J36 update key (`J36_UPDATE_KEY`) and custom ARMhf sysroot (`J36_ARM_SYSROOT`) if you configured them.
+Use macOS with Multipass, or Linux with the required [build tools](../device/common/build.py). The host flash tool needs Go 1.23+, Python 3, `pkg-config` and libusb development files. Keep your existing J36 update key (`J36_UPDATE_KEY`) and custom ARMhf sysroot (`J36_ARM_SYSROOT`) if you configured them.
+
+On macOS, the builder uses the `diamond` Multipass VM by default. Set `DIAMOND_VM` to reuse an instance with a different name. The builder waits for the Multipass service and, before creating a VM, the Ubuntu 24.04 image catalog. After startup it waits for the guest to accept commands before transferring files. This can take several minutes on the first run.
 
 Keep the same Multipass VM between builds. The first build fills the cache; later builds can reuse the Debian runtime packages, the Android base libraries, and a completed ART build when their inputs are unchanged. A new source-transfer ID does not reset these caches. Look for `Reusing Android base checkpoint`, `Reusing Android art checkpoint`, or `Reusing extracted Debian runtime packages` in the build output.
 
@@ -17,7 +19,7 @@ make j36-ultra      # J36 Ultra
 make alcatel-pixi7  # Pixi 7 / 9006W
 ```
 
-For the default ARM32 build, packages land in `build/package/arm/<board>/` and reports in `build/reports/arm/<board>/`. Use matching images from one successful build.
+For the default ARM32 build, packages land in `build/package/arm/<board>/` and reports in `build/reports/arm/<board>/`. Use `boot.img` and `diamond-apps.img` from the same build. The flash tool also accepts earlier packages with their original filenames. Keep those packages intact so the filenames and checksums match the manifest.
 
 ## Install
 
