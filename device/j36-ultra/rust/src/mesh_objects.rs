@@ -89,6 +89,23 @@ fn disc(m: &mut Model, center: Point, sectors: usize, profile: &[(f32,f32,f32,u3
     });
 }
 
+pub(super) fn books(m: &mut Model) {
+    let leather=[0x3b211c,0xb76845,0x8b432d];
+    let gilt=[0x926638,0xffdb90,0xe7ad56];
+    panel(m,[0.,0.,-2.9],[9.,11.35,0.65],1.1,leather);
+    panel(m,[0.,0.,0.],[8.45,10.9,2.42],0.74,[0xac9279,0xe1cdad,0xffebc5]);
+    panel(m,[0.,0.,2.8],[9.,11.35,0.65],1.1,leather);
+    panel(m,[-7.9,0.,0.],[1.4,11.35,3.6],1.04,leather);
+    for y in [-8.,-6.5,6.5,8.] {
+        panel(m,[-7.9,y,0.],[1.5,0.3,3.78],0.2,gilt);
+    }
+    for y in [-7.8,7.8] {
+        panel(m,[1.,y,3.48],[5.2,0.18,0.15],0.12,gilt);
+    }
+    slab(m,&[[0.,4.8],[-4.5,0.],[0.,-4.8],[4.5,0.]],[1.,0.,3.55],0.25,0.17,gilt);
+    panel(m,[4.1,10.4,0.5],[1.4,2.5,0.28],0.18,[0x113632,0x40978a,0x28796f]);
+}
+
 pub(super) fn neogeo(m: &mut Model) {
     // Enamel coin with the two offset faces from the NeoGeo mark.
     let gold = 0xffc900;

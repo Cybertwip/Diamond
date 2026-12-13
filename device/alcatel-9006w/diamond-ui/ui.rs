@@ -597,7 +597,7 @@ impl App {
             0=>self.open_files(FileKind::Games),1=>self.open_files(FileKind::Media),
             2=>self.open_files(FileKind::Storage),
             3=>{self.setting_selected=0;self.settings_scroll=0;self.settings_touch_active=false;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),7=>self.launch("android",None,width,height),8=>self.launch("box86",None,width,height),9=>self.launch("camera",None,width,height),
-            10=>self.launch("neogeo",None,width,height),
+            10=>self.launch("neogeo",None,width,height),11=>self.launch("books",None,width,height),
             _=>{},
         }
     }
@@ -1084,7 +1084,7 @@ fn page_title(page:Page)->&'static str {
         Page::Home=>"HOME",Page::Recent=>"RECENT APPS",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",Page::DateTime=>"DATE / TIME",
         Page::Edl=>if J13 {"Actions ADFU"} else {"Qualcomm EDL"},Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA",Page::Files(FileKind::Storage)=>"STORAGE",
-        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android","box86"=>"Windows","camera"=>"Camera","neogeo"=>"NeoGeo","usb-debug"=>"USB Debug",_=>"Application"},
+        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android","box86"=>"Windows","camera"=>"Camera","neogeo"=>"NeoGeo","books"=>"Books","usb-debug"=>"USB Debug",_=>"Application"},
     }
 }
 
@@ -2980,9 +2980,9 @@ mod tests {
                 }
                 assert!(!app.hits.iter().any(|hit|hit.action==Action::Power&&hit.rect.y<TITLE_HEIGHT),"no topbar Power button");
                 if page==Page::Home {
-                    assert_eq!(TILE_COUNT,11);
+                    assert_eq!(TILE_COUNT,12);
                     assert_eq!(&app.tiles()[..2], &[0,10]);
-                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","Android","Windows","CAMERA","NeoGeo"]);
+                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","Android","Windows","CAMERA","NeoGeo","Books"]);
                     assert!(!app.hits.iter().any(|hit|hit.action==Action::Open));
                 }else if page!=Page::Edl {assert!(!app.hits.iter().any(|hit|hit.action==Action::Back),"{page:?}: Back is a gesture");}
                 if page==Page::Power {
@@ -3009,7 +3009,7 @@ mod tests {
     fn home_entries_activate_the_matching_application_or_page(){
         let pages=[Page::Files(FileKind::Games),Page::Files(FileKind::Media),
             Page::Files(FileKind::Storage),Page::Settings,Page::Application("xbox"),
-            Page::Application("alice"),Page::Application("phone"),Page::Application("android"),Page::Application("box86"),Page::Application("camera"),Page::Application("neogeo")];
+            Page::Application("alice"),Page::Application("phone"),Page::Application("android"),Page::Application("box86"),Page::Application("camera"),Page::Application("neogeo"),Page::Application("books")];
         for (index,page) in pages.into_iter().enumerate(){
             let mut app=App::new(true,Rotation::R90);
             app.selected=index;app.activate(1024,600);
@@ -3024,8 +3024,8 @@ mod tests {
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
         app.phone_capable=false;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
-        assert_eq!(app.tiles(), &[0,10,1,2,3,4,7,8,9]);
-        app.selected=7;app.carousel=6.;render(&mut screen,&mut app,&assets,0.,0.);
+        assert_eq!(app.tiles(), &[0,10,1,11,2,3,4,7,8,9]);
+        app.selected=7;app.carousel=app.selected_slot() as f32;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(app.hits.iter().any(|hit|hit.action==Action::Activate(7)&&hit.rect.contains(320,220)));
         let(tx,_rx)=mpsc::channel();
         for action in [Action::Activate(5),Action::Activate(6),Action::Launch("alice"),Action::Launch("phone")] {
@@ -3109,8 +3109,8 @@ mod tests {
         screen.text(24,49,page_title(page),2,0xb7c4d9);
         match page {
             Page::Home=>{
-                for (slot,&i) in [0,10,1,2,3,4,7,8,9].iter().enumerate() {
-                    let(x,y,width,height)=home_scene::bounds(w,h,slot,app.carousel,9);
+                for (slot,&i) in [0,10,1,11,2,3,4,7,8,9].iter().enumerate() {
+                    let(x,y,width,height)=home_scene::bounds(w,h,slot,app.carousel,10);
                     home_scene::tile(screen,&assets.models[i],(x,y,width,height),
                         app.angles[i],app.focus[i],ICONS[i],view::HOME_LABELS[i],if matches!(ICONS[i],Icon::Storage){"STANDARD MODE"}else{""});
                 }

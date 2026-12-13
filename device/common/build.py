@@ -43,7 +43,7 @@ VM_ARM64_DEPENDENCIES = ("gcc-aarch64-linux-gnu", "libc6-dev-arm64-cross", "squa
 VM_DEPENDENCIES = ("build-essential", "python3", "git", "ca-certificates", "curl", "bc", "bison",
                    "flex", "libssl-dev", "libelf-dev", "libyaml-dev", "bzip2", "xz-utils", "gzip", "cpio", "ccache",
                    "device-tree-compiler", "gcc-arm-linux-gnueabihf", "g++-arm-linux-gnueabihf",
-                   "rsync", "zstd", "lz4", "kmod", "e2fsprogs", "dosfstools", "cmake",
+                   "rsync", "zstd", "lz4", "kmod", "e2fsprogs", "dosfstools", "mtools", "cmake",
                    "meson", "ninja-build", "pkg-config", "python3-mako", "python3-ply", "python3-jinja2",
                    "debian-archive-keyring", "clang", "libclang-dev", "patch", "dpkg-dev", "cryptsetup-bin", "mmdebstrap", "qemu-user-static", "binfmt-support", "libglib2.0-bin")
 
@@ -675,7 +675,7 @@ def prepare_alcatel_runtime(args):
 def source_archive(path, args, ota=None):
     selections = ([REPO / "device/common"] if args.target == "kernel-refresh" else
                   [REPO / "build-j36-ultra-dtb.sh", REPO / "device/common", REPO / "device/j36-ultra",
-                   REPO / "device/alcatel-9006w", REPO / "apps/openxcloud", REPO / "apps/neogeo",
+                   REPO / "device/alcatel-9006w", REPO / "apps/openxcloud", REPO / "apps/neogeo", REPO / "apps/books",
                    REPO / "apps" / BOX_TARGETS[getattr(args, "architecture", 32)].name, REPO / "apps/apk-starter",
                    REPO / "apps/android_translation_layer", REPO / "apps/art_standalone",
                    REPO / "apps/bionic_translation", REPO / "apps/libopensles-standalone",
@@ -852,7 +852,7 @@ def mac_build(args, destination, loader_id=None):
                     env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0"})
             if args.target == "apps":
                 run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
-                     "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo",
+                     "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo", REPO / "apps/books",
                     env={**os.environ, "GOOS": "linux", "GOARCH": "arm64" if args.architecture == 64 else "arm",
                          "GOARM": "7", "CGO_ENABLED": "0"})
             source_archive(local / "input.tar.gz", args, ota)

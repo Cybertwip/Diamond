@@ -47,7 +47,7 @@ static bool diamond_sd_is_mounted(dev_t dev) {
     free(line);fclose(fp);return found;
 }
 
-static int diamond_sd_mounted_root(void) {
+static int diamond_sd_find_mounted(bool reading) {
     FILE *fp=fopen("/proc/self/mountinfo","r");
     if(!fp) return -1;
     char *line=NULL;size_t size=0;int fd=-1;dev_t chosen=0;bool ambiguous=false;
@@ -57,9 +57,10 @@ static int diamond_sd_mounted_root(void) {
         if(!sep||sscanf(line,"%*u %*u %u:%u %4095s %4095s %255s",&ma,&mi,root,where,opts)!=5||
            sscanf(sep+3,"%31s %4095s %255s",fs,src,superopts)!=3) continue;
         dev_t dev=makedev(ma,mi);
-        if(strcmp(root,"/")||strcmp(fs,"ext4")||strncmp(src,"/dev/mmcblk",11)||
-           strncmp(opts,"rw",2)||(opts[2]&&opts[2]!=',')||
-           strncmp(superopts,"rw",2)||(superopts[2]&&superopts[2]!=',')||
+        if(strcmp(root,"/")||strncmp(src,"/dev/mmcblk",11)||
+           (reading ? (strcmp(fs,"ext4") && strcmp(fs,"vfat") && strcmp(fs,"exfat")) :
+            (strcmp(fs,"ext4")||strncmp(opts,"rw",2)||(opts[2]&&opts[2]!=',')||
+             strncmp(superopts,"rw",2)||(superopts[2]&&superopts[2]!=',')))||
            strchr(where,'\\')||!diamond_sd_device(dev)) continue;
         int test=open(where,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
         struct stat st;
@@ -76,6 +77,8 @@ static int diamond_sd_mounted_root(void) {
     if(fd<0) errno=ENODEV;
     return fd;
 }
+
+static int diamond_sd_mounted_root(void) { return diamond_sd_find_mounted(false); }
 
 /* A whole-card filesystem has no partition node. Never try the parent of
  * a partitioned card, even when its partitions are busy or inaccessible. */
@@ -95,7 +98,7 @@ static bool diamond_sd_whole_volume(const char *name) {
     return whole;
 }
 
-static int diamond_sd_unmounted_root(const char *mountpoint) {
+static int diamond_sd_mount_card(const char *mountpoint, bool reading) {
     DIR *dir=opendir("/sys/class/block");if(!dir)return -1;
     struct dirent *entry;char candidate[PATH_MAX]="";unsigned count=0;
     while((entry=readdir(dir))) {
@@ -116,7 +119,12 @@ static int diamond_sd_unmounted_root(const char *mountpoint) {
     }
     closedir(dir);
     if(count!=1){errno=count?EBUSY:ENODEV;return -1;}
-    if(mkdir(mountpoint,0700)||mount(candidate,mountpoint,"ext4",MS_NOSUID|MS_NODEV,NULL))return -1;
+    if(mkdir(mountpoint,0700))return -1;
+    unsigned long flags=MS_NOSUID|MS_NODEV;
+    if (reading) flags|=MS_RDONLY|MS_NOEXEC;
+    if(mount(candidate,mountpoint,"ext4",flags,NULL) &&
+       (!reading || (mount(candidate,mountpoint,"vfat",flags,"dmask=0022,fmask=0133") &&
+                     mount(candidate,mountpoint,"exfat",flags,"dmask=0022,fmask=0133"))))return -1;
     int fd=open(mountpoint,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     struct stat st;
     if(fd<0||fstat(fd,&st)||!diamond_sd_device(st.st_dev)){
@@ -124,6 +132,10 @@ static int diamond_sd_unmounted_root(const char *mountpoint) {
         umount(mountpoint);errno=ENODEV;return -1;
     }
     return fd;
+}
+
+static int diamond_sd_unmounted_root(const char *mountpoint) {
+    return diamond_sd_mount_card(mountpoint,false);
 }
 
 static int diamond_bind_sd_environment(const char *target,const char *scratch,uid_t owner,const char *name) {

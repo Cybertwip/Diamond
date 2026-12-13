@@ -2472,6 +2472,8 @@ fn app_label((path,args): &AppIdentity) -> String {
             Some("xbox") => "Xbox".to_owned(),
             Some("android") => "Android".to_owned(),
             Some("box86") => "Windows".to_owned(),
+            Some("neogeo") => args.get(1).map(|id|id.to_string_lossy().into_owned()).unwrap_or_else(||"NeoGeo".to_owned()),
+            Some("books") => "Books".to_owned(),
             Some("debug-app") => args.get(1).map(|id| id.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("library-game") => args.get(1).and_then(|p|p.file_name()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("browser") => "Firefox".to_owned(),
@@ -4411,12 +4413,12 @@ fn main() -> io::Result<()> {
                                 launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_tiles[home_selected]==7 {"android"} else {"box86"})]));
                             }
                         },
-                        9 | 10 => {
+                        9 | 10 | 11 => {
                             if std::env::var("DIAMOND_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
                             } else {
                                 screen.retire_gpu();
-                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_tiles[home_selected]==10 {"neogeo"} else {"camera"})]));
+                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(match home_tiles[home_selected] {10=>"neogeo",11=>"books",_=>"camera"})]));
                             }
                         },
                         _ => { settings_open = true; setting_row = 0; },

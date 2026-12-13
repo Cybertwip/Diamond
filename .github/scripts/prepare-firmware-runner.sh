@@ -31,7 +31,7 @@ sudo apt-get "${apt_sources[@]}" update -qq --no-list-cleanup
 sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_sources[@]}" install -y --no-install-recommends \
   arch-test autoconf automake bc binfmt-support bison build-essential bzip2 ca-certificates \
   ccache clang cmake cpio cryptsetup-bin curl debian-archive-keyring \
-  device-tree-compiler dosfstools dpkg-dev e2fsprogs fakeroot flex g++-arm-linux-gnueabihf \
+  device-tree-compiler dosfstools mtools dpkg-dev e2fsprogs fakeroot flex g++-arm-linux-gnueabihf \
   gcc-arm-linux-gnueabihf git gzip kmod libclang-dev libelf-dev libglib2.0-bin \
   libssl-dev libtool libusb-1.0-0-dev libyaml-dev lld llvm lz4 meson mmdebstrap \
   ninja-build openssl patch pkg-config python3 python3-jinja2 python3-mako \

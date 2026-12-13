@@ -357,14 +357,14 @@ mod tests {
                     .unwrap();
             }
         };
-        write_fat(6, 0x0fff_ffff);
+        write_fat(7, 0x0fff_ffff);
         let mut entry = [0; 32];
         entry[..11].copy_from_slice(b"VERIFY  BIN");
         entry[11] = 0x20;
-        entry[26] = 6;
+        entry[26] = 7;
         entry[28] = 4;
-        src.write_all_at(&entry, data + 160).unwrap();
-        src.write_all_at(b"test", data + 4 * cluster_bytes).unwrap();
+        src.write_all_at(&entry, data + 192).unwrap();
+        src.write_all_at(b"test", data + 5 * cluster_bytes).unwrap();
         let inode = src.metadata().unwrap().ino();
         write_fat(tail, 0x0fff_ffff);
         reserve_native_space(&path, target, size).unwrap();
@@ -388,13 +388,13 @@ mod tests {
             .unwrap();
         src.write_all_at(b"test", data + (file_cluster - 2) * cluster_bytes)
             .unwrap();
-        src.write_all_at(&[0; 32], data + 160).unwrap();
+        src.write_all_at(&[0; 32], data + 192).unwrap();
         src.write_all_at(&(dir_cluster as u16).to_le_bytes(), data + 64 + 26)
             .unwrap();
         src.write_all_at(&((dir_cluster >> 16) as u16).to_le_bytes(), data + 64 + 20)
             .unwrap();
         write_fat(4, 0);
-        write_fat(6, 0);
+        write_fat(7, 0);
         write_fat(dir_cluster, 0x0fff_ffff);
         write_fat(file_cluster, 0x0fff_ffff);
         src.write_all_at(&[1], base + 65).unwrap();

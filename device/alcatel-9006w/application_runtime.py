@@ -37,7 +37,7 @@ ARCHIVE_KEYRING_SHA256 = "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f30
 RUNTIME_PACKAGES = (
     "dash", "ffmpeg", "xvfb", "x11-xkb-utils", "libgl1-mesa-dri", "e2fsprogs", "libblkid1",
     "libegl-mesa0", "libegl1", "libgbm1", "libgles2", "libglu1-mesa", "libglut3.12", "libxtst6", "libxdamage1", "libxkbcommon-x11-0",
-    "libnss3", "python3", "python3-tk", "python3-dbus", "python3-gi",
+    "libnss3", "python3", "python3-tk", "python3-pil", "python3-qrcode", "poppler-utils", "python3-dbus", "python3-gi",
     "modemmanager", "libqmi-utils", "dbus-daemon", "dbus-bin", "polkitd", "udev", "wpasupplicant", "iw", "iproute2",
     "dhcpcd-base", "qrtr-tools", "rmtfs", "alsa-utils", "alsa-ucm-conf", "chrony", "jitterentropy-rngd", "ca-certificates",
     "fonts-dejavu-core", "fontconfig", "libsdl2-2.0-0", "libmpg123-0t64", "libfreetype6",
@@ -53,6 +53,7 @@ SDK_PACKAGES = (
 )
 REQUIRED_ELF = (
     "usr/bin/Xvfb", "usr/bin/ffplay", "usr/bin/diamond-music", "usr/bin/diamond-video",
+    "usr/bin/pdfinfo", "usr/bin/pdftoppm",
     "usr/bin/openxcloud", "usr/bin/7zz", "usr/bin/diamond-app-input", "usr/bin/python3.13",
     "usr/bin/dbus-daemon", "usr/bin/dbus-uuidgen", "usr/bin/dbus-send", "usr/lib/polkit-1/polkitd",
     "usr/lib/systemd/systemd-udevd", "usr/bin/udevadm",
@@ -779,6 +780,10 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         else:
             require_arm_elf(neogeo, static=True)
         shutil.copyfile(REPO / "apps/neogeo/LICENSE", root / "opt/diamond/licenses/neogeo")
+        books = root / "opt/diamond/books"
+        books.mkdir(parents=True, exist_ok=True)
+        for module in ("reader.py", "library.py"):
+            shutil.copyfile(REPO / "apps/books" / module, books / module)
         camera = root / "opt/diamond/bin/diamond-camera.py"
         camera.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(HERE.parent / "common/diamond-camera.py", camera)
@@ -799,7 +804,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "supervisor_sha256": sha256(supervisor), "input_sha256": sha256(helper), "openxcloud": xcloud_report,
               "display": "private Xvfb/XTest; dashboard composites XWD below its landscape title bar",
               "rendering": "Private Xvfb software bridge. The boot image selects display hardware.",
-              "applications": ["NeoGeo", "openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)", "Box64 Apps (Linux i386 and x86-64)" if arm64 else "Box86 Apps (Linux i386)"],
+              "applications": ["Books", "NeoGeo", "openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)", "Box64 Apps (Linux i386 and x86-64)" if arm64 else "Box86 Apps (Linux i386)"],
               f"{profile.name}_payload_sha256": sha256(final / "usr/bin" / profile.name),
               "wine32_staged": windows and not arm64, "wow64_staged": windows and arm64,
               "windows": json.loads((final / "opt/diamond/wow64-debian-packages.json").read_text()) if windows and arm64 else None,

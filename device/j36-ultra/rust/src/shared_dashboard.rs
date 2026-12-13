@@ -122,12 +122,12 @@ fn settings_card(width: i32, y: i32, height: i32, index: usize, count: usize) ->
         else { (24 + left + 8, right) };
     Rect { x, y, w, h: height }
 }
-pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone, Icon::Games, Icon::Games, Icon::Camera, Icon::Games];
+pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone, Icon::Games, Icon::Games, Icon::Camera, Icon::Games, Icon::Media];
 pub const HOME_MESHES: [home_scene::HomeMesh; HOME_COUNT] = {
     use home_scene::HomeMesh::*;
-    [Games, Media, Storage, Settings, Xbox, Alice, Phone, Android, Windows, Camera, NeoGeo]
+    [Games, Media, Storage, Settings, Xbox, Alice, Phone, Android, Windows, Camera, NeoGeo, Books]
 };
-pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone", "Android", "Windows", "CAMERA", "NeoGeo"];
+pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone", "Android", "Windows", "CAMERA", "NeoGeo", "Books"];
 
 pub fn background(screen: &mut Screen, phase: f32) {
     let (w, h) = (screen.width as i32, screen.height as i32);
@@ -372,7 +372,7 @@ pub fn app_switcher(screen: &mut Screen, cards: &[String], selected: usize, touc
 
 /// Carousel positions are contiguous. Keep model, hit and launch IDs stable.
 pub fn home_tiles(has_modem: bool) -> &'static [usize] {
-    if has_modem { &[0,10,1,2,3,4,5,6,7,8,9] } else { &[0,10,1,2,3,4,7,8,9] }
+    if has_modem { &[0,10,1,11,2,3,4,5,6,7,8,9] } else { &[0,10,1,11,2,3,4,7,8,9] }
 }
 
 pub struct Home<'a> {

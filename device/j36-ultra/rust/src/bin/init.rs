@@ -793,16 +793,16 @@ fn format_share(file: &fs::File, bytes: u64) -> io::Result<()> {
     let base = u64::from(START)*512;
     file.write_all_at(&boot,base)?; file.write_all_at(&boot,base+6*512)?;
     let mut info=[0u8;512]; put32(&mut info,0,0x41615252); put32(&mut info,484,0x61417272);
-    put32(&mut info,488,clusters-4); put32(&mut info,492,6); put32(&mut info,508,0xaa550000);
+    put32(&mut info,488,clusters-5); put32(&mut info,492,7); put32(&mut info,508,0xaa550000);
     file.write_all_at(&info,base+512)?; file.write_all_at(&info,base+7*512)?;
     let mut first=[0u8;512]; put32(&mut first,0,0x0ffffff8); put32(&mut first,4,0xffffffff);
-    for cluster in 2..=5 { put32(&mut first,cluster*4,0x0fffffff); }
+    for cluster in 2..=6 { put32(&mut first,cluster*4,0x0fffffff); }
     for start in [RESERVED,RESERVED+fat] { file.write_all_at(&first,base+u64::from(start)*512)?; }
     let mut root=[0u8;512]; root[..11].copy_from_slice(SHARE_LABEL); root[11]=8; put16(&mut root,24,0x21);
     let data = base+u64::from(RESERVED+fat*2)*512;
-    for (i,name) in [b"GAMES      ", b"MEDIA      ", b"DOWNLO~1   "].iter().enumerate() {
+    for (i,name) in [b"GAMES      ", b"MEDIA      ", b"BOOKS      ", b"DOWNLO~1   "].iter().enumerate() {
         let mut offset = 32*(i+1);
-        if i == 2 {
+        if i == 3 {
             // FAT needs a long-name entry for the nine-character directory.
             let entry = &mut root[offset..offset+32];
             entry[0] = 0x41;
@@ -816,7 +816,7 @@ fn format_share(file: &fs::File, bytes: u64) -> io::Result<()> {
         }
         root[offset..offset+11].copy_from_slice(*name);
         root[offset+11] = 0x10;
-        if i < 2 { root[offset+12] = 0x08; }
+        if i < 3 { root[offset+12] = 0x08; }
         put16(&mut root,offset+16,0x21); put16(&mut root,offset+18,0x21); put16(&mut root,offset+24,0x21);
         put16(&mut root,offset+26,(i+3) as u16);
         let mut directory = vec![0u8; cluster as usize*512];
@@ -1038,7 +1038,7 @@ fn mount_local_share() -> io::Result<fs::File> {
     }
     // The local mount has exclusive ownership of the backing image.
     // Preserve existing files and only create missing public directories.
-    for dir in ["/share/games", "/share/media", "/share/downloads"] {
+    for dir in ["/share/games", "/share/media", "/share/books", "/share/downloads"] {
         if let Err(error) = fs::create_dir_all(dir) {
             eprintln!("Diamond: share directory {dir}: {error}");
         }

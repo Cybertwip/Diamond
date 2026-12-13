@@ -40,7 +40,7 @@ def source_key(bits, compiler, box_compiler):
              TABLET / "openxcloud-device-code.patch", J36 / "build-apps-image.py",
              J36 / "openxcloud-gl.patch", J36 / "openxcloud-handheld.patch", *LICENSES]
     files.extend(HERE / name for name in (
-        "android-sd.h", "camera-device.h", "neogeo.h", "debug-apk.h", "debug-guest-mount.h",
+        "android-sd.h", "camera-device.h", "neogeo.h", "books.h", "debug-apk.h", "debug-guest-mount.h",
         "debug-windows.h", "xbox-credentials.h", "win32_config.py", "openxcloud-profile.sh",
         "openxcloud-session-lifecycle.patch", "android-runtime-packages.txt", "stage-wine32.py",
         "diamond-camera.py", "debian_cache.py", "box_runtime.py", "prepare-sevenzip.py"))
@@ -56,7 +56,7 @@ def source_key(bits, compiler, box_compiler):
         "refresh": runtime.debian_cache.refresh_label(), "android": android["source_id"](),
         "files": {p.relative_to(ROOT).as_posix(): digest_file(p) for p in files},
         "trees": {p.relative_to(ROOT).as_posix(): fingerprint_tree(p, include) for p in (
-            HERE / "ota-client", TABLET / "applications", TABLET / "keys", ROOT / "apps/openxcloud", ROOT / "apps/neogeo",
+            HERE / "ota-client", TABLET / "applications", TABLET / "keys", ROOT / "apps/openxcloud", ROOT / "apps/neogeo", ROOT / "apps/books",
             ROOT / "apps" / runtime.box_runtime.TARGETS[bits].name)},
     })
 

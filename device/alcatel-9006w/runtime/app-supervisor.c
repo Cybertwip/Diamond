@@ -33,6 +33,7 @@
 #include <unistd.h>
 #include "../../common/xbox-credentials.h"
 #include "../../common/neogeo.h"
+#include "../../common/books.h"
 #include "../../common/camera-device.h"
 #include "../../common/debug-apk.h"
 #include "../../common/debug-windows.h"
@@ -244,7 +245,7 @@ static bool number(const char *text, unsigned *value) {
 }
 static bool supported_app(const char *id) {
     return !strcmp(id, "xbox") || !strcmp(id, "media") ||
-           !strcmp(id, "games") || !strcmp(id, "android") || !strcmp(id, "box86") || !strcmp(id, "phone") || !strcmp(id, "network") || !strcmp(id, "alice") || !strcmp(id,"camera") || !strcmp(id,"neogeo");
+           !strcmp(id, "games") || !strcmp(id, "android") || !strcmp(id, "box86") || !strcmp(id, "phone") || !strcmp(id, "network") || !strcmp(id, "alice") || !strcmp(id,"camera") || !strcmp(id,"neogeo") || !strcmp(id,"books");
 }
 static bool storage_ready(const char *path, uid_t owner) {
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -260,6 +261,7 @@ static bool storage_ready(const char *path, uid_t owner) {
 }
 static const char *neogeo_game;
 static bool neogeo_sd_ready;
+static bool books_app(void) { return !strcmp(app_id,"books"); }
 static bool neogeo_app(void) { return !strcmp(app_id,"neogeo"); }
 static bool camera_sd_ready;
 static bool camera_app(void) { return !strcmp(app_id,"camera"); }
@@ -410,7 +412,7 @@ static int shared_runtime(bool service) {
     if (lstat(RUNTIME, &st) || !S_ISDIR(st.st_mode)) return -1;
     if (unshare(CLONE_NEWNS | CLONE_NEWIPC) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) return -1;
     if (bind_mount(RUNTIME, RUNTIME, true)) return -1;
-    if ((!debug_id && !camera_app() && !neogeo_app() && (bind_mount("/run",RUNTIME "/run",false) || bind_mount("/sys",RUNTIME "/sys",true))) ||
+    if (((service || (!debug_id && !camera_app() && !neogeo_app() && !books_app())) && (bind_mount("/run",RUNTIME "/run",false) || bind_mount("/sys",RUNTIME "/sys",true))) ||
         mount("proc", RUNTIME "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) return -1;
     if (service) {
         if (bind_mount("/run/diamond-services/var", RUNTIME "/var", false) ||
@@ -419,7 +421,7 @@ static int shared_runtime(bool service) {
     } else {
         const char *home_source = native_app() ? "/run/diamond-data/native" : "/run/diamond-data/apps";
         const char *home_target = native_app() ? RUNTIME "/home/diamond" : RUNTIME "/home/diamond-app";
-        if (!debug_id && !camera_app() && !neogeo_app() && strcmp(app_id,"android") && strcmp(app_id,"box86") && (bind_mount(home_source, home_target, false) ||
+        if (!debug_id && !camera_app() && !neogeo_app() && !books_app() && strcmp(app_id,"android") && strcmp(app_id,"box86") && (bind_mount(home_source, home_target, false) ||
             bind_mount("/run/diamond-data/media", RUNTIME "/storage/Device", false))) return -1;
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false) ||
             bind_mount(SESSION "/scanout", RUNTIME "/tmp/scanout", false) ||
@@ -433,6 +435,12 @@ static int shared_runtime(bool service) {
         }
 #endif
         if (debug_id&&debug_mount()) return -1;
+        if (books_app()) {
+            books_card(RUNTIME "/tmp/books-sd", RUNTIME "/tmp/diamond-sd-mount");
+            books_volume("/run/diamond-usb-share", RUNTIME "/tmp/books-share", false, false);
+            books_volume("/run/diamond-data/media", RUNTIME "/tmp/books-device", false, true);
+            books_volume("/run/diamond-data/apps", RUNTIME "/tmp/books-state", true, true);
+        }
         if (neogeo_app()) {
             neogeo_sd_ready = !diamond_bind_sd_environment(RUNTIME "/tmp/diamond-neogeo",
                 RUNTIME "/tmp/diamond-sd-mount", APP_UID, "NeoGeo");
@@ -864,7 +872,7 @@ static int launch(void) {
     fprintf(stderr, "diamond-app: Xvfb initialized display %s (%ux%u)\n", display_name, width, height);
     char *iargv[] = {"/usr/bin/diamond-app-input", "--socket", "/tmp/bridge/input.sock",
                      "--ready", "/tmp/bridge/input-ready", "--width", w, "--height", h,
-                     (native_app() || camera_app() || (neogeo_app() && !neogeo_game) || debug_id || !strcmp(app_id,"android") || !strcmp(app_id,"box86")) ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
+                     (native_app() || camera_app() || books_app() || (neogeo_app() && !neogeo_game) || debug_id || !strcmp(app_id,"android") || !strcmp(app_id,"box86")) ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
     input = child(iargv, 0, false, "input bridge", INPUT_LOG, -1);
     deadline = now_ms() + 10000;
     while (!stop_requested && now_ms() < deadline && !ready_input(input)) {
@@ -906,7 +914,8 @@ static int launch(void) {
     char *android[] = {"/opt/diamond-apk/bin/apk-starter", NULL};
     char *box86[] = {"/opt/diamond-apk/bin/diamond-box86", NULL};
     char *neogeo[] = {"/usr/bin/neogeo", neogeo_game ? "--play" : NULL, (char *)neogeo_game, NULL};
-    char **command = neogeo_app() ? neogeo : camera_app() ? camera : !strcmp(app_id,"box86") ? box86 : !strcmp(app_id,"android") ? android : native_app() ? native :
+    char *books[] = {"/usr/bin/python3", "-B", "/opt/diamond/books/reader.py", NULL};
+    char **command = books_app() ? books : neogeo_app() ? neogeo : camera_app() ? camera : !strcmp(app_id,"box86") ? box86 : !strcmp(app_id,"android") ? android : native_app() ? native :
                      !strcmp(app_id, "xbox") ? xbox : !strcmp(app_id, "media") ? media : games;
     application = child(command, native_app() ? NATIVE_UID : APP_UID, true, app_id, NULL, -1);
     if (application < 0) { fail_message("Application process could not start: %s", strerror(errno)); goto cleanup; }

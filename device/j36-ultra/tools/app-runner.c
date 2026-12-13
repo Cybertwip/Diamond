@@ -42,6 +42,7 @@
 #include "video-scanout.h"
 #include "../../common/xbox-credentials.h"
 #include "../../common/neogeo.h"
+#include "../../common/books.h"
 #include "../../common/camera-device.h"
 #include "../../common/debug-apk.h"
 #include "../../common/debug-windows.h"
@@ -58,7 +59,8 @@ static bool notification_captured;
 static bool notification_changed;
 #include "media-controls.h"
 static int media_focus=PLAY_PAUSE;
-static bool camera_controls;
+static bool books;
+static bool dashboard_controls;
 static bool music_controls, media_paused;
 static uint64_t controls_until;
 static bool keyboard_open;
@@ -358,6 +360,11 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     }
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
     bool graphics_app = browser || xbox || android || box86 || neogeo || debug_app;
+    if (books) {
+        books_card(ROOT "/tmp/books-sd", ROOT "/tmp/diamond-sd-mount");
+        books_volume("/share", ROOT "/tmp/books-share", false, false);
+        books_volume("/run/diamond-userdata/diamond", ROOT "/tmp/books-state", true, true);
+    }
     if (neogeo && !diamond_bind_sd_environment(ROOT "/tmp/diamond-neogeo",
             ROOT "/tmp/diamond-sd-mount", 65534, "NeoGeo"))
         setenv("DIAMOND_NEOGEO_SD", "1", 1);
@@ -496,7 +503,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
             if (bind_path(DEBUG_FILES, exchange, 0) ||
                 mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
         }
-    } else if (!browser && !xbox && !android && !box86 && !camera && !neogeo) {
+    } else if (!browser && !xbox && !android && !box86 && !camera && !neogeo && !books) {
         const char *player = "/opt/diamond/bin/music-player";
         if (!access(player, X_OK)) {
             const char *target = ROOT "/tmp/diamond-music";
@@ -546,7 +553,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     if (copy_file("/etc/resolv.conf",ROOT "/tmp/resolv.conf")<0) {
         FILE *f=fopen(ROOT "/tmp/resolv.conf","w"); if(f) fclose(f);
     }
-    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : (debug_app || xbox || android || box86 || camera || neogeo) ? "/tmp/home" : "/share")<0) return -1;
+    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : (debug_app || xbox || android || box86 || camera || neogeo || books) ? "/tmp/home" : "/share")<0) return -1;
     setenv("HOME","/tmp/home",1); setenv("TMPDIR","/tmp",1);
     setenv("LANG","C",1); setenv("LC_ALL","C",1);
     setenv("PATH","/usr/bin:/bin",1);
@@ -767,7 +774,7 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
         if(event.code==BTN_DPAD_DOWN) event.code=KEY_DOWN;
         if(event.code==BTN_DPAD_LEFT) event.code=KEY_LEFT;
         if(event.code==BTN_DPAD_RIGHT) event.code=KEY_RIGHT;
-        if (camera_controls) {
+        if (dashboard_controls) {
             KeySym ks=NoSymbol;
             switch(event.code) {
               case KEY_UP:ks=XK_Up;break; case KEY_DOWN:ks=XK_Down;break;
@@ -775,6 +782,10 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
               case BTN_SOUTH:case BTN_START:case KEY_ENTER:ks=XK_Return;break;
               case BTN_EAST:case KEY_ESC:ks=XK_Escape;break;
               case KEY_SPACE:ks=XK_space;break;
+              case BTN_WEST:if (books) ks=XK_m;break;
+              case BTN_NORTH:if (books) ks=XK_n;break;
+              case BTN_TL:if (books) ks=XK_minus;break;
+              case BTN_TR:if (books) ks=XK_plus;break;
             }
             if (ks!=NoSymbol && event.value==1) tap(display,ks);
         } else if(browser) {
@@ -1277,7 +1288,8 @@ int main(int argc,char **argv) {
     bool camera=argc==2 && !strcmp(argv[1],"camera");
     if (argc == 2 && !strcmp(argv[1], "neogeo-library")) return neogeo_library(ROOT);
     bool neogeo = (argc == 2 || (argc == 3 && neogeo_slug(argv[2]))) && !strcmp(argv[1], "neogeo");
-    camera_controls=camera || neogeo;
+    books = argc == 2 && !strcmp(argv[1], "books");
+    dashboard_controls = camera || neogeo || books;
     bool compat=android||box86;
     bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
     bool library_game = argc==4 && !strcmp(argv[1],"library-game");
@@ -1331,7 +1343,7 @@ int main(int argc,char **argv) {
     int media_fd = -1;
     const char *stream=NULL;
     char snapshot[PATH_MAX] = "";
-    if (!browser && !xbox && !compat && !debug_app && !camera && !neogeo) {
+    if (!browser && !xbox && !compat && !debug_app && !camera && !neogeo && !books) {
         if ((argc != 3 && argc != 4) || strcmp(argv[1],"media") ||
             (strncmp(argv[2],"/share/media/",13) && strncmp(argv[2],"/share/downloads/",17) &&
              (argc != 4 || strncmp(argv[2],"/storage/",9)))) return 2;
@@ -1480,7 +1492,7 @@ int main(int argc,char **argv) {
     XSetIOErrorHandler(report_x_io_error);
     Window root=DefaultRootWindow(display);
     struct browser_wm wm={0};
-    if (browser || xbox || compat || camera || neogeo) wm=start_browser_wm(display,root);
+    if (browser || xbox || compat || camera || neogeo || books) wm=start_browser_wm(display,root);
     int event_base, damage_error;
     Damage damage = None;
     if (XDamageQueryExtension(display,&event_base,&damage_error)) {
@@ -1500,7 +1512,7 @@ int main(int argc,char **argv) {
             overlay=NULL;
         }
     }
-    if (!browser && !xbox && !compat && !debug_app && !camera && !neogeo) {
+    if (!browser && !xbox && !compat && !debug_app && !camera && !neogeo && !books) {
         const char *extension = strrchr(argv[2],'.');
         music_controls = extension && !strcasecmp(extension,".mp3") && !access("/tmp/diamond-music",X_OK);
         controls_until = monotonic_ms() + 4000;
@@ -1511,7 +1523,7 @@ int main(int argc,char **argv) {
     bool video_active=false;
     struct video_scanout *video=MAP_FAILED;
     size_t video_bytes=(size_t)var.xres*var.yres*4;
-    if (!browser && !xbox && !compat && !debug_app && !camera && !neogeo && !music_controls && overlay && overlay->bytes_per_line==(int)var.xres*4) {
+    if (!browser && !xbox && !compat && !debug_app && !camera && !neogeo && !books && !music_controls && overlay && overlay->bytes_per_line==(int)var.xres*4) {
         video_fd=memfd_create("diamond-video-scanout",MFD_CLOEXEC|MFD_ALLOW_SEALING);
         size_t bytes=video_mapping_size(var.xres,var.yres);
         if (video_fd>=0 && !ftruncate(video_fd,(off_t)bytes) &&
@@ -1583,6 +1595,10 @@ int main(int argc,char **argv) {
             setenv("WINIT_X11_SCALE_FACTOR","0.70",1);
             if (*render_node) (void)configure_app_gl();
             execl("/usr/bin/openxcloud","openxcloud","--present","fifo",(char*)NULL);
+        } else if(books) {
+            if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) _exit(126);
+            setenv("LANG","C.UTF-8",1);
+            execl("/usr/bin/python3","python3","-B","/opt/diamond/books/reader.py",(char*)NULL);
         } else if(neogeo) {
             if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) _exit(126);
             if (*render_node) (void)configure_app_gl();
@@ -1757,7 +1773,7 @@ int main(int argc,char **argv) {
             has_frame=true;
         }
         send_input(display,inputs,count,notification_captured,browser || compat,(debug_app && !debug_apk) || xbox || keyboard_open,&mx,&my,var.xres,var.yres,dt);
-        bool show_buttons = !debug_app && !xbox && !compat && !browser && !camera && !neogeo && !music_controls && (media_paused || monotonic_ms() < controls_until);
+        bool show_buttons = !debug_app && !xbox && !compat && !browser && !camera && !neogeo && !books && !music_controls && (media_paused || monotonic_ms() < controls_until);
         bool active_overlay=show_buttons || keyboard_open || notification_pixels || monotonic_ms()<volume_until;
         if(notification_changed){redraw=true;notification_changed=false;}
         bool cursor_moved=(browser || compat) && (mx!=last_x || my!=last_y);
