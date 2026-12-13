@@ -26,20 +26,20 @@ class SessionCleanupTests(unittest.TestCase):
             for directory in (run, cache, other):
                 directory.mkdir()
                 (directory / "data").write_text("keep unless owned")
-            incoming, outgoing = root / "input.tar.gz", root / "output.tar.gz"
-            incoming.touch(); outgoing.touch()
-            command = ["sh", "-c", build.VM_CLEANUP_SCRIPT, "cleanup", str(run), str(incoming), str(outgoing)]
+            incoming = root / "input.tar.gz"
+            incoming.touch()
+            command = ["sh", "-c", build.VM_CLEANUP_SCRIPT, "cleanup", str(run), str(incoming)]
             # A real process holds the same directory lock used by the worker.
             holder = subprocess.Popen(["flock", "--exclusive", "--no-fork", str(run), "sh", "-c", "echo locked; read x"],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             try:
                 self.assertEqual(holder.stdout.readline().strip(), "locked")
                 self.assertNotEqual(subprocess.run(command).returncode, 0)
-                self.assertTrue(run.exists() and incoming.exists() and outgoing.exists())
+                self.assertTrue(run.exists() and incoming.exists())
             finally:
                 holder.communicate("done\n", timeout=5)
             subprocess.run(command, check=True)
-            self.assertFalse(run.exists() or incoming.exists() or outgoing.exists())
+            self.assertFalse(run.exists() or incoming.exists())
             self.assertTrue(cache.exists() and other.exists())
             subprocess.run(command, check=True)  # idempotent
 
@@ -54,13 +54,13 @@ class SessionCleanupTests(unittest.TestCase):
                 calls.append(list(command))
                 stage = ("upload" if command[1] == "transfer" and str(command[2]).endswith("input.tar.gz") else
                          "extract" if "-xzf" in command else "worker" if "--worker" in command else
-                         "archive" if "-czf" in command else "download" if command[1] == "transfer" else "other")
+                         "download" if "-czf" in command else "other")
+                if stage == "download":
+                    kwargs["stdout"].write(b"partial transfer")
                 if stage == failure:
                     raise subprocess.CalledProcessError(1, command)
                 if failure == "interrupt" and stage == "worker":
                     raise KeyboardInterrupt
-                if stage == "download":
-                    Path(command[-1]).touch()
                 return subprocess.CompletedProcess(command, 0)
             def extract(*args):
                 if failure == "validation":
@@ -69,7 +69,7 @@ class SessionCleanupTests(unittest.TestCase):
             with patch.dict(os.environ, {"DIAMOND_KEEP_VM_RUN": "1" if keep else "0"}), \
                  patch.object(build.platform, "machine", return_value="x86_64"), \
                  patch.object(build.multipass_host, "ensure_vm"), \
-                 patch.object(build, "source_archive", side_effect=lambda path, args: path.touch()), \
+                 patch.object(build, "source_archive", side_effect=lambda path, args, ota: path.touch()), \
                  patch.object(build, "vm_worker_command", return_value=worker), \
                  patch.object(build, "run", side_effect=fake_run), \
                  patch.object(build.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), \
@@ -90,16 +90,15 @@ class SessionCleanupTests(unittest.TestCase):
             self.assertEqual(len(cleanup), 0 if keep else 1)
             if cleanup:
                 self.assertEqual(cleanup[-1][2], "fixture")
-                self.assertRegex(cleanup[-1][-3], r"/runs/[a-f0-9]{32}$")
-                self.assertTrue(cleanup[-1][-2].endswith("-input.tar.gz"))
-                self.assertTrue(cleanup[-1][-1].endswith("-output.tar.gz"))
+                self.assertRegex(cleanup[-1][-2], r"/runs/[a-f0-9]{32}$")
+                self.assertTrue(cleanup[-1][-1].endswith("-input.tar.gz"))
             self.assertFalse(any(root.glob("vm-transfer-*")))
 
     def test_success(self):
         self.exercise()
 
     def test_all_failure_paths_cleanup(self):
-        for stage in ("upload", "extract", "worker", "archive", "download", "validation", "interrupt"):
+        for stage in ("upload", "extract", "worker", "download", "validation", "interrupt"):
             with self.subTest(stage=stage):
                 self.exercise(stage)
 
