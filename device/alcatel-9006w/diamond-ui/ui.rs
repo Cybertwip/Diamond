@@ -40,7 +40,7 @@ use std::{cell::RefCell, fs::{self, File, OpenOptions}, io::{self, Read, Write},
 
 const UI_REVISION: &str = "r22.3.51-charge-park";
 const J13: bool = cfg!(feature = "joinet-j13");
-const DEFAULT_ROTATION: Rotation = if J13 { Rotation::R0 } else { Rotation::R90 };
+const DEFAULT_ROTATION: Rotation = if J13 { Rotation::R180 } else { Rotation::R90 };
 const TABLET: &str = if J13 { "Joinet J13" } else { "Alcatel 9006W" };
 const TOUCH_WAIT: &str = if J13 { "Waiting for GSLX680 evdev" } else { "Waiting for Goodix evdev" };
 const STATE_DIR: &str = "/run/diamond-userdata/diamond";
@@ -2651,7 +2651,7 @@ mod tests {
         assert_eq!(usb_state(&sysfs.0).unwrap(), "configured");
         assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "+53%");
         assert!(!options(&[]).unwrap().unwrap().preview_phone);
-        assert_eq!(DEFAULT_ROTATION, Rotation::R0);
+        assert_eq!(DEFAULT_ROTATION, Rotation::R180);
     }
 
     #[test]
@@ -2660,14 +2660,14 @@ mod tests {
         let fixture = SysfsFixture::new();
         fixture.write("sys/event3/device/name", b"mc3230\n");
         fixture.write("sys/event3/device/enable", b"0\n");
-        fixture.write("sys/event3/device/value", b"86,0,1\n");
+        fixture.write("sys/event3/device/value", b"60,0,1\n");
         fixture.write("dev/event3", b"");
         let sensor = joinet::Accelerometer::open_at(&fixture.0.join("sys"), &fixture.0.join("dev")).unwrap();
         assert_eq!(fs::read(fixture.0.join("sys/event3/device/enable")).unwrap(), b"1\n");
-        assert_eq!(sensor.read().unwrap().0, Some(Rotation::R180));
-        fixture.write("sys/event3/device/value", b"-86,0,1\n");
-        assert_eq!(sensor.read().unwrap().0, Some(Rotation::R0));
-        fixture.write("sys/event3/device/value", b"0,-86,1\n");
+        assert_eq!(sensor.read().unwrap().0, Some(DEFAULT_ROTATION));
+        fixture.write("sys/event3/device/value", b"-60,0,1\n");
+        assert_eq!(sensor.read().unwrap().0, Some(DEFAULT_ROTATION.opposite()));
+        fixture.write("sys/event3/device/value", b"0,-60,1\n");
         assert_eq!(sensor.read().unwrap().0, None);
         fixture.write("sys/event3/device/value", b"0,0,0\n");
         assert_eq!(sensor.read().unwrap().0, None);

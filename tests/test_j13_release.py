@@ -142,6 +142,15 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(package.verify(self.directory), release)
         return release
 
+    def test_splash_matches_dashboard_landscape_down(self):
+        from PIL import Image
+
+        with Image.open(ROOT / "device/common/splash/alcatel-landscape.png") as artwork:
+            rgba = artwork.convert("RGBA").tobytes()
+        # A half-turn reverses the pixel order while preserving all four channels.
+        expected = memoryview(rgba).cast("I")[::-1].tobytes()
+        self.assertEqual(self.splash[32:32 + len(rgba)], expected)
+
     def test_splash_and_corrupt_release(self):
         self.image()
         self.release()

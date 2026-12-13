@@ -46,7 +46,7 @@ Some Pixi 7 tablets only enter Qualcomm **9008** with a switched cable. Use a pu
 
 ## Joinet J13
 
-Use a **normal data cable**. The dashboard-only image boots on the tested J13. Apps, custom splash and restore still need hardware tests.
+Use a **normal data cable**. Dashboard boot, landscape rotation and custom splash display work on the tested J13. Apps and stock restore still need hardware tests.
 
 | Mode | From power off | Purpose |
 | --- | --- | --- |

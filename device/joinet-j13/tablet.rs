@@ -60,8 +60,8 @@ pub(super) fn apps_message(id: &str, state: &str) -> Option<&'static str> {
     }
 }
 
-// The BSP already applies gsensor.position. On the J13 held upright with
-// the stock logo at 0 degrees, evdev reports about -86 on ABS_X.
+// The BSP already applies gsensor.position. In normal landscape the
+// MC3230 reports about +60 on ABS_X. Keep that side aligned with startup.
 fn landscape_side([x, y, z]: [i32; 3]) -> Option<Rotation> {
     if [x, y, z].iter().any(|v| !(-128..=127).contains(v)) {
         return None;
@@ -76,7 +76,7 @@ fn landscape_side([x, y, z]: [i32; 3]) -> Option<Rotation> {
     {
         return None;
     }
-    Some(if x < 0 { Rotation::R0 } else { Rotation::R180 })
+    Some(if x > 0 { super::DEFAULT_ROTATION } else { super::DEFAULT_ROTATION.opposite() })
 }
 
 pub(super) struct Accelerometer {
@@ -150,10 +150,10 @@ mod tests {
 
     #[test]
     fn only_dominant_landscape_gravity_flips_the_dashboard() {
-        assert_eq!(landscape_side([-86, 3, 2]), Some(Rotation::R0));
-        assert_eq!(landscape_side([86, -1, 0]), Some(Rotation::R180));
+        assert_eq!(landscape_side([60, 3, 2]), Some(Rotation::R180));
+        assert_eq!(landscape_side([-60, -1, 0]), Some(Rotation::R0));
         assert_eq!(landscape_side([40, 0, 70]), Some(Rotation::R180));
-        for sample in [[0; 3], [3, 86, 0], [-1, -86, 0], [4, 5, -86], [60, -61, 0], [127, 0, 4]] {
+        for sample in [[0; 3], [3, 60, 0], [-1, -60, 0], [4, 5, -60], [60, -61, 0], [127, 0, 4]] {
             assert_eq!(landscape_side(sample), None);
         }
     }

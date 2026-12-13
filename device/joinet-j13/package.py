@@ -52,7 +52,9 @@ def make_splash():
     with Image.open(artwork) as image:
         if image.size != (WIDTH, HEIGHT) or image.mode != "RGB":
             raise ValueError("expected the shared 1024x600 landscape RGB splash")
-        pixels = image.convert("RGBA").tobytes()
+        # The J13 bootloader scans boot_pic.bin in native panel order.
+        # Match the dashboard's initial landscape side before sensors start.
+        pixels = image.transpose(Image.Transpose.ROTATE_180).convert("RGBA").tobytes()
     data = bytearray(SPLASH_BYTES)
     struct.pack_into("<8I", data, 0, 0, WIDTH, HEIGHT, 4, SPLASH_BYTES, 0, 0, 0)
     data[32:32 + PIXEL_BYTES] = pixels
