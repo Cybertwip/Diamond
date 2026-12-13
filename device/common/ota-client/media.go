@@ -136,32 +136,18 @@ func sameDir(f *os.File) bool {
 	return err == nil && e == nil && path.IsDir() && os.SameFile(fd, path)
 }
 
-func emptyDestination(path string) error {
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err == nil && info.IsDir() {
-		d, err := openDir(path)
-		if err != nil {
-			return err
-		}
-		defer d.Close()
-		if _, err := d.ReadDir(1); err == io.EOF {
-			return nil
-		}
-	}
-	return errors.New("the drive already contains an update, keep or move it before downloading")
-}
-
-func (c *client) stage(ctx context.Context, root *os.File, o offer, current *os.File) error {
+func (c *client) stage(ctx context.Context, root *os.File, o offer, current *os.File, local installed) error {
 	if err := syscall.Flock(int(root.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("lock update drive: %w", err)
 	}
 	defer syscall.Flock(int(root.Fd()), syscall.LOCK_UN)
 	dest := filepath.Join(anchor(root), "update")
-	if err := emptyDestination(dest); err != nil {
+	old, err := c.prior(ctx, dest, local)
+	if err != nil {
 		return err
+	}
+	if old != nil {
+		defer old.dir.Close()
 	}
 	temp, err := os.MkdirTemp(anchor(root), ".diamond-ota-")
 	if err != nil {
@@ -182,6 +168,9 @@ func (c *client) stage(ctx context.Context, root *os.File, o offer, current *os.
 	if err := c.download(ctx, anchor(dir), o, current); err != nil {
 		return err
 	}
+	if err := c.mark(dir, o); err != nil {
+		return err
+	}
 	if err := dir.Sync(); err != nil {
 		return err
 	}
@@ -191,12 +180,7 @@ func (c *client) stage(ctx context.Context, root *os.File, o offer, current *os.
 	if !sameDir(root) || !sameDir(dir) {
 		return errors.New("the update drive changed during download")
 	}
-	if err := emptyDestination(dest); err != nil {
-		return err
-	}
-	// POSIX rename can atomically replace an empty directory. A file, a
-	// symlink or files racing into the destination make it fail instead.
-	if err := syscall.Rename(temp, dest); err != nil {
+	if err := publish(root, temp, dest, old); err != nil {
 		return err
 	}
 	if err := root.Sync(); err != nil {

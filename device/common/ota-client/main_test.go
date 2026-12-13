@@ -177,12 +177,12 @@ func TestCheckAndDeltaStage(t *testing.T) {
 	if _, err := current.WriteAt(app[blockSize:2*blockSize], blockSize); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.stage(ctx, root, o, current); err != nil {
+	if err := f.stage(ctx, root, o, current, local); err != nil {
 		t.Fatal(err)
 	}
 	published := filepath.Join(root.Name(), "update")
 	entries, err := os.ReadDir(published)
-	if err != nil || len(entries) != 4 {
+	if err != nil || len(entries) != 5 {
 		t.Fatalf("unexpected media files: %v %v", entries, err)
 	}
 	for _, path := range []string{index, firmware} {
@@ -238,7 +238,7 @@ func TestFullDownloadAndEmptyUpdateDirectory(t *testing.T) {
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.stage(context.Background(), root, f.o, nil); err != nil {
+	if err := f.stage(context.Background(), root, f.o, nil, installed{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, block := range [][]byte{app[:blockSize], app[blockSize:]} {
@@ -309,7 +309,7 @@ func TestRefuseSignedWrongTargetAndCorruption(t *testing.T) {
 				f.files[f.o.Boot.path("stock-boot.img")] = []byte("wrong factory image")
 			}
 			root := testDir(t)
-			if err := f.stage(context.Background(), root, f.o, nil); err == nil {
+			if err := f.stage(context.Background(), root, f.o, nil, installed{}); err == nil {
 				t.Error("accepted damaged release")
 			}
 			if files, err := os.ReadDir(root.Name()); err != nil || len(files) != 0 {
@@ -328,7 +328,7 @@ func TestUnrelatedUpdatesAndSymlinksAreUntouched(t *testing.T) {
 	if err := os.Symlink(user, path); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.stage(context.Background(), root, f.o, nil); err == nil {
+	if err := f.stage(context.Background(), root, f.o, nil, installed{}); err == nil {
 		t.Fatal("followed symlink")
 	}
 	if err := os.Remove(path); err != nil {
@@ -341,7 +341,7 @@ func TestUnrelatedUpdatesAndSymlinksAreUntouched(t *testing.T) {
 	if err := os.WriteFile(file, []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.stage(context.Background(), root, f.o, nil); err == nil {
+	if err := f.stage(context.Background(), root, f.o, nil, installed{}); err == nil {
 		t.Fatal("overwrote other update")
 	}
 	if data, _ := os.ReadFile(file); string(data) != "original" || len(f.calls) != 0 {

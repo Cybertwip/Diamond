@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+//! A signed offer can be discovered in the background. Only the explicit
+//! Download action starts staging, and only the early installer writes slots.
+use super::{fit_text, Screen};
+use std::{fs, io::{BufRead, BufReader}, path::Path, process::{Command, Stdio},
+          sync::mpsc::{self,Receiver}, thread, time::{Duration,Instant}};
+
+const CLIENT: &str = "/opt/diamond/runtime/usr/bin/diamond-ota";
+const BOARD: &str = if cfg!(feature="joinet-j13") { "joinet-j13" }
+    else if cfg!(feature="alcatel-9006w") { "alcatel-pixi7" } else { "j36-ultra" };
+
+#[derive(Debug, PartialEq)]
+enum State { Idle, Offer, Download, Ready, Failed }
+
+enum Event { Checked(Option<String>), Progress(String), Finished(bool) }
+
+pub struct Updates {
+    state: State,
+    next: Instant,
+    worker: Option<Receiver<Event>>,
+    offer: String,
+    detail: String,
+    confirm: bool,
+    press: Option<bool>,
+    arch: &'static str,
+}
+
+fn offer_text(data:&str) -> Option<String> {
+    let value:serde_json::Value=serde_json::from_str(data).ok()?;
+    let apps=value["apps"]["bytes"].as_u64().unwrap_or(0);
+    let boot=value["boot"]["bytes"].as_u64().unwrap_or(0);
+    let label=match (apps>0,boot>0) {
+        (true,true)=>"Apps and system", (true,false)=>"Apps", (false,true)=>"System",
+        _=>return None
+    };
+    Some(format!("{}  ·  {} MiB image",label,apps.checked_add(boot)?.div_ceil(1<<20)))
+}
+
+// Restrict candidates to mounted physical SD and USB volumes. The client
+// checks the mount identity again before creating any staging files.
+fn destination(mounts:&str)->Option<String> {
+    mounts.lines().filter_map(|line|{
+        let mut fields=line.split_whitespace();
+        let dev=fields.next()?;
+        let path=fields.next()?;
+        let kind=fields.next()?;
+        let flags=fields.next()?;
+        if !matches!(kind,"ext4"|"exfat"|"vfat"|"ntfs3") || !flags.split(',').any(|v|v=="rw") ||
+            !(path.starts_with("/storage/") || path=="/run/diamond-library-card") {return None;}
+        let rank=if dev.starts_with("/dev/mmcblk"){0}else if dev.starts_with("/dev/sd"){1}else{return None};
+        Some((rank,path))
+    }).min().map(|(_,path)|path.replace("\\040"," "))
+}
+
+impl Updates {
+    pub fn new() -> Self {
+        let arch=if fs::read_to_string("/etc/diamond-ctw-arch").is_ok_and(|v|v.trim()=="arm64") {"arm64"} else {"arm"};
+        Self{state:State::Idle,next:Instant::now(),worker:None,offer:String::new(),
+             detail:String::new(),confirm:false,press:None,arch}
+    }
+    pub fn visible(&self)->bool {self.state!=State::Idle}
+
+    fn show(&mut self,state:State,detail:String) {
+        self.state=state;
+        self.detail=detail;
+        self.confirm=false;
+        self.press=None;
+    }
+
+    pub fn poll(&mut self,connected:bool,now:Instant)->bool {
+        let mut changed=false;
+        while let Some(channel)=&self.worker {
+            let event=match channel.try_recv() {
+                Ok(event)=>event,
+                Err(mpsc::TryRecvError::Empty)=>break,
+                Err(_)=>{self.worker=None; if self.state==State::Download {
+                    self.show(State::Failed,"Download interrupted".into());
+                    changed=true;
+                } break;}
+            };
+            match event {
+                Event::Checked(result)=>{
+                    self.worker=None;
+                    self.next=now+Duration::from_secs(if result.is_some(){6*3600}else{300});
+                    if let Some(data)=result {
+                        if let Some(detail)=offer_text(&data) {
+                            self.offer=data;
+                            self.show(State::Offer, detail);
+                            changed=true;
+                        }
+                    }
+                }
+                Event::Progress(text)=>{self.detail=text; changed=true;}
+                Event::Finished(ok)=>{
+                    self.worker=None;
+                    if ok {self.show(State::Ready,"Keep the update drive attached.".into());}
+                    else {self.show(State::Failed,"Check Wi-Fi and free space on the drive.".into());}
+                    changed=true;
+                }
+            }
+        }
+        if connected && self.state==State::Idle && self.worker.is_none() && now>=self.next {
+            self.next=now+Duration::from_secs(60);
+            if !Path::new(CLIENT).exists() || !Path::new("/run/diamond-apps-version").is_file() {return changed;}
+            let (tx,rx)=mpsc::channel();
+            self.worker=Some(rx);
+            let arch=self.arch;
+            thread::spawn(move||{
+                let response=Command::new(CLIENT).args(["check",BOARD,arch]).output().ok()
+                    .filter(|p|p.status.success() && p.stdout.len()<=4096)
+                    .and_then(|p|String::from_utf8(p.stdout).ok());
+                let _=tx.send(Event::Checked(response));
+            });
+        }
+        changed
+    }
+
+    fn choose(&mut self,yes:bool)->bool {
+        if self.state==State::Download {return false;}
+        if !yes {
+            self.next=Instant::now()+Duration::from_secs(6*3600);
+            self.show(State::Idle,String::new());
+            return false;
+        }
+        if self.state==State::Ready {return true;}
+        if !matches!(self.state,State::Offer|State::Failed){return false;}
+        let Some(path)=fs::read_to_string("/proc/mounts").ok().and_then(|m|destination(&m)) else {
+            self.show(State::Failed,"Insert a writable SD card or USB drive.".into());
+            return false;
+        };
+        let (tx,rx)=mpsc::channel();
+        self.worker=Some(rx);
+        let (offer,arch)=(self.offer.clone(),self.arch);
+        self.show(State::Download,"Preparing the update drive…".into());
+        thread::spawn(move||{
+            let mut command=Command::new(CLIENT);
+            command.args(["stage",BOARD,arch,&path,offer.trim()]).stdout(Stdio::piped());
+            let success=command.spawn().is_ok_and(|mut child|{
+                if let Some(pipe)=child.stdout.take() {
+                    for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                        let _=tx.send(Event::Progress(line));
+                    }
+                }
+                child.wait().is_ok_and(|s|s.success())
+            });
+            let _=tx.send(Event::Finished(success));
+        });
+        false
+    }
+
+    pub fn key(&mut self,key:u16)->bool {
+        match key {
+            103|105=>self.confirm=false,
+            106|108=>self.confirm=true,
+            28|0x130|0x13b=>return self.choose(self.confirm),
+            1|158|0x131=>return self.choose(false),
+            _=>{}
+        }
+        false
+    }
+    #[cfg(feature="alcatel-9006w")]
+    pub fn touch(&mut self,phase:u8,x:i32,y:i32,w:i32,h:i32)->bool {
+        let (left,top,width)=bounds(w,h);
+        let hit=(x>=left+14 && x<left+width-14 && y>=top+98 && y<top+150).then_some(x>=w/2);
+        match phase {
+            0=>{self.press=hit; self.confirm=hit==Some(true);}
+            1 if self.press==hit=>{},
+            2=>{
+                if let Some(yes)=self.press.take().filter(|v|Some(*v)==hit) {return self.choose(yes);}
+            }
+            _=>self.press=None
+        }
+        false
+    }
+    pub fn draw(&self,screen:&mut Screen) {
+        let (title,action)=match self.state {
+            State::Idle=>return,
+            State::Offer=>("An update is available","Download"),
+            State::Download=>("Downloading update",""),
+            State::Ready=>("Update ready","Restart now"),
+            State::Failed=>("Update paused","Try again"),
+        };
+        let (x,y,w)=bounds(screen.width as i32,screen.height as i32);
+        screen.rounded_gradient(x,y,w,166,16,0x243950,0x122030);
+        screen.rounded(x+18,y+18,5,24,2,0x63e0c1);
+        screen.text_case(x+34,y+20,title,2,0xf0f6ff);
+        screen.text_case(x+20,y+54,fit_text(&self.detail,1,w-40),1,0xc6d7e6);
+        let hint=match self.state {
+            State::Download=>"Keep Wi-Fi and storage connected.",
+            State::Ready=>"The update installs before the dashboard starts.",
+            _=>"Download to SD or USB. Install on next start.",
+        };
+        screen.text_case(x+20,y+75,hint,1,0xa8bed2);
+        if self.state==State::Download {return;}
+        for (index,label) in ["Later",action].iter().enumerate(){
+            let left=x+14+index as i32*(w/2-8);
+            let active=self.confirm==(index==1);
+            screen.rounded(left,y+98,w/2-20,52,10,if active {0x67e0c2}else{0x33475f});
+            screen.text_case(left+14,y+116,label,2,if active {0x0d2730}else{0xe8f2ff});
+        }
+    }
+}
+fn bounds(w:i32,h:i32)->(i32,i32,i32) {
+    let width=(w-24).min(540);
+    ((w-width)/2,(h-166)/2,width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sd_precedes_usb_and_read_only_paths_are_excluded(){
+        let usb="/dev/sda1 /storage/sda1 vfat rw,nodev 0 0\n";
+        assert_eq!(destination(&format!("{usb}/dev/mmcblk1p1 /storage/SD ext4 rw,nodev 0 0")).as_deref(),Some("/storage/SD"));
+        assert_eq!(destination(&format!("{usb}/dev/mmcblk1p1 /storage/SD vfat ro,nodev 0 0")).as_deref(),Some("/storage/sda1"));
+        assert!(destination("/dev/mmcblk0p25 /run/diamond-apps ext4 ro 0 0").is_none());
+    }
+    #[test]
+    fn no_implicit_download_or_restart(){
+        assert!(offer_text(r#"{"apps":null,"boot":null}"#).is_none());
+        assert!(offer_text(r#"{"apps":{"bytes":42},"boot":null}"#).unwrap().starts_with("Apps"));
+        let mut u=Updates::new();
+        u.show(State::Offer,String::new());
+        assert!(!u.key(28));
+        assert!(!u.visible() && u.worker.is_none());
+        u.show(State::Ready,String::new());
+        assert!(!u.key(106));
+        assert!(u.key(28));
+    }
+}

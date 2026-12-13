@@ -227,7 +227,7 @@ func run(ctx context.Context, args []string) error {
 	if current != nil {
 		defer current.Close()
 	}
-	return c.stage(ctx, media, o, current)
+	return c.stage(ctx, media, o, current, local)
 }
 
 func main() {
