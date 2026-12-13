@@ -117,7 +117,7 @@ public final class UiccAccessRule implements Parcelable {
         if (certs == null) {
             return null;
         }
-        List<UiccAccessRule> carrierConfigAccessRulesArray = new ArrayList();
+        List<UiccAccessRule> carrierConfigAccessRulesArray = new ArrayList<>();
         for (String cert : certs) {
             String[] splitStr = cert.split(DELIMITER_CERTIFICATE_HASH_PACKAGE_NAMES);
             byte[] certificateHash = IccUtils.hexStringToBytes(splitStr[0]);
@@ -160,7 +160,6 @@ public final class UiccAccessRule implements Parcelable {
                 long accessType = input.readLong();
                 accessRules[i] = new UiccAccessRule(certificateHash, packageName, accessType);
             }
-            input.close();
             return accessRules;
         } catch (IOException e) {
             throw new IllegalStateException(

@@ -33,8 +33,9 @@ template <size_t N, class Transformer>
 static void safe_transform_copy(const char* source, char (&dest)[N], Transformer t) {
   size_t i = 0;
   while (i < N && (*source) != '\0') {
-    dest[i++] = t(i, *source);
-    source++;
+    dest[i] = t(i, *source);
+    ++i;
+    ++source;
   }
   while (i < N) {
     dest[i++] = '\0';

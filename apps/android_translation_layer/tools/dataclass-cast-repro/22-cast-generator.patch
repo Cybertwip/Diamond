@@ -1,0 +1,14 @@
+--- a/src/com/android/codegen/Generators.kt
++++ b/src/com/android/codegen/Generators.kt
+@@ -544,7 +544,10 @@
+                             !"$FieldClass.Stub.asInterface("
+                         } else if (Type !in PRIMITIVE_TYPES + "String" + "Bundle" &&
+                                 (!isArray || FieldInnerType !in PRIMITIVE_TYPES + "String") &&
+-                                ParcelMethodsSuffix != "Parcelable") {
++                                ParcelMethodsSuffix != "Parcelable" &&
++                                !("--omit-atl-typed-parcel-casts" in fileInfo.cliArgs &&
++                                    (ParcelMethodsSuffix == "TypedObject" ||
++                                     ParcelMethodsSuffix == "CharSequence" && FieldClass == "CharSequence"))) {
+                             !"($FieldClass) "
+                         }
+                     }

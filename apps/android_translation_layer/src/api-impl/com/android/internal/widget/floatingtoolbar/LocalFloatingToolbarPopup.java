@@ -1246,7 +1246,7 @@ public final class LocalFloatingToolbarPopup implements FloatingToolbarPopup {
         overflowPanel.setDivider(null);
         overflowPanel.setDividerHeight(0);
 
-        final ArrayAdapter adapter =
+        final ArrayAdapter<MenuItem> adapter =
                 new ArrayAdapter<MenuItem>(mContext, 0) {
                     @Override
                     public View getView(int position, View convertView, ViewGroup parent) {

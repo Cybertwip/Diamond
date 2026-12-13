@@ -142,7 +142,7 @@ public class SimpleAdapter extends BaseAdapter /*implements Filterable*/ {
 	}
 
 	private void bindView(int position, View view) {
-		final Map dataSet = mData.get(position);
+		final Map<String, ?> dataSet = mData.get(position);
 		if (dataSet == null) {
 			return;
 		}

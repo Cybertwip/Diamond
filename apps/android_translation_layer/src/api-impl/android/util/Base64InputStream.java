@@ -101,7 +101,7 @@ public class Base64InputStream extends FilterInputStream {
 			return 0;
 		}
 		long bytes = Math.min(n, outputEnd - outputStart);
-		outputStart += bytes;
+		outputStart = (int) (outputStart + bytes);
 		return bytes;
 	}
 

@@ -892,7 +892,7 @@ public class Parser extends DefaultHandler implements ScanHandler, XMLReader, Le
 			return new String[0];
 			}
 		else {
-			ArrayList l = new ArrayList();
+			ArrayList<String> l = new ArrayList<>();
 			int s = 0;
 			int e = 0;
 			boolean sq = false;	// single quote
@@ -921,7 +921,7 @@ public class Parser extends DefaultHandler implements ScanHandler, XMLReader, Le
 			lastc = c;
 			}
 		l.add(val.substring(s, e));
-		return (String[])l.toArray(new String[0]);
+		return l.toArray(new String[0]);
 		}
         }
 

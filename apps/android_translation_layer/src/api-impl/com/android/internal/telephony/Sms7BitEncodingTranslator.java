@@ -222,7 +222,7 @@ public class Sms7BitEncodingTranslator {
             Rlog.e(TAG, "Got exception while loading 7BitTranslationTable file.", e);
         } finally {
             if (parser instanceof XmlResourceParser) {
-                ((XmlResourceParser)parser).close();
+                parser.close();
             }
         }
     }

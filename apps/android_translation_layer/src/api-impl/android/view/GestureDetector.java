@@ -655,7 +655,8 @@ public class GestureDetector {
 						// until the gesture is resolved.
 						// However, for safety, simply increase the touch slop in case the
 						// classification is erroneous. Since the value is squared, multiply twice.
-						slopSquare *= mAmbiguousGestureMultiplier * mAmbiguousGestureMultiplier;
+						slopSquare = (int) (slopSquare
+								* (mAmbiguousGestureMultiplier * mAmbiguousGestureMultiplier));
 					}
 
 					if (distance > slopSquare) {

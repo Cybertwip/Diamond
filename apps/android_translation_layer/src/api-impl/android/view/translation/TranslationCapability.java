@@ -260,8 +260,8 @@ public final class TranslationCapability implements Parcelable {
 		byte flg = in.readByte();
 		boolean uiTranslationEnabled = (flg & 0x8) != 0;
 		int state = in.readInt();
-		TranslationSpec sourceSpec = (TranslationSpec)in.readTypedObject(TranslationSpec.CREATOR);
-		TranslationSpec targetSpec = (TranslationSpec)in.readTypedObject(TranslationSpec.CREATOR);
+		TranslationSpec sourceSpec = in.readTypedObject(TranslationSpec.CREATOR);
+		TranslationSpec targetSpec = in.readTypedObject(TranslationSpec.CREATOR);
 		int supportedTranslationFlags = in.readInt();
 
 		this.mState = state;

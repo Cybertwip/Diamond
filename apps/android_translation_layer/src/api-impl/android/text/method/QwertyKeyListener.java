@@ -180,7 +180,7 @@ public class QwertyKeyListener extends BaseKeyListener {
 
                 if (selEnd - selStart - 1 == 0) {
                     char accent = content.charAt(selStart);
-                    int composed = event.getDeadChar(accent, i);
+                    int composed = KeyEvent.getDeadChar(accent, i);
 
                     // Prevent a dead key repetition from inserting
                     if (i == composed && event.getRepeatCount() > 0) {

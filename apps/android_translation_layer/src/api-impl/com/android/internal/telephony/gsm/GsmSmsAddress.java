@@ -72,7 +72,9 @@ public class GsmSmsAddress extends SmsAddress {
 
             if ((addressLength & 1) == 1) {
                 // Make sure the final unused BCD digit is 0xf
-                origBytes[length - 1] |= 0xf0;
+                final byte[] bytes = origBytes;
+                final int last = length - 1;
+                bytes[last] = (byte) (bytes[last] | 0xf0);
             }
             address = PhoneNumberUtils.calledPartyBCDToString(
                     origBytes,

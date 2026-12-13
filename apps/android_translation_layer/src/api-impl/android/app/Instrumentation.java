@@ -374,7 +374,7 @@ public class Instrumentation {
 
 	private static Object createObject(Class cls, Class[] type_array, Object[] value_array) {
 		try {
-			Constructor ctor = cls.getDeclaredConstructor(type_array);
+			Constructor<?> ctor = cls.getDeclaredConstructor(type_array);
 			ctor.setAccessible(true);
 			Object ret = ctor.newInstance(value_array);
 			ctor.setAccessible(false);
@@ -396,7 +396,7 @@ public class Instrumentation {
 		// Create an array to replace the original array
 		Object[] DexElements_new = (Object[])Array.newInstance(Element_class, dexElements.length + 1);
 		// use this constructor: ElementDexFile.class(DexFile dexFile, File file)
-		Class[] type_array = {DexFile.class, File.class};
+		Class<?>[] type_array = {DexFile.class, File.class};
 		Object[] value_array = {DexFile.loadDex(apk_path.getCanonicalPath(), null, 0), apk_path};
 		Object new_element = createObject(Element_class, type_array, value_array);
 		Object[] new_element_wrapper_array = new Object[] {new_element};

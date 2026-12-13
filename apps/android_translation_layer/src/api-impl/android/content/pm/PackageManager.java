@@ -4323,7 +4323,7 @@ public class PackageManager {
 		ComponentEnabledSetting(android.os.Parcel in) {
 			byte flg = in.readByte();
 			mPackageName = (flg & 0x1) == 0 ? null : in.readString();
-			mComponentName = (flg & 0x2) == 0 ? null : (ComponentName)in.readTypedObject(ComponentName.CREATOR);
+			mComponentName = (flg & 0x2) == 0 ? null : in.readTypedObject(ComponentName.CREATOR);
 			mEnabledState = in.readInt();
 			mEnabledFlags = in.readInt();
 		}

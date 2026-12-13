@@ -97,7 +97,7 @@ public final class RegexValidator extends InternalValidator implements Validator
         @Override
         public RegexValidator createFromParcel(Parcel parcel) {
             return new RegexValidator(parcel.readParcelable(null, android.view.autofill.AutofillId.class),
-                    (Pattern) parcel.readSerializable(java.util.regex.Pattern.class.getClassLoader(), java.util.regex.Pattern.class));
+                    parcel.readSerializable(java.util.regex.Pattern.class.getClassLoader(), java.util.regex.Pattern.class));
         }
 
         @Override

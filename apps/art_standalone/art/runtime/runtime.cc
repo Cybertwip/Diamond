@@ -153,6 +153,7 @@
 #include "parsed_options.h"
 #include "quick/quick_method_frame_info.h"
 #include "reflection.h"
+#include "runtime-inl.h"
 #include "runtime_callbacks.h"
 #include "runtime_intrinsics.h"
 #include "runtime_options.h"
@@ -2829,6 +2830,16 @@ class UpdateEntryPointsClassVisitor : public ClassVisitor {
  private:
   instrumentation::Instrumentation* const instrumentation_;
 };
+
+// Keep these calls with the switch template definition; placing lambda
+// specializations in runtime.h required definitions from unrelated includes.
+void Runtime::SetNonStandardExitsEnabled() {
+  DoAndMaybeSwitchInterpreter([this]() { non_standard_exits_enabled_ = true; });
+}
+
+void Runtime::SetAsyncExceptionsThrown() {
+  DoAndMaybeSwitchInterpreter([this]() { async_exceptions_thrown_ = true; });
+}
 
 void Runtime::SetJavaDebuggable(bool value) {
   is_java_debuggable_ = value;

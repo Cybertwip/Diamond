@@ -115,8 +115,8 @@ public class ButtonBarLayout extends LinearLayout {
             if (isStacked()) {
                 final int secondVisible = getNextVisibleChildIndex(firstVisible + 1);
                 if (secondVisible >= 0) {
-                    minHeight += getChildAt(secondVisible).getPaddingTop()
-                            + PEEK_BUTTON_DP * getResources().getDisplayMetrics().density;
+                    minHeight = (int) (minHeight + (getChildAt(secondVisible).getPaddingTop()
+                            + PEEK_BUTTON_DP * getResources().getDisplayMetrics().density));
                 }
             } else {
                 minHeight += getPaddingBottom();

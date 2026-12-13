@@ -302,7 +302,7 @@ public class AnimatorInflater {
 
 			if (nodesFrom != null || nodesTo != null) {
 				if (nodesFrom != null) {
-					TypeEvaluator evaluator = new PathDataEvaluator();
+					TypeEvaluator<PathParser.PathData> evaluator = new PathDataEvaluator();
 					if (nodesTo != null) {
 						if (!PathParser.canMorph(nodesFrom, nodesTo)) {
 							throw new InflateException(" Can't morph from " + fromString + " to " +
@@ -315,7 +315,7 @@ public class AnimatorInflater {
 											    (Object)nodesFrom);
 					}
 				} else if (nodesTo != null) {
-					TypeEvaluator evaluator = new PathDataEvaluator();
+					TypeEvaluator<PathParser.PathData> evaluator = new PathDataEvaluator();
 					returnValue = PropertyValuesHolder.ofObject(propertyName, evaluator,
 										    (Object)nodesTo);
 				}

@@ -314,9 +314,9 @@ public final class TranslationResponseValue implements Parcelable {
 
 		byte flg = in.readByte();
 		int statusCode = in.readInt();
-		CharSequence text = (flg & 0x2) == 0 ? null : (CharSequence)in.readCharSequence();
+		CharSequence text = (flg & 0x2) == 0 ? null : in.readCharSequence();
 		Bundle extras = in.readBundle();
-		CharSequence transliteration = (flg & 0x8) == 0 ? null : (CharSequence)in.readCharSequence();
+		CharSequence transliteration = (flg & 0x8) == 0 ? null : in.readCharSequence();
 
 		this.mStatusCode = statusCode;
 

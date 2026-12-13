@@ -109,7 +109,7 @@ public class Gesture implements Parcelable {
         final int count = strokes.size();
 
         for (int i = 0; i < count; i++) {
-            len += strokes.get(i).length;
+            len = (int) (len + strokes.get(i).length);
         }
 
         return len;

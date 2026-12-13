@@ -100,7 +100,7 @@ public class Spinner extends AbsSpinner implements android.content.DialogInterfa
 	}
 
 	public SpinnerAdapter getAdapter() {
-		return (SpinnerAdapter)super.getAdapter();
+		return super.getAdapter();
 	}
 
 	@Override

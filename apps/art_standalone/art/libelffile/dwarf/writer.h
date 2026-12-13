@@ -17,6 +17,7 @@
 #ifndef ART_LIBELFFILE_DWARF_WRITER_H_
 #define ART_LIBELFFILE_DWARF_WRITER_H_
 
+#include <cstring>
 #include <type_traits>
 #include <vector>
 
@@ -113,7 +114,7 @@ class Writer {
   // Miscellaneous functions.
 
   void PushString(const char* value) {
-    data_->insert(data_->end(), value, value + strlen(value) + 1);
+    data_->insert(data_->end(), value, value + std::strlen(value) + 1);
   }
 
   void PushData(const uint8_t* ptr, size_t num_bytes) {

@@ -88,8 +88,8 @@ public final class InlinePresentation implements Parcelable {
 	InlinePresentation(Parcel in) {
 		byte flg = in.readByte();
 		boolean pinned = (flg & 0x4) != 0;
-		Slice slice = (Slice) in.readTypedObject(Slice.CREATOR);
-		InlinePresentationSpec inlinePresentationSpec = (InlinePresentationSpec) in.readTypedObject(InlinePresentationSpec.CREATOR);
+		Slice slice = in.readTypedObject(Slice.CREATOR);
+		InlinePresentationSpec inlinePresentationSpec = in.readTypedObject(InlinePresentationSpec.CREATOR);
 		this.mSlice = Objects.requireNonNull(slice);
 		this.mInlinePresentationSpec = Objects.requireNonNull(inlinePresentationSpec);
 		this.mPinned = pinned;

@@ -605,8 +605,8 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2 {
     }
 
     private static boolean containsSameValueType(PropertyValuesHolder holder, Property property) {
-        Class type1 = holder.getValueType();
-        Class type2 = property.getType();
+        Class<?> type1 = holder.getValueType();
+        Class<?> type2 = property.getType();
         if (type1 == float.class || type1 == Float.class) {
             return type2 == float.class || type2 == Float.class;
         } else if (type1 == int.class || type1 == Integer.class) {

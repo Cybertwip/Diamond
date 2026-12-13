@@ -50,9 +50,9 @@ class PACKED(4) ManagedStack {
 
   void PushManagedStackFragment(ManagedStack* fragment) {
     // Copy this top fragment into given fragment.
-    memcpy(fragment, this, sizeof(ManagedStack));
+    *fragment = *this;
     // Clear this fragment, which has become the top.
-    memset(this, 0, sizeof(ManagedStack));
+    *this = ManagedStack();
     // Link our top fragment onto the given fragment.
     link_ = fragment;
   }
@@ -60,7 +60,7 @@ class PACKED(4) ManagedStack {
   void PopManagedStackFragment(const ManagedStack& fragment) {
     DCHECK(&fragment == link_);
     // Copy this given fragment back to the top.
-    memcpy(this, &fragment, sizeof(ManagedStack));
+    *this = fragment;
   }
 
   ManagedStack* GetLink() const {

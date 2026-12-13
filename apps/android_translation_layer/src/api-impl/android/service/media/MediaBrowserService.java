@@ -217,7 +217,7 @@ public abstract class MediaBrowserService extends Service {
         private WeakReference<MediaBrowserService> mService;
 
         private ServiceBinder(MediaBrowserService service) {
-            mService = new WeakReference(service);
+            mService = new WeakReference<>(service);
         }
 
         @Override

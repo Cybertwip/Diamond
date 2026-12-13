@@ -1157,9 +1157,10 @@ public final class AudioAttributes implements Parcelable {
 					mContentType = CONTENT_TYPE_SPEECH;
 					break;
 				case 7 /* STREAM_SYSTEM_ENFORCED */:
-					mFlags |= FLAG_AUDIBILITY_ENFORCED;
-					// intended fall through, attributes in common with STREAM_SYSTEM
 				case 1 /* STREAM_SYSTEM */:
+					if (streamType == 7) {
+						mFlags |= FLAG_AUDIBILITY_ENFORCED;
+					}
 					mContentType = CONTENT_TYPE_SONIFICATION;
 					break;
 				case 2 /* STREAM_RING */:

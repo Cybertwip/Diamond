@@ -28,6 +28,9 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -228,22 +231,37 @@ char *get_app_data_dir()
 
 char *construct_classpath(char *prefix, char **cp_array, size_t len)
 {
-	size_t result_len = strlen(prefix);
-	for (int i = 0; i < len; i++) {
-		if (cp_array[i])
-			result_len += strlen(cp_array[i]) + 1; // the 1 is for either : or the final \0
+	size_t prefix_len = strlen(prefix);
+	size_t result_len = prefix_len + 1; // reserve the terminator even for an empty list
+	for (size_t i = 0; i < len; i++) {
+		if (!cp_array[i])
+			continue;
+		size_t path_len = strlen(cp_array[i]);
+		size_t separator = i != 0;
+		if (result_len > SIZE_MAX - separator || path_len > SIZE_MAX - result_len - separator) {
+			fputs("Android classpath is too long\n", stderr);
+			abort();
+		}
+		result_len += path_len + separator;
 	}
 
 	char *result = malloc(result_len);
-	strcpy(result, prefix);
-	for (int i = 0; i < len; i++) {
-		if (cp_array[i]) {
-			if (i > 0)
-				strcat(result, ":");
-			strcat(result, cp_array[i]);
-		}
+	if (!result) {
+		perror("allocate Android classpath");
+		abort();
 	}
-
+	memcpy(result, prefix, prefix_len);
+	char *p = result + prefix_len;
+	for (size_t i = 0; i < len; i++) {
+		if (!cp_array[i])
+			continue;
+		if (i != 0)
+			*p++ = ':';
+		size_t path_len = strlen(cp_array[i]);
+		memcpy(p, cp_array[i], path_len);
+		p += path_len;
+	}
+	*p = '\0';
 	return result;
 }
 

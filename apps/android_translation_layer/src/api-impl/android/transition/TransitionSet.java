@@ -569,7 +569,7 @@ public class TransitionSet extends Transition {
 		for (int i = 0; i < numTransitions; ++i) {
 			mTransitions.get(i).setSceneRoot(sceneRoot);
 		}
-		return (TransitionSet)this;
+		return this;
 	}
 
 	@Override
@@ -616,7 +616,7 @@ public class TransitionSet extends Transition {
 		clone.mTransitions = new ArrayList<Transition>();
 		int numTransitions = mTransitions.size();
 		for (int i = 0; i < numTransitions; ++i) {
-			clone.addTransitionInternal((Transition)mTransitions.get(i).clone());
+			clone.addTransitionInternal(mTransitions.get(i).clone());
 		}
 		return clone;
 	}
