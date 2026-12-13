@@ -205,7 +205,7 @@ def run_tv(bits, args):
     package = ROOT / "build/stage/armv5te" / TV
     elf = package / "diamond-virt.elf"
     if not elf.is_file():
-        raise ValueError(f"First run make {TV}")
+        raise ValueError("First run make vizio-emulator")
     manifest = json.loads((package / "manifest.json").read_text())
     if (manifest.get("schema") != "diamond.tv.emulator.v1" or
             manifest.get("board") != TV or manifest.get("flashable") is not False or

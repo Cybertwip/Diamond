@@ -34,13 +34,20 @@ test-samsung: samsung
 	done
 
 .PHONY: vizio-m260va vizio-m260va-mx test-vizio vizio-usb-photos vizio-inspect vizio-stock vizio-records
-# Both model names select the same QEMU prototype. No TV firmware is packaged.
+.PHONY: vizio-emulator vizio-ram-update test-vizio-package
+# The only USB output is a signed RAM diagnostic for a running Diamond loader.
 vizio-m260va: vizio-m260va-mx
-vizio-m260va-mx test-vizio vizio-usb-photos: ARCHITECTURE = 32
-vizio-m260va-mx:
+vizio-m260va-mx: vizio-emulator vizio-ram-update
+vizio-emulator vizio-ram-update test-vizio vizio-usb-photos: ARCHITECTURE = 32
+vizio-emulator:
 	@test "$(ARCHITECTURE)" = 32 || { echo 'The ARM926 prototype requires ARCHITECTURE=32.'; exit 1; }
 	$(PYTHON) device/vizio-m260va-mx/build.py
-test-vizio: vizio-m260va-mx
+vizio-ram-update: vizio-drivers vizio-kernel
+	@test "$(ARCHITECTURE)" = 32 || { echo 'The MT5387 requires ARCHITECTURE=32.'; exit 1; }
+	$(PYTHON) device/vizio-m260va-mx/package.py
+test-vizio-package:
+	$(PYTHON) device/vizio-m260va-mx/package.py --verify-only
+test-vizio: vizio-emulator
 	./emulate vizio-m260va-mx --smoke
 vizio-usb-photos: test-vizio
 	$(PYTHON) device/vizio-m260va-mx/photos.py
