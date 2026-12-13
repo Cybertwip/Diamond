@@ -51,6 +51,35 @@ class Components(unittest.TestCase):
         return components.publish(self.image, self.destination, bits, version,
                                   key=self.key, public_key=self.public)
 
+    def test_migrate_flat_catalog_and_republish_from_finder(self):
+        keys = dict(key=self.key, public_key=self.public)
+        self.image.write_bytes(b"previous image")
+        ctw.publish_apps(self.image, self.destination, 32, 100, **keys)
+        self.assertTrue((self.destination / "apps.ctw").is_file())
+        camera = self.runtime / "opt/diamond/bin/diamond-camera.py"
+        camera.parent.mkdir(parents=True)
+        camera.write_bytes(b"camera data")
+        subprocess.run(["mke2fs", "-q", "-t", "ext4", "-b", "4096", "-d", self.tree, "-F",
+                        self.image, "32M"], check=True, capture_output=True)
+        for version in (101, 102):
+            with self.image.open("r+b") as out:
+                out.write(PART.pack(b"DMAPP003", 32, version))
+            index = ctw.publish_apps(self.image, self.destination, 32, version, **keys)
+            self.assertEqual(index, self.destination / "full/apps.ctw")
+            self.assertFalse(list(self.destination.glob("*.ctw")))
+            report = (self.destination / "contents.txt").read_text()
+            for folder in (self.destination, self.destination / "full", self.destination / "books"):
+                (folder / ".DS_Store").write_bytes(b"\0\0\0\1Bud1finder")
+            self.assertEqual(ctw.list_contents(self.destination, public_key=self.public), report)
+            for name in ("books", "camera"):
+                self.assertIn(name + "/", report)
+                self.assertIn(f"Version {version}", ctw.list_contents(
+                    self.destination / name, public_key=self.public))
+        (self.destination / "books/.DS_Store").write_bytes(b"keep me")
+        with self.assertRaisesRegex(ValueError, "unexpected file"):
+            ctw.publish_apps(self.image, self.destination, 32, 102, **keys)
+        self.assertEqual((self.destination / "books/.DS_Store").read_bytes(), b"keep me")
+
     def decode(self, slug, bits, version):
         directory = self.destination / slug
         raw = (directory / "component.ctw").read_bytes()

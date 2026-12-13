@@ -141,6 +141,10 @@ class ComponentEngine(unittest.TestCase):
         books, camera_update = update / "books", update / "camera"
         meta = component.read_manifest(books, self.keys["public_key"])
         self.assertEqual(meta.hashes.count(ctw.ZERO_HASH), 2)
+        zeros = books / (ctw.ZERO_HASH.hex() + ".ctw")
+        missing = zeros.rename(self.root / "removed")
+        self.assertEqual(self.process(books), -1)
+        missing.rename(zeros)
         self.assertEqual(self.process(books), 1)
         self.assertFalse(list(self.slot.iterdir()))
         self.install(books)
