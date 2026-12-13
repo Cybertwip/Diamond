@@ -18,7 +18,6 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE.parent / "common"), str(HERE.parent / "alcatel-9006w")]
 import apps_verity
-import build as pipeline
 import release_package
 
 BOARD = json.loads((HERE / "device.json").read_text())
@@ -139,7 +138,7 @@ def record(directory, name, shared_apps=None):
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"expected a regular J13 {filename}")
     return dict(filename=filename, target_path=target, size_bytes=path.stat().st_size,
-                sha256=pipeline.sha256(path))
+                sha256=release_package.sha256(path))
 
 
 def describe(directory, with_apps, *, apps_receipt=None, shared_apps=None):
@@ -176,7 +175,7 @@ def describe(directory, with_apps, *, apps_receipt=None, shared_apps=None):
 def verify(directory):
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError(f"missing J13 package at {directory}. Run make joinet-j13 -j16")
-    pipeline.verify_checksums(directory, required=("release.json", "firmware-version.txt", "boot.img", "splash.img"))
+    release_package.verify_checksums(directory, required=("release.json", "firmware-version.txt", "boot.img", "splash.img"))
     release = release_package.json_file(directory / "release.json")
     shared = None
     images = release.get("images")
@@ -214,8 +213,8 @@ def publish(report, output, apps):
         (directory / "release.json").write_text(json.dumps(release, indent=2, sort_keys=True) + "\n")
         (directory / "firmware-version.txt").write_text(
             "Diamond joinet-j13 arm " + BOARD["stock_build"]["kernel_release"] + "\n")
-        pipeline.write_checksums(directory)
-        release_package.publish_pair(directory, None, output, None, report, pipeline.verify_checksums,
+        release_package.write_checksums(directory)
+        release_package.publish_pair(directory, None, output, None, report, release_package.verify_checksums,
                                      shared_image=apps)
     return release
 

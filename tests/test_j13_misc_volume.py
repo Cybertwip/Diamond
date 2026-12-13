@@ -164,7 +164,7 @@ class LocalFactoryTests(unittest.TestCase):
         release = json.loads((PACKAGE / "release.json").read_text())
         for key in ("stock_boot_sha256", "stock_splash_sha256"):
             self.assertEqual(release[key], misc.package.BOARD["boot"][key])
-        digest = misc.package.pipeline.sha256
+        digest = misc.package.release_package.sha256
         before = digest(FACTORY)
         with tempfile.TemporaryDirectory() as tmp:
             for component in ("diamond", "splash"):

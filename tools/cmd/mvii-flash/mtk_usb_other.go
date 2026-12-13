@@ -1,4 +1,4 @@
-//go:build !darwin || !cgo
+//go:build !cgo || (!darwin && (!windows || !libusb))
 
 package main
 
@@ -16,7 +16,7 @@ func listBoardMTKUSBDevices() ([]boardMTKDevice, bool, error) {
 	return nil, false, nil
 }
 
-// The libusb raw-bulk transport is only needed (and only implemented) on macOS,
+// The libusb raw-bulk transport is used on macOS and Windows,
 // where the kernel CDC-ACM driver destabilises the MT6592 BROM. On other
 // platforms the tty serial path is used, so this is a no-op hook.
 func tryConnectMTKUSB(string, mtkSerialConnectOptions) (*mtkSerialClient, bool, error) {
@@ -28,7 +28,7 @@ func tryReconnectMTKUSBBROM(string, time.Duration, time.Duration) (*mtkSerialCli
 }
 
 // The live debug console is raw bulk on a vendor-class device, so it needs the
-// libusb transport rather than a tty. Only macOS has that transport here; on
+// libusb transport rather than a tty. On
 // other hosts the console is reachable with any generic libusb tool against
 // 0x0e8d:0x4d56, but this binary does not implement it.
 func openMVIIDebugPort() (mviiDebugPort, error) {

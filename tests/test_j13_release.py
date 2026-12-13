@@ -138,7 +138,7 @@ class PackageTests(unittest.TestCase):
     def release(self, with_apps=False):
         release = package.describe(self.directory, with_apps)
         (self.directory / "release.json").write_text(json.dumps(release))
-        package.pipeline.write_checksums(self.directory)
+        package.release_package.write_checksums(self.directory)
         self.assertEqual(package.verify(self.directory), release)
         return release
 
@@ -159,7 +159,7 @@ class PackageTests(unittest.TestCase):
         (self.directory / "splash.img").write_bytes(self.splash)
         with self.assertRaisesRegex(ValueError, "checksum"):
             package.verify(self.directory)
-        package.pipeline.write_checksums(self.directory)
+        package.release_package.write_checksums(self.directory)
         with self.assertRaisesRegex(ValueError, "splash"):
             package.verify(self.directory)
 
@@ -171,10 +171,10 @@ class PackageTests(unittest.TestCase):
             (stage / name).rename(self.directory / name)
         path = stage / "arm/apps.img"
         sealed_apps_image(path)
-        self.image(f"{package.pipeline.sha256(path)}\n{path.stat().st_size}\n".encode())
+        self.image(f"{package.release_package.sha256(path)}\n{path.stat().st_size}\n".encode())
         release = package.describe(self.directory, True, shared_apps=path)
         (self.directory / "release.json").write_text(json.dumps(release))
-        package.pipeline.write_checksums(self.directory)
+        package.release_package.write_checksums(self.directory)
         self.assertEqual(package.verify(self.directory), release)
         with patch.object(recovery, "Recovery") as device, contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli["main"](["apps", "--package", str(self.directory), "--yes"]), 0)
@@ -209,7 +209,7 @@ class PackageTests(unittest.TestCase):
     def test_apps_receipt_binds_j13_kernel_and_shared_verity_tree(self):
         path = self.directory / "diamond-apps.img"
         fields = sealed_apps_image(path)
-        digest = package.pipeline.sha256(path)
+        digest = package.release_package.sha256(path)
         self.image(f"{digest}\n{path.stat().st_size}\n".encode())
         receipt = dict(board="joinet-j13", architecture="arm", release_id="a" * 64, e2fsck="passed",
                        kernel_sha256=package.BOARD["boot"]["stock_kernel_sha256"], image_sha256=digest,
@@ -232,11 +232,11 @@ class PackageTests(unittest.TestCase):
         subprocess.run(["mformat", "-i", stock, "-C", "-T", "98304", "-c", "4", "::"], check=True)
         for file in ("boot.img", "boot_pic.bin", "config.xml"):
             subprocess.run(["mcopy", "-i", stock, "-", "::/" + file], input=file.encode(), check=True)
-        before = package.pipeline.sha256(stock)
+        before = package.release_package.sha256(stock)
         release.update(stock_boot_sha256=hashlib.sha256(b"boot.img").hexdigest(),
                        stock_splash_sha256=hashlib.sha256(b"boot_pic.bin").hexdigest())
         cli["misc_copy"](self.directory, "splash", release, stock, updated)
-        self.assertEqual(package.pipeline.sha256(stock), before)
+        self.assertEqual(package.release_package.sha256(stock), before)
         self.assertEqual(subprocess.check_output(["mcopy", "-i", updated, "::/config.xml", "-"]), b"config.xml")
         self.assertEqual(subprocess.check_output(["mcopy", "-i", updated, "::/boot_pic.bin", "-"]), self.splash)
         with self.assertRaisesRegex(ValueError, "new output"):

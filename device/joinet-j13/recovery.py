@@ -31,7 +31,7 @@ RESERVE = 1024 * 1024
 
 
 def verified_file(path, digest):
-    if path.is_symlink() or not path.is_file() or package.pipeline.sha256(path) != digest:
+    if path.is_symlink() or not path.is_file() or package.release_package.sha256(path) != digest:
         raise ValueError(f"missing or mismatched J13 stock backup {path}")
     return path
 
@@ -208,7 +208,7 @@ class Recovery:
                     self.adb("pull", f"{point}/{TARGETS[name][1]}", str(directory / filename), timeout=180)
                     verified_file(directory / filename, digest)
             self.unmounted()
-            package.pipeline.write_checksums(directory)
+            package.release_package.write_checksums(directory)
             directory.rename(output)
 
     def validate_path(self, point, component):
@@ -230,7 +230,7 @@ class Recovery:
         with tempfile.TemporaryDirectory() as tmp, self.mount("actb") as point:
             local = Path(tmp) / "boot.img"
             self.adb("pull", self.validate_path(point, "diamond"), str(local), timeout=180)
-            if package.pipeline.sha256(local) != expected:
+            if package.release_package.sha256(local) != expected:
                 raise ValueError("boot.img changed while preparing the update")
             _, kernel, ramdisk = package.BOOT["unpack"](local.read_bytes())
             if (package.BOOT["digest"](kernel) != BOOT["stock_kernel_sha256"]

@@ -1,4 +1,4 @@
-//go:build darwin && cgo
+//go:build cgo && (darwin || (windows && libusb))
 
 package main
 
@@ -30,7 +30,7 @@ import (
 const mtkUSBVendorID = 0x0e8d
 
 // Preloader enumeration can be very brief. Keep discovery and reconnect
-// responsive to the macOS USB device list rather than waiting 200 ms.
+// responsive to the USB device list rather than waiting 200 ms.
 const mtkUSBDiscoveryPoll = 20 * time.Millisecond
 
 var (
@@ -351,7 +351,7 @@ func mtkUSBOpenError(operation string, rc C.int) error {
 		return fmt.Errorf("%s: %s: %w", operation, libusbErrName(rc), errMTKUSBNotFound)
 	}
 	if rc == C.LIBUSB_ERROR_ACCESS || rc == C.LIBUSB_ERROR_BUSY {
-		return fmt.Errorf("%s: %s: %w (close other USB tools; sudo may be required for macOS driver capture)", operation, libusbErrName(rc), errMTKUSBAccess)
+		return fmt.Errorf("%s: %s: %w (close other USB tools; check WinUSB on Windows or driver capture permissions on macOS)", operation, libusbErrName(rc), errMTKUSBAccess)
 	}
 	return fmt.Errorf("%s: %s", operation, libusbErrName(rc))
 }

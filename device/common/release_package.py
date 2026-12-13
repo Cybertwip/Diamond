@@ -35,10 +35,44 @@ def apps_path(directory, board, arch):
 
 def sha256(path):
     digest = hashlib.sha256()
-    with path.open("rb") as source:
+    with Path(path).open("rb") as source:
         for block in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def package_files(directory):
+    files = []
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ValueError(f"package contains a link or special file: {path}")
+        if path.is_file() and path.relative_to(directory).as_posix() != "SHA256SUMS":
+            files.append(path)
+    return files
+
+
+def write_checksums(directory):
+    files = package_files(directory)
+    if not files:
+        raise ValueError("cannot publish an empty package")
+    (directory / "SHA256SUMS").write_text("".join(
+        f"{sha256(path)}  {path.relative_to(directory).as_posix()}\n" for path in files))
+
+
+def verify_checksums(directory, complete=True, required=()):
+    expected = {path.relative_to(directory).as_posix() for path in package_files(directory)}
+    seen = set()
+    for line in (directory / "SHA256SUMS").read_text().splitlines():
+        if "  " not in line:
+            raise ValueError("malformed package checksum inventory")
+        digest, name = line.split("  ", 1)
+        if not re.fullmatch(r"[0-9a-f]{64}", digest) or name not in expected or name in seen:
+            raise ValueError("unexpected or duplicate package checksum entry")
+        if sha256(directory / name) != digest:
+            raise ValueError(f"package checksum mismatch: {name}")
+        seen.add(name)
+    if (complete and seen != expected) or not set(required).issubset(seen):
+        raise ValueError("package checksum inventory is incomplete")
 
 
 def json_file(path):
