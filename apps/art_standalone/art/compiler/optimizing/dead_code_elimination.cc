@@ -16,6 +16,10 @@
 
 #include "dead_code_elimination.h"
 
+#include <cstdlib>
+
+#include <android-base/logging.h>
+
 #include "base/array_ref.h"
 #include "base/bit_vector-inl.h"
 #include "base/scoped_arena_allocator.h"
@@ -120,6 +124,8 @@ static bool HasEquality(IfCondition condition) {
     case kCondA:
       return false;
   }
+  LOG(FATAL) << "Invalid comparison condition: " << static_cast<int>(condition);
+  std::abort();
 }
 
 static HConstant* Evaluate(HCondition* condition, HInstruction* left, HInstruction* right) {
