@@ -1,6 +1,19 @@
-# USB mode across a Windows port reset
+# USB power, host detection and port resets
 
-Applicable to the J36 Ultra and Alcatel Pixi 7. The device's selected role is
+On the J36 Ultra and Alcatel Pixi 7, incoming USB power without a configured
+host shows **Charge Only**. A wall adapter should never open the mode menu.
+The discovery gadget stays available so a computer can finish enumerating
+later. Once configured, the computer gets one prompt for that connection.
+Selecting **Charge Only** manually releases the data gadget for the session.
+
+On Pixi, the powered controller starts with a 100 mA budget, which the
+PM8916 policy rounds down to a 90 mA setting if battery checks pass. USB
+configuration, suspend, unbind and disconnect change the budget. There is
+no dedicated-charger identification or higher wall-adapter allowance.
+The mode label describes USB use. Check the battery status separately
+because system load can exceed the available input.
+
+The device's selected role is
 separate from the host's current enumeration state. There may be one expected
 disconnect/reconnect when switching roles, because the host must see different
 descriptors, but a bus reset or suspend on a still-powered cable is not a new
@@ -11,19 +24,24 @@ selection. Standard is still automatic and is not a popup option.
   distinguishes brief host resets from sustained peer loss. A genuine unplug
   or switch to an OTG host adapter still clears the selection. Charge Only
   intentionally has no enumerated device.
-- Pixi uses the upstream power supply signal, not host enumeration status.
-  Brief low readings do not end the USB session; consecutive low samples
-  spanning at least two seconds return it to automatic Standard. This is a
-  device-mode behavior match, not a change to the port's power or OTG role.
+- Pixi requires incoming power and two configured samples on its own USB
+  controller to open the menu. After selection, consecutive low power samples
+  spanning at least two seconds end the session. On exit from a mode or
+  failure of a helper, Pixi checks power and enumeration again.
   If the gamepad helper unexpectedly exits, the supervisor first retries the
   same saved protocol on that attachment. After two retries it reports the
-  failure and returns to Standard, never opening PC Mode to recover a gamepad.
+  failure and resumes automatic detection.
 - The GIP implementation uses WinUSB descriptors. A live USB/WinUSB device
   is not evidence that Windows loaded a native Xbox/XInput controller driver
   or that a given game supports it. Check recognition and in-game input
   separately rather than treating successful VID/PID enumeration as success.
 
 ## Hardware acceptance
+
+Plug in a wall adapter before boot and again with the dashboard running.
+Verify **Charge Only** appears without a popup, including after screen unlock.
+Remove power and verify Standard returns. On J36 also attach an OTG accessory
+and check that supplying power leaves the accessory usable without a popup.
 
 1. Start with a data cable to a direct Windows USB port. Confirm one popup
    appears and dismissal leaves Standard untouched. On J36, use an app card

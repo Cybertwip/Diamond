@@ -1188,8 +1188,10 @@ impl PoweredCable {
         }
     }
     fn new() -> Self {
-        Self { disconnects:None, power_only:false, charge_fallback:false, port_power_seen:false, link_seen:false,
-            stale_link:false, peer_missing_since:None, supply_went_low:false, host_frames:None, last_traffic:None, attached:Path::new(layout::USB_ATTACHMENT).is_file(),
+        let attached = Path::new(layout::USB_ATTACHMENT).is_file();
+        let input = CableInput::read(attached);
+        Self { disconnects:None, power_only:input.power_only(false), charge_fallback:false, port_power_seen:false, link_seen:false,
+            stale_link:false, peer_missing_since:None, supply_went_low:false, host_frames:None, last_traffic:None, attached,
             candidate:None, next:std::time::Instant::now(), rebind:None }
     }
     fn observe(&mut self, now:std::time::Instant, sample:Option<bool>) -> Option<bool> {
@@ -1207,13 +1209,13 @@ impl PoweredCable {
     }
     fn transition(&mut self, now: std::time::Instant, input: CableInput) -> Option<bool> {
         let CableInput { host_id, sourcing, port, charger, link, frames, disconnects } = input;
-        let receiving = host_id == Some(false) && sourcing == Some(false);
+        let receiving = input.receiving();
         let new_frames = self.host_frames.zip(frames).is_some_and(|(old, new)| old != new && new != 0);
         if frames.is_some() { self.host_frames = frames; }
         if receiving && new_frames { self.last_traffic = Some(now); }
         if link == Some(false) || new_frames { self.stale_link = false; }
         let connected = link == Some(true) && !self.stale_link;
-        self.power_only = receiving && port == Some(true) && !connected;
+        self.power_only = input.power_only(self.stale_link);
         if receiving && (connected || (self.attached && port == Some(true))) {
             self.charge_fallback |= charger == Some(true);
             self.port_power_seen |= port == Some(true);
@@ -1323,6 +1325,12 @@ struct CableInput {
 }
 
 impl CableInput {
+    fn receiving(self) -> bool {
+        self.host_id == Some(false) && self.sourcing == Some(false)
+    }
+    fn power_only(self, stale_link: bool) -> bool {
+        self.receiving() && self.port == Some(true) && (self.link != Some(true) || stale_link)
+    }
     fn read(attached: bool) -> Self {
         let counter = |name: &str| fs::read_to_string(Path::new("/sys/module/musb_hdrc/parameters").join(name))
             .ok().and_then(|v| v.trim().parse().ok());

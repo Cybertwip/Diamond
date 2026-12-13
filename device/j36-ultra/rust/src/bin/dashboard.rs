@@ -3774,7 +3774,11 @@ fn main() -> io::Result<()> {
         let allow_dialog = !other_modal && !modal_was_open && exit_pending.is_none();
         modal_was_open = other_modal;
         let media_allowed = child.is_none() && (launch_pending.is_none() || dialog_backdrop.is_some()) && !storage_switching && !pad_controls;
-        let next = dialogs.0.iter().find(|(kind,_)| match kind { Usb => can_switch_usb, _ => media_allowed });
+        // A queued dialog can outlive the data link while VBUS stays high.
+        let next = dialogs.0.iter().find(|(kind,_)| match kind {
+            Usb => can_switch_usb && storage_status.mode == "standard",
+            _ => media_allowed,
+        });
         let usb_token = next.filter(|(kind,_)| *kind == Usb).map(|(_,token)| token);
         if usb_prompt.as_ref().is_some_and(|p| Some(&p.token) != usb_token) {
             if let Some(p)=usb_prompt.take() { p.restore(&mut screen,&child,&mut app_control,paused.is_none()); }
