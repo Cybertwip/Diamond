@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -44,6 +45,24 @@ def regular(path: Path, limit: int) -> bytes:
     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
         raise ValueError(f"expected a bounded regular file at {path}")
     return path.read_bytes()
+
+
+def read_busybox(stage: Path) -> bytes:
+    binary = regular(stage / "busybox", busybox.MAX_BINARY_BYTES)
+    expected = busybox.OFFICIAL
+    if source := os.environ.get("DIAMOND_CI_BUSYBOX"):
+        # The shared apps job builds BusyBox from Debian source. Its manifest
+        # covers both the executable and the receipt checked by the board job.
+        if binary != regular(Path(source), busybox.MAX_BINARY_BYTES):
+            raise ValueError("Staged BusyBox differs from the shared apps artifact")
+        expected = json.loads(regular(Path(source + ".provenance.json"), 64 * 1024))
+        if (not isinstance(expected, dict) or expected.get("schema") != "diamond-busybox-provenance-v1"
+                or not isinstance(expected.get("origin"), dict)
+                or expected["origin"].get("kind") != "debian-source-build"
+                or not {"size", "version", "sha256"} <= expected.keys()):
+            raise ValueError("Expected the Debian BusyBox receipt from the shared apps job")
+    busybox.validate_binary(binary, "arm", expected)
+    return binary
 
 
 def apps_pin(path: Path) -> tuple[str, int]:
@@ -121,8 +140,7 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
         raise ValueError("the stock J13 already uses the native GSLX680 driver")
     if pin and not stock:
         raise ValueError("the external J13 apps image requires the verified stock kernel and drivers")
-    binary = regular(stage / "busybox", busybox.MAX_BINARY_BYTES)
-    busybox.validate_binary(binary, "arm", busybox.OFFICIAL)
+    binary = read_busybox(stage)
     helper = regular(stage / "diamond-target", 16 * 1024 * 1024)
     if cpio.require_static_arm(helper, "diamond-target") != "arm" or any(
             token not in helper for token in (b"joinet-j13", b"watch-radio")):

@@ -4,6 +4,7 @@
 import gzip
 import importlib.util
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -48,6 +49,34 @@ def executable(marker):
     struct.pack_into("<8I", body, 52, 1, 0, 0x10000, 0x10000, len(body), len(body), 5, 4096)
     body[100:100+len(marker)] = marker
     return bytes(body)
+
+
+class BusyBoxTests(unittest.TestCase):
+    def test_ci_matches_shared_binary_and_receipt_while_local_builds_keep_the_pin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "stage"
+            stage.mkdir()
+            source = Path(tmp) / "busybox"
+            binary = executable(b"BusyBox v1.37.0\0") + b"\0".join(
+                name.encode() for name in ramdisk.cpio.APPLETS) + b"\0"
+            source.write_bytes(binary)
+            (stage / "busybox").write_bytes(binary)
+            receipt = ramdisk.busybox.validate_binary(binary, "arm")
+            receipt.update(schema="diamond-busybox-provenance-v1", origin={"kind": "debian-source-build"})
+            provenance = source.with_suffix(".provenance.json")
+            provenance.write_text(json.dumps(receipt))
+            with mock.patch.dict(os.environ, DIAMOND_CI_BUSYBOX=""):
+                with self.assertRaisesRegex(ValueError, "official BusyBox"):
+                    ramdisk.read_busybox(stage)
+            with mock.patch.dict(os.environ, DIAMOND_CI_BUSYBOX=str(source)):
+                self.assertEqual(ramdisk.read_busybox(stage), binary)
+                receipt["sha256"] = "0" * 64
+                provenance.write_text(json.dumps(receipt))
+                with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                    ramdisk.read_busybox(stage)
+                (stage / "busybox").write_bytes(binary + b"x")
+                with self.assertRaisesRegex(ValueError, "differs from the shared apps"):
+                    ramdisk.read_busybox(stage)
 
 
 class RamdiskTests(unittest.TestCase):
