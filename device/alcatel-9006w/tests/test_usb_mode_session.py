@@ -309,6 +309,28 @@ esac
         present.write_text("0\n")
         self.wait_for("diamond-usb-attachment", "")
 
+    def test_debug_serial_survives_mode_switch_without_soc_serial(self):
+        script=SCRIPT.with_name("usb-debug-mode.sh")
+        helper=self.run.parent / "serial-test.sh"
+        helper.write_text("""set -eu
+BB="$1"
+RUN="$2"
+G="$RUN"
+RUNTIME="$RUN"
+publish() { printf '%s' "$2" > "$1"; }
+""" + script.read_text().replace("/sys/devices/",str(self.run)+"/absent/") + """
+mkdir "$DEBUG_RUN"
+debug_serial
+first=$(cat "$DEBUG_RUN/serial")
+stop_debug
+debug_serial
+test -n "$first" && test "$first" = "$(cat "$DEBUG_RUN/serial")"
+""")
+        box=self.run.parent / "serial-box"
+        box.write_text('#!/bin/sh\napplet=$1; shift; exec "$applet" "$@"\n')
+        box.chmod(0o755)
+        subprocess.run(["sh",helper,box,self.run],check=True)
+
 
 if __name__ == "__main__":
     unittest.main()

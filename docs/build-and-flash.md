@@ -51,7 +51,7 @@ the list once and program only changed ranges. The flasher still verifies
 the complete updated image before publishing a new list. Interrupted updates
 leave the previous list invalid. Missing or unusable lists cause a full write.
 The tool preserves unknown tail data and the Pixi boot log reservation.
-Use `--no-pre-read` to force a full write. Splash updates use their existing
+On J36, use `--no-pre-read` to force a full write. Splash updates use their existing
 backup and leave the OEM layout unchanged.
 
 If the correct device is already in download mode, `./flash list "$board"` shows compatible connections. A list result does not replace the flasher's model and partition checks.

@@ -7,6 +7,7 @@ DEBUG_STORE=$RUN/diamond-data/system/usb-debug
 DEBUG_HELPER=$RUNTIME/usr/bin/diamond-usb-debug
 DEBUG_PID=
 DEBUG_OWNED=0
+DEBUG_SERIAL=
 
 debug_dir() {
     [ ! -L "$1" ] && { [ -d "$1" ] || "$BB" mkdir -m "$2" "$1"; } &&
@@ -68,14 +69,14 @@ stop_debug() {
     DEBUG_OWNED=0
 }
 debug_serial() {
-    # Avoid a shared static device serial on different tablets.
-    serial=
-    if [ -r /sys/devices/soc0/serial_number ]; then
-        serial=$("$BB" tr -cd 'a-zA-Z0-9' </sys/devices/soc0/serial_number 2>/dev/null) || serial=
+    # Some Pixi kernels lack the SoC serial. Keep the fallback stable
+    # across USB switches so a host can reopen the same port this boot.
+    if [ -z "$DEBUG_SERIAL" ] && [ -r /sys/devices/soc0/serial_number ]; then
+        DEBUG_SERIAL=$("$BB" tr -cd 'a-zA-Z0-9' </sys/devices/soc0/serial_number 2>/dev/null) || DEBUG_SERIAL=
     fi
-    case "$serial" in ''|0) serial=$("$BB" od -A n -t x1 -N 8 /dev/urandom | "$BB" tr -d ' \n');; esac
-    [ -n "$serial" ] && [ "${#serial}" -le 32 ] || return 1
-    publish "$DEBUG_RUN/serial" "$serial"
+    case "$DEBUG_SERIAL" in ''|0) DEBUG_SERIAL=$("$BB" od -A n -t x1 -N 8 /dev/urandom | "$BB" tr -d ' \n');; esac
+    [ -n "$DEBUG_SERIAL" ] && [ "${#DEBUG_SERIAL}" -le 32 ] || return 1
+    publish "$DEBUG_RUN/serial" "$DEBUG_SERIAL"
 }
 debug_tty() {
     port=$1

@@ -301,8 +301,12 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
                 [ "$unconfigured" -ge 9 ] || unconfigured=$((unconfigured+1));;
             *) configured=0; unconfigured=0;;
         esac
+        # A computer passes through addressed/powered before configured.
+        # Avoid flashing Charge Only during this initial enumeration.
         if [ "$ATTACHED" = 0 ] || [ "$unconfigured" -ge 9 ]; then
-            if [ "$online" = 1 ] || { [ "$POWERED" = 0 ] && [ "$online" = 0 ]; }; then
+            if [ "$online" = 1 ] && { [ "$stable" -ge 3 ] || [ "$configured" -ge 2 ]; }; then
+                automatic_mode
+            elif [ "$POWERED" = 0 ] && [ "$online" = 0 ]; then
                 automatic_mode
             fi
         fi
@@ -316,6 +320,7 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
     fi
     if [ -f "$REQ" ] && [ ! -L "$REQ" ] &&
        { [ "$ATTACHED" = 0 ] || [ "$online" = 1 ]; } &&
+       { [ "$MODE" != standard ] || [ "$unconfigured" = 0 ] || [ "$unconfigured" -ge 3 ] || [ "$ATTACHED" = 0 ]; } &&
        "$BB" mv -f "$REQ" "$PROCESSING"; then
         request=
         [ ! -L "$PROCESSING" ] && request=$("$BB" cat "$PROCESSING")

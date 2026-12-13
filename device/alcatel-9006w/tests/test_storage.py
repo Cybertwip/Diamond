@@ -58,7 +58,9 @@ class StorageProfileTests(CaptureFixture):
 class StorageRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="diamond-storage-")
-        self.root = Path(self.temporary.name)
+        # Match the fixture's canonical root when macOS aliases /var to
+        # /private/var. Leave symlinks created below it untouched.
+        self.root = Path(self.temporary.name).resolve()
         for name in ("sys/class/block/mmcblk0", "sys/class/block/mmcblk0p27", "dev", "proc/self",
                      "proc/device-tree", "run", "userdata/Android/data", "backups", "outside"):
             (self.root / name).mkdir(parents=True, exist_ok=True)
