@@ -20,3 +20,5 @@ arm_prolog:
     ldm      r0, {r4-r12}    // all 8 register in direct access, plus flags, no EIP (so r14 can be used as scratch)
     //jump to function
     bx       r1
+
+.section .note.GNU-stack,"",%progbits

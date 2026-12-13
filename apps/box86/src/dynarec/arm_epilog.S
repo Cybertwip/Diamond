@@ -32,3 +32,5 @@ arm_epilog_fast:
     pop     {r4-r12, pc}
     //end, return...
     //bx      lr
+
+.section .note.GNU-stack,"",%progbits
