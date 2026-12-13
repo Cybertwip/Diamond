@@ -29,6 +29,25 @@ def word_sum(data):
     return sum(n for n, in struct.iter_unpack("<I", data)) & 0xffffffff
 
 
+def identify_project(boot, main):
+    # A NOR image may contain a replacement loader. Require the same TPV
+    # project in both sections, even if both advertise the same SoC.
+    marker = re.compile(rb"VIZIO_VA\x00(5387DTD_[a-zA-Z0-9_]{1,48})\x00")
+    projects = set(marker.findall(boot))
+    if len(projects) != 1 or projects != set(marker.findall(main)):
+        raise ValueError("Missing or mismatched Vizio loader and firmware projects")
+    return projects.pop().decode("ascii")
+
+
+def firmware_references(main):
+    # These describe code compiled into the image, not detected hardware.
+    profiles = re.findall(rb"\bFBM_MEM_CFG_MT5387_(\d{1,3})MB Model\b", main)
+    return {
+        "mt5387_fbm_profiles_mib": sorted({int(size) for size in profiles}),
+        "nucleus_plus": b"Nucleus PLUS - Integrator" in main,
+    }
+
+
 def parse_backup(data):
     if len(data) != NOR_SIZE:
         raise ValueError("Expected an 8 MiB VA NOR backup")
@@ -59,7 +78,7 @@ def parse_backup(data):
     main = lzhs.decode(data[start:end])
     version = re.search(rb"VIZIO_VA\x00+(V[0-9]+\.[0-9]+)\x00+IDTV\x00", main)
     models = [model for model in ("M260VA", "M260VA-MX") if model.encode() + b"\0" in main]
-    if not version or len(models) != 2 or b"5387DTD_" not in boot or b"5387DTD_" not in main:
+    if not version or len(models) != 2:
         raise ValueError("Could not identify the M260VA family in the decoded firmware")
     if data[PICTURE:PICTURE + 4] != b"PQHD":
         raise ValueError("Missing picture settings header")
@@ -69,6 +88,8 @@ def parse_backup(data):
     report = {
         "format": "VIZIO_VA NOR", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
         "models_in_firmware": models, "software_version": version[1].decode("ascii"),
+        "project": identify_project(boot, main),
+        "firmware_references": firmware_references(main),
         "loader": {"offset": LOADER, "format": "X935", "decoded_bytes": len(boot)},
         "firm": {"offset": FIRM, "format": "P935", "bytes": len(component),
                  "decoded_bytes": len(main), "sha256": hashlib.sha256(component).hexdigest()},

@@ -32,6 +32,21 @@ class VizioFirmwareTests(unittest.TestCase):
         lzhs._restore_thumb_calls(buf)
         self.assertEqual(buf, bytes.fromhex("00 00 00 f0 00 f8 ff f7 fb ff"))
 
+    def test_matching_project_required(self):
+        boot = b"VIZIO_VA\x005387DTD_example_A\0"
+        other = b"VIZIO_VA\x005387DTD_example_B\0"
+        self.assertEqual(stock.identify_project(boot, boot), "5387DTD_example_A")
+        for main in (b"", other, boot + other, boot[:-1]):
+            with self.assertRaisesRegex(ValueError, "projects"):
+                stock.identify_project(boot, main)
+
+    def test_profiles_are_specific_to_mt5387(self):
+        main = (b"FBM_MEM_CFG_MT5388_128MB Model\nFBM_MEM_CFG_MT5387_64MB Model\n"
+                b"FBM_MEM_CFG_MT5363_64MBx2 Model\n")
+        self.assertEqual(stock.firmware_references(main), {
+            "mt5387_fbm_profiles_mib": [64], "nucleus_plus": False,
+        })
+
     @unittest.skipUnless(stock.DEFAULT_INPUT.is_file(), "requires the local Vizio backup")
     def test_stock_backup(self):
         raw = stock.DEFAULT_INPUT.read_bytes()

@@ -152,7 +152,12 @@ The report and original inner component are saved under
 `python3 device/vizio-m260va-mx/stock.py "/path/to/original.bin"`.
 
 The supplied V2.19 software contains both M260VA and M260VA-MX in its model
-table. The loader looks for a `.pkg` with the prefix
+table. The loader and main image both identify the project as
+`5387DTD_TPVLST_P_atdna`. The main image references Nucleus PLUS and a
+64 MiB MT5387 memory profile. The profile matches the emulator RAM setting.
+Confirm actual memory and the panel separately on the TV.
+
+The loader looks for a `.pkg` with the prefix
 `VIZIO_VA19222426_USA_MT5387_ALL_ATSC` and contains a fallback name
 `upgrade.pkg`. It separately checks the package identity, version and
 integrity before installation. The NOR backup contains the installed
