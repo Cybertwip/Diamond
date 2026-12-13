@@ -413,6 +413,19 @@ int main(void) {
         bad = self.command("launch", "camera", "/storage/Device/anything", "--width", "1024", "--height", "552")
         self.assertNotEqual(bad.returncode, 0)
 
+    def test_neogeo_and_books_accept_no_files_or_installers(self):
+        size = ["--width", "1024", "--height", "552"]
+        for app in ("neogeo", "books"):
+            plan = self.command("launch", app, *size)
+            self.assertEqual(plan.returncode, 0, plan.stderr)
+            self.assertIn("uid=65534", plan.stdout)
+            for path in ("/storage/Device/title.cti", "/storage/SD/books/title.pdf"):
+                self.assertNotEqual(self.command("launch", app, path, *size).returncode, 0)
+        game = self.command("launch", "neogeo", "--game", "new-game", *size)
+        self.assertEqual(game.returncode, 0, game.stderr)
+        for invalid in ("", "../other", "/bin/app", "neogeo", "file.cti", "-option", "x"*64):
+            self.assertNotEqual(self.command("launch", "neogeo", "--game", invalid, *size).returncode, 0)
+
     def test_retired_firefox_is_not_launchable(self):
         for name in ("browser", "firefox", "firefox-esr"):
             self.assertNotEqual(self.command("launch", name, "--width", "1024", "--height", "522").returncode, 0)

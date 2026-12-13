@@ -852,7 +852,7 @@ def mac_build(args, destination, loader_id=None):
                     env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0"})
             if args.target == "apps":
                 run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
-                     "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo", REPO / "apps/books",
+                     "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo",
                     env={**os.environ, "GOOS": "linux", "GOARCH": "arm64" if args.architecture == 64 else "arm",
                          "GOARM": "7", "CGO_ENABLED": "0"})
             source_archive(local / "input.tar.gz", args, ota)
