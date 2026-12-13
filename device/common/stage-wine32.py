@@ -143,6 +143,8 @@ def elf(path, machine):
 
 
 def copy_guest(source, staged, trees=TREES, max_bytes=MAX_BYTES):
+    # Compare resolved links with the same canonical root (e.g. /var on macOS).
+    source = source.resolve(strict=True)
     roots = tuple(PurePosixPath(p) for p in trees)
     count = total = 0
     for top in roots:
