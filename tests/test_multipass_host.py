@@ -31,6 +31,9 @@ class MultipassStartupTests(unittest.TestCase):
         self.launchd = subprocess.CompletedProcess([], 1, '', 'Could not find service')
         self.action_status = 0
         self.catalog = subprocess.CompletedProcess([], 0, '', '')
+        self.images = []
+        self.guest = []
+        self.vm_actions = []
         plist = Mock()
         plist.__str__ = Mock(return_value='/Library/LaunchDaemons/com.canonical.multipassd.plist')
         plist.is_file.return_value = True
@@ -61,6 +64,14 @@ class MultipassStartupTests(unittest.TestCase):
             return self.launchd
         if command[1:2] == ['wait-ready']:
             return self.catalog
+        if command[1:2] == ['find']:
+            if not self.images:
+                self.fail('Unexpected image catalog poll')
+            return self.images.pop(0)
+        if command[1:2] == ['exec']:
+            return self.guest.pop(0) if self.guest else response()
+        if command[1] in ('launch', 'start') and self.vm_actions:
+            return self.vm_actions.pop(0)
         return subprocess.CompletedProcess(command, self.action_status, '', '')
 
     def commands(self):
@@ -71,7 +82,7 @@ class MultipassStartupTests(unittest.TestCase):
 
     def test_running_daemon_and_vm_require_no_privileged_or_start_action(self):
         host.ensure_vm(VM, 16)
-        self.assertEqual(self.commands(), [[CLI, 'list', '--format', 'json']])
+        self.assertEqual(self.commands(), [[CLI, 'list', '--format', 'json'], [CLI, 'exec', VM, '--', 'true']])
 
     def test_unloaded_daemon_is_loaded_with_native_sudo_then_existing_vm_reused(self):
         self.list_responses = [response(error='cannot connect to daemon', code=1), response({VM: 'Running'})]
@@ -120,16 +131,68 @@ class MultipassStartupTests(unittest.TestCase):
                 self.assertEqual(self.actions(), [])
 
     def test_only_successful_missing_lookup_launches_selected_vm(self):
-        self.list_responses = [response({'another-vm': 'Running'}), response({VM: 'Running'})]
+        self.list_responses = [response({'another-vm': 'Running'}), response(), response({VM: 'Running'})]
         host.ensure_vm(VM, 16)
         self.assertEqual(self.actions(), [[CLI, 'launch', '24.04', '--name', VM, '--cpus', '8', '--memory', '8G', '--disk', '40G']])
         self.assertIn([CLI, 'wait-ready', '--timeout', '30'], self.commands())
 
-    def test_old_client_without_wait_ready_uses_successful_listing(self):
-        self.list_responses = [response(), response({VM: 'Running'})]
+    def test_old_client_waits_for_the_release_image_before_launch(self):
+        self.list_responses = [response(), response(), response({VM: 'Running'})]
         self.catalog = subprocess.CompletedProcess([], 1, '', "Unknown command or alias 'wait-ready'")
+        self.images = [response(error='cannot connect to the multipass socket', code=1),
+                       subprocess.CompletedProcess([], 0, '{"images":{"daily:24.04":{}}}', ''),
+                       subprocess.CompletedProcess([], 0, '{"images":{"24.04":{"os":"Ubuntu"}}}', '')]
         host.ensure_vm(VM, 3)
+        self.assertEqual(self.commands().count([CLI, 'find', '24.04', '--format', 'json']), 3)
         self.assertEqual(self.actions()[0][self.actions()[0].index('--cpus') + 1], '3')
+
+    def test_instance_appearing_during_catalog_startup_is_reused(self):
+        self.list_responses = [response(), response({VM: 'Stopped'}), response({VM: 'Running'})]
+        host.ensure_vm(VM, 8)
+        self.assertEqual(self.actions(), [[CLI, 'start', VM]])
+
+    def test_launch_socket_loss_waits_for_service_and_reuses_vm(self):
+        lost = response(error='launch failed: cannot connect to the multipass socket', code=1)
+        self.list_responses = [response(), response(), lost, lost, response({VM: 'Starting'}),
+                               lost, response({VM: 'Running'})]
+        self.vm_actions = [lost]
+        self.guest = [response(error='SSH not ready', code=1), response()]
+        host.ensure_vm(VM, 8)
+        self.assertEqual([cmd[1] for cmd in self.actions()], ['launch'])
+        self.assertEqual(self.commands().count([CLI, 'exec', VM, '--', 'true']), 2)
+
+    def test_launch_socket_loss_retries_once_only_after_confirmed_absence(self):
+        lost = response(error='launch failed: cannot connect to the multipass socket', code=1)
+        self.list_responses = [response(), response(), lost, response(), response(), response({VM: 'Running'})]
+        self.vm_actions = [lost, response()]
+        host.ensure_vm(VM, 8)
+        self.assertEqual([cmd[1] for cmd in self.actions()], ['launch', 'launch'])
+        self.assertEqual([cmd[1] for cmd in self.commands()],
+                         ['list', 'wait-ready', 'list', 'launch', 'list', 'list',
+                          'wait-ready', 'list', 'launch', 'list', 'exec'])
+
+    def test_persistent_socket_failure_cannot_loop_launch(self):
+        lost = response(error='cannot connect to the multipass socket', code=1)
+        self.list_responses = [response()] * 5
+        self.vm_actions = [lost, lost]
+        with self.assertRaisesRegex(ValueError, 'cannot connect'):
+            host.ensure_vm(VM, 8)
+        self.assertEqual([cmd[1] for cmd in self.actions()], ['launch', 'launch'])
+
+    def test_start_never_turns_into_launch_after_socket_loss(self):
+        lost = response(error='cannot connect to the multipass socket', code=1)
+        self.list_responses = [response({VM: 'Stopped'}), lost, response()]
+        self.vm_actions = [lost]
+        with self.assertRaisesRegex(ValueError, 'cannot connect'):
+            host.ensure_vm(VM, 8)
+        self.assertEqual(self.actions(), [[CLI, 'start', VM]])
+
+    def test_non_transient_launch_error_is_preserved(self):
+        self.list_responses = [response()] * 3
+        self.vm_actions = [response(error='not enough disk space', code=1)]
+        with self.assertRaisesRegex(ValueError, 'not enough disk space'):
+            host.ensure_vm(VM, 8)
+        self.assertEqual(len(self.actions()), 1)
 
     def test_catalog_failure_is_not_ignored_and_does_not_launch(self):
         self.list_responses = [response()]
@@ -204,14 +267,14 @@ class MultipassStartupTests(unittest.TestCase):
     def test_running_daemon_timeout_does_not_force_restart(self):
         self.list_responses = [response(error='connection refused', code=1), response(error='connection refused', code=1)]
         self.launchd = subprocess.CompletedProcess([], 0, 'state = running\n', '')
-        with patch.object(host.time, 'monotonic', side_effect=[0, 31]):
+        with patch.object(host.time, 'monotonic', side_effect=[0, host.SERVICE_WAIT_SECONDS + 1]):
             with self.assertRaisesRegex(ValueError, 'did not become ready'):
                 host.ensure_vm(VM, 8)
         self.assertEqual(self.actions(), [])
 
     def test_vm_wait_timeout_does_not_restart(self):
         self.list_responses = [response({VM: 'Starting'})]
-        with patch.object(host.time, 'monotonic', side_effect=[0, 121]):
+        with patch.object(host.time, 'monotonic', side_effect=[0, host.VM_WAIT_SECONDS + 1]):
             with self.assertRaisesRegex(ValueError, 'did not become ready'):
                 host.ensure_vm(VM, 8)
         self.assertEqual(self.actions(), [])

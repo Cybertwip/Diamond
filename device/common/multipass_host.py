@@ -15,8 +15,9 @@ import time
 DAEMON_PLIST = Path('/Library/LaunchDaemons/com.canonical.multipassd.plist')
 DAEMON_JOB = 'system/com.canonical.multipassd'
 INSTALLED_CLI = Path('/Library/Application Support/com.canonical.multipass/bin/multipass')
-SERVICE_WAIT_SECONDS = 30
-VM_WAIT_SECONDS = 120
+VM_IMAGE = '24.04'
+SERVICE_WAIT_SECONDS = 180
+VM_WAIT_SECONDS = 300
 PROBE_TIMEOUT = 5
 
 
@@ -31,9 +32,15 @@ def _authentication_error(result):
                                           'authorization', 'unauthoriz'))
 
 
-def _probe(command):
+def _connection_error(result):
+    detail = _detail(result).lower()
+    return any(word in detail for word in ('cannot connect', 'failed to connect', 'connection refused',
+                                           'connection reset', 'socket closed', 'transport is closing'))
+
+
+def _probe(command, timeout=PROBE_TIMEOUT):
     try:
-        return subprocess.run(command, capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+        return subprocess.run(command, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(command, 124, '', 'Multipass connection probe timed out')
 
@@ -70,7 +77,10 @@ def _wait_for_service(cli, initial=None, timeout=SERVICE_WAIT_SECONDS):
         if time.monotonic() >= deadline:
             raise ValueError('Multipass did not become ready. ' + _detail(result)
                              + '. Check /Library/Logs/Multipass/multipassd.log; the runner did not restart a running daemon.')
-        time.sleep(1)
+        if initial is None:
+            print(f'Waiting for the Multipass service (up to {timeout:.0f}s)...', flush=True)
+            initial = result
+        time.sleep(2)
         result = None
 
 
@@ -136,36 +146,55 @@ def ensure_service():
             # Canonical's macOS installer uses load -w. It also clears a
             # disabled-service override, without unloading any running job.
             _start_service_command(['load', '-w', str(DAEMON_PLIST)])
-    print('Waiting for the Multipass service...', flush=True)
     return cli, _wait_for_service(cli)
 
 
 def _run(command, timeout):
     print('+ ' + ' '.join(map(str, command)), flush=True)
     try:
-        result = subprocess.run(command, timeout=timeout)
+        result = subprocess.run(command, stderr=subprocess.PIPE, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise ValueError('Multipass startup timed out; the existing VM was preserved') from exc
-    if result.returncode:
-        raise ValueError('Multipass could not start the selected VM; the existing VM was preserved')
+    if result.stderr:
+        print(result.stderr.rstrip(), file=sys.stderr, flush=True)
+    return result
 
 
 def _wait_for_catalog(cli):
-    # Newer Multipass versions accept RPCs before image-catalog initialization
-    # has finished. Older versions have no wait-ready subcommand.
-    try:
-        result = subprocess.run([cli, 'wait-ready', '--timeout', '30'],
-                                capture_output=True, text=True, timeout=35)
-    except subprocess.TimeoutExpired as exc:
-        raise ValueError('Multipass image initialization timed out; no VM was created') from exc
-    if result.returncode == 0:
-        return
-    detail = _detail(result)
-    old_client = any(token in detail.lower() for token in ('unknown command', 'unrecognized command',
-                                                          'not a valid command', 'invalid command'))
-    if old_client and 'wait-ready' in detail:
-        return  # ensure_service already checked the old client's JSON listing.
-    raise ValueError('Multipass image initialization failed: ' + detail)
+    # A working list RPC does not imply that the image catalog is initialized.
+    # On clients without wait-ready, query the exact release we will launch.
+    print(f'Waiting for Multipass to initialize the Ubuntu {VM_IMAGE} image catalog...', flush=True)
+    deadline = time.monotonic() + SERVICE_WAIT_SECONDS
+    command = [cli, 'wait-ready', '--timeout', '30']
+    while True:
+        result = _probe(command, timeout=35)
+        detail = _detail(result)
+        if _authentication_error(result):
+            raise ValueError('Multipass client authentication failed: ' + detail)
+        if command[1] == 'wait-ready' and result.returncode and 'wait-ready' in detail and any(
+                token in detail.lower() for token in ('unknown command', 'unrecognized command',
+                                                       'not a valid command', 'invalid command')):
+            command = [cli, 'find', VM_IMAGE, '--format', 'json']
+            continue
+        if not result.returncode:
+            if command[1] == 'wait-ready':
+                return
+            try:
+                catalog = json.loads(result.stdout)
+                if not isinstance(catalog, dict) or catalog.get('errors') or not isinstance(catalog.get('images'), dict):
+                    raise ValueError('missing image list or server error')
+            except (ValueError, TypeError) as exc:
+                raise ValueError('Multipass returned an invalid image catalog; no VM was created') from exc
+            if VM_IMAGE in catalog['images']:
+                return
+            detail = f'Ubuntu {VM_IMAGE} is not yet available'
+        elif not (_connection_error(result) or result.returncode == 124 or any(
+                word in detail.lower() for word in ('timed out', 'timeout', 'not ready', 'initializing',
+                                                    'initialising', 'unable to find an image'))):
+            raise ValueError('Multipass image initialization failed: ' + detail)
+        if time.monotonic() >= deadline:
+            raise ValueError('Multipass image initialization timed out: ' + detail)
+        time.sleep(2)
 
 
 def ensure_vm(name, jobs):
@@ -174,16 +203,34 @@ def ensure_vm(name, jobs):
     deadline = time.monotonic() + VM_WAIT_SECONDS
     started = False
     observed = state is not None
+    retried = False
     while True:
         if state == 'Running':
-            print(f'Using running Multipass VM {name}.', flush=True)
-            return
+            # The daemon can report Running before SSH accepts transfers.
+            print(f'Waiting for Multipass VM {name} to accept commands...', flush=True)
+            while True:
+                guest = _probe([cli, 'exec', name, '--', 'true'])
+                if guest.returncode == 0:
+                    print(f'Using running Multipass VM {name}.', flush=True)
+                    return
+                if _authentication_error(guest):
+                    raise ValueError('Multipass client authentication failed: ' + _detail(guest))
+                if time.monotonic() >= deadline:
+                    raise ValueError(f'Multipass VM {name} did not accept commands: ' + _detail(guest))
+                time.sleep(2)
         command = None
         if state is None:
             if observed or started:
                 raise ValueError(f'Multipass VM {name} disappeared during startup; it was not recreated')
             _wait_for_catalog(cli)
-            command = [cli, 'launch', '24.04', '--name', name, '--cpus', str(min(8, jobs)),
+            # A daemon that was still initializing, or another client, may
+            # have populated the instance list while we waited for images.
+            state = _wait_for_service(cli).get(name)
+            if state is not None:
+                observed = True
+                deadline = time.monotonic() + VM_WAIT_SECONDS
+                continue
+            command = [cli, 'launch', VM_IMAGE, '--name', name, '--cpus', str(min(8, jobs)),
                        '--memory', '8G', '--disk', '40G']
         elif state in ('Stopped', 'Suspended'):
             if not started:
@@ -191,20 +238,30 @@ def ensure_vm(name, jobs):
         elif state not in ('Starting', 'Restarting', 'Suspending'):
             raise ValueError(f'Multipass VM {name} is {state}; it was preserved. Resolve that state in Multipass before building.')
         if command:
-            try:
-                _run(command, timeout=1800 if state is None else VM_WAIT_SECONDS)
-            except ValueError:
-                # Another checkout or the GUI can race this process despite
-                # our build lock. Accept only an observed running/starting VM.
-                current = _instances(_probe([cli, 'list', '--format', 'json'])).get(name)
-                if current not in ('Running', 'Starting', 'Restarting'):
-                    raise
+            result = _run(command, timeout=1800 if state is None else VM_WAIT_SECONDS)
+            if result.returncode:
+                if _authentication_error(result):
+                    raise ValueError('Multipass client authentication failed: ' + _detail(result))
+                # A lost response does not tell us whether the action ran.
+                # Wait for the socket and reconcile before retrying once.
+                state = _wait_for_service(cli).get(name)
+                observed = observed or state is not None
+                if state not in ('Running', 'Starting', 'Restarting'):
+                    if not retried and _connection_error(result) and (not observed or state in ('Stopped', 'Suspended')):
+                        retried = True
+                        print('Multipass connection interrupted. Retrying after checking VM state...', flush=True)
+                        time.sleep(2)
+                        continue
+                    raise ValueError(f'Multipass {command[1]} failed for {name}: ' + _detail(result))
             started = True
             deadline = time.monotonic() + VM_WAIT_SECONDS
             print(f'Waiting for Multipass VM {name}...', flush=True)
-        if time.monotonic() >= deadline:
+            if result.returncode:
+                continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise ValueError(f'Multipass VM {name} did not become ready within {VM_WAIT_SECONDS} seconds')
         time.sleep(1)
-        states = _instances(_probe([cli, 'list', '--format', 'json']))
+        states = _wait_for_service(cli, timeout=min(remaining, SERVICE_WAIT_SECONDS))
         state = states.get(name)
         observed = observed or state is not None
