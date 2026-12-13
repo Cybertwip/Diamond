@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config ARCH_MT5387
+	bool "MediaTek MT5387 TV SoC (ARM926EJ-S)"
+	depends on ARCH_MULTI_V5 && CPU_LITTLE_ENDIAN
+	select CPU_ARM926T
+	select TIMER_OF
+	select CLKSRC_MMIO
+	select GENERIC_IRQ_CHIP
+	help
+	  Warm-boot support for the ARM926-based MediaTek MT5387 used in
+	  Vizio VA televisions. Requires a bootloader-initialized memory
+	  controller, stable BIM counter clock and the correct device tree.

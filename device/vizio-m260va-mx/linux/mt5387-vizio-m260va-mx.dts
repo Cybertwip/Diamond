@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+/ {
+	model = "Vizio M260VA-MX";
+	compatible = "vizio,m260va-mx", "mediatek,mt5387";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&bim>;
+
+	chosen {
+		/* A warm loader supplies the active framebuffer and initrd range. */
+		bootargs = "console=tty0 rdinit=/init";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,arm926ej-s";
+			reg = <0>;
+		};
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0 0x04000000>;
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		bim: interrupt-controller@20008000 {
+			compatible = "mediatek,mt5387-bim";
+			reg = <0x20008000 0x60>;
+			interrupt-controller;
+			#address-cells = <0>;
+			#interrupt-cells = <1>;
+		};
+
+		timer@20008060 {
+			compatible = "mediatek,mt5387-timer";
+			reg = <0x20008060 0x1c>;
+			interrupts = <3>;
+			/* The loader must confirm the divided BIM input clock. */
+			clock-frequency = <27000000>;
+		};
+	};
+};
