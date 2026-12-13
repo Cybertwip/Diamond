@@ -24,6 +24,31 @@ type boardQualcommSession interface {
 	Reset(context.Context) error
 }
 
+// Bound work between programmer responses on the Pixi 7 eMMC. The negotiated
+// USB payload is still at most 8 KiB within each 16 MiB command.
+const pixiProgramBytes = 16 * 1024 * 1024
+
+func pixiTransferProgress(out io.Writer) func(string, uint64, uint64) {
+	var last uint64
+	return func(label string, done, total uint64) {
+		if total <= pixiProgramBytes {
+			return
+		}
+		if done != total && done < last+pixiProgramBytes {
+			return
+		}
+		phase := "Sent"
+		if label == "read" {
+			phase = "Read back"
+		}
+		fmt.Fprintf(out, "%s %d of %d MiB (%d%%)\n", phase, done>>20, total>>20, done*100/total)
+		last = done
+		if done == total {
+			last = 0
+		}
+	}
+}
+
 // A failed reset acknowledgment must not turn a verified image into an
 // "incomplete flash" or trigger a reconnect/write retry. The target may already
 // be rebooting even when its final reply was lost.
@@ -118,7 +143,11 @@ probed:
 			return nil, fmt.Errorf("Sahara: %w; no reset was requested", err)
 		}
 	}
-	firehose := qdl.NewFirehose(transport, qdl.FirehoseOptions{MemoryName: "emmc", MaxPayloadSize: 8192, ReadMode: readMode, Timeout: 30 * time.Second})
+	firehose := qdl.NewFirehose(transport, qdl.FirehoseOptions{
+		MemoryName: "emmc", MaxPayloadSize: 8192, ReadMode: readMode, Timeout: 30 * time.Second,
+		RawWriteTimeout: 2 * time.Minute, MaxProgramSectors: pixiProgramBytes / 512,
+		Progress: pixiTransferProgress(out),
+	})
 	if err := firehose.Configure(ctx); err != nil {
 		return nil, fmt.Errorf("programmer startup was not confirmed: %w; manually re-enter EDL if needed", err)
 	}
@@ -179,7 +208,7 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 	}
 	fmt.Fprintf(out, "Verified live GPT and %s partition. Writing %d bytes...\n", p.selected.Partition, p.bytes)
 	if err := session.Execute(ctx, p.qualcomm); err != nil {
-		return fmt.Errorf("flash stopped: %w; no reset was requested", err)
+		return fmt.Errorf("flash stopped: %w; %s may be incomplete; no reset was requested", err, p.selected.Partition)
 	}
 	verified := false
 	if p.options.deviceDigest {
@@ -199,6 +228,7 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 		}
 	}
 	if !verified {
+		fmt.Fprintln(out, "Verifying the written image by SHA-256 readback...")
 		hash := sha256.New()
 		if err := session.Read(ctx, 0, p.selected.StartSector, p.bytes/512, 512, hash); err != nil {
 			return fmt.Errorf("image was written but readback could not be verified: %w; no reset was requested", err)
@@ -226,7 +256,7 @@ func verifyQualcommRangeDigests(ctx context.Context, p *boardFlashPlan, digest f
 		return err
 	}
 	defer image.Close()
-	const chunkSectors = 16 * 1024 * 1024 / 512
+	const chunkSectors = pixiProgramBytes / 512
 	total := p.bytes / 512
 	whole := sha256.New()
 	for offset := uint64(0); offset < total; {

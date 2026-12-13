@@ -35,7 +35,7 @@ use std::{cell::RefCell, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Stdio},
     sync::mpsc, thread, time::{Duration, Instant}};
 
-const UI_REVISION: &str = "r22.3.50-app-switcher";
+const UI_REVISION: &str = "r22.3.51-charge-park";
 const STATE_DIR: &str = "/run/diamond-userdata/diamond";
 const SETTINGS: &str = "/run/diamond-userdata/diamond/alcatel-ui.settings";
 const FILE_ROOT: &str = "/storage/Device";
@@ -60,14 +60,14 @@ struct Options {
     preview_page: Page, preview_select: usize, preview_light:bool, preview_phone:bool, preview_controller:bool, preview_notification:Option<String>,
     calibrate_touch:bool,
     preview_archive:bool,
-    boot_splash:bool, preview_lock:bool,
+    boot_splash:bool, preview_lock:bool, preview_charge_park:bool,
 }
 
 fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, message) }
 
 fn options(args: &[String]) -> io::Result<Option<Options>> {
     let mut value = Options { preview: None, width: 1024, height: 600, preview_loop: None,
-        rotation: None, preview_page: Page::Home, preview_select: 0,preview_light:false,preview_phone:true,preview_controller:false,preview_notification:None,calibrate_touch:false,preview_archive:false,boot_splash:false,preview_lock:false };
+        rotation: None, preview_page: Page::Home, preview_select: 0,preview_light:false,preview_phone:true,preview_controller:false,preview_notification:None,calibrate_touch:false,preview_archive:false,boot_splash:false,preview_lock:false,preview_charge_park:false };
     let mut at = 0;
     let mut preview_arguments=false;
     while at < args.len() {
@@ -81,7 +81,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                 dashboard --render-carousel-loop FRAMES.ppm [--width 640 --height 360] [--preview-controller on]\n\
                 dashboard --render-tile-loop FRAMES.ppm --preview-select 0..9 [--width 1920 --height 1080]\n\
                           [--boot-splash]\n\
-                          [--preview-page home|recents|settings|device|edl|power|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..9]\n\
+                          [--preview-page home|recents|settings|device|edl|power|charge-park|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..9]\n\
                           [--preview-theme dark|light] [--preview-phone on|off] [--preview-controller on|off]\n\
                           [--preview-notification call|sms|reply|alice]\n\n\
                 Normal mode opens fb0 and Goodix evdev, queries their actual layout/ranges,\n\
@@ -118,7 +118,9 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
             "--preview-page" => {
                 value.preview_lock=argument=="lock";
                 value.preview_archive=argument=="archive";
+                value.preview_charge_park=argument=="charge-park";
                 value.preview_page=match argument.as_str() {
+                "charge-park" => Page::Home,
                 "home"|"lock" => Page::Home, "recents" => Page::Recent, "settings" => Page::Settings,
                 "archive" => Page::Files(FileKind::Storage), "device" => Page::Device, "edl" => Page::Edl, "power"=>Page::Power,
                 "calibration"=>Page::Calibration,"touch"=>Page::TouchSettings,"language"=>Page::Language,"wifi"=>Page::Wifi,"clock"=>Page::DateTime,"xbox"=>Page::Application("xbox"),
@@ -136,7 +138,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
     if value.preview.is_none() && preview_arguments {
         return Err(invalid("preview settings require a render output"));
     }
-    if value.preview_loop.is_some() && (value.preview_page != Page::Home || value.preview_lock || value.boot_splash || value.preview_notification.is_some()) {
+    if value.preview_loop.is_some() && (value.preview_page != Page::Home || value.preview_lock || value.preview_charge_park || value.boot_splash || value.preview_notification.is_some()) {
         return Err(invalid("loop previews render the unobstructed home page only"));
     }
     if value.preview.is_some()&&value.calibrate_touch{return Err(invalid("--calibrate-touch is for the live dashboard; use --preview-page calibration for a preview"));}
@@ -1471,6 +1473,10 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
     // The only opened path is the explicitly requested output file.
     let mut output=File::create(path)?;
     let mut screen=new_screen(output.try_clone()?,options.width,options.height);
+    if options.preview_charge_park {
+        boot_animation::draw_charge_park(&mut screen, 50, true);
+        return write_ppm(&mut output,&screen);
+    }
     if options.boot_splash {
         native_splash::Scene::new(&mut screen).draw(&mut screen,93);
         return write_ppm(&mut output,&screen);

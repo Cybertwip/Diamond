@@ -255,6 +255,98 @@ func TestFirehoseNegotiateProgramPaddingPatchReset(t *testing.T) {
 	s.done(t)
 }
 
+func TestFirehoseBoundedProgramUsesContiguousOffsetsAndFinalACKs(t *testing.T) {
+	image := make([]byte, 5*512+9)
+	for i := range image {
+		image[i] = byte(i/512 + 1)
+	}
+	path := writeTestFile(t, "apps.img", image)
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	op := Operation{Kind: "program", Label: "system", Filename: path, StartSector: "40",
+		NumSectors: 5, SectorSize: 512, FileOffset: 512, DataBytes: uint64(len(image) - 512)}
+	ready := xmlResponse(`value="ACK" rawmode="true"`)
+	ack := xmlResponse(`value="ACK" rawmode="false"`)
+	tail := make([]byte, 512)
+	copy(tail, image[5*512:])
+	for _, fail := range []bool{false, true} {
+		s := &transcriptTransport{writeLimit: 147, steps: []transcriptStep{
+			{programXML("40", 2), ready}, {image[512:1536], ack},
+			{programXML("42", 2), ready}, {image[1536:2560], ack},
+			{programXML("44", 1), ready}, {tail, ack},
+		}}
+		if fail {
+			s.steps = s.steps[:4]
+			s.steps[3].reply = xmlResponse(`value="NAK" rawmode="false"`)
+		}
+		var progress []uint64
+		f := NewFirehose(s, FirehoseOptions{MaxProgramSectors: 2, Progress: func(label string, done, total uint64) {
+			if label != "system" || total != 2560 || len(s.pending) != 0 {
+				t.Fatal("range reported before ACK or progress reset")
+			}
+			progress = append(progress, done)
+		}})
+		f.payload = 8192
+		err := f.program(context.Background(), op, file)
+		if fail {
+			if err == nil || !strings.Contains(err.Error(), "NAK") || fmt.Sprint(progress) != "[1024]" {
+				t.Fatalf("advanced past failed ACK: %v %v", err, progress)
+			}
+		} else if err != nil || fmt.Sprint(progress) != "[1024 2048 2560]" {
+			t.Fatalf("program: %v %v", err, progress)
+		}
+		s.done(t)
+	}
+}
+
+type stalledProgramTransport struct {
+	*transcriptTransport
+	calls     int
+	remaining time.Duration
+}
+
+func (s *stalledProgramTransport) Write(ctx context.Context, data []byte) (int, error) {
+	if s.step != 3 {
+		return s.transcriptTransport.Write(ctx, data)
+	}
+	s.calls++
+	deadline, _ := ctx.Deadline()
+	s.remaining = time.Until(deadline)
+	return 128, context.DeadlineExceeded
+}
+
+func TestFirehoseStalledProgramReportsPartialWriteAndNeverReplays(t *testing.T) {
+	data := make([]byte, 1536)
+	path := writeTestFile(t, "apps.img", data)
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	ready := xmlResponse(`value="ACK" rawmode="true"`)
+	for _, parent := range []time.Duration{5 * time.Second, 3 * time.Minute} {
+		s := &stalledProgramTransport{transcriptTransport: &transcriptTransport{steps: []transcriptStep{
+			{programXML("40", 1), ready}, {data[:512], xmlResponse(`value="ACK"`)},
+			{programXML("41", 1), ready},
+		}}}
+		f := NewFirehose(s, FirehoseOptions{Timeout: time.Second, RawWriteTimeout: 2 * time.Minute, MaxProgramSectors: 1})
+		f.payload = 512
+		ctx, cancel := context.WithTimeout(context.Background(), parent)
+		err := f.program(ctx, Operation{StartSector: "40", SectorSize: 512, NumSectors: 3, DataBytes: 1536}, file)
+		cancel()
+		want := min(parent, 2*time.Minute)
+		if s.remaining > want || s.remaining < want-time.Second || s.calls != 1 ||
+			!errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "sector 41 (512 bytes previously acknowledged)") ||
+			!strings.Contains(err.Error(), "640 of 1536 bytes") {
+			t.Fatalf("deadline=%s calls=%d error=%v", s.remaining, s.calls, err)
+		}
+		s.done(t)
+	}
+}
+
 func TestFirehoseReadPreservesCoalescedBinaryAndACK(t *testing.T) {
 	data := bytes.Repeat([]byte{0x9a}, 512)
 	copy(data, []byte("\x00\n\r\t <data>this is binary</data>"))

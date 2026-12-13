@@ -52,6 +52,12 @@ Start each write command before connecting the powered-off J36 or entering Pixi 
 - **J36 Ultra:** With the device powered off and its battery connected, hold **Power + L1** and connect the data cable to the **OTG** port. This is the owner's reported BROM sequence. If the board repeatedly resets before detection, recharge and retry rather than flashing an unstable device.
 - **Pixi 7 / 9006W:** Use the installed Diamond **Volume Up + Volume Down** recovery gesture if the device reaches its early boot handler. Otherwise use the verified model-specific OEM service procedure for Qualcomm EDL.
 
+Pixi 7 writes use ranges of up to 16 MiB. The programmer acknowledges each
+range before the next begins. If the connection drops, the current image may
+be incomplete. Restore reliable power and a fresh EDL connection, then repeat
+the failed image from the beginning. Wait for verification to succeed before
+moving on to the next image.
+
 Install the apps image first. After successful verification, install Diamond and request a normal reboot:
 
 ```sh

@@ -81,11 +81,16 @@ charge_only=${charge_override:-$bootloader_charger}
 if [ -n "$diamond_root" ] || [ "$(cat /etc/diamond-usb-stack 2>/dev/null)" != configfs ] ||
    [ ! -x /sbin/diamond-target ]; then charge_only=0; fi
 # Start the prepared-frame spinner before app verification and storage setup.
+# On a charger wake the same presenter shows the parked screen until the
+# physical key watcher returns. Publish the mode before starting the child.
+if [ "$charge_only" = 1 ]; then
+    printf '%s\n' active >/run/diamond-charge-park
+fi
 # It writes no pixels until fb0 is mapped and a complete frame is ready. The
 # dashboard requests release before its first commit. Early spinner is CPU-only.
 printf '%s\n' not-started >/run/diamond-splash-release
-case "$diamond_ui:$charge_only" in
-    off:*|0:*|disabled:*|*:1) ;;
+case "$diamond_ui" in
+    off|0|disabled) ;;
     *)
         if [ -z "$diamond_root" ] && [ -x /opt/diamond/bin/dashboard ]; then
             case "$diamond_rotation" in
@@ -219,6 +224,7 @@ if [ "$charge_only" = 1 ]; then
     fi
     /sbin/diamond-target charger-wait >>/run/diagnostics/charger-mode.log 2>&1 ||
         echo 'Charger-only mode returned without a confirmed transition; continuing normal boot.'
+    rm -f /run/diamond-charge-park
     if [ -n "$saved_light" ]; then printf '%s\n' "$saved_light" >"$light" 2>/dev/null || true; fi
 fi
 

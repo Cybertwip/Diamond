@@ -33,8 +33,13 @@ type FirehoseOptions struct {
 	// Both modes require a final non-raw ACK after the exact byte count.
 	ReadMode string
 	Timeout  time.Duration
-	Logf     func(string, ...any)
-	Progress func(label string, done, total uint64)
+	// RawWriteTimeout applies to one negotiated data payload, never to the
+	// entire image. Zero uses Timeout. MaxProgramSectors bounds each numeric
+	// program command, with a final ACK required before the next range.
+	RawWriteTimeout   time.Duration
+	MaxProgramSectors uint64
+	Logf              func(string, ...any)
+	Progress          func(label string, done, total uint64)
 }
 
 // Firehose is a sequential protocol session. It is not safe for concurrent use.
@@ -56,6 +61,9 @@ func NewFirehose(t Transport, opts FirehoseOptions) *Firehose {
 	}
 	if opts.Timeout <= 0 {
 		opts.Timeout = 30 * time.Second
+	}
+	if opts.RawWriteTimeout <= 0 {
+		opts.RawWriteTimeout = opts.Timeout
 	}
 	return &Firehose{w: wire{t: t, timeout: opts.Timeout}, opts: opts}
 }
@@ -567,22 +575,48 @@ func (f *Firehose) program(ctx context.Context, op Operation, file *os.File) err
 	if file == nil {
 		return errors.New("program source was not opened during preflight")
 	}
-	a := opAttrs(op)
-	a["num_partition_sectors"] = strconv.FormatUint(op.NumSectors, 10)
-	if err := f.send(ctx, "program", a); err != nil {
-		return err
-	}
-	if err := f.requireACK(ctx, true); err != nil {
-		return err
-	}
 	total := op.NumSectors * op.SectorSize
 	chunkSize := f.payload - f.payload%int(op.SectorSize)
 	buf := make([]byte, chunkSize)
-	for done := uint64(0); done < total; {
-		n := uint64(len(buf))
-		if n > total-done {
-			n = total - done
+	// Keep the validated operation and source offsets intact. Only numeric
+	// destinations can be advanced without evaluating device expressions.
+	start, numeric := numericSector(op.StartSector)
+	limit := op.NumSectors
+	if numeric && f.opts.MaxProgramSectors > 0 {
+		limit = min(limit, f.opts.MaxProgramSectors)
+	}
+	a := opAttrs(op)
+	for first := uint64(0); first < op.NumSectors; {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		count := min(limit, op.NumSectors-first)
+		if first != 0 {
+			a["start_sector"] = strconv.FormatUint(start+first, 10)
+		}
+		a["num_partition_sectors"] = strconv.FormatUint(count, 10)
+		if err := f.send(ctx, "program", a); err != nil {
+			return fmt.Errorf("send program at sector %s: %w", a["start_sector"], err)
+		}
+		if err := f.requireACK(ctx, true); err != nil {
+			return fmt.Errorf("enter raw mode at sector %s: %w", a["start_sector"], err)
+		}
+		begin, end := first*op.SectorSize, (first+count)*op.SectorSize
+		if err := f.writeProgramRange(ctx, op, file, buf, begin, end); err != nil {
+			return fmt.Errorf("program at sector %s (%d bytes previously acknowledged): %w", a["start_sector"], begin, err)
+		}
+		if f.opts.Progress != nil {
+			f.opts.Progress(op.Label, end, total)
+		}
+		first += count
+	}
+	return nil
+}
+
+func (f *Firehose) writeProgramRange(ctx context.Context, op Operation, file *os.File, buf []byte, begin, end uint64) error {
+	total := op.NumSectors * op.SectorSize
+	for done := begin; done < end; {
+		n := min(uint64(len(buf)), end-done)
 		if op.FillValue != nil {
 			for i := 0; i < int(n); i += 4 {
 				binary.LittleEndian.PutUint32(buf[i:], *op.FillValue)
@@ -605,11 +639,12 @@ func (f *Firehose) program(ctx context.Context, op Operation, file *os.File) err
 				}
 			}
 		}
-		if err := f.w.write(ctx, buf[:n]); err != nil {
-			return fmt.Errorf("raw program transfer: %w", err)
+		sent, err := f.w.writeTimed(ctx, buf[:n], f.opts.RawWriteTimeout)
+		if err != nil {
+			return fmt.Errorf("raw program transfer after sending %d of %d bytes: %w", done+uint64(sent), total, err)
 		}
 		done += n
-		if f.opts.Progress != nil {
+		if f.opts.Progress != nil && done < end {
 			f.opts.Progress(op.Label, done, total)
 		}
 	}
@@ -620,7 +655,10 @@ func (f *Firehose) program(ctx context.Context, op Operation, file *os.File) err
 		f.w.timeout = 120 * time.Second
 	}
 	defer func() { f.w.timeout = previous }()
-	return f.requireACK(ctx, false)
+	if err := f.requireACK(ctx, false); err != nil {
+		return fmt.Errorf("final program acknowledgment at %d of %d bytes: %w", end, total, err)
+	}
+	return nil
 }
 
 // Read retrieves an explicit block range. Standard mode expects the initial

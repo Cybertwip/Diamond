@@ -92,23 +92,32 @@ func (w *wire) exact(ctx context.Context, n int) ([]byte, error) {
 }
 
 func (w *wire) write(ctx context.Context, b []byte) error {
-	writeCtx, cancel := context.WithTimeout(ctx, w.duration())
+	_, err := w.writeTimed(ctx, b, w.duration())
+	return err
+}
+
+// Count partial USB writes even on error. These bytes reached the transport,
+// but only the programmer's final ACK can confirm the range.
+func (w *wire) writeTimed(ctx context.Context, b []byte, timeout time.Duration) (int, error) {
+	writeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	written := 0
 	for len(b) > 0 {
 		if err := writeCtx.Err(); err != nil {
-			return err
+			return written, err
 		}
 		n, err := w.t.Write(writeCtx, b)
 		if n < 0 || n > len(b) {
-			return fmt.Errorf("invalid transport write length %d", n)
+			return written, fmt.Errorf("invalid transport write length %d", n)
 		}
+		written += n
 		b = b[n:]
 		if err != nil {
-			return err
+			return written, err
 		}
 		if n == 0 {
-			return io.ErrNoProgress
+			return written, io.ErrNoProgress
 		}
 	}
-	return nil
+	return written, nil
 }

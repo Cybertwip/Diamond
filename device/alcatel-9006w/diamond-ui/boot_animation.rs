@@ -13,6 +13,7 @@ pub const RELEASE: &str = "/run/diamond-splash-release";
 pub const HANDOFF: &str = "/run/diamond-dashboard-handoff";
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(12);
 const LOCK: &str = "/run/diamond-display.lock";
+const CHARGE_PARK: &str = "/run/diamond-charge-park";
 extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
 
 pub struct DisplayLock(File);
@@ -80,6 +81,24 @@ pub fn render(target: &mut [u8], width: usize, height: usize, _source: &mut [u32
     target.copy_from_slice(&screen.pixels);
 }
 
+// The PM8916 monitor may have only a voltage estimate. Keep its provenance
+// visible and use the shared unknown indicator when no gauge is available.
+fn charge_level(class: &Path) -> (i32, bool) {
+    super::battery_read(class).ok()
+        .and_then(|battery| battery.capacity.map(|n| (n as i32, battery.estimated)))
+        .unwrap_or((-1, false))
+}
+
+pub fn draw_charge_park(screen: &mut super::Screen, percent: i32, estimated: bool) {
+    let mut source = vec![0; boot_splash::WIDTH * boot_splash::HEIGHT];
+    boot_splash::render_charge_park(&mut source, percent, "HOLD POWER TO START");
+    if estimated {
+        boot_splash::centered_text(&mut source, "ESTIMATED", 357, 2, 0xffe0e2e6);
+    }
+    let viewport = boot_splash::Viewport::new(screen.width, screen.height).expect("validated display geometry");
+    assert!(viewport.write_xrgb8888(&source, &mut screen.pixels, screen.stride));
+}
+
 pub fn run(rotation: Rotation) -> io::Result<()> {
     let lock=DisplayLock::open()?;
     let mut failures=0u32;
@@ -97,6 +116,29 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
     framebuffer.rotation=rotation.landscape(framebuffer.layout.width,framebuffer.layout.height);
     let (width,height)=framebuffer.dimensions();
     let mut screen=super::new_screen(framebuffer.file_clone()?,width,height);
+    // PID 1 owns the transition and the key watcher. This display-only loop
+    // never opens input devices or changes charging policy.
+    let mut last_level = None;
+    let mut next_sample = Instant::now();
+    while Path::new(CHARGE_PARK).is_file() && !retire_requested() {
+        if Instant::now() >= next_sample {
+            let level = charge_level(Path::new("/sys/class/power_supply"));
+            if last_level != Some(level) {
+                draw_charge_park(&mut screen, level.0, level.1);
+                let _guard = lock.acquire()?;
+                if retire_requested() || !Path::new(CHARGE_PARK).is_file() { break; }
+                let retain = framebuffer.retain_boot_scanout();
+                framebuffer.present_spinner(&screen.pixels, (0, 0, width, height), retain)?;
+                if last_level.is_none() { eprintln!("Diamond charge park: first frame committed"); }
+                last_level = Some(level);
+            }
+            next_sample = Instant::now() + Duration::from_secs(5);
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    // The first spinner frame must also replace the logo and caption outside
+    // its usual animation rectangle.
+    if last_level.is_some() { framebuffer.invalidate(); }
     let mut scene=super::native_splash::Scene::new(&mut screen);
     // Recovery policy: the early animator is deliberately CPU-only. Do not
     // acquire DRM master here: a slow or failed GPU startup must not strand
@@ -137,6 +179,30 @@ pub fn run(rotation: Rotation) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parked_screen_matches_the_shared_renderer_and_marks_estimates() {
+        let mut screen = super::super::new_screen(File::open("/dev/null").unwrap(), 1024, 600);
+        let mut source = vec![0; boot_splash::WIDTH * boot_splash::HEIGHT];
+        let viewport = boot_splash::Viewport::new(1024, 600).unwrap();
+        assert_eq!(charge_level(Path::new("/dev/null")), (-1, false));
+        for percent in [-1, 0, 50, 100] {
+            draw_charge_park(&mut screen, percent, false);
+            boot_splash::render_charge_park(&mut source, percent, "HOLD POWER TO START");
+            let mut expected = vec![0; screen.pixels.len()];
+            assert!(viewport.write_xrgb8888(&source, &mut expected, screen.stride));
+            assert!(expected == screen.pixels);
+        }
+        draw_charge_park(&mut screen, 50, false);
+        let measured = screen.pixels.clone();
+        draw_charge_park(&mut screen, 50, true);
+        assert!(measured != screen.pixels);
+        // The spinner's first prepared frame must replace all parked pixels.
+        let mut clean = super::super::new_screen(File::open("/dev/null").unwrap(), 1024, 600);
+        super::super::native_splash::Scene::new(&mut screen).draw(&mut screen, 93);
+        super::super::native_splash::Scene::new(&mut clean).draw(&mut clean, 93);
+        assert!(clean.pixels == screen.pixels);
+    }
+
     #[test]
     fn prepared_dashboard_never_substitutes_for_confirmed_spinner_release() {
         for state in ["","pending\n","starting\n","dashboard-fb-prepared\n","dashboard-frame-prepared\n"] {assert_eq!(parse_release(state),Release::Pending);}

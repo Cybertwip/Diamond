@@ -23,3 +23,23 @@ spinner behavior against private mappings. A physical cold boot is still
 required to measure the remaining OEM-to-kernel black interval. Compare the
 splash, spinner, and dashboard log markers against that boot; this change
 does not modify the OEM bootloader or implement a charging screen there.
+
+## Charging after Linux starts
+
+The captured 9006W layout has no separate charging partition. The regular
+`boot.img` includes the Diamond dashboard and charger watcher in its initramfs.
+On an explicit `androidboot.mode=charger` wake, the early framebuffer presenter
+draws the same parked screen used on J36. It can run before the apps volume
+mounts. The OEM loader still controls anything visible before Linux starts.
+Replacing `splash.img` changes the static startup artwork only.
+
+The screen shows the reported battery level, labels a voltage estimate
+`ESTIMATED`, and displays `?` when the level is unknown. The display reads
+telemetry every five seconds and redraws only when the displayed value changes.
+The existing power-key and unplug watcher still controls the transition.
+Once the watcher returns, the same presenter replaces the entire parked frame
+with the normal spinner and hands off to the dashboard.
+
+To preview the layout with sample data, run the Alcatel dashboard with
+`--render-preview park.ppm --preview-page charge-park`. On hardware, look for
+`Diamond charge park: first frame committed` in `/run/diagnostics/boot-splash.log`.
