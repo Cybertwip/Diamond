@@ -307,3 +307,82 @@
  	printf("%d bad block(s)\n", G.badblocks);
  }
  
+--- a/editors/ed.c
++++ b/editors/ed.c
+@@ -542,7 +542,10 @@
+ 
+ 	while (num1 <= num2) {
+ 		if (!expandFlag) {
+-			write(STDOUT_FILENO, lp->data, lp->len);
++			if (full_write(STDOUT_FILENO, lp->data, lp->len) != lp->len) {
++				bb_simple_error_msg(bb_msg_write_error);
++				return FALSE;
++			}
+ 			setCurNum(num1++);
+ 			lp = lp->next;
+ 			continue;
+--- a/mailutils/makemime.c
++++ b/mailutils/makemime.c
+@@ -200,8 +200,8 @@
+ 	argv += optind;
+ 
+ 	// respect -o output
+-	if (opts & OPT_o)
+-		freopen(opt_output, "w", stdout);
++	if ((opts & OPT_o) && !freopen(opt_output, "w", stdout))
++		bb_simple_perror_msg_and_die(opt_output);
+ 
+ 	// no files given on command line? -> use stdin
+ 	if (!*argv)
+--- a/miscutils/microcom.c
++++ b/miscutils/microcom.c
+@@ -157,7 +157,11 @@
+ 				if (24 == c)
+ 					break;
+ 			}
+-			write(sfd, &c, 1);
++			if (safe_write(sfd, &c, 1) != 1) {
++				bb_simple_error_msg("cannot write to device");
++				bb_got_signal = EXIT_FAILURE;
++				break;
++			}
+ 			if (delay >= 0)
+ 				safe_poll(pfd, 1, delay);
+ skip_write: ;
+--- a/printutils/lpr.c
++++ b/printutils/lpr.c
+@@ -257,7 +257,7 @@
+ 		 * an indication that the file being sent is complete.
+ 		 * A second level of acknowledgement processing
+ 		 * must occur at this point." */
+-		full_write(fd, controlfile, cflen + 1); /* writes NUL byte too */
++		xwrite(fd, controlfile, cflen + 1); /* writes NUL byte too */
+ 		get_response_or_say_and_die(fd, "sending control file");
+ 
+ 		// send data file, with name "dfaXXX"
+@@ -269,7 +269,7 @@
+ 			// We're screwed. We sent less bytes than we advertised.
+ 			bb_simple_error_msg_and_die("local file changed size?!");
+ 		}
+-		write(fd, "", 1); // send ACK
++		xwrite(fd, "", 1); // send ACK
+ 		get_response_or_say_and_die(fd, "sending data file");
+ 
+ 		// delete temporary file if we dumped stdin
+--- a/networking/wget.c
++++ b/networking/wget.c
+@@ -1081,8 +1081,12 @@
+ 			/* do not truncate if -O- is in use, a user complained about
+ 			 * "wget -qO- 'http://example.com/empty' >>FILE" truncating FILE.
+ 			 */
+-			if (!(option_mask32 & WGET_NO_FTRUNCATE))
+-				ftruncate(G.output_fd, pos);
++			if (!(option_mask32 & WGET_NO_FTRUNCATE)) {
++				struct stat st;
++				xfstat(G.output_fd, &st, G.fname_out);
++				if (S_ISREG(st.st_mode) && ftruncate(G.output_fd, pos) != 0)
++					bb_simple_perror_msg_and_die(G.fname_out);
++			}
+ 		}
+ 	}
+ 
