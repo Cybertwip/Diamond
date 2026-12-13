@@ -27,6 +27,7 @@ PICTURE = 0x600000
 CONFIG = 0x700000
 BLOCK_BYTES = 0x10000
 HEADER_BYTES = 0x90
+WARM_ID = b"Diamond MT5387 warm v1\0"
 
 
 def word_sum(data):
@@ -74,11 +75,44 @@ def decode_p935(component, padding=None):
 
 def decode_firm(component, padding=None):
     main = decode_p935(component, padding)
+    return stock_identity(main)
+
+
+def stock_identity(main):
     version = re.search(rb"VIZIO_VA\x00+(V[0-9]+\.[0-9]+)\x00+IDTV\x00", main)
     models = [model for model in ("M260VA", "M260VA-MX") if model.encode() + b"\0" in main]
     if not version or len(models) != 2:
         raise ValueError("Could not identify the M260VA family in the decoded firmware")
     return main, models, version[1].decode("ascii")
+
+
+def warm_record(original, program):
+    """Build an unwrapped firmware record using a previously checked NOR header."""
+    if program[4:4+len(WARM_ID)] != WARM_ID:
+        raise ValueError("Expected the linked Diamond warm entry")
+    header = bytearray(original[:HEADER_BYTES])
+    member = lzhs.encode(program)
+    if HEADER_BYTES + len(member) > RESOURCES - FIRM:
+        raise ValueError("Encoded program exceeds the Vizio firmware area")
+    struct.pack_into("<I", header, 4, len(member))
+    struct.pack_into("<I", header, 24, word_sum(member + b"\xff" * (-len(member) % 4)))
+    return tpv.Record(b"firm", tpv.MEDIA.pack(b"iMtK", 0) + header + member).encode()
+
+
+def fit_report(data, original, component):
+    """Measure erase-block usage. Never write a NOR image or claim a free partition."""
+    start = (FIRM + len(original) + BLOCK_BYTES - 1) // BLOCK_BYTES * BLOCK_BYTES
+    rounded = (len(component) + BLOCK_BYTES - 1) // BLOCK_BYTES * BLOCK_BYTES
+    if start > RESOURCES or rounded > RESOURCES - FIRM:
+        raise ValueError("Firmware would cross the resource boundary")
+    erased = data[start:RESOURCES]
+    if len(erased) != RESOURCES-start or erased.strip(b"\xff"):
+        raise ValueError("Unexpected data between the original firmware and resources")
+    return {"stock_end": FIRM+len(original), "firmware_area_bytes": RESOURCES-FIRM,
+            "resource_offset": RESOURCES, "erased_tail_start": start,
+            "erased_tail_bytes": len(erased), "component_bytes": len(component),
+            "rounded_bytes": rounded, "fits_erased_tail": rounded <= len(erased),
+            "erase_block_bytes": BLOCK_BYTES}
 
 
 def parse_backup(data):

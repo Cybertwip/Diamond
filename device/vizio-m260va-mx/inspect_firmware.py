@@ -87,7 +87,12 @@ def references(data):
 
 
 def inspect_firm(data):
-    decoded, models, version = stock.decode_firm(data)
+    decoded = stock.decode_p935(data)
+    if decoded[4:4+len(stock.WARM_ID)] == stock.WARM_ID:
+        return {"format": "Diamond MT5387 warm P935", "decoded_bytes": len(decoded),
+                "checksums_verified": ["P935 payload", "firmware LZHS"],
+                "note": "Requires a Diamond warm handoff. No stock USB envelope."}
+    decoded, models, version = stock.stock_identity(decoded)
     return {"format": "P935", "software_version": version, "models_in_firmware": models,
             "project": stock.identify_project(decoded), "decoded_bytes": len(decoded),
             "checksums_verified": ["P935 payload", "firmware LZHS"]}
