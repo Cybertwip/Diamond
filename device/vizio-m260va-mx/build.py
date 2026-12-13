@@ -37,7 +37,7 @@ def build():
             "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-nostdlib",
             "-fno-unwind-tables", "-fno-stack-protector", "-Wl,--build-id=none,-z,noexecstack",
             "-T", HERE / "virtual.ld", HERE / "start.S", HERE / "versatilepb.c",
-            HERE / "dashboard.c", "-lgcc", "-o", elf,
+            HERE / "dashboard.c", HERE / "hardware.c", "-lc", "-lgcc", "-o", elf,
         ], cwd=tmp, check=True)
         subprocess.run(["arm-none-eabi-objcopy", "-O", "binary", elf, binary], cwd=tmp, check=True)
         files = {name: (tmp / name).read_bytes() for name in (binary, elf)}

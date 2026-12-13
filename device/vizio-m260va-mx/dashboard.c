@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
 /* Standalone ARMv5TE TV dashboard. No OS, filesystem or floating point. */
-#include "native.h"
+#include "inputs.h"
 
 enum { WHITE = 0xf3f6fa, MUTED = 0xa2afbe, MINT = 0x64ebbc };
-enum page { HOME, TIMER, DISPLAY, DEVICE };
+enum page { HOME, TIMER, DISPLAY, DEVICE, INPUTS, SLEEP };
 static uint32_t frames[2][HEIGHT][WIDTH] __attribute__((aligned(64)));
 static uint32_t (*canvas)[WIDTH];
 extern const unsigned char font[][27][18];
@@ -103,6 +103,13 @@ static void icon(int x, int y, enum page app, unsigned bg) {
         rounded(x-64,y-44,128,84,8,WHITE);
         for (int i = 0; i < 8; ++i) rect(x-56+i*14,y-36,14,68,bars[i]);
         rounded(x-26,y+47,52,6,2,WHITE);
+    } else if (app == INPUTS) {
+        rounded(x-39,y-48,94,96,14,0xffc176);
+        rounded(x-31,y-40,78,80,8,bg);
+        rect(x-48,y-30,28,60,bg);
+        rect(x-60,y-4,78,8,WHITE);
+        for (int i = -22; i <= 22; ++i)
+            rect(x+15-(i < 0 ? -i : i), y+i, 10, 1, WHITE);
     } else {
         for (int i = -24; i <= 24; i += 16) {
             rect(x+i-3,y-53,6,107,0x8ebeff);
@@ -115,15 +122,15 @@ static void icon(int x, int y, enum page app, unsigned bg) {
 }
 
 static void home(enum page selected, unsigned now) {
-    static const char *const names[] = {"", "Stopwatch", "Display test", "System"};
+    static const char *const names[] = {"", "Stopwatch", "Display", "System", "Inputs"};
     background(now);
     text(54,111,"NATIVE APPS",2,MUTED);
-    for (enum page app = TIMER; app <= DEVICE; ++app) {
-        int x = WIDTH/2 + ((int)app - DISPLAY)*302;
+    for (enum page app = TIMER; app <= INPUTS; ++app) {
+        int x = 164 + ((int)app - TIMER)*232;
         int active = app == selected;
         unsigned bg = active ? 0x122d2b : 0x191f28;
-        rounded(x-137,168,274,248,22,active ? MINT : 0x303842);
-        rounded(x-134,171,268,242,20,bg);
+        rounded(x-107,168,214,248,22,active ? MINT : 0x303842);
+        rounded(x-104,171,208,242,20,bg);
         icon(x,266,app,bg);
         label(x,351,names[app],3,active ? WHITE : MUTED);
     }
@@ -132,6 +139,46 @@ static void home(enum page selected, unsigned now) {
 #else
     label(WIDTH/2,495,"Arrows   Move       Enter   Open",2,MUTED);
 #endif
+}
+
+static const char *port_power(enum tv_presence status) {
+    if (status == TV_PRESENT) return "5V present";
+    if (status == TV_ABSENT) return "No 5V";
+    return "Unknown";
+}
+
+static void input_status(unsigned now, enum tv_source selected, const char *status) {
+    struct tv_inputs info;
+    board_inputs(&info);
+    background(now);
+    text(58,112,"Inputs",4,WHITE);
+#ifdef TV_MT5387
+    text(463,125,"PORT STATUS",2,MUTED);
+#else
+    text(463,125,"SIMULATED PORTS",2,MUTED);
+#endif
+    for (int source = TV_RF; source <= TV_PHOTO; ++source) {
+        int y = 172 + (source-TV_RF)*46;
+        int focus = (enum tv_source)source == selected;
+        if (focus) rounded(56,y,346,40,10,0x154138);
+        text(74,y+11,tv_source_name(source),2,focus ? MINT : WHITE);
+        if ((enum tv_source)source == info.active) disc(375,y+20,5,MINT);
+    }
+    const char *rows[][2] = {
+        {"HDMI 1", port_power(info.hdmi1)}, {"HDMI 2", port_power(info.hdmi2)},
+        {"HDMI switch", tv_source_name(info.hdmi_mux)},
+        {"Tuner", info.tuner == TV_TCL_DA58CT ? "TCL DA58CT" :
+                  info.tuner == TV_LG_TDVWH810F ? "LG TDVWH810F" : "Unknown"},
+        {"Tuner PLL", info.tuner_lock == TV_PRESENT ? "Locked" :
+                      info.tuner_lock == TV_ABSENT ? "Unlocked" : "Unknown"},
+        {"Active input", tv_source_name(info.active)}
+    };
+    for (int i = 0; i < 6; ++i) {
+        text(463,183+i*49,rows[i][0],2,MUTED);
+        text(737,183+i*49,rows[i][1],2,WHITE);
+        rect(463,214+i*49,494,1,0x303842);
+    }
+    text(58,512,status,2,MINT);
 }
 
 static void pattern(unsigned mode) {
@@ -202,6 +249,9 @@ void dashboard(void) {
     };
     static struct tv_pending pending;
     const char *status = "OK   Check USB for updates";
+    enum tv_source source = TV_HDMI1;
+    const char *input_hint = "Arrows   Move      OK   Select      Back   Home";
+    const char *input_message = input_hint;
     int running = 0, dirty = 1;
     for (;;) {
         uint32_t now = board_seconds(), ticks = board_ticks();
@@ -217,15 +267,24 @@ void dashboard(void) {
         enum key key = board_key();
         if (key != NONE) {
             dirty = 1;
-            if (key == BACK) {
+            if (page == SLEEP || key == BACK || key == POWER_KEY ||
+                (key == INPUT_KEY && page != HOME)) {
                 pending.version = 0;
                 status = "OK   Check USB for updates";
-                page = HOME;
-            }
-            else if (page == HOME) {
+                input_message = input_hint;
+                if (page != SLEEP && key == POWER_KEY && board_standby()) page = SLEEP;
+                else page = HOME;
+            } else if (page == HOME) {
+                if (key == INPUT_KEY) { page = INPUTS; selected = INPUTS; }
                 if (key == SELECT) { page = selected; mode = 0; }
-                if (key == LEFT) selected = selected == TIMER ? DEVICE : selected-1;
-                if (key == RIGHT) selected = selected == DEVICE ? TIMER : selected+1;
+                if (key == LEFT) selected = selected == TIMER ? INPUTS : selected-1;
+                if (key == RIGHT) selected = selected == INPUTS ? TIMER : selected+1;
+            } else if (page == INPUTS) {
+                input_message = input_hint;
+                if (key == LEFT) source = source == TV_RF ? TV_PHOTO : source-1;
+                if (key == RIGHT) source = tv_source_next(source);
+                if (key == SELECT && board_select(source))
+                    input_message = "Source unavailable. Current input preserved.";
             } else if (page == DEVICE && key == SELECT) {
                 status = messages[board_update(&pending)];
             } else if (page == DISPLAY) {
@@ -235,11 +294,13 @@ void dashboard(void) {
                 else { elapsed = fraction = 0; running = 0; }
             }
         }
-        if (dirty || (page != DISPLAY && last_second != now)) {
+        if (dirty || (page != DISPLAY && page != SLEEP && last_second != now)) {
             canvas = frames[buffer ^= 1];
             if (page == HOME) home(selected, now);
             if (page == DISPLAY) pattern(mode);
             if (page == DEVICE) system_info(now, status);
+            if (page == INPUTS) input_status(now, source, input_message);
+            if (page == SLEEP) rect(0, 0, WIDTH, HEIGHT, 0);
             if (page == TIMER) {
                 char value[9];
                 time_text(value,elapsed);
@@ -254,7 +315,7 @@ void dashboard(void) {
             }
             board_display(&canvas[0][0]);
             if (dirty) {
-                static const char *const pages[] = {"HOME","STOPWATCH","DISPLAY","SYSTEM"};
+                static const char *const pages[] = {"HOME","STOPWATCH","DISPLAY","SYSTEM","INPUTS","SLEEP"};
                 board_log(pages[page]);
             }
             dirty = 0;

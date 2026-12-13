@@ -41,6 +41,9 @@ def test_key(folder):
 
 
 def test(folder):
+    run(folder, "cc", "-std=c11", "-O2", *CHECKS, HERE / "hardware.c",
+        HERE / "test_hardware.c", "-o", "test_hardware")
+    run(folder, folder / "test_hardware")
     key, public = test_key(folder)
     image = bytes(range(256)) * 4
     for name, content, board in [("valid", image, update.BOARD), ("other", image, b"other"),
@@ -63,7 +66,7 @@ def build(folder):
           "-DTV_MT5387", *flags(folder)]
     run(folder, *cc, "-c", *CRYPTO)
     run(folder, *cc, *CHECKS, "-c", HERE / "dashboard.c", HERE / "mt5387.c", HERE / "usb_update.c",
-        HERE / "usb_fat.c", HERE / "linux_jump.S", "font.S")
+        HERE / "hardware.c", HERE / "usb_fat.c", HERE / "linux_jump.S", "font.S")
     archive = "libdiamond-mt5387.a"
     run(folder, "arm-none-eabi-ar", "rcsD", archive, *sorted(folder.glob("*.o")))
     # Give the link checker a temporary entry point. Only the library is published.

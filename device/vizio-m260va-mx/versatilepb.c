@@ -1,12 +1,27 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
 /* QEMU Versatile/PB only. The MT5387 has different peripherals. */
-#include "native.h"
+#include "inputs.h"
 
 #define REG(address) (*(volatile uint32_t *)(address))
 #define LCD(offset) REG(0x10120000 + (offset))
 #define KMI(offset) REG(0x10006000 + (offset))
 #define TIMER(offset) REG(0x101e2000 + (offset))
 #define UART(offset) REG(0x101f1000 + (offset))
+
+static enum tv_source simulated_input = TV_HDMI1;
+
+void board_inputs(struct tv_inputs *out) {
+    *out = (struct tv_inputs){.active = simulated_input, .hdmi1 = TV_PRESENT, .hdmi2 = TV_ABSENT,
+        .hdmi_mux = simulated_input == TV_HDMI2 ? TV_HDMI2 : TV_HDMI1};
+}
+
+int board_select(enum tv_source source) {
+    simulated_input = source;
+    board_log(tv_source_name(source));
+    return 0;
+}
+
+int board_standby(void) { return -1; }
 
 enum update_result board_update(struct tv_pending *pending) {
     (void)pending;
@@ -61,6 +76,8 @@ enum key board_key(void) {
         if (code == 0xf0) { release = 1; continue; }
         if (release) { release = 0; continue; }
         switch (code) {
+        case 0x43: return INPUT_KEY; /* I */
+        case 0x4d: return POWER_KEY; /* P */
         case 0x6b: case 0x75: return LEFT;
         case 0x74: case 0x72: return RIGHT;
         case 0x5a: case 0x29: return SELECT;

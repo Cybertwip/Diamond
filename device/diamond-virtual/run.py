@@ -172,6 +172,17 @@ def test_tv(conn, log, report):
     if before[210*3072:318*3072] == after[210*3072:318*3072]:
         raise ValueError("Stopwatch failed to advance")
     press("esc", "HOME")
+    press("i", "INPUTS")
+    press("right", "INPUTS")
+    press("ret", "HDMI 2")
+    capture("inputs")
+    press("left", "INPUTS")
+    press("ret", "HDMI 1")
+    press("i", "HOME")
+    press("p", "SLEEP")
+    if any(capture("sleep")):
+        raise ValueError("TV screen did not blank in standby")
+    press("p", "HOME")
 
 
 def run_tv(bits, args):
