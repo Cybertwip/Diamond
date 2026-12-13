@@ -98,8 +98,8 @@ simulated. See the [board I/O notes](vizio-hardware.md) for hardware coverage.
 
 **Stock Vizio V2.19 cannot run a Diamond CTW.** Leave the update drive
 disconnected from a stock TV. The first installation still requires a
-compatible Vizio USB package and a way to enter Diamond with the panel,
-RAM and peripherals initialized. Renaming a CTW to `.pkg` cannot do this.
+an authenticated Vizio USB package. The stock entry point has only run in
+simulation. The TV's RAM, clocks and panel state at entry remain unknown.
 
 These tests are independent of the firmware backup and the release key.
 Install the GNU ARM bare-metal toolchain with newlib, a C compiler, QEMU
@@ -172,20 +172,56 @@ blocks after the original firmware. Erased space alone cannot establish
 that the bootloader can use it as a second bank. Nothing is written to
 those blocks or to the backup.
 
-The test reads back the record, decodes it and compares the recovered
-program byte for byte with the original build. A separate QEMU caller
-invokes that program at `0x10000` with Diamond's warm handoff arguments
-and a simulated display. The program verifies the embedded CTW and
-prepares the MT5387 device tree. The caller switches to the Versatile/PB
-peripheral description to run Linux and checks for PID 1.
+The test decodes the record and compares the recovered program byte for
+byte with the original build. QEMU runs it at `0x10000` in three cases.
+
+* A test caller uses the entry address in `r0`, as seen in the V2.19
+  X935 loader. It checks the original loader's read-only configuration,
+  panel and filename helpers, then tests entry into the Linux kernel
+  without an active display.
+* With simulated panel power and an active 1366 × 768 display, the same
+  entry draws the Diamond splash. The test checks the pixels, row padding
+  and framebuffer properties passed to Linux. See `startup.ppm` in the
+  reports folder. Both X935 cases stop at the kernel entry point.
+* A Diamond caller supplies a simulated display and a RAM window. The
+  launcher verifies its embedded CTW and prepares the MT5387 device tree.
+  The test copies the X935 simulation's display and reserved memory nodes
+  into the Versatile/PB tree. Linux must reserve the display memory,
+  attach the framebuffer console at 1366 × 768 and reach PID 1.
 
 * The internal record is `build/stage/armv5te/vizio-m260va-mx/warm/diamond.tpv-records`.
 * Measurements and serial output are in `build/reports/armv5te/vizio-m260va-mx/warm/`.
 
-**Do not flash this record.** It lacks the stock USB envelope. The V2.19
-bootloader has also never been shown to pass Diamond's handoff arguments.
-The launcher requires a powered display, validated RAM and a board owner
-that can supply these arguments. It does not replace the cold-start code.
+**Do not flash this record.** It lacks the authenticated stock USB envelope.
+These tests exercise neither the TV's installer nor cold panel power-up.
+
+### Preparing a stock USB package
+
+`make vizio-fit` also places `package-request.json` next to the fitted
+record for the known V2.19 loader. The request contains the model, project,
+product family, installed version and hashes of the backup and new firmware.
+It contains no authentication data. The backup does not supply an
+authenticated envelope for the new bytes.
+
+`make vizio-pkg` repeats the fit tests and stops before publishing unless
+`VIZIO_TPV_PACKAGER` names an authorized local packaging adapter by absolute
+path. No such adapter is bundled or available for this board. The following
+interface belongs to Diamond and has not been tested with TPV tooling.
+
+* `pack REQUEST RECORD OUTPUT` must create the manufacturer's authenticated
+  package for the specified model. The proposed layout supports one exact
+  `firm` record after the 152-byte envelope. It excludes bootloader and
+  picture setting changes. Acceptance of that layout on the TV is unknown.
+* `verify REQUEST OUTPUT` must use the vendor verifier to check the package
+  against the installed version and requested identity. On success it prints
+  JSON with `model`, `project`, `family`, `installed_version`, the package
+  `sha256`, and true values for `authenticated` and `newer_than_installed`.
+  Both commands must exit with an error on failure.
+
+Diamond checks the returned identity, package hash and exact firmware bytes.
+Only then can it publish `build/package/armv5te/vizio-m260va-mx/upgrade.pkg`.
+The adapter is responsible for authentication. Hardware validation and a
+recovery path are still required before installing a new build.
 
 ### USB photo test
 
@@ -257,16 +293,26 @@ table. The loader and main image both identify the project as
 64 MiB MT5387 memory profile. The profile matches the emulator RAM setting.
 Confirm actual memory and the panel separately on the TV.
 
-The loader looks for a `.pkg` with the prefix
-`VIZIO_VA19222426_USA_MT5387_ALL_ATSC` and contains a fallback name
-`upgrade.pkg`. It separately checks the package identity, version and
-integrity before installation. The NOR backup contains the installed
-components. It does not include a verified distribution package.
+At power-on the V2.19 loader checks USB before loading the main firmware.
+It allows five seconds for detected media and searches the FAT root for
+`VIZIO_VA19222426_USA_MT5387_ALL_ATSC_*.pkg`, then `upgrade.pkg`. The running
+TV application has a separate update path tied to a specific wake reason.
+Finding a filename is only the first step. The loader checks the firmware
+identity, version and HMAC before installation.
 
 **Keep `stock-firm.p935` and the raw backup off the USB drive.** Renaming
 either one cannot supply the outer package. A usable Diamond update still
 needs the correct TPV package format and packaging tools, a hardware port of
 the TV drivers, and verification on the target panel with a recovery path.
+
+### UpdateLogic UTV files
+
+The local copy of Vizio's `2.0.17MG521.zip` contains `V2.0.17.utv` and
+`updatelogic.txt`. The text file names the UTV. Its 168,623,872-byte payload
+has a BDC/CDB header and exceeds the V2.19 loader's 64 MiB file limit.
+It cannot supply the VA package envelope. The inspector recognizes this
+container even after a rename and reports the MG521 release only for a
+matching SHA-256 digest. Keep both files off the M260VA-MX update drive.
 
 ### Comparing TPV packages
 
@@ -284,8 +330,11 @@ away from the TV and off any update drive.
 
 Run `make vizio-records` to reconstruct the Vizio components for offline
 comparison. The output appears in `build/reports/armv5te/vizio-m260va-mx/stock/`.
-When the reference is present, `report.json` includes a byte-for-byte
-round-trip check of its records, the two storage maps and any extra Vizio
+`distribution_record_offsets` reports framed components found in the original
+NOR bytes and the decoded loader and application. All three were empty for
+the supplied backup. The same scan found `cfig`, `load` and `pqda` in the AOC
+reference. When present, `report.json` also includes a byte-for-byte
+round-trip check of the reference records, both storage maps and extra Vizio
 record names. All payloads in `stock.tpv-records` come from the Vizio backup.
 
 The V2.19 loader reads 120 bytes followed by 32 bytes at the start of an

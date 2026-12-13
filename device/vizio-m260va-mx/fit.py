@@ -120,9 +120,27 @@ def check_startup_screen(folder):
         rgb.extend(cell)
     (REPORT / "startup.ppm").write_bytes(b"P6\n1366 768\n255\n"+rgb)
     print("Simulated stock entry drew the splash and handed the active display to the Linux tree")
+    return dtb
 
 
-def check_boot(folder, *, startup=False):
+def copy_display(board, fixture):
+    """Run Linux with the recovered display properties and emulated timer/interrupts."""
+    for node in ("/chosen", "/chosen/framebuffer@0", "/reserved-memory", "/reserved-memory/osd@0"):
+        if node != "/chosen":
+            port.run(fixture.parent, "fdtput", "-c", fixture, node)
+        for prop in subprocess.check_output(["fdtget", "-p", board, node], text=True).splitlines():
+            if prop == "bootargs":
+                # Mirror kernel logs to the display and keep PID 1 on the test serial port.
+                args = subprocess.check_output(["fdtget", "-t", "s", board, node, prop],
+                                               text=True).strip()
+                port.run(fixture.parent, "fdtput", "-t", "s", fixture, node, prop,
+                         args + " console=ttyAMA0,115200 panic=-1")
+                continue
+            raw = subprocess.check_output(["fdtget", "-t", "bx", board, node, prop], text=True)
+            port.run(fixture.parent, "fdtput", "-t", "bx", fixture, node, prop, *raw.split())
+
+
+def check_boot(folder, *, startup=False, display=False):
     """Use the same recovered image for both entry conventions."""
     if startup:
         # The real board tree cannot drive Versatile/PB peripherals. Check
@@ -132,7 +150,8 @@ def check_boot(folder, *, startup=False):
                  "-d", "in_asm,cpu", "-dfilter", "0x02000000+4", "-D", "entry.trace"]
     else:
         flags = []
-        extra = ["-device", "loader,file=fixture.dtb,addr=0x03400000,force-raw=on"]
+        # Place the test tree below kernel staging and the reserved display arena.
+        extra = ["-device", "loader,file=fixture.dtb,addr=0x01800000,force-raw=on"]
     port.run(folder, *GCC, *flags, "-Wl,-Ttext=0x00c00000", HERE / "test_warm.c",
              HERE / "linux_jump.S", "-lc", "-lgcc", "-lnosys", "-o", "caller.elf")
     cmd = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", "64",
@@ -147,13 +166,20 @@ def check_boot(folder, *, startup=False):
             while time.monotonic() < end and proc.poll() is None:
                 serial = log.read_text(errors="replace")
                 if any(message in serial for message in (
-                        "Discovery failed", "Boot entry failed", "Preparation failed", "Kernel panic")):
+                        "Discovery failed", "Boot entry failed", "Preparation failed", "Kernel panic",
+                        "failed to reserve memory", "WARNING: CPU:")):
                     break
                 if startup and "X935 startup scan and filename checks passed" in serial:
                     if at_kernel_entry(folder / "entry.trace"):
                         print("X935 scan defaults, filename filter and headless zImage entry passed")
                         return
                 elif "MT5387 tree prepared" in serial and "Diamond Linux PID 1 ready, kernel " in serial:
+                    if display:
+                        if not all(line in serial for line in ("fb0: simplefb registered",
+                                                               "mode=1366x768x32, linelength=5472",
+                                                               "switching to colour frame buffer")):
+                            raise ValueError(f"Linux failed to attach the inherited display. See {log}")
+                        print("Linux framebuffer console attached to the 1366x768 startup display")
                     print(serial.split("Run /init as init process")[-1].strip())
                     return
                 time.sleep(.1)
@@ -193,19 +219,21 @@ def main():
         (folder / "recovered.raw").write_bytes(recovered)
         softboot.prepare_versatile(folder / "fixture.dtb", pieces["versatile-pb.dtb"],
                                    0x02600000, len(pieces[package.INITRD]))
-        check_boot(folder)
         startup = info["loader"]["decoded_sha256"] == stock.VA_LOADER_SHA256
         if startup:
             (folder / "x935.raw").write_bytes(stock.decode_loader(data))
             check_boot(folder, startup=True)
-            check_startup_screen(folder)
+            display = check_startup_screen(folder)
+            copy_display(display, folder / "fixture.dtb")
+        check_boot(folder, display=startup)
         report = {"board": HERE.name, "source_sha256": info["sha256"], "project": info["project"],
                   "kernel": meta["linux"], "layout": layout, "load_address": 0x10000,
                   "program_bytes": len(raw), "program_sha256": hashlib.sha256(raw).hexdigest(),
                   "record_sha256": softboot.sha256(candidate), "record_bytes": candidate.stat().st_size,
                   "round_trip": "identical", "usb_envelope": False, "flashable": False,
                   "startup_test": ("X935 config and filename helpers, simulated blx r0, "
-                                   "zImage entry with and without a simulated display" if startup
+                                   "zImage entry with and without a simulated display, "
+                                   "Linux simplefb console on Versatile/PB" if startup
                                    else "unknown loader, skipped"),
                   "test": "Diamond warm ABI, 1366x768 simulated display, ARM926 Versatile/PB, PID 1",
                   "note": "Unverified hardware startup and TPV USB envelope. Do not flash."}

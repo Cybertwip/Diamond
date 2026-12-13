@@ -11,6 +11,8 @@
 	chosen {
 		#address-cells = <1>;
 		#size-cells = <1>;
+		/* The inherited framebuffer uses physical addresses on the root bus. */
+		ranges;
 		/* The warm loader replaces these placeholders in a private RAM copy. */
 		bootargs = "console=tty0 rdinit=/init";
 		linux,initrd-start = <0>;

@@ -1,9 +1,9 @@
 # Vizio M260VA-MX board I/O
 
-The native TV port assumes the existing firmware initialized the MT5387,
-panel and peripherals before a RAM handoff. These drivers have run against
-host fixtures only. No cold-start sequence or working TV reception has
-been demonstrated on a physical M260VA-MX.
+The native TV port has been tested with host fixtures and ARM926 QEMU.
+The dashboard needs an initialized MT5387, display and peripherals.
+The Linux diagnostic can also start without an active display. Cold panel
+power-up and TV reception have yet to be demonstrated on an M260VA-MX.
 
 The [Vizio manual, pp. 10–12](https://cdn.vizio.com/manuals/kb/legacy/m260va.pdf#page=10)
 lists the side keys, remote sensor, two HDMI connectors, RF, composite,
@@ -113,6 +113,24 @@ Run `make test-vizio-drivers` for the host checks. `test_hardware.c`
 uses register arrays and an I²C fixture. The tests cover key debounce and
 timer wrap, pin direction and mux checks, both HDMI selections, progressive
 and interlaced readings, PLL command bytes, status and transport errors.
+
+## Entry from the V2.19 loader
+
+The decoded X935 loader calls the P935 program with its entry address
+in `r0`. The launcher recognizes `0x10000` and ignores `r1` in this case.
+It expects supervisor mode with the MMU and data cache disabled. The
+diagnostic assumes 64 MiB of RAM and a 27 MHz timer. It uses 32–48 MiB
+for Linux staging and reserves 48–64 MiB for the on-screen display.
+The physical handoff state, available memory and DMA activity are unverified.
+
+The loader and main firmware agree on six 1366 × 768 panel profiles.
+The panel setting refers to a separate EEPROM location at `0x39f`.
+The NOR backup alone does not establish which profile is active. The
+startup path leaves panel power and timings alone. It looks for both
+power requests and an enabled OSD1 region in the reserved memory. If
+present, it draws the splash and describes the framebuffer to Linux.
+Otherwise the diagnostic leaves the framebuffer disabled. A visible
+Vizio logo in stock firmware does not establish when OSD1 becomes active.
 
 ## Warm handoff to Linux
 

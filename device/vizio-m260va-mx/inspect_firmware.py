@@ -15,6 +15,9 @@ import stock
 import tpv
 
 INPUTS = stock.DEFAULT_INPUT.parent
+UTV_MAGIC = b"BDC\tCDB\t" * 2
+# Only this exact member of Vizio's 2.0.17MG521.zip has a known release label.
+MG521_SHA256 = "1a8255fd6e9451d998ab965b416cfa7d67f92926ddb435ea66c16d9ff7008669"
 
 # Match only short identifiers. A memory backup may also contain personal
 # strings such as a serial number. Keep those and general strings out of logs.
@@ -143,6 +146,19 @@ def inspect_image(path):
     found = {}
     with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
         digest = hashlib.sha256(data).hexdigest()
+        if data[:len(UTV_MAGIC)] == UTV_MAGIC:
+            # Avoid treating incidental strings in the UTV payload as model IDs.
+            if len(data) < 32:
+                raise ValueError("Truncated BDC/CDB header")
+            report = {"file": path.name, "bytes": len(data), "sha256": digest,
+                      "format": "UpdateLogic UTV (BDC/CDB)", "flashable": False,
+                      "va_maximum_file_bytes": stock.VA_USB_MAX_BYTES,
+                      "note": "Incompatible with the M260VA-MX V2.19 TPV package format."}
+            if digest == MG521_SHA256:
+                report.update(release="2.0.17MG521", software_version="V2.0.17")
+            if len(data) > stock.VA_USB_MAX_BYTES:
+                report["note"] += " Exceeds the V2.19 loader's 64 MiB file limit."
+            return report
         if data[:8] in (b"DMLX0001", b"DMTV0001"):
             if len(data) <= 128 or struct.unpack_from("<I", data, 28)[0] != len(data)-128:
                 raise ValueError("Invalid Diamond TV package length")

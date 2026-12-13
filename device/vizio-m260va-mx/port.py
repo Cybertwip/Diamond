@@ -60,6 +60,7 @@ def test(folder):
     for bpp, fmt in [(0, "a8r8g8b8"), (2, "r5g6b5"), (4, "a8r8g8b8")]:
         dtb = folder / (f"handoff{bpp}.dtb" if bpp else "headless.dtb")
         for node, prop, expected in (
+            ("/chosen", "ranges", ""),
             ("/chosen", "linux,initrd-start", "2600000"),
             ("/chosen", "linux,initrd-end", "2600040"),
             ("/reserved-memory/osd@0", "reg", "3800000 1000" if bpp else "3000000 1000000"),

@@ -19,6 +19,24 @@ sys.path.pop(0)
 
 
 class VizioFirmwareTests(unittest.TestCase):
+    def test_utv_container_is_identified_even_if_renamed(self):
+        header = b"BDC\tCDB\tBDC\tCDB\t"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "upgrade.pkg"
+            path.write_bytes(header + bytes(16) + b"M260VA-MX\0V2.19\0")
+            result = inspect_image(path)
+            self.assertEqual(result["format"], "UpdateLogic UTV (BDC/CDB)")
+            self.assertFalse(result["flashable"])
+            self.assertNotIn("references", result)
+            self.assertNotIn("release", result)
+            self.assertNotIn("Exceeds", result["note"])
+            with path.open("ab") as stream:
+                stream.truncate(stock.VA_USB_MAX_BYTES + 1)
+            self.assertIn("Exceeds", inspect_image(path)["note"])
+            path.write_bytes(header)
+            with self.assertRaisesRegex(ValueError, "Truncated"):
+                inspect_image(path)
+
     def test_diamond_update_is_never_a_stock_package(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "upgrade.pkg"

@@ -19,6 +19,7 @@ DEFAULT_INPUT = ROOT / "firmware/vizio-m260va-mx/VIZIO_M260VA.bin"
 REFERENCE = DEFAULT_INPUT.parent / "reference/upgrade_loader.pkg"
 REPORT = ROOT / "build/reports/armv5te/vizio-m260va-mx/stock"
 NOR_SIZE = 8 << 20
+VA_USB_MAX_BYTES = 64 << 20
 LOADER = 0x2740
 TRAILER = 0x23780
 FIRM = 0x30000
@@ -74,7 +75,7 @@ def usb_discovery(boot, main):
             "medium_wait_ms": struct.unpack_from("<I", boot, 0x6370)[0],
             "directory": "/",
             "search_order": [result["filename_prefix"] + "_*.pkg", result["default_filename"]],
-            "maximum_file_bytes": 1 << 26,
+            "maximum_file_bytes": VA_USB_MAX_BYTES,
             "authentication": "HMAC",
         }
     if hashlib.sha256(main).hexdigest() == VA_MAIN_SHA256:

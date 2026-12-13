@@ -77,7 +77,7 @@ void fixture(void) {
     } else {
         serial("Diamond splash rendered into 1366x768 ARGB, padding preserved\n");
         serial("MT5387 tree prepared, switching to Versatile/PB peripherals\n");
-        tv_linux_jump((void *)(uintptr_t)request.kernel_base, (void *)0x03400000);
+        tv_linux_jump((void *)(uintptr_t)request.kernel_base, (void *)0x01800000);
     }
 #endif
     for (;;) {}
