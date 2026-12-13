@@ -464,13 +464,13 @@ public final class Dataset implements Parcelable {
      */
     public static final class Builder {
         private ArrayList<AutofillId> mFieldIds = new ArrayList<>();
-        private ArrayList<AutofillValue> mFieldValues = new ArrayList();
-        private ArrayList<RemoteViews> mFieldPresentations = new ArrayList();
-        private ArrayList<RemoteViews> mFieldDialogPresentations = new ArrayList();
-        private ArrayList<InlinePresentation> mFieldInlinePresentations = new ArrayList();
-        private ArrayList<InlinePresentation> mFieldInlineTooltipPresentations = new ArrayList();
-        private ArrayList<DatasetFieldFilter> mFieldFilters = new ArrayList();
-        private ArrayList<String> mAutofillDatatypes = new ArrayList();
+        private ArrayList<AutofillValue> mFieldValues = new ArrayList<>();
+        private ArrayList<RemoteViews> mFieldPresentations = new ArrayList<>();
+        private ArrayList<RemoteViews> mFieldDialogPresentations = new ArrayList<>();
+        private ArrayList<InlinePresentation> mFieldInlinePresentations = new ArrayList<>();
+        private ArrayList<InlinePresentation> mFieldInlineTooltipPresentations = new ArrayList<>();
+        private ArrayList<DatasetFieldFilter> mFieldFilters = new ArrayList<>();
+        private ArrayList<String> mAutofillDatatypes = new ArrayList<>();
         @Nullable private ClipData mFieldContent;
         private RemoteViews mPresentation;
         private RemoteViews mDialogPresentation;

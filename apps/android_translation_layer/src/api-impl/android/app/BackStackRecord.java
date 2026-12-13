@@ -421,7 +421,7 @@ final class BackStackRecord extends FragmentTransaction implements
 
     private void doAddOp(int containerViewId, Fragment fragment, String tag, int opcmd) {
         if (mManager.getTargetSdk() > Build.VERSION_CODES.N_MR1) {
-            final Class fragmentClass = fragment.getClass();
+            final Class<? extends Fragment> fragmentClass = fragment.getClass();
             final int modifiers = fragmentClass.getModifiers();
             if ((fragmentClass.isAnonymousClass() || !Modifier.isPublic(modifiers)
                     || (fragmentClass.isMemberClass() && !Modifier.isStatic(modifiers)))) {

@@ -279,7 +279,7 @@ public class ActionMenuPresenter extends BaseMenuPresenter
     private void computeMenuItemAnimationInfo(boolean preLayout) {
         final ViewGroup menuView = (ViewGroup) mMenuView;
         final int count = menuView.getChildCount();
-        SparseArray items = preLayout ? mPreLayoutItems : mPostLayoutItems;
+        SparseArray<MenuItemLayoutInfo> items = preLayout ? mPreLayoutItems : mPostLayoutItems;
         for (int i = 0; i < count; ++i) {
             View child = menuView.getChildAt(i);
             final int id = child.getId();

@@ -43,7 +43,7 @@ import org.xmlpull.v1.XmlPullParserException;
  */
 public class TransitionInflater {
 
-	private static final Class<?>[] sConstructorSignature = new Class[] {
+	private static final Class<?>[] sConstructorSignature = {
 		Context.class, AttributeSet.class};
 	private final static ArrayMap<String, Constructor> sConstructors =
 	    new ArrayMap<String, Constructor>();
@@ -260,12 +260,12 @@ public class TransitionInflater {
 					String className = a.getString(R.styleable.TransitionTarget_excludeClass);
 					try {
 						if (className != null) {
-							Class clazz = Class.forName(className);
+							Class<?> clazz = Class.forName(className);
 							transition.excludeTarget(clazz, true);
 						} else if ((className =
 						                a.getString(R.styleable.TransitionTarget_targetClass))
 						           != null) {
-							Class clazz = Class.forName(className);
+							Class<?> clazz = Class.forName(className);
 							transition.addTarget(clazz);
 						}
 					} catch (ClassNotFoundException e) {

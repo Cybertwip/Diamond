@@ -964,7 +964,7 @@ public class WifiInfo implements TransportInfo, Parcelable {
      */
     @NonNull
     public List<MloLink> getAssociatedMloLinks() {
-        ArrayList associatedMloLinks = new ArrayList<MloLink>();
+        ArrayList<MloLink> associatedMloLinks = new ArrayList<>();
         for (MloLink link : getAffiliatedMloLinks()) {
             if (link.getState() == MloLink.MLO_LINK_STATE_IDLE
                     || link.getState() == MloLink.MLO_LINK_STATE_ACTIVE) {

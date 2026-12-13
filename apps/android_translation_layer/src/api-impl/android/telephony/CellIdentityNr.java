@@ -58,7 +58,7 @@ public final class CellIdentityNr extends CellIdentity {
         mTac = CellInfo.UNAVAILABLE;
         mNci = CellInfo.UNAVAILABLE;
         mBands = new int[] {};
-        mAdditionalPlmns = new ArraySet();
+        mAdditionalPlmns = new ArraySet<>();
         mGlobalCellId = null;
     }
 

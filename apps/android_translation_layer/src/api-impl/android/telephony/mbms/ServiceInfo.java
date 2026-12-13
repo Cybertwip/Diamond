@@ -64,10 +64,10 @@ public class ServiceInfo {
 			throw new RuntimeException("bad locales length " + newLocales.size());
 		}
 
-		names = new HashMap(newNames.size());
+		names = new HashMap<>(newNames.size());
 		names.putAll(newNames);
 		className = newClassName;
-		locales = new ArrayList(newLocales);
+		locales = new ArrayList<>(newLocales);
 		serviceId = newServiceId;
 		sessionStartTime = (Date)start.clone();
 		sessionEndTime = (Date)end.clone();
@@ -81,7 +81,7 @@ public class ServiceInfo {
 		if (mapCount > MAP_LIMIT || mapCount < 0) {
 			throw new RuntimeException("bad map length" + mapCount);
 		}
-		names = new HashMap(mapCount);
+		names = new HashMap<>(mapCount);
 		while (mapCount-- > 0) {
 			Locale locale = in.readSerializable(java.util.Locale.class.getClassLoader(), java.util.Locale.class);
 			String name = in.readString();

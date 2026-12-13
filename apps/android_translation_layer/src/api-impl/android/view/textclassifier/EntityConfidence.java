@@ -84,7 +84,7 @@ final class EntityConfidence implements Parcelable {
     }
 
     public Map<String, Float> toMap() {
-        return new ArrayMap(mEntityConfidence);
+        return new ArrayMap<>(mEntityConfidence);
     }
 
     @Override

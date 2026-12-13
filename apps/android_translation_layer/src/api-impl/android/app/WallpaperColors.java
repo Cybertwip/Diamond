@@ -342,7 +342,7 @@ public final class WallpaperColors implements Parcelable {
             double score = score(colorToCam.get(color), proportion);
             colorToScore.put(color, score);
         }
-        ArrayList<Map.Entry<Integer, Double>> mapEntries = new ArrayList(colorToScore.entrySet());
+        ArrayList<Map.Entry<Integer, Double>> mapEntries = new ArrayList<>(colorToScore.entrySet());
         mapEntries.sort((a, b) -> b.getValue().compareTo(a.getValue()));
 
         List<Integer> colorsByScoreDescending = new ArrayList<>();

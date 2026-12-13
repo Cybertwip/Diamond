@@ -273,7 +273,7 @@ public final class Bundle extends BaseBundle implements Cloneable, Parcelable {
 						}
 					}
 				} else if (obj instanceof ArrayList) {
-					ArrayList array = (ArrayList)obj;
+					ArrayList<?> array = (ArrayList<?>) obj;
 					// an ArrayList here might contain either Strings or
 					// Parcelables; only look inside for Parcelables
 					if ((array.size() > 0)
