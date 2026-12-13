@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
+#pragma once
+/* Verification-only wolfCrypt on an ARM926 with no OS or heap. */
+#define WOLFCRYPT_ONLY
+#define SINGLE_THREADED
+#define WOLFSSL_USER_IO
+#define WOLFSSL_NO_MALLOC
+#define WOLFSSL_NO_SOCK
+#define WOLFSSL_NO_CURRDIR
+#define WC_NO_RNG
+#define NO_FILESYSTEM
+#define NO_WRITEV
+#define NO_DEV_RANDOM
+#define NO_RSA
+#define NO_DH
+#define NO_DSA
+#define NO_MD5
+#define NO_SHA
+#define NO_AES
+#define NO_RC4
+#define NO_DES3
+#define NO_ASN
+#define NO_PWDBASED
+#define NO_WOLFSSL_MEMORY
+#define NO_BIG_INT
+#define HAVE_ED25519
+#define NO_ED25519_SIGN
+#define NO_ED25519_EXPORT
+#define CURVED25519_SMALL
+#define WOLFSSL_SHA512
