@@ -2535,10 +2535,17 @@ mod tests {
     struct SysfsFixture(PathBuf);
     impl SysfsFixture {
         fn new() -> Self {
-            let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir().join(format!("diamond-sysfs-{}-{nonce}", std::process::id()));
-            fs::create_dir_all(&root).unwrap();
-            Self(root)
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            loop {
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                let root = std::env::temp_dir().join(format!("diamond-sysfs-{}-{id}", std::process::id()));
+                match fs::create_dir(&root) {
+                    Ok(()) => return Self(root),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("create sysfs fixture: {e}"),
+                }
+            }
         }
         fn write(&self, name: &str, data: &[u8]) {
             let path = self.0.join(name);
