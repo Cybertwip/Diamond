@@ -46,7 +46,7 @@ Some Pixi 7 tablets only enter Qualcomm **9008** with a switched cable. Use a pu
 
 ## Joinet J13
 
-Use a **normal data cable**. Stock recovery reads and file preparation have been tested. Writing and booting Diamond still need a hardware test.
+Use a **normal data cable**. The dashboard-only image boots on the tested J13. Apps, custom splash and restore still need hardware tests.
 
 | Mode | From power off | Purpose |
 | --- | --- | --- |
@@ -63,7 +63,9 @@ Use a **normal data cable**. Stock recovery reads and file preparation have been
    ./flash joinet-j13 diamond
    ```
 
-4. After verification, select **Reboot system now** in recovery. If Diamond fails to start, return with **Volume Down**, run `adb root`, then `./flash joinet-j13 diamond --stock`. To restore the original picture, use `./flash joinet-j13 splash --stock`.
+4. Wait for **Verified actb/boot.img after remount**. If space is tight the updater installs stock boot first, then Diamond. Select **Reboot system now** after the final verification.
+
+To roll back, return with **Volume Down**, run `adb root`, then `./flash joinet-j13 diamond --stock`. To restore the original picture, use `./flash joinet-j13 splash --stock`.
 
 **Keep the whole recovery volume intact.** Boot and splash are files on a shared FAT filesystem. Writing `boot.img` directly over `actb` destroys other files the tablet needs.
 

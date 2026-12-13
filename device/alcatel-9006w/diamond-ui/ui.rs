@@ -1852,7 +1852,6 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Orientation kept in memory: {error}"));}}
         },
         Action::AutoRotate=>{
-            if J13 { app.notice("Manual rotation until the MC3230 mounting is known."); return Ok(()); }
             app.auto_rotate=!app.auto_rotate;app.orientation_stability.reset();
             if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Orientation kept in memory: {error}"));}}
         },
@@ -1994,7 +1993,6 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut app=App::new(false,DEFAULT_ROTATION);load_preferences(&mut app);
     if J13 {
         app.phone_capable = false;
-        app.auto_rotate = false;
     }
     if let Some(rotation)=options.rotation{app.rotation=rotation;}
     startup_stage("mapping-framebuffer-without-modeset");
@@ -2052,9 +2050,20 @@ fn run_live(options: Options) -> io::Result<()> {
         thread::sleep(Duration::from_millis(125));
     });
     #[cfg(feature = "joinet-j13")]
-    thread::spawn(move || loop {
-        if orientation_tx.send((None, joinet::accelerometer())).is_err() { break; }
-        thread::sleep(Duration::from_secs(2));
+    thread::spawn(move || {
+        let mut sensor: Option<joinet::Accelerometer> = None;
+        loop {
+            let reading = match &sensor {
+                Some(input) => input.read(),
+                None => joinet::Accelerometer::open().and_then(|input| sensor.insert(input).read()),
+            };
+            let sample = reading.unwrap_or_else(|error| {
+                sensor = None;
+                (None, format!("Auto rotation unavailable: {error}"))
+            });
+            if let Err(mpsc::TrySendError::Disconnected(_)) = orientation_tx.try_send(sample) { break; }
+            thread::sleep(Duration::from_millis(if sensor.is_some() { 125 } else { 2000 }));
+        }
     });
     let (work,volume_work,result)=action_worker();let mut previous=Instant::now();
     let mut notice_visible=false;
@@ -2197,7 +2206,9 @@ fn run_live(options: Options) -> io::Result<()> {
         app.debug_usb=debug;
         while let Ok((side,description))=orientation_rx.try_recv(){
             if app.status.orientation!=description {app.status.orientation=description;if app.page==Page::Device{frame_clock.invalidate();}}
-            if app.power_transition.is_none()&&!app.screen_lock.captures_input()&&ready&&splash_released&&app.auto_rotate&&app.calibration_guide.is_none()&&framebuffer.layout.width<framebuffer.layout.height&&!framebuffer.turning()&&app.rotation==framebuffer.rotation {
+            let layout = &framebuffer.layout;
+            let landscape_panel = app.rotation.landscape(layout.width,layout.height) == app.rotation;
+            if app.power_transition.is_none()&&!app.screen_lock.captures_input()&&ready&&splash_released&&app.auto_rotate&&app.calibration_guide.is_none()&&landscape_panel&&!framebuffer.turning()&&app.rotation==framebuffer.rotation {
                 if let Some(rotation)=app.orientation_stability.sample(side,app.rotation,Instant::now()) {
                     app.rotate_to(rotation,screen.width as i32,screen.height as i32);
                 }
@@ -2641,6 +2652,23 @@ mod tests {
         assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "+53%");
         assert!(!options(&[]).unwrap().unwrap().preview_phone);
         assert_eq!(DEFAULT_ROTATION, Rotation::R0);
+    }
+
+    #[test]
+    #[cfg(feature = "joinet-j13")]
+    fn mc3230_starts_polling_and_reads_board_adjusted_axes() {
+        let fixture = SysfsFixture::new();
+        fixture.write("sys/event3/device/name", b"mc3230\n");
+        fixture.write("sys/event3/device/enable", b"0\n");
+        fixture.write("sys/event3/device/value", b"0,-86,1\n");
+        fixture.write("dev/event3", b"");
+        let sensor = joinet::Accelerometer::open_at(&fixture.0.join("sys"), &fixture.0.join("dev")).unwrap();
+        assert_eq!(fs::read(fixture.0.join("sys/event3/device/enable")).unwrap(), b"1\n");
+        assert_eq!(sensor.read().unwrap().0, Some(Rotation::R180));
+        fixture.write("sys/event3/device/value", b"0,0,0\n");
+        assert_eq!(sensor.read().unwrap().0, None);
+        fixture.write("sys/event3/device/value", b"bad");
+        assert!(sensor.read().is_err());
     }
 
     #[test]

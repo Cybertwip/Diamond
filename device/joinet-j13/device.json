@@ -3,7 +3,7 @@
   "id": "joinet-j13",
   "manufacturer": "Joinet",
   "model": "J13",
-  "status": "hardware-identified-storage-and-recovery-unverified",
+  "status": "dashboard-boot-confirmed",
   "architecture": "arm",
   "soc": {
     "vendor": "Actions",
@@ -43,7 +43,9 @@
       "boot_info_sha256": "fe2743ecd961387f4d3e016576664b03dbd441dfc154d217787297dce8945d7e",
       "config_sha256": "c145d35cd659f31a11442f6e31f41c9304e54b9eac32425afcaf8947fcc83e40",
       "volume_readback_verified": true,
-      "file_install_tested": false
+      "boot_file_install_tested": true,
+      "owner_confirmed_dashboard_boot_sha256": "7712e3ca1519a7ddd1a3cda6e8cdf8a3452418c6935c1e0532ca0ff793129965",
+      "restore_tested": false
     },
     "recovery_verified": false,
     "flash_enabled": true,
@@ -99,7 +101,7 @@
     "telephony": null
   },
   "capability_provenance": "Owner supplied ADB hardware inventory, December 9 2026; Android telephony feature flags do not establish a physical modem. Owner also confirmed all four CPUs online, 1308000 kHz maximum and PowerVR SGX540 GLES 2.0.",
-  "notes": "Stock recovery ADB supplied matching reads of boot and recovery volumes. ADFU accepted the native inquiry and rejected SCSI inquiry. Installation, restore and Diamond boot untested.",
+  "notes": "Stock recovery ADB supplied matching boot and recovery reads. The owner confirmed that the dashboard-only ARMv7 image boots. Apps, splash and rollback still need hardware tests. ADFU rejected SCSI inquiry.",
   "memory": {
     "reported_ram_kib": 524288
   },

@@ -65,8 +65,9 @@ impl Stability {
     pub fn new()->Self{Self{candidate:None,last_change:None}}
     pub fn reset(&mut self){self.candidate=None;}
     pub fn sample(&mut self,side:Option<Rotation>,current:Rotation,now:Instant)->Option<Rotation> {
-        let Some(side)=side.filter(|side|matches!(side,Rotation::R90|Rotation::R270))else{self.reset();return None;};
-        if side==current {self.reset();return None;}
+        // Only accept the other landscape side of the active panel. Pixi
+        // uses 90/270 degrees and the native landscape J13 uses 0/180.
+        let Some(side)=side.filter(|side|*side==current.opposite())else{self.reset();return None;};
         if self.last_change.is_some_and(|previous|now.duration_since(previous)<Duration::from_millis(900)){self.reset();return None;}
         match self.candidate {
             Some((candidate,started))if candidate==side&&now.duration_since(started)>=Duration::from_millis(500)=>{
@@ -128,6 +129,16 @@ mod tests {
         assert!(read(&root).1.contains("multiple bound"));
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn native_landscape_requires_a_stable_half_turn() {
+        let mut state = Stability::new();
+        let now = Instant::now();
+        assert_eq!(state.sample(Some(Rotation::R180), Rotation::R0, now), None);
+        assert_eq!(state.sample(Some(Rotation::R180), Rotation::R0, now + Duration::from_millis(500)), Some(Rotation::R180));
+        assert_eq!(state.sample(Some(Rotation::R0), Rotation::R180, now + Duration::from_millis(800)), None);
+        assert_eq!(state.sample(Some(Rotation::R90), Rotation::R180, now + Duration::from_secs(2)), None);
+    }
+
     #[test]
     fn side_must_hold_still_and_recent_changes_have_hysteresis() {
         let mut state=Stability::new();let now=Instant::now();

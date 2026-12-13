@@ -27,6 +27,7 @@ TARGETS = {
     "apps": ("actd", "diamond/diamond-apps.img"),
 }
 VOLUMES = {"acta": (0, "vfat"), "actb": (8, "vfat"), "actd": (24, "ext4")}
+RESERVE = 1024 * 1024
 
 
 def verified_file(path, digest):
@@ -224,12 +225,26 @@ class Recovery:
         self.shell(f"test ! -L {path} && (test ! -e {path} || test -f {path})")
         return path
 
+    def check_previous_boot(self, expected):
+        """Only use the automatic upgrade path for a recognized Diamond ramdisk."""
+        with tempfile.TemporaryDirectory() as tmp, self.mount("actb") as point:
+            local = Path(tmp) / "boot.img"
+            self.adb("pull", self.validate_path(point, "diamond"), str(local), timeout=180)
+            if package.pipeline.sha256(local) != expected:
+                raise ValueError("boot.img changed while preparing the update")
+            _, kernel, ramdisk = package.BOOT["unpack"](local.read_bytes())
+            if (package.BOOT["digest"](kernel) != BOOT["stock_kernel_sha256"]
+                    or b"etc/j13-modules\0" not in ramdisk or b"sbin/diamond-target\0" not in ramdisk):
+                raise ValueError("unrecognized installed boot image")
+            package.apps_pin(ramdisk)
+            return local.stat().st_size
+
     def replace(self, point, component, source, digest, expected):
         dest = self.validate_path(point, component)
         if component != "apps" and self.installed_sha(dest) != expected:
             raise ValueError("installed firmware changed during the update")
         size = source.stat().st_size
-        if self.available(point) < size + 1024 * 1024:
+        if self.available(point) < size + RESERVE:
             raise ValueError("insufficient free space for a staged copy. Existing file preserved")
         if component == "apps":
             self.shell(f"test -d {point}/diamond || busybox mkdir -m 700 {point}/diamond")
@@ -263,18 +278,37 @@ class Recovery:
         if current == digest:
             print("The installed file already matches this SHA-256. No changes needed.")
             return
-        if not restore and component != "apps" and current != ORIGINALS[component][1]:
-            # Refuse to replace a different or unrecognized firmware by accident.
-            # A verified stock restore is available even without a Diamond package.
-            raise ValueError(f"{name} differs from stock. Use {component} --stock before changing versions")
-        if info[vol + "_free_bytes"] < source.stat().st_size + 1024 * 1024:
+        steps = []
+        available = info[vol + "_free_bytes"]
+        required = source.stat().st_size + RESERVE
+        if not restore and component == "diamond" and current != BOOT["stock_boot_sha256"]:
+            if not current:
+                raise ValueError("missing boot file. Restore it with diamond --stock first")
+            previous_size = self.check_previous_boot(current)
+            # Two large Diamond ramdisks may not fit together on the 48 MiB FAT.
+            # Reinstall a verified stock file first so every step uses rename.
+            if available < required:
+                filename, stock_sha = ORIGINALS["diamond"]
+                stock = backup_dir / filename
+                if available < stock.stat().st_size + RESERVE:
+                    raise ValueError("insufficient space to stage even the stock boot file")
+                available += previous_size - stock.stat().st_size
+                steps.append((stock, stock_sha))
+        if available < required:
             raise ValueError("not enough room to stage a verified replacement")
+        if steps:
+            print("Limited boot space. Installing and verifying the smaller stock boot first.")
+        steps.append((source, digest))
         print(f"Stock recovery verified. Replacing only {vol}/{name}. Keep USB connected.")
         if not yes and input("Proceed with this file update? [y/N] ").strip().lower() not in ("y", "yes"):
             raise ValueError("cancelled before writing")
-        with self.mount(vol, writable=True) as point:
-            self.replace(point, component, source, digest, current)
-        with self.mount(vol) as point:
-            self.matches(self.validate_path(point, component), digest)
-        self.unmounted()
+        for path, expected in steps:
+            with self.mount(vol, writable=True) as point:
+                self.replace(point, component, path, expected, current)
+            with self.mount(vol) as point:
+                self.matches(self.validate_path(point, component), expected)
+            self.unmounted()
+            current = expected
+            if current != digest:
+                print("Stock boot verified. Staging the new Diamond boot.", flush=True)
         print(f"Verified {vol}/{name} after remount. The tablet remains in stock recovery.")

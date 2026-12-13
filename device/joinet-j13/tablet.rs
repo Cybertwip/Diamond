@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 //! Actions GS702C input adapters for the shared touch dashboard.
 
+use super::fbdev::Rotation;
 use std::{
     fs::{self, File},
     os::{fd::AsRawFd, raw::{c_int, c_ulong}},
-    path::Path,
+    io,
+    path::{Path, PathBuf},
 };
 
 extern "C" {
@@ -58,41 +60,103 @@ pub(super) fn apps_message(id: &str, state: &str) -> Option<&'static str> {
     }
 }
 
-pub(super) fn accelerometer() -> String {
-    // The MC3230 uses the input ABI. Do not interpret it using the Pixi
-    // IIO scale or mounting matrix. EVIOCGABS returns the last raw sample.
-    let Ok(entries) = fs::read_dir("/sys/class/input") else {
-        return "Input devices unavailable".into();
-    };
-    for entry in entries.flatten().take(128) {
-        let filename = entry.file_name();
-        if !filename.to_string_lossy().starts_with("event") {
-            continue;
+// The BSP applies gsensor.position before reporting ABS_X/Y/Z. Use its
+// panel axes directly. A second mount transform would swap X and Y again.
+fn landscape_side([x, y, z]: [i32; 3]) -> Option<Rotation> {
+    if [x, y, z].iter().any(|v| !(-128..=127).contains(v)) {
+        return None;
+    }
+    // Ignore free fall, impacts, flat surfaces, portrait and ambiguous diagonals.
+    // Compare components relative to the measured gravity vector.
+    let length = ((x * x + y * y + z * z) as f32).sqrt();
+    let vertical = y.abs() as f32;
+    if !(32.0..=115.0).contains(&length)
+        || vertical < 0.4 * length
+        || vertical < x.abs() as f32 + 0.15 * length
+    {
+        return None;
+    }
+    Some(if y > 0 { Rotation::R0 } else { Rotation::R180 })
+}
+
+pub(super) struct Accelerometer {
+    input: File,
+    device: PathBuf,
+}
+
+impl Accelerometer {
+    pub(super) fn open() -> io::Result<Self> {
+        Self::open_at(Path::new("/sys/class/input"), Path::new("/dev/input"))
+    }
+
+    pub(super) fn open_at(sys: &Path, dev: &Path) -> io::Result<Self> {
+        for entry in fs::read_dir(sys)?.take(128) {
+            let entry = entry?;
+            let filename = entry.file_name();
+            if !filename.to_string_lossy().starts_with("event") {
+                continue;
+            }
+            let device = entry.path().join("device");
+            let name = fs::read_to_string(device.join("name")).unwrap_or_default();
+            if !name.trim().eq_ignore_ascii_case("mc3230") {
+                continue;
+            }
+            let input = File::open(dev.join(filename))?;
+            // Opening evdev alone doesn't start the MC3230 polling worker.
+            let enable = device.join("enable");
+            if fs::read_to_string(&enable)?.trim() != "1" {
+                fs::write(&enable, b"1\n")?;
+            }
+            return Ok(Self { input, device });
         }
-        let name = fs::read_to_string(entry.path().join("device/name")).unwrap_or_default();
-        if !name.trim().eq_ignore_ascii_case("mc3230") {
-            continue;
-        }
-        let Ok(file) = File::open(Path::new("/dev/input").join(filename)) else {
-            return "MC3230 unavailable".into();
-        };
+        Err(io::Error::other("MC3230 input missing"))
+    }
+
+    fn read_axes(&self) -> io::Result<[i32; 3]> {
         let mut sample = [0; 3];
         for (axis, value) in sample.iter_mut().enumerate() {
+            // EVIOCGABS returns six signed 32-bit fields, starting with value.
             let mut info = [0i32; 6];
             let request = 0x8018_4540 as c_ulong + axis as c_ulong;
-            if unsafe { ioctl(file.as_raw_fd(), request, info.as_mut_ptr()) } < 0 {
-                return "MC3230 raw axes unavailable".into();
+            if unsafe { ioctl(self.input.as_raw_fd(), request, info.as_mut_ptr()) } < 0 {
+                return Err(io::Error::last_os_error());
             }
             *value = info[0];
         }
-        return format!("MC3230 raw {:?} (manual rotation)", sample);
+        Ok(sample)
     }
-    "MC3230 unavailable".into()
+
+    pub(super) fn read(&self) -> io::Result<(Option<Rotation>, String)> {
+        let sample = match self.read_axes() {
+            Ok(sample) if sample != [0; 3] => sample,
+            _ => {
+                // The first evdev report can lag behind power-up. The driver's
+                // value attribute also reads all three board-adjusted axes.
+                let raw = fs::read_to_string(self.device.join("value"))?;
+                raw.trim().split(',').map(|s| s.trim().parse::<i32>())
+                    .collect::<Result<Vec<_>, _>>().ok()
+                    .and_then(|v| v.try_into().ok())
+                    .ok_or_else(|| io::Error::other("invalid MC3230 reading"))?
+            }
+        };
+        let side = landscape_side(sample);
+        Ok((side, format!("MC3230 raw {sample:?}")))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_dominant_landscape_gravity_flips_the_dashboard() {
+        assert_eq!(landscape_side([3, 85, 2]), Some(Rotation::R0));
+        assert_eq!(landscape_side([-1, -86, 0]), Some(Rotation::R180));
+        assert_eq!(landscape_side([0, -40, 70]), Some(Rotation::R180));
+        for sample in [[0; 3], [80, 6, 3], [4, 5, -86], [60, -61, 0], [0, 127, 4]] {
+            assert_eq!(landscape_side(sample), None);
+        }
+    }
 
     #[test]
     fn accepts_silead_and_rejects_unrelated_input() {

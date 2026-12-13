@@ -6,9 +6,9 @@ Diamond reuses the Pixi 7 touch dashboard and packages the J13's own Linux
 `ARCHITECTURE=64`. The captured kernel uses a legacy board configuration
 and has no appended DTB.
 
-**Experimental.** Stock recovery reads, file hashes and offline image
-replacement have been checked on this board. Diamond installation, boot
-and restore still need hardware tests. See the [short flash guide](../../docs/build-and-flash.md#joinet-j13).
+The owner confirmed that the dashboard-only boot image starts on the tablet.
+Apps, custom splash and stock restore still need hardware tests.
+See the [short flash guide](../../docs/build-and-flash.md#joinet-j13).
 
 ## Build from the tablet
 
@@ -105,6 +105,11 @@ on the destination filesystem, verifies its SHA-256, renames it, unmounts,
 then verifies the result from a read-only mount. Leave USB connected until
 the command completes. Never write an image directly over an `act*` device.
 
+Two Diamond boot images may exceed the space on `actb`. When updating
+a recognized Diamond build, the installer can stage and verify the smaller
+stock boot first. Keep USB connected through **both** steps. Wait for
+`Verified actb/boot.img after remount` before rebooting.
+
 When all files verify, choose **Reboot system now** in recovery. To roll
 back, return with **Volume Down**, run `adb root`, then restore the affected
 files. The apps file stays on the data partition.
@@ -161,7 +166,7 @@ selected modules. The Android startup scripts are never executed.
 | --- | --- |
 | Display | Load the Actions display engine, backlight, LCD and framebuffer in stock order. Query fb0 for color channels and offsets. The observed act_fb mode is 1024 × 600, 32 bits per pixel, 4096 bytes per line and 1800 virtual lines. Render by CPU and use act_pwm_backlight for brightness. |
 | Touch and keys | Use the native GSLX680 module on I²C 1, address 0x40. The captured evdev interface has ten slots and both axes span 0–2048. The driver owns the board XML transform. Diamond maps evdev to the active framebuffer and offers first-use calibration. Use the ATC260x keypad and on/off switch for hardware controls. |
-| Motion | Read MC3230 evdev axes. Manual landscape rotation remains available while the physical interpretation of the stock position code −2 is unverified. |
+| Motion | Enable MC3230 polling and use its board-adjusted axes. Auto Landscape flips between 0° and 180° after a stable half-second. The Device page displays live readings. Use Landscape Side for manual control. |
 | Power and audio | Load ATC260x power, gauge, clock, codec, sound and headset modules. Report the kernel's measured battery capacity and available audio nodes. Stock Android exposed no ALSA cards, so no mixer gains are programmed. |
 | Camera and HDMI | Both stock camera detection nodes reported GC0309. Load the sensor with the stock dual-camera mask and the camera host. Track HDMI plug state separately from the video output nodes. Camera streaming and external display modes remain untested. |
 | Radio | Load the SDIO core and host, RTL8703BS module and Bluetooth driver. Stage the matching local firmware and board map. The dashboard reports measured link state. Wireless association and Bluetooth pairing remain unverified. |

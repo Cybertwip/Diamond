@@ -148,6 +148,7 @@ class FileUpdateTests(unittest.TestCase):
         for vol in ["acta", "actb"]:
             (self.root / (vol + ".img")).write_bytes(vol.encode())
         for mapping, values in [(recovery.ORIGINALS, self.originals),
+                                (recovery.BOOT, {"stock_boot_sha256": digest(b"factory boot")}),
                                 (recovery.PROFILE, {"acta_sha256": digest(b"acta"), "actb_sha256": digest(b"actb")})]:
             p = patch.dict(mapping, values)
             p.start()
@@ -186,6 +187,30 @@ class FileUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mismatched"):
             self.install()
         self.assertFalse(any(write for _, write in self.device.mounts))
+
+    def test_two_boot_files_do_not_fit_together(self):
+        self.boot.write_bytes(b"previous Diamond boot")
+        self.source.write_bytes(b"new Diamond firmware")
+        self.device.check_previous_boot = Mock(return_value=self.boot.stat().st_size)
+        self.device.available = lambda _: recovery.RESERVE + 34 - self.boot.stat().st_size
+        self.install()
+        self.assertEqual(self.boot.read_bytes(), self.source.read_bytes())
+        self.assertEqual(self.device.mounts[-4:], [("actb", True), ("actb", False)] * 2)
+
+    def test_second_upload_failure_leaves_verified_stock_boot(self):
+        self.boot.write_bytes(b"previous Diamond boot")
+        self.source.write_bytes(b"new Diamond firmware")
+        self.device.check_previous_boot = Mock(return_value=self.boot.stat().st_size)
+        self.device.available = lambda _: recovery.RESERVE + 34 - self.boot.stat().st_size
+        upload = self.device.adb
+        def interrupt_new_boot(action, source, *args, **kwargs):
+            if source == str(self.source):
+                self.device.fail = "disconnect"
+            return upload(action, source, *args, **kwargs)
+        self.device.adb = interrupt_new_boot
+        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+            self.install()
+        self.assertEqual(self.boot.read_bytes(), b"factory boot")
 
     def test_cancel_before_writable_mount(self):
         with patch("builtins.input", return_value="n"), self.assertRaisesRegex(ValueError, "cancelled"):
