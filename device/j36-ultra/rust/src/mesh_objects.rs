@@ -107,30 +107,11 @@ pub(super) fn books(m: &mut Model) {
 }
 
 pub(super) fn neogeo(m: &mut Model) {
-    // Enamel coin with the two offset faces from the NeoGeo mark.
-    let gold = 0xffc900;
-    let blue = 0x00aff1;
-    disc(m, [0.,0.,0.], 48, &[
-        (0.,-2.3,-1.,CARBON),(10.6,-2.3,-1.,GRAPHITE),(11.7,-1.,-0.2,STEEL),
-        (11.7,1.,0.2,CARBON),(11.2,2.1,0.7,STEEL),(10.5,2.4,1.,BLACK),(0.,2.4,1.,BLACK)
+    // Only the rim needs geometry. The face uses the app's launcher texture.
+    disc(m, [0.,0.,0.], 64, &[
+        (0.,-1.2,-1.,BLACK),(11.3,-1.2,-1.,GRAPHITE),(11.65,-0.85,-0.3,STEEL),
+        (11.65,0.85,0.3,CARBON),(11.4,1.2,1.,BLACK),(0.,1.2,1.,BLACK),
     ]);
-    for (x,y,color,sign) in [(4.6,-3.7,gold,1.),(-4.6,3.7,blue,-1.)] {
-        disc(m,[x,y,2.5],8,&[(3.95,0.,0.,color),(3.6,0.6,1.,color),(0.,0.6,1.,color)]);
-        for dx in [-1.25,1.25] {
-            disc(m,[x+dx,y-0.85,3.15],12,&[(0.54,0.,0.,BLACK),(0.,0.11,1.,BLACK)]);
-        }
-        m.surface(12,1,|s,t| {
-            let u=(s-0.5)*3.4;
-            Vertex { position:[x+u,y+1.+t*0.55+sign*(0.44-0.35*u*u),3.18],
-                normal:[0.,0.,1.], color:BLACK }
-        });
-    }
-    for (x,y,color) in [(-4.1,-4.4,gold),(4.1,4.4,blue)] {
-        for dx in [-2.2,2.2] {
-            panel(m,[x+dx,y,2.8],[0.88,3.28,0.42],0.32,[CARBON,color,color]);
-        }
-        slab(m,&[[2.3,1.15],[2.3,3.2],[-2.3,-1.15],[-2.3,-3.2]],[x,y,2.82],0.43,0.12,[CARBON,color,color]);
-    }
 }
 
 pub(super) fn camera(m: &mut Model) {

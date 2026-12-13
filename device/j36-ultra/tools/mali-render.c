@@ -134,10 +134,9 @@ int main(int argc, char **argv)
     glBindTexture(GL_TEXTURE_2D,font_texture);
     size_t row = (size_t)w * 4;
     uint8_t *rgba = malloc(row*h), *scanout = calloc(fix.line_length,h);
-    if (!rgba || !scanout || putchar(8) == EOF || fflush(stdout) != 0) return 1;
-    /* Version 8 retains the color texture and distinguishes dropped frames.
-     * Old dashboard/worker pairs reject the version before sending pixels. */
-    enum { ARTWORK_SIDE = 128, ARTWORK_BYTES = ARTWORK_SIDE * ARTWORK_SIDE * 4 };
+    if (!rgba || !scanout || putchar(11) == EOF || fflush(stdout) != 0) return 1;
+    /* Protocol 11 uploads the shared NeoGeo and Alice atlas once at startup. */
+    enum { ARTWORK_WIDTH=256, ARTWORK_HEIGHT=384, ARTWORK_BYTES=ARTWORK_WIDTH*ARTWORK_HEIGHT*4 };
     uint8_t *artwork = malloc(ARTWORK_BYTES);
     if (!artwork || fread(artwork, 1, ARTWORK_BYTES, stdin) != ARTWORK_BYTES) return 1;
     GLuint artwork_texture;
@@ -148,7 +147,7 @@ int main(int argc, char **argv)
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ARTWORK_SIDE,ARTWORK_SIDE,0,GL_RGBA,GL_UNSIGNED_BYTE,artwork);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ARTWORK_WIDTH,ARTWORK_HEIGHT,0,GL_RGBA,GL_UNSIGNED_BYTE,artwork);
     free(artwork);
     glUniform1i(glGetUniformLocation(program,"artwork"),1);
     glActiveTexture(GL_TEXTURE0);

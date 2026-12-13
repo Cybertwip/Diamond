@@ -191,7 +191,7 @@ def input_files(feature: str = FEATURE) -> list[Path]:
     if feature == "joinet-j13":
         files.append(ROOT / "device/joinet-j13/tablet.rs")
     files += [ROOT / "device/j36-ultra/assets/ui" / name for name in
-              ("font.a8", "localized-glyphs.bin", "language-flags.rgba", "firefox-relief.rgba", "alice-icon.rgba")]
+              ("font.a8", "localized-glyphs.bin", "language-flags.rgba", "firefox-relief.rgba", "alice-icon.rgba", "neogeo-icon.rgba")]
     # Shared splash modules may embed this file even though the Alcatel entry
     # point uses its own framebuffer path. Keep every compiler input bound.
     files += [ROOT / "device/common/splash" / name for name in

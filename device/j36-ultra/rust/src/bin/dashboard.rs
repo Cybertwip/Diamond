@@ -174,7 +174,7 @@ impl Gpu {
             command.env("LIBGL_DRIVERS_PATH", "/usb/system/apps/usr/lib/arm-linux-gnueabihf/dri")
                 .env("__EGL_VENDOR_LIBRARY_FILENAMES", "/usb/system/apps/usr/share/glvnd/egl_vendor.d/50_mesa.json");
         }
-        Self::spawn(command, 8)
+        Self::spawn(command, 11)
     }
     #[cfg(feature = "alcatel-9006w")]
     fn open_alcatel(width: usize,height: usize,rotation: u16,role: &str) -> io::Result<Self> {
@@ -187,7 +187,7 @@ impl Gpu {
             command.arg(rotation.to_string()).stderr(log)
                 .env("LD_LIBRARY_PATH","/system/vendor/lib/egl:/system/vendor/lib:/system/lib")
                 .env_remove("LD_PRELOAD");
-            return Self::spawn(command,9);
+            return Self::spawn(command,12);
         }
         let root="/opt/diamond/runtime";
         if !Path::new("/run/diamond-gpu-firmware-ready").is_file() {
@@ -203,15 +203,15 @@ impl Gpu {
             .env("MESA_LOADER_DRIVER_OVERRIDE","msm").env("GALLIUM_DRIVER","freedreno")
             .env("EGL_PLATFORM","gbm").env("MESA_SHADER_CACHE_DIR","/run/diamond-gpu-cache")
             .env_remove("LIBGL_ALWAYS_SOFTWARE").env_remove("LD_PRELOAD");
-        Self::spawn(command,7)
+        Self::spawn(command,10)
     }
     fn spawn(mut command: Command, protocol: u8) -> io::Result<Self> {
         let (channel, worker) = UnixStream::pair()?;
         // The Alcatel starts this handshake on a background worker. A cold
         // GPU may take longer to initialize than the socket's old 3s write budget.
-        let startup_timeout=if protocol==7{Duration::from_secs(15)}else{Duration::from_secs(10)};
+        let startup_timeout=if protocol==10{Duration::from_secs(15)}else{Duration::from_secs(10)};
         channel.set_read_timeout(Some(startup_timeout))?;
-        channel.set_write_timeout(Some(if protocol==7{startup_timeout}else{Duration::from_secs(3)}))?;
+        channel.set_write_timeout(Some(if protocol==10{startup_timeout}else{Duration::from_secs(3)}))?;
         let input = OwnedFd::from(worker.try_clone()?);
         let output = OwnedFd::from(worker);
         let child = command.stdin(Stdio::from(input)).stdout(Stdio::from(output)).spawn()?;
@@ -220,7 +220,7 @@ impl Gpu {
         let mut child = child;
         let startup = channel.write_all(FONT_ATLAS).and_then(|_| channel.read_exact(&mut status)).and_then(|_| {
             if status[0] == protocol { Ok(()) } else { Err(io::Error::other("GPU renderer protocol mismatch")) }
-        }).and_then(|_| channel.write_all(home_scene::alice_mesh::RGBA))
+        }).and_then(|_| channel.write_all(&home_scene::artwork::atlas()))
           .and_then(|_| channel.read_exact(&mut status)).and_then(|_| {
             if status[0] == 1 {Ok(())} else {Err(io::Error::other("GPU icon texture initialization failed"))}
         });
@@ -255,7 +255,7 @@ impl Gpu {
                     // Mali may drop a frame when fb0's short-lived lock is
                     // busy. This is not a hardware-renderer failure. Adreno
                     // still requires a completed KMS page-flip acknowledgment.
-                    if status[0] == 1 || (protocol == 8 && status[0] == 2) { Ok(()) }
+                    if status[0] == 1 || (protocol == 11 && status[0] == 2) { Ok(()) }
                     else { Err(io::Error::other("GPU frame failed")) }
                 })();
                 let failed = result.is_err();

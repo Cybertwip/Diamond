@@ -21,7 +21,7 @@ extern int strcmp(const char *, const char *);
 extern char *strstr(const char *, const char *);
 extern int fdprintf(int, const char *, ...);
 
-enum { WIDTH = 1024, HEIGHT = 600, ATLAS = 1024, ART = 128, MAX_VERTICES = 1000000 };
+enum { WIDTH = 1024, HEIGHT = 600, ATLAS = 1024, ART_WIDTH = 256, ART_HEIGHT = 384, MAX_VERTICES = 1000000 };
 static uint8_t pixels[HEIGHT][WIDTH * 4];
 static struct fb_var_screeninfo var;
 static struct fb_fix_screeninfo fix;
@@ -156,10 +156,10 @@ static int setup(int inverted) {
     texture(p,"glyphs",0,GL_LINEAR);
     if (!receive(pixels, ATLAS*ATLAS)) return 0;
     glTexImage2D(GL_TEXTURE_2D,0,GL_ALPHA,ATLAS,ATLAS,0,GL_ALPHA,GL_UNSIGNED_BYTE,pixels);
-    if (glGetError() != GL_NO_ERROR || !reply(9)) return 0;
+    if (glGetError() != GL_NO_ERROR || !reply(12)) return 0;
     texture(p,"artwork",1,GL_LINEAR);
-    if (!receive(pixels,ART*ART*4)) return 0;
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ART,ART,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    if (!receive(pixels,ART_WIDTH*ART_HEIGHT*4)) return 0;
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ART_WIDTH,ART_HEIGHT,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
     texture(p,"app",2,GL_NEAREST);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
     return glGetError() == GL_NO_ERROR && reply(1);

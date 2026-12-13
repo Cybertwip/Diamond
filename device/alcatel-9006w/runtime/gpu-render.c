@@ -382,10 +382,9 @@ int main(int argc,char **argv) {
     glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,40,(void *)28);glVertexAttribPointer(3,1,GL_FLOAT,GL_FALSE,40,(void *)36);
     if (check_gl(stage)) goto out;
     stage="protocol-version-reply"; startup_phase(role,stage);
-    if (reply(7)) goto out;
-    /* Protocol 7 adds an optional tightly packed XRGB app texture following
-     * the vertex batch. Normal dashboard frames send no surface bytes. */
-    enum { ARTWORK_SIDE=128, ARTWORK_BYTES=ARTWORK_SIDE*ARTWORK_SIDE*4 };
+    if (reply(10)) goto out;
+    /* Protocol 10 uploads the shared NeoGeo and Alice atlas once at startup. */
+    enum { ARTWORK_WIDTH=256, ARTWORK_HEIGHT=384, ARTWORK_BYTES=ARTWORK_WIDTH*ARTWORK_HEIGHT*4 };
     stage="artwork-transfer"; startup_phase(role,stage);
     atlas=malloc(ARTWORK_BYTES);
     if (!atlas || exact(STDIN_FILENO,atlas,ARTWORK_BYTES,0)) goto out;
@@ -394,7 +393,7 @@ int main(int argc,char **argv) {
     glGenTextures(1,&artwork_texture);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,artwork_texture);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ARTWORK_SIDE,ARTWORK_SIDE,0,GL_RGBA,GL_UNSIGNED_BYTE,atlas);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ARTWORK_WIDTH,ARTWORK_HEIGHT,0,GL_RGBA,GL_UNSIGNED_BYTE,atlas);
     free(atlas);atlas=NULL;glUniform1i(glGetUniformLocation(program,"artwork"),1);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);
     if (check_gl(stage)) goto out;

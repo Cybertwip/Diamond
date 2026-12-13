@@ -2,6 +2,8 @@
 use super::{blend, fit_text, localization, text_width, Icon, Screen};
 #[path = "alice_mesh.rs"]
 pub(super) mod alice_mesh;
+#[path = "artwork.rs"]
+pub(super) mod artwork;
 #[path = "mesh_badges.rs"]
 mod mesh_badges;
 #[path = "mesh_game.rs"]
@@ -33,7 +35,7 @@ struct Vertex { position: Point, normal: Point, color: u32 }
 
 struct Face { indices: [usize;4], material: u32 }
 type MeshCache = std::cell::RefCell<Option<([u32; 6], Vec<u8>)>>;
-pub struct Model { cached: MeshCache, xbox: bool, gloss: f32, alice: Option<alice_mesh::Relief>, vertices: Vec<Vertex>, faces: Vec<Face> }
+pub struct Model { cached: MeshCache, mesh: HomeMesh, gloss: f32, alice: Option<alice_mesh::Relief>, vertices: Vec<Vertex>, faces: Vec<Face> }
 
 fn unit(v: Point) -> Point {
     let length = (v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt().max(0.00001);
@@ -113,7 +115,7 @@ impl Model {
     pub fn for_home(mesh: HomeMesh) -> Self {
         use HomeMesh::*;
         let mut model = Self {
-            cached: Default::default(), xbox: matches!(mesh, Xbox),
+            cached: Default::default(), mesh,
             gloss: if matches!(mesh, Xbox | Storage) { 0.64 } else { 0.50 }, alice: None,
             vertices: Vec::new(), faces: Vec::new(),
         };
@@ -157,24 +159,32 @@ impl Model {
 
     fn draw_uncached(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
         if let Some(alice)=&self.alice {alice.draw(screen,cx,cy,size,angle);return;}
-        let (s,c)=if self.xbox {(0.,1.)} else {(angle-0.28).sin_cos()};
-        let pulse = if self.xbox { (0.5+0.5*(angle*1.4).cos()).powi(8)*0.32 } else { 0. };
+        let xbox = matches!(self.mesh, HomeMesh::Xbox);
+        let neogeo = matches!(self.mesh, HomeMesh::NeoGeo);
+        // Keep the original badge face visible through the entire turn.
+        let (s,c) = match self.mesh {
+            HomeMesh::Xbox => (0., 1.),
+            HomeMesh::NeoGeo => (0.85 * angle.sin()).sin_cos(),
+            _ => (angle - 0.28).sin_cos(),
+        };
+        let pulse = if xbox { (0.5+0.5*(angle*1.4).cos()).powi(8)*0.32 } else { 0. };
         let rotate=|[x,y,z]:Point| {
-            if self.xbox { return [x,y,z]; }
+            if xbox { return [x,y,z]; }
             let (x,z)=(c*x+s*z,c*z-s*x);
+            if neogeo { return [x,y,z]; }
             [x,0.975*y+0.222*z,0.975*z-0.222*y]
         };
         let shade=|material:u32,diffuse:f32,highlight:f32| {
-            let gloss=if self.xbox && material==0x0d110d {0.08} else {self.gloss};
+            let gloss=if xbox && material==0x0d110d {0.08} else {self.gloss};
             let rgb=blend(blend(0x111b2a,material,0.43+0.57*diffuse),0xfff7e8,gloss*highlight);
-            if self.xbox && (material>>8 & 255)>90 { blend(rgb,0xadff57,pulse) } else { rgb }
+            if xbox && (material>>8 & 255)>90 { blend(rgb,0xadff57,pulse) } else { rgb }
         };
         let points:Vec<_>=self.vertices.iter().map(|vertex| {
             let [x,y,z]=rotate(vertex.position);
             let n=rotate(vertex.normal);
             let diffuse=(-0.42*n[0]-0.48*n[1]+0.76*n[2]).max(0.);
             let highlight=(-0.23*n[0]-0.28*n[1]+0.932*n[2]).clamp(0.,1.).powi(18);
-            let projection=size/(32.-z*0.15);
+            let projection=if neogeo {size / 32.} else {size/(32.-z*0.15)};
             ((cx+x*projection,cy+y*projection),z,n[2],shade(vertex.color,diffuse,highlight),diffuse,highlight)
         }).collect();
         // Sort-free depth test on the GPU and on framebuffer fallback.
@@ -190,6 +200,18 @@ impl Model {
             for tri in [[0,1,2],[2,3,0]] {
                 screen.shaded_model_triangle(tri.map(|k|xy[k]),tri.map(|k|z[k]),
                     tri.map(|k|lighting[k]),depth.as_mut());
+            }
+        }
+        if neogeo {
+            // Project the complete transparent launcher artwork onto the front
+            // of the beveled disc. Keep the logo itself out of the lighting pass.
+            let uv = [[0.,0.],[1.,0.],[1.,1.],[0.,1.]];
+            let points = uv.map(|[u,v]| {
+                let [x,y,_] = rotate([(u-0.5)*25.6, (v-0.5)*25.6, 1.2]);
+                (cx + x * size / 32., cy + y * size / 32.)
+            });
+            for tri in [[0,1,2],[2,3,0]] {
+                artwork::NEOGEO.triangle(screen, tri.map(|i| points[i]), tri.map(|i| uv[i]));
             }
         }
     }
