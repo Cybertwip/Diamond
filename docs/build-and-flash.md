@@ -8,7 +8,13 @@ Choose the exact board. Back up your data, charge to at least 50% and use a USB 
 | J36 Ultra | `make j36-ultra -j16` | [MediaTek BROM](#pixi-7-and-j36-ultra) |
 | Joinet J13 | `make joinet-j13 -j16` after [stock capture](../device/joinet-j13/KERNEL_PORT.md#build-from-the-tablet) | [Stock recovery](#joinet-j13) · experimental |
 
-On Linux or macOS with Multipass, run `make tools` and the build command for your board. A matching [nightly ZIP](nightly-firmware.md) can replace the board build for Pixi 7 or J36. Keep the ARM32 package together in `build/package/arm/<board>/`.
+On Linux or macOS with Multipass, run `make tools` and the build command for your board. A matching [nightly ZIP](nightly-firmware.md) can replace the board build for Pixi 7 or J36.
+
+Board files live in `build/package/arm/<board>/`. Pixi 7 and J13 use one
+`build/package/arm/apps.img`. The experimental Pixi build with `ARCHITECTURE=64`
+uses `build/package/arm64/alcatel-pixi7/` and `build/package/arm64/apps.img`.
+The flasher accepts ARM32 packages only. If a new apps build changes the digest,
+rebuild the other board before flashing it to refresh its boot image and manifest.
 
 ## Pixi 7 and J36 Ultra
 

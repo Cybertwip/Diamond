@@ -245,11 +245,18 @@ def stage_package(feed, cache, staged, board, components, actions, source=None):
         record = release["images"].get(command, {})
         item = components[name]
         expected_name = "diamond-apps.img" if name == "apps" else "boot.img"
+        if name == "apps" and isinstance(record, dict) and record.get("filename") == "apps.img":
+            expected_name = "apps.img"
         need(isinstance(record, dict) and record.get("filename") == expected_name and
              record.get("sha256") == item["sha256"] and record.get("size_bytes") == item["size"],
              f"{name} differs from the native flash receipt")
         if name in actions:
             stage_blob(feed, cache, item, staged / expected_name)
+            sums = staged / "SHA256SUMS"
+            if expected_name == "apps.img" and not any(
+                    line.endswith("  apps.img") for line in sums.read_text().splitlines()):
+                with sums.open("a") as inventory:
+                    inventory.write(f"{item['sha256']}  {expected_name}\n")
 
 
 def run_native(flash, board, stage, actions, apply, yes, device):

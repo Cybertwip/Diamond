@@ -19,6 +19,7 @@ ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE.parent / "common"), str(HERE.parent / "alcatel-9006w")]
 import apps_verity
 import build as pipeline
+import release_package
 
 BOARD = json.loads((HERE / "device.json").read_text())
 BOOT = runpy.run_path(str(HERE / "build-boot.py"))
@@ -124,18 +125,26 @@ def check_apps_receipt(path, image, blocks, receipt):
     apps_verity.verify(path, {**fields, "num_sectors": str(image["size_bytes"] // 512)})
 
 
-def record(directory, name):
+def image_path(directory, filename):
+    if filename == release_package.SHARED_APPS:
+        return release_package.apps_path(directory, BOARD["id"], "arm")
+    return directory / filename
+
+
+def record(directory, name, shared_apps=None):
     filename, target = FILES[name]
     path = directory / filename
+    if name == "apps" and shared_apps is not None:
+        filename, path = release_package.SHARED_APPS, shared_apps
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"expected a regular J13 {filename}")
     return dict(filename=filename, target_path=target, size_bytes=path.stat().st_size,
                 sha256=pipeline.sha256(path))
 
 
-def describe(directory, with_apps, *, apps_receipt=None):
+def describe(directory, with_apps, *, apps_receipt=None, shared_apps=None):
     names = ("diamond", "splash", "apps") if with_apps else ("diamond", "splash")
-    images = {name: record(directory, name) for name in names}
+    images = {name: record(directory, name, shared_apps) for name in names}
     profile = BOARD["boot"]
     if images["diamond"]["size_bytes"] > 32 * 1024 * 1024 or images["splash"]["size_bytes"] != SPLASH_BYTES:
         raise ValueError("unexpected J13 image sizes")
@@ -149,7 +158,7 @@ def describe(directory, with_apps, *, apps_receipt=None):
         image = images["apps"]
         if pin != f"{image['sha256']}\n{image['size_bytes']}\n".encode():
             raise ValueError("boot.img does not pin this J13 apps image")
-        path = directory / image["filename"]
+        path = shared_apps if shared_apps is not None else directory / image["filename"]
         with path.open("rb") as stream:
             blocks = apps_data_blocks(stream, image["size_bytes"])
         if apps_receipt is not None:
@@ -168,8 +177,17 @@ def verify(directory):
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError(f"missing J13 package at {directory}. Run make joinet-j13 -j16")
     pipeline.verify_checksums(directory, required=("release.json", "firmware-version.txt", "boot.img", "splash.img"))
-    release = json.loads((directory / "release.json").read_text())
-    if release != describe(directory, (directory / "diamond-apps.img").exists()):
+    release = release_package.json_file(directory / "release.json")
+    shared = None
+    images = release.get("images")
+    if not isinstance(images, dict) or not isinstance(images.get("apps", {}), dict):
+        raise ValueError("invalid J13 release images")
+    local = (directory / FILES["apps"][0]).exists()
+    if images.get("apps", {}).get("filename") == release_package.SHARED_APPS:
+        if local:
+            raise ValueError("ambiguous local and shared J13 apps")
+        shared = image_path(directory, release_package.SHARED_APPS)
+    if release != describe(directory, local or shared is not None, shared_apps=shared):
         raise ValueError("J13 release does not match this board and its images")
     return release
 
@@ -184,11 +202,10 @@ def publish(report, output, apps):
         (directory / "splash.img").write_bytes(make_splash())
         receipt = None
         if apps:
-            shutil.copyfile(apps, directory / "diamond-apps.img")
             receipt = json.loads((apps.parent / "apps-image.json").read_text())
             if not isinstance(receipt, dict):
                 raise ValueError("invalid J13 apps receipt")
-        release = describe(directory, apps is not None, apps_receipt=receipt)
+        release = describe(directory, apps is not None, apps_receipt=receipt, shared_apps=apps)
         if release["images"]["diamond"]["sha256"] != meta["sha256"]:
             raise ValueError("J13 boot receipt mismatch")
         if apps:
@@ -198,7 +215,8 @@ def publish(report, output, apps):
         (directory / "firmware-version.txt").write_text(
             "Diamond joinet-j13 arm " + BOARD["stock_build"]["kernel_release"] + "\n")
         pipeline.write_checksums(directory)
-        pipeline.publish(directory, output, report)
+        release_package.publish_pair(directory, None, output, None, report, pipeline.verify_checksums,
+                                     shared_image=apps)
     return release
 
 

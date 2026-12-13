@@ -3065,7 +3065,7 @@ const j36AppsSize uint64 = 0x4b000000
 
 func isDiamondAppsImage(image string) bool {
 	base := strings.ToLower(filepath.Base(image))
-	return base == diamondImages.apps || base == legacyImages.apps
+	return base == diamondImages.apps || base == legacyImages.apps || base == sharedAppsName
 }
 
 // Check the live stock MBR and logical ANDROID entry before the first

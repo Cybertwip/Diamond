@@ -89,6 +89,41 @@ func newBoardFixture(t *testing.T, board string) *boardFixture {
 	f.write(t)
 	return f
 }
+func TestArchitectureAppsImage(t *testing.T) {
+	for _, board := range []string{"alcatel-pixi7", "j36-ultra"} {
+		t.Run(board, func(t *testing.T) {
+			f := newBoardFixture(t, board)
+			apps := f.release.Images["apps"]
+			shared := filepath.Join(filepath.Dir(f.dir), "apps.img")
+			if err := os.Rename(filepath.Join(f.dir, apps.Filename), shared); err != nil {
+				t.Fatal(err)
+			}
+			delete(f.files, apps.Filename)
+			apps.Filename = "apps.img"
+			f.release.Images["apps"] = apps
+			f.write(t)
+			opts := f.options("apps")
+			plan, err := prepareBoardFlash(f.root, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := filepath.EvalSymlinks(shared)
+			if err != nil || plan.image != resolved {
+				t.Fatalf("selected %q, expected %q (%v)", plan.image, resolved, err)
+			}
+			if err := os.WriteFile(shared, []byte("changed"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if plan.revalidate() == nil {
+				t.Fatal("missed replacement after planning")
+			}
+			if _, err := prepareBoardFlash(f.root, opts); err == nil {
+				t.Fatal("accepted wrong shared image")
+			}
+		})
+	}
+}
+
 func (f *boardFixture) write(t *testing.T) {
 	t.Helper()
 	manifest, err := json.MarshalIndent(f.release, "", "  ")

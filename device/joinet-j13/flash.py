@@ -59,12 +59,12 @@ def main(argv=None):
             if component not in release["images"]:
                 raise ValueError(f"package lacks {component}. Run make joinet-j13 -j16 with the stock capture")
             image = release["images"][component]
-            source, digest = args.package / image["filename"], image["sha256"]
+            source, digest = package.image_path(args.package, image["filename"]), image["sha256"]
         vol, dest = recovery.TARGETS[component]
         print(f"J13 ARMv7  {source.name}  {source.stat().st_size} bytes  SHA-256 {digest}")
         print(f"Stock recovery destination: {vol}/{dest}", flush=True)
         if component == "apps":
-            print("Use the boot.img from the same release. It verifies the apps SHA-256 at startup.")
+            print("The flash host verified the apps SHA-256 against this release's boot.img.")
         if args.prepare_misc:
             misc_copy(args.package, component, release, *args.prepare_misc)
             print(f"Prepared local FAT image {args.prepare_misc[1]}. No USB access or installation.")

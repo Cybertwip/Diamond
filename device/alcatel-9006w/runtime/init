@@ -80,7 +80,7 @@ done
 charge_only=${charge_override:-$bootloader_charger}
 if [ -n "$diamond_root" ] || [ "$(cat /etc/diamond-usb-stack 2>/dev/null)" != configfs ] ||
    [ ! -x /sbin/diamond-target ]; then charge_only=0; fi
-# Start the prepared-frame spinner before app verification and storage setup.
+# Start the prepared-frame spinner before app discovery and storage setup.
 # On a charger wake the same presenter shows the parked screen until the
 # physical key watcher returns. Publish the mode before starting the child.
 if [ "$charge_only" = 1 ]; then
@@ -232,10 +232,10 @@ if [ "$charge_only" = 1 ]; then
 fi
 
 # The independently supervised USB console is already running while the
-# bounded apps discovery checks its exact partition/UUID/content contract.
-# Missing, old or damaged apps leave the embedded Diamond recovery UI intact.
+# bounded apps discovery checks the partition, UUID and release markers.
+# A missing or mismatched volume leaves the embedded recovery UI available.
 # Attempt secondary CPU startup after normal boot-key/charger handling and
-# SCM platform-driver initialization. Do not block apps verification or
+# SCM platform-driver initialization. Do not block apps discovery or
 # change frequency, voltage, idle, or offline policy. Respect diagnostic caps.
 if [ -z "$diamond_root" ] && [ "$(cat /etc/diamond-usb-stack 2>/dev/null)" = configfs ]; then
     (

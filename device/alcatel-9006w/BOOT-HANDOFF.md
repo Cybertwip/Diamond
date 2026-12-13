@@ -28,7 +28,7 @@ does not modify the OEM bootloader or implement a charging screen there.
 
 The captured 9006W layout has no separate charging partition. The regular
 `boot.img` includes the Diamond dashboard and charger watcher in its initramfs.
-On an explicit `androidboot.mode=charger` wake, the early framebuffer presenter
+On a wake with `androidboot.mode=charger`, `charging` or `chargerlogo`, the early framebuffer presenter
 draws the same parked screen used on J36. It can run before the apps volume
 mounts. The OEM loader still controls anything visible before Linux starts.
 Replacing `splash.img` changes the static startup artwork only.
@@ -36,7 +36,9 @@ Replacing `splash.img` changes the static startup artwork only.
 The screen shows the reported battery level, labels a voltage estimate
 `ESTIMATED`, and displays `?` when the level is unknown. The display reads
 telemetry every five seconds and redraws only when the displayed value changes.
-The existing power-key and unplug watcher still controls the transition.
+The watcher waits for a power-key release or confirmed cable removal.
+Missing telemetry alone no longer triggers a transition. The kernel log entry
+`diamond-userspace charger-only requested` shows that Linux reached Diamond.
 Once the watcher returns, the same presenter replaces the entire parked frame
 with the normal spinner and hands off to the dashboard.
 

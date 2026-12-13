@@ -464,8 +464,11 @@ def publish_release(args, staged):
     with tempfile.TemporaryDirectory(prefix="release-layout-", dir=args.stage) as temporary:
         temporary = Path(temporary)
         package, reports = temporary / "package", temporary / "reports"
-        release_package.split(args, staged, package, reports, package_files(staged), write_checksums, verify_checksums)
-        release_package.publish_pair(package, reports, args.package_dir, args.reports_dir, args.stage, verify_checksums)
+        manifest = release_package.split(args, staged, package, reports, package_files(staged),
+                                         write_checksums, verify_checksums)
+        shared = manifest["images"].get("apps", {}).get("filename") == release_package.SHARED_APPS
+        release_package.publish_pair(package, reports, args.package_dir, args.reports_dir, args.stage,
+                                     verify_checksums, staged / "diamond-apps.img" if shared else None)
 
 
 def j36_feed_inputs():

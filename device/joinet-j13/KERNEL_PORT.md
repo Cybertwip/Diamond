@@ -31,7 +31,8 @@ Build with Python 3.10+, Pillow, Go and GNU Make. The full app runtime uses
 the same Linux worker or macOS Multipass VM as the Pixi 7. The first build
 downloads uncached tools and packages.
 
-The complete release is published in `build/package/arm/joinet-j13/`.
+The board files are published in `build/package/arm/joinet-j13/`.
+The Pixi 7 and J13 share `build/package/arm/apps.img`.
 Build receipts and the standalone ramdisk live under
 `build/reports/arm/joinet-j13/`. Only a successful package build replaces
 the previous package.
@@ -39,7 +40,7 @@ the previous package.
 | File | Contents |
 | --- | --- |
 | `boot.img` | Stock ARM kernel with a new Diamond ramdisk. Includes BusyBox, drivers and the touch dashboard. The intended file is `/misc/boot.img`. |
-| `diamond-apps.img` | Read-only Linux 3.4-compatible ext4 loop image for `/data/diamond/diamond-apps.img`. The Pixi system partition layout does not apply. |
+| `../apps.img` | Read-only Linux 3.4-compatible ext4 loop image installed at `/data/diamond/diamond-apps.img`. |
 | `splash.img` | Shared 1024 × 600 art rotated 180° for the dashboard's starting position. The J13 `/misc/boot_pic.bin` layout uses a 32-byte header, RGBA pixels, sector padding and an additive checksum. |
 | `release.json`, `SHA256SUMS`, `firmware-version.txt` | File destinations, integrity hashes, hardware verification status and version |
 
@@ -176,8 +177,9 @@ selected modules. The Android startup scripts are never executed.
 The full profile adds the five captured NAND modules in stock order.
 In parallel with the embedded dashboard, the app helper checks the
 board and actd geometry, mounts userdata read-only without journal replay,
-and checks the apps file size and SHA-256 before mounting it read-only
-on loop0. Missing, changed or incompatible apps leave the embedded
+and checks the apps file size before mounting it read-only on loop0.
+The flash host compares the SHA-256 with the boot image pin and verifies
+readback. Boot skips the full scan. Missing or incompatible apps leave the embedded
 dashboard available. Settings and app session data remain in RAM.
 See `/run/diagnostics/modules.log`, `/run/diagnostics/apps.log` and
 `/run/diagnostics/drivers.json`.

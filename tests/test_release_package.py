@@ -86,7 +86,9 @@ class ReleasePublicationTests(unittest.TestCase):
             with self.subTest(board=board):
                 args, staged = self.fixture(board)
                 build.publish_release(args, staged)
-                expected = {"boot.img", "diamond-apps.img", "firmware-version.txt", "SHA256SUMS", "release.json"}
+                expected = {"boot.img", "firmware-version.txt", "SHA256SUMS", "release.json"}
+                if board == "j36-ultra":
+                    expected.add("diamond-apps.img")
                 expected |= {"MVIIFlash.bin", "diamond-lk.img", "update.ctw"} if board == "j36-ultra" else {"prog_firehose.mbn"}
                 self.assertEqual({p.name for p in args.package_dir.iterdir()}, expected)
                 self.assertTrue(all(p.is_file() for p in args.package_dir.iterdir()))
@@ -100,7 +102,8 @@ class ReleasePublicationTests(unittest.TestCase):
                 binding = json.loads((args.reports_dir / "release-binding.json").read_text())
                 self.assertEqual(binding["release_id"], manifest["release_id"])
                 for image in manifest["images"].values():
-                    self.assertEqual(image["sha256"], build.sha256(args.package_dir / image["filename"]))
+                    root = args.package_dir.parent if image["filename"] == "apps.img" else args.package_dir
+                    self.assertEqual(image["sha256"], build.sha256(root / image["filename"]))
                     self.assertEqual(image["sector_size"], 512)
                 if board == "j36-ultra":
                     self.assertEqual(manifest["images"]["diamond"]["start_sector"], 64000)
@@ -110,6 +113,7 @@ class ReleasePublicationTests(unittest.TestCase):
                     self.assertEqual(manifest["images"]["splash"]["partition"], "UBOOT")
                     self.assertEqual(manifest["images"]["splash"]["filename"], "diamond-lk.img")
                 else:
+                    self.assertEqual(manifest["images"]["apps"]["filename"], "apps.img")
                     self.assertEqual(manifest["images"]["apps"]["partition"], "system")
                     self.assertEqual(manifest["images"]["apps"]["start_sector"], 2000)
                     self.assertEqual(manifest["layout"]["gpt_backup"]["start_sector"], 9967)
@@ -120,6 +124,34 @@ class ReleasePublicationTests(unittest.TestCase):
                 # The published files do not alias the mutable build stage.
                 (staged / "boot.img").write_bytes(b"changed staging data")
                 build.verify_checksums(args.package_dir)
+
+    def test_shared_abi_publication_and_reuse(self):
+        args, staged = self.fixture("alcatel-pixi7")
+        for arch, bits in (("arm", 32), ("arm64", 64)):
+            args.kernel_arch, args.architecture = arch, bits
+            args.package_dir = self.repo / "build/package" / arch / args.target
+            args.reports_dir = self.repo / "build/reports" / arch / args.target
+            config = staged / "apps-runtime.conf"
+            config.write_text(config.read_text().replace("architecture=arm\n", f"architecture={arch}\n"))
+            for filename in ("kernel-source.json", "apps-build.json", "boot.img.json"):
+                path = staged / filename
+                data = json.loads(path.read_text())
+                if filename == "boot.img.json":
+                    data["runtime"]["apps_mount_config_sha256"] = build.sha256(config)
+                else:
+                    data.update(architecture=bits, kernel_arch=arch)
+                    if filename == "apps-build.json":
+                        data["runtime_config_sha256"] = build.sha256(config)
+                path.write_text(json.dumps(data))
+            build.write_checksums(staged)
+            build.publish_release(args, staged)
+            shared = args.package_dir.parent / "apps.img"
+            inode = shared.stat().st_ino
+            build.publish_release(args, staged)
+            self.assertEqual(shared.stat().st_ino, inode)
+            self.assertEqual(shared.read_bytes(), (staged / "diamond-apps.img").read_bytes())
+            self.assertFalse((args.package_dir / "diamond-apps.img").exists())
+        self.assertFalse((self.repo / "build/package/arm/apps.img").samefile(shared))
 
     def test_raw_j36_has_all_flash_targets_without_an_ota_container(self):
         args, staged = self.fixture("j36-ultra")
@@ -249,8 +281,10 @@ class ReleasePublicationTests(unittest.TestCase):
                         self.assertFalse(list(parent.glob(".diamond-*")))
 
     def test_failure_during_second_publication_restores_both_previous_directories(self):
-        args, staged = self.fixture("j36-ultra")
+        args, staged = self.fixture("alcatel-pixi7")
         args.package_dir.mkdir(parents=True)
+        shared = args.package_dir.parent / "apps.img"
+        shared.write_bytes(b"previous apps")
         args.reports_dir.mkdir(parents=True)
         (args.package_dir / "old.img").write_bytes(b"old package")
         (args.reports_dir / "old.json").write_bytes(b"old reports")
@@ -266,6 +300,7 @@ class ReleasePublicationTests(unittest.TestCase):
             build.publish_release(args, staged)
         self.assertEqual({p.name for p in args.package_dir.iterdir()}, {"old.img"})
         self.assertEqual((args.package_dir / "old.img").read_bytes(), b"old package")
+        self.assertEqual(shared.read_bytes(), b"previous apps")
         self.assertEqual({p.name for p in args.reports_dir.iterdir()}, {"old.json"})
         self.assertEqual((args.reports_dir / "old.json").read_bytes(), b"old reports")
         for parent in (args.package_dir.parent, args.reports_dir.parent):

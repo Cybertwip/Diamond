@@ -3,6 +3,7 @@
 """Publish portable flash images separately from detailed build reports."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import importlib.util
 import json
@@ -18,6 +19,18 @@ SCHEMA = "diamond.flash-package.v1"
 J36_BOOT = ("BOOTIMG", 0x1F40000 // 512, 9 * 1024 * 1024 // 512)
 J36_APPS = ("ANDROID", 0x05000000 // 512, 1200 * 1024 * 1024 // 512)
 J36_SPLASH = ("UBOOT", 0x01D40000 // 512, 0x00200000 // 512)
+SHARED_APPS = "apps.img"
+
+
+def architecture_layout(directory, board, arch):
+    return (directory is not None and directory.name == board and
+            arch in ("arm", "arm64") and directory.parent.name == arch)
+
+
+def apps_path(directory, board, arch):
+    """Only the fixed architecture layout can reference a file outside a package."""
+    require(architecture_layout(directory, board, arch), "expected an architecture/board package")
+    return directory.parent / SHARED_APPS
 
 
 def sha256(path):
@@ -257,6 +270,12 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
             file_record(staged, name)
     else:
         manifest["images"] = {}
+    shared = (not args.kernel_only and args.target == "alcatel-pixi7" and
+              architecture_layout(getattr(args, "package_dir", None), args.target, args.kernel_arch))
+    if shared:
+        # release.json binds the external image by digest and size. SHA256SUMS
+        # continues to inventory only the files inside the board directory.
+        manifest["images"]["apps"]["filename"] = SHARED_APPS
     # A deterministic ID binds board, kernel, images and loader without making
     # the portable package depend on external report paths.
     manifest["release_id"] = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -264,6 +283,8 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
     reports.mkdir()
     for path in source_files:
         relative = path.relative_to(staged)
+        if shared and relative.as_posix() == "diamond-apps.img":
+            continue
         destination = package / relative if relative.as_posix() in keep else reports / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         # Both are private staging directories on the same filesystem in the
@@ -284,9 +305,41 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
     return manifest
 
 
-def publish_pair(package, reports, package_destination, reports_destination, work, verify_checksums):
-    """Publish both directories, restoring the preceding pair on any failure."""
-    sources = [(reports, reports_destination), (package, package_destination)]
+def publish_pair(package, reports, package_destination, reports_destination, work, verify_checksums,
+                 shared_image=None):
+    """Commit a board release and optional architecture image under one publication lock."""
+    sources = [(package, package_destination)]
+    if reports is not None:
+        sources.insert(0, (reports, reports_destination))
+    shared = None
+    guard = nullcontext()
+    if shared_image is not None:
+        from build_cache import lock
+        manifest = json_file(package / "release.json")
+        arch = manifest.get("kernel_arch", manifest["architecture"])
+        destination = apps_path(package_destination, manifest["board"], arch)
+        record = manifest["images"]["apps"]
+        require(record["filename"] == SHARED_APPS and not shared_image.is_symlink()
+                and shared_image.is_file() and shared_image.stat().st_size == record["size_bytes"],
+                "invalid shared application image")
+        shared = (shared_image, destination, record["sha256"])
+        guard = lock(destination.parent / ".apps.lock")
+    with guard:
+        _publish(sources, shared, verify_checksums)
+    print(f"Published images: {package_destination}", flush=True)
+    if reports is not None:
+        print(f"Build reports: {reports_destination}", flush=True)
+
+
+def _remove(path):
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def _publish(sources, shared, verify_checksums):
+    """Stage every output on its destination filesystem before replacing any of them."""
     for source, destination in sources:
         verify_checksums(source)
         require(not destination.is_symlink() and (not destination.exists() or destination.is_dir()),
@@ -297,6 +350,19 @@ def publish_pair(package, reports, package_destination, reports_destination, wor
     installed = []
     committed = False
     try:
+        if shared is not None:
+            source, destination, digest = shared
+            require(not destination.is_symlink() and (not destination.exists() or destination.is_file()),
+                    f"shared image is not a regular file: {destination}")
+            if destination.is_file() and sha256(destination) == digest:
+                print(f"Reusing {destination}", flush=True)
+            else:
+                fd, name = tempfile.mkstemp(prefix=".diamond-apps-", dir=destination.parent)
+                os.close(fd)
+                new = Path(name)
+                prepared.append((new, destination))
+                shutil.copy2(source, new)
+                require(sha256(new) == digest, "shared apps image differs from the board release")
         # Complete copies before moving either current directory. Each final
         # rename occurs on its destination filesystem.
         for source, destination in sources:
@@ -315,27 +381,25 @@ def publish_pair(package, reports, package_destination, reports_destination, wor
         committed = True
     except BaseException:
         for destination in reversed(installed):
-            shutil.rmtree(destination)
+            _remove(destination)
         for backup, destination in reversed(previous):
             os.replace(backup, destination)
         raise
     finally:
         for new, _ in prepared:
             if new.exists():
-                shutil.rmtree(new)
+                _remove(new)
     if committed:
         # Rollback copies are transaction-local, not historical releases.
         # Both verified outputs are now installed; discard the old pair.
         for backup, _ in previous:
             discard_previous(backup)
-        print(f"Published images: {package_destination}", flush=True)
-        print(f"Build reports: {reports_destination}", flush=True)
 
 
 def discard_previous(backup):
     """Delete only this transaction's rollback directory after commitment."""
     try:
-        shutil.rmtree(backup)
+        _remove(backup)
     except OSError as exc:
         # The new publication is already committed. Report a cleanup failure
         # without rolling it back or creating another archival copy.

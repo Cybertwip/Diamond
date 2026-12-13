@@ -36,6 +36,9 @@ type boardImageNames struct {
 }
 
 var diamondImages = boardImageNames{"diamond-apps.img", "diamond-lk.img", "DIAMOND_APPS", "etc/diamond-apps.conf"}
+
+const sharedAppsName = "apps.img"
+
 var legacyImages = boardImageNames{"mixos-apps.img", "mixos-lk.img", "MIXOS_APPS", "etc/mixos-apps.conf"}
 
 func namesForApps(image string) boardImageNames {
@@ -650,7 +653,19 @@ func (p *boardFlashPlan) selectImage(inventory map[string]string) error {
 	limit := p.release.imageLimit(action)
 	var err error
 	if p.options.imagePath == "" {
-		p.image, p.imageInfo, err = p.requireFile(inventory, p.selected.Filename, limit)
+		_, local := inventory[sharedAppsName]
+		if action == "apps" && p.selected.Filename == sharedAppsName && !local {
+			// release.json is checksummed locally. Only a standard architecture
+			// directory may reference its shared image, never a manifest path.
+			parent := filepath.Dir(p.directory)
+			if filepath.Base(parent) != p.release.KernelArch || filepath.Base(p.directory) != p.release.Board {
+				return errors.New("shared apps.img requires an architecture/board package")
+			}
+			p.image = filepath.Join(parent, sharedAppsName)
+			p.files[p.image], p.imageInfo, err = hashBoardFile(p.image, limit)
+		} else {
+			p.image, p.imageInfo, err = p.requireFile(inventory, p.selected.Filename, limit)
+		}
 		if err != nil {
 			return err
 		}
@@ -854,6 +869,9 @@ func validateBoardRelease(r boardRelease, board string) error {
 		name := "boot.img"
 		if action == "apps" {
 			name = names.apps
+			if image.Filename == sharedAppsName {
+				name = sharedAppsName
+			}
 		} else if action == "splash" {
 			name = "splash.img"
 			if board == "j36-ultra" {

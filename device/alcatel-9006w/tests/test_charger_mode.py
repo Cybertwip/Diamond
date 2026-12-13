@@ -8,6 +8,27 @@ import unittest
 INIT = Path(__file__).resolve().parents[1] / 'runtime/init'
 
 class ChargerMode(unittest.TestCase):
+    def test_bootloader_modes_and_override_order(self):
+        source = INIT.read_text()
+        fragment = source[source.index("bootloader_charger=0"):source.index("# Start the prepared-frame spinner")]
+        fragment = fragment.replace("$(cat /proc/cmdline)", "$CMDLINE")
+        fragment = fragment.replace("$(cat /etc/diamond-usb-stack 2>/dev/null)", "$STACK")
+        fragment = fragment.replace("/sbin/diamond-target", "/bin/sh")
+        for cmdline, stack, expected in (
+            ("androidboot.mode=charging", "configfs", "1"),
+            ("androidboot.mode=chargerlogo", "configfs", "1"),
+            ("androidboot.mode=charger", "configfs", "1"),
+            ("diamond.charge_only=off androidboot.mode=charger", "configfs", "0"),
+            ("androidboot.mode=charging diamond.charge_only=0", "configfs", "0"),
+            ("androidboot.mode=normal", "configfs", "0"),
+            ("androidboot.mode=charger diamond.root=/external", "configfs", "0"),
+            ("androidboot.mode=charger", "legacy", "0"),
+        ):
+            with self.subTest(cmdline=cmdline, stack=stack):
+                result = subprocess.check_output(["sh", "-c", fragment + 'echo "$charge_only"'],
+                                                 env={"CMDLINE": cmdline, "STACK": stack}, text=True)
+                self.assertEqual(result.strip(), expected)
+
     def test_only_explicit_mode_precedes_app_start_and_restores_light(self):
         source = INIT.read_text()
         self.assertLess(source.index('androidboot.mode=charger)'), source.index('# Start the prepared-frame spinner'))

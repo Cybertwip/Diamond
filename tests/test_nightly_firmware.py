@@ -49,6 +49,27 @@ class NightlyZipTests(unittest.TestCase):
                     for p in package.iterdir():
                         self.assertEqual(archive.read(p.name), p.read_bytes())
 
+    def test_shared_apps_are_included_once_in_a_portable_zip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "arm"
+            root.mkdir()
+            board = "alcatel-pixi7"
+            package = self.package(root, board)
+            release = json.loads((package / "release.json").read_text())
+            release["images"]["apps"]["filename"] = "apps.img"
+            (package / "release.json").write_text(json.dumps(release))
+            (package / "diamond-apps.img").rename(root / "apps.img")
+            build.write_checksums(package)
+            output = root / "firmware.zip"
+            result = self.zip(board, package, output)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with zipfile.ZipFile(output) as archive:
+                archive.extractall(root / "extracted")
+            build.verify_checksums(root / "extracted")
+            self.assertEqual((root / "extracted/apps.img").read_bytes(), (root / "apps.img").read_bytes())
+            (root / "apps.img").write_bytes(b"other release")
+            self.assertNotEqual(self.zip(board, package, output).returncode, 0)
+
     def test_invalid_files_are_not_published(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Exercise architecture caching without a cross toolchain or attached device."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_common_build import COMMON
+sys.path.insert(0, str(COMMON))
+import tablet_apps as apps
+sys.path.pop(0)
+
+
+class SharedImageTests(unittest.TestCase):
+    @patch.dict(os.environ)
+    def test_publish_once_per_abi_and_rebuild_damaged_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def runtime(base, architecture, **kwargs):
+                source = base / "root"
+                source.mkdir()
+                supervisor = base / "supervisor"
+                supervisor.write_bytes(b"supervisor")
+                return source, dict(kernel_arch=apps.ARCH[architecture], runtime_sha256="a" * 64,
+                                    supervisor=str(supervisor), supervisor_sha256=apps.digest_file(supervisor))
+
+            def seal(source, report, output):
+                output.mkdir()
+                image = output / apps.IMAGE
+                image.write_bytes(report["kernel_arch"].encode())
+                receipt = dict(architecture=report["kernel_arch"], runtime_sha256=report["runtime_sha256"],
+                               executables={apps.SUPERVISOR: report["supervisor_sha256"]},
+                               image_sha256=apps.digest_file(image))
+                (output / "apps-image.json").write_text(json.dumps(receipt))
+                return receipt
+
+            def build(bits, board):
+                output = root / apps.ARCH[bits] / board
+                apps.build(output, root / "cache", bits=bits, jobs=2,
+                           supervisor_output=output / "boot-supervisor")
+                self.assertEqual((output / "boot-supervisor").read_bytes(), b"supervisor")
+                self.assertEqual((output / apps.IMAGE).read_bytes(), apps.ARCH[bits].encode())
+
+            with patch.object(apps, "source_key", return_value="fixture") as key, \
+                 patch.object(apps.runtime, "build_application_runtime", side_effect=runtime) as compile_apps, \
+                 patch.object(apps, "seal_runtime", side_effect=seal):
+                for bits in (32, 64):
+                    build(bits, "board-a")
+                    build(bits, "board-b")
+                self.assertEqual(compile_apps.call_count, 2)
+                (root / "cache/tablet-apps/arm64/current" / apps.IMAGE).write_bytes(b"changed")
+                build(32, "board-a")
+                self.assertEqual(compile_apps.call_count, 2)
+                build(64, "board-b")
+                self.assertEqual(compile_apps.call_count, 3)
+                key.return_value = "changed-source"
+                build(64, "board-a")
+                self.assertEqual(compile_apps.call_count, 4)
+
+    def test_modules_and_board_executables_do_not_enter_shared_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            runtime = tree / "opt/diamond/runtime"
+            runtime.mkdir(parents=True)
+            supervisor = tree / "opt/diamond/bin" / apps.SUPERVISOR
+            supervisor.parent.mkdir()
+            supervisor.write_bytes(b"test")
+            supervisor.chmod(0o755)
+            apps.apps_verity.validate_tree_policy(tree)
+            for extra in (runtime / "driver.ko", supervisor.with_name("dashboard")):
+                extra.write_bytes(b"board")
+                with self.assertRaises(ValueError):
+                    apps.apps_verity.validate_tree_policy(tree)
+                extra.unlink()

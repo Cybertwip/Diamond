@@ -163,6 +163,26 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "splash"):
             package.verify(self.directory)
 
+    def test_shared_apps_pin_and_host_resolution(self):
+        stage = self.directory
+        self.directory = stage / "arm/joinet-j13"
+        self.directory.mkdir(parents=True)
+        for name in ("firmware-version.txt", "splash.img"):
+            (stage / name).rename(self.directory / name)
+        path = stage / "arm/apps.img"
+        sealed_apps_image(path)
+        self.image(f"{package.pipeline.sha256(path)}\n{path.stat().st_size}\n".encode())
+        release = package.describe(self.directory, True, shared_apps=path)
+        (self.directory / "release.json").write_text(json.dumps(release))
+        package.pipeline.write_checksums(self.directory)
+        self.assertEqual(package.verify(self.directory), release)
+        with patch.object(recovery, "Recovery") as device, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli["main"](["apps", "--package", str(self.directory), "--yes"]), 0)
+            self.assertEqual(device.return_value.install.call_args.args[1], path)
+        path.write_bytes(b"other release")
+        with self.assertRaisesRegex(ValueError, "pin"):
+            package.verify(self.directory)
+
     def test_pinned_apps_and_offline_commands(self):
         path = self.directory / "diamond-apps.img"
         sealed_apps_image(path)

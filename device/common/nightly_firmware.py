@@ -22,16 +22,21 @@ IMAGES = {
 def verify_package(board: str, package: Path, architecture: int = 32) -> set[str]:
     build.validate_board_architecture(board, architecture)
     splash, loader, kind = IMAGES[board]
-    roles = {"diamond": "boot.img", "apps": "diamond-apps.img", "splash": splash}
-    allowed = set(roles.values()) | {loader, "release.json", "firmware-version.txt", "SHA256SUMS"}
     require = release_package.require
     require(package.is_dir() and not package.is_symlink(), "package is not a regular directory")
-    require({p.name for p in package.iterdir()} == allowed,
-            "nightly package is incomplete or contains files outside the raw flash set")
-    for name in sorted(allowed):
-        release_package.file_record(package, name)
     build.verify_checksums(package)
     manifest = release_package.json_file(package / "release.json")
+    shared_name = release_package.SHARED_APPS
+    apps = manifest.get("images", {}).get("apps", {})
+    name = shared_name if apps.get("filename") == shared_name else "diamond-apps.img"
+    shared = name == shared_name and not (package / name).exists()
+    roles = {"diamond": "boot.img", "apps": name, "splash": splash}
+    allowed = set(roles.values()) | {loader, "release.json", "firmware-version.txt", "SHA256SUMS"}
+    local = allowed - {name} if shared else allowed
+    require({p.name for p in package.iterdir()} == local,
+            "nightly package is incomplete or contains files outside the raw flash set")
+    for filename in sorted(local):
+        release_package.file_record(package, filename)
     require(manifest.get("schema") == release_package.SCHEMA and manifest.get("board") == board
             and manifest.get("architecture") == architecture
             and manifest.get("kernel_arch") == build.kernel_architecture(architecture)
@@ -42,7 +47,10 @@ def verify_package(board: str, package: Path, architecture: int = 32) -> set[str
     bindings = [(images[role], filename, None) for role, filename in roles.items()]
     bindings.append((manifest.get("loader"), loader, kind))
     for record, filename, required_kind in bindings:
-        actual = release_package.file_record(package, filename)
+        parent = package
+        if shared and filename == shared_name:
+            parent = release_package.apps_path(package, board, manifest["kernel_arch"]).parent
+        actual = release_package.file_record(parent, filename)
         require(isinstance(record, dict) and all(record.get(k) == v for k, v in actual.items())
                 and (required_kind is None or record.get("kind") == required_kind),
                 f"{filename} does not match its release manifest")
@@ -62,8 +70,16 @@ def bundle(board: str, package: Path, output: Path) -> None:
     try:
         # Store images once in a conventional ZIP, not inside another artifact ZIP.
         with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+            name = release_package.SHARED_APPS
+            shared = name in allowed and not (package / name).exists()
             for filename in sorted(allowed):
-                archive.write(package / filename, filename)
+                if shared and filename == name:
+                    archive.write(package.parent / name, name)
+                elif shared and filename == "SHA256SUMS":
+                    digest = release_package.json_file(package / "release.json")["images"]["apps"]["sha256"]
+                    archive.writestr(filename, (package / filename).read_text() + f"{digest}  {name}\n")
+                else:
+                    archive.write(package / filename, filename)
         with zipfile.ZipFile(temporary) as archive:
             require(archive.testzip() is None and set(archive.namelist()) == allowed,
                     "completed firmware ZIP verification failed")
