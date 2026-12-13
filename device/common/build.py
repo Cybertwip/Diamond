@@ -24,6 +24,9 @@ import kernel_source
 import multipass_host
 import host_tools
 import release_package
+# Load the signing code alongside the release helpers, before a long VM build
+# can span a checkout change and mix two revisions during publication.
+import update_package
 from release_package import package_files, sha256, verify_checksums, write_checksums
 from box_runtime import TARGETS as BOX_TARGETS
 from win32_config import win32_setting
@@ -593,7 +596,6 @@ def linux_build(args, destination, loader_id=None):
                        DIAMOND_ARCHITECTURE=str(args.architecture), ARCHITECTURE=str(args.architecture),
                        DIAMOND_UPDATE_KERNEL="0", PYTHONDONTWRITEBYTECODE="1", **job_environment(args.jobs),
                        DIAMOND_SHARED_BUILD_CACHE=str(args.work_root / "shared-build-cache" / args.kernel_arch))
-    import update_package
     environment["DIAMOND_CTW_VERSION"] = str(update_package.build_version())
     if args.target == "j36-ultra":
         environment.update(J36_WORK_DIR=str(args.stage), J36_JOBS=str(args.jobs),
