@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Verify and extract the stock Vizio VA firmware component from a NOR backup."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import struct
+import tempfile
+
+import lzhs
+
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_INPUT = ROOT / "firmware/vizio-m260va-mx/VIZIO_M260VA.bin"
+REPORT = ROOT / "build/reports/armv5te/vizio-m260va-mx/stock"
+NOR_SIZE = 8 << 20
+LOADER = 0x2740
+TRAILER = 0x23780
+FIRM = 0x30000
+RESOURCES = 0x5e0000
+PICTURE = 0x600000
+HEADER_BYTES = 0x90
+
+
+def word_sum(data):
+    return sum(n for n, in struct.iter_unpack("<I", data)) & 0xffffffff
+
+
+def parse_backup(data):
+    if len(data) != NOR_SIZE:
+        raise ValueError("Expected an 8 MiB VA NOR backup")
+    # The raw boot area has a TPV trailer. The first stage and the X935
+    # loader together, including that trailer, sum to all ones.
+    magic, length, codec = struct.unpack_from("<4sII", data, LOADER)
+    if magic != b"X935" or codec != 2 or LOADER + 64 + length > TRAILER:
+        raise ValueError("Invalid X935 loader header")
+    if word_sum(data[:TRAILER + 128]) != 0xffffffff:
+        raise ValueError("Loader region checksum mismatch")
+    if data[TRAILER + 16:TRAILER + 24] != b"#DH@FiRm":
+        raise ValueError("Missing MediaTek loader trailer")
+    boot = lzhs.decode(data[LOADER + 64:LOADER + 64 + length])
+
+    magic, size, codec, address, _, _, checksum, _ = struct.unpack_from("<4s7I", data, FIRM)
+    start = FIRM + HEADER_BYTES
+    end = start + size
+    if magic != b"P935" or codec != 2 or address != 0x10000 or end > RESOURCES:
+        raise ValueError("Invalid P935 firmware header")
+    # The loader adds complete little-endian words, including the final
+    # partial word's padding from flash, even though size excludes padding.
+    if word_sum(data[start:(end + 3) & ~3]) != checksum:
+        raise ValueError("P935 firmware checksum mismatch")
+    for offset, copy, name in [(32, 0, b"TPV"), (48, 32, b"VIZIO_VA"), (80, 64, b"IDTV")]:
+        for at in (FIRM + offset, TRAILER + copy):
+            if not data.startswith(name + b"\0", at):
+                raise ValueError("Inconsistent TPV / VIZIO_VA / IDTV identification")
+    main = lzhs.decode(data[start:end])
+    version = re.search(rb"VIZIO_VA\x00+(V[0-9]+\.[0-9]+)\x00+IDTV\x00", main)
+    models = [model for model in ("M260VA", "M260VA-MX") if model.encode() + b"\0" in main]
+    if not version or len(models) != 2 or b"5387DTD_" not in boot or b"5387DTD_" not in main:
+        raise ValueError("Could not identify the M260VA family in the decoded firmware")
+    if data[PICTURE:PICTURE + 4] != b"PQHD":
+        raise ValueError("Missing picture settings header")
+
+    match = re.search(rb"VIZIO_[A-Z0-9_]+_MT5387_[A-Z0-9_]+\x00", boot)
+    component = data[FIRM:end]
+    report = {
+        "format": "VIZIO_VA NOR", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+        "models_in_firmware": models, "software_version": version[1].decode("ascii"),
+        "loader": {"offset": LOADER, "format": "X935", "decoded_bytes": len(boot)},
+        "firm": {"offset": FIRM, "format": "P935", "bytes": len(component),
+                 "decoded_bytes": len(main), "sha256": hashlib.sha256(component).hexdigest()},
+        "picture_settings_offset": PICTURE,
+        "usb_loader": {
+            "filename_prefix": match[0][:-1].decode("ascii") if match else None,
+            "default_filename": "upgrade.pkg" if b"upgrade.pkg\0" in boot else None,
+            "fat_mount": b"/mnt/usb_0\0" in boot,
+        },
+        "checksums_verified": ["boot area", "loader LZHS", "P935 payload", "firmware LZHS"],
+        "flashable": False,
+        "note": "Stock inner firmware only. No USB package or signature has been validated.",
+    }
+    return report, component
+
+
+def extract(source):
+    info = source.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size != NOR_SIZE:
+        raise ValueError("Expected a regular 8 MiB NOR backup file")
+    report, component = parse_backup(source.read_bytes())
+    REPORT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=REPORT) as tmp:
+        for name, content in [("stock-firm.p935", component),
+                              ("report.json", (json.dumps(report, indent=2) + "\n").encode())]:
+            path = Path(tmp) / name
+            path.write_bytes(content)
+            os.replace(path, REPORT / name)
+    return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path, nargs="?", default=DEFAULT_INPUT)
+    try:
+        print(json.dumps(extract(parser.parse_args().input), indent=2))
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"Stock firmware extraction failed: {error}\n")

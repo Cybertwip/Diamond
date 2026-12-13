@@ -15,6 +15,7 @@ on:
       - 'device/j36-ultra/rust/**'
       - 'device/j36-ultra/assets/ui/**'
       - 'tests/test_diamond_emulator.py'
+      - 'tests/test_vizio_firmware.py'
 
 permissions:
   contents: read
@@ -52,8 +53,10 @@ jobs:
       - name: Boot the ARM926 TV prototype and export the USB photo test
         if: matrix.bits == 32
         run: |
+          python3 tests/test_vizio_firmware.py -v
           sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi ffmpeg
           make vizio-usb-photos
+          ./emulate vizio-m260va --smoke
       - name: Save serial logs and dashboard captures
         if: always()
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0

@@ -127,3 +127,19 @@ provided no downloadable image for the tested set. A hardware port needs a
 verified update package or service procedure for the exact board and panel,
 plus MediaTek-specific drivers. No USB update format or HDMI flashing method
 has been established.
+
+### Inspect an original file
+
+The reference TV reported software V2.19 under [Help → System Info](https://cdn.vizio.com/manuals/kb/legacy/m260va.pdf#page=38).
+[FIX13 lists a U.S. M260VA.BIN](https://fix13.mx/archivo/respaldo-vizio-m260va-46738/)
+as an unverified memory backup. Keep raw backups off the USB drive.
+Vizio's [M220MV instructions](https://cdn.vizio.com/documents/downloads/hdtv/M220MV/781M220MV%20Firmware%20Instruction.pdf)
+and [VM230XVT instructions](https://cdn.vizio.com/documents/downloads/hdtv/VM230XVT/545Upgrade%20Firmware%20Instructions%20for%20VM230XVT%20Series.pdf)
+use different image names. Neither procedure establishes what the M260VA expects.
+
+Place an unpacked original in the ignored directory `firmware/vizio-m260va-mx/`
+and run `make vizio-inspect`. To select a single file, run
+`python3 device/vizio-m260va-mx/inspect_firmware.py "/path/to/original.bin"`.
+The read-only report includes the file size, SHA-256 and byte offsets of
+model, version and candidate filename strings. An empty result is inconclusive.
+The tool never builds or publishes an update from those strings.
