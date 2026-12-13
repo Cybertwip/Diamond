@@ -1,15 +1,17 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Launch Windows and Linux programs from their separate SD card profiles."""
+"""Launch Windows packages from DIAMOND or SD and keep runtime state on SD."""
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
 
 CARD = Path("/tmp/diamond-box86")
 WINDOWS_CARD = Path("/tmp/diamond-windows")
+WINDOWS_FOLDERS = (Path("/tmp/DIAMOND/windows"), Path("/tmp/SD/windows"))
 WINDOWS_LAUNCHER = "/usr/bin/diamond-windows"
 # Keep the existing app ID and SD layout when moving between images.
 BOX64 = Path("/usr/bin/box64").is_file()
@@ -78,28 +80,33 @@ def is_x86_elf(path):
         return False
 
 
-def is_windows_exe(path):
-    if path.suffix.lower() != ".exe" or any(c in path.name for c in ":\\"):
+def is_windows_package(path):
+    if path.suffix.lower() not in (".exe", ".msi") or any(c in path.name for c in ":\\"):
         return False
     try:
         if not stat.S_ISREG(path.lstat().st_mode):
             return False
-        # Use exactly the PE parser used by the USB Windows launcher.
+        # The native launcher validates the PE or MSI again at launch.
         return subprocess.run([WINDOWS_LAUNCHER, "--check", path.name], cwd=path.parent).returncode == 0
     except OSError:
         return False
 
 
-def catalog(root, windows=False):
+def catalog(root, windows=False, installed=False):
     result = []
     if root.is_symlink():
         return result
-    supported = is_windows_exe if windows else is_x86_elf
+    supported = is_windows_package if windows else is_x86_elf
     scanned = 0
     for directory, dirs, files in os.walk(root, followlinks=False):
         base = Path(directory)
         dirs[:] = sorted(d for d in dirs if not d.startswith(".")
-                         and not (base / d).is_symlink())
+                         and not (base / d).is_symlink()
+                         and not (windows and (":" in d or "\\" in d)))
+        if installed and base == root:
+            # Wine creates these directories before the installer has even run.
+            dirs[:] = [d for d in dirs if d.casefold() not in
+                       {"common files", "internet explorer", "windows media player", "windows nt"}]
         if len(base.relative_to(root).parts) >= 8:
             dirs[:] = []
         for name in sorted(files):
@@ -107,26 +114,69 @@ def catalog(root, windows=False):
             if scanned > 10000 or len(result) >= 512:
                 return result
             path = base / name
+            if windows:
+                if installed and (path.suffix.lower() != ".exe" or name.lower().startswith("unins")):
+                    continue
+                if not installed and base == root and path.suffix.lower() != ".msi":
+                    continue
             if not name.startswith(".") and supported(path):
                 result.append(path)
     return result
 
 
+def windows_sources():
+    """An installer and its installed programs must use the same Wine prefix."""
+    prefix = "prefix64" if BOX64 else "prefix"
+    for profile in sorted(WINDOWS_CARD.glob("msi-*")):
+        if not re.fullmatch(r"msi-[0-9a-f]{32}", profile.name):
+            continue
+        drive = profile / prefix / "drive_c"
+        if drive.resolve() != drive or not drive.is_dir():
+            continue
+        roots = [drive / "Program Files", drive / "Program Files (x86)"]
+        users = drive / "users"
+        if users.is_dir() and not users.is_symlink():
+            roots.extend(user / "AppData/Local/Programs" for user in sorted(users.iterdir()))
+        for root in roots:
+            if root.resolve() == root and root.is_dir():
+                yield root, profile.name
+    for root in WINDOWS_FOLDERS:
+        if root.is_dir() and root.resolve() == root:
+            yield root, None
+
+
+def windows_catalog():
+    for root, installed_id in windows_sources():
+        for path in catalog(root, windows=True, installed=bool(installed_id)):
+            source = "Installed" if installed_id else root.parent.name
+            kind = "Install · " if path.suffix.lower() == ".msi" else ""
+            yield path, f"{kind}{source} / {path.relative_to(root)}"
+
+
 def start_program(program, env, windows):
     card = WINDOWS_CARD if windows else CARD
     check_mount(card, Path("/proc/self/mountinfo").read_text())
-    root = card / "apps"
     guest = dict(env)
-    if (root.is_symlink() or not program.is_relative_to(root)
-            or program.resolve(strict=True) != program
-            or not (is_windows_exe(program) if windows else is_x86_elf(program))):
+    if program.resolve(strict=True) != program:
         raise RuntimeError("The selected executable is no longer available.")
     if windows:
-        # Keep one Wine prefix per SD executable, independent of display names.
-        key = hashlib.sha256(os.fsencode(program.relative_to(root))).hexdigest()
-        guest["DIAMOND_DEBUG_APP_ID"] = "sd-" + key[:32]
-        command = [WINDOWS_LAUNCHER, "--run", program.name]
+        for root, profile in windows_sources():
+            if program.is_relative_to(root):
+                break
+        else:
+            raise RuntimeError("The Windows folder is no longer available.")
+        installer = program.suffix.lower() == ".msi"
+        if ((installer and profile) or (not installer and not profile and program.parent == root)
+                or not is_windows_package(program)):
+            raise RuntimeError("The selected Windows package is no longer available.")
+        if not profile:
+            key = hashlib.sha256(os.fsencode(program.relative_to(root.parent.parent))).hexdigest()
+            profile = ("msi-" if installer else "sd-") + key[:32]
+        guest["DIAMOND_DEBUG_APP_ID"] = profile
+        command = [WINDOWS_LAUNCHER, "--install" if installer else "--run", program.name]
     else:
+        if not program.is_relative_to(card / "apps") or not is_x86_elf(program):
+            raise RuntimeError("The selected executable is no longer available.")
         guest[NAME.upper() + "_PATH"] = str(program.parent)
         guest[NAME.upper() + "_LD_LIBRARY_PATH"] = ":".join(
             str(p) for p in (program.parent, program.parent / "lib", CARD / "lib"))
@@ -140,7 +190,6 @@ def main():
     if has_windows:
         check_mount(WINDOWS_CARD, Path("/proc/self/mountinfo").read_text())
         private_dir(WINDOWS_CARD)
-        private_dir(WINDOWS_CARD / "apps")
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, GLib, Gtk
@@ -185,23 +234,33 @@ def main():
         panel.append(controls)
         paths = []
         child = None
+        installing = False
+
+        def selected(_listing, row):
+            msi = row is not None and windows and paths[row.get_index()].suffix.lower() == ".msi"
+            launch.set_label("Install" if msi else "Launch")
+            launch.set_sensitive(row is not None and child is None)
 
         def reload(*_):
             nonlocal windows
             windows = win.get_active()
-            root = (WINDOWS_CARD if windows else CARD) / "apps"
             title = "Windows" if windows else "Linux"
             bits = "32/64-bit" if BOX64 else "32-bit"
-            folder = ".diamond-windows" if windows else ".diamond-box86"
-            files = "EXE files and their libraries" if windows else "ELF files and their libraries"
             window.set_title(f"{title} apps")
-            description.set_text(f"{title} x86 ({bits}) · Copy {files} to {folder}/apps/ on the SD card.")
+            if windows:
+                description.set_text(f"Windows x86 ({bits}) · Use windows/ on DIAMOND or SD. "
+                                     "Copy MSI installers here or put each EXE and its files in a subfolder.")
+                entries = list(windows_catalog())
+            else:
+                root = CARD / "apps"
+                description.set_text(f"Linux x86 ({bits}) · Copy ELF files and libraries to .diamond-box86/apps/ on SD.")
+                entries = [(p, str(p.relative_to(root))) for p in catalog(root)]
             while listing.get_first_child() is not None:
                 listing.remove(listing.get_first_child())
-            paths[:] = catalog(root, windows)
-            for path in paths:
+            paths[:] = [p for p, _ in entries]
+            for _, text in entries:
                 row = Gtk.ListBoxRow()
-                label = Gtk.Label(label=str(path.relative_to(root)), xalign=0)
+                label = Gtk.Label(label=text, xalign=0)
                 label.set_wrap(True)
                 label.set_margin_top(8)
                 label.set_margin_bottom(8)
@@ -210,27 +269,33 @@ def main():
             if paths:
                 listing.select_row(listing.get_row_at_index(0))
             launch.set_sensitive(bool(paths))
-            status.set_text(f"{len(paths)} compatible executable(s)")
+            status.set_text(f"{len(paths)} items")
 
         def done():
-            nonlocal child
+            nonlocal child, installing
             if child is None or child.poll() is None:
                 return True
             code = child.returncode
             child = None
-            status.set_text("Application closed" if code == 0 else f"Application exited with status {code}")
+            if installing:
+                installing = False
+                reload()
+                status.set_text("Installer closed" if code == 0 else f"Installer exited with status {code}")
+            else:
+                status.set_text("Application closed" if code == 0 else f"Application exited with status {code}")
             launch.set_sensitive(bool(paths))
             window.present()
             return False
 
         def start(*_):
-            nonlocal child
+            nonlocal child, installing
             row = listing.get_selected_row()
             if child is not None or row is None:
                 return
             try:
                 program = paths[row.get_index()]
                 child = start_program(program, env, windows)
+                installing = windows and program.suffix.lower() == ".msi"
             except (OSError, RuntimeError) as exc:
                 status.set_text(str(exc))
                 return
@@ -246,6 +311,7 @@ def main():
         for tab in (win, linux):
             tab.connect("toggled", lambda button: reload() if button.get_active() else None)
         refresh.connect("clicked", reload)
+        listing.connect("row-selected", selected)
         launch.connect("clicked", start)
         listing.connect("row-activated", start)
         close.connect("clicked", lambda *_: window.close())
