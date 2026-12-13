@@ -10,6 +10,17 @@ operations, not a shell or arbitrary host command. Explicitly select
 **Exit Debug** under USB Mode or unplug the cable to end the USB session.
 USB Debug is not remembered after disconnect or reboot.
 
+## Transferring files in PC Mode
+
+Close Books and exit USB Debug. Select **Settings → USB Mode → PC Mode**.
+The computer should mount a 128 MiB volume named **DIAMOND**. For example,
+copy an ebook into `books/`. Eject **DIAMOND** on the computer before
+switching modes or disconnecting. Check **Storage → DIAMOND** on the tablet.
+This volume is separate from the ext4 SD card that stores Android apps,
+Windows programs and Linux programs.
+
+## Debug connection
+
 The paired device advertises a standalone CDC ACM function as
 `1209:0004`, `Diamond Pixi 7 USB Debug`. It uses a validated `ttyGS1`
 through `ttyGS7`, never the `ttyGS0` miniterm reader. The regular PC,

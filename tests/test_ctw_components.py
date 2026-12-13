@@ -155,6 +155,19 @@ class Components(unittest.TestCase):
         self.assertEqual(self.decode("runtime-settings", 64, 123), {RUNTIME + "bin": (2, mode, b"usr/bin")})
         self.assertEqual(self.decode("usr-lib", 64, 123)[RUNTIME + "usr/lib/alias"], (2, mode, b"../bin/extra"))
 
+    def test_windows_catalog_and_native_helper_ship_together(self):
+        paths = {"opt/diamond-apk/bin/diamond-box86", "usr/bin/diamond-windows"}
+        for name in paths | {"opt/diamond-apk/bin/apk-starter", "usr/bin/box86"}:
+            program = self.runtime / name
+            program.parent.mkdir(parents=True, exist_ok=True)
+            program.write_text(name)
+            program.chmod(0o755)
+        self.publish()
+        self.assertEqual(set(self.decode("windows", 32, 123)), {RUNTIME + name for name in paths})
+        self.assertEqual(set(self.decode("android-runtime", 32, 123)),
+                         {RUNTIME + "opt/diamond-apk/bin/apk-starter"})
+        self.assertEqual(set(self.decode("box86", 32, 123)), {RUNTIME + "usr/bin/box86"})
+
     def test_large_stream_includes_zero_chunks_and_handles_duplicate_hashes(self):
         data = b"prefix" + bytes(3 * BLOCK) + b"last"
         (self.books / "reader.py").write_bytes(data)
