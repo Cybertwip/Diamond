@@ -15,6 +15,7 @@ import time
 from guest import ARCH, CPIO, HERE, ROOT, sha256
 
 TV = "vizio-m260va-mx"
+TV_PROFILES = ("vizio-m260va", TV)
 GALAXY = json.loads((HERE.parent / "samsung/boards.json").read_text())
 
 
@@ -181,6 +182,7 @@ def run_tv(bits, args):
         raise ValueError(f"First run make {TV}")
     manifest = json.loads((package / "manifest.json").read_text())
     if (manifest.get("schema") != "diamond.tv.emulator.v1" or
+            manifest.get("board") != TV or manifest.get("flashable") is not False or
             manifest.get("sha256", {}).get(elf.name) != sha256(elf)):
         raise ValueError(f"Rebuild the virtual TV with make {TV}")
     cmd = ["qemu-system-arm", "-machine", "versatilepb", "-cpu", "arm926", "-m", "64",
@@ -262,7 +264,8 @@ def smoke(cmd, tmp, report, arch, apps, args, width, height):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("board", nargs="?", default="diamond-virtual", choices=["diamond-virtual", *GALAXY, TV])
+    parser.add_argument("board", nargs="?", default="diamond-virtual",
+                        choices=["diamond-virtual", *GALAXY, *TV_PROFILES])
     parser.add_argument("--architecture", type=int, choices=ARCH)
     parser.add_argument("--native-resolution", action="store_true", help="Use the full Galaxy panel resolution")
     parser.add_argument("--battery", type=int, default=85, help="Simulated percentage (0-100)")
@@ -284,7 +287,8 @@ def main():
         bits = args.architecture or int(os.getenv("ARCHITECTURE", os.getenv("DIAMOND_ARCHITECTURE", default)))
         if bits not in ARCH:
             raise ValueError("Select ARCHITECTURE=32 or 64")
-        if args.board == TV:
+        if args.board in TV_PROFILES:
+            args.board = TV
             return run_tv(bits, args)
         if args.board in GALAXY and bits != 64:
             raise ValueError("Galaxy targets require ARCHITECTURE=64")

@@ -61,6 +61,14 @@ class EmulatorTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("Diamond Emulator:", result.stderr)
 
+    def test_tv_profiles_reject_tablet_images(self):
+        for model in ("vizio-m260va", "vizio-m260va-mx"):
+            with self.subTest(model=model):
+                result = subprocess.run([ROOT / "emulate", model, "--apps", "apps.img"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("native TV prototype", result.stderr)
+
     def test_virtual_devices(self):
         args = argparse.Namespace(board="diamond-virtual", rotation=0, smoke=True, offline=True,
                                   charging=True, battery=46)
@@ -93,7 +101,7 @@ class EmulatorTests(unittest.TestCase):
         # shared apps build runs separately. It contains no application code.
         bits = int(os.environ["DIAMOND_EMULATOR_TEST_BITS"])
         arch = emulator["ARCH"][bits]
-        other = emulator["ARCH"][96 - bits]
+        other = "arm64" if bits == 32 else "arm"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             tree = root / "fixture"

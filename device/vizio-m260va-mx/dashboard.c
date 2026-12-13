@@ -155,7 +155,7 @@ static void system_info(unsigned now) {
     background(now);
     text(85,132,"System",4,WHITE);
     static const char *const rows[][2] = {
-        {"Target", "Vizio M260VA-MX prototype"},
+        {"Target", "Vizio M260VA / M260VA-MX"},
         {"Machine", "QEMU Versatile/PB"},
         {"Processor", "ARM926EJ-S  /  ARMv5TEJ"},
         {"Virtual RAM", "64 MiB"},

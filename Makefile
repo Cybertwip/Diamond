@@ -33,7 +33,9 @@ test-samsung: samsung
 		./emulate "$$board" --diagnostic --native-resolution; \
 	done
 
-.PHONY: vizio-m260va-mx test-vizio vizio-usb-photos
+.PHONY: vizio-m260va vizio-m260va-mx test-vizio vizio-usb-photos
+# Both model names select the same QEMU prototype. No TV firmware is packaged.
+vizio-m260va: vizio-m260va-mx
 vizio-m260va-mx test-vizio vizio-usb-photos: ARCHITECTURE = 32
 vizio-m260va-mx:
 	@test "$(ARCHITECTURE)" = 32 || { echo 'The ARM926 prototype requires ARCHITECTURE=32.'; exit 1; }
