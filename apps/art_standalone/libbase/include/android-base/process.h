@@ -48,7 +48,8 @@ class AllPids {
     void Increment();
 
     pid_t pid_ = -1;
-    std::unique_ptr<DIR, decltype(&closedir)> dir_;
+    // Use the POSIX signature without glibc's declaration-only nonnull attribute.
+    std::unique_ptr<DIR, int (*)(DIR*)> dir_;
   };
 
  public:
