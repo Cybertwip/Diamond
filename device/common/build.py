@@ -80,7 +80,7 @@ def alcatel_input_options(args):
 
 def selected_environment(board, name, default=None):
     """Shared settings win; legacy board settings keep their previous meaning."""
-    prefix = "ALCATEL" if board == "alcatel-pixi7" else "J36"
+    prefix = {"alcatel-pixi7": "ALCATEL", "joinet-j13": "J13"}.get(board, "J36")
     return os.environ.get("DIAMOND_" + name) or os.environ.get(prefix + "_" + name) or default
 
 
@@ -714,6 +714,8 @@ def source_archive(path, args):
                    REPO / "apps/android_translation_layer", REPO / "apps/art_standalone",
                    REPO / "apps/bionic_translation", REPO / "apps/libopensles-standalone",
                    REPO / "apps/wolfssl", REPO / "apps/atl-doctor"])
+    if args.target == "joinet-j13":
+        selections += [REPO / "device/joinet-j13/build-apps.py", REPO / "device/joinet-j13/device.json"]
     with tarfile.open(path, "w:gz") as archive:
         for selection in selections:
             candidates = sorted(selection.rglob("*")) if selection.is_dir() else [selection]
@@ -746,6 +748,11 @@ def source_archive(path, args):
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
                 elif candidate.is_file() and not candidate.is_symlink() and candidate.suffix != ".pyc":
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
+        if args.target == "joinet-j13":
+            # The app worker only needs the three ARM binaries. Keep the
+            # device's stock capture, kernel and driver modules on the host.
+            for name in ("dashboard", "diamond-target", "busybox"):
+                archive.add(args.stage / name, arcname="inputs/" + name, recursive=False)
         if args.target == "alcatel-pixi7":
             for name, source in capture_files(args).items():
                 archive.add(source, arcname="inputs/" + name, recursive=False)
@@ -777,6 +784,12 @@ def vm_worker_command(args, remote, loader_id=None):
                  "DIAMOND_KERNEL_CCACHE"):
         if os.environ.get(name):
             command.append(name + "=" + os.environ[name])
+    if args.target == "joinet-j13":
+        return command + ["DIAMOND_WIN32=" + win32_setting(),
+                          "python3", remote + "/Diamond/device/joinet-j13/build-apps.py",
+                          "--worker", "--stage", VM_ROOT + "/boards/arm/joinet-j13",
+                          "--inputs", remote + "/inputs", "--output", remote + "/export",
+                          "--cache", VM_ROOT + "/shared-build-cache/arm", "--jobs", str(args.jobs)]
     if args.target in BOARDS and not getattr(args, "kernel_only", False):
         # Normalize before crossing the host/VM boundary; a stale VM-local
         # default cannot override the caller's explicit 0.
@@ -884,6 +897,9 @@ def mac_build(args, destination, loader_id=None):
             imported.mkdir()
             safe_extract(local / "output.tar.gz", imported)
             verify_checksums(imported)
+            if args.target == "joinet-j13":
+                shutil.copytree(imported, destination, dirs_exist_ok=True)
+                return
             report = json.loads((imported / "kernel-source.json").read_text())
             validate_source_receipt(args, report)
             if args.target == "alcatel-pixi7":

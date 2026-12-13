@@ -631,6 +631,13 @@ impl App {
         }
     }
     fn launch(&mut self,id:&'static str,path:Option<PathBuf>,width:usize,height:usize) {
+        #[cfg(feature = "joinet-j13")]
+        if !self.preview {
+            if let Some(message) = joinet::apps_message(id, &joinet::apps_state()) {
+                self.notice(message);
+                return;
+            }
+        }
         if let Some(parked)=self.parked_app {
             if parked.id==id && self.app_path==path {self.resume_parked();}
             else {self.notice("Resume or close the open application before starting another.");}

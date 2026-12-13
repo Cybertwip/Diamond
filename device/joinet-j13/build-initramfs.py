@@ -44,7 +44,27 @@ def regular(path: Path, limit: int) -> bytes:
     return path.read_bytes()
 
 
-def stock_drivers(stock: Path) -> dict[str, bytes]:
+def apps_pin(path: Path) -> tuple[str, int]:
+    """Hash the complete external ext4 file without putting it in the ramdisk."""
+    info = path.lstat()
+    capacity = BOARD["storage"]["observed_sizes_kib"]["actd"] * 1024
+    if (not stat.S_ISREG(info.st_mode) or not 2048 <= info.st_size < capacity
+            or info.st_size % 512):
+        raise ValueError("expected a regular, sector-aligned apps image that fits on J13 userdata")
+    sha = hashlib.sha256()
+    with path.open("rb") as image:
+        head = image.read(2048)
+        if head[1080:1082] != b"\x53\xef":
+            raise ValueError("J13 apps must be a raw ext4 image")
+        sha.update(head)
+        while data := image.read(1024 * 1024):
+            sha.update(data)
+        if image.tell() != info.st_size or path.stat().st_mtime_ns != info.st_mtime_ns:
+            raise ValueError("J13 apps image changed while hashing")
+    return sha.hexdigest(), info.st_size
+
+
+def stock_drivers(stock: Path, with_apps: bool = False) -> dict[str, bytes]:
     """Only use the matched BSP's pinned files, in the stock dependency order."""
     boot = regular(stock / "misc/boot.img", 32 * 1024 * 1024)
     if digest(boot) != BOARD["boot"]["stock_boot_sha256"]:
@@ -54,13 +74,26 @@ def stock_drivers(stock: Path) -> dict[str, bytes]:
     if banner not in boot:
         raise ValueError("J13 kernel version mismatch")
     result = {"etc/j13-version": banner + b"\n"}
+    result.update(module_group(stock, profile, "modules", "misc/modules", "etc/j13-modules"))
+    if with_apps:
+        result.update(module_group(stock, profile, "apps_storage", "lib/modules", "etc/j13-storage-modules"))
+    for path, expected in profile["resources"].items():
+        data = regular(stock / path, 1024 * 1024)
+        if digest(data) != expected:
+            raise ValueError(f"unexpected J13 board or firmware file {path}")
+        result[path] = data
+    return result
+
+
+def module_group(stock: Path, profile: dict, group: str, directory: str, listing: str) -> dict[str, bytes]:
     loaded = set()
     order = []
-    for record in profile["modules"]:
+    result = {}
+    for record in profile[group]:
         filename = record["file"]
         if not re.fullmatch(r"[A-Za-z0-9_]+\.ko", filename) or filename in loaded:
             raise ValueError(f"invalid J13 module name {filename}")
-        path = "misc/modules/" + filename
+        path = directory + "/" + filename
         data = regular(stock / path, 4 * 1024 * 1024)
         if digest(data) != record["sha256"]:
             raise ValueError(f"unexpected J13 module hash for {filename}")
@@ -79,18 +112,16 @@ def stock_drivers(stock: Path) -> dict[str, bytes]:
         if parameter and (filename, parameter) != ("camera_gc0309.ko", "camera_front_back=3"):
             raise ValueError(f"unsupported J13 module option for {filename}")
         order.append(("/" + path + " " + parameter).rstrip())
-    result["etc/j13-modules"] = ("\n".join(order) + "\n").encode()
-    for path, expected in profile["resources"].items():
-        data = regular(stock / path, 1024 * 1024)
-        if digest(data) != expected:
-            raise ValueError(f"unexpected J13 board or firmware file {path}")
-        result[path] = data
+    result[listing] = ("\n".join(order) + "\n").encode()
     return result
 
 
-def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False) -> list[tuple[str, bytes, int]]:
+def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False,
+            pin: tuple[str, int] | None = None) -> list[tuple[str, bytes, int]]:
     if stock and touch_fallback:
         raise ValueError("the stock J13 already uses the native GSLX680 driver")
+    if pin and not stock:
+        raise ValueError("the external J13 apps image requires the verified stock kernel and drivers")
     binary = regular(stage / "busybox", busybox.MAX_BINARY_BYTES)
     busybox.validate_binary(binary, "arm", busybox.OFFICIAL)
     helper = regular(stage / "diamond-target", 16 * 1024 * 1024)
@@ -118,8 +149,18 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
     files["opt/diamond/bin/dashboard"] = dashboard, stat.S_IFREG | 0o755
     files["etc/mdev.conf"] = (PIXI / "runtime/mdev.conf").read_bytes(), stat.S_IFREG | 0o644
     files["storage/Device"] = b"/run/Device", stat.S_IFLNK | 0o777
+    if pin:
+        if b"mount-apps" not in helper:
+            raise ValueError("diamond-target lacks the J13 apps verifier")
+        files["etc/j13-apps"] = f"{pin[0]}\n{pin[1]}\n".encode(), stat.S_IFREG | 0o600
+        files["sbin/diamond-app"] = (HERE / "runtime/diamond-app").read_bytes(), stat.S_IFREG | 0o755
+        files["storage/Device"] = b"/run/diamond-data/media", stat.S_IFLNK | 0o777
+        files["opt/diamond/runtime"] = b"", stat.S_IFDIR | 0o755
+        files["opt/diamond/bin/diamond-app-supervisor"] = b"", stat.S_IFREG | 0o600
+        for folder in ("mnt", "mnt/actd", "mnt/apps"):
+            files[folder] = b"", stat.S_IFDIR | 0o700
     if stock:
-        for path, data in stock_drivers(stock).items():
+        for path, data in stock_drivers(stock, with_apps=bool(pin)).items():
             for directory in Path(path).parents:
                 if directory != Path("."):
                     files[str(directory)] = b"", stat.S_IFDIR | 0o755
@@ -135,12 +176,15 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
     return [(name, data, mode) for name, (data, mode) in sorted(files.items())]
 
 
-def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: bool = False) -> dict:
+def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: bool = False,
+          apps: Path | None = None) -> dict:
     report = output.with_name(output.name + ".json")
     if stock and output.resolve().is_relative_to(stock.resolve()):
         raise ValueError("keep generated images outside the stock capture")
-    check_output_paths([output, report], [stage, HERE.parent, *cpio.FONT_LICENSES, *([stock] if stock else [])])
-    content = entries(stage, stock, touch_fallback)
+    inputs = [stage, HERE.parent, *cpio.FONT_LICENSES] + [p for p in (stock, apps) if p]
+    check_output_paths([output, report], inputs)
+    pin = apps_pin(apps) if apps else None
+    content = entries(stage, stock, touch_fallback, pin)
     data = cpio.pack_initramfs(content)
     expanded_size = len(gzip.decompress(data))
     if expanded_size > BOARD["boot"]["stock_ramdisk_limit_bytes"]:
@@ -153,6 +197,9 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
         "storage": "ram", "kernel_included": False, "hardware_tested": False, "flash_enabled": False,
         "files": {name: digest(blob) for name, blob, mode in content if stat.S_ISREG(mode)},
     }
+    if pin:
+        metadata.update(apps_sha256=pin[0], apps_size_bytes=pin[1], apps_storage="read-only loop on actd",
+                        apps_path="/data/diamond/diamond-apps.img")
     write_atomic(output, data)
     write_atomic(report, (json.dumps(metadata, sort_keys=True, indent=2) + "\n").encode())
     return metadata
@@ -162,12 +209,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--apps", type=Path, help="pin a read-only J13 ext4 apps image on actd")
     driver = parser.add_mutually_exclusive_group()
     driver.add_argument("--stock", type=Path, help="read-only root of the matching J13 stock capture")
     driver.add_argument("--touch-fallback", action="store_true", help="already initialized, unclaimed GSLX680 on a custom BSP only")
     args = parser.parse_args()
     try:
-        metadata = build(args.stage, args.output, args.stock, args.touch_fallback)
+        metadata = build(args.stage, args.output, args.stock, args.touch_fallback, args.apps)
     except (OSError, ValueError) as error:
         parser.exit(1, f"J13 ramdisk build failed: {error}\n")
     print(f"Built {args.output} ({metadata['size_bytes']} bytes, SHA256 {metadata['sha256']})")

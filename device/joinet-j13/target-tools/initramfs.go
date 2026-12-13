@@ -19,6 +19,16 @@ func inJ13Initramfs(root fs.FS) bool {
 	return cmd[0] == "/init" || (len(cmd) > 1 && (cmd[0] == "/bin/sh" || cmd[0] == "/bin/ash") && cmd[1] == "/init")
 }
 
+func isGS702C(root fs.FS) bool {
+	for _, line := range strings.Split(attribute(root, "proc/cpuinfo"), "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if ok && strings.TrimSpace(key) == "Hardware" && strings.TrimSpace(value) == "gs702c" {
+			return true
+		}
+	}
+	return false
+}
+
 func clockTime(value string) (time.Time, error) {
 	t, err := time.Parse(time.RFC3339, value)
 	if err != nil || t.UTC().Year() < 2020 || t.UTC().Year() > 2095 {
@@ -33,6 +43,8 @@ func initramfsCommand(args []string, out io.Writer) error {
 		return errors.New("this operation requires the J13 Diamond initramfs")
 	}
 	switch args[0] {
+	case "mount-apps":
+		return mountApps(root, out)
 	case "watch-radio":
 		return watchRadio(root)
 	case "watch-touch":

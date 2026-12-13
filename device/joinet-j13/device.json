@@ -23,6 +23,8 @@
   "boot": {
     "format": "legacy Android boot image with raw ARM Image and uncompressed newc",
     "stock_boot_path": "/misc/boot.img",
+    "stock_splash_path": "/misc/boot_pic.bin",
+    "stock_splash_sha256": "7b092c0458a2c5b2c163c8ec991801df75285cfdc95e0c36d1c884cfa9720641",
     "stock_boot_sha256": "0b46d3a46f1acc1f03d0e8e1b967921bbdd29e91415a31bc110ef5f10485fba0",
     "stock_kernel_sha256": "3ed820f771eacf08266cc87354ab7b28344160a9090de42e3e6da29b7578e10c",
     "stock_bootloader": "gs702c-2014",

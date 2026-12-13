@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func writeAppsFile(t *testing.T, root, path string, data []byte, mode os.FileMode) {
+	t.Helper()
+	name := filepath.Join(root, path)
+	if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, data, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAppsOnlyOnMatchingAndUnusedJ13Media(t *testing.T) {
+	const version = "Linux version 3.4.0+ test build\n"
+	root := fstest.MapFS{
+		"proc/cpuinfo":              {Data: []byte("Hardware\t: gs702c\n")},
+		"proc/version":              {Data: []byte(version)},
+		"etc/j13-version":           {Data: []byte(version)},
+		"etc/j13-apps":              {Data: []byte(strings.Repeat("a", 64) + "\n4096\n")},
+		"sys/class/block/actd/dev":  {Data: []byte("93:24\n")},
+		"sys/class/block/actd/size": {Data: []byte("13221888\n")},
+		"sys/class/block/loop0/dev": {Data: []byte("7:0\n")},
+		"proc/self/mountinfo":       {Data: []byte("1 0 0:1 / / rw - rootfs rootfs rw\n")},
+	}
+	if _, err := appsMediaPin(root); err != nil {
+		t.Fatal(err)
+	}
+	for path, wrong := range map[string]string{
+		"proc/cpuinfo":              "Hardware\t: unknown",
+		"proc/version":              "Linux version 3.4.0+ other build",
+		"etc/j13-apps":              "",
+		"sys/class/block/actd/dev":  "93:8",
+		"sys/class/block/actd/size": "1",
+		"sys/class/block/loop0/dev": "7:1",
+		"proc/self/mountinfo":       "2 1 93:24 / /data rw - ext4 /dev/block/actd rw",
+	} {
+		before := root[path]
+		root[path] = &fstest.MapFile{Data: []byte(wrong)}
+		if _, err := appsMediaPin(root); err == nil {
+			t.Errorf("accepted mismatched %s", path)
+		}
+		root[path] = before
+	}
+	root["proc/self/mountinfo"] = &fstest.MapFile{Data: []byte("2 1 7:0 / /mnt/other ro - ext4 /dev/loop0 ro")}
+	if _, err := appsMediaPin(root); err == nil {
+		t.Error("accepted mounted loop0")
+	}
+}
+
+func TestAppsPinAndWholeImage(t *testing.T) {
+	data := make([]byte, 4096)
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	pin, err := parseAppsPin(digest + "\n4096\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{
+		digest + "\n4096", digest + "\n04100\n", digest + "\n4097\n", digest + "\n0\n",
+		digest + "\n6769606656\n", strings.ToUpper(digest) + "\n4096\n", digest + "\n4096\nextra",
+	} {
+		if _, err := parseAppsPin(invalid); err == nil {
+			t.Errorf("accepted pin %q", invalid)
+		}
+	}
+	root := t.TempDir()
+	writeAppsFile(t, root, appsFilename, data, 0600)
+	f, err := verifiedImage(root, pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("x")); err == nil {
+		t.Error("opened userdata file writable")
+	}
+	f.Close()
+	data[len(data)-1]++
+	for _, bad := range [][]byte{data, data[:2048]} {
+		writeAppsFile(t, root, appsFilename, bad, 0600)
+		if _, err := verifiedImage(root, pin); err == nil {
+			t.Error("accepted damaged image")
+		}
+	}
+}
+
+func TestAppsRejectLinksAtEveryLevel(t *testing.T) {
+	root := t.TempDir()
+	other := t.TempDir()
+	writeAppsFile(t, other, "img", make([]byte, 4096), 0600)
+	if err := os.Symlink(other, filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(other, "img"), filepath.Join(root, "img")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"linked/img", "img", "../img", "/img"} {
+		if _, err := plainEntry(root, name, false); err == nil {
+			t.Errorf("accepted %q", name)
+		}
+	}
+}
+
+func TestAppsRelease(t *testing.T) {
+	root := t.TempDir()
+	id := strings.Repeat("a", 64)
+	writeAppsFile(t, root, "etc/diamond-apps-board", []byte("joinet-j13\narm\n"), 0644)
+	writeAppsFile(t, root, "etc/diamond-apps-release", []byte(id+"\n"), 0644)
+	writeAppsFile(t, root, "etc/diamond-apps.sha256", []byte("fixture\n"), 0644)
+	writeAppsFile(t, root, appsRuntime+"/usr/bin/Xvfb", []byte("fixture"), 0755)
+	h := make([]byte, 52)
+	copy(h, "\x7fELF\x01\x01\x01")
+	h[16], h[18] = 2, 40
+	writeAppsFile(t, root, appsSupervisor, h, 0755)
+	if got, err := appsRelease(root); err != nil || got != id {
+		t.Fatalf("unexpected release ID %q, %v", got, err)
+	}
+	for name, replacement := range map[string]string{
+		"etc/diamond-apps-board":   "joinet-j13\narm64\n",
+		"etc/diamond-apps-release": strings.Repeat("B", 64) + "\n",
+		"etc/diamond-apps.sha256":  "",
+		appsSupervisor:             "wrong ELF type",
+	} {
+		before, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeAppsFile(t, root, name, []byte(replacement), 0644)
+		if _, err := appsRelease(root); err == nil {
+			t.Errorf("accepted invalid %s", name)
+		}
+		writeAppsFile(t, root, name, before, 0644)
+	}
+}

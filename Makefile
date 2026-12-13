@@ -77,15 +77,19 @@ lk:
 
 # A captured kernel and its vendor modules are a pair. Keep the optional
 # source build independent so it cannot inherit modules for a different ABI.
-.PHONY: joinet-j13 joinet-j13-diagnostic joinet-j13-busybox joinet-j13-inventory joinet-j13-target joinet-j13-ui joinet-j13-initramfs joinet-j13-kernel joinet-j13-boot joinet-j13-check
+.PHONY: joinet-j13 joinet-j13-diagnostic joinet-j13-busybox joinet-j13-inventory joinet-j13-target joinet-j13-ui joinet-j13-initramfs joinet-j13-kernel joinet-j13-boot joinet-j13-check joinet-j13-apps joinet-j13-package
 J13_BUSYBOX_ARCH ?= arm
 J13_STAGE := build/stage/joinet-j13
 J13_REPORT := $(BOARD_REPORT_ROOT)/joinet-j13
+J13_PACKAGE := $(BOARD_PACKAGE_ROOT)/joinet-j13
 J13_SOURCE_BUILD := $(strip $(J13_KERNEL_SOURCE) $(J13_KERNEL_CONFIG))
 J13_STOCK ?= $(if $(J13_SOURCE_BUILD),,$(if $(wildcard $(J13_STAGE)/stock/misc/boot.img),$(J13_STAGE)/stock))
-joinet-j13: joinet-j13-initramfs $(if $(strip $(J13_STOCK)),joinet-j13-boot) $(if $(J13_SOURCE_BUILD),joinet-j13-kernel)
-	@echo 'J13 ARMv7 development artifacts ready. Firmware installation remains disabled.'
+J13_APPS ?= $(if $(strip $(J13_STOCK)),1,0)
+J13_APPS_IMAGE := $(J13_STAGE)/apps/diamond-apps.img
+joinet-j13: $(if $(strip $(J13_STOCK)),joinet-j13-package,joinet-j13-initramfs) $(if $(J13_SOURCE_BUILD),joinet-j13-kernel)
+	@echo 'J13 ARMv7 development build complete. ADFU installation is unverified.'
 joinet-j13-check:
+	@test "$(J13_APPS)" = 0 || { test "$(J13_APPS)" = 1 && test -n "$(strip $(J13_STOCK))"; } || { echo 'J13_APPS must be 0 or 1. The apps image needs the matching J13 stock capture.' >&2; exit 2; }
 	@test "$(ARCHITECTURE)" = 32 && test "$(J13_BUSYBOX_ARCH)" = arm || { echo 'The identified J13 is ARMv7. Use ARCHITECTURE=32 and J13_BUSYBOX_ARCH=arm.' >&2; exit 2; }
 	@test -z "$(strip $(J13_STOCK))" || test -z "$(J13_SOURCE_BUILD)" || { echo 'Select the captured stock kernel or a source build.' >&2; exit 2; }
 joinet-j13-diagnostic: joinet-j13-busybox joinet-j13-target
@@ -99,10 +103,14 @@ joinet-j13-target: joinet-j13-check
 	cd device/joinet-j13/target-tools && CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 $(GO) build -buildvcs=false -trimpath -ldflags="-s -w" -o ../../../$(J13_STAGE)/diamond-target .
 joinet-j13-ui: joinet-j13-check
 	$(PYTHON) device/alcatel-9006w/build-diamond-ui.py --board joinet-j13 --prepare-toolchain --stage $(J13_STAGE)/ui --output $(J13_STAGE)/dashboard $(J13_UI_ARGS)
-joinet-j13-initramfs: joinet-j13-ui joinet-j13-busybox joinet-j13-target
-	$(PYTHON) device/joinet-j13/build-initramfs.py --stage $(J13_STAGE) --output $(J13_REPORT)/initramfs-joinet-j13.cpio.gz $(if $(strip $(J13_STOCK)),--stock "$(J13_STOCK)") $(J13_INITRAMFS_ARGS)
+joinet-j13-apps: joinet-j13-ui joinet-j13-busybox joinet-j13-target
+	$(PYTHON) device/joinet-j13/build-apps.py --stage $(J13_STAGE) --output $(J13_STAGE)/apps
+joinet-j13-initramfs: joinet-j13-ui joinet-j13-busybox joinet-j13-target $(if $(filter 1,$(J13_APPS)),joinet-j13-apps)
+	$(PYTHON) device/joinet-j13/build-initramfs.py --stage $(J13_STAGE) --output $(J13_REPORT)/initramfs-joinet-j13.cpio.gz $(if $(strip $(J13_STOCK)),--stock "$(J13_STOCK)") $(if $(filter 1,$(J13_APPS)),--apps $(J13_APPS_IMAGE)) $(J13_INITRAMFS_ARGS)
 joinet-j13-boot: joinet-j13-initramfs
 	@test -n "$(strip $(J13_STOCK))" || { echo 'Capture the J13 stock files with ./flash joinet-j13 kernel-info --capture-stock $(J13_STAGE)/stock first.' >&2; exit 2; }
 	$(PYTHON) device/joinet-j13/build-boot.py --stock "$(J13_STOCK)" --ramdisk $(J13_REPORT)/initramfs-joinet-j13.cpio.gz --output $(J13_REPORT)/boot.img
+joinet-j13-package: joinet-j13-boot
+	$(PYTHON) device/joinet-j13/package.py --report $(J13_REPORT) --output $(J13_PACKAGE) $(if $(filter 1,$(J13_APPS)),--apps $(J13_APPS_IMAGE))
 joinet-j13-kernel: joinet-j13-initramfs
 	$(PYTHON) device/joinet-j13/build-kernel.py --source "$(J13_KERNEL_SOURCE)" --config "$(J13_KERNEL_CONFIG)" --ramdisk $(J13_REPORT)/initramfs-joinet-j13.cpio.gz --stage $(J13_STAGE)/kernel --output $(J13_REPORT)/kernel $(J13_KERNEL_ARGS)

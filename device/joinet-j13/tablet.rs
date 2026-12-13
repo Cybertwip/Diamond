@@ -35,6 +35,29 @@ pub(super) fn hdmi(class_root: &Path) -> String {
     }.into()
 }
 
+pub(super) fn apps_state() -> String {
+    fs::read_to_string("/run/diamond-apps-state").unwrap_or_default().trim().to_owned()
+}
+
+pub(super) fn apps_message(id: &str, state: &str) -> Option<&'static str> {
+    match state {
+        "checking" => return Some("Checking the J13 apps image. Try again shortly."),
+        "failed" => return Some("J13 apps unavailable. See /run/diagnostics/apps.log."),
+        "ready" => {}
+        _ => return Some("The J13 is running the built-in dashboard without an apps image."),
+    }
+    match id {
+        "phone" => Some("No phone service is available on this J13."),
+        "network" => Some("Wi-Fi controls are unavailable in this J13 session."),
+        "android" | "box86" => Some("This app requires writable ext4 SD storage, unavailable in this session."),
+        "xbox" | "games" if !Path::new("/dev/uinput").exists() =>
+            Some("This app requires a gamepad input device that is unavailable."),
+        "camera" if !fs::read_to_string("/sys/class/video4linux/video0/name")
+            .is_ok_and(|s| s.trim() == "camera_host") => Some("J13 camera capture is unavailable."),
+        _ => None,
+    }
+}
+
 pub(super) fn accelerometer() -> String {
     // The MC3230 uses the input ABI. Do not interpret it using the Pixi
     // IIO scale or mounting matrix. EVIOCGABS returns the last raw sample.
@@ -87,5 +110,18 @@ mod tests {
         assert!(is_keypad("atc260x_onoff"));
         assert!(is_keypad("atc260x-adckeypad"));
         assert!(!is_keypad("headset-detect"));
+    }
+
+    #[test]
+    fn j13_apps_need_a_verified_image_and_supported_features() {
+        for state in ["", "checking", "failed", "unknown"] {
+            assert!(apps_message("media", state).is_some());
+        }
+        for id in ["media", "alice"] {
+            assert!(apps_message(id, "ready").is_none());
+        }
+        for id in ["phone", "network", "android", "box86"] {
+            assert!(apps_message(id, "ready").is_some());
+        }
     }
 }

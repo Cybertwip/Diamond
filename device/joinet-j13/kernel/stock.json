@@ -100,5 +100,27 @@
     "misc/modules/wifi_efuse_8703bs.map": "b7405010f39d3220b7f9b7846649486bea63720e0224824b19e2b9291f001471",
     "system/etc/firmware/rtl8703bs/rtl8703b_config": "528ccabf27783a0ec63d1fc80d25c9702c8be71eccbcf829e4fd0db98ab459fe",
     "system/etc/firmware/rtl8703bs/rtl8703b_fw": "72f33edb23b5f3d5a2b21c30d64ff45b518be5a6c2fcf06ba395066164562136"
-  }
+  },
+  "apps_storage": [
+    {
+      "file": "nandcore.ko",
+      "sha256": "dff6aa9ee118c59c1fa0afaff06fbec8c62f9f9841f8d041c79423e29283a344"
+    },
+    {
+      "file": "virnand.ko",
+      "sha256": "c5b10ee470ad537cf30ef1f94eba2a17b1f119fafb10b83e927eeb8b221f4061"
+    },
+    {
+      "file": "nandunit.ko",
+      "sha256": "3b0c42a790ccc448d1bbfe3a91b25eb84b88ece0090cbb28532f29471c96e13e"
+    },
+    {
+      "file": "nandreq.ko",
+      "sha256": "2ab40d8096308b7ea819f5c554577463b08e04d796ea8e78e36bc4b9febaaa96"
+    },
+    {
+      "file": "nanddisk.ko",
+      "sha256": "759b3414c7a4cc072fe09792a7bc3beec121f0b5a6aa25b7149f5dba0980cb31"
+    }
+  ]
 }

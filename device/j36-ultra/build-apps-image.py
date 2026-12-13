@@ -206,10 +206,10 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
     if (type(partition_bytes) is not int or partition_bytes < 16 * MIB
             or partition_bytes > 8 * 1024 * MIB or partition_bytes % MIB):
         raise ValueError("Apps partition capacity must be a whole MiB from 16 MiB through 8 GiB")
-    if board not in ("j36-ultra", "alcatel-pixi7"):
+    if board not in ("j36-ultra", "alcatel-pixi7", "joinet-j13"):
         raise ValueError("Unknown apps filesystem board profile")
     if board != "j36-ultra" and mode != "compact":
-        raise ValueError("The Alcatel apps filesystem uses compact mode")
+        raise ValueError("The tablet apps filesystem uses compact mode")
     if mode not in ("compact", "legacy"):
         raise ValueError("J36_APPS_IMAGE_MODE must be compact or legacy")
     if isinstance(headroom_mib, bool) or not isinstance(headroom_mib, int) or not 0 <= headroom_mib <= 256:
@@ -242,7 +242,11 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
         if construction:
             # Both internal apps runtimes are read-only and updates replace the
             # complete image. Keep journaling for legacy migration images only.
-            command += ["-O", "^has_journal", "-I", "256", "-N", construction["requested_inodes"]]
+            # The J13's Linux 3.4 ext4 predates metadata checksums and the
+            # orphan file. Select an explicit feature set for that reader.
+            features = ("none,ext_attr,resize_inode,dir_index,filetype,extent,sparse_super,large_file,extra_isize"
+                        if board == "joinet-j13" else "^has_journal")
+            command += ["-O", features, "-I", "256", "-N", construction["requested_inodes"]]
         # No payload files are excluded. A fit error preserves the old outputs.
         run([*command, "-d", source, image])
         run([tools["e2fsck"], "-fn", image])
@@ -276,7 +280,8 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
         with image.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         receipt = {
-            "schema": "diamond.j36.apps-image.v1" if board == "j36-ultra" else "diamond.alcatel.apps-image.v1",
+            "schema": {"j36-ultra": "diamond.j36.apps-image.v1", "alcatel-pixi7": "diamond.alcatel.apps-image.v1",
+                       "joinet-j13": "diamond.j13.apps-image.v1"}[board],
             "board": board, "mode": mode,
             "layout_policy": "content-sized-readonly-v2" if construction else "legacy-full-slot-v1",
             "construction": construction,
@@ -299,7 +304,9 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
             "source_metadata_unchanged": True, "e2fsck": "passed",
             "mke2fs_version": version,
             "measurement_scope": "This actual staged tree and ext4 image; no browser size or performance comparison.",
-            "compatibility": ("Capture-bound Alcatel system image; read-only apps runtime, no J36 signed-update format."
+            "compatibility": ("Read-only J13 Linux 3.4 loop image in the data filesystem."
+                              if board == "joinet-j13" else
+                              "Capture-bound Alcatel system image; read-only apps runtime, no J36 signed-update format."
                               if board == "alcatel-pixi7" else
                               "Compact signed updates require the new verifier; raw writes retain the stock partition geometry."
                               if mode == "compact" else "Full-size image for the original J36CTW01 verifier."),

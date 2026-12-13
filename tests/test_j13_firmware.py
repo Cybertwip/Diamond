@@ -47,7 +47,7 @@ class RamdiskTests(unittest.TestCase):
         self.out = self.root / "output/initramfs.cpio.gz"
         box = "\0" + "\0".join(ramdisk.APPLETS) + "\0"
         (self.stage / "busybox").write_bytes(executable(box.encode()))
-        (self.stage / "diamond-target").write_bytes(executable(b"joinet-j13 watch-radio watch-touch"))
+        (self.stage / "diamond-target").write_bytes(executable(b"joinet-j13 watch-radio watch-touch mount-apps"))
         app = executable(b"Joinet J13")
         (self.stage / "dashboard").write_bytes(app)
         (self.stage / "dashboard.json").write_text(json.dumps({
@@ -89,6 +89,45 @@ class RamdiskTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stock boot"):
             ramdisk.stock_drivers(self.root)
 
+    def test_optional_apps_image_is_pinned_and_stays_external(self):
+        path = self.root / "apps.img"
+        data = bytearray(4096)
+        data[1080:1082] = b"\x53\xef"
+        path.write_bytes(data)
+        digest = ramdisk.digest(data)
+        self.assertEqual(ramdisk.apps_pin(path), (digest, len(data)))
+        with self.assertRaisesRegex(ValueError, "requires the verified stock"):
+            ramdisk.build(self.stage, self.out, apps=path)
+        stock = self.root / "stock"
+        with mock.patch.object(ramdisk, "stock_drivers", return_value={}) as modules:
+            receipt = ramdisk.build(self.stage, self.out, stock=stock, apps=path)
+            modules.assert_called_once_with(stock, with_apps=True)
+            self.assertEqual(receipt["apps_sha256"], digest)
+            self.assertEqual(receipt["apps_size_bytes"], len(data))
+            self.assertEqual(receipt["apps_path"], "/data/diamond/diamond-apps.img")
+            files = receipt["files"]
+            self.assertIn("sbin/diamond-app", files)
+            self.assertEqual(files["etc/j13-apps"], ramdisk.digest(f"{digest}\n4096\n".encode()))
+            self.assertFalse(any(name.endswith(".img") for name in files))
+            offline = ramdisk.build(self.stage, self.out, stock=stock)
+            modules.assert_called_with(stock, with_apps=False)
+            self.assertNotIn("apps_path", offline)
+            self.assertNotIn("etc/j13-apps", offline["files"])
+            self.assertNotIn("sbin/diamond-app", offline["files"])
+
+    def test_apps_rejects_aliases_and_wrong_format(self):
+        image = self.root / "image"
+        for data in (b"", b"ANDROID!" + bytes(4088), b"x" * 4095):
+            image.write_bytes(data)
+            with self.assertRaises(ValueError):
+                ramdisk.apps_pin(image)
+        link = self.root / "app-link"
+        link.symlink_to(image)
+        with self.assertRaises(ValueError):
+            ramdisk.apps_pin(link)
+        with self.assertRaisesRegex(ValueError, "aliases"):
+            ramdisk.build(self.stage, image, stock=self.root / "stock", apps=image)
+
     def test_pinned_stock_modules_order_parameters_and_tampering(self):
         stock = self.root / "stock"
         modules = stock / "misc/modules"
@@ -129,8 +168,11 @@ class RamdiskTests(unittest.TestCase):
                          "camera_gc0309.ko", "wlan_8703bs.ko"} <= names)
         self.assertFalse(names & {"mmc_block.ko", "miscinfos.ko", "g_android.ko", "adfu_udc.ko"})
         self.assertFalse(any("nand" in name for name in names))
+        self.assertEqual([m["file"] for m in profile["apps_storage"]], [
+            "nandcore.ko", "virnand.ko", "nandunit.ko", "nandreq.ko", "nanddisk.ko"])
         init = J13 / "runtime/init"
         subprocess.run(["sh", "-n", init], check=True)
+        subprocess.run(["sh", "-n", J13 / "runtime/diamond-app"], check=True)
         text = init.read_text()
         self.assertLess(text.index("/proc/version"), text.index("insmod"))
         self.assertNotIn("/dev/act", text)

@@ -46,14 +46,7 @@ func touchAxes(s string) (axes, error) {
 }
 
 func checkTouchBus(root fs.FS) error {
-	var gs702c bool
-	for _, line := range strings.Split(attribute(root, "proc/cpuinfo"), "\n") {
-		key, value, ok := strings.Cut(line, ":")
-		if ok && strings.TrimSpace(key) == "Hardware" && strings.TrimSpace(value) == "gs702c" {
-			gs702c = true
-		}
-	}
-	if !gs702c || attribute(root, "sys/bus/i2c/devices/i2c-1/name") == "" {
+	if !isGS702C(root) || attribute(root, "sys/bus/i2c/devices/i2c-1/name") == "" {
 		return errors.New("missing GS702C board or touchscreen adapter")
 	}
 	if _, err := fs.Stat(root, "sys/bus/i2c/devices/1-0040"); !errors.Is(err, fs.ErrNotExist) {

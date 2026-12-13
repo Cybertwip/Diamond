@@ -413,11 +413,11 @@ def require_arm_elf(path: Path, *, static=False):
             raise ValueError(f"Application supervisor must be statically linked: {path}")
 
 
-def compile_helpers(sdk: Path, destination: Path, cross_compile: str, *, arm64=False):
+def compile_helpers(sdk: Path, destination: Path, cross_compile: str, *, arm64=False, cpu="-mcpu=cortex-a53"):
     destination.mkdir(parents=True, exist_ok=True)
     common = [cross_compile + "gcc", "--sysroot=" + str(sdk), "-Os", "-std=c11",
               "-Wall", "-Wextra", "-Werror", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2",
-              "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard"]
+              cpu, "-mfpu=neon-vfpv4", "-mfloat-abi=hard"]
     supervisor = destination / "diamond-app-supervisor"
     helper = destination / "diamond-app-input"
     run([*common, *(["-DDIAMOND_BOX64"] if arm64 else []), "-static", HERE / "runtime/app-supervisor.c", "-o", supervisor])
@@ -465,13 +465,13 @@ def compile_gpu_renderer(sdk: Path, destination: Path, cross_compile: str):
     return output
 
 
-def compile_media_players(sdk: Path, destination: Path, cross_compile: str):
+def compile_media_players(sdk: Path, destination: Path, cross_compile: str, *, cpu="-mcpu=cortex-a53"):
     """Reuse the J36 decoders and adaptive controls, not its board services."""
     tools = HERE.parent / "j36-ultra/tools"
     include, libraries = sdk / "usr/include", sdk / "usr/lib" / TRIPLET
     common = [cross_compile + "gcc", "--sysroot=" + str(sdk), "-O2",
               "-Wall", "-Wextra", "-Werror", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2",
-              "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard",
+              cpu, "-mfpu=neon-vfpv4", "-mfloat-abi=hard",
               "-I" + str(include / "SDL2"), "-I" + str(include / TRIPLET), "-I" + str(include / "freetype2"),
               "-L" + str(libraries), "-Wl,-rpath-link," + str(libraries)]
     for source, name, deps in (
@@ -620,7 +620,7 @@ def stage_xcloud_source(cache, fast_dev):
     return source
 
 
-def build_xcloud(work: Path, sdk: Path, cross_compile: str, jobs: int):
+def build_xcloud(work: Path, sdk: Path, cross_compile: str, jobs: int, *, cpu="-mcpu=cortex-a53"):
     """Reuse J36's checked portable Glow/FFmpeg source adaptations, not its HW."""
     fast_dev = openxcloud_fast_dev()
     # Keep the distribution compiler cache independent of development builds.
@@ -643,11 +643,11 @@ def build_xcloud(work: Path, sdk: Path, cross_compile: str, jobs: int):
         "CC_armv7_unknown_linux_gnueabihf": cross_compile + "gcc",
         "CXX_armv7_unknown_linux_gnueabihf": cross_compile + "g++",
         "AR_armv7_unknown_linux_gnueabihf": cross_compile + "ar",
-        "CFLAGS_armv7_unknown_linux_gnueabihf": f"--sysroot={sdk} -mcpu=cortex-a53 -mfpu=neon-vfpv4",
-        "CXXFLAGS_armv7_unknown_linux_gnueabihf": f"--sysroot={sdk} -mcpu=cortex-a53 -mfpu=neon-vfpv4",
+        "CFLAGS_armv7_unknown_linux_gnueabihf": f"--sysroot={sdk} {cpu} -mfpu=neon-vfpv4",
+        "CXXFLAGS_armv7_unknown_linux_gnueabihf": f"--sysroot={sdk} {cpu} -mfpu=neon-vfpv4",
         "PKG_CONFIG_SYSROOT_DIR_armv7_unknown_linux_gnueabihf": str(sdk),
         "PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabihf": f"{sdk}/usr/lib/{TRIPLET}/pkgconfig:{sdk}/usr/share/pkgconfig",
-        "BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf": f"--target={TARGET} -mcpu=cortex-a53 -mfpu=neon-vfpv4 --sysroot={sdk} -I{sdk}/usr/include -I{sdk}/usr/include/{TRIPLET} -include{sdk}/usr/include/vulkan/vulkan.h",
+        "BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf": f"--target={TARGET} {cpu} -mfpu=neon-vfpv4 --sysroot={sdk} -I{sdk}/usr/include -I{sdk}/usr/include/{TRIPLET} -include{sdk}/usr/include/vulkan/vulkan.h",
         "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS": f"-C link-arg=--sysroot={sdk} -L native={sdk}/usr/lib/{TRIPLET} -C link-arg=-Wl,-rpath-link,{sdk}/usr/lib/{TRIPLET}",
     })
     if fast_dev:
@@ -742,9 +742,9 @@ def stage_arm64_libraries(root, work):
     return records
 
 
-def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture=32):
+def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture=32, pixi=True):
     normalize_links(root)
-    wcnss_image = validated_wcnss_image(root)
+    wcnss_image = validated_wcnss_image(root) if pixi else None
     box = root / "usr/bin" / box_runtime.TARGETS[architecture].name
     box_runtime.require_elf(box, architecture)
     if architecture == 64:
@@ -755,6 +755,8 @@ def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture
         if f"Requesting program interpreter: /lib/{AARCH64_LOADER}]" not in program:
             raise RuntimeError("Box64 requires the staged AArch64 interpreter")
     for name in REQUIRED_ELF:
+        if not pixi and name in ("usr/bin/diamond-gpu-render", "usr/bin/diamond-usb-debug"):
+            continue
         require_arm_elf(root / name, static=name == "usr/bin/7zz")
     for name in ("phone.py", "network.py", "alice.py", "notifications.py", "wifi_service.py", "services.py", "device_api.py", "touchui.py", "comms_ui.py", "audio.py", "dhcp-hook.sh",
                  "sim_contacts.py", "sim_uim.py", "sim_prepare.py", "sim_records.py", "contact_transfer.py", "contact_ui.py",
@@ -814,7 +816,11 @@ def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture
 
 
 def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jobs=None,
-                              architecture=32, box_compiler=None):
+                              architecture=32, box_compiler=None, board="alcatel-pixi7"):
+    if board not in ("alcatel-pixi7", "joinet-j13") or (board == "joinet-j13" and architecture != 32):
+        raise ValueError("Unsupported tablet runtime architecture")
+    pixi = board == "alcatel-pixi7"
+    cpu = "-mcpu=cortex-a53" if pixi else "-march=armv7-a"
     profile = box_runtime.TARGETS[architecture]
     arm64 = architecture == 64
     if jobs is None:
@@ -841,11 +847,11 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
             extract_packages(sdk_archives, sdk)
             normalize_links(sdk, remove_dangling=True)
             (sdk / ".diamond-sdk").write_text(marker)
-        supervisor, helper = compile_helpers(sdk, work / "bin", cross_compile, arm64=arm64)
-        gpu_renderer = compile_gpu_renderer(sdk, work / "bin", cross_compile)
-        xcloud, xcloud_report = build_xcloud(work, sdk, cross_compile, jobs)
+        supervisor, helper = compile_helpers(sdk, work / "bin", cross_compile, arm64=arm64, cpu=cpu)
+        gpu_renderer = compile_gpu_renderer(sdk, work / "bin", cross_compile) if pixi else None
+        xcloud, xcloud_report = build_xcloud(work, sdk, cross_compile, jobs, cpu=cpu)
         prepare_runtime(root, packages)
-        usb_debug = compile_usb_debug(sdk, root, cross_compile, arm64=arm64)
+        usb_debug = compile_usb_debug(sdk, root, cross_compile, arm64=arm64) if pixi else None
         # Stage the same pinned stand-alone ARMhf executable as J36. This
         # private app root will be part of the sealed ext4 image, not initramfs.
         sevenzip_notices = root / "opt/diamond/licenses/7zip"
@@ -853,12 +859,15 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
              "--cache", shared / "sevenzip", "--bin-dir", root / "usr/bin",
              "--notice-dir", sevenzip_notices])
         sevenzip_report = json.loads((sevenzip_notices / "UPSTREAM.json").read_text())
-        compile_media_players(sdk, root / "usr/bin", cross_compile)
+        compile_media_players(sdk, root / "usr/bin", cross_compile, cpu=cpu)
         shutil.copyfile(helper, root / "usr/bin/diamond-app-input")
         shutil.copyfile(xcloud, root / "usr/bin/openxcloud")
-        shutil.copyfile(gpu_renderer, root / "usr/bin/diamond-gpu-render")
-        gpu_firmware = prepare_gpu_firmware(root, work, include_wcnss=True)
-        for name in ("usr/bin/diamond-app-input", "usr/bin/openxcloud", "usr/bin/diamond-gpu-render"):
+        gpu_firmware = None
+        if pixi:
+            shutil.copyfile(gpu_renderer, root / "usr/bin/diamond-gpu-render")
+            (root / "usr/bin/diamond-gpu-render").chmod(0o755)
+            gpu_firmware = prepare_gpu_firmware(root, work, include_wcnss=True)
+        for name in ("usr/bin/diamond-app-input", "usr/bin/openxcloud"):
             (root / name).chmod(0o755)
         native64 = stage_arm64_libraries(root, shared) if arm64 else []
         run(["python3", HERE.parent / "common/box_runtime.py", "--architecture", str(architecture),
@@ -873,36 +882,38 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         shutil.copyfile(REPO / "apps" / profile.name / "LICENSE", notices / "LICENSE")
         run(["python3", HERE.parent / "common/build-android-runtime.py",
              "--work", shared / "android-build", "--output", root, "--jobs", str(jobs)])
-        # The Qualcomm UDC uses the same GIP/HID encoder as the J36. Build
-        # statically so the USB supervisor can run it outside the apps chroot.
-        pad = root / "usr/bin/diamond-gamepad-usb"
-        run([cross_compile + "gcc", "-Os", "-Wall", "-Wextra", "-static", "-pthread",
-             "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard",
-             '-DFFS_PARENT="/run/diamond-usb"', HERE.parent / "j36-ultra/tools/gamepad-usb.c", "-o", pad])
-        require_arm_elf(pad, static=True)
-        # A tiny compressed, preformatted PUBLIC transfer image. Never format
-        # an SD card, userdata partition, or an existing user's transfer image.
-        template = root / "usr/share/diamond/usb-share.img.gz"
-        template.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="usb-share-", dir=work) as usb_tmp:
-            image = Path(usb_tmp) / "share.img"
-            with image.open("wb") as file:
-                file.truncate(128 * 1024 * 1024)
-            run(["mkfs.fat", "-F", "32", "-n", "DIAMOND", image])
-            with template.open("wb") as file:
-                subprocess.run(["gzip", "-n", "-c", image], stdout=file, check=True)
+        if pixi:
+            # The Qualcomm UDC uses the same GIP/HID encoder as the J36. Build
+            # statically so the USB supervisor can run it outside the apps chroot.
+            pad = root / "usr/bin/diamond-gamepad-usb"
+            run([cross_compile + "gcc", "-Os", "-Wall", "-Wextra", "-static", "-pthread",
+                 "-mcpu=cortex-a53", "-mfpu=neon-vfpv4", "-mfloat-abi=hard",
+                 '-DFFS_PARENT="/run/diamond-usb"', HERE.parent / "j36-ultra/tools/gamepad-usb.c", "-o", pad])
+            require_arm_elf(pad, static=True)
+            # A tiny compressed, preformatted PUBLIC transfer image. Never format
+            # an SD card, userdata partition, or an existing user's transfer image.
+            template = root / "usr/share/diamond/usb-share.img.gz"
+            template.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="usb-share-", dir=work) as usb_tmp:
+                image = Path(usb_tmp) / "share.img"
+                with image.open("wb") as file:
+                    file.truncate(128 * 1024 * 1024)
+                run(["mkfs.fat", "-F", "32", "-n", "DIAMOND", image])
+                with template.open("wb") as file:
+                    subprocess.run(["gzip", "-n", "-c", image], stdout=file, check=True)
         camera = root / "opt/diamond/bin/diamond-camera.py"
         camera.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(HERE.parent / "common/diamond-camera.py", camera)
         camera.chmod(0o644)
-        dependencies = validate_runtime(root, staged_wine32=windows and not arm64, jobs=jobs, architecture=architecture)
+        dependencies = validate_runtime(root, staged_wine32=windows and not arm64, jobs=jobs, architecture=architecture, pixi=pixi)
         # Hash the staged binary before publishing the tree renames its path.
-        usb_debug_sha256 = sha256(usb_debug)
+        usb_debug_sha256 = sha256(usb_debug) if pixi else None
         entries, identity = runtime_inventory(root)
         final = work / "root"
         _remove(final)
         root.rename(final)
-    report = {"schema": "diamond.alcatel.application-runtime.v1", "architecture": "arm64+armhf" if arm64 else "armhf",
+    report = {"schema": "diamond.alcatel.application-runtime.v1" if pixi else "diamond.j13.application-runtime.v1",
+              "board": board, "cpu_flag": cpu, "architecture": "arm64+armhf" if arm64 else "armhf",
               "kernel_arch": "arm64" if arm64 else "arm", "arm64_packages": native64,
               "distribution": "Debian trixie + trixie-security", "authenticated_apt": True,
               "apt_trust": archive_keyring()[1],
@@ -912,8 +923,8 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "supervisor_sha256": sha256(supervisor), "input_sha256": sha256(helper), "openxcloud": xcloud_report,
               "display": "private Xvfb/XTest; dashboard composites XWD below its landscape title bar",
               "rendering": "Applications: private Xvfb software bridge. Dashboard/spinner: native Freedreno EGL/GBM/KMS worker, hardware renderer checked at runtime.",
-              "gpu_renderer_sha256": sha256(gpu_renderer), "gpu_firmware": gpu_firmware,
-              "wcnss_firmware": json.loads((final / "opt/diamond/wcnss-firmware.json").read_text()),
+              "gpu_renderer_sha256": sha256(gpu_renderer) if pixi else None, "gpu_firmware": gpu_firmware,
+              "wcnss_firmware": json.loads((final / "opt/diamond/wcnss-firmware.json").read_text()) if pixi else None,
               "applications": ["openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)", "Box64 Apps (Linux i386 and x86-64)" if arm64 else "Box86 Apps (Linux i386)"],
               f"{profile.name}_payload_sha256": sha256(final / "usr/bin" / profile.name),
               "wine32_staged": windows and not arm64, "wow64_staged": windows and arm64,
@@ -932,6 +943,9 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
                                 ("music-player.c", "video-player.c", "media-controls.h", "media-audio.h",
                                  "audio-output.h", "video-scale.h", "video-scanout.h")},
               "hardware_tested": False}
+    if not pixi:
+        report["rendering"] = "J13 act_fb CPU dashboard with private Xvfb software bridge"
+        report["applications"] = [name for name in report["applications"] if name not in ("Phone", "Alice (SMS)")]
     (work / "application-runtime.json").write_text(json.dumps(report, indent=2) + "\n")
     return final, report
 

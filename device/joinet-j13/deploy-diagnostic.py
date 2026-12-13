@@ -331,13 +331,13 @@ def capture_stock(call, destination):
         raise DeploymentError('Choose a new stock capture directory. Existing files were preserved.')
     destination.parent.mkdir(parents=True, exist_ok=True)
     paths = (
-        'misc/boot.img', 'misc/boot_info.xml', 'misc/config.xml', 'misc/bin_cfg.xml',
+        'misc/boot.img', 'misc/boot_pic.bin', 'misc/boot_info.xml', 'misc/config.xml', 'misc/bin_cfg.xml',
         'misc/gpiocfg.xml', 'misc/pinctrl.xml', 'misc/modules', 'lib/modules',
         'init.modules.rc', 'init.extra_modules.rc', 'init.gs702c.rc', 'init.wifi.rc',
         'fstab.gs702c', 'insmod_ctp.sh', 'insmod_camera.sh', 'insmod_gsensor.sh',
         'system/etc/firmware/rtl8703bs',
     )
-    expected = json.loads((HERE / 'device.json').read_text())['boot']['stock_boot_sha256']
+    boot = json.loads((HERE / 'device.json').read_text())['boot']
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix='.j13-') as tmp:
         root = Path(tmp) / 'stock'
         for relative in paths:
@@ -346,8 +346,10 @@ def capture_stock(call, destination):
             call('pull', '/' + relative, str(target))
             if not target.exists() or target.is_symlink():
                 raise DeploymentError(f'Incomplete J13 capture of /{relative}')
-            if relative == 'misc/boot.img' and hashlib.sha256(target.read_bytes()).hexdigest() != expected:
+            if relative == 'misc/boot.img' and hashlib.sha256(target.read_bytes()).hexdigest() != boot['stock_boot_sha256']:
                 raise DeploymentError('Stock boot image differs from the identified J13 build.')
+            if relative == 'misc/boot_pic.bin' and hashlib.sha256(target.read_bytes()).hexdigest() != boot['stock_splash_sha256']:
+                raise DeploymentError('Stock splash differs from the identified J13 build.')
         check_identity(call)
         root.rename(destination)
 

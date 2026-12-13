@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-# RAM-only Actions bring-up. The bootloader/BSP owns the panel, PMIC and buses.
+# The stock Actions kernel owns the panel, PMIC and buses. User state is in RAM.
 [ "$$" -eq 1 ] || exit 1
 export PATH=/sbin:/bin:/opt/diamond/bin HOME=/run
 umask 077
@@ -41,6 +41,31 @@ echo ram > /run/diamond-preferences-ready
 # The dashboard presents directly to act_fb. No separate DRM boot presenter.
 echo not-started > /run/diamond-splash-release
 
+mount_apps() {
+    # Storage is optional and can take time. Let the built-in touch dashboard
+    # start independently. Never start Android or run a filesystem repair.
+    while read -r module; do
+        insmod "$module" || return 1
+    done < /etc/j13-storage-modules
+    for attempt in 1 2 3 4 5; do
+        [ ! -r /sys/class/block/actd/dev ] || break
+        sleep 1
+    done
+    mdev -s
+    /sbin/diamond-target mount-apps
+}
+if [ -f /etc/j13-apps ]; then
+    mkdir -p /run/diamond-data/media
+    echo checking > /run/diamond-apps-state
+    (
+        if mount_apps; then
+            echo ready > /run/diamond-apps-state
+        else
+            echo failed > /run/diamond-apps-state
+            echo 'Apps unavailable. The embedded J13 dashboard remains active.'
+        fi
+    ) > /run/diagnostics/apps.log 2>&1 &
+fi
 /sbin/diamond-target watch-radio &
 if [ -f /etc/j13-touch.axes ]; then
     /sbin/diamond-target watch-touch > /run/diagnostics/touch.log 2>&1 &
