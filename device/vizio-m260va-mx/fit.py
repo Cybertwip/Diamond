@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -37,12 +38,75 @@ def link(folder, pieces):
     symbols = subprocess.check_output(["arm-none-eabi-nm", "--defined-only", folder / "warm.elf"],
                                       text=True).splitlines()
     required = {"mt5387_start", "mt5387_usb_host", "tv_usb_update", "dashboard", "tv_linux_verify",
-                "mt5387_prepare_linux", "tv_linux_jump"}
+                "mt5387_prepare_linux", "tv_linux_jump", "stock_main", "mt5387_boot_display",
+                "dashboard_boot_screen"}
     missing = required.difference(line.split()[-1] for line in symbols if line.strip())
     if missing:
         raise ValueError(f"Missing board functions in warm image: {sorted(missing)}")
     port.run(folder, "arm-none-eabi-objcopy", "-O", "binary", "warm.elf", "warm.raw")
     return (folder / "warm.raw").read_bytes()
+
+
+def check_startup_screen(folder):
+    """Exercise the stock entry with RAM standing in for a powered OSD1.
+
+    The sparse QEMU RAM file covers the register addresses as well as the
+    64 MiB board RAM. All simulated register values are local to the fixture.
+    """
+    ram = folder / "fixture.mem"
+    descriptor, pixels = 0x03800000, 0x03801000
+    with ram.open("wb") as f:
+        f.truncate(513 << 20)
+        for offset, words in (
+                (0x2000d518, [1 << 15 | 1 << 17]), (0x2000d508, [1 << 15]),
+                (0x20021100, [1, descriptor >> 4]),
+                (descriptor, [14 << 28, pixels >> 4, 0, 0, 1366 | 768 << 12 | 342 << 23])):
+            f.seek(offset)
+            f.write(struct.pack("<" + "I"*len(words), *words))
+    cmd = ["qemu-system-arm", "-M", "none,memory-backend=ram", "-cpu", "arm926", "-m", "513M",
+           "-object", "memory-backend-file,id=ram,size=513M,mem-path=fixture.mem,share=on",
+           "-nodefaults", "-display", "none", "-monitor", "none", "-serial", "none",
+           "-device", "loader,file=caller.elf,cpu-num=0",
+           "-device", "loader,file=x935.raw,addr=0xd00000,force-raw=on",
+           "-device", "loader,file=recovered.raw,addr=0x10000,force-raw=on",
+           "-d", "in_asm,cpu", "-dfilter", "0x02000000+4", "-D", "display.trace"]
+    with subprocess.Popen(cmd, cwd=folder) as proc:
+        try:
+            limit = time.monotonic()+20
+            while time.monotonic() < limit and proc.poll() is None:
+                path = folder / "display.trace"
+                if path.exists() and "R00=00000000 R01=ffffffff R02=02500000" in path.read_text():
+                    break
+                time.sleep(.05)
+            else:
+                raise ValueError("Simulated startup display did not reach the zImage")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+    with ram.open("rb") as f:
+        f.seek(0x02500000)
+        tree = f.read(4096)
+        f.seek(pixels)
+        frame = f.read(768*5472)
+    dtb = folder / "display.dtb"
+    dtb.write_bytes(tree[:struct.unpack_from(">I", tree, 4)[0]])
+    for prop, kind, expected in (("status", "s", "okay"), ("reg", "x", f"{pixels:x} {len(frame):x}"),
+                                  ("stride", "i", "5472"), ("format", "s", "a8r8g8b8")):
+        value = subprocess.check_output(["fdtget", "-t", kind, dtb, "/chosen/framebuffer@0", prop],
+                                        text=True).strip()
+        if value != expected:
+            raise ValueError(f"Startup framebuffer {prop} = {value}, expected {expected}")
+    rgb = bytearray()
+    for row in range(768):
+        line = frame[row*5472:(row+1)*5472]
+        if any(line[-8:]) or line[3:-8:4] != b"\xff"*1366:
+            raise ValueError("Invalid startup framebuffer or row padding")
+        cell = bytearray(1366*3)
+        for channel in range(3):
+            cell[channel::3] = line[2-channel:-8:4]
+        rgb.extend(cell)
+    (REPORT / "startup.ppm").write_bytes(b"P6\n1366 768\n255\n"+rgb)
+    print("Simulated stock entry drew the splash and handed the active display to the Linux tree")
 
 
 def check_boot(folder, *, startup=False):
@@ -118,13 +182,15 @@ def main():
         if startup:
             (folder / "x935.raw").write_bytes(stock.decode_loader(data))
             check_boot(folder, startup=True)
+            check_startup_screen(folder)
         report = {"board": HERE.name, "source_sha256": info["sha256"], "project": info["project"],
                   "kernel": meta["linux"], "layout": layout, "load_address": 0x10000,
                   "program_bytes": len(raw), "program_sha256": hashlib.sha256(raw).hexdigest(),
                   "record_sha256": softboot.sha256(candidate), "record_bytes": candidate.stat().st_size,
                   "round_trip": "identical", "usb_envelope": False, "flashable": False,
                   "startup_test": ("X935 config and filename helpers, simulated blx r0, "
-                                   "headless zImage entry" if startup else "unknown loader, skipped"),
+                                   "zImage entry with and without a simulated display" if startup
+                                   else "unknown loader, skipped"),
                   "test": "Diamond warm ABI, 1366x768 simulated display, ARM926 Versatile/PB, PID 1",
                   "note": "Unverified hardware startup and TPV USB envelope. Do not flash."}
         os.replace(candidate, OUTPUT / RECORD)

@@ -150,6 +150,10 @@ class VizioFirmwareTests(unittest.TestCase):
         body = (struct.pack("<4sII", b"cfig", 0, len(config)) + config +
                 struct.pack("<4sII4sI", b"firm", 3, 12, b"iMtK", 0) + b"P935")
         image = bytes(152) + body
+        self.assertEqual(tpv.record_offsets(image),
+                         {"cfig": [152], "firm": [152+tpv.HEADER.size+len(config)]})
+        self.assertEqual(tpv.record_offsets(b"firm\0load\0P935\0iMtK\0"+config), {})
+        self.assertEqual(tpv.record_offsets(image[:-1]), {"cfig": [152]})
         items = list(tpv.records(image, tpv.ENVELOPE_BYTES))
         self.assertEqual(items[1].flags, 3)
         self.assertEqual(items[1].payload(), b"P935")
@@ -193,6 +197,9 @@ class VizioFirmwareTests(unittest.TestCase):
         self.assertEqual(report["usb_loader"]["default_filename"], "upgrade.pkg")
         usb = report["usb_loader"]
         self.assertTrue(usb["startup"]["scan_before_firm"])
+        self.assertEqual(usb["startup"]["authentication"], "HMAC")
+        self.assertEqual(report["distribution_record_offsets"],
+                         {"nor": {}, "decoded_loader": {}, "decoded_firmware": {}})
         self.assertEqual(usb["startup"]["medium_wait_ms"], 5000)
         self.assertEqual(usb["startup"]["search_order"],
                          ["VIZIO_VA19222426_USA_MT5387_ALL_ATSC_*.pkg", "upgrade.pkg"])

@@ -24,12 +24,19 @@ static void serial(const char *text) {
  * startup, package processing, USB hardware or flash device is involved. */
 static int check_discovery(void) {
     uintptr_t (*config)(unsigned) = (void *)0x00d0406b;
+    int (*panel_setting)(unsigned, uint32_t *) = (void *)0x00d0b6f9;
+    const char *(*panel_name)(unsigned) = (void *)0x00d0abc1;
     const char *(*find)(const char *, const char *) = (void *)0x00d05af1;
     int (*family)(const char *) = (void *)0x00d05b33;
     static const char good[64] = "VIZIO_VA19222426_USA_MT5387_ALL_ATSC_TEST.pkg";
     static const char wrong[64] = "VIZIO_VA19222426_USA_MT5366_ALL_ATSC_TEST.pkg";
     static const char short_name[64] = "VIZIO_VA19222426_USA_MT5387_ALL_ATSC.pkg";
-    return config(47) == 1 && config(49) == 0x00d0493c &&
+    uint32_t value;
+    return !panel_setting(97, &value) && value == 1 &&
+           !panel_setting(98, &value) && value == 0x39f &&
+           !panel_setting(112, &value) && value == 0 &&
+           !strcmp(panel_name(130), "PANEL_LG_26_EXN") &&
+           config(47) == 1 && config(49) == 0x00d0493c &&
            !strcmp((const char *)config(49), "upgrade.pkg") &&
            find(good, ".pkg") && !find(good, ".PKG") &&
            family(good) && !family(wrong) && !family(short_name);

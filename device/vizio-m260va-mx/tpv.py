@@ -13,6 +13,38 @@ MEDIA = struct.Struct("<4sI")
 TAG = re.compile(rb"[A-Za-z0-9]{4}")
 
 
+def record_offsets(data):
+    """Find bounded, framed components even when embedded in a larger image.
+
+    A P935 header, a bare storage map or strings in a loader's parser do
+    not identify a distribution record. Check the framing and payload.
+    """
+    matches = {}
+    for match in re.finditer(rb"cfig|load|firm|pqda", data):
+        offset = match.start()
+        start = offset + HEADER.size
+        if start > len(data):
+            continue
+        tag, _, length = HEADER.unpack_from(data, offset)
+        if not length or length > len(data)-start:
+            continue
+        if tag == b"cfig":
+            if not data.startswith(b"START", start) or length > 65536:
+                continue
+            try:
+                storage_map(data[start:start+length])
+            except ValueError:
+                continue
+        else:
+            if length <= MEDIA.size or MEDIA.unpack_from(data, start) != (b"iMtK", 0):
+                continue
+            magic = {b"firm": b"P935", b"pqda": b"PQHD"}.get(tag)
+            if magic and (length < MEDIA.size+4 or not data.startswith(magic, start+MEDIA.size)):
+                continue
+        matches.setdefault(tag.decode("ascii"), []).append(offset)
+    return matches
+
+
 @dataclass(frozen=True)
 class Record:
     tag: bytes

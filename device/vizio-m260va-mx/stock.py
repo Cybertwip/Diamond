@@ -75,6 +75,7 @@ def usb_discovery(boot, main):
             "directory": "/",
             "search_order": [result["filename_prefix"] + "_*.pkg", result["default_filename"]],
             "maximum_file_bytes": 1 << 26,
+            "authentication": "HMAC",
         }
     if hashlib.sha256(main).hexdigest() == VA_MAIN_SHA256:
         # P935 at 0x10000. The callback at 0x15d9c0 checks the wake reason
@@ -217,6 +218,11 @@ def parse_backup(data):
                  "decoded_bytes": len(main), "sha256": hashlib.sha256(component).hexdigest()},
         "picture_settings_offset": PICTURE,
         "usb_loader": usb_discovery(boot, main),
+        "distribution_record_offsets": {
+            "nor": tpv.record_offsets(data),
+            "decoded_loader": tpv.record_offsets(boot),
+            "decoded_firmware": tpv.record_offsets(main),
+        },
         "checksums_verified": ["boot area", "loader LZHS", "P935 payload", "firmware LZHS"],
         "flashable": False,
         "note": "Stock inner firmware only. No USB package or signature has been validated.",
@@ -262,6 +268,7 @@ def compare_reference(path, candidate):
         raise ValueError("TPV reference failed byte-for-byte reconstruction")
     return {
         "file": f"reference/{path.name}", "sha256": digest.hexdigest(),
+        "distribution_record_offsets": tpv.record_offsets(data),
         "record_round_trip": "identical", "tags": tags,
         "candidate_only": [item["tag"] for item in candidate["records"] if item["tag"] not in tags],
         "reference_pqda": mapping.get("pqda"), "candidate_pqda": candidate["storage_map"]["pqda"],
