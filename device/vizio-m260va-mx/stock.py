@@ -84,6 +84,36 @@ def usb_discovery(boot, main):
     return result
 
 
+def panel_profiles(data, boot, main):
+    """Correlate the VA loader's panel IDs, the TV application and PQHD."""
+    if (hashlib.sha256(boot).hexdigest() != VA_LOADER_SHA256 or
+            hashlib.sha256(main).hexdigest() != VA_MAIN_SHA256):
+        return None
+    # At X935 +0xabc0 the name lookup uses a Thumb halfword jump table.
+    # The last four IDs are not in the order of the strings in the BIN.
+    profiles = []
+    for index in (126, 130, 133, 134, 135, 136):
+        jump = struct.unpack_from("<H", boot, 0xabd4+2*index)[0]
+        entry = 0xabd6+2*jump
+        adr = struct.unpack_from("<H", boot, entry)[0]
+        if adr >> 8 != 0xa0:
+            raise ValueError("Unexpected VA panel lookup")
+        start = ((entry+4) & ~3) + 4*(adr & 255)
+        name = boot[start:boot.index(b"\0", start)]
+        first, second = 0x4a6ac+64*index, 0x4b0d14+64*index
+        row = boot[first:first+64]
+        if row != main[second:second+64]:
+            raise ValueError("VA loader and application panel timings disagree")
+        width, height = struct.unpack_from("<HH", row)
+        profiles.append({
+            "index": index, "name": name.decode("ascii"), "width": width, "height": height,
+            "loader_table_offset": first, "main_table_offset": second,
+            "picture_data": name+b"\0" in data[PICTURE:CONFIG],
+        })
+    return {"profiles": profiles, "selected": None,
+            "note": "Compiled choices only. The live panel ID is not established by the NOR backup."}
+
+
 def decode_p935(component, padding=None):
     if len(component) < HEADER_BYTES:
         raise ValueError("Truncated P935 firmware header")
@@ -177,6 +207,7 @@ def parse_backup(data):
         "models_in_firmware": models, "software_version": version,
         "project": identify_project(boot, main),
         "firmware_references": firmware_references(main),
+        "display": panel_profiles(data, boot, main),
         "loader": {"offset": LOADER, "format": "X935", "decoded_bytes": len(boot),
                    "decoded_sha256": hashlib.sha256(boot).hexdigest()},
         "firm": {"offset": FIRM, "format": "P935", "bytes": len(component),

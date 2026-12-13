@@ -197,6 +197,15 @@ class VizioFirmwareTests(unittest.TestCase):
         self.assertEqual(usb["startup"]["search_order"],
                          ["VIZIO_VA19222426_USA_MT5387_ALL_ATSC_*.pkg", "upgrade.pkg"])
         self.assertEqual(usb["running_tv"]["wake_reason"], 61)
+        display = report["display"]
+        self.assertIsNone(display["selected"])
+        self.assertEqual([(panel["index"], panel["name"]) for panel in display["profiles"]], [
+            (126, "PANEL_TPV26_B1L11"), (130, "PANEL_LG_26_EXN"),
+            (133, "PANEL_TPT_260_B2L01"), (134, "PANEL_TPT_260_TWR13"),
+            (135, "PANEL_TPT_260_LEDTWR13"), (136, "PANEL_TPT_260_LEDB2L01")])
+        for panel in display["profiles"]:
+            self.assertEqual((panel["width"], panel["height"]), (1366, 768))
+            self.assertTrue(panel["picture_data"])
         self.assertEqual(component, raw[stock.FIRM:stock.FIRM + report["firm"]["bytes"]])
         self.assertTrue(component.startswith(b"P935"))
         stream = stock.component_records(raw, component)
