@@ -24,15 +24,21 @@ if $boot_only && [[ -n ${J36_BOOT_BIN:-} ]]; then
     init="$J36_BOOT_BIN/init"
     dashboard="$J36_BOOT_BIN/dashboard"
 else
-if command -v cargo >/dev/null && command -v rustup >/dev/null; then
-    rustup target add "$TARGET"
-else
-    # Plain Multipass workers have no login Rust installation. Use the same
-    # pinned Cargo, rustc, rust-lld and ARM musl std as the tablet dashboard.
-    rust_stage="$SHARED_BUILD_CACHE/dashboard-rust"
-    pixi_stage="$SHARED_BUILD_CACHE/../../boards/alcatel-pixi7/runtime/ui-build"
-    if [[ -d "$pixi_stage/toolchain" ]]; then rust_stage="$pixi_stage"; fi
-    rust_bin=$(python3 - "$ROOT/../alcatel-9006w" "$rust_stage" <<'PY'
+    rust_target="$WORK/rust-target"
+    # Keep the dashboard's musl compiler out of the apps worker. OpenXCloud
+    # uses its own pinned Rust release and the GNU hard-float target.
+    (
+        if command -v cargo >/dev/null && command -v rustup >/dev/null; then
+            rustup target add "$TARGET"
+        else
+            # Plain Multipass workers have no login Rust installation. Use the same
+            # pinned Cargo, rustc, rust-lld and ARM musl std as the tablet dashboard.
+            rust_stage="$SHARED_BUILD_CACHE/dashboard-rust"
+            pixi_stage="$SHARED_BUILD_CACHE/../../boards/alcatel-pixi7/runtime/ui-build"
+            if compgen -G "$pixi_stage/toolchain/rust-*/diamond-toolchain.json" >/dev/null; then
+                rust_stage="$pixi_stage"
+            fi
+            rust_bin=$(python3 - "$ROOT/../alcatel-9006w" "$rust_stage" <<'PY'
 import runpy, sys
 from pathlib import Path
 
@@ -41,26 +47,27 @@ dashboard = runpy.run_path(str(Path(sys.argv[1]) / "build-diamond-ui.py"))
 cargo, _ = dashboard["prepare_toolchain"](Path(sys.argv[2]))
 print(cargo.parent)
 PY
+            )
+            # A cold install also prints download and installer progress.
+            rust_bin=${rust_bin##*$'\n'}
+            [[ -x "$rust_bin/cargo" && -x "$rust_bin/rustc" ]] || exit 1
+            export PATH="$rust_bin:$PATH" RUSTC="$rust_bin/rustc"
+            export CARGO_HOME="$rust_stage/cargo-home"
+        fi
+        export CARGO_TARGET_DIR="$rust_target"
+        export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld
+        # Resolve only the committed lockfile; download missing dependencies once.
+        fetch_args=(--manifest-path "$ROOT/rust/Cargo.toml" --target "$TARGET" --locked)
+        if ! cargo fetch "${fetch_args[@]}" --offline >/dev/null 2>&1; then
+            echo "Dashboard Cargo cache probe did not succeed; fetching locked crates."
+            cargo fetch "${fetch_args[@]}"
+        fi
+        cargo_args=("${fetch_args[@]}" --offline)
+        cargo build "${cargo_args[@]}" --profile boot-init --bin init
+        cargo build "${cargo_args[@]}" --release --bin dashboard
     )
-    # A cold install also prints download and installer progress.
-    rust_bin=${rust_bin##*$'\n'}
-    [[ -x "$rust_bin/cargo" && -x "$rust_bin/rustc" ]] || exit 1
-    export PATH="$rust_bin:$PATH" RUSTC="$rust_bin/rustc"
-    export CARGO_HOME="$rust_stage/cargo-home"
-fi
-export CARGO_TARGET_DIR="$WORK/rust-target"
-export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld
-# Resolve only the committed lockfile; download missing dependencies once.
-fetch_args=(--manifest-path "$ROOT/rust/Cargo.toml" --target "$TARGET" --locked)
-if ! cargo fetch "${fetch_args[@]}" --offline >/dev/null 2>&1; then
-    echo "Dashboard Cargo cache probe did not succeed; fetching locked crates."
-    cargo fetch "${fetch_args[@]}"
-fi
-cargo_args=("${fetch_args[@]}" --offline)
-cargo build "${cargo_args[@]}" --profile boot-init --bin init
-cargo build "${cargo_args[@]}" --release --bin dashboard
-init="$CARGO_TARGET_DIR/$TARGET/boot-init/init"
-dashboard="$CARGO_TARGET_DIR/$TARGET/release/dashboard"
+    init="$rust_target/$TARGET/boot-init/init"
+    dashboard="$rust_target/$TARGET/release/dashboard"
 fi
 for file in "$init" "$dashboard"; do
     readelf -h "$file" | grep -q 'Machine:.*ARM'
