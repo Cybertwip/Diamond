@@ -41,10 +41,12 @@ def function(source, name):
 
 
 def shader(source, kind):
-    match = re.search(r'shader\(GL_' + kind + r'_SHADER,\s*("(?:[^"\\]|\\.)*")', source)
+    # The J13 worker uses adjacent C string literals for the shader body.
+    literal = r'"(?:[^"\\]|\\.)*"'
+    match = re.search(r'(?:shader\(|attach\(p,)GL_' + kind + r'_SHADER,((?:\s*' + literal + r')+)', source)
     if not match:
         raise ValueError("production shader not found")
-    return json.loads(match[1]).encode()
+    return "".join(json.loads(part) for part in re.findall(literal, match[1])).encode()
 
 
 class GLES:
@@ -87,6 +89,7 @@ class GLES:
             "glUseProgram": (None, [C.c_uint]),
             "glGetUniformLocation": (C.c_int, [C.c_uint, C.c_char_p]),
             "glUniform1i": (None, [C.c_int, C.c_int]),
+            "glUniform2f": (None, [C.c_int, C.c_float, C.c_float]),
             "glGenTextures": (None, [C.c_int, C.POINTER(C.c_uint)]),
             "glActiveTexture": (None, [C.c_uint]), "glBindTexture": (None, [C.c_uint, C.c_uint]),
             "glTexParameteri": (None, [C.c_uint, C.c_uint, C.c_int]),
@@ -133,6 +136,7 @@ class GLES:
             raise AssertionError("production shader program failed to link")
         self.g.glUseProgram(p)
         self.g.glUniform1i(self.g.glGetUniformLocation(p, b"turn"), 1)
+        self.g.glUniform2f(self.g.glGetUniformLocation(p, b"flip"), 1., -1.)
         for unit, uniform, width, height, fmt, pixels in [
             (0, b"glyphs", 4, 4, 0x1906, bytes([128]) * 16),
             (1, b"artwork", 256, 384, 0x1908, artwork_atlas()),
@@ -176,7 +180,16 @@ class GLES:
 
 
 class AliceRenderer(unittest.TestCase):
-    def test_real_gles_font_flat_and_colored_texture_pixels_on_both_boards(self):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg unavailable")
+    def test_neogeo_matches_original_launcher_icon(self):
+        pixels = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-nostdin", "-i", ROOT / "apps/neogeo/art/logo.ico",
+            "-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1",
+        ])
+        self.assertEqual(hashlib.sha256(pixels).digest(),
+                         hashlib.sha256((J36 / "assets/ui/neogeo-icon.rgba").read_bytes()).digest())
+
+    def test_real_gles_font_flat_and_colored_texture_pixels_on_all_boards(self):
         try:
             gl = GLES()
         except (OSError, RuntimeError) as error:
@@ -187,7 +200,8 @@ class AliceRenderer(unittest.TestCase):
             samples = [next(i for i in range(0, len(rgba), 4) if 60 < rgba[i+3] < 190),
                        next(i for i in range(0, len(rgba), 4) if rgba[i+3] > 250), 0]
             neo = (J36 / "assets/ui/neogeo-icon.rgba").read_bytes()
-            for path in [J36 / "tools/mali-render.c", ROOT / "device/alcatel-9006w/runtime/gpu-render.c"]:
+            for path in [J36 / "tools/mali-render.c", ROOT / "device/alcatel-9006w/runtime/gpu-render.c",
+                         ROOT / "device/joinet-j13/runtime/pvr-render.c"]:
                 with self.subTest(board=path.parent.parent.name):
                     source = path.read_text()
                     gl.program(shader(source, "VERTEX"), shader(source, "FRAGMENT"))

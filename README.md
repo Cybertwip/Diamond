@@ -13,7 +13,7 @@ Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard 
 
 | Games | NeoGeo |
 | :---: | :---: |
-| ![Games controller turning in the carousel](docs/images/dashboard-loops/games.webp) | ![NeoGeo coin turning in the carousel](docs/images/dashboard-loops/neogeo.webp) |
+| ![Games controller turning in the carousel](docs/images/dashboard-loops/games.webp) | ![NeoGeo logo turning in the carousel](docs/images/dashboard-loops/neogeo.webp) |
 | **Media** | **Books** |
 | ![Media headset turning in the carousel](docs/images/dashboard-loops/media.webp) | ![Leather-bound book turning in the carousel](docs/images/dashboard-loops/books.webp) |
 | **Storage** | **Settings** |
