@@ -16,6 +16,8 @@ python3 device/alcatel-9006w/prepare-busybox.py --arch arm --output "$ALCATEL_BU
 
 case "$BOARD" in
   joinet-j13)
+    export J13_STOCK="$RUNNER_TEMP/j13-stock"
+    python3 device/joinet-j13/ci-inputs.py restore device/joinet-j13/kernel/stock-inputs.zip --stock "$J13_STOCK"
     export J13_PVR=1 J13_PVR_INCLUDE="$RUNNER_TEMP/pvr-include"
     mkdir "$J13_PVR_INCLUDE"
     ln -s /usr/include/{EGL,GLES2,KHR} /usr/arm-linux-gnueabihf/include/{asm,asm-generic,linux} "$J13_PVR_INCLUDE/"

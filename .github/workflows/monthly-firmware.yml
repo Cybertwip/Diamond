@@ -44,7 +44,6 @@ jobs:
     with:
       source_sha: ${{ needs.revision.outputs.sha }}
     secrets:
-      J13_STOCK_URL: ${{ secrets.J13_STOCK_URL }}
       DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
 
   release:

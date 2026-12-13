@@ -12,12 +12,12 @@ on:
     secrets:
       DIAMOND_UPDATE_KEY:
         required: true
-      J13_STOCK_URL:
-        required: false
   push:
     branches: [master, ci/nightly-firmware, 'ci/nightly-firmware-*', ci/arm64-runner-parallelism]
     paths:
       - .github/workflows/nightly-firmware.yml
+      - .github/workflows/firmware-apps.yml
+      - .github/workflows/firmware-board.yml
       - '.github/scripts/**'
       - Makefile
       - build-device.sh
@@ -34,127 +34,79 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' && github.ref_name == 'master' }}
 
 jobs:
-  apps:
-    name: Apps ARM${{ matrix.bits }}
+  joinet-j13-inputs:
+    name: Joinet J13 ARM32 inputs
     if: toJSON(github.event.repository.private) == 'false'
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    strategy:
-      fail-fast: false
-      matrix:
-        bits: [32, 64]
-    env:
-      ARCHITECTURE: ${{ matrix.bits }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
-          submodules: recursive
-      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
-        with:
-          go-version-file: tools/go.mod
-          cache: false
-      - run: bash .github/scripts/prepare-firmware-runner.sh apps "$ARCHITECTURE"
-      - name: Build one sealed filesystem and its boot helpers
-        run: |
-          set -euo pipefail
-          export DIAMOND_JOBS="$(nproc)"
-          output="$RUNNER_TEMP/apps"
-          make -j"$DIAMOND_JOBS" apps ARCHITECTURE="$ARCHITECTURE" APPS_BUNDLE="$output"
-          bash .github/scripts/build-firmware-busybox.sh "$output/busybox"
-          # The helper is added after the initial apps receipt is sealed.
-          # Verify that receipt before including the new directory in the inventory.
-          python3 - "$output" <<'PY'
-          from pathlib import Path
-          import sys
-          sys.path.insert(0, "device/common")
-          import release_package
-          directory = Path(sys.argv[1])
-          release_package.verify_checksums(directory, complete=False)
-          release_package.write_checksums(directory)
-          PY
-      - name: Sign the shared apps update when configured
-        if: github.event.repository.fork == false && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-        env:
-          DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
-        run: bash .github/scripts/sign-firmware-update.sh apps "$RUNNER_TEMP/apps" "$ARCHITECTURE"
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
-        with:
-          name: apps-arm${{ matrix.bits }}
-          path: ${{ runner.temp }}/apps/
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 1
+          sparse-checkout: |
+            device/joinet-j13
+            device/alcatel-9006w
+            tests
+      - name: Verify the bundled kernel, modules and PowerVR files
+        run: python3 -m unittest discover -s tests -p test_j13_ci_inputs.py -v
 
-  board:
-    needs: apps
-    # A failure of the experimental ARM64 build must not block ARM32.
-    if: "!cancelled() && toJSON(github.event.repository.private) == 'false'"
-    name: ${{ matrix.board }} ARM${{ matrix.bits }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 355
+  apps-arm32:
+    name: Apps ARM32
+    if: toJSON(github.event.repository.private) == 'false'
+    uses: ./.github/workflows/firmware-apps.yml
+    with:
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      bits: 32
+    secrets:
+      DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
+
+  apps-arm64:
+    name: Apps ARM64
+    if: toJSON(github.event.repository.private) == 'false'
+    uses: ./.github/workflows/firmware-apps.yml
+    with:
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      bits: 64
+    secrets:
+      DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
+
+  joinet-j13-arm32:
+    name: Joinet J13 ARM32
+    needs: [joinet-j13-inputs, apps-arm32]
+    uses: ./.github/workflows/firmware-board.yml
+    with:
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      board: joinet-j13
+      bits: 32
+    secrets:
+      DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
+
+  boards-arm32:
+    name: ${{ matrix.board }} ARM32
+    needs: apps-arm32
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {board: j36-ultra, bits: 32, arch: arm}
-          - {board: alcatel-pixi7, bits: 32, arch: arm}
-          - {board: alcatel-pixi7, bits: 64, arch: arm64}
-          - {board: joinet-j13, bits: 32, arch: arm}
-    env:
-      BOARD: ${{ matrix.board }}
-      ARCHITECTURE: ${{ matrix.bits }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ inputs.source_sha || github.sha }}
-          persist-credentials: false
-          submodules: recursive
-      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
-        with:
-          go-version-file: tools/go.mod
-          cache: false
-      - name: Restore the pinned J13 kernel and driver files
-        if: matrix.board == 'joinet-j13'
-        env:
-          J13_STOCK_URL: ${{ secrets.J13_STOCK_URL || vars.J13_STOCK_URL }}
-          J13_STOCK_SHA256: ${{ vars.J13_STOCK_SHA256 }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$J13_STOCK_URL" || ! "$J13_STOCK_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo '::error::Configure J13_STOCK_URL and J13_STOCK_SHA256 as described in docs/nightly-firmware.md'
-            exit 1
-          fi
-          archive="$RUNNER_TEMP/j13-inputs.zip"
-          curl --proto '=https' --fail --silent --show-error --location --retry 3 --output "$archive" "$J13_STOCK_URL"
-          printf '%s  %s\n' "$J13_STOCK_SHA256" "$archive" | sha256sum -c -
-          python3 device/joinet-j13/ci-inputs.py restore "$archive" --stock build/stage/joinet-j13/stock
-      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
-        with:
-          name: apps-arm${{ matrix.bits }}
-          path: ${{ runner.temp }}/apps
-      - run: bash .github/scripts/prepare-firmware-runner.sh "$BOARD" "$ARCHITECTURE"
-      - name: Assemble boot and splash with the matching apps receipt
-        run: |
-          set -euo pipefail
-          export DIAMOND_PREBUILT_APPS="$RUNNER_TEMP/apps"
-          log="$RUNNER_TEMP/firmware.log"
-          status=0
-          bash .github/scripts/build-firmware-board.sh 2>&1 | tee "$log" || status=$?
-          python3 .github/scripts/summarize-firmware-build.py "$log" "$status" "$GITHUB_STEP_SUMMARY" || true
-          exit "$status"
-      - name: Sign the board update when configured
-        if: github.event.repository.fork == false && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-        env:
-          DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
-        run: bash .github/scripts/sign-firmware-update.sh boot "build/package/${{ matrix.arch }}/$BOARD" "$ARCHITECTURE" "$BOARD"
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
-        with:
-          name: boot-${{ matrix.board }}-arm${{ matrix.bits }}
-          path: build/package/${{ matrix.arch }}/${{ matrix.board }}/
-          if-no-files-found: error
-          retention-days: 1
+        board: [j36-ultra, alcatel-pixi7]
+    uses: ./.github/workflows/firmware-board.yml
+    with:
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      board: ${{ matrix.board }}
+      bits: 32
+    secrets:
+      DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
+
+  alcatel-pixi7-arm64:
+    name: alcatel-pixi7 ARM64
+    needs: apps-arm64
+    uses: ./.github/workflows/firmware-board.yml
+    with:
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      board: alcatel-pixi7
+      bits: 64
+    secrets:
+      DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
 
   tools:
     if: toJSON(github.event.repository.private) == 'false'

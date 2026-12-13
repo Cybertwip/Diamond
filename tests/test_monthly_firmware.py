@@ -78,10 +78,20 @@ class MonthlySelection(unittest.TestCase):
             monthly.plan()
         self.assertEqual(api.call_count, 2)
 
-    def test_scheduled_release_uses_all_three_matrices_at_the_same_sha(self):
+    def test_scheduled_release_uses_the_cutoff_sha_for_every_build(self):
         nightly = (ROOT / ".github/workflows/nightly-firmware.yml").read_text()
         workflow = (ROOT / ".github/workflows/monthly-firmware.yml").read_text()
-        self.assertEqual(nightly.count("ref: " + "$" + "{{ inputs.source_sha || github.sha }}"), 3)
+        revision = "$" + "{{ inputs.source_sha || github.sha }}"
+        self.assertEqual(nightly.count("ref: " + revision), 2)
+        self.assertEqual(nightly.count("source_sha: " + revision), 5)
+        for component in ("apps", "board"):
+            called = (ROOT / f".github/workflows/firmware-{component}.yml").read_text()
+            self.assertIn("ref: " + "$" + "{{ inputs.source_sha }}", called)
+        j13 = nightly.split("\n  joinet-j13-arm32:\n")[1].split("\n\n")[0]
+        self.assertIn("needs: [joinet-j13-inputs, apps-arm32]", j13)
+        self.assertIn("board: joinet-j13", j13)
+        self.assertIn("bits: 32", j13)
+        self.assertNotIn("J13_STOCK_URL", nightly + workflow)
         self.assertIn("uses: ./.github/workflows/nightly-firmware.yml", workflow)
         self.assertIn("26-28 * *", workflow)
         self.assertNotIn("workflow_dispatch:", workflow)
