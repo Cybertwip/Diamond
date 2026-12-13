@@ -104,7 +104,7 @@ func TestReleaseTargets(t *testing.T) {
 		target, format string
 		ok             bool
 	}{
-		{"windows", "exe", true}, {"windows", "msi", true}, {"windows", "cti", false}, {"android", "apk", true},
+		{"windows", "exe", false}, {"windows", "msi", true}, {"windows", "cti", false}, {"android", "apk", true},
 		{"android", "cti", false}, {"virtua-arm32", "cti", true}, {"virtua-arm64", "cti", true}, {"virtua-arm32", "apk", false}, {"macos", "cti", false},
 	} {
 		if validFormat(tt.target, tt.format) != tt.ok {

@@ -158,7 +158,7 @@ func runtimeArch() string {
 	return "arm32"
 }
 func validFormat(t, f string) bool {
-	return t == "windows" && (f == "msi" || f == "exe") || t == "android" && f == "apk" || (t == "virtua-arm32" || t == "virtua-arm64") && f == "cti"
+	return t == "windows" && f == "msi" || t == "android" && f == "apk" || (t == "virtua-arm32" || t == "virtua-arm64") && f == "cti"
 }
 func (s *appState) refresh() {
 	if s.loading {

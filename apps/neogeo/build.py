@@ -54,8 +54,12 @@ def windows(target, tmp):
     shutil.copytree(HERE, source, ignore=shutil.ignore_patterns("preview", "__pycache__"))
     (source / "icon.rc").write_text('1 ICON "art/logo.ico"\n')
     run("x86_64-w64-mingw32-windres", "icon.rc", "-o", "icon_windows_amd64.syso", cwd=source)
-    go(target / "hub/NeoGeo.exe", "windows", "amd64", source=source, flags="-H=windowsgui -extldflags=-static",
+    go(source / "NeoGeo.exe", "windows", "amd64", source=source, flags="-H=windowsgui -extldflags=-static",
        cc="x86_64-w64-mingw32-gcc")
+    hub = target / "hub"
+    hub.mkdir()
+    run("wixl", "-a", "x64", "-D", "Version=" + VERSION, "-o", hub / "NeoGeo.msi",
+        "NeoGeo.wxs", cwd=source)
 
 
 def android(target, tmp):

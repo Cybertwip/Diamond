@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="NeoGeo" Language="1033" Version="$(var.Version)"
+           Manufacturer="Cybertwip" UpgradeCode="2FF27A3F-662C-4491-8ACE-07EF95FF0F39">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of NeoGeo is installed."/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Icon Id="NeoGeo.ico" SourceFile="art/logo.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="NeoGeo.ico"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramMenuFolder"/>
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="NeoGeo">
+          <Component Id="NeoGeoClient" Guid="865A2047-D3F0-4088-B6CB-BC97A2D686BD" Win64="yes">
+            <File Id="Client" Source="NeoGeo.exe" KeyPath="yes">
+              <Shortcut Id="StartMenu" Name="NeoGeo" Directory="ProgramMenuFolder"
+                        WorkingDirectory="INSTALLDIR" Advertise="yes" Icon="NeoGeo.ico"/>
+            </File>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="NeoGeo" Title="NeoGeo" Level="1">
+      <ComponentRef Id="NeoGeoClient"/>
+    </Feature>
+  </Product>
+</Wix>
