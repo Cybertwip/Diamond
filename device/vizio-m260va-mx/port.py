@@ -52,9 +52,29 @@ def test(folder):
     cc = ["cc", "-std=c11", "-O2", "-DTV_TEST", *flags(folder)]
     run(folder, *cc, "-c", *CRYPTO)
     run(folder, *cc, *CHECKS, HERE / "mt5387.c", HERE / "usb_update.c", HERE / "usb_fat.c",
-        HERE / "usb_storage.c", HERE / "mt5387_usb.c",
+        HERE / "usb_storage.c", HERE / "mt5387_usb.c", HERE / "mt5387_linux.c",
         HERE / "test_port.c", *sorted(folder.glob("*.o")), "-o", "test_port")
+    run(folder, "dtc", "-I", "dts", "-O", "dtb", "-o", "board.dtb", HERE / "linux/mt5387-vizio-m260va-mx.dts")
     run(folder, folder / "test_port")
+    for bpp, fmt in [(2, "r5g6b5"), (4, "a8r8g8b8")]:
+        for node, prop, expected in (
+            ("/chosen", "linux,initrd-start", "2001000"),
+            ("/chosen", "linux,initrd-end", "2001040"),
+            ("/reserved-memory/osd@0", "reg", "3800000 1000"),
+            ("/chosen/framebuffer@0", "reg", "3800020 40"),
+            ("/chosen/framebuffer@0", "width", "4"),
+            ("/chosen/framebuffer@0", "height", "4"),
+            ("/chosen/framebuffer@0", "stride", "10"),
+            ("/chosen/framebuffer@0", "format", fmt),
+            ("/chosen/framebuffer@0", "status", "okay"),
+            ("/soc/timer@20008060", "clock-frequency", f"{54000000:x}"),
+        ):
+            kind = "s" if prop in ("format", "status") else "x"
+            value = subprocess.check_output(["fdtget", "-t", kind, folder / f"handoff{bpp}.dtb",
+                                             node, prop], text=True).strip()
+            if value != expected:
+                raise ValueError(f"Unexpected {node} {prop}: {value!r} != {expected!r}")
+    print("MT5387 RAM layout, timer and both Linux framebuffer formats passed")
 
 
 def build(folder):
@@ -68,7 +88,7 @@ def build(folder):
     run(folder, *cc, "-c", *CRYPTO)
     run(folder, *cc, *CHECKS, "-c", HERE / "dashboard.c", HERE / "mt5387.c", HERE / "usb_update.c",
         HERE / "hardware.c", HERE / "usb_fat.c", HERE / "usb_storage.c", HERE / "mt5387_usb.c",
-        HERE / "linux_jump.S", "font.S")
+        HERE / "mt5387_linux.c", HERE / "linux_jump.S", "font.S")
     archive = "libdiamond-mt5387.a"
     run(folder, "arm-none-eabi-ar", "rcsD", archive, *sorted(folder.glob("*.o")))
     # Give the link checker a temporary entry point. Only the library is published.

@@ -73,6 +73,7 @@ int mt5387_attach(struct mt5387 *tv, const struct tv_osd *arena, uint32_t timer_
         tv->bim[TIMER2_LIMIT] != UINT32_MAX ||
         mt5387_display(&tv->screen, tv->plane, arena) != 0) return -1;
     tv->timer = (struct tv_timer){.previous = tv->bim[TIMER2_VALUE], .hz = timer_hz};
+    tv->osd = *arena;
     tv->last_key = NONE;
     return 0;
 }
@@ -175,9 +176,23 @@ int board_standby(void) {
     return services && services->standby ? services->standby(services->context) : -1;
 }
 
+static void run_linux(void *context, const struct tv_linux *image) {
+    (void)context;
+    void *kernel = (void *)(uintptr_t)services->linux_base;
+    uint32_t fdt;
+    if (mt5387_prepare_linux(&tv, image, kernel, services->linux_base,
+                              services->linux_bytes, &fdt)) return;
+    if (services->quiesce(services->context)) return;
+    tv_linux_jump(kernel, (void *)(uintptr_t)fdt);
+}
+
 enum update_result board_update(struct tv_pending *pending) {
     const struct tv_upgrade *io = services ? services->upgrade : NULL;
-    if (!io || !services->exclusive_usb) return tv_usb_update(io, pending);
+    if (!io || !pending) return USB_UNAVAILABLE;
+    struct tv_upgrade mounted = *io;
+    if (!mounted.run_linux && services->quiesce && services->linux_base && services->linux_bytes)
+        mounted.run_linux = run_linux;
+    if (!services->exclusive_usb) return tv_usb_update(&mounted, pending);
     static struct tv_msc disk;
     struct mt5387_usb controller = {.base = services->exclusive_usb, .micros = board_ticks};
     struct tv_usb_host host;
@@ -185,7 +200,6 @@ enum update_result board_update(struct tv_pending *pending) {
         pending->version = 0;
         return USB_UNAVAILABLE;
     }
-    struct tv_upgrade mounted = *io;
     mounted.media = &disk;
     mounted.sector = tv_msc_sector;
     mounted.sectors = disk.sectors;
