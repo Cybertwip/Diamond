@@ -37,8 +37,11 @@ printf '%s\n' "$CCACHE_DIR" >> "$DIAMOND_TEST_CACHE_CALLS"
 exec "$@"
 ''')
         self.log = self.root / "cache-calls"
+        # Removing the fixture must also hide any system-wide ccache.
+        for command in ("cp", "make"):
+            (self.tools / command).symlink_to(shutil.which(command))
         self.environment = {
-            "PATH": str(self.tools) + os.pathsep + os.defpath,
+            "PATH": str(self.tools),
             "DIAMOND_SHARED_BUILD_CACHE": str(self.root / "share"),
             "CCACHE_DIR": str(self.root / "legacy"),
             "DIAMOND_TEST_CACHE_CALLS": str(self.log),
