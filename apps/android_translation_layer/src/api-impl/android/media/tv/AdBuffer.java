@@ -138,7 +138,7 @@ public final class AdBuffer implements Parcelable {
     private AdBuffer(@NonNull Parcel in) {
         int id = in.readInt();
         String mimeType = in.readString();
-        SharedMemory buffer = (SharedMemory) in.readTypedObject(SharedMemory.CREATOR);
+        SharedMemory buffer = in.readTypedObject(SharedMemory.CREATOR);
         int offset = in.readInt();
         int length = in.readInt();
         long presentationTimeUs = in.readLong();

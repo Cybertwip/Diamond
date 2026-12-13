@@ -60,8 +60,8 @@ public final class FillContext implements Parcelable {
 		@Override
 		public FillContext createFromParcel(Parcel in) {
 			int requestId = in.readInt();
-			AssistStructure structure = (AssistStructure) in.readTypedObject(AssistStructure.CREATOR);
-			AutofillId focusedId = (AutofillId) in.readTypedObject(AutofillId.CREATOR);
+			AssistStructure structure = in.readTypedObject(AssistStructure.CREATOR);
+			AutofillId focusedId = in.readTypedObject(AutofillId.CREATOR);
 			return new FillContext(requestId, structure, focusedId);
 		}
 	};

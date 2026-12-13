@@ -264,7 +264,7 @@ import java.lang.reflect.Array;
 		}
 
 		if (count == 0) {
-			return (T[])ArrayUtils.emptyArray(kind);
+			return ArrayUtils.emptyArray(kind);
 		}
 		if (count == 1) {
 			ret = (Object[])Array.newInstance(kind, 1);

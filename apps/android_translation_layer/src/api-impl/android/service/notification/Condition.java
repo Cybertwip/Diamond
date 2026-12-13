@@ -96,7 +96,7 @@ public final class Condition implements Parcelable {
 
 	/* AOSP Condition(Parcel): the fields in constructor order, strings trimmed by the full constructor */
 	public Condition(Parcel source) {
-		this((Uri)source.readParcelable(Condition.class.getClassLoader(), android.net.Uri.class),
+		this(source.readParcelable(Condition.class.getClassLoader(), android.net.Uri.class),
 		     source.readString(), source.readString(), source.readString(), source.readInt(), source.readInt(),
 		     source.readInt(), source.readInt());
 	}

@@ -756,7 +756,7 @@ public class ColorStateList extends ComplexColor implements Parcelable {
 
 		@Override
 		public ColorStateList newInstance(Resources res, Theme theme) {
-			return (ColorStateList)mSrc.obtainForTheme(theme);
+			return mSrc.obtainForTheme(theme);
 		}
 	}
 

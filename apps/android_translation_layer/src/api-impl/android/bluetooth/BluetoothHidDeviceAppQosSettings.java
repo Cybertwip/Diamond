@@ -42,7 +42,7 @@ public final class BluetoothHidDeviceAppQosSettings implements Parcelable {
     public static final int SERVICE_BEST_EFFORT = 0x01;
     public static final int SERVICE_GUARANTEED = 0x02;
 
-    public static final int MAX = (int) 0xffffffff;
+    public static final int MAX = 0xffffffff;
 
     /**
      * Create a BluetoothHidDeviceAppQosSettings object for the Bluetooth L2CAP channel. The QoS

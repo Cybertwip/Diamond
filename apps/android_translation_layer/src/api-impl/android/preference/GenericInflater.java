@@ -304,12 +304,12 @@ abstract class GenericInflater<T, P extends GenericInflater.Parent> {
 			try {
 				// Look for the root node.
 				int type;
-				while ((type = parser.next()) != parser.START_TAG
-				       && type != parser.END_DOCUMENT) {
+				while ((type = parser.next()) != XmlPullParser.START_TAG
+				       && type != XmlPullParser.END_DOCUMENT) {
 					;
 				}
 
-				if (type != parser.START_TAG) {
+				if (type != XmlPullParser.START_TAG) {
 					throw new InflateException(parser.getPositionDescription()
 					                           + ": No start tag found!");
 				}
@@ -472,9 +472,9 @@ abstract class GenericInflater<T, P extends GenericInflater.Parent> {
 		final int depth = parser.getDepth();
 
 		int type;
-		while (((type = parser.next()) != parser.END_TAG || parser.getDepth() > depth) && type != parser.END_DOCUMENT) {
+		while (((type = parser.next()) != XmlPullParser.END_TAG || parser.getDepth() > depth) && type != XmlPullParser.END_DOCUMENT) {
 
-			if (type != parser.START_TAG) {
+			if (type != XmlPullParser.START_TAG) {
 				continue;
 			}
 

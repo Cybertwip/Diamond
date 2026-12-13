@@ -944,7 +944,7 @@ public final class StatsEvent {
          **/
         private int putByte(final int index, final byte value) {
             if (hasEnoughSpace(index, Byte.BYTES)) {
-                mBytes[index] = (byte) (value);
+                mBytes[index] = value;
                 return Byte.BYTES;
             }
             return 0;
