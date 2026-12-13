@@ -8,7 +8,7 @@ if [ ! -f /run/diamond-apps-ready ] || [ ! -x /opt/diamond/bin/diamond-app-super
 fi
 case "$1:$2" in
     stop:) ;;
-    launch:media|launch:camera) ;;
+    launch:media|launch:camera|launch:neogeo|neogeo-library:) ;;
     launch:xbox|launch:games) [ -c /dev/uinput ] || exit 1 ;;
     *) echo 'This application requires services or storage unavailable in this J13 session.' >&2; exit 2 ;;
 esac

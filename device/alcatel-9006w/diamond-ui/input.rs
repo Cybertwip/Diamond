@@ -764,7 +764,7 @@ mod tests {
                 Event::Touch(Touch::Up(240,300))]);
             let mut app=App::new(true,rotation);let mut action=None;
             for event in events {action=app.input(event,1024,600).or(action);}
-            assert_eq!(action,Some(Action::Select(2)),"the 560px horizontal drag crosses two carousel tiles");
+            assert_eq!(action,Some(Action::Select(app.tiles()[2])),"the 560px horizontal drag crosses two carousel tiles");
         }
         // The former DT exposed those controller coordinates unchanged as
         // X0..599/Y0..1023: this physical swipe became vertical and clipped.
@@ -1095,10 +1095,10 @@ mod tests {
             assert_eq!(left,vec![Event::Touch(Touch::Down(800,300)),Event::Touch(Touch::Move(650,300)),Event::Touch(Touch::Move(500,300)),Event::Touch(Touch::Up(500,300))]);
             let mut app=App::new(true,rotation);let mut action=None;
             for event in left{action=app.input(event,1024,600).or(action);}
-            assert_eq!(action,Some(Action::Select(1)));assert_eq!(app.page,Page::Home);
+            assert_eq!(action,Some(Action::Select(app.tiles()[1])));assert_eq!(app.page,Page::Home);
             let mut right=horizontal;right.reverse();let mut action=None;let mut app=App::new(true,rotation);
             for event in portrait_trace(rotation,swapped,&right,word){action=app.input(event,1024,600).or(action);}
-            assert_eq!(action,Some(Action::Select(super::super::TILE_COUNT-1)));
+            assert_eq!(action,Some(Action::Select(*app.tiles().last().unwrap())));
             let down=portrait_trace(rotation,swapped,&vertical,word);
             assert_eq!(down,vec![Event::Touch(Touch::Down(512,150)),Event::Touch(Touch::Move(512,300)),Event::Touch(Touch::Move(512,450)),Event::Touch(Touch::Up(512,450))]);
             let mut app=App::new(true,rotation);
@@ -1114,7 +1114,7 @@ mod tests {
         let settings=ICONS.iter().position(|icon|matches!(icon,Icon::Settings)).unwrap();
         for(rotation,swapped,raw)in [(Rotation::R90,false,(299,512)),(Rotation::R270,false,(300,511)),
             (Rotation::R90,true,(512,300)),(Rotation::R270,true,(511,299))] {
-            let mut app=App::new(true,rotation);app.selected=settings;app.carousel=settings as f32;app.focus[settings]=1.;
+            let mut app=App::new(true,rotation);app.selected=settings;app.carousel=app.selected_slot() as f32;app.focus[settings]=1.;
             let mut screen=new_screen(File::open("/dev/null").unwrap(),1024,600);render(&mut screen,&mut app,&assets,0.,0.);
             let mut action=None;let events=portrait_trace(rotation,swapped,&[raw],4);
             assert_eq!(events,vec![Event::Touch(Touch::Down(512,300)),Event::Touch(Touch::Up(512,300))]);

@@ -10,6 +10,7 @@ pub mod localization;
 pub mod layout;
 pub mod preferences;
 pub mod library;
+pub mod neogeo;
 pub mod game_install;
 pub mod usb;
 pub mod virtua;

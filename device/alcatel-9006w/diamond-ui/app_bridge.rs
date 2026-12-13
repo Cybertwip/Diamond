@@ -108,7 +108,7 @@ pub struct Session {
     debug_headless: bool,
 }
 
-pub fn valid_app(id: &str) -> bool { matches!(id, "xbox" | "media" | "games" | "phone" | "network" | "alice" | "android" | "box86" | "camera") }
+pub fn valid_app(id: &str) -> bool { matches!(id, "xbox" | "media" | "games" | "phone" | "network" | "alice" | "android" | "box86" | "camera" | "neogeo") }
 
 impl Session {
     pub fn spawn(id: &str, path: Option<&Path>, width: usize, height: usize) -> io::Result<Self> {
@@ -130,7 +130,12 @@ impl Session {
         writeln!(log, "diamond-app: starting {id} ({width}x{height})")?;
         let mut command = Command::new("/sbin/diamond-app");
         command.arg("launch").arg(id);
-        if let Some(path) = path { command.arg(path); }
+        if let Some(path) = path {
+            if id == "neogeo" {
+                if path.parent() != Some(Path::new("/neogeo")) { return Err(invalid("invalid game shortcut")); }
+                command.arg("--game").arg(path.file_name().ok_or_else(|| invalid("missing game ID"))?);
+            } else { command.arg(path); }
+        }
         let child = command.arg("--width").arg(width.to_string()).arg("--height").arg(height.to_string())
             .stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).process_group(0).spawn()?;
         Ok(Self { child, started: Instant::now(), stopping: None, reaped: false,

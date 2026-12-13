@@ -496,6 +496,7 @@ struct App {
     busy: bool,
     preview: bool,
     files: Vec<FileEntry>,
+    neogeo: diamond_j36::neogeo::Library,
     file_directory: PathBuf,
     files_scroll:usize,
     archives: archive_ui::ArchiveUi,
@@ -539,7 +540,7 @@ impl App {
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,settings_touch_active:false,touch_setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { TOUCH_WAIT.into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
-            busy: false, preview, files: Vec::new(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
+            busy: false, preview, files: Vec::new(),neogeo:Default::default(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
             archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
             power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,screen_lock:screen_lock::Lock::default(),
             auto_rotate:true,orientation_stability:orientation::Stability::new(),
@@ -596,14 +597,24 @@ impl App {
             0=>self.open_files(FileKind::Games),1=>self.open_files(FileKind::Media),
             2=>self.open_files(FileKind::Storage),
             3=>{self.setting_selected=0;self.settings_scroll=0;self.settings_touch_active=false;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),7=>self.launch("android",None,width,height),8=>self.launch("box86",None,width,height),9=>self.launch("camera",None,width,height),
+            10=>self.launch("neogeo",None,width,height),
             _=>{},
         }
     }
     fn open_files(&mut self,kind:FileKind) {
+        self.neogeo.clear();
+        if kind==FileKind::Games && !self.preview {
+            self.neogeo=diamond_j36::neogeo::library("/sbin/diamond-app");
+        }
         self.page=Page::Files(kind);self.file_directory=PathBuf::from(FILE_ROOT);self.files_scroll=0;self.refresh_files();
     }
     fn refresh_files(&mut self) {
         self.files.clear();
+        if self.page==Page::Files(FileKind::Games) && self.file_directory==Path::new(FILE_ROOT) {
+            self.files.extend(self.neogeo.iter().map(|(path,item)| FileEntry {
+                name:item.title.clone(), path:path.clone(), directory:false,
+            }));
+        }
         let shared=self.file_directory.starts_with(USB_SHARE);
         let card=self.file_directory.starts_with(SD_CARD);
         let root=Path::new(if shared {USB_SHARE}else if card {SD_CARD}else{FILE_ROOT});
@@ -655,7 +666,7 @@ impl App {
         let commands=self.physical.commands(false);self.send(commands);
         if !matches!(self.page,Page::Application(_)) {self.app_return=self.page;}
         self.page=Page::Application(id);self.app_path=path;self.app_error=None;self.closing_to=None;
-        self.keyboard=Keyboard::new();self.gamepad=Gamepad::new();self.gamepad.visible=id=="games"&&self.touch_available&&!self.controller_available;
+        self.keyboard=Keyboard::new();self.gamepad=Gamepad::new();self.gamepad.visible=(id=="games" || (id=="neogeo" && self.app_path.is_some()))&&self.touch_available&&!self.controller_available;
         self.gamepad.xbox=id=="xbox";
         self.xbox_touch=xbox_touch::Controls::new();
         self.pointer=Pointer::new();self.cancel_gestures();self.app_menu=false;
@@ -1073,7 +1084,7 @@ fn page_title(page:Page)->&'static str {
         Page::Home=>"HOME",Page::Recent=>"RECENT APPS",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",Page::DateTime=>"DATE / TIME",
         Page::Edl=>if J13 {"Actions ADFU"} else {"Qualcomm EDL"},Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA",Page::Files(FileKind::Storage)=>"STORAGE",
-        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android","box86"=>"Windows","camera"=>"Camera","usb-debug"=>"USB Debug",_=>"Application"},
+        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android","box86"=>"Windows","camera"=>"Camera","neogeo"=>"NeoGeo","usb-debug"=>"USB Debug",_=>"Application"},
     }
 }
 
@@ -1341,7 +1352,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 else if let Ok(path)=app.file_directory.strip_prefix(SD_CARD){format!("SD Card / {}",path.display())}
                 else if location.as_os_str().is_empty(){"Device storage".into()}else{format!("Device / {}",location.display())};
             let entries:Vec<_>=app.files.iter().map(|entry|view::FileEntry{
-                name:&entry.name,directory:entry.directory,origin:"",archive:entry.archive_row(kind)
+                name:&entry.name,directory:entry.directory,origin:"",archive:entry.archive_row(kind),
+                cover:app.neogeo.get(&entry.path).map(|item|item.cover.as_slice()),
             }).collect();
             let areas=view::files_pressed(screen,view::Files{
                 kind:match kind{FileKind::Games=>view::FileKind::Games,FileKind::Media=>view::FileKind::Media,FileKind::Storage=>view::FileKind::Storage},
@@ -1883,6 +1895,10 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             let Page::Files(kind)=app.page else{return Ok(());};
             let Some(entry)=app.files.get(index) else{return Ok(());};
             let path=entry.path.clone();
+            if kind==FileKind::Games && app.neogeo.contains_key(&path) {
+                app.launch("neogeo",Some(path),width,height);
+                return Ok(());
+            }
             let archive=entry.archive_row(kind);
             if diamond_j36::library::private_path(&path){app.notice("File location unavailable");return Ok(());}
             if entry.directory{app.file_directory=path;app.files_scroll=0;app.refresh_files();}
@@ -2818,7 +2834,7 @@ mod tests {
     fn a_swipe_navigates_without_launching_an_application() {
         let mut app=App::new(true,Rotation::R0);
         app.input(Event::Touch(Touch::Down(400,400)),1024,600);
-        assert!(matches!(app.input(Event::Touch(Touch::Up(100,410)),1024,600),Some(Action::Select(1))));
+        assert!(matches!(app.input(Event::Touch(Touch::Up(100,410)),1024,600),Some(Action::Select(10))));
         assert_eq!(app.page,Page::Home);
     }
     #[test]
@@ -2964,8 +2980,9 @@ mod tests {
                 }
                 assert!(!app.hits.iter().any(|hit|hit.action==Action::Power&&hit.rect.y<TITLE_HEIGHT),"no topbar Power button");
                 if page==Page::Home {
-                    assert_eq!(TILE_COUNT,10);
-                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","Android","Windows","CAMERA"]);
+                    assert_eq!(TILE_COUNT,11);
+                    assert_eq!(&app.tiles()[..2], &[0,10]);
+                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","Android","Windows","CAMERA","NeoGeo"]);
                     assert!(!app.hits.iter().any(|hit|hit.action==Action::Open));
                 }else if page!=Page::Edl {assert!(!app.hits.iter().any(|hit|hit.action==Action::Back),"{page:?}: Back is a gesture");}
                 if page==Page::Power {
@@ -2989,10 +3006,10 @@ mod tests {
         assert_eq!(app.page,Page::Home);assert_eq!(app.status.active_calls,1);
     }
     #[test]
-    fn nine_home_entries_activate_the_matching_application_or_page(){
+    fn home_entries_activate_the_matching_application_or_page(){
         let pages=[Page::Files(FileKind::Games),Page::Files(FileKind::Media),
             Page::Files(FileKind::Storage),Page::Settings,Page::Application("xbox"),
-            Page::Application("alice"),Page::Application("phone"),Page::Application("android"),Page::Application("box86"),Page::Application("camera")];
+            Page::Application("alice"),Page::Application("phone"),Page::Application("android"),Page::Application("box86"),Page::Application("camera"),Page::Application("neogeo")];
         for (index,page) in pages.into_iter().enumerate(){
             let mut app=App::new(true,Rotation::R90);
             app.selected=index;app.activate(1024,600);
@@ -3007,8 +3024,8 @@ mod tests {
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
         app.phone_capable=false;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
-        assert_eq!(app.tiles(), &[0,1,2,3,4,7,8,9]);
-        app.selected=7;app.carousel=5.;render(&mut screen,&mut app,&assets,0.,0.);
+        assert_eq!(app.tiles(), &[0,10,1,2,3,4,7,8,9]);
+        app.selected=7;app.carousel=6.;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(app.hits.iter().any(|hit|hit.action==Action::Activate(7)&&hit.rect.contains(320,220)));
         let(tx,_rx)=mpsc::channel();
         for action in [Action::Activate(5),Action::Activate(6),Action::Launch("alice"),Action::Launch("phone")] {
@@ -3092,8 +3109,8 @@ mod tests {
         screen.text(24,49,page_title(page),2,0xb7c4d9);
         match page {
             Page::Home=>{
-                for (slot,&i) in [0,1,2,3,4,7,8,9].iter().enumerate() {
-                    let(x,y,width,height)=home_scene::bounds(w,h,slot,app.carousel,8);
+                for (slot,&i) in [0,10,1,2,3,4,7,8,9].iter().enumerate() {
+                    let(x,y,width,height)=home_scene::bounds(w,h,slot,app.carousel,9);
                     home_scene::tile(screen,&assets.models[i],(x,y,width,height),
                         app.angles[i],app.focus[i],ICONS[i],view::HOME_LABELS[i],if matches!(ICONS[i],Icon::Storage){"STANDARD MODE"}else{""});
                 }
@@ -3209,7 +3226,7 @@ mod tests {
                 }}
             }}
         }}
-        assert_eq!(comparisons,4*(8+2));
+        assert_eq!(comparisons,4*(view::home_tiles(false).len()+2));
     }
     #[test]
     fn antenna_is_immediately_before_battery_and_has_no_fabricated_strength() {

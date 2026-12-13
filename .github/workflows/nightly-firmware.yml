@@ -83,17 +83,24 @@ jobs:
     secrets:
       DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
 
-  boards-arm32:
-    name: ${{ matrix.board }} ARM32
+  j36-ultra-arm32:
+    name: J36 Ultra ARM32
     needs: apps-arm32
-    strategy:
-      fail-fast: false
-      matrix:
-        board: [j36-ultra, alcatel-pixi7]
     uses: ./.github/workflows/firmware-board.yml
     with:
       source_sha: ${{ inputs.source_sha || github.sha }}
-      board: ${{ matrix.board }}
+      board: j36-ultra
+      bits: 32
+    secrets:
+      DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
+
+  alcatel-pixi7-arm32:
+    name: alcatel-pixi7 ARM32
+    needs: apps-arm32
+    uses: ./.github/workflows/firmware-board.yml
+    with:
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      board: alcatel-pixi7
       bits: 32
     secrets:
       DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}

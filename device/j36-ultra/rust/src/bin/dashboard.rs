@@ -1043,6 +1043,7 @@ struct FileBrowser {
     volume_mount: Option<(PathBuf, MountIdentity)>,
     mount_probe: Option<(PathBuf, mpsc::Receiver<io::Result<Option<MountIdentity>>>)>,
     entries: BrowserEntries,
+    neogeo: diamond_j36::neogeo::Library,
     volume_labels: std::collections::HashMap<PathBuf,String>,
     selected: usize,
     preferred: Option<PathBuf>,
@@ -1061,7 +1062,7 @@ impl FileBrowser {
         let media = root == library::MEDIA;
         let root = PathBuf::from(root);
         Self { show_hidden: false, media, directory: root.clone(), parents: Vec::new(), volume_mount: None, mount_probe: None, root, entries: Vec::new(), selected: 0,
-            volume_labels: Default::default(), preferred: None, scan: None, scan_failed: false, menu: None, clipboard: None }
+            neogeo: Default::default(), volume_labels: Default::default(), preferred: None, scan: None, scan_failed: false, menu: None, clipboard: None }
     }
     fn set_visibility(&mut self, show_hidden: bool) {
         if self.show_hidden != show_hidden {
@@ -1161,6 +1162,9 @@ impl FileBrowser {
         let previous = self.preferred.take().or_else(|| self.entries.get(self.selected).map(|entry| entry.0.clone()));
         self.scan_failed = entries.is_err();
         self.entries = entries.unwrap_or_default();
+        if self.directory==self.root && self.root==Path::new(library::GAMES) {
+            self.entries.extend(self.neogeo.keys().cloned().map(|p|(p,false)));
+        }
         self.volume_labels = fs::read_dir(layout::VOLUME_LABELS).into_iter().flatten().flatten()
             .filter_map(|e| Some((Path::new("/storage").join(e.file_name()), fs::read_to_string(e.path()).ok()?))).collect();
         self.selected = previous.and_then(|p| self.entries.iter().position(|entry| entry.0 == p)).unwrap_or(0);
@@ -1267,12 +1271,13 @@ impl FileBrowser {
         let visible=shared_dashboard::file_visible(h,storage_root,show_usb_status);
         let start=self.selected.saturating_sub(visible-1);
         let names:Vec<String>=self.entries.iter().skip(start).take(visible).map(|(path,_)| {
-            if path==Path::new("/storage/Library") {"VIRTUA".into()}
+            if let Some(game)=self.neogeo.get(path) {game.title.clone()}
+            else if path==Path::new("/storage/Library") {"VIRTUA".into()}
             else if path==Path::new(library::DOWNLOADS) {"Downloads".into()}
             else {self.volume_labels.get(path).cloned().unwrap_or_else(||path.file_name().unwrap_or_default().to_string_lossy().into_owned())}
         }).collect();
         let entries:Vec<_>=self.entries.iter().skip(start).take(visible).zip(&names).map(|((path,directory),name)|shared_dashboard::FileEntry{
-            name,directory:*directory,
+            name,directory:*directory,cover:self.neogeo.get(path).map(|item|item.cover.as_slice()),
             archive:self.archive_row(path,*directory,local_ready,pc_mode),
             origin:if path==Path::new("/storage/Library") {
                 if local_ready {"LOCAL STORAGE"} else if pc_mode {"SHARED WITH COMPUTER / READ ONLY"} else {"LOCAL STORAGE UNAVAILABLE"}
@@ -4379,7 +4384,11 @@ fn main() -> io::Result<()> {
                     105|103 => home_selected = (home_selected+home_tiles.len()-1)%home_tiles.len(),
                     106|108 => home_selected = (home_selected+1)%home_tiles.len(),
                     28|0x130|0x13b => match home_tiles[home_selected] {
-                        0 => { home = false; games.refresh(); },
+                        0 => {
+                            home = false;
+                            games.neogeo = diamond_j36::neogeo::library(layout::app_runner());
+                            games.refresh();
+                        },
                         1 => browsing = Some(FileBrowser::new(true)),
                         4 => {
                             if std::env::var("DIAMOND_MEDIA").as_deref() == Ok("FLASH") {
@@ -4402,12 +4411,12 @@ fn main() -> io::Result<()> {
                                 launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_tiles[home_selected]==7 {"android"} else {"box86"})]));
                             }
                         },
-                        9 => {
+                        9 | 10 => {
                             if std::env::var("DIAMOND_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
                             } else {
                                 screen.retire_gpu();
-                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("camera")]));
+                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_tiles[home_selected]==10 {"neogeo"} else {"camera"})]));
                             }
                         },
                         _ => { settings_open = true; setting_row = 0; },
@@ -4424,6 +4433,11 @@ fn main() -> io::Result<()> {
                 106|108 => games.selected=(games.selected+1).min(games.entries.len().saturating_sub(1)),
                 28|0x130|0x13b => if let Some((path,dir))=games.entries.get(games.selected).cloned() {
                     if dir { games.enter(path); }
+                    else if games.neogeo.contains_key(&path) {
+                        screen.retire_gpu();
+                        launch_pending=Some((PathBuf::from(layout::app_runner()),
+                            vec![PathBuf::from("neogeo"),PathBuf::from(path.file_name().unwrap())]));
+                    }
                     else if let Some(id) = game_install::app_id(&path) {
                         screen.retire_gpu();
                         launch_pending=Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("debug-app"),PathBuf::from(id)]));

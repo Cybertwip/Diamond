@@ -11,10 +11,10 @@ mod mesh_objects;
 
 #[derive(Clone, Copy, Debug)]
 pub enum HomeMesh {
-    Games, Media, Storage, Settings, Xbox, Alice, Phone, Android, Windows, Camera,
+    Games, Media, Storage, Settings, Xbox, Alice, Phone, Android, Windows, Camera, NeoGeo,
 }
 
-pub const COUNT: usize = 10;
+pub const COUNT: usize = 11;
 type Point = [f32; 3];
 
 pub fn offset(index: usize, position: f32, count: usize) -> f32 {
@@ -128,6 +128,7 @@ impl Model {
             Android => mesh_objects::android(&mut model),
             Windows => mesh_objects::windows(&mut model),
             Camera => mesh_objects::camera(&mut model),
+            NeoGeo => mesh_objects::neogeo(&mut model),
         }
         model
     }
@@ -305,7 +306,7 @@ mod tests {
         assert_eq!(offset(COUNT-1,0.,COUNT),-1.);
         assert_eq!(offset(0,(COUNT-1) as f32,COUNT),1.);
         for mesh in [HomeMesh::Games,HomeMesh::Media,HomeMesh::Storage,HomeMesh::Settings,HomeMesh::Alice,
-                     HomeMesh::Phone,HomeMesh::Android,HomeMesh::Windows,HomeMesh::Camera] {
+                     HomeMesh::Phone,HomeMesh::Android,HomeMesh::Windows,HomeMesh::Camera,HomeMesh::NeoGeo] {
             let model=Model::for_home(mesh);
             screen.pixels.fill(0);
             model.draw(&mut screen,48.,48.,88.,0.);

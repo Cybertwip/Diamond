@@ -675,7 +675,7 @@ def prepare_alcatel_runtime(args):
 def source_archive(path, args, ota=None):
     selections = ([REPO / "device/common"] if args.target == "kernel-refresh" else
                   [REPO / "build-j36-ultra-dtb.sh", REPO / "device/common", REPO / "device/j36-ultra",
-                   REPO / "device/alcatel-9006w", REPO / "apps/openxcloud",
+                   REPO / "device/alcatel-9006w", REPO / "apps/openxcloud", REPO / "apps/neogeo",
                    REPO / "apps" / BOX_TARGETS[getattr(args, "architecture", 32)].name, REPO / "apps/apk-starter",
                    REPO / "apps/android_translation_layer", REPO / "apps/art_standalone",
                    REPO / "apps/bionic_translation", REPO / "apps/libopensles-standalone",
@@ -717,6 +717,8 @@ def source_archive(path, args, ota=None):
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
         if ota is not None:
             archive.add(ota, arcname="inputs/diamond-ota", recursive=False)
+            if args.target == "apps":
+                archive.add(ota.with_name("neogeo"), arcname="inputs/neogeo", recursive=False)
         if args.target == "alcatel-pixi7":
             for name, source in capture_files(args).items():
                 archive.add(source, arcname="inputs/" + name, recursive=False)
@@ -751,6 +753,7 @@ def vm_worker_command(args, remote, loader_id=None):
     if args.target != "kernel-refresh" and not getattr(args, "kernel_only", False):
         command.append("DIAMOND_OTA_CLIENT=" + remote + "/inputs/diamond-ota")
     if args.target == "apps":
+        command.append("DIAMOND_NEOGEO_CLIENT=" + remote + "/inputs/neogeo")
         arch = kernel_architecture(args.architecture)
         return command + ["DIAMOND_WIN32=" + win32_setting(),
                           "python3", remote + "/Diamond/device/common/tablet_apps.py",
@@ -847,6 +850,11 @@ def mac_build(args, destination, loader_id=None):
                 run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
                      "-ldflags=-s -w", "-o", ota, "."], cwd=REPO / "device/common/ota-client",
                     env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0"})
+            if args.target == "apps":
+                run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
+                     "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo",
+                    env={**os.environ, "GOOS": "linux", "GOARCH": "arm64" if args.architecture == 64 else "arm",
+                         "GOARM": "7", "CGO_ENABLED": "0"})
             source_archive(local / "input.tar.gz", args, ota)
             run(["multipass", "transfer", local / "input.tar.gz", args.vm + ":" + remote_input])
             run(["multipass", "exec", args.vm, "--", "mkdir", "-p", remote])

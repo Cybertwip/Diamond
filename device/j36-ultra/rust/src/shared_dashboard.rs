@@ -122,12 +122,12 @@ fn settings_card(width: i32, y: i32, height: i32, index: usize, count: usize) ->
         else { (24 + left + 8, right) };
     Rect { x, y, w, h: height }
 }
-pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone, Icon::Games, Icon::Games, Icon::Camera];
+pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone, Icon::Games, Icon::Games, Icon::Camera, Icon::Games];
 pub const HOME_MESHES: [home_scene::HomeMesh; HOME_COUNT] = {
     use home_scene::HomeMesh::*;
-    [Games, Media, Storage, Settings, Xbox, Alice, Phone, Android, Windows, Camera]
+    [Games, Media, Storage, Settings, Xbox, Alice, Phone, Android, Windows, Camera, NeoGeo]
 };
-pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone", "Android", "Windows", "CAMERA"];
+pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone", "Android", "Windows", "CAMERA", "NeoGeo"];
 
 pub fn background(screen: &mut Screen, phase: f32) {
     let (w, h) = (screen.width as i32, screen.height as i32);
@@ -372,7 +372,7 @@ pub fn app_switcher(screen: &mut Screen, cards: &[String], selected: usize, touc
 
 /// Carousel positions are contiguous. Keep model, hit and launch IDs stable.
 pub fn home_tiles(has_modem: bool) -> &'static [usize] {
-    if has_modem { &[0,1,2,3,4,5,6,7,8,9] } else { &[0,1,2,3,4,7,8,9] }
+    if has_modem { &[0,10,1,2,3,4,5,6,7,8,9] } else { &[0,10,1,2,3,4,7,8,9] }
 }
 
 pub struct Home<'a> {
@@ -509,6 +509,7 @@ pub enum FileKind {Storage,Media,Games}
 pub enum ArchiveRow { Extract, ReadOnly }
 pub struct FileEntry<'a> {
     pub name:&'a str,pub directory:bool,pub origin:&'a str,pub archive:Option<ArchiveRow>,
+    pub cover:Option<&'a [u8]>,
 }
 pub struct Files<'a> {
     pub kind:FileKind,pub location:&'a str,pub volume_root:bool,pub pc_mode:bool,
@@ -558,6 +559,14 @@ pub fn files_pressed(screen:&mut Screen,state:Files<'_>,pressed:Option<usize>)->
             else if entry.directory {
                 screen.rounded_colors(39,y+8,13,8,3,accent,accent);
                 screen.rounded_colors(38,y+13,28,17,4,accent,blend(accent,0x704c23,0.2));
+            } else if let Some(tile) = entry.cover.filter(|tile| tile.len() == 40*40*3) {
+                for dy in 0..32 {
+                    for dx in 0..32 {
+                        let i = ((dy*40/32)*40 + dx*40/32)*3;
+                        let rgb = u32::from_be_bytes([0, tile[i], tile[i+1], tile[i+2]]);
+                        screen.rect(36+dx as i32,y+4+dy as i32,1,1,rgb);
+                    }
+                }
             } else if entry.archive.is_some() {
                 // A zip fastener distinguishes archives without adding
                 // another selectable element or changing the list geometry.

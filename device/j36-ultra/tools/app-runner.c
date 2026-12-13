@@ -41,7 +41,7 @@
 #include "notification-overlay.h"
 #include "video-scanout.h"
 #include "../../common/xbox-credentials.h"
-#include "../../common/android-sd.h"
+#include "../../common/neogeo.h"
 #include "../../common/camera-device.h"
 #include "../../common/debug-apk.h"
 #include "../../common/debug-windows.h"
@@ -337,7 +337,7 @@ static void bind_xbox_profile(void) {
     close(dir);
 }
 
-static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool camera, bool debug_app, int library_fd, int windows_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream, int apk_fd, const char *guest_source) {
+static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool camera, bool neogeo, bool debug_app, int library_fd, int windows_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream, int apk_fd, const char *guest_source) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
@@ -357,7 +357,10 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         return -1;
     }
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
-    bool graphics_app = browser || xbox || android || box86 || debug_app;
+    bool graphics_app = browser || xbox || android || box86 || neogeo || debug_app;
+    if (neogeo && !diamond_bind_sd_environment(ROOT "/tmp/diamond-neogeo",
+            ROOT "/tmp/diamond-sd-mount", 65534, "NeoGeo"))
+        setenv("DIAMOND_NEOGEO_SD", "1", 1);
     if (camera) {
         (void)diamond_camera_nodes(ROOT,65534);
         if (diamond_camera_sd(ROOT,65534))
@@ -493,7 +496,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
             if (bind_path(DEBUG_FILES, exchange, 0) ||
                 mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
         }
-    } else if (!browser && !xbox && !android && !box86 && !camera) {
+    } else if (!browser && !xbox && !android && !box86 && !camera && !neogeo) {
         const char *player = "/opt/diamond/bin/music-player";
         if (!access(player, X_OK)) {
             const char *target = ROOT "/tmp/diamond-music";
@@ -543,7 +546,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     if (copy_file("/etc/resolv.conf",ROOT "/tmp/resolv.conf")<0) {
         FILE *f=fopen(ROOT "/tmp/resolv.conf","w"); if(f) fclose(f);
     }
-    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : (debug_app || xbox || android || box86 || camera) ? "/tmp/home" : "/share")<0) return -1;
+    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : (debug_app || xbox || android || box86 || camera || neogeo) ? "/tmp/home" : "/share")<0) return -1;
     setenv("HOME","/tmp/home",1); setenv("TMPDIR","/tmp",1);
     setenv("LANG","C",1); setenv("LC_ALL","C",1);
     setenv("PATH","/usr/bin:/bin",1);
@@ -1272,7 +1275,9 @@ int main(int argc,char **argv) {
     bool android=argc==2 && !strcmp(argv[1],"android");
     bool box86=argc==2 && !strcmp(argv[1],"box86");
     bool camera=argc==2 && !strcmp(argv[1],"camera");
-    camera_controls=camera;
+    if (argc == 2 && !strcmp(argv[1], "neogeo-library")) return neogeo_library(ROOT);
+    bool neogeo = (argc == 2 || (argc == 3 && neogeo_slug(argv[2]))) && !strcmp(argv[1], "neogeo");
+    camera_controls=camera || neogeo;
     bool compat=android||box86;
     bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
     bool library_game = argc==4 && !strcmp(argv[1],"library-game");
@@ -1326,7 +1331,7 @@ int main(int argc,char **argv) {
     int media_fd = -1;
     const char *stream=NULL;
     char snapshot[PATH_MAX] = "";
-    if (!browser && !xbox && !compat && !debug_app && !camera) {
+    if (!browser && !xbox && !compat && !debug_app && !camera && !neogeo) {
         if ((argc != 3 && argc != 4) || strcmp(argv[1],"media") ||
             (strncmp(argv[2],"/share/media/",13) && strncmp(argv[2],"/share/downloads/",17) &&
              (argc != 4 || strncmp(argv[2],"/storage/",9)))) return 2;
@@ -1354,7 +1359,7 @@ int main(int argc,char **argv) {
         /* Install has no window. Do not create Xvfb, a framebuffer owner,
          * input devices, or a session bus just to stage the signed APK. */
         pid_t dashboard = getppid();
-        if (enter_runtime(false, false, true, false, false, false, -1, -1, &media_fd, NULL, NULL, false, program, guest_source)) {
+        if (enter_runtime(false, false, true, false, false, false, false, -1, -1, &media_fd, NULL, NULL, false, program, guest_source)) {
             perror("Android SD install environment"); return 1;
         }
         close(program); close(package);
@@ -1409,7 +1414,7 @@ int main(int argc,char **argv) {
     if (browser || xbox) {
         prefetch_startup(browser ? ROOT "/opt/firefox/libxul.so" : ROOT "/usr/bin/openxcloud", 4 << 20);
     }
-    if(enter_runtime(browser, xbox, android, box86, camera, debug_app && !debug_apk, library_fd, debug_windows ? package : -1, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL, debug_apk ? program : -1, debug_apk || debug_windows ? guest_source : NULL)<0) { perror("Diamond app environment"); return 1; }
+    if(enter_runtime(browser, xbox, android, box86, camera, neogeo, debug_app && !debug_apk, library_fd, debug_windows ? package : -1, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL, debug_apk ? program : -1, debug_apk || debug_windows ? guest_source : NULL)<0) { perror("Diamond app environment"); return 1; }
     if (*snapshot) argv[2] = snapshot;
     int gamepads = -1;
     if ((debug_app && !debug_apk) || xbox) {
@@ -1475,7 +1480,7 @@ int main(int argc,char **argv) {
     XSetIOErrorHandler(report_x_io_error);
     Window root=DefaultRootWindow(display);
     struct browser_wm wm={0};
-    if (browser || xbox || compat || camera) wm=start_browser_wm(display,root);
+    if (browser || xbox || compat || camera || neogeo) wm=start_browser_wm(display,root);
     int event_base, damage_error;
     Damage damage = None;
     if (XDamageQueryExtension(display,&event_base,&damage_error)) {
@@ -1495,7 +1500,7 @@ int main(int argc,char **argv) {
             overlay=NULL;
         }
     }
-    if (!browser && !xbox && !compat && !debug_app && !camera) {
+    if (!browser && !xbox && !compat && !debug_app && !camera && !neogeo) {
         const char *extension = strrchr(argv[2],'.');
         music_controls = extension && !strcasecmp(extension,".mp3") && !access("/tmp/diamond-music",X_OK);
         controls_until = monotonic_ms() + 4000;
@@ -1506,7 +1511,7 @@ int main(int argc,char **argv) {
     bool video_active=false;
     struct video_scanout *video=MAP_FAILED;
     size_t video_bytes=(size_t)var.xres*var.yres*4;
-    if (!browser && !xbox && !compat && !debug_app && !camera && !music_controls && overlay && overlay->bytes_per_line==(int)var.xres*4) {
+    if (!browser && !xbox && !compat && !debug_app && !camera && !neogeo && !music_controls && overlay && overlay->bytes_per_line==(int)var.xres*4) {
         video_fd=memfd_create("diamond-video-scanout",MFD_CLOEXEC|MFD_ALLOW_SEALING);
         size_t bytes=video_mapping_size(var.xres,var.yres);
         if (video_fd>=0 && !ftruncate(video_fd,(off_t)bytes) &&
@@ -1578,6 +1583,11 @@ int main(int argc,char **argv) {
             setenv("WINIT_X11_SCALE_FACTOR","0.70",1);
             if (*render_node) (void)configure_app_gl();
             execl("/usr/bin/openxcloud","openxcloud","--present","fifo",(char*)NULL);
+        } else if(neogeo) {
+            if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) _exit(126);
+            if (*render_node) (void)configure_app_gl();
+            if (argc == 3) execl("/usr/bin/neogeo","neogeo","--play",argv[2],(char*)NULL);
+            else execl("/usr/bin/neogeo","neogeo",(char*)NULL);
         } else if(camera) {
             if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) _exit(126);
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
@@ -1747,7 +1757,7 @@ int main(int argc,char **argv) {
             has_frame=true;
         }
         send_input(display,inputs,count,notification_captured,browser || compat,(debug_app && !debug_apk) || xbox || keyboard_open,&mx,&my,var.xres,var.yres,dt);
-        bool show_buttons = !debug_app && !xbox && !compat && !browser && !camera && !music_controls && (media_paused || monotonic_ms() < controls_until);
+        bool show_buttons = !debug_app && !xbox && !compat && !browser && !camera && !neogeo && !music_controls && (media_paused || monotonic_ms() < controls_until);
         bool active_overlay=show_buttons || keyboard_open || notification_pixels || monotonic_ms()<volume_until;
         if(notification_changed){redraw=true;notification_changed=false;}
         bool cursor_moved=(browser || compat) && (mx!=last_x || my!=last_y);

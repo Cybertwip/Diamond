@@ -83,7 +83,14 @@ class MonthlySelection(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/monthly-firmware.yml").read_text()
         revision = "$" + "{{ inputs.source_sha || github.sha }}"
         self.assertEqual(nightly.count("ref: " + revision), 2)
-        self.assertEqual(nightly.count("source_sha: " + revision), 5)
+        self.assertEqual(nightly.count("source_sha: " + revision), 6)
+        for board, bits in (("j36-ultra", 32), ("alcatel-pixi7", 32), ("alcatel-pixi7", 64)):
+            job = nightly.split(f"\n  {board}-arm{bits}:\n")[1].split("\n\n")[0]
+            self.assertIn(f"needs: apps-arm{bits}", job)
+            self.assertIn("uses: ./.github/workflows/firmware-board.yml", job)
+            self.assertIn("source_sha: " + revision, job)
+            self.assertIn("board: " + board, job)
+            self.assertIn(f"bits: {bits}", job)
         for component in ("apps", "board"):
             called = (ROOT / f".github/workflows/firmware-{component}.yml").read_text()
             self.assertIn("ref: " + "$" + "{{ inputs.source_sha }}", called)

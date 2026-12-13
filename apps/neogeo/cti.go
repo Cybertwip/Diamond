@@ -147,7 +147,35 @@ func current(root, slug, arch string, key ed25519.PublicKey) (manifest, string, 
 	return m, dir, nil
 }
 
-// The dashboard only sees title, version and a fixed-size RGB thumbnail.
+// The dashboard receives length-prefixed IDs and titles, then 40x40 RGB.
+func writeLibrary(out io.Writer, root, arch string, key ed25519.PublicKey) {
+	dirs, _ := os.ReadDir(root)
+	for _, d := range dirs {
+		if !d.IsDir() || d.Name() == "neogeo" {
+			continue
+		}
+		m, dir, err := current(root, d.Name(), arch, key)
+		if err != nil {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(dir, "bin", arch))
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		tile, err := readSmall(filepath.Join(dir, "tile.rgb"), 4800)
+		if err != nil || len(tile) != 4800 {
+			continue
+		}
+		record := []byte{byte(len(m.Slug)), byte(len(m.Title))}
+		record = append(record, m.Slug...)
+		record = append(record, m.Title...)
+		if _, err = out.Write(append(record, tile...)); err != nil {
+			return
+		}
+	}
+}
+
+// The dashboard only sees a title, slug and fixed-size RGB thumbnail.
 // It passes a slug to this launcher, never an executable from the card.
 func executable(root, slug, arch string) (string, error) {
 	m, dir, err := current(root, slug, arch, signingPublic)

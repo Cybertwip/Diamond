@@ -25,7 +25,11 @@ func launch(root, slug string, args []string) error {
 }
 func main() {
 	root := "/tmp/diamond-neogeo"
-	if st, err := os.Lstat(root); err != nil || !st.IsDir() {
+	if len(os.Args) == 2 && os.Args[1] == "--library" {
+		writeLibrary(os.Stdout, root, runtimeArch(), signingPublic)
+		return
+	}
+	if st, err := os.Lstat(root); os.Getenv("DIAMOND_NEOGEO_SD") != "1" || err != nil || !st.IsDir() {
 		root = ""
 	}
 	// The built-in launcher remains available when the card is removed.

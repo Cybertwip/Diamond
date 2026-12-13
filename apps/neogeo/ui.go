@@ -325,7 +325,7 @@ func (c canvas) store(x, y, w, h float64) {
 		c.area(dir, xx-8*u, base-28*u, 36*u, 36*u)
 	}
 	n := max(4, int(w/(153*u)))
-	n = min(n, 7)
+	n = min(n, 7, max(4, len(s.list)))
 	if s.selected < s.offset {
 		s.offset = s.selected
 	}

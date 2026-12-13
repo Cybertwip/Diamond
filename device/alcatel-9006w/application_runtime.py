@@ -650,7 +650,7 @@ def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture
     libraries = {32: set(), 64: set()}
     objects = {}
     def bits(path):
-        return 64 if architecture == 64 and (path == box or path.is_relative_to(root / AARCH64_LIB)) else 32
+        return 64 if architecture == 64 and (path in (box, root / "usr/bin/neogeo") or path.is_relative_to(root / AARCH64_LIB)) else 32
     guest_roots = (root / "usr/lib/wine", root / "usr/lib/i386-linux-gnu") if staged_wine32 else ()
     for path in root.rglob("*"):
         # Signed Wine32 is checked as a separate i386 dependency closure by
@@ -766,6 +766,19 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
                 env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0",
                      "GOTOOLCHAIN": "local"})
         require_arm_elf(root / "usr/bin/diamond-ota", static=True)
+        neogeo = root / "usr/bin/neogeo"
+        if client := os.environ.get("DIAMOND_NEOGEO_CLIENT"):
+            shutil.copyfile(client, neogeo)
+        else:
+            run(["go", "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", neogeo, "."],
+                cwd=REPO / "apps/neogeo", env={**os.environ, "GOOS": "linux", "GOARCH": "arm64" if arm64 else "arm",
+                                               "GOARM": "7", "CGO_ENABLED": "0"})
+        neogeo.chmod(0o755)
+        if arm64:
+            box_runtime.require_elf(neogeo, 64)
+        else:
+            require_arm_elf(neogeo, static=True)
+        shutil.copyfile(REPO / "apps/neogeo/LICENSE", root / "opt/diamond/licenses/neogeo")
         camera = root / "opt/diamond/bin/diamond-camera.py"
         camera.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(HERE.parent / "common/diamond-camera.py", camera)
@@ -786,7 +799,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "supervisor_sha256": sha256(supervisor), "input_sha256": sha256(helper), "openxcloud": xcloud_report,
               "display": "private Xvfb/XTest; dashboard composites XWD below its landscape title bar",
               "rendering": "Private Xvfb software bridge. The boot image selects display hardware.",
-              "applications": ["openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)", "Box64 Apps (Linux i386 and x86-64)" if arm64 else "Box86 Apps (Linux i386)"],
+              "applications": ["NeoGeo", "openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)", "Box64 Apps (Linux i386 and x86-64)" if arm64 else "Box86 Apps (Linux i386)"],
               f"{profile.name}_payload_sha256": sha256(final / "usr/bin" / profile.name),
               "wine32_staged": windows and not arm64, "wow64_staged": windows and arm64,
               "windows": json.loads((final / "opt/diamond/wow64-debian-packages.json").read_text()) if windows and arm64 else None,

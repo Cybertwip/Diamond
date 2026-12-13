@@ -179,7 +179,7 @@ mod tests {
         for state in ["", "checking", "failed", "unknown"] {
             assert!(apps_message("media", state).is_some());
         }
-        for id in ["media", "camera"] {
+        for id in ["media", "camera", "neogeo"] {
             assert!(apps_message(id, "ready").is_none());
         }
         for id in ["phone", "alice", "network", "android", "box86"] {
