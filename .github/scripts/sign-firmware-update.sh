@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+# The secret exists only for this step. Keep the PEM out of argv, child
+# environments, the checkout, build cache and every uploaded directory.
+set +x
+set -euo pipefail
+if [[ -z "${DIAMOND_UPDATE_KEY:-}" ]]; then
+  echo 'No update signing key configured. Publishing raw images.'
+  exit 0
+fi
+pem=$DIAMOND_UPDATE_KEY
+unset DIAMOND_UPDATE_KEY
+
+kind=$1
+package=$2
+if [[ "$kind" == boot ]]; then
+  test -s "$RUNNER_TEMP/apps/update/apps.ctw"
+fi
+(
+  umask 077
+  key=$(mktemp "${RUNNER_TEMP:?}/diamond-signing.XXXXXXXX")
+  trap 'rm -f -- "$key"' EXIT
+  trap 'exit 130' HUP INT TERM
+  printf '%s\n' "$pem" > "$key"
+  unset pem
+  DIAMOND_UPDATE_KEY="$key" python3 device/common/update_package.py "$@"
+)
+unset pem
+
+# Check the signed header against the component's original build receipt.
+# Apps and boot advance independently, even when shipped in the same run.
+python3 - "$@" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, "device/common")
+import split_ctw
+
+kind, package, bits, *boards = sys.argv[1:]
+root = Path(package)
+if kind == "apps":
+    receipt = json.loads((root / "apps-image.json").read_text())
+    version = receipt["ctw_version"]
+    index = root / "update/apps.ctw"
+    role, board = split_ctw.APPS, 0
+else:
+    version = int((root / "ctw-version.txt").read_text())
+    index = root / "update.ctw"
+    role, board = split_ctw.BOOT, split_ctw.BOARDS[boards[0]]
+with index.open("rb") as stream:
+    header = split_ctw.HEADER.unpack(stream.read(split_ctw.HEADER.size))
+if header[:5] != (split_ctw.MAGIC, role, int(bits), board, version):
+    raise SystemExit("Update target or version differs from the build receipt")
+print(f"Verified {kind} ARM{bits} update version {version}")
+PY
+(cd "$package" && sha256sum -c --quiet SHA256SUMS)

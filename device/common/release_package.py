@@ -380,6 +380,11 @@ def _remove(path):
         path.unlink()
 
 
+def publish_shared_image(source, destination, digest):
+    """Caller holds the architecture publication lock."""
+    _publish([], (source, destination, digest), verify_checksums)
+
+
 def _publish(sources, shared, verify_checksums):
     """Stage every output on its destination filesystem before replacing any of them."""
     for source, destination in sources:

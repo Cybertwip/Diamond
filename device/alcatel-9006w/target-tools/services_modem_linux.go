@@ -37,25 +37,6 @@ func validateRmtfsMemory(directory string) error {
 	return nil
 }
 
-func modemRemoteproc(directory string) (string, error) {
-	paths, _ := filepath.Glob(filepath.Join(directory, "remoteproc*", "device", "of_node", "compatible"))
-	selected := ""
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil || !isMsm8916ModemCompatible(data) {
-			continue
-		}
-		if selected != "" {
-			return "", errors.New("multiple MSM8916 modem processors; no processor selected")
-		}
-		selected = filepath.Dir(filepath.Dir(filepath.Dir(path)))
-	}
-	if selected == "" {
-		return "", errors.New("MSM8916 modem processor is absent")
-	}
-	return selected, nil
-}
-
 func modemHealthState(data []byte, err error) string {
 	if err != nil || len(data) > 32 {
 		return "unavailable"

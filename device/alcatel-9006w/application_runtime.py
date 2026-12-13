@@ -751,8 +751,11 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         notices = root / "opt/diamond/licenses" / profile.name
         notices.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / "apps" / profile.name / "LICENSE", notices / "LICENSE")
+        # Both profiles execute the same ARMhf Android runtime. Its own
+        # source-keyed cache and interprocess lock cover both architectures.
+        android_cache = shared.parent / "arm" if shared.name == "arm64" else shared
         run(["python3", HERE.parent / "common/build-android-runtime.py",
-             "--work", shared / "android-build", "--output", root, "--jobs", str(jobs)])
+             "--work", android_cache / "android-build", "--output", root, "--jobs", str(jobs)])
         camera = root / "opt/diamond/bin/diamond-camera.py"
         camera.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(HERE.parent / "common/diamond-camera.py", camera)

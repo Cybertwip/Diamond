@@ -3,6 +3,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -99,6 +100,38 @@ func TestAppsPinAndReadOnlyOpenWithoutImageScan(t *testing.T) {
 	writeAppsFile(t, root, appsFilename, data[:2048], 0600)
 	if _, err := openAppsImage(root, pin); err == nil {
 		t.Error("accepted truncated image")
+	}
+}
+
+func TestUpdatedAppsExtent(t *testing.T) {
+	root := t.TempDir()
+	image := make([]byte, 2*appsAlignment)
+	copy(image, "DMAPP003")
+	image[8] = 32
+	binary.LittleEndian.PutUint64(image[9:], 1<<56)
+	binary.LittleEndian.PutUint32(image[1028:], 256)
+	image[1048], image[1080], image[1081], image[1120] = 2, 0x53, 0xef, 0x42
+	copy(image[1144:], "DIAMOND_APPS")
+	writeAppsFile(t, root, appsFilename, image, 0600)
+	for _, original := range []int64{appsAlignment, 2 * appsAlignment, 3 * appsAlignment} {
+		f, err := openAppsImage(root, appsPin{size: original})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if off, err := f.Seek(0, 1); err != nil || off != 0 {
+			t.Fatal("header inspection moved loop descriptor")
+		}
+		f.Close()
+	}
+	for offset, bad := range map[int]byte{0: 0, 7: '2', 8: 64, 16: 0, 1029: 2, 1080: 0, 1120: 0xc2, 1144: 0} {
+		save := image[offset]
+		image[offset] = bad
+		writeAppsFile(t, root, appsFilename, image, 0600)
+		if f, err := openAppsImage(root, appsPin{size: appsAlignment}); err == nil {
+			f.Close()
+			t.Errorf("accepted corrupted apps field at byte %d", offset)
+		}
+		image[offset] = save
 	}
 }
 

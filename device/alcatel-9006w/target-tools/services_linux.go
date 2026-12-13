@@ -727,6 +727,8 @@ func (m *serviceManager) startModem() {
 		m.state("modem", err.Error())
 		return
 	}
+	// A driver can register after the initramfs hardware probe.
+	_ = os.WriteFile("/run/diamond-modem-present", nil, 0600)
 	if err := m.prepareNV(); err != nil {
 		m.state("modem", "NV preparation failed: "+err.Error())
 		return
@@ -887,17 +889,6 @@ func qrtrServiceListed(data []byte, service uint64) bool {
 			values[i] = v
 		}
 		if valid && values[0] == service && values[1] > 0 && values[4] > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func isMsm8916ModemCompatible(data []byte) bool {
-	// Match one complete DT string, including the upstream PIL suffix. The
-	// same exact compatible identifies modem-start in diamond-firmware.sh.
-	for _, compatible := range strings.Split(string(data), "\x00") {
-		if compatible == "qcom,msm8916-mss-pil" {
 			return true
 		}
 	}

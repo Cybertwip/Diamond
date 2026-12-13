@@ -17,14 +17,14 @@ pub enum HomeMesh {
 pub const COUNT: usize = 10;
 type Point = [f32; 3];
 
-pub fn offset(index: usize, position: f32) -> f32 {
-    let half = COUNT as f32 / 2.;
-    (index as f32 - position + half).rem_euclid(COUNT as f32) - half
+pub fn offset(index: usize, position: f32, count: usize) -> f32 {
+    let half = count as f32 / 2.;
+    (index as f32 - position + half).rem_euclid(count as f32) - half
 }
 
-pub fn bounds(w: i32, h: i32, i: usize, position: f32) -> (i32, i32, i32, i32) {
+pub fn bounds(w: i32, h: i32, i: usize, position: f32, count: usize) -> (i32, i32, i32, i32) {
     let pitch = w / 3;
-    let center = w / 2 + (offset(i, position) * pitch as f32).round() as i32;
+    let center = w / 2 + (offset(i, position, count) * pitch as f32).round() as i32;
     (center - pitch/2, 82, pitch, h-150)
 }
 
@@ -302,8 +302,8 @@ mod tests {
         let mask=|pixels:&[u8]|pixels.chunks_exact(4).map(|p|p!=[0,0,0,0]).collect::<Vec<_>>();
         assert_eq!(mask(&lit),mask(&screen.pixels));
         assert_ne!(lit,screen.pixels);
-        assert_eq!(offset(COUNT-1,0.),-1.);
-        assert_eq!(offset(0,(COUNT-1) as f32),1.);
+        assert_eq!(offset(COUNT-1,0.,COUNT),-1.);
+        assert_eq!(offset(0,(COUNT-1) as f32,COUNT),1.);
         for mesh in [HomeMesh::Games,HomeMesh::Media,HomeMesh::Storage,HomeMesh::Settings,HomeMesh::Alice,
                      HomeMesh::Phone,HomeMesh::Android,HomeMesh::Windows,HomeMesh::Camera] {
             let model=Model::for_home(mesh);

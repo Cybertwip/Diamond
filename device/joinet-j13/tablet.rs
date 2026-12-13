@@ -49,13 +49,11 @@ pub(super) fn apps_message(id: &str, state: &str) -> Option<&'static str> {
         _ => return Some("The J13 is running the built-in dashboard without an apps image."),
     }
     match id {
-        "phone" => Some("No phone service is available on this J13."),
+        "phone" | "alice" => Some("No phone service is available on this J13."),
         "network" => Some("Wi-Fi controls are unavailable in this J13 session."),
         "android" | "box86" => Some("This app requires writable ext4 SD storage, unavailable in this session."),
         "xbox" | "games" if !Path::new("/dev/uinput").exists() =>
             Some("This app requires a gamepad input device that is unavailable."),
-        "camera" if !fs::read_to_string("/sys/class/video4linux/video0/name")
-            .is_ok_and(|s| s.trim() == "camera_host") => Some("J13 camera capture is unavailable."),
         _ => None,
     }
 }
@@ -181,10 +179,10 @@ mod tests {
         for state in ["", "checking", "failed", "unknown"] {
             assert!(apps_message("media", state).is_some());
         }
-        for id in ["media", "alice"] {
+        for id in ["media", "camera"] {
             assert!(apps_message(id, "ready").is_none());
         }
-        for id in ["phone", "network", "android", "box86"] {
+        for id in ["phone", "alice", "network", "android", "box86"] {
             assert!(apps_message(id, "ready").is_some());
         }
     }

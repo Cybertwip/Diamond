@@ -7,10 +7,13 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import platform
+import re
 import runpy
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -208,26 +211,61 @@ def build(output, cache, *, bits, jobs, compiler="arm-linux-gnueabihf-", box_com
         return receipt, report, supervisor_output
 
 
+def publish_apps(bundle, destination, arch):
+    """Publish just apps.img without disturbing board releases in this directory."""
+    import release_package
+    receipt = json.loads((bundle / "apps-image.json").read_text())
+    image = bundle / "apps.img"
+    if (receipt["board"] != "diamond-tablet" or receipt["architecture"] != arch
+            or image.is_symlink() or not image.is_file() or receipt["image_bytes"] != image.stat().st_size
+            or receipt["image_sha256"] != digest_file(image)):
+        raise ValueError("Export did not match the requested apps architecture or digest")
+    with lock(destination.parent / ".apps.lock"):
+        release_package.publish_shared_image(image, destination, receipt["image_sha256"])
+    print(f"Published {arch} apps: {destination} ({receipt['image_sha256']})", flush=True)
+
+
 def main():
+    import build as pipeline
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--architecture", type=int, choices=ARCH, required=True)
-    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--jobs", type=int, default=pipeline.default_jobs("apps"))
+    parser.add_argument("--output", type=Path, help="Export a verified build bundle for CI or a board worker")
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--worker-export", action="store_true")
     args = parser.parse_args()
-    if args.jobs < 1:
-        parser.error("jobs must be positive")
+    if not 1 <= args.jobs <= pipeline.DEFAULT_MAX_JOBS:
+        parser.error("invalid job count")
     arch = ARCH[args.architecture]
-    cache = args.cache or ROOT / "build/stage/diamond/shared-build-cache" / arch
-    receipt, report, _ = build(args.output, cache, bits=args.architecture, jobs=args.jobs,
-                               export_bundle=not args.worker_export)
-    if args.worker_export:
-        # Fresh board runners import the filesystem without building a runtime.
-        # Only the headers and link libraries are needed for the J36 boot helpers.
-        runtime.prepare_sdk(cache / "tablet-apps" / arch / "app-runtime")
-        for name, value in (("apps-image.json", receipt), ("application-runtime.json", report)):
-            (args.output / name).write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
+    work = ROOT / "build/stage/diamond"
+    stage = work / "apps" / arch
+    cache = args.cache or work / "shared-build-cache" / arch
+    stage.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="export-", dir=stage) as tmp:
+        output = args.output or Path(tmp)
+        if platform.system() == "Darwin":
+            vm = pipeline.selected_environment("apps", "VM", "diamond")
+            if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,62}", vm):
+                parser.error("invalid Multipass instance name")
+            request = SimpleNamespace(target="apps", architecture=args.architecture, stage=stage,
+                                      work_root=work, kernel_work=None, vm=vm, jobs=args.jobs)
+            pipeline.mac_build(request, output)
+        elif platform.system() == "Linux":
+            pipeline.ensure_veritysetup()
+            jobs = min(args.jobs, os.cpu_count() or 1)
+            receipt, report, _ = build(output, cache, bits=args.architecture, jobs=jobs,
+                                       export_bundle=not args.worker_export)
+            if args.worker_export:
+                # A fresh J36 runner only needs the SDK to link the boot helpers.
+                runtime.prepare_sdk(cache / "tablet-apps" / arch / "app-runtime")
+                for name, value in (("apps-image.json", receipt), ("application-runtime.json", report)):
+                    (output / name).write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
+            else:
+                pipeline.write_checksums(output)
+        else:
+            parser.error("build the apps filesystem on Linux or macOS with Multipass")
+        if not args.output:
+            publish_apps(output, ROOT / "build/package" / arch / "apps.img", arch)
 
 
 if __name__ == "__main__":

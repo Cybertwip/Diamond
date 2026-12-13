@@ -3018,6 +3018,7 @@ fn main() -> io::Result<()> {
     let mut status = wifi::Status::default();
     let mut settings_open = false;
     let mut home = true;
+    let home_tiles = shared_dashboard::home_tiles(false);
     let mut home_selected = 0usize;
     let mut home_focus = [0.0f32;home_scene::COUNT];
     let mut home_angles = [0.0f32;home_scene::COUNT];
@@ -4364,9 +4365,9 @@ fn main() -> io::Result<()> {
             }
             if home {
                 match key {
-                    105|103 => home_selected = (home_selected+home_scene::COUNT-1)%home_scene::COUNT,
-                    106|108 => home_selected = (home_selected+1)%home_scene::COUNT,
-                    28|0x130|0x13b => match home_selected {
+                    105|103 => home_selected = (home_selected+home_tiles.len()-1)%home_tiles.len(),
+                    106|108 => home_selected = (home_selected+1)%home_tiles.len(),
+                    28|0x130|0x13b => match home_tiles[home_selected] {
                         0 => { home = false; games.refresh(); },
                         1 => browsing = Some(FileBrowser::new(true)),
                         4 => {
@@ -4382,14 +4383,12 @@ fn main() -> io::Result<()> {
                             }
                         }
                         2 => browsing = Some(FileBrowser::new(false)),
-                        5 => alerts.open_inbox(),
-                        6 => alerts.open_phone_placeholder(),
                         7 | 8 => {
                             if std::env::var("DIAMOND_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
                             } else {
                                 screen.retire_gpu();
-                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_selected==7 {"android"} else {"box86"})]));
+                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_tiles[home_selected]==7 {"android"} else {"box86"})]));
                             }
                         },
                         9 => {
@@ -4533,18 +4532,18 @@ fn main() -> io::Result<()> {
         let slide = ((1.-progress).powi(3)*22.) as i32;
         let phase = animation_start.elapsed().as_secs_f32();
         shared_dashboard::background(&mut screen,phase);
-        let offset = home_scene::offset(home_selected,carousel_position);
+        let offset = home_scene::offset(home_selected,carousel_position,home_tiles.len());
         carousel_position = if offset.abs() < 0.002 { home_selected as f32 }
-            else { (carousel_position + offset*easing).rem_euclid(home_scene::COUNT as f32) };
+            else { (carousel_position + offset*easing).rem_euclid(home_tiles.len() as f32) };
         for (i, focus) in home_focus.iter_mut().enumerate() {
-            if home && i == home_selected {
+            if home && i == home_tiles[home_selected] {
                 home_angles[i] = (home_angles[i]+delta*1.25).rem_euclid(std::f32::consts::TAU);
             } else {
                 let rest = (home_angles[i]+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
                 home_angles[i] = rest*(1.-easing);
                 if home_angles[i].abs() < 0.002 { home_angles[i] = 0.; }
             }
-            let target = (i == home_selected) as u8 as f32;
+            let target = (i == home_tiles[home_selected]) as u8 as f32;
             *focus += (target - *focus)*easing;
             if (*focus-target).abs() < 0.002 { *focus = target; }
         }
@@ -4698,6 +4697,7 @@ fn main() -> io::Result<()> {
                 format!("{} / {}", localization::translate(mode), localization::translate(link))
             };
             shared_dashboard::home(&mut screen,shared_dashboard::Home{
+                tiles:home_tiles,
                 models:&home_meshes,carousel:carousel_position,angles:&home_angles,focus:&home_focus,
                 phase,slide,storage:&storage_status,
             });

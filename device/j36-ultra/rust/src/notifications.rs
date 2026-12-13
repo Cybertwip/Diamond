@@ -198,10 +198,7 @@ impl Overlay {
         self.outbox.push_back(Command{method:"notifications.mode",args:json!({"mode":self.mode.value()}),operation:None});
         self.generation+=1;
     }
-    #[cfg(not(feature="alcatel-9006w"))]
-    pub fn open_phone_placeholder(&mut self) {
-        self.phone_open=true; self.inbox_open=false; self.generation+=1;
-    }
+    #[cfg(test)]
     pub fn open_inbox(&mut self) {
         self.inbox_open=true;self.inbox_status="Loading messages...".into();self.inbox_selected=0;
         self.outbox.push_back(Command{method:"inbox.list",args:json!({"limit":32}),operation:None});self.generation+=1;

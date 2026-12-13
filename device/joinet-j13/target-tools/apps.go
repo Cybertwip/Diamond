@@ -2,6 +2,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -42,7 +43,8 @@ func parseAppsPin(data string) (appsPin, error) {
 	if err != nil || size < appsAlignment || size >= actdSectors*512 || size%appsAlignment != 0 || lines[1] != strconv.FormatInt(size, 10) {
 		return appsPin{}, errors.New("invalid J13 apps size")
 	}
-	// The digest binds the package at flash time. Boot only needs the extent.
+	// The digest binds the package at flash time. Untagged images retain
+	// the original extent until the first authenticated CTW update.
 	return appsPin{size: size}, nil
 }
 
@@ -76,9 +78,6 @@ func openAppsImage(root string, pin appsPin) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() != pin.size {
-		return nil, errors.New("J13 apps image has the wrong size")
-	}
 	f, err := os.Open(filepath.Join(root, appsFilename))
 	if err != nil {
 		return nil, err
@@ -88,8 +87,50 @@ func openAppsImage(root string, pin appsPin) (*os.File, error) {
 		f.Close()
 		return nil, errors.New("J13 apps image changed while opening")
 	}
-	// Flash already verified the complete image. Do not stream it again on boot.
+	if err := checkAppsExtent(f, opened.Size(), pin); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return f, nil
+}
+
+// Signatures and increasing versions are checked at installation time. Read
+// only the reserved boot area and superblock here, leaving the loop fd at zero.
+func checkAppsExtent(f *os.File, size int64, pin appsPin) error {
+	var tag [17]byte
+	if _, err := f.ReadAt(tag[:], 0); err != nil {
+		return err
+	}
+	if string(tag[:8]) != "DMAPP003" {
+		if string(tag[:5]) == "DMAPP" || size != pin.size {
+			return errors.New("invalid legacy J13 apps image size or tag")
+		}
+		return nil
+	}
+	if tag[8] != 32 || binary.LittleEndian.Uint64(tag[9:]) == 0 ||
+		size < appsAlignment || size > 2<<30 || size%appsAlignment != 0 {
+		return errors.New("invalid J13 ARM32 apps update")
+	}
+	var sb [136]byte
+	if _, err := f.ReadAt(sb[:], 1024); err != nil {
+		return err
+	}
+	le := binary.LittleEndian
+	blocks := int64(le.Uint32(sb[4:]))
+	if le.Uint16(sb[56:]) != 0xef53 || le.Uint32(sb[24:]) != 2 || le.Uint32(sb[96:])&^0x42 != 0 ||
+		string(sb[120:]) != "DIAMOND_APPS\x00\x00\x00\x00" || blocks < 2 {
+		return errors.New("unexpected J13 apps filesystem")
+	}
+	// The shared 4 KiB SHA-256 tree has 128 child hashes per block.
+	total := blocks
+	for blocks > 1 {
+		blocks = (blocks + 127) / 128
+		total += blocks
+	}
+	if (total*4096+appsAlignment-1)/appsAlignment*appsAlignment != size {
+		return errors.New("J13 apps update has the wrong extent")
+	}
+	return nil
 }
 
 func appsRelease(root string) (string, error) {

@@ -1050,6 +1050,11 @@ int main(int argc, char **argv) {
         debug_id=argv[2]; app_id="usb-debug"; debug_args=argv+6;
     } else {
         if (strcmp(argv[1], "launch") || !supported_app(argv[2])) return 2;
+        if ((!strcmp(argv[2], "phone") || !strcmp(argv[2], "alice")) &&
+            access("/run/diamond-modem-present", F_OK) != 0) {
+            fprintf(stderr, "diamond-app: this application requires a cellular modem\n");
+            return 2;
+        }
         app_id=argv[2];
     }
     for (int i = 3; !debug_id && i < argc; i++) {

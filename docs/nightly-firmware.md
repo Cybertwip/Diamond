@@ -11,7 +11,7 @@ and fail if their import differs.
 | `boot-j36-ultra-arm32` | `build/package/arm/j36-ultra/` | `boot.img`, `diamond-lk.img`, `MVIIFlash.bin` |
 | `boot-alcatel-pixi7-arm32` | `build/package/arm/alcatel-pixi7/` | `boot.img`, `splash.img`, `prog_firehose.mbn` |
 | `boot-alcatel-pixi7-arm64` | `build/package/arm64/alcatel-pixi7/` | Experimental Pixi boot, splash and programmer |
-| `boot-joinet-j13-arm32` | `build/package/arm/joinet-j13/` | `boot.img`, `splash.img` |
+| `boot-joinet-j13-arm32` | `build/package/arm/joinet-j13/` | `boot.img`, `splash.img`, `stock-boot.img` |
 | `apps-arm32` | `build/package/arm/` | `apps.img` |
 | `apps-arm64` | `build/package/arm64/` | `apps.img` |
 | `tools-linux` | `build/package/tools/linux/` | `flash`, `diamond-debug`, J13 support |
@@ -28,10 +28,45 @@ From the project root, for example, run
 See [Build and flash](build-and-flash.md) for device-specific instructions.
 
 ARM64 is a build-only Pixi profile. The USB flasher accepts ARM32 releases.
-The J36 uses LK for splash and the raw package has no signed update container.
+The J36 uses LK for splash.
 The shared apps build leaves the J36 partition map untouched. If the image
 exceeds the stock 1,200 MiB ANDROID slot, skip apps and use the embedded
 dashboard. Boot and LK are independent of the size of that image.
+
+## Optional signed updates
+
+The nine artifact names stay the same. For signed runs, the two apps artifacts
+also contain `update/apps.ctw` and the nonzero 4 MiB blocks it references.
+Each of the four board artifacts also includes its own `update.ctw`. The
+J13 stock boot image stays in the J13 artifact. Keep it for recovery.
+
+Configure the Actions secret `DIAMOND_UPDATE_KEY` with the Ed25519 private PEM
+matching [the embedded public key](../device/j36-ultra/resources/update-public.pem).
+Restrict changes to the default branch and workflows to trusted maintainers.
+Only default-branch runs in the original repository use the signing steps.
+Each step writes its key to a private temporary file outside the artifact,
+signs the completed image and removes the file. A missing secret, a fork or
+another branch produces raw artifacts. A configured key that fails verification
+stops publication of that artifact.
+
+Apps and boot carry independent increasing versions. The workflow checks each
+signed target and version against its build receipt. For a tablet with the
+split updater installed, copy the contents of the matching apps `update/`
+folder into `update/` at the root of the SD card or USB drive. Add the
+matching board's `update.ctw` there only when updating boot. Keep the SD card
+and USB drive in mind when testing because the updater checks SD first.
+The updater skips versions already installed and refuses downgrades.
+
+To transfer only changed app blocks, save the previous installed release's
+`apps.ctw` before extracting the new release. Run this example for ARM32 with
+an empty output folder, then copy the resulting `update/` to the card or drive.
+
+```sh
+python3 device/common/split_ctw.py delta build/package/arm/update previous-apps.ctw staging/update
+```
+
+Use `arm64` for the corresponding ARM64 build. Keep the complete apps artifact
+available for devices on other versions.
 
 ## J13 runner inputs
 

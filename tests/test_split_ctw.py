@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Exercise signed CTW production with a disposable Ed25519 key and local test images."""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "device/common"))
+import split_ctw as ctw
+sys.path.pop(0)
+
+
+BLOCK = 4194304
+HEADER = struct.Struct("<8sBBHQQI32s")
+PREFIX = struct.Struct("<8sBQ")
+
+
+def digest(data):
+    return hashlib.sha256(data).digest()
+
+
+@unittest.skipUnless(shutil.which(ctw.openssl()), "OpenSSL required for signing fixtures")
+class SplitUpdateTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.image = self.root / "image"
+        self.directory = self.root / "arm/update"
+        self.boot = self.root / "arm/j36-ultra/update.ctw"
+        self.key = self.root / "private.pem"
+        self.public = self.root / "public.pem"
+        self.keys = dict(key=self.key, public_key=self.public)
+        self.run_openssl("genpkey", "-algorithm", "Ed25519", "-out", self.key)
+        self.run_openssl("pkey", "-in", self.key, "-pubout", "-out", self.public)
+
+    @staticmethod
+    def run_openssl(*args):
+        subprocess.run([ctw.openssl(), *args], capture_output=True, check=True)
+
+    def verify(self, path, kind, arch, board, version, image):
+        raw = path.read_bytes()
+        self.assertEqual(HEADER.unpack_from(raw), (b"DMCTW003", kind, arch, board, version, len(image),
+                                                   BLOCK, digest(image)))
+        start = HEADER.size
+        for offset in range(0, len(image), BLOCK):
+            self.assertEqual(raw[start:start + 32], digest(image[offset:offset + BLOCK]))
+            start += 32
+        message = self.root / "message"
+        signature = self.root / "signature"
+        message.write_bytes(raw[:start])
+        signature.write_bytes(raw[start:start + 64])
+        self.run_openssl("pkeyutl", "-verify", "-pubin", "-inkey", self.public,
+                         "-rawin", "-in", message, "-sigfile", signature)
+        self.assertEqual(raw[start + 64:], image if kind == 2 else b"")
+
+    def apps(self, image, version, arch=32):
+        self.image.write_bytes(image)
+        return ctw.publish_apps(self.image, self.directory, arch, version, **self.keys)
+
+    def part(self, data):
+        return self.directory / (digest(data).hex() + ".ctw")
+
+    def test_signed_boot_per_board_and_architecture(self):
+        data = b"a" * BLOCK + b"short last block"
+        self.image.write_bytes(data)
+        for board, ident, arch in (("alcatel-pixi7", 1, 32), ("alcatel-pixi7", 1, 64),
+                                   ("j36-ultra", 2, 32), ("joinet-j13", 3, 32)):
+            with self.subTest(board=board, arch=arch):
+                path = self.root / f"arm{arch}" / board / "update.ctw"
+                self.assertEqual(ctw.publish_boot(self.image, path, arch, board, 101, **self.keys), path)
+                self.verify(path, 2, arch, ident, 101, data)
+                with self.assertRaises(ValueError):
+                    ctw.publish_boot(self.image, path, arch, board, 100, **self.keys)
+                self.verify(path, 2, arch, ident, 101, data)
+
+    def test_signed_apps_reuse_unique_blocks_omit_zeros_and_drop_obsolete_parts(self):
+        a = b"1" * BLOCK
+        original = a + bytes(BLOCK) + a + b"end"
+        manifest = self.apps(original, 10, arch=64)
+        self.verify(manifest, 1, 64, 0, 10, original)
+        self.assertEqual(set(self.directory.iterdir()), {manifest, self.part(a), self.part(b"end")})
+        inode = self.part(a).stat().st_ino
+        after = a + b"tail" + bytes(24)
+        self.apps(after, 11, arch=64)
+        self.verify(manifest, 1, 64, 0, 11, after)
+        self.assertEqual(self.part(a).stat().st_ino, inode)
+        self.assertEqual(self.part(a).read_bytes(), PREFIX.pack(b"DMBLK003", 64, 10) + a)
+        self.assertEqual(self.part(after[BLOCK:]).read_bytes(),
+                         PREFIX.pack(b"DMBLK003", 64, 11) + after[BLOCK:])
+        self.assertFalse(self.part(b"end").exists())
+        self.apps(bytes(BLOCK + 1), 12, arch=64)
+        self.assertEqual(list(self.directory.iterdir()), [manifest])
+
+    def test_delta_matches_offsets_with_duplicate_moved_blocks_and_checks_sources(self):
+        a, b = b"a" * BLOCK, b"b" * BLOCK
+        previous = self.root / "previous.ctw"
+        shutil.copyfile(self.apps(a + b + bytes(BLOCK), 10), previous)
+        current = self.apps(a + a + bytes(BLOCK) + b"change", 11)
+        output = self.root / "delta"
+        index = ctw.export_delta(self.directory, previous, output, public_key=self.public)
+        self.assertEqual(index.read_bytes(), current.read_bytes())
+        self.assertEqual(set(output.iterdir()),
+                         {index, output / self.part(a).name, output / self.part(b"change").name})
+        self.part(b"change").write_bytes(PREFIX.pack(b"DMBLK003", 32, 10) + b"broken")
+        with self.assertRaisesRegex(ValueError, "corrupt"):
+            ctw.export_delta(self.directory, previous, self.root / "broken", public_key=self.public)
+        self.assertFalse((self.root / "broken").exists())
+        self.apps(a + a + bytes(BLOCK) + b"change", 11)
+        self.assertEqual(self.part(b"change").read_bytes(), PREFIX.pack(b"DMBLK003", 32, 11) + b"change")
+        previous.write_bytes(previous.read_bytes()[:-64] + bytes(64))
+        with self.assertRaisesRegex(ValueError, "signature"):
+            ctw.export_delta(self.directory, previous, self.root / "broken", public_key=self.public)
+
+    def test_delta_for_usb_without_hardlinks_and_wrong_versions(self):
+        previous = self.root / "previous.ctw"
+        shutil.copyfile(self.apps(b"before", 20), previous)
+        output = self.root / "usb/update"
+        output.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "newer"):
+            ctw.export_delta(self.directory, previous, output, public_key=self.public)
+        current = self.apps(b"after", 21)
+        with patch.object(ctw.os, "link", side_effect=OSError("cross-device link")):
+            index = ctw.export_delta(self.directory, previous, output, public_key=self.public)
+        self.assertEqual(index.read_bytes(), current.read_bytes())
+        part = self.part(b"after")
+        self.assertEqual((output / part.name).read_bytes(), part.read_bytes())
+        self.assertFalse((output / part.name).samefile(part))
+
+    def test_signing_key_version_architecture_and_failure_are_checked_before_publication(self):
+        path = self.apps(b"good", 101)
+        before = path.read_bytes()
+        for version, arch in ((0, 32), (1 << 64, 32), (100, 32), (101, 32), (102, 64), (102, 16)):
+            with self.subTest(version=version, arch=arch), self.assertRaises(ValueError):
+                self.apps(b"other", version, arch)
+        with self.assertRaisesRegex(ValueError, "signature"):
+            ctw.publish_boot(self.image, self.boot, 32, "j36-ultra", 99, key=self.key)
+        self.assertFalse(self.boot.exists())
+        with patch.object(ctw, "_swap", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            self.apps(b"interrupted", 103)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(set(self.directory.iterdir()), {path, self.part(b"good")})
+        self.assertFalse(list(self.root.rglob(".ctw-*")))
+        (self.directory / "notes").write_bytes(b"retain this")
+        with self.assertRaisesRegex(ValueError, "Unexpected file"):
+            self.apps(b"unrelated", 104)
+        self.assertEqual((self.directory / "notes").read_bytes(), b"retain this")
+
+    def test_key_precedence(self):
+        with patch.dict(os.environ, {"DIAMOND_UPDATE_KEY": str(self.key), "J36_UPDATE_KEY": "legacy"}):
+            self.assertEqual(ctw.signing_key(), self.key)
+            del os.environ["DIAMOND_UPDATE_KEY"]
+            self.assertEqual(ctw.signing_key(), Path("legacy"))
+            del os.environ["J36_UPDATE_KEY"]
+            self.assertEqual(ctw.signing_key(), ctw.DEFAULT_KEY)
+
+
+if __name__ == "__main__":
+    unittest.main()

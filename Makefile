@@ -15,6 +15,9 @@ BOARD_REPORT_ROOT := build/reports/$(PACKAGE_ARCH)
 HOST_TOOL_TAGS ?= $(shell pkg-config --exists libusb-1.0 2>/dev/null && echo libusb)
 MVII_FLASH_DRIVERS ?= $(abspath MVII/flash)
 all: j36-ultra
+.PHONY: apps
+apps:
+	$(PYTHON) device/common/tablet_apps.py --architecture "$(ARCHITECTURE)" $(if $(APPS_BUNDLE),--output "$(APPS_BUNDLE)")
 .PHONY: x86-runtime
 x86-runtime:
 	$(PYTHON) device/common/box_runtime.py --architecture "$(ARCHITECTURE)"

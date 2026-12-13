@@ -73,7 +73,7 @@ def alcatel_input_options(args):
 
 def selected_environment(board, name, default=None):
     """Shared settings win; legacy board settings keep their previous meaning."""
-    prefix = {"alcatel-pixi7": "ALCATEL", "joinet-j13": "J13"}.get(board, "J36")
+    prefix = {"alcatel-pixi7": "ALCATEL", "joinet-j13": "J13", "apps": "APPS"}.get(board, "J36")
     return os.environ.get("DIAMOND_" + name) or os.environ.get(prefix + "_" + name) or default
 
 
@@ -741,6 +741,12 @@ def vm_worker_command(args, remote, loader_id=None):
                  "DIAMOND_KERNEL_CCACHE"):
         if os.environ.get(name):
             command.append(name + "=" + os.environ[name])
+    if args.target == "apps":
+        arch = kernel_architecture(args.architecture)
+        return command + ["DIAMOND_WIN32=" + win32_setting(),
+                          "python3", remote + "/Diamond/device/common/tablet_apps.py",
+                          "--architecture", str(args.architecture), "--output", remote + "/export",
+                          "--cache", VM_ROOT + "/shared-build-cache/" + arch, "--jobs", str(args.jobs)]
     if args.target == "joinet-j13":
         return command + ["DIAMOND_WIN32=" + win32_setting(),
                           "python3", remote + "/Diamond/device/joinet-j13/build-apps.py",
@@ -831,7 +837,7 @@ def mac_build(args, destination, loader_id=None):
             run(["multipass", "exec", args.vm, "--", "flock", "--exclusive", "--no-fork", remote,
                  "tar", "-xzf", remote_input, "-C", remote])
             run(["multipass", "exec", args.vm, "--", "rm", "-f", "--", remote_input])
-            arm64 = args.target == "alcatel-pixi7" and args.architecture == 64
+            arm64 = args.target in ("alcatel-pixi7", "apps") and args.architecture == 64
             marker = VM_DEPENDENCIES_MARKER + ("-arm64" if arm64 else "")
             packages = VM_DEPENDENCIES + (VM_ARM64_DEPENDENCIES if arm64 else ())
             dependencies = subprocess.run(["multipass", "exec", args.vm, "--", "sh", "-c",
@@ -854,7 +860,7 @@ def mac_build(args, destination, loader_id=None):
             imported.mkdir()
             safe_extract(local / "output.tar.gz", imported)
             verify_checksums(imported)
-            if args.target == "joinet-j13":
+            if args.target in ("apps", "joinet-j13"):
                 shutil.copytree(imported, destination, dirs_exist_ok=True)
                 return
             report = json.loads((imported / "kernel-source.json").read_text())

@@ -126,6 +126,9 @@ func run(args []string, output io.Writer, deps dependencies) error {
 	switch args[0] {
 	case "status":
 		return printStatus(output, deps.files)
+	case "modem-present":
+		_, err := modemRemoteproc("/sys/class/remoteproc")
+		return err
 	case "layout-check":
 		return printDeviceLayoutCheck(output, deps)
 	case "boot-keys":

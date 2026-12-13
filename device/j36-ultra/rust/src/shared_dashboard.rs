@@ -370,7 +370,13 @@ pub fn app_switcher(screen: &mut Screen, cards: &[String], selected: usize, touc
     }).collect()
 }
 
+/// Carousel positions are contiguous. Keep model, hit and launch IDs stable.
+pub fn home_tiles(has_modem: bool) -> &'static [usize] {
+    if has_modem { &[0,1,2,3,4,5,6,7,8,9] } else { &[0,1,2,3,4,7,8,9] }
+}
+
 pub struct Home<'a> {
+    pub tiles: &'static [usize],
     pub models: &'a [home_scene::Model;HOME_COUNT],
     pub carousel: f32,
     pub angles: &'a [f32;HOME_COUNT],
@@ -386,8 +392,8 @@ pub fn home(screen:&mut Screen, state:Home<'_>) -> Vec<(usize,Rect)> {
 pub fn home_pressed(screen:&mut Screen,state:Home<'_>,pressed:Option<usize>)->Vec<(usize,Rect)> {
     let(w,h)=(screen.width as i32,screen.height as i32);
     let mut areas=Vec::with_capacity(HOME_COUNT);
-    for i in 0..HOME_COUNT {
-        let(x,y,width,height)=home_scene::bounds(w,h,i,state.carousel);
+    for (slot, &i) in state.tiles.iter().enumerate() {
+        let(x,y,width,height)=home_scene::bounds(w,h,slot,state.carousel,state.tiles.len());
         if x+width<=0||x>=w {continue;}
         let visual=Rect{x,y:y+state.slide,w:width,h:height}.pressed(pressed==Some(i),12,10);
         home_scene::tile(screen,&state.models[i],(visual.x,visual.y,visual.w,visual.h),

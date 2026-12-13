@@ -619,7 +619,7 @@ mod tests {
 
     #[test]
     fn incremental_landscape_copy_matches_full_frame_with_padding_and_page_offset() {
-        let (mut var, mut fix) = fixture();
+        let (mut var, fix) = fixture();
         var.xres=199; var.yres=167; var.yoffset=5; var.xoffset=2;
         let layout=Layout::validate(&var,&fix).unwrap();
         let mut cached=vec![0;199*167*4];

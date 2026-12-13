@@ -50,10 +50,13 @@ jobs:
           set -euo pipefail
           export DIAMOND_JOBS="$(nproc)"
           output="$RUNNER_TEMP/apps"
+          make -j"$DIAMOND_JOBS" apps ARCHITECTURE="$ARCHITECTURE" APPS_BUNDLE="$output"
           bash .github/scripts/build-firmware-busybox.sh "$output/busybox"
-          python3 device/common/tablet_apps.py --architecture "$ARCHITECTURE" \
-            --jobs "$DIAMOND_JOBS" --output "$output"
-          (cd "$output" && sha256sum apps.img > SHA256SUMS)
+      - name: Sign the shared apps update when configured
+        if: github.event.repository.fork == false && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
+        run: bash .github/scripts/sign-firmware-update.sh apps "$RUNNER_TEMP/apps" "$ARCHITECTURE"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: apps-arm${{ matrix.bits }}
@@ -118,6 +121,11 @@ jobs:
           bash .github/scripts/build-firmware-board.sh 2>&1 | tee "$log" || status=$?
           python3 .github/scripts/summarize-firmware-build.py "$log" "$status" "$GITHUB_STEP_SUMMARY" || true
           exit "$status"
+      - name: Sign the board update when configured
+        if: github.event.repository.fork == false && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
+        run: bash .github/scripts/sign-firmware-update.sh boot "build/package/${{ matrix.arch }}/$BOARD" "$ARCHITECTURE" "$BOARD"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: boot-${{ matrix.board }}-arm${{ matrix.bits }}

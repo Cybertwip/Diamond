@@ -3,14 +3,13 @@
 # Only launch ordinary applications from the validated ARM runtime. The Pixi
 # modem, debug and device service commands are not J13 entry points.
 if [ ! -f /run/diamond-apps-ready ] || [ ! -x /opt/diamond/bin/diamond-app-supervisor ]; then
-    echo 'J13 apps are unavailable or still being verified. See /run/diagnostics/apps.log.' >&2
+    echo 'J13 apps are unavailable or still mounting. See /run/diagnostics/apps.log.' >&2
     exit 1
 fi
 case "$1:$2" in
     stop:) ;;
-    launch:media|launch:alice) ;;
+    launch:media|launch:camera) ;;
     launch:xbox|launch:games) [ -c /dev/uinput ] || exit 1 ;;
-    launch:camera) [ "$(cat /sys/class/video4linux/video0/name)" = camera_host ] || exit 1 ;;
     *) echo 'This application requires services or storage unavailable in this J13 session.' >&2; exit 2 ;;
 esac
 exec /opt/diamond/bin/diamond-app-supervisor "$@"

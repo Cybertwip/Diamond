@@ -415,10 +415,10 @@ impl FileEntry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ParkedApp { id:&'static str, controls:(bool,bool) }
 
-fn carousel_offset(index:usize,position:f32)->f32 {home_scene::offset(index,position)}
 fn band_rect(width:i32,height:i32)->Rect {Rect{x:0,y:82,w:width,h:height-150}}
+#[cfg(test)]
 fn tile_rect(width:i32,height:i32,index:usize,position:f32)->Rect {
-    let(x,y,w,h)=home_scene::bounds(width,height,index,position);Rect{x,y,w,h}
+    let(x,y,w,h)=home_scene::bounds(width,height,index,position,TILE_COUNT);Rect{x,y,w,h}
 }
 fn touch_rect(rect:view::Rect)->Rect {Rect{x:rect.x,y:rect.y,w:rect.w,h:rect.h}}
 fn pressed_rect(rect:Rect,active:bool,max_x:i32,max_y:i32)->Rect {
@@ -527,6 +527,13 @@ struct App {
 }
 
 impl App {
+    fn tiles(&self) -> &'static [usize] { view::home_tiles(self.phone_capable) }
+    fn selected_slot(&self) -> usize {
+        self.tiles().iter().position(|&id| id == self.selected).unwrap_or(0)
+    }
+    fn supports(&self, id: &str) -> bool {
+        self.phone_capable || !matches!(id, "alice" | "phone")
+    }
     fn new(preview: bool, rotation: Rotation) -> Self {
         Self { usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,settings_touch_active:false,touch_setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
@@ -631,6 +638,7 @@ impl App {
         }
     }
     fn launch(&mut self,id:&'static str,path:Option<PathBuf>,width:usize,height:usize) {
+        if !self.supports(id) { return; }
         #[cfg(feature = "joinet-j13")]
         if !self.preview {
             if let Some(message) = joinet::apps_message(id, &joinet::apps_state()) {
@@ -869,7 +877,7 @@ impl App {
                     =>Some(Action::Extract(self.files_scroll)),
                 172 => Some(Action::Home), _ => None,
             },
-            Event::Touch(Touch::Cancel) => {self.gesture=None;self.carousel=self.selected as f32;None},
+            Event::Touch(Touch::Cancel) => {self.gesture=None;self.carousel=self.selected_slot() as f32;None},
             Event::Touch(Touch::Down(x,y)) => {
                 self.gesture=Some(Gesture{start:(x,y),max:(0,0),at:Instant::now(),
                     band:!self.app_menu&&self.page==Page::Home&&band_rect(width,height).contains(x,y),carousel:self.carousel,
@@ -885,7 +893,7 @@ impl App {
                     gesture.max.0=gesture.max.0.max(dx.abs());gesture.max.1=gesture.max.1.max(dy.abs());
                     if self.app_menu||gesture.page!=self.page{return None;}
                     if gesture.band&&gesture.max.0>18&&gesture.max.0>gesture.max.1 {
-                        self.carousel=(gesture.carousel-dx as f32/(width as f32/3.)).rem_euclid(TILE_COUNT as f32);
+                        self.carousel=(gesture.carousel-dx as f32/(width as f32/3.)).rem_euclid(view::home_tiles(self.phone_capable).len() as f32);
                     }
                     if matches!(self.page,Page::Files(_))&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18&&gesture.max.1>gesture.max.0 {
                         let rows=view::file_visible(height,false,false);
@@ -910,10 +918,11 @@ impl App {
                 let(max_x,max_y)=(gesture.max.0.max(dx.abs()),gesture.max.1.max(dy.abs()));
                 if gesture.page!=self.page{return None;}
                 if gesture.band&&max_x>18&&max_x>max_y {
-                    self.carousel=(gesture.carousel-dx as f32/(width as f32/3.)).rem_euclid(TILE_COUNT as f32);
-                    let mut selected=self.carousel.round() as usize%TILE_COUNT;
-                    if selected==self.selected&&dx.abs()>width/10 {selected=(selected+if dx<0{1}else{TILE_COUNT-1})%TILE_COUNT;}
-                    return Some(Action::Select(selected));
+                    self.carousel=(gesture.carousel-dx as f32/(width as f32/3.)).rem_euclid(view::home_tiles(self.phone_capable).len() as f32);
+                    let tiles=self.tiles();
+                    let mut selected=self.carousel.round() as usize%tiles.len();
+                    if selected==self.selected_slot()&&dx.abs()>width/10 {selected=(selected+if dx<0{1}else{tiles.len()-1})%tiles.len();}
+                    return Some(Action::Select(tiles[selected]));
                 }
                 if self.page==Page::Recent&&gesture.pressed.is_some_and(|hit|hit.action==Action::ResumeApp)
                     &&gesture.at.elapsed()<=Duration::from_secs(2)&&touch_policy::swipe_up(gesture.start,(x,y),height)
@@ -1141,8 +1150,10 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     let page=if app.page==Page::Power {app.power_return}else{app.page};
     let easing=(delta*10.).clamp(0.,1.);
     if !app.gesture.as_ref().is_some_and(|gesture|gesture.band&&gesture.max.0>18) {
-        let offset=carousel_offset(app.selected,app.carousel);
-        app.carousel=if offset.abs()<0.002 {app.selected as f32}else{(app.carousel+offset*easing).rem_euclid(TILE_COUNT as f32)};
+        let slot=app.selected_slot();
+        let count=app.tiles().len();
+        let offset=home_scene::offset(slot,app.carousel,count);
+        app.carousel=if offset.abs()<0.002 {slot as f32}else{(app.carousel+offset*easing).rem_euclid(count as f32)};
     }
     for n in 0..TILE_COUNT {
         app.focus[n]+=(if page==Page::Home&&app.selected==n {1.}else{0.}-app.focus[n])*easing;
@@ -1159,7 +1170,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         Page::Home=>{
             let storage=if app.usb.mode!="standard" {view::usb_label(&app.usb.mode)}
                 else if !app.preview&&app.status.usb.eq_ignore_ascii_case("configured"){ "STANDARD MODE / CONNECTED" }else{"STANDARD MODE"};
-            let areas=view::home_pressed(screen,view::Home{models:&assets.models,carousel:app.carousel,angles:&app.angles,
+            let areas=view::home_pressed(screen,view::Home{tiles:app.tiles(),models:&assets.models,carousel:app.carousel,angles:&app.angles,
                 focus:&app.focus,phase,slide:0,storage},match pressed{Some(Action::Activate(i))=>Some(i),_=>None});
             for(index,rect)in areas {
                 app.hit(touch_rect(rect),Action::Activate(index));
@@ -1560,7 +1571,8 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
         app.screen_lock.lock(now);app.screen_lock.activity(now);app.touch_available=true;
     }
     app.setting_focus[app.setting_selected]=1.;
-    app.carousel=app.selected as f32; app.focus[app.selected]=1.;
+    if !app.tiles().contains(&app.selected) {app.selected=0;}
+    app.carousel=app.selected_slot() as f32; app.focus[app.selected]=1.;
     app.display=format!("{}x{} preview canvas; no fbdev opened",options.width,options.height);
     if app.page==Page::Calibration{app.start_calibration(options.width,options.height);}
     if let Some(fixture)=&options.preview_notification{app.alerts.preview(fixture).map_err(invalid)?;}
@@ -1572,10 +1584,12 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
         // Play the live easing at half speed so each step is readable in a README.
         const STEP: f32 = 0.5 / FPS;
         const FRAMES_PER_TILE: usize = 12;
-        let lap = FRAMES_PER_TILE * TILE_COUNT;
+        let tiles = app.tiles();
+        let start = app.selected_slot();
+        let lap = FRAMES_PER_TILE * tiles.len();
         for frame in 0..2*lap {
             let step = frame % lap;
-            app.selected=(options.preview_select + step/FRAMES_PER_TILE) % TILE_COUNT;
+            app.selected=tiles[(start + step/FRAMES_PER_TILE) % tiles.len()];
             render(&mut screen,&mut app,&assets,step as f32 * STEP,STEP);
             if frame >= lap { write_ppm(&mut output,&screen)?; }
         }
@@ -1707,8 +1721,8 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             return dispatch(app,Action::Back,width,height,work);
         },
         Action::ToggleNotifications=>{app.alerts.toggle_mode();save_preferences(app)?;},
-        Action::Select(index)=>{if app.page==Page::Home{app.selected=index%TILE_COUNT;}},
-        Action::Activate(index)=>{if app.page==Page::Home{app.selected=index%TILE_COUNT;app.activate(width,height);}},
+        Action::Select(index)=>{if app.page==Page::Home&&app.tiles().contains(&index){app.selected=index;}},
+        Action::Activate(index)=>{if app.page==Page::Home&&app.tiles().contains(&index){app.selected=index;app.activate(width,height);}},
         Action::Open if app.app_menu=>return dispatch(app,Action::AppMenu,width,height,work),
         Action::Open=>match app.page {
             Page::Home=>app.activate(width,height),
@@ -1726,7 +1740,10 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             _=>{},
         },
         Action::Navigate(change)=>match app.page {
-            Page::Home=>app.selected=(app.selected as i32+change).rem_euclid(TILE_COUNT as i32) as usize,
+            Page::Home=>{
+                let tiles=app.tiles();
+                app.selected=tiles[(app.selected_slot() as i32+change).rem_euclid(tiles.len() as i32) as usize];
+            },
             Page::Settings=>app.setting_selected=(app.setting_selected as i32+change).rem_euclid(view::SETTINGS_COUNT as i32) as usize,
             Page::Power=>app.power_selected=(app.power_selected as i32+change).rem_euclid(3) as usize,
             Page::Language=>app.language_selected=(app.language_selected as i32+change).rem_euclid(super::localization::NAMES.len() as i32) as usize,
@@ -1887,6 +1904,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             }
         },
         Action::Launch(id)=>{
+            if !app.supports(id) { return Ok(()); }
             if app.parked_app.is_some(){app.launch(id,None,width,height);}
             else if app.session.is_some(){
                 if app.page!=Page::Application(id){app.close_to(Page::Home,w,h);app.pending_launch=Some(id);}
@@ -1991,9 +2009,7 @@ fn run_live(options: Options) -> io::Result<()> {
     startup_stage("loading-preferences");
     let display_lock=boot_animation::DisplayLock::open()?;
     let mut app=App::new(false,DEFAULT_ROTATION);load_preferences(&mut app);
-    if J13 {
-        app.phone_capable = false;
-    }
+    app.phone_capable = Path::new("/run/diamond-modem-present").is_file();
     if let Some(rotation)=options.rotation{app.rotation=rotation;}
     startup_stage("mapping-framebuffer-without-modeset");
     let mut framebuffer=Framebuffer::open_for_splash(app.rotation)?;
@@ -2187,6 +2203,11 @@ fn run_live(options: Options) -> io::Result<()> {
             if dim_attempted {
                 status.brightness=app.status.brightness;
                 status.backlight=app.status.backlight.clone();
+            }
+            if !app.phone_capable && Path::new("/run/diamond-modem-present").is_file() {
+                app.phone_capable=true;
+                app.carousel=app.selected_slot() as f32;
+                app.cancel_gestures();
             }
             app.status=status;
         }
@@ -2963,8 +2984,16 @@ mod tests {
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
         app.phone_capable=false;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
-        app.selected=6;app.carousel=6.;render(&mut screen,&mut app,&assets,0.,0.);
-        assert!(app.hits.iter().any(|hit|hit.action==Action::Activate(6)),"Phone remains accessible without modem");
+        assert_eq!(app.tiles(), &[0,1,2,3,4,7,8,9]);
+        app.selected=7;app.carousel=5.;render(&mut screen,&mut app,&assets,0.,0.);
+        assert!(app.hits.iter().any(|hit|hit.action==Action::Activate(7)&&hit.rect.contains(320,220)));
+        let(tx,_rx)=mpsc::channel();
+        for action in [Action::Activate(5),Action::Activate(6),Action::Launch("alice"),Action::Launch("phone")] {
+            dispatch(&mut app,action,640,480,&tx).unwrap();
+            assert_eq!(app.page,Page::Home);
+        }
+        dispatch(&mut app,Action::Activate(9),640,480,&tx).unwrap();
+        assert_eq!(app.page,Page::Application("camera"));
     }
     #[test]
     fn touch_dashboard_has_no_controller_footer_actions(){
@@ -3040,8 +3069,8 @@ mod tests {
         screen.text(24,49,page_title(page),2,0xb7c4d9);
         match page {
             Page::Home=>{
-                for i in 0..TILE_COUNT {
-                    let(x,y,width,height)=home_scene::bounds(w,h,i,app.carousel);
+                for (slot,&i) in [0,1,2,3,4,7,8,9].iter().enumerate() {
+                    let(x,y,width,height)=home_scene::bounds(w,h,slot,app.carousel,8);
                     home_scene::tile(screen,&assets.models[i],(x,y,width,height),
                         app.angles[i],app.focus[i],ICONS[i],view::HOME_LABELS[i],if matches!(ICONS[i],Icon::Storage){"STANDARD MODE"}else{""});
                 }
@@ -3138,10 +3167,10 @@ mod tests {
     fn shared_alcatel_pages_match_original_j36_pixels_at_identical_state() {
         let assets=Assets::new();let mut comparisons=0;
         for(width,height)in [(640,480),(1024,600)] {for light in [false,true] {
-            for page in [Page::Home,Page::Settings,Page::Power] {for selected in 0..TILE_COUNT {
+            for page in [Page::Home,Page::Settings,Page::Power] {for &selected in view::home_tiles(false) {
                 if page!=Page::Home&&selected!=0{continue;}
                 let mut app=App::new(true,Rotation::R90);app.page=page;app.phone_capable=false;app.light=light;app.controller_available=true;
-                app.selected=selected;app.carousel=selected as f32;app.focus[selected]=1.;app.setting_focus[0]=1.;
+                app.selected=selected;app.carousel=app.selected_slot() as f32;app.focus[selected]=1.;app.setting_focus[0]=1.;
                 let mut actual=new_screen(File::open("/dev/null").unwrap(),width,height);
                 let mut expected=new_screen(File::open("/dev/null").unwrap(),width,height);
                 original_j36_layout(&mut expected,&app,&assets);
@@ -3157,7 +3186,7 @@ mod tests {
                 }}
             }}
         }}
-        assert_eq!(comparisons,4*(TILE_COUNT+2));
+        assert_eq!(comparisons,4*(8+2));
     }
     #[test]
     fn antenna_is_immediately_before_battery_and_has_no_fabricated_strength() {

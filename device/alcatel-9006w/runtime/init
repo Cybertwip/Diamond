@@ -280,6 +280,10 @@ boot_phase application-image-activation-completed
 # supervisor owns its children, reports actual firmware/service failures and
 # never formats userdata or writes directly to OEM radio partitions.
 boot_phase preparing-storage-and-services
+# /run is ephemeral. Never infer hardware from SIM status or the shared apps image.
+if /sbin/diamond-target modem-present 2>/dev/null; then
+    : > /run/diamond-modem-present
+fi
 if [ -x /sbin/diamond-gpu-firmware ]; then
     /bin/sh /sbin/diamond-gpu-firmware >>/run/diagnostics/gpu-firmware.log 2>&1 ||
         echo 'GPU firmware unavailable; graphics keep their explicit CPU fallback. See gpu-firmware.log.'
