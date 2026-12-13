@@ -124,6 +124,13 @@ def catalog(root, windows=False, installed=False):
     return result
 
 
+def real_directory(path):
+    try:
+        return path.is_dir() and path.resolve(strict=True) == path
+    except (OSError, RuntimeError):
+        return False
+
+
 def windows_sources():
     """An installer and its installed programs must use the same Wine prefix."""
     prefix = "prefix64" if BOX64 else "prefix"
@@ -131,17 +138,17 @@ def windows_sources():
         if not re.fullmatch(r"msi-[0-9a-f]{32}", profile.name):
             continue
         drive = profile / prefix / "drive_c"
-        if drive.resolve() != drive or not drive.is_dir():
+        if not real_directory(drive):
             continue
         roots = [drive / "Program Files", drive / "Program Files (x86)"]
         users = drive / "users"
-        if users.is_dir() and not users.is_symlink():
+        if real_directory(users) and os.access(users, os.R_OK | os.X_OK):
             roots.extend(user / "AppData/Local/Programs" for user in sorted(users.iterdir()))
         for root in roots:
-            if root.resolve() == root and root.is_dir():
+            if real_directory(root):
                 yield root, profile.name
     for root in WINDOWS_FOLDERS:
-        if root.is_dir() and root.resolve() == root:
+        if real_directory(root):
             yield root, None
 
 
@@ -218,6 +225,7 @@ def main():
         description.set_wrap(True)
         panel.append(description)
         listing = Gtk.ListBox()
+        listing.set_activate_on_single_click(False)
         scroll = Gtk.ScrolledWindow()
         scroll.set_vexpand(True)
         scroll.set_child(listing)

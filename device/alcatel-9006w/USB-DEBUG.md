@@ -12,12 +12,33 @@ USB Debug is not remembered after disconnect or reboot.
 
 ## Transferring files in PC Mode
 
-Close Books and exit USB Debug. Select **Settings → USB Mode → PC Mode**.
-The computer should mount a 128 MiB volume named **DIAMOND**. For example,
-copy an ebook into `books/`. Eject **DIAMOND** on the computer before
-switching modes or disconnecting. Check **Storage → DIAMOND** on the tablet.
-This volume is separate from the ext4 SD card that stores Android apps,
-Windows programs and Linux programs.
+Close Books, Android and Windows, then exit USB Debug. Select
+**Settings → USB Mode → PC Mode**. Copy files to the **DIAMOND** volume
+on your computer. Keep each portable Windows app in its own folder.
+
+```text
+DIAMOND/
+  android/Reader.apk
+  windows/Setup.msi
+  windows/Editor/Setup.msi
+  windows/Editor/Data.cab
+  windows/Player/Player.exe
+  windows/Player/plugins/
+  books/Novel.epub
+```
+
+Eject **DIAMOND** on the computer before leaving PC Mode. Open **Android → +
+→ Install APK from DIAMOND/android** and select the APK. In **Windows**,
+select an MSI and tap **Install**, or select a portable EXE and tap **Launch**.
+Keep any companion files together with the installer or program. Use only
+packages you trust.
+
+The USB volume holds 128 MiB. For larger files, use the same folders at the
+root of the SD card. Android and Windows need a writable ext4 SD card for
+installed apps and private data. The launchers read the public folders
+without changing them. A portable app needs its folder every time it runs.
+Installed Windows apps in standard Program Files folders appear under
+**Installed** and can run after you remove the MSI.
 
 ## Debug connection
 
