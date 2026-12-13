@@ -2,6 +2,7 @@
 """One verified userspace filesystem per tablet ABI, independent of board and kernel."""
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import os
@@ -125,13 +126,13 @@ def seal_runtime(source, report, output, capacity=apps_verity.MAX_BYTES):
     return receipt
 
 
-def cached_bundle(bundle, key, arch):
+def cached_bundle(bundle, key, arch, image_name=IMAGE):
     try:
         marker = json.loads((bundle / "verified.json").read_text())
         if marker["key"] != key:
             return None
         for name in ("apps-image.json", "application-runtime.json", SUPERVISOR, IMAGE):
-            path = bundle / name
+            path = bundle / (image_name if name == IMAGE else name)
             if path.is_symlink() or not path.is_file() or digest_file(path) != marker[name]:
                 return None
         receipt = json.loads((bundle / "apps-image.json").read_text())
@@ -147,7 +148,7 @@ def cached_bundle(bundle, key, arch):
 
 
 def build(output, cache, *, bits, jobs, compiler="arm-linux-gnueabihf-", box_compiler=None,
-          supervisor_output=None):
+          supervisor_output=None, export_bundle=False):
     """Serialize competing boards, then export the same sealed bytes to each package."""
     arch = ARCH[bits]
     box_compiler = box_compiler or (runtime.box_runtime.TARGETS[bits].compiler if bits == 64 else compiler + "gcc")
@@ -157,8 +158,12 @@ def build(output, cache, *, bits, jobs, compiler="arm-linux-gnueabihf-", box_com
     output.mkdir(parents=True, exist_ok=True)
     key = source_key(bits, compiler, box_compiler)
     with lock(base / "build.lock"):
-        bundle = base / "current"
-        saved = cached_bundle(bundle, key, arch)
+        prebuilt = os.environ.get("DIAMOND_PREBUILT_APPS")
+        bundle = Path(prebuilt) if prebuilt else base / "current"
+        image_name = "apps.img" if prebuilt else IMAGE
+        saved = cached_bundle(bundle, key, arch, image_name)
+        if prebuilt and not saved:
+            raise ValueError(f"Imported {arch} apps do not match these sources, settings or checksums")
         if saved:
             receipt, report = saved
             print(f"Reusing verified {arch} tablet apps image {receipt['image_sha256']}", flush=True)
@@ -185,12 +190,42 @@ def build(output, cache, *, bits, jobs, compiler="arm-linux-gnueabihf-", box_com
             print(f"Built verified {arch} tablet apps image {receipt['image_sha256']}", flush=True)
         with tempfile.TemporaryDirectory(prefix=".apps-export-", dir=output) as tmp:
             image = Path(tmp) / IMAGE
-            shutil.copyfile(bundle / IMAGE, image)
+            shutil.copyfile(bundle / image_name, image)
             if digest_file(image) != receipt["image_sha256"]:
                 raise ValueError("Exported tablet apps image differs from sealed image")
-            os.replace(image, output / IMAGE)
+            if export_bundle:
+                for name in ("apps-image.json", "application-runtime.json", SUPERVISOR, "verified.json"):
+                    shutil.copyfile(bundle / name, Path(tmp) / name)
+                    os.replace(Path(tmp) / name, output / name)
+                os.replace(image, output / "apps.img")
+            else:
+                os.replace(image, output / IMAGE)
         # A subsequent build can replace current as soon as we drop the lock.
         # Give any boot assembler its own copy of this exact supervisor.
         if supervisor_output is not None:
             shutil.copyfile(bundle / SUPERVISOR, supervisor_output)
+            supervisor_output.chmod(0o755)
         return receipt, report, supervisor_output
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--architecture", type=int, choices=ARCH, required=True)
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cache", type=Path)
+    parser.add_argument("--worker-export", action="store_true")
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("jobs must be positive")
+    arch = ARCH[args.architecture]
+    cache = args.cache or ROOT / "build/stage/diamond/shared-build-cache" / arch
+    receipt, report, _ = build(args.output, cache, bits=args.architecture, jobs=args.jobs,
+                               export_bundle=not args.worker_export)
+    if args.worker_export:
+        for name, value in (("apps-image.json", receipt), ("application-runtime.json", report)):
+            (args.output / name).write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()
