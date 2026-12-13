@@ -118,15 +118,14 @@ A shared model family alone cannot establish firmware compatibility.
 The [mainboard schematic](https://www.manualslib.com/manual/3616384/Aoc-Vizio-M260va.html?page=33)
 shows a MediaTek MT5387. [Documentation for the same processor](https://www.manualslib.com/manual/4332473/Sharp-Lc-22ls511ut.html?page=33)
 identifies its 32-bit ARM926EJ-S core. The [DDR2 schematic](https://www.manualslib.com/manual/3616384/Aoc-Vizio-M260va.html?page=34)
-does not confirm the total RAM fitted to a specific set. The flash part,
-capacity, presence of eMMC and CPU clock also remain unverified.
+does not confirm the total RAM fitted to a specific set. The supplied backup
+contains an 8 MiB NOR layout. The exact flash chip, CPU clock, installed RAM
+and any additional storage remain unverified on the physical set.
 
 [Vizio describes USB as a photo and service port](https://cdn.vizio.com/manuals/kb/legacy/m260va.pdf#page=12).
 The [official firmware lookup](https://support.vizio.com/s/firmware-search?language=en_US)
-provided no downloadable image for the tested set. A hardware port needs a
-verified update package or service procedure for the exact board and panel,
-plus MediaTek-specific drivers. No USB update format or HDMI flashing method
-has been established.
+provided no downloadable image for the tested set. The V2.19 loader has a USB
+upgrade path. HDMI is useful for display. No HDMI flash procedure is known.
 
 ### Inspect an original file
 
@@ -137,9 +136,29 @@ Vizio's [M220MV instructions](https://cdn.vizio.com/documents/downloads/hdtv/M22
 and [VM230XVT instructions](https://cdn.vizio.com/documents/downloads/hdtv/VM230XVT/545Upgrade%20Firmware%20Instructions%20for%20VM230XVT%20Series.pdf)
 use different image names. Neither procedure establishes what the M260VA expects.
 
-Place an unpacked original in the ignored directory `firmware/vizio-m260va-mx/`
-and run `make vizio-inspect`. To select a single file, run
-`python3 device/vizio-m260va-mx/inspect_firmware.py "/path/to/original.bin"`.
-The read-only report includes the file size, SHA-256 and byte offsets of
-model, version and candidate filename strings. An empty result is inconclusive.
-The tool never builds or publishes an update from those strings.
+Keep the original in the ignored directory `firmware/vizio-m260va-mx/`.
+
+```sh
+make vizio-inspect
+make vizio-stock
+```
+
+`vizio-inspect` reads the files in that directory. For unknown formats it
+reports candidate strings only. `vizio-stock` reads `VIZIO_M260VA.bin` and
+checks the boot area, X935 loader, P935 payload and decoded firmware using
+the original checksums. The decoder implements [MediaTek LZHS](https://github.com/openlgtv/epk2extract/tree/master/include/lzhs).
+The report and original inner component are saved under
+`build/reports/armv5te/vizio-m260va-mx/stock/`. To use another file, run
+`python3 device/vizio-m260va-mx/stock.py "/path/to/original.bin"`.
+
+The supplied V2.19 software contains both M260VA and M260VA-MX in its model
+table. The loader looks for a `.pkg` with the prefix
+`VIZIO_VA19222426_USA_MT5387_ALL_ATSC` and contains a fallback name
+`upgrade.pkg`. It separately checks the package identity, version and
+integrity before installation. The NOR backup contains the installed
+components. It does not include a verified distribution package.
+
+**Keep `stock-firm.p935` and the raw backup off the USB drive.** Renaming
+either one cannot supply the outer package. A usable Diamond update still
+needs the correct TPV package format and packaging tools, a hardware port of
+the TV drivers, and verification on the target panel with a recovery path.
