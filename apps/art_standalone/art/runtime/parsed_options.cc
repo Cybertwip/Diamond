@@ -574,17 +574,16 @@ bool ParsedOptions::DoParse(const RuntimeOptions& options,
     std::string bootclasspath_prefix;
     if (!java_dir.empty() && android::base::Realpath(java_dir, &bootclasspath_prefix)) {
       std::string bootclasspath_final =
-      std::string bootclasspath_final = (std::string)
-                                        bootclasspath_prefix + "/core-oj-hostdex.jar"      + ':' +
-                                        bootclasspath_prefix + "/apachehttp-hostdex.jar"   + ':' +
-                                        bootclasspath_prefix + "/apache-xml-hostdex.jar"   + ':' +
-                                        bootclasspath_prefix + "/bouncycastle-hostdex.jar" + ':' +
-                                        bootclasspath_prefix + "/core-junit-hostdex.jar"   + ':' +
-                                        bootclasspath_prefix + "/core-libart-hostdex.jar"  + ':' +
-                                        bootclasspath_prefix + "/hamcrest-hostdex.jar"     + ':' +
-                                        bootclasspath_prefix + "/junit-runner-hostdex.jar" + ':' +
-                                        bootclasspath_prefix + "/okhttp-hostdex.jar"       + ':' +
-                                        bootclasspath_prefix + "/wolfssljni-hostdex.jar";
+          bootclasspath_prefix + "/core-oj-hostdex.jar"      + ':' +
+          bootclasspath_prefix + "/apachehttp-hostdex.jar"   + ':' +
+          bootclasspath_prefix + "/apache-xml-hostdex.jar"   + ':' +
+          bootclasspath_prefix + "/bouncycastle-hostdex.jar" + ':' +
+          bootclasspath_prefix + "/core-junit-hostdex.jar"   + ':' +
+          bootclasspath_prefix + "/core-libart-hostdex.jar"  + ':' +
+          bootclasspath_prefix + "/hamcrest-hostdex.jar"     + ':' +
+          bootclasspath_prefix + "/junit-runner-hostdex.jar" + ':' +
+          bootclasspath_prefix + "/okhttp-hostdex.jar"       + ':' +
+          bootclasspath_prefix + "/wolfssljni-hostdex.jar";
 
       if(args.Exists(M::BootClassPath_a))
         bootclasspath_final = bootclasspath_final + ':' + *args.Get(M::BootClassPath_a);
