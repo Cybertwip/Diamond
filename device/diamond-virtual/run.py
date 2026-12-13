@@ -9,6 +9,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -176,6 +177,11 @@ def test_tv(conn, log, report):
 def run_tv(bits, args):
     if bits != 32 or args.diagnostic or args.apps or args.usb or args.sd or args.rotation or args.charging:
         raise ValueError("The native TV prototype accepts only ARM32 without phone hardware or disks")
+    if args.linux:
+        command = [sys.executable, str(HERE.parent / TV / "softboot.py")]
+        if args.offline:
+            command.append("--offline")
+        return subprocess.check_call(command)
     package = ROOT / "build/package/armv5te" / TV
     elf = package / "diamond-virt.elf"
     if not elf.is_file():
@@ -276,6 +282,7 @@ def main():
                         help="Test a Galaxy hardware ramdisk headlessly with a synthetic identity and virt display")
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--linux", action="store_true", help="Test the ARM926 TV Linux handoff in RAM")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--no-apps", action="store_true")
     group.add_argument("--apps", type=Path)
@@ -290,6 +297,8 @@ def main():
         if args.board in TV_PROFILES:
             args.board = TV
             return run_tv(bits, args)
+        if args.linux:
+            raise ValueError("--linux is only for the ARM926 TV profile")
         if args.board in GALAXY and bits != 64:
             raise ValueError("Galaxy targets require ARCHITECTURE=64")
         if not 0 <= args.battery <= 100:

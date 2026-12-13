@@ -50,9 +50,13 @@ vizio-stock:
 	@$(PYTHON) device/vizio-m260va-mx/stock.py
 vizio-records:
 	@$(PYTHON) device/vizio-m260va-mx/stock.py --records
-.PHONY: test-vizio-linux
+.PHONY: vizio-drivers test-vizio-drivers test-vizio-linux
+vizio-drivers:
+	$(PYTHON) device/vizio-m260va-mx/port.py
+test-vizio-drivers:
+	$(PYTHON) device/vizio-m260va-mx/port.py --test
 test-vizio-linux:
-	$(PYTHON) device/vizio-m260va-mx/softboot.py
+	./emulate vizio-m260va-mx --linux
 
 .PHONY: apps
 apps:

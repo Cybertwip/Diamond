@@ -127,7 +127,11 @@ static void home(enum page selected, unsigned now) {
         icon(x,266,app,bg);
         label(x,351,names[app],3,active ? WHITE : MUTED);
     }
+#ifdef TV_MT5387
+    label(WIDTH/2,495,"Volume or arrows   Move       Menu or OK   Open",2,MUTED);
+#else
     label(WIDTH/2,495,"Arrows   Move       Enter   Open",2,MUTED);
+#endif
 }
 
 static void pattern(unsigned mode) {
@@ -195,7 +199,7 @@ void dashboard(void) {
         [USB_FAILED] = "Update failed. Current firmware preserved.",
         [USB_RESTART] = "Update staged. Restart to try the new firmware."
     };
-    struct tv_pending pending = {0};
+    static struct tv_pending pending;
     const char *status = "OK   Check USB for updates";
     int running = 0, dirty = 1;
     for (;;) {
@@ -241,7 +245,11 @@ void dashboard(void) {
                 background(now);
                 label(WIDTH/2,140,running ? "RUNNING" : "STOPWATCH",3,MINT);
                 label(WIDTH/2,210,value,12,WHITE);
+#ifdef TV_MT5387
+                label(WIDTH/2,461,"OK   Start or pause      Left   Reset      Back   Home",2,MUTED);
+#else
                 label(WIDTH/2,461,"Enter   Start or pause      Left   Reset      Esc   Home",2,MUTED);
+#endif
             }
             board_display(&canvas[0][0]);
             if (dirty) {

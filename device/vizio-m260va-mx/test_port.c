@@ -1,0 +1,227 @@
+/* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
+#include "mt5387.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static void test_display(void) {
+    _Alignas(16) uint32_t map[32] = {0};
+    struct tv_osd arena = {map, 0x100000, sizeof(map)};
+    uint32_t plane[] = {1, arena.physical >> 4};
+    uint32_t bim[32] = {[0x70/4] = UINT32_MAX, [0x74/4] = 20, [0x78/4] = 3 << 16};
+    uint32_t ir[7] = {0};
+    struct mt5387 tv = {.bim = bim, .ir = ir, .plane = plane};
+    map[0] = 14u << 28;
+    map[1] = plane[1]+2;
+    map[4] = 2 | (2 << 12) | (1 << 23);
+    assert(mt5387_attach(&tv, &arena, 27000000) == 0);
+    static uint32_t pixels[WIDTH*HEIGHT];
+    pixels[(HEIGHT/4)*WIDTH+WIDTH/4] = 0xff0000;
+    pixels[(HEIGHT*3/4)*WIDTH+WIDTH*3/4] = 0x00ff00;
+    mt5387_present(&tv.screen, pixels);
+    assert(map[8] == 0xffff0000 && map[9] == 0xff000000 && map[13] == 0xff00ff00);
+    map[0] = 11u << 28;
+    assert(mt5387_display(&tv.screen, plane, &arena) == 0);
+    mt5387_present(&tv.screen, pixels);
+    uint16_t colors[2];
+    memcpy(colors, map+8, 4);
+    assert(colors[0] == 0xf800 && colors[1] == 0);
+    memcpy(colors, map+12, 4);
+    assert(colors[0] == 0 && colors[1] == 0x07e0);
+    map[1] = plane[1];
+    assert(mt5387_display(&tv.screen, plane, &arena) != 0);
+    map[1] = plane[1]+7;
+    assert(mt5387_display(&tv.screen, plane, &arena) != 0);
+    map[1] = plane[1]+2;
+    map[4] |= 16;
+    assert(mt5387_display(&tv.screen, plane, &arena) != 0);
+    map[4] &= ~16u;
+    map[0] |= 1 << 27;
+    assert(mt5387_display(&tv.screen, plane, &arena) != 0);
+    map[0] &= ~(1u << 27);
+    assert(mt5387_attach(&tv, &arena, 0) != 0);
+    bim[0x74/4] -= 26;
+    mt5387_poll_timer(&tv);
+    assert(!tv.timer.micros);
+    bim[0x74/4] -= 27000001;
+    mt5387_poll_timer(&tv);
+    assert(tv.timer.micros == 1000001 && tv.timer.seconds == 1);
+    ir[0] = 33;
+    ir[1] = 0xb847fb04;
+    assert(mt5387_read_key(&tv) == LEFT && ir[6] == 1);
+    assert(mt5387_read_key(&tv) == NONE);
+    ir[1] ^= 0x10000;
+    assert(mt5387_read_key(&tv) == NONE);
+    ir[0] = 32;
+    ir[1] = 0xbb44fb04;
+    assert(mt5387_read_key(&tv) == SELECT);
+    ir[1] = 0xb649fb04;
+    assert(mt5387_read_key(&tv) == BACK);
+    puts("MT5387 simulated OSD, timer wrap and NEC input passed");
+}
+
+enum { FILE_BYTES = 1152 };
+struct device {
+    uint8_t file[FILE_BYTES], staging[FILE_BYTES], inactive[FILE_BYTES];
+    int fat32, no_file, broken_chain, corrupt_read, fail_write, writes, trial;
+};
+
+static void put16(uint8_t *dst, uint32_t n) {
+    dst[0] = n;
+    dst[1] = n >> 8;
+}
+static void put32(uint8_t *dst, uint32_t n) {
+    put16(dst, n);
+    put16(dst+2, n >> 16);
+}
+
+/* Sparse, synthetic FAT16 superfloppy or MBR partition containing FAT32. */
+static int sector(void *context, uint32_t lba, uint8_t *out) {
+    struct device *d = context;
+    memset(out, 0, 512);
+    if (d->fat32 && !lba) {
+        out[450] = 12;
+        put32(out+454, 1);
+        put32(out+458, 70000);
+        put16(out+510, 0xaa55);
+        return 0;
+    }
+    lba -= d->fat32;
+    uint32_t root = d->fat32 ? 551 : 21;
+    if (!lba) {
+        out[0] = 0xeb;
+        put16(out+11, 512);
+        out[13] = out[14] = out[16] = 1;
+        if (d->fat32) {
+            put32(out+32, 70000);
+            put32(out+36, 550);
+            put32(out+44, 2);
+        } else {
+            put16(out+17, 16);
+            put16(out+19, 5000);
+            put16(out+22, 20);
+        }
+        put16(out+510, 0xaa55);
+    } else if (lba == 1) {
+        if (d->fat32) {
+            put32(out+8, 0xfffffff);
+            put32(out+12, d->broken_chain ? 3 : 6);
+            put32(out+24, 4);
+            put32(out+16, 0xfffffff);
+        } else {
+            put16(out+4, d->broken_chain ? 0xffff : 5);
+            put16(out+10, 3);
+            put16(out+6, 0xffff);
+        }
+    } else if (lba == root) {
+        if (!d->no_file) {
+            memcpy(out, "DIAMOND CTW", 11);
+            put16(out+26, d->fat32 ? 3 : 2);
+            put32(out+28, FILE_BYTES);
+        }
+    } else if (lba == root+1) memcpy(out, d->file, 512);
+    else if (lba == root+4) memcpy(out, d->file+512, 512);
+    else if (lba == root+2) memcpy(out, d->file+1024, FILE_BYTES-1024);
+    else return -1;
+    return 0;
+}
+
+static int prepare(void *ctx, uint32_t size) {
+    struct device *d = ctx;
+    assert(size == FILE_BYTES);
+    ++d->writes;
+    memset(d->inactive, 0xff, size);
+    return 0;
+}
+
+static int write_data(void *ctx, uint32_t at, const uint8_t *p, uint32_t size) {
+    struct device *d = ctx;
+    if (d->fail_write) return -1;
+    assert(at <= FILE_BYTES && size <= FILE_BYTES-at);
+    memcpy(d->inactive+at, p, size);
+    return 0;
+}
+
+static int read_data(void *ctx, uint32_t at, uint8_t *p, uint32_t size) {
+    struct device *d = ctx;
+    assert(at <= FILE_BYTES && size <= FILE_BYTES-at);
+    memcpy(p, d->inactive+at, size);
+    if (d->corrupt_read) p[0] ^= 1;
+    return 0;
+}
+
+static int trial(void *ctx, uint32_t version) {
+    struct device *d = ctx;
+    assert(version == 2 && !memcmp(d->inactive, d->file, FILE_BYTES));
+    ++d->trial;
+    return 0;
+}
+
+static void fixture(struct device *d, const char *name) {
+    FILE *file = fopen(name, "rb");
+    assert(file && fread(d->file, 1, FILE_BYTES, file) == FILE_BYTES);
+    assert(getc(file) == EOF);
+    fclose(file);
+}
+
+static void test_updates(int fat32) {
+    struct device d = {.fat32 = fat32};
+    struct tv_upgrade io = {
+        .context = &d, .sectors = fat32 ? 70001 : 5000, .sector = sector,
+        .staging = d.staging, .capacity = FILE_BYTES, .running_version = 1, .bank_bytes = FILE_BYTES,
+        .prepare_inactive = prepare, .read_inactive = read_data, .write_inactive = write_data,
+        .schedule_trial = trial
+    };
+    struct tv_pending p = {0};
+    assert(tv_usb_update(NULL, &p) == USB_UNAVAILABLE);
+    d.no_file = 1;
+    assert(tv_usb_update(&io, &p) == USB_NONE);
+    d.no_file = 0;
+    fixture(&d, "other");
+    assert(tv_usb_update(&io, &p) == USB_INVALID);
+    fixture(&d, "valid");
+    --io.sectors;
+    assert(tv_usb_update(&io, &p) == USB_INVALID);
+    ++io.sectors;
+    --io.bank_bytes;
+    assert(tv_usb_update(&io, &p) == USB_INVALID);
+    ++io.bank_bytes;
+    d.broken_chain = 1;
+    assert(tv_usb_update(&io, &p) == USB_INVALID);
+    d.broken_chain = 0;
+    d.file[64] ^= 1;
+    assert(tv_usb_update(&io, &p) == USB_INVALID);
+    d.file[64] ^= 1;
+    d.file[1100] ^= 1;
+    assert(tv_usb_update(&io, &p) == USB_INVALID);
+    d.file[1100] ^= 1;
+    io.running_version = 3;
+    assert(tv_usb_update(&io, &p) == USB_OLD);
+    io.running_version = 1;
+    assert(tv_usb_update(&io, &p) == USB_READY && p.version == 2);
+    fixture(&d, "replacement");
+    assert(tv_usb_update(&io, &p) == USB_CHANGED && !p.version);
+    assert(tv_usb_update(&io, &p) == USB_READY);
+    p.version = 0;
+    assert(tv_usb_update(&io, &p) == USB_READY && !d.writes);
+    d.fail_write = 1;
+    assert(tv_usb_update(&io, &p) == USB_FAILED && !d.trial);
+    d.fail_write = 0;
+    d.corrupt_read = 1;
+    assert(tv_usb_update(&io, &p) == USB_READY);
+    assert(tv_usb_update(&io, &p) == USB_FAILED && !d.trial);
+    d.corrupt_read = 0;
+    assert(tv_usb_update(&io, &p) == USB_READY);
+    assert(tv_usb_update(&io, &p) == USB_RESTART && d.trial == 1);
+    io.running_version = 2;
+    assert(tv_usb_update(&io, &p) == USB_OLD && d.trial == 1);
+    printf("FAT%d, signature, version, confirmation, failed writes, readback and trial passed\n",
+           fat32 ? 32 : 16);
+}
+
+int main(void) {
+    test_display();
+    test_updates(0);
+    test_updates(1);
+    return 0;
+}

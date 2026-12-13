@@ -54,7 +54,9 @@ jobs:
         if: matrix.bits == 32
         run: |
           python3 tests/test_vizio_firmware.py -v
-          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi ffmpeg
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi device-tree-compiler openssl ffmpeg
+          make test-vizio-drivers
+          make test-vizio-linux
           make vizio-usb-photos
           ./emulate vizio-m260va --smoke
       - name: Save serial logs and dashboard captures
