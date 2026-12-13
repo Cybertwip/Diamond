@@ -13,10 +13,8 @@ sys.path.insert(0, str(ROOT / "device/vizio-m260va-mx"))
 import lzhs
 import stock
 import tpv
-from inspect_firmware import inspect_image, tpv_loader
+from inspect_firmware import default_images, inspect_image, tpv_loader
 sys.path.pop(0)
-
-AOC_REFERENCE = ROOT / "build/stage/emulator/reference-only/aoc-le32d3330/upgrade_loader.pkg"
 
 
 class VizioFirmwareTests(unittest.TestCase):
@@ -104,14 +102,16 @@ class VizioFirmwareTests(unittest.TestCase):
             with self.subTest(data=data[:20]), self.assertRaises(ValueError):
                 tpv.inventory(data)
 
-    @unittest.skipUnless(AOC_REFERENCE.is_file(), "requires the local TPV comparison package")
+    @unittest.skipUnless(stock.REFERENCE.is_file(), "requires the local TPV comparison package")
     def test_tpv_reference_round_trip(self):
-        data = AOC_REFERENCE.read_bytes()
-        digest = hashlib.sha256(data[:tpv.ENVELOPE_BYTES])
-        for record in tpv.records(data, tpv.ENVELOPE_BYTES):
-            digest.update(record.encode())
-        self.assertEqual(digest.hexdigest(), hashlib.sha256(data).hexdigest())
-        report = inspect_image(AOC_REFERENCE)
+        self.assertIn(stock.REFERENCE, default_images(stock.DEFAULT_INPUT.parent))
+        report = inspect_image(stock.REFERENCE)
+        comparison = stock.compare_reference(stock.REFERENCE, {
+            "records": [{"tag": "firm"}], "storage_map": {"pqda": {"medium": "nor", "index": 5}},
+        })
+        self.assertEqual(comparison["sha256"], report["sha256"])
+        self.assertEqual(comparison["candidate_only"], ["firm"])
+        self.assertNotEqual(comparison["reference_pqda"], comparison["candidate_pqda"])
         self.assertFalse(report["flashable"])
         self.assertEqual(len(report["records"]), 14)
         self.assertEqual(report["storage_map"]["pqda"], {"medium": "nand", "index": 14})

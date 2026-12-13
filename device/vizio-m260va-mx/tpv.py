@@ -88,4 +88,3 @@ def inventory(data, offset=0):
             result["storage_map"] = storage_map(payload)
         offset = start + len(payload)
     return result
-

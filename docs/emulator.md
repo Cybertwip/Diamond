@@ -144,7 +144,8 @@ make vizio-inspect
 make vizio-stock
 ```
 
-`vizio-inspect` reads the files in that directory. For unknown formats it
+`vizio-inspect` reads the files in that directory and its `reference/`
+subdirectory. For unknown formats it
 reports candidate strings only. To inspect an individual file elsewhere, use
 `python3 device/vizio-m260va-mx/inspect_firmware.py "/path/to/update.pkg"`.
 `vizio-stock` reads `VIZIO_M260VA.bin` and
@@ -175,8 +176,36 @@ the TV drivers, and verification on the target panel with a recovery path.
 
 The [AOC LE32D3330 support page](https://aoc.portaltpv.com.br/produto/le32d3330)
 provides a useful **incompatible** example in its V2.05 ZIP archive.
+The optional local comparison file belongs at
+`firmware/vizio-m260va-mx/reference/upgrade_loader.pkg`. Both it and the
+original Vizio backup are excluded from Git.
+
 The inspector verifies the boot checksum and decodes the X935 loader inside
 `upgrade_loader.pkg`. Its product family is `AOC_MT5366_LINUX_BZ_GINGA`.
 The Vizio requires `VIZIO_VA`. Matching loader formats alone cannot establish
 that the outer package or the firmware is compatible. Keep this reference
 away from the TV and off any update drive.
+
+Run `make vizio-records` to reconstruct the Vizio components for offline
+comparison. The output appears in `build/reports/armv5te/vizio-m260va-mx/stock/`.
+When the reference is present, `report.json` includes a byte-for-byte
+round-trip check of its records, the two storage maps and any extra Vizio
+record names. All payloads in `stock.tpv-records` come from the Vizio backup.
+
+The V2.19 loader reads 120 bytes followed by 32 bytes at the start of an
+update. The reference package starts its 14 records at that same 152-byte
+offset. Each starts with a four-byte tag, flags and a little-endian length.
+The outer header stays opaque. The two devices use different storage layouts.
+In particular, the AOC picture settings use NAND index 14 and the Vizio
+settings use NOR index 5. The AOC package lacks the Vizio `firm` record.
+
+| Reconstructed tag | Source in the V2.19 backup |
+| --- | --- |
+| `cfig` | Storage map at `0x700000` |
+| `load` | Original boot area through the TPV trailer |
+| `firm` | P935 main component at `0x30000` |
+| `pqda` | Occupied 64 KiB picture settings blocks from `0x600000` |
+
+**The reconstructed records cannot be installed.** The record order and
+picture settings extent are inferred. The stream omits the USB header and
+uses the original TV firmware throughout. It contains no Diamond code.

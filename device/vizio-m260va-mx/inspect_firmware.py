@@ -14,8 +14,7 @@ import lzhs
 import stock
 import tpv
 
-ROOT = Path(__file__).resolve().parents[2]
-INPUTS = ROOT / "firmware/vizio-m260va-mx"
+INPUTS = stock.DEFAULT_INPUT.parent
 
 # Match only short identifiers. A memory backup may also contain personal
 # strings such as a serial number. Keep those and general strings out of logs.
@@ -137,12 +136,17 @@ def inspect_image(path):
             "note": "String references alone cannot establish the update format or board compatibility."}
 
 
+def default_images(folder):
+    extensions = {".bin", ".utv", ".img", ".rom", ".pkg", ".upg", ".fw"}
+    return sorted(path for root in (folder, folder / "reference") if not root.is_symlink()
+                  for path in root.glob("*") if path.suffix.lower() in extensions)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="*", type=Path, help="Local, unpacked stock firmware or memory backup")
     args = parser.parse_args()
-    files = args.files or sorted(p for p in INPUTS.glob("*") if p.suffix.lower() in
-                                 (".bin", ".utv", ".img", ".rom", ".pkg", ".upg", ".fw"))
+    files = args.files or default_images(INPUTS)
     if not files:
         parser.error(f"Place an original image in {INPUTS} or specify a file")
     try:

@@ -16,6 +16,7 @@ import tpv
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_INPUT = ROOT / "firmware/vizio-m260va-mx/VIZIO_M260VA.bin"
+REFERENCE = DEFAULT_INPUT.parent / "reference/upgrade_loader.pkg"
 REPORT = ROOT / "build/reports/armv5te/vizio-m260va-mx/stock"
 NOR_SIZE = 8 << 20
 LOADER = 0x2740
@@ -32,14 +33,14 @@ def word_sum(data):
     return sum(n for n, in struct.iter_unpack("<I", data)) & 0xffffffff
 
 
-def identify_project(boot, main):
+def identify_project(*images):
     # A NOR image may contain a replacement loader. Require the same TPV
     # project in both sections, even if both advertise the same SoC.
     marker = re.compile(rb"VIZIO_VA\x00(5387DTD_[a-zA-Z0-9_]{1,48})\x00")
-    projects = set(marker.findall(boot))
-    if len(projects) != 1 or projects != set(marker.findall(main)):
+    projects = [set(marker.findall(image)) for image in images]
+    if not projects or len(projects[0]) != 1 or any(p != projects[0] for p in projects[1:]):
         raise ValueError("Missing or mismatched Vizio loader and firmware projects")
-    return projects.pop().decode("ascii")
+    return projects[0].pop().decode("ascii")
 
 
 def firmware_references(main):
@@ -49,6 +50,31 @@ def firmware_references(main):
         "mt5387_fbm_profiles_mib": sorted({int(size) for size in profiles}),
         "nucleus_plus": b"Nucleus PLUS - Integrator" in main,
     }
+
+
+def decode_firm(component, padding=None):
+    if len(component) < HEADER_BYTES:
+        raise ValueError("Truncated P935 firmware header")
+    magic, size, codec, address, _, _, checksum, _ = struct.unpack_from("<4s7I", component)
+    if (magic != b"P935" or codec != 2 or address != 0x10000 or
+            HEADER_BYTES + size != len(component) or len(component) > RESOURCES - FIRM):
+        raise ValueError("Invalid P935 firmware header")
+    # On NOR the last word includes erased bytes outside the component.
+    # Standalone records omit those bytes.
+    if padding is None:
+        padding = b"\xff" * (-size % 4)
+    payload = component[HEADER_BYTES:]
+    if len(padding) != -size % 4 or word_sum(payload + padding) != checksum:
+        raise ValueError("P935 firmware checksum mismatch")
+    for at, name in [(32, b"TPV"), (48, b"VIZIO_VA"), (80, b"IDTV")]:
+        if not component.startswith(name + b"\0", at):
+            raise ValueError("Inconsistent TPV / VIZIO_VA / IDTV identification")
+    main = lzhs.decode(payload)
+    version = re.search(rb"VIZIO_VA\x00+(V[0-9]+\.[0-9]+)\x00+IDTV\x00", main)
+    models = [model for model in ("M260VA", "M260VA-MX") if model.encode() + b"\0" in main]
+    if not version or len(models) != 2:
+        raise ValueError("Could not identify the M260VA family in the decoded firmware")
+    return main, models, version[1].decode("ascii")
 
 
 def parse_backup(data):
@@ -61,36 +87,22 @@ def parse_backup(data):
         raise ValueError("Invalid X935 loader header")
     if word_sum(data[:TRAILER + 128]) != 0xffffffff:
         raise ValueError("Loader region checksum mismatch")
-    if data[TRAILER + 16:TRAILER + 24] != b"#DH@FiRm":
-        raise ValueError("Missing MediaTek loader trailer")
+    for at, name in [(0, b"TPV"), (16, b"#DH@FiRm"), (32, b"VIZIO_VA"), (64, b"IDTV")]:
+        if not data.startswith(name + b"\0", TRAILER + at):
+            raise ValueError("Inconsistent MediaTek loader trailer")
     boot = lzhs.decode(data[LOADER + 64:LOADER + 64 + length])
-
-    magic, size, codec, address, _, _, checksum, _ = struct.unpack_from("<4s7I", data, FIRM)
-    start = FIRM + HEADER_BYTES
-    end = start + size
-    if magic != b"P935" or codec != 2 or address != 0x10000 or end > RESOURCES:
-        raise ValueError("Invalid P935 firmware header")
-    # The loader adds complete little-endian words, including the final
-    # partial word's padding from flash, even though size excludes padding.
-    if word_sum(data[start:(end + 3) & ~3]) != checksum:
-        raise ValueError("P935 firmware checksum mismatch")
-    for offset, copy, name in [(32, 0, b"TPV"), (48, 32, b"VIZIO_VA"), (80, 64, b"IDTV")]:
-        for at in (FIRM + offset, TRAILER + copy):
-            if not data.startswith(name + b"\0", at):
-                raise ValueError("Inconsistent TPV / VIZIO_VA / IDTV identification")
-    main = lzhs.decode(data[start:end])
-    version = re.search(rb"VIZIO_VA\x00+(V[0-9]+\.[0-9]+)\x00+IDTV\x00", main)
-    models = [model for model in ("M260VA", "M260VA-MX") if model.encode() + b"\0" in main]
-    if not version or len(models) != 2:
-        raise ValueError("Could not identify the M260VA family in the decoded firmware")
+    end = FIRM + HEADER_BYTES + struct.unpack_from("<I", data, FIRM + 4)[0]
+    if end > RESOURCES:
+        raise ValueError("P935 component extends into the resource area")
+    component = data[FIRM:end]
+    main, models, version = decode_firm(component, data[end:(end+3) & ~3])
     if data[PICTURE:PICTURE + 4] != b"PQHD":
         raise ValueError("Missing picture settings header")
 
     match = re.search(rb"VIZIO_[A-Z0-9_]+_MT5387_[A-Z0-9_]+\x00", boot)
-    component = data[FIRM:end]
     report = {
         "format": "VIZIO_VA NOR", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-        "models_in_firmware": models, "software_version": version[1].decode("ascii"),
+        "models_in_firmware": models, "software_version": version,
         "project": identify_project(boot, main),
         "firmware_references": firmware_references(main),
         "loader": {"offset": LOADER, "format": "X935", "decoded_bytes": len(boot)},
@@ -130,6 +142,30 @@ def component_records(data, component):
     return stream
 
 
+def compare_reference(path, candidate):
+    """Check the reference layout without transferring its header or hardware data."""
+    if path.parent.is_symlink() or not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("Expected a regular TPV reference package")
+    data = path.read_bytes()
+    digest = hashlib.sha256(data[:tpv.ENVELOPE_BYTES])
+    tags = []
+    mapping = {}
+    for record in tpv.records(data, tpv.ENVELOPE_BYTES):
+        digest.update(record.encode())
+        tags.append(record.tag.decode("ascii"))
+        if record.tag == b"cfig":
+            mapping = tpv.storage_map(record.payload())
+    if digest.digest() != hashlib.sha256(data).digest():
+        raise ValueError("TPV reference failed byte-for-byte reconstruction")
+    return {
+        "file": f"reference/{path.name}", "sha256": digest.hexdigest(),
+        "record_round_trip": "identical", "tags": tags,
+        "candidate_only": [item["tag"] for item in candidate["records"] if item["tag"] not in tags],
+        "reference_pqda": mapping.get("pqda"), "candidate_pqda": candidate["storage_map"]["pqda"],
+        "note": "Layout comparison only. No reference components or header copied.",
+    }
+
+
 def extract(source, *, include_records=False):
     info = source.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_size != NOR_SIZE:
@@ -145,6 +181,8 @@ def extract(source, *, include_records=False):
             "note": "No USB envelope. Order and PQHD extent inferred. Offline comparison only.",
             "sha256": hashlib.sha256(stream).hexdigest(), **tpv.inventory(stream),
         }
+        if REFERENCE.exists():
+            report["reference_comparison"] = compare_reference(REFERENCE, report["candidate_records"])
     artifacts["report.json"] = (json.dumps(report, indent=2) + "\n").encode()
     REPORT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=REPORT) as tmp:
