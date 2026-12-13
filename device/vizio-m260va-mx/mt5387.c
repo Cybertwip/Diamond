@@ -109,10 +109,10 @@ enum key mt5387_read_key(struct mt5387 *tv) {
     case 0x49: case 0x4a: key = BACK; break;   /* Exit or Back */
     default: return NONE;
     }
-    if (key == tv->last_key && tv->timer.micros - tv->last_press < 160000) return NONE;
+    int repeat = key == tv->last_key && tv->timer.micros - tv->last_press < 250000;
     tv->last_key = key;
     tv->last_press = tv->timer.micros;
-    return key;
+    return repeat ? NONE : key;
 }
 
 #ifndef TV_TEST
@@ -122,23 +122,63 @@ static struct mt5387 tv = {
     .plane = (volatile uint32_t *)OSD1,
 };
 
-static const struct tv_upgrade *upgrade;
+static struct tv_buttons keys;
+static const struct tv_services *services;
+static const volatile uint32_t *const pdwnc = (const volatile uint32_t *)TV_PDWNC;
 
-int mt5387_start(const struct tv_osd *arena, uint32_t timer_hz, const struct tv_upgrade *io) {
+int mt5387_start(const struct tv_osd *arena, uint32_t timer_hz, const struct tv_services *io) {
     if (mt5387_attach(&tv, arena, timer_hz)) return -1;
-    upgrade = io;
+    unsigned attempts = 10000;
+    while (tv.bim[TIMER2_VALUE] == tv.timer.previous) {
+        if (!--attempts) return -1;
+    }
+    services = io;
     dashboard();
     return 0;
 }
 
-enum key board_key(void) { return mt5387_read_key(&tv); }
-enum update_result board_update(struct tv_pending *pending) { return tv_usb_update(upgrade, pending); }
+enum key board_key(void) {
+    enum tv_button button = tv_buttons_poll(&keys, pdwnc, tv.timer.micros);
+    enum key remote = mt5387_read_key(&tv);
+    if (button == TV_BUTTON_POWER) return POWER_KEY;
+    if (button == TV_BUTTON_INPUT) return INPUT_KEY;
+    enum key local = tv_button_key(button);
+    return local != NONE ? local : remote;
+}
+
+void board_inputs(struct tv_inputs *out) {
+    const struct tv_tuner *tuner = services ? services->tuner : NULL;
+    *out = (struct tv_inputs){
+        .active = services && services->active_source ?
+                  services->active_source(services->context) : TV_SOURCE_UNKNOWN,
+        .hdmi_mux = tv_hdmi_selected((const volatile uint32_t *)TV_CKGEN),
+        .hdmi1 = tv_hdmi_power(pdwnc, TV_HDMI1),
+        .hdmi2 = tv_hdmi_power(pdwnc, TV_HDMI2),
+        .tuner_lock = tv_tuner_pll_lock(tuner),
+        .tuner = tuner ? tuner->model : TV_TUNER_UNKNOWN
+    };
+}
+
+int board_select(enum tv_source source) {
+    if (!services || !services->select_source || source < TV_RF || source > TV_PHOTO) return -1;
+    return services->select_source(services->context, source);
+}
+
+int board_standby(void) {
+    return services && services->standby ? services->standby(services->context) : -1;
+}
+
+enum update_result board_update(struct tv_pending *pending) {
+    return tv_usb_update(services ? services->upgrade : NULL, pending);
+}
 uint32_t board_seconds(void) { mt5387_poll_timer(&tv); return tv.timer.seconds; }
 uint32_t board_ticks(void) { mt5387_poll_timer(&tv); return tv.timer.micros; }
 void board_display(const uint32_t *pixels) { mt5387_present(&tv.screen, pixels); }
 void board_log(const char *message) { (void)message; }
 void board_wait(void) {
     uint32_t start = board_ticks();
-    while (board_ticks() - start < 10000 && !(tv.ir[IR_COUNT] & 63)) {}
+    for (uint32_t i = 0; i < 1000000; ++i) {
+        if (board_ticks() - start >= 10000 || (tv.ir[IR_COUNT] & 63)) break;
+    }
 }
 #endif

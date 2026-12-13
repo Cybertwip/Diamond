@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Run the ARM926 Linux handoff on a Versatile/PB using RAM only."""
+"""Run a signed RAM boot and a simulated USB upgrade on QEMU Versatile/PB."""
+import argparse
 import hashlib
 from pathlib import Path
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import urllib.request
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "diamond-virtual"))
+import port
+import update
 from guest import CPIO, ROOT, STAGE, publish, sha256
 
+HERE = Path(__file__).resolve().parent
 # Inputs pinned by QEMU tests/functional/arm/test_tuxrun.py.
 BASE = "https://storage.tuxboot.com/buildroot/20241119/armv5/"
 HASHES = {
@@ -23,9 +26,11 @@ PACKAGE = ROOT / "build/package/armv5te" / HERE.name / "linux-ram"
 REPORT = ROOT / "build/reports/armv5te" / HERE.name / "linux-ram"
 
 
-def fetch(name):
+def fetch(name, offline):
     path = STAGE / "armv5" / name
     if not path.is_file() or sha256(path) != HASHES[name]:
+        if offline:
+            raise ValueError(f"Missing verified offline input {name}")
         with urllib.request.urlopen(BASE + name, timeout=75) as response:
             data = response.read(16 << 20)
         if hashlib.sha256(data).hexdigest() != HASHES[name]:
@@ -35,61 +40,99 @@ def fetch(name):
     return path.read_bytes()
 
 
-def build():
-    kernel = fetch("zImage")
+def fat16(package):
+    """Model the USB block device at the sector boundary, in memory only."""
+    if not 0 < len(package) <= 4 << 20:
+        raise ValueError("Trial image exceeds QEMU staging area")
+    disk = bytearray(16384*512)
+    disk[:11] = b"\xeb\x3c\x90DIAMOND "
+    struct.pack_into("<HBHBHHBHHH", disk, 11, 512, 1, 1, 2, 16, 16384, 0xf8, 64, 32, 2)
+    disk[38] = 0x29
+    disk[43:62] = b"DIAMOND    FAT16   "
+    disk[510:512] = b"\x55\xaa"
+    clusters = (len(package)+511)//512
+    for start in (512, 65*512):
+        chain = [0xfff8, 0xffff, *range(3, clusters+2), 0xffff]
+        struct.pack_into(f"<{len(chain)}H", disk, start, *chain)
+    root = 129*512
+    struct.pack_into("<11sB14xHI", disk, root, b"DIAMOND CTW", 32, 2, len(package))
+    disk[130*512:130*512+len(package)] = package
+    return disk
+
+
+def build(offline):
+    kernel = fetch("zImage", offline)
     with tempfile.TemporaryDirectory(dir=STAGE) as tmp:
         folder = Path(tmp)
-        def run(*args):
-            subprocess.run(args, check=True, cwd=folder)
 
-        cc = ["arm-none-eabi-gcc", "-mcpu=arm926ej-s", "-marm", "-mfloat-abi=soft",
-              "-ffreestanding", "-nostdlib", "-Wl,--build-id=none,-z,noexecstack",
-              "-Os", "-Wall", "-Wextra", "-Werror"]
-        run(*cc, "-Wl,-Ttext=0x10000", HERE / "linux_init.S", "-o", "init")
+        def run(*args):
+            port.run(folder, *args)
+
+        gcc = ["arm-none-eabi-gcc", *port.ARM, "-Os", "-ffreestanding",
+               "-ffunction-sections", "-fdata-sections"]
+        link = ["-nostdlib", "-Wl,--build-id=none,-z,noexecstack,--gc-sections"]
+        run(*gcc, *link, "-Wl,-Ttext=0x10000", HERE / "linux_init.S", "-o", "init")
         ramdisk = CPIO["pack_initramfs"]([
             ("dev", b"", stat.S_IFDIR | 0o755),
             ("init", (folder / "init").read_bytes(), stat.S_IFREG | 0o755),
         ])
         dt = folder / "versatile-pb.dtb"
-        dt.write_bytes(fetch(dt.name))
+        dt.write_bytes(fetch(dt.name, offline))
         run("fdtput", "-t", "x", dt, "/memory", "reg", "0", "4000000")
         run("fdtput", "-t", "s", dt, "/chosen", "bootargs",
             "console=ttyAMA0,115200 rdinit=/init panic=-1")
         run("fdtput", "-t", "x", dt, "/chosen", "linux,initrd-start", "3000000")
         run("fdtput", "-t", "x", dt, "/chosen", "linux,initrd-end", f"{0x3000000+len(ramdisk):x}")
-        if len(kernel) > 0xf00000 or dt.stat().st_size > 0x100000 or len(ramdisk) > 0x1000000:
-            raise ValueError("RAM boot inputs exceed reserved ranges")
-        run(*cc, "-DTV_RAM_BOOT", f"-DKERNEL_BYTES={len(kernel)}", f"-DFDT_BYTES={dt.stat().st_size}",
-            "-T", HERE / "virtual.ld", HERE / "start.S", HERE / "ram_boot.c",
-            HERE / "linux_jump.S", "-o", "handoff.elf")
-        publish(PACKAGE, {"handoff.elf": (folder / "handoff.elf").read_bytes(),
-                          "zImage": kernel, dt.name: dt.read_bytes(), "initramfs.cpio.gz": ramdisk},
-                {"schema": "diamond.tv.linux-ram.v1", "flashable": False, "machine": "versatilepb",
-                 "cpu": "arm926", "ram_mib": 64, "sources": HASHES})
+        payload = update.linux_payload(kernel, dt.read_bytes(), ramdisk)
+        key, public = port.test_key(folder)
+        files = {}
+        for name, ram_only in (("boot-test.ctw", True), ("upgrade-test.ctw", False)):
+            files[name] = update.sign(payload, 2, key, public, board=b"qemu-versatile", ram_only=ram_only)
+        cc = [*gcc, "-DTV_RAM_BOOT", *port.flags(folder)]
+        run(*cc, "-c", *port.CRYPTO)
+        run(*cc, *port.CHECKS, *link, "-T", HERE / "virtual.ld", HERE / "start.S",
+            HERE / "ram_boot.c", HERE / "linux_jump.S", HERE / "usb_fat.c", HERE / "usb_update.c",
+            *sorted(folder.glob("*.o")), "-lc", "-lgcc", "-lnosys", "-o", "handoff.elf")
+        files["handoff.elf"] = (folder / "handoff.elf").read_bytes()
+        publish(PACKAGE, files, {"schema": "diamond.tv.linux-ram.v2", "flashable": False,
+                                 "machine": "versatilepb", "board": "qemu-versatile",
+                                 "cpu": "arm926", "ram_mib": 64, "sources": HASHES,
+                                 "signing": "ephemeral test key", "media": "FAT16 in RAM"})
+        return files
 
 
-def boot():
-    build()
+def boot(offline):
+    files = build(offline)
     REPORT.mkdir(parents=True, exist_ok=True)
-    log = REPORT / "serial.log"
-    cmd = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", "64",
-           "-nodefaults", "-no-reboot", "-display", "none", "-nic", "none", "-audio", "none",
-           "-monitor", "none", "-serial", "stdio", "-kernel", "handoff.elf"]
-    for name, address in [("zImage", 0x2000000), ("versatile-pb.dtb", 0x2f00000),
-                          ("initramfs.cpio.gz", 0x3000000)]:
-        cmd += ["-device", f"loader,file={name},addr={address:#x},force-raw=on"]
-    with log.open("wb") as output:
-        subprocess.run(cmd, cwd=PACKAGE, stdout=output, stderr=subprocess.STDOUT, timeout=65, check=True)
-    serial = log.read_text(errors="replace")
-    for marker in ("Diamond RAM boot -> Linux ARMv5", "Linux version ", "Diamond Linux PID 1 ready, kernel "):
-        line = next((s for s in serial.splitlines() if marker in s), None)
-        if not line:
-            raise ValueError(f"Missing {marker} in {log}")
-        print(line[:96])
+    with tempfile.TemporaryDirectory(dir=STAGE) as tmp:
+        folder = Path(tmp)
+        (folder / "handoff.elf").write_bytes(files["handoff.elf"])
+        cmd = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", "64",
+               "-nodefaults", "-no-reboot", "-display", "none", "-nic", "none", "-audio", "none",
+               "-monitor", "none", "-serial", "stdio", "-kernel", "handoff.elf",
+               "-device", "loader,file=media.fat,addr=0x01000000,force-raw=on"]
+        for name, marker, path in [
+            ("boot-test.ctw", "Linux RAM package verified, no writes", REPORT),
+            ("upgrade-test.ctw", "Linux test update verified in inactive RAM bank", REPORT / "trial"),
+        ]:
+            path.mkdir(parents=True, exist_ok=True)
+            log = path / "serial.log"
+            (folder / "media.fat").write_bytes(fat16(files[name]))
+            with log.open("wb") as output:
+                subprocess.run(cmd, cwd=folder, stdout=output, stderr=subprocess.STDOUT, timeout=65, check=True)
+            serial = log.read_text(errors="replace")
+            for expected in (marker, "Diamond RAM boot -> Linux ARMv5", "Linux version ",
+                             "Diamond Linux PID 1 ready, kernel "):
+                line = next((s for s in serial.splitlines() if expected in s), None)
+                if not line:
+                    raise ValueError(f"Missing {expected} in {log}")
+                print(line[:96])
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--offline", action="store_true")
     try:
-        boot()
+        boot(parser.parse_args().offline)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Linux RAM boot failed: {error}")

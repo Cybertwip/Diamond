@@ -11,8 +11,29 @@ static uint32_t le32(const uint8_t *p) {
     return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static int authenticate(const uint8_t *file, uint32_t bytes) {
-    if (bytes <= HEADER || memcmp(file, "DMTV0001vizio-m260va-mx", 24) ||
+/* Little-endian lengths precede the three contiguous payloads. No load
+ * addresses are accepted from the media. The board owns its memory map. */
+int tv_linux_parse(const uint8_t *data, uint32_t bytes, struct tv_linux *out) {
+    if (!data || !out || bytes < 12) return -1;
+    uint32_t kernel = le32(data), dtb = le32(data+4), initrd = le32(data+8);
+    if (kernel < 48 || kernel > bytes-12 || dtb < 40 || dtb > bytes-12-kernel ||
+        initrd < 18 || initrd != bytes-12-kernel-dtb) return -1;
+    const uint8_t *k = data+12, *f = k+kernel, *r = f+dtb;
+    if (le32(k+36) != 0x016f2818 || le32(k+44) < le32(k+40) ||
+        le32(k+44)-le32(k+40) != kernel || le32(f) != 0xedfe0dd0 ||
+        __builtin_bswap32(le32(f+4)) != dtb || memcmp(r, "\x1f\x8b\x08", 3)) return -1;
+    *out = (struct tv_linux){k, f, r, kernel, dtb, initrd};
+    return 0;
+}
+
+static int authenticate(const uint8_t *file, uint32_t bytes, int ram_only) {
+#ifdef TV_RAM_BOOT
+    static const char board[16] = "qemu-versatile";
+#else
+    static const char board[16] = "vizio-m260va-mx";
+#endif
+    if (bytes <= HEADER || memcmp(file, ram_only ? "DMLX0001" : "DMTV0001", 8) ||
+        memcmp(file+8, board, sizeof(board)) || !le32(file+24) ||
         le32(file+28) != bytes - HEADER) return 0;
     ed25519_key key;
     if (wc_ed25519_init(&key)) return 0;
@@ -32,23 +53,41 @@ static int authenticate(const uint8_t *file, uint32_t bytes) {
 }
 
 enum update_result tv_usb_update(const struct tv_upgrade *io, struct tv_pending *pending) {
+    if (!pending) return USB_UNAVAILABLE;
     struct tv_pending expected = *pending;
     pending->version = 0;
-    if (!io || !io->prepare_inactive || !io->read_inactive || !io->write_inactive ||
-        !io->schedule_trial || !io->bank_bytes) return USB_UNAVAILABLE;
+    if (!io) return USB_UNAVAILABLE;
+    int can_install = io->prepare_inactive && io->read_inactive && io->write_inactive &&
+                      io->schedule_trial && io->bank_bytes;
+    if (!can_install && !io->run_linux) return USB_UNAVAILABLE;
     uint32_t length;
     enum update_result result = tv_read_fat(io, &length);
     if (result != USB_READY) return result;
     uint8_t *file = io->staging;
-    if (!authenticate(file, length)) return USB_INVALID;
+    int ram_only = length >= 8 && !memcmp(file, "DMLX0001", 8);
+    if (!authenticate(file, length, ram_only)) return USB_INVALID;
+    struct tv_linux linux_image;
+    if (ram_only) {
+        if (!io->run_linux) return USB_UNAVAILABLE;
+        if (tv_linux_parse(file+HEADER, length-HEADER, &linux_image)) return USB_INVALID;
+    } else {
+        if (!can_install) return USB_UNAVAILABLE;
+        if (length > io->bank_bytes) return USB_INVALID;
+    }
     uint32_t version = le32(file+24);
-    if (version <= io->running_version) return USB_OLD;
+    if (version < io->running_version || (!ram_only && version == io->running_version)) return USB_OLD;
     if (!expected.version) {
         pending->version = version;
+        pending->ram_only = ram_only;
         memcpy(pending->digest, file+DIGEST, 32);
-        return USB_READY;
+        return ram_only ? USB_RAM_READY : USB_READY;
     }
-    if (version != expected.version || memcmp(expected.digest, file+DIGEST, 32)) return USB_CHANGED;
+    if (expected.ram_only != ram_only || version != expected.version ||
+        memcmp(expected.digest, file+DIGEST, 32)) return USB_CHANGED;
+    if (ram_only) {
+        io->run_linux(io->context, &linux_image);
+        return USB_FAILED;  /* A successful handoff does not return. */
+    }
 
     /* All writes target a separate bank. A failure before the final atomic
      * boot selection leaves the last confirmed bank selected. */
@@ -59,7 +98,7 @@ enum update_result tv_usb_update(const struct tv_upgrade *io, struct tv_pending 
         if (io->write_inactive(ctx, at, file+at, n)) return USB_FAILED;
         at += n;
     }
-    if (io->read_inactive(ctx, 0, file, length) || !authenticate(file, length) ||
+    if (io->read_inactive(ctx, 0, file, length) || !authenticate(file, length, 0) ||
         le32(file+24) != version || memcmp(expected.digest, file+DIGEST, 32)) return USB_FAILED;
     return io->schedule_trial(ctx, version) ? USB_FAILED : USB_RESTART;
 }

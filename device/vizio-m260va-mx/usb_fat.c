@@ -70,7 +70,7 @@ static int next(struct volume *v, uint32_t *cluster) {
 
 static enum update_result read_file(struct volume *v, uint32_t cluster, uint32_t length) {
     uint32_t offset = 0;
-    if (!length || length > v->io->capacity || length > v->io->bank_bytes) return USB_INVALID;
+    if (!length || length > v->io->capacity) return USB_INVALID;
     for (uint32_t visited = 0; visited < v->clusters && valid(v, cluster); ++visited) {
         uint32_t lba = v->data + (cluster-2)*v->spc;
         for (unsigned i = 0; i < v->spc && offset < length; ++i) {

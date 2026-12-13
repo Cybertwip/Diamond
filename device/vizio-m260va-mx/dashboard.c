@@ -197,7 +197,8 @@ void dashboard(void) {
         [USB_READY] = "Verified update. Press OK again to install, Back to cancel.",
         [USB_CHANGED] = "USB update changed. Check it again.",
         [USB_FAILED] = "Update failed. Current firmware preserved.",
-        [USB_RESTART] = "Update staged. Restart to try the new firmware."
+        [USB_RESTART] = "Update staged. Restart to try the new firmware.",
+        [USB_RAM_READY] = "OK   Run Linux in RAM without installing. Back   Cancel"
     };
     static struct tv_pending pending;
     const char *status = "OK   Check USB for updates";
