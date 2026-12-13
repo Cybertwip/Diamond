@@ -81,17 +81,21 @@ impl Texture {
             let (a, b) = if area > 0. { (a, b) } else { (b, a) };
             b.1 < a.1 || (b.1 == a.1 && b.0 > a.0)
         };
-        let inclusive = [(b, c), (c, a), (a, b)].map(top_left);
+        let edges = [(b, c), (c, a), (a, b)];
+        let inclusive = edges.map(top_left);
+        let inverse_area = area.recip();
         let left = a.0.min(b.0).min(c.0).floor().max(0.) as i32;
         let right = a.0.max(b.0).max(c.0).ceil().min(screen.width as f32) as i32;
         let top = a.1.min(b.1).min(c.1).floor().max(0.) as i32;
         let bottom = a.1.max(b.1).max(c.1).ceil().min(screen.height as f32) as i32;
         for y in top..bottom {
             for x in left..right {
-                let (dx, dy) = (x as f32 + 0.5 - a.0, y as f32 + 0.5 - a.1);
-                let v = (dx * (c.1 - a.1) - dy * (c.0 - a.0)) / area;
-                let w = ((b.0 - a.0) * dy - (b.1 - a.1) * dx) / area;
-                let u = 1. - v - w;
+                // Reversing a shared edge must negate the same calculation.
+                // Deriving a weight as 1-v-w can leave a diagonal gap.
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let [u, v, w] = edges.map(|(from, to)| {
+                    ((from.0 - px) * (to.1 - py) - (from.1 - py) * (to.0 - px)) * inverse_area
+                });
                 // One owner per shared edge, matching the GLES top-left coverage rule.
                 // Double blending is visible on translucent artwork along mesh seams.
                 if ![u, v, w]

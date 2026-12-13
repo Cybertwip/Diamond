@@ -243,8 +243,10 @@ mod translucent_seam {use super::*;use super::artwork::ALICE;
  let rgb=tex[..3].iter().fold(0u32,|rgb,v|(rgb<<8)|(v*255.).round() as u32);
  let expected=blend(0,rgb,tex[3]).to_le_bytes();
  for reverse in [false,true] {
-  let mut screen=Screen{width:2,height:2,stride:8,pixels:vec![0;16],gpu:None};
-  for mut p in [[(0.,0.),(2.,0.),(2.,2.)],[(2.,2.),(0.,2.),(0.,0.)]] {
+  // Fractional corners match the 720p carousel's centered icon.
+  let mut screen=Screen{width:322,height:322,stride:1288,pixels:vec![0;322*1288],gpu:None};
+  let (lo,hi)=(0.2,321.8);
+  for mut p in [[(lo,lo),(hi,lo),(hi,hi)],[(hi,hi),(lo,hi),(lo,lo)]] {
    if reverse {p.swap(0,1);}
    ALICE.triangle(&mut screen,p,[uv;3]);
   }
