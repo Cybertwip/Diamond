@@ -18,9 +18,15 @@ import shutil
 import stat
 import struct
 import subprocess
-import tempfile
+import sys
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE))
+import debian_cache
+from build_cache import lock
+
+SOURCES = ["https://deb.debian.org/debian trixie main",
+           "https://deb.debian.org/debian-security trixie-security main"]
 WINE_VERSION = "10.0~repack-6"
 KEY = HERE.parent / "alcatel-9006w/keys/debian-archive-keyring.gpg"
 KEY_SHA256 = "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017"
@@ -43,16 +49,12 @@ def call(command, capture=False):
 
 
 def package_options(work):
-    if not KEY.is_file() or KEY.is_symlink() or sha256(KEY) != KEY_SHA256:
-        raise ValueError("Bundled Debian archive key did not verify")
     for directory in ("lists/partial", "archives/partial", "cache", "log"):
         (work / directory).mkdir(parents=True, exist_ok=True)
     status = work / "status"
     status.write_text("")
     sources = work / "sources.list"
-    sources.write_text(
-        f"deb [arch=i386 signed-by={KEY}] https://deb.debian.org/debian trixie main\n"
-        f"deb [arch=i386 signed-by={KEY}] https://deb.debian.org/debian-security trixie-security main\n")
+    sources.write_text("".join(f"deb [arch=i386 signed-by={KEY}] {repo}\n" for repo in SOURCES))
     settings = [
         "APT::Architecture=i386", "APT::Architectures=i386", "Dir::Etc::sourceparts=-",
         f"Dir::Etc::sourcelist={sources}", f"Dir::State::lists={work/'lists'}",
@@ -66,8 +68,17 @@ def package_options(work):
 
 
 def packages(work):
-    opts = package_options(work)
+    if not KEY.is_file() or KEY.is_symlink() or sha256(KEY) != KEY_SHA256:
+        raise ValueError("Bundled Debian archive key did not verify")
     request = f"wine32={WINE_VERSION}"
+    with lock(work / ".download.lock"):
+        return debian_cache.resolve(work, work / "archives", arch="i386", packages=[request],
+                                    sources=SOURCES, keyring_sha256=KEY_SHA256,
+                                    fetch=lambda: _download(work, request))
+
+
+def _download(work, request):
+    opts = package_options(work)
     common = ["apt-get", *opts]
     call([*common,"update"])
     selected = re.findall(r"^Inst ([a-z0-9][a-z0-9+.:\-]*) \(([^ ]+) ",
@@ -208,9 +219,9 @@ def stage(destination, work, *, squashfs=False, jobs=2):
             raise ValueError(f"Refusing to replace existing apps-image data: {result}")
     elf(destination/"usr/bin/box86",40)
     resolved = packages(work)
-    with tempfile.TemporaryDirectory(prefix="wine32-",dir=work) as temp:
-        raw = Path(temp)/"raw"
-        staged = Path(temp)/"overlay"
+
+    def populate(staged, temp):
+        raw = temp/"raw"
         for path,_ in resolved:
             call(["dpkg-deb","--extract",str(path),str(raw)])
         count,size = copy_guest(raw,staged)
@@ -233,27 +244,23 @@ def stage(destination, work, *, squashfs=False, jobs=2):
         if packed is not None:
             report["storage"] = {"format": "squashfs-zstd", "path": SQUASHFS,
                                  "bytes": packed.stat().st_size, "sha256": sha256(packed)}
-            result = destination / SQUASHFS
+            result = staged / SQUASHFS
             result.parent.mkdir(parents=True, exist_ok=True)
             if os.path.lexists(result):
                 raise FileExistsError(result)
-            shutil.copyfile(packed, result)
+            packed.rename(result)
             result.chmod(0o644)
             # The runtime binds the three directories at their legacy paths in
             # the Windows-only mount namespace, with no unpack to writable SD.
             for path in TREES:
-                (destination / path).mkdir(parents=True, exist_ok=False)
+                shutil.rmtree(staged / path)
+                (staged / path).mkdir()
         (staged/RECEIPT).write_text(json.dumps(report,indent=2)+"\n")
-        for path in (*(TREES if packed is None else ()), LICENSES, RECEIPT):
-            result=destination/path
-            result.parent.mkdir(parents=True,exist_ok=True)
-            if result.exists() or result.is_symlink(): raise FileExistsError(result)
-            if (staged/path).is_dir():
-                shutil.copytree(staged/path,result,symlinks=True)
-            else:
-                shutil.copy2(staged/path,result)
         print(f"Staged signed Wine32 {WINE_VERSION} payload: {count} files, {size} bytes" +
               (f"; stored in {packed.stat().st_size} SquashFS bytes" if packed else ""))
+
+    inputs = [sha256(Path(__file__)), squashfs, [record for _, record in resolved]]
+    debian_cache.stage_payload(work / "wine32-staged", inputs, populate, destination)
 
 
 def main():

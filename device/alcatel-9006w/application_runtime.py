@@ -28,6 +28,8 @@ import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+sys.path.append(str(HERE.parent / "common"))
+import debian_cache
 TRIPLET = "arm-linux-gnueabihf"
 TARGET = "armv7-unknown-linux-gnueabihf"
 ARCHIVE_KEYRING_SHA256 = "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017"
@@ -94,7 +96,7 @@ def archive_keyring():
     return keyring, receipt
 
 
-def apt_download(work: Path, packages, *, refresh=True, components=("main",)):
+def apt_download(work: Path, packages, *, refresh=None, components=("main",)):
     """Resolve a full ARMhf closure with no reliance on host installed packages."""
     work = Path(work).resolve()
     shared = os.environ.get("DIAMOND_SHARED_BUILD_CACHE")
@@ -103,24 +105,31 @@ def apt_download(work: Path, packages, *, refresh=True, components=("main",)):
     (archives / "partial").mkdir(parents=True, exist_ok=True)
     with (archives.parent / ".download.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return _apt_download(work, archives, packages, refresh=refresh, components=components)
+        keyring, _ = archive_keyring()
+        if components not in (("main",), ("main", "non-free-firmware")):
+            raise ValueError("Unsupported authenticated Debian component set")
+        packages = tuple(packages)
+        sources = [f"https://deb.debian.org/{repo} {suite} {' '.join(components)}"
+                   for repo, suite in (("debian", "trixie"), ("debian-security", "trixie-security"))]
+        def fetch():
+            paths, records = _apt_download(work, archives, packages, refresh=refresh is not False,
+                                           keyring=keyring, sources=sources)
+            return zip(paths, records, strict=True)
+        resolved = debian_cache.resolve(work, archives, arch="armhf", packages=packages,
+                                        sources=sources, keyring_sha256=ARCHIVE_KEYRING_SHA256,
+                                        fetch=fetch, force=refresh is True)
+        return [p for p, _ in resolved], [record for _, record in resolved]
 
 
-def _apt_download(work, archive_dir, packages, *, refresh, components):
+def _apt_download(work, archive_dir, packages, *, refresh, keyring, sources):
     for name in ("lists/partial", "cache", "log"):
         (work / name).mkdir(parents=True, exist_ok=True)
-    keyring, _ = archive_keyring()
-    sources = work / "sources.list"
-    if components not in (("main",), ("main", "non-free-firmware")):
-        raise ValueError("Unsupported authenticated Debian component set")
-    component_text = " ".join(components)
-    sources.write_text(
-        f"deb [arch=armhf signed-by={keyring}] https://deb.debian.org/debian trixie {component_text}\n"
-        f"deb [arch=armhf signed-by={keyring}] https://deb.debian.org/debian-security trixie-security {component_text}\n")
+    source_file = work / "sources.list"
+    source_file.write_text("".join(f"deb [arch=armhf signed-by={keyring}] {repo}\n" for repo in sources))
     (work / "status").write_text("")
     # Do not permit a host apt.conf to change roots, architectures, or trust.
     options = ["-o", "APT::Architecture=armhf", "-o", "APT::Architectures=armhf",
-               "-o", f"Dir::Etc::sourcelist={sources}", "-o", "Dir::Etc::sourceparts=-",
+               "-o", f"Dir::Etc::sourcelist={source_file}", "-o", "Dir::Etc::sourceparts=-",
                "-o", f"Dir::State::lists={work / 'lists'}", "-o", f"Dir::State::status={work / 'status'}",
                "-o", f"Dir::Cache={work / 'cache'}",
                "-o", f"Dir::Cache::pkgcache={work / 'cache/pkgcache.bin'}",
@@ -483,8 +492,9 @@ def prepare_gpu_firmware(root: Path, work: Path, *, include_wcnss=False):
     """
     archives, records = apt_download(work / "apt-gpu-firmware", ("firmware-qcom-soc",),
                                     components=("main", "non-free-firmware"))
-    with tempfile.TemporaryDirectory(prefix="gpu-firmware-", dir=work) as temporary:
-        source = Path(temporary)
+    # Keep just the selected firmware, license and receipts, never the full
+    # extracted Qualcomm archive or files from a different board.
+    def populate(root, source):
         extract_packages(archives, source)
         output = root / "usr/lib/firmware/qcom"
         output.mkdir(parents=True, exist_ok=True)
@@ -525,10 +535,11 @@ def prepare_gpu_firmware(root: Path, work: Path, *, include_wcnss=False):
                            "bytes": target.stat().st_size, "authenticated_packages": records,
                            "policy": "default 9006W upstream WCNSS when installed; same-device OEM NV; hardware PAS authentication required"}
             (root / "opt/diamond/wcnss-firmware.json").write_text(json.dumps(wifi_report, indent=2) + "\n")
-    report = {"files": files, "authenticated_packages": records,
-              "purpose": "Adreno 3xx command processor; no modem or per-device NV substitution; WCNSS has its own optional receipt"}
-    (root / "opt/diamond/gpu-firmware.json").write_text(json.dumps(report, indent=2) + "\n")
-    return report
+        report = {"files": files, "authenticated_packages": records,
+                  "purpose": "Adreno 3xx command processor; no modem or per-device NV substitution; WCNSS has its own optional receipt"}
+        (root / "opt/diamond/gpu-firmware.json").write_text(json.dumps(report, indent=2) + "\n")
+    debian_cache.stage_payload(work / "gpu-firmware", [1, records, GPU_FIRMWARE_FILES, include_wcnss], populate, root)
+    return json.loads((root / "opt/diamond/gpu-firmware.json").read_text())
 
 
 def rust_environment(work: Path):
@@ -796,7 +807,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
              "--compiler", cross_compile + "gcc", "--jobs", str(jobs)])
         if wine32:
             run(["python3", HERE.parent / "common/stage-wine32.py",
-                 "--work", shared / "wine32", "--apps-root", root])
+                 "--work", shared / "wine32", "--apps-root", root, "--jobs", str(jobs)])
         box86_license = root / "opt/diamond/licenses/box86"
         box86_license.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / "apps/box86/LICENSE", box86_license / "LICENSE")

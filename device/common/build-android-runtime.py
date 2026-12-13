@@ -166,6 +166,44 @@ def toolchain_paths(work, spec, source):
     return work / "toolchains" / name, work / "builds" / name / source
 
 
+def native_packages():
+    # The target's runtime closure is resolved separately when staging.
+    # A new runtime-only package must not invalidate a working compiler/JDK.
+    return package_list(STARTER / "native/packages-debian.txt") + [
+        "ca-certificates", "passwd", "util-linux", "ccache"]
+
+
+def reusable_spec(work, requested):
+    """Accept a previously provisioned superset under the same bootstrap policy."""
+    directory = work / "toolchains"
+    if (directory / ("armhf-" + identity(requested))).exists():
+        return requested
+    # Older builds also asked mmdebstrap to install all runtime packages.
+    # Keep the actual guest's key for compiled stages and source workspaces.
+    for root in sorted(directory.glob("armhf-*")):
+        receipt = root / ".diamond-bootstrap.json"
+        status = root / "var/lib/dpkg/status"
+        if root.is_symlink() or receipt.is_symlink() or not receipt.is_file() or not status.is_file():
+            continue
+        try:
+            spec = json.loads(receipt.read_text())
+            if (not isinstance(spec, dict) or root.name != "armhf-" + identity(spec)
+                    or not isinstance(spec.get("packages"), list)
+                    or dict(spec, packages=requested["packages"]) != requested):
+                continue
+            installed = set()
+            for stanza in status.read_text().split("\n\n"):
+                fields = dict(line.split(": ", 1) for line in stanza.splitlines()
+                              if line.startswith(("Package: ", "Architecture: ", "Status: ")))
+                if fields.get("Architecture") in (requested["arch"], "all") and fields.get("Status") == "install ok installed":
+                    installed.add(fields.get("Package"))
+            if set(requested["packages"]) <= installed:
+                return spec
+        except (OSError, ValueError):
+            continue
+    return requested
+
+
 def bootstrap_chroot(root, spec, keyring, archives, sudo):
     receipt = root / ".diamond-bootstrap.json"
     if root.exists():
@@ -252,10 +290,9 @@ def compile_runtime(work, jobs):
     source_hashes = vendored_identities()
     source_key = source_id(source_hashes)
     sudo = [] if os.geteuid() == 0 else ["sudo", "-n"]
-    packages = package_list(STARTER / "native/packages-debian.txt") + RUNTIME_PACKAGES + [
-        "ca-certificates", "passwd", "util-linux", "ccache"]
     keyring, _ = authenticated_debian().archive_keyring()
-    spec = bootstrap_spec(packages, keyring, os.environ.get("DIAMOND_RUNTIME_REFRESH", "default"))
+    requested = bootstrap_spec(native_packages(), keyring, os.environ.get("DIAMOND_RUNTIME_REFRESH", "default"))
+    spec = reusable_spec(work, requested)
     root, workspace = toolchain_paths(work, spec, source_key)
     print(f"Android source workspace {source_key[:12]}: " +
           ("resuming" if (workspace / "src").is_dir() else "new source inputs"), flush=True)
