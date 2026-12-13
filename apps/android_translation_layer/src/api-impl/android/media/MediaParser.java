@@ -187,7 +187,7 @@ public final class MediaParser {
         if (mStarted) {
             throw new IllegalStateException("setParameters() must be called before the first advance() call.");
         }
-        Class expectedType = EXPECTED_TYPE_BY_PARAMETER_NAME.get(parameterName);
+        Class<?> expectedType = EXPECTED_TYPE_BY_PARAMETER_NAME.get(parameterName);
         if (expectedType != null && !expectedType.isInstance(value)) {
             throw new IllegalArgumentException(parameterName + " expects a " + expectedType.getSimpleName() + " but a "
                     + value.getClass().getSimpleName() + " was passed.");

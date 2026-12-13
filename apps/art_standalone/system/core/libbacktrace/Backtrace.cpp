@@ -157,4 +157,5 @@ std::string Backtrace::GetErrorString(BacktraceUnwindError error) {
   case BACKTRACE_UNWIND_ERROR_NO_CONTEXT:
     return "Attempt to do an offline unwind without a context";
   }
+  return "Unknown backtrace unwind error: " + std::to_string(static_cast<uint32_t>(error));
 }

@@ -616,24 +616,27 @@ public class BluetoothGattCharacteristic implements Parcelable {
 
         switch (formatType) {
             case FORMAT_SINT8:
-                value = intToSignedBits(value, 8);
-            // Fall-through intended
             case FORMAT_UINT8:
+                if (formatType == FORMAT_SINT8) {
+                    value = intToSignedBits(value, 8);
+                }
                 mValue[offset] = (byte) (value & 0xFF);
                 break;
 
             case FORMAT_SINT16:
-                value = intToSignedBits(value, 16);
-            // Fall-through intended
             case FORMAT_UINT16:
+                if (formatType == FORMAT_SINT16) {
+                    value = intToSignedBits(value, 16);
+                }
                 mValue[offset++] = (byte) (value & 0xFF);
                 mValue[offset] = (byte) ((value >> 8) & 0xFF);
                 break;
 
             case FORMAT_SINT32:
-                value = intToSignedBits(value, 32);
-            // Fall-through intended
             case FORMAT_UINT32:
+                if (formatType == FORMAT_SINT32) {
+                    value = intToSignedBits(value, 32);
+                }
                 mValue[offset++] = (byte) (value & 0xFF);
                 mValue[offset++] = (byte) ((value >> 8) & 0xFF);
                 mValue[offset++] = (byte) ((value >> 16) & 0xFF);

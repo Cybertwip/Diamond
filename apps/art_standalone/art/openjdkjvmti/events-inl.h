@@ -35,7 +35,8 @@
 
 namespace openjdkjvmti {
 
-static inline ArtJvmtiEvent GetArtJvmtiEvent(ArtJvmTiEnv* env, jvmtiEvent e) {
+// Convert the standard event code to ART's internal event kind.
+ALWAYS_INLINE static inline ArtJvmtiEvent GetArtJvmtiEvent(ArtJvmTiEnv* env, jvmtiEvent e) {
   if (UNLIKELY(e == JVMTI_EVENT_CLASS_FILE_LOAD_HOOK)) {
     if (env->capabilities.can_retransform_classes) {
       return ArtJvmtiEvent::kClassFileLoadHookRetransformable;

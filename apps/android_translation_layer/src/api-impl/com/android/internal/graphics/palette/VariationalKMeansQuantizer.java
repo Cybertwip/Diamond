@@ -101,7 +101,8 @@ public class VariationalKMeansQuantizer implements Quantizer {
                     optimalMeans.remove(compareTo);
                     current.getItems().addAll(compareTo.getItems());
                     for (int k = 0; k < currentCentroid.length; k++) {
-                        currentCentroid[k] += (compareToCentroid[k] - currentCentroid[k]) / 2.0;
+                        currentCentroid[k] = (float) (currentCentroid[k]
+                                + (compareToCentroid[k] - currentCentroid[k]) / 2.0);
                     }
                     j--;
                 }

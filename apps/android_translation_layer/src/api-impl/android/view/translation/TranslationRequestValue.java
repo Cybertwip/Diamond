@@ -144,7 +144,7 @@ public final class TranslationRequestValue implements Parcelable {
 		// static FieldType unparcelFieldName(Parcel in) { ... }
 
 		byte flg = in.readByte();
-		CharSequence text = (flg & 0x1) == 0 ? null : (CharSequence)in.readCharSequence();
+		CharSequence text = (flg & 0x1) == 0 ? null : in.readCharSequence();
 
 		this.mText = text;
 

@@ -1,11 +1,19 @@
 # Nightly firmware ZIPs
 
-The **Nightly firmware** Actions workflow builds ARM32 firmware independently
-for Pixi 7 and J36 Ultra. GitHub runs the daily build at 08:37 UTC once the
-workflow is on the default branch. Scheduled runs report build status but do
-not store ZIPs. This workflow runs only while the repository is public.
+The **Nightly firmware (32-bit)** workflow builds ARM32 firmware for Pixi 7
+and J36 Ultra daily at 08:37 UTC. **Nightly firmware (64-bit)** builds and
+verifies the experimental Pixi 7 AArch64 profile at 09:17 UTC. J36 Ultra's
+CPU is 32-bit and never runs in the 64-bit workflow. Both workflows use
+standard runners, run only while the repository is public, and can be
+scheduled once their workflow files are on the default branch.
 
-Select **Run workflow** in **Actions → Nightly firmware** to request a
+The 64-bit check uses an AArch64 kernel and Box64, with ARMhf BusyBox and
+Android compatibility components. The stock bootloader's AArch64 handoff is
+unverified and Diamond's flash tool only accepts the ARM32 packages, so this
+workflow does not publish a flash ZIP. Its badge reports build verification
+only, not hardware boot. Neither scheduled workflow stores firmware ZIPs.
+
+Select **Run workflow** in **Actions → Nightly firmware (32-bit)** to request a
 download. Pushes to the review branch `ci/nightly-firmware` also publish ZIPs.
 Successful ZIPs appear in **Artifacts** and expire after one day. A ZIP
 contains `boot.img` (Diamond), `diamond-apps.img` (apps) and the board-specific

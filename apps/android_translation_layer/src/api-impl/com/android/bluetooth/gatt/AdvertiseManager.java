@@ -119,7 +119,7 @@ public final class AdvertiseManager implements IBluetoothAdvertise {
 				case "MinInterval":
 				case "MaxInterval":
 					/* AdvertisingSetParameters: interval in 0.625 ms units; BlueZ: ms */
-					return (long)Math.max(20, Math.round(parameters.getInterval() * 0.625));
+					return Math.max(20, Math.round(parameters.getInterval() * 0.625));
 				case "TxPower":
 					return parameters.getTxPowerLevel();
 				default:

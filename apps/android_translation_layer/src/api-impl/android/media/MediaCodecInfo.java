@@ -766,7 +766,7 @@ public class MediaCodecInfo {
 						frameRate = format.getInteger("frame-rate", 0);
 						break;
 					case MediaFormat.TYPE_LONG:
-						frameRate = (int) Math.round((float) Math.ceil(format.getLong("frame-rate", 0)));
+						frameRate = Math.round((float) Math.ceil(format.getLong("frame-rate", 0)));
 						break;
 					case MediaFormat.TYPE_FLOAT:
 						frameRate = Math.round((float) Math.ceil(format.getFloat("frame-rate", 0)));

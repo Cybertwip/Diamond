@@ -308,7 +308,7 @@ public class MemoryFile {
 			if (mOffset + n > mLength) {
 				n = mLength - mOffset;
 			}
-			mOffset += n;
+			mOffset = (int) (mOffset + n);
 			return n;
 		}
 	}

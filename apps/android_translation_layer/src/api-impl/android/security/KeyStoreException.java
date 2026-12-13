@@ -483,7 +483,7 @@ public class KeyStoreException extends Exception {
 
 
     private static final Map<Integer, PublicErrorInformation> sErrorCodeToFailureInfo =
-            new HashMap();
+            new HashMap<>();
 
     /**
      * @hide

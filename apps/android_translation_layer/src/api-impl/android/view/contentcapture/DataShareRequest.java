@@ -84,7 +84,7 @@ public final class DataShareRequest implements Parcelable {
 	/* package-private */ DataShareRequest(Parcel in) {
 		byte flg = in.readByte();
 		String packageName = in.readString();
-		LocusId locusId = (flg & 0x2) == 0 ? null : (LocusId)in.readTypedObject(LocusId.CREATOR);
+		LocusId locusId = (flg & 0x2) == 0 ? null : in.readTypedObject(LocusId.CREATOR);
 		String mimeType = in.readString();
 		this.mPackageName = packageName;
 		AnnotationValidations.validate(NonNull.class, null, mPackageName);

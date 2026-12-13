@@ -101,9 +101,6 @@ struct ArtJvmtiEventCallbacks : jvmtiEventCallbacks {
 bool IsExtensionEvent(jint e);
 bool IsExtensionEvent(ArtJvmtiEvent e);
 
-// Convert a jvmtiEvent into a ArtJvmtiEvent
-ALWAYS_INLINE static inline ArtJvmtiEvent GetArtJvmtiEvent(ArtJvmTiEnv* env, jvmtiEvent e);
-
 static inline jvmtiEvent GetJvmtiEvent(ArtJvmtiEvent e) {
   if (UNLIKELY(e == ArtJvmtiEvent::kClassFileLoadHookRetransformable)) {
     return JVMTI_EVENT_CLASS_FILE_LOAD_HOOK;

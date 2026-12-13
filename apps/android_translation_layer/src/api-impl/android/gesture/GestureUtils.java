@@ -379,7 +379,7 @@ public final class GestureUtils {
         for (int i = 0; i < count; i += 2) {
             float dx = points[i + 2] - points[i];
             float dy = points[i + 3] - points[i + 1];
-            sum += Math.hypot(dx, dy);
+            sum = (float) (sum + Math.hypot(dx, dy));
         }
         return sum;
     }

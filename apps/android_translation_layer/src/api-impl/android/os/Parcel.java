@@ -84,7 +84,7 @@ public class Parcel {
 	public void writeByte(byte value) {
 		if (pos >= data.length)
 			data = Arrays.copyOf(data, data.length * 2 + 8);
-		data[pos++] = (byte)value;
+		data[pos++] = value;
 		if (pos > size)
 			size = pos;
 	}
@@ -1068,7 +1068,7 @@ public class Parcel {
 		switch (code) {
 		case EX_PARCELABLE:
 			if (readInt() > 0)
-				return (Exception)readParcelable(Parcelable.class.getClassLoader(), java.lang.Exception.class);
+				return readParcelable(Parcelable.class.getClassLoader(), java.lang.Exception.class);
 			else
 				return new RuntimeException(msg + " [missing Parcelable]");
 		case EX_SECURITY:

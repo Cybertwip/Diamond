@@ -482,7 +482,7 @@ static void showLog(LogState *state,
         break;
     case FORMAT_THREAD:
         prefixLen = snprintf(prefixBuf, sizeof(prefixBuf),
-            "%%s%c(%5d:%5d) ", format_color, priChar, pid, tid);
+            "%s%c(%5d:%5d) ", format_color, priChar, pid, tid);
         strcpy(suffixBuf, format_reset); suffixLen = strlen(format_reset) + 1;
         break;
     case FORMAT_RAW:

@@ -126,7 +126,7 @@ public abstract class LayoutInflater {
     final Object[] mConstructorArgs = new Object[2];
 
     @UnsupportedAppUsage
-    static final Class<?>[] mConstructorSignature = new Class[] {
+    static final Class<?>[] mConstructorSignature = {
             Context.class, AttributeSet.class};
 
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.P, trackingBug = 123769490)
@@ -544,7 +544,7 @@ public abstract class LayoutInflater {
         String layout = res.getResourceEntryName(resource);
 
         try {
-            Class clazz = Class.forName("" + pkg + ".CompiledView", false, mPrecompiledClassLoader);
+            Class<?> clazz = Class.forName("" + pkg + ".CompiledView", false, mPrecompiledClassLoader);
             Method inflater = clazz.getMethod(layout, Context.class, int.class);
             View view = (View) inflater.invoke(null, mContext, resource);
 

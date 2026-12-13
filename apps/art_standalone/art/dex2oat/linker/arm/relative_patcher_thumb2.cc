@@ -16,7 +16,10 @@
 
 #include "linker/arm/relative_patcher_thumb2.h"
 
+#include <cstdlib>
 #include <sstream>
+
+#include <android-base/logging.h>
 
 #include "arch/arm/asm_support_arm.h"
 #include "art_method.h"
@@ -131,6 +134,8 @@ uint32_t Thumb2RelativePatcher::MaxPositiveDisplacement(const ThunkKey& key) {
     case ThunkType::kBakerReadBarrier:
       return kMaxBcondPositiveDisplacement;
   }
+  LOG(FATAL) << "Invalid Thumb2 thunk type: " << static_cast<int>(key.GetType());
+  std::abort();
 }
 
 uint32_t Thumb2RelativePatcher::MaxNegativeDisplacement(const ThunkKey& key) {
@@ -140,6 +145,8 @@ uint32_t Thumb2RelativePatcher::MaxNegativeDisplacement(const ThunkKey& key) {
     case ThunkType::kBakerReadBarrier:
       return kMaxBcondNegativeDisplacement;
   }
+  LOG(FATAL) << "Invalid Thumb2 thunk type: " << static_cast<int>(key.GetType());
+  std::abort();
 }
 
 void Thumb2RelativePatcher::SetInsn32(std::vector<uint8_t>* code, uint32_t offset, uint32_t value) {

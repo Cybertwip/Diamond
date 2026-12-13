@@ -1,0 +1,514 @@
+--- a/modutils/modutils.c
++++ b/modutils/modutils.c
+@@ -95,26 +95,22 @@
+ char* FAST_FUNC filename2modname(const char *filename, char *modname)
+ {
+ 	char local_modname[MODULE_NAME_LEN];
++	char *out = modname ? modname : local_modname;
+ 	int i;
+ 	const char *from;
+ 
+ 	if (filename == NULL)
+ 		return NULL;
+-	if (modname == NULL)
+-		modname = local_modname;
+ 	// Disabled since otherwise "modprobe dir/name" would work
+ 	// as if it is "modprobe name". It is unclear why
+ 	// 'basenamization' was here in the first place.
+ 	//from = bb_get_last_path_component_nostrip(filename);
+ 	from = filename;
+ 	for (i = 0; i < (MODULE_NAME_LEN-1) && from[i] != '\0' && from[i] != '.'; i++)
+-		modname[i] = (from[i] == '-') ? '_' : from[i];
+-	modname[i] = '\0';
++		out[i] = (from[i] == '-') ? '_' : from[i];
++	out[i] = '\0';
+ 
+-	if (modname == local_modname)
+-		return xstrdup(modname);
+-
+-	return modname;
++	return modname ? modname : xstrdup(local_modname);
+ }
+ 
+ #if ENABLE_FEATURE_CMDLINE_MODULE_OPTIONS
+--- a/miscutils/i2c_tools.c
++++ b/miscutils/i2c_tools.c
+@@ -1132,10 +1132,10 @@
+ 
+ static void NORETURN list_i2c_busses_and_exit(void)
+ {
+-	const char *const i2cdev_path = "/sys/class/i2c-dev";
+-
+-	char path[NAME_MAX], name[128];
++	static const char i2cdev_path[] = "/sys/class/i2c-dev";
+ 	struct dirent *de, *subde;
++	char path[sizeof(i2cdev_path) + 2 * sizeof(de->d_name) + sizeof("//device//name")];
++	char name[128];
+ 	enum adapter_type adt;
+ 	DIR *dir, *subdir;
+ 	int rv, bus;
+@@ -1154,11 +1154,11 @@
+ 			continue;
+ 
+ 		/* Simple version for ISA chips. */
+-		snprintf(path, NAME_MAX, "%s/%s/name",
++		snprintf(path, sizeof(path), "%s/%s/name",
+ 			 i2cdev_path, de->d_name);
+ 		fp = fopen_for_read(path);
+ 		if (fp == NULL) {
+-			snprintf(path, NAME_MAX,
++			snprintf(path, sizeof(path),
+ 				 "%s/%s/device/name",
+ 				 i2cdev_path, de->d_name);
+ 			fp = fopen_for_read(path);
+@@ -1166,7 +1166,7 @@
+ 
+ 		/* Non-ISA chips require the hard-way. */
+ 		if (fp == NULL) {
+-			snprintf(path, NAME_MAX,
++			snprintf(path, sizeof(path),
+ 				 "%s/%s/device/name",
+ 				 i2cdev_path, de->d_name);
+ 			subdir = opendir(path);
+@@ -1178,7 +1178,7 @@
+ 					continue;
+ 
+ 				if (is_prefixed_with(subde->d_name, "i2c-")) {
+-					snprintf(path, NAME_MAX,
++					snprintf(path, sizeof(path),
+ 						 "%s/%s/device/%s/name",
+ 						 i2cdev_path, de->d_name,
+ 						 subde->d_name);
+--- a/procps/powertop.c
++++ b/procps/powertop.c
+@@ -178,7 +178,8 @@
+ 		if (len < 3 || len > BIG_SYSNAME_LEN)
+ 			continue;
+ 
+-		sprintf(buf, "%s/%s/power", "/proc/acpi/processor", d->d_name);
++		snprintf(buf, sizeof(buf), "/proc/acpi/processor/%.*s/power",
++				BIG_SYSNAME_LEN, d->d_name);
+ 		fp = fopen_for_read(buf);
+ 		if (!fp)
+ 			continue;
+--- a/util-linux/volume_id/btrfs.c
++++ b/util-linux/volume_id/btrfs.c
+@@ -93,7 +93,7 @@
+ 	struct btrfs_super_block *sb;
+ 	unsigned off = 64;
+ 
+-	while (off < 64*1024*1024) {
++	do {
+ 		off *= 1024;
+ 		dbg("btrfs: probing at offset 0x%x", off);
+ 
+@@ -103,7 +103,7 @@
+ 
+ 		if (memcmp(sb->magic, BTRFS_MAGIC, 8) != 0)
+ 			return -1;
+-	}
++	} while (off < 64*1024*1024);
+ 
+ 	// N.B.: btrfs natively supports 256 (>VOLUME_ID_LABEL_SIZE) size labels
+ 	volume_id_set_label_string(id, sb->label, VOLUME_ID_LABEL_SIZE);
+--- a/networking/tftp.c
++++ b/networking/tftp.c
+@@ -883,7 +883,7 @@
+ 	len_and_sockaddr *our_lsa;
+ 	len_and_sockaddr *peer_lsa;
+ 	char *mode, *user_opt;
+-	char *local_file = local_file;
++	char *local_file = NULL;
+ 	const char *error_msg;
+ 	int opt, result, opcode;
+ 	IF_FEATURE_TFTP_BLOCKSIZE(int blksize = TFTP_BLKSIZE_DEFAULT;)
+--- a/networking/tc.c
++++ b/networking/tc.c
+@@ -177,27 +177,6 @@
+ 	return 0;
+ }
+ 
+-static void print_rate(char *buf, int len, uint32_t rate)
+-{
+-	double tmp = (double)rate*8;
+-
+-	if (use_iec) {
+-		if (tmp >= 1000*1024*1024)
+-			snprintf(buf, len, "%.0fMibit", tmp/(1024*1024));
+-		else if (tmp >= 1000*1024)
+-			snprintf(buf, len, "%.0fKibit", tmp/1024);
+-		else
+-			snprintf(buf, len, "%.0fbit", tmp);
+-	} else {
+-		if (tmp >= 1000*1000000)
+-			snprintf(buf, len, "%.0fMbit", tmp/1000000);
+-		else if (tmp >= 1000*1000)
+-			snprintf(buf, len, "%.0fKbit", tmp/1000);
+-		else
+-			snprintf(buf, len, "%.0fbit",  tmp);
+-	}
+-}
+-
+ #if 0
+ /* This is "pfifo_fast".  */
+ static int prio_parse_opt(int argc, char **argv, struct nlmsghdr *n)
+@@ -227,6 +206,27 @@
+ 
+ #if 0
+ /* Class Based Queue */
++static void print_rate(char *buf, int len, uint32_t rate)
++{
++	double tmp = (double)rate*8;
++
++	if (use_iec) {
++		if (tmp >= 1000*1024*1024)
++			snprintf(buf, len, "%.0fMibit", tmp/(1024*1024));
++		else if (tmp >= 1000*1024)
++			snprintf(buf, len, "%.0fKibit", tmp/1024);
++		else
++			snprintf(buf, len, "%.0fbit", tmp);
++	} else {
++		if (tmp >= 1000*1000000)
++			snprintf(buf, len, "%.0fMbit", tmp/1000000);
++		else if (tmp >= 1000*1000)
++			snprintf(buf, len, "%.0fKbit", tmp/1000);
++		else
++			snprintf(buf, len, "%.0fbit",  tmp);
++	}
++}
++
+ static int cbq_parse_opt(int argc, char **argv, struct nlmsghdr *n)
+ {
+ 	return 0;
+--- a/shell/hush.c
++++ b/shell/hush.c
+@@ -6637,9 +6637,9 @@
+ 	char *p;
+ 	char *var;
+ 	char exp_op;
+-	char exp_save = exp_save; /* for compiler */
++	char exp_save = '\0';
+ 	char *exp_saveptr; /* points to expansion operator */
+-	char *exp_word = exp_word; /* for compiler */
++	char *exp_word = NULL;
+ 	char arg0;
+ 
+ 	val = NULL;
+--- a/applets/usage.c
++++ b/applets/usage.c
+@@ -4,7 +4,7 @@
+  *
+  * Licensed under GPLv2, see file LICENSE in this source tree.
+  */
+-#include <unistd.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -48,8 +48,11 @@
+ 	qsort(usage_array,
+ 		num_messages, sizeof(usage_array[0]),
+ 		compare_func);
+-	for (i = 0; i < num_messages; i++)
+-		write(STDOUT_FILENO, usage_array[i].usage, strlen(usage_array[i].usage) + 1);
++	for (i = 0; i < num_messages; i++) {
++		size_t len = strlen(usage_array[i].usage) + 1;
++		if (fwrite(usage_array[i].usage, 1, len, stdout) != len)
++			return EXIT_FAILURE;
++	}
+ 
+-	return 0;
++	return fflush(stdout) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+ }
+--- a/console-tools/dumpkmap.c
++++ b/console-tools/dumpkmap.c
+@@ -65,7 +65,7 @@
+ 	/* Can use sizeof, or sizeof-1. sizeof is even, using that */
+ 	/****/ sizeof("bkeymap\1\1\1\0\1\1\1\0\1\1\1\0\1")
+ 	);
+-	write(STDOUT_FILENO, flags, 7 + MAX_NR_KEYMAPS);
++	xwrite(STDOUT_FILENO, flags, 7 + MAX_NR_KEYMAPS);
+ #define flags7 (flags + 7)
+ 
+ 	for (i = 0; i < 13; i++) {
+@@ -77,7 +77,7 @@
+ 						"ioctl(KDGKBENT{%d,%d}) failed",
+ 						j, i)
+ 				) {
+-					write(STDOUT_FILENO, &ke.kb_value, 2);
++					xwrite(STDOUT_FILENO, &ke.kb_value, 2);
+ 				}
+ 			}
+ 		}
+--- a/console-tools/resize.c
++++ b/console-tools/resize.c
+@@ -53,7 +53,7 @@
+ {
+ 	struct termios new;
+ 	struct winsize w = { 0, 0, 0, 0 };
+-	int ret;
++	int ret, matched;
+ 
+ 	INIT_G();
+ 
+@@ -96,9 +96,13 @@
+ 	 */
+ 	fprintf(stderr, ESC"7" ESC"[r" ESC"[999;999H" ESC"[6n");
+ 	alarm(3); /* Just in case terminal won't answer */
+-//BUG: death by signal won't restore termios
+-	scanf(ESC"[%hu;%huR", &w.ws_row, &w.ws_col);
++	matched = scanf(ESC"[%hu;%huR", &w.ws_row, &w.ws_col);
++	alarm(0);
+ 	fprintf(stderr, ESC"8");
++	if (matched != 2) {
++		tcsetattr(STDERR_FILENO, TCSANOW, old_termios_p);
++		return EXIT_FAILURE;
++	}
+ 
+ 	/* BTW, other versions of resize recalculate w.ws_xpixel, ws.ws_ypixel
+ 	 * by calculating character cell HxW from old values
+--- a/editors/vi.c
++++ b/editors/vi.c
+@@ -2371,13 +2371,8 @@
+ 		return -1;
+ 	cnt = last - first + 1;
+ 	charcnt = full_write(fd, first, cnt);
+-	ftruncate(fd, charcnt);
+-	if (charcnt == cnt) {
+-		// good write
+-		//modified_count = FALSE;
+-	} else {
++	if (charcnt != cnt || ftruncate(fd, charcnt) != 0)
+ 		charcnt = 0;
+-	}
+ 	close(fd);
+ 	return charcnt;
+ }
+--- a/util-linux/mkfs_minix.c
++++ b/util-linux/mkfs_minix.c
+@@ -527,13 +527,18 @@
+ {
+ 	FILE *listfile;
+ 	unsigned long blockno;
++	int matched;
+ 
+ 	listfile = xfopen_for_read(filename);
+-	while (!feof(listfile)) {
+-		fscanf(listfile, "%lu\n", &blockno);
++	while ((matched = fscanf(listfile, "%lu", &blockno)) == 1) {
++		if (blockno < SB_FIRSTZONE || blockno >= G.total_blocks)
++			bb_error_msg_and_die("bad block %lu outside data area", blockno);
+ 		mark_zone(blockno);
+ 		G.badblocks++;
+ 	}
++	if (matched != EOF || ferror(listfile))
++		bb_error_msg_and_die("cannot read bad block list '%s'", filename);
++	fclose(listfile);
+ 	printf("%d bad block(s)\n", G.badblocks);
+ }
+ 
+--- a/editors/ed.c
++++ b/editors/ed.c
+@@ -542,7 +542,10 @@
+ 
+ 	while (num1 <= num2) {
+ 		if (!expandFlag) {
+-			write(STDOUT_FILENO, lp->data, lp->len);
++			if (full_write(STDOUT_FILENO, lp->data, lp->len) != lp->len) {
++				bb_simple_error_msg(bb_msg_write_error);
++				return FALSE;
++			}
+ 			setCurNum(num1++);
+ 			lp = lp->next;
+ 			continue;
+--- a/mailutils/makemime.c
++++ b/mailutils/makemime.c
+@@ -200,8 +200,8 @@
+ 	argv += optind;
+ 
+ 	// respect -o output
+-	if (opts & OPT_o)
+-		freopen(opt_output, "w", stdout);
++	if ((opts & OPT_o) && !freopen(opt_output, "w", stdout))
++		bb_simple_perror_msg_and_die(opt_output);
+ 
+ 	// no files given on command line? -> use stdin
+ 	if (!*argv)
+--- a/miscutils/microcom.c
++++ b/miscutils/microcom.c
+@@ -157,7 +157,11 @@
+ 				if (24 == c)
+ 					break;
+ 			}
+-			write(sfd, &c, 1);
++			if (safe_write(sfd, &c, 1) != 1) {
++				bb_simple_error_msg("cannot write to device");
++				bb_got_signal = EXIT_FAILURE;
++				break;
++			}
+ 			if (delay >= 0)
+ 				safe_poll(pfd, 1, delay);
+ skip_write: ;
+--- a/printutils/lpr.c
++++ b/printutils/lpr.c
+@@ -257,7 +257,7 @@
+ 		 * an indication that the file being sent is complete.
+ 		 * A second level of acknowledgement processing
+ 		 * must occur at this point." */
+-		full_write(fd, controlfile, cflen + 1); /* writes NUL byte too */
++		xwrite(fd, controlfile, cflen + 1); /* writes NUL byte too */
+ 		get_response_or_say_and_die(fd, "sending control file");
+ 
+ 		// send data file, with name "dfaXXX"
+@@ -269,7 +269,7 @@
+ 			// We're screwed. We sent less bytes than we advertised.
+ 			bb_simple_error_msg_and_die("local file changed size?!");
+ 		}
+-		write(fd, "", 1); // send ACK
++		xwrite(fd, "", 1); // send ACK
+ 		get_response_or_say_and_die(fd, "sending data file");
+ 
+ 		// delete temporary file if we dumped stdin
+--- a/networking/wget.c
++++ b/networking/wget.c
+@@ -1081,8 +1081,12 @@
+ 			/* do not truncate if -O- is in use, a user complained about
+ 			 * "wget -qO- 'http://example.com/empty' >>FILE" truncating FILE.
+ 			 */
+-			if (!(option_mask32 & WGET_NO_FTRUNCATE))
+-				ftruncate(G.output_fd, pos);
++			if (!(option_mask32 & WGET_NO_FTRUNCATE)) {
++				struct stat st;
++				xfstat(G.output_fd, &st, G.fname_out);
++				if (S_ISREG(st.st_mode) && ftruncate(G.output_fd, pos) != 0)
++					bb_simple_perror_msg_and_die(G.fname_out);
++			}
+ 		}
+ 	}
+ 
+--- a/runit/runsv.c
++++ b/runit/runsv.c
+@@ -200,7 +200,12 @@
+ 		if (s->pid) {
+ 			char spid[sizeof(int)*3 + 2];
+ 			int size = sprintf(spid, "%u\n", (unsigned)s->pid);
+-			write(fd, spid, size);
++			if (full_write(fd, spid, size) != size) {
++				warn2_cannot("write ", fpidnew);
++				close(fd);
++				unlink(fpidnew);
++				return;
++			}
+ 		}
+ 		close(fd);
+ 		if (rename_or_warn(fpidnew, fpid))
+@@ -210,10 +215,7 @@
+ 
+ 	/* stat */
+ 	fd = open_trunc_or_warn(fstatnew);
+-	if (fd < -1)
+-		return;
+-
+-	{
++	if (fd >= 0) {
+ 		char stat_buf[sizeof("finish, paused, got TERM, want down\n")];
+ 		char *p = stat_buf;
+ 		switch (s->state) {
+@@ -241,12 +243,17 @@
+ 				break;
+ 			}
+ 		*p++ = '\n';
+-		write(fd, stat_buf, p - stat_buf);
+-		close(fd);
++		sz = full_write(fd, stat_buf, p - stat_buf);
++		if (sz != p - stat_buf) {
++			warn2_cannot("write ", fstatnew);
++			close(fd);
++			unlink(fstatnew);
++		} else {
++			close(fd);
++			rename_or_warn(fstatnew, f_stat);
++		}
+ 	}
+ 
+-	rename_or_warn(fstatnew, f_stat);
+-
+ 	/* supervise compatibility */
+ 	memset(&status, 0, sizeof(status));
+ 	status.time_be64 = SWAP_BE64(s->start.tv_sec + 0x400000000000000aULL);
+--- a/networking/nslookup.c
++++ b/networking/nslookup.c
+@@ -996,9 +996,12 @@
+ 			//UNUSED: ns->failures++;
+ 			if (servfail_retry) {
+ 				servfail_retry--;
+-				write(pfd.fd, G.query[qn].query, G.query[qn].qlen);
+-				dbg("query %u resent\n", qn);
+-				goto next;
++				if (safe_write(pfd.fd, G.query[qn].query, G.query[qn].qlen)
++				 == (ssize_t)G.query[qn].qlen
++				) {
++					dbg("query %u resent\n", qn);
++					goto next;
++				}
+ 			}
+ 		}
+ 
+--- a/networking/ftpd.c
++++ b/networking/ftpd.c
+@@ -714,8 +714,7 @@
+ 		 * Just making sure STDIN_FILENO is opened
+ 		 * to something harmless. Paranoia,
+ 		 * ls won't read it anyway */
+-		close(STDIN_FILENO);
+-		dup(STDOUT_FILENO); /* copy will become STDIN_FILENO */
++		xdup2(STDOUT_FILENO, STDIN_FILENO);
+ #if BB_MMU
+ 		/* memset(&G, 0, sizeof(G)); - ls_main does it */
+ 		exit(ls_main(/*argc_unused*/ 0, (char**) argv));
+--- a/init/bootchartd.c
++++ b/init/bootchartd.c
+@@ -314,8 +314,17 @@
+ 	}
+ 	fclose(header_fp);
+ 
+-	/* Package log files */
+-	system(xasprintf("tar -zcf /var/log/bootlog.tgz header %s *.log", process_accounting ? "kernel_pacct" : ""));
++	/* Package log files, retaining the inputs if the archive fails. */
++	{
++		char *cmd = xasprintf("tar -zcf /var/log/bootlog.tgz header %s *.log",
++				process_accounting ? "kernel_pacct" : "");
++		int status = system(cmd);
++		free(cmd);
++		if (status != 0) {
++			bb_simple_error_msg("cannot archive boot log");
++			return;
++		}
++	}
+ 	/* Clean up (if we are not in detached tmpfs) */
+ 	if (tempdir) {
+ 		unlink("header");
+--- a/miscutils/man.c
++++ b/miscutils/man.c
+@@ -157,7 +157,8 @@
+ 	} else {
+ 		cmd = xstrdup(G.pager);
+ 	}
+-	system(cmd);
++	if (system(cmd) == -1)
++		bb_simple_perror_msg("cannot start pager");
+ 	free(cmd);
+ 	return 1;
+ }
+--- a/procps/watch.c
++++ b/procps/watch.c
+@@ -112,7 +112,8 @@
+ 		// TODO: 'real' watch pipes cmd's output to itself
+ 		// and does not allow it to overflow the screen
+ 		// (taking into account linewrap!)
+-		system(cmd);
++		if (system(cmd) == -1)
++			bb_simple_perror_msg("cannot start command");
+ 		sleep_for_duration(period);
+ 	}
+ 	return 0; // gcc thinks we can reach this :)

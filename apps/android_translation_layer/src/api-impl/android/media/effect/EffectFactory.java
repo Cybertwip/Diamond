@@ -441,7 +441,7 @@ public class EffectFactory {
      *         not known.
      */
     public Effect createEffect(String effectName) {
-        Class effectClass = getEffectClassByName(effectName);
+        Class<?> effectClass = getEffectClassByName(effectName);
         if (effectClass == null) {
             throw new IllegalArgumentException("Cannot instantiate unknown effect '" +
                 effectName + "'!");
@@ -464,7 +464,7 @@ public class EffectFactory {
     }
 
     private static Class getEffectClassByName(String className) {
-        Class effectClass = null;
+        Class<?> effectClass = null;
 
         // Get context's classloader; otherwise cannot load non-framework effects
         ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
@@ -492,7 +492,7 @@ public class EffectFactory {
         }
 
         // Look for the correct constructor
-        Constructor effectConstructor = null;
+        Constructor<?> effectConstructor = null;
         try {
             effectConstructor = effectClass.getConstructor(EffectContext.class, String.class);
         } catch (NoSuchMethodException e) {

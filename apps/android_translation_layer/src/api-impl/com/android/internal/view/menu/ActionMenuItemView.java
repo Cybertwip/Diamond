@@ -217,12 +217,12 @@ public class ActionMenuItemView extends TextView
             if (width > mMaxIconSize) {
                 final float scale = (float) mMaxIconSize / width;
                 width = mMaxIconSize;
-                height *= scale;
+                height = (int) (height * scale);
             }
             if (height > mMaxIconSize) {
                 final float scale = (float) mMaxIconSize / height;
                 height = mMaxIconSize;
-                width *= scale;
+                width = (int) (width * scale);
             }
             icon.setBounds(0, 0, width, height);
         }

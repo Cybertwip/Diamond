@@ -31,7 +31,7 @@ class MallocAllocator final : public Allocator {
   ~MallocAllocator() {}
 
   void* Alloc(size_t size) override {
-    return calloc(sizeof(uint8_t), size);
+    return calloc(size, sizeof(uint8_t));
   }
 
   void Free(void* p) override {

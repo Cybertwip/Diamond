@@ -165,10 +165,11 @@ class DlMallocSpace : public MallocSpace {
                 size_t starting_size);
 
  private:
-  mirror::Object* AllocWithoutGrowthLocked(Thread* self, size_t num_bytes, size_t* bytes_allocated,
-                                           size_t* usable_size,
-                                           size_t* bytes_tl_bulk_allocated)
+  // Returns raw storage. The caller zeros it before returning a mirror::Object*.
+  void* AllocWithoutGrowthLocked(Thread* self, size_t num_bytes, size_t* bytes_allocated,
+                                 size_t* usable_size, size_t* bytes_tl_bulk_allocated)
       REQUIRES(lock_);
+  static size_t AllocationSizeFromStorage(void* storage, size_t* usable_size);
 
   void* CreateAllocator(void* base, size_t morecore_start, size_t initial_size,
                         size_t /*maximum_size*/, bool /*low_memory_mode*/) override {

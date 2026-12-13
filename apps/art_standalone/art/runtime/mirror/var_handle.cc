@@ -169,6 +169,8 @@ AccessModeTemplate GetAccessModeTemplate(VarHandle::AccessMode access_mode) {
     case VarHandle::AccessMode::kGetAndBitwiseXorAcquire:
       return AccessModeTemplate::kGetAndUpdate;
   }
+  LOG(FATAL) << "Invalid VarHandle access mode " << static_cast<uint32_t>(access_mode);
+  UNREACHABLE();
 }
 
 int32_t GetNumberOfVarTypeParameters(AccessModeTemplate access_mode_template) {
@@ -1615,6 +1617,9 @@ const char* VarHandle::GetReturnTypeDescriptor(const char* accessor_name) {
     case AccessModeTemplate::kSet:
       return "V";
   }
+  LOG(FATAL) << "Invalid VarHandle access mode template " <<
+      static_cast<uint32_t>(access_mode_template);
+  UNREACHABLE();
 }
 
 VarHandle::AccessMode VarHandle::GetAccessModeByIntrinsic(Intrinsics intrinsic) {
