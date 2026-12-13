@@ -28,8 +28,8 @@ export CARGO_TARGET_DIR="$WORK/rust-target"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld
 # Resolve only the committed lockfile; download missing dependencies once.
 fetch_args=(--manifest-path "$ROOT/rust/Cargo.toml" --target "$TARGET" --locked)
-if ! cargo fetch "${fetch_args[@]}" --offline; then
-    echo "Dashboard Cargo dependencies missing from cache; fetching locked crates."
+if ! cargo fetch "${fetch_args[@]}" --offline >/dev/null 2>&1; then
+    echo "Dashboard Cargo cache probe did not succeed; fetching locked crates."
     cargo fetch "${fetch_args[@]}"
 fi
 cargo_args=("${fetch_args[@]}" --offline)
@@ -54,10 +54,15 @@ install -m 755 "$dashboard" "$stage/init/opt/mixos/bin/dashboard"
 # Native archive tooling lives on the read-only apps volume, never in BOOTIMG.
 python3 "$ROOT/../common/prepare-sevenzip.py" --cache "$SHARED_BUILD_CACHE/sevenzip" \
     --bin-dir "$stage/usb/system/bin" --notice-dir "$stage/usb/system/licenses/7zip"
-# Same pinned ARMhf BusyBox toolset as Pixi. The bridge never starts its
-# shell; this is a local maintenance tool kept off the tight boot ramdisk.
-shared_busybox="$SHARED_BUILD_CACHE/busybox-armhf/busybox"
-python3 "$ROOT/../alcatel-9006w/prepare-busybox.py" --arch arm --output "$shared_busybox"
+# Same ARMhf BusyBox toolset as Pixi. Keep it off the tight boot ramdisk.
+busybox_prepare="$ROOT/../alcatel-9006w/prepare-busybox.py"
+if [[ -n ${DIAMOND_CI_BUSYBOX:-} ]]; then
+    shared_busybox="$DIAMOND_CI_BUSYBOX"
+    python3 "$busybox_prepare" --arch arm --output "$shared_busybox" --check-existing
+else
+    shared_busybox="$SHARED_BUILD_CACHE/busybox-armhf/busybox"
+    python3 "$busybox_prepare" --arch arm --output "$shared_busybox"
+fi
 install -m 755 "$shared_busybox" "$stage/usb/system/bin/busybox"
 install -Dm644 "$shared_busybox.provenance.json" "$stage/usb/system/licenses/busybox/provenance.json"
 printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/mixos/etc/settings"
@@ -143,7 +148,10 @@ arm-linux-gnueabihf-strip "$game_libs/usr/bin/openxcloud"
 python3 "$ROOT/../common/build-box86.py" --work "$SHARED_BUILD_CACHE/box86-build" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}" --output "$game_libs/usr/bin/box86"
 python3 "$ROOT/stage-apps.py" "$SYSROOT" "$apps" "$game_libs"
 if [[ "$win32" == 1 ]]; then
-    python3 "$ROOT/../common/stage-wine32.py" --work "$SHARED_BUILD_CACHE/wine32" --apps-root "$apps"
+    grep -qx 'CONFIG_SQUASHFS=y' "$ARTIFACTS/kernel.config"
+    grep -qx 'CONFIG_SQUASHFS_ZSTD=y' "$ARTIFACTS/kernel.config"
+    python3 "$ROOT/../common/stage-wine32.py" --work "$SHARED_BUILD_CACHE/wine32" \
+        --apps-root "$apps" --squashfs --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}"
 fi
 python3 "$ROOT/../common/build-android-runtime.py" --work "$SHARED_BUILD_CACHE/android-build" --output "$apps" --jobs "${DIAMOND_JOBS:-${J36_JOBS:-4}}" --stage-dependencies
 install -Dm644 "$ROOT/../common/diamond-camera.py" "$apps/opt/mixos/bin/diamond-camera.py"
@@ -166,7 +174,14 @@ arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -s "$ROOT/tools/volume-label.c
     -Wl,--disable-new-dtags,-rpath,/usb/system/apps/lib/arm-linux-gnueabihf \
     "$apps/lib/arm-linux-gnueabihf/libblkid.so.1" -o "$stage/init/opt/mixos/bin/volume-label"
 # Module CRCs and the apps layout determine compatibility for boot-only updates.
-sha256sum "$WORK/kernel-build/Module.symvers" | cut -d' ' -f1 > "$stage/init/apps-module-abi"
+{
+    cat "$WORK/kernel-build/Module.symvers"
+    # Do not let an old launcher accept the new compressed guest by mistake.
+    # Keep the previous identifier for releases without a Win32 runtime.
+    if [[ "$win32" == 1 ]]; then
+        printf '%s\n' 'diamond-j36-wine32-squashfs-zstd-v1'
+    fi
+} | sha256sum | cut -d' ' -f1 > "$stage/init/apps-module-abi"
 cp "$stage/init/apps-module-abi" "$stage/usb/system/apps-module-abi"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -Wall -Wextra -Werror -s -I"$SYSROOT/usr/include" \
     -I"$SYSROOT/usr/include/arm-linux-gnueabihf" "$ROOT/tools/app-gl-device.c" \

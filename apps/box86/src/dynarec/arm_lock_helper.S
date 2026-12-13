@@ -207,3 +207,6 @@ arm_lock_readb:
     dmb     ish
     ldrb    r0, [r0]
     bx      lr
+
+// Lock helpers execute from .text; the host stack need not be executable.
+.section .note.GNU-stack,"",%progbits

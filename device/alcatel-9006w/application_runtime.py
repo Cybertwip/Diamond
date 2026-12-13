@@ -825,6 +825,8 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         shutil.copyfile(HERE.parent / "common/diamond-camera.py", camera)
         camera.chmod(0o644)
         dependencies = validate_runtime(root, staged_wine32=wine32)
+        # Hash the staged binary before publishing the tree renames its path.
+        usb_debug_sha256 = sha256(usb_debug)
         entries, identity = runtime_inventory(root)
         final = work / "root"
         _remove(final)
@@ -844,7 +846,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "box86_payload_sha256": sha256(final / "usr/bin/box86"),
               "wine32_staged": wine32,
               "sevenzip": sevenzip_report,
-              "usb_debug_sha256": sha256(usb_debug),
+              "usb_debug_sha256": usb_debug_sha256,
               "native_apps_uid": 1000, "external_apps_uid": 65534,
               "system_bus_activation": "explicit supervised services; packaged authorization policies retained; no setuid activation helper",
               "certificate_paths": json.loads((final / "opt/mixos/certificate-paths.json").read_text()),

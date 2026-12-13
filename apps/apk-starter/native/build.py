@@ -216,6 +216,7 @@ def build(a: argparse.Namespace) -> None:
     art, art_rev = wrap(source, "art_standalone")
     arm_art_patches = [repo / "build-aux" / name for name in (
         "art-armhf-vfp-probe.patch", "art-armhf-signal-context.patch",
+        "art-armhf-compiler-warnings.patch",
     )]
     if a.diamond_arm32:
         for patch in arm_art_patches:

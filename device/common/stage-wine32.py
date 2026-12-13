@@ -27,6 +27,7 @@ KEY_SHA256 = "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017"
 TREES = ("usr/lib/wine", "usr/lib/i386-linux-gnu", "usr/share/wine")
 RECEIPT = "opt/mixos/wine32-debian-packages.json"
 LICENSES = "opt/mixos/licenses/wine32"
+SQUASHFS = "opt/mixos/wine32-runtime.squashfs"
 MAX_BYTES = 1024**3
 MAX_FILES = 20000
 
@@ -184,8 +185,22 @@ def verify_guest(staged):
     return len(objects)
 
 
-def stage(destination, work):
-    for path in (*TREES, RECEIPT, LICENSES):
+def create_squashfs(staged, work, jobs):
+    # Pack only runtime directories. Notices and receipts remain accessible
+    # without opening a guest filesystem. All guest files were already checked.
+    packed = work / "wine32-runtime.squashfs"
+    call(["mksquashfs", str(staged), str(packed), "-noappend", "-no-recovery",
+          "-all-root", "-no-xattrs", "-comp", "zstd", "-Xcompression-level", "10",
+          "-b", "131072", "-processors", str(jobs), "-no-progress", "-quiet"])
+    if not packed.is_file() or not 0 < packed.stat().st_size <= MAX_BYTES:
+        raise ValueError("Invalid Wine32 SquashFS size")
+    return packed
+
+
+def stage(destination, work, *, squashfs=False, jobs=2):
+    if squashfs and not shutil.which("mksquashfs"):
+        raise ValueError("Missing mksquashfs; install the squashfs-tools build dependency")
+    for path in (*TREES, RECEIPT, LICENSES, SQUASHFS):
         result = destination/path
         if not result.parent.resolve().is_relative_to(destination):
             raise ValueError(f"Apps-image destination escapes its staging root: {result}")
@@ -200,6 +215,7 @@ def stage(destination, work):
             call(["dpkg-deb","--extract",str(path),str(raw)])
         count,size = copy_guest(raw,staged)
         elf_count=verify_guest(staged)
+        packed = create_squashfs(staged, Path(temp), jobs) if squashfs else None
         license_root=staged/LICENSES
         license_root.mkdir(parents=True)
         for _,record in resolved:
@@ -214,8 +230,21 @@ def stage(destination, work):
                 "architecture": "i386", "required_host": "ARMhf Box86",
                 "files": count, "bytes": size, "i386_elf_objects_checked": elf_count, "packages": [x[1] for x in resolved],
                 "application_compatibility_tested_on_device": False}
+        if packed is not None:
+            report["storage"] = {"format": "squashfs-zstd", "path": SQUASHFS,
+                                 "bytes": packed.stat().st_size, "sha256": sha256(packed)}
+            result = destination / SQUASHFS
+            result.parent.mkdir(parents=True, exist_ok=True)
+            if os.path.lexists(result):
+                raise FileExistsError(result)
+            shutil.copyfile(packed, result)
+            result.chmod(0o644)
+            # The runtime binds the three directories at their legacy paths in
+            # the Windows-only mount namespace, with no unpack to writable SD.
+            for path in TREES:
+                (destination / path).mkdir(parents=True, exist_ok=False)
         (staged/RECEIPT).write_text(json.dumps(report,indent=2)+"\n")
-        for path in (*TREES, LICENSES, RECEIPT):
+        for path in (*(TREES if packed is None else ()), LICENSES, RECEIPT):
             result=destination/path
             result.parent.mkdir(parents=True,exist_ok=True)
             if result.exists() or result.is_symlink(): raise FileExistsError(result)
@@ -223,19 +252,25 @@ def stage(destination, work):
                 shutil.copytree(staged/path,result,symlinks=True)
             else:
                 shutil.copy2(staged/path,result)
-        print(f"Staged signed Wine32 {WINE_VERSION} payload: {count} files, {size} bytes")
+        print(f"Staged signed Wine32 {WINE_VERSION} payload: {count} files, {size} bytes" +
+              (f"; stored in {packed.stat().st_size} SquashFS bytes" if packed else ""))
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--apps-root",required=True,type=Path)
     p.add_argument("--work",required=True,type=Path)
+    p.add_argument("--squashfs", action="store_true",
+                   help="Store the validated guest in a read-only SquashFS for J36")
+    p.add_argument("--jobs", default=2, type=int)
     args=p.parse_args()
     root=args.apps_root.resolve(strict=True)
     work=args.work.resolve()
     if root==Path("/") or root==Path("/usr") or not root.is_dir() or work.is_relative_to(root):
         p.error("give a separate staging apps tree and transient package cache, never the host root")
-    stage(root,work)
+    if not 1 <= args.jobs <= 64:
+        p.error("--jobs must be in the range 1 through 64")
+    stage(root,work,squashfs=args.squashfs,jobs=args.jobs)
 
 
 if __name__=="__main__":

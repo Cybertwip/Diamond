@@ -150,6 +150,32 @@ class BusyBoxPreparationTests(unittest.TestCase):
             helper.prepare("arm", self.stock, None, self.output)
             self.assertEqual(fetch.call_count, 1)
 
+    def test_download_retries_timeouts_but_not_integrity_failures(self):
+        data = binary()
+        with patch.object(helper, "fetch_once", side_effect=[TimeoutError("timeout"), data]) as fetch, \
+             patch.object(helper.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(helper.download_official(), data)
+        self.assertEqual([call.args[0] for call in fetch.call_args_list],
+                         [helper.OFFICIAL["url"], helper.OFFICIAL["url"].replace("://", "://www.", 1)])
+        with patch.object(helper, "fetch_once", side_effect=ValueError("hash mismatch")) as fetch:
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                helper.download_official()
+        fetch.assert_called_once()
+
+    def test_ci_cache_is_reverified_and_keeps_official_provenance(self):
+        data = binary()
+        pin = {**helper.OFFICIAL, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        with patch.dict(os.environ, {"DIAMOND_PINNED_BUSYBOX_CACHE": str(self.source)}), \
+             patch.object(helper, "OFFICIAL", pin), \
+             patch.object(helper, "download_official", side_effect=AssertionError("unexpected network")):
+            result = helper.prepare("arm", self.stock, None, self.output)
+            self.assertEqual(result["origin"]["kind"], "official-download")
+            self.source.write_bytes(data[:-1] + b"X")
+            distinct_output = self.path / "different-output"
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                helper.prepare("arm", self.stock, None, distinct_output)
+            self.assertFalse(distinct_output.exists())
+
     def test_size_and_download_origin_limits(self):
         with patch.object(helper, "MAX_BINARY_BYTES", 100):
             with self.assertRaisesRegex(ValueError, "size limit"):

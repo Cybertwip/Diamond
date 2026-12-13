@@ -334,7 +334,7 @@ static soinfo *apkenv_alloc_info(const char *name)
 	soinfo *si;
 
 	if (strlen(name) >= SOINFO_NAME_LEN) {
-		DL_ERR("%5d library name %s too long", apkenv_pid, name);
+		DL_ERR("%5d library name %.512s too long", apkenv_pid, name);
 		return NULL;
 	}
 
@@ -415,7 +415,7 @@ _Unwind_Ptr bionic_dl_unwind_find_exidx(_Unwind_Ptr pc, int *pcount)
 	for (si = apkenv_solist; si != 0; si = si->next) {
 		if ((addr >= si->base) && (addr < (si->base + si->size))) {
 			*pcount = si->ARM_exidx_count;
-			return (_Unwind_Ptr)(si->base + (uint64_t)si->ARM_exidx);
+			return (_Unwind_Ptr)((uintptr_t)si->base + (uintptr_t)si->ARM_exidx);
 		}
 	}
 	*pcount = 0;
@@ -1097,14 +1097,14 @@ static int apkenv_reserve_mem_region(soinfo *si)
 	if (base == MAP_FAILED) {
 		DL_ERR("%5d can NOT map (%sprelinked) library '%s' at 0x%016lx "
 		       "as requested, will try general pool: %d (%s)",
-		       apkenv_pid, (si->base ? "" : "non-"), si->name, si->base,
+		       apkenv_pid, (si->base ? "" : "non-"), si->name, (unsigned long)si->base,
 		       errno, strerror(errno));
 		return -1;
 	} else if (base != (void *)si->base) {
 		DL_ERR("OOPS: %5d %sprelinked library '%s' mapped at 0x%016lx, "
 		       "not at 0x%016lx",
 		       apkenv_pid, (si->base ? "" : "non-"),
-		       si->name, (intptr_t)base, si->base);
+		       si->name, (unsigned long)(uintptr_t)base, (unsigned long)si->base);
 		munmap(base, si->size);
 		return -1;
 	}
@@ -1191,7 +1191,8 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 			TRACE("[ %d - Trying to load segment from '%s' @ 0x%016lx "
 			      "(0x%016lx). p_vaddr=0x%016lx p_offset=0x%016lx ]\n",
 			      apkenv_pid, si->name,
-			      tmp, len, phdr->p_vaddr, phdr->p_offset);
+			      (unsigned long)tmp, (unsigned long)len,
+				      (unsigned long)phdr->p_vaddr, (unsigned long)phdr->p_offset);
 			if (len != 0) {
 				pbase = mmap((void *)tmp, len, PFLAGS_TO_PROT(phdr->p_flags),
 					     MAP_PRIVATE | MAP_FIXED, fd,
@@ -1200,7 +1201,8 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 					DL_ERR("%d failed to map segment from '%s' @ 0x%016lx (0x%016lx). "
 					       "p_vaddr=0x%016lx p_offset=0x%016lx",
 					       apkenv_pid, si->name,
-					       tmp, len, phdr->p_vaddr, phdr->p_offset);
+					       (unsigned long)tmp, (unsigned long)len,
+					       (unsigned long)phdr->p_vaddr, (unsigned long)phdr->p_offset);
 					goto fail;
 				}
 
@@ -1243,7 +1245,7 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 				extra_len = base + phdr->p_vaddr + phdr->p_memsz - tmp;
 				TRACE("[ %5d - Need to extend segment from '%s' @ 0x%016lx "
 				      "(0x%016lx) ]\n",
-				      apkenv_pid, si->name, tmp, extra_len);
+				      apkenv_pid, si->name, (unsigned long)tmp, (unsigned long)extra_len);
 				/* map in the extra page(s) as anonymous into the range.
 				 * This is probably not necessary as we already mapped in
 				 * the entire region previously, but we just want to be
@@ -1258,8 +1260,8 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 				if (extra_base == MAP_FAILED) {
 					DL_ERR("[ %5d - failed to extend segment from '%s' @ 0x%016lx"
 					       " (0x%016lx) ]",
-					       apkenv_pid, si->name, tmp,
-					       extra_len);
+					       apkenv_pid, si->name, (unsigned long)tmp,
+					       (unsigned long)extra_len);
 					goto fail;
 				}
 				/* TODO: Check if we need to memset-0 this region.
@@ -1267,8 +1269,8 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 				 * shouldn't need to. */
 				TRACE("[ %5d - Segment from '%s' extended @ 0x%016lx "
 				      "(0x%016lx)\n",
-				      apkenv_pid, si->name, (uint64_t)extra_base,
-				      extra_len);
+				      apkenv_pid, si->name, (unsigned long)(uintptr_t)extra_base,
+				      (unsigned long)extra_len);
 			}
 
 			if (len == 0)
@@ -1283,7 +1285,8 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 			TRACE("[ %5d - Successfully loaded segment from '%s' @ 0x%016lx "
 			      "(0x%016lx). p_vaddr=0x%016lx p_offset=0x%016lx\n",
 			      apkenv_pid, si->name,
-			      (uint64_t)pbase, len, phdr->p_vaddr, phdr->p_offset);
+			      (unsigned long)(uintptr_t)pbase, (unsigned long)len,
+			      (unsigned long)phdr->p_vaddr, (unsigned long)phdr->p_offset);
 			total_sz += len;
 			/* Make the section writable just in case we'll have to write to
 			 * it during relocation (i.e. text segment). However, we will
@@ -1307,7 +1310,7 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 				DL_ERR("%d invalid GNU_RELRO in '%s' "
 				       "p_vaddr=0x%016lx p_memsz=0x%016lx",
 				       apkenv_pid, si->name,
-				       phdr->p_vaddr, phdr->p_memsz);
+				       (unsigned long)phdr->p_vaddr, (unsigned long)phdr->p_memsz);
 				goto fail;
 			}
 			si->gnu_relro_start = (ElfW(Addr))(base + phdr->p_vaddr);
@@ -1329,7 +1332,7 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 	if (total_sz > si->size) {
 		DL_ERR("%5d - Total length (0x%016lx) of mapped segments from '%s' is "
 		       "greater than what was allocated (0x%016lx). THIS IS BAD!",
-		       apkenv_pid, total_sz, si->name, si->size);
+		       apkenv_pid, (unsigned long)total_sz, si->name, (unsigned long)si->size);
 		goto fail;
 	}
 
@@ -1757,10 +1760,10 @@ void print_backtrace()
 		if (unw_get_reg(&cursor, UNW_REG_IP, &pc))
 			printf("ERROR: cannot read program counter\n");
 
-		printf("0x%lx: ", pc);
+		printf("0x%lx: ", (unsigned long)pc);
 
 		if (unw_get_proc_name(&cursor, sym, sizeof(sym), &offset) == 0) {
-			printf("(%s+0x%lx) via unw_get_proc_name\n", sym, offset);
+			printf("(%s+0x%lx) via unw_get_proc_name\n", sym, (unsigned long)offset);
 		} else {
 			Dl_info info = {0};
 			bionic_dladdr((void *)pc, &info);
@@ -2405,9 +2408,9 @@ static inline bool apkenv_apply_packed_relocs(soinfo *si, const uint8_t* packed_
 			// FIXME: clean up apkenv_reloc_library so we don't need to do this
 			// (this function expects an array, and will probably be extra slow like this)
 #if defined(USE_RELA)
-			fprintf(stderr, "calling apkenv_reloc_library with packed reloc: {.offset = 0x%lx, .r_info = 0x%lx, .r_addend = 0x%lx}\n", reloc.r_offset, reloc.r_info, reloc.r_addend);
+			fprintf(stderr, "calling apkenv_reloc_library with packed reloc: {.offset = 0x%lx, .r_info = 0x%lx, .r_addend = 0x%lx}\n", (unsigned long)reloc.r_offset, (unsigned long)reloc.r_info, (unsigned long)reloc.r_addend);
 #else
-			fprintf(stderr, "calling apkenv_reloc_library with packed reloc: {.offset = 0x%lx, .r_info = 0x%lx}\n", reloc.r_offset, reloc.r_info);
+			fprintf(stderr, "calling apkenv_reloc_library with packed reloc: {.offset = 0x%lx, .r_info = 0x%lx}\n", (unsigned long)reloc.r_offset, (unsigned long)reloc.r_info);
 #endif
 			ret = apkenv_reloc_library(si, &reloc, 1);
 			if (unlikely(ret))

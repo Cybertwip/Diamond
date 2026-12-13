@@ -937,6 +937,21 @@ ANativeWindow *ANativeWindow_fromSurfaceTexture(JNIEnv *env, jobject surfaceText
 static GHashTable *vk_surface_native_windows; /* under vk_surface_lock: Vulkan may be used in any thread */
 static GMutex vk_surface_lock;
 
+/* A Vulkan non-dispatchable handle is a uint64_t on ARM32 and an
+ * opaque pointer on LP64. Store the handle itself, not a gpointer cast. */
+static guint vk_surface_key_hash(gconstpointer key)
+{
+	uint64_t bits;
+	G_STATIC_ASSERT(sizeof(bits) == sizeof(VkSurfaceKHR));
+	memcpy(&bits, key, sizeof(bits));
+	return (guint)(bits ^ (bits >> 32));
+}
+
+static gboolean vk_surface_key_equal(gconstpointer lhs, gconstpointer rhs)
+{
+	return *(const VkSurfaceKHR *)lhs == *(const VkSurfaceKHR *)rhs;
+}
+
 VkResult bionic_vkCreateAndroidSurfaceKHR(VkInstance instance, const VkAndroidSurfaceCreateInfoKHR *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkSurfaceKHR *pSurface)
 {
 	VkResult ret;
@@ -964,8 +979,11 @@ VkResult bionic_vkCreateAndroidSurfaceKHR(VkInstance instance, const VkAndroidSu
 	if (ret == VK_SUCCESS) {
 		g_mutex_lock(&vk_surface_lock);
 		if (!vk_surface_native_windows)
-			vk_surface_native_windows = g_hash_table_new(NULL, NULL);
-		g_hash_table_insert(vk_surface_native_windows, *pSurface, pCreateInfo->window);
+			vk_surface_native_windows = g_hash_table_new_full(
+				vk_surface_key_hash, vk_surface_key_equal, g_free, NULL);
+		VkSurfaceKHR *key = g_new(VkSurfaceKHR, 1);
+		*key = *pSurface;
+		g_hash_table_insert(vk_surface_native_windows, key, pCreateInfo->window);
 		g_mutex_unlock(&vk_surface_lock);
 	}
 	return ret;
@@ -977,7 +995,7 @@ void bionic_vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const
 		return;
 	g_mutex_lock(&vk_surface_lock);
 	if (vk_surface_native_windows)
-		g_hash_table_remove(vk_surface_native_windows, surface);
+		g_hash_table_remove(vk_surface_native_windows, &surface);
 	g_mutex_unlock(&vk_surface_lock);
 	vkDestroySurfaceKHR(instance, surface, pAllocator);
 }
@@ -1004,7 +1022,7 @@ VkResult bionic_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice physi
 	VkResult res = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, pSurfaceCapabilities);
 	if (res == VK_SUCCESS && pSurfaceCapabilities) {
 		g_mutex_lock(&vk_surface_lock);
-		struct ANativeWindow *native_window = vk_surface_native_windows ? g_hash_table_lookup(vk_surface_native_windows, surface) : NULL;
+		struct ANativeWindow *native_window = vk_surface_native_windows ? g_hash_table_lookup(vk_surface_native_windows, &surface) : NULL;
 		g_mutex_unlock(&vk_surface_lock);
 		if (native_window) {
 			pSurfaceCapabilities->currentExtent.width = ANativeWindow_getWidth(native_window);

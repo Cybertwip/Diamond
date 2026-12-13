@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <string.h>
 #include <assert.h>
+#include <inttypes.h>
 
 #include "debug.h"
 #include "box86context.h"
@@ -670,7 +671,7 @@ dynarec_log(LOG_DEBUG, "Asked to Fill block %p with %p\n", block, (void*)addr);
         block->always_test = 1;
     }
     if(block->always_test) {
-        dynarec_log(LOG_DEBUG, "Note: block marked as always dirty %p:%ld\n", block->x86_addr, block->x86_size);
+        dynarec_log(LOG_DEBUG, "Note: block marked as always dirty %p:%" PRIuPTR "\n", block->x86_addr, block->x86_size);
     }
     current_helper = NULL;
     //block->done = 1;

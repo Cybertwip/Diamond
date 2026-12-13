@@ -299,7 +299,8 @@ def build_ui(output: Path, stage: Path, *, cargo: str | Path | None = None,
     # Cargo cache from the lockfile, keeping cache hits and compilation offline.
     fetch = [str(cargo_path), "fetch", "--manifest-path", str(crate / "Cargo.toml"),
              "--locked", "--target", TARGET]
-    cached = subprocess.run(fetch + ["--offline"], env=env, cwd=ROOT, timeout=1200)
+    cached = subprocess.run(fetch + ["--offline"], env=env, cwd=ROOT, timeout=1200,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if cached.returncode != 0:
         print("Dashboard Cargo dependencies missing from cache; fetching locked crates.", flush=True)
         subprocess.run(fetch, env=env, cwd=ROOT, check=True, timeout=1200)

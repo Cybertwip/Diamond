@@ -64,6 +64,10 @@ dependency_packages=(bc bison build-essential ccache device-tree-compiler flex
 if [[ "${1:-}" != --kernel-only ]]; then
     required_tools+=(arm-linux-gnueabihf-g++ modinfo mke2fs e2fsck resize2fs mkfs.fat zstd cmake cpio lz4)
     dependency_packages+=(g++-arm-linux-gnueabihf kmod e2fsprogs dosfstools zstd cmake cpio lz4)
+    if [[ "$(python3 "$ROOT/device/common/win32_config.py")" == 1 ]]; then
+        required_tools+=(mksquashfs)
+        dependency_packages+=(squashfs-tools)
+    fi
 fi
 missing_tools=()
 for tool in "${required_tools[@]}"; do
@@ -854,6 +858,9 @@ config_y USB_CONFIGFS_F_HID
 config_y USB_CONFIGFS_F_FS
 "$SC" --file "$CONFIG" --set-val USB_GADGET_STORAGE_NUM_BUFFERS 8
 config_y BLK_DEV_LOOP
+# The Win32 guest stays lossless inside the original ANDROID ext4 partition.
+config_y SQUASHFS
+config_y SQUASHFS_ZSTD
 config_y MAGIC_SYSRQ
 # Keep fatal kernel records through the warm reset used to archive them.
 config_y PSTORE
@@ -1204,7 +1211,7 @@ for required in MACH_MT6592 ARM_APPENDED_DTB ARM_ATAG_DTB_COMPAT \
                 USB_SUPPORT USB_PHY GENERIC_PHY HID_SUPPORT INPUT_JOYSTICK \
                 INPUT_EVDEV INPUT_JOYDEV INPUT_MISC INPUT_UINPUT \
                 NEW_LEDS LEDS_CLASS LEDS_CLASS_MULTICOLOR CPU_FREQ_GOV_POWERSAVE \
-                USB_MUSB_DUAL_ROLE BLK_DEV_LOOP USB_INVENTRA_DMA USB_ANNOUNCE_NEW_DEVICES; do
+                USB_MUSB_DUAL_ROLE BLK_DEV_LOOP SQUASHFS SQUASHFS_ZSTD USB_INVENTRA_DMA USB_ANNOUNCE_NEW_DEVICES; do
     grep -q "^CONFIG_${required}=y$" "$CONFIG" || \
         die "required kernel option CONFIG_${required}=y was not selected"
 done

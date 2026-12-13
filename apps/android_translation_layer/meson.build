@@ -1,4 +1,4 @@
-project('android_translation_layer', ['c', 'java'], default_options: ['b_lundef=false'])
+project('android_translation_layer', ['c', 'java'], meson_version: '>=1.3.0', default_options: ['b_lundef=false'])
 
 gnome = import('gnome')
 fs = import('fs')

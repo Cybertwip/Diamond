@@ -26,7 +26,7 @@ wrapper = static_library('wrapper',
 	],
 	pic: true,
 	c_args: [
-		c_args_common,
+		'-D_GNU_SOURCE',
 		'-fvisibility=hidden'
 	]
 )

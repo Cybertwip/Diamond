@@ -46,6 +46,7 @@
 #include "../../common/debug-apk.h"
 #include "../../common/debug-windows.h"
 #define ROOT "/usb/system/apps"
+#include "wine32-runtime.h"
 static volatile sig_atomic_t resumed;
 static int volume_level = -1;
 static uint64_t volume_until;
@@ -349,6 +350,12 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         if (umount2("/share", MNT_DETACH)<0 && errno!=EINVAL && errno!=ENOENT) return -1;
     }
     if (mount("tmpfs",ROOT "/tmp","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=128m")<0) return -1;
+    if (windows_fd >= 0 && wine32_prepare_runtime() < 0) {
+        int error = errno;
+        fprintf(stderr, "Cannot mount trusted Windows runtime read-only: %s\n", strerror(error));
+        errno = error;
+        return -1;
+    }
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
     bool graphics_app = browser || xbox || android || box86 || debug_app;
     if (camera) {

@@ -38,7 +38,7 @@ endforeach
 # The ARM ART compiler includes aarch32/macro-assembler-aarch32.h and links
 # libvixl. Fail before compiling any of the long-running components.
 if get_option('diamond_arm32')
-  add_languages('cpp', required: true)
+  add_languages('cpp', native: false, required: true)
   vixl = dependency('vixl', method: 'pkg-config', required: true)
   if not meson.get_compiler('cpp').has_header('aarch32/macro-assembler-aarch32.h', dependencies: vixl)
     error('VIXL AArch32 headers are required for Diamond ARM32 ART (Debian: libvixl-dev)')
