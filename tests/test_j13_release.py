@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""J13 release checks use synthetic files and a scripted USB peer."""
+import contextlib
+import gzip
+import hashlib
+import io
+import json
+from pathlib import Path
+import runpy
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from test_j13_adfu_probe import device
+
+ROOT = Path(__file__).resolve().parents[1]
+J13 = ROOT / "device/joinet-j13"
+with patch.object(sys, "path", [str(J13), *sys.path]):
+    cli = runpy.run_path(str(J13 / "flash.py"))
+    apps = runpy.run_path(str(J13 / "build-apps.py"))
+    cpio = runpy.run_path(str(ROOT / "device/alcatel-9006w/build-initramfs.py"))
+
+adfu, package = cli["adfu"], cli["package"]
+REPLY = bytes.fromhex("004341444655445202450000000000000000")
+OK = struct.pack("<4sIIB", b"USBS", 0, 0, 0)
+
+
+class InquiryTests(unittest.TestCase):
+    def usb(self, data=REPLY, status=OK, **kwargs):
+        usb = device(**kwargs)
+        usb.get_active_configuration = lambda: usb[0]
+        usb.write = Mock(return_value=31)
+        usb.read = Mock(side_effect=(data, status))
+        return usb
+
+    def test_observed_inquiry_only(self):
+        usb = self.usb()
+        answer = adfu.inquiry(usb)
+        expected = bytes.fromhex("55534243 00000000 12000000 800010 cc00000000000012 0000000000000000")
+        usb.write.assert_called_once_with(1, expected, adfu.TIMEOUT)
+        self.assertEqual(usb.read.call_count, 2)
+        self.assertTrue(answer["matches_observed_inquiry"])
+        self.assertFalse(answer["flash_enabled"])
+        self.assertFalse(answer["board_identity_verified"])
+        self.assertFalse(adfu.inquiry(self.usb(bytes(18)))["matches_observed_inquiry"])
+
+    def test_short_or_failed_reply_stops_without_retries(self):
+        for data, status in ((b"x", OK), (REPLY, b"bad"), (REPLY, OK[:-1] + b"\x01"),
+                             (REPLY, b"USBS\x01" + bytes(8)), (OK, b"")):
+            usb = self.usb(data, status)
+            with self.assertRaises(ValueError):
+                adfu.inquiry(usb)
+            usb.write.assert_called_once()
+        usb = self.usb(extra=True)
+        with self.assertRaises(ValueError):
+            adfu.inquiry(usb)
+        usb.write.assert_not_called()
+
+
+class AppsStagingTests(unittest.TestCase):
+    def test_single_link_runtime_restored_even_if_packaging_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            source = stage / "root"
+            source.mkdir()
+            (source / "app").write_bytes(b"sample runtime")
+            with self.assertRaisesRegex(ValueError, "test failure"):
+                with apps["image_tree"](source, stage) as tree:
+                    for name in ("diamond-target", "dashboard"):
+                        binary = tree / "opt/diamond/bin" / name
+                        binary.parent.mkdir(exist_ok=True)
+                        binary.write_bytes(b"test")
+                        binary.chmod(0o755)
+                    apps["apps_verity"].validate_tree_policy(tree)
+                    self.assertFalse(source.exists())
+                    raise ValueError("test failure")
+            self.assertEqual((source / "app").read_bytes(), b"sample runtime")
+            self.assertEqual(list(stage.iterdir()), [source])
+
+
+class PackageTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.profile = patch.dict(package.BOARD["boot"], {
+            "stock_kernel_sha256": hashlib.sha256(b"ARM").hexdigest()})
+        self.profile.start()
+        self.addCleanup(self.profile.stop)
+        self.splash = package.make_splash()
+        (self.directory / "splash.img").write_bytes(self.splash)
+        (self.directory / "firmware-version.txt").write_text("Diamond joinet-j13 arm 3.4.0+\n")
+
+    def image(self, pin=None):
+        files = [("init", b"test", stat.S_IFREG | 0o755)]
+        if pin:
+            files.append(("etc/j13-apps", pin, stat.S_IFREG | 0o600))
+        ramdisk = gzip.decompress(cpio["pack_initramfs"](files))
+        page = bytearray(2048)
+        struct.pack_into("<8s10I", page, 0, b"ANDROID!", 3, 0x8000, len(ramdisk), 0x1000000,
+                         0, 0xf00000, 0x100, 2048, 0, 0)
+        page[576:608] = package.BOOT["android_id"](b"ARM", ramdisk)
+        (self.directory / "boot.img").write_bytes(page + b"ARM".ljust(2048, b"\0") +
+                                                  ramdisk.ljust(2048, b"\0"))
+
+    def release(self, with_apps=False):
+        release = package.describe(self.directory, with_apps)
+        (self.directory / "release.json").write_text(json.dumps(release))
+        package.pipeline.write_checksums(self.directory)
+        self.assertEqual(package.verify(self.directory), release)
+        return release
+
+    def test_splash_and_corrupt_release(self):
+        self.image()
+        self.release()
+        self.assertEqual(len(self.splash), 2458112)
+        self.splash[32] ^= 1
+        (self.directory / "splash.img").write_bytes(self.splash)
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            package.verify(self.directory)
+        package.pipeline.write_checksums(self.directory)
+        with self.assertRaisesRegex(ValueError, "splash"):
+            package.verify(self.directory)
+
+    def test_pinned_apps_and_offline_commands(self):
+        img = bytearray(4096)
+        struct.pack_into("<I", img, 1028, 1)
+        struct.pack_into("<I", img, 1048, 2)
+        img[1080:1082] = b"\x53\xef"
+        img[1144:1156] = b"DIAMOND_APPS"
+        path = self.directory / "diamond-apps.img"
+        path.write_bytes(img)
+        self.image(f"{hashlib.sha256(img).hexdigest()}\n4096\n".encode())
+        release = self.release(True)
+        self.assertEqual(release["images"]["apps"]["target_path"], "/data/diamond/diamond-apps.img")
+        with patch.object(adfu, "connected_inquiry") as inquire, contextlib.redirect_stdout(io.StringIO()):
+            for name in (*package.FILES, "verify"):
+                self.assertEqual(cli["main"]([name, "--package", str(self.directory), "--dry-run"]), 0)
+            inquire.assert_not_called()
+            inquire.return_value = adfu.inquiry(InquiryTests().usb())
+            with contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertNotEqual(cli["main"](["diamond", "--yes", "--package", str(self.directory)]), 0)
+                self.assertIn("NAND loader", error.getvalue())
+        img[0] ^= 1
+        path.write_bytes(img)
+        with self.assertRaisesRegex(ValueError, "pin"):
+            package.describe(self.directory, True)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "missing pinned"):
+            package.describe(self.directory, False)
+
+    @unittest.skipUnless(shutil.which("mformat") and shutil.which("mcopy"), "requires mtools")
+    def test_local_misc_preserves_stock_and_siblings(self):
+        self.image()
+        release = self.release()
+        stock = self.directory / "original.img"
+        updated = self.directory / "new.img"
+        subprocess.run(["mformat", "-i", stock, "-C", "-T", "98304", "-c", "4", "::"], check=True)
+        for file in ("boot.img", "boot_pic.bin", "config.xml"):
+            subprocess.run(["mcopy", "-i", stock, "-", "::/" + file], input=file.encode(), check=True)
+        before = package.pipeline.sha256(stock)
+        release.update(stock_boot_sha256=hashlib.sha256(b"boot.img").hexdigest(),
+                       stock_splash_sha256=hashlib.sha256(b"boot_pic.bin").hexdigest())
+        cli["misc_copy"](self.directory, "splash", release, stock, updated)
+        self.assertEqual(package.pipeline.sha256(stock), before)
+        self.assertEqual(subprocess.check_output(["mcopy", "-i", updated, "::/config.xml", "-"]), b"config.xml")
+        self.assertEqual(subprocess.check_output(["mcopy", "-i", updated, "::/boot_pic.bin", "-"]), self.splash)
+        with self.assertRaisesRegex(ValueError, "new output"):
+            cli["misc_copy"](self.directory, "diamond", release, stock, stock)

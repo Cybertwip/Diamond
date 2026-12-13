@@ -31,7 +31,7 @@
     "stock_ramdisk_limit_bytes": 16777216,
     "provenance": "Read-only ADB capture of /misc/boot.img and /misc/boot_info.xml on the owner's stock J13, 2026-12-13. The kernel banner matches /proc/version. Physical partition offsets and bootloader acceptance of a repack are unknown.",
     "partition_layout": null,
-    "recovery_transport": "Actions ADFU (USB enumeration observed; native protocol unverified)",
+    "recovery_transport": "Actions ADFU (native inquiry verified, NAND access unverified)",
     "recovery_verified": false,
     "flash_enabled": false,
     "matching_oem_firmware_verified": false,
@@ -67,8 +67,10 @@
       ],
       "board_identity_from_descriptors": false,
       "native_protocol_verified": false,
+      "inquiry_reply_hex": "004341444655445202450000000000000000",
+      "inquiry_verified": true,
       "expected_alternate_setting": 0,
-      "alternate_setting_observed": false
+      "alternate_setting_observed": true
     }
   },
   "capabilities": {
@@ -78,7 +80,7 @@
     "telephony": null
   },
   "capability_provenance": "Owner supplied ADB hardware inventory, December 9 2026; Android telephony feature flags do not establish a physical modem. Owner also confirmed all four CPUs online, 1308000 kHz maximum and PowerVR SGX540 GLES 2.0.",
-  "notes": "Owner confirmed recovery entry and USB enumeration. Stock kernel and driver inputs were captured. No verified raw partition offsets, native ADFU protocol, recovery round-trip or boot test. Keep flashing disabled.",
+  "notes": "Stock kernel and drivers captured. ADFU inquiry returned CADFUDR and a valid USB command status. NAND access, recovery round-trip and boot unverified.",
   "memory": {
     "reported_ram_kib": 524288
   },

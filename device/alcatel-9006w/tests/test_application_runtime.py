@@ -162,6 +162,12 @@ class SupervisedSystemBusTests(unittest.TestCase):
 
 
 class RuntimeMountLinkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # This fixture also needs the native helper when run in isolation.
+        test_apps_mount.AppsMountTests.setUpClass()
+        cls.addClassCleanup(test_apps_mount.AppsMountTests.doClassCleanups)
+
     def setUp(self):
         self.fixture = test_apps_mount.AppsMountTests()
         self.fixture.setUp()

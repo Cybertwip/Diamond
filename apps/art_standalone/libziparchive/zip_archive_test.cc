@@ -104,6 +104,23 @@ TEST_F(CdEntryMapTest, AddDuplicatedEntry) {
   }
 }
 
+TEST(CdEntryMapZip32Test, CompactNameBounds) {
+  constexpr size_t offset = ZipStringOffset20::offset_max;
+  constexpr size_t length = ZipStringOffset20::length_max;
+  const std::string data(offset + length + 1, 'a');
+  const auto* start = reinterpret_cast<const uint8_t*>(data.data());
+  const std::string_view directory(data);
+  CdEntryMapZip32<ZipStringOffset20> map(1);
+  EXPECT_EQ(kInvalidOffset, map.AddToMap(directory.substr(0, length), start));
+  EXPECT_EQ(kInvalidOffset, map.AddToMap(directory.substr(offset + 1, length), start));
+  EXPECT_EQ(kInvalidEntryName, map.AddToMap(directory.substr(offset, length + 1), start));
+  const auto name = directory.substr(offset, length);
+  ASSERT_EQ(kSuccess, map.AddToMap(name, start));
+  const auto [status, actual_offset] = map.GetCdEntryOffset(name, start);
+  EXPECT_EQ(kSuccess, status);
+  EXPECT_EQ(offset, actual_offset);
+}
+
 TEST_F(CdEntryMapTest, FindEntry) {
   for (auto& cd_map : entry_maps_) {
     uint64_t expected_offset = header_.size();

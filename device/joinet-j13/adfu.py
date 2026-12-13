@@ -14,9 +14,10 @@ probe = runpy.run_path(str(Path(__file__).with_name("adfu-probe.py")))
 # (actions_dump.c, adfu_info) and sonigeez/actions-adfu (rom_inquiry_cbw).
 # It is a separate operation from the standard USB descriptor probe.
 CBW = struct.Struct("<4sIIBBB16s")
-CSW = struct.Struct("<4sII B")
+CSW = struct.Struct("<4sIIB")
 INFO_LENGTH = 18
 TIMEOUT = 3000
+OBSERVED = json.loads(Path(__file__).with_name("device.json").read_text())["boot"]["recovery_usb"]["inquiry_reply_hex"]
 
 
 def inquiry_packet():
@@ -47,6 +48,7 @@ def inquiry(device):
     if signature != b"USBS" or tag != 0 or result or residue + len(data) != INFO_LENGTH or not data:
         raise ValueError(f"invalid ADFU inquiry response (status {result}, length {len(data)}, residue {residue})")
     return dict(schema="diamond.j13-adfu-inquiry.v1", vid_pid=info["vid_pid"],
+                matches_observed_inquiry=data.hex() == OBSERVED,
                 reply_hex=data.hex(), reply_ascii="".join(chr(b) if 32 <= b < 127 else "." for b in data),
                 board_identity_verified=False, flash_enabled=False)
 
@@ -68,6 +70,9 @@ if __name__ == "__main__":
     if len(sys.argv) != 1:
         sys.exit("Usage: ./flash joinet-j13 adfu info")
     try:
-        print(json.dumps(connected_inquiry(), indent=2))
+        report = connected_inquiry()
+        print(json.dumps(report, indent=2))
+        if not report["matches_observed_inquiry"]:
+            sys.exit("Unexpected J13 ADFU inquiry response.")
     except (ImportError, OSError, ValueError, RuntimeError) as exc:
         sys.exit(f"ADFU identification failed: {exc}")

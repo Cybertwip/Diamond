@@ -31,7 +31,7 @@ Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard 
 | --- | --- | --- |
 | J36 Ultra (MT6592) | `j36-ultra` | Diamond firmware |
 | Alcatel OneTouch Pixi 7 / 9006W (MSM8916) | `alcatel-pixi7` | Diamond firmware for this exact model |
-| Joinet J13 | `joinet-j13` | [ARMv7 touch dashboard, offline boot image and stock diagnostics](device/joinet-j13/KERNEL_PORT.md). Flashing disabled. |
+| Joinet J13 | `joinet-j13` | [ARMv7 boot, apps, splash and ADFU checks](device/joinet-j13/KERNEL_PORT.md). NAND installation unverified. |
 
 ## Compatibility
 

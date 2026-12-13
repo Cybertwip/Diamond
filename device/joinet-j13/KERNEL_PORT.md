@@ -6,20 +6,24 @@ Diamond reuses the Pixi 7 touch dashboard and packages the J13's own Linux
 `ARCHITECTURE=64`. The captured kernel uses a legacy board configuration
 and has no appended DTB.
 
-**Bootloader acceptance and recovery are unverified.** These commands run
-offline after capture. The builder never installs the image or writes to
-the tablet.
+**Bootloader acceptance and NAND recovery remain unverified.** The build
+does not install images. Android ADB is used for stock capture and diagnostics
+only. The firmware commands use the Actions ADFU USB interface.
 
 ## Build from the tablet
 
-Use an authorized Android ADB connection, Python 3.10+, Go and GNU Make.
+Use an authorized Android ADB connection for the first capture, Python
+3.10+ with Pillow, Go and GNU Make. Full builds use Linux or the same
+Multipass worker on macOS as the Pixi 7. The app runtime needs the ARMhf
+toolchain, e2fsprogs and shared Debian and Android build dependencies.
 The dashboard builder prepares its pinned Rust toolchain for ARMv7 musl.
 The first build needs network access for uncached components. Run these
 commands from the Diamond root.
 
 ```sh
 ./flash joinet-j13 kernel-info --capture-stock build/stage/joinet-j13/stock
-make joinet-j13 ARCHITECTURE=32 -j2
+make joinet-j13 -j16
+./flash joinet-j13 verify
 ```
 
 Supply `--serial SERIAL` to select one tablet if needed. The read-only
@@ -28,13 +32,21 @@ capture requires a new directory. Reuse an existing capture with
 containing them local. The checked-in profile contains hashes and module
 names. No vendor binaries are included in the source tree.
 
-The builder writes to `build/reports/arm/joinet-j13/`.
+The complete release is published in `build/package/arm/joinet-j13/`.
+Build receipts and the standalone ramdisk live under
+`build/reports/arm/joinet-j13/`. Only a successful package build replaces
+the previous package.
 
 | File | Contents |
 | --- | --- |
-| `initramfs-joinet-j13.cpio.gz` | Deterministic ARM32 newc archive with BusyBox, dashboard, board services and the selected drivers |
-| `boot.img` | Legacy Android container with the captured ARM Image and uncompressed Diamond newc, produced when a stock capture is present |
-| `*.json` | Checksums, sizes, architecture and verification status for each generated artifact |
+| `boot.img` | Stock ARM kernel with a new Diamond ramdisk. Includes BusyBox, drivers and the touch dashboard. The intended file is `/misc/boot.img`. |
+| `diamond-apps.img` | Read-only Linux 3.4-compatible ext4 loop image for `/data/diamond/diamond-apps.img`. The Pixi system partition layout does not apply. |
+| `splash.img` | Shared 1024 × 600 landscape art in the observed `/misc/boot_pic.bin` layout, with a 32-byte header, four-byte pixels, sector padding and additive checksum. Panel orientation and channel order still need a boot test. |
+| `release.json`, `SHA256SUMS`, `firmware-version.txt` | File destinations, integrity hashes, hardware verification status and version |
+
+Use `make joinet-j13 J13_APPS=0` to publish a smaller boot and splash
+package with no NAND drivers or apps dependency. It replaces the entire
+previous package so an old apps image cannot be paired with the new boot.
 
 Without a stock capture, `make joinet-j13` builds a standalone ramdisk for
 an appropriate BSP with drivers built in. Set `J13_STOCK=` to select that
@@ -52,12 +64,57 @@ physical and 7,668 MiB logical. The seven Actions volumes account for all
 `./flash joinet-j13 kernel-info` for current free space and
 `./flash joinet-j13 partition list` for the logical volume inventory.
 
-**Do not write the generated image directly to an `act*` device.** A raw
-write to `actb` would overwrite its filesystem and the other board files.
-`./flash joinet-j13 adfu probe` reads USB descriptors only. The development
-image is an Android boot image. Installation requires a verified J13 boot
-selection and restore path, and ADFU flashing would also require a compatible
-Actions loader and firmware package.
+**Do not write the generated images directly to `act*` devices.** The
+stock `actb` FAT volume also contains modules, panel settings and board
+configuration. The apps file belongs on the data filesystem. The J13
+system volume has only 768 MiB.
+
+Check the local package without connecting the tablet.
+
+```sh
+./flash joinet-j13 diamond --dry-run
+./flash joinet-j13 apps --dry-run
+./flash joinet-j13 splash --dry-run
+```
+
+For recovery detection, power the J13 off, hold Volume Up and connect
+a USB data cable. Install PyUSB and libusb on the host. The first
+command below reads descriptors. The second sends the Actions inquiry
+and validates the response and status.
+
+```sh
+./flash joinet-j13 adfu probe --wait 30
+./flash joinet-j13 adfu info
+```
+
+The observed device uses USB `10d6:10d6`, bulk OUT `01` and IN `82`.
+Its 18-byte response to inquiry `0xcc` was
+`004341444655445202450000000000000000` (contains `CADFUDR`).
+The framing follows [actions_flash](https://github.com/ilyakurdyukov/actions_flash)
+and [actions-adfu](https://github.com/sonigeez/actions-adfu/blob/main/src/actions_adfu/protocol.py).
+Other Actions chips can share the response. It establishes communication
+only. The stock `adfus.ko` is a Linux module that expects an initialized
+kernel and storage stack. It cannot serve as a standalone ROM loader.
+The [related Actions Linux driver](https://github.com/LeMaker/linux-actions/blob/7f697bae5f80090b20b4a58ea27ed578411e028f/drivers/usb/gadget/adfuserver.c#L1885-L1910)
+also waits for a separate upgrade application to initialize storage.
+Do not assume that its Linux update commands are available in the ROM.
+
+`./flash joinet-j13 diamond --yes`, `./flash joinet-j13 apps` and
+`./flash joinet-j13 splash` check the package and recovery response,
+then return an error before uploading anything. A compatible GS702C
+loader, verified logical file access, backup and restore are still needed.
+There is no Android installation fallback. Keep the boot and apps files
+together because the ramdisk verifies the complete apps digest.
+
+If a full stock FAT backup is available, mtools can prepare a **local copy**
+for inspection. The following operations require the captured stock boot
+and splash hashes, verify both files after replacement, and preserve the
+input. They never open USB. A stock file capture alone lacks this volume.
+
+```sh
+./flash joinet-j13 diamond --prepare-misc stock-actb.img local-boot-test.img
+./flash joinet-j13 splash --prepare-misc stock-actb.img local-splash-test.img
+```
 
 ## Drivers and startup
 
@@ -77,10 +134,22 @@ selected modules. The Android startup scripts are never executed.
 | Camera and HDMI | Both stock camera detection nodes reported GC0309. Load the sensor with the stock dual-camera mask and the camera host. Track HDMI plug state separately from the video output nodes. Camera streaming and external display modes remain untested. |
 | Radio | Load the SDIO core and host, RTL8703BS module and Bluetooth driver. Stage the matching local firmware and board map. The dashboard reports measured link state. Wireless association and Bluetooth pairing remain unverified. |
 
-Only RAM filesystems are mounted for Diamond state. The image omits NAND,
-MMC block storage, ADFU, USB mass storage and the Android app stack. A
-reboot discards dashboard settings. Runtime diagnostics are in
-`/run/diagnostics/modules.log` and `/run/diagnostics/drivers.json`.
+The full profile adds the five captured NAND modules in stock order.
+In parallel with the embedded dashboard, the app helper checks the
+board and actd geometry, mounts userdata read-only without journal replay,
+and checks the apps file size and SHA-256 before mounting it read-only
+on loop0. Missing, changed or incompatible apps leave the embedded
+dashboard available. Settings and app session data remain in RAM.
+See `/run/diagnostics/modules.log`, `/run/diagnostics/apps.log` and
+`/run/diagnostics/drivers.json`.
+
+The J13 uses the shared Pixi ARMhf application builder with ARMv7 code
+generation and software display. Qualcomm firmware and the Pixi GPU and
+USB services are excluded. Packaging is distinct from launch support.
+Media, camera, games and streaming still need hardware validation. The
+last three depend on available input, camera and network devices. Android
+and Box86 require a writable ext4 SD volume, which the J13 does not yet
+mount. Modem functions remain disabled.
 
 ## Optional source kernel
 
@@ -155,6 +224,5 @@ compound firmware packages. Consult its `--help` for supported inputs.
 ## Recovery status
 
 Linux's restart path is distinct from the boot ROM's ADFU protocol. A kernel
-source tree alone does not establish a native recovery reboot command. Existing
-USB-reset and normal Android diagnostic reboot behavior are unchanged. Firmware
-installation remains disabled.
+source tree alone does not establish a native recovery reboot command. The
+inquiry uses no USB reset and leaves the device in recovery.

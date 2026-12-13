@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import runpy
 import shutil
 import subprocess
@@ -27,6 +29,21 @@ import apps_verity
 BOARD = json.loads((HERE / "device.json").read_text())
 IMAGE = "diamond-apps.img"
 BINARIES = ("dashboard", "diamond-target", "busybox")
+
+
+@contextlib.contextmanager
+def image_tree(source, stage):
+    # Keep a single copy of the worker's runtime on disk. Individual hard
+    # links would violate the apps filesystem's single-owner file policy.
+    with tempfile.TemporaryDirectory(prefix="apps-tree-", dir=stage) as tmp:
+        tree = Path(tmp)
+        dest = tree / "opt/diamond/runtime"
+        dest.parent.mkdir(parents=True)
+        source.rename(dest)
+        try:
+            yield tree
+        finally:
+            dest.rename(source)
 
 
 def build_image(inputs, stage, output, cache, jobs):
@@ -53,8 +70,7 @@ def build_image(inputs, stage, output, cache, jobs):
     release = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
     builder = runpy.run_path(str(HERE.parent / "j36-ultra/build-apps-image.py"))
     init = runpy.run_path(str(PIXI / "build-initramfs.py"))
-    with tempfile.TemporaryDirectory(prefix="apps-tree-", dir=stage) as tmp:
-        tree = Path(tmp)
+    with image_tree(source, stage) as tree:
         etc = tree / "etc"
         prefix = tree / "opt/diamond"
         etc.mkdir()
@@ -65,9 +81,6 @@ def build_image(inputs, stage, output, cache, jobs):
         for name, path in files.items():
             shutil.copyfile(path, prefix / "bin" / name)
             (prefix / "bin" / name).chmod(0o755)
-        # Both directories live in the same build stage. Use hard links for
-        # immutable runtime files to avoid duplicating the entire ARMhf tree.
-        shutil.copytree(source, prefix / "runtime", symlinks=True, copy_function=os.link)
         (etc / "diamond-apps-board").write_text("joinet-j13\narm\n")
         (etc / "diamond-apps-release").write_text(release + "\n")
         (etc / "diamond-apps-kernel").write_text(BOARD["stock_build"]["kernel_release"] + "\n")
@@ -109,6 +122,9 @@ def main():
         parser.error("invalid job count")
     stage = args.stage.resolve()
     inputs = args.inputs or stage
+    if (args.output.is_symlink() or (not args.worker and args.output.resolve() != stage / "apps")
+            or (args.worker and (not args.inputs or args.output.exists()))):
+        parser.error("expected a private worker export or the J13 stage apps directory")
     stage.mkdir(parents=True, exist_ok=True)
     with lock(stage / "apps.lock"):
         if args.worker:
@@ -119,6 +135,8 @@ def main():
             if platform.system() == "Darwin":
                 args.target, args.architecture, args.kernel_work = BOARD["id"], 32, None
                 args.vm = pipeline.selected_environment(args.target, "VM", "diamond")
+                if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,62}", args.vm):
+                    parser.error("invalid Multipass instance name")
                 args.stage = stage
                 args.work_root = ROOT / "build/stage/diamond"
                 pipeline.mac_build(args, output)
