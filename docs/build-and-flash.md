@@ -31,6 +31,18 @@ board=j36-ultra  # or: board=alcatel-pixi7
 ./flash "$board" diamond --dry-run
 ```
 
+To select an individual file on either board, pass `--image FILE`. Relative paths start in your current directory. For example, you can check three Pixi 7 files with these commands.
+
+```sh
+./flash alcatel-pixi7 apps --image path/to/apps.img --dry-run
+./flash alcatel-pixi7 splash --image path/to/splash.img --dry-run
+./flash alcatel-pixi7 diamond --image path/to/boot.img --dry-run
+```
+
+The tool still uses the loader and partition layout from `build/package/arm/<board>/` or `--package DIR`. [Sealed Pixi 7 apps](../device/alcatel-9006w/APPS-VERITY.md) must match that package's `boot.img`. For J36, the `splash` action takes an LK image (`mixos-lk.img`).
+
+An explicit image can differ from the package checksum. Verify the displayed SHA-256 against your trusted source before writing. Omit `--dry-run` to write and add `--yes` to skip the confirmation prompt.
+
 If the correct device is already in download mode, `./flash list "$board"` shows compatible connections. A list result does not replace the flasher's model and partition checks.
 
 Start each write command before connecting the powered-off J36 or entering Pixi EDL. Enter download mode as needed for each write:
