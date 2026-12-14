@@ -33,12 +33,21 @@ struct worker {
     struct frame frame;
     uint32_t words;
     uint64_t storage;
+#if BOARD == 1 && defined(USB_DEVICE)
+    uint32_t charger_active, charger_ticks; // uses existing alignment padding
+#elif BOARD == 2
+    uint32_t display_ready, usb_step;
+#endif
 #if __STDC_HOSTED__
     _Alignas(64) float ram[WORDS];
 #else
     _Alignas(64) float ram[];
 #endif
 };
+#if !__STDC_HOSTED__
+_Static_assert(offsetof(struct worker,ram) == 16512, "boot result offset");
+_Static_assert(offsetof(struct worker,frame) == 12, "mailbox frame offset");
+#endif
 typedef int (*transfer)(void *, uint32_t);
 void configure(struct worker *, const struct resources *);
 void serve(struct worker *, transfer receive, transfer send);

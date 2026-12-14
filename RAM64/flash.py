@@ -28,7 +28,7 @@ def checked_image(board, folder):
     size = (24 if i == 1 else 12)<<20
     start = 2048 + (512 if i == 1 else 0)
     if (info["name"] != board or info["id"] != i or info["load"] != addr
-            or info["entry"] != ("uart0" if i == 1 else "mailbox")
+            or info["entry"] != "usb-cdc" or raw[60:64] != b"CDC1"
             or info["boot_sha256"] != sha(image) or info["sha256"] != sha(raw)
             or raw[48:60] != struct.pack("<7sBI",b"RAM64v1",i,size)
             or image[:8] != b"ANDROID!" or image[start:start+len(raw)] != raw

@@ -5,11 +5,39 @@ Each board runs a freestanding ARMv7 program. The Android boot image carries
 that program in the kernel slot and an empty archive in the ramdisk slot.
 There is no Linux kernel, Android process, ADB service or device-side GUI.
 
-**Bring-up status** — The three payloads run under QEMU. Physical boots,
-USB controller initialization, storage and power management are unverified.
-Keep the installed Diamond boot images in place. A normal boot of these
-experimental images would leave the worker waiting for a mailbox producer
-that the existing bootloaders do not supply.
+**Hardware status** — All three release images include experimental USB CDC
+ACM drivers. The startup job runs in QEMU. The packet and host tests use
+four simulated links, including two J36s. Physical USB enumeration, sustained
+power and real job throughput still need verification. The physical images
+use DRAM and leave storage outside the compute pool.
+
+## Connect the boards
+
+Build the USB images with `make -C RAM64 release`, then follow
+[Flashing and rollback](#flashing-and-rollback) one device at a time.
+Earlier RAM64 images require a boot update. Start the hardware dashboard with
+
+```sh
+python3 RAM64/samples/solver.py --http 8765 --open
+```
+
+Connect a normally booted board with a USB data cable. Both J36s use the
+same image and each needs its own OTG data port. A valid RAM64 HELLO reply
+adds a card. J36 numbers follow the serial path during the server session.
+Hover over a card for its port. Moving a cable may change the number.
+On macOS a separate line shows recent MediaTek and Qualcomm download-mode
+connections. These are samples every two seconds and can miss short events.
+They never count as workers. Only one program should own each serial link.
+
+The product string is `RAM64`. The shared test IDs
+[J36 1209:0001](https://pid.codes/1209/0001/),
+[Pixi 1209:0002](https://pid.codes/1209/0002/) and
+[J13 1209:0003](https://pid.codes/1209/0003/) are for private testing only.
+They are non-unique. Obtain assigned IDs before manufacturing, selling or
+redistributing devices. The serial string is intentionally absent so
+identical boards are addressed by connection. USB uses one CDC function,
+bulk OUT/IN 01/81 and interrupt IN 82. Send one request at a time and
+drain the reply. Port speed is informational over USB.
 
 ## Try the solver
 
@@ -32,7 +60,7 @@ values even when the heatmap is sampled. Ctrl+C closes the server and guests.
 * `make -C RAM64 check` packs all boards, tests the containers and performs
   offline dry runs through the Diamond flasher for J36 and Pixi. This needs
   the flasher and an existing matching Pixi 7 ARM32 Diamond boot image.
-* `python3 RAM64/samples/solver.py --demo --http 8765` uses another local
+* `python3 RAM64/samples/solver.py --demo --http 8766` uses another local
   port. The demo enables QEMU semihosting for the test monitor, so only use
   your own local builds.
 
@@ -49,16 +77,16 @@ python3 RAM64/build.py --pack
 # python3 RAM64/build.py --pack --pixi-boot /path/to/alcatel-pixi7/boot.img
 ```
 
-Outputs are in `build/ram64/<board>/`. Each includes `worker.elf`,
+This builds mailbox images for development. Outputs are in `build/ram64/<board>/`. Each includes `worker.elf`,
 `worker.bin`, `image.json` and, with `--pack`, `boot.img`. The JSON file lists
 the entry, addresses, pool size and hashes. Only use a container if its
 SHA-256 matches the current manifest. A raw build does not refresh boot.img.
 
-| Board | Container and physical entry | Initial RAM pool | Physical interface |
+| Board | Container and physical entry | Initial RAM pool | USB release |
 | --- | --- | ---: | --- |
-| J36 Ultra | MTK component headers, `0x80008000` | 24 MiB | Mailbox or optional UART0. One diamond frame in the MVII LK splash buffer at the normal address. |
-| Alcatel Pixi 7 / 9006W | Qualcomm QCDT, `0x80008000` | 12 MiB | Mailbox. Leaves loader display state alone. |
-| Joinet J13 | Raw ARM Image and uncompressed newc, `0x00008000` | 12 MiB | Mailbox. Leaves loader display state alone. |
+| J36 Ultra | MTK component headers, `0x80008000` | 24 MiB | [MT6592 MUSB](firmware/usb_mt6592.c), latched MVII LK display. |
+| Alcatel Pixi 7 / 9006W | Qualcomm QCDT, `0x80008000` | 12 MiB | [MSM8916 ChipIdea](firmware/usb_msm8916.c), diamond and USB status on a matching framebuffer. |
+| Joinet J13 | Raw ARM Image and uncompressed newc, `0x00008000` | 12 MiB | [GS702C Actions AOTG](firmware/usb_gs702c.c), preserves the loader display. |
 
 The J36 header carries the literal `rdinit=/init` token required by
 [Diamond LK](../MVII/lk/src/lib.rs). RAM64 ignores its command line. The
@@ -67,42 +95,141 @@ The J13 packer verifies its output with the existing board parser.
 
 ### Flashing and rollback
 
-**A real install replaces boot.** It would violate the requirement to keep
-the current boot intact. The following checks are offline and perform no
-device writes. Both commands must keep `--dry-run` for this stage.
+Build the dedicated installation set from the Diamond root with
+`make -C RAM64 release`. It uses the local J36 and Pixi ARM32 Diamond
+packages, the J13 factory backup in `firmware/joinet-j13/`, and QEMU.
+Each board has its own `build/ram64/flash/<board>/boot.img`, worker and
+manifest. Keep these files together. The demo build uses a separate path.
+
+**Writing replaces the current boot image.** If the current boot must remain
+in place, use the offline checks only. This installer does not capture the
+current boot. Keep a known-good backup and verify access to the independent
+recovery path first. Existing apps, recovery and partition layouts are
+outside the selected write. Hardware acceptance and power management are
+untested. A failed boot may require restoring from download mode.
+
+Choose one board. Only connect the intended device. Without `--write` these
+commands verify both directions offline.
 
 ```sh
-./flash j36-ultra diamond --image build/ram64/j36-ultra/boot.img --dry-run
-./flash alcatel-pixi7 diamond --image build/ram64/alcatel-pixi7/boot.img --dry-run
+board=j36-ultra   # or alcatel-pixi7 or joinet-j13
+python3 RAM64/flash.py "$board"
+python3 RAM64/flash.py "$board" --restore
 ```
 
-The tool reports the destination and checksum. The warning about differing
-from the Diamond release is expected. A successful plan checks the image
-and target layout. It cannot check the bootloader handoff or USB link.
+* **J36 Ultra** targets BOOTIMG. Start the write command below, then follow
+  the Diamond flasher prompt. Hold Power + L1 while connecting the powered-off
+  unit through OTG. The [flashing guide](../docs/build-and-flash.md) calls
+  for a connected battery. Do not flash a board that keeps restarting on
+  USB power. The separate `./flash j36-ultra splash --reboot --dry-run`
+  checks the optional LK installer for UBOOT. This replaces the bootloader
+  when run without `--dry-run`. RAM64 itself only needs a BOOTIMG update.
+  The diamond depends on the installed MVII LK display setup.
+* **Pixi 7 / 9006W** targets boot through Qualcomm EDL. Follow the
+  [Diamond EDL instructions](../docs/build-and-flash.md#pixi-7-edl-cable).
+  Verify the board independently. USB ID 05c6:9008 alone cannot identify it.
+  After readback use a normal USB data cable. After a successful startup
+  calculation the worker checks the 600 × 1024 BGR888 pixels at 0x83000000
+  against the pixel CRCs of the reference Diamond and RAM64 splashes.
+  A match enables the diamond and the USB stage indicator below it.
+  There is no display refresh loop or display register programming.
+  A different splash, address or inactive scanout can leave the prior image
+  visible even when the job succeeds.
+* **J13** uses stock recovery. Hold Volume Down while connecting USB. Run
+  `adb root` in recovery and wait for `adb devices` to show recovery. The
+  RAM64 installer verifies the local stock backups, tests a temporary copy
+  of the FAT volume and uses Diamond's recovery file installer to stage
+  and verify only `actb/boot.img`. Select Reboot system now after remount
+  verification. Never write a boot image directly over actb. The worker
+  starts its AOTG driver after the embedded job.
+  Recovery ADB is only used during installation. To update an existing
+  RAM64 installation, restore stock first so the installer can recognize
+  the previous boot file.
 
-* **J36 Ultra** uses BOOTIMG and the Diamond download path. The project
-  documents Power + L1 while connecting the powered-off unit through OTG.
-  A separate experimental `python3 RAM64/build.py --pack --j36-uart` build
-  selects UART0 at reset. It replaces the J36 build outputs. Rebuild with
-  plain `--pack` to restore the mailbox variant. This UART polls for input
-  and needs a verified board connection. OTG alone does not provide UART0.
-* **Pixi 7** uses the boot partition through Qualcomm EDL. A USB device named
-  QHSUSB__BULK with ID `05c6:9008` is consistent with that mode. Verify the
-  exact model separately. EDL cannot answer RAM64 math requests.
-* **J13** uses NAND. Stock recovery (Volume Down with USB) manages
-  `/misc/boot.img` as a file on the shared actb volume. The [J13 package
-  verifier](../device/joinet-j13/package.py) requires the stock kernel hash.
-  The current flasher accepts `--image` only for apps on this board. There
-  is no supported RAM64 install through that path. Never write boot.img
-  directly over actb.
+To replace boot after checking the selected board and recovery method, run
 
-Before any future installation, validate a temporary RAM launch on the
-actual board, the return path to download mode, the transport, thermal and
-battery handling, and a known-good device-specific boot backup and restore.
-A persistent install needs a separate decision to replace boot or an
-independent boot path. See [Diamond's board-specific recovery notes](../docs/build-and-flash.md).
-There is no need to install apps, change LK, replace recovery or repartition
-storage to run the simulator.
+```sh
+python3 RAM64/flash.py "$board" --write
+```
+
+Wait for the tool to verify the write before restarting. To recover, use
+the same download or recovery procedure with the following command.
+
+```sh
+python3 RAM64/flash.py "$board" --restore --write
+```
+
+Restore uses the checksummed local Diamond release for J36 and Pixi, and
+the verified **factory boot** for J13. These may differ from the previously
+installed versions.
+
+### USB bring-up
+
+The J36 port uses [Diamond’s MT6592 PHY sequence](../device/j36-ultra/linux/j36_mt6592_usb_phy.c)
+and the [MUSB controller layout](https://github.com/torvalds/linux/blob/master/drivers/usb/musb/musb_regs.h).
+The batteryless J36 release continues the [LK charger service](../MVII/lk/park_charge.c)
+during initialization, polling and math. It checks for an existing live
+session and an enabled watchdog, with no changes to voltage or current
+limits. It cannot correct insufficient power or a reset before LK hands
+off. Repeated preloader appearances alone do not establish the reset cause.
+The USB configuration declares a 500 mA bus-powered device. A descriptor
+cannot supply power or change the preloader's power budget.
+
+The Pixi uses the [MSM8916 clock sequence](https://github.com/msm8916-mainline/lk2nd/blob/main/platform/msm8916/acpuclock.c),
+[USB register map](https://github.com/msm8916-mainline/lk2nd/blob/main/platform/msm_shared/hsusb.h)
+and [session control](https://github.com/torvalds/linux/blob/master/drivers/usb/chipidea/ci_hdrc_msm.c).
+It assumes powered PHY rails at handoff. The controller's queue heads,
+transfer descriptors and packet buffers use 8 KiB at 0x80d00000, outside
+the worker pool. USB status only updates when the stage changes. A code
+that stays visible identifies the last stage reached.
+
+| Pixi code | Stage |
+| --- | --- |
+| USB 01–03 | PLL vote, USB clock source, then clock branches and reset |
+| USB 04–05 | Controller capabilities, then link reset |
+| USB 06–07 | PHY tuning, then ULPI session setup |
+| USB 08–09 | Peripheral mode, then DMA and controller start |
+| USB 10 | Waiting for the host to reset the bus |
+| USB 11 | Bus reset seen, waiting for setup |
+| USB 12 | Control transfers, awaiting configuration |
+| USB 13 | Data endpoint setup and configuration status |
+| USB 14 | Transfer failure after configuration |
+
+The label clears on configuration. A dashboard card additionally confirms
+the math handshake. The J13 port uses the stock GS702C controller offsets
+and the [Actions AOTG register layout](https://github.com/LeMaker/linux-actions/blob/7f697bae5f80090b20b4a58ea27ed578411e028f/drivers/usb/aotg/aotg_regs.h).
+All three drivers poll on the boot CPU. They assume the loader has set up
+the board's supply rails and do not implement suspend or charge management.
+
+### Pixi 7 static splash
+
+For a Pixi already running RAM64, the following optional EDL command keeps
+boot intact and replaces the Microsoft splash in the separate splash
+partition. It shows the diamond from the loader onward, even if the worker
+fails to start. Use the boot-only update above instead if you want the
+diamond to indicate the startup calculation passed. The splash flasher
+backs up the original partition before writing. Keep that backup.
+
+```sh
+./flash alcatel-pixi7 splash --image build/ram64/flash/alcatel-pixi7/splash.img --reboot
+```
+
+To return to the local Diamond splash, repeat the command with
+`build/package/arm/alcatel-pixi7/splash.img`. Restoring boot alone leaves
+the splash partition unchanged.
+
+### Standalone job
+
+All three reset paths multiply the matrices in [boot-job.json](samples/boot-job.json)
+once and compare against an independently computed result. Edit the file and
+rebuild to change the job. Supported inputs are rectangular integer matrices
+with dimensions 1–32 and values from −511 to 511. These bounds keep partial
+sums exact in FP32. The result remains at mailbox + 16512 in row-major FP32
+until a client reuses the scratch space. State 3 means the calculation failed.
+The manifest contains the expected answer. With USB connected, read the
+first words via GET before starting another job. The QEMU tests inspect
+memory directly. They exercise the Pixi missing-clock path and both
+framebuffer matches, without emulating a physical USB bus.
 
 ## Hardware handoff
 
@@ -113,8 +240,10 @@ controller SRAM remain untouched until a board port can establish ownership.
 No task redraws the screen. The J36 path assumes the live 640 × 480 Diamond
 LK framebuffer at `0x82700000`. The display can still require panel power.
 
-* Entry **+0** normally publishes HELLO in the mailbox at load address +
-  64 KiB and idles in WFE. A coherent external producer waits for state 1,
+* Entry **+0** runs the embedded job. Release builds at the board load
+  address then own the USB controller. The mailbox is unavailable during
+  USB operation. Development builds publish HELLO at load address +
+  64 KiB and idle in WFE. A coherent external producer waits for state 1,
   copies a frame at byte 12, publishes state 2 with a memory barrier and
   signals an ARM event. It waits for state 1 again before reading the reply.
   An ordinary USB cable does not create this producer.
@@ -125,9 +254,9 @@ LK framebuffer at `0x82700000`. The display can still require panel power.
   separate from the packed images. The simulator exercises this entry for
   interactive jobs. Cold-start tests exercise +0 at a relocated address.
 * Entry **+8** selects the existing J36 UART0 code on that board. It falls
-  back to mailbox on the other boards.
+  back to the default entry on the other boards.
 
-The host monitors dedicated RAM64 serial bridges. For a specified bridge use
+The host discovers RAM64 on macOS and Linux. For a specified port use
 `python3 RAM64/samples/solver.py --port /dev/cu.YOUR_BRIDGE --open`. Repeat
 `--port` for multiple devices. Select only a dedicated RAM64 link running
 at 115200 8N1. The dashboard requires a valid handshake and never deploys

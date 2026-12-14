@@ -24,6 +24,9 @@ _start:
     .ascii "RAM64v1"
     .byte BOARD
     .word __pool_bytes
+#ifdef USB_DEVICE
+    .ascii "CDC1"
+#endif
 mailbox_entry:
     mov r0, #0
     mov r1, #0

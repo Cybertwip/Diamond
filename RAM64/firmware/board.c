@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-#include "worker.h"
+#include "usb.h"
+#include "power.h"
+
+#if BOARD == 2
+void pixi_latch(struct worker *);
+#endif
 
 #if BOARD == 1
 #include "mt6592_uart.h"
@@ -46,6 +51,13 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
     // The loader owns DRAM training and display setup.
     volatile uint8_t *p = (void *)w;
     for (size_t i = 0; i < offsetof(struct worker,ram); ++i) p[i] = 0;
+#if BOARD == 1 && defined(USB_DEVICE)
+    if (!receive && (uintptr_t)w == 0x80018000u) {
+        w->charger_active = 1;
+        w->charger_ticks = *(volatile uint32_t *)0x10008048u;
+        lk_park_charger_service();
+    }
+#endif
     configure(w,resources);
     int standalone = !receive;
 #if BOARD == 1
@@ -61,6 +73,8 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
 #if BOARD == 1
     if ((uintptr_t)w == 0x80018000u && (!receive || receive == uart_read))
         latch_diamond();
+#elif BOARD == 2
+    if (standalone && (uintptr_t)w == 0x80018000u) pixi_latch(w);
 #endif
     if (receive && send) {
 #if BOARD == 1
@@ -74,11 +88,30 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
         return;
     }
 
+#ifdef USB_DEVICE
+    // Only a physical reset at the board address owns the controller.
+    // The stream loader (including QEMU) supplies its own transport.
+    if ((uintptr_t)w == (BOARD == 3 ? 0x18000u : 0x80018000u)) {
+        __asm__ volatile("dmb sy" ::: "memory");
+        w->state = 1;
+        usb_device(w);
+        // A clock or controller timeout leaves the mailbox usable.
+    }
+#endif
     for (;;) {
         __asm__ volatile("dmb sy" ::: "memory");
         w->state = 1; // ready, response from the previous request is valid
         __asm__ volatile("dsb sy; sev" ::: "memory");
-        while (w->state != 2) __asm__ volatile("wfe" ::: "memory");
+        while (w->state != 2) {
+#if BOARD == 1 && defined(USB_DEVICE)
+            if (w->charger_active) {
+                service_power(w);
+                __asm__ volatile("yield");
+                continue;
+            }
+#endif
+            __asm__ volatile("wfe" ::: "memory");
+        }
         __asm__ volatile("dmb sy" ::: "memory");
         execute(w);
     }

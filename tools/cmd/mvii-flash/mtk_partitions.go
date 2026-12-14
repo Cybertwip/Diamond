@@ -196,12 +196,17 @@ func (c *mtkSerialClient) readMTKFeedLivePartitions(seq uint32) ([]mtkLivePartit
 		if err != nil {
 			return nil, seq, err
 		}
+		if offset == actualSize-0x100000 && hasJ36PMT1(data) {
+			parts, err := parseJ36PMT11(data, offset, actualSize)
+			if err != nil {
+				return nil, seq, fmt.Errorf("invalid J36 PMTv1 at 0x%x: %w", offset, err)
+			}
+			fmt.Printf("Live PMT 1.1 and mirror agree at 0x%x and 0x%x.\n", offset, offset+j36PMTBlock)
+			return parts, seq, nil
+		}
 		if parts := parseMTKPMTPartitions(data, offset, actualSize); len(parts) != 0 {
 			fmt.Printf("Live PMT detected at 0x%x.\n", offset)
 			return parts, seq, nil
-		}
-		if bytes.HasPrefix(data, []byte("1vTP")) || bytes.HasPrefix(data, []byte("PTv1")) {
-			fmt.Printf("PMTv1 signature at 0x%x; entry layout is not yet verified.\n", offset)
 		}
 	}
 

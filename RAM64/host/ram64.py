@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import plistlib
+import re
 import select
 import struct
 import subprocess
@@ -93,11 +94,16 @@ class Serial:
         transport = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(transport)
         self.stream = transport.serial_transport(port, io_timeout=5)
-        self.read, self.write = self.stream.__enter__()
-        if os.name == "posix":
+        if os.name != "posix":
+            self.read, self.write = self.stream.__enter__()
+        else:
             # The shared transport sets raw mode and restores the port on
             # close. A physical UART bridge also needs the UART0 baud rate.
             import termios
+            try:
+                self.read, self.write = self.stream.__enter__()
+            except termios.error as exc:
+                raise OSError("cannot open serial port") from exc
             try:
                 fd = os.open(port,os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY)
                 try:
@@ -351,19 +357,62 @@ def solve(nodes, op, left, right, m, n, k=0, progress=None, cancelled=None):
     return decode(result), counts
 
 
+def usb_callouts(registry):
+    # The private test PIDs are shared. Require the RAM64 product too.
+    # Each USB device has its own serial service under its data interface.
+    for device in registry:
+        if (device.get("USB Product Name") != "RAM64" or
+                device.get("idVendor") != 0x1209 or device.get("idProduct") not in (1,2,3)):
+            continue
+        pending = [device]
+        while pending:
+            node = pending.pop()
+            port = node.get("IOCalloutDevice","")
+            if port.startswith("/dev/cu."):
+                yield port
+            pending.extend(node.get("IORegistryEntryChildren",[]))
+
+
+def linux_acm_ports(root=Path("/sys/class/tty")):
+    # Identical boards can share a by-id symlink. Enumerate every tty.
+    for tty in root.glob("ttyACM*"):
+        try:
+            for parent in tty.resolve(strict=True).parents:
+                if not (parent/"idVendor").is_file():
+                    continue
+                if ((parent/"idVendor").read_text().strip()=="1209" and
+                        (parent/"idProduct").read_text().strip() in ("0001","0002","0003") and
+                        (parent/"product").read_text().strip()=="RAM64"):
+                    yield "/dev/"+tty.name
+                break
+        except OSError:
+            continue  # disconnected mid-scan
+
+
 def serial_ports(patterns):
-    """Only dedicated RAM64 bridges, or ports explicitly selected by the user."""
+    """Only dedicated RAM64 devices, or ports explicitly selected by the user."""
     paths = {p for pattern in patterns for p in glob.glob(pattern)}
     if sys.platform == "darwin":
         # macOS names CDC ports cu.usbmodem* independently of the product.
         data = subprocess.check_output(["ioreg","-a","-r","-l","-n","RAM64"],timeout=3)
-        pending = plistlib.loads(data) if data.strip() else []
-        while pending:
-            node = pending.pop()
-            if "IOCalloutDevice" in node:
-                paths.add(node["IOCalloutDevice"])
-            pending.extend(node.get("IORegistryEntryChildren",[]))
+        if data.strip():
+            paths.update(usb_callouts(plistlib.loads(data)))
+    elif sys.platform.startswith("linux"):
+        paths.update(linux_acm_ports())
     return {os.path.realpath(p):p for p in sorted(paths)}
+
+
+def boot_ports(tree):
+    """Read only the macOS USB tree. Never open a bootloader's serial port."""
+    names = {(0x0e8d,3):"MediaTek download mode", (0x0e8d,0x2000):"MediaTek preloader",
+             (0x05c6,0x9008):"Qualcomm download mode"}
+    for block in tree.split("+-o "):
+        entry = re.match(r".+?@([0-9a-f]+) +<class IOUSBHostDevice, id (0x[0-9a-f]+),",block)
+        if entry:
+            props = dict(re.findall(r'"(idVendor|idProduct)" = (\d+)',block))
+            ids = int(props.get("idVendor",0)), int(props.get("idProduct",0))
+            if ids in names:
+                yield names[ids],entry[1],entry[2]
 
 
 class Fleet:
@@ -375,6 +424,28 @@ class Fleet:
         self.stop = threading.Event()
         self.thread = None
         self.lock = threading.Lock()
+        self.boots = {}
+        self.recent = []
+
+    def observe_boots(self):
+        if self.mode != "usb" or sys.platform != "darwin":
+            return
+        try:
+            tree = subprocess.check_output(["ioreg","-p","IOUSB","-w0","-l"],
+                                           text=True,errors="replace",timeout=2)
+        except (OSError,subprocess.SubprocessError):
+            self.recent = []
+            return
+        now = time.monotonic()
+        for item in boot_ports(tree):
+            self.boots[item] = now
+        self.boots = {key:t for key,t in self.boots.items() if now-t < 60}
+        # Count distinct registry entries, never repeated samples of one port.
+        counts = {}
+        for name,port,_ in self.boots:
+            counts[name,port] = counts.get((name,port),0)+1
+        self.recent = [dict(name=name,port=port,count=count)
+                       for (name,port),count in counts.items()]
 
     def targets(self):
         if self.mode != "usb":
@@ -426,7 +497,9 @@ class Fleet:
     def __enter__(self):
         def watch():
             while not self.stop.wait(2):
+                self.observe_boots()
                 self.refresh()
+        self.observe_boots()
         self.refresh()
         self.thread = threading.Thread(target=watch,daemon=True)
         self.thread.start()

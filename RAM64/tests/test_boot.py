@@ -18,22 +18,28 @@ from ram64 import BOARDS, CHUNK, DIM, HEADER, MAGIC, OUT
 @unittest.skipUnless(shutil.which("qemu-system-arm"),"QEMU unavailable")
 class ColdBoot(unittest.TestCase):
     folder = OUT
-    def boot(self, payload, board, words, expected, uart):
+    def boot(self, payload, board, words, expected, uart, display=None):
         # QEMU virt starts RAM at 0x40000000. Use only a private mapped
         # backing file to observe the actual first entry in the packed code.
         with tempfile.TemporaryDirectory(prefix="ram64-boot-") as directory:
             tmp = Path(directory)
             (tmp/"payload").write_bytes(payload)
             with (tmp/"memory").open("w+b") as file:
-                file.truncate(64<<20)
+                # Map the real Pixi handoff and reserved splash addresses.
+                size = 1104 if display else 64
+                entry = 0x80008000 if display else 0x40410000
+                file.truncate(size<<20)
                 with mmap.mmap(file.fileno(),0,access=mmap.ACCESS_READ) as mem:
-                    args = ["qemu-system-arm","-M","virt,memory-backend=ram","-m","64M",
-                            "-object","memory-backend-file,id=ram,mem-path=memory,size=64M,share=on",
+                    args = ["qemu-system-arm","-M","virt,memory-backend=ram","-m",f"{size}M",
+                            "-object",f"memory-backend-file,id=ram,mem-path=memory,size={size}M,share=on",
                             "-cpu","cortex-a15","-display","none","-monitor","none","-serial","none",
-                            "-device","loader,file=payload,addr=0x40410000,force-raw=on,cpu-num=0"]
+                            "-device",f"loader,file=payload,addr={entry:#x},force-raw=on,cpu-num=0"]
+                    if display:
+                        (tmp/"frame").write_bytes(display[0])
+                        args += ["-device","loader,file=frame,addr=0x83000000,force-raw=on"]
                     guest = subprocess.Popen(args,cwd=tmp,stderr=subprocess.PIPE)
                     try:
-                        at = 0x420000
+                        at = entry-0x40000000+65536
                         deadline = time.monotonic()+6
                         while mem[at] != 1:
                             if guest.poll() is not None:
@@ -52,6 +58,16 @@ class ColdBoot(unittest.TestCase):
                             self.assertEqual(message[-8:],bytes(8))
                         values = [x for row in expected for x in row]
                         self.assertEqual(list(struct.unpack_from(f"<{len(values)}f",mem,at+16512)),values)
+                        if display:
+                            # The physical USB path starts after READY. QEMU virt
+                            # has no Qualcomm clock controller, so the first
+                            # indicator must latch and stay at USB 01.
+                            while True:
+                                frame = mem[0x43000000:0x43000000+len(display[1])]
+                                if frame == display[1] or time.monotonic()>=deadline:
+                                    break
+                                time.sleep(.01)
+                            self.assertEqual(hashlib.sha256(frame).digest(),hashlib.sha256(display[1]).digest())
                     finally:
                         guest.terminate()
                         guest.wait(timeout=3)
@@ -96,7 +112,27 @@ class ColdBoot(unittest.TestCase):
                 self.assertEqual(part,(folder/"worker.bin").read_bytes())
                 self.assertEqual(hashlib.sha256(part).hexdigest(),info["sha256"])
                 self.assertEqual(struct.unpack_from("<3I",part,36),(0x016f2818,0,len(part)))
-                self.boot(part,i,info["ram_bytes"]//4,info["expected"],info["entry"]=="uart0")
+                args = (part,i,info["ram_bytes"]//4,info["expected"],info["entry"]=="uart0")
+                self.boot(*args)
+                prior = OUT.parent/"package/arm/alcatel-pixi7/splash.img"
+                if i == 2 and prior.exists():
+                    pixels = prior.read_bytes()[512:512+600*1024*3]
+                    splash = (folder/"splash.img").read_bytes()
+                    self.assertEqual(hashlib.sha256(splash).hexdigest(),info["splash_sha256"])
+                    self.assertEqual(splash[:16],struct.pack("<8sII",b"SPLASH!!",600,1024))
+                    self.assertEqual(len(splash),512+600*1024*3)
+                    self.assertEqual(splash[512+3*(512*600+300):][:3],bytes.fromhex("c8ef5a"))
+                    expected = splash[512:]
+                    if info["entry"]=="usb-cdc":
+                        self.assertEqual(subprocess.check_output([folder/"render","0"]),expected)
+                        marked = subprocess.check_output([folder/"render","1"])
+                        self.assertNotEqual(marked,expected)
+                        self.boot(*args,display=(expected,marked))
+                        expected = marked
+                    if zlib.crc32(pixels) == info["prior_splash_crc"]:
+                        self.boot(*args,display=(pixels,expected))
+                    other = bytes([pixels[0]^1])+pixels[1:]
+                    self.boot(*args,display=(other,other))
 
 
 if __name__ == "__main__":

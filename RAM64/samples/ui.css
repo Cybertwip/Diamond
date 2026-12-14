@@ -30,6 +30,8 @@ h1{font-size:25px;letter-spacing:-.95px;font-weight:660}
 #capacity b{color:var(--ink);font-weight:620}
 #capacity i{display:block;height:3px;width:3px;border-radius:50%;background:#899d94;margin:0 5px}
 #nodes{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+@media(min-width:761px){#nodes:has(.card:nth-child(4)){grid-template-columns:repeat(2,1fr)}}
+@media(min-width:1160px){#nodes:has(.card:nth-child(4)){grid-template-columns:repeat(4,1fr);gap:12px}#nodes:has(.card:nth-child(4)) .card{padding:17px 14px}#nodes:has(.card:nth-child(4)) .reading{gap:4px;flex-wrap:wrap}}
 .panel,.card{min-width:0;background:white;border:1px solid var(--line);box-shadow:0 2px 3px #102b2004;border-radius:16px}
 .card{padding:19px 21px 17px}
 .top{gap:12px}
@@ -50,6 +52,7 @@ h1{font-size:25px;letter-spacing:-.95px;font-weight:660}
 .dim{font-size:12px}
 .empty{grid-column:1/-1;text-align:center;padding:37px;color:var(--muted);line-height:1.8}
 .empty strong{display:block;color:var(--ink);font-size:16px}
+#bootPorts{margin:12px 0;line-height:1.6}
 #notice{color:#8b4619;background:#fff4db;border-radius:8px;padding:12px 15px;margin-top:14px}
 .workbench{display:grid;grid-template-columns: .9fr 1.36fr;gap:18px;margin:19px 0}
 .job,.result{padding:22px 25px;display:flex;flex-direction:column}

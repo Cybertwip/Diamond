@@ -11,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zlib
 
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parent
@@ -112,6 +113,23 @@ def boot_job(path, out):
     return expected
 
 
+def pixi_display(out, package):
+    splash = module(PIXI/"splash.py")
+    source = package/"splash.img"
+    # Raw builds can run without the reference package. This CRC is for
+    # the captured local Diamond ARM32 splash pixel bytes, excluding header.
+    crc = 0xbf45396b
+    if source.is_file():
+        original = source.read_bytes()
+        splash.inspect_splash(original)
+        crc = zlib.crc32(original[splash.HEADER_BYTES:splash.IMAGE_BYTES])
+    run(os.getenv("CC","cc"),"-std=c11","-O2","pixi_display.c","-o",out/"render")
+    bgr = subprocess.check_output([out/"render"])
+    image = splash.build_splash(splash.rgb_to_bgr(bgr))
+    (out/"splash.img").write_bytes(image)
+    return crc,zlib.crc32(bgr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pack", action="store_true", help="also package offline Android boot.img files")
@@ -119,11 +137,13 @@ def main():
     parser.add_argument("--native-only", action="store_true")
     parser.add_argument("--j36-uart", action="store_true",
                         help="start J36 on the dedicated UART0 instead of the mailbox")
-    parser.add_argument("--release",action="store_true",help="separate flash images, with J36 UART enabled")
+    parser.add_argument("--release",action="store_true",help="separate USB CDC flash images")
     parser.add_argument("--job",type=Path,default=BASE/"samples/boot-job.json")
     args = parser.parse_args()
     if args.release:
-        args.pack = args.j36_uart = True
+        args.pack = True
+        if args.j36_uart:
+            parser.error('--release uses USB on J36, omit --j36-uart')
     target = OUT/"flash" if args.release else OUT
     if args.native_only and (args.pack or args.j36_uart):
         parser.error("--pack and --j36-uart require ARM targets")
@@ -133,7 +153,7 @@ def main():
             parser.error(f"install {SYS[0]} or select --native-only")
         if not args.release:
             run(*SYS, "-DBOARD=0", "-DPOOL_MIB=1", "-Tmonitor.ld", "monitor.c",
-            "-o", OUT/"monitor.elf")
+                "-o", OUT/"monitor.elf")
             raw(OUT/"monitor.elf")
     for i,(name,folder,mib) in enumerate(zip(BOARDS,(J36,PIXI,J13),(24,12,12)),1):
         model = json.loads((folder/"device.json").read_text())
@@ -144,13 +164,21 @@ def main():
         flags = [f"-DBOARD={i}",f"-DPOOL_MIB={mib}"]
         if not args.release:
             run(os.getenv("CC","cc"),"-std=gnu11","-O3","-Wall","-Wextra","-Werror",
-            *flags,"worker.c","stdio.c","-lm","-o", out/"native")
+                *flags,"worker.c","stdio.c","-lm","-o", out/"native")
         if args.native_only:
             continue
         expected = boot_job(args.job,out)
         elf = out/"worker.elf"
         flash = ROOT/"MVII/flash"
         extra = ["-I",flash,flash/"mt6592_uart.c"] if i == 1 else []
+        if i == 2:
+            crc,own_crc = pixi_display(out,args.pixi_boot.parent)
+            extra = ["pixi_display.c",f"-DPIXI_SPLASH_CRC={crc}u",f"-DPIXI_RAM64_CRC={own_crc}u"]
+        if args.release:
+            controller = ("mt6592","msm8916","gs702c")[i-1]
+            extra.extend(["-DUSB_DEVICE=1","-mno-unaligned-access","usb.c","usb_"+controller+".c"])
+            if i == 1:
+                extra.extend([flash/"mt6592_pwrap.c",ROOT/"MVII/lk/park_charge.c"])
         uart = args.j36_uart and i == 1
         if uart:
             extra.append("-DDEFAULT_UART=1")
@@ -162,8 +190,11 @@ def main():
         if struct.unpack_from("<III",payload,36) != (0x016f2818,0,len(payload)):
             raise ValueError("bad ARM payload length")
         report = dict(expected=expected,name=name,id=i,load=start,mailbox=start+65536,ram_bytes=mib<<20,
-                      entry="uart0" if uart else "mailbox",hardware_verified=False,
+                      entry="usb-cdc" if args.release else "uart0" if uart else "mailbox",hardware_verified=False,
                       bytes=len(payload),sha256=hashlib.sha256(payload).hexdigest())
+        if i == 2:
+            report["splash_sha256"] = hashlib.sha256((out/"splash.img").read_bytes()).hexdigest()
+            report["prior_splash_crc"] = crc
         if args.pack:
             report["boot_sha256"] = pack(out,i,start,args.pixi_boot)
         (out/"image.json").write_text(json.dumps(report,indent=2)+"\n")

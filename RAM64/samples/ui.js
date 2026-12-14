@@ -84,10 +84,11 @@ function renderNodes(nodes) {
   el("status").classList.toggle("off", !nodes.length);
   el("nodes").replaceChildren();
   if (!nodes.length) {
-    el("nodes").innerHTML = '<div class="panel empty"><strong>Waiting for workers</strong>Connect a RAM64 serial bridge. This list updates automatically.</div>';
+    el("nodes").innerHTML = '<div class="panel empty"><strong>Waiting for workers</strong>Connect a board running the USB build of RAM64 with a data cable. This list updates automatically.</div>';
   }
   for (const node of nodes) {
-    const [color, tint, icon] = styles[node.board-1];
+    const [base, light, icon] = styles[node.board-1];
+    const [color, tint] = node.slot === 2 ? ["#8354c4","#f1ebfc"] : [base, light];
     devices.set(node.key, {name:node.name,color});
     const card = document.createElement("article");
     card.className = "card";
@@ -101,7 +102,7 @@ function renderNodes(nodes) {
       '<div class="load">Load<div class="meter"><i style="width:'+node.load+'%"></i></div><b>'+node.load+'%</b></div>'+
       '<div class="reading"><b>'+(node.rate?fmt(node.rate):'—')+'</b><span class="dim">'+node.unit+'</span>'+
       '<div class="spacer"></div><b>'+node.solved.toLocaleString("en-US")+'</b><span class="dim">tiles solved</span></div>';
-    card.title = bytes(node.working)+" in use by solver · "+bytes(node.storage)+" spill";
+    card.title = (node.slot ? node.key+"\n" : "")+bytes(node.working)+" in use by solver · "+bytes(node.storage)+" spill";
     el("nodes").append(card);
   }
 }
@@ -200,6 +201,10 @@ async function poll() {
       renderResult();
     }
     state = incoming;
+    const ports = state.recent || [];
+    el("bootPorts").hidden = !ports.length;
+    el("bootPorts").textContent = "Seen in the last minute · "+ports.map(p =>
+      p.name+" @ "+p.port+(p.count>1 ? " ("+p.count+" connections)" : "")).join(" · ");
     renderNodes(state.nodes);
     renderRuns(state.history);
     const button = el("run");
@@ -211,6 +216,7 @@ async function poll() {
     notice(inputError || state.error || (state.unavailable ? "Some workers did not respond. Retrying…" : ""));
   } catch (e) {
     state = null;
+    el("bootPorts").hidden = true;
     el("mode").textContent = "Disconnected";
     el("mode").classList.remove("connected");
     el("run").disabled = true;

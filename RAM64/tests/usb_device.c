@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+// Hosted endpoint harness. Use the production CDC and frame handlers.
+#include <assert.h>
+#include <string.h>
+#include <unistd.h>
+#include "usb.h"
+#include "power.h"
+
+static struct worker worker;
+static struct usb u;
+
+#if BOARD == 1
+static int kicks;
+void lk_park_charger_service(void) { kicks++; }
+static void test_service(void) {
+    service_power(&worker); // before handoff: no MMIO and no service
+    assert(kicks==0);
+    uint32_t start=UINT32_MAX-5000000u;
+    worker.charger_ticks=start;
+    service_at(&worker,start+12999999u);
+    assert(kicks==0);
+    service_at(&worker,start+13000000u);
+    service_at(&worker,start+13000001u);
+    assert(kicks==1);
+    service_at(&worker,start+26000000u);
+    assert(kicks==2);
+}
+#endif
+
+static int setup(unsigned request, unsigned value, unsigned index, unsigned length) {
+    const uint8_t s[] = {request>>8,request,value,value>>8,index,index>>8,length,length>>8};
+    return usb_setup(&u,s);
+}
+
+static void enumerate(unsigned high) {
+    usb_reset(&u,&worker,high);
+    const uint8_t *p = u.control;
+    assert(!u.address && !u.configured && !u.rx && !u.remaining && !u.zlp);
+    assert(usb_receive(&u,p,1)<0);
+    assert(setup(0x8006,0x100,0,8)==8 && p[7]==64);
+    assert(setup(0x0005,9,0,0)==0 && u.address==9);
+    assert(setup(0x8006,0x100,0,64)==18 && p[8]==9 && p[9]==0x12);
+    assert(p[10]==BOARD && p[11]==0 && !p[16]);
+    assert(setup(0x8006,0x600,0,10)==10);
+    assert(setup(0x8006,0x302,0x409,255)==12);
+    assert(!memcmp(p+2,"R\0A\0M\0" "6\0" "4\0",10));
+    assert(setup(0x8006,0x303,0x409,255)==USB_STALL);
+    assert(setup(0x8006,0x200,0,9)==9 && p[2]==75);
+    assert(p[7]==(BOARD==1 ? 0x80 : 0xc0) && p[8]==(BOARD==1 ? 250 : 1));
+    assert(setup(0x8000,0,0,2)==2 && p[0]==(BOARD!=1));
+    for (unsigned other=0;other<=1;other++) {
+        unsigned kind=other ? 7 : 2;
+        assert(setup(0x8006,kind<<8,0,255)==75 && p[1]==kind);
+        unsigned mps=(high!=other) ? 512 : 64;
+        assert(p[63]==1 && p[70]==0x81);
+        assert(p[65]+256u*p[66]==mps && p[72]+256u*p[73]==mps);
+    }
+    assert(setup(0x0009,2,0,0)==USB_STALL);
+    assert(setup(0x0009,1,0,0)==0 && u.configured);
+    assert(setup(0x2120,0,0,6)==USB_STALL);
+    assert(setup(0x2120,0,0,7)==USB_LINE);
+    const uint8_t line[]={0x80,0x25,0,0,0,0,8};
+    assert(usb_line(&u,line,6)==USB_STALL);
+    assert(usb_line(&u,line,7)==0 && setup(0xa121,0,0,7)==7 && !memcmp(p,line,7));
+    assert(setup(0x2122,3,0,0)==0 && u.lines==3);
+}
+
+static void test_packets(void) {
+    enumerate(0);
+    const uint8_t partial[]={'x','R','R','6','M','1',0};
+    assert(usb_receive(&u,partial,sizeof partial)==0 && u.rx==5);
+    assert(!setup(0x0201,0,0x81,0) && !u.rx);
+    struct header h={.magic=MAGIC,.count=CHUNK+1};
+    assert(usb_receive(&u,(uint8_t *)&h,sizeof h)<0 && !u.rx);
+    h.count=0;
+    const uint8_t *bytes=(uint8_t *)&h;
+    for (unsigned i=0;i<sizeof h;i++)
+        assert(usb_receive(&u,bytes+i,1)==(i==sizeof h-1));
+    assert(worker.frame.h.a==BAD_CRC && usb_receive(&u,bytes,1)<0);
+    uint8_t data[USB_MPS];
+    assert(usb_transmit(&u,data)==(int)sizeof h && usb_transmit(&u,data)<0);
+    assert(usb_receive(&u,partial,sizeof partial)==0);
+    assert(!setup(0x0009,0,0,0) && !u.rx && !u.configured);
+    enumerate(1);
+    assert(usb_receive(&u,partial,sizeof partial)==0);
+}
+
+int main(int argc,char **argv) {
+#if BOARD == 1
+    test_service();
+#endif
+    configure(&worker,NULL);
+    test_packets();
+    enumerate(argc==2 && !strcmp(argv[1],"hs"));
+    uint8_t data[USB_MPS];
+    for (;;) {
+        ssize_t n=read(0,data,u.packet);
+        if (n<=0) return n<0;
+        if (usb_receive(&u,data,n)!=1) continue;
+        unsigned size=u.remaining, sent=0, zero=0;
+        while ((n=usb_transmit(&u,data))>=0) {
+            if (!n) zero++;
+            sent+=n;
+            for (ssize_t i=0;i<n;) {
+                ssize_t wrote=write(1,data+i,n-i);
+                assert(wrote>0);
+                i+=wrote;
+            }
+        }
+        assert(sent==size && zero==(size%u.packet==0));
+    }
+}

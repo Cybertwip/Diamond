@@ -82,14 +82,24 @@ class Solver:
         self.answer = None
         self.thread = None
         self.counter = 0
+        self.ports = {}
 
     def state(self):
         nodes = self.fleet.snapshot()
         with self.lock:
             records = [node.stats() for node in nodes]
+            for record in records:
+                if record["transport"] == "serial":
+                    # Keep numbers stable across unplug/replug on the same port.
+                    ports = self.ports.setdefault(record["board"], {})
+                    slot = ports.setdefault(record["key"], len(ports)+1)
+                    record["slot"] = slot
+                    if record["board"] == 1 or slot > 1:
+                        record["name"] += f" · {slot}"
+            records.sort(key=lambda r: (r["board"], r.get("slot",0)))
             return dict(nodes=records, mode=self.fleet.mode, running=self.running,
                         progress=self.progress, history=list(self.history), error=self.error,
-                        unavailable=len(self.fleet.notes), operations=MATH)
+                        unavailable=len(self.fleet.notes), operations=MATH, recent=self.fleet.recent)
 
     def start(self,body):
         if not isinstance(body,dict) or type(body.get("repeat",False)) is not bool:

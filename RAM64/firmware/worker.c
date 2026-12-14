@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #include "worker.h"
+#include "power.h"
 
 // IEEE CRC-32, same convention as Python zlib.crc32. No tables in writable RAM.
 static uint32_t checksum(struct frame *f) {
@@ -25,7 +26,10 @@ void configure(struct worker *w, const struct resources *r) {
         r->ram_words <= (UINTPTR_MAX - (uintptr_t)w->ram) / sizeof(float))
         w->words = r->ram_words;
     volatile float *pool = w->ram;
-    for (uint32_t i = 0; i < w->words; ++i) pool[i] = 0;
+    for (uint32_t i = 0; i < w->words; ++i) {
+        if (!(i & 16383)) service_power(w);
+        pool[i] = 0;
+    }
 #endif
     if (r && r->available && r->reserve && r->io) {
         uint64_t bytes = r->available() & ~4095ull;
@@ -95,6 +99,7 @@ enum status compute_job(struct worker *w) {
     const float *a = w->ram + h->a, *b = w->ram + h->b;
     float *restrict c = w->ram + h->out;
     for (unsigned i = 0; i < m; ++i, c += n) {
+        service_power(w);
         if (op == MATMUL) {
             for (unsigned j = 0; j < n; ++j) c[j] = 0.f;
             for (unsigned p = 0; p < k; ++p) {
@@ -130,7 +135,11 @@ static enum status dispatch(struct worker *w, unsigned *reply) {
     switch (h->op) {
     case HELLO: {
         uint64_t bytes = w->storage;
-        __builtin_memcpy(f->data, &bytes, sizeof bytes);
+        uint8_t *out = (uint8_t *)f->data;
+        for (unsigned i=0;i<sizeof bytes;i++) {
+            out[i] = (uint8_t)bytes;
+            bytes >>= 8;
+        }
         *reply = 2;
         return OK;
     }
@@ -154,7 +163,10 @@ static enum status dispatch(struct worker *w, unsigned *reply) {
         return OK;
     case ZERO:
         if (!fits(w,h->a, h->n)) return BAD_RANGE;
-        for (unsigned i = 0; i < h->n; ++i) w->ram[h->a+i] = 0.f;
+        for (unsigned i = 0; i < h->n; ++i) {
+            if (!(i & 16383)) service_power(w);
+            w->ram[h->a+i] = 0.f;
+        }
         return OK;
     default: return compute_job(w);
     }

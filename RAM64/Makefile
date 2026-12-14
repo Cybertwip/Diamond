@@ -22,6 +22,9 @@ serial:
 release:
 	$(PYTHON) build.py --release
 	$(PYTHON) tests/test_boot.py
+	$(PYTHON) -m unittest discover -s tests -p test_flash.py
+	$(PYTHON) -m unittest discover -s tests -p test_usb.py
 	$(PYTHON) flash.py j36-ultra
 	$(PYTHON) flash.py alcatel-pixi7
 	$(PYTHON) flash.py joinet-j13
+	cd .. && ./flash alcatel-pixi7 splash --image build/ram64/flash/alcatel-pixi7/splash.img --reboot --dry-run

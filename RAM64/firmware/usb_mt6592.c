@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// J36 Ultra OTG port, peripheral only. Board sequence adapted from
+// device/j36-ultra/linux/j36_mt6592_usb_phy.c and the J36 MUSB patches.
+#include "usb.h"
+#include "power.h"
+
+#define REG32(a) (*(volatile uint32_t *)(uintptr_t)(a))
+#define PHY(a) (*(volatile uint8_t *)(0x11210800u+(a)))
+#define MAC8(a) (*(volatile uint8_t *)(0x11200000u+(a)))
+#define MAC16(a) (*(volatile uint16_t *)(0x11200000u+(a)))
+#define INDEX MAC8(0x0e)
+#define POWER MAC8(1)
+#define CSR0 MAC16(0x12)
+#define TXCSR MAC16(0x12)
+#define RXCSR MAC16(0x16)
+#define COUNT MAC16(0x18)
+#define FIFO(ep) MAC8(0x20u+4u*(ep))
+
+static void delay(unsigned us) {
+    // APXGPT4 is already running at 13 MHz in MVII LK.
+    uint32_t start = REG32(0x10008048);
+    for (unsigned limit=us*256+1000;limit;--limit)
+        if (REG32(0x10008048)-start >= us*13) break;
+}
+
+static int phy_on(void) {
+    // A gated MT6592 MAC can stall the APB. Do not probe before ungating.
+    REG32(0x10209220) |= 1u<<26;
+    REG32(0x10003010) = 3u<<17;
+    delay(80);
+    if (REG32(0x10003018) & (3u<<17)) return -1;
+    PHY(0x1d) &= ~0x10;
+    PHY(0x6b) &= ~4;
+    PHY(0x6e) &= ~1;
+    PHY(0x68) &= ~0xf4;
+    PHY(0x69) &= ~0x3c;
+    PHY(0x6a) &= ~0xbe;
+    PHY(0x1a) &= ~0x80;
+    PHY(0x22) &= ~3;
+    PHY(6) = (PHY(6)&7) | 0x68;
+    PHY(0x1a) |= 0x10;
+    delay(800);
+    PHY(0) |= 0x20;
+    PHY(0x68) |= 8;
+    PHY(0x6a) &= ~4;
+    delay(800);
+    PHY(0x6c) = (PHY(0x6c)&~0x10) | 0x2e;
+    PHY(0x6d) |= 0x3e;
+    delay(51000);
+
+    // Recover HS slew trim from the frequency meter, default 4 on timeout.
+    uint32_t control = REG32(0x11210f00), monitor = REG32(0x11210f10);
+    unsigned trim = PHY(0x15), slew = 4;
+    PHY(0x15) = trim | 128;
+    delay(1);
+    REG32(0x11210f10) = monitor | 256;
+    REG32(0x11210f00) = 1024 | (1u<<24);
+    for (int t=0;t<1000;t++) {
+        if (REG32(0x11210f10)&1) {
+            unsigned count = REG32(0x11210f0c);
+            if (count) {
+                // Nearest integer to 1024*48*28/1000 divided by count.
+                for (slew=0;slew<7 && count<=2752 && count*(2*slew+1)<=2752;slew++) {}
+            }
+            break;
+        }
+        delay(20);
+    }
+    REG32(0x11210f00) = control;
+    REG32(0x11210f10) = monitor;
+    PHY(0x15) = (trim & 15) | (slew<<4);
+    return 0;
+}
+
+static void put(unsigned ep, const uint8_t *src, unsigned n) {
+    while (n--) FIFO(ep) = *src++;
+}
+static void get(unsigned ep, uint8_t *dst, unsigned n) {
+    while (n--) *dst++ = FIFO(ep);
+}
+
+// FIFO addresses are in units of eight bytes. Keep TX/RX disjoint even
+// when a high-speed hub negotiates full speed for this device.
+static void endpoints(unsigned packet) {
+    unsigned size = packet == 512 ? 6 : 3;
+    INDEX = 1;
+    MAC8(0x62) = size;
+    MAC16(0x64) = 8;
+    MAC8(0x63) = size;
+    MAC16(0x66) = 72;
+    MAC16(0x10) = packet;
+    MAC16(0x14) = packet;
+    TXCSR = 0x48; // clear toggle, flush
+    RXCSR = 0x90;
+    INDEX = 2;
+    MAC8(0x62) = 1;
+    MAC16(0x64) = 136;
+    MAC16(0x10) = 16;
+    TXCSR = 0x48;
+    INDEX = 0;
+}
+
+struct ep0 {
+    unsigned pos, left;
+    int address, line;
+};
+
+static void control(struct usb *u, struct ep0 *e, unsigned tx_irq) {
+    INDEX = 0;
+    unsigned csr = CSR0;
+    if (csr & 4) CSR0 = 0; // SENTSTALL
+    if (csr & 16) {
+        CSR0 = 128; // service SETUPEND before reading the replacement setup
+        e->left = e->line = 0;
+        e->address = -1;
+        csr = CSR0;
+    }
+    if (e->address >= 0 && tx_irq) {
+        MAC8(0) = e->address; // SET_ADDRESS status packet has been ACKed
+        e->address = -1;
+    }
+    if (csr & 1) {
+        unsigned n = COUNT & 127;
+        uint8_t setup[8];
+        if (n != (e->line ? 7u : 8u)) {
+            CSR0 = 0x60;
+            e->line = e->left = 0;
+            return;
+        }
+        get(0,setup,n);
+        if (e->line) {
+            e->line = 0;
+            usb_line(u,setup,n);
+            CSR0 = 0x48;
+            return;
+        }
+        u->packet = (POWER&0x10) ? 512 : 64;
+        int result = usb_setup(u,setup);
+        e->left = 0;
+        if (result == USB_STALL) { CSR0 = 0x60; return; }
+        if (result == USB_LINE) { e->line = 1; CSR0 = 0x40; return; }
+        if (!result) {
+            if (!setup[0] && setup[1] == 5) e->address = u->address;
+            if ((!setup[0] && setup[1] == 9) || (setup[0] == 2 && setup[1] == 1))
+                endpoints(u->packet);
+            CSR0 = 0x48; // service RX, DATAEND
+            return;
+        }
+        e->pos = 0;
+        e->left = result;
+        CSR0 = 0x40;
+    }
+    if (e->left && !(CSR0&2)) {
+        unsigned n = e->left > USB_EP0 ? USB_EP0 : e->left;
+        put(0,u->control+e->pos,n);
+        e->pos += n;
+        e->left -= n;
+        CSR0 = e->left ? 2 : 10;
+    }
+}
+
+void usb_device(struct worker *w) {
+    if (phy_on()) return;
+    POWER = 0;
+    delay(10000);
+    MAC8(0x60) &= ~3; // never request a host session or source VBUS
+    MAC16(0x82) = MAC16(0x86) = 0;
+    REG32(0x112000a4) = 0; // polled, no interrupts routed to GIC
+    MAC8(0x0f) = 0;
+    MAC8(0) = 0;
+    MAC16(6) = 7;
+    MAC16(8) = 2;
+    MAC8(11) = 0x24;
+    struct usb u;
+    struct ep0 e = {0,0,-1,0};
+    usb_reset(&u,w,0);
+    uint8_t packet[USB_MPS];
+    unsigned notified = 0;
+    POWER = 0x60; // HS enable, soft connect
+    for (;;) {
+        service_power(w);
+        uint8_t events = MAC8(10);
+        uint16_t tx = MAC16(2), rx = MAC16(4);
+        // MTK glue latches endpoint events until acknowledged.
+        if (events) MAC8(10) = events;
+        if (tx) MAC16(2) = tx;
+        if (rx) MAC16(4) = rx;
+        if (events & 0x24) { // bus reset or disconnect
+            usb_reset(&u,w,POWER&0x10);
+            MAC8(0) = 0;
+            e.address = -1;
+            e.left = e.line = notified = 0;
+        }
+        control(&u,&e,tx&1);
+        if (!u.configured) continue;
+        if (!notified) {
+            static const uint8_t carrier[] = {0xa1,0x20,0,0,0,0,2,0,3,0};
+            INDEX = 2;
+            if (!(TXCSR&1)) {
+                put(2,carrier,sizeof carrier);
+                TXCSR = 1;
+                notified = 1;
+            }
+        }
+        INDEX = 1;
+        if (TXCSR&1) continue;
+        int n = usb_transmit(&u,packet);
+        if (n >= 0) {
+            put(1,packet,n);
+            TXCSR = 1;
+        } else if (RXCSR&1) {
+            unsigned count = COUNT;
+            if (count > u.packet) { RXCSR = 16; usb_clear(&u); continue; }
+            get(1,packet,count);
+            RXCSR = 0;
+            usb_receive(&u,packet,count);
+        }
+    }
+}
