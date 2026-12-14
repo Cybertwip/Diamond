@@ -213,11 +213,12 @@ void usb_device(struct worker *w) {
         control(&u,&e,tx&1);
         // Handle EP0 immediately, but leave bulk OUT in the FIFO until
         // there is no unsanitized RAM reachable by a request.
-        if (!w->state && j36_clear_next(w)) {
+        if (w->cleared < w->words && j36_clear_next(w)) {
             __asm__ volatile("dmb sy" ::: "memory");
             w->state = 1;
         }
-        unsigned code = w->hold_status < 0 ? 9 : !u.configured ? stage : w->state ? 0 : 8;
+        int cleared = w->cleared == w->words;
+        unsigned code = w->hold_status < 0 ? 9 : !u.configured ? stage : cleared ? 0 : 8;
         if (shown != code) { j36_step(code); shown = code; }
         if (stage == 5 && !u.configured && retries < 2 &&
             REG32(0x10008048)-started >= 5u * 13000000u) {
@@ -225,8 +226,7 @@ void usb_device(struct worker *w) {
             started = REG32(0x10008048);
             ++retries;
         }
-        if (!u.configured) continue;
-        if (!w->state) continue;
+        if (!u.configured || !cleared) continue;
         if (!notified) {
             static const uint8_t carrier[] = {0xa1,0x20,0,0,0,0,2,0,3,0};
             INDEX = 2;

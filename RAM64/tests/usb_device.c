@@ -10,8 +10,9 @@ static struct worker worker;
 static struct usb u;
 
 #if BOARD == 1
-static int kicks;
+static int kicks, checks;
 void lk_park_charger_service(void) { kicks++; }
+int lk_rtc_ensure_power_hold(void) { return ++checks == 1 ? -1 : 0; }
 static void test_service(void) {
     service_power(&worker); // before handoff: no MMIO and no service
     assert(kicks==0);
@@ -21,9 +22,22 @@ static void test_service(void) {
     assert(kicks==0);
     service_at(&worker,start+13000000u);
     service_at(&worker,start+13000001u);
-    assert(kicks==1);
+    assert(kicks==1 && checks==1 && worker.hold_status==-1);
     service_at(&worker,start+26000000u);
-    assert(kicks==2);
+    assert(kicks==2 && checks==2 && !worker.hold_status);
+
+    // Poison one extra word to verify a short final chunk cannot erase a
+    // neighbouring allocation, and that the startup result is preserved.
+    worker.words=2*CHUNK+7;
+    for (unsigned i=0;i<=worker.words;i++) worker.ram[i]=42;
+    assert(!j36_clear_next(&worker) && worker.cleared==CHUNK);
+    assert(worker.ram[CHUNK]==42);
+    worker.ram[0]=19;
+    assert(!j36_clear_next(&worker) && worker.cleared==2*CHUNK);
+    assert(j36_clear_next(&worker) && worker.cleared==worker.words);
+    assert(j36_clear_next(&worker) && worker.ram[0]==19);
+    for (unsigned i=1;i<worker.words;i++) assert(worker.ram[i]==0);
+    assert(worker.ram[worker.words]==42);
 }
 #endif
 

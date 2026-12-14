@@ -18,28 +18,33 @@ from ram64 import BOARDS, CHUNK, DIM, HEADER, MAGIC, OUT
 @unittest.skipUnless(shutil.which("qemu-system-arm"),"QEMU unavailable")
 class ColdBoot(unittest.TestCase):
     folder = OUT
-    def boot(self, payload, board, words, expected, uart, display=None):
+    def boot(self, payload, board, words, expected, uart, display=None, j36=False):
         # QEMU virt starts RAM at 0x40000000. Use only a private mapped
         # backing file to observe the actual first entry in the packed code.
         with tempfile.TemporaryDirectory(prefix="ram64-boot-") as directory:
             tmp = Path(directory)
             (tmp/"payload").write_bytes(payload)
             with (tmp/"memory").open("w+b") as file:
-                # Map the real Pixi handoff and reserved splash addresses.
-                size = 1104 if display else 64
-                entry = 0x80008000 if display else 0x40410000
+                # Map physical handoff and display addresses as guest RAM.
+                size = 1104 if display or j36 else 64
+                entry = 0x80008000 if display or j36 else 0x40410000
+                at = entry-0x40000000+65536
+                end = at+16512+4*words
                 file.truncate(size<<20)
+                if j36:
+                    file.seek(end-4)
+                    file.write(b"lastSTOP")
+                    file.flush()
                 with mmap.mmap(file.fileno(),0,access=mmap.ACCESS_READ) as mem:
                     args = ["qemu-system-arm","-M","virt,memory-backend=ram","-m",f"{size}M",
                             "-object",f"memory-backend-file,id=ram,mem-path=memory,size={size}M,share=on",
-                            "-cpu","cortex-a15","-display","none","-monitor","none","-serial","none",
+                            "-cpu","cortex-a7" if j36 else "cortex-a15","-display","none","-monitor","none","-serial","none",
                             "-device",f"loader,file=payload,addr={entry:#x},force-raw=on,cpu-num=0"]
                     if display:
                         (tmp/"frame").write_bytes(display[0])
                         args += ["-device","loader,file=frame,addr=0x83000000,force-raw=on"]
                     guest = subprocess.Popen(args,cwd=tmp,stderr=subprocess.PIPE)
                     try:
-                        at = entry-0x40000000+65536
                         deadline = time.monotonic()+6
                         while mem[at] != 1:
                             if guest.poll() is not None:
@@ -58,6 +63,17 @@ class ColdBoot(unittest.TestCase):
                             self.assertEqual(message[-8:],bytes(8))
                         values = [x for row in expected for x in row]
                         self.assertEqual(list(struct.unpack_from(f"<{len(values)}f",mem,at+16512)),values)
+                        if j36:
+                            # QEMU has no MT6592 clock controller. The clock
+                            # failure path must finish clearing RAM and keep
+                            # the diagnostic diamond visible in the mailbox.
+                            self.assertEqual(mem[end-4:end+4],bytes(4)+b"STOP")
+                            base = 0x82700000-0x40000000
+                            def pixel(x,y):
+                                return struct.unpack_from("<I",mem,base+(640*y+x)*4)[0]
+                            self.assertEqual(pixel(320,240),0xff58e0bf)
+                            self.assertEqual(pixel(0,0),0xff0b1918)
+                            self.assertEqual(pixel(266,360),0xff8bf9d7)
                         if display:
                             # The physical USB path starts after READY. QEMU virt
                             # has no Qualcomm clock controller, so the first
@@ -117,6 +133,8 @@ class ColdBoot(unittest.TestCase):
                 self.assertEqual(struct.unpack_from("<3I",part,36),(0x016f2818,0,len(part)))
                 args = (part,i,info["ram_bytes"]//4,info["expected"],info["entry"]=="uart0")
                 self.boot(*args)
+                if i == 1 and info["entry"]=="usb-cdc":
+                    self.boot(*args,j36=True)
                 prior = OUT.parent/"package/arm/alcatel-pixi7/splash.img"
                 if i == 2 and prior.exists():
                     pixels = prior.read_bytes()[512:512+600*1024*3]

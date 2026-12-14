@@ -67,8 +67,6 @@ stream_entry:
     isb
     mov r0, #1
     bl j36_step
-    bl lk_rtc_ensure_power_hold
-    bl lk_park_charger_service
 2:
 #endif
     mrc p15,0,r0,c1,c0,2
