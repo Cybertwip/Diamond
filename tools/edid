@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Inspect EDID files and research external displays on a Mac. Writes default to preview."""
+import argparse
+import ctypes as ct
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+
+
+HEADER = bytes.fromhex("00 ff ff ff ff ff ff 00")
+BLOCK = 128
+VISITOR = ct.CFUNCTYPE(None, ct.c_uint64, ct.c_void_p, ct.c_long, ct.c_uint)
+
+
+def validate(data):
+    if len(data) < BLOCK or len(data) % BLOCK or not data.startswith(HEADER):
+        raise ValueError("expected a binary EDID with a header and whole 128-byte blocks")
+    if data[18] != 1:
+        raise ValueError("only EDID 1.x is supported")
+    if len(data) != BLOCK * (1 + data[126]):
+        raise ValueError(f"extension count {data[126]} disagrees with {len(data)} bytes")
+    for start in range(0, len(data), BLOCK):
+        if sum(data[start:start + BLOCK]) % 256:
+            raise ValueError(f"bad checksum in block {start // BLOCK}")
+
+
+def name_offsets(data):
+    return [i + 5 for i in range(54, 126, 18) if data[i:i + 5] == b"\0\0\0\xfc\0"]
+
+
+def rename(data, name):
+    validate(data)
+    offsets = name_offsets(data)
+    if len(offsets) != 1:
+        raise ValueError("expected exactly one display name descriptor")
+    if not 1 <= len(name) <= 13 or not name.isascii() or not name.isprintable() or not name.strip():
+        raise ValueError("name must be 1 to 13 printable ASCII characters")
+    result = bytearray(data)
+    start = offsets[0]
+    result[start:start + 13] = (name.encode() + b"\n")[:13].ljust(13, b" ")
+    result[127] = -sum(result[:127]) % 256
+    return bytes(result)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def describe(data):
+    validate(data)
+    vendor = int.from_bytes(data[8:10], "big")
+    code = "".join(chr(64 + ((vendor >> shift) & 31)) for shift in (10, 5, 0))
+    product = int.from_bytes(data[10:12], "little")
+    names = [data[i:i + 13].rstrip(b" \n").decode("ascii", "replace") for i in name_offsets(data)]
+    name = ascii(names[0]) if names else "(unnamed)"
+    return (f"{code}{product:04X} {name}  EDID 1.{data[19]}  {len(data)} bytes  "
+            f"{len(data) // BLOCK} checksums OK  sha256={digest(data)}")
+
+
+def save(path, data):
+    # Never truncate a previous capture or follow an existing symlink.
+    with path.open("xb") as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+    if path.read_bytes() != data:
+        raise OSError(f"failed to verify {path}")
+
+
+def check(status, operation):
+    if status:
+        hint = " (IOKit access denied)" if status == 0xe00002e2 else ""
+        raise OSError(f"{operation} failed, IOKit 0x{status:08x}{hint}")
+
+
+def mac_driver():
+    if sys.platform != "darwin":
+        raise ValueError("display access requires macOS with IOKit framebuffer I²C support")
+    # Use the installed SDK for the request layout. No persistent native build.
+    with tempfile.TemporaryDirectory(prefix="diamond-edid-") as tmp:
+        library = Path(tmp) / "ddc.dylib"
+        source = Path(__file__).resolve().with_name("edid_macos.c")
+        subprocess.run(["/usr/bin/clang", "-dynamiclib", "-Wall", "-Wextra", str(source),
+                        "-framework", "IOKit", "-framework", "CoreFoundation",
+                        "-o", str(library)], check=True)
+        lib = ct.CDLL(str(library))
+    for func, args in (
+        (lib.edid_displays, [VISITOR]),
+        (lib.edid_open, [ct.c_uint64, ct.POINTER(ct.c_void_p)]),
+        (lib.edid_close, [ct.c_void_p]),
+        (lib.ddcci_get, [ct.c_void_p, ct.c_ubyte, ct.c_int, ct.c_void_p, ct.POINTER(ct.c_uint32)]),
+        (lib.edid_read, [ct.c_void_p, ct.c_ubyte, ct.c_void_p, ct.c_uint]),
+        (lib.edid_write_byte, [ct.c_void_p, ct.c_ubyte, ct.c_ubyte]),
+    ):
+        func.argtypes = args
+        func.restype = ct.c_uint32
+    return lib
+
+
+def displays(lib):
+    found = {}
+
+    @VISITOR
+    def collect(entry, ptr, length, buses):
+        found[entry] = (ct.string_at(ptr, length), buses)
+
+    check(lib.edid_displays(collect), "display enumeration")
+    return found
+
+
+class DDC:
+    def __init__(self, lib, handle):
+        self.lib = lib
+        self.handle = handle
+
+    def read(self, offset, length):
+        buf = ct.create_string_buffer(length)
+        check(self.lib.edid_read(self.handle, offset, buf, length), f"read at 0x{offset:02x}")
+        return buf.raw
+
+    def write_byte(self, offset, value):
+        check(self.lib.edid_write_byte(self.handle, offset, value), f"write at 0x{offset:02x}")
+        time.sleep(0.010)
+
+    def get_vcp(self, code, method):
+        buf = ct.create_string_buffer(11)
+        size = ct.c_uint32()
+        check(self.lib.ddcci_get(self.handle, code, method, buf, ct.byref(size)), "Get VCP")
+        return buf.raw[:size.value]
+
+
+def parse_vcp(code, reply):
+    if reply.startswith(b"\x6e\x80\xbe"):
+        raise ValueError("DDC/CI null reply")
+    if len(reply) != 11 or reply[:3] != b"\x6e\x88\x02" or reply[4] != code:
+        raise ValueError(f"invalid reply ({reply.hex() or 'empty'})")
+    checksum = 0x50
+    for byte in reply:
+        checksum ^= byte
+    if checksum:
+        raise ValueError("bad DDC/CI checksum")
+    if reply[3] == 1:
+        return "unsupported by display"
+    if reply[3]:
+        raise ValueError(f"unexpected DDC/CI result {reply[3]}")
+    current = int.from_bytes(reply[8:10], "big")
+    maximum = int.from_bytes(reply[6:8], "big")
+    if code == 0xd6:
+        mode = {1: "on", 2: "standby", 3: "suspend", 4: "off"}.get(current, "unknown")
+        return f"{mode} (0x{current:02x})"
+    return f"current={current} maximum={maximum}"
+
+
+def status(bus):
+    received = False
+    for code, label in ((0xd6, "Power mode"), (0x10, "Brightness"), (0x6b, "White backlight")):
+        errors = []
+        # Try IOKit's DDC/CI reply, then a fixed-length reply, then a separate read.
+        for method in range(3):
+            time.sleep(0.060)
+            try:
+                value = parse_vcp(code, bus.get_vcp(code, method))
+            except (OSError, ValueError) as exc:
+                errors.append(str(exc))
+            else:
+                received = True
+                break
+        else:
+            value = "unavailable: " + " / ".join(dict.fromkeys(errors))
+        print(f"0x{code:02x}  {label}: {value}", flush=True)
+    if not received:
+        raise SystemExit("No valid DDC/CI feature replies. Panel state unknown.")
+
+
+@contextmanager
+def connect(lib, entry, buses):
+    if buses != 1:
+        raise ValueError(f"need exactly one framebuffer I²C bus, found {buses}")
+    handle = ct.c_void_p()
+    check(lib.edid_open(entry, ct.byref(handle)), "open display I²C bus")
+    try:
+        yield DDC(lib, handle)
+    finally:
+        lib.edid_close(handle)
+
+
+def capture(bus, expected):
+    validate(expected)
+    if len(expected) > 256:
+        raise ValueError("live DDC supports only 128 or 256 bytes (no segment pointer)")
+    data = b"".join(bus.read(i, BLOCK) for i in range(0, len(expected), BLOCK))
+    validate(data)
+    if data != expected:
+        raise ValueError("live DDC differs from expected EDID")
+    return data
+
+
+def write(bus, current, candidate, apply=False, backup=None, expect=None):
+    validate(current)
+    validate(candidate)
+    if len(candidate) != len(current) or len(current) > 256:
+        raise ValueError("replacement must have the same size, up to 256 bytes")
+    if candidate[8:18] != current[8:18]:
+        raise ValueError("manufacturer, product, serial or manufacture date changed")
+    changes = [i for i, value in enumerate(candidate) if value != current[i]]
+    print("Current  ", describe(current))
+    print("Proposed ", describe(candidate))
+    for i in changes:
+        print(f"0x{i:02x}  {current[i]:02x} -> {candidate[i]:02x}")
+    if not changes:
+        print("Already identical. No writes.")
+        return
+    # Check that the adapter supports the one-byte readback used after each write.
+    first = changes[0]
+    if bus.read(first, 1) != current[first:first + 1]:
+        raise ValueError(f"single-byte read failed at 0x{first:02x}")
+    if not apply:
+        print(f"Preview only. {len(changes)} bytes would change.")
+        return
+    if expect != digest(current) or backup is None:
+        raise ValueError("--apply requires --expect matching the current SHA-256 and a new --backup path")
+    save(backup, current)
+    print(f"Verified backup {backup}", flush=True)
+    capture(bus, current)
+    # Ascending addresses leave each block checksum until its data is complete.
+    try:
+        for i in changes:
+            bus.write_byte(i, candidate[i])
+            if bus.read(i, 1) != candidate[i:i + 1]:
+                raise OSError(f"readback mismatch at 0x{i:02x}, possibly write-protected")
+        capture(bus, candidate)
+    except (OSError, ValueError, KeyboardInterrupt) as exc:
+        raise OSError(f"{exc}. Stopped, EDID may be partially written. Backup at {backup}") from exc
+    print("Verified full DDC readback. Reconnect before reading the macOS cache again.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list", help="list external macOS display IDs and cached EDIDs")
+    inspect = commands.add_parser("inspect", help="check a raw binary EDID file")
+    inspect.add_argument("file", type=Path)
+    edit = commands.add_parser("edit", help="write a renamed copy and update its checksum")
+    edit.add_argument("file", type=Path)
+    edit.add_argument("output", type=Path)
+    edit.add_argument("--name", required=True)
+    read = commands.add_parser("read", help="save a live DDC capture to a new file")
+    probe = commands.add_parser("status", help="query DDC/CI power, brightness and backlight (read-only)")
+    program = commands.add_parser("write", allow_abbrev=False,
+                                  help="preview a replacement, or program a byte-addressed EEPROM")
+    for cmd in (read, probe, program):
+        cmd.add_argument("display", type=lambda v: int(v, 0), help="external registry ID from list")
+    read.add_argument("output", type=Path)
+    read.add_argument("--cached", action="store_true", help="save the macOS copy without bus access")
+    program.add_argument("file", type=Path, help="replacement binary EDID")
+    program.add_argument("--apply", action="store_true", help="attempt persistent EEPROM writes")
+    program.add_argument("--expect", help="current EDID SHA-256 from preview")
+    program.add_argument("--backup", type=Path, help="new file for a verified pre-write backup")
+    args = parser.parse_args()
+    try:
+        if args.command in ("inspect", "edit"):
+            data = args.file.read_bytes()
+            if args.command == "edit":
+                data = rename(data, args.name)
+                save(args.output, data)
+            print(describe(data))
+            return
+        lib = mac_driver()
+        found = displays(lib)
+        if args.command == "list":
+            if not found:
+                print("No supported external AppleDisplay with cached EDID found.")
+            for entry, (cached, buses) in found.items():
+                try:
+                    summary = describe(cached)
+                except ValueError as exc:
+                    summary = f"invalid EDID ({exc})"
+                print(f"{entry:#x}  buses={buses}  cached  {summary}")
+            return
+        if args.display not in found:
+            raise ValueError("external display ID not found, run tools/edid list")
+        cached, buses = found[args.display]
+        if args.command == "read" and args.cached:
+            print("Cached", describe(cached))
+            save(args.output, cached)
+            return
+        with connect(lib, args.display, buses) as bus:
+            current = capture(bus, cached)
+            if args.command == "status":
+                print("Live DDC", describe(current), flush=True)
+                status(bus)
+            elif args.command == "read":
+                save(args.output, current)
+                print("Live DDC", describe(current))
+            else:
+                write(bus, current, args.file.read_bytes(), args.apply, args.backup, args.expect)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

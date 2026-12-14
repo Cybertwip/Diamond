@@ -1,0 +1,402 @@
+"""Transport, resident FP32 buffers and a row-parallel inference executor."""
+import array
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+import glob
+import importlib.util
+import math
+import os
+from pathlib import Path
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / "build/ram64"
+BOARDS = ("j36-ultra", "alcatel-pixi7", "joinet-j13")
+NAMES = ("J36 Ultra", "Alcatel Pixi 7", "Joinet J13")
+SOC = ("MT6592", "MSM8916", "ATM702x")
+OPS = ("hello", "put", "get", "zero", "matmul", "add", "mul", "relu",
+       "softmax", "rmsnorm", "silu", "layernorm", "gelu", "save", "load")
+MATH = OPS[4:13]
+MAGIC, HEADER, CHUNK, DIM = 0x314d3652, struct.Struct("<11I"), 4096, 512
+SCRATCH = 3 * DIM * DIM  # first 3 MiB reserved for transient solver tiles
+ERRORS = ("ok", "checksum", "opcode", "length", "bounds", "overlap", "shape", "storage")
+
+
+def encode(values):
+    a = array.array("f", values)
+    if sys.byteorder != "little":
+        a.byteswap()
+    return a.tobytes()
+
+
+def decode(data):
+    a = array.array("f")
+    a.frombytes(data)
+    if sys.byteorder != "little":
+        a.byteswap()
+    return a.tolist()
+
+
+def pack(seq, op, args, data=b""):
+    if len(data) % 4 or len(data) > 4*CHUNK:
+        raise ValueError("invalid payload size")
+    header = HEADER.pack(MAGIC, seq, OPS.index(op), *args, len(data)//4, 0)
+    crc = zlib.crc32(data, zlib.crc32(header))
+    return header[:-4] + struct.pack("<I", crc) + data
+
+
+class Process:
+    """One child per node. Deadlines bound partial frames and unplugged USB."""
+    def __init__(self, command):
+        self.directory = tempfile.TemporaryDirectory(prefix="ram64-")
+        try:
+            self.p = subprocess.Popen(command, cwd=self.directory.name, stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        except Exception:
+            self.directory.cleanup()
+            raise
+        for pipe in (self.p.stdin, self.p.stdout):
+            os.set_blocking(pipe.fileno(), False)
+
+    def read(self, size):
+        if not select.select([self.p.stdout], [], [], 5)[0]:
+            raise TimeoutError("worker read timeout")
+        return os.read(self.p.stdout.fileno(), size)
+
+    def write(self, data):
+        if not select.select([], [self.p.stdin], [], 5)[1]:
+            raise TimeoutError("worker write timeout")
+        return os.write(self.p.stdin.fileno(), data[:16384])
+
+    def close(self):
+        self.p.stdin.close()
+        try:
+            self.p.wait(timeout=.4)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
+        self.p.stdout.close()
+        self.directory.cleanup()
+
+
+class Serial:
+    def __init__(self, port):
+        spec = importlib.util.spec_from_file_location("diamond_serial", ROOT/"tools/diamond-debug.py")
+        transport = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(transport)
+        self.stream = transport.serial_transport(port, io_timeout=4)
+        self.read, self.write = self.stream.__enter__()
+
+    def close(self):
+        self.stream.__exit__(None, None, None)
+
+
+def simulator(board, kind="qemu"):
+    folder = OUT / board
+    if kind == "native":
+        return Process([folder / "native"])
+    image = folder / "worker.bin"
+    if not image.exists() or not (OUT/"monitor.bin").exists():
+        raise FileNotFoundError("Run RAM64/build.py first")
+    return Process(["qemu-system-arm", "-M", "virt", "-m", "64M", "-cpu", "cortex-a15",
+                    "-display", "none", "-monitor", "none", "-serial", "none",
+                    "-semihosting-config", "enable=on,target=native",
+                    "-device", f"loader,file={image},addr=0x40410000,force-raw=on",
+                    "-device", f"loader,file={OUT}/monitor.bin,addr=0x40400000,force-raw=on,cpu-num=0"])
+
+
+class Node:
+    def __init__(self, key, link, transport):
+        self.key, self.link, self.transport = key, link, transport
+        self.lock = threading.RLock()
+        self.seq = self.solved = self.busy = self.rate = self.active_bytes = 0
+        self.unit, self.error = "MFLOP/s", ""
+        self.activity = deque(maxlen=256)
+        try:
+            self.storage, = struct.unpack("<Q", self.request("hello"))
+            if self.board not in (1, 2, 3) or self.words < SCRATCH:
+                raise OSError("unrecognized RAM64 worker")
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        with self.lock:
+            self.link.close()
+
+    def _read(self, size):
+        data = bytearray()
+        while len(data) < size:
+            part = self.link.read(size-len(data))
+            if not part:
+                raise OSError("disconnected")
+            data.extend(part)
+        return bytes(data)
+
+    def request(self, op, a=0, b=0, out=0, m=0, n=0, k=0, data=b""):
+        with self.lock:
+            self.seq = (self.seq + 1) & 0xffffffff
+            packet = memoryview(pack(self.seq, op, (a,b,out,m,n,k), data))
+            while packet:
+                sent = self.link.write(packet)
+                if not sent:
+                    raise OSError("short write")
+                packet = packet[sent:]
+            head = self._read(HEADER.size)
+            magic, seq, code, status, words, board, solved, chunk, dim, count, crc = HEADER.unpack(head)
+            if ((magic,seq,code,chunk,dim) != (MAGIC,self.seq,OPS.index(op),CHUNK,DIM)
+                    or count > CHUNK):
+                raise OSError("unexpected frame")
+            payload = self._read(count*4)
+            if crc != zlib.crc32(payload, zlib.crc32(head[:-4] + bytes(4))):
+                raise OSError("invalid reply checksum")
+            if status:
+                raise ValueError(ERRORS[status] if status < len(ERRORS) else "worker error")
+            expected = 2 if op == "hello" else n if op == "get" else 0
+            if count != expected:
+                raise OSError("short response")
+            self.words, self.board, self.solved = words, board, solved
+            return payload
+
+    def put(self, offset, data):
+        if len(data)%4 or offset < 0 or offset+len(data)//4 > self.words:
+            raise ValueError("invalid RAM write")
+        with self.lock:
+            for pos in range(0,len(data),4*CHUNK):
+                self.request("put",offset+pos//4, data=data[pos:pos+4*CHUNK])
+
+    def get(self, offset, words):
+        if words < 0 or offset < 0 or offset+words > self.words:
+            raise ValueError("invalid RAM read")
+        with self.lock:
+            return b"".join(self.request("get",offset+i,n=min(CHUNK,words-i))
+                            for i in range(0,words,CHUNK))
+
+    def spill(self, op, ram, disk, words):
+        if (op not in ("save","load") or min(ram,disk,words)<0 or
+                disk+words > self.storage//4 or ram+words > self.words):
+            raise ValueError("invalid spill region")
+        self.request(op,ram,disk & 0xffffffff,disk>>32,n=words)
+
+    def stats(self):
+        now = time.monotonic()
+        busy = self.busy
+        intervals = list(self.activity)
+        if busy:
+            intervals.append((busy,now))
+        used = sum(max(0,end-max(start,now-2)) for start,end in intervals)
+        return dict(key=self.key, board=self.board, name=NAMES[self.board-1], soc=SOC[self.board-1],
+                    transport=self.transport, ram=self.words*4, storage=self.storage,
+                    solved=self.solved, load=min(100,round(50*used)), active=bool(busy),
+                    working=self.active_bytes, rate=round(self.rate,2), unit=self.unit)
+
+
+class Memory:
+    """Word-addressed pool striped by node in contiguous RAM then scratch-file spans.
+
+    Keep a fixed membership throughout the lifetime of a buffer. If the link
+    drops, fail the access instead of redirecting a pointer to another node.
+    """
+    def __init__(self, nodes):
+        self.segments = []
+        self.words = self.ram = 0
+        for disk in (False,True):
+            for node in nodes:
+                size = node.storage//4 if disk else node.words-SCRATCH
+                if size:
+                    self.segments.append((self.words,size,node,disk))
+                    self.words += size
+            if not disk:
+                self.ram = self.words
+
+    def _transfer(self, pos, size, data=None):
+        if min(pos,size)<0 or pos+size > self.words:
+            raise ValueError("pool bounds")
+        result, cursor = bytearray(), 0
+        for start, length, node, disk in self.segments:
+            while size and start <= pos < start+length:
+                n = min(size, start+length-pos, CHUNK)
+                addr = 0 if disk else SCRATCH+pos-start
+                with node.lock:
+                    if data is None:
+                        if disk:
+                            node.spill("load",addr,pos-start,n)
+                        result.extend(node.get(addr,n))
+                    else:
+                        node.put(addr,data[cursor:cursor+4*n])
+                        if disk:
+                            node.spill("save",addr,pos-start,n)
+                size -= n
+                pos += n
+                cursor += n*4
+        return bytes(result)
+
+    def read(self, offset, words):
+        return self._transfer(offset,words)
+
+    def write(self, offset, data):
+        if len(data)%4:
+            raise ValueError("use whole words")
+        self._transfer(offset,len(data)//4,data)
+
+
+def solve(nodes, op, left, right, m, n, k=0, progress=None, cancelled=None):
+    """Dense row-major arrays in, row-major FP32 results out. Row tiles are
+    independent. A lost worker's unfinished tile can be recomputed elsewhere."""
+    if op not in MATH or not 1 <= n <= DIM or not 1 <= m <= 4096:
+        raise ValueError("invalid operation or shape")
+    if (op == "matmul" and not 1 <= k <= DIM) or (op != "matmul" and k != 0):
+        raise ValueError("invalid inner dimension")
+    width = k or n
+    if len(left) != m*width or len(right) != (k*n if k else m*n if op in ("add","mul") else 0):
+        raise ValueError("incorrect input length")
+    if not nodes:
+        raise RuntimeError("No workers online")
+    a,b = encode(left),encode(right)
+    result = bytearray(4*m*n)
+    # Seed each participant before letting faster workers drain the queue.
+    step = min(64, math.ceil(m/len(nodes)))
+    tiles = [(i,min(step,m-i)) for i in range(0,m,step)]
+    pending = deque(tiles)
+    team = list(nodes)[:len(tiles)]
+    first = [pending.popleft() for _ in team]
+    guard = threading.Lock()
+    done = 0
+    counts = {}
+    failures = []
+
+    def run(node, tile):
+        nonlocal done
+        with node.lock:
+            cached = False
+            while tile is not None:
+                if cancelled and cancelled():
+                    return
+                i, rows = tile
+                start = node.busy = time.monotonic()
+                node.active_bytes = 4*(rows*(width+n)+(k*n if k else rows*n if b else 0))
+                try:
+                    node.put(0,a[4*i*width:4*(i+rows)*width])
+                    if k and not cached:
+                        node.put(DIM*DIM,b)
+                        cached = True
+                    elif b and not k:
+                        node.put(DIM*DIM,b[4*i*n:4*(i+rows)*n])
+                    node.request(op,0,DIM*DIM,2*DIM*DIM,rows,n,k)
+                    block = node.get(2*DIM*DIM,rows*n)
+                except (OSError,ValueError) as exc:
+                    node.error = str(exc)
+                    with guard:
+                        failures.append(str(exc))
+                        pending.appendleft(tile)
+                    return
+                finally:
+                    end = time.monotonic()
+                    node.activity.append((start,end))
+                    node.busy = node.active_bytes = 0
+                units = rows*n*(2*k if k else 1)
+                node.rate = units / max(end-start,1e-9) / 1e6
+                node.unit = "MFLOP/s" if k else "M elem/s"
+                with guard:
+                    result[4*i*n:4*(i+rows)*n] = block
+                    done += 1
+                    counts[node.key] = counts.get(node.key,0)+1
+                    if progress:
+                        progress(done,len(tiles),node.key)
+                    tile = pending.popleft() if pending else None
+
+    with ThreadPoolExecutor(max_workers=len(team)) as workers:
+        jobs = [workers.submit(run,node,tile) for node,tile in zip(team,first)]
+        for future in jobs:
+            future.result()
+    # A failed node may have been the last one still running.
+    for node in team:
+        if pending and not node.error:
+            run(node,pending.popleft())
+    if cancelled and cancelled():
+        raise InterruptedError("Stopped")
+    if done != len(tiles):
+        raise RuntimeError("Unfinished tiles: " + ", ".join(failures))
+    return decode(result), counts
+
+
+class Fleet:
+    """Discover preprovisioned workers. A failed or busy link cannot block state reads."""
+    def __init__(self, mode="usb", ports=()):
+        self.mode, self.ports = mode, ports
+        self.nodes = {}
+        self.notes = {}
+        self.stop = threading.Event()
+        self.thread = None
+        self.lock = threading.Lock()
+
+    def targets(self):
+        if self.mode != "usb":
+            return {board: (self.mode, lambda b=board: simulator(b,self.mode)) for board in BOARDS}
+        patterns = (*self.ports, "/dev/cu.RAM64*", "/dev/serial/by-id/*RAM64*")
+        ports = {os.path.realpath(p): p for pattern in patterns for p in glob.glob(pattern)}
+        targets = {path: ("serial", lambda p=port: Serial(p)) for path,port in ports.items()}
+        return targets
+
+    def snapshot(self):
+        with self.lock:
+            return list(self.nodes.values())
+
+    def refresh(self):
+        try:
+            targets = self.targets()
+            self.notes.pop("discovery",None)
+        except (OSError,subprocess.SubprocessError) as e:
+            self.notes["discovery"] = str(e)
+            return
+        for key in list(self.notes):
+            if key not in targets:
+                self.notes.pop(key,None)
+        for node in self.snapshot():
+            if not node.lock.acquire(False):
+                continue
+            try:
+                if node.key not in targets or node.error:
+                    raise OSError(node.error or "disconnected")
+                node.request("hello")
+            except (OSError,ValueError) as exc:
+                with self.lock:
+                    self.nodes.pop(node.key,None)
+                node.close()
+                if node.key in targets:
+                    self.notes[node.key] = str(exc)
+            finally:
+                node.lock.release()
+        for key,(kind,create) in targets.items():
+            if self.stop.is_set() or key in self.nodes:
+                continue
+            try:
+                node = Node(key,create(),kind)
+            except (ValueError,OSError,struct.error) as exc:
+                self.notes[key] = str(exc)
+                continue
+            with self.lock:
+                self.nodes[key] = node
+                self.notes.pop(key,None)
+
+    def __enter__(self):
+        def watch():
+            while not self.stop.wait(2):
+                self.refresh()
+        self.refresh()
+        self.thread = threading.Thread(target=watch,daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.stop.set()
+        self.thread.join()
+        for node in self.snapshot():
+            node.close()

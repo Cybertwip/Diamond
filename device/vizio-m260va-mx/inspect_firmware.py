@@ -18,6 +18,7 @@ INPUTS = stock.DEFAULT_INPUT.parent
 UTV_MAGIC = b"BDC\tCDB\t" * 2
 # Only this exact member of Vizio's 2.0.17MG521.zip has a known release label.
 MG521_SHA256 = "1a8255fd6e9451d998ab965b416cfa7d67f92926ddb435ea66c16d9ff7008669"
+TCL_FAMILY = "mt5365_sbtvd_tte_verf_out"
 
 # Match only short identifiers. A memory backup may also contain personal
 # strings such as a serial number. Keep those and general strings out of logs.
@@ -90,6 +91,20 @@ def references(data):
 
 
 def inspect_firm(data):
+    # Reject this foreign target by identity even if its package was renamed.
+    # Its P935 section includes trailing data outside the LZHS member.
+    if data.startswith(TCL_FAMILY.encode() + b"\0", 48):
+        payload = data[stock.HEADER_BYTES:]
+        if (len(payload) < lzhs.HEADER.size or len(payload) % 4 or
+                struct.unpack_from("<4sIII", data) != (b"P935", len(payload), 2, 0x10000) or
+                not data.startswith(b"mtk\0", 32) or not data.startswith(b"IDTV", 80)):
+            raise ValueError("Invalid MT5365 P935 header")
+        if stock.word_sum(payload) != struct.unpack_from("<I", data, 24)[0]:
+            raise ValueError("MT5365 P935 firmware checksum mismatch")
+        end = lzhs.HEADER.size + lzhs.HEADER.unpack_from(payload)[1]
+        decoded = lzhs.decode(payload[:end])
+        return {"format": "P935", "family": TCL_FAMILY, "decoded_bytes": len(decoded),
+                "checksums_verified": ["P935 payload", "firmware LZHS"]}
     decoded = stock.decode_p935(data)
     if decoded[4:4+len(stock.WARM_ID)] == stock.WARM_ID:
         return {"format": "Diamond MT5387 warm P935", "decoded_bytes": len(decoded),
@@ -106,6 +121,8 @@ def inspect_records(data, offset):
     result.update({"format": "TPV component records", "envelope_bytes": offset,
                    "flashable": False, "note": "USB envelope and board compatibility unverified."
                    if offset else "Unwrapped records for offline comparison only."})
+    if offset:
+        result["envelope_sha256"] = hashlib.sha256(data[:offset]).hexdigest()
     for item in result["records"]:
         start = item["payload_offset"]
         end = start + item["payload_bytes"]
@@ -128,6 +145,10 @@ def inspect_records(data, offset):
         project = result["firm"].get("project")
         if not project or loader.get("project") != project:
             raise ValueError("TPV loader and P935 project mismatch")
+    if result.get("firm", {}).get("family") == TCL_FAMILY:
+        result["note"] = "Incompatible MT5365 firmware. The Vizio VA uses MT5387. Do not install."
+    elif result.get("envelope_sha256") == tpv.TCL_ENVELOPE_SHA256:
+        result["note"] = "TCL 32M150 header on different firmware. Do not install."
     return result
 
 
@@ -170,9 +191,11 @@ def inspect_image(path):
                     "version": struct.unpack_from("<I", data, 24)[0], "flashable": False,
                     "note": "Requires a running Diamond loader. Stock Vizio cannot install this file."}
         if data[:4] == b"P935":
+            firm = inspect_firm(data[:])
             return {"file": path.name, "bytes": info.st_size, "sha256": digest,
-                    **inspect_firm(data[:]), "flashable": False,
-                    "note": "Standalone component without a USB envelope."}
+                    **firm, "flashable": False,
+                    "note": "Incompatible MT5365 firmware." if firm.get("family") == TCL_FAMILY
+                    else "Standalone component without a USB envelope."}
         for offset in (0, tpv.ENVELOPE_BYTES):
             if data[offset:offset+4] in (b"cfig", b"load", b"firm", b"pqda"):
                 return {"file": path.name, "bytes": info.st_size, "sha256": digest,

@@ -7,7 +7,7 @@ use std::{
     io,
     os::{
         fd::AsRawFd,
-        raw::{c_char, c_int, c_ulong},
+        raw::{c_char, c_int, c_ulong, c_void},
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
     path::Path,
@@ -21,7 +21,7 @@ extern "C" {
         target: *const c_char,
         kind: *const c_char,
         flags: c_ulong,
-        data: *const c_char,
+        data: *const c_void,
     ) -> c_int;
 }
 
@@ -139,7 +139,7 @@ pub(super) fn mount_library(bytes: u64) -> io::Result<()> {
             c"/storage/SD".as_ptr(),
             c"vfat".as_ptr(),
             1 | 2 | 4 | 8,
-            c"utf8=1,dmask=0022,fmask=0133".as_ptr(),
+            c"utf8=1,dmask=0022,fmask=0133".as_ptr().cast(),
         )
     } != 0
     {

@@ -174,16 +174,21 @@ that the bootloader can use it as a second bank. Nothing is written to
 those blocks or to the backup.
 
 The test decodes the record and compares the recovered program byte for
-byte with the original build. QEMU runs it at `0x10000` in three cases.
+byte with the original build. QEMU runs it at `0x10000` in four cases.
 
 * A test caller uses the entry address in `r0`, as seen in the V2.19
   X935 loader. It checks the original loader's read-only configuration,
   panel and filename helpers, then tests entry into the Linux kernel
   without an active display.
+* With a valid display descriptor but the simulated LVDS power and backlight
+  off, the launcher must leave the pixels and power outputs untouched and
+  reach the kernel with the framebuffer disabled. A dark panel can therefore
+  coexist with successful kernel entry. HDMI identification cannot establish
+  whether the TV accepted a package or reached this point.
 * With simulated panel power and an active 1366 × 768 display, the same
   entry draws the Diamond splash. The test checks the pixels, row padding
   and framebuffer properties passed to Linux. See `startup.ppm` in the
-  reports folder. Both X935 cases stop at the kernel entry point.
+  reports folder. All three X935 cases stop at the kernel entry point.
 * A Diamond caller supplies a simulated display and a RAM window. The
   launcher verifies its embedded CTW and prepares the MT5387 device tree.
   The test copies the X935 simulation's display and reserved memory nodes
@@ -227,19 +232,32 @@ path. No such adapter is bundled or available for this board. The following
 interface belongs to Diamond and has not been tested with TPV tooling.
 
 * `pack REQUEST RECORD OUTPUT` must create the manufacturer's authenticated
-  package for the specified model. The proposed layout supports one exact
-  `firm` record after the 152-byte envelope. It excludes bootloader and
-  picture setting changes. Acceptance of that layout on the TV is unknown.
+  package for the specified model. Diamond accepts a single `firm` record
+  after the 152-byte envelope. It excludes bootloader, storage map and
+  picture setting changes. Acceptance on the TV is unknown.
 * `verify REQUEST OUTPUT` must use the vendor verifier to check the package
   against the installed version and requested identity. On success it prints
   JSON with `model`, `project`, `family`, `installed_version`, the package
   `sha256`, and true values for `authenticated` and `newer_than_installed`.
+  If the packager adds the versioned iMtK header, the verifier must also
+  confirm support for this layout on the requested board by returning
+  `media_version_supported` as true and `media_version` matching the
+  four-character version in that record. The P935 must remain byte-identical.
   Both commands must exit with an error on failure.
 
 Diamond checks the returned identity, package hash and exact firmware bytes.
 Only then can it publish `build/package/armv5te/vizio-m260va-mx/upgrade.pkg`.
+If that directory already contains the offline `diamond-unsigned.pkg`,
+the verified output goes into its own `usb/` subdirectory.
 The adapter is responsible for authentication. Hardware validation and a
 recovery path are still required before installing a new build.
+
+**Keep the TCL 32M150 package off the Vizio.** Its `upgrade.pkg` contains
+an MT5365 application, a loader and picture settings mapped to NOR index 7.
+The M260VA-MX backup targets MT5387 and uses NOR index 5 for those settings.
+The inspector recognizes the TCL application's `v052` media header. The
+publisher rejects the known TCL envelope even if copied onto a Diamond record.
+Neither the version tag nor the envelope authenticates a replacement payload.
 
 ### USB photo test
 

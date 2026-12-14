@@ -24,7 +24,8 @@ def package_request(info, record):
         raise ValueError("Unrecognized Vizio loader or project")
     item, = tpv.records(record)
     component = item.payload()
-    if item.tag != b"firm" or not component.startswith(b"P935"):
+    if (item.tag != b"firm" or item.flags or not item.body.startswith(tpv.MEDIA.pack(b"iMtK", 0))
+            or not component.startswith(b"P935")):
         raise ValueError("Expected only the fitted P935 firmware")
     # decode_p935 has already checked these nul-terminated header fields.
     def field(offset, size):
@@ -43,17 +44,33 @@ def package_request(info, record):
 
 def check_result(request, record, data, verification):
     """Only the external vendor tool can authenticate the envelope and check its version."""
-    if (len(data) != tpv.ENVELOPE_BYTES + len(record) or data[tpv.ENVELOPE_BYTES:] != record or
-            hashlib.sha256(record).hexdigest() != request["record_sha256"]):
-        raise ValueError("Package must contain exactly the tested firmware record")
-    if len(set(data[:tpv.ENVELOPE_BYTES])) == 1:
+    envelope = data[:tpv.ENVELOPE_BYTES]
+    if len(envelope) != tpv.ENVELOPE_BYTES or len(set(envelope)) == 1:
         raise ValueError("Missing TPV envelope")
+    if hashlib.sha256(envelope).hexdigest() == tpv.TCL_ENVELOPE_SHA256:
+        raise ValueError("Refusing the TCL 32M150 envelope on a Vizio package")
+    if hashlib.sha256(record).hexdigest() != request["record_sha256"]:
+        raise ValueError("Firmware record changed after testing")
     if (not isinstance(verification, dict) or verification.get("authenticated") is not True or
             verification.get("newer_than_installed") is not True or
             verification.get("sha256") != hashlib.sha256(data).hexdigest() or
             any(verification.get(key) != request[key] for key in
                 ("model", "project", "family", "installed_version"))):
         raise ValueError("Missing TPV verification for this package, project or installed version")
+    if data[tpv.ENVELOPE_BYTES:] == record:
+        return
+    # A vendor packager may add a versioned media header. Require the verifier
+    # to confirm it for this board. Never transplant a version from a sample.
+    packaged, = tpv.records(data, tpv.ENVELOPE_BYTES)
+    version = packaged.media_version()
+    if (not version or packaged.flags or verification.get("media_version") != version or
+            verification.get("media_version_supported") is not True):
+        raise ValueError("Unverified TPV firmware media version or unexpected package layout")
+    component = packaged.payload()
+    original = tpv.Record(b"firm", tpv.MEDIA.pack(b"iMtK", 0) + component).encode()
+    if (original != record or len(component) != request.get("firm_bytes") or
+            hashlib.sha256(component).hexdigest() != request.get("firm_sha256")):
+        raise ValueError("Package must contain exactly the tested P935 firmware")
 
 
 def unsigned_program(data):
@@ -66,6 +83,13 @@ def unsigned_program(data):
     return program
 
 
+def package_files(folder):
+    for path in folder.iterdir():
+        if path.name == ".DS_Store" and not path.is_symlink() and path.is_file():
+            continue
+        yield path
+
+
 def publish_unsigned(record, program_sha256, output=OUTPUT):
     """Write exactly the tested TPV record, without a placeholder USB envelope."""
     if hashlib.sha256(unsigned_program(record)).hexdigest() != program_sha256:
@@ -74,7 +98,7 @@ def publish_unsigned(record, program_sha256, output=OUTPUT):
         raise ValueError("Refusing to publish through a symlink")
     output.mkdir(parents=True, exist_ok=True)
     dest = output / UNSIGNED
-    if dest.is_symlink() or any(p != dest for p in output.iterdir()):
+    if dest.is_symlink() or any(p != dest for p in package_files(output)):
         raise ValueError(f"Refusing to mix unsigned output with other files in {output}")
     if dest.exists():
         if not dest.is_file():
@@ -90,6 +114,24 @@ def publish_unsigned(record, program_sha256, output=OUTPUT):
             raise ValueError("Unsigned package readback failed")
         os.replace(candidate, dest)
     return dest
+
+
+def verified_output(output):
+    """Keep a previous offline build out of the verified USB directory."""
+    if output.is_symlink():
+        raise ValueError("Refusing to publish through a symlink")
+    output.mkdir(parents=True, exist_ok=True)
+    unsigned = output / UNSIGNED
+    if unsigned.is_file() and not unsigned.is_symlink():
+        if any(p.name not in (UNSIGNED, "usb") for p in package_files(output)):
+            raise ValueError(f"Unexpected files in {output}")
+        output = output / "usb"
+        if output.is_symlink():
+            raise ValueError("Refusing to publish through a symlink")
+        output.mkdir(exist_ok=True)
+    if any(package_files(output)):
+        raise ValueError(f"Refusing to replace existing files in {output}")
+    return output
 
 
 def publish(request, record, stage, adapter):
@@ -116,12 +158,7 @@ def publish(request, record, stage, adapter):
         verification = subprocess.check_output([tool, "verify", spec, candidate], cwd=folder)
         check_result(request, record, data, json.loads(verification))
         # Publish only the exact bytes covered by the verification result.
-        if OUTPUT.is_symlink():
-            raise ValueError("Refusing to publish through a symlink")
-        OUTPUT.mkdir(parents=True, exist_ok=True)
-        dest = OUTPUT / candidate.name
-        if any(OUTPUT.iterdir()):
-            raise ValueError(f"Refusing to replace existing files in {OUTPUT}")
+        dest = verified_output(OUTPUT) / candidate.name
         checked = folder / "verified"
         with checked.open("xb") as f:
             f.write(data)

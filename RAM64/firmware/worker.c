@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+#include "worker.h"
+
+// IEEE CRC-32, same convention as Python zlib.crc32. No tables in writable RAM.
+static uint32_t checksum(struct frame *f) {
+    uint32_t crc = ~0u;
+    f->h.crc = 0;
+    const uint8_t *p = (const uint8_t *)f;
+    for (unsigned i = 0; i < sizeof(f->h) + 4 * f->h.count; ++i) {
+        crc ^= p[i];
+        for (unsigned j = 0; j < 8; ++j)
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+static int fits(uint32_t offset, uint32_t count) {
+    return offset <= WORDS && count <= WORDS - offset;
+}
+
+// Only needed for nonpositive arguments. Range reduction keeps the polynomial
+// on [-ln 2,0]. Clipping tiny terms avoids subnormal dependencies on ARM.
+static float negexp(float x) {
+    if (x < -80.f) return 0.f;
+    if (!(x < 0.f)) return x == x ? 1.f : x;
+    int e = (int)(-x * 1.44269504089f);
+    float r = (x + e * 0.693145751953125f) + e * 0.00000142860682f;
+    union { uint32_t u; float f; } scale = { (uint32_t)(127 - e) << 23 };
+    float p = 1.f / 5040.f;
+    p = 1.f / 720.f + r*p;
+    p = 1.f / 120.f + r*p;
+    p = 1.f / 24.f + r*p;
+    p = 1.f / 6.f + r*p;
+    return scale.f * (1.f + r * (1.f + r * (0.5f + r*p)));
+}
+
+static float sigmoid(float x) {
+    float z = negexp(x > 0.f ? -x : x);
+    return x >= 0.f ? 1.f / (1.f + z) : z / (1.f + z);
+}
+
+static void normalize(unsigned op, const float *x, float *y, unsigned n) {
+    float sum = 0.f;
+    if (op == SOFTMAX) {
+        float peak = x[0];
+        for (unsigned i = 1; i < n; ++i) if (x[i] > peak) peak = x[i];
+        for (unsigned i = 0; i < n; ++i) sum += (y[i] = negexp(x[i] - peak));
+    } else {
+        float mean = 0.f;
+        if (op == LAYERNORM) {
+            for (unsigned i = 0; i < n; ++i) mean += x[i];
+            mean /= n;
+        }
+        for (unsigned i = 0; i < n; ++i) {
+            y[i] = x[i] - mean;
+            sum += y[i] * y[i];
+        }
+        sum = __builtin_sqrtf(sum / n + 1.e-5f);
+    }
+    float inv = 1.f / sum;
+    for (unsigned i = 0; i < n; ++i) y[i] *= inv;
+}
+
+static enum status compute(struct worker *w) {
+    const struct header *h = &w->frame.h;
+    unsigned m = h->m, n = h->n, k = h->k, op = h->op;
+    if (op < MATMUL || op > GELU) return BAD_OP;
+    if (!m || !n || m > DIM || n > DIM || k > DIM ||
+        (op == MATMUL ? (!k || m*n*k > (1u<<24)) : k != 0)) return BAD_SHAPE;
+    unsigned sa = op == MATMUL ? m*k : m*n;
+    unsigned sb = op == MATMUL ? k*n : (op == ADD || op == MUL ? m*n : 0);
+    if (!fits(h->a, sa) || !fits(h->b, sb) || !fits(h->out, m*n)) return BAD_RANGE;
+    if ((h->out < h->a + sa && h->a < h->out + m*n) ||
+        (sb && h->out < h->b + sb && h->b < h->out + m*n)) return OVERLAP;
+
+    const float *a = w->ram + h->a, *b = w->ram + h->b;
+    float *restrict c = w->ram + h->out;
+    for (unsigned i = 0; i < m; ++i, c += n) {
+        if (op == MATMUL) {
+            for (unsigned j = 0; j < n; ++j) c[j] = 0.f;
+            for (unsigned p = 0; p < k; ++p) {
+                float v = a[i*k + p];
+                for (unsigned j = 0; j < n; ++j) c[j] += v * b[p*n + j];
+            }
+        } else if (op == SOFTMAX || op == RMSNORM || op == LAYERNORM) {
+            normalize(op, a + i*n, c, n);
+        } else {
+            for (unsigned j = 0; j < n; ++j) {
+                float x = a[i*n + j];
+                switch (op) {
+                case ADD:  c[j] = x + b[i*n + j]; break;
+                case MUL:  c[j] = x * b[i*n + j]; break;
+                case RELU: c[j] = x > 0.f ? x : 0.f; break;
+                case SILU: c[j] = x * sigmoid(x); break;
+                default:   c[j] = x * sigmoid(1.59576912f * (x + .044715f*x*x*x));
+                }
+            }
+        }
+    }
+    w->solved++;
+    return OK;
+}
+
+static enum status dispatch(struct worker *w, unsigned *reply) {
+    struct frame *f = &w->frame;
+    struct header *h = &f->h;
+    if (h->count > CHUNK) return BAD_LENGTH;
+    uint32_t expected = h->crc;
+    if (h->magic != MAGIC || checksum(f) != expected) return BAD_CRC;
+    if (h->count && h->op != PUT) return BAD_LENGTH;
+    switch (h->op) {
+    case HELLO: {
+        uint64_t bytes = w->disk ? w->disk->bytes : 0;
+        __builtin_memcpy(f->data, &bytes, sizeof bytes);
+        *reply = 2;
+        return OK;
+    }
+    case SAVE:
+    case LOAD: {
+        uint64_t offset = ((uint64_t)h->out << 32) | h->b;
+        if (!w->disk || !w->disk->io) return DISK_IO;
+        if (!fits(h->a, h->n) || offset > w->disk->bytes/4 ||
+            h->n > w->disk->bytes/4 - offset) return BAD_RANGE;
+        return w->disk->io(h->op == SAVE, offset*4, w->ram+h->a, h->n*4) ? DISK_IO : OK;
+    }
+    case PUT:
+        if (!fits(h->a, h->count)) return BAD_RANGE;
+        for (unsigned i = 0; i < h->count; ++i) w->ram[h->a+i] = f->data[i];
+        return OK;
+    case GET:
+        if (h->n > CHUNK) return BAD_LENGTH;
+        if (!fits(h->a, h->n)) return BAD_RANGE;
+        for (unsigned i = 0; i < h->n; ++i) f->data[i] = w->ram[h->a+i];
+        *reply = h->n;
+        return OK;
+    case ZERO:
+        if (!fits(h->a, h->n)) return BAD_RANGE;
+        for (unsigned i = 0; i < h->n; ++i) w->ram[h->a+i] = 0.f;
+        return OK;
+    default: return compute(w);
+    }
+}
+
+void execute(struct worker *w) {
+    struct header *h = &w->frame.h;
+    unsigned reply = 0;
+    enum status result = dispatch(w, &reply);
+    h->magic = MAGIC;
+    h->a = result;
+    h->b = WORDS;
+    h->out = BOARD;
+    h->m = w->solved;
+    h->n = CHUNK;
+    h->k = DIM;
+    h->count = reply;
+    h->crc = checksum(&w->frame);
+}
+
+void ready(struct worker *w) {
+    struct header *h = &w->frame.h;
+    h->magic = MAGIC;
+    h->op = HELLO;
+    h->count = h->seq = 0;
+    h->crc = checksum(&w->frame);
+    execute(w);
+}
+
+void serve(struct worker *w, transfer receive, transfer send) {
+    struct frame *f = &w->frame;
+    for (;;) {
+        if (receive(&f->h, sizeof f->h)) return;
+        if (f->h.magic != MAGIC || f->h.count > CHUNK) return;
+        if (f->h.count && receive(f->data, 4*f->h.count)) return;
+        execute(w);
+        if (send(f, sizeof f->h + 4*f->h.count)) return;
+    }
+}

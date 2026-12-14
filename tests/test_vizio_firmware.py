@@ -7,6 +7,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "device/vizio-m260va-mx"))
@@ -162,6 +163,56 @@ class VizioFirmwareTests(unittest.TestCase):
                 stock_usb.publish({}, b"", stage, None)
             self.assertEqual(list(stage.iterdir()), [])
 
+    def test_verified_output_keeps_offline_package_separate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / ".DS_Store").write_bytes(b"metadata")
+            self.assertEqual(stock_usb.verified_output(out), out)
+            offline = out / stock_usb.UNSIGNED
+            offline.write_bytes(b"existing")
+            usb = out / "usb"
+            usb.symlink_to(out)
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                stock_usb.verified_output(out)
+            usb.unlink()
+            self.assertEqual(stock_usb.verified_output(out), usb)
+            (usb / "upgrade.pkg").write_bytes(b"keep")
+            with self.assertRaisesRegex(ValueError, "replace"):
+                stock_usb.verified_output(out)
+            self.assertEqual(offline.read_bytes(), b"existing")
+            self.assertEqual((usb / "upgrade.pkg").read_bytes(), b"keep")
+
+    def test_versioned_firmware_requires_vendor_confirmation_and_identical_p935(self):
+        # Test the result contract in memory only. No vendor envelope is generated.
+        component = b"P935" + bytes(144)
+        original = tpv.Record(b"firm", tpv.MEDIA.pack(b"iMtK", 0) + component).encode()
+        media = struct.pack("<4sII4s", b"iMtK", 8, 4, b"v123")
+        packaged = tpv.Record(b"firm", media + component).encode()
+        prefix = bytes(range(tpv.ENVELOPE_BYTES))
+        identity = {"model": "test", "project": "test", "family": "test", "installed_version": "test"}
+        spec = {**identity, "record_sha256": hashlib.sha256(original).hexdigest(),
+                "firm_bytes": len(component), "firm_sha256": hashlib.sha256(component).hexdigest()}
+
+        def check(body, **overrides):
+            data = prefix + body
+            result = {**identity, "authenticated": True, "newer_than_installed": True,
+                      "sha256": hashlib.sha256(data).hexdigest(), "media_version": "v123",
+                      "media_version_supported": True, **overrides}
+            stock_usb.check_result(spec, original, data, result)
+
+        check(packaged)
+        for field in ("media_version", "media_version_supported", "authenticated", "newer_than_installed"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check(packaged, **{field: None})
+        for wrong in (packaged + tpv.Record(b"load", b"test").encode(), packaged[:-1] + b"X",
+                      packaged.replace(b"v123", b"v122"), packaged.replace(b"firm", b"load"),
+                      tpv.Record(b"firm", media + component, 1).encode()):
+            with self.subTest(wrong=wrong[:32]), self.assertRaises(ValueError):
+                check(wrong)
+        with patch.object(tpv, "TCL_ENVELOPE_SHA256", hashlib.sha256(prefix).hexdigest()):
+            with self.assertRaisesRegex(ValueError, "TCL"):
+                check(original)
+
     def test_verification_is_bound_to_package_and_board(self):
         # Exercise the local result checks in memory. This does not authenticate a package.
         record = tpv.Record(b"firm", b"test").encode()
@@ -249,6 +300,38 @@ class VizioFirmwareTests(unittest.TestCase):
         report = tpv.inventory(image, tpv.ENVELOPE_BYTES)
         self.assertEqual(report["storage_map"], {"pqda": {"medium": "nor", "index": 5}})
         self.assertEqual(report["records"][1]["payload_offset"], len(image)-4)
+
+    def test_mt5365_package_is_incompatible_regardless_of_name(self):
+        member = lzhs.encode(b"comparison firmware")
+        payload = member + bytes(-len(member) % 4) + b"tail"
+        header = struct.pack("<4s7I16s32s64s", b"P935", len(payload), 2, 0x10000, 0, 0,
+                             stock.word_sum(payload), 0, b"mtk", b"mt5365_sbtvd_tte_verf_out",
+                             b"IDTV0801_002089_1_002_53")
+        media = struct.pack("<4sII4s", b"iMtK", 8, 4, b"v052")
+        record = tpv.Record(b"firm", media + header + payload)
+        prefix = bytes(tpv.ENVELOPE_BYTES)
+        image = prefix + record.encode()
+        self.assertEqual(tpv.record_offsets(image), {"firm": [len(prefix)]})
+        self.assertEqual(tpv.record_offsets(image[:-1]), {})
+        self.assertEqual(record.payload(), header + payload)
+        with self.assertRaises(ValueError):
+            stock.decode_p935(record.payload())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "VIZIO.pkg"
+            path.write_bytes(image)
+            info = inspect_image(path)
+            self.assertFalse(info["flashable"])
+            self.assertIn("Incompatible MT5365", info["note"])
+            item, = info["records"]
+            self.assertEqual(item["media_version"], "v052")
+            self.assertEqual(item["payload_offset"], image.index(b"P935"))
+            self.assertEqual(info["envelope_sha256"], hashlib.sha256(prefix).hexdigest())
+            path.write_bytes(image[:-1] + b"x")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                inspect_image(path)
+            path.write_bytes(image.replace(b"v052", b"bad!"))
+            with self.assertRaisesRegex(ValueError, "extended header"):
+                inspect_image(path)
 
     def test_record_errors(self):
         valid = tpv.Record(b"firm", b"P935").encode()

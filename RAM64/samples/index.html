@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAM64 · Math solver</title>
+<link rel="stylesheet" href="/ui.css"><script defer src="/ui.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><svg width="36" height="34" viewBox="0 0 36 34" aria-hidden="true"><path d="M1 12 10 2h16l9 10-17 20z" fill="#124336"/><path fill="#19be93" d="M1 12 10 2h9l-8 10H1Zm12 0 8-10h5l9 10Z"/><path d="m13 14 5 18 6-18z" fill="#66e5bb"/></svg>RAM64</div>
+  <span class="divider"></span><span class="page">Math solver</span>
+  <div class="spacer"></div>
+  <span id="mode">Connecting…</span><button id="help" aria-label="About these measurements" title="About these measurements">?</button>
+</div></header>
+<main class="wrap">
+  <div class="heading"><h1>Worker pool</h1><span id="status" role="status">Connecting</span>
+    <div class="spacer"></div><div id="capacity"></div></div>
+  <section id="nodes" aria-label="Connected workers"></section>
+  <div id="notice" hidden></div>
+  <div class="workbench">
+    <section class="panel job">
+      <div class="title"><h2>New calculation</h2><label class="toggle"><input type="checkbox" id="repeat"><span></span>Repeat</label></div>
+      <form id="form">
+        <div class="field"><label for="op">Operation</label>
+          <select id="op">
+            <option value="matmul">Matrix multiply</option>
+            <option value="add">Add</option><option value="mul">Multiply elementwise</option>
+            <option value="relu">ReLU</option><option value="silu">SiLU</option><option value="gelu">GELU</option>
+            <option value="softmax">Softmax</option><option value="rmsnorm">RMS normalization</option>
+            <option value="layernorm">Layer normalization</option>
+          </select>
+        </div>
+        <div class="sub"><span id="fieldName">Dimensions</span><button type="button" id="custom">Enter values</button></div>
+        <div id="shape">
+          <label>Rows · M<input id="m" type="number" value="384" min="1" max="4096" required></label>
+          <label id="inner">Inner · K<input id="k" type="number" value="128" min="1" max="512" required></label>
+          <label>Cols · N<input id="n" type="number" value="128" min="1" max="512" required></label>
+        </div>
+        <div id="inputs" hidden>
+          <label>Matrix A<textarea id="a" spellcheck="false" aria-label="Matrix A">1 2
+3 4</textarea></label>
+          <label id="other">Matrix B<textarea id="b" spellcheck="false" aria-label="Matrix B">5 6
+7 8</textarea></label>
+        </div>
+        <small id="hint"></small>
+        <button id="run" disabled>Run calculation</button>
+      </form>
+    </section>
+    <section class="panel result">
+      <div class="title"><h2>Output matrix</h2><span id="size"></span><div class="spacer"></div>
+        <a id="csv" download="ram64.csv" href="/matrix.csv" hidden><svg width="15" height="15" viewBox="0 0 20 20"><path d="M10 2v11m-4-4 4 4 4-4M3 14v3h14v-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>CSV</a>
+      </div>
+      <div class="canvas"><canvas id="heat" aria-label="Result values"></canvas><span id="placeholder">Run a calculation to see the result</span><output id="cell" hidden></output></div>
+      <div class="legend"><span id="min">—</span><div></div><span id="max">—</span><span class="spacer"></span><span id="resolution"></span></div>
+      <div id="summary"><div>Duration<b id="duration">—</b></div><div>Throughput<b id="speed">—</b></div><div>Tiles solved<b id="tiles">—</b></div></div>
+    </section>
+  </div>
+  <section class="panel history">
+    <div class="title"><h2>Recent runs</h2><div class="spacer"></div><span id="runs">0 completed</span></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Time</th><th>Operation</th><th>Shape</th><th>Tile distribution</th><th>Duration</th><th>Throughput</th></tr></thead>
+      <tbody id="history"></tbody>
+    </table></div>
+  </section>
+</main>
+<dialog id="info">
+ <div class="title"><h2>Reading the pool</h2><button id="close" aria-label="Close">×</button></div>
+ <p id="modeDescription"></p>
+ <p><strong>Load</strong> is the fraction of the last two seconds the worker spent on data transfers and math. It can return to zero after a short job.</p>
+ <p><strong>Throughput</strong> includes transfers. Cards show the last tile. Results show the entire calculation. A multiply and add count as two operations. Other kernels report millions of output values per second.</p>
+ <p><strong>Memory</strong> includes reserved solver workspace. Spill is the available temporary file capacity when the worker connected. It is separate from RAM and shared with other filesystem users.</p>
+ <p>Generated inputs are deterministic. Hover over the matrix for individual samples or download every value as CSV.</p>
+</dialog>
+</body></html>

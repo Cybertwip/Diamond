@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+
+#define MAGIC 0x314d3652u /* R6M1, little endian */
+#define CHUNK 4096u
+#define WORDS (POOL_MIB * 262144u)
+#define DIM 512u
+enum op { HELLO, PUT, GET, ZERO, MATMUL, ADD, MUL, RELU, SOFTMAX, RMSNORM, SILU, LAYERNORM, GELU, SAVE, LOAD };
+enum status { OK, BAD_CRC, BAD_OP, BAD_LENGTH, BAD_RANGE, OVERLAP, BAD_SHAPE, DISK_IO };
+struct header {
+    uint32_t magic, seq, op, a, b, out, m, n, k, count, crc;
+};
+_Static_assert(sizeof(struct header) == 44, "wire layout");
+struct frame {
+    struct header h;
+    float data[CHUNK];
+};
+// Optional private file, supplied by the loader. No physical sector addresses.
+struct backing {
+    uint64_t bytes;
+    int (*io)(int write, uint64_t offset, void *data, uint32_t size);
+};
+// A monitor can service requests by copying frames here and ringing the doorbell.
+struct worker {
+    volatile uint32_t state;
+    uint32_t solved;
+    const struct backing *disk;
+    struct frame frame;
+    _Alignas(64) float ram[WORDS];
+};
+typedef int (*transfer)(void *, uint32_t);
+void serve(struct worker *, transfer receive, transfer send);
+void execute(struct worker *);
+void ready(struct worker *);

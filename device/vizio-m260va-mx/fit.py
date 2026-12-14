@@ -56,18 +56,22 @@ def at_kernel_entry(path):
     return ("0x02000000:" in trace and "R00=00000000 R01=ffffffff R02=02500000" in trace)
 
 
-def check_startup_screen(folder):
-    """Exercise the stock entry with RAM standing in for a powered OSD1.
+def check_startup_screen(folder, *, panel_on):
+    """Exercise the recovered launcher with the panel on and off.
 
     The sparse QEMU RAM file covers the register addresses as well as the
     64 MiB board RAM. All simulated register values are local to the fixture.
+    Keep OSD1 valid in both runs so a stale descriptor alone cannot pass.
     """
+    name = "display" if panel_on else "panel-off"
+    trace = folder / (name + ".trace")
     ram = folder / "fixture.mem"
     descriptor, pixels = 0x03800000, 0x03801000
+    power = 1 << 15 if panel_on else 1 << 17  # LVDS active high, backlight active low
     with ram.open("wb") as f:
         f.truncate(513 << 20)
         for offset, words in (
-                (0x2000d518, [1 << 15 | 1 << 17]), (0x2000d508, [1 << 15]),
+                (0x2000d518, [1 << 15 | 1 << 17]), (0x2000d508, [power]),
                 (0x20021100, [1, descriptor >> 4]),
                 (descriptor, [14 << 28, pixels >> 4, 0, 0, 1366 | 768 << 12 | 342 << 23])):
             f.seek(offset)
@@ -78,13 +82,13 @@ def check_startup_screen(folder):
            "-device", "loader,file=caller.elf,cpu-num=0",
            "-device", "loader,file=x935.raw,addr=0xd00000,force-raw=on",
            "-device", "loader,file=recovered.raw,addr=0x10000,force-raw=on",
-           "-d", "in_asm,cpu", "-dfilter", "0x02000000+4", "-D", "display.trace"]
-    with (REPORT / "display.log").open("wb") as log, subprocess.Popen(
+           "-d", "in_asm,cpu", "-dfilter", "0x02000000+4", "-D", trace.name]
+    with (REPORT / (name + ".log")).open("wb") as log, subprocess.Popen(
             cmd, cwd=folder, stderr=log) as proc:
         try:
             limit = time.monotonic()+20
             while time.monotonic() < limit and proc.poll() is None:
-                if at_kernel_entry(folder / "display.trace"):
+                if at_kernel_entry(trace):
                     break
                 time.sleep(.05)
             else:
@@ -93,12 +97,23 @@ def check_startup_screen(folder):
             if proc.poll() is None:
                 proc.terminate()
     with ram.open("rb") as f:
+        f.seek(0x2000d508)
+        if f.read(4) != struct.pack("<I", power):
+            raise ValueError("Launcher changed the simulated panel or backlight output")
         f.seek(0x02500000)
         tree = f.read(4096)
         f.seek(pixels)
         frame = f.read(768*5472)
-    dtb = folder / "display.dtb"
+    dtb = folder / (name + ".dtb")
     dtb.write_bytes(tree[:struct.unpack_from(">I", tree, 4)[0]])
+    if not panel_on:
+        node = "/chosen/framebuffer@0"
+        status = subprocess.check_output(["fdtget", "-t", "s", dtb, node, "status"], text=True)
+        region = subprocess.check_output(["fdtget", "-t", "x", dtb, node, "reg"], text=True)
+        if status.strip() != "disabled" or region.strip() != "0 0" or any(frame):
+            raise ValueError("Launcher used an unpowered display")
+        print("Panel-off simulation reached zImage with the framebuffer disabled")
+        return dtb
     for prop, kind, expected in (("status", "s", "okay"), ("reg", "x", f"{pixels:x} {len(frame):x}"),
                                  ("width", "i", "1366"), ("height", "i", "768"),
                                  ("stride", "i", "5472"), ("format", "s", "a8r8g8b8")):
@@ -225,7 +240,8 @@ def main():
         if startup:
             (folder / "x935.raw").write_bytes(stock.decode_loader(data))
             check_boot(folder, startup=True)
-            display = check_startup_screen(folder)
+            check_startup_screen(folder, panel_on=False)
+            display = check_startup_screen(folder, panel_on=True)
             copy_display(display, folder / "fixture.dtb")
         check_boot(folder, display=startup)
         report = {"board": HERE.name, "source_sha256": info["sha256"], "project": info["project"],
@@ -241,6 +257,11 @@ def main():
                   "test": "Diamond warm ABI, 1366x768 simulated display, ARM926 Versatile/PB, PID 1",
                   "note": "Unverified hardware startup and TPV USB envelope. Do not flash."}
         if startup:
+            report["display_handoff"] = {
+                "panel_off": "Simulated kernel entry with framebuffer disabled",
+                "panel_on": "Simulated 1366x768 splash and Linux console",
+                "cold_panel_initialization": False,
+            }
             request = stock_usb.package_request(info, encoded)
             spec = folder / stock_usb.REQUEST
             spec.write_text(json.dumps(request, indent=2) + "\n")

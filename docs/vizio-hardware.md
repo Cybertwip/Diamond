@@ -92,6 +92,69 @@ still needs audio routing, volume, mute sequencing and optical output.
   10 (`0x203b6a`), so a line count can represent one field. These field
   names also appear in a [related MediaTek receiver header](https://github.com/balika011/lge_webos_boot/blob/master/kdriver/target/mt53xx_com/53xx_com_driver/nptv5399/inc/hw/hw_hdmi.h).
 
+### EDID research from macOS
+
+`tools/edid` uses Python 3 and the Xcode command line tools. It compiles
+[the IOKit bridge](../tools/edid_macos.c) in a temporary directory. The
+file commands also run on other hosts with Python 3. For live access the
+external AppleDisplay must have one framebuffer I²C bus. The tool excludes
+the built-in panel. Run `list` again after reconnecting because the registry
+ID can change.
+
+The following session stops at a preview. Substitute the ID from `list`
+and use new filenames for each capture.
+
+```sh
+tools/edid list
+id=0x100014166
+tools/edid status "$id"
+mkdir -p build/backups/edid
+tools/edid read "$id" build/backups/edid/original.bin
+tools/edid inspect build/backups/edid/original.bin
+tools/edid edit build/backups/edid/original.bin build/backups/edid/demo.bin --name Diamond
+tools/edid write "$id" build/backups/edid/demo.bin
+```
+
+`status` checks the live EDID and sends only DDC/CI Get VCP requests for
+power mode, brightness and white backlight level. The two protocols share
+the connection. A display can return its EDID without answering DDC/CI.
+An unavailable reading leaves the panel state unknown. The command exits
+with a nonzero status when it gets no valid feature replies.
+
+`read` compares the direct DDC response with the macOS cache. If IOKit
+denies bus access, `read --cached` saves only the registry copy. Live
+access supports 128 and 256 bytes. Validation checks the EDID 1.x header,
+extension count and every block checksum. It cannot establish whether
+the TV accepts advertised modes. The name edit preserves all timings and
+extension bytes.
+
+On this Intel Mac, the M260VA-MX reported `VIZ0067`, EDID 1.3, with one
+CTA extension. Both blocks matched macOS and passed their checksums.
+The decoded V2.19 P935 payload contains three valid 256-byte images at
+file offsets `0x5944b4`, `0x5945b4` and `0x5946b4`. All identify as
+`MTK LCDTV` and differ from the live capture. Keep a separate capture
+for each HDMI input.
+
+**Persistent programming is experimental.** DDC reads succeeded. The
+adapter's write support, the TV's storage type and its write protection
+remain unknown. Confirm the hardware and have an independent recovery
+method before attempting a write. An interrupted write may leave the
+input undiscoverable, and this tool requires a valid starting EDID.
+
+The `write` command only programs with `--apply`, `--expect` set to the
+current SHA-256 from the preview, and `--backup` pointing to a new file.
+It requires the same size and identity bytes 8–17, verifies the backup,
+then reads the original again. It assumes a byte-addressed EEPROM at
+DDC address `0x50` with a one-byte offset, as in the
+[24LC02B protocol](https://ww1.microchip.com/downloads/en/DeviceDoc/24AA02-24LC02B-24FC02-Data-Sheet-20001709K.pdf).
+It writes only changed bytes, waits 10 ms after each, and checks each byte
+and the complete image. It stops on the first error without retrying or
+attempting a rollback. After a successful write, reconnect and capture
+again to check persistence.
+
+Run `python3 -m unittest discover -s tests -p test_edid.py -v` for the
+simulated EEPROM tests.
+
 ## Broadcast receiver and remaining sources
 
 `tv_tuner_set` supports the PLL commands found for TCL DA58CT

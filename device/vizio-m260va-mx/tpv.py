@@ -11,6 +11,10 @@ ENVELOPE_BYTES = 120 + 32
 HEADER = struct.Struct("<4sII")
 MEDIA = struct.Struct("<4sI")
 TAG = re.compile(rb"[A-Za-z0-9]{4}")
+# The TCL 32M150 sample has one four-byte version string before P935.
+# This tells us the framing, not which versions a Vizio will accept.
+VERSIONED_FIRM = re.compile(rb"iMtK\x08\0\0\0\x04\0\0\0(v[0-9]{3})(?=P935)")
+TCL_ENVELOPE_SHA256 = "114f2369e2bf0c5f1a2b35ad57a3b1a62fb2bfc283995c4c09b3a9769d88ea01"
 
 
 def record_offsets(data):
@@ -35,6 +39,8 @@ def record_offsets(data):
                 storage_map(data[start:start+length])
             except ValueError:
                 continue
+        elif tag == b"firm" and VERSIONED_FIRM.match(data, start, start+length):
+            pass
         else:
             if length <= MEDIA.size or MEDIA.unpack_from(data, start) != (b"iMtK", 0):
                 continue
@@ -56,17 +62,21 @@ class Record:
             raise ValueError("Invalid TPV component")
         return HEADER.pack(self.tag, self.flags, len(self.body)) + self.body
 
+    def media_version(self):
+        match = VERSIONED_FIRM.match(self.body) if self.tag == b"firm" else None
+        return match[1].decode("ascii") if match else None
+
     def payload(self):
         if not self.body.startswith(b"iMtK"):
             return self.body
         if len(self.body) < MEDIA.size:
             raise ValueError("Truncated iMtK header")
         _, extra = MEDIA.unpack_from(self.body)
-        if extra:
+        if extra and not self.media_version():
             raise ValueError("Unknown iMtK extended header")
-        if len(self.body) == MEDIA.size:
+        if len(self.body) <= MEDIA.size + extra:
             raise ValueError("Missing iMtK payload")
-        return self.body[MEDIA.size:]
+        return self.body[MEDIA.size + extra:]
 
 
 def records(data, offset=0):
@@ -116,6 +126,9 @@ def inventory(data, offset=0):
         items.append({"tag": record.tag.decode("ascii"), "flags": record.flags,
                       "payload_offset": start, "payload_bytes": len(payload),
                       "sha256": hashlib.sha256(payload).hexdigest()})
+        version = record.media_version()
+        if version:
+            items[-1]["media_version"] = version
         if record.tag == b"cfig":
             result["storage_map"] = storage_map(payload)
         offset = start + len(payload)
