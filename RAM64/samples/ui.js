@@ -110,6 +110,19 @@ function renderNodes(nodes) {
       '<div class="reading"><b>'+(node.rate?fmt(node.rate):'—')+'</b><span class="dim">'+node.unit+'</span>'+
       '<div class="spacer"></div><b>'+node.solved.toLocaleString("en-US")+'</b><span class="dim">'+(node.solved===1?'tile':'tiles')+' solved</span></div>';
     card.title = (node.slot ? node.key+"\n" : "")+bytes(node.ram)+" assigned to RAM64 · "+bytes(node.working)+" in use · "+bytes(node.storage)+" spill\nInstalled RAM is not reported by this firmware.";
+    if(node.smp){
+      const line=document.createElement("div"), s=node.smp;
+      line.className="detail";
+      line.textContent="SMP "+s.version+" · "+node.cores+"/"+s.maximum+" online";
+      if(s.version===2){
+        if(s.last)line.textContent+=" · "+s.last_cores+" on last tile";
+        const hex=value=>"0x"+value.toString(16);
+        line.title="Released "+hex(s.released)+" · Wake sent "+hex(s.signalled)+
+          " · Online "+hex(s.online)+" · Last "+hex(s.last);
+        if(s.error)line.textContent+=" · "+s.error+" ("+hex(s.detail)+")";
+      }
+      card.append(line);
+    }
     if(node.power){
       const line=document.createElement("div"), p=node.power;
       line.className="detail";

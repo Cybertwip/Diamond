@@ -187,8 +187,8 @@ static enum status dispatch(struct worker *w, unsigned *reply) {
         }
         *reply = 2;
 #ifdef RAM64_SMP
-        // CPU1 is an optional HELLO extension. Legacy clients get 8 bytes.
-        if (h->k == 0x31555043u) {
+        // CPU2 adds startup and completion masks. Keep CPU1 byte-compatible.
+        if (h->k == 0x31555043u || h->k == 0x32555043u) {
             out[8] = w->cores;
             out[9] = out[10] = out[11] = 0;
             *reply = 3;
@@ -198,6 +198,18 @@ static enum status dispatch(struct worker *w, unsigned *reply) {
                 for (unsigned j=0; j<4; ++j) out[12+4*i+j] = stats[i] >> (8*j);
             *reply = 7;
 #endif
+            if (h->k == 0x32555043u) {
+                for (unsigned i=4*(*reply); i<28; ++i) out[i] = 0;
+                out[28] = w->smp_error;
+                out[29] = w->smp_released;
+                out[30] = w->smp_signalled;
+                out[31] = w->smp_online;
+                for (unsigned j=0; j<4; ++j)
+                    out[32+j] = w->smp_detail >> (8*j);
+                out[36] = w->smp_last;
+                out[37] = out[38] = out[39] = 0;
+                *reply = 10;
+            }
         }
 #endif
         return OK;

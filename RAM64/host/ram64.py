@@ -27,6 +27,29 @@ OPS = ("hello", "put", "get", "zero", "matmul", "add", "mul", "relu",
        "softmax", "rmsnorm", "silu", "layernorm", "gelu", "save", "load")
 MATH = OPS[4:13]
 MAGIC, HEADER, CHUNK, DIM = 0x314d3652, struct.Struct("<11I"), 4096, 512
+CPU1, CPU2 = 0x31555043, 0x32555043
+SMP_ERRORS = {
+    0: "", 1: "unexpected boot memory layout", 2: "MMU or data cache enabled",
+    3: "MP0 release slot busy", 4: "MP1 release slot busy",
+    5: "MP0 coherency timeout", 6: "secondary vector readback failed",
+    7: "MP1 power or coherency timeout", 8: "SCM boot address rejected",
+    9: "legacy SCM boot address rejected", 10: "interrupt distributor unavailable",
+    11: "secondary startup timed out",
+}
+
+
+def cpu_report(board, payload):
+    _, cores, _, _, _, _, error, released, signalled, online, detail, last = struct.unpack(
+        "<Q5I4B2I", payload)
+    maximum = {1: 8, 2: 4}.get(board, 0)
+    if (not maximum or not online & 1 or online.bit_count() != cores
+            or (released | signalled | online | last) >= 1 << maximum
+            or released & 1 or signalled & ~released or online & ~(released | 1)
+            or last & ~online or (last and not last & 1)):
+        raise OSError("invalid SMP startup report")
+    return dict(version=2, maximum=maximum, error=SMP_ERRORS.get(error, "unknown startup error"),
+                code=error, detail=detail, released=released, signalled=signalled,
+                online=online, last=last, last_cores=last.bit_count())
 SCRATCH = 3 * DIM * DIM  # first 3 MiB reserved for transient solver tiles
 ERRORS = ("ok", "checksum", "opcode", "length", "bounds", "overlap", "shape", "storage")
 
@@ -145,7 +168,11 @@ class Node:
         try:
             self.cores = 1
             self.power = None
-            self.storage, = struct.unpack("<Q", self.request("hello", k=0x31555043 if transport != "app" else 0))
+            self.smp = None
+            storage = self.request("hello", k=CPU2 if transport != "app" else 0)
+            if transport != "app" and self.smp is None and self.board in (1, 2):
+                storage = self.request("hello", k=CPU1)
+            self.storage, = struct.unpack("<Q", storage)
             valid = (self.board == 4 and self.words == 64*262144 and not self.storage
                      if transport == "app" else self.board in (1, 2, 3))
             if not valid or not SCRATCH <= self.words <= 0x3fffffff:
@@ -186,14 +213,19 @@ class Node:
                 raise OSError("invalid reply checksum")
             if status:
                 raise ValueError(ERRORS[status] if status < len(ERRORS) else "worker error")
-            if op == "hello" and k == 0x31555043 and count == 7 and board == 1:
+            if op == "hello" and k == CPU2 and count == 10:
+                self.smp = cpu_report(board, payload)
+                count = 7 if board == 1 else 3
+            if op == "hello" and k in (CPU1, CPU2) and count == 7 and board == 1:
                 self.power = dict(zip(("checks","errors","skipped","restored"),struct.unpack_from("<4I",payload,12)))
                 count = 3
-            if op == "hello" and k == 0x31555043 and count == 3:
+            if op == "hello" and k in (CPU1, CPU2) and count == 3:
                 cores, = struct.unpack_from("<I",payload,8)
                 if not 1 <= cores <= (8 if board == 1 else 4):
                     raise OSError("invalid CPU count")
                 self.cores = cores
+                if k == CPU1 and self.smp is None:
+                    self.smp = dict(version=1, maximum=8 if board == 1 else 4)
                 payload, count = payload[:8], 2
             expected = 2 if op == "hello" else n if op == "get" else 0
             if count != expected:
@@ -234,6 +266,7 @@ class Node:
         used = sum(max(0,end-max(start,now-2)) for start,end in intervals)
         return dict(key=self.key, board=self.board, name=NAMES[self.board-1], soc=SOC[self.board-1],
                     transport=self.transport, ram=self.words*4, storage=self.storage, cores=self.cores, power=self.power,
+                    smp=self.smp,
                     solved=self.solved, load=min(100,round(50*used)), active=bool(busy),
                     working=self.active_bytes, rate=round(self.rate,2), unit=self.unit)
 
@@ -488,7 +521,8 @@ class Fleet:
             try:
                 if node.key not in targets or node.error:
                     raise OSError(node.error or "disconnected")
-                node.request("hello", k=0x31555043 if node.power is not None else 0)
+                node.request("hello", k=CPU2 if node.smp and node.smp["version"] == 2
+                             else CPU1 if node.power is not None else 0)
             except (OSError,ValueError) as exc:
                 with self.lock:
                     self.nodes.pop(node.key,None)

@@ -81,11 +81,25 @@ qemu_on:
 .arch_extension sec
 .global pixi_smc
 pixi_smc:
-    push {r4-r11,lr}
-    mov r4, #0
-    mov r5, #0
+    /* Arguments 5 and 6 carry the last mask and physical argument page
+     * for the multi-cluster ABI. Keep Qualcomm's r6 resume cookie. */
+    push {r4-r12,lr}
+    mov r8, r1
+    mov r9, r2
+    mov r10, r3
+    mov r11, #32
     mov r6, #0
+2:  mov r1, r8
+    mov r2, r9
+    mov r3, r10
+    ldr r4, [sp, #40]
+    ldr r5, [sp, #44]
     mov r7, #0
+    dsb sy
     smc #0
-    pop {r4-r11,pc}
+    cmp r0, #1
+    bne 3f
+    subs r11, r11, #1
+    bne 2b
+3:  pop {r4-r12,pc}
 #endif

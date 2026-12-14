@@ -245,7 +245,7 @@ def main():
                       entry="usb-cdc" if usb else "uart0" if uart else "mailbox",hardware_verified=False,
                       bytes=len(payload),sha256=hashlib.sha256(payload).hexdigest())
         if args.smp:
-            report.update(max_cores=8 if i == 1 else 4, experimental_smp=True)
+            report.update(max_cores=8 if i == 1 else 4, experimental_smp=True, smp_version=2)
         if i == 2:
             report["splash_sha256"] = hashlib.sha256((out/"splash.img").read_bytes()).hexdigest()
             report["prior_splash_crc"] = crc

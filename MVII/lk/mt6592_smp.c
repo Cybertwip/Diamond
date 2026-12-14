@@ -56,14 +56,13 @@ static int snoop_on(uint32_t axi, uint32_t snoop)
     return wait_bits(CCI + 0xc, BIT(0), 0);
 }
 
-int mt6592_prepare_secondary_rails(void)
+int mt6592_prepare_mp0(void)
 {
-    /* A stale release key indicates an inherited or unexpected boot state.
-     * Do not release a core to an address left by an earlier kernel. */
-    if (mtk_read32(SRAMROM + 0x38) || mtk_read32(SRAMROM + 0x3c))
-        return 0;
-    if (!snoop_on(0x18, 0x5000))
-        return 0;
+    return snoop_on(0x18, 0x5000);
+}
+
+static int prepare_mp1_cluster(void)
+{
     mtk_write32(SPM, (0xb16u << 16) | 1u);
     const uint32_t cluster = SPM + 0x2b0;
     if (!domain_ready(cluster, BIT(15))) {
@@ -78,23 +77,52 @@ int mt6592_prepare_secondary_rails(void)
             return 0;
         isolation_off(cluster);
     }
-    for (unsigned n = 0; n < 4; ++n) {
-        uint32_t reg = SPM + 0x2a0 + 4 * n;
-        uint32_t bit = BIT(19 - n);
-        if (domain_ready(reg, bit))
-            continue;
-        if (!rails_on(reg, bit))
-            return 0;
-        uint32_t l1 = SPM + 0x2c0 + 4 * n;
-        mtk_update32(l1, BIT(0), 0);
-        if (!wait_bits(l1, BIT(8), 0))
-            return 0;
-        isolation_off(reg);
-    }
+    return 1;
+}
+
+static int prepare_mp1_core(unsigned n)
+{
+    uint32_t reg = SPM + 0x2a0 + 4 * n;
+    uint32_t bit = BIT(19 - n);
+    if (domain_ready(reg, bit))
+        return 1;
+    if (!rails_on(reg, bit))
+        return 0;
+    uint32_t l1 = SPM + 0x2c0 + 4 * n;
+    mtk_update32(l1, BIT(0), 0);
+    if (!wait_bits(l1, BIT(8), 0))
+        return 0;
+    isolation_off(reg);
+    return 1;
+}
+
+static int join_mp1(void)
+{
     if (!domain_ready(SPM + 0x2b4, BIT(20))) {
         if (!rails_on(SPM + 0x2b4, BIT(20)))
             return 0;
         isolation_off(SPM + 0x2b4);
     }
     return snoop_on(0x118, 0x4000);
+}
+
+/* RAM64 has already installed its secondary vector and started MP0. */
+int mt6592_prepare_mp1_cpu(unsigned n)
+{
+    if (n >= 4 || (!n && !prepare_mp1_cluster()) || !prepare_mp1_core(n))
+        return 0;
+    return n || join_mp1();
+}
+
+int mt6592_prepare_secondary_rails(void)
+{
+    /* LK has no secondary entry. Retain its original all-or-nothing sequence. */
+    if (mtk_read32(SRAMROM + 0x38) || mtk_read32(SRAMROM + 0x3c))
+        return 0;
+    if (!mt6592_prepare_mp0() || !prepare_mp1_cluster())
+        return 0;
+    for (unsigned n = 0; n < 4; ++n)
+        if (!prepare_mp1_core(n))
+            return 0;
+    return join_mp1();
 }

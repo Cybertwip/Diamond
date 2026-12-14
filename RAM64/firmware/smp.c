@@ -13,9 +13,9 @@ struct group {
     unsigned ids[SMP_LIMIT];
     struct lane lanes[SMP_LIMIT];
 };
-_Static_assert(sizeof(struct group) <= 0x4000, "SMP mailbox overlaps stacks");
+_Static_assert(sizeof(struct group) <= 0x1000, "SMP mailbox overlaps SCM arguments");
 #define GROUP ((struct group *)SMP_BASE)
-#define REG(a) (*(volatile uint32_t *)(a))
+#define REG(a) (*(volatile uint32_t *)(uintptr_t)(a))
 static inline void fence(void) { asm volatile("dmb sy" ::: "memory"); }
 static inline void wake(void) { asm volatile("dsb sy; sev" ::: "memory"); }
 extern void secondary_entry(void) __attribute__((visibility("hidden")));
@@ -37,91 +37,94 @@ void secondary_run(unsigned id) {
 
 #ifdef SMP_QEMU
 extern int qemu_on(unsigned id, void (*entry)(void));
-static int prepare(void) { return 1; }
-static int release(unsigned id) { return qemu_on(id, secondary_entry) == 0; }
-#elif BOARD == 1
-// See MVII/lk/mt6592_smp.c and device/j36-ultra/linux/0005-*.
-extern int mt6592_prepare_secondary_rails(void);
-static int prepare(void) {
-    if (!mt6592_prepare_secondary_rails()) return 0;
-    REG(0x10202034u) = (uintptr_t)secondary_entry;
-    wake();
-    return 1;
-}
-static int release(unsigned id) {
-    static const uint32_t keys[] = {
-        0,0x534c4131,0x4c415332,0x41534c33,0x534c4134,0x4c415335,0x41534c36,0x534c4137
-    };
-    REG(id < 4 ? 0x10202038u : 0x1020203cu) = keys[id];
-    wake();
-    return 1;
-}
-#elif BOARD == 2
-// Qualcomm 32-bit SCM BOOT_SET_ADDR, followed by the MSM8916 ACC
-// sequence. See the Linux v6.12 source references in RAM64/README.md.
-extern int pixi_smc(unsigned fn, unsigned info, unsigned flags, unsigned entry);
-static int prepare(void) {
-    unsigned entry = (uintptr_t)secondary_entry;
-    // Probe the SIP calling convention before choosing the atomic ABI.
-    if (pixi_smc(0x82000601, 1, 0x02000601, 0) == 0)
-        return pixi_smc(0x82000101, 2, 0x29, entry) == 0;
-    unsigned context = 0;
-    return pixi_smc(0x401222, (uintptr_t)&context, 0x29, entry) == 0;
-}
+#else
+#if BOARD == 2
 static void settle(void) {
     asm volatile("dsb sy" ::: "memory");
-    // Conservative minimum of two microseconds even at 2 GHz.
     for (unsigned i=0; i<8192; ++i) asm volatile("nop");
 }
-static int release(unsigned id) {
-    uintptr_t acc = 0x0b088000 + (id << 16);
-    if (REG(acc+4) & 128) return 0;
-    REG(acc+4) = 0x33;
-    fence();
-    REG(acc+0x14) = 0x10000001;
-    settle();
-    REG(acc+4) = 0x31;
-    fence();
-    REG(acc+4) = 0x39;
-    settle();
-    REG(acc+4) = 0x20038;
-    settle();
-    REG(acc+4) = 0x20008;
-    fence();
-    REG(acc+4) = 0x20088;
-    wake();
-    return 1;
-}
+#endif
+#include "smp_platform.h"
+static uint32_t ticks(void) {
+#if BOARD == 1
+    return REG(0x10008048u);
 #else
-#error Missing CPU release method
+    uint32_t lo,hi;
+    asm volatile("mrrc p15,1,%0,%1,c14":"=r"(lo),"=r"(hi));
+    return lo;
+#endif
+}
 #endif
 
 void smp_start(struct worker *w) {
-    w->cores = 1;
+    w->cores = w->smp_online = 1;
 #ifdef SMP_QEMU
     if ((uintptr_t)w != 0x40420000u) return;
 #else
-    if (!w->initialized || (uintptr_t)w != 0x80018000u) return;
+    if (!w->initialized || (uintptr_t)w != 0x80018000u) {
+        smp_problem(w,1,(uintptr_t)w);
+        return;
+    }
 #endif
     unsigned control;
     asm volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(control));
-    if (control & 5) return; // no MMU or data cache
+    if (control & 5) {
+        w->smp_error = 2;
+        w->smp_detail = control;
+        return; // MMU or data cache enabled
+    }
     GROUP->worker = w;
     for (unsigned i=1; i<SMP_LIMIT; ++i) {
         struct lane *lane = &GROUP->lanes[i];
         lane->ready = lane->request = lane->done = 0;
     }
     wake();
-    if (!prepare()) return;
+#ifndef SMP_QEMU
+    if (!prepare(w,(uintptr_t)secondary_entry)) return;
+    uint32_t distributor = enable_wakeup(w);
+#endif
     for (unsigned i=1; i<SMP_LIMIT; ++i) {
-        if (!release(i)) continue;
-        for (unsigned wait=0; wait<1000000 && !GROUP->lanes[i].ready; ++wait) {
-            if (!(wait&4095)) service_power(w);
+#ifdef SMP_QEMU
+        if (qemu_on(i,secondary_entry)) continue;
+        w->smp_released |= 1u<<i;
+#else
+        if (!release(w,i)) break;
+        w->smp_released |= 1u<<i;
+        signal_cpu(w,i);
+        uint32_t start = ticks();
+        // Allow 100 ms per CPU. Keep the loop bounded on a stopped timer.
+        const uint32_t timeout = BOARD == 1 ? 1300000u : 1920000u;
+        int retry = 1;
+#endif
+        for (unsigned wait=0; wait<4000000 && !GROUP->lanes[i].ready; ++wait) {
+            if (!(wait&1023)) {
+                service_power(w);
+#ifndef SMP_QEMU
+                uint32_t elapsed = ticks()-start;
+                if (elapsed >= timeout) break;
+                // A newly powered CPU may not yet have been listening.
+                if (retry && elapsed >= timeout/4) {
+                    signal_cpu(w,i);
+                    retry = 0;
+                }
+#endif
+            }
             asm volatile("yield");
         }
-        // A late core stays parked. Never assign it a row.
-        if (GROUP->lanes[i].ready) GROUP->ids[w->cores++] = i;
     }
+#ifndef SMP_QEMU
+    restore_distributor(distributor);
+#endif
+    // Admit only CPUs which actually reached the worker. A core that
+    // missed its first deadline can still check in during the next release.
+    for (unsigned i=1; i<SMP_LIMIT; ++i) {
+        if ((w->smp_released & (1u<<i)) && GROUP->lanes[i].ready) {
+            GROUP->ids[w->cores++] = i;
+            w->smp_online |= 1u<<i;
+        }
+    }
+    fence();
+    if (w->cores < SMP_LIMIT && !w->smp_error) w->smp_error = 11;
 }
 
 void smp_compute(struct worker *w, const struct tile *job) {
@@ -130,6 +133,7 @@ void smp_compute(struct worker *w, const struct tile *job) {
     if (count < 2 || !job->a || !job->out ||
         (!job->b && w->frame.h.op <= MUL)) {
         compute_rows(w,job,0);
+        w->smp_last = 1;
         return;
     }
     for (unsigned i=1; i<count; ++i) {
@@ -144,12 +148,15 @@ void smp_compute(struct worker *w, const struct tile *job) {
     struct tile lead = *job;
     lead.end /= count;
     compute_rows(w,&lead,0);
+    unsigned completed = 1;
     for (unsigned i=1; i<count; ++i) {
         struct lane *lane = &GROUP->lanes[GROUP->ids[i]];
         while (lane->done != lane->request) {
             service_power(w);
             asm volatile("yield");
         }
+        completed |= 1u<<GROUP->ids[i];
     }
     fence();
+    w->smp_last = completed;
 }

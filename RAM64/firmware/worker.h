@@ -49,6 +49,10 @@ struct worker {
 #endif
 #ifdef RAM64_SMP
     uint32_t cores;
+    // CPU2 HELLO diagnostics fit into the original mailbox padding.
+    uint32_t smp_detail;
+    uint8_t smp_error, smp_released, smp_signalled, smp_online;
+    uint8_t smp_last;
 #endif
 #ifdef RAM64_POWER_STATS
     uint32_t power_checks, power_errors, power_skipped, power_restored, power_retry;
