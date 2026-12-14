@@ -67,7 +67,14 @@ see [Diamond updates](updates.md).
    ./flash "$board" diamond --reboot
    ```
 
-The splash is optional. Run `./flash "$board" splash` before the final reboot. On J36 this updates LK. If a connection drops, re-enter download mode and repeat the failed command. Wait for verification.
+The splash is optional. Run `./flash "$board" splash` before the final reboot.
+On **J36 Ultra**, `./flash j36-ultra lk` and `./flash j36-ultra splash` both
+install the LK bootloader in UBOOT. The flasher verifies the live partition
+map and saves the full original slot before writing. On older J36 boards
+with PMT 1.1 it compares the primary and mirror entries. A dry run checks
+the package only. Use one board with stable power and the battery connected.
+If a connection drops, re-enter download mode and repeat the failed command.
+Wait for verification.
 
 ## Pixi 7 EDL cable
 

@@ -25,6 +25,13 @@ void configure(struct worker *w, const struct resources *r) {
     if (r && r->ram_words >= WORDS &&
         r->ram_words <= (UINTPTR_MAX - (uintptr_t)w->ram) / sizeof(float))
         w->words = r->ram_words;
+#if BOARD == 1 && defined(USB_DEVICE)
+    if (w->charger_active && !r) {
+        w->cleared = 0;
+        j36_clear_next(w);
+        return;
+    }
+#endif
     volatile float *pool = w->ram;
     for (uint32_t i = 0; i < w->words; ++i) {
         if (!(i & 16383)) service_power(w);

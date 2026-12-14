@@ -34,7 +34,8 @@ struct worker {
     uint32_t words;
     uint64_t storage;
 #if BOARD == 1 && defined(USB_DEVICE)
-    uint32_t charger_active, charger_ticks; // uses existing alignment padding
+    uint32_t charger_active, charger_ticks, cleared; // in alignment padding
+    int hold_status;
 #elif BOARD == 2
     uint32_t display_ready, usb_step;
 #endif

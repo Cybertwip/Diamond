@@ -7,16 +7,35 @@
 // physical entry opts in. LK checks live CHRDET and the inherited charger
 // watchdog enable before servicing it. Never enable charging or change limits.
 void lk_park_charger_service(void);
+int lk_rtc_ensure_power_hold(void);
+void j36_step(unsigned code);
+static inline void j36_keep_power(struct worker *w) {
+    w->hold_status = lk_rtc_ensure_power_hold();
+    lk_park_charger_service();
+}
 static inline void service_at(struct worker *w, uint32_t now) {
     // APXGPT4 runs at 13 MHz. Unsigned subtraction handles counter wrap.
     if (now - w->charger_ticks >= 13000000u) {
         w->charger_ticks = now;
-        lk_park_charger_service();
+        j36_keep_power(w);
     }
 }
 static inline void service_power(struct worker *w) {
     if (w->charger_active)
         service_at(w, *(volatile uint32_t *)0x10008048u);
+}
+
+// Zero the pool in small chunks between EP0 polls. The startup job needs
+// at most three 32x32 matrices. Keep both bulk and mailbox traffic gated
+// until the entire advertised pool has been cleared.
+static inline int j36_clear_next(struct worker *w) {
+    if (w->cleared >= w->words) return 1;
+    uint32_t n = w->words - w->cleared;
+    if (n > CHUNK) n = CHUNK;
+    volatile float *p = w->ram + w->cleared;
+    for (uint32_t i=0; i<n; ++i) p[i] = 0;
+    w->cleared += n;
+    return w->cleared == w->words;
 }
 #else
 static inline void service_power(struct worker *w) { (void)w; }

@@ -8,6 +8,27 @@ void pixi_latch(struct worker *);
 
 #if BOARD == 1
 #include "mt6592_uart.h"
+#ifdef USB_DEVICE
+#include "usb_glyphs.h"
+void lk_led_set(uint32_t);
+
+// This is also the first marker after LK, before CP10/11 are enabled.
+// LK has already initialized the LED pads. Only touch the code rectangle.
+__attribute__((target("general-regs-only")))
+void j36_step(unsigned code) {
+    lk_led_set(code == 0 ? 1 : code >= 9 ? 0 : 2); // green, red, blue
+    const unsigned text[] = {10,11,12,13,code/10%10,code%10};
+    volatile uint32_t *fb = (void *)0x82700000u;
+    for (unsigned y=0; y<21; ++y) {
+        for (unsigned x=0; x<108; ++x) {
+            unsigned bits = usb_glyphs[text[x/18]][y/3];
+            fb[(360+y)*640+266+x] = code && (bits & (16u >> ((x/3)%6)))
+                ? 0xff8bf9d7 : 0xff0b1918;
+        }
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+#endif
 // Diamond MVII LK's live 640x480 RGBA scanout. It owns display setup.
 // Avoid the physical address entirely on a relocated/monitor launch.
 static void latch_diamond(void) {
@@ -55,7 +76,8 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
     if (!receive && (uintptr_t)w == 0x80018000u) {
         w->charger_active = 1;
         w->charger_ticks = *(volatile uint32_t *)0x10008048u;
-        lk_park_charger_service();
+        j36_keep_power(w);
+        j36_step(2);
     }
 #endif
     configure(w,resources);
@@ -65,6 +87,9 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
 #endif
     if (standalone) {
         if (startup_job(w)) {
+#if BOARD == 1 && defined(USB_DEVICE)
+            if (w->charger_active) j36_step(10);
+#endif
             w->state = 3;
             return;
         }
@@ -92,10 +117,15 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
     // Only a physical reset at the board address owns the controller.
     // The stream loader (including QEMU) supplies its own transport.
     if ((uintptr_t)w == (BOARD == 3 ? 0x18000u : 0x80018000u)) {
+#if BOARD != 1
         __asm__ volatile("dmb sy" ::: "memory");
         w->state = 1;
+#endif
         usb_device(w);
         // A clock or controller timeout leaves the mailbox usable.
+#if BOARD == 1
+        while (!j36_clear_next(w)) service_power(w);
+#endif
     }
 #endif
     for (;;) {

@@ -150,7 +150,7 @@ func printBoardHelp(out io.Writer) {
 Usage:
   flash j36-ultra --reboot [--device ID] [--dry-run]
   flash alcatel-pixi7 --reboot [--device ID] [--dry-run]
-  flash j36-ultra diamond|apps|splash [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash j36-ultra diamond|apps|lk|splash [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash alcatel-pixi7 diamond|apps|splash [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash joinet-j13 verify|recovery|diamond|apps|splash [--package DIR] [--yes] [--dry-run]
   flash alcatel-pixi7 diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
@@ -188,7 +188,7 @@ Both board profiles currently use ARM32 packages.
 Alcatel diagnostic uses the separate alcatel-pixi7-diagnostic package, writes
 only the BOOT image prefix and preserves its final 2 MiB of persistent logs.
 Splash is an explicit separate write with a complete original partition backup.
-Alcatel splash requires the inspected OEM aboot; it never writes aboot. J36 splash
+Alcatel splash requires the inspected OEM aboot; it never writes aboot. J36 lk (alias splash)
 installs diamond-lk.img in UBOOT only after a live named PMT confirms its location.
 Reference scatter offsets alone cannot authorize a J36 splash write.
 On macOS, connect only one J36; its native USB path uses unique-device selection.`)
@@ -281,6 +281,9 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 			return o, errors.New("usage: flash <board> diamond|apps|splash [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]; see flash --help for Alcatel diagnostic")
 		} else {
 			o.board, o.action = canonicalBoard(positional[0]), positional[1]
+			if o.board == "j36-ultra" && o.action == "lk" {
+				o.action = "splash" // same image, PMT check, backup and verified write
+			}
 			if o.action == "reboot" {
 				return o, errors.New("usage: flash <board> --reboot (no image action)")
 			}

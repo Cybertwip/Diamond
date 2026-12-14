@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-#include <stdint.h>
+#include "usb_glyphs.h"
 
 // OEM 9006W aboot format from device/alcatel-9006w/splash.py.
 // Render once, without reprogramming clocks, DSI, MDSS or backlight.
@@ -25,18 +25,11 @@ static void render(volatile uint8_t *dst) {
 // One small indicator below the diamond. Paint only on stage changes.
 // Code 00 erases it after the host completes configuration.
 static void mark(volatile uint8_t *fb, unsigned code) {
-    static const uint8_t glyphs[][7] = {
-        {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14}, {14,17,1,2,4,8,31},
-        {30,1,1,14,1,1,30}, {2,6,10,18,31,2,2}, {31,16,16,30,1,1,30},
-        {14,16,16,30,17,17,14}, {31,1,2,4,8,8,8}, {14,17,17,14,17,17,14},
-        {14,17,17,15,1,1,14}, {17,17,17,17,17,17,14}, {15,16,16,14,1,1,30},
-        {30,17,17,30,17,17,30}, {0}
-    };
     const unsigned text[] = {10,11,12,13,(code/10)%10,code%10};
     for (unsigned y=0;y<21;y++) {
         volatile uint8_t *p = fb + ((HEIGHT/2+159+y)*WIDTH + WIDTH/2-54)*3;
         for (unsigned x=0;x<108;x++) {
-            unsigned bits = glyphs[text[x/18]][y/3];
+            unsigned bits = usb_glyphs[text[x/18]][y/3];
             uint32_t rgb = code && (bits & (16u >> ((x/3)%6))) ? 0xffcf80 : 0x071513;
             *p++=rgb; *p++=rgb>>8; *p++=rgb>>16;
         }

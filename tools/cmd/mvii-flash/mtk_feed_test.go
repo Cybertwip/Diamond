@@ -402,6 +402,7 @@ type partitionProbeTestPort struct {
 	response bytes.Buffer
 	offsets  []uint64
 	pmt      bool
+	pmt11    []byte
 }
 
 func (p *partitionProbeTestPort) WriteAll(raw []byte, _ time.Duration) error {
@@ -427,6 +428,9 @@ func (p *partitionProbeTestPort) WriteAll(raw []byte, _ time.Duration) error {
 	binary.LittleEndian.PutUint64(payload, offset)
 	binary.LittleEndian.PutUint32(payload[8:], length)
 	data := payload[12:]
+	if p.pmt11 != nil && offset == j36UltraObservedUserBytes-0x100000 {
+		copy(data, p.pmt11)
+	}
 	if p.pmt && offset == j36UltraObservedUserBytes-0x100000 {
 		copy(data, "3vTP")
 		writePMTTestEntry(data[8:], "BOOTIMG", 0x900000, 0x3000000)

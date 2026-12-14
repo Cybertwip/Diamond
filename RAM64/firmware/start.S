@@ -46,6 +46,31 @@ stream_entry:
     mov r4, r0
     mov r5, r1
     mov r6, r2
+#if BOARD == 1 && defined(USB_DEVICE)
+    /* Only the physical J36 cold entry owns the LK display and PMIC.
+     * Restore LK's instruction-only cache setting. Keep DMA and data uncached. */
+    cmp r4, #0
+    bne 2f
+    adr r0, _start
+    ldr r1, =0x80008000
+    cmp r0, r1
+    bne 2f
+    add sp, r0, #0x10000
+    mov r0, #0
+    dsb sy
+    mcr p15, 0, r0, c7, c5, 0
+    dsb sy
+    isb
+    mrc p15, 0, r0, c1, c0, 0
+    orr r0, r0, #0x1000
+    mcr p15, 0, r0, c1, c0, 0
+    isb
+    mov r0, #1
+    bl j36_step
+    bl lk_rtc_ensure_power_hold
+    bl lk_park_charger_service
+2:
+#endif
     mrc p15,0,r0,c1,c0,2
     orr r0,r0,#(15<<20)
     mcr p15,0,r0,c1,c0,2

@@ -159,24 +159,40 @@ static void control(struct usb *u, struct ep0 *e, unsigned tx_irq) {
     }
 }
 
-void usb_device(struct worker *w) {
-    if (phy_on()) return;
+// Give the host a clear detach between the preloader and the CDC device.
+// Match the J36 gadget driver's 150 ms rearm interval. Never rearm an
+// enumerated device merely because its host suspended the bus.
+static void attach(struct usb *u, struct ep0 *e, struct worker *w) {
     POWER = 0;
-    delay(10000);
+    delay(150000);
     MAC8(0x60) &= ~3; // never request a host session or source VBUS
     MAC16(0x82) = MAC16(0x86) = 0;
     REG32(0x112000a4) = 0; // polled, no interrupts routed to GIC
     MAC8(0x0f) = 0;
+    INDEX = 0;
     MAC8(0) = 0;
+    // Discard pending preloader events before enabling the new session.
+    MAC8(10) = MAC8(10);
+    MAC16(2) = MAC16(2);
+    MAC16(4) = MAC16(4);
     MAC16(6) = 7;
     MAC16(8) = 2;
     MAC8(11) = 0x24;
-    struct usb u;
-    struct ep0 e = {0,0,-1,0};
-    usb_reset(&u,w,0);
-    uint8_t packet[USB_MPS];
-    unsigned notified = 0;
+    *e = (struct ep0){0,0,-1,0};
+    usb_reset(u,w,0);
     POWER = 0x60; // HS enable, soft connect
+}
+
+void usb_device(struct worker *w) {
+    j36_step(3);
+    if (phy_on()) { j36_step(11); return; }
+    j36_step(4);
+    struct usb u;
+    struct ep0 e;
+    attach(&u,&e,w);
+    uint8_t packet[USB_MPS];
+    unsigned notified = 0, stage = 5, shown = 4, retries = 0;
+    uint32_t started = REG32(0x10008048);
     for (;;) {
         service_power(w);
         uint8_t events = MAC8(10);
@@ -190,9 +206,27 @@ void usb_device(struct worker *w) {
             MAC8(0) = 0;
             e.address = -1;
             e.left = e.line = notified = 0;
+            stage = events & 4 ? 6 : 5;
+            started = REG32(0x10008048);
         }
+        if (tx & 1) stage = 7;
         control(&u,&e,tx&1);
+        // Handle EP0 immediately, but leave bulk OUT in the FIFO until
+        // there is no unsanitized RAM reachable by a request.
+        if (!w->state && j36_clear_next(w)) {
+            __asm__ volatile("dmb sy" ::: "memory");
+            w->state = 1;
+        }
+        unsigned code = w->hold_status < 0 ? 9 : !u.configured ? stage : w->state ? 0 : 8;
+        if (shown != code) { j36_step(code); shown = code; }
+        if (stage == 5 && !u.configured && retries < 2 &&
+            REG32(0x10008048)-started >= 5u * 13000000u) {
+            attach(&u,&e,w);
+            started = REG32(0x10008048);
+            ++retries;
+        }
         if (!u.configured) continue;
+        if (!w->state) continue;
         if (!notified) {
             static const uint8_t carrier[] = {0xa1,0x20,0,0,0,0,2,0,3,0};
             INDEX = 2;

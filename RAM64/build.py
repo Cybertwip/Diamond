@@ -132,7 +132,7 @@ def pixi_display(out, package):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pack", action="store_true", help="also package offline Android boot.img files")
+    parser.add_argument("--pack", action="store_true", help="also package USB-enabled Android boot.img files")
     parser.add_argument("--pixi-boot", type=Path, default=ROOT/"build/package/arm/alcatel-pixi7/boot.img")
     parser.add_argument("--native-only", action="store_true")
     parser.add_argument("--j36-uart", action="store_true",
@@ -174,12 +174,16 @@ def main():
         if i == 2:
             crc,own_crc = pixi_display(out,args.pixi_boot.parent)
             extra = ["pixi_display.c",f"-DPIXI_SPLASH_CRC={crc}u",f"-DPIXI_RAM64_CRC={own_crc}u"]
-        if args.release:
+        # A boot.img selected directly through ./flash must have the same
+        # physical transport as the installer build. QEMU supplies callbacks.
+        uart = args.j36_uart and i == 1
+        usb = args.pack and not uart
+        if usb:
             controller = ("mt6592","msm8916","gs702c")[i-1]
             extra.extend(["-DUSB_DEVICE=1","-mno-unaligned-access","usb.c","usb_"+controller+".c"])
             if i == 1:
-                extra.extend([flash/"mt6592_pwrap.c",ROOT/"MVII/lk/park_charge.c"])
-        uart = args.j36_uart and i == 1
+                extra.extend([flash/"mt6592_pwrap.c",ROOT/"MVII/lk/park_charge.c",
+                              ROOT/"MVII/lk/board_led.c"])
         if uart:
             extra.append("-DDEFAULT_UART=1")
         run(*SYS,*flags,"-fpie","-fvisibility=hidden","-I",out,"start.S","board.c","worker.c","startup_job.c",*extra,
@@ -190,7 +194,7 @@ def main():
         if struct.unpack_from("<III",payload,36) != (0x016f2818,0,len(payload)):
             raise ValueError("bad ARM payload length")
         report = dict(expected=expected,name=name,id=i,load=start,mailbox=start+65536,ram_bytes=mib<<20,
-                      entry="usb-cdc" if args.release else "uart0" if uart else "mailbox",hardware_verified=False,
+                      entry="usb-cdc" if usb else "uart0" if uart else "mailbox",hardware_verified=False,
                       bytes=len(payload),sha256=hashlib.sha256(payload).hexdigest())
         if i == 2:
             report["splash_sha256"] = hashlib.sha256((out/"splash.img").read_bytes()).hexdigest()

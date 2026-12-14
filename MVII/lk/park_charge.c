@@ -149,8 +149,9 @@ static int rtc_unlock(void)
            mt6592_pwrap_write(0x8036, 0x9136) || rtc_trigger();
 }
 
-// Complete the stock preloader handoff before charger or display setup.
-int lk_rtc_complete_power_on(void)
+// Also used by RAM64 on the running board. Leave the one-shot boot flags
+// to LK, and skip the write if the inherited hold is already in place.
+int lk_rtc_ensure_power_hold(void)
 {
     uint32_t value;
     if (rtc_wait_idle(&value))
@@ -160,7 +161,16 @@ int lk_rtc_complete_power_on(void)
         rtc_trigger() || read_reg(RTC_BBPU, &value) ||
         (value & RTC_BBPU_POWER_HOLD) != RTC_BBPU_POWER_HOLD))
         return -1;
+    return restored;
+}
 
+// Complete the stock preloader handoff before charger or display setup.
+int lk_rtc_complete_power_on(void)
+{
+    uint32_t value;
+    int restored = lk_rtc_ensure_power_hold();
+    if (restored < 0)
+        return -1;
     // Stock LK acknowledges this one-shot key boot after taking the hold.
     if (read_reg(RTC_PDN1, &value))
         return -1;

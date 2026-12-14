@@ -110,6 +110,9 @@ class ColdBoot(unittest.TestCase):
                 self.assertIn(b"TRAILER!!!",rd)
                 self.assertNotIn(b"/init",rd)
                 self.assertEqual(part,(folder/"worker.bin").read_bytes())
+                if info["entry"]!="uart0":
+                    self.assertEqual(info["entry"],"usb-cdc")
+                    self.assertEqual(part[60:64],b"CDC1")
                 self.assertEqual(hashlib.sha256(part).hexdigest(),info["sha256"])
                 self.assertEqual(struct.unpack_from("<3I",part,36),(0x016f2818,0,len(part)))
                 args = (part,i,info["ram_bytes"]//4,info["expected"],info["entry"]=="uart0")

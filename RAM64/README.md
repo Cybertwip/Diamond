@@ -77,7 +77,8 @@ python3 RAM64/build.py --pack
 # python3 RAM64/build.py --pack --pixi-boot /path/to/alcatel-pixi7/boot.img
 ```
 
-This builds mailbox images for development. Outputs are in `build/ram64/<board>/`. Each includes `worker.elf`,
+The default packed images include the same USB drivers as the release.
+Outputs are in `build/ram64/<board>/`. Each includes `worker.elf`,
 `worker.bin`, `image.json` and, with `--pack`, `boot.img`. The JSON file lists
 the entry, addresses, pool size and hashes. Only use a container if its
 SHA-256 matches the current manifest. A raw build does not refresh boot.img.
@@ -242,7 +243,7 @@ LK framebuffer at `0x82700000`. The display can still require panel power.
 
 * Entry **+0** runs the embedded job. Release builds at the board load
   address then own the USB controller. The mailbox is unavailable during
-  USB operation. Development builds publish HELLO at load address +
+  USB operation. Unpacked development builds publish HELLO at load address +
   64 KiB and idle in WFE. A coherent external producer waits for state 1,
   copies a frame at byte 12, publishes state 2 with a memory barrier and
   signals an ARM event. It waits for state 1 again before reading the reply.
