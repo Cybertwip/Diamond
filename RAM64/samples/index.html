@@ -70,7 +70,7 @@
  <p id="modeDescription"></p>
  <p><strong>Load</strong> is the fraction of the last two seconds the worker spent on data transfers and math. It can return to zero after a short job.</p>
  <p><strong>Throughput</strong> includes transfers. Cards show the last tile. Results show the entire calculation. A multiply and add count as two operations. Other kernels report millions of output values per second.</p>
- <p><strong>Memory</strong> includes reserved solver workspace. Spill is the available temporary file capacity when the worker connected. It is separate from RAM and shared with other filesystem users.</p>
+ <p><strong>Compute pool</strong> shows how much RAM the firmware makes available for calculations, including solver workspace. The board does not report total installed RAM. <strong>Spill</strong> shows additional temporary file space available at connection time.</p>
  <p>Generated inputs are deterministic. Hover over the matrix for individual samples or download every value as CSV.</p>
 </dialog>
 </body></html>

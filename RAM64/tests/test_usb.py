@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import plistlib
 import pty
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BASE/"samples"))
 import solver
 import ram64 as r
+import inference
 
 
 class Discovery(unittest.TestCase):
@@ -63,6 +65,42 @@ class Discovery(unittest.TestCase):
 
 
 class UsbFleet(unittest.TestCase):
+    def check_inference(self, dashboard):
+        with tempfile.TemporaryDirectory(dir="/tmp") as temp, ExitStack() as stack:
+            path = stack.enter_context(inference.usb_owner(Path(temp)))
+            stack.enter_context(inference.listen(path, dashboard))
+
+            def open_job(op=4, m=5, n=2, k=2):
+                link = stack.enter_context(socket.socket(socket.AF_UNIX))
+                link.settimeout(2)
+                link.connect(str(path))
+                link.sendall(inference.REQUEST.pack(inference.MAGIC, op, m, n, k))
+                return link
+
+            def reply(link):
+                return inference.RESPONSE.unpack(inference.read_exact(link, inference.RESPONSE.size))
+
+            for bad in [(13,1,1,0), (4,513,1,1), (4,65,64,64), (5,4,2,1)]:
+                self.assertEqual(open_job(*bad).recv(1), b"")
+            with dashboard.compute:
+                self.assertEqual(reply(open_job()), (b"R6I1",0,0))
+            # A short connection must release the fleet and publish nothing.
+            aborted = open_job()
+            self.assertEqual(reply(aborted), (b"R6I1",4,0))
+            aborted.close()
+            link = open_job()
+            self.assertEqual(reply(link), (b"R6I1",4,0))
+            with self.assertRaisesRegex(ValueError, "running"):
+                dashboard.start(solver.DEFAULT)
+            link.sendall(r.encode([1,2]*5 + [5,6,7,8]))
+            self.assertEqual(reply(link), (b"R6I1",4,10))
+            self.assertEqual(r.decode(inference.read_exact(link,40)), [19,22]*5)
+            self.assertEqual(link.recv(1), b"")
+            self.assertEqual(dashboard.state()["inference"], dict(
+                jobs=1, active=False, last=dict(op="matmul",workers=4,tiles=4)))
+            self.assertIsNone(dashboard.answer)
+            self.assertFalse(dashboard.history)
+
     def test_four_workers(self):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as cleanup:
             for board in (1,2,3):
@@ -104,6 +142,7 @@ class UsbFleet(unittest.TestCase):
             result,counts = r.solve(nodes,"matmul",[1.]*768,[1.]*6,256,2,3)
             self.assertEqual(result,[3.]*512)
             self.assertEqual(counts,dict.fromkeys(ports,1))
+            self.check_inference(dashboard)
             missing = nodes[0].key
             del ports[missing]
             fleet.refresh()

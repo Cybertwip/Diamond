@@ -292,8 +292,10 @@ def solve(nodes, op, left, right, m, n, k=0, progress=None, cancelled=None):
     a,b = encode(left),encode(right)
     result = bytearray(4*m*n)
     # Seed each participant before letting faster workers drain the queue.
-    step = min(64, math.ceil(m/len(nodes)))
-    tiles = [(i,min(step,m-i)) for i in range(0,m,step)]
+    # Even a short block like four rows on three boards should seed all
+    # three. Keep the maximum tile height at 64 for larger calculations.
+    groups = min(m, max(len(nodes), math.ceil(m/64)))
+    tiles = [(m*i//groups, m*(i+1)//groups - m*i//groups) for i in range(groups)]
     pending = deque(tiles)
     team = list(nodes)[:len(tiles)]
     first = [pending.popleft() for _ in team]

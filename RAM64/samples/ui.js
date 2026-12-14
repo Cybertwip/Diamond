@@ -79,7 +79,7 @@ el("form").onsubmit = async event => {
 
 function renderNodes(nodes) {
   const total = field => bytes(nodes.reduce((sum,d) => sum+d[field], 0));
-  el("capacity").innerHTML = "<b>"+total("ram")+"</b> RAM <i></i><b>"+total("storage")+"</b> spill";
+  el("capacity").innerHTML = "<b>"+total("ram")+"</b> compute pool <i></i><b>"+total("storage")+"</b> spill";
   el("status").textContent = nodes.length+" online";
   el("status").classList.toggle("off", !nodes.length);
   el("nodes").replaceChildren();
@@ -97,12 +97,12 @@ function renderNodes(nodes) {
     // Identity and units are assigned by the host from the validated board ID.
     card.innerHTML = '<div class="top"><div class="icon"><svg viewBox="0 0 32 32" fill="none" '+
       'stroke="currentColor" stroke-width="1.6" stroke-linecap="round">'+icon+'</svg></div>'+
-      '<div><div class="device">'+node.name+'</div><div class="detail">'+node.soc+' · '+bytes(node.ram)+'</div></div>'+
+      '<div><div class="device">'+node.name+'</div><div class="detail">'+node.soc+' · '+bytes(node.ram)+' pool</div></div>'+
       '<span class="online'+(node.active?' active':'')+'" title="'+(node.active?'Computing':'Idle')+'"></span></div>'+
       '<div class="load">Load<div class="meter"><i style="width:'+node.load+'%"></i></div><b>'+node.load+'%</b></div>'+
       '<div class="reading"><b>'+(node.rate?fmt(node.rate):'—')+'</b><span class="dim">'+node.unit+'</span>'+
       '<div class="spacer"></div><b>'+node.solved.toLocaleString("en-US")+'</b><span class="dim">tiles solved</span></div>';
-    card.title = (node.slot ? node.key+"\n" : "")+bytes(node.working)+" in use by solver · "+bytes(node.storage)+" spill";
+    card.title = (node.slot ? node.key+"\n" : "")+bytes(node.ram)+" assigned to RAM64 · "+bytes(node.working)+" in use · "+bytes(node.storage)+" spill\nInstalled RAM is not reported by this firmware.";
     el("nodes").append(card);
   }
 }

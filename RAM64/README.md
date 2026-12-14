@@ -40,6 +40,36 @@ On macOS a separate line shows recent MediaTek and Qualcomm download-mode
 connections. These are samples every two seconds and can miss short events.
 They never count as workers. Only one program should own each serial link.
 
+### Compute pool and Power Intelligence
+
+Each card shows the bytes RAM64 makes available to jobs. The USB HELLO
+reply reports the number of FP32 words in that pool. It has no installed
+DRAM field. The standalone image uses the `POOL_MIB` values in
+[build.py](build.py), currently 24 MiB for each J36 and 12 MiB for each
+Pixi or J13. Two J36s and a Pixi therefore expose 60 MiB. The solver
+reserves the first 3 MiB of each pool for inputs and outputs.
+
+The standalone worker clears its contiguous pool at boot. The J36 board
+description maps 1 GiB of DRAM and places a framebuffer at `0x82700000`.
+The Pixi boot layout places its ramdisk at `0x81000000` and reserves
+regions for the splash screen, modem and peripherals. Increasing the pool
+to the entire DRAM size would overwrite reserved regions. Using disjoint
+free ranges requires a verified boot memory map and firmware support.
+
+Power Engine's native inference workers auto-discover RAM64 on macOS
+and Linux. When this dashboard runs in USB mode it owns the ports and
+accepts local FP32 tiles over `~/.ram64/compute.sock`. Its Power
+Intelligence counter is separate from the manual job history. Busy
+workers return control to the engine for local execution. With the
+dashboard closed the engine connects directly. Simulator sessions do
+not register. The two projects coordinate through `~/.ram64/usb.lock`.
+
+Use trusted boards only. Inference shares tensor data, including some
+weights and activations, in volatile memory. Launch Power Engine with
+`POWER_RAM64=0` to disable sharing or `POWER_RAM64_TRACE=1` to log
+block timings and worker counts. An already running older dashboard must
+be restarted before launching the updated engine.
+
 The product string is `RAM64`. The shared test IDs
 [J36 1209:0001](https://pid.codes/1209/0001/),
 [Pixi 1209:0002](https://pid.codes/1209/0002/) and

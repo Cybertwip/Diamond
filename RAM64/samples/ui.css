@@ -50,6 +50,7 @@ h1{font-size:25px;letter-spacing:-.95px;font-weight:660}
 .reading b{font-size:17px;font-weight:620;letter-spacing:-.55px}
 .reading .dim,.detail,.legend,#summary,#runs{color:var(--muted)}
 .dim{font-size:12px}
+#inference{margin-top:10px;color:var(--muted)}
 .empty{grid-column:1/-1;text-align:center;padding:37px;color:var(--muted);line-height:1.8}
 .empty strong{display:block;color:var(--ink);font-size:16px}
 #bootPorts{margin:12px 0;line-height:1.6}
