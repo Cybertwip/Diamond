@@ -4,6 +4,8 @@ const labels = Object.fromEntries([...el("op").options].map(o => [o.value, o.tex
 const modes = {
   app: ["Local CPU", "This device runs the same RAM64 math kernels in a private 64 MiB WebAssembly pool."],
   connecting: ["Pairing…", "Waiting for the compute center to verify this worker."],
+  searching: ["Connecting…", "Checking the Power Intelligence service on your LAN."],
+  lan: ["LAN", "Sharing FP32 math with Power Intelligence. Leave LAN to stop automatic connections."],
   joined: ["Joined", "This device is sharing its private pool and CPU with the compute center. Leave to run personal calculations."],
   qemu: ["ARM simulation", "Each card is a separate QEMU instance running a bare-metal ARM image. Timing includes emulation. Spill files live on this computer."],
   native: ["Host simulation", "Three local processes run the C kernels on this computer. Spill files are temporary."],
@@ -102,12 +104,19 @@ function renderNodes(nodes) {
     // Identity and units are assigned by the host from the validated board ID.
     card.innerHTML = '<div class="top"><div class="icon"><svg viewBox="0 0 32 32" fill="none" '+
       'stroke="currentColor" stroke-width="1.6" stroke-linecap="round">'+icon+'</svg></div>'+
-      '<div><div class="device">'+node.name+'</div><div class="detail">'+node.soc+' · '+bytes(node.ram)+' pool</div></div>'+
+      '<div><div class="device">'+node.name+'</div><div class="detail">'+node.soc+(node.cores?' · '+node.cores+(node.cores===1?' core':' cores'):'')+' · '+bytes(node.ram)+' pool</div></div>'+
       '<span class="online'+(node.active?' active':'')+'" title="'+(node.active?'Computing':'Idle')+'"></span></div>'+
       '<div class="load">Load<div class="meter"><i style="width:'+node.load+'%"></i></div><b>'+node.load+'%</b></div>'+
       '<div class="reading"><b>'+(node.rate?fmt(node.rate):'—')+'</b><span class="dim">'+node.unit+'</span>'+
       '<div class="spacer"></div><b>'+node.solved.toLocaleString("en-US")+'</b><span class="dim">'+(node.solved===1?'tile':'tiles')+' solved</span></div>';
     card.title = (node.slot ? node.key+"\n" : "")+bytes(node.ram)+" assigned to RAM64 · "+bytes(node.working)+" in use · "+bytes(node.storage)+" spill\nInstalled RAM is not reported by this firmware.";
+    if(node.power){
+      const line=document.createElement("div"), p=node.power;
+      line.className="detail";
+      line.textContent="Power · "+p.checks+" checks · "+p.errors+" errors · "+p.restored+" restores";
+      line.title=p.skipped+" checks without a detected charger or enabled watchdog";
+      card.append(line);
+    }
     el("nodes").append(card);
   }
 }

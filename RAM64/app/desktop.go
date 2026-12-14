@@ -2,6 +2,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,7 +13,43 @@ import (
 	"runtime"
 	"sync/atomic"
 	"time"
+
+	"github.com/grandcat/zeroconf"
 )
+
+type endpoint struct {
+	IP   string `json:"ip"`
+	Port int    `json:"port"`
+}
+
+func discover(parent context.Context) []endpoint {
+	list := []endpoint{}
+	ctx, cancel := context.WithTimeout(parent, 2300*time.Millisecond)
+	defer cancel()
+	resolver, err := zeroconf.NewResolver(zeroconf.SelectIPTraffic(zeroconf.IPv4))
+	entries := make(chan *zeroconf.ServiceEntry, 32)
+	if err != nil || resolver.Browse(ctx, "_power-ram64._tcp", "local.", entries) != nil {
+		return list
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return list
+		case e, ok := <-entries:
+			if !ok {
+				return list
+			}
+			for _, ip := range e.AddrIPv4 {
+				if ip.IsPrivate() && e.Port >= 1024 && e.Port <= 65535 {
+					list = append(list, endpoint{ip.String(), e.Port})
+					if len(list) >= 32 {
+						return list
+					}
+				}
+			}
+		}
+	}
+}
 
 func open(url string) error {
 	browsers := []string{"chromium", "chromium-browser", "google-chrome", "microsoft-edge"}
@@ -60,6 +98,14 @@ func main() {
 		case "/alive":
 			seen.Store(time.Now().Unix())
 			w.WriteHeader(204)
+		case "/discover":
+			if r.Header.Get("X-RAM64") != "1" {
+				http.Error(w, "Unavailable", 403)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(discover(r.Context()))
 		default:
 			http.NotFound(w, r)
 		}

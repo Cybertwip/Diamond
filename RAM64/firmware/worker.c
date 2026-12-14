@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #include "worker.h"
 #include "pool.h"
+#ifdef RAM64_SMP
+#include "smp.h"
+#endif
 
 // IEEE CRC-32, same convention as Python zlib.crc32. No tables in writable RAM.
 static uint32_t checksum(struct frame *f) {
@@ -114,9 +117,27 @@ enum status compute_job(struct worker *w) {
     const float *left = direct(w,h->a,sa);
     const float *right = sb ? direct(w,h->b,sb) : NULL;
     float *output = direct(w,h->out,m*n);
+#ifdef RAM64_SMP
+    smp_compute(w, &(struct tile){left,right,output,0,m});
+    w->solved++;
+    return OK;
+}
+
+void compute_rows(struct worker *w, const struct tile *tile, unsigned cpu) {
+    const struct header *h = &w->frame.h;
+    unsigned n = h->n, k = h->k, op = h->op;
+    int sb = op == ADD || op == MUL;
+    const float *left = tile->a, *right = tile->b;
+    float *output = tile->out;
+#endif
     float left_row[DIM], right_row[DIM], result_row[DIM];
+#ifdef RAM64_SMP
+    for (unsigned i = tile->first; i < tile->end; ++i) {
+        if (!cpu) service_power(w);
+#else
     for (unsigned i = 0; i < m; ++i) {
         service_power(w);
+#endif
         const float *a = input_row(w,left,h->a,i,k ? k : n,left_row);
         float *restrict c = output ? output+i*n : result_row;
         if (op == MATMUL) {
@@ -143,8 +164,10 @@ enum status compute_job(struct worker *w) {
         }
         if (!output) pool_transfer(w,h->out+i*n,c,n,PUT);
     }
+#ifndef RAM64_SMP
     w->solved++;
     return OK;
+#endif
 }
 
 static enum status dispatch(struct worker *w, unsigned *reply) {
@@ -163,6 +186,20 @@ static enum status dispatch(struct worker *w, unsigned *reply) {
             bytes >>= 8;
         }
         *reply = 2;
+#ifdef RAM64_SMP
+        // CPU1 is an optional HELLO extension. Legacy clients get 8 bytes.
+        if (h->k == 0x31555043u) {
+            out[8] = w->cores;
+            out[9] = out[10] = out[11] = 0;
+            *reply = 3;
+#ifdef RAM64_POWER_STATS
+            const uint32_t stats[] = {w->power_checks,w->power_errors,w->power_skipped,w->power_restored};
+            for (unsigned i=0; i<4; ++i)
+                for (unsigned j=0; j<4; ++j) out[12+4*i+j] = stats[i] >> (8*j);
+            *reply = 7;
+#endif
+        }
+#endif
         return OK;
     }
     case SAVE:

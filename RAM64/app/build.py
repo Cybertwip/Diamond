@@ -57,7 +57,8 @@ def desktop(target, html, tmp):
     launcher = tmp/"desktop.go"
     shutil.copyfile(HERE/"desktop.go",launcher)
     # Build a package so Go includes the architecture-specific icon resources.
-    (tmp/"go.mod").write_text("module diamond/ram64\n\ngo 1.22\n")
+    for name in ("go.mod", "go.sum"):
+        shutil.copyfile(HERE/name,tmp/name)
     windows = target=="windows"
     if windows:
         icons.windows(tmp)
@@ -99,14 +100,16 @@ def apple(target, tmp):
     binary.parent.mkdir(exist_ok=True)
     info = dict(CFBundleIdentifier="org.diamond.ram64",CFBundleName="RAM64",
                 CFBundleExecutable="RAM64",CFBundlePackageType="APPL",
-                CFBundleShortVersionString="1.0",CFBundleVersion="1")
+                CFBundleShortVersionString="1.0",CFBundleVersion="1",
+                NSBonjourServices=["_power-ram64._tcp"],
+                NSAppTransportSecurity={"NSAllowsLocalNetworking": True},
+                NSLocalNetworkUsageDescription="Find Power Intelligence and contribute math on your trusted LAN.")
     if mac:
         info.update(LSMinimumSystemVersion="13.0", NSHighResolutionCapable=True)
         info.update(icons.mac(tmp,resources))
     else:
         info.update(icons.ios(tmp,resources,sdk))
         info.update(MinimumOSVersion="16.0",UIDeviceFamily=[1,2],UILaunchScreen={},
-                    NSLocalNetworkUsageDescription="Connect to the RAM64 compute center you select.",
                     CFBundleSupportedPlatforms=["iPhoneOS" if ios else "iPhoneSimulator"])
     (bundle/"Info.plist").write_bytes(plistlib.dumps(info))
     shutil.copyfile(OUT/"RAM64.html",resources/"index.html")

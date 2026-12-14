@@ -1,6 +1,12 @@
 <dialog id="connection">
 <form id="connect">
 <div class="title"><h2>Join a compute center</h2><button type="button" id="dismiss" aria-label="Close">×</button></div>
+<section id="lanOption" hidden>
+<h3>Power Intelligence</h3>
+<p>Automatically join a compatible host on this LAN and reconnect while the app is open. Any computer on the network can impersonate a host. Only use this on a trusted network. Math tiles travel unencrypted.</p>
+<button type="button" class="join" id="autoJoin">Join trusted LAN</button>
+<h3>Pair manually</h3>
+</section>
 <p>Share this device’s CPU and a fresh 64 MiB pool while the app is open. Connect only to a trusted host. Local calculations pause until you leave.</p>
 <label>Center address<input id="address" autocomplete="off" autocapitalize="off" placeholder="wss://computer.local:8766" type="url" required></label>
 <label>Pairing code<input id="pass" type="password" autocomplete="off" required minlength="16" placeholder="From the host terminal"></label>

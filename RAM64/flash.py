@@ -23,17 +23,21 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def checked_image(board, folder):
+def checked_image(board, folder, smp=False):
     i = BOARDS.index(board)+1
     info = json.loads((folder/"image.json").read_text())
     image = (folder/"boot.img").read_bytes()
     raw = (folder/"worker.bin").read_bytes()
     addr = 0x8000 if i == 3 else 0x80008000
-    size = memory_map.pool_bytes(i)
+    if smp and i == 3:
+        raise ValueError("Joinet CPU release is not verified")
+    if bool(info.get("experimental_smp")) != smp:
+        raise ValueError("wrong CPU profile")
+    size = memory_map.pool_bytes(i,smp)
     start = 2048 + (512 if i == 1 else 0)
     if (info["name"] != board or info["id"] != i or info["load"] != addr
             or info["ram_bytes"] != size or info["initial_ram_bytes"] != memory_map.INITIAL_MIB[i-1]<<20
-            or info["extra_ranges"] != [list(pair) for pair in memory_map.extension(i)]
+            or info["extra_ranges"] != [list(pair) for pair in memory_map.extension(i,smp)]
             or info["entry"] != "usb-cdc" or raw[60:64] != b"CDC1"
             or info["boot_sha256"] != sha(image) or info["sha256"] != sha(raw)
             or raw[48:60] != struct.pack("<7sBI",b"RAM64v1",i,size)
@@ -78,10 +82,15 @@ def j13(source, digest, write, restore, serial):
         recovery.Recovery(serial).install("diamond",source,digest,restore=restore)
 
 
-def install(board, write=False, restore=False, serial=None):
+def install(board, write=False, restore=False, serial=None, smp=False):
     if serial and board != "joinet-j13":
         raise ValueError("--serial applies to J13 recovery only")
-    data = b"" if restore else checked_image(board,RELEASE/board)
+    if smp and (restore or board == "joinet-j13"):
+        raise ValueError("--smp is for J36 and Pixi RAM64 boot images only")
+    if smp:
+        print("Experimental multicore image. Physical startup and power stability are unverified.")
+    folder = RELEASE.parent/"smp" if smp else RELEASE
+    data = b"" if restore else checked_image(board,folder/board,smp)
     # Keep bytes immutable across the confirmation and the tool invocation.
     with tempfile.TemporaryDirectory(prefix="ram64-install-") as tmp:
         source = Path(tmp)/"boot.img"
@@ -111,8 +120,9 @@ if __name__ == "__main__":
     p.add_argument("--write",action="store_true",help="replace boot after confirmation")
     p.add_argument("--restore",action="store_true",help="use local Diamond boot or J13 factory boot")
     p.add_argument("--serial",help="J13 recovery USB serial")
+    p.add_argument("--smp",action="store_true",help="select the experimental multicore image")
     args = p.parse_args()
     try:
-        install(args.board,args.write,args.restore,args.serial)
+        install(args.board,args.write,args.restore,args.serial,args.smp)
     except (ValueError,KeyError,RuntimeError,OSError,EOFError,struct.error,subprocess.SubprocessError) as exc:
         p.exit(1,f"RAM64 stopped: {exc}\n")

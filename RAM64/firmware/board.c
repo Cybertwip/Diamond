@@ -68,6 +68,9 @@ int uart_write(void *p, uint32_t n) {
 }
 #endif
 
+#ifdef RAM64_SMP
+#include "smp.h"
+#endif
 void boot(struct worker *w, transfer receive, transfer send, const struct resources *resources) {
     // The loader owns DRAM training and display setup.
     volatile uint8_t *p = (void *)w;
@@ -89,6 +92,9 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
         for (unsigned i=0; i<MAP_WORDS; ++i) initialized[i] = 0;
         w->initialized = initialized;
     }
+#endif
+#ifdef RAM64_SMP
+    smp_start(w);
 #endif
     int standalone = !receive;
 #if BOARD == 1

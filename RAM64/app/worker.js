@@ -106,6 +106,58 @@ function fresh(module){
   kernel.init();
 }
 const boot=loaded.then(module=>{fresh(module);return module});
+// Automatic LAN sessions deliberately have no mailbox protocol. Each frame
+// carries both operands, and only its exact result slice can leave this app.
+function lanTile(data){
+  check(data instanceof ArrayBuffer&&data.byteLength>=24&&data.byteLength<=32792,"Invalid tile");
+  const [magic,id,op,m,n,k]=new Uint32Array(data,0,6);
+  check(magic===0x314c3652&&id&&[4,5,6].includes(op)&&m&&n&&m<=512&&n<=512&&
+    (op===4?k>0&&k<=512:k===0),"Invalid operation");
+  const a=m*(k||n),b=(k||m)*n;
+  check(Math.max(a,b,m*n)<=4096&&m*n*k<=131072&&data.byteLength===24+4*(a+b),"Invalid shape");
+  const values=new Float32Array(data,24);
+  check(values.every(Number.isFinite),"Invalid inputs");
+  const pool=new Float32Array(kernel.memory.buffer,kernel.pool(),block*3);
+  pool.set(values.subarray(0,a));
+  pool.set(values.subarray(a),block);
+  const start=performance.now();
+  check(kernel.calculate(op,m,n,k)===0,"Calculation failed");
+  const elapsed=Math.max(.001,performance.now()-start);
+  const result=pool.subarray(2*block,2*block+m*n);
+  check(result.every(Number.isFinite),"Non-finite output");
+  const reply=new ArrayBuffer(8+4*m*n);
+  new Uint32Array(reply,0,2).set([magic,id]);
+  new Float32Array(reply,8).set(result);
+  node.solved++;node.rate=m*n*(k?2*k:1)/elapsed/1000;
+  node.unit=k?"MFLOP/s":"M elem/s";
+  node.active=true;node.load=100;
+  clearTimeout(timer);timer=setTimeout(()=>{node.active=false;node.load=0},350);
+  return reply;
+}
+function joinLAN({ip,port}){
+  const parts=String(ip).split(".").map(Number),[a,b]=parts;
+  check(parts.length===4&&parts.join(".")===ip&&parts.every(i=>Number.isInteger(i)&&i>=0&&i<=255)&&
+    (a===10||a===127||(a===172&&b>=16&&b<=31)||(a===192&&b===168))&&
+    Number.isInteger(port)&&port>=1024&&port<=65535,"Invalid LAN address");
+  const conn=new WebSocket("ws://"+ip+":"+port+"/ram64/v1","power-ram64.v1");
+  socket=conn;conn.binaryType="arraybuffer";
+  state.mode="searching";state.error="";
+  const timeout=setTimeout(()=>conn.close(),4000);
+  conn.onmessage=({data})=>{
+    try{
+      if(!remote){
+        check(data==="Power Intelligence RAM64/1"&&conn.protocol==="power-ram64.v1","Wrong service");
+        conn.send("RAM64/1");clearTimeout(timeout);
+        remote=true;state.mode="lan";state.host=ip;
+      }else if(data==="ping") conn.send("pong");
+      else conn.send(lanTile(data));
+    }catch{conn.close()}
+  };
+  conn.onclose=()=>{
+    clearTimeout(timeout);stop();remote=false;socket=null;kernel=null;
+    state.mode="app";state.host="";
+  };
+}
 function join(url,key){
   const host=new URL(url);
   check(host.protocol==="wss:"||(host.protocol==="ws:"&&["localhost","127.0.0.1","[::1]"].includes(host.hostname)),
@@ -171,6 +223,9 @@ onmessage=async({data:{id,url,body}})=>{
       case "/stop":if(!socket)stop();break;
       case "/result":value=preview();break;
       case "/matrix.csv":value=csv();break;
+      case "/lan":
+        check(!socket&&!current,"Stop the current calculation first.");
+        fresh(module);joinLAN(body);break;
       case "/join":
         check(!socket&&!current,"Stop the current calculation first.");
         // Never share the previous local job's memory with a remote host.

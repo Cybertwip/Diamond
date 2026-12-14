@@ -43,9 +43,15 @@ await api("/run",{op:"matmul",m:128,n:64,k:64,repeat:true});
 await assert.rejects(api("/join",{}),/Stop/);
 await api("/stop");
 await assert.rejects(api("/join",{address:"ws://example.org",code:"x".repeat(18)}),/secure/);
+await assert.rejects(api("/lan",{ip:"198.51.100.7",port:12345}),/LAN/);
 
 const lines=createInterface({input:process.stdin});
 const config=JSON.parse((await once(lines,"line"))[0]);
+await api("/lan",{ip:"127.0.0.1",port:config.lan});
+await until(s=>s.mode==="lan");
+console.log("lan");
+await until(s=>s.mode==="app");
+assert.deepEqual(await run({op:"add",left:[[1,2]],right:[[3,4]]}),[[4,6]]);
 await api("/join",{...config,code:"x".repeat(18)});
 await until(s=>s.mode==="app" && s.error);
 await api("/join",config);

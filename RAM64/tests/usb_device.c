@@ -12,12 +12,34 @@ static struct usb u;
 #if BOARD == 1
 static int kicks, checks;
 void lk_park_charger_service(void) { kicks++; }
+#ifdef RAM64_POWER_STATS
+int lk_park_charger_checked(void) {
+    ++kicks;
+    return kicks == 2 ? -1 : kicks == 3 ? 0 : 1;
+}
+#endif
 int lk_rtc_ensure_power_hold(void) { return ++checks == 1 ? -1 : 0; }
 static void test_service(void) {
     service_power(&worker); // before handoff: no MMIO and no service
     assert(kicks==0);
     uint32_t start=UINT32_MAX-5000000u;
     worker.charger_ticks=start;
+#ifdef RAM64_POWER_STATS
+    service_at(&worker,start+6499999u);
+    assert(!kicks);
+    service_at(&worker,start+6500000u);
+    assert(worker.power_errors==1 && worker.power_retry);
+    service_at(&worker,start+7799999u);
+    assert(kicks==1);
+    service_at(&worker,start+7800000u);
+    assert(worker.power_errors==2 && worker.power_retry);
+    service_at(&worker,start+9100000u);
+    assert(worker.power_skipped==1 && !worker.power_retry);
+    // Simulate an hour without any math or USB frames, including counter wrap.
+    for (unsigned i=1; i<=7200; ++i)
+        service_at(&worker,start+9100000u+i*6500000u);
+    assert(worker.power_checks==7203 && checks==7203 && kicks==7203);
+#else
     service_at(&worker,start+12999999u);
     assert(kicks==0);
     service_at(&worker,start+13000000u);
@@ -25,6 +47,7 @@ static void test_service(void) {
     assert(kicks==1 && checks==1 && worker.hold_status==-1);
     service_at(&worker,start+26000000u);
     assert(kicks==2 && checks==2 && !worker.hold_status);
+#endif
 
     // Poison one extra word to verify a short final chunk cannot erase a
     // neighbouring allocation, and that the startup result is preserved.

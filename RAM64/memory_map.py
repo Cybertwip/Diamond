@@ -30,13 +30,16 @@ RESERVED = {
 }
 
 
-def extension(board):
+def extension(board, smp=False):
     if board not in RESERVED:
         return []
     cursor = POOL_START + (INITIAL_MIB[board-1] << 20)
     cursor = (cursor + PAGE-1) & -PAGE
     result = []
-    for start, end, name in RESERVED[board]:
+    reserved = RESERVED[board]
+    if smp:
+        reserved = sorted(reserved + [(0x8f000000, 0x8f020000, "SMP mailbox and stacks")])
+    for start, end, name in reserved:
         if not cursor <= start < end <= DRAM[1]:
             raise ValueError(f"invalid RAM64 reservation {name}")
         limit = start & -PAGE
@@ -48,16 +51,16 @@ def extension(board):
     return result
 
 
-def pool_bytes(board):
-    return (INITIAL_MIB[board-1] << 20) + sum(b-a for a,b in extension(board))
+def pool_bytes(board, smp=False):
+    return (INITIAL_MIB[board-1] << 20) + sum(b-a for a,b in extension(board, smp))
 
 
-def emit(board, path):
-    ranges = extension(board)
+def emit(board, path, smp=False):
+    ranges = extension(board, smp)
     if not ranges:
         raise ValueError("missing board RAM map")
     path.write_text(
         f'_Static_assert(BOARD == {board} && POOL_MIB == {INITIAL_MIB[board-1]}, "RAM profile mismatch");\n'
-        f'#define POOL_TOTAL_WORDS {pool_bytes(board)//4}u\n'
+        f'#define POOL_TOTAL_WORDS {pool_bytes(board,smp)//4}u\n'
         'static const struct bank banks[] = {\n' +
         ''.join(f'    {{{a:#x}u, {(b-a)//4}u}},\n' for a,b in ranges) + '};\n')

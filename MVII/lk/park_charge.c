@@ -193,14 +193,28 @@ static void save_soc(int percent)
 
 // Service the stock preloader's charging configuration without changing
 // the negotiated current, CV, autonomous charging or protection settings.
-void lk_park_charger_service(void)
+// RAM64 uses the result to retry transient PMIC errors. Zero means that
+// external power was absent or the inherited watchdog was not enabled.
+int lk_park_charger_checked(void)
 {
     uint32_t charger, watchdog;
-    if (read_reg(0x0000, &charger) || !(charger & (1u << 5)) ||
-        read_reg(0x001a, &watchdog) || !(watchdog & (1u << 4)))
-        return;
-    (void)update_reg(0x001e, 1u, 1u << 1);
-    (void)mt6592_pwrap_write(0x001a, watchdog | (1u << 8));
+    if (read_reg(0x0000, &charger))
+        return -1;
+    if (!(charger & (1u << 5)))
+        return 0;
+    if (read_reg(0x001a, &watchdog))
+        return -1;
+    if (!(watchdog & (1u << 4)))
+        return 0;
+    int status = update_reg(0x001e, 1u, 1u << 1);
+    if (mt6592_pwrap_write(0x001a, watchdog | (1u << 8)) || status)
+        return -1;
+    return 1;
+}
+
+void lk_park_charger_service(void)
+{
+    (void)lk_park_charger_checked();
 }
 
 int lk_power_off_until_wake(void)

@@ -42,6 +42,36 @@ can export results to CSV. Each worker has a private **64 MiB** pool, including
 systems may suspend a background app, so keep the app in the foreground
 while contributing compute.
 
+### Join Power Intelligence automatically on a trusted LAN
+
+1. On the Mac or Linux coordinator, open the local Conquest worker pool,
+   choose **Start LAN**, select the private IPv4 interface and start the session.
+2. On each native RAM64 app choose **Join center → Join trusted LAN**.
+   Allow local network access. No address or pairing code is needed. The
+   app reconnects to a compatible host while LAN mode is on. **Leave LAN**
+   stops discovery. **Stop LAN** ends the coordinator session.
+
+The apps browse for `_power-ram64._tcp.local.` over Bonjour or mDNS.
+Allow multicast on the local network and incoming connections to Power
+Intelligence on the coordinator. The standalone HTML page uses manual
+pairing. It has no native discovery service.
+
+**Use a trusted network only.** Discovery and the open math connection
+provide no authentication or encryption. Anyone on the subnet can imitate
+a host or a worker, see numeric inference inputs or send wrong results.
+The protocol carries bounded FP32 add, multiply and matrix multiply tiles.
+It never exposes the control UI, raw memory, files or executable code.
+An app checks each frame and replies with only that tile's result.
+
+The LAN workers appear in Power Intelligence. They are separate from
+the optional Python solver's manual pairing pool. Power Intelligence
+splits eligible blocks across USB and LAN, splits LAN rows across apps,
+then waits for matching finite outputs before committing the block.
+Timeouts or malformed replies trigger local fallback. A worker can
+still supply a plausible but incorrect numeric answer. Load measures
+time spent on requests, including transfer latency, over two seconds.
+Small or infrequent blocks can leave most of a device idle.
+
 ### Join a compute center
 
 Start one Python compute center on the Mac or Linux host. Stop an older
@@ -85,7 +115,7 @@ python3 RAM64/app/build.py --reuse-page windows linux macos ios simulator androi
 
 Use Clang with `wasm-ld` for the web build. Set `WASM_CC` to select a
 compiler. The smoke test uses Node 22.14+ and Python with `websockets`.
-Desktop cross-builds use Go 1.22+, with LLVM resource tools for Windows.
+Desktop cross-builds use Go 1.24+, with LLVM resource tools for Windows.
 On Linux install `librsvg2-bin` for icons. On macOS install Xcode. Set
 `LLVM_BIN` if the LLVM tools are outside the search path. Android needs
 a JDK and SDK platform 36 with build tools 36.1.0 under `ANDROID_HOME`.
@@ -391,12 +421,66 @@ run the release binaries at their physical entry in a sparse QEMU guest.
 They check the boundaries of all banks, guard reserved regions and run
 matrix operations with operands and output crossing three different gaps.
 
+## Experimental multicore images
+
+Run `python3 RAM64/build.py --smp` from the Diamond root. This keeps
+the standard release images under `build/ram64/flash` intact.
+
+| Device | Maximum CPU count | Image |
+| --- | ---: | --- |
+| J36 Ultra | 8 | `build/ram64/smp/j36-ultra/boot.img` |
+| Alcatel Pixi 7 | 4 | `build/ram64/smp/alcatel-pixi7/boot.img` |
+
+Run the installer checks without opening a device.
+
+```sh
+python3 RAM64/flash.py j36-ultra --smp
+python3 RAM64/flash.py alcatel-pixi7 --smp
+```
+
+Adding `--write` selects the normal confirmed boot-partition installation
+procedure. Use one board at a time and establish stable power first.
+Keep the standard RAM64 and Diamond rollback images. Avoid a batteryless
+J36 with intermittent power loss for installation. The extra CPU load
+can increase power demand. Physical startup and sustained operation of
+these images remain unverified. The J13 stays on its existing image until
+the CPU reset sequence for that board is established.
+
+The J36 uses the MT6592 release protocol from the Diamond board port.
+The Pixi follows the MSM8916 [CPU handoff](https://github.com/torvalds/linux/blob/v6.12/arch/arm/mach-qcom/platsmp.c),
+[SCM boot address](https://github.com/torvalds/linux/blob/v6.12/drivers/firmware/qcom/qcom_scm.c)
+and [ACC mapping](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/boot/dts/qcom/msm8916.dtsi).
+QEMU tests use PSCI in place of those board-specific startup paths.
+The mailbox and stacks occupy a separate 128 KiB reservation. Only cores
+that acknowledge startup receive rows. CPU 0 owns USB, power servicing,
+page initialization and tensors that cross physical gaps. Other cores
+sleep between jobs. A single row needs only one core.
+
+Restart the updated Python solver to see acknowledged core counts.
+The optional CPU1 HELLO extension preserves the old eight-byte reply
+for existing clients. The J36 experimental image also reports power
+checks, PMIC errors, skipped charger service and RTC hold restores.
+It polls every half second while idle and retries a failed transaction
+after 100 ms. A skipped check means the charger was absent or its
+watchdog was already disabled. Charging limits and enables stay unchanged.
+
+To keep an idle trace across a disconnect, run this with the solver's port.
+
+```sh
+python3 RAM64/samples/watch_power.py --http 8765 | tee j36-power.log
+```
+
+This reads solver telemetry every two seconds without opening serial
+ports. Sudden power loss can happen between samples. A last good sample
+alone cannot establish why the board went dark.
+
 ## Hardware handoff
 
 The program expects a privileged 32-bit ARM handoff with accessible DRAM,
 the MMU and data cache off, and VFPv3 available. It enables VFP, clears its
-initial pool and runs on the boot CPU. Other CPU cores, GPU, DSP and
-controller SRAM remain untouched until a board port can establish ownership.
+initial pool and runs on the boot CPU by default. The experimental
+multicore images also start secondary CPUs. GPU, DSP and controller SRAM
+remain untouched.
 No task redraws the screen. The J36 path assumes the live 640 × 480 Diamond
 LK framebuffer at `0x82700000`. The display can still require panel power.
 

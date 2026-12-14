@@ -21,17 +21,47 @@
     pending.clear();
   };
   const pair=byId("pair"), dialog=byId("connection");
-  let sharing=false;
+  let sharing=false,auto=false,request=0,busy=false;
+  const apple=window.webkit?.messageHandlers?.discover;
+  const android=window.RAM64Android;
+  const desktop=location.protocol==="http:"&&location.hostname==="127.0.0.1"&&!android;
+  byId("lanOption").hidden=!(desktop||android||apple);
+  // Native discovery supplies numeric endpoints only. Retry with fresh
+  // records after a host exits, changes address or drops the connection.
+  window.ram64Found=async(ip,port,generation)=>{
+    if(!auto||busy||generation!==request)return;
+    busy=true;
+    try{await window.ram64App("/lan",{ip,port})}catch{busy=false}
+  };
+  function discover(){
+    const id=++request;
+    if(apple)apple.postMessage(auto?id:0);
+    else if(android)android.discover(auto?id:0);
+    else if(auto&&desktop)fetch("/discover",{cache:"no-store",headers:{"X-RAM64":"1"}}).then(r=>r.json()).then(list=>{
+      if(list.length){
+        const endpoint=list[Math.floor(Math.random()*list.length)];
+        window.ram64Found(endpoint.ip,endpoint.port,id);
+      }
+    }).catch(()=>{});
+  }
+  let retry;
+  byId("autoJoin").onclick=()=>{
+    dialog.close();auto=true;pair.textContent="Leave LAN";
+    discover();retry=setInterval(()=>{if(!busy)discover()},6000);
+  };
   window.ram64Status=state=>{
-    sharing=["connecting","joined"].includes(state.mode);
-    pair.textContent=sharing?"Leave center":"Join center";
+    if(auto&&state.mode==="app")busy=false;
+    sharing=["connecting","joined","searching","lan"].includes(state.mode);
+    pair.textContent=auto?"Leave LAN":sharing?"Leave center":"Join center";
     pair.disabled=state.running;
-    if(sharing){
-      byId("run").textContent=state.mode==="joined"?"Computing for the center":"Waiting for center";
+    if(sharing||auto){
+      byId("run").textContent=state.mode==="lan"?"Power Intelligence · "+state.host:
+        auto?"Looking for Power Intelligence…":state.mode==="joined"?"Computing for the center":"Waiting for center";
       byId("run").disabled=true;
     }
   };
   pair.onclick=async()=>{
+    if(auto){auto=busy=false;clearInterval(retry);discover();await window.ram64App("/leave");return}
     if(sharing){await window.ram64App("/leave");return}
     dialog.showModal();
   };

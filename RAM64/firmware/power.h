@@ -7,15 +7,31 @@
 // physical entry opts in. LK checks live CHRDET and the inherited charger
 // watchdog enable before servicing it. Never enable charging or change limits.
 void lk_park_charger_service(void);
+int lk_park_charger_checked(void);
 int lk_rtc_ensure_power_hold(void);
 void j36_step(unsigned code);
 static inline void j36_keep_power(struct worker *w) {
     w->hold_status = lk_rtc_ensure_power_hold();
+#ifdef RAM64_POWER_STATS
+    int charger = lk_park_charger_checked();
+    ++w->power_checks;
+    if (charger == 0) ++w->power_skipped;
+    if (w->hold_status > 0) ++w->power_restored;
+    if (charger < 0 || w->hold_status < 0) ++w->power_errors;
+    w->power_retry = charger < 0 || w->hold_status < 0;
+#else
     lk_park_charger_service();
+#endif
 }
 static inline void service_at(struct worker *w, uint32_t now) {
     // APXGPT4 runs at 13 MHz. Unsigned subtraction handles counter wrap.
-    if (now - w->charger_ticks >= 13000000u) {
+    uint32_t interval = 13000000u;
+#ifdef RAM64_POWER_STATS
+    // Keep margin inside the stock four-second window. Retry failed
+    // transactions after 100 ms, without busy-looping on the PMIC.
+    interval = w->power_retry ? 1300000u : 6500000u;
+#endif
+    if (now - w->charger_ticks >= interval) {
         w->charger_ticks = now;
         j36_keep_power(w);
     }

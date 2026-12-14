@@ -47,6 +47,12 @@ struct worker {
 #ifdef RAM64_BANKED
     uint32_t *initialized; // NULL on monitor and relocated entries
 #endif
+#ifdef RAM64_SMP
+    uint32_t cores;
+#endif
+#ifdef RAM64_POWER_STATS
+    uint32_t power_checks, power_errors, power_skipped, power_restored, power_retry;
+#endif
 #if __STDC_HOSTED__
     _Alignas(64) float ram[WORDS];
 #else

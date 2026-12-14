@@ -158,12 +158,17 @@ def main():
                         help="start J36 on the dedicated UART0 instead of the mailbox")
     parser.add_argument("--release",action="store_true",help="separate USB CDC flash images")
     parser.add_argument("--job",type=Path,default=BASE/"samples/boot-job.json")
+    parser.add_argument("--smp", action="store_true", help="experimental J36 and Pixi USB multicore images in smp/")
     args = parser.parse_args()
+    if args.smp:
+        if args.j36_uart or args.native_only or args.release:
+            parser.error("--smp builds separate USB images")
+        args.pack = True
     if args.release:
         args.pack = True
         if args.j36_uart:
             parser.error('--release uses USB on J36, omit --j36-uart')
-    target = OUT/"flash" if args.release else OUT
+    target = OUT/"smp" if args.smp else OUT/"flash" if args.release else OUT
     if args.native_only and (args.pack or args.j36_uart):
         parser.error("--pack and --j36-uart require ARM targets")
     target.mkdir(parents=True, exist_ok=True)
@@ -175,6 +180,8 @@ def main():
                 "-o", OUT/"monitor.elf")
             raw(OUT/"monitor.elf")
     for i,(name,folder,mib) in enumerate(zip(BOARDS,(J36,PIXI,J13),memory_map.INITIAL_MIB),1):
+        if args.smp and i == 3:
+            continue
         model = json.loads((folder/"device.json").read_text())
         # device/joinet-j13/build-boot.py validates the J13 load address.
         start = model["boot"]["kernel_address"] if i != 3 else 0x8000
@@ -203,7 +210,11 @@ def main():
         uart = args.j36_uart and i == 1
         usb = args.pack and not uart
         banked = usb and i in memory_map.RESERVED
-        capacity = memory_map.pool_bytes(i) if banked else mib<<20
+        capacity = memory_map.pool_bytes(i,args.smp) if banked else mib<<20
+        if args.smp:
+            extra.extend(["-DRAM64_SMP", "smp.c", "secondary.S"])
+            if i == 1:
+                extra.extend(["-DRAM64_POWER_STATS",ROOT/"MVII/lk/mt6592_smp.c"])
         if banked:
             if start != 0x80008000:
                 raise ValueError("unexpected physical worker address")
@@ -212,7 +223,7 @@ def main():
                                          memory_map.RESERVED[i][2:6]):
                     if model["hardware"]["memory"][key] != dict(base=lo,size=hi-lo):
                         raise ValueError(f"Pixi {key} reservation changed")
-            memory_map.emit(i,out/"pool_map.h")
+            memory_map.emit(i,out/"pool_map.h",args.smp)
             flags.append("-DRAM64_BANKED")
         if usb:
             controller = ("mt6592","msm8916","gs702c")[i-1]
@@ -230,9 +241,11 @@ def main():
         if struct.unpack_from("<III",payload,36) != (0x016f2818,0,len(payload)):
             raise ValueError("bad ARM payload length")
         report = dict(expected=expected,name=name,id=i,load=start,mailbox=start+65536,ram_bytes=capacity,
-                      initial_ram_bytes=mib<<20,extra_ranges=memory_map.extension(i) if banked else [],
+                      initial_ram_bytes=mib<<20,extra_ranges=memory_map.extension(i,args.smp) if banked else [],
                       entry="usb-cdc" if usb else "uart0" if uart else "mailbox",hardware_verified=False,
                       bytes=len(payload),sha256=hashlib.sha256(payload).hexdigest())
+        if args.smp:
+            report.update(max_cores=8 if i == 1 else 4, experimental_smp=True)
         if i == 2:
             report["splash_sha256"] = hashlib.sha256((out/"splash.img").read_bytes()).hexdigest()
             report["prior_splash_crc"] = crc

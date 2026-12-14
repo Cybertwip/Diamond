@@ -101,6 +101,15 @@ class UsbFleet(unittest.TestCase):
             self.assertIsNone(dashboard.answer)
             self.assertFalse(dashboard.history)
 
+    def test_idle_power(self):
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp)/"power"
+            subprocess.run([os.getenv("CC","cc"),"-std=gnu11","-O2","-Wall","-Wextra","-Werror",
+                            "-DBOARD=1","-DPOOL_MIB=4","-DUSB_DEVICE=1","-DRAM64_POWER_STATS",
+                            "-Ifirmware","tests/usb_device.c","firmware/worker.c","firmware/usb.c",
+                            "-lm","-o",binary],cwd=BASE,check=True)
+            subprocess.run([binary],stdin=subprocess.DEVNULL,check=True)
+
     def test_four_workers(self):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as cleanup:
             for board in (1,2,3):

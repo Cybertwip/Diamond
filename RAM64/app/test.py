@@ -4,6 +4,8 @@ from pathlib import Path
 import selectors
 import socket
 import subprocess
+import struct
+import queue
 import sys
 import threading
 
@@ -44,16 +46,49 @@ def check_worker(pool):
         assert center.inference_jobs == 1
 
 
+def test_lan(link, completed, ready):
+    try:
+        assert link.subprotocol == "power-ram64.v1"
+        link.send("Power Intelligence RAM64/1")
+        assert link.recv(timeout=4) == "RAM64/1"
+        assert ready.wait(5)
+        for op, k, result in ((4, 2, [19,22,43,50]),(5,0,[6,8,10,12]),(6,0,[5,12,21,32])):
+            link.send(struct.pack("<6I8f",0x314c3652,op,op,2,2,k,*range(1,9)))
+            assert link.recv(timeout=4)==struct.pack("<2I4f",0x314c3652,op,*result)
+        # No GET, storage or access to the manual pairing mailbox.
+        link.send(ram64.pack(9,"get",(0,0,0,0,1,0),b""))
+        from websockets.exceptions import ConnectionClosedOK
+        try:
+            link.recv(timeout=4)
+            raise AssertionError("LAN worker accepted a mailbox command")
+        except ConnectionClosedOK:
+            pass
+    except Exception as error:
+        completed.put(error)
+        return
+    completed.put(True)
+
+
 def main():
+    from websockets.sync.server import serve
+    checks = queue.Queue()
+    joined = threading.Event()
     pool = app_nodes.CombinedFleet(ram64.Fleet())
-    with app_nodes.listen(pool, "127.0.0.1", 0) as (port, code):
+    with app_nodes.listen(pool, "127.0.0.1", 0) as (port, code), serve(
+            lambda conn: test_lan(conn,checks,joined), "127.0.0.1", 0, subprotocols=["power-ram64.v1"]) as lan:
+        threading.Thread(target=lan.serve_forever,daemon=True).start()
         with subprocess.Popen(["node", HERE/"smoke.mjs"], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True) as child:
             try:
-                config = {"address": f"ws://127.0.0.1:{port}", "code": code}
+                config = {"address": f"ws://127.0.0.1:{port}", "code": code, "lan": lan.socket.getsockname()[1]}
                 print(json.dumps(config), file=child.stdin, flush=True)
                 with selectors.DefaultSelector() as ready:
                     ready.register(child.stdout, selectors.EVENT_READ)
+                    assert ready.select(25) and child.stdout.readline().strip() == "lan"
+                    joined.set()
+                    result=checks.get(timeout=8)
+                    if result is not True:
+                        raise result
                     assert ready.select(25) and child.stdout.readline().strip() == "joined"
                 check_worker(pool)
                 output, _ = child.communicate("done\n", timeout=20)

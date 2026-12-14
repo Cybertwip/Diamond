@@ -5,11 +5,57 @@ import UIKit
 import AppKit
 #endif
 
-@MainActor final class Center: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+@MainActor final class Center: NSObject, WKNavigationDelegate, WKScriptMessageHandler,
+        @preconcurrency NetServiceBrowserDelegate, @preconcurrency NetServiceDelegate {
     let web = WKWebView(frame: .zero)
+    private var generation = 0
+    private var browser: NetServiceBrowser?
+    private var services: [NetService] = []
+    #if os(macOS)
+    private var activity: NSObjectProtocol?
+    #endif
+    private func discover(_ id: Int) {
+        if (generation == 0) != (id == 0) {
+            if #available(macOS 14, iOS 17, *) {
+                web.configuration.preferences.inactiveSchedulingPolicy = id > 0 ? .none : .throttle
+            }
+            #if os(macOS)
+            if let activity { ProcessInfo.processInfo.endActivity(activity) }
+            activity = id > 0 ? ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep,
+                reason: "Serving Power Intelligence math requests") : nil
+            #endif
+        }
+        generation = id
+        browser?.stop()
+        browser = nil
+        services.forEach { $0.stop() }
+        services.removeAll()
+        guard id > 0 else { return }
+        let search = NetServiceBrowser()
+        browser = search
+        search.delegate = self
+        search.searchForServices(ofType: "_power-ram64._tcp.", inDomain: "local.")
+    }
+    func netServiceBrowser(_ sender: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        guard browser === sender, services.count < 32 else { return }
+        services.append(service)
+        service.delegate = self
+        service.resolve(withTimeout: 4)
+    }
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        guard services.contains(where: { $0 === sender }), sender.port >= 1024 else { return }
+        for data in sender.addresses ?? [] where data.count >= MemoryLayout<sockaddr_in>.size {
+            let addr = data.withUnsafeBytes { $0.loadUnaligned(as: sockaddr_in.self) }
+            guard addr.sin_family == AF_INET else { continue }
+            let ip = withUnsafeBytes(of: addr.sin_addr) { $0.map { String($0) }.joined(separator: ".") }
+            web.evaluateJavaScript("window.ram64Found('\(ip)',\(sender.port),\(generation))")
+        }
+    }
     func start() {
         web.navigationDelegate = self
         web.configuration.userContentController.add(self, name: "csv")
+        web.configuration.userContentController.add(self, name: "discover")
         let page = Bundle.main.url(forResource: "index", withExtension: "html")!
         web.loadFileURL(page, allowingReadAccessTo: page)
     }
@@ -18,6 +64,10 @@ import AppKit
         decisionHandler(action.request.url?.isFileURL == true && action.navigationType == .other ? .allow : .cancel)
     }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "discover", message.frameInfo.isMainFrame, let id = message.body as? Int {
+            discover(id)
+            return
+        }
         guard message.frameInfo.isMainFrame, let csv = message.body as? String else {return}
         #if os(iOS)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("RAM64.csv")
