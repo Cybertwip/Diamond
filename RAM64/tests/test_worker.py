@@ -181,3 +181,16 @@ class Attach(unittest.TestCase):
             with patch.object(r,"serial_ports",return_value={}):
                 fleet.refresh()
                 self.assertFalse(fleet.snapshot())
+
+
+class Filesystem(unittest.TestCase):
+    def test_private_file(self):
+        packet = r.pack(11,"save",(0,2,1,0,1,0))
+        crc = r.HEADER.unpack(packet)[-1]
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory)/"resources"
+            subprocess.run([os.getenv("CC","cc"),"-std=gnu11","-Wall","-Wextra","-Werror",
+                            "-DBOARD=1","-DPOOL_MIB=1",f"-DTEST_CRC={crc}u","-Ifirmware",
+                            "firmware/worker.c","tests/resources.c","-lm","-o",executable],
+                           cwd=BASE,check=True)
+            subprocess.run([executable],cwd=directory,check=True)

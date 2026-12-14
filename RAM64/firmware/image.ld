@@ -2,6 +2,7 @@ ENTRY(_start)
 SECTIONS {
     . = BASE;
     .text : { KEEP(*(.entry)) KEEP(*(.text.uart_*)) *(.text*) *(.rodata*) }
+    __pool_bytes = POOL_BYTES;
     __size = . - BASE;
     .data : { *(.data*) *(.got*) *(.bss*) *(COMMON) }
     ASSERT(SIZEOF(.data) == 0, "no absolute writable state in relocatable images")

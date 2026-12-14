@@ -47,20 +47,33 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
     volatile uint8_t *p = (void *)w;
     for (size_t i = 0; i < offsetof(struct worker,ram); ++i) p[i] = 0;
     configure(w,resources);
+    int standalone = !receive;
+#if BOARD == 1
+    standalone |= receive == uart_read;
+#endif
+    if (standalone) {
+        if (startup_job(w)) {
+            w->state = 3;
+            return;
+        }
+        ready(w);
+    }
 #if BOARD == 1
     if ((uintptr_t)w == 0x80018000u && (!receive || receive == uart_read))
         latch_diamond();
 #endif
     if (receive && send) {
 #if BOARD == 1
-        if (receive == uart_read) mt6592_uart_init();
+        if (receive == uart_read) {
+            __asm__ volatile("dmb sy" ::: "memory");
+            w->state = 1;
+            mt6592_uart_init();
+        }
 #endif
         serve(w, receive, send);
         return;
     }
-    // Publish a valid HELLO immediately so a monitor can recognize an idle
-    // worker and read its capacity before sending any requests.
-    ready(w);
+
     for (;;) {
         __asm__ volatile("dmb sy" ::: "memory");
         w->state = 1; // ready, response from the previous request is valid

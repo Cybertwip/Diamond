@@ -17,7 +17,8 @@ from ram64 import BOARDS, CHUNK, DIM, HEADER, MAGIC, OUT
 
 @unittest.skipUnless(shutil.which("qemu-system-arm"),"QEMU unavailable")
 class ColdBoot(unittest.TestCase):
-    def boot(self, payload, board, words):
+    folder = OUT
+    def boot(self, payload, board, words, expected, uart):
         # QEMU virt starts RAM at 0x40000000. Use only a private mapped
         # backing file to observe the actual first entry in the packed code.
         with tempfile.TemporaryDirectory(prefix="ram64-boot-") as directory:
@@ -42,9 +43,15 @@ class ColdBoot(unittest.TestCase):
                         start = at + 12
                         message = mem[start:start+HEADER.size+8]
                         *fields, crc = HEADER.unpack_from(message)
-                        self.assertEqual(fields,[MAGIC,0,0,0,words,board,0,CHUNK,DIM,2])
-                        self.assertEqual(crc,zlib.crc32(message[:40]+bytes(12)))
-                        self.assertEqual(message[-8:],bytes(8))
+                        # UART starts receiving into frame immediately. QEMU virt
+                        # does not model MT6592 MMIO, only inspect stable state.
+                        self.assertEqual(struct.unpack_from("<I",mem,at+4)[0],1)
+                        if not uart:
+                            self.assertEqual(fields,[MAGIC,0,0,0,words,board,1,CHUNK,DIM,2])
+                            self.assertEqual(crc,zlib.crc32(message[:40]+bytes(12)))
+                            self.assertEqual(message[-8:],bytes(8))
+                        values = [x for row in expected for x in row]
+                        self.assertEqual(list(struct.unpack_from(f"<{len(values)}f",mem,at+16512)),values)
                     finally:
                         guest.terminate()
                         guest.wait(timeout=3)
@@ -53,7 +60,7 @@ class ColdBoot(unittest.TestCase):
     def test_containers(self):
         for i,name in enumerate(BOARDS,1):
             with self.subTest(board=name):
-                folder = OUT/name
+                folder = self.folder/name
                 if not (folder/"boot.img").exists():
                     self.skipTest("build with --pack to test containers")
                 info = json.loads((folder/"image.json").read_text())
@@ -89,5 +96,11 @@ class ColdBoot(unittest.TestCase):
                 self.assertEqual(part,(folder/"worker.bin").read_bytes())
                 self.assertEqual(hashlib.sha256(part).hexdigest(),info["sha256"])
                 self.assertEqual(struct.unpack_from("<3I",part,36),(0x016f2818,0,len(part)))
-                if info["entry"] == "mailbox":
-                    self.boot(part,i,info["ram_bytes"]//4)
+                self.boot(part,i,info["ram_bytes"]//4,info["expected"],info["entry"]=="uart0")
+
+
+if __name__ == "__main__":
+    if not shutil.which("qemu-system-arm"):
+        raise SystemExit("release verification requires qemu-system-arm")
+    ColdBoot.folder = OUT/"flash"
+    unittest.main()

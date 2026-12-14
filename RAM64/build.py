@@ -88,6 +88,30 @@ def pack(out, board, start, dt_source):
         raise ValueError("boot.img payload did not round-trip")
     return hashlib.sha256(image).hexdigest()
 
+def boot_job(path, out):
+    job = json.loads(path.read_text())
+    def matrix(name):
+        a = job[name]
+        if (not isinstance(a,list) or not 1 <= len(a) <= 32 or
+            any(not isinstance(row,list) or not 1 <= len(row) <= 32 or
+                len(row) != len(a[0]) or any(type(x) != int or abs(x)>511 for x in row)
+                for row in a)):
+            raise ValueError("boot matrices require 1–32 rows and columns, integers from -511 to 511")
+        return a
+    a,b = matrix("left"),matrix("right")
+    m,k,n = len(a),len(b),len(b[0])
+    if len(a[0]) != k:
+        raise ValueError("boot job inner dimensions differ")
+    # Bounds keep every partial sum exactly representable in FP32.
+    expected = [[sum(x*y for x,y in zip(row,col)) for col in zip(*b)] for row in a]
+    header = [f"enum {{ M={m}, K={k}, N={n} }};"]
+    for name,rows in (("left",a),("right",b),("expected",expected)):
+        values = ",".join(str(x) for row in rows for x in row)
+        header.append("static const float "+name+"[] = {"+values+"};")
+    (out/"job.h").write_text(chr(10).join(header)+chr(10))
+    return expected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pack", action="store_true", help="also package offline Android boot.img files")
@@ -95,40 +119,49 @@ def main():
     parser.add_argument("--native-only", action="store_true")
     parser.add_argument("--j36-uart", action="store_true",
                         help="start J36 on the dedicated UART0 instead of the mailbox")
+    parser.add_argument("--release",action="store_true",help="separate flash images, with J36 UART enabled")
+    parser.add_argument("--job",type=Path,default=BASE/"samples/boot-job.json")
     args = parser.parse_args()
+    if args.release:
+        args.pack = args.j36_uart = True
+    target = OUT/"flash" if args.release else OUT
     if args.native_only and (args.pack or args.j36_uart):
         parser.error("--pack and --j36-uart require ARM targets")
-    OUT.mkdir(parents=True, exist_ok=True)
+    target.mkdir(parents=True, exist_ok=True)
     if not args.native_only:
         if not shutil.which(SYS[0]):
             parser.error(f"install {SYS[0]} or select --native-only")
-        run(*SYS, "-DBOARD=0", "-DPOOL_MIB=1", "-Tmonitor.ld", "monitor.c",
+        if not args.release:
+            run(*SYS, "-DBOARD=0", "-DPOOL_MIB=1", "-Tmonitor.ld", "monitor.c",
             "-o", OUT/"monitor.elf")
-        raw(OUT/"monitor.elf")
+            raw(OUT/"monitor.elf")
     for i,(name,folder,mib) in enumerate(zip(BOARDS,(J36,PIXI,J13),(24,12,12)),1):
         model = json.loads((folder/"device.json").read_text())
         # device/joinet-j13/build-boot.py validates the J13 load address.
         start = model["boot"]["kernel_address"] if i != 3 else 0x8000
-        out = OUT/name
+        out = target/name
         out.mkdir(exist_ok=True)
         flags = [f"-DBOARD={i}",f"-DPOOL_MIB={mib}"]
-        run(os.getenv("CC","cc"),"-std=gnu11","-O3","-Wall","-Wextra","-Werror",
+        if not args.release:
+            run(os.getenv("CC","cc"),"-std=gnu11","-O3","-Wall","-Wextra","-Werror",
             *flags,"worker.c","stdio.c","-lm","-o", out/"native")
         if args.native_only:
             continue
+        expected = boot_job(args.job,out)
         elf = out/"worker.elf"
         flash = ROOT/"MVII/flash"
         extra = ["-I",flash,flash/"mt6592_uart.c"] if i == 1 else []
         uart = args.j36_uart and i == 1
         if uart:
             extra.append("-DDEFAULT_UART=1")
-        run(*SYS,*flags,"-fpie","-fvisibility=hidden","start.S","board.c","worker.c",*extra,
+        run(*SYS,*flags,"-fpie","-fvisibility=hidden","-I",out,"start.S","board.c","worker.c","startup_job.c",*extra,
+            f"-Wl,--defsym,POOL_BYTES={mib<<20}",
             f"-Wl,--defsym,BASE={start}","-Timage.ld","-lgcc","-o",elf)
         raw(elf)
         payload = (out/"worker.bin").read_bytes()
         if struct.unpack_from("<III",payload,36) != (0x016f2818,0,len(payload)):
             raise ValueError("bad ARM payload length")
-        report = dict(name=name,id=i,load=start,mailbox=start+65536,ram_bytes=mib<<20,
+        report = dict(expected=expected,name=name,id=i,load=start,mailbox=start+65536,ram_bytes=mib<<20,
                       entry="uart0" if uart else "mailbox",hardware_verified=False,
                       bytes=len(payload),sha256=hashlib.sha256(payload).hexdigest())
         if args.pack:

@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Check, install or restore a single RAM64 boot image. Defaults to offline."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+RELEASE = ROOT/"build/ram64/flash"
+BOARDS = ("j36-ultra", "alcatel-pixi7", "joinet-j13")
+sys.path.insert(0,str(ROOT/"device/joinet-j13"))
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def checked_image(board, folder):
+    i = BOARDS.index(board)+1
+    info = json.loads((folder/"image.json").read_text())
+    image = (folder/"boot.img").read_bytes()
+    raw = (folder/"worker.bin").read_bytes()
+    addr = 0x8000 if i == 3 else 0x80008000
+    size = (24 if i == 1 else 12)<<20
+    start = 2048 + (512 if i == 1 else 0)
+    if (info["name"] != board or info["id"] != i or info["load"] != addr
+            or info["entry"] != ("uart0" if i == 1 else "mailbox")
+            or info["boot_sha256"] != sha(image) or info["sha256"] != sha(raw)
+            or raw[48:60] != struct.pack("<7sBI",b"RAM64v1",i,size)
+            or image[:8] != b"ANDROID!" or image[start:start+len(raw)] != raw
+            or struct.unpack_from("<II",image,8) != (len(raw)+start-2048,addr)
+            or struct.unpack_from("<I",image,36)[0] != 2048):
+        raise ValueError("board or payload mismatch. Rebuild with make -C RAM64 release")
+    if i == 3:
+        import package
+        if package.BOOT["unpack"](image)[1] != raw:
+            raise ValueError("unexpected J13 payload")
+    return image
+
+
+def diamond_boot(board):
+    folder = ROOT/"build/package/arm"/board
+    data = (folder/"boot.img").read_bytes()
+    if sha(data)+"  boot.img" not in (folder/"SHA256SUMS").read_text().splitlines():
+        raise ValueError("Diamond rollback checksum mismatch")
+    return data
+
+
+def j13(source, digest, write, restore, serial):
+    import package
+    import recovery
+    from misc_volume import misc_copy
+    recovery.check_backups(recovery.STOCK)
+    if restore:
+        name,digest = recovery.ORIGINALS["diamond"]
+        source = recovery.verified_file(recovery.STOCK/name,digest)
+    else:
+        # Exercise FAT allocation and validate sibling files in a temporary
+        # copy. The installer never writes a volume image to the device.
+        record = package.record(source.parent,"diamond")
+        release = dict(images={"diamond":record},
+                       stock_boot_sha256=recovery.BOOT["stock_boot_sha256"],
+                       stock_splash_sha256=recovery.BOOT["stock_splash_sha256"])
+        misc_copy(source.parent,"diamond",release,recovery.STOCK/"actb.img",
+                  source.parent/"trial.img")
+    print("Checked J13 stock backups and actb/boot.img",digest,flush=True)
+    if write:
+        recovery.Recovery(serial).install("diamond",source,digest,restore=restore)
+
+
+def install(board, write=False, restore=False, serial=None):
+    if serial and board != "joinet-j13":
+        raise ValueError("--serial applies to J13 recovery only")
+    data = b"" if restore else checked_image(board,RELEASE/board)
+    # Keep bytes immutable across the confirmation and the tool invocation.
+    with tempfile.TemporaryDirectory(prefix="ram64-install-") as tmp:
+        source = Path(tmp)/"boot.img"
+        if board != "joinet-j13":
+            fallback = diamond_boot(board)
+            print("Diamond rollback image",sha(fallback),flush=True)
+            if restore:
+                data = fallback
+        source.write_bytes(data)
+        if board == "joinet-j13":
+            j13(source,sha(data),write,restore,serial)
+        else:
+            cmd = [str(ROOT/"flash"),board,"diamond","--image",str(source)]
+            subprocess.run(cmd+["--dry-run"],cwd=ROOT,check=True)
+            if write:
+                action = "restore Diamond on " if restore else "replace boot with RAM64 on "
+                if input("Type the board name to "+action+board+" > ").strip() != board:
+                    raise ValueError("cancelled before writing")
+                subprocess.run(cmd,cwd=ROOT,check=True)
+    if not write:
+        print("Offline check complete. No device opened.")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("board",choices=BOARDS)
+    p.add_argument("--write",action="store_true",help="replace boot after confirmation")
+    p.add_argument("--restore",action="store_true",help="use local Diamond boot or J13 factory boot")
+    p.add_argument("--serial",help="J13 recovery USB serial")
+    args = p.parse_args()
+    try:
+        install(args.board,args.write,args.restore,args.serial)
+    except (ValueError,KeyError,RuntimeError,OSError,EOFError,struct.error,subprocess.SubprocessError) as exc:
+        p.exit(1,f"RAM64 stopped: {exc}\n")

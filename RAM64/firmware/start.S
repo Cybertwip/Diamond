@@ -21,6 +21,9 @@ _start:
     .word 0x016f2818
     .word 0
     .word __size
+    .ascii "RAM64v1"
+    .byte BOARD
+    .word __pool_bytes
 mailbox_entry:
     mov r0, #0
     mov r1, #0

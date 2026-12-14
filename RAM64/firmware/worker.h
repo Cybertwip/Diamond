@@ -44,3 +44,5 @@ void configure(struct worker *, const struct resources *);
 void serve(struct worker *, transfer receive, transfer send);
 void execute(struct worker *);
 void ready(struct worker *);
+enum status compute_job(struct worker *);
+int startup_job(struct worker *);

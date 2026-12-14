@@ -17,3 +17,11 @@ native:
 	$(PYTHON) samples/solver.py --native --open
 serial:
 	$(PYTHON) samples/solver.py --open
+
+.PHONY: release
+release:
+	$(PYTHON) build.py --release
+	$(PYTHON) tests/test_boot.py
+	$(PYTHON) flash.py j36-ultra
+	$(PYTHON) flash.py alcatel-pixi7
+	$(PYTHON) flash.py joinet-j13

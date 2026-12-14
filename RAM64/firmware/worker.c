@@ -80,7 +80,7 @@ static void normalize(unsigned op, const float *x, float *y, unsigned n) {
     for (unsigned i = 0; i < n; ++i) y[i] *= inv;
 }
 
-static enum status compute(struct worker *w) {
+enum status compute_job(struct worker *w) {
     const struct header *h = &w->frame.h;
     unsigned m = h->m, n = h->n, k = h->k, op = h->op;
     if (op < MATMUL || op > GELU) return BAD_OP;
@@ -156,7 +156,7 @@ static enum status dispatch(struct worker *w, unsigned *reply) {
         if (!fits(w,h->a, h->n)) return BAD_RANGE;
         for (unsigned i = 0; i < h->n; ++i) w->ram[h->a+i] = 0.f;
         return OK;
-    default: return compute(w);
+    default: return compute_job(w);
     }
 }
 
