@@ -12,9 +12,15 @@ USB Debug is not remembered after disconnect or reboot.
 
 ## Transferring files in PC Mode
 
-Close Books, Android and Windows, then exit USB Debug. Select
-**Settings → USB Mode → PC Mode**. Copy files to the **DIAMOND** volume
-on your computer. Keep each portable Windows app in its own folder.
+Close open and parked apps and exit USB Debug. Select **Settings → USB Mode
+→ PC Mode**. Tap PC Mode again to confirm. The tablet unmounts the selected
+SD volume locally and gives the computer exclusive access to it. **Only
+connect a trusted computer. It can read and change private app data as well
+as public files.** The card keeps its existing filesystem and label. If the
+computer cannot read ext4, cancel any request to format or initialize it.
+
+Copy files to the card. Create any missing folders. Keep each Windows app
+with its companion files. For example, the card could contain
 
 ```text
 DIAMOND/
@@ -27,18 +33,17 @@ DIAMOND/
   books/Novel.epub
 ```
 
-Eject **DIAMOND** on the computer before leaving PC Mode. Open **Android → +
-→ Install APK from DIAMOND/android** and select the APK. In **Windows**,
-select an MSI and tap **Install**, or select a portable EXE and tap **Launch**.
-Keep any companion files together with the installer or program. Use only
-packages you trust.
+Eject the volume on the computer before unplugging or choosing
+**Settings → USB Mode → Exit PC Mode**.
+Once the tablet remounts it, open **Android → + → SD app library** and
+select an APK. In **Windows**, select an MSI and tap **Install**, or select
+a portable EXE and tap **Launch**. Use only packages you trust.
 
-The USB volume holds 128 MiB. For larger files, use the same folders at the
-root of the SD card. Android and Windows need a writable ext4 SD card for
-installed apps and private data. The launchers read the public folders
-without changing them. A portable app needs its folder every time it runs.
-Installed Windows apps in standard Program Files folders appear under
-**Installed** and can run after you remove the MSI.
+Android and Windows need a writable ext4 SD card for installed apps and
+private data. The launchers read the public folders without changing them.
+A portable app needs its folder every time it runs. Installed Windows apps
+in standard Program Files folders can run after you remove the MSI.
+**Media** indexes music and videos across the card, skipping hidden folders.
 
 ## Debug connection
 
@@ -54,7 +59,7 @@ explicit recovery boot does not offer USB Debug. With
 
 Deployment requires the validated writable internal ext4
 `userdata/Diamond/system` mount. In it, `usb-debug/{apps,files,paired-hosts}`
-is separate from Android userdata, the public FAT share and the verified
+is separate from Android userdata, the SD card and the verified
 read-only app image. Without it, consent expires after reboot and only
 diagnostics work. Installed native ARMhf apps use the existing private
 Pixi application supervisor with an unprivileged UID and literal
@@ -70,11 +75,11 @@ Use `./diamond-debug status` to check the mounted SD volume and
 health, regulatory, audio, storage and USB controller reports when present.
 These reports require the updated device bridge.
 
-In Files, **DIAMOND** is the dedicated PC transfer volume. **SD Card** shows
-files on the removable card. FAT and exFAT are mounted read-only. A writable
-ext4 card can also hold the private Android and Windows profiles. The device
+In **Storage**, **DIAMOND** represents the mounted SD volume. The device
 can use an unpartitioned card or an existing partition. It never reformats
-the card or shares it with the PC.
+the card. FAT and exFAT are read-only on the tablet. External USB drives
+appear only when mounted on a host-capable port. The Pixi 7 port currently
+operates in peripheral mode.
 
 Power Engine uses the paired Linux ARMhf target. For a debugger launch the
 supervisor gives that process read-only access to its own PowerBridgeDebug

@@ -34,8 +34,9 @@ class Box86Environment(unittest.TestCase):
             (root / "loose.exe").write_bytes(b"MZ")
             (root / "alias").symlink_to(folder)
             check.return_value.returncode = 0
-            self.assertEqual(launcher.catalog(root, windows=True), [exe])
-            check.assert_called_once_with(
+            self.assertEqual(launcher.catalog(root, windows=True), [root / "loose.exe", exe])
+            check.assert_any_call([launcher.WINDOWS_LAUNCHER, "--check", "loose.exe"], cwd=root)
+            check.assert_any_call(
                 ["/usr/bin/diamond-windows", "--check", exe.name], cwd=folder)
             check.return_value.returncode = 1
             self.assertEqual(launcher.catalog(root, windows=True), [])
@@ -110,8 +111,8 @@ class Box86Environment(unittest.TestCase):
                         patch.object(launcher.subprocess, "Popen") as spawn:
                     check.return_value.returncode = 0
                     self.assertEqual(list(launcher.windows_catalog()), [
-                        (flat, "Install · DIAMOND / Setup.MSI"),
-                        (setup, "Install · SD / Tools/Installer files/My Setup.msi")])
+                        (flat, "Setup   ·   Installer"),
+                        (setup, "My Setup   ·   Installer")])
                     spawn.assert_not_called()
                     profiles = []
                     for package in (flat, setup):
@@ -128,7 +129,7 @@ class Box86Environment(unittest.TestCase):
                     installed.touch()
                     (installed.parent / "uninstall.exe").touch()
                     (installed.parent / "extra.msi").touch()
-                    self.assertEqual(list(launcher.windows_catalog()), [(installed, "Installed / Example/Run.exe")])
+                    self.assertEqual(list(launcher.windows_catalog()), [(installed, "Run   ·   Installed")])
                     launcher.start_program(installed, {}, windows=True)
                     args, opts = spawn.call_args
                     self.assertEqual(args, ([launcher.WINDOWS_LAUNCHER, "--run", installed.name],))

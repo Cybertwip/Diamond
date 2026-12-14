@@ -20,6 +20,8 @@ mod battery_estimate;
 mod touch_policy;
 mod volume_control;
 mod usb_ui;
+mod volumes;
+use volumes::Category;
 mod debug_usb;
 mod xbox_touch;
 mod screen_lock;
@@ -38,7 +40,7 @@ use std::{cell::RefCell, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Stdio},
     sync::mpsc, thread, time::{Duration, Instant}};
 
-const UI_REVISION: &str = "r22.3.51-charge-park";
+const UI_REVISION: &str = "r22.3.52-sd-libraries";
 const J13: bool = cfg!(feature = "joinet-j13");
 const VIRTUAL: bool = cfg!(feature = "diamond-virtual");
 const GALAXY: bool = cfg!(feature = "samsung-galaxy");
@@ -53,7 +55,6 @@ const SETTINGS: &str = if VIRTUAL { "/run/diamond-userdata/diamond/virtual-ui.se
                        else if J13 { "/run/diamond-userdata/diamond/j13-ui.settings" }
                        else { "/run/diamond-userdata/diamond/alcatel-ui.settings" };
 const FILE_ROOT: &str = "/storage/Device";
-const USB_SHARE: &str = "/run/diamond-usb-share";
 const SD_CARD: &str = "/storage/SD";
 const SD_READY: &str = "/run/diamond-sd-ready";
 const TARGET_HELPER: &str = "/sbin/diamond-target";
@@ -412,7 +413,7 @@ impl Assets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
     Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, LockScreen,
-    File(usize), Extract(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppMenu,AppSwitcher,ParkApp,ResumeApp,CloseApp,GestureBack }
+    MediaFilter(Category), File(usize), Extract(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppMenu,AppSwitcher,ParkApp,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
 struct Hit { rect: Rect, action: Action }
@@ -420,6 +421,7 @@ struct Gesture { start:(i32,i32),max:(i32,i32),at:Instant,band:bool,carousel:f32
 #[derive(Clone, Copy)]
 enum Edge { Bottom, Left }
 
+#[derive(Clone)]
 struct FileEntry { name:String,path:PathBuf,directory:bool }
 impl FileEntry {
     fn archive_row(&self, kind:FileKind) -> Option<view::ArchiveRow> {
@@ -428,7 +430,7 @@ impl FileEntry {
             return None;
         }
         if self.path.starts_with(FILE_ROOT) {Some(view::ArchiveRow::Extract)}
-        else if self.path.starts_with(USB_SHARE)||self.path.starts_with(SD_CARD) {Some(view::ArchiveRow::ReadOnly)}
+        else if self.path.starts_with("/storage") {Some(view::ArchiveRow::ReadOnly)}
         else {None}
     }
     fn zipped_game(&self) -> bool {
@@ -525,6 +527,10 @@ struct App {
     preview: bool,
     files: Vec<FileEntry>,
     neogeo: diamond_j36::neogeo::Library,
+    volumes: volumes::Volumes,
+    media_scan: Option<volumes::Scan>,
+    media_catalog: Vec<FileEntry>,
+    media_filter: Category,
     file_directory: PathBuf,
     files_scroll:usize,
     archives: archive_ui::ArchiveUi,
@@ -568,7 +574,7 @@ impl App {
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,settings_touch_active:false,touch_setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { TOUCH_WAIT.into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
-            busy: false, preview, files: Vec::new(),neogeo:Default::default(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
+            busy: false, preview, files: Vec::new(),volumes:Default::default(),media_scan:None,media_catalog:Vec::new(),media_filter:Category::All,neogeo:Default::default(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
             archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
             power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,screen_lock:screen_lock::Lock::default(),
             auto_rotate:true,orientation_stability:orientation::Stability::new(),
@@ -634,21 +640,41 @@ impl App {
         if kind==FileKind::Games && !self.preview {
             self.neogeo=diamond_j36::neogeo::library("/sbin/diamond-app");
         }
+        self.volumes=volumes::Volumes::read(self.usb.mode=="pc");
         self.page=Page::Files(kind);self.file_directory=PathBuf::from(FILE_ROOT);self.files_scroll=0;self.refresh_files();
     }
+    fn filter_media(&mut self,category:Category) {
+        self.media_filter=category;
+        self.files_scroll=0;
+        self.files=self.media_catalog.iter().filter(|item|category==Category::All ||
+            volumes::category(&item.path)==Some(category)).cloned().collect();
+    }
     fn refresh_files(&mut self) {
+        self.media_catalog.clear();
         self.files.clear();
         if self.page==Page::Files(FileKind::Games) && self.file_directory==Path::new(FILE_ROOT) {
             self.files.extend(self.neogeo.iter().map(|(path,item)| FileEntry {
                 name:item.title.clone(), path:path.clone(), directory:false,
             }));
         }
-        let shared=self.file_directory.starts_with(USB_SHARE);
-        let card=self.file_directory.starts_with(SD_CARD);
-        let root=Path::new(if shared {USB_SHARE}else if card {SD_CARD}else{FILE_ROOT});
-        if shared&&self.usb.mode=="pc" {self.notice("Eject DIAMOND on the PC and disconnect first.");return;}
-        if card&&!Path::new(SD_READY).is_file() {self.notice("SD card unavailable");return;}
-        if !self.file_directory.starts_with(root)||diamond_j36::library::private_path(&self.file_directory) {self.notice("File location unavailable");return;}
+        self.media_scan=None;
+        let root=match self.page {
+            Page::Files(FileKind::Storage)=>{
+                let Some(root)=self.volumes.root(&self.file_directory) else {
+                    self.file_directory=FILE_ROOT.into();
+                    self.files=self.volumes.entries();
+                    return;
+                };
+                root
+            }
+            Page::Files(FileKind::Media)=>{
+                self.files_scroll=0;
+                if self.volumes.card.is_some(){self.media_scan=Some(volumes::scan());}
+                return;
+            }
+            _=>PathBuf::from(FILE_ROOT),
+        };
+        if !self.file_directory.starts_with(&root)||diamond_j36::library::private_path(&self.file_directory) {self.notice("File location unavailable");return;}
         let canonical_root=match root.canonicalize(){Ok(path)=>path,Err(error)=>{self.notice(format!("Device files unavailable: {error}"));return;}};
         match fs::read_dir(&self.file_directory) {
             Ok(entries) => {
@@ -663,14 +689,6 @@ impl App {
                     if !self.show_hidden&&label.starts_with('.'){continue;}
                     self.files.push(FileEntry{name:label,path,directory:kind.is_dir()});
                 }
-                if self.file_directory==Path::new(FILE_ROOT) {
-                    if self.page==Page::Files(FileKind::Storage)&&self.usb.available&&Path::new(USB_SHARE).is_dir()&&self.usb.mode!="pc" {
-                        self.files.push(FileEntry{name:"DIAMOND".into(),path:PathBuf::from(USB_SHARE),directory:true});
-                    }
-                    if self.page!=Page::Files(FileKind::Games)&&Path::new(SD_READY).is_file() {
-                        self.files.push(FileEntry{name:"SD Card".into(),path:PathBuf::from(SD_CARD),directory:true});
-                    }
-                }
                 self.files.sort_by(|a,b|b.directory.cmp(&a.directory).then_with(||a.name.to_lowercase().cmp(&b.name.to_lowercase())));
             }
             Err(e) => self.notice(format!("Device files unavailable: {e}")),
@@ -678,6 +696,10 @@ impl App {
     }
     fn launch(&mut self,id:&'static str,path:Option<PathBuf>,width:usize,height:usize) {
         if !self.supports(id) { return; }
+        if self.usb.mode=="pc" {
+            self.notice("Eject DIAMOND on the computer and leave PC mode first.");
+            return;
+        }
         #[cfg(feature = "joinet-j13")]
         if !self.preview {
             if let Some(message) = joinet::apps_message(id, &joinet::apps_state()) {
@@ -935,8 +957,10 @@ impl App {
                         self.carousel=(gesture.carousel-dx as f32/(width as f32/3.)).rem_euclid(view::home_tiles(self.phone_capable).len() as f32);
                     }
                     if matches!(self.page,Page::Files(_))&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18&&gesture.max.1>gesture.max.0 {
-                        let rows=view::file_visible(height,false,false);
-                        self.files_scroll=(gesture.files_scroll as i32-dy/44).clamp(0,self.files.len().saturating_sub(rows) as i32) as usize;
+                        let volumes=self.page==Page::Files(FileKind::Storage)&&self.file_directory==Path::new(FILE_ROOT);
+                        let rows=view::file_visible(height,volumes,false);
+                        let stride=if volumes {62}else{44};
+                        self.files_scroll=(gesture.files_scroll as i32-dy/stride).clamp(0,self.files.len().saturating_sub(rows) as i32) as usize;
                     }
                     if self.page==Page::Device&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18&&gesture.max.1>gesture.max.0 {
                         self.info_scroll=(gesture.files_scroll as i32-dy/42).clamp(0,DEVICE_INFO_ROWS.saturating_sub(view::info_visible(height)) as i32) as usize;
@@ -1111,7 +1135,7 @@ fn page_title(page:Page)->&'static str {
     match page {
         Page::Home=>"HOME",Page::Recent=>"RECENT APPS",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",Page::DateTime=>"DATE / TIME",
         Page::Edl=>if J13 {"Actions ADFU"} else {"Qualcomm EDL"},Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
-        Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA",Page::Files(FileKind::Storage)=>"STORAGE",
+        Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA LIBRARY",Page::Files(FileKind::Storage)=>"STORAGE",
         Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android","box86"=>"Windows","camera"=>"Camera","neogeo"=>"NeoGeo","books"=>"Books","usb-debug"=>"USB Debug",_=>"Application"},
     }
 }
@@ -1384,18 +1408,44 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         Page::Power=>{}, // The shared overlay is drawn after the underlying page.
         Page::Files(kind)=>{
             let location=app.file_directory.strip_prefix(FILE_ROOT).unwrap_or(Path::new(""));
-            let label=if let Ok(path)=app.file_directory.strip_prefix(USB_SHARE){format!("DIAMOND / {}",path.display())}
-                else if let Ok(path)=app.file_directory.strip_prefix(SD_CARD){format!("SD Card / {}",path.display())}
-                else if location.as_os_str().is_empty(){"Device storage".into()}else{format!("Device / {}",location.display())};
+            let volume_root=kind==FileKind::Storage&&app.file_directory==Path::new(FILE_ROOT);
+            let label=if volume_root {String::new()}
+                else if kind==FileKind::Media {
+                    if w>=660 {format!("DIAMOND   /   {} items",app.files.len())}else{String::new()}
+                }
+                else if let Ok(path)=app.file_directory.strip_prefix(SD_CARD){format!("DIAMOND / {}",path.display())}
+                else if kind==FileKind::Storage {app.file_directory.strip_prefix("/storage").unwrap_or(&app.file_directory).display().to_string()}
+                else if location.as_os_str().is_empty(){"Game library".into()}else{format!("Games / {}",location.display())};
+            let empty=match kind {
+                FileKind::Media if app.media_scan.is_some()=>"SCANNING DIAMOND",
+                FileKind::Media if app.volumes.card.is_none()=>"INSERT SD CARD TO VIEW MEDIA",
+                FileKind::Media if app.media_filter==Category::Music=>"NO MUSIC ON DIAMOND",
+                FileKind::Media if app.media_filter==Category::Videos=>"NO VIDEOS ON DIAMOND",
+                FileKind::Media=>"NO MUSIC OR VIDEOS ON DIAMOND",
+                FileKind::Storage if volume_root && app.usb.mode=="pc"=>"DIAMOND IS CONNECTED TO PC",
+                FileKind::Storage if volume_root=>"INSERT AN SD CARD OR USB DRIVE",
+                FileKind::Storage=>"EMPTY FOLDER",
+                _=>"NO GAMES",
+            };
             let entries:Vec<_>=app.files.iter().map(|entry|view::FileEntry{
-                name:&entry.name,directory:entry.directory,origin:"",archive:entry.archive_row(kind),
+                name:&entry.name,directory:entry.directory,origin:if entry.path==Path::new(SD_CARD){"Removable storage"}else{"USB storage"},archive:entry.archive_row(kind),
                 cover:app.neogeo.get(&entry.path).map(|item|item.cover.as_slice()),
             }).collect();
             let areas=view::files_pressed(screen,view::Files{
                 kind:match kind{FileKind::Games=>view::FileKind::Games,FileKind::Media=>view::FileKind::Media,FileKind::Storage=>view::FileKind::Storage},
-                location:&label,volume_root:false,pc_mode:false,entries:&entries,start:app.files_scroll,selected:if app.controller_available{app.files_scroll}else{usize::MAX},
-                empty_message:app.files.is_empty().then_some("NO FILES / ADD VIA STORAGE"),usb_status:"",
+                location:&label,volume_root,pc_mode:app.usb.mode=="pc",entries:&entries,start:app.files_scroll,selected:if app.controller_available{app.files_scroll}else{usize::MAX},
+                empty_message:app.files.is_empty().then_some(empty),usb_status:"",
             },match pressed{Some(Action::File(i)|Action::Extract(i))=>Some(i),_=>None});
+            if kind==FileKind::Media {
+                let span=112.min((w-48)/3);
+                for (i,(category,title)) in [(Category::All,"ALL"),(Category::Music,"MUSIC"),(Category::Videos,"VIDEOS")].into_iter().enumerate() {
+                    let x=w-24-(3-i as i32)*span;
+                    let active=app.media_filter==category || pressed==Some(Action::MediaFilter(category));
+                    screen.rounded(x,74,span-5,28,9,if active{0x326686}else{0x1e2b39});
+                    screen.text(x+(span-5-text_width(title,2))/2,81,title,2,0xf2f6fc);
+                    app.hit(Rect{x,y:71,w:span,h:34},Action::MediaFilter(category));
+                }
+            }
             for(index,rect)in areas {
                 let archive=app.files[index].archive_row(kind);
                 app.hit(touch_rect(rect),Action::File(index));
@@ -1415,6 +1465,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                         let label=match archive {
                             Some(view::ArchiveRow::Extract)=>"EXTRACT",
                             Some(view::ArchiveRow::ReadOnly)=>"READ ONLY",
+                            None if kind==FileKind::Media=>"PLAY",
+                            None if kind==FileKind::Storage=>"OPEN",
                             None=>"OPEN/PLAY",
                         };
                         footer(screen,app,&[("A",label),("B","BACK")],&[Some(Action::File(selected)),Some(Action::Back)]);
@@ -1610,7 +1662,7 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
     }
     if app.page==Page::Wifi{app.wifi.open();}
     if options.preview_archive {
-        app.file_directory=PathBuf::from(FILE_ROOT).join("Downloads");
+        app.file_directory=PathBuf::from(FILE_ROOT).join("Archives");
         for name in ["Release-notes.txt","backup.tar.gz","demo-game.zip"] {
             app.files.push(FileEntry{name:name.into(),path:app.file_directory.join(name),directory:false});
         }
@@ -1859,7 +1911,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             Page::Application(_)=>app.close_to(app.app_return,w,h),
             Page::Edl|Page::Device|Page::TouchSettings|Page::Language|Page::VolumeLevel|Page::BrightnessLevel|Page::DateTime=>app.page=Page::Settings,
             Page::Files(_)=>{
-                if app.file_directory==Path::new(USB_SHARE)||app.file_directory==Path::new(SD_CARD){app.file_directory=PathBuf::from(FILE_ROOT);app.files_scroll=0;app.refresh_files();}
+                if app.volumes.root(&app.file_directory).as_ref()==Some(&app.file_directory){app.file_directory=PathBuf::from(FILE_ROOT);app.files_scroll=0;app.refresh_files();}
                 else if app.file_directory!=Path::new(FILE_ROOT){app.file_directory.pop();app.files_scroll=0;app.refresh_files();}
                 else{app.page=Page::Home;}
             },_=>app.page=Page::Home,
@@ -1925,6 +1977,9 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             app.auto_rotate=!app.auto_rotate;app.orientation_stability.reset();
             if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Orientation kept in memory: {error}"));}}
         },
+        Action::MediaFilter(category)=>{
+            if app.page==Page::Files(FileKind::Media){app.filter_media(category);}
+        },
         Action::Extract(index)=>{
             let Page::Files(kind)=app.page else{return Ok(());};
             if let Some(entry)=app.files.get(index).filter(|entry|entry.archive_row(kind)==Some(view::ArchiveRow::Extract)) {
@@ -1943,8 +1998,8 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             let archive=entry.archive_row(kind);
             if diamond_j36::library::private_path(&path){app.notice("File location unavailable");return Ok(());}
             if entry.directory{app.file_directory=path;app.files_scroll=0;app.refresh_files();}
-            else if path.starts_with(USB_SHARE){app.notice("Use the PC to manage files on DIAMOND.");}
-            else if path.starts_with(SD_CARD)&&archive.is_some(){app.notice("Copy the archive to device storage before extracting it.");}
+            else if app.volumes.usb.iter().any(|(root,_)|path.starts_with(root)){app.notice("USB storage is read-only.");}
+            else if path.starts_with(SD_CARD)&&archive.is_some(){app.notice("Archive extraction is unavailable on removable storage.");}
             else if archive==Some(view::ArchiveRow::Extract)&&!entry.zipped_game() {
                 return dispatch(app,Action::Extract(index),width,height,work);
             }
@@ -1952,11 +2007,11 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
                 let app_id=match kind {
                     FileKind::Games=>Some("games"),FileKind::Media=>Some("media"),
                     FileKind::Storage=>match path.extension().and_then(|value|value.to_str()).map(str::to_ascii_lowercase).as_deref(){
-                        Some("mp4"|"mkv"|"avi"|"webm"|"mp3"|"flac"|"wav"|"ogg"|"m4a"|"aac")=>Some("media"),
+                        _ if volumes::category(&path).is_some()=>Some("media"),
                         Some("nes"|"sfc"|"smc"|"gb"|"gbc"|"gba"|"gen"|"md"|"sms"|"gg"|"pce"|"cue"|"iso"|"chd"|"zip")=>Some("games"),_=>None,
                     },
                 };
-                if path.starts_with(SD_CARD)&&app_id!=Some("media"){app.notice("Only media files can be opened directly from SD Card.");}
+                if path.starts_with(SD_CARD)&&app_id!=Some("media"){app.notice("Open apps from their library. Storage plays music and videos.");}
                 else if let Some(id)=app_id{app.launch(id,Some(path),width,height);}else{app.notice("Choose a supported media file or game; no application is associated with this file.");}
             }
         },
@@ -2161,6 +2216,7 @@ fn run_live(options: Options) -> io::Result<()> {
     let policy=if VIRTUAL || GALAXY {"software-fbdev"} else if !gpu_enabled {"framebuffer-recovery"} else if J13 {"sgx540-preferred"} else {"adreno-preferred"};
     eprintln!("Diamond: renderer policy {policy}");
     let _=fs::write("/run/diagnostics/dashboard-renderer-policy",format!("{policy}\n"));
+    let mut volume_poll=started;
     let mut gpu_retry=started;
     let mut gpu_attempted=false;
     let mut gpu_start_failures=0u8;
@@ -2283,7 +2339,7 @@ fn run_live(options: Options) -> io::Result<()> {
             app.status=status;
         }
         let usb_before=app.usb.active();
-        let can_open=!J13&&app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input()&&!app.debug_usb.active();
+        let can_open=app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input()&&!app.debug_usb.active();
         let usb_change=app.usb.poll(polled,can_open);
         if usb_change.changed {
             if app.usb.active()&&!usb_before {
@@ -2291,9 +2347,30 @@ fn run_live(options: Options) -> io::Result<()> {
                 inputs.discard_pending_contacts();
             }
             if let Some(notice)=usb_change.notice{app.notice(notice);}
-            if app.page==Page::Files(FileKind::Storage){app.refresh_files();}
+            volume_poll=polled;
             frame_clock.invalidate();
         }
+        if matches!(app.page,Page::Files(FileKind::Storage|FileKind::Media)) && polled>=volume_poll {
+            volume_poll=polled+Duration::from_millis(500);
+            let volumes=volumes::Volumes::read(app.usb.mode=="pc");
+            if volumes!=app.volumes {
+                app.volumes=volumes;
+                app.files_scroll=0;
+                app.cancel_gestures();
+                app.refresh_files();
+                frame_clock.invalidate();
+            }
+        }
+        if app.page==Page::Files(FileKind::Media) {
+            if let Some(scan)=&app.media_scan {
+                match scan.files.try_recv() {
+                    Ok(files)=>{app.media_catalog=files;app.filter_media(app.media_filter);app.media_scan=None;frame_clock.invalidate();}
+                    Err(mpsc::TryRecvError::Disconnected)=>{app.media_scan=None;frame_clock.invalidate();}
+                    Err(mpsc::TryRecvError::Empty)=>{}
+                }
+            }
+        }
+        if app.page==Page::Home {app.media_scan=None;app.media_catalog.clear();}
         let mut debug=std::mem::take(&mut app.debug_usb);
         let before=debug.active();
         if debug.poll(&mut app,polled,screen.width,screen.height) {
@@ -2830,6 +2907,7 @@ mod tests {
         usb.mode = "charge".into();
         assert!(!usb.prompt_host(&fixture.0));
         usb.mode = "standard".into();
+        fixture.write(link, b"suspended\n");
         assert!(usb.prompt_host(&fixture.0));
     }
     #[test]
@@ -3224,7 +3302,7 @@ mod tests {
         let entry=|path:&str,directory|FileEntry{name:"Fixture".into(),path:path.into(),directory};
         assert_eq!(entry("/storage/Device/Downloads/files.tar.gz",false).archive_row(FileKind::Storage),Some(view::ArchiveRow::Extract));
         assert_eq!(entry("/storage/Device/Downloads/game.zip",false).archive_row(FileKind::Games),None);
-        assert_eq!(entry("/run/diamond-usb-share/fixture.zip",false).archive_row(FileKind::Storage),Some(view::ArchiveRow::ReadOnly));
+        assert_eq!(entry("/storage/usb-sda1/fixture.zip",false).archive_row(FileKind::Storage),Some(view::ArchiveRow::ReadOnly));
         assert_eq!(entry("/storage/SD/fixture.zip",false).archive_row(FileKind::Storage),Some(view::ArchiveRow::ReadOnly));
         assert_eq!(entry("/storage/SD/.diamond-android/fixture.zip",false).archive_row(FileKind::Storage),None);
         assert_eq!(entry("/storage/Device/.diamond-box86/private.zip",false).archive_row(FileKind::Storage),None);

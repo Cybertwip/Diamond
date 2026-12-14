@@ -38,6 +38,7 @@ def source_key(bits, compiler, box_compiler):
     files = [Path(__file__), TABLET / "application_runtime.py", TABLET / "apps_verity.py",
              TABLET / "runtime/app-input.c", TABLET / "runtime/app-supervisor.c",
              TABLET / "openxcloud-device-code.patch", J36 / "build-apps-image.py",
+             J36 / "build-app-gl.sh", J36 / "virtualgl-lima.patch", J36 / "tools/app-gl-device.c", HERE / "apt-cache.sh",
              J36 / "openxcloud-gl.patch", J36 / "openxcloud-handheld.patch", *LICENSES]
     files.extend(HERE / name for name in (
         "android-sd.h", "camera-device.h", "neogeo.h", "books.h", "debug-apk.h", "debug-guest-mount.h",

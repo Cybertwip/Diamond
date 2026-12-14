@@ -755,6 +755,10 @@ def _prepare_start_urgent(paths: Paths, env: Mapping[str, str], pkg: str, apk: P
         except (StarterError, OSError):
             pass                # ART compiles it at the start and ATL unpacks, as before
     later = [] if flt == dexopt.FULL else [location]
+    if offload.enabled(env):
+        # The SD runtime compiles the foreground package. Leave unrelated
+        # packages alone until their own launch.
+        return later
     return later + [loc for loc in dexopt.stale_installed(paths) if loc != location]
 
 

@@ -224,6 +224,14 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
     };
     for (size_t j=0;j<sizeof environment/sizeof *environment;++j)
         if (setenv(environment[j][0],environment[j][1],1)) return -1;
+#ifndef DIAMOND_BOX64
+    // Only the fixed ARMhf GL bridge can be restored after sanitizing the
+    // environment. Never forward an application-provided preload path.
+    if (getenv("VGL_DISPLAY") && !access("/usr/lib/arm-linux-gnueabihf/libvglfaker.so",R_OK) &&
+        !access("/usr/lib/arm-linux-gnueabihf/libdlfaker.so",R_OK) &&
+        setenv("LD_PRELOAD","/usr/lib/arm-linux-gnueabihf/libdlfaker.so:/usr/lib/arm-linux-gnueabihf/libvglfaker.so",1))
+        return -1;
+#endif
     umask(0077);
     execv(DIAMOND_WIN_BOX,argv);
     return -1;

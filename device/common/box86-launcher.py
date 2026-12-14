@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Launch Windows packages from DIAMOND or SD and keep runtime state on SD."""
+"""Launch Windows packages from the DIAMOND SD library and keep runtime state on SD."""
 import hashlib
 import os
 from pathlib import Path
@@ -8,10 +8,11 @@ import re
 import stat
 import subprocess
 import sys
+import threading
 
 CARD = Path("/tmp/diamond-box86")
 WINDOWS_CARD = Path("/tmp/diamond-windows")
-WINDOWS_FOLDERS = (Path("/tmp/DIAMOND/windows"), Path("/tmp/SD/windows"))
+WINDOWS_FOLDERS = (Path("/tmp/SD/windows"), Path("/tmp/DIAMOND/windows"))
 WINDOWS_LAUNCHER = "/usr/bin/diamond-windows"
 # Keep the existing app ID and SD layout when moving between images.
 BOX64 = Path("/usr/bin/box64").is_file()
@@ -117,8 +118,6 @@ def catalog(root, windows=False, installed=False):
             if windows:
                 if installed and (path.suffix.lower() != ".exe" or name.lower().startswith("unins")):
                     continue
-                if not installed and base == root and path.suffix.lower() != ".msi":
-                    continue
             if not name.startswith(".") and supported(path):
                 result.append(path)
     return result
@@ -155,9 +154,11 @@ def windows_sources():
 def windows_catalog():
     for root, installed_id in windows_sources():
         for path in catalog(root, windows=True, installed=bool(installed_id)):
-            source = "Installed" if installed_id else root.parent.name
-            kind = "Install · " if path.suffix.lower() == ".msi" else ""
-            yield path, f"{kind}{source} / {path.relative_to(root)}"
+            title = path.stem.replace("_", " ")
+            if title.casefold() in ("start", "launcher", "game", "setup") and path.parent != root:
+                title = path.parent.name
+            kind = "Installed" if installed_id else "Installer" if path.suffix.lower() == ".msi" else "Portable"
+            yield path, f"{title}   ·   {kind}"
 
 
 def start_program(program, env, windows):
@@ -173,8 +174,7 @@ def start_program(program, env, windows):
         else:
             raise RuntimeError("The Windows folder is no longer available.")
         installer = program.suffix.lower() == ".msi"
-        if ((installer and profile) or (not installer and not profile and program.parent == root)
-                or not is_windows_package(program)):
+        if (installer and profile) or not is_windows_package(program):
             raise RuntimeError("The selected Windows package is no longer available.")
         if not profile:
             key = hashlib.sha256(os.fsencode(program.relative_to(root.parent.parent))).hexdigest()
@@ -243,6 +243,7 @@ def main():
         paths = []
         child = None
         installing = False
+        generation = 0
 
         def selected(_listing, row):
             msi = row is not None and windows and paths[row.get_index()].suffix.lower() == ".msi"
@@ -250,21 +251,35 @@ def main():
             launch.set_sensitive(row is not None and child is None)
 
         def reload(*_):
-            nonlocal windows
+            nonlocal windows, generation
+            generation += 1
             windows = win.get_active()
             title = "Windows" if windows else "Linux"
             bits = "32/64-bit" if BOX64 else "32-bit"
-            window.set_title(f"{title} apps")
-            if windows:
-                description.set_text(f"Windows x86 ({bits}) · Use windows/ on DIAMOND or SD. "
-                                     "Copy MSI installers here or put each EXE and its files in a subfolder.")
-                entries = list(windows_catalog())
-            else:
-                root = CARD / "apps"
-                description.set_text(f"Linux x86 ({bits}) · Copy ELF files and libraries to .diamond-box86/apps/ on SD.")
-                entries = [(p, str(p.relative_to(root))) for p in catalog(root)]
+            window.set_title(f"{title} library")
+            description.set_text(f"{title} x86 ({bits}) · DIAMOND library")
             while listing.get_first_child() is not None:
                 listing.remove(listing.get_first_child())
+            paths.clear()
+            launch.set_sensitive(False)
+            refresh.set_sensitive(False)
+            status.set_text("Reading library…")
+            threading.Thread(target=scan, args=(generation, windows), daemon=True).start()
+
+        def scan(sequence, use_windows):
+            try:
+                if use_windows:
+                    entries = sorted(windows_catalog(), key=lambda item: item[1].casefold())
+                else:
+                    entries = [(p, p.stem) for p in catalog(CARD / "apps")]
+                GLib.idle_add(show_catalog, sequence, entries, None)
+            except (OSError, RuntimeError) as exc:
+                GLib.idle_add(show_catalog, sequence, [], str(exc))
+
+        def show_catalog(sequence, entries, error):
+            if sequence != generation:
+                return False
+            refresh.set_sensitive(True)
             paths[:] = [p for p, _ in entries]
             for _, text in entries:
                 row = Gtk.ListBoxRow()
@@ -277,7 +292,10 @@ def main():
             if paths:
                 listing.select_row(listing.get_row_at_index(0))
             launch.set_sensitive(bool(paths))
-            status.set_text(f"{len(paths)} items")
+            empty = ("Add EXE or MSI files to windows on the SD card." if windows else
+                     "Add Linux programs to .diamond-box86/apps on the SD card.")
+            status.set_text(error or (f"{len(paths)} apps" if paths else empty))
+            return False
 
         def done():
             nonlocal child, installing
@@ -312,6 +330,8 @@ def main():
             GLib.timeout_add(250, done)
 
         def closing(*_):
+            nonlocal generation
+            generation += 1
             if child is not None and child.poll() is None:
                 child.terminate()
             return False

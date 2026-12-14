@@ -116,6 +116,33 @@ def apk_folders(env) -> list[Path]:
             if not path.is_symlink() and path.is_dir() and os.access(path, os.R_OK | os.X_OK)]
 
 
+def catalog(env) -> list[list[Path]]:
+    """Group split APKs only with siblings from the same app directory."""
+    from .gui_model import group_parts
+    groups = []
+    remaining = 10000
+    for root in apk_folders(env):
+        for directory, dirs, files in os.walk(root, followlinks=False):
+            base = Path(directory)
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not (base / d).is_symlink())
+            if len(base.relative_to(root).parts) >= 8:
+                dirs.clear()
+            packages = []
+            for name in sorted(files):
+                remaining -= 1
+                if remaining < 0:
+                    break
+                path = base / name
+                if (not name.startswith(".") and path.suffix.lower() in (".apk", ".apks", ".xapk")
+                        and not path.is_symlink() and path.is_file()):
+                    packages.append(path)
+            if packages:
+                groups.extend(group_parts(packages))
+            if remaining <= 0 or len(groups) >= 512:
+                return groups[:512]
+    return groups
+
+
 def ensure_aurora(paths: Paths, env) -> None:
     from .cli import install_files, lang_from_env, _stderr
     from .dexopt import QUICK

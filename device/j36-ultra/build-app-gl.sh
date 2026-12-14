@@ -19,6 +19,10 @@ tar -xf "$archive" -C "$work" "virtualgl-$version/server/FakePbuffer.cpp" \
     "virtualgl-$version/server/backend.cpp" "virtualgl-$version/server/glxvisual.cpp"
 patch -s -d "$src" -p1 < "$(dirname "$0")/virtualgl-lima.patch"
 build="$work/virtualgl-armhf-$version"
+if [[ ${4:-} == --prepared-sdk ]]; then
+    # Tablet builds already have the authenticated development packages.
+    dev=$sysroot
+else
 dev="$build/dev"
 cache="$build/debs"
 mkdir -p "$cache/partial" "$dev"
@@ -27,6 +31,7 @@ apt-get "${DIAMOND_APT_CACHE_OPTIONS[@]}" -q -y --no-install-recommends --downlo
     -o Dir::State::status="$sysroot/var/lib/dpkg/status" -o Dir::Cache::archives="$cache" \
     install libturbojpeg0-dev:armhf libglu1-mesa-dev:armhf libxkbfile-dev:armhf libxv-dev:armhf libxt-dev:armhf
 for deb in "$cache"/*.deb; do [[ ! -f "$deb" ]] || dpkg-deb -x "$deb" "$dev"; done
+fi
 arch=arm-linux-gnueabihf
 lib="$sysroot/usr/lib/$arch"
 extra="$dev/usr/lib/$arch"
@@ -46,5 +51,7 @@ for so in libvglfaker.so libdlfaker.so; do
     file=$(find "$build/target" -name "$so" -print -quit)
     "$arch-strip" --strip-unneeded -o "$output/usr/lib/$arch/$so" "$file"
 done
-cp -L "$extra/libturbojpeg.so.0" "$output/usr/lib/$arch/"
+if [[ ${4:-} != --prepared-sdk ]]; then
+    cp -L "$extra/libturbojpeg.so.0" "$output/usr/lib/$arch/"
+fi
 cp "$src/LICENSE.txt" "$output/usr/share/doc/virtualgl/copyright"

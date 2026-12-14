@@ -56,3 +56,22 @@ def test_card_private_dir_rejects_symlinks_and_public_modes(tmp_path):
     link.symlink_to(private)
     with pytest.raises(StarterError):
         diamond.private_dir(link)
+
+
+def test_sd_library_omits_hidden_folders_links_and_unrelated_files(tmp_path, monkeypatch):
+    from apk_starter import gui_model
+    sd = tmp_path / "android"
+    (sd / "Reader").mkdir(parents=True)
+    (sd / ".private").mkdir()
+    (sd / ".private/private.apk").touch()
+    (sd / "link").symlink_to(sd / ".private")
+    (sd / "link.apk").symlink_to(sd / ".private/private.apk")
+    (sd / "README.txt").touch()
+    parts = [sd / "Reader/base.apk", sd / "Reader/config.apk"]
+    for path in parts:
+        path.touch()
+    monkeypatch.setattr(diamond, "SD_APKS", sd)
+    monkeypatch.setattr(diamond, "USB_APKS", tmp_path / "missing")
+    monkeypatch.setattr(gui_model, "group_parts", lambda files: [files])
+    assert diamond.catalog({diamond.FLAG: "1"}) == [parts]
+    assert diamond.catalog({}) == []

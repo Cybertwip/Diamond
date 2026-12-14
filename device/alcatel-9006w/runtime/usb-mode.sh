@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-# Single Qualcomm USB-mode owner. Only the reserved gadgets and the dedicated
-# public transfer image are touched. The independent diagnostic ACM gadget is retained.
+# Single Qualcomm USB-mode owner. Only the reserved gadgets and the SD card selected
+# by the removable storage service are used. The independent diagnostic ACM gadget is retained.
 set -u
 BB=/bin/busybox
 G=/sys/kernel/config/usb_gadget
@@ -17,11 +17,12 @@ ERROR=$RUN/diamond-usb-mode-error
 PWR=/sys/class/power_supply/pm8916-usb/online
 # Prefer cable presence where available. The charger can temporarily stop
 # drawing current during a gadget change without losing VBUS.
-[ ! -r "${PWR%/*}/present" ] || PWR=${PWR%/*}/present
+power_state() {
+    "$BB" cat "${PWR%/*}/present" 2>/dev/null || "$BB" cat "$PWR" 2>/dev/null || :
+}
 DRIVERS=/opt/diamond/drivers
-IMAGE_DIR=$RUN/diamond-data/system/usb-share
-IMAGE=$IMAGE_DIR/public.img
-LOCAL=$RUN/diamond-usb-share
+EXPORT=$RUN/diamond-sd-export
+EXPORTED=$RUN/diamond-sd-export-ready
 PAD_HELPER=$DRIVERS/usr/bin/diamond-gamepad-usb
 UDC=${1:-}
 DEBUG_ALLOWED=${2:-none}
@@ -33,7 +34,6 @@ ATTACHED=0
 TOKEN=0
 configured=0
 unconfigured=0
-LOCAL_OWNED=0
 umask 077
 
 case "$UDC" in ''|*[!a-zA-Z0-9_.:-]*) exit 2;; esac
@@ -43,91 +43,23 @@ LINK=/sys/class/udc/$UDC/state
 publish() { printf '%s\n' "$2" >"$1.tmp" && "$BB" mv "$1.tmp" "$1"; }
 error() { printf '[usb-mode] %s\n' "$*" >&2; publish "$ERROR" "$*"; }
 attr() { printf '%s\n' "$2" >"$1"; }
-mounted_local() { "$BB" awk -v p="$LOCAL" '$5==p {f=1} END {exit !f}' /proc/self/mountinfo; }
-
-image_in_use() {
-    for path in /sys/block/loop*/loop/backing_file; do
-        [ -r "$path" ] || continue
-        case "$("$BB" cat "$path")" in *"/usb-share/public.img") return 0;; esac
+# The card service owns mount/unmount, validates the block device and
+# writes the LUN itself. Never take a backing path from the dashboard.
+export_card() {
+    "$BB" rm -f "$EXPORTED"
+    publish "$EXPORT" "$TOKEN" || return 1
+    tries=0
+    while [ "$tries" -lt 30 ]; do
+        grant=$("$BB" cat "$EXPORTED" 2>/dev/null || :)
+        [ "$grant" != busy ] || return 1
+        if [ "$grant" = "$TOKEN" ]; then
+            [ -n "$("$BB" cat "$PC/functions/mass_storage.share/lun.0/file" 2>/dev/null)" ]
+            return
+        fi
+        tries=$((tries+1))
+        "$BB" usleep 100000
     done
     return 1
-}
-
-detach_local() {
-    if mounted_local; then
-        [ "$LOCAL_OWNED" = 1 ] || return 1
-        "$BB" umount "$LOCAL" || return 1
-        LOCAL_OWNED=0
-    fi
-    # AUTOCLEAR can finish after umount returns. Never force another
-    # namespace's loop off the disk or share a still-mounted image.
-    retries=0
-    while image_in_use; do
-        if [ "$retries" -ge 15 ]; then
-            echo '[usb-mode] Public transfer volume still in local use' >&2
-            return 1
-        fi
-        "$BB" usleep 100000
-        retries=$((retries+1))
-    done
-}
-attach_local() {
-    [ "$("$BB" cat "$RUN/diamond-storage-kind" 2>/dev/null)" = emmc ] || return 0
-    [ -d "$IMAGE_DIR" ] && [ ! -L "$IMAGE_DIR" ] || return 0
-    [ "$("$BB" stat -c '%u:%a' "$IMAGE_DIR" 2>/dev/null)" = 0:700 ] || return 1
-    [ -f "$IMAGE" ] && [ ! -L "$IMAGE" ] || return 0
-    [ "$("$BB" stat -c '%u:%a:%h:%s' "$IMAGE")" = 0:600:1:134217728 ] || return 1
-    [ ! -L "$LOCAL" ] || return 1
-    "$BB" mkdir -p "$LOCAL" || return 1
-    if mounted_local; then [ "$LOCAL_OWNED" = 1 ]; return; fi
-    # A failed switch must not allocate another loop over the same file.
-    image_in_use && return 1
-    # Read-only locally: the host is the only writer while PC mode is active.
-    if "$BB" mount -t vfat -o loop,ro,nodev,nosuid,noexec,dmask=0022,fmask=0133 "$IMAGE" "$LOCAL"; then
-        LOCAL_OWNED=1
-    else
-        error "Public USB share is not locally mounted"
-    fi
-}
-
-prepare_image() {
-    [ "$("$BB" cat "$RUN/diamond-storage-kind" 2>/dev/null)" = emmc ] || return 1
-    [ -d "$RUN/diamond-data/system" ] && [ ! -L "$RUN/diamond-data/system" ] || return 1
-    [ ! -L "$IMAGE_DIR" ] || return 1
-    "$BB" mkdir -p "$IMAGE_DIR" || return 1
-    [ "$("$BB" stat -c '%u:%a' "$IMAGE_DIR" 2>/dev/null)" = 0:700 ] || return 1
-    [ ! -L "$IMAGE" ] || return 1
-    if [ ! -e "$IMAGE" ]; then
-        template=$DRIVERS/usr/share/diamond/usb-share.img.gz
-        [ -f "$template" ] || return 1
-        tmp=$("$BB" mktemp "$IMAGE_DIR/.new-XXXXXX") || return 1
-        if ! "$BB" gzip -dc "$template" >"$tmp" ||
-           [ "$("$BB" stat -c '%s' "$tmp")" != 134217728 ] ||
-           ! "$BB" chmod 600 "$tmp" || ! "$BB" mv "$tmp" "$IMAGE"; then
-            "$BB" rm -f "$tmp"; return 1
-        fi
-        "$BB" sync
-        detach_local
-        return
-    fi
-    [ -f "$IMAGE" ] && [ "$("$BB" stat -c '%u:%a:%h:%s' "$IMAGE")" = 0:600:1:134217728 ] || return 1
-    # Older DIAMOND volumes predate the app folders. Provision missing
-    # directories only while detached from both the UI and the computer.
-    if mounted_local && [ -d "$LOCAL/android" ] && [ -d "$LOCAL/windows" ] && [ -d "$LOCAL/books" ]; then
-        detach_local
-        return
-    fi
-    detach_local || return 1
-    setup=$IMAGE_DIR/setup
-    [ ! -L "$setup" ] && "$BB" mkdir -p "$setup" || return 1
-    if "$BB" mount -t vfat -o loop,rw,nodev,nosuid,noexec "$IMAGE" "$setup"; then
-        for folder in android windows books; do
-            [ -e "$setup/$folder" ] || "$BB" mkdir "$setup/$folder" ||
-                echo "[usb-mode] Cannot create DIAMOND/$folder" >&2
-        done
-        "$BB" umount "$setup" || return 1
-    fi
-    detach_local
 }
 
 unbind_acm() {
@@ -135,6 +67,7 @@ unbind_acm() {
     case "$current" in '') return 0;; "$UDC") attr "$ACM/UDC" '';; *) return 1;; esac
 }
 stop_pc() {
+    "$BB" rm -f "$EXPORT"
     [ -d "$PC" ] || return 0
     current=$("$BB" cat "$PC/UDC" 2>/dev/null) || return 1
     case "$current" in '') ;; "$UDC") attr "$PC/UDC" '' || return 1;; *) return 1;; esac
@@ -149,7 +82,7 @@ stop_pc() {
     "$BB" sync
 }
 start_pc() {
-    prepare_image || return 1
+    [ -f "$RUN/diamond-sd-ready" ] || return 1
     [ ! -e "$PC" ] || return 1
     "$BB" mkdir "$PC" || return 1
     attr "$PC/idVendor" 0x1209 && attr "$PC/idProduct" 0x0003 &&
@@ -157,11 +90,12 @@ start_pc() {
     attr "$PC/strings/0x409/manufacturer" Diamond &&
     attr "$PC/strings/0x409/product" DIAMOND &&
     attr "$PC/strings/0x409/serialnumber" DIAMOND9006W &&
-    attr "$PC/configs/c.1/strings/0x409/configuration" 'Public transfer volume' &&
+    attr "$PC/configs/c.1/strings/0x409/configuration" 'DIAMOND SD card' &&
     attr "$PC/configs/c.1/MaxPower" 500 &&
     attr "$PC/functions/mass_storage.share/lun.0/removable" 1 &&
     attr "$PC/functions/mass_storage.share/lun.0/ro" 0 &&
-    attr "$PC/functions/mass_storage.share/lun.0/file" "$IMAGE" &&
+    export_card &&
+    [ "$(power_state)" = 1 ] &&
     "$BB" ln -s "$PC/functions/mass_storage.share" "$PC/configs/c.1/share" &&
     attr "$PC/UDC" "$UDC"
 }
@@ -225,6 +159,7 @@ automatic_mode() {
     fi
     if [ "$idle" = charge ] && [ "$ATTACHED" = 1 ]; then
         ATTACHED=0
+        TOKEN=$((TOKEN+1))
         "$BB" rm -f "$ATTACH" "$REQ"
     fi
     if [ "$MODE" != "$idle" ]; then
@@ -252,10 +187,14 @@ standard() {
     # here on the first "addressed" sample would close a live settings menu.
     attempts=0
     while :; do
-        online=$("$BB" cat "$PWR" 2>/dev/null || :)
+        online=$(power_state)
         link=$("$BB" cat "$LINK" 2>/dev/null || :)
         [ "$ATTACHED" = 1 ] && [ "$online" = 1 ] || break
-        if [ "$link" = configured ]; then configured=$((configured+1)); else configured=0; fi
+        case "$link" in
+            configured) configured=$((configured+1));;
+            suspended) if [ "$configured" -gt 0 ]; then configured=2; fi;;
+            *) configured=0;;
+        esac
         attempts=$((attempts+1))
         [ "$configured" -lt 2 ] && [ "$attempts" -lt 12 ] || break
         "$BB" usleep 200000
@@ -263,7 +202,7 @@ standard() {
     # A final single configured sample still needs confirmation by the loop.
     if [ "$configured" = 1 ]; then configured=0; link=unknown; fi
     automatic_mode
-    attach_local || :
+    return 0
 }
 switch_mode() {
     requested=$1
@@ -284,7 +223,7 @@ switch_mode() {
     publish "$STATE" "$MODE"
 }
 shutdown_modes() {
-    if stop_debug && stop_pad && stop_pc && detach_local; then
+    if stop_debug && stop_pad && stop_pc; then
         current=$("$BB" cat "$ACM/UDC" 2>/dev/null || :)
         [ -n "$current" ] || attr "$ACM/UDC" "$UDC" || :
     else
@@ -298,9 +237,17 @@ trap 'shutdown_modes; exit 0' INT TERM HUP
 "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$ERROR" "$STATE"
 last=unknown
 stable=0
-local_checked=0
 while [ ! -e "$RUN/diamond-shutdown" ]; do
-    online=$("$BB" cat "$PWR" 2>/dev/null || :)
+    online=$(power_state)
+    # A short unplug can retain PMIC power through the debounce interval.
+    # A disconnected discovery controller plus absent VBUS can immediately
+    # retire the menu. Active storage and gamepad still use the full delay.
+    if [ "$MODE" = standard ] && [ "$ATTACHED" = 1 ] && [ "$online" = 0 ] &&
+       [ "$("$BB" cat "$LINK" 2>/dev/null)" = "not attached" ]; then
+        ATTACHED=0
+        TOKEN=$((TOKEN+1))
+        "$BB" rm -f "$ATTACH" "$REQ"
+    fi
     case "$online" in
         0|1)
             if [ "$online" = "$last" ]; then stable=$((stable+1)); else stable=1;last=$online;fi
@@ -329,7 +276,9 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
                 [ "$configured" -ge 2 ] || configured=$((configured+1))
                 unconfigured=0;;
             1:suspended)
-                configured=0; unconfigured=0;;
+                # A host may suspend ACM immediately after configuring it.
+                if [ "$configured" -gt 0 ]; then configured=2; fi
+                unconfigured=0;;
             1:*)
                 configured=0
                 [ "$unconfigured" -ge 9 ] || unconfigured=$((unconfigured+1));;
@@ -366,18 +315,20 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
         # A tap from an open menu can arrive during the unplug debounce.
         # Manual Charge Only keeps its token even with the UDC unbound.
         if [ "$ATTACHED" = 1 ] && [ "$request_token" = "$TOKEN" ] &&
-           [ "$online" = 1 ] && { [ "$MODE" != standard ] || [ "$link" = configured ]; }; then
+           [ "$online" = 1 ] && { [ "$MODE" != standard ] || { [ "$link" = configured ] || [ "$link" = suspended ]; }; }; then
             if ! switch_mode "$requested"; then
-                error "USB mode $requested unavailable"
+                if [ "$requested" = pc ]; then
+                    error "PC mode needs an SD card. Close open apps and retry."
+                else
+                    error "USB mode $requested unavailable"
+                fi
                 standard || error "USB mode cleanup incomplete"
             fi
         fi
     fi
-    # The USB console can start before the persistent storage service.
-    if [ "$local_checked" = 0 ] && { [ "$MODE" = standard ] || [ "$ATTACHED" = 0 ]; } &&
-       [ "$("$BB" cat "$RUN/diamond-storage-kind" 2>/dev/null)" = emmc ]; then
-        local_checked=1
-        attach_local || error "Public USB share unavailable"
+    if [ "$MODE" = pc ] && [ "$("$BB" cat "$EXPORTED" 2>/dev/null || :)" != "$TOKEN" ]; then
+        error "SD card removed during PC mode"
+        standard || error "USB storage cleanup incomplete"
     fi
     # Avoid overflowing the shell counter on an indefinitely attached cable.
     [ "$stable" -lt 9 ] || stable=9

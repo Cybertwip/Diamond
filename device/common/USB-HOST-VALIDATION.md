@@ -46,10 +46,10 @@ and check that supplying power leaves the accessory usable without a popup.
 1. Start with a data cable to a direct Windows USB port. Confirm one popup
    appears and dismissal leaves Standard untouched. On J36, use an app card
    containing the gamepad helper.
-2. In PC Mode, copy and read back a disposable test file on the dedicated public
-   volume. Suspend/resume Windows or let the port idle, keeping the cable in
+2. In PC Mode, copy and read back a disposable test file on the J36 public
+   volume or a disposable FAT SD card on Pixi. Confirm the second tap on Pixi. Suspend/resume Windows or let the port idle, keeping the cable in
    place. Confirm the device does not show a new popup or silently change
-   modes. Verify the public volume again, safely eject before changing mode,
+   modes. Verify the exported volume again, safely eject before changing mode,
    and never use the raw system partition for this test.
 3. Enter Charge Only. Expect no USB data device in Device Manager. Leave it
    idle and confirm it does not reappear as PC Mode. Physically unplug and plug

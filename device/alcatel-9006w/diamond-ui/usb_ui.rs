@@ -18,7 +18,7 @@ pub struct UsbUi {
     pub protocol:GamepadProtocol,
     selected:Option<usize>,pressed:Option<Hit>,settings:bool,
     pad:Gamepad,last_poll:Option<Instant>,last_report:Option<Instant>,
-    last_error:String,prompted:String,await_release:bool,
+    last_error:String,prompted:String,await_release:bool,confirm_card:bool,
 }
 fn atomic(path:&str,bytes:&[u8])->io::Result<()> {
     let tmp=format!("{path}.dashboard-{}",std::process::id());
@@ -33,10 +33,10 @@ fn standard_button(w:i32)->Rect{Rect{x:w-168,y:42,w:148,h:40}}
 impl UsbUi {
     pub fn new()->Self{Self{available:false,debug_available:false,mode:"standard".into(),token:String::new(),selected:None,
         protocol:GamepadProtocol::default(),pressed:None,settings:false,pad:Gamepad::new(),last_poll:None,last_report:None,
-        last_error:String::new(),prompted:String::new(),await_release:true}}
+        last_error:String::new(),prompted:String::new(),await_release:true,confirm_card:false}}
     pub fn active(&self)->bool{self.selected.is_some()||self.pad.visible}
     fn mode_count(&self)->usize{USB_MODES.len()+usize::from(self.debug_available&&self.settings)}
-    pub fn open(&mut self){self.settings=false;self.selected=Some(0);self.pressed=None;self.await_release=true;}
+    pub fn open(&mut self){self.confirm_card=false;self.settings=false;self.selected=Some(0);self.pressed=None;self.await_release=true;}
     pub fn open_settings(&mut self){self.open();self.settings=true;}
     // The screen may have been locked since the supervisor first saw a PC.
     // Recheck the live discovery gadget before opening a deferred prompt.
@@ -44,7 +44,7 @@ impl UsbUi {
         if self.token.is_empty()||self.token==self.prompted||self.mode!="standard" {return false;}
         let charger=sysfs.join("class/power_supply/pm8916-usb");
         if !bounded_text(charger.join("present"),16).or_else(|_|bounded_text(charger.join("online"),16)).is_ok_and(|s|s=="1")
-            || !super::usb_state(sysfs).is_ok_and(|s|s.eq_ignore_ascii_case("configured")) {return false;}
+            || !super::usb_state(sysfs).is_ok_and(|s|s.eq_ignore_ascii_case("configured")||s.eq_ignore_ascii_case("suspended")) {return false;}
         self.prompted.clone_from(&self.token);
         self.open();
         true
@@ -67,8 +67,8 @@ impl UsbUi {
         let was_connected=!self.token.is_empty();
         let token=if available{bounded_text(ATTACH,128).unwrap_or_default()}else{String::new()};
         if token!=self.token {
-            self.token=token;self.selected=None;self.pressed=None;self.await_release=true;
-            if self.token.is_empty(){self.pad=Gamepad::new();}
+            self.confirm_card=false;self.token=token;self.selected=None;self.pressed=None;self.await_release=true;
+            if self.token.is_empty(){self.prompted.clear();self.pad=Gamepad::new();}
             change.changed=true;
         }
         if mode!=self.mode||was_connected!=!self.token.is_empty(){
@@ -97,7 +97,7 @@ impl UsbUi {
             let footer=view::usb_prompt_footer(rect);
             if contains(footer,x,y) {
                 if x>=rect.x+rect.w/2 {return Some(Hit::Close);}
-                if self.settings&&self.mode=="debug"{return Some(Hit::Standard);}
+                if self.settings&&!self.confirm_card&&matches!(self.mode.as_str(),"debug"|"pc"){return Some(Hit::Standard);}
             }
         }else if self.pad.visible&&standard_button(w).contains(x,y){return Some(Hit::Standard);}
         None
@@ -106,11 +106,18 @@ impl UsbUi {
         if self.token.is_empty()||!self.token.bytes().all(|b|b.is_ascii_digit()) {
             return Err(io::Error::new(io::ErrorKind::NotConnected,"USB cable is no longer connected"));
         }
+        if mode=="pc" && self.mode!="pc" && !self.confirm_card {
+            self.confirm_card=true;
+            self.pressed=None;
+            return Ok(());
+        }
+        self.confirm_card=false;
         atomic(REQUEST,format!("{} {mode}\n",self.token).as_bytes())?;
         self.selected=None;self.pressed=None;self.await_release=true;
         Ok(())
     }
     fn activate(&mut self,hit:Hit)->io::Result<()>{
+        if hit!=Hit::Mode(0) {self.confirm_card=false;}
         match hit {
             Hit::Mode(i) if i==USB_MODES.len()&&self.settings&&self.debug_available=>self.request("debug")?,
             Hit::Mode(i)=>self.request(USB_MODES[i].request(self.protocol))?,
@@ -164,8 +171,12 @@ impl UsbUi {
             }
         }
         if let Some(selected)=self.selected {
-            view::usb_mode_prompt_rows(screen,selected,if self.settings&&self.mode=="debug"{"EXIT DEBUG"}else{"TAP MODE"},
-                if self.settings {"USB SETTINGS"}else{"USB CONNECTED"},self.settings&&self.debug_available);
+            let hint=if self.confirm_card {"PC CAN READ AND WRITE ALL CARD DATA"}
+                else if self.settings&&self.mode=="pc" {"EXIT PC MODE AFTER EJECT"}
+                else if self.settings&&self.mode=="debug" {"EXIT DEBUG"}else{"TAP MODE"};
+            let title=if self.confirm_card {"TAP PC MODE TO SHARE SD"}
+                else if self.settings {"USB SETTINGS"}else{"USB CONNECTED"};
+            view::usb_mode_prompt_rows(screen,selected,hint,title,self.settings&&self.debug_available);
             let rect=view::usb_prompt_layout_rows(w,h,self.mode_count());
             let footer=view::usb_prompt_footer(rect);
             screen.text(rect.x+rect.w-64,footer.y+9,"CLOSE",1,0xd9e0df);
@@ -175,6 +186,20 @@ impl UsbUi {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn sharing_needs_confirmation_and_exit_restores_standard(){
+        let mut ui=UsbUi::new();
+        ui.token="4".into();
+        ui.open();
+        ui.activate(Hit::Mode(0)).unwrap();
+        assert!(ui.active()&&ui.confirm_card);
+        ui.activate(Hit::Close).unwrap();
+        assert!(!ui.confirm_card);
+        ui.mode="pc".into();
+        ui.open_settings();
+        let footer=view::usb_prompt_footer(view::usb_prompt_layout(640,480));
+        assert_eq!(ui.hit(640,480,footer.x+8,footer.y+8),Some(Hit::Standard));
+    }
     #[test]
     fn automatic_attachment_never_offers_debug_but_settings_can(){
         let mut ui=UsbUi::new();ui.debug_available=true;ui.open();

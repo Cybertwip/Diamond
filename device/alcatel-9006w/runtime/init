@@ -254,10 +254,18 @@ if [ -z "$diamond_root" ] && [ "$(cat /etc/diamond-usb-stack 2>/dev/null)" = con
                 [ -w "$node" ] || continue
                 [ "$(cat "$node")" = 0 ] || continue
                 [ ! -e /run/diamond-shutdown ] || break
-                if ! /bin/busybox timeout -s TERM 12 /bin/sh -c 'printf "1\n" > "$1"' sh "$node"; then
-                    echo "CPU$cpu online request failed; leaving other cores unchanged"
-                    break
-                fi
+                # The deferred SCM driver can still be probing. Retry only
+                # during startup, without overriding a later power decision.
+                attempt=0
+                while [ "$attempt" -lt 3 ] && [ ! -e /run/diamond-shutdown ]; do
+                    if /bin/busybox timeout -s TERM 12 /bin/sh -c 'printf "1\n" > "$1"' sh "$node"; then
+                        break
+                    fi
+                    attempt=$((attempt+1))
+                    echo "CPU$cpu startup attempt $attempt failed"
+                    /bin/busybox sleep 1
+                    [ "$(cat "$node")" = 0 ] || break
+                done
             done
         else
             echo 'Explicit CPU cap present; preserving diagnostic policy'

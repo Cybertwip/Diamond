@@ -236,6 +236,82 @@ static int private_basic_device(const char *name, unsigned expected_major, unsig
     return mknod(target, S_IFCHR | 0666, node.st_rdev) || chown(target, 0, 0) ||
            chmod(target, 0666) ? -1 : 0;
 }
+// Expose only a render node in the private /dev. The dashboard keeps DRM
+// master and its scanout device. Never pass a card/control node to a guest.
+static char render_node[64];
+static void prepare_render_node(uid_t uid) {
+    if (access("/run/diamond-gpu-firmware-ready",F_OK) ||
+        !access("/run/diamond-data/system/diagnostic-gpu-off",F_OK)) return;
+    for (unsigned i=128; i<192; ++i) {
+        char path[128], driver[PATH_MAX], target[PATH_MAX];
+        snprintf(path,sizeof path,"/sys/class/drm/renderD%u/device/driver",i);
+        ssize_t n=readlink(path,driver,sizeof driver-1);
+        if (n<=0) continue;
+        driver[n]=0;
+        const char *leaf=strrchr(driver,'/');
+        if (!leaf || (strcmp(leaf,"/msm") && strcmp(leaf,"/msm_drm") && strcmp(leaf,"/lima"))) continue;
+        snprintf(path,sizeof path,"/dev/dri/renderD%u",i);
+        struct stat st;
+        if (lstat(path,&st) || !S_ISCHR(st.st_mode) || major(st.st_rdev)!=226 || minor(st.st_rdev)!=i) continue;
+        snprintf(target,sizeof target,RUNTIME "%s",path);
+        if (new_directory(RUNTIME "/dev/dri",0755,0) || mknod(target,S_IFCHR|0600,st.st_rdev) ||
+            chown(target,uid,uid) || chmod(target,0600)) return;
+        snprintf(render_node,sizeof render_node,"/dev/dri/renderD%u",i);
+        return;
+    }
+}
+
+// Probe as the unprivileged application, after Xvfb is accepting clients.
+// The existing EGL helper checks both the selected DRM node and GLX scanout.
+static bool gl_probe(const char *arg,char *reply,size_t size) {
+    int pipefd[2];
+    if (pipe2(pipefd,O_CLOEXEC)) return false;
+    pid_t pid=fork();
+    if (pid==0) {
+        alarm(12);
+        if (dup2(pipefd[1],STDOUT_FILENO)<0) _exit(126);
+        execl("/usr/bin/diamond-gl-device","diamond-gl-device",arg,(char*)NULL);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    ssize_t n;
+    do {n=read(pipefd[0],reply,size-1);} while(n<0 && errno==EINTR);
+    close(pipefd[0]);
+    if (pid<0) return false;
+    int status;
+    while (waitpid(pid,&status,0)<0) if (errno!=EINTR) return false;
+    if (n<0 || !WIFEXITED(status) || WEXITSTATUS(status)) return false;
+    reply[n]=0;
+    return true;
+}
+
+static void app_graphics(void) {
+    char which[32],reply[32];
+    if (*render_node && gl_probe(render_node,which,sizeof which) &&
+        !strncmp(which,"egl",3) && which[3]>='0' && which[3]<='9') {
+        size_t end=3+strspn(which+3,"0123456789");
+        if (!strcmp(which+end,"\n")) {
+            which[end]=0;
+            setenv("VGL_DISPLAY",which,1);
+            setenv("VGL_COMPRESS","proxy",1);
+            setenv("VGL_READBACK","sync",1);
+            setenv("VGL_PROBEGLX","0",1);
+            setenv("VGL_EGLLIB","/usr/lib/arm-linux-gnueabihf/libEGL.so.1",1);
+            setenv("VGL_GLLIB","/usr/lib/arm-linux-gnueabihf/libGL.so.1",1);
+            setenv("LD_PRELOAD","/usr/lib/arm-linux-gnueabihf/libdlfaker.so:/usr/lib/arm-linux-gnueabihf/libvglfaker.so",1);
+            if (gl_probe("--present",reply,sizeof reply)) {
+                setenv("GDK_DISABLE","vulkan,egl",1);
+                return;
+            }
+            unsetenv("LD_PRELOAD");
+            unsetenv("VGL_DISPLAY");
+        }
+    }
+    fprintf(stderr,"diamond-app: %s using X11 fallback (%s)\n",app_id,
+            *render_node ? "hardware presentation unavailable" : "no supported render node");
+    // Avoid starting a software Vulkan/GL compositor for GTK launchers.
+    setenv("GSK_RENDERER","cairo",1);
+}
 static bool number(const char *text, unsigned *value) {
     char *end; errno = 0;
     if (!*text || *text == '-' || *text == '+') return false;
@@ -419,21 +495,11 @@ static int shared_runtime(bool service) {
         : (struct diamond_sd_profile){RUNTIME "/tmp/SD/windows", "windows"};
     if (!service) {
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false)) return -1;
-        if (books_app()) books_volume("/run/diamond-usb-share", RUNTIME "/tmp/books-share", false, false);
-        if (android || windows) {
-            if (new_directory(RUNTIME "/tmp/DIAMOND", 0755, 0) ||
-                new_directory(RUNTIME "/tmp/SD", 0755, 0)) return -1;
-            int volume = open("/run/diamond-usb-share", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-            if (volume >= 0) {
-                diamond_bind_directory(volume, inbox.name,
-                    android ? RUNTIME "/tmp/DIAMOND/android" : RUNTIME "/tmp/DIAMOND/windows", false, false);
-                close(volume);
-            }
-        }
+        if ((android || windows) && new_directory(RUNTIME "/tmp/SD", 0755, 0)) return -1;
     }
-    // Keep only the selected read-only subdirectory. Detach the original
-    // before recursively binding /run so services cannot pin the USB image.
-    if (umount2("/run/diamond-usb-share", MNT_DETACH) && errno != EINVAL && errno != ENOENT) return -1;
+    // A long-running service namespace must not keep the card mounted after
+    // the volume manager has unmounted it for PC mode.
+    if (service && umount2("/storage/SD", MNT_DETACH) && errno!=EINVAL && errno!=ENOENT) return -1;
     if (((service || (!debug_id && !camera_app() && !neogeo_app() && !books_app())) && (bind_mount("/run",RUNTIME "/run",false) || bind_mount("/sys",RUNTIME "/sys",true))) ||
         mount("proc", RUNTIME "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) return -1;
     if (service) {
@@ -489,6 +555,13 @@ static int shared_runtime(bool service) {
                 fprintf(stderr,"Windows and Linux apps require a writable ext4 SD card: %s\n",strerror(errno));
                 return -1;
             }
+            // Wine maps PE sections and adjacent DLLs with PROT_EXEC.
+            // Only its read-only inbox bind may map executable pages. The
+            // original card, APK inbox and all other public mounts stay noexec.
+            struct stat bound;
+            if (windows && !lstat(inbox.target,&bound) && S_ISDIR(bound.st_mode) && diamond_sd_device(bound.st_dev) &&
+                mount(NULL,inbox.target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL))
+                return -1;
         }
         if (!strcmp(app_id,"xbox")) {
             if (new_directory(RUNTIME "/tmp/xbox-credentials",0700,0)) return -1;
@@ -506,6 +579,8 @@ static int shared_runtime(bool service) {
         }
         if (private_basic_device("null", 1, 3) || private_basic_device("zero", 1, 5) ||
             private_basic_device("random", 1, 8) || private_basic_device("urandom", 1, 9)) return -1;
+        if (!debug_id && !native_app() && !camera_app() && !neogeo_app() && !books_app())
+            prepare_render_node(APP_UID);
         if (new_directory(RUNTIME "/dev/shm", 01777, 0) ||
             mount("tmpfs", RUNTIME "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=64m") ||
             new_directory(RUNTIME "/dev/input", 0755, 0)) return -1;
@@ -564,10 +639,8 @@ static void environment(uid_t uid) {
     setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/run/dbus/system_bus_socket", 1);
     setenv("DBUS_SESSION_BUS_ADDRESS", SESSION_BUS_ADDRESS, 1);
     setenv("FONTCONFIG_PATH", "/etc/fonts", 1);
-    setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
-    setenv("GALLIUM_DRIVER", "llvmpipe", 1);
     setenv("SDL_AUDIODRIVER", "alsa", 1);
-    setenv("SDL_VIDEODRIVER", "x11", 1); setenv("SDL_RENDER_DRIVER", "software", 1);
+    setenv("SDL_VIDEODRIVER", "x11", 1);
     setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
     setenv("MOZ_ENABLE_WAYLAND", "0", 1);
     setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt", 1);
@@ -637,6 +710,7 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
         else setenv("OPENXCLOUD_MEMORY_TOKENS", "1", 1);
     }
     if (setgroups(0, NULL) || setgid(uid) || setuid(uid) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) child_error(role, "identity setup");
+    if (app && !debug_id && !native_app() && !books_app() && !camera_app()) app_graphics();
     if (app&&debug_id) {
         debug_exec();
         child_error("USB Debug application","exec");
@@ -836,6 +910,9 @@ static int stop_session(void) {
 }
 
 static int launch(void) {
+    cpu_set_t allowed;
+    int available=sched_getaffinity(0,sizeof allowed,&allowed) ? -1 : CPU_COUNT(&allowed);
+    fprintf(stderr,"diamond-app: %s CPUs online=%ld allowed=%d\n",app_id,sysconf(_SC_NPROCESSORS_ONLN),available);
     int lock = prepare_session();
     if (lock < 0) { fail_message("Prepare application session failed: %s", strerror(errno)); save_failure(false, false); return 1; }
     session_owned = true;
@@ -891,7 +968,7 @@ static int launch(void) {
     }
     char notify_number[16]; snprintf(notify_number, sizeof notify_number, "%d", notify[1]);
     char *xargv[] = {"/usr/bin/Xvfb", "-displayfd", notify_number, "-screen", "0", geometry, "-fbdir", "/tmp/scanout",
-                     "-ac", "-nolisten", "tcp", "-noreset", "+extension", "XTEST", NULL};
+                     "-ac", "-nolisten", "tcp", "-noreset", "+extension", "XTEST", "+extension", "GLX", NULL};
     pid_t xvfb = child(xargv, APP_UID, false, "Xvfb", XVFB_LOG, notify[1]), input = -1, application = -1, session_bus = -1;
     close(notify[1]);
     int status = 1;
@@ -1076,10 +1153,23 @@ static int service(int argc, char **argv) {
     }
     perror(binary); return 127;
 }
+// Hold through namespace teardown. The SD owner takes this lock exclusively
+// before handing a volume to configfs. A surviving LUN also blocks private
+// automounts if the service manager exits while a host owns the card.
+static int hold_card(void) {
+    int fd=open("/run/diamond-sd.lock",O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_CREAT,0600);
+    if (fd<0) return -1;
+    if (flock(fd,LOCK_SH|LOCK_NB)) { close(fd); return -1; }
+    if (!access("/run/diamond-sd-export",F_OK) ||
+        !access("/sys/kernel/config/usb_gadget/diamond-pc/functions/mass_storage.share/lun.0/file",F_OK)) {
+        close(fd); errno=EBUSY; return -1;
+    }
+    return fd;
+}
 int main(int argc, char **argv) {
     bool plan = argc > 1 && !strcmp(argv[1], "--plan");
     if (plan) { argc--; argv++; }
-    if (argc == 2 && !strcmp(argv[1], "neogeo-library")) return plan ? 0 : neogeo_library(RUNTIME);
+    if (argc == 2 && !strcmp(argv[1], "neogeo-library")) return plan ? 0 : hold_card()<0 ? 1 : neogeo_library(RUNTIME);
     if (argc == 2 && !strcmp(argv[1], "stop")) return plan ? 0 : stop_session();
     if (argc < 3) { fprintf(stderr, "Usage: diamond-app launch APP [FILE] --width W --height H | service NAME [ARGS] | debug-launch ID W H -- [ARGS]\n"); return 2; }
     if (!strcmp(argv[1], "service")) {
@@ -1129,6 +1219,10 @@ int main(int argc, char **argv) {
     if (geteuid() != 0) { fprintf(stderr, "diamond-app: launch supervisor requires root\n"); return 1; }
     if (access("/run/diamond-shutdown", F_OK) == 0 || !storage_ready("/run/diamond-storage-kind", 0)) {
         fprintf(stderr, "diamond-app: application storage is not prepared or shutdown is in progress; inspect /run/diagnostics/storage.log\n");
+        return 1;
+    }
+    if (hold_card()<0) {
+        fprintf(stderr,"diamond-app: eject DIAMOND and leave PC mode before launching apps.\n");
         return 1;
     }
     if (debug_id && debug_prepare()) {perror("Open installed USB Debug application");return 1;}

@@ -19,16 +19,11 @@ class UsbModeSession(unittest.TestCase):
         self.run = root / "run"
         (self.run / "diagnostics").mkdir(parents=True)
         sys = root / "sys"
-        self.loop = sys / "block/loop0/loop/backing_file"
-        self.loop.parent.mkdir(parents=True)
         self.gadget = sys / "kernel/config/usb_gadget"
         self.pad = self.gadget / "diamond-pad"
         self.pc = self.gadget / "diamond-pc"
-        image_dir = self.run / "diamond-data/system/usb-share"
-        image_dir.mkdir(parents=True)
-        self.image = image_dir / "public.img"
-        self.image.touch()
-        (self.run / "diamond-storage-kind").write_text("emmc\n")
+        self.image = Path("/dev/mmcblk1p1")
+        (self.run / "diamond-sd-ready").write_text("mmcblk1p1 ext4 7\n")
         self.lun = self.pc / "functions/mass_storage.share/lun.0"
         self.acm = self.gadget / "diamond-9006w"
         self.acm.mkdir(parents=True)
@@ -68,16 +63,11 @@ case "$1" in
       exit
     fi
     shift; exec cat "$@";;
-  stat)
-    case "$3:$4" in
-      '%u:%a:{image_dir}') echo 0:700;;
-      '%u:%a:%h:%s:{self.image}') echo 0:600:1:134217728;;
-      *) exit 127;;
-    esac;;
   mkdir)
     shift
     mkdir "$@" || exit
     for arg; do
+      if [ "$arg" = '{self.pc}' ]; then : >'{self.pc}/UDC'; fi
       if [ "$arg" = '{self.lun.parent}' ]; then mkdir '{self.lun}' || exit; fi
     done;;
   rmdir)
@@ -86,16 +76,18 @@ case "$1" in
       '{self.pc}'|'{self.pc}/'*) exec rm -rf -- "$1";;
       *) exit 127;;
     esac;;
-  awk) exit 1;; # no mounts in the fixture
-  mount)
-    # Fake only the temporary folder setup mount. Never touch a real disk.
-    [ "$6" = '{self.image}' ] && [ "$7" = '{image_dir}/setup' ] &&
-        [ -f '{self.run}/simulate-setup' ] || exit 1
-    echo "$5" >'{self.run}/setup-mounted';;
-  umount)
-    [ "$2" = '{image_dir}/setup' ] && [ -f '{self.run}/setup-mounted' ] || exit 1
-    mv '{self.run}/setup-mounted' '{self.run}/setup-detached';;
-  ln|mv|rm) applet=$1; shift; exec "$applet" "$@";;
+  mv)
+    shift
+    mv "$@" || exit
+    if [ "$2" = '{self.run}/diamond-sd-export' ]; then
+      if [ -e '{self.run}/decline' ]; then
+        echo busy >'{self.run}/diamond-sd-export-ready'
+      else
+        echo '{self.image}' >'{self.lun}/file'
+        cp "$2" '{self.run}/diamond-sd-export-ready'
+      fi
+    fi;;
+  ln|rm) applet=$1; shift; exec "$applet" "$@";;
   *) echo "unexpected fixture applet: $*" >&2; exit 127;;
 esac
 """)
@@ -180,44 +172,33 @@ esac
         self.assertIn("unavailable after retry", self.lines("diamond-usb-mode-error"))
         self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
 
-    def test_pc_adds_public_folders_to_existing_share_before_export(self):
-        setup = self.image.parent / "setup"
-        (setup / "books").mkdir(parents=True)
-        (setup / "books/keep.epub").write_bytes(b"existing data")
-        (setup / "windows/Game").mkdir(parents=True)
-        (setup / "windows/Game/data.cab").write_bytes(b"cab")
-        (self.run / "simulate-setup").touch()
+    def test_pc_exports_only_the_card_granted_by_the_storage_service(self):
         self.start()
         self.request("1 pc")
         self.wait_for("diamond-usb-mode-state", "pc")
-        self.assertEqual(self.lines("setup-detached"), "loop,rw,nodev,nosuid,noexec")
-        self.assertFalse((self.run / "setup-mounted").exists())
-        self.assertTrue((setup / "android").is_dir())
-        self.assertEqual((setup / "books/keep.epub").read_bytes(), b"existing data")
-        self.assertEqual((setup / "windows/Game/data.cab").read_bytes(), b"cab")
         self.assertEqual(str(self.image), (self.lun / "file").read_text().strip())
-
-    def test_pc_waits_for_the_last_private_mount_to_release(self):
-        self.start()
-        self.loop.write_text(str(self.image) + "\n")
-        self.request("1 pc")
-        self.wait_for("diamond-usb-mode-request", "")
-        time.sleep(0.16)
+        (self.run / "diamond-sd-export-ready").unlink()
+        self.wait_for("diamond-usb-mode-state", "standard")
         self.assertFalse(self.pc.exists())
-        self.loop.unlink()
-        self.wait_for("diamond-usb-mode-state", "pc")
-        self.assertEqual(str(self.image), (self.lun / "file").read_text().strip())
+        self.assertFalse((self.run / "diamond-sd-export").exists())
 
-    def test_pc_refuses_a_still_mounted_share_and_restores_acm(self):
+    def test_pc_missing_card_restores_acm(self):
+        (self.run / "diamond-sd-ready").unlink()
         self.start()
-        self.loop.write_text(str(self.image) + "\n")
         self.request("1 pc")
-        self.wait_for("diamond-usb-mode-error", "USB mode pc unavailable")
+        self.wait_for("diamond-usb-mode-error", "PC mode needs an SD card. Close open apps and retry.")
         self.wait_samples(3)
-        self.assertIn("still in local use", self.diag.read_text())
+        self.assertFalse(self.pc.exists())
+        self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
+
+    def test_pc_refuses_a_busy_card_and_restores_acm(self):
+        (self.run / "decline").touch()
+        self.start()
+        self.request("1 pc")
+        self.wait_for("diamond-usb-mode-error", "PC mode needs an SD card. Close open apps and retry.")
+        self.wait_samples(3)
         self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
         self.assertFalse(self.pc.exists())
-        self.assertTrue(self.loop.is_file())
 
     def test_transient_power_report_does_not_reset_active_modes(self):
         self.start()
@@ -309,7 +290,7 @@ esac
         self.wait_for("diamond-usb-mode-state", "charge")
         self.assertEqual("", self.lines("diamond-usb-attachment"))
         self.link.write_text("configured\n")
-        self.wait_for("diamond-usb-attachment", "1")
+        self.wait_for("diamond-usb-attachment", "2")
         self.assertEqual("standard", self.lines("diamond-usb-mode-state"))
 
     def test_idle_link_loss_retires_menu_without_waiting_for_power_removal(self):
@@ -318,7 +299,7 @@ esac
         self.wait_for("diamond-usb-mode-state", "charge")
         self.assertEqual("", self.lines("diamond-usb-attachment"))
         self.link.write_text("configured\n")
-        self.wait_for("diamond-usb-attachment", "1")
+        self.wait_for("diamond-usb-attachment", "2")
         self.assertEqual("standard", self.lines("diamond-usb-mode-state"))
 
     def test_failed_mode_with_power_but_no_host_cannot_restore_standard(self):

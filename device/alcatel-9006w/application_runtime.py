@@ -35,7 +35,7 @@ TRIPLET = "arm-linux-gnueabihf"
 TARGET = "armv7-unknown-linux-gnueabihf"
 ARCHIVE_KEYRING_SHA256 = "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017"
 RUNTIME_PACKAGES = (
-    "dash", "ffmpeg", "xvfb", "x11-xkb-utils", "libgl1-mesa-dri", "e2fsprogs", "libblkid1",
+    "dash", "ffmpeg", "xvfb", "libturbojpeg0", "libopengl0", "libglx-mesa0", "x11-xkb-utils", "libgl1-mesa-dri", "e2fsprogs", "libblkid1",
     "libegl-mesa0", "libegl1", "libgbm1", "libgles2", "libglu1-mesa", "libglut3.12", "libxtst6", "libxdamage1", "libxkbcommon-x11-0",
     "libnss3", "python3", "python3-tk", "python3-pil", "python3-qrcode", "poppler-utils", "python3-dbus", "python3-gi",
     "modemmanager", "libqmi-utils", "dbus-daemon", "dbus-bin", "polkitd", "udev", "wpasupplicant", "iw", "iproute2",
@@ -44,6 +44,7 @@ RUNTIME_PACKAGES = (
 ) + tuple(dict.fromkeys(word for line in (HERE.parent / "common/android-runtime-packages.txt").read_text().splitlines()
                         for word in line.partition("#")[0].split() if word))
 SDK_PACKAGES = (
+    "libturbojpeg0-dev", "libgl-dev", "libglu1-mesa-dev", "libxkbfile-dev", "libxv-dev", "libxt-dev",
     "libc6-dev", "linux-libc-dev", "libx11-dev", "libxtst-dev", "libxdamage-dev",
     "libvulkan-dev", "libavcodec-dev", "libavformat-dev", "libavutil-dev",
     "libswscale-dev", "libswresample-dev", "libasound2-dev", "libudev-dev",
@@ -52,6 +53,7 @@ SDK_PACKAGES = (
     "libsdl2-dev", "libmpg123-dev", "libfreetype-dev",
 )
 REQUIRED_ELF = (
+    "usr/bin/diamond-gl-device", f"usr/lib/{TRIPLET}/libvglfaker.so", f"usr/lib/{TRIPLET}/libdlfaker.so",
     "usr/bin/Xvfb", "usr/bin/ffplay", "usr/bin/diamond-music", "usr/bin/diamond-video",
     "usr/bin/pdfinfo", "usr/bin/pdftoppm",
     "usr/bin/openxcloud", "usr/bin/7zz", "usr/bin/diamond-app-input", "usr/bin/python3.13",
@@ -738,6 +740,17 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         copy_extracted_packages(archives, packages, work / "deb-runtime-base", root)
         supervisor, helper = compile_helpers(sdk, work / "bin", cross_compile, arm64=arm64, cpu=cpu)
         xcloud, xcloud_report = build_xcloud(work, sdk, cross_compile, jobs, cpu=cpu)
+        # Xvfb has no hardware DRI screen. Reuse the EGL-backed GLX bridge
+        # and presentation probe from the handheld, with the tablet SDK.
+        gl = HERE.parent / "j36-ultra"
+        run(["bash", gl / "build-app-gl.sh", work, sdk, root, "--prepared-sdk"],
+            env=dict(os.environ, J36_JOBS=str(jobs)))
+        probe = root / "usr/bin/diamond-gl-device"
+        run([cross_compile + "gcc", "--sysroot=" + str(sdk), "-Os", cpu, "-mfpu=neon-vfpv4",
+             "-mfloat-abi=hard", gl / "tools/app-gl-device.c", "-L" + str(sdk / "usr/lib" / TRIPLET),
+             "-Wl,-rpath-link," + str(sdk / "usr/lib" / TRIPLET), "-lGL", "-lEGL", "-lX11", "-o", probe])
+        run([cross_compile + "strip", "--strip-unneeded", probe])
+        require_arm_elf(probe)
         prepare_runtime(root, packages)
         # Stage the same pinned stand-alone ARMhf executable as J36. This
         # private app root will be part of the sealed ext4 image, not initramfs.
@@ -820,7 +833,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "files": len(entries), "dependencies": dependencies, "supervisor": str(supervisor),
               "supervisor_sha256": sha256(supervisor), "input_sha256": sha256(helper), "openxcloud": xcloud_report,
               "display": "private Xvfb/XTest; dashboard composites XWD below its landscape title bar",
-              "rendering": "Private Xvfb software bridge. The boot image selects display hardware.",
+              "rendering": "Private Xvfb with EGL/VirtualGL on a verified render node and X11 fallback.",
               "applications": ["Books", "NeoGeo", "openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)",
                                *(["Windows (WoW64)" if arm64 else "Windows (Wine32)"] if windows else []),
                                "Box64 Apps (Linux i386 and x86-64)" if arm64 else "Box86 Apps (Linux i386)"],

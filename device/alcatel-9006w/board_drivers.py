@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import tempfile
 
 from application_runtime import (HERE, TRIPLET, apt_download, debian_cache, extract_packages,
@@ -162,15 +161,3 @@ def build(root, work, cross_compile, arm64):
          '-DFFS_PARENT="/run/diamond-usb"', HERE.parent / "j36-ultra/tools/gamepad-usb.c", "-o", pad])
     run([cross_compile + "strip", "--strip-unneeded", pad])
     require_arm_elf(pad, static=True)
-    # A tiny compressed, preformatted PUBLIC transfer image. Never format
-    # an SD card, userdata partition, or an existing user's transfer image.
-    template = root / "usr/share/diamond/usb-share.img.gz"
-    template.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="usb-share-", dir=work) as usb_tmp:
-        image = Path(usb_tmp) / "share.img"
-        with image.open("wb") as file:
-            file.truncate(128 * 1024 * 1024)
-        run(["mkfs.fat", "-F", "32", "-n", "DIAMOND", image])
-        run(["mmd", "-i", image, "::/books", "::/android", "::/windows"])
-        with template.open("wb") as file:
-            subprocess.run(["gzip", "-n", "-c", image], stdout=file, check=True)

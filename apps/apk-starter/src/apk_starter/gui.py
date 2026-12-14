@@ -287,7 +287,10 @@ class Window(Gtk.ApplicationWindow):
             app.add_action(updates)
         self.check_updates()
         GLib.timeout_add_seconds(24 * 3600, self.check_updates)
-        if not dexopt.runtime_ready(self.paths, self.env) or dexopt.stale_installed(self.paths):
+        # On SD, eagerly compiling the entire catalog competes with the
+        # selected app for I/O and memory. _prepare_start handles it on demand.
+        if self.env.get(diamond.FLAG) != "1" and (
+                not dexopt.runtime_ready(self.paths, self.env) or dexopt.stale_installed(self.paths)):
             # after a Flatpak update: rebuild once in the background; apps started meanwhile wait for the runtime
             self.background(lambda: prepare_all(self.paths, self.env, lambda _t: None,
                                                 lambda w: GLib.idle_add(self.set_working, w)),
@@ -586,7 +589,9 @@ class Window(Gtk.ApplicationWindow):
         microg_todo = not microg.installed(self.paths)
         self.add_menu.remove_all()
         folders = diamond.apk_folders(self.env)
-        if folders:
+        if self.env.get(diamond.FLAG) == "1":
+            self.add_menu.append(_("SD app library…"), "win.choose-apk")
+        elif folders:
             self.add_menu.append(_("Install APK from {folder}…").format(
                 folder=f"{folders[0].parent.name}/android"), "win.choose-apk")
             if len(folders) > 1:
@@ -1060,7 +1065,36 @@ class Window(Gtk.ApplicationWindow):
                 self.alert(_("Cannot open the log folder"), f"{folder}: {e.message}")
         (launcher.open_containing_folder if marked else launcher.launch)(self, None, opened)
 
+    def show_sd_library(self, groups: list[list[Path]], expected_package: str | None) -> None:
+        if not groups:
+            self.alert(_("SD app library"), _("Add APK, APKS or XAPK files to android on your SD card."))
+            return
+        window = Gtk.Window(title=_("SD app library"), transient_for=self, modal=True,
+                            default_width=500, default_height=320)
+        scroll = Gtk.ScrolledWindow()
+        window.set_child(scroll)
+        listing = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        scroll.set_child(listing)
+
+        def select(_button, group):
+            window.close()
+            self.install(group, expected_package=expected_package)
+
+        for group in groups:
+            title = group[0].stem.replace("_", " ")
+            if title.lower() == "base":
+                title = group[0].parent.name
+            button = Gtk.Button(label=title)
+            button.connect("clicked", select, group)
+            listing.append(button)
+        window.present()
+
     def choose_apk(self, expected_package: str | None = None, *, folder: Path | None = None) -> None:
+        if self.env.get(diamond.FLAG) == "1":
+            self.background(lambda: diamond.catalog(self.env),
+                            lambda groups: self.show_sd_library(groups, expected_package),
+                            _("Cannot read the SD app library"))
+            return
         apks = Gtk.FileFilter(name=_("Android apps"))
         for suffix in ("apk", "apks", "xapk"):
             apks.add_suffix(suffix)

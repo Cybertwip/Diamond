@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+use super::{FileEntry, SD_CARD, SD_READY};
+use std::os::unix::fs::MetadataExt;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{mpsc, Arc},
+    thread,
+};
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct Volumes {
+    pub card: Option<String>,
+    pub usb: Vec<(PathBuf, String)>,
+}
+
+impl Volumes {
+    pub fn read(pc: bool) -> Self {
+        let mut result = Self::default();
+        // Only the card service publishes these markers. A leftover mount
+        // directory, internal media and USB gadget endpoints are not drives.
+        if !pc && !Path::new("/run/diamond-sd-export").exists() {
+            result.card = super::bounded_text(SD_READY, 128)
+                .ok()
+                .filter(|_| Path::new(SD_CARD).is_dir());
+        }
+        if let Ok(list) = super::bounded_text("/run/diamond-usb-volumes", 4096) {
+            for line in list.lines() {
+                let Some((name, seq)) = line.split_once(' ') else {
+                    continue;
+                };
+                if !name.starts_with("sd") || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                    continue;
+                }
+                let path = Path::new("/storage").join(format!("usb-{name}"));
+                if path.is_dir() {
+                    result.usb.push((path, seq.to_owned()));
+                }
+            }
+        }
+        if super::VIRTUAL
+            && fs::metadata("/storage/USB")
+                .ok()
+                .zip(fs::metadata("/storage").ok())
+                .is_some_and(|(usb, storage)| usb.dev() != storage.dev())
+        {
+            result.usb.push(("/storage/USB".into(), "virtual".into()));
+        }
+        result
+    }
+    pub fn root(&self, path: &Path) -> Option<PathBuf> {
+        if self.card.is_some() && path.starts_with(SD_CARD) {
+            return Some(SD_CARD.into());
+        }
+        self.usb
+            .iter()
+            .find(|(root, _)| path.starts_with(root))
+            .map(|(root, _)| root.clone())
+    }
+    pub fn entries(&self) -> Vec<FileEntry> {
+        let mut entries = Vec::new();
+        if self.card.is_some() {
+            entries.push(FileEntry {
+                name: "DIAMOND".into(),
+                path: SD_CARD.into(),
+                directory: true,
+            });
+        }
+        for (path, _) in &self.usb {
+            let id = path.file_name().unwrap_or_default().to_string_lossy();
+            entries.push(FileEntry {
+                name: format!("USB Drive ({})", id.trim_start_matches("usb-")),
+                path: path.clone(),
+                directory: true,
+            });
+        }
+        entries
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Category {
+    All,
+    Music,
+    Videos,
+}
+
+pub(super) fn category(path: &Path) -> Option<Category> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" => Some(Category::Music),
+        "mp4" | "mkv" | "avi" | "webm" | "mov" | "m4v" | "mpeg" | "mpg" => Some(Category::Videos),
+        _ => None,
+    }
+}
+
+// Dropping the scan releases its lifetime token, including while
+// walking a single large directory on an old card.
+pub(super) struct Scan {
+    pub files: mpsc::Receiver<Vec<FileEntry>>,
+    _lifetime: Arc<()>,
+}
+
+pub(super) fn scan() -> Scan {
+    let (tx, rx) = mpsc::channel();
+    let lifetime = Arc::new(());
+    let live = Arc::downgrade(&lifetime);
+    thread::spawn(move || {
+        let mut files = Vec::new();
+        let root = Path::new(SD_CARD);
+        let Ok(metadata) = fs::metadata(root) else {
+            return;
+        };
+        let mut pending = vec![root.to_owned()];
+        let mut budget = 100_000;
+        'scan: while let Some(dir) = pending.pop() {
+            if live.strong_count() == 0 || !Path::new(SD_READY).is_file() {
+                return;
+            }
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if live.strong_count() == 0 {
+                    return;
+                }
+                if budget == 0 || files.len() >= 10000 {
+                    break 'scan;
+                }
+                budget -= 1;
+                let path = entry.path();
+                if entry.file_name().as_encoded_bytes().starts_with(b".")
+                    || diamond_j36::library::private_path(&path)
+                {
+                    continue;
+                }
+                let Ok(info) = entry.metadata() else { continue };
+                if info.dev() != metadata.dev() || info.is_symlink() {
+                    continue;
+                }
+                if info.is_dir() && path.components().count() < 24 {
+                    pending.push(path);
+                } else if info.is_file() && category(&path).is_some() {
+                    let name = path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(128)
+                        .collect();
+                    files.push(FileEntry {
+                        name,
+                        path,
+                        directory: false,
+                    });
+                }
+            }
+        }
+        files.sort_by_cached_key(|e| e.name.to_lowercase());
+        let _ = tx.send(files);
+    });
+    Scan {
+        files: rx,
+        _lifetime: lifetime,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn card_and_usb_only() {
+        let mut volumes = Volumes::default();
+        assert!(volumes.entries().is_empty());
+        volumes.card = Some("mmcblk1p1 ext4 1".into());
+        volumes.usb.push(("/storage/usb-sda1".into(), "4".into()));
+        let rows = volumes.entries();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "DIAMOND");
+        assert_eq!(rows[0].path, Path::new(SD_CARD));
+        assert_eq!(
+            volumes.root(Path::new("/storage/usb-sda1/video")),
+            Some(rows[1].path.clone())
+        );
+        assert_eq!(volumes.root(Path::new("/storage/Device/Downloads")), None);
+        assert_eq!(volumes.root(Path::new("/storage/usb-sda10")), None);
+    }
+    #[test]
+    fn media_categories() {
+        assert_eq!(
+            category(Path::new("album/song.FLAC")),
+            Some(Category::Music)
+        );
+        assert_eq!(category(Path::new("film.mkv")), Some(Category::Videos));
+        assert_eq!(category(Path::new("film.mp4.exe")), None);
+    }
+}

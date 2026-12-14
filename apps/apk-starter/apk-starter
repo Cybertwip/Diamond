@@ -34,7 +34,12 @@ if os.environ.get("DIAMOND_APK_ENVIRONMENT") == "1":
     from apk_starter.paths import Paths
     try:
         diamond.configure(os.environ, Path(PREFIX))
-        diamond.ensure_aurora(Paths.from_env(os.environ), os.environ)
+        # The catalog already checked the store. Starting another installed
+        # package from that window should not re-read the entire Aurora APK.
+        from apk_starter import aurora
+        from_window = os.environ.get("APK_STARTER_FROM_WINDOW") == "1"
+        if not from_window or len(sys.argv) == 1 or sys.argv[-1] == aurora.PACKAGE:
+            diamond.ensure_aurora(Paths.from_env(os.environ), os.environ)
     except (StarterError, OSError) as error:
         print(f"Diamond Android: {error}", file=sys.stderr)
         sys.exit(1)
