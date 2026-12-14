@@ -1,0 +1,132 @@
+name: RAM64 apps
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 9 * * *'
+  push:
+    paths:
+      - '.github/workflows/ram64-apps.yml'
+      - 'RAM64/app/**'
+      - 'RAM64/host/**'
+      - 'RAM64/samples/**'
+      - 'RAM64/firmware/worker.c'
+      - 'RAM64/firmware/worker.h'
+      - 'RAM64/firmware/pool.h'
+      - 'RAM64/firmware/power.h'
+  pull_request:
+    paths:
+      - '.github/workflows/ram64-apps.yml'
+      - 'RAM64/app/**'
+      - 'RAM64/host/**'
+      - 'RAM64/samples/**'
+      - 'RAM64/firmware/worker.c'
+      - 'RAM64/firmware/worker.h'
+      - 'RAM64/firmware/pool.h'
+      - 'RAM64/firmware/power.h'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ram64-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  worker:
+    name: Build and test the shared app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /RAM64/app/
+            /RAM64/host/
+            /RAM64/samples/
+            /RAM64/firmware/worker.c
+            /RAM64/firmware/worker.h
+            /RAM64/firmware/pool.h
+            /RAM64/firmware/power.h
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.14.0'
+      - name: Compile the shared math code to WebAssembly
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 python3-venv
+          PATH="/usr/lib/llvm-18/bin:$PATH" WASM_CC=clang python3 RAM64/app/build.py web
+      - name: Check local math, pairing and Power Intelligence work on loopback
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ram64-env"
+          "$RUNNER_TEMP/ram64-env/bin/python" -m pip install websockets==15.0.1
+          "$RUNNER_TEMP/ram64-env/bin/python" RAM64/app/test.py
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: RAM64-web
+          path: build/ram64/apps/RAM64.html
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    name: Package ${{ matrix.platform }}
+    needs: worker
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: windows, runner: ubuntu-24.04, files: 'RAM64-windows-*.zip'}
+          - {platform: linux, runner: ubuntu-24.04, files: 'RAM64-linux-*.tar.gz'}
+          - {platform: android, runner: ubuntu-24.04, files: 'RAM64-debug.apk'}
+          - {platform: macos, runner: macos-15, files: 'RAM64-macos-universal.zip'}
+          - {platform: ios, runner: macos-15, files: 'RAM64-unsigned.ipa'}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            RAM64/app
+            tools/go.mod
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: RAM64-web
+          path: build/ram64/apps
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        if: matrix.platform == 'windows' || matrix.platform == 'linux'
+        with:
+          go-version-file: tools/go.mod
+          cache: false
+      - name: Install Android SDK components
+        if: matrix.platform == 'android'
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.1.0"
+      - name: Package the tested worker
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: python3 RAM64/app/build.py --reuse-page "$PLATFORM"
+      - name: Build the iOS simulator app
+        if: matrix.platform == 'ios'
+        run: python3 RAM64/app/build.py --reuse-page simulator
+      # Upload only finished packages. Never include build caches or the Android debug key.
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: RAM64-${{ matrix.platform }}
+          path: build/ram64/apps/${{ matrix.files }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: matrix.platform == 'ios'
+        with:
+          name: RAM64-ios-simulator
+          path: build/ram64/apps/RAM64-ios-simulator-*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
