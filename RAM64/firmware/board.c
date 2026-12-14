@@ -42,11 +42,11 @@ int uart_write(void *p, uint32_t n) {
 }
 #endif
 
-void boot(struct worker *w, transfer receive, transfer send, const struct backing *disk) {
+void boot(struct worker *w, transfer receive, transfer send, const struct resources *resources) {
     // The loader owns DRAM training and display setup.
     volatile uint8_t *p = (void *)w;
-    for (size_t i = 0; i < sizeof(*w); ++i) p[i] = 0;
-    w->disk = disk;
+    for (size_t i = 0; i < offsetof(struct worker,ram); ++i) p[i] = 0;
+    configure(w,resources);
 #if BOARD == 1
     if ((uintptr_t)w == 0x80018000u && (!receive || receive == uart_read))
         latch_diamond();

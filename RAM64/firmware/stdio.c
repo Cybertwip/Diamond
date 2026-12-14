@@ -13,7 +13,6 @@ static uint64_t available(int fd) {
     struct statvfs fs;
     return fstatvfs(fd,&fs) ? 0 : (uint64_t)fs.f_bavail * fs.f_frsize;
 }
-static int resize(int fd, uint64_t n) { return ftruncate(fd, n); }
 static int transfer_bytes(int fd, void *p, unsigned n, int wr, uint64_t pos) {
     if (fd < 2) return wr ? write(fd,p,n) : read(fd,p,n);
     return wr ? pwrite(fd,p,n,pos) : pread(fd,p,n,pos);
@@ -37,16 +36,15 @@ static int storage(int write, uint64_t offset, void *p, uint32_t size) {
     if (write && available(file) < size) return -1;
     return exact(file,p,size,write,offset);
 }
-static int run(void) {
-    struct backing disk = {0,storage};
+static uint64_t capacity(void) {
+    uint64_t free_bytes = file >= 2 ? available(file) : 0;
+    return free_bytes > (128u<<20) ? 128u<<20 : free_bytes;
+}
+static int reserve(uint64_t size) { return ftruncate(file, size); }
+int main(void) {
+    const struct resources volume = {0,capacity,reserve,storage};
     file = scratch();
-    if (file >= 2) {
-        disk.bytes = available(file) & ~4095ull;
-        // A native demo must never consume the host's entire free space.
-        if (disk.bytes > (128u<<20)) disk.bytes = 128u<<20;
-        if (disk.bytes && !resize(file,disk.bytes)) worker.disk = &disk;
-    }
+    configure(&worker,&volume);
     serve(&worker,receive,send);
     return 0;
 }
-int main(void) { return run(); }

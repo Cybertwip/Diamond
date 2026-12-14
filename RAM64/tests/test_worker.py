@@ -7,12 +7,9 @@ import os
 from pathlib import Path
 import pty
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import tty
 import unittest
 from unittest.mock import patch

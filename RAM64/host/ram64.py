@@ -104,6 +104,7 @@ class Serial:
                     settings = termios.tcgetattr(fd)
                     settings[4] = settings[5] = termios.B115200
                     termios.tcsetattr(fd,termios.TCSANOW,settings)
+                    termios.tcflush(fd,termios.TCIFLUSH)
                 finally:
                     os.close(fd)
             except (OSError,termios.error) as exc:
@@ -137,7 +138,7 @@ class Node:
         self.activity = deque(maxlen=256)
         try:
             self.storage, = struct.unpack("<Q", self.request("hello"))
-            if self.board not in (1, 2, 3) or self.words < SCRATCH:
+            if self.board not in (1, 2, 3) or not SCRATCH <= self.words <= 0x3fffffff:
                 raise OSError("unrecognized RAM64 worker")
         except Exception:
             self.close()
@@ -178,6 +179,10 @@ class Node:
             expected = 2 if op == "hello" else n if op == "get" else 0
             if count != expected:
                 raise OSError("short response")
+            if hasattr(self,"board") and (self.board,self.words) != (board,words):
+                raise OSError("worker changed during session")
+            if op == "hello" and hasattr(self,"storage") and self.storage != int.from_bytes(payload,"little"):
+                raise OSError("storage changed during session")
             self.words, self.board, self.solved = words, board, solved
             return payload
 
@@ -223,6 +228,9 @@ class Memory:
     def __init__(self, nodes):
         self.segments = []
         self.words = self.ram = 0
+        nodes = tuple(nodes)
+        if len({n.key for n in nodes}) != len(nodes):
+            raise ValueError("duplicate worker")
         for disk in (False,True):
             for node in nodes:
                 size = node.storage//4 if disk else node.words-SCRATCH
@@ -382,7 +390,7 @@ class Fleet:
         try:
             targets = self.targets()
             self.notes.pop("discovery",None)
-        except (OSError,subprocess.SubprocessError) as e:
+        except (OSError,subprocess.SubprocessError,plistlib.InvalidFileException) as e:
             self.notes["discovery"] = str(e)
             return
         for key in list(self.notes):

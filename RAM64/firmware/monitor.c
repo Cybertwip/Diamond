@@ -28,16 +28,19 @@ static int storage(int write, uint64_t offset, void *p, uint32_t size) {
     if (semihost(10, args)) return -1;
     return xfer(file,p,size,write);
 }
-static const struct backing disk = {128u << 20, storage};
+// This is a virtual volume. It never reports the Mac's free space.
+static uint64_t available(void) { return file >= 0 ? 128u << 20 : 0; }
+static int reserve(uint64_t bytes) {
+    uint8_t zero = 0;
+    return storage(1,bytes-1,&zero,1);
+}
+static const struct resources volume = {0, available, reserve, storage};
 void __attribute__((used)) start_monitor(void) {
     input = open_file(":tt",0,3);
     output = open_file(":tt",4,3);
     file = open_file("pool.tmp",7,8);
-    // Pre-size a sparse, disposable file in this node's private working directory.
-    uint8_t zero = 0;
-    int ok = file >= 0 && !storage(1, disk.bytes-1, &zero, 1);
-    typedef void (*entry)(transfer,transfer,const struct backing *);
-    ((entry)0x40410004)(receive,send,ok ? &disk : 0);
+    typedef void (*entry)(transfer,transfer,const struct resources *);
+    ((entry)0x40410004)(receive,send,&volume);
     semihost(0x18, (void *)0x20026);
 }
 asm(".section .entry,\"ax\"\n.global _start\n_start: ldr sp,=0x4040fff0\n b start_monitor\n.text");

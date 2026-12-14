@@ -76,7 +76,6 @@ class Solver:
         self.lock = threading.Lock()
         self.cancel = threading.Event()
         self.history = deque(maxlen=12)
-        self.samples = {}
         self.running = False
         self.error = ""
         self.progress = [0,0]
@@ -87,25 +86,14 @@ class Solver:
     def state(self):
         nodes = self.fleet.snapshot()
         with self.lock:
-            records = []
-            for node in nodes:
-                record = node.stats()
-                trend = self.samples.get(node.key,[])
-                record["trend"] = list(trend)
-                records.append(record)
+            records = [node.stats() for node in nodes]
             return dict(nodes=records, mode=self.fleet.mode, running=self.running,
                         progress=self.progress, history=list(self.history), error=self.error,
                         unavailable=len(self.fleet.notes), operations=MATH)
 
-    def sample(self):
-        while not self.fleet.stop.wait(.25):
-            with self.lock:
-                nodes = self.fleet.snapshot()
-                self.samples = {node.key:self.samples.get(node.key,deque(maxlen=60)) for node in nodes}
-                for node in nodes:
-                    self.samples[node.key].append(node.stats()["load"])
-
     def start(self,body):
+        if not isinstance(body,dict) or type(body.get("repeat",False)) is not bool:
+            raise ValueError("Expected a calculation with a boolean repeat option")
         with self.lock:
             if self.running:
                 raise ValueError("A job is already running")
@@ -146,9 +134,11 @@ class Solver:
         except InterruptedError:
             pass
         except (ValueError,RuntimeError,OSError,OverflowError) as e:
-            self.error = str(e)
+            with self.lock:
+                self.error = str(e)
         finally:
-            self.running = False
+            with self.lock:
+                self.running = False
 
     def result(self,download):
         with self.lock:
@@ -235,7 +225,6 @@ def main():
             parser.error(f"Start failed. Build RAM64 first. {fleet.notes}")
         with ThreadingHTTPServer(("127.0.0.1",opts.http),Handler) as server:
             solver = server.solver = Solver(fleet)
-            threading.Thread(target=solver.sample,daemon=True).start()
             if kind != "usb":
                 solver.start(DEFAULT)
             url = f"http://127.0.0.1:{server.server_port}/"

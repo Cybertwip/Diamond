@@ -17,20 +17,30 @@ struct frame {
     struct header h;
     float data[CHUNK];
 };
-// Optional private file, supplied by the loader. No physical sector addresses.
-struct backing {
-    uint64_t bytes;
+// Trusted loader contract. Valid even if only RAM is supplied. A filesystem
+// must provide a new private, zero-filled temporary file, never a raw device.
+struct resources {
+    uint32_t ram_words;  // contiguous words starting at worker.ram, 0 for default
+    uint64_t (*available)(void);
+    int (*reserve)(uint64_t bytes);
     int (*io)(int write, uint64_t offset, void *data, uint32_t size);
 };
 // A monitor can service requests by copying frames here and ringing the doorbell.
 struct worker {
     volatile uint32_t state;
     uint32_t solved;
-    const struct backing *disk;
+    const struct resources *resources;
     struct frame frame;
+    uint32_t words;
+    uint64_t storage;
+#if __STDC_HOSTED__
     _Alignas(64) float ram[WORDS];
+#else
+    _Alignas(64) float ram[];
+#endif
 };
 typedef int (*transfer)(void *, uint32_t);
+void configure(struct worker *, const struct resources *);
 void serve(struct worker *, transfer receive, transfer send);
 void execute(struct worker *);
 void ready(struct worker *);

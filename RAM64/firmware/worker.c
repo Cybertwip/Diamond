@@ -14,8 +14,27 @@ static uint32_t checksum(struct frame *f) {
     return ~crc;
 }
 
-static int fits(uint32_t offset, uint32_t count) {
-    return offset <= WORDS && count <= WORDS - offset;
+void configure(struct worker *w, const struct resources *r) {
+    w->words = WORDS;
+    w->resources = r;
+    w->storage = 0;
+#if !__STDC_HOSTED__
+    // Only a resident loader with an authoritative memory map can enlarge
+    // this span. Never probe for RAM by touching an unknown address.
+    if (r && r->ram_words >= WORDS &&
+        r->ram_words <= (UINTPTR_MAX - (uintptr_t)w->ram) / sizeof(float))
+        w->words = r->ram_words;
+    volatile float *pool = w->ram;
+    for (uint32_t i = 0; i < w->words; ++i) pool[i] = 0;
+#endif
+    if (r && r->available && r->reserve && r->io) {
+        uint64_t bytes = r->available() & ~4095ull;
+        if (bytes && !r->reserve(bytes)) w->storage = bytes;
+    }
+}
+
+static int fits(const struct worker *w, uint32_t offset, uint32_t count) {
+    return offset <= w->words && count <= w->words - offset;
 }
 
 // Only needed for nonpositive arguments. Range reduction keeps the polynomial
@@ -69,7 +88,7 @@ static enum status compute(struct worker *w) {
         (op == MATMUL ? (!k || m*n*k > (1u<<24)) : k != 0)) return BAD_SHAPE;
     unsigned sa = op == MATMUL ? m*k : m*n;
     unsigned sb = op == MATMUL ? k*n : (op == ADD || op == MUL ? m*n : 0);
-    if (!fits(h->a, sa) || !fits(h->b, sb) || !fits(h->out, m*n)) return BAD_RANGE;
+    if (!fits(w,h->a, sa) || !fits(w,h->b, sb) || !fits(w,h->out, m*n)) return BAD_RANGE;
     if ((h->out < h->a + sa && h->a < h->out + m*n) ||
         (sb && h->out < h->b + sb && h->b < h->out + m*n)) return OVERLAP;
 
@@ -110,7 +129,7 @@ static enum status dispatch(struct worker *w, unsigned *reply) {
     if (h->count && h->op != PUT) return BAD_LENGTH;
     switch (h->op) {
     case HELLO: {
-        uint64_t bytes = w->disk ? w->disk->bytes : 0;
+        uint64_t bytes = w->storage;
         __builtin_memcpy(f->data, &bytes, sizeof bytes);
         *reply = 2;
         return OK;
@@ -118,23 +137,23 @@ static enum status dispatch(struct worker *w, unsigned *reply) {
     case SAVE:
     case LOAD: {
         uint64_t offset = ((uint64_t)h->out << 32) | h->b;
-        if (!w->disk || !w->disk->io) return DISK_IO;
-        if (!fits(h->a, h->n) || offset > w->disk->bytes/4 ||
-            h->n > w->disk->bytes/4 - offset) return BAD_RANGE;
-        return w->disk->io(h->op == SAVE, offset*4, w->ram+h->a, h->n*4) ? DISK_IO : OK;
+        if (!w->storage) return DISK_IO;
+        if (!fits(w,h->a, h->n) || offset > w->storage/4 ||
+            h->n > w->storage/4 - offset) return BAD_RANGE;
+        return w->resources->io(h->op == SAVE, offset*4, w->ram+h->a, h->n*4) ? DISK_IO : OK;
     }
     case PUT:
-        if (!fits(h->a, h->count)) return BAD_RANGE;
+        if (!fits(w,h->a, h->count)) return BAD_RANGE;
         for (unsigned i = 0; i < h->count; ++i) w->ram[h->a+i] = f->data[i];
         return OK;
     case GET:
         if (h->n > CHUNK) return BAD_LENGTH;
-        if (!fits(h->a, h->n)) return BAD_RANGE;
+        if (!fits(w,h->a, h->n)) return BAD_RANGE;
         for (unsigned i = 0; i < h->n; ++i) f->data[i] = w->ram[h->a+i];
         *reply = h->n;
         return OK;
     case ZERO:
-        if (!fits(h->a, h->n)) return BAD_RANGE;
+        if (!fits(w,h->a, h->n)) return BAD_RANGE;
         for (unsigned i = 0; i < h->n; ++i) w->ram[h->a+i] = 0.f;
         return OK;
     default: return compute(w);
@@ -147,7 +166,7 @@ void execute(struct worker *w) {
     enum status result = dispatch(w, &reply);
     h->magic = MAGIC;
     h->a = result;
-    h->b = WORDS;
+    h->b = w->words;
     h->out = BOARD;
     h->m = w->solved;
     h->n = CHUNK;
@@ -169,7 +188,14 @@ void serve(struct worker *w, transfer receive, transfer send) {
     struct frame *f = &w->frame;
     for (;;) {
         if (receive(&f->h, sizeof f->h)) return;
-        if (f->h.magic != MAGIC || f->h.count > CHUNK) return;
+        // A serial adapter can reconnect in the middle of a frame. Search
+        // for the next preamble without interpreting arbitrary payload sizes.
+        while (f->h.magic != MAGIC) {
+            uint8_t *header = (uint8_t *)&f->h;
+            for (unsigned i = 1; i < sizeof(f->h); ++i) header[i-1] = header[i];
+            if (receive(header+sizeof(f->h)-1,1)) return;
+        }
+        if (f->h.count > CHUNK) continue;
         if (f->h.count && receive(f->data, 4*f->h.count)) return;
         execute(w);
         if (send(f, sizeof f->h + 4*f->h.count)) return;
