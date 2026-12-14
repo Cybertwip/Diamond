@@ -7,6 +7,7 @@ from pathlib import Path
 import plistlib
 import shutil
 import subprocess
+import tarfile
 import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
@@ -42,6 +43,8 @@ def page():
     html = html.replace('</body>', read(HERE/"panel.html")+
         '<script type="text/plain" id="kernel">'+js+'</script><script>'+
         read(HERE/"client.js")+'</script><script>'+read(sample/"ui.js")+'</script></body>')
+    if '<script defer src="/ui.js">' in html or 'id="kernel"' not in html or 'id="pair"' not in html:
+        raise ValueError("Could not embed the compute center")
     (OUT/"RAM64.html").write_text(html,encoding="utf8")
     return html
 
@@ -62,6 +65,12 @@ setInterval(()=>fetch('/alive').catch(()=>{}),20000);
             "-o",directory/("RAM64.exe" if windows else "RAM64"),"desktop.go","embed.go",
             cwd=tmp,env=dict(os.environ,GOOS=target,GOARCH=arch,CGO_ENABLED="0",
                              GOCACHE=str(OUT/"go-cache"),GOTOOLCHAIN="local"))
+        if windows:
+            with ZipFile(OUT/f"RAM64-windows-{arch}.zip","w",ZIP_DEFLATED) as archive:
+                archive.write(directory/"RAM64.exe","RAM64.exe")
+        else:
+            with tarfile.open(OUT/f"RAM64-linux-{arch}.tar.gz","w:gz") as archive:
+                archive.add(directory/"RAM64",arcname="RAM64")
 
 
 def apple(target, tmp):
@@ -104,6 +113,8 @@ def apple(target, tmp):
     else:
         run("codesign","--force","--sign","-",root)
         run("codesign","--verify","--strict",root)
+        name = "macos-universal" if mac else "ios-simulator-"+os.uname().machine
+        run("ditto","-c","-k","--keepParent",root,OUT/f"RAM64-{name}.zip")
 
 
 def android(tmp):
@@ -133,11 +144,18 @@ def android(tmp):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reuse-page", action="store_true",
+                        help="Package the tested RAM64.html in the output directory")
     parser.add_argument("targets",nargs="*",default=["web"],
                         help="web (default), windows, linux, macos, ios, simulator or android")
     args=parser.parse_args()
     OUT.mkdir(exist_ok=True,parents=True)
-    html=page()
+    if args.reuse_page:
+        html=(OUT/"RAM64.html").read_text(encoding="utf8")
+        if 'id="kernel"' not in html or "__KERNEL__" in html:
+            parser.error("Missing the compiled web worker")
+    else:
+        html=page()
     for platform in args.targets:
         print("Building",platform,flush=True)
         with tempfile.TemporaryDirectory(dir=OUT) as scratch:
