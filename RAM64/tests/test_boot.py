@@ -1,0 +1,93 @@
+"""Offline packaging and cold-start checks. No flasher or USB access."""
+import hashlib
+import json
+import mmap
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zlib
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"host"))
+from ram64 import BOARDS, CHUNK, DIM, HEADER, MAGIC, OUT
+
+@unittest.skipUnless(shutil.which("qemu-system-arm"),"QEMU unavailable")
+class ColdBoot(unittest.TestCase):
+    def boot(self, payload, board, words):
+        # QEMU virt starts RAM at 0x40000000. Use only a private mapped
+        # backing file to observe the actual first entry in the packed code.
+        with tempfile.TemporaryDirectory(prefix="ram64-boot-") as directory:
+            tmp = Path(directory)
+            (tmp/"payload").write_bytes(payload)
+            with (tmp/"memory").open("w+b") as file:
+                file.truncate(64<<20)
+                with mmap.mmap(file.fileno(),0,access=mmap.ACCESS_READ) as mem:
+                    args = ["qemu-system-arm","-M","virt,memory-backend=ram","-m","64M",
+                            "-object","memory-backend-file,id=ram,mem-path=memory,size=64M,share=on",
+                            "-cpu","cortex-a15","-display","none","-monitor","none","-serial","none",
+                            "-device","loader,file=payload,addr=0x40410000,force-raw=on,cpu-num=0"]
+                    guest = subprocess.Popen(args,cwd=tmp,stderr=subprocess.PIPE)
+                    try:
+                        at = 0x420000
+                        deadline = time.monotonic()+6
+                        while mem[at] != 1:
+                            if guest.poll() is not None:
+                                self.fail(guest.stderr.read().decode())
+                            self.assertLess(time.monotonic(),deadline,"no READY from mailbox entry")
+                            time.sleep(.01)
+                        start = at + 12
+                        message = mem[start:start+HEADER.size+8]
+                        *fields, crc = HEADER.unpack_from(message)
+                        self.assertEqual(fields,[MAGIC,0,0,0,words,board,0,CHUNK,DIM,2])
+                        self.assertEqual(crc,zlib.crc32(message[:40]+bytes(12)))
+                        self.assertEqual(message[-8:],bytes(8))
+                    finally:
+                        guest.terminate()
+                        guest.wait(timeout=3)
+                        guest.stderr.close()
+
+    def test_containers(self):
+        for i,name in enumerate(BOARDS,1):
+            with self.subTest(board=name):
+                folder = OUT/name
+                if not (folder/"boot.img").exists():
+                    self.skipTest("build with --pack to test containers")
+                info = json.loads((folder/"image.json").read_text())
+                if "boot_sha256" not in info:
+                    self.skipTest("last build did not include --pack")
+                image = (folder/"boot.img").read_bytes()
+                self.assertEqual(hashlib.sha256(image).hexdigest(), info["boot_sha256"])
+                self.assertEqual(image[:8],b"ANDROID!")
+                ks,ka,rs,ra,second,_,tags,page,dt,_ = struct.unpack_from("<10I",image,8)
+                self.assertEqual(ka,0x8000 if i==3 else 0x80008000)
+                self.assertEqual((page,second,tags),(2048,0,ka-0x7f00))
+                self.assertLess(ka+65536+0x5000+info["ram_bytes"],ra)
+                self.assertEqual(bool(dt),i==2)
+                part = image[page:page+ks]
+                offset = page + (ks+page-1)//page*page
+                rd = image[offset:offset+rs]
+                if i == 1:
+                    self.assertEqual(image[48:64],b"j36-ultra".ljust(16,b"\0"))
+                    self.assertIn(b"rdinit=/init",image[64:576].split(b"\0")[0].split())
+                    digest = hashlib.sha1()
+                    for data in (part,rd,b""):
+                        digest.update(data+struct.pack("<I",len(data)))
+                    self.assertEqual(image[576:596],digest.digest())
+                    for data,label in ((part,b"KERNEL"),(rd,b"ROOTFS")):
+                        self.assertEqual(struct.unpack_from("<II",data),(0x58881688,len(data)-512))
+                        self.assertEqual(data[8:40],label.ljust(32,b"\0"))
+                    part,rd = part[512:],rd[512:]
+                if i != 3:
+                    rd = zlib.decompress(rd,31)
+                self.assertTrue(rd.startswith(b"070701"))
+                self.assertIn(b"TRAILER!!!",rd)
+                self.assertNotIn(b"/init",rd)
+                self.assertEqual(part,(folder/"worker.bin").read_bytes())
+                self.assertEqual(hashlib.sha256(part).hexdigest(),info["sha256"])
+                self.assertEqual(struct.unpack_from("<3I",part,36),(0x016f2818,0,len(part)))
+                if info["entry"] == "mailbox":
+                    self.boot(part,i,info["ram_bytes"]//4)

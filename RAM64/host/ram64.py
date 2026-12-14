@@ -7,6 +7,7 @@ import importlib.util
 import math
 import os
 from pathlib import Path
+import plistlib
 import select
 import struct
 import subprocess
@@ -91,8 +92,23 @@ class Serial:
         spec = importlib.util.spec_from_file_location("diamond_serial", ROOT/"tools/diamond-debug.py")
         transport = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(transport)
-        self.stream = transport.serial_transport(port, io_timeout=4)
+        self.stream = transport.serial_transport(port, io_timeout=5)
         self.read, self.write = self.stream.__enter__()
+        if os.name == "posix":
+            # The shared transport sets raw mode and restores the port on
+            # close. A physical UART bridge also needs the UART0 baud rate.
+            import termios
+            try:
+                fd = os.open(port,os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY)
+                try:
+                    settings = termios.tcgetattr(fd)
+                    settings[4] = settings[5] = termios.B115200
+                    termios.tcsetattr(fd,termios.TCSANOW,settings)
+                finally:
+                    os.close(fd)
+            except (OSError,termios.error) as exc:
+                self.close()
+                raise OSError("cannot configure UART") from exc
 
     def close(self):
         self.stream.__exit__(None, None, None)
@@ -327,6 +343,21 @@ def solve(nodes, op, left, right, m, n, k=0, progress=None, cancelled=None):
     return decode(result), counts
 
 
+def serial_ports(patterns):
+    """Only dedicated RAM64 bridges, or ports explicitly selected by the user."""
+    paths = {p for pattern in patterns for p in glob.glob(pattern)}
+    if sys.platform == "darwin":
+        # macOS names CDC ports cu.usbmodem* independently of the product.
+        data = subprocess.check_output(["ioreg","-a","-r","-l","-n","RAM64"],timeout=3)
+        pending = plistlib.loads(data) if data.strip() else []
+        while pending:
+            node = pending.pop()
+            if "IOCalloutDevice" in node:
+                paths.add(node["IOCalloutDevice"])
+            pending.extend(node.get("IORegistryEntryChildren",[]))
+    return {os.path.realpath(p):p for p in sorted(paths)}
+
+
 class Fleet:
     """Discover preprovisioned workers. A failed or busy link cannot block state reads."""
     def __init__(self, mode="usb", ports=()):
@@ -341,9 +372,7 @@ class Fleet:
         if self.mode != "usb":
             return {board: (self.mode, lambda b=board: simulator(b,self.mode)) for board in BOARDS}
         patterns = (*self.ports, "/dev/cu.RAM64*", "/dev/serial/by-id/*RAM64*")
-        ports = {os.path.realpath(p): p for pattern in patterns for p in glob.glob(pattern)}
-        targets = {path: ("serial", lambda p=port: Serial(p)) for path,port in ports.items()}
-        return targets
+        return {path: ("serial", lambda p=port: Serial(p)) for path,port in serial_ports(patterns).items()}
 
     def snapshot(self):
         with self.lock:
