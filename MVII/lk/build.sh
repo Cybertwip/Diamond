@@ -3,6 +3,12 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 default_out="$root/build/package/arm/j36-ultra"
+if [[ "${LK_RAM64:-0}" == 1 ]]; then
+    if [[ "${LK_PANEL:-jd9365}" != jd9365 || "${LK_HEADLESS:-0}${LK_DISPLAY_TEST:-0}${LK_STOCK_RECOVERY:-0}" != 000 ]]; then
+        echo "RAM64 LK requires the standard graphical J36 Ultra target" >&2; exit 2
+    fi
+    default_out="$root/build/ram64/lk/j36-ultra"
+fi
 if [[ "${LK_STOCK_RECOVERY:-0}" == 1 || "${LK_HEADLESS:-0}" == 1 || "${LK_DISPLAY_TEST:-0}" == 1 || "${LK_PANEL:-jd9365}" != jd9365 ]]; then
     default_out="$root/build/stage/j36-ultra/diagnostics"
 fi
@@ -14,6 +20,10 @@ if [[ "${LK_STOCK_RECOVERY:-0}" == 1 ]]; then
     exit 0
 fi
 work="$root/build/stage/lk"
+if [[ "${LK_RAM64:-0}" == 1 ]]; then
+    work="$root/build/stage/ram64-lk"
+    mkdir -p "$work"
+fi
 if [[ "$(uname -s)" == Darwin ]]; then export PATH="/usr/local/opt/llvm/bin:/usr/local/opt/lld/bin:$PATH"; fi
 if [[ -n "${MVII_LLVM_ROOT:-}" ]]; then export PATH="$MVII_LLVM_ROOT/bin:$PATH"; fi
 cargo_flags=()
@@ -35,6 +45,10 @@ else
         echo "Power test requires LK_HEADLESS=1" >&2; exit 2
     fi
     stem=diamond-lk
+    if [[ "${LK_RAM64:-0}" == 1 ]]; then
+        cargo_flags+=(--features ram64)
+        stem=ram64-lk
+    fi
     sources+=("$here/display.c" "$here/splash_keys.c" "$here/splash_clock.c")
     for driver in backlight lcd_drv; do sources+=("$here/../flash/$driver.c"); done
     if [[ "$panel" == jd9365 ]]; then

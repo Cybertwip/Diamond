@@ -21,7 +21,17 @@ APP_TARGETS ?= web
 app:
 	$(PYTHON) app/build.py $(APP_TARGETS)
 
-.PHONY: release
+.PHONY: release lk parked
+lk:
+	cd .. && LK_RAM64=1 bash MVII/lk/build.sh
+	cd .. && ./flash j36-ultra lk --image build/ram64/lk/j36-ultra/ram64-lk.img --dry-run
+
+parked: lk
+	$(PYTHON) build.py --smp
+	cd .. && cargo test --manifest-path MVII/lk/Cargo.toml --features ram64 --locked --target-dir build/stage/ram64-lk/cargo
+	$(PYTHON) flash.py j36-ultra --smp
+	$(PYTHON) flash.py alcatel-pixi7 --smp
+
 release:
 	$(PYTHON) build.py --release
 	$(PYTHON) tests/test_boot.py

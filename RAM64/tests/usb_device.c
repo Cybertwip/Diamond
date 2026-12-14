@@ -49,6 +49,14 @@ static void test_service(void) {
     assert(kicks==2 && checks==2 && !worker.hold_status);
 #endif
 
+    int before=kicks;
+    struct j36_clock_guard clock={worker.charger_ticks,0};
+    for (unsigned i=0; i<100000; ++i)
+        j36_poll_power(&worker,&clock,worker.charger_ticks);
+    assert(kicks==before+1 && clock.stalled==0);
+    j36_poll_power(&worker,&clock,worker.charger_ticks+1);
+    assert(kicks==before+1 && clock.stalled==0);
+
     // Poison one extra word to verify a short final chunk cannot erase a
     // neighbouring allocation, and that the startup result is preserved.
     worker.words=2*CHUNK+7;
@@ -68,6 +76,30 @@ static int setup(unsigned request, unsigned value, unsigned index, unsigned leng
     const uint8_t s[] = {request>>8,request,value,value>>8,index,index>>8,length,length>>8};
     return usb_setup(&u,s);
 }
+
+#if BOARD == 1 || BOARD == 2
+static int starts;
+int usb_start_worker(struct worker *w) {
+    ++starts;
+    w->words=WORDS;
+    return 0;
+}
+
+static void test_park(void) {
+    worker.words=0;
+    for (unsigned speed=0; speed<2; ++speed) {
+        usb_reset(&u,&worker,speed);
+        for (unsigned i=0;i<1000;++i) assert(!usb_activate(&u));
+        assert(setup(0x0009,1,0,0)==USB_STALL && !usb_activate(&u));
+        assert(setup(0x8006,0x100,0,8)==8 && !usb_activate(&u));
+        assert(!setup(0x0005,3,0,0) && !usb_activate(&u));
+        assert(!setup(0x0009,0,0,0) && !usb_activate(&u));
+        assert(starts==(int)speed);
+        assert(!setup(0x0009,1,0,0) && usb_activate(&u)==1);
+        assert(usb_activate(&u)==1 && starts==1);
+    }
+}
+#endif
 
 static void enumerate(unsigned high) {
     usb_reset(&u,&worker,high);
@@ -125,6 +157,9 @@ static void test_packets(void) {
 int main(int argc,char **argv) {
 #if BOARD == 1
     test_service();
+#endif
+#if BOARD == 1 || BOARD == 2
+    test_park();
 #endif
     configure(&worker,NULL);
     test_packets();

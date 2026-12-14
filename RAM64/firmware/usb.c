@@ -86,7 +86,7 @@ int usb_setup(struct usb *u, const uint8_t s[8]) {
         u->address = v;
         return 0;
     case 0x0009:
-        if (v>1 || index || len) break;
+        if (v>1 || index || len || (v && !u->address)) break;
         u->configured = v;
         u->lines = 0;
         usb_clear(u);

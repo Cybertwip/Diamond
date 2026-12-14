@@ -10,6 +10,7 @@ crate-type = ["staticlib", "rlib"]
 [features]
 default = ["logo"]
 display-test = ["logo"]
+ram64 = ["logo"]
 power-test = []
 logo = ["dep:zune-core", "dep:zune-jpeg"]
 

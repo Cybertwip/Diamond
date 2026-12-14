@@ -47,6 +47,24 @@ static void latch_diamond(void) {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+#ifdef USB_DEVICE
+void j36_park_screen(void) {
+    // No battery percentage is meaningful on a USB-powered bare board.
+    latch_diamond();
+    const char text[] = "WAITING FOR USB HOST";
+    volatile uint32_t *fb = (void *)0x82700000u;
+    for (unsigned i=0; i<sizeof text-1; ++i) {
+        if (text[i]==' ') continue;
+        for (unsigned y=0; y<21; ++y)
+            for (unsigned x=0; x<15; ++x)
+                if (letters[text[i]-'A'][y/3] & (16u >> (x/3)))
+                    fb[(352+y)*640+140+i*18+x] = 0xff8bf9d7;
+    }
+    lk_led_set(3);
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+#endif
+
 // Explicit UART entry only. Reuse the J36 loader's UART configuration,
 // but transfer binary frames without its console newline conversion.
 static volatile uint32_t *const uart = (void *)MT6592_DEBUG_UART_BASE;
@@ -71,19 +89,38 @@ int uart_write(void *p, uint32_t n) {
 #ifdef RAM64_SMP
 #include "smp.h"
 #endif
-void boot(struct worker *w, transfer receive, transfer send, const struct resources *resources) {
+#if (BOARD == 1 || BOARD == 2) && defined(USB_DEVICE)
+int usb_start_worker(struct worker *w) {
+    configure(w,0);
+#ifdef RAM64_SMP
+    smp_start(w);
+#endif
+    if (startup_job(w)) return -1;
+    ready(w);
+#if BOARD == 1
+    latch_diamond();
+#else
+    __asm__ volatile("dmb sy" ::: "memory");
+    w->state = 1;
+#endif
+    return 0;
+}
+#endif
+
+void boot(struct worker *w, transfer receive, transfer send, const struct resources *resources,
+          unsigned physical) {
+    (void)physical;
     // The loader owns DRAM training and display setup.
     volatile uint8_t *p = (void *)w;
     for (size_t i = 0; i < offsetof(struct worker,ram); ++i) p[i] = 0;
 #if BOARD == 1 && defined(USB_DEVICE)
-    if (!receive && (uintptr_t)w == 0x80018000u) {
+    if (physical && (uintptr_t)w == 0x80018000u) {
         w->charger_active = 1;
         w->charger_ticks = *(volatile uint32_t *)0x10008048u;
         j36_keep_power(w);
         j36_step(2);
     }
 #endif
-    configure(w,resources);
 #ifdef RAM64_BANKED
     // boot() owns the stack for the lifetime of the USB worker. Only the
     // board's cold entry has the physical memory layout compiled into it.
@@ -93,6 +130,18 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
         w->initialized = initialized;
     }
 #endif
+#if (BOARD == 1 || BOARD == 2) && defined(USB_DEVICE)
+    if (physical && (uintptr_t)w == 0x80018000u) {
+        // Only USB control and the park display are live until the host
+        // configures CDC. Do not fall into the compute mailbox on PHY error.
+        usb_device(w);
+        for (;;) {
+            service_power(w);
+            __asm__ volatile("yield");
+        }
+    }
+#endif
+    configure(w,resources);
 #ifdef RAM64_SMP
     smp_start(w);
 #endif
@@ -128,19 +177,11 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
         return;
     }
 
-#ifdef USB_DEVICE
-    // Only a physical reset at the board address owns the controller.
-    // The stream loader (including QEMU) supplies its own transport.
-    if ((uintptr_t)w == (BOARD == 3 ? 0x18000u : 0x80018000u)) {
-#if BOARD != 1
+#if BOARD == 3 && defined(USB_DEVICE)
+    if ((uintptr_t)w == 0x18000u) {
         __asm__ volatile("dmb sy" ::: "memory");
         w->state = 1;
-#endif
         usb_device(w);
-        // A clock or controller timeout leaves the mailbox usable.
-#if BOARD == 1
-        while (!j36_clear_next(w)) service_power(w);
-#endif
     }
 #endif
     for (;;) {

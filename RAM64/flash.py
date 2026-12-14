@@ -53,6 +53,10 @@ def checked_image(board, folder, smp=False):
             print("SMP v1 lacks targeted wake interrupts. Rebuild with python3 RAM64/build.py --smp", flush=True)
     if i == 2 and info.get("charge_park") == "pm8916-observer-v1":
         print("Pixi charge parking · pm8916-observer-v1 · hold Power or Volume Up, then release to start RAM64.", flush=True)
+    if info.get("charge_park") == "usb-configured-v2":
+        if i == 1 and raw[64:68] != b"PK01":
+            raise ValueError("Missing J36 LK parking marker")
+        print("USB parking · compute starts when a data host configures RAM64.", flush=True)
     if i == 3:
         import package
         if package.BOOT["unpack"](image)[1] != raw:

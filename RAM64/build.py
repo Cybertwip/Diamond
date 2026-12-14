@@ -251,8 +251,8 @@ def main():
         if i == 2:
             report["splash_sha256"] = hashlib.sha256((out/"splash.img").read_bytes()).hexdigest()
             report["prior_splash_crc"] = crc
-            if usb:
-                report["charge_park"] = "pm8916-observer-v1"
+        if usb and i in (1,2):
+            report["charge_park"] = "usb-configured-v2"
         if args.pack:
             report["boot_sha256"] = pack(out,i,start,args.pixi_boot)
             report["hardware_verified"] = report["boot_sha256"] == TESTED_BOOTS.get(name)

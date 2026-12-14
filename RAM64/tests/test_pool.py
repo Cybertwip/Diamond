@@ -1,4 +1,4 @@
-"""Exercise the actual USB boot binaries via the QEMU fallback mailbox."""
+"""Exercise the USB boot binaries via the explicit +4 monitor mailbox."""
 import json
 import mmap
 from pathlib import Path
@@ -39,13 +39,6 @@ class Mailbox:
         self.mem[self.cursor:self.cursor+len(packet)] = packet
         struct.pack_into("<I", self.mem, self.at, 2)
         self.wait()
-        # Pixi reports boot READY before trying the USB clock. If its
-        # fallback republishes READY over the first HELLO doorbell, ring
-        # once more after the controller has released the mailbox.
-        if (ram64.HEADER.unpack_from(packet)[2] == 0 and
-                self.mem[self.cursor:self.cursor+len(packet)] == packet):
-            struct.pack_into("<I", self.mem, self.at, 2)
-            self.wait()
         return len(packet)
 
     def read(self, length):
@@ -83,7 +76,8 @@ class PhysicalPool(unittest.TestCase):
                         "-object","memory-backend-file,id=ram,mem-path=memory,size=2048M,share=on",
                         "-cpu","cortex-a7" if board==1 else "cortex-a15",
                         "-display","none","-monitor","none","-serial","none",
-                        "-device",f"loader,file={folder/'worker.bin'},addr=0x80008000,force-raw=on,cpu-num=0"]
+                        "-device",f"loader,file={folder/'worker.bin'},addr=0x80008000,force-raw=on",
+                        "-device","loader,addr=0x80008004,cpu-num=0"]
                 with (Path(tmp)/"memory").open("w+b") as f:
                     f.truncate(2<<30)
                     with mmap.mmap(f.fileno(),0) as mem:

@@ -192,11 +192,21 @@ void usb_device(struct worker *w) {
     attach(&u,&e,w);
     uint8_t packet[USB_MPS];
     unsigned notified = 0, stage = 5, shown = 4, retries = 0;
+    struct j36_clock_guard clock = {0};
+    j36_park_screen();
     uint32_t started = REG32(0x10008048);
+    uint32_t activity = started;
     for (;;) {
-        service_power(w);
+        uint32_t now = REG32(0x10008048);
+        j36_poll_power(w,&clock,now);
         uint8_t events = MAC8(10);
         uint16_t tx = MAC16(2), rx = MAC16(4);
+        if (events || tx || rx) activity = now;
+        else if (now-activity >= 13000000u) {
+            // Reduce idle peripheral bus traffic. Stay responsive without
+            // relying on an interrupt to wake this polled controller.
+            for (unsigned i=0;i<256;i++) __asm__ volatile("yield");
+        }
         // MTK glue latches endpoint events until acknowledged.
         if (events) MAC8(10) = events;
         if (tx) MAC16(2) = tx;
@@ -211,15 +221,19 @@ void usb_device(struct worker *w) {
         }
         if (tx & 1) stage = 7;
         control(&u,&e,tx&1);
+        if (!w->words && u.configured) {
+            if (usb_activate(&u) < 0) { j36_step(10); return; }
+            shown = 4;
+        }
         // Handle EP0 immediately, but leave bulk OUT in the FIFO until
         // there is no unsanitized RAM reachable by a request.
-        if (w->cleared < w->words && j36_clear_next(w)) {
+        if (w->words && w->cleared < w->words && j36_clear_next(w)) {
             __asm__ volatile("dmb sy" ::: "memory");
             w->state = 1;
         }
-        int cleared = w->cleared == w->words;
+        int cleared = w->words && w->cleared == w->words;
         unsigned code = w->hold_status < 0 ? 9 : !u.configured ? stage : cleared ? 0 : 8;
-        if (shown != code) { j36_step(code); shown = code; }
+        if (w->words && shown != code) { j36_step(code); shown = code; }
         if (stage == 5 && !u.configured && retries < 2 &&
             REG32(0x10008048)-started >= 5u * 13000000u) {
             attach(&u,&e,w);

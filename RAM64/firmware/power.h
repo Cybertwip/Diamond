@@ -10,6 +10,7 @@ void lk_park_charger_service(void);
 int lk_park_charger_checked(void);
 int lk_rtc_ensure_power_hold(void);
 void j36_step(unsigned code);
+void j36_park_screen(void);
 static inline void j36_keep_power(struct worker *w) {
     w->hold_status = lk_rtc_ensure_power_hold();
 #ifdef RAM64_POWER_STATS
@@ -39,6 +40,20 @@ static inline void service_at(struct worker *w, uint32_t now) {
 static inline void service_power(struct worker *w) {
     if (w->charger_active)
         service_at(w, *(volatile uint32_t *)0x10008048u);
+}
+
+// Keep servicing the inherited hold even if the APXGPT counter stops
+// progressing. Only the USB polling CPU owns this state and the PMIC.
+struct j36_clock_guard { uint32_t previous, stalled; };
+static inline void j36_poll_power(struct worker *w, struct j36_clock_guard *g, uint32_t now) {
+    if (now != g->previous) {
+        g->previous = now;
+        g->stalled = 0;
+        service_at(w, now);
+    } else if (++g->stalled == 100000u) {
+        g->stalled = 0;
+        j36_keep_power(w);
+    }
 }
 
 // Zero the startup pool in small chunks between EP0 polls. The job needs

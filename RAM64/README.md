@@ -167,13 +167,14 @@ profile follows the captured Diamond 6.12.121 early memory map through
 modem, WCNSS and the 1 MiB MBA reservation at `0x8e700000`. The J13
 has no confirmed map of the regions its loader and display still use.
 
-The USB workers clear their initial contiguous pools at startup. Additional
+USB workers clear their initial contiguous pools before accepting jobs. Additional
 64 KiB pages are zeroed before first access, including partial writes.
 A full-page ZERO discards the page logically. It is not a secure erase.
 The firmware translates word offsets across the free regions for reads,
 writes, clearing and math. No command accepts a physical address. Only the
-fixed-address USB entry enables these mappings. The QEMU monitor and
-native simulations keep their small pools. The expanded images have been
+fixed-address USB entry enables these mappings. The monitor entry at offset +4 with null callbacks can also test the
+physical map without a host. Relocated and native simulations keep their
+small pools. The expanded images have been
 tested in QEMU and require physical verification.
 
 Power Engine's native inference workers auto-discover RAM64 on macOS
@@ -183,6 +184,12 @@ Intelligence counter is separate from the manual job history. Busy
 workers return control to the engine for local execution. With the
 dashboard closed the engine connects directly. Simulator sessions do
 not register. The two projects coordinate through `~/.ram64/usb.lock`.
+
+Qwen V11 with Q8 keys sends blocks of key scaling to available boards
+while the host processes later layers. One block can be outstanding per
+model. A late result falls back to local scaling before the next forward
+pass. Dashboard load measures time spent on worker requests, including
+transfers. It does not measure CPU occupancy.
 
 Use trusted boards only. Inference shares tensor data, including some
 weights and activations, in volatile memory. Launch Power Engine with
@@ -329,20 +336,50 @@ Restore uses the checksummed local Diamond release for J36 and Pixi, and
 the verified **factory boot** for J13. These may differ from the previously
 installed versions.
 
-### Pixi 7 charger-only startup
+### Automatic USB startup on J36 and Pixi 7
 
-The 9006W RAM64 USB images include [charge parking](firmware/pixi_park.c)
-in both the standard and SMP boot paths. There is no separate charger or
-splash update. The installer identifies these builds as `pm8916-observer-v1`.
+Both standard and SMP USB images marked `usb-configured-v2` park at
+cold boot. The boot CPU runs the USB peripheral and status display.
+A data host assigns an address and selects the CDC configuration to
+start RAM initialization, the secondary CPUs and the first calculation.
+There is no key sequence. A wall charger or power-only cable leaves
+compute parked. A bus reset preserves the existing worker and its RAM.
+This feature handles startup. It does not power down a running worker
+when the host goes idle.
 
-* With the tablet off, plug in the charger without pressing Power. The
-  worker stays offline during charge parking. The boot CPU waits between
-  samples and the other CPUs stay offline. This runs before the RAM pool,
-  startup calculation, USB PHY and worker are initialized.
-* To start RAM64, hold Power or Volume Up for about two seconds, then
-  release. A key held at entry must first be released. A computer's USB
-  port can also wake the tablet into this mode. Removing the cable or
-  losing telemetry leaves compute parked. This is not a power-off state.
+Build the paired J36 LK and both SMP images and run offline installer checks
+from the repository root with `make -C RAM64 parked`. The J36 bootloader
+is a separate UBOOT image. The regular Diamond package stays in place.
+
+| Device | File | Destination |
+| --- | --- | --- |
+| Both J36 Ultras | `build/ram64/smp/j36-ultra/boot.img` | BOOTIMG |
+| Both J36 Ultras | `build/ram64/lk/j36-ultra/ram64-lk.img` | UBOOT |
+| Alcatel Pixi 7 | `build/ram64/smp/alcatel-pixi7/boot.img` | boot |
+
+The J36 RAM64 LK recognizes the paired worker marker, keeps the display
+dim, and hands off to the worker's USB control endpoint after checking
+the boot image digest. The worker shows **WAITING FOR USB HOST**.
+Older workers and Diamond boot images retain the usual charge policy.
+An older LK may wait for a Power press before it hands off. Install the
+new BOOTIMG first. Verify that it can start from the existing LK before
+changing UBOOT. The boot installer never writes UBOOT. Check the LK with
+
+```sh
+./flash j36-ultra lk --image build/ram64/lk/j36-ultra/ram64-lk.img --dry-run
+```
+
+Only omit `--dry-run` with one stable board and the power conditions in
+the [J36 flashing guide](../docs/build-and-flash.md). The flasher must
+confirm the live UBOOT layout and back up the slot. Never attempt an LK
+write on a board that loses power intermittently.
+
+### Pixi 7 charge display
+
+The Pixi needs only the new boot image. [Charge parking](firmware/pixi_park.c)
+works without charger boot arguments. The boot CPU waits between USB
+polls and checks the power status every two seconds.
+
 * **CHARGING** means the PM8916 reports USB input, battery presence and
   active fast charge. **USB POWER** means input is present but fast charge
   is unconfirmed. **CHARGE MODE** means input status is unknown.
@@ -350,10 +387,7 @@ splash update. The installer identifies these builds as `pm8916-observer-v1`.
   percentage estimate. The loader must leave a unique recognized splash
   for the status to appear. The framebuffer is updated on transitions.
 
-The ARM entry uses the live device tree passed in r2. It recognizes
-`androidboot.mode=charger`, `charging` and `chargerlogo` in
-`/chosen/bootargs`. A PMIC USB insertion or sudden power loss with live
-USB input also requests parking. The firmware uses the
+The firmware uses the
 [SPMI observer](https://github.com/torvalds/linux/blob/v6.12/drivers/spmi/spmi-pmic-arb.c)
 and the same status bits as the [9006W monitor](../device/alcatel-9006w/mainline/pm8916-diamond-monitor.c).
 It leaves charger controls, limits and protections to the OEM handoff.
@@ -369,7 +403,9 @@ power, get the battery and charging path serviced first.
 
 The J36 port uses [Diamond’s MT6592 PHY sequence](../device/j36-ultra/linux/j36_mt6592_usb_phy.c)
 and the [MUSB controller layout](https://github.com/torvalds/linux/blob/master/drivers/usb/musb/musb_regs.h).
-The J36 release rechecks the RTC power hold at handoff and once per second.
+The J36 release rechecks the RTC power hold at handoff and once per second
+(every half second on SMP). A polling fallback continues servicing power
+if the hardware counter stops advancing.
 It uses the [LK power helpers](../MVII/lk/park_charge.c) to restore a lost
 hold and service an existing charger watchdog during initialization, polling
 and math. This leaves voltage and current limits unchanged. It cannot
@@ -388,7 +424,7 @@ The dashboard additionally requires a valid HELLO reply.
 | J36 code | Stage |
 | --- | --- |
 | USB 01 | RAM64 entry before floating-point setup |
-| USB 02 | First memory block and startup matrix check |
+| USB 02 | Power service started |
 | USB 03–04 | PHY clocks and tuning, then controller reattach |
 | USB 05 | Waiting for a USB bus reset, with up to two retries |
 | USB 06–07 | Bus reset received, then control transfers |

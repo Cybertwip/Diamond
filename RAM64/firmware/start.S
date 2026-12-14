@@ -26,19 +26,16 @@ _start:
     .word __pool_bytes
 #ifdef USB_DEVICE
     .ascii "CDC1"
+#if BOARD == 1
+    .ascii "PK01"             /* paired LK: enumerate before compute */
+#endif
 #endif
 mailbox_entry:
-#if BOARD == 2 && defined(USB_DEVICE)
-    mov r7, r2                 /* aboot's live device tree, before clearing r2 */
-#endif
     mov r0, #0
     mov r1, #0
     mov r2, #0
-#if BOARD == 2 && defined(USB_DEVICE)
-    b pixi_cold
-#else
-    b stream_entry
-#endif
+    mov r7, #1
+    b common_entry
 #if BOARD == 1
 uart_entry:
     adr r3, _start
@@ -49,10 +46,8 @@ uart_entry:
     mov r2, #0
 #endif
 stream_entry:
-#if BOARD == 2 && defined(USB_DEVICE)
-    mvn r7, #0                 /* monitor transport never owns the PMIC */
-pixi_cold:
-#endif
+    mov r7, #0                 /* +4 with null callbacks is the monitor mailbox */
+common_entry:
     cpsid if
     mov r4, r0
     mov r5, r1
@@ -60,8 +55,8 @@ pixi_cold:
 #if BOARD == 1 && defined(USB_DEVICE)
     /* Only the physical J36 cold entry owns the LK display and PMIC.
      * Restore LK's instruction-only cache setting. Keep DMA and data uncached. */
-    cmp r4, #0
-    bne 2f
+    cmp r7, #0
+    beq 2f
     adr r0, _start
     ldr r1, =0x80008000
     cmp r0, r1
@@ -90,20 +85,11 @@ pixi_cold:
     vmsr fpscr,r0
     adr r0, _start
     add sp,r0,#0x10000
-#if BOARD == 2 && defined(USB_DEVICE)
-    cmn r7, #1
-    beq 3f
-    ldr r1, =0x80008000
-    cmp r0, r1
-    bne 3f
-    mov r0, r7
-    bl pixi_park
-3:
-#endif
     mov r0,sp
     mov r1,r4
     mov r2,r5
     mov r3,r6
+    push {r7,r8}               /* physical entry flag and ABI stack alignment */
     bl boot
 1:  wfe
     b 1b

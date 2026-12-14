@@ -24,7 +24,8 @@ class ColdBoot(unittest.TestCase):
         # Only the fixed-address physical USB entry enables the extra banks.
         advertised = memory_map.pool_bytes(board)//4 if display or j36 else words
         # QEMU virt starts RAM at 0x40000000. Use only a private mapped
-        # backing file to observe the actual first entry in the packed code.
+        # backing file to observe the packed code. At board addresses use
+        # the +4 monitor with null callbacks, since virt has no USB host.
         with tempfile.TemporaryDirectory(prefix="ram64-boot-") as directory:
             tmp = Path(directory)
             (tmp/"payload").write_bytes(payload)
@@ -43,7 +44,8 @@ class ColdBoot(unittest.TestCase):
                     args = ["qemu-system-arm","-M","virt,memory-backend=ram","-m",f"{size}M",
                             "-object",f"memory-backend-file,id=ram,mem-path=memory,size={size}M,share=on",
                             "-cpu","cortex-a7" if j36 else "cortex-a15","-display","none","-monitor","none","-serial","none",
-                            "-device",f"loader,file=payload,addr={entry:#x},force-raw=on,cpu-num=0"]
+                            "-device",f"loader,file=payload,addr={entry:#x},force-raw=on",
+                            "-device",f"loader,addr={entry + (4 if display or j36 else 0):#x},cpu-num=0"]
                     if display:
                         (tmp/"frame").write_bytes(display[0])
                         args += ["-device","loader,file=frame,addr=0x83000000,force-raw=on"]
@@ -68,20 +70,17 @@ class ColdBoot(unittest.TestCase):
                         values = [x for row in expected for x in row]
                         self.assertEqual(list(struct.unpack_from(f"<{len(values)}f",mem,at+16512)),values)
                         if j36:
-                            # QEMU has no MT6592 clock controller. The clock
-                            # failure path must finish clearing RAM and keep
-                            # the diagnostic diamond visible in the mailbox.
+                            # Monitor launch clears the pool and latches the
+                            # diamond without touching the physical PHY.
                             self.assertEqual(mem[end-4:end+4],bytes(4)+b"STOP")
                             base = 0x82700000-0x40000000
                             def pixel(x,y):
                                 return struct.unpack_from("<I",mem,base+(640*y+x)*4)[0]
                             self.assertEqual(pixel(320,240),0xff58e0bf)
                             self.assertEqual(pixel(0,0),0xff0b1918)
-                            self.assertEqual(pixel(266,360),0xff8bf9d7)
+                            self.assertEqual(pixel(266,360),0xff0b1918)
                         if display:
-                            # The physical USB path starts after READY. QEMU virt
-                            # has no Qualcomm clock controller, so the first
-                            # indicator must latch and stay at USB 01.
+                            # Monitor launch only draws the static diamond.
                             while True:
                                 frame = mem[0x43000000:0x43000000+len(display[1])]
                                 if frame == display[1] or time.monotonic()>=deadline:
@@ -153,8 +152,7 @@ class ColdBoot(unittest.TestCase):
                         self.assertEqual(subprocess.check_output([folder/"render","0"]),expected)
                         marked = subprocess.check_output([folder/"render","1"])
                         self.assertNotEqual(marked,expected)
-                        self.boot(*args,display=(expected,marked))
-                        expected = marked
+                        self.boot(*args,display=(expected,expected))
                     if zlib.crc32(pixels) == info["prior_splash_crc"]:
                         self.boot(*args,display=(pixels,expected))
                         prefix = bytes([0x55])*0x200200

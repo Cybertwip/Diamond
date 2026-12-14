@@ -39,18 +39,6 @@ static void mark(volatile uint8_t *fb, unsigned code) {
 
 #if __STDC_HOSTED__ || defined(USB_DEVICE)
 // Small bitmap lettering keeps the screen independent of assets and fonts.
-static const uint8_t letters[26][7] = {
-    {14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{15,16,16,16,16,16,15},
-    {30,17,17,17,17,17,30},{31,16,16,30,16,16,31},{31,16,16,30,16,16,16},
-    {15,16,16,23,17,17,15},{17,17,17,31,17,17,17},{14,4,4,4,4,4,14},
-    {7,2,2,2,2,18,12},{17,18,20,24,20,18,17},{16,16,16,16,16,16,31},
-    {17,27,21,21,17,17,17},{17,25,25,21,19,19,17},{14,17,17,17,17,17,14},
-    {30,17,17,30,16,16,16},{14,17,17,17,21,18,13},{30,17,17,30,20,18,17},
-    {15,16,16,14,1,1,30},{31,4,4,4,4,4,4},{17,17,17,17,17,17,14},
-    {17,17,17,17,17,10,4},{17,17,17,21,21,27,17},{17,17,10,4,10,17,17},
-    {17,17,10,4,4,4,4},{31,1,2,4,8,16,31}
-};
-
 static void box(volatile uint8_t *fb, int x, int y, int w, int h, unsigned rgb) {
     for (int i=0; i<h; ++i) {
         volatile uint8_t *p=fb+3*((y+i)*WIDTH+x);
@@ -79,8 +67,8 @@ void pixi_park_screen(volatile uint8_t *fb, enum park_status status, int first) 
     if (first) {
         box(fb,0,0,WIDTH,HEIGHT,bg);
         label(fb,228,3,"RAM64",0x86b4a8);
-        label(fb,755,3,"HOLD POWER OR VOL +",0xb1cfc7);
-        label(fb,794,3,"THEN RELEASE TO START",0xb1cfc7);
+        label(fb,755,3,"WAITING FOR USB HOST",0xb1cfc7);
+        label(fb,794,3,"CONNECT DATA TO START",0xb1cfc7);
     } else box(fb,60,330,480,300,bg);
     unsigned accent=status==PARK_CHARGING ? mint :
                     status==PARK_DISCONNECTED ? 0xf4b568 : 0x99c3bd;

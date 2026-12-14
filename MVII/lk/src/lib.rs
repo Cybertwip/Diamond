@@ -11,6 +11,16 @@ pub const KERNEL_ADDR: usize = 0x80008000;
 pub const RAMDISK_ADDR: usize = 0x84000000;
 pub const TAGS_ADDR: usize = 0x80000100;
 
+// Only paired USB workers defer compute until SET_CONFIGURATION. Do not
+// skip Diamond's battery policy for an older RAM64, UART or Linux image.
+#[cfg(all(feature = "ram64", any(target_os = "none", test)))]
+fn usb_park_worker(cmdline: &[u8], kernel: &[u8], size: usize) -> bool {
+    cmdline == b"rdinit=/init ram64" && kernel.len() >= 68 &&
+        (68..0x8000).contains(&size) && word(kernel, 36) == 0x016f2818 &&
+        word(kernel, 44) as usize == size && &kernel[48..56] == b"RAM64v1\x01" &&
+        &kernel[60..68] == b"CDC1PK01"
+}
+
 // Stock checks watchdog reasons 3/4 before Power (0) and USB (1). Only
 // the one-use Linux request distinguishes Restart from a cable-powered reset.
 #[cfg(any(target_os = "none", test))]
@@ -229,6 +239,25 @@ mod boot_keys;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "ram64")]
+    #[test]
+    fn only_a_paired_j36_selects_usb_parking() {
+        let mut kernel = [0u8; 68];
+        kernel[36..40].copy_from_slice(&0x016f2818u32.to_le_bytes());
+        kernel[44..48].copy_from_slice(&1024u32.to_le_bytes());
+        kernel[48..56].copy_from_slice(b"RAM64v1\x01");
+        kernel[60..68].copy_from_slice(b"CDC1PK01");
+        let args = b"rdinit=/init ram64";
+        assert!(usb_park_worker(args, &kernel, 1024));
+        assert!(!usb_park_worker(b"rdinit=/init", &kernel, 1024));
+        assert!(!usb_park_worker(args, &kernel[..67], 1024));
+        assert!(!usb_park_worker(args, &kernel, 1023));
+        for i in [36, 48, 55, 60, 64] {
+            kernel[i] ^= 1;
+            assert!(!usb_park_worker(args, &kernel, 1024));
+            kernel[i] ^= 1;
+        }
+    }
     #[test]
     fn cold_and_warm_usb_wakes_park_except_for_explicit_restart() {
         for reason in [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)] {
@@ -285,8 +314,14 @@ mod tests {
     }
     #[test]
     fn generated_boot_image() {
-        let image = std::fs::read("../../build/package/update/boot.img").unwrap();
+        #[cfg(feature = "ram64")]
+        let path = "../../build/ram64/smp/j36-ultra/boot.img";
+        #[cfg(not(feature = "ram64"))]
+        let path = "../../build/package/arm/j36-ultra/boot.img";
+        let image = std::fs::read(path).unwrap();
         let boot = Boot::parse(&image[..PAGE]).unwrap();
+        #[cfg(feature = "ram64")]
+        assert!(usb_park_worker(boot.cmdline, &image[PAGE + SECTOR..], boot.kernel_size - SECTOR));
         let mut hash = Sha1::new();
         for (offset, size, name) in [
             (PAGE, boot.kernel_size, &b"KERNEL"[..]),

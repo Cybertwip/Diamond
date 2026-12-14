@@ -21,3 +21,18 @@ int usb_line(struct usb *, const uint8_t *data, unsigned len);
 int usb_receive(struct usb *, const uint8_t *, unsigned);
 int usb_transmit(struct usb *, uint8_t *);
 void usb_device(struct worker *);
+
+#if (BOARD == 1 || BOARD == 2) && defined(USB_DEVICE)
+// A reset must never release secondary CPUs or clear memory a second time.
+int usb_start_worker(struct worker *);
+static inline int usb_activate(struct usb *u) {
+    if (!u->configured || !u->address) return 0;
+    struct worker *w = u->worker;
+    if (w->state == 3) return -1;
+    if (!w->words && usb_start_worker(w)) {
+        w->state = 3;
+        return -1;
+    }
+    return 1;
+}
+#endif

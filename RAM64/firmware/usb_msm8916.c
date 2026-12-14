@@ -2,6 +2,7 @@
 // Pixi 7 / 9006W, USB HS peripheral. ChipIdea queue heads and one dTD per
 // direction. Assumes aboot handed off powered PHY rails and uncached DRAM.
 #include "usb.h"
+#include "pixi_park.h"
 
 #define BIT(n) (1u<<(n))
 #define REG(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
@@ -233,7 +234,7 @@ static int next_packet(struct usb *u) {
     return send(DATA_IN,packet,n);
 }
 
-static int poll_bus(struct worker *w) {
+static int poll_bus(struct worker *w, struct pixi_park *park) {
     struct usb u;
     enum stage stage=IDLE;
     pixi_step(w,9);
@@ -258,7 +259,10 @@ static int poll_bus(struct worker *w) {
             continue;
         }
         unsigned done = DONE;
-        if (!done) continue;
+        if (!done) {
+            if (!w->words && stage==IDLE) pixi_park_poll(park);
+            continue;
+        }
         DONE = done;
         barrier();
         for (unsigned i=0;i<SLOTS;i++) {
@@ -275,9 +279,17 @@ static int poll_bus(struct worker *w) {
                 stage=STATUS_IN;
                 if (queue(CTRL_IN,0)) return -1;
             } else if (i<=CTRL_IN) {
+                if (stage==STATUS_IN && u.configured && !w->words) {
+                    // SET_CONFIGURATION status has completed. Bulk DMA can
+                    // hold one packet, but no frame is consumed until ready.
+                    pixi_park_end(park);
+                    w->display_addr=(uintptr_t)park->frame;
+                    if (usb_activate(&u)!=1) return -1;
+                }
                 if (stage==STATUS_IN) pixi_step(w,u.configured ? 0 : 12);
                 stage=IDLE;
             } else if (i==DATA_OUT || i==DATA_IN) {
+                if (!w->words || !u.configured || w->state!=1) return -1;
                 if (i==DATA_OUT) {
                     if (left>u.packet) return -1;
                     uint8_t packet[USB_MPS];
@@ -291,13 +303,17 @@ static int poll_bus(struct worker *w) {
 }
 
 void usb_device(struct worker *w) {
+    struct pixi_park park;
+    pixi_park_begin(&park);
     for (int attempt=0;attempt<3;attempt++) {
-        if (start(w)) return;
+        if (start(w)) continue;
         volatile uint8_t *base = (volatile uint8_t *)DMA;
         for (unsigned i=0;i<sizeof *DMA;i++) base[i]=0;
-        poll_bus(w);
+        poll_bus(w,&park);
         if (w->usb_step==0) pixi_step(w,14);
         CMD &= ~1u;
         delay(20000);
     }
+    // A controller error must never become a charger-only compute boot.
+    while (!w->words) pixi_park_poll(&park);
 }

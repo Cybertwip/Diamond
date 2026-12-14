@@ -551,6 +551,22 @@ fn boot_key_shortcut() {
     }
 }
 
+// Inspect the bounded boot prefix only to choose a park policy. boot() still
+// verifies both MTK components and the full digest before transferring control.
+#[cfg(feature = "ram64")]
+static USB_PARK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "ram64")]
+fn paired_worker() -> Result<bool, Error> {
+    const LEN: usize = PAGE + 2 * SECTOR;
+    let mut prefix = [0u32; LEN / 4];
+    let bytes = unsafe { slice::from_raw_parts_mut(prefix.as_mut_ptr().cast::<u8>(), LEN) };
+    read(0, bytes, &mut LoadTime::default())?;
+    let image = Boot::parse(&bytes[..PAGE])?;
+    component(&bytes[PAGE..PAGE + SECTOR], b"KERNEL", image.kernel_size)?;
+    Ok(usb_park_worker(image.cmdline, &bytes[PAGE + SECTOR..], image.kernel_size - SECTOR))
+}
+
 fn charge_park(reason: Option<u32>, intent: i32) {
     let mut pmic_ready = prepare_boot_pmic();
     #[cfg(feature = "logo")]
@@ -558,6 +574,15 @@ fn charge_park(reason: Option<u32>, intent: i32) {
     let cable = if pmic_ready && intent != 1 {
         match unsafe { lk_boot_charger_present() } { 1 => Some(true), 0 => Some(false), _ => None }
     } else { None };
+    #[cfg(feature = "ram64")]
+    if pmic_ready && paired_worker() == Ok(true) {
+        // A batteryless board has no meaningful charge percentage. The
+        // paired entry owns EP0 so there is only one enumeration on the Mac.
+        USB_PARK.store(true, core::sync::atomic::Ordering::Relaxed);
+        log(b"RAM64 LK: USB park, waiting for data host\r\n\0");
+        unsafe { lk_park_charger_service() };
+        return;
+    }
     if !charge_park_requested(reason, cable, intent) { return; }
     log(b"Diamond LK: entering charge park\r\n\0");
     let mut key = if pmic_ready && power_key_sample() == Some(false) {
@@ -669,6 +694,13 @@ fn boot() -> Result<(), Error> {
     )?;
     phase(5, b"Diamond LK: verifying image\r\n\0");
     verify_digest(hash, image.digest)?;
+    #[cfg(feature = "ram64")]
+    if USB_PARK.load(core::sync::atomic::Ordering::Relaxed) {
+        let kernel = unsafe { slice::from_raw_parts(KERNEL_ADDR as *const u8, image.kernel_size - SECTOR) };
+        if !usb_park_worker(image.cmdline, kernel, kernel.len()) {
+            return Err(Error::Kernel);
+        }
+    }
     if image.kernel_size - SECTOR < 0x28
         || unsafe { core::ptr::read_volatile((KERNEL_ADDR + 0x24) as *const u32) } != 0x016f2818
     {
@@ -697,7 +729,7 @@ fn boot() -> Result<(), Error> {
         unsafe { lk_park_charger_service() };
     }
     update_boot_led();
-    phase(6, b"Diamond LK: verified boot image; entering Linux\r\n\0");
+    phase(6, b"Diamond LK: verified boot image; entering payload\r\n\0");
     let tags = unsafe { slice::from_raw_parts_mut(TAGS_ADDR as *mut u32, 176) };
     let mut command = [0u8; 640];
     let language = DEVICE_LANGUAGE.load(core::sync::atomic::Ordering::Relaxed);
@@ -760,7 +792,9 @@ fn boot() -> Result<(), Error> {
 fn show_logo() {
     // Limit the startup load until Linux has initialized the power driver and
     // the dashboard can restore the user's saved brightness.
-    const BOOT_BRIGHTNESS: u32 = 35;
+    let brightness = 35;
+    #[cfg(feature = "ram64")]
+    let brightness = if USB_PARK.load(core::sync::atomic::Ordering::Relaxed) { 12 } else { brightness };
     log(b"Diamond LK: drawing boot splash\r\n\0");
     if BOOT_PMIC_READY.load(core::sync::atomic::Ordering::Relaxed) {
         let ready = unsafe { lk_splash_keys_init() } != 0;
@@ -771,10 +805,10 @@ fn show_logo() {
     unsafe { lk_splash_reset() };
     paint_status(1, false);
     if DISPLAY_READY.load(core::sync::atomic::Ordering::Relaxed) {
-        unsafe { lk_display_refresh(FB as u32, SPLASH_BYTES as u32); mt6592_backlight_on(BOOT_BRIGHTNESS); lk_splash_clock_start(); }
+        unsafe { lk_display_refresh(FB as u32, SPLASH_BYTES as u32); mt6592_backlight_on(brightness); lk_splash_clock_start(); }
         return;
     }
-    let result = unsafe { lk_display(FB as u32, BOOT_BRIGHTNESS) };
+    let result = unsafe { lk_display(FB as u32, brightness) };
     if result != 0 {
         log(match result {
             -3 => b"Diamond LK: display clocks failed\r\n\0",
