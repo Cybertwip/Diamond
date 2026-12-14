@@ -193,11 +193,14 @@ workers return control to the engine for local execution. With the
 dashboard closed the engine connects directly. Simulator sessions do
 not register. The two projects coordinate through `~/.ram64/usb.lock`.
 
-Qwen V11 with Q8 keys sends blocks of key scaling to available boards
-while the host processes later layers. One block can be outstanding per
-model. A late result falls back to local scaling before the next forward
-pass. Dashboard load measures time spent on worker requests, including
-transfers. It does not measure CPU occupancy.
+During single-token Qwen V11 decoding, Power Intelligence sends up to
+one Q8 key-scaling block per token across the connected workers. The host
+runs the large weight projections and processes later layers while the
+block is in flight. If it arrives late, the host finishes scaling locally.
+Prompt processing can use successive blocks. The worker count shows
+available devices. More devices can increase transfer time for small tiles.
+Conquest reports the last round-trip time per device, including transfer.
+The load meter measures time spent on requests, separate from CPU usage.
 
 Use trusted boards only. Inference shares tensor data, including some
 weights and activations, in volatile memory. Launch Power Engine with
