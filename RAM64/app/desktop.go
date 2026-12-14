@@ -2,8 +2,8 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,9 +11,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sync/atomic"
+	"strconv"
 	"time"
 
+	"diamond/ram64/lan"
 	"github.com/grandcat/zeroconf"
 )
 
@@ -76,54 +77,117 @@ func open(url string) error {
 	return exec.Command("xdg-open", url).Start()
 }
 
-func main() {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		panic(err)
+// A streaming response remains open when the window is minimized. The UI
+// only reads telemetry. No JavaScript heartbeats drive discovery or work.
+type desktopWorker struct{ worker lan.Worker }
+
+func (app *desktopWorker) watch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	cpus, _ := strconv.Atoi(q.Get("cpus"))
+	mib, _ := strconv.Atoi(q.Get("mib"))
+	l := lan.Limits{CPUs: cpus, MiB: mib}
+	if r.Header.Get("X-RAM64") != "1" || !l.Valid() {
+		http.Error(w, "Invalid worker limits", 400)
+		return
 	}
-	var seen atomic.Int64
-	seen.Store(time.Now().Unix())
+	app.worker.Configure(l)
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-store")
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	ctl := http.NewResponseController(w)
+	for {
+		ctl.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if _, err := fmt.Fprintln(w, app.worker.JSON()); err != nil || ctl.Flush() != nil {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (app *desktopWorker) browse(ctx context.Context) {
+	for {
+		if s := app.worker.Snapshot(); s.Running && s.Peer == "" {
+			for _, e := range discover(ctx) {
+				app.worker.Found(e.IP, e.Port)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// The same loopback origin retains slider preferences across launches.
+// A second launch opens the graph for the existing worker.
+const address = "127.0.0.1:47665"
+const url = "http://" + address + "/"
+
+func main() {
+	listener, err := net.Listen("tcp4", address)
+	if err != nil {
+		client := http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		if response, e := client.Get(url + "identity"); e == nil {
+			response.Body.Close()
+			if response.Header.Get("X-RAM64") == "worker-v1" {
+				open(url)
+				return
+			}
+		}
+		fmt.Fprintln(os.Stderr, "RAM64 could not start:", err)
+		return
+	}
+	app := new(desktopWorker)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	defer app.worker.Stop()
+	go app.browse(ctx)
 	server := http.Server{ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 30 * time.Second}
+	quit := func() { cancel() }
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != listener.Addr().String() || r.Method != "GET" {
+		if r.Host != address {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == "/quit" && r.Method == "POST" && r.Header.Get("X-RAM64") == "1" && r.Header.Get("Origin") == "http://"+address {
+			w.WriteHeader(http.StatusNoContent)
+			http.NewResponseController(w).Flush()
+			quit()
+			return
+		}
+		if r.Method != "GET" {
 			http.NotFound(w, r)
 			return
 		}
 		switch r.URL.Path {
+		case "/identity":
+			w.Header().Set("X-RAM64", "worker-v1")
+			w.WriteHeader(204)
 		case "/":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Frame-Options", "DENY")
-			w.Write(page)
-		case "/alive":
-			seen.Store(time.Now().Unix())
-			w.WriteHeader(204)
-		case "/discover":
-			if r.Header.Get("X-RAM64") != "1" {
-				http.Error(w, "Unavailable", 403)
-				return
-			}
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(discover(r.Context()))
+			caps := fmt.Sprintf("<script>window.ram64Capacity={cpus:%d}</script></head>", runtime.NumCPU())
+			w.Write(bytes.Replace(page, []byte("</head>"), []byte(caps), 1))
+		case "/worker":
+			app.watch(w, r)
 		default:
 			http.NotFound(w, r)
 		}
 	})
-	url := "http://" + listener.Addr().String() + "/"
+	go func() { <-ctx.Done(); server.Close() }()
+	go statusIcon(ctx, func() { open(url) }, quit)
 	fmt.Println("RAM64", url)
 	if err := open(url); err != nil {
 		fmt.Println("Open this address in a browser.", err)
 	}
-	go func() {
-		for range time.Tick(30 * time.Second) {
-			if time.Now().Unix()-seen.Load() > 180 {
-				server.Close()
-				return
-			}
-		}
-	}()
-	if err = server.Serve(listener); err != http.ErrServerClosed {
+	if err = server.Serve(listener); err != nil && err != http.ErrServerClosed {
 		panic(err)
 	}
 }

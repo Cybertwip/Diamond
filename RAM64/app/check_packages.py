@@ -40,11 +40,19 @@ def check(platform):
                 assert (root/"RAM64.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
             data = exe.read_bytes()
             assert WORKER in data and b"_power-ram64._tcp" in data
+            assert b"&rank=1" in data and b"/worker" in data
+            if platform == "windows":
+                assert b"Shell_NotifyIconW" in data
     elif platform == "android":
         assert contents(folder) == {"RAM64-debug.apk"}
         with zipfile.ZipFile(folder / "RAM64-debug.apk") as package:
             assert package.read("assets/index.html") == PAGE
-            assert b"_power-ram64._tcp" in package.read("classes.dex")
+            dex = package.read("classes.dex")
+            assert all(item in dex for item in (b"_power-ram64._tcp", b"WorkerService", b"startForeground", b"RAM64:worker"))
+            for abi in ("arm64-v8a","armeabi-v7a","x86_64","x86"):
+                library = package.read("lib/"+abi+"/libram64.so")
+                assert library.startswith(b"\x7fELF") and b"&rank=1" in library
+                assert b"Java_org_diamond_ram64_NativeWorker_configure" in library
             assert "res/mipmap-anydpi-v26/ic_launcher.xml" in package.namelist()
             assert all(not name.endswith(".p12") for name in package.namelist())
     elif platform in ("macos", "ios", "simulator"):
@@ -55,12 +63,16 @@ def check(platform):
         resources = bundle/"Resources" if mac else bundle
         binary = bundle/"MacOS/RAM64" if mac else bundle/"RAM64"
         assert binary.stat().st_mode & 0o111
+        assert b"&rank=1" in binary.read_bytes()
         info = plistlib.loads((bundle/"Info.plist").read_bytes())
         assert "_power-ram64._tcp" in info["NSBonjourServices"]
         assert (resources/"index.html").read_bytes() == PAGE
         if mac:
             assert (resources/info["CFBundleIconFile"]).read_bytes()[:4] == b"icns"
+            assert b"NSStatusBar" in binary.read_bytes()
         else:
+            assert "processing" in info["UIBackgroundModes"]
+            assert info["BGTaskSchedulerPermittedIdentifiers"] == ["org.diamond.ram64.compute.*"]
             assert info["CFBundleSupportedPlatforms"] == ["iPhoneOS" if platform == "ios" else "iPhoneSimulator"]
             assert info["CFBundleIcons"]["CFBundlePrimaryIcon"]
             assert (resources/"Assets.car").exists() or (resources/"AppIcon60x60@3x.png").exists()

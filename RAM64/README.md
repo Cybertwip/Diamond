@@ -44,8 +44,8 @@ It never chooses an older single-core image for J36 or Pixi.
 
 The [RAM64 apps workflow](../.github/workflows/ram64-apps.yml) runs nightly,
 on relevant pushes and pull requests, and from **Actions → RAM64 apps → Run
-workflow**. It builds and tests the WebAssembly worker once, then packages
-the same worker and activity graph for each platform. The workflow only uploads apps.
+workflow**. It tests the native LAN worker and the WebAssembly fallback,
+then packages the worker and activity graph for each platform. The workflow only uploads apps.
 The separate Diamond firmware workflows and RAM64 board builds are unchanged.
 
 | Platform | Launch from `build/package/ram64/apps/` |
@@ -62,7 +62,7 @@ Actions download loses executable permissions, restore them with `chmod +x`
 on the Linux launcher and install script, `RAM64.app/Contents/MacOS/RAM64`
 for macOS, or `RAM64.app/RAM64` for iOS.
 
-Windows and Linux open the worker in Chromium app mode when available,
+Windows and Linux open the graph in Chromium app mode when available,
 with the default browser as a fallback. The graph shows completed tiles
 per second over the last minute. Connection checks and heartbeats do not
 count. Zero while connected means the coordinator has no eligible work
@@ -71,11 +71,33 @@ for this device. To enter calculations yourself, use the separate
 
 **CPU limit** sets the maximum number of parallel workers, up to the
 available logical CPUs or 32. A tile uses at most one worker per row.
-**RAM limit** caps their combined WebAssembly memory, with at least
-4 MiB per worker. The maximum is a quarter of reported device memory
-up to 1 GiB, subject to the minimum. The OS and browser have separate
-memory overhead. Changes reconnect this device and discard its old pools.
-Keep mobile apps in the foreground while contributing compute.
+**RAM limit** caps the math buffers, with at least 4 MiB per worker.
+The maximum is a quarter of reported device memory up to 1 GiB, subject
+to the minimum. Native workers allocate only what the current tile uses.
+The OS, runtime and browser have separate memory overhead. Changing
+limits reconnects the worker.
+
+### Background sharing
+
+The native process owns the LAN connection, jobs and 60 seconds of counters.
+The graph refreshes from those counters when it becomes visible.
+
+* On Windows, macOS and Linux, minimizing or closing the graph leaves
+  sharing active while the computer is awake. Reopen RAM64 to see the graph.
+  The Windows notification area and macOS menu bar offer **Show RAM64** and
+  **Quit RAM64**. Linux and Windows also have **Quit RAM64** below the sliders.
+  The local dashboard on Windows and Linux uses loopback port 47665.
+* On Android, allow notifications to see the active connection and
+  **Stop sharing**. A [connected device foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device)
+  keeps working when the graph is hidden. It holds a partial wake lock
+  only during a live connection. Android power restrictions and Wi-Fi
+  availability can still interrupt sharing.
+* On iOS 26 or newer, connect to Conquest and tap **Start background session**
+  before leaving the app or locking the screen. Each [continued processing task](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados/)
+  ends at 10,000 tiles, 15 minutes or one minute idle, whichever comes first.
+  iOS can decline or end it earlier. Without a session, including on iOS
+  16–18, the app uses the brief time iOS grants to finish work and then
+  disconnects. Returning to the foreground resumes discovery.
 
 ### Join Power Intelligence automatically on a trusted LAN
 
@@ -83,7 +105,7 @@ Keep mobile apps in the foreground while contributing compute.
    LAN**. Select the private IPv4 address on the same subnet as the phone.
 2. Open RAM64 and allow local network access. It looks for Conquest on
    launch and reconnects if the connection drops. **Stop LAN** ends the
-   coordinator session. Close RAM64 to stop contributing on this device.
+   coordinator session. Use the platform controls above to stop just this device.
 
 The apps browse for `_power-ram64._tcp.local.` over Bonjour or mDNS.
 While LAN is enabled, Conquest also announces its math port on the
@@ -97,6 +119,11 @@ devices to reach each other.
 provide no authentication or encryption. Anyone on the subnet can imitate
 a host or a worker, see numeric inference inputs or send wrong results.
 The protocol carries bounded FP32 add, multiply and matrix multiply tiles.
+Native apps also advertise `rank=1` to rank blocks of 4,096 numeric scores
+for full-vocabulary sampling. The coordinator checks returned positions
+against its scores and can sort locally if a response is late. Selection,
+model weights and the vocabulary stay on the host. Greedy selection
+and small candidate lists stay local.
 It never exposes the control UI, raw memory, files or executable code.
 An app checks each frame and replies with only that tile's result.
 
@@ -118,15 +145,18 @@ page built in staging. The `web` and `simulator` targets are optional.
 ```sh
 python3 RAM64/app/build.py web
 python3 RAM64/app/test.py
+(cd RAM64/app && go test -race ./lan)
 python3 RAM64/app/build.py --reuse-page windows linux macos ios simulator android
 ```
 
 Use Clang with `wasm-ld` for the web build. Set `WASM_CC` to select a
 compiler. The smoke test uses Node 22.14+ and Python with `websockets`.
-Desktop cross-builds use Go 1.24+, with LLVM resource tools for Windows.
-On Linux install `librsvg2-bin` for icons. On macOS install Xcode. Set
+All native packages use Go 1.24+, with LLVM resource tools for Windows.
+On Linux install `librsvg2-bin` for icons. On macOS install Xcode 26 for
+iOS continued processing support. Set
 `LLVM_BIN` if the LLVM tools are outside the search path. Android needs
-a JDK and SDK platform 36 with build tools 36.1.0 under `ANDROID_HOME`.
+a JDK, SDK platform 36 with build tools 36.1.0 under `ANDROID_HOME`,
+and NDK r28 or later under `ANDROID_NDK_HOME` or the SDK's `ndk` folder.
 Use `make -C RAM64 app APP_TARGETS="windows linux"` to build the page
 and those packages together. Use the board commands below only for the
 bare-metal devices.

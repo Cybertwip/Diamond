@@ -61,3 +61,7 @@ footer { text-align:center; padding:3px 0 }
   #status { font-size:11px; padding:6px 8px }
   .row { font-size:12px }
 }
+#backgroundNote:not(:empty) {margin:4px auto; max-width:36em}
+#background {margin-top:8px; padding:9px 15px; background:var(--soft); color:var(--accent); border:1px solid var(--edge);
+  border-radius:20px; font:inherit; font-weight:600; cursor:pointer}
+#background:disabled {opacity:.65; cursor:default}

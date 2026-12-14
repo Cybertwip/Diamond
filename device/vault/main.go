@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func state(path string) string { b, _ := os.ReadFile(path); return strings.TrimSpace(string(b)) }
+func diskMount(path string) bool {
+	for _, line := range strings.Split(state("/proc/mounts"), "\n") {
+		parts := strings.Fields(line)
+		if len(parts) > 2 && parts[1] == path && parts[2] == "ext4" && strings.HasPrefix(parts[0], "/dev/") {
+			return true
+		}
+	}
+	return false
+}
+func dataRoot() (string, bool) {
+	switch state("/run/diamond-preferences-ready") {
+	case "1":
+		if diskMount("/run/diamond-userdata") {
+			return "/run/diamond-userdata", true
+		}
+		return "/run", false
+	case "emmc":
+		if strings.Contains(state("/run/diamond-data/status.json"), `"persistent":true`) {
+			return "/run/diamond-data/native", true
+		}
+		return "", false
+	case "ram":
+		return "/run", false
+	}
+	return "", false
+}
+func openStore(base string) (store, *os.File, error) {
+	s := store{filepath.Join(base, ".diamond-vault")}
+	if path, e := filepath.EvalSymlinks(base); e != nil || path != base {
+		return s, nil, storage
+	}
+	if e := os.Mkdir(s.dir, 0700); e != nil && !os.IsExist(e) {
+		return s, nil, storage
+	}
+	fi, e := os.Lstat(s.dir)
+	if e != nil || !fi.IsDir() || fi.Mode().Perm() != 0700 || fi.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return s, nil, storage
+	}
+	dir, e := os.Open(s.dir)
+	if e != nil {
+		return s, nil, e
+	}
+	if syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		dir.Close()
+		return s, nil, storage
+	}
+	return s, dir, nil
+}
+func lines(cancel context.CancelFunc) <-chan []byte {
+	ch := make(chan []byte, 1)
+	go func() {
+		defer cancel()
+		in := bufio.NewScanner(os.Stdin)
+		in.Buffer(make([]byte, 64), 64)
+		for in.Scan() {
+			line := bytes.Clone(in.Bytes())
+			clear(in.Bytes())
+			select {
+			case ch <- line:
+			default:
+				clear(line)
+			}
+		}
+	}()
+	return ch
+}
+func enroll(ctx context.Context, s store, persistent bool, input <-chan []byte) bool {
+	if raw, e := s.read("vault.bin"); e == nil {
+		return len(raw) >= len(version)+44 && bytes.HasPrefix(raw, []byte(version))
+	} else if !os.IsNotExist(e) {
+		return false
+	}
+	if persistent {
+		fmt.Println("SETUP")
+	} else {
+		fmt.Println("SESSION")
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case line := <-input:
+			pin, ok := bytes.CutPrefix(line, []byte("SET "))
+			if !ok || !validPIN(pin) {
+				clear(line)
+				continue
+			}
+			e := s.setup(pin)
+			clear(line)
+			return e == nil
+		}
+	}
+}
+
+func send(f io.Writer, m message) error {
+	if m.cmd == 0 {
+		return nil
+	}
+	for _, r := range m.reports() {
+		n, e := f.Write(r[:])
+		if e != nil {
+			return e
+		}
+		if n != 64 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
+}
+func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attached func() bool) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer f.Close()
+	defer cancel()
+	frames := make(chan report, 1)
+	go func() {
+		defer cancel()
+		for {
+			var r report
+			n, err := f.Read(r[:])
+			if err != nil || n != 64 {
+				return
+			}
+			select {
+			case frames <- r:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	t := transport{}
+	var stop context.CancelFunc
+	var done chan message
+	var canceled, resync bool
+	defer func() {
+		if stop != nil {
+			stop()
+			<-done
+			fmt.Println("READY")
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tick.C:
+			if !attached() {
+				return
+			}
+			if done != nil {
+				if !canceled && send(f, message{t.cid, keepAlive, []byte{2}}) != nil {
+					return
+				}
+			} else if t.rx.cmd != 0 && now.After(t.rx.expires) {
+				if send(f, failure(t.rx.cid, 5)) != nil {
+					return
+				}
+				t.rx = assembly{}
+			}
+		case m := <-done:
+			stop()
+			stop = nil
+			done = nil
+			fmt.Println("READY")
+			if canceled {
+				m.data = []byte{0x2d}
+				if m.cmd != cborHID {
+					m = failure(m.cid, 0x7f)
+				}
+			}
+			if !resync && attached() && send(f, m) != nil {
+				return
+			}
+		case r := <-frames:
+			id := binary.BigEndian.Uint32(r[:])
+			if done != nil {
+				if id == t.cid && r[4] == cancelHID && r[5] == 0 && r[6] == 0 {
+					stop()
+					canceled = true
+					continue
+				}
+				if id == t.cid && r[4] == initHID && binary.BigEndian.Uint16(r[5:]) == 8 {
+					stop()
+					canceled = true
+					resync = true
+				} else {
+					if r[4]&0x80 != 0 && send(f, failure(id, 6)) != nil {
+						return
+					}
+					continue
+				}
+			}
+			m := t.receive(r, time.Now())
+			if m.cmd == 0 {
+				continue
+			}
+			if m.cmd != cborHID && m.cmd != challengeHID {
+				if send(f, t.invoke(m)) != nil {
+					return
+				}
+				continue
+			}
+			var op context.Context
+			op, stop = context.WithTimeout(ctx, 55*time.Second)
+			canceled = false
+			resync = false
+			if t.auth == nil {
+				t.auth = newAuth(s, nil)
+			}
+			t.auth.context = op
+			t.auth.confirm = func(action, rp string) ([]byte, bool) {
+				tag := fmt.Sprintf("%x", random(8))
+				fmt.Println("ASK", tag, action, rp)
+				for {
+					select {
+					case <-op.Done():
+						return nil, false
+					case line := <-input:
+						pin, ok := bytes.CutPrefix(line, []byte("PIN "+tag+" "))
+						if ok {
+							return pin, validPIN(pin) && op.Err() == nil
+						}
+						if bytes.Equal(line, []byte("CANCEL "+tag)) {
+							return nil, false
+						}
+						clear(line)
+					}
+				}
+			}
+			done = make(chan message, 1)
+			go func() { done <- t.invoke(m) }()
+		}
+	}
+}
+func run() bool {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	input := lines(cancel)
+	base, persistent := dataRoot()
+	if base == "" {
+		return false
+	}
+	s, lock, e := openStore(base)
+	if e != nil {
+		return false
+	}
+	defer lock.Close()
+	if !enroll(ctx, s, persistent, input) {
+		return false
+	}
+	fmt.Println("READY")
+	if persistent {
+		usb(ctx, s, input)
+	} else {
+		<-ctx.Done()
+	}
+	return true
+}
+func main() {
+	if len(os.Args) > 1 {
+		var err error = storage
+		if len(os.Args) == 3 && os.Args[1] == "--bind" {
+			err = bind(os.Args[2])
+		}
+		if len(os.Args) == 2 && os.Args[1] == "--unbind" {
+			err = unbind()
+		}
+		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if !run() {
+		fmt.Println("ERROR")
+		os.Exit(1)
+	}
+}

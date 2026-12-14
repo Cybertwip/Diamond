@@ -56,14 +56,14 @@ def desktop(target, html, tmp, output):
     # Build a package so Go includes the architecture-specific icon resources.
     for name in ("go.mod", "go.sum"):
         shutil.copyfile(HERE/name,tmp/name)
+    shutil.copytree(HERE/"lan",tmp/"lan")
+    shutil.copyfile(HERE/("tray_"+target+".go"),tmp/("tray_"+target+".go"))
     windows = target=="windows"
     if windows:
         icons.windows(tmp)
     else:
         mark = icons.render(tmp,[512])[512]
-    (tmp/"index.html").write_text(html.replace('</body>',"""<script>
-setInterval(()=>fetch('/alive').catch(()=>{}),20000);
-</script></body>"""),encoding="utf8")
+    (tmp/"index.html").write_text(html,encoding="utf8")
     (tmp/"embed.go").write_text('package main\nimport _ "embed"\n//go:embed index.html\nvar page []byte\n')
     for arch in ("amd64","arm64"):
         directory = output/arch
@@ -79,6 +79,16 @@ setInterval(()=>fetch('/alive').catch(()=>{}),20000);
             (directory/"install-linux.sh").chmod(0o755)
 
 
+def native(platform, arch, cc, dest):
+    mode = "c-shared" if platform == "android" else "c-archive"
+    env = dict(os.environ, GOOS=platform, GOARCH=arch, CC=cc, CGO_ENABLED="1",
+               GOCACHE=str(OUT/"go-cache"), GOTOOLCHAIN="local", GOWORK="off")
+    if arch == "arm":
+        env["GOARM"] = "7"
+    run("go", "build", "-buildvcs=false", "-trimpath", "-buildmode="+mode,
+        "-ldflags=-s -w", "-o", dest, "./mobile", cwd=HERE, env=env)
+
+
 def apple(target, tmp, output):
     mac = target=="macos"
     ios = target=="ios"
@@ -91,7 +101,7 @@ def apple(target, tmp, output):
     binary.parent.mkdir(exist_ok=True)
     info = dict(CFBundleIdentifier="org.diamond.ram64",CFBundleName="RAM64",
                 CFBundleExecutable="RAM64",CFBundlePackageType="APPL",
-                CFBundleShortVersionString="1.0",CFBundleVersion="1",
+                CFBundleShortVersionString="1.2",CFBundleVersion="3",
                 NSBonjourServices=["_power-ram64._tcp"],
                 NSAppTransportSecurity={"NSAllowsLocalNetworking": True},
                 NSLocalNetworkUsageDescription="Find Power Intelligence and contribute math on your trusted LAN.")
@@ -101,6 +111,8 @@ def apple(target, tmp, output):
     else:
         info.update(icons.ios(tmp,resources,sdk))
         info.update(MinimumOSVersion="16.0",UIDeviceFamily=[1,2],UILaunchScreen={},
+                    UIBackgroundModes=["processing"],
+                    BGTaskSchedulerPermittedIdentifiers=["org.diamond.ram64.compute.*"],
                     CFBundleSupportedPlatforms=["iPhoneOS" if ios else "iPhoneSimulator"])
     (bundle/"Info.plist").write_bytes(plistlib.dumps(info))
     shutil.copyfile(OUT/"RAM64.html",resources/"index.html")
@@ -108,8 +120,14 @@ def apple(target, tmp, output):
     for arch in (["arm64","x86_64"] if mac else ["arm64"] if ios else [os.uname().machine]):
         triple=arch+"-apple-"+("macos13.0" if mac else "ios16.0" if ios else "ios16.0-simulator")
         obj=tmp/("center-"+arch)
+        archive=tmp/("native-"+arch+".a")
+        sdkpath=subprocess.check_output(["xcrun","--sdk",sdk,"--show-sdk-path"],text=True).strip()
+        cc=f'xcrun --sdk {sdk} clang -target {triple} -isysroot "{sdkpath}"'
+        native("darwin" if mac else "ios", "amd64" if arch=="x86_64" else arch, cc, archive)
         run("xcrun","--sdk",sdk,"swiftc","-parse-as-library","-O","-target",triple,
-            "-module-cache-path",OUT/"swift-cache",HERE/"Apple.swift","-o",obj)
+            "-module-cache-path",OUT/"swift-cache","-import-objc-header",archive.with_suffix(".h"),
+            HERE/"Apple.swift",archive,"-framework","Security","-framework","SystemConfiguration",
+            "-lresolv","-o",obj)
         objects.append(obj)
     if mac:
         run("xcrun","lipo","-create",*objects,"-output",binary)
@@ -132,11 +150,23 @@ def android(tmp, output):
     run(tools/"aapt2","compile","--dir",icons.android(tmp),"-o",tmp/"res.zip")
     run(tools/"aapt2","link","-I",jar,"-A",assets,"--manifest",HERE/"AndroidManifest.xml",
         "-o",tmp/"base.apk",tmp/"res.zip")
-    run("javac","--release","8","-Xlint:-options","-classpath",jar,"-d",classes,HERE/"MainActivity.java")
+    run("javac","--release","8","-Xlint:-options","-classpath",jar,"-d",classes,*HERE.glob("*.java"))
     run(tools/"d8","--min-api","26","--lib",jar,"--output",tmp,*classes.rglob("*.class"))
+    ndk = os.getenv("ANDROID_NDK_HOME") or os.getenv("ANDROID_NDK_ROOT")
+    roots = [Path(ndk)] if ndk else [HOME/"Android/ndk", *sorted((sdk/"ndk").glob("*"),reverse=True)]
+    host = "darwin" if sys.platform=="darwin" else "linux"
+    compilers = next((p for root in roots for p in (root/"toolchains/llvm/prebuilt").glob(host+"-*/bin")),None)
+    if not compilers:
+        raise SystemExit("Set ANDROID_NDK_HOME to an Android NDK r28 or newer.")
     with ZipFile(tmp/"base.apk","a") as apk:
         apk.write(tmp/"classes.dex","classes.dex")
-    run(tools/"zipalign","-f","4",tmp/"base.apk",tmp/"aligned.apk")
+        for abi,arch,prefix in (("arm64-v8a","arm64","aarch64"),("armeabi-v7a","arm","armv7a"),
+                                ("x86_64","amd64","x86_64"),("x86","386","i686")):
+            compiler=prefix+"-linux-android"+("eabi" if arch=="arm" else "")+"26-clang"
+            library=tmp/(abi+".so")
+            native("android",arch,'"'+str(compilers/compiler)+'"',library)
+            apk.write(library,"lib/"+abi+"/libram64.so")
+    run(tools/"zipalign","-P","16","-f","4",tmp/"base.apk",tmp/"aligned.apk")
     store=OUT/"debug.p12"
     if not store.exists():
         run("keytool","-genkeypair","-keyalg","RSA","-keysize","2048","-alias","debug",

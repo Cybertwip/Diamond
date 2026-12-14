@@ -45,6 +45,7 @@ def test_lan(link, results):
 
 
 def main():
+    subprocess.run(["node", HERE/"native_smoke.mjs"], check=True, timeout=15)
     results = queue.Queue()
     with serve(lambda conn: test_lan(conn, results), "127.0.0.1", 0,
                subprotocols=["power-ram64.v1"]) as lan:
