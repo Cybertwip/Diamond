@@ -44,8 +44,8 @@ class SharedImageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
 
-            def runtime(base, architecture, **kwargs):
-                source = base / "root"
+            def runtime(base, architecture, scratch, **kwargs):
+                source = scratch / "root"
                 source.mkdir()
                 supervisor = base / "supervisor"
                 supervisor.write_bytes(b"supervisor")
@@ -100,6 +100,41 @@ class SharedImageTests(unittest.TestCase):
                 key.return_value = "changed-source"
                 build(64, "board-a")
                 self.assertEqual(compile_apps.call_count, 4)
+
+    @patch.dict(os.environ, DIAMOND_PREBUILT_APPS="")
+    def test_failed_seal_cleans_runtime_and_preserves_previous_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "cache"
+            base = cache / "tablet-apps/arm"
+            scratch = base / ".apps-assembly"
+            # Simulate interruption after moving current aside for publication.
+            (scratch / "previous").mkdir(parents=True)
+            (scratch / "previous" / apps.IMAGE).write_bytes(b"last good")
+            (scratch / "root-interrupted").mkdir()
+            sdk = base / "app-runtime/sdk"
+            sdk.mkdir(parents=True)
+
+            def runtime(base, scratch, **kwargs):
+                self.assertFalse((scratch / "root-interrupted").exists())
+                self.assertEqual((base / "current" / apps.IMAGE).read_bytes(), b"last good")
+                source = scratch / "root"
+                source.mkdir()
+                (source / "libLLVM.so").write_bytes(b"payload")
+                return source, {}
+
+            def fail_seal(source, report, output):
+                output.mkdir()
+                (output / apps.IMAGE).write_bytes(b"partial image")
+                raise RuntimeError("mke2fs failed")
+
+            with patch.object(apps, "source_key", return_value="changed"), \
+                 patch.object(apps.runtime, "build_application_runtime", side_effect=runtime), \
+                 patch.object(apps, "seal_runtime", side_effect=fail_seal), \
+                 self.assertRaisesRegex(RuntimeError, "mke2fs failed"):
+                apps.build(Path(tmp) / "export", cache, bits=32, jobs=1)
+            self.assertFalse(scratch.exists())
+            self.assertTrue(sdk.is_dir())
+            self.assertEqual((base / "current" / apps.IMAGE).read_bytes(), b"last good")
 
     def test_modules_and_board_executables_do_not_enter_shared_image(self):
         with tempfile.TemporaryDirectory() as tmp:

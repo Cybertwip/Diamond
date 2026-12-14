@@ -712,7 +712,7 @@ def prepare_sdk(work):
 
 
 def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jobs=None,
-                              architecture=32, box_compiler=None):
+                              architecture=32, box_compiler=None, scratch=None):
     cpu = "-march=armv7-a" if architecture == 32 else "-mcpu=cortex-a53"
     profile = box_runtime.TARGETS[architecture]
     arm64 = architecture == 64
@@ -730,7 +730,10 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         _tool(command)
     archives, packages = apt_download(work / "apt-runtime", RUNTIME_PACKAGES)
     sdk = prepare_sdk(work)
-    with tempfile.TemporaryDirectory(prefix="root-", dir=work) as temporary:
+    # A tablet image build owns the unpacked tree only until sealing finishes.
+    # Standalone runtime builds still publish app-runtime/root for their caller.
+    root_parent = work if scratch is None else scratch
+    with tempfile.TemporaryDirectory(prefix="root-", dir=root_parent) as temporary:
         root = Path(temporary)
         copy_extracted_packages(archives, packages, work / "deb-runtime-base", root)
         supervisor, helper = compile_helpers(sdk, work / "bin", cross_compile, arm64=arm64, cpu=cpu)
@@ -804,7 +807,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         camera.chmod(0o644)
         dependencies = validate_runtime(root, staged_wine32=windows and not arm64, jobs=jobs, architecture=architecture)
         entries, identity = runtime_inventory(root)
-        final = work / "root"
+        final = root_parent / "root"
         _remove(final)
         root.rename(final)
     report = {"schema": "diamond.tablet.application-runtime.v1",

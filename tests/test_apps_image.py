@@ -284,8 +284,10 @@ class AppsImageFilesystemTests(unittest.TestCase):
             # without writing a multi-gigabyte test payload. Production capacity
             # is fixed in the script and has no environment/CLI override.
             with patch.object(apps, "PARTITION_BYTES", 64 * apps.MIB):
-                with self.assertRaisesRegex(RuntimeError, "mke2fs failed"):
+                with self.assertRaisesRegex(RuntimeError, "mke2fs failed") as failure:
                     apps.build(source, output)
+            self.assertIn("MiB free before mke2fs", str(failure.exception))
+            self.assertIn("Initial ext4 image 64 MiB, maximum ext4 size 64 MiB", str(failure.exception))
             self.assertEqual(output.read_bytes(), b"previous image")
             self.assertEqual(report.read_bytes(), b"previous report")
             self.assertFalse(list(root.glob(".apps-image-*")))

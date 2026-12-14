@@ -794,6 +794,11 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual({p.name for p in destination.iterdir()},
                          set(build.J36_KERNEL_FILES + build.J36_RELEASE_FILES) | {"kernel-source.json", "ctw-version.txt", "SHA256SUMS"})
         build.verify_checksums(destination)
+        self.assertEqual(build.verify_j36_artifacts(destination),
+                         build.J36_KERNEL_FILES + build.J36_RELEASE_FILES)
+        (destination / build.update_package.VERSION_FILE).write_text("tampered\n")
+        with self.assertRaisesRegex(ValueError, r"checksum mismatch: ctw-version\.txt"):
+            build.verify_j36_artifacts(destination)
         self.assertTrue((artifacts / "sd-root/opt/diamond/bin/diamond-shutdown").is_symlink())
         self.assertEqual((artifacts / "old-diagnostic.img").read_bytes(), b"keep in work directory")
 

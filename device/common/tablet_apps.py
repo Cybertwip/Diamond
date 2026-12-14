@@ -153,6 +153,21 @@ def cached_bundle(bundle, key, arch, image_name=IMAGE):
     return None
 
 
+def clear_assembly(base):
+    """Called under the ABI build lock, including after an interrupted worker."""
+    scratch = base / ".apps-assembly"
+    if scratch.is_symlink():
+        raise ValueError(f"Unexpected symlink at {scratch}")
+    if scratch.exists():
+        # A worker can be interrupted between the two cache renames.
+        previous = scratch / "previous"
+        current = base / "current"
+        if previous.exists() and not current.exists():
+            previous.rename(current)
+        shutil.rmtree(scratch)
+    return scratch
+
+
 def build(output, cache, *, bits, jobs, compiler="arm-linux-gnueabihf-", box_compiler=None,
           supervisor_output=None, export_bundle=False):
     """Serialize competing boards, then export the same sealed bytes to each package."""
@@ -164,6 +179,7 @@ def build(output, cache, *, bits, jobs, compiler="arm-linux-gnueabihf-", box_com
     output.mkdir(parents=True, exist_ok=True)
     key = source_key(bits, compiler, box_compiler)
     with lock(base / "build.lock"):
+        scratch = clear_assembly(base)
         prebuilt = os.environ.get("DIAMOND_PREBUILT_APPS")
         bundle = Path(prebuilt) if prebuilt else base / "current"
         image_name = "apps.img" if prebuilt else IMAGE
@@ -174,10 +190,14 @@ def build(output, cache, *, bits, jobs, compiler="arm-linux-gnueabihf-", box_com
             receipt, report = saved
             print(f"Reusing verified {arch} tablet apps image {receipt['image_sha256']}", flush=True)
         else:
-            source, report = runtime.build_application_runtime(
-                base, architecture=bits, cross_compile=compiler, box_compiler=box_compiler, jobs=jobs)
-            with tempfile.TemporaryDirectory(prefix="pack-", dir=base) as tmp:
-                new = Path(tmp) / "bundle"
+            # Keep unpacking, image_tree and mke2fs scratch together. The SDK,
+            # compiler caches and last verified bundle stay outside this tree.
+            scratch.mkdir(mode=0o700)
+            try:
+                source, report = runtime.build_application_runtime(
+                    base, architecture=bits, cross_compile=compiler, box_compiler=box_compiler,
+                    jobs=jobs, scratch=scratch)
+                new = scratch / "bundle"
                 receipt = seal_runtime(source, report, new)
                 shutil.copyfile(report["supervisor"], new / SUPERVISOR)
                 report = {k: v for k, v in report.items() if k != "supervisor"}
@@ -188,11 +208,10 @@ def build(output, cache, *, bits, jobs, compiler="arm-linux-gnueabihf-", box_com
                     raise ValueError("App supervisor changed while caching image")
                 write_marker(new / "verified.json", json.dumps({**hashes, IMAGE: receipt["image_sha256"], "key": key}))
                 if bundle.exists():
-                    bundle.rename(Path(tmp) / "previous")
+                    bundle.rename(scratch / "previous")
                 new.rename(bundle)
-            # Only the sealed filesystem is reused. The SDK and incremental
-            # compiler caches remain available for the next source change.
-            shutil.rmtree(source)
+            finally:
+                clear_assembly(base)
             print(f"Built verified {arch} tablet apps image {receipt['image_sha256']}", flush=True)
         with tempfile.TemporaryDirectory(prefix=".apps-export-", dir=output) as tmp:
             image = Path(tmp) / IMAGE

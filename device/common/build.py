@@ -318,7 +318,9 @@ def verify_j36_artifacts(directory, kernel_only=False):
     inventory = j36_artifact_file(directory, "SHA256SUMS")
     if inventory.stat().st_size > 65536:
         raise ValueError("J36 artifact checksum inventory is too large")
-    allowed = set(names) | {"kernel-source.json"}
+    # The common worker adds these two metadata files when exporting the
+    # board artifacts. Check their hashes when present in the inventory.
+    allowed = set(names) | {"kernel-source.json", update_package.VERSION_FILE}
     required = set(names) - {"debug-hello"}
     seen = set()
     for line in inventory.read_text().splitlines():
@@ -326,7 +328,7 @@ def verify_j36_artifacts(directory, kernel_only=False):
             raise ValueError("malformed J36 artifact checksum inventory")
         digest, name = line.split("  ", 1)
         if not re.fullmatch(r"[0-9a-f]{64}", digest) or name not in allowed or name in seen:
-            raise ValueError("unexpected or duplicate J36 artifact checksum entry")
+            raise ValueError(f"unexpected or duplicate J36 artifact checksum entry: {name!r}")
         if sha256(j36_artifact_file(directory, name)) != digest:
             raise ValueError(f"J36 artifact checksum mismatch: {name}")
         seen.add(name)
@@ -904,7 +906,7 @@ def mac_build(args, destination, loader_id=None):
                 validate_alcatel_package(args, imported, report)
             if args.target == "j36-ultra" and not args.kernel_only:
                 j36_package(args, imported, destination)
-                shutil.copy2(imported / "ctw-version.txt", destination)
+                shutil.copy2(imported / update_package.VERSION_FILE, destination)
                 attach_source_receipt(destination, report, args)
             else:
                 shutil.copytree(imported, destination, dirs_exist_ok=True)

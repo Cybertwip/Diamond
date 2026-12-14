@@ -235,8 +235,9 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
     with tempfile.TemporaryDirectory(prefix=".apps-image-", dir=output.parent) as directory:
         temporary = Path(directory)
         image = temporary / "diamond-apps.img"
+        initial_bytes = construction["initial_bytes"] if construction else partition_bytes
         with image.open("xb") as stream:
-            stream.truncate(construction["initial_bytes"] if construction else partition_bytes)
+            stream.truncate(initial_bytes)
         command = [tools["mke2fs"], "-q", "-F", "-t", "ext4", "-b", BLOCK_BYTES,
                    "-m", "0", "-L", LABEL.decode()]
         if construction:
@@ -247,8 +248,19 @@ def build(source, output, *, mode="compact", headroom_mib=DEFAULT_HEADROOM_MIB,
             features = ("none,ext_attr,resize_inode,dir_index,filetype,extent,sparse_super,large_file,extra_isize"
                         if board in ("joinet-j13", "diamond-tablet") else "^has_journal")
             command += ["-O", features, "-I", "256", "-N", construction["requested_inodes"]]
-        # No payload files are excluded. A fit error preserves the old outputs.
-        run([*command, "-d", source, image])
+        # truncate creates a sparse file. mke2fs can run out of backing storage
+        # even when the target ext4 filesystem has plenty of room.
+        available = shutil.disk_usage(temporary).free
+        try:
+            run([*command, "-d", source, image])
+        except RuntimeError as exc:
+            remaining = shutil.disk_usage(temporary).free
+            raise RuntimeError(
+                f"{exc}\nBuild filesystem at {output.parent} had {available // MIB} MiB free "
+                f"before mke2fs and {remaining // MIB} MiB at failure. "
+                f"Initial ext4 image {initial_bytes // MIB} MiB, "
+                f"maximum ext4 size {partition_bytes // MIB} MiB."
+            ) from None
         run([tools["e2fsck"], "-fn", image])
         initial = filesystem_info(image, partition_bytes)
         minimum = None
