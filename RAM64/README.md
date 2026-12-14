@@ -17,6 +17,82 @@ on an exact tested image. The J36 image hashes were not read back. Their
 earlier intermittent power loss remains unexplained. The J13 USB driver
 still needs hardware testing. Physical workers use DRAM only.
 
+## Run the app
+
+The [RAM64 apps workflow](../.github/workflows/ram64-apps.yml) runs nightly,
+on relevant pushes and pull requests, and from **Actions → RAM64 apps → Run
+workflow**. It builds and tests the WebAssembly worker once, then packages
+the same compute center for each platform. The workflow only uploads apps.
+The separate Diamond firmware workflows and RAM64 board builds are unchanged.
+
+| Platform | Package and launch |
+| --- | --- |
+| Windows | Unzip the AMD64 or ARM64 archive and open `RAM64.exe`. |
+| Linux | Extract the matching tarball and run `./RAM64`. Use `./install-linux.sh` for a per-user menu entry and icon. |
+| macOS | Extract the universal ZIP and open `RAM64.app` on macOS 13 or newer. This build is ad hoc signed. |
+| Android | Install the debug APK on Android 8 or newer with an up-to-date WebView. Each clean build generates a fresh debug key. |
+| iOS | The iOS 16+ device IPA needs a provisioning profile and signing before installation. Use the matching simulator ZIP with `xcrun simctl install booted RAM64.app` after extracting. |
+| Web | Open `RAM64.html` in a browser with WebAssembly and Web Workers. |
+
+Windows and Linux use an installed Chromium browser in app mode or open the
+default browser. Each app works offline. It runs the shared FP32 kernels on
+a background worker, displays live load, throughput and solved tiles, and
+can export results to CSV. Each worker has a private **64 MiB** pool, including
+3 MiB of solver scratch. It never shares the device's filesystem. Mobile
+systems may suspend a background app, so keep the app in the foreground
+while contributing compute.
+
+### Join a compute center
+
+Start one Python compute center on the Mac or Linux host. Stop an older
+instance first so it releases the USB ports. App pairing is optional. Install
+the extra dependency in a virtual environment and start a local test with
+
+```sh
+python3 -m pip install 'websockets>=15'
+python3 RAM64/samples/solver.py --apps 127.0.0.1 --app-port 8766 --open
+```
+
+Choose **Join center** in the app. Enter `ws://127.0.0.1:8766` and the code
+printed by that host. For phones and other computers on the same network,
+use a trusted TLS certificate for the host and bind the app listener to its
+LAN address. For example, if the host is reachable as `compute.example.org`,
+run
+
+```sh
+python3 RAM64/samples/solver.py --apps compute.example.org --app-port 8766 \
+    --cert chain.pem --key key.pem --open
+```
+
+Enter `wss://compute.example.org:8766` on the client. Keep the pairing code
+private. Only join trusted centers and admit trusted workers, since jobs
+include tensor values. The app offers a fresh memory pool to the center,
+shows the live roster, and disables personal calculations until **Leave
+center**. Leaving discards the shared pool. The host can distribute work to
+apps and boards together. Power Intelligence uses the same pool via its
+local socket. The browser control page stays on loopback.
+
+### Build the apps
+
+From the Diamond root, run any subset of the following targets. Packages
+are written under `build/ram64/apps/`.
+
+```sh
+python3 RAM64/app/build.py web
+python3 RAM64/app/test.py
+python3 RAM64/app/build.py --reuse-page windows linux macos ios simulator android
+```
+
+Use Clang with `wasm-ld` for the web build. Set `WASM_CC` to select a
+compiler. The smoke test uses Node 22.14+ and Python with `websockets`.
+Desktop cross-builds use Go 1.22+, with LLVM resource tools for Windows.
+On Linux install `librsvg2-bin` for icons. On macOS install Xcode. Set
+`LLVM_BIN` if the LLVM tools are outside the search path. Android needs
+a JDK and SDK platform 36 with build tools 36.1.0 under `ANDROID_HOME`.
+Use `make -C RAM64 app APP_TARGETS="windows linux"` to build the page
+and those packages together. Use the board commands below only for the
+bare-metal devices.
+
 ## Connect the boards
 
 Build the USB images with `make -C RAM64 release`, then follow

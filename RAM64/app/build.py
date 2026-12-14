@@ -11,6 +11,8 @@ import tarfile
 import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
+import icons
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 OUT = ROOT.parent / "build/ram64/apps"
@@ -37,6 +39,8 @@ def page():
     js = read(HERE/"worker.js").replace("__KERNEL__",base64.b64encode(wasm.read_bytes()).decode())
     css = read(sample/"ui.css")+"\n"+read(HERE/"app.css")
     html = read(sample/"index.html")
+    mark = base64.b64encode(icons.SVG.read_bytes()).decode("ascii")
+    html = html.replace("</head>",f'<link rel="icon" href="data:image/svg+xml;base64,{mark}"></head>')
     html = html.replace('<link rel="stylesheet" href="/ui.css"><script defer src="/ui.js"></script>',
                         "<style>"+css+"</style>")
     html = html.replace('<span id="mode">','<button id="pair">Join center</button><span id="mode">')
@@ -52,6 +56,13 @@ def page():
 def desktop(target, html, tmp):
     launcher = tmp/"desktop.go"
     shutil.copyfile(HERE/"desktop.go",launcher)
+    # Build a package so Go includes the architecture-specific icon resources.
+    (tmp/"go.mod").write_text("module diamond/ram64\n\ngo 1.22\n")
+    windows = target=="windows"
+    if windows:
+        icons.windows(tmp)
+    else:
+        mark = icons.render(tmp,[512])[512]
     (tmp/"index.html").write_text(html.replace('</body>',"""<script>
 setInterval(()=>fetch('/alive').catch(()=>{}),20000);
 </script></body>"""),encoding="utf8")
@@ -59,18 +70,21 @@ setInterval(()=>fetch('/alive').catch(()=>{}),20000);
     for arch in ("amd64","arm64"):
         directory = OUT/(target+"-"+arch)
         directory.mkdir(exist_ok=True)
-        windows = target=="windows"
         run("go", "build","-buildvcs=false","-trimpath",
             "-ldflags=-s -w"+(" -H=windowsgui" if windows else ""),
-            "-o",directory/("RAM64.exe" if windows else "RAM64"),"desktop.go","embed.go",
-            cwd=tmp,env=dict(os.environ,GOOS=target,GOARCH=arch,CGO_ENABLED="0",
+            "-o",directory/("RAM64.exe" if windows else "RAM64"),".",
+            cwd=tmp,env=dict(os.environ,GOOS=target,GOARCH=arch,CGO_ENABLED="0",GOWORK="off",
                              GOCACHE=str(OUT/"go-cache"),GOTOOLCHAIN="local"))
         if windows:
             with ZipFile(OUT/f"RAM64-windows-{arch}.zip","w",ZIP_DEFLATED) as archive:
                 archive.write(directory/"RAM64.exe","RAM64.exe")
         else:
+            shutil.copyfile(mark,directory/"RAM64.png")
+            shutil.copyfile(HERE/"install-linux.sh",directory/"install-linux.sh")
+            (directory/"install-linux.sh").chmod(0o755)
             with tarfile.open(OUT/f"RAM64-linux-{arch}.tar.gz","w:gz") as archive:
-                archive.add(directory/"RAM64",arcname="RAM64")
+                for name in ("RAM64","RAM64.png","install-linux.sh"):
+                    archive.add(directory/name,arcname=name)
 
 
 def apple(target, tmp):
@@ -88,7 +102,9 @@ def apple(target, tmp):
                 CFBundleShortVersionString="1.0",CFBundleVersion="1")
     if mac:
         info.update(LSMinimumSystemVersion="13.0", NSHighResolutionCapable=True)
+        info.update(icons.mac(tmp,resources))
     else:
+        info.update(icons.ios(tmp,resources,sdk))
         info.update(MinimumOSVersion="16.0",UIDeviceFamily=[1,2],UILaunchScreen={},
                     NSLocalNetworkUsageDescription="Connect to the RAM64 compute center you select.",
                     CFBundleSupportedPlatforms=["iPhoneOS" if ios else "iPhoneSimulator"])
@@ -126,7 +142,9 @@ def android(tmp):
     assets.mkdir()
     classes.mkdir()
     shutil.copyfile(OUT/"RAM64.html",assets/"index.html")
-    run(tools/"aapt2","link","-I",jar,"-A",assets,"--manifest",HERE/"AndroidManifest.xml","-o",tmp/"base.apk")
+    run(tools/"aapt2","compile","--dir",icons.android(tmp),"-o",tmp/"res.zip")
+    run(tools/"aapt2","link","-I",jar,"-A",assets,"--manifest",HERE/"AndroidManifest.xml",
+        "-o",tmp/"base.apk",tmp/"res.zip")
     run("javac","--release","8","-Xlint:-options","-classpath",jar,"-d",classes,HERE/"MainActivity.java")
     run(tools/"d8","--min-api","26","--lib",jar,"--output",tmp,*classes.rglob("*.class"))
     with ZipFile(tmp/"base.apk","a") as apk:

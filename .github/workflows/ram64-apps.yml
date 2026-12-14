@@ -101,6 +101,12 @@ jobs:
         with:
           go-version-file: tools/go.mod
           cache: false
+      - name: Install launcher icon tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends librsvg2-bin llvm-18
+          echo "LLVM_BIN=/usr/lib/llvm-18/bin" >> "$GITHUB_ENV"
       - name: Install Android SDK components
         if: matrix.platform == 'android'
         run: |
