@@ -14,11 +14,15 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"host"))
 from ram64 import BOARDS, CHUNK, DIM, HEADER, MAGIC, OUT
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import memory_map
 
 @unittest.skipUnless(shutil.which("qemu-system-arm"),"QEMU unavailable")
 class ColdBoot(unittest.TestCase):
     folder = OUT
     def boot(self, payload, board, words, expected, uart, display=None, j36=False):
+        # Only the fixed-address physical USB entry enables the extra banks.
+        advertised = memory_map.pool_bytes(board)//4 if display or j36 else words
         # QEMU virt starts RAM at 0x40000000. Use only a private mapped
         # backing file to observe the actual first entry in the packed code.
         with tempfile.TemporaryDirectory(prefix="ram64-boot-") as directory:
@@ -58,7 +62,7 @@ class ColdBoot(unittest.TestCase):
                         # does not model MT6592 MMIO, only inspect stable state.
                         self.assertEqual(struct.unpack_from("<I",mem,at+4)[0],1)
                         if not uart:
-                            self.assertEqual(fields,[MAGIC,0,0,0,words,board,1,CHUNK,DIM,2])
+                            self.assertEqual(fields,[MAGIC,0,0,0,advertised,board,1,CHUNK,DIM,2])
                             self.assertEqual(crc,zlib.crc32(message[:40]+bytes(12)))
                             self.assertEqual(message[-8:],bytes(8))
                         values = [x for row in expected for x in row]
@@ -104,7 +108,7 @@ class ColdBoot(unittest.TestCase):
                 ks,ka,rs,ra,second,_,tags,page,dt,_ = struct.unpack_from("<10I",image,8)
                 self.assertEqual(ka,0x8000 if i==3 else 0x80008000)
                 self.assertEqual((page,second,tags),(2048,0,ka-0x7f00))
-                self.assertLess(ka+65536+0x5000+info["ram_bytes"],ra)
+                self.assertLess(ka+65536+0x5000+info["initial_ram_bytes"],ra)
                 self.assertEqual(bool(dt),i==2)
                 part = image[page:page+ks]
                 offset = page + (ks+page-1)//page*page
@@ -131,7 +135,8 @@ class ColdBoot(unittest.TestCase):
                     self.assertEqual(part[60:64],b"CDC1")
                 self.assertEqual(hashlib.sha256(part).hexdigest(),info["sha256"])
                 self.assertEqual(struct.unpack_from("<3I",part,36),(0x016f2818,0,len(part)))
-                args = (part,i,info["ram_bytes"]//4,info["expected"],info["entry"]=="uart0")
+                self.assertEqual(struct.unpack_from("<I",part,56)[0],info["ram_bytes"])
+                args = (part,i,info["initial_ram_bytes"]//4,info["expected"],info["entry"]=="uart0")
                 self.boot(*args)
                 if i == 1 and info["entry"]=="usb-cdc":
                     self.boot(*args,j36=True)

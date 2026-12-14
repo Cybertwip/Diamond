@@ -22,6 +22,7 @@ serial:
 release:
 	$(PYTHON) build.py --release
 	$(PYTHON) tests/test_boot.py
+	$(PYTHON) tests/test_pool.py
 	$(PYTHON) -m unittest discover -s tests -p test_flash.py
 	$(PYTHON) -m unittest discover -s tests -p test_usb.py
 	$(PYTHON) flash.py j36-ultra

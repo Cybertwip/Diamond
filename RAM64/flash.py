@@ -8,6 +8,10 @@ import struct
 import subprocess
 import sys
 import tempfile
+if __package__:
+    from . import memory_map
+else:
+    import memory_map
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT/"build/ram64/flash"
@@ -25,9 +29,11 @@ def checked_image(board, folder):
     image = (folder/"boot.img").read_bytes()
     raw = (folder/"worker.bin").read_bytes()
     addr = 0x8000 if i == 3 else 0x80008000
-    size = (24 if i == 1 else 12)<<20
+    size = memory_map.pool_bytes(i)
     start = 2048 + (512 if i == 1 else 0)
     if (info["name"] != board or info["id"] != i or info["load"] != addr
+            or info["ram_bytes"] != size or info["initial_ram_bytes"] != memory_map.INITIAL_MIB[i-1]<<20
+            or info["extra_ranges"] != [list(pair) for pair in memory_map.extension(i)]
             or info["entry"] != "usb-cdc" or raw[60:64] != b"CDC1"
             or info["boot_sha256"] != sha(image) or info["sha256"] != sha(raw)
             or raw[48:60] != struct.pack("<7sBI",b"RAM64v1",i,size)

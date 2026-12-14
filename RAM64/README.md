@@ -44,17 +44,31 @@ They never count as workers. Only one program should own each serial link.
 
 Each card shows the bytes RAM64 makes available to jobs. The USB HELLO
 reply reports the number of FP32 words in that pool. It has no installed
-DRAM field. The standalone image uses the `POOL_MIB` values in
-[build.py](build.py), currently 24 MiB for each J36 and 12 MiB for each
-Pixi or J13. Two J36s and a Pixi therefore expose 60 MiB. The solver
-reserves the first 3 MiB of each pool for inputs and outputs.
+DRAM field. The expanded USB images expose **2,929 MiB** across two
+J36 Ultras and one Pixi 7. The host reserves the first 3 MiB on each board
+for solver inputs and outputs, leaving **2,920 MiB** for `Memory`. Existing
+24 MiB and 12 MiB workers keep their old limits until each boots the new
+image. The center accepts a mix of old and new workers.
 
-The standalone worker clears its contiguous pool at boot. The J36 board
-description maps 1 GiB of DRAM and places a framebuffer at `0x82700000`.
-The Pixi boot layout places its ramdisk at `0x81000000` and reserves
-regions for the splash screen, modem and peripherals. Increasing the pool
-to the entire DRAM size would overwrite reserved regions. Using disjoint
-free ranges requires a verified boot memory map and firmware support.
+The [memory profiles](memory_map.py) apply only to these 1 GiB boards at
+the physical USB boot entry. They are fixed layouts. Verify the exact
+board, DRAM capacity and loader layout before installing. The J36 profile
+uses the [board memory description](../device/j36-ultra/generate_dts.py)
+and [MVII LK layout](../MVII/lk/linker.ld). It excludes LK, the splash
+workspace, scanout, connectivity EMI, crash log and ramdisk. The 9006W
+profile follows the captured Diamond 6.12.121 early memory map through
+`0xbfffffff`. It excludes USB DMA, the ramdisk, splash, secure firmware,
+modem, WCNSS and the 1 MiB MBA reservation at `0x8e700000`. The J13
+has no confirmed map of the regions its loader and display still use.
+
+The USB workers clear their initial contiguous pools at startup. Additional
+64 KiB pages are zeroed before first access, including partial writes.
+A full-page ZERO discards the page logically. It is not a secure erase.
+The firmware translates word offsets across the free regions for reads,
+writes, clearing and math. No command accepts a physical address. Only the
+fixed-address USB entry enables these mappings. The QEMU monitor and
+native simulations keep their small pools. The expanded images have been
+tested in QEMU and require physical verification.
 
 Power Engine's native inference workers auto-discover RAM64 on macOS
 and Linux. When this dashboard runs in USB mode it owns the ports and
@@ -121,13 +135,15 @@ python3 RAM64/build.py --pack
 The default packed images include the same USB drivers as the release.
 Outputs are in `build/ram64/<board>/`. Each includes `worker.elf`,
 `worker.bin`, `image.json` and, with `--pack`, `boot.img`. The JSON file lists
-the entry, addresses, pool size and hashes. Only use a container if its
+the entry, addresses, pool size and hashes. For USB builds `ram_bytes`
+gives the full capacity, `initial_ram_bytes` gives the startup pool and
+`extra_ranges` lists physical [start, end) byte intervals. Only use a container if its
 SHA-256 matches the current manifest. A raw build does not refresh boot.img.
 
-| Board | Container and physical entry | Initial RAM pool | USB release |
+| Board | Container and physical entry | USB compute pool | USB release |
 | --- | --- | ---: | --- |
-| J36 Ultra | MTK component headers, `0x80008000` | 24 MiB | [MT6592 MUSB](firmware/usb_mt6592.c), latched MVII LK display. |
-| Alcatel Pixi 7 / 9006W | Qualcomm QCDT, `0x80008000` | 12 MiB | [MSM8916 ChipIdea](firmware/usb_msm8916.c), diamond and USB status on a matching framebuffer. |
+| J36 Ultra | MTK component headers, `0x80008000` | 1,012.625 MiB | [MT6592 MUSB](firmware/usb_mt6592.c), latched MVII LK display. |
+| Alcatel Pixi 7 / 9006W | Qualcomm QCDT, `0x80008000` | 903.75 MiB | [MSM8916 ChipIdea](firmware/usb_msm8916.c), diamond and USB status on a matching framebuffer. |
 | Joinet J13 | Raw ARM Image and uncompressed newc, `0x00008000` | 12 MiB | [GS702C Actions AOTG](firmware/usb_gs702c.c), preserves the loader display. |
 
 The J36 header carries the literal `rdinit=/init` token required by
@@ -222,8 +238,8 @@ cannot supply power or change the preloader's power budget.
 
 The J36 switches the LED to blue and draws a small code when RAM64 takes
 over from LK. The code changes only at transitions. The controller handles
-USB setup while RAM64 clears the remaining pool in 16 KiB chunks. Data
-requests wait until all 24 MiB are initialized. The LED turns green and
+USB setup while RAM64 clears the initial pool in 16 KiB chunks. Data
+requests wait until the first 24 MiB are initialized. The LED turns green and
 the code disappears when the host configures USB and the pool is ready.
 The dashboard additionally requires a valid HELLO reply.
 
@@ -294,13 +310,16 @@ The manifest contains the expected answer. With USB connected, read the
 first words via GET before starting another job. The QEMU tests inspect
 memory directly. They exercise missing-clock handling on J36 and Pixi,
 the J36 pool boundary, and matching, relocated, ambiguous and unknown
-Pixi frames, without emulating a physical USB bus.
+Pixi frames, without emulating a physical USB bus. The [pool tests](tests/test_pool.py)
+run the release binaries at their physical entry in a sparse QEMU guest.
+They check the boundaries of all banks, guard reserved regions and run
+matrix operations with operands and output crossing three different gaps.
 
 ## Hardware handoff
 
 The program expects a privileged 32-bit ARM handoff with accessible DRAM,
 the MMU and data cache off, and VFPv3 available. It enables VFP, clears its
-assigned pool and runs on the boot CPU. Other CPU cores, GPU, DSP and
+initial pool and runs on the boot CPU. Other CPU cores, GPU, DSP and
 controller SRAM remain untouched until a board port can establish ownership.
 No task redraws the screen. The J36 path assumes the live 640 × 480 Diamond
 LK framebuffer at `0x82700000`. The display can still require panel power.

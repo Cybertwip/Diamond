@@ -7,6 +7,11 @@
 #define CHUNK 4096u
 #define WORDS (POOL_MIB * 262144u)
 #define DIM 512u
+#ifdef RAM64_BANKED
+// One initialization bit per 64 KiB physical page in the 1 GiB profile.
+#define PAGE_WORDS 16384u
+#define MAP_WORDS ((1u << 30) / (4u * PAGE_WORDS * 32u))
+#endif
 enum op { HELLO, PUT, GET, ZERO, MATMUL, ADD, MUL, RELU, SOFTMAX, RMSNORM, SILU, LAYERNORM, GELU, SAVE, LOAD };
 enum status { OK, BAD_CRC, BAD_OP, BAD_LENGTH, BAD_RANGE, OVERLAP, BAD_SHAPE, DISK_IO };
 struct header {
@@ -38,6 +43,9 @@ struct worker {
     int hold_status;
 #elif BOARD == 2
     uint32_t display_addr, usb_step;
+#endif
+#ifdef RAM64_BANKED
+    uint32_t *initialized; // NULL on monitor and relocated entries
 #endif
 #if __STDC_HOSTED__
     _Alignas(64) float ram[WORDS];

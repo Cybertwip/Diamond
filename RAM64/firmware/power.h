@@ -25,9 +25,9 @@ static inline void service_power(struct worker *w) {
         service_at(w, *(volatile uint32_t *)0x10008048u);
 }
 
-// Zero the pool in small chunks between EP0 polls. The startup job needs
+// Zero the startup pool in small chunks between EP0 polls. The job needs
 // at most three 32x32 matrices. Keep both bulk and mailbox traffic gated
-// until the entire advertised pool has been cleared.
+// until the contiguous pool is clear. Extra banks are scrubbed on demand.
 static inline int j36_clear_next(struct worker *w) {
     if (w->cleared >= w->words) return 1;
     uint32_t n = w->words - w->cleared;

@@ -81,6 +81,15 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
     }
 #endif
     configure(w,resources);
+#ifdef RAM64_BANKED
+    // boot() owns the stack for the lifetime of the USB worker. Only the
+    // board's cold entry has the physical memory layout compiled into it.
+    uint32_t initialized[MAP_WORDS];
+    if (!receive && !send && !resources && (uintptr_t)w == 0x80018000u) {
+        for (unsigned i=0; i<MAP_WORDS; ++i) initialized[i] = 0;
+        w->initialized = initialized;
+    }
+#endif
     int standalone = !receive;
 #if BOARD == 1
     standalone |= receive == uart_read;

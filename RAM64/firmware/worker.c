@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #include "worker.h"
-#include "power.h"
+#include "pool.h"
 
 // IEEE CRC-32, same convention as Python zlib.crc32. No tables in writable RAM.
 static uint32_t checksum(struct frame *f) {
@@ -45,7 +45,7 @@ void configure(struct worker *w, const struct resources *r) {
 }
 
 static int fits(const struct worker *w, uint32_t offset, uint32_t count) {
-    return offset <= w->words && count <= w->words - offset;
+    return offset <= capacity(w) && count <= capacity(w) - offset;
 }
 
 // Only needed for nonpositive arguments. Range reduction keeps the polynomial
@@ -91,6 +91,14 @@ static void normalize(unsigned op, const float *x, float *y, unsigned n) {
     for (unsigned i = 0; i < n; ++i) y[i] *= inv;
 }
 
+// Only a tensor that straddles a physical gap needs a row buffer.
+static inline const float *input_row(struct worker *w, const float *base, unsigned offset,
+                                     unsigned i, unsigned width, float *scratch) {
+    if (base) return base+i*width;
+    pool_transfer(w, offset+i*width, scratch, width, GET);
+    return scratch;
+}
+
 enum status compute_job(struct worker *w) {
     const struct header *h = &w->frame.h;
     unsigned m = h->m, n = h->n, k = h->k, op = h->op;
@@ -103,30 +111,37 @@ enum status compute_job(struct worker *w) {
     if ((h->out < h->a + sa && h->a < h->out + m*n) ||
         (sb && h->out < h->b + sb && h->b < h->out + m*n)) return OVERLAP;
 
-    const float *a = w->ram + h->a, *b = w->ram + h->b;
-    float *restrict c = w->ram + h->out;
-    for (unsigned i = 0; i < m; ++i, c += n) {
+    const float *left = direct(w,h->a,sa);
+    const float *right = sb ? direct(w,h->b,sb) : NULL;
+    float *output = direct(w,h->out,m*n);
+    float left_row[DIM], right_row[DIM], result_row[DIM];
+    for (unsigned i = 0; i < m; ++i) {
         service_power(w);
+        const float *a = input_row(w,left,h->a,i,k ? k : n,left_row);
+        float *restrict c = output ? output+i*n : result_row;
         if (op == MATMUL) {
             for (unsigned j = 0; j < n; ++j) c[j] = 0.f;
             for (unsigned p = 0; p < k; ++p) {
-                float v = a[i*k + p];
-                for (unsigned j = 0; j < n; ++j) c[j] += v * b[p*n + j];
+                const float *b = input_row(w,right,h->b,p,n,right_row);
+                float v = a[p];
+                for (unsigned j = 0; j < n; ++j) c[j] += v * b[j];
             }
         } else if (op == SOFTMAX || op == RMSNORM || op == LAYERNORM) {
-            normalize(op, a + i*n, c, n);
+            normalize(op, a, c, n);
         } else {
+            const float *b = sb ? input_row(w,right,h->b,i,n,right_row) : NULL;
             for (unsigned j = 0; j < n; ++j) {
-                float x = a[i*n + j];
+                float x = a[j];
                 switch (op) {
-                case ADD:  c[j] = x + b[i*n + j]; break;
-                case MUL:  c[j] = x * b[i*n + j]; break;
+                case ADD:  c[j] = x + b[j]; break;
+                case MUL:  c[j] = x * b[j]; break;
                 case RELU: c[j] = x > 0.f ? x : 0.f; break;
                 case SILU: c[j] = x * sigmoid(x); break;
                 default:   c[j] = x * sigmoid(1.59576912f * (x + .044715f*x*x*x));
                 }
             }
         }
+        if (!output) pool_transfer(w,h->out+i*n,c,n,PUT);
     }
     w->solved++;
     return OK;
@@ -160,20 +175,17 @@ static enum status dispatch(struct worker *w, unsigned *reply) {
     }
     case PUT:
         if (!fits(w,h->a, h->count)) return BAD_RANGE;
-        for (unsigned i = 0; i < h->count; ++i) w->ram[h->a+i] = f->data[i];
+        pool_transfer(w,h->a,f->data,h->count,PUT);
         return OK;
     case GET:
         if (h->n > CHUNK) return BAD_LENGTH;
         if (!fits(w,h->a, h->n)) return BAD_RANGE;
-        for (unsigned i = 0; i < h->n; ++i) f->data[i] = w->ram[h->a+i];
+        pool_transfer(w,h->a,f->data,h->n,GET);
         *reply = h->n;
         return OK;
     case ZERO:
         if (!fits(w,h->a, h->n)) return BAD_RANGE;
-        for (unsigned i = 0; i < h->n; ++i) {
-            if (!(i & 16383)) service_power(w);
-            w->ram[h->a+i] = 0.f;
-        }
+        pool_transfer(w,h->a,NULL,h->n,ZERO);
         return OK;
     default: return compute_job(w);
     }
@@ -185,7 +197,7 @@ void execute(struct worker *w) {
     enum status result = dispatch(w, &reply);
     h->magic = MAGIC;
     h->a = result;
-    h->b = w->words;
+    h->b = capacity(w);
     h->out = BOARD;
     h->m = w->solved;
     h->n = CHUNK;
