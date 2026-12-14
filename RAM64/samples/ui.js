@@ -2,6 +2,9 @@
 const el = id => document.getElementById(id);
 const labels = Object.fromEntries([...el("op").options].map(o => [o.value, o.text]));
 const modes = {
+  app: ["Local CPU", "This device runs the same RAM64 math kernels in a private 64 MiB WebAssembly pool."],
+  connecting: ["Pairing…", "Waiting for the compute center to verify this worker."],
+  joined: ["Joined", "This device is sharing its private pool and CPU with the compute center. Leave to run personal calculations."],
   qemu: ["ARM simulation", "Each card is a separate QEMU instance running a bare-metal ARM image. Timing includes emulation. Spill files live on this computer."],
   native: ["Host simulation", "Three local processes run the C kernels on this computer. Spill files are temporary."],
   usb: ["USB serial", "Only ports that answer the RAM64 handshake appear here. An ordinary Diamond console or a download-mode connection cannot accept work."]
@@ -9,7 +12,8 @@ const modes = {
 const styles = [
   ["#029977", "#def7ee", '<rect x="2" y="7" width="28" height="18" rx="4"/><rect x="9" y="10" width="14" height="12" rx="1"/><path d="M4 15h3m-1.5-1.5v3m20-1h.2m1.5-2h.2M5 20h1m20 0h1"/>'],
   ["#4379d0", "#e8f0ff", '<rect x="7" y="2.5" width="18" height="27" rx="3"/><path d="M8 24h16M15 26.7h2M14 5h4"/>'],
-  ["#d5863f", "#fff0de", '<rect x="2" y="6" width="28" height="20" rx="3"/><path d="M25 7v18m2.5-10v2M5 15v2"/>']
+  ["#d5863f", "#fff0de", '<rect x="2" y="6" width="28" height="20" rx="3"/><path d="M25 7v18m2.5-10v2M5 15v2"/>'],
+  ["#7855bf", "#f1ecff", '<rect x="2" y="4" width="28" height="20" rx="4"/><path d="M16 24v4m-7 0h14M9 13l5 4 8-9"/>']
 ];
 let manual = false, state, result, sending = false, inputError = "";
 const devices = new Map();
@@ -43,6 +47,7 @@ function notice(message) {
   el("notice").textContent = message;
 }
 async function api(url, body) {
+  if (window.ram64App) return window.ram64App(url,body);
   const response = await fetch(url, body === undefined ? {} : {
     method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)
   });
@@ -101,7 +106,7 @@ function renderNodes(nodes) {
       '<span class="online'+(node.active?' active':'')+'" title="'+(node.active?'Computing':'Idle')+'"></span></div>'+
       '<div class="load">Load<div class="meter"><i style="width:'+node.load+'%"></i></div><b>'+node.load+'%</b></div>'+
       '<div class="reading"><b>'+(node.rate?fmt(node.rate):'—')+'</b><span class="dim">'+node.unit+'</span>'+
-      '<div class="spacer"></div><b>'+node.solved.toLocaleString("en-US")+'</b><span class="dim">tiles solved</span></div>';
+      '<div class="spacer"></div><b>'+node.solved.toLocaleString("en-US")+'</b><span class="dim">'+(node.solved===1?'tile':'tiles')+' solved</span></div>';
     card.title = (node.slot ? node.key+"\n" : "")+bytes(node.ram)+" assigned to RAM64 · "+bytes(node.working)+" in use · "+bytes(node.storage)+" spill\nInstalled RAM is not reported by this firmware.";
     el("nodes").append(card);
   }
@@ -219,6 +224,7 @@ async function poll() {
     button.classList.toggle("stop",state.running);
     button.formNoValidate = state.running;
     button.textContent = state.running ? "Stop · "+state.progress.join(" / ")+" tiles" : "Run calculation";
+    if (window.ram64App) window.ram64Status(state);
     el("repeat").disabled = state.running;
     notice(inputError || state.error || (state.unavailable ? "Some workers did not respond. Retrying…" : ""));
   } catch (e) {

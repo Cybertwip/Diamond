@@ -21,8 +21,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build/ram64"
 BOARDS = ("j36-ultra", "alcatel-pixi7", "joinet-j13")
-NAMES = ("J36 Ultra", "Alcatel Pixi 7", "Joinet J13")
-SOC = ("MT6592", "MSM8916", "ATM702x")
+NAMES = ("J36 Ultra", "Alcatel Pixi 7", "Joinet J13", "RAM64 app")
+SOC = ("MT6592", "MSM8916", "ATM702x", "WebAssembly")
 OPS = ("hello", "put", "get", "zero", "matmul", "add", "mul", "relu",
        "softmax", "rmsnorm", "silu", "layernorm", "gelu", "save", "load")
 MATH = OPS[4:13]
@@ -144,7 +144,9 @@ class Node:
         self.activity = deque(maxlen=256)
         try:
             self.storage, = struct.unpack("<Q", self.request("hello"))
-            if self.board not in (1, 2, 3) or not SCRATCH <= self.words <= 0x3fffffff:
+            valid = (self.board == 4 and self.words == 64*262144 and not self.storage
+                     if transport == "app" else self.board in (1, 2, 3))
+            if not valid or not SCRATCH <= self.words <= 0x3fffffff:
                 raise OSError("unrecognized RAM64 worker")
         except Exception:
             self.close()

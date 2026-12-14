@@ -95,7 +95,7 @@ class Solver:
         with self.lock:
             records = [node.stats() for node in nodes]
             for record in records:
-                if record["transport"] == "serial":
+                if record["transport"] in ("serial","app"):
                     # Keep numbers stable across unplug/replug on the same port.
                     ports = self.ports.setdefault(record["board"], {})
                     slot = ports.setdefault(record["key"], len(ports)+1)
@@ -236,6 +236,10 @@ def main():
     mode.add_argument("--native",action="store_true",help="run three native workers")
     parser.add_argument("--port",action="append",default=[],help="dedicated RAM64 serial port or glob")
     parser.add_argument("--http",type=int,default=8764)
+    parser.add_argument("--apps",metavar="BIND_ADDRESS",help="Allow paired RAM64 app workers")
+    parser.add_argument("--app-port",type=int,default=8766)
+    parser.add_argument("--cert",help="Certificate chain for app connections")
+    parser.add_argument("--key",help="Private key for app connections")
     parser.add_argument("--open",action="store_true")
     opts = parser.parse_args()
     kind = "qemu" if opts.demo else "native" if opts.native else "usb"
@@ -249,6 +253,17 @@ def main():
         fleet = stack.enter_context(Fleet(kind,opts.port))
         if kind != "usb" and not fleet.snapshot():
             parser.error(f"Start failed. Build RAM64 first. {fleet.notes}")
+        if opts.apps:
+            import app_nodes
+            fleet = app_nodes.CombinedFleet(fleet)
+            try:
+                port, code = stack.enter_context(app_nodes.listen(
+                    fleet,opts.apps,opts.app_port,opts.cert,opts.key))
+            except ImportError:
+                parser.error("App workers require the websockets Python package (15 or newer)")
+            except (ValueError,OSError) as e:
+                parser.error(str(e))
+            print(f"RAM64 apps · {'wss' if opts.cert else 'ws'}://{opts.apps}:{port} · Pairing code {code}",flush=True)
         with ThreadingHTTPServer(("127.0.0.1",opts.http),Handler) as server:
             solver = server.solver = Solver(fleet)
             if path:

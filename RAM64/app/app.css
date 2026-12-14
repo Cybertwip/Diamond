@@ -1,0 +1,9 @@
+.bar{gap:10px}
+#pair,.join{background:#08775c;color:white;font-weight:600;padding:9px 14px;border-radius:10px}
+#connection label,#connection input{display:block;width:100%}
+#connection input{margin:6px 0 16px;padding:12px;border:1px solid #c8d8d2;background:#fafcfb;border-radius:10px}
+#pairError{color:#a33121}
+#dismiss{font-size:18px}
+#connection{max-height:88dvh;overflow:auto}
+@media(max-width:680px){.bar .page,.bar .divider{display:none}.bar .brand{font-size:17px}.bar #mode{font-size:11px}#pair{font-size:12px;padding:8px}}
+@media(max-width:390px){.bar #mode{display:none}}

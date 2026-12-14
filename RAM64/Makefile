@@ -1,5 +1,5 @@
 PYTHON ?= python3
-.PHONY: all pack test check demo native serial
+.PHONY: all pack test check demo native serial app
 all:
 	$(PYTHON) build.py
 pack:
@@ -17,6 +17,9 @@ native:
 	$(PYTHON) samples/solver.py --native --open
 serial:
 	$(PYTHON) samples/solver.py --open
+APP_TARGETS ?= web
+app:
+	$(PYTHON) app/build.py $(APP_TARGETS)
 
 .PHONY: release
 release:
