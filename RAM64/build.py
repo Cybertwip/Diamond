@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline builds only. Output stays under Diamond/build/ram64."""
+"""Build offline in build/stage and publish USB images to build/package."""
 import argparse
 import gzip
 import hashlib
@@ -13,19 +13,19 @@ import subprocess
 import sys
 import zlib
 if __package__:
-    from . import memory_map
+    from . import flash as installer, layout, memory_map
 else:
-    import memory_map
+    import flash as installer, layout, memory_map
 
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parent
 FW = BASE / "firmware"
-OUT = ROOT / "build/ram64"
+OUT = layout.STAGE
 DEVICE = ROOT / "device"
 PIXI = DEVICE / "alcatel-9006w"
 J36 = DEVICE / "j36-ultra"
 J13 = DEVICE / "joinet-j13"
-BOARDS = ("j36-ultra", "alcatel-pixi7", "joinet-j13")
+BOARDS = installer.BOARDS
 # Exact boot containers with readback, visible startup and USB math
 # confirmed on the board. See the hardware observations in README.md.
 TESTED_BOOTS = {
@@ -149,6 +149,27 @@ def pixi_display(out, package):
     return crc, zlib.crc32(bgr), probe, sample, struct.unpack_from("<I", bgr, probe)[0]
 
 
+def publish_boards(target, j36_lk=None):
+    for name in BOARDS:
+        source = target / name
+        destination = layout.BOARDS / name
+        with layout.publish(destination) as files:
+            for path in ("boot.img", "image.json"):
+                shutil.copyfile(source / path, files / path)
+            if name == "alcatel-pixi7":
+                shutil.copyfile(source / "splash.img", files / "splash.img")
+            if name == "j36-ultra":
+                # Release builds prepare both files together. A boot-only
+                # pack preserves any separately built LK.
+                lk = j36_lk or destination / "ram64-lk.img"
+                if j36_lk or lk.is_file():
+                    shutil.copyfile(lk, files / "ram64-lk.img")
+                if j36_lk:
+                    installer.checked_image(name, files)
+                    installer.checked_lk(files)
+    print(layout.BOARDS)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pack", action="store_true", help="also package USB-enabled Android boot.img files")
@@ -157,18 +178,18 @@ def main():
     parser.add_argument("--j36-uart", action="store_true",
                         help="start J36 on the dedicated UART0 instead of the mailbox")
     parser.add_argument("--release",action="store_true",help="separate USB CDC flash images")
+    parser.add_argument("--j36-lk", type=Path, help="publish this RAM64 LK with the release boot image")
     parser.add_argument("--job",type=Path,default=BASE/"samples/boot-job.json")
-    parser.add_argument("--smp", action="store_true", help="experimental J36 and Pixi USB multicore images in smp/")
+    parser.add_argument("--smp", action="store_true", help="compatibility alias for --release")
     args = parser.parse_args()
-    if args.smp:
-        if args.j36_uart or args.native_only or args.release:
-            parser.error("--smp builds separate USB images")
-        args.pack = True
+    args.release = args.release or args.smp
+    if args.j36_lk and not args.release:
+        parser.error("--j36-lk requires --release")
     if args.release:
         args.pack = True
         if args.j36_uart:
             parser.error('--release uses USB on J36, omit --j36-uart')
-    target = OUT/"smp" if args.smp else OUT/"flash" if args.release else OUT
+    target = OUT/"flash" if args.release else OUT
     if args.native_only and (args.pack or args.j36_uart):
         parser.error("--pack and --j36-uart require ARM targets")
     target.mkdir(parents=True, exist_ok=True)
@@ -180,8 +201,6 @@ def main():
                 "-o", OUT/"monitor.elf")
             raw(OUT/"monitor.elf")
     for i,(name,folder,mib) in enumerate(zip(BOARDS,(J36,PIXI,J13),memory_map.INITIAL_MIB),1):
-        if args.smp and i == 3:
-            continue
         model = json.loads((folder/"device.json").read_text())
         # device/joinet-j13/build-boot.py validates the J13 load address.
         start = model["boot"]["kernel_address"] if i != 3 else 0x8000
@@ -210,8 +229,8 @@ def main():
         uart = args.j36_uart and i == 1
         usb = args.pack and not uart
         banked = usb and i in memory_map.RESERVED
-        capacity = memory_map.pool_bytes(i,args.smp) if banked else mib<<20
-        if args.smp:
+        capacity = memory_map.pool_bytes(i) if banked else mib<<20
+        if banked:
             extra.extend(["-DRAM64_SMP", "smp.c", "secondary.S"])
             if i == 1:
                 extra.extend(["-DRAM64_POWER_STATS",ROOT/"MVII/lk/mt6592_smp.c"])
@@ -223,7 +242,7 @@ def main():
                                          memory_map.RESERVED[i][2:6]):
                     if model["hardware"]["memory"][key] != dict(base=lo,size=hi-lo):
                         raise ValueError(f"Pixi {key} reservation changed")
-            memory_map.emit(i,out/"pool_map.h",args.smp)
+            memory_map.emit(i,out/"pool_map.h")
             flags.append("-DRAM64_BANKED")
         if usb:
             controller = ("mt6592","msm8916","gs702c")[i-1]
@@ -243,11 +262,12 @@ def main():
         if struct.unpack_from("<III",payload,36) != (0x016f2818,0,len(payload)):
             raise ValueError("bad ARM payload length")
         report = dict(expected=expected,name=name,id=i,load=start,mailbox=start+65536,ram_bytes=capacity,
-                      initial_ram_bytes=mib<<20,extra_ranges=memory_map.extension(i,args.smp) if banked else [],
+                      initial_ram_bytes=mib<<20,extra_ranges=memory_map.extension(i) if banked else [],
                       entry="usb-cdc" if usb else "uart0" if uart else "mailbox",hardware_verified=False,
                       bytes=len(payload),sha256=hashlib.sha256(payload).hexdigest())
-        if args.smp:
-            report.update(max_cores=8 if i == 1 else 4, experimental_smp=True, smp_version=2)
+        report["max_cores"] = memory_map.MAX_CORES[i-1] if banked else 1
+        if banked:
+            report["smp_version"] = 2
         if i == 2:
             report["splash_sha256"] = hashlib.sha256((out/"splash.img").read_bytes()).hexdigest()
             report["prior_splash_crc"] = crc
@@ -258,6 +278,8 @@ def main():
             report["hardware_verified"] = report["boot_sha256"] == TESTED_BOOTS.get(name)
         (out/"image.json").write_text(json.dumps(report,indent=2)+"\n")
         print(f"{name}: {len(payload)} bytes at {start:#x}, {capacity / (1<<20):.8g} MiB pool")
+    if args.pack and not args.j36_uart:
+        publish_boards(target, args.j36_lk)
 
 if __name__ == "__main__":
     main()

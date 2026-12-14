@@ -19,7 +19,7 @@ import time
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "build/ram64"
+OUT = ROOT / "build/stage/ram64"
 BOARDS = ("j36-ultra", "alcatel-pixi7", "joinet-j13")
 NAMES = ("J36 Ultra", "Alcatel Pixi 7", "Joinet J13", "RAM64 app")
 SOC = ("MT6592", "MSM8916", "ATM702x", "WebAssembly")

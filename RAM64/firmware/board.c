@@ -135,15 +135,25 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
         // Only USB control and the park display are live until the host
         // configures CDC. Do not fall into the compute mailbox on PHY error.
         usb_device(w);
+#if BOARD == 1
+        struct j36_clock_guard clock = {0};
+#endif
         for (;;) {
-            service_power(w);
+#if BOARD == 1
+            // Preserve the idle watchdog fallback even after a PHY failure.
+            j36_poll_power(w, &clock, *(volatile uint32_t *)0x10008048u);
+#endif
             __asm__ volatile("yield");
         }
     }
 #endif
     configure(w,resources);
-#ifdef RAM64_SMP
+#if defined(RAM64_SMP) && defined(SMP_QEMU)
     smp_start(w);
+#elif defined(RAM64_SMP)
+    // The diagnostic mailbox can use the physical memory map without
+    // any real CPU control registers. Only USB activation owns that handoff.
+    w->cores = w->smp_online = 1;
 #endif
     int standalone = !receive;
 #if BOARD == 1

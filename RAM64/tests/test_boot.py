@@ -139,7 +139,7 @@ class ColdBoot(unittest.TestCase):
                 self.boot(*args)
                 if i == 1 and info["entry"]=="usb-cdc":
                     self.boot(*args,j36=True)
-                prior = OUT.parent/"package/arm/alcatel-pixi7/splash.img"
+                prior = OUT.parents[1]/"package/arm/alcatel-pixi7/splash.img"
                 if i == 2 and prior.exists():
                     pixels = prior.read_bytes()[512:512+600*1024*3]
                     splash = (folder/"splash.img").read_bytes()

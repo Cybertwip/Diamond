@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>RAM64</title>
+<link rel="icon" href="data:image/svg+xml;base64,__ICON__">
+<style>__STYLE__</style>
+</head>
+<body>
+<main>
+  <header>
+    <img width="36" height="36" alt="" src="data:image/svg+xml;base64,__ICON__">
+    <h1>RAM64</h1>
+    <span id="status" role="status">Searching for Conquest</span>
+  </header>
+  <section aria-label="Recent compute">
+    <div class="row"><h2>Compute</h2><span id="peer">Trusted LAN</span></div>
+    <div class="row baseline">
+      <div><strong id="rate">0</strong> tiles/s</div>
+      <span><b id="total">0</b> completed</span>
+    </div>
+    <div class="plot">
+      <svg id="graph" role="img" aria-label="Completed tiles per second over the last minute" preserveAspectRatio="none" viewBox="0 0 600 150">
+        <defs><linearGradient id="gradient" x2="0" y2="1">
+          <stop stop-color="currentColor" stop-opacity=".28"/>
+          <stop offset="1" stop-color="currentColor" stop-opacity=".01"/>
+        </linearGradient></defs>
+        <path class="grid" d="M0,0H600M0,50H600M0,100H600M0,150H600"/>
+        <path id="area" fill="url(#gradient)"/>
+        <path id="line" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      </svg>
+      <span id="dot"></span><span id="peak">3</span><span class="zero">0</span>
+    </div>
+    <div class="row axis"><span>60s ago</span><span>30s</span><span>Now</span></div>
+  </section>
+  <section class="limits" aria-label="Worker limits">
+    <label for="cpus">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>
+      CPU limit <output id="cpuValue" for="cpus"></output>
+    </label>
+    <input id="cpus" type="range" min="1" max="1" value="1">
+    <label for="ram">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="12" rx="2"/><path d="M6 9v4m4-4v4m4-4v4m4-4v4M6 17v2m4-2v2m4-2v2m4-2v2"/></svg>
+      RAM limit <output id="ramValue" for="ram"></output>
+    </label>
+    <input id="ram" type="range" min="4" max="1024" step="4" value="64">
+  </section>
+  <footer>Joins Conquest automatically on your trusted LAN.</footer>
+</main>
+<script type="text/plain" id="kernel">__WORKER__</script>
+<script id="session">__SESSION__</script>
+<script>__CLIENT__</script>
+</body>
+</html>

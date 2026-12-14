@@ -17,44 +17,81 @@ on an exact tested image. The J36 image hashes were not read back. Their
 earlier intermittent power loss remains unexplained. The J13 USB driver
 still needs hardware testing. Physical workers use DRAM only.
 
+## Complete RAM64 package
+
+From the Diamond root on a Mac with the board and app toolchains, run
+
+```sh
+make -C RAM64 package
+```
+
+The existing `bundle` target is an alias. Both leave ready-to-use files
+in `build/package/ram64/` without a wrapping archive.
+
+* `apps/<platform>/` contains each native app. Windows and Linux have
+  separate `amd64/` and `arm64/` directories.
+* `boards/<board>/` contains `boot.img` and `image.json`. The J36 directory
+  also contains `ram64-lk.img`. The Pixi directory includes the optional
+  `splash.img`.
+* `build/stage/ram64/` holds compiler caches, raw workers, the Android debug
+  key and test inputs. LK compiler files stay in `build/stage/ram64-lk/`.
+
+Use `make -C RAM64 release` for the board set alone. The installer verifies
+the worker embedded in each published boot image against its manifest.
+It never chooses an older single-core image for J36 or Pixi.
+
 ## Run the app
 
 The [RAM64 apps workflow](../.github/workflows/ram64-apps.yml) runs nightly,
 on relevant pushes and pull requests, and from **Actions → RAM64 apps → Run
 workflow**. It builds and tests the WebAssembly worker once, then packages
-the same compute center for each platform. The workflow only uploads apps.
+the same worker and activity graph for each platform. The workflow only uploads apps.
 The separate Diamond firmware workflows and RAM64 board builds are unchanged.
 
-| Platform | Package and launch |
+| Platform | Launch from `build/package/ram64/apps/` |
 | --- | --- |
-| Windows | Unzip the AMD64 or ARM64 archive and open `RAM64.exe`. |
-| Linux | Extract the matching tarball and run `./RAM64`. Use `./install-linux.sh` for a per-user menu entry and icon. |
-| macOS | Extract the universal ZIP and open `RAM64.app` on macOS 13 or newer. This build is ad hoc signed. |
-| Android | Install the debug APK on Android 8 or newer with an up-to-date WebView. Each clean build generates a fresh debug key. |
-| iOS | The iOS 16+ device IPA needs a provisioning profile and signing before installation. Use the matching simulator ZIP with `xcrun simctl install booted RAM64.app` after extracting. |
-| Web | Open `RAM64.html` in a browser with WebAssembly and Web Workers. |
+| Windows | Open `windows/<arch>/RAM64.exe`. |
+| Linux | Run `linux/<arch>/RAM64`. The adjacent `install-linux.sh` adds a per-user menu entry and icon. |
+| macOS | Open the ad hoc signed universal `macos/RAM64.app` on macOS 13 or newer. |
+| Android | Install `android/RAM64-debug.apk` on Android 8 or newer with an up-to-date WebView. Keep the debug key in staging for updates. |
+| iOS | Sign and provision `ios/RAM64.app` for an iOS 16+ device. For an explicit simulator build, use `xcrun simctl install booted ios-simulator/RAM64.app`. |
+| Web | Open `web/RAM64.html` to preview the graph. LAN discovery requires the native launcher. |
 
-Windows and Linux use an installed Chromium browser in app mode or open the
-default browser. Each app works offline. It runs the shared FP32 kernels on
-a background worker, displays live load, throughput and solved tiles, and
-can export results to CSV. Each worker has a private **64 MiB** pool, including
-3 MiB of solver scratch. It never shares the device's filesystem. Mobile
-systems may suspend a background app, so keep the app in the foreground
-while contributing compute.
+For Windows and Linux, choose `amd64` or `arm64` for `<arch>`. If a GitHub
+Actions download loses executable permissions, restore them with `chmod +x`
+on the Linux launcher and install script, `RAM64.app/Contents/MacOS/RAM64`
+for macOS, or `RAM64.app/RAM64` for iOS.
+
+Windows and Linux open the worker in Chromium app mode when available,
+with the default browser as a fallback. The graph shows completed tiles
+per second over the last minute. Connection checks and heartbeats do not
+count. Zero while connected means the coordinator has no eligible work
+for this device. To enter calculations yourself, use the separate
+[solver sample](#try-the-solver).
+
+**CPU limit** sets the maximum number of parallel workers, up to the
+available logical CPUs or 32. A tile uses at most one worker per row.
+**RAM limit** caps their combined WebAssembly memory, with at least
+4 MiB per worker. The maximum is a quarter of reported device memory
+up to 1 GiB, subject to the minimum. The OS and browser have separate
+memory overhead. Changes reconnect this device and discard its old pools.
+Keep mobile apps in the foreground while contributing compute.
 
 ### Join Power Intelligence automatically on a trusted LAN
 
-1. On the Mac or Linux coordinator, open the local Conquest worker pool,
-   choose **Start LAN**, select the private IPv4 interface and start the session.
-2. On each native RAM64 app choose **Join center → Join trusted LAN**.
-   Allow local network access. No address or pairing code is needed. The
-   app reconnects to a compatible host while LAN mode is on. **Leave LAN**
-   stops discovery. **Stop LAN** ends the coordinator session.
+1. In Conquest on Mac or Linux, open the worker pool and choose **Start
+   LAN**. Select the private IPv4 address on the same subnet as the phone.
+2. Open RAM64 and allow local network access. It looks for Conquest on
+   launch and reconnects if the connection drops. **Stop LAN** ends the
+   coordinator session. Close RAM64 to stop contributing on this device.
 
 The apps browse for `_power-ram64._tcp.local.` over Bonjour or mDNS.
-Allow multicast on the local network and incoming connections to Power
-Intelligence on the coordinator. The standalone HTML page uses manual
-pairing. It has no native discovery service.
+While LAN is enabled, Conquest also announces its math port on the
+selected subnet every three seconds over UDP 47664. Android can use
+this announcement if multicast DNS is filtered. The phone connects
+back to the sender's private IPv4 address. Allow incoming connections
+to Conquest on that network and check that the Wi-Fi network allows
+devices to reach each other.
 
 **Use a trusted network only.** Discovery and the open math connection
 provide no authentication or encryption. Anyone on the subnet can imitate
@@ -72,40 +109,11 @@ still supply a plausible but incorrect numeric answer. Load measures
 time spent on requests, including transfer latency, over two seconds.
 Small or infrequent blocks can leave most of a device idle.
 
-### Join a compute center
-
-Start one Python compute center on the Mac or Linux host. Stop an older
-instance first so it releases the USB ports. App pairing is optional. Install
-the extra dependency in a virtual environment and start a local test with
-
-```sh
-python3 -m pip install 'websockets>=15'
-python3 RAM64/samples/solver.py --apps 127.0.0.1 --app-port 8766 --open
-```
-
-Choose **Join center** in the app. Enter `ws://127.0.0.1:8766` and the code
-printed by that host. For phones and other computers on the same network,
-use a trusted TLS certificate for the host and bind the app listener to its
-LAN address. For example, if the host is reachable as `compute.example.org`,
-run
-
-```sh
-python3 RAM64/samples/solver.py --apps compute.example.org --app-port 8766 \
-    --cert chain.pem --key key.pem --open
-```
-
-Enter `wss://compute.example.org:8766` on the client. Keep the pairing code
-private. Only join trusted centers and admit trusted workers, since jobs
-include tensor values. The app offers a fresh memory pool to the center,
-shows the live roster, and disables personal calculations until **Leave
-center**. Leaving discards the shared pool. The host can distribute work to
-apps and boards together. Power Intelligence uses the same pool via its
-local socket. The browser control page stays on loopback.
-
 ### Build the apps
 
 From the Diamond root, run any subset of the following targets. Packages
-are written under `build/ram64/apps/`.
+are written under `build/package/ram64/apps/`. The native targets embed the
+page built in staging. The `web` and `simulator` targets are optional.
 
 ```sh
 python3 RAM64/app/build.py web
@@ -246,8 +254,10 @@ python3 RAM64/build.py --pack
 ```
 
 The default packed images include the same USB drivers as the release.
-Outputs are in `build/ram64/<board>/`. Each includes `worker.elf`,
-`worker.bin`, `image.json` and, with `--pack`, `boot.img`. The JSON file lists
+Development builds keep `worker.elf`, `worker.bin` and `image.json` under
+`build/stage/ram64/<board>/`. The USB `--pack` build publishes the boot
+images and manifests to `build/package/ram64/boards/<board>/`. Custom UART
+images stay in staging. The JSON file lists
 the entry, addresses, pool size and hashes. For USB builds `ram_bytes`
 gives the full capacity, `initial_ram_bytes` gives the startup pool and
 `extra_ranges` lists physical [start, end) byte intervals. Only use a container if its
@@ -255,8 +265,8 @@ SHA-256 matches the current manifest. A raw build does not refresh boot.img.
 
 | Board | Container and physical entry | USB compute pool | USB release |
 | --- | --- | ---: | --- |
-| J36 Ultra | MTK component headers, `0x80008000` | 1,012.625 MiB | [MT6592 MUSB](firmware/usb_mt6592.c), latched MVII LK display. |
-| Alcatel Pixi 7 / 9006W | Qualcomm QCDT, `0x80008000` | 903.75 MiB | [MSM8916 ChipIdea](firmware/usb_msm8916.c), diamond and USB status on a matching framebuffer. |
+| J36 Ultra | MTK component headers, `0x80008000` | 1,012.5 MiB | [MT6592 MUSB](firmware/usb_mt6592.c), latched MVII LK display. |
+| Alcatel Pixi 7 / 9006W | Qualcomm QCDT, `0x80008000` | 903.625 MiB | [MSM8916 ChipIdea](firmware/usb_msm8916.c), diamond and USB status on a matching framebuffer. |
 | Joinet J13 | Raw ARM Image and uncompressed newc, `0x00008000` | 12 MiB | [GS702C Actions AOTG](firmware/usb_gs702c.c), preserves the loader display. |
 
 The J36 header carries the literal `rdinit=/init` token required by
@@ -269,8 +279,8 @@ The J13 packer verifies its output with the existing board parser.
 Build the dedicated installation set from the Diamond root with
 `make -C RAM64 release`. It uses the local J36 and Pixi ARM32 Diamond
 packages, the J13 factory backup in `firmware/joinet-j13/`, and QEMU.
-Each board has its own `build/ram64/flash/<board>/boot.img`, worker and
-manifest. Keep these files together. The demo build uses a separate path.
+Keep each `build/package/ram64/boards/<board>/boot.img` with its adjacent
+`image.json`. The demo build uses a separate path.
 
 **Writing replaces the current boot image.** If the current boot must remain
 in place, use the offline checks only. This installer does not capture the
@@ -338,7 +348,7 @@ installed versions.
 
 ### Automatic USB startup on J36 and Pixi 7
 
-Both standard and SMP USB images marked `usb-configured-v2` park at
+J36 and Pixi USB images marked `usb-configured-v2` park at
 cold boot. The boot CPU runs the USB peripheral and status display.
 A data host assigns an address and selects the CDC configuration to
 start RAM initialization, the secondary CPUs and the first calculation.
@@ -347,26 +357,31 @@ compute parked. A bus reset preserves the existing worker and its RAM.
 This feature handles startup. It does not power down a running worker
 when the host goes idle.
 
-Build the paired J36 LK and both SMP images and run offline installer checks
-from the repository root with `make -C RAM64 parked`. The J36 bootloader
+Build the paired J36 LK and all board images and run offline installer checks
+from the repository root with `make -C RAM64 release`. The J36 bootloader
 is a separate UBOOT image. The regular Diamond package stays in place.
 
 | Device | File | Destination |
 | --- | --- | --- |
-| Both J36 Ultras | `build/ram64/smp/j36-ultra/boot.img` | BOOTIMG |
-| Both J36 Ultras | `build/ram64/lk/j36-ultra/ram64-lk.img` | UBOOT |
-| Alcatel Pixi 7 | `build/ram64/smp/alcatel-pixi7/boot.img` | boot |
+| Both J36 Ultras | `build/package/ram64/boards/j36-ultra/boot.img` | BOOTIMG |
+| Both J36 Ultras | `build/package/ram64/boards/j36-ultra/ram64-lk.img` | UBOOT |
+| Alcatel Pixi 7 | `build/package/ram64/boards/alcatel-pixi7/boot.img` | boot |
 
 The J36 RAM64 LK recognizes the paired worker marker, keeps the display
 dim, and hands off to the worker's USB control endpoint after checking
 the boot image digest. The worker shows **WAITING FOR USB HOST**.
-Older workers and Diamond boot images retain the usual charge policy.
-An older LK may wait for a Power press before it hands off. Install the
-new BOOTIMG first. Verify that it can start from the existing LK before
-changing UBOOT. The boot installer never writes UBOOT. Check the LK with
+**Keep the two J36 images paired.** A RAM64 LK with a pre-parking boot
+image can show **HOLD POWER TO START** and go dark after the diamond.
+The old worker has no `PK01` marker. The matching pair resolved this in
+the reported J36 test. This does not establish long-term idle stability.
+
+For a new installation, install BOOTIMG first. Verify startup from the
+existing LK before changing UBOOT. If the matching RAM64 LK is already
+installed, only BOOTIMG needs updating. The RAM64 boot installer never
+writes UBOOT. Check the separate LK image offline with
 
 ```sh
-./flash j36-ultra lk --image build/ram64/lk/j36-ultra/ram64-lk.img --dry-run
+./flash j36-ultra lk --image build/package/ram64/boards/j36-ultra/ram64-lk.img --dry-run
 ```
 
 Only omit `--dry-run` with one stable board and the power conditions in
@@ -403,8 +418,8 @@ power, get the battery and charging path serviced first.
 
 The J36 port uses [Diamond’s MT6592 PHY sequence](../device/j36-ultra/linux/j36_mt6592_usb_phy.c)
 and the [MUSB controller layout](https://github.com/torvalds/linux/blob/master/drivers/usb/musb/musb_regs.h).
-The J36 release rechecks the RTC power hold at handoff and once per second
-(every half second on SMP). A polling fallback continues servicing power
+The J36 rechecks the RTC power hold at handoff and every half second.
+Failed transactions retry after 100 ms. A polling fallback services power
 if the hardware counter stops advancing.
 It uses the [LK power helpers](../MVII/lk/park_charge.c) to restore a lost
 hold and service an existing charger watchdog during initialization, polling
@@ -469,7 +484,7 @@ diamond to indicate the startup calculation passed. The splash flasher
 backs up the original partition before writing. Keep that backup.
 
 ```sh
-./flash alcatel-pixi7 splash --image build/ram64/flash/alcatel-pixi7/splash.img --reboot
+./flash alcatel-pixi7 splash --image build/package/ram64/boards/alcatel-pixi7/splash.img --reboot
 ```
 
 To return to the local Diamond splash, repeat the command with
@@ -493,30 +508,25 @@ run the release binaries at their physical entry in a sparse QEMU guest.
 They check the boundaries of all banks, guard reserved regions and run
 matrix operations with operands and output crossing three different gaps.
 
-## Experimental multicore images
+## Multicore startup
 
-Run `python3 RAM64/build.py --smp` from the Diamond root. This keeps
-the standard release images under `build/ram64/flash` intact.
+The J36 and Pixi boot images use SMP v2 by default. Their USB headers
+carry an `SMP2` marker. The installer checks this marker, the maximum
+core count, the reserved memory ranges and the USB parking mode before
+any device access. `build.py --smp` and `make -C RAM64 parked` remain
+aliases for the release build. The installer accepts the old `--smp`
+flag for both boards and selects exactly the same bytes either way.
 
-| Device | Maximum CPU count | Image |
-| --- | ---: | --- |
-| J36 Ultra | 8 | `build/ram64/smp/j36-ultra/boot.img` |
-| Alcatel Pixi 7 | 4 | `build/ram64/smp/alcatel-pixi7/boot.img` |
+| Board | Maximum CPU count | Managed memory |
+| --- | ---: | ---: |
+| J36 Ultra | 8 | 1,012.5 MiB |
+| Alcatel Pixi 7 | 4 | 903.625 MiB |
+| Joinet J13 | 1 | 12 MiB |
 
-Run the installer checks without opening a device.
-
-```sh
-python3 RAM64/flash.py j36-ultra --smp
-python3 RAM64/flash.py alcatel-pixi7 --smp
-```
-
-Adding `--write` selects the normal confirmed boot-partition installation
-procedure. Use one board at a time and establish stable power first.
-Keep the standard RAM64 and Diamond rollback images. Avoid a batteryless
-J36 with intermittent power loss for installation. The extra CPU load
-can increase power demand. Physical startup and sustained operation of
-these images remain unverified. The J13 stays on its existing image until
-the CPU reset sequence for that board is established.
+The J13 keeps its existing image until its secondary CPU startup sequence
+and extended memory map are verified. Keep the batteryless boards on
+stable power. More active cores can increase power demand. The current
+images still need sustained idle and load tests on the actual hardware.
 
 SMP v1 reported only CPU 0 on both J36s and the Pixi during device testing.
 That build counted acknowledgements but did not record the startup stage.

@@ -65,7 +65,7 @@ func open(url string) error {
 	}
 	for _, browser := range browsers {
 		if path, err := exec.LookPath(browser); err == nil {
-			if err := exec.Command(path, "--app="+url, "--window-size=1180,850").Start(); err == nil {
+			if err := exec.Command(path, "--app="+url, "--window-size=710,715").Start(); err == nil {
 				return nil
 			}
 		}

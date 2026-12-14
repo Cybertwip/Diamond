@@ -3,6 +3,7 @@
 PAGE = 64 * 1024
 DRAM = (0x80000000, 0xc0000000)
 INITIAL_MIB = (24, 12, 12)
+MAX_CORES = (8, 4, 1)
 POOL_START = 0x80018000 + 16512  # mailbox plus offsetof(struct worker, ram)
 
 # The J36 DRAM node and reservations come from device/j36-ultra/generate_dts.py.
@@ -30,7 +31,7 @@ RESERVED = {
 }
 
 
-def extension(board, smp=False):
+def extension(board, smp=True):
     if board not in RESERVED:
         return []
     cursor = POOL_START + (INITIAL_MIB[board-1] << 20)
@@ -51,11 +52,11 @@ def extension(board, smp=False):
     return result
 
 
-def pool_bytes(board, smp=False):
+def pool_bytes(board, smp=True):
     return (INITIAL_MIB[board-1] << 20) + sum(b-a for a,b in extension(board, smp))
 
 
-def emit(board, path, smp=False):
+def emit(board, path, smp=True):
     ranges = extension(board, smp)
     if not ranges:
         raise ValueError("missing board RAM map")

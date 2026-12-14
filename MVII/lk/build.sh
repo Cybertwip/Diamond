@@ -7,7 +7,7 @@ if [[ "${LK_RAM64:-0}" == 1 ]]; then
     if [[ "${LK_PANEL:-jd9365}" != jd9365 || "${LK_HEADLESS:-0}${LK_DISPLAY_TEST:-0}${LK_STOCK_RECOVERY:-0}" != 000 ]]; then
         echo "RAM64 LK requires the standard graphical J36 Ultra target" >&2; exit 2
     fi
-    default_out="$root/build/ram64/lk/j36-ultra"
+    default_out="$root/build/package/ram64/boards/j36-ultra"
 fi
 if [[ "${LK_STOCK_RECOVERY:-0}" == 1 || "${LK_HEADLESS:-0}" == 1 || "${LK_DISPLAY_TEST:-0}" == 1 || "${LK_PANEL:-jd9365}" != jd9365 ]]; then
     default_out="$root/build/stage/j36-ultra/diagnostics"

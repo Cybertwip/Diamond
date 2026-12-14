@@ -241,6 +241,20 @@ mod tests {
     use super::*;
     #[cfg(feature = "ram64")]
     #[test]
+    fn older_usb_image_does_not_provide_charge_parking() {
+        let image = std::fs::read("../../build/package/ram64/boards/j36-ultra/boot.img").unwrap();
+        // LK sees only the first six sectors when it selects the park policy.
+        let boot = Boot::parse(&image[..PAGE]).unwrap();
+        component(&image[PAGE..PAGE + SECTOR], b"KERNEL", boot.kernel_size).unwrap();
+        let mut prefix = image[PAGE + SECTOR..PAGE + 2 * SECTOR].to_vec();
+        let size = boot.kernel_size - SECTOR;
+        assert!(usb_park_worker(boot.cmdline, &prefix, size));
+        // Pre-parking releases had CDC1 followed immediately by mov r0, #0.
+        prefix[64..68].copy_from_slice(&0xe3a00000u32.to_le_bytes());
+        assert!(!usb_park_worker(boot.cmdline, &prefix, size));
+    }
+    #[cfg(feature = "ram64")]
+    #[test]
     fn only_a_paired_j36_selects_usb_parking() {
         let mut kernel = [0u8; 68];
         kernel[36..40].copy_from_slice(&0x016f2818u32.to_le_bytes());
@@ -315,7 +329,7 @@ mod tests {
     #[test]
     fn generated_boot_image() {
         #[cfg(feature = "ram64")]
-        let path = "../../build/ram64/smp/j36-ultra/boot.img";
+        let path = "../../build/package/ram64/boards/j36-ultra/boot.img";
         #[cfg(not(feature = "ram64"))]
         let path = "../../build/package/arm/j36-ultra/boot.img";
         let image = std::fs::read(path).unwrap();

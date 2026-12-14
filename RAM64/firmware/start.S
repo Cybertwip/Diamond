@@ -29,6 +29,9 @@ _start:
 #if BOARD == 1
     .ascii "PK01"             /* paired LK: enumerate before compute */
 #endif
+#ifdef RAM64_SMP
+    .ascii "SMP2"             /* detect a stale single-core payload before flashing */
+#endif
 #endif
 mailbox_entry:
     mov r0, #0

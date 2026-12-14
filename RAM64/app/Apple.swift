@@ -54,7 +54,6 @@ import AppKit
     }
     func start() {
         web.navigationDelegate = self
-        web.configuration.userContentController.add(self, name: "csv")
         web.configuration.userContentController.add(self, name: "discover")
         let page = Bundle.main.url(forResource: "index", withExtension: "html")!
         web.loadFileURL(page, allowingReadAccessTo: page)
@@ -66,25 +65,7 @@ import AppKit
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "discover", message.frameInfo.isMainFrame, let id = message.body as? Int {
             discover(id)
-            return
         }
-        guard message.frameInfo.isMainFrame, let csv = message.body as? String else {return}
-        #if os(iOS)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("RAM64.csv")
-        do {
-            try csv.write(to: file, atomically: true, encoding: .utf8)
-            let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-            sheet.popoverPresentationController?.sourceView = web
-            web.window?.rootViewController?.present(sheet, animated: true)
-        } catch { NSLog("Export failed %@", error.localizedDescription) }
-        #else
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "RAM64.csv"
-        if panel.runModal() == .OK, let file = panel.url {
-            do { try csv.write(to: file, atomically: true, encoding: .utf8) }
-            catch { NSApp.presentError(error) }
-        }
-        #endif
     }
 }
 
@@ -138,7 +119,7 @@ import AppKit
         for (title,key) in [("Copy","c"),("Cut","x"),("Paste","v"),("Select All","a")] {
             edit.addItem(withTitle:title,action:NSSelectorFromString(title=="Select All" ? "selectAll:" : title.lowercased()+":"),keyEquivalent:key)
         }
-        window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:820),
+        window = NSWindow(contentRect:NSRect(x:0,y:0,width:690,height:650),
                           styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
         window.title = "RAM64"
         window.minSize = NSSize(width:380,height:480)

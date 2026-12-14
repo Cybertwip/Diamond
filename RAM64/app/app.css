@@ -1,9 +1,63 @@
-.bar{gap:10px}
-#pair,.join{background:#08775c;color:white;font-weight:600;padding:9px 14px;border-radius:10px}
-#connection label,#connection input{display:block;width:100%}
-#connection input{margin:6px 0 16px;padding:12px;border:1px solid #c8d8d2;background:#fafcfb;border-radius:10px}
-#pairError{color:#a33121}
-#dismiss{font-size:18px}
-#connection{max-height:88dvh;overflow:auto}
-@media(max-width:680px){.bar .page,.bar .divider{display:none}.bar .brand{font-size:17px}.bar #mode{font-size:11px}#pair{font-size:12px;padding:8px}}
-@media(max-width:390px){.bar #mode{display:none}}
+:root {
+  color-scheme:light dark;
+  --bg:#f3f7f6; --card:#fff; --ink:#122b26; --sub:#556d68; --edge:#d9e4e0;
+  --track:#e1ebe8; --accent:#008261; --soft:#e1f6ec; --line:#00ac81;
+  font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  color:var(--ink); background:var(--bg); font-variant-numeric:tabular-nums;
+}
+@media(prefers-color-scheme:dark) {
+  :root { --bg:#0c1414; --card:#141f1e; --ink:#edf7f3; --sub:#a2b9b2; --edge:#283a36;
+          --track:#334843; --accent:#53e1b1; --soft:#15382e; --line:#46e1b3; }
+}
+* { box-sizing:border-box }
+body { margin:0; min-height:100vh; display:grid; place-items:center }
+main { width:min(100%,810px); padding:clamp(14px,4vw,32px); min-width:0 }
+header,.row,label { display:flex; align-items:center; gap:10px }
+header { margin:0 1px 22px }
+h1,h2 { margin:0; letter-spacing:-.045em; font-weight:650 }
+h1 { font-size:21px }
+h2 { font-size:16px; color:var(--ink); letter-spacing:-.02em }
+#status { display:flex; align-items:center; gap:7px; margin-left:auto; padding:6px 10px; border-radius:20px;
+          color:var(--sub); background:var(--track); font-size:12px; font-weight:550 }
+#status::before { content:""; flex:none; width:7px; height:7px; background:currentColor; border-radius:50% }
+#status.live { background:var(--soft); color:var(--accent) }
+section { background:var(--card); border:1px solid var(--edge); border-radius:20px; padding:clamp(18px,4vw,27px); margin-bottom:14px }
+.row { justify-content:space-between; color:var(--sub); font-size:13px }
+.baseline { align-items:baseline; margin:12px 0 26px }
+strong,b { color:var(--ink); font-weight:600 }
+strong { font-size:clamp(34px,7vw,44px); line-height:1.12; letter-spacing:-.05em; margin-right:3px }
+.plot { position:relative; margin:0 5px 0 32px; color:var(--line); height:clamp(100px,23vh,270px) }
+#graph { width:100%; height:100%; overflow:visible; display:block }
+path { vector-effect:non-scaling-stroke }
+.grid { stroke:var(--edge); stroke-width:1; fill:none; stroke-dasharray:4 4 }
+#dot { position:absolute; width:8px; height:8px; right:-4px; top:100%; margin-top:-4px; border-radius:50%;
+       background:currentColor; box-shadow:0 0 0 4px var(--soft) }
+.axis,#peak,.zero,footer { font-size:12px; color:var(--sub) }
+.axis { margin:13px 0 0 32px }
+#peak,.zero { position:absolute; right:calc(100% + 10px); transform:translateY(-50%) }
+#peak { top:0 }
+.zero { top:100% }
+.limits { padding-bottom:9px }
+label { font-weight:600 }
+label svg { width:19px; height:19px; stroke:var(--sub); fill:none; stroke-width:1.7; stroke-linecap:round }
+output { margin-left:auto; color:var(--accent) }
+input { display:block; width:100%; height:44px; margin:0; cursor:pointer; appearance:none; -webkit-appearance:none;
+        background:linear-gradient(to right,var(--accent) var(--fill),var(--track) var(--fill)) center/100% 5px no-repeat }
+input::-webkit-slider-thumb { appearance:none; -webkit-appearance:none; height:20px; width:20px; border-radius:50%;
+  border:3px solid var(--card); background:var(--accent); box-shadow:0 0 0 1px var(--accent),0 2px 5px #0002 }
+input::-moz-range-thumb { background:var(--accent); border:3px solid var(--card); box-shadow:0 0 0 1px var(--accent) }
+input:focus-visible { outline:2px solid var(--accent); outline-offset:1px; border-radius:5px }
+input+label { margin-top:9px }
+footer { text-align:center; padding:3px 0 }
+@media(max-height:700px) {
+  main { padding-block:14px }
+  header { margin-bottom:15px }
+  section { padding-top:18px; margin-bottom:10px }
+  .plot { height:clamp(93px,21vh,145px) }
+  .baseline { margin:8px 0 21px }
+}
+@media(max-width:370px) {
+  h1 { font-size:18px } header { gap:6px } header img { width:29px; height:29px }
+  #status { font-size:11px; padding:6px 8px }
+  .row { font-size:12px }
+}

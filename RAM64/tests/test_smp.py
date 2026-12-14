@@ -60,7 +60,7 @@ class Multicore(unittest.TestCase):
 
     def test_reservations(self):
         for board in (1, 2):
-            self.assertEqual(memory_map.pool_bytes(board) - memory_map.pool_bytes(board, True), 131072)
+            self.assertEqual(memory_map.pool_bytes(board, False) - memory_map.pool_bytes(board), 131072)
             for start, end in memory_map.extension(board, True):
                 self.assertTrue(end <= 0x8f000000 or start >= 0x8f020000)
 
