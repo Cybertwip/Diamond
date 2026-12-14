@@ -12,12 +12,19 @@ USB Debug is not remembered after disconnect or reboot.
 
 ## Transferring files in PC Mode
 
+On an ext4 card, the tablet stores **DIAMOND** in `storage/share.img`.
+The first mount allocates half the available space for this partitioned
+FAT32 disk. Existing images are reused. Private profiles stay on ext4.
+The tablet leaves other files on the card in place. It does not copy them
+into the public disk or reformat the card. A native FAT or exFAT card is
+shared directly, including all files on the selected volume.
+
 Close open and parked apps and exit USB Debug. Select **Settings → USB Mode
-→ PC Mode**. Tap PC Mode again to confirm. The tablet unmounts the selected
-SD volume locally and gives the computer exclusive access to it. **Only
-connect a trusted computer. It can read and change private app data as well
-as public files.** The card keeps its existing filesystem and label. If the
-computer cannot read ext4, cancel any request to format or initialize it.
+→ PC Mode** and tap PC Mode again to confirm. On macOS, open **DIAMOND**
+in Finder. If macOS says the disk is unreadable, choose **Eject** and
+leave the card unmodified. While the computer owns the disk, **Storage**
+can browse the FAT32 image read-only. Changes may appear after the host
+flushes the transfer. Eject before launching apps or playing media.
 
 Copy files to the card. Create any missing folders. Keep each Windows app
 with its companion files. For example, the card could contain
@@ -43,7 +50,7 @@ Android and Windows need a writable ext4 SD card for installed apps and
 private data. The launchers read the public folders without changing them.
 A portable app needs its folder every time it runs. Installed Windows apps
 in standard Program Files folders can run after you remove the MSI.
-**Media** indexes music and videos across the card, skipping hidden folders.
+**Media** indexes music and videos in DIAMOND, skipping hidden folders.
 
 ## Debug connection
 
@@ -69,13 +76,18 @@ Android SD environment; it does not launch the app. Windows apps require
 the optional trusted ARMhf Box86/i386 Wine app payload and a separate
 ext4 SD profile. Neither guest runtime changes device/bootloader support.
 
+On a normal boot, **Charge Only** keeps an idle serial interface for USB
+power negotiation. There is no console reader or debug service in this
+mode. With USB Debug enabled, `./diamond-debug power` reports the active
+charger policy, voltage and USB allowance. Battery current is not measured.
+
 Use `./diamond-debug status` to check the mounted SD volume and
 `./diamond-debug services` to see service startup results. The paired
 `modem`, `wifi`, `audio`, `storage` and `gamepad` commands read the respective
 health, regulatory, audio, storage and USB controller reports when present.
 These reports require the updated device bridge.
 
-In **Storage**, **DIAMOND** represents the mounted SD volume. The device
+In **Storage**, **DIAMOND** represents the public SD library. The device
 can use an unpartitioned card or an existing partition. It never reformats
 the card. FAT and exFAT are read-only on the tablet. External USB drives
 appear only when mounted on a host-capable port. The Pixi 7 port currently

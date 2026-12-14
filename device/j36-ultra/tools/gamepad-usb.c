@@ -333,7 +333,7 @@ int main(int argc,char **argv) {
        directory("strings/0x409")||attr("strings/0x409/manufacturer","Diamond")||
        attr("strings/0x409/product",touch?(gip?"Diamond Touch GIP Gamepad":"Diamond Touch Gamepad"):(gip?"Virtua J36 GIP Gamepad":"Virtua J36 Gamepad"))||
        attr("strings/0x409/serialnumber",argv[3])||directory("configs/c.1")||
-       attr("configs/c.1/MaxPower","100")||directory(fn))goto done;
+       attr("configs/c.1/MaxPower",touch?"500":"100")||directory(fn))goto done;
     if(gip){
         if(directory(FFS_PARENT)||directory(FFS)||mount("gip",FFS,"functionfs",MS_NOSUID|MS_NODEV,NULL)||
            (control=open(FFS "/ep0",O_RDWR|O_NONBLOCK|O_CLOEXEC))<0||functionfs(control)||

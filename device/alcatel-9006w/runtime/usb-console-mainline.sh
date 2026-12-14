@@ -260,7 +260,7 @@ if [ "$mode" = configure ]; then exit 0; fi
 # allocated so the separate Debug function cannot turn into that console.
 if [ "$mode" = owner ]; then
     if [ "$SYSFS" = /sys ] && [ -x /sbin/diamond-usb-mode ]; then
-        debug_policy=none
+        debug_policy=owner
         [ ! -f /etc/diamond-application-runtime ] || debug_policy=debug
         exec /bin/sh /sbin/diamond-usb-mode "$SELECTED_UDC" "$debug_policy" >>/run/diagnostics/usb-mode.log 2>&1
     fi

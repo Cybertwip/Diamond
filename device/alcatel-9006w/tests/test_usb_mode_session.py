@@ -22,7 +22,7 @@ class UsbModeSession(unittest.TestCase):
         self.gadget = sys / "kernel/config/usb_gadget"
         self.pad = self.gadget / "diamond-pad"
         self.pc = self.gadget / "diamond-pc"
-        self.image = Path("/dev/mmcblk1p1")
+        self.image = Path("/storage/.diamond-card/storage/share.img")
         (self.run / "diamond-sd-ready").write_text("mmcblk1p1 ext4 7\n")
         self.lun = self.pc / "functions/mass_storage.share/lun.0"
         self.acm = self.gadget / "diamond-9006w"
@@ -101,13 +101,13 @@ esac
         self.fixture = fixture
         self.diag = root / "supervisor.log"
 
-    def start(self, link="configured", power="1"):
+    def start(self, link="configured", power="1", policy="owner"):
         if link is not None:
             self.link.write_text(link + "\n")
         self.power.write_text(power + "\n")
         diagnostic = self.diag.open("w+")
         self.addCleanup(diagnostic.close)
-        self.child = subprocess.Popen(["sh", str(self.fixture), "fixture-udc"], stderr=diagnostic,
+        self.child = subprocess.Popen(["sh", str(self.fixture), "fixture-udc", policy], stderr=diagnostic,
                                       stdout=diagnostic, start_new_session=True)
         self.addCleanup(self.stop)
         if link == "configured" and power == "1":
@@ -182,6 +182,21 @@ esac
         self.assertFalse(self.pc.exists())
         self.assertFalse((self.run / "diamond-sd-export").exists())
 
+    def test_host_eject_releases_disk_and_restores_power_negotiation(self):
+        self.start()
+        self.request("1 pc")
+        self.wait_for("diamond-usb-mode-state", "pc")
+        (self.lun / "file").write_text("\n")
+        self.wait_for("diamond-usb-mode-state", "standard")
+        self.assertFalse(self.pc.exists())
+        self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
+
+    def test_charge_only_disconnects_explicit_recovery_console(self):
+        self.start(policy="none")
+        self.request("1 charge")
+        self.wait_for("diamond-usb-mode-state", "charge")
+        self.assertEqual("", (self.acm / "UDC").read_text().strip())
+
     def test_pc_missing_card_restores_acm(self):
         (self.run / "diamond-sd-ready").unlink()
         self.start()
@@ -218,7 +233,7 @@ esac
                 time.sleep(0.12)
                 self.assertEqual("1", self.lines("diamond-usb-attachment"))
                 self.assertEqual(mode, self.lines("diamond-usb-mode-state"))
-                self.assertEqual("", (self.acm / "UDC").read_text().strip())
+                self.assertEqual("fixture-udc" if mode == "charge" else "", (self.acm / "UDC").read_text().strip())
                 if mode == "pc":
                     self.assertEqual(str(self.image), (self.lun / "file").read_text().strip())
                 else:
@@ -228,7 +243,7 @@ esac
         self.start()
         self.request("1 charge")
         self.wait_for("diamond-usb-mode-state", "charge")
-        self.assertEqual("", (self.acm / "UDC").read_text().strip())
+        self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
         self.request("2 gip")
         self.wait_for("diamond-usb-mode-request", "")
         self.assertEqual("charge", self.lines("diamond-usb-mode-state"))

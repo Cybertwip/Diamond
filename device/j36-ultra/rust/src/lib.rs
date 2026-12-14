@@ -14,6 +14,7 @@ pub mod neogeo;
 pub mod game_install;
 pub mod usb;
 pub mod virtua;
+pub mod share_disk;
 
 pub const USB_HOST_STATUS: &str = "/usb-host-status";
 pub const USB_PC_STATUS: &str = "/usb-pc-status";

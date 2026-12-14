@@ -8,18 +8,41 @@ use std::{
     thread,
 };
 
+const EXPORTED: &str = "/run/diamond-sd-browsing";
+const IMAGE: &str = "/storage/.diamond-card/storage/share.img";
+
+pub(super) fn exported_entries(dir: &Path, hidden: bool) -> std::io::Result<Vec<(PathBuf, bool)>> {
+    if !Path::new(EXPORTED).is_file() {
+        return Err(std::io::ErrorKind::NotConnected.into());
+    }
+    diamond_j36::virtua::library_entries(
+        Path::new(IMAGE),
+        dir,
+        Path::new(SD_CARD),
+        Some(hidden),
+        None,
+    )
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Volumes {
     pub card: Option<String>,
+    pub unavailable: bool,
     pub usb: Vec<(PathBuf, String)>,
 }
 
 impl Volumes {
     pub fn read(pc: bool) -> Self {
         let mut result = Self::default();
+        result.unavailable = Path::new("/run/diamond-sd-library-error").is_file();
         // Only the card service publishes these markers. A leftover mount
         // directory, internal media and USB gadget endpoints are not drives.
-        if !pc && !Path::new("/run/diamond-sd-export").exists() {
+        if pc {
+            if let (Ok(key), Ok(meta)) = (super::bounded_text(EXPORTED, 1024), fs::metadata(IMAGE))
+            {
+                result.card = Some(format!("{key} {} {}", meta.mtime(), meta.mtime_nsec()));
+            }
+        } else if !Path::new("/run/diamond-sd-export").exists() {
             result.card = super::bounded_text(SD_READY, 128)
                 .ok()
                 .filter(|_| Path::new(SD_CARD).is_dir());
@@ -100,7 +123,7 @@ pub(super) struct Scan {
     _lifetime: Arc<()>,
 }
 
-pub(super) fn scan() -> Scan {
+pub(super) fn scan(exported: bool) -> Scan {
     let (tx, rx) = mpsc::channel();
     let lifetime = Arc::new(());
     let live = Arc::downgrade(&lifetime);
@@ -113,13 +136,28 @@ pub(super) fn scan() -> Scan {
         let mut pending = vec![root.to_owned()];
         let mut budget = 100_000;
         'scan: while let Some(dir) = pending.pop() {
-            if live.strong_count() == 0 || !Path::new(SD_READY).is_file() {
+            if live.strong_count() == 0 {
                 return;
             }
-            let Ok(entries) = fs::read_dir(dir) else {
-                continue;
+            let entries: Box<dyn Iterator<Item = (PathBuf, bool)>> = if exported {
+                let Ok(rows) = exported_entries(&dir, false) else {
+                    continue;
+                };
+                Box::new(rows.into_iter())
+            } else {
+                if !Path::new(SD_READY).is_file() {
+                    return;
+                }
+                let Ok(rows) = fs::read_dir(dir) else {
+                    continue;
+                };
+                Box::new(rows.flatten().filter_map(|entry| {
+                    let info = entry.metadata().ok()?;
+                    (info.dev() == metadata.dev() && (info.is_dir() || info.is_file()))
+                        .then(|| (entry.path(), info.is_dir()))
+                }))
             };
-            for entry in entries.flatten() {
+            for (path, directory) in entries {
                 if live.strong_count() == 0 {
                     return;
                 }
@@ -127,19 +165,16 @@ pub(super) fn scan() -> Scan {
                     break 'scan;
                 }
                 budget -= 1;
-                let path = entry.path();
-                if entry.file_name().as_encoded_bytes().starts_with(b".")
+                if path
+                    .file_name()
+                    .is_none_or(|n| n.as_encoded_bytes().starts_with(b"."))
                     || diamond_j36::library::private_path(&path)
                 {
                     continue;
                 }
-                let Ok(info) = entry.metadata() else { continue };
-                if info.dev() != metadata.dev() || info.is_symlink() {
-                    continue;
-                }
-                if info.is_dir() && path.components().count() < 24 {
+                if directory && path.components().count() < 24 {
                     pending.push(path);
-                } else if info.is_file() && category(&path).is_some() {
+                } else if !directory && category(&path).is_some() {
                     let name = path
                         .file_stem()
                         .unwrap_or_default()

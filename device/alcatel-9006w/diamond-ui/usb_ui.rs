@@ -171,10 +171,10 @@ impl UsbUi {
             }
         }
         if let Some(selected)=self.selected {
-            let hint=if self.confirm_card {"PC CAN READ AND WRITE ALL CARD DATA"}
+            let hint=if self.confirm_card {"PC CAN READ AND WRITE DIAMOND"}
                 else if self.settings&&self.mode=="pc" {"EXIT PC MODE AFTER EJECT"}
                 else if self.settings&&self.mode=="debug" {"EXIT DEBUG"}else{"TAP MODE"};
-            let title=if self.confirm_card {"TAP PC MODE TO SHARE SD"}
+            let title=if self.confirm_card {"TAP PC MODE TO SHARE"}
                 else if self.settings {"USB SETTINGS"}else{"USB CONNECTED"};
             view::usb_mode_prompt_rows(screen,selected,hint,title,self.settings&&self.debug_available);
             let rect=view::usb_prompt_layout_rows(w,h,self.mode_count());

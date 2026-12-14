@@ -377,6 +377,41 @@ static bool audio_arguments(int argc, char **argv) {
     return value <= 84; // Verified 0 dB ceiling, also checked by audio.py.
 }
 #define SD_PREFIX "/storage/SD/"
+// Accept the partition loop only when it belongs to the managed SD image.
+// Ordinary loops include the verified applications disk and must stay private.
+static bool public_sd_loop(dev_t dev) {
+    if (major(dev)!=7 || access("/run/diamond-sd-ready",F_OK)) return false;
+    char path[128], backing[PATH_MAX];
+    snprintf(path,sizeof path,"/sys/dev/block/7:%u/loop/backing_file",minor(dev));
+    FILE *file=fopen(path,"r");
+    if (!file) return false;
+    bool valid=fgets(backing,sizeof backing,file) &&
+        !strcmp(backing,"/storage/.diamond-card/storage/share.img\n");
+    fclose(file);
+    struct stat image;
+    return valid && !lstat("/storage/.diamond-card/storage/share.img",&image) &&
+        S_ISREG(image.st_mode) && diamond_sd_device(image.st_dev);
+}
+
+static int bind_public_library(bool android, bool windows) {
+    int root=open("/storage/SD",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (root<0) return 0;
+    struct stat st;
+    int result=0;
+    if (!fstat(root,&st) && public_sd_loop(st.st_dev)) {
+        if (books_app()) {
+            diamond_bind_directory(root,"books",RUNTIME "/tmp/books-share",false,false);
+        } else if (android || windows) {
+            const char *target=android ? RUNTIME "/tmp/DIAMOND/android" : RUNTIME "/tmp/DIAMOND/windows";
+            if (new_directory(RUNTIME "/tmp/DIAMOND",0755,0)) result=-1;
+            else if (diamond_bind_directory(root,android?"android":"windows",target,false,false) && windows)
+                result=mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL);
+        }
+    }
+    close(root);
+    return result;
+}
+
 static int select_sd_media(const char *path) {
     char copy[PATH_MAX];
     if (strlen(path) >= sizeof copy || access("/run/diamond-sd-ready", F_OK)) return -1;
@@ -399,7 +434,8 @@ static int select_sd_media(const char *path) {
         fd = next;
         if (!rest) {
             struct stat st;
-            if (strlen(part) > NAME_MAX || fstat(fd, &st) || !S_ISREG(st.st_mode) || !diamond_sd_device(st.st_dev)) {
+            if (strlen(part) > NAME_MAX || fstat(fd, &st) || !S_ISREG(st.st_mode) ||
+                (!diamond_sd_device(st.st_dev) && !public_sd_loop(st.st_dev))) {
                 close(fd); errno = EINVAL; return -1;
             }
             strcpy(selected_name, part);
@@ -496,10 +532,12 @@ static int shared_runtime(bool service) {
     if (!service) {
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false)) return -1;
         if ((android || windows) && new_directory(RUNTIME "/tmp/SD", 0755, 0)) return -1;
+        if ((android || windows || books_app()) && bind_public_library(android,windows)) return -1;
     }
     // A long-running service namespace must not keep the card mounted after
     // the volume manager has unmounted it for PC mode.
     if (service && umount2("/storage/SD", MNT_DETACH) && errno!=EINVAL && errno!=ENOENT) return -1;
+    if (service && umount2("/storage/.diamond-card", MNT_DETACH) && errno!=EINVAL && errno!=ENOENT) return -1;
     if (((service || (!debug_id && !camera_app() && !neogeo_app() && !books_app())) && (bind_mount("/run",RUNTIME "/run",false) || bind_mount("/sys",RUNTIME "/sys",true))) ||
         mount("proc", RUNTIME "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) return -1;
     if (service) {

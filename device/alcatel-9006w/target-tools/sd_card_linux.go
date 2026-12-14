@@ -4,14 +4,20 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
 const sdRoot = "/storage/SD"
+const privateRoot = "/storage/.diamond-card"
+const shareImage = privateRoot + "/storage/share.img"
+const libraryError = "/run/diamond-sd-library-error"
+const browsing = "/run/diamond-sd-browsing"
 const sdReady = "/run/diamond-sd-ready"
 const usbVolumes = "/run/diamond-usb-volumes"
 const pcLUN = "/sys/kernel/config/usb_gadget/diamond-pc/functions/mass_storage.share/lun.0/file"
@@ -58,7 +64,11 @@ func mountVolume(name, root string, card bool) (string, error) {
 		} else if !card {
 			opts = "noload"
 		}
-		if err := syscall.Mount(dev, root, fs, flags, opts); err == nil {
+		target := root
+		if card && fs == "ext4" {
+			target = privateRoot
+		}
+		if err := syscall.Mount(dev, target, fs, flags, opts); err == nil {
 			return fs, nil
 		}
 	}
@@ -164,12 +174,80 @@ func (active usbMounts) update(found map[string]string) {
 	}
 }
 
+// Wait for AUTOCLEAR. A successful unmount alone does not prove that
+// another namespace released its reference to the FAT filesystem.
+func waitShareIdle() error {
+	for attempt := 0; attempt < 12; attempt++ {
+		devices, err := os.ReadDir("/sys/class/block")
+		if err != nil {
+			return err
+		}
+		idle := true
+		for _, device := range devices {
+			if !strings.HasPrefix(device.Name(), "loop") {
+				continue
+			}
+			data, err := os.ReadFile("/sys/class/block/" + device.Name() + "/loop/backing_file")
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			if strings.TrimSpace(string(data)) == shareImage {
+				idle = false
+				break
+			}
+		}
+		if idle {
+			return nil
+		}
+		time.Sleep(75 * time.Millisecond)
+	}
+	return syscall.EBUSY
+}
+
+func (m *serviceManager) mountLibrary() error {
+	if err := waitShareIdle(); err != nil {
+		return err
+	}
+	var space syscall.Statfs_t
+	if err := syscall.Statfs(privateRoot, &space); err != nil {
+		return err
+	}
+	// As on J36, allocate half of available space only when creating the
+	// disk. Reuse an existing library at its original size.
+	sectors := min(uint64(space.Bavail)*uint64(space.Bsize)/1024, uint64(0xffffffff))
+	cmd := exec.CommandContext(m.ctx, "/opt/diamond/bin/dashboard", "--mount-sd-library", strconv.FormatUint(sectors*512, 10))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("DIAMOND library: %w %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func validateShare() error {
+	var card, dir, file syscall.Stat_t
+	if syscall.Lstat(privateRoot, &card) != nil || syscall.Lstat(privateRoot+"/storage", &dir) != nil ||
+		syscall.Lstat(shareImage, &file) != nil || dir.Mode&syscall.S_IFMT != syscall.S_IFDIR ||
+		file.Mode&syscall.S_IFMT != syscall.S_IFREG || file.Nlink != 1 || file.Dev != card.Dev || dir.Dev != card.Dev ||
+		file.Size < 36<<20 || file.Blocks*512 < file.Size {
+		return syscall.EINVAL
+	}
+	return waitShareIdle()
+}
+
 func (m *serviceManager) watchCard() {
 	if err := os.Mkdir(sdRoot, 0700); err != nil {
 		m.state("sd-card", err.Error())
 		return
 	}
 	defer os.Remove(sdRoot)
+	if err := os.Mkdir(privateRoot, 0700); err != nil {
+		m.state("sd-card", err.Error())
+		return
+	}
+	defer os.Remove(privateRoot)
+	os.Remove(browsing)
+	defer os.Remove(browsing)
+	os.Remove(libraryError)
+	defer os.Remove(libraryError)
 	os.Remove(sdReady)
 	os.Remove(pcReady)
 	os.Remove(usbVolumes)
@@ -182,7 +260,8 @@ func (m *serviceManager) watchCard() {
 	}
 	defer lock.Close()
 	var previous, mounted, exported string
-	drop := func(flags int) bool {
+	privateMounted := false
+	unmountPublic := func(flags int) bool {
 		if mounted == "" {
 			return true
 		}
@@ -195,9 +274,22 @@ func (m *serviceManager) watchCard() {
 		previous = ""
 		return true
 	}
+	drop := func(flags int) bool {
+		if !unmountPublic(flags) {
+			return false
+		}
+		if privateMounted {
+			if err := syscall.Unmount(privateRoot, flags); err != nil {
+				m.state("sd-card", err.Error())
+				return false
+			}
+			privateMounted = false
+		}
+		return true
+	}
 	defer drop(syscall.MNT_DETACH)
-	// While a LUN exists, exclude app namespaces and never mount the card
-	// locally. Only a normal, non-lazy unmount may precede a writable export.
+	// While a LUN exists, exclude app namespaces and never mount the public
+	// volume locally. Keep its private backing filesystem mounted.
 	export := func(key string) error {
 		if mounted == "" || previous != key {
 			return syscall.ENODEV
@@ -209,7 +301,7 @@ func (m *serviceManager) watchCard() {
 		}
 		// The dashboard polls the export request every 500 ms. Give an
 		// in-progress media scan time to release its directory handle.
-		for attempt := 0; !drop(0); attempt++ {
+		for attempt := 0; !unmountPublic(0); attempt++ {
 			if attempt >= 4 {
 				return syscall.EBUSY
 			}
@@ -218,17 +310,31 @@ func (m *serviceManager) watchCard() {
 				return err
 			}
 		}
-		// A bind retained by a different namespace also holds the filesystem.
-		fd, err := syscall.Open(dev, syscall.O_EXCL|syscall.O_RDWR|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
-		if err != nil {
-			return err
+		// The private ext4 filesystem is never a USB backing device.
+		// Native FAT/exFAT cards already have a host-readable volume.
+		if privateMounted {
+			if err := validateShare(); err != nil {
+				return err
+			}
+			dev = shareImage
+		} else {
+			fd, err := syscall.Open(dev, syscall.O_EXCL|syscall.O_RDWR|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
+			if err != nil {
+				return err
+			}
+			syscall.Close(fd)
 		}
-		syscall.Close(fd)
 		seq, volumes := sdVolumes("/sys/class/block")
 		if key != seq+":"+strings.Join(volumes, ",") {
 			return syscall.ENODEV
 		}
-		return os.WriteFile(pcLUN, []byte(dev+"\n"), 0600)
+		if err := os.WriteFile(pcLUN, []byte(dev+"\n"), 0600); err != nil {
+			return err
+		}
+		if privateMounted {
+			return volumeStatus(browsing, key)
+		}
+		return nil
 	}
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
@@ -244,10 +350,12 @@ func (m *serviceManager) watchCard() {
 		_, lunErr := os.Stat(pcLUN)
 		if exported != "" {
 			if os.IsNotExist(lunErr) {
+				os.Remove(browsing)
 				os.Remove(pcReady)
 				syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 				exported = ""
 			} else if key != exported {
+				os.Remove(browsing)
 				os.Remove(pcReady)
 			}
 		} else if lunErr == nil && len(request) > 0 {
@@ -263,6 +371,7 @@ func (m *serviceManager) watchCard() {
 			}
 		} else if os.IsNotExist(lunErr) && key != previous && drop(syscall.MNT_DETACH) {
 			previous = key
+			os.Remove(libraryError)
 			status := "absent"
 			for _, name := range volumes {
 				fs, err := mountVolume(name, sdRoot, true)
@@ -274,6 +383,14 @@ func (m *serviceManager) watchCard() {
 				if err != nil {
 					status = "no supported filesystem on SD card"
 					continue
+				}
+				if fs == "ext4" {
+					privateMounted = true
+					if err := m.mountLibrary(); err != nil {
+						volumeStatus(libraryError, err.Error())
+						status = err.Error()
+						break
+					}
 				}
 				mounted = name
 				status = name + " " + fs

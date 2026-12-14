@@ -41,6 +41,16 @@ case "$UDC" in ''|*[!a-zA-Z0-9_.:-]*) exit 2;; esac
 LINK=/sys/class/udc/$UDC/state
 
 publish() { printf '%s\n' "$2" >"$1.tmp" && "$BB" mv "$1.tmp" "$1"; }
+# USB Debug changes the very configuration being diagnosed. Retain the
+# latest non-debug policy so switching to Debug doesn't hide a lost budget.
+sample_power() {
+    [ -n "$MODE" ] && [ "$MODE" != debug ] && [ "$online" = 1 ] || return 0
+    battery=/sys/class/power_supply/pm8916-battery
+    [ -r "$battery/device/charging_policy" ] || return 0
+    IFS= read -r policy <"$battery/device/charging_policy" || return 0
+    IFS= read -r status <"$battery/status" || return 0
+    publish "$RUN/diamond-previous-power" "mode=$MODE battery=$status $policy"
+}
 error() { printf '[usb-mode] %s\n' "$*" >&2; publish "$ERROR" "$*"; }
 attr() { printf '%s\n' "$2" >"$1"; }
 # The card service owns mount/unmount, validates the block device and
@@ -146,7 +156,7 @@ recover_pad() {
 # This board's ChipIdea port is peripheral-only. PM8916 reports incoming
 # power, while only a configured UDC proves a host selected a configuration.
 # Keep the discovery ACM bound for a late host. Selecting Charge Only
-# explicitly unbinds ACM and preserves the session until a real unplug.
+# explicitly keeps the host's power negotiation on normal console-free boots.
 automatic_mode() {
     if [ "$POWERED" = 0 ] && [ "$online" = 0 ]; then
         idle=standard
@@ -210,6 +220,19 @@ switch_mode() {
     case "$requested" in standard|charge|pc|gip|hid|debug) ;; *) return 1;; esac
     if [ "$requested" = standard ]; then standard; return; fi
     [ "$ATTACHED" = 1 ] || return 1
+    # Unbinding all functions withdraws the host's current allowance. On
+    # normal boots ttyGS0 has no reader, shell, storage or debug protocol.
+    # Keep that discovery configuration for power, including after PC mode.
+    # Recovery boots with a real console must still disconnect it.
+    if [ "$requested" = charge ] && [ "$DEBUG_ALLOWED" != none ]; then
+        stop_debug && stop_pad && stop_pc || return 1
+        current=$("$BB" cat "$ACM/UDC" 2>/dev/null) || return 1
+        [ "$current" = "$UDC" ] || { [ -z "$current" ] && disconnect_interval && attr "$ACM/UDC" "$UDC"; } || return 1
+        MODE=charge
+        PAD_RECOVERIES=0
+        publish "$STATE" "$MODE"
+        return
+    fi
     stop_debug && stop_pad && stop_pc && unbind_acm || return 1
     [ "$requested" = charge ] || disconnect_interval || return 1
     case "$requested" in
@@ -237,8 +260,14 @@ trap 'shutdown_modes; exit 0' INT TERM HUP
 "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$ERROR" "$STATE"
 last=unknown
 stable=0
+sample_in=0
 while [ ! -e "$RUN/diamond-shutdown" ]; do
     online=$(power_state)
+    if [ "$sample_in" = 0 ]; then
+        sample_power
+        sample_in=8
+    fi
+    sample_in=$((sample_in-1))
     # A short unplug can retain PMIC power through the debounce interval.
     # A disconnected discovery controller plus absent VBUS can immediately
     # retire the menu. Active storage and gamepad still use the full delay.
@@ -316,6 +345,7 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
         # Manual Charge Only keeps its token even with the UDC unbound.
         if [ "$ATTACHED" = 1 ] && [ "$request_token" = "$TOKEN" ] &&
            [ "$online" = 1 ] && { [ "$MODE" != standard ] || { [ "$link" = configured ] || [ "$link" = suspended ]; }; }; then
+            sample_power
             if ! switch_mode "$requested"; then
                 if [ "$requested" = pc ]; then
                     error "PC mode needs an SD card. Close open apps and retry."
@@ -326,9 +356,15 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
             fi
         fi
     fi
-    if [ "$MODE" = pc ] && [ "$("$BB" cat "$EXPORTED" 2>/dev/null || :)" != "$TOKEN" ]; then
-        error "SD card removed during PC mode"
-        standard || error "USB storage cleanup incomplete"
+    if [ "$MODE" = pc ]; then
+        if [ "$("$BB" cat "$EXPORTED" 2>/dev/null || :)" != "$TOKEN" ]; then
+            error "SD card removed during PC mode"
+            standard || error "USB storage cleanup incomplete"
+        elif medium=$("$BB" cat "$PC/functions/mass_storage.share/lun.0/file" 2>/dev/null) && [ -z "$medium" ]; then
+            # Host ejected the LUN. Restore the library and power negotiation
+            # even when the cable remains attached.
+            standard || error "USB storage cleanup incomplete"
+        fi
     fi
     # Avoid overflowing the shell counter on an indefinitely attached cable.
     [ "$stable" -lt 9 ] || stable=9

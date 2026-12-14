@@ -21,6 +21,8 @@ mod touch_policy;
 mod volume_control;
 mod usb_ui;
 mod volumes;
+#[cfg(target_os="linux")]
+mod sd_library;
 use volumes::Category;
 mod debug_usb;
 mod xbox_touch;
@@ -40,7 +42,7 @@ use std::{cell::RefCell, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Stdio},
     sync::mpsc, thread, time::{Duration, Instant}};
 
-const UI_REVISION: &str = "r22.3.52-sd-libraries";
+const UI_REVISION: &str = "r22.3.53-shared-sd";
 const J13: bool = cfg!(feature = "joinet-j13");
 const VIRTUAL: bool = cfg!(feature = "diamond-virtual");
 const GALAXY: bool = cfg!(feature = "samsung-galaxy");
@@ -669,12 +671,24 @@ impl App {
             }
             Page::Files(FileKind::Media)=>{
                 self.files_scroll=0;
-                if self.volumes.card.is_some(){self.media_scan=Some(volumes::scan());}
+                if self.volumes.card.is_some(){self.media_scan=Some(volumes::scan(self.usb.mode=="pc"));}
                 return;
             }
             _=>PathBuf::from(FILE_ROOT),
         };
         if !self.file_directory.starts_with(&root)||diamond_j36::library::private_path(&self.file_directory) {self.notice("File location unavailable");return;}
+        if root==Path::new(SD_CARD) && self.usb.mode=="pc" {
+            match volumes::exported_entries(&self.file_directory,self.show_hidden) {
+                Ok(entries)=>{
+                    self.files=entries.into_iter().take(2048).filter(|(path,_)|!diamond_j36::library::private_path(path))
+                        .map(|(path,directory)|FileEntry{name:path.file_name().unwrap_or_default().to_string_lossy().chars()
+                            .filter(|c|!c.is_control()).take(128).collect(),path,directory}).collect();
+                    self.files.sort_by(|a,b|b.directory.cmp(&a.directory).then_with(||a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+                }
+                Err(_)=>self.notice("DIAMOND is updating. Reopen this folder after the transfer."),
+            }
+            return;
+        }
         let canonical_root=match root.canonicalize(){Ok(path)=>path,Err(error)=>{self.notice(format!("Device files unavailable: {error}"));return;}};
         match fs::read_dir(&self.file_directory) {
             Ok(entries) => {
@@ -1417,6 +1431,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 else if kind==FileKind::Storage {app.file_directory.strip_prefix("/storage").unwrap_or(&app.file_directory).display().to_string()}
                 else if location.as_os_str().is_empty(){"Game library".into()}else{format!("Games / {}",location.display())};
             let empty=match kind {
+                FileKind::Storage|FileKind::Media if app.volumes.unavailable=>"DIAMOND UNAVAILABLE - CHECK SD SPACE AND LIBRARY",
                 FileKind::Media if app.media_scan.is_some()=>"SCANNING DIAMOND",
                 FileKind::Media if app.volumes.card.is_none()=>"INSERT SD CARD TO VIEW MEDIA",
                 FileKind::Media if app.media_filter==Category::Music=>"NO MUSIC ON DIAMOND",
@@ -1998,6 +2013,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             let archive=entry.archive_row(kind);
             if diamond_j36::library::private_path(&path){app.notice("File location unavailable");return Ok(());}
             if entry.directory{app.file_directory=path;app.files_scroll=0;app.refresh_files();}
+            else if app.usb.mode=="pc" && path.starts_with(SD_CARD){app.notice("Eject DIAMOND on the computer to open files.");}
             else if app.volumes.usb.iter().any(|(root,_)|path.starts_with(root)){app.notice("USB storage is read-only.");}
             else if path.starts_with(SD_CARD)&&archive.is_some(){app.notice("Archive extraction is unavailable on removable storage.");}
             else if archive==Some(view::ArchiveRow::Extract)&&!entry.zipped_game() {
@@ -2730,6 +2746,10 @@ fn run_live(options: Options) -> io::Result<()> {
 
 pub fn run() -> io::Result<()> {
     let args=std::env::args().skip(1).collect::<Vec<_>>();
+    #[cfg(target_os="linux")]
+    if args.len()==2 && args[0]=="--mount-sd-library" {
+        return sd_library::mount_library(args[1].parse().map_err(|_|invalid("invalid SD capacity"))?);
+    }
     let Some(options)=options(&args)? else {return Ok(());};
     if let Some(path)=options.preview.clone() {preview(options,&path)}
     else if options.boot_splash {boot_animation::run(options.rotation.unwrap_or(DEFAULT_ROTATION))} else {run_live(options)}

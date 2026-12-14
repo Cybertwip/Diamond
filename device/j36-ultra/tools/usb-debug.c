@@ -54,7 +54,7 @@ static int log_tail(const char *path)
 
 static void field(FILE *out, const char *label, const char *path)
 {
-    char value[256];
+    char value[512];
     FILE *file = fopen(path, "r");
     if (file && fgets(value, sizeof value, file)) {
         value[strcspn(value, "\r\n")] = 0;
@@ -136,6 +136,7 @@ static int snapshot(const char *command, int app_storage)
 #ifdef DIAMOND_DEBUG_PIXI7
         field(out, "Storage", "/run/diamond-storage-kind");
         field(out, "SD card", "/run/diamond-sd-ready");
+        field(out, "SD library error", "/run/diamond-sd-library-error");
 #else
         FILE *cmdline = fopen("/proc/cmdline", "r");
         char option[256];
@@ -189,6 +190,9 @@ static int snapshot(const char *command, int app_storage)
 #ifdef DIAMOND_DEBUG_PIXI7
         field(out, "Battery (%)", "/sys/class/power_supply/pm8916-battery/capacity");
         field(out, "Battery status", "/sys/class/power_supply/pm8916-battery/status");
+        field(out, "Battery (uV)", "/sys/class/power_supply/pm8916-battery/voltage_now");
+        field(out, "Charging policy", "/sys/class/power_supply/pm8916-battery/device/charging_policy");
+        field(out, "Last non-debug power", "/run/diamond-previous-power");
         field(out, "USB online", "/sys/class/power_supply/pm8916-usb/online");
 #else
         field(out, "Battery (%)", "/sys/class/power_supply/battery/capacity");

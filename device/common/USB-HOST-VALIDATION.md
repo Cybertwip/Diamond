@@ -4,7 +4,9 @@ On the J36 Ultra and Alcatel Pixi 7, incoming USB power without a configured
 host shows **Charge Only**. A wall adapter should never open the mode menu.
 The discovery gadget stays available so a computer can finish enumerating
 later. Once configured, the computer gets one prompt for that connection.
-Selecting **Charge Only** manually releases the data gadget for the session.
+On Pixi, manual **Charge Only** leaves the idle discovery interface bound
+so the host can maintain its USB power allowance. Explicit diagnostic boots
+still disconnect the console. J36 disconnects its data gadget.
 
 On Pixi, the powered controller starts with a 100 mA budget, which the
 PM8916 policy rounds down to a 90 mA setting if battery checks pass. USB
@@ -47,11 +49,14 @@ and check that supplying power leaves the accessory usable without a popup.
    appears and dismissal leaves Standard untouched. On J36, use an app card
    containing the gamepad helper.
 2. In PC Mode, copy and read back a disposable test file on the J36 public
-   volume or a disposable FAT SD card on Pixi. Confirm the second tap on Pixi. Suspend/resume Windows or let the port idle, keeping the cable in
+   volume or the DIAMOND FAT32 image on an ext4 SD card on Pixi. On Pixi,
+   confirm the second tap and check that Storage can list the same files.
+   Suspend/resume Windows or let the port idle, keeping the cable in
    place. Confirm the device does not show a new popup or silently change
    modes. Verify the exported volume again, safely eject before changing mode,
    and never use the raw system partition for this test.
-3. Enter Charge Only. Expect no USB data device in Device Manager. Leave it
+3. Enter Charge Only. J36 should disappear from Device Manager. On Pixi,
+   expect the idle discovery port with no shell, disk or debug service. Leave it
    idle and confirm it does not reappear as PC Mode. Physically unplug and plug
    back in; confirm a new popup and the automatic Standard role until selected.
 4. For a baseline controller test select **Human Interface** in **Settings → GAMEPAD**,
