@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local RAM64 matrix solver and device monitor. Standard library only."""
 import argparse
+from contextlib import ExitStack
 from collections import deque
 import csv
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +18,7 @@ import webbrowser
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent/"host"))
 from ram64 import Fleet, MATH, DIM, solve
+import inference
 
 DEFAULT = dict(op="matmul",m=384,k=128,n=128)
 
@@ -74,6 +76,7 @@ class Solver:
     def __init__(self,fleet):
         self.fleet = fleet
         self.lock = threading.Lock()
+        self.compute = threading.Lock()
         self.cancel = threading.Event()
         self.history = deque(maxlen=12)
         self.running = False
@@ -83,6 +86,9 @@ class Solver:
         self.thread = None
         self.counter = 0
         self.ports = {}
+        self.inference_busy = False
+        self.inference_jobs = 0
+        self.inference_last = None
 
     def state(self):
         nodes = self.fleet.snapshot()
@@ -99,13 +105,14 @@ class Solver:
             records.sort(key=lambda r: (r["board"], r.get("slot",0)))
             return dict(nodes=records, mode=self.fleet.mode, running=self.running,
                         progress=self.progress, history=list(self.history), error=self.error,
-                        unavailable=len(self.fleet.notes), operations=MATH, recent=self.fleet.recent)
+                        unavailable=len(self.fleet.notes), operations=MATH, recent=self.fleet.recent,
+                        inference=dict(jobs=self.inference_jobs, active=self.inference_busy, last=self.inference_last))
 
     def start(self,body):
         if not isinstance(body,dict) or type(body.get("repeat",False)) is not bool:
             raise ValueError("Expected a calculation with a boolean repeat option")
         with self.lock:
-            if self.running:
+            if self.running or self.inference_busy:
                 raise ValueError("A job is already running")
             if not self.fleet.snapshot():
                 raise ValueError("No workers online")
@@ -124,10 +131,12 @@ class Solver:
                 with self.lock:
                     self.progress = [done,total]
             while not self.cancel.is_set():
-                nodes = self.fleet.snapshot()
-                begin = time.monotonic()
-                answer,counts = solve(nodes,*args,progress=update,cancelled=self.cancel.is_set)
-                elapsed = time.monotonic()-begin
+                # Release the fleet between repeats so inference can use the gap.
+                with self.compute:
+                    nodes = self.fleet.snapshot()
+                    begin = time.monotonic()
+                    answer,counts = solve(nodes,*args,progress=update,cancelled=self.cancel.is_set)
+                    elapsed = time.monotonic()-begin
                 if not all(map(math.isfinite,answer)):
                     raise ValueError("Non-finite output. Try smaller values.")
                 shape = f"{m} × {k} × {n}" if k else f"{m} × {n}"
@@ -230,11 +239,20 @@ def main():
     parser.add_argument("--open",action="store_true")
     opts = parser.parse_args()
     kind = "qemu" if opts.demo else "native" if opts.native else "usb"
-    with Fleet(kind,opts.port) as fleet:
+    with ExitStack() as stack:
+        path = None
+        if kind == "usb" and sys.platform in ("darwin","linux"):
+            try:
+                path = stack.enter_context(inference.usb_owner())
+            except BlockingIOError:
+                parser.error("RAM64 USB is busy. Use the running compute center or retry shortly.")
+        fleet = stack.enter_context(Fleet(kind,opts.port))
         if kind != "usb" and not fleet.snapshot():
             parser.error(f"Start failed. Build RAM64 first. {fleet.notes}")
         with ThreadingHTTPServer(("127.0.0.1",opts.http),Handler) as server:
             solver = server.solver = Solver(fleet)
+            if path:
+                stack.enter_context(inference.listen(path, solver))
             if kind != "usb":
                 solver.start(DEFAULT)
             url = f"http://127.0.0.1:{server.server_port}/"

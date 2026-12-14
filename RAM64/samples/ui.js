@@ -201,6 +201,13 @@ async function poll() {
       renderResult();
     }
     state = incoming;
+    const inference = state.inference;
+    el("inference").hidden = !inference?.jobs && !inference?.active;
+    if (inference) {
+      const last = inference.last;
+      el("inference").textContent = "Power Intelligence · "+inference.jobs+" blocks"+
+        (inference.active ? " · Computing…" : last ? " · Last "+last.op+" on "+last.workers+" workers" : "");
+    }
     const ports = state.recent || [];
     el("bootPorts").hidden = !ports.length;
     el("bootPorts").textContent = "Seen in the last minute · "+ports.map(p =>
@@ -208,7 +215,7 @@ async function poll() {
     renderNodes(state.nodes);
     renderRuns(state.history);
     const button = el("run");
-    button.disabled = sending || (!state.running && !state.nodes.length);
+    button.disabled = sending || inference?.active || (!state.running && !state.nodes.length);
     button.classList.toggle("stop",state.running);
     button.formNoValidate = state.running;
     button.textContent = state.running ? "Stop · "+state.progress.join(" / ")+" tiles" : "Run calculation";
