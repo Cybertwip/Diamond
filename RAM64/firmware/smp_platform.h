@@ -11,7 +11,9 @@ static void smp_problem(struct worker *w, unsigned reason, uint32_t detail) {
     }
 }
 
-#if BOARD == 1
+#ifdef SMP_QEMU
+#define GICD 0x08000000u
+#elif BOARD == 1
 #define GICD 0x10211000u
 #define JUMP 0x10202034u
 #define KEY0 0x10202038u

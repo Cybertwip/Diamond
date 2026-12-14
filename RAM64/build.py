@@ -228,6 +228,8 @@ def main():
         if usb:
             controller = ("mt6592","msm8916","gs702c")[i-1]
             extra.extend(["-DUSB_DEVICE=1","-mno-unaligned-access","usb.c","usb_"+controller+".c"])
+            if i == 2:
+                extra.append("pixi_park.c")
             if i == 1:
                 extra.extend([flash/"mt6592_pwrap.c",ROOT/"MVII/lk/park_charge.c",
                               ROOT/"MVII/lk/board_led.c"])
@@ -249,6 +251,8 @@ def main():
         if i == 2:
             report["splash_sha256"] = hashlib.sha256((out/"splash.img").read_bytes()).hexdigest()
             report["prior_splash_crc"] = crc
+            if usb:
+                report["charge_park"] = "pm8916-observer-v1"
         if args.pack:
             report["boot_sha256"] = pack(out,i,start,args.pixi_boot)
             report["hardware_verified"] = report["boot_sha256"] == TESTED_BOOTS.get(name)

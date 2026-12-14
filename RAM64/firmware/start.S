@@ -28,10 +28,17 @@ _start:
     .ascii "CDC1"
 #endif
 mailbox_entry:
+#if BOARD == 2 && defined(USB_DEVICE)
+    mov r7, r2                 /* aboot's live device tree, before clearing r2 */
+#endif
     mov r0, #0
     mov r1, #0
     mov r2, #0
+#if BOARD == 2 && defined(USB_DEVICE)
+    b pixi_cold
+#else
     b stream_entry
+#endif
 #if BOARD == 1
 uart_entry:
     adr r3, _start
@@ -42,6 +49,10 @@ uart_entry:
     mov r2, #0
 #endif
 stream_entry:
+#if BOARD == 2 && defined(USB_DEVICE)
+    mvn r7, #0                 /* monitor transport never owns the PMIC */
+pixi_cold:
+#endif
     cpsid if
     mov r4, r0
     mov r5, r1
@@ -79,6 +90,16 @@ stream_entry:
     vmsr fpscr,r0
     adr r0, _start
     add sp,r0,#0x10000
+#if BOARD == 2 && defined(USB_DEVICE)
+    cmn r7, #1
+    beq 3f
+    ldr r1, =0x80008000
+    cmp r0, r1
+    bne 3f
+    mov r0, r7
+    bl pixi_park
+3:
+#endif
     mov r0,sp
     mov r1,r4
     mov r2,r5

@@ -119,7 +119,14 @@ function renderNodes(nodes) {
         const hex=value=>"0x"+value.toString(16);
         line.title="Released "+hex(s.released)+" · Wake sent "+hex(s.signalled)+
           " · Online "+hex(s.online)+" · Last "+hex(s.last);
-        if(s.error)line.textContent+=" · "+s.error+" ("+hex(s.detail)+")";
+        if(s.error){
+          line.textContent+=" · "+s.error;
+          if(s.code===11){
+            const missing=[];
+            for(let i=1;i<s.maximum;i++)if(!(s.online & (1<<i)))missing.push(i);
+            if(missing.length)line.textContent+=" (CPU "+missing.join(", ")+")";
+          }else if(s.detail)line.textContent+=" ("+hex(s.detail)+")";
+        }
       }
       card.append(line);
     }

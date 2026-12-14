@@ -44,7 +44,15 @@ def checked_image(board, folder, smp=False):
             or image[:8] != b"ANDROID!" or image[start:start+len(raw)] != raw
             or struct.unpack_from("<II",image,8) != (len(raw)+start-2048,addr)
             or struct.unpack_from("<I",image,36)[0] != 2048):
-        raise ValueError("board or payload mismatch. Rebuild with make -C RAM64 release")
+        rebuild = "python3 RAM64/build.py --smp" if smp else "make -C RAM64 release"
+        raise ValueError(f"board or payload mismatch. Rebuild with {rebuild}")
+    if smp:
+        version = info.get("smp_version", 1)
+        print(f"{board} · RAM64 SMP v{version} · up to {info['max_cores']} cores", flush=True)
+        if version == 1:
+            print("SMP v1 lacks targeted wake interrupts. Rebuild with python3 RAM64/build.py --smp", flush=True)
+    if i == 2 and info.get("charge_park") == "pm8916-observer-v1":
+        print("Pixi charge parking · pm8916-observer-v1 · hold Power or Volume Up, then release to start RAM64.", flush=True)
     if i == 3:
         import package
         if package.BOOT["unpack"](image)[1] != raw:

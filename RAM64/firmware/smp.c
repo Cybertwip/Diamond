@@ -37,14 +37,14 @@ void secondary_run(unsigned id) {
 
 #ifdef SMP_QEMU
 extern int qemu_on(unsigned id, void (*entry)(void));
-#else
-#if BOARD == 2
+#elif BOARD == 2
 static void settle(void) {
     asm volatile("dsb sy" ::: "memory");
     for (unsigned i=0; i<8192; ++i) asm volatile("nop");
 }
 #endif
 #include "smp_platform.h"
+#ifndef SMP_QEMU
 static uint32_t ticks(void) {
 #if BOARD == 1
     return REG(0x10008048u);
@@ -81,16 +81,17 @@ void smp_start(struct worker *w) {
     wake();
 #ifndef SMP_QEMU
     if (!prepare(w,(uintptr_t)secondary_entry)) return;
-    uint32_t distributor = enable_wakeup(w);
 #endif
+    uint32_t distributor = enable_wakeup(w);
     for (unsigned i=1; i<SMP_LIMIT; ++i) {
 #ifdef SMP_QEMU
         if (qemu_on(i,secondary_entry)) continue;
-        w->smp_released |= 1u<<i;
 #else
         if (!release(w,i)) break;
+#endif
         w->smp_released |= 1u<<i;
         signal_cpu(w,i);
+#ifndef SMP_QEMU
         uint32_t start = ticks();
         // Allow 100 ms per CPU. Keep the loop bounded on a stopped timer.
         const uint32_t timeout = BOARD == 1 ? 1300000u : 1920000u;
@@ -99,7 +100,9 @@ void smp_start(struct worker *w) {
         for (unsigned wait=0; wait<4000000 && !GROUP->lanes[i].ready; ++wait) {
             if (!(wait&1023)) {
                 service_power(w);
-#ifndef SMP_QEMU
+#ifdef SMP_QEMU
+                if (wait == 65536) signal_cpu(w,i);
+#else
                 uint32_t elapsed = ticks()-start;
                 if (elapsed >= timeout) break;
                 // A newly powered CPU may not yet have been listening.
@@ -112,9 +115,7 @@ void smp_start(struct worker *w) {
             asm volatile("yield");
         }
     }
-#ifndef SMP_QEMU
     restore_distributor(distributor);
-#endif
     // Admit only CPUs which actually reached the worker. A core that
     // missed its first deadline can still check in during the next release.
     for (unsigned i=1; i<SMP_LIMIT; ++i) {

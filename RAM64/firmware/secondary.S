@@ -7,6 +7,24 @@
 .global secondary_entry
 secondary_entry:
     cpsid if
+#ifdef SMP_QEMU
+    /* Emulate the boot monitor on virt,gic-version=2. PSCI only starts
+     * this stub. Refuse to report ready until CPU0's SGI 0 is received. */
+    ldr r2, =0x08010000
+    mov r3, #255
+    str r3, [r2, #4]
+    mov r3, #1
+    str r3, [r2]
+    dsb sy
+    isb
+    wfi
+    ldr r3, [r2, #12]
+    ubfx r0, r3, #0, #10
+    cmp r0, #0
+    bne halt
+    str r3, [r2, #16]
+    dsb sy
+#endif
     mrc p15, 0, r0, c0, c0, 5
     and r1, r0, #255
 #if BOARD == 1 && !defined(SMP_QEMU)

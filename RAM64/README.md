@@ -329,6 +329,42 @@ Restore uses the checksummed local Diamond release for J36 and Pixi, and
 the verified **factory boot** for J13. These may differ from the previously
 installed versions.
 
+### Pixi 7 charger-only startup
+
+The 9006W RAM64 USB images include [charge parking](firmware/pixi_park.c)
+in both the standard and SMP boot paths. There is no separate charger or
+splash update. The installer identifies these builds as `pm8916-observer-v1`.
+
+* With the tablet off, plug in the charger without pressing Power. The
+  worker stays offline during charge parking. The boot CPU waits between
+  samples and the other CPUs stay offline. This runs before the RAM pool,
+  startup calculation, USB PHY and worker are initialized.
+* To start RAM64, hold Power or Volume Up for about two seconds, then
+  release. A key held at entry must first be released. A computer's USB
+  port can also wake the tablet into this mode. Removing the cable or
+  losing telemetry leaves compute parked. This is not a power-off state.
+* **CHARGING** means the PM8916 reports USB input, battery presence and
+  active fast charge. **USB POWER** means input is present but fast charge
+  is unconfirmed. **CHARGE MODE** means input status is unknown.
+  **UNPLUGGED** means the PMIC reported loss of input. There is no
+  percentage estimate. The loader must leave a unique recognized splash
+  for the status to appear. The framebuffer is updated on transitions.
+
+The ARM entry uses the live device tree passed in r2. It recognizes
+`androidboot.mode=charger`, `charging` and `chargerlogo` in
+`/chosen/bootargs`. A PMIC USB insertion or sudden power loss with live
+USB input also requests parking. The firmware uses the
+[SPMI observer](https://github.com/torvalds/linux/blob/v6.12/drivers/spmi/spmi-pmic-arb.c)
+and the same status bits as the [9006W monitor](../device/alcatel-9006w/mainline/pm8916-diamond-monitor.c).
+It leaves charger controls, limits and protections to the OEM handoff.
+It cannot enable a disabled charger, recover a battery below the OEM
+threshold, or prevent a reset before the loader starts RAM64.
+
+If the tablet is depleted, follow the [9006W manual, pp. 76–78](https://nasupport.alcatelmobile.com/hc/en-us/article_attachments/115004553008#page=39).
+Use the approved 5 V / 2 A charger and allow at least 20 minutes before
+trying to start. Never flash during a restart loop. If it cannot hold
+power, get the battery and charging path serviced first.
+
 ### USB bring-up
 
 The J36 port uses [Diamond’s MT6592 PHY sequence](../device/j36-ultra/linux/j36_mt6592_usb_phy.c)
@@ -446,19 +482,41 @@ can increase power demand. Physical startup and sustained operation of
 these images remain unverified. The J13 stays on its existing image until
 the CPU reset sequence for that board is established.
 
-The J36 uses the MT6592 release protocol from the Diamond board port.
+SMP v1 reported only CPU 0 on both J36s and the Pixi during device testing.
+That build counted acknowledgements but did not record the startup stage.
+SMP v2 adds a targeted wake interrupt after each CPU release. The J36
+uses the MT6592 release protocol from the Diamond board port and the
+[MediaTek wake sequence](https://github.com/torvalds/linux/blob/master/arch/arm/mach-mediatek/platsmp.c#L63-L76).
+It starts CPUs 1–3 before bringing up the second cluster. A power timeout
+in the second cluster leaves the first cluster available.
 The Pixi follows the MSM8916 [CPU handoff](https://github.com/torvalds/linux/blob/v6.12/arch/arm/mach-qcom/platsmp.c),
 [SCM boot address](https://github.com/torvalds/linux/blob/v6.12/drivers/firmware/qcom/qcom_scm.c)
 and [ACC mapping](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/boot/dts/qcom/msm8916.dtsi).
-QEMU tests use PSCI in place of those board-specific startup paths.
+The controller tests use simulated registers. QEMU uses PSCI to start
+each secondary in a stub that requires a GICv2 wake interrupt. The tests
+exercise full and partial startup and CPU 0 fallback. The actual ROM,
+power domains and secure monitor still require testing on the boards.
 The mailbox and stacks occupy a separate 128 KiB reservation. Only cores
 that acknowledge startup receive rows. CPU 0 owns USB, power servicing,
 page initialization and tensors that cross physical gaps. Other cores
 sleep between jobs. A single row needs only one core.
 
-Restart the updated Python solver to see acknowledged core counts.
-The optional CPU1 HELLO extension preserves the old eight-byte reply
-for existing clients. The J36 experimental image also reports power
+Restart the Python solver once with `python3 RAM64/samples/solver.py`
+and refresh [Compute Center](http://127.0.0.1:8764/). On SMP v2 the card
+shows the number of CPUs that acknowledged startup, how many completed the
+last tile, and the first startup error if any. For a full-width test, run
+a matrix multiply with at least eight contiguous rows per J36 and four per
+Pixi. The small built-in boot job uses only two rows.
+
+Hover over the SMP line or inspect `nodes[].smp` in `/state` for per-CPU
+masks. Bit 0 represents the boot CPU. `released` and `signalled` count
+only secondaries. `online` and `last` include the boot CPU. An online mask
+of `0xff` means all eight J36 cores acknowledged startup and `0x0f` means
+all four Pixi cores did. A timeout with `online=1` means no secondary
+acknowledged in time. The CPU2 HELLO extension keeps CPU1 and the original
+eight-byte HELLO available to older clients.
+
+The J36 experimental image also reports power
 checks, PMIC errors, skipped charger service and RTC hold restores.
 It polls every half second while idle and retries a failed transaction
 after 100 ms. A skipped check means the charger was absent or its
