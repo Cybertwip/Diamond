@@ -22,6 +22,11 @@ PIXI = DEVICE / "alcatel-9006w"
 J36 = DEVICE / "j36-ultra"
 J13 = DEVICE / "joinet-j13"
 BOARDS = ("j36-ultra", "alcatel-pixi7", "joinet-j13")
+# Exact boot containers with readback, visible startup and USB math
+# confirmed on the board. See the hardware observations in README.md.
+TESTED_BOOTS = {
+    "alcatel-pixi7": "9f745c058b272edd3073fbb8f05dcdc9704298964312266e5bcad0a9b4f8c8dd",
+}
 PREFIX = os.getenv("CROSS_COMPILE", "arm-none-eabi-")
 SYS = [PREFIX+"gcc", "-marm", "-march=armv7-a", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp",
        "-std=gnu11", "-O3", "-fomit-frame-pointer", "-fno-math-errno", "-ffreestanding",
@@ -118,16 +123,21 @@ def pixi_display(out, package):
     source = package/"splash.img"
     # Raw builds can run without the reference package. This CRC is for
     # the captured local Diamond ARM32 splash pixel bytes, excluding header.
-    crc = 0xbf45396b
+    crc, sample = 0xbf45396b, 0xdd008ad8
+    # A word across the edge of the RAM64 diamond. Uniform interiors
+    # produce many identical candidates spaced 512 bytes apart.
+    probe = (396*600+296)*3
     if source.is_file():
         original = source.read_bytes()
         splash.inspect_splash(original)
-        crc = zlib.crc32(original[splash.HEADER_BYTES:splash.IMAGE_BYTES])
+        pixels = original[splash.HEADER_BYTES:splash.IMAGE_BYTES]
+        crc = zlib.crc32(pixels)
+        sample, = struct.unpack_from("<I", pixels, probe)
     run(os.getenv("CC","cc"),"-std=c11","-O2","pixi_display.c","-o",out/"render")
     bgr = subprocess.check_output([out/"render"])
     image = splash.build_splash(splash.rgb_to_bgr(bgr))
     (out/"splash.img").write_bytes(image)
-    return crc,zlib.crc32(bgr)
+    return crc, zlib.crc32(bgr), probe, sample, struct.unpack_from("<I", bgr, probe)[0]
 
 
 def main():
@@ -172,8 +182,13 @@ def main():
         flash = ROOT/"MVII/flash"
         extra = ["-I",flash,flash/"mt6592_uart.c"] if i == 1 else []
         if i == 2:
-            crc,own_crc = pixi_display(out,args.pixi_boot.parent)
-            extra = ["pixi_display.c",f"-DPIXI_SPLASH_CRC={crc}u",f"-DPIXI_RAM64_CRC={own_crc}u"]
+            region = model["hardware"]["memory"]["splash"]
+            if region != {"base":0x83000000,"size":0x1400000}:
+                raise ValueError("unexpected Pixi reserved display memory")
+            crc,own_crc,probe,sample,own_sample = pixi_display(out,args.pixi_boot.parent)
+            extra = ["pixi_display.c",f"-DPIXI_SPLASH_CRC={crc}u",f"-DPIXI_RAM64_CRC={own_crc}u",
+                     f"-DPIXI_PROBE={probe}u",f"-DPIXI_SPLASH_SAMPLE={sample}u",f"-DPIXI_RAM64_SAMPLE={own_sample}u",
+                     f"-DPIXI_FB_BASE={region['base']}u",f"-DPIXI_FB_SIZE={region['size']}u"]
         # A boot.img selected directly through ./flash must have the same
         # physical transport as the installer build. QEMU supplies callbacks.
         uart = args.j36_uart and i == 1
@@ -201,6 +216,7 @@ def main():
             report["prior_splash_crc"] = crc
         if args.pack:
             report["boot_sha256"] = pack(out,i,start,args.pixi_boot)
+            report["hardware_verified"] = report["boot_sha256"] == TESTED_BOOTS.get(name)
         (out/"image.json").write_text(json.dumps(report,indent=2)+"\n")
         print(f"{name}: {len(payload)} bytes at {start:#x}, {mib} MiB pool")
 

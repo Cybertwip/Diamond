@@ -48,26 +48,43 @@ int main(int argc, char **argv) {
 #else
 #include "worker.h"
 void pixi_step(struct worker *w, unsigned code) {
-    if (!w->display_ready || w->usb_step==code) return;
-    mark((void *)0x83000000u,code);
+    if (!w->display_addr || w->usb_step==code) return;
+    mark((void *)w->display_addr,code);
     __asm__ volatile("dsb sy" ::: "memory");
     w->usb_step=code;
 }
-void pixi_latch(struct worker *w) {
-    // The reserved region alone doesn't prove this is the live scanout.
-    // Require a byte-stream CRC match to the local Diamond splash first.
-    volatile uint8_t *fb = (void *)0x83000000u;
+static uint32_t frame_crc(const volatile uint8_t *fb) {
     uint32_t crc = ~0u;
     for (unsigned i=0; i<BYTES; ++i) {
         crc ^= fb[i];
         for (unsigned bit=0; bit<8; ++bit)
             crc = (crc>>1) ^ (0xedb88320u & (0u-(crc&1u)));
     }
-    if (~crc != PIXI_RAM64_CRC) {
-        if (~crc != PIXI_SPLASH_CRC) return;
-        render(fb);
+    return ~crc;
+}
+
+void pixi_latch(struct worker *w) {
+    // The reserved span is larger than one frame. Check sector-aligned
+    // starts without accessing any display registers. The sample only
+    // filters candidates. Require one unique, full-frame CRC match.
+    _Static_assert(PIXI_PROBE%4 == 0 && PIXI_PROBE+4 <= BYTES, "invalid sample");
+    unsigned checks = 0;
+    uint32_t addr = 0, crc = 0;
+    for (unsigned offset=0; offset<=PIXI_FB_SIZE-BYTES; offset+=512) {
+        uint32_t candidate = PIXI_FB_BASE + offset;
+        uint32_t sample = *(volatile const uint32_t *)(candidate + PIXI_PROBE);
+        if (sample != PIXI_SPLASH_SAMPLE && sample != PIXI_RAM64_SAMPLE) continue;
+        // Bound boot time even if this memory is full of repeated pixels.
+        if (++checks > 4) return;
+        uint32_t value = frame_crc((void *)candidate);
+        if (value != PIXI_SPLASH_CRC && value != PIXI_RAM64_CRC) continue;
+        if (addr) return;
+        addr = candidate;
+        crc = value;
     }
+    if (!addr) return;
+    if (crc != PIXI_RAM64_CRC) render((void *)addr);
     __asm__ volatile("dsb sy" ::: "memory");
-    w->display_ready=1;
+    w->display_addr=addr;
 }
 #endif

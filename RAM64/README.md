@@ -5,11 +5,17 @@ Each board runs a freestanding ARMv7 program. The Android boot image carries
 that program in the kernel slot and an empty archive in the ramdisk slot.
 There is no Linux kernel, Android process, ADB service or device-side GUI.
 
-**Hardware status** — All three release images include experimental USB CDC
-ACM drivers. The startup job runs in QEMU. The packet and host tests use
-four simulated links, including two J36s. Physical USB enumeration, sustained
-power and real job throughput still need verification. The physical images
-use DRAM and leave storage outside the compute pool.
+**Hardware status** — Two J36 Ultras and one Pixi 7 solved a 384 × 128 × 128
+matrix multiply together over USB CDC ACM. Each worker completed two tiles.
+All 49,152 outputs were within 0.00001 of a host reference using the same
+FP32 inputs. The Pixi boot image `9f745c058b27` passed flash readback,
+rebooted, showed the static diamond and cleared its USB code. The earlier
+`152bfd8baffb` image could compute while still showing Microsoft.
+
+The manifest's `hardware_verified` flag covers boot, display and USB math
+on an exact tested image. The J36 image hashes were not read back. Their
+earlier intermittent power loss remains unexplained. The J13 USB driver
+still needs hardware testing. Physical workers use DRAM only.
 
 ## Connect the boards
 
@@ -20,6 +26,11 @@ Earlier RAM64 images require a boot update. Start the hardware dashboard with
 ```sh
 python3 RAM64/samples/solver.py --http 8765 --open
 ```
+
+Open [the compute center](http://127.0.0.1:8765/) if the server is
+already running. Select **Matrix multiply** and **Run calculation**.
+For a quick check choose **Enter values** before running and leave the
+two prefilled matrices in place. Expect rows `19 22` and `43 50`.
 
 Connect a normally booted board with a USB data cable. Both J36s use the
 same image and each needs its own OTG data port. A valid RAM64 HELLO reply
@@ -106,8 +117,8 @@ manifest. Keep these files together. The demo build uses a separate path.
 in place, use the offline checks only. This installer does not capture the
 current boot. Keep a known-good backup and verify access to the independent
 recovery path first. Existing apps, recovery and partition layouts are
-outside the selected write. Hardware acceptance and power management are
-untested. A failed boot may require restoring from download mode.
+outside the selected write. Long-term power stability is untested.
+A failed boot may require restoring from download mode.
 
 Choose one board. Only connect the intended device. Without `--write` these
 commands verify both directions offline.
@@ -130,9 +141,11 @@ python3 RAM64/flash.py "$board" --restore
   [Diamond EDL instructions](../docs/build-and-flash.md#pixi-7-edl-cable).
   Verify the board independently. USB ID 05c6:9008 alone cannot identify it.
   After readback use a normal USB data cable. After a successful startup
-  calculation the worker checks the 600 × 1024 BGR888 pixels at 0x83000000
-  against the pixel CRCs of the reference Diamond and RAM64 splashes.
-  A match enables the diamond and the USB stage indicator below it.
+  calculation the worker searches the reserved 20 MiB display area starting
+  at 0x83000000 for a 512-byte-aligned 600 × 1024 BGR888 frame. It checks
+  a sample first, then verifies the full CRC of up to four candidates.
+  Only one matching reference Diamond or RAM64 frame enables drawing.
+  An ambiguous match or too many candidates leaves the display untouched.
   There is no display refresh loop or display register programming.
   A different splash, address or inactive scanout can leave the prior image
   visible even when the job succeeds.
@@ -168,13 +181,33 @@ installed versions.
 
 The J36 port uses [Diamond’s MT6592 PHY sequence](../device/j36-ultra/linux/j36_mt6592_usb_phy.c)
 and the [MUSB controller layout](https://github.com/torvalds/linux/blob/master/drivers/usb/musb/musb_regs.h).
-The batteryless J36 release continues the [LK charger service](../MVII/lk/park_charge.c)
-during initialization, polling and math. It checks for an existing live
-session and an enabled watchdog, with no changes to voltage or current
-limits. It cannot correct insufficient power or a reset before LK hands
+The J36 release rechecks the RTC power hold at handoff and once per second.
+It uses the [LK power helpers](../MVII/lk/park_charge.c) to restore a lost
+hold and service an existing charger watchdog during initialization, polling
+and math. This leaves voltage and current limits unchanged. It cannot
+correct insufficient power or a reset before LK hands
 off. Repeated preloader appearances alone do not establish the reset cause.
 The USB configuration declares a 500 mA bus-powered device. A descriptor
 cannot supply power or change the preloader's power budget.
+
+The J36 switches the LED to blue and draws a small code when RAM64 takes
+over from LK. The code changes only at transitions. The controller handles
+USB setup while RAM64 clears the remaining pool in 16 KiB chunks. Data
+requests wait until all 24 MiB are initialized. The LED turns green and
+the code disappears when the host configures USB and the pool is ready.
+The dashboard additionally requires a valid HELLO reply.
+
+| J36 code | Stage |
+| --- | --- |
+| USB 01 | RAM64 entry before floating-point setup |
+| USB 02 | First memory block and startup matrix check |
+| USB 03–04 | PHY clocks and tuning, then controller reattach |
+| USB 05 | Waiting for a USB bus reset, with up to two retries |
+| USB 06–07 | Bus reset received, then control transfers |
+| USB 08 | Configured and finishing memory initialization |
+| USB 09 | Red LED, RTC hold could not be confirmed |
+| USB 10 | Red LED, startup matrix check failed |
+| USB 11 | Red LED, USB clocks stayed gated |
 
 The Pixi uses the [MSM8916 clock sequence](https://github.com/msm8916-mainline/lk2nd/blob/main/platform/msm8916/acpuclock.c),
 [USB register map](https://github.com/msm8916-mainline/lk2nd/blob/main/platform/msm_shared/hsusb.h)
@@ -229,8 +262,9 @@ sums exact in FP32. The result remains at mailbox + 16512 in row-major FP32
 until a client reuses the scratch space. State 3 means the calculation failed.
 The manifest contains the expected answer. With USB connected, read the
 first words via GET before starting another job. The QEMU tests inspect
-memory directly. They exercise the Pixi missing-clock path and both
-framebuffer matches, without emulating a physical USB bus.
+memory directly. They exercise missing-clock handling on J36 and Pixi,
+the J36 pool boundary, and matching, relocated, ambiguous and unknown
+Pixi frames, without emulating a physical USB bus.
 
 ## Hardware handoff
 

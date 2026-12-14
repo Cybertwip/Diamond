@@ -37,7 +37,7 @@ struct worker {
     uint32_t charger_active, charger_ticks, cleared; // in alignment padding
     int hold_status;
 #elif BOARD == 2
-    uint32_t display_ready, usb_step;
+    uint32_t display_addr, usb_step;
 #endif
 #if __STDC_HOSTED__
     _Alignas(64) float ram[WORDS];

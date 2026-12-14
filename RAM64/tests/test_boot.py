@@ -152,6 +152,12 @@ class ColdBoot(unittest.TestCase):
                         expected = marked
                     if zlib.crc32(pixels) == info["prior_splash_crc"]:
                         self.boot(*args,display=(pixels,expected))
+                        prefix = bytes([0x55])*0x200200
+                        guard = bytes([0xaa])*512
+                        self.boot(*args,display=(prefix+pixels+guard,prefix+expected+guard))
+                        # An extra copy in the reservation is ambiguous.
+                        both = pixels+guard+splash[512:]
+                        self.boot(*args,display=(both,both))
                     other = bytes([pixels[0]^1])+pixels[1:]
                     self.boot(*args,display=(other,other))
 
