@@ -28,6 +28,7 @@ OPS = ("hello", "put", "get", "zero", "matmul", "add", "mul", "relu",
 MATH = OPS[4:13]
 MAGIC, HEADER, CHUNK, DIM = 0x314d3652, struct.Struct("<11I"), 4096, 512
 CPU1, CPU2 = 0x31555043, 0x32555043
+PWR1 = 0x31525750
 SMP_ERRORS = {
     0: "", 1: "unexpected boot memory layout", 2: "MMU or data cache enabled",
     3: "MP0 release slot busy", 4: "MP1 release slot busy",
@@ -197,6 +198,8 @@ class Node:
     def request(self, op, a=0, b=0, out=0, m=0, n=0, k=0, data=b""):
         with self.lock:
             self.seq = (self.seq + 1) & 0xffffffff
+            if op == "hello" and k == CPU2 and self.transport == "serial":
+                a = PWR1
             packet = memoryview(pack(self.seq, op, (a,b,out,m,n,k), data))
             while packet:
                 sent = self.link.write(packet)
@@ -213,11 +216,18 @@ class Node:
                 raise OSError("invalid reply checksum")
             if status:
                 raise ValueError(ERRORS[status] if status < len(ERRORS) else "worker error")
+            no_input = None
+            if op == "hello" and k == CPU2 and a == PWR1 and board == 1 and count == 11:
+                no_input, = struct.unpack_from("<I", payload, 40)
+                payload, count = payload[:40], 10
             if op == "hello" and k == CPU2 and count == 10:
                 self.smp = cpu_report(board, payload)
                 count = 7 if board == 1 else 3
             if op == "hello" and k in (CPU1, CPU2) and count == 7 and board == 1:
                 self.power = dict(zip(("checks","errors","skipped","restored"),struct.unpack_from("<4I",payload,12)))
+                if no_input is not None:
+                    self.power["no_input"] = no_input
+                    self.power["watchdog_off"] = (self.power["skipped"] - no_input) & 0xffffffff
                 count = 3
             if op == "hello" and k in (CPU1, CPU2) and count == 3:
                 cores, = struct.unpack_from("<I",payload,8)

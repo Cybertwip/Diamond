@@ -8,11 +8,12 @@ static jmp_buf done;
 static struct worker worker;
 static struct usb *link;
 static unsigned round_no, starts, phy_ok, checks, rescue, attached;
+static unsigned quiet, idle_polls, idle_ticks;
 static uint32_t ticks, clocks, scratch;
 static uint8_t phy[128], mac8[256];
 static uint16_t mac16[128];
 static uint32_t *reg32(uintptr_t address) {
-    if (address==0x10008048) { ticks+=13000; return &ticks; }
+    if (address==0x10008048) { ticks+=quiet ? 1300 : 13000; return &ticks; }
     if (address==0x10003018) return &clocks;
     return &scratch;
 }
@@ -20,7 +21,7 @@ static void reset(struct usb *u,struct worker *w,int speed) {
     link=u;
     usb_reset(u,w,speed);
     attached=ticks;
-    if (rescue) u->configured=u->address=1;
+    if (rescue || quiet) u->configured=u->address=1;
 }
 #define J36_LINK_TEST
 #define REG32(a) (*reg32(a))
@@ -41,6 +42,7 @@ void latch_diamond(void) {}
 void j36_park_screen(void) {}
 int usb_start_worker(struct worker *w) {
     assert(++starts==1);
+    if (rescue || quiet) assert(ticks-attached>=6500000u);
     if (rescue) { assert(!round_no); longjmp(done,1); }
     w->words=2*CHUNK;
     return 0;
@@ -53,6 +55,30 @@ void panel_begin(struct panel_client *p,struct worker *w,volatile uint8_t *fb) {
 }
 unsigned panel_poll(struct panel_client *p,int configured) {
     mac8[10]=0; // emulate interrupt acknowledge
+    mac16[1]=0;
+    if (quiet) {
+        assert(configured);
+        if (!starts || worker.state!=1) return 0;
+        if (!idle_ticks) {
+            idle_ticks=ticks;
+            // Cross the 32-bit counter wrap after entering idle.
+            ticks=UINT32_MAX-130000u;
+            return 0;
+        }
+        if (++idle_polls==1001) {
+            // 1 ms between idle passes. A wrap must not resume busy polling.
+            assert(ticks-(UINT32_MAX-130000u)>=13000000u);
+            assert(starts==1 && checks>=3);
+            mac8[10]=1; mac16[1]=2;
+        } else if (idle_polls==1002) {
+            assert(p->io.power_blocked);
+            mac8[10]=2;
+        } else if (idle_polls==1003) {
+            assert(!p->io.power_blocked && starts==1);
+            longjmp(done,1);
+        }
+        return 0;
+    }
     switch (round_no++) {
     case 0:
         assert(!configured && !starts); // no saved profile
@@ -72,7 +98,7 @@ unsigned panel_poll(struct panel_client *p,int configured) {
         return PREFER_WIFI;
     case 4:
         assert(configured && link->remaining==32); // no bulk while on Wi-Fi
-        mac8[10]=1;
+        mac8[10]=1; mac16[1]=2; // a TX completion latched alongside suspend
         return PREFER_WIFI;
     case 5:
         assert(p->io.power_blocked && configured);
@@ -91,6 +117,15 @@ unsigned panel_poll(struct panel_client *p,int configured) {
     }
 }
 int main(void) {
+    struct j36_startup ramp={0};
+    uint32_t t=UINT32_MAX-1000000;
+    assert(!link_ready(&ramp,t,1,0));
+    assert(!link_ready(&ramp,t+4000000u,0,0)); // disconnect
+    assert(!link_ready(&ramp,t+6500000u,1,0));
+    assert(!link_ready(&ramp,t+13000000u,1,1)); // suspend
+    assert(!link_ready(&ramp,t+13000001u,1,0));
+    assert(!link_ready(&ramp,t+19500000u,1,0));
+    assert(link_ready(&ramp,t+19500001u,1,0));
     for (phy_ok=0;phy_ok<2;++phy_ok) {
         memset(&worker,0,sizeof worker);
         ticks=6500000;
@@ -107,4 +142,10 @@ int main(void) {
     phy_ok=rescue=1;
     if (!setjmp(done)) { usb_device(&worker); assert(0); }
     assert(starts==1 && !round_no);
+    memset(&worker,0,sizeof worker);
+    memset(mac8,0,sizeof mac8);
+    starts=rescue=checks=0;
+    quiet=1;
+    if (!setjmp(done)) { usb_device(&worker); assert(0); }
+    assert(idle_polls==1003);
 }

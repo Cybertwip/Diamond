@@ -9,6 +9,43 @@
 
 #if BOARD==1
 #define J36_REQUIRE_STICK_CENTER 1
+static uint32_t *light_reg(uint32_t address);
+#define REG(addr) (*light_reg(addr))
+#include "j36_idle.h"
+#undef REG
+static uint32_t light_mode, display_power, display_gates, pwm_enabled, pwm;
+static uint32_t *light_reg(uint32_t address) {
+    switch (address) {
+        case 0x10005720: return &light_mode;
+        case 0x1000660c: case 0x10006610: return &display_power;
+        case 0x14000100: case 0x14000110: return &display_gates;
+        case 0x1400a000: assert(!display_gates); return &pwm_enabled;
+        case 0x1400a0ac: assert(pwm_enabled); return &pwm;
+        default: abort();
+    }
+}
+static void test_idle_light(void) {
+    uint32_t t=UINT32_MAX-1000u;
+    struct j36_light light={.last=t};
+    light_mode=1;
+    display_power=8;
+    pwm_enabled=1u<<16;
+    pwm=1023u|(122u<<16);
+    j36_idle_light(&light,t+29999u,0);
+    assert(pwm>>16==122);
+    j36_idle_light(&light,t+30000u,0);
+    assert(pwm==(1023u|(61u<<16)));
+    j36_idle_light(&light,t+30001u,1);
+    assert(pwm==(1023u|(122u<<16)));
+    display_gates=1;
+    j36_idle_light(&light,t+60001u,0);
+    assert(!light.dim);
+    display_gates=0;
+    pwm=1023u|(61u<<16);
+    j36_idle_light(&light,t+90001u,0);
+    j36_idle_light(&light,t+90002u,1);
+    assert(!light.dim && pwm>>16==61);
+}
 static unsigned adc[20];
 static unsigned splash_adc_read(unsigned reg) { return adc[reg]; }
 static void splash_adc_write(unsigned reg,unsigned value) { adc[reg]=value; }
@@ -30,6 +67,68 @@ uint8_t tag[16];
 static uint8_t disk[1024*1024];
 static unsigned record_lba, writes, elapsed, actions;
 static enum key held;
+#if BOARD==1
+// Model GPIO 93 on the affected J36. It stays low with just the pull-up.
+// SET/CLR address aliases must leave the other bits in the bank alone.
+static unsigned gpio[0x800/4], pulses, sampled;
+enum { UP_BIT=1u<<13, UP_MUX=0x720/4, UP_IN=0x550/4 };
+static unsigned dpad_read(unsigned reg) {
+    if (gpio[0x50/4]&UP_BIT) {
+        assert(reg==0x550 && !sampled);
+        sampled=1;
+        return held==UP ? 0 : UP_BIT;
+    }
+    return gpio[reg/4];
+}
+static void dpad_write(unsigned reg,unsigned value) {
+    if (gpio[0x50/4]&UP_BIT) {
+        assert(sampled && reg==0x58 && value==UP_BIT);
+        sampled=0;
+    }
+    if (reg>=0x600) {
+        assert(reg==0x720 && value==(gpio[UP_MUX]&~(7u<<9)));
+        gpio[UP_MUX]=value;
+        return;
+    }
+    if (reg<0x100 && (reg&15)==4) {
+        assert(reg==0x54 && value==UP_BIT);
+        assert(!(gpio[UP_MUX]&(7u<<9)) && !(gpio[0x150/4]&UP_BIT));
+        assert(gpio[0x450/4]&UP_BIT);
+        pulses++;
+    }
+    unsigned *r=&gpio[(reg&~15u)/4];
+    if ((reg&15)==4) *r|=value;
+    else { assert((reg&15)==8); *r&=~value; }
+}
+#include "j36_dpad.h"
+static struct j36_dpad dpad;
+static struct j36_buttons buttons;
+static void test_dpad(void) {
+    struct j36_dpad test;
+    gpio[0x520/4]=gpio[0x510/4]=gpio[0x500/4]=0xffff;
+    gpio[UP_MUX]=2u<<9; // unknown mux must be left alone
+    dpad_init(&test);
+    assert(test.inputs==14 && !dpad_sample(&test,1));
+    gpio[UP_MUX]=0;
+    gpio[UP_IN]=UP_BIT; // boards with working pull-ups stay passive
+    dpad_init(&test);
+    assert(!dpad_sample(&test,1));
+    gpio[UP_IN]=0;
+    assert(dpad_sample(&test,1)==1 && !pulses);
+    gpio[UP_MUX]=(1u<<9)|7;
+    dpad_init(&test);
+    assert(gpio[UP_MUX]==7 && test.inputs==15);
+    held=UP;
+    assert(!dpad_sample(&test,0) && !pulses);
+    assert(!dpad_sample(&test,1) && pulses==1); // held across boot
+    held=NONE;
+    assert(!dpad_sample(&test,1) && pulses==2);
+    held=UP;
+    assert(dpad_sample(&test,1)==1 && pulses==3);
+    assert(!(gpio[0x50/4]&UP_BIT) && (gpio[0x150/4]&gpio[0x250/4]&UP_BIT));
+    held=NONE;
+}
+#endif
 static _Alignas(4) uint8_t pixels[W*H*4+4];
 static struct controls io={.fb=pixels};
 int sector(unsigned lba,void *data,int write) {
@@ -42,10 +141,24 @@ int sector(unsigned lba,void *data,int write) {
     } else memcpy(data,disk+pos,512);
     return 0;
 }
-void hw_init(void) {}
+void hw_init(void) {
+#if BOARD==1
+    dpad_init(&dpad);
+#endif
+}
 void power_request(int rebooting) { actions+=rebooting ? 1 : 10; }
 uint32_t ticks_ms(void) { return elapsed; }
-enum key sample_key(void) { return held; }
+enum key sample_key(void) {
+#if BOARD==1
+    gpio[0x520/4]=held==DOWN ? 0 : 0xffff;
+    gpio[0x510/4]=held==LEFT ? 0 : 0xffff;
+    gpio[0x500/4]=held==RIGHT ? 0 : 0xffff;
+    unsigned pad=dpad_sample(&dpad,navigation_active());
+    assert(!(gpio[0x50/4]&UP_BIT) && !sampled);
+    if (!held || (held>=UP && held<=RIGHT)) return j36_sample(&buttons,0,pad,0);
+#endif
+    return held;
+}
 #if BOARD==1
 mt6592_wifi_scan_result networks[20];
 unsigned network_count;
@@ -212,19 +325,27 @@ static void test_keys(void) {
 #if BOARD==1
     test_stick_arming();
     struct j36_buttons b={0};
-    // Pad 93 reads low at rest. A held boot key must not block Menu.
-    assert(j36_sample(&b,0,1,1)==NONE);
+    // A held power key must not block Menu. Matrix keys take priority.
+    assert(j36_sample(&b,0,0,1)==NONE);
     assert(j36_sample(&b,1u<<31,1,1)==MENU);
     assert(j36_sample(&b,1u<<29,1,0)==SELECT_LINK);
     assert(j36_sample(&b,0,1,1)==POWER);
     assert(j36_sample(&b,1u<<28,1,-1)==UP);
     assert(j36_sample(&b,1u<<27,1,-1)==DOWN);
     assert(j36_sample(&b,1u<<12,1,0)==ACCEPT);
-    assert(j36_sample(&b,0,1,0)==NONE);
     assert(j36_sample(&b,0,0,0)==NONE);
     assert(j36_sample(&b,0,1,0)==UP);
+    unsigned before=pulses;
+    tap(UP);
+    assert(view==CLOSED && pulses==before);
     tap(MENU);
     assert(view==MAIN);
+    tap(DOWN); tap(UP);
+    assert(cursor==0 && pulses>before);
+    hold(UP); assert(cursor==count()-1);
+    for (unsigned i=0;i<5;i++) hold(UP);
+    assert(cursor==count()-2); // held Up repeats
+    hold(NONE); tap(DOWN); tap(DOWN); assert(!cursor);
     tap(MENU);
     tap(SELECT_LINK);
     assert(view==INTERFACE && cursor==LINK_USB);
@@ -262,6 +383,10 @@ int main(int argc,char **argv) {
     record_lba=BOOT_SECTOR+(start+r)/512;
     memcpy(tag,disk+start+PREFIX+256,sizeof tag);
     assert(settings_load()==0 && !prefs.language);
+#if BOARD==1
+    test_dpad();
+    test_idle_light();
+#endif
     panel(&io,1);
     for (unsigned code=32;code<127;code++) test_glyph((char[]){code,0},code,1);
     test_glyph("É",0xc9,1);
@@ -312,6 +437,10 @@ int main(int argc,char **argv) {
 #if BOARD==1
     tap(DOWN); tap(DOWN); tap(ACCEPT);
     assert(view==KEYBOARD);
+    tap(RIGHT); assert(kb.col==1);
+    tap(LEFT); assert(kb.col==0);
+    tap(DOWN); assert(kb.row==1);
+    tap(UP); assert(kb.row==0);
     tap(UP); assert(kb.row==3 && kb.col==0);
     tap(ACCEPT); assert(kb.page==NUMBERS);
     tap(SELECT_LINK); assert(kb.page==SYMBOLS);

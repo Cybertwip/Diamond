@@ -211,8 +211,8 @@ static void save_soc(int percent)
 
 // Service the stock preloader's charging configuration without changing
 // the negotiated current, CV, autonomous charging or protection settings.
-// RAM64 uses the result to retry transient PMIC errors. Zero means that
-// external power was absent or the inherited watchdog was not enabled.
+// RAM64 separates missing CHRDET (0), serviced (1), watchdog disabled (2)
+// and transaction failure (-1). Only transaction failures need a retry.
 int lk_park_charger_checked(void)
 {
     uint32_t charger, watchdog;
@@ -222,8 +222,13 @@ int lk_park_charger_checked(void)
         return 0;
     if (read_reg(0x001a, &watchdog))
         return -1;
-    if (!(watchdog & (1u << 4)))
+    if (!(watchdog & (1u << 4))) {
+#ifdef RAM64_POWER_STATS
+        return 2;
+#else
         return 0;
+#endif
+    }
     int status = update_reg(0x001e, 1u, 1u << 1);
     if (mt6592_pwrap_write(0x001a, watchdog | (1u << 8)) || status)
         return -1;

@@ -105,10 +105,22 @@ class UsbFleet(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             binary = Path(temp)/"power"
             subprocess.run([os.getenv("CC","cc"),"-std=gnu11","-O2","-Wall","-Wextra","-Werror",
-                            "-DBOARD=1","-DPOOL_MIB=4","-DUSB_DEVICE=1","-DRAM64_POWER_STATS",
+                            "-DBOARD=1","-DPOOL_MIB=4","-DUSB_DEVICE=1","-DRAM64_POWER_STATS","-DRAM64_SMP",
                             "-Ifirmware","tests/usb_device.c","firmware/worker.c","firmware/usb.c",
                             "-lm","-o",binary],cwd=BASE,check=True)
-            subprocess.run([binary],stdin=subprocess.DEVNULL,check=True)
+            for transport in ("serial","native"):
+                node=r.Node("power",r.Process([binary]),transport)
+                try:
+                    self.assertEqual(node.power["checks"],7204)
+                    self.assertEqual(node.power["skipped"],2)
+                    if transport=="serial":
+                        self.assertEqual(node.power["no_input"],1)
+                        self.assertEqual(node.power["watchdog_off"],1)
+                    else:
+                        self.assertNotIn("no_input",node.power)
+                    self.assertEqual(node.smp["online"],1)
+                finally:
+                    node.close()
 
     def test_j36_interface_handoff(self):
         with tempfile.TemporaryDirectory() as temp:

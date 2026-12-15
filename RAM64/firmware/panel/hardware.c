@@ -11,35 +11,30 @@ void lk_splash_axis_init(void);
 int lk_splash_axis(void);
 int lk_power_off_until_wake(void);
 void lk_reset_after_power_off(int);
-static const unsigned pads[]={MT6592_J36_KEY_DPAD_UP_GPIO,MT6592_J36_KEY_DPAD_DOWN_GPIO,
-                              MT6592_J36_KEY_DPAD_LEFT_GPIO,MT6592_J36_KEY_DPAD_RIGHT_GPIO};
+static inline unsigned dpad_read(unsigned reg) { return REG(0x10005000u+reg); }
+static inline void dpad_write(unsigned reg,unsigned bits) { REG(0x10005000u+reg)=bits; }
+#include "j36_dpad.h"
+#include "j36_idle.h"
+static struct j36_light light;
+static struct j36_dpad dpad;
 static struct j36_buttons buttons;
-static unsigned keypad, inputs;
+static unsigned keypad;
 void hw_init(void) {
     keypad=lk_splash_keys_init();
-    // Same input pull-ups as Diamond. Leave the pad mux alone, never
-    // drive the switches, and support Vol +/- alongside the D-pad.
-    for (unsigned i=0;i<4;i++) {
-        unsigned pin=pads[i], bit=1u<<(pin%16);
-        if ((REG(0x10005600u+pin/5*16)>>((pin%5)*3))&7) continue;
-        unsigned bank=0x10005000u+pin/16*16;
-        REG(bank+8)=bit;
-        REG(bank+0x204)=bit;
-        REG(bank+0x104)=bit;
-        inputs|=1u<<i;
-    }
+    dpad_init(&dpad);
+    light.last=ticks_ms();
 }
 enum key sample_key(void) {
-    uint32_t status, matrix=0, pad=0;
+    uint32_t status, matrix=0;
     int power=mt6592_pwrap_read(0x142,&status) ? -1 : !(status&2);
     if (keypad) {
         const volatile uint16_t *kpd=(void *)0x10011000u;
         matrix=~(kpd[2] | ((uint32_t)kpd[4]<<16));
     }
-    for (unsigned i=0;i<4;i++)
-        if (!(REG(0x10005500u+pads[i]/16*16)&(1u<<(pads[i]%16)))) pad|=1u<<i;
-    enum key key=j36_sample(&buttons,matrix,pad&inputs,power);
-    if (key || !navigation_active()) return key;
+    int active=navigation_active();
+    enum key key=j36_sample(&buttons,matrix,dpad_sample(&dpad,active),power);
+    j36_idle_light(&light,now_ms,active || key);
+    if (key || !active) return key;
     // Use Diamond's two vertical stick channels only while a menu is
     // open. The sampler arms each stick on its own centered conversion.
     static int started;

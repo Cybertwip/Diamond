@@ -55,7 +55,8 @@ struct worker {
     uint8_t smp_last;
 #endif
 #ifdef RAM64_POWER_STATS
-    uint32_t power_checks, power_errors, power_skipped, power_restored, power_retry;
+    uint8_t power_retry;
+    uint32_t power_checks, power_errors, power_skipped, power_restored, power_no_input;
 #endif
 #if __STDC_HOSTED__
     _Alignas(64) float ram[WORDS];

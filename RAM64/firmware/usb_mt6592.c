@@ -203,6 +203,23 @@ static void attach(struct usb *u, struct ep0 *e, struct worker *w) {
     POWER = 0x60; // HS enable, soft connect
 }
 
+// SET_CONFIGURATION can be followed immediately by suspend or another
+// reset. Keep EP0 and power service live while the link settles, before
+// the panel CRC, eMMC settings read and secondary CPU bring-up.
+struct j36_startup {
+    uint32_t since;
+    unsigned waiting;
+};
+static int link_ready(struct j36_startup *s, uint32_t now, int configured, int suspended) {
+    if (!configured || suspended) {
+        s->waiting=0;
+        return 0;
+    }
+    if (!s->waiting) s->since=now;
+    // A stopped GPT must not prevent USB startup forever.
+    return ++s->waiting>=2000000u || now-s->since>=6500000u;
+}
+
 void usb_device(struct worker *w) {
     j36_step(3);
     // Nothing below may touch a gated USB controller. The local controls,
@@ -210,7 +227,7 @@ void usb_device(struct worker *w) {
     int peripheral=phy_on()==0;
     j36_step(peripheral ? 4 : 11);
     struct usb u;
-    struct ep0 e;
+    struct ep0 e={0,0,-1,0};
     uint8_t packet[USB_MPS];
     unsigned notified = 0, stage = 5, shown = 4, retries = 0;
     unsigned wireless=0, suspended=0;
@@ -224,7 +241,9 @@ void usb_device(struct worker *w) {
     if (peripheral) attach(&u,&e,w);
     else { usb_reset(&u,w,0); j36_step(11); }
     uint32_t started = REG32(0x10008048);
-    uint32_t activity = started;
+    uint32_t activity = started, last_idle = started, last_clear = started;
+    unsigned idle=0;
+    struct j36_startup startup={0};
 #ifdef RAM64_PANEL
     uint32_t attached=started;
 #endif
@@ -233,18 +252,28 @@ void usb_device(struct worker *w) {
         j36_poll_power(w,&clock,now);
         uint8_t events = peripheral ? MAC8(10) : 0;
         uint16_t tx = peripheral ? MAC16(2) : 0, rx = peripheral ? MAC16(4) : 0;
-        if (events || tx || rx) activity = now;
-        else if (now-activity >= 13000000u) {
-            // Reduce idle peripheral bus traffic. Stay responsive without
-            // relying on an interrupt to wake this polled controller.
+        if (events || tx || rx) {
+            activity=now;
+            idle=0;
+        } else if (idle || now-activity >= 13000000u) {
+            // Latch idle across GPT wrap. Avoid touching the panel, memory
+            // and endpoint FIFOs at full polling speed for a quiet host.
+            // USB events always bypass this delay, as do outstanding frames.
+            idle=1;
             for (unsigned i=0;i<256;i++) IDLE_PAUSE();
+            if (now-last_idle<13000u && !clock.stalled && w->words &&
+                w->cleared==w->words && !e.left && !u.rx && !u.remaining && !u.zlp)
+                continue;
+            last_idle=now;
         }
         // MTK glue latches endpoint events until acknowledged.
         if (events) MAC8(10) = events;
         if (tx) MAC16(2) = tx;
         if (rx) MAC16(4) = rx;
-        if (events & 1) suspended=1;
-        if ((events & 0x26) || tx || rx) suspended=0;
+        // A coalesced endpoint completion can predate the suspend edge.
+        if (events & 0x26) suspended=0;
+        else if (events & 1) suspended=1;
+        else if (tx || rx) suspended=0;
         if (events & 0x24) { // bus reset or disconnect
             usb_reset(&u,w,POWER&0x10);
             MAC8(0) = 0;
@@ -255,11 +284,12 @@ void usb_device(struct worker *w) {
         }
         if (tx & 1) stage = 7;
         if (peripheral) control(&u,&e,tx&1);
+        int ready=w->words || link_ready(&startup,now,u.configured,suspended);
 #ifdef RAM64_PANEL
         if (cold) {
             // A charger or a missing USB controller must still reach Wi-Fi.
             // Bound this delay even if GPT stops. A bus reset cannot extend it.
-            if (peripheral && !u.configured && now-attached<2u*13000000u &&
+            if (peripheral && !ready && now-attached<2u*13000000u &&
                 ++waits<8000000u) continue;
             cold=0;
             rescue=rescue && held_b();
@@ -288,7 +318,7 @@ void usb_device(struct worker *w) {
             notified=0;
             wireless=prefer_wifi;
         }
-        if (!w->words && wireless) {
+        if (!w->words && wireless && (!u.configured || ready)) {
             if (usb_start_worker(w)) { j36_step(10); return; }
             panel.io.redraw=1;
             shown=~0u;
@@ -299,7 +329,7 @@ void usb_device(struct worker *w) {
             shown=~0u;
         }
 #endif
-        if (!w->words && u.configured) {
+        if (!w->words && u.configured && ready) {
             if (usb_activate(&u) < 0) { j36_step(10); return; }
 #ifdef RAM64_PANEL
             // Worker startup latches the diamond over any visible menu.
@@ -309,9 +339,15 @@ void usb_device(struct worker *w) {
         }
         // Handle EP0 immediately, but leave bulk OUT in the FIFO until
         // there is no unsanitized RAM reachable by a request.
-        if (w->words && w->cleared < w->words && j36_clear_next(w)) {
-            POOL_BARRIER();
-            w->state = 1;
+        if (w->words && w->cleared < w->words && (!suspended || wireless) &&
+            (now-last_clear>=1625u || clock.stalled)) {
+            // At most one 16 KiB scrub per 125 us, instead of a continuous
+            // 24 MiB burst immediately after powering the second cluster.
+            last_clear=now;
+            if (j36_clear_next(w)) {
+                POOL_BARRIER();
+                w->state = 1;
+            }
         }
         int cleared = w->words && w->cleared == w->words;
         unsigned code = w->hold_status < 0 ? 9 : !u.configured ? stage : cleared ? 0 : 8;

@@ -430,7 +430,8 @@ installed versions.
 On the J36 diamond screen, press **Power**, **Menu**, **A** or **Start**
 to open the menu. **X** opens Wi-Fi, **Select** opens Interface and
 **Y** shows recent notifications. In menus, press **A** to choose or
-**B** to go back. Move with the D-pad. **L1** or **Volume +** moves up
+**B** to go back. The D-pad moves through lists and the Wi-Fi keyboard.
+Hold a direction to repeat. **L1** or **Volume +** moves up
 and **R1** or **Volume −** moves down. Vertical stick input works after
 the stick returns to center. Keys held at startup must be released first.
 
@@ -497,6 +498,15 @@ also start the worker when Wi-Fi is selected, before DHCP finishes.
 A bus reset preserves the existing worker and its RAM.
 This feature handles startup. It does not power down a running worker
 when the host goes idle.
+
+The J36 build reporting USB revision 1.03 waits for half a second of
+configured, unsuspended USB before starting compute over USB. Reset,
+disconnect or suspend restarts that wait. The worker spreads the initial
+24 MiB RAM clear across USB polls. After a second of USB inactivity it
+checks the quiet control panel once per millisecond while continuing to
+watch USB events and service power. With the RAM64 LK backlight setting,
+30 seconds on the diamond reduces backlight duty from 12% to 6%. Opening
+a menu restores 12%. The diamond stays on screen.
 
 Build the paired J36 LK and all board images and run offline installer checks
 from the repository root with `make -C RAM64 release`. The J36 bootloader
@@ -735,11 +745,14 @@ all four Pixi cores did. A timeout with `online=1` means no secondary
 acknowledged in time. The CPU2 HELLO extension keeps CPU1 and the original
 eight-byte HELLO available to older clients.
 
-The J36 experimental image also reports power
-checks, PMIC errors, skipped charger service and RTC hold restores.
+The J36 image reports power checks, PMIC errors, skipped charger
+service and RTC hold restores.
 It polls every half second while idle and retries a failed transaction
-after 100 ms. A skipped check means the charger was absent or its
-watchdog was already disabled. Charging limits and enables stay unchanged.
+after 100 ms. On revision 1.03 the Python solver requests the optional
+`PWR1` breakdown. `no_input` counts checks where the PMIC's CHRDET bit
+was clear. `watchdog_off` counts checks where CHRDET was set and the
+inherited watchdog was disabled. Both count toward `skipped`. Neither
+counter measures voltage. Charging limits and enables stay unchanged.
 
 To keep an idle trace across a disconnect, run this with the solver's port.
 

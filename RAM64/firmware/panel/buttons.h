@@ -4,17 +4,14 @@
 
 #if BOARD==1
 #include "../../../device/j36-ultra/mvii-board/mt6592_board_j36.h"
-// Ignore each held input until that same input has been seen released.
-// In particular GPIO 93 can idle low even with the pull-up enabled.
-struct j36_buttons { unsigned matrix, pad, power; };
+// The D-pad tracks release separately since it only polls in menus.
+struct j36_buttons { unsigned matrix, power; };
 static inline enum key j36_sample(struct j36_buttons *b,unsigned matrix,
                                   unsigned pad,int power) {
     b->matrix|=~matrix;
-    b->pad|=~pad;
     if (!power) b->power=1;
     if (power>0 && b->power) return POWER;
     matrix&=b->matrix;
-    pad&=b->pad;
 #define PRESSED(k) (matrix & (1u << MT6592_J36_KEY_##k##_MATRIX))
     if (PRESSED(MENU)) return MENU;
     if (PRESSED(START)) return START;

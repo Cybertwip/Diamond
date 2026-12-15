@@ -16,7 +16,8 @@ static inline void j36_keep_power(struct worker *w) {
 #ifdef RAM64_POWER_STATS
     int charger = lk_park_charger_checked();
     ++w->power_checks;
-    if (charger == 0) ++w->power_skipped;
+    if (charger == 0) ++w->power_no_input;
+    if (charger == 0 || charger == 2) ++w->power_skipped;
     if (w->hold_status > 0) ++w->power_restored;
     if (charger < 0 || w->hold_status < 0) ++w->power_errors;
     w->power_retry = charger < 0 || w->hold_status < 0;

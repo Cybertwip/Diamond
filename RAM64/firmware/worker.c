@@ -209,6 +209,15 @@ static enum status dispatch(struct worker *w, unsigned *reply) {
                 out[36] = w->smp_last;
                 out[37] = out[38] = out[39] = 0;
                 *reply = 10;
+#ifdef RAM64_POWER_STATS
+                // PWR1 is opt-in. Ordinary CPU2 clients expect exactly
+                // ten words, including a full 32-bit completion mask.
+                if (h->a == 0x31525750u) {
+                    for (unsigned j=0; j<4; ++j)
+                        out[40+j] = w->power_no_input >> (8*j);
+                    *reply = 11;
+                }
+#endif
             }
         }
 #endif

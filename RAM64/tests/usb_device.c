@@ -5,6 +5,10 @@
 #include <unistd.h>
 #include "usb.h"
 #include "power.h"
+#ifdef RAM64_SMP
+#include "smp.h"
+void smp_compute(struct worker *w,const struct tile *tile) { compute_rows(w,tile,0); }
+#endif
 
 static struct worker worker;
 static struct usb u;
@@ -15,7 +19,7 @@ void lk_park_charger_service(void) { kicks++; }
 #ifdef RAM64_POWER_STATS
 int lk_park_charger_checked(void) {
     ++kicks;
-    return kicks == 2 ? -1 : kicks == 3 ? 0 : 1;
+    return kicks == 2 ? -1 : kicks == 3 ? 0 : kicks == 4 ? 2 : 1;
 }
 #endif
 int lk_rtc_ensure_power_hold(void) { return ++checks == 1 ? -1 : 0; }
@@ -34,11 +38,12 @@ static void test_service(void) {
     service_at(&worker,start+7800000u);
     assert(worker.power_errors==2 && worker.power_retry);
     service_at(&worker,start+9100000u);
-    assert(worker.power_skipped==1 && !worker.power_retry);
+    assert(worker.power_skipped==1 && worker.power_no_input==1 && !worker.power_retry);
     // Simulate an hour without any math or USB frames, including counter wrap.
     for (unsigned i=1; i<=7200; ++i)
         service_at(&worker,start+9100000u+i*6500000u);
     assert(worker.power_checks==7203 && checks==7203 && kicks==7203);
+    assert(worker.power_skipped==2 && worker.power_no_input==1 && !worker.power_retry);
 #else
     service_at(&worker,start+12999999u);
     assert(kicks==0);
@@ -162,6 +167,9 @@ int main(int argc,char **argv) {
     test_park();
 #endif
     configure(&worker,NULL);
+#ifdef RAM64_SMP
+    worker.cores=worker.smp_online=1; // hosted power and HELLO tests
+#endif
     test_packets();
     enumerate(argc==2 && !strcmp(argv[1],"hs"));
     uint8_t data[USB_MPS];

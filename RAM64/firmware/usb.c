@@ -7,7 +7,7 @@
 static const uint8_t device[] = {
     18,1,0,2, 0xef,2,1,64, 9,0x12,BOARD,0,
 #ifdef RAM64_PANEL
-    BOARD==2 ? 2 : 1,1, // bcdDevice 1.02 for Pixi's incremental display renderer
+    BOARD==1 ? 3 : 2,1, // J36 1.03 staggered startup, Pixi 1.02 incremental display
 #else
     0,1,
 #endif
