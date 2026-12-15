@@ -452,6 +452,9 @@ func (p *panel) frame() string {
 		if accent {
 			color = "08765e"
 		}
+		if p.page == remove && i == 13 {
+			color = "a4383c"
+		}
 		if p.down == i {
 			color = "108e73"
 		}
@@ -464,6 +467,14 @@ func (p *panel) frame() string {
 		title = "Create your Vault PIN"
 	case repeat:
 		title = "Confirm your Vault PIN"
+	case managePIN:
+		title = "Manage passkeys"
+	case choose:
+		title = "Choose account"
+	case browse:
+		title = "Saved passkeys"
+	case remove:
+		title = "Delete this passkey?"
 	case verify, confirm:
 		switch p.action {
 		case "CREATE":
@@ -479,6 +490,13 @@ func (p *panel) frame() string {
 		title = "Please wait"
 	}
 	center(18, 2, "6aebbc", title)
+	showSite := func(site string) {
+		// Display every byte of the validated ASCII site, including long IDs.
+		n := max(1, (p.width-32)/6)
+		for i := 0; i < len(site); i += n {
+			center(46+i/n*11, 1, "effbf8", site[i:min(i+n, len(site))])
+		}
+	}
 	switch p.page {
 	case status, unavailable:
 		line := usbStatus()
@@ -493,23 +511,58 @@ func (p *panel) frame() string {
 			scale = 1
 		}
 		center(p.height/2-70, scale, "effbf8", line)
-		center(p.height/2-34, 1, "90b8af", "Each request needs your PIN and a separate approval.")
+		center(p.height/2-46, 1, "90b8af", "Each request needs a PIN and approval.")
 		if _, caption := j13Action(); caption != "" && !p.session && p.page == status {
 			button(13, caption, true)
 		}
+		if p.page == status {
+			button(16, "Manage passkeys", p.pad)
+		}
 		if p.hint != "" {
-			center(p.height/2+80, 1, "90b8af", p.hint)
+			center(p.height/2-29, 1, "ffbe86", p.hint)
 		}
 		if !p.swipe {
 			button(12, "Back", false)
 		}
-	case create, repeat, verify, confirm:
-		if p.site != "" {
-			// Display every byte of the validated ASCII site, including long IDs.
-			n := max(1, (p.width-32)/6)
-			for i := 0; i < len(p.site); i += n {
-				center(46+i/n*11, 1, "effbf8", p.site[i:min(i+n, len(p.site))])
+	case choose, browse, remove:
+		entry := p.accounts[p.selected]
+		showSite(entry.site)
+		y := p.button(13).y
+		center(y-85, 1, "90b8af", fmt.Sprintf("%d of %d   Newest first", p.selected+1, len(p.accounts)))
+		size := 2
+		if len(entry.label)*12 > p.width-32 {
+			size = 1
+		}
+		n := (p.width-32)/(6*size)
+		for label, line := entry.label, 0; len(label)>0; line++ {
+			end := min(n, len(label))
+			for end < len(label) && !utf8.RuneStart(label[end]) {
+				end--
 			}
+			center(y-64+line*19, size, "effbf8", label[:end])
+			label = label[end:]
+		}
+		if p.page == remove {
+			center(y-21, 1, "ffbe86", "Deletes only on this device. Cannot be undone.")
+			button(13, "Delete", false)
+		} else {
+			if len(p.accounts)>1 {
+				button(14, "Prev", false)
+				button(15, "Next", false)
+			}
+			if p.page == browse {
+				center(y-21, 1, "90b8af", fmt.Sprintf("%d of %d slots used", len(p.accounts), maxKeys))
+				button(13, "Review", true)
+			} else {
+				button(13, "Use", true)
+			}
+		}
+		button(12, "Cancel", false)
+	case create, repeat, verify, confirm, managePIN:
+		if p.site != "" {
+			showSite(p.site)
+		} else if p.page == managePIN {
+			center(56, 1, "add1c8", "Unlock to review saved passkeys.")
 		} else if p.session {
 			center(56, 1, "ffbe86", "Session only. USB passkeys need persistent storage.")
 		} else {
@@ -535,7 +588,7 @@ func (p *panel) frame() string {
 				button(i, key, p.pad && p.selected == i)
 			}
 		}
-		if p.page == verify || p.page == confirm {
+		if p.page == verify || p.page == confirm || p.page == managePIN {
 			button(12, "Cancel", false)
 		}
 	}
