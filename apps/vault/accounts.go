@@ -58,6 +58,10 @@ func (m *management) open(s store, pin []byte) ([]account, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(u.Keys) == 0 {
+		u.clearSecrets()
+		return nil, nil
+	}
 	m.vault = u
 	var entries []account
 	for i := len(u.Keys) - 1; i >= 0; i-- {

@@ -39,7 +39,7 @@ type panel struct {
 	pad, swipe              bool
 	page                    page
 	epoch                   uint64
-	session, opened         bool
+	session, opened, ready  bool
 	action, site, tag, hint string
 	digits, first           [12]byte
 	used, selected, down    int
@@ -73,15 +73,18 @@ func (p *panel) show(next page) {
 func (p *panel) notify(line string) {
 	switch line {
 	case "SETUP", "SESSION":
+		p.ready = false
 		p.session = line == "SESSION"
 		p.show(create)
 	case "READY":
+		p.ready = true
 		if p.opened {
 			p.show(status)
 		} else {
 			p.show(hidden)
 		}
 	case "ERROR":
+		p.ready = false
 		p.show(unavailable)
 	default:
 		parts := strings.SplitN(line, " ", 4)
@@ -145,7 +148,7 @@ func (p *panel) button(i int) rect {
 }
 
 func (p *panel) hit(x, y int) int {
-	if p.page == status && p.button(16).contains(x, y) {
+	if p.page == status && p.ready && p.button(16).contains(x, y) {
 		return 16
 	}
 	if p.page == choose || p.page == browse || p.page == remove {
@@ -192,7 +195,7 @@ func (p *panel) press(i int, now time.Time) []byte {
 		}
 		return nil
 	}
-	if p.page == status && i == 16 {
+	if p.page == status && p.ready && i == 16 {
 		p.show(managePIN)
 		p.expires = now.Add(time.Minute)
 		return nil
@@ -518,7 +521,7 @@ func (p *panel) frame() string {
 		if _, caption := j13Action(); caption != "" && !p.session && p.page == status {
 			button(13, caption, true)
 		}
-		if p.page == status {
+		if p.page == status && p.ready {
 			button(16, "Manage passkeys", p.pad)
 		}
 		if p.hint != "" {

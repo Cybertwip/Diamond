@@ -35,6 +35,20 @@ J36. Each request needs a separate press. A website creates a passkey
 at registration. The client supplies the site ID, so
 decline unexpected requests even if the name looks familiar.
 
+Vault can save more than one account at a site. When the site leaves the
+account choice to you, approve the sign-in and use **Prev** or **Next**
+to find the account, then tap **Use**. On J36, use left or right and A.
+The newest passkey appears first. Older entries without a name appear as
+**Saved account**. A short identifier distinguishes keys with the same name.
+
+To review storage or remove one passkey, open **Manage passkeys** on the
+Vault status screen and enter your PIN. Check the site, account and key
+identifier. **Review** opens the confirmation screen. **Cancel** locks the
+list without making changes. The list also locks after one minute.
+**Delete** permanently removes the selected key from this device. Keep
+another way to sign in. To revoke registration at the site, use the site's
+security settings separately.
+
 For a browser check, use a disposable name at [WebAuthn.io](https://webauthn.io/).
 Start registration, select the USB security key and check that Vault displays
 `webauthn.io`. After registration, try signing in with the same name.
@@ -63,8 +77,9 @@ must be replaced with an assigned VID and PID before distributing hardware.
 
 - The FIDO interface implements a [CTAP2](https://fidoalliance.org/specs/fido-v2.1-ps-20210615/fido-client-to-authenticator-protocol-v2.1-ps-20210615.html)
   subset with ES256, none attestation, local user verification, discoverable
-  credentials and hmac-secret over PIN/UV protocol 1. The current limit
-  is 64 credentials and one discoverable account per site.
+  credentials and hmac-secret over PIN/UV protocol 1. Vault stores up to
+  64 credentials in total. It protects an existing discoverable passkey for
+  the same site and user handle from silent replacement.
 - A second optional HID feature interface implements the variable-length
   slot 2 [HMAC-SHA1 challenge](https://docs.yubico.com/yesdk/users-manual/application-otp/challenge-response.html)
   using a separate device-generated key. It requires kernel GET_REPORT
