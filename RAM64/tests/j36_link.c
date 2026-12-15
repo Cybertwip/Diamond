@@ -1,0 +1,96 @@
+// Exercise the real J36 event loop without a board, a data cable or a host.
+#include <assert.h>
+#include <setjmp.h>
+#include <string.h>
+#include "usb.h"
+
+static jmp_buf done;
+static struct worker worker;
+static struct usb *link;
+static unsigned round_no, starts, phy_ok, checks;
+static uint32_t ticks, clocks, scratch;
+static uint8_t phy[128], mac8[256];
+static uint16_t mac16[128];
+static uint32_t *reg32(uintptr_t address) {
+    if (address==0x10008048) { ticks+=13000; return &ticks; }
+    if (address==0x10003018) return &clocks;
+    return &scratch;
+}
+static void reset(struct usb *u,struct worker *w,int speed) {
+    link=u;
+    usb_reset(u,w,speed);
+}
+#define J36_LINK_TEST
+#define REG32(a) (*reg32(a))
+#define PHY(a) (*(assert(phy_ok), &phy[a]))
+#define MAC8(a) (*(assert(phy_ok), &mac8[a]))
+#define MAC16(a) (*(assert(phy_ok), &mac16[(a)/2]))
+#define IDLE_PAUSE() ((void)0)
+#define POOL_BARRIER() ((void)0)
+#define usb_reset reset
+#include "../firmware/usb_mt6592.c"
+
+void execute(struct worker *w) { (void)w; assert(0); }
+int lk_rtc_ensure_power_hold(void) { ++checks; return 0; }
+int lk_park_charger_checked(void) { return 1; }
+void j36_step(unsigned code) { assert(code!=10); }
+void latch_diamond(void) {}
+void j36_park_screen(void) {}
+int usb_start_worker(struct worker *w) {
+    assert(++starts==1);
+    w->words=2*CHUNK;
+    return 0;
+}
+void panel_begin(struct panel_client *p,struct worker *w,volatile uint8_t *fb) {
+    (void)w; (void)fb;
+    memset(p,0,sizeof *p);
+}
+unsigned panel_poll(struct panel_client *p,int configured) {
+    mac8[10]=0; // emulate interrupt acknowledge
+    switch (round_no++) {
+    case 0:
+        assert(!configured && !starts); // no saved profile
+        return 0;
+    case 1:
+        assert(!configured && !starts);
+        return PREFER_WIFI; // activate compute before DHCP, without a host
+    case 2:
+        assert(starts==1 && p->io.power_blocked && worker.cleared==CHUNK);
+        return PREFER_WIFI;
+    case 3:
+        assert(!configured && !p->io.power_blocked && worker.state==1);
+        if (!phy_ok) longjmp(done,1); // even a failed PHY left Wi-Fi available
+        link->address=1;
+        link->configured=1;
+        link->remaining=32;
+        return PREFER_WIFI;
+    case 4:
+        assert(configured && link->remaining==32); // no bulk while on Wi-Fi
+        mac8[10]=1;
+        return PREFER_WIFI;
+    case 5:
+        assert(p->io.power_blocked && configured);
+        mac8[10]=2;
+        return PREFER_WIFI;
+    case 6:
+        assert(!p->io.power_blocked && configured && link->remaining==32);
+        return 0; // select USB, dropping the stale transfer
+    case 7:
+        assert(configured && !link->remaining && worker.state==1);
+        mac8[10]=0x20;
+        return 0;
+    default:
+        assert(!configured && starts==1 && worker.state==1);
+        longjmp(done,1);
+    }
+}
+int main(void) {
+    for (phy_ok=0;phy_ok<2;++phy_ok) {
+        memset(&worker,0,sizeof worker);
+        ticks=6500000;
+        clocks=phy_ok ? 0 : 3u<<17;
+        round_no=starts=checks=0;
+        if (!setjmp(done)) { usb_device(&worker); assert(0); }
+        assert(checks && starts==1);
+    }
+}
