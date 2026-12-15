@@ -196,18 +196,24 @@ def linux_build(args, stock):
     from kernel_products import load_products
     products, kernel_report = load_products(kernel_manifest)
     sys.path.append(str(HERE.parent / "common"))
-    import tablet_apps
     import board_drivers
-    arch = tablet_apps.ARCH[bits]
-    cache = Path(os.environ.get("DIAMOND_SHARED_BUILD_CACHE") or
-                 REPO / "build/stage/diamond/shared-build-cache" / arch)
     compiler = armhf if bits == 64 else cross
-    receipt, application_report, supervisor = tablet_apps.build(
-        args.output.parent, cache, bits=bits, jobs=args.jobs, compiler=compiler,
-        box_compiler=cross + "gcc", supervisor_output=args.stage / "diamond-app-supervisor")
+    if getattr(args, "board_only", False):
+        receipt = application_report = supervisor = None
+        driver_work = args.stage / "board-sdk"
+    else:
+        import tablet_apps
+        # Paired builds can reuse the SDK prepared by the apps worker.
+        arch = tablet_apps.ARCH[bits]
+        cache = Path(os.environ.get("DIAMOND_SHARED_BUILD_CACHE") or
+                     REPO / "build/stage/diamond/shared-build-cache" / arch)
+        receipt, application_report, supervisor = tablet_apps.build(
+            args.output.parent, cache, bits=bits, jobs=args.jobs, compiler=compiler,
+            box_compiler=cross + "gcc", supervisor_output=args.stage / "diamond-app-supervisor")
+        driver_work = cache / "tablet-apps" / arch / "app-runtime"
     with tempfile.TemporaryDirectory(prefix="boot-drivers-", dir=args.stage) as temp:
         drivers = Path(temp)
-        board_drivers.build(drivers, cache / "tablet-apps" / arch / "app-runtime", compiler, bits == 64)
+        board_drivers.build(drivers, driver_work, compiler, bits == 64)
         assemble_release(args, stock, kernel_manifest, products, kernel_report,
                          dashboard, ui_report, helper, receipt, application_report, supervisor, drivers)
 
@@ -220,8 +226,7 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     also permits bounded integration validation with those exact recorded
     products, without duplicating the kernel, compiler or application SDK.
     """
-    runtime_report = args.stage / "application-runtime.json"
-    write_atomic(runtime_report, (json.dumps(application_report, indent=2) + "\n").encode())
+    board_only = getattr(args, "board_only", False)
     from radio_firmware import profile_for_capture as firmware_profile_for_capture, render_profile as render_firmware_profile
     from storage_profile import profile_for_capture as storage_profile_for_capture, render_profile as render_storage_profile
     firmware_report = firmware_profile_for_capture(board_input(args))
@@ -232,16 +237,20 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     write_atomic(storage_profile, render_storage_profile(data_report).encode("ascii"))
     write_atomic(args.stage / "oem-firmware.json", (json.dumps(firmware_report, indent=2) + "\n").encode())
     write_atomic(args.stage / "storage-profile.json", (json.dumps(data_report, indent=2) + "\n").encode())
-    apps_builder = module("alcatel_apps_builder", "apps.py")
-    apps_report, apps_config = apps_builder.bind_apps(
-        board_input(args), kernel_report, args.output.parent, args.stage / "apps",
-        receipt, application_report)
+    runtime_args = []
+    if not board_only:
+        runtime_report = args.stage / "application-runtime.json"
+        write_atomic(runtime_report, (json.dumps(application_report, indent=2) + "\n").encode())
+        apps_builder = module("alcatel_apps_builder", "apps.py")
+        apps_report, apps_config = apps_builder.bind_apps(
+            board_input(args), kernel_report, args.output.parent, args.stage / "apps",
+            receipt, application_report)
+        runtime_args = ["--apps-config", apps_config, "--application-supervisor", supervisor,
+                        "--firmware-profile", firmware_profile]
     run([sys.executable, HERE / "build.py", "--kernel-build-manifest", kernel_manifest,
          "--input-dir", args.input_dir, *input_options(args), "--busybox", args.busybox,
          "--runtime", "diamond", "--dashboard", dashboard, "--target-helper", helper,
-         "--apps-config", apps_config, "--board-drivers", drivers,
-         "--application-supervisor", supervisor, "--firmware-profile", firmware_profile,
-         "--storage-profile", storage_profile,
+         "--board-drivers", drivers, "--storage-profile", storage_profile, *runtime_args,
          "--stage", args.stage / "image", "--output", args.output])
 
     package = args.output.parent
@@ -249,16 +258,17 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
         "dashboard": dashboard,
         "dashboard.json": dashboard.with_suffix(dashboard.suffix + ".json"),
         "diamond-target": helper,
-        "apps-runtime.conf": apps_config,
         "driver-config-report.json": args.stage / "image/driver-config-report.json",
         "kernel-build-manifest.json": kernel_manifest,
-        "application-runtime.json": runtime_report,
         "oem-firmware.json": args.stage / "oem-firmware.json",
         "storage-profile.json": args.stage / "storage-profile.json",
     }
     programmer = HERE / "firehose/prog_firehose.mbn"
     if sha256(programmer) != "9da07dbe925d832a93a9aae02b7a3f1837adce443f8af4833d38d65c606c74c4":
         raise ValueError("The packaged OEM programmer differs from the validated 9006W loader")
+    if not board_only:
+        exports["apps-runtime.conf"] = apps_config
+        exports["application-runtime.json"] = runtime_report
     exports["prog_firehose.mbn"] = programmer
     exports["kernel.config"] = products["config"]
     exports["kernel-config-report.json"] = products["config_report"]
@@ -277,26 +287,29 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     splash_report = build_microsoft_splash(package, board_input(args))
     report = {"schema": "diamond.alcatel9006w.build.v1", "revision": "r22.3.14",
               "pipeline": "diamond-shared", "kernel_profile": "msm8916-mainline",
-              "architecture": apps_report["architecture"], "kernel_arch": kernel_report["arch"],
+              "architecture": 64 if kernel_report["arch"] == "arm64" else 32, "kernel_arch": kernel_report["arch"],
               "kernel_compiled_from_source": True, "kernel_source": kernel_report["source"],
               "kernel_manifest_sha256": sha256(kernel_manifest), "dashboard": ui_report,
               "boot_image": {"filename": args.output.name, "sha256": sha256(args.output),
                              "size_bytes": args.output.stat().st_size},
-              "apps_image": apps_report["image"], "apps_release_id": apps_report["release_id"],
               "runtime": "diamond", "hardware_boot_tested": False,
-              "telephony_userspace_included": True,
-              "application_runtime": "arm64+armhf" if kernel_report["arch"] == "arm64" else "verified-native-armhf",
+              "telephony_userspace_included": not board_only,
+              "application_runtime": None if board_only else "arm64+armhf" if kernel_report["arch"] == "arm64" else "verified-native-armhf",
               "radio_audio_hardware_tested": False, "poweroff_hardware_tested": False,
               "splash": splash_report,
               "flashed": False}
+    if not board_only:
+        report.update(apps_image=apps_report["image"], apps_release_id=apps_report["release_id"])
     write_atomic(package / "diamond-build.json", (json.dumps(report, indent=2) + "\n").encode())
     names = [args.output.name, args.output.name + ".json", "rawprogram0.xml", "rawprogram0.xml.json",
-             "diamond-build.json", "diamond-apps.img", "apps-image.json", "apps-build.json",
-             "splash.img", "splash-image.json",
-             "rawprogram-apps.xml", "rawprogram-apps.xml.json", "firmware-version.txt", *exports]
+             "diamond-build.json", "splash.img", "splash-image.json", "firmware-version.txt", *exports]
+    if not board_only:
+        names.extend(["diamond-apps.img", "apps-image.json", "apps-build.json",
+                      "rawprogram-apps.xml", "rawprogram-apps.xml.json"])
     sums = "".join(f"{sha256(package/name)}  {name}\n" for name in sorted(set(names)))
     write_atomic(package / "SHA256SUMS", sums.encode())
-    print(f"Diamond boot/apps package: {package}\nKernel/drivers, dashboard and apps filesystem were built. No device was flashed.", flush=True)
+    kind = "board" if board_only else "boot/apps"
+    print(f"Diamond {kind} package: {package}\nNo device was flashed.", flush=True)
 
 
 def build_microsoft_splash(package, capture_path):
@@ -419,6 +432,8 @@ def mac_build(args, capture, stock):
                "--vm", args.vm, "--panel", getattr(args, "panel", "preferred")]
     if not args.kernel_only:
         command += ["--busybox", args.busybox]
+        if getattr(args, "board_only", False):
+            command.append("--board-only")
     else:
         command += ["--kernel-only"]
     for option, value in (("--cross-compile", args.cross_compile), ("--kernel-work", args.kernel_work),
@@ -447,6 +462,7 @@ def main(argv=None):
     p.add_argument("--cross-compile")
     p.add_argument("--kernel-work", type=Path)
     p.add_argument("--kernel-only", action="store_true")
+    p.add_argument("--board-only", action="store_true")
     p.add_argument("--cargo")
     p.add_argument("--rustc")
     p.add_argument("--go", default=os.environ.get("GO", "go"))

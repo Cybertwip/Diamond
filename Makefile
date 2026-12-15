@@ -3,6 +3,9 @@
 GO ?= go
 PYTHON ?= python3
 ARCHITECTURE ?= $(or $(DIAMOND_ARCHITECTURE),32)
+# Only paired releases build and bind a shared apps image.
+WITH_APPS ?= 0
+BOARD_BUILD_ARGS = $(if $(filter 1,$(WITH_APPS)),,--board-only)
 ifneq ($(ARCHITECTURE),32)
 ifneq ($(ARCHITECTURE),64)
 $(error ARCHITECTURE must be 32 or 64)
@@ -92,7 +95,7 @@ x86-runtime:
 	$(PYTHON) device/common/box_runtime.py --architecture "$(ARCHITECTURE)"
 
 j36-ultra:
-	bash build-device.sh j36-ultra --architecture "$(ARCHITECTURE)" --mali --raw-images-only
+	bash build-device.sh j36-ultra --architecture "$(ARCHITECTURE)" --mali --raw-images-only $(BOARD_BUILD_ARGS)
 kernel:
 	bash build-device.sh j36-ultra --architecture "$(ARCHITECTURE)" --kernel-only
 kernel-refresh:
@@ -107,6 +110,13 @@ tools-gui:
 	pkg-config --exists libusb-1.0
 	mkdir -p build/package/tools
 	cd tools && CGO_ENABLED=1 $(GO) build -trimpath -tags 'gui,libusb' -o ../build/package/tools/mvii-flash-gui ./cmd/mvii-flash
+.PHONY: test-vault
+test-vault:
+	mkdir -p build/stage/vault
+	$(CC) -std=c11 -Wall -Wextra -Werror device/vault/tests/host.c $$(pkg-config --cflags --libs libfido2) -o build/stage/vault/libfido-host
+	cd device/vault && VAULT_TEST_HOST="$(CURDIR)/build/stage/vault/libfido-host" $(GO) test -count=1 ./...
+	GO="$(GO)" $(PYTHON) device/vault/browser.py
+
 test-build-pipeline:
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) -m unittest discover -s device/common -p test_component_ota.py -v
@@ -117,7 +127,7 @@ test-qualcomm: test-build-pipeline
 	cd device/alcatel-9006w/target-tools && $(GO) test ./...
 	python3 -m unittest discover -s device/alcatel-9006w/tests -v
 alcatel-9006w:
-	GO="$(GO)" bash build-device.sh alcatel-pixi7 --architecture "$(ARCHITECTURE)" $(ALCATEL_ARGS)
+	GO="$(GO)" bash build-device.sh alcatel-pixi7 --architecture "$(ARCHITECTURE)" $(BOARD_BUILD_ARGS) $(ALCATEL_ARGS)
 alcatel-pixi7: alcatel-9006w
 alcatel-kernel:
 	bash build-device.sh alcatel-pixi7 --architecture "$(ARCHITECTURE)" --kernel-only $(ALCATEL_ARGS)
@@ -159,7 +169,7 @@ J13_STOCK_ROOTS := firmware/joinet-j13/stock $(J13_STAGE)/stock
 J13_CAPTURE := $(firstword $(foreach dir,$(J13_STOCK_ROOTS),$(if $(wildcard $(dir)/misc/boot.img),$(dir))))
 J13_BUNDLED_STOCK := $(J13_STAGE)/bundled-stock
 J13_STOCK ?= $(if $(J13_SOURCE_BUILD),,$(or $(J13_CAPTURE),$(J13_BUNDLED_STOCK)))
-J13_APPS ?= $(if $(strip $(J13_STOCK)),1,0)
+J13_APPS ?= $(if $(strip $(J13_STOCK)),$(WITH_APPS),0)
 J13_APPS_IMAGE := $(J13_STAGE)/apps/diamond-apps.img
 joinet-j13: $(if $(strip $(J13_STOCK)),joinet-j13-package,joinet-j13-initramfs) $(if $(J13_SOURCE_BUILD),joinet-j13-kernel)
 	@echo 'J13 ARMv7 development build complete. Run ./flash joinet-j13 verify to inspect the package.'

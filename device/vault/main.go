@@ -110,9 +110,12 @@ func enroll(ctx context.Context, s store, persistent bool, input <-chan []byte) 
 	}
 }
 
-func send(f io.Writer, m message) error {
+func send(f *os.File, m message) error {
 	if m.cmd == 0 {
 		return nil
+	}
+	if err := f.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
 	}
 	for _, r := range m.reports() {
 		n, e := f.Write(r[:])
@@ -125,7 +128,7 @@ func send(f io.Writer, m message) error {
 	}
 	return nil
 }
-func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attached func() bool) {
+func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attached func() bool, notify func(string)) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer f.Close()
 	defer cancel()
@@ -150,7 +153,7 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 	t := transport{}
 	var stop context.CancelFunc
 	var done chan message
-	var canceled, resync, legacy bool
+	var canceled, resync, legacy, prompted bool
 	var otp slot
 	var features <-chan featureEvent
 	if _, err := os.Stat(gadget + otpLink); err == nil {
@@ -158,6 +161,7 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 	}
 	begin := func(m message) {
 		legacy = m.cid == 0
+		prompted = false
 		var op context.Context
 		op, stop = context.WithTimeout(ctx, 55*time.Second)
 		canceled = false
@@ -167,8 +171,9 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 		}
 		t.auth.context = op
 		t.auth.confirm = func(action, rp string) ([]byte, bool) {
+			prompted = true
 			tag := fmt.Sprintf("%x", random(8))
-			fmt.Println("ASK", tag, action, rp)
+			notify("ASK " + tag + " " + action + " " + rp)
 			for {
 				select {
 				case <-op.Done():
@@ -192,7 +197,9 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 		if stop != nil {
 			stop()
 			<-done
-			fmt.Println("READY")
+			if prompted {
+				notify("READY")
+			}
 		}
 	}()
 	for {
@@ -213,7 +220,7 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 					otp = slot{}
 					continue
 				}
-				begin(message{0, challengeHID, challenge})
+				begin(message{0, slotHMAC, challenge})
 			}
 		case now := <-tick.C:
 			if !attached() {
@@ -233,7 +240,9 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 			stop()
 			stop = nil
 			done = nil
-			fmt.Println("READY")
+			if prompted {
+				notify("READY")
+			}
 			if canceled {
 				m.data = []byte{0x2d}
 				if m.cmd != cborHID {
@@ -241,7 +250,7 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 				}
 			}
 			if legacy {
-				if !canceled && attached() && m.cmd == challengeHID {
+				if !canceled && attached() && m.cmd == slotHMAC {
 					otp.complete(m.data)
 				} else {
 					otp = slot{}
@@ -274,9 +283,6 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 			m := t.receive(r, time.Now())
 			if m.cmd == 0 {
 				continue
-			}
-			if m.cmd == challengeHID {
-				m = failure(m.cid, 1)
 			}
 			if m.cmd != cborHID {
 				if send(f, t.invoke(m)) != nil {

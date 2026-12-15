@@ -7,15 +7,15 @@ import (
 )
 
 const (
-	broadcast    uint32 = 0xffffffff
-	ping                = 0x81
-	initHID             = 0x86
-	cborHID             = 0x90
-	cancelHID           = 0x91
-	keepAlive           = 0xbb
-	errorHID            = 0xbf
-	challengeHID        = 0xc0 // Diamond vendor command, not a Yubico USB identity.
-	maxMessage          = 4096
+	broadcast  uint32 = 0xffffffff
+	ping              = 0x81
+	initHID           = 0x86
+	cborHID           = 0x90
+	cancelHID         = 0x91
+	keepAlive         = 0xbb
+	errorHID          = 0xbf
+	slotHMAC          = 0x01 // Internal slot job. Cannot be a CTAPHID initial command.
+	maxMessage        = 4096
 )
 
 type report [64]byte
@@ -126,7 +126,7 @@ func (t *transport) invoke(m message) message {
 	switch m.cmd {
 	case cborHID:
 		m.data = t.auth.ctap(m.data)
-	case challengeHID:
+	case slotHMAC:
 		if len(m.data) > 64 {
 			return failure(m.cid, 3)
 		}
@@ -134,6 +134,7 @@ func (t *transport) invoke(m message) message {
 		if status != 0 {
 			return failure(m.cid, 0x7f)
 		}
+		defer vault.clearSecrets()
 		mac, err := legacyMAC(vault.Legacy, m.data)
 		if err != nil {
 			return failure(m.cid, 0x7f)

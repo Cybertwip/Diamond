@@ -11,7 +11,6 @@ import (
 	"crypto/rand"
 	"crypto/sha1" // Only the legacy HMAC challenge-response primitive.
 	"crypto/sha256"
-
 	"errors"
 	"io"
 	"os"
@@ -116,6 +115,17 @@ type unlocked struct {
 	salt []byte
 }
 
+// Minimize lifetime of decrypted records. Go and its crypto providers can
+// keep other copies, so this is not a secure-element isolation boundary.
+func (u *unlocked) clearSecrets() {
+	clear(u.Legacy)
+	for i := range u.Keys {
+		clear(u.Keys[i].Private)
+		clear(u.Keys[i].Secret)
+	}
+	u.aead = nil
+}
+
 func (u *unlocked) save(s store, first bool) error {
 	plain, e := encode.Marshal(u.records)
 	if e != nil {
@@ -137,6 +147,7 @@ func (s store) setup(pin []byte) error {
 		return e
 	}
 	u := unlocked{records{Legacy: random(20)}, a, salt}
+	defer u.clearSecrets()
 	return u.save(s, true)
 }
 

@@ -38,8 +38,8 @@ BOARDS = ("j36-ultra", "alcatel-pixi7")
 # worker also applies its actual CPU allocation before spawning any tools.
 DEFAULT_MAX_JOBS = 128
 J36_KERNEL_FILES = ("zImage", "zImage-j36-ultra", "mt6592-j36-ultra.dtb", "kernel.config")
-J36_RELEASE_FILES = ("boot.img", "boot-layout.json", "diamond-apps.img", "apps-image.json", "initramfs-j36-ultra.cpio.compressed",
-                     "debug-hello", "firmware-version.txt")
+J36_BOARD_FILES = ("boot.img", "boot-layout.json", "initramfs-j36-ultra.cpio.compressed", "firmware-version.txt")
+J36_RELEASE_FILES = J36_BOARD_FILES + ("diamond-apps.img", "apps-image.json", "debug-hello")
 J36_FEED_RECEIPT = "feed-loader-build.json"
 VM_ROOT = "/home/ubuntu/diamond-work"
 VM_DEPENDENCIES_MARKER = VM_ROOT + "/dependencies-v5"
@@ -166,6 +166,7 @@ def parse_args(argv=None):
     parser.add_argument("--check-architecture", action="store_true",
                         help="Validate the board architecture without building or creating directories")
     parser.add_argument("--kernel-only", action="store_true")
+    parser.add_argument("--board-only", action="store_true", help="build firmware without building or binding an apps image")
     parser.add_argument("--mali", action="store_true", help="J36 release mode (also the default)")
     parser.add_argument("--raw-images-only", action="store_true",
                         help="J36 full build: publish raw flash images and loader without signing an update.ctw")
@@ -220,6 +221,8 @@ def parse_args(argv=None):
         args.jobs = min(args.jobs, available, DEFAULT_MAX_JOBS)
     if args.target != "j36-ultra" and args.mali:
         parser.error("--mali belongs to the J36 MediaTek board")
+    if args.board_only and (args.kernel_only or args.target not in BOARDS):
+        parser.error("--board-only requires a board firmware build")
     if args.kernel_only and args.mali:
         parser.error("choose --kernel-only or --mali")
     if args.raw_images_only and (args.target != "j36-ultra" or args.kernel_only or args.worker):
@@ -303,14 +306,14 @@ def j36_artifact_file(directory, name):
     return path
 
 
-def verify_j36_artifacts(directory, kernel_only=False):
+def verify_j36_artifacts(directory, kernel_only=False, board_only=False):
     # artifacts/ is a work directory, not a release: sd-root legitimately
     # contains runtime symlinks such as diamond-shutdown. Never walk or export that
     # tree. Validate only the fixed leaf-file contract; final packages still
     # use verify_checksums() and reject all links/special files recursively.
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError(f"J36 artifacts are not a regular directory: {directory}")
-    names = J36_KERNEL_FILES + (() if kernel_only else J36_RELEASE_FILES)
+    names = J36_KERNEL_FILES + (() if kernel_only else J36_BOARD_FILES if board_only else J36_RELEASE_FILES)
     for name in names:
         j36_artifact_file(directory, name)
     if kernel_only:
@@ -389,6 +392,8 @@ def validate_alcatel_package(args, directory, source_report):
     if metadata.get("sha256") != sha256(image):
         raise ValueError("Alcatel boot image differs from its metadata")
     release_package.alcatel_details(args, directory)
+    if getattr(args, "board_only", False):
+        return
     apps = release_package.json_file(directory / "apps-build.json")
     runtime_config = release_package.file_record(directory, "apps-runtime.conf")
     if (metadata.get("runtime", {}).get("apps_mount_config_sha256") != runtime_config["sha256"]
@@ -542,15 +547,17 @@ def prepare_j36_host(args):
 def j36_package(args, artifacts, destination):
     # The legacy worker hashes its kernel and image products, but debug-hello
     # is built separately. The common pipeline hashes that file in the export.
-    verify_j36_artifacts(artifacts)
+    board_only = getattr(args, "board_only", False)
+    verify_j36_artifacts(artifacts, board_only=board_only)
     payload, feed_receipt = verify_j36_feed(args)
     loader = args.stage / "release-lk/diamond-lk.img"
-    if args.raw_images_only:
+    if args.raw_images_only or board_only:
         # The existing board flash path takes the raw images and verified
         # source-built loaders directly. Only update.ctw needs the key.
-        for source in (artifacts / "boot.img", artifacts / "diamond-apps.img",
-                       artifacts / "apps-image.json", artifacts / "firmware-version.txt",
-                       loader, payload):
+        sources = [artifacts / "boot.img", artifacts / "firmware-version.txt", loader, payload]
+        if not board_only:
+            sources.extend([artifacts / "diamond-apps.img", artifacts / "apps-image.json"])
+        for source in sources:
             if not stat.S_ISREG(source.lstat().st_mode) or not source.stat().st_size:
                 raise ValueError(f"missing or invalid raw J36 image input: {source.name}")
             shutil.copy2(source, destination / source.name)
@@ -570,6 +577,8 @@ def j36_package(args, artifacts, destination):
     for name in ("diamond-debug", "diamond-media"):
         shutil.copy2(REPO / "tools" / (name + ".py"), tools / name)
         (tools / name).chmod(0o755)
+    if board_only:
+        return
     examples = destination / "examples/usb-debug"
     examples.mkdir(parents=True)
     shutil.copy2(artifacts / "debug-hello", examples / "hello")
@@ -597,7 +606,8 @@ def ensure_veritysetup():
 
 
 def linux_build(args, destination, loader_id=None):
-    if not args.kernel_only:
+    board_only = getattr(args, "board_only", False)
+    if not args.kernel_only and not board_only:
         ensure_veritysetup()
     report = kernel_source.prepare(args.cache, args.stage / "kernel-sources", args.kernel_url,
                                    args.kernel_branch, update=args.update_kernel)
@@ -614,10 +624,10 @@ def linux_build(args, destination, loader_id=None):
         if loader_id:
             environment["J36_LK_ID"] = loader_id
         run(["bash", REPO / "device/j36-ultra/build-in-vm.sh",
-             "--kernel-only" if args.kernel_only else "--mali"], env=environment, cwd=REPO)
+             "--kernel-only" if args.kernel_only else "--board-only" if board_only else "--mali"], env=environment, cwd=REPO)
         artifacts = args.stage / "artifacts"
         if args.worker or args.kernel_only:
-            names = verify_j36_artifacts(artifacts, kernel_only=args.kernel_only)
+            names = verify_j36_artifacts(artifacts, kernel_only=args.kernel_only, board_only=board_only)
             for name in names:
                 shutil.copy2(artifacts / name, destination / name)
         else:
@@ -631,6 +641,8 @@ def linux_build(args, destination, loader_id=None):
                    "--jobs", args.jobs, "--go", args.go, "--panel", args.panel]
         if args.kernel_only:
             command.append("--kernel-only")
+        elif board_only:
+            command.append("--board-only")
         for name in ("cross_compile", "kernel_work", "cargo", "rustc"):
             if getattr(args, name):
                 command += ["--" + name.replace("_", "-"), getattr(args, name)]
@@ -687,11 +699,13 @@ def prepare_alcatel_runtime(args):
 def source_archive(path, args, ota=None):
     selections = ([REPO / "device/common"] if args.target == "kernel-refresh" else
                   [REPO / "build-j36-ultra-dtb.sh", REPO / "device/common", REPO / "device/j36-ultra",
-                   REPO / "device/alcatel-9006w", REPO / "device/vault", REPO / "apps/openxcloud", REPO / "apps/neogeo", REPO / "apps/books",
+                   REPO / "device/alcatel-9006w", REPO / "device/vault"])
+    if args.target != "kernel-refresh" and not getattr(args, "board_only", False):
+        selections += [REPO / "apps/openxcloud", REPO / "apps/neogeo", REPO / "apps/books",
                    REPO / "apps" / BOX_TARGETS[getattr(args, "architecture", 32)].name, REPO / "apps/apk-starter",
                    REPO / "apps/android_translation_layer", REPO / "apps/art_standalone",
                    REPO / "apps/bionic_translation", REPO / "apps/libopensles-standalone",
-                   REPO / "apps/wolfssl", REPO / "apps/atl-doctor"])
+                   REPO / "apps/wolfssl", REPO / "apps/atl-doctor"]
     if args.target == "joinet-j13":
         selections += [REPO / "device/joinet-j13" / name for name in
                        ("build-apps.py", "device.json", "ctw-main.c", "ctw-slots.h")]
@@ -728,10 +742,11 @@ def source_archive(path, args, ota=None):
                 elif candidate.is_file() and not candidate.is_symlink() and candidate.suffix != ".pyc":
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
         if ota is not None:
-            if args.target != "apps":
+            if args.target in BOARDS:
                 archive.add(ota.with_name("diamond-vault"), arcname="inputs/diamond-vault", recursive=False)
-            archive.add(ota, arcname="inputs/diamond-ota", recursive=False)
-            archive.add(ota.with_name("neogeo"), arcname="inputs/neogeo", recursive=False)
+            if not getattr(args, "board_only", False):
+                archive.add(ota, arcname="inputs/diamond-ota", recursive=False)
+                archive.add(ota.with_name("neogeo"), arcname="inputs/neogeo", recursive=False)
         if args.target == "alcatel-pixi7":
             for name, source in capture_files(args).items():
                 archive.add(source, arcname="inputs/" + name, recursive=False)
@@ -764,10 +779,11 @@ def vm_worker_command(args, remote, loader_id=None):
         if os.environ.get(name):
             command.append(name + "=" + os.environ[name])
     if args.target != "kernel-refresh" and not getattr(args, "kernel_only", False):
-        if args.target != "apps":
+        if args.target in BOARDS:
             command.append("DIAMOND_VAULT_CLIENT=" + remote + "/inputs/diamond-vault")
-        command.append("DIAMOND_OTA_CLIENT=" + remote + "/inputs/diamond-ota")
-        command.append("DIAMOND_NEOGEO_CLIENT=" + remote + "/inputs/neogeo")
+        if not getattr(args, "board_only", False):
+            command.append("DIAMOND_OTA_CLIENT=" + remote + "/inputs/diamond-ota")
+            command.append("DIAMOND_NEOGEO_CLIENT=" + remote + "/inputs/neogeo")
     if args.target == "apps":
         arch = kernel_architecture(args.architecture)
         return command + ["DIAMOND_WIN32=" + win32_setting(),
@@ -780,7 +796,7 @@ def vm_worker_command(args, remote, loader_id=None):
                           "--worker", "--stage", VM_ROOT + "/boards/arm/joinet-j13",
                           "--output", remote + "/export",
                           "--cache", VM_ROOT + "/shared-build-cache/arm", "--jobs", str(args.jobs)]
-    if args.target in BOARDS and not getattr(args, "kernel_only", False):
+    if args.target in BOARDS and not getattr(args, "kernel_only", False) and not getattr(args, "board_only", False):
         # Normalize before crossing the host/VM boundary; a stale VM-local
         # default cannot override the caller's explicit 0.
         command.append("DIAMOND_WIN32=" + win32_setting())
@@ -802,6 +818,8 @@ def vm_worker_command(args, remote, loader_id=None):
         command.append("--update-kernel")
     if args.kernel_only:
         command.append("--kernel-only")
+    elif getattr(args, "board_only", False):
+        command.append("--board-only")
     if args.target == "alcatel-pixi7":
         board_input = ["--device", remote + "/inputs/device.json"] if getattr(args, "device", None) else ["--capture", remote + "/inputs/capture.json"]
         command += ["--input-dir", remote + "/inputs", *board_input,
@@ -858,18 +876,18 @@ def mac_build(args, destination, loader_id=None):
             local = Path(temporary)
             ota = None
             if args.target != "kernel-refresh" and not getattr(args, "kernel_only", False):
-                # Any board can rebuild the shared apps on a cache miss.
-                # Cross-compile both clients so the VM needs no system Go SDK.
-                if args.target != "apps":
+                # Only cross-compile the clients needed by this worker.
+                if args.target in BOARDS:
                     run([sys.executable, REPO / "device/vault/build.py", local / "diamond-vault", getattr(args, "go", "go")])
                 ota = local / "diamond-ota"
-                run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
-                     "-ldflags=-s -w", "-o", ota, "."], cwd=REPO / "device/common/ota-client",
-                    env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0"})
-                run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
-                     "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo",
-                    env={**os.environ, "GOOS": "linux", "GOARCH": "arm64" if args.architecture == 64 else "arm",
-                         "GOARM": "7", "CGO_ENABLED": "0"})
+                if not getattr(args, "board_only", False):
+                    run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
+                         "-ldflags=-s -w", "-o", ota, "."], cwd=REPO / "device/common/ota-client",
+                        env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0"})
+                    run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
+                         "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo",
+                        env={**os.environ, "GOOS": "linux", "GOARCH": "arm64" if args.architecture == 64 else "arm",
+                             "GOARM": "7", "CGO_ENABLED": "0"})
             source_archive(local / "input.tar.gz", args, ota)
             run(["multipass", "transfer", local / "input.tar.gz", args.vm + ":" + remote_input])
             run(["multipass", "exec", args.vm, "--", "mkdir", "-p", remote])

@@ -29,7 +29,7 @@ case "$BOARD" in
     if [[ "$BOARD" == j36-ultra ]]; then
       bash build-device.sh "$BOARD" --architecture "$ARCHITECTURE" --jobs "$DIAMOND_JOBS" --mali --raw-images-only
     else
-      make -j"$DIAMOND_JOBS" "$BOARD" ARCHITECTURE="$ARCHITECTURE"
+      make -j"$DIAMOND_JOBS" "$BOARD" ARCHITECTURE="$ARCHITECTURE" WITH_APPS=1
     fi
     python3 device/common/nightly_firmware.py "$BOARD" "$package" --architecture "$ARCHITECTURE" --verify-only
     test ! -e "$package/stock-boot.img"

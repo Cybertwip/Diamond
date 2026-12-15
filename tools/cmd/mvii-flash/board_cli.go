@@ -904,14 +904,16 @@ func validateBoardRelease(r boardRelease, board string) error {
 		}
 		actions = []string{"diagnostic"}
 	} else {
-		if r.Role != "" && r.Role != "diamond" {
+		if r.Role == "board-only" && (board == "j36-ultra" || board == "alcatel-pixi7") {
+			actions = []string{"diamond", "splash"}
+		} else if r.Role != "" && r.Role != "diamond" {
 			return errors.New("unsupported release role")
 		}
 		commit, err := hex.DecodeString(r.Kernel.Commit)
 		if err != nil || len(commit) != 20 || r.Kernel.URL == "" || r.Kernel.Branch == "" || r.Kernel.Version == "" {
 			return errors.New("release kernel provenance is incomplete")
 		}
-		if _, ok := r.Images["splash"]; ok {
+		if _, ok := r.Images["splash"]; ok && r.Role != "board-only" {
 			actions = append(actions, "splash")
 		}
 	}

@@ -124,7 +124,7 @@ func TestVault(t *testing.T) {
 	cmd(t, v, 1, fields{1: h, 2: attrs{"id": "localhost"}, 3: attrs{"id": []byte("user")}, 4: []params{{"public-key", -7}}, 5: []desc{{"public-key", id}}}, 0x19)
 	v.auth.confirm = func(string, string) ([]byte, bool) { return nil, false }
 	cmd(t, v, 2, fields{1: "localhost", 2: h}, 0x27)
-	if m := exchange(t, v, message{v.cid, challengeHID, random(16)}); m.cmd != errorHID {
+	if m := v.invoke(message{0, slotHMAC, random(16)}); m.cmd != errorHID {
 		t.Fatal("unapproved HMAC")
 	}
 }
@@ -172,7 +172,7 @@ func TestHMAC(t *testing.T) {
 	check(t, e)
 	challenge := random(64)
 	expected, _ := legacyMAC(u.Legacy, challenge)
-	if !bytes.Equal(exchange(t, v, message{v.cid, challengeHID, challenge}).data, expected) {
+	if !bytes.Equal(v.invoke(message{0, slotHMAC, challenge}).data, expected) {
 		t.Fatal("USB challenge")
 	}
 	var peer cose

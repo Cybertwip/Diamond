@@ -754,7 +754,7 @@ def main() -> int:
                            "dashboard_path": "/opt/diamond/bin/dashboard" if args.dashboard else None,
                            "apps_mount_config_sha256": hashlib.sha256(args.apps_config.read_bytes()).hexdigest() if args.apps_config else None,
                            "apps_mount_mode": "ro,noload,nodev,nosuid" if args.apps_config else None,
-                           "settings_storage": "existing-userdata-with-ram-fallback" if args.application_supervisor else "ram" if args.dashboard else None,
+                           "settings_storage": "existing-userdata-with-ram-fallback" if args.storage_profile else "ram" if args.dashboard else None,
                            "full_application_runtime": bool(args.application_supervisor),
                            "board_drivers": {p.relative_to(args.board_drivers).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                                              for p in sorted(args.board_drivers.rglob("*")) if p.is_file()} if args.board_drivers else {},

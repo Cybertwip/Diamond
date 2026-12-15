@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"syscall"
 	"time"
@@ -45,7 +46,7 @@ func usb(ctx context.Context, s store, input <-chan []byte) {
 				f.Close()
 				continue
 			}
-			serve(ctx, s, f, input, attached)
+			serve(ctx, s, f, input, attached, func(line string) { fmt.Println(line) })
 		}
 	}
 }

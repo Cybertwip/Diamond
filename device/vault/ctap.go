@@ -85,6 +85,7 @@ func (a *authenticator) authorize(action, rp string) (*unlocked, byte) {
 		return nil, 0x27
 	}
 	if a.context.Err() != nil {
+		vault.clearSecrets()
 		return nil, 0x2d
 	}
 	return vault, 0
@@ -167,6 +168,7 @@ func (a *authenticator) make(raw []byte) (fields, byte) {
 	if status != 0 {
 		return nil, status
 	}
+	defer vault.clearSecrets()
 	for _, cred := range vault.Keys {
 		if cred.RP != q.RP.ID {
 			continue
@@ -236,6 +238,7 @@ func (a *authenticator) get(raw []byte) (fields, byte) {
 	if status != 0 {
 		return nil, status
 	}
+	defer vault.clearSecrets()
 	for _, key := range vault.Keys {
 		if key.RP != q.RP || (len(q.Allow) == 0 && !key.Resident) || (len(q.Allow) != 0 && !includes(q.Allow, key.ID)) {
 			continue

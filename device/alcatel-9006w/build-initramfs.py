@@ -192,8 +192,23 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         entries["etc/diamond-ctw-arch"] = kernel_arch.encode(), stat.S_IFREG | 0o444
         entries["etc/diamond-apps.conf"] = config_data, stat.S_IFREG | 0o644
         entries["sbin/diamond-apps-mount"] = mount_script, stat.S_IFREG | 0o755
-    if application_supervisor is not None:
+    if storage_profile is not None or application_supervisor is not None:
         require_full_runtime_applets(binary)
+        if dashboard is None or helper_binary is None or arch != "arm" or usb_stack != "configfs":
+            raise ValueError("Persistent storage requires the mainline ARM32 Diamond runtime")
+        profiles = [("storage-profile.conf", storage_profile)]
+        if application_supervisor is not None:
+            profiles.append(("firmware-profile.conf", firmware_profile))
+        entries["etc/diamond"] = b"", stat.S_IFDIR | 0o755
+        for name, path in profiles:
+            if path is None or path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8192:
+                raise ValueError("Full runtime requires bounded capture profiles: " + name)
+            data = path.read_bytes()
+            if b"\x00" in data or any(c > 127 for c in data):
+                raise ValueError("Capture profile is not ASCII data")
+            entries["etc/diamond/" + name] = data, stat.S_IFREG | 0o644
+        entries["sbin/diamond-storage"] = (HERE / "runtime/diamond-storage.sh").read_bytes(), stat.S_IFREG | 0o755
+    if application_supervisor is not None:
         if apps_config is None or helper_binary is None or arch != "arm" or usb_stack != "configfs":
             raise ValueError("The application supervisor requires the verified mainline ARM32 apps runtime")
         supervisor = application_supervisor.read_bytes()
@@ -205,15 +220,7 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         # filesystem, not necessarily compiled BusyBox applets.
         for utility in ("ip", "iw", "qrtr-lookup"):
             entries["sbin/" + utility] = (f'#!/bin/sh\nexec /sbin/diamond-app service {utility} "$@"\n'.encode(), stat.S_IFREG | 0o755)
-        entries["etc/diamond"] = b"", stat.S_IFDIR | 0o755
-        for name, path in (("firmware-profile.conf", firmware_profile), ("storage-profile.conf", storage_profile)):
-            if path is None or path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8192:
-                raise ValueError("Full runtime requires bounded capture profiles: " + name)
-            data = path.read_bytes()
-            if b"\x00" in data or any(c > 127 for c in data):
-                raise ValueError("Capture profile is not ASCII data")
-            entries["etc/diamond/" + name] = data, stat.S_IFREG | 0o644
-        for name in ("diamond-firmware", "diamond-storage", "diamond-services", "diamond-volume"):
+        for name in ("diamond-firmware", "diamond-services", "diamond-volume"):
             entries["sbin/" + name] = (HERE / "runtime" / (name + ".sh")).read_bytes(), stat.S_IFREG | 0o755
         entries["etc/diamond-application-runtime"] = b"full-v1\n", stat.S_IFREG | 0o644
         # Add only a tiny BusyBox-shell companion. The ARMhf 7-Zip executable

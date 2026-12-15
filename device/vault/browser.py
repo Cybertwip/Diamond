@@ -69,7 +69,7 @@ def run(home, origin):
         hashes = evaluate((HERE / "browser.js").read_text() + "\nceremony()")
         print("PASS Chrome virtual USB WebAuthn create/get, UV, discoverable credential, wrong RP", flush=True)
         result = home / "vault-test.json"
-        subprocess.run(["go", "test", "-count=1", "-run", "^TestBrowser$", "."], cwd=HERE, check=True,
+        subprocess.run([os.environ.get("GO", "go"), "test", "-count=1", "-run", "^TestBrowser$", "."], cwd=HERE, check=True,
                        env=dict(os.environ, VAULT_BROWSER_HASHES=json.dumps(hashes), VAULT_BROWSER_RESULT=str(result)))
         assert evaluate("software(" + result.read_text() + "," + json.dumps(hashes) + ")") is True
         print("PASS Chrome WebCrypto verified Diamond CTAPHID registration data and signature, rejected changed challenge")

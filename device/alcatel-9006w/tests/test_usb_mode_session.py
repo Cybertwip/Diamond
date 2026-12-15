@@ -98,6 +98,22 @@ esac
                            .replace("RUN=/run\n", f"RUN={self.run}\n")
                            .replace("DRIVERS=/opt/diamond/drivers", f"DRIVERS={runtime}")
                            .replace("BB=/bin/busybox", f"BB={busybox}"))
+        self.vault = self.gadget / "diamond-vault"
+        self.vault_tool = root / "diamond-vault"
+        self.vault_tool.write_text(f"""#!/bin/sh
+if [ "$1" = --unbind ]; then
+    rm -f '{self.vault}/UDC'
+    rmdir '{self.vault}'
+    exit $?
+fi
+[ "$1" = --bind ] && [ "$2" = fixture-udc ] || exit 1
+[ ! -e '{self.run}/refuse-vault' ] || exit 1
+[ -z "$(cat '{self.acm}/UDC')" ] || exit 1
+mkdir '{self.vault}' || exit 1
+echo "$2" >'{self.vault}/UDC'
+""")
+        self.vault_tool.chmod(0o755)
+        fixture.write_text(fixture.read_text().replace("VAULT=/opt/diamond/bin/diamond-vault", f"VAULT={self.vault_tool}"))
         self.fixture = fixture
         self.diag = root / "supervisor.log"
 
@@ -157,6 +173,28 @@ esac
                 return int(pid)
             time.sleep(0.01)
         self.fail(f"expected {count} launches; saw {self.lines('pad-start')!r}")
+
+    def test_vault_takes_only_idle_usb_and_yields_to_manual_charge(self):
+        self.start()
+        self.assertFalse(self.vault.exists())
+        (self.run / "diamond-vault-ready").touch()
+        end = time.monotonic() + 5
+        while not (self.vault / "UDC").exists():
+            self.assertLess(time.monotonic(), end, self.diag.read_text())
+            time.sleep(.02)
+        self.assertEqual("", (self.acm / "UDC").read_text().strip())
+        self.assertEqual("fixture-udc", (self.vault / "UDC").read_text().strip())
+        self.request("1 charge")
+        self.wait_for("diamond-usb-mode-state", "charge")
+        self.assertFalse(self.vault.exists())
+        self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
+
+    def test_vault_does_not_take_a_recovery_console(self):
+        (self.run / "diamond-vault-ready").touch()
+        self.start(policy="none")
+        self.wait_samples(3)
+        self.assertFalse(self.vault.exists())
+        self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
 
     def test_gamepad_retries_same_protocol_then_falls_back_to_standard_not_pc(self):
         self.start()

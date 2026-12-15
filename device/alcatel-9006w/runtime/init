@@ -306,8 +306,7 @@ if [ -x /sbin/diamond-gpu-firmware ]; then
         echo 'GPU firmware unavailable; graphics keep their explicit CPU fallback. See gpu-firmware.log.'
 fi
 boot_phase preparing-persistent-storage
-if [ -f /etc/diamond-application-runtime ] && [ -x /sbin/diamond-app ] &&
-   [ -x /opt/diamond/runtime/usr/bin/python3 ]; then
+if [ -x /sbin/diamond-storage ]; then
     if /bin/sh /sbin/diamond-storage start >>/run/diagnostics/storage.log 2>&1; then
         boot_phase persistent-storage-ready
         gpu_off_marker=/run/diamond-data/system/diagnostic-gpu-off
@@ -320,8 +319,11 @@ if [ -f /etc/diamond-application-runtime ] && [ -x /sbin/diamond-app ] &&
         if [ -x /sbin/diamond-persistent-diagnostics ]; then
             /bin/sh /sbin/diamond-persistent-diagnostics </dev/null >>/run/diagnostics/persistent-recorder.log 2>&1 &
         fi
-        /bin/sh /sbin/diamond-services start >>/run/diagnostics/services.log 2>&1 &
-        echo "Diamond device service supervisor started (PID $!)."
+        if [ -f /etc/diamond-application-runtime ] && [ -x /sbin/diamond-app ] &&
+           [ -x /opt/diamond/runtime/usr/bin/python3 ]; then
+            /bin/sh /sbin/diamond-services start >>/run/diagnostics/services.log 2>&1 &
+            echo "Diamond device service supervisor started (PID $!)."
+        fi
     else
         echo 'Application storage preparation failed; full applications remain unavailable. Inspect storage.log.'
     fi

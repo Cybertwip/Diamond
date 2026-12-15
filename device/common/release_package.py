@@ -141,22 +141,7 @@ def j36_apps_record(staged, shared):
     return apps
 
 
-def alcatel_details(args, staged):
-    board_input = Path(getattr(args, "board_input", None) or getattr(args, "device", None) or args.capture)
-    captured = json_file(board_input)
-    portable = captured.get("schema") == "diamond.device-model.v1"
-    if portable:
-        location = Path(__file__).resolve().parents[1] / "alcatel-9006w/device_profile.py"
-        spec = importlib.util.spec_from_file_location("diamond_release_device_profile", location)
-        profile = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(profile)
-        model = profile.load_device(board_input)
-        capture = {**model["storage"], "device": model["firmware"], "partitions": [
-            {key: part[key] for key in ("name", "start_sector", "num_sectors")} for part in model["storage"]["partitions"]]}
-        expected_binding = profile.binding(board_input)
-    else:
-        capture = captured
-        expected_binding = {"capture_sha256": sha256(board_input), "disk_guid": capture.get("disk_guid")}
+def _validate_alcatel_apps(args, staged, expected_binding, portable, partitions, images, boot):
     apps = json_file(staged / "apps-build.json")
     require(apps.get("schema") == "diamond.alcatel9006w.apps.v1" and apps.get("board") == args.target
             and apps.get("architecture") == args.architecture and apps.get("kernel_arch") == args.kernel_arch,
@@ -166,34 +151,7 @@ def alcatel_details(args, staged):
     if portable:
         require(not any(key in apps for key in ("disk_guid", "capture_sha256")),
                 "portable apps report must not carry a per-unit binding")
-    partitions = {}
-    for label in ("boot", "system"):
-        matches = [p for p in capture["partitions"] if p["name"] == label]
-        require(len(matches) == 1, f"capture does not identify exactly one {label} partition")
-        partitions[label] = matches[0]
     require(apps.get("partition") == partitions["system"], "Alcatel apps partition differs from the validated system partition")
-    images = {
-        "diamond": image_record(staged, args.output_name,
-                                ("boot", partitions["boot"]["start_sector"], partitions["boot"]["num_sectors"])),
-        "apps": image_record(staged, "diamond-apps.img",
-                             ("system", partitions["system"]["start_sector"], partitions["system"]["num_sectors"])),
-    }
-    # A separate optional action preserves compatibility with already built
-    # boot/apps packages. Current r22 builds always create this flashable file.
-    if (staged / "splash.img").exists():
-        splash = json_file(staged / "splash-image.json")
-        found = [p for p in capture["partitions"] if p["name"] == "splash"]
-        require(found == [{"name": "splash", "start_sector": 4915200, "num_sectors": 16384}],
-                "capture differs from the inspected 9006W splash layout")
-        splash_binding = expected_binding if portable else {"capture_sha256": sha256(board_input)}
-        require(all(splash.get(key) == value for key, value in splash_binding.items())
-                and splash.get("partition") == found[0]
-                and splash.get("hardware_display_tested") is False,
-                "splash is not bound to this captured board")
-        images["splash"] = image_record(staged, "splash.img", ("splash", 4915200, 16384))
-        require(images["splash"]["size_bytes"] == 1843712
-                and images["splash"]["sha256"] == splash.get("image_sha256"),
-                "raw splash image differs from its report")
     require(apps.get("image") == {key: images["apps"][key] for key in ("filename", "sha256", "size_bytes")},
             "Alcatel apps image differs from its build report")
     config = file_record(staged, "apps-runtime.conf")
@@ -231,7 +189,6 @@ def alcatel_details(args, staged):
             and bool(re.fullmatch(r"[0-9a-f]{64}", fields["manifest_sha256"]))
             and str(uuid.UUID(fields["filesystem_uuid"])) == fields["filesystem_uuid"]
             and uuid.UUID(fields["filesystem_uuid"]).int != 0, "Alcatel apps identity is malformed")
-    boot = json_file(staged / (args.output_name + ".json"))
     require(boot.get("runtime", {}).get("apps_mount_config_sha256") == config["sha256"]
             and boot.get("runtime", {}).get("apps_mount_mode") == "ro,noload,nodev,nosuid",
             "Alcatel boot image does not pin the matching read-only apps configuration")
@@ -241,6 +198,60 @@ def alcatel_details(args, staged):
             and apps.get("kernel_sha256") == kernel.get("kernel", {}).get("sha256")
             and apps.get("kernel_release") == (kernel.get("kernel_release") or kernel.get("release")),
             "Alcatel apps image targets a different compiled kernel")
+    return apps
+
+
+def alcatel_details(args, staged):
+    board_input = Path(getattr(args, "board_input", None) or getattr(args, "device", None) or args.capture)
+    captured = json_file(board_input)
+    portable = captured.get("schema") == "diamond.device-model.v1"
+    if portable:
+        location = Path(__file__).resolve().parents[1] / "alcatel-9006w/device_profile.py"
+        spec = importlib.util.spec_from_file_location("diamond_release_device_profile", location)
+        profile = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(profile)
+        model = profile.load_device(board_input)
+        capture = {**model["storage"], "device": model["firmware"], "partitions": [
+            {key: part[key] for key in ("name", "start_sector", "num_sectors")} for part in model["storage"]["partitions"]]}
+        expected_binding = profile.binding(board_input)
+    else:
+        capture = captured
+        expected_binding = {"capture_sha256": sha256(board_input), "disk_guid": capture.get("disk_guid")}
+    partitions = {}
+    for label in ("boot", "system"):
+        matches = [p for p in capture["partitions"] if p["name"] == label]
+        require(len(matches) == 1, f"capture does not identify exactly one {label} partition")
+        partitions[label] = matches[0]
+    images = {
+        "diamond": image_record(staged, args.output_name,
+                                ("boot", partitions["boot"]["start_sector"], partitions["boot"]["num_sectors"])),
+    }
+    # A separate optional action preserves compatibility with already built
+    # boot/apps packages. Current r22 builds always create this flashable file.
+    if (staged / "splash.img").exists():
+        splash = json_file(staged / "splash-image.json")
+        found = [p for p in capture["partitions"] if p["name"] == "splash"]
+        require(found == [{"name": "splash", "start_sector": 4915200, "num_sectors": 16384}],
+                "capture differs from the inspected 9006W splash layout")
+        splash_binding = expected_binding if portable else {"capture_sha256": sha256(board_input)}
+        require(all(splash.get(key) == value for key, value in splash_binding.items())
+                and splash.get("partition") == found[0]
+                and splash.get("hardware_display_tested") is False,
+                "splash is not bound to this captured board")
+        images["splash"] = image_record(staged, "splash.img", ("splash", 4915200, 16384))
+        require(images["splash"]["size_bytes"] == 1843712
+                and images["splash"]["sha256"] == splash.get("image_sha256"),
+                "raw splash image differs from its report")
+    boot = json_file(staged / (args.output_name + ".json"))
+    if getattr(args, "board_only", False):
+        runtime = boot.get("runtime", {})
+        require(runtime.get("apps_mount_config_sha256") is None and not runtime.get("full_application_runtime"),
+                "Alcatel board-only boot unexpectedly requires an apps image")
+        apps = {}
+    else:
+        images["apps"] = image_record(staged, "diamond-apps.img",
+                                      ("system", partitions["system"]["start_sector"], partitions["system"]["num_sectors"]))
+        apps = _validate_alcatel_apps(args, staged, expected_binding, portable, partitions, images, boot)
     loader = dict(file_record(staged, "prog_firehose.mbn"), kind="firehose")
     read_mode = apps.get("read_mode", capture.get("device", {}).get("read_mode", "direct"))
     require(read_mode in ("direct", "standard") and read_mode == capture.get("device", {}).get("read_mode", "direct"),
@@ -284,16 +295,26 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
                 "kernel": {key: source[key] for key in ("url", "branch", "commit", "version")}}
     require(bool(re.fullmatch(r"[0-9a-f]{40}", manifest["kernel"]["commit"])), "release source commit is invalid")
     keep = set()
-    shared = (not args.kernel_only and
+    board_only = getattr(args, "board_only", False)
+    if board_only:
+        manifest["role"] = "board-only"
+        require(not any(path.name in {"diamond-apps.img", "apps.img", "apps-image.json", "apps-build.json",
+                                     "apps-runtime.conf", "application-runtime.json", "rawprogram-apps.xml",
+                                     "rawprogram-apps.xml.json"} for path in source_files),
+                "unexpected apps artifact in a board-only release")
+    shared = (not args.kernel_only and not board_only and
               architecture_layout(getattr(args, "package_dir", None), args.target, args.kernel_arch))
     if not args.kernel_only:
+        if not board_only:
+            keep.add("diamond-apps.img")
         if args.target == "j36-ultra":
-            manifest["images"] = {"diamond": image_record(staged, "boot.img", J36_BOOT),
-                                  "apps": j36_apps_record(staged, shared)}
+            manifest["images"] = {"diamond": image_record(staged, "boot.img", J36_BOOT)}
+            if not board_only:
+                manifest["images"]["apps"] = j36_apps_record(staged, shared)
             manifest["images"]["splash"] = image_record(staged, "diamond-lk.img", J36_SPLASH)
             manifest["loader"] = dict(file_record(staged, "MVIIFlash.bin"), kind="mvii-feed")
-            keep.update(("boot.img", "diamond-apps.img", "MVIIFlash.bin", "diamond-lk.img", "firmware-version.txt"))
-            if getattr(args, "raw_images_only", False):
+            keep.update(("boot.img", "MVIIFlash.bin", "diamond-lk.img", "firmware-version.txt"))
+            if board_only or getattr(args, "raw_images_only", False):
                 require("update.ctw" not in {p.relative_to(staged).as_posix() for p in source_files},
                         "raw J36 package unexpectedly contains update.ctw")
             else:
@@ -331,7 +352,7 @@ def split(args, staged, package, reports, source_files, write_checksums, verify_
                                            "enabled": log["kernel_logger_enabled"],
                                            "format": profile["format"],
                                            "tail_offset_bytes": log["image_limit_bytes"]}
-            keep.update((args.output_name, "diamond-apps.img", "prog_firehose.mbn", "firmware-version.txt"))
+            keep.update((args.output_name, "prog_firehose.mbn", "firmware-version.txt"))
             if "splash" in manifest["images"]:
                 keep.add("splash.img")
         for name in keep:

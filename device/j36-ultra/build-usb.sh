@@ -8,6 +8,8 @@ source "$ROOT/../common/apt-cache.sh"
 diamond_apt_cache_options "$WORK/apt-cache/usb"
 ARTIFACTS="$2"
 boot_only=false
+board_only=false
+if [[ ${3:-} == --board-only ]]; then board_only=true; fi
 if [[ ${3:-} == --boot-only ]]; then boot_only=true; fi
 # Reject stale kernel artifacts before the expensive application builds. The
 # complete build selects XZ in the kernel itself, while keeping the fixed
@@ -87,7 +89,17 @@ python3 "$ROOT/../vault/build.py" "$stage/init/opt/diamond/bin/diamond-vault"
 printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/diamond/etc/settings"
 printf 'ctrl_interface=/run/diamond-wifi\nupdate_config=1\n' > "$stage/init/opt/diamond/etc/wifi.conf"
 SYSROOT="${J36_ARM_SYSROOT:-$WORK/armhf-chroot}"
-if ! $boot_only; then
+if $board_only; then
+    # Drivers and the USB debug service need the SDK, independent of the apps filesystem.
+    SYSROOT="$WORK/board-sdk/sdk"
+    python3 - "$ROOT/../alcatel-9006w" "$WORK/board-sdk" <<'PYTHON'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from application_runtime import prepare_sdk
+prepare_sdk(Path(sys.argv[2]))
+PYTHON
+elif ! $boot_only; then
     python3 "$ROOT/../common/tablet_apps.py" --architecture 32 --worker-export \
         --cache "$SHARED_BUILD_CACHE" --output "$stage" --jobs "${DIAMOND_JOBS:-$(nproc)}"
     SYSROOT="$SHARED_BUILD_CACHE/tablet-apps/arm/app-runtime/sdk"
@@ -98,6 +110,10 @@ fi
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/modules"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb-phy-modules" j36_mt6592_usb_phy
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb-pc-modules" mediatek
+# Vault is part of the board image even on a boot-only build without the gamepad driver set.
+if [[ ! -f "$stage/init/usb/system/gamepad-modules/load.order" ]]; then
+    python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb/system/gamepad-modules" libcomposite usb_f_hid
+fi
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/gadget-modules" g_mass_storage
 # ACM is obtained by function name at bind time and does not appear in modinfo depends.
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/debug-modules" usb_f_acm g_acm_ms
@@ -232,7 +248,7 @@ fit_ramdisk LZ4 LZ4 lz4 -l -12 -q -c ||
     { echo "No supported ramdisk fits the J36 BOOTIMG slot" >&2; exit 1; }
 pack_boot
 
-if $boot_only; then
+if $boot_only || $board_only; then
     files=(boot.img boot-layout.json initramfs-j36-ultra.cpio.compressed firmware-version.txt)
     for file in "${files[@]}"; do mv "$stage/$file" "$ARTIFACTS/$file"; done
     (cd "$ARTIFACTS"; sha256sum "${files[@]}" zImage zImage-j36-ultra mt6592-j36-ultra.dtb kernel.config > SHA256SUMS)
