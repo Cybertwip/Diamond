@@ -126,3 +126,32 @@ func TestRadio(t *testing.T) {
 		t.Fatal("snapshot leaks or missing lists")
 	}
 }
+
+func TestWEXTNetworkIdentityAndQuality(t *testing.T) {
+	points := parseScan("mac\t2437\t80\t[ESS]\tCafe\nmac\t2412\t210\t[WPA2-PSK-CCMP][ESS]\tCaf\\xc3\\xa9\nmac\t2462\t-72\t[ESS]\tCaf\\xc3\\xa9\n")
+	if len(points) != 3 || points[0].SSID != "Café" || points[0].DBM != -46 || points[1].DBM != -72 || points[2].DBM != 0 {
+		t.Fatal(points)
+	}
+	ssid, security := activeNetwork("ssid=Caf\\xc3\\xa9\nkey_mgmt=WPA2-PSK\nwpa_state=COMPLETED\n")
+	if ssid != points[0].Hex || security != points[0].Security || security == points[1].Security {
+		t.Fatal("ambiguous associated network", ssid, security)
+	}
+	if got, ok := decodeSSID(`a\\e\eb`); !ok || got != "a\\e\x1bb" {
+		t.Fatalf("incorrect SSID escape %q", got)
+	}
+}
+
+func TestSupplicantExitClearsPendingWork(t *testing.T) {
+	w := wifiService{available: true, jobs: make(chan action, 1), networks: []accessPoint{{Hex: "abcd", Security: "wpa-psk", Connected: true}}, addresses: []string{"192.0.2.1"}}
+	if _, err := w.request("wifi.action", action{ID: "1", Action: "connect", Hex: "abcd", Security: "wpa-psk", Password: "test only"}); err != nil {
+		t.Fatal(err)
+	}
+	w.restarting()
+	if w.available || w.busy || len(w.jobs) != 0 || len(w.networks) != 0 || len(w.addresses) != 0 || w.ops[0]["state"] != "failed" {
+		t.Fatal("stale supplicant state")
+	}
+	w.available = true
+	if _, err := w.request("wifi.action", action{ID: "2", Action: "scan"}); err != nil {
+		t.Fatal(err)
+	}
+}

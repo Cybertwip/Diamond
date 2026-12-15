@@ -33,6 +33,14 @@ Build with Python 3.10+, Pillow, Go and GNU Make. The full app runtime uses
 the same Linux worker or macOS Multipass VM as the Pixi 7. The first build
 downloads uncached tools and packages.
 
+For the PowerVR dashboard, put Clang with ARM support and `ld.lld` on
+`PATH`. Run `J13_PVR=1 make joinet-j13 -j16` to require the SGX540 worker.
+The default `auto` build uses it when the compiler, linker and stock graphics
+inputs are available. `J13_PVR=0` builds a CPU-only dashboard. The worker
+uses [ARM32 declarations](runtime/pvr-abi.h) and the tablet's pinned
+Bionic and PowerVR libraries. Only set `J13_PVR_INCLUDE` to cross-check
+against an external ARM Linux UAPI and Khronos SDK.
+
 The board files are published in `build/package/arm/joinet-j13/`.
 The optional apps-enabled build shares `build/package/arm/apps.img` with the Pixi 7.
 Build receipts and the standalone ramdisk live under
@@ -46,9 +54,9 @@ the previous package.
 | `splash.img` | Shared 1024 × 600 art rotated 180° for the dashboard's starting position. The J13 `/misc/boot_pic.bin` layout uses a 32-byte header, RGBA pixels, sector padding and an additive checksum. |
 | `release.json`, `SHA256SUMS`, `firmware-version.txt` | File destinations, integrity hashes, hardware verification status and version |
 
-By default `make joinet-j13 -j16` publishes boot and splash without NAND
-drivers or an apps dependency. Use `make joinet-j13 WITH_APPS=1 -j16`
-to include the NAND drivers and pin the matching apps image in the ramdisk.
+By default `make joinet-j13 -j16` publishes boot and splash. The boot image
+includes the NAND drivers for private Vault storage. Apps are optional.
+Use `make joinet-j13 WITH_APPS=1 -j16` to pin the matching apps image in the ramdisk.
 The older `J13_APPS=1` option still works. Running `make apps -j16`
 independently leaves the boot package unchanged.
 
@@ -68,7 +76,7 @@ Stock recovery exposes these volumes through its own ADB daemon.
 | --- | --- | --- |
 | `acta` | 48 MiB | FAT16 with `recovery.img` and `rec_bak.img`. Backup only. |
 | `actb` | 48 MiB | FAT16 mounted at `/misc` by Android. Keep `boot.img`, `boot_pic.bin`, modules and settings together. |
-| `actd` | 6,456 MiB | ext4 data. The installer stages one apps file under `/data/diamond`. |
+| `actd` | 6,456 MiB | Existing ext4 data. Diamond uses a private `.diamond-vault` directory. The optional apps image lives under `/data/diamond`. |
 
 Power off and hold **Volume Down** while connecting USB, or press **Power +
 Volume Down**. From Android you can also use `adb reboot recovery`. Wait
@@ -184,17 +192,24 @@ selected modules. The Android startup scripts are never executed.
 | Motion | The MC3230 reports X near +60 in normal landscape. The dashboard starts at 180° for positive X and flips to 0° for negative X after a stable half-second. Portrait and flat positions hold the current side. Use Landscape Side for manual control. |
 | Power and audio | Load ATC260x power, gauge, clock, codec, sound and headset modules. Report the kernel's measured battery capacity and available audio nodes. Stock Android exposed no ALSA cards, so no mixer gains are programmed. |
 | Camera and HDMI | Both stock camera detection nodes reported GC0309. Load the sensor with the stock dual-camera mask and the camera host. Track HDMI plug state separately from the video output nodes. Camera streaming and external display modes remain untested. |
-| Radio | Load the SDIO core and host, RTL8703BS module and Bluetooth driver. Stage the matching local firmware and board map. The dashboard reports measured link state. Wireless association and Bluetooth pairing remain unverified. |
+| PowerVR | Load the matching SGX540 1.12@2701748 modules and start the vendor firmware. The GLES2 worker draws to a pbuffer and copies completed frames to act_fb. Failures return the dashboard to CPU rendering. |
+| Wi-Fi | Use the captured SDIO ID `024c:b703`, RTL8703BS module and board map. Settings can scan, join WPA2 Personal (CCMP) or open networks, obtain IPv4 settings by DHCP and disconnect. Wi-Fi credentials stay in RAM. The Bluetooth module loads separately. Wireless association and Bluetooth pairing still need device tests. |
 
-The full profile adds the five captured NAND modules in stock order.
-In parallel with the embedded dashboard, the app helper checks the
-board and actd geometry, mounts userdata read-only without journal replay,
-and checks the apps file size before mounting it read-only on loop0.
+Stock builds load the five captured NAND modules in stock order. The helper
+checks the board, device number and exact size of `actd` before mounting its
+existing ext4 filesystem writable at `/mnt/private` under a root-only parent.
+Vault stores its local PIN state in `.diamond-vault` with mode 0700. When the
+mount fails, the PIN screen indicates session-only storage. Diamond never
+formats this partition.
+
+The optional apps helper uses a read-only bind mount of the same filesystem
+or a separate read-only mount without journal replay when the private mount
+is unavailable. It checks the apps file size before mounting it read-only on loop0.
 The flash host compares the SHA-256 with the boot image pin and verifies
 readback. Boot skips the full scan. Missing or incompatible apps leave the embedded
-dashboard available. Settings and app session data remain in RAM.
-See `/run/diagnostics/modules.log`, `/run/diagnostics/apps.log` and
-`/run/diagnostics/drivers.json`.
+dashboard available. General dashboard preferences and app session data remain in RAM.
+Check `/run/diagnostics/` for `modules.log`, `storage.log`, `apps.log`,
+`usb.log`, `wifi.log`, `powervr.log` and `drivers.json`.
 
 The J13 uses the shared Pixi ARMhf application builder with ARMv7 code
 generation and software display. Qualcomm firmware and the Pixi GPU and
@@ -203,6 +218,43 @@ Media, camera, games and streaming still need hardware validation. The
 last three depend on available input, camera and network devices. Android
 and Box86 require a writable ext4 SD volume, which the J13 does not yet
 mount. Modem functions remain disabled.
+
+### USB modes and hardware checks
+
+Use a data cable and unlock the dashboard. The stock `udc.ko` and
+`g_android.ko` drivers present a passive ACM interface. The mode picker
+opens once the host configures the device. Reopen it from Settings → USB.
+
+* **USB Debug** enables the paired serial diagnostics service. Leave the
+  dashboard idle and confirm the matching host name and fingerprint on
+  the tablet. The pairing lasts until reboot or explicit unpairing. The
+  J13 bridge supports diagnostics only.
+* **PC Mode** requires a second tap. It presents a read-only 4 MiB FAT16
+  disk containing `STATUS.TXT`. The disk is generated in RAM. Eject it
+  before exiting PC Mode.
+* **Charge Only** disables the USB gadget. Use Settings → USB → Exit Charge
+  Mode to restore host detection.
+
+The pinned J13 gadget supports accessory HID input from a host. It lacks
+a USB HID gadget endpoint and FunctionFS. The PIN unlocks local Vault
+storage. Browser security-key registration and the USB gamepad require a
+compatible kernel with a device-side HID function.
+
+After choosing USB Debug, run the host checks from the project root.
+
+```sh
+python3 tools/diamond-debug.py devices
+python3 tools/diamond-debug.py pair
+python3 tools/diamond-debug.py status
+python3 tools/diamond-debug.py wifi
+python3 tools/diamond-debug.py storage
+```
+
+Only `SGX540 GLES2 frame completed` in the renderer field confirms that a
+frame reached the framebuffer through the worker. Firmware initialization
+alone does not confirm acceleration. Check for `Vault storage: actd`, then
+reboot to check that the local PIN persists. After joining Wi-Fi in Settings,
+verify the assigned address on the tablet as well as the reported link.
 
 ## Optional source kernel
 

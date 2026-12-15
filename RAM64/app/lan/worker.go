@@ -102,7 +102,30 @@ func calculate(data []byte, limits Limits) ([]byte, error) {
 	work := func(lane uint32) {
 		defer wg.Done()
 		for row := lane * m / lanes; row < (lane+1)*m/lanes; row++ {
-			for col := uint32(0); col < n; col++ {
+			// Q*Kᵀ tiles use contiguous groups of key columns. Reuse each
+			// query value four times, retaining the scalar accumulation order.
+			col := uint32(0)
+			if op == 4 {
+				query := left[row*k : (row+1)*k]
+				for ; col+4 <= n; col += 4 {
+					var s0, s1, s2, s3 float32
+					for j, x := range query {
+						p := uint32(j)*n + col
+						y := right[p : p+4]
+						s0 += float32(x * y[0])
+						s1 += float32(x * y[1])
+						s2 += float32(x * y[2])
+						s3 += float32(x * y[3])
+					}
+					p := 8 + 4*(row*n+col)
+					out := reply[p : p+16]
+					le.PutUint32(out, math.Float32bits(s0))
+					le.PutUint32(out[4:], math.Float32bits(s1))
+					le.PutUint32(out[8:], math.Float32bits(s2))
+					le.PutUint32(out[12:], math.Float32bits(s3))
+				}
+			}
+			for ; col < n; col++ {
 				i := row*n + col
 				var x float32
 				switch op {

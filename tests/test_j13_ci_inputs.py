@@ -2,11 +2,14 @@
 """Check only the inputs shipped to the J13 ARM32 job, without local backups."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 
@@ -16,6 +19,29 @@ CI = runpy.run_path(str(BOARD / "ci-inputs.py"))
 
 
 class J13RunnerInputs(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("clang") and shutil.which("ld.lld"), "ARM Clang and LLD required")
+    def test_sgx_worker_from_bundled_inputs_without_staged_sdk(self):
+        graphics = runpy.run_path(str(BOARD / "graphics.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            stock = stage / "stock"
+            CI["restore"](ARCHIVE, stock)
+            files = {}
+            with mock.patch.dict(os.environ, J13_PVR="1", J13_PVR_CC="clang", J13_PVR_INCLUDE=""):
+                graphics["add_to_boot"](files, stage, stock)
+            worker, mode = files["opt/diamond/bin/pvr-render"]
+            self.assertTrue(mode & 0o111)
+            self.assertEqual(worker[16:20], b"\x03\x00\x28\x00")
+            for name in ("EGL", "GLES"):
+                self.assertIn(graphics[name].encode() + b"\0", worker)
+            self.assertIn("etc/pvr-libs.tar.gz", files)
+            self.assertIn("etc/pvr-properties", files)
+            self.assertNotIn(b"libc.so.6\0", worker)
+            with mock.patch.dict(os.environ, J13_PVR="0"):
+                disabled = {}
+                graphics["add_to_boot"](disabled, stage, stock)
+                self.assertFalse(disabled)
+
     def test_make_uses_bundled_inputs_without_overwriting_a_capture(self):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / "stage"

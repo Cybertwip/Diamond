@@ -18,25 +18,45 @@ type wifiState struct {
 	DBm       *int
 }
 
+func stationInterface(name string) bool {
+	return len(name) == 5 && strings.HasPrefix(name, "wlan") && name[4] >= '0' && name[4] <= '9'
+}
+
+// Older WEXT drivers can supply a signed signal as a byte. Values on a
+// vendor-specific quality scale aren't dBm. Zero is the UI's unknown value.
+func wirelessDBM(value string) (int, bool) {
+	n, err := strconv.Atoi(strings.TrimSuffix(value, "."))
+	switch {
+	case err != nil:
+		return 0, false
+	case n >= -127 && n < 0:
+		return n, true
+	case n >= 129 && n <= 255:
+		return n - 256, true
+	case n >= 0 && n <= 100:
+		return 0, true
+	}
+	return 0, false
+}
+
 func wifiLink(root fs.FS) wifiState {
 	const net = "sys/class/net"
 	entries, _ := fs.ReadDir(root, net)
 	var link wifiState
 	for _, entry := range entries {
 		base := net + "/" + entry.Name() + "/"
-		if strings.HasPrefix(entry.Name(), "p2p") || !j13SDIO(root, base+"device") {
+		// The captured RTL8723CS exposes its SDIO ID at wlan0/device.
+		// WEXT can omit both wireless/ and phy80211/ while the link is down.
+		if !stationInterface(entry.Name()) || !j13SDIO(root, base+"device") {
 			continue
 		}
-		// Ignore virtual P2P interfaces and non-wireless devices.
-		if _, err := fs.Stat(root, base+"wireless"); err != nil {
-			if _, err := fs.Stat(root, base+"phy80211"); err != nil {
-				continue
-			}
+		if link.Interface == "" {
+			link.Interface = entry.Name()
 		}
-		link.Interface = entry.Name()
 		if attribute(root, base+"carrier") != "1" {
 			continue
 		}
+		link.Interface = entry.Name()
 		link.Connected = true
 		// Wireless Extensions prints link quality, signal level and noise.
 		// Positive vendor-specific quality scales are not dBm.
@@ -46,8 +66,7 @@ func wifiLink(root fs.FS) wifiState {
 			if !ok || strings.TrimSpace(name) != link.Interface || len(values) < 3 {
 				continue
 			}
-			level, err := strconv.Atoi(strings.TrimSuffix(values[2], "."))
-			if err == nil && level >= -127 && level < 0 {
+			if level, ok := wirelessDBM(values[2]); ok && level != 0 {
 				link.DBm = &level
 			}
 			break

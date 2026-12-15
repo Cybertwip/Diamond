@@ -32,7 +32,7 @@ STRINGS = {
 }
 
 
-def display_data(out):
+def display_data(out, *, pixi=False):
     rust = J36/'rust/src'
     names = (rust/'localization.rs').read_text().split('pub const NAMES:',1)[1].split('=',1)[1].split(';',1)[0]
     rows = [s.split('\t') for s in (rust/'localization.tsv').read_text().splitlines()]
@@ -51,6 +51,12 @@ def display_data(out):
         table[name][0]=name
     font = (J36/'assets/ui/localized-glyphs.bin').read_bytes()
     glyphs = {struct.unpack_from('<I',font,i)[0]: font[i+4:i+36] for i in range(0,len(font),36)}
+    if pixi:
+        # PX01 shares aboot's small kernel window with the worker. Keep the
+        # entire printable ASCII range and every glyph in all nine locales.
+        labels = json.loads(names) + [s for en in STRINGS.values() for s in table[en]]
+        used = set(range(32, 127)) | {ord(c) for label in labels for c in label}
+        glyphs = {code: data for code,data in glyphs.items() if code in used}
     lines = ['enum text { '+','.join('T_'+key for key in STRINGS)+' };']
     def quote(s):
         return json.dumps(s,ensure_ascii=False)
@@ -77,7 +83,7 @@ def display_data(out):
 
 def build(out, board, flags, run, raw, reserved):
     lo,hi,_ = next(r for r in reserved if r[2]=='ramdisk')
-    display_data(out)
+    display_data(out, pixi=board==2)
     sources = [SRC/'ui.c', SRC/'storage.c', SRC/'hardware.c', SRC/'strings.c']
     includes = [SRC, out, MVII/'flash']
     if board==1:
@@ -94,7 +100,8 @@ def build(out, board, flags, run, raw, reserved):
             archive.extractall(lwip)
             sources.extend(lwip/f for f in archive.namelist() if f.endswith('.c'))
         includes += [lwip/'src/include', MVII/'wifi', J36/'mvii-board']
-        flags = [*flags, '-DMVII_MT6592_WIFI_REQUIRE_RF=1', '-DMVII_MT6592_LIVE_USER=1']
+        flags = [*flags, '-DMVII_MT6592_WIFI_REQUIRE_RF=1', '-DMVII_MT6592_LIVE_USER=1',
+                 '-DJ36_REQUIRE_STICK_CENTER=1']
         sources += [SRC/'wifi.c',SRC/'network.c',SRC/'discovery.c',SRC/'protocol.c',out/'radio.S',
                     *sorted((MVII/'wifi').glob('mt6592_wifi_*.c')),
                     MVII/'flash/mt6592_msdc.c',MVII/'flash/mt6592_pwrap.c',
@@ -123,7 +130,7 @@ def build(out, board, flags, run, raw, reserved):
     (out/'panel_config.h').write_text(f'#define PANEL_ENTRY {base:#x}u\n#define PANEL_SIZE {len(binary)}u\n'
         f'#define PANEL_CRC {zlib.crc32(binary)}u\n')
     return dict(sha256=hashlib.sha256(binary).hexdigest(),size=len(binary),address=base,
-                tag=tag.hex(),wifi='mt6592' if board==1 else 'msm8916-wcnss-probe')
+                tag=tag.hex(),wifi='mt6592' if board==1 else 'msm8916-wcnss-handoff')
 
 
 def payload(out, board, archive):

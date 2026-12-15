@@ -1,26 +1,25 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #include "usb_glyphs.h"
 #include "pixi_park.h"
+#include "pixi_rgb.h"
 
 // OEM 9006W aboot format from device/alcatel-9006w/splash.py.
 // Render once, without reprogramming clocks, DSI, MDSS or backlight.
 enum { WIDTH = 600, HEIGHT = 1024, BYTES = WIDTH*HEIGHT*3 };
-static void render(volatile uint8_t *dst) {
-    for (int y=-HEIGHT/2; y<HEIGHT/2; ++y) {
-        for (int x=-WIDTH/2; x<WIDTH/2; ++x) {
-            int ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
-            uint32_t rgb = 0x071513;
-            if (ax+ay <= 119) {
-                if (y < 0) rgb = x < 0 ? 0x99ffe4 : 0x41e2b6;
-                else rgb = x < 0 ? 0x14ae89 : 0x08765b;
-                if (ax+ay < 64) rgb = 0x071513;
-                if (ax+ay < 40) rgb = 0x5aefc8;
-            }
-            *dst++ = rgb;
-            *dst++ = rgb >> 8;
-            *dst++ = rgb >> 16;
-        }
+static void diamond(volatile uint8_t *fb) {
+    for (int y=-119;y<=119;y++) {
+        int ay=y<0 ? -y : y;
+        volatile uint8_t *p=fb+3*((HEIGHT/2+y)*WIDTH+WIDTH/2);
+        int edge=119-ay;
+        pixi_span(p-3*edge,edge,y<0 ? 0x99ffe4 : 0x14ae89);
+        pixi_span(p,edge+1,y<0 ? 0x41e2b6 : 0x08765b);
+        if (ay<64) pixi_span(p-3*(63-ay),127-2*ay,0x071513);
+        if (ay<40) pixi_span(p-3*(39-ay),79-2*ay,0x5aefc8);
     }
+}
+static void render(volatile uint8_t *fb) {
+    pixi_span(fb,WIDTH*HEIGHT,0x071513);
+    diamond(fb);
 }
 
 // One small indicator below the diamond. Paint only on stage changes.
@@ -38,16 +37,10 @@ static void mark(volatile uint8_t *fb, unsigned code) {
 }
 
 #if __STDC_HOSTED__ || defined(USB_DEVICE)
-// Small bitmap lettering keeps the screen independent of assets and fonts.
 static void box(volatile uint8_t *fb, int x, int y, int w, int h, unsigned rgb) {
-    for (int i=0; i<h; ++i) {
-        volatile uint8_t *p=fb+3*((y+i)*WIDTH+x);
-        for (int j=0; j<w; ++j) {
-            *p++=rgb; *p++=rgb>>8; *p++=rgb>>16;
-        }
-    }
+    for (int i=0; i<h; ++i) pixi_span(fb+3*((y+i)*WIDTH+x),w,rgb);
 }
-
+// Small bitmap lettering keeps the screen independent of assets and fonts.
 static void label(volatile uint8_t *fb, int y, int scale, const char *s, unsigned rgb) {
     static const uint8_t plus[7]={0,4,4,31,4,4,0};
     int width=0;
@@ -62,14 +55,8 @@ static void label(volatile uint8_t *fb, int y, int scale, const char *s, unsigne
     }
 }
 
-void pixi_park_screen(volatile uint8_t *fb, enum park_status status, int first) {
+static void battery(volatile uint8_t *fb, enum park_status status) {
     const unsigned bg=0x04100f, mint=0x57e5bf;
-    if (first) {
-        box(fb,0,0,WIDTH,HEIGHT,bg);
-        label(fb,228,3,"RAM64",0x86b4a8);
-        label(fb,755,3,"WAITING FOR USB HOST",0xb1cfc7);
-        label(fb,794,3,"CONNECT DATA TO START",0xb1cfc7);
-    } else box(fb,60,330,480,300,bg);
     unsigned accent=status==PARK_CHARGING ? mint :
                     status==PARK_DISCONNECTED ? 0xf4b568 : 0x99c3bd;
     // An unfilled outline avoids implying a measured state of charge.
@@ -90,6 +77,30 @@ void pixi_park_screen(volatile uint8_t *fb, enum park_status status, int first) 
     label(fb,560,5,status==PARK_CHARGING ? "CHARGING" :
           status==PARK_USB ? "USB POWER" :
           status==PARK_DISCONNECTED ? "UNPLUGGED" : "CHARGE MODE",accent);
+}
+void pixi_park_screen(volatile uint8_t *fb, enum park_status status, int first) {
+    const unsigned bg=0x04100f;
+    if (first) {
+        pixi_span(fb,WIDTH*HEIGHT,bg);
+        label(fb,228,3,"RAM64",0x86b4a8);
+        label(fb,755,3,"WAITING FOR USB HOST",0xb1cfc7);
+        label(fb,794,3,"CONNECT DATA TO START",0xb1cfc7);
+    } else box(fb,60,330,480,300,bg);
+    battery(fb,status);
+#if !__STDC_HOSTED__
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+}
+void pixi_clear_overlay(volatile uint8_t *fb,enum park_status status,int running,int toast) {
+    // Both diamond and charge icon are below the notice and inside the menu.
+    const int top=(HEIGHT-480)/2;
+    unsigned bg=running ? 0x071513 : 0x04100f;
+    if (toast) box(fb,32,top+23,WIDTH-64,54,bg);
+    else {
+        box(fb,24,top+16,WIDTH-48,448,bg);
+        if (running) diamond(fb);
+        else battery(fb,status);
+    }
 #if !__STDC_HOSTED__
     __asm__ volatile("dsb sy" ::: "memory");
 #endif
@@ -116,9 +127,10 @@ void pixi_step(struct worker *w, unsigned code) {
 }
 static uint32_t frame_crc(const volatile uint8_t *fb) {
     uint32_t crc = ~0u;
-    for (unsigned i=0; i<BYTES; ++i) {
-        crc ^= fb[i];
-        for (unsigned bit=0; bit<8; ++bit)
+    const volatile uint32_t *words=(const volatile uint32_t *)fb;
+    for (unsigned i=0; i<BYTES/4; ++i) {
+        crc ^= words[i];
+        for (unsigned bit=0; bit<32; ++bit)
             crc = (crc>>1) ^ (0xedb88320u & (0u-(crc&1u)));
     }
     return ~crc;

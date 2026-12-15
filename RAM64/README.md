@@ -128,6 +128,17 @@ and small candidate lists stay local.
 It never exposes the control UI, raw memory, files or executable code.
 An app checks each frame and replies with only that tile's result.
 
+Conquest on macOS and Linux can also distribute intermediate activations
+from native audio, image, video and vision models. It uses the same serial
+and LAN workers for residual additions, channel gates and portions of CPU
+attention. The app needs no model files. Activations can still reveal
+information about the input, so use these workers only on a trusted LAN.
+The host continues its share of the work and recomputes a missing or late
+tile locally. A fused GPU path can keep the entire attention calculation on
+the host. Worker counts show completed tiles and do not imply a speedup.
+Set `POWER_RAM64_TRACE=1` on the inference host to log accepted media
+results or `POWER_RAM64=0` to disable distribution.
+
 **Optional high power mode.** In Conquest open **Worker pool**, stop any
 current LAN session, then select **Start LAN** and check **High power for
 this session**. Automatic LAN restore uses ordinary tiles. This option sends
@@ -399,21 +410,41 @@ installed versions.
 
 ### On-device controls
 
-Press and release **Power** after startup. On J36, use the D-pad to move,
-**A** to choose and **B** to go back. On Pixi, move with Volume +/− and
-press Power to choose. **Resume** restores the current display. Reboot
-and shutdown both ask for confirmation with Cancel selected. External
-power may wake the board again. Use **Language** for the same nine
-languages as Diamond. USB and connection notices clear automatically.
+On the J36 diamond screen, press **Power**, **Menu**, **A** or **Start**
+to open the menu. **X** opens Wi-Fi, **Select** opens Interface and
+**Y** shows recent notifications. In menus, press **A** to choose or
+**B** to go back. Move with the D-pad. **L1** or **Volume +** moves up
+and **R1** or **Volume −** moves down. Vertical stick input works after
+the stick returns to center. Keys held at startup must be released first.
 
-On J36, select **Wi-Fi**, choose a network and use **Y** to change keyboard
-pages, **X** to delete and **A** to type. Select **OK** to join. The MT6592
-path supports visible open or WPA2-PSK/CCMP networks, IPv4 DHCP and
-Power Intelligence discovery on UDP 47664. Enable LAN in Conquest on
-the same trusted subnet. Any compatible host on that subnet can offer
-math jobs. The worker initiates an unencrypted WebSocket connection. It
-accepts bounded matrix multiply, add and multiply tiles. USB remains
-available. Choose **Off** to disconnect and forget the network.
+On Pixi, press Power or a volume key to open the menu. Use Volume +/− to
+move and Power to choose. If only Volume + is available, tap it to advance
+or hold it for 800 ms to choose. The Pixi boot kernel carries its own
+controls so they can run even when the loader omits the ramdisk.
+
+**Resume** restores the current display. Reboot and shutdown ask for
+confirmation with Cancel selected. External power may wake the board again.
+Use **Language** for the same nine languages as Diamond. Notices clear
+automatically and remain in **Notifications** until the next boot.
+
+On J36, choose **Wi-Fi** and select a network. The keyboard follows
+Diamond's layout. Press **A** to type, **X** to delete, **Y** to show or
+hide the password, **Start** to connect or **B** to cancel. Tap **Select**
+for Shift or hold for Caps Lock. Use **123** for numbers, **Select** to
+toggle symbols and **ABC** to return to letters. **Off** disconnects
+and forgets the network. **Interface → USB Bridge** keeps the profile
+and switches the worker back to USB.
+
+J36 supports visible open or WPA2-PSK/CCMP networks. After association
+the Wi-Fi page shows DHCP until the board has an IPv4 lease. A silent
+server triggers a retry after 20 seconds, starting with a broadcast
+request on the second attempt. After three attempts the board reconnects.
+**Wi-Fi connected** confirms an address. **Conquest online** confirms a
+separate worker connection. Enable LAN in Conquest on the same trusted
+subnet. The board listens for UDP announcements on port 47664 and queries
+the `_power-ram64._tcp.local` service. Any compatible host on that subnet
+can offer math jobs. The worker initiates an unencrypted WebSocket
+connection and accepts bounded matrix multiply, add and multiply tiles.
 
 A successful join saves one profile and enables reconnection on boot.
 The SSID and the WPA2 derived key, when applicable, are stored unencrypted.
@@ -426,9 +457,9 @@ menu reports save failure. Neither recovery nor user data is allocated.
 
 The menu and network protocol have offline tests. Physical button mapping,
 power transitions, persistence, J36 radio association and LAN throughput
-still need hardware testing. Pixi uses its matched splash framebuffer,
-Power and volume buttons. Its Wi-Fi entry reports unavailable until a
-native WCNSS driver and device-specific calibration are available.
+still need hardware testing. Pixi uses its matched splash framebuffer.
+Its Wi-Fi page checks for Qualcomm control channels and the tablet's
+own calibration data. These checks alone cannot establish a Wi-Fi link.
 J13 retains its original RAM64 worker.
 
 The offline build uses a source subset of [lwIP 2.2.1](https://download.savannah.nongnu.org/releases/lwip/lwip-2.2.1.zip)
@@ -443,8 +474,9 @@ J36 and Pixi USB images marked `usb-configured-v2` park at
 cold boot. The boot CPU runs the USB peripheral and status display.
 A data host assigns an address and selects the CDC configuration to
 start RAM initialization, the secondary CPUs and the first calculation.
-A wall charger or power-only cable leaves compute parked unless the
-J36 joins a Wi-Fi network and gets a DHCP lease. A bus reset preserves the existing worker and its RAM.
+A Pixi on a wall charger or power-only cable stays parked. A J36 can
+also start the worker when Wi-Fi is selected, before DHCP finishes.
+A bus reset preserves the existing worker and its RAM.
 This feature handles startup. It does not power down a running worker
 when the host goes idle.
 
@@ -460,7 +492,7 @@ is a separate UBOOT image. The regular Diamond package stays in place.
 
 The J36 RAM64 LK recognizes the paired worker marker, keeps the display
 dim, and hands off to the worker's USB control endpoint after checking
-the boot image digest. The worker shows **WAITING FOR USB HOST**.
+the boot image digest. The worker shows **WAITING FOR LINK**.
 **Keep the two J36 images paired.** A RAM64 LK with a pre-parking boot
 image can show **HOLD POWER TO START** and go dark after the diamond.
 The old worker has no `PK01` marker. The matching pair resolved this in
@@ -468,7 +500,7 @@ the reported J36 test. This does not establish long-term idle stability.
 
 On a J36, USB enumeration starts before loading settings. If there is no
 data host, the worker opens the controls after a two-second wait. With a
-saved network, **Automatic** gives USB three seconds to configure after
+saved network, **Auto** gives USB three seconds to configure after
 controls start or a host disconnects. **Wi-Fi** also works on a power-only
 cable. Both wait for stable input power before starting the radio.
 
@@ -566,6 +598,10 @@ The dashboard additionally requires a valid HELLO reply.
 | USB 09 | Red LED, RTC hold could not be confirmed |
 | USB 10 | Red LED, startup matrix check failed |
 | USB 11 | Red LED, USB clocks stayed gated |
+| USB 12 | Checking the control panel checksum |
+| USB 13–14 | Entering and returning from panel initialization |
+| USB 15–16 | Configuring memory and starting the other CPU cores, then running the startup check |
+| USB 17 | Control panel checksum failed, USB-only fallback |
 
 The Pixi uses the [MSM8916 clock sequence](https://github.com/msm8916-mainline/lk2nd/blob/main/platform/msm8916/acpuclock.c),
 [USB register map](https://github.com/msm8916-mainline/lk2nd/blob/main/platform/msm_shared/hsusb.h)

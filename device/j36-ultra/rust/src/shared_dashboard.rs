@@ -316,7 +316,7 @@ pub fn wifi_panel_from_pressed(s:&mut Screen,message:&str,networks:&[WifiNetwork
         let y=150+(i-start) as i32*row;let selected=selection==Some(i);
         let visual=Rect{x:24,y,w:w-48,h:row-5}.pressed(pressed==Some(i),10,2);
         s.rounded_gradient(visual.x,visual.y,visual.w,visual.h,10,if selected{0x287cba}else{0x304867},if selected{0x174f91}else{0x1d2d49});
-        let level=if net.signal>=-55{4}else if net.signal>=-67{3}else if net.signal>=-78{2}else{1};
+        let level=if net.signal==0{0}else if net.signal>=-55{4}else if net.signal>=-67{3}else if net.signal>=-78{2}else{1};
         for bar in 0..4{s.rounded(36+bar*5,y+26-bar*4,3,4+bar*4,1,if bar<level{0x71e6ba}else{0x596780});}
         let right=if net.secure{w-65}else{w-35};
         s.text_case(66,y+7,fit_text(net.ssid,2,(right-66).max(6)),2,if net.supported{0xffffff}else{0xaeb9c9});
@@ -718,12 +718,14 @@ pub fn usb_mode_prompt(screen:&mut Screen,selected:usize,hint:&str) {
     usb_mode_prompt_rows(screen,selected,hint,"USB CONNECTED",false);
 }
 pub fn usb_mode_prompt_rows(screen:&mut Screen,selected:usize,hint:&str,title:&str,debug:bool) {
+    usb_mode_prompt_for(screen,selected,hint,title,&USB_MODES,debug)
+}
+pub fn usb_mode_prompt_for(screen:&mut Screen,selected:usize,hint:&str,title:&str,modes:&[UsbMode],debug:bool) {
     let (width,height)=(screen.width as i32,screen.height as i32);
-    let panel=if debug { usb_prompt_layout_rows(width,height,USB_MODES.len()+1) }
-        else { usb_prompt_layout(width,height) };
+    let panel=usb_prompt_layout_rows(width,height,modes.len()+usize::from(debug));
     screen.rounded_gradient(panel.x,panel.y,panel.w,panel.h,16,0x33383c,0x171a1c);
     screen.text(panel.x+18,panel.y+16,title,2,0xffffff);
-    for (i,label) in USB_MODES.iter().map(|mode|mode.label()).chain(debug.then_some("USB DEBUG")).enumerate() {
+    for (i,label) in modes.iter().map(|mode|mode.label()).chain(debug.then_some("USB DEBUG")).enumerate() {
         let row=usb_prompt_row(panel,i);
         if i==selected {screen.rounded(row.x,row.y,row.w,row.h,8,0x465750);}
         screen.text(row.x+12,row.y+9,label,2,0xf2f5f3);

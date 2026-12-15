@@ -149,3 +149,45 @@ func TestRank(t *testing.T) {
 		t.Error("accepted non-finite score")
 	}
 }
+
+func attentionTile(m, n, k uint32) ([]byte, []float32) {
+	values := make([]float32, m*k+k*n)
+	for i := range values {
+		values[i] = float32(i%39-14) / 17
+	}
+	want := make([]float32, m*n)
+	for row := uint32(0); row < m; row++ {
+		for col := uint32(0); col < n; col++ {
+			for j := uint32(0); j < k; j++ {
+				want[row*n+col] += float32(values[row*k+j] * values[m*k+j*n+col])
+			}
+		}
+	}
+	return frame(4, m, n, k, values...), want
+}
+
+func TestAttentionTile(t *testing.T) {
+	for _, n := range []uint32{1, 3, 4, 7, 16, 17, 32} {
+		packet, want := attentionTile(24, n, 128)
+		got, err := calculate(packet, Limits{min(6, runtime.NumCPU()), 64})
+		if err != nil {
+			t.Fatal(n, err)
+		}
+		for i, v := range want {
+			if binary.LittleEndian.Uint32(got[8+i*4:]) != math.Float32bits(v) {
+				t.Fatalf("n=%d index=%d", n, i)
+			}
+		}
+	}
+}
+
+func BenchmarkAttentionTile(b *testing.B) {
+	packet, _ := attentionTile(24, 16, 64)
+	limits := Limits{1, 64}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := calculate(packet, limits); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

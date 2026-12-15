@@ -61,13 +61,22 @@ func TestRadioDashboard(t *testing.T) {
 		}
 	}
 	check("wifi_connected=1\nwifi_dbm=-69")
+	delete(root, base+"wireless/link")
+	root["proc/net/wireless"].Data = []byte("wlan0: 0000 51. 187. -256\n")
+	check("wifi_connected=1\nwifi_dbm=-69")
 	root["proc/net/wireless"].Data = []byte("wlan0: 0000 50. 80. -100\n")
 	check("wifi_connected=1\nwifi_dbm=unknown")
 	root[base+"carrier"].Data = []byte("0")
 	check("wifi_connected=0\nwifi_dbm=unknown")
+	if wifiLink(root).Interface != "wlan0" {
+		t.Fatal("WEXT station must be discoverable before association")
+	}
 	root[base+"carrier"].Data = []byte("1")
 	root[base+"device/device"].Data = []byte("0x1234")
 	check("wifi_connected=0\nwifi_dbm=unknown")
+	if wifiLink(root).Interface != "" {
+		t.Fatal("station name alone must not identify the J13 radio")
+	}
 	delete(root, "proc/uptime")
 	if _, err := radioSnapshot(root); err == nil {
 		t.Fatal("missing uptime")

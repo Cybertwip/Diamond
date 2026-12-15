@@ -3,6 +3,9 @@
 #include <stdint.h>
 #include <stddef.h>
 enum { SHOWING=1, RESTORE=2, WIRELESS=4, PREFER_WIFI=8 };
+#if BOARD==2
+enum { ERASE_NOTICE=16 };
+#endif
 struct controls {
     volatile uint8_t *fb;
     void *worker;

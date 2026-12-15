@@ -2,12 +2,21 @@
 // SGX540 on the GS702C. Use the tablet's own Bionic and vendor EGL in a
 // separate process. No SurfaceFlinger, modeset or ownership of DRM resources.
 // The dashboard continues on fbdev if the GLES handshake fails.
+#ifdef J13_PVR_SYSTEM_HEADERS
 #define EGL_NO_X11
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <linux/fb.h>
+#else
+#include "pvr-abi.h"
+#endif
 #include <stdint.h>
 #include <stddef.h>
+
+_Static_assert(sizeof(void *) == 4 && sizeof(struct fb_fix_screeninfo) == 68 &&
+    offsetof(struct fb_fix_screeninfo, line_length) == 44 &&
+    sizeof(struct fb_var_screeninfo) == 160 && offsetof(struct fb_var_screeninfo, blue) == 56,
+    "Unexpected J13 ARM32 fbdev layout");
 
 // The stock Android EABI is softfp. Do not include host or armhf libc headers.
 extern int read(int, void *, size_t);

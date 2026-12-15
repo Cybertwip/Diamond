@@ -234,9 +234,7 @@ fn usb_state(sysfs: &Path) -> io::Result<String> {
         return Ok(state);
     }
     if J13 {
-        if let Ok(state) = bounded_text(sysfs.join("class/udc/aotg_udc.0/state"), 128) {
-            return Ok(state);
-        }
+        return bounded_text(sysfs.join("class/udc/aotg_udc.0/state"), 128);
     }
     let controller = bounded_text(sysfs.join("kernel/config/usb_gadget/diamond-9006w/UDC"), 128)?;
     if controller.is_empty() { return Ok("USB console unbound".into()); }
@@ -1170,6 +1168,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         S::Brightness => view::settings_percent(app.status.brightness),
         S::Input => "TOUCH / CALIBRATION".into(),
         S::Usb => if app.usb.available {view::usb_label(&app.usb.mode).into()}else{"CONNECT USB".into()},
+        S::GamepadProtocol if J13 => "UNAVAILABLE".into(),
         S::GamepadProtocol => app.usb.protocol.label().into(),
         S::Wifi => if app.status.radio.wifi_connected{"CONNECTED"}else{"OFFLINE"}.into(),
         S::DateTime => "SET UTC".into(),
@@ -1193,6 +1192,7 @@ fn setting_action(setting:view::Setting,change:i32)->Option<Action> {
         S::Brightness=>Action::Brightness(if change<0{-5}else{5}),
         S::Input=>Action::TouchSettings,
         S::Usb=>Action::UsbMode,
+        S::GamepadProtocol if J13=>Action::Info("This J13 kernel has no USB gamepad driver."),
         S::GamepadProtocol=>Action::GamepadProtocol,
         S::Wifi=>Action::Wifi,
         S::DateTime=>Action::DateTime,
@@ -2832,6 +2832,11 @@ mod tests {
         app.page=Page::Settings;
         let (tx,_rx)=mpsc::channel();
         dispatch(&mut app,Action::Setting(Setting::GamepadProtocol.index()),1024,600,&tx).unwrap();
+        if J13 {
+            assert_eq!(app.usb.protocol,GamepadProtocol::Gip);
+            assert!(matches!(setting_action(Setting::GamepadProtocol,1),Some(Action::Info(_))));
+            return;
+        }
         assert_eq!(app.usb.protocol,GamepadProtocol::Hid);
         assert_eq!(app.usb.mode,"standard");
         let mut restored=App::new(true,Rotation::R270);
@@ -2937,18 +2942,24 @@ mod tests {
     #[test]
     fn usb_prompt_requires_live_host_and_opens_once_per_power_session() {
         let fixture = SysfsFixture::new();
-        fixture.write("kernel/config/usb_gadget/diamond-9006w/UDC", b"ci_hdrc.0\n");
         let power = "class/power_supply/pm8916-usb/online";
-        let link = "class/udc/ci_hdrc.0/state";
+        let link = if J13 {"class/android_usb/android0/state"} else {"class/udc/ci_hdrc.0/state"};
         let mut usb = usb_ui::UsbUi::new();
         usb.token = "1".into();
-        fixture.write(power, b"1\n");
-        fixture.write(link, b"powered\n");
+        if J13 {
+            fixture.write(link, b"CONNECTED\n");
+        } else {
+            fixture.write("kernel/config/usb_gadget/diamond-9006w/UDC", b"ci_hdrc.0\n");
+            fixture.write(power, b"1\n");
+            fixture.write(link, b"powered\n");
+        }
         assert!(!usb.prompt_host(&fixture.0));
         fixture.write(link, b"configured\n");
-        fixture.write(power, b"0\n");
-        assert!(!usb.prompt_host(&fixture.0));
-        fixture.write(power, b"1\n");
+        if !J13 {
+            fixture.write(power, b"0\n");
+            assert!(!usb.prompt_host(&fixture.0));
+            fixture.write(power, b"1\n");
+        }
         assert!(usb.prompt_host(&fixture.0));
         usb.event(&Event::Key(1), 1024, 600).unwrap();
         assert!(!usb.prompt_host(&fixture.0));
@@ -2964,6 +2975,14 @@ mod tests {
         let fixture = SysfsFixture::new();
         fixture.write("kernel/config/usb_gadget/diamond-9006w/UDC", b"ci_hdrc.0\n");
         fixture.write("class/udc/ci_hdrc.0/state", b"configured\n");
+        if J13 {
+            assert!(usb_state(&fixture.0).is_err());
+            fixture.write("class/udc/aotg_udc.0/state", b"powered\n");
+            assert_eq!(usb_state(&fixture.0).unwrap(), "powered");
+            fixture.write("class/android_usb/android0/state", b"CONFIGURED\n");
+            assert_eq!(usb_state(&fixture.0).unwrap(), "CONFIGURED");
+            return;
+        }
         assert_eq!(usb_state(&fixture.0).unwrap(), "configured");
         fixture.write("kernel/config/usb_gadget/diamond-9006w/UDC", b"../../outside\n");
         assert!(usb_state(&fixture.0).is_err());

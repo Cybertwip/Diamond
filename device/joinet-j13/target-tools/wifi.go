@@ -50,6 +50,19 @@ type wifiService struct {
 	state, message            string
 }
 
+// Convert the supplicant's ESC escape without changing a literal backslash.
+var wifiEscapes = strings.NewReplacer(`\\`, `\\`, `\e`, `\x1b`)
+
+func decodeSSID(encoded string) (string, bool) {
+	// Both SCAN_RESULTS and STATUS use wpa_supplicant's printable escapes.
+	raw, err := strconv.Unquote(`"` + wifiEscapes.Replace(encoded) + `"`)
+	return raw, err == nil && len(raw) > 0 && len(raw) <= 32
+}
+
+func stronger(a, b int) bool {
+	return a != 0 && (b == 0 || a > b)
+}
+
 func parseScan(results string) []accessPoint {
 	seen := map[string]accessPoint{}
 	for _, line := range strings.Split(results, "\n") {
@@ -57,13 +70,12 @@ func parseScan(results string) []accessPoint {
 		if len(fields) != 5 {
 			continue
 		}
-		signal, err := strconv.Atoi(fields[2])
-		if err != nil || signal < -127 || signal > 0 {
+		signal, ok := wirelessDBM(fields[2])
+		if !ok {
 			continue
 		}
-		// Supplicant encodes arbitrary SSID bytes as C string escapes.
-		raw, err := strconv.Unquote(`"` + fields[4] + `"`)
-		if err != nil || len(raw) == 0 || len(raw) > 32 {
+		raw, ok := decodeSSID(fields[4])
+		if !ok {
 			continue
 		}
 		label := strings.Map(func(r rune) rune {
@@ -82,7 +94,7 @@ func parseScan(results string) []accessPoint {
 		}
 		key := hex.EncodeToString([]byte(raw))
 		ap := accessPoint{label, key, security, signal, false}
-		if old, ok := seen[key+security]; !ok || signal > old.DBM {
+		if old, ok := seen[key+security]; !ok || stronger(signal, old.DBM) {
 			seen[key+security] = ap
 		}
 	}
@@ -92,9 +104,9 @@ func parseScan(results string) []accessPoint {
 	}
 	sort.Slice(points, func(i, j int) bool {
 		if points[i].DBM == points[j].DBM {
-			return points[i].Hex < points[j].Hex
+			return points[i].Hex+points[i].Security < points[j].Hex+points[j].Security
 		}
-		return points[i].DBM > points[j].DBM
+		return stronger(points[i].DBM, points[j].DBM)
 	})
 	if len(points) > 96 {
 		points = points[:96]
@@ -294,6 +306,28 @@ func associated(status string) bool {
 	return strings.Contains("\n"+status+"\n", "\nwpa_state=COMPLETED\n")
 }
 
+// Match exact SSID bytes and authentication type. A WPA2 network and an
+// unrelated open network may use the same display name.
+func activeNetwork(status string) (ssid, security string) {
+	for _, line := range strings.Split(status, "\n") {
+		key, value, _ := strings.Cut(line, "=")
+		switch key {
+		case "ssid":
+			if raw, ok := decodeSSID(value); ok {
+				ssid = hex.EncodeToString([]byte(raw))
+			}
+		case "key_mgmt":
+			switch value {
+			case "NONE":
+				security = "open"
+			case "WPA2-PSK", "WPA-PSK", "WPA2-PSK-SHA256":
+				security = "wpa-psk"
+			}
+		}
+	}
+	return
+}
+
 func (w *wifiService) link() bool {
 	s, err := w.ctrl("STATUS")
 	connected := err == nil && associated(s)
@@ -324,9 +358,10 @@ func (w *wifiService) link() bool {
 			w.message = "Obtaining an address"
 		}
 	}
+	ssid, security := activeNetwork(s)
 	next := append([]accessPoint{}, w.networks...)
 	for i, ap := range next {
-		next[i].Connected = connected && strings.Contains("\n"+s+"\n", "\nssid="+ap.SSID+"\n")
+		next[i].Connected = connected && ap.Hex == ssid && ap.Security == security
 	}
 	w.networks = next
 	return connected
@@ -335,20 +370,23 @@ func (w *wifiService) link() bool {
 func (w *wifiService) worker(root fs.FS) {
 	var dhcp *exec.Cmd
 	var exited chan error
+	clearLease := func() {
+		dhcp = nil
+		exited = nil
+		exec.Command("/bin/busybox", "ifconfig", w.iface, "0.0.0.0").Run()
+		os.Truncate(services+"/resolv.conf", 0)
+	}
 	stopDHCP := func() {
 		if dhcp == nil {
 			return
 		}
 		dhcp.Process.Kill()
 		<-exited
-		dhcp = nil
-		exited = nil
-		exec.Command("/bin/busybox", "ifconfig", w.iface, "0.0.0.0").Run()
-		os.Truncate(services+"/resolv.conf", 0)
+		clearLease()
 	}
 	for {
 		w.iface = wifiLink(root).Interface
-		if len(w.iface) != 5 || !strings.HasPrefix(w.iface, "wlan") || w.iface[4] < '0' || w.iface[4] > '9' {
+		if !stationInterface(w.iface) {
 			time.Sleep(2 * time.Second)
 			continue
 		}
@@ -370,16 +408,17 @@ func (w *wifiService) worker(root fs.FS) {
 					stopDHCP()
 				} else if dhcp == nil {
 					c := exec.Command("/bin/busybox", "udhcpc", "-f", "-i", w.iface, "-s", "/sbin/j13-dhcp")
-					if c.Start() == nil {
+					if err := c.Start(); err == nil {
 						dhcp = c
 						exited = make(chan error, 1)
 						go func(done chan error) { done <- c.Wait() }(exited)
+					} else {
+						fmt.Fprintln(os.Stderr, "Cannot start DHCP", err)
 					}
 				}
 			case err := <-exited:
 				fmt.Fprintln(os.Stderr, "DHCP client stopped", err)
-				dhcp = nil
-				exited = nil
+				clearLease()
 			case a := <-w.jobs:
 				if a.Action != "scan" {
 					stopDHCP()
@@ -403,14 +442,29 @@ func (w *wifiService) worker(root fs.FS) {
 		}
 		timer.Stop()
 		stopDHCP()
-		w.Lock()
-		w.available = false
-		w.state = "disconnected"
-		w.message = "Restarting Wi-Fi"
-		w.Unlock()
+		w.restarting()
 		time.Sleep(3 * time.Second)
 	}
 }
+
+func (w *wifiService) restarting() {
+	w.Lock()
+	defer w.Unlock()
+	w.available = false
+	w.state = "disconnected"
+	w.message = "Restarting Wi-Fi"
+	w.networks = []accessPoint{}
+	w.addresses = []string{}
+	// A queued request could race supplicant exit. Don't replay it (or
+	// retain its password) after a new controller starts.
+	select {
+	case a := <-w.jobs:
+		w.ops[len(w.ops)-1] = map[string]string{"id": a.ID, "state": "failed", "message": w.message}
+	default:
+	}
+	w.busy, w.scanning = false, false
+}
+
 func watchWiFi(root fs.FS) error {
 	if !isGS702C(root) {
 		return errors.New("wrong Wi-Fi board")

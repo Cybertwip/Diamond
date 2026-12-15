@@ -17,3 +17,4 @@ void pixi_park_end(struct pixi_park *);
 volatile uint8_t *pixi_frame(void);
 void pixi_park_screen(volatile uint8_t *fb, enum park_status status, int first);
 void pixi_restore(volatile uint8_t *fb);
+void pixi_clear_overlay(volatile uint8_t *fb,enum park_status status,int running,int toast);

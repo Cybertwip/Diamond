@@ -45,7 +45,19 @@ echo joinet-j13 > /run/diamond-j13-initramfs
 if [ -f /etc/j13-usb-modules ]; then
     (
         while read -r module; do
-            insmod "$module" || exit 1
+            name=${module##*/}
+            loaded=0
+            for attempt in 1 2 3 4 5; do
+                if [ -d "/sys/module/${name%.ko}" ] || insmod "$module"; then
+                    loaded=1
+                    break
+                fi
+                sleep 1
+            done
+            if [ "$loaded" = 0 ]; then
+                echo "USB driver unavailable: $name" > /run/diamond-usb-mode-error
+                exit 1
+            fi
         done < /etc/j13-usb-modules
         mdev -s
         exec /sbin/diamond-target watch-usb

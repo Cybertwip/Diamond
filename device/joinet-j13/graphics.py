@@ -57,21 +57,24 @@ def add_to_boot(files: dict, stage: Path, stock: Path) -> None:
     if mode == "0" or (mode == "auto" and not (stock / "system/vendor/bin/pvrsrvctl").exists()):
         return
     drivers = driver_files(stock)
-    # Reuse the ARM Linux UAPI and Khronos headers. Do not link Linux glibc
-    # or the build host's GL implementation into the Bionic process.
-    include = Path(os.environ.get("J13_PVR_INCLUDE", stage / "pvr/include"))
+    # Default to our ARM32 declarations. A caller can still cross-check the
+    # exact same build with Linux UAPI and Khronos development headers.
+    headers = []
+    if os.environ.get("J13_PVR_INCLUDE"):
+        include = Path(os.environ["J13_PVR_INCLUDE"])
+        headers = ["-DJ13_PVR_SYSTEM_HEADERS", "-I", include, "-I", include / "arm-linux-gnueabihf"]
     clang = os.environ.get("J13_PVR_CC", "clang")
-    if not shutil.which(clang) or not shutil.which("ld.lld") or not (include / "GLES2/gl2.h").is_file():
+    if not shutil.which(clang) or not shutil.which("ld.lld"):
         if mode == "1":
-            raise ValueError("J13_PVR=1 needs clang, ld.lld and ARM graphics headers in J13_PVR_INCLUDE")
-        print("J13 ARM graphics SDK unavailable. Building the CPU dashboard.")
+            raise ValueError("J13_PVR=1 needs clang and ld.lld")
+        print("J13 clang or ld.lld unavailable. Building the CPU dashboard.")
         return
     with tempfile.TemporaryDirectory(dir=stage) as temporary:
         binary = Path(temporary) / "pvr-render"
         subprocess.run([
             clang, "--target=armv7a-linux-androideabi19", "-marm", "-fuse-ld=lld",
             "-fPIE", "-pie", "-ffreestanding", "-nostdlib", "-O2", "-Wall", "-Wextra", "-Werror",
-            "-I", include, "-I", include / "arm-linux-gnueabihf",
+            *headers,
             "-Wl,--hash-style=sysv,-z,max-page-size=4096,--no-undefined,--dynamic-linker=/system/bin/linker",
             HERE / "runtime/pvr-start.c", HERE / "runtime/pvr-render.c",
             "-L", stock / "system/vendor/lib/egl", "-L", stock / "system/lib",

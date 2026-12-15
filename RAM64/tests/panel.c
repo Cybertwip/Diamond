@@ -7,6 +7,25 @@
 #include "ui.c"
 #include "buttons.h"
 
+#if BOARD==1
+#define J36_REQUIRE_STICK_CENTER 1
+static unsigned adc[20];
+static unsigned splash_adc_read(unsigned reg) { return adc[reg]; }
+static void splash_adc_write(unsigned reg,unsigned value) { adc[reg]=value; }
+#include "../../device/j36-ultra/linux/j36_splash_axes.h"
+static void test_stick_arming(void) {
+    splash_axes_start(0);
+    assert(splash_axis_sample(1000,325)==0);
+    for (unsigned i=0;i<8;i++) {
+        // A centered left stick must not enable an unconnected right stick.
+        adc[19]=i%2 ? 0 : 4096u|(i==0 ? 0 : i==2 ? 2350 : i==4 ? 3900 : 800);
+        adc[18]=i%2 ? 4096u : 0;
+        int axis=splash_axis_sample(2000+i*1000,325);
+        assert(i<4 ? axis==0 : i<6 ? axis < -2000 : axis > 2000);
+    }
+}
+#endif
+
 uint8_t tag[16];
 static uint8_t disk[1024*1024];
 static unsigned record_lba, writes, elapsed, actions;
@@ -58,6 +77,12 @@ struct wcnss_status wcnss_probe(const volatile uint32_t *smem) {
     return (struct wcnss_status){0};
 }
 enum nv_status pixi_nv_probe(void) { return NV_IO; }
+enum wcnss_step wcnss_begin(volatile uint32_t *smem,volatile uint32_t *mailbox,
+                            enum nv_status status,uint32_t now) {
+    assert(smem==PIXI_SMEM && (uintptr_t)mailbox==0x0b011008u && status==NV_IO && now==now_ms);
+    return WC_IDLE;
+}
+enum wcnss_step wcnss_poll(uint32_t now) { assert(now==now_ms); return WC_IDLE; }
 #endif
 static unsigned hold(enum key key) {
     held=key;
@@ -81,6 +106,18 @@ static void test_glyph(const char *s,unsigned code,unsigned scale) {
             assert(pixels[pos+2]==(ink ? 0x12 : 0));
         }
     }
+#if BOARD==2
+    rect(0,0,17,16,0);
+    draw_text(0,0,s,0x123456,16,1);
+    for (unsigned y=0;y<16;y++) {
+        for (unsigned x=0;x<=16;x++) {
+            unsigned mask=scale==1 ? 0xc000u : 0x8000u;
+            int ink=x<8*scale && (g->rows[y]&(mask>>(2*x/scale)));
+            unsigned pos=(((H-480)/2+y)*W+x)*bpp;
+            assert(pixels[pos]==(ink ? 0x56 : 0));
+        }
+    }
+#endif
 }
 #if BOARD==1
 static unsigned after(unsigned delta) { elapsed+=delta; return panel(&io,0); }
@@ -145,8 +182,35 @@ static void test_interfaces(void) {
     assert(notice==T_CHECK_USB && notice_until && writes==before);
 }
 #endif
+#if BOARD==2
+static void test_redraw(void) {
+    static uint8_t snapshot[W*H*3];
+    uint8_t *header=pixels+3*((H-480)/2*W+18*W+28);
+    for (enum page page=MAIN;page<=LANG;page++) {
+        notice_until=0;
+        drawn=CLOSED;
+        go(page,0);
+        paint();
+        for (unsigned i=1;i<count();i++) {
+            int scroll=page==LANG && i>=6;
+            uint8_t saved=*header;
+            *header^=0xff;
+            cycle(1,count());
+            paint();
+            // A highlight change must leave the title alone.
+            assert((*header==saved)==scroll);
+            *header=saved;
+            memcpy(snapshot,pixels,sizeof snapshot);
+            drawn=CLOSED;
+            paint();
+            assert(!memcmp(snapshot,pixels,sizeof snapshot));
+        }
+    }
+}
+#endif
 static void test_keys(void) {
 #if BOARD==1
+    test_stick_arming();
     struct j36_buttons b={0};
     // Pad 93 reads low at rest. A held boot key must not block Menu.
     assert(j36_sample(&b,0,1,1)==NONE);
@@ -286,6 +350,10 @@ int main(int argc,char **argv) {
     assert(hold(NONE)&RESTORE);
     assert(!hold(NONE));
     test_keys();
+#if BOARD==2
+    test_redraw();
+    assert(!pixels[W*H*3]);
+#endif
     assert(!pixels[W*H*4]);
 #if BOARD==1
     disk[64]^=1;

@@ -3,8 +3,10 @@
 // No mount, journal replay, external links, formatting or substitute NV.
 #include "panel.h"
 #include "wcnss.h"
-enum { PERSIST_START=4849664, SECTORS=65536, NV_SIZE=29816 };
+enum { PERSIST_START=4849664, SECTORS=65536, BLOCKS=(NV_SIZE+4095)/4096 };
 static uint32_t sector_data[128];
+static unsigned nv_blocks[BLOCKS];
+static int mapped;
 static unsigned short le16(const uint8_t *b) { return b[0] | (b[1]<<8); }
 static unsigned le32(const uint8_t *b) { return le16(b) | ((unsigned)le16(b+2)<<16); }
 static int verify_partition(void) {
@@ -78,6 +80,7 @@ static unsigned child(const struct fs *fs,unsigned parent,const char *name) {
     return 0;
 }
 enum nv_status pixi_nv_probe(void) {
+    mapped=0;
     int rc=verify_partition();
     if (rc!=NV_PRESENT) return rc;
     const uint8_t *s=read_sector(2);
@@ -96,7 +99,25 @@ enum nv_status pixi_nv_probe(void) {
     if (!ino) ino=child(&fs,child(&fs,child(&fs,2,"wlan"),"prima"),name);
     struct inode file;
     if (load(&fs,ino,0x8000,&file) || file.size!=NV_SIZE) return NV_ABSENT;
-    for (unsigned i=0;i<(NV_SIZE+4095)/4096;i++)
-        if (!physical(&fs,&file,i)) return NV_ABSENT;
+    for (unsigned i=0;i<BLOCKS;i++) {
+        unsigned b=physical(&fs,&file,i);
+        if (!b) return NV_ABSENT;
+        // A normal ext4 file has no aliases or blocks in the inode table.
+        unsigned table_end=fs.table+(fs.inodes+8*fs.per_sector-1)/(8*fs.per_sector);
+        if (b<2 || (b>=fs.table && b<table_end)) return NV_LAYOUT;
+        for (unsigned j=0;j<i;j++) if (b==nv_blocks[j]) return NV_LAYOUT;
+        nv_blocks[i]=b;
+    }
+    mapped=1;
     return NV_PRESENT;
+}
+int pixi_nv_sector(unsigned index,uint32_t data[128]) {
+    if (!mapped || index>=(NV_SIZE+511)/512) return -1;
+    if (pixi_nv_read(PERSIST_START+nv_blocks[index/8]*8+index%8,data)) {
+        mapped=0;
+        return -1;
+    }
+    // Don't pass the last sector's filesystem slack to the radio.
+    if (index==NV_SIZE/512) memset((uint8_t *)data+NV_SIZE%512,0,512-NV_SIZE%512);
+    return 0;
 }

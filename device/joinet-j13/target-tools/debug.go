@@ -40,7 +40,9 @@ func pairPrompt(ctx context.Context, key, name string) <-chan bool {
 	go func() {
 		defer close(answer)
 		const dir = "/run/diamond-usb-debug/launch"
-		path := fmt.Sprintf("%s.%d.%d", dir, os.Getpid(), time.Now().UnixNano())
+		// The dashboard accepts only decimal launch identifiers, even
+		// when the RTC has not yet been set to a post-1970 date.
+		path := fmt.Sprintf("%s.%d.%d", dir, os.Getpid(), uint64(time.Now().UnixNano()))
 		addr := func(path string) *net.UnixAddr { return &net.UnixAddr{Name: path, Net: "unixgram"} }
 		socket, err := net.DialUnix("unixgram", addr(path), addr(dir))
 		if err != nil {
@@ -158,7 +160,8 @@ func diagnostics(command string) string {
 	case "kernel":
 		return field("/proc/version") + "\n" + field("/run/diagnostics/modules.log") + "\n"
 	case "wifi":
-		return fmt.Sprintf("Interface: %s\nConnected: %t\n", wifiLink(os.DirFS("/")).Interface, wifiLink(os.DirFS("/")).Connected)
+		wifi := wifiLink(os.DirFS("/"))
+		return fmt.Sprintf("Interface: %s\nConnected: %t\n", wifi.Interface, wifi.Connected)
 	case "storage":
 		return "Vault storage: " + field("/run/diamond-j13-vault-storage") + "\nApps: " + field("/run/diamond-apps-state") + "\n"
 	case "pc-log":
@@ -168,7 +171,13 @@ func diagnostics(command string) string {
 }
 
 func serveDebug(ctx context.Context, tty io.ReadWriter, key *string) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // Expire any pending on-screen request when the serial link closes.
 	s := debugSession{trusted: key, read: diagnostics, consent: func(pub, name string) <-chan bool { return pairPrompt(ctx, pub, name) }}
+	s.serve(ctx, tty)
+}
+
+func (s *debugSession) serve(ctx context.Context, tty io.ReadWriter) {
 	reader := bufio.NewReaderSize(tty, 512)
 	for ctx.Err() == nil {
 		line, err := reader.ReadSlice('\n')

@@ -2,7 +2,9 @@
 // The modal shares the original J36 renderer. Only the input adapter differs.
 use super::{bounded_text,view,Screen,Gamepad,Rect,Touch,Event,text_width};
 use super::input::ContactPoint;
-use view::{GamepadProtocol,USB_MODES};
+use view::{GamepadProtocol,UsbMode};
+// Stock GS702C g_android has ACM and mass storage, but no HID gadget function.
+const USB_MODES:&[UsbMode]=if super::J13 {&[UsbMode::Pc,UsbMode::Charge]} else {&view::USB_MODES};
 use std::{fs,io,path::Path,time::{Duration,Instant}};
 const REQUEST:&str="/run/diamond-usb-mode-request";
 const PAD:&str="/run/diamond-usb-touch-pad";
@@ -35,7 +37,12 @@ impl UsbUi {
         protocol:GamepadProtocol::default(),pressed:None,settings:false,pad:Gamepad::new(),last_poll:None,last_report:None,
         last_error:String::new(),prompted:String::new(),await_release:true,confirm_card:false}}
     pub fn active(&self)->bool{self.selected.is_some()||self.pad.visible}
-    fn mode_count(&self)->usize{USB_MODES.len()+usize::from(self.debug_available&&(self.settings||super::J13))}
+    fn show_debug(&self)->bool{self.debug_available&&(self.settings||super::J13)}
+    fn mode_count(&self)->usize{USB_MODES.len()+usize::from(self.show_debug())}
+    fn mode_request(&self,index:usize)->Option<&'static str>{
+        if index==USB_MODES.len()&&self.show_debug(){Some("debug")}
+        else {USB_MODES.get(index).map(|mode|mode.request(self.protocol))}
+    }
     pub fn open(&mut self){self.confirm_card=false;self.settings=false;self.selected=Some(0);self.pressed=None;self.await_release=true;}
     pub fn open_settings(&mut self){self.open();self.settings=true;}
     // The screen may have been locked since the supervisor first saw a PC.
@@ -119,8 +126,7 @@ impl UsbUi {
     fn activate(&mut self,hit:Hit)->io::Result<()>{
         if hit!=Hit::Mode(0) {self.confirm_card=false;}
         match hit {
-            Hit::Mode(i) if i==USB_MODES.len()&&(self.settings||super::J13)&&self.debug_available=>self.request("debug")?,
-            Hit::Mode(i)=>self.request(USB_MODES[i].request(self.protocol))?,
+            Hit::Mode(i)=>if let Some(mode)=self.mode_request(i){self.request(mode)?;},
             Hit::Close=>{self.selected=None;self.pressed=None;self.await_release=true;},
             Hit::Standard=>self.request("standard")?,
         }
@@ -178,7 +184,7 @@ impl UsbUi {
                 else if self.settings&&self.mode=="debug" {"EXIT DEBUG"}else{"TAP MODE"};
             let title=if self.confirm_card {"TAP PC MODE TO SHARE"}
                 else if self.settings {"USB SETTINGS"}else{"USB CONNECTED"};
-            view::usb_mode_prompt_rows(screen,selected,hint,title,(self.settings||super::J13)&&self.debug_available);
+            view::usb_mode_prompt_for(screen,selected,hint,title,USB_MODES,self.show_debug());
             let rect=view::usb_prompt_layout_rows(w,h,self.mode_count());
             let footer=view::usb_prompt_footer(rect);
             screen.text(rect.x+rect.w-64,footer.y+9,"CLOSE",1,0xd9e0df);
@@ -203,13 +209,18 @@ mod tests{
         assert_eq!(ui.hit(640,480,footer.x+8,footer.y+8),Some(Hit::Standard));
     }
     #[test]
-    fn automatic_attachment_never_offers_debug_but_settings_can(){
+    fn attachment_offers_only_supported_functions_and_settings_can_enable_debug(){
         let mut ui=UsbUi::new();ui.debug_available=true;ui.open();
-        assert_eq!(ui.mode_count(),USB_MODES.len());
+        let modes:Vec<_>=(0..ui.mode_count()).filter_map(|i|ui.mode_request(i)).collect();
+        if super::super::J13 {assert_eq!(modes,["pc","charge","debug"]);}
+        else {assert_eq!(modes,["pc","charge","gip"]);}
         ui.open_settings();
-        let rect=view::usb_prompt_layout_rows(640,480,4);
+        let rect=view::usb_prompt_layout_rows(640,480,ui.mode_count());
         let row=view::usb_prompt_row(rect,USB_MODES.len());
         assert_eq!(ui.hit(640,480,row.x+2,row.y+2),Some(Hit::Mode(USB_MODES.len())));
+        assert_eq!(ui.mode_request(USB_MODES.len()),Some("debug"));
+        ui.debug_available=false;
+        assert_eq!(ui.mode_request(USB_MODES.len()),None);
     }
     #[test]
     fn touch_prompt_uses_shared_j36_rows(){

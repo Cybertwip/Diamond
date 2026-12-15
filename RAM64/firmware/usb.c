@@ -7,7 +7,7 @@
 static const uint8_t device[] = {
     18,1,0,2, 0xef,2,1,64, 9,0x12,BOARD,0,
 #ifdef RAM64_PANEL
-    1,1, // bcdDevice 1.01, controls with full-width font rasterization
+    BOARD==2 ? 2 : 1,1, // bcdDevice 1.02 for Pixi's incremental display renderer
 #else
     0,1,
 #endif

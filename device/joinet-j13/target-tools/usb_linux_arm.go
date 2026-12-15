@@ -102,16 +102,33 @@ func watchUSB() error {
 		}
 		mode = next
 		publish("mode-state", mode)
+		publish("debug-available", "enabled")
 		lost = time.Time{}
 		return nil
 	}
-	for i := 0; i < 40 && field(android+"enable") == "unavailable"; i++ {
-		time.Sleep(100 * time.Millisecond)
+	// The UDC and mdev can finish probing well after init starts us. Retry
+	// the passive gadget only. Never re-enter a privileged mode on recovery.
+	restore := func() {
+		for _, name := range []string{"mode-request", "attachment", "mode-state", "debug-available"} {
+			os.Remove(usbRun + name)
+		}
+		token = ""
+		last := ""
+		for {
+			err := switchMode("standard")
+			if err == nil {
+				publish("mode-error", "")
+				return
+			}
+			if err.Error() != last {
+				last = err.Error()
+				fmt.Fprintln(os.Stderr, err)
+				publish("mode-error", "USB waiting for driver: "+last)
+			}
+			time.Sleep(2 * time.Second)
+		}
 	}
-	if err := switchMode("standard"); err != nil {
-		return err
-	}
-	publish("debug-available", "enabled")
+	restore()
 	for {
 		time.Sleep(200 * time.Millisecond)
 		state := field(android + "state")
@@ -119,7 +136,7 @@ func watchUSB() error {
 		if connected {
 			lost = time.Time{}
 			if token == "" {
-				token = strconv.FormatInt(time.Now().UnixNano(), 10)
+				token = strconv.FormatUint(uint64(time.Now().UnixNano()), 10)
 				publish("attachment", token)
 			}
 			if mode == "debug" && stop == nil {
@@ -141,11 +158,13 @@ func watchUSB() error {
 				os.Remove(usbRun + "attachment")
 				token = ""
 				if mode != "standard" {
-					if err := switchMode("standard"); err != nil {
-						return err
-					}
+					restore()
 				}
 			}
+		}
+		if mode != "charge" && (state == "unavailable" || field(android+"enable") != "1") {
+			restore()
+			continue
 		}
 		request := usbRun + "mode-request"
 		b, err := os.ReadFile(request)
@@ -162,9 +181,7 @@ func watchUSB() error {
 		if err == nil && mode != next {
 			if err = switchMode(next); err != nil {
 				fmt.Fprintln(os.Stderr, err)
-				if fallback := switchMode("standard"); fallback != nil {
-					return fallback
-				}
+				restore()
 			}
 		}
 		if err != nil {

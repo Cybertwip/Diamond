@@ -255,10 +255,8 @@ static int poll_bus(struct worker *w, struct pixi_park *park
 #ifdef RAM64_PANEL
         unsigned controls=panel_poll(panel,u.configured);
         if (w->words) w->display_addr=(controls&SHOWING) ? 0 : (uintptr_t)park->frame;
-        if (controls&RESTORE) {
-            if (w->words) pixi_restore(park->frame);
-            else pixi_park_screen(park->frame,park->status,1);
-        }
+        if (controls&RESTORE)
+            pixi_clear_overlay(park->frame,park->status,w->words!=0,controls&ERASE_NOTICE);
 #endif
         unsigned status = STATUS;
         if (status) STATUS = status;
@@ -347,10 +345,8 @@ void usb_device(struct worker *w) {
     for (;;) {
 #ifdef RAM64_PANEL
         unsigned controls=panel_poll(&panel,0);
-        if (controls&RESTORE) {
-            if (w->words) pixi_restore(park.frame);
-            else pixi_park_screen(park.frame,park.status,1);
-        }
+        if (controls&RESTORE)
+            pixi_clear_overlay(park.frame,park.status,w->words!=0,controls&ERASE_NOTICE);
         if (controls&SHOWING) continue;
 #endif
         if (!w->words) pixi_park_poll(&park);

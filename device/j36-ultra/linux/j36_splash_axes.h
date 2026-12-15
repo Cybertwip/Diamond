@@ -20,6 +20,11 @@ static int splash_axis_sample(unsigned now, unsigned settle)
             int raw = sample & 4095;
             if (!centers[pending] && __builtin_abs(raw - 2350) <= 150)
                 centers[pending] = raw;
+#ifdef J36_REQUIRE_STICK_CENTER
+            /* A disconnected channel can read zero. Only arm that stick once
+             * a real, centered conversion has arrived from its own channel. */
+            if (!centers[pending]) raw = 2350;
+#endif
             int center = centers[pending] ? centers[pending] : 2350;
             int delta = pending ? raw - center : center - raw;
             int span = center - 800 > 3900 - center ? center - 800 : 3900 - center;

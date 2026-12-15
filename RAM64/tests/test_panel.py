@@ -56,7 +56,7 @@ class Panel(unittest.TestCase):
         wifi=ROOT.parent/'MVII/wifi'
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)
-            panel.display_data(out)
+            panel.display_data(out, pixi=board==2)
             cmd=[os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror','-O2',
                  '-I',wifi,'-I',panel.SRC,'-I',out,f'-DBOARD={board}',
                  ROOT/'tests'/source,'-o',out/'test']
@@ -75,6 +75,9 @@ class Panel(unittest.TestCase):
 
     def test_pixi_radio(self):
         self.check_c(2,'pixi_radio.c')
+
+    def test_pixi_redraw(self):
+        self.check_c(2,'pixi_draw.c')
 
     def test_dns_sd(self):
         self.check_c(1,'discovery.c')

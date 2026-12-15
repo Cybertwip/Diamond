@@ -78,7 +78,7 @@ func diagnosticDisk(report string) []byte {
 	return b
 }
 
-type gadget struct{ root, lun string }
+type gadget struct{ root, lun, disk string }
 
 func (g *gadget) write(name, value string) error {
 	f, e := os.OpenFile(g.root+name, os.O_WRONLY|os.O_TRUNC, 0)
@@ -98,6 +98,7 @@ func (g *gadget) configure(mode string) error {
 			return err
 		}
 		g.lun = ""
+		os.Remove(g.disk)
 	}
 	if mode == "charge" {
 		return nil
@@ -108,7 +109,9 @@ func (g *gadget) configure(mode string) error {
 	}
 	if mode == "pc" {
 		function, product, vid, pid = "mass_storage", "Diamond-J13-PC", "10d6", "fffe"
-		for _, lun := range []string{"f_mass_storage/lun0/", "f_mass_storage/lun/"} {
+		// Android 3.4 exposes f_* either as a child of android0 or as
+		// another entry in /sys/class/android_usb. Never select lun1.
+		for _, lun := range []string{"f_mass_storage/lun0/", "f_mass_storage/lun/", "../f_mass_storage/lun0/", "../f_mass_storage/lun/"} {
 			if _, e := os.Stat(g.root + lun + "file"); e == nil {
 				g.lun = lun
 				break
@@ -117,7 +120,10 @@ func (g *gadget) configure(mode string) error {
 		if g.lun == "" {
 			return errors.New("No storage LUN")
 		}
-		if e := os.WriteFile(pcFile, diagnosticDisk(diagnostics("status")), 0600); e != nil {
+		if g.disk == "" {
+			g.disk = pcFile
+		}
+		if e := os.WriteFile(g.disk, diagnosticDisk(diagnostics("status")), 0600); e != nil {
 			return e
 		}
 		if e := g.write(g.lun+"ro", "1"); e != nil {
@@ -126,12 +132,23 @@ func (g *gadget) configure(mode string) error {
 		if field(g.root+g.lun+"ro") != "1" {
 			return errors.New("Cannot protect PC disk")
 		}
-		if e := g.write(g.lun+"file", pcFile); e != nil {
+		if e := g.write(g.lun+"file", g.disk); e != nil {
 			return e
 		}
-	} else if _, err := os.Stat(g.root + "f_acm/instances"); err == nil {
-		if err := g.write("f_acm/instances", "1"); err != nil {
-			return err
+		if field(g.root+g.lun+"file") != g.disk || field(g.root+g.lun+"ro") != "1" {
+			return errors.New("PC status disk did not bind read-only")
+		}
+	} else {
+		for _, name := range []string{"f_acm/instances", "../f_acm/instances"} {
+			if _, err := os.Stat(g.root + name); err == nil {
+				if err := g.write(name, "1"); err != nil {
+					return err
+				}
+				if field(g.root+name) != "1" {
+					return errors.New("USB serial function is unavailable")
+				}
+				break
+			}
 		}
 	}
 	for _, item := range [][2]string{{"idVendor", vid}, {"idProduct", pid}, {"iProduct", product}, {"functions", function}} {

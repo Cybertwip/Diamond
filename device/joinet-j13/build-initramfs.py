@@ -204,7 +204,13 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
                     files[str(directory)] = b"", stat.S_IFDIR | 0o755
             files[path] = data, stat.S_IFREG | 0o600
         graphics.add_to_boot(files, stage, stock)
+        for applet in ("cp", "ln") if "opt/diamond/bin/pvr-render" in files else ():
+            if b"\0" + applet.encode() + b"\0" not in binary:
+                raise ValueError(f"J13 PowerVR setup needs the BusyBox {applet} applet")
         if "etc/j13-usb-modules" in files:
+            for applet in ("udhcpc", "ifconfig", "route"):
+                if b"\0" + applet.encode() + b"\0" not in binary:
+                    raise ValueError(f"J13 DHCP needs the BusyBox {applet} applet")
             for path in ("mnt", "mnt/private", "mnt/actd"):
                 files[path] = b"", stat.S_IFDIR | 0o700
             files["etc/resolv.conf"] = b"/run/diamond-services/resolv.conf", stat.S_IFLNK | 0o777

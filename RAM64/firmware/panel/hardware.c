@@ -41,12 +41,10 @@ enum key sample_key(void) {
     enum key key=j36_sample(&buttons,matrix,pad&inputs,power);
     if (key || !navigation_active()) return key;
     // Use Diamond's two vertical stick channels only while a menu is
-    // open. Require a neutral sample before accepting stick input.
-    static int started,neutral;
+    // open. The sampler arms each stick on its own centered conversion.
+    static int started;
     if (!started) { lk_splash_axis_init(); started=1; }
     int axis=lk_splash_axis();
-    if (axis>-600 && axis<600) neutral=1;
-    if (!neutral) return NONE;
     return axis < -2000 ? UP : axis > 2000 ? DOWN : NONE;
 }
 void power_request(int reboot) {

@@ -2,14 +2,21 @@
 #include "panel.h"
 #include "labels.h"
 #if BOARD==2
+#include "../pixi_rgb.h"
 #include "wcnss.h"
 static struct wcnss_status qualcomm;
 static enum nv_status nv;
+static enum wcnss_step handoff;
+#define PIXI_SMEM ((volatile uint32_t *)0x86300000u)
 static void check_radio(void) {
+    if (handoff>=WC_OPENING && handoff<=WC_CBC) return;
     // SMEM is the one MiB APPS shared region of the 9006W. Never read
     // the surrounding secure firmware or modem carveouts.
-    qualcomm=wcnss_probe((const volatile uint32_t *)0x86300000u);
+    qualcomm=wcnss_probe(PIXI_SMEM);
     nv=pixi_nv_probe();
+    // MSM8916 APCS IPC register at offset 8. Only WCNSS_CTRL can ring
+    // this mailbox, after validating both the endpoint and its FIFO.
+    handoff=wcnss_begin(PIXI_SMEM,(volatile uint32_t *)0x0b011008u,nv,now_ms);
 }
 #endif
 
@@ -32,6 +39,8 @@ static enum text recent[6];
 static unsigned messages;
 #if BOARD==2
 static unsigned single;
+static enum page drawn;
+static unsigned drawn_cursor,drawn_top,drawn_single,drawn_notice;
 #endif
 struct controls *host;
 uint32_t now_ms;
@@ -47,10 +56,7 @@ static void rect(int x, int y, int width, int height, uint32_t color) {
         volatile uint32_t *dst=(volatile uint32_t *)host->fb+start;
         for (int i=0;i<width;i++) *dst++=color|0xff000000u;
 #else
-        volatile uint8_t *dst=host->fb+start*3;
-        for (int i=0;i<width;i++) {
-            *dst++=color; *dst++=color>>8; *dst++=color>>16;
-        }
+        pixi_span(host->fb+start*3,width,color);
 #endif
     }
 }
@@ -89,10 +95,23 @@ static void draw_text(int x,int y,const char *s,unsigned color,int limit,int sma
         int width=(16*scale)>>small;
         if (x+width>limit) break;
         for (int row=0;row<16;row++) {
+#if BOARD==2
+            // Adjacent ink pixels can share aligned BGR writes. Preserve the
+            // original downsampling rule when two columns map to one pixel.
+            unsigned bits=g->rows[row];
+            for (int col=0;col<16;) {
+                if (!(bits&(0x8000u>>col))) { ++col; continue; }
+                int first=(col*scale)>>small;
+                do { ++col; } while (col<16 && (bits&(0x8000u>>col)));
+                int end=(((col-1)*scale)>>small)+(small ? 1 : scale);
+                rect(x+first,y+((row*2)>>small),end-first,2>>small,color);
+            }
+#else
             for (int col=0;col<16;col++) {
                 if (g->rows[row]&(0x8000u>>col))
                     rect(x+((col*scale)>>small),y+((row*2)>>small),small ? 1 : scale,2>>small,color);
             }
+#endif
         }
         x+=width;
     }
@@ -280,28 +299,42 @@ static unsigned count(void) {
 #endif
     return 1;
 }
+static void draw_title(enum text title) {
+    rect(24,16,W-48,448,BG);
+    rect(24,16,W-48,4,MINT);
+    text(57,39,tr(title),MINT,W-50);
+}
 static void paint(void) {
     dirty=0;
+    unsigned rows=view==MAIN ? COUNT(items) : 6;
+    unsigned top=cursor>=rows ? cursor+1-rows : 0;
+    enum text title=view==MAIN ? T_POWER : view==LANG ? T_PICK : view==INTERFACE ? T_INTERFACE : view==NOTICES ? T_NOTICES :
+                    view==CONFIRM ? (reboot ? T_RESTART : T_SHUTDOWN) : T_UNAVAILABLE;
     // The idle hints and keyboard extend past the popup. Clear those
     // margins too, including the last scanline, when replacing the view.
 #if BOARD==1
     if (view==KEYBOARD) { keyboard(); return; }
     rect(0,0,W,H,0x0b1918);
-#else
-    rect(0,0,W,480,0x071513);
-    rect(0,600,W,54,0x071513);
-#endif
-    rect(24,16,W-48,448,BG);
-    rect(24,16,W-48,4,MINT);
-    enum text title=view==MAIN ? T_POWER : view==LANG ? T_PICK : view==INTERFACE ? T_INTERFACE : view==NOTICES ? T_NOTICES :
-                    view==CONFIRM ? (reboot ? T_RESTART : T_SHUTDOWN) : T_UNAVAILABLE;
-#if BOARD==1
     if (view==NETWORKS) title=network_status();
+    draw_title(title);
+#else
+    // A non-scrolling cursor move touches only the old and new highlight.
+    // All page changes and external invalidations redraw the full popup.
+    unsigned old=drawn_cursor;
+    int moved=drawn==view && drawn_top==top && old!=cursor &&
+              drawn_single==single && !drawn_notice && !notice_until;
+    if (drawn==CLOSED) rect(0,600,W,54,host->cores ? 0x071513 : 0x04100f);
+    drawn=view; drawn_cursor=cursor; drawn_top=top;
+    drawn_single=single; drawn_notice=notice_until;
+    if (moved) {
+        int step=view==MAIN ? 44 : 51;
+        rect(44,91+(old-top)*step,W-88,step-3,BG);
+    } else draw_title(title);
 #endif
-    text(57,39,tr(title),MINT,W-50);
-    unsigned rows=view==MAIN ? COUNT(items) : 6;
-    unsigned top=cursor>=rows ? cursor+1-rows : 0;
     for (unsigned i=top;i<count() && i<top+rows;i++) {
+#if BOARD==2
+        if (moved && i!=old && i!=cursor) continue;
+#endif
         if (view==MAIN) row(i,top,tr(items[i]),i==3 ? tr(prefs.transport==LINK_USB ? T_USB : links[prefs.transport]) :
                             i==1 || i==2 || i==4 ? ">" : NULL);
         if (view==NOTICES) row(i,top,tr(recent[i]),NULL);
@@ -325,10 +358,19 @@ static void paint(void) {
 #if BOARD==1
     const char *hint=tr(T_SELECT);
 #else
+    if (moved) {
+#ifndef PANEL_TEST
+        asm volatile("dsb sy" ::: "memory");
+#endif
+        return;
+    }
     if (view==NETWORKS) {
         static const char *channel[]={"-","OFF","OPEN","ERR"};
         static const char *calibration[]={"I/O","FORMAT","-","FOUND"};
-        row(2,0,"SMEM",qualcomm.smem ? "V11" : "-");
+        static const char *steps[]={"-","BUSY","OPEN","FW?","NV TX","ACK?","CBC?",
+                                    "NV OK","NO NV","NV ERR","ERROR","TIME","DOWN"};
+        if (handoff==WC_IDLE) row(2,0,"SMEM",qualcomm.smem ? "V11" : "-");
+        else row(2,0,"PRONTO",steps[handoff]);
         row(3,0,"WCNSS_CTRL",channel[qualcomm.ctrl]);
         row(4,0,"WLAN_CTRL",channel[qualcomm.wlan]);
         row(5,0,"OEM NV",calibration[nv]);
@@ -468,6 +510,9 @@ unsigned panel(struct controls *io,unsigned init) {
     if (io->redraw) {
         io->redraw=0;
         dirty=1;
+#if BOARD==2
+        drawn=CLOSED;
+#endif
         if (notice_until) notice_until=now_ms+3000;
     }
     unsigned flags=0;
@@ -563,6 +608,13 @@ unsigned panel(struct controls *io,unsigned init) {
         power_notice=0;
         notify(T_CHECK_USB);
     }
+#else
+    enum wcnss_step step=wcnss_poll(now_ms);
+    if (step!=handoff) {
+        handoff=step;
+        qualcomm=wcnss_probe(PIXI_SMEM);
+        if (view==NETWORKS) { drawn=CLOSED; dirty=1; }
+    }
 #endif
     if (io->cores!=previous_cores) {
         previous_cores=io->cores;
@@ -578,7 +630,16 @@ unsigned panel(struct controls *io,unsigned init) {
         toast=0;
         if (dirty) paint();
     } else {
+#if BOARD==2
+        drawn=CLOSED;
+        if (toast && !notice_until) {
+            // The idle strip is still latched below the notice.
+            toast=dirty=0;
+            return flags|ERASE_NOTICE|RESTORE;
+        }
+#else
         if (toast && !notice_until) { restore=1; toast=0; }
+#endif
         if (dirty && !restore) {
             // A latched shortcut strip. Never repaint on an idle poll.
 #if BOARD==1
