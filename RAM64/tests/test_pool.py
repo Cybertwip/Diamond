@@ -52,7 +52,7 @@ class Mailbox:
 
 class PhysicalPool(unittest.TestCase):
     def test_capacity(self):
-        for board, expected in [(1,1061683200), (2,947519488), (3,12<<20)]:
+        for board, expected in [(1,1061027840), (2,947519488), (3,12<<20)]:
             self.assertEqual(layout.pool_bytes(board),expected)
             cursor = layout.POOL_START + (layout.INITIAL_MIB[board-1]<<20)
             for a,b in layout.extension(board):

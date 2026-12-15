@@ -6,13 +6,13 @@
 #define RD_BASE 0x84000000u
 #define BOOT_SECTOR (0x01f40000u/512u)
 #define PREFIX 512u
-#define LIMIT 0x100000u
+#define LIMIT 0xb0000u
 #define COMMAND "rdinit=/init ram64"
 #else
 #define RD_BASE 0x81000000u
 #define BOOT_SECTOR 400480u
 #define PREFIX 0u
-#define LIMIT 0x20000u
+#define LIMIT 0x10000u
 #define COMMAND "ram64"
 #endif
 
@@ -97,16 +97,28 @@ int settings_load(void) {
     prefs=pair[slot].data;
     return 0;
 }
+static int write_checked(unsigned lba, struct record *record) {
+    struct record check;
+    return !valid(record) || sector(lba,record,1) || sector(lba,&check,0) ||
+           memcmp(&check,record,512) ? -1 : 0;
+}
 int settings_save(void) {
     struct record pair[2], next;
     unsigned first;
     int slot=locate(pair,&first);
     if (slot<0 || !recognized(&pair[1-slot])) return -1;
-    if (!memcmp(&pair[slot].data,&prefs,sizeof prefs)) return 0;
+    int changed=memcmp(&pair[slot].data,&prefs,sizeof prefs);
+    int scrub=memcmp(&pair[slot].data.wifi,&prefs.wifi,sizeof prefs.wifi);
+    if (!changed && !memcmp(&pair[1-slot].data.wifi,&prefs.wifi,sizeof prefs.wifi)) return 0;
     next=pair[slot];
     next.sequence++;
     next.data=prefs;
     next.crc=crc32_bytes(&next,508);
-    unsigned lba=first+1-slot;
-    return !valid(&next) || sector(lba,&next,1) || sector(lba,pair,0) || memcmp(pair,&next,512) ? -1 : 0;
+    if (write_checked(first+1-slot,&next)) return -1;
+    // Once verified, also replace the old profile so a damaged new record
+    // cannot silently rejoin a forgotten network on the next boot.
+    if (!scrub) return 0;
+    next.sequence++;
+    next.crc=crc32_bytes(&next,508);
+    return write_checked(first+slot,&next);
 }

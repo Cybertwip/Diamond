@@ -28,7 +28,7 @@ void wifi_scan(int reconnect) {
 }
 static void fail(void) {
     wifi=loaded ? FAILED : UNAVAILABLE;
-    if (automatic) retry=now_ms+30000;
+    if (automatic && loaded) retry=now_ms+30000;
     memset(&pending,0,sizeof pending);
 }
 static void associate(void) {

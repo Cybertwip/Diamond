@@ -15,7 +15,7 @@ enum { W=600, H=1024 };
 #endif
 enum page { CLOSED, MAIN, LANG, CONFIRM, NETWORKS, KEYBOARD };
 static enum page view;
-static unsigned cursor, dirty, reboot, notice_until, restore;
+static unsigned cursor, dirty, reboot, toast, notice_until, restore;
 static enum text notice;
 struct controls *host;
 uint32_t now_ms;
@@ -73,7 +73,8 @@ static void go(enum page page,unsigned selected) {
     view=page; cursor=selected; dirty=1;
     if (page==CLOSED) { restore=1; notice_until=0; }
 }
-void notify(enum text t) {
+static void notify(enum text t) {
+    if (notice_until && notice==T_FAILED && t!=T_SAVED) return;
     notice=t; notice_until=now_ms+2200; dirty=1;
 }
 static void save(void) {
@@ -93,7 +94,7 @@ static void cycle(int step,unsigned count) {
 static const char *const keys[]={
     "qwertyuiopasdfghjkl'zxcvbnm,.-",
     "QWERTYUIOPASDFGHJKL:ZXCVBNM_!?",
-    "1234567890@#$%&*()+=/\\|~<>^;\"",
+    "1234567890@#$%&*()+=|/\\|~<>^;\"",
     "[]{}\x60!?#$_-+=:,.@%&*0123456789"
 };
 static char password[64];
@@ -114,7 +115,7 @@ static void keyboard(void) {
         int w=i<30 ? 49 : 102;
         rect(x,y,w,47,cursor==i ? FOCUS : 0x203a36);
         char letter[]={i<30 ? keys[page][i] : 0,0};
-        const char *labels[]={"Aa#","_",tr(T_DELETE),tr(T_CANCEL),"OK"};
+        const char *labels[]={"Aa#",tr(T_SPACE),tr(T_DELETE),tr(T_CANCEL),"OK"};
         text(x+(i<30 ? 17 : 8),y+7,i<30 ? letter : labels[i-30],cursor==i ? MINT : WHITE,x+w);
     }
 }
@@ -136,7 +137,7 @@ static enum text network_status(void) {
     switch (wifi) {
     case BUSY: return T_SCANNING;
     case JOINING: return T_JOINING;
-    case ONLINE: return T_JOINED;
+    case ONLINE: return network_ready() ? T_JOINED : T_JOINING;
     case FAILED: return T_ERROR;
     case SCANNED: return network_count ? T_WIFI : T_EMPTY;
     case UNAVAILABLE: return T_UNAVAILABLE;
@@ -149,7 +150,7 @@ static unsigned count(void) {
     if (view==LANG) return COUNT(languages);
     if (view==CONFIRM) return 2;
 #if BOARD==1
-    if (view==NETWORKS) return 2+network_count;
+    if (view==NETWORKS) return 2+network_count+(wifi==ONLINE);
 #endif
     return 1;
 }
@@ -172,6 +173,7 @@ static void paint(void) {
 #if BOARD==1
         if (view==NETWORKS) {
             if (i<2) row(i,top,tr(i ? T_OFF : T_SCAN),NULL);
+            else if (wifi==ONLINE) row(i,top,prefs.wifi.ssid,network_ready() ? "*" : "DHCP");
             else row(i,top,networks[i-2].ssid,networks[i-2].encrypted ? "PSK" : NULL);
         }
 #else
@@ -225,6 +227,7 @@ static void press(enum key k) {
             wifi_off(); memset(&prefs.wifi,0,sizeof prefs.wifi); save(); go(MAIN,1);
         } else if (wifi==BUSY || wifi==JOINING) return;
         else if (!cursor) wifi_scan(0);
+        else if (wifi==ONLINE) go(MAIN,1);
         else {
             selected=cursor-2;
             if (networks[selected].encrypted) { erase(); page=0; go(KEYBOARD,0); }
@@ -237,8 +240,8 @@ static void press(enum key k) {
 }
 #ifndef PANEL_TEST
 extern char __bss[], __end[];
-#endif
 __attribute__((section(".panel_entry")))
+#endif
 unsigned panel(struct controls *io,unsigned init) {
     static uint32_t last,stable,started,previous_usb,previous_cores;
     static enum key raw;
@@ -254,18 +257,24 @@ unsigned panel(struct controls *io,unsigned init) {
     now_ms=ticks_ms();
     unsigned flags=0;
 #if BOARD==1
-    static unsigned automatic;
+    static unsigned automatic, prior_ip;
     static enum status old_wifi;
-    if (!automatic && now_ms-started>3000) {
+    if (!automatic && now_ms-started>3000 && view==CLOSED) {
         automatic=1;
         if (prefs.wifi.ssid[0] && wifi==OFFLINE) wifi_scan(1);
     }
     wifi_poll();
-    if (wifi==ONLINE && network_ready()) flags|=WIRELESS;
+    unsigned ip=wifi==ONLINE && network_ready();
+    if (ip) flags|=WIRELESS;
+    if (prior_ip!=ip) {
+        prior_ip=ip;
+        if (ip) notify(T_JOINED);
+        dirty=1;
+    }
     if (wifi!=old_wifi) {
         old_wifi=wifi;
         if (view==NETWORKS) { cursor=0; dirty=1; }
-        if (wifi==FAILED || wifi==ONLINE || wifi==UNAVAILABLE) notify(network_status());
+        if (wifi==FAILED || wifi==UNAVAILABLE) notify(network_status());
     }
 #else
     (void)started;
@@ -279,12 +288,27 @@ unsigned panel(struct controls *io,unsigned init) {
             else if (armed) { armed=0; press(key); }
         }
     }
-    if (io->configured!=previous_usb || io->cores!=previous_cores) {
-        previous_usb=io->configured; previous_cores=io->cores;
+    if (io->cores!=previous_cores) {
+        previous_cores=io->cores;
+        dirty=1;
+    }
+    if (io->configured!=previous_usb) {
+        previous_usb=io->configured;
         notify(io->configured ? T_USB_ON : T_USB_OFF);
     }
     if (notice_until && (int32_t)(now_ms-notice_until)>=0) { notice_until=0; dirty=1; }
-    if (view!=CLOSED) { flags|=SHOWING; if (dirty) paint(); }
+    if (view!=CLOSED) {
+        flags|=SHOWING;
+        toast=0;
+        if (dirty) paint();
+    } else if (notice_until) {
+        if (dirty) {
+            rect(32,23,W-64,54,FOCUS);
+            text(51,34,tr(notice),MINT,W-48);
+            toast=1;
+            dirty=0;
+        }
+    } else if (toast) { restore=1; toast=0; }
     if (restore) { flags|=RESTORE; restore=0; }
     return flags;
 }

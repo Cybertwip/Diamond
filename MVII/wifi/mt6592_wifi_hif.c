@@ -665,7 +665,7 @@ static uint64_t g_scan_started_us;
 
 static wifi_assoc_phase g_assoc_phase;
 static wifi_bss_profile g_assoc_profile;
-static uint8_t g_wifi_mac[6] = {0x68u, 0x52u, 0xd6u, 0x05u, 0x7cu, 0x28u};
+static uint8_t g_wifi_mac[6];
 static uint8_t g_channel_token;
 /*
  * Is the firmware currently owing us a channel? The token alone cannot say: it
@@ -2687,6 +2687,16 @@ static int valid_station_mac(const uint8_t mac[6])
 
 static void query_firmware_mac(void)
 {
+    /* Do not give two batteryless boards the same fallback address. The
+     * chip's valid factory address, if present, takes precedence below. */
+    uint64_t stamp = mt6592_timer_microseconds();
+    g_wifi_mac[0] = 0x02;
+    for (unsigned i = 1; i < 6; ++i) {
+        stamp ^= stamp << 13;
+        stamp ^= stamp >> 7;
+        stamp ^= stamp << 17;
+        g_wifi_mac[i] = (uint8_t)stamp;
+    }
     uint8_t* packet = tx_buffer();
     const uint8_t sequence = next_command_sequence();
     const uint32_t packet_size = NORMAL_COMMAND_HEADER_SIZE + 12u;

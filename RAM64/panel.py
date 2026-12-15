@@ -58,6 +58,8 @@ def build(out, board, flags, run, raw, reserved):
                          f'.incbin "{radio/name}"', label+'_end:']
         (out/'radio.S').write_text('\n'.join(assembly)+'\n')
         lwip = out/'lwip'
+        if hashlib.sha256((SRC/'lwip.zip').read_bytes()).hexdigest() != 'ba7916ba6759cfff75e2a0a46602912cfa1059b7488e3548261ef5661fbb5e13':
+            raise ValueError('unexpected lwIP sources')
         with zipfile.ZipFile(SRC/'lwip.zip') as archive:
             archive.extractall(lwip)
             sources.extend(lwip/f for f in archive.namelist() if f.endswith('.c'))
@@ -99,6 +101,27 @@ def provision(image, board):
     if end%2048!=1024 or image[end:end+1024]!=bytes(1024):
         raise ValueError('missing reserved RAM64 settings sectors')
     pos=offset+(512 if board==1 else 0)+256
-    header=b'RAM64CFG'+image[pos:pos+16]+struct.pack('<II',board,1)
+    return image[:end]+records(board,image[pos:pos+16])+image[end+1024:]
+
+
+def records(board,tag):
+    header=b'RAM64CFG'+tag+struct.pack('<II',board,1)
     record=header.ljust(508,b'\0')
-    return image[:end]+(record+struct.pack('<I',zlib.crc32(record)))*2+image[end+1024:]
+    return (record+struct.pack('<I',zlib.crc32(record)))*2
+
+
+def validate(image, board, info, reserved):
+    lo,hi,_=next(r for r in reserved if r[2]=='ramdisk')
+    kernel,_,rd,base=struct.unpack_from('<IIII',image,8)
+    start=2048+((kernel+2047)&~2047)
+    payload=start+(512 if board==1 else 0)
+    end=start+rd
+    size=info.get('size')
+    if (base!=lo or info.get('address')!=base+512 or type(size)!=int or size<=0
+            or payload+512+size>end or rd>hi-lo or end%2048!=1024 or end+1024>len(image)):
+        raise ValueError('invalid RAM64 panel layout')
+    digest=hashlib.sha256(image[payload+512:payload+512+size]).digest()
+    if (digest.hex()!=info.get('sha256') or digest[:16].hex()!=info.get('tag')
+            or image[payload+256:payload+272]!=digest[:16]
+            or image[end:end+1024]!=records(board,digest[:16])):
+        raise ValueError('RAM64 panel or initial settings mismatch')

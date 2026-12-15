@@ -9,9 +9,9 @@ import subprocess
 import sys
 import tempfile
 if __package__:
-    from . import layout, memory_map
+    from . import layout, memory_map, panel
 else:
-    import layout, memory_map
+    import layout, memory_map, panel
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = layout.BOARDS
@@ -78,7 +78,8 @@ def checked_image(board, folder):
     cores = info["max_cores"]
     print(f"{board} · up to {cores} {'core' if cores == 1 else 'cores'} · {size / (1 << 20):.3f} MiB pool", flush=True)
     if i in memory_map.RESERVED:
-        print("USB parking · compute starts when a data host configures RAM64.", flush=True)
+        panel.validate(image,i,info.get("panel",{}),memory_map.RESERVED[i])
+        print("Power opens the on-device menu. USB compute starts on host configuration.", flush=True)
     if i == 3:
         import package
         if package.BOOT["unpack"](image)[1] != raw:

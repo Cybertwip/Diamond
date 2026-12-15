@@ -340,5 +340,12 @@ void usb_device(struct worker *w) {
         delay(20000);
     }
     // A controller error must never become a charger-only compute boot.
-    while (!w->words) pixi_park_poll(&park);
+    while (!w->words) {
+#ifdef RAM64_PANEL
+        unsigned controls=panel_poll(&panel,0);
+        if (controls&RESTORE) pixi_park_screen(park.frame,park.status,1);
+        if (controls&SHOWING) continue;
+#endif
+        pixi_park_poll(&park);
+    }
 }

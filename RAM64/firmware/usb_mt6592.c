@@ -193,7 +193,6 @@ void usb_device(struct worker *w) {
     j36_step(4);
     struct usb u;
     struct ep0 e;
-    attach(&u,&e,w);
     uint8_t packet[USB_MPS];
     unsigned notified = 0, stage = 5, shown = 4, retries = 0;
     struct j36_clock_guard clock = {0};
@@ -202,6 +201,8 @@ void usb_device(struct worker *w) {
     struct panel_client panel;
     panel_begin(&panel,w,(void *)0x82700000u);
 #endif
+    // Finish checking the extension and reading settings before soft-connect.
+    attach(&u,&e,w);
     uint32_t started = REG32(0x10008048);
     uint32_t activity = started;
     for (;;) {

@@ -17,11 +17,11 @@ RESERVED = {
         (0x82700000, 0x82700000 + 640*480*4, "LK framebuffer"),
         (0x83100000, 0x83200000, "connectivity EMI"),
         (0x83200000, 0x83300000, "ramoops"),
-        (0x84000000, 0x84100000, "ramdisk"),
+        (0x84000000, 0x840b0000, "ramdisk"),
     ],
     2: [
         (0x80d00000, 0x80d02000, "ChipIdea DMA"),
-        (0x81000000, 0x81020000, "ramdisk"),
+        (0x81000000, 0x81010000, "ramdisk"),
         (0x83000000, 0x84400000, "splash"),
         (0x86000000, 0x86800000, "secure firmware, shared and radio memory"),
         (0x86800000, 0x8bd00000, "modem"),

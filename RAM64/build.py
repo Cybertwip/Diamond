@@ -250,7 +250,7 @@ def main():
             controls = panel.build(out,i,SYS,run,raw,memory_map.RESERVED[i])
             extra.extend(["-DRAM64_PANEL", "panel_client.c"])
             memory_map.emit(i,out/"pool_map.h")
-            flags.append("-DRAM64_BANKED")
+            flags.extend(["-DRAM64_BANKED",f"-DPOOL_TOTAL_MIB={capacity>>20}"])
         if usb:
             controller = ("mt6592","msm8916","gs702c")[i-1]
             extra.extend(["-DUSB_DEVICE=1","-mno-unaligned-access","usb.c","usb_"+controller+".c"])

@@ -13,7 +13,7 @@ static void compute(void *cookie, unsigned op, unsigned m, unsigned n, unsigned 
                     const float *a, const float *b, float *out) {
     struct worker *w=cookie;
     struct header saved=w->frame.h;
-    w->frame.h=(struct header){.op=op,.m=m,.n=n,.k=k};
+    w->frame.h.op=op; w->frame.h.m=m; w->frame.h.n=n; w->frame.h.k=k;
     smp_compute(w,&(struct tile){a,b,out,0,m});
     w->frame.h=saved;
     w->solved++;
@@ -33,7 +33,7 @@ unsigned panel_poll(struct panel_client *p, int configured) {
     if (!p->call) return 0;
     struct worker *w=p->io.worker;
     p->io.cores=(w->words && w->state==1) ? w->cores : 0;
-    p->io.mib=w->words>>18;
+    p->io.mib=POOL_TOTAL_MIB;
     p->io.configured=configured;
     return p->call(&p->io,0);
 }
