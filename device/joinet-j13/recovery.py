@@ -46,16 +46,14 @@ def check_backups(directory):
 def select_transport(devices, serial):
     # Recovery exposes a generic serial. Bind the whole operation to a single
     # ADB transport so a reconnect or a different tablet cannot inherit it.
-    rows = [line.split() for line in devices.splitlines()
-            if line.strip() and not line.startswith("List of devices attached")]
-    if serial:
-        rows = [row for row in rows if row[0] == serial]
-    if len(rows) != 1 or len(rows[0]) < 2 or rows[0][1] != "recovery":
+    rows = [row for row in map(str.split, devices.splitlines())
+            if len(row) >= 2 and row[1] == "recovery" and (not serial or row[0] == serial)
+            and any(field.startswith("usb:") and len(field) > 4 for field in row[2:])]
+    if len(rows) != 1:
         raise ValueError("connect one J13 in stock recovery. From Android use adb reboot recovery, "
                          "then run adb root in recovery")
     ids = [x.split(":", 1)[1] for x in rows[0] if x.startswith("transport_id:")]
-    if len(ids) != 1 or not re.fullmatch("[1-9][0-9]*", ids[0]) or not any(
-            x.startswith("usb:") for x in rows[0]):
+    if len(ids) != 1 or not re.fullmatch("[1-9][0-9]*", ids[0]):
         raise ValueError("expected a USB recovery transport with an ADB transport ID")
     return ids[0]
 

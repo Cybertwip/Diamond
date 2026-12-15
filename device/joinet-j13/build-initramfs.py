@@ -33,7 +33,7 @@ def shared(name: str):
 cpio = shared("build-initramfs")
 ui = shared("build-diamond-ui")
 busybox = shared("prepare-busybox")
-APPLETS = ("sh", "mount", "mkdir", "mdev", "sleep", "cat", "grep", "insmod")
+APPLETS = ("sh", "mount", "mkdir", "mdev", "sleep", "cat", "grep", "insmod", "tar")
 BOARD = json.loads((HERE / "device.json").read_text())
 
 
@@ -215,7 +215,15 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
     content = entries(stage, stock, touch_fallback, pin)
     vault = runpy.run_path(str(HERE.parent / "vault/build.py"))["client"]()
     cpio.require_static_arm(vault, "Diamond Vault")
-    content.append(("opt/diamond/bin/diamond-vault", vault, stat.S_IFREG | 0o755))
+    if stock:
+        # The stock loader needs raw newc. Compress just the two large programs
+        # inside it, so recovery can stage the image beside the existing boot.
+        dashboard = next(data for name, data, _ in content if name == "opt/diamond/bin/dashboard")
+        content = [entry for entry in content if entry[0] != "opt/diamond/bin/dashboard"]
+        programs = graphics.pack_boot_files({"dashboard": dashboard, "diamond-vault": vault}, 0o755)
+        content.append(("etc/j13-programs.tar.gz", programs, stat.S_IFREG | 0o600))
+    else:
+        content.append(("opt/diamond/bin/diamond-vault", vault, stat.S_IFREG | 0o755))
     data = cpio.pack_initramfs(content)
     expanded_size = len(gzip.decompress(data))
     if expanded_size > BOARD["boot"]["stock_ramdisk_limit_bytes"]:

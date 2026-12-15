@@ -22,6 +22,9 @@ mount -t tmpfs -o mode=0755,size=32m tmpfs /run || park runtime
 mount -t tmpfs -o mode=1777,size=16m tmpfs /tmp || park temporary
 mkdir -p /run/diagnostics /run/diamond-userdata/diamond /run/Device
 if [ -f /etc/j13-modules ]; then
+    # Extract into the RAM root before any storage mounts or service launches.
+    /bin/busybox tar -xzf /etc/j13-programs.tar.gz -C /opt/diamond/bin || park programs
+    [ -x /opt/diamond/bin/dashboard ] && [ -x /opt/diamond/bin/diamond-vault ] || park programs
     # This is the captured 3.4.0+ kernel only. Do not probe the other
     # touchscreen or sensor variants shipped in the vendor's module folder.
     [ "$(cat /proc/version)" = "$(cat /etc/j13-version)" ] || park kernel-version

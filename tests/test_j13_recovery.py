@@ -23,6 +23,18 @@ USB = "List of devices attached\nTEST recovery usb:1 product:Demo_7051H transpor
 
 
 class TransportTests(unittest.TestCase):
+    def test_mixed_adb_transports(self):
+        others = ("adb-other._adb-tls-connect._tcp device transport_id:312\n"
+                  "OTHER device usb:2 transport_id:313\n"
+                  "192.0.2.5:5555 recovery transport_id:314\n")
+        self.assertEqual(recovery.select_transport(USB + others, None), "12")
+        with self.assertRaises(ValueError):
+            recovery.select_transport(USB + others, "OTHER")
+        two = USB + "SECOND recovery usb:3 transport_id:13\n"
+        with self.assertRaises(ValueError):
+            recovery.select_transport(two, None)
+        self.assertEqual(recovery.select_transport(two, "SECOND"), "13")
+
     def test_only_a_single_recovery_over_usb(self):
         self.assertEqual(recovery.select_transport(USB, None), "12")
         for bad in (USB.replace("recovery", "device"), USB.replace("usb:", "tcp:"),

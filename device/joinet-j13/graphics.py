@@ -38,18 +38,16 @@ def driver_files(stock: Path) -> dict[str, bytes]:
     return files
 
 
-def pack_libraries(drivers: dict[str, bytes]) -> bytes:
+def pack_boot_files(files: dict[str, bytes], mode: int) -> bytes:
     """Keep the bootloader's raw newc layout and fit beside the stock backup."""
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as archive:
-        for name, data in sorted(drivers.items()):
-            if not name.endswith(".so"):
-                continue
+        for name, data in sorted(files.items()):
             entry = tarfile.TarInfo(name)
             entry.size = len(data)
-            entry.mode = 0o644
+            entry.mode = mode
             archive.addfile(entry, io.BytesIO(data))
-    return gzip.compress(stream.getvalue(), mtime=0)
+    return gzip.compress(stream.getvalue(), compresslevel=9, mtime=0)
 
 
 def add_to_boot(files: dict, stage: Path, stock: Path) -> None:
@@ -90,7 +88,8 @@ def add_to_boot(files: dict, stage: Path, stock: Path) -> None:
         if not name.endswith(".so"):
             mode_bits = 0o755 if "/bin/" in name else 0o644
             files[name] = data, stat.S_IFREG | mode_bits
-    files["etc/pvr-libs.tar.gz"] = pack_libraries(drivers), stat.S_IFREG | 0o600
+    libs = {name: data for name, data in drivers.items() if name.endswith(".so")}
+    files["etc/pvr-libs.tar.gz"] = pack_boot_files(libs, 0o644), stat.S_IFREG | 0o600
     files["opt/diamond/bin/pvr-render"] = worker, stat.S_IFREG | 0o755
     # This Bionic build reads the property trie before main(), even in
     # pvrsrvctl. An empty area has a 128-byte header and a 20-byte root node.
