@@ -6,7 +6,7 @@ static mt6592_wifi_hif_state state={.adie_probe_state=ADIE_PROBE_RAN,.scan_end_r
 static mt6592_wifi_sdio_state sdio={.wifi_rail_ready=1};
 static mt6592_wifi_wmt_state wmt={.ready=1};
 static unsigned scans,binds,patches,loads,saves,associated,joined,attempts,encrypted=1;
-static int supply_mv;
+static int supply_mv,no_lease;
 static struct controls controls;
 struct controls *host=&controls;
 struct settings prefs;
@@ -44,6 +44,7 @@ int mt6592_wifi_hif_auth_associate(const char *ssid,const uint8_t *pmk) {
     return 0;
 }
 int mt6592_wifi_hif_net_ready(void) {return associated;}
+int network_dhcp_expired(void) {return no_lease;}
 void network_poll(int active) {joined=active;}
 static void tick(void) { now_ms+=PERIOD_MS; wifi_poll(); }
 static void until(enum status target) {
@@ -106,4 +107,12 @@ int main(void) {
     wifi_scan(0); until(SCANNED); wifi_connect(0,NULL); until(JOINING);
     associated=1; tick();
     assert(joined && wifi==ONLINE && !prefs.wifi.secure && saves==2);
+    // An association without a lease must eventually release the radio
+    // and rejoin the saved network. No additional flash writes are needed.
+    no_lease=1; tick();
+    assert(!associated && !joined && wifi==FAILED);
+    no_lease=0; now_ms+=30000;
+    until(JOINING);
+    associated=1; tick();
+    assert(joined && wifi==ONLINE && saves==2);
 }

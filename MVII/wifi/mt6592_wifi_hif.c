@@ -345,6 +345,7 @@ enum
      */
     CMD_ID_POWER_SAVE_MODE         = 0x06u,
     CMD_ID_ADD_REMOVE_KEY          = 0x08u,
+    CMD_ID_SET_RX_FILTER           = 0x0bu,
     CMD_ID_SET_DOMAIN_INFO         = 0x13u,
     CMD_ID_BSS_ACTIVATE_CTRL       = 0x15u,
     CMD_ID_SET_BSS_INFO            = 0x16u,
@@ -681,23 +682,8 @@ static uint8_t g_channel_held;
 static uint8_t g_assoc_retries;
 static uint16_t g_assoc_aid;
 static uint64_t g_assoc_deadline_us;
-/*
- * prStaRec->fgIsValid, as one index instead of a flag.
- *
- * Stock will not put a station-record index on a unicast data frame until the
- * firmware has confirmed the record. qmDetermineStaRecIndex (nic/que_mgt.c:1511-1540)
- * walks the records looking for `fgIsAp && fgIsValid`, and if it finds none:
- *
- *     //4 <4> No STA found, Not BMCAST --> Indicate NOT_FOUND to FW
- *     prMsduInfo->ucStaRecIndex = STA_REC_INDEX_NOT_FOUND;
- *
- * fgIsValid is set in exactly one place, qmActivateStaRec (que_mgt.c:800), which
- * is reached from exactly one place, cnmStaRecHandleEventPkt on
- * EVENT_ID_ACTIVATE_STA_REC_T. So this holds STA_REC_INDEX_NOT_FOUND from reset
- * until that event arrives and STA_RECORD_INDEX afterwards, and the data path
- * degrades the way stock's does rather than naming a record the firmware has not
- * finished installing.
- */
+/* Diamond's infrastructure station assigns its one peer record at association.
+ * ACTIVATE_STA_REC confirms the index the host already supplied. */
 static uint8_t g_sta_rec_index = STA_REC_INDEX_NOT_FOUND;
 
 /*
@@ -1940,7 +1926,7 @@ static int send_hif_frame(const uint8_t* frame,
      * The group-addressed test is on the *Ethernet* DA, which is why it only
      * applies to the !is_80211 callers. The fgIsValid half is g_sta_rec_index.
      */
-    const uint8_t record = (!is_80211 && frame_len >= 6u && multicast_mac(frame))
+    const uint8_t record = (!is_80211 && !is_1x && frame_len >= 6u && multicast_mac(frame))
                                ? STA_REC_INDEX_BMCAST
                                : sta_index;
     /*
@@ -2137,10 +2123,8 @@ static uint16_t listen_interval(void)
  * and cnmStaSendUpdateCmd hands cnmStaRecHandleEventPkt in as the done handler
  * only when fgNeedResp, which on EVENT_ID_ACTIVATE_STA_REC_T calls
  * qmActivateStaRec -> prStaRec->fgIsValid = TRUE (que_mgt.c:800). fgIsValid is
- * what qmDetermineStaRecIndex (que_mgt.c:1511-1540) requires before it will put
- * this record's index on a data frame. So: no ucNeedResp, no event, no valid
- * record, and every unicast data frame is a STA_REC_INDEX_NOT_FOUND frame. See
- * g_sta_rec_index.
+ * what qmDetermineStaRecIndex (que_mgt.c:1511-1540) checks in the stock stack.
+ * Here the AP has a fixed index and we still request that confirmation.
  */
 static int send_sta_record(uint8_t sta_state)
 {
@@ -2170,7 +2154,7 @@ static int send_sta_record(uint8_t sta_state)
  * Offsets and constants, all now traced:
  *
  *   0  ucNetTypeIndex        NETWORK_TYPE_AIS_INDEX = 0
- *   1  ucConnectionState     PARAM_MEDIA_STATE_CONNECTED = 1, DISCONNECTED = 0
+ *   1  ucConnectionState     PARAM_MEDIA_STATE_CONNECTED = 0, DISCONNECTED = 1
  *   2  ucCurrentOPMode       OP_MODE_INFRASTRUCTURE = 0 (wlan_def.h:573-580)
  *   3  ucSSIDLen
  *   4  aucSSID[32]
@@ -2193,9 +2177,8 @@ static int send_sta_record(uint8_t sta_state)
  *                            ENUM_ENCRYPTION3_KEY_ABSENT = 7
  *                            (include/wlan_oid.h:309-323 -- note the aliasing:
  *                            WEP_ENABLED and ENCRYPTION1_ENABLED are both 0, so
- *                            "disabled" is 1, not 0.) KEY_ABSENT until the
- *                            handshake installs the pairwise key, ENABLED after,
- *                            which is what key_ready selects.
+ *                            "disabled" is 1.) The AIS station sets the cipher
+ *                            once before the handshake, as in Diamond.
  *   54 ucPhyTypeSet          PHY_TYPE_SET_802_11BGN = 0x13, as in the STA record
  *   55 aucOwnMac[6]
  *   61 fgWapiMode            0: stock writes (UINT_8)FALSE unconditionally first
@@ -2237,13 +2220,13 @@ static int send_sta_record(uint8_t sta_state)
  * greenfield, no secondary channel. They cost throughput near legacy traffic;
  * they cannot cost the association.
  */
-static int send_bss_info(int key_ready)
+static int send_bss_info(void)
 {
     uint8_t command[80];
     const uint32_t ssid_len = string_length(g_assoc_profile.ssid, 32u);
     zero_bytes(command, sizeof(command));
     command[0] = NETWORK_TYPE_AIS;
-    command[1] = 1u; /* PARAM_MEDIA_STATE_CONNECTED */
+    command[1] = 0u; /* PARAM_MEDIA_STATE_CONNECTED */
     command[2] = 0u; /* OP_MODE_INFRASTRUCTURE */
     command[3] = (uint8_t)ssid_len;
     copy_bytes(command + 4u, (const uint8_t*)g_assoc_profile.ssid, ssid_len);
@@ -2253,7 +2236,7 @@ static int send_bss_info(int key_ready)
     command[48] = STA_RECORD_INDEX;
     command[51] = 1u; /* PHY_TYPE_ERP_INDEX */
     command[52] = g_assoc_profile.security == WIFI_SECURITY_WPA2_PSK_CCMP ? 7u : 0u;
-    command[53] = g_assoc_profile.security == WIFI_SECURITY_WPA2_PSK_CCMP ? (key_ready ? 6u : 7u) : 1u;
+    command[53] = g_assoc_profile.security == WIFI_SECURITY_WPA2_PSK_CCMP ? 6u : 1u;
     command[54] = 0x13u; /* PHY_TYPE_SET_802_11BGN */
     copy_bytes(command + 55u, g_wifi_mac, 6u);
     command[64] = NETWORK_TYPE_AIS;
@@ -2277,7 +2260,7 @@ static int send_bss_disconnect(void)
     uint8_t command[80];
     zero_bytes(command, sizeof(command));
     command[0] = NETWORK_TYPE_AIS;
-    command[1] = 0u; /* PARAM_MEDIA_STATE_DISCONNECTED, against 1 to connect */
+    command[1] = 1u; /* PARAM_MEDIA_STATE_DISCONNECTED */
     command[2] = 0u; /* OP_MODE_INFRASTRUCTURE */
     copy_bytes(command + 36u, g_assoc_profile.bssid, 6u);
     /*
@@ -2983,6 +2966,16 @@ static int configure_firmware_runtime(void)
         return -1;
     }
 
+    /* Match j36_wlan_cmd_rx_filter in Diamond after setting the MAC. EAPOL
+     * can reach the host with the default filter while DHCP, ARP and LAN
+     * discovery are all discarded. No multicast address list is installed. */
+    const uint8_t filter[4] = {0x0fu, 0, 0, 0}; /* directed, multicast, all multicast, broadcast */
+    if (send_normal_command(CMD_ID_SET_RX_FILTER, filter, sizeof(filter)) != 0)
+    {
+        set_failure("MediaTek WLAN receive filter failed", "mt6592-wifi:rx-filter-submit-failed");
+        return -1;
+    }
+
     /*
      * CMD_BSS_ACTIVATE_CTRL, 4 bytes (include/nic_cmd_event.h:1299-1303):
      * {ucNetTypeIndex, ucActive, aucReserved[2]}, filled by nicActivateNetwork
@@ -3310,11 +3303,12 @@ static void association_response(const uint8_t* frame, uint32_t frame_len)
      * firmware that stopped servicing the link, and it is why the four-way
      * handshake never saw message 1.
      */
-    if (send_bss_info(0) != 0 || send_sta_record(STA_STATE_3) != 0)
+    if (send_bss_info() != 0 || send_sta_record(STA_STATE_3) != 0)
     {
         set_assoc_failure("MediaTek firmware rejected connected BSS configuration", "mt6592-wifi:bss-config-failed");
         return;
     }
+    g_sta_rec_index = STA_RECORD_INDEX;
     g_state.associated = 1;
     g_assoc_retries = 0u;
     if (g_assoc_profile.security == WIFI_SECURITY_OPEN)
@@ -3538,8 +3532,8 @@ static int install_gtk_from_key_data(const uint8_t* data, uint32_t len)
 
 /*
  * The half of the four-way handshake that must not run until message 4 is on
- * the air: install the pairwise key, then the group key, then tell the firmware
- * the BSS is connected. Driven either by the TX-status event that names message
+ * the air: install the pairwise key, then the group key. Reissuing BSS_INFO
+ * here can reset both keys. Driven either by the TX-status event that names message
  * 4 or, if that never arrives, by the deadline in check_m4_tx_done().
  */
 static void complete_four_way(void)
@@ -3555,7 +3549,6 @@ static void complete_four_way(void)
         set_assoc_failure("MediaTek WPA2 group key could not be installed", "mt6592-wifi:gtk-install-failed");
         return;
     }
-    (void)send_bss_info(1);
     association_completed(1);
     g_state.status = "MediaTek Wi-Fi WPA2-PSK/CCMP link ready; Ethernet data path online";
 }

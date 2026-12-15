@@ -78,7 +78,12 @@ static int locate(struct record pair[2], unsigned *first) {
         header[3]!=0x80008000u || header[5]!=RD_BASE || header[6] || header[9]!=2048 ||
         memcmp(header+16,COMMAND,sizeof(COMMAND))) return -1;
     unsigned kernel=header[2], rd=header[4];
-    if (kernel<=PREFIX || kernel>=32768+PREFIX || rd<=PREFIX+512 || rd>LIMIT ||
+#if BOARD==2
+    if (kernel<32768 || kernel>0x14000 || kernel%4 || rd!=1024) return -1;
+#else
+    if (kernel<=PREFIX || kernel>=32768+PREFIX) return -1;
+#endif
+    if (rd<=PREFIX+512 || rd>LIMIT ||
         rd%2048!=1024) return -1;
     unsigned start=BOOT_SECTOR+4+4*((kernel+2047)/2048);
     if (sector(start+PREFIX/512,header,0) || memcmp(header+64,tag,16)) return -1;

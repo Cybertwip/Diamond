@@ -5,6 +5,7 @@
 #define STORAGE_TEST
 #include "storage.c"
 #include "ui.c"
+#include "buttons.h"
 
 uint8_t tag[16];
 static uint8_t disk[1024*1024];
@@ -46,7 +47,11 @@ void wifi_scan(int automatic) {
 void wifi_connect(unsigned index,const char *value) { assert(!index && !strcmp(value,"qqqqqqqq")); }
 void wifi_off(void) { wifi=OFFLINE; network_count=0; }
 void wifi_poll(void) {}
-int network_ready(void) { return 0; }
+static unsigned dhcp, attempt, session;
+int network_ready(void) { return dhcp; }
+int network_joined(void) { return session; }
+unsigned network_dhcp_attempt(void) { return attempt; }
+int network_dhcp_delayed(void) { return attempt>1; }
 #endif
 static unsigned hold(enum key key) {
     held=key;
@@ -55,6 +60,22 @@ static unsigned hold(enum key key) {
     return flags;
 }
 static unsigned tap(enum key key) { unsigned flags=hold(key); return flags|hold(NONE); }
+static void test_glyph(const char *s,unsigned code,unsigned scale) {
+    const unsigned bpp=BOARD==1 ? 4 : 3;
+    const struct glyph *g=lookup(code);
+    assert(g->code==code);
+    rect(0,0,33,32,0);
+    text(0,0,s,0x123456,32);
+    for (unsigned y=0;y<32;y++) {
+        for (unsigned x=0;x<=32;x++) {
+            unsigned pos=(((H-480)/2+y)*W+x)*bpp;
+            int ink=x<16*scale && (g->rows[y/2]&(0x8000u>>(x/scale)));
+            assert(pixels[pos]==(ink ? 0x56 : 0));
+            assert(pixels[pos+1]==(ink ? 0x34 : 0));
+            assert(pixels[pos+2]==(ink ? 0x12 : 0));
+        }
+    }
+}
 #if BOARD==1
 static unsigned after(unsigned delta) { elapsed+=delta; return panel(&io,0); }
 static void restart(unsigned configured) {
@@ -103,11 +124,60 @@ static void test_interfaces(void) {
     assert(writes==before && prefs.transport==LINK_WIFI);
     restart(1);
     assert(!skip_wifi && (after(3000)&PREFER_WIFI) && auto_scans==3);
+    wifi=ONLINE; attempt=1;
+    assert(!(after(1)&WIRELESS) && network_status()==T_DHCP);
+    attempt=2;
+    assert(!(after(1)&WIRELESS) && notice==T_DHCP_RETRY);
+    dhcp=1;
+    assert((after(1)&WIRELESS) && notice==T_WIFI_ON);
+    session=1;
+    assert((after(1)&WIRELESS) && notice==T_LAN_ON);
+    session=dhcp=0;
+    assert(!(after(1)&WIRELESS) && recent[0]==T_WIFI_OFF && recent[1]==T_LAN_OFF);
     wifi=WAIT_POWER;
     after(1); after(1000);
     assert(notice==T_CHECK_USB && notice_until && writes==before);
 }
 #endif
+static void test_keys(void) {
+#if BOARD==1
+    struct j36_buttons b={0};
+    // Pad 93 reads low at rest. A held boot key must not block Menu.
+    assert(j36_sample(&b,0,1,1)==NONE);
+    assert(j36_sample(&b,1u<<31,1,1)==MENU);
+    assert(j36_sample(&b,1u<<29,1,0)==SELECT_LINK);
+    assert(j36_sample(&b,0,1,1)==POWER);
+    assert(j36_sample(&b,1u<<28,1,-1)==UP);
+    assert(j36_sample(&b,1u<<27,1,-1)==DOWN);
+    assert(j36_sample(&b,1u<<12,1,0)==ACCEPT);
+    assert(j36_sample(&b,0,1,0)==NONE);
+    assert(j36_sample(&b,0,0,0)==NONE);
+    assert(j36_sample(&b,0,1,0)==UP);
+    tap(MENU);
+    assert(view==MAIN);
+    tap(MENU);
+    tap(SELECT_LINK);
+    assert(view==INTERFACE && cursor==LINK_USB);
+    tap(BACK); tap(BACK);
+    tap(DEL);
+    assert(view==NETWORKS);
+    tap(BACK); tap(BACK);
+    tap(REVEAL);
+    assert(view==NOTICES && messages);
+    tap(BACK); tap(BACK);
+#else
+    assert(pixi_sample(1,1,0)==POWER && pixi_sample(1,2,0)==DOWN);
+    assert(pixi_sample(1,0,1)==UP && pixi_sample(0,0,1)==SINGLE);
+    tap(UP); assert(view==MAIN); tap(POWER);
+    tap(SINGLE); assert(view==MAIN);
+    tap(SINGLE); assert(cursor==1);
+    for (unsigned i=0;i<12;i++) hold(SINGLE);
+    hold(NONE);
+    assert(view==NETWORKS);
+    tap(POWER); tap(UP); tap(POWER);
+#endif
+    assert(view==CLOSED && actions==11);
+}
 int main(int argc,char **argv) {
     assert(argc==2);
     FILE *file=fopen(argv[1],"rb");
@@ -123,6 +193,9 @@ int main(int argc,char **argv) {
     memcpy(tag,disk+start+PREFIX+256,sizeof tag);
     assert(settings_load()==0 && !prefs.language);
     panel(&io,1);
+    for (unsigned code=32;code<127;code++) test_glyph((char[]){code,0},code,1);
+    test_glyph("É",0xc9,1);
+    test_glyph("接",0x63a5,2);
     assert(!hold(POWER) && !hold(NONE)); // key held across boot
     assert(tap(POWER)&SHOWING);
     assert(hold(DOWN)&SHOWING);
@@ -153,10 +226,13 @@ int main(int argc,char **argv) {
     tap(DOWN); tap(choose);
     assert(view==MAIN && prefs.transport==LINK_USB);
     tap(DOWN); tap(choose);
+    assert(view==NOTICES && messages);
+    tap(choose);
+    tap(DOWN); tap(choose);
     assert(view==CONFIRM && !actions);
     tap(choose);
     assert(view==MAIN && !actions);
-    for (unsigned i=0;i<4;i++) tap(DOWN);
+    for (unsigned i=0;i<5;i++) tap(DOWN);
     tap(choose); tap(DOWN); tap(choose);
     assert(actions==1);
     tap(UP); tap(choose); tap(DOWN); tap(choose);
@@ -166,9 +242,24 @@ int main(int argc,char **argv) {
 #if BOARD==1
     tap(DOWN); tap(DOWN); tap(ACCEPT);
     assert(view==KEYBOARD);
+    tap(UP); assert(kb.row==3 && kb.col==0);
+    tap(ACCEPT); assert(kb.page==NUMBERS);
+    tap(SELECT_LINK); assert(kb.page==SYMBOLS);
+    tap(DOWN); tap(ACCEPT); assert(!strcmp(password,"["));
+    tap(DEL); tap(UP); tap(ACCEPT); tap(DOWN);
+    tap(SELECT_LINK); tap(ACCEPT); tap(ACCEPT);
+    assert(!strcmp(password,"Qq"));
+    tap(REVEAL); assert(kb.reveal);
+    tap(DEL); tap(DEL);
+    for (unsigned i=0;i<8;i++) hold(SELECT_LINK);
+    hold(NONE);
+    assert(kb.caps && kb.shifted);
+    tap(SELECT_LINK);
+    assert(!kb.caps && !kb.shifted);
     for (unsigned i=0;i<8;i++) tap(ACCEPT);
-    tap(LEFT); tap(ACCEPT);
+    tap(START);
     assert(view==NETWORKS && !password[0]);
+    for (int i=(H-16)*W;i<H*W;i++) assert(((uint32_t*)pixels)[i]==0xff0b1918u);
     tap(BACK);
 #else
     tap(POWER);
@@ -178,10 +269,17 @@ int main(int argc,char **argv) {
     assert(!hold(NONE));
     io.configured=1;
     hold(NONE);
-    assert(toast);
-    elapsed+=2300;
+    assert(toast && notice==T_USB_ON);
+    // Worker startup overwrites the screen on both controllers.
+    memset(pixels,0,sizeof pixels);
+    io.redraw=1;
+    elapsed+=3500;
+    hold(NONE);
+    assert(toast && pixels[((H-480)/2*W+23*W+32)*(BOARD==1 ? 4 : 3)]);
+    elapsed+=3100;
     assert(hold(NONE)&RESTORE);
     assert(!hold(NONE));
+    test_keys();
     assert(!pixels[W*H*4]);
 #if BOARD==1
     disk[64]^=1;

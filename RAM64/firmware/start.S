@@ -32,6 +32,9 @@ _start:
 #ifdef RAM64_SMP
     .ascii "SMP2"             /* detect a stale single-core payload before flashing */
 #endif
+#if BOARD == 2 && defined(RAM64_PANEL)
+    .ascii "PX01"
+#endif
 #endif
 mailbox_entry:
     mov r0, #0
@@ -55,6 +58,30 @@ common_entry:
     mov r4, r0
     mov r5, r1
     mov r6, r2
+#if BOARD == 2 && defined(RAM64_PANEL)
+    /* aboot can move the initrd. Carry the linked controls in the ARM
+     * image and move them before any stack or mailbox store. The +4
+     * monitor ABI and relocated code never touch physical board memory. */
+    cmp r7, #0
+    beq 2f
+    adr r0, _start
+    ldr r1, =0x80008000
+    cmp r0, r1
+    bne 2f
+    ldr r0, =pixi_program
+    ldr r1, =pixi_program_end
+    ldr r2, =0x81000100
+1:  ldr r3, [r0], #4
+    str r3, [r2], #4
+    cmp r0, r1
+    blo 1b
+    mov r0, #0
+    dsb sy
+    mcr p15, 0, r0, c7, c5, 0
+    dsb sy
+    isb
+2:
+#endif
 #if BOARD == 1 && defined(USB_DEVICE)
     /* Only the physical J36 cold entry owns the LK display and PMIC.
      * Restore LK's instruction-only cache setting. Keep DMA and data uncached. */

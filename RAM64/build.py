@@ -249,6 +249,8 @@ def main():
                         raise ValueError(f"Pixi {key} reservation changed")
             controls = panel.build(out,i,SYS,run,raw,memory_map.RESERVED[i])
             extra.extend(["-DRAM64_PANEL", "panel_client.c"])
+            if i==2:
+                extra.append(out/"pixi_controls.S")
             memory_map.emit(i,out/"pool_map.h")
             flags.extend(["-DRAM64_BANKED",f"-DPOOL_TOTAL_MIB={capacity>>20}"])
         if usb:

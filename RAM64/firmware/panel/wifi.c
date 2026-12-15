@@ -162,6 +162,10 @@ void wifi_poll(void) {
     }
     if (wifi==ONLINE) {
         network_poll(1);
-        if (!mt6592_wifi_hif_net_ready()) { network_poll(0); fail(); }
+        if (!mt6592_wifi_hif_net_ready() || network_dhcp_expired()) {
+            network_poll(0);
+            mt6592_wifi_hif_abort_association();
+            fail();
+        }
     }
 }

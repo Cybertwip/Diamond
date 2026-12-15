@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import json
+import re
 import struct
 import zipfile
 import zlib
@@ -22,6 +23,7 @@ STRINGS = {
     'NOTICES':'NOTIFICATIONS', 'LAN_ON':'CONQUEST ONLINE', 'LAN_OFF':'CONQUEST OFFLINE',
     'WIFI_ON':'WI-FI CONNECTED', 'WIFI_OFF':'WI-FI DISCONNECTED',
     'READY':'RAM64 READY',
+    'DONE':'DONE', 'DHCP':'DHCP', 'DHCP_RETRY':'DHCP RETRY',
     'UNAVAILABLE':'WI-FI UNAVAILABLE', 'SCAN':'RESCAN', 'SCANNING':'SCANNING',
     'JOINING':'CONNECTING', 'JOINED':'CONNECTED', 'LOST':'DISCONNECTED',
     'EMPTY':'NO NETWORKS FOUND', 'PASS':'ENTER PASSWORD', 'ERROR':'CONNECTION FAILED',
@@ -37,9 +39,11 @@ def display_data(out):
     table = {r[0]: r for r in rows if len(r)==9}
     table['USB'] = ['USB'] * 9
     table['AUTO'] = ['AUTO'] * 9
+    table['DHCP'] = ['DHCP'] * 9
+    table['DHCP RETRY'] = ['DHCP '+s for s in table['RETRY']]
     table['INTERFACE'] = ['INTERFACE','INTERFAZ','INTERFACE','INTERFACCIA','INTERFACE','VERBINDUNG','接続','연결','连接']
-    table['USB BRIDGE'] = ['USB BRIDGE','PUENTE USB','PONT USB','BRIDGE USB','PONTE USB','USB-BRÜCKE','USB ブリッジ','USB 브리지','USB 桥接']
-    table['NOTIFICATIONS'] = ['NOTIFICATIONS','NOTIFICACIONES','NOTIFICATIONS','NOTIFICHE','NOTIFICAÇÕES','MELDUNGEN','通知','알림','通知']
+    table['USB BRIDGE'] = ['USB BRIDGE','PUENTE USB','PONT USB','BRIDGE USB','PONTE USB','USB-BRÜCKE','USB ブリッジ','USB 브리지','USB 连接']
+    table['NOTIFICATIONS'] = ['NOTIFICATIONS','NOTIFICACIONES','NOTIFICATIONS','NOTIFICHE','NOTIFICAÇÕES','MELDUNGEN','メッセージ','메시지','消息']
     table['RAM64 READY'] = ['RAM64 READY','RAM64 LISTO','RAM64 PRÊT','RAM64 PRONTO','RAM64 PRONTO','RAM64 BEREIT','RAM64 起動','RAM64 준비','RAM64 就绪']
     for name,status in [('CONQUEST ONLINE','CONNECTED'),('CONQUEST OFFLINE','DISCONNECTED'),
                         ('WI-FI CONNECTED','CONNECTED'),('WI-FI DISCONNECTED','DISCONNECTED')]:
@@ -55,6 +59,16 @@ def display_data(out):
     for key,en in STRINGS.items():
         lines.append('[T_'+key+']={'+','.join(map(quote,table[en]))+'},')
     lines.append('};')
+    # Generate the same printable rows that Diamond uses on J36.
+    keyboard=(rust/'keyboard.rs').read_text()
+    lines.append('#if BOARD==1\nstatic const char *const keyrows[][3] = {')
+    for page in ('Letters','Numbers','Symbols'):
+        match=re.search(r'Page::'+page+r'\s*=>\s*(\[.*\]),',keyboard)
+        keys=json.loads(match[1]) if match else []
+        if list(map(len,keys))!=[10,9,7] or not all(row.isascii() for row in keys):
+            raise ValueError(f'Unexpected Diamond keyboard layout: {page}')
+        lines.append('{'+','.join(map(quote,keys))+'},')
+    lines.append('};\n#endif')
     lines.append('static const struct glyph {unsigned code; unsigned short rows[16];} glyphs[] = {')
     for code,data in sorted(glyphs.items()):
         lines.append('{%d,{%s}},'%(code,','.join(map(str,struct.unpack('>16H',data)))))
@@ -97,6 +111,14 @@ def build(out, board, flags, run, raw, reserved):
     raw(elf)
     binary = (out/'panel.bin').read_bytes()
     tag = hashlib.sha256(binary).digest()[:16]
+    if board==2:
+        # Preserve the existing RAM64CFG anchor in the boot container.
+        # Only the executable tail is needed at cold entry, independent
+        # of whether the bootloader passes through or relocates the initrd.
+        (out/'pixi_controls.bin').write_bytes(tag+bytes(240)+binary)
+        (out/'pixi_controls.S').write_text(
+            '.section .pixi_controls,"a"\n.balign 4\n.global pixi_program,pixi_program_end\n'
+            f'pixi_program:\n.incbin "{out/"pixi_controls.bin"}"\n.balign 4\npixi_program_end:\n')
     (out/'panel_config.h').write_text(f'#define PANEL_ENTRY {base:#x}u\n#define PANEL_SIZE {len(binary)}u\n'
         f'#define PANEL_CRC {zlib.crc32(binary)}u\n')
     return dict(sha256=hashlib.sha256(binary).hexdigest(),size=len(binary),address=base,
@@ -107,7 +129,9 @@ def payload(out, board, archive):
     program=(out/'panel.bin').read_bytes()
     if len(archive)>256:
         raise ValueError('RAM64 loader prefix overflow')
-    blob=archive.ljust(256,b'\0')+hashlib.sha256(program).digest()[:16]+bytes(240)+program
+    blob=archive.ljust(256,b'\0')+hashlib.sha256(program).digest()[:16]+bytes(240)
+    if board==1:
+        blob+=program
     prefix=512 if board==1 else 0
     return blob+bytes((1024-len(blob)-prefix)%2048)
 
@@ -135,10 +159,19 @@ def validate(image, board, info, reserved):
     payload=start+(512 if board==1 else 0)
     end=start+rd
     size=info.get('size')
-    if (base!=lo or info.get('address')!=base+512 or type(size)!=int or size<=0
-            or payload+512+size>end or rd>hi-lo or end%2048!=1024 or end+1024>len(image)):
+    if (base!=lo or info.get('address')!=base+512 or type(size)!=int or size<=0 or size>hi-lo-512
+            or payload+512>end or rd>hi-lo or end%2048!=1024 or end+1024>len(image)):
         raise ValueError('invalid RAM64 panel layout')
-    digest=hashlib.sha256(image[payload+512:payload+512+size]).digest()
+    code=payload+512
+    if board==2:
+        code=2048+kernel-((size+3)&~3)
+        if (image[2048+68:2048+72]!=b'PX01' or not 72<=code-256-2048<32768
+                or kernel>0x14000 or kernel%4 or rd!=1024 or
+                image[code-256:code]!=image[payload+256:payload+512]):
+            raise ValueError('invalid Pixi embedded controls')
+    elif code+size>end:
+        raise ValueError('panel exceeds ramdisk')
+    digest=hashlib.sha256(image[code:code+size]).digest()
     if (digest.hex()!=info.get('sha256') or digest[:16].hex()!=info.get('tag')
             or image[payload+256:payload+272]!=digest[:16]
             or image[end:end+1024]!=records(board,digest[:16])):

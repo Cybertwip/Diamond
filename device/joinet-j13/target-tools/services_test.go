@@ -114,6 +114,13 @@ func TestRadio(t *testing.T) {
 		t.Fatal("duplicate scheduled")
 	}
 	snap, _ := w.request("wifi.snapshot", action{})
+	w.ops[0] = map[string]string{"state": "finished"}
+	if snap.(map[string]any)["operations"].([]map[string]string)[0]["state"] != "queued" {
+		t.Fatal("operation changed after snapshot")
+	}
+	if associated("ssid=wpa_state=COMPLETED\nwpa_state=DISCONNECTED") || !associated("wpa_state=COMPLETED\n") {
+		t.Fatal("association must use the state field")
+	}
 	raw, _ := json.Marshal(snap)
 	if strings.Contains(string(raw), "password") || strings.Contains(string(raw), "null") {
 		t.Fatal("snapshot leaks or missing lists")

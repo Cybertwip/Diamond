@@ -22,7 +22,8 @@ class PixiPark(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("qemu-system-arm"),"QEMU unavailable")
     def test_cold_entry(self):
-        # Deliberately omit charger boot arguments. QEMU has no PM8916.
+        # Deliberately omit the initrd and charger boot arguments. QEMU
+        # has no PM8916. The controls must start from the ARM image alone.
         # The charge-only path must render the neutral screen and leave
         # sentinel bytes across the entire initial pool intact.
         folder=OUT/"flash"/"alcatel-pixi7"
@@ -37,6 +38,10 @@ class PixiPark(unittest.TestCase):
             (work/"entry").write_bytes(struct.pack("<4I",0xe59f2000,0xe59ff000,tags,entry))
             (work/"splash").write_bytes((folder/"splash.img").read_bytes()[512:])
             render=subprocess.check_output([folder/"render","park","0"])
+            panel=(folder/"panel.bin").read_bytes()
+            strip=3*600*(600+(1024-480)//2)
+            bottom=strip+3*600*54
+            frame=0x43000000
             slots=(0x40018000+16512,0x40c18000,0x40d00000,0x4f000000)
             with (work/"ram").open("w+b") as data:
                 data.truncate(1280<<20)
@@ -52,12 +57,16 @@ class PixiPark(unittest.TestCase):
                     guest=subprocess.Popen(cmd,cwd=tmp,stderr=subprocess.PIPE)
                     try:
                         deadline=time.monotonic()+10
-                        while mem[0x43000000:0x43000000+len(render)]!=render:
+                        while (mem[frame+strip:frame+strip+3]!=bytes.fromhex("212410") or
+                               bytes.fromhex("ccec72") not in mem[frame+strip:frame+bottom]):
                             if guest.poll() is not None:
                                 self.fail(guest.stderr.read().decode())
-                            self.assertLess(time.monotonic(),deadline,"no parked frame")
+                            self.assertLess(time.monotonic(),deadline,"no Pixi menu hint")
                             time.sleep(.05)
                         time.sleep(.15)
+                        self.assertEqual(mem[0x41000200:0x41000200+len(panel)],panel)
+                        self.assertEqual(mem[frame:frame+strip],render[:strip])
+                        self.assertEqual(mem[frame+bottom:frame+len(render)],render[bottom:])
                         self.assertEqual(mem[0x40018000:0x40018004], bytes(4))
                         for slot in slots:
                             self.assertEqual(mem[slot:slot+4],b"KEEP")

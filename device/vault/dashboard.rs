@@ -263,6 +263,8 @@ impl Panel {
             "PLEASE WAIT"
         } else if self.session {
             "SESSION PIN ONLY - NO PERMANENT STORAGE"
+        } else if Path::new("/run/diamond-j13-vault-storage").is_file() {
+            "LOCAL PIN ONLY - USB SECURITY KEY UNAVAILABLE ON J13"
         } else {
             "USE 6 TO 12 DIGITS. KEEP YOUR PIN PRIVATE."
         };

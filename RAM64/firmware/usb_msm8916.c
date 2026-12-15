@@ -254,6 +254,7 @@ static int poll_bus(struct worker *w, struct pixi_park *park
     for (;;) {
 #ifdef RAM64_PANEL
         unsigned controls=panel_poll(panel,u.configured);
+        if (w->words) w->display_addr=(controls&SHOWING) ? 0 : (uintptr_t)park->frame;
         if (controls&RESTORE) {
             if (w->words) pixi_restore(park->frame);
             else pixi_park_screen(park->frame,park->status,1);

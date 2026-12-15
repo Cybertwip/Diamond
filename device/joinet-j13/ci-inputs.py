@@ -44,8 +44,10 @@ def restore(archive, stock):
     with zipfile.ZipFile(archive) as source:
         if sorted(source.namelist()) != sorted(files):
             raise ValueError("Expected exactly the pinned J13 boot files")
-        # Reuse an intact extraction without overwriting an existing capture.
+        # A previous bundled extraction may predate USB and display modules.
+        # Check every input before adding any missing files to it.
         reuse = stock.exists()
+        missing = []
         stock.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=stock.parent) as tmp:
             staged = Path(tmp) / "stock"
@@ -55,6 +57,11 @@ def restore(archive, stock):
                 data = checked(name, source.read(name), expected)
                 if reuse:
                     path = stock / name
+                    if any(p.is_symlink() for p in (path, *path.parents) if p.is_relative_to(stock)):
+                        raise ValueError(f"Symlink in existing J13 inputs: {path}")
+                    if not path.exists():
+                        missing.append((path, data))
+                        continue
                     if path.stat().st_size != len(data) or path.read_bytes() != data:
                         raise ValueError(f"Existing J13 input differs from the verified archive: {path}")
                     continue
@@ -63,6 +70,10 @@ def restore(archive, stock):
                 path.write_bytes(data)
             if not reuse:
                 staged.rename(stock)
+            for path,data in missing:
+                path.parent.mkdir(parents=True,exist_ok=True)
+                with path.open('xb') as output:
+                    output.write(data)
 
 
 if __name__ == "__main__":

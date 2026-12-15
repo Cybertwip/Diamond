@@ -103,8 +103,8 @@ static void check_bytes(void) {
 #endif
 }
 void run(void) {
-    unsigned prefix=BOARD==1 ? 512 : 0;
-    unsigned offset=2048+((DISK[2]+2047)&~2047u)+prefix;
+    unsigned offset=BOARD==1 ? 2048+((DISK[2]+2047)&~2047u)+512 :
+                             2048+DISK[2]-((PANEL_SIZE+3)&~3u)-512;
     CHECK(offset+512+PANEL_SIZE<=IMAGE_SIZE);
     volatile uint8_t *target=(void *)(PANEL_ENTRY-512);
     for (unsigned i=0;i<PANEL_SIZE+512;i++) target[i]=((uint8_t *)DISK)[offset+i];

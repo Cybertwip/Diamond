@@ -16,14 +16,15 @@ static inline enum key j36_sample(struct j36_buttons *b,unsigned matrix,
     matrix&=b->matrix;
     pad&=b->pad;
 #define PRESSED(k) (matrix & (1u << MT6592_J36_KEY_##k##_MATRIX))
-    if (PRESSED(MENU) || PRESSED(START)) return MENU;
+    if (PRESSED(MENU)) return MENU;
+    if (PRESSED(START)) return START;
     if (PRESSED(SELECT)) return SELECT_LINK;
     if (PRESSED(A)) return ACCEPT;
     if (PRESSED(B)) return BACK;
     if (PRESSED(X)) return DEL;
-    if (PRESSED(Y)) return SHIFT;
-    if (PRESSED(VOL_UP)) return UP;
-    if (PRESSED(VOL_DOWN)) return DOWN;
+    if (PRESSED(Y)) return REVEAL;
+    if (PRESSED(VOL_UP) || PRESSED(L1)) return UP;
+    if (PRESSED(VOL_DOWN) || PRESSED(R1)) return DOWN;
 #undef PRESSED
     for (unsigned i=0;i<4;i++) if (pad&(1u<<i)) return UP+i;
     return NONE;

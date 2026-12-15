@@ -47,6 +47,7 @@ release: stage-lk
 	$(PYTHON) -m unittest discover -s tests -p test_smp.py
 	$(PYTHON) -m unittest discover -s tests -p test_pixi_park.py
 	$(PYTHON) -m unittest discover -s tests -p test_panel.py
+	$(PYTHON) -m unittest discover -s tests -p test_dhcp.py
 	$(PYTHON) flash.py j36-ultra
 	$(PYTHON) flash.py alcatel-pixi7
 	$(PYTHON) flash.py joinet-j13

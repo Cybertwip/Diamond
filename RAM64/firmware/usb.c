@@ -5,7 +5,13 @@
 // test IDs. Obtain assigned IDs before redistribution. No serial string:
 // the OS must distinguish multiple copies by hub port, never a shared ID.
 static const uint8_t device[] = {
-    18,1,0,2, 0xef,2,1,64, 9,0x12,BOARD,0, 0,1, 1,2,0,1
+    18,1,0,2, 0xef,2,1,64, 9,0x12,BOARD,0,
+#ifdef RAM64_PANEL
+    1,1, // bcdDevice 1.01, controls with full-width font rasterization
+#else
+    0,1,
+#endif
+    1,2,0,1
 };
 static const uint8_t qualifier[] = {10,6,0,2,0xef,2,1,64,1,0};
 static const uint8_t config[] = {

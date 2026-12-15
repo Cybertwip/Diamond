@@ -61,7 +61,7 @@ unsigned panel_poll(struct panel_client *p,int configured) {
         assert(!configured && !starts);
         return PREFER_WIFI; // activate compute before DHCP, without a host
     case 2:
-        assert(starts==1 && p->io.power_blocked && worker.cleared==CHUNK);
+        assert(starts==1 && p->io.redraw && p->io.power_blocked && worker.cleared==CHUNK);
         return PREFER_WIFI;
     case 3:
         assert(!configured && !p->io.power_blocked && worker.state==1);

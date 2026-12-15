@@ -7,16 +7,16 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"strconv"
 	"syscall"
 )
-
-const privateData = "/mnt/private"
 
 // Keep userdata behind /mnt (root only). Only Vault uses the writable
 // view. App images are accessed via a separate, read-only bind mount.
 func mountVault(root fs.FS) error {
 	if os.Geteuid() != 0 || !isGS702C(root) || !inJ13Initramfs(root) ||
-		attribute(root, "sys/class/block/actd/dev") != "93:24" {
+		attribute(root, "sys/class/block/actd/dev") != "93:24" ||
+		attribute(root, "sys/class/block/actd/size") != strconv.Itoa(actdSectors) {
 		return errors.New("no verified J13 data partition")
 	}
 	source, err := blockDevice("actd", 93, 24)
@@ -32,5 +32,8 @@ func mountVault(root fs.FS) error {
 		syscall.Unmount(privateData, 0)
 		return errors.New("actd was not mounted as private writable ext4")
 	}
-	return publishRadio("/run/diamond-j13-vault-storage", "actd\n")
+	if err = publishRadio("/run/diamond-j13-vault-storage", "actd\n"); err != nil {
+		syscall.Unmount(privateData, 0)
+	}
+	return err
 }

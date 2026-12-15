@@ -132,7 +132,8 @@ func (w *wifiService) request(method string, a action) (any, error) {
 		var up float64
 		fmt.Sscan(field("/proc/uptime"), &up)
 		return map[string]any{"version": 1, "updated_boottime_ms": uint64(up * 1000), "available": w.available, "state": w.state,
-			"message": w.message, "scanning": w.scanning, "networks": w.networks, "addresses": w.addresses, "operations": w.ops}, nil
+			"message": w.message, "scanning": w.scanning, "networks": w.networks, "addresses": w.addresses,
+			"operations": append([]map[string]string{}, w.ops...)}, nil
 	}
 	if method != "wifi.action" || len(a.ID) == 0 || len(a.ID) > 64 || strings.IndexFunc(a.ID, unicode.IsControl) >= 0 {
 		return nil, errors.New("Invalid Wi-Fi request")
@@ -281,7 +282,7 @@ func (w *wifiService) execute(a action) error {
 		if err != nil {
 			return err
 		}
-		if strings.Contains(s, "wpa_state=COMPLETED") && strings.Contains("\n"+s+"\n", "\nid="+id+"\n") {
+		if associated(s) && strings.Contains("\n"+s+"\n", "\nid="+id+"\n") {
 			success = true
 			return nil
 		}
@@ -289,9 +290,13 @@ func (w *wifiService) execute(a action) error {
 	return errors.New("Association failed. Check password and signal")
 }
 
+func associated(status string) bool {
+	return strings.Contains("\n"+status+"\n", "\nwpa_state=COMPLETED\n")
+}
+
 func (w *wifiService) link() bool {
 	s, err := w.ctrl("STATUS")
-	connected := err == nil && strings.Contains(s, "wpa_state=COMPLETED")
+	connected := err == nil && associated(s)
 	addresses := []string{}
 	if connected {
 		if iface, e := net.InterfaceByName(w.iface); e == nil {
@@ -329,13 +334,15 @@ func (w *wifiService) link() bool {
 
 func (w *wifiService) worker(root fs.FS) {
 	var dhcp *exec.Cmd
+	var exited chan error
 	stopDHCP := func() {
 		if dhcp == nil {
 			return
 		}
 		dhcp.Process.Kill()
-		dhcp.Wait()
+		<-exited
 		dhcp = nil
+		exited = nil
 		exec.Command("/bin/busybox", "ifconfig", w.iface, "0.0.0.0").Run()
 		os.Truncate(services+"/resolv.conf", 0)
 	}
@@ -365,8 +372,14 @@ func (w *wifiService) worker(root fs.FS) {
 					c := exec.Command("/bin/busybox", "udhcpc", "-f", "-i", w.iface, "-s", "/sbin/j13-dhcp")
 					if c.Start() == nil {
 						dhcp = c
+						exited = make(chan error, 1)
+						go func(done chan error) { done <- c.Wait() }(exited)
 					}
 				}
+			case err := <-exited:
+				fmt.Fprintln(os.Stderr, "DHCP client stopped", err)
+				dhcp = nil
+				exited = nil
 			case a := <-w.jobs:
 				if a.Action != "scan" {
 					stopDHCP()

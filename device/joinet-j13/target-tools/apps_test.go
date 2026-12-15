@@ -54,6 +54,16 @@ func TestAppsOnlyOnMatchingAndUnusedJ13Media(t *testing.T) {
 		}
 		root[path] = before
 	}
+	root["run/diamond-j13-vault-storage"] = &fstest.MapFile{Data: []byte("actd\n")}
+	if _, err := appsMediaPin(root); err == nil {
+		t.Fatal("accepted private mount marker without a live mount")
+	}
+	const vault = "2 1 93:24 / /mnt/private rw,nosuid,nodev,noexec - ext4 /dev/actd rw\n"
+	root["proc/self/mountinfo"] = &fstest.MapFile{Data: []byte(vault)}
+	if _, err := appsMediaPin(root); err != nil {
+		t.Fatal(err)
+	}
+	delete(root, "run/diamond-j13-vault-storage")
 	root["proc/self/mountinfo"] = &fstest.MapFile{Data: []byte("2 1 7:0 / /mnt/other ro - ext4 /dev/loop0 ro")}
 	if _, err := appsMediaPin(root); err == nil {
 		t.Error("accepted mounted loop0")

@@ -20,6 +20,7 @@ const (
 	appsSupervisor = "opt/diamond/bin/diamond-app-supervisor"
 	appsAlignment  = 1 << 20
 	actdSectors    = 13221888
+	privateData    = "/mnt/private"
 )
 
 type appsPin struct {
@@ -208,11 +209,21 @@ func appsMediaPin(root fs.FS) (appsPin, error) {
 	if err != nil {
 		return appsPin{}, err
 	}
+	useVault := attribute(root, "run/diamond-j13-vault-storage") == "actd"
+	foundVault := false
 	for _, line := range strings.Split(string(mounts), "\n") {
 		fields := strings.Fields(line)
+		if useVault && !foundVault && len(fields) >= 10 && fields[2] == "93:24" &&
+			fields[3] == "/" && fields[4] == privateData && fields[len(fields)-3] == "ext4" {
+			foundVault = true
+			continue
+		}
 		if len(fields) > 4 && (fields[2] == "93:24" || fields[2] == "7:0") {
 			return appsPin{}, errors.New("J13 userdata or loop0 is already mounted")
 		}
+	}
+	if useVault && !foundVault {
+		return appsPin{}, errors.New("J13 private userdata mount missing")
 	}
 	return pin, nil
 }

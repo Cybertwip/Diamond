@@ -7,6 +7,8 @@
 #include "mt6592_pwrap.h"
 #include "mt6592_wifi_platform.h"
 int lk_splash_keys_init(void);
+void lk_splash_axis_init(void);
+int lk_splash_axis(void);
 int lk_power_off_until_wake(void);
 void lk_reset_after_power_off(int);
 static const unsigned pads[]={MT6592_J36_KEY_DPAD_UP_GPIO,MT6592_J36_KEY_DPAD_DOWN_GPIO,
@@ -36,7 +38,16 @@ enum key sample_key(void) {
     }
     for (unsigned i=0;i<4;i++)
         if (!(REG(0x10005500u+pads[i]/16*16)&(1u<<(pads[i]%16)))) pad|=1u<<i;
-    return j36_sample(&buttons,matrix,pad&inputs,power);
+    enum key key=j36_sample(&buttons,matrix,pad&inputs,power);
+    if (key || !navigation_active()) return key;
+    // Use Diamond's two vertical stick channels only while a menu is
+    // open. Require a neutral sample before accepting stick input.
+    static int started,neutral;
+    if (!started) { lk_splash_axis_init(); started=1; }
+    int axis=lk_splash_axis();
+    if (axis>-600 && axis<600) neutral=1;
+    if (!neutral) return NONE;
+    return axis < -2000 ? UP : axis > 2000 ? DOWN : NONE;
 }
 void power_request(int reboot) {
     lk_reset_after_power_off(reboot ? 1 : lk_power_off_until_wake());

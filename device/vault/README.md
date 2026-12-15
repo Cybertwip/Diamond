@@ -26,7 +26,7 @@ decline unexpected requests even if the name looks familiar.
 | --- | --- |
 | J36 Ultra | Uses the existing ext4 settings mount and the MediaTek peripheral controller. Expanded layouts with volatile preferences get a session PIN only. |
 | Alcatel Pixi 7 | Uses the verified ext4 userdata/Diamond/system mount and mainline ChipIdea controller. RAM fallback gets a session PIN only. |
-| Joinet J13 | Uses a session PIN. Stock userdata is read-only, preferences are volatile and the stock 3.4 kernel lacks a verified HID path. USB passkeys remain disabled. |
+| Joinet J13 | Saves the local PIN record in the private Vault directory on the verified ext4 actd mount. Uses session storage if that mount fails. The stock 3.4 USB gadget lacks a HID endpoint, so USB passkeys remain disabled. |
 
 ## Implementation and limits
 

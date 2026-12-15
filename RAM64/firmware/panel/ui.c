@@ -13,14 +13,19 @@ enum { W=640, H=480 };
 #else
 enum { W=600, H=1024 };
 #endif
-enum page { CLOSED, MAIN, LANG, CONFIRM, NETWORKS, KEYBOARD, INTERFACE };
+enum page { CLOSED, MAIN, LANG, CONFIRM, NETWORKS, KEYBOARD, INTERFACE, NOTICES };
 static enum page view;
 static unsigned cursor, dirty, reboot, toast, notice_until, restore;
 static enum text notice;
+static enum text recent[6];
+static unsigned messages;
+#if BOARD==2
+static unsigned single;
+#endif
 struct controls *host;
 uint32_t now_ms;
-static const enum text items[]={T_RESUME,T_WIFI,T_LANG,T_INTERFACE,T_RESTART,T_SHUTDOWN};
-static const enum text links[]={T_AUTO,T_USB,T_WIFI};
+static const enum text items[]={T_RESUME,T_WIFI,T_LANG,T_INTERFACE,T_NOTICES,T_RESTART,T_SHUTDOWN};
+static const enum text links[]={T_AUTO,T_BRIDGE,T_WIFI};
 static const char *tr(enum text t) { return words[t][prefs.language]; }
 static void rect(int x, int y, int width, int height, uint32_t color) {
     y+=(H-480)/2;
@@ -48,58 +53,77 @@ static const struct glyph *lookup(unsigned code) {
     }
     return &glyphs['?'-' '];
 }
-static void text(int x,int y,const char *s,unsigned color,int limit) {
+static const struct glyph *next_glyph(const unsigned char **p) {
+    unsigned c=*(*p)++;
+    if (c>=192) {
+        unsigned more=c>=240?3:c>=224?2:1;
+        c&=63u>>more;
+        while (more-- && (**p&192)==128) c=(c<<6)|(*(*p)++&63);
+    }
+    return lookup(c);
+}
+static int text_width(const char *s) {
+    const unsigned char *p=(const unsigned char *)s;
+    int width=0;
+    while (*p) width+=next_glyph(&p)->code>=0x2e80 ? 32 : 16;
+    return width;
+}
+static void draw_text(int x,int y,const char *s,unsigned color,int limit,int small) {
     const unsigned char *p=(const unsigned char *)s;
     while (*p) {
-        unsigned c=*p++;
-        if (c>=192) {
-            unsigned more=c>=240?3:c>=224?2:1;
-            c&=63u>>more;
-            while (more-- && (*p&192)==128) c=(c<<6)|(*p++&63);
-        }
-        const struct glyph *g=lookup(c);
-        int width=c>=0x2e80 ? 32 : 16;
+        const struct glyph *g=next_glyph(&p);
+        // Diamond normalizes every glyph to a 16x16 bitmap. Narrow
+        // characters already contain doubled columns. Use all 16.
+        int scale=g->code>=0x2e80 ? 2 : 1;
+        int width=(16*scale)>>small;
         if (x+width>limit) break;
         for (int row=0;row<16;row++) {
             for (int col=0;col<16;col++) {
-                int dx=col*2-(32-width)/2;
-                if (dx>=0 && dx<width && (g->rows[row]&(0x8000u>>col)))
-                    rect(x+dx,y+row*2,2,2,color);
+                if (g->rows[row]&(0x8000u>>col))
+                    rect(x+((col*scale)>>small),y+((row*2)>>small),small ? 1 : scale,2>>small,color);
             }
         }
         x+=width;
     }
 }
+static void text(int x,int y,const char *s,unsigned color,int limit) {
+    draw_text(x,y,s,color,limit,0);
+}
 static void go(enum page page,unsigned selected) {
     view=page; cursor=selected; dirty=1;
     if (page==CLOSED) { restore=1; notice_until=0; }
 }
+static void remember(enum text t) {
+    if (messages && recent[0]==t) return;
+    if (messages<COUNT(recent)) messages++;
+    for (unsigned i=messages-1;i;i--) recent[i]=recent[i-1];
+    recent[0]=t;
+    if (view==NOTICES) dirty=1;
+}
 static void notify(enum text t) {
+    remember(t);
     if (notice_until && notice==T_FAILED && t!=T_SAVED) return;
-    notice=t; notice_until=now_ms+2200; dirty=1;
+    notice=t; notice_until=now_ms+3000; dirty=1;
 }
 static void save(void) {
     notify(settings_save() ? T_FAILED : T_SAVED);
 }
 static void row(unsigned i,unsigned top,const char *label,const char *badge) {
-    int y=91+(i-top)*51;
-    if (i==cursor) { rect(44,y, W-88,47,FOCUS); rect(44,y,4,47,MINT); }
-    text(63,y+7,label,i==cursor ? WHITE : DIMMED,badge ? W-145 : W-56);
-    if (badge) text(W-135,y+7,badge,MINT,W-56);
+    int step=view==MAIN ? 44 : 51;
+    int y=91+(i-top)*step;
+    int active=view!=NOTICES && i==cursor;
+    if (active) { rect(44,y,W-88,step-3,FOCUS); rect(44,y,4,step-3,MINT); }
+    text(63,y+4,label,active ? WHITE : DIMMED,badge ? W-157 : W-56);
+    if (badge) text(W-150,y+4,badge,MINT,W-48);
 }
 static void cycle(int step,unsigned count) {
     cursor=(cursor+count+step)%count;
     dirty=1;
 }
 #if BOARD==1
-static const char *const keys[]={
-    "qwertyuiopasdfghjkl'zxcvbnm,.-",
-    "QWERTYUIOPASDFGHJKL:ZXCVBNM_!?",
-    "1234567890@#$%&*()+=|/\\|~<>^;\"",
-    "[]{}\x60!?#$_-+=:,.@%&*0123456789"
-};
+int navigation_active(void) { return view!=CLOSED; }
 static char password[64];
-static unsigned page,selected;
+static unsigned selected;
 enum { LINK_GRACE_MS=3000 };
 static uint32_t without_usb;
 static int boot_grace, auto_grace, skip_wifi;
@@ -116,41 +140,114 @@ static void erase(void) {
     volatile char *p=password;
     for (unsigned i=0;i<sizeof password;i++) p[i]=0;
 }
-static void keyboard(void) {
-    text(55,93,networks[selected].ssid,WHITE,W-60);
-    char mask[33]={0};
-    unsigned len=strlen(password);
-    memset(mask,'*',len>32 ? 32 : len);
-    text(55,135,mask,MINT,W-56);
-    for (unsigned i=0;i<35;i++) {
-        unsigned x=i<30 ? 55+(i%10)*53 : 55+(i-30)*106;
-        unsigned y=191+(i/10)*52;
-        int w=i<30 ? 49 : 102;
-        rect(x,y,w,47,cursor==i ? FOCUS : 0x203a36);
-        char letter[]={i<30 ? keys[page][i] : 0,0};
-        const char *labels[]={"Aa#",tr(T_SPACE),tr(T_DELETE),tr(T_CANCEL),"OK"};
-        text(x+(i<30 ? 17 : 8),y+7,i<30 ? letter : labels[i-30],cursor==i ? MINT : WHITE,x+w);
+/* Port of Diamond's j36-ultra/rust/src/keyboard.rs. keyrows is
+ * generated from that file. Centers are in half-key units. */
+enum keyboard_page { LETTERS, NUMBERS, SYMBOLS };
+static struct {
+    unsigned row, col, page, shifted, caps, reveal;
+} kb;
+static const unsigned columns[]={10,9,9,3};
+static int units(unsigned r,unsigned c) {
+    if (r==3) return c==0 ? 4 : c==1 ? 11 : 5;
+    return r==2 && (c==0 || c==8) ? 3 : 2;
+}
+static int center(unsigned r,unsigned c) {
+    int pos=r==1 ? 2 : 0;
+    for (unsigned i=0;i<c;i++) pos+=2*units(r,i);
+    return pos+units(r,c);
+}
+static void vertical(int delta) {
+    int x=center(kb.row,kb.col);
+    kb.row=(kb.row+4+delta)%4;
+    int nearest=100;
+    for (unsigned i=0;i<columns[kb.row];i++) {
+        int d=__builtin_abs(center(kb.row,i)-x);
+        if (d<nearest) { nearest=d; kb.col=i; }
     }
 }
-static void keypress(enum key k) {
-    unsigned len=strlen(password);
-    if (k==BACK || (k==ACCEPT && cursor==33)) { erase(); go(NETWORKS,selected+2); }
-    else if (k==DEL || (k==ACCEPT && cursor==32)) { if (len) password[len-1]=0; }
-    else if (k==SHIFT || (k==ACCEPT && cursor==30)) page=(page+1)%COUNT(keys);
-    else if (k==ACCEPT && cursor==34) {
+static char character(unsigned r,unsigned c) {
+    char value=keyrows[kb.page][r][r==2 ? c-1 : c];
+    return kb.page==LETTERS && kb.shifted ? value-32 : value;
+}
+static void cap(int x,int y,int width,unsigned color) {
+    static const unsigned char corner[]={6,4,3,2,1,1};
+    for (int i=0;i<41;i++) {
+        int edge=i<6 ? corner[i] : i>34 ? corner[40-i] : 0;
+        int light=(40-i)*26/40;
+        rect(x+edge,y+i,width-edge*2,1,color+0x010101u*light);
+    }
+}
+static void keyboard(void) {
+    rect(0,0,W,H,0x111728);
+    text(24,28,tr(T_PASS),WHITE,W-24);
+    text(24,75,networks[selected].ssid,0xaebdd6,W-24);
+    rect(20,120,W-40,44,0x29354b);
+    unsigned len=strlen(password), shown=len>36 ? 36 : len;
+    char mask[37];
+    memset(mask,'*',shown); mask[shown]=0;
+    text(30,126,kb.reveal ? password+len-shown : mask,WHITE,W-26);
+    text(24,186,notice_until ? tr(notice) : "SELECT SHIFT   Y SHOW/HIDE   START OK",MINT,W-16);
+    rect(8,244,W-16,202,0x17263d);
+    for (unsigned r=0;r<4;r++) {
+        for (unsigned c=0;c<columns[r];c++) {
+            int w=units(r,c)*30-5,x=center(r,c)*15+20-(w+5)/2,y=250+r*48;
+            int shift=r==2 && !c, del=r==2 && c==8, done=r==3 && c==2;
+            unsigned color=kb.row==r && kb.col==c ? 0x257ee2 :
+                done && len>=8 ? 0x128666 : shift || del || (r==3 && c!=1) ? 0x30394d : 0x424b60;
+            cap(x,y,w,color);
+            if (shift && kb.page==LETTERS) {
+                int cx=x+w/2, cy=y+18;
+                for (int i=0;i<10;i++) rect(cx-i,cy-9+i,2*i+1,1,WHITE);
+                rect(cx-4,cy,9,9,WHITE);
+                if (kb.caps) rect(cx-9,cy+11,19,3,WHITE);
+                if (kb.shifted) rect(x+8,y+16,5,5,MINT);
+                continue;
+            }
+            char letter[2]={0};
+            const char *label;
+            if (r==3) label=!c ? (kb.page==LETTERS ? "123" : "ABC") : c==1 ? tr(T_SPACE) : tr(T_DONE);
+            else if (del) label=tr(T_DELETE);
+            else if (shift) label=kb.page==NUMBERS ? "#+=" : "123";
+            else { letter[0]=character(r,c); label=letter; }
+            int wide=text_width(label);
+            int small=wide>w-6;
+            int width=small ? wide/2 : wide;
+            draw_text(x+(w-width)/2,y+(41-(small ? 16 : 32))/2,label,WHITE,x+w,small);
+        }
+    }
+    const char *help=tr(T_TYPE);
+    draw_text(20,446,help,0xbcc8df,W-20,text_width(help)>W-40);
+}
+static void keypress(enum key key) {
+    unsigned len=strlen(password),r=kb.row,c=kb.col;
+    if (key==BACK) {
+        erase();
+        go(NETWORKS,selected+2);
+    } else if (key==LEFT || key==RIGHT) kb.col=(c+columns[r]+(key==LEFT ? -1 : 1))%columns[r];
+    else if (key==UP || key==DOWN) vertical(key==UP ? -1 : 1);
+    else if (key==DEL || (key==ACCEPT && r==2 && c==8)) {
+        if (len) password[len-1]=0;
+    } else if (key==REVEAL) kb.reveal=!kb.reveal;
+    else if (key==START || (key==ACCEPT && r==3 && c==2)) {
         if (len<8) { notify(T_AUTH); return; }
         manual_join(password); erase(); go(NETWORKS,0);
-    } else if (k==ACCEPT && len<63) password[len]=cursor==31 ? ' ' : keys[page][cursor];
-    else if (k==LEFT || k==RIGHT) cycle(k==LEFT ? -1 : 1,35);
-    else if (k==DOWN) cursor=cursor<20 ? cursor+10 : cursor<30 ? 30+(cursor-20)/2 : (cursor-30)*2;
-    else if (k==UP) cursor=cursor<10 ? 30+cursor/2 : cursor<30 ? cursor-10 : 20+(cursor-30)*2;
+    } else if (key==SELECT_LINK || (key==ACCEPT && r==2 && !c)) {
+        if (kb.page==LETTERS) { kb.shifted=!kb.shifted; kb.caps=0; }
+        else kb.page=kb.page==NUMBERS ? SYMBOLS : NUMBERS;
+    } else if (key==ACCEPT && r==3 && !c) {
+        kb.page=kb.page==LETTERS ? NUMBERS : LETTERS;
+        kb.shifted=kb.caps;
+    } else if (key==ACCEPT && len<sizeof password-1) {
+        password[len]=r==3 ? ' ' : character(r,c);
+        if (r!=3) kb.shifted=kb.caps;
+    }
     dirty=1;
 }
 static enum text network_status(void) {
     switch (wifi) {
     case BUSY: return T_SCANNING;
     case JOINING: return T_JOINING;
-    case ONLINE: return network_ready() ? T_JOINED : T_JOINING;
+    case ONLINE: return network_ready() ? T_JOINED : network_dhcp_delayed() ? T_DHCP_RETRY : T_DHCP;
     case FAILED: return T_ERROR;
     case SCANNED: return network_count ? T_WIFI : T_EMPTY;
     case UNAVAILABLE: return T_UNAVAILABLE;
@@ -163,6 +260,7 @@ static unsigned count(void) {
     if (view==MAIN) return COUNT(items);
     if (view==LANG) return COUNT(languages);
     if (view==INTERFACE) return COUNT(links);
+    if (view==NOTICES) return messages;
     if (view==CONFIRM) return 2;
 #if BOARD==1
     if (view==NETWORKS) return 2+network_count+(wifi==ONLINE);
@@ -171,25 +269,40 @@ static unsigned count(void) {
 }
 static void paint(void) {
     dirty=0;
+    // The idle hints and keyboard extend past the popup. Clear those
+    // margins too, including the last scanline, when replacing the view.
+#if BOARD==1
+    if (view==KEYBOARD) { keyboard(); return; }
+    rect(0,0,W,H,0x0b1918);
+#else
+    rect(0,0,W,480,0x071513);
+    rect(0,600,W,54,0x071513);
+#endif
     rect(24,16,W-48,448,BG);
     rect(24,16,W-48,4,MINT);
-    enum text title=view==MAIN ? T_POWER : view==LANG ? T_PICK : view==INTERFACE ? T_INTERFACE :
+    enum text title=view==MAIN ? T_POWER : view==LANG ? T_PICK : view==INTERFACE ? T_INTERFACE : view==NOTICES ? T_NOTICES :
                     view==CONFIRM ? (reboot ? T_RESTART : T_SHUTDOWN) : T_UNAVAILABLE;
 #if BOARD==1
     if (view==NETWORKS) title=network_status();
-    if (view==KEYBOARD) title=T_PASS;
 #endif
     text(57,39,tr(title),MINT,W-50);
-    unsigned top=cursor>=6 ? cursor-5 : 0;
-    for (unsigned i=top;i<count() && i<top+6;i++) {
-        if (view==MAIN) row(i,top,tr(items[i]),i==3 ? tr(links[prefs.transport]) : i==2 ? ">" : NULL);
+    unsigned rows=view==MAIN ? COUNT(items) : 6;
+    unsigned top=cursor>=rows ? cursor+1-rows : 0;
+    for (unsigned i=top;i<count() && i<top+rows;i++) {
+        if (view==MAIN) row(i,top,tr(items[i]),i==3 ? tr(prefs.transport==LINK_USB ? T_USB : links[prefs.transport]) :
+                            i==1 || i==2 || i==4 ? ">" : NULL);
+        if (view==NOTICES) row(i,top,tr(recent[i]),NULL);
         if (view==INTERFACE) row(i,top,tr(links[i]),prefs.transport==i ? "*" : NULL);
         if (view==LANG) row(i,top,languages[i],prefs.language==i ? "*" : NULL);
         if (view==CONFIRM) row(i,top,tr(i ? title : T_CANCEL),NULL);
 #if BOARD==1
         if (view==NETWORKS) {
             if (i<2) row(i,top,tr(i ? T_OFF : T_SCAN),NULL);
-            else if (wifi==ONLINE) row(i,top,prefs.wifi.ssid,network_ready() ? "*" : "DHCP");
+            else if (wifi==ONLINE) {
+                unsigned attempt=network_dhcp_attempt();
+                char retry[]={'D','H','C','P',' ',(char)('0'+attempt%10),0};
+                row(i,top,prefs.wifi.ssid,network_ready() ? "*" : attempt>1 ? retry : "DHCP");
+            }
             else row(i,top,networks[i-2].ssid,networks[i-2].encrypted ? "PSK" : NULL);
         }
 #else
@@ -197,42 +310,52 @@ static void paint(void) {
 #endif
     }
 #if BOARD==1
-    if (view==KEYBOARD) keyboard();
-    const char *hint=tr(view==KEYBOARD ? T_TYPE : T_SELECT);
+    const char *hint=tr(T_SELECT);
 #else
-    const char *hint="VOL +/-     POWER   OK";
+    const char *hint=single ? "VOL+ NEXT   HOLD VOL+ OK" : "VOL +/-     POWER   OK";
 #endif
     rect(50,408,W-100,1,FOCUS);
-    text(55,419,notice_until ? tr(notice) : hint,notice_until ? MINT : DIMMED,W-44);
+    const char *help=notice_until ? tr(notice) : hint;
+    draw_text(55,419,help,notice_until ? MINT : DIMMED,W-44,text_width(help)>W-99);
 #ifndef PANEL_TEST
     asm volatile("dsb sy" ::: "memory");
 #endif
 }
+static void open_wifi(void) {
+    go(NETWORKS,0);
+#if BOARD==1
+    if (wifi==OFFLINE || wifi==FAILED) manual_scan();
+#endif
+}
 static void press(enum key k) {
     if (view==CLOSED) {
-        if (k==POWER) go(MAIN,0);
+        if (k==POWER || k==MENU || k==START || k==ACCEPT || (BOARD==2 && (k==UP || k==DOWN))) go(MAIN,0);
+        else if (k==SELECT_LINK) go(INTERFACE,prefs.transport);
+        else if (k==DEL) open_wifi();
+        else if (k==REVEAL) go(NOTICES,0);
+        if (view!=CLOSED) notice_until=0;
         return;
     }
     notice_until=0;
     dirty=1;
     if (k==POWER) k=BOARD==2 ? ACCEPT : BACK;
+    if (k==MENU) k=BACK;
 #if BOARD==1
     if (view==KEYBOARD) { keypress(k); return; }
+    if (k==START) k=ACCEPT;
 #endif
     if (k==BACK) { go(view==MAIN ? CLOSED : MAIN,0); return; }
+    if (view==NOTICES) { if (k==ACCEPT) go(MAIN,4); return; }
+    if (k==SELECT_LINK) { go(INTERFACE,prefs.transport); return; }
     if (k==DOWN || k==UP) { cycle(k==DOWN ? 1 : -1,count()); return; }
     if (k!=ACCEPT) return;
     if (view==MAIN) {
         if (!cursor) go(CLOSED,0);
         else if (cursor==2) go(LANG,prefs.language);
         else if (cursor==3) go(INTERFACE,prefs.transport);
-        else if (cursor>=4) { reboot=cursor==4; go(CONFIRM,0); }
-        else {
-            go(NETWORKS,0);
-#if BOARD==1
-            if (wifi==OFFLINE || wifi==FAILED) manual_scan();
-#endif
-        }
+        else if (cursor==4) go(NOTICES,0);
+        else if (cursor>=5) { reboot=cursor==5; go(CONFIRM,0); }
+        else open_wifi();
     } else if (view==INTERFACE) {
 #if BOARD==1
         if (cursor==LINK_WIFI && !prefs.wifi.ssid[0]) {
@@ -262,7 +385,7 @@ static void press(enum key k) {
         else if (wifi==ONLINE) go(MAIN,1);
         else {
             selected=cursor-2;
-            if (networks[selected].encrypted) { erase(); page=0; go(KEYBOARD,0); }
+            if (networks[selected].encrypted) { erase(); memset(&kb,0,sizeof kb); go(KEYBOARD,0); }
             else { manual_join(NULL); cursor=0; }
         }
 #else
@@ -306,6 +429,8 @@ unsigned panel(struct controls *io,unsigned init) {
         memset(__bss,0,(uintptr_t)__end-(uintptr_t)__bss);
 #endif
         host=io; hw_init(); started=now_ms=ticks_ms();
+        remember(T_READY);
+        dirty=1;
         settings_load();
 #if BOARD==1
         without_usb=started;
@@ -316,6 +441,11 @@ unsigned panel(struct controls *io,unsigned init) {
         return 0;
     }
     now_ms=ticks_ms();
+    if (io->redraw) {
+        io->redraw=0;
+        dirty=1;
+        if (notice_until) notice_until=now_ms+3000;
+    }
     unsigned flags=0;
 #if BOARD==1
     if (now_ms-started>=LINK_GRACE_MS) boot_grace=0;
@@ -336,24 +466,69 @@ unsigned panel(struct controls *io,unsigned init) {
                 notify(T_SKIP_WIFI);
             }
 #endif
+#if BOARD==2
+            // Volume Up is independent of the PMIC observer. On boards
+            // without a working observer a short press moves, a hold selects.
+            static int pending;
+            if (key==SINGLE) {
+                if (armed) { single=1; pending=1; armed=0; }
+                if (pending && now_ms-stable>=800) { pending=0; press(ACCEPT); }
+            } else {
+                if (pending && !key) press(DOWN);
+                pending=0;
+                if (key) single=0;
+#endif
+#if BOARD==1
+            static unsigned repeat;
+            if (!key) { armed=1; repeat=0; }
+            else if (armed) {
+                armed=0;
+                repeat=(key>=UP && key<=RIGHT) ? 430 : view==KEYBOARD ? 600 : 0;
+                press(key);
+            } else if (repeat && now_ms-stable>=repeat) {
+                if (key>=UP && key<=RIGHT) {
+                    repeat=135; stable=now_ms; press(key);
+                } else {
+                    if (view==KEYBOARD && kb.page==LETTERS &&
+                        (key==SELECT_LINK || (key==ACCEPT && kb.row==2 && kb.col==0))) {
+                        kb.shifted=kb.caps=dirty=1;
+                    }
+                    repeat=0;
+                }
+            }
+#else
             if (!key) armed=1;
             else if (armed) { armed=0; press(key); }
+#endif
+#if BOARD==2
+            }
+#endif
         }
     }
 #if BOARD==1
-    static unsigned prior_ip;
+    static unsigned prior_ip,prior_join;
     static enum status old_wifi;
     static uint32_t power_wait;
     static int power_notice;
     flags|=link_policy(io->configured,previous_usb);
     wifi_poll();
     unsigned ip=wifi==ONLINE && network_ready();
+    static unsigned prior_dhcp;
+    unsigned attempt=wifi==ONLINE && !ip ? network_dhcp_attempt() : 0;
+    if (attempt!=prior_dhcp) {
+        prior_dhcp=attempt;
+        if (attempt>1) notify(T_DHCP_RETRY);
+        if (view==NETWORKS) dirty=1;
+    }
     if (ip) flags|=WIRELESS;
+    unsigned joined=ip && network_joined();
+    if (prior_join && !joined) notify(T_LAN_OFF);
     if (prior_ip!=ip) {
         prior_ip=ip;
-        if (ip) notify(T_JOINED);
-        dirty=1;
+        notify(ip ? T_WIFI_ON : T_WIFI_OFF);
     }
+    if (joined && !prior_join) notify(T_LAN_ON);
+    prior_join=joined;
     if (wifi!=old_wifi) {
         old_wifi=wifi;
         if (view==NETWORKS) { cursor=0; dirty=1; }
@@ -378,15 +553,26 @@ unsigned panel(struct controls *io,unsigned init) {
         flags|=SHOWING;
         toast=0;
         if (dirty) paint();
-    } else if (notice_until) {
-        if (dirty) {
-            rect(32,23,W-64,54,FOCUS);
-            text(51,34,tr(notice),MINT,W-48);
-            toast=1;
+    } else {
+        if (toast && !notice_until) { restore=1; toast=0; }
+        if (dirty && !restore) {
+            // A latched shortcut strip. Never repaint on an idle poll.
+#if BOARD==1
+            rect(0,428,W,52,BG);
+            text(32,438,"MENU   X WI-FI   SELECT LINK   Y LOG",MINT,W-16);
+#else
+            rect(0,600,W,54,BG);
+            text(116,611,"POWER / VOL+     MENU",MINT,W-24);
+#endif
+            if (notice_until) {
+                rect(32,23,W-64,54,FOCUS);
+                text(51,34,tr(notice),MINT,W-48);
+                toast=1;
+            }
             dirty=0;
         }
-    } else if (toast) { restore=1; toast=0; }
-    if (restore) { flags|=RESTORE; restore=0; }
+    }
+    if (restore) { flags|=RESTORE; restore=0; dirty=1; }
     return flags;
 }
 void notify_save_failed(void) { notify(T_FAILED); }

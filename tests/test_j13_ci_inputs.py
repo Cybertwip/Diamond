@@ -54,6 +54,22 @@ class J13RunnerInputs(unittest.TestCase):
             self.assertEqual(hashlib.sha256(kernel).hexdigest(), profile["boot"]["stock_kernel_sha256"])
             self.assertTrue((stock / "system/vendor/bin/pvrsrvctl").is_file())
             self.assertTrue((stock / "misc/modules/kitkat/pvrsrvkm.ko").is_file())
+            for name in ("misc/modules/kitkat/dc_owl.ko","misc/modules/udc.ko","misc/modules/g_android.ko"):
+                self.assertTrue((stock / name).is_file(),name)
+
+    def test_upgrade_previous_bundled_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stock=Path(tmp)/"stock"
+            CI["restore"](ARCHIVE,stock)
+            driver=stock/"misc/modules/udc.ko"
+            expected=driver.read_bytes()
+            driver.unlink()
+            CI["restore"](ARCHIVE,stock)
+            self.assertEqual(driver.read_bytes(),expected)
+            driver.write_bytes(b"other")
+            with self.assertRaisesRegex(ValueError,"Existing J13 input differs"):
+                CI["restore"](ARCHIVE,stock)
+            self.assertEqual(driver.read_bytes(),b"other")
 
     def test_reject_unrelated_files_and_modified_payloads(self):
         with tempfile.TemporaryDirectory() as tmp:

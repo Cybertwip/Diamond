@@ -89,7 +89,7 @@ class Panel(unittest.TestCase):
             panel.validate(image,board,info,memory_map.RESERVED[board])
             k,_,rd=struct.unpack_from('<III',image,8)
             start=2048+((k+2047)&~2047)
-            for pos in (start+1100,start+rd,start+rd+1023):
+            for pos in (start+1100 if board==1 else 2048+k-32,start+rd,start+rd+1023):
                 image[pos]^=1
                 with self.assertRaises(ValueError):
                     panel.validate(image,board,info,memory_map.RESERVED[board])

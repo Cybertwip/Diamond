@@ -4,6 +4,7 @@
 #include "discovery.h"
 #include "lwip/init.h"
 #include "lwip/dhcp.h"
+#include "lwip/prot/dhcp.h"
 #include "lwip/etharp.h"
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
@@ -14,6 +15,9 @@ static struct netif nic;
 static struct tcp_pcb *peer;
 static struct udp_pcb *discovery;
 static uint32_t activity, last_query;
+static uint32_t lease_started;
+static unsigned lease_attempt;
+enum { LEASE_WAIT_MS=20000, LEASE_ATTEMPTS=3 };
 static int queried;
 static int initialized, active;
 static uint8_t rx[1536], tx[1536];
@@ -93,7 +97,29 @@ static void announcement(void *arg,struct udp_pcb *pcb,struct pbuf *p,const ip_a
     tcp_nagle_disable(peer);
     if (tcp_connect(peer,&ip,port,connected)!=ERR_OK) drop();
 }
-int network_ready(void) { return active && dhcp_supplied_address(&nic); }
+int network_ready(void) {
+    return active && dhcp_supplied_address(&nic) && !ip4_addr_isany(netif_ip4_addr(&nic));
+}
+unsigned network_dhcp_attempt(void) { return lease_attempt; }
+int network_dhcp_delayed(void) { return lease_attempt>1; }
+static int lease_timed_out(void) {
+    struct dhcp *client=netif_dhcp_data(&nic);
+    // lwIP probes the offered address for conflicts before binding it.
+    // An ACK near the deadline still gets a full probing interval.
+    return now_ms-lease_started>=LEASE_WAIT_MS &&
+           (!client || client->state!=DHCP_STATE_CHECKING);
+}
+int network_dhcp_expired(void) {
+    return lease_attempt>=LEASE_ATTEMPTS && lease_timed_out();
+}
+static void start_lease(void) {
+    if (netif_dhcp_data(&nic)) dhcp_release_and_stop(&nic);
+    ++lease_attempt;
+    lease_started=now_ms;
+    // lwIP retransmits each exchange with backoff. On allocation or
+    // transmission failure the same deadline also bounds startup.
+    (void)dhcp_start(&nic);
+}
 int network_joined(void) {
     return peer && peer->state==ESTABLISHED && ws_greeted();
 }
@@ -101,11 +127,11 @@ void network_poll(int enable) {
     if (!enable) {
         if (!active) return;
         drop();
-        dhcp_stop(&nic);
+        if (netif_dhcp_data(&nic)) dhcp_release_and_stop(&nic);
         netif_set_down(&nic);
         netif_set_link_down(&nic);
         netif_set_addr(&nic,IP4_ADDR_ANY,IP4_ADDR_ANY,IP4_ADDR_ANY);
-        active=queried=0;
+        lease_attempt=active=queried=0;
         return;
     }
     if (!initialized) {
@@ -114,20 +140,12 @@ void network_poll(int enable) {
         netif_set_default(&nic);
         initialized=1;
     }
-    if (!discovery) {
-        discovery=udp_new();
-        if (!discovery) return;
-        if (udp_bind(discovery,IP_ADDR_ANY,47664)!=ERR_OK) {
-            udp_remove(discovery); discovery=NULL; return;
-        }
-        udp_recv(discovery,announcement,NULL);
-    }
     if (!active) {
         mt6592_wifi_hif_get_mac(nic.hwaddr);
         netif_set_link_up(&nic);
         netif_set_up(&nic);
-        if (dhcp_start(&nic)) return;
         active=1;
+        start_lease();
     }
     for (unsigned i=0;i<8;i++) {
         int size=mt6592_wifi_hif_net_poll_rx(rx,sizeof rx);
@@ -136,7 +154,31 @@ void network_poll(int enable) {
         if (p && (pbuf_take(p,rx,size)!=ERR_OK || nic.input(p,&nic)!=ERR_OK)) pbuf_free(p);
     }
     sys_check_timeouts();
-    if (!peer && host->cores && network_ready() && (!queried || now_ms-last_query>=5000)) {
+    if (!network_ready()) {
+        if (!lease_attempt) {
+            // The previous lease expired or was revoked. lwIP restarts
+            // negotiation itself, so start a fresh deadline for it.
+            drop();
+            queried=0;
+            lease_attempt=1;
+            lease_started=now_ms;
+        } else if (lease_attempt<LEASE_ATTEMPTS && lease_timed_out()) {
+            start_lease();
+        }
+        return;
+    }
+    lease_attempt=0;
+    // Reserve the DHCP socket before opening discovery. A failed discovery
+    // allocation must leave DHCP, renewal and conflict detection running.
+    if (!discovery) {
+        discovery=udp_new();
+        if (!discovery) return;
+        if (udp_bind(discovery,IP_ADDR_ANY,47664)!=ERR_OK) {
+            udp_remove(discovery); discovery=NULL; return;
+        }
+        udp_recv(discovery,announcement,NULL);
+    }
+    if (!peer && host->cores && (!queried || now_ms-last_query>=5000)) {
         ip_addr_t multicast;
         IP4_ADDR(&multicast,224,0,0,251);
         struct pbuf *p=pbuf_alloc(PBUF_TRANSPORT,sizeof service_query - 1,PBUF_RAM);

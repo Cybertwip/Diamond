@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-# The stock Actions kernel owns the panel, PMIC and buses. User state is in RAM.
+# The stock Actions kernel owns the panel, PMIC and buses. Only Vault persists its state on actd.
 [ "$$" -eq 1 ] || exit 1
 export PATH=/sbin:/bin:/opt/diamond/bin HOME=/run
 umask 077

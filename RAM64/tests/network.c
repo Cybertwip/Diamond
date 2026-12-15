@@ -34,8 +34,9 @@ int main(void) {
                     "Sec-WebSocket-Accept: ICX+Yqv66kxgM0FcWaLWlFLwTAI=\r\n"
                     "Sec-WebSocket-Protocol: power-ram64.v1\r\n\r\n";
     assert(!receive(response,sizeof response-1));
+    assert(!ws_greeted());
     assert(!receive("\x81\x1a" GREETING,sizeof GREETING+1));
-    assert(sent==13 && !memcmp(bytes+6,"RAM64/1",7));
+    assert(ws_greeted() && sent==13 && !memcmp(bytes+6,"RAM64/1",7));
     uint32_t job[]={0x314c3652,9,4,1,1,2,0x3f800000,0x40000000,0x40400000,0x40800000};
     assert(!receive("\x02\x08",2) && !receive(job,8));
     assert(!receive("\x89\x02hi",4) && bytes[0]==0x8a);
