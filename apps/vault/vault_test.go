@@ -81,7 +81,11 @@ func cmd(t *testing.T, v *transport, code byte, in fields, status byte) map[int]
 }
 func reg(t *testing.T, v *transport, h []byte) ([]byte, *ecdsa.PublicKey) {
 	t.Helper()
-	out := cmd(t, v, 1, fields{1: h, 2: attrs{"id": "localhost", "name": "Vault test"}, 3: attrs{"id": []byte("account")}, 4: []params{{"public-key", -7}}, 6: attrs{"hmac-secret": true}, 7: attrs{"rk": true, "uv": true}}, 0)
+	return regUser(t, v, h, attrs{"id": []byte("account")})
+}
+func regUser(t *testing.T, v *transport, h []byte, user attrs) ([]byte, *ecdsa.PublicKey) {
+	t.Helper()
+	out := cmd(t, v, 1, fields{1: h, 2: attrs{"id": "localhost", "name": "Vault test"}, 3: user, 4: []params{{"public-key", -7}}, 6: attrs{"hmac-secret": true}, 7: attrs{"rk": true, "uv": true}}, 0)
 	var ad []byte
 	check(t, decode.Unmarshal(out[2], &ad))
 	if len(ad) < 88 || ad[32] != 0xc5 || binary.BigEndian.Uint16(ad[53:55]) != 32 {
