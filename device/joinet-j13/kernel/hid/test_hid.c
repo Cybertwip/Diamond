@@ -189,9 +189,22 @@ int main(void) {
     assert(tx.ep == &pipes[6] && (GAMEPAD || rx.ep == &pipes[3]));
     cleanup_module();
     assert(!files && !requests && !attached);
+    /* Unused slots can also precede a required endpoint. */
+    pipes[1].name = NULL;
+    assert(init_module() == 0 && tx.ep == &pipes[6]);
+    cleanup_module();
+    pipes[1].name = "ep1out-bulk";
     pipes[6].name = NULL;
-    assert(init_module() == -ENODEV && !attached && !requests && !files);
+    assert(init_module() == -ENODEV && !attached && !requests && !files && !features);
     pipes[6].name = "ep3in-int";
+    pipes[6].ops = NULL;
+    assert(init_module() == -ENODEV && !attached && !requests && !files && !features);
+    pipes[6].ops = &ops;
+    struct ep_ops incomplete = ops;
+    incomplete.free = NULL;
+    pipes[6].ops = &incomplete;
+    assert(init_module() == -ENODEV && !attached && !requests && !files && !features);
+    pipes[6].ops = &ops;
     if (GAMEPAD) {
         assert(init_module() == 0 && attached && requests == 2 && !packet.show);
         assert(tx.ep == &pipes[6] && !features);
@@ -220,8 +233,14 @@ int main(void) {
         return 0;
     }
     pipes[3].name = NULL;
-    assert(init_module() == -ENODEV && !attached && !requests && !files);
+    assert(init_module() == -ENODEV && !attached && !requests && !files && !features);
     pipes[3].name = "ep2out-bulk";
+    incomplete = ops;
+    incomplete.enable = NULL;
+    pipes[4].ops = &incomplete;
+    assert(init_module() == 0 && !features && !has_features);
+    cleanup_module();
+    pipes[4].ops = &ops;
     for (int with_features = 0; with_features <= 1; with_features++) {
         pipes[4].name = with_features ? "ep2in-bulk" : NULL;
         assert(init_module() == 0 && attached && requests == 3);

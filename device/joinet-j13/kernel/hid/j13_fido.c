@@ -112,7 +112,7 @@ static void release(struct channel *ch) {
     ch->ep = 0;
 }
 static int prepare(struct channel *ch, struct endpoint *ep) {
-    if (!ep || !ep->ops || !ep->ops->alloc || !ep->ops->queue)
+    if (!ep || !ep->ops || !ep->ops->alloc || !ep->ops->free || !ep->ops->queue)
         return -ENODEV;
     ch->ep = ep;
     ch->req = ep->ops->alloc(ep, GFP_KERNEL);
@@ -327,19 +327,22 @@ static void unbind(struct gadget *g) {
     release(&ctrl);
 }
 static int bind(struct gadget *g) {
-    struct endpoint *in = 0, *out = 0;
+    struct endpoint *in = 0, *out = 0, *feature_in = 0;
     if (!g || !g->ops || !g->ops->pullup || !g->ep0 || g->ep0->maxpacket != 64)
         return -ENODEV;
     struct list *head = &g->endpoints;
     for (struct list *item = head->next; item != head; item = item->next) {
         struct endpoint *ep = (void *)((char *)item - __builtin_offsetof(struct endpoint, list));
+        /* The Q88 controller links unused slots into the endpoint list. */
+        if (!ep->name || !ep->ops || !ep->ops->enable || !ep->ops->disable)
+            continue;
         if (!strcmp(ep->name, "ep3in-int"))
             in = ep;
         /* AOTG permits interrupt transfers on its second PIO bulk pipe. */
         if (!strcmp(ep->name, "ep2out-bulk"))
             out = ep;
         if (!GAMEPAD && !strcmp(ep->name, "ep2in-bulk"))
-            features = ep;
+            feature_in = ep;
     }
     if (!in || (!GAMEPAD && !out))
         return -ENODEV;
@@ -347,6 +350,7 @@ static int bind(struct gadget *g) {
         unbind(g);
         return -ENODEV;
     }
+    features = feature_in;
     put(has_features, features != 0);
     controller = g;
     return 0;
