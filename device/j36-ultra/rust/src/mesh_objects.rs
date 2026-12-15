@@ -89,6 +89,23 @@ fn disc(m: &mut Model, center: Point, sectors: usize, profile: &[(f32,f32,f32,u3
     });
 }
 
+pub(super) fn vault(m: &mut Model) {
+    // Brushed shackle, beveled enamel body and a recessed touch target.
+    m.tube(34, 0xc7d5df, 1.55, |t| {
+        let a=(t-0.2)/0.6;
+        if a<0. {[-6.,-6.-a*12.,0.]}
+        else if a>1. {[6.,-6.+(a-1.)*12.,0.]}
+        else {[-6.*(PI*a).cos(),-6.-6.*(PI*a).sin(),0.]}
+    });
+    panel(m,[0.,4.,0.],[10.6,8.,3.6],2.5,[0x10302d,0x53d6ad,0x097359]);
+    panel(m,[0.,4.,3.58],[9.7,7.1,0.34],1.86,[0x12423c,0x29937a,0x105348]);
+    disc(m,[0.,3.9,3.9],32,&[
+        (4.9,0.,0.,CARBON),(4.7,0.56,0.7,0x79efce),(4.2,0.72,1.,0xb6ffe2),
+        (3.8,0.46,0.65,0x176053),(3.6,0.28,1.,BLACK),(0.,0.28,1.,CARBON)]);
+    disc(m,[0.,3.1,4.24],24,&[(1.5,0.,0.,GREEN_DARK),(1.35,0.16,1.,0x99ffdb),(0.,0.16,1.,0x99ffdb)]);
+    panel(m,[0.,5.1,4.31],[0.56,1.45,0.12],0.33,[GREEN_DARK,0x78ddbc,0x99ffdb]);
+}
+
 pub(super) fn books(m: &mut Model) {
     let leather=[0x3b211c,0xb76845,0x8b432d];
     let gilt=[0x926638,0xffdb90,0xe7ad56];

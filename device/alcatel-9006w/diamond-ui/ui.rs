@@ -494,6 +494,7 @@ impl PowerTransition {
 }
 
 struct App {
+    vault:super::native_panel::Panel,
     usb:usb_ui::UsbUi,
     page: Page,
     clock_digits: String,
@@ -570,7 +571,7 @@ impl App {
         self.phone_capable || !matches!(id, "alice" | "phone")
     }
     fn new(preview: bool, rotation: Rotation) -> Self {
-        Self { usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
+        Self { vault:super::native_panel::Panel::default(), usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,settings_touch_active:false,touch_setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { TOUCH_WAIT.into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
@@ -632,6 +633,9 @@ impl App {
             2=>self.open_files(FileKind::Storage),
             3=>{self.setting_selected=0;self.settings_scroll=0;self.settings_touch_active=false;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),7=>self.launch("android",None,width,height),8=>self.launch("box86",None,width,height),9=>self.launch("camera",None,width,height),
             10=>self.launch("neogeo",None,width,height),11=>self.launch("books",None,width,height),
+            12=>if self.preview || VIRTUAL || GALAXY || !self.vault.open(width,height) {
+                self.notice("Vault needs the Diamond apps image.");
+            },
             _=>{},
         }
     }
@@ -2218,7 +2222,6 @@ fn run_live(options: Options) -> io::Result<()> {
             thread::sleep(Duration::from_millis(if sensor.is_some() { 125 } else { 2000 }));
         }
     });
-    let mut vault=super::vault::Panel::default();
     let (work,volume_work,result)=action_worker();let mut previous=Instant::now();
     let mut notice_visible=false;
     let mut volume_visual=(false,None);
@@ -2368,8 +2371,15 @@ fn run_live(options: Options) -> io::Result<()> {
         }
         let usb_before=app.usb.active();
         let use_vault=!VIRTUAL && !GALAXY && app.page!=Page::Calibration && app.session.is_none() && app.power_transition.is_none();
-        if use_vault && vault.poll(){app.cancel_gestures();inputs.discard_pending_contacts();frame_clock.invalidate();}
-        let vault_visible=use_vault && vault.active();
+        let before=app.vault.interaction();
+        if use_vault && app.vault.poll(screen.width,screen.height) {
+            if before!=app.vault.interaction() {
+                app.cancel_gestures();
+                inputs.discard_pending_contacts();
+            }
+            frame_clock.invalidate();
+        }
+        let vault_visible=use_vault && app.vault.active();
         let can_open=!vault_visible && app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input()&&!app.debug_usb.active();
         let usb_change=app.usb.poll(polled,can_open);
         if usb_change.changed {
@@ -2510,13 +2520,12 @@ fn run_live(options: Options) -> io::Result<()> {
         while let Some(event)=events.pop_front(){
             if vault_visible && !app.screen_lock.captures_input() && !matches!(event,Event::Power(_)) {
                 if let Event::Touch(touch)=event {
-                    let (w,h)=(screen.width as i32,screen.height as i32);
                     app.screen_lock.activity(Instant::now());
                     match touch {
-                        Touch::Down(x,y) if accept_actions=>vault.touch(true,x,y,w,h),
-                        Touch::Up(x,y) if accept_actions=>vault.touch(false,x,y,w,h),
+                        Touch::Down(x,y) if accept_actions=>app.vault.touch(true,x,y),
+                        Touch::Up(x,y) if accept_actions=>app.vault.touch(false,x,y),
                         Touch::Move(..) if accept_actions=>{},
-                        _=>vault.touch(true,-1,-1,w,h),
+                        _=>app.vault.touch(true,-1,-1),
                     }
                     frame_clock.invalidate();
                 }
@@ -2751,7 +2760,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 }
             }
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
-            if vault_visible && !app.screen_lock.captures_input() {vault.draw(&mut screen);}
+            if vault_visible && !app.screen_lock.captures_input() {app.vault.draw(&mut screen);}
             else if updates.visible() && show_update(&app) {updates.draw(&mut screen);}
             perf_samples+=1;
             perf_render+=render_started.elapsed().as_secs_f64()*1000.;
@@ -3194,9 +3203,9 @@ mod tests {
                 }
                 assert!(!app.hits.iter().any(|hit|hit.action==Action::Power&&hit.rect.y<TITLE_HEIGHT),"no topbar Power button");
                 if page==Page::Home {
-                    assert_eq!(TILE_COUNT,12);
+                    assert_eq!(TILE_COUNT,13);
                     assert_eq!(&app.tiles()[..2], &[0,10]);
-                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","Android","Windows","CAMERA","NeoGeo","Books"]);
+                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","Android","Windows","CAMERA","NeoGeo","Books","Vault"]);
                     assert!(!app.hits.iter().any(|hit|hit.action==Action::Open));
                 }else if page!=Page::Edl {assert!(!app.hits.iter().any(|hit|hit.action==Action::Back),"{page:?}: Back is a gesture");}
                 if page==Page::Power {
@@ -3238,7 +3247,7 @@ mod tests {
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
         app.phone_capable=false;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
-        assert_eq!(app.tiles(), &[0,10,1,11,2,3,4,7,8,9]);
+        assert_eq!(app.tiles(), &[0,10,1,11,12,2,3,4,7,8,9]);
         app.selected=7;app.carousel=app.selected_slot() as f32;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(app.hits.iter().any(|hit|hit.action==Action::Activate(7)&&hit.rect.contains(320,220)));
         let(tx,_rx)=mpsc::channel();
@@ -3323,8 +3332,8 @@ mod tests {
         screen.text(24,49,page_title(page),2,0xb7c4d9);
         match page {
             Page::Home=>{
-                for (slot,&i) in [0,10,1,11,2,3,4,7,8,9].iter().enumerate() {
-                    let(x,y,width,height)=home_scene::bounds(w,h,slot,app.carousel,10);
+                for (slot,&i) in [0,10,1,11,12,2,3,4,7,8,9].iter().enumerate() {
+                    let(x,y,width,height)=home_scene::bounds(w,h,slot,app.carousel,11);
                     home_scene::tile(screen,&assets.models[i],(x,y,width,height),
                         app.angles[i],app.focus[i],ICONS[i],view::HOME_LABELS[i],if matches!(ICONS[i],Icon::Storage){"STANDARD MODE"}else{""});
                 }

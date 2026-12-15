@@ -20,7 +20,7 @@ func usbRequest(token, line string) (string, error) {
 		return "", errors.New("USB attachment changed")
 	}
 	switch parts[1] {
-	case "pc", "debug", "standard", "charge":
+	case "pc", "debug", "standard", "charge", "vault":
 		return parts[1], nil
 	case "hid", "gip":
 		return "", errors.New("Gamepad needs a USB HID driver on this J13 kernel")

@@ -122,12 +122,12 @@ fn settings_card(width: i32, y: i32, height: i32, index: usize, count: usize) ->
         else { (24 + left + 8, right) };
     Rect { x, y, w, h: height }
 }
-pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone, Icon::Games, Icon::Games, Icon::Camera, Icon::Games, Icon::Media];
+pub const HOME_ICONS: [Icon; HOME_COUNT] = [Icon::Games, Icon::Media, Icon::Storage, Icon::Settings, Icon::Xbox, Icon::Alice, Icon::Phone, Icon::Games, Icon::Games, Icon::Camera, Icon::Games, Icon::Media, Icon::Settings];
 pub const HOME_MESHES: [home_scene::HomeMesh; HOME_COUNT] = {
     use home_scene::HomeMesh::*;
-    [Games, Media, Storage, Settings, Xbox, Alice, Phone, Android, Windows, Camera, NeoGeo, Books]
+    [Games, Media, Storage, Settings, Xbox, Alice, Phone, Android, Windows, Camera, NeoGeo, Books, Vault]
 };
-pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone", "Android", "Windows", "CAMERA", "NeoGeo", "Books"];
+pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone", "Android", "Windows", "CAMERA", "NeoGeo", "Books", "Vault"];
 
 pub fn background(screen: &mut Screen, phase: f32) {
     let (w, h) = (screen.width as i32, screen.height as i32);
@@ -372,7 +372,7 @@ pub fn app_switcher(screen: &mut Screen, cards: &[String], selected: usize, touc
 
 /// Carousel positions are contiguous. Keep model, hit and launch IDs stable.
 pub fn home_tiles(has_modem: bool) -> &'static [usize] {
-    if has_modem { &[0,10,1,11,2,3,4,5,6,7,8,9] } else { &[0,10,1,11,2,3,4,7,8,9] }
+    if has_modem { &[0,10,1,11,12,2,3,4,5,6,7,8,9] } else { &[0,10,1,11,12,2,3,4,7,8,9] }
 }
 
 pub struct Home<'a> {
@@ -698,10 +698,8 @@ impl UsbMode {
 }
 pub fn usb_label(mode:&str)->&'static str {
     if mode=="debug" { return "USB DEBUG"; }
+    if mode=="vault" { return "USB SECURITY KEY"; }
     match mode {"charge"=>UsbMode::Charge,"pc"=>UsbMode::Pc,"gip"|"hid"=>UsbMode::Gamepad,_=>UsbMode::Standard}.label()
-}
-pub fn usb_prompt_layout(width:i32,height:i32)->Rect {
-    usb_prompt_layout_rows(width,height,USB_MODES.len())
 }
 pub fn usb_prompt_layout_rows(width:i32,height:i32,rows:usize)->Rect {
     let w=(width-24).min(380);

@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+//! Native apps on the verified read-only runtime can use Diamond's local
+//! screen and controls without a window server or a shared input socket.
+use super::{text_width, Screen};
+use std::{
+    io::{self, BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError},
+    thread,
+    time::{Duration, Instant},
+};
+
+const APP: &str = "/opt/diamond/runtime/usr/bin/diamond-vault";
+
+enum Draw {
+    Button(i32, i32, i32, i32, i32, u32),
+    Text(i32, i32, i32, u32, String),
+}
+
+#[derive(Default)]
+struct Frame {
+    id: u64,
+    items: Vec<Draw>,
+}
+
+impl Frame {
+    fn read(reader: &mut impl BufRead) -> Option<Self> {
+        let mut frame = Self::default();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).ok()? == 0 || line.len() > 512 || frame.items.len() > 64
+            {
+                return None;
+            }
+            let s = line.trim_end();
+            match s {
+                "H" if frame.id == 0 => return Some(frame),
+                "E" if frame.id > 0 && !frame.items.is_empty() => return Some(frame),
+                _ if frame.id == 0 => {
+                    frame.id = s.strip_prefix("F ")?.parse().ok()?;
+                    if frame.id == 0 {
+                        return None;
+                    }
+                }
+                _ => {
+                    let mut args = s.splitn(6, ' ');
+                    let op = args.next()?;
+                    let mut number = || {
+                        args.next()?
+                            .parse::<i32>()
+                            .ok()
+                            .filter(|i| (0..=8192).contains(i))
+                    };
+                    let (x, y, a) = (number()?, number()?, number()?);
+                    let item = match op {
+                        "T" if (1..=3).contains(&a) => {
+                            let color = u32::from_str_radix(args.next()?, 16).ok()?;
+                            Draw::Text(x, y, a, color, args.next()?.into())
+                        }
+                        "R" => {
+                            let h = number()?;
+                            let (radius, color) = args.next()?.split_once(' ')?;
+                            let radius = radius.parse::<i32>().ok()?;
+                            if !(0..=a.min(h) / 2).contains(&radius) {
+                                return None;
+                            }
+                            Draw::Button(x, y, a, h, radius, u32::from_str_radix(color, 16).ok()?)
+                        }
+                        _ => return None,
+                    };
+                    frame.items.push(item);
+                }
+            }
+        }
+    }
+}
+
+struct Process {
+    child: Child,
+    frames: Receiver<Frame>,
+    input: SyncSender<String>,
+    size: (usize, usize),
+}
+
+#[derive(Default)]
+pub(super) struct Panel {
+    process: Option<Process>,
+    frame: Frame,
+    probe: Option<Instant>,
+}
+
+impl Panel {
+    pub(super) fn active(&self) -> bool {
+        self.frame.id != 0
+    }
+
+    fn launch(&mut self, w: usize, h: usize) -> io::Result<()> {
+        let mut child = Command::new(APP)
+            .arg("--panel")
+            .arg(w.to_string())
+            .arg(h.to_string())
+            .arg(if cfg!(feature = "alcatel-9006w") {
+                "touch"
+            } else {
+                "pad"
+            })
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .env_clear()
+            .spawn()?;
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (input, keys) = sync_channel::<String>(32);
+        let (send, frames) = sync_channel(4);
+        thread::spawn(move || {
+            while let Ok(line) = keys.recv() {
+                if writeln!(stdin, "{line}").is_err() {
+                    break;
+                }
+            }
+        });
+        thread::spawn(move || {
+            while let Some(frame) = Frame::read(&mut stdout) {
+                if send.send(frame).is_err() {
+                    break;
+                }
+            }
+        });
+        self.process = Some(Process {
+            child,
+            frames,
+            input,
+            size: (w, h),
+        });
+        Ok(())
+    }
+
+    #[cfg(feature = "alcatel-9006w")]
+    pub(super) fn interaction(&self) -> u64 {
+        self.frame.id
+    }
+
+    pub(super) fn poll(&mut self, w: usize, h: usize) -> bool {
+        if self.process.is_none() {
+            if self.probe.is_some_and(|t| Instant::now() < t) {
+                return false;
+            }
+            self.probe = Some(Instant::now() + Duration::from_secs(2));
+            if !Path::new("/run/diamond-preferences-ready").is_file()
+                || !Path::new(APP).is_file()
+                || self.launch(w, h).is_err()
+            {
+                return false;
+            }
+        }
+        let p = self.process.as_mut().unwrap();
+        if p.size != (w, h) && p.input.try_send(format!("SIZE {w} {h}")).is_ok() {
+            p.size = (w, h)
+        }
+        let mut changed = false;
+        loop {
+            match p.frames.try_recv() {
+                Ok(frame) => {
+                    self.frame = frame;
+                    changed = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.stop();
+                    self.probe = Some(Instant::now() + Duration::from_secs(3));
+                    return true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub(super) fn open(&mut self, w: usize, h: usize) -> bool {
+        self.probe = None;
+        self.poll(w, h);
+        self.send("OPEN".into())
+    }
+
+    fn send(&self, msg: String) -> bool {
+        self.process
+            .as_ref()
+            .is_some_and(|p| p.input.try_send(msg).is_ok())
+    }
+
+    #[cfg(not(feature = "alcatel-9006w"))]
+    pub(super) fn key(&self, key: u16) {
+        self.send(format!("KEY {} {key}", self.frame.id));
+    }
+
+    #[cfg(feature = "alcatel-9006w")]
+    pub(super) fn touch(&self, down: bool, x: i32, y: i32) {
+        self.send(format!(
+            "{} {} {x} {y}",
+            if down { "DOWN" } else { "UP" },
+            self.frame.id
+        ));
+    }
+
+    pub(super) fn draw(&self, s: &mut Screen) {
+        s.rect(0, 0, s.width as i32, s.height as i32, 0x0c1918);
+        for item in &self.frame.items {
+            match *item {
+                Draw::Button(x, y, w, h, r, c) => s.rounded(x, y, w, h, r, c),
+                Draw::Text(x, y, size, c, ref text) => {
+                    s.text_case(x - text_width(text, size) / 2, y, text, size, c)
+                }
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        self.frame = Frame::default();
+        if let Some(mut process) = self.process.take() {
+            thread::spawn(move || {
+                drop(process.input);
+                let _ = process.child.wait();
+            });
+        }
+    }
+}
+
+impl Drop for Panel {
+    fn drop(&mut self) {
+        self.stop()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_frame_is_atomic_and_bounded() {
+        let mut bytes =
+            &b"F 17\nR 6 10 72 40 10 203634\nT 42 21 2 effbf8 Touch to approve\nE\nH\n"[..];
+        let frame = Frame::read(&mut bytes).unwrap();
+        assert_eq!(frame.id, 17);
+        assert_eq!(frame.items.len(), 2);
+        assert!(matches!(frame.items.last(),Some(Draw::Text(_,_,_,_,t)) if t=="Touch to approve"));
+        assert_eq!(Frame::read(&mut bytes).unwrap().id, 0);
+        for s in [
+            "F 0\n",
+            "F 1\nT 3 3 2 ffffff cut\n",
+            "F 1\nR 0 0 8 4 32 000000\nE\n",
+        ] {
+            assert!(Frame::read(&mut s.as_bytes()).is_none());
+        }
+    }
+}

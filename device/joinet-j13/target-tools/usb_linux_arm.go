@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"syscall"
@@ -67,6 +68,38 @@ func runDebug(ctx context.Context, key *string, done chan struct{}) {
 	}
 }
 
+// The stock and FIDO gadget drivers both claim the single UDC. Only
+// unload the two known drivers, never force an unload or remove the UDC.
+func switchHID(on bool) error {
+	old, next, expected := "j13_fido", "g_android", android+"enable"
+	if on {
+		old, next, expected = "g_android", "j13_fido", "/sys/kernel/j13_fido/session"
+		time.Sleep(250 * time.Millisecond)
+	}
+	if _, err := os.Stat("/sys/module/" + old); err == nil {
+		name, err := syscall.BytePtrFromString(old)
+		if err != nil {
+			return err
+		}
+		if _, _, result := syscall.Syscall(syscall.SYS_DELETE_MODULE, uintptr(unsafe.Pointer(name)), syscall.O_NONBLOCK, 0); result != 0 {
+			return fmt.Errorf("release %s: %w", old, result)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if _, err := os.Stat("/sys/module/" + next); os.IsNotExist(err) {
+		if err := exec.Command("/bin/insmod", "/misc/modules/"+next+".ko").Run(); err != nil {
+			return fmt.Errorf("start %s: %w", next, err)
+		}
+	}
+	for attempt := 0; attempt < 20; attempt++ {
+		if _, err := os.Stat(expected); err == nil {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return errors.New("USB driver did not initialize")
+}
+
 func watchUSB() error {
 	if !isGS702C(os.DirFS("/")) {
 		return errors.New("unverified J13 USB board")
@@ -86,6 +119,11 @@ func watchUSB() error {
 			stop = nil
 		}
 	}}
+	if _, err := os.Stat("/misc/modules/j13_fido.ko"); err == nil &&
+		field("/proc/version") == field("/etc/j13-version") && inJ13Initramfs(os.DirFS("/")) {
+		s.hid = switchHID
+		s.publish("vault-available", "enabled")
+	}
 	for {
 		s.tick(time.Now())
 		time.Sleep(200 * time.Millisecond)

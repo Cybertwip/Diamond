@@ -70,7 +70,7 @@ impl UsbUi {
             change.changed=true;
         }
         let mode=state.unwrap_or_else(|_|"standard".into());
-        let mode=if matches!(mode.as_str(),"standard"|"charge"|"pc"|"gip"|"hid"|"debug"){mode}else{"standard".into()};
+        let mode=if super::J13&&mode=="vault"||matches!(mode.as_str(),"standard"|"charge"|"pc"|"gip"|"hid"|"debug"){mode}else{"standard".into()};
         let was_connected=!self.token.is_empty();
         let token=if available{bounded_text(ATTACH,128).unwrap_or_default()}else{String::new()};
         if token!=self.token {
@@ -104,7 +104,7 @@ impl UsbUi {
             let footer=view::usb_prompt_footer(rect);
             if contains(footer,x,y) {
                 if x>=rect.x+rect.w/2 {return Some(Hit::Close);}
-                if self.settings&&!self.confirm_card&&(matches!(self.mode.as_str(),"debug"|"pc")||super::J13&&self.mode=="charge"){return Some(Hit::Standard);}
+                if self.settings&&!self.confirm_card&&(matches!(self.mode.as_str(),"debug"|"pc")||super::J13&&matches!(self.mode.as_str(),"charge"|"vault")){return Some(Hit::Standard);}
             }
         }else if self.pad.visible&&standard_button(w).contains(x,y){return Some(Hit::Standard);}
         None
@@ -183,6 +183,7 @@ impl UsbUi {
         }
         if let Some(selected)=self.selected {
             let hint=if super::J13&&self.confirm_card {"READ ONLY - STATUS.TXT"}
+                else if super::J13&&self.mode=="vault" {"EXIT SECURITY KEY"}
                 else if super::J13&&self.mode=="charge" {"EXIT CHARGE MODE"}
                 else if self.confirm_card {"PC CAN READ AND WRITE DIAMOND"}
                 else if self.settings&&self.mode=="pc" {"EXIT PC MODE AFTER EJECT"}
@@ -210,7 +211,7 @@ mod tests{
         assert!(!ui.confirm_card);
         ui.mode="pc".into();
         ui.open_settings();
-        let footer=view::usb_prompt_footer(view::usb_prompt_layout(640,480));
+        let footer=view::usb_prompt_footer(view::usb_prompt_layout_rows(640,480,ui.mode_count()));
         assert_eq!(ui.hit(640,480,footer.x+8,footer.y+8),Some(Hit::Standard));
     }
     #[test]
@@ -230,7 +231,7 @@ mod tests{
     #[test]
     fn touch_prompt_uses_shared_j36_rows(){
         let mut ui=UsbUi::new();ui.open();
-        let rect=view::usb_prompt_layout(640,480);
+        let rect=view::usb_prompt_layout_rows(640,480,ui.mode_count());
         for i in 0..USB_MODES.len(){
             let row=view::usb_prompt_row(rect,i);
             assert_eq!(ui.hit(640,480,row.x+10,row.y+10),Some(Hit::Mode(i)));

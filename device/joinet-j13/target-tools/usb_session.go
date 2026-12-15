@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -14,6 +15,8 @@ type usbSession struct {
 	run            string
 	g              *gadget
 	debug          func(bool)
+	hid            func(bool) error
+	restoreAndroid bool
 	token, mode    string
 	seen, retried  bool
 	lost, deadline time.Time
@@ -34,7 +37,24 @@ func (s *usbSession) selectMode(next string, now time.Time) error {
 	s.debug(false)
 	s.mode, s.seen, s.retried = "", false, false
 	s.lost, s.deadline = time.Time{}, time.Time{}
-	if err := s.g.configure(next); err != nil {
+	if s.restoreAndroid {
+		if err := s.hid(false); err != nil {
+			return err
+		}
+		s.restoreAndroid = false
+	}
+	if next == "vault" {
+		if s.hid == nil || field(s.run+"vault-ready") != "1" {
+			return errors.New("Vault is not ready")
+		}
+		if err := s.g.configure("charge"); err != nil {
+			return err
+		}
+		s.restoreAndroid = true
+		if err := s.hid(true); err != nil {
+			return err
+		}
+	} else if err := s.g.configure(next); err != nil {
 		return err
 	}
 	s.mode = next
@@ -79,6 +99,11 @@ func (s *usbSession) request(now time.Time, connected bool) bool {
 		s.publish("mode-error", err.Error())
 		return true
 	}
+	if next == "vault" && (s.hid == nil || field(s.run+"vault-ready") != "1" ||
+		(s.mode != "standard" && s.mode != "charge" && s.mode != "vault")) {
+		s.publish("mode-error", "Exit PC or Debug mode and open Vault first")
+		return true
+	}
 	if s.mode != next || !connected && next != "charge" {
 		if err := s.selectMode(next, now); err != nil {
 			s.passive(now, "USB mode failed: "+err.Error())
@@ -92,6 +117,13 @@ func (s *usbSession) request(now time.Time, connected bool) bool {
 func (s *usbSession) tick(now time.Time) {
 	if s.mode == "" {
 		if !now.Before(s.deadline) {
+			s.passive(now, "")
+		}
+		return
+	}
+	if s.mode == "vault" {
+		// The FIDO driver owns the UDC. android0 is absent by design.
+		if !s.request(now, true) && field(s.run+"vault-ready") != "1" {
 			s.passive(now, "")
 		}
 		return

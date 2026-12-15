@@ -1,0 +1,438 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The native app owns layout, hit testing, PIN entry and approval. The
+// dashboard composites display lists and forwards local input over two
+// private pipes. Neither a PIN nor an authentication tag crosses them.
+type page int
+
+const (
+	hidden page = iota
+	status
+	create
+	repeat
+	verify
+	confirm
+	waiting
+	unavailable
+)
+
+type panel struct {
+	width, height           int
+	pad                     bool
+	page                    page
+	epoch                   uint64
+	session, opened         bool
+	action, site, tag, hint string
+	digits, first           [12]byte
+	used, selected, down    int
+	armed                   time.Time
+}
+
+func (p *panel) show(next page) {
+	p.epoch++
+	p.page, p.selected, p.down, p.hint = next, 0, -1, ""
+	if next != confirm {
+		clear(p.digits[:])
+		p.used = 0
+	}
+	if next != repeat {
+		clear(p.first[:])
+	}
+	if next != verify && next != confirm {
+		p.action, p.site, p.tag = "", "", ""
+	}
+}
+
+func (p *panel) notify(line string) {
+	switch line {
+	case "SETUP", "SESSION":
+		p.session = line == "SESSION"
+		p.show(create)
+	case "READY":
+		if p.opened {
+			p.show(status)
+		} else {
+			p.show(hidden)
+		}
+	case "ERROR":
+		p.show(unavailable)
+	default:
+		parts := strings.Fields(line)
+		if len(parts) != 4 || parts[0] != "ASK" || len(parts[1]) != 16 ||
+			!((parts[2] == "CREATE" || parts[2] == "SIGN") && validRP(parts[3]) ||
+				parts[2] == "HMAC" && parts[3] == "USB") {
+			p.show(unavailable)
+			return
+		}
+		p.show(verify)
+		p.tag, p.action, p.site = parts[1], parts[2], parts[3]
+	}
+}
+
+type rect struct{ x, y, w, h int }
+
+func (r rect) contains(x, y int) bool { return x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h }
+func (p *panel) button(i int) rect {
+	if i == 12 {
+		return rect{p.width/2 - 96, p.height - 54, 192, 42}
+	}
+	if i == 13 {
+		return rect{p.width/2 - 135, p.height / 2, 270, 70}
+	}
+	w, h := min(138, p.width/4), min(78, (p.height-196)/4)
+	return rect{(p.width-w*3)/2 + i%3*w + 3, 132 + i/3*h, w - 6, h - 6}
+}
+
+func (p *panel) hit(x, y int) int {
+	if p.page == confirm && p.button(13).contains(x, y) {
+		return 13
+	}
+	if p.page == create || p.page == repeat || p.page == verify {
+		for i := range 12 {
+			if p.button(i).contains(x, y) {
+				return i
+			}
+		}
+	}
+	if p.button(12).contains(x, y) {
+		return 12
+	}
+	return -1
+}
+
+const numbers = "123456789 0"
+
+func (p *panel) press(i int, now time.Time) []byte {
+	if i == 12 {
+		switch p.page {
+		case verify, confirm:
+			msg := []byte("CANCEL " + p.tag)
+			p.show(waiting)
+			return msg
+		case status, unavailable:
+			p.opened = false
+			p.show(hidden)
+		}
+		return nil
+	}
+	if p.page == confirm {
+		// A fresh press after the review screen is required, even for
+		// HMAC. No held key, prior touch or earlier request can approve it.
+		if i != 13 || now.Before(p.armed) {
+			return nil
+		}
+		reply := append([]byte("PIN "+p.tag+" "), p.digits[:p.used]...)
+		p.show(waiting)
+		return reply
+	}
+	if p.page != create && p.page != repeat && p.page != verify {
+		return nil
+	}
+	p.hint = ""
+	switch {
+	case i == 9:
+		if p.used > 0 {
+			p.used--
+			p.digits[p.used] = 0
+		}
+	case i >= 0 && i < len(numbers) && p.used < len(p.digits):
+		p.digits[p.used] = numbers[i]
+		p.used++
+	case i == 11:
+		if p.used < 6 {
+			p.hint = "Enter 6 to 12 digits"
+			return nil
+		}
+		switch p.page {
+		case create:
+			p.first = p.digits
+			p.show(repeat)
+		case repeat:
+			if p.first != p.digits {
+				p.show(create)
+				p.hint = "PINs did not match. Try again."
+				return nil
+			}
+			reply := append([]byte("SET "), p.digits[:p.used]...)
+			p.show(waiting)
+			return reply
+		case verify:
+			p.show(confirm)
+			p.armed = now.Add(300 * time.Millisecond)
+		}
+	}
+	return nil
+}
+
+func (p *panel) input(line string, now time.Time) []byte {
+	if line == "OPEN" {
+		p.opened = true
+		if p.page == hidden {
+			p.show(status)
+		}
+		return nil
+	}
+	args := strings.Fields(line)
+	if len(args) == 3 && args[0] == "SIZE" {
+		w, ew := strconv.Atoi(args[1])
+		h, eh := strconv.Atoi(args[2])
+		if ew == nil && eh == nil && w >= 320 && h >= 320 && w <= 8192 && h <= 8192 {
+			p.width, p.height, p.down = w, h, -1
+			p.epoch++
+		}
+		return nil
+	}
+	if len(args) < 3 || p.page == hidden || p.page == waiting {
+		return nil
+	}
+	id, err := strconv.ParseUint(args[1], 10, 64)
+	if err != nil || id != p.epoch {
+		return nil
+	}
+	x, err := strconv.Atoi(args[2])
+	if err != nil {
+		return nil
+	}
+	if p.pad && len(args) == 3 && args[0] == "KEY" {
+		switch x {
+		case 103:
+			p.selected = (p.selected + 9) % 12
+		case 108:
+			p.selected = (p.selected + 3) % 12
+		case 105:
+			p.selected = (p.selected + 11) % 12
+		case 106:
+			p.selected = (p.selected + 1) % 12
+		case 1, 0x131:
+			if p.page == create || p.page == repeat {
+				return p.press(9, now)
+			}
+			return p.press(12, now)
+		case 28, 0x130:
+			if p.page == confirm {
+				return p.press(13, now)
+			}
+			if p.page == status || p.page == unavailable {
+				return p.press(12, now)
+			}
+			return p.press(p.selected, now)
+		}
+	} else if !p.pad && len(args) == 4 {
+		y, err := strconv.Atoi(args[3])
+		if err != nil {
+			return nil
+		}
+		hit := p.hit(x, y)
+		switch args[0] {
+		case "DOWN":
+			p.down = hit
+			if p.page == confirm && now.Before(p.armed) {
+				p.down = -1
+			}
+		case "UP":
+			down := p.down
+			p.down = -1
+			if hit >= 0 && down == hit {
+				return p.press(hit, now)
+			}
+		}
+	}
+	return nil
+}
+
+func usbStatus() string {
+	if state("/run/diamond-j13-initramfs") == "joinet-j13" {
+		if state("/run/diamond-j13-vault-hid") != "enabled" {
+			return "USB security key needs the J13 HID driver"
+		}
+		if state("/run/diamond-usb-mode-state") == "vault" {
+			return "Security key active over USB"
+		}
+	} else if udc := state(gadget + "/UDC"); udc != "" {
+		if state("/sys/class/udc/"+udc+"/state") == "configured" {
+			return "Security key connected over USB"
+		}
+		return "Waiting for a USB host"
+	}
+	return "Select Standard USB mode to enable Vault"
+}
+
+func (p *panel) frame() string {
+	if p.page == hidden {
+		return "H\n"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "F %d\n", p.epoch)
+	text := func(x, y, size int, color, caption string) {
+		fmt.Fprintf(&b, "T %d %d %d %s %s\n", x, y, size, color, caption)
+	}
+	center := func(y, size int, color, caption string) { text(p.width/2, y, size, color, caption) }
+	button := func(i int, label string, accent bool) {
+		r := p.button(i)
+		color := "203634"
+		if accent {
+			color = "08765e"
+		}
+		if p.down == i {
+			color = "108e73"
+		}
+		fmt.Fprintf(&b, "R %d %d %d %d 10 %s\n", r.x, r.y, r.w, r.h, color)
+		text(r.x+r.w/2, r.y+r.h/2-7, 2, "effbf8", label)
+	}
+	title := "Vault"
+	switch p.page {
+	case create:
+		title = "Create your Vault PIN"
+	case repeat:
+		title = "Confirm your Vault PIN"
+	case verify, confirm:
+		switch p.action {
+		case "CREATE":
+			title = "Create passkey"
+		case "SIGN":
+			title = "Sign in with passkey"
+		case "HMAC":
+			title = "USB HMAC challenge"
+		}
+	case unavailable:
+		title = "Vault unavailable"
+	case waiting:
+		title = "Please wait"
+	}
+	center(18, 2, "6aebbc", title)
+	switch p.page {
+	case status, unavailable:
+		line := usbStatus()
+		if p.session {
+			line = "Session only. Persistent storage unavailable."
+		}
+		if p.page == unavailable {
+			line = "Check the private storage mount"
+		}
+		center(p.height/2-36, 2, "effbf8", line)
+		center(p.height/2+8, 1, "90b8af", "Each request needs your PIN and a separate approval.")
+		button(12, "Back", false)
+	case create, repeat, verify, confirm:
+		if p.site != "" {
+			// Display every byte of the validated ASCII site, including long IDs.
+			n := max(1, (p.width-32)/6)
+			for i := 0; i < len(p.site); i += n {
+				center(46+i/n*11, 1, "effbf8", p.site[i:min(i+n, len(p.site))])
+			}
+		} else if p.session {
+			center(56, 1, "ffbe86", "Session only. USB passkeys need persistent storage.")
+		} else {
+			center(56, 1, "add1c8", "Choose 6 to 12 digits. Keep your PIN private.")
+		}
+		if p.page == confirm {
+			center(p.height/2-36, 1, "add1c8", "Approve this request only if you initiated it.")
+			if p.pad {
+				button(13, "Press A to approve", true)
+			} else {
+				button(13, "Touch to approve", true)
+			}
+		} else {
+			prompt := strings.Repeat("* ", p.used)
+			if p.used == 0 {
+				prompt = "Enter PIN"
+			}
+			center(92, 2, "effbf8", prompt)
+			if p.hint != "" {
+				center(116, 1, "ffbe86", p.hint)
+			}
+			for i, key := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "DEL", "0", "OK"} {
+				button(i, key, p.pad && p.selected == i)
+			}
+		}
+		if p.page == verify || p.page == confirm {
+			button(12, "Cancel", false)
+		}
+	}
+	b.WriteString("E\n")
+	return b.String()
+}
+
+func runPanel(args []string, in io.Reader, out io.Writer) error {
+	w, e1 := strconv.Atoi(args[0])
+	h, e2 := strconv.Atoi(args[1])
+	if e1 != nil || e2 != nil || w < 320 || w > 8192 || h < 320 || h > 8192 || args[2] != "pad" && args[2] != "touch" {
+		return storage
+	}
+	p := panel{width: w, height: h, pad: args[2] == "pad", down: -1}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	keys := make(chan string)
+	go func() {
+		defer cancel()
+		scanner := bufio.NewScanner(in)
+		scanner.Buffer(make([]byte, 64), 64)
+		for scanner.Scan() {
+			select {
+			case keys <- scanner.Text():
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	events := make(chan string)
+	replies := make(chan []byte)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run(ctx, replies, func(line string) {
+			select {
+			case events <- line:
+			case <-ctx.Done():
+			}
+		})
+	}()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var pending []byte
+	defer func() { clear(pending); clear(p.digits[:]); clear(p.first[:]) }()
+	var last string
+	for {
+		var respond chan []byte
+		if pending != nil {
+			respond = replies
+		}
+		select {
+		case <-ctx.Done():
+			<-done
+			return nil
+		case event := <-events:
+			clear(pending)
+			pending = nil
+			p.notify(event)
+		case input := <-keys:
+			if msg := p.input(input, time.Now()); msg != nil {
+				pending = msg
+			}
+		case respond <- pending:
+			pending = nil
+			continue
+		case <-tick.C:
+			if p.page != status {
+				continue
+			}
+		}
+		frame := p.frame()
+		if last != frame {
+			if _, err := io.WriteString(out, frame); err != nil {
+				return err
+			}
+			last = frame
+		}
+	}
+}

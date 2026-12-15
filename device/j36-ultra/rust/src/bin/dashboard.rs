@@ -4,8 +4,8 @@
 // The Qualcomm adapter supplies touch/phone capabilities and board services;
 // J36-only hardware initialization remains unreachable in that build.
 #![cfg_attr(feature = "alcatel-9006w", allow(dead_code, unused_imports))]
-#[path = "../../../../vault/dashboard.rs"]
-mod vault;
+#[path = "../native_panel.rs"]
+mod native_panel;
 #[path = "../shared_dashboard.rs"]
 mod shared_dashboard;
 #[path = "../updates.rs"]
@@ -3045,7 +3045,7 @@ fn main() -> io::Result<()> {
     let mut last_frame = Instant::now();
     let mut cue: Option<SoundCue> = None;
     let mut last_cue = Instant::now();
-    let mut vault = vault::Panel::default();
+    let mut vault = native_panel::Panel::default();
     let mut setup_required = !settings.clock_configured || language_picker;
     let mut clock_busy = false;
     let mut jack = None;
@@ -3288,7 +3288,7 @@ fn main() -> io::Result<()> {
         }
         notifications.update(&notice, &storage_status.notice);
         let vault_allowed = !setup_required && !language_picker && clock_editor.is_none() && !calibration && child.is_none();
-        if vault_allowed { vault.poll(); }
+        if vault_allowed { vault.poll(screen.width, screen.height); }
         let vault_visible = vault_allowed && vault.active() && !standby && !power_menu;
         if !setup_required && !vault.active() && !Path::new("/setup-complete").exists() {
             let _ = fs::write("/setup-complete", "1");
@@ -4424,6 +4424,11 @@ fn main() -> io::Result<()> {
                                 launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_tiles[home_selected]==7 {"android"} else {"box86"})]));
                             }
                         },
+                        12 => {
+                            if !vault.open(screen.width, screen.height) {
+                                notice = "VAULT NEEDS THE APPS IMAGE".into();
+                            }
+                        }
                         9 | 10 | 11 => {
                             if std::env::var("DIAMOND_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
