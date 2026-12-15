@@ -60,7 +60,7 @@ func (m *management) open(s store, pin []byte) ([]account, error) {
 	}
 	m.vault = u
 	var entries []account
-	for i := len(u.Keys)-1; i >= 0; i-- {
+	for i := len(u.Keys) - 1; i >= 0; i-- {
 		c := &u.Keys[i]
 		if !validRP(c.RP) {
 			m.close()
@@ -79,7 +79,7 @@ func (m *management) remove(s store, index int, selected account) error {
 	if u == nil || index < 0 || index >= len(u.Keys) {
 		return denied
 	}
-	i := len(u.Keys)-1-index
+	i := len(u.Keys) - 1 - index
 	c := &u.Keys[i]
 	if c.RP != selected.site || c.label() != selected.label {
 		return denied

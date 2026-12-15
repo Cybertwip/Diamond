@@ -245,7 +245,7 @@ func (a *authenticator) get(raw []byte) (fields, byte) {
 	defer vault.clearSecrets()
 	// Vault appends registrations. Offer discoverable accounts newest first.
 	var matches []*credential
-	for i := len(vault.Keys)-1; i >= 0; i-- {
+	for i := len(vault.Keys) - 1; i >= 0; i-- {
 		key := &vault.Keys[i]
 		if key.RP != q.RP || (q.Allow == nil && !key.Resident) || (q.Allow != nil && !includes(q.Allow, key.ID)) {
 			continue

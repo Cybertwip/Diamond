@@ -46,6 +46,7 @@ type panel struct {
 	armed                   time.Time
 	accounts                []account
 	expires                 time.Time
+	hintUntil               time.Time
 }
 
 func (p *panel) show(next page) {
@@ -104,11 +105,11 @@ func (p *panel) notify(line string) {
 				}
 				p.accounts = append(p.accounts, account{site, name})
 			}
-			p.armed = time.Now().Add(300*time.Millisecond)
+			p.armed = time.Now().Add(300 * time.Millisecond)
 			return
 		}
 		if !((parts[2] == "CREATE" || parts[2] == "SIGN") && validRP(parts[3]) ||
-				parts[2] == "HMAC" && parts[3] == "USB") {
+			parts[2] == "HMAC" && parts[3] == "USB") {
 			p.show(unavailable)
 			return
 		}
@@ -130,8 +131,8 @@ func (p *panel) button(i int) rect {
 	if i >= 13 && (p.page == choose || p.page == browse || p.page == remove) {
 		y := max(198, p.height/2+26)
 		w := min(156, (p.width-16)/3)
-		slot := map[int]int{14:-1, 13:0, 15:1}[i]
-		return rect{p.width/2 - w/2 + slot*w+3, y, w-6, min(64,p.height-y-62)}
+		slot := map[int]int{14: -1, 13: 0, 15: 1}[i]
+		return rect{p.width/2 - w/2 + slot*w + 3, y, w - 6, min(64, p.height-y-62)}
 	}
 	if i == 13 && p.page == status {
 		return rect{p.width/2 - 135, p.height/2 - 12, 270, 46}
@@ -144,12 +145,12 @@ func (p *panel) button(i int) rect {
 }
 
 func (p *panel) hit(x, y int) int {
-	if p.page == status && p.button(16).contains(x,y) {
+	if p.page == status && p.button(16).contains(x, y) {
 		return 16
 	}
 	if p.page == choose || p.page == browse || p.page == remove {
 		for _, i := range []int{13, 14, 15} {
-			if (i == 13 || p.page != remove && len(p.accounts)>1) && p.button(i).contains(x,y) {
+			if (i == 13 || p.page != remove && len(p.accounts) > 1) && p.button(i).contains(x, y) {
 				return i
 			}
 		}
@@ -198,7 +199,7 @@ func (p *panel) press(i int, now time.Time) []byte {
 	}
 	if p.page == choose || p.page == browse || p.page == remove {
 		switch {
-		case (i == 14 || i == 15) && p.page != remove && len(p.accounts)>1:
+		case (i == 14 || i == 15) && p.page != remove && len(p.accounts) > 1:
 			step := 1
 			if i == 14 {
 				step = -1
@@ -206,7 +207,7 @@ func (p *panel) press(i int, now time.Time) []byte {
 			p.selected = (p.selected + step + len(p.accounts)) % len(p.accounts)
 			p.epoch++
 			p.down = -1
-			p.armed = now.Add(300*time.Millisecond)
+			p.armed = now.Add(300 * time.Millisecond)
 		case i != 13 || now.Before(p.armed):
 			return nil
 		case p.page == choose:
@@ -228,6 +229,7 @@ func (p *panel) press(i int, now time.Time) []byte {
 			} else {
 				p.hint = "Switching USB mode"
 			}
+			p.hintUntil = now.Add(4 * time.Second)
 		}
 		return nil
 	}
@@ -290,6 +292,7 @@ func (p *panel) expire(now time.Time) bool {
 	}
 	p.show(status)
 	p.hint = "Passkeys locked"
+	p.hintUntil = now.Add(4 * time.Second)
 	return true
 }
 
@@ -533,8 +536,8 @@ func (p *panel) frame() string {
 		if len(entry.label)*12 > p.width-32 {
 			size = 1
 		}
-		n := (p.width-32)/(6*size)
-		for label, line := entry.label, 0; len(label)>0; line++ {
+		n := (p.width - 32) / (6 * size)
+		for label, line := entry.label, 0; len(label) > 0; line++ {
 			end := min(n, len(label))
 			for end < len(label) && !utf8.RuneStart(label[end]) {
 				end--
@@ -546,7 +549,7 @@ func (p *panel) frame() string {
 			center(y-21, 1, "ffbe86", "Deletes only on this device. Cannot be undone.")
 			button(13, "Delete", false)
 		} else {
-			if len(p.accounts)>1 {
+			if len(p.accounts) > 1 {
 				button(14, "Prev", false)
 				button(15, "Next", false)
 			}
@@ -596,6 +599,35 @@ func (p *panel) frame() string {
 	return b.String()
 }
 
+// Management commands are consumed locally, never sent down the USB prompt
+// channel. The event loop serializes them with PIN and approval prompts.
+func (p *panel) local(m *management, s store, msg []byte) {
+	defer clear(msg)
+	if pin, ok := bytes.CutPrefix(msg, []byte("LIST ")); ok && p.page == waiting {
+		entries, err := m.open(s, pin)
+		if err == nil && len(entries) > 0 {
+			p.show(browse)
+			p.accounts = entries
+			p.armed = time.Now().Add(300 * time.Millisecond)
+			p.expires = time.Now().Add(time.Minute)
+			return
+		}
+		p.show(status)
+		p.hint = "No saved passkeys"
+		if err != nil {
+			p.hint = "Could not unlock. Check PIN and retry later."
+		}
+	} else if bytes.Equal(msg, []byte("DELETE")) && p.page == remove {
+		err := m.remove(s, p.selected, p.accounts[p.selected])
+		p.show(status)
+		p.hint = "Passkey deleted from this device"
+		if err != nil {
+			p.hint = "Could not verify deletion. Check saved passkeys."
+		}
+	}
+	p.hintUntil = time.Now().Add(5 * time.Second)
+}
+
 func runPanel(args []string, in io.Reader, out io.Writer) error {
 	w, e1 := strconv.Atoi(args[0])
 	h, e2 := strconv.Atoi(args[1])
@@ -603,8 +635,17 @@ func runPanel(args []string, in io.Reader, out io.Writer) error {
 		return storage
 	}
 	p := panel{width: w, height: h, pad: args[2] == "pad", down: -1}
+	base, persistent := dataRoot()
+	var s store
+	if base != "" {
+		if opened, lock, err := openStore(base); err == nil {
+			s = opened
+			defer lock.Close()
+		}
+	}
+	var manager management
+	defer manager.close()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	keys := make(chan string)
 	go func() {
 		defer cancel()
@@ -623,13 +664,14 @@ func runPanel(args []string, in io.Reader, out io.Writer) error {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		run(ctx, replies, func(line string) {
+		run(ctx, s, persistent, replies, func(line string) {
 			select {
 			case events <- line:
 			case <-ctx.Done():
 			}
 		})
 	}()
+	defer func() { cancel(); <-done }()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var pending []byte
@@ -642,24 +684,40 @@ func runPanel(args []string, in io.Reader, out io.Writer) error {
 		}
 		select {
 		case <-ctx.Done():
-			<-done
 			return nil
 		case event := <-events:
+			manager.close()
 			clear(pending)
 			pending = nil
 			p.notify(event)
 		case input := <-keys:
 			if msg := p.input(input, time.Now()); msg != nil {
-				pending = msg
+				if bytes.HasPrefix(msg, []byte("LIST ")) || bytes.Equal(msg, []byte("DELETE")) {
+					if p.page == waiting {
+						if _, err := io.WriteString(out, p.frame()); err != nil {
+							clear(msg)
+							return err
+						}
+					}
+					p.local(&manager, s, msg)
+				} else {
+					pending = msg
+				}
 			}
 		case respond <- pending:
 			pending = nil
 			continue
-		case <-tick.C:
+		case now := <-tick.C:
+			p.expire(now)
 			if p.page != status {
 				continue
 			}
-			p.hint = ""
+			if !now.Before(p.hintUntil) {
+				p.hint = ""
+			}
+		}
+		if p.page != browse && p.page != remove {
+			manager.close()
 		}
 		frame := p.frame()
 		if last != frame {
