@@ -285,6 +285,19 @@ Vault and Gamepad can start even when that serial interface is unavailable.
   check the message in Vault and `/run/diagnostics/usb.log`. The USB
   picker remains available for a retry.
 
+Vault uses the controller's DMA-capable EP1 OUT pipe with eight queued
+64-byte requests. EP3 IN sends the replies. The optional feature interface
+uses EP2 IN. The private `/sys/kernel/j13_fido/activity` attribute reports
+the last transfer in the current USB session. Values 0, 1, 2 and 3 indicate
+waiting, receipt, reply completion and transfer error respectively.
+The dashboard can show this status with older Vault apps images.
+
+To check a physical connection without enrolling a credential, close any
+browser request and open Vault. Use `fido2-token -L` to identify the
+Diamond Vault path, then run `fido2-token -I <path>` for that device.
+Confirm that it returns FIDO capabilities before testing registration.
+Leave the stock USB driver running in recovery.
+
 The stock Android gadget lacks a device-side HID function. Clang builds
 `j13_fido.ko` and `j13_pad.ko` for the pinned Q88 kernel and USB drivers. The packager checks
 the input hashes, ELF layout and kernel symbols. Set `J13_HID=1` to require

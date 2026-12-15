@@ -277,7 +277,8 @@ impl Panel {
                         caption = match caption {
                             "Exit PC or Debug mode to start Vault" | "Waiting for the USB key driver" =>
                                 status.unwrap_or("Switching USB mode"),
-                            "USB key unavailable. Check USB mode." | "USB security key is off" =>
+                            "USB key unavailable. Check USB mode." | "USB security key is off"
+                            | "Security key connected over USB" =>
                                 status.unwrap_or(caption),
                             _ => caption,
                         };

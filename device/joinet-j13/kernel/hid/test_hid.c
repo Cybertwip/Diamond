@@ -6,7 +6,10 @@
 #include <string.h>
 #include "j13_fido.c"
 
-static int files, requests, attached, reject_rx;
+static int files, requests, attached, reject_rx, fail_alloc, immediate_rx;
+/* Model the endpoint FIFO independently of the driver's receive cursor. */
+static struct request *posted[RX_DEPTH];
+static unsigned pending;
 struct kobject {
     int unused;
 };
@@ -25,36 +28,45 @@ struct kobject *kobject_create_and_add(const char *name, struct kobject *parent)
 void kobject_put(struct kobject *k) { assert(k == &node && !files); }
 int sysfs_create_file(struct kobject *k, const struct attribute *a) {
     assert(k == &node && ((a == &packet && a->mode == (GAMEPAD ? 0200 : 0600)) ||
-                          (a == &session && a->mode == 0400)));
+                          (a == &session && a->mode == 0400) ||
+                          (!GAMEPAD && a == &progress && a->mode == 0400 && !a->store)));
     files++;
     return 0;
 }
 void sysfs_remove_file(struct kobject *k, const struct attribute *a) {
-    assert(k == &node && (a == &packet || a == &session));
+    assert(k == &node && (a == &packet || a == &session || (!GAMEPAD && a == &progress)));
     files--;
 }
 
 static int enable_ep(struct endpoint *ep, const u8 *descriptor) {
     assert(descriptor[0] == 7 && descriptor[1] == 5 && descriptor[3] == 3);
-    assert(descriptor[2] == (ep == tx.ep ? 0x83 : ep == rx.ep ? 2 : 0x82));
+    assert(descriptor[2] == (ep == tx.ep ? 0x83 : ep == rx[0].ep ? 1 : 0x82));
     assert(descriptor[4] == (ep == features ? 8 : GAMEPAD ? 16 : 64));
     return 0;
 }
 static void done(struct endpoint *ep, int status, unsigned length) {
     struct request *r = ep->driver_data;
     assert(r && length <= r->length);
-    ep->driver_data = NULL;
+    if (ep == rx[0].ep) {
+        assert(pending && posted[0] == r);
+        pending--;
+        memmove(posted, posted + 1, pending * sizeof(*posted));
+        ep->driver_data = pending ? posted[0] : NULL;
+    } else
+        ep->driver_data = NULL;
     r->status = status;
     r->actual = length;
     r->complete(ep, r);
 }
 static int disable_ep(struct endpoint *ep) {
-    if (ep->driver_data)
+    while (ep->driver_data)
         done(ep, -ENODEV, 0);
     return 0;
 }
 static struct request *alloc_req(struct endpoint *ep, u32 flags) {
     assert(ep && flags == GFP_KERNEL);
+    if (fail_alloc && !--fail_alloc)
+        return NULL;
     requests++;
     return calloc(1, sizeof(struct request));
 }
@@ -64,9 +76,28 @@ static void free_req(struct endpoint *ep, struct request *r) {
     free(r);
 }
 static int queue_req(struct endpoint *ep, struct request *r, u32 flags) {
-    assert(!ep->driver_data && flags == GFP_ATOMIC);
-    if (ep == rx.ep && reject_rx)
-        return -ENODEV;
+    assert(flags == GFP_ATOMIC);
+    if (ep == rx[0].ep) {
+        if (immediate_rx) {
+            /* A packet was already waiting in the FIFO during setup. */
+            assert(!active && !pending);
+            immediate_rx = 0;
+            memset(r->buf, 0x36, r->length);
+            r->status = 0;
+            r->actual = r->length;
+            r->complete(ep, r);
+            return 0;
+        }
+        if (reject_rx && !--reject_rx)
+            return -ENODEV;
+        assert(pending < RX_DEPTH && r->length == 64);
+        for (unsigned i = 0; i < pending; i++)
+            assert(posted[i] != r);
+        posted[pending++] = r;
+        ep->driver_data = posted[0];
+        return 0;
+    }
+    assert(!ep->driver_data);
     ep->driver_data = r;
     return 0;
 }
@@ -76,7 +107,7 @@ static const struct ep_ops ops = {.enable = enable_ep,
                                   .free = free_req,
                                   .queue = queue_req};
 static int pullup(struct gadget *g, int connected) {
-    assert(g && files == 2);
+    assert(g && files == (GAMEPAD ? 2 : 3));
     attached = connected;
     return 0;
 }
@@ -129,31 +160,67 @@ static int transfer(u8 type, u8 command, u16 value, u16 index, u16 len, u8 *data
     done(mock.ep0, 0, r->length);
     return (int)r->actual;
 }
+static void deliver(u8 value, int status, unsigned len) {
+    assert(pending);
+    memset(posted[0]->buf, value, len);
+    done(rx[0].ep, status, len);
+}
 static void test_reports(void) {
-    char data[68];
+    char data[68], state[2];
     u32 id;
     assert(transfer(0, 9, 1, 0, 0, NULL) == 0);
     assert(session.show(folder, &session, (char *)&id) == 4 && id);
     assert(read_report(NULL, NULL, data) == 0);
-    done(rx.ep, 0, 12);
-    assert(read_report(NULL, NULL, data) == 0 && rx.ep->driver_data);
-    memset(rx.req->buf, 0x5a, 64);
-    done(rx.ep, 0, 64);
+    assert(progress.show(folder, &progress, state) == 2 && state[0] == '0');
+    deliver(0, 0, 12);
+    assert(read_report(NULL, NULL, data) == 0 && pending == RX_DEPTH);
+    deliver(0x5a, 0, 64);
+    assert(progress.show(folder, &progress, state) == 2 && state[0] == '1');
     assert(packet.show(folder, &packet, data) == 68 && !memcmp(data, &id, 4));
     assert(data[4] == 0x5a && data[67] == 0x5a);
     assert(write_report(NULL, NULL, data, 67) == -EINVAL);
     assert(packet.store(folder, &packet, data, 68) == 68 && !memcmp(tx.req->buf, data + 4, 64));
     assert(write_report(NULL, NULL, data, 68) == -EAGAIN);
     done(tx.ep, 0, 64);
+    assert(progress.show(folder, &progress, state) == 2 && state[0] == '2');
     assert(write_report(NULL, NULL, data, 68) == 68);
+    deliver(0xfe, 0, 64);
     fido.disconnect(&mock);
-    assert(!active && !tx.ep->driver_data && !rx.ep->driver_data);
+    assert(!active && !tx.ep->driver_data && !pending);
+    assert(progress.show(folder, &progress, data) == -ENODEV);
     assert(read_report(NULL, NULL, data) == -ENODEV);
-    reject_rx = 1;
-    assert(transfer(0, 9, 1, 0, 0, NULL) == -ENODEV && !active);
-    reject_rx = 0;
+    reject_rx = RX_DEPTH - 1;
+    assert(transfer(0, 9, 1, 0, 0, NULL) == -ENODEV && !active && !pending);
+    immediate_rx = 1;
     assert(transfer(0, 9, 1, 0, 0, NULL) == 0 && id != active);
     assert(write_report(NULL, NULL, data, 68) == -ENODEV);
+    assert(pending == RX_DEPTH - 1);
+    assert(read_report(NULL, NULL, data) == 68 && data[4] == 0x36);
+    assert(read_report(NULL, NULL, data) == 0 && pending == RX_DEPTH);
+    /* Multiple polling intervals, ring wrap and an entire CTAPHID message
+     * without an intervening userspace read in each burst. */
+    for (unsigned base = 0; base < 80; base += RX_DEPTH) {
+        for (unsigned i = 0; i < RX_DEPTH; ++i)
+            deliver(base + i, 0, 64);
+        assert(!pending);
+        for (unsigned i = 0; i < RX_DEPTH; ++i) {
+            assert(packet.show(folder, &packet, data) == 68 && !memcmp(data, &active, 4));
+            for (unsigned j = 4; j < sizeof data; ++j)
+                assert((u8)data[j] == base + i);
+        }
+        assert(pending == RX_DEPTH && !packet.show(folder, &packet, data));
+    }
+    deliver(1, -ENODEV, 0);
+    deliver(2, 0, 3);
+    deliver(3, 0, 64);
+    assert(packet.show(folder, &packet, data) == 68 && data[4] == 3);
+    deliver(4, 0, 64);
+    deliver(5, 0, 64);
+    reject_rx = 1;
+    assert(packet.show(folder, &packet, data) == 68 && data[4] == 4);
+    assert(progress.show(folder, &progress, state) == 2 && state[0] == '3');
+    assert(packet.show(folder, &packet, data) == 68 && data[4] == 5);
+    assert(pending == RX_DEPTH && !packet.show(folder, &packet, data));
 }
 static void test_features(void) {
     u8 f[8] = {0};
@@ -185,15 +252,15 @@ static void test_features(void) {
 int main(void) {
     u8 b[128];
     /* Start with the complete board layout, then test missing pipes. */
-    assert(init_module() == 0 && attached && files == 2);
-    assert(tx.ep == &pipes[6] && (GAMEPAD || rx.ep == &pipes[3]));
+    assert(init_module() == 0 && attached && files == (GAMEPAD ? 2 : 3));
+    assert(tx.ep == &pipes[6] && (GAMEPAD || rx[0].ep == &pipes[1]));
     cleanup_module();
     assert(!files && !requests && !attached);
     /* Unused slots can also precede a required endpoint. */
-    pipes[1].name = NULL;
+    pipes[3].name = NULL;
     assert(init_module() == 0 && tx.ep == &pipes[6]);
     cleanup_module();
-    pipes[1].name = "ep1out-bulk";
+    pipes[3].name = "ep2out-bulk";
     pipes[6].name = NULL;
     assert(init_module() == -ENODEV && !attached && !requests && !files && !features);
     pipes[6].name = "ep3in-int";
@@ -232,9 +299,11 @@ int main(void) {
         puts("J13 simulated gamepad passed descriptors, controls and session changes");
         return 0;
     }
-    pipes[3].name = NULL;
+    pipes[1].name = NULL;
     assert(init_module() == -ENODEV && !attached && !requests && !files && !features);
-    pipes[3].name = "ep2out-bulk";
+    pipes[1].name = "ep1out-bulk";
+    fail_alloc = 2 + RX_DEPTH;
+    assert(init_module() == -ENODEV && !attached && !requests && !files);
     incomplete = ops;
     incomplete.enable = NULL;
     pipes[4].ops = &incomplete;
@@ -243,14 +312,14 @@ int main(void) {
     pipes[4].ops = &ops;
     for (int with_features = 0; with_features <= 1; with_features++) {
         pipes[4].name = with_features ? "ep2in-bulk" : NULL;
-        assert(init_module() == 0 && attached && requests == 3);
-        assert(tx.ep == &pipes[6] && rx.ep == &pipes[3]);
+        assert(init_module() == 0 && attached && requests == 2 + RX_DEPTH);
+        assert(tx.ep == &pipes[6] && rx[0].ep == &pipes[1]);
         assert(features == (with_features ? &pipes[4] : NULL));
         assert(transfer(0x80, 6, 0x100, 0, 8, b) == 8 && b[0] == 18);
         int length = with_features ? 66 : 41;
         mock.speed = HIGH;
         assert(transfer(0x80, 6, 0x200, 0, 128, b) == length && b[2] == length &&
-               b[4] == 1 + with_features && b[33] == 4);
+               b[4] == 1 + with_features && b[33] == 4 && b[36] == 1 && b[40] == 4);
         mock.speed = 2;
         assert(transfer(0x80, 6, 0x200, 0, 128, b) == length && b[33] == 1);
         assert(transfer(0x80, 6, 0x700, 0, 128, b) == length && b[33] == 4);

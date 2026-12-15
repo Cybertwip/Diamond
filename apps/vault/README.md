@@ -35,6 +35,17 @@ J36. Each request needs a separate press. A website creates a passkey
 at registration. The client supplies the site ID, so
 decline unexpected requests even if the name looks familiar.
 
+For a browser check, use a disposable name at [WebAuthn.io](https://webauthn.io/).
+Start registration, select the USB security key and check that Vault displays
+`webauthn.io`. After registration, try signing in with the same name.
+[Yubico’s verification page](https://www.yubico.com/genuine/) checks for a
+genuine YubiKey. Diamond Vault cannot provide Yubico factory attestation.
+
+On J13, **USB connected. Waiting for a request** means the computer configured
+the USB interface. **USB request received** and **USB key responding** show
+the last transfer direction. A browser can query the key before it asks to
+create a passkey. Check the browser for the result of each approval.
+
 | Board | Storage and USB support |
 | --- | --- |
 | J36 Ultra | Uses the existing ext4 settings mount and the MediaTek peripheral controller. Expanded layouts with volatile preferences get a session PIN only. |

@@ -4,7 +4,7 @@
  * All policy, credentials, cryptography and input stay in the native app. */
 #include "gs702c.h"
 
-enum { REPORT = 64, HIGH = 3 };
+enum { REPORT = 64, HIGH = 3, RX_DEPTH = 8 };
 enum { IDLE, BUSY, FULL };
 #ifdef J13_GAMEPAD
 #include "../../../j36-ultra/tools/gamepad-reports.h"
@@ -36,7 +36,7 @@ static const u8 configuration[] = {
     9,4,0,0,GAMEPAD ? 1 : 2,3,0,0,0,
     9,0x21,0x11,1,0,1,0x22,sizeof(report_descriptor),0,
     7,5,0x83,3,GAMEPAD ? 16 : 64,0,4,
-    7,5,0x02,3,64,0,4,
+    7,5,0x01,3,64,0,4,
     9,4,1,0,1,3,0,0,0,
     9,0x21,0x11,1,0,1,0x22,sizeof(feature_descriptor),0,
     7,5,0x82,3,8,0,7
@@ -48,7 +48,10 @@ static struct channel {
     struct request *req;
     u32 phase;
     u8 descriptor[7];
-} ctrl, tx, rx;
+} ctrl, tx, rx[RX_DEPTH];
+static u32 rx_next;
+enum { QUIET, RECEIVED, REPLIED, FAILED };
+static u32 activity;
 static struct endpoint *features;
 static u8 feature_ep[7];
 static u32 has_features;
@@ -97,11 +100,19 @@ static void get_feature(u8 *data) {
 }
 static void complete(struct endpoint *ep, struct request *r) {
     struct channel *ch = r->context;
-    (void)ep;
     if (ch == &ctrl && __atomic_exchange_n(&receiving, 0, __ATOMIC_ACQ_REL) && !r->status &&
         r->actual == 8 && get(active))
         feature_received(r->buf);
-    put(ch->phase, ch == &rx && !r->status && r->actual == REPORT && get(active) ? FULL : IDLE);
+    if (!GAMEPAD && ch != &ctrl) {
+        int valid = !r->status && r->actual == REPORT;
+        if (valid || get(active))
+            put(activity, !valid ? FAILED : ch == &tx ? REPLIED : RECEIVED);
+        if (ep == rx[0].ep && valid) {
+            put(ch->phase, FULL);
+            return;
+        }
+    }
+    put(ch->phase, IDLE);
 }
 static void release(struct channel *ch) {
     if (ch->req) {
@@ -134,21 +145,26 @@ static int queue(struct channel *ch, u32 n) {
         put(ch->phase, IDLE);
     return rc;
 }
-static void disconnect(struct gadget *g) {
-    (void)g;
-    if (!__atomic_exchange_n(&active, 0, __ATOMIC_ACQ_REL))
-        return;
+static void disable_pipes(void) {
     if (get(has_features))
         features->ops->disable(features);
     put(tail, get(head));
     put(waiting, 0);
     put(reply_index, 5);
     put(receiving, 0);
-    if (!GAMEPAD)
-        rx.ep->ops->disable(rx.ep);
+    if (!GAMEPAD) {
+        rx[0].ep->ops->disable(rx[0].ep);
+        for (unsigned i = 0; i < RX_DEPTH; ++i)
+            put(rx[i].phase, IDLE);
+    }
     tx.ep->ops->disable(tx.ep);
     put(tx.phase, IDLE);
-    put(rx.phase, IDLE);
+    put(activity, QUIET);
+}
+static void disconnect(struct gadget *g) {
+    (void)g;
+    if (__atomic_exchange_n(&active, 0, __ATOMIC_ACQ_REL))
+        disable_pipes();
 }
 static int configure(struct gadget *g, u16 cfg) {
     if (cfg > 1)
@@ -157,31 +173,40 @@ static int configure(struct gadget *g, u16 cfg) {
     if (cfg == 0)
         return 0;
     memcpy(tx.descriptor, configuration + 27, 7);
-    memcpy(rx.descriptor, configuration + 34, 7);
+    memcpy(rx[0].descriptor, configuration + 34, 7);
     if (g->speed != HIGH)
-        tx.descriptor[6] = rx.descriptor[6] = 1;
+        tx.descriptor[6] = rx[0].descriptor[6] = 1;
     if (tx.ep->ops->enable(tx.ep, tx.descriptor))
         return -ENODEV;
-    if (!GAMEPAD && rx.ep->ops->enable(rx.ep, rx.descriptor)) {
+    if (!GAMEPAD && rx[0].ep->ops->enable(rx[0].ep, rx[0].descriptor)) {
         tx.ep->ops->disable(tx.ep);
         return -ENODEV;
     }
     if (get(has_features)) {
         memcpy(feature_ep, configuration + 59, 7);
         if (features->ops->enable(features, feature_ep)) {
-            rx.ep->ops->disable(rx.ep);
+            rx[0].ep->ops->disable(rx[0].ep);
             tx.ep->ops->disable(tx.ep);
             return -ENODEV;
         }
     }
     put(reply_index, 5);
+    put(rx_next, 0);
+    /* The host can send a report every millisecond. Keep requests posted
+     * across Vault's 6 ms polling interval, including the first handshake. */
+    if (!GAMEPAD) {
+        for (unsigned i = 0; i < RX_DEPTH; ++i) {
+            if (queue(&rx[i], REPORT) < 0) {
+                disable_pipes();
+                return -ENODEV;
+            }
+        }
+    }
+    /* Only publish a session once every slot belongs to the controller
+     * or contains a report. An early poll must never queue a slot twice. */
     if (!++generation)
         ++generation;
     put(active, generation);
-    if (!GAMEPAD && queue(&rx, REPORT) < 0) {
-        disconnect(g);
-        return -ENODEV;
-    }
     return 0;
 }
 static int describe(struct gadget *g, u8 *out, u16 value) {
@@ -323,7 +348,8 @@ static void unbind(struct gadget *g) {
     features = 0;
     put(has_features, 0);
     release(&tx);
-    release(&rx);
+    for (unsigned i = 0; i < RX_DEPTH; ++i)
+        release(&rx[i]);
     release(&ctrl);
 }
 static int bind(struct gadget *g) {
@@ -338,17 +364,24 @@ static int bind(struct gadget *g) {
             continue;
         if (!strcmp(ep->name, "ep3in-int"))
             in = ep;
-        /* AOTG permits interrupt transfers on its second PIO bulk pipe. */
-        if (!strcmp(ep->name, "ep2out-bulk"))
+        /* Q88's first OUT pipe supports DMA. Keep the interrupt descriptor
+         * and leave the second pipe to the optional feature interface. */
+        if (!strcmp(ep->name, "ep1out-bulk"))
             out = ep;
         if (!GAMEPAD && !strcmp(ep->name, "ep2in-bulk"))
             feature_in = ep;
     }
     if (!in || (!GAMEPAD && !out))
         return -ENODEV;
-    if (prepare(&ctrl, g->ep0) || prepare(&tx, in) || (!GAMEPAD && prepare(&rx, out))) {
+    if (prepare(&ctrl, g->ep0) || prepare(&tx, in)) {
         unbind(g);
         return -ENODEV;
+    }
+    for (unsigned i = 0; !GAMEPAD && i < RX_DEPTH; ++i) {
+        if (prepare(&rx[i], out)) {
+            unbind(g);
+            return -ENODEV;
+        }
     }
     features = feature_in;
     put(has_features, features != 0);
@@ -365,6 +398,17 @@ static int link_show(struct kobject *k, struct attribute *a, char *b) {
     memcpy(b, &id, sizeof id);
     return sizeof id;
 }
+/* Only report transfer progress to the dashboard. No report contents,
+ * credential details, or interpretation of the site's decision. */
+static int activity_show(struct kobject *k, struct attribute *a, char *b) {
+    (void)k;
+    (void)a;
+    if (!get(active))
+        return -ENODEV;
+    b[0] = '0' + get(activity);
+    b[1] = '\n';
+    return 2;
+}
 static int read_report(struct kobject *k, struct attribute *a, char *b) {
     (void)k;
     (void)a;
@@ -378,19 +422,33 @@ static int read_report(struct kobject *k, struct attribute *a, char *b) {
         put(tail, t + 1);
         return id == get(active) ? 16 : -ENODEV;
     }
-    if (get(rx.phase) == BUSY)
-        return 0;
-    int n = 0;
-    if (get(rx.phase) == FULL) {
-        memcpy(b, &id, sizeof id);
-        memcpy(b + sizeof id, rx.req->buf, REPORT);
-        n = sizeof id + REPORT;
+    /* USB requests complete in order. Recycle each slot only after copying
+     * it out. Discard short/error completions without skipping the next one. */
+    for (unsigned i = 0; i < RX_DEPTH; ++i) {
+        u32 next = get(rx_next);
+        struct channel *slot = &rx[next];
+        u32 phase = get(slot->phase);
+        if (phase == BUSY)
+            return 0;
+        if (phase == FULL) {
+            memcpy(b, &id, sizeof id);
+            memcpy(b + sizeof id, slot->req->buf, REPORT);
+        }
+        if (get(active) != id)
+            return -ENODEV;
+        if (queue(slot, REPORT) < 0) {
+            /* Keep the cursor on the unqueued slot for a retry. A report
+             * already read from the controller must still reach Vault. */
+            put(activity, FAILED);
+            return phase == FULL && id == get(active) ? (int)(sizeof id + REPORT) : -ENODEV;
+        }
+        if (get(active) != id)
+            return -ENODEV;
+        put(rx_next, (next + 1) % RX_DEPTH);
+        if (phase == FULL)
+            return sizeof id + REPORT;
     }
-    if (get(active) != id)
-        return -ENODEV;
-    if (queue(&rx, REPORT) < 0)
-        return -ENODEV;
-    return n;
+    return 0;
 }
 static int write_report(struct kobject *k, struct attribute *a, const char *b, usize n) {
     (void)k;
@@ -430,9 +488,12 @@ static int write_report(struct kobject *k, struct attribute *a, const char *b, u
     if (id != get(active))
         return -ENODEV;
     int rc = queue(&tx, GAMEPAD ? 15 : REPORT);
+    if (rc < 0)
+        put(activity, FAILED);
     return rc < 0 ? rc : (int)n;
 }
 static struct attribute session = {"session", 0400, link_show, 0};
+static struct attribute progress = {"activity", 0400, activity_show, 0};
 static struct attribute packet = {"packet", GAMEPAD ? 0200 : 0600, GAMEPAD ? 0 : read_report,
                                   write_report};
 static struct driver fido = {
@@ -460,9 +521,14 @@ int init_module(void) {
         goto drop;
     if (sysfs_create_file(folder, &packet))
         goto drop_session;
+    if (!GAMEPAD && sysfs_create_file(folder, &progress))
+        goto drop_packet;
     rc = controller->ops->pullup(controller, 1);
     if (!rc)
         return 0;
+    if (!GAMEPAD)
+        sysfs_remove_file(folder, &progress);
+drop_packet:
     sysfs_remove_file(folder, &packet);
 drop_session:
     sysfs_remove_file(folder, &session);
@@ -473,6 +539,8 @@ unregister:
     return rc;
 }
 void cleanup_module(void) {
+    if (!GAMEPAD)
+        sysfs_remove_file(folder, &progress);
     sysfs_remove_file(folder, &packet);
     sysfs_remove_file(folder, &session);
     kobject_put(folder);

@@ -22,6 +22,18 @@ pub struct UsbUi {
     pad:Gamepad,last_poll:Option<Instant>,last_report:Option<Instant>,
     last_error:String,prompted:String,await_release:bool,confirm_card:bool,
     pc_available:bool,vault_start:Option<Instant>,vault_error:String,
+    vault_activity:Option<&'static str>,
+}
+// SET_CONFIGURATION alone doesn't mean a browser has reached the key.
+// Keep the existing caption for drivers without the activity attribute.
+fn vault_activity(value:&str)->Option<&'static str> {
+    match value {
+        "0"=>Some("USB connected. Waiting for a request"),
+        "1"=>Some("USB request received"),
+        "2"=>Some("USB key responding"),
+        "3"=>Some("USB transfer failed. Reconnect the cable"),
+        _=>None,
+    }
 }
 fn atomic(path:&str,bytes:&[u8])->io::Result<()> {
     let tmp=format!("{path}.dashboard-{}",std::process::id());
@@ -37,7 +49,7 @@ impl UsbUi {
     pub fn new()->Self{Self{available:false,debug_available:false,pad_available:false,mode:"standard".into(),token:String::new(),selected:None,
         protocol:if super::J13 {GamepadProtocol::Hid} else {GamepadProtocol::default()},pressed:None,settings:false,pad:Gamepad::new(),last_poll:None,last_report:None,
         last_error:String::new(),prompted:String::new(),await_release:true,confirm_card:false,
-        pc_available:!super::J13,vault_start:None,vault_error:String::new()}}
+        pc_available:!super::J13,vault_start:None,vault_error:String::new(),vault_activity:None}}
     // Only an explicit launch should take over USB. The native app also
     // runs in the background for enrollment and subsequent touch prompts.
     pub fn open_vault(&mut self,now:Instant) {
@@ -59,7 +71,8 @@ impl UsbUi {
         true
     }
     pub fn vault_status(&self)->Option<&str> {
-        if !super::J13 || self.mode=="vault" {return None;}
+        if !super::J13 {return None;}
+        if self.mode=="vault" {return self.vault_activity;}
         if self.vault_start.is_some() {return Some("Starting USB key");}
         if !self.available || self.token.is_empty() {return Some("USB service unavailable");}
         if !self.vault_error.is_empty() {return Some(&self.vault_error);}
@@ -121,6 +134,13 @@ impl UsbUi {
         let mode=state.unwrap_or_else(|_|"standard".into());
         let mode=if mode=="pc" && !pc {"charge".into()}
             else if super::J13&&matches!(mode.as_str(),"vault"|"error")||matches!(mode.as_str(),"standard"|"charge"|"pc"|"gip"|"hid"|"debug"){mode}else{"standard".into()};
+        let activity=if super::J13 && mode=="vault" {
+            bounded_text("/sys/kernel/j13_fido/activity",4).ok().as_deref().and_then(vault_activity)
+        } else {None};
+        if self.vault_activity!=activity {
+            self.vault_activity=activity;
+            change.changed=true;
+        }
         let was_connected=!self.token.is_empty();
         if token!=self.token {
             self.confirm_card=false;self.token=token;self.selected=None;self.pressed=None;self.await_release=true;
@@ -284,6 +304,14 @@ mod tests{
         assert_eq!(ui.vault_status(),Some("j13_fido: No such device"));
         ui.mode="vault".into();
         assert!(ui.vault_status().is_none());
+        for (value,caption) in [("0","USB connected. Waiting for a request"),("1","USB request received"),
+                                ("2","USB key responding"),("3","USB transfer failed. Reconnect the cable")] {
+            ui.vault_activity=vault_activity(value);
+            assert_eq!(ui.vault_status(),Some(caption));
+        }
+        assert_eq!(vault_activity("unknown"),None);
+        ui.mode="charge".into();
+        assert_eq!(ui.vault_status(),Some("j13_fido: No such device"));
     }
     #[cfg(feature="joinet-j13")]
     #[test]
