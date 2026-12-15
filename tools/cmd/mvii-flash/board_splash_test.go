@@ -102,6 +102,28 @@ func (f *boardFixture) addSplash(t *testing.T) {
 	f.write(t)
 }
 
+func TestBoardOnlyBootAndSplashDoNotNeedApps(t *testing.T) {
+	for _, board := range []string{"j36-ultra", "alcatel-pixi7"} {
+		t.Run(board, func(t *testing.T) {
+			f := newBoardFixture(t, board)
+			delete(f.files, f.release.Images["apps"].Filename)
+			delete(f.release.Images, "apps")
+			if validateBoardRelease(f.release, board) == nil {
+				t.Fatal("an incomplete paired release was accepted")
+			}
+			f.release.Role = "board-only"
+			f.addSplash(t)
+			for _, action := range []string{"diamond", "splash"} {
+				o := f.options(action)
+				o.dryRun = true
+				if err := executeBoardCommand(context.Background(), f.root, o, strings.NewReader(""), io.Discard, boardServices{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestSplashDryRunCreatesNoBackupAndNeverEnumerates(t *testing.T) {
 	f := newBoardFixture(t, "alcatel-pixi7")
 	f.addSplash(t)

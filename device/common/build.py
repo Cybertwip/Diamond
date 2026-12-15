@@ -205,7 +205,7 @@ def parse_args(argv=None):
         validate_board_architecture(args.target, args.architecture)
     except ValueError as exc:
         parser.error(str(exc))
-    if args.target == "j36-ultra" and os.environ.get("J36_APPS_IMAGE_MODE", "compact") not in ("compact", "legacy"):
+    if args.target == "j36-ultra" and not args.board_only and os.environ.get("J36_APPS_IMAGE_MODE", "compact") not in ("compact", "legacy"):
         parser.error("J36_APPS_IMAGE_MODE must be compact or legacy")
     if args.panel not in ("preferred", "hx8279a", "txd-boe"):
         parser.error("ALCATEL_PANEL must be preferred, hx8279a or txd-boe")
@@ -696,11 +696,24 @@ def prepare_alcatel_runtime(args):
     run(command, cwd=REPO)
 
 
-def source_archive(path, args, ota=None):
+def vm_clients(args):
+    """Use the same client list for host compilation, transfer and worker paths."""
+    if args.target == "kernel-refresh" or getattr(args, "kernel_only", False):
+        return {}
+    clients = {"DIAMOND_VAULT_CLIENT": "diamond-vault"} if args.target in BOARDS else {}
+    if not getattr(args, "board_only", False):
+        clients.update(DIAMOND_OTA_CLIENT="diamond-ota", DIAMOND_NEOGEO_CLIENT="neogeo")
+    return clients
+
+
+def source_archive(path, args, client_dir=None):
     selections = ([REPO / "device/common"] if args.target == "kernel-refresh" else
                   [REPO / "build-j36-ultra-dtb.sh", REPO / "device/common", REPO / "device/j36-ultra",
-                   REPO / "device/alcatel-9006w", REPO / "device/vault"])
-    if args.target != "kernel-refresh" and not getattr(args, "board_only", False):
+                   REPO / "device/alcatel-9006w"])
+    clients = vm_clients(args)
+    if "DIAMOND_VAULT_CLIENT" in clients:
+        selections.append(REPO / "device/vault")
+    if "DIAMOND_OTA_CLIENT" in clients:
         selections += [REPO / "apps/openxcloud", REPO / "apps/neogeo", REPO / "apps/books",
                    REPO / "apps" / BOX_TARGETS[getattr(args, "architecture", 32)].name, REPO / "apps/apk-starter",
                    REPO / "apps/android_translation_layer", REPO / "apps/art_standalone",
@@ -741,12 +754,9 @@ def source_archive(path, args, ota=None):
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
                 elif candidate.is_file() and not candidate.is_symlink() and candidate.suffix != ".pyc":
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
-        if ota is not None:
-            if args.target in BOARDS:
-                archive.add(ota.with_name("diamond-vault"), arcname="inputs/diamond-vault", recursive=False)
-            if not getattr(args, "board_only", False):
-                archive.add(ota, arcname="inputs/diamond-ota", recursive=False)
-                archive.add(ota.with_name("neogeo"), arcname="inputs/neogeo", recursive=False)
+        if client_dir is not None:
+            for name in clients.values():
+                archive.add(client_dir / name, arcname="inputs/" + name, recursive=False)
         if args.target == "alcatel-pixi7":
             for name, source in capture_files(args).items():
                 archive.add(source, arcname="inputs/" + name, recursive=False)
@@ -778,12 +788,9 @@ def vm_worker_command(args, remote, loader_id=None):
                  "DIAMOND_KERNEL_CCACHE"):
         if os.environ.get(name):
             command.append(name + "=" + os.environ[name])
-    if args.target != "kernel-refresh" and not getattr(args, "kernel_only", False):
-        if args.target in BOARDS:
-            command.append("DIAMOND_VAULT_CLIENT=" + remote + "/inputs/diamond-vault")
-        if not getattr(args, "board_only", False):
-            command.append("DIAMOND_OTA_CLIENT=" + remote + "/inputs/diamond-ota")
-            command.append("DIAMOND_NEOGEO_CLIENT=" + remote + "/inputs/neogeo")
+    clients = vm_clients(args)
+    for variable, name in clients.items():
+        command.append(f"{variable}={remote}/inputs/{name}")
     if args.target == "apps":
         arch = kernel_architecture(args.architecture)
         return command + ["DIAMOND_WIN32=" + win32_setting(),
@@ -796,7 +803,7 @@ def vm_worker_command(args, remote, loader_id=None):
                           "--worker", "--stage", VM_ROOT + "/boards/arm/joinet-j13",
                           "--output", remote + "/export",
                           "--cache", VM_ROOT + "/shared-build-cache/arm", "--jobs", str(args.jobs)]
-    if args.target in BOARDS and not getattr(args, "kernel_only", False) and not getattr(args, "board_only", False):
+    if "DIAMOND_OTA_CLIENT" in clients:
         # Normalize before crossing the host/VM boundary; a stale VM-local
         # default cannot override the caller's explicit 0.
         command.append("DIAMOND_WIN32=" + win32_setting())
@@ -874,21 +881,19 @@ def mac_build(args, destination, loader_id=None):
     try:
         with tempfile.TemporaryDirectory(prefix="vm-transfer-", dir=args.stage) as temporary:
             local = Path(temporary)
-            ota = None
-            if args.target != "kernel-refresh" and not getattr(args, "kernel_only", False):
-                # Only cross-compile the clients needed by this worker.
-                if args.target in BOARDS:
-                    run([sys.executable, REPO / "device/vault/build.py", local / "diamond-vault", getattr(args, "go", "go")])
-                ota = local / "diamond-ota"
-                if not getattr(args, "board_only", False):
-                    run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
-                         "-ldflags=-s -w", "-o", ota, "."], cwd=REPO / "device/common/ota-client",
-                        env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0"})
-                    run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
-                         "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo",
-                        env={**os.environ, "GOOS": "linux", "GOARCH": "arm64" if args.architecture == 64 else "arm",
-                             "GOARM": "7", "CGO_ENABLED": "0"})
-            source_archive(local / "input.tar.gz", args, ota)
+            clients = vm_clients(args)
+            go = getattr(args, "go", "go")
+            if "DIAMOND_VAULT_CLIENT" in clients:
+                run([sys.executable, REPO / "device/vault/build.py", local / "diamond-vault", go])
+            if "DIAMOND_OTA_CLIENT" in clients:
+                run([go, "build", "-buildvcs=false", "-trimpath",
+                     "-ldflags=-s -w", "-o", local / "diamond-ota", "."], cwd=REPO / "device/common/ota-client",
+                    env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0"})
+                run([go, "build", "-buildvcs=false", "-trimpath",
+                     "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo",
+                    env={**os.environ, "GOOS": "linux", "GOARCH": "arm64" if args.architecture == 64 else "arm",
+                         "GOARM": "7", "CGO_ENABLED": "0"})
+            source_archive(local / "input.tar.gz", args, local)
             run(["multipass", "transfer", local / "input.tar.gz", args.vm + ":" + remote_input])
             run(["multipass", "exec", args.vm, "--", "mkdir", "-p", remote])
             run(["multipass", "exec", args.vm, "--", "flock", "--exclusive", "--no-fork", remote,

@@ -302,6 +302,43 @@ class CommonBuildTests(unittest.TestCase):
         with patch.object(build.os, "cpu_count", return_value=None):
             self.assertEqual(build.default_jobs("j36-ultra"), 1)
 
+    def test_board_workers_export_firmware_without_apps_or_verity(self):
+        for board in build.BOARDS:
+            with self.subTest(board=board):
+                args = self.args(board, "--worker", "--board-only")
+                self.capture(args)
+                destination = args.stage / "export"
+                destination.mkdir(parents=True)
+                report = self.report(args)
+
+                def compile_board(command, **kwargs):
+                    self.assertIn("--board-only", command)
+                    if board == "j36-ultra":
+                        artifacts = args.stage / "artifacts"
+                        artifacts.mkdir()
+                        for name in build.J36_KERNEL_FILES + build.J36_BOARD_FILES:
+                            (artifacts / name).write_bytes(name.encode())
+                        build.write_checksums(artifacts)
+                    else:
+                        self.alcatel_products(args, destination, report)
+                        for name in ("diamond-apps.img", "apps-runtime.conf", "apps-build.json"):
+                            (destination / name).unlink()
+                        path = destination / (args.output_name + ".json")
+                        metadata = json.loads(path.read_text())
+                        metadata["runtime"] = {"kind": "diamond", "apps_mount_config_sha256": None}
+                        path.write_text(json.dumps(metadata))
+                        build.write_checksums(destination)
+
+                with patch.object(build.kernel_source, "prepare", return_value=report), \
+                     patch.object(build, "ensure_veritysetup") as verity, \
+                     patch.object(build, "run", side_effect=compile_board) as run:
+                    build.linux_build(args, destination)
+                run.assert_called_once()
+                verity.assert_not_called()
+                build.verify_checksums(destination)
+                self.assertTrue((destination / "boot.img").is_file())
+                self.assertFalse(any("apps" in path.name for path in destination.iterdir()))
+
     def test_linux_dispatch_uses_prepared_source_and_keeps_board_hooks_separate(self):
         records = []
         prepares = []
@@ -493,7 +530,7 @@ class CommonBuildTests(unittest.TestCase):
 
         with patch.object(build.platform, "machine", return_value="x86_64"), patch.object(build.shutil, "which", return_value="/mock/multipass"), \
              patch.object(build.multipass_host, "ensure_vm") as startup, \
-             patch.object(build, "source_archive", side_effect=lambda path, unused, ota: path.write_bytes(b"source archive")), \
+             patch.object(build, "source_archive", side_effect=lambda path, unused, client_dir: path.write_bytes(b"source archive")), \
              patch.object(build.subprocess, "run", side_effect=fake_process):
             for count in range(2):
                 destination = self.root / ("host result " + str(count))
@@ -658,13 +695,55 @@ class CommonBuildTests(unittest.TestCase):
         compile_board.assert_not_called()
         publish.assert_not_called()
 
+    def test_make_boards_and_apps_are_independent(self):
+        def dry_run(*args):
+            return subprocess.check_output(
+                ["make", "-f", str(REPO / "Makefile"), "-n", "-j16", *args],
+                cwd=self.repo, text=True)
+
+        for board in (*build.BOARDS, "joinet-j13"):
+            with self.subTest(board=board):
+                commands = dry_run(board)
+                self.assertNotIn("tablet_apps.py", commands)
+                self.assertNotIn("build-apps.py", commands)
+                self.assertNotIn("--apps ", commands)
+                paired = dry_run(board, "WITH_APPS=1")
+                if board in build.BOARDS:
+                    self.assertIn("--board-only", commands)
+                    self.assertNotIn("--board-only", paired)
+                else:
+                    self.assertIn("build-apps.py", paired)
+                    self.assertIn("--apps ", paired)
+        apps = dry_run("apps")
+        self.assertIn("device/common/tablet_apps.py", apps)
+        self.assertNotIn("build-device.sh", apps)
+        self.assertNotIn("build-initramfs.py", apps)
+
+    def test_board_only_worker_gets_vault_without_the_apps_sources_or_clients(self):
+        (self.repo / "apps/neogeo").mkdir(parents=True)
+        (self.repo / "apps/neogeo/unused").touch()
+        (self.root / "diamond-vault").write_bytes(b"vault")
+        payload = self.root / "source.tar.gz"
+        for board in build.BOARDS:
+            args = self.args(board, "--board-only")
+            command = build.vm_worker_command(args, "/remote")
+            self.assertIn("--board-only", command)
+            self.assertEqual([s for s in command if "_CLIENT=" in s],
+                             ["DIAMOND_VAULT_CLIENT=/remote/inputs/diamond-vault"])
+            with patch.object(build, "capture_files", return_value={}):
+                build.source_archive(payload, args, self.root)
+            with tarfile.open(payload) as archive:
+                self.assertEqual(archive.extractfile("inputs/diamond-vault").read(), b"vault")
+                self.assertFalse(any(name.startswith("Diamond/apps/") for name in archive.getnames()))
+
     def test_vm_board_cache_miss_has_both_prebuilt_clients(self):
         from types import SimpleNamespace
         ota = self.root / "diamond-ota"
         ota.write_bytes(b"updater")
+        (self.root / "diamond-vault").write_bytes(b"vault")
         (self.root / "neogeo").write_bytes(b"store")
         payload = self.root / "source.tar.gz"
-        build.source_archive(payload, self.args("j36-ultra"), ota)
+        build.source_archive(payload, self.args("j36-ultra"), self.root)
         with tarfile.open(payload) as archive:
             self.assertEqual(archive.extractfile("inputs/diamond-ota").read(), b"updater")
             self.assertEqual(archive.extractfile("inputs/neogeo").read(), b"store")

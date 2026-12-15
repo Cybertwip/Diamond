@@ -85,6 +85,35 @@ class ReleasePublicationTests(unittest.TestCase):
         build.write_checksums(staged)
         return args, staged
 
+    def test_board_only_publication_leaves_separate_apps_untouched(self):
+        for board in build.BOARDS:
+            with self.subTest(board=board):
+                args, staged = self.fixture(board)
+                args.board_only = True
+                for name in ("diamond-apps.img", "apps-image.json", "apps-build.json", "apps-runtime.conf", "update.ctw"):
+                    (staged / name).unlink(missing_ok=True)
+                if board == "alcatel-pixi7":
+                    (staged / "boot.img.json").write_text('{"runtime":{"apps_mount_config_sha256":null}}')
+                (staged / "ctw-version.txt").write_text("42\n")
+                build.write_checksums(staged)
+                shared = args.package_dir.parent / "apps.img"
+                shared.parent.mkdir(parents=True, exist_ok=True)
+                shared.write_bytes(b"independent release")
+                with patch.object(build.update_package, "signing_enabled", return_value=True), \
+                     patch.object(build.update_package, "sign_boot") as sign_boot, \
+                     patch.object(build.update_package, "sign_apps") as sign_apps:
+                    build.publish_release(args, staged)
+                sign_boot.assert_called_once()
+                self.assertEqual(sign_boot.call_args.args[1:], (32, board))
+                sign_apps.assert_not_called()
+                manifest = json.loads((args.package_dir / "release.json").read_text())
+                self.assertEqual(manifest["role"], "board-only")
+                self.assertIn("diamond", manifest["images"])
+                self.assertNotIn("apps", manifest["images"])
+                self.assertEqual(shared.read_bytes(), b"independent release")
+                self.assertFalse((shared.parent / ".apps.lock").exists())
+                build.verify_checksums(args.package_dir)
+
     def test_both_boards_publish_clean_portable_packages_and_hash_bound_reports(self):
         for board in build.BOARDS:
             with self.subTest(board=board):

@@ -59,15 +59,18 @@ Run `make tools` for the current host or select `PLATFORM=macos`, `PLATFORM=wind
 
 ```sh
 make tools
-make j36-ultra      # J36 Ultra
+make j36-ultra -j16      # J36 Ultra
 # or
-make alcatel-pixi7  # Pixi 7 / 9006W
+make alcatel-pixi7 -j16  # Pixi 7 / 9006W
 # or
 make joinet-j13 -j16  # Joinet J13 / ARM32
 ```
 
-The default ARM32 packages are in `build/package/arm/<board>/` and share `build/package/arm/apps.img`.
-To build just the shared apps image, run `make apps -j16` or `make apps ARCHITECTURE=64 -j16`.
+Board targets build firmware in `build/package/arm/<board>/` independently of the apps image.
+Run `make apps -j16` to build `build/package/arm/apps.img` independently of firmware.
+Use `make apps ARCHITECTURE=64 -j16` for ARM64.
+For an apps-enabled Pixi or Joinet installation, build the matching pair with
+`make alcatel-pixi7 WITH_APPS=1 -j16` or `make joinet-j13 WITH_APPS=1 -j16`.
 See [Diamond updates](docs/updates.md) for signed SD, USB and Wi-Fi updates and the monthly release process.
 For the [experimental Pixi 7 ARM64 profile](docs/build-and-flash.md#experimental-pixi-7-arm64-build),
 use `make alcatel-pixi7 ARCHITECTURE=64 -j12`. Bootloader support is unverified.

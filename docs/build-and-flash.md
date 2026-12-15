@@ -10,8 +10,15 @@ Choose the exact board. Back up your data, charge to at least 50% and use a USB 
 
 Build firmware on Linux or on macOS with Multipass. Alternatively, download matching [nightly artifacts](nightly-firmware.md) for your board and architecture.
 
-Board files live in `build/package/arm/<board>/`. All three ARM32 builds share
-`build/package/arm/apps.img`. The experimental Pixi build with `ARCHITECTURE=64`
+Board targets publish firmware to `build/package/arm/<board>/` without building,
+reading or replacing `build/package/arm/apps.img`. Run `make apps -j16` separately
+to publish that image without rebuilding any board.
+
+The default Pixi and Joinet firmware runs the embedded dashboard. To mount apps
+on those boards, add `WITH_APPS=1` to the board build command for a boot image
+bound to the matching apps image. Building apps later leaves that binding unchanged.
+J36 can discover an existing compatible apps volume independently.
+The experimental Pixi build with `ARCHITECTURE=64`
 uses `build/package/arm64/alcatel-pixi7/` and `build/package/arm64/apps.img`.
 The flasher accepts ARM32 packages only. Run `make apps -j16` and `make tools`
 to flash apps independently. Keep the apps checksum or signed index beside
@@ -49,7 +56,8 @@ override is unavailable for the expanded layout.
 The embedded dashboard can run from boot alone. For incremental updates after the initial installation,
 see [Diamond updates](updates.md).
 
-1. Set `board` once and check the package offline.
+1. Set `board` once and check the package offline. Skip both `apps` commands
+   below for a board-only installation.
 
    ```sh
    board=alcatel-pixi7   # or j36-ultra

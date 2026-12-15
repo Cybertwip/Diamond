@@ -402,9 +402,9 @@ def publish_pair(package, reports, package_destination, reports_destination, wor
         sources.insert(0, (reports, reports_destination))
     shared = None
     guard = nullcontext()
+    manifest = json_file(package / "release.json")
     if shared_image is not None:
         from build_cache import lock
-        manifest = json_file(package / "release.json")
         arch = manifest.get("kernel_arch", manifest["architecture"])
         destination = apps_path(package_destination, manifest["board"], arch)
         record = manifest["images"]["apps"]
@@ -417,15 +417,16 @@ def publish_pair(package, reports, package_destination, reports_destination, wor
         # Signing belongs on the publishing host. Never send the signing key
         # to a VM, a board builder, or an application chroot.
         sign = False
-        if shared and (package / "ctw-version.txt").is_file() and not (package / "update.ctw").exists():
+        if ((shared or manifest.get("role") == "board-only") and
+                (package / "ctw-version.txt").is_file() and not (package / "update.ctw").exists()):
             import update_package
             sign = update_package.signing_enabled()
             if sign:
-                bits = 64 if arch == "arm64" else 32
+                bits = 64 if manifest.get("kernel_arch", manifest["architecture"]) == "arm64" else 32
                 update_package.sign_boot(package, bits, manifest["board"])
                 write_checksums(package)
         _publish(sources, shared, verify_checksums)
-        if sign:
+        if sign and shared:
             update_package.sign_apps(destination, bits)
     print(f"Published images: {package_destination}", flush=True)
     if reports is not None:

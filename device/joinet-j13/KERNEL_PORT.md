@@ -34,7 +34,7 @@ the same Linux worker or macOS Multipass VM as the Pixi 7. The first build
 downloads uncached tools and packages.
 
 The board files are published in `build/package/arm/joinet-j13/`.
-The Pixi 7 and J13 share `build/package/arm/apps.img`.
+The optional apps-enabled build shares `build/package/arm/apps.img` with the Pixi 7.
 Build receipts and the standalone ramdisk live under
 `build/reports/arm/joinet-j13/`. Only a successful package build replaces
 the previous package.
@@ -46,9 +46,11 @@ the previous package.
 | `splash.img` | Shared 1024 × 600 art rotated 180° for the dashboard's starting position. The J13 `/misc/boot_pic.bin` layout uses a 32-byte header, RGBA pixels, sector padding and an additive checksum. |
 | `release.json`, `SHA256SUMS`, `firmware-version.txt` | File destinations, integrity hashes, hardware verification status and version |
 
-Use `make joinet-j13 J13_APPS=0` to publish a smaller boot and splash
-package with no NAND drivers or apps dependency. It replaces the entire
-previous package so an old apps image cannot be paired with the new boot.
+By default `make joinet-j13 -j16` publishes boot and splash without NAND
+drivers or an apps dependency. Use `make joinet-j13 WITH_APPS=1 -j16`
+to include the NAND drivers and pin the matching apps image in the ramdisk.
+The older `J13_APPS=1` option still works. Running `make apps -j16`
+independently leaves the boot package unchanged.
 
 Use `make joinet-j13 J13_STOCK=` to build a standalone ramdisk for an
 appropriate BSP with drivers built in. Use `make joinet-j13-boot` to build

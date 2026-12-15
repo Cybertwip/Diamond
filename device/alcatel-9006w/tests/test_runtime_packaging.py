@@ -182,6 +182,20 @@ class RuntimePackagingTests(unittest.TestCase):
             self.assertEqual(packager.require_static_arm(entries["sbin/diamond-target"]), "arm")
             self.assertEqual(entries["etc/diamond-apps.conf"], config.read_bytes())
 
+    def test_board_only_keeps_storage_without_an_apps_supervisor(self):
+        dashboard = self.path / "dashboard"
+        dashboard.write_bytes(elf())
+        profile = self.path / "storage.conf"
+        profile.write_bytes(b"storage=fixture\n")
+        self.busybox.write_bytes(elf() + b"\0" + b"\0".join(
+            x.encode() for x in packager.STORAGE_APPLETS) + b"\0")
+        entries = {name: data for name, data, mode in packager.archive_entries(
+            self.busybox, None, None, self.helper, dashboard, "configfs", storage_profile=profile)}
+        self.assertIn("sbin/diamond-storage", entries)
+        self.assertEqual(entries["etc/diamond/storage-profile.conf"], profile.read_bytes())
+        self.assertNotIn("etc/diamond-apps.conf", entries)
+        self.assertNotIn("etc/diamond-application-runtime", entries)
+
     def test_diamond_archive_contains_real_dashboard_supervisor_and_font_notices(self):
         dashboard = self.path / "dashboard"
         dashboard.write_bytes(elf() + b"compiled-dashboard-marker")

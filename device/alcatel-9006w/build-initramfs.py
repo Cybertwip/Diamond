@@ -31,6 +31,8 @@ APPS_APPLETS = ("awk", "blkid", "cat", "cmp", "find", "grep", "mkdir", "mktemp",
                 "mount", "ln", "readlink", "rm", "sha256sum", "sh", "sleep", "sort",
                 "stat", "test", "umount")
 FULL_RUNTIME_APPLETS = ("timeout", "dd", "tr", "id", "pidof", "chmod", "chown", "sync", "cp", "usleep")
+STORAGE_APPLETS = ("awk", "blkid", "cat", "chmod", "chown", "dd", "grep", "id", "mkdir",
+                   "mount", "rm", "sha256sum", "stat", "sync", "test", "timeout", "tr", "umount")
 
 
 def require_apps_applets(binary: bytes) -> None:
@@ -193,7 +195,12 @@ def archive_entries(busybox: Path, modules: Path | None, firmware: Path | None,
         entries["etc/diamond-apps.conf"] = config_data, stat.S_IFREG | 0o644
         entries["sbin/diamond-apps-mount"] = mount_script, stat.S_IFREG | 0o755
     if storage_profile is not None or application_supervisor is not None:
-        require_full_runtime_applets(binary)
+        if application_supervisor is not None:
+            require_full_runtime_applets(binary)
+        else:
+            missing = [name for name in STORAGE_APPLETS if b"\0" + name.encode() + b"\0" not in binary]
+            if missing:
+                raise ValueError("BusyBox lacks required storage applets: " + ", ".join(missing))
         if dashboard is None or helper_binary is None or arch != "arm" or usb_stack != "configfs":
             raise ValueError("Persistent storage requires the mainline ARM32 Diamond runtime")
         profiles = [("storage-profile.conf", storage_profile)]
