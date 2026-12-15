@@ -2,7 +2,7 @@
 #pragma once
 #include "api.h"
 #include <string.h>
-enum key { NONE, ACCEPT, BACK, DEL, SHIFT, UP, DOWN, LEFT, RIGHT, POWER };
+enum key { NONE, ACCEPT, BACK, DEL, SHIFT, UP, DOWN, LEFT, RIGHT, POWER, MENU, SELECT_LINK, SINGLE };
 enum status { OFFLINE, BUSY, SCANNED, JOINING, ONLINE, FAILED, UNAVAILABLE, WAIT_POWER };
 struct profile { char ssid[33]; uint8_t secure, pmk[32]; };
 enum transport { LINK_AUTO, LINK_USB, LINK_WIFI };
@@ -28,4 +28,5 @@ void wifi_off(void);
 void wifi_poll(void);
 void network_poll(int active);
 int network_ready(void);
+int network_joined(void);
 #endif

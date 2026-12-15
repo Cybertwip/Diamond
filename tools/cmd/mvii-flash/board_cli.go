@@ -55,7 +55,12 @@ type boardOptions struct {
 	noPreRead, deviceDigest                      bool
 }
 
-type boardMTKDevice struct{ ID, Description string }
+const j36BROMProduct = 0x0003
+
+type boardMTKDevice struct {
+	ID, Description string
+	Product         uint16
+}
 
 type boardImageRecord struct {
 	Filename          string `json:"filename"`
@@ -587,8 +592,9 @@ func listLinuxBoardMTKDevices(sysRoot, devRoot string) ([]boardMTKDevice, error)
 			}
 			product, _ := os.ReadFile(filepath.Join(dir, "idProduct"))
 			vid, pid := strings.TrimSpace(string(vendor)), strings.TrimSpace(string(product))
-			if strings.EqualFold(vid, "0e8d") && !strings.EqualFold(pid, "4d56") {
-				result = append(result, boardMTKDevice{filepath.Join(devRoot, name), fmt.Sprintf("USB %s:%s", vid, pid)})
+			usbPID, parseErr := strconv.ParseUint(pid, 16, 16)
+			if parseErr == nil && strings.EqualFold(vid, "0e8d") && usbPID != 0x4d56 {
+				result = append(result, boardMTKDevice{filepath.Join(devRoot, name), fmt.Sprintf("USB %s:%s", vid, pid), uint16(usbPID)})
 			}
 			break
 		}

@@ -1904,7 +1904,11 @@ func feedDefaultMVIIBundleMTKSerial(cfg config) error {
 	} else {
 		fmt.Printf("Default MVII feed writes %s, then stops at flash complete.\n", written)
 	}
-	fmt.Println("MTK feed mode expects the J36 Ultra powered off or in BROM/preloader VCOM mode.")
+	if cfg.mtkSessionConnect != nil {
+		fmt.Println("J36 board writes wait for BROM (0e8d:0003). Preloader interfaces are ignored.")
+	} else {
+		fmt.Println("MTK feed mode expects the J36 Ultra powered off or in BROM/preloader VCOM mode.")
+	}
 
 	// The resident MVIIFlash payload can complete repeated START/DATA/FINISH
 	// transactions without disconnecting. Keep each transaction at or below the
@@ -2404,7 +2408,11 @@ func feedPayloadMTKSerial(cfg config, image string, imageInfo os.FileInfo) error
 			fmt.Println("Note: the default boot.img is an MVII bring-up image, not stock Android.")
 		}
 	}
-	fmt.Println("MTK feed mode expects the J36 Ultra powered off or in BROM/preloader VCOM mode.")
+	if cfg.mtkSessionConnect != nil {
+		fmt.Println("J36 board writes wait for BROM (0e8d:0003). Preloader interfaces are ignored.")
+	} else {
+		fmt.Println("MTK feed mode expects the J36 Ultra powered off or in BROM/preloader VCOM mode.")
+	}
 
 	// Bound each raw transaction to avoid long transfers on the MT6592 USB pipe.
 	// Keep the resident payload connected across successful transactions and

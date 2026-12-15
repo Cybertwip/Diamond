@@ -18,7 +18,10 @@ STRINGS = {
     'USB_ON':'USB CONNECTED', 'USB_OFF':'USB DISCONNECTED',
     'CHECK_USB':'CHECK USB ADAPTER',
     'SKIP_WIFI':'WI-FI DISABLED FOR THIS BOOT',
-    'INTERFACE':'INTERFACE', 'AUTO':'AUTO', 'USB':'USB',
+    'INTERFACE':'INTERFACE', 'AUTO':'AUTO', 'USB':'USB', 'BRIDGE':'USB BRIDGE',
+    'NOTICES':'NOTIFICATIONS', 'LAN_ON':'CONQUEST ONLINE', 'LAN_OFF':'CONQUEST OFFLINE',
+    'WIFI_ON':'WI-FI CONNECTED', 'WIFI_OFF':'WI-FI DISCONNECTED',
+    'READY':'RAM64 READY',
     'UNAVAILABLE':'WI-FI UNAVAILABLE', 'SCAN':'RESCAN', 'SCANNING':'SCANNING',
     'JOINING':'CONNECTING', 'JOINED':'CONNECTED', 'LOST':'DISCONNECTED',
     'EMPTY':'NO NETWORKS FOUND', 'PASS':'ENTER PASSWORD', 'ERROR':'CONNECTION FAILED',
@@ -35,6 +38,13 @@ def display_data(out):
     table['USB'] = ['USB'] * 9
     table['AUTO'] = ['AUTO'] * 9
     table['INTERFACE'] = ['INTERFACE','INTERFAZ','INTERFACE','INTERFACCIA','INTERFACE','VERBINDUNG','接続','연결','连接']
+    table['USB BRIDGE'] = ['USB BRIDGE','PUENTE USB','PONT USB','BRIDGE USB','PONTE USB','USB-BRÜCKE','USB ブリッジ','USB 브리지','USB 桥接']
+    table['NOTIFICATIONS'] = ['NOTIFICATIONS','NOTIFICACIONES','NOTIFICATIONS','NOTIFICHE','NOTIFICAÇÕES','MELDUNGEN','通知','알림','通知']
+    table['RAM64 READY'] = ['RAM64 READY','RAM64 LISTO','RAM64 PRÊT','RAM64 PRONTO','RAM64 PRONTO','RAM64 BEREIT','RAM64 起動','RAM64 준비','RAM64 就绪']
+    for name,status in [('CONQUEST ONLINE','CONNECTED'),('CONQUEST OFFLINE','DISCONNECTED'),
+                        ('WI-FI CONNECTED','CONNECTED'),('WI-FI DISCONNECTED','DISCONNECTED')]:
+        table[name]=[name.split()[0]+' '+s for s in table[status]]
+        table[name][0]=name
     font = (J36/'assets/ui/localized-glyphs.bin').read_bytes()
     glyphs = {struct.unpack_from('<I',font,i)[0]: font[i+4:i+36] for i in range(0,len(font),36)}
     lines = ['enum text { '+','.join('T_'+key for key in STRINGS)+' };']
@@ -54,7 +64,7 @@ def display_data(out):
 def build(out, board, flags, run, raw, reserved):
     lo,hi,_ = next(r for r in reserved if r[2]=='ramdisk')
     display_data(out)
-    sources = [SRC/'ui.c', SRC/'storage.c', SRC/'hardware.c']
+    sources = [SRC/'ui.c', SRC/'storage.c', SRC/'hardware.c', SRC/'strings.c']
     includes = [SRC, out, MVII/'flash']
     if board==1:
         radio = J36/'firmware/mediatek/mt6592'
@@ -79,10 +89,11 @@ def build(out, board, flags, run, raw, reserved):
         includes.append(ROOT/'device/alcatel-9006w/mainline')
     base = lo+512
     elf = out/'panel.elf'
-    run(*flags,'-Os','-mno-unaligned-access',f'-DBOARD={board}','-DMVII_J36_LK_JD9365',
+    run(*flags,'-Os','-mno-unaligned-access','-fno-tree-loop-distribute-patterns',
+        f'-DBOARD={board}','-DMVII_J36_LK_JD9365',
         '-DMVII_MT6592_WIFI_ENABLE_TRANSPORT=1',*[f'-I{p}' for p in includes],
         *sources,f'-Wl,--defsym,BASE={base},--defsym,LIMIT={hi}', '-T',SRC/'panel.ld',
-        '-lc','-lgcc','-o',elf)
+        '-lgcc','-o',elf)
     raw(elf)
     binary = (out/'panel.bin').read_bytes()
     tag = hashlib.sha256(binary).digest()[:16]

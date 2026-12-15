@@ -88,7 +88,7 @@ func TestBoardRebootOnlyRoutesWithoutImagePackageOrFlashPrompt(t *testing.T) {
 			reboots := 0
 			var privateProgrammer string
 			svc := boardServices{
-				listMTK: func() ([]boardMTKDevice, error) { return []boardMTKDevice{{"only", "MTK"}}, nil },
+				listMTK: func() ([]boardMTKDevice, error) { return []boardMTKDevice{{"only", "MTK", j36BROMProduct}}, nil },
 				listQDL: func(context.Context) ([]qdl.DeviceInfo, error) { return []qdl.DeviceInfo{{ID: "only"}}, nil },
 				rebootMTK: func(_ context.Context, d boardMTKDevice, _ io.Writer) error {
 					if d.ID != "only" {
@@ -199,7 +199,7 @@ func boardRebootWaitFixture(board string, list func() ([]string, error), reboot 
 			ids, err := list()
 			out := make([]boardMTKDevice, len(ids))
 			for i, id := range ids {
-				out[i] = boardMTKDevice{id, "MTK"}
+				out[i] = boardMTKDevice{id, "MTK", j36BROMProduct}
 			}
 			return out, err
 		},
@@ -302,7 +302,7 @@ func TestBoardRebootOnlyRejectsChangedIdentityAtSameAddress(t *testing.T) {
 			svc := boardServices{
 				listMTK: func() ([]boardMTKDevice, error) {
 					scans++
-					return []boardMTKDevice{{"same-address", fmt.Sprintf("descriptor-%d", scans)}}, nil
+					return []boardMTKDevice{{"same-address", fmt.Sprintf("descriptor-%d", scans), j36BROMProduct}}, nil
 				},
 				listQDL: func(context.Context) ([]qdl.DeviceInfo, error) {
 					scans++

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -444,11 +445,16 @@ func TestBoardConfirmationAndDeviceSelection(t *testing.T) {
 		t.Run(caseName, func(t *testing.T) {
 			f := newBoardFixture(t, "j36-ultra")
 			calls, writes := 0, 0
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 			svc := boardServices{listMTK: func() ([]boardMTKDevice, error) {
 				calls++
-				devices := []boardMTKDevice{{"/dev/ttyACM0", "USB 0e8d:0003"}}
+				devices := []boardMTKDevice{{"/dev/ttyACM0", "USB 0e8d:0003", j36BROMProduct}}
 				if caseName == "multiple" {
-					devices = append(devices, boardMTKDevice{"/dev/ttyACM1", "USB 0e8d:0003"})
+					if calls == 2 {
+						cancel()
+					}
+					devices = append(devices, boardMTKDevice{"/dev/ttyACM1", "USB 0e8d:0003", j36BROMProduct})
 				}
 				if caseName == "replace" && calls > 1 {
 					devices[0].Description = "different device"
@@ -480,7 +486,10 @@ func TestBoardConfirmationAndDeviceSelection(t *testing.T) {
 				input = "no\n"
 			}
 			var out bytes.Buffer
-			err := executeBoardCommand(context.Background(), f.root, f.options("diamond"), strings.NewReader(input), &out, svc)
+			err := executeBoardCommand(ctx, f.root, f.options("diamond"), strings.NewReader(input), &out, svc)
+			if caseName == "multiple" && (!errors.Is(err, context.Canceled) || calls != 2) {
+				t.Fatal("did not wait for a unique BROM device", calls, err)
+			}
 			if caseName == "cancel" && calls != 0 {
 				t.Fatal("enumerated before confirmation")
 			}
@@ -546,7 +555,9 @@ func TestBoardLinuxDiscoveryFiltersOtherVendorsAndConsole(t *testing.T) {
 }
 func TestBoardListDoesNotOpenDevices(t *testing.T) {
 	var out bytes.Buffer
-	svc := boardServices{listMTK: func() ([]boardMTKDevice, error) { return []boardMTKDevice{{"/dev/ttyACM0", "USB 0e8d:0003"}}, nil }, listQDL: func(context.Context) ([]qdl.DeviceInfo, error) {
+	svc := boardServices{listMTK: func() ([]boardMTKDevice, error) {
+		return []boardMTKDevice{{"/dev/ttyACM0", "USB 0e8d:0003", j36BROMProduct}}, nil
+	}, listQDL: func(context.Context) ([]qdl.DeviceInfo, error) {
 		return []qdl.DeviceInfo{{ID: "usb:020:008:0", VendorID: 0x05c6, ProductID: 0x9008}}, nil
 	}, writeMTK: func(config, string, os.FileInfo) error { t.Fatal("list write"); return nil }, writeQDL: func(context.Context, *boardFlashPlan, qdl.DeviceInfo, io.Writer) error {
 		t.Fatal("list write")

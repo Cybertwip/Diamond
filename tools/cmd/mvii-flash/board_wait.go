@@ -44,12 +44,28 @@ func printBoardWaiting(out io.Writer, board, selector string) {
 	}
 }
 
+// Device listing also serves diagnostic and reboot commands. Only the
+// board writer requires BROM. Filter the product before counting candidates.
+func boardBROM(devices []boardMTKDevice, selector string) (boardMTKDevice, int) {
+	var match boardMTKDevice
+	count := 0
+	for _, d := range devices {
+		if d.Product != j36BROMProduct || (selector != "" && selector != "auto" && d.ID != selector) {
+			continue
+		}
+		match = d
+		count++
+	}
+	return match, count
+}
+
 func waitBoardMTKSession(ctx context.Context, cfg config, payload mtkFeedPayloadImage, out io.Writer, svc boardServices) (*mtkSerialClient, mtkFeedHello, func(), error) {
 	fail := func(err error) (*mtkSerialClient, mtkFeedHello, func(), error) {
 		return nil, mtkFeedHello{}, func() {}, err
 	}
 	printBoardWaiting(out, "j36-ultra", cfg.device)
 	seen := map[string]boardMTKDevice{}
+	ambiguous := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return fail(err)
@@ -58,11 +74,12 @@ func waitBoardMTKSession(ctx context.Context, cfg config, payload mtkFeedPayload
 		if err != nil {
 			return fail(err)
 		}
-		device, err := selectBoardMTK(devices, cfg.device)
-		if err != nil && !errors.Is(err, errBoardDeviceAbsent) {
-			return fail(err)
+		device, count := boardBROM(devices, cfg.device)
+		if count > 1 && !ambiguous {
+			fmt.Fprintln(out, "Multiple J36 boards in BROM. Waiting for exactly one. Ctrl+C cancels.")
 		}
-		if err == nil {
+		ambiguous = count > 1
+		if count == 1 {
 			if previous, ok := seen[device.ID]; ok && previous != device {
 				return fail(errors.New("selected J36 USB identity changed; reconnect and confirm again"))
 			}
@@ -145,12 +162,9 @@ func connectBoardMTKSession(ctx context.Context, cfg config, payload mtkFeedPayl
 		if listErr != nil {
 			return fail(listErr)
 		}
-		current, selectErr := selectBoardMTK(devices, device.ID)
-		if errors.Is(selectErr, errBoardDeviceAbsent) {
+		current, count := boardBROM(devices, device.ID)
+		if count != 1 {
 			return fail(errBoardConnectAgain)
-		}
-		if selectErr != nil {
-			return fail(selectErr)
 		}
 		if current != device {
 			return fail(errors.New("selected J36 USB identity changed before opening"))
@@ -206,7 +220,9 @@ func connectBoardMTKSession(ctx context.Context, cfg config, payload mtkFeedPayl
 			return fail(err)
 		}
 		if err := client.requireBROMForMTKFeed(); err != nil {
-			return fail(err)
+			// Enumeration may have changed since the snapshot. No loader
+			// has been sent and no storage operations have been attempted.
+			return fail(fmt.Errorf("%w: %v", errBoardConnectAgain, err))
 		}
 	}
 	if err := ctx.Err(); err != nil {

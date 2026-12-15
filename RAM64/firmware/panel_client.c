@@ -47,6 +47,7 @@ void panel_begin(struct panel_client *p, struct worker *w, volatile uint8_t *fb)
     p->io.worker=w;
     p->io.service=service;
     p->io.cores=p->io.mib=p->io.configured=0;
+    p->io.redraw=1;
 #if BOARD==1
     p->io.compute=compute;
     p->io.power_blocked=0;

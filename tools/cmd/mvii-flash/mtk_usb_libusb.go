@@ -88,15 +88,15 @@ func openMTKUSBPort() (*mtkUSBPort, error) {
 // One open attempt pins the descriptor selected by discovery. Auto selection
 // can discover a new bus address only before a connected write session starts.
 func openMTKUSBPortSelected(selected string) (*mtkUSBPort, error) {
-	return openMTKUSBPortIdentity(selected, "")
+	return openMTKUSBPortIdentity(selected, "", false)
 }
 
 func openBoardMTKUSBPort(ctx context.Context, selected boardMTKDevice) (mtkPort, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, true, err
 	}
-	p, err := openMTKUSBPortIdentity(selected.ID, selected.Description)
-	if errors.Is(err, errMTKUSBNotFound) {
+	p, err := openMTKUSBPortIdentity(selected.ID, selected.Description, selected.Product == j36BROMProduct)
+	if errors.Is(err, errMTKUSBNotFound) || (selected.Product == j36BROMProduct && errors.Is(err, errMTKUSBMultiple)) {
 		return nil, true, fmt.Errorf("%w: %v", errBoardConnectAgain, err)
 	}
 	if err != nil {
@@ -106,7 +106,7 @@ func openBoardMTKUSBPort(ctx context.Context, selected boardMTKDevice) (mtkPort,
 	return p, true, nil
 }
 
-func openMTKUSBPortIdentity(selected, description string) (*mtkUSBPort, error) {
+func openMTKUSBPortIdentity(selected, description string, bromOnly bool) (*mtkUSBPort, error) {
 	if err := libusbInit(); err != nil {
 		return nil, err
 	}
@@ -125,7 +125,7 @@ func openMTKUSBPortIdentity(selected, description string) (*mtkUSBPort, error) {
 		if rc := C.libusb_get_device_descriptor(dev, &desc); rc != 0 {
 			continue
 		}
-		if uint16(desc.idVendor) != mtkUSBVendorID {
+		if uint16(desc.idVendor) != mtkUSBVendorID || (bromOnly && uint16(desc.idProduct) != j36BROMProduct) {
 			continue
 		}
 		// Never the live debug console, even though it is a 0x0e8d device and
@@ -203,6 +203,7 @@ func listBoardMTKUSBDevices() ([]boardMTKDevice, bool, error) {
 			continue
 		}
 		found = append(found, boardMTKDevice{
+			Product:     uint16(desc.idProduct),
 			ID:          fmt.Sprintf("usb:%03d:%03d", uint8(C.libusb_get_bus_number(dev)), uint8(C.libusb_get_device_address(dev))),
 			Description: fmt.Sprintf("MediaTek USB %04x:%04x", uint16(desc.idVendor), uint16(desc.idProduct)),
 		})
@@ -213,7 +214,7 @@ func listBoardMTKUSBDevices() ([]boardMTKDevice, bool, error) {
 // openMVIIDebugPort finds the MVII live debug console specifically, by VID:PID.
 //
 // It cannot share openMTKUSBPort's "first 0x0e8d device wins" rule, because in
-// practice both devices are 0x0e8d: 0x0e8d/0x2000-ish is the board sitting in
+// practice both devices are 0x0e8d: 0x0e8d/0x0003 is the J36 sitting in
 // BROM, and 0x0e8d/0x4d56 is the board booted and serving the console. Matching
 // on the PID is what makes "you are still in BROM" a clear diagnostic instead of
 // a confusing framing error.
@@ -254,7 +255,7 @@ func openMVIIDebugPort() (*mtkUSBPort, error) {
 		return nil, lastErr
 	}
 	if sawBROM {
-		// Reporting the observed PID matters: 0x0e8d/0x2000 is the BROM, and a
+		// Reporting the observed PID matters: 0x0e8d/0x0003 is the J36 BROM, and a
 		// board that has *just been flashed* is sitting in the resident
 		// MVIIFlash payload on that same PID, which looks identical here but
 		// needs a completely different response from the operator. Naming the

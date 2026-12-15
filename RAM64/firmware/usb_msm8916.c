@@ -300,6 +300,9 @@ static int poll_bus(struct worker *w, struct pixi_park *park
                     // SET_CONFIGURATION status has completed. Bulk DMA can
                     // hold one packet, but no frame is consumed until ready.
                     pixi_park_end(park);
+#ifdef RAM64_PANEL
+                    panel->io.redraw=1;
+#endif
                     w->display_addr=(uintptr_t)park->frame;
                     if (usb_activate(&u)!=1) return -1;
                 }
@@ -340,12 +343,16 @@ void usb_device(struct worker *w) {
         delay(20000);
     }
     // A controller error must never become a charger-only compute boot.
-    while (!w->words) {
+    for (;;) {
 #ifdef RAM64_PANEL
         unsigned controls=panel_poll(&panel,0);
-        if (controls&RESTORE) pixi_park_screen(park.frame,park.status,1);
+        if (controls&RESTORE) {
+            if (w->words) pixi_restore(park.frame);
+            else pixi_park_screen(park.frame,park.status,1);
+        }
         if (controls&SHOWING) continue;
 #endif
-        pixi_park_poll(&park);
+        if (!w->words) pixi_park_poll(&park);
+        else asm volatile("yield");
     }
 }

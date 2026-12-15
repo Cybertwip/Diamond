@@ -8,7 +8,7 @@ struct controls {
     void *worker;
     void (*service)(void *);
     void (*compute)(void *, unsigned, unsigned, unsigned, unsigned, const float *, const float *, float *);
-    unsigned cores, mib, configured;
+    unsigned cores, mib, configured, redraw;
 #if BOARD==1
     unsigned power_blocked;
 #endif

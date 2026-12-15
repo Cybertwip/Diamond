@@ -290,6 +290,7 @@ void usb_device(struct worker *w) {
         }
         if (!w->words && wireless) {
             if (usb_start_worker(w)) { j36_step(10); return; }
+            panel.io.redraw=1;
             shown=~0u;
         }
         if (controls&RESTORE) {
@@ -300,6 +301,10 @@ void usb_device(struct worker *w) {
 #endif
         if (!w->words && u.configured) {
             if (usb_activate(&u) < 0) { j36_step(10); return; }
+#ifdef RAM64_PANEL
+            // Worker startup latches the diamond over any visible menu.
+            panel.io.redraw=1;
+#endif
             shown = 4;
         }
         // Handle EP0 immediately, but leave bulk OUT in the FIFO until

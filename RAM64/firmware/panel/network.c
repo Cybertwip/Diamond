@@ -94,6 +94,9 @@ static void announcement(void *arg,struct udp_pcb *pcb,struct pbuf *p,const ip_a
     if (tcp_connect(peer,&ip,port,connected)!=ERR_OK) drop();
 }
 int network_ready(void) { return active && dhcp_supplied_address(&nic); }
+int network_joined(void) {
+    return peer && peer->state==ESTABLISHED && ws_greeted();
+}
 void network_poll(int enable) {
     if (!enable) {
         if (!active) return;

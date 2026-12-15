@@ -1,27 +1,42 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "panel.h"
+#include "buttons.h"
 #define REG(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
 #if BOARD==1
 #include "mt6592_board_j36.h"
 #include "mt6592_pwrap.h"
 #include "mt6592_wifi_platform.h"
 int lk_splash_keys_init(void);
-unsigned lk_splash_face_button(void);
 int lk_power_off_until_wake(void);
 void lk_reset_after_power_off(int);
-static int keypad;
-void hw_init(void) { keypad=lk_splash_keys_init(); }
+static const unsigned pads[]={MT6592_J36_KEY_DPAD_UP_GPIO,MT6592_J36_KEY_DPAD_DOWN_GPIO,
+                              MT6592_J36_KEY_DPAD_LEFT_GPIO,MT6592_J36_KEY_DPAD_RIGHT_GPIO};
+static struct j36_buttons buttons;
+static unsigned keypad, inputs;
+void hw_init(void) {
+    keypad=lk_splash_keys_init();
+    // Same input pull-ups as Diamond. Leave the pad mux alone, never
+    // drive the switches, and support Vol +/- alongside the D-pad.
+    for (unsigned i=0;i<4;i++) {
+        unsigned pin=pads[i], bit=1u<<(pin%16);
+        if ((REG(0x10005600u+pin/5*16)>>((pin%5)*3))&7) continue;
+        unsigned bank=0x10005000u+pin/16*16;
+        REG(bank+8)=bit;
+        REG(bank+0x204)=bit;
+        REG(bank+0x104)=bit;
+        inputs|=1u<<i;
+    }
+}
 enum key sample_key(void) {
-    uint32_t status;
-    if (!mt6592_pwrap_read(0x142,&status) && !(status&2)) return POWER;
-    if (!keypad) return NONE;
-    unsigned face=lk_splash_face_button();
-    if (face) return face;
-    static const unsigned pads[]={MT6592_J36_KEY_DPAD_UP_GPIO,MT6592_J36_KEY_DPAD_DOWN_GPIO,
-                                  MT6592_J36_KEY_DPAD_LEFT_GPIO,MT6592_J36_KEY_DPAD_RIGHT_GPIO};
+    uint32_t status, matrix=0, pad=0;
+    int power=mt6592_pwrap_read(0x142,&status) ? -1 : !(status&2);
+    if (keypad) {
+        const volatile uint16_t *kpd=(void *)0x10011000u;
+        matrix=~(kpd[2] | ((uint32_t)kpd[4]<<16));
+    }
     for (unsigned i=0;i<4;i++)
-        if (!(REG(0x10005500u+pads[i]/16*16)&(1u<<(pads[i]%16)))) return UP+i;
-    return NONE;
+        if (!(REG(0x10005500u+pads[i]/16*16)&(1u<<(pads[i]%16)))) pad|=1u<<i;
+    return j36_sample(&buttons,matrix,pad&inputs,power);
 }
 void power_request(int reboot) {
     lk_reset_after_power_off(reboot ? 1 : lk_power_off_until_wake());
@@ -47,6 +62,7 @@ void mt6592_bootstatus_log_text(const char *s) { (void)s; }
 #define DIAMOND_PON_HOST_TEST
 #include "pm8916-poweroff-sequence.h"
 static uintptr_t obs;
+#define VOL_UP (0x01000000u+107*0x1000u)
 static uint64_t raw_ticks(void) {
     uint64_t value;
     asm volatile("mrrc p15,1,%Q0,%R0,c14":"=r"(value));
@@ -54,6 +70,10 @@ static uint64_t raw_ticks(void) {
 }
 uint32_t ticks_ms(void) { return raw_ticks()/19200; }
 void hw_init(void) {
+    // volume_up_default in msm8916-alcatel-pixi7.dts. Only change the
+    // pull on an input already configured as GPIO by aboot.
+    unsigned pin=REG(VOL_UP);
+    if (!(pin&0x23cu)) REG(VOL_UP)=pin|3u;
     uint32_t version=REG(0x0200f000);
     if (version<0x20010000 || version>=0x50000000) return;
     for (unsigned i=0;i<128;i++) {
@@ -80,12 +100,9 @@ static int read_pon(void *ctx,unsigned reg,unsigned *value) {
     return 0;
 }
 enum key sample_key(void) {
-    unsigned state;
-    if (read_pon(NULL,0x810,&state)) return NONE;
-    if (state&1) return POWER;
-    if (state&2) return DOWN;
-    if (!(REG(0x01000000u+107*0x1000u+4)&1)) return UP;
-    return NONE;
+    unsigned state=0;
+    int valid=!read_pon(NULL,0x810,&state);
+    return pixi_sample(valid,state,!(REG(VOL_UP+4)&1));
 }
 static int update_pon(void *ctx,unsigned reg,unsigned mask,unsigned value) {
     unsigned old;

@@ -466,6 +466,21 @@ image can show **HOLD POWER TO START** and go dark after the diamond.
 The old worker has no `PK01` marker. The matching pair resolved this in
 the reported J36 test. This does not establish long-term idle stability.
 
+On a J36, USB enumeration starts before loading settings. If there is no
+data host, the worker opens the controls after a two-second wait. With a
+saved network, **Automatic** gives USB three seconds to configure after
+controls start or a host disconnects. **Wi-Fi** also works on a power-only
+cable. Both wait for stable input power before starting the radio.
+
+For a USB-only recovery boot, hold **B** before the diamond appears and
+keep it down through USB enumeration or the two-second wait. This skips
+the panel, settings reads and Wi-Fi for one boot. To keep the menus and
+skip only automatic Wi-Fi, press **B** during the first three seconds
+after controls start. Both shortcuts leave the saved network unchanged.
+The updated RAM64 LK shows **RAM64 STOPPED** on a failed paired handoff
+or an exception caught by its vectors. Record the reason and any address
+on screen. An abrupt power loss can still blank the display.
+
 For a new installation, install BOOTIMG first. Verify startup from the
 existing LK before changing UBOOT. If the matching RAM64 LK is already
 installed, only BOOTIMG needs updating. The RAM64 boot installer never

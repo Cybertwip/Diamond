@@ -30,7 +30,7 @@ def checked_lk(folder):
     magic, length, label = struct.unpack_from("<II32s", data)
     if (magic != 0x58881688 or label.rstrip(b"\0") != b"LK"
             or not 0 < length <= 0x80000 or len(data) != 512 + ((length+511)//512)*512
-            or b"RAM64 LK: USB park, waiting for data host" not in data[512:512+length]):
+            or b"RAM64 LK: handing link selection to worker" not in data[512:512+length]):
         raise ValueError("Expected the RAM64 J36 LK. Rebuild with make -C RAM64 release")
     return data
 

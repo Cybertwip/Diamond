@@ -48,6 +48,7 @@ static struct {
 } ws;
 static union { uint8_t bytes[8+8+4096*4]; float values[4+4096]; } reply;
 
+int ws_greeted(void) { return ws.greeted; }
 int ws_begin(const char *address,unsigned port) {
     if (!host->cores || host->cores>8 || strlen(address)>15 || port>65535) return -1;
     memset(&ws,0,sizeof ws);

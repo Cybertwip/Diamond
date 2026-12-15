@@ -1,6 +1,8 @@
 """Exercise both menus, boot-local records and the LAN worker without hardware."""
 import os
 import json
+import hashlib
+import shutil
 import struct
 from pathlib import Path
 import subprocess
@@ -10,12 +12,46 @@ import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
+import build
 import layout
 import memory_map
 import panel
 
 
 class Panel(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('qemu-system-arm') and shutil.which(build.SYS[0]),
+                         'ARM tools required')
+    def test_arm_cold_settings(self):
+        for board,name in enumerate(('j36-ultra','alcatel-pixi7'),1):
+            with self.subTest(board=name), tempfile.TemporaryDirectory() as tmp:
+                folder=layout.BOARDS/name
+                image=folder/'boot.img'
+                if not image.exists():
+                    self.skipTest('run make pack first')
+                expected=json.loads((folder/'image.json').read_text())['panel']['sha256']
+                stages=(layout.STAGE/'flash'/name,layout.STAGE/name)
+                out=next((p for p in stages if (p/'panel.elf').exists() and
+                          hashlib.sha256((p/'panel.bin').read_bytes()).hexdigest()==expected),None)
+                self.assertIsNotNone(out,'missing matching panel.elf for the packed board')
+                symbols=subprocess.check_output([build.PREFIX+'nm',out/'panel.elf'],text=True)
+                required={'hw_init','sample_key','ticks_ms','sector','prefs','memcpy','memcmp','memset'}
+                if board==1:
+                    required.update(('strchr','strlen','strcmp','strncmp','strstr'))
+                locations=[f'-DADDR_{label}=0x{addr}u'
+                           for addr,_,label in map(str.split,symbols.splitlines()) if label in required]
+                self.assertEqual(len(locations),len(required))
+                probe=Path(tmp)/'probe.elf'
+                build.run(*build.SYS,'-mno-unaligned-access',f'-DBOARD={board}',
+                          f'-DIMAGE_SIZE={image.stat().st_size}u',*locations,'-I',out,
+                          '-I',panel.SRC,'-I',panel.MVII/'wifi','-Ttext=0x40400000',
+                          '-Wl,-e,_start',ROOT/'tests/panel_arm.c','-o',probe)
+                result=subprocess.run(['qemu-system-arm','-M','virt','-cpu','cortex-a7',
+                    '-m','1104M','-display','none','-monitor','none','-serial','none',
+                    '-semihosting-config','enable=on,target=native','-kernel',probe,
+                    '-device',f'loader,file={image},addr=0x40600000,force-raw=on'],timeout=12)
+                self.assertEqual(result.returncode,0,'ARM exception' if result.returncode==255 else
+                                 f'panel_arm.c check failed on line {result.returncode}')
+
     def check_c(self, board, source, *args):
         wifi=ROOT.parent/'MVII/wifi'
         with tempfile.TemporaryDirectory() as tmp:

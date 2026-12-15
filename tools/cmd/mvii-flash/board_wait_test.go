@@ -23,9 +23,9 @@ func TestBoardMTKWaitFollowsAutoReenumerationBeforeConnect(t *testing.T) {
 			case 1, 3:
 				return nil, nil
 			case 2:
-				return []boardMTKDevice{{"usb:020:014", "MediaTek USB 0e8d:0003"}}, nil
+				return []boardMTKDevice{{"usb:020:014", "MediaTek USB 0e8d:0003", j36BROMProduct}}, nil
 			default:
-				return []boardMTKDevice{{"usb:020:015", "MediaTek USB 0e8d:0003"}}, nil
+				return []boardMTKDevice{{"usb:020:015", "MediaTek USB 0e8d:0003", j36BROMProduct}}, nil
 			}
 		},
 		connectMTK: func(ctx context.Context, cfg config, _ mtkFeedPayloadImage, d boardMTKDevice) (*mtkSerialClient, mtkFeedHello, func(), error) {
@@ -60,7 +60,7 @@ func TestBoardMTKExplicitWaitNeverSelectsReplacement(t *testing.T) {
 		if scans == 3 {
 			cancel()
 		}
-		return []boardMTKDevice{{"usb:020:015", "MediaTek USB 0e8d:0003"}}, nil
+		return []boardMTKDevice{{"usb:020:015", "MediaTek USB 0e8d:0003", j36BROMProduct}}, nil
 	}, connectMTK: func(context.Context, config, mtkFeedPayloadImage, boardMTKDevice) (*mtkSerialClient, mtkFeedHello, func(), error) {
 		t.Fatal("explicit selector switched to another address")
 		return nil, mtkFeedHello{}, func() {}, nil
@@ -172,7 +172,7 @@ func TestBoardYesKeepsChecksAndDefersDiscoveryUntilPrepared(t *testing.T) {
 				if !strings.Contains(out.String(), "Preparing verified") || !strings.Contains(out.String(), "Waiting for") {
 					t.Fatal("discovery preceded preparation")
 				}
-				return []boardMTKDevice{{"/dev/ttyACM0", "USB 0e8d:0003"}}, nil
+				return []boardMTKDevice{{"/dev/ttyACM0", "USB 0e8d:0003", j36BROMProduct}}, nil
 			}
 			svc.connectMTK = func(ctx context.Context, cfg config, payload mtkFeedPayloadImage, d boardMTKDevice) (*mtkSerialClient, mtkFeedHello, func(), error) {
 				// The real backend has already loaded the payload and opened the
@@ -303,5 +303,47 @@ func TestBoardProtocolWaitsPropagateCancellation(t *testing.T) {
 				t.Fatal(method, err, time.Since(start), p.reads)
 			}
 		})
+	}
+}
+
+func TestJ36WaitIgnoresCyclingPreloaders(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	const selected = "usb:020:019"
+	pre := boardMTKDevice{"usb:020:011", "MediaTek USB 0e8d:2000", 0x2000}
+	other := boardMTKDevice{"usb:020:012", "MediaTek USB 0e8d:2001", 0x2001}
+	rom := boardMTKDevice{selected, "MediaTek USB 0e8d:0003", j36BROMProduct}
+	second := boardMTKDevice{"usb:020:021", "MediaTek USB 0e8d:0003", j36BROMProduct}
+	if d, n := boardBROM([]boardMTKDevice{rom, second, pre}, selected); d != rom || n != 1 {
+		t.Fatal(d, n)
+	}
+	if _, n := boardBROM([]boardMTKDevice{rom, pre}, pre.ID); n != 0 {
+		t.Fatal("preloader selected explicitly")
+	}
+	scans, opens := 0, 0
+	svc := boardServices{listMTK: func() ([]boardMTKDevice, error) {
+		scans++
+		switch scans {
+		case 1:
+			return []boardMTKDevice{pre, other}, nil
+		case 2:
+			return []boardMTKDevice{pre}, nil
+		case 3, 4:
+			return []boardMTKDevice{rom, pre, second}, nil
+		default:
+			return []boardMTKDevice{pre, rom, other}, nil
+		}
+	}, connectMTK: func(ctx context.Context, cfg config, _ mtkFeedPayloadImage, d boardMTKDevice) (*mtkSerialClient, mtkFeedHello, func(), error) {
+		opens++
+		if scans != 5 || d != rom || cfg.device != selected {
+			t.Fatal("unexpected USB open", d, scans)
+		}
+		return &mtkSerialClient{}, mtkFeedHello{}, func() {}, nil
+	}}
+	var out bytes.Buffer
+	_, _, stop, err := waitBoardMTKSession(ctx, config{device: "auto"}, mtkFeedPayloadImage{}, &out, svc)
+	defer stop()
+	if err != nil || opens != 1 || strings.Count(out.String(), "Multiple J36") != 1 {
+		t.Fatal(err, opens, out.String())
 	}
 }
