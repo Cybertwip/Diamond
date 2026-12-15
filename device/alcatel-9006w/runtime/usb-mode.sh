@@ -27,6 +27,8 @@ PAD_HELPER=$DRIVERS/usr/bin/diamond-gamepad-usb
 UDC=${1:-}
 DEBUG_ALLOWED=${2:-none}
 MODE=
+VAULT=/opt/diamond/bin/diamond-vault
+VAULT_TRIED=0
 PAD_PID=
 PAD_RECOVERIES=0
 POWERED=0
@@ -184,7 +186,33 @@ automatic_mode() {
 # Give the host time to retire the previous device before reusing the
 # same port with different descriptors. This applies to every personality.
 disconnect_interval() { "$BB" usleep 350000; }
+stop_vault() {
+    VAULT_TRIED=0
+    [ ! -d "$G/diamond-vault" ] || "$VAULT" --unbind
+}
+# Only the integrated idle gadget can yield the controller. Recovery
+# sessions with a console and explicitly selected modes never participate.
+vault_discovery() {
+    [ "$DEBUG_ALLOWED" != none ] && [ "$MODE" = standard ] || return 0
+    if [ ! -f "$RUN/diamond-vault-ready" ]; then
+        if [ -d "$G/diamond-vault" ]; then
+            stop_vault && disconnect_interval && attr "$ACM/UDC" "$UDC" || return 1
+        fi
+        VAULT_TRIED=0
+        return 0
+    fi
+    [ "$VAULT_TRIED" = 0 ] && [ -x "$VAULT" ] || return 0
+    VAULT_TRIED=1
+    unbind_acm && disconnect_interval || return 1
+    if ! "$VAULT" --bind "$UDC"; then
+        attr "$ACM/UDC" "$UDC" || return 1
+        error "Vault HID unavailable"
+    fi
+    configured=0
+    unconfigured=0
+}
 standard() {
+    stop_vault || return 1
     stop_debug && stop_pad && stop_pc || return 1
     current=$("$BB" cat "$ACM/UDC" 2>/dev/null) || return 1
     [ "$current" = "$UDC" ] || { [ -z "$current" ] && disconnect_interval && attr "$ACM/UDC" "$UDC"; } || return 1
@@ -224,6 +252,7 @@ switch_mode() {
     # normal boots ttyGS0 has no reader, shell, storage or debug protocol.
     # Keep that discovery configuration for power, including after PC mode.
     # Recovery boots with a real console must still disconnect it.
+    stop_vault || return 1
     if [ "$requested" = charge ] && [ "$DEBUG_ALLOWED" != none ]; then
         stop_debug && stop_pad && stop_pc || return 1
         current=$("$BB" cat "$ACM/UDC" 2>/dev/null) || return 1
@@ -246,7 +275,7 @@ switch_mode() {
     publish "$STATE" "$MODE"
 }
 shutdown_modes() {
-    if stop_debug && stop_pad && stop_pc; then
+    if stop_vault && stop_debug && stop_pad && stop_pc; then
         current=$("$BB" cat "$ACM/UDC" 2>/dev/null || :)
         [ -n "$current" ] || attr "$ACM/UDC" "$UDC" || :
     else
@@ -296,6 +325,7 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
             fi;;
         *) last=unknown;stable=0;;
     esac
+    vault_discovery || error "Could not restore USB detection"
     # Only the idle gadget participates in discovery. A host reset during a
     # mode change must never withdraw a live disk or restart the gamepad.
     if [ "$ATTACHED" = 0 ] || [ "$MODE" = standard ]; then

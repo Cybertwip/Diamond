@@ -143,7 +143,8 @@ fn removable_storage(
     let mut grounded = false;
     let mut open_id_since = None;
     let mut cable_conflict = false;
-    let mut probing_upstream = empty_pc_reader();
+    let mut probing_upstream = empty_pc_reader() || vault_bound();
+    let mut requested_vault = vault_bound();
     loop {
         let stopping = stop.load(Ordering::Acquire) || shutting_down();
         // Gadget teardown must finish before the host worker can change the PHY.
@@ -179,10 +180,13 @@ fn removable_storage(
             // evidence. Never attach the public image during discovery.
             let host_id = usb_host_requested().ok();
             if !boot_from_otg && !attached && !usb_mounted && host_id == Some(false) {
-                if (!probing_upstream || gadget.is_none() || unbound_reader) && std::time::Instant::now() >= retry_at {
+                let want_vault = !recovery && Path::new("/run/diamond-vault-ready").is_file();
+                if (!probing_upstream || (gadget.is_none() && !vault_bound()) || unbound_reader || requested_vault != want_vault)
+                    && std::time::Instant::now() >= retry_at {
+                    requested_vault = want_vault;
                     retry_at = std::time::Instant::now() + Duration::from_secs(1);
                     probing_upstream = true;
-                    if let Err(error) = arm_discovery_reader() {
+                    if let Err(error) = arm_discovery_reader(want_vault) {
                         eprintln!("Diamond: USB upstream discovery: {error}");
                     }
                 }
@@ -380,7 +384,7 @@ fn removable_storage(
     let _ = fs::remove_file("/usb-host-error");
     // PC mode can insert the prepared disk into this same empty reader.
     // Keeping the UDC up also preserves physical attachment during slow SD I/O.
-    if probing_upstream && !fs::read_to_string("/storage-mode").is_ok_and(|s|s.trim()=="pc") {
+    if vault_bound() || probing_upstream && !fs::read_to_string("/storage-mode").is_ok_and(|s|s.trim()=="pc") {
         if let Err(error) = stop_gadget() { eprintln!("Diamond: release discovery reader: {error}"); }
     }
     let _ = fs::remove_file(diamond_j36::USB_HOST_STATUS);
@@ -961,7 +965,21 @@ fn empty_pc_reader() -> bool {
         gadget_lun().and_then(fs::read_to_string).is_ok_and(|lun| lun.trim().is_empty())
 }
 
+const VAULT: &str = "/opt/diamond/bin/diamond-vault";
+
+fn vault_bound() -> bool {
+    Path::new("/sys/kernel/config/usb_gadget/diamond-vault/UDC").is_file()
+}
+
+fn release_vault() -> io::Result<()> {
+    if vault_bound() && !Command::new(VAULT).arg("--unbind").status()?.success() {
+        return Err(io::Error::other("cannot release Vault HID"));
+    }
+    Ok(())
+}
+
 fn stop_gadget() -> io::Result<()> {
+    release_vault()?;
     if let Some(name) = active_gadget() {
         let name = CString::new(name).unwrap();
         if unsafe { syscall(129 as c_long, name.as_ptr(), 0x800 as c_int) } != 0 {
@@ -1941,6 +1959,7 @@ fn reader_options() -> String {
 
 fn arm_pc_reader() -> io::Result<()> {
     check_storage_transition()?;
+    release_vault()?;
     validate_peripheral().or_else(|_| switch_usb(UsbRole::Peripheral))?;
     if active_gadget().is_none() {
         // Enumerate one stable USB configuration. Debug permission controls
@@ -1955,11 +1974,26 @@ fn arm_pc_reader() -> io::Result<()> {
     reprobe_otg_gadget()
 }
 
-fn arm_discovery_reader() -> io::Result<()> {
+fn arm_discovery_reader(want_vault: bool) -> io::Result<()> {
     check_storage_transition()?;
     if usb_host_requested()? { return Err(io::Error::other("OTG host adapter attached")); }
     validate_peripheral().or_else(|_| switch_usb(UsbRole::Peripheral))?;
     if usb_host_requested()? { return Err(io::Error::other("OTG role changed during discovery")); }
+    // Only the standard discovery owner may replace its own empty LUN.
+    // No Vault descriptor is attached to a PC, debug or gamepad session.
+    if want_vault && (active_gadget().is_none() || empty_pc_reader()) {
+        if vault_bound() {return Ok(());}
+        if load_modules("/usb/system/gamepad-modules", false).is_ok() {
+            let udc = otg_udc()?;
+            let name = udc.file_name().ok_or(io::ErrorKind::NotFound)?;
+            stop_gadget()?;
+            check_storage_transition()?;
+            if Command::new(VAULT).arg("--bind").arg(name).status().is_ok_and(|s|s.success()) {
+                return Ok(());
+            }
+            eprintln!("Diamond: Vault HID unavailable, restoring USB discovery");
+        }
+    }
     arm_pc_reader()
 }
 

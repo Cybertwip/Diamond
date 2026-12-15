@@ -33,8 +33,8 @@ func dataRoot() (string, bool) {
 		}
 		return "/run", false
 	case "emmc":
-		if strings.Contains(state("/run/diamond-data/status.json"), `"persistent":true`) {
-			return "/run/diamond-data/native", true
+		if diskMount("/run/diamond-data/system") && strings.Contains(state("/run/diamond-data/status.json"), `"persistent":true`) {
+			return "/run/diamond-data/system", true
 		}
 		return "", false
 	case "ram":
@@ -150,7 +150,44 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 	t := transport{}
 	var stop context.CancelFunc
 	var done chan message
-	var canceled, resync bool
+	var canceled, resync, legacy bool
+	var otp slot
+	var features <-chan featureEvent
+	if _, err := os.Stat(gadget + otpLink); err == nil {
+		features = featureQueue(ctx)
+	}
+	begin := func(m message) {
+		legacy = m.cid == 0
+		var op context.Context
+		op, stop = context.WithTimeout(ctx, 55*time.Second)
+		canceled = false
+		resync = false
+		if t.auth == nil {
+			t.auth = newAuth(s, nil)
+		}
+		t.auth.context = op
+		t.auth.confirm = func(action, rp string) ([]byte, bool) {
+			tag := fmt.Sprintf("%x", random(8))
+			fmt.Println("ASK", tag, action, rp)
+			for {
+				select {
+				case <-op.Done():
+					return nil, false
+				case line := <-input:
+					pin, ok := bytes.CutPrefix(line, []byte("PIN "+tag+" "))
+					if ok {
+						return pin, validPIN(pin) && op.Err() == nil
+					}
+					if bytes.Equal(line, []byte("CANCEL "+tag)) {
+						return nil, false
+					}
+					clear(line)
+				}
+			}
+		}
+		done = make(chan message, 1)
+		go func(ch chan message) { ch <- t.invoke(m) }(done)
+	}
 	defer func() {
 		if stop != nil {
 			stop()
@@ -162,12 +199,28 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 		select {
 		case <-ctx.Done():
 			return
+		case event := <-features:
+			if event.reply != nil {
+				event.reply <- otp.get()
+				continue
+			}
+			if event.packet[7] == 0x8f && legacy && done != nil {
+				stop()
+				canceled = true
+			}
+			if challenge := otp.set(event.packet, time.Now()); challenge != nil {
+				if done != nil || t.rx.cmd != 0 {
+					otp = slot{}
+					continue
+				}
+				begin(message{0, challengeHID, challenge})
+			}
 		case now := <-tick.C:
 			if !attached() {
 				return
 			}
 			if done != nil {
-				if !canceled && send(f, message{t.cid, keepAlive, []byte{2}}) != nil {
+				if !legacy && !canceled && send(f, message{t.cid, keepAlive, []byte{2}}) != nil {
 					return
 				}
 			} else if t.rx.cmd != 0 && now.After(t.rx.expires) {
@@ -187,18 +240,27 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 					m = failure(m.cid, 0x7f)
 				}
 			}
+			if legacy {
+				if !canceled && attached() && m.cmd == challengeHID {
+					otp.complete(m.data)
+				} else {
+					otp = slot{}
+				}
+				legacy = false
+				continue
+			}
 			if !resync && attached() && send(f, m) != nil {
 				return
 			}
 		case r := <-frames:
 			id := binary.BigEndian.Uint32(r[:])
 			if done != nil {
-				if id == t.cid && r[4] == cancelHID && r[5] == 0 && r[6] == 0 {
+				if !legacy && id == t.cid && r[4] == cancelHID && r[5] == 0 && r[6] == 0 {
 					stop()
 					canceled = true
 					continue
 				}
-				if id == t.cid && r[4] == initHID && binary.BigEndian.Uint16(r[5:]) == 8 {
+				if !legacy && id == t.cid && r[4] == initHID && binary.BigEndian.Uint16(r[5:]) == 8 {
 					stop()
 					canceled = true
 					resync = true
@@ -213,41 +275,16 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 			if m.cmd == 0 {
 				continue
 			}
-			if m.cmd != cborHID && m.cmd != challengeHID {
+			if m.cmd == challengeHID {
+				m = failure(m.cid, 1)
+			}
+			if m.cmd != cborHID {
 				if send(f, t.invoke(m)) != nil {
 					return
 				}
 				continue
 			}
-			var op context.Context
-			op, stop = context.WithTimeout(ctx, 55*time.Second)
-			canceled = false
-			resync = false
-			if t.auth == nil {
-				t.auth = newAuth(s, nil)
-			}
-			t.auth.context = op
-			t.auth.confirm = func(action, rp string) ([]byte, bool) {
-				tag := fmt.Sprintf("%x", random(8))
-				fmt.Println("ASK", tag, action, rp)
-				for {
-					select {
-					case <-op.Done():
-						return nil, false
-					case line := <-input:
-						pin, ok := bytes.CutPrefix(line, []byte("PIN "+tag+" "))
-						if ok {
-							return pin, validPIN(pin) && op.Err() == nil
-						}
-						if bytes.Equal(line, []byte("CANCEL "+tag)) {
-							return nil, false
-						}
-						clear(line)
-					}
-				}
-			}
-			done = make(chan message, 1)
-			go func() { done <- t.invoke(m) }()
+			begin(m)
 		}
 	}
 }

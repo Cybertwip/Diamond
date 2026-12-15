@@ -4,6 +4,8 @@
 // The Qualcomm adapter supplies touch/phone capabilities and board services;
 // J36-only hardware initialization remains unreachable in that build.
 #![cfg_attr(feature = "alcatel-9006w", allow(dead_code, unused_imports))]
+#[path = "../../../../vault/dashboard.rs"]
+mod vault;
 #[path = "../shared_dashboard.rs"]
 mod shared_dashboard;
 #[path = "../updates.rs"]
@@ -1482,10 +1484,10 @@ impl InputDiscovery {
 }
 
 fn keys(devices: &mut Vec<InputDevice>) -> Vec<u16> {
-    read_keys(devices,None,false)
+    read_keys(devices,None,false,false)
 }
 
-fn read_keys(devices:&mut Vec<InputDevice>, mut view:Option<&mut gamepad_view::View>, app_owns_keyboard:bool) -> Vec<u16> {
+fn read_keys(devices:&mut Vec<InputDevice>, mut view:Option<&mut gamepad_view::View>, app_owns_keyboard:bool, local_only:bool) -> Vec<u16> {
     let mut keys = Vec::new();
     let mut bytes = [0u8;16*32];
     devices.retain_mut(|device| {
@@ -1503,6 +1505,7 @@ fn read_keys(devices:&mut Vec<InputDevice>, mut view:Option<&mut gamepad_view::V
                             v.event(&device.path,kind,code,value,Instant::now());
                         }
                         if kind == 1 {
+                            if local_only && device.usb {continue;}
                             if let Some(key) = device.key(code, value, app_owns_keyboard) { keys.push(key); }
                         } else if kind == 0 && code == 3 {
                             device.sync_meta();
@@ -3042,6 +3045,7 @@ fn main() -> io::Result<()> {
     let mut last_frame = Instant::now();
     let mut cue: Option<SoundCue> = None;
     let mut last_cue = Instant::now();
+    let mut vault = vault::Panel::default();
     let mut setup_required = !settings.clock_configured || language_picker;
     let mut clock_busy = false;
     let mut jack = None;
@@ -3283,7 +3287,10 @@ fn main() -> io::Result<()> {
             notifications.enqueue("SETTINGS SAVED");
         }
         notifications.update(&notice, &storage_status.notice);
-        if !setup_required && !Path::new("/setup-complete").exists() {
+        let vault_allowed = !setup_required && !language_picker && clock_editor.is_none() && !calibration && child.is_none();
+        if vault_allowed { vault.poll(); }
+        let vault_visible = vault_allowed && vault.active() && !standby && !power_menu;
+        if !setup_required && !vault.active() && !Path::new("/setup-complete").exists() {
             let _ = fs::write("/setup-complete", "1");
         }
         if let Ok(detected) = jack_rx.try_recv() {
@@ -3355,7 +3362,7 @@ fn main() -> io::Result<()> {
                 if pad_mode==Some("gip") {gip_view=gamepad_view::View::default();}
             }
         }
-        let settings_modal = restore_menu.is_some() || setup_required || language_picker || clock_editor.is_some()
+        let settings_modal = vault_visible || restore_menu.is_some() || setup_required || language_picker || clock_editor.is_some()
             || calibration || wifi.editing_password() || recent_selection.is_some()
             || browsing.as_ref().is_some_and(|browser| browser.menu.is_some()) || games.menu.is_some();
         let attachment_open = usb_prompt.is_some() || dialog_backdrop.is_some();
@@ -3973,7 +3980,7 @@ fn main() -> io::Result<()> {
         let app_owns_keyboard = child.is_some() && app_control.as_ref().is_none_or(|c|c.ready) && paused.is_none()
             && !power_menu && pairing.is_none() && !standby
             && !(alerts.visible() && (child.is_none() || app_control.as_ref().is_some_and(|control|control.notification.runner.is_some())));
-        let pressed=read_keys(&mut devices,gip.then_some(&mut gip_view),app_owns_keyboard);
+        let pressed=read_keys(&mut devices,gip.then_some(&mut gip_view),app_owns_keyboard,vault_visible);
         if gip && !storage_switching && gip_view.update(Instant::now(),&devices) {
             mode_pending=Some("pc");
         }
@@ -3982,6 +3989,10 @@ fn main() -> io::Result<()> {
             && recent_selection.is_none() && mode_pending.is_none() && clock_editor.is_none() && !standby;
         let alert_keys=!power_menu&&alerts.visible()&&(child.is_none()||paused.is_some()||app_control.as_ref().is_some_and(|control|control.notification.runner.is_some()));
         for key in pressed {
+            if vault_visible && !matches!(key,114|115|116) {
+                vault.key(key);
+                continue;
+            }
             if update_open && !matches!(key,114|115|116) {
                 if updates.key(key) {power_requested=Some(73);}
                 continue;
@@ -4592,6 +4603,12 @@ fn main() -> io::Result<()> {
             if power_menu { power_overlay(&mut screen,power_row,false)?; }
             if !power_menu {alerts.draw(&mut screen);}
                 screen.present()?;
+            thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
+            continue;
+        }
+        if vault_visible && !power_menu && !standby {
+            vault.draw(&mut screen);
+            screen.present()?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }

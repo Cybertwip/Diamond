@@ -8,6 +8,7 @@ import gzip
 import io
 import json
 import os
+import runpy
 import stat
 import struct
 from pathlib import Path
@@ -306,6 +307,10 @@ def main() -> int:
             raise ValueError(f"BusyBox architecture {arch} differs from requested {args.arch}")
         entries = archive_entries(args.busybox, args.modules, args.firmware, args.target_helper, args.dashboard, args.usb_stack, args.apps_config, args.bootlog_config,
                                   args.application_supervisor, args.firmware_profile, args.storage_profile, args.device, args.board_drivers)
+        if args.dashboard and args.usb_stack == "configfs":
+            vault = runpy.run_path(str(HERE.parent / "vault/build.py"))["client"]()
+            require_static_arm(vault, "Diamond Vault")
+            entries.append(("opt/diamond/bin/diamond-vault", vault, stat.S_IFREG | 0o755))
         write_atomic(args.output, pack_initramfs(entries))
         kind = "Diamond UI with USB console" if args.dashboard else "diagnostic init"
         print(f"Created {args.output}: {arch} {kind}, {len(entries)} entries")

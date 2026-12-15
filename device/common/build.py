@@ -687,7 +687,7 @@ def prepare_alcatel_runtime(args):
 def source_archive(path, args, ota=None):
     selections = ([REPO / "device/common"] if args.target == "kernel-refresh" else
                   [REPO / "build-j36-ultra-dtb.sh", REPO / "device/common", REPO / "device/j36-ultra",
-                   REPO / "device/alcatel-9006w", REPO / "apps/openxcloud", REPO / "apps/neogeo", REPO / "apps/books",
+                   REPO / "device/alcatel-9006w", REPO / "device/vault", REPO / "apps/openxcloud", REPO / "apps/neogeo", REPO / "apps/books",
                    REPO / "apps" / BOX_TARGETS[getattr(args, "architecture", 32)].name, REPO / "apps/apk-starter",
                    REPO / "apps/android_translation_layer", REPO / "apps/art_standalone",
                    REPO / "apps/bionic_translation", REPO / "apps/libopensles-standalone",
@@ -728,6 +728,8 @@ def source_archive(path, args, ota=None):
                 elif candidate.is_file() and not candidate.is_symlink() and candidate.suffix != ".pyc":
                     archive.add(candidate, arcname="Diamond/" + relative.as_posix(), recursive=False)
         if ota is not None:
+            if args.target != "apps":
+                archive.add(ota.with_name("diamond-vault"), arcname="inputs/diamond-vault", recursive=False)
             archive.add(ota, arcname="inputs/diamond-ota", recursive=False)
             archive.add(ota.with_name("neogeo"), arcname="inputs/neogeo", recursive=False)
         if args.target == "alcatel-pixi7":
@@ -762,6 +764,8 @@ def vm_worker_command(args, remote, loader_id=None):
         if os.environ.get(name):
             command.append(name + "=" + os.environ[name])
     if args.target != "kernel-refresh" and not getattr(args, "kernel_only", False):
+        if args.target != "apps":
+            command.append("DIAMOND_VAULT_CLIENT=" + remote + "/inputs/diamond-vault")
         command.append("DIAMOND_OTA_CLIENT=" + remote + "/inputs/diamond-ota")
         command.append("DIAMOND_NEOGEO_CLIENT=" + remote + "/inputs/neogeo")
     if args.target == "apps":
@@ -856,6 +860,8 @@ def mac_build(args, destination, loader_id=None):
             if args.target != "kernel-refresh" and not getattr(args, "kernel_only", False):
                 # Any board can rebuild the shared apps on a cache miss.
                 # Cross-compile both clients so the VM needs no system Go SDK.
+                if args.target != "apps":
+                    run([sys.executable, REPO / "device/vault/build.py", local / "diamond-vault", getattr(args, "go", "go")])
                 ota = local / "diamond-ota"
                 run([getattr(args, "go", "go"), "build", "-buildvcs=false", "-trimpath",
                      "-ldflags=-s -w", "-o", ota, "."], cwd=REPO / "device/common/ota-client",

@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import runpy
 from pathlib import Path
 import re
 import stat
@@ -212,6 +213,9 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
     check_output_paths([output, report], inputs)
     pin = apps_pin(apps) if apps else None
     content = entries(stage, stock, touch_fallback, pin)
+    vault = runpy.run_path(str(HERE.parent / "vault/build.py"))["client"]()
+    cpio.require_static_arm(vault, "Diamond Vault")
+    content.append(("opt/diamond/bin/diamond-vault", vault, stat.S_IFREG | 0o755))
     data = cpio.pack_initramfs(content)
     expanded_size = len(gzip.decompress(data))
     if expanded_size > BOARD["boot"]["stock_ramdisk_limit_bytes"]:

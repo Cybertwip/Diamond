@@ -2217,6 +2217,7 @@ fn run_live(options: Options) -> io::Result<()> {
             thread::sleep(Duration::from_millis(if sensor.is_some() { 125 } else { 2000 }));
         }
     });
+    let mut vault=super::vault::Panel::default();
     let (work,volume_work,result)=action_worker();let mut previous=Instant::now();
     let mut notice_visible=false;
     let mut volume_visual=(false,None);
@@ -2355,7 +2356,10 @@ fn run_live(options: Options) -> io::Result<()> {
             app.status=status;
         }
         let usb_before=app.usb.active();
-        let can_open=app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input()&&!app.debug_usb.active();
+        let use_vault=!VIRTUAL && !GALAXY && app.page!=Page::Calibration && app.session.is_none() && app.power_transition.is_none();
+        if use_vault && vault.poll(){app.cancel_gestures();inputs.discard_pending_contacts();frame_clock.invalidate();}
+        let vault_visible=use_vault && vault.active();
+        let can_open=!vault_visible && app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input()&&!app.debug_usb.active();
         let usb_change=app.usb.poll(polled,can_open);
         if usb_change.changed {
             if app.usb.active()&&!usb_before {
@@ -2493,6 +2497,20 @@ fn run_live(options: Options) -> io::Result<()> {
             frame_clock.invalidate();
         }
         while let Some(event)=events.pop_front(){
+            if vault_visible && !app.screen_lock.captures_input() && !matches!(event,Event::Power(_)) {
+                if let Event::Touch(touch)=event {
+                    let (w,h)=(screen.width as i32,screen.height as i32);
+                    app.screen_lock.activity(Instant::now());
+                    match touch {
+                        Touch::Down(x,y) if accept_actions=>vault.touch(true,x,y,w,h),
+                        Touch::Up(x,y) if accept_actions=>vault.touch(false,x,y,w,h),
+                        Touch::Move(..) if accept_actions=>{},
+                        _=>vault.touch(true,-1,-1,w,h),
+                    }
+                    frame_clock.invalidate();
+                }
+                continue;
+            }
             if VIRTUAL && matches!(event, Event::Touch(Touch::Down(..))) && std::env::var_os("DIAMOND_SMOKE").is_some() {
                 eprintln!("DIAMOND TOUCH down");
             }
@@ -2722,7 +2740,8 @@ fn run_live(options: Options) -> io::Result<()> {
                 }
             }
             render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
-            if updates.visible() && show_update(&app) {updates.draw(&mut screen);}
+            if vault_visible && !app.screen_lock.captures_input() {vault.draw(&mut screen);}
+            else if updates.visible() && show_update(&app) {updates.draw(&mut screen);}
             perf_samples+=1;
             perf_render+=render_started.elapsed().as_secs_f64()*1000.;
             perf_bytes+=screen.gpu.as_ref().map_or(0,|gpu|gpu.vertices.len() as u64);

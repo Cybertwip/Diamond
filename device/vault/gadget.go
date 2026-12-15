@@ -28,7 +28,7 @@ func unbind() error {
 			return e
 		}
 	}
-	for _, part := range []string{link, fn, cfg, "/strings/0x409", ""} {
+	for _, part := range []string{otpLink, otpFn, link, fn, cfg, "/strings/0x409", ""} {
 		if e := os.Remove(gadget + part); e != nil && !os.IsNotExist(e) {
 			return e
 		}
@@ -82,5 +82,11 @@ func bind(udc string) (result error) {
 	if e := os.Symlink(gadget+fn, gadget+link); e != nil {
 		return e
 	}
+	// If the controller has only one spare interrupt endpoint, preserve FIDO.
+	if addOTP() == nil && os.WriteFile(gadget+"/UDC", []byte(udc), 0600) == nil {
+		return nil
+	}
+	_ = os.Remove(gadget + otpLink)
+	_ = os.Remove(gadget + otpFn)
 	return os.WriteFile(gadget+"/UDC", []byte(udc), 0600)
 }
