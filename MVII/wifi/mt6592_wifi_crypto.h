@@ -29,6 +29,7 @@ extern "C" {
 
 /* RFC 2104 HMAC-SHA1. Any key length; out is always the full 20 bytes, so a
  * caller wanting the 16-byte EAPOL MIC truncates it itself. */
+void mt6592_wifi_sha1(const uint8_t *data, uint32_t len, uint8_t out[20]);
 void mt6592_wifi_hmac_sha1(const uint8_t* key, uint32_t key_len,
                            const uint8_t* data, uint32_t data_len,
                            uint8_t out[20]);

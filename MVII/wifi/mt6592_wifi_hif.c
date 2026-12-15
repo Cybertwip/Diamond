@@ -5252,8 +5252,7 @@ int mt6592_wifi_hif_assoc_probe(const char* ssid, int step)
         int best_rssi = -128;
         for (uint32_t i = 0; i < g_state.scan_result_count; ++i)
         {
-            if (same_string(g_scan_profiles[i].ssid, ssid) && g_scan_results[i].rssi >= best_rssi
-            && (g_scan_profiles[i].security == WIFI_SECURITY_OPEN) == (pmk == NULL))
+            if (same_string(g_scan_profiles[i].ssid, ssid) && g_scan_results[i].rssi >= best_rssi)
             {
                 selected  = (int)i;
                 best_rssi = g_scan_results[i].rssi;

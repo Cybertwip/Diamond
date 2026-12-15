@@ -589,3 +589,11 @@ int mt6592_wifi_aes_unwrap(const uint8_t kek[16],
         if (a[i] != 0xa6u) return -1;
     return (int)(n * 8u);
 }
+
+void mt6592_wifi_sha1(const uint8_t *data, uint32_t len, uint8_t out[20])
+{
+    wifi_sha1_ctx ctx;
+    sha1_init(&ctx);
+    sha1_update(&ctx, data, len);
+    sha1_final(&ctx, out);
+}

@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+#include "panel.h"
+#include "labels.h"
+
+#define COUNT(a) (sizeof(a)/sizeof((a)[0]))
+#define BG 0x102421u
+#define FOCUS 0x175448u
+#define WHITE 0xf4faf7u
+#define MINT 0x72ecccu
+#define DIMMED 0xa2beb5u
+#if BOARD==1
+enum { W=640, H=480 };
+#else
+enum { W=600, H=1024 };
+#endif
+enum page { CLOSED, MAIN, LANG, CONFIRM, NETWORKS, KEYBOARD };
+static enum page view;
+static unsigned cursor, dirty, reboot, notice_until, restore;
+static enum text notice;
+struct controls *host;
+uint32_t now_ms;
+static const enum text items[]={T_RESUME,T_WIFI,T_LANG,T_RESTART,T_SHUTDOWN};
+static const char *tr(enum text t) { return words[t][prefs.language]; }
+static void rect(int x, int y, int width, int height, uint32_t color) {
+    y+=(H-480)/2;
+    if (x<0 || y<0 || x+width>W || y+height>H) return;
+    for (int j=0;j<height;j++) {
+        unsigned start=(y+j)*W+x;
+#if BOARD==1
+        volatile uint32_t *dst=(volatile uint32_t *)host->fb+start;
+        for (int i=0;i<width;i++) *dst++=color|0xff000000u;
+#else
+        volatile uint8_t *dst=host->fb+start*3;
+        for (int i=0;i<width;i++) {
+            *dst++=color; *dst++=color>>8; *dst++=color>>16;
+        }
+#endif
+    }
+}
+static const struct glyph *lookup(unsigned code) {
+    unsigned lo=0, hi=COUNT(glyphs);
+    while (lo<hi) {
+        unsigned mid=(lo+hi)/2;
+        if (glyphs[mid].code==code) return &glyphs[mid];
+        if (glyphs[mid].code<code) lo=mid+1;
+        else hi=mid;
+    }
+    return &glyphs['?'-' '];
+}
+static void text(int x,int y,const char *s,unsigned color,int limit) {
+    const unsigned char *p=(const unsigned char *)s;
+    while (*p) {
+        unsigned c=*p++;
+        if (c>=192) {
+            unsigned more=c>=240?3:c>=224?2:1;
+            c&=63u>>more;
+            while (more-- && (*p&192)==128) c=(c<<6)|(*p++&63);
+        }
+        const struct glyph *g=lookup(c);
+        int width=c>=0x2e80 ? 32 : 16;
+        if (x+width>limit) break;
+        for (int row=0;row<16;row++) {
+            for (int col=0;col<16;col++) {
+                int dx=col*2-(32-width)/2;
+                if (dx>=0 && dx<width && (g->rows[row]&(0x8000u>>col)))
+                    rect(x+dx,y+row*2,2,2,color);
+            }
+        }
+        x+=width;
+    }
+}
+static void go(enum page page,unsigned selected) {
+    view=page; cursor=selected; dirty=1;
+    if (page==CLOSED) { restore=1; notice_until=0; }
+}
+void notify(enum text t) {
+    notice=t; notice_until=now_ms+2200; dirty=1;
+}
+static void save(void) {
+    notify(settings_save() ? T_FAILED : T_SAVED);
+}
+static void row(unsigned i,unsigned top,const char *label,const char *badge) {
+    int y=91+(i-top)*51;
+    if (i==cursor) { rect(44,y, W-88,47,FOCUS); rect(44,y,4,47,MINT); }
+    text(63,y+7,label,i==cursor ? WHITE : DIMMED,badge ? W-145 : W-56);
+    if (badge) text(W-135,y+7,badge,MINT,W-56);
+}
+static void cycle(int step,unsigned count) {
+    cursor=(cursor+count+step)%count;
+    dirty=1;
+}
+#if BOARD==1
+static const char *const keys[]={
+    "qwertyuiopasdfghjkl'zxcvbnm,.-",
+    "QWERTYUIOPASDFGHJKL:ZXCVBNM_!?",
+    "1234567890@#$%&*()+=/\\|~<>^;\"",
+    "[]{}\x60!?#$_-+=:,.@%&*0123456789"
+};
+static char password[64];
+static unsigned page,selected;
+static void erase(void) {
+    volatile char *p=password;
+    for (unsigned i=0;i<sizeof password;i++) p[i]=0;
+}
+static void keyboard(void) {
+    text(55,93,networks[selected].ssid,WHITE,W-60);
+    char mask[33]={0};
+    unsigned len=strlen(password);
+    memset(mask,'*',len>32 ? 32 : len);
+    text(55,135,mask,MINT,W-56);
+    for (unsigned i=0;i<35;i++) {
+        unsigned x=i<30 ? 55+(i%10)*53 : 55+(i-30)*106;
+        unsigned y=191+(i/10)*52;
+        int w=i<30 ? 49 : 102;
+        rect(x,y,w,47,cursor==i ? FOCUS : 0x203a36);
+        char letter[]={i<30 ? keys[page][i] : 0,0};
+        const char *labels[]={"Aa#","_",tr(T_DELETE),tr(T_CANCEL),"OK"};
+        text(x+(i<30 ? 17 : 8),y+7,i<30 ? letter : labels[i-30],cursor==i ? MINT : WHITE,x+w);
+    }
+}
+static void keypress(enum key k) {
+    unsigned len=strlen(password);
+    if (k==BACK || (k==ACCEPT && cursor==33)) { erase(); go(NETWORKS,selected+2); }
+    else if (k==DEL || (k==ACCEPT && cursor==32)) { if (len) password[len-1]=0; }
+    else if (k==SHIFT || (k==ACCEPT && cursor==30)) page=(page+1)%COUNT(keys);
+    else if (k==ACCEPT && cursor==34) {
+        if (len<8) { notify(T_AUTH); return; }
+        wifi_connect(selected,password); erase(); go(NETWORKS,0);
+    } else if (k==ACCEPT && len<63) password[len]=cursor==31 ? ' ' : keys[page][cursor];
+    else if (k==LEFT || k==RIGHT) cycle(k==LEFT ? -1 : 1,35);
+    else if (k==DOWN) cursor=cursor<20 ? cursor+10 : cursor<30 ? 30+(cursor-20)/2 : (cursor-30)*2;
+    else if (k==UP) cursor=cursor<10 ? 30+cursor/2 : cursor<30 ? cursor-10 : 20+(cursor-30)*2;
+    dirty=1;
+}
+static enum text network_status(void) {
+    switch (wifi) {
+    case BUSY: return T_SCANNING;
+    case JOINING: return T_JOINING;
+    case ONLINE: return T_JOINED;
+    case FAILED: return T_ERROR;
+    case SCANNED: return network_count ? T_WIFI : T_EMPTY;
+    case UNAVAILABLE: return T_UNAVAILABLE;
+    default: return T_LOST;
+    }
+}
+#endif
+static unsigned count(void) {
+    if (view==MAIN) return COUNT(items);
+    if (view==LANG) return COUNT(languages);
+    if (view==CONFIRM) return 2;
+#if BOARD==1
+    if (view==NETWORKS) return 2+network_count;
+#endif
+    return 1;
+}
+static void paint(void) {
+    dirty=0;
+    rect(24,16,W-48,448,BG);
+    rect(24,16,W-48,4,MINT);
+    enum text title=view==MAIN ? T_POWER : view==LANG ? T_PICK :
+                    view==CONFIRM ? (reboot ? T_RESTART : T_SHUTDOWN) : T_UNAVAILABLE;
+#if BOARD==1
+    if (view==NETWORKS) title=network_status();
+    if (view==KEYBOARD) title=T_PASS;
+#endif
+    text(57,39,tr(title),MINT,W-50);
+    unsigned top=cursor>=6 ? cursor-5 : 0;
+    for (unsigned i=top;i<count() && i<top+6;i++) {
+        if (view==MAIN) row(i,top,tr(items[i]),i==2 ? ">" : NULL);
+        if (view==LANG) row(i,top,languages[i],prefs.language==i ? "*" : NULL);
+        if (view==CONFIRM) row(i,top,tr(i ? title : T_CANCEL),NULL);
+#if BOARD==1
+        if (view==NETWORKS) {
+            if (i<2) row(i,top,tr(i ? T_OFF : T_SCAN),NULL);
+            else row(i,top,networks[i-2].ssid,networks[i-2].encrypted ? "PSK" : NULL);
+        }
+#else
+        if (view==NETWORKS) row(0,0,tr(T_BACK),NULL);
+#endif
+    }
+#if BOARD==1
+    if (view==KEYBOARD) keyboard();
+    const char *hint=tr(view==KEYBOARD ? T_TYPE : T_SELECT);
+#else
+    const char *hint="VOL +/-     POWER   OK";
+#endif
+    rect(50,408,W-100,1,FOCUS);
+    text(55,419,notice_until ? tr(notice) : hint,notice_until ? MINT : DIMMED,W-44);
+#ifndef PANEL_TEST
+    asm volatile("dsb sy" ::: "memory");
+#endif
+}
+static void press(enum key k) {
+    if (view==CLOSED) {
+        if (k==POWER) go(MAIN,0);
+        return;
+    }
+    notice_until=0;
+    dirty=1;
+    if (k==POWER) k=BOARD==2 ? ACCEPT : BACK;
+#if BOARD==1
+    if (view==KEYBOARD) { keypress(k); return; }
+#endif
+    if (k==BACK) { go(view==MAIN ? CLOSED : MAIN,0); return; }
+    if (k==DOWN || k==UP) { cycle(k==DOWN ? 1 : -1,count()); return; }
+    if (k!=ACCEPT) return;
+    if (view==MAIN) {
+        if (!cursor) go(CLOSED,0);
+        else if (cursor==2) go(LANG,prefs.language);
+        else if (cursor>=3) { reboot=cursor==3; go(CONFIRM,0); }
+        else {
+            go(NETWORKS,0);
+#if BOARD==1
+            if (wifi==OFFLINE || wifi==FAILED) wifi_scan(0);
+#endif
+        }
+    } else if (view==CONFIRM) {
+        if (cursor) { power_request(reboot); notify(T_RETRY); }
+        go(MAIN,0);
+    } else if (view==LANG) {
+        prefs.language=cursor; save(); go(MAIN,2);
+    } else if (view==NETWORKS) {
+#if BOARD==1
+        if (cursor==1) {
+            wifi_off(); memset(&prefs.wifi,0,sizeof prefs.wifi); save(); go(MAIN,1);
+        } else if (wifi==BUSY || wifi==JOINING) return;
+        else if (!cursor) wifi_scan(0);
+        else {
+            selected=cursor-2;
+            if (networks[selected].encrypted) { erase(); page=0; go(KEYBOARD,0); }
+            else { wifi_connect(selected,NULL); cursor=0; }
+        }
+#else
+        go(MAIN,1);
+#endif
+    }
+}
+#ifndef PANEL_TEST
+extern char __bss[], __end[];
+#endif
+__attribute__((section(".panel_entry")))
+unsigned panel(struct controls *io,unsigned init) {
+    static uint32_t last,stable,started,previous_usb,previous_cores;
+    static enum key raw;
+    static int armed;
+    if (init) {
+#ifndef PANEL_TEST
+        memset(__bss,0,(uintptr_t)__end-(uintptr_t)__bss);
+#endif
+        host=io; hw_init(); started=now_ms=ticks_ms();
+        settings_load();
+        return 0;
+    }
+    now_ms=ticks_ms();
+    unsigned flags=0;
+#if BOARD==1
+    static unsigned automatic;
+    static enum status old_wifi;
+    if (!automatic && now_ms-started>3000) {
+        automatic=1;
+        if (prefs.wifi.ssid[0] && wifi==OFFLINE) wifi_scan(1);
+    }
+    wifi_poll();
+    if (wifi==ONLINE && network_ready()) flags|=WIRELESS;
+    if (wifi!=old_wifi) {
+        old_wifi=wifi;
+        if (view==NETWORKS) { cursor=0; dirty=1; }
+        if (wifi==FAILED || wifi==ONLINE || wifi==UNAVAILABLE) notify(network_status());
+    }
+#else
+    (void)started;
+#endif
+    if (now_ms-last>=12) {
+        last=now_ms;
+        enum key key=sample_key();
+        if (key!=raw) { raw=key; stable=now_ms; }
+        else if (now_ms-stable>=36) {
+            if (!key) armed=1;
+            else if (armed) { armed=0; press(key); }
+        }
+    }
+    if (io->configured!=previous_usb || io->cores!=previous_cores) {
+        previous_usb=io->configured; previous_cores=io->cores;
+        notify(io->configured ? T_USB_ON : T_USB_OFF);
+    }
+    if (notice_until && (int32_t)(now_ms-notice_until)>=0) { notice_until=0; dirty=1; }
+    if (view!=CLOSED) { flags|=SHOWING; if (dirty) paint(); }
+    if (restore) { flags|=RESTORE; restore=0; }
+    return flags;
+}
+void notify_save_failed(void) { notify(T_FAILED); }
