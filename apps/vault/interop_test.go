@@ -34,15 +34,30 @@ func TestLibfido2(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	input := make(chan []byte, 1)
-	var approvals atomic.Int32
+	var approvals, picks atomic.Int32
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
 		serve(ctx, s, device, input, func() bool { return true }, func(line string) {
-			parts := strings.Fields(line)
-			if len(parts) == 4 && parts[0] == "ASK" && parts[3] == "localhost" {
+			p := panel{width: 1024, height: 600}
+			p.notify(line)
+			now := time.Now().Add(time.Second)
+			switch p.page {
+			case verify:
+				if p.site != "localhost" {
+					t.Error("wrong site")
+					cancel()
+					return
+				}
 				approvals.Add(1)
-				input <- []byte("PIN " + parts[1] + " " + testPIN)
+				enter(&p, testPIN)
+				p.press(11, now)
+				input <- p.press(13, now.Add(time.Second))
+			case choose:
+				if picks.Add(1) == 1 {
+					p.press(15, now) // Older account, then newest.
+				}
+				input <- p.press(13, now.Add(time.Second))
 			}
 		})
 	}()
@@ -55,8 +70,8 @@ func TestLibfido2(t *testing.T) {
 	cancel()
 	<-finished
 	check(t, e)
-	if approvals.Load() != 2 {
-		t.Fatal("expected exactly two local approvals")
+	if approvals.Load() != 4 || picks.Load() != 2 {
+		t.Fatal("expected four local approvals and two account choices")
 	}
 }
 
