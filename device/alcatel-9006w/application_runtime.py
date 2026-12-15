@@ -660,7 +660,7 @@ def validate_runtime(root: Path, *, staged_wine32=False, jobs=None, architecture
     libraries = {32: set(), 64: set()}
     objects = {}
     def bits(path):
-        return 64 if architecture == 64 and (path in (box, root / "usr/bin/neogeo") or path.is_relative_to(root / AARCH64_LIB)) else 32
+        return 64 if architecture == 64 and (path in (box, root / "usr/bin/neogeo", root / "usr/bin/diamond-vault") or path.is_relative_to(root / AARCH64_LIB)) else 32
     guest_roots = (root / "usr/lib/wine", root / "usr/lib/i386-linux-gnu") if staged_wine32 else ()
     for path in root.rglob("*"):
         # Signed Wine32 is checked as a separate i386 dependency closure by
@@ -810,6 +810,12 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         else:
             require_arm_elf(neogeo, static=True)
         shutil.copyfile(REPO / "apps/neogeo/LICENSE", root / "opt/diamond/licenses/neogeo")
+        vault = root / "usr/bin/diamond-vault"
+        run([sys.executable, REPO / "apps/vault/build.py", vault, os.environ.get("GO", "go"), str(architecture)])
+        if arm64:
+            box_runtime.require_elf(vault, 64)
+        else:
+            require_arm_elf(vault, static=True)
         books = root / "opt/diamond/books"
         books.mkdir(parents=True, exist_ok=True)
         for module in ("reader.py", "library.py"):
@@ -834,7 +840,8 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
               "supervisor_sha256": sha256(supervisor), "input_sha256": sha256(helper), "openxcloud": xcloud_report,
               "display": "private Xvfb/XTest; dashboard composites XWD below its landscape title bar",
               "rendering": "Private Xvfb with EGL/VirtualGL on a verified render node and X11 fallback.",
-              "applications": ["Books", "NeoGeo", "openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)",
+              "vault_sha256": sha256(final / "usr/bin/diamond-vault"),
+              "applications": ["Vault", "Books", "NeoGeo", "openxcloud", "Diamond Music", "Diamond Video", "FFplay fallback", "native ARMhf games", "Phone", "Wi-Fi", "Alice (SMS)", "Camera", "Android Apps (ATL/ART ARMhf)",
                                *(["Windows (WoW64)" if arm64 else "Windows (Wine32)"] if windows else []),
                                "Box64 Apps (Linux i386 and x86-64)" if arm64 else "Box86 Apps (Linux i386)"],
               f"{profile.name}_payload_sha256": sha256(final / "usr/bin" / profile.name),

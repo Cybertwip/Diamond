@@ -121,3 +121,93 @@ func TestPCModeReadOnlyAndDetach(t *testing.T) {
 		})
 	}
 }
+
+func TestUSBSessionSoftwareSwitch(t *testing.T) {
+	dir := t.TempDir()
+	g := &gadget{root: dir + "/android0/", disk: dir + "/status.img"}
+	for _, path := range []string{"functions", "enable", "state", "idVendor", "idProduct", "iProduct", "f_acm/instances", "f_mass_storage/lun/file", "f_mass_storage/lun/ro"} {
+		if err := os.MkdirAll(filepath.Dir(g.root+path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(g.root+path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	debug := false
+	s := &usbSession{run: dir + "/runtime-", g: g, debug: func(on bool) { debug = on }}
+	now := time.Unix(123, 0)
+	step := func(state, request, want string, after time.Duration) {
+		t.Helper()
+		if err := g.write("state", state); err != nil {
+			t.Fatal(err)
+		}
+		if request != "" {
+			if err := publishRadio(s.run+"mode-request", request); err != nil {
+				t.Fatal(err)
+			}
+		}
+		now = now.Add(after)
+		s.tick(now)
+		if field(s.run+"mode-state") != want || field(s.run+"attachment") != s.token || s.token == "" {
+			t.Fatalf("wanted %s, got %q / %s", want, s.mode, field(s.run+"mode-error"))
+		}
+	}
+	step("DISCONNECTED", "", "standard", 0)
+	token := s.token
+	step("CONFIGURED", token+" charge", "charge", time.Second)
+	step("DISCONNECTED", "", "charge", 20*time.Second)
+	step("DISCONNECTED", token+" debug", "debug", time.Second)
+	if debug || field(g.root+"enable") != "1" || field(g.root+"iProduct") != "Diamond-J13-Debug" {
+		t.Fatal("debug did not rebind correctly")
+	}
+	step("CONNECTED", "", "debug", 4*time.Second)
+	if debug {
+		t.Fatal("started serial before host configured")
+	}
+	step("CONFIGURED", "", "debug", time.Second)
+	if !debug {
+		t.Fatal("paired diagnostics didn't start")
+	}
+	step("CONFIGURED", token+" pc", "pc", time.Second)
+	if debug || field(g.root+"f_mass_storage/lun/ro") != "1" {
+		t.Fatal("unsafe PC transition")
+	}
+	step("DISCONNECTED", token+" charge", "charge", time.Second)
+	step("DISCONNECTED", token+" pc", "pc", time.Second)
+	step("DISCONNECTED", token+" standard", "standard", time.Second)
+	step("CONNECTED", token+" debug", "debug", time.Second)
+	step("CONFIGURED", "", "debug", time.Second)
+	step("DISCONNECTED", "", "debug", time.Second)
+	if debug {
+		t.Fatal("debug remained active after detach")
+	}
+	step("DISCONNECTED", "", "standard", 4*time.Second)
+	if token == s.token {
+		t.Fatal("stale attachment token")
+	}
+	step("CONFIGURED", token+" pc", "standard", time.Second)
+	if field(s.run+"mode-error") == "" {
+		t.Fatal("missing rejection")
+	}
+	step("CONFIGURED", s.token+" debug", "debug", time.Second)
+	step("CONNECTED", "", "debug", 7*time.Second)
+	if !s.retried {
+		t.Fatal("no software retry")
+	}
+	step("DISCONNECTED", "", "standard", 7*time.Second)
+	if field(s.run+"mode-error") == "" {
+		t.Fatal("no timeout notice")
+	}
+	if err := os.Remove(g.root + "f_mass_storage/lun/ro"); err != nil {
+		t.Fatal(err)
+	}
+	step("CONNECTED", s.token+" pc", "standard", time.Second)
+	if field(s.run+"mode-error") == "" {
+		t.Fatal("missing failure notice")
+	}
+	step("CONNECTED", s.token+" charge", "charge", time.Second)
+	step("DISCONNECTED", s.token+" debug", "debug", time.Second)
+	if field(s.run+"mode-error") != "" {
+		t.Fatal("stale error on retry")
+	}
+}

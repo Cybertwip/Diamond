@@ -2,7 +2,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -68,34 +67,16 @@ func openStore(base string) (store, *os.File, error) {
 	}
 	return s, dir, nil
 }
-func lines(cancel context.CancelFunc) <-chan []byte {
-	ch := make(chan []byte, 1)
-	go func() {
-		defer cancel()
-		in := bufio.NewScanner(os.Stdin)
-		in.Buffer(make([]byte, 64), 64)
-		for in.Scan() {
-			line := bytes.Clone(in.Bytes())
-			clear(in.Bytes())
-			select {
-			case ch <- line:
-			default:
-				clear(line)
-			}
-		}
-	}()
-	return ch
-}
-func enroll(ctx context.Context, s store, persistent bool, input <-chan []byte) bool {
+func enroll(ctx context.Context, s store, persistent bool, input <-chan []byte, notify func(string)) bool {
 	if raw, e := s.read("vault.bin"); e == nil {
 		return len(raw) >= len(version)+44 && bytes.HasPrefix(raw, []byte(version))
 	} else if !os.IsNotExist(e) {
 		return false
 	}
 	if persistent {
-		fmt.Println("SETUP")
+		notify("SETUP")
 	} else {
-		fmt.Println("SESSION")
+		notify("SESSION")
 	}
 	for {
 		select {
@@ -298,46 +279,41 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 		}
 	}
 }
-func run() bool {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	input := lines(cancel)
+func run(ctx context.Context, input <-chan []byte, notify func(string)) {
 	base, persistent := dataRoot()
 	if base == "" {
-		return false
+		notify("ERROR")
+		return
 	}
 	s, lock, e := openStore(base)
 	if e != nil {
-		return false
+		notify("ERROR")
+		return
 	}
 	defer lock.Close()
-	if !enroll(ctx, s, persistent, input) {
-		return false
+	if !enroll(ctx, s, persistent, input, notify) {
+		notify("ERROR")
+		return
 	}
-	fmt.Println("READY")
-	if persistent {
-		usb(ctx, s, input)
+	notify("READY")
+	if persistent && state("/run/diamond-j13-initramfs") != "joinet-j13" {
+		usb(ctx, s, input, notify)
 	} else {
 		<-ctx.Done()
 	}
-	return true
 }
+
 func main() {
-	if len(os.Args) > 1 {
-		var err error = storage
-		if len(os.Args) == 3 && os.Args[1] == "--bind" {
-			err = bind(os.Args[2])
-		}
-		if len(os.Args) == 2 && os.Args[1] == "--unbind" {
-			err = unbind()
-		}
-		if err != nil {
-			os.Exit(1)
-		}
-		return
+	var err error = storage
+	switch {
+	case len(os.Args) == 3 && os.Args[1] == "--bind":
+		err = bind(os.Args[2])
+	case len(os.Args) == 2 && os.Args[1] == "--unbind":
+		err = unbind()
+	case len(os.Args) == 5 && os.Args[1] == "--panel":
+		err = runPanel(os.Args[2:], os.Stdin, os.Stdout)
 	}
-	if !run() {
-		fmt.Println("ERROR")
+	if err != nil {
 		os.Exit(1)
 	}
 }

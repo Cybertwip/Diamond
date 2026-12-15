@@ -163,10 +163,9 @@ class RamdiskTests(unittest.TestCase):
             raw = gzip.decompress(self.out.read_bytes())
             offset = raw.index(b"etc/j13-programs.tar.gz\0") + len(b"etc/j13-programs.tar.gz\0")
             with tarfile.open(fileobj=io.BytesIO(raw[(offset+3) & ~3:]), mode="r:gz") as programs:
-                self.assertEqual(programs.getnames(), ["dashboard", "diamond-vault"])
+                self.assertEqual(programs.getnames(), ["dashboard"])
                 self.assertTrue(all(f.isfile() and f.mode == 0o755 for f in programs))
                 self.assertEqual(programs.extractfile("dashboard").read(), (self.stage / "dashboard").read_bytes())
-                self.assertIn(b"DiamondVault1", programs.extractfile("diamond-vault").read())
             self.assertFalse(any(name.endswith(".img") for name in files))
             offline = ramdisk.build(self.stage, self.out, stock=stock)
             modules.assert_called_with(stock, with_apps=False)

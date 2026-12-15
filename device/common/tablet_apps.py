@@ -58,7 +58,7 @@ def source_key(bits, compiler, box_compiler):
         "refresh": runtime.debian_cache.refresh_label(), "android": android["source_id"](),
         "files": {p.relative_to(ROOT).as_posix(): digest_file(p) for p in files},
         "trees": {p.relative_to(ROOT).as_posix(): fingerprint_tree(p, include) for p in (
-            HERE / "ota-client", TABLET / "applications", TABLET / "keys", ROOT / "apps/openxcloud", ROOT / "apps/neogeo", ROOT / "apps/books",
+            HERE / "ota-client", TABLET / "applications", TABLET / "keys", ROOT / "apps/openxcloud", ROOT / "apps/neogeo", ROOT / "apps/books", ROOT / "apps/vault",
             ROOT / "apps" / runtime.box_runtime.TARGETS[bits].name)},
     })
 

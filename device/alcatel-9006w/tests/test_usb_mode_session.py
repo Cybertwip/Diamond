@@ -113,7 +113,7 @@ mkdir '{self.vault}' || exit 1
 echo "$2" >'{self.vault}/UDC'
 """)
         self.vault_tool.chmod(0o755)
-        fixture.write_text(fixture.read_text().replace("VAULT=/opt/diamond/bin/diamond-vault", f"VAULT={self.vault_tool}"))
+        fixture.write_text(fixture.read_text().replace("VAULT=/opt/diamond/runtime/usr/bin/diamond-vault", f"VAULT={self.vault_tool}"))
         self.fixture = fixture
         self.diag = root / "supervisor.log"
 

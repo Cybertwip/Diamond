@@ -719,7 +719,7 @@ class CommonBuildTests(unittest.TestCase):
         self.assertNotIn("build-device.sh", apps)
         self.assertNotIn("build-initramfs.py", apps)
 
-    def test_board_only_worker_gets_vault_without_the_apps_sources_or_clients(self):
+    def test_board_only_worker_skips_vault_and_all_app_clients(self):
         (self.repo / "apps/neogeo").mkdir(parents=True)
         (self.repo / "apps/neogeo/unused").touch()
         (self.root / "diamond-vault").write_bytes(b"vault")
@@ -728,15 +728,14 @@ class CommonBuildTests(unittest.TestCase):
             args = self.args(board, "--board-only")
             command = build.vm_worker_command(args, "/remote")
             self.assertIn("--board-only", command)
-            self.assertEqual([s for s in command if "_CLIENT=" in s],
-                             ["DIAMOND_VAULT_CLIENT=/remote/inputs/diamond-vault"])
+            self.assertFalse(any("_CLIENT=" in s for s in command))
             with patch.object(build, "capture_files", return_value={}):
                 build.source_archive(payload, args, self.root)
             with tarfile.open(payload) as archive:
-                self.assertEqual(archive.extractfile("inputs/diamond-vault").read(), b"vault")
+                self.assertNotIn("inputs/diamond-vault", archive.getnames())
                 self.assertFalse(any(name.startswith("Diamond/apps/") for name in archive.getnames()))
 
-    def test_vm_board_cache_miss_has_both_prebuilt_clients(self):
+    def test_vm_board_cache_miss_has_prebuilt_app_clients(self):
         from types import SimpleNamespace
         ota = self.root / "diamond-ota"
         ota.write_bytes(b"updater")
@@ -747,6 +746,7 @@ class CommonBuildTests(unittest.TestCase):
         with tarfile.open(payload) as archive:
             self.assertEqual(archive.extractfile("inputs/diamond-ota").read(), b"updater")
             self.assertEqual(archive.extractfile("inputs/neogeo").read(), b"store")
+            self.assertEqual(archive.extractfile("inputs/diamond-vault").read(), b"vault")
         workers = [self.args(board) for board in build.BOARDS]
         workers += [SimpleNamespace(target=target, architecture=bits, vm="diamond", jobs=3)
                     for target, bits in (("joinet-j13", 32), ("apps", 32), ("apps", 64))]
@@ -754,6 +754,7 @@ class CommonBuildTests(unittest.TestCase):
             command = build.vm_worker_command(args, "/remote")
             self.assertIn("DIAMOND_OTA_CLIENT=/remote/inputs/diamond-ota", command)
             self.assertIn("DIAMOND_NEOGEO_CLIENT=/remote/inputs/neogeo", command)
+            self.assertIn("DIAMOND_VAULT_CLIENT=/remote/inputs/diamond-vault", command)
         for board in build.BOARDS:
             command = build.vm_worker_command(self.args(board, "--kernel-only"), "/remote")
             self.assertFalse(any("_CLIENT=" in arg for arg in command))

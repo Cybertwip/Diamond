@@ -9,7 +9,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import runpy
 from pathlib import Path
 import re
 import stat
@@ -235,14 +234,12 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
     check_output_paths([output, report], inputs)
     pin = apps_pin(apps) if apps else None
     content = entries(stage, stock, touch_fallback, pin)
-    vault = runpy.run_path(str(HERE.parent / "vault/build.py"))["client"]()
-    cpio.require_static_arm(vault, "Diamond Vault")
     if stock:
         # The stock loader needs raw newc. Expand executables and large drivers
         # in RAM to leave space beside the current boot image on actb.
         dashboard = next(data for name, data, _ in content if name == "opt/diamond/bin/dashboard")
         content = [entry for entry in content if entry[0] != "opt/diamond/bin/dashboard"]
-        programs = graphics.pack_boot_files({"dashboard": dashboard, "diamond-vault": vault}, 0o755)
+        programs = graphics.pack_boot_files({"dashboard": dashboard}, 0o755)
         content.append(("etc/j13-programs.tar.gz", programs, stat.S_IFREG | 0o600))
         if any(name == "etc/j13-usb-modules" for name, _, _ in content):
             executables = {name: data for name, data, _ in content if name == "sbin/diamond-target"}
@@ -254,8 +251,6 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
             content.append(("usr/share/licenses/diamond/wpa_supplicant", (HERE / "wifi/LICENSE").read_bytes(), stat.S_IFREG | 0o644))
             content.append(("etc/j13-services.tar.gz", graphics.pack_boot_files(services, 0o755), stat.S_IFREG | 0o600))
             content.append(("etc/j13-drivers.tar.gz", graphics.pack_boot_files(modules, 0o600), stat.S_IFREG | 0o600))
-    else:
-        content.append(("opt/diamond/bin/diamond-vault", vault, stat.S_IFREG | 0o755))
     data = cpio.pack_initramfs(content)
     expanded_size = len(gzip.decompress(data))
     if expanded_size > BOARD["boot"]["stock_ramdisk_limit_bytes"]:

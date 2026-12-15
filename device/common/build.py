@@ -700,9 +700,10 @@ def vm_clients(args):
     """Use the same client list for host compilation, transfer and worker paths."""
     if args.target == "kernel-refresh" or getattr(args, "kernel_only", False):
         return {}
-    clients = {"DIAMOND_VAULT_CLIENT": "diamond-vault"} if args.target in BOARDS else {}
+    clients = {}
     if not getattr(args, "board_only", False):
-        clients.update(DIAMOND_OTA_CLIENT="diamond-ota", DIAMOND_NEOGEO_CLIENT="neogeo")
+        clients.update(DIAMOND_OTA_CLIENT="diamond-ota", DIAMOND_NEOGEO_CLIENT="neogeo",
+                       DIAMOND_VAULT_CLIENT="diamond-vault")
     return clients
 
 
@@ -712,7 +713,7 @@ def source_archive(path, args, client_dir=None):
                    REPO / "device/alcatel-9006w"])
     clients = vm_clients(args)
     if "DIAMOND_VAULT_CLIENT" in clients:
-        selections.append(REPO / "device/vault")
+        selections.append(REPO / "apps/vault")
     if "DIAMOND_OTA_CLIENT" in clients:
         selections += [REPO / "apps/openxcloud", REPO / "apps/neogeo", REPO / "apps/books",
                    REPO / "apps" / BOX_TARGETS[getattr(args, "architecture", 32)].name, REPO / "apps/apk-starter",
@@ -884,7 +885,7 @@ def mac_build(args, destination, loader_id=None):
             clients = vm_clients(args)
             go = getattr(args, "go", "go")
             if "DIAMOND_VAULT_CLIENT" in clients:
-                run([sys.executable, REPO / "device/vault/build.py", local / "diamond-vault", go])
+                run([sys.executable, REPO / "apps/vault/build.py", local / "diamond-vault", go, str(args.architecture)])
             if "DIAMOND_OTA_CLIENT" in clients:
                 run([go, "build", "-buildvcs=false", "-trimpath",
                      "-ldflags=-s -w", "-o", local / "diamond-ota", "."], cwd=REPO / "device/common/ota-client",

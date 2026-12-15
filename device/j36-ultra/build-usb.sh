@@ -85,7 +85,6 @@ install -m 755 "$init" "$stage/init/init"
 mkdir -p "$stage/init/opt/diamond/volumes/downloads"
 mkdir -p "$stage/init/opt/diamond/"{bin,etc} "$stage/init/run/diamond-userdata"
 install -m 755 "$dashboard" "$stage/init/opt/diamond/bin/dashboard"
-python3 "$ROOT/../vault/build.py" "$stage/init/opt/diamond/bin/diamond-vault"
 printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/diamond/etc/settings"
 printf 'ctrl_interface=/run/diamond-wifi\nupdate_config=1\n' > "$stage/init/opt/diamond/etc/wifi.conf"
 SYSROOT="${J36_ARM_SYSROOT:-$WORK/armhf-chroot}"
@@ -110,7 +109,7 @@ fi
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/modules"
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb-phy-modules" j36_mt6592_usb_phy
 python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb-pc-modules" mediatek
-# Vault is part of the board image even on a boot-only build without the gamepad driver set.
+# Keep HID support available to the optional apps runtime.
 if [[ ! -f "$stage/init/usb/system/gamepad-modules/load.order" ]]; then
     python3 "$ROOT/stage_modules.py" "$WORK/kernel-build" "$WORK/module-src" "$stage/init/usb/system/gamepad-modules" libcomposite usb_f_hid
 fi

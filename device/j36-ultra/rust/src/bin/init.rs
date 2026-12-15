@@ -965,7 +965,7 @@ fn empty_pc_reader() -> bool {
         gadget_lun().and_then(fs::read_to_string).is_ok_and(|lun| lun.trim().is_empty())
 }
 
-const VAULT: &str = "/opt/diamond/bin/diamond-vault";
+const VAULT: &str = "/opt/diamond/runtime/usr/bin/diamond-vault";
 
 fn vault_bound() -> bool {
     Path::new("/sys/kernel/config/usb_gadget/diamond-vault/UDC").is_file()

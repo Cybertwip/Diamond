@@ -6,10 +6,8 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
-	"strconv"
 	"syscall"
 	"time"
 	"unsafe"
@@ -51,6 +49,10 @@ func runDebug(ctx context.Context, key *string, done chan struct{}) {
 	defer close(done)
 	for ctx.Err() == nil {
 		tty, err := openSerial()
+		if os.IsNotExist(err) {
+			// The stock kernel can create ttyGS0 only after configuration.
+			exec.CommandContext(ctx, "/bin/mdev", "-s").Run()
+		}
 		if err == nil {
 			stop := context.AfterFunc(ctx, func() { tty.Close() })
 			serveDebug(ctx, tty, key)
@@ -69,125 +71,23 @@ func watchUSB() error {
 	if !isGS702C(os.DirFS("/")) {
 		return errors.New("unverified J13 USB board")
 	}
-	g := gadget{root: android}
-	var token, mode, trusted string
-	var lost time.Time
+	var trusted string
 	var stop context.CancelFunc
 	var done chan struct{}
-	publish := func(name, value string) {
-		if err := publishRadio(usbRun+name, value+"\n"); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-		}
-	}
-	switchMode := func(next string) error {
-		if stop != nil {
+	s := usbSession{run: usbRun, g: &gadget{root: android}, debug: func(on bool) {
+		if on && stop == nil {
+			var ctx context.Context
+			ctx, stop = context.WithCancel(context.Background())
+			done = make(chan struct{})
+			go runDebug(ctx, &trusted, done)
+		} else if !on && stop != nil {
 			stop()
 			<-done
 			stop = nil
 		}
-		if err := g.configure(next); err != nil {
-			return err
-		}
-		if next == "debug" || next == "standard" {
-			for i := 0; i < 10; i++ {
-				if stat, e := os.Stat("/dev/ttyGS0"); e == nil && stat.Mode()&os.ModeCharDevice != 0 {
-					break
-				}
-				exec.Command("/bin/mdev", "-s").Run()
-				time.Sleep(100 * time.Millisecond)
-			}
-			if stat, e := os.Stat("/dev/ttyGS0"); e != nil || stat.Mode()&os.ModeCharDevice == 0 {
-				return errors.New("J13 ACM port missing")
-			}
-		}
-		mode = next
-		publish("mode-state", mode)
-		publish("debug-available", "enabled")
-		lost = time.Time{}
-		return nil
-	}
-	// The UDC and mdev can finish probing well after init starts us. Retry
-	// the passive gadget only. Never re-enter a privileged mode on recovery.
-	restore := func() {
-		for _, name := range []string{"mode-request", "attachment", "mode-state", "debug-available"} {
-			os.Remove(usbRun + name)
-		}
-		token = ""
-		last := ""
-		for {
-			err := switchMode("standard")
-			if err == nil {
-				publish("mode-error", "")
-				return
-			}
-			if err.Error() != last {
-				last = err.Error()
-				fmt.Fprintln(os.Stderr, err)
-				publish("mode-error", "USB waiting for driver: "+last)
-			}
-			time.Sleep(2 * time.Second)
-		}
-	}
-	restore()
+	}}
 	for {
+		s.tick(time.Now())
 		time.Sleep(200 * time.Millisecond)
-		state := field(android + "state")
-		connected := state == "CONFIGURED" || state == "SUSPENDED"
-		if connected {
-			lost = time.Time{}
-			if token == "" {
-				token = strconv.FormatUint(uint64(time.Now().UnixNano()), 10)
-				publish("attachment", token)
-			}
-			if mode == "debug" && stop == nil {
-				var ctx context.Context
-				ctx, stop = context.WithCancel(context.Background())
-				done = make(chan struct{})
-				go runDebug(ctx, &trusted, done)
-			}
-		} else if mode != "charge" && token != "" {
-			if stop != nil {
-				stop()
-				<-done
-				stop = nil
-			}
-			if lost.IsZero() {
-				lost = time.Now()
-			}
-			if time.Since(lost) > 3*time.Second {
-				os.Remove(usbRun + "attachment")
-				token = ""
-				if mode != "standard" {
-					restore()
-				}
-			}
-		}
-		if mode != "charge" && (state == "unavailable" || field(android+"enable") != "1") {
-			restore()
-			continue
-		}
-		request := usbRun + "mode-request"
-		b, err := os.ReadFile(request)
-		if err != nil {
-			continue
-		}
-		if os.Remove(request) != nil {
-			continue
-		}
-		next, err := usbRequest(token, string(b))
-		if err == nil && !connected && !(mode == "charge" && next == "standard") {
-			err = errors.New("Reconnect USB first")
-		}
-		if err == nil && mode != next {
-			if err = switchMode(next); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				restore()
-			}
-		}
-		if err != nil {
-			publish("mode-error", err.Error())
-		} else {
-			publish("mode-error", "")
-		}
 	}
 }

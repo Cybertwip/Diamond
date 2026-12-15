@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"syscall"
 	"time"
@@ -12,8 +11,9 @@ import (
 const gadget = "/sys/kernel/config/usb_gadget/diamond-vault"
 const ready = "/run/diamond-vault-ready"
 
-func usb(ctx context.Context, s store, input <-chan []byte) {
+func usb(ctx context.Context, s store, input <-chan []byte, notify func(string)) {
 	if err := os.WriteFile(ready, []byte("1"), 0600); err != nil {
+		notify("ERROR")
 		return
 	}
 	defer os.Remove(ready)
@@ -46,7 +46,7 @@ func usb(ctx context.Context, s store, input <-chan []byte) {
 				f.Close()
 				continue
 			}
-			serve(ctx, s, f, input, attached, func(line string) { fmt.Println(line) })
+			serve(ctx, s, f, input, attached, notify)
 		}
 	}
 }

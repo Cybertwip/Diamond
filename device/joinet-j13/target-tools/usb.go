@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 const android = "/sys/class/android_usb/android0/"
@@ -90,8 +91,17 @@ func (g *gadget) write(name, value string) error {
 	return e
 }
 func (g *gadget) configure(mode string) error {
+	// The host must see a real detach before reading the new function
+	// and product string (the debug client matches Diamond-J13-Debug).
+	wasEnabled := field(g.root+"enable") == "1"
 	if err := g.write("enable", "0"); err != nil {
 		return err
+	}
+	if field(g.root+"enable") != "0" {
+		return errors.New("USB function did not stop")
+	}
+	if wasEnabled && mode != "charge" {
+		time.Sleep(250 * time.Millisecond)
 	}
 	if g.lun != "" {
 		if err := g.write(g.lun+"file", ""); err != nil {

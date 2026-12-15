@@ -120,6 +120,11 @@ impl UsbUi {
         }
         self.confirm_card=false;
         atomic(REQUEST,format!("{} {mode}\n",self.token).as_bytes())?;
+        if super::J13 {
+            // A manual choice supersedes any deferred auto-prompt on this cable.
+            self.prompted.clone_from(&self.token);
+            self.last_error.clear();
+        }
         self.selected=None;self.pressed=None;self.await_release=true;
         Ok(())
     }

@@ -188,7 +188,7 @@ def input_files(feature: str = FEATURE) -> list[Path]:
     board = HERE / "diamond-ui"
     if not (board / "ui.rs").is_file():
         raise ValueError("Alcatel Diamond UI source is missing: diamond-ui/ui.rs")
-    files = [ROOT / "device/vault/dashboard.rs", crate / "Cargo.toml", crate / "Cargo.lock", Path(__file__).resolve()]
+    files = [crate / "Cargo.toml", crate / "Cargo.lock", Path(__file__).resolve()]
     files += sorted((crate / "src").rglob("*.rs"))
     files += sorted((crate / "src").rglob("*.tsv"))
     files += sorted(board.rglob("*.rs"))

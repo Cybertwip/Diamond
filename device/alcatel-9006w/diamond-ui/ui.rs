@@ -1914,7 +1914,8 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             if app.usb.available&&!app.usb.token.is_empty(){
                 app.release_input(width as i32,height as i32);
                 app.usb.open_settings();
-            }else{app.notice("Connect a USB host to select a mode.");}
+            }else if J13 {app.notice("USB driver is starting.");}
+            else{app.notice("Connect a USB host to select a mode.");}
         },
         Action::Info(text)=>app.notice(text),
         Action::LockScreen=>app.lock_screen(w,h),

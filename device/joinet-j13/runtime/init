@@ -26,7 +26,7 @@ if [ -f /etc/j13-modules ]; then
     /bin/busybox tar -xzf /etc/j13-programs.tar.gz -C /opt/diamond/bin || park programs
     /bin/busybox tar -xzf /etc/j13-services.tar.gz -C /opt/diamond/bin || park services
     /bin/busybox tar -xzf /etc/j13-drivers.tar.gz -C / || park drivers
-    [ -x /opt/diamond/bin/dashboard ] && [ -x /opt/diamond/bin/diamond-vault ] || park programs
+    [ -x /opt/diamond/bin/dashboard ] || park programs
     # This is the captured 3.4.0+ kernel only. Do not probe the other
     # touchscreen or sensor variants shipped in the vendor's module folder.
     [ "$(cat /proc/version)" = "$(cat /etc/j13-version)" ] || park kernel-version
@@ -112,8 +112,8 @@ prepare_storage() {
     fi
 }
 if [ -f /etc/j13-storage-modules ] && prepare_storage; then
-    /sbin/diamond-target mount-vault > /run/diagnostics/storage.log 2>&1 || echo 'J13 Vault storage unavailable'
     if [ -f /etc/j13-apps ]; then
+    /sbin/diamond-target mount-vault > /run/diagnostics/storage.log 2>&1 || echo 'J13 Vault storage unavailable'
     mkdir -p /run/diamond-data/media
     echo mounting > /run/diamond-apps-state
     (

@@ -113,9 +113,9 @@ tools-gui:
 .PHONY: test-vault
 test-vault:
 	mkdir -p build/stage/vault
-	$(CC) -std=c11 -Wall -Wextra -Werror device/vault/tests/host.c $$(pkg-config --cflags --libs libfido2) -o build/stage/vault/libfido-host
-	cd device/vault && VAULT_TEST_HOST="$(CURDIR)/build/stage/vault/libfido-host" $(GO) test -count=1 ./...
-	GO="$(GO)" $(PYTHON) device/vault/browser.py
+	$(CC) -std=c11 -Wall -Wextra -Werror apps/vault/tests/host.c $$(pkg-config --cflags --libs libfido2) -o build/stage/vault/libfido-host
+	cd apps/vault && VAULT_TEST_HOST="$(CURDIR)/build/stage/vault/libfido-host" $(GO) test -count=1 ./...
+	GO="$(GO)" $(PYTHON) apps/vault/browser.py
 
 test-build-pipeline:
 	$(PYTHON) -m unittest discover -s tests -v
