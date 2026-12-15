@@ -656,14 +656,27 @@ impl App {
             2=>self.open_files(FileKind::Storage),
             3=>{self.setting_selected=0;self.settings_scroll=0;self.settings_touch_active=false;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),7=>self.launch("android",None,width,height),8=>self.launch("box86",None,width,height),9=>self.launch("camera",None,width,height),
             10=>self.launch("neogeo",None,width,height),11=>self.launch("books",None,width,height),
-            12=>if J13 && !self.preview && attribute("/run/diamond-j13-vault-storage")!="actd" {
-                self.notice("Vault needs private internal storage.");
-            } else if self.preview || VIRTUAL || GALAXY || !self.vault.open(width,height) {
-                self.notice("Vault needs the Diamond apps image.");
-            } else if J13 {
-                self.usb.open_vault(Instant::now());
-            },
+            12=>self.open_vault(width,height),
             _=>{},
+        }
+    }
+    fn open_vault(&mut self,width:usize,height:usize) {
+        #[cfg(feature = "joinet-j13")]
+        if !self.preview {
+            if attribute("/run/diamond-j13-vault-storage")!="actd" {
+                self.notice("Vault needs private internal storage.");
+                return;
+            }
+            if let Some(message)=joinet::apps_message("vault",&joinet::apps_state()) {
+                self.notice(message);
+                return;
+            }
+        }
+        if self.preview || VIRTUAL || GALAXY || !self.vault.open(width,height) {
+            self.notice(if J13 {"Vault could not start. Check the installed apps version."}
+                        else {"Vault needs the Diamond apps image."});
+        } else if J13 {
+            self.usb.open_vault(Instant::now());
         }
     }
     fn open_files(&mut self,kind:FileKind) {

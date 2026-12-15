@@ -43,10 +43,11 @@ pub(super) fn apps_state() -> String {
 
 pub(super) fn apps_message(id: &str, state: &str) -> Option<&'static str> {
     match state {
-        "checking" => return Some("Checking the J13 apps image. Try again shortly."),
+        "mounting" | "checking" => return Some("Checking the J13 apps image. Try again shortly."),
+        "missing" => return Some("No apps image is installed. Run ./flash joinet-j13 apps in recovery."),
         "failed" => return Some("J13 apps unavailable. See /run/diagnostics/apps.log."),
         "ready" => {}
-        _ => return Some("The J13 is running the built-in dashboard without an apps image."),
+        _ => return Some("The J13 apps service is unavailable."),
     }
     match id {
         "phone" | "alice" => Some("No phone service is available on this J13."),
@@ -176,10 +177,13 @@ mod tests {
 
     #[test]
     fn j13_apps_need_a_verified_image_and_supported_features() {
-        for state in ["", "checking", "failed", "unknown"] {
-            assert!(apps_message("media", state).is_some());
+        for state in ["", "mounting", "checking", "missing", "failed", "unknown"] {
+            let message = apps_message("media", state).unwrap();
+            assert_eq!(apps_message("vault", state), Some(message));
+            assert_eq!(message.contains("No apps image"), state == "missing");
         }
-        for id in ["media", "camera", "neogeo", "books"] {
+        assert_eq!(apps_message("vault", "mounting"), apps_message("vault", "checking"));
+        for id in ["media", "camera", "neogeo", "books", "vault"] {
             assert!(apps_message(id, "ready").is_none());
         }
         for id in ["phone", "alice", "network", "android", "box86"] {

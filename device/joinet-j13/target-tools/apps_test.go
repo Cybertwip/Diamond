@@ -15,7 +15,7 @@ import (
 func writeAppsFile(t *testing.T, root, path string, data []byte, mode os.FileMode) {
 	t.Helper()
 	name := filepath.Join(root, path)
-	if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(name, data, mode); err != nil {
@@ -63,6 +63,10 @@ func TestAppsOnlyOnMatchingAndUnusedJ13Media(t *testing.T) {
 	if _, err := appsMediaPin(root); err != nil {
 		t.Fatal(err)
 	}
+	delete(root, "etc/j13-apps")
+	if pin, err := appsMediaPin(root); err != nil || pin.size != 0 {
+		t.Fatalf("board-only boot on private actd: %+v, %v", pin, err)
+	}
 	delete(root, "run/diamond-j13-vault-storage")
 	root["proc/self/mountinfo"] = &fstest.MapFile{Data: []byte("2 1 7:0 / /mnt/other ro - ext4 /dev/loop0 ro")}
 	if _, err := appsMediaPin(root); err == nil {
@@ -86,7 +90,14 @@ func TestAppsPinAndReadOnlyOpenWithoutImageScan(t *testing.T) {
 		}
 	}
 	root := t.TempDir()
+	if _, err := openAppsImage(root, appsPin{}); err != errAppsMissing {
+		t.Fatalf("missing installation: %v", err)
+	}
 	writeAppsFile(t, root, appsFilename, data, 0600)
+	if f, err := openAppsImage(root, appsPin{}); err == nil || err == errAppsMissing {
+		f.Close()
+		t.Fatal("a board-only boot must reject an untagged image")
+	}
 	f, err := openAppsImage(root, pin)
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +134,7 @@ func TestUpdatedAppsExtent(t *testing.T) {
 	image[1048], image[1080], image[1081], image[1120] = 2, 0x53, 0xef, 0x42
 	copy(image[1144:], "DIAMOND_APPS")
 	writeAppsFile(t, root, appsFilename, image, 0600)
-	for _, original := range []int64{appsAlignment, 2 * appsAlignment, 3 * appsAlignment} {
+	for _, original := range []int64{0, appsAlignment, 2 * appsAlignment, 3 * appsAlignment} {
 		f, err := openAppsImage(root, appsPin{size: original})
 		if err != nil {
 			t.Fatal(err)
@@ -137,9 +148,11 @@ func TestUpdatedAppsExtent(t *testing.T) {
 		save := image[offset]
 		image[offset] = bad
 		writeAppsFile(t, root, appsFilename, image, 0600)
-		if f, err := openAppsImage(root, appsPin{size: appsAlignment}); err == nil {
-			f.Close()
-			t.Errorf("accepted corrupted apps field at byte %d", offset)
+		for _, pin := range []appsPin{{}, {size: appsAlignment}} {
+			if f, err := openAppsImage(root, pin); err == nil {
+				f.Close()
+				t.Errorf("accepted corrupted apps field at byte %d with pin %+v", offset, pin)
+			}
 		}
 		image[offset] = save
 	}
@@ -147,11 +160,45 @@ func TestUpdatedAppsExtent(t *testing.T) {
 	for _, magic := range []string{"DMAPP003", "\x00\x00\x00\x00\x00\x00\x00\x00"} {
 		copy(image, magic)
 		writeAppsFile(t, root, appsFilename, image, 0600)
-		if f, err := openAppsImage(root, appsPin{size: int64(len(image))}); err == nil {
-			f.Close()
-			t.Error("accepted an interrupted update")
+		for _, pin := range []appsPin{{}, {size: int64(len(image))}} {
+			if f, err := openAppsImage(root, pin); err == nil {
+				f.Close()
+				t.Error("accepted an interrupted update")
+			}
 		}
 	}
+}
+
+func TestAppsRequirePrivateInstallation(t *testing.T) {
+	root := t.TempDir()
+	writeAppsFile(t, root, appsFilename, make([]byte, appsAlignment), 0600)
+	image := filepath.Join(root, appsFilename)
+	dir := filepath.Dir(image)
+	reject := func() {
+		t.Helper()
+		if f, err := openAppsImage(root, appsPin{size: appsAlignment}); err == nil {
+			f.Close()
+			t.Fatal("accepted a shared apps path")
+		}
+	}
+	if err := os.Chmod(dir, 0777); err != nil {
+		t.Fatal(err)
+	}
+	reject()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(image, 0666); err != nil {
+		t.Fatal(err)
+	}
+	reject()
+	if err := os.Chmod(image, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(image, filepath.Join(root, "other")); err != nil {
+		t.Fatal(err)
+	}
+	reject()
 }
 
 func TestAppsRejectLinksAtEveryLevel(t *testing.T) {

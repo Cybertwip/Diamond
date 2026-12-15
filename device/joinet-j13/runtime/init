@@ -106,23 +106,27 @@ prepare_storage() {
         esac
     fi
 }
+if [ -x /sbin/diamond-app ]; then
+    mkdir -p /run/diamond-data/media
+fi
 if [ -f /etc/j13-storage-modules ] && prepare_storage; then
     # Board settings are independent of the optional app image. The helper
     # publishes readiness only after verifying the private actd mount.
     /sbin/diamond-target mount-vault > /run/diagnostics/storage.log 2>&1 || echo 'J13 private storage unavailable'
-    if [ -f /etc/j13-apps ]; then
-        mkdir -p /run/diamond-data/media
+    if [ -x /sbin/diamond-app ]; then
         echo mounting > /run/diamond-apps-state
         (
             if /sbin/diamond-target mount-apps; then
                 echo ready > /run/diamond-apps-state
+            elif [ "$?" -eq 3 ]; then
+                echo missing > /run/diamond-apps-state
             else
                 echo failed > /run/diamond-apps-state
                 echo 'Apps unavailable. The embedded J13 dashboard remains active.'
             fi
         ) > /run/diagnostics/apps.log 2>&1 &
     fi
-elif [ -f /etc/j13-apps ]; then
+elif [ -x /sbin/diamond-app ]; then
     echo failed > /run/diamond-apps-state
 fi
 /sbin/diamond-target watch-radio &

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -23,8 +24,10 @@ const (
 	privateData    = "/mnt/private"
 )
 
+var errAppsMissing = errors.New("J13 apps image is not installed")
+
 type appsPin struct {
-	size int64
+	size int64 // Zero on board-only builds, which require a versioned image.
 }
 
 func hexDigest(s string) bool {
@@ -76,10 +79,26 @@ func plainEntry(root, relative string, directory bool) (os.FileInfo, error) {
 // this same descriptor, never a second lookup of a filename from Android.
 func openAppsImage(root string, pin appsPin) (*os.File, error) {
 	info, err := plainEntry(root, appsFilename, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errAppsMissing
+	}
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(filepath.Join(root, appsFilename))
+	// Match the private installation layout used by stock recovery and CTW.
+	// Android userdata can also contain unrelated, user-writable files.
+	dir, err := os.Lstat(filepath.Join(root, filepath.Dir(appsFilename)))
+	if err != nil {
+		return nil, err
+	}
+	owner := uint32(os.Geteuid())
+	parent := dir.Sys().(*syscall.Stat_t)
+	st := info.Sys().(*syscall.Stat_t)
+	if dir.Mode() != os.ModeDir|0700 || parent.Uid != owner || info.Mode() != 0600 ||
+		st.Uid != owner || st.Dev != parent.Dev || st.Nlink != 1 {
+		return nil, errors.New("expected a private J13 apps installation")
+	}
+	f, err := os.OpenFile(filepath.Join(root, appsFilename), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +129,7 @@ func checkAppsExtent(f *os.File, size int64, pin appsPin) error {
 		return err
 	}
 	if string(tag[:8]) != "DMAPP003" {
-		if string(tag[:5]) == "DMAPP" || size != pin.size {
+		if pin.size == 0 || string(tag[:5]) == "DMAPP" || size != pin.size {
 			return errors.New("invalid legacy J13 apps image size or tag")
 		}
 		return nil
@@ -197,12 +216,16 @@ func appsMediaPin(root fs.FS) (appsPin, error) {
 		attribute(root, "sys/class/block/loop0/dev") != "7:0" {
 		return appsPin{}, errors.New("unexpected J13 kernel, userdata geometry or loop device")
 	}
+	// A standalone apps install carries its own ARM32 version and extent.
+	// Only an absent pin selects this mode. Never ignore a broken binding.
+	var pin appsPin
 	pinned, err := fs.ReadFile(root, "etc/j13-apps")
-	if err != nil {
-		return appsPin{}, err
-	}
-	pin, err := parseAppsPin(string(pinned))
-	if err != nil {
+	if err == nil {
+		pin, err = parseAppsPin(string(pinned))
+		if err != nil {
+			return appsPin{}, err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return appsPin{}, err
 	}
 	mounts, err := fs.ReadFile(root, "proc/self/mountinfo")

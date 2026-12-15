@@ -188,16 +188,18 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
         version = str(update_package.build_version()) + "\n"
         files["etc/diamond-ctw-version"] = version.encode(), stat.S_IFREG | 0o444
         files["etc/diamond-ctw-components"] = b"1\n", stat.S_IFREG | 0o444
+        files["etc/j13-apps"] = f"{pin[0]}\n{pin[1]}\n".encode(), stat.S_IFREG | 0o600
+    if stock:
+        # A board-only rebuild must still be able to launch an independently
+        # installed ARM32 image. Only paired builds carry a pin and updater.
         if b"mount-apps" not in helper:
             raise ValueError("diamond-target lacks the J13 apps mount helper")
-        files["etc/j13-apps"] = f"{pin[0]}\n{pin[1]}\n".encode(), stat.S_IFREG | 0o600
         files["sbin/diamond-app"] = (HERE / "runtime/diamond-app").read_bytes(), stat.S_IFREG | 0o755
         files["storage/Device"] = b"/run/diamond-data/media", stat.S_IFLNK | 0o777
         files["opt/diamond/runtime"] = b"", stat.S_IFDIR | 0o755
         files["opt/diamond/bin/diamond-app-supervisor"] = b"", stat.S_IFREG | 0o600
         for folder in ("mnt", "mnt/actd", "mnt/apps"):
             files[folder] = b"", stat.S_IFDIR | 0o700
-    if stock:
         if any(token not in helper for token in (b"watch-audio", b"volume-set", b"audio-test")):
             raise ValueError("diamond-target lacks the J13 playback service")
         for path, data in stock_drivers(stock, with_apps=bool(pin)).items():
@@ -208,8 +210,7 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
         if "etc/j13-storage-modules" in files:
             if b"mount-vault" not in helper:
                 raise ValueError("diamond-target lacks private J13 storage support")
-            for path in ("mnt", "mnt/private", "mnt/actd"):
-                files[path] = b"", stat.S_IFDIR | 0o700
+            files["mnt/private"] = b"", stat.S_IFDIR | 0o700
         graphics.add_to_boot(files, stage, stock)
         for applet in ("cp", "ln") if "opt/diamond/bin/pvr-render" in files else ():
             if b"\0" + applet.encode() + b"\0" not in binary:

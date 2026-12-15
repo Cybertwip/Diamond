@@ -179,6 +179,7 @@ impl Panel {
             }
             self.probe = Some(Instant::now() + Duration::from_secs(2));
             if !Path::new("/run/diamond-preferences-ready").is_file()
+                || (cfg!(feature = "joinet-j13") && !Path::new("/run/diamond-apps-ready").is_file())
                 || !Path::new(APP).is_file()
                 || self.launch(w, h).is_err()
             {

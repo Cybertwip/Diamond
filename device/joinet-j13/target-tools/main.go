@@ -53,6 +53,9 @@ func run(args []string, out, errOut io.Writer) int {
 	case "watch-audio", "volume-set", "audio-test", "watch-usb", "watch-wifi", "mount-vault", "watch-radio", "watch-touch", "mount-apps", "clock-set", "poweroff", "reboot":
 		if err := initramfsCommand(args, out); err != nil {
 			fmt.Fprintln(errOut, err)
+			if err == errAppsMissing {
+				return 3
+			}
 			return 1
 		}
 		return 0
