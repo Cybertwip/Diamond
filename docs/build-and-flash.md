@@ -14,10 +14,10 @@ Board targets publish firmware to `build/package/arm/<board>/` without building,
 reading or replacing `build/package/arm/apps.img`. Run `make apps -j16` separately
 to publish that image without rebuilding any board.
 
-The default Pixi and Joinet firmware runs the embedded dashboard. To mount apps
-on those boards, add `WITH_APPS=1` to the board build command for a boot image
-bound to the matching apps image. Building apps later leaves that binding unchanged.
-J36 can discover an existing compatible apps volume independently.
+The standard Joinet J13 boot discovers a versioned ARM32 apps image on internal
+storage. J36 also discovers a compatible apps volume independently. The Pixi
+requires `WITH_APPS=1` to mount apps. On the Pixi and J13, this option builds
+and pins a matching apps image. Building apps later leaves that binding unchanged.
 The experimental Pixi build with `ARCHITECTURE=64`
 uses `build/package/arm64/alcatel-pixi7/` and `build/package/arm64/apps.img`.
 The flasher accepts ARM32 packages only. Run `make apps -j16` and `make tools`
@@ -107,7 +107,8 @@ Use a **normal data cable**. Dashboard boot, landscape rotation and custom splas
 
 1. Check the package with `./flash joinet-j13 verify`. From Android, `adb reboot recovery` also enters stock recovery. Wait for `adb devices` to show **recovery**.
 2. Run `adb root`, wait for USB to reconnect, then run `./flash joinet-j13 recovery`. Save the [factory backup](../device/joinet-j13/KERNEL_PORT.md#stock-recovery) once before installing.
-3. Run one command at a time. Skip apps for a dashboard-only build. Splash is optional.
+3. Run one command at a time. If a versioned ARM32 apps image is already installed,
+   update just the boot file with `./flash joinet-j13 diamond`. Apps and splash are optional.
 
    ```sh
    ./flash joinet-j13 apps

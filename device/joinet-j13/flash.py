@@ -73,7 +73,7 @@ def main(argv=None):
         print(f"J13 ARMv7  {source.name}  {source.stat().st_size} bytes  SHA-256 {digest}")
         print(f"Stock recovery destination: {vol}/{dest}", flush=True)
         if component == "apps":
-            print("Apps SHA-256 verified. Running apps requires an apps-enabled J13 boot image.")
+            print("Apps SHA-256 verified. Current J13 firmware detects versioned ARM32 apps at startup.")
         if args.prepare_misc:
             misc_copy(args.package, component, release, *args.prepare_misc)
             print(f"Prepared local FAT image {args.prepare_misc[1]}. No USB access or installation.")

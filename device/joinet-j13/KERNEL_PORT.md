@@ -54,9 +54,11 @@ the previous package.
 | `splash.img` | Shared 1024 × 600 art rotated 180° for the dashboard's starting position. The J13 `/misc/boot_pic.bin` layout uses a 32-byte header, RGBA pixels, sector padding and an additive checksum. |
 | `release.json`, `SHA256SUMS`, `firmware-version.txt` | File destinations, integrity hashes, hardware verification status and version |
 
-By default `make joinet-j13 -j16` publishes boot and splash. The native
-[Vault app](../../apps/vault/README.md) ships in the optional apps image.
-Use `make joinet-j13 WITH_APPS=1 -j16` to pin the matching apps image in the ramdisk.
+By default `make joinet-j13 -j16` publishes boot and splash. This boot discovers
+an installed, versioned ARM32 apps image at startup. The native
+[Vault app](../../apps/vault/README.md) ships in that image.
+Use `make joinet-j13 WITH_APPS=1 -j16` to build and pin the matching apps
+image and include the CTW updater. Legacy untagged images require their paired boot.
 The older `J13_APPS=1` option still works. Running `make apps -j16`
 independently leaves the boot package unchanged.
 
@@ -109,7 +111,8 @@ BusyBox. It lacks `adb exec-out` and `adb unroot`. Rebooting ends this session.
 
 Check the package offline with `./flash joinet-j13 verify` or add
 `--dry-run` to any file command. Run each install separately, leaving boot
-until last. Omit apps for a dashboard-only build. Splash is optional.
+until last. Skip apps if the versioned ARM32 image is already installed
+or you only want the embedded dashboard. Splash is optional.
 Use `--yes` to accept the displayed replacement without prompting.
 
 ```sh
@@ -206,10 +209,11 @@ browser and USB sharing. An SD card is unnecessary. If the mount fails, settings
 changes stay in memory and Vault stays unavailable. Diamond never formats
 this partition.
 
-The optional apps helper uses a read-only bind mount of the same filesystem
+The apps helper uses a read-only bind mount of the same filesystem
 or a separate read-only mount without journal replay when the private mount
-is unavailable. It checks the apps file size before mounting it read-only on loop0.
-The flash host compares the SHA-256 with the boot image pin and verifies
+is unavailable. It checks ownership and permissions, rejects incomplete updates,
+and validates the ARM32 version tag and filesystem size before mounting the
+image read-only on loop0. The flash host checks the SHA-256 and verifies
 readback. Boot skips the full scan. Missing or incompatible apps leave the embedded
 dashboard available. Ordinary app session data remains in RAM.
 Check `/run/diagnostics/` for `modules.log`, `storage.log`, `apps.log`,

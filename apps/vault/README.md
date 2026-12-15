@@ -2,7 +2,8 @@
 
 Vault is a native dashboard app. The shared apps filesystem contains
 `/opt/diamond/runtime/usr/bin/diamond-vault`. Build it with `make apps -j16`.
-For a tablet, use `make joinet-j13 WITH_APPS=1 -j16` or
+The standard J13 boot loads Vault from an installed, versioned ARM32 apps
+image. Use `make joinet-j13 WITH_APPS=1 -j16` or
 `make alcatel-pixi7 WITH_APPS=1 -j16` to pair the boot image with that
 apps release. Board-only builds omit the app. Private state stays on the
 device, outside the read-only apps image.

@@ -113,6 +113,7 @@ class RamdiskTests(unittest.TestCase):
         self.assertTrue({"init", "sbin/diamond-target", "opt/diamond/bin/dashboard"} <= first["files"].keys())
         self.assertNotIn("etc/j13-modules", first["files"])
         self.assertNotIn("etc/j13-touch.axes", first["files"])
+        self.assertNotIn("sbin/diamond-app", first["files"])
         self.assertFalse(first["flash_enabled"])
         self.assertIsNone(first["stock_boot_sha256"])
 
@@ -172,7 +173,35 @@ class RamdiskTests(unittest.TestCase):
             modules.assert_called_with(stock, with_apps=False)
             self.assertNotIn("apps_path", offline)
             self.assertNotIn("etc/j13-apps", offline["files"])
-            self.assertNotIn("sbin/diamond-app", offline["files"])
+            self.assertNotIn("sbin/diamond-update", offline["files"])
+            self.assertNotIn("etc/diamond-ctw-version", offline["files"])
+            self.assertIn("sbin/diamond-app", offline["files"])
+            self.assertIn("opt/diamond/bin/diamond-app-supervisor", offline["files"])
+            raw = gzip.decompress(self.out.read_bytes())
+            for path in (b"mnt/actd", b"mnt/apps", b"opt/diamond/runtime", b"/run/diamond-data/media"):
+                self.assertIn(path, raw)
+
+    def test_stock_boot_discovers_apps_without_an_image_pin(self):
+        # Run the storage branch in a disposable root. No image, drivers or
+        # device mounts are needed to exercise launch ordering and UI states.
+        init = (J13 / "runtime/init").read_text()
+        branch = init[init.index("if [ -x /sbin/diamond-app ]"):init.index("/sbin/diamond-target watch-radio")]
+        branch = branch.replace("/sbin/", "./sbin/").replace("/etc/", "./etc/").replace("/run/", "./run/")
+        (self.root / "run/diagnostics").mkdir(parents=True)
+        (self.root / "etc").mkdir()
+        (self.root / "etc/j13-storage-modules").touch()
+        (self.root / "sbin").mkdir()
+        app = self.root / "sbin/diamond-app"
+        app.touch(mode=0o755)
+        target = self.root / "sbin/diamond-target"
+        target.write_text('#!/bin/sh\necho "$1" >> calls\nif [ "$1" = mount-apps ]; then exit "$RESULT"; fi\n')
+        target.chmod(0o755)
+        for result, expected in ((0, "ready"), (3, "missing"), (1, "failed")):
+            (self.root / "calls").write_text("")
+            subprocess.run(["sh", "-c", "prepare_storage() { return 0; }\n" + branch + "wait\n"],
+                           cwd=self.root, check=True, env={**os.environ, "RESULT": str(result)})
+            self.assertEqual((self.root / "calls").read_text().splitlines(), ["mount-vault", "mount-apps"])
+            self.assertEqual((self.root / "run/diamond-apps-state").read_text().strip(), expected)
 
     def test_apps_rejects_aliases_and_wrong_format(self):
         image = self.root / "image"
@@ -251,7 +280,7 @@ class RamdiskTests(unittest.TestCase):
         self.assertLess(text.index("/proc/version"), text.index("insmod"))
         self.assertLess(text.index("done < /etc/j13-modules"), text.index("diamond-target watch-audio"))
         self.assertLess(text.index("diamond-target watch-audio"), text.index("diamond-target mount-apps"))
-        self.assertLess(text.index("diamond-target mount-vault"), text.index("if [ -f /etc/j13-apps ]"))
+        self.assertLess(text.index("diamond-target mount-vault"), text.index("diamond-target mount-apps"))
         self.assertNotIn("echo ram > /run/diamond-preferences-ready", text)
         self.assertNotIn("/dev/act", text)
 

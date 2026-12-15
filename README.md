@@ -69,8 +69,9 @@ make joinet-j13 -j16  # Joinet J13 / ARM32
 Board targets build firmware in `build/package/arm/<board>/` independently of the apps image.
 Run `make apps -j16` to build `build/package/arm/apps.img` independently of firmware.
 Use `make apps ARCHITECTURE=64 -j16` for ARM64.
-For an apps-enabled Pixi or Joinet installation, build the matching pair with
-`make alcatel-pixi7 WITH_APPS=1 -j16` or `make joinet-j13 WITH_APPS=1 -j16`.
+The standard J13 boot loads an installed, versioned ARM32 apps image.
+To build and pin a matching pair, use `make joinet-j13 WITH_APPS=1 -j16`.
+The Pixi requires `make alcatel-pixi7 WITH_APPS=1 -j16` to mount apps.
 [Diamond Vault](apps/vault/README.md) ships in the shared apps image. Open the
 lock tile on the dashboard for local PIN setup and USB key controls.
 See [Diamond updates](docs/updates.md) for signed SD, USB and Wi-Fi updates and the monthly release process.
