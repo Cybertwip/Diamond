@@ -1,4 +1,4 @@
-//go:build !cgo || !arm64
+//go:build !amd64 && (!cgo || !arm64)
 
 package lan
 

@@ -503,11 +503,24 @@ off. Repeated preloader appearances alone do not establish the reset cause.
 The USB configuration declares a 500 mA bus-powered device. A descriptor
 cannot supply power or change the preloader's power budget.
 
+On a batteryless J36, **Check USB adapter** in Wi-Fi means the radio
+is waiting for stable input. RAM64 samples the MT6323 charger input
+using the [Diamond VCHR divider](../device/j36-ultra/linux/j36_mt6592_pmic.c).
+It requires five readings of at least 4.6 V spaced 125 ms apart before
+radio startup and pauses on readings below 4.4 V, failed measurements
+or an enumerated host suspending the bus. A power-only cable can supply
+the board without a USB data session. The worker staggers radio startup
+after RAM initialization, checks the VCN33 settings and requires the
+radio's own front-end probe. Scans listen for beacons before association.
+These checks cannot detect every short voltage dip or measure available
+current. An unavailable radio does not prevent choosing USB compute.
+
 The J36 switches the LED to blue and draws a small code when RAM64 takes
 over from LK. The code changes only at transitions. The controller handles
 USB setup while RAM64 clears the initial pool in 16 KiB chunks. Data
 requests wait until the first 24 MiB are initialized. The LED turns green and
-the code disappears when the host configures USB and the pool is ready.
+the code disappears when the pool is ready on the selected transport.
+On Wi-Fi the connection notice follows a successful DHCP lease.
 The dashboard additionally requires a valid HELLO reply.
 
 | J36 code | Stage |

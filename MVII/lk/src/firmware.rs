@@ -577,9 +577,9 @@ fn charge_park(reason: Option<u32>, intent: i32) {
     #[cfg(feature = "ram64")]
     if pmic_ready && paired_worker() == Ok(true) {
         // A batteryless board has no meaningful charge percentage. The
-        // paired entry owns EP0 so there is only one enumeration on the Mac.
+        // paired worker reads its own link preference and owns EP0.
         USB_PARK.store(true, core::sync::atomic::Ordering::Relaxed);
-        log(b"RAM64 LK: USB park, waiting for data host\r\n\0");
+        log(b"RAM64 LK: handing link selection to worker\r\n\0");
         unsafe { lk_park_charger_service() };
         return;
     }

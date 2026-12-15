@@ -2,137 +2,193 @@
 package main
 
 import (
-    "bufio"
-    "context"
-    "crypto/ed25519"
-    "crypto/rand"
-    "crypto/sha256"
-    "crypto/sha512"
-    "encoding/hex"
-    "fmt"
-    "io"
-    "net"
-    "os"
-    "strings"
-    "time"
-    "unicode"
-    "unicode/utf8"
+	"bufio"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type debugSession struct {
-    nonce []byte
-    proved string
-    trusted *string // one host, in memory for this boot only
-    expires time.Time
-    approval <-chan bool
-    consent func(string,string)<-chan bool
-    read func(string)string
+	nonce    []byte
+	proved   string
+	trusted  *string // one host, in memory for this boot only
+	expires  time.Time
+	approval <-chan bool
+	consent  func(string, string) <-chan bool
+	read     func(string) string
 }
 
 func signedChallenge(nonce []byte) []byte {
-    // OpenSSH ssh-keygen -Y sign -n diamond-usb, SHA-512 message hash.
-    hash:=sha512.Sum512(nonce)
-    return append([]byte("SSHSIG\x00\x00\x00\x0bdiamond-usb\x00\x00\x00\x00\x00\x00\x00\x06sha512\x00\x00\x00\x40"),hash[:]...)
+	// OpenSSH ssh-keygen -Y sign -n diamond-usb, SHA-512 message hash.
+	hash := sha512.Sum512(nonce)
+	return append([]byte("SSHSIG\x00\x00\x00\x0bdiamond-usb\x00\x00\x00\x00\x00\x00\x00\x06sha512\x00\x00\x00\x40"), hash[:]...)
 }
 
-func pairPrompt(ctx context.Context,key,name string)<-chan bool {
-    answer:=make(chan bool,1)
-    go func(){
-        defer close(answer)
-        const dir="/run/diamond-usb-debug/launch"
-        path:=fmt.Sprintf("%s.%d.%d",dir,os.Getpid(),time.Now().UnixNano())
-        addr:=func(path string)*net.UnixAddr{return &net.UnixAddr{Name:path,Net:"unixgram"}}
-        socket,err:=net.DialUnix("unixgram",addr(path),addr(dir))
-        if err!=nil{return}
-        defer os.Remove(path)
-        defer socket.Close()
-        if os.Chmod(path,0600)!=nil{return}
-        stop:=context.AfterFunc(ctx,func(){socket.Close()})
-        defer stop()
-        socket.SetDeadline(time.Now().Add(60*time.Second))
-        digest:=sha256.Sum256([]byte(key))
-        if _,err=fmt.Fprintf(socket,"PAIR %x %s",digest[:12],name);err!=nil{return}
-        var data [128]byte
-        n,err:=socket.Read(data[:])
-        answer<-err==nil && string(data[:n])=="allow"
-    }()
-    return answer
+func pairPrompt(ctx context.Context, key, name string) <-chan bool {
+	answer := make(chan bool, 1)
+	go func() {
+		defer close(answer)
+		const dir = "/run/diamond-usb-debug/launch"
+		path := fmt.Sprintf("%s.%d.%d", dir, os.Getpid(), time.Now().UnixNano())
+		addr := func(path string) *net.UnixAddr { return &net.UnixAddr{Name: path, Net: "unixgram"} }
+		socket, err := net.DialUnix("unixgram", addr(path), addr(dir))
+		if err != nil {
+			return
+		}
+		defer os.Remove(path)
+		defer socket.Close()
+		if os.Chmod(path, 0600) != nil {
+			return
+		}
+		stop := context.AfterFunc(ctx, func() { socket.Close() })
+		defer stop()
+		socket.SetDeadline(time.Now().Add(60 * time.Second))
+		digest := sha256.Sum256([]byte(key))
+		if _, err = fmt.Fprintf(socket, "PAIR %x %s", digest[:12], name); err != nil {
+			return
+		}
+		var data [128]byte
+		n, err := socket.Read(data[:])
+		answer <- err == nil && string(data[:n]) == "allow"
+	}()
+	return answer
 }
 
-func (s *debugSession) reply(command string)(string,bool){
-    switch command {
-    case "hello":
-        s.nonce=nil;s.proved="";s.approval=nil
-        return "Diamond J13 debug 1\n",true
-    case "identity":return "Name: Joinet J13\nPlatform: linux\nArchitecture: armv7hf\n",true
-    case "capabilities":return "identity-v1 pair-v1 flash-diagnostics\n",true
-    case "challenge":
-        s.proved="";s.approval=nil
-        s.nonce=make([]byte,32)
-        if _,err:=rand.Read(s.nonce);err!=nil{s.nonce=nil;return "No entropy",false}
-        s.expires=time.Now().Add(30*time.Second)
-        return hex.EncodeToString(s.nonce),true
-    }
-    if time.Now().After(s.expires){return "Request expired",false}
-    if strings.HasPrefix(command,"prove "){
-        fields:=strings.Fields(command)
-        nonce:=s.nonce;s.nonce=nil;s.proved=""
-        if len(fields)!=3 || len(nonce)!=32{return "Challenge required",false}
-        key,e:=hex.DecodeString(fields[1]);sig,e2:=hex.DecodeString(fields[2])
-        if e!=nil || e2!=nil || len(key)!=ed25519.PublicKeySize || !ed25519.Verify(key,signedChallenge(nonce),sig){return "Invalid proof",false}
-        s.proved=string(key);s.expires=time.Now().Add(75*time.Second)
-        if s.proved==*s.trusted{return "trusted",true}
-        return "unpaired",true
-    }
-    if s.proved==""{return "Authenticate first",false}
-    if command=="pair-result" && s.approval!=nil{
-        select{
-        case allowed:=<-s.approval:
-            s.approval=nil
-            if !allowed{s.proved="";return "Pairing declined",false}
-            *s.trusted=s.proved
-            return "paired for this boot",true
-        default:return "pending",true
-        }
-    }
-    if strings.HasPrefix(command,"pair ") && s.approval==nil{
-        name:=strings.TrimSpace(command[5:])
-        if len(name)==0 || len(name)>63 || !utf8.ValidString(name) || strings.IndexFunc(name,unicode.IsControl)>=0{return "Invalid name",false}
-        s.approval=s.consent(s.proved,name)
-        return "pending",true
-    }
-    if s.proved!=*s.trusted{return "Pair this computer first",false}
-    switch command{
-    case "unpair":*s.trusted="";s.proved="";return "Unpaired\n",true
-    case "status","usb","power","kernel","wifi","storage","services","pc-log":
-        return s.read(command),true
-    }
-    return "J13 only supports diagnostics",false
+func (s *debugSession) reply(command string) (string, bool) {
+	switch command {
+	case "hello":
+		s.nonce = nil
+		s.proved = ""
+		s.approval = nil
+		return "Diamond J13 debug 1\n", true
+	case "identity":
+		return "Name: Joinet J13\nPlatform: linux\nArchitecture: armv7hf\n", true
+	case "capabilities":
+		return "identity-v1 pair-v1 flash-diagnostics\n", true
+	case "challenge":
+		s.proved = ""
+		s.approval = nil
+		s.nonce = make([]byte, 32)
+		if _, err := rand.Read(s.nonce); err != nil {
+			s.nonce = nil
+			return "No entropy", false
+		}
+		s.expires = time.Now().Add(30 * time.Second)
+		return hex.EncodeToString(s.nonce), true
+	}
+	if time.Now().After(s.expires) {
+		return "Request expired", false
+	}
+	if strings.HasPrefix(command, "prove ") {
+		fields := strings.Fields(command)
+		nonce := s.nonce
+		s.nonce = nil
+		s.proved = ""
+		if len(fields) != 3 || len(nonce) != 32 {
+			return "Challenge required", false
+		}
+		key, e := hex.DecodeString(fields[1])
+		sig, e2 := hex.DecodeString(fields[2])
+		if e != nil || e2 != nil || len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, signedChallenge(nonce), sig) {
+			return "Invalid proof", false
+		}
+		s.proved = string(key)
+		s.expires = time.Now().Add(75 * time.Second)
+		if s.proved == *s.trusted {
+			return "trusted", true
+		}
+		return "unpaired", true
+	}
+	if s.proved == "" {
+		return "Authenticate first", false
+	}
+	if command == "pair-result" && s.approval != nil {
+		select {
+		case allowed := <-s.approval:
+			s.approval = nil
+			if !allowed {
+				s.proved = ""
+				return "Pairing declined", false
+			}
+			*s.trusted = s.proved
+			return "paired for this boot", true
+		default:
+			return "pending", true
+		}
+	}
+	if strings.HasPrefix(command, "pair ") && s.approval == nil {
+		name := strings.TrimSpace(command[5:])
+		if len(name) == 0 || len(name) > 63 || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			return "Invalid name", false
+		}
+		s.approval = s.consent(s.proved, name)
+		return "pending", true
+	}
+	if s.proved != *s.trusted {
+		return "Pair this computer first", false
+	}
+	switch command {
+	case "unpair":
+		*s.trusted = ""
+		s.proved = ""
+		return "Unpaired\n", true
+	case "status", "usb", "power", "kernel", "wifi", "storage", "services", "pc-log":
+		return s.read(command), true
+	}
+	return "J13 only supports diagnostics", false
 }
 
-func diagnostics(command string)string{
-    switch command{
-    case "usb":return "Mode: "+field("/run/diamond-usb-mode-state")+"\nUSB: "+field(android+"state")+"\nFunctions: "+field(android+"functions")+"\n"
-    case "power":return fmt.Sprintf("%+v\n",batteryReport(os.DirFS("/")))
-    case "kernel":return field("/proc/version")+"\n"+field("/run/diagnostics/modules.log")+"\n"
-    case "wifi":return fmt.Sprintf("Interface: %s\nConnected: %t\n",wifiLink(os.DirFS("/")).Interface,wifiLink(os.DirFS("/")).Connected)
-    case "storage":return "Vault storage: "+field("/run/diamond-j13-vault-storage")+"\nApps: "+field("/run/diamond-apps-state")+"\n"
-    case "pc-log":return field("/run/diamond-usb-mode-error")+"\n"
-    }
-    return "Joinet J13\n"+field("/run/diagnostics/drivers.json")+"\nPowerVR: "+field("/run/diagnostics/powervr.log")+"\nRenderer: "+field("/run/diamond-j13-renderer")+"\n"+diagnostics("usb")+diagnostics("wifi")+diagnostics("storage")
+func diagnostics(command string) string {
+	switch command {
+	case "usb":
+		return "Mode: " + field("/run/diamond-usb-mode-state") + "\nUSB: " + field(android+"state") + "\nFunctions: " + field(android+"functions") + "\n"
+	case "power":
+		return fmt.Sprintf("%+v\n", batteryReport(os.DirFS("/")))
+	case "kernel":
+		return field("/proc/version") + "\n" + field("/run/diagnostics/modules.log") + "\n"
+	case "wifi":
+		return fmt.Sprintf("Interface: %s\nConnected: %t\n", wifiLink(os.DirFS("/")).Interface, wifiLink(os.DirFS("/")).Connected)
+	case "storage":
+		return "Vault storage: " + field("/run/diamond-j13-vault-storage") + "\nApps: " + field("/run/diamond-apps-state") + "\n"
+	case "pc-log":
+		return field("/run/diamond-usb-mode-error") + "\n"
+	}
+	return "Joinet J13\n" + field("/run/diagnostics/drivers.json") + "\nPowerVR: " + field("/run/diagnostics/powervr.log") + "\nRenderer: " + field("/run/diamond-j13-renderer") + "\n" + diagnostics("usb") + diagnostics("wifi") + diagnostics("storage")
 }
 
-func serveDebug(ctx context.Context,tty io.ReadWriter,key *string){
-    s:=debugSession{trusted:key,read:diagnostics,consent:func(pub,name string)<-chan bool{return pairPrompt(ctx,pub,name)}}
-    reader:=bufio.NewReaderSize(tty,512)
-    for ctx.Err()==nil {
-        line,err:=reader.ReadSlice('\n')
-        if err!=nil{return}
-        cmd,ok:=strings.CutPrefix(string(line[:len(line)-1]),"MIXDBG/1 ")
-        if !ok{continue}
-        body,ok:=s.reply(cmd)
-        status:="OK";if !ok{status="ERR"}
-        if len(body)>65536{body=body[:65536]}
-        if _,err=fmt.Fprintf(tty,"MIXDBG/1 %s %d\n%s",status,len(body),body);err!=nil{return}
-    }
+func serveDebug(ctx context.Context, tty io.ReadWriter, key *string) {
+	s := debugSession{trusted: key, read: diagnostics, consent: func(pub, name string) <-chan bool { return pairPrompt(ctx, pub, name) }}
+	reader := bufio.NewReaderSize(tty, 512)
+	for ctx.Err() == nil {
+		line, err := reader.ReadSlice('\n')
+		if err != nil {
+			return
+		}
+		cmd, ok := strings.CutPrefix(string(line[:len(line)-1]), "MIXDBG/1 ")
+		if !ok {
+			continue
+		}
+		body, ok := s.reply(cmd)
+		status := "OK"
+		if !ok {
+			status = "ERR"
+		}
+		if len(body) > 65536 {
+			body = body[:65536]
+		}
+		if _, err = fmt.Fprintf(tty, "MIXDBG/1 %s %d\n%s", status, len(body), body); err != nil {
+			return
+		}
+	}
 }

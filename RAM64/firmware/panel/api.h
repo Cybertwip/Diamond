@@ -18,12 +18,14 @@ struct panel_client { struct controls io; panel_fn call; };
 struct worker;
 void panel_begin(struct panel_client *, struct worker *, volatile uint8_t *);
 unsigned panel_poll(struct panel_client *, int);
-static inline uint32_t crc32_bytes(const void *p, unsigned len) {
+static inline uint32_t crc32_update(uint32_t crc, const void *p, unsigned len) {
     const uint8_t *data=p;
-    uint32_t crc=~0u;
     for (unsigned i=0;i<len;i++) {
         crc^=data[i];
         for (unsigned j=0;j<8;j++) crc=(crc>>1)^(0xedb88320u & (0u-(crc&1u)));
     }
-    return ~crc;
+    return crc;
+}
+static inline uint32_t crc32_bytes(const void *p, unsigned len) {
+    return ~crc32_update(~0u,p,len);
 }

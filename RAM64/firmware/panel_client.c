@@ -21,7 +21,18 @@ static void compute(void *cookie, unsigned op, unsigned m, unsigned n, unsigned 
 #endif
 void panel_begin(struct panel_client *p, struct worker *w, volatile uint8_t *fb) {
     p->call=NULL;
-    if (!fb || crc32_bytes((void *)PANEL_ENTRY,PANEL_SIZE)!=PANEL_CRC) return;
+    if (!fb) return;
+    // The panel includes the radio firmware. Keep the inherited power
+    // service alive even while hashing uncached DRAM before the first poll.
+    uint32_t crc=~0u;
+    for (unsigned pos=0;pos<PANEL_SIZE;) {
+        unsigned n=PANEL_SIZE-pos;
+        if (n>8192) n=8192;
+        crc=crc32_update(crc,(const uint8_t *)PANEL_ENTRY+pos,n);
+        service_power(w);
+        pos+=n;
+    }
+    if (~crc!=PANEL_CRC) return;
     // The freestanding worker links no libc. Avoid a compiler-emitted
     // memset when the panel's control structure grows.
     p->io.fb=fb;

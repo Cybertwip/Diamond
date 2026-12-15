@@ -130,12 +130,12 @@ static int adc(unsigned channel, uint32_t reg)
 int lk_j36_charger_input_mv(void)
 {
     uint32_t status;
-    if (read_reg(0x0000, &status))
+    if (read_reg(0x0000, &status) || (status & (1u << 7))) // VCDT_HV_DET
         return -1;
     if (!(status & (1u << 5)))
         return 0;
     int raw = adc(4, 0x0718);
-    if (raw < 0)
+    if (raw < 0 || raw == 0x7fff)
         return -1;
     // 1800 mV * 369 / 39, with a 15-bit result. Cancel 24 before the
     // multiply so the intermediate remains in range on the 32-bit worker.

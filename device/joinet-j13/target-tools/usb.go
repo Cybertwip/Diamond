@@ -2,91 +2,151 @@
 package main
 
 import (
-    "encoding/binary"
-    "errors"
-    "fmt"
-    "os"
-    "strings"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
 )
-const android="/sys/class/android_usb/android0/"
-const usbRun="/run/diamond-usb-"
-const pcFile="/run/j13-pc.img"
 
-func usbRequest(token,line string) (string,error){
-    parts:=strings.Fields(line)
-    if len(parts)!=2 || token=="" || parts[0]!=token{return "",errors.New("USB attachment changed")}
-    switch parts[1]{
-    case "pc","debug","standard","charge":return parts[1],nil
-    case "hid","gip":return "",errors.New("Gamepad needs a USB HID driver on this J13 kernel")
-    default:return "",errors.New("Unsupported USB mode")
-    }
+const android = "/sys/class/android_usb/android0/"
+const usbRun = "/run/diamond-usb-"
+const pcFile = "/run/j13-pc.img"
+
+func usbRequest(token, line string) (string, error) {
+	parts := strings.Fields(line)
+	if len(parts) != 2 || token == "" || parts[0] != token {
+		return "", errors.New("USB attachment changed")
+	}
+	switch parts[1] {
+	case "pc", "debug", "standard", "charge":
+		return parts[1], nil
+	case "hid", "gip":
+		return "", errors.New("Gamepad needs a USB HID driver on this J13 kernel")
+	default:
+		return "", errors.New("Unsupported USB mode")
+	}
 }
 
 // A small fresh FAT16 volume for exporting hardware status. Never expose
 // a partition, mount a host-controlled filesystem, or copy private state.
 func diagnosticDisk(report string) []byte {
-    const sectors=8192
-    const root=1+2*32
-    const start=root+2
-    b:=make([]byte,512*sectors)
-    put:=func(offset,n int){binary.LittleEndian.PutUint16(b[offset:],uint16(n))}
-    copy(b,"\xeb\x3c\x90MSDOS5.0")
-    put(11,512);b[13]=1;put(14,1);b[16]=2;put(17,32);put(19,sectors);b[21]=0xf8;put(22,32)
-    put(24,32);put(26,64);b[36]=128;b[38]=0x29
-    copy(b[39:],"J13DDIAMOND J13FAT16   ")
-    put(510,0xaa55)
-    if len(report)>65536 {report=report[:65536]}
-    for _,fat:=range []int{512,33*512}{
-        put(fat,0xfff8);put(fat+2,0xffff)
-        for i:=0;i*512<len(report);i++{
-            next:=i+3;if (i+1)*512>=len(report){next=0xffff}
-            put(fat+4+2*i,next)
-        }
-    }
-    offset:=root*512
-    copy(b[offset:],"DIAMOND J13");b[offset+11]=8
-    offset+=32
-    copy(b[offset:],"STATUS  TXT");b[offset+11]=0x21;put(offset+24,0x5821);put(offset+26,2)
-    binary.LittleEndian.PutUint32(b[offset+28:],uint32(len(report)))
-    copy(b[start*512:],report)
-    return b
+	const sectors = 8192
+	const root = 1 + 2*32
+	const start = root + 2
+	b := make([]byte, 512*sectors)
+	put := func(offset, n int) { binary.LittleEndian.PutUint16(b[offset:], uint16(n)) }
+	copy(b, "\xeb\x3c\x90MSDOS5.0")
+	put(11, 512)
+	b[13] = 1
+	put(14, 1)
+	b[16] = 2
+	put(17, 32)
+	put(19, sectors)
+	b[21] = 0xf8
+	put(22, 32)
+	put(24, 32)
+	put(26, 64)
+	b[36] = 128
+	b[38] = 0x29
+	copy(b[39:], "J13DDIAMOND J13FAT16   ")
+	put(510, 0xaa55)
+	if len(report) > 65536 {
+		report = report[:65536]
+	}
+	for _, fat := range []int{512, 33 * 512} {
+		put(fat, 0xfff8)
+		put(fat+2, 0xffff)
+		for i := 0; i*512 < len(report); i++ {
+			next := i + 3
+			if (i+1)*512 >= len(report) {
+				next = 0xffff
+			}
+			put(fat+4+2*i, next)
+		}
+	}
+	offset := root * 512
+	copy(b[offset:], "DIAMOND J13")
+	b[offset+11] = 8
+	offset += 32
+	copy(b[offset:], "STATUS  TXT")
+	b[offset+11] = 0x21
+	put(offset+24, 0x5821)
+	put(offset+26, 2)
+	binary.LittleEndian.PutUint32(b[offset+28:], uint32(len(report)))
+	copy(b[start*512:], report)
+	return b
 }
 
-type gadget struct {root,lun string}
-func(g *gadget) write(name,value string)error{
-    f,e:=os.OpenFile(g.root+name,os.O_WRONLY|os.O_TRUNC,0)
-    if e!=nil{return e}
-    defer f.Close()
-    _,e=f.WriteString(value+"\n")
-    return e
+type gadget struct{ root, lun string }
+
+func (g *gadget) write(name, value string) error {
+	f, e := os.OpenFile(g.root+name, os.O_WRONLY|os.O_TRUNC, 0)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	_, e = f.WriteString(value + "\n")
+	return e
 }
-func(g *gadget) configure(mode string)error{
-    if err:=g.write("enable","0");err!=nil{return err}
-    if g.lun!=""{
-        if err:=g.write(g.lun+"file","");err!=nil{return err}
-        g.lun=""
-    }
-    if mode=="charge"{return nil}
-    function,product,vid,pid:="acm","Diamond-J13","1209","0004"
-    if mode=="debug"{product="Diamond-J13-Debug"}
-    if mode=="pc"{
-        function,product,vid,pid="mass_storage","Diamond-J13-PC","10d6","fffe"
-        for _,lun:=range []string{"f_mass_storage/lun0/","f_mass_storage/lun/"}{
-            if _,e:=os.Stat(g.root+lun+"file");e==nil{g.lun=lun;break}
-        }
-        if g.lun==""{return errors.New("No storage LUN")}
-        if e:=os.WriteFile(pcFile,diagnosticDisk(diagnostics("status")),0600);e!=nil{return e}
-        if e:=g.write(g.lun+"ro","1");e!=nil{return e}
-        if field(g.root+g.lun+"ro")!="1"{return errors.New("Cannot protect PC disk")}
-        if e:=g.write(g.lun+"file",pcFile);e!=nil{return e}
-    }else if _,err:=os.Stat(g.root+"f_acm/instances");err==nil{
-        if err:=g.write("f_acm/instances","1");err!=nil{return err}
-    }
-    for _,item:=range [][2]string{{"idVendor",vid},{"idProduct",pid},{"iProduct",product},{"functions",function}}{
-        if err:=g.write(item[0],item[1]);err!=nil{return err}
-    }
-    if field(g.root+"functions")!=function{return fmt.Errorf("kernel did not select %s",function)}
-    if err:=g.write("enable","1");err!=nil{return err}
-    if field(g.root+"enable")!="1"{return errors.New("USB function disabled")}
-    return nil
+func (g *gadget) configure(mode string) error {
+	if err := g.write("enable", "0"); err != nil {
+		return err
+	}
+	if g.lun != "" {
+		if err := g.write(g.lun+"file", ""); err != nil {
+			return err
+		}
+		g.lun = ""
+	}
+	if mode == "charge" {
+		return nil
+	}
+	function, product, vid, pid := "acm", "Diamond-J13", "1209", "0004"
+	if mode == "debug" {
+		product = "Diamond-J13-Debug"
+	}
+	if mode == "pc" {
+		function, product, vid, pid = "mass_storage", "Diamond-J13-PC", "10d6", "fffe"
+		for _, lun := range []string{"f_mass_storage/lun0/", "f_mass_storage/lun/"} {
+			if _, e := os.Stat(g.root + lun + "file"); e == nil {
+				g.lun = lun
+				break
+			}
+		}
+		if g.lun == "" {
+			return errors.New("No storage LUN")
+		}
+		if e := os.WriteFile(pcFile, diagnosticDisk(diagnostics("status")), 0600); e != nil {
+			return e
+		}
+		if e := g.write(g.lun+"ro", "1"); e != nil {
+			return e
+		}
+		if field(g.root+g.lun+"ro") != "1" {
+			return errors.New("Cannot protect PC disk")
+		}
+		if e := g.write(g.lun+"file", pcFile); e != nil {
+			return e
+		}
+	} else if _, err := os.Stat(g.root + "f_acm/instances"); err == nil {
+		if err := g.write("f_acm/instances", "1"); err != nil {
+			return err
+		}
+	}
+	for _, item := range [][2]string{{"idVendor", vid}, {"idProduct", pid}, {"iProduct", product}, {"functions", function}} {
+		if err := g.write(item[0], item[1]); err != nil {
+			return err
+		}
+	}
+	if field(g.root+"functions") != function {
+		return fmt.Errorf("kernel did not select %s", function)
+	}
+	if err := g.write("enable", "1"); err != nil {
+		return err
+	}
+	if field(g.root+"enable") != "1" {
+		return errors.New("USB function disabled")
+	}
+	return nil
 }

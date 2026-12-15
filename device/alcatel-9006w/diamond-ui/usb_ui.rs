@@ -35,7 +35,7 @@ impl UsbUi {
         protocol:GamepadProtocol::default(),pressed:None,settings:false,pad:Gamepad::new(),last_poll:None,last_report:None,
         last_error:String::new(),prompted:String::new(),await_release:true,confirm_card:false}}
     pub fn active(&self)->bool{self.selected.is_some()||self.pad.visible}
-    fn mode_count(&self)->usize{USB_MODES.len()+usize::from(self.debug_available&&self.settings)}
+    fn mode_count(&self)->usize{USB_MODES.len()+usize::from(self.debug_available&&(self.settings||super::J13))}
     pub fn open(&mut self){self.confirm_card=false;self.settings=false;self.selected=Some(0);self.pressed=None;self.await_release=true;}
     pub fn open_settings(&mut self){self.open();self.settings=true;}
     // The screen may have been locked since the supervisor first saw a PC.
@@ -43,7 +43,7 @@ impl UsbUi {
     pub(super) fn prompt_host(&mut self,sysfs:&Path)->bool {
         if self.token.is_empty()||self.token==self.prompted||self.mode!="standard" {return false;}
         let charger=sysfs.join("class/power_supply/pm8916-usb");
-        if !bounded_text(charger.join("present"),16).or_else(|_|bounded_text(charger.join("online"),16)).is_ok_and(|s|s=="1")
+        if (!super::J13 && !bounded_text(charger.join("present"),16).or_else(|_|bounded_text(charger.join("online"),16)).is_ok_and(|s|s=="1"))
             || !super::usb_state(sysfs).is_ok_and(|s|s.eq_ignore_ascii_case("configured")||s.eq_ignore_ascii_case("suspended")) {return false;}
         self.prompted.clone_from(&self.token);
         self.open();
@@ -97,7 +97,7 @@ impl UsbUi {
             let footer=view::usb_prompt_footer(rect);
             if contains(footer,x,y) {
                 if x>=rect.x+rect.w/2 {return Some(Hit::Close);}
-                if self.settings&&!self.confirm_card&&matches!(self.mode.as_str(),"debug"|"pc"){return Some(Hit::Standard);}
+                if self.settings&&!self.confirm_card&&(matches!(self.mode.as_str(),"debug"|"pc")||super::J13&&self.mode=="charge"){return Some(Hit::Standard);}
             }
         }else if self.pad.visible&&standard_button(w).contains(x,y){return Some(Hit::Standard);}
         None
@@ -119,7 +119,7 @@ impl UsbUi {
     fn activate(&mut self,hit:Hit)->io::Result<()>{
         if hit!=Hit::Mode(0) {self.confirm_card=false;}
         match hit {
-            Hit::Mode(i) if i==USB_MODES.len()&&self.settings&&self.debug_available=>self.request("debug")?,
+            Hit::Mode(i) if i==USB_MODES.len()&&(self.settings||super::J13)&&self.debug_available=>self.request("debug")?,
             Hit::Mode(i)=>self.request(USB_MODES[i].request(self.protocol))?,
             Hit::Close=>{self.selected=None;self.pressed=None;self.await_release=true;},
             Hit::Standard=>self.request("standard")?,
@@ -171,12 +171,14 @@ impl UsbUi {
             }
         }
         if let Some(selected)=self.selected {
-            let hint=if self.confirm_card {"PC CAN READ AND WRITE DIAMOND"}
+            let hint=if super::J13&&self.confirm_card {"READ ONLY - STATUS.TXT"}
+                else if super::J13&&self.mode=="charge" {"EXIT CHARGE MODE"}
+                else if self.confirm_card {"PC CAN READ AND WRITE DIAMOND"}
                 else if self.settings&&self.mode=="pc" {"EXIT PC MODE AFTER EJECT"}
                 else if self.settings&&self.mode=="debug" {"EXIT DEBUG"}else{"TAP MODE"};
             let title=if self.confirm_card {"TAP PC MODE TO SHARE"}
                 else if self.settings {"USB SETTINGS"}else{"USB CONNECTED"};
-            view::usb_mode_prompt_rows(screen,selected,hint,title,self.settings&&self.debug_available);
+            view::usb_mode_prompt_rows(screen,selected,hint,title,(self.settings||super::J13)&&self.debug_available);
             let rect=view::usb_prompt_layout_rows(w,h,self.mode_count());
             let footer=view::usb_prompt_footer(rect);
             screen.text(rect.x+rect.w-64,footer.y+9,"CLOSE",1,0xd9e0df);

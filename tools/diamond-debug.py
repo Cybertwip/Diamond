@@ -23,11 +23,12 @@ import zlib
 PRODUCT = "Diamond-Debug"
 PRODUCT_NAMES = (PRODUCT, "Diamond_Debug", "MixOS-Debug", "MixOS_Debug")
 USB_PRODUCTS = {(0x1d6b, 0x0106): PRODUCT_NAMES,
-                (0x1209, 0x0004): ("Diamond Pixi 7 USB Debug",)}
+                (0x1209, 0x0004): ("Diamond Pixi 7 USB Debug", "Diamond-J13-Debug")}
 # The Pixi USB product name stayed the same across the rename. Only the
 # exact protocol greeting identifies the signing namespace for this link.
 BRIDGE_NAMESPACES = {
     "Diamond J36 debug 1\n": "diamond-usb",
+    "Diamond J13 debug 1\n": "diamond-usb",
     "Diamond Pixi7 debug 1\n": "diamond-usb",
     "MixOS J36 debug 1\n": "mixos-usb",
     "MixOS Pixi7 debug 1\n": "mixos-usb",

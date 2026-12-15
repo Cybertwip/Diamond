@@ -37,6 +37,9 @@ class Panel(unittest.TestCase):
             with self.subTest(name=name):
                 self.check_c(board,'panel.c',boot)
 
+    def test_dns_sd(self):
+        self.check_c(1,'discovery.c')
+
     def test_protocol(self):
         self.check_c(1,'network.c')
 

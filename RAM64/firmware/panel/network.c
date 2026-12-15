@@ -136,9 +136,9 @@ void network_poll(int enable) {
     if (!peer && host->cores && network_ready() && (!queried || now_ms-last_query>=5000)) {
         ip_addr_t multicast;
         IP4_ADDR(&multicast,224,0,0,251);
-        struct pbuf *p=pbuf_alloc(PBUF_TRANSPORT,sizeof service_query,PBUF_RAM);
+        struct pbuf *p=pbuf_alloc(PBUF_TRANSPORT,sizeof service_query - 1,PBUF_RAM);
         if (p) {
-            if (pbuf_take(p,service_query,sizeof service_query)==ERR_OK)
+            if (pbuf_take(p,service_query,sizeof service_query - 1)==ERR_OK)
                 udp_sendto(discovery,p,&multicast,5353);
             pbuf_free(p);
         }

@@ -100,6 +100,18 @@ static const char *const keys[]={
 };
 static char password[64];
 static unsigned page,selected;
+enum { LINK_GRACE_MS=3000 };
+static uint32_t without_usb;
+static int boot_grace, auto_grace, skip_wifi;
+static enum { NO_REQUEST, USER_SCAN, USER_JOIN } radio_request;
+static void manual_scan(void) {
+    radio_request=USER_SCAN;
+    wifi_scan(0);
+}
+static void manual_join(const char *pass) {
+    radio_request=USER_JOIN;
+    wifi_connect(selected,pass);
+}
 static void erase(void) {
     volatile char *p=password;
     for (unsigned i=0;i<sizeof password;i++) p[i]=0;
@@ -127,7 +139,7 @@ static void keypress(enum key k) {
     else if (k==SHIFT || (k==ACCEPT && cursor==30)) page=(page+1)%COUNT(keys);
     else if (k==ACCEPT && cursor==34) {
         if (len<8) { notify(T_AUTH); return; }
-        wifi_connect(selected,password); erase(); go(NETWORKS,0);
+        manual_join(password); erase(); go(NETWORKS,0);
     } else if (k==ACCEPT && len<63) password[len]=cursor==31 ? ' ' : keys[page][cursor];
     else if (k==LEFT || k==RIGHT) cycle(k==LEFT ? -1 : 1,35);
     else if (k==DOWN) cursor=cursor<20 ? cursor+10 : cursor<30 ? 30+(cursor-20)/2 : (cursor-30)*2;
@@ -218,15 +230,18 @@ static void press(enum key k) {
         else {
             go(NETWORKS,0);
 #if BOARD==1
-            if (wifi==OFFLINE || wifi==FAILED) wifi_scan(0);
+            if (wifi==OFFLINE || wifi==FAILED) manual_scan();
 #endif
         }
     } else if (view==INTERFACE) {
 #if BOARD==1
         if (cursor==LINK_WIFI && !prefs.wifi.ssid[0]) {
-            go(NETWORKS,0); wifi_scan(0); return;
+            go(NETWORKS,0); manual_scan(); return;
         }
-        if (cursor==LINK_USB || (cursor==LINK_AUTO && host->configured)) wifi_off();
+        radio_request=NO_REQUEST;
+        skip_wifi=0;
+        if (cursor==LINK_USB || (cursor==LINK_AUTO && host->configured) ||
+            wifi==FAILED || wifi==UNAVAILABLE) wifi_off();
 #else
         if (cursor==LINK_WIFI) { notify(T_UNAVAILABLE); return; }
 #endif
@@ -239,21 +254,45 @@ static void press(enum key k) {
     } else if (view==NETWORKS) {
 #if BOARD==1
         if (cursor==1) {
+            radio_request=NO_REQUEST;
             wifi_off(); memset(&prefs.wifi,0,sizeof prefs.wifi);
             prefs.transport=LINK_AUTO; save(); go(MAIN,1);
         } else if (wifi==BUSY || wifi==JOINING) return;
-        else if (!cursor) wifi_scan(0);
+        else if (!cursor) manual_scan();
         else if (wifi==ONLINE) go(MAIN,1);
         else {
             selected=cursor-2;
             if (networks[selected].encrypted) { erase(); page=0; go(KEYBOARD,0); }
-            else { wifi_connect(selected,NULL); cursor=0; }
+            else { manual_join(NULL); cursor=0; }
         }
 #else
         go(MAIN,1);
 #endif
     }
 }
+#if BOARD==1
+static unsigned link_policy(unsigned configured, unsigned prior_usb) {
+    // A USB reset is not an unplug. Wait for the host to reconfigure before
+    // taking the worker away from CDC, including on a cold AUTO boot.
+    if (configured || prior_usb) { auto_grace=1; without_usb=now_ms; }
+    else if (now_ms-without_usb>=LINK_GRACE_MS) auto_grace=0;
+    int browsing=view==NETWORKS || view==KEYBOARD;
+    if (radio_request==USER_SCAN && !browsing) {
+        wifi_off();
+        radio_request=NO_REQUEST;
+    }
+    if (radio_request==USER_JOIN && wifi!=BUSY && wifi!=JOINING && wifi!=WAIT_POWER) {
+        if (wifi==ONLINE) skip_wifi=0;
+        radio_request=NO_REQUEST;
+    }
+    int manual=browsing || radio_request==USER_JOIN;
+    int prefer=!skip_wifi && prefs.wifi.ssid[0] &&
+        (prefs.transport==LINK_WIFI || (prefs.transport==LINK_AUTO && !auto_grace));
+    if (!prefer && !manual && wifi!=OFFLINE) wifi_off();
+    if (prefer && !manual && !boot_grace && wifi==OFFLINE) wifi_scan(1);
+    return prefer || manual ? PREFER_WIFI : 0;
+}
+#endif
 #ifndef PANEL_TEST
 extern char __bss[], __end[];
 __attribute__((section(".panel_entry")))
@@ -268,19 +307,45 @@ unsigned panel(struct controls *io,unsigned init) {
 #endif
         host=io; hw_init(); started=now_ms=ticks_ms();
         settings_load();
+#if BOARD==1
+        without_usb=started;
+        auto_grace=boot_grace=1;
+        skip_wifi=previous_usb=0;
+        radio_request=NO_REQUEST;
+#endif
         return 0;
     }
     now_ms=ticks_ms();
     unsigned flags=0;
 #if BOARD==1
+    if (now_ms-started>=LINK_GRACE_MS) boot_grace=0;
+#else
+    (void)started;
+#endif
+    if (now_ms-last>=12) {
+        last=now_ms;
+        enum key key=sample_key();
+        if (key!=raw) { raw=key; stable=now_ms; }
+        else if (now_ms-stable>=36) {
+#if BOARD==1
+            // B may already be down at handoff. This one-shot override
+            // never changes the saved profile or the preferred interface.
+            if (key==BACK && view==CLOSED && boot_grace && prefs.wifi.ssid[0] &&
+                !skip_wifi && prefs.transport!=LINK_USB) {
+                skip_wifi=1;
+                notify(T_SKIP_WIFI);
+            }
+#endif
+            if (!key) armed=1;
+            else if (armed) { armed=0; press(key); }
+        }
+    }
+#if BOARD==1
     static unsigned prior_ip;
     static enum status old_wifi;
-    int manual=view==NETWORKS || view==KEYBOARD || wifi==JOINING;
-    int prefer=prefs.transport==LINK_WIFI ||
-        (prefs.transport==LINK_AUTO && !io->configured && prefs.wifi.ssid[0]);
-    if (prefer || manual) flags|=PREFER_WIFI;
-    if (!prefer && !manual && wifi!=OFFLINE) wifi_off();
-    if (prefer && !manual && now_ms-started>3000 && wifi==OFFLINE && prefs.wifi.ssid[0]) wifi_scan(1);
+    static uint32_t power_wait;
+    static int power_notice;
+    flags|=link_policy(io->configured,previous_usb);
     wifi_poll();
     unsigned ip=wifi==ONLINE && network_ready();
     if (ip) flags|=WIRELESS;
@@ -293,19 +358,13 @@ unsigned panel(struct controls *io,unsigned init) {
         old_wifi=wifi;
         if (view==NETWORKS) { cursor=0; dirty=1; }
         if (wifi==FAILED || wifi==UNAVAILABLE) notify(network_status());
+        if (wifi==WAIT_POWER) { power_wait=now_ms; power_notice=1; }
     }
-#else
-    (void)started;
+    if (wifi==WAIT_POWER && power_notice && now_ms-power_wait>=1000) {
+        power_notice=0;
+        notify(T_CHECK_USB);
+    }
 #endif
-    if (now_ms-last>=12) {
-        last=now_ms;
-        enum key key=sample_key();
-        if (key!=raw) { raw=key; stable=now_ms; }
-        else if (now_ms-stable>=36) {
-            if (!key) armed=1;
-            else if (armed) { armed=0; press(key); }
-        }
-    }
     if (io->cores!=previous_cores) {
         previous_cores=io->cores;
         dirty=1;

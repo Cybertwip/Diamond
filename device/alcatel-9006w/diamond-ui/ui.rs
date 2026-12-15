@@ -2223,6 +2223,7 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut volume_visual=(false,None);
     let mut last_pressed_visual:Option<Action>=None;
     let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
+    let mut gpu_reported=false;
     let gpu_enabled=if VIRTUAL || GALAXY {
         false
     }else if J13 {
@@ -2230,6 +2231,7 @@ fn run_live(options: Options) -> io::Result<()> {
     }else{
         !matches!(std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref(),Some("0"|"off"))
     };
+    if J13 {let _=fs::write("/run/diamond-j13-renderer","CPU framebuffer");}
     let policy=if VIRTUAL || GALAXY {"software-fbdev"} else if !gpu_enabled {"framebuffer-recovery"} else if J13 {"sgx540-preferred"} else {"adreno-preferred"};
     eprintln!("Diamond: renderer policy {policy}");
     let _=fs::write("/run/diagnostics/dashboard-renderer-policy",format!("{policy}\n"));
@@ -2266,8 +2268,15 @@ fn run_live(options: Options) -> io::Result<()> {
         // discard changes that arrived while the preceding frame was queued.
         let completion=screen.gpu.as_mut().map(|gpu|gpu.poll_alcatel());
         match completion {
-            Some(Ok(true))=>frame_clock.completed(),
+            Some(Ok(true))=>{
+                if J13 && !gpu_reported {
+                    gpu_reported=true;
+                    let _=fs::write("/run/diamond-j13-renderer","SGX540 GLES2 frame completed");
+                }
+                frame_clock.completed();
+            },
             Some(Err(error))=>{
+                if J13 {gpu_reported=false;let _=fs::write("/run/diamond-j13-renderer",format!("CPU fallback ({error})"));}
                 eprintln!("Diamond: GPU completion failed: {error}");
                 screen.gpu_failed=true;screen.retire_gpu();
                 frame_clock.hardware_pacing(false);frame_clock.invalidate();
@@ -2311,6 +2320,7 @@ fn run_live(options: Options) -> io::Result<()> {
                     gpu_pending=None;
                 },
                 Ok(Err(error))=>{
+                    if J13 {let _=fs::write("/run/diamond-j13-renderer",format!("CPU fallback ({error})"));}
                     eprintln!("Diamond dashboard: GPU not ready ({error}); CPU remains available");
                     gpu_pending=None;framebuffer.invalidate();frame_clock.invalidate();gpu_start_failures=gpu_start_failures.saturating_add(1);
                     gpu_attempted=gpu_start_failures>=3;gpu_retry=polled+Duration::from_secs(5*u64::from(gpu_start_failures));

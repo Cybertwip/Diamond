@@ -201,7 +201,13 @@ static int frames(void) {
         if (glGetError()!=GL_NO_ERROR) return 1;
         for (unsigned y=0;y<HEIGHT;y++) memcpy(page+y*fix.line_length,pixels[y],WIDTH*4);
         __sync_synchronize();
-        if (ioctl(fb,FBIOPAN_DISPLAY,&var) || !reply(1)) return 1;
+        // The copy is on the current page. Some act_fb builds reject a no-op pan.
+        if (ioctl(fb,FBIOPAN_DISPLAY,&var)) {
+            struct fb_var_screeninfo live;
+            if (ioctl(fb,FBIOGET_VSCREENINFO,&live) || live.yoffset!=var.yoffset ||
+                live.xoffset!=var.xoffset || live.xres!=WIDTH || live.yres!=HEIGHT) return 1;
+        }
+        if (!reply(1)) return 1;
     }
     return 0;
 }
