@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -205,6 +206,40 @@ func TestJ13PacketEpochAndLocalSelection(t *testing.T) {
 	}
 	if _, err = p.Write(r[:63]); err == nil {
 		t.Fatal("short write")
+	}
+}
+
+// An unavailable IN request used to make File.Write wait for a readiness
+// event before Vault could even check its deadline. A full, unread FIFO
+// models a pollable packet file which keeps returning EAGAIN.
+func TestJ13BusyWriteRespectsDeadline(t *testing.T) {
+	root := t.TempDir() + "/"
+	path := root + "packet"
+	check(t, syscall.Mkfifo(path, 0600))
+	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_NONBLOCK, 0)
+	check(t, err)
+	defer syscall.Close(fd)
+	var data [68]byte
+	for {
+		if _, err = syscall.Write(fd, data[:]); err == syscall.EAGAIN {
+			break
+		}
+		check(t, err)
+	}
+	p := &j13Port{root: root, epoch: 1, closed: make(chan struct{})}
+	check(t, p.SetWriteDeadline(time.Now().Add(25*time.Millisecond)))
+	result := make(chan error, 1)
+	go func() {
+		_, err := p.Write(data[4:])
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		if err != os.ErrDeadlineExceeded {
+			t.Fatalf("busy write returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("busy packet file blocked the next USB request")
 	}
 }
 

@@ -292,10 +292,19 @@ the last transfer in the current USB session. Values 0, 1, 2 and 3 indicate
 waiting, receipt, reply completion and transfer error respectively.
 The dashboard can show this status with older Vault apps images.
 
+Only one IN report owns the transmit buffer at a time. The sysfs writer
+waits briefly for the previous report and checks the USB session again
+before queuing the next one. The controller does not wake a sysfs writer
+waiting for `EPOLLOUT`. Returning `EAGAIN` here can leave older Vault
+builds stuck midway through a reply. The driver returns `ETIMEDOUT` if
+the endpoint stays busy, and newer Vault builds handle retries directly.
+
 To check a physical connection without enrolling a credential, close any
 browser request and open Vault. Use `fido2-token -L` to identify the
 Diamond Vault path, then run `fido2-token -I <path>` for that device.
-Confirm that it returns FIDO capabilities before testing registration.
+Repeat the query without reconnecting. For a multi-report check, send
+a 195-byte CTAPHID PING and verify all four response reports, then repeat
+the exchange. Test two sign-ins with the same disposable account.
 Leave the stock USB driver running in recovery.
 
 The stock Android gadget lacks a device-side HID function. Clang builds

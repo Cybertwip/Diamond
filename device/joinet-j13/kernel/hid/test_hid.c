@@ -7,6 +7,7 @@
 #include "j13_fido.c"
 
 static int files, requests, attached, reject_rx, fail_alloc, immediate_rx;
+static unsigned waits, finish_at, detach_at, busy_tx;
 /* Model the endpoint FIFO independently of the driver's receive cursor. */
 static struct request *posted[RX_DEPTH];
 static unsigned pending;
@@ -77,6 +78,10 @@ static void free_req(struct endpoint *ep, struct request *r) {
 }
 static int queue_req(struct endpoint *ep, struct request *r, u32 flags) {
     assert(flags == GFP_ATOMIC);
+    if (ep == tx.ep && busy_tx) {
+        busy_tx--;
+        return -EAGAIN;
+    }
     if (ep == rx[0].ep) {
         if (immediate_rx) {
             /* A packet was already waiting in the FIFO during setup. */
@@ -165,6 +170,52 @@ static void deliver(u8 value, int status, unsigned len) {
     memset(posted[0]->buf, value, len);
     done(rx[0].ep, status, len);
 }
+/* Model a controller still sending the previous IN report when the next
+ * write reaches sysfs. No real sleeping or hardware access in this test. */
+void usleep_range(unsigned long low, unsigned long high) {
+    assert(!GAMEPAD && low > 0 && low <= high && high <= 1000);
+    waits++;
+    if (waits == finish_at)
+        done(tx.ep, 0, 64);
+    if (waits == detach_at)
+        fido.disconnect(&mock);
+}
+static void test_repeated_replies(void) {
+#ifndef J13_GAMEPAD
+    char data[68];
+    assert(transfer(0, 9, 1, 0, 0, NULL) == 0);
+    memcpy(data, &active, 4);
+    waits = finish_at = 0;
+    /* A 195-byte ping needs four reports. Don't let the next report
+     * overwrite a buffer still owned by the controller. */
+    for (unsigned i = 0; i < 12; ++i) {
+        memset(data + 4, i, 64);
+        if (i) {
+            assert(((u8 *)tx.req->buf)[0] == i - 1);
+            finish_at = waits + 2;
+        }
+        assert(packet.store(folder, &packet, data, 68) == 68);
+        assert(tx.ep->driver_data && !memcmp(tx.req->buf, data + 4, 64));
+    }
+    assert(waits == 22);
+    done(tx.ep, 0, 64);
+    busy_tx = 2;
+    assert(packet.store(folder, &packet, data, 68) == 68 && waits == 24 && !busy_tx);
+    assert(packet.store(folder, &packet, data, 68) == -ETIMEDOUT);
+    assert(waits == 24 + TX_RETRIES && activity == FAILED);
+    done(tx.ep, 0, 64);
+    assert(packet.store(folder, &packet, data, 68) == 68);
+    detach_at = waits + 1;
+    assert(packet.store(folder, &packet, data, 68) == -ENODEV);
+    assert(!tx.ep->driver_data && !active && !pending);
+    waits = finish_at = detach_at = 0;
+    assert(transfer(0, 9, 1, 0, 0, NULL) == 0);
+    assert(packet.store(folder, &packet, data, 68) == -ENODEV);
+    memcpy(data, &active, 4);
+    assert(packet.store(folder, &packet, data, 68) == 68);
+    done(tx.ep, 0, 64);
+#endif
+}
 static void test_reports(void) {
     char data[68], state[2];
     u32 id;
@@ -180,7 +231,6 @@ static void test_reports(void) {
     assert(data[4] == 0x5a && data[67] == 0x5a);
     assert(write_report(NULL, NULL, data, 67) == -EINVAL);
     assert(packet.store(folder, &packet, data, 68) == 68 && !memcmp(tx.req->buf, data + 4, 64));
-    assert(write_report(NULL, NULL, data, 68) == -EAGAIN);
     done(tx.ep, 0, 64);
     assert(progress.show(folder, &progress, state) == 2 && state[0] == '2');
     assert(write_report(NULL, NULL, data, 68) == 68);
@@ -328,6 +378,7 @@ int main(void) {
         assert(transfer(0x81, 6, 0x2200, 1, 128, b) ==
                (with_features ? (int)sizeof feature_descriptor : -EINVAL));
         test_reports();
+        test_repeated_replies();
         if (with_features)
             test_features();
         cleanup_module();

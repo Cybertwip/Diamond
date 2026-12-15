@@ -450,6 +450,30 @@ static int read_report(struct kobject *k, struct attribute *a, char *b) {
     }
     return 0;
 }
+#ifndef J13_GAMEPAD
+/* The installed Vault uses a pollable sysfs fd. Returning EAGAIN from
+ * store can put that writer to sleep indefinitely: the UDC completion
+ * changes tx.phase but does not generate a sysfs write-ready event.
+ * Wait only in the writer's process context, never in a USB callback. */
+enum { TX_RETRIES = 64 };
+static int send_fido(u32 id, const char *data) {
+    for (unsigned attempt = 0;; ++attempt) {
+        if (id != get(active))
+            return -ENODEV;
+        if (get(tx.phase) == IDLE) {
+            memcpy(tx.req->buf, data, REPORT);
+            if (id != get(active))
+                return -ENODEV;
+            int rc = queue(&tx, REPORT);
+            if (rc != -EAGAIN)
+                return rc;
+        }
+        if (attempt == TX_RETRIES)
+            return -ETIMEDOUT;
+        usleep_range(500, 1000);
+    }
+}
+#endif
 static int write_report(struct kobject *k, struct attribute *a, const char *b, usize n) {
     (void)k;
     (void)a;
@@ -473,23 +497,23 @@ static int write_report(struct kobject *k, struct attribute *a, const char *b, u
         put(waiting, 0);
         return (int)n;
     }
+#ifdef J13_GAMEPAD
     if (get(tx.phase) != IDLE)
         return -EAGAIN;
-#ifdef J13_GAMEPAD
     struct pad_state pad;
     memcpy(&pad, b + sizeof id, sizeof pad);
     for (unsigned i = 0; i < 2; i++)
         if (pad.triggers[i] > 1023)
             pad.triggers[i] = 1023;
     hid_report(&pad, tx.req->buf);
-#else
-    memcpy(tx.req->buf, b + sizeof id, REPORT);
-#endif
     if (id != get(active))
         return -ENODEV;
-    int rc = queue(&tx, GAMEPAD ? 15 : REPORT);
-    if (rc < 0)
+    int rc = queue(&tx, 15);
+#else
+    int rc = send_fido(id, b + sizeof id);
+    if (rc < 0 && id == get(active))
         put(activity, FAILED);
+#endif
     return rc < 0 ? rc : (int)n;
 }
 static struct attribute session = {"session", 0400, link_show, 0};

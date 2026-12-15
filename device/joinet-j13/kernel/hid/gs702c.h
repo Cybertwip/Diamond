@@ -79,6 +79,8 @@ struct attribute {
 #define ENODEV 19
 #define EINVAL 22
 #define EOPNOTSUPP 95
+#define ETIMEDOUT 110
+extern void usleep_range(unsigned long, unsigned long);
 extern void *__kmalloc(usize, u32);
 extern void kfree(const void *);
 #if __STDC_HOSTED__

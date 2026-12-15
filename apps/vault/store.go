@@ -28,6 +28,7 @@ type credential struct {
 	ID, User, Private, Secret []byte
 	RP                        string
 	Resident                  bool
+	Name                      string `cbor:"Name,omitempty"`
 }
 type records struct {
 	Keys   []credential

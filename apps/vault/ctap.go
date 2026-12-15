@@ -44,7 +44,9 @@ type makeRequest struct {
 		ID string `cbor:"id"`
 	} `cbor:"2,keyasint"`
 	User struct {
-		ID []byte `cbor:"id"`
+		ID          []byte `cbor:"id"`
+		Name        string `cbor:"name"`
+		DisplayName string `cbor:"displayName"`
 	} `cbor:"3,keyasint"`
 	Algorithms []params        `cbor:"4,keyasint"`
 	Exclude    []desc          `cbor:"5,keyasint"`
@@ -65,6 +67,7 @@ type authenticator struct {
 	store     store
 	agreement *ecdh.PrivateKey
 	confirm   func(action, rp string) ([]byte, bool)
+	choose    func(rp string, names []string) (int, bool)
 }
 
 func newAuth(s store, confirm func(string, string) ([]byte, bool)) *authenticator {
@@ -72,7 +75,7 @@ func newAuth(s store, confirm func(string, string) ([]byte, bool)) *authenticato
 	if e != nil {
 		panic(e)
 	}
-	return &authenticator{context.Background(), s, k, confirm}
+	return &authenticator{context: context.Background(), store: s, agreement: k, confirm: confirm}
 }
 func (a *authenticator) authorize(action, rp string) (*unlocked, byte) {
 	pin, ok := a.confirm(action, rp)
@@ -176,10 +179,10 @@ func (a *authenticator) make(raw []byte) (fields, byte) {
 		if includes(q.Exclude, cred.ID) {
 			return nil, 0x19
 		}
-		// One discoverable account per site for this initial implementation.
-		// Never silently discard an earlier credential.
-		if q.Options["rk"] && cred.Resident {
-			return nil, 0x28
+		// A site may have several accounts. Protect an existing passkey for
+		// the same opaque user handle from silent replacement.
+		if q.Options["rk"] && cred.Resident && bytes.Equal(cred.User, q.User.ID) {
+			return nil, 0x19
 		}
 	}
 	if len(vault.Keys) >= maxKeys {
@@ -194,6 +197,7 @@ func (a *authenticator) make(raw []byte) (fields, byte) {
 		return nil, 0x7f
 	}
 	key := credential{ID: random(32), RP: q.RP.ID, User: q.User.ID, Private: scalar, Resident: q.Options["rk"]}
+	key.Name = accountName(q.User.Name, q.User.DisplayName)
 	if len(ext) > 0 {
 		key.Secret = random(32)
 	}
@@ -239,38 +243,68 @@ func (a *authenticator) get(raw []byte) (fields, byte) {
 		return nil, status
 	}
 	defer vault.clearSecrets()
-	for _, key := range vault.Keys {
-		if key.RP != q.RP || (len(q.Allow) == 0 && !key.Resident) || (len(q.Allow) != 0 && !includes(q.Allow, key.ID)) {
+	// Vault appends registrations. Offer discoverable accounts newest first.
+	var matches []*credential
+	for i := len(vault.Keys)-1; i >= 0; i-- {
+		key := &vault.Keys[i]
+		if key.RP != q.RP || (q.Allow == nil && !key.Resident) || (q.Allow != nil && !includes(q.Allow, key.ID)) {
 			continue
 		}
-		ext := attrs{}
-		if v, ok := q.Ext["hmac-secret"]; ok && len(key.Secret) > 0 {
-			secret, code := hmacSecret(a.agreement, key.Secret, v)
-			if code != 0 {
-				return nil, code
-			}
-			ext["hmac-secret"] = secret
+		matches = append(matches, key)
+		if q.Allow != nil {
+			break
 		}
-		data, e := authenticatorData(q.RP, nil, ext)
-		if e != nil {
-			return nil, 0x7f
-		}
-		private, e := ecdsa.ParseRawPrivateKey(elliptic.P256(), key.Private)
-		if e != nil {
-			return nil, 0x7f
-		}
-		digest := sha256.Sum256(append(data, q.Hash...))
-		sig, e := ecdsa.SignASN1(rand.Reader, private, digest[:])
-		if e != nil {
-			return nil, 0x7f
-		}
-		out := fields{1: desc{"public-key", key.ID}, 2: data, 3: sig}
-		if key.Resident {
-			out[4] = attrs{"id": key.User}
-		}
-		return out, 0
 	}
-	return nil, 0x2e
+	if len(matches) == 0 {
+		return nil, 0x2e
+	}
+	key := matches[0]
+	if len(matches) > 1 {
+		if a.choose == nil {
+			return nil, 0x27
+		}
+		names := make([]string, len(matches))
+		for i, match := range matches {
+			names[i] = match.label()
+		}
+		i, ok := a.choose(q.RP, names)
+		if !ok || i < 0 || i >= len(matches) {
+			return nil, 0x27
+		}
+		key = matches[i]
+	}
+	if a.context.Err() != nil {
+		return nil, 0x2d
+	}
+	ext := attrs{}
+	if v, ok := q.Ext["hmac-secret"]; ok && len(key.Secret) > 0 {
+		secret, code := hmacSecret(a.agreement, key.Secret, v)
+		if code != 0 {
+			return nil, code
+		}
+		ext["hmac-secret"] = secret
+	}
+	data, e := authenticatorData(q.RP, nil, ext)
+	if e != nil {
+		return nil, 0x7f
+	}
+	private, e := ecdsa.ParseRawPrivateKey(elliptic.P256(), key.Private)
+	if e != nil {
+		return nil, 0x7f
+	}
+	digest := sha256.Sum256(append(data, q.Hash...))
+	sig, e := ecdsa.SignASN1(rand.Reader, private, digest[:])
+	if e != nil {
+		return nil, 0x7f
+	}
+	out := fields{1: desc{"public-key", key.ID}, 2: data, 3: sig}
+	if key.Resident {
+		out[4] = attrs{"id": key.User}
+	}
+	if len(matches) > 1 {
+		out[6] = true
+	}
+	return out, 0
 }
 func (a *authenticator) ctap(b []byte) []byte {
 	if len(b) == 0 || len(b) > 4096 {

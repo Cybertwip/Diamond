@@ -3,12 +3,15 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The native app owns layout, hit testing, PIN entry and approval. The
@@ -23,6 +26,10 @@ const (
 	repeat
 	verify
 	confirm
+	choose
+	managePIN
+	browse
+	remove
 	waiting
 	unavailable
 )
@@ -37,11 +44,19 @@ type panel struct {
 	digits, first           [12]byte
 	used, selected, down    int
 	armed                   time.Time
+	accounts                []account
+	expires                 time.Time
 }
 
 func (p *panel) show(next page) {
 	p.epoch++
-	p.page, p.selected, p.down, p.hint = next, 0, -1, ""
+	p.page, p.down, p.hint = next, -1, ""
+	if next != remove {
+		p.selected, p.accounts = 0, nil
+	}
+	if next != browse && next != remove && next != managePIN {
+		p.expires = time.Time{}
+	}
 	if next != confirm {
 		clear(p.digits[:])
 		p.used = 0
@@ -68,9 +83,31 @@ func (p *panel) notify(line string) {
 	case "ERROR":
 		p.show(unavailable)
 	default:
-		parts := strings.Fields(line)
-		if len(parts) != 4 || parts[0] != "ASK" || len(parts[1]) != 16 ||
-			!((parts[2] == "CREATE" || parts[2] == "SIGN") && validRP(parts[3]) ||
+		parts := strings.SplitN(line, " ", 4)
+		if len(parts) != 4 || parts[0] != "ASK" || len(parts[1]) != 16 {
+			p.show(unavailable)
+			return
+		}
+		if parts[2] == "CHOOSE" {
+			site, raw, ok := strings.Cut(parts[3], " ")
+			names := strings.Split(raw, "\x00")
+			if !ok || !validRP(site) || len(names) < 2 || len(names) > maxKeys {
+				p.show(unavailable)
+				return
+			}
+			p.show(choose)
+			p.tag = parts[1]
+			for _, name := range names {
+				if len(name) == 0 || len(name) > 80 || strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+					p.show(unavailable)
+					return
+				}
+				p.accounts = append(p.accounts, account{site, name})
+			}
+			p.armed = time.Now().Add(300*time.Millisecond)
+			return
+		}
+		if !((parts[2] == "CREATE" || parts[2] == "SIGN") && validRP(parts[3]) ||
 				parts[2] == "HMAC" && parts[3] == "USB") {
 			p.show(unavailable)
 			return
@@ -87,6 +124,18 @@ func (p *panel) button(i int) rect {
 	if i == 12 {
 		return rect{p.width/2 - 96, p.height - 54, 192, 42}
 	}
+	if i == 16 {
+		return rect{p.width/2 - 135, p.height/2 + 44, 270, 46}
+	}
+	if i >= 13 && (p.page == choose || p.page == browse || p.page == remove) {
+		y := max(198, p.height/2+26)
+		w := min(156, (p.width-16)/3)
+		slot := map[int]int{14:-1, 13:0, 15:1}[i]
+		return rect{p.width/2 - w/2 + slot*w+3, y, w-6, min(64,p.height-y-62)}
+	}
+	if i == 13 && p.page == status {
+		return rect{p.width/2 - 135, p.height/2 - 12, 270, 46}
+	}
 	if i == 13 {
 		return rect{p.width/2 - 135, p.height / 2, 270, 70}
 	}
@@ -95,17 +144,28 @@ func (p *panel) button(i int) rect {
 }
 
 func (p *panel) hit(x, y int) int {
+	if p.page == status && p.button(16).contains(x,y) {
+		return 16
+	}
+	if p.page == choose || p.page == browse || p.page == remove {
+		for _, i := range []int{13, 14, 15} {
+			if (i == 13 || p.page != remove && len(p.accounts)>1) && p.button(i).contains(x,y) {
+				return i
+			}
+		}
+	}
 	if (p.page == confirm || p.page == status && !p.session) && p.button(13).contains(x, y) {
 		return 13
 	}
-	if p.page == create || p.page == repeat || p.page == verify {
+	if p.page == create || p.page == repeat || p.page == verify || p.page == managePIN {
 		for i := range 12 {
 			if p.button(i).contains(x, y) {
 				return i
 			}
 		}
 	}
-	if (!p.swipe || p.page == verify || p.page == confirm) && p.button(12).contains(x, y) {
+	if (!p.swipe || p.page == verify || p.page == confirm || p.page == choose ||
+		p.page == managePIN || p.page == browse || p.page == remove) && p.button(12).contains(x, y) {
 		return 12
 	}
 	return -1
@@ -114,15 +174,50 @@ func (p *panel) hit(x, y int) int {
 const numbers = "123456789 0"
 
 func (p *panel) press(i int, now time.Time) []byte {
+	if p.expire(now) {
+		return nil
+	}
 	if i == 12 {
 		switch p.page {
-		case verify, confirm:
+		case verify, confirm, choose:
 			msg := []byte("CANCEL " + p.tag)
 			p.show(waiting)
 			return msg
+		case managePIN, browse, remove:
+			p.show(status)
 		case status, unavailable:
 			p.opened = false
 			p.show(hidden)
+		}
+		return nil
+	}
+	if p.page == status && i == 16 {
+		p.show(managePIN)
+		p.expires = now.Add(time.Minute)
+		return nil
+	}
+	if p.page == choose || p.page == browse || p.page == remove {
+		switch {
+		case (i == 14 || i == 15) && p.page != remove && len(p.accounts)>1:
+			step := 1
+			if i == 14 {
+				step = -1
+			}
+			p.selected = (p.selected + step + len(p.accounts)) % len(p.accounts)
+			p.epoch++
+			p.down = -1
+			p.armed = now.Add(300*time.Millisecond)
+		case i != 13 || now.Before(p.armed):
+			return nil
+		case p.page == choose:
+			msg := fmt.Appendf(nil, "PICK %s %d", p.tag, p.selected)
+			p.show(waiting)
+			return msg
+		case p.page == browse:
+			p.show(remove)
+			p.armed = now.Add(time.Second)
+		case p.page == remove:
+			return []byte("DELETE")
 		}
 		return nil
 	}
@@ -146,7 +241,7 @@ func (p *panel) press(i int, now time.Time) []byte {
 		p.show(waiting)
 		return reply
 	}
-	if p.page != create && p.page != repeat && p.page != verify {
+	if p.page != create && p.page != repeat && p.page != verify && p.page != managePIN {
 		return nil
 	}
 	p.hint = ""
@@ -180,9 +275,22 @@ func (p *panel) press(i int, now time.Time) []byte {
 		case verify:
 			p.show(confirm)
 			p.armed = now.Add(300 * time.Millisecond)
+		case managePIN:
+			reply := append([]byte("LIST "), p.digits[:p.used]...)
+			p.show(waiting)
+			return reply
 		}
 	}
 	return nil
+}
+
+func (p *panel) expire(now time.Time) bool {
+	if p.expires.IsZero() || now.Before(p.expires) {
+		return false
+	}
+	p.show(status)
+	p.hint = "Passkeys locked"
+	return true
 }
 
 func (p *panel) input(line string, now time.Time) []byte {
@@ -227,6 +335,19 @@ func (p *panel) input(line string, now time.Time) []byte {
 		return nil
 	}
 	if p.pad && len(args) == 3 && args[0] == "KEY" {
+		if p.page == choose || p.page == browse || p.page == remove {
+			switch x {
+			case 103, 105:
+				return p.press(14, now)
+			case 108, 106:
+				return p.press(15, now)
+			case 28, 0x130:
+				return p.press(13, now)
+			case 1, 0x131:
+				return p.press(12, now)
+			}
+			return nil
+		}
 		switch x {
 		case 103:
 			p.selected = (p.selected + 9) % 12
@@ -245,7 +366,10 @@ func (p *panel) input(line string, now time.Time) []byte {
 			if p.page == confirm {
 				return p.press(13, now)
 			}
-			if p.page == status || p.page == unavailable {
+			if p.page == status {
+				return p.press(16, now)
+			}
+			if p.page == unavailable {
 				return p.press(12, now)
 			}
 			return p.press(p.selected, now)
@@ -259,7 +383,7 @@ func (p *panel) input(line string, now time.Time) []byte {
 		switch args[0] {
 		case "DOWN":
 			p.down = hit
-			if p.page == confirm && now.Before(p.armed) {
+			if hit == 13 && (p.page == confirm || p.page == choose || p.page == browse || p.page == remove) && now.Before(p.armed) {
 				p.down = -1
 			}
 		case "UP":

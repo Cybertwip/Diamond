@@ -120,13 +120,16 @@ func (p *j13Port) Write(in []byte) (int, error) {
 	binary.LittleEndian.PutUint32(data[:], p.epoch)
 	copy(data[4:], in)
 	for {
-		f, err := os.OpenFile(p.root+"packet", os.O_WRONLY|syscall.O_NOFOLLOW, 0)
+		// Older J13 drivers return EAGAIN between reports but don't signal
+		// EPOLLOUT on USB completion. File.Write may otherwise park inside
+		// the Go poller before our retry or deadline check can run.
+		fd, err := syscall.Open(p.root+"packet", syscall.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return 0, err
 		}
-		n, err := f.Write(data[:])
-		f.Close()
-		if !errors.Is(err, syscall.EAGAIN) {
+		n, err := syscall.Write(fd, data[:])
+		syscall.Close(fd)
+		if !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EINTR) {
 			if err != nil {
 				return 0, err
 			}
@@ -138,7 +141,11 @@ func (p *j13Port) Write(in []byte) (int, error) {
 		if time.Now().After(p.deadline) {
 			return 0, os.ErrDeadlineExceeded
 		}
-		time.Sleep(time.Millisecond)
+		select {
+		case <-p.closed:
+			return 0, io.ErrClosedPipe
+		case <-time.After(time.Millisecond):
+		}
 	}
 }
 

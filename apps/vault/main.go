@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -179,18 +180,18 @@ func serve(ctx context.Context, s store, f reportPort, input <-chan []byte, atta
 			t.auth = newAuth(s, nil)
 		}
 		t.auth.context = op
-		t.auth.confirm = func(action, rp string) ([]byte, bool) {
+		prompt := func(request, reply string) ([]byte, bool) {
 			prompted = true
 			tag := fmt.Sprintf("%x", random(8))
-			notify("ASK " + tag + " " + action + " " + rp)
+			notify("ASK " + tag + " " + request)
 			for {
 				select {
 				case <-op.Done():
 					return nil, false
 				case line := <-input:
-					pin, ok := bytes.CutPrefix(line, []byte("PIN "+tag+" "))
+					value, ok := bytes.CutPrefix(line, []byte(reply+" "+tag+" "))
 					if ok {
-						return pin, validPIN(pin) && op.Err() == nil
+						return value, op.Err() == nil
 					}
 					if bytes.Equal(line, []byte("CANCEL "+tag)) {
 						return nil, false
@@ -198,6 +199,16 @@ func serve(ctx context.Context, s store, f reportPort, input <-chan []byte, atta
 					clear(line)
 				}
 			}
+		}
+		t.auth.confirm = func(action, rp string) ([]byte, bool) {
+			pin, ok := prompt(action+" "+rp, "PIN")
+			return pin, ok && validPIN(pin)
+		}
+		t.auth.choose = func(rp string, names []string) (int, bool) {
+			// This event stays in-process. Only the chosen index comes back.
+			value, ok := prompt("CHOOSE "+rp+" "+strings.Join(names, "\x00"), "PICK")
+			index, err := strconv.Atoi(string(value))
+			return index, ok && err == nil
 		}
 		done = make(chan message, 1)
 		go func(ch chan message) { ch <- t.invoke(m) }(done)
@@ -314,18 +325,11 @@ func serve(ctx context.Context, s store, f reportPort, input <-chan []byte, atta
 		}
 	}
 }
-func run(ctx context.Context, input <-chan []byte, notify func(string)) {
-	base, persistent := dataRoot()
-	if base == "" {
+func run(ctx context.Context, s store, persistent bool, input <-chan []byte, notify func(string)) {
+	if s.dir == "" {
 		notify("ERROR")
 		return
 	}
-	s, lock, e := openStore(base)
-	if e != nil {
-		notify("ERROR")
-		return
-	}
-	defer lock.Close()
 	if !enroll(ctx, s, persistent, input, notify) {
 		notify("ERROR")
 		return
