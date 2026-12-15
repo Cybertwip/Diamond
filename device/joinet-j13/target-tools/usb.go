@@ -20,10 +20,10 @@ func usbRequest(token, line string) (string, error) {
 		return "", errors.New("USB attachment changed")
 	}
 	switch parts[1] {
-	case "pc", "debug", "standard", "charge", "vault":
+	case "pc", "debug", "standard", "charge", "vault", "hid":
 		return parts[1], nil
-	case "hid", "gip":
-		return "", errors.New("Gamepad needs a USB HID driver on this J13 kernel")
+	case "gip":
+		return "", errors.New("J13 supports the HID gamepad protocol only")
 	default:
 		return "", errors.New("Unsupported USB mode")
 	}
@@ -176,4 +176,12 @@ func (g *gadget) configure(mode string) error {
 		return errors.New("USB function disabled")
 	}
 	return nil
+}
+
+func gamepadSample(input [14]byte, age time.Duration) [14]byte {
+	// A replacement can arrive just after the tick was sampled.
+	if age < -time.Second || age > time.Second {
+		return [14]byte{}
+	}
+	return input
 }

@@ -95,7 +95,12 @@ func enroll(ctx context.Context, s store, persistent bool, input <-chan []byte, 
 	}
 }
 
-func send(f *os.File, m message) error {
+type reportPort interface {
+	io.ReadWriteCloser
+	SetWriteDeadline(time.Time) error
+}
+
+func send(f reportPort, m message) error {
 	if m.cmd == 0 {
 		return nil
 	}
@@ -113,7 +118,7 @@ func send(f *os.File, m message) error {
 	}
 	return nil
 }
-func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attached func() bool, notify func(string)) {
+func serve(ctx context.Context, s store, f reportPort, input <-chan []byte, attached func() bool, notify func(string)) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer f.Close()
 	defer cancel()
@@ -141,7 +146,11 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 	var canceled, resync, legacy, prompted bool
 	var otp slot
 	var features <-chan featureEvent
-	if _, err := os.Stat(gadget + otpLink); err == nil {
+	var round uint32
+	bridge, isJ13 := f.(*j13Port)
+	if isJ13 {
+		features = bridge.features
+	} else if _, err := os.Stat(gadget + otpLink); err == nil {
 		features = featureQueue(ctx)
 	}
 	begin := func(m message) {
@@ -203,9 +212,15 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 			if challenge := otp.set(event.packet, time.Now()); challenge != nil {
 				if done != nil || t.rx.cmd != 0 {
 					otp = slot{}
+					if isJ13 {
+						_ = bridge.respond(event.round, &otp)
+					}
 					continue
 				}
+				round = event.round
 				begin(message{0, slotHMAC, challenge})
+			} else if isJ13 && event.packet[7] == 0x89 && !otp.waiting {
+				_ = bridge.respond(event.round, &slot{})
 			}
 		case now := <-tick.C:
 			if !attached() {
@@ -239,6 +254,11 @@ func serve(ctx context.Context, s store, f *os.File, input <-chan []byte, attach
 					otp.complete(m.data)
 				} else {
 					otp = slot{}
+				}
+				if isJ13 && !canceled && attached() {
+					if err := bridge.respond(round, &otp); err != nil {
+						return
+					}
 				}
 				legacy = false
 				continue
@@ -296,7 +316,9 @@ func run(ctx context.Context, input <-chan []byte, notify func(string)) {
 		return
 	}
 	notify("READY")
-	if persistent && state("/run/diamond-j13-initramfs") != "joinet-j13" {
+	if persistent && joinet() {
+		j13USB(ctx, s, input, notify)
+	} else if persistent {
 		usb(ctx, s, input, notify)
 	} else {
 		<-ctx.Done()

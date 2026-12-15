@@ -62,7 +62,7 @@ func TestPairingRequiresProofAndTap(t *testing.T) {
 }
 
 func TestUSBSelectionAndPCIsolation(t *testing.T) {
-	for _, v := range []string{"", "123 debug", "12 debug extra", "12 hid", "12 gip", "12 /dev/actd"} {
+	for _, v := range []string{"", "123 debug", "12 debug extra", "12 wrong", "12 gip", "12 /dev/actd"} {
 		if _, err := usbRequest("12", v); err == nil {
 			t.Fatal(v)
 		}

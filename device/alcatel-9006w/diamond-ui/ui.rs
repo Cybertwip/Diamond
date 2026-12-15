@@ -1076,7 +1076,7 @@ fn preferences_text(app:&App)->String {
 
 fn apply_preferences(app:&mut App,text:&str) {
     for line in text.lines() {
-        if let Some(value)=line.strip_prefix("gamepad_protocol="){app.usb.protocol=view::GamepadProtocol::parse(value);}
+        if let Some(value)=line.strip_prefix("gamepad_protocol="){if !J13 {app.usb.protocol=view::GamepadProtocol::parse(value);}}
         if let Some(mode)=line.strip_prefix("notifications=").and_then(phone_notifications::Mode::parse){app.alerts=phone_notifications::Overlay::new(mode);}
         if line == "theme=light" { app.light = true; }
         if line == "show_hidden=true"{app.show_hidden=true;}
@@ -1172,7 +1172,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         S::Brightness => view::settings_percent(app.status.brightness),
         S::Input => "TOUCH / CALIBRATION".into(),
         S::Usb => if app.usb.available {view::usb_label(&app.usb.mode).into()}else{"CONNECT USB".into()},
-        S::GamepadProtocol if J13 => "UNAVAILABLE".into(),
+        S::GamepadProtocol if J13 && !app.usb.pad_available => "UNAVAILABLE".into(),
         S::GamepadProtocol => app.usb.protocol.label().into(),
         S::Wifi => if app.status.radio.wifi_connected{"CONNECTED"}else{"OFFLINE"}.into(),
         S::DateTime => "SET UTC".into(),
@@ -1196,7 +1196,7 @@ fn setting_action(setting:view::Setting,change:i32)->Option<Action> {
         S::Brightness=>Action::Brightness(if change<0{-5}else{5}),
         S::Input=>Action::TouchSettings,
         S::Usb=>Action::UsbMode,
-        S::GamepadProtocol if J13=>Action::Info("This J13 kernel has no USB gamepad driver."),
+        S::GamepadProtocol if J13=>Action::Info("Use USB mode to start the HID gamepad when available."),
         S::GamepadProtocol=>Action::GamepadProtocol,
         S::Wifi=>Action::Wifi,
         S::DateTime=>Action::DateTime,
@@ -2843,7 +2843,7 @@ mod tests {
         let (tx,_rx)=mpsc::channel();
         dispatch(&mut app,Action::Setting(Setting::GamepadProtocol.index()),1024,600,&tx).unwrap();
         if J13 {
-            assert_eq!(app.usb.protocol,GamepadProtocol::Gip);
+            assert_eq!(app.usb.protocol,GamepadProtocol::Hid);
             assert!(matches!(setting_action(Setting::GamepadProtocol,1),Some(Action::Info(_))));
             return;
         }

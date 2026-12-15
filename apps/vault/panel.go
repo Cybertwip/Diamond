@@ -95,7 +95,7 @@ func (p *panel) button(i int) rect {
 }
 
 func (p *panel) hit(x, y int) int {
-	if p.page == confirm && p.button(13).contains(x, y) {
+	if (p.page == confirm || p.page == status && !p.session) && p.button(13).contains(x, y) {
 		return 13
 	}
 	if p.page == create || p.page == repeat || p.page == verify {
@@ -123,6 +123,16 @@ func (p *panel) press(i int, now time.Time) []byte {
 		case status, unavailable:
 			p.opened = false
 			p.show(hidden)
+		}
+		return nil
+	}
+	if p.page == status && i == 13 && !p.session {
+		if mode, _ := j13Action(); mode != "" {
+			if askMode(modePath, mode) != nil {
+				p.hint = "Could not request USB mode"
+			} else {
+				p.hint = "Switching USB mode"
+			}
 		}
 		return nil
 	}
@@ -252,12 +262,23 @@ func (p *panel) input(line string, now time.Time) []byte {
 }
 
 func usbStatus() string {
-	if state("/run/diamond-j13-initramfs") == "joinet-j13" {
-		if state("/run/diamond-j13-vault-hid") != "enabled" {
+	if joinet() {
+		if state(modePath+"vault-available") != "enabled" {
 			return "USB security key needs the J13 HID driver"
 		}
-		if state("/run/diamond-usb-mode-state") == "vault" {
-			return "Security key active over USB"
+		switch state(modePath + "mode-state") {
+		case "vault":
+			if j13Epoch(j13Root) != 0 {
+				return "Security key connected over USB"
+			}
+			return "Waiting for a USB host"
+		case "standard", "charge":
+			if state(modePath+"mode-error") != "" {
+				return "USB key unavailable. Check USB mode."
+			}
+			return "USB security key is off"
+		default:
+			return "Exit PC or Debug mode to start Vault"
 		}
 	} else if udc := state(gadget + "/UDC"); udc != "" {
 		if state("/sys/class/udc/"+udc+"/state") == "configured" {
@@ -320,8 +341,18 @@ func (p *panel) frame() string {
 		if p.page == unavailable {
 			line = "Check the private storage mount"
 		}
-		center(p.height/2-36, 2, "effbf8", line)
-		center(p.height/2+8, 1, "90b8af", "Each request needs your PIN and a separate approval.")
+		scale := 2
+		if len(line)*12 > p.width-24 {
+			scale = 1
+		}
+		center(p.height/2-70, scale, "effbf8", line)
+		center(p.height/2-34, 1, "90b8af", "Each request needs your PIN and a separate approval.")
+		if _, caption := j13Action(); caption != "" && !p.session && p.page == status {
+			button(13, caption, true)
+		}
+		if p.hint != "" {
+			center(p.height/2+80, 1, "90b8af", p.hint)
+		}
 		button(12, "Back", false)
 	case create, repeat, verify, confirm:
 		if p.site != "" {
@@ -426,6 +457,7 @@ func runPanel(args []string, in io.Reader, out io.Writer) error {
 			if p.page != status {
 				continue
 			}
+			p.hint = ""
 		}
 		frame := p.frame()
 		if last != frame {

@@ -47,7 +47,7 @@ def validate_module(data, name):
             if not sym[5] and symbols[i]}
 
 
-def build(stock, stage):
+def build(stock, stage, *, gamepad=False):
     option = os.environ.get("J13_HID", "auto")
     if option == "0":
         return None
@@ -66,13 +66,15 @@ def build(stock, stage):
             raise ValueError("J13 HID requires the pinned " + name)
         validate_module(data, name[:-3])
     with tempfile.TemporaryDirectory(dir=stage, prefix="usb-hid-") as tmp:
-        target = Path(tmp) / "j13_fido.ko"
+        name = "j13_pad" if gamepad else "j13_fido"
+        target = Path(tmp) / (name + ".ko")
         subprocess.run([cc, "--target=armv7a-linux-gnueabi", "-std=c11", "-marm", "-mfloat-abi=soft",
                         "-Wall", "-Wextra", "-Werror", "-Os", "-ffreestanding", "-fno-pic", "-fno-pie",
                         "-fno-stack-protector", "-fno-unwind-tables", f'-DJ13_VERMAGIC="{VERMAGIC}"',
+                        *(["-DJ13_GAMEPAD"] if gamepad else []),
                         "-c", USB / "j13_fido.c", "-o", target], check=True)
         data = target.read_bytes()
-    undefined = validate_module(data, "j13_fido")
+    undefined = validate_module(data, name)
     kernel = boot[struct.unpack_from("<I",boot,36)[0]:][:struct.unpack_from("<I",boot,8)[0]]
     for symbol in undefined:
         if b"\0"+symbol.encode()+b"\0" not in kernel:

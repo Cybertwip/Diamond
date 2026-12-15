@@ -208,10 +208,11 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
             if b"\0" + applet.encode() + b"\0" not in binary:
                 raise ValueError(f"J13 PowerVR setup needs the BusyBox {applet} applet")
         if "etc/j13-usb-modules" in files:
-            # This is an alternative transport, never part of the startup list.
-            hid = usb_hid.build(stock, stage)
-            if hid:
-                files["misc/modules/j13_fido.ko"] = hid, stat.S_IFREG | 0o600
+            # Alternative profiles are loaded only after local selection.
+            for name, gamepad in (("j13_fido", False), ("j13_pad", True)):
+                hid = usb_hid.build(stock, stage, gamepad=gamepad)
+                if hid:
+                    files[f"misc/modules/{name}.ko"] = hid, stat.S_IFREG | 0o600
             for applet in ("udhcpc", "ifconfig", "route"):
                 if b"\0" + applet.encode() + b"\0" not in binary:
                     raise ValueError(f"J13 DHCP needs the BusyBox {applet} applet")

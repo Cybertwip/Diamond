@@ -71,6 +71,8 @@ Run `make apps -j16` to build `build/package/arm/apps.img` independently of firm
 Use `make apps ARCHITECTURE=64 -j16` for ARM64.
 For an apps-enabled Pixi or Joinet installation, build the matching pair with
 `make alcatel-pixi7 WITH_APPS=1 -j16` or `make joinet-j13 WITH_APPS=1 -j16`.
+[Diamond Vault](apps/vault/README.md) ships in the shared apps image. Open the
+lock tile on the dashboard for local PIN setup and USB key controls.
 See [Diamond updates](docs/updates.md) for signed SD, USB and Wi-Fi updates and the monthly release process.
 For the [experimental Pixi 7 ARM64 profile](docs/build-and-flash.md#experimental-pixi-7-arm64-build),
 use `make alcatel-pixi7 ARCHITECTURE=64 -j12`. Bootloader support is unverified.

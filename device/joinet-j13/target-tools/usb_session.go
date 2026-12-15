@@ -15,8 +15,8 @@ type usbSession struct {
 	run            string
 	g              *gadget
 	debug          func(bool)
-	hid            func(bool) error
-	restoreAndroid bool
+	hid            func(string, bool) error
+	profile        string
 	token, mode    string
 	seen, retried  bool
 	lost, deadline time.Time
@@ -37,21 +37,24 @@ func (s *usbSession) selectMode(next string, now time.Time) error {
 	s.debug(false)
 	s.mode, s.seen, s.retried = "", false, false
 	s.lost, s.deadline = time.Time{}, time.Time{}
-	if s.restoreAndroid {
-		if err := s.hid(false); err != nil {
+	if s.profile != "" {
+		if err := s.hid(s.profile, false); err != nil {
 			return err
 		}
-		s.restoreAndroid = false
+		s.profile = ""
 	}
-	if next == "vault" {
-		if s.hid == nil || field(s.run+"vault-ready") != "1" {
-			return errors.New("Vault is not ready")
+	if next == "vault" || next == "hid" {
+		if s.hid == nil || (next == "vault" && field(s.run+"vault-ready") != "1") {
+			return errors.New("USB profile is unavailable")
 		}
 		if err := s.g.configure("charge"); err != nil {
 			return err
 		}
-		s.restoreAndroid = true
-		if err := s.hid(true); err != nil {
+		if next == "hid" {
+			os.Remove(s.run + "touch-pad")
+		}
+		s.profile = next
+		if err := s.hid(next, true); err != nil {
 			return err
 		}
 	} else if err := s.g.configure(next); err != nil {
@@ -99,6 +102,10 @@ func (s *usbSession) request(now time.Time, connected bool) bool {
 		s.publish("mode-error", err.Error())
 		return true
 	}
+	if next == "hid" && (s.hid == nil || field(s.run+"pad-available") != "enabled") {
+		s.publish("mode-error", "USB gamepad is unavailable")
+		return true
+	}
 	if next == "vault" && (s.hid == nil || field(s.run+"vault-ready") != "1" ||
 		(s.mode != "standard" && s.mode != "charge" && s.mode != "vault")) {
 		s.publish("mode-error", "Exit PC or Debug mode and open Vault first")
@@ -121,9 +128,9 @@ func (s *usbSession) tick(now time.Time) {
 		}
 		return
 	}
-	if s.mode == "vault" {
-		// The FIDO driver owns the UDC. android0 is absent by design.
-		if !s.request(now, true) && field(s.run+"vault-ready") != "1" {
+	if s.profile != "" {
+		// The selected HID driver owns the UDC. android0 is absent by design.
+		if !s.request(now, true) && s.mode == "vault" && field(s.run+"vault-ready") != "1" {
 			s.passive(now, "")
 		}
 		return

@@ -113,17 +113,17 @@ prepare_storage() {
 }
 if [ -f /etc/j13-storage-modules ] && prepare_storage; then
     if [ -f /etc/j13-apps ]; then
-    /sbin/diamond-target mount-vault > /run/diagnostics/storage.log 2>&1 || echo 'J13 Vault storage unavailable'
-    mkdir -p /run/diamond-data/media
-    echo mounting > /run/diamond-apps-state
-    (
-        if /sbin/diamond-target mount-apps; then
-            echo ready > /run/diamond-apps-state
-        else
-            echo failed > /run/diamond-apps-state
-            echo 'Apps unavailable. The embedded J13 dashboard remains active.'
-        fi
-    ) > /run/diagnostics/apps.log 2>&1 &
+        /sbin/diamond-target mount-vault > /run/diagnostics/storage.log 2>&1 || echo 'J13 Vault storage unavailable'
+        mkdir -p /run/diamond-data/media
+        echo mounting > /run/diamond-apps-state
+        (
+            if /sbin/diamond-target mount-apps; then
+                echo ready > /run/diamond-apps-state
+            else
+                echo failed > /run/diamond-apps-state
+                echo 'Apps unavailable. The embedded J13 dashboard remains active.'
+            fi
+        ) > /run/diagnostics/apps.log 2>&1 &
     fi
 elif [ -f /etc/j13-apps ]; then
     echo failed > /run/diamond-apps-state

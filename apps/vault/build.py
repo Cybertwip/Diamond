@@ -20,7 +20,7 @@ def build(target, go, bits):
                             "GOARM": "7", "CGO_ENABLED": "0"}, cwd=HERE, check=True)
     result = target.read_bytes()
     if (result[:6] != b"\x7fELF" + bytes([header, 1]) or result[18:20] != bytes([machine, 0])
-            or b"DiamondVault1" not in result or b"--panel" not in result):
+            or b"DiamondVault1" not in result or b"Touch to approve" not in result):
         raise ValueError(f"Expected the native {arch} Vault application")
     target.chmod(0o755)
 

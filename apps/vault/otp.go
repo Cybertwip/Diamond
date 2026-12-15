@@ -120,6 +120,7 @@ func (s *slot) get() feature {
 }
 
 type featureEvent struct {
+	round  uint32 // J13 feature transfers are prefetched over the report bridge.
 	packet feature
 	reply  chan feature
 }

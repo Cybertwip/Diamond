@@ -210,4 +210,63 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 	if field(s.run+"mode-error") != "" {
 		t.Fatal("stale error on retry")
 	}
+	var inVault, reject bool
+	s.hid = func(profile string, start bool) error {
+		if start && reject {
+			return os.ErrPermission
+		}
+		inVault = start && profile == "vault"
+		return nil
+	}
+	step("CONFIGURED", s.token+" standard", "standard", time.Second)
+	step("CONFIGURED", s.token+" vault", "standard", time.Second)
+	if inVault || field(s.run+"mode-error") == "" {
+		t.Fatal("entered Vault before enrollment")
+	}
+	s.publish("vault-ready", "1")
+	step("CONFIGURED", s.token+" debug", "debug", time.Second)
+	step("CONFIGURED", s.token+" vault", "debug", time.Second)
+	if inVault {
+		t.Fatal("Vault interrupted a debug session")
+	}
+	step("CONFIGURED", s.token+" charge", "charge", time.Second)
+	step("DISCONNECTED", s.token+" vault", "vault", time.Second)
+	if !inVault || field(g.root+"enable") != "0" {
+		t.Fatal("stock gadget still owns USB")
+	}
+	step("DISCONNECTED", s.token+" standard", "standard", time.Second)
+	if inVault || field(g.root+"enable") != "1" {
+		t.Fatal("failed to restore serial gadget")
+	}
+	reject = true
+	step("CONFIGURED", s.token+" vault", "standard", time.Second)
+	if inVault || s.profile != "" || field(g.root+"enable") != "1" || field(s.run+"mode-error") == "" {
+		t.Fatal("failed to roll back a failed driver start")
+	}
+	reject = false
+	step("CONFIGURED", s.token+" vault", "vault", time.Second)
+	s.publish("vault-ready", "0")
+	step("DISCONNECTED", "", "standard", time.Second)
+	if inVault || s.profile != "" {
+		t.Fatal("stayed in Vault after the application exited")
+	}
+	step("CONFIGURED", s.token+" hid", "standard", time.Second)
+	s.publish("pad-available", "enabled")
+	s.publish("touch-pad", "stale")
+	step("CONFIGURED", s.token+" hid", "hid", time.Second)
+	if _, err := os.Stat(s.run+"touch-pad"); inVault || s.profile != "hid" || !os.IsNotExist(err) {
+		t.Fatal("pad did not start cleanly")
+	}
+	step("DISCONNECTED", "", "hid", time.Second)
+	step("DISCONNECTED", s.token+" standard", "standard", time.Second)
+	if s.profile != "" || field(g.root+"enable") != "1" {
+		t.Fatal("failed to exit gamepad")
+	}
+}
+
+func TestTouchReportExpiry(t *testing.T) {
+	pressed := [14]byte{0x10, 0x01}
+	if gamepadSample(pressed, time.Millisecond) != pressed || gamepadSample(pressed, 2*time.Second) != [14]byte{} || gamepadSample(pressed, -2*time.Second) != [14]byte{} {
+		t.Fatal("missing or stale controls")
+	}
 }

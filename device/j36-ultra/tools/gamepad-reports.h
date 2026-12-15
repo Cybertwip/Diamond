@@ -2,7 +2,9 @@
 #ifndef DIAMOND_GAMEPAD_REPORTS_H
 #define DIAMOND_GAMEPAD_REPORTS_H
 #include <stdint.h>
+#if __STDC_HOSTED__
 #include <string.h>
+#endif
 
 struct pad_state {
     uint16_t buttons; /* GIP main input button bits */
@@ -11,7 +13,7 @@ struct pad_state {
 };
 static void pad_word(uint8_t *p, uint16_t v) { p[0]=(uint8_t)v; p[1]=(uint8_t)(v>>8); }
 
-static void gip_report(const struct pad_state *s, uint8_t seq, uint8_t out[18]) {
+static inline void gip_report(const struct pad_state *s, uint8_t seq, uint8_t out[18]) {
     out[0]=0x20; out[1]=0; out[2]=seq; out[3]=14;
     pad_word(out+4,s->buttons);
     for (int i=0;i<2;i++) pad_word(out+6+2*i,s->triggers[i]);

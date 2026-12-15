@@ -10,7 +10,9 @@ typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
 typedef __SIZE_TYPE__ usize;
-struct list { struct list *next, *prev; };
+struct list {
+    struct list *next, *prev;
+};
 struct endpoint;
 struct request {
     void *buf;
@@ -47,7 +49,10 @@ struct gadget {
     struct list endpoints;
     u32 speed;
 };
-struct control { u8 type, request; u16 value, index, length; } __attribute__((packed));
+struct control {
+    u8 type, request;
+    u16 value, index, length;
+} __attribute__((packed));
 struct driver {
     const char *function;
     u32 max_speed;
@@ -74,11 +79,15 @@ struct attribute {
 #define ENODEV 19
 #define EINVAL 22
 #define EOPNOTSUPP 95
-extern void * __kmalloc(usize, u32);
+extern void *__kmalloc(usize, u32);
 extern void kfree(const void *);
+#if __STDC_HOSTED__
+#include <string.h>
+#else
 extern void *memcpy(void *, const void *, usize);
 extern void *memset(void *, int, usize);
 extern int strcmp(const char *, const char *);
+#endif
 extern int usb_gadget_probe_driver(struct driver *, int (*)(struct gadget *));
 extern int usb_gadget_unregister_driver(struct driver *);
 extern struct kobject *kernel_kobj;
@@ -90,20 +99,20 @@ extern void sysfs_remove_file(struct kobject *, const struct attribute *);
 #if defined(__arm__)
 /* Offsets cross-checked with g_android.ko's ep autoconfiguration,
  * composite driver registration, and AOTG's request queue. */
-#define CHECK_FIELD(t,f,v) _Static_assert(__builtin_offsetof(struct t,f)==(v),#t "." #f)
-CHECK_FIELD(endpoint,list,12);
-CHECK_FIELD(endpoint,maxpacket,20);
-CHECK_FIELD(gadget,ep0,4);
-CHECK_FIELD(gadget,endpoints,8);
-CHECK_FIELD(gadget,speed,16);
-CHECK_FIELD(request,complete,28);
-CHECK_FIELD(request,status,44);
-CHECK_FIELD(request,actual,48);
-CHECK_FIELD(driver,setup,12);
-CHECK_FIELD(driver,owner,36);
-CHECK_FIELD(attribute,show,8);
-CHECK_FIELD(ep_ops,queue,16);
-CHECK_FIELD(gadget_ops,pullup,20);
+#define CHECK_FIELD(t, f, v) _Static_assert(__builtin_offsetof(struct t, f) == (v), #t "." #f)
+CHECK_FIELD(endpoint, list, 12);
+CHECK_FIELD(endpoint, maxpacket, 20);
+CHECK_FIELD(gadget, ep0, 4);
+CHECK_FIELD(gadget, endpoints, 8);
+CHECK_FIELD(gadget, speed, 16);
+CHECK_FIELD(request, complete, 28);
+CHECK_FIELD(request, status, 44);
+CHECK_FIELD(request, actual, 48);
+CHECK_FIELD(driver, setup, 12);
+CHECK_FIELD(driver, owner, 36);
+CHECK_FIELD(attribute, show, 8);
+CHECK_FIELD(ep_ops, queue, 16);
+CHECK_FIELD(gadget_ops, pullup, 20);
 
 /* Writable Linux module record. The loader owns the opaque fields.
  * The build compares this section's size and both ELF relocations with
@@ -118,8 +127,8 @@ struct module_record {
     void (*exit)(void);
     u32 tail;
 };
-CHECK_FIELD(module_record,init,0xbc);
-CHECK_FIELD(module_record,exit,0x160);
-_Static_assert(sizeof(struct module_record)==0x168,"GS702C module layout");
+CHECK_FIELD(module_record, init, 0xbc);
+CHECK_FIELD(module_record, exit, 0x160);
+_Static_assert(sizeof(struct module_record) == 0x168, "GS702C module layout");
 extern struct module_record __this_module;
 #endif

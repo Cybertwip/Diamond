@@ -70,10 +70,16 @@ func runDebug(ctx context.Context, key *string, done chan struct{}) {
 
 // The stock and FIDO gadget drivers both claim the single UDC. Only
 // unload the two known drivers, never force an unload or remove the UDC.
-func switchHID(on bool) error {
-	old, next, expected := "j13_fido", "g_android", android+"enable"
+func switchHID(profile string, on bool) error {
+	module := "j13_fido"
+	if profile == "hid" {
+		module = "j13_pad"
+	} else if profile != "vault" {
+		return errors.New("invalid HID profile")
+	}
+	old, next, expected := module, "g_android", android+"enable"
 	if on {
-		old, next, expected = "g_android", "j13_fido", "/sys/kernel/j13_fido/session"
+		old, next, expected = "g_android", module, "/sys/kernel/"+module+"/session"
 		time.Sleep(250 * time.Millisecond)
 	}
 	if _, err := os.Stat("/sys/module/" + old); err == nil {
@@ -123,9 +129,62 @@ func watchUSB() error {
 		field("/proc/version") == field("/etc/j13-version") && inJ13Initramfs(os.DirFS("/")) {
 		s.hid = switchHID
 		s.publish("vault-available", "enabled")
+		if _, err := os.Stat("/misc/modules/j13_pad.ko"); err == nil {
+			s.publish("pad-available", "enabled")
+		}
 	}
 	for {
-		s.tick(time.Now())
-		time.Sleep(200 * time.Millisecond)
+		now := time.Now()
+		s.tick(now)
+		if s.mode == "hid" {
+			// The dashboard publishes a fresh atomic sample every 16 ms.
+			// The transport must release buttons if the dashboard stops.
+			if err := sendGamepad(time.Now()); err != nil {
+				s.passive(time.Now(), "Gamepad stopped: "+err.Error())
+			}
+			time.Sleep(16 * time.Millisecond)
+		} else {
+			time.Sleep(200 * time.Millisecond)
+		}
 	}
+}
+
+func sendGamepad(now time.Time) error {
+	const root = "/sys/kernel/j13_pad/"
+	id, err := os.ReadFile(root + "session")
+	if err != nil {
+		return err
+	}
+	if len(id) != 4 {
+		return errors.New("bad USB session")
+	}
+	var buf [18]byte
+	if string(id) == "\x00\x00\x00\x00" {
+		return nil
+	}
+	copy(buf[:4], id)
+	if f, e := os.OpenFile(usbRun+"touch-pad", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); e == nil {
+		info, e := f.Stat()
+		if e == nil && info.Mode().IsRegular() && info.Size() == 14 && info.Mode().Perm()&0022 == 0 && info.Sys().(*syscall.Stat_t).Uid == 0 {
+			var input [14]byte
+			if n, e := f.Read(input[:]); e == nil && n == len(input) {
+				sample := gamepadSample(input, now.Sub(info.ModTime()))
+				copy(buf[4:], sample[:])
+			}
+		}
+		f.Close()
+	}
+	out, err := os.OpenFile(root+"packet", os.O_WRONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	n, err := out.Write(buf[:])
+	if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.ENODEV) {
+		return nil
+	}
+	if err == nil && n != len(buf) {
+		return errors.New("incomplete gamepad transfer")
+	}
+	return err
 }

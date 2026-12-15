@@ -54,8 +54,8 @@ the previous package.
 | `splash.img` | Shared 1024 × 600 art rotated 180° for the dashboard's starting position. The J13 `/misc/boot_pic.bin` layout uses a 32-byte header, RGBA pixels, sector padding and an additive checksum. |
 | `release.json`, `SHA256SUMS`, `firmware-version.txt` | File destinations, integrity hashes, hardware verification status and version |
 
-By default `make joinet-j13 -j16` publishes boot and splash. The boot image
-includes the NAND drivers for private Vault storage. Apps are optional.
+By default `make joinet-j13 -j16` publishes boot and splash. The native
+[Vault app](../../apps/vault/README.md) ships in the optional apps image.
 Use `make joinet-j13 WITH_APPS=1 -j16` to pin the matching apps image in the ramdisk.
 The older `J13_APPS=1` option still works. Running `make apps -j16`
 independently leaves the boot package unchanged.
@@ -178,9 +178,9 @@ The offline builder checks the boot image against [device.json](device.json)
 and the driver and firmware inputs against [kernel/stock.json](kernel/stock.json).
 It checks ARM module format, kernel vermagic and dependency order. The board
 ramdisk must fit the 16 MiB expanded limit recorded in `boot_info.xml`.
-To leave staging room on `actb`, the stock build keeps the dashboard and
-Vault service together in `/etc/j13-programs.tar.gz` inside the raw newc
-archive. Early init expands them in RAM before starting services. This
+To leave staging room on `actb`, the stock build keeps the dashboard
+in `/etc/j13-programs.tar.gz` inside the raw newc archive.
+Early init expands it in RAM before starting services. This
 retains the installer’s 1 MiB reserve and verified replacement procedure.
 PID 1 checks `/proc/version` and the GS702C board before loading the
 selected modules. The Android startup scripts are never executed.
@@ -195,7 +195,7 @@ selected modules. The Android startup scripts are never executed.
 | PowerVR | Load the matching SGX540 1.12@2701748 modules and start the vendor firmware. The GLES2 worker draws to a pbuffer and copies completed frames to act_fb. Failures return the dashboard to CPU rendering. |
 | Wi-Fi | Use the captured SDIO ID `024c:b703`, RTL8703BS module and board map. Settings can scan, join WPA2 Personal (CCMP) or open networks, obtain IPv4 settings by DHCP and disconnect. Wi-Fi credentials stay in RAM. The Bluetooth module loads separately. Wireless association and Bluetooth pairing still need device tests. |
 
-Stock builds load the five captured NAND modules in stock order. The helper
+Stock builds load the five captured NAND modules in stock order. With apps enabled, the helper
 checks the board, device number and exact size of `actd` before mounting its
 existing ext4 filesystem writable at `/mnt/private` under a root-only parent.
 Vault stores its local PIN state in `.diamond-vault` with mode 0700. When the
@@ -223,7 +223,9 @@ mount. Modem functions remain disabled.
 
 Use a data cable and unlock the dashboard. The stock `udc.ko` and
 `g_android.ko` drivers present a passive ACM interface. The mode picker
-opens once the host configures the device. Reopen it from Settings → USB.
+opens once the host configures the device. Settings → USB also accepts
+mode changes before configuration and during Charge Only. The supervisor
+disconnects and rebinds the gadget in software. Keep the cable connected.
 
 * **USB Debug** enables the paired serial diagnostics service. Leave the
   dashboard idle and confirm the matching host name and fingerprint on
@@ -234,11 +236,21 @@ opens once the host configures the device. Reopen it from Settings → USB.
   before exiting PC Mode.
 * **Charge Only** disables the USB gadget. Use Settings → USB → Exit Charge
   Mode to restore host detection.
+* **Gamepad** uses the touchscreen as an input-only USB HID controller.
+  Tap **Exit Gamepad** to return to Standard. J13 has no GIP transport.
+* **Vault** uses a separate experimental HID driver. From Standard or
+  Charge Only, open the lock tile and choose **Start USB key** after PIN
+  setup. The supervisor switches from `g_android` to `j13_fido` on the
+  existing controller. **Stop USB key** restores the stock gadget.
 
-The pinned J13 gadget supports accessory HID input from a host. It lacks
-a USB HID gadget endpoint and FunctionFS. The PIN unlocks local Vault
-storage. Browser security-key registration and the USB gamepad require a
-compatible kernel with a device-side HID function.
+The stock Android gadget lacks a device-side HID function. Clang builds
+`j13_fido.ko` and `j13_pad.ko` for the pinned Q88 kernel and USB drivers. The packager checks
+the input hashes, ELF layout and kernel symbols. Set `J13_HID=1` to require
+both modules or `J13_HID=0` to omit them. The default builds them when Clang is
+available. Each module stays unloaded until selected. The ABI was derived
+from the captured binaries because the matching kernel sources are absent.
+The simulated controller tests cannot verify physical USB enumeration or
+the kernel ABI. Use test hardware and keep a recovery path.
 
 After choosing USB Debug, run the host checks from the project root.
 
