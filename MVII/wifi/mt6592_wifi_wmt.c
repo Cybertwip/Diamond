@@ -15,10 +15,8 @@
 
 #include "mt6592_wifi_wmt.h"
 
-#include "mt6592_bootstatus.h"
+#include "mt6592_wifi_platform.h"
 #include "mt6592_delay.h"
-#include "mt6592_pmic.h"
-#include "mt6592_timer.h"
 #include "mt6592_uart.h"
 #include "mt6592_wifi_sdio.h"
 

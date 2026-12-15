@@ -578,7 +578,7 @@ int mt6592_wifi_hif_poll(void);
 uint32_t mt6592_wifi_hif_get_scan_results(mt6592_wifi_scan_result* out, uint32_t max_results);
 
 /* Associate with an open or WPA2-PSK/CCMP network discovered by the scan path. */
-int mt6592_wifi_hif_auth_associate(const char* ssid, const char* password);
+int mt6592_wifi_hif_auth_associate(const char* ssid, const uint8_t* pmk);
 
 /* Drop a running or completed association so the radio stops being claimed.
  * Whoever starts an attempt owns it: nothing else reaps one that is not being

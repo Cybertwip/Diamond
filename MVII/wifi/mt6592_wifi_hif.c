@@ -18,10 +18,8 @@
 #include "mt6592_wifi_crypto.h"
 #include "mt6592_wifi_sdio.h" /* the VCN33_WIFI rail HifAhbProbe raises; see the bind */
 
-#include "mt6592_bootstatus.h"
+#include "mt6592_wifi_platform.h"
 #include "mt6592_delay.h"
-#include "mt6592_pmic.h"
-#include "mt6592_timer.h"
 #include "mt6592_uart.h"
 
 #include <stddef.h>
@@ -667,7 +665,6 @@ static uint64_t g_scan_started_us;
 
 static wifi_assoc_phase g_assoc_phase;
 static wifi_bss_profile g_assoc_profile;
-static char g_assoc_password[65];
 static uint8_t g_wifi_mac[6] = {0x68u, 0x52u, 0xd6u, 0x05u, 0x7cu, 0x28u};
 static uint8_t g_channel_token;
 /*
@@ -1069,7 +1066,6 @@ static void reset_association(void)
     g_rx_ethernet_head = 0u;
     g_rx_ethernet_tail = 0u;
     zero_bytes((uint8_t*)&g_assoc_profile, sizeof(g_assoc_profile));
-    zero_bytes((uint8_t*)g_assoc_password, sizeof(g_assoc_password));
     zero_bytes(g_pmk, sizeof(g_pmk));
     zero_bytes(g_snonce, sizeof(g_snonce));
     zero_bytes(g_anonce, sizeof(g_anonce));
@@ -5078,7 +5074,7 @@ uint32_t mt6592_wifi_hif_get_scan_results(mt6592_wifi_scan_result* out, uint32_t
     return count;
 }
 
-int mt6592_wifi_hif_auth_associate(const char* ssid, const char* password)
+int mt6592_wifi_hif_auth_associate(const char* ssid, const uint8_t* pmk)
 {
 #if MVII_MT6592_WIFI_ENABLE_TRANSPORT
     if (!g_state.firmware_alive || !g_state.configured || !ssid || ssid[0] == '\0')
@@ -5091,7 +5087,8 @@ int mt6592_wifi_hif_auth_associate(const char* ssid, const char* password)
     int best_rssi = -128;
     for (uint32_t i = 0; i < g_state.scan_result_count; ++i)
     {
-        if (same_string(g_scan_profiles[i].ssid, ssid) && g_scan_results[i].rssi >= best_rssi)
+        if (same_string(g_scan_profiles[i].ssid, ssid) && g_scan_results[i].rssi >= best_rssi
+            && (g_scan_profiles[i].security == WIFI_SECURITY_OPEN) == (pmk == NULL))
         {
             selected = (int)i;
             best_rssi = g_scan_results[i].rssi;
@@ -5112,19 +5109,9 @@ int mt6592_wifi_hif_auth_associate(const char* ssid, const char* password)
 
     reset_association();
     g_assoc_profile = g_scan_profiles[selected];
-    copy_string(g_assoc_password, sizeof(g_assoc_password), password ? password : "");
-    if (g_assoc_profile.security == WIFI_SECURITY_WPA2_PSK_CCMP)
+    if (pmk)
     {
-        if (mt6592_wifi_pbkdf2_sha1(g_assoc_password,
-                                    (const uint8_t*)g_assoc_profile.ssid,
-                                    string_length(g_assoc_profile.ssid, 32u),
-                                    g_pmk,
-                                    wifi_cooperative_yield) != 0)
-        {
-            set_assoc_failure("MediaTek WPA2 password must contain 8-63 characters",
-                              "mt6592-wifi:wpa2-password-invalid");
-            return -1;
-        }
+        copy_bytes(g_pmk, pmk, sizeof(g_pmk));
         generate_snonce();
     }
     /*
@@ -5163,7 +5150,7 @@ int mt6592_wifi_hif_auth_associate(const char* ssid, const char* password)
     return 0;
 #else
     (void)ssid;
-    (void)password;
+    (void)pmk;
     return -1;
 #endif
 }
@@ -5265,7 +5252,8 @@ int mt6592_wifi_hif_assoc_probe(const char* ssid, int step)
         int best_rssi = -128;
         for (uint32_t i = 0; i < g_state.scan_result_count; ++i)
         {
-            if (same_string(g_scan_profiles[i].ssid, ssid) && g_scan_results[i].rssi >= best_rssi)
+            if (same_string(g_scan_profiles[i].ssid, ssid) && g_scan_results[i].rssi >= best_rssi
+            && (g_scan_profiles[i].security == WIFI_SECURITY_OPEN) == (pmk == NULL))
             {
                 selected  = (int)i;
                 best_rssi = g_scan_results[i].rssi;

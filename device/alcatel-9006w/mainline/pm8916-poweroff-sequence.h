@@ -49,10 +49,13 @@ static inline int diamond_pon_poweroff_ready(const struct diamond_pon_io *io)
 	       !!(enable & DIAMOND_PON_ENABLE);
 }
 
-static inline int diamond_pon_prepare_poweroff(const struct diamond_pon_io *io)
+static inline int diamond_pon_prepare_reset(const struct diamond_pon_io *io, unsigned int type)
 {
 	unsigned int revision, enable_reg, control, enable;
 	int ret;
+
+	if (type != DIAMOND_PON_SHUTDOWN && type != 7)
+		return -EINVAL;
 
 	ret = io->read(io->context, DIAMOND_PON_REV2, &revision);
 	if (ret)
@@ -64,7 +67,7 @@ static inline int diamond_pon_prepare_poweroff(const struct diamond_pon_io *io)
 	/* OEM specifies ten sleep-clock cycles plus 50% tolerance: 500us. */
 	io->settle(io->context);
 	ret = io->update(io->context, DIAMOND_PON_PS_HOLD_CTL,
-			 DIAMOND_PON_TYPE_MASK, DIAMOND_PON_SHUTDOWN);
+			 DIAMOND_PON_TYPE_MASK, type);
 	if (ret)
 		return ret;
 	ret = io->update(io->context, enable_reg, DIAMOND_PON_ENABLE, DIAMOND_PON_ENABLE);
@@ -76,9 +79,13 @@ static inline int diamond_pon_prepare_poweroff(const struct diamond_pon_io *io)
 	ret = io->read(io->context, enable_reg, &enable);
 	if (ret)
 		return ret;
-	if ((control & DIAMOND_PON_TYPE_MASK) != DIAMOND_PON_SHUTDOWN ||
+	if ((control & DIAMOND_PON_TYPE_MASK) != type ||
 	    !(enable & DIAMOND_PON_ENABLE))
 		return -EIO;
 	return 0;
+}
+static inline int diamond_pon_prepare_poweroff(const struct diamond_pon_io *io)
+{
+	return diamond_pon_prepare_reset(io, DIAMOND_PON_SHUTDOWN);
 }
 #endif

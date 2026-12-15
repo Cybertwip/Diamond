@@ -3,6 +3,9 @@
 // direction. Assumes aboot handed off powered PHY rails and uncached DRAM.
 #include "usb.h"
 #include "pixi_park.h"
+#ifdef RAM64_PANEL
+#include "panel/api.h"
+#endif
 
 #define BIT(n) (1u<<(n))
 #define REG(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
@@ -234,7 +237,11 @@ static int next_packet(struct usb *u) {
     return send(DATA_IN,packet,n);
 }
 
-static int poll_bus(struct worker *w, struct pixi_park *park) {
+static int poll_bus(struct worker *w, struct pixi_park *park
+#ifdef RAM64_PANEL
+                    ,struct panel_client *panel
+#endif
+                    ) {
     struct usb u;
     enum stage stage=IDLE;
     pixi_step(w,9);
@@ -245,6 +252,13 @@ static int poll_bus(struct worker *w, struct pixi_park *park) {
     if (!(CMD&1)) return -1;
     pixi_step(w,10); // soft connected, waiting for host reset
     for (;;) {
+#ifdef RAM64_PANEL
+        unsigned controls=panel_poll(panel,u.configured);
+        if (controls&RESTORE) {
+            if (w->words) pixi_restore(park->frame);
+            else pixi_park_screen(park->frame,park->status,1);
+        }
+#endif
         unsigned status = STATUS;
         if (status) STATUS = status;
         if (status&BIT(6)) {
@@ -260,6 +274,9 @@ static int poll_bus(struct worker *w, struct pixi_park *park) {
         }
         unsigned done = DONE;
         if (!done) {
+#ifdef RAM64_PANEL
+            if (!(controls&SHOWING))
+#endif
             if (!w->words && stage==IDLE) pixi_park_poll(park);
             continue;
         }
@@ -305,11 +322,19 @@ static int poll_bus(struct worker *w, struct pixi_park *park) {
 void usb_device(struct worker *w) {
     struct pixi_park park;
     pixi_park_begin(&park);
+#ifdef RAM64_PANEL
+    struct panel_client panel;
+    panel_begin(&panel,w,park.frame);
+#endif
     for (int attempt=0;attempt<3;attempt++) {
         if (start(w)) continue;
         volatile uint8_t *base = (volatile uint8_t *)DMA;
         for (unsigned i=0;i<sizeof *DMA;i++) base[i]=0;
+#ifdef RAM64_PANEL
+        poll_bus(w,&park,&panel);
+#else
         poll_bus(w,&park);
+#endif
         if (w->usb_step==0) pixi_step(w,14);
         CMD &= ~1u;
         delay(20000);

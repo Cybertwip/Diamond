@@ -3,6 +3,10 @@
 // device/j36-ultra/linux/j36_mt6592_usb_phy.c and the J36 MUSB patches.
 #include "usb.h"
 #include "power.h"
+#ifdef RAM64_PANEL
+#include "panel/api.h"
+void latch_diamond(void);
+#endif
 
 #define REG32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 #define PHY(a) (*(volatile uint8_t *)(0x11210800u+(a)))
@@ -194,6 +198,10 @@ void usb_device(struct worker *w) {
     unsigned notified = 0, stage = 5, shown = 4, retries = 0;
     struct j36_clock_guard clock = {0};
     j36_park_screen();
+#ifdef RAM64_PANEL
+    struct panel_client panel;
+    panel_begin(&panel,w,(void *)0x82700000u);
+#endif
     uint32_t started = REG32(0x10008048);
     uint32_t activity = started;
     for (;;) {
@@ -221,6 +229,18 @@ void usb_device(struct worker *w) {
         }
         if (tx & 1) stage = 7;
         control(&u,&e,tx&1);
+#ifdef RAM64_PANEL
+        unsigned controls=panel_poll(&panel,u.configured);
+        if (!w->words && (controls&WIRELESS) && !u.configured) {
+            if (usb_start_worker(w)) { j36_step(10); return; }
+            shown=~0u;
+        }
+        if (controls&RESTORE) {
+            if (w->words) latch_diamond();
+            else j36_park_screen();
+            shown=~0u;
+        }
+#endif
         if (!w->words && u.configured) {
             if (usb_activate(&u) < 0) { j36_step(10); return; }
             shown = 4;
@@ -233,6 +253,10 @@ void usb_device(struct worker *w) {
         }
         int cleared = w->words && w->cleared == w->words;
         unsigned code = w->hold_status < 0 ? 9 : !u.configured ? stage : cleared ? 0 : 8;
+#ifdef RAM64_PANEL
+        if (controls&WIRELESS && cleared && w->hold_status>=0) code=0;
+        if (!(controls&SHOWING))
+#endif
         if (w->words && shown != code) { j36_step(code); shown = code; }
         if (stage == 5 && !u.configured && retries < 2 &&
             REG32(0x10008048)-started >= 5u * 13000000u) {

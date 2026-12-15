@@ -13,9 +13,9 @@ import subprocess
 import sys
 import zlib
 if __package__:
-    from . import flash as installer, layout, memory_map
+    from . import flash as installer, layout, memory_map, panel
 else:
-    import flash as installer, layout, memory_map
+    import flash as installer, layout, memory_map, panel
 
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parent
@@ -50,12 +50,14 @@ def module(path):
 def raw(elf):
     run(PREFIX+"objcopy", "-O", "binary", elf, elf.with_suffix(".bin"))
 
-def pack(out, board, start, dt_source):
+def pack(out, board, start, dt_source, controls=False):
     # The Android containers are optional. The raw binary and ELF never depend
     # on a private firmware dump or an existing Android installation.
     sys.path.insert(0, str(PIXI))
     init = module(PIXI / "build-initramfs.py")
     ramdisk = init.pack_initramfs([])
+    if controls:
+        ramdisk = panel.payload(out, board, ramdisk)
     data = (out/"worker.bin").read_bytes()
     dest = out/"boot.img"
     if board == 1:
@@ -91,6 +93,9 @@ def pack(out, board, start, dt_source):
             raise ValueError("J13 image verification failed")
         dest.write_bytes(image)
     image = dest.read_bytes()
+    if controls:
+        image = panel.provision(image, board)
+        dest.write_bytes(image)
     length,addr = struct.unpack_from("<2I",image,8)
     page, = struct.unpack_from("<I",image,36)
     offset = 512 if board == 1 else 0
@@ -242,6 +247,8 @@ def main():
                                          memory_map.RESERVED[i][2:6]):
                     if model["hardware"]["memory"][key] != dict(base=lo,size=hi-lo):
                         raise ValueError(f"Pixi {key} reservation changed")
+            controls = panel.build(out,i,SYS,run,raw,memory_map.RESERVED[i])
+            extra.extend(["-DRAM64_PANEL", "panel_client.c"])
             memory_map.emit(i,out/"pool_map.h")
             flags.append("-DRAM64_BANKED")
         if usb:
@@ -268,13 +275,14 @@ def main():
         report["max_cores"] = memory_map.MAX_CORES[i-1] if banked else 1
         if banked:
             report["smp_version"] = 2
+            report["panel"] = controls
         if i == 2:
             report["splash_sha256"] = hashlib.sha256((out/"splash.img").read_bytes()).hexdigest()
             report["prior_splash_crc"] = crc
         if usb and i in (1,2):
             report["charge_park"] = "usb-configured-v2"
         if args.pack:
-            report["boot_sha256"] = pack(out,i,start,args.pixi_boot)
+            report["boot_sha256"] = pack(out,i,start,args.pixi_boot,banked)
             report["hardware_verified"] = report["boot_sha256"] == TESTED_BOOTS.get(name)
         (out/"image.json").write_text(json.dumps(report,indent=2)+"\n")
         print(f"{name}: {len(payload)} bytes at {start:#x}, {capacity / (1<<20):.8g} MiB pool")

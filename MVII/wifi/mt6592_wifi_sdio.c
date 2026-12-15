@@ -8,7 +8,7 @@
 
 #include "mt6592_wifi_sdio.h"
 
-#include "mt6592_bootstatus.h"
+#include "mt6592_wifi_platform.h"
 #include "mt6592_delay.h"
 #include "mt6592_pwrap.h"
 #include "mt6592_uart.h"

@@ -31,7 +31,7 @@ void j36_step(unsigned code) {
 #endif
 // Diamond MVII LK's live 640x480 RGBA scanout. It owns display setup.
 // Avoid the physical address entirely on a relocated/monitor launch.
-static void latch_diamond(void) {
+void latch_diamond(void) {
     volatile uint32_t *fb = (void *)0x82700000u;
     for (int y = -240; y < 240; ++y) {
         for (int x = -320; x < 320; ++x) {
