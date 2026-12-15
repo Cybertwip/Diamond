@@ -58,6 +58,14 @@ The separate Diamond firmware workflows and RAM64 board builds are unchanged.
 | iOS | Sign and provision `ios/RAM64.app` for an iOS 16+ device. For an explicit simulator build, use `xcrun simctl install booted ios-simulator/RAM64.app`. |
 | Web | Open `web/RAM64.html` to preview the graph. LAN discovery requires the native launcher. |
 
+For Android distribution, set `RAM64_ANDROID_KEYSTORE`, `RAM64_ANDROID_KEY_ALIAS`
+and `RAM64_ANDROID_STORE_PASS` in a private build environment. If the key
+password differs, also set `RAM64_ANDROID_KEY_PASS`. Run
+`python3 RAM64/app/build.py android` from the repository root. This produces
+`build/package/ram64/apps/android/RAM64.apk` using the release key. Keep
+the key for future updates. Without a configured keystore the build produces
+`RAM64-debug.apk` for local testing.
+
 For Windows and Linux, choose `amd64` or `arm64` for `<arch>`. If a GitHub
 Actions download loses executable permissions, restore them with `chmod +x`
 on the Linux launcher and install script, `RAM64.app/Contents/MacOS/RAM64`
@@ -261,6 +269,15 @@ available devices. More devices can increase transfer time for small tiles.
 Conquest reports the last round-trip time per device, including transfer.
 The load meter measures time spent on requests, separate from CPU usage.
 
+Native audio, image, video and vision pipelines in Conquest can also send
+parts of their tensor additions, gating operations and attention matrix
+products to available workers. The host continues with independent work
+and computes a tile locally if the reply is late. **Inference blocks**
+adds completed USB and LAN blocks. Each worker's tile count also includes
+completed work that missed the host deadline. The counters measure work
+done and cannot predict a speedup. External model services that handle
+their own inference cannot distribute these operations through Conquest.
+
 Use trusted boards only. Inference shares tensor data, including some
 weights and activations, in volatile memory. Launch Power Engine with
 `POWER_RAM64=0` to disable sharing or `POWER_RAM64_TRACE=1` to log
@@ -459,7 +476,8 @@ The menu and network protocol have offline tests. Physical button mapping,
 power transitions, persistence, J36 radio association and LAN throughput
 still need hardware testing. Pixi uses its matched splash framebuffer.
 Its Wi-Fi page checks for Qualcomm control channels and the tablet's
-own calibration data. These checks alone cannot establish a Wi-Fi link.
+own calibration data. The [WCNSS handoff](PIXI.md) requires a running
+radio. Pixi still needs USB for compute.
 J13 retains its original RAM64 worker.
 
 The offline build uses a source subset of [lwIP 2.2.1](https://download.savannah.nongnu.org/releases/lwip/lwip-2.2.1.zip)

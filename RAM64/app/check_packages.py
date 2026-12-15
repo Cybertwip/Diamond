@@ -44,8 +44,9 @@ def check(platform):
             if platform == "windows":
                 assert b"Shell_NotifyIconW" in data
     elif platform == "android":
-        assert contents(folder) == {"RAM64-debug.apk"}
-        with zipfile.ZipFile(folder / "RAM64-debug.apk") as package:
+        files = contents(folder)
+        assert files in ({"RAM64-debug.apk"}, {"RAM64.apk"})
+        with zipfile.ZipFile(folder / next(iter(files))) as package:
             assert package.read("assets/index.html") == PAGE
             dex = package.read("classes.dex")
             assert all(item in dex for item in (b"_power-ram64._tcp", b"WorkerService", b"startForeground", b"RAM64:worker"))

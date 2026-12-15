@@ -167,13 +167,24 @@ def android(tmp, output):
             native("android",arch,'"'+str(compilers/compiler)+'"',library)
             apk.write(library,"lib/"+abi+"/libram64.so")
     run(tools/"zipalign","-P","16","-f","4",tmp/"base.apk",tmp/"aligned.apk")
-    store=OUT/"debug.p12"
-    if not store.exists():
-        run("keytool","-genkeypair","-keyalg","RSA","-keysize","2048","-alias","debug",
-            "-keystore",store,"-storepass","android","-keypass","android","-validity","3650",
-            "-dname","CN=RAM64 Local Debug")
-    apk=tmp/"RAM64-debug.apk"
-    run(tools/"apksigner","sign","--ks",store,"--ks-pass","pass:android","--out",apk,tmp/"aligned.apk")
+    store=os.getenv("RAM64_ANDROID_KEYSTORE")
+    if store:
+        alias=os.getenv("RAM64_ANDROID_KEY_ALIAS")
+        if not alias or not os.getenv("RAM64_ANDROID_STORE_PASS"):
+            raise SystemExit("Set RAM64_ANDROID_KEY_ALIAS and RAM64_ANDROID_STORE_PASS for release signing.")
+        signing=["--ks",store,"--ks-key-alias",alias,"--ks-pass","env:RAM64_ANDROID_STORE_PASS"]
+        if os.getenv("RAM64_ANDROID_KEY_PASS"):
+            signing.extend(["--key-pass","env:RAM64_ANDROID_KEY_PASS"])
+        apk=tmp/"RAM64.apk"
+    else:
+        store=OUT/"debug.p12"
+        if not store.exists():
+            run("keytool","-genkeypair","-keyalg","RSA","-keysize","2048","-alias","debug",
+                "-keystore",store,"-storepass","android","-keypass","android","-validity","3650",
+                "-dname","CN=RAM64 Local Debug")
+        signing=["--ks",store,"--ks-pass","pass:android"]
+        apk=tmp/"RAM64-debug.apk"
+    run(tools/"apksigner","sign",*signing,"--out",apk,tmp/"aligned.apk")
     run(tools/"apksigner","verify",apk)
     shutil.copyfile(apk,output/apk.name)
 
