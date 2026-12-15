@@ -96,7 +96,7 @@ func prepareAppsRAM() error {
 	}
 	// The supervisor binds this file into every chroot. There is no
 	// DNS server until an actual network service configures one.
-	file, err := os.OpenFile("/run/diamond-services/resolv.conf", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	file, err := os.OpenFile("/run/diamond-services/resolv.conf", os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0644)
 	if err != nil {
 		return err
 	}
@@ -120,7 +120,15 @@ func mountApps(root fs.FS, out io.Writer) (result error) {
 	if err != nil {
 		return err
 	}
-	if err := syscall.Mount(source, actdMount, "ext4", readOnlyFlags|syscall.MS_NOEXEC, "noload"); err != nil {
+	if attribute(root, "run/diamond-j13-vault-storage") == "actd" {
+		if err := syscall.Mount(privateData, actdMount, "", syscall.MS_BIND, ""); err != nil {
+			return err
+		}
+		if err := syscall.Mount("", actdMount, "", syscall.MS_BIND|syscall.MS_REMOUNT|readOnlyFlags|syscall.MS_NOEXEC, ""); err != nil {
+			syscall.Unmount(actdMount, 0)
+			return err
+		}
+	} else if err := syscall.Mount(source, actdMount, "ext4", readOnlyFlags|syscall.MS_NOEXEC, "noload"); err != nil {
 		return fmt.Errorf("mount read-only userdata: %w", err)
 	}
 	// Neither mount is exposed under /run, which is shared into app

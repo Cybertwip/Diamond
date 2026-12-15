@@ -26,6 +26,10 @@ func diskMount(path string) bool {
 	return false
 }
 func dataRoot() (string, bool) {
+	if state("/run/diamond-j13-initramfs") == "joinet-j13" &&
+		state("/run/diamond-j13-vault-storage") == "actd" && diskMount("/mnt/private") {
+		return "/mnt/private", true
+	}
 	switch state("/run/diamond-preferences-ready") {
 	case "1":
 		if diskMount("/run/diamond-userdata") {

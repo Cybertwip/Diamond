@@ -16,6 +16,8 @@ STRINGS = {
     'SAVED':'SETTINGS SAVED', 'FAILED':'SETTINGS SAVE FAILED / RETRY',
     'PICK':'CHOOSE LANGUAGE', 'SELECT':'A SELECT   B BACK',
     'USB_ON':'USB CONNECTED', 'USB_OFF':'USB DISCONNECTED',
+    'CHECK_USB':'CHECK USB ADAPTER',
+    'INTERFACE':'INTERFACE', 'AUTO':'AUTO', 'USB':'USB',
     'UNAVAILABLE':'WI-FI UNAVAILABLE', 'SCAN':'RESCAN', 'SCANNING':'SCANNING',
     'JOINING':'CONNECTING', 'JOINED':'CONNECTED', 'LOST':'DISCONNECTED',
     'EMPTY':'NO NETWORKS FOUND', 'PASS':'ENTER PASSWORD', 'ERROR':'CONNECTION FAILED',
@@ -29,6 +31,9 @@ def display_data(out):
     names = (rust/'localization.rs').read_text().split('pub const NAMES:',1)[1].split('=',1)[1].split(';',1)[0]
     rows = [s.split('\t') for s in (rust/'localization.tsv').read_text().splitlines()]
     table = {r[0]: r for r in rows if len(r)==9}
+    table['USB'] = ['USB'] * 9
+    table['AUTO'] = ['AUTO'] * 9
+    table['INTERFACE'] = ['INTERFACE','INTERFAZ','INTERFACE','INTERFACCIA','INTERFACE','VERBINDUNG','接続','연결','连接']
     font = (J36/'assets/ui/localized-glyphs.bin').read_bytes()
     glyphs = {struct.unpack_from('<I',font,i)[0]: font[i+4:i+36] for i in range(0,len(font),36)}
     lines = ['enum text { '+','.join('T_'+key for key in STRINGS)+' };']
@@ -64,7 +69,8 @@ def build(out, board, flags, run, raw, reserved):
             archive.extractall(lwip)
             sources.extend(lwip/f for f in archive.namelist() if f.endswith('.c'))
         includes += [lwip/'src/include', MVII/'wifi', J36/'mvii-board']
-        sources += [SRC/'wifi.c',SRC/'network.c',SRC/'protocol.c',out/'radio.S',
+        flags = [*flags, '-DMVII_MT6592_WIFI_REQUIRE_RF=1']
+        sources += [SRC/'wifi.c',SRC/'network.c',SRC/'discovery.c',SRC/'protocol.c',out/'radio.S',
                     *sorted((MVII/'wifi').glob('mt6592_wifi_*.c')),
                     MVII/'flash/mt6592_msdc.c',MVII/'flash/mt6592_pwrap.c',
                     MVII/'lk/park_charge.c',MVII/'lk/splash_keys.c']

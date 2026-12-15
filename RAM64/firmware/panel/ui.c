@@ -13,13 +13,14 @@ enum { W=640, H=480 };
 #else
 enum { W=600, H=1024 };
 #endif
-enum page { CLOSED, MAIN, LANG, CONFIRM, NETWORKS, KEYBOARD };
+enum page { CLOSED, MAIN, LANG, CONFIRM, NETWORKS, KEYBOARD, INTERFACE };
 static enum page view;
 static unsigned cursor, dirty, reboot, toast, notice_until, restore;
 static enum text notice;
 struct controls *host;
 uint32_t now_ms;
-static const enum text items[]={T_RESUME,T_WIFI,T_LANG,T_RESTART,T_SHUTDOWN};
+static const enum text items[]={T_RESUME,T_WIFI,T_LANG,T_INTERFACE,T_RESTART,T_SHUTDOWN};
+static const enum text links[]={T_AUTO,T_USB,T_WIFI};
 static const char *tr(enum text t) { return words[t][prefs.language]; }
 static void rect(int x, int y, int width, int height, uint32_t color) {
     y+=(H-480)/2;
@@ -141,6 +142,7 @@ static enum text network_status(void) {
     case FAILED: return T_ERROR;
     case SCANNED: return network_count ? T_WIFI : T_EMPTY;
     case UNAVAILABLE: return T_UNAVAILABLE;
+    case WAIT_POWER: return T_CHECK_USB;
     default: return T_LOST;
     }
 }
@@ -148,6 +150,7 @@ static enum text network_status(void) {
 static unsigned count(void) {
     if (view==MAIN) return COUNT(items);
     if (view==LANG) return COUNT(languages);
+    if (view==INTERFACE) return COUNT(links);
     if (view==CONFIRM) return 2;
 #if BOARD==1
     if (view==NETWORKS) return 2+network_count+(wifi==ONLINE);
@@ -158,7 +161,7 @@ static void paint(void) {
     dirty=0;
     rect(24,16,W-48,448,BG);
     rect(24,16,W-48,4,MINT);
-    enum text title=view==MAIN ? T_POWER : view==LANG ? T_PICK :
+    enum text title=view==MAIN ? T_POWER : view==LANG ? T_PICK : view==INTERFACE ? T_INTERFACE :
                     view==CONFIRM ? (reboot ? T_RESTART : T_SHUTDOWN) : T_UNAVAILABLE;
 #if BOARD==1
     if (view==NETWORKS) title=network_status();
@@ -167,7 +170,8 @@ static void paint(void) {
     text(57,39,tr(title),MINT,W-50);
     unsigned top=cursor>=6 ? cursor-5 : 0;
     for (unsigned i=top;i<count() && i<top+6;i++) {
-        if (view==MAIN) row(i,top,tr(items[i]),i==2 ? ">" : NULL);
+        if (view==MAIN) row(i,top,tr(items[i]),i==3 ? tr(links[prefs.transport]) : i==2 ? ">" : NULL);
+        if (view==INTERFACE) row(i,top,tr(links[i]),prefs.transport==i ? "*" : NULL);
         if (view==LANG) row(i,top,languages[i],prefs.language==i ? "*" : NULL);
         if (view==CONFIRM) row(i,top,tr(i ? title : T_CANCEL),NULL);
 #if BOARD==1
@@ -209,13 +213,24 @@ static void press(enum key k) {
     if (view==MAIN) {
         if (!cursor) go(CLOSED,0);
         else if (cursor==2) go(LANG,prefs.language);
-        else if (cursor>=3) { reboot=cursor==3; go(CONFIRM,0); }
+        else if (cursor==3) go(INTERFACE,prefs.transport);
+        else if (cursor>=4) { reboot=cursor==4; go(CONFIRM,0); }
         else {
             go(NETWORKS,0);
 #if BOARD==1
             if (wifi==OFFLINE || wifi==FAILED) wifi_scan(0);
 #endif
         }
+    } else if (view==INTERFACE) {
+#if BOARD==1
+        if (cursor==LINK_WIFI && !prefs.wifi.ssid[0]) {
+            go(NETWORKS,0); wifi_scan(0); return;
+        }
+        if (cursor==LINK_USB || (cursor==LINK_AUTO && host->configured)) wifi_off();
+#else
+        if (cursor==LINK_WIFI) { notify(T_UNAVAILABLE); return; }
+#endif
+        prefs.transport=cursor; save(); go(MAIN,3);
     } else if (view==CONFIRM) {
         if (cursor) { power_request(reboot); notify(T_RETRY); }
         go(MAIN,0);
@@ -224,7 +239,8 @@ static void press(enum key k) {
     } else if (view==NETWORKS) {
 #if BOARD==1
         if (cursor==1) {
-            wifi_off(); memset(&prefs.wifi,0,sizeof prefs.wifi); save(); go(MAIN,1);
+            wifi_off(); memset(&prefs.wifi,0,sizeof prefs.wifi);
+            prefs.transport=LINK_AUTO; save(); go(MAIN,1);
         } else if (wifi==BUSY || wifi==JOINING) return;
         else if (!cursor) wifi_scan(0);
         else if (wifi==ONLINE) go(MAIN,1);
@@ -257,12 +273,14 @@ unsigned panel(struct controls *io,unsigned init) {
     now_ms=ticks_ms();
     unsigned flags=0;
 #if BOARD==1
-    static unsigned automatic, prior_ip;
+    static unsigned prior_ip;
     static enum status old_wifi;
-    if (!automatic && now_ms-started>3000 && view==CLOSED) {
-        automatic=1;
-        if (prefs.wifi.ssid[0] && wifi==OFFLINE) wifi_scan(1);
-    }
+    int manual=view==NETWORKS || view==KEYBOARD || wifi==JOINING;
+    int prefer=prefs.transport==LINK_WIFI ||
+        (prefs.transport==LINK_AUTO && !io->configured && prefs.wifi.ssid[0]);
+    if (prefer || manual) flags|=PREFER_WIFI;
+    if (!prefer && !manual && wifi!=OFFLINE) wifi_off();
+    if (prefer && !manual && now_ms-started>3000 && wifi==OFFLINE && prefs.wifi.ssid[0]) wifi_scan(1);
     wifi_poll();
     unsigned ip=wifi==ONLINE && network_ready();
     if (ip) flags|=WIRELESS;

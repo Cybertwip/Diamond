@@ -2,18 +2,24 @@
 #include <assert.h>
 #include "../firmware/panel/wifi.c"
 const uint8_t patch1[]={1},patch1_end[]={0},patch0[]={0},patch0_end[]={0},fw[]={7},fw_end[]={0};
-static mt6592_wifi_hif_state state;
+static mt6592_wifi_hif_state state={.adie_probe_state=ADIE_PROBE_RAN,.scan_end_reason=SCAN_END_DONE};
+static mt6592_wifi_sdio_state sdio={.wifi_rail_ready=1};
 static mt6592_wifi_wmt_state wmt={.ready=1};
-static unsigned scans,saves,associated,joined,attempts,encrypted=1;
+static unsigned scans,binds,patches,loads,saves,associated,joined,attempts,encrypted=1;
+static int supply_mv;
+static struct controls controls;
+struct controls *host=&controls;
 struct settings prefs;
 uint32_t now_ms;
+int lk_j36_charger_input_mv(void) { return supply_mv; }
 void minos_machine64_io_yield(void) {}
 void notify_save_failed(void) { assert(0); }
 int settings_save(void) { saves++; return 0; }
-int mt6592_wifi_sdio_bind(void) {return 0;}
+int mt6592_wifi_sdio_bind(void) {binds++; return 0;}
+const mt6592_wifi_sdio_state *mt6592_wifi_sdio_get_state(void) {return &sdio;}
 int mt6592_wifi_wmt_load_patch(const void *p,uint32_t len) {
     (void)len;
-    assert(p==(scans++ ? patch0 : patch1));
+    assert(p==(patches++%2 ? patch0 : patch1));
     return 0;
 }
 const mt6592_wifi_wmt_state *mt6592_wifi_wmt_get_state(void) {return &wmt;}
@@ -22,8 +28,8 @@ int mt6592_wifi_hif_abort_association(void) {associated=0;return 0;}
 int mt6592_wifi_hif_poll(void) {return 0;}
 const mt6592_wifi_hif_state *mt6592_wifi_hif_get_state(void) {return &state;}
 void mt6592_wifi_hif_set_defer_start(int defer) {assert(!defer);}
-int mt6592_wifi_hif_load_firmware(const void *p,uint32_t n) {(void)n;assert(p==fw);return 0;}
-int mt6592_wifi_hif_start_scan(int active) {assert(active);return 0;}
+int mt6592_wifi_hif_load_firmware(const void *p,uint32_t n) {(void)n;assert(p==fw);loads++;return 0;}
+int mt6592_wifi_hif_start_scan(int active) {assert(!active);scans++;return 0;}
 uint32_t mt6592_wifi_hif_get_scan_results(mt6592_wifi_scan_result *out,uint32_t max) {
     assert(max); strcpy(out->ssid,"IEEE"); out->encrypted=encrypted; return 1;
 }
@@ -39,29 +45,65 @@ int mt6592_wifi_hif_auth_associate(const char *ssid,const uint8_t *pmk) {
 }
 int mt6592_wifi_hif_net_ready(void) {return associated;}
 void network_poll(int active) {joined=active;}
-static void tick(void) { now_ms++; wifi_poll(); }
+static void tick(void) { now_ms+=PERIOD_MS; wifi_poll(); }
+static void until(enum status target) {
+    for (unsigned i=0;i<24 && wifi!=target;i++) tick();
+    assert(wifi==target);
+}
 int main(void) {
+    // A powered port with no data host must work. Missing CHRDET, a PMIC
+    // read error, and a weak input must not start the radio.
     wifi_scan(0);
-    for (unsigned i=0;i<7;i++) tick();
-    assert(scans==2 && wifi==SCANNED && network_count==1 && !saves);
+    tick(); supply_mv=-1; tick(); supply_mv=4599;
+    for (unsigned i=0;i<10;i++) tick();
+    assert(!binds && wifi==WAIT_POWER);
+    supply_mv=4950;
+    for (unsigned i=0;i<4;i++) tick();
+    assert(!binds);
+    host->power_blocked=1; tick(); host->power_blocked=0;
+    for (unsigned i=0;i<4;i++) tick();
+    assert(!binds);
+    tick(); assert(binds==1 && patches==0);
+    supply_mv=4300; tick();
+    assert(wifi==WAIT_POWER && patches==0);
+    supply_mv=4900;
+    sdio.wifi_rail_ready=0;
+    until(UNAVAILABLE);
+    assert(patches==2 && !loads && !scans);
+    sdio.wifi_rail_ready=1;
+    state.adie_probe_state=ADIE_PROBE_TIMEOUT;
+    wifi_scan(0); until(UNAVAILABLE);
+    assert(loads==1 && !scans);
+    state.adie_probe_state=ADIE_PROBE_RAN;
+    wifi_scan(0); until(SCANNED);
+    assert(!host->configured && scans==1 && network_count==1 && !saves);
     wifi_connect(0,"password");
-    tick();
-    assert(wifi==JOINING && !saves);
+    supply_mv=0; tick();
+    assert(!attempts && wifi==WAIT_POWER);
+    supply_mv=4900; until(JOINING);
+    assert(!saves);
     associated=1; tick();
-    assert(wifi==ONLINE && joined && saves==1 && prefs.wifi.secure);
+    assert(wifi==ONLINE && joined && saves==1 && prefs.wifi.secure && prefs.transport==LINK_WIFI);
+    supply_mv=4500; tick(); assert(joined); // hysteresis
+    supply_mv=4399; tick();
+    assert(wifi==WAIT_POWER && !joined && !associated && saves==1);
+    supply_mv=4900; until(JOINING);
+    associated=1; tick();
+    assert(joined && saves==1);
     associated=0; tick();
     assert(wifi==FAILED && !joined);
     now_ms+=30000;
-    tick(); tick(); tick();
-    assert(wifi==JOINING && attempts==2);
+    until(JOINING);
+    assert(attempts==3);
     associated=1; tick();
     assert(saves==1 && wifi==ONLINE);
     wifi_off();
     assert(!joined && wifi==OFFLINE);
     encrypted=0;
-    wifi_scan(1); tick(); tick();
+    host->configured=1;
+    wifi_scan(1); until(FAILED);
     assert(wifi==FAILED && !joined && saves==1);
-    wifi_scan(0); tick(); tick(); wifi_connect(0,NULL);
+    wifi_scan(0); until(SCANNED); wifi_connect(0,NULL); until(JOINING);
     associated=1; tick();
     assert(joined && wifi==ONLINE && !prefs.wifi.secure && saves==2);
 }

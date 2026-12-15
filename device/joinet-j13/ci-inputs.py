@@ -15,7 +15,7 @@ def inputs():
     profile = json.loads((HERE / "kernel/stock.json").read_text())
     board = json.loads((HERE / "device.json").read_text())
     yield "misc/boot.img", board["boot"]["stock_boot_sha256"]
-    for group, directory in (("modules", "misc/modules"), ("apps_storage", "lib/modules")):
+    for group, directory in (("modules", "misc/modules"), ("usb", "misc/modules"), ("apps_storage", "lib/modules")):
         for item in profile[group]:
             yield directory + "/" + item["file"], item["sha256"]
     yield from profile["resources"].items()

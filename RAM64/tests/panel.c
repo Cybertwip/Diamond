@@ -90,10 +90,14 @@ int main(int argc,char **argv) {
     disk[64]^=1;
     assert(settings_load()<0 && settings_save()<0 && writes==2);
     tap(DOWN); tap(choose);
+    assert(view==INTERFACE && cursor==LINK_AUTO);
+    tap(DOWN); tap(choose);
+    assert(view==MAIN && prefs.transport==LINK_USB);
+    tap(DOWN); tap(choose);
     assert(view==CONFIRM && !actions);
     tap(choose);
     assert(view==MAIN && !actions);
-    for (unsigned i=0;i<3;i++) tap(DOWN);
+    for (unsigned i=0;i<4;i++) tap(DOWN);
     tap(choose); tap(DOWN); tap(choose);
     assert(actions==1);
     tap(UP); tap(choose); tap(DOWN); tap(choose);

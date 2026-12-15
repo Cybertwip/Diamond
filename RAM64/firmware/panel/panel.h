@@ -3,9 +3,11 @@
 #include "api.h"
 #include <string.h>
 enum key { NONE, ACCEPT, BACK, DEL, SHIFT, UP, DOWN, LEFT, RIGHT, POWER };
-enum status { OFFLINE, BUSY, SCANNED, JOINING, ONLINE, FAILED, UNAVAILABLE };
+enum status { OFFLINE, BUSY, SCANNED, JOINING, ONLINE, FAILED, UNAVAILABLE, WAIT_POWER };
 struct profile { char ssid[33]; uint8_t secure, pmk[32]; };
-struct settings { uint8_t language; struct profile wifi; };
+enum transport { LINK_AUTO, LINK_USB, LINK_WIFI };
+// Append into the previously zero-filled bytes of the v1 record.
+struct settings { uint8_t language; struct profile wifi; uint8_t transport; };
 extern struct settings prefs;
 extern struct controls *host;
 extern uint32_t now_ms;

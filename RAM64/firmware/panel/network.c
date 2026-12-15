@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #include "panel.h"
 #include "protocol.h"
+#include "discovery.h"
 #include "lwip/init.h"
 #include "lwip/dhcp.h"
 #include "lwip/etharp.h"
@@ -12,7 +13,8 @@
 static struct netif nic;
 static struct tcp_pcb *peer;
 static struct udp_pcb *discovery;
-static uint32_t activity;
+static uint32_t activity, last_query;
+static int queried;
 static int initialized, active;
 static uint8_t rx[1536], tx[1536];
 
@@ -68,10 +70,15 @@ static err_t connected(void *arg,struct tcp_pcb *pcb,err_t err) {
     return ERR_OK;
 }
 static void announcement(void *arg,struct udp_pcb *pcb,struct pbuf *p,const ip_addr_t *addr,u16_t src) {
-    (void)arg; (void)pcb; (void)src;
-    char buf[48];
-    unsigned port=p->tot_len<=sizeof buf ? beacon(buf,pbuf_copy_partial(p,buf,p->tot_len,0)) : 0;
+    (void)arg; (void)pcb;
     ip_addr_t ip=*addr;
+    static uint8_t buf[1536];
+    unsigned port=0;
+    if (!peer && p->tot_len<=sizeof buf && pbuf_copy_partial(p,buf,p->tot_len,0)==p->tot_len) {
+        port=beacon((const char *)buf,p->tot_len);
+        if (!port && src==5353 && queried && now_ms-last_query<4000)
+            port=service_port(buf,p->tot_len,(const uint8_t *)&ip.addr);
+    }
     pbuf_free(p);
     unsigned a=ip4_addr1(&ip), b=ip4_addr2(&ip);
     if (!port || peer || !host->cores || !network_ready() ||
@@ -95,7 +102,7 @@ void network_poll(int enable) {
         netif_set_down(&nic);
         netif_set_link_down(&nic);
         netif_set_addr(&nic,IP4_ADDR_ANY,IP4_ADDR_ANY,IP4_ADDR_ANY);
-        active=0;
+        active=queried=0;
         return;
     }
     if (!initialized) {
@@ -126,5 +133,17 @@ void network_poll(int enable) {
         if (p && (pbuf_take(p,rx,size)!=ERR_OK || nic.input(p,&nic)!=ERR_OK)) pbuf_free(p);
     }
     sys_check_timeouts();
+    if (!peer && host->cores && network_ready() && (!queried || now_ms-last_query>=5000)) {
+        ip_addr_t multicast;
+        IP4_ADDR(&multicast,224,0,0,251);
+        struct pbuf *p=pbuf_alloc(PBUF_TRANSPORT,sizeof service_query,PBUF_RAM);
+        if (p) {
+            if (pbuf_take(p,service_query,sizeof service_query)==ERR_OK)
+                udp_sendto(discovery,p,&multicast,5353);
+            pbuf_free(p);
+        }
+        queried=1;
+        last_query=now_ms;
+    }
     if (peer && now_ms-activity>(peer->state==ESTABLISHED ? 45000u : 5000u)) drop();
 }

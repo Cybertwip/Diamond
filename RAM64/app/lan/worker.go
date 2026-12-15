@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/netip"
 	"runtime"
@@ -217,6 +218,11 @@ func (w *Worker) serve(ctx context.Context, addr netip.AddrPort, l Limits) {
 	// Dial the discovered address directly. Never use an HTTP proxy or redirects.
 	d := websocket.Dialer{HandshakeTimeout: 3 * time.Second, Subprotocols: []string{protocol}}
 	url := fmt.Sprintf("ws://%s/ram64/v1?cpus=%d&mib=%d&rank=1", addr, l.CPUs, l.MiB)
+	limit := int64(32792)
+	if l.MiB >= q8MinMiB {
+		url += "&q8=1"
+		limit = q8MaxFrame
+	}
 	conn, _, err := d.DialContext(ctx, url, nil)
 	if err != nil {
 		return
@@ -224,7 +230,8 @@ func (w *Worker) serve(ctx context.Context, addr netip.AddrPort, l Limits) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	conn.SetReadLimit(32792)
+	conn.SetReadLimit(limit)
+	var shard projection
 	if conn.Subprotocol() != protocol {
 		return
 	}
@@ -235,11 +242,18 @@ func (w *Worker) serve(ctx context.Context, addr netip.AddrPort, l Limits) {
 			timeout = 4 * time.Second
 		}
 		conn.SetReadDeadline(time.Now().Add(timeout))
-		typ, data, err := conn.ReadMessage()
+		typ, reader, err := conn.NextReader()
 		if err != nil {
 			return
 		}
-		var result []byte
+		var data, result []byte
+		var solved bool
+		if typ == websocket.TextMessage {
+			data, err = io.ReadAll(io.LimitReader(reader, 64))
+			if err != nil {
+				return
+			}
+		}
 		switch {
 		case !greeted && typ == websocket.TextMessage && string(data) == "Power Intelligence RAM64/1":
 			greeted = true
@@ -247,8 +261,8 @@ func (w *Worker) serve(ctx context.Context, addr netip.AddrPort, l Limits) {
 		case greeted && typ == websocket.TextMessage && string(data) == "ping":
 			result = []byte("pong")
 		case greeted && typ == websocket.BinaryMessage:
-			result, err = calculate(data, l)
-			if err != nil {
+			result, solved, err = shard.read(reader, l)
+			if err != nil || !verified && !solved {
 				return
 			}
 		default:
@@ -258,7 +272,7 @@ func (w *Worker) serve(ctx context.Context, addr netip.AddrPort, l Limits) {
 		if ctx.Err() != nil || conn.WriteMessage(typ, result) != nil {
 			return
 		}
-		if typ != websocket.BinaryMessage {
+		if !solved {
 			continue
 		}
 		w.mu.Lock()

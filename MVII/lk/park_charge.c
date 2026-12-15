@@ -124,6 +124,24 @@ static int adc(unsigned channel, uint32_t reg)
     return -1;
 }
 
+// The J36's MT6323 watches CHRIN. Sample the charger input, never the
+// battery terminals, using Diamond's VCDT divider and the same settled ADC
+// conversion as LK. A missing cable and a failed conversion are distinct.
+int lk_j36_charger_input_mv(void)
+{
+    uint32_t status;
+    if (read_reg(0x0000, &status))
+        return -1;
+    if (!(status & (1u << 5)))
+        return 0;
+    int raw = adc(4, 0x0718);
+    if (raw < 0)
+        return -1;
+    // 1800 mV * 369 / 39, with a 15-bit result. Cancel 24 before the
+    // multiply so the intermediate remains in range on the 32-bit worker.
+    return (int)((uint32_t)raw * (225u * 123u) / (13u * 4096u));
+}
+
 static int rtc_wait_idle(uint32_t *value)
 {
     for (unsigned i = 0; i < 4000; ++i) {

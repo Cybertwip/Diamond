@@ -26,7 +26,11 @@ class J13RunnerInputs(unittest.TestCase):
 
             plan = make("-n", "joinet-j13")
             self.assertIn("ci-inputs.py restore", plan)
-            self.assertIn("build-apps.py", plan)
+            self.assertNotIn("build-apps.py", plan)
+            self.assertNotIn("--apps ", plan)
+            with_apps = make("-n", "joinet-j13", "WITH_APPS=1")
+            self.assertIn("build-apps.py", with_apps)
+            self.assertIn(f"--apps {stage}/apps/diamond-apps.img", with_apps)
             self.assertIn("joinet-j13/package.py", plan)
             make("joinet-j13-inputs")
             make("joinet-j13-inputs")

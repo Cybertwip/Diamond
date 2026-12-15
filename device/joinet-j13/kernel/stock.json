@@ -122,5 +122,15 @@
       "file": "nanddisk.ko",
       "sha256": "759b3414c7a4cc072fe09792a7bc3beec121f0b5a6aa25b7149f5dba0980cb31"
     }
+  ],
+  "usb": [
+    {
+      "file": "udc.ko",
+      "sha256": "270e2fb3f6cb699c07719df4be7ee15674b2aab1157046f0d1302bec45fe3c69"
+    },
+    {
+      "file": "g_android.ko",
+      "sha256": "6a2a46ad49b942fa27b0a6ed751aafcb973c3227d4013db12598baa64f4f0b3e"
+    }
   ]
 }

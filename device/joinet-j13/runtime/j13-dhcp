@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+# Only udhcpc on the verified SDIO interface starts this hook.
+set -eu
+bb=/bin/busybox
+case "$interface" in wlan[0-9]) ;; *) exit 1 ;; esac
+case "$1" in
+    deconfig)
+        "$bb" ifconfig "$interface" 0.0.0.0
+        : > /run/diamond-services/resolv.conf
+        ;;
+    bound|renew)
+        "$bb" ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up
+        "$bb" route del default dev "$interface" 2>/dev/null || :
+        for gateway in ${router:-}; do
+            "$bb" route add default gw "$gateway" dev "$interface" && break
+        done
+        for server in ${dns:-}; do
+            case "$server" in *[!0-9.]*) continue ;; esac
+            echo "nameserver $server"
+        done > /run/diamond-services/resolv.conf
+        ;;
+esac

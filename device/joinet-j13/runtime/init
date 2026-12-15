@@ -24,6 +24,8 @@ mkdir -p /run/diagnostics /run/diamond-userdata/diamond /run/Device
 if [ -f /etc/j13-modules ]; then
     # Extract into the RAM root before any storage mounts or service launches.
     /bin/busybox tar -xzf /etc/j13-programs.tar.gz -C /opt/diamond/bin || park programs
+    /bin/busybox tar -xzf /etc/j13-services.tar.gz -C /opt/diamond/bin || park services
+    /bin/busybox tar -xzf /etc/j13-drivers.tar.gz -C / || park drivers
     [ -x /opt/diamond/bin/dashboard ] && [ -x /opt/diamond/bin/diamond-vault ] || park programs
     # This is the captured 3.4.0+ kernel only. Do not probe the other
     # touchscreen or sensor variants shipped in the vendor's module folder.
@@ -37,8 +39,18 @@ if [ -f /etc/j13-modules ]; then
         fi
     done < /etc/j13-modules > /run/diagnostics/modules.log 2>&1
     mdev -s
+
 fi
 echo joinet-j13 > /run/diamond-j13-initramfs
+if [ -f /etc/j13-usb-modules ]; then
+    (
+        while read -r module; do
+            insmod "$module" || exit 1
+        done < /etc/j13-usb-modules
+        mdev -s
+        exec /sbin/diamond-target watch-usb
+    ) > /run/diagnostics/usb.log 2>&1 &
+fi
 echo ram > /run/diamond-storage-kind
 echo ram > /run/diamond-preferences-ready
 # The dashboard presents directly to act_fb. No separate DRM boot presenter.
@@ -52,13 +64,19 @@ if [ -x /opt/diamond/bin/pvr-render ]; then
         /bin/busybox tar -xzf /etc/pvr-libs.tar.gz -C / || exit 1
         /bin/busybox cp -p /etc/pvr-properties /dev/__properties__ || exit 1
         insmod /misc/modules/kitkat/pvrsrvkm.ko || exit 1
-        mdev -s
-        [ -c /dev/pvrsrvkm ] || exit 1
+        insmod /misc/modules/kitkat/dc_owl.ko || echo 'Display class unavailable, trying pbuffer'
+        for attempt in 1 2 3 4 5; do
+            mdev -s
+            [ ! -c /dev/pvrsrvkm ] || break
+            sleep 1
+        done
+        [ -c /dev/pvrsrvkm ] || { echo 'No /dev/pvrsrvkm'; exit 1; }
         if [ -c /dev/fb0 ] && [ ! -e /dev/graphics/fb0 ]; then
             /bin/busybox ln -s /dev/fb0 /dev/graphics/fb0
         fi
         export LD_LIBRARY_PATH=/system/vendor/lib/egl:/system/vendor/lib:/system/lib
-        /system/vendor/bin/pvrsrvctl --start || exit 1
+        /system/vendor/bin/pvrsrvctl --start || { echo 'SGX firmware start failed'; exit 1; }
+        echo 'SGX firmware ready'
         echo sgx540 > /run/diamond-gpu-firmware-ready
     ) > /run/diagnostics/powervr.log 2>&1 &
 fi
@@ -81,10 +99,11 @@ prepare_storage() {
         esac
     fi
 }
-if [ -f /etc/j13-apps ]; then
+if [ -f /etc/j13-storage-modules ] && prepare_storage; then
+    /sbin/diamond-target mount-vault > /run/diagnostics/storage.log 2>&1 || echo 'J13 Vault storage unavailable'
+    if [ -f /etc/j13-apps ]; then
     mkdir -p /run/diamond-data/media
     echo mounting > /run/diamond-apps-state
-    if prepare_storage; then
     (
         if /sbin/diamond-target mount-apps; then
             echo ready > /run/diamond-apps-state
@@ -93,11 +112,14 @@ if [ -f /etc/j13-apps ]; then
             echo 'Apps unavailable. The embedded J13 dashboard remains active.'
         fi
     ) > /run/diagnostics/apps.log 2>&1 &
-    else
-        echo failed > /run/diamond-apps-state
     fi
+elif [ -f /etc/j13-apps ]; then
+    echo failed > /run/diamond-apps-state
 fi
 /sbin/diamond-target watch-radio &
+if [ -x /opt/diamond/bin/wpa_supplicant ]; then
+    /sbin/diamond-target watch-wifi > /run/diagnostics/wifi.log 2>&1 &
+fi
 if [ -f /etc/j13-touch.axes ]; then
     /sbin/diamond-target watch-touch > /run/diagnostics/touch.log 2>&1 &
 fi

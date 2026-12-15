@@ -2,13 +2,16 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
-enum { SHOWING=1, RESTORE=2, WIRELESS=4 };
+enum { SHOWING=1, RESTORE=2, WIRELESS=4, PREFER_WIFI=8 };
 struct controls {
     volatile uint8_t *fb;
     void *worker;
     void (*service)(void *);
     void (*compute)(void *, unsigned, unsigned, unsigned, unsigned, const float *, const float *, float *);
     unsigned cores, mib, configured;
+#if BOARD==1
+    unsigned power_blocked;
+#endif
 };
 typedef unsigned (*panel_fn)(struct controls *, unsigned);
 struct panel_client { struct controls io; panel_fn call; };

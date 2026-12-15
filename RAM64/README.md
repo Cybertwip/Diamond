@@ -2,8 +2,9 @@
 
 RAM64 turns a set of ARM boards into a pool of memory and FP32 math workers.
 Each board runs a freestanding ARMv7 program. The Android boot image carries
-that program in the kernel slot and an empty archive in the ramdisk slot.
-There is no Linux kernel, Android process, ADB service or device-side GUI.
+the worker in the kernel slot. J36 and Pixi also load a fixed-address control
+panel after a minimal newc archive in the ramdisk slot. The firmware runs
+without Linux, Android or ADB.
 
 **Hardware status** — Two J36 Ultras and one Pixi 7 solved a 384 × 128 × 128
 matrix multiply together over USB CDC ACM. Each worker completed two tiles.
@@ -15,7 +16,7 @@ rebooted, showed the static diamond and cleared its USB code. The earlier
 The manifest's `hardware_verified` flag covers boot, display and USB math
 on an exact tested image. The J36 image hashes were not read back. Their
 earlier intermittent power loss remains unexplained. The J13 USB driver
-still needs hardware testing. Physical workers use DRAM only.
+still needs hardware testing. Physical compute pools use DRAM only.
 
 ## Complete RAM64 package
 
@@ -188,9 +189,9 @@ They never count as workers. Only one program should own each serial link.
 
 Each card shows the bytes RAM64 makes available to jobs. The USB HELLO
 reply reports the number of FP32 words in that pool. It has no installed
-DRAM field. The expanded USB images expose **2,929 MiB** across two
+DRAM field. The expanded USB images expose **2,927.375 MiB** across two
 J36 Ultras and one Pixi 7. The host reserves the first 3 MiB on each board
-for solver inputs and outputs, leaving **2,920 MiB** for `Memory`. Existing
+for solver inputs and outputs, leaving **2,918.375 MiB** for `Memory`. Existing
 24 MiB and 12 MiB workers keep their old limits until each boots the new
 image. The center accepts a mix of old and new workers.
 
@@ -298,7 +299,7 @@ SHA-256 matches the current manifest. A raw build does not refresh boot.img.
 
 | Board | Container and physical entry | USB compute pool | USB release |
 | --- | --- | ---: | --- |
-| J36 Ultra | MTK component headers, `0x80008000` | 1,012.5 MiB | [MT6592 MUSB](firmware/usb_mt6592.c), latched MVII LK display. |
+| J36 Ultra | MTK component headers, `0x80008000` | 1,011.875 MiB | [MT6592 MUSB](firmware/usb_mt6592.c), latched MVII LK display. |
 | Alcatel Pixi 7 / 9006W | Qualcomm QCDT, `0x80008000` | 903.625 MiB | [MSM8916 ChipIdea](firmware/usb_msm8916.c), diamond and USB status on a matching framebuffer. |
 | Joinet J13 | Raw ARM Image and uncompressed newc, `0x00008000` | 12 MiB | [GS702C Actions AOTG](firmware/usb_gs702c.c), preserves the loader display. |
 
@@ -379,14 +380,54 @@ Restore uses the checksummed local Diamond release for J36 and Pixi, and
 the verified **factory boot** for J13. These may differ from the previously
 installed versions.
 
+### On-device controls
+
+Press and release **Power** after startup. On J36, use the D-pad to move,
+**A** to choose and **B** to go back. On Pixi, move with Volume +/− and
+press Power to choose. **Resume** restores the current display. Reboot
+and shutdown both ask for confirmation with Cancel selected. External
+power may wake the board again. Use **Language** for the same nine
+languages as Diamond. USB and connection notices clear automatically.
+
+On J36, select **Wi-Fi**, choose a network and use **Y** to change keyboard
+pages, **X** to delete and **A** to type. Select **OK** to join. The MT6592
+path supports visible open or WPA2-PSK/CCMP networks, IPv4 DHCP and
+Power Intelligence discovery on UDP 47664. Enable LAN in Conquest on
+the same trusted subnet. Any compatible host on that subnet can offer
+math jobs. The worker initiates an unencrypted WebSocket connection. It
+accepts bounded matrix multiply, add and multiply tiles. USB remains
+available. Choose **Off** to disconnect and forget the network.
+
+A successful join saves one profile and enables reconnection on boot.
+The SSID and the WPA2 derived key, when applicable, are stored unencrypted.
+Treat that key as sensitive. The typed password is cleared when leaving
+the keyboard. Two CRC-checked 512-byte records occupy reserved padding
+after the ramdisk, outside the kernel, ramdisk contents and Pixi DT.
+Reflashing boot resets settings. If the expected boot header, board tags
+or storage controller are unavailable, changes remain in RAM and the
+menu reports save failure. Neither recovery nor user data is allocated.
+
+The menu and network protocol have offline tests. Physical button mapping,
+power transitions, persistence, J36 radio association and LAN throughput
+still need hardware testing. Pixi uses its matched splash framebuffer,
+Power and volume buttons. Its Wi-Fi entry reports unavailable until a
+native WCNSS driver and device-specific calibration are available.
+J13 retains its original RAM64 worker.
+
+The offline build uses a source subset of [lwIP 2.2.1](https://download.savannah.nongnu.org/releases/lwip/lwip-2.2.1.zip)
+in [NO_SYS mode](https://www.nongnu.org/lwip/2_1_x/group__lwip__nosys.html).
+The [license](firmware/panel/lwip-LICENSE) accompanies the sources. The
+J36 driver in `MVII/wifi` uses the two WMT patches and WLAN firmware in
+`device/j36-ultra/firmware/mediatek/mt6592`.
+
 ### Automatic USB startup on J36 and Pixi 7
 
 J36 and Pixi USB images marked `usb-configured-v2` park at
 cold boot. The boot CPU runs the USB peripheral and status display.
 A data host assigns an address and selects the CDC configuration to
 start RAM initialization, the secondary CPUs and the first calculation.
-There is no key sequence. A wall charger or power-only cable leaves
-compute parked. A bus reset preserves the existing worker and its RAM.
+A wall charger or power-only cable leaves compute parked unless the
+J36 joins a Wi-Fi network and gets a DHCP lease. A bus reset preserves the existing worker and its RAM.
 This feature handles startup. It does not power down a running worker
 when the host goes idle.
 
@@ -552,7 +593,7 @@ flag for both boards and selects exactly the same bytes either way.
 
 | Board | Maximum CPU count | Managed memory |
 | --- | ---: | ---: |
-| J36 Ultra | 8 | 1,012.5 MiB |
+| J36 Ultra | 8 | 1,011.875 MiB |
 | Alcatel Pixi 7 | 4 | 903.625 MiB |
 | Joinet J13 | 1 | 12 MiB |
 
@@ -618,7 +659,7 @@ the MMU and data cache off, and VFPv3 available. It enables VFP, clears its
 initial pool and runs on the boot CPU by default. The experimental
 multicore images also start secondary CPUs. GPU, DSP and controller SRAM
 remain untouched.
-No task redraws the screen. The J36 path assumes the live 640 × 480 Diamond
+With the menu closed, the display updates only on status changes. The J36 path assumes the live 640 × 480 Diamond
 LK framebuffer at `0x82700000`. The display can still require panel power.
 
 * Entry **+0** runs the embedded job. Release builds at the board load
@@ -659,10 +700,9 @@ The worker reports zero spill space if the filesystem callbacks are missing
 or reservation fails. Neither simulator ever requests the host's full disk.
 Each simulated volume is capped at 128 MiB.
 
-**Physical eMMC is currently unused.** J36 and Pixi need a board storage
-controller and filesystem allocator to implement those callbacks. J13 needs
-a NAND-aware equivalent. RAM64 has no raw-sector commands. Existing files,
-boot, recovery and storage metadata must remain outside the pool.
+The compute pool does not allocate eMMC space. The only persistent board
+writes are the two provisioned settings records described above. The worker
+protocol has no raw-sector commands. J13 has no physical storage backend.
 
 ## Host API and wire format
 

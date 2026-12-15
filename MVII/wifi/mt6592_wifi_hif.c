@@ -61,6 +61,9 @@ static void wifi_cooperative_yield(void)
 #ifndef MVII_MT6592_WIFI_ENABLE_TRANSPORT
 #    define MVII_MT6592_WIFI_ENABLE_TRANSPORT 0
 #endif
+#ifndef MVII_MT6592_WIFI_REQUIRE_RF
+#    define MVII_MT6592_WIFI_REQUIRE_RF 0
+#endif
 
 enum
 {
@@ -4288,6 +4291,11 @@ int mt6592_wifi_hif_bind(void)
      */
     if (mt6592_wifi_sdio_set_wifi_rail(1) != 0)
     {
+        if (MVII_MT6592_WIFI_REQUIRE_RF)
+        {
+            set_failure("MediaTek Wi-Fi TX supply unavailable", "mt6592-wifi:vcn33-wifi");
+            return -1;
+        }
         mt6592_uart_puts("  wifi: WARNING VCN33_WIFI would not come up; the TX PA is unpowered\n");
     }
 
@@ -4565,6 +4573,7 @@ static int run_adie_probe(void)
     for (i = 0u; i < ADIE_PROBE_POLL_LIMIT; ++i)
     {
         delay_us(ADIE_PROBE_POLL_INTERVAL_US);
+        wifi_cooperative_yield();
         flag = read_adie_probe_flag();
         if (flag > 0)
         {
@@ -4601,6 +4610,13 @@ static int start_firmware(void)
      */
     if (run_adie_probe() <= 0)
     {
+        // A worker will transmit autonomously after boot. The diagnostic
+        // fallback leaves the front end uninitialised, so never use it there.
+        if (MVII_MT6592_WIFI_REQUIRE_RF)
+        {
+            set_failure("MediaTek Wi-Fi radio probe failed", "mt6592-wifi:adie-probe-required");
+            return -1;
+        }
         arm_adie_probe_flag();
     }
 

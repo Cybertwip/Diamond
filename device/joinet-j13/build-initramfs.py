@@ -48,6 +48,15 @@ def regular(path: Path, limit: int) -> bytes:
     return path.read_bytes()
 
 
+def wifi_binary() -> bytes:
+    binary = regular(HERE / "wifi/wpa_supplicant.arm", 1024 * 1024)
+    if digest(binary) != "ef1390c7636da613bf321db10add5ccc06b659bcbe0310e228ec4f39f87876a1":
+        raise ValueError("unexpected J13 Wi-Fi supplicant")
+    if cpio.require_static_arm(binary, "J13 Wi-Fi") != "arm":
+        raise ValueError("J13 Wi-Fi requires a static ARM32 executable")
+    return binary
+
+
 def read_busybox(stage: Path) -> bytes:
     binary = regular(stage / "busybox", busybox.MAX_BINARY_BYTES)
     expected = busybox.OFFICIAL
@@ -94,7 +103,9 @@ def stock_drivers(stock: Path, with_apps: bool = False) -> dict[str, bytes]:
         raise ValueError("J13 kernel version mismatch")
     result = {"etc/j13-version": banner + b"\n"}
     result.update(module_group(stock, profile, "modules", "misc/modules", "etc/j13-modules"))
-    if with_apps:
+    if "usb" in profile:
+        result.update(module_group(stock, profile, "usb", "misc/modules", "etc/j13-usb-modules"))
+    if with_apps or "apps_storage" in profile:
         result.update(module_group(stock, profile, "apps_storage", "lib/modules", "etc/j13-storage-modules"))
     for path, expected in profile["resources"].items():
         data = regular(stock / path, 1024 * 1024)
@@ -193,6 +204,11 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
                     files[str(directory)] = b"", stat.S_IFDIR | 0o755
             files[path] = data, stat.S_IFREG | 0o600
         graphics.add_to_boot(files, stage, stock)
+        if "etc/j13-usb-modules" in files:
+            for path in ("mnt", "mnt/private", "mnt/actd"):
+                files[path] = b"", stat.S_IFDIR | 0o700
+            files["etc/resolv.conf"] = b"/run/diamond-services/resolv.conf", stat.S_IFLNK | 0o777
+            files["sbin/j13-dhcp"] = (HERE / "runtime/j13-dhcp").read_bytes(), stat.S_IFREG | 0o755
     elif touch_fallback:
         if b"watch-touch" not in helper:
             raise ValueError("diamond-target lacks the optional GSLX680 driver")
@@ -216,12 +232,22 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
     vault = runpy.run_path(str(HERE.parent / "vault/build.py"))["client"]()
     cpio.require_static_arm(vault, "Diamond Vault")
     if stock:
-        # The stock loader needs raw newc. Compress just the two large programs
-        # inside it, so recovery can stage the image beside the existing boot.
+        # The stock loader needs raw newc. Expand executables and large drivers
+        # in RAM to leave space beside the current boot image on actb.
         dashboard = next(data for name, data, _ in content if name == "opt/diamond/bin/dashboard")
         content = [entry for entry in content if entry[0] != "opt/diamond/bin/dashboard"]
         programs = graphics.pack_boot_files({"dashboard": dashboard, "diamond-vault": vault}, 0o755)
         content.append(("etc/j13-programs.tar.gz", programs, stat.S_IFREG | 0o600))
+        if any(name == "etc/j13-usb-modules" for name, _, _ in content):
+            executables = {name: data for name, data, _ in content if name == "sbin/diamond-target"}
+            modules = {name: data for name, data, _ in content if name.endswith(".ko")}
+            content = [entry for entry in content if entry[0] not in modules and entry[0] not in executables]
+            content.append(("sbin/diamond-target", b"/opt/diamond/bin/diamond-target", stat.S_IFLNK | 0o777))
+            services = {"diamond-target": executables["sbin/diamond-target"]}
+            services["wpa_supplicant"] = wifi_binary()
+            content.append(("usr/share/licenses/diamond/wpa_supplicant", (HERE / "wifi/LICENSE").read_bytes(), stat.S_IFREG | 0o644))
+            content.append(("etc/j13-services.tar.gz", graphics.pack_boot_files(services, 0o755), stat.S_IFREG | 0o600))
+            content.append(("etc/j13-drivers.tar.gz", graphics.pack_boot_files(modules, 0o600), stat.S_IFREG | 0o600))
     else:
         content.append(("opt/diamond/bin/diamond-vault", vault, stat.S_IFREG | 0o755))
     data = cpio.pack_initramfs(content)

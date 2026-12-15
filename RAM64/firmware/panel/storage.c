@@ -71,7 +71,7 @@ static int recognized(const struct record *r) {
 }
 static int valid(const struct record *r) {
     return recognized(r) && r->crc==crc32_bytes(r,508) && r->data.language<9 &&
-           !r->data.wifi.ssid[32] && r->data.wifi.secure<=1;
+           !r->data.wifi.ssid[32] && r->data.wifi.secure<=1 && r->data.transport<=LINK_WIFI;
 }
 static int locate(struct record pair[2], unsigned *first) {
     uint32_t header[128];

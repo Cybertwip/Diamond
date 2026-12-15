@@ -22,9 +22,17 @@ static void compute(void *cookie, unsigned op, unsigned m, unsigned n, unsigned 
 void panel_begin(struct panel_client *p, struct worker *w, volatile uint8_t *fb) {
     p->call=NULL;
     if (!fb || crc32_bytes((void *)PANEL_ENTRY,PANEL_SIZE)!=PANEL_CRC) return;
-    p->io=(struct controls){.fb=fb,.worker=w,.service=service};
+    // The freestanding worker links no libc. Avoid a compiler-emitted
+    // memset when the panel's control structure grows.
+    p->io.fb=fb;
+    p->io.worker=w;
+    p->io.service=service;
+    p->io.cores=p->io.mib=p->io.configured=0;
 #if BOARD==1
     p->io.compute=compute;
+    p->io.power_blocked=0;
+#else
+    p->io.compute=NULL;
 #endif
     p->call=(panel_fn)PANEL_ENTRY;
     p->call(&p->io,1);

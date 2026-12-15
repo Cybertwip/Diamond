@@ -8,10 +8,14 @@
 void latch_diamond(void);
 #endif
 
+#ifndef J36_LINK_TEST
 #define REG32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 #define PHY(a) (*(volatile uint8_t *)(0x11210800u+(a)))
 #define MAC8(a) (*(volatile uint8_t *)(0x11200000u+(a)))
 #define MAC16(a) (*(volatile uint16_t *)(0x11200000u+(a)))
+#define IDLE_PAUSE() __asm__ volatile("yield")
+#define POOL_BARRIER() __asm__ volatile("dmb sy" ::: "memory")
+#endif
 #define INDEX MAC8(0x0e)
 #define POWER MAC8(1)
 #define CSR0 MAC16(0x12)
@@ -181,7 +185,7 @@ static void attach(struct usb *u, struct ep0 *e, struct worker *w) {
     MAC16(4) = MAC16(4);
     MAC16(6) = 7;
     MAC16(8) = 2;
-    MAC8(11) = 0x24;
+    MAC8(11) = 0x27; // disconnect, reset, resume, suspend
     *e = (struct ep0){0,0,-1,0};
     usb_reset(u,w,0);
     POWER = 0x60; // HS enable, soft connect
@@ -189,12 +193,15 @@ static void attach(struct usb *u, struct ep0 *e, struct worker *w) {
 
 void usb_device(struct worker *w) {
     j36_step(3);
-    if (phy_on()) { j36_step(11); return; }
-    j36_step(4);
+    // Nothing below may touch a gated USB controller. The local controls,
+    // radio, and CPU power service can still run if the PHY fails to start.
+    int peripheral=phy_on()==0;
+    j36_step(peripheral ? 4 : 11);
     struct usb u;
     struct ep0 e;
     uint8_t packet[USB_MPS];
     unsigned notified = 0, stage = 5, shown = 4, retries = 0;
+    unsigned wireless=0, suspended=0;
     struct j36_clock_guard clock = {0};
     j36_park_screen();
 #ifdef RAM64_PANEL
@@ -202,24 +209,27 @@ void usb_device(struct worker *w) {
     panel_begin(&panel,w,(void *)0x82700000u);
 #endif
     // Finish checking the extension and reading settings before soft-connect.
-    attach(&u,&e,w);
+    if (peripheral) attach(&u,&e,w);
+    else { usb_reset(&u,w,0); j36_step(11); }
     uint32_t started = REG32(0x10008048);
     uint32_t activity = started;
     for (;;) {
         uint32_t now = REG32(0x10008048);
         j36_poll_power(w,&clock,now);
-        uint8_t events = MAC8(10);
-        uint16_t tx = MAC16(2), rx = MAC16(4);
+        uint8_t events = peripheral ? MAC8(10) : 0;
+        uint16_t tx = peripheral ? MAC16(2) : 0, rx = peripheral ? MAC16(4) : 0;
         if (events || tx || rx) activity = now;
         else if (now-activity >= 13000000u) {
             // Reduce idle peripheral bus traffic. Stay responsive without
             // relying on an interrupt to wake this polled controller.
-            for (unsigned i=0;i<256;i++) __asm__ volatile("yield");
+            for (unsigned i=0;i<256;i++) IDLE_PAUSE();
         }
         // MTK glue latches endpoint events until acknowledged.
         if (events) MAC8(10) = events;
         if (tx) MAC16(2) = tx;
         if (rx) MAC16(4) = rx;
+        if (events & 1) suspended=1;
+        if ((events & 0x26) || tx || rx) suspended=0;
         if (events & 0x24) { // bus reset or disconnect
             usb_reset(&u,w,POWER&0x10);
             MAC8(0) = 0;
@@ -229,10 +239,27 @@ void usb_device(struct worker *w) {
             started = REG32(0x10008048);
         }
         if (tx & 1) stage = 7;
-        control(&u,&e,tx&1);
+        if (peripheral) control(&u,&e,tx&1);
 #ifdef RAM64_PANEL
+        panel.io.power_blocked=(u.configured && suspended) || w->hold_status<0 ||
+                               (w->words && w->cleared<w->words);
+#ifdef RAM64_POWER_STATS
+        panel.io.power_blocked |= w->power_retry;
+#endif
         unsigned controls=panel_poll(&panel,u.configured);
-        if (!w->words && (controls&WIRELESS) && !u.configured) {
+        unsigned prefer_wifi=!!(controls&PREFER_WIFI);
+        if (wireless!=prefer_wifi) {
+            // A partial USB request must never survive a transport switch.
+            usb_clear(&u);
+            if (u.configured) {
+                INDEX=1;
+                TXCSR=8; // flush queued bulk bytes, preserve endpoint toggles
+                RXCSR=16;
+            }
+            notified=0;
+            wireless=prefer_wifi;
+        }
+        if (!w->words && wireless) {
             if (usb_start_worker(w)) { j36_step(10); return; }
             shown=~0u;
         }
@@ -249,23 +276,30 @@ void usb_device(struct worker *w) {
         // Handle EP0 immediately, but leave bulk OUT in the FIFO until
         // there is no unsanitized RAM reachable by a request.
         if (w->words && w->cleared < w->words && j36_clear_next(w)) {
-            __asm__ volatile("dmb sy" ::: "memory");
+            POOL_BARRIER();
             w->state = 1;
         }
         int cleared = w->words && w->cleared == w->words;
         unsigned code = w->hold_status < 0 ? 9 : !u.configured ? stage : cleared ? 0 : 8;
 #ifdef RAM64_PANEL
-        if (controls&WIRELESS && cleared && w->hold_status>=0) code=0;
+        if (wireless && cleared && w->hold_status>=0) code=0;
         if (!(controls&SHOWING))
 #endif
         if (w->words && shown != code) { j36_step(code); shown = code; }
-        if (stage == 5 && !u.configured && retries < 2 &&
+        if (peripheral && !wireless && stage == 5 && !u.configured && retries < 2 &&
             REG32(0x10008048)-started >= 5u * 13000000u) {
             attach(&u,&e,w);
             started = REG32(0x10008048);
             ++retries;
         }
-        if (!u.configured || !cleared) continue;
+        if (!u.configured || !cleared || suspended) continue;
+        if (wireless) {
+            // EP0 remains available. Drain stale host writes without issuing
+            // a second job or allowing queued bytes into the next USB session.
+            INDEX=1;
+            if (RXCSR&1) RXCSR=16;
+            continue;
+        }
         if (!notified) {
             static const uint8_t carrier[] = {0xa1,0x20,0,0,0,0,2,0,3,0};
             INDEX = 2;

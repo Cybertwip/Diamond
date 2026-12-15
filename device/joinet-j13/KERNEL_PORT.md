@@ -90,6 +90,10 @@ backup already exists. Choose a new directory for a second copy and use
 (cd firmware/joinet-j13 && shasum -a 256 -c SHA256SUMS)
 ```
 
+The installer selects a single USB recovery transport from `adb devices -l`.
+A wireless Android device can remain connected. If more than one USB
+recovery device is present, disconnect the others before proceeding.
+
 The backup checks the whole unmounted boot and recovery volumes against
 the captured build, then copies the original boot and splash files for
 restore. It skips user data. The stock daemon supports `adb pull` and
@@ -166,6 +170,10 @@ The offline builder checks the boot image against [device.json](device.json)
 and the driver and firmware inputs against [kernel/stock.json](kernel/stock.json).
 It checks ARM module format, kernel vermagic and dependency order. The board
 ramdisk must fit the 16 MiB expanded limit recorded in `boot_info.xml`.
+To leave staging room on `actb`, the stock build keeps the dashboard and
+Vault service together in `/etc/j13-programs.tar.gz` inside the raw newc
+archive. Early init expands them in RAM before starting services. This
+retains the installer’s 1 MiB reserve and verified replacement procedure.
 PID 1 checks `/proc/version` and the GS702C board before loading the
 selected modules. The Android startup scripts are never executed.
 

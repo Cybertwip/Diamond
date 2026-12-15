@@ -518,6 +518,19 @@ static int set_vcn33_rail(uint32_t reg, uint32_t enable_bit, uint32_t on_ctrl_bi
         {
             return -1;
         }
+#if defined(MVII_MT6592_WIFI_REQUIRE_RF) && MVII_MT6592_WIFI_REQUIRE_RF
+        /* A completed PWRAP transaction only acknowledges the write.
+         * Check the requested mux, enable and shared voltage selector
+         * before the worker allows calibration or WLAN startup. */
+        uint32_t selector, control;
+        if (mt6592_pwrap_read(PMIC_ANALDO_CON16, &selector) ||
+            mt6592_pwrap_read(reg, &control) ||
+            (selector & PMIC_VCN33_VOSEL_MASK) != PMIC_VCN33_VOSEL_3300 ||
+            (control & (enable_bit | on_ctrl_bit)) != (enable_bit | on_ctrl_bit))
+        {
+            return -1;
+        }
+#endif
         return 0;
     }
 

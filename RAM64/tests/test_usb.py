@@ -110,6 +110,15 @@ class UsbFleet(unittest.TestCase):
                             "-lm","-o",binary],cwd=BASE,check=True)
             subprocess.run([binary],stdin=subprocess.DEVNULL,check=True)
 
+    def test_j36_interface_handoff(self):
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp)/"j36_link"
+            subprocess.run([os.getenv("CC","cc"),"-std=gnu11","-O2","-Wall","-Wextra","-Werror",
+                            "-DBOARD=1","-DPOOL_MIB=1","-DUSB_DEVICE=1","-DRAM64_PANEL",
+                            "-DRAM64_POWER_STATS","-Ifirmware","tests/j36_link.c","firmware/usb.c",
+                            "-o",binary],cwd=BASE,check=True)
+            subprocess.run([binary],timeout=5,check=True)
+
     def test_four_workers(self):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as cleanup:
             for board in (1,2,3):
