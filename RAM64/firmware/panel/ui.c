@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #include "panel.h"
 #include "labels.h"
+#if BOARD==2
+#include "wcnss.h"
+static struct wcnss_status qualcomm;
+static enum nv_status nv;
+static void check_radio(void) {
+    // SMEM is the one MiB APPS shared region of the 9006W. Never read
+    // the surrounding secure firmware or modem carveouts.
+    qualcomm=wcnss_probe((const volatile uint32_t *)0x86300000u);
+    nv=pixi_nv_probe();
+}
+#endif
 
 #define COUNT(a) (sizeof(a)/sizeof((a)[0]))
 #define BG 0x102421u
@@ -264,6 +275,8 @@ static unsigned count(void) {
     if (view==CONFIRM) return 2;
 #if BOARD==1
     if (view==NETWORKS) return 2+network_count+(wifi==ONLINE);
+#else
+    if (view==NETWORKS) return 2;
 #endif
     return 1;
 }
@@ -306,12 +319,20 @@ static void paint(void) {
             else row(i,top,networks[i-2].ssid,networks[i-2].encrypted ? "PSK" : NULL);
         }
 #else
-        if (view==NETWORKS) row(0,0,tr(T_BACK),NULL);
+        if (view==NETWORKS) row(i,0,tr(i ? T_RETRY : T_BACK),NULL);
 #endif
     }
 #if BOARD==1
     const char *hint=tr(T_SELECT);
 #else
+    if (view==NETWORKS) {
+        static const char *channel[]={"-","OFF","OPEN","ERR"};
+        static const char *calibration[]={"I/O","FORMAT","-","FOUND"};
+        row(2,0,"SMEM",qualcomm.smem ? "V11" : "-");
+        row(3,0,"WCNSS_CTRL",channel[qualcomm.ctrl]);
+        row(4,0,"WLAN_CTRL",channel[qualcomm.wlan]);
+        row(5,0,"OEM NV",calibration[nv]);
+    }
     const char *hint=single ? "VOL+ NEXT   HOLD VOL+ OK" : "VOL +/-     POWER   OK";
 #endif
     rect(50,408,W-100,1,FOCUS);
@@ -325,6 +346,8 @@ static void open_wifi(void) {
     go(NETWORKS,0);
 #if BOARD==1
     if (wifi==OFFLINE || wifi==FAILED) manual_scan();
+#else
+    check_radio();
 #endif
 }
 static void press(enum key k) {
@@ -366,7 +389,7 @@ static void press(enum key k) {
         if (cursor==LINK_USB || (cursor==LINK_AUTO && host->configured) ||
             wifi==FAILED || wifi==UNAVAILABLE) wifi_off();
 #else
-        if (cursor==LINK_WIFI) { notify(T_UNAVAILABLE); return; }
+        if (cursor==LINK_WIFI) { open_wifi(); return; }
 #endif
         prefs.transport=cursor; save(); go(MAIN,3);
     } else if (view==CONFIRM) {
@@ -389,7 +412,8 @@ static void press(enum key k) {
             else { manual_join(NULL); cursor=0; }
         }
 #else
-        go(MAIN,1);
+        if (cursor) check_radio();
+        else go(MAIN,1);
 #endif
     }
 }

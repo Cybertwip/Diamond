@@ -51,6 +51,11 @@ static int sector(unsigned lba, void *data, int write) {
     }
     return wait_int(2);
 }
+int pixi_nv_read(unsigned lba,uint32_t data[128]) {
+    // Only primary GPT sectors and the 9006W persist partition.
+    if (!(lba>=1 && lba<=33) && lba-4849664u>=65536) return -1;
+    return sector(lba,data,0);
+}
 #endif
 #ifndef STORAGE_TEST
 #define tag ((const uint8_t *)(RD_BASE+256))

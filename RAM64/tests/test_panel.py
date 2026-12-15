@@ -73,6 +73,9 @@ class Panel(unittest.TestCase):
             with self.subTest(name=name):
                 self.check_c(board,'panel.c',boot)
 
+    def test_pixi_radio(self):
+        self.check_c(2,'pixi_radio.c')
+
     def test_dns_sd(self):
         self.check_c(1,'discovery.c')
 

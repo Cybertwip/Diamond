@@ -52,6 +52,12 @@ int network_ready(void) { return dhcp; }
 int network_joined(void) { return session; }
 unsigned network_dhcp_attempt(void) { return attempt; }
 int network_dhcp_delayed(void) { return attempt>1; }
+#else
+struct wcnss_status wcnss_probe(const volatile uint32_t *smem) {
+    assert((uintptr_t)smem==0x86300000u);
+    return (struct wcnss_status){0};
+}
+enum nv_status pixi_nv_probe(void) { return NV_IO; }
 #endif
 static unsigned hold(enum key key) {
     held=key;

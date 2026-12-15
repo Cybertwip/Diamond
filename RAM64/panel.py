@@ -101,6 +101,7 @@ def build(out, board, flags, run, raw, reserved):
                     MVII/'lk/park_charge.c',MVII/'lk/splash_keys.c']
     else:
         includes.append(ROOT/'device/alcatel-9006w/mainline')
+        sources += [SRC/'wcnss.c',SRC/'pixi_nv.c']
     base = lo+512
     elf = out/'panel.elf'
     run(*flags,'-Os','-mno-unaligned-access','-fno-tree-loop-distribute-patterns',
@@ -122,7 +123,7 @@ def build(out, board, flags, run, raw, reserved):
     (out/'panel_config.h').write_text(f'#define PANEL_ENTRY {base:#x}u\n#define PANEL_SIZE {len(binary)}u\n'
         f'#define PANEL_CRC {zlib.crc32(binary)}u\n')
     return dict(sha256=hashlib.sha256(binary).hexdigest(),size=len(binary),address=base,
-                tag=tag.hex(),wifi='mt6592' if board==1 else None)
+                tag=tag.hex(),wifi='mt6592' if board==1 else 'msm8916-wcnss-probe')
 
 
 def payload(out, board, archive):
