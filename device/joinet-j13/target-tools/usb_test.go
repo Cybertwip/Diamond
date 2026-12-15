@@ -78,11 +78,23 @@ assert not host["authenticate"](channel, caps, inspect=True, namespace=namespace
 	}
 }
 
+func testCard(t *testing.T, g *gadget) *sdCard {
+	t.Helper()
+	c := sdCard{t.TempDir() + "/mmcblk0", "11111111111111111111111111111111"}
+	if err := os.WriteFile(c.path, []byte("external card"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	g.probe = func() sdCard { return c }
+	g.card = c
+	return &c
+}
+
 func TestPCModeReadOnlyAndDetach(t *testing.T) {
 	for _, path := range []string{"f_mass_storage/lun0/", "../f_mass_storage/lun/"} {
 		t.Run(path, func(t *testing.T) {
 			dir := t.TempDir()
-			g := gadget{root: dir + "/android0/", disk: dir + "/pc.img"}
+			g := gadget{root: dir + "/android0/"}
+			card := testCard(t, &g)
 			for _, file := range []string{"enable", "functions", "idVendor", "idProduct", "iProduct", "../f_acm/instances", path + "file", path + "ro"} {
 				if err := os.MkdirAll(filepath.Dir(g.root+file), 0700); err != nil {
 					t.Fatal(err)
@@ -95,19 +107,19 @@ func TestPCModeReadOnlyAndDetach(t *testing.T) {
 				t.Fatal(err)
 			}
 			if field(g.root+"functions") != "mass_storage" || field(g.root+path+"ro") != "1" || field(g.root+path+"file") != g.disk {
-				t.Fatal("PC did not bind status disk read-only")
+				t.Fatal("PC did not bind SD card read-only")
 			}
-			if st, err := os.Stat(g.disk); err != nil || st.Size() != 4<<20 || st.Mode().Perm() != 0600 {
-				t.Fatal("unexpected PC disk", st, err)
+			if g.disk != card.path {
+				t.Fatal("unexpected PC disk", g.disk)
 			}
 			if err := g.configure("standard"); err != nil {
 				t.Fatal(err)
 			}
 			if field(g.root+path+"file") != "" || field(g.root+"../f_acm/instances") != "1" {
-				t.Fatal("status disk was not released before ACM")
+				t.Fatal("card was not released before ACM")
 			}
-			if _, err := os.Stat(g.disk); !os.IsNotExist(err) {
-				t.Fatal("status file retained", err)
+			if g.disk != "" || field(card.path) != "external card" {
+				t.Fatal("detach modified the card or left it attached")
 			}
 			if err := os.Remove(g.root + path + "ro"); err != nil {
 				t.Fatal(err)
@@ -124,7 +136,8 @@ func TestPCModeReadOnlyAndDetach(t *testing.T) {
 
 func TestUSBSessionSoftwareSwitch(t *testing.T) {
 	dir := t.TempDir()
-	g := &gadget{root: dir + "/android0/", disk: dir + "/status.img"}
+	g := &gadget{root: dir + "/android0/"}
+	card := testCard(t, g)
 	for _, path := range []string{"functions", "enable", "state", "idVendor", "idProduct", "iProduct", "f_acm/instances", "f_mass_storage/lun/file", "f_mass_storage/lun/ro"} {
 		if err := os.MkdirAll(filepath.Dir(g.root+path), 0700); err != nil {
 			t.Fatal(err)
@@ -213,7 +226,7 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 	if err := os.Remove(g.root + "f_mass_storage/lun/ro"); err != nil {
 		t.Fatal(err)
 	}
-	step("CONNECTED", s.token+" pc", "standard", time.Second)
+	step("CONNECTED", s.token+" pc", "charge", time.Second)
 	if field(s.run+"mode-error") == "" {
 		t.Fatal("missing failure notice")
 	}
@@ -253,7 +266,7 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 	}
 	step("CONFIGURED", s.token+" pc", "pc", time.Second)
 	step("CONFIGURED", s.token+" vault", "vault", time.Second)
-	if _, err := os.Stat(g.disk); !inVault || !os.IsNotExist(err) {
+	if !inVault || g.disk != "" || field(card.path) != "external card" {
 		t.Fatal("Vault failed to release PC disk")
 	}
 	step("CONFIGURED", s.token+" charge", "charge", time.Second)
@@ -266,8 +279,8 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 		t.Fatal("failed to restore serial gadget")
 	}
 	reject = true
-	step("CONFIGURED", s.token+" vault", "standard", time.Second)
-	if inVault || s.profile != "" || field(g.root+"enable") != "1" || field(s.run+"mode-error") == "" {
+	step("CONFIGURED", s.token+" vault", "charge", time.Second)
+	if inVault || s.profile != "" || field(g.root+"enable") != "0" || field(s.run+"mode-error") == "" {
 		t.Fatal("failed to roll back a failed driver start")
 	}
 	reject = false
@@ -293,7 +306,7 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 
 func TestPCNoCardAndExistingBindings(t *testing.T) {
 	root := t.TempDir() + "/"
-	g := gadget{root: root, disk: root + "pc.img"}
+	g := gadget{root: root}
 	for _, name := range []string{"enable", "functions", "idVendor", "idProduct", "iProduct",
 		"bDeviceClass", "bDeviceSubClass", "bDeviceProtocol", "f_mass_storage/lun0/file",
 		"f_mass_storage/lun0/ro", "f_mass_storage/lun1/file"} {
@@ -304,6 +317,10 @@ func TestPCNoCardAndExistingBindings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := g.configure("pc"); err == nil || field(root+"functions") != "" || field(root+"f_mass_storage/lun0/file") != "" {
+		t.Fatal("PC was offered with no card")
+	}
+	card := testCard(t, &g)
 	for _, name := range []string{"f_mass_storage/lun0/file", "f_mass_storage/lun1/file"} {
 		if err := g.write(name, "other-media"); err != nil {
 			t.Fatal(err)
@@ -324,19 +341,18 @@ func TestPCNoCardAndExistingBindings(t *testing.T) {
 	if field(root+"bDeviceClass") != "0" || field(root+"f_mass_storage/lun1/file") != "" {
 		t.Fatal("stale device class or card slot")
 	}
-	disk, err := os.ReadFile(g.disk)
-	if err != nil || !bytes.Contains(disk, []byte("USB PC mode")) || bytes.Contains(disk, []byte("Vault")) {
-		t.Fatal("unexpected public disk contents")
+	if g.disk != card.path {
+		t.Fatal("unexpected USB backing")
 	}
-	// Host eject followed by a mode change must release the backing image.
+	// Host eject followed by a mode change must release the card.
 	if err := g.write(g.lun+"file", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.configure("charge"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(g.disk); !os.IsNotExist(err) {
-		t.Fatal("stale disk after eject")
+	if g.disk != "" || field(card.path) != "external card" {
+		t.Fatal("card changed or still attached after eject")
 	}
 }
 
@@ -344,5 +360,191 @@ func TestTouchReportExpiry(t *testing.T) {
 	pressed := [14]byte{0x10, 0x01}
 	if gamepadSample(pressed, time.Millisecond) != pressed || gamepadSample(pressed, 2*time.Second) != [14]byte{} || gamepadSample(pressed, -2*time.Second) != [14]byte{} {
 		t.Fatal("missing or stale controls")
+	}
+}
+
+func TestVaultDoesNotRequireAndroidUSB(t *testing.T) {
+	dir := t.TempDir()
+	stockCalls := 0
+	active, fail := false, true
+	s := usbSession{run: dir + "/usb-", g: &gadget{root: dir + "/missing-android0/"},
+		debug: func(on bool) error {
+			if on {
+				t.Fatal("started debug")
+			}
+			return nil
+		},
+		stock: func() error { stockCalls++; return os.ErrNotExist },
+		hid: func(profile string, on bool) error {
+			if profile != "vault" {
+				t.Fatal(profile)
+			}
+			if on && fail {
+				return os.ErrPermission
+			}
+			active = on
+			return nil
+		}}
+	now := time.Unix(1600, 0)
+	s.tick(now)
+	token := field(s.run + "attachment")
+	if token == "" || token == "unavailable" || field(s.run+"mode-state") != "charge" || stockCalls != 0 {
+		t.Fatal("USB control unavailable without android0")
+	}
+	request := func(mode, want string, failed bool) {
+		t.Helper()
+		now = now.Add(time.Second)
+		s.publish("mode-request", token+" "+mode)
+		s.tick(now)
+		err := field(s.run + "mode-error")
+		if s.token != token || field(s.run+"mode-state") != want || (err != "") != failed || active != (want == "vault") {
+			t.Fatalf("%s: got %q error %q active %t", mode, s.mode, err, active)
+		}
+		if _, err := os.Stat(s.run + "switching"); !os.IsNotExist(err) {
+			t.Fatal("stuck in switching")
+		}
+	}
+	s.publish("vault-ready", "1")
+	request("vault", "charge", true)
+	if field(s.run+"mode-error") != os.ErrPermission.Error() {
+		t.Fatal("lost HID error")
+	}
+	fail = false
+	request("vault", "vault", false)
+	request("pc", "vault", true)
+	request("charge", "charge", false)
+	if stockCalls != 0 {
+		t.Fatal("unexpected stock dependency")
+	}
+	request("debug", "charge", true)
+	request("vault", "vault", false)
+	if stockCalls != 1 {
+		t.Fatal("repeated stock driver startup")
+	}
+}
+
+func TestSDHotplugAndStaleConfirmation(t *testing.T) {
+	dir := t.TempDir()
+	var card sdCard
+	g := &gadget{root: dir + "/", probe: func() sdCard { return card }}
+	for _, name := range []string{"functions", "enable", "idVendor", "idProduct", "iProduct", "f_mass_storage/lun/file", "f_mass_storage/lun/ro"} {
+		if err := os.MkdirAll(filepath.Dir(g.root+name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(g.root+name, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stockCalls := 0
+	s := usbSession{run: dir + "/usb-", g: g, debug: func(bool) error { return nil },
+		hid: func(string, bool) error { return nil }, stock: func() error { stockCalls++; return nil }}
+	now := time.Unix(1700, 0)
+	tick := func() { now = now.Add(time.Second); s.tick(now) }
+	tick()
+	if _, err := os.Stat(s.run + "pc-available"); !os.IsNotExist(err) {
+		t.Fatal("advertised without media")
+	}
+	s.publish("mode-request", s.token+" pc")
+	tick()
+	if stockCalls != 0 || field(g.root+"functions") != "" {
+		t.Fatal("forged request started mass storage")
+	}
+	card = sdCard{"/dev/mmcblk0", "a"}
+	tick()
+	if field(s.run+"pc-available") != s.token {
+		t.Fatal("failed to advertise card")
+	}
+	s.publish("mode-request", s.token+" pc")
+	card.cid = "b"
+	tick()
+	if stockCalls != 0 || s.mode == "pc" {
+		t.Fatal("consent carried over to replacement card")
+	}
+	s.publish("mode-request", s.token+" pc")
+	tick()
+	if s.mode != "pc" || g.disk != card.path || field(g.root+"enable") != "1" {
+		t.Fatal("did not activate", field(s.run+"mode-error"))
+	}
+	if err := g.write(g.lun+"file", card.path+" (deleted)"); err != nil {
+		t.Fatal(err)
+	}
+	card = sdCard{}
+	tick()
+	if s.mode != "charge" || field(g.root+"enable") != "0" || field(g.root+"f_mass_storage/lun/file") != "" {
+		t.Fatal("card removal did not disconnect PC mode")
+	}
+	if _, err := os.Stat(s.run + "pc-available"); !os.IsNotExist(err) {
+		t.Fatal("stale PC advertisement")
+	}
+	// Removal after the LUN has been bound but before enabling the UDC.
+	g.card = sdCard{"/dev/mmcblk0", "c"}
+	g.probe = func() sdCard {
+		if g.lun != "" {
+			return sdCard{}
+		}
+		return g.card
+	}
+	if g.configure("pc") == nil || field(g.root+"enable") != "0" || field(g.root+"f_mass_storage/lun/file") != "" {
+		t.Fatal("card loss during configuration left storage enabled")
+	}
+}
+
+func TestExternalSDRequiresStockSlotAndUnmountedCard(t *testing.T) {
+	sys := t.TempDir()
+	slot := sys + "/devices/platform/asoc-mmc0.0/mmc_host/mmc0/mmc0:0001"
+	disk := sys + "/class/block/mmcblk0"
+	write := func(path, value string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(value+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const mounts = "1 0 93:24 / /mnt/private rw - ext4 /dev/actd rw"
+	const cid = "11111111111111111111111111111111"
+	write(sys+"/mountinfo", mounts)
+	write(slot+"/type", "SD")
+	write(slot+"/cid", cid)
+	write(disk+"/size", "2048")
+	write(disk+"/dev", "179:0")
+	write(sys+"/class/block/actj/dev", "93:72")
+	if err := os.Symlink(slot, disk+"/device"); err != nil {
+		t.Fatal(err)
+	}
+	probe := func() sdCard {
+		return externalSD(sys, sys+"/mountinfo", func(name string, major, minor uint64) (string, error) {
+			if name != "mmcblk0" || major != 179 || minor != 0 {
+				t.Fatal("invalid node", name, major, minor)
+			}
+			return "/dev/" + name, nil
+		})
+	}
+	if got := probe(); got != (sdCard{"/dev/mmcblk0", cid}) {
+		t.Fatal(got)
+	}
+	for _, test := range [][2]string{
+		{slot + "/type", "MMC"}, {slot + "/type", "SDIO"}, {slot + "/cid", "bad"}, {disk + "/size", "0"}, {disk + "/dev", "93:24"},
+		{sys + "/mountinfo", mounts + "\n2 0 179:1 / /storage/card rw - ext4 /dev/mmcblk0p1 rw"},
+	} {
+		old := field(test[0])
+		write(test[0], test[1])
+		if probe().path != "" {
+			t.Fatal("accepted", test)
+		}
+		write(test[0], old)
+	}
+	if err := os.Rename(sys+"/devices", sys+"/other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(disk + "/device"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sys+"/other/platform/asoc-mmc0.0/mmc_host/mmc0/mmc0:0001", disk+"/device"); err != nil {
+		t.Fatal(err)
+	}
+	if probe().path != "" {
+		t.Fatal("accepted wrong host")
 	}
 }

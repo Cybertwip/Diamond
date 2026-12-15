@@ -273,6 +273,14 @@ func (p *panel) input(line string, now time.Time) []byte {
 	return nil
 }
 
+// Only printable text can enter a single native panel command.
+func usbFailure(reason string) string {
+	if len(reason) == 0 || len(reason) > 80 || strings.IndexFunc(reason, func(r rune) bool { return r < 32 || r > 126 }) >= 0 {
+		return "USB driver unavailable"
+	}
+	return reason
+}
+
 func usbStatus() string {
 	if joinet() {
 		if state(modePath+"vault-available") != "enabled" {
@@ -287,13 +295,13 @@ func usbStatus() string {
 				return "Security key connected over USB"
 			}
 			return "Waiting for a USB host"
-		case "standard", "charge", "pc", "debug", "hid":
-			if state(modePath+"mode-error") != "" {
-				return "USB key unavailable. Check USB mode."
+		case "standard", "charge", "pc", "debug", "hid", "error":
+			if err := state(modePath + "mode-error"); err != "" {
+				return usbFailure(err)
 			}
 			return "USB security key is off"
 		default:
-			return "Waiting for the USB key driver"
+			return "USB service unavailable"
 		}
 	} else if udc := state(gadget + "/UDC"); udc != "" {
 		if state("/sys/class/udc/"+udc+"/state") == "configured" {

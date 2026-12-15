@@ -250,7 +250,12 @@ impl Panel {
         ));
     }
 
+    #[cfg(not(feature = "alcatel-9006w"))]
     pub(super) fn draw(&self, s: &mut Screen) {
+        self.draw_with_usb_status(s, None);
+    }
+
+    pub(super) fn draw_with_usb_status(&self, s: &mut Screen, status: Option<&str>) {
         s.rect(0, 0, s.width as i32, s.height as i32, 0x0c1918);
         let items = &self.frame.items[..];
         #[cfg(feature = "alcatel-9006w")]
@@ -263,15 +268,22 @@ impl Panel {
             match *item {
                 Draw::Button(x, y, w, h, r, c) => s.rounded(x, y, w, h, r, c),
                 Draw::Text(x, y, size, c, ref text) => {
-                    // A pre-handoff app samples the previous mode for up
-                    // to one second after the tile starts a profile change.
-                    let caption = if cfg!(feature = "joinet-j13")
-                        && text == "Exit PC or Debug mode to start Vault"
-                    {
-                        "Waiting for the USB key driver"
-                    } else {
-                        text.as_str()
-                    };
+                    // Installed apps images predate the automatic handoff.
+                    // Only replace USB status lines, never approval text.
+                    let mut caption = text.as_str();
+                    let mut size = size;
+                    if cfg!(feature = "joinet-j13") {
+                        caption = match caption {
+                            "Exit PC or Debug mode to start Vault" | "Waiting for the USB key driver" =>
+                                status.unwrap_or("Switching USB mode"),
+                            "USB key unavailable. Check USB mode." | "USB security key is off" =>
+                                status.unwrap_or(caption),
+                            _ => caption,
+                        };
+                        if text_width(caption, size) > s.width as i32 - 24 {
+                            size = 1;
+                        }
+                    }
                     s.text_case(x - text_width(caption, size) / 2, y, caption, size, c)
                 }
             }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -68,34 +69,52 @@ func runDebug(ctx context.Context, key *string, done chan struct{}) {
 	}
 }
 
-// The stock and FIDO gadget drivers both claim the single UDC. Only
-// unload the two known drivers, never force an unload or remove the UDC.
-func switchHID(profile string, on bool) error {
-	module := "j13_fido"
-	if profile == "hid" {
-		module = "j13_pad"
-	} else if profile != "vault" {
-		return errors.New("invalid HID profile")
+// Always keep the controller loaded. Only a selected function may claim it.
+func loadUSBModule(module string) error {
+	if _, err := os.Stat("/sys/module/" + module); err == nil {
+		return nil
 	}
-	old, next, expected := module, "g_android", android+"enable"
-	if on {
-		old, next, expected = "g_android", module, "/sys/kernel/"+module+"/session"
-		time.Sleep(250 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "/bin/insmod", "/misc/modules/"+module+".ko").CombinedOutput()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "insmod %s: %v %s\n", module, err, output)
+		if ctx.Err() != nil {
+			return fmt.Errorf("%s timed out", module)
+		}
+		message := strings.TrimSpace(string(output))
+		if i := strings.LastIndex(message, ": "); i >= 0 {
+			message = message[i+2:]
+		}
+		if message == "" || len(message) > 80 {
+			message = err.Error()
+		}
+		return fmt.Errorf("%s: %s", module, message)
 	}
-	if _, err := os.Stat("/sys/module/" + old); err == nil {
-		name, err := syscall.BytePtrFromString(old)
-		if err != nil {
-			return err
-		}
-		if _, _, result := syscall.Syscall(syscall.SYS_DELETE_MODULE, uintptr(unsafe.Pointer(name)), syscall.O_NONBLOCK, 0); result != 0 {
-			return fmt.Errorf("release %s: %w", old, result)
-		}
-		time.Sleep(250 * time.Millisecond)
+	return nil
+}
+
+func releaseUSBFunction(module string) error {
+	if _, err := os.Stat("/sys/module/" + module); os.IsNotExist(err) {
+		return nil
 	}
-	if _, err := os.Stat("/sys/module/" + next); os.IsNotExist(err) {
-		if err := exec.Command("/bin/insmod", "/misc/modules/"+next+".ko").Run(); err != nil {
-			return fmt.Errorf("start %s: %w", next, err)
-		}
+	name, err := syscall.BytePtrFromString(module)
+	if err != nil {
+		return err
+	}
+	if _, _, result := syscall.Syscall(syscall.SYS_DELETE_MODULE, uintptr(unsafe.Pointer(name)), syscall.O_NONBLOCK, 0); result != 0 {
+		return fmt.Errorf("release %s: %w", module, result)
+	}
+	time.Sleep(250 * time.Millisecond)
+	return nil
+}
+
+func startUSBFunction(module, expected string) error {
+	if err := loadUSBModule("udc"); err != nil {
+		return err
+	}
+	if err := loadUSBModule(module); err != nil {
+		return err
 	}
 	for attempt := 0; attempt < 20; attempt++ {
 		if _, err := os.Stat(expected); err == nil {
@@ -103,7 +122,23 @@ func switchHID(profile string, on bool) error {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	return errors.New("USB driver did not initialize")
+	return fmt.Errorf("%s failed to initialize", module)
+}
+
+func switchHID(profile string, on bool) error {
+	module := "j13_fido"
+	if profile == "hid" {
+		module = "j13_pad"
+	} else if profile != "vault" {
+		return errors.New("invalid HID profile")
+	}
+	if !on {
+		return releaseUSBFunction(module)
+	}
+	if err := releaseUSBFunction("g_android"); err != nil {
+		return err
+	}
+	return startUSBFunction(module, "/sys/kernel/"+module+"/session")
 }
 
 func watchUSB() error {
@@ -137,6 +172,8 @@ func watchUSB() error {
 		}
 		return nil
 	}}
+	s.g.probe = func() sdCard { return externalSD("/sys", "/proc/self/mountinfo", blockDevice) }
+	s.stock = func() error { return startUSBFunction("g_android", android+"enable") }
 	if _, err := os.Stat("/misc/modules/j13_fido.ko"); err == nil &&
 		field("/proc/version") == field("/etc/j13-version") && inJ13Initramfs(os.DirFS("/")) {
 		s.hid = switchHID

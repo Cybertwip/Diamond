@@ -202,7 +202,7 @@ The dashboard keeps calibration, language, display, volume and other preferences
 in `.diamond-settings/j13-ui.settings`. Vault keeps its PIN state and encrypted
 credentials in the existing `.diamond-vault/vault.bin`. These directories have
 mode 0700 and each file has mode 0600. Both directories are outside the media
-browser and PC disk. An SD card is unnecessary. If the mount fails, settings
+browser and USB sharing. An SD card is unnecessary. If the mount fails, settings
 changes stay in memory and Vault stays unavailable. Diamond never formats
 this partition.
 
@@ -251,31 +251,35 @@ Physical output on the J13 still needs verification.
 
 ### USB modes and hardware checks
 
-Use a data cable and unlock the dashboard. The stock `udc.ko` and
-`g_android.ko` drivers present a passive ACM interface. The mode picker
-opens once the host configures the device. Settings → USB also accepts
-mode changes before configuration and during Charge Only. The supervisor
-disconnects and rebinds the gadget in software. Keep the cable connected.
+J13 builds with HID start in **Charge Only**. Unlock the dashboard and
+open **Settings → USB** to choose a function, or open **Vault** directly.
+The menu works before a computer connects. The supervisor loads the
+controller on demand and switches functions with the cable in place.
+Standard mode uses the stock ACM serial interface for host detection.
+Vault and Gamepad can start even when that serial interface is unavailable.
 
 * **USB Debug** enables the paired serial diagnostics service. Leave the
   dashboard idle and confirm the matching host name and fingerprint on
   the tablet. The pairing lasts until reboot or explicit unpairing. The
   J13 bridge supports diagnostics only.
-* **PC Mode** requires a second tap. It presents a read-only 4 MiB FAT16
-  disk containing public hardware information in `STATUS.TXT`. The disk
-  is generated in RAM and the card slot remains empty. The supervisor
-  leaves the disk attached during slow host enumeration and bus resets.
+* **PC Mode** appears only for an unmounted SD card in the external
+  `asoc-mmc0.0` slot. Tap twice to share the entire card read-only.
+  The supervisor checks the card identity again before enabling USB.
+  Removing or replacing the card ends sharing and invalidates the old
+  choice. Internal storage and the apps image are never shared.
 * **Charge Only** disables the USB gadget. Use Settings → USB → Exit Charge
   Mode to restore host detection.
 * **Gamepad** uses the touchscreen as an input-only USB HID controller.
   Tap **Exit Gamepad** to return to Standard. J13 has no GIP transport.
 * **Vault** uses a separate experimental HID driver. Open the lock tile
   after PIN setup to switch automatically from Standard, Charge Only,
-  PC or Debug. The supervisor stops serial service, releases the read-only
-  disk and switches from `g_android` to `j13_fido`. Swipe right from the
+  PC or Debug. The supervisor stops serial service, releases any shared
+  card and starts `j13_fido`. Swipe right from the
   left edge or up from the bottom to dismiss the screen. A swipe during
   a passkey or HMAC prompt cancels it. Each approval requires a fresh
-  touch. **Stop USB key** restores the stock gadget.
+  touch. **Stop USB key** requests Standard mode. If a driver fails,
+  check the message in Vault and `/run/diagnostics/usb.log`. The USB
+  picker remains available for a retry.
 
 The stock Android gadget lacks a device-side HID function. Clang builds
 `j13_fido.ko` and `j13_pad.ko` for the pinned Q88 kernel and USB drivers. The packager checks

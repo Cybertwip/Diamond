@@ -19,7 +19,7 @@ const modePath = "/run/diamond-usb-"
 func joinet() bool { return state("/run/diamond-j13-initramfs") == "joinet-j13" }
 
 // The dashboard requests the initial handoff. Start and Stop use the same
-// supervisor, which releases serial and read-only storage before loading HID.
+// supervisor, which releases serial and any shared SD card before loading HID.
 func j13Action() (string, string) {
 	if !joinet() || state(modePath+"vault-available") != "enabled" || state(modePath+"vault-ready") != "1" || state(modePath+"switching") != "" {
 		return "", ""
@@ -27,7 +27,7 @@ func j13Action() (string, string) {
 	switch state(modePath + "mode-state") {
 	case "vault":
 		return "standard", "Stop USB key"
-	case "standard", "charge", "debug", "pc", "hid":
+	case "standard", "charge", "debug", "pc", "hid", "error":
 		return "vault", "Start USB key"
 	}
 	return "", ""

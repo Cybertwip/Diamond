@@ -17,6 +17,17 @@ func enter(p *panel, digits string) {
 	}
 }
 
+func TestJ13USBErrorFitsOnePanelLine(t *testing.T) {
+	if reason := usbFailure("j13_fido: No such device"); reason != "j13_fido: No such device" {
+		t.Fatal(reason)
+	}
+	for _, reason := range []string{"", "driver\nE", "driver\x00", strings.Repeat("x", 81)} {
+		if usbFailure(reason) != "USB driver unavailable" {
+			t.Fatal(reason)
+		}
+	}
+}
+
 func TestJ13VaultOnlyAcceptsPrivateInternalData(t *testing.T) {
 	for _, good := range []string{"/dev/actd", "/dev/block/actd"} {
 		if !j13PrivateMount(good + " /mnt/private ext4 rw,nosuid,nodev,noexec 0 0\n") {

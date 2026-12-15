@@ -1230,7 +1230,8 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         S::AudioOutput => app.status.audio_output.into(),
         S::Brightness => view::settings_percent(app.status.brightness),
         S::Input => "TOUCH / CALIBRATION".into(),
-        S::Usb => if app.usb.available {view::usb_label(&app.usb.mode).into()}else{"CONNECT USB".into()},
+        S::Usb => if J13 && (!app.usb.available || app.usb.token.is_empty()) {"USB SERVICE UNAVAILABLE".into()}
+            else if app.usb.available {view::usb_label(&app.usb.mode).into()}else{"CONNECT USB".into()},
         S::GamepadProtocol if J13 && !app.usb.pad_available => "UNAVAILABLE".into(),
         S::GamepadProtocol => app.usb.protocol.label().into(),
         S::Wifi => if app.status.radio.wifi_connected{"CONNECTED"}else{"OFFLINE"}.into(),
@@ -1984,7 +1985,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             if app.usb.available&&!app.usb.token.is_empty(){
                 app.release_input(width as i32,height as i32);
                 app.usb.open_settings();
-            }else if J13 {app.notice("USB driver is starting.");}
+            }else if J13 {app.notice("USB service unavailable.");}
             else{app.notice("Connect a USB host to select a mode.");}
         },
         Action::AudioTest=>{
@@ -2866,7 +2867,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 app.hits.clear();
                 screen.light=false;
                 if let Some(gpu)=&mut screen.gpu {gpu.begin_alcatel_frame();}
-                app.vault.draw(&mut screen);
+                app.vault.draw_with_usb_status(&mut screen,app.usb.vault_status());
             } else {
                 render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
                 if updates.visible() && show_update(&app) {updates.draw(&mut screen);}

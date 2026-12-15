@@ -697,6 +697,7 @@ impl UsbMode {
     }}
 }
 pub fn usb_label(mode:&str)->&'static str {
+    if mode=="error" { return "USB DRIVER ERROR"; }
     if mode=="debug" { return "USB DEBUG"; }
     if mode=="vault" { return "USB SECURITY KEY"; }
     match mode {"charge"=>UsbMode::Charge,"pc"=>UsbMode::Pc,"gip"|"hid"=>UsbMode::Gamepad,_=>UsbMode::Standard}.label()

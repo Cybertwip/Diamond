@@ -53,25 +53,9 @@ if [ -f /etc/j13-modules ]; then
     ) > /run/diagnostics/audio.log 2>&1 &
 fi
 if [ -f /etc/j13-usb-modules ]; then
-    (
-        while read -r module; do
-            name=${module##*/}
-            loaded=0
-            for attempt in 1 2 3 4 5; do
-                if [ -d "/sys/module/${name%.ko}" ] || insmod "$module"; then
-                    loaded=1
-                    break
-                fi
-                sleep 1
-            done
-            if [ "$loaded" = 0 ]; then
-                echo "USB driver unavailable: $name" > /run/diamond-usb-mode-error
-                exit 1
-            fi
-        done < /etc/j13-usb-modules
-        mdev -s
-        exec /sbin/diamond-target watch-usb
-    ) > /run/diagnostics/usb.log 2>&1 &
+    # The supervisor owns the UDC and loads only the requested function.
+    # A missing serial interface must never prevent local mode selection.
+    /sbin/diamond-target watch-usb > /run/diagnostics/usb.log 2>&1 &
 fi
 echo ram > /run/diamond-storage-kind
 # Do not let the apps image enroll a temporary PIN if internal storage fails.

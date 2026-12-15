@@ -81,13 +81,12 @@ func TestUSBSelectionAndPCIsolation(t *testing.T) {
 	if field(g.root+"functions") != "acm" || field(g.root+"iProduct") != "Diamond-J13-Debug" || field(g.root+"f_acm/instances") != "1" {
 		t.Fatal("bad debug gadget")
 	}
+	if err := g.configure("pc"); err == nil || field(g.root+"enable") != "1" || field(g.root+"functions") != "acm" {
+		t.Fatal("a no-card request interfered with debug")
+	}
+	testCard(t, &g)
 	if err := g.configure("pc"); err == nil || field(g.root+"enable") != "0" {
 		t.Fatal("no LUN should fail closed")
-	}
-	b := diagnosticDisk(strings.Repeat("Z", 513))
-	if len(b) != 4194304 || string(b[510:512]) != "\x55\xaa" || b[516] != 3 || b[518] != 255 ||
-		string(b[65*512+32:65*512+43]) != "STATUS  TXT" || b[68*512] != 'Z' {
-		t.Fatal("invalid FAT disk")
 	}
 }
 func TestRadio(t *testing.T) {

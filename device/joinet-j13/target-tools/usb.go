@@ -2,7 +2,6 @@
 package main
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -12,17 +11,6 @@ import (
 
 const android = "/sys/class/android_usb/android0/"
 const usbRun = "/run/diamond-usb-"
-const pcFile = "/run/j13-pc.img"
-
-// PC mode is unpaired. Only include public hardware information. In
-// particular don't collect the debug status dump or query the USB
-// controller while it is switching profiles.
-func pcStatus() string {
-	return "Diamond / Joinet J13\r\nUSB PC mode - read only\r\n" +
-		"Kernel: " + field("/proc/sys/kernel/osrelease") + "\r\n" +
-		"Display: " + field("/sys/class/graphics/fb0/virtual_size") + "\r\n" +
-		"CPU: " + field("/sys/devices/system/cpu/online") + "\r\n"
-}
 
 func usbRequest(token, line string) (string, error) {
 	parts := strings.Fields(line)
@@ -39,57 +27,15 @@ func usbRequest(token, line string) (string, error) {
 	}
 }
 
-// A small fresh FAT16 volume for exporting hardware status. Never expose
-// a partition, mount a host-controlled filesystem, or copy private state.
-func diagnosticDisk(report string) []byte {
-	const sectors = 8192
-	const root = 1 + 2*32
-	const start = root + 2
-	b := make([]byte, 512*sectors)
-	put := func(offset, n int) { binary.LittleEndian.PutUint16(b[offset:], uint16(n)) }
-	copy(b, "\xeb\x3c\x90MSDOS5.0")
-	put(11, 512)
-	b[13] = 1
-	put(14, 1)
-	b[16] = 2
-	put(17, 32)
-	put(19, sectors)
-	b[21] = 0xf8
-	put(22, 32)
-	put(24, 32)
-	put(26, 64)
-	b[36] = 128
-	b[38] = 0x29
-	copy(b[39:], "J13DDIAMOND J13FAT16   ")
-	put(510, 0xaa55)
-	if len(report) > 65536 {
-		report = report[:65536]
-	}
-	for _, fat := range []int{512, 33 * 512} {
-		put(fat, 0xfff8)
-		put(fat+2, 0xffff)
-		for i := 0; i*512 < len(report); i++ {
-			next := i + 3
-			if (i+1)*512 >= len(report) {
-				next = 0xffff
-			}
-			put(fat+4+2*i, next)
-		}
-	}
-	offset := root * 512
-	copy(b[offset:], "DIAMOND J13")
-	b[offset+11] = 8
-	offset += 32
-	copy(b[offset:], "STATUS  TXT")
-	b[offset+11] = 0x21
-	put(offset+24, 0x5821)
-	put(offset+26, 2)
-	binary.LittleEndian.PutUint32(b[offset+28:], uint32(len(report)))
-	copy(b[start*512:], report)
-	return b
+type gadget struct {
+	root, lun, disk string
+	probe           func() sdCard
+	card            sdCard
 }
 
-type gadget struct{ root, lun, disk string }
+func (g *gadget) canShare() bool {
+	return g.probe != nil && g.card.path != "" && g.probe() == g.card
+}
 
 func (g *gadget) write(name, value string) error {
 	f, e := os.OpenFile(g.root+name, os.O_WRONLY|os.O_TRUNC, 0)
@@ -104,10 +50,10 @@ func (g *gadget) releasePC() error {
 	if g.lun == "" {
 		return nil
 	}
-	// The host can already have ejected the disk. Only unbind our own
-	// image, after disabling the function and before unloading g_android.
+	// The host may have ejected the card, or mdev may already have
+	// removed its node. Only release our own binding after USB stops.
 	switch field(g.root + g.lun + "file") {
-	case g.disk:
+	case g.disk, g.disk + " (deleted)":
 		if err := g.write(g.lun+"file", ""); err != nil {
 			return err
 		}
@@ -118,16 +64,13 @@ func (g *gadget) releasePC() error {
 	default:
 		return errors.New("unexpected PC backing file")
 	}
-	g.lun = ""
-	if err := os.Remove(g.disk); err != nil && !os.IsNotExist(err) {
-		return err
-	}
+	g.lun, g.disk = "", ""
 	return nil
 }
 
 func (g *gadget) bindPC() error {
 	// The Q88 exports two LUNs, even without removable media. Never
-	// publish a previous binding on either one. Leave the card slot empty.
+	// publish a previous binding on either one. Use only the first LUN.
 	var lun string
 	for _, parent := range []string{"f_mass_storage/", "../f_mass_storage/"} {
 		for _, name := range []string{"lun0/", "lun/"} {
@@ -153,34 +96,29 @@ func (g *gadget) bindPC() error {
 	if field(g.root+lun+"ro") != "1" {
 		return errors.New("cannot protect PC disk")
 	}
-	if g.disk == "" {
-		g.disk = pcFile
+	if !g.canShare() {
+		return errors.New("SD card unavailable or changed")
 	}
-	// Replace a stale temporary image without following links. Keep the
-	// image independent of SD and the private apps and settings mount.
-	if err := os.Remove(g.disk); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	f, err := os.OpenFile(g.disk, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(diagnosticDisk(pcStatus()))
-	if err = errors.Join(err, f.Close()); err != nil {
-		os.Remove(g.disk)
-		return err
-	}
-	g.lun = lun
-	if err = g.write(lun+"file", g.disk); err != nil {
+	g.lun, g.disk = lun, g.card.path
+	if err := g.write(lun+"file", g.disk); err != nil {
 		return err
 	}
 	if field(g.root+lun+"file") != g.disk || field(g.root+lun+"ro") != "1" {
-		return errors.New("PC status disk did not bind read-only")
+		return errors.New("SD card did not bind read-only")
 	}
 	return nil
 }
 
 func (g *gadget) configure(mode string) error {
+	if mode == "pc" && !g.canShare() {
+		return errors.New("SD card unavailable or changed")
+	}
+	if mode == "charge" && g.lun == "" {
+		// A controller with no Android function can go straight to HID.
+		if _, err := os.Stat(g.root + "enable"); os.IsNotExist(err) || field(g.root+"enable") == "0" {
+			return nil
+		}
+	}
 	// The host must see a real detach before reading the new function
 	// and product string (the debug client matches Diamond-J13-Debug).
 	wasEnabled := field(g.root+"enable") == "1"
@@ -238,6 +176,9 @@ func (g *gadget) configure(mode string) error {
 	}
 	if field(g.root+"functions") != function {
 		return fmt.Errorf("kernel did not select %s", function)
+	}
+	if mode == "pc" && !g.canShare() {
+		return errors.Join(errors.New("SD card removed during USB setup"), g.releasePC())
 	}
 	if err := g.write("enable", "1"); err != nil {
 		return err

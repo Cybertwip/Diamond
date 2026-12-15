@@ -47,6 +47,10 @@
       "sha256": "10781d74d322a018f4102e55fa5dbf31a2467fc6a3de7e14cdda24ce4620e32a"
     },
     {
+      "file": "mmc_block.ko",
+      "sha256": "e654538c4b1bd231c1dbf2dff51c33b0d0de85b6c0f34ae0b416df437e62560d"
+    },
+    {
       "file": "asoc_mmc.ko",
       "sha256": "a35df5ce693502729a1e5fc5c7259bd750699ef2a3f4126b97cf343c94e1ada3"
     },

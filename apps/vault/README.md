@@ -21,9 +21,9 @@ screen. During a site request, the same gesture cancels the request.
 
 Connect a data cable. On J36 and Pixi, leave USB in Standard mode to offer
 Vault automatically after PIN enrollment. Other USB modes take priority.
-On J13, open Vault after enrollment. Diamond automatically releases the
-read-only PC disk or Debug connection and starts the USB key. This works
-from Charge Only too. Keep the cable connected. Leaving the screen keeps
+On J13, open Vault after enrollment. Diamond automatically releases any
+shared SD card or Debug connection and starts the USB key. This works
+from Charge Only without an SD card. Keep the cable connected. Leaving the screen keeps
 the key available for prompts. **Stop USB key** returns to Standard.
 USB signing requires persistent storage on all boards.
 

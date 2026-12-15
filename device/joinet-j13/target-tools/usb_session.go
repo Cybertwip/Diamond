@@ -14,12 +14,14 @@ import (
 type usbSession struct {
 	run            string
 	g              *gadget
+	stock          func() error
 	debug          func(bool) error
 	hid            func(string, bool) error
 	profile        string
 	token, mode    string
 	seen, retried  bool
 	lost, deadline time.Time
+	nextCardCheck  time.Time
 }
 
 func (s *usbSession) publish(name, value string) {
@@ -31,9 +33,17 @@ func (s *usbSession) publish(name, value string) {
 func (s *usbSession) renew(now time.Time) {
 	s.token = strconv.FormatInt(now.UnixNano(), 10)
 	s.publish("attachment", s.token)
+	if s.g.card.path != "" {
+		s.publish("pc-available", s.token)
+	} else {
+		os.Remove(s.run + "pc-available")
+	}
 }
 
 func (s *usbSession) selectMode(next string, now time.Time) error {
+	if next == "pc" && !s.g.canShare() {
+		return errors.New("SD card unavailable or changed")
+	}
 	if err := s.debug(false); err != nil {
 		return err
 	}
@@ -59,8 +69,15 @@ func (s *usbSession) selectMode(next string, now time.Time) error {
 		if err := s.hid(next, true); err != nil {
 			return err
 		}
-	} else if err := s.g.configure(next); err != nil {
-		return err
+	} else {
+		if next != "charge" && s.stock != nil {
+			if err := s.stock(); err != nil {
+				return err
+			}
+		}
+		if err := s.g.configure(next); err != nil {
+			return err
+		}
 	}
 	s.mode = next
 	// A storage host may take arbitrarily long to enumerate or reset the
@@ -68,30 +85,29 @@ func (s *usbSession) selectMode(next string, now time.Time) error {
 	if next == "debug" {
 		s.deadline = now.Add(6 * time.Second)
 	}
-	if s.token == "" {
-		s.renew(now)
-	}
-	s.publish("debug-available", "enabled")
 	s.publish("mode-state", next)
 	return nil
 }
 
 func (s *usbSession) passive(now time.Time, reason string) {
 	if err := s.selectMode("standard", now); err != nil {
-		// ACM is optional for Charge Only and HID. Keep the local picker
-		// usable even if the stock serial function fails to bind.
-		if s.profile == "" && s.selectMode("charge", now) == nil {
-			s.publish("mode-error", "USB serial unavailable: "+err.Error())
-			return
-		}
-		// Let late modules probe without spinning in a blocking restore loop.
-		s.deadline = now.Add(2 * time.Second)
-		os.Remove(s.run + "mode-state")
-		s.token = ""
-		os.Remove(s.run + "attachment")
-		reason = "USB waiting for driver: " + err.Error()
+		s.fail(now, err)
+		return
 	}
 	s.publish("mode-error", reason)
+}
+
+// Do not require a working ACM driver to recover from a failed handoff.
+// Preserve the local control channel even if the old owner cannot release.
+func (s *usbSession) fail(now time.Time, cause error) {
+	if s.mode == "" {
+		if err := s.selectMode("charge", now); err != nil {
+			fmt.Fprintln(os.Stderr, "USB cleanup:", err)
+			s.mode = "error"
+			s.publish("mode-state", s.mode)
+		}
+	}
+	s.publish("mode-error", cause.Error())
 }
 
 // Claim only the file we process. A tap during re-enumeration can already
@@ -120,18 +136,13 @@ func (s *usbSession) request(now time.Time) bool {
 		s.publish("mode-error", "Vault needs the USB key driver and a saved PIN")
 		return true
 	}
-	// selectMode stops serial I/O and releases the read-only RAM disk
-	// before handing the controller to HID. Never race a second rebind.
+	// Stop serial I/O and release the card before handing the UDC to HID.
 	if s.mode != next {
 		s.publish("mode-error", "")
 		s.publish("switching", next)
 		defer os.Remove(s.run + "switching")
 		if err := s.selectMode(next, now); err != nil {
-			if s.mode != "" {
-				s.publish("mode-error", "USB mode unchanged: "+err.Error())
-				return true
-			}
-			s.passive(now, "USB mode failed: "+err.Error())
+			s.fail(now, err)
 			return true
 		}
 	}
@@ -140,15 +151,38 @@ func (s *usbSession) request(now time.Time) bool {
 }
 
 func (s *usbSession) tick(now time.Time) {
+	if s.g.probe != nil && (s.mode == "pc" || !now.Before(s.nextCardCheck)) {
+		s.nextCardCheck = now.Add(200 * time.Millisecond)
+		if card := s.g.probe(); card != s.g.card {
+			s.g.card = card
+			s.renew(now)
+			if s.mode == "pc" {
+				if err := s.selectMode("charge", now); err != nil {
+					s.fail(now, err)
+				} else {
+					s.publish("mode-error", "SD card removed or changed")
+				}
+				return
+			}
+		}
+	}
+	if s.token == "" {
+		s.renew(now)
+	}
 	if s.mode == "" {
-		if !now.Before(s.deadline) {
+		// Make the menu and Vault usable before loading any gadget. On
+		// HID builds the first selection can claim the UDC directly.
+		s.publish("debug-available", "enabled")
+		s.publish("mode-state", "charge")
+		s.mode = "charge"
+		if s.hid == nil {
 			s.passive(now, "")
 		}
 		return
 	}
 	// Honor a queued local choice before a disconnect timer can invalidate
 	// it. In particular a PC -> Charge -> Vault sequence needs no host ACK.
-	if s.request(now) {
+	if s.request(now) || s.mode == "error" {
 		return
 	}
 	if s.profile != "" {
@@ -181,7 +215,7 @@ func (s *usbSession) tick(now time.Time) {
 	if s.mode == "charge" {
 		if enabled == "1" {
 			if err := s.selectMode("charge", now); err != nil {
-				s.passive(now, err.Error())
+				s.fail(now, err)
 			}
 		}
 		return

@@ -239,7 +239,8 @@ class RamdiskTests(unittest.TestCase):
         names = {m["file"] for m in profile["modules"]}
         self.assertTrue({"asoc_fb.ko", "ctp_gslX680.ko", "gsensor_mc3230.ko", "atc260x_power.ko",
                          "camera_gc0309.ko", "wlan_8703bs.ko"} <= names)
-        self.assertFalse(names & {"mmc_block.ko", "miscinfos.ko", "g_android.ko", "adfu_udc.ko"})
+        self.assertLess(order.index("mmc_core.ko"), order.index("mmc_block.ko"))
+        self.assertFalse(names & {"miscinfos.ko", "g_android.ko", "adfu_udc.ko"})
         self.assertFalse(any("nand" in name for name in names))
         self.assertEqual([m["file"] for m in profile["apps_storage"]], [
             "nandcore.ko", "virnand.ko", "nandunit.ko", "nandreq.ko", "nanddisk.ko"])

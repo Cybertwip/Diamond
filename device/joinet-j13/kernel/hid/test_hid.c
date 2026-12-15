@@ -81,16 +81,24 @@ static int pullup(struct gadget *g, int connected) {
     return 0;
 }
 static struct gadget_ops device_ops = {.pullup = pullup};
+/* Q88 udc.ko links all ten non-control slots. Only the first seven
+ * have names when the controller calls the gadget's bind callback. */
 static struct endpoint pipes[] = {{.name = "ep0", .maxpacket = 64, .ops = &ops},
-                                  {.name = "ep3in-int", .ops = &ops},
+                                  {.name = "ep1out-bulk", .ops = &ops},
+                                  {.name = "ep1in-bulk", .ops = &ops},
                                   {.name = "ep2out-bulk", .ops = &ops},
-                                  {.name = "ep2in-bulk", .ops = &ops}};
+                                  {.name = "ep2in-bulk", .ops = &ops},
+                                  {.name = "ep3out-bulk", .ops = &ops},
+                                  {.name = "ep3in-int", .ops = &ops},
+                                  {.name = "ep4in-iso", .ops = &ops},
+                                  {.ops = &ops},
+                                  {.ops = &ops},
+                                  {.ops = &ops}};
 static struct gadget mock = {.ep0 = &pipes[0], .ops = &device_ops, .speed = HIGH};
-static int pipe_count;
 int usb_gadget_probe_driver(struct driver *d, int (*bind_device)(struct gadget *)) {
     assert(d == &fido);
     struct list *item = &mock.endpoints;
-    for (int i = 1; i <= pipe_count; i++) {
+    for (usize i = 1; i < sizeof pipes / sizeof pipes[0]; i++) {
         item->next = &pipes[i].list;
         item->next->prev = item;
         item = item->next;
@@ -176,9 +184,17 @@ static void test_features(void) {
 }
 int main(void) {
     u8 b[128];
-    pipe_count = 1;
+    /* Start with the complete board layout, then test missing pipes. */
+    assert(init_module() == 0 && attached && files == 2);
+    assert(tx.ep == &pipes[6] && (GAMEPAD || rx.ep == &pipes[3]));
+    cleanup_module();
+    assert(!files && !requests && !attached);
+    pipes[6].name = NULL;
+    assert(init_module() == -ENODEV && !attached && !requests && !files);
+    pipes[6].name = "ep3in-int";
     if (GAMEPAD) {
         assert(init_module() == 0 && attached && requests == 2 && !packet.show);
+        assert(tx.ep == &pipes[6] && !features);
         assert(transfer(0x80, 6, 0x200, 0, 128, b) == 34 && b[2] == 34 && b[4] == 1 && b[13] == 1 &&
                b[31] == 16);
         assert(transfer(0x81, 6, 0x2200, 0, 128, b) == (int)sizeof report_descriptor && b[3] == 5);
@@ -203,23 +219,28 @@ int main(void) {
         puts("J13 simulated gamepad passed descriptors, controls and session changes");
         return 0;
     }
-    assert(init_module() == -ENODEV && !attached && !requests);
-    for (pipe_count = 2; pipe_count <= 3; pipe_count++) {
+    pipes[3].name = NULL;
+    assert(init_module() == -ENODEV && !attached && !requests && !files);
+    pipes[3].name = "ep2out-bulk";
+    for (int with_features = 0; with_features <= 1; with_features++) {
+        pipes[4].name = with_features ? "ep2in-bulk" : NULL;
         assert(init_module() == 0 && attached && requests == 3);
+        assert(tx.ep == &pipes[6] && rx.ep == &pipes[3]);
+        assert(features == (with_features ? &pipes[4] : NULL));
         assert(transfer(0x80, 6, 0x100, 0, 8, b) == 8 && b[0] == 18);
-        int length = pipe_count == 3 ? 66 : 41;
+        int length = with_features ? 66 : 41;
         mock.speed = HIGH;
         assert(transfer(0x80, 6, 0x200, 0, 128, b) == length && b[2] == length &&
-               b[4] == pipe_count - 1 && b[33] == 4);
+               b[4] == 1 + with_features && b[33] == 4);
         mock.speed = 2;
         assert(transfer(0x80, 6, 0x200, 0, 128, b) == length && b[33] == 1);
         assert(transfer(0x80, 6, 0x700, 0, 128, b) == length && b[33] == 4);
         assert(transfer(0x81, 6, 0x2200, 0, 128, b) == (int)sizeof report_descriptor &&
                !memcmp(b, report_descriptor, sizeof report_descriptor));
         assert(transfer(0x81, 6, 0x2200, 1, 128, b) ==
-               (pipe_count == 3 ? (int)sizeof feature_descriptor : -EINVAL));
+               (with_features ? (int)sizeof feature_descriptor : -EINVAL));
         test_reports();
-        if (pipe_count == 3)
+        if (with_features)
             test_features();
         cleanup_module();
         assert(!files && !requests && !active && !attached);
