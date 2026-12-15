@@ -35,6 +35,7 @@ const (
 )
 
 type panel struct {
+	ui                      promptUI
 	width, height           int
 	pad, swipe              bool
 	page                    page
@@ -100,7 +101,7 @@ func (p *panel) notify(line string) {
 				return
 			}
 			p.show(choose)
-			p.tag = parts[1]
+			p.tag, p.site = parts[1], site
 			for _, name := range names {
 				if len(name) == 0 || len(name) > 80 || strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
 					p.show(unavailable)
@@ -128,8 +129,11 @@ func (p *panel) button(i int) rect {
 	if i == 12 {
 		return rect{p.width/2 - 96, p.height - 54, 192, 42}
 	}
+	if i == 17 {
+		return rect{p.width/2 - 135, max(124, p.height/2-68), 270, 40}
+	}
 	if i == 16 {
-		return rect{p.width/2 - 135, p.height/2 + 44, 270, 46}
+		return rect{p.width/2 - 135, max(218, p.height/2+44), 270, 42}
 	}
 	if i >= 13 && (p.page == choose || p.page == browse || p.page == remove) {
 		y := max(198, p.height/2+26)
@@ -138,7 +142,7 @@ func (p *panel) button(i int) rect {
 		return rect{p.width/2 - w/2 + slot*w + 3, y, w - 6, min(64, p.height-y-62)}
 	}
 	if i == 13 && p.page == status {
-		return rect{p.width/2 - 135, p.height/2 - 12, 270, 46}
+		return rect{p.width/2 - 135, max(170, p.height/2-12), 270, 42}
 	}
 	if i == 13 {
 		return rect{p.width/2 - 135, p.height / 2, 270, 70}
@@ -148,6 +152,9 @@ func (p *panel) button(i int) rect {
 }
 
 func (p *panel) hit(x, y int) int {
+	if p.page == status && p.ui.paused.Load() != nil && p.button(17).contains(x, y) {
+		return 17
+	}
 	if p.page == status && p.ready && p.button(16).contains(x, y) {
 		return 16
 	}
@@ -184,6 +191,7 @@ func (p *panel) press(i int, now time.Time) []byte {
 	if i == 12 {
 		switch p.page {
 		case verify, confirm, choose:
+			p.ui.pause(p.site, "Request canceled", now)
 			msg := []byte("CANCEL " + p.tag)
 			p.show(waiting)
 			return msg
@@ -192,6 +200,14 @@ func (p *panel) press(i int, now time.Time) []byte {
 		case status, unavailable:
 			p.opened = false
 			p.show(hidden)
+		}
+		return nil
+	}
+	if p.page == status && i == 17 {
+		if pause := p.ui.active(now); pause != nil && p.ui.paused.CompareAndSwap(pause, nil) {
+			p.show(status)
+			p.hint = "Ready for a new request"
+			p.hintUntil = now.Add(4 * time.Second)
 		}
 		return nil
 	}
@@ -341,6 +357,9 @@ func (p *panel) input(line string, now time.Time) []byte {
 		return nil
 	}
 	if p.pad && len(args) == 3 && args[0] == "KEY" {
+		if p.page == status && x == 103 && p.ui.active(now) != nil {
+			return p.press(17, now)
+		}
 		if p.page == choose || p.page == browse || p.page == remove {
 			switch x {
 			case 103, 105:
@@ -467,8 +486,14 @@ func (p *panel) frame() string {
 		fmt.Fprintf(&b, "R %d %d %d %d 10 %s\n", r.x, r.y, r.w, r.h, color)
 		text(r.x+r.w/2, r.y+r.h/2-7, 2, "effbf8", label)
 	}
+	now := time.Now()
+	pause := p.ui.active(now)
 	title := "Vault"
 	switch p.page {
+	case status:
+		if pause != nil {
+			title = fmt.Sprintf("Site paused (%ds)", (pause.until.Sub(now)+time.Second-1)/time.Second)
+		}
 	case create:
 		title = "Create your Vault PIN"
 	case repeat:
@@ -516,16 +541,30 @@ func (p *panel) frame() string {
 		if len(line)*12 > p.width-24 {
 			scale = 1
 		}
-		center(p.height/2-70, scale, "effbf8", line)
-		center(p.height/2-46, 1, "90b8af", "Each request needs a PIN and approval.")
+		if p.page == status && pause != nil {
+			showSite(pause.site)
+			reason := pause.reason
+			if p.hint != "" {
+				reason = p.hint
+			}
+			center(p.button(17).y-15, 1, "ffbe86", reason)
+			label := "Resume"
+			if p.pad {
+				label = "Up to resume"
+			}
+			button(17, label, false)
+		} else {
+			center(p.height/2-70, scale, "effbf8", line)
+			center(p.height/2-46, 1, "90b8af", "Each request needs a PIN and approval.")
+			if p.hint != "" {
+				center(p.height/2-29, 1, "ffbe86", p.hint)
+			}
+		}
 		if _, caption := j13Action(); caption != "" && !p.session && p.page == status {
 			button(13, caption, true)
 		}
 		if p.page == status && p.ready {
 			button(16, "Manage passkeys", p.pad)
-		}
-		if p.hint != "" {
-			center(p.height/2-29, 1, "ffbe86", p.hint)
 		}
 		if !p.swipe {
 			button(12, "Back", false)
@@ -621,7 +660,11 @@ func (p *panel) local(m *management, s store, msg []byte) {
 			p.hint = "Could not unlock. Check PIN and retry later."
 		}
 	} else if bytes.Equal(msg, []byte("DELETE")) && p.page == remove {
-		err := m.remove(s, p.selected, p.accounts[p.selected])
+		selected := p.accounts[p.selected]
+		err := m.remove(s, p.selected, selected)
+		if pause := p.ui.active(time.Now()); err == nil && pause != nil && pause.site == selected.site {
+			p.ui.paused.CompareAndSwap(pause, nil)
+		}
 		p.show(status)
 		p.hint = "Passkey deleted from this device"
 		if err != nil {
@@ -665,14 +708,15 @@ func runPanel(args []string, in io.Reader, out io.Writer) error {
 	events := make(chan string)
 	replies := make(chan []byte)
 	done := make(chan struct{})
+	p.ui.notify = func(line string) {
+		select {
+		case events <- line:
+		case <-ctx.Done():
+		}
+	}
 	go func() {
 		defer close(done)
-		run(ctx, s, persistent, replies, func(line string) {
-			select {
-			case events <- line:
-			case <-ctx.Done():
-			}
-		})
+		run(ctx, s, persistent, replies, &p.ui)
 	}()
 	defer func() { cancel(); <-done }()
 	tick := time.NewTicker(time.Second)

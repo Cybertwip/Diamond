@@ -38,7 +38,7 @@ func TestLibfido2(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		serve(ctx, s, device, input, func() bool { return true }, func(line string) {
+		serve(ctx, s, device, input, func() bool { return true }, &promptUI{notify: func(line string) {
 			p := panel{width: 1024, height: 600}
 			p.notify(line)
 			now := time.Now().Add(time.Second)
@@ -59,7 +59,7 @@ func TestLibfido2(t *testing.T) {
 				}
 				input <- p.press(13, now.Add(time.Second))
 			}
-		})
+		}})
 	}()
 	cmd := exec.CommandContext(ctx, host)
 	cmd.Stdin = client
@@ -139,7 +139,7 @@ func TestCancelDuringApproval(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		serve(ctx, s, dev, nil, func() bool { return true }, func(line string) { events <- line })
+		serve(ctx, s, dev, nil, func() bool { return true }, &promptUI{notify: func(line string) { events <- line }})
 	}()
 	defer func() { stop(); <-finished }()
 	read := func() report {

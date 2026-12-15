@@ -171,10 +171,10 @@ func (p *j13Port) respond(round uint32, otp *slot) error {
 	return err
 }
 
-func j13USB(ctx context.Context, s store, input <-chan []byte, notify func(string)) {
+func j13USB(ctx context.Context, s store, input <-chan []byte, ui *promptUI) {
 	path := modePath + "vault-ready"
 	if err := os.WriteFile(path, []byte("1"), 0600); err != nil {
-		notify("ERROR")
+		ui.notify("ERROR")
 		return
 	}
 	defer os.Remove(path)
@@ -188,7 +188,7 @@ func j13USB(ctx context.Context, s store, input <-chan []byte, notify func(strin
 			}
 			p := &j13Port{root: j13Root, epoch: j13Epoch(j13Root), closed: make(chan struct{}), features: make(chan featureEvent, 16)}
 			if p.epoch != 0 {
-				serve(ctx, s, p, input, p.attached, notify)
+				serve(ctx, s, p, input, p.attached, ui)
 			}
 		}
 	}

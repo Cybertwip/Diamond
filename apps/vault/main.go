@@ -134,7 +134,8 @@ func send(f reportPort, m message) error {
 	}
 	return nil
 }
-func serve(ctx context.Context, s store, f reportPort, input <-chan []byte, attached func() bool, notify func(string)) {
+func serve(ctx context.Context, s store, f reportPort, input <-chan []byte, attached func() bool, ui *promptUI) {
+	notify := ui.notify
 	ctx, cancel := context.WithCancel(ctx)
 	defer f.Close()
 	defer cancel()
@@ -160,6 +161,7 @@ func serve(ctx context.Context, s store, f reportPort, input <-chan []byte, atta
 	var stop context.CancelFunc
 	var done chan message
 	var canceled, resync, legacy, prompted bool
+	var site string
 	var otp slot
 	var features <-chan featureEvent
 	var round uint32
@@ -172,6 +174,7 @@ func serve(ctx context.Context, s store, f reportPort, input <-chan []byte, atta
 	begin := func(m message) {
 		legacy = m.cid == 0
 		prompted = false
+		site = ""
 		var op context.Context
 		op, stop = context.WithTimeout(ctx, 55*time.Second)
 		canceled = false
@@ -201,6 +204,14 @@ func serve(ctx context.Context, s store, f reportPort, input <-chan []byte, atta
 			}
 		}
 		t.auth.confirm = func(action, rp string) ([]byte, bool) {
+			if action != "HMAC" {
+				if ui.blocked(rp, time.Now()) {
+					// Deny without unlocking, disclosing a credential match, or
+					// dismissing another screen with a spurious READY event.
+					return nil, false
+				}
+				site = rp
+			}
 			pin, ok := prompt(action+" "+rp, "PIN")
 			return pin, ok && validPIN(pin)
 		}
@@ -267,6 +278,9 @@ func serve(ctx context.Context, s store, f reportPort, input <-chan []byte, atta
 			stop = nil
 			done = nil
 			if prompted {
+				if !canceled && m.cmd == cborHID && len(m.data) == 1 {
+					ui.failed(site, m.data[0], time.Now())
+				}
 				notify("READY")
 			}
 			if canceled {
@@ -325,7 +339,8 @@ func serve(ctx context.Context, s store, f reportPort, input <-chan []byte, atta
 		}
 	}
 }
-func run(ctx context.Context, s store, persistent bool, input <-chan []byte, notify func(string)) {
+func run(ctx context.Context, s store, persistent bool, input <-chan []byte, ui *promptUI) {
+	notify := ui.notify
 	if s.dir == "" {
 		notify("ERROR")
 		return
@@ -336,9 +351,9 @@ func run(ctx context.Context, s store, persistent bool, input <-chan []byte, not
 	}
 	notify("READY")
 	if persistent && joinet() {
-		j13USB(ctx, s, input, notify)
+		j13USB(ctx, s, input, ui)
 	} else if persistent {
-		usb(ctx, s, input, notify)
+		usb(ctx, s, input, ui)
 	} else {
 		<-ctx.Done()
 	}
