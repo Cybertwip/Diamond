@@ -134,7 +134,7 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 		}
 	}
 	debug := false
-	s := &usbSession{run: dir + "/runtime-", g: g, debug: func(on bool) { debug = on }}
+	s := &usbSession{run: dir + "/runtime-", g: g, debug: func(on bool) error { debug = on; return nil }}
 	now := time.Unix(123, 0)
 	step := func(state, request, want string, after time.Duration) {
 		t.Helper()
@@ -172,6 +172,18 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 	if debug || field(g.root+"f_mass_storage/lun/ro") != "1" {
 		t.Fatal("unsafe PC transition")
 	}
+	disk, err := os.Stat(g.disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step("CONNECTED", "", "pc", 20*time.Second)
+	step("CONNECTED", token+" pc", "pc", 20*time.Second)
+	step("CONFIGURED", "", "pc", time.Second)
+	step("CONNECTED", "", "pc", time.Second)
+	step("CONNECTED", "", "pc", 6*time.Second)
+	if nowDisk, e := os.Stat(g.disk); e != nil || !os.SameFile(disk, nowDisk) || g.lun == "" || token != s.token {
+		t.Fatal("slow host or bus reset tore down PC mode")
+	}
 	step("DISCONNECTED", token+" charge", "charge", time.Second)
 	step("DISCONNECTED", token+" pc", "pc", time.Second)
 	step("DISCONNECTED", token+" standard", "standard", time.Second)
@@ -205,6 +217,9 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 	if field(s.run+"mode-error") == "" {
 		t.Fatal("missing failure notice")
 	}
+	if err := os.WriteFile(g.root+"f_mass_storage/lun/ro", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	step("CONNECTED", s.token+" charge", "charge", time.Second)
 	step("DISCONNECTED", s.token+" debug", "debug", time.Second)
 	if field(s.run+"mode-error") != "" {
@@ -212,6 +227,9 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 	}
 	var inVault, reject bool
 	s.hid = func(profile string, start bool) error {
+		if start && (debug || g.lun != "" || field(g.root+"enable") != "0" || field(g.root+"f_mass_storage/lun/file") != "") {
+			t.Fatal("HID started before the previous function stopped")
+		}
 		if start && reject {
 			return os.ErrPermission
 		}
@@ -225,9 +243,18 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 	}
 	s.publish("vault-ready", "1")
 	step("CONFIGURED", s.token+" debug", "debug", time.Second)
-	step("CONFIGURED", s.token+" vault", "debug", time.Second)
-	if inVault {
-		t.Fatal("Vault interrupted a debug session")
+	step("CONFIGURED", "", "debug", time.Second)
+	if !debug {
+		t.Fatal("no active debug session")
+	}
+	step("CONFIGURED", s.token+" vault", "vault", time.Second)
+	if !inVault || debug {
+		t.Fatal("opening Vault should stop debug")
+	}
+	step("CONFIGURED", s.token+" pc", "pc", time.Second)
+	step("CONFIGURED", s.token+" vault", "vault", time.Second)
+	if _, err := os.Stat(g.disk); !inVault || !os.IsNotExist(err) {
+		t.Fatal("Vault failed to release PC disk")
 	}
 	step("CONFIGURED", s.token+" charge", "charge", time.Second)
 	step("DISCONNECTED", s.token+" vault", "vault", time.Second)
@@ -254,13 +281,62 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 	s.publish("pad-available", "enabled")
 	s.publish("touch-pad", "stale")
 	step("CONFIGURED", s.token+" hid", "hid", time.Second)
-	if _, err := os.Stat(s.run+"touch-pad"); inVault || s.profile != "hid" || !os.IsNotExist(err) {
+	if _, err := os.Stat(s.run + "touch-pad"); inVault || s.profile != "hid" || !os.IsNotExist(err) {
 		t.Fatal("pad did not start cleanly")
 	}
 	step("DISCONNECTED", "", "hid", time.Second)
 	step("DISCONNECTED", s.token+" standard", "standard", time.Second)
 	if s.profile != "" || field(g.root+"enable") != "1" {
 		t.Fatal("failed to exit gamepad")
+	}
+}
+
+func TestPCNoCardAndExistingBindings(t *testing.T) {
+	root := t.TempDir() + "/"
+	g := gadget{root: root, disk: root + "pc.img"}
+	for _, name := range []string{"enable", "functions", "idVendor", "idProduct", "iProduct",
+		"bDeviceClass", "bDeviceSubClass", "bDeviceProtocol", "f_mass_storage/lun0/file",
+		"f_mass_storage/lun0/ro", "f_mass_storage/lun1/file"} {
+		if err := os.MkdirAll(filepath.Dir(root+name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(root+name, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"f_mass_storage/lun0/file", "f_mass_storage/lun1/file"} {
+		if err := g.write(name, "other-media"); err != nil {
+			t.Fatal(err)
+		}
+		if g.configure("pc") == nil || field(root+"enable") != "0" || field(root+name) != "other-media" {
+			t.Fatal("existing media exposed or modified")
+		}
+		if err := g.write(name, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := g.write("bDeviceClass", "2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.configure("pc"); err != nil {
+		t.Fatal(err)
+	}
+	if field(root+"bDeviceClass") != "0" || field(root+"f_mass_storage/lun1/file") != "" {
+		t.Fatal("stale device class or card slot")
+	}
+	disk, err := os.ReadFile(g.disk)
+	if err != nil || !bytes.Contains(disk, []byte("USB PC mode")) || bytes.Contains(disk, []byte("Vault")) {
+		t.Fatal("unexpected public disk contents")
+	}
+	// Host eject followed by a mode change must release the backing image.
+	if err := g.write(g.lun+"file", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.configure("charge"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(g.disk); !os.IsNotExist(err) {
+		t.Fatal("stale disk after eject")
 	}
 }
 

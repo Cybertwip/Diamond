@@ -24,10 +24,25 @@ func diskMount(path string) bool {
 	}
 	return false
 }
+
+func j13PrivateMount(mounts string) bool {
+	for _, line := range strings.Split(mounts, "\n") {
+		p := strings.Fields(line)
+		if len(p) >= 4 && p[1] == "/mnt/private" {
+			return (p[0] == "/dev/actd" || p[0] == "/dev/block/actd") && p[2] == "ext4" &&
+				strings.Contains(","+p[3]+",", ",rw,")
+		}
+	}
+	return false
+}
+
 func dataRoot() (string, bool) {
-	if state("/run/diamond-j13-initramfs") == "joinet-j13" &&
-		state("/run/diamond-j13-vault-storage") == "actd" && diskMount("/mnt/private") {
-		return "/mnt/private", true
+	if joinet() {
+		if state("/run/diamond-j13-vault-storage") == "actd" && j13PrivateMount(state("/proc/mounts")) {
+			return "/mnt/private", true
+		}
+		// Never enroll a new, temporary key in place of a missing vault.
+		return "", false
 	}
 	switch state("/run/diamond-preferences-ready") {
 	case "1":

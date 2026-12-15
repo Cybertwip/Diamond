@@ -92,7 +92,8 @@ class RamdiskTests(unittest.TestCase):
         self.out = self.root / "output/initramfs.cpio.gz"
         box = "\0" + "\0".join(ramdisk.APPLETS) + "\0"
         (self.stage / "busybox").write_bytes(executable(box.encode()))
-        (self.stage / "diamond-target").write_bytes(executable(b"joinet-j13 watch-radio watch-touch mount-apps"))
+        (self.stage / "diamond-target").write_bytes(executable(
+            b"joinet-j13 watch-radio watch-touch mount-apps mount-vault watch-audio volume-set audio-test"))
         app = executable(b"Joinet J13")
         (self.stage / "dashboard").write_bytes(app)
         (self.stage / "dashboard.json").write_text(json.dumps({
@@ -233,6 +234,8 @@ class RamdiskTests(unittest.TestCase):
 
     def test_stock_profile_and_init(self):
         profile = json.loads((J13 / "kernel/stock.json").read_text())
+        order = [m["file"] for m in profile["modules"]]
+        self.assertLess(order.index("atc260x_audio.ko"), order.index("sndrv.ko"))
         names = {m["file"] for m in profile["modules"]}
         self.assertTrue({"asoc_fb.ko", "ctp_gslX680.ko", "gsensor_mc3230.ko", "atc260x_power.ko",
                          "camera_gc0309.ko", "wlan_8703bs.ko"} <= names)
@@ -245,7 +248,16 @@ class RamdiskTests(unittest.TestCase):
         subprocess.run(["sh", "-n", J13 / "runtime/diamond-app"], check=True)
         text = init.read_text()
         self.assertLess(text.index("/proc/version"), text.index("insmod"))
+        self.assertLess(text.index("done < /etc/j13-modules"), text.index("diamond-target watch-audio"))
+        self.assertLess(text.index("diamond-target watch-audio"), text.index("diamond-target mount-apps"))
+        self.assertLess(text.index("diamond-target mount-vault"), text.index("if [ -f /etc/j13-apps ]"))
+        self.assertNotIn("echo ram > /run/diamond-preferences-ready", text)
         self.assertNotIn("/dev/act", text)
+
+    def test_rejects_old_helper_without_actions_audio(self):
+        (self.stage / "diamond-target").write_bytes(executable(b"joinet-j13 watch-radio mount-apps"))
+        with self.assertRaisesRegex(ValueError, "playback service"):
+            ramdisk.entries(self.stage, self.root / "stock")
 
     def test_pixi_standalone_build_does_not_require_j13_files(self):
         self.assertNotIn(J13 / "tablet.rs", ramdisk.ui.input_files())

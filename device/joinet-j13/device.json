@@ -173,6 +173,9 @@
     "audio": {
       "platform": "actsnd",
       "codec": "atc260x-audio",
+      "playback": "/dev/actsnd",
+      "speaker_headphone_switch": "/sys/class/switch/h2w/state",
+      "playback_hardware_tested": false,
       "alsa_cards_observed": false
     },
     "usb": {

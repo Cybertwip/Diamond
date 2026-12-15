@@ -11,8 +11,8 @@ import (
 	"syscall"
 )
 
-// Keep userdata behind /mnt (root only). Only Vault uses the writable
-// view. App images are accessed via a separate, read-only bind mount.
+// Keep userdata behind /mnt (root only). The dashboard and Vault use
+// separate private directories. App images have a read-only bind mount.
 func mountVault(root fs.FS) error {
 	if os.Geteuid() != 0 || !isGS702C(root) || !inJ13Initramfs(root) ||
 		attribute(root, "sys/class/block/actd/dev") != "93:24" ||
@@ -34,6 +34,11 @@ func mountVault(root fs.FS) error {
 	}
 	if err = publishRadio("/run/diamond-j13-vault-storage", "actd\n"); err != nil {
 		syscall.Unmount(privateData, 0)
+		return err
 	}
-	return err
+	// A broken preferences directory must not hide an existing Vault.
+	if err = preparePreferences(privateData); err != nil {
+		return err
+	}
+	return publishRadio("/run/diamond-preferences-ready", "actd\n")
 }

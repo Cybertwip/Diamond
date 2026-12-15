@@ -25,6 +25,33 @@ struct Frame {
 }
 
 impl Frame {
+    // Older shared apps images use the touch protocol without a BACK
+    // command. Only the exact final navigation control can be translated.
+    // Never dispatch a gesture to a keypad or approval control.
+    #[cfg(feature = "alcatel-9006w")]
+    fn footer(&self, w: i32, h: i32) -> Option<&str> {
+        match &self.items[..] {
+            [.., Draw::Button(x, y, 192, 42, 10, _), Draw::Text(tx, ty, 2, _, label)]
+                if (*x, *y) == (w / 2 - 96, h - 54)
+                    && (*tx, *ty) == (w / 2, h - 40)
+                    && matches!(label.as_str(), "Back" | "Cancel") =>
+            {
+                Some(label)
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "alcatel-9006w")]
+    fn back_command(&self, w: i32, h: i32) -> String {
+        let id = self.id;
+        if self.footer(w, h).is_some() {
+            let (x, y) = (w / 2, h - 33);
+            return format!("DOWN {id} {x} {y}\nUP {id} {x} {y}");
+        }
+        format!("BACK {id}")
+    }
+
     fn read(reader: &mut impl BufRead) -> Option<Self> {
         let mut frame = Self::default();
         let mut line = String::new();
@@ -114,6 +141,8 @@ impl Panel {
         let mut stdin = child.stdin.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let (input, keys) = sync_channel::<String>(32);
+        #[cfg(feature = "alcatel-9006w")]
+        let _ = input.try_send("NAV swipe".into());
         let (send, frames) = sync_channel(4);
         thread::spawn(move || {
             while let Ok(line) = keys.recv() {
@@ -196,7 +225,24 @@ impl Panel {
     }
 
     #[cfg(feature = "alcatel-9006w")]
+    pub(super) fn back(&self) {
+        if let Some(p) = &self.process {
+            self.send(self.frame.back_command(p.size.0 as i32, p.size.1 as i32));
+        }
+    }
+
+    #[cfg(feature = "alcatel-9006w")]
     pub(super) fn touch(&self, down: bool, x: i32, y: i32) {
+        if let Some(p) = &self.process {
+            let (w, h) = (p.size.0 as i32, p.size.1 as i32);
+            if self.frame.footer(w, h) == Some("Back")
+                && (w / 2 - 96..w / 2 + 96).contains(&x)
+                && (h - 54..h - 12).contains(&y)
+            {
+                self.send(format!("DOWN {} -1 -1", self.frame.id));
+                return;
+            }
+        }
         self.send(format!(
             "{} {} {x} {y}",
             if down { "DOWN" } else { "UP" },
@@ -206,11 +252,27 @@ impl Panel {
 
     pub(super) fn draw(&self, s: &mut Screen) {
         s.rect(0, 0, s.width as i32, s.height as i32, 0x0c1918);
-        for item in &self.frame.items {
+        let items = &self.frame.items[..];
+        #[cfg(feature = "alcatel-9006w")]
+        let items = if self.frame.footer(s.width as i32, s.height as i32) == Some("Back") {
+            &items[..items.len() - 2]
+        } else {
+            items
+        };
+        for item in items {
             match *item {
                 Draw::Button(x, y, w, h, r, c) => s.rounded(x, y, w, h, r, c),
                 Draw::Text(x, y, size, c, ref text) => {
-                    s.text_case(x - text_width(text, size) / 2, y, text, size, c)
+                    // A pre-handoff app samples the previous mode for up
+                    // to one second after the tile starts a profile change.
+                    let caption = if cfg!(feature = "joinet-j13")
+                        && text == "Exit PC or Debug mode to start Vault"
+                    {
+                        "Waiting for the USB key driver"
+                    } else {
+                        text.as_str()
+                    };
+                    s.text_case(x - text_width(caption, size) / 2, y, caption, size, c)
                 }
             }
         }
@@ -236,6 +298,28 @@ impl Drop for Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "alcatel-9006w")]
+    #[test]
+    fn swipe_only_translates_the_legacy_navigation_footer() {
+        for (label, y, ty, legacy) in [
+            ("Back", 546, 560, true),
+            ("Cancel", 546, 560, true),
+            ("Touch to approve", 546, 560, false),
+            ("Back", 300, 314, false),
+        ] {
+            let msg = format!("F 12\nR 416 {y} 192 42 10 203634\nT 512 {ty} 2 effbf8 {label}\nE\n");
+            let frame = Frame::read(&mut msg.as_bytes()).unwrap();
+            assert_eq!(
+                frame.back_command(1024, 600),
+                if legacy {
+                    "DOWN 12 512 567\nUP 12 512 567"
+                } else {
+                    "BACK 12"
+                }
+            );
+            assert_eq!(frame.back_command(640, 480), "BACK 12");
+        }
+    }
     #[test]
     fn native_frame_is_atomic_and_bounded() {
         let mut bytes =

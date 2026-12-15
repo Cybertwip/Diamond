@@ -113,7 +113,14 @@ func watchUSB() error {
 	var trusted string
 	var stop context.CancelFunc
 	var done chan struct{}
-	s := usbSession{run: usbRun, g: &gadget{root: android}, debug: func(on bool) {
+	s := usbSession{run: usbRun, g: &gadget{root: android}, debug: func(on bool) error {
+		if done != nil {
+			select {
+			case <-done:
+				stop, done = nil, nil
+			default:
+			}
+		}
 		if on && stop == nil {
 			var ctx context.Context
 			ctx, stop = context.WithCancel(context.Background())
@@ -121,9 +128,14 @@ func watchUSB() error {
 			go runDebug(ctx, &trusted, done)
 		} else if !on && stop != nil {
 			stop()
-			<-done
-			stop = nil
+			select {
+			case <-done:
+				stop, done = nil, nil
+			case <-time.After(time.Second):
+				return errors.New("USB debug port is still closing")
+			}
 		}
+		return nil
 	}}
 	if _, err := os.Stat("/misc/modules/j13_fido.ko"); err == nil &&
 		field("/proc/version") == field("/etc/j13-version") && inJ13Initramfs(os.DirFS("/")) {

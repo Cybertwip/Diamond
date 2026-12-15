@@ -43,6 +43,10 @@ func initramfsCommand(args []string, out io.Writer) error {
 		return errors.New("this operation requires the J13 Diamond initramfs")
 	}
 	switch args[0] {
+	case "watch-audio":
+		return watchAudio(root)
+	case "volume-set", "audio-test":
+		return audioRequest(args, out)
 	case "mount-vault":
 		return mountVault(root)
 	case "watch-usb":

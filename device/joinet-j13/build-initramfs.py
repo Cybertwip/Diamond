@@ -198,11 +198,18 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
         for folder in ("mnt", "mnt/actd", "mnt/apps"):
             files[folder] = b"", stat.S_IFDIR | 0o700
     if stock:
+        if any(token not in helper for token in (b"watch-audio", b"volume-set", b"audio-test")):
+            raise ValueError("diamond-target lacks the J13 playback service")
         for path, data in stock_drivers(stock, with_apps=bool(pin)).items():
             for directory in Path(path).parents:
                 if directory != Path("."):
                     files[str(directory)] = b"", stat.S_IFDIR | 0o755
             files[path] = data, stat.S_IFREG | 0o600
+        if "etc/j13-storage-modules" in files:
+            if b"mount-vault" not in helper:
+                raise ValueError("diamond-target lacks private J13 storage support")
+            for path in ("mnt", "mnt/private", "mnt/actd"):
+                files[path] = b"", stat.S_IFDIR | 0o700
         graphics.add_to_boot(files, stage, stock)
         for applet in ("cp", "ln") if "opt/diamond/bin/pvr-render" in files else ():
             if b"\0" + applet.encode() + b"\0" not in binary:
@@ -216,8 +223,6 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
             for applet in ("udhcpc", "ifconfig", "route"):
                 if b"\0" + applet.encode() + b"\0" not in binary:
                     raise ValueError(f"J13 DHCP needs the BusyBox {applet} applet")
-            for path in ("mnt", "mnt/private", "mnt/actd"):
-                files[path] = b"", stat.S_IFDIR | 0o700
             files["etc/resolv.conf"] = b"/run/diamond-services/resolv.conf", stat.S_IFLNK | 0o777
             files["sbin/j13-dhcp"] = (HERE / "runtime/j13-dhcp").read_bytes(), stat.S_IFREG | 0o755
     elif touch_fallback:
@@ -266,7 +271,8 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
         "format": "newc+gzip", "size_bytes": len(data), "sha256": digest(data),
         "expanded_size_bytes": expanded_size, "touch_fallback": touch_fallback,
         "stock_boot_sha256": BOARD["boot"]["stock_boot_sha256"] if stock else None,
-        "storage": "ram", "kernel_included": False, "hardware_tested": False, "flash_enabled": False,
+        "storage": "ram", "preferences": "private actd" if stock else "unavailable",
+        "kernel_included": False, "hardware_tested": False, "flash_enabled": False,
         "files": {name: digest(blob) for name, blob, mode in content if stat.S_ISREG(mode)},
     }
     if pin:

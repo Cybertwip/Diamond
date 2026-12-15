@@ -14,7 +14,7 @@ import (
 type usbSession struct {
 	run            string
 	g              *gadget
-	debug          func(bool)
+	debug          func(bool) error
 	hid            func(string, bool) error
 	profile        string
 	token, mode    string
@@ -34,7 +34,9 @@ func (s *usbSession) renew(now time.Time) {
 }
 
 func (s *usbSession) selectMode(next string, now time.Time) error {
-	s.debug(false)
+	if err := s.debug(false); err != nil {
+		return err
+	}
 	s.mode, s.seen, s.retried = "", false, false
 	s.lost, s.deadline = time.Time{}, time.Time{}
 	if s.profile != "" {
@@ -61,7 +63,9 @@ func (s *usbSession) selectMode(next string, now time.Time) error {
 		return err
 	}
 	s.mode = next
-	if next == "debug" || next == "pc" {
+	// A storage host may take arbitrarily long to enumerate or reset the
+	// bus. Rebinding on a timer yanks the disk from the host during probe.
+	if next == "debug" {
 		s.deadline = now.Add(6 * time.Second)
 	}
 	if s.token == "" {
@@ -74,6 +78,12 @@ func (s *usbSession) selectMode(next string, now time.Time) error {
 
 func (s *usbSession) passive(now time.Time, reason string) {
 	if err := s.selectMode("standard", now); err != nil {
+		// ACM is optional for Charge Only and HID. Keep the local picker
+		// usable even if the stock serial function fails to bind.
+		if s.profile == "" && s.selectMode("charge", now) == nil {
+			s.publish("mode-error", "USB serial unavailable: "+err.Error())
+			return
+		}
 		// Let late modules probe without spinning in a blocking restore loop.
 		s.deadline = now.Add(2 * time.Second)
 		os.Remove(s.run + "mode-state")
@@ -86,7 +96,7 @@ func (s *usbSession) passive(now time.Time, reason string) {
 
 // Claim only the file we process. A tap during re-enumeration can already
 // have installed the next request by the time the first one completes.
-func (s *usbSession) request(now time.Time, connected bool) bool {
+func (s *usbSession) request(now time.Time) bool {
 	p := s.run + "mode-processing"
 	if err := os.Rename(s.run+"mode-request", p); err != nil {
 		return false
@@ -106,13 +116,21 @@ func (s *usbSession) request(now time.Time, connected bool) bool {
 		s.publish("mode-error", "USB gamepad is unavailable")
 		return true
 	}
-	if next == "vault" && (s.hid == nil || field(s.run+"vault-ready") != "1" ||
-		(s.mode != "standard" && s.mode != "charge" && s.mode != "vault")) {
-		s.publish("mode-error", "Exit PC or Debug mode and open Vault first")
+	if next == "vault" && (s.hid == nil || field(s.run+"vault-ready") != "1") {
+		s.publish("mode-error", "Vault needs the USB key driver and a saved PIN")
 		return true
 	}
-	if s.mode != next || !connected && next != "charge" {
+	// selectMode stops serial I/O and releases the read-only RAM disk
+	// before handing the controller to HID. Never race a second rebind.
+	if s.mode != next {
+		s.publish("mode-error", "")
+		s.publish("switching", next)
+		defer os.Remove(s.run + "switching")
 		if err := s.selectMode(next, now); err != nil {
+			if s.mode != "" {
+				s.publish("mode-error", "USB mode unchanged: "+err.Error())
+				return true
+			}
 			s.passive(now, "USB mode failed: "+err.Error())
 			return true
 		}
@@ -128,9 +146,14 @@ func (s *usbSession) tick(now time.Time) {
 		}
 		return
 	}
+	// Honor a queued local choice before a disconnect timer can invalidate
+	// it. In particular a PC -> Charge -> Vault sequence needs no host ACK.
+	if s.request(now) {
+		return
+	}
 	if s.profile != "" {
 		// The selected HID driver owns the UDC. android0 is absent by design.
-		if !s.request(now, true) && s.mode == "vault" && field(s.run+"vault-ready") != "1" {
+		if s.mode == "vault" && field(s.run+"vault-ready") != "1" {
 			s.passive(now, "")
 		}
 		return
@@ -140,7 +163,7 @@ func (s *usbSession) tick(now time.Time) {
 	connected := enabled == "1" && (state == "CONFIGURED" || state == "SUSPENDED")
 	if s.mode != "charge" && !connected {
 		s.debug(false)
-		if s.seen {
+		if s.seen && state == "DISCONNECTED" {
 			if s.lost.IsZero() {
 				s.lost = now
 			} else if now.Sub(s.lost) >= 3*time.Second {
@@ -151,10 +174,9 @@ func (s *usbSession) tick(now time.Time) {
 				}
 				return
 			}
+		} else {
+			s.lost = time.Time{}
 		}
-	}
-	if s.request(now, connected) {
-		return
 	}
 	if s.mode == "charge" {
 		if enabled == "1" {

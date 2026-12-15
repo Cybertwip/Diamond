@@ -20,6 +20,7 @@ pub struct UsbUi {
     selected:Option<usize>,pressed:Option<Hit>,settings:bool,
     pad:Gamepad,last_poll:Option<Instant>,last_report:Option<Instant>,
     last_error:String,prompted:String,await_release:bool,confirm_card:bool,
+    vault_start:Option<Instant>,
 }
 fn atomic(path:&str,bytes:&[u8])->io::Result<()> {
     let tmp=format!("{path}.dashboard-{}",std::process::id());
@@ -34,7 +35,25 @@ fn standard_button(w:i32)->Rect{Rect{x:w-168,y:42,w:148,h:40}}
 impl UsbUi {
     pub fn new()->Self{Self{available:false,debug_available:false,pad_available:false,mode:"standard".into(),token:String::new(),selected:None,
         protocol:if super::J13 {GamepadProtocol::Hid} else {GamepadProtocol::default()},pressed:None,settings:false,pad:Gamepad::new(),last_poll:None,last_report:None,
-        last_error:String::new(),prompted:String::new(),await_release:true,confirm_card:false}}
+        last_error:String::new(),prompted:String::new(),await_release:true,confirm_card:false,vault_start:None}}
+    // Only an explicit launch should take over USB. The native app also
+    // runs in the background for enrollment and subsequent touch prompts.
+    pub fn open_vault(&mut self,now:Instant) {
+        if super::J13 {
+            self.vault_start=Some(now+Duration::from_secs(3));
+            self.last_poll=None;
+        }
+    }
+    fn take_vault_request(&mut self,now:Instant,ready:bool)->bool {
+        let Some(deadline)=self.vault_start else {return false;};
+        if now>=deadline {
+            self.vault_start=None;
+            return false;
+        }
+        if self.token.is_empty() || !ready {return false;}
+        self.vault_start=None;
+        true
+    }
     pub fn active(&self)->bool{self.selected.is_some()||self.pad.visible}
     fn show_debug(&self)->bool{self.debug_available&&(self.settings||super::J13)}
     fn modes(&self)->&'static [UsbMode] {
@@ -54,11 +73,15 @@ impl UsbUi {
         let charger=sysfs.join("class/power_supply/pm8916-usb");
         if (!super::J13 && !bounded_text(charger.join("present"),16).or_else(|_|bounded_text(charger.join("online"),16)).is_ok_and(|s|s=="1"))
             || !super::usb_state(sysfs).is_ok_and(|s|s.eq_ignore_ascii_case("configured")||s.eq_ignore_ascii_case("suspended")) {return false;}
+        self.offer_prompt()
+    }
+    fn offer_prompt(&mut self)->bool {
+        if self.token.is_empty()||self.token==self.prompted||self.mode!="standard" {return false;}
         self.prompted.clone_from(&self.token);
         self.open();
         true
     }
-    pub fn poll(&mut self,now:Instant,can_open:bool)->Change {
+    pub fn poll(&mut self,now:Instant,can_open:bool,host_state:&str)->Change {
         let mut change=Change{changed:false,notice:None};
         if self.last_poll.is_some_and(|last|now.duration_since(last)<Duration::from_millis(200)){return change;}
         self.last_poll=Some(now);
@@ -91,7 +114,21 @@ impl UsbUi {
             change.changed=true;
             if was_connected {change.notice=Some(view::usb_label(&self.mode).into());}
         }
-        if can_open&&self.prompt_host(Path::new("/sys")){change.changed=true;}
+        if self.vault_start.is_some() {
+            let ready=bounded_text("/run/diamond-usb-vault-ready",16).is_ok_and(|v|v=="1")
+                && bounded_text("/run/diamond-usb-vault-available",16).is_ok_and(|v|v=="enabled");
+            if self.take_vault_request(now,ready) {
+                if let Err(error)=self.request("vault"){change.notice=Some(error.to_string());}
+                change.changed=true;
+            }
+        }else if can_open {
+            // The J13 gadget can be unregistered during a profile change.
+            // Only the background status reader should enter its sysfs locks.
+            change.changed |= if super::J13 {
+                (host_state.eq_ignore_ascii_case("configured") || host_state.eq_ignore_ascii_case("suspended"))
+                    && self.offer_prompt()
+            } else {self.prompt_host(Path::new("/sys"))};
+        }
         let error=bounded_text(ERROR,512).unwrap_or_default();
         if error!=self.last_error {
             self.last_error=error;
@@ -115,6 +152,7 @@ impl UsbUi {
         None
     }
     fn request(&mut self,mode:&str)->io::Result<()>{
+        self.vault_start=None;
         if self.token.is_empty()||!self.token.bytes().all(|b|b.is_ascii_digit()) {
             return Err(io::Error::new(io::ErrorKind::NotConnected,"USB cable is no longer connected"));
         }
@@ -205,6 +243,24 @@ impl UsbUi {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[cfg(feature="joinet-j13")]
+    #[test]
+    fn explicit_vault_launch_requests_one_handoff_after_enrollment() {
+        let now=Instant::now();
+        for mode in ["pc","debug","charge","standard","hid"] {
+            let mut ui=UsbUi::new();
+            ui.mode=mode.into();
+            assert!(!ui.take_vault_request(now,true));
+            ui.open_vault(now);
+            assert!(!ui.take_vault_request(now,true));
+            ui.token="123".into();
+            assert!(!ui.take_vault_request(now,false));
+            assert!(ui.take_vault_request(now,true));
+            assert!(!ui.take_vault_request(now,true));
+            ui.open_vault(now);
+            assert!(!ui.take_vault_request(now+Duration::from_secs(4),true));
+        }
+    }
     #[test]
     fn sharing_needs_confirmation_and_exit_restores_standard(){
         let mut ui=UsbUi::new();

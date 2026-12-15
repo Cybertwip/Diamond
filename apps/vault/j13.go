@@ -18,16 +18,16 @@ const modePath = "/run/diamond-usb-"
 
 func joinet() bool { return state("/run/diamond-j13-initramfs") == "joinet-j13" }
 
-// Mode changes belong to the board supervisor, even when initiated here.
-// Never change the gadget from under an open PC disk or paired debugger.
+// The dashboard requests the initial handoff. Start and Stop use the same
+// supervisor, which releases serial and read-only storage before loading HID.
 func j13Action() (string, string) {
-	if !joinet() || state(modePath+"vault-available") != "enabled" || state(modePath+"vault-ready") != "1" {
+	if !joinet() || state(modePath+"vault-available") != "enabled" || state(modePath+"vault-ready") != "1" || state(modePath+"switching") != "" {
 		return "", ""
 	}
 	switch state(modePath + "mode-state") {
 	case "vault":
 		return "standard", "Stop USB key"
-	case "standard", "charge":
+	case "standard", "charge", "debug", "pc", "hid":
 		return "vault", "Start USB key"
 	}
 	return "", ""

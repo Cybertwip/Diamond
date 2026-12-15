@@ -39,7 +39,7 @@ use calibration::{Calibration, Guide};
 use frame_clock::{FrameClock, POLL_INTERVAL};
 use touch_controls::{Rect, Keyboard, Key, Gamepad, Pointer};
 use std::{cell::RefCell, fs::{self, File, OpenOptions}, io::{self, Read, Write},
-    os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Stdio},
+    path::{Path, PathBuf}, process::{Command, Stdio},
     sync::mpsc, thread, time::{Duration, Instant}};
 
 const UI_REVISION: &str = "r22.3.53-shared-sd";
@@ -51,10 +51,10 @@ const TABLET: &str = if VIRTUAL { "Emulator" } else if GALAXY { "Galaxy" } else 
 const TOUCH_WAIT: &str = if VIRTUAL { "Waiting for virtio tablet" }
     else if GALAXY { "Waiting for direct evdev touch" }
     else if J13 { "Waiting for GSLX680 evdev" } else { "Waiting for Goodix evdev" };
-const STATE_DIR: &str = "/run/diamond-userdata/diamond";
+const STATE_DIR: &str = if J13 { "/mnt/private/.diamond-settings" } else { "/run/diamond-userdata/diamond" };
 const SETTINGS: &str = if VIRTUAL { "/run/diamond-userdata/diamond/virtual-ui.settings" }
                        else if GALAXY { "/run/diamond-userdata/diamond/galaxy-ui.settings" }
-                       else if J13 { "/run/diamond-userdata/diamond/j13-ui.settings" }
+                       else if J13 { "/mnt/private/.diamond-settings/j13-ui.settings" }
                        else { "/run/diamond-userdata/diamond/alcatel-ui.settings" };
 const FILE_ROOT: &str = "/storage/Device";
 const SD_CARD: &str = "/storage/SD";
@@ -307,18 +307,36 @@ fn storage_description(application:Option<&str>,preferences:Option<&str>)->Strin
         Some("emmc")=>"Application data: eMMC",Some("unavailable")=>"Application data unavailable",
         Some("ram")|None=>"Application data: temporary RAM",_=>"Application storage state unknown",
     };
-    let preferences=if preferences==Some("emmc"){ "eMMC preferences" }else{ "RAM preferences" };
+    let preferences=match preferences {
+        Some("actd") if J13=>"private internal preferences",
+        Some("unavailable") if J13=>"preferences unavailable",
+        Some("emmc")=>"eMMC preferences",_=>"RAM preferences",
+    };
     format!("{application}; {preferences}")
 }
 
-fn read_volume() -> Option<volume_control::Level> {
-    let data:serde_json::Value=serde_json::from_str(&bounded_text("/run/diamond-audio/status.json",4096).ok()?).ok()?;
+fn audio_state(data:&serde_json::Value) -> Option<(volume_control::Level, &'static str)> {
     if data["available"].as_bool()!=Some(true){return None;}
+    if J13 {
+        let gain=data["gain"].as_u64().filter(|v|*v<=volume_control::MAX_GAIN as u64)? as u32;
+        let output=match data["route"].as_str()? {
+            "speaker"=>"SPEAKER / TEST",
+            "headphones"=>"HEADPHONES / TEST",
+            "automatic"=>"AUTO / TEST",
+            _=>return None,
+        };
+        return Some((volume_control::Level{gain,muted:false},output));
+    }
     let levels=data["levels"].as_array()?;
     if levels.len()!=3{return None;}
     let mut gain=0;
     for level in levels {gain=gain.max(level.as_u64().filter(|v|*v<=124)? as u32);}
-    Some(volume_control::Level{gain:gain.min(volume_control::MAX_GAIN),muted:data["muted"].as_bool()?})
+    Some((volume_control::Level{gain:gain.min(volume_control::MAX_GAIN),muted:data["muted"].as_bool()?},"SYSTEM MANAGED"))
+}
+
+fn read_audio() -> Option<(volume_control::Level, &'static str)> {
+    let data=serde_json::from_str(&bounded_text("/run/diamond-audio/status.json",4096).ok()?).ok()?;
+    audio_state(&data)
 }
 
 #[derive(Clone)]
@@ -326,7 +344,7 @@ struct Status {
     kernel: String, battery: String, usb: String, uptime: String,
     #[cfg(feature = "joinet-j13")]
     hdmi: String,
-    brightness: Option<u32>, volume:Option<volume_control::Level>, backlight: String,
+    brightness: Option<u32>, volume:Option<volume_control::Level>, audio_output:&'static str, backlight: String,
     orientation:String,
     storage:String,
     active_calls:u32,
@@ -339,6 +357,7 @@ impl Status {
             #[cfg(feature = "joinet-j13")]
             hdmi: "Not probed in preview".into(),
             usb: "Not probed in preview".into(), uptime: "Not probed".into(),
+            audio_output:if J13 {"UNAVAILABLE"} else {"SYSTEM MANAGED"},
             brightness: None,volume:None, backlight: "Not probed in preview".into(),orientation:"Not probed in preview".into(),storage:"Not probed in preview".into(),active_calls:0,
             battery_meter:"BAT ?".into(),clock:"DATE/TIME ?".into(),radio:radio_status::Radio::default() }
     }
@@ -370,6 +389,7 @@ impl Status {
         }
         let uptime=attribute("/proc/uptime");
         let radio=radio_status::read(Path::new("/run/diamond-radio-status"),radio_status::uptime_ms(&uptime));
+        let audio=read_audio();
         Self {
             kernel: attribute("/proc/sys/kernel/osrelease"),
             #[cfg(feature = "joinet-j13")]
@@ -380,7 +400,8 @@ impl Status {
             usb: usb_state(Path::new("/sys")).unwrap_or_else(|_| "Unavailable".into()),
             uptime: uptime.split_whitespace().next().unwrap_or("Unavailable").to_owned(),
             brightness: light.as_ref().ok().map(|(current, maximum)| current * 100 / maximum),
-            volume: read_volume(),
+            volume: audio.map(|v|v.0),
+            audio_output:audio.map(|v|v.1).unwrap_or(if J13 {"UNAVAILABLE"} else {"SYSTEM MANAGED"}),
             backlight: light.map(|(current, maximum)| format!("{current} / {maximum}"))
                 .unwrap_or_else(|e| format!("Unavailable: {e}")),
             orientation:String::new(),
@@ -412,7 +433,7 @@ impl Assets {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
-    Brightness(i32), SetBrightness(u32), SetVolume(u32), Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, LockScreen,
+    Brightness(i32), SetBrightness(u32), SetVolume(u32), AudioTest, Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, LockScreen,
     MediaFilter(Category), File(usize), Extract(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppMenu,AppSwitcher,ParkApp,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
@@ -514,6 +535,8 @@ struct App {
     display: String,
     touch: String,
     volume: volume_control::Control,
+    saved_gain: Option<u32>,
+    saved_brightness: Option<u32>,
     notice: String,
     notice_until: Instant,
     notice_started: Instant,
@@ -571,7 +594,7 @@ impl App {
         self.phone_capable || !matches!(id, "alice" | "phone")
     }
     fn new(preview: bool, rotation: Rotation) -> Self {
-        Self { vault:super::native_panel::Panel::default(), usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
+        Self { saved_gain:None, saved_brightness:None, vault:super::native_panel::Panel::default(), usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,settings_touch_active:false,touch_setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { TOUCH_WAIT.into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
@@ -633,8 +656,12 @@ impl App {
             2=>self.open_files(FileKind::Storage),
             3=>{self.setting_selected=0;self.settings_scroll=0;self.settings_touch_active=false;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),7=>self.launch("android",None,width,height),8=>self.launch("box86",None,width,height),9=>self.launch("camera",None,width,height),
             10=>self.launch("neogeo",None,width,height),11=>self.launch("books",None,width,height),
-            12=>if self.preview || VIRTUAL || GALAXY || !self.vault.open(width,height) {
+            12=>if J13 && !self.preview && attribute("/run/diamond-j13-vault-storage")!="actd" {
+                self.notice("Vault needs private internal storage.");
+            } else if self.preview || VIRTUAL || GALAXY || !self.vault.open(width,height) {
                 self.notice("Vault needs the Diamond apps image.");
+            } else if J13 {
+                self.usb.open_vault(Instant::now());
             },
             _=>{},
         }
@@ -836,7 +863,7 @@ impl App {
         if self.page==Page::Calibration{return None;}
         match event {
             Touch::Down(x,y) if y>=height-touch_policy::EDGE ||
-                (x<touch_policy::EDGE && y>=TITLE_HEIGHT && (self.page!=Page::Home || self.app_menu)) => {
+                (x<touch_policy::EDGE && (self.vault.active() || y>=TITLE_HEIGHT && (self.page!=Page::Home || self.app_menu))) => {
                 let edge=if y>=height-touch_policy::EDGE{Edge::Bottom}else{Edge::Left};
                 self.cancel_gestures();self.edge_gesture=Some((edge,(x,y)));
                 let commands=self.pointer.touch(Touch::Cancel,Instant::now()); self.send(commands);
@@ -847,6 +874,7 @@ impl App {
             Touch::Up(x,y) if self.edge_gesture.is_some()=>{
                 let (edge,start)=self.edge_gesture.take().unwrap();
                 let action=match edge {
+                    Edge::Bottom if self.vault.active() && touch_policy::swipe_up(start,(x,y),height)=>Some(Action::GestureBack),
                     Edge::Bottom if touch_policy::swipe_up(start,(x,y),height)=>Some(
                         if !self.app_menu&&matches!(self.page,Page::Home|Page::Application(_)|Page::Recent) {Action::AppSwitcher}
                         else {Action::AppMenu}),
@@ -1049,19 +1077,38 @@ impl App {
     }
 }
 
-fn save_preferences(app: &App) -> io::Result<()> {
-    // The boot storage service owns this path's RAM/eMMC mapping. The UI never
-    // mounts a partition or chooses a storage device itself.
-    fs::create_dir_all(STATE_DIR)?;
-    let temp = format!("{SETTINGS}.new");
-    let mut file = OpenOptions::new().write(true).create(true).truncate(true).open(&temp)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    file.write_all(preferences_text(app).as_bytes())?;
+fn preferences_ready() -> bool {
+    !J13 || bounded_text("/run/diamond-preferences-ready",16).is_ok_and(|v|v=="actd")
+}
+
+fn write_preferences(path:&Path,text:&str)->io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let temp=path.with_extension("settings.new");
+    // A previous shutdown may have interrupted the rename. Never truncate
+    // an existing link, even in a directory reserved for the dashboard.
+    match fs::remove_file(&temp) {
+        Ok(())=>{}, Err(e) if e.kind()==io::ErrorKind::NotFound=>{}, Err(e)=>return Err(e),
+    }
+    let mut file=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp)?;
+    file.write_all(text.as_bytes())?;
     drop(file);
-    fs::rename(temp, SETTINGS)
+    fs::rename(&temp,path)
+}
+
+fn save_preferences(app: &App) -> io::Result<()> {
+    // The boot helper creates and checks the J13 directory on internal actd.
+    if !preferences_ready(){return Err(io::Error::other("internal settings unavailable"));}
+    if !J13 {fs::create_dir_all(STATE_DIR)?;}
+    write_preferences(Path::new(SETTINGS),&preferences_text(app))
 }
 
 fn load_preferences(app: &mut App) {
+    if !preferences_ready(){return;}
+    if J13 {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(info)=fs::symlink_metadata(SETTINGS) else{return;};
+        if !info.is_file()||info.uid()!=0||info.nlink()!=1||info.mode()&0o077!=0{return;}
+    }
     let Ok(text) = bounded_text(SETTINGS, 512) else { return; };
     if text.lines().filter_map(|line|line.strip_prefix("touch_calibration=")).any(|value|Calibration::parse(value).is_none()){eprintln!("Diamond: earlier touch calibration ignored after the stock GT967 mounting correction; repeat the five crosses once");}
     apply_preferences(app,&text);
@@ -1071,11 +1118,23 @@ fn preferences_text(app:&App)->String {
     let mut text=format!("theme={}\nrotation={}\nauto_rotate={}\nshow_hidden={}\nlanguage={}\n",if app.light{"light"}else{"dark"},app.rotation.degrees(),if app.auto_rotate{"on"}else{"off"},app.show_hidden,super::localization::current());
     text.push_str(&format!("notifications={}\ngamepad_protocol={}\n",app.alerts.mode().value(),app.usb.protocol.wire()));
     if app.calibrated{text.push_str(&format!("touch_calibration={}\n",app.calibration.encode()));}
+    if J13 {
+        if let Some(gain)=app.saved_gain {text.push_str(&format!("volume={gain}\n"));}
+        if let Some(level)=app.saved_brightness {text.push_str(&format!("brightness={level}\n"));}
+    }
     text
 }
 
 fn apply_preferences(app:&mut App,text:&str) {
     for line in text.lines() {
+        if J13 {
+            if let Some(value)=line.strip_prefix("volume=") {
+                app.saved_gain=value.parse().ok().filter(|&n|n<=volume_control::MAX_GAIN);
+            }
+            if let Some(value)=line.strip_prefix("brightness=") {
+                app.saved_brightness=value.parse().ok().filter(|n|(5..=100).contains(n));
+            }
+        }
         if let Some(value)=line.strip_prefix("gamepad_protocol="){if !J13 {app.usb.protocol=view::GamepadProtocol::parse(value);}}
         if let Some(mode)=line.strip_prefix("notifications=").and_then(phone_notifications::Mode::parse){app.alerts=phone_notifications::Overlay::new(mode);}
         if line == "theme=light" { app.light = true; }
@@ -1168,7 +1227,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
     view::settings_rows(|setting| match setting {
         S::Volume => view::settings_percent(app.volume.displayed(app.status.volume,Instant::now()).map(|v|v.percent())),
         S::HiddenItems => if app.show_hidden {"ON"}else{"OFF"}.into(),
-        S::AudioOutput => "SYSTEM MANAGED".into(),
+        S::AudioOutput => app.status.audio_output.into(),
         S::Brightness => view::settings_percent(app.status.brightness),
         S::Input => "TOUCH / CALIBRATION".into(),
         S::Usb => if app.usb.available {view::usb_label(&app.usb.mode).into()}else{"CONNECT USB".into()},
@@ -1192,6 +1251,7 @@ fn setting_action(setting:view::Setting,change:i32)->Option<Action> {
     Some(match setting {
         S::Volume=>Action::Volume(if change<0{"down"}else{"up"}),
         S::HiddenItems=>Action::ToggleHidden,
+        S::AudioOutput if J13=>Action::AudioTest,
         S::AudioOutput=>Action::Info("Audio output is selected by the system audio route."),
         S::Brightness=>Action::Brightness(if change<0{-5}else{5}),
         S::Input=>Action::TouchSettings,
@@ -1737,7 +1797,7 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Work { Brightness(u32), Target(&'static str), Volume(u32), Clock([u8;12]) }
+enum Work { Brightness(u32), Target(&'static str), Volume(u32), AudioTest, Clock([u8;12]) }
 
 fn action_worker() -> (mpsc::Sender<Work>,mpsc::Sender<Work>,mpsc::Receiver<(Work,Result<String,String>)>) {
     let (send,work)=mpsc::channel();let (volume_send,volume_work)=mpsc::channel();let (done,receive)=mpsc::channel();
@@ -1748,17 +1808,23 @@ fn action_worker() -> (mpsc::Sender<Work>,mpsc::Sender<Work>,mpsc::Receiver<(Wor
         let result=match action {
             Work::Brightness(value)=>set_brightness(value).map(|_|format!("Brightness set to {value}%")).map_err(|error|error.to_string()),
             Work::Volume(gain)=>{
-                // The absolute setter retains the original root-only card and
-                // 0 dB validation. The dashboard never waits on this process.
+                // The J13 uses an absolute software level on the Actions
+                // playback service. Pixi retains its ALSA mixer and 0 dB limit.
+                let (helper,verb)=if J13 {(TARGET_HELPER,"volume-set")}else{("/sbin/diamond-volume","set")};
                 if gain>volume_control::MAX_GAIN {Err("Invalid volume target".into())}
-                else{match Command::new("/sbin/diamond-volume").arg("set").arg(gain.to_string()).stdin(Stdio::null()).output(){
+                else{match Command::new(helper).arg(verb).arg(gain.to_string()).stdin(Stdio::null()).output(){
                     Ok(output) if output.status.success()=>{
-                        if read_volume()==Some(volume_control::Level{gain,muted:false}){Ok(String::new())}
+                        if read_audio().map(|v|v.0)==Some(volume_control::Level{gain,muted:false}){Ok(String::new())}
                         else{Err("Volume readback does not match requested gain".into())}
                     },
                     Ok(output)=>Err(format!("Volume helper exited {}",output.status)),
                     Err(error)=>Err(format!("Volume control unavailable: {error}")),
                 }}
+            },
+            Work::AudioTest=>match Command::new(TARGET_HELPER).arg("audio-test").stdin(Stdio::null()).output(){
+                Ok(out) if out.status.success()=>Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
+                Ok(out)=>Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
+                Err(error)=>Err(format!("Audio test unavailable: {error}")),
             },
             Work::Clock(digits)=>{
                 // ASCII digits are validated by dispatch; the target helper
@@ -1844,7 +1910,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             }
             return dispatch(app,Action::Back,width,height,work);
         },
-        Action::ToggleNotifications=>{app.alerts.toggle_mode();save_preferences(app)?;},
+        Action::ToggleNotifications=>{app.alerts.toggle_mode();if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Notifications kept in memory: {error}"));}}},
         Action::Select(index)=>{if app.page==Page::Home&&app.tiles().contains(&index){app.selected=index;}},
         Action::Activate(index)=>{if app.page==Page::Home&&app.tiles().contains(&index){app.selected=index;app.activate(width,height);}},
         Action::Open if app.app_menu=>return dispatch(app,Action::AppMenu,width,height,work),
@@ -1920,6 +1986,12 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
                 app.usb.open_settings();
             }else if J13 {app.notice("USB driver is starting.");}
             else{app.notice("Connect a USB host to select a mode.");}
+        },
+        Action::AudioTest=>{
+            if J13 && !app.preview && app.page==Page::Settings {
+                work.send(Work::AudioTest).map_err(|_|io::Error::other("audio worker stopped"))?;
+                app.busy=true;
+            }
         },
         Action::Info(text)=>app.notice(text),
         Action::LockScreen=>app.lock_screen(w,h),
@@ -2145,6 +2217,13 @@ fn run_live(options: Options) -> io::Result<()> {
     let show_update=|app:&App| app.page==Page::Home && !app.alerts.visible() && !app.screen_lock.captures_input()
         && !app.usb.active() && !app.debug_usb.active() && !app.busy && !app.app_menu;
     let mut app=App::new(false,DEFAULT_ROTATION);load_preferences(&mut app);
+    // The J13 mount check finishes before the dashboard starts. A missing
+    // mount must not send the background Vault service into PIN setup.
+    let vault_storage=!J13||attribute("/run/diamond-j13-vault-storage")=="actd";
+    if let Some(level)=app.saved_brightness {
+        if let Err(error)=set_brightness(level){eprintln!("Diamond: restoring brightness: {error}");}
+    }
+    let mut restore_gain=app.saved_gain;
     // Use the absolute axis ranges reported by the direct touchscreen or virtio tablet.
     if VIRTUAL || GALAXY { app.calibrated=true; app.auto_rotate=false; }
     if VIRTUAL {
@@ -2357,6 +2436,11 @@ fn run_live(options: Options) -> io::Result<()> {
             gpu_pending=Some((rotation,rx));
         }
         while let Ok(mut status)=status_rx.try_recv(){
+            if let Some(level)=status.volume {
+                if let Some(gain)=restore_gain.take().filter(|&gain|gain!=level.gain) {
+                    let _=volume_work.send(Work::Volume(gain));
+                }
+            }
             frame_clock.invalidate();status.orientation=app.status.orientation.clone();
             if dim_attempted {
                 status.brightness=app.status.brightness;
@@ -2370,7 +2454,8 @@ fn run_live(options: Options) -> io::Result<()> {
             app.status=status;
         }
         let usb_before=app.usb.active();
-        let use_vault=!VIRTUAL && !GALAXY && app.page!=Page::Calibration && app.session.is_none() && app.power_transition.is_none();
+        let use_vault=!VIRTUAL && !GALAXY && app.page!=Page::Calibration && app.session.is_none() && app.power_transition.is_none()
+            && (!J13 || vault_storage);
         let before=app.vault.interaction();
         if use_vault && app.vault.poll(screen.width,screen.height) {
             if before!=app.vault.interaction() {
@@ -2381,7 +2466,7 @@ fn run_live(options: Options) -> io::Result<()> {
         }
         let vault_visible=use_vault && app.vault.active();
         let can_open=!vault_visible && app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input()&&!app.debug_usb.active();
-        let usb_change=app.usb.poll(polled,can_open);
+        let usb_change=app.usb.poll(polled,can_open,&app.status.usb);
         if usb_change.changed {
             if app.usb.active()&&!usb_before {
                 app.release_input(screen.width as i32,screen.height as i32);
@@ -2430,6 +2515,18 @@ fn run_live(options: Options) -> io::Result<()> {
             }else{app.orientation_stability.reset();}
         }
         while let Ok((kind,result))=result.try_recv(){
+            // Persist successful user changes only. Polling, lock-screen
+            // dimming and failed mixer operations never overwrite them.
+            if J13 && result.is_ok() {
+                let changed=match kind {
+                    Work::Brightness(value)=>app.saved_brightness.replace(value)!=Some(value),
+                    Work::Volume(gain)=>app.saved_gain.replace(gain)!=Some(gain),
+                    _=>false,
+                };
+                if changed {
+                    if let Err(error)=save_preferences(&app){eprintln!("Diamond: saving levels: {error}");}
+                }
+            }
             if let Work::Volume(gain)=kind {
                 frame_clock.invalidate();
                 let success=result.is_ok();
@@ -2521,13 +2618,17 @@ fn run_live(options: Options) -> io::Result<()> {
             if vault_visible && !app.screen_lock.captures_input() && !matches!(event,Event::Power(_)) {
                 if let Event::Touch(touch)=event {
                     app.screen_lock.activity(Instant::now());
-                    match touch {
+                    if let Some(action)=app.edge_touch(if accept_actions {touch} else {Touch::Cancel},screen.width as i32,screen.height as i32) {
+                        if matches!(action,Some(Action::GestureBack)) {app.vault.back();}
+                    } else {match touch {
                         Touch::Down(x,y) if accept_actions=>app.vault.touch(true,x,y),
                         Touch::Up(x,y) if accept_actions=>app.vault.touch(false,x,y),
                         Touch::Move(..) if accept_actions=>{},
                         _=>app.vault.touch(true,-1,-1),
-                    }
+                    }}
                     frame_clock.invalidate();
+                } else if matches!(event,Event::Key(1|158|0x131)) && accept_actions {
+                    app.vault.back();
                 }
                 continue;
             }
@@ -2744,7 +2845,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 },
             }
         }
-        let animated=framebuffer.turning()||!app.screen_lock.captures_input()
+        let animated=framebuffer.turning()||!vault_visible&&!app.screen_lock.captures_input()
             &&(app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some());
         let can_present=screen.retiring.is_none()&&!screen.gpu_scanout_unconfirmed&&app.rotation==framebuffer.rotation
             &&!screen.gpu.as_ref().is_some_and(|gpu|!gpu.can_prepare_alcatel());
@@ -2759,9 +2860,17 @@ fn run_live(options: Options) -> io::Result<()> {
                     transition.submitted_after=Some(frame_clock.completed_frames().saturating_add(earlier));
                 }
             }
-            render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
-            if vault_visible && !app.screen_lock.captures_input() {app.vault.draw(&mut screen);}
-            else if updates.visible() && show_update(&app) {updates.draw(&mut screen);}
+            if vault_visible && app.screen_lock.view()==screen_lock::View::Awake && app.power_transition.is_none() {
+                // The native panel is opaque. Rendering the entire animated
+                // carousel behind it can starve touch handling on the J13.
+                app.hits.clear();
+                screen.light=false;
+                if let Some(gpu)=&mut screen.gpu {gpu.begin_alcatel_frame();}
+                app.vault.draw(&mut screen);
+            } else {
+                render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
+                if updates.visible() && show_update(&app) {updates.draw(&mut screen);}
+            }
             perf_samples+=1;
             perf_render+=render_started.elapsed().as_secs_f64()*1000.;
             perf_bytes+=screen.gpu.as_ref().map_or(0,|gpu|gpu.vertices.len() as u64);
@@ -2809,6 +2918,26 @@ mod tests {
         assert!(accepted(true,true,Rotation::R270,false,false));
     }
     use super::*;
+    #[test]
+    fn board_audio_status_and_test_action_match_the_selected_backend() {
+        use serde_json::json;
+        let pixi=json!({"available":true,"levels":[3,15,25],"muted":false});
+        let j13=json!({"available":true,"route":"speaker","gain":42});
+        let action=setting_action(view::Setting::AudioOutput,1);
+        if J13 {
+            assert_eq!(audio_state(&j13),Some((volume_control::Level{gain:42,muted:false},"SPEAKER / TEST")));
+            assert_eq!(audio_state(&json!({"available":true,"route":"headphones","gain":0})).unwrap().1,"HEADPHONES / TEST");
+            assert!(audio_state(&json!({"available":true,"route":"speaker","gain":85})).is_none());
+            assert!(audio_state(&pixi).is_none());
+            assert_eq!(action,Some(Action::AudioTest));
+        } else {
+            assert_eq!(audio_state(&pixi).unwrap().0.gain,25);
+            assert!(audio_state(&j13).is_none());
+            assert!(matches!(action,Some(Action::Info(_))));
+        }
+        assert!(audio_state(&json!({"available":false,"gain":42,"route":"speaker"})).is_none());
+    }
+
     #[test]
     fn calibration_is_reachable_without_correct_touch_and_settings_roundtrip_it() {
         let mut app=App::new(true,Rotation::R90);
@@ -2894,6 +3023,30 @@ mod tests {
         }
     }
     impl Drop for SysfsFixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    #[cfg(feature="joinet-j13")]
+    #[test]
+    fn j13_private_settings_survive_restart_without_removable_media() {
+        use std::os::unix::fs::{symlink,MetadataExt};
+        assert_eq!(Path::new(SETTINGS).parent(),Some(Path::new("/mnt/private/.diamond-settings")));
+        let fixture=SysfsFixture::new();
+        let file=fixture.0.join("j13-ui.settings");
+        let other=fixture.0.join("unrelated");
+        fs::write(&other,"untouched").unwrap();
+        symlink(&other,file.with_extension("settings.new")).unwrap();
+        let mut app=App::new(true,Rotation::R180);
+        app.light=true; app.saved_gain=Some(17);app.saved_brightness=Some(64);
+        write_preferences(&file,&preferences_text(&app)).unwrap();
+        assert_eq!(fs::read_to_string(other).unwrap(),"untouched");
+        assert_eq!(file.metadata().unwrap().mode()&0o777,0o600);
+        let mut restored=App::new(true,Rotation::R0);
+        apply_preferences(&mut restored,&bounded_text(file,512).unwrap());
+        assert!(restored.light);
+        assert_eq!(restored.saved_gain,Some(17));
+        assert_eq!(restored.saved_brightness,Some(64));
+        apply_preferences(&mut restored,"volume=999\nbrightness=0\n");
+        assert_eq!(restored.saved_gain,None);
+        assert_eq!(restored.saved_brightness,None);
+    }
     #[cfg(feature = "joinet-j13")]
     #[test]
     fn j13_sysfs_does_not_need_a_device_tree_or_a_modem() {

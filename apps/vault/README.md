@@ -16,12 +16,16 @@ Complete language and date selection on the J36 or touch calibration on
 a tablet. Enter a local 6–12 digit PIN twice. Use the directional pad and
 A on the J36. B erases a digit during setup or cancels a site request.
 On tablets, tap the keypad. Open the green lock tile to return to Vault.
+Swipe right from the left edge or up from the bottom to leave the status
+screen. During a site request, the same gesture cancels the request.
 
 Connect a data cable. On J36 and Pixi, leave USB in Standard mode to offer
 Vault automatically after PIN enrollment. Other USB modes take priority.
-On J13, exit PC or Debug mode and choose **Start USB key** in Vault.
-**Stop USB key** returns to Standard. The experimental J13 driver is only
-loaded on request. USB signing requires persistent storage on all boards.
+On J13, open Vault after enrollment. Diamond automatically releases the
+read-only PC disk or Debug connection and starts the USB key. This works
+from Charge Only too. Keep the cable connected. Leaving the screen keeps
+the key available for prompts. **Stop USB key** returns to Standard.
+USB signing requires persistent storage on all boards.
 
 Use a trusted browser to register a security key. Keep the dashboard
 awake and in front. Check the full site ID and operation before entering
@@ -34,7 +38,7 @@ decline unexpected requests even if the name looks familiar.
 | --- | --- |
 | J36 Ultra | Uses the existing ext4 settings mount and the MediaTek peripheral controller. Expanded layouts with volatile preferences get a session PIN only. |
 | Alcatel Pixi 7 | Uses the verified ext4 userdata/Diamond/system mount and mainline ChipIdea controller. RAM fallback gets a session PIN only. |
-| Joinet J13 | Uses the private Vault directory on the verified ext4 actd mount. An unavailable mount allows only a session PIN. The [GS702C transport](../../device/joinet-j13/KERNEL_PORT.md#usb-modes-and-hardware-checks) needs physical verification. |
+| Joinet J13 | Uses the private Vault directory on the verified internal ext4 `actd` mount. If the mount fails, Vault stays unavailable and preserves the existing enrollment. The [GS702C transport](../../device/joinet-j13/KERNEL_PORT.md#usb-modes-and-hardware-checks) needs physical verification. |
 
 ## Implementation and limits
 

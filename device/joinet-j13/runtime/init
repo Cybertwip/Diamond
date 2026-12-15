@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-# The stock Actions kernel owns the panel, PMIC and buses. Only Vault persists its state on actd.
+# The stock Actions kernel owns the panel, PMIC and buses.
 [ "$$" -eq 1 ] || exit 1
 export PATH=/sbin:/bin:/opt/diamond/bin HOME=/run
 umask 077
@@ -20,7 +20,7 @@ if [ -w /proc/sys/kernel/hotplug ]; then echo /bin/mdev > /proc/sys/kernel/hotpl
 mdev -s
 mount -t tmpfs -o mode=0755,size=32m tmpfs /run || park runtime
 mount -t tmpfs -o mode=1777,size=16m tmpfs /tmp || park temporary
-mkdir -p /run/diagnostics /run/diamond-userdata/diamond /run/Device
+mkdir -p /run/diagnostics /run/Device
 if [ -f /etc/j13-modules ]; then
     # Extract into the RAM root before any storage mounts or service launches.
     /bin/busybox tar -xzf /etc/j13-programs.tar.gz -C /opt/diamond/bin || park programs
@@ -42,6 +42,16 @@ if [ -f /etc/j13-modules ]; then
 
 fi
 echo joinet-j13 > /run/diamond-j13-initramfs
+if [ -f /etc/j13-modules ]; then
+    # The Actions BSP exposes a private playback device. Keep the
+    # dashboard and the app mount independent of codec and jack readiness.
+    (
+        while :; do
+            /sbin/diamond-target watch-audio
+            sleep 3
+        done
+    ) > /run/diagnostics/audio.log 2>&1 &
+fi
 if [ -f /etc/j13-usb-modules ]; then
     (
         while read -r module; do
@@ -64,7 +74,8 @@ if [ -f /etc/j13-usb-modules ]; then
     ) > /run/diagnostics/usb.log 2>&1 &
 fi
 echo ram > /run/diamond-storage-kind
-echo ram > /run/diamond-preferences-ready
+# Do not let the apps image enroll a temporary PIN if internal storage fails.
+echo unavailable > /run/diamond-preferences-ready
 # The dashboard presents directly to act_fb. No separate DRM boot presenter.
 echo not-started > /run/diamond-splash-release
 
@@ -112,8 +123,10 @@ prepare_storage() {
     fi
 }
 if [ -f /etc/j13-storage-modules ] && prepare_storage; then
+    # Board settings are independent of the optional app image. The helper
+    # publishes readiness only after verifying the private actd mount.
+    /sbin/diamond-target mount-vault > /run/diagnostics/storage.log 2>&1 || echo 'J13 private storage unavailable'
     if [ -f /etc/j13-apps ]; then
-        /sbin/diamond-target mount-vault > /run/diagnostics/storage.log 2>&1 || echo 'J13 Vault storage unavailable'
         mkdir -p /run/diamond-data/media
         echo mounting > /run/diamond-apps-state
         (

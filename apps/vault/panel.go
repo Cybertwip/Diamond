@@ -29,7 +29,7 @@ const (
 
 type panel struct {
 	width, height           int
-	pad                     bool
+	pad, swipe              bool
 	page                    page
 	epoch                   uint64
 	session, opened         bool
@@ -105,7 +105,7 @@ func (p *panel) hit(x, y int) int {
 			}
 		}
 	}
-	if p.button(12).contains(x, y) {
+	if (!p.swipe || p.page == verify || p.page == confirm) && p.button(12).contains(x, y) {
 		return 12
 	}
 	return -1
@@ -186,6 +186,11 @@ func (p *panel) press(i int, now time.Time) []byte {
 }
 
 func (p *panel) input(line string, now time.Time) []byte {
+	if line == "NAV swipe" && !p.pad {
+		p.swipe = true
+		p.down = -1
+		return nil
+	}
 	if line == "OPEN" {
 		p.opened = true
 		if p.page == hidden {
@@ -203,11 +208,18 @@ func (p *panel) input(line string, now time.Time) []byte {
 		}
 		return nil
 	}
-	if len(args) < 3 || p.page == hidden || p.page == waiting {
+	if len(args) < 2 || p.page == hidden || p.page == waiting {
 		return nil
 	}
 	id, err := strconv.ParseUint(args[1], 10, 64)
 	if err != nil || id != p.epoch {
+		return nil
+	}
+	if p.swipe && len(args) == 2 && args[0] == "BACK" {
+		p.down = -1
+		return p.press(12, now)
+	}
+	if len(args) < 3 {
 		return nil
 	}
 	x, err := strconv.Atoi(args[2])
@@ -266,19 +278,22 @@ func usbStatus() string {
 		if state(modePath+"vault-available") != "enabled" {
 			return "USB security key needs the J13 HID driver"
 		}
+		if state(modePath+"switching") != "" {
+			return "Switching USB mode"
+		}
 		switch state(modePath + "mode-state") {
 		case "vault":
 			if j13Epoch(j13Root) != 0 {
 				return "Security key connected over USB"
 			}
 			return "Waiting for a USB host"
-		case "standard", "charge":
+		case "standard", "charge", "pc", "debug", "hid":
 			if state(modePath+"mode-error") != "" {
 				return "USB key unavailable. Check USB mode."
 			}
 			return "USB security key is off"
 		default:
-			return "Exit PC or Debug mode to start Vault"
+			return "Waiting for the USB key driver"
 		}
 	} else if udc := state(gadget + "/UDC"); udc != "" {
 		if state("/sys/class/udc/"+udc+"/state") == "configured" {
@@ -353,7 +368,9 @@ func (p *panel) frame() string {
 		if p.hint != "" {
 			center(p.height/2+80, 1, "90b8af", p.hint)
 		}
-		button(12, "Back", false)
+		if !p.swipe {
+			button(12, "Back", false)
+		}
 	case create, repeat, verify, confirm:
 		if p.site != "" {
 			// Display every byte of the validated ASCII site, including long IDs.

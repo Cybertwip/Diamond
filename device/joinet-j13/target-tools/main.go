@@ -18,9 +18,12 @@ func field(path string) string {
 	return strings.TrimSpace(strings.ReplaceAll(string(b), "\x00", " "))
 }
 func run(args []string, out, errOut io.Writer) int {
-	if len(args) == 0 || (args[0] == "clock-set" && len(args) != 2) ||
-		(args[0] != "clock-set" && len(args) != 1) {
-		fmt.Fprintln(errOut, "Usage: diamond-target status | battery | drivers | watch-radio | watch-usb | watch-wifi | mount-vault | watch-touch | mount-apps | clock-set RFC3339 | poweroff | reboot | brom | adfu")
+	arity := 1
+	if len(args) > 0 && (args[0] == "clock-set" || args[0] == "volume-set") {
+		arity = 2
+	}
+	if len(args) != arity {
+		fmt.Fprintln(errOut, "Usage: diamond-target status | battery | drivers | watch-audio | volume-set 0..84 | audio-test | watch-radio | watch-usb | watch-wifi | mount-vault | watch-touch | mount-apps | clock-set RFC3339 | poweroff | reboot | brom | adfu")
 		return 2
 	}
 	switch args[0] {
@@ -47,7 +50,7 @@ func run(args []string, out, errOut io.Writer) int {
 			return 1
 		}
 		return 0
-	case "watch-usb", "watch-wifi", "mount-vault", "watch-radio", "watch-touch", "mount-apps", "clock-set", "poweroff", "reboot":
+	case "watch-audio", "volume-set", "audio-test", "watch-usb", "watch-wifi", "mount-vault", "watch-radio", "watch-touch", "mount-apps", "clock-set", "poweroff", "reboot":
 		if err := initramfsCommand(args, out); err != nil {
 			fmt.Fprintln(errOut, err)
 			return 1

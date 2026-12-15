@@ -17,6 +17,57 @@ func enter(p *panel, digits string) {
 	}
 }
 
+func TestJ13VaultOnlyAcceptsPrivateInternalData(t *testing.T) {
+	for _, good := range []string{"/dev/actd", "/dev/block/actd"} {
+		if !j13PrivateMount(good + " /mnt/private ext4 rw,nosuid,nodev,noexec 0 0\n") {
+			t.Fatal(good)
+		}
+	}
+	for _, bad := range []string{"/dev/mmcblk1p1 /mnt/private ext4 rw", "/dev/actd /storage/Device ext4 rw",
+		"tmpfs /mnt/private tmpfs rw", "/dev/actd /mnt/private ext4 ro,noexec", "/dev/actb /mnt/private vfat rw"} {
+		if j13PrivateMount(bad) {
+			t.Fatal(bad)
+		}
+	}
+}
+
+func TestTabletGestureNavigation(t *testing.T) {
+	p := panel{width: 1024, height: 600}
+	now := time.Unix(123, 0)
+	p.input("NAV swipe", now)
+	back := func(id uint64) []byte { return p.input(fmt.Sprintf("BACK %d", id), now) }
+	p.notify("SETUP")
+	back(p.epoch)
+	if p.page != create {
+		t.Fatal("setup dismissed")
+	}
+	p.notify("READY")
+	p.input("OPEN", now)
+	if strings.Contains(p.frame(), "Back") || p.hit(512, 567) != -1 {
+		t.Fatal("Back button still active")
+	}
+	old := p.epoch
+	p.notify("ASK abcdef0123456789 SIGN localhost")
+	enter(&p, testPIN)
+	p.press(11, now)
+	if back(old) != nil || p.page != confirm {
+		t.Fatal("stale gesture affected a request")
+	}
+	if string(back(p.epoch)) != "CANCEL abcdef0123456789" || p.digits != [12]byte{} {
+		t.Fatal("back must cancel, never approve")
+	}
+	p.notify("READY")
+	back(p.epoch)
+	if p.frame() != "H\n" {
+		t.Fatal("failed to dismiss")
+	}
+	p.notify("ERROR")
+	back(p.epoch)
+	if p.frame() != "H\n" {
+		t.Fatal("error trapped the user")
+	}
+}
+
 func TestNativeSetupAndPresence(t *testing.T) {
 	p := panel{width: 640, height: 480}
 	p.notify("SETUP")

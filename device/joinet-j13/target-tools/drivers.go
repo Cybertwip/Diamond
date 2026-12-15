@@ -49,6 +49,8 @@ func driverReport(root fs.FS) map[string]any {
 		"battery":     batteryReport(root),
 		"audio_cards": attribute(root, "proc/asound/cards"),
 		"audio_pcm":   attribute(root, "proc/asound/pcm"),
+		"actsnd":      attribute(root, "sys/class/actsnd/actsnd/dev"),
+		"audio_route": audioReport(root),
 		"usb":         deviceBinding(root, "sys/bus/platform/devices/aotg_udc.0"),
 		"wifi":        wifiLink(root),
 	}

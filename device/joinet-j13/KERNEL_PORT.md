@@ -190,24 +190,28 @@ selected modules. The Android startup scripts are never executed.
 | Display | Load the Actions display engine, backlight, LCD and framebuffer in stock order. The observed act_fb mode is 1024 × 600, 32 bits per pixel, 4096 bytes per line and 1800 virtual lines. In this mode the CPU renderer swaps the reported red and blue channels because the blue Windows icon appeared yellow. Brightness uses act_pwm_backlight. |
 | Touch and keys | Use the native GSLX680 module on I²C 1, address 0x40. The captured evdev interface has ten slots and both axes span 0–2048. The driver owns the board XML transform. Diamond maps evdev to the active framebuffer and offers first-use calibration. Use the ATC260x keypad and on/off switch for hardware controls. |
 | Motion | The MC3230 reports X near +60 in normal landscape. The dashboard starts at 180° for positive X and flips to 0° for negative X after a stable half-second. Portrait and flat positions hold the current side. Use Landscape Side for manual control. |
-| Power and audio | Load ATC260x power, gauge, clock, codec, sound and headset modules. Report the kernel's measured battery capacity and available audio nodes. Stock Android exposed no ALSA cards, so no mixer gains are programmed. |
+| Power and audio | Load ATC260x power, gauge, clock, codec, sound and headset modules. Report the kernel's measured battery capacity. Route dashboard and app playback to the Actions driver. |
 | Camera and HDMI | Both stock camera detection nodes reported GC0309. Load the sensor with the stock dual-camera mask and the camera host. Track HDMI plug state separately from the video output nodes. Camera streaming and external display modes remain untested. |
 | PowerVR | Load the matching SGX540 1.12@2701748 modules and start the vendor firmware. The GLES2 worker draws to a pbuffer and copies completed frames to act_fb. Failures return the dashboard to CPU rendering. |
 | Wi-Fi | Use the captured SDIO ID `024c:b703`, RTL8703BS module and board map. Settings can scan, join WPA2 Personal (CCMP) or open networks, obtain IPv4 settings by DHCP and disconnect. Wi-Fi credentials stay in RAM. The Bluetooth module loads separately. Wireless association and Bluetooth pairing still need device tests. |
 
-Stock builds load the five captured NAND modules in stock order. With apps enabled, the helper
+Stock builds load the five captured NAND modules in stock order. The boot helper
 checks the board, device number and exact size of `actd` before mounting its
 existing ext4 filesystem writable at `/mnt/private` under a root-only parent.
-Vault stores its local PIN state in `.diamond-vault` with mode 0700. When the
-mount fails, the PIN screen indicates session-only storage. Diamond never
-formats this partition.
+The dashboard keeps calibration, language, display, volume and other preferences
+in `.diamond-settings/j13-ui.settings`. Vault keeps its PIN state and encrypted
+credentials in the existing `.diamond-vault/vault.bin`. These directories have
+mode 0700 and each file has mode 0600. Both directories are outside the media
+browser and PC disk. An SD card is unnecessary. If the mount fails, settings
+changes stay in memory and Vault stays unavailable. Diamond never formats
+this partition.
 
 The optional apps helper uses a read-only bind mount of the same filesystem
 or a separate read-only mount without journal replay when the private mount
 is unavailable. It checks the apps file size before mounting it read-only on loop0.
 The flash host compares the SHA-256 with the boot image pin and verifies
 readback. Boot skips the full scan. Missing or incompatible apps leave the embedded
-dashboard available. General dashboard preferences and app session data remain in RAM.
+dashboard available. Ordinary app session data remains in RAM.
 Check `/run/diagnostics/` for `modules.log`, `storage.log`, `apps.log`,
 `usb.log`, `wifi.log`, `powervr.log` and `drivers.json`.
 
@@ -218,6 +222,32 @@ Media, camera, games and streaming still need hardware validation. The
 last three depend on available input, camera and network devices. Android
 and Box86 require a writable ext4 SD volume, which the J13 does not yet
 mount. Modem functions remain disabled.
+
+### Speaker and wired headphones
+
+The Q88 kernel registers `/dev/actsnd` (14:0) through `atc260x_audio.ko`
+and `sndrv.ko`. The J13 boot service checks the kernel, sysfs class and
+character device before configuring analog output. It sends interleaved
+16-bit stereo at 44.1 kHz and leaves amplifier sequencing and analog
+gain to the stock driver. A change in `/sys/class/switch/h2w/state`
+reopens playback so the driver samples the jack again. Volume keys
+and the dashboard slider adjust digital attenuation. Boot starts at 50%.
+
+With an apps image mounted, J13 overlays the ALSA default output in RAM.
+The plug and file plugins convert application audio and send it through
+a bounded pipe. Apps receive no direct access to the codec. The dashboard
+test works independently of the apps image. This covers playback through
+the internal speaker and the wired jack. HDMI audio and recording are outside
+this implementation.
+
+To check hardware, select **Settings → Audio output** for a short chime.
+Repeat with headphones and check that the speaker goes quiet. Try a media
+file, change the volume and unplug the headphones during playback.
+The command `/sbin/diamond-target drivers` reports the device, route,
+gain and last service error. Check `/run/diagnostics/modules.log`,
+`/run/diagnostics/audio.log` and `/run/diagnostics/apps.log` for startup
+and routing failures. A successful write confirms driver acceptance only.
+Physical output on the J13 still needs verification.
 
 ### USB modes and hardware checks
 
@@ -232,16 +262,20 @@ disconnects and rebinds the gadget in software. Keep the cable connected.
   the tablet. The pairing lasts until reboot or explicit unpairing. The
   J13 bridge supports diagnostics only.
 * **PC Mode** requires a second tap. It presents a read-only 4 MiB FAT16
-  disk containing `STATUS.TXT`. The disk is generated in RAM. Eject it
-  before exiting PC Mode.
+  disk containing public hardware information in `STATUS.TXT`. The disk
+  is generated in RAM and the card slot remains empty. The supervisor
+  leaves the disk attached during slow host enumeration and bus resets.
 * **Charge Only** disables the USB gadget. Use Settings → USB → Exit Charge
   Mode to restore host detection.
 * **Gamepad** uses the touchscreen as an input-only USB HID controller.
   Tap **Exit Gamepad** to return to Standard. J13 has no GIP transport.
-* **Vault** uses a separate experimental HID driver. From Standard or
-  Charge Only, open the lock tile and choose **Start USB key** after PIN
-  setup. The supervisor switches from `g_android` to `j13_fido` on the
-  existing controller. **Stop USB key** restores the stock gadget.
+* **Vault** uses a separate experimental HID driver. Open the lock tile
+  after PIN setup to switch automatically from Standard, Charge Only,
+  PC or Debug. The supervisor stops serial service, releases the read-only
+  disk and switches from `g_android` to `j13_fido`. Swipe right from the
+  left edge or up from the bottom to dismiss the screen. A swipe during
+  a passkey or HMAC prompt cancels it. Each approval requires a fresh
+  touch. **Stop USB key** restores the stock gadget.
 
 The stock Android gadget lacks a device-side HID function. Clang builds
 `j13_fido.ko` and `j13_pad.ko` for the pinned Q88 kernel and USB drivers. The packager checks

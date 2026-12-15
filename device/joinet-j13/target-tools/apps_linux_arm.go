@@ -198,6 +198,18 @@ func mountApps(root fs.FS, out io.Writer) (result error) {
 			return err
 		}
 	}
+	if cleanup, audioErr := bindAppAudio("/" + appsRuntime); audioErr != nil {
+		// A missing optional mixer must not prevent the dashboard, Vault
+		// or applications that do not play sound from starting.
+		fmt.Fprintln(out, "J13 app audio unavailable:", audioErr)
+	} else {
+		defer func() {
+			if result != nil {
+				cleanup()
+			}
+		}()
+		fmt.Fprintln(out, "J13 ALSA playback routed to actsnd")
+	}
 	var header [17]byte
 	if _, err := image.ReadAt(header[:], 0); err == nil && string(header[:8]) == "DMAPP003" {
 		_ = os.WriteFile("/run/diamond-apps-version", []byte(fmt.Sprintln(binary.LittleEndian.Uint64(header[9:]))), 0600)
