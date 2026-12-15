@@ -7,7 +7,7 @@
 static jmp_buf done;
 static struct worker worker;
 static struct usb *link;
-static unsigned round_no, starts, phy_ok, checks;
+static unsigned round_no, starts, phy_ok, checks, rescue, attached;
 static uint32_t ticks, clocks, scratch;
 static uint8_t phy[128], mac8[256];
 static uint16_t mac16[128];
@@ -19,6 +19,8 @@ static uint32_t *reg32(uintptr_t address) {
 static void reset(struct usb *u,struct worker *w,int speed) {
     link=u;
     usb_reset(u,w,speed);
+    attached=ticks;
+    if (rescue) u->configured=u->address=1;
 }
 #define J36_LINK_TEST
 #define REG32(a) (*reg32(a))
@@ -28,6 +30,7 @@ static void reset(struct usb *u,struct worker *w,int speed) {
 #define IDLE_PAUSE() ((void)0)
 #define POOL_BARRIER() ((void)0)
 #define usb_reset reset
+static int held_b(void) { return rescue; }
 #include "../firmware/usb_mt6592.c"
 
 void execute(struct worker *w) { (void)w; assert(0); }
@@ -38,11 +41,14 @@ void latch_diamond(void) {}
 void j36_park_screen(void) {}
 int usb_start_worker(struct worker *w) {
     assert(++starts==1);
+    if (rescue) { assert(!round_no); longjmp(done,1); }
     w->words=2*CHUNK;
     return 0;
 }
 void panel_begin(struct panel_client *p,struct worker *w,volatile uint8_t *fb) {
     (void)w; (void)fb;
+    assert(!rescue);
+    if (phy_ok && !link->configured) assert(ticks-attached>=26000000u);
     memset(p,0,sizeof *p);
 }
 unsigned panel_poll(struct panel_client *p,int configured) {
@@ -93,4 +99,12 @@ int main(void) {
         if (!setjmp(done)) { usb_device(&worker); assert(0); }
         assert(checks && starts==1);
     }
+    // An already-held B must bypass even the first access to the panel.
+    memset(&worker,0,sizeof worker);
+    memset(mac8,0,sizeof mac8);
+    memset(mac16,0,sizeof mac16);
+    starts=round_no=0;
+    phy_ok=rescue=1;
+    if (!setjmp(done)) { usb_device(&worker); assert(0); }
+    assert(starts==1 && !round_no);
 }

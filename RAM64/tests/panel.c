@@ -29,16 +29,22 @@ enum key sample_key(void) { return held; }
 #if BOARD==1
 mt6592_wifi_scan_result networks[20];
 unsigned network_count;
+static unsigned auto_scans;
 enum status wifi;
 void wifi_scan(int automatic) {
-    (void)automatic;
+    if (automatic) {
+        auto_scans++;
+        wifi=JOINING;
+        network_count=0;
+        return;
+    }
     strcpy(networks[0].ssid,"Test");
     networks[0].encrypted=1;
     network_count=1;
     wifi=SCANNED;
 }
 void wifi_connect(unsigned index,const char *value) { assert(!index && !strcmp(value,"qqqqqqqq")); }
-void wifi_off(void) { wifi=OFFLINE; }
+void wifi_off(void) { wifi=OFFLINE; network_count=0; }
 void wifi_poll(void) {}
 int network_ready(void) { return 0; }
 #endif
@@ -49,6 +55,59 @@ static unsigned hold(enum key key) {
     return flags;
 }
 static unsigned tap(enum key key) { unsigned flags=hold(key); return flags|hold(NONE); }
+#if BOARD==1
+static unsigned after(unsigned delta) { elapsed+=delta; return panel(&io,0); }
+static void restart(unsigned configured) {
+    held=NONE;
+    wifi_off();
+    view=CLOSED;
+    notice_until=toast=restore=0;
+    memset(&prefs,0,sizeof prefs);
+    io.configured=configured;
+    panel(&io,1);
+    assert(!strcmp(prefs.wifi.ssid,"Test"));
+}
+static void test_interfaces(void) {
+    strcpy(prefs.wifi.ssid,"Test");
+    prefs.transport=LINK_AUTO;
+    assert(!settings_save());
+    elapsed=UINT32_MAX-1200;
+    restart(0);
+    unsigned before=writes;
+    assert(!(after(2999)&PREFER_WIFI));
+    assert((after(1)&PREFER_WIFI) && auto_scans==1 && wifi==JOINING);
+    io.configured=1;
+    assert(!(after(1)&PREFER_WIFI) && wifi==OFFLINE);
+    io.configured=0;
+    assert(!(after(1)&PREFER_WIFI));
+    assert(!(after(2999)&PREFER_WIFI));
+    io.configured=1;
+    assert(!(after(1)&PREFER_WIFI) && auto_scans==1);
+    io.configured=0;
+    assert(!(after(1)&PREFER_WIFI));
+    assert((after(3000)&PREFER_WIFI) && auto_scans==2 && writes==before);
+    go(INTERFACE,LINK_USB); press(ACCEPT);
+    restart(0);
+    assert(prefs.transport==LINK_USB && !(after(5000)&PREFER_WIFI));
+    io.configured=1;
+    go(MAIN,1); press(ACCEPT);
+    assert((after(1)&PREFER_WIFI) && wifi==SCANNED);
+    press(BACK);
+    assert(!(after(1)&PREFER_WIFI) && wifi==OFFLINE && prefs.transport==LINK_USB);
+    go(INTERFACE,LINK_WIFI); press(ACCEPT);
+    restart(1);
+    before=writes;
+    assert(prefs.transport==LINK_WIFI && (after(1)&PREFER_WIFI));
+    hold(BACK); hold(NONE);
+    assert(skip_wifi && !(after(5000)&PREFER_WIFI) && auto_scans==2);
+    assert(writes==before && prefs.transport==LINK_WIFI);
+    restart(1);
+    assert(!skip_wifi && (after(3000)&PREFER_WIFI) && auto_scans==3);
+    wifi=WAIT_POWER;
+    after(1); after(1000);
+    assert(notice==T_CHECK_USB && notice_until && writes==before);
+}
+#endif
 int main(int argc,char **argv) {
     assert(argc==2);
     FILE *file=fopen(argv[1],"rb");
@@ -124,4 +183,11 @@ int main(int argc,char **argv) {
     assert(hold(NONE)&RESTORE);
     assert(!hold(NONE));
     assert(!pixels[W*H*4]);
+#if BOARD==1
+    disk[64]^=1;
+    disk[start+r]^=1;
+    disk[start+r+50]^=1;
+    assert(!settings_load());
+    test_interfaces();
+#endif
 }

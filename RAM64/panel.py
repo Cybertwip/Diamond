@@ -70,7 +70,7 @@ def build(out, board, flags, run, raw, reserved):
             archive.extractall(lwip)
             sources.extend(lwip/f for f in archive.namelist() if f.endswith('.c'))
         includes += [lwip/'src/include', MVII/'wifi', J36/'mvii-board']
-        flags = [*flags, '-DMVII_MT6592_WIFI_REQUIRE_RF=1']
+        flags = [*flags, '-DMVII_MT6592_WIFI_REQUIRE_RF=1', '-DMVII_MT6592_LIVE_USER=1']
         sources += [SRC/'wifi.c',SRC/'network.c',SRC/'discovery.c',SRC/'protocol.c',out/'radio.S',
                     *sorted((MVII/'wifi').glob('mt6592_wifi_*.c')),
                     MVII/'flash/mt6592_msdc.c',MVII/'flash/mt6592_pwrap.c',

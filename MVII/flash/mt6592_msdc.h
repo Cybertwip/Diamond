@@ -37,6 +37,9 @@ enum {
 };
 
 int mt6592_emmc_user_init(void);
+#ifdef MVII_MT6592_LIVE_USER
+int mt6592_emmc_lk_sector(uint32_t lba, uint8_t *data, int write);
+#endif
 int mt6592_emmc_read_part(uint32_t part, uint64_t byte_offset, uint8_t* data, uint32_t size);
 int mt6592_emmc_read_user(uint64_t byte_offset, uint8_t* data, uint32_t size);
 int mt6592_emmc_write_part(uint32_t part, uint64_t byte_offset, const uint8_t* data, uint32_t size);

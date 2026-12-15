@@ -15,6 +15,18 @@ void latch_diamond(void);
 #define MAC16(a) (*(volatile uint16_t *)(0x11200000u+(a)))
 #define IDLE_PAUSE() __asm__ volatile("yield")
 #define POOL_BARRIER() __asm__ volatile("dmb sy" ::: "memory")
+#ifdef RAM64_PANEL
+#include "mt6592_pwrap.h"
+#include "../../device/j36-ultra/mvii-board/mt6592_board_j36.h"
+// The paired LK has already initialized the keypad. Read B without
+// touching clocks, PMIC configuration, or the panel extension.
+static int held_b(void) {
+    uint32_t clock;
+    if (mt6592_pwrap_read(0x0040u,&clock) || (clock&1u)) return 0;
+    const volatile uint16_t *kpd=(void *)0x10011000u;
+    return (kpd[0x24/2]&1u) && !(kpd[0x04/2] & (1u<<MT6592_J36_KEY_B_MATRIX));
+}
+#endif
 #endif
 #define INDEX MAC8(0x0e)
 #define POWER MAC8(1)
@@ -206,13 +218,16 @@ void usb_device(struct worker *w) {
     j36_park_screen();
 #ifdef RAM64_PANEL
     struct panel_client panel;
-    panel_begin(&panel,w,(void *)0x82700000u);
+    unsigned cold=1, rescue=held_b(), waits=0;
 #endif
-    // Finish checking the extension and reading settings before soft-connect.
+    // Enumerate before reading settings or running any extension code.
     if (peripheral) attach(&u,&e,w);
     else { usb_reset(&u,w,0); j36_step(11); }
     uint32_t started = REG32(0x10008048);
     uint32_t activity = started;
+#ifdef RAM64_PANEL
+    uint32_t attached=started;
+#endif
     for (;;) {
         uint32_t now = REG32(0x10008048);
         j36_poll_power(w,&clock,now);
@@ -241,12 +256,26 @@ void usb_device(struct worker *w) {
         if (tx & 1) stage = 7;
         if (peripheral) control(&u,&e,tx&1);
 #ifdef RAM64_PANEL
+        if (cold) {
+            // A charger or a missing USB controller must still reach Wi-Fi.
+            // Bound this delay even if GPT stops. A bus reset cannot extend it.
+            if (peripheral && !u.configured && now-attached<2u*13000000u &&
+                ++waits<8000000u) continue;
+            cold=0;
+            rescue=rescue && held_b();
+            panel.call=NULL;
+            if (!rescue) panel_begin(&panel,w,(void *)0x82700000u);
+            if (!u.configured) {
+                j36_park_screen();
+                if (!peripheral) j36_step(11);
+            }
+        }
         panel.io.power_blocked=(u.configured && suspended) || w->hold_status<0 ||
                                (w->words && w->cleared<w->words);
 #ifdef RAM64_POWER_STATS
         panel.io.power_blocked |= w->power_retry;
 #endif
-        unsigned controls=panel_poll(&panel,u.configured);
+        unsigned controls=rescue ? 0 : panel_poll(&panel,u.configured);
         unsigned prefer_wifi=!!(controls&PREFER_WIFI);
         if (wireless!=prefer_wifi) {
             // A partial USB request must never survive a transport switch.

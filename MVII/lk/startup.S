@@ -162,6 +162,7 @@ splash_irq_stack_top:
 #endif
 data_abort:
     push {r0-r12}
+    sub r1, lr, #8              /* Save the fault PC before loading recovery LR. */
     ldr r0, =mt6592_stage1_abort_resume
     ldr lr, [r0]
     cmp lr, #0
@@ -175,15 +176,18 @@ data_abort:
     subs pc, lr, #0
 
 undefined_instruction:
+    sub r1, lr, #4
     mov r0, #1
     b report_exception
 prefetch_abort:
+    sub r1, lr, #4
     mov r0, #3
     b report_exception
 unhandled_data_abort:
     mov r0, #4
     b report_exception
 unexpected_exception:
+    mov r1, lr
     mov r0, #0
 report_exception:
     cpsid if

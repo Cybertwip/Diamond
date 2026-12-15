@@ -122,11 +122,28 @@ a host or a worker, see numeric inference inputs or send wrong results.
 The protocol carries bounded FP32 add, multiply and matrix multiply tiles.
 Native apps also advertise `rank=1` to rank blocks of 4,096 numeric scores
 for full-vocabulary sampling. The coordinator checks returned positions
-against its scores and can sort locally if a response is late. Selection,
-model weights and the vocabulary stay on the host. Greedy selection
+against its scores and can sort locally if a response is late. Selection
+and the vocabulary stay on the host. Greedy selection
 and small candidate lists stay local.
 It never exposes the control UI, raw memory, files or executable code.
 An app checks each frame and replies with only that tile's result.
+
+**Optional high power mode.** In Conquest open **Worker pool**, stop any
+current LAN session, then select **Start LAN** and check **High power for
+this session**. Automatic LAN restore uses ordinary tiles. This option sends
+numeric model weights over the unencrypted LAN. Enable it only for models
+you can share with every participant on that network.
+
+Native apps with at least 32 MiB selected advertise `q8=1`. Each can hold a
+different 4,096-row output projection in memory, up to 8.5 MiB. The app
+receives rows with operation 8 and scores each subsequent vector with
+operation 9, using the selected CPU limit. It discards the shard on
+replacement, disconnection or reconfiguration. No model installation is
+needed. The x86-64 AVX2/FMA Qwen V11 decoder on Mac and Linux can split
+compatible tied Q8 heads with block size 64 and widths up to 2,048.
+Up to eight workers can share at most a quarter of the output rows.
+The host processes late or missing rows locally. Slow links can see no
+speedup. Existing USB boards retain the smaller tile protocol.
 
 The LAN workers appear in Power Intelligence. They are separate from
 the optional Python solver's manual pairing pool. Power Intelligence

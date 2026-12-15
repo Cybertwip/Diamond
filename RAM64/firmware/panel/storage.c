@@ -23,8 +23,7 @@ extern uint8_t tag[16];
 #include "mt6592_msdc.h"
 static int sector(unsigned lba, void *data, int write) {
     host->service(host->worker);
-    uint64_t address=(uint64_t)lba*512;
-    return write ? mt6592_emmc_write_user(address,data,512) : mt6592_emmc_read_user(address,data,512);
+    return mt6592_emmc_lk_sector(lba,data,write);
 }
 #else
 // Use only the live aboot eMMC controller. Never change rails, clocks, bus

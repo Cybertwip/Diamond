@@ -22,7 +22,7 @@ void j36_step(unsigned code) {
     for (unsigned y=0; y<21; ++y) {
         for (unsigned x=0; x<108; ++x) {
             unsigned bits = usb_glyphs[text[x/18]][y/3];
-            fb[(360+y)*640+266+x] = code && (bits & (16u >> ((x/3)%6)))
+            fb[(398+y)*640+266+x] = code && (bits & (16u >> ((x/3)%6)))
                 ? 0xff8bf9d7 : 0xff0b1918;
         }
     }
@@ -51,14 +51,14 @@ void latch_diamond(void) {
 void j36_park_screen(void) {
     // No battery percentage is meaningful on a USB-powered bare board.
     latch_diamond();
-    const char text[] = "WAITING FOR USB HOST";
+    const char text[] = "WAITING FOR LINK";
     volatile uint32_t *fb = (void *)0x82700000u;
     for (unsigned i=0; i<sizeof text-1; ++i) {
         if (text[i]==' ') continue;
         for (unsigned y=0; y<21; ++y)
             for (unsigned x=0; x<15; ++x)
                 if (letters[text[i]-'A'][y/3] & (16u >> (x/3)))
-                    fb[(352+y)*640+140+i*18+x] = 0xff8bf9d7;
+                    fb[(352+y)*640+176+i*18+x] = 0xff8bf9d7;
     }
     lk_led_set(3);
     __asm__ volatile("dsb sy" ::: "memory");
@@ -91,9 +91,17 @@ int uart_write(void *p, uint32_t n) {
 #endif
 #if (BOARD == 1 || BOARD == 2) && defined(USB_DEVICE)
 int usb_start_worker(struct worker *w) {
+#if BOARD == 1
+    j36_step(15);
+    j36_keep_power(w);
+#endif
     configure(w,0);
 #ifdef RAM64_SMP
     smp_start(w);
+#endif
+#if BOARD == 1
+    j36_step(16);
+    service_power(w);
 #endif
     if (startup_job(w)) return -1;
     ready(w);
@@ -132,8 +140,8 @@ void boot(struct worker *w, transfer receive, transfer send, const struct resour
 #endif
 #if (BOARD == 1 || BOARD == 2) && defined(USB_DEVICE)
     if (physical && (uintptr_t)w == 0x80018000u) {
-        // Only USB control and the park display are live until the host
-        // configures CDC. Do not fall into the compute mailbox on PHY error.
+        // The link supervisor owns activation and the park display.
+        // Do not fall into the compute mailbox on a PHY error.
         usb_device(w);
 #if BOARD == 1
         struct j36_clock_guard clock = {0};

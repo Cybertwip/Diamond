@@ -195,10 +195,21 @@ static void write32_abs(uint32_t addr, uint32_t value) {
     *abs_reg32(addr) = value;
 }
 
-static void mt6592_watchdog_disable(void) {
+#ifdef MVII_MT6592_LIVE_USER
+extern void mt6592_pmic_charger_service(void);
+static inline void service_storage_wait(uint32_t countdown) {
+    if (!(countdown & 0x7fffu)) mt6592_pmic_charger_service();
+}
+static void storage_progress(void) {
+    mt6592_pmic_charger_service();
+}
+#else
+static inline void service_storage_wait(uint32_t countdown) { (void)countdown; }
+static void storage_progress(void) {
     write32_abs(0x10007000u, 0x22000064u);
     write32_abs(0x10000500u, 0x22000000u);
 }
+#endif
 
 static uint32_t bit_shift(uint32_t mask) {
     uint32_t shift = 0;
@@ -240,6 +251,7 @@ static void delay_cycles(uint32_t cycles) {
 static int wait_clear(uint32_t offset, uint32_t mask, uint32_t loops) {
     while (loops--) {
         if ((read32(offset) & mask) == 0) return MT6592_MSDC_OK;
+        service_storage_wait(loops);
     }
     return MT6592_MSDC_ERR_TIMEOUT;
 }
@@ -247,6 +259,7 @@ static int wait_clear(uint32_t offset, uint32_t mask, uint32_t loops) {
 static int wait_set(uint32_t offset, uint32_t mask, uint32_t loops) {
     while (loops--) {
         if ((read32(offset) & mask) != 0) return MT6592_MSDC_OK;
+        service_storage_wait(loops);
     }
     return MT6592_MSDC_ERR_TIMEOUT;
 }
@@ -479,7 +492,7 @@ static int pio_write(const uint8_t* ptr, uint32_t size) {
     uint32_t guard = 50000000u;
     while (guard--) {
         uint32_t status = read32(MSDC_INT);
-        if ((guard & 0xfffffu) == 0) mt6592_watchdog_disable();
+        if ((guard & 0xfffffu) == 0) storage_progress();
         if (status != 0) write32(MSDC_INT, status);
         status &= k_data_ints;
 
@@ -504,7 +517,7 @@ static int pio_read(uint8_t* ptr, uint32_t size) {
     uint32_t guard = 50000000u;
     while (guard--) {
         uint32_t status = read32(MSDC_INT);
-        if ((guard & 0xfffffu) == 0) mt6592_watchdog_disable();
+        if ((guard & 0xfffffu) == 0) storage_progress();
         if (status != 0) write32(MSDC_INT, status);
         status &= k_data_ints;
 
@@ -595,6 +608,7 @@ static int msdc_transfer(uint32_t opcode, uint32_t arg, uint32_t resp, uint8_t* 
         --guard;
         status = read32(MSDC_INT);
         if (status & k_cmd_ints) break;
+        service_storage_wait(guard);
     }
     if (!(status & k_cmd_ints)) status = MSDC_INT_CMDTMO;
 
@@ -662,7 +676,7 @@ static int emmc_wait_ready(void) {
     for (uint32_t i = 0; i < 20000u; ++i) {
         int err = emmc_cmd(13u, EMMC_RCA << 16, 1u);
         uint32_t state;
-        if ((i & 0x3fu) == 0) mt6592_watchdog_disable();
+        if ((i & 0x3fu) == 0) storage_progress();
         if (err != MT6592_MSDC_OK) {
             diag_capture(MSDC_DIAG_STAGE_READY, err, 13u, EMMC_RCA << 16, read32(MSDC_INT));
             return err;
@@ -715,6 +729,40 @@ static int emmc_read_ext_csd(void) {
     }
     return MT6592_MSDC_OK;
 }
+
+#ifdef MVII_MT6592_LIVE_USER
+// RAM64 is handed an initialized eMMC by MVII LK. Do not use the flash
+// payload's cold path here. It resets the card, programs PLLs and pads,
+// negotiates the bus again, and writes the SoC watchdog configuration.
+// A handoff that cannot be confirmed leaves settings in RAM for this boot.
+int mt6592_emmc_lk_sector(uint32_t lba, uint8_t *data, int write) {
+    const uint32_t required = MSDC_CFG_MODE | MSDC_CFG_PIO | MSDC_CFG_CKSTB;
+    if ((read32_abs(PERICFG_BASE + PERI_PDN0_STA) & PERI_PDN0_MSDC30_0) ||
+        (read32_abs(INFRA_BASE + CLK_CFG_2) & CLK_CFG_2_MSDC30_0_PDN) ||
+        (read32(MSDC_CFG) & (required | MSDC_CFG_RST)) != required ||
+        (read32(MSDC_DMA_CFG) & BIT(0)) || fifo_tx_count() || fifo_rx_count() ||
+        (read32(SDC_STS) & (SDC_STS_CMDBUSY | SDC_STS_SDCBUSY)))
+        return MT6592_MSDC_ERR_UNSUPPORTED;
+    // LK selects RCA 1. Require TRAN, READY_FOR_DATA and no R1 errors.
+    if (emmc_cmd(13u, EMMC_RCA << 16, 1u) || (g_last_resp & 0xfdffe008u) ||
+        (g_last_resp & 0x1f00u) != 0x0900u || emmc_read_ext_csd() ||
+        (g_last_resp & 0xfdffe008u))
+        return MT6592_MSDC_ERR_CMD;
+    const uint8_t *p = g_ext_csd + EMMC_EXT_CSD_SEC_COUNT;
+    uint32_t sectors = p[0] | ((uint32_t)p[1] << 8) |
+        ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    // The J36 uses sector addressing. Never switch hardware partitions or
+    // guess an address mode for smaller devices.
+    if ((g_ext_csd[EMMC_EXT_CSD_PARTITION_CONFIG] & EMMC_EXT_CSD_PARTITION_ACCESS_MASK) !=
+            EMMC_PARTITION_ACCESS_USER || sectors <= 0x400000u || lba >= sectors)
+        return MT6592_MSDC_ERR_UNSUPPORTED;
+    int err = msdc_cmd(write ? 24u : 17u, lba, 1u, data, 1u, write);
+    if (err || (g_last_resp & 0xfdffe008u)) return MT6592_MSDC_ERR_DATA;
+    if (write && (emmc_wait_ready() || (g_last_resp & 0xfdffe008u)))
+        return MT6592_MSDC_ERR_DATA;
+    return MT6592_MSDC_OK;
+}
+#endif
 
 static int emmc_write_partition_config(uint32_t value) {
     uint32_t arg = (EMMC_SWITCH_ACCESS_WRITE_BYTE << 24) | (EMMC_EXT_CSD_PARTITION_CONFIG << 16) | (value << 8);
@@ -870,7 +918,7 @@ int mt6592_emmc_read_part(uint32_t part, uint64_t byte_offset, uint8_t* data, ui
 #else
         if (g_fast_bus) blocks = min_u32((size - pos) / EMMC_BLOCK_SIZE, MSDC_MAX_BURST_BLOCKS);
 #endif
-        mt6592_watchdog_disable();
+        storage_progress();
         if (g_high_capacity) arg = (uint32_t)(block + (uint64_t)(pos >> 9));
         else arg = (uint32_t)(byte_offset + (uint64_t)pos);
         uint32_t opcode = blocks > 1u ? 18u : 17u;
@@ -939,7 +987,7 @@ int mt6592_emmc_write_part(uint32_t part, uint64_t byte_offset, const uint8_t* d
         uint32_t arg;
 
         if (blocks > MSDC_MAX_BURST_BLOCKS) blocks = MSDC_MAX_BURST_BLOCKS;
-        mt6592_watchdog_disable();
+        storage_progress();
         if (g_high_capacity) {
             arg = (uint32_t)(block + (uint64_t)(pos >> 9));
         } else {

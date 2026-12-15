@@ -13,6 +13,8 @@ extern "C" {
     fn lk_led_set(color: u32);
     fn mt6592_pwrap_init() -> i32;
     fn lk_rtc_complete_power_on() -> i32;
+    #[cfg(feature = "ram64")]
+    fn lk_rtc_ensure_power_hold() -> i32;
     fn lk_park_sample(online: i32) -> i32;
     fn lk_park_charger_service();
     fn lk_take_boot_intent() -> i32;
@@ -80,6 +82,10 @@ fn halt() -> ! {
 fn panic(_: &PanicInfo) -> ! {
     unsafe { lk_led_set(LED_RED) };
     log(b"Diamond LK: panic\r\n\0");
+    #[cfg(feature = "ram64")]
+    if USB_PARK.load(core::sync::atomic::Ordering::Relaxed) {
+        ram64_stop("PANIC", None);
+    }
     shutdown_board()
 }
 
@@ -161,13 +167,22 @@ fn shutdown_board() -> ! {
 }
 
 #[no_mangle]
-pub extern "C" fn lk_fatal_exception(vector: u32) -> ! {
+pub extern "C" fn lk_fatal_exception(vector: u32, _pc: u32) -> ! {
     log(match vector {
         1 => b"Diamond LK: undefined instruction\r\n\0",
         3 => b"Diamond LK: prefetch abort\r\n\0",
         4 => b"Diamond LK: data abort\r\n\0",
         _ => b"Diamond LK: unexpected exception\r\n\0",
     });
+    #[cfg(feature = "ram64")]
+    if USB_PARK.load(core::sync::atomic::Ordering::Relaxed) {
+        ram64_stop(match vector {
+            1 => "UNDEFINED INSTRUCTION",
+            3 => "PREFETCH ABORT",
+            4 => "DATA ABORT",
+            _ => "UNEXPECTED EXCEPTION",
+        }, Some(_pc));
+    }
     shutdown_board()
 }
 
@@ -556,6 +571,49 @@ fn boot_key_shortcut() {
 #[cfg(feature = "ram64")]
 static USB_PARK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+// The worker retains LK's exception vectors. A failed boot or an early
+// worker fault must leave a readable diagnosis, even on a batteryless
+// board that wakes again as soon as the PMIC sees the same powered cable.
+#[cfg(feature = "ram64")]
+fn ram64_stop(reason: &str, pc: Option<u32>) -> ! {
+    use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static STOPPED: AtomicBool = AtomicBool::new(false);
+    if STOPPED.swap(true, Relaxed) { halt(); }
+    unsafe {
+        lk_splash_clock_stop();
+        lk_led_set(LED_RED);
+    }
+    // Use only the active scanout and a small stack buffer on the abort
+    // stack. Never reinitialize display hardware or reload the image.
+    if DISPLAY_READY.load(Relaxed) {
+        let fb = unsafe { slice::from_raw_parts_mut(FB as *mut u32, SPLASH_BYTES / 4) };
+        fb[330 * boot_splash::WIDTH..].fill(0xff0b1918);
+        boot_splash::centered_text(fb, "RAM64 STOPPED", 350, 3, 0xffef9191);
+        boot_splash::centered_text(fb, reason, 391, 2, 0xfff1f2f4);
+        if let Some(pc) = pc {
+            let mut code = *b"PC 00000000";
+            for (i, digit) in code[3..].iter_mut().enumerate() {
+                *digit = b"0123456789ABCDEF"[((pc >> (28 - 4 * i)) & 15) as usize];
+            }
+            boot_splash::centered_text(fb, core::str::from_utf8(&code).unwrap_or("PC"), 425, 2, 0xfff1f2f4);
+        }
+    }
+    let mut key = ParkPowerKey::AwaitRelease;
+    let mut previous = splash_ticks();
+    let mut polls = 0u32;
+    loop {
+        if polls == 0 {
+            unsafe { lk_rtc_ensure_power_hold(); lk_park_charger_service(); }
+        }
+        polls = (polls + 1) % 10;
+        let waited = unsafe { lk_park_wait_poll() } == 0;
+        let now = splash_ticks();
+        let sample = timed_park_power_sample(power_key_sample(), waited, now.wrapping_sub(previous));
+        previous = now;
+        if key.held_for(sample, now, 3 * SECOND) { shutdown_board(); }
+    }
+}
+
 #[cfg(feature = "ram64")]
 fn paired_worker() -> Result<bool, Error> {
     const LEN: usize = PAGE + 2 * SECTOR;
@@ -868,7 +926,7 @@ pub extern "C" fn lk_main(bootarg: usize) -> ! {
     update_boot_led();
     if let Err(error) = boot() {
         unsafe { lk_led_set(LED_RED) };
-        status(match error {
+        let stage = match error {
             Error::Header => 1,
             Error::Bounds => 2,
             Error::Component => 3,
@@ -876,7 +934,8 @@ pub extern "C" fn lk_main(bootarg: usize) -> ! {
             Error::Kernel => 5,
             Error::Tags => 6,
             Error::Io => 7,
-        }, true);
+        };
+        status(stage, true);
         log(match error {
             Error::Header => b"Diamond LK: invalid Diamond boot container\r\n\0",
             Error::Bounds => b"Diamond LK: image exceeds slot\r\n\0",
@@ -886,6 +945,10 @@ pub extern "C" fn lk_main(bootarg: usize) -> ! {
             Error::Tags => b"Diamond LK: ATAGS overflow\r\n\0",
             Error::Io => b"Diamond LK: eMMC read failed\r\n\0",
         });
+        #[cfg(feature = "ram64")]
+        if USB_PARK.load(core::sync::atomic::Ordering::Relaxed) {
+            ram64_stop(boot_splash::message(stage, true), None);
+        }
     }
     shutdown_board()
 }
