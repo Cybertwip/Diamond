@@ -81,16 +81,17 @@ assert not host["authenticate"](channel, caps, inspect=True, namespace=namespace
 
 func testCard(t *testing.T, g *gadget) *sdCard {
 	t.Helper()
-	c := sdCard{t.TempDir() + "/mmcblk0", "11111111111111111111111111111111"}
+	c := sdCard{t.TempDir() + "/share.img", "11111111111111111111111111111111"}
 	if err := os.WriteFile(c.path, []byte("external card"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	g.probe = func() sdCard { return c }
+	g.share = func(sdCard, bool) error { return nil }
 	g.card = c
 	return &c
 }
 
-func TestPCModeReadOnlyAndDetach(t *testing.T) {
+func TestPCModeTransferAndDetach(t *testing.T) {
 	for _, path := range []string{"f_mass_storage/lun0/", "../f_mass_storage/lun/"} {
 		t.Run(path, func(t *testing.T) {
 			dir := t.TempDir()
@@ -107,8 +108,8 @@ func TestPCModeReadOnlyAndDetach(t *testing.T) {
 			if err := g.configure("pc"); err != nil {
 				t.Fatal(err)
 			}
-			if field(g.root+"functions") != "mass_storage" || field(g.root+path+"ro") != "1" || field(g.root+path+"file") != g.disk {
-				t.Fatal("PC did not bind SD card read-only")
+			if field(g.root+"functions") != "mass_storage" || field(g.root+path+"ro") != "0" || field(g.root+path+"file") != g.disk {
+				t.Fatal("PC did not bind public disk for transfers")
 			}
 			if g.disk != card.path {
 				t.Fatal("unexpected PC disk", g.disk)
@@ -183,7 +184,7 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 		t.Fatal("paired diagnostics didn't start")
 	}
 	step("CONFIGURED", token+" pc", "pc", time.Second)
-	if debug || field(g.root+"f_mass_storage/lun/ro") != "1" {
+	if debug || field(g.root+"f_mass_storage/lun/ro") != "0" {
 		t.Fatal("unsafe PC transition")
 	}
 	disk, err := os.Stat(g.disk)
@@ -427,7 +428,7 @@ func TestVaultDoesNotRequireAndroidUSB(t *testing.T) {
 func TestSDHotplugAndStaleConfirmation(t *testing.T) {
 	dir := t.TempDir()
 	var card sdCard
-	g := &gadget{root: dir + "/", probe: func() sdCard { return card }}
+	g := &gadget{root: dir + "/", probe: func() sdCard { return card }, share: func(sdCard, bool) error { return nil }}
 	for _, name := range []string{"functions", "enable", "idVendor", "idProduct", "iProduct", "f_mass_storage/lun/file", "f_mass_storage/lun/ro"} {
 		if err := os.MkdirAll(filepath.Dir(g.root+name), 0700); err != nil {
 			t.Fatal(err)
@@ -450,7 +451,7 @@ func TestSDHotplugAndStaleConfirmation(t *testing.T) {
 	if stockCalls != 0 || field(g.root+"functions") != "" {
 		t.Fatal("forged request started mass storage")
 	}
-	card = sdCard{"/dev/mmcblk0", "a"}
+	card = sdCard{"/storage/.diamond-card/storage/share.img", "a"}
 	tick()
 	if field(s.run+"pc-available") != s.token {
 		t.Fatal("failed to advertise card")
@@ -478,7 +479,7 @@ func TestSDHotplugAndStaleConfirmation(t *testing.T) {
 		t.Fatal("stale PC advertisement")
 	}
 	// Removal after the LUN has been bound but before enabling the UDC.
-	g.card = sdCard{"/dev/mmcblk0", "c"}
+	g.card = sdCard{"/storage/.diamond-card/storage/share.img", "c"}
 	g.probe = func() sdCard {
 		if g.lun != "" {
 			return sdCard{}

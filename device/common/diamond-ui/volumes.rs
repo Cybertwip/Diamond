@@ -27,6 +27,7 @@ pub(super) fn exported_entries(dir: &Path, hidden: bool) -> std::io::Result<Vec<
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Volumes {
     pub card: Option<String>,
+    pub image: bool,
     pub unavailable: bool,
     pub usb: Vec<(PathBuf, String)>,
 }
@@ -37,9 +38,10 @@ impl Volumes {
         result.unavailable = Path::new("/run/diamond-sd-library-error").is_file();
         // Only the card service publishes these markers. A leftover mount
         // directory, internal media and USB gadget endpoints are not drives.
-        if pc {
+        if pc || super::ACTIONS_USB {
             if let (Ok(key), Ok(meta)) = (super::bounded_text(EXPORTED, 1024), fs::metadata(IMAGE))
             {
+                result.image = true;
                 result.card = Some(format!("{key} {} {}", meta.mtime(), meta.mtime_nsec()));
             }
         } else if !Path::new("/run/diamond-sd-export").exists() {

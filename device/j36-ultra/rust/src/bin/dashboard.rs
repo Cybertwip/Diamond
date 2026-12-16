@@ -2327,7 +2327,7 @@ fn usb_label(mode:&str)->&'static str {
     shared_dashboard::usb_label(mode)
 }
 #[derive(Clone, Copy, PartialEq)]
-enum ResetScope { Settings, Device }
+enum ResetScope { Settings, Device, Pairings }
 
 struct RestoreMenu {
     scope: ResetScope,
@@ -2342,21 +2342,26 @@ impl RestoreMenu {
         let y=(screen.height as i32-202)/2;
         screen.rounded_gradient(x,y,w,202,16,0x33383c,0x171a1c);
         let device=self.scope==ResetScope::Device;
-        let title=match self.step { 0=>"RESTORE", 1=>"CONFIRM RESTORE", _=>"FINAL CONFIRMATION" };
+        let pairings=self.scope==ResetScope::Pairings;
+        let title=if pairings && self.step>0 {"REVOKE ALL DEBUG PAIRINGS?"} else {match self.step { 0=>"RESTORE", 1=>"CONFIRM RESTORE", _=>"FINAL CONFIRMATION" }};
         screen.text(x+20,y+16,title,2,0xffffff);
-        let lines=if device {
+        let lines=if pairings {
+            ["Revoke all USB Debug pairings.", "Every computer will need approval again."]
+        } else if device {
             ["Erase settings, pairings, Wi-Fi, profiles", "and internal Files. VIRTUA games and media stay."]
         } else { ["Reset dashboard preferences to defaults.", "Keep networks, pairings, profiles and files."] };
         for (i,line) in lines.iter().enumerate() { screen.text_case(x+20,y+55+20*i as i32,line,1,0xe4e8e6); }
-        let choices=if self.step==0 { ["SETTINGS","DEVICE"] }
-            else if self.step==1 { ["CANCEL","CONTINUE"] }
-            else { ["CANCEL",if device {"RESET AND RESTART"} else {"RESET SETTINGS"}] };
+        let choices: &[&str]=if self.step==0 { &["SETTINGS","DEVICE","USB DEBUG"] }
+            else if pairings { &["CANCEL","REVOKE ALL"] }
+            else if self.step==1 { &["CANCEL","CONTINUE"] }
+            else if device { &["CANCEL","RESET AND RESTART"] } else { &["CANCEL","RESET SETTINGS"] };
+        let selected=if self.step==0 {self.scope as usize} else {usize::from(self.confirm)};
+        let stride=(w-32)/choices.len() as i32;
         for (i,label) in choices.iter().enumerate() {
-            let left=x+16+(w-32)/2*i as i32;
-            if i==usize::from(if self.step==0 {device} else {self.confirm}) {
-                screen.rounded(left,y+112,(w-40)/2,44,8,0x465750);
-            }
-            screen.text(left+12,y+126,label,2,0xffffff);
+            let left=x+16+stride*i as i32;
+            if i==selected {screen.rounded(left,y+112,stride-4,44,8,0x465750);}
+            let scale=if text_width(label,2)<=stride-20{2}else{1};
+            screen.text(left+9,y+126,label,scale,0xffffff);
         }
         screen.text(x+20,y+172,"A SELECT   B BACK",1,0xe4e8e6);
     }
@@ -3376,7 +3381,7 @@ fn main() -> io::Result<()> {
         let attachment_open = usb_prompt.is_some() || dialog_backdrop.is_some();
         if let Some(socket) = &debug_launcher {
             let enabled=Path::new(layout::DEBUG_SELECTED).exists();
-            let busy=child.is_some() || launch_pending.is_some() || exit_pending.is_some() || standby;
+            let busy=restore_menu.is_some() || child.is_some() || launch_pending.is_some() || exit_pending.is_some() || standby;
             if waiting_pair.as_ref().is_some_and(|p| !enabled || busy || frame >= p.expires || !p.peer.exists()) {
                 if let Some(p) = waiting_pair.take() { let _ = socket.send_to(b"deny",p.peer); }
             }
@@ -4266,11 +4271,20 @@ fn main() -> io::Result<()> {
             if let Some(menu)=restore_menu.as_mut() {
                 match key {
                     103|105|106|108 => if menu.step==0 {
-                        menu.scope=if menu.scope==ResetScope::Device {ResetScope::Settings} else {ResetScope::Device};
+                        let choices=[ResetScope::Settings,ResetScope::Device,ResetScope::Pairings];
+                        menu.scope=choices[(menu.scope as usize + if matches!(key,103|105){2}else{1})%3];
                     } else { menu.confirm=!menu.confirm; },
                     1|0x131|0x13c => { restore_menu=None; }
                     28|0x130 => {
                         if menu.step>0 && !menu.confirm { restore_menu=None; }
+                        else if menu.scope==ResetScope::Pairings && menu.step==1 {
+                            restore_menu=None;
+                            notice=match debug_pairings::revoke_all() {
+                                Ok(true)=>"DEBUG PAIRINGS REVOKED",
+                                Ok(false)=>"TEMPORARY PAIRINGS REVOKED. STORAGE OFFLINE",
+                                Err(_)=>"COULD NOT REVOKE ALL PAIRINGS",
+                            }.into();
+                        }
                         else if menu.step<2 { menu.step+=1; menu.confirm=false; }
                         else {
                             let device=menu.scope==ResetScope::Device;

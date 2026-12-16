@@ -202,7 +202,7 @@ func diagnostics(command string) string {
 	case "storage":
 		return "Vault storage: " + field("/run/diamond-j13-vault-storage") + "\nApps: " + field("/run/diamond-apps-state") + "\n" + diagnostics("pc-log")
 	case "pc-log":
-		return fmt.Sprintf("PC Mode available: %t\n%s\n", pcAvailable("/run/diamond-usb-"), field("/run/diamond-usb-mode-error"))
+		return fmt.Sprintf("SD: %s\nPC Mode available: %t\n%s\n", field("/run/diamond-sd-status"), pcAvailable("/run/diamond-usb-"), field("/run/diamond-usb-mode-error"))
 	}
 	// The boot snapshot predates the first ATC260x sample on this board.
 	drivers, err := json.Marshal(driverReport(os.DirFS("/")))

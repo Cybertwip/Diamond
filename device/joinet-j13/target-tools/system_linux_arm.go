@@ -38,6 +38,11 @@ func powerAction(action string) error {
 	default:
 		return errors.New("unknown power action")
 	}
+	// A host may still have buffered writes. Let the USB worker close
+	// the writable outer filesystem after eject before shutting down.
+	if field(usbRun+"mode-state") == "pc" || field(usbRun+"switching") != "" || field("/run/diamond-sd-switching") != "" {
+		return errors.New("eject DIAMOND and leave PC Mode before shutdown")
+	}
 	syscall.Sync()
 	if err := syscall.Reboot(command); err != nil {
 		return err

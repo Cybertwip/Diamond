@@ -62,7 +62,7 @@ const TILE_COUNT: usize = view::HOME_COUNT;
 const ICONS: [Icon; TILE_COUNT] = view::HOME_ICONS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page { Home, Recent, Application(&'static str), Files(FileKind), Settings, Device, Edl, Power, Calibration, TouchSettings, Language, Wifi, BrightnessLevel, VolumeLevel, DateTime }
+enum Page { Home, Recent, Application(&'static str), Files(FileKind), Settings, Device, Defaults, RevokeDebug, Edl, Power, Calibration, TouchSettings, Language, Wifi, BrightnessLevel, VolumeLevel, DateTime }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FileKind { Storage, Media, Games }
 
@@ -100,7 +100,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                 dashboard --render-carousel-loop FRAMES.ppm [--width 640 --height 360] [--preview-controller on]\n\
                 dashboard --render-tile-loop FRAMES.ppm --preview-select 0..{last_tile} [--width 1920 --height 1080]\n\
                           [--boot-splash]\n\
-                          [--preview-page home|recents|settings|device|{recovery}|power|charge-park|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..{last_tile}]\n\
+                          [--preview-page home|recents|settings|device|defaults|revoke|{recovery}|power|charge-park|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..{last_tile}]\n\
                           [--preview-theme dark|light] [--preview-phone on|off] [--preview-controller on|off]\n\
                           [--preview-status \"YYYY-MM-DD HH:MM UTC\"] [--preview-notification call|sms|reply|alice]\n\n\
                 --preview-status shows a fixed clock, connected radios and a charging battery.\n\
@@ -142,6 +142,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                 value.preview_charge_park=argument=="charge-park";
                 value.preview_page=match argument.as_str() {
                 "charge-park" => Page::Home,
+                "defaults"=>Page::Defaults, "revoke"=>Page::RevokeDebug,
                 "adfu" if J13 => Page::Edl,
                 "home"|"lock" => Page::Home, "recents" => Page::Recent, "settings" => Page::Settings,
                 "archive" => Page::Files(FileKind::Storage), "device" => Page::Device, "edl" => Page::Edl, "power"=>Page::Power,
@@ -431,7 +432,7 @@ impl Assets {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
-    Brightness(i32), SetBrightness(u32), SetVolume(u32), AudioTest, Theme, Rotate, Edl, ConfirmEdl, Power, PowerOff, Reboot, LockScreen,
+    Brightness(i32), SetBrightness(u32), SetVolume(u32), AudioTest, Theme, Rotate, Defaults, RevokeDebug, ConfirmRevoke, Edl, ConfirmEdl, Power, PowerOff, Reboot, LockScreen,
     MediaFilter(Category), File(usize), Extract(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppMenu,AppSwitcher,ParkApp,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
@@ -534,6 +535,7 @@ struct App {
     display: String,
     touch: String,
     volume: volume_control::Control,
+    recovery_second: bool,
     saved_gain: Option<u32>,
     saved_brightness: Option<u32>,
     notice: String,
@@ -593,7 +595,7 @@ impl App {
         self.phone_capable || !matches!(id, "alice" | "phone")
     }
     fn new(preview: bool, rotation: Rotation) -> Self {
-        Self { saved_gain:None, saved_brightness:None, vault:super::native_panel::Panel::default(), usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., spin:home_scene::Spin::default(), angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
+        Self { recovery_second:false,saved_gain:None, saved_brightness:None, vault:super::native_panel::Panel::default(), usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., spin:home_scene::Spin::default(), angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,settings_touch_active:false,touch_setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { TOUCH_WAIT.into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
@@ -712,13 +714,13 @@ impl App {
             }
             Page::Files(FileKind::Media)=>{
                 self.files_scroll=0;
-                if self.volumes.card.is_some(){self.media_scan=Some(volumes::scan(self.usb.mode=="pc"));}
+                if self.volumes.card.is_some(){self.media_scan=Some(volumes::scan(self.volumes.image));}
                 return;
             }
             _=>PathBuf::from(FILE_ROOT),
         };
         if !self.file_directory.starts_with(&root)||diamond_j36::library::private_path(&self.file_directory) {self.notice("File location unavailable");return;}
-        if root==Path::new(SD_CARD) && self.usb.mode=="pc" {
+        if root==Path::new(SD_CARD) && self.volumes.image {
             match volumes::exported_entries(&self.file_directory,self.show_hidden) {
                 Ok(entries)=>{
                     self.files=entries.into_iter().take(2048).filter(|(path,_)|!diamond_j36::library::private_path(path))
@@ -751,10 +753,6 @@ impl App {
     }
     fn launch(&mut self,id:&'static str,path:Option<PathBuf>,width:usize,height:usize) {
         if !self.supports(id) { return; }
-        if self.usb.mode=="pc" {
-            self.notice("Eject DIAMOND on the computer and leave PC mode first.");
-            return;
-        }
         #[cfg(feature = "joinet-j13")]
         if !self.preview {
             if let Some(message) = joinet::apps_message(id, &joinet::apps_state()) {
@@ -1217,7 +1215,8 @@ fn card(screen: &mut Screen, app: &mut App, rect: Rect, kind: Icon, label: &str,
 fn page_title(page:Page)->&'static str {
     match page {
         Page::Home=>"HOME",Page::Recent=>"RECENT APPS",Page::Settings=>"SETTINGS",Page::Device=>"DEVICE INFO",Page::BrightnessLevel=>"BRIGHTNESS",Page::VolumeLevel=>"VOLUME",Page::DateTime=>"DATE / TIME",
-        Page::Edl=>if J13 {"Actions ADFU"} else {"Qualcomm EDL"},Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
+        Page::Defaults | Page::RevokeDebug => "RESTORE / RECOVERY",
+        Page::Edl=>if BOARD.recovery==Recovery::AdfuInfo {"Actions ADFU"} else {"Qualcomm EDL"},Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA LIBRARY",Page::Files(FileKind::Storage)=>"STORAGE",
         Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android","box86"=>"Windows","camera"=>"Camera","neogeo"=>"NeoGeo","books"=>"Books","usb-debug"=>"USB Debug",_=>"Application"},
     }
@@ -1249,7 +1248,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         S::WarmBoot => "UNAVAILABLE".into(),
         S::Theme => if app.light{"LIGHT"}else{"DARK"}.into(),
         S::Power => "POWER OPTIONS".into(),
-        S::Recovery => if BOARD.usb==Usb::None {"UNAVAILABLE"} else if J13 {"ADFU INFORMATION"} else {"USB FLASHING MODE"}.into(),
+        S::Recovery => match BOARD.recovery { Recovery::Unavailable=>"UNAVAILABLE", Recovery::AdfuInfo=>"ADFU / USB DEBUG", Recovery::Edl=>"EDL / USB DEBUG" }.into(),
         S::Notifications => app.alerts.mode().title().into(),
     })
 }
@@ -1275,7 +1274,7 @@ fn setting_action(setting:view::Setting,change:i32)->Option<Action> {
         S::Theme=>Action::Theme,
         S::Power=>Action::Power,
         S::Recovery if BOARD.recovery==Recovery::Unavailable=>Action::Info("Recovery is unavailable on this target."),
-        S::Recovery=>Action::Edl,
+        S::Recovery=>Action::Defaults,
         S::Notifications=>Action::ToggleNotifications,
     })
 }
@@ -1475,7 +1474,25 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             footer(screen,app,&[("LB","UP"),("RB","DOWN"),("B","BACK")],&[Some(Action::Navigate(-1)),Some(Action::Navigate(1)),Some(Action::Back)]);
         },
         Page::Wifi=>app.wifi.draw(screen,app.controller_available),
-        Page::Edl if J13=>{
+        Page::Defaults | Page::RevokeDebug => {
+            let x=(w-680).max(32)/2;
+            let cw=w-2*x;
+            let y=(h-272)/2+20;
+            let second=app.recovery_second;
+            screen.rounded(x,y,cw,272,22,0x202527);
+            if page==Page::Defaults {
+                screen.text_case(x+24,y+24,"Recovery options",3,0xffffff);
+                let title=if BOARD.recovery==Recovery::AdfuInfo {"Actions ADFU information"} else {"Qualcomm EDL mode"};
+                button(screen,app,Rect{x:x+24,y:y+78,w:cw-48,h:62},title,Action::Edl,!second);
+                button(screen,app,Rect{x:x+24,y:y+158,w:cw-48,h:62},"Revoke all debug pairings",Action::RevokeDebug,second);
+            } else {
+                screen.text_case(x+24,y+24,"Revoke all debug pairings?",if cw>=540{3}else{2},0xffffff);
+                wrapped(screen,x+24,y+82,"Every computer will need approval again, including the one connected now. Your apps, files and other settings stay intact.",2,cw-48,0xd1dadd);
+                button(screen,app,Rect{x:x+24,y:y+196,w:(cw-64)/2,h:52},"Cancel",Action::Back,!second);
+                button(screen,app,Rect{x:x+cw/2+8,y:y+196,w:(cw-64)/2,h:52},"Revoke all",Action::ConfirmRevoke,second);
+            }
+        },
+        Page::Edl if BOARD.recovery==Recovery::AdfuInfo=>{
             let x=(w-680).max(32)/2;
             let y=(h-280)/2+20;
             screen.rounded(x,y,w-2*x,280,22,0x292929);
@@ -1805,7 +1822,7 @@ fn preview(options: Options, path: &Path) -> io::Result<()> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Work { Brightness(u32), Target(&'static str), Volume(u32), AudioTest, Clock([u8;12]) }
+enum Work { RevokeDebug, Brightness(u32), Target(&'static str), Volume(u32), AudioTest, Clock([u8;12]) }
 
 fn action_worker() -> (mpsc::Sender<Work>,mpsc::Sender<Work>,mpsc::Receiver<(Work,Result<String,String>)>) {
     let (send,work)=mpsc::channel();let (volume_send,volume_work)=mpsc::channel();let (done,receive)=mpsc::channel();
@@ -1814,6 +1831,11 @@ fn action_worker() -> (mpsc::Sender<Work>,mpsc::Sender<Work>,mpsc::Receiver<(Wor
     let done=done.clone();
     thread::spawn(move || while let Ok(action)=inbox.recv() {
         let result=match action {
+            Work::RevokeDebug=>match super::debug_pairings::revoke_all(){
+                Ok(true)=>Ok("All debug pairings revoked.".into()),
+                Ok(false)=>Err("Temporary pairings revoked. Internal storage unavailable.".into()),
+                Err(e)=>Err(format!("Could not revoke all debug pairings. {e}")),
+            },
             Work::Brightness(value)=>set_brightness(value).map(|_|format!("Brightness set to {value}%")).map_err(|error|error.to_string()),
             Work::Volume(gain)=>{
                 // The J13 uses an absolute software level on the Actions
@@ -1931,6 +1953,8 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
                     return dispatch(app,action,width,height,work);
                 }
             },
+            Page::Defaults=>return dispatch(app,if app.recovery_second{Action::RevokeDebug}else{Action::Edl},width,height,work),
+            Page::RevokeDebug=>return dispatch(app,if app.recovery_second{Action::ConfirmRevoke}else{Action::Back},width,height,work),
             Page::TouchSettings=>return dispatch(app,TOUCH_SETTING_ACTIONS[app.touch_setting_selected],width,height,work),
             Page::Power=>return dispatch(app,[Action::PowerOff,Action::Reboot,Action::LockScreen][app.power_selected],width,height,work),
             Page::Files(_)=>return dispatch(app,Action::File(app.files_scroll),width,height,work),
@@ -1943,6 +1967,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
                 app.selected=tiles[(app.selected_slot() as i32+change).rem_euclid(tiles.len() as i32) as usize];
             },
             Page::Settings=>app.setting_selected=(app.setting_selected as i32+change).rem_euclid(view::SETTINGS_COUNT as i32) as usize,
+            Page::Defaults|Page::RevokeDebug=>app.recovery_second=!app.recovery_second,
             Page::Power=>app.power_selected=(app.power_selected as i32+change).rem_euclid(3) as usize,
             Page::Language=>app.language_selected=(app.language_selected as i32+change).rem_euclid(super::localization::NAMES.len() as i32) as usize,
             Page::Device=>app.info_scroll=(app.info_scroll as i32+change).clamp(0,DEVICE_INFO_ROWS.saturating_sub(view::info_visible(h)) as i32) as usize,
@@ -2009,7 +2034,8 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             Page::Calibration=>app.cancel_calibration(),
             Page::Power=>{app.page=app.power_return;app.keyboard.visible=app.power_controls.0;app.gamepad.visible=app.power_controls.1;},
             Page::Application(_)=>app.close_to(app.app_return,w,h),
-            Page::Edl|Page::Device|Page::TouchSettings|Page::Language|Page::VolumeLevel|Page::BrightnessLevel|Page::DateTime=>app.page=Page::Settings,
+            Page::Edl|Page::RevokeDebug=>{app.recovery_second=false;app.page=Page::Defaults;},
+            Page::Defaults|Page::Device|Page::TouchSettings|Page::Language|Page::VolumeLevel|Page::BrightnessLevel|Page::DateTime=>app.page=Page::Settings,
             Page::Files(_)=>{
                 if app.volumes.root(&app.file_directory).as_ref()==Some(&app.file_directory){app.file_directory=PathBuf::from(FILE_ROOT);app.files_scroll=0;app.refresh_files();}
                 else if app.file_directory!=Path::new(FILE_ROOT){app.file_directory.pop();app.files_scroll=0;app.refresh_files();}
@@ -2038,7 +2064,18 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::Wifi=>{app.wifi.open();app.page=Page::Wifi;},
         Action::Calibrate=>{if app.session.is_none(){app.start_calibration(width,height);}else{app.notice("Close the application before touch setup.");}},
         Action::CancelCalibration=>{if app.page==Page::Calibration{app.cancel_calibration();}},
-        Action::Edl=>app.page=Page::Edl,
+        Action::Defaults=>if BOARD.recovery!=Recovery::Unavailable {
+            app.recovery_second=false;app.page=Page::Defaults;
+        },
+        Action::Edl=>if app.page==Page::Defaults {app.page=Page::Edl;},
+        Action::RevokeDebug=>if app.page==Page::Defaults {
+            app.recovery_second=false;app.page=Page::RevokeDebug;
+        },
+        Action::ConfirmRevoke=>if app.page==Page::RevokeDebug && !app.preview && BOARD.usb!=Usb::None {
+            app.debug_usb.cancel();
+            work.send(Work::RevokeDebug).map_err(|_|io::Error::other("system worker stopped"))?;
+            app.busy=true;app.page=Page::Settings;
+        },
         Action::ConfirmEdl|Action::PowerOff|Action::Reboot=>{
             let target=match action {
                 Action::ConfirmEdl if BOARD.recovery==Recovery::Edl && app.page==Page::Edl=>Some("edl"),
@@ -2098,7 +2135,9 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             let archive=entry.archive_row(kind);
             if diamond_j36::library::private_path(&path){app.notice("File location unavailable");return Ok(());}
             if entry.directory{app.file_directory=path;app.files_scroll=0;app.refresh_files();}
-            else if app.usb.mode=="pc" && path.starts_with(SD_CARD){app.notice("Eject DIAMOND on the computer to open files.");}
+            else if app.volumes.image && path.starts_with(SD_CARD){
+                app.notice(if app.usb.mode=="pc" {"Eject DIAMOND to finish the transfer."} else {"Browsing the SD card is read-only."});
+            }
             else if app.volumes.usb.iter().any(|(root,_)|path.starts_with(root)){app.notice("USB storage is read-only.");}
             else if path.starts_with(SD_CARD)&&archive.is_some(){app.notice("Archive extraction is unavailable on removable storage.");}
             else if archive==Some(view::ArchiveRow::Extract)&&!entry.zipped_game() {
@@ -2491,11 +2530,14 @@ fn run_live(options: Options) -> io::Result<()> {
         if matches!(app.page,Page::Files(FileKind::Storage|FileKind::Media)) && polled>=volume_poll {
             volume_poll=polled+Duration::from_millis(500);
             let volumes=volumes::Volumes::read(app.usb.mode=="pc");
-            if volumes!=app.volumes {
+            if volumes!=app.volumes && !Path::new("/run/diamond-sd-switching").exists() {
+                let changed_card=app.volumes.card.as_deref().and_then(|v|v.split_whitespace().next())
+                    !=volumes.card.as_deref().and_then(|v|v.split_whitespace().next());
                 app.volumes=volumes;
-                app.files_scroll=0;
+                if changed_card {app.files_scroll=0;}
                 app.cancel_gestures();
                 app.refresh_files();
+                app.files_scroll=app.files_scroll.min(app.files.len().saturating_sub(1));
                 frame_clock.invalidate();
             }
         }

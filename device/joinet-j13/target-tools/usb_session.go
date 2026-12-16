@@ -166,6 +166,11 @@ func (s *usbSession) tick(now time.Time) {
 			}
 		}
 	}
+	if s.mode == "pc" && s.g.lun != "" && field(s.g.root+s.g.lun+"file") == "" {
+		// Host ejection closes the file even when the cable stays connected.
+		s.passive(now, "")
+		return
+	}
 	if s.token == "" {
 		s.renew(now)
 	}

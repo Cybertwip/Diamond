@@ -274,10 +274,9 @@ impl UsbUi {
             }
         }
         if let Some(selected)=self.selected {
-            let hint=if super::ACTIONS_USB&&self.confirm_card {"READ ONLY - SD CARD"}
+            let hint=if self.confirm_card {"PC CAN READ AND WRITE DIAMOND"}
                 else if super::ACTIONS_USB&&self.mode=="vault" {"EXIT SECURITY KEY"}
                 else if super::ACTIONS_USB&&self.mode=="charge" {"EXIT CHARGE MODE"}
-                else if self.confirm_card {"PC CAN READ AND WRITE DIAMOND"}
                 else if self.settings&&self.mode=="pc" {"EXIT PC MODE AFTER EJECT"}
                 else if self.settings&&self.mode=="debug" {"EXIT DEBUG"}else{"TAP MODE"};
             let title=if self.confirm_card {"TAP PC MODE TO SHARE"}

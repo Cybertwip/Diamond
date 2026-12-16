@@ -30,6 +30,7 @@ func usbRequest(token, line string) (string, error) {
 type gadget struct {
 	root, lun, disk string
 	probe           func() sdCard
+	share           func(sdCard, bool) error
 	card            sdCard
 }
 
@@ -64,6 +65,9 @@ func (g *gadget) releasePC() error {
 	default:
 		return errors.New("unexpected PC backing file")
 	}
+	if err := g.share(sdCard{}, false); err != nil {
+		return err
+	}
 	g.lun, g.disk = "", ""
 	return nil
 }
@@ -90,21 +94,28 @@ func (g *gadget) bindPC() error {
 	if lun == "" {
 		return errors.New("no storage LUN")
 	}
-	if err := g.write(lun+"ro", "1"); err != nil {
+	if err := g.write(lun+"ro", "0"); err != nil {
 		return err
 	}
-	if field(g.root+lun+"ro") != "1" {
-		return errors.New("cannot protect PC disk")
+	if field(g.root+lun+"ro") != "0" || g.share == nil {
+		return errors.New("PC transfers are unavailable")
 	}
 	if !g.canShare() {
 		return errors.New("SD card unavailable or changed")
 	}
+	// Only the card service can grant write access to the public image.
+	if err := g.share(g.card, true); err != nil {
+		return err
+	}
 	g.lun, g.disk = lun, g.card.path
+	if !g.canShare() {
+		return errors.Join(errors.New("SD changed before USB setup"), g.releasePC())
+	}
 	if err := g.write(lun+"file", g.disk); err != nil {
 		return err
 	}
-	if field(g.root+lun+"file") != g.disk || field(g.root+lun+"ro") != "1" {
-		return errors.New("SD card did not bind read-only")
+	if field(g.root+lun+"file") != g.disk || field(g.root+lun+"ro") != "0" {
+		return errors.New("PC disk did not bind for transfers")
 	}
 	return nil
 }

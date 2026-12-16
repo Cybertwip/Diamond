@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 PIXI = HERE.parent / "alcatel-9006w"
 sys.path[:0] = [str(HERE), str(PIXI)]
 from package import apps_data_blocks
+import card_runtime
 import graphics
 import usb_hid
 from safe_output import check_output_paths, write_atomic
@@ -260,6 +261,11 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
             content.append(("sbin/diamond-target", b"/opt/diamond/bin/diamond-target", stat.S_IFLNK | 0o777))
             services = {"diamond-target": executables["sbin/diamond-target"]}
             services["wpa_supplicant"] = wifi_binary()
+            for path, binary in card_runtime.files(stage).items():
+                if path.endswith(".copyright"):
+                    content.append(("usr/share/licenses/diamond/" + Path(path).name, binary, stat.S_IFREG | 0o644))
+                else:
+                    services[path] = binary
             content.append(("usr/share/licenses/diamond/wpa_supplicant", (HERE / "wifi/LICENSE").read_bytes(), stat.S_IFREG | 0o644))
             content.append(("etc/j13-services.tar.gz", graphics.pack_boot_files(services, 0o755), stat.S_IFREG | 0o600))
             content.append(("etc/j13-drivers.tar.gz", graphics.pack_boot_files(modules, 0o600), stat.S_IFREG | 0o600))

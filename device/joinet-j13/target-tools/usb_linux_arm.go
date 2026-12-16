@@ -171,7 +171,12 @@ func watchUSB() error {
 		}
 		return nil
 	}}
-	s.g.probe = func() sdCard { return externalSD("/sys", "/proc/self/mountinfo", blockDevice) }
+	library := sdLibrary{
+		detect: func() sdCard { return externalSD("/sys", "/proc/self/mountinfo", blockDevice) },
+		tools:  "/opt/diamond/bin/sd", root: "/storage/.diamond-card", run: "/run/diamond-sd-",
+	}
+	library.unavailable(nil)
+	s.g.probe, s.g.share = library.probe, library.share
 	s.stock = func() error { return startUSBFunction("g_android", android+"enable") }
 	if _, err := os.Stat("/misc/modules/j13_fido.ko"); err == nil &&
 		field("/proc/version") == field("/etc/j13-version") && inJ13Initramfs(os.DirFS("/")) {

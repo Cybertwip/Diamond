@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-//! Pixi 7 front end for the existing root-only Diamond USB Debug application IPC.
+//! Touch front end for the existing root-only Diamond USB Debug application IPC.
 use super::{fit_text, text_width, App, Event, Gamepad, Keyboard, Page, Pointer, Rect, Screen, Touch, TITLE_HEIGHT};
 use super::super::debug_bridge::Launches;
 use std::{
@@ -136,7 +136,7 @@ impl DebugUsb {
         let enabled=app.usb.mode=="debug" && !app.usb.token.is_empty() &&
             !Path::new("/run/diamond-shutdown").exists();
         let clear=!enabled||app.screen_lock.captures_input()||
-            matches!(app.page,Page::Power|Page::Calibration)||app.busy||app.pending_system.is_some();
+            matches!(app.page,Page::Power|Page::Calibration|Page::RevokeDebug|Page::Defaults)||app.busy||app.pending_system.is_some();
         if self.prompt.as_ref().is_some_and(|p| clear||p.expires<=now||!check_peer(&p.peer)) {self.cancel();}
         let Some(socket)=&self.socket else {return false;};
         let mut packet=[0;1024];

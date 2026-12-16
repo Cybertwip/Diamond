@@ -24,6 +24,7 @@ mkdir -p /run/diagnostics /run/Device
 if [ -f /etc/j13-modules ]; then
     # Extract into the RAM root before any storage mounts or service launches.
     /bin/busybox tar -xzf /etc/j13-programs.tar.gz -C /opt/diamond/bin || park programs
+    mkdir -p /opt/diamond/bin/sd /storage/SD /storage/.diamond-card
     /bin/busybox tar -xzf /etc/j13-services.tar.gz -C /opt/diamond/bin || park services
     /bin/busybox tar -xzf /etc/j13-drivers.tar.gz -C / || park drivers
     [ -x /opt/diamond/bin/dashboard ] || park programs
