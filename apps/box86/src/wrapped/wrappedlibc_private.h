@@ -926,7 +926,8 @@ GO(__isoc99_vsscanf, iFppp)
 // __isoc99_vswscanf
 // __isoc99_vwscanf
 // __isoc99_wscanf
-GO2(__isoc23_sscanf, iFppV, __isoc99_sscanf)
+// iFppV passes the guest's argument list, as required by the v* entry point.
+GO2(__isoc23_sscanf, iFppV, __isoc99_vsscanf)
 #endif
 GO(isprint, iFi)
 // __isprint_l
@@ -1764,11 +1765,13 @@ GOW(strtoll_l, IFppip)
 GO2(__isoc23_strtoll_l, IFppip, strtoll_l)
 GOW(strtoq, IFppi)  // is that ok?
 GO(strtoul, LFppi)
+GO2(__isoc23_strtoul, LFppi, strtoul)
 GO(__strtoul_internal, LFppii)
 GO(strtoull, UFppi)
 GO2(__isoc23_strtoull, UFppi, strtoull)
 GO(__strtoul_l, uFppip)
 GOW(strtoul_l, LFppip)
+GO2(__isoc23_strtoul_l, LFppip, strtoul_l)
 GO(__strtoull_internal, UFppii)
 GO(__strtoull_l, UFppip)
 GO2(__isoc23_strtoull_l, UFppip, strtoull_l)
