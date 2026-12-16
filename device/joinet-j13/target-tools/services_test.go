@@ -18,9 +18,9 @@ func TestPairingRequiresProofAndTap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := ""
+	hosts := testHosts(t)
 	allow := make(chan bool, 1)
-	session := debugSession{trusted: &key, read: func(string) string { return "ok" }, consent: func(k, s string) <-chan bool {
+	session := debugSession{hosts: hosts, read: func(string) string { return "ok" }, consent: func(k, s string) <-chan bool {
 		if k != string(pub) || s != "Mac" {
 			t.Fatal("prompt does not match host")
 		}
@@ -51,7 +51,7 @@ func TestPairingRequiresProofAndTap(t *testing.T) {
 	command(prove(), "unpaired", true)
 	command("pair Mac", "pending", true)
 	allow <- true
-	command("pair-result", "paired for this boot", true)
+	command("pair-result", "paired", true)
 	command("hello", "Diamond J13 debug 1\n", true)
 	command("status", "", false)
 	command(prove(), "trusted", true)

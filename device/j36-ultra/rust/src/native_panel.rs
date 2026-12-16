@@ -28,7 +28,7 @@ impl Frame {
     // Older shared apps images use the touch protocol without a BACK
     // command. Only the exact final navigation control can be translated.
     // Never dispatch a gesture to a keypad or approval control.
-    #[cfg(feature = "alcatel-9006w")]
+    #[cfg(feature = "touch-dashboard")]
     fn footer(&self, w: i32, h: i32) -> Option<&str> {
         match &self.items[..] {
             [.., Draw::Button(x, y, 192, 42, 10, _), Draw::Text(tx, ty, 2, _, label)]
@@ -42,7 +42,7 @@ impl Frame {
         }
     }
 
-    #[cfg(feature = "alcatel-9006w")]
+    #[cfg(feature = "touch-dashboard")]
     fn back_command(&self, w: i32, h: i32) -> String {
         let id = self.id;
         if self.footer(w, h).is_some() {
@@ -128,7 +128,7 @@ impl Panel {
             .arg("--panel")
             .arg(w.to_string())
             .arg(h.to_string())
-            .arg(if cfg!(feature = "alcatel-9006w") {
+            .arg(if cfg!(feature = "touch-dashboard") {
                 "touch"
             } else {
                 "pad"
@@ -141,7 +141,7 @@ impl Panel {
         let mut stdin = child.stdin.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let (input, keys) = sync_channel::<String>(32);
-        #[cfg(feature = "alcatel-9006w")]
+        #[cfg(feature = "touch-dashboard")]
         let _ = input.try_send("NAV swipe".into());
         let (send, frames) = sync_channel(4);
         thread::spawn(move || {
@@ -167,7 +167,7 @@ impl Panel {
         Ok(())
     }
 
-    #[cfg(feature = "alcatel-9006w")]
+    #[cfg(feature = "touch-dashboard")]
     pub(super) fn interaction(&self) -> u64 {
         self.frame.id
     }
@@ -220,19 +220,19 @@ impl Panel {
             .is_some_and(|p| p.input.try_send(msg).is_ok())
     }
 
-    #[cfg(not(feature = "alcatel-9006w"))]
+    #[cfg(not(feature = "touch-dashboard"))]
     pub(super) fn key(&self, key: u16) {
         self.send(format!("KEY {} {key}", self.frame.id));
     }
 
-    #[cfg(feature = "alcatel-9006w")]
+    #[cfg(feature = "touch-dashboard")]
     pub(super) fn back(&self) {
         if let Some(p) = &self.process {
             self.send(self.frame.back_command(p.size.0 as i32, p.size.1 as i32));
         }
     }
 
-    #[cfg(feature = "alcatel-9006w")]
+    #[cfg(feature = "touch-dashboard")]
     pub(super) fn touch(&self, down: bool, x: i32, y: i32) {
         if let Some(p) = &self.process {
             let (w, h) = (p.size.0 as i32, p.size.1 as i32);
@@ -251,7 +251,7 @@ impl Panel {
         ));
     }
 
-    #[cfg(not(feature = "alcatel-9006w"))]
+    #[cfg(not(feature = "touch-dashboard"))]
     pub(super) fn draw(&self, s: &mut Screen) {
         self.draw_with_usb_status(s, None);
     }
@@ -259,7 +259,7 @@ impl Panel {
     pub(super) fn draw_with_usb_status(&self, s: &mut Screen, status: Option<&str>) {
         s.rect(0, 0, s.width as i32, s.height as i32, 0x0c1918);
         let items = &self.frame.items[..];
-        #[cfg(feature = "alcatel-9006w")]
+        #[cfg(feature = "touch-dashboard")]
         let items = if self.frame.footer(s.width as i32, s.height as i32) == Some("Back") {
             &items[..items.len() - 2]
         } else {
@@ -312,7 +312,7 @@ impl Drop for Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "alcatel-9006w")]
+    #[cfg(feature = "touch-dashboard")]
     #[test]
     fn swipe_only_translates_the_legacy_navigation_footer() {
         for (label, y, ty, legacy) in [

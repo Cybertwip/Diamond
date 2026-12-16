@@ -15,6 +15,7 @@
 #include <stddef.h>
 
 _Static_assert(sizeof(void *) == 4 && sizeof(struct fb_fix_screeninfo) == 68 &&
+    offsetof(struct fb_fix_screeninfo, ypanstep) == 38 &&
     offsetof(struct fb_fix_screeninfo, line_length) == 44 &&
     sizeof(struct fb_var_screeninfo) == 160 && offsetof(struct fb_var_screeninfo, blue) == 56,
     "Unexpected J13 ARM32 fbdev layout");
@@ -23,6 +24,8 @@ _Static_assert(sizeof(void *) == 4 && sizeof(struct fb_fix_screeninfo) == 68 &&
 extern int read(int, void *, size_t);
 extern int write(int, const void *, size_t);
 extern int open(const char *, int, ...);
+extern int lseek(int, int, int);
+extern int usleep(unsigned);
 extern int ioctl(int, unsigned, ...);
 extern void *mmap(void *, size_t, int, int, int, int);
 extern void *realloc(void *, size_t);
@@ -35,7 +38,7 @@ enum { WIDTH = 1024, HEIGHT = 600, ATLAS = 1024, ART_WIDTH = 256, ART_HEIGHT = 3
 static uint8_t pixels[HEIGHT][WIDTH * 4];
 static struct fb_var_screeninfo var;
 static struct fb_fix_screeninfo fix;
-static uint8_t *page;
+static uint8_t *mapping;
 static int fb;
 static const struct gralloc_module *gralloc;
 static struct native_buffer buffer;
@@ -76,7 +79,7 @@ static int framebuffer(void) {
         (uint64_t)fix.line_length * (var.yoffset + HEIGHT) > fix.smem_len) return 0;
     void *base = mmap(NULL, fix.smem_len, 3 /* read/write */, 1 /* shared */, fb, 0);
     if (base == (void *)-1) return 0;
-    page = (uint8_t *)base + var.yoffset * fix.line_length;
+    mapping = base;
     return 1;
 }
 
@@ -142,6 +145,7 @@ static int context(void) {
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     if (!renderer || !strstr(renderer,"PowerVR") || !strstr(renderer,"540")) return 0;
     fdprintf(2, "Diamond GLES2 renderer %s\n",renderer);
+    fdprintf(2, "SGX scanout R%u G%u B%u\n",var.red.offset,var.green.offset,var.blue.offset);
     if (shared_target(d)) {
         fdprintf(2,"SGX shared RGBA buffer, stride %d\n",buffer.stride);
     } else {
@@ -223,8 +227,9 @@ static int program(enum material material, int inverted) {
     if (!ok) return 0;
     glUseProgram(p);
     glUniform2f(glGetUniformLocation(p,"flip"), inverted ? -1.f : 1.f, inverted ? 1.f : -1.f);
-    // Both sources start at the bottom. BGRA readback already swaps R/B.
-    glUniform1i(glGetUniformLocation(p,"swap_rb"),(var.red.offset == 0) != (read_format == BGRA_EXT));
+    // SGX writes RGBA bytes. Use the scanout bitfields directly here. The
+    // CPU splash uses packed RGB words, and BGRA readback already swaps R/B.
+    glUniform1i(glGetUniformLocation(p,"swap_rb"),(var.red.offset == 16) != (read_format == BGRA_EXT));
     if (material == GLYPH) glUniform1i(glGetUniformLocation(p,"glyphs"),0);
     if (material == TEXTURED) {
         glUniform1i(glGetUniformLocation(p,"artwork"),1);
@@ -260,7 +265,7 @@ static int setup(int inverted) {
     return glGetError() == GL_NO_ERROR && reply(1);
 }
 
-static int copy_frame(void) {
+static int copy_frame(uint8_t *page) {
     void *src = pixels;
     unsigned stride = WIDTH*4;
     if (gralloc) {
@@ -279,6 +284,99 @@ static int copy_frame(void) {
     }
     if (gralloc && gralloc->unlock(gralloc,buffer.handle)) return 0;
     return src != NULL;
+}
+
+// The stock driver's FBIO_WAITFORVSYNC succeeds immediately. The display
+// engine's counter advances once per real panel refresh (about 17.9 ms).
+static int vsync_fd = -1;
+static uint32_t last_refresh;
+static int have_refresh;
+static unsigned back_y;
+static int flipping;
+
+static int refresh_count(uint32_t *count) {
+    char buf[16];
+    if (lseek(vsync_fd,0,0) != 0) return 0;
+    int n = read(vsync_fd,buf,sizeof(buf));
+    if (n > 0 && buf[n-1] == '\n') --n;
+    if (n < 1 || n > 10) return 0;
+    uint32_t value = 0;
+    for (int i=0;i<n;i++) {
+        unsigned digit = (unsigned)(buf[i]-'0');
+        if (digit > 9 || value > (UINT32_MAX-digit)/10) return 0;
+        value = value*10 + digit;
+    }
+    *count = value;
+    return 1;
+}
+
+static void pace(void) {
+    static unsigned samples, late;
+    if (vsync_fd < 0) return;
+    // Two refreshes per frame. A late frame presents immediately. Never
+    // block the renderer indefinitely if the display goes to sleep.
+    for (unsigned attempt=0;attempt<48;attempt++) {
+        uint32_t now;
+        if (!refresh_count(&now)) break;
+        uint32_t elapsed = now-last_refresh;
+        if (!have_refresh || elapsed >= 2) {
+            // Report one continuous animation sample. Long gaps are normal
+            // on static pages and after the display has been asleep.
+            if (have_refresh && samples < 120) {
+                if (elapsed > 8) {
+                    samples = late = 0;
+                } else {
+                    if (elapsed > 2) late++;
+                    if (++samples == 120)
+                        fdprintf(2,"SGX pacing: %u/120 intervals took two refreshes\n",samples-late);
+                }
+            }
+            last_refresh = now;
+            have_refresh = 1;
+            return;
+        }
+        usleep(750);
+    }
+    vsync_fd = -1;
+    fdprintf(2,"SGX refresh counter unavailable, continuing without pacing\n");
+}
+
+static void presentation_init(void) {
+    back_y = var.yoffset;
+    // The dashboard owns the original page for its CPU fallback. Alternate
+    // between the other two only on the measured triple-buffer layout.
+    if (var.yres_virtual != 3*HEIGHT || var.yoffset%HEIGHT || !fix.ypanstep ||
+        HEIGHT%fix.ypanstep || (uint64_t)fix.line_length*3*HEIGHT > fix.smem_len) return;
+    back_y = (var.yoffset+HEIGHT)%(3*HEIGHT);
+    flipping = 1;
+    vsync_fd = open("/sys/devices/platform/act_de.1/display/de/vsync_cnt",0);
+    fdprintf(2,"SGX page flips, refresh counter %s\n",vsync_fd < 0 ? "unavailable" : "enabled");
+}
+
+static int present(void) {
+    if (!copy_frame(mapping+back_y*fix.line_length)) return 0;
+    __sync_synchronize();
+    if (flipping) {
+        struct fb_var_screeninfo next = var;
+        next.yoffset = back_y;
+        pace();
+        if (ioctl(fb,FBIOPAN_DISPLAY,&next) == 0) {
+            // Page offsets are 0, HEIGHT and 2*HEIGHT, in any order.
+            back_y = 3*HEIGHT - var.yoffset - back_y;
+            return 1;
+        }
+        // A driver that rejects a page change may still support copying
+        // into the selected page. Retry this same frame before replying.
+        fdprintf(2,"SGX page change failed, returning to the original page\n");
+        flipping = 0;
+        back_y = var.yoffset;
+        if (!copy_frame(mapping+back_y*fix.line_length)) return 0;
+        __sync_synchronize();
+    }
+    if (ioctl(fb,FBIOPAN_DISPLAY,&var) == 0) return 1;
+    struct fb_var_screeninfo live;
+    return !ioctl(fb,FBIOGET_VSCREENINFO,&live) && live.yoffset==var.yoffset &&
+           live.xoffset==var.xoffset && live.xres==WIDTH && live.yres==HEIGHT;
 }
 
 static int frames(void) {
@@ -322,15 +420,7 @@ static int frames(void) {
             glDrawArrays(GL_TRIANGLES,first,end-first);
             first=end;
         }
-        if (!copy_frame()) return 1;
-        __sync_synchronize();
-        // The copy is on the current page. Some act_fb builds reject a no-op pan.
-        if (ioctl(fb,FBIOPAN_DISPLAY,&var)) {
-            struct fb_var_screeninfo live;
-            if (ioctl(fb,FBIOGET_VSCREENINFO,&live) || live.yoffset!=var.yoffset ||
-                live.xoffset!=var.xoffset || live.xres!=WIDTH || live.yres!=HEIGHT) return 1;
-        }
-        if (!reply(1)) return 1;
+        if (!present() || !reply(1)) return 1;
     }
     return 0;
 }
@@ -341,5 +431,11 @@ int main(int argc, char **argv, char **envp) {
     if (!framebuffer()) { fdprintf(2,"SGX unsupported framebuffer\n"); return 1; }
     if (!context()) { fdprintf(2,"SGX EGL initialization failed 0x%x\n",eglGetError()); return 1; }
     if (!setup(!strcmp(argv[1],"180"))) { fdprintf(2,"SGX setup failed\n"); return 1; }
-    return frames();
+    presentation_init();
+    int status = frames();
+    if (flipping && ioctl(fb,FBIOPAN_DISPLAY,&var)) {
+        fdprintf(2,"SGX could not restore the dashboard page\n");
+        return 1;
+    }
+    return status;
 }

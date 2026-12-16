@@ -14,13 +14,14 @@ struct trust_paths { const char *store, *temporary, *ready, *dashboard; };
 struct pairing {
     unsigned char nonce[32], key[32];
     char identity[65], name[64];
-    int challenge, proven, authorized;
+    int challenge, proven, authorized, prompt_dir;
     struct dashboard_call consent;
     time_t expires;
 };
 
 static void pairing_reset(struct pairing *p)
 {
+    if (p->consent.fd >= 0) close(p->prompt_dir);
     dashboard_close(&p->consent);
     *p = (struct pairing){ .consent.fd = -1 };
 }
@@ -69,6 +70,12 @@ static int known_key(const char *path, const char *key)
         st.st_uid == geteuid() && !(st.st_mode & 0077) && st.st_size > 0;
     close(dir);
     return known;
+}
+
+static int still_paired(const struct trust_paths *paths, const char *key)
+{
+    return (!access(paths->ready, F_OK) && known_key(paths->store, key)) ||
+        known_key(paths->temporary, key);
 }
 
 static int trust_key(const char *path, struct pairing *p)
@@ -123,7 +130,7 @@ static int pairing_command(struct pairing *p, char *command, const struct trust_
             return pair_error(EACCES);
         strcpy(p->identity,key);
         p->proven = 1;
-        p->authorized = (persistent && known_key(paths->store,key)) || known_key(paths->temporary,key);
+        p->authorized = still_paired(paths,key);
         return pair_text(p->authorized ? "trusted" : "unpaired");
     }
     if (!strncmp(command,"pair ",5)) {
@@ -137,7 +144,14 @@ static int pairing_command(struct pairing *p, char *command, const struct trust_
         crypto_hash_sha256(digest,p->key,sizeof p->key);
         hex_encode(digest,12,fingerprint);
         snprintf(message,sizeof message,"PAIR %s %s",fingerprint,p->name);
-        if (dashboard_send(&p->consent, paths->dashboard, message)) return -1;
+        // Keep the original directory open while the prompt is visible.
+        // Revoke All retires it under the same lock used to save consent.
+        p->prompt_dir = trust_directory(paths->temporary, 1);
+        if (p->prompt_dir < 0) return -1;
+        if (dashboard_send(&p->consent, paths->dashboard, message)) {
+            close(p->prompt_dir);
+            return -1;
+        }
         p->expires = pair_time()+65;
         return pair_text("pending");
     }
@@ -147,10 +161,14 @@ static int pairing_command(struct pairing *p, char *command, const struct trust_
         ssize_t n=recv(p->consent.fd,result,sizeof result-1,0);
         if (n < 0 && errno==EAGAIN && pair_time()<p->expires) return pair_text("pending");
         dashboard_close(&p->consent);
-        if (n <= 0) return pair_error(ETIMEDOUT);
-        result[n]=0;
-        if (strcmp(result,"allow")) return pair_error(EACCES);
-        if (trust_key(persistent ? paths->store : paths->temporary,p)) return -1;
+        struct stat st;
+        int error = n <= 0 ? ETIMEDOUT : EACCES;
+        if (n == 5 && !memcmp(result,"allow",5) && !flock(p->prompt_dir,LOCK_EX) &&
+            !fstat(p->prompt_dir,&st) && st.st_nlink) {
+            error = trust_key(persistent ? paths->store : paths->temporary,p) ? errno : 0;
+        }
+        close(p->prompt_dir);
+        if (error) return pair_error(error);
         p->authorized=1;
         return pair_text(persistent ? "paired" : "paired for this boot");
     }

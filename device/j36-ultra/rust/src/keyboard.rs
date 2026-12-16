@@ -96,25 +96,25 @@ impl Keyboard {
         let (r,c)=self.hit_key(x,y,width,height)?;
         self.row=r;self.column=c;Some(self.key(28))
     }
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     pub fn touch_release(&mut self,start:(i32,i32),end:(i32,i32),width:i32,height:i32)->Option<Outcome> {
         let key=self.hit_key(start.0,start.1,width,height)?;
         if self.hit_key(end.0,end.1,width,height)!=Some(key){return None;}
         self.row=key.0;self.column=key.1;Some(self.key(28))
     }
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     pub fn inline_select(&mut self,r:usize,c:usize)->(Outcome,Option<String>) {
         if self.rows().get(r).and_then(|row|row.get(c)).is_none(){return (Outcome::Editing,None);}
         self.row=r;self.column=c;self.inline_key(28)
     }
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     pub fn draw_inline_touch(&self,s:&mut Screen,pressed:Option<(i32,i32)>)->i32 {
         self.draw_panel_mode(s,0,false,pressed)
     }
     pub fn draw(&self, s: &mut Screen, title: &str, min: usize) {
         self.draw_mode(s,title,min,true,None);
     }
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     pub fn draw_touch(&self,s:&mut Screen,title:&str,min:usize,pressed:Option<(i32,i32)>) {
         self.draw_mode(s,title,min,false,pressed);
     }

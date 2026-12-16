@@ -59,9 +59,9 @@ assert not host["authenticate"](channel, caps, inspect=True, namespace=namespace
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	key := ""
+	hosts := testHosts(t)
 	prompts := 0
-	session := debugSession{trusted: &key, read: func(cmd string) string { return cmd + " response\n" },
+	session := debugSession{hosts: hosts, read: func(cmd string) string { return cmd + " response\n" },
 		consent: func(pub, name string) <-chan bool {
 			prompts++
 			answer := make(chan bool, 1)
@@ -73,8 +73,9 @@ assert not host["authenticate"](channel, caps, inspect=True, namespace=namespace
 		io.Writer
 	}{out, in})
 	in.Close()
-	if err := cmd.Wait(); err != nil || key != "" || prompts != 1 {
-		t.Fatalf("host protocol %v, prompts %d, paired %t: %s", err, prompts, key != "", logs.String())
+	records, readErr := os.ReadDir(hosts.store)
+	if err := cmd.Wait(); err != nil || readErr != nil || len(records) != 0 || prompts != 1 {
+		t.Fatalf("host protocol %v, prompts %d, paired %t: %s", err, prompts, len(records) != 0, logs.String())
 	}
 }
 

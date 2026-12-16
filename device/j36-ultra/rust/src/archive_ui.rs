@@ -29,7 +29,7 @@ pub struct Update {
 }
 
 impl ArchiveUi {
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     pub fn preview(source:&Path,now:Instant) -> Self {
         Self {notice:Some(Notice{source:source.to_owned(),state:State::Extracting(Some(46)),began:now,expires:None}),..Self::default()}
     }

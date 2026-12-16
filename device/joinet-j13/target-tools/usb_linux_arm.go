@@ -47,7 +47,7 @@ func openSerial() (*os.File, error) {
 	return f, nil
 }
 
-func runDebug(ctx context.Context, key *string, done chan struct{}) {
+func runDebug(ctx context.Context, done chan struct{}) {
 	defer close(done)
 	for ctx.Err() == nil {
 		tty, err := openSerial()
@@ -57,7 +57,7 @@ func runDebug(ctx context.Context, key *string, done chan struct{}) {
 		}
 		if err == nil {
 			stop := context.AfterFunc(ctx, func() { tty.Close() })
-			serveDebug(ctx, tty, key)
+			serveDebug(ctx, tty)
 			stop()
 			tty.Close()
 		}
@@ -145,7 +145,6 @@ func watchUSB() error {
 	if !isGS702C(os.DirFS("/")) {
 		return errors.New("unverified J13 USB board")
 	}
-	var trusted string
 	var stop context.CancelFunc
 	var done chan struct{}
 	s := usbSession{run: usbRun, g: &gadget{root: android}, debug: func(on bool) error {
@@ -160,7 +159,7 @@ func watchUSB() error {
 			var ctx context.Context
 			ctx, stop = context.WithCancel(context.Background())
 			done = make(chan struct{})
-			go runDebug(ctx, &trusted, done)
+			go runDebug(ctx, done)
 		} else if !on && stop != nil {
 			stop()
 			select {

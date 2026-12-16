@@ -64,7 +64,7 @@ esac
                 self.assertEqual(result["diamond-splash-release"], "unconfirmed\n" if behavior == "unconfirmed" else "cpu-exited\n")
 
     def test_dashboard_prepares_then_releases_then_commits_before_starting_clients(self):
-        ui = (INIT.parents[1] / "diamond-ui/ui.rs").read_text().split("fn run_live(options:", 1)[1]
+        ui = (INIT.parents[2] / "common/diamond-ui/ui.rs").read_text().split("fn run_live(options:", 1)[1]
         live_start = ui.split("    loop {", 1)[0]
         ordered = (
             "Framebuffer::open_for_splash", "render(&mut screen", "boot_animation::request_handoff()?",
@@ -74,7 +74,7 @@ esac
         positions = [live_start.index(item) for item in ordered]
         self.assertEqual(positions, sorted(positions))
         self.assertIn("ready&&splash_released&&app.auto_rotate", ui)
-        animator = (INIT.parents[1] / "diamond-ui/boot_animation.rs").read_text()
+        animator = (INIT.parents[2] / "common/diamond-ui/boot_animation.rs").read_text()
         run = animator.split("pub fn run(rotation:", 1)[1].split("#[cfg(test)]", 1)[0]
         self.assertNotIn("Gpu::open", run)
         self.assertIn("if retire_requested()", run)

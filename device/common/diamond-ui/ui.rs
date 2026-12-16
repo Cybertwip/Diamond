@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// Tablet framebuffer, input and service adapter for the shared dashboard.
-// The J36 main function and its hardware/service initialization are excluded
-// by the alcatel-9006w Cargo feature.
+// Shared touch dashboard. Device capabilities and input adapters live in board.rs.
 
 mod fbdev;
 mod input;
@@ -42,20 +40,18 @@ use std::{cell::RefCell, fs::{self, File, OpenOptions}, io::{self, Read, Write},
     path::{Path, PathBuf}, process::{Command, Stdio},
     sync::mpsc, thread, time::{Duration, Instant}};
 
-const UI_REVISION: &str = "r22.3.53-shared-sd";
+const UI_REVISION: &str = "r22.3.54-shared-touch";
+mod board;
+use board::{BOARD, Renderer, Usb, Recovery};
 const J13: bool = cfg!(feature = "joinet-j13");
 const VIRTUAL: bool = cfg!(feature = "diamond-virtual");
-const GALAXY: bool = cfg!(feature = "samsung-galaxy");
-const DEFAULT_ROTATION: Rotation = if VIRTUAL { Rotation::R0 } else if J13 { Rotation::R180 } else { Rotation::R90 };
-const TABLET: &str = if VIRTUAL { "Emulator" } else if GALAXY { "Galaxy" } else if J13 { "Joinet J13" } else { "Alcatel 9006W" };
-const TOUCH_WAIT: &str = if VIRTUAL { "Waiting for virtio tablet" }
-    else if GALAXY { "Waiting for direct evdev touch" }
-    else if J13 { "Waiting for GSLX680 evdev" } else { "Waiting for Goodix evdev" };
+const ACTIONS_USB: bool = matches!(BOARD.usb, Usb::Actions);
+const DEFAULT_ROTATION: Rotation = BOARD.rotation;
+const TABLET: &str = BOARD.name;
+const TOUCH_WAIT: &str = BOARD.touch_hint;
 const STATE_DIR: &str = if J13 { "/mnt/private/.diamond-settings" } else { "/run/diamond-userdata/diamond" };
-const SETTINGS: &str = if VIRTUAL { "/run/diamond-userdata/diamond/virtual-ui.settings" }
-                       else if GALAXY { "/run/diamond-userdata/diamond/galaxy-ui.settings" }
-                       else if J13 { "/mnt/private/.diamond-settings/j13-ui.settings" }
-                       else { "/run/diamond-userdata/diamond/alcatel-ui.settings" };
+const SETTINGS: &str = BOARD.settings;
+pub(super) const OTA_BOARD: Option<&str> = BOARD.ota;
 const FILE_ROOT: &str = "/storage/Device";
 const SD_CARD: &str = "/storage/SD";
 const SD_READY: &str = "/run/diamond-sd-ready";
@@ -189,8 +185,8 @@ fn bounded_text(path: impl AsRef<Path>, maximum: usize) -> io::Result<String> {
 fn attribute(path: &str) -> String { bounded_text(path, 4096).unwrap_or_else(|_| "Unavailable".into()) }
 
 fn backlight_directory(class_root: &Path) -> io::Result<PathBuf> {
-    if J13 {
-        let actions = class_root.join("backlight/act_pwm_backlight");
+    if let Some(path) = BOARD.backlight {
+        let actions = class_root.join(path);
         if actions.join("max_brightness").is_file() { return Ok(actions); }
     }
     let legacy = class_root.join("leds/lcd-backlight");
@@ -319,7 +315,7 @@ fn storage_description(application:Option<&str>,preferences:Option<&str>)->Strin
 
 fn audio_state(data:&serde_json::Value) -> Option<(volume_control::Level, &'static str)> {
     if data["available"].as_bool()!=Some(true){return None;}
-    if J13 {
+    if BOARD.software_volume {
         let gain=data["gain"].as_u64().filter(|v|*v<=volume_control::MAX_GAIN as u64)? as u32;
         let output=match data["route"].as_str()? {
             "speaker"=>"SPEAKER / TEST",
@@ -420,7 +416,7 @@ impl Assets {
     fn new() -> Self { Self { models: view::HOME_MESHES.map(home_scene::Model::for_home),background:RefCell::new(None) } }
     fn paint_background(&self,screen:&mut Screen) {
         if let Some(gpu)=&mut screen.gpu {
-            gpu.begin_alcatel_frame();
+            gpu.begin_touch_frame();
             view::background(screen,0.);
             return;
         }
@@ -528,6 +524,7 @@ struct App {
     xbox_touch:xbox_touch::Controls,
     selected: usize,
     carousel: f32,
+    spin: home_scene::Spin,
     angles: [f32; TILE_COUNT],
     focus: [f32; TILE_COUNT],
     light: bool,
@@ -596,7 +593,7 @@ impl App {
         self.phone_capable || !matches!(id, "alice" | "phone")
     }
     fn new(preview: bool, rotation: Rotation) -> Self {
-        Self { saved_gain:None, saved_brightness:None, vault:super::native_panel::Panel::default(), usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
+        Self { saved_gain:None, saved_brightness:None, vault:super::native_panel::Panel::default(), usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., spin:home_scene::Spin::default(), angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,settings_touch_active:false,touch_setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { TOUCH_WAIT.into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
@@ -674,7 +671,7 @@ impl App {
                 return;
             }
         }
-        if self.preview || VIRTUAL || GALAXY || !self.vault.open(width,height) {
+        if self.preview || BOARD.usb==Usb::None || !self.vault.open(width,height) {
             self.notice(if J13 {"Vault could not start. Check the installed apps version."}
                         else {"Vault needs the Diamond apps image."});
         } else if J13 {
@@ -1133,24 +1130,20 @@ fn preferences_text(app:&App)->String {
     let mut text=format!("theme={}\nrotation={}\nauto_rotate={}\nshow_hidden={}\nlanguage={}\n",if app.light{"light"}else{"dark"},app.rotation.degrees(),if app.auto_rotate{"on"}else{"off"},app.show_hidden,super::localization::current());
     text.push_str(&format!("notifications={}\ngamepad_protocol={}\n",app.alerts.mode().value(),app.usb.protocol.wire()));
     if app.calibrated{text.push_str(&format!("touch_calibration={}\n",app.calibration.encode()));}
-    if J13 {
-        if let Some(gain)=app.saved_gain {text.push_str(&format!("volume={gain}\n"));}
-        if let Some(level)=app.saved_brightness {text.push_str(&format!("brightness={level}\n"));}
-    }
+    if let Some(gain)=app.saved_gain {text.push_str(&format!("volume={gain}\n"));}
+    if let Some(level)=app.saved_brightness {text.push_str(&format!("brightness={level}\n"));}
     text
 }
 
 fn apply_preferences(app:&mut App,text:&str) {
     for line in text.lines() {
-        if J13 {
-            if let Some(value)=line.strip_prefix("volume=") {
-                app.saved_gain=value.parse().ok().filter(|&n|n<=volume_control::MAX_GAIN);
-            }
-            if let Some(value)=line.strip_prefix("brightness=") {
-                app.saved_brightness=value.parse().ok().filter(|n|(5..=100).contains(n));
-            }
+        if let Some(value)=line.strip_prefix("volume=") {
+            app.saved_gain=value.parse().ok().filter(|&n|n<=volume_control::MAX_GAIN);
         }
-        if let Some(value)=line.strip_prefix("gamepad_protocol="){if !J13 {app.usb.protocol=view::GamepadProtocol::parse(value);}}
+        if let Some(value)=line.strip_prefix("brightness=") {
+            app.saved_brightness=value.parse().ok().filter(|n|(5..=100).contains(n));
+        }
+        if let Some(value)=line.strip_prefix("gamepad_protocol="){if !ACTIONS_USB {app.usb.protocol=view::GamepadProtocol::parse(value);}}
         if let Some(mode)=line.strip_prefix("notifications=").and_then(phone_notifications::Mode::parse){app.alerts=phone_notifications::Overlay::new(mode);}
         if line == "theme=light" { app.light = true; }
         if line == "show_hidden=true"{app.show_hidden=true;}
@@ -1245,9 +1238,9 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         S::AudioOutput => app.status.audio_output.into(),
         S::Brightness => view::settings_percent(app.status.brightness),
         S::Input => "TOUCH / CALIBRATION".into(),
-        S::Usb => if J13 && (!app.usb.available || app.usb.token.is_empty()) {"USB SERVICE UNAVAILABLE".into()}
+        S::Usb => if ACTIONS_USB && (!app.usb.available || app.usb.token.is_empty()) {"USB SERVICE UNAVAILABLE".into()}
             else if app.usb.available {view::usb_label(&app.usb.mode).into()}else{"CONNECT USB".into()},
-        S::GamepadProtocol if J13 && !app.usb.pad_available => "UNAVAILABLE".into(),
+        S::GamepadProtocol if ACTIONS_USB && !app.usb.pad_available => "UNAVAILABLE".into(),
         S::GamepadProtocol => app.usb.protocol.label().into(),
         S::Wifi => if app.status.radio.wifi_connected{"CONNECTED"}else{"OFFLINE"}.into(),
         S::DateTime => "SET UTC".into(),
@@ -1256,7 +1249,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         S::WarmBoot => "UNAVAILABLE".into(),
         S::Theme => if app.light{"LIGHT"}else{"DARK"}.into(),
         S::Power => "POWER OPTIONS".into(),
-        S::Recovery => if VIRTUAL || GALAXY {"UNAVAILABLE"} else if J13 {"ADFU INFORMATION"} else {"USB FLASHING MODE"}.into(),
+        S::Recovery => if BOARD.usb==Usb::None {"UNAVAILABLE"} else if J13 {"ADFU INFORMATION"} else {"USB FLASHING MODE"}.into(),
         S::Notifications => app.alerts.mode().title().into(),
     })
 }
@@ -1267,12 +1260,12 @@ fn setting_action(setting:view::Setting,change:i32)->Option<Action> {
     Some(match setting {
         S::Volume=>Action::Volume(if change<0{"down"}else{"up"}),
         S::HiddenItems=>Action::ToggleHidden,
-        S::AudioOutput if J13=>Action::AudioTest,
+        S::AudioOutput if BOARD.software_volume=>Action::AudioTest,
         S::AudioOutput=>Action::Info("Audio output is selected by the system audio route."),
         S::Brightness=>Action::Brightness(if change<0{-5}else{5}),
         S::Input=>Action::TouchSettings,
         S::Usb=>Action::UsbMode,
-        S::GamepadProtocol if J13=>Action::Info("Use USB mode to start the HID gamepad when available."),
+        S::GamepadProtocol if ACTIONS_USB=>Action::Info("Use USB mode to start the HID gamepad when available."),
         S::GamepadProtocol=>Action::GamepadProtocol,
         S::Wifi=>Action::Wifi,
         S::DateTime=>Action::DateTime,
@@ -1281,7 +1274,7 @@ fn setting_action(setting:view::Setting,change:i32)->Option<Action> {
         S::WarmBoot=>Action::Info("Warm boot is unavailable on this device."),
         S::Theme=>Action::Theme,
         S::Power=>Action::Power,
-        S::Recovery if VIRTUAL || GALAXY=>Action::Info("Recovery is unavailable on this target."),
+        S::Recovery if BOARD.recovery==Recovery::Unavailable=>Action::Info("Recovery is unavailable on this target."),
         S::Recovery=>Action::Edl,
         S::Notifications=>Action::ToggleNotifications,
     })
@@ -1292,18 +1285,18 @@ const TOUCH_SETTING_ACTIONS: [Action; 3] = [Action::Calibrate, Action::Rotate, A
 fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta: f32) {
     app.hits.clear();screen.light=app.light;
     if let Some(transition)=&app.power_transition {
-        if let Some(gpu)=&mut screen.gpu {gpu.begin_alcatel_frame();}
+        if let Some(gpu)=&mut screen.gpu {gpu.begin_touch_frame();}
         native_splash::draw_system_spinner(screen,transition.began.elapsed().as_secs_f32(),transition.label_at(Instant::now()));
         return; // no navigation, banners, notifications, or volume overlays
     }
     if app.screen_lock.view()!=screen_lock::View::Awake {
-        if let Some(gpu)=&mut screen.gpu {gpu.begin_alcatel_frame();}
+        if let Some(gpu)=&mut screen.gpu {gpu.begin_touch_frame();}
         screen_lock::draw(screen,app.screen_lock.view(),&app.status.clock,&app.status.battery_meter,app.touch_available);
         return; // lock owns the entire framebuffer, including banners and app overlays
     }
     let (w,h)=(screen.width as i32,screen.height as i32);
     if let Some(gpu)=&mut screen.gpu {
-        gpu.begin_alcatel_frame();view::background(screen,phase);
+        gpu.begin_touch_frame();view::background(screen,phase);
     }else{assets.paint_background(screen);}
     let page=if app.page==Page::Power {app.power_return}else{app.page};
     let easing=(delta*10.).clamp(0.,1.);
@@ -1313,11 +1306,10 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         let offset=home_scene::offset(slot,app.carousel,count);
         app.carousel=if offset.abs()<0.002 {slot as f32}else{(app.carousel+offset*easing).rem_euclid(count as f32)};
     }
+    app.spin.advance(&mut app.angles, (page==Page::Home).then_some(app.selected), delta, easing);
     for n in 0..TILE_COUNT {
-        app.focus[n]+=(if page==Page::Home&&app.selected==n {1.}else{0.}-app.focus[n])*easing;
-        if page==Page::Home&&n==app.selected {app.angles[n]=(app.angles[n]+delta*1.25).rem_euclid(std::f32::consts::TAU);}
-        else {let rest=(app.angles[n]+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;app.angles[n]=rest*(1.-easing);if app.angles[n].abs()<0.002{app.angles[n]=0.;}}
         let target=if page==Page::Home&&app.selected==n {1.}else{0.};
+        app.focus[n]+=(target-app.focus[n])*easing;
         if (app.focus[n]-target).abs()<0.002 {app.focus[n]=target;}
     }
     for(i,focus)in app.setting_focus.iter_mut().enumerate(){*focus+=((i==app.setting_selected) as u8 as f32-*focus)*easing;}
@@ -1466,7 +1458,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             #[cfg(feature = "joinet-j13")]
             rows.extend([("BOARD".into(), TABLET.into()), ("HDMI".into(), app.status.hdmi.clone())]);
             #[cfg(not(feature = "joinet-j13"))]
-            if VIRTUAL || GALAXY {
+            if BOARD.usb==Usb::None {
                 rows.extend([
                     ("BOARD".into(), TABLET.into()),
                     ("PROFILE".into(), attribute("/etc/diamond-model")),
@@ -1826,7 +1818,7 @@ fn action_worker() -> (mpsc::Sender<Work>,mpsc::Sender<Work>,mpsc::Receiver<(Wor
             Work::Volume(gain)=>{
                 // The J13 uses an absolute software level on the Actions
                 // playback service. Pixi retains its ALSA mixer and 0 dB limit.
-                let (helper,verb)=if J13 {(TARGET_HELPER,"volume-set")}else{("/sbin/diamond-volume","set")};
+                let (helper,verb)=if BOARD.software_volume {(TARGET_HELPER,"volume-set")}else{("/sbin/diamond-volume","set")};
                 if gain>volume_control::MAX_GAIN {Err("Invalid volume target".into())}
                 else{match Command::new(helper).arg(verb).arg(gain.to_string()).stdin(Stdio::null()).output(){
                     Ok(output) if output.status.success()=>{
@@ -2000,11 +1992,11 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             if app.usb.available&&!app.usb.token.is_empty(){
                 app.release_input(width as i32,height as i32);
                 app.usb.open_settings();
-            }else if J13 {app.notice("USB service unavailable.");}
+            }else if ACTIONS_USB {app.notice("USB service unavailable.");}
             else{app.notice("Connect a USB host to select a mode.");}
         },
         Action::AudioTest=>{
-            if J13 && !app.preview && app.page==Page::Settings {
+            if BOARD.software_volume && !app.preview && app.page==Page::Settings {
                 work.send(Work::AudioTest).map_err(|_|io::Error::other("audio worker stopped"))?;
                 app.busy=true;
             }
@@ -2049,7 +2041,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::Edl=>app.page=Page::Edl,
         Action::ConfirmEdl|Action::PowerOff|Action::Reboot=>{
             let target=match action {
-                Action::ConfirmEdl if !J13 && !VIRTUAL && !GALAXY && app.page==Page::Edl=>Some("edl"),
+                Action::ConfirmEdl if BOARD.recovery==Recovery::Edl && app.page==Page::Edl=>Some("edl"),
                 Action::PowerOff if app.page==Page::Power=>Some("poweroff"),
                 Action::Reboot if app.page==Page::Power=>Some("reboot"),_=>None,
             };
@@ -2169,7 +2161,7 @@ fn present_frame(framebuffer:&mut Framebuffer,screen:&mut Screen,display_lock:&b
         return Ok(());
     }
     if let Some(gpu)=&mut screen.gpu {
-        match gpu.submit_alcatel() {
+        match gpu.submit_touch() {
             Ok(true)=>frame_clock.submitted(now),
             Ok(false)=>frame_clock.invalidate(),
             Err(error)=>{
@@ -2241,7 +2233,7 @@ fn run_live(options: Options) -> io::Result<()> {
     }
     let mut restore_gain=app.saved_gain;
     // Use the absolute axis ranges reported by the direct touchscreen or virtio tablet.
-    if VIRTUAL || GALAXY { app.calibrated=true; app.auto_rotate=false; }
+    if BOARD.direct_axes { app.calibrated=true; app.auto_rotate=false; }
     if VIRTUAL {
         app.status = Status::read(&mut touch_policy::BatteryDisplay::default());
     }
@@ -2323,15 +2315,15 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut last_pressed_visual:Option<Action>=None;
     let mut gpu_pending:Option<(Rotation,mpsc::Receiver<io::Result<super::Gpu>>)>=None;
     let mut gpu_reported=false;
-    let gpu_enabled=if VIRTUAL || GALAXY {
+    let gpu_enabled=if BOARD.renderer==Renderer::Framebuffer {
         false
-    }else if J13 {
+    }else if BOARD.renderer==Renderer::PowerVr {
         Path::new("/opt/diamond/bin/pvr-render").is_file()
     }else{
         !matches!(std::env::var("DIAMOND_ALCATEL_GPU").ok().as_deref(),Some("0"|"off"))
     };
     if J13 {let _=fs::write("/run/diamond-j13-renderer","CPU framebuffer");}
-    let policy=if VIRTUAL || GALAXY {"software-fbdev"} else if !gpu_enabled {"framebuffer-recovery"} else if J13 {"sgx540-preferred"} else {"adreno-preferred"};
+    let policy=if BOARD.renderer==Renderer::Framebuffer {"software-fbdev"} else if !gpu_enabled {"framebuffer-recovery"} else if J13 {"sgx540-preferred"} else {"adreno-preferred"};
     eprintln!("Diamond: renderer policy {policy}");
     let _=fs::write("/run/diagnostics/dashboard-renderer-policy",format!("{policy}\n"));
     let mut volume_poll=started;
@@ -2344,7 +2336,12 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut standby_light=screen_lock::Backlight::default();
     let mut dim_attempted=false;
     let mut light_retry=started;
+    let mut gpu_wait=Duration::ZERO;
     loop {
+        // Wake on a completed frame so the prepared frame starts immediately.
+        // The wait uses only the time remaining until the next input poll.
+        let completion=screen.gpu.as_mut().map(|gpu|gpu.wait_touch(gpu_wait));
+        gpu_wait=Duration::ZERO;
         let polled=Instant::now();
         if polled.duration_since(heartbeat)>=Duration::from_secs(2) {
             heartbeat=polled;
@@ -2357,7 +2354,7 @@ fn run_live(options: Options) -> io::Result<()> {
             let beat=format!("pid={} uptime_ms={} frames={} submitted={} page={:?} screen={:?} gpu={} gpu_queued={} gpu_starting={} retiring={} scanout_unconfirmed={} input_enabled={}\n",
                 std::process::id(),polled.duration_since(started).as_millis(),
                 frame_clock.completed_frames(),frame_clock.submitted_frames(),app.page,app.screen_lock.view(),
-                screen.gpu.is_some(),screen.gpu.as_ref().map_or(0,|g|g.frames_before_next_alcatel()),gpu_pending.is_some(),
+                screen.gpu.is_some(),screen.gpu.as_ref().map_or(0,|g|g.frames_before_next_touch()),gpu_pending.is_some(),
                 screen.retiring.is_some(),screen.gpu_scanout_unconfirmed,input_enabled);
             // The eMMC recorder may read concurrently; never expose a
             // half-written sample or replace the last good sample on error.
@@ -2365,7 +2362,6 @@ fn run_live(options: Options) -> io::Result<()> {
         }
         // Completion must be polled even on a static page, and must not
         // discard changes that arrived while the preceding frame was queued.
-        let completion=screen.gpu.as_mut().map(|gpu|gpu.poll_alcatel());
         match completion {
             Some(Ok(true))=>{
                 if J13 && !gpu_reported {
@@ -2448,7 +2444,7 @@ fn run_live(options: Options) -> io::Result<()> {
             gpu_attempted=true;
             let(tx,rx)=mpsc::sync_channel(1);let rotation=app.rotation;
             let(width,height)=(screen.width,screen.height);
-            thread::spawn(move||{let _=tx.send(super::Gpu::open_alcatel(width,height,rotation.degrees(),"dashboard"));});
+            thread::spawn(move||{let _=tx.send(super::Gpu::open_touch(width,height,rotation.degrees(),"dashboard"));});
             gpu_pending=Some((rotation,rx));
         }
         while let Ok(mut status)=status_rx.try_recv(){
@@ -2470,7 +2466,7 @@ fn run_live(options: Options) -> io::Result<()> {
             app.status=status;
         }
         let usb_before=app.usb.active();
-        let use_vault=!VIRTUAL && !GALAXY && app.page!=Page::Calibration && app.session.is_none() && app.power_transition.is_none()
+        let use_vault=BOARD.usb!=Usb::None && app.page!=Page::Calibration && app.session.is_none() && app.power_transition.is_none()
             && (!J13 || vault_storage);
         let before=app.vault.interaction();
         if use_vault && app.vault.poll(screen.width,screen.height) {
@@ -2533,7 +2529,7 @@ fn run_live(options: Options) -> io::Result<()> {
         while let Ok((kind,result))=result.try_recv(){
             // Persist successful user changes only. Polling, lock-screen
             // dimming and failed mixer operations never overwrite them.
-            if J13 && result.is_ok() {
+            if result.is_ok() {
                 let changed=match kind {
                     Work::Brightness(value)=>app.saved_brightness.replace(value)!=Some(value),
                     Work::Volume(gain)=>app.saved_gain.replace(gain)!=Some(gain),
@@ -2864,7 +2860,7 @@ fn run_live(options: Options) -> io::Result<()> {
         let animated=framebuffer.turning()||!vault_visible&&!app.screen_lock.captures_input()
             &&(app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some());
         let can_present=screen.retiring.is_none()&&!screen.gpu_scanout_unconfirmed&&app.rotation==framebuffer.rotation
-            &&!screen.gpu.as_ref().is_some_and(|gpu|!gpu.can_prepare_alcatel());
+            &&!screen.gpu.as_ref().is_some_and(|gpu|!gpu.can_prepare_touch());
         if frame_clock.due_if_visible(now,animated,can_present) {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
             let render_started=Instant::now();
@@ -2872,7 +2868,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 if transition.submitted_after.is_none(){
                     // A prepared power frame must not be confused with the
                     // acknowledgment of an earlier ordinary dashboard frame.
-                    let earlier=screen.gpu.as_ref().map_or(0,|gpu|gpu.frames_before_next_alcatel());
+                    let earlier=screen.gpu.as_ref().map_or(0,|gpu|gpu.frames_before_next_touch());
                     transition.submitted_after=Some(frame_clock.completed_frames().saturating_add(earlier));
                 }
             }
@@ -2881,7 +2877,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 // carousel behind it can starve touch handling on the J13.
                 app.hits.clear();
                 screen.light=false;
-                if let Some(gpu)=&mut screen.gpu {gpu.begin_alcatel_frame();}
+                if let Some(gpu)=&mut screen.gpu {gpu.begin_touch_frame();}
                 app.vault.draw_with_usb_status(&mut screen,app.usb.vault_status());
             } else {
                 render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
@@ -2892,7 +2888,7 @@ fn run_live(options: Options) -> io::Result<()> {
             perf_bytes+=screen.gpu.as_ref().map_or(0,|gpu|gpu.vertices.len() as u64);
             let submitted=frame_clock.submitted_frames();
             let before=frame_clock.completed_frames().saturating_add(
-                screen.gpu.as_ref().map_or(0,|gpu|gpu.frames_before_next_alcatel()));
+                screen.gpu.as_ref().map_or(0,|gpu|gpu.frames_before_next_touch()));
             present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,now,gpu_pending.is_some())?;
             if gpu_pending.is_none()&&frame_clock.submitted_frames()!=submitted {
                 app.screen_lock.submitted(before);
@@ -2902,9 +2898,12 @@ fn run_live(options: Options) -> io::Result<()> {
         // sleeps. A redraw never makes us wait an additional whole frame.
         // Poll GPU completion promptly rather than quantizing every 60 Hz flip
         // to the 8 ms input polling period. Static/CPU pages keep the old cadence.
-        let interval=if screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight){Duration::from_millis(2)}
+        let in_flight=screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight);
+        let interval=if in_flight{Duration::from_millis(2)}
             else if app.screen_lock.view()==screen_lock::View::Dark{Duration::from_millis(40)}else{POLL_INTERVAL};
-        if let Some(wait)=interval.checked_sub(polled.elapsed()){thread::sleep(wait);}
+        if let Some(wait)=interval.checked_sub(polled.elapsed()){
+            if in_flight {gpu_wait=wait;}else{thread::sleep(wait);}
+        }
     }
 }
 
@@ -3616,7 +3615,7 @@ mod tests {
         assert!(app.notice_rect(1024,now+Duration::from_secs(6)).is_none());
     }
     #[test]
-    fn shared_alcatel_pages_match_original_j36_pixels_at_identical_state() {
+    fn shared_touch_pages_match_original_j36_pixels_at_identical_state() {
         let assets=Assets::new();let mut comparisons=0;
         for(width,height)in [(640,480),(1024,600)] {for light in [false,true] {
             for page in [Page::Home,Page::Settings,Page::Power] {for &selected in view::home_tiles(false) {

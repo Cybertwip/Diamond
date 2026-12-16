@@ -19,6 +19,38 @@ pub enum HomeMesh {
 pub const COUNT: usize = 13;
 type Point = [f32; 3];
 
+// Mesh speed follows the sustained frame rate. Preparing one frame ahead
+// means adjacent CPU intervals can be short/long even on a steady display.
+// Smooth just the spin, leaving gestures, focus and input on real time.
+#[derive(Default)]
+pub struct Spin { interval: f32 }
+
+impl Spin {
+    pub fn advance(&mut self, angles: &mut [f32; COUNT], selected: Option<usize>, elapsed: f32, easing: f32) {
+        let step = if selected.is_none() || elapsed <= 0. {
+            self.interval = 0.;
+            0.
+        } else {
+            if self.interval == 0. {
+                self.interval = elapsed.min(1. / 30.);
+            } else {
+                let sample = elapsed.clamp(self.interval * 0.5, self.interval * 1.5);
+                self.interval += (sample - self.interval) * 0.125;
+            }
+            self.interval.min(0.08) * 1.25
+        };
+        use std::f32::consts::{PI, TAU};
+        for (i, angle) in angles.iter_mut().enumerate() {
+            if selected == Some(i) {
+                *angle = (*angle + step).rem_euclid(TAU);
+            } else if *angle != 0. {
+                *angle = ((*angle + PI).rem_euclid(TAU) - PI) * (1. - easing);
+                if angle.abs() < 0.002 { *angle = 0.; }
+            }
+        }
+    }
+}
+
 pub fn offset(index: usize, position: f32, count: usize) -> f32 {
     let half = count as f32 / 2.;
     (index as f32 - position + half).rem_euclid(count as f32) - half
@@ -250,13 +282,35 @@ pub fn tile(screen: &mut Screen, model: &Model, bounds: (i32,i32,i32,i32), angle
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mesh_rotation_smooths_uneven_submission_and_does_not_catch_up_after_sleep() {
+        let mut spin = Spin::default();
+        let mut angles = [0.; COUNT];
+        let mut total = 0.;
+        for i in 0..240 {
+            let before = angles[0];
+            spin.advance(&mut angles, Some(0), if i % 2 == 0 { 0.027 } else { 0.045 }, 0.3);
+            let step = (angles[0] - before).rem_euclid(std::f32::consts::TAU);
+            if i >= 40 {
+                assert!((step - 0.045).abs() < 0.001);
+                total += step;
+            }
+        }
+        assert!((total - 9.0_f32).abs() < 0.01);
+        let before = angles[0];
+        spin.advance(&mut angles, Some(0), 5., 1.);
+        assert!((angles[0] - before).abs() < 0.05);
+        spin.advance(&mut angles, None, 0.01, 1.);
+        assert_eq!(angles, [0.; COUNT]);
+    }
+
     use super::*;
     #[test]
     fn intersecting_faces_choose_nearest_per_pixel_independent_of_submission_order() {
         use std::{fs::File,time::Instant};
         let mut screen=Screen{file:File::open("/dev/null").unwrap(),mapped:None,width:24,height:24,stride:96,
             pixels:vec![0;24*96],gpu:None,retiring:None,
-            #[cfg(feature="alcatel-9006w")] gpu_scanout_unconfirmed:false,
+            #[cfg(feature="touch-dashboard")] gpu_scanout_unconfirmed:false,
             gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,light:false};
         let shape=[(1.,1.),(21.,1.),(1.,21.)];
         let draw=|screen:&mut Screen, order:[usize;2]| {
@@ -299,7 +353,7 @@ mod tests {
             if matches!(kind, HomeMesh::Alice) { assert!(model.alice.is_some()); continue; }
             if matches!(kind, HomeMesh::Xbox) {
                 // The original Xbox emblem has a denser spherical shell.
-                assert_eq!(model.faces.len(), if cfg!(feature="alcatel-9006w") {3792} else {7936});
+                assert_eq!(model.faces.len(), if cfg!(feature="touch-dashboard") {3792} else {7936});
             } else {
                 assert!((120..=1200).contains(&model.faces.len()), "{kind:?}: {} faces", model.faces.len());
                 assert!(model.vertices.len() <= 1700, "{kind:?}: {} vertices", model.vertices.len());
@@ -315,7 +369,7 @@ mod tests {
         use std::{collections::HashSet, fs::File, time::Instant};
         let mut screen=Screen{file:File::open("/dev/null").unwrap(),mapped:None,width:96,height:96,stride:384,
             pixels:vec![0;96*384],gpu:None,retiring:None,
-            #[cfg(feature="alcatel-9006w")] gpu_scanout_unconfirmed:false,
+            #[cfg(feature="touch-dashboard")] gpu_scanout_unconfirmed:false,
             gpu_failed:false,framebuffer_retry:Instant::now(),
             dashboard_ready:true,light:false};
         let mut shapes=HashSet::new();

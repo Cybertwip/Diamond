@@ -172,19 +172,19 @@ impl Overlay {
         let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         Self{mode,pending_mode:false,latest:None,received:None,active:None,interrupted:None,parked:Vec::new(),waiting:VecDeque::new(),seen:BTreeSet::new(),seen_order:VecDeque::new(),
             suppressed_calls:BTreeSet::new(),outbox:VecDeque::new(),generation:1,sequence:0,prefix:format!("ui-{}-{stamp:x}",std::process::id()),
-            hits:Vec::new(),touch:None,phone_open:false,inbox_open:false,inbox:Vec::new(),inbox_selected:0,inbox_status:String::new(),next_operation_check:Instant::now(),next_mode_retry:Instant::now()+Duration::from_secs(5),controller:!cfg!(feature="alcatel-9006w")}
+            hits:Vec::new(),touch:None,phone_open:false,inbox_open:false,inbox:Vec::new(),inbox_selected:0,inbox_status:String::new(),next_operation_check:Instant::now(),next_mode_retry:Instant::now()+Duration::from_secs(5),controller:!cfg!(feature="touch-dashboard")}
     }
     pub fn mode(&self)->Mode {self.mode}
     pub fn revision(&self)->u64 {self.generation}
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     pub fn set_controller(&mut self,available:bool){if self.controller!=available{self.controller=available;self.generation+=1;}}
     pub fn visible(&self)->bool {self.active.is_some()||self.inbox_open||self.phone_open}
     pub fn editing(&self)->bool {self.active.as_ref().is_some_and(|v|v.editor.is_some())}
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     pub fn modal(&self)->bool {self.editing()||self.inbox_open||self.phone_open||self.controller&&self.active.is_some()}
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     pub fn cancel_touch(&mut self) {self.touch=None;self.hits.clear();}
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     pub fn animating(&self,now:Instant)->bool {
         self.active.as_ref().is_some_and(|a|a.editor.is_none()&&
             (now.saturating_duration_since(a.started)<Duration::from_millis(450)||
@@ -203,7 +203,7 @@ impl Overlay {
         self.inbox_open=true;self.inbox_status="Loading messages...".into();self.inbox_selected=0;
         self.outbox.push_back(Command{method:"inbox.list",args:json!({"limit":32}),operation:None});self.generation+=1;
     }
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     pub fn preview(&mut self,fixture:&str)->Result<(),&'static str> {
         // Explicit offline preview fixtures never enqueue a modem action.
         let now=Instant::now();
@@ -361,10 +361,10 @@ impl Overlay {
     }
     // A visible overlay consumes the complete input sequence, even if a finger
     // starts outside its buttons or is released after the overlay disappears.
-    #[cfg_attr(not(feature="alcatel-9006w"),allow(dead_code))]
+    #[cfg_attr(not(feature="touch-dashboard"),allow(dead_code))]
     pub fn touch(&mut self,phase:u8,x:i32,y:i32,width:i32,height:i32,now:Instant)->bool {
         if !self.visible()&&self.touch.is_none(){return false;}
-        #[cfg(feature="alcatel-9006w")]
+        #[cfg(feature="touch-dashboard")]
         if !self.modal()&&self.touch.is_none()&&(phase!=0||!self.bounds(width,height).is_some_and(|r|inside(r,x,y))){return false;}
         if phase==0 {let hit=self.hits.iter().rev().find(|(r,_)|inside(*r,x,y)).map(|(_,b)|*b);self.touch=Some((x,y,hit));}
         else if phase==1 {if let Some((sx,sy,_))=self.touch {if (sx-x).abs()>18||(sy-y).abs()>18 {self.touch=Some((sx,sy,None));}}}
@@ -421,11 +421,11 @@ impl Overlay {
             let w=(width-32).min(540);let h=146.min(height-24);
             // Match the existing J36 system notification's top-entry smoothstep.
             // Its separate app-runner transport requires nonnegative copy bounds.
-            #[cfg(feature="alcatel-9006w")]
+            #[cfg(feature="touch-dashboard")]
             let y={let now=Instant::now();let enter=(now.saturating_duration_since(active.started).as_secs_f32()/0.45).clamp(0.,1.);
                 let exit=if active.item.kind==Kind::Sms&&active.operation.is_none()&&active.presented{(active.until.saturating_duration_since(now).as_secs_f32()/0.35).clamp(0.,1.)}else{1.};
                 let t=enter.min(exit);-h+((h+12) as f32*t*t*(3.-2.*t)).round() as i32};
-            #[cfg(not(feature="alcatel-9006w"))]
+            #[cfg(not(feature="touch-dashboard"))]
             let y={let _=active.started;12};
             Some(Rect{x:(width-w)/2,y,w,h})
         }else if self.inbox_open||self.phone_open{Some(Rect{x:0,y:40,w:width,h:height-40})}else{None}
@@ -560,7 +560,7 @@ mod tests {
         let bounds=o.bounds(640,480).unwrap();
         let hit=Rect{x:bounds.x+25,y:bounds.y+30,w:100,h:40};o.hits.push((hit,Button::Reply));
         let outside=o.touch(0,0,400,640,480,now);
-        assert_eq!(outside,!cfg!(feature="alcatel-9006w"));
+        assert_eq!(outside,!cfg!(feature="touch-dashboard"));
         assert_eq!(o.touch(2,0,400,640,480,now),outside);assert!(!o.editing());
         let (x,y)=(hit.x+10,hit.y+10);
         assert!(o.touch(0,x,y,640,480,now));o.touch(1,x+120,y+120,640,480,now);o.touch(2,x,y,640,480,now);assert!(!o.editing());
@@ -592,7 +592,7 @@ mod tests {
         for(width,height)in [(640usize,480usize),(1024,600),(480,320)] {
             let mut screen=Screen{file:std::fs::OpenOptions::new().read(true).write(true).open("/dev/null").unwrap(),
                 mapped:None,width,height,stride:width*4,pixels:vec![0;width*height*4],gpu:None,retiring:None,
-                #[cfg(feature="alcatel-9006w")] gpu_scanout_unconfirmed:false,
+                #[cfg(feature="touch-dashboard")] gpu_scanout_unconfirmed:false,
                 gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,light:false};
             let now=Instant::now();let mut o=Overlay::new(Mode::Alert);o.apply(state(vec![sms("1")]),now);o.button(Button::Reply,now);o.draw(&mut screen);
             let keyboard_top=height as i32-((height as i32-155)/4).clamp(26,48)*4-38;

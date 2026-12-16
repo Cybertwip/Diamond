@@ -7,7 +7,7 @@ import json
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-UI = (ROOT / 'device/alcatel-9006w/diamond-ui/ui.rs').read_text()
+UI = (ROOT / 'device/common/diamond-ui/ui.rs').read_text()
 RUST = (ROOT / 'device/j36-ultra/rust/src/bin/dashboard.rs').read_text()
 ADRENO = (ROOT / 'device/alcatel-9006w/runtime/gpu-render.c').read_text()
 MALI = (ROOT / 'device/j36-ultra/tools/mali-render.c').read_text()
@@ -24,7 +24,7 @@ class GpuAppLifecycle(unittest.TestCase):
 
     def test_app_surface_precedes_overlay_and_has_frame_local_lifetime(self):
         render = UI.split('fn render(', 1)[1].split('fn ', 1)[0]
-        self.assertLess(render.index('gpu.begin_alcatel_frame()'), render.index('gpu.app_surface('))
+        self.assertLess(render.index('gpu.begin_touch_frame()'), render.index('gpu.app_surface('))
         self.assertLess(render.index('gpu.app_surface('), render.index('if app.gamepad.visible'))
         self.assertLess(render.index('gpu.app_surface('), render.index('view::status_bar('))
         self.assertIn('surface:std::mem::take(&mut self.app_texture)', RUST)

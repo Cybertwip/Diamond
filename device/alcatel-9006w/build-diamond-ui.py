@@ -185,9 +185,9 @@ def prepare_toolchain(stage: Path, *, include_arm64: bool = False) -> tuple[Path
 
 def input_files(feature: str = FEATURE) -> list[Path]:
     crate = ROOT / "device/j36-ultra/rust"
-    board = HERE / "diamond-ui"
+    board = ROOT / "device/common/diamond-ui"
     if not (board / "ui.rs").is_file():
-        raise ValueError("Alcatel Diamond UI source is missing: diamond-ui/ui.rs")
+        raise ValueError("Shared touch dashboard source is missing")
     files = [crate / "Cargo.toml", crate / "Cargo.lock", Path(__file__).resolve()]
     files += sorted((crate / "src").rglob("*.rs"))
     files += sorted((crate / "src").rglob("*.tsv"))
@@ -280,7 +280,7 @@ def build_ui(output: Path, stage: Path, *, cargo: str | Path | None = None,
     sources = input_files(feature)
     preflight_paths(output, stage, sources)
     before_hash, source_files = source_receipt(sources)
-    ui_revision = dashboard_ui_revision(HERE / "diamond-ui" / "ui.rs")
+    ui_revision = dashboard_ui_revision(ROOT / "device/common/diamond-ui" / "ui.rs")
     stage.mkdir(parents=True, exist_ok=True)
     if prepare_toolchain and cargo is None and rustc is None:
         cargo_path, rustc_path = globals()["prepare_toolchain"](stage)

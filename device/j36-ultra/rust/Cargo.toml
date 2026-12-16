@@ -9,15 +9,13 @@ serde_json = "=1.0.154"
 
 [features]
 default = []
-# Reuses Diamond's renderer and home artwork with an isolated Qualcomm board
-# entry point. J36 hardware/service initialization is not run in this build.
-alcatel-9006w = []
-# Reuse the Pixi touch dashboard with the Actions framebuffer and GSLX680.
-joinet-j13 = ["alcatel-9006w"]
-# Shared touchscreen renderer with virtual input and no OEM hardware helpers.
-diamond-virtual = ["alcatel-9006w"]
-# ARM64 diagnostic ramdisks with generic direct evdev touch and fbdev.
-samsung-galaxy = ["alcatel-9006w"]
+# Every touch board uses the same event loop, renderer and settings. Building
+# touch-dashboard alone selects conservative generic fbdev/direct evdev defaults.
+touch-dashboard = []
+alcatel-9006w = ["touch-dashboard"]
+joinet-j13 = ["touch-dashboard"]
+diamond-virtual = ["touch-dashboard"]
+samsung-galaxy = ["touch-dashboard"]
 # Recognize the shared renderer's freestanding LK calibration feature. Its
 # procedural fallback is additionally gated to target_os = "none"; Linux keeps
 # the normal board artwork even when checking all declared features.

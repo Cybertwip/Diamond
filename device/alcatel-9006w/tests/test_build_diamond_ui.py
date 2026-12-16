@@ -60,8 +60,8 @@ class BuildTests(unittest.TestCase):
         self.here.mkdir(parents=True)
         self.source = self.root / "source.rs"
         self.source.write_text("fn render() {}\n")
-        self.ui = self.here / "diamond-ui/ui.rs"
-        self.ui.parent.mkdir()
+        self.ui = self.root / "device/common/diamond-ui/ui.rs"
+        self.ui.parent.mkdir(parents=True)
         self.change_revision(FIXTURE_REVISION)
         self.built_revision = FIXTURE_REVISION
         self.output = self.root / "build/dashboard"

@@ -440,13 +440,6 @@ fn test_bit(bytes: &[u8], code: usize) -> bool {
     bytes.get(code / 8).map(|b| b & (1 << (code % 8)) != 0).unwrap_or(false)
 }
 
-fn is_key_device(name: &str) -> bool {
-    // The vendor PON device is qpnp_pon. Mainline's PM8916 power-key
-    // driver exposes Power and RESIN (volume-down) as separate inputs.
-    matches!(name, "gpio-keys" | "Diamond Pixi7 volume keys" | "qpnp_pon" | "pm8941_pwrkey" | "pm8941_resin")
-        || name.to_ascii_lowercase().contains("keyboard")
-}
-
 struct Device {
     file: File,
     path: PathBuf,
@@ -562,27 +555,11 @@ impl Input {
             if self.devices.iter().any(|d| d.path == path) { continue; }
             let sys_name = PathBuf::from("/sys/class/input").join(path.file_name().unwrap()).join("device/name");
             let name = fs::read_to_string(&sys_name).unwrap_or_default().trim().to_owned();
-            #[cfg(not(feature = "joinet-j13"))]
-            let is_touch = if cfg!(feature = "diamond-virtual") {
-                name.eq_ignore_ascii_case("QEMU Virtio Tablet")
-            } else if cfg!(feature = "samsung-galaxy") {
-                // INPUT_PROP_DIRECT distinguishes a touchscreen from a touchpad.
-                // Check position axes below before accepting any input.
-                fs::read_to_string(sys_name.with_file_name("properties")).ok()
-                    .and_then(|props| u32::from_str_radix(props.split_whitespace().last()?, 16).ok())
-                    .is_some_and(|props| props & (1 << 1) != 0)
-            } else {
-                name.to_ascii_lowercase().contains("goodix")
-            };
-            #[cfg(feature = "joinet-j13")]
-            let is_touch = super::joinet::is_touch(&name, &sys_name);
+            let is_touch = (super::BOARD.accepts_touch)(&name, &sys_name);
             let file=match OpenOptions::new().read(true).custom_flags(0x800).open(&path) {
                 Ok(file)=>file,Err(error)=>{self.trace.record(format!("device={} open failed: {error}\n",path.display()));continue;},
             };
-            #[cfg(not(feature = "joinet-j13"))]
-            let is_keys = is_key_device(&name);
-            #[cfg(feature = "joinet-j13")]
-            let is_keys = is_key_device(&name) || super::joinet::is_keypad(&name);
+            let is_keys = super::BOARD.keypad(&name);
             let controller=if is_touch{None}else{physical_gamepad::Decoder::open(&file)};
             if !is_touch&&!is_keys&&controller.is_none(){continue;}
             let touch = if is_touch {
@@ -669,10 +646,11 @@ impl Input {
                         }
                         for record in bytes[..count].chunks_exact(event_bytes) {
                             let Some(raw) = decode_event(record, word_bytes) else { continue; };
-                            if raw.kind==EV_KEY&&raw.code==116&&matches!(raw.value,0|1) {
+                            let code=super::BOARD.key(raw.code);
+                            if raw.kind==EV_KEY&&code==116&&matches!(raw.value,0|1) {
                                 result.push(Event::Power(raw.value==1));
-                            }else if raw.kind == EV_KEY && (raw.value == 1 || (raw.value == 2 && matches!(raw.code,114|115)))&&(1..=255).contains(&raw.code) {
-                                result.push(Event::Key(raw.code));
+                            }else if raw.kind == EV_KEY && (raw.value == 1 || (raw.value == 2 && matches!(code,114|115)))&&(1..=255).contains(&code) {
+                                result.push(Event::Key(code));
                             }
                         }
                     }
@@ -844,10 +822,10 @@ mod tests {
         // These are the input names emitted by qpnp-power-on and the
         // upstream pm8941-pwrkey driver, not platform-device names.
         for name in ["qpnp_pon", "pm8941_pwrkey", "pm8941_resin", "gpio-keys", "Diamond Pixi7 volume keys", "USB Keyboard"] {
-            assert!(is_key_device(name), "key input was skipped: {name}");
+            assert!(super::super::board::PIXI.keypad(name), "key input was skipped: {name}");
         }
         for name in ["Goodix Capacitive TouchScreen", "pm8941-pwrkey", "Qualcomm modem", ""] {
-            assert!(!is_key_device(name), "unrelated input was accepted: {name}");
+            assert!(!super::super::board::PIXI.keypad(name), "unrelated input was accepted: {name}");
         }
     }
 

@@ -41,6 +41,9 @@ class J13RunnerInputs(unittest.TestCase):
             self.assertIn(b"libhardware.so\0", worker)
             self.assertIn(b"glEGLImageTargetRenderbufferStorageOES\0", worker)
             self.assertIn(b"glReadPixels\0", worker)
+            self.assertIn(b"/sys/devices/platform/act_de.1/display/de/vsync_cnt\0", worker)
+            self.assertIn(b"lseek\0", worker)
+            self.assertIn(b"usleep\0", worker)
             self.assertNotIn("etc/pvr-properties", files)
             with tarfile.open(fileobj=io.BytesIO(files["etc/pvr-libs.tar.gz"][0]), mode="r:gz") as libs:
                 self.assertIn("system/vendor/lib/hw/gralloc.ATM702X.so", libs.getnames())

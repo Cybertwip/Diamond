@@ -23,7 +23,9 @@ import (
 type debugSession struct {
 	nonce    []byte
 	proved   string
-	trusted  *string // one host, in memory for this boot only
+	hosts    debugHosts
+	guard    *os.File
+	name     string
 	expires  time.Time
 	approval <-chan bool
 	consent  func(string, string) <-chan bool
@@ -68,12 +70,21 @@ func pairPrompt(ctx context.Context, key, name string) <-chan bool {
 	return answer
 }
 
+func (s *debugSession) endPrompt() {
+	if s.guard != nil {
+		s.guard.Close()
+		s.guard = nil
+	}
+	s.name = ""
+	s.approval = nil
+}
+
 func (s *debugSession) reply(command string) (string, bool) {
 	switch command {
 	case "hello":
 		s.nonce = nil
 		s.proved = ""
-		s.approval = nil
+		s.endPrompt()
 		return "Diamond J13 debug 1\n", true
 	case "identity":
 		return "Name: Joinet J13\nPlatform: linux\nArchitecture: armv7hf\n", true
@@ -81,7 +92,7 @@ func (s *debugSession) reply(command string) (string, bool) {
 		return "identity-v1 pair-v1 flash-diagnostics\n", true
 	case "challenge":
 		s.proved = ""
-		s.approval = nil
+		s.endPrompt()
 		s.nonce = make([]byte, 32)
 		if _, err := rand.Read(s.nonce); err != nil {
 			s.nonce = nil
@@ -91,9 +102,11 @@ func (s *debugSession) reply(command string) (string, bool) {
 		return hex.EncodeToString(s.nonce), true
 	}
 	if time.Now().After(s.expires) {
+		s.endPrompt()
 		return "Request expired", false
 	}
 	if strings.HasPrefix(command, "prove ") {
+		s.endPrompt()
 		fields := strings.Fields(command)
 		nonce := s.nonce
 		s.nonce = nil
@@ -108,7 +121,7 @@ func (s *debugSession) reply(command string) (string, bool) {
 		}
 		s.proved = string(key)
 		s.expires = time.Now().Add(75 * time.Second)
-		if s.proved == *s.trusted {
+		if s.hosts.known(s.proved) {
 			return "trusted", true
 		}
 		return "unpaired", true
@@ -119,13 +132,19 @@ func (s *debugSession) reply(command string) (string, bool) {
 	if command == "pair-result" && s.approval != nil {
 		select {
 		case allowed := <-s.approval:
-			s.approval = nil
+			defer s.endPrompt()
 			if !allowed {
 				s.proved = ""
 				return "Pairing declined", false
 			}
-			*s.trusted = s.proved
-			return "paired for this boot", true
+			if err := s.hosts.approve(s.guard, s.proved, s.name); err != nil {
+				s.proved = ""
+				return "Could not save pairing", false
+			}
+			if s.hosts.store == s.hosts.temporary {
+				return "paired for this boot", true
+			}
+			return "paired", true
 		default:
 			return "pending", true
 		}
@@ -135,15 +154,25 @@ func (s *debugSession) reply(command string) (string, bool) {
 		if len(name) == 0 || len(name) > 63 || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 			return "Invalid name", false
 		}
+		if s.hosts.known(s.proved) {
+			return "Already paired", false
+		}
+		guard, err := openHosts(s.hosts.temporary)
+		if err != nil {
+			return "Pairing storage unavailable", false
+		}
+		s.guard, s.name = guard, name
 		s.approval = s.consent(s.proved, name)
 		return "pending", true
 	}
-	if s.proved != *s.trusted {
+	if !s.hosts.known(s.proved) {
 		return "Pair this computer first", false
 	}
 	switch command {
 	case "unpair":
-		*s.trusted = ""
+		if s.hosts.forget(s.proved) != nil {
+			return "Could not remove pairing", false
+		}
 		s.proved = ""
 		return "Unpaired\n", true
 	case "status", "usb", "power", "kernel", "wifi", "storage", "services", "pc-log":
@@ -187,14 +216,15 @@ func diagnostics(command string) string {
 		"\n" + diagnostics("usb") + diagnostics("wifi") + diagnostics("storage")
 }
 
-func serveDebug(ctx context.Context, tty io.ReadWriter, key *string) {
+func serveDebug(ctx context.Context, tty io.ReadWriter) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel() // Expire any pending on-screen request when the serial link closes.
-	s := debugSession{trusted: key, read: diagnostics, consent: func(pub, name string) <-chan bool { return pairPrompt(ctx, pub, name) }}
+	s := debugSession{hosts: boardHosts(), read: diagnostics, consent: func(pub, name string) <-chan bool { return pairPrompt(ctx, pub, name) }}
 	s.serve(ctx, tty)
 }
 
 func (s *debugSession) serve(ctx context.Context, tty io.ReadWriter) {
+	defer s.endPrompt()
 	reader := bufio.NewReaderSize(tty, 512)
 	for ctx.Err() == nil {
 		line, err := reader.ReadSlice('\n')

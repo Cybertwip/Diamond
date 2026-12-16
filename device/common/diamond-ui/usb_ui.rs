@@ -47,13 +47,13 @@ fn contains(rect:view::Rect,x:i32,y:i32)->bool {
 fn standard_button(w:i32)->Rect{Rect{x:w-168,y:42,w:148,h:40}}
 impl UsbUi {
     pub fn new()->Self{Self{available:false,debug_available:false,pad_available:false,mode:"standard".into(),token:String::new(),selected:None,
-        protocol:if super::J13 {GamepadProtocol::Hid} else {GamepadProtocol::default()},pressed:None,settings:false,pad:Gamepad::new(),last_poll:None,last_report:None,
+        protocol:if super::ACTIONS_USB {GamepadProtocol::Hid} else {GamepadProtocol::default()},pressed:None,settings:false,pad:Gamepad::new(),last_poll:None,last_report:None,
         last_error:String::new(),prompted:String::new(),await_release:true,confirm_card:false,
-        pc_available:!super::J13,vault_start:None,vault_error:String::new(),vault_activity:None}}
+        pc_available:!super::ACTIONS_USB,vault_start:None,vault_error:String::new(),vault_activity:None}}
     // Only an explicit launch should take over USB. The native app also
     // runs in the background for enrollment and subsequent touch prompts.
     pub fn open_vault(&mut self,now:Instant) {
-        if super::J13 {
+        if super::ACTIONS_USB {
             self.vault_error.clear();
             self.vault_start=Some(now+Duration::from_secs(3));
             self.last_poll=None;
@@ -71,7 +71,7 @@ impl UsbUi {
         true
     }
     pub fn vault_status(&self)->Option<&str> {
-        if !super::J13 {return None;}
+        if !super::ACTIONS_USB {return None;}
         if self.mode=="vault" {return self.vault_activity;}
         if self.vault_start.is_some() {return Some("Starting USB key");}
         if !self.available || self.token.is_empty() {return Some("USB service unavailable");}
@@ -80,9 +80,9 @@ impl UsbUi {
         None
     }
     pub fn active(&self)->bool{self.selected.is_some()||self.pad.visible}
-    fn show_debug(&self)->bool{self.debug_available&&(self.settings||super::J13)}
+    fn show_debug(&self)->bool{self.debug_available&&(self.settings||super::ACTIONS_USB)}
     fn modes(&self)->&'static [UsbMode] {
-        match (self.pc_available, self.pad_available || !super::J13) {
+        match (self.pc_available, self.pad_available || !super::ACTIONS_USB) {
             (false,false)=>&[UsbMode::Charge],
             (false,true)=>&[UsbMode::Charge,UsbMode::Gamepad],
             (true,false)=>&[UsbMode::Pc,UsbMode::Charge],
@@ -101,7 +101,7 @@ impl UsbUi {
     pub(super) fn prompt_host(&mut self,sysfs:&Path)->bool {
         if self.token.is_empty()||self.token==self.prompted||self.mode!="standard" {return false;}
         let charger=sysfs.join("class/power_supply/pm8916-usb");
-        if (!super::J13 && !bounded_text(charger.join("present"),16).or_else(|_|bounded_text(charger.join("online"),16)).is_ok_and(|s|s=="1"))
+        if (!super::ACTIONS_USB && !bounded_text(charger.join("present"),16).or_else(|_|bounded_text(charger.join("online"),16)).is_ok_and(|s|s=="1"))
             || !super::usb_state(sysfs).is_ok_and(|s|s.eq_ignore_ascii_case("configured")||s.eq_ignore_ascii_case("suspended")) {return false;}
         self.offer_prompt()
     }
@@ -119,9 +119,9 @@ impl UsbUi {
         let available=state.is_ok();
         if available!=self.available{self.available=available;change.changed=true;}
         let debug=available&&bounded_text(DEBUG_AVAILABLE,16).is_ok_and(|mark|mark=="enabled");
-        let pad=super::J13&&available&&bounded_text(PAD_AVAILABLE,16).is_ok_and(|mark|mark=="enabled");
+        let pad=super::ACTIONS_USB&&available&&bounded_text(PAD_AVAILABLE,16).is_ok_and(|mark|mark=="enabled");
         let token=if available{bounded_text(ATTACH,128).unwrap_or_default()}else{String::new()};
-        let pc=!super::J13 || !token.is_empty() && bounded_text(PC_AVAILABLE,128).is_ok_and(|mark|mark==token);
+        let pc=!super::ACTIONS_USB || !token.is_empty() && bounded_text(PC_AVAILABLE,128).is_ok_and(|mark|mark==token);
         if self.debug_available!=debug||self.pad_available!=pad||self.pc_available!=pc {
             self.pc_available=pc;
             self.confirm_card=false;
@@ -133,8 +133,8 @@ impl UsbUi {
         }
         let mode=state.unwrap_or_else(|_|"standard".into());
         let mode=if mode=="pc" && !pc {"charge".into()}
-            else if super::J13&&matches!(mode.as_str(),"vault"|"error")||matches!(mode.as_str(),"standard"|"charge"|"pc"|"gip"|"hid"|"debug"){mode}else{"standard".into()};
-        let activity=if super::J13 && mode=="vault" {
+            else if super::ACTIONS_USB&&matches!(mode.as_str(),"vault"|"error")||matches!(mode.as_str(),"standard"|"charge"|"pc"|"gip"|"hid"|"debug"){mode}else{"standard".into()};
+        let activity=if super::ACTIONS_USB && mode=="vault" {
             bounded_text("/sys/kernel/j13_fido/activity",4).ok().as_deref().and_then(vault_activity)
         } else {None};
         if self.vault_activity!=activity {
@@ -168,7 +168,7 @@ impl UsbUi {
         }else if can_open {
             // The J13 gadget can be unregistered during a profile change.
             // Only the background status reader should enter its sysfs locks.
-            change.changed |= if super::J13 {
+            change.changed |= if super::ACTIONS_USB {
                 (host_state.eq_ignore_ascii_case("configured") || host_state.eq_ignore_ascii_case("suspended"))
                     && self.offer_prompt()
             } else {self.prompt_host(Path::new("/sys"))};
@@ -190,7 +190,7 @@ impl UsbUi {
             let footer=view::usb_prompt_footer(rect);
             if contains(footer,x,y) {
                 if x>=rect.x+rect.w/2 {return Some(Hit::Close);}
-                if self.settings&&!self.confirm_card&&(matches!(self.mode.as_str(),"debug"|"pc")||super::J13&&matches!(self.mode.as_str(),"charge"|"vault")){return Some(Hit::Standard);}
+                if self.settings&&!self.confirm_card&&(matches!(self.mode.as_str(),"debug"|"pc")||super::ACTIONS_USB&&matches!(self.mode.as_str(),"charge"|"vault")){return Some(Hit::Standard);}
             }
         }else if self.pad.visible&&standard_button(w).contains(x,y){return Some(Hit::Standard);}
         None
@@ -212,7 +212,7 @@ impl UsbUi {
         }
         self.confirm_card=false;
         atomic(REQUEST,format!("{} {mode}\n",self.token).as_bytes())?;
-        if super::J13 {
+        if super::ACTIONS_USB {
             // A manual choice supersedes any deferred auto-prompt on this cable.
             self.prompted.clone_from(&self.token);
             self.last_error.clear();
@@ -274,9 +274,9 @@ impl UsbUi {
             }
         }
         if let Some(selected)=self.selected {
-            let hint=if super::J13&&self.confirm_card {"READ ONLY - SD CARD"}
-                else if super::J13&&self.mode=="vault" {"EXIT SECURITY KEY"}
-                else if super::J13&&self.mode=="charge" {"EXIT CHARGE MODE"}
+            let hint=if super::ACTIONS_USB&&self.confirm_card {"READ ONLY - SD CARD"}
+                else if super::ACTIONS_USB&&self.mode=="vault" {"EXIT SECURITY KEY"}
+                else if super::ACTIONS_USB&&self.mode=="charge" {"EXIT CHARGE MODE"}
                 else if self.confirm_card {"PC CAN READ AND WRITE DIAMOND"}
                 else if self.settings&&self.mode=="pc" {"EXIT PC MODE AFTER EJECT"}
                 else if self.settings&&self.mode=="debug" {"EXIT DEBUG"}else{"TAP MODE"};
@@ -335,7 +335,7 @@ mod tests{
     fn sharing_needs_confirmation_and_exit_restores_standard(){
         let mut ui=UsbUi::new();
         ui.token="4".into();
-        if super::super::J13 {
+        if super::super::ACTIONS_USB {
             assert!(ui.request("pc").is_err());
             assert!(!ui.confirm_card);
             ui.pc_available=true;
@@ -354,7 +354,7 @@ mod tests{
     fn attachment_offers_only_supported_functions_and_settings_can_enable_debug(){
         let mut ui=UsbUi::new();ui.debug_available=true;ui.open();
         let modes:Vec<_>=(0..ui.mode_count()).filter_map(|i|ui.mode_request(i)).collect();
-        if super::super::J13 {assert_eq!(modes,["charge","debug"]);
+        if super::super::ACTIONS_USB {assert_eq!(modes,["charge","debug"]);
             ui.pad_available=true;
             assert_eq!(ui.mode_request(1),Some("hid"));
             assert_eq!(ui.mode_request(2),Some("debug"));
@@ -383,6 +383,6 @@ mod tests{
         assert_eq!(ui.hit(640,480,footer.x+4,footer.y+9),None);
         assert_eq!(ui.hit(640,480,rect.x+rect.w-24,footer.y+9),Some(Hit::Close));
         ui.event(&Event::Key(0x133),640,480).unwrap();
-        assert_eq!(ui.protocol,if super::super::J13 {GamepadProtocol::Hid} else {GamepadProtocol::Gip});
+        assert_eq!(ui.protocol,if super::super::ACTIONS_USB {GamepadProtocol::Hid} else {GamepadProtocol::Gip});
     }
 }

@@ -255,6 +255,12 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
         if (used && cmd[used-1] == '\r') used--;
         cmd[used] = 0;
         used = 0;
+        // A local revoke takes effect on the very next command, including
+        // an already-open v2 transfer. Never keep a cached grant after it.
+        if (pair.authorized && !still_paired(trust, pair.identity)) {
+            pairing_reset(&pair);
+            discard_package(&package);
+        }
         if (!strncmp(cmd, "MIXDBG/2 ", 9)) {
             if (!pair.authorized) {
                 if (v2_reply(fd,"ERR","Pair this computer with the handheld first")) break;

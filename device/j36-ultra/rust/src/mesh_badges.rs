@@ -7,7 +7,7 @@ pub(super) fn xbox(m: &mut Model) {
     // Four raised spherical panels surround a recessed black X.
     // Each outline follows the shell at its outside edge and a
     // cubic curve at the cut. Extra rings form the polished lip.
-    let (sectors,bands)=if cfg!(feature="alcatel-9006w") {(40,18)}else{(64,28)};
+    let (sectors,bands)=if cfg!(feature="touch-dashboard") {(40,18)}else{(64,28)};
     m.surface(sectors,bands,|u,v| {
         let (y,r)=(PI*(v-0.5)).sin_cos();
         let (s,c)=(TAU*u).sin_cos();
@@ -47,7 +47,7 @@ pub(super) fn xbox(m: &mut Model) {
             if panel==2 {x= -x;}
             [height*x,height*y,height*(1.-x*x-y*y).max(0.).sqrt()]
         };
-        let (sectors,bands)=if cfg!(feature="alcatel-9006w") {(64,12)}else{(96,16)};
+        let (sectors,bands)=if cfg!(feature="touch-dashboard") {(64,12)}else{(96,16)};
         m.surface(sectors,bands,|u,v| {
             let p=position(u,v);
             let e=0.0001;

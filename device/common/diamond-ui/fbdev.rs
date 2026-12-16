@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// Qualcomm/Linux fbdev scanout for Diamond's canonical RGB CPU renderer.
+// Linux fbdev scanout for Diamond's canonical RGB CPU renderer.
 // No physical addresses, display registers, or J36 device APIs are accessed.
 
 #[path = "console.rs"]
@@ -495,7 +495,7 @@ impl Framebuffer {
         // Static X11 pages may be sampled more often than they change. Do not
         // transpose/write/commit an identical frame to the display again.
         if self.previous_rotation == Some(self.rotation) && self.previous.len() == pixels.len() {
-            if cfg!(feature="joinet-j13") {
+            if matches!(self.rotation, Rotation::R0 | Rotation::R180) {
                 let Some(region) = changed_region(&self.previous, pixels, self.dimensions().0)
                     else { return Ok(()); };
                 return self.present_spinner(pixels, region, false);

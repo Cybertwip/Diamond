@@ -10,7 +10,7 @@ on:
       - 'device/diamond-virtual/**'
       - 'device/samsung/**'
       - 'device/vizio-m260va-mx/**'
-      - 'device/alcatel-9006w/diamond-ui/**'
+      - 'device/common/diamond-ui/**'
       - 'device/alcatel-9006w/build-*.py'
       - 'device/j36-ultra/rust/**'
       - 'device/j36-ultra/assets/ui/**'

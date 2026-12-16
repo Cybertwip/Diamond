@@ -7,8 +7,8 @@ import re
 import unittest
 
 BOARD=Path(__file__).resolve().parents[1]
-UI=(BOARD/'diamond-ui/ui.rs').read_text()
-FB=(BOARD/'diamond-ui/fbdev.rs').read_text()
+UI=(BOARD.parent/'common/diamond-ui/ui.rs').read_text()
+FB=(BOARD.parent/'common/diamond-ui/fbdev.rs').read_text()
 OWNER=(BOARD.parent/'j36-ultra/rust/src/bin/dashboard.rs').read_text()
 WORKER=(BOARD/'runtime/gpu-render.c').read_text()
 

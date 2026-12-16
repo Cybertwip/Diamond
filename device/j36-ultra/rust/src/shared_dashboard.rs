@@ -36,7 +36,7 @@ pub const SETTINGS_COUNT: usize = SETTINGS.len();
 
 impl Setting {
     pub fn at(index: usize) -> Option<Self> { SETTINGS.get(index).copied() }
-    #[cfg(any(test, feature = "alcatel-9006w"))]
+    #[cfg(any(test, feature = "touch-dashboard"))]
     pub fn index(self) -> usize {
         SETTINGS.iter().position(|&entry| entry == self).expect("setting in catalog")
     }
@@ -407,7 +407,7 @@ pub fn home_pressed(screen:&mut Screen,state:Home<'_>,pressed:Option<usize>)->Ve
     areas
 }
 
-#[cfg(feature="alcatel-9006w")]
+#[cfg(feature="touch-dashboard")]
 pub fn settings(screen:&mut Screen, rows:&[(Icon,&str,String)], focus:&[f32], slide:i32) -> Vec<Rect> {
     settings_page(screen,rows,focus,0,slide).into_iter().map(|(_,rect)|rect).collect()
 }
@@ -436,25 +436,25 @@ pub fn settings_page_pressed(screen:&mut Screen,rows:&[(Icon,&str,String)],focus
 // The touch adapter has its own continuous content offset, independent of
 // the controller focus. Fit all rows when possible and keep a bottom edge
 // reserved for system gestures. The shared controller layout is unchanged.
-#[cfg(feature="alcatel-9006w")]
+#[cfg(feature="touch-dashboard")]
 fn touch_settings_row_height(rows:usize,height:i32)->i32 {
     let viewport=(height-82-24).max(1);
     (viewport/rows.div_ceil(2).max(1) as i32).max(56)
 }
-#[cfg(feature="alcatel-9006w")]
+#[cfg(feature="touch-dashboard")]
 pub fn touch_settings_extents(rows:usize,height:i32)->(i32,i32) {
     (rows.div_ceil(2) as i32*touch_settings_row_height(rows,height),(height-82-24).max(1))
 }
-#[cfg(feature="alcatel-9006w")]
+#[cfg(feature="touch-dashboard")]
 pub fn touch_settings_offset(start_row:usize,rows:usize,height:i32)->i32 {
     let (content,viewport)=touch_settings_extents(rows,height);
     (start_row as i32*touch_settings_row_height(rows,height)).clamp(0,(content-viewport).max(0))
 }
-#[cfg(feature="alcatel-9006w")]
+#[cfg(feature="touch-dashboard")]
 pub fn touch_settings(screen:&mut Screen,rows:&[(Icon,&str,String)],scroll:i32)->Vec<(usize,Rect)> {
     touch_settings_pressed(screen,rows,scroll,None)
 }
-#[cfg(feature="alcatel-9006w")]
+#[cfg(feature="touch-dashboard")]
 pub fn touch_settings_pressed(screen:&mut Screen,rows:&[(Icon,&str,String)],scroll:i32,pressed:Option<usize>)->Vec<(usize,Rect)> {
     let(w,h)=(screen.width as i32,screen.height as i32);
     let(content,viewport)=touch_settings_extents(rows.len(),h);
@@ -600,9 +600,9 @@ pub fn files_pressed(screen:&mut Screen,state:Files<'_>,pressed:Option<usize>)->
 pub struct PowerLayout {
     pub panel:Rect,pub rows:[Rect;3],
     // A physical B button serves this target on the J36 adapter.
-    #[cfg_attr(not(feature="alcatel-9006w"),allow(dead_code))]
+    #[cfg_attr(not(feature="touch-dashboard"),allow(dead_code))]
     pub cancel:Rect,
-    #[cfg_attr(not(feature="alcatel-9006w"),allow(dead_code))]
+    #[cfg_attr(not(feature="touch-dashboard"),allow(dead_code))]
     pub confirm:Rect,
 }
 pub fn power_layout(width:i32,height:i32)->PowerLayout {
@@ -621,7 +621,7 @@ pub fn power_for_pressed(screen:&mut Screen,selected:usize,controller:bool,press
     let(x,y)=(layout.panel.x,layout.panel.y);
     screen.rounded(x,y,296,212,18,0x111e34);
     screen.text(x+16,y+12,"POWER",3,0xf6f5ff);
-    let standby=if cfg!(feature="alcatel-9006w") {"SCREEN LOCK"} else {"SUSPEND"};
+    let standby=if cfg!(feature="touch-dashboard") {"SCREEN LOCK"} else {"SUSPEND"};
     for(i,label)in ["SHUTDOWN","REBOOT",standby].iter().enumerate() {
         let top=layout.rows[i].y;
         let visual=layout.rows[i].pressed(pressed==Some(i),5,2);

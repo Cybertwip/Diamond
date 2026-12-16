@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-#![cfg_attr(not(feature = "alcatel-9006w"), deny(warnings))]
-// Both boards use shared_dashboard for page layout, chrome and controls.
-// The Qualcomm adapter supplies touch/phone capabilities and board services;
-// J36-only hardware initialization remains unreachable in that build.
-#![cfg_attr(feature = "alcatel-9006w", allow(dead_code, unused_imports))]
+#![cfg_attr(not(feature = "touch-dashboard"), deny(warnings))]
+// Handheld and touch builds share the renderer, Home, system panels and controls.
+// Only the default handheld entry point initializes J36 devices.
+#![cfg_attr(feature = "touch-dashboard", allow(dead_code, unused_imports))]
 #[path = "../native_panel.rs"]
 mod native_panel;
 #[path = "../shared_dashboard.rs"]
@@ -28,6 +27,8 @@ use diamond_j36::preferences;
 mod keyboard;
 #[path = "../debug_bridge.rs"]
 mod debug_bridge;
+#[path = "../debug_pairings.rs"]
+mod debug_pairings;
 use diamond_j36::{game_install, layout, library};
 #[path = "../power.rs"]
 mod power;
@@ -56,7 +57,7 @@ extern "C" { fn prctl(option: c_int, ...) -> c_int; fn getppid() -> c_int; }
 // A small GLES2 worker keeps the Rust dashboard statically linked. The socket
 // carries one batch of position/colour vertices per frame, then a status byte.
 const GPU_RETIRE_GRACE:Duration=Duration::from_secs(5);
-#[cfg(feature = "alcatel-9006w")]
+#[cfg(feature = "touch-dashboard")]
 const GPU_SCANOUT_UNCONFIRMED:&str="/run/diamond-gpu-scanout-unconfirmed";
 
 struct RetiringGpu { child:Option<Child>, deadline:Instant, killed:bool, wait_error:bool }
@@ -75,7 +76,7 @@ impl RetiringGpu {
         }
         None
     }
-    #[cfg(feature = "alcatel-9006w")]
+    #[cfg(feature = "touch-dashboard")]
     fn finish(mut self)->bool {
         let deadline=self.deadline+Duration::from_millis(250);
         while Instant::now()<deadline {
@@ -101,14 +102,14 @@ impl Drop for RetiringGpu {
         }
     }
 }
-#[cfg(feature = "alcatel-9006w")]
+#[cfg(feature = "touch-dashboard")]
 fn restored_scanout(status:ExitStatus)->bool {
     // C worker: 0=normal restore, 1=render failure but confirmed restore/no
     // submitted frame, 3=retained-unconfirmed. Signals are also unconfirmed.
     matches!(status.code(),Some(0|1))
 }
 
-#[cfg(all(test,feature = "alcatel-9006w"))]
+#[cfg(all(test,feature = "touch-dashboard"))]
 mod gpu_retirement_tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
@@ -158,10 +159,10 @@ struct Gpu {
     frames: mpsc::SyncSender<GpuPacket>,
     results: mpsc::Receiver<GpuAcknowledgment>,
     in_flight: bool,
-    #[cfg(feature = "alcatel-9006w")]
-    pending_alcatel: Option<GpuPacket>,
+    #[cfg(feature = "touch-dashboard")]
+    pending_touch: Option<GpuPacket>,
     vertices: Vec<u8>,
-    #[cfg(feature = "alcatel-9006w")]
+    #[cfg(feature = "touch-dashboard")]
     app_texture: Vec<u8>,
 }
 impl Gpu {
@@ -178,8 +179,8 @@ impl Gpu {
         }
         Self::spawn(command, 11)
     }
-    #[cfg(feature = "alcatel-9006w")]
-    fn open_alcatel(width: usize,height: usize,rotation: u16,role: &str) -> io::Result<Self> {
+    #[cfg(feature = "touch-dashboard")]
+    fn open_touch(width: usize,height: usize,rotation: u16,role: &str) -> io::Result<Self> {
         if cfg!(feature="joinet-j13") {
             if (width,height)!=(1024,600) || !matches!(rotation,0|180) || role!="dashboard" {
                 return Err(io::Error::other("unsupported J13 display mode"));
@@ -265,16 +266,16 @@ impl Gpu {
             }
         });
         Ok(Self { child: Some(child), frames, results, in_flight: false, vertices: Vec::new(),
-            #[cfg(feature = "alcatel-9006w")] pending_alcatel: None,
-            #[cfg(feature = "alcatel-9006w")] app_texture: Vec::new() })
+            #[cfg(feature = "touch-dashboard")] pending_touch: None,
+            #[cfg(feature = "touch-dashboard")] app_texture: Vec::new() })
     }
     // Reset transient layers on every newly constructed frame. The vertex
     // batch and optional surface travel together, including through the queue.
-    #[cfg(feature = "alcatel-9006w")]
-    fn begin_alcatel_frame(&mut self) {
+    #[cfg(feature = "touch-dashboard")]
+    fn begin_touch_frame(&mut self) {
         self.vertices.clear(); self.app_texture.clear();
     }
-    #[cfg(feature = "alcatel-9006w")]
+    #[cfg(feature = "touch-dashboard")]
     fn app_surface(&mut self, pixels: &[u8], width: usize, height: usize, top: usize) -> io::Result<()> {
         let rows=height.checked_sub(top).ok_or(io::ErrorKind::InvalidData)?;
         let size=width.checked_mul(rows).and_then(|v|v.checked_mul(4)).ok_or(io::ErrorKind::InvalidData)?;
@@ -294,8 +295,8 @@ impl Gpu {
     }
     fn take_frame(&mut self) -> GpuPacket {
         GpuPacket{vertices:std::mem::take(&mut self.vertices),
-            #[cfg(feature = "alcatel-9006w")] surface:std::mem::take(&mut self.app_texture),
-            #[cfg(not(feature = "alcatel-9006w"))] surface:Vec::new()}
+            #[cfg(feature = "touch-dashboard")] surface:std::mem::take(&mut self.app_texture),
+            #[cfg(not(feature = "touch-dashboard"))] surface:Vec::new()}
     }
     fn recycle(&mut self, mut packet: GpuPacket) {
         // A completed packet is no longer used by the worker. Reuse storage,
@@ -304,7 +305,7 @@ impl Gpu {
             packet.vertices.clear();
             self.vertices = packet.vertices;
         }
-        #[cfg(feature = "alcatel-9006w")]
+        #[cfg(feature = "touch-dashboard")]
         if self.app_texture.is_empty() && packet.surface.capacity() > self.app_texture.capacity() {
             packet.surface.clear();
             self.app_texture = packet.surface;
@@ -337,51 +338,54 @@ impl Gpu {
         }
     }
     fn retire(mut self) -> Option<RetiringGpu> {
-        #[cfg(feature = "alcatel-9006w")]
+        #[cfg(feature = "touch-dashboard")]
         let _ = self.frames.try_send(GpuPacket::default()); // Restore prepared fb0 at vblank.
         let child = self.child.take()?;
-        #[cfg(not(feature = "alcatel-9006w"))]
+        #[cfg(not(feature = "touch-dashboard"))]
         let child = {let mut child=child;let _=child.kill();child};
         Some(RetiringGpu::new(child))
     }
-    fn poll_alcatel(&mut self) -> io::Result<bool> {
+    fn poll_touch(&mut self) -> io::Result<bool> {
+        self.wait_touch(Duration::ZERO)
+    }
+    fn wait_touch(&mut self, timeout: Duration) -> io::Result<bool> {
         if !self.in_flight { return Ok(false); }
-        match self.results.try_recv() {
+        match self.results.recv_timeout(timeout) {
             Ok((result, reusable)) => {
                 self.in_flight=false; result?;
                 self.recycle(reusable);
-                #[cfg(feature = "alcatel-9006w")]
-                if let Some(packet)=self.pending_alcatel.take() {
+                #[cfg(feature = "touch-dashboard")]
+                if let Some(packet)=self.pending_touch.take() {
                     self.frames.try_send(packet).map_err(|_|io::Error::other("Adreno worker unavailable"))?;
                     self.in_flight=true;
                 }
                 Ok(true)
             },
-            Err(mpsc::TryRecvError::Empty) => Ok(false),
-            Err(mpsc::TryRecvError::Disconnected) => Err(io::Error::other("GPU worker stopped")),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(false),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other("GPU worker stopped")),
         }
     }
-    #[cfg(feature = "alcatel-9006w")]
-    fn can_prepare_alcatel(&self) -> bool { self.pending_alcatel.is_none() }
-    #[cfg(feature = "alcatel-9006w")]
-    fn frames_before_next_alcatel(&self) -> u64 {
-        u64::from(self.in_flight)+u64::from(self.pending_alcatel.is_some())
+    #[cfg(feature = "touch-dashboard")]
+    fn can_prepare_touch(&self) -> bool { self.pending_touch.is_none() }
+    #[cfg(feature = "touch-dashboard")]
+    fn frames_before_next_touch(&self) -> u64 {
+        u64::from(self.in_flight)+u64::from(self.pending_touch.is_some())
     }
-    #[cfg(feature = "alcatel-9006w")]
-    fn submit_alcatel(&mut self) -> io::Result<bool> {
+    #[cfg(feature = "touch-dashboard")]
+    fn submit_touch(&mut self) -> io::Result<bool> {
         // Build one frame ahead while the renderer waits for vblank. Keep it
         // in the UI process: the worker still receives exactly one frame per
         // completed KMS flip. No unbounded queue or competing scanout owner.
-        if self.pending_alcatel.is_some() { return Ok(false); }
+        if self.pending_touch.is_some() { return Ok(false); }
         let packet=self.take_frame();
-        if self.in_flight { self.pending_alcatel=Some(packet); }
+        if self.in_flight { self.pending_touch=Some(packet); }
         else {
             self.frames.try_send(packet).map_err(|_|io::Error::other("Adreno worker unavailable"))?;
             self.in_flight=true;
         }
         Ok(true)
     }
-    #[cfg(feature = "alcatel-9006w")]
+    #[cfg(feature = "touch-dashboard")]
     fn finish(self)->bool {
         self.retire().is_some_and(RetiringGpu::finish)
     }
@@ -391,7 +395,7 @@ impl Gpu {
                 Ok((result, reusable)) => { self.in_flight = false; result?; Some(reusable) }
                 Err(mpsc::TryRecvError::Empty) => {
                     self.vertices.clear();
-                    #[cfg(feature = "alcatel-9006w")]
+                    #[cfg(feature = "touch-dashboard")]
                     self.app_texture.clear();
                     return Ok(());
                 }
@@ -408,14 +412,14 @@ impl Gpu {
 impl Drop for Gpu {
     fn drop(&mut self) {
         if let Some(child) = self.child.take() {
-            #[cfg(not(feature = "alcatel-9006w"))]
+            #[cfg(not(feature = "touch-dashboard"))]
             {
             let mut child=child;
             let _ = child.kill();
             // A stalled GPU ioctl must not prevent the CPU renderer from resuming.
             thread::spawn(move || { let _ = child.wait(); });
             }
-            #[cfg(feature = "alcatel-9006w")]
+            #[cfg(feature = "touch-dashboard")]
             {
                 let _=self.frames.try_send(GpuPacket::default());
                 drop(RetiringGpu::new(child));
@@ -450,7 +454,7 @@ struct Screen {
     pixels: Vec<u8>,
     gpu: Option<Gpu>,
     retiring: Option<RetiringGpu>,
-    #[cfg(feature = "alcatel-9006w")]
+    #[cfg(feature = "touch-dashboard")]
     gpu_scanout_unconfirmed:bool,
     gpu_failed: bool,
     framebuffer_retry: Instant,
@@ -474,7 +478,7 @@ impl Screen {
         let len = stride.checked_mul(height).ok_or(io::ErrorKind::InvalidData)?;
         let mapped = diamond_j36::framebuffer::Scanout::map(&file, len, fix[5] as usize);
         Ok(Self { file, mapped, width, height, stride, pixels: vec![0; len], gpu: None, retiring: None,
-            #[cfg(feature = "alcatel-9006w")] gpu_scanout_unconfirmed:false,
+            #[cfg(feature = "touch-dashboard")] gpu_scanout_unconfirmed:false,
             gpu_failed: false, framebuffer_retry: Instant::now(), dashboard_ready: false, light: false })
     }
     fn retire_gpu(&mut self) {
@@ -483,15 +487,15 @@ impl Screen {
     fn gpu_released(&mut self) -> bool {
         if let Some(child) = &mut self.retiring {
             let Some(status)=child.poll() else{return false;};
-            #[cfg(feature = "alcatel-9006w")]
-            // The J13 only copies to the existing fbdev page. It cannot
-            // leave a DRM framebuffer owned by the retiring process.
+            #[cfg(feature = "touch-dashboard")]
+            // The J13 pans within fbdev. The CPU renderer can reselect its
+            // page even after a worker failure. It never competes for DRM.
             if !cfg!(feature="joinet-j13") && !restored_scanout(status) {
                 self.gpu_scanout_unconfirmed=true;self.gpu_failed=true;
                 let message=format!("GPU exit {status}; scanout restoration unconfirmed; input/display transitions inhibited until recovery\n");
                 eprintln!("Diamond: {message}");let _=fs::write(GPU_SCANOUT_UNCONFIRMED,message);
             }
-            #[cfg(not(feature = "alcatel-9006w"))]
+            #[cfg(not(feature = "touch-dashboard"))]
             let _=status;
             self.retiring = None;
         }
@@ -838,7 +842,7 @@ mod fullscreen_splash_tests {
         assert_eq!(scanout.is_some(),mapped);
         (Screen { file,mapped:scanout,width,height,stride,pixels:vec![0x33;stride*height],
             gpu:None,retiring:None,
-            #[cfg(feature = "alcatel-9006w")] gpu_scanout_unconfirmed:false,
+            #[cfg(feature = "touch-dashboard")] gpu_scanout_unconfirmed:false,
             gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,light:false },path,before)
     }
 
@@ -866,8 +870,8 @@ mod fullscreen_splash_tests {
         let (frames,_incoming)=mpsc::sync_channel(1);
         let (_done,results)=mpsc::sync_channel(1);
         let mut gpu=Gpu{child:None,frames,results,in_flight:false,vertices:Vec::new(),
-            #[cfg(feature="alcatel-9006w")] pending_alcatel:None,
-            #[cfg(feature="alcatel-9006w")] app_texture:Vec::new()};
+            #[cfg(feature="touch-dashboard")] pending_touch:None,
+            #[cfg(feature="touch-dashboard")] app_texture:Vec::new()};
         let point=(30.,40.);
         for z in [4.,-4.] {
             gpu.model_vertex(point,z,0xffffff,120,100);
@@ -886,20 +890,20 @@ mod fullscreen_splash_tests {
         let (frames,_incoming)=mpsc::sync_channel(1);
         let (_done,results)=mpsc::sync_channel(1);
         let mut gpu=Gpu{child:None,frames,results,in_flight:false,vertices:vec![0x7f;120],
-            #[cfg(feature="alcatel-9006w")] pending_alcatel:None,
-            #[cfg(feature="alcatel-9006w")] app_texture:Vec::new()};
+            #[cfg(feature="touch-dashboard")] pending_touch:None,
+            #[cfg(feature="touch-dashboard")] app_texture:Vec::new()};
         let packet=gpu.take_frame();
         assert_eq!(packet.header(),3);
         assert_eq!(packet.vertices,vec![0x7f;120]);
         assert!(packet.surface.is_empty());
         assert!(gpu.vertices.is_empty());
     }
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     #[test]
     fn app_texture_packet_is_atomic_and_not_reused_on_home() {
         let (frames,_incoming)=mpsc::sync_channel(1);
         let (_done,results)=mpsc::sync_channel(1);
-        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_alcatel:None,vertices:Vec::new(),app_texture:Vec::new()};
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_touch:None,vertices:Vec::new(),app_texture:Vec::new()};
         let pixels=vec![0x29;16*8*4];
         assert!(gpu.app_surface(&pixels[..10],16,12,4).is_err());
         gpu.app_surface(&pixels,16,12,4).unwrap();
@@ -909,53 +913,56 @@ mod fullscreen_splash_tests {
         assert_eq!(&packet.surface[..4],&16u32.to_le_bytes());
         assert_eq!(&packet.surface[4..8],&8u32.to_le_bytes());
         assert_eq!(&packet.surface[8..],&pixels);
-        gpu.begin_alcatel_frame();
+        gpu.begin_touch_frame();
         gpu.vertices.resize(120,0);
         assert_eq!(gpu.take_frame().header(),3);
     }
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     #[test]
-    fn alcatel_prepares_one_frame_ahead_without_early_kms_submission() {
+    fn touch_prepares_one_frame_ahead_without_early_kms_submission() {
         let (frames,incoming)=mpsc::sync_channel(1);
         let (done,results)=mpsc::sync_channel(1);
-        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_alcatel:None,
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_touch:None,
             vertices:vec![1;120],app_texture:Vec::new()};
-        assert!(gpu.submit_alcatel().unwrap());
+        assert!(gpu.submit_touch().unwrap());
         let first=incoming.try_recv().unwrap();
         assert_eq!(first.vertices,vec![1;120]);
         gpu.vertices=vec![2;120];
-        assert!(gpu.can_prepare_alcatel());
-        assert!(gpu.submit_alcatel().unwrap());
-        assert!(!gpu.can_prepare_alcatel());
-        assert_eq!(gpu.frames_before_next_alcatel(),2);
+        assert!(gpu.can_prepare_touch());
+        assert!(gpu.submit_touch().unwrap());
+        assert!(!gpu.can_prepare_touch());
+        assert_eq!(gpu.frames_before_next_touch(),2);
         assert!(matches!(incoming.try_recv(),Err(mpsc::TryRecvError::Empty)));
         gpu.vertices=vec![3;120];
-        assert!(!gpu.submit_alcatel().unwrap());
+        assert!(!gpu.submit_touch().unwrap());
+        assert!(!gpu.wait_touch(Duration::from_millis(1)).unwrap());
+        assert_eq!(gpu.frames_before_next_touch(),2);
+        assert!(matches!(incoming.try_recv(),Err(mpsc::TryRecvError::Empty)));
         done.send((Ok(()),first)).unwrap();
-        assert!(gpu.poll_alcatel().unwrap());
+        assert!(gpu.wait_touch(Duration::from_millis(2)).unwrap());
         let second=incoming.try_recv().unwrap();
         assert_eq!(second.vertices,vec![2;120]);
         assert_eq!(gpu.vertices,vec![3;120],"recycling did not overwrite a newer frame");
-        assert!(gpu.can_prepare_alcatel());
-        assert_eq!(gpu.frames_before_next_alcatel(),1);
+        assert!(gpu.can_prepare_touch());
+        assert_eq!(gpu.frames_before_next_touch(),1);
         done.send((Ok(()),second)).unwrap();
-        assert!(gpu.poll_alcatel().unwrap());
+        assert!(gpu.poll_touch().unwrap());
         assert!(!gpu.in_flight);
     }
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     #[test]
     fn pixi_gpu_reuses_two_allocations_during_sustained_presentation() {
         let (frames,incoming)=mpsc::sync_channel(1);
         let (done,results)=mpsc::sync_channel(1);
-        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_alcatel:None,
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_touch:None,
             vertices:Vec::with_capacity(960_000),app_texture:Vec::with_capacity(4096)};
         let first=gpu.vertices.as_ptr();
         let first_texture=gpu.app_texture.as_ptr();
         let prepare=|gpu:&mut Gpu,n:u8|{
-            gpu.begin_alcatel_frame();
+            gpu.begin_touch_frame();
             gpu.vertices.resize(960_000,n);
             if n%3!=0 {gpu.app_texture.resize(4096,n);}
-            assert!(gpu.submit_alcatel().unwrap());
+            assert!(gpu.submit_touch().unwrap());
         };
         prepare(&mut gpu,1);
         let mut rendering=incoming.recv().unwrap();
@@ -966,7 +973,7 @@ mod fullscreen_splash_tests {
         for index in 2..=2048 {
             let current=index as u8;
             prepare(&mut gpu,current);
-            assert!(!gpu.can_prepare_alcatel());
+            assert!(!gpu.can_prepare_touch());
             assert_eq!(rendering.vertices[0],current.wrapping_sub(1));
             let vertex=if index%2==0 {first}else{second};
             let texture=if index%2==0 {first_texture}else{second_texture};
@@ -974,8 +981,8 @@ mod fullscreen_splash_tests {
             assert_eq!(rendering.surface.as_ptr(),texture);
             if current.wrapping_sub(1)%3==0 {assert!(rendering.surface.is_empty());}
             done.send((Ok(()),rendering)).unwrap();
-            assert!(gpu.poll_alcatel().unwrap());
-            assert!(gpu.can_prepare_alcatel());
+            assert!(gpu.poll_touch().unwrap());
+            assert!(gpu.can_prepare_touch());
             assert!(gpu.vertices.is_empty() && gpu.app_texture.is_empty());
             rendering=incoming.try_recv().unwrap();
         }
@@ -986,13 +993,13 @@ mod fullscreen_splash_tests {
         let (frames,incoming) = mpsc::sync_channel(1);
         let (_done,results) = mpsc::sync_channel(1);
         screen.gpu = Some(Gpu { child:None,frames,results,in_flight:false,vertices:vec![0x7f;120],
-            #[cfg(feature = "alcatel-9006w")] pending_alcatel:None,
-            #[cfg(feature = "alcatel-9006w")] app_texture:Vec::new() });
+            #[cfg(feature = "touch-dashboard")] pending_touch:None,
+            #[cfg(feature = "touch-dashboard")] app_texture:Vec::new() });
         let mut source = vec![0;boot_splash::WIDTH*boot_splash::HEIGHT];
         boot_splash::render_frame(&mut source,8,false,"STARTING DIAMOND",0);
         screen.present_splash(&source).unwrap();
         assert!(screen.gpu.is_none());
-        #[cfg(feature="alcatel-9006w")]
+        #[cfg(feature="touch-dashboard")]
         assert_eq!(incoming.try_recv().unwrap(),GpuPacket::default(),"only the graceful restore command is allowed");
         assert!(matches!(incoming.try_recv(),Err(mpsc::TryRecvError::Disconnected)));
         let presented = fs::read(&path).unwrap();
@@ -2850,16 +2857,16 @@ impl PairPrompt {
 #[path = "../media_stream.rs"]
 mod media_stream;
 
-#[cfg(feature = "alcatel-9006w")]
-#[path = "../../../../alcatel-9006w/diamond-ui/ui.rs"]
-mod alcatel_dashboard;
+#[cfg(feature = "touch-dashboard")]
+#[path = "../../../../common/diamond-ui/ui.rs"]
+mod touch_dashboard;
 
-#[cfg(feature = "alcatel-9006w")]
+#[cfg(feature = "touch-dashboard")]
 fn main() -> io::Result<()> {
-    alcatel_dashboard::run()
+    touch_dashboard::run()
 }
 
-#[cfg(not(feature = "alcatel-9006w"))]
+#[cfg(not(feature = "touch-dashboard"))]
 fn main() -> io::Result<()> {
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--run-library-game")) {
@@ -3034,6 +3041,7 @@ fn main() -> io::Result<()> {
     let home_tiles = shared_dashboard::home_tiles(false);
     let mut home_selected = 0usize;
     let mut home_focus = [0.0f32;home_scene::COUNT];
+    let mut spin = home_scene::Spin::default();
     let mut home_angles = [0.0f32;home_scene::COUNT];
     let home_meshes = shared_dashboard::HOME_MESHES.map(home_scene::Model::for_home);
     let mut carousel_position = 0.0;
@@ -4554,7 +4562,7 @@ fn main() -> io::Result<()> {
         // tessellate a dashboard frame that cannot yet be submitted to Mali.
         if let Some(gpu) = &mut screen.gpu {
             if gpu.in_flight {
-                match gpu.poll_alcatel() {
+                match gpu.poll_touch() {
                     Ok(false) => { thread::sleep(Duration::from_millis(2)); continue; },
                     Ok(true) => {},
                     Err(error) => {
@@ -4578,14 +4586,8 @@ fn main() -> io::Result<()> {
         let offset = home_scene::offset(home_selected,carousel_position,home_tiles.len());
         carousel_position = if offset.abs() < 0.002 { home_selected as f32 }
             else { (carousel_position + offset*easing).rem_euclid(home_tiles.len() as f32) };
+        spin.advance(&mut home_angles, home.then_some(home_tiles[home_selected]), delta, easing);
         for (i, focus) in home_focus.iter_mut().enumerate() {
-            if home && i == home_tiles[home_selected] {
-                home_angles[i] = (home_angles[i]+delta*1.25).rem_euclid(std::f32::consts::TAU);
-            } else {
-                let rest = (home_angles[i]+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
-                home_angles[i] = rest*(1.-easing);
-                if home_angles[i].abs() < 0.002 { home_angles[i] = 0.; }
-            }
             let target = (i == home_tiles[home_selected]) as u8 as f32;
             *focus += (target - *focus)*easing;
             if (*focus-target).abs() < 0.002 { *focus = target; }

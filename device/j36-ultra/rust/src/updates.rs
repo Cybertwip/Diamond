@@ -14,13 +14,10 @@ use std::{
 
 const CLIENT: &str = "/opt/diamond/runtime/usr/bin/diamond-ota";
 const MAX_OFFER_BYTES: usize = 32 << 10; // Matches diamond-ota, including 128 component offers.
-const BOARD: &str = if cfg!(feature = "joinet-j13") {
-    "joinet-j13"
-} else if cfg!(feature = "alcatel-9006w") {
-    "alcatel-pixi7"
-} else {
-    "j36-ultra"
-};
+#[cfg(feature = "touch-dashboard")]
+const BOARD: &str = match super::touch_dashboard::OTA_BOARD { Some(board) => board, None => "" };
+#[cfg(not(feature = "touch-dashboard"))]
+const BOARD: &str = "j36-ultra";
 
 #[derive(Debug, PartialEq)]
 enum State {
@@ -224,7 +221,7 @@ impl Updates {
         }
         if connected && self.state == State::Idle && self.worker.is_none() && now >= self.next {
             self.next = now + Duration::from_secs(60);
-            if !Path::new(CLIENT).exists() || !Path::new("/run/diamond-apps-version").is_file() {
+            if BOARD.is_empty() || !Path::new(CLIENT).exists() || !Path::new("/run/diamond-apps-version").is_file() {
                 return changed;
             }
             let (tx, rx) = mpsc::channel();
@@ -300,7 +297,7 @@ impl Updates {
         }
         false
     }
-    #[cfg(feature = "alcatel-9006w")]
+    #[cfg(feature = "touch-dashboard")]
     pub fn touch(&mut self, phase: u8, x: i32, y: i32, w: i32, h: i32) -> bool {
         let (left, top, width) = bounds(w, h);
         let hit = (x >= left + 14 && x < left + width - 14 && y >= top + 98 && y < top + 150)

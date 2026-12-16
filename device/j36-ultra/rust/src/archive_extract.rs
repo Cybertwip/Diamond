@@ -14,9 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(feature = "alcatel-9006w")]
+#[cfg(feature = "touch-dashboard")]
 const TOOL: &str = "/opt/diamond/runtime/usr/bin/7zz";
-#[cfg(not(feature = "alcatel-9006w"))]
+#[cfg(not(feature = "touch-dashboard"))]
 const TOOL: &str = "/usb/system/bin/7zz";
 const WORKER_GID: u32 = 65534;
 const WORKER_UID: u32 = 65532; // Not the UID used by applications with access to the public volume.
@@ -199,12 +199,12 @@ fn extract(path: &Path, phase: &Arc<Phase>) -> io::Result<PathBuf> {
 }
 
 fn storage_root(path: &Path) -> io::Result<PathBuf> {
-    #[cfg(feature="alcatel-9006w")]
+    #[cfg(feature="touch-dashboard")]
     {
         let root = Path::new("/storage/Device");
         if path.starts_with(root) { return root.canonicalize(); }
     }
-    #[cfg(not(feature="alcatel-9006w"))]
+    #[cfg(not(feature="touch-dashboard"))]
     {
         let library = Path::new("/storage/Library");
         if path.starts_with(library) && Path::new("/storage-local").exists() {

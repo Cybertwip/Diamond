@@ -13,7 +13,8 @@ enum {
 struct fb_fix_screeninfo {
     char id[16];
     uint32_t smem_start, smem_len, type, type_aux, visual;
-    uint32_t pan_steps[2], line_length, remaining[5];
+    uint16_t xpanstep, ypanstep, ywrapstep;
+    uint32_t line_length, remaining[5];
 };
 struct fb_bitfield { uint32_t offset, length, msb_right; };
 struct fb_var_screeninfo {
