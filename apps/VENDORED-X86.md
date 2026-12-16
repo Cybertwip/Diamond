@@ -15,6 +15,13 @@ libraries and works without an ARMhf userspace. Launch a Linux guest with
 libraries. The component build installs no system handlers or bundled guest
 libraries on the host.
 
+On Linux with x86-64 GCC, run
+`DIAMOND_TEST_BOX86=/usr/bin/box86 python3 tests/test_box86_execution.py`
+to check the libc calls used by Wine's i386 address parser and registry reader.
+For a cross-build, set the variable to
+`qemu-arm-static -L /usr/arm-linux-gnueabihf /path/to/box86`.
+The fixture links a tiny i386 program without installing i386 system libraries.
+
 On Linux with x86-64 GNU binutils, run the exit-status regression test
 with `DIAMOND_TEST_BOX64=/usr/bin/box64 python3 tests/test_box64_execution.py`.
 The variable can also contain a QEMU command followed by the Box64 path.
