@@ -27,6 +27,24 @@ impl FrameClock {
     pub fn submitted_frames(&self)->u64{self.submitted}
 }
 
+/// Longest individual piece of pre-render work since the last report.
+/// The input worker can overlap several frames, so report it separately.
+#[derive(Default)]
+pub struct ServicePeak {
+    pub name: &'static str,
+    pub duration: Duration,
+}
+impl ServicePeak {
+    pub fn record(&mut self, previous: &mut Instant, name: &'static str, now: Instant) {
+        let elapsed = now.saturating_duration_since(*previous);
+        *previous = now;
+        if elapsed > self.duration {
+            self.name = name;
+            self.duration = elapsed;
+        }
+    }
+}
+
 /// Time between received GPU completions during continuous Home animation.
 /// Page transitions, static screens and renderer restarts end the sample.
 #[derive(Default)]
@@ -61,6 +79,17 @@ impl HomeTiming {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn service_peak_attributes_a_pause_to_its_own_stage() {
+        let mut peak = ServicePeak::default();
+        let start = Instant::now();
+        let mut last = start;
+        for (name,ms) in [("heartbeat",1), ("input",94), ("events",96)] {
+            peak.record(&mut last,name,start+Duration::from_millis(ms));
+        }
+        assert_eq!((peak.name,peak.duration),("input",Duration::from_millis(93)));
+    }
+
     #[test]
     fn home_gaps_exclude_static_pages_and_span_report_boundaries() {
         let start = Instant::now();

@@ -8,7 +8,7 @@ use super::calibration::Calibration;
 use super::physical_gamepad;
 use std::{fs::{self, File, OpenOptions}, io::{self, Read, Write},
     os::{fd::AsRawFd, raw::{c_int, c_long, c_ulong}, unix::fs::{MetadataExt,OpenOptionsExt}},
-    path::PathBuf, time::{Duration, Instant}};
+    path::PathBuf, sync::mpsc, thread, time::{Duration, Instant}};
 
 extern "C" { fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int; }
 
@@ -454,6 +454,7 @@ fn lacks_gamepad_buttons(keys: &str) -> bool {
 }
 
 struct Device {
+    node: Node,
     file: File,
     path: PathBuf,
     touch: Option<Decoder>,
@@ -461,11 +462,130 @@ struct Device {
     resync_pending: bool,
 }
 
+// O_NONBLOCK only affects event reads. Driver open, sysfs and evdev
+// capability queries can sleep. Keep one scan in flight and leave every
+// active descriptor on the input thread throughout discovery.
+type Node = (u64, u64);
+type Known = Vec<(u64, PathBuf, Node)>;
+fn node(meta: fs::Metadata) -> Node { (meta.ino(), meta.rdev()) }
+
+#[derive(Default)]
+struct Scan {
+    removed: Vec<u64>,
+    added: Vec<(Device, String)>,
+    messages: Vec<String>,
+    restart_trace: bool,
+    elapsed: Duration,
+}
+
+impl Scan {
+    fn discover(&mut self, mut known: Known, width: usize, height: usize) {
+        self.restart_trace = fs::remove_file(TRACE_REQUEST).is_ok();
+        known.retain(|(id, path, identity)| {
+            let present = fs::metadata(path).map(node).ok() == Some(*identity);
+            if !present { self.removed.push(*id); }
+            present
+        });
+        let Ok(entries) = fs::read_dir("/dev/input") else { return; };
+        let mut paths: Vec<_> = entries.take(128).filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().strip_prefix("event")
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
+            .map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            if known.iter().any(|(_,p,_)| *p == path) { continue; }
+            let sys_name = PathBuf::from("/sys/class/input").join(path.file_name().unwrap()).join("device/name");
+            let name = fs::read_to_string(&sys_name).unwrap_or_default().trim().to_owned();
+            let is_touch = (super::BOARD.accepts_touch)(&name, &sys_name);
+            let is_keys = super::BOARD.keypad(&name);
+            if !is_touch && !is_keys && fs::read_to_string(sys_name.with_file_name("capabilities/key"))
+                .is_ok_and(|keys| lacks_gamepad_buttons(&keys)) { continue; }
+            let file=match OpenOptions::new().read(true).custom_flags(0x800).open(&path) {
+                Ok(file)=>file,Err(error)=>{self.messages.push(format!("device={} open failed: {error}\n",path.display()));continue;},
+            };
+            let controller=if is_touch{None}else{physical_gamepad::Decoder::open(&file)};
+            if !is_touch&&!is_keys&&controller.is_none(){continue;}
+            let touch = if is_touch {
+                let mut bits = [0u8; 16];
+                if unsafe { ioctl(file.as_raw_fd(), 0x8010_4523 as c_ulong, bits.as_mut_ptr()) } < 0 { continue; }
+                let mt = test_bit(&bits, ABS_MT_POSITION_X as usize) && test_bit(&bits, ABS_MT_POSITION_Y as usize);
+                let (xcode, ycode, protocol) = if mt {
+                    let protocol = if test_bit(&bits, ABS_MT_SLOT as usize) {
+                        let mut values = [0i32; 6];
+                        if unsafe { ioctl(file.as_raw_fd(), 0x8018_456f as c_ulong, values.as_mut_ptr()) } < 0
+                            || values[1] != 0 || !(0..32).contains(&values[2]) { continue; }
+                        Protocol::Slots(values[2] as usize + 1)
+                    } else { Protocol::TypeA };
+                    (ABS_MT_POSITION_X, ABS_MT_POSITION_Y, protocol)
+                } else if test_bit(&bits, ABS_X as usize) && test_bit(&bits, ABS_Y as usize) {
+                    (ABS_X, ABS_Y, Protocol::Single)
+                } else { continue; };
+                let (x,y)=match (axis(&file,xcode),axis(&file,ycode)) {
+                    (Ok(x),Ok(y))=>(x,y),(x,y)=>{self.messages.push(format!("device={} axis query failed: x={x:?} y={y:?}\n",path.display()));continue;},
+                };
+                match Decoder::new(protocol, x, y, width, height, Rotation::R0) {
+                    Ok(mut decoder) => {
+                        let mut keys = [0u8; 96];
+                        if unsafe { ioctl(file.as_raw_fd(), 0x8060_4521 as c_ulong, keys.as_mut_ptr()) } >= 0 {
+                            decoder.button_supported = test_bit(&keys, BTN_TOUCH as usize);
+                        }
+                        if protocol == Protocol::Single && !decoder.button_supported { continue; }
+                        decoder.suppress = true;
+                        decoder.contacts_suppressed = true;
+                        Some(decoder)
+                    }
+                    Err(_) => continue,
+                }
+            } else { None };
+            let Ok(identity) = file.metadata().map(node) else { continue; };
+            if fs::metadata(&path).map(node).ok() != Some(identity) { continue; }
+            self.added.push((Device { node:identity, file, path, touch, controller,
+                id:0, resync_pending:false }, name));
+        }
+    }
+}
+
+struct Discovery {
+    request: mpsc::SyncSender<Known>,
+    result: mpsc::Receiver<Scan>,
+    pending: bool,
+    next: Instant,
+}
+impl Discovery {
+    fn start(probe: impl Fn(&mut Scan, Known) + Send + 'static) -> io::Result<Self> {
+        let (request, requests) = mpsc::sync_channel(1);
+        let (results, result) = mpsc::sync_channel(1);
+        thread::Builder::new().name("input-discovery".into()).spawn(move || {
+            while let Ok(known) = requests.recv() {
+                let start = Instant::now();
+                let mut scan = Scan::default();
+                probe(&mut scan, known);
+                scan.elapsed = start.elapsed();
+                if results.send(scan).is_err() { break; }
+            }
+        })?;
+        Ok(Self { request, result, pending:false, next:Instant::now() })
+    }
+
+    fn poll(&mut self, now: Instant, devices: &[Device]) -> Option<Scan> {
+        if self.pending {
+            let scan = self.result.try_recv().ok()?;
+            self.pending = false;
+            self.next = now + Duration::from_secs(2);
+            return Some(scan);
+        }
+        if now >= self.next {
+            let known = devices.iter().map(|d| (d.id, d.path.clone(), d.node)).collect();
+            self.pending = self.request.try_send(known).is_ok();
+        }
+        None
+    }
+}
+
 pub struct Input {
     devices: Vec<Device>,
-    next_scan: Instant,
-    width: usize,
-    height: usize,
+    discovery: Discovery,
+    max_scan: Duration,
     rotation: Rotation,
     calibration:Calibration,
     capture:bool,
@@ -477,10 +597,11 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn new(width: usize, height: usize, rotation: Rotation) -> Self {
-        Self { devices: Vec::new(), next_scan: Instant::now(), width, height, rotation,
+    pub fn new(width: usize, height: usize, rotation: Rotation) -> io::Result<Self> {
+        let discovery = Discovery::start(move |scan, known| scan.discover(known, width, height))?;
+        Ok(Self { devices: Vec::new(), discovery, max_scan: Duration::ZERO, rotation,
             calibration:Calibration::default(),capture:false,event_buffer:[0;1536],
-            description: super::TOUCH_WAIT.into(),contact_frames:Vec::new(),trace:TraceLog::new(),pending:Vec::new(),next_device_id:1 }
+            description: super::TOUCH_WAIT.into(),contact_frames:Vec::new(),trace:TraceLog::new(),pending:Vec::new(),next_device_id:1 })
     }
     pub fn controller_connected(&self)->bool{self.devices.iter().any(|device|device.controller.is_some())}
     pub fn touch_connected(&self)->bool{self.devices.iter().any(|device|device.touch.is_some())}
@@ -544,85 +665,52 @@ impl Input {
     }
     pub fn take_contact_frames(&mut self)->Vec<Vec<ContactPoint>> {std::mem::take(&mut self.contact_frames)}
 
-    fn scan(&mut self) {
-        self.next_scan = Instant::now() + Duration::from_secs(2);
-        if fs::remove_file(TRACE_REQUEST).is_ok() {
-            self.trace=TraceLog::new();
-            for device in &mut self.devices {if let Some(touch)=&mut device.touch{
-                touch.trace_gesture=None;touch.trace_lines.clear();
-                self.trace.record(format!("device={} {}",device.path.display(),touch.trace_metadata()));
-            }}
-        }
-        self.devices.retain(|device|{
-            let present=fs::metadata(&device.path).ok().zip(device.file.metadata().ok()).is_some_and(|(path,file)|path.ino()==file.ino()&&path.rdev()==file.rdev());
-            if !present&&device.controller.is_some(){self.pending.push(Event::Controller(physical_gamepad::Report{id:device.id,state:physical_gamepad::State::default(),connected:false}));}
-            present
-        });
-        let Ok(entries) = fs::read_dir("/dev/input") else { return; };
-        let mut paths: Vec<_> = entries.take(128).filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().strip_prefix("event")
-                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
-            .map(|e| e.path()).collect();
-        paths.sort();
-        for path in paths {
-            if self.devices.iter().any(|d| d.path == path) { continue; }
-            let sys_name = PathBuf::from("/sys/class/input").join(path.file_name().unwrap()).join("device/name");
-            let name = fs::read_to_string(&sys_name).unwrap_or_default().trim().to_owned();
-            let is_touch = (super::BOARD.accepts_touch)(&name, &sys_name);
-            let is_keys = super::BOARD.keypad(&name);
-            if !is_touch && !is_keys && fs::read_to_string(sys_name.with_file_name("capabilities/key"))
-                .is_ok_and(|keys| lacks_gamepad_buttons(&keys)) { continue; }
-            let file=match OpenOptions::new().read(true).custom_flags(0x800).open(&path) {
-                Ok(file)=>file,Err(error)=>{self.trace.record(format!("device={} open failed: {error}\n",path.display()));continue;},
-            };
-            let controller=if is_touch{None}else{physical_gamepad::Decoder::open(&file)};
-            if !is_touch&&!is_keys&&controller.is_none(){continue;}
-            let touch = if is_touch {
-                let mut bits = [0u8; 16];
-                if unsafe { ioctl(file.as_raw_fd(), 0x8010_4523 as c_ulong, bits.as_mut_ptr()) } < 0 { continue; }
-                let mt = test_bit(&bits, ABS_MT_POSITION_X as usize) && test_bit(&bits, ABS_MT_POSITION_Y as usize);
-                let (xcode, ycode, protocol) = if mt {
-                    let protocol = if test_bit(&bits, ABS_MT_SLOT as usize) {
-                        let mut values = [0i32; 6];
-                        if unsafe { ioctl(file.as_raw_fd(), 0x8018_456f as c_ulong, values.as_mut_ptr()) } < 0
-                            || values[1] != 0 || !(0..32).contains(&values[2]) { continue; }
-                        Protocol::Slots(values[2] as usize + 1)
-                    } else { Protocol::TypeA };
-                    (ABS_MT_POSITION_X, ABS_MT_POSITION_Y, protocol)
-                } else if test_bit(&bits, ABS_X as usize) && test_bit(&bits, ABS_Y as usize) {
-                    (ABS_X, ABS_Y, Protocol::Single)
-                } else { continue; };
-                let (x,y)=match (axis(&file,xcode),axis(&file,ycode)) {
-                    (Ok(x),Ok(y))=>(x,y),(x,y)=>{self.trace.record(format!("device={} axis query failed: x={x:?} y={y:?}\n",path.display()));continue;},
-                };
-                match Decoder::new(protocol, x, y, self.width, self.height, self.rotation) {
-                    Ok(mut decoder) => {
-                        decoder.calibration=self.calibration;decoder.capture=self.capture;
-                        let mut keys = [0u8; 96];
-                        if unsafe { ioctl(file.as_raw_fd(), 0x8060_4521 as c_ulong, keys.as_mut_ptr()) } >= 0 {
-                            decoder.button_supported = test_bit(&keys, BTN_TOUCH as usize);
-                        }
-                        if protocol == Protocol::Single && !decoder.button_supported { continue; }
-                        decoder.suppress = true;
-                        decoder.contacts_suppressed = true;
-                        decoder.resync(&file, false);
-                        self.description = format!("{}: {} {:?}; X {}..{}, Y {}..{}", path.display(), name,
-                            protocol, x.minimum, x.maximum, y.minimum, y.maximum);
-                        eprintln!("Diamond: {}", self.description);
-                        self.trace.record(format!("device={} name={name:?} {}",path.display(),decoder.trace_metadata()));
-                        decoder.trace_enabled=self.trace.active();
-                        Some(decoder)
-                    }
-                    Err(_) => continue,
+    fn poll_discovery(&mut self, now: Instant) {
+        if let Some(scan) = self.discovery.poll(now, &self.devices) {
+            self.max_scan = self.max_scan.max(scan.elapsed);
+            if scan.restart_trace {
+                self.trace = TraceLog::new();
+                for device in &mut self.devices {if let Some(touch)=&mut device.touch{
+                    touch.trace_gesture=None;touch.trace_lines.clear();
+                    self.trace.record(format!("device={} {}",device.path.display(),touch.trace_metadata()));
+                }}
+            }
+            for line in scan.messages { self.trace.record(line); }
+            self.devices.retain(|device| {
+                if !scan.removed.contains(&device.id) { return true; }
+                if device.controller.is_some() {
+                    self.pending.push(Event::Controller(physical_gamepad::Report {
+                        id:device.id, state:physical_gamepad::State::default(), connected:false,
+                    }));
                 }
-            } else { None };
-            let id=self.next_device_id;self.next_device_id=self.next_device_id.wrapping_add(1);
-            self.devices.push(Device { file, path, touch, controller,id,resync_pending: false });
+                if device.touch.is_some() { self.pending.push(touch_event(Touch::Cancel, self.capture)); }
+                false
+            });
+            for (mut device, name) in scan.added {
+                device.id = self.next_device_id;
+                self.next_device_id = self.next_device_id.wrapping_add(1);
+                if let Some(touch) = &mut device.touch {
+                    // A rotation, calibration or display handoff can finish while
+                    // a driver is opening. Discard old events before the first tap.
+                    touch.rotation = self.rotation;
+                    touch.calibration = self.calibration;
+                    touch.capture = self.capture;
+                    device.resync_pending = true;
+                    self.description = format!("{}: {} {:?}; X {}..{}, Y {}..{}", device.path.display(),
+                        name, touch.protocol, touch.x.minimum, touch.x.maximum, touch.y.minimum, touch.y.maximum);
+                    eprintln!("Diamond: {}", self.description);
+                    self.trace.record(format!("device={} name={name:?} {}",device.path.display(), touch.trace_metadata()));
+                }
+                self.devices.push(device);
+            }
+            if !self.touch_connected() { self.description = super::TOUCH_WAIT.into(); }
         }
     }
 
+    pub fn take_scan_duration(&mut self) -> Duration { std::mem::take(&mut self.max_scan) }
+
     pub fn poll(&mut self) -> Vec<Event> {
-        if Instant::now() >= self.next_scan { self.scan(); }
+        self.poll_discovery(Instant::now());
         let mut result = std::mem::take(&mut self.pending);
         self.contact_frames.clear();
         let contact_frames=&mut self.contact_frames;let capture=self.capture;let trace=&mut self.trace;
@@ -696,6 +784,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn slow_discovery_does_not_block_input_or_queue_duplicate_scans() {
+        let (began, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let mut scanner = Discovery::start(move |result, _| {
+            began.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+            result.removed.push(7);
+        }).unwrap();
+        let now = Instant::now();
+        assert!(scanner.poll(now, &[]).is_none());
+        started.recv_timeout(Duration::from_secs(3)).unwrap();
+        // Simulate many frames across another scan deadline while open
+        // remains blocked. No poll can wait on the driver's response.
+        for i in 0..300 {
+            assert!(scanner.poll(now + Duration::from_millis(i*16), &[]).is_none());
+        }
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let later = now + Duration::from_secs(5);
+        loop {
+            if let Some(scan) = scanner.poll(later, &[]) {
+                assert_eq!(scan.removed, [7]);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(!scanner.pending);
+        assert!(scanner.poll(later + Duration::from_secs(1), &[]).is_none());
+        assert!(!scanner.pending);
+        assert!(started.try_recv().is_err());
+    }
+
+    #[test]
     fn controller_scan_preserves_both_kernel_word_sizes_and_unknown_capabilities() {
         assert!(lacks_gamepad_buttons("0\n"));
         assert!(lacks_gamepad_buttons("100000 0 0 0\n")); // 32-bit KEY_POWER
@@ -745,8 +867,8 @@ mod tests {
         event(&mut decoder,EV_ABS,ABS_MT_POSITION_X,299);
         event(&mut decoder,EV_ABS,ABS_MT_POSITION_Y,800);
         assert_eq!(event(&mut decoder,EV_SYN,SYN_REPORT,0),Some(Touch::Down(800,300)));
-        let mut input=Input{devices:vec![Device{file:File::open("/dev/null").unwrap(),path:"test-evdev".into(),
-                touch:Some(decoder),controller:None,id:1,resync_pending:false}],next_scan:Instant::now(),width:600,height:1024,
+        let mut input=Input{devices:vec![Device{node:(0,0),file:File::open("/dev/null").unwrap(),path:"test-evdev".into(),
+                touch:Some(decoder),controller:None,id:1,resync_pending:false}],discovery:Discovery::start(|_,_|{}).unwrap(),max_scan:Duration::ZERO,
             rotation:Rotation::R90,calibration:Calibration::default(),capture:false,event_buffer:[0;1536],
             description:String::new(),contact_frames:vec![vec![ContactPoint{id:1,x:800,y:300}]],
             trace:TraceLog{file:None,bytes:0,remaining:0},pending:Vec::new(),next_device_id:2};

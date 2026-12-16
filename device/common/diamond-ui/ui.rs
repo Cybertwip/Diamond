@@ -243,8 +243,8 @@ fn usb_state(sysfs: &Path) -> io::Result<String> {
 
 struct Battery {description:String,capacity:Option<u32>,voltage:Option<u32>,present:Option<bool>,charging:bool,estimated:bool}
 impl Battery {
-    fn stabilize_joinet(&mut self, gauge: &mut touch_policy::BatteryDisplay, usb_online: bool) {
-        let shown = gauge.joinet_capacity(self.capacity, self.voltage, usb_online && self.charging);
+    fn stabilize_meter(&mut self, gauge: &mut touch_policy::BatteryDisplay, usb_online: bool) {
+        let shown = gauge.meter.capacity(self.capacity, self.voltage, usb_online && self.charging);
         if let Some(raw) = self.capacity.filter(|v| Some(*v) != shown) {
             let label = shown.map_or_else(|| "--%".to_owned(), |pct| format!("{pct}%"));
             self.description = self.description.replacen(&format!(" {raw}%"), &format!(" {label}"), 1);
@@ -349,7 +349,7 @@ fn read_audio() -> Option<(volume_control::Level, &'static str)> {
 
 #[derive(Clone)]
 struct Status {
-    kernel: String, battery: String, usb: String, uptime: String,
+    kernel: String, battery: String, usb: String, uptime: String, reduced_background: bool,
     #[cfg(feature = "joinet-j13")]
     hdmi: String,
     brightness: Option<u32>, volume:Option<volume_control::Level>, audio_output:&'static str, backlight: String,
@@ -361,7 +361,7 @@ struct Status {
 
 impl Status {
     fn preview() -> Self {
-        Self { kernel: "Preview: no kernel probed".into(), battery: "Preview".into(),
+        Self { reduced_background:false, kernel: "Preview: no kernel probed".into(), battery: "Preview".into(),
             #[cfg(feature = "joinet-j13")]
             hdmi: "Not probed in preview".into(),
             usb: "Not probed in preview".into(), uptime: "Not probed".into(),
@@ -387,13 +387,13 @@ impl Status {
         let light = brightness();
         let supplies=if VIRTUAL {"/run/virtual-power"} else {"/sys/class/power_supply"};
         let mut battery=battery_read(Path::new(supplies));
-        if J13 {
-            if let Ok(value) = &mut battery {
-                let online = bounded_text(Path::new(supplies).join("atc260x-usb/online"), 16);
-                value.stabilize_joinet(gauge, online.as_deref().is_ok_and(|v| v == "1"));
-            } else {
-                gauge.joinet_capacity(None, None, false);
-            }
+        let online=diamond_j36::battery_gauge::external_power(Path::new(supplies));
+        let measured=battery.as_ref().ok().filter(|b|!b.estimated).and_then(|b|b.capacity);
+        let reduced_background=gauge.budget.observe(Instant::now(),online,measured);
+        if let Some(value)=battery.as_mut().ok().filter(|b| !b.estimated) {
+            value.stabilize_meter(gauge,online);
+        } else {
+            gauge.meter.capacity(None,None,false);
         }
         let estimate=battery.as_ref().ok().filter(|b|b.estimated).and_then(|b|b.capacity);
         let filtered=gauge.sample(estimate);
@@ -407,7 +407,7 @@ impl Status {
         let radio=radio_status::read(Path::new("/run/diamond-radio-status"),radio_status::uptime_ms(&uptime));
         let audio=read_audio();
         Self {
-            kernel: attribute("/proc/sys/kernel/osrelease"),
+            reduced_background, kernel: attribute("/proc/sys/kernel/osrelease"),
             #[cfg(feature = "joinet-j13")]
             hdmi: joinet::hdmi(Path::new("/sys/class")),
             battery_meter:battery.as_ref().map(Battery::meter).unwrap_or_else(|_|"BAT ?".into()),
@@ -876,7 +876,7 @@ impl App {
                     return;
                 }
                 self.app_error=session.error.clone().or_else(||(!status.success()).then(||format!("Application exited {status}; see /run/diagnostics/apps-runtime.log")));
-                if J13 && self.app_error.as_deref().is_some_and(|msg|msg.starts_with("A writable ext4 SD card is required.")) &&
+                if self.app_error.as_deref().is_some_and(|msg|msg.starts_with("A writable ext4 SD card is required.")) &&
                     attribute("/run/diamond-sd-status").starts_with("SD card requires a filesystem check") {
                     self.app_error=Some("The SD card needs a filesystem check before apps can write to it.".into());
                 }
@@ -1638,9 +1638,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         },
         Page::Application(_)=>{
             let presented=match (&mut app.session, &mut screen.gpu) {
-                // The J13 can send the scanout snapshot straight to its
-                // worker. Title, keyboard and other overlays remain separate.
-                #[cfg(feature = "joinet-j13")]
+                // Keep the latest complete snapshot independent of overlays.
                 (Some(session), Some(gpu)) if session.fills_content(screen.width,screen.height,TITLE_HEIGHT as usize) => {
                     match session.app_snapshot().map(|pixels|
                         gpu.app_snapshot(pixels,screen.width,screen.height,TITLE_HEIGHT as usize)
@@ -2384,7 +2382,7 @@ fn run_live(options: Options) -> io::Result<()> {
     let alert_client=phone_notifications::Client::new();
     let wifi_client=native_wifi::Client::new();
     let mut alert_input_blocked=false;
-    let mut inputs=input::Input::new(framebuffer.layout.width,framebuffer.layout.height,app.rotation);
+    let mut inputs=input::Input::new(framebuffer.layout.width,framebuffer.layout.height,app.rotation)?;
     if app.calibrated {inputs.set_calibration(app.calibration);}
     eprintln!("Diamond: touch {}; input polls between frames; hardware pages follow vblank",if app.calibrated{"calibration restored"}else{"first-use setup"});
     let (status_tx,status_rx)=mpsc::sync_channel(1);
@@ -2442,6 +2440,7 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut home_timing=frame_clock::HomeTiming::default();
     let mut sampling=app_bridge::SamplingTiming::default();
     let mut last_poll=started;
+    let mut service_peak=frame_clock::ServicePeak::default();
     let (mut max_poll,mut max_service,mut max_render,mut max_submit)=(Duration::ZERO,Duration::ZERO,Duration::ZERO,Duration::ZERO);
     let mut perf_samples=0u64;let mut perf_render=0f64;let mut perf_bytes=0u64;
     let mut ownership_block_reported=false;let mut input_enabled=false;
@@ -2460,6 +2459,7 @@ fn run_live(options: Options) -> io::Result<()> {
         home_timing.observe(polled, app.page==Page::Home && screen.gpu.is_some() &&
             app.screen_lock.view()==screen_lock::View::Awake && app.power_transition.is_none() &&
             !app.vault.active(), matches!(completion,Some(Ok(true))));
+        let mut checkpoint=polled;
         if polled.duration_since(heartbeat)>=Duration::from_secs(2) {
             heartbeat=polled;
             if perf_samples>0 || sampling.reads>0 {
@@ -2473,9 +2473,11 @@ fn run_live(options: Options) -> io::Result<()> {
                 let report=format!(concat!(
                     "{{\"samples\":{},\"mean_render_ms\":{:.2},\"mean_vertex_bytes\":{},\"home_intervals\":{},\"home_over_25ms\":{},\"max_home_gap_ms\":{:.2},",
                     "\"max_poll_ms\":{:.2},\"max_service_ms\":{:.2},\"max_render_ms\":{:.2},\"max_submit_ms\":{:.2},",
+                    "\"slowest_service\":\"{}\",\"slowest_service_ms\":{:.2},\"input_scan_ms\":{:.2},",
                     "\"app_reads\":{},\"app_unchanged\":{},\"mean_read_ms\":{:.2},\"max_read_ms\":{:.2}{}}}\n"),
                     perf_samples,perf_render/count as f64,perf_bytes/count,gaps,late,longest,
-                    ms(max_poll),ms(max_service),ms(max_render),ms(max_submit),sampling.reads,sampling.unchanged,
+                    ms(max_poll),ms(max_service),ms(max_render),ms(max_submit),
+                    service_peak.name,ms(service_peak.duration),ms(inputs.take_scan_duration()),sampling.reads,sampling.unchanged,
                     ms(sampling.total)/sampling.reads.max(1) as f64,ms(sampling.peak),transfer);
                 let path=Path::new("/run/diagnostics/dashboard-cpu-timing.json");
                 let temporary=path.with_extension("tmp");
@@ -2483,6 +2485,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 perf_samples=0;perf_render=0.;perf_bytes=0;
                 sampling=app_bridge::SamplingTiming::default();
             }
+            service_peak=frame_clock::ServicePeak::default();
             max_poll=Duration::ZERO;max_service=Duration::ZERO;max_render=Duration::ZERO;max_submit=Duration::ZERO;
             let diagnostic=Path::new("/run/diagnostics/dashboard-heartbeat");
             let temporary=diagnostic.with_extension("tmp");
@@ -2495,6 +2498,7 @@ fn run_live(options: Options) -> io::Result<()> {
             // half-written sample or replace the last good sample on error.
             if fs::write(&temporary,beat).is_ok(){let _=fs::rename(&temporary,diagnostic);}
         }
+        service_peak.record(&mut checkpoint,"heartbeat",Instant::now());
         // Completion must be polled even on a static page, and must not
         // discard changes that arrived while the preceding frame was queued.
         match completion {
@@ -2517,7 +2521,7 @@ fn run_live(options: Options) -> io::Result<()> {
             inputs.discard_pending_contacts();
         }
         if app.screen_lock.tick(polled){frame_clock.invalidate();}
-        if updates.poll(app.status.radio.wifi_connected,polled){
+        if updates.poll(app.status.radio.wifi_connected && !app.status.reduced_background,polled){
             app.cancel_gestures();
             frame_clock.invalidate();
         }
@@ -2582,13 +2586,22 @@ fn run_live(options: Options) -> io::Result<()> {
             thread::spawn(move||{let _=tx.send(super::Gpu::open_touch(width,height,rotation.degrees(),"dashboard"));});
             gpu_pending=Some((rotation,rx));
         }
+        service_peak.record(&mut checkpoint,"display",Instant::now());
         while let Ok(mut status)=status_rx.try_recv(){
             if let Some(level)=status.volume {
                 if let Some(gain)=restore_gain.take().filter(|&gain|gain!=level.gain) {
                     let _=volume_work.send(Work::Volume(gain));
                 }
             }
-            frame_clock.invalidate();status.orientation=app.status.orientation.clone();
+            // An uptime tick is visible only on Device. Keep unchanged apps
+            // and static pages asleep while the input loop remains responsive.
+            if matches!(app.page,Page::Device|Page::Settings) || status.clock!=app.status.clock ||
+                status.battery_meter!=app.status.battery_meter || status.radio!=app.status.radio ||
+                status.active_calls!=app.status.active_calls || status.volume!=app.status.volume ||
+                status.usb!=app.status.usb || status.brightness!=app.status.brightness {
+                frame_clock.invalidate();
+            }
+            status.orientation=app.status.orientation.clone();
             if dim_attempted {
                 status.brightness=app.status.brightness;
                 status.backlight=app.status.backlight.clone();
@@ -2600,6 +2613,7 @@ fn run_live(options: Options) -> io::Result<()> {
             }
             app.status=status;
         }
+        service_peak.record(&mut checkpoint,"status",Instant::now());
         let usb_before=app.usb.active();
         let use_vault=BOARD.usb!=Usb::None && app.page!=Page::Calibration && app.session.is_none() && app.power_transition.is_none()
             && (!J13 || vault_storage);
@@ -2654,6 +2668,7 @@ fn run_live(options: Options) -> io::Result<()> {
             frame_clock.invalidate();
         }
         app.debug_usb=debug;
+        service_peak.record(&mut checkpoint,"usb_storage",Instant::now());
         while let Ok((side,description))=orientation_rx.try_recv(){
             if app.status.orientation!=description {app.status.orientation=description;if app.page==Page::Device{frame_clock.invalidate();}}
             let layout = &framebuffer.layout;
@@ -2747,8 +2762,10 @@ fn run_live(options: Options) -> io::Result<()> {
             let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
             input_enabled=accept_actions;
         }
+        service_peak.record(&mut checkpoint,"session",Instant::now());
         let mut calibration_transition=false;
         let mut events:std::collections::VecDeque<_>=inputs.poll().into();
+        service_peak.record(&mut checkpoint,"input",Instant::now());
         let connected=inputs.controller_connected();
         if app.controller_available!=connected{
             app.controller_available=connected;app.alerts.set_controller(connected);frame_clock.invalidate();
@@ -2967,6 +2984,7 @@ fn run_live(options: Options) -> io::Result<()> {
             inputs.take_contact_frames();
             if !app.alerts.modal()&&inputs.contacts().is_empty(){alert_input_blocked=false;}
         }
+        service_peak.record(&mut checkpoint,"events",Instant::now());
         if app.touch!=inputs.description{app.touch=inputs.description.clone();frame_clock.invalidate();}
         let now=Instant::now();
         // Drain all input events first. At most one mixer transaction is in
@@ -3006,18 +3024,17 @@ fn run_live(options: Options) -> io::Result<()> {
         }
         // Status polls still run while locked. Avoid waking SGX to paint
         // the same black frame once the panel has acknowledged it.
-        let can_present=(!J13 || !app.screen_lock.dark_frame_visible() || app.power_transition.is_some())
+        let can_present=(!app.screen_lock.dark_frame_visible() || app.power_transition.is_some())
             && screen.retiring.is_none()&&!screen.gpu_scanout_unconfirmed&&app.rotation==framebuffer.rotation
             &&!screen.gpu.as_ref().is_some_and(|gpu|!gpu.can_prepare_touch());
         let app_visible=!vault_visible&&!app.screen_lock.captures_input();
         let stream=app_visible&&matches!(app.page,Page::Application(_))&&app.session.is_some();
         // Keep watching Xvfb on an idle app without submitting a duplicate
         // display frame. UI invalidations and overlay animations still draw.
-        #[cfg(feature = "joinet-j13")]
         let stream=if stream && can_present && screen.gpu.is_some() && app.power_transition.is_none() {
             match &mut app.session {
                 Some(session) if session.fills_content(screen.width,screen.height,TITLE_HEIGHT as usize) => {
-                    session.monitor_app(now,&mut sampling).unwrap_or_else(|error| {
+                    session.monitor_app(now,&mut sampling,app.status.reduced_background).unwrap_or_else(|error| {
                         session.fail(format!("Application frame: {error}"));
                         true
                     })
@@ -3030,6 +3047,7 @@ fn run_live(options: Options) -> io::Result<()> {
             }
             stream
         };
+        service_peak.record(&mut checkpoint,"overlays",Instant::now());
         max_service=max_service.max(polled.elapsed());
         let animated=framebuffer.turning()||app_visible&&app.animating(now)||stream;
         if frame_clock.due_if_visible(now,animated,can_present) {
@@ -3075,12 +3093,9 @@ fn run_live(options: Options) -> io::Result<()> {
         // full, rerunning every service at 500 Hz only steals CPU from the
         // display and app. Check sooner while a sample can fill a free slot.
         let in_flight=screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight);
-        #[cfg(feature = "joinet-j13")]
         let fast_poll=screen.gpu.as_ref().is_some_and(|gpu|gpu.can_prepare_touch())
             && app_visible && matches!(app.page,Page::Application(_))
             && app.session.as_ref().is_some_and(app_bridge::Session::reading_app);
-        #[cfg(not(feature = "joinet-j13"))]
-        let fast_poll=in_flight;
         let interval=if fast_poll{Duration::from_millis(2)}
             else if app.screen_lock.view()==screen_lock::View::Dark{Duration::from_millis(40)}else{POLL_INTERVAL};
         if let Some(wait)=interval.checked_sub(polled.elapsed()){
@@ -3305,16 +3320,15 @@ mod tests {
         sysfs.write("atc260x-battery/capacity", b"0\n");
         assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "+0%");
     }
-    #[cfg(feature = "joinet-j13")]
     #[test]
-    fn joinet_usb_meter_confirms_zero_and_recovery_in_both_views() {
+    fn usb_meter_confirms_zero_and_recovery_in_both_views() {
         let mut gauge = touch_policy::BatteryDisplay::default();
         let mut read = |raw: u32, uv: u32, usb: bool| {
             let mut value = Battery {
                 description: format!("Charging {raw}%"), capacity: Some(raw), voltage: Some(uv),
                 present: Some(true), charging: true, estimated: false,
             };
-            value.stabilize_joinet(&mut gauge, usb);
+            value.stabilize_meter(&mut gauge, usb);
             (value.meter(), value.description)
         };
         let five = ("+5%".into(), "Charging 5%".into());

@@ -70,9 +70,17 @@ The saved executable path is relative to that directory. You can omit
 | [Experimental Pixi 7 ARM64](../../docs/build-and-flash.md#experimental-pixi-7-arm64-build) | x86 PE32 and x64 PE32+ | Box64 and Wine WoW64 |
 
 Use a native GUI or console executable. The runner rejects DLLs, drivers,
-managed executables, ARM PE and MSI entry points. Each app needs a writable
-ext4 profile volume. The ARM64 image uses a separate `prefix64` directory
-for each app to preserve existing Wine32 profiles.
+managed executables, ARM PE and MSI debug entry points. Windows requires
+the private writable ext4 SD volume. New programs share the hidden
+`.diamond-windows/wine/prefix` directory on that card. The ARM64 runtime
+uses `prefix64` alongside it to keep the two Wine architectures separate.
+The public `windows/` folder contains files supplied by the user.
+
+The dashboard initializes Wine before launching the first program and
+checks for a C drive and registry. If there is one working legacy prefix
+for that architecture, the dashboard can reuse it in place. Existing
+installed apps still use the prefix that contains them. The launcher
+does not merge registries, move saves or delete old profiles.
 
 Apps builds include Wine by default (`DIAMOND_WIN32=1`). Set
 `DIAMOND_WIN32=0` to omit it. A successful transfer confirms staging.

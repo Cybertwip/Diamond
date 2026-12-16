@@ -14,6 +14,7 @@
 #include <strings.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 #ifdef DIAMOND_WINDOWS_CATALOG
 #include "launcher-restrictions.h"
@@ -183,25 +184,42 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
     if (!S_ISDIR(home.st_mode) || home.st_uid!=geteuid() || (home.st_mode&0077)) {
         errno=EPERM; return -1;
     }
-    const char *id=getenv("DIAMOND_DEBUG_APP_ID");
-    size_t idlen=id?strlen(id):0;
-    if (!idlen || idlen>64 || id[0]=='.' ||
-        strspn(id,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")!=idlen) {
-        errno=EINVAL; return -1;
+    // Both supervisors bind the validated private SD volume before dropping
+    // privileges. Never populate the underlying RAM directory if the bind is
+    // absent, even if it has the expected owner and permissions.
+    struct statfs volume;
+    if (statfs(DIAMOND_WIN_HOME,&volume)<0) return -1;
+    if (volume.f_type!=0xef53 && volume.f_type!=0x65735546) {
+        errno=ENODEV; return -1;
     }
+    const char *id="wine";
+    int legacy=0;
+#ifdef DIAMOND_WINDOWS_CATALOG
+    // Installed titles can still use an existing legacy registry. Never
+    // create a directory based on an application ID, including debug IDs.
+    const char *saved=getenv("DIAMOND_DEBUG_APP_ID");
+    if (saved && strcmp(saved,id)) {
+        int skip=!strncmp(saved,"sd-",3)?3:!strncmp(saved,"msi-",4)?4:0;
+        if (!skip || strlen(saved+skip)!=32 || strspn(saved+skip,"0123456789abcdef")!=32) {
+            errno=EINVAL; return -1;
+        }
+        id=saved;
+        legacy=1;
+    }
+#endif
     char home_path[sizeof DIAMOND_WIN_HOME+65], prefix[sizeof home_path+sizeof DIAMOND_WIN_PREFIX];
     snprintf(home_path,sizeof home_path,DIAMOND_WIN_HOME "/%s",id);
     snprintf(prefix,sizeof prefix,"%s/" DIAMOND_WIN_PREFIX,home_path);
-    if (mkdir(home_path,0700)<0 && errno!=EEXIST) return -1;
+    if (!legacy && mkdir(home_path,0700)<0 && errno!=EEXIST) return -1;
     if (lstat(home_path,&home)<0) return -1;
     if (!S_ISDIR(home.st_mode) || home.st_uid!=geteuid() || (home.st_mode&0077)) {
         errno=EPERM; return -1;
     }
-    if (lstat(prefix,&home)==0) {
-        if (!S_ISDIR(home.st_mode) || home.st_uid!=geteuid() || (home.st_mode&0077)) {
-            errno=EPERM; return -1;
-        }
-    } else if (errno!=ENOENT) return -1;
+    if (!legacy && mkdir(prefix,0700)<0 && errno!=EEXIST) return -1;
+    if (lstat(prefix,&home)<0) return -1;
+    if (!S_ISDIR(home.st_mode) || home.st_uid!=geteuid() || (home.st_mode&0077)) {
+        errno=EPERM; return -1;
+    }
     char *argv[DIAMOND_WIN_ARGS+4]={(char *)DIAMOND_WIN_BOX,(char *)DIAMOND_WIN_LOADER,guest};
     size_t i=0;
     if (args) for (; args[i]; ++i) {

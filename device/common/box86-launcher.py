@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Launch Windows packages from the DIAMOND SD library and keep runtime state on SD."""
 import errno
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 
 # APK Starter and the compatibility engines ship in the same read-only
 # prefix. Never import launcher modules from an SD app directory.
@@ -18,7 +20,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"
 from apk_starter.diamond_mount import private_mount
 from apk_starter.diamond_library import visible
 
+# The supervisor binds the SD directory /.diamond-windows here in the
+# app namespace. Never create this mount point or fall back to local tmpfs.
 WINDOWS_CARD = Path("/tmp/diamond-windows")
+SHARED_HOME = "wine"
+LEGACY_HOME = re.compile(r"(?:msi|sd)-[0-9a-f]{32}")
 WINDOWS_FOLDERS = (Path("/tmp/SD/windows"), Path("/tmp/DIAMOND/windows"))
 WINDOWS_LAUNCHER = "/usr/bin/diamond-windows"
 # Keep the existing app ID and SD layout when moving between images.
@@ -106,14 +112,79 @@ def real_directory(path):
         return False
 
 
+def prefix_dir(home):
+    return home / ("prefix64" if BOX64 else "prefix")
+
+
+def prefix_ready(home):
+    prefix = prefix_dir(home)
+    try:
+        return (real_directory(prefix / "drive_c") and
+                all(stat.S_ISREG((prefix / name).lstat().st_mode) and (prefix / name).stat().st_size
+                    for name in ("system.reg", "user.reg")))
+    except FileNotFoundError:
+        return False
+
+
+def shared_home(card):
+    # On an upgraded card reuse a single working prefix in place. Renaming
+    # a legacy folder would also move its extracted programs and saved games.
+    if not os.path.lexists(prefix_dir(card / SHARED_HOME)):
+        existing = [p.name for p in card.iterdir() if LEGACY_HOME.fullmatch(p.name)
+                    and real_directory(p) and prefix_ready(p)]
+        if len(existing) == 1:
+            return existing[0]
+    return SHARED_HOME
+
+
+def prepare_prefix(card, guest, installed, progress):
+    check_mount(card, Path("/proc/self/mountinfo").read_text())
+    # Serialize the initial wineboot across simultaneous launch requests.
+    fd = os.open(card, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        profile = installed or shared_home(card)
+        home = card / profile
+        prefix = prefix_dir(home)
+        if profile != SHARED_HOME and not prefix_ready(home):
+            raise RuntimeError("The installed program's Wine prefix is incomplete.")
+        private_dir(home)
+        private_dir(prefix)
+        if prefix.stat().st_dev != os.fstat(fd).st_dev:
+            raise RuntimeError("The Wine prefix must be on the SD card.")
+        # Older native launchers also use this field to select the SD home.
+        guest["DIAMOND_DEBUG_APP_ID"] = profile
+        guest["WINEPREFIX"] = str(prefix)
+        if prefix_ready(home):
+            return
+        progress("Setting up Windows on the SD card…")
+        arch = "x86_64" if BOX64 else "i386"
+        system = Path(f"/usr/lib/{arch}-linux-gnu/wine/{arch}-windows")
+        # Use the image's own Wine executable through the normal runtime
+        # checks. Do not run a package from the inbox to initialize Wine.
+        result = subprocess.run([WINDOWS_LAUNCHER, "--run", "wineboot.exe"],
+                                cwd=system, env=guest, stdin=subprocess.DEVNULL)
+        # Wine's server can outlive wineboot by eight seconds. Give it
+        # time to flush the first registry while we still hold the lock.
+        if not result.returncode and real_directory(prefix / "drive_c"):
+            deadline = time.monotonic() + 12
+            while not prefix_ready(home) and time.monotonic() < deadline:
+                time.sleep(0.25)
+        if result.returncode or not prefix_ready(home):
+            raise RuntimeError("Windows setup on the SD card failed. Check free space and try again.")
+    finally:
+        os.close(fd)
+
+
 def windows_sources(watch=lambda p: None):
     """An installer and its installed programs must use the same Wine prefix."""
-    prefix = "prefix64" if BOX64 else "prefix"
     watch(WINDOWS_CARD)
     for profile in sorted(WINDOWS_CARD.iterdir()):
-        if not re.fullmatch(r"(?:msi|sd)-[0-9a-f]{32}", profile.name) or not real_directory(profile):
+        if profile.name != SHARED_HOME and not LEGACY_HOME.fullmatch(profile.name):
             continue
-        drive = profile / prefix / "drive_c"
+        if not real_directory(profile):
+            continue
+        drive = prefix_dir(profile) / "drive_c"
         watch(drive)
         if not real_directory(drive):
             continue
@@ -157,18 +228,20 @@ def start_program(program, env, progress=lambda _: None):
     if (installer and profile) or not is_windows_package(program):
         bits = "32-bit or 64-bit" if BOX64 else "32-bit"
         raise RuntimeError(f"Cannot open {program.name}. Choose a compatible {bits} Windows EXE or MSI.")
-    if not profile:
+    prepare_prefix(card, guest, profile, progress)
+    if not profile and not installer:
+        from apk_starter.diamond_portable import prepare
         key = hashlib.sha256(os.fsencode(program.relative_to(root.parent.parent))).hexdigest()
-        profile = ("msi-" if installer else "sd-") + key[:32]
-        if not installer:
-            from apk_starter.diamond_portable import prepare
-            prepared = prepare(program, card / profile, progress)
-            if prepared != program:
-                if not is_windows_package(prepared):
-                    raise RuntimeError("The program inside this portable package is incompatible with this device.")
-                program = prepared
-                print("diamond-windows: portable-ready", file=sys.stderr, flush=True)
-    guest["DIAMOND_DEBUG_APP_ID"] = profile
+        legacy = card / ("sd-" + key[:32])
+        # Keep already-unpacked packages at their original path. Package
+        # data and the shared Wine registry have independent lifetimes.
+        prepared = prepare(program, legacy if real_directory(legacy) else card / "packages", progress)
+        if prepared != program:
+            if not is_windows_package(prepared):
+                raise RuntimeError("The program inside this portable package is incompatible with this device.")
+            program = prepared
+            print("diamond-windows: portable-ready", file=sys.stderr, flush=True)
+    check_mount(card, Path("/proc/self/mountinfo").read_text())
     command = [WINDOWS_LAUNCHER, "--install" if installer else "--run", program.name]
     return subprocess.Popen(command, cwd=program.parent, env=guest, stderr=subprocess.PIPE)
 

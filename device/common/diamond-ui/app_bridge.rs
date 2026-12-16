@@ -6,7 +6,6 @@ use std::{
     path::Path, process::{Child, Command, ExitStatus, Stdio}, time::{Duration, Instant},
 };
 use super::input::Touch;
-#[cfg(feature = "joinet-j13")]
 use std::sync::{Arc, mpsc};
 
 const SESSION_ROOT: &str = "/run/diamond-app/session";
@@ -78,7 +77,6 @@ impl XwdLayout {
 // tell us whether a timer, video decoder or background task drew a frame.
 // Keep two possible in-flight snapshots plus one writable sample. Never
 // map the file here: a truncated XWD must not SIGBUS the dashboard.
-#[cfg(feature = "joinet-j13")]
 #[derive(Default)]
 struct AppMonitor {
     buffers: [Arc<Vec<u8>>; 3],
@@ -86,7 +84,6 @@ struct AppMonitor {
     next_probe: Option<Instant>,
 }
 
-#[cfg(feature = "joinet-j13")]
 impl AppMonitor {
     fn poll(&mut self, file: &File, layout: &XwdLayout, now: Instant) -> io::Result<bool> {
         if self.next_probe.is_some_and(|next| now < next) { return Ok(false); }
@@ -127,14 +124,12 @@ pub struct SamplingTiming {
     pub total: Duration,
 }
 
-#[cfg(feature = "joinet-j13")]
 struct Sample {
     changed: Option<Arc<Vec<u8>>>,
     next_probe: Option<Instant>,
     elapsed: Duration,
 }
 
-#[cfg(feature = "joinet-j13")]
 impl AppMonitor {
     fn sample(&mut self, file: &File, layout: &XwdLayout) -> io::Result<Sample> {
         let start = Instant::now();
@@ -143,19 +138,38 @@ impl AppMonitor {
     }
 }
 
+// Slow down repeated reads of an unchanged framebuffer. Always sample
+// again promptly on input or when the app starts producing new pixels.
+#[derive(Default)]
+struct IdleSamples {
+    repeats: u8,
+    reduced: bool,
+}
+impl IdleSamples {
+    fn delay(&mut self, unchanged: bool) -> Duration {
+        if !unchanged { self.repeats = 0; return Duration::ZERO; }
+        self.repeats = self.repeats.saturating_add(1);
+        Duration::from_millis(match self.repeats {
+            0..=7 => 0,
+            8..=15 => 24,
+            _ if self.reduced => 120,
+            _ => 48,
+        })
+    }
+}
+
 // One request at a time. Retain the last complete snapshot for overlays;
 // never wait for a multi-megabyte XWD read on the input/animation thread.
 // Closing either channel stops the worker, including on a parked session.
-#[cfg(feature = "joinet-j13")]
 struct AppReader {
     request: mpsc::SyncSender<()>,
     result: mpsc::Receiver<io::Result<Sample>>,
     pending: bool,
+    idle: IdleSamples,
     next_probe: Option<Instant>,
     current: Option<Arc<Vec<u8>>>,
 }
 
-#[cfg(feature = "joinet-j13")]
 impl AppReader {
     fn start(file: &File, layout: &XwdLayout) -> io::Result<Self> {
         let file = file.try_clone()?;
@@ -168,7 +182,7 @@ impl AppReader {
                 if results.send(monitor.sample(&file, &layout)).is_err() { break; }
             }
         })?;
-        Ok(Self { request, result, pending: false, next_probe: None, current: None })
+        Ok(Self { request, result, pending: false, idle: IdleSamples::default(), next_probe: None, current: None })
     }
 
     fn poll(&mut self, now: Instant, timing: &mut SamplingTiming) -> io::Result<bool> {
@@ -184,6 +198,8 @@ impl AppReader {
                     // With both older snapshots still queued the sampler
                     // defers a read. Don't count that as a static frame.
                     if sample.changed.is_some() || sample.next_probe.is_some() {
+                        let delay = self.idle.delay(sample.changed.is_none());
+                        if !delay.is_zero() { self.next_probe = Some(now + delay); }
                         timing.reads += 1;
                         timing.unchanged += u32::from(sample.changed.is_none());
                         timing.peak = timing.peak.max(sample.elapsed);
@@ -206,9 +222,7 @@ impl AppReader {
 
 struct Frame {
     file: File, layout: XwdLayout, pixels: Vec<u8>,
-    #[cfg(feature = "joinet-j13")]
     monitor: AppMonitor,
-    #[cfg(feature = "joinet-j13")]
     reader: Option<AppReader>,
 }
 impl Frame {
@@ -219,9 +233,7 @@ impl Frame {
         let mut header = [0u8; 100]; file.read_exact_at(&mut header, 0)?;
         let layout = XwdLayout::parse(&header, meta.len(), width, height)?;
         Ok(Self { file, layout, pixels: Vec::new(),
-            #[cfg(feature = "joinet-j13")]
             monitor: AppMonitor::default(),
-            #[cfg(feature = "joinet-j13")]
             reader: None,
         })
     }
@@ -373,13 +385,11 @@ impl Session {
         if let Some(frame) = &mut self.frame { frame.copy_into(pixels, stride, top)?; Ok(true) } else { Ok(false) }
     }
 
-    #[cfg(feature = "joinet-j13")]
     pub fn fills_content(&self, width: usize, height: usize, top: usize) -> bool {
         self.width == width && self.height.checked_add(top) == Some(height)
     }
 
-    #[cfg(feature = "joinet-j13")]
-    pub fn monitor_app(&mut self, now: Instant, timing: &mut SamplingTiming) -> io::Result<bool> {
+    pub fn monitor_app(&mut self, now: Instant, timing: &mut SamplingTiming, reduced: bool) -> io::Result<bool> {
         if self.closing() { return Ok(true); }
         let Some(frame) = &mut self.frame else { return Ok(true); }; // starting spinner
         if frame.reader.is_none() && frame.monitor.current.is_none() {
@@ -390,12 +400,12 @@ impl Session {
             }
         }
         if let Some(reader) = &mut frame.reader {
+            reader.idle.reduced = reduced;
             return Ok(reader.poll(now, timing)? || reader.current.is_none());
         }
         frame.monitor.poll(&frame.file, &frame.layout, now)
     }
 
-    #[cfg(feature = "joinet-j13")]
     pub fn app_snapshot(&self) -> Option<Arc<Vec<u8>>> {
         if self.closing() { return None; }
         let frame = self.frame.as_ref()?;
@@ -403,12 +413,10 @@ impl Session {
             .or_else(|| frame.monitor.snapshot())
     }
 
-    #[cfg(feature = "joinet-j13")]
     pub fn reading_app(&self) -> bool {
         self.frame.as_ref().and_then(|frame| frame.reader.as_ref()).is_some_and(|r| r.pending)
     }
 
-    #[cfg(feature = "joinet-j13")]
     pub fn pause_reader(&mut self) {
         if let Some(frame) = &mut self.frame { frame.reader = None; }
     }
@@ -419,7 +427,13 @@ impl Session {
             return Err(invalid("invalid input bridge command"));
         }
         if self.closing() { return Ok(()); }
-        if let Some(input) = &mut self.input { input.write_all(command.as_bytes())?; }
+        if let Some(input) = &mut self.input {
+            input.write_all(command.as_bytes())?;
+            if let Some(reader) = self.frame.as_mut().and_then(|frame| frame.reader.as_mut()) {
+                reader.idle.repeats = 0;
+                reader.next_probe = None;
+            }
+        }
         Ok(())
     }
 }
@@ -437,6 +451,18 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unchanged_frames_back_off_and_changes_reset_the_delay() {
+        let mut idle = IdleSamples::default();
+        for _ in 0..7 { assert_eq!(idle.delay(true), Duration::ZERO); }
+        for _ in 0..12 { idle.delay(true); }
+        assert_eq!(idle.delay(true), Duration::from_millis(48));
+        idle.reduced = true;
+        assert_eq!(idle.delay(true), Duration::from_millis(120));
+        assert_eq!(idle.delay(false), Duration::ZERO);
+        assert_eq!(idle.delay(true), Duration::ZERO);
+    }
+
     use super::*;
     use super::super::{fbdev::{Bitfield, FixInfo, Layout, Rotation, VarInfo}, touch_controls::Pointer};
     fn header(width: u32, height: u32, stride: u32) -> Vec<u8> {
@@ -449,7 +475,6 @@ mod tests {
         assert_eq!((layout.width,layout.height,layout.stride,layout.offset), (1024,522,4112,104));
         assert_eq!(layout.end,104+4112*522);
     }
-    #[cfg(feature = "joinet-j13")]
     #[test]
     fn background_reader_coalesces_requests_and_keeps_observing_idle_apps() {
         let path = std::env::temp_dir().join(format!("diamond-reader-{}-{}", std::process::id(),
@@ -488,7 +513,6 @@ mod tests {
         assert_eq!(wait(&mut reader,&mut timing).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     }
 
-    #[cfg(feature = "joinet-j13")]
     #[test]
     fn app_monitor_ignores_padding_but_finds_idle_changes_and_preserves_queued_frames() {
         let path = std::env::temp_dir().join(format!("diamond-monitor-{}-{}", std::process::id(),

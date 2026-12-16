@@ -19,10 +19,12 @@ the default does not resize it, drop other apps, or silently disable Wine.
 Use the explicit opt-out if capacity is tight.
 
 Windows debug starts require the trusted image's real ARMhf Box86 and i386 Wine
-plus an ext4 app SD card. Wine profiles use separate directories by installed app ID, apart from
-Linux and Android state. This is a storage layout, not an isolation guarantee
-between untrusted Windows apps using the same guest UID. The Windows package is exposed read-only; its
-application can write its own Wine profile. The runner does not elevate the
+plus an ext4 app SD card. Windows programs share the hidden
+`.diamond-windows/wine/prefix` directory on that card. The guest path
+`/tmp/diamond-windows` is a bind mount of the card's private directory.
+The supervisor rejects a missing or unsuitable card. The Windows package
+is exposed read-only. Programs using the same Wine prefix can modify its
+registry and files, so use only trusted programs. The runner does not elevate the
 application or download a Windows runtime when it starts. If the required
 Wine or SD storage is missing, the runner reports an unavailable runtime
 instead of trying to execute PE on the Linux host.

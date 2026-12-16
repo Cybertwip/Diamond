@@ -372,7 +372,8 @@ mounts in reverse order and uses the installed release only if cleanup
 succeeds. The USB Debug `storage` command reports the launcher source
 and the failed startup step if apps are unavailable.
 
-Windows keeps each Wine prefix on ext4. At startup, init creates the
+Windows uses the shared [SD prefix](../common/APP-DEPLOYMENT.md)
+under `.diamond-windows/`. At startup, init creates the
 private directory `/run/user/65534` on tmpfs for Wine's server files.
 Without this directory, Wine can exit with status 1 before creating
 `drive_c` or the registry on the J13's FUSE mount.

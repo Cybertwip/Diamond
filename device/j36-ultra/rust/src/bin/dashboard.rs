@@ -151,7 +151,7 @@ const PVR_PROTOCOL: u8 = 14;
 struct GpuPacket {
     vertices: Vec<u8>,
     surface: Vec<u8>,
-    #[cfg(feature = "joinet-j13")]
+    #[cfg(feature = "touch-dashboard")]
     app_pixels: Option<std::sync::Arc<Vec<u8>>>,
 }
 impl GpuPacket {
@@ -178,7 +178,7 @@ struct Gpu {
     vertices: Vec<u8>,
     #[cfg(feature = "touch-dashboard")]
     app_texture: Vec<u8>,
-    #[cfg(feature = "joinet-j13")]
+    #[cfg(feature = "touch-dashboard")]
     app_pixels: Option<std::sync::Arc<Vec<u8>>>,
 }
 impl Gpu {
@@ -279,6 +279,8 @@ impl Gpu {
                     channel.write_all(&packet.header().to_le_bytes())?;
                     channel.write_all(&packet.vertices)?;
                     channel.write_all(&packet.surface)?;
+                    #[cfg(feature = "touch-dashboard")]
+                    if let Some(pixels) = &packet.app_pixels { channel.write_all(pixels)?; }
                     channel.read_exact(&mut status)?;
                     // Mali may drop a frame when fb0's short-lived lock is
                     // busy. This is not a hardware-renderer failure. Adreno
@@ -291,7 +293,7 @@ impl Gpu {
             }
         });
         Ok(Self { child: Some(child), frames, results, in_flight: false, vertices: Vec::new(),
-            #[cfg(feature = "joinet-j13")] app_pixels: None,
+            #[cfg(feature = "touch-dashboard")] app_pixels: None,
             #[cfg(feature = "touch-dashboard")] pending_touch: None,
             #[cfg(feature = "touch-dashboard")] app_texture: Vec::new() })
     }
@@ -300,7 +302,7 @@ impl Gpu {
     #[cfg(feature = "touch-dashboard")]
     fn begin_touch_frame(&mut self) {
         self.vertices.clear(); self.app_texture.clear();
-        #[cfg(feature = "joinet-j13")]
+        #[cfg(feature = "touch-dashboard")]
         self.app_pixels.take();
     }
     #[cfg(feature = "touch-dashboard")]
@@ -309,7 +311,7 @@ impl Gpu {
         self.app_texture.extend_from_slice(pixels);
         Ok(())
     }
-    #[cfg(feature = "joinet-j13")]
+    #[cfg(feature = "touch-dashboard")]
     fn app_snapshot(&mut self, pixels: std::sync::Arc<Vec<u8>>, width: usize, height: usize, top: usize) -> io::Result<()> {
         self.app_layer(pixels.len(),width,height,top)?;
         self.app_pixels=Some(pixels);
@@ -334,7 +336,7 @@ impl Gpu {
     }
     fn take_frame(&mut self) -> GpuPacket {
         GpuPacket{vertices:std::mem::take(&mut self.vertices),
-            #[cfg(feature = "joinet-j13")] app_pixels:self.app_pixels.take(),
+            #[cfg(feature = "touch-dashboard")] app_pixels:self.app_pixels.take(),
             #[cfg(feature = "touch-dashboard")] surface:std::mem::take(&mut self.app_texture),
             #[cfg(not(feature = "touch-dashboard"))] surface:Vec::new()}
     }
@@ -443,7 +445,7 @@ impl Gpu {
                 Ok((result, reusable)) => { self.in_flight = false; result?; Some(reusable) }
                 Err(mpsc::TryRecvError::Empty) => {
                     self.vertices.clear();
-                    #[cfg(feature = "joinet-j13")]
+                    #[cfg(feature = "touch-dashboard")]
                     self.app_pixels.take();
                     #[cfg(feature = "touch-dashboard")]
                     self.app_texture.clear();
@@ -920,7 +922,7 @@ mod fullscreen_splash_tests {
         let (frames,_incoming)=mpsc::sync_channel(1);
         let (_done,results)=mpsc::sync_channel(1);
         let mut gpu=Gpu{child:None,frames,results,in_flight:false,
-            #[cfg(feature="joinet-j13")] app_pixels:None, vertices:Vec::new(),
+            #[cfg(feature = "touch-dashboard")] app_pixels:None, vertices:Vec::new(),
             #[cfg(feature="touch-dashboard")] pending_touch:None,
             #[cfg(feature="touch-dashboard")] app_texture:Vec::new()};
         let point=(30.,40.);
@@ -941,7 +943,7 @@ mod fullscreen_splash_tests {
         let (frames,_incoming)=mpsc::sync_channel(1);
         let (_done,results)=mpsc::sync_channel(1);
         let mut gpu=Gpu{child:None,frames,results,in_flight:false,
-            #[cfg(feature="joinet-j13")] app_pixels:None, vertices:vec![0x7f;120],
+            #[cfg(feature = "touch-dashboard")] app_pixels:None, vertices:vec![0x7f;120],
             #[cfg(feature="touch-dashboard")] pending_touch:None,
             #[cfg(feature="touch-dashboard")] app_texture:Vec::new()};
         let packet=gpu.take_frame();
@@ -956,7 +958,7 @@ mod fullscreen_splash_tests {
         let (frames,_incoming)=mpsc::sync_channel(1);
         let (_done,results)=mpsc::sync_channel(1);
         let mut gpu=Gpu{child:None,frames,results,in_flight:false,
-            #[cfg(feature="joinet-j13")] app_pixels:None, pending_touch:None,vertices:Vec::new(),app_texture:Vec::new()};
+            #[cfg(feature = "touch-dashboard")] app_pixels:None, pending_touch:None,vertices:Vec::new(),app_texture:Vec::new()};
         let pixels=vec![0x29;16*8*4];
         assert!(gpu.app_surface(&pixels[..10],16,12,4).is_err());
         gpu.app_surface(&pixels,16,12,4).unwrap();
@@ -976,7 +978,7 @@ mod fullscreen_splash_tests {
         let (frames,incoming)=mpsc::sync_channel(1);
         let (done,results)=mpsc::sync_channel(1);
         let mut gpu=Gpu{child:None,frames,results,in_flight:false,
-            #[cfg(feature="joinet-j13")] app_pixels:None, pending_touch:None,
+            #[cfg(feature = "touch-dashboard")] app_pixels:None, pending_touch:None,
             vertices:vec![1;120],app_texture:Vec::new()};
         assert!(gpu.queue_touch(false).unwrap());
         let first=incoming.try_recv().unwrap();
@@ -1079,7 +1081,7 @@ mod fullscreen_splash_tests {
         let (done,results)=mpsc::sync_channel(1);
         let worker=thread::spawn(move || pvr::run(host,incoming,done));
         let mut gpu=Gpu{child:None,frames,results,in_flight:false,
-            #[cfg(feature="joinet-j13")] app_pixels:None, pending_touch:None,
+            #[cfg(feature = "touch-dashboard")] app_pixels:None, pending_touch:None,
             vertices:vec![1;120],app_texture:Vec::new()};
         assert!(gpu.submit_touch().unwrap());
         gpu.vertices=vec![2;120];
@@ -1110,7 +1112,7 @@ mod fullscreen_splash_tests {
         let (frames,incoming)=mpsc::sync_channel(1);
         let (done,results)=mpsc::sync_channel(1);
         let mut gpu=Gpu{child:None,frames,results,in_flight:false,
-            #[cfg(feature="joinet-j13")] app_pixels:None, pending_touch:None,
+            #[cfg(feature = "touch-dashboard")] app_pixels:None, pending_touch:None,
             vertices:Vec::with_capacity(960_000),app_texture:Vec::with_capacity(4096)};
         let first=gpu.vertices.as_ptr();
         let first_texture=gpu.app_texture.as_ptr();
@@ -1149,7 +1151,7 @@ mod fullscreen_splash_tests {
         let (frames,incoming) = mpsc::sync_channel(1);
         let (_done,results) = mpsc::sync_channel(1);
         screen.gpu = Some(Gpu { child:None,frames,results,in_flight:false,
-            #[cfg(feature="joinet-j13")] app_pixels:None, vertices:vec![0x7f;120],
+            #[cfg(feature = "touch-dashboard")] app_pixels:None, vertices:vec![0x7f;120],
             #[cfg(feature = "touch-dashboard")] pending_touch:None,
             #[cfg(feature = "touch-dashboard")] app_texture:Vec::new() });
         let mut source = vec![0;boot_splash::WIDTH*boot_splash::HEIGHT];
@@ -3076,10 +3078,14 @@ fn main() -> io::Result<()> {
         thread::sleep(Duration::from_millis(50));
     });
     let (status_tx, status_rx) = mpsc::sync_channel(1);
-    thread::spawn(move || loop {
-        let snapshot = wifi::Status::read();
-        if let Err(mpsc::TrySendError::Disconnected(_)) = status_tx.try_send(snapshot) { break; }
-        thread::sleep(Duration::from_millis(500));
+    thread::spawn(move || {
+        let mut meter = diamond_j36::battery_gauge::Meter::default();
+        let mut budget = diamond_j36::battery_gauge::BackgroundBudget::default();
+        loop {
+            let snapshot = wifi::Status::read(&mut meter, &mut budget);
+            if let Err(mpsc::TrySendError::Disconnected(_)) = status_tx.try_send(snapshot) { break; }
+            thread::sleep(Duration::from_secs(1));
+        }
     });
     let (notice_tx, notice_rx) = mpsc::sync_channel::<String>(8);
     let reporter = |name: &'static str, result: io::Result<()>, tx: &mpsc::SyncSender<String>| {
@@ -3386,7 +3392,7 @@ fn main() -> io::Result<()> {
             info_rx = Some(rx);
         }
         status.update_wifi(&wifi);
-        updates.poll(wifi.connected(),frame);
+        updates.poll(wifi.connected() && !status.reduced_background,frame);
         status.update_clock();
 
         if let Ok(message) = notice_rx.try_recv() { notice = message; }

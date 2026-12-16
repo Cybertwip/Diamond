@@ -16,6 +16,78 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "apps/
 
 
 class Box86Environment(unittest.TestCase):
+    @staticmethod
+    def populate(prefix):
+        (prefix / "drive_c").mkdir(exist_ok=True)
+        for name in ("system.reg", "user.reg"):
+            (prefix / name).write_text("WINE REGISTRY Version 2")
+
+    def test_prefix_bootstrap_precedes_launch_and_is_reused(self):
+        for box64 in (False, True):
+            with tempfile.TemporaryDirectory() as tmp, patch.object(launcher, "BOX64", box64):
+                card = Path(tmp).resolve()
+                mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+                expected = card / "wine" / ("prefix64" if box64 else "prefix")
+                def setup(command, **opts):
+                    self.assertEqual(command, [launcher.WINDOWS_LAUNCHER, "--run", "wineboot.exe"])
+                    self.assertEqual(opts["env"]["WINEPREFIX"], str(expected))
+                    self.assertEqual(expected.stat().st_mode & 0o777, 0o700)
+                    self.populate(expected)
+                    return launcher.subprocess.CompletedProcess(command, 0)
+                with patch.object(Path, "read_text", return_value=mount), patch.object(
+                        launcher.subprocess, "run", side_effect=setup) as boot:
+                    for _ in range(2):
+                        guest = {}
+                        launcher.prepare_prefix(card, guest, None, lambda _: None)
+                        self.assertEqual(guest["DIAMOND_DEBUG_APP_ID"], "wine")
+                    boot.assert_called_once()
+
+    def test_initial_registry_can_finish_after_wineboot(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.subprocess, "run") as boot:
+            card = Path(tmp).resolve()
+            mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+            prefix = launcher.prefix_dir(card / "wine")
+            def setup(command, **opts):
+                (prefix / "drive_c").mkdir()
+                return launcher.subprocess.CompletedProcess(command, 0)
+            boot.side_effect = setup
+            with patch.object(Path, "read_text", return_value=mount), patch.object(
+                    launcher.time, "sleep", side_effect=lambda _: self.populate(prefix)) as wait:
+                launcher.prepare_prefix(card, {}, None, lambda _: None)
+                launcher.prepare_prefix(card, {}, None, self.fail)
+                wait.assert_called_once()
+                boot.assert_called_once()
+
+    def test_no_local_fallback_or_success_on_failed_wineboot(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.subprocess, "run") as boot:
+            card = Path(tmp).resolve()
+            with patch.object(Path, "read_text", return_value=""), self.assertRaises(RuntimeError):
+                launcher.prepare_prefix(card, {}, None, self.fail)
+            self.assertEqual(list(card.iterdir()), [])
+            boot.assert_not_called()
+            mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+            with patch.object(Path, "read_text", return_value=mount):
+                for code in (1, 0):
+                    boot.return_value.returncode = code
+                    with self.assertRaisesRegex(RuntimeError, "setup"):
+                        launcher.prepare_prefix(card, {}, None, lambda _: None)
+
+    def test_single_existing_prefix_is_adopted_without_duplication(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.subprocess, "run") as boot:
+            card = Path(tmp).resolve()
+            legacy = card / ("sd-" + "a"*32)
+            prefix = launcher.prefix_dir(legacy)
+            legacy.mkdir(mode=0o700)
+            prefix.mkdir(mode=0o700)
+            self.populate(prefix)
+            mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+            with patch.object(Path, "read_text", return_value=mount):
+                guest = {}
+                launcher.prepare_prefix(card, guest, None, self.fail)
+                self.assertEqual(guest["WINEPREFIX"], str(prefix))
+            self.assertFalse((card / "wine").exists())
+            boot.assert_not_called()
+
     def test_prepare_errors_classify_storage_and_memory_without_exposing_paths(self):
         for number, reason in [(errno.EPIPE, "pipe"), (errno.ENOSPC, "full"), (errno.ENOMEM, "memory"),
                                (errno.ENOTCONN, "io"), (errno.EIO, "io"), (errno.EROFS, "io")]:
@@ -74,7 +146,7 @@ class Box86Environment(unittest.TestCase):
             self.assertEqual(launcher.catalog(root / "alias"), [])
             check.assert_not_called()
 
-    def test_windows_launch_rechecks_file_and_isolates_prefixes(self):
+    def test_windows_launch_rechecks_file_and_shares_prefix(self):
         with tempfile.TemporaryDirectory() as tmp:
             card = Path(tmp).resolve() / "state"
             root = card.parent / "DIAMOND/windows"
@@ -87,6 +159,10 @@ class Box86Environment(unittest.TestCase):
                 check.return_value.returncode = 0
                 ids = []
                 env = {"DISPLAY": ":1"}
+                (card / "wine").mkdir(mode=0o700)
+                prefix = launcher.prefix_dir(card / "wine")
+                prefix.mkdir(mode=0o700)
+                self.populate(prefix)
                 for game in ("one", "two", "one"):
                     folder = root / game
                     folder.mkdir(parents=True, exist_ok=True)
@@ -100,9 +176,7 @@ class Box86Environment(unittest.TestCase):
                     self.assertEqual(kwargs["cwd"], folder)
                     self.assertFalse(kwargs.get("shell"))
                     ids.append(kwargs["env"]["DIAMOND_DEBUG_APP_ID"])
-                self.assertRegex(ids[0], r"^sd-[0-9a-f]{32}$")
-                self.assertEqual(ids[0], ids[2])
-                self.assertNotEqual(ids[0], ids[1])
+                self.assertEqual(ids, ["wine"] * 3)
                 self.assertNotIn("DIAMOND_DEBUG_APP_ID", env)
                 spawn.reset_mock()
                 check.return_value.returncode = 1
@@ -145,6 +219,10 @@ class Box86Environment(unittest.TestCase):
                         (setup, "My Setup   ·   Installer")])
                     spawn.assert_not_called()
                     profiles = []
+                    (card / "wine").mkdir(mode=0o700)
+                    prefix = launcher.prefix_dir(card / "wine")
+                    prefix.mkdir(mode=0o700)
+                    self.populate(prefix)
                     for package in (flat, setup):
                         launcher.start_program(package, {})
                         args, opts = spawn.call_args
@@ -152,7 +230,7 @@ class Box86Environment(unittest.TestCase):
                         self.assertEqual(opts["cwd"], package.parent)
                         profiles.append(opts["env"]["DIAMOND_DEBUG_APP_ID"])
                         package.unlink()
-                    self.assertNotEqual(*profiles)
+                    self.assertEqual(profiles, ["wine", "wine"])
                     drive = card / profiles[1] / ("prefix64" if box64 else "prefix") / "drive_c"
                     installed = drive / "Program Files/Example/Run.exe"
                     installed.parent.mkdir(parents=True)

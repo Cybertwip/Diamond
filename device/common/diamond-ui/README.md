@@ -32,6 +32,36 @@ opens the backing image read-only for each scan. This lets the computer
 own FAT writes while Storage displays the folders. The J13 uses that
 reader in Standard mode as well. See the [J13 storage notes](../../joinet-j13/KERNEL_PORT.md#sd-storage-on-the-stock-kernel).
 
+## Power and redraws
+
+The touch and handheld dashboards share the [gauge reader](../../j36-ultra/rust/src/battery_gauge.rs).
+They check online power supplies independently of the battery's charging
+label. If measured capacity stays below its previous level for 15 seconds
+on external power, they defer automatic update checks. A sustained gain
+for 30 seconds or disconnecting power restores normal polling. Estimated
+percentages never trigger this policy.
+
+Touch dashboards pause redundant black frames after the lock frame
+reaches the display. They read unchanged application frames less often
+and back off further during battery loss. New pixels or input resume
+responsive polling. This leaves Home animation, screen brightness and
+hardware charging controls unchanged.
+
+## Tracking pauses
+
+The touch dashboard keeps one input discovery worker. It checks device
+identity and probes new evdev nodes while the main thread continues
+reading known devices. A scan can include driver wakeup time even when
+the event descriptor uses nonblocking reads.
+
+Compare `max_home_gap_ms` and `max_service_ms` in
+`/run/diagnostics/dashboard-cpu-timing.json` over multiple two-second
+intervals on Home. `slowest_service` and `slowest_service_ms` identify the
+longest individual stage on the UI thread. `input_scan_ms` measures a
+background scan that finished in the interval. It may overlap multiple
+frames. Zero means no completed scan was reported. On targets exposing
+these timings over USB, use `./diamond-debug services` to see them.
+
 ## Check a change
 
 Run the dashboard tests on Linux for the board being changed and for the
