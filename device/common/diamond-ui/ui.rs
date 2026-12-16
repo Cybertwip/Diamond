@@ -2406,6 +2406,7 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut gpu_attempted=false;
     let mut gpu_start_failures=0u8;
     let mut heartbeat=started;
+    let mut home_timing=frame_clock::HomeTiming::default();
     let mut perf_samples=0u64;let mut perf_render=0f64;let mut perf_bytes=0u64;
     let mut ownership_block_reported=false;let mut input_enabled=false;
     let mut standby_light=screen_lock::Backlight::default();
@@ -2418,10 +2419,16 @@ fn run_live(options: Options) -> io::Result<()> {
         let completion=screen.gpu.as_mut().map(|gpu|gpu.wait_touch(gpu_wait));
         gpu_wait=Duration::ZERO;
         let polled=Instant::now();
+        home_timing.observe(polled, app.page==Page::Home && screen.gpu.is_some() &&
+            app.screen_lock.view()==screen_lock::View::Awake && app.power_transition.is_none() &&
+            !app.vault.active(), matches!(completion,Some(Ok(true))));
         if polled.duration_since(heartbeat)>=Duration::from_secs(2) {
             heartbeat=polled;
             if perf_samples>0 {
-                let _=fs::write("/run/diagnostics/dashboard-cpu-timing.json",format!("{{\"samples\":{},\"mean_render_ms\":{:.2},\"mean_vertex_bytes\":{}}}\n",perf_samples,perf_render/perf_samples as f64,perf_bytes/perf_samples));
+                let (gaps,late,longest)=home_timing.report();
+                let _=fs::write("/run/diagnostics/dashboard-cpu-timing.json",format!(
+                    "{{\"samples\":{},\"mean_render_ms\":{:.2},\"mean_vertex_bytes\":{},\"home_intervals\":{},\"home_over_25ms\":{},\"max_home_gap_ms\":{:.2}}}\n",
+                    perf_samples,perf_render/perf_samples as f64,perf_bytes/perf_samples,gaps,late,longest));
                 perf_samples=0;perf_render=0.;perf_bytes=0;
             }
             let diagnostic=Path::new("/run/diagnostics/dashboard-heartbeat");

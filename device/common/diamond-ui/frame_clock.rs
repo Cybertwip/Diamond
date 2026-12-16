@@ -27,9 +27,56 @@ impl FrameClock {
     pub fn submitted_frames(&self)->u64{self.submitted}
 }
 
+/// Time between received GPU completions during continuous Home animation.
+/// Page transitions, static screens and renderer restarts end the sample.
+#[derive(Default)]
+pub struct HomeTiming {
+    previous: Option<Instant>,
+    samples: u32,
+    over_25ms: u32,
+    longest: Duration,
+}
+impl HomeTiming {
+    pub fn observe(&mut self, now: Instant, active: bool, completed: bool) {
+        if !active {
+            self.previous = None;
+        } else if completed {
+            if let Some(previous) = self.previous.replace(now) {
+                let gap = now.duration_since(previous);
+                self.samples += 1;
+                self.over_25ms += u32::from(gap > Duration::from_millis(25));
+                self.longest = self.longest.max(gap);
+            }
+        }
+    }
+    pub fn report(&mut self) -> (u32, u32, f64) {
+        let report = (self.samples, self.over_25ms, self.longest.as_secs_f64() * 1000.);
+        self.samples = 0;
+        self.over_25ms = 0;
+        self.longest = Duration::ZERO;
+        report
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_gaps_exclude_static_pages_and_span_report_boundaries() {
+        let start = Instant::now();
+        let mut timing = HomeTiming::default();
+        let at = |ms| start + Duration::from_millis(ms);
+        timing.observe(start, true, true);
+        timing.observe(at(2), true, false);
+        timing.observe(at(18), true, true);
+        let (samples, late, max) = timing.report();
+        assert_eq!((samples, late, max.round() as u32), (1, 0, 18));
+        timing.observe(at(54), true, true);
+        timing.observe(at(57), false, false);
+        timing.observe(at(6000), true, true);
+        let (samples, late, max) = timing.report();
+        assert_eq!((samples, late, max.round() as u32), (1, 1, 36));
+    }
     #[test]
     fn idle_never_redraws_and_input_can_request_a_bounded_next_frame(){
         let now=Instant::now();let mut clock=FrameClock::new(now);

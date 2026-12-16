@@ -46,13 +46,16 @@ static uint8_t *mapping;
 static int fb;
 static const struct gralloc_module *gralloc;
 enum {LEFT=320, TOP=108, RIGHT=WIDTH-LEFT, BOTTOM=HEIGHT-TOP};
-enum { STRIP_TOP=92, STRIP_HEIGHT=HEIGHT-2*STRIP_TOP };
+enum { STRIP_TOP=TOP, STRIP_HEIGHT=HEIGHT-2*STRIP_TOP };
 // Each pair has an optional second target for overlap with scanout. SCISSOR
 // is a partial update of FULL when a separate tile could not be allocated.
 enum frame { FULL, FULL_ALT, TILE, TILE_ALT, STRIP, STRIP_ALT, SCISSOR };
 static struct native_buffer buffers[SCISSOR];
 static GLuint fbos[SCISSOR];
-static enum frame target_of(enum frame frame) { return frame == SCISSOR ? FULL : frame; }
+static enum frame target_of(enum frame frame) {
+    if (frame == SCISSOR || (frame == STRIP && !fbos[STRIP])) return FULL;
+    return frame;
+}
 enum material { SOLID, GLYPH, TEXTURED, RESTING, MATERIAL_COUNT };
 static GLuint programs[MATERIAL_COUNT];
 enum { BGRA_EXT = 0x80e1 };
@@ -234,7 +237,7 @@ static int program(enum material material, int inverted) {
             "void main(){vec4 c=vec4(rgb,alpha*texture2D(glyphs,tex).a);gl_FragColor=swap_rb?c.bgra:c;}",
         [RESTING] =
             "precision mediump float; uniform sampler2D poses; uniform bool swap_rb;"
-            "varying vec2 tex; void main(){vec4 c=texture2D(poses,tex);gl_FragColor=swap_rb?c.bgra:c;}",
+            "varying vec2 tex; varying float alpha; void main(){vec4 c=texture2D(poses,tex);c.a*=alpha;gl_FragColor=swap_rb?c.bgra:c;}",
         [TEXTURED] =
             "precision mediump float; uniform sampler2D artwork,app; uniform bool swap_rb;"
             "varying vec3 rgb; varying vec2 tex; varying float alpha;"
@@ -291,7 +294,7 @@ static int setup(int inverted) {
     texture(1,GL_LINEAR);
     if (!receive(pixels,ART_WIDTH*ART_HEIGHT*4)) return 0;
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ART_WIDTH,ART_HEIGHT,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
-    texture(3,GL_NEAREST);
+    texture(3,GL_LINEAR);
     if (!receive(pixels,ATLAS*ATLAS*4)) return 0;
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ATLAS,ATLAS,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
     texture(2,GL_NEAREST);
@@ -313,6 +316,8 @@ static int copy_frame(uint8_t *page, enum frame frame) {
         if (partial) {
             glReadPixels(LEFT,TOP,RIGHT-LEFT,BOTTOM-TOP,read_format,GL_UNSIGNED_BYTE,src);
             stride = (RIGHT-LEFT)*4;
+        } else if (strip) {
+            glReadPixels(0,STRIP_TOP,WIDTH,STRIP_HEIGHT,read_format,GL_UNSIGNED_BYTE,src);
         } else {
             if (fix.line_length == stride) src = page;
             glReadPixels(0,0,WIDTH,HEIGHT,read_format,GL_UNSIGNED_BYTE,src);
@@ -321,8 +326,9 @@ static int copy_frame(uint8_t *page, enum frame frame) {
     }
     if (src && src != page) {
         if (strip) {
-            for (unsigned y=0;y<STRIP_HEIGHT;y++)
-                memcpy(page+(y+STRIP_TOP)*fix.line_length,(uint8_t *)src+y*stride,WIDTH*4);
+            uint8_t *p = (uint8_t *)src + (gralloc && !fbos[STRIP] ? STRIP_TOP*stride : 0);
+            for (unsigned y=0;y<STRIP_HEIGHT;y++,p+=stride)
+                memcpy(page+(y+STRIP_TOP)*fix.line_length,p,WIDTH*4);
         } else if (partial) {
             uint8_t *p = (uint8_t *)src + (gralloc && !tile ? TOP*stride+LEFT*4 : 0);
             for (unsigned y=TOP;y<BOTTOM;y++,p+=stride) memcpy(page+y*fix.line_length+LEFT*4,p,(RIGHT-LEFT)*4);
@@ -495,7 +501,6 @@ static int frames(void) {
         int partial = (header & 0x40000000U) != 0;
         int strip = (header & 0x20000000U) != 0;
         if ((partial || strip) && (full < 2 || header >> 31 || (partial && strip))) return 1;
-        if (!fbos[STRIP]) strip = 0;  // strip packets also contain the complete scene
         if (!partial && !strip && full < 2) full++;
         uint32_t n = header & 0x1fffffff;
         if (!n || n > MAX_VERTICES || n%3) return 1;
@@ -522,7 +527,7 @@ static int frames(void) {
         else glDisable(GL_SCISSOR_TEST);
         // Shift the origin without changing the projection or scale.
         glViewport(frame == TILE || frame == TILE_ALT ? -LEFT : 0,
-                   strip ? -STRIP_TOP : frame == TILE || frame == TILE_ALT ? -TOP : 0,WIDTH,HEIGHT);
+                   strip && fbos[STRIP] ? -STRIP_TOP : frame == TILE || frame == TILE_ALT ? -TOP : 0,WIDTH,HEIGHT);
         glBufferData(GL_ARRAY_BUFFER,bytes,v,GL_STREAM_DRAW);
         glClear(GL_COLOR_BUFFER_BIT);
         // Most pixels are solid gradients or meshes. Don't evaluate the

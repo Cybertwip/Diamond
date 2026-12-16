@@ -171,7 +171,7 @@ impl Model {
 
     pub(super) fn draw(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
         #[cfg(feature = "joinet-j13")]
-        if angle == 0. && super::pvr::draw_resting(screen,self.mesh,cx,cy,size) { return; }
+        if super::pvr::draw_cached(screen,self.mesh,cx,cy,size,angle) { return; }
         // Cache only stationary GPU meshes, not the animated selected tile. The
         // key includes viewport and exact geometry; a carousel slide invalidates it.
         if angle==0. && screen.gpu.is_some() {

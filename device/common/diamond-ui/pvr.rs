@@ -3,26 +3,36 @@
 //! frames, only the moving mesh and the layers touching it need to cross
 //! the renderer socket. Any other change starts with two full frames again.
 
-// Reuse the depth-rendered resting pose while its panel moves horizontally.
-// A focused, rotating, pressed or resized tile always draws its live mesh.
+// Cache the stationary models and both endpoints of the emblem's pulse.
+// The latter are a little smaller than the largest tile so the projected
+// outline stays inside the cell, even with bilinear sampling at its edges.
 const CELL: usize = 256;
 const ATLAS: usize = 4 * CELL;
-const IDLE_SIZE: f32 = (1024 / 3 - 24) as f32 * 0.68;
+const FOCUS_SIZE: f32 = (1024 / 3 - 24) as f32;
+const IDLE_SIZE: f32 = FOCUS_SIZE * 0.68;
+const PULSE_SIZE: f32 = 300.;
+const DIM: usize = 14;
+const LIT: usize = 15;
+const _: () = assert!(super::home_scene::COUNT <= DIM && LIT < (ATLAS / CELL) * (ATLAS / CELL));
 
-fn cell(mesh: super::home_scene::HomeMesh) -> (usize, usize) {
-    let i = mesh as usize;
+fn cell(i: usize) -> (usize, usize) {
     (i % 4 * CELL, i / 4 * CELL)
 }
 
 pub fn resting_poses() -> std::io::Result<Vec<u8>> {
     let mut rgba = vec![0; ATLAS * ATLAS * 4];
     let mut screen = super::touch_dashboard::new_screen(std::fs::File::open("/dev/null")?, CELL, CELL);
-    for mesh in super::shared_dashboard::HOME_MESHES {
-        let (x, y) = cell(mesh);
+    use super::home_scene::HomeMesh::Xbox;
+    let poses = super::shared_dashboard::HOME_MESHES.into_iter().map(|mesh| (mesh, mesh as usize, IDLE_SIZE, 0.));
+    for (mesh, index, size, angle) in poses.chain([
+        (Xbox, DIM, PULSE_SIZE, std::f32::consts::PI / 1.4),
+        (Xbox, LIT, PULSE_SIZE, 0.),
+    ]) {
+        let (x, y) = cell(index);
         // Screen stores packed RGB with the high byte clear. Mark empty
         // pixels with that byte set, including around black silhouettes.
         screen.pixels.fill(255);
-        super::home_scene::Model::for_home(mesh).draw(&mut screen, 128., 128., IDLE_SIZE, 0.);
+        super::home_scene::Model::for_home(mesh).draw(&mut screen, 128., 128., size, angle);
         for (i, pixel) in screen.pixels.chunks_exact(4).enumerate() {
             if pixel[3] == 255 { continue; }
             let at = ((y + i / CELL) * ATLAS + x + i % CELL) * 4;
@@ -32,17 +42,34 @@ pub fn resting_poses() -> std::io::Result<Vec<u8>> {
     Ok(rgba)
 }
 
-pub fn draw_resting(screen: &mut super::Screen, mesh: super::home_scene::HomeMesh,
-                    cx: f32, cy: f32, size: f32) -> bool {
-    if (screen.width, screen.height) != (1024, 600) || size != IDLE_SIZE ||
+pub fn draw_cached(screen: &mut super::Screen, mesh: super::home_scene::HomeMesh,
+                   cx: f32, cy: f32, size: f32, angle: f32) -> bool {
+    if (screen.width, screen.height) != (1024, 600) ||
         cx.fract() != 0. || cy.fract() != 0. { return false; }
     let Some(gpu) = &mut screen.gpu else { return false; };
-    let (x, y) = cell(mesh);
-    for (u,v) in [(0.,0.),(1.,0.),(1.,1.),(0.,0.),(1.,1.),(0.,1.)] {
-        let point = (cx + (u-0.5)*CELL as f32, cy + (v-0.5)*CELL as f32);
-        let uv = (6. + x as f32 / ATLAS as f32 + u*0.25, y as f32 / ATLAS as f32 + v*0.25);
-        gpu.vertex(point, 0xffffff, uv, 1., screen.width, screen.height);
-    }
+    let mut draw = |index, scale, opacity| {
+        let (x, y) = cell(index);
+        let side = CELL as f32 * scale;
+        for (u,v) in [(0.,0.),(1.,0.),(1.,1.),(0.,0.),(1.,1.),(0.,1.)] {
+            let point = (cx + (u-0.5)*side, cy + (v-0.5)*side);
+            let uv = (6. + x as f32 / ATLAS as f32 + u*0.25, y as f32 / ATLAS as f32 + v*0.25);
+            gpu.vertex(point, 0xffffff, uv, opacity, screen.width, screen.height);
+        }
+    };
+    if angle == 0. && size == IDLE_SIZE {
+        draw(mesh as usize, 1., 1.);
+    } else if matches!(mesh, super::home_scene::HomeMesh::Xbox) {
+        // The emblem stays face-on. Its only animation is a linear blend
+        // of lighting states with the same coverage and depth.
+        let pulse = (0.5 + 0.5 * (angle * 1.4).cos()).powi(8);
+        draw(DIM, size / PULSE_SIZE, 1.);
+        draw(LIT, size / PULSE_SIZE, pulse);
+    } else if angle.abs() < 0.015 && (size - IDLE_SIZE).abs() < 4. {
+        // A departing model can ease for dozens of frames after leaving
+        // focus. Reuse its pose when it is close to rest, retaining the
+        // animated size and position.
+        draw(mesh as usize, size / IDLE_SIZE, 1.);
+    } else { return false; }
     true
 }
 
@@ -50,7 +77,7 @@ pub fn draw_resting(screen: &mut super::Screen, mesh: super::home_scene::HomeMes
 fn resting_poses_fit_their_cells() {
     let data = resting_poses().unwrap();
     for mesh in super::shared_dashboard::HOME_MESHES {
-        let (x,y) = cell(mesh);
+        let (x,y) = cell(mesh as usize);
         let mut count = 0;
         for j in 0..CELL {
             for i in 0..CELL {
@@ -61,6 +88,37 @@ fn resting_poses_fit_their_cells() {
         }
         assert!(count>200,"{mesh:?} has {count} pixels");
     }
+}
+
+#[test]
+fn pulse_endpoints_fit_and_interpolate_the_original_lighting() {
+    let data = resting_poses().unwrap();
+    let mut screen = super::touch_dashboard::new_screen(std::fs::File::open("/dev/null").unwrap(), CELL, CELL);
+    screen.pixels.fill(255);
+    // Choose the angle at half intensity and compare to a direct depth render.
+    let angle = (2. * 0.5_f32.powf(1. / 8.) - 1.).acos() / 1.4;
+    super::home_scene::Model::for_home(super::home_scene::HomeMesh::Xbox)
+        .draw(&mut screen, 128., 128., PULSE_SIZE, angle);
+    let mut lit_count = 0;
+    for (i, reference) in screen.pixels.chunks_exact(4).enumerate() {
+        let (x, y) = (i % CELL, i / CELL);
+        let pixel = |index| {
+            let (u, v) = cell(index);
+            let start = ((v + y) * ATLAS + u + x) * 4;
+            &data[start..start + 4]
+        };
+        let (dim, lit) = (pixel(DIM), pixel(LIT));
+        assert_eq!(dim[3], lit[3]);
+        assert_eq!(dim[3] == 0, reference[3] == 255);
+        if dim[3] == 0 { continue; }
+        assert!(x > 0 && y > 0 && x + 1 < CELL && y + 1 < CELL, "clipped at {x},{y}");
+        if dim != lit { lit_count += 1; }
+        for channel in 0..3 {
+            let mixed = ((u16::from(dim[channel]) + u16::from(lit[channel])) / 2) as u8;
+            assert!(mixed.abs_diff(reference[2-channel]) <= 2, "lighting at {x},{y}");
+        }
+    }
+    assert!(lit_count > 10_000, "only {lit_count} pulsing pixels");
 }
 
 const VERTEX: usize = 40;
@@ -200,8 +258,8 @@ impl Strip {
                 carousel |= f32::from_le_bytes(tri[28..32].try_into().unwrap()) >= 6.;
                 if tri.chunks_exact(VERTEX).any(|p| {
                     let (_, y, w) = position(p);
-                    // Keep a pixel of margin inside the 416-row swipe target.
-                    !(w > 0. && y.abs() < w * (207. / 300.))
+                    // Keep a pixel of margin inside the 384-row swipe target.
+                    !(w > 0. && y.abs() < w * (Y - MARGIN))
                 }) {
                     self.scratch.extend_from_slice(tri);
                 }
@@ -217,6 +275,25 @@ impl Strip {
         }
         self.matching = (self.matching + 1).min(3);
         self.matching == 3
+    }
+}
+
+// Primed swipe pages already contain the status bar. Drop only a suffix
+// so omitting offscreen separators never merges two depth-tested groups.
+fn visible_strip(vertices: &[u8]) -> &[u8] {
+    let count = vertices.chunks_exact(TRIANGLE).rposition(|triangle| {
+        let mut above = true;
+        let mut below = true;
+        for vertex in triangle.chunks_exact(VERTEX) {
+            let (_, y, w) = position(vertex);
+            above &= w > 0. && y > w * (Y + MARGIN);
+            below &= w > 0. && y < -w * (Y + MARGIN);
+        }
+        !above && !below
+    });
+    match count {
+        Some(i) => &vertices[..(i + 1) * TRIANGLE],
+        None => vertices,
     }
 }
 
@@ -268,11 +345,13 @@ pub(super) fn run(
                 for layer in layers {
                     channel.write_all(layer)?;
                 }
-            } else {
-                let header = if strip.update(&packet.vertices, !packet.surface.is_empty()) {
-                    packet.header() | 0x2000_0000
-                } else { packet.header() };
+            } else if strip.update(&packet.vertices, !packet.surface.is_empty()) {
+                let visible = visible_strip(&packet.vertices);
+                let header = 0x2000_0000 | (visible.len() / VERTEX) as u32;
                 channel.write_all(&header.to_le_bytes())?;
+                channel.write_all(visible)?;
+            } else {
+                channel.write_all(&packet.header().to_le_bytes())?;
                 channel.write_all(&packet.vertices)?;
                 channel.write_all(&packet.surface)?;
             }
@@ -298,6 +377,28 @@ mod tests {
     }
 
     #[test]
+    fn strip_tail_keeps_depth_separators_and_edge_crossings() {
+        let at = |y: f32| {
+            let mut tri = triangle(0., 1.);
+            for v in tri.chunks_exact_mut(VERTEX) {
+                v[4..8].copy_from_slice(&y.to_le_bytes());
+            }
+            tri
+        };
+        let mut crossing = at(0.9);
+        crossing[4..8].copy_from_slice(&0f32.to_le_bytes());
+        let visible = [triangle(0., 2.), at(0.9), triangle(0., 2.), crossing].concat();
+        let frame = [visible.clone(), at(0.9), at(-0.9)].concat();
+        assert_eq!(visible_strip(&frame), visible);
+        for y in [Y, -Y, f32::NAN] {
+            let frame = [visible.clone(), at(y)].concat();
+            assert_eq!(visible_strip(&frame), frame);
+        }
+        let offscreen = at(-0.9);
+        assert_eq!(visible_strip(&offscreen), offscreen);
+    }
+
+    #[test]
     fn swipes_prime_both_pages_after_a_bar_change_or_an_app_frame() {
         let mut strip = Strip::default();
         let frame = |x, edge: f32| {
@@ -310,12 +411,12 @@ mod tests {
             bar[2 * VERTEX + 4..2 * VERTEX + 8].copy_from_slice(&edge.to_le_bytes());
             [moving, bar].concat()
         };
-        for edge in [0.9, -0.9, 207. / 300.] {
+        for edge in [0.9, -0.9, Y - MARGIN] {
             assert!(!strip.update(&frame(0., edge), false));
             assert!(!strip.update(&frame(0.1, edge), false));
             assert!(strip.update(&frame(0.2, edge), false));
         }
-        let same = frame(0.3, 207. / 300.);
+        let same = frame(0.3, Y - MARGIN);
         assert!(!strip.update(&same, true));
         assert!(!strip.update(&same, false));
         assert!(!strip.update(&same, false));

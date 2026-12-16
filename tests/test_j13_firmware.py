@@ -181,6 +181,34 @@ class RamdiskTests(unittest.TestCase):
             for path in (b"mnt/actd", b"mnt/apps", b"opt/diamond/runtime", b"/run/diamond-data/media"):
                 self.assertIn(path, raw)
 
+    def test_preview_uses_installed_receipt_even_with_a_stale_stage(self):
+        preview = self.root / "preview"
+        preview.mkdir()
+        for program in ("supervisor", "diamond-windows"):
+            (preview / program).write_bytes(executable(program.encode()))
+        staged = self.stage / "apps"
+        staged.mkdir(exist_ok=True)
+        receipt = dict(board="diamond-tablet", architecture="arm", release_id="a" * 64)
+        (staged / "apps-image.json").write_text(json.dumps(receipt))
+        def build():
+            with mock.patch.object(ramdisk, "stock_drivers", return_value={}):
+                ramdisk.build(self.stage, self.out, stock=self.root / "stock", launcher_preview=preview)
+        with self.assertRaises(FileNotFoundError):
+            build()
+        target = preview / "apps-image.json"
+        target.write_text(json.dumps(dict(receipt, architecture="arm64")))
+        with self.assertRaisesRegex(ValueError, "ARM32"):
+            build()
+        target.write_text(json.dumps(dict(receipt, release_id="b" * 64)))
+        build()
+        raw = gzip.decompress(self.out.read_bytes())
+        name = b"etc/j13-launchers.tar.gz\0"
+        offset = raw.index(name) + len(name)
+        with tarfile.open(fileobj=io.BytesIO(raw[(offset+3) & ~3:]), mode="r:gz") as archive:
+            self.assertEqual(archive.extractfile("release").read(), b"b" * 64 + b"\n")
+            self.assertIn("apk_starter/diamond_tiles.py", archive.getnames())
+            self.assertIn("apk_starter/diamond_mount.py", archive.getnames())
+
     def test_stock_boot_discovers_apps_without_an_image_pin(self):
         # Run the storage branch in a disposable root. No image, drivers or
         # device mounts are needed to exercise launch ordering and UI states.

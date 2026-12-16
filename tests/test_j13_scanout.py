@@ -35,15 +35,19 @@ static atomic_uint drawn;
 static unsigned shown, bound;
 static int overlap, lock_failure, pan_failure;
 
-// Draw a serial number at the center of every target. Padded source rows
+// Mark the center, side and top of every target. Padded source rows
 // and alternating crops exercise the real row, pitch and offset handling.
 void glBindFramebuffer(GLenum type, GLuint id) { bound = id ? id-1 : FULL; }
 void glFinish(void) {
     struct native_buffer *b = &buffers[bound];
+    images[bound][0][0] = atomic_load(&drawn)+1;
+    images[bound][b->height/2][0] = atomic_load(&drawn)+1;
     images[bound][b->height/2][b->width/2] = atomic_load(&drawn)+1;
     atomic_fetch_add(&drawn,1);
 }
 void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, void *p) {
+    ((uint32_t *)p)[0] = atomic_load(&drawn)+1;
+    ((uint32_t *)p)[w*(h/2)] = atomic_load(&drawn)+1;
     ((uint32_t *)p)[w*(h/2)+w/2] = atomic_fetch_add(&drawn,1)+1;
 }
 GLenum glGetError(void) {return GL_NO_ERROR;}
@@ -74,9 +78,22 @@ static int test_ioctl(int fd, unsigned op, void *arg) {
     unsigned page = ((struct fb_var_screeninfo *)arg)->yoffset / HEIGHT;
     assert(op == FBIOPAN_DISPLAY && page < 3);
     if (flipping && page == 0) return 0; // Restore the original page on exit.
-    if (pan_failure && flipping && shown == 3) return -1;
+    static unsigned top[3], side[3];
+    if (pan_failure && flipping && shown == 3) {
+        top[0]=top[page];
+        side[0]=side[page];
+        return -1;
+    }
     assert(page == (flipping ? 1 + shown%2 : 0));
+    // Each 20-packet cycle contains two full frames, eight strips,
+    // eight tiles and a final strip/tile pair. Check untouched regions
+    // independently on both pages, including gralloc and GL fallbacks.
+    unsigned phase = shown%20;
     ++shown;
+    if (phase < 2) top[page] = shown;
+    if (phase < 10 || phase == 18) side[page] = shown;
+    assert(pages[page][0][0] == top[page]);
+    assert(pages[page][HEIGHT/2][0] == side[page]);
     assert(pages[page][HEIGHT/2][WIDTH/2] == shown);
     return 0;
 }
@@ -91,7 +108,8 @@ int main(int argc, char **argv) {
         for (int i=0; i<SCISSOR; ++i) {
             int tile = i == TILE || i == TILE_ALT;
             int strip = i == STRIP || i == STRIP_ALT;
-            if ((i%2 && !strcmp(mode,"single")) || (tile && !strcmp(mode,"no-tile"))
+            if ((i != FULL && !strcmp(mode,"main-only")) || (i%2 && !strcmp(mode,"single"))
+                || (tile && !strcmp(mode,"no-tile"))
                 || (strip && !strcmp(mode,"no-strip"))) continue;
             fbos[i] = i+1;
             buffers[i].handle = images[i];
@@ -132,7 +150,8 @@ class J13Scanout(unittest.TestCase):
     def test_alternating_pages_and_fallbacks(self):
         packets = [self.packet(flag) for flag in
                    ([0, 0] + [1 << 29] * 8 + [1 << 30] * 8 + [1 << 29, 1 << 30]) * 8]
-        for mode in ("overlap", "single", "no-tile", "no-strip", "pbuffer", "single-page", "pan-failure"):
+        for mode in ("overlap", "single", "no-tile", "no-strip", "main-only",
+                     "pbuffer", "single-page", "pan-failure"):
             with self.subTest(mode=mode):
                 result = subprocess.run([self.worker, mode], input=b"".join(packets) + bytes(4),
                                         capture_output=True, timeout=8)

@@ -385,7 +385,7 @@ so the worker reads `/sys/devices/platform/act_de.1/display/de/vsync_cnt`
 before switching to a completed page. The shared-buffer renderer targets
 one frame per panel refresh (about 55–56 fps). Once both pages have matching
 stationary layers, it can redraw just the 384 × 384 central mesh area or
-a 1024 × 416 strip during swipes. Changes outside those areas and app
+a 1024 × 384 strip during swipes. Changes outside those areas and app
 textures trigger full redraws. The pbuffer fallback targets two refreshes
 per frame (about 28 fps).
 
