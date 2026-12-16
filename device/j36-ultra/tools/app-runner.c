@@ -453,19 +453,10 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         fprintf(stderr,"Android requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
     }
     if (apk_fd >= 0 && diamond_debug_apk_mount(apk_fd, guest_source, ROOT)) return -1;
-    if (windows_fd >= 0 &&
+    if (box86 && !windows) { errno=ENOENT; return -1; }
+    if ((windows_fd >= 0 || windows) &&
         diamond_bind_sd_environment(ROOT DIAMOND_WIN_HOME, ROOT "/tmp/diamond-sd-mount", 65534, ".diamond-windows")) {
         fprintf(stderr,"Windows apps require a writable ext4 SD card: %s\n",strerror(errno)); return -1;
-    }
-    if (box86) {
-        const struct diamond_sd_profile profiles[] = {
-            {ROOT "/tmp/diamond-box86", ".diamond-box86"},
-            {ROOT DIAMOND_WIN_HOME, ".diamond-windows"},
-        };
-        if (diamond_bind_sd_profiles(ROOT "/tmp/diamond-sd-mount",65534,profiles,windows ? 2 : 1,NULL)) {
-            fprintf(stderr,"Windows and Linux apps require a writable ext4 SD card: %s\n",strerror(errno));
-            return -1;
-        }
     }
     if (((android && apk_fd < 0) || windows) && bind_app_inbox(windows)) return -1;
     if (xbox) {
@@ -827,7 +818,11 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
                 XTestFakeButtonEvent(display, 3, event.value != 0, CurrentTime);
             else if (event.code == BTN_MIDDLE)
                 XTestFakeButtonEvent(display, 2, event.value != 0, CurrentTime);
-            else if(event.code==BTN_START && event.value==1) tap(display,XK_Return);
+            else if (event.code==BTN_START && event.value!=2) key(display,XK_Return,event.value!=0);
+            else if (event.value==1 && (event.code==KEY_LEFT || event.code==KEY_RIGHT ||
+                                      event.code==KEY_UP || event.code==KEY_DOWN))
+                tap(display,event.code==KEY_LEFT ? XK_Left : event.code==KEY_RIGHT ? XK_Right :
+                            event.code==KEY_UP ? XK_Up : XK_Down);
             else if(event.code==KEY_BACKSPACE) key(display,XK_BackSpace,event.value!=0);
             else if(event.code==KEY_ENTER) key(display,XK_Return,event.value!=0);
             else {

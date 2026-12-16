@@ -6,9 +6,28 @@
 - **J36 Ultra:** Press **Menu** from Home when apps are open in the background. Use the D-pad to select a card, **A** to resume, **X** to close, or **B** to return home.
 - Closing a card stops that process, not the app installation; it does not delete documents or saved data. Pixi's single display supervisor still retains only one app at a time. J36's existing bounded background stack is unchanged. Cards display app names, not screenshots.
 
+## Android and Windows collections
+
+Copy trusted apps to the public SD volume in PC Mode. Keep each split APK
+set or Windows program with its companion files in a separate folder. After
+transfers finish, eject the drive on the computer and return to Standard
+mode before importing.
+
+- In **Android**, tap a tile to open an installed app. Choose **Add apps**
+  to install APK, APKS or XAPK packages from `android/`. Choose **Manage**
+  to search, sort or change an app, then **Back to apps** to return.
+- In **Windows**, tap a **Portable** tile to launch an EXE from `windows/`.
+  Choose **Install MSI** and confirm **Install** to run an installer.
+  The collection refreshes when the installer closes. **Installed** tiles
+  open programs in their original Wine profiles. **Linux** opens the
+  collection of compatible Linux programs.
+- **Refresh** rescans the collection. Installed apps and their private
+  settings stay on their original SD card. Keep the card inserted while
+  the app is open.
+
 ## Android Apps storage
 
-Applies to both boards, in the card-bound **Android Apps** catalog, not to Box86 or native dashboard entries.
+These actions are available from **Android → Manage**.
 
 - **Offload App** removes the installed APK/splits and that app's generated ART code. The app stays listed with the same icon and saved data. Close the app first.
 - **Restore…** chooses the exact original APK or bundle. For split apps, include the original matching base and each installed split. There is no automatic re-download, and a different version or package cannot inherit the retained data. Keep your original APK files before offloading.

@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <elf.h>
 #include <linux/magic.h>
+#include "../../common/launcher-restrictions.h"
 #include <sys/vfs.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -34,6 +35,7 @@
 #include "../../common/xbox-credentials.h"
 #include "../../common/neogeo.h"
 #include "../../common/books.h"
+#include "j13-sd.h"
 #include "../../common/camera-device.h"
 #include "../../common/debug-apk.h"
 #include "../../common/debug-windows.h"
@@ -523,6 +525,13 @@ static int debug_mount(void) {
 static int shared_runtime(bool service) {
     struct stat st;
     if (lstat(RUNTIME, &st) || !S_ISDIR(st.st_mode)) return -1;
+    bool j13 = !access("/etc/j13-version", F_OK);
+    bool j13_profiles = j13 && !service && (!strcmp(app_id,"android") || !strcmp(app_id,"box86"));
+    // Keep this descriptor open for the supervisor lifetime, like hold_card().
+    if (j13_profiles && j13_request_profiles()<0) {
+        guest_storage_failed=true;
+        return -1;
+    }
     if (unshare(CLONE_NEWNS | CLONE_NEWIPC) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) return -1;
     if (bind_mount(RUNTIME, RUNTIME, true)) return -1;
     bool android = !service && !strcmp(app_id,"android");
@@ -537,7 +546,7 @@ static int shared_runtime(bool service) {
     }
     // Do not pin an SD mount in a service or device-only app namespace.
     if ((service || !card_access) && umount2("/storage/SD", MNT_DETACH) && errno!=EINVAL && errno!=ENOENT) return -1;
-    if ((service || !card_access) && umount2("/storage/.diamond-card", MNT_DETACH) && errno!=EINVAL && errno!=ENOENT) return -1;
+    if ((service || !card_access || (j13 && !j13_profiles)) && umount2("/storage/.diamond-card", MNT_DETACH) && errno!=EINVAL && errno!=ENOENT) return -1;
     if (((service || (!debug_id && !camera_app() && !neogeo_app() && !books_app())) && (bind_mount("/run",RUNTIME "/run",false) || bind_mount("/sys",RUNTIME "/sys",true))) ||
         mount("proc", RUNTIME "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) return -1;
     if (service) {
@@ -575,22 +584,23 @@ static int shared_runtime(bool service) {
             (void)diamond_camera_nodes(RUNTIME,APP_UID);
             camera_sd_ready=card_access && diamond_camera_sd(RUNTIME,APP_UID);
         }
+        // An unavailable J13 grant must never trigger a competing raw mount.
+        int (*bind_profiles)(const char *,uid_t,const struct diamond_sd_profile *,size_t,
+                             const struct diamond_sd_profile *) =
+            j13_profiles ? j13_bind_profiles : diamond_bind_sd_profiles;
         if (android) {
             const struct diamond_sd_profile profile = {RUNTIME "/tmp/diamond-android", ".diamond-android"};
-            if (diamond_bind_sd_profiles(RUNTIME "/tmp/diamond-sd-mount", APP_UID, &profile, 1, &inbox)) {
+            if (bind_profiles(RUNTIME "/tmp/diamond-sd-mount", APP_UID, &profile, 1, &inbox)) {
                 guest_storage_failed=true;
                 fprintf(stderr,"Android requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
             }
         }
         if (!strcmp(app_id,"box86")) {
-            const struct diamond_sd_profile profiles[] = {
-                {RUNTIME "/tmp/diamond-box86", ".diamond-box86"},
-                {RUNTIME DIAMOND_WIN_HOME, ".diamond-windows"},
-            };
-            if (diamond_bind_sd_profiles(RUNTIME "/tmp/diamond-sd-mount", APP_UID,
-                                         profiles, windows ? 2 : 1, windows ? &inbox : NULL)) {
+            const struct diamond_sd_profile profile = {RUNTIME DIAMOND_WIN_HOME, ".diamond-windows"};
+            if (!windows) { errno=ENOENT; return -1; }
+            if (bind_profiles(RUNTIME "/tmp/diamond-sd-mount", APP_UID, &profile, 1, &inbox)) {
                 guest_storage_failed=true;
-                fprintf(stderr,"Windows and Linux apps require a writable ext4 SD card: %s\n",strerror(errno));
+                fprintf(stderr,"Windows requires a writable ext4 SD card: %s\n",strerror(errno));
                 return -1;
             }
             // Wine maps PE sections and adjacent DLLs with PROT_EXEC.
@@ -601,6 +611,7 @@ static int shared_runtime(bool service) {
                 mount(NULL,inbox.target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL))
                 return -1;
         }
+        if (j13_profiles && umount2(J13_CARD,MNT_DETACH)) return -1;
         if (!strcmp(app_id,"xbox")) {
             if (new_directory(RUNTIME "/tmp/xbox-credentials",0700,0)) return -1;
             if (storage_ready("/run/diamond-storage-kind",0)) {
@@ -683,6 +694,14 @@ static void environment(uid_t uid) {
     setenv("MOZ_ENABLE_WAYLAND", "0", 1);
     setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt", 1);
 }
+static int restrict_child(uid_t uid, bool legacy_launcher) {
+    if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0) &&
+        (!legacy_launcher || errno!=EINVAL || !diamond_legacy_restrictions(true))) {
+        errno=EPERM;
+        return -1;
+    }
+    return setgroups(0,NULL) || setresgid(uid,uid,uid) || setresuid(uid,uid,uid) ? -1 : 0;
+}
 static void child_error(const char *role, const char *operation) {
     fprintf(stderr, "diamond-app: %s %s failed: %s\n", role, operation, strerror(errno));
     _exit(126);
@@ -734,6 +753,8 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
     if (prctl(PR_SET_PDEATHSIG, SIGKILL)) child_error(role, "parent-death setup");
     if (getppid() != outer_pid) _exit(126);
     if (inherited_fd >= 0 && fcntl(inherited_fd, F_SETFD, 0) < 0) child_error(role, "readiness pipe setup");
+    bool legacy_launcher = !debug_id && (!strcmp(app_id,"android") || !strcmp(app_id,"box86")) &&
+        !access("/etc/j13-version",F_OK);
     if (chroot(RUNTIME)) child_error(role, "chroot");
     if (chdir(app && !strcmp(app_id, "games") ? "/tmp/game" : "/tmp")) child_error(role, "working-directory setup");
     environment(uid);
@@ -747,7 +768,7 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
         if (xbox_credentials) setenv("OPENXCLOUD_DIAMOND_CREDENTIALS", "/tmp/xbox-credentials", 1);
         else setenv("OPENXCLOUD_MEMORY_TOKENS", "1", 1);
     }
-    if (setgroups(0, NULL) || setgid(uid) || setuid(uid) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) child_error(role, "identity setup");
+    if (restrict_child(uid,legacy_launcher)) child_error(role, "identity setup");
     if (app && !debug_id && !native_app() && !books_app() && !camera_app()) app_graphics();
     if (app&&debug_id) {
         debug_exec();

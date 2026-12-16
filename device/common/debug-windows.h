@@ -15,6 +15,9 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef DIAMOND_WINDOWS_CATALOG
+#include "launcher-restrictions.h"
+#endif
 
 #ifdef DIAMOND_BOX64
 #define DIAMOND_WIN_BOX "/usr/bin/box64"
@@ -160,7 +163,11 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
                                          char *guest, char *const *args)
 {
     size_t n=entry_leaf?strlen(entry_leaf):0;
-    if (!geteuid() || !getegid() || prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1) {
+    int restricted=prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0);
+#ifdef DIAMOND_WINDOWS_CATALOG
+    if (restricted<0 && errno==EINVAL && diamond_legacy_restrictions(false)) restricted=1;
+#endif
+    if (!geteuid() || !getegid() || restricted!=1) {
         errno=EPERM; return -1;
     }
     if (n<=4 || n>NAME_MAX || strchr(entry_leaf,'/') ||

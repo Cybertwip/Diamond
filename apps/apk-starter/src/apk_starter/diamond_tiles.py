@@ -11,27 +11,59 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
+from . import diamond_layout
+from .i18n import _
+
 
 # Consistent colors for each app even when the card or sort order changes.
 COLORS = ("#00769a", "#8b3092", "#087968", "#b33759", "#3058aa", "#bc4c16", "#6042a4", "#467510")
 CSS = """
 .diamond-collection { background: #0b0c10; color: white; padding: 12px 16px; }
 .diamond-collection label { color: white; text-shadow: none; }
-.diamond-collection .platform { font-size: 28px; font-weight: 300; }
+.diamond-collection .platform { font-size: 19px; font-weight: 600; }
 .diamond-collection .caption { font-size: 13px; opacity: 0.85; }
 .diamond-collection button {
     background: transparent; border: 0; border-radius: 0; box-shadow: none;
     color: white; font-size: 15px; padding: 5px 10px; min-height: 32px;
 }
-.diamond-collection button.command { background: #252830; }
-.diamond-collection button.tile { padding: 9px 11px; }
+.diamond-collection button.command {
+    background: linear-gradient(#323743, #20242c);
+    box-shadow: inset 0 1px rgba(255,255,255,0.16), inset 0 -2px rgba(0,0,0,0.38);
+}
+.diamond-collection button.arrange { background: linear-gradient(#126889, #084464); }
+.diamond-collection .popup {
+    background: #161a21; padding: 10px; border: 1px solid #505867;
+    box-shadow: 0 6px 14px rgba(0,0,0,0.6);
+}
+.diamond-collection .popup button { min-height: 36px; }
+.diamond-collection button.shade { background: rgba(0,0,0,0.36); outline: none; }
+.diamond-collection button.tile {
+    background-image: linear-gradient(155deg, rgba(255,255,255,0.20), rgba(255,255,255,0.025) 44%,
+                                       rgba(0,0,0,0.16));
+    border-style: solid; border-width: 1px 3px 5px 1px;
+    border-color: rgba(255,255,255,0.48) rgba(0,0,0,0.25) rgba(0,0,0,0.42) rgba(255,255,255,0.28);
+    box-shadow: inset 0 1px rgba(255,255,255,0.14), inset 0 -1px rgba(255,255,255,0.10),
+                0 2px 2px rgba(0,0,0,0.50);
+    padding: 7px 9px 8px 10px;
+}
+.diamond-collection button.tile label { text-shadow: 0 1px 2px rgba(0,0,0,0.32); }
 .diamond-collection button.tile .glyph { font-size: 37px; font-weight: 300; }
 .diamond-collection button.tile .name { font-size: 16px; font-weight: 600; }
 .diamond-collection button.tile .action { font-size: 12px; opacity: 0.92; }
-.diamond-collection button:hover { box-shadow: inset 0 0 0 2px rgba(255,255,255,0.55); }
+.diamond-collection button:hover { outline: 2px solid rgba(255,255,255,0.65); outline-offset: -2px; }
 .diamond-collection button:focus-visible { outline: 3px solid white; outline-offset: -3px; }
-.diamond-collection button:active { box-shadow: inset 0 0 0 4px #0b0c10; opacity: 0.8; }
-""" + "".join(f".diamond-collection button.tint{i} {{ background: {color}; }}\n"
+.diamond-collection button.tile:active {
+    border-width: 4px 1px 2px 3px;
+    border-color: rgba(0,0,0,0.44) rgba(255,255,255,0.24) rgba(255,255,255,0.4) rgba(0,0,0,0.3);
+    box-shadow: inset 0 2px 6px rgba(0,0,0,0.35);
+}
+.diamond-collection.editing button.tile { outline: 1px dashed rgba(255,255,255,0.5); outline-offset: -6px; }
+.diamond-collection.editing button.tile:focus-visible,
+.diamond-collection.editing button.tile:drop(active) { outline: 3px solid white; }
+.diamond-collection.editing button.tile.picked {
+    outline: 4px solid #ffdf72; outline-offset: -4px; box-shadow: 0 0 4px #ffc544;
+}
+""" + "".join(f".diamond-collection button.tint{i} {{ background-color: {color}; }}\n"
               for i, color in enumerate(COLORS))
 
 _style = None
@@ -45,9 +77,8 @@ class Tile:
     activate: Callable[[], None] | None
     icon: Path | None = None
     symbol: str = ""
-    wide: bool = False
 
-    def button(self):
+    def button(self, clicked):
         color = blake2s(self.key.encode("utf-8", "replace"), digest_size=1).digest()[0] % len(COLORS)
         button = Gtk.Button(hexpand=True, tooltip_text=f"{self.name} · {self.action}")
         button.add_css_class("tile")
@@ -72,10 +103,7 @@ class Tile:
             text.add_css_class(style)
             body.append(text)
         button.set_child(body)
-        if self.activate is None:
-            button.set_sensitive(False)
-        else:
-            button.connect("clicked", lambda _button: self.activate())
+        button.connect("clicked", lambda _button: clicked(self.key))
         return button
 
 
@@ -91,49 +119,286 @@ class Collection(Gtk.Box):
             Gtk.StyleContext.add_provider_for_display(self.get_display(), _style,
                                                       Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.add_css_class("diamond-collection")
-        heading = Gtk.Box(spacing=6)
-        meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+        self.overlay = Gtk.Overlay(vexpand=True)
+        self.append(self.overlay)
+        self.shade = Gtk.Button(visible=False, focusable=False)
+        self.shade.add_css_class("shade")
+        self.shade.connect("clicked", lambda _: self._dismiss())
+        self.overlay.add_overlay(self.shade)
+        self.menu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, visible=False, width_request=218,
+                            halign=Gtk.Align.START, valign=Gtk.Align.START)
+        self.menu.add_css_class("popup")
+        self.overlay.add_overlay(self.menu)
         self.title = Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.title.add_css_class("platform")
         self.summary = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.summary.add_css_class("caption")
-        meta.append(self.title)
-        meta.append(self.summary)
-        heading.append(meta)
-        self.commands = []
-        for name, callback in commands:
+        self.menu.append(self.title)
+        self.menu.append(self.summary)
+        self.edit_bar = Gtk.Box(spacing=6, visible=False)
+        self.hint = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        self.edit_bar.append(self.hint)
+        self.append(self.edit_bar)
+
+        def command(name, callback, parent=self.menu):
             button = Gtk.Button(label=name, valign=Gtk.Align.CENTER)
             button.add_css_class("command")
-            button.connect("clicked", lambda _, call=callback: call())
-            self.commands.append(button)
-            heading.append(button)
-        self.append(heading)
+            button.connect("clicked", lambda _: self._command(callback))
+            parent.append(button)
+            return button
+
+        self.arrange = command(_("Arrange"), self._edit)
+        self.arrange.add_css_class("arrange")
+        self.commands = [command(name, callback) for name, callback in commands]
+        self.reset = command(_("Reset"), self._reset, self.edit_bar)
+        self.cancel = command(_("Cancel"), lambda: self._finish(False), self.edit_bar)
+        self.done = command(_("Done"), lambda: self._finish(True), self.edit_bar)
+        self.done.add_css_class("arrange")
+        self.anchor = self.held = self.hold_timer = None
+        keyboard = Gtk.EventControllerKey()
+        keyboard.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keyboard.connect("key-pressed", self._key)
+        keyboard.connect("key-released", self._released)
+        self.add_controller(keyboard)
+        self.connect("unmap", lambda _: self._cancel_hold())
         self.grid = Gtk.Grid(row_spacing=7, column_spacing=7, column_homogeneous=True,
                              valign=Gtk.Align.START, hexpand=True)
         self.scroll = Gtk.ScrolledWindow(child=self.grid, vexpand=True,
                                         hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.append(self.scroll)
+        self.overlay.set_child(self.scroll)
+        # A stationary tablet contact first reaches X11 as a held pointer
+        # after the dashboard distinguishes it from scrolling.
+        hold = Gtk.GestureLongPress(delay_factor=0.5)
+        secondary = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+        for gesture in (hold, secondary):
+            gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            gesture.connect("pressed", self._pressed)
+            self.scroll.add_controller(gesture)
         self.notice = Gtk.Label(wrap=True, xalign=0, visible=False, wrap_mode=Pango.WrapMode.WORD_CHAR)
         self.notice.add_css_class("caption")
         self.append(self.notice)
+        self.order_path = None
+        self.order = []
+        self.draft = None
+        self.picked = self.dragging = None
+        self.tiles = {}
+        self.keys = []
         self.buttons = []
-        self.width = 0
+        self.width = self.height = 0
         self.scroll.get_hadjustment().connect("changed", self._resize)
+        self.scroll.get_vadjustment().connect("changed", self._resize)
 
     def message(self, text):
         self.notice.set_text(text)
         self.notice.set_visible(bool(text))
 
-    def show_tiles(self, tiles: list[Tile], summary: str, message=""):
+    def show_tiles(self, tiles: list[Tile], summary: str, message="", *, order_path: Path | None = None):
+        self._dismiss()
+        self._cancel_hold()
+        if self.order_path != order_path:
+            self.order_path = order_path
+            self.order = diamond_layout.load_order(order_path) if order_path else []
+            self.draft = self.picked = self.dragging = None
         self.summary.set_text(summary)
         self.message(message)
-        self.buttons = [(tile.button(), tile.wide) for tile in tiles]
-        self._layout()
+        self.tiles = {}
+        for tile in tiles:
+            button = tile.button(self._click)
+            if order_path:
+                self._drag_controls(button, tile.key)
+            self.tiles[tile.key] = tile, button
+        if self.picked not in self.tiles:
+            self.picked = None
+        self._update()
 
-    def _resize(self, adjustment):
-        width = int(adjustment.get_page_size())
-        if width > 0 and self.width != width:
-            self.width = width
+    def _update(self, focus=None):
+        editing = self.draft is not None
+        self.keys = diamond_layout.compact(self.tiles, self.draft if editing else self.order)
+        if editing:
+            self.add_css_class("editing")
+        else:
+            self.remove_css_class("editing")
+        self.edit_bar.set_visible(editing)
+        self.arrange.set_visible(not editing and self.order_path is not None and len(self.keys) > 1)
+        # The first position is always wide. Moving a tile there promotes it
+        # and every remaining tile flows into the next free cell.
+        self.buttons = [(self.tiles[key][1], i == 0) for i, key in enumerate(self.keys)]
+        for tile, button in self.tiles.values():
+            button.set_sensitive(editing or tile.activate is not None)
+        self._highlight()
+        self._layout()
+        if focus in self.tiles:
+            self.tiles[focus][1].grab_focus()
+
+    def _highlight(self):
+        if self.draft is not None:
+            self.hint.set_text(_("Tap a new position for {name}").format(name=self.tiles[self.picked][0].name)
+                               if self.picked else _("Tap a tile, then its new position, or drag it"))
+        for key, (_tile, button) in self.tiles.items():
+            if key == self.picked:
+                button.add_css_class("picked")
+            else:
+                button.remove_css_class("picked")
+
+    def _edit(self):
+        self.draft = self.order.copy()
+        self.previous_message = self.notice.get_text()
+        self.picked = self.anchor if self.anchor in self.tiles else None
+        self._update(self.picked or self.keys[0])
+
+    def _reset(self):
+        self.draft = []
+        self.picked = None
+        self._update()
+
+    def _finish(self, save):
+        if save and self.draft != self.order:
+            try:
+                diamond_layout.save_order(self.order_path, self.draft)
+            except OSError:
+                self.message(_("Could not save this layout. Check the SD card and try again."))
+                return
+            self.order = self.draft
+        self.draft = self.picked = self.dragging = None
+        self.message(self.previous_message)
+        self._update()
+
+    def _command(self, callback):
+        self._dismiss()
+        callback()
+        self.anchor = None
+
+    def _dismiss(self):
+        if self.menu.get_visible():
+            self.menu.set_visible(False)
+            self.shade.set_visible(False)
+            self.scroll.set_can_focus(True)
+            if self.anchor in self.tiles:
+                self.tiles[self.anchor][1].grab_focus()
+
+    def _open_menu(self, key):
+        if self.draft is not None or not self.get_mapped():
+            return
+        self.anchor = key
+        self.menu.set_margin_start(0)
+        self.menu.set_margin_top(0)
+        self.menu.set_visible(True)
+        self.shade.set_visible(True)
+        self.scroll.set_can_focus(False)
+        w, h = self.overlay.get_width(), self.overlay.get_height()
+        _, mw, _, _ = self.menu.measure(Gtk.Orientation.HORIZONTAL, -1)
+        _, mh, _, _ = self.menu.measure(Gtk.Orientation.VERTICAL, mw)
+        x, y = (w - mw) / 2, (h - mh) / 2
+        if key in self.tiles:
+            ok, rect = self.tiles[key][1].compute_bounds(self.overlay)
+            if ok:
+                x = rect.origin.x + rect.size.width + 5
+                if x + mw > w:
+                    x = rect.origin.x - mw - 5
+                y = rect.origin.y + (rect.size.height - mh) / 2
+        self.menu.set_margin_start(int(max(0, min(x, w - mw))))
+        self.menu.set_margin_top(int(max(0, min(y, h - mh))))
+        (self.arrange if self.arrange.get_visible() else self.commands[0]).grab_focus()
+
+    def _pressed(self, gesture, *args):
+        if self.draft is None:
+            x, y = args[-2:]
+            widget = self.scroll.pick(x, y, Gtk.PickFlags.DEFAULT)
+            button = widget.get_ancestor(Gtk.Button) if widget else None
+            key = next((k for k, (_, item) in self.tiles.items() if item == button), None)
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            self._open_menu(key)
+
+    def _cancel_hold(self):
+        if self.hold_timer is not None:
+            GLib.source_remove(self.hold_timer)
+        self.hold_timer = self.held = None
+
+    def _held_menu(self):
+        self.hold_timer = None
+        self._open_menu(self.held[1])
+        return GLib.SOURCE_REMOVE
+
+    def _released(self, _controller, key, _code, _state):
+        if self.held and key == self.held[0]:
+            target = self.held[1]
+            tap = self.hold_timer is not None
+            self._cancel_hold()
+            if tap:
+                self._click(target)
+
+    def _key(self, _controller, key, _code, state):
+        if self.held and key == self.held[0]:
+            return True  # A held key repeats while the menu owns focus.
+        if self.menu.get_visible():
+            if key == Gdk.KEY_Escape:
+                self._dismiss()
+                return True
+            return False
+        if self.draft is None:
+            focus = self.get_root().get_focus()
+            target = next((k for k, (_, b) in self.tiles.items() if b == focus), None)
+            if key == Gdk.KEY_Menu or (key == Gdk.KEY_F10 and state & Gdk.ModifierType.SHIFT_MASK):
+                self._open_menu(target)
+                return True
+            if key in (Gdk.KEY_space, Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_Select) and self.keys:
+                if not self.held:
+                    self.held = key, target or self.keys[0]
+                    self.hold_timer = GLib.timeout_add(500, self._held_menu)
+                return True
+        if self.draft is None or key != Gdk.KEY_Escape:
+            return False
+        if self.picked:
+            self.picked = None
+            self._highlight()
+        else:
+            self._finish(False)
+        return True
+
+    def _click(self, key):
+        if self.menu.get_visible() or self.dragging is not None or key not in self.tiles:
+            return
+        if self.draft is None:
+            callback = self.tiles[key][0].activate
+            if callback:
+                callback()
+        elif self.picked is None or self.picked == key:
+            self.picked = key if not self.picked else None
+            self._highlight()
+        else:
+            self._move(self.picked, key)
+
+    def _move(self, source, target):
+        self.draft = diamond_layout.move(self.keys, source, target)
+        self.picked = None
+        self._update(source)
+
+    def _drag_controls(self, button, key):
+        def begin(source, _drag):
+            self.dragging = self.picked = key
+            source.set_icon(Gtk.WidgetPaintable.new(source.get_widget()), 16, 16)
+            self._highlight()
+
+        def drop(_target, value, _x, _y):
+            if self.draft is None or value != self.dragging or value not in self.tiles:
+                return False
+            self._move(value, key)
+            return True
+
+        source = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        source.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(key) if self.draft is not None else None)
+        source.connect("drag-begin", begin)
+        source.connect("drag-end", lambda *_: setattr(self, "dragging", None))
+        button.add_controller(source)
+        target = Gtk.DropTarget.new(str, Gdk.DragAction.MOVE)
+        target.connect("drop", drop)
+        button.add_controller(target)
+
+    def _resize(self, _adjustment):
+        width = int(self.scroll.get_hadjustment().get_page_size())
+        height = int(self.scroll.get_vadjustment().get_page_size())
+        if width > 0 and height > 0 and (width, height) != (self.width, self.height):
+            self.width, self.height = width, height
             GLib.idle_add(self._layout)
 
     def _layout(self):
@@ -142,6 +407,9 @@ class Collection(Gtk.Box):
         width = self.width or 300
         columns = min(8, max(2, (width + 7) // 146))
         height = min(156, max(112, (width + 7) // columns - 10))
+        if self.height:
+            rows = max(1, round((self.height + 7) / (height + 7)))
+            height = min(height, max(112, (self.height + 7) // rows - 7))
         x = y = 0
         for button, wide in self.buttons:
             span = 2 if wide and x + 2 <= columns else 1

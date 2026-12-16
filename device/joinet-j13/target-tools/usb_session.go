@@ -22,6 +22,7 @@ type usbSession struct {
 	seen, retried  bool
 	lost, deadline time.Time
 	nextCardCheck  time.Time
+	closeProfiles func() error
 }
 
 func (s *usbSession) publish(name, value string) {
@@ -167,6 +168,12 @@ func (s *usbSession) shutdown(now time.Time) bool {
 			return true
 		}
 	}
+	if s.closeProfiles != nil {
+		if err := s.closeProfiles(); err != nil {
+			s.publish("mode-error", err.Error())
+			return true
+		}
+	}
 	os.Remove(s.run + "mode-request")
 	s.publish("ejected", string(token))
 	return true
@@ -194,7 +201,7 @@ func prepareUSBShutdown(run string, timeout time.Duration) (func(), error) {
 	}
 	// A stopped or absent USB worker with no exported disk must not
 	// prevent a normal reboot.
-	if _, err := os.Stat(run + "switching"); os.IsNotExist(err) && field(run+"mode-state") != "pc" && field(run+"mode-state") != "error" {
+	if _, err := os.Stat(run + "switching"); os.IsNotExist(err) && field("/run/diamond-sd-profiles") == "unavailable" && field(run+"mode-state") != "pc" && field(run+"mode-state") != "error" {
 		return cancel, nil
 	}
 	cancel()

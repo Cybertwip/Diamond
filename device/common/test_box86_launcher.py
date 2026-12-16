@@ -15,25 +15,25 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "apps/
 class Box86Environment(unittest.TestCase):
     @patch("apk_starter.diamond_mount.approved_device")
     def test_only_approved_fuse_mount_can_back_each_profile(self, approved):
-        for card, profile in ((launcher.CARD, "box86"), (launcher.WINDOWS_CARD, "windows")):
-            line = (f"23 10 0:14 /.diamond-{profile} {card} rw,nodev,nosuid - fuse.ext4 "
-                    "/dev/mmcblk1 rw,user_id=0,group_id=0,default_permissions,allow_other")
-            approved.return_value = False
-            with self.assertRaises(RuntimeError):
-                launcher.check_mount(card, line)
-            approved.return_value = True
+        card = launcher.WINDOWS_CARD
+        line = (f"23 10 0:14 /.diamond-windows {card} rw,nodev,nosuid - fuse.ext4 "
+                "/dev/mmcblk1 rw,user_id=0,group_id=0,default_permissions,allow_other")
+        approved.return_value = False
+        with self.assertRaises(RuntimeError):
             launcher.check_mount(card, line)
-            approved.assert_called_with("0:14")
-            for bad in (line.replace("rw,nodev", "ro,nodev"), line.replace("nodev,", ""),
-                        line.replace(f"/.diamond-{profile}", "/.diamond-android")):
-                with self.assertRaises(RuntimeError):
-                    launcher.check_mount(card, bad)
+        approved.return_value = True
+        launcher.check_mount(card, line)
+        approved.assert_called_with("0:14")
+        for bad in (line.replace("rw,nodev", "ro,nodev"), line.replace("nodev,", ""),
+                    line.replace("/.diamond-windows", "/.diamond-android")):
+            with self.assertRaises(RuntimeError):
+                launcher.check_mount(card, bad)
 
     def test_mount_requires_dedicated_writable_profile(self):
-        card = launcher.CARD
-        valid = f"23 10 179:1 /.diamond-box86 {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+        card = launcher.WINDOWS_CARD
+        valid = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
         launcher.check_mount(card, valid)
-        for invalid in ("", valid.replace("/.diamond-box86", "/.diamond-android"),
+        for invalid in ("", valid.replace("/.diamond-windows", "/.diamond-android"),
                         valid.replace("ext4", "tmpfs"), valid.replace("rw,nodev", "ro,nodev"),
                         valid.replace("nodev,", ""), valid + "\n" + valid):
             with self.assertRaises(RuntimeError):
@@ -52,14 +52,14 @@ class Box86Environment(unittest.TestCase):
             (root / "loose.exe").write_bytes(b"MZ")
             (root / "alias").symlink_to(folder)
             check.return_value.returncode = 0
-            self.assertEqual(launcher.catalog(root, windows=True), [root / "loose.exe", exe])
+            self.assertEqual(launcher.catalog(root), [root / "loose.exe", exe])
             check.assert_any_call([launcher.WINDOWS_LAUNCHER, "--check", "loose.exe"], cwd=root)
             check.assert_any_call(
                 ["/usr/bin/diamond-windows", "--check", exe.name], cwd=folder)
             check.return_value.returncode = 1
-            self.assertEqual(launcher.catalog(root, windows=True), [])
+            self.assertEqual(launcher.catalog(root), [])
             check.reset_mock()
-            self.assertEqual(launcher.catalog(root / "alias", windows=True), [])
+            self.assertEqual(launcher.catalog(root / "alias"), [])
             check.assert_not_called()
 
     def test_windows_launch_rechecks_file_and_isolates_prefixes(self):
@@ -80,7 +80,7 @@ class Box86Environment(unittest.TestCase):
                     folder.mkdir(parents=True, exist_ok=True)
                     exe = folder / "Start Here.exe"
                     exe.write_bytes(b"MZ")
-                    launcher.start_program(exe, env, windows=True)
+                    launcher.start_program(exe, env)
                     check.assert_called_with(
                         [launcher.WINDOWS_LAUNCHER, "--check", exe.name], cwd=folder)
                     args, kwargs = spawn.call_args
@@ -95,14 +95,14 @@ class Box86Environment(unittest.TestCase):
                 spawn.reset_mock()
                 check.return_value.returncode = 1
                 with self.assertRaises(RuntimeError):
-                    launcher.start_program(exe, env, windows=True)
+                    launcher.start_program(exe, env)
                 check.return_value.returncode = 0
                 (root / "alias").symlink_to(folder)
                 with self.assertRaises(RuntimeError):
-                    launcher.start_program(root / "alias" / exe.name, env, windows=True)
+                    launcher.start_program(root / "alias" / exe.name, env)
                 mounts.return_value = mount.replace(".diamond-windows", ".diamond-box86")
                 with self.assertRaises(RuntimeError):
-                    launcher.start_program(exe, env, windows=True)
+                    launcher.start_program(exe, env)
                 spawn.assert_not_called()
 
     def test_msi_flat_and_nested_keep_companions_and_installed_apps(self):
@@ -134,7 +134,7 @@ class Box86Environment(unittest.TestCase):
                     spawn.assert_not_called()
                     profiles = []
                     for package in (flat, setup):
-                        launcher.start_program(package, {}, windows=True)
+                        launcher.start_program(package, {})
                         args, opts = spawn.call_args
                         self.assertEqual(args, ([launcher.WINDOWS_LAUNCHER, "--install", package.name],))
                         self.assertEqual(opts["cwd"], package.parent)
@@ -148,41 +148,22 @@ class Box86Environment(unittest.TestCase):
                     (installed.parent / "uninstall.exe").touch()
                     (installed.parent / "extra.msi").touch()
                     self.assertEqual(list(launcher.windows_catalog()), [(installed, "Run   ·   Installed")])
-                    launcher.start_program(installed, {}, windows=True)
+                    launcher.start_program(installed, {})
                     args, opts = spawn.call_args
                     self.assertEqual(args, ([launcher.WINDOWS_LAUNCHER, "--run", installed.name],))
                     self.assertEqual(opts["env"]["DIAMOND_DEBUG_APP_ID"], profiles[1])
                     check.return_value.returncode = 1
                     flat.touch()
                     with self.assertRaises(RuntimeError):
-                        launcher.start_program(flat, {}, windows=True)
+                        launcher.start_program(flat, {})
                     self.assertEqual(spawn.call_count, 3)
 
-    @patch.object(launcher, "BOX64", False)
-    def test_catalog_only_linux_elf32_i386(self):
-        with tempfile.TemporaryDirectory() as tmp:
+    def test_windows_catalog_ignores_native_executables(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.subprocess, "run") as checker:
             root = Path(tmp)
-            header = bytearray(52)
-            header[:7] = b"\x7fELF\x01\x01\x01"
-            header[16:18] = b"\x02\x00"
-            header[18:20] = b"\x03\x00"
-            header[24] = 1
-            (root / "x86").write_bytes(header)
-            (root / "alias").symlink_to(root / "x86")
-            header[18] = 40
-            (root / "arm").write_bytes(header)
-            header[4] = 2
-            header[18] = 62
-            (root / "x64").write_bytes(header)
-            (root / "windows.exe").write_bytes(b"MZ")
-            self.assertEqual(launcher.catalog(root), [root / "x86"])
-            with patch.object(launcher, "BOX64", True):
-                self.assertEqual(launcher.catalog(root), [root / "x86"])  # truncated ELF64
-                (root / "x64").write_bytes(header.ljust(64, b"\0"))
-                self.assertEqual(set(launcher.catalog(root)), {root / "x86", root / "x64"})
-                header[4] = 1
-                (root / "x64").write_bytes(header.ljust(64, b"\0"))
-                self.assertEqual(launcher.catalog(root), [root / "x86"])
+            (root / "program").write_bytes(b"\x7fELF" + bytes(48))
+            self.assertEqual(launcher.catalog(root), [])
+            checker.assert_not_called()
 
 
 if __name__ == "__main__":

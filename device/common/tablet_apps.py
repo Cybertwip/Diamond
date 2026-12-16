@@ -37,13 +37,13 @@ def source_key(bits, compiler, box_compiler):
     android = runpy.run_path(str(HERE / "build-android-runtime.py"))
     # J36 invokes this script via ../common. Hash the same repository path as make apps.
     files = [Path(__file__).resolve(), TABLET / "application_runtime.py", TABLET / "apps_verity.py",
-             TABLET / "runtime/app-input.c", TABLET / "runtime/app-supervisor.c",
+             TABLET / "runtime/app-input.c", TABLET / "runtime/app-supervisor.c", TABLET / "runtime/j13-sd.h",
              TABLET / "openxcloud-device-code.patch", J36 / "build-apps-image.py",
              J36 / "build-app-gl.sh", J36 / "virtualgl-lima.patch", J36 / "tools/app-gl-device.c", HERE / "apt-cache.sh",
              J36 / "openxcloud-gl.patch", J36 / "openxcloud-handheld.patch", *LICENSES]
     files.extend(HERE / name for name in (
         "android-sd.h", "camera-device.h", "neogeo.h", "books.h", "debug-apk.h", "debug-guest-mount.h",
-        "debug-windows.h", "xbox-credentials.h", "win32_config.py", "openxcloud-profile.sh",
+        "debug-windows.h", "launcher-restrictions.h", "xbox-credentials.h", "win32_config.py", "openxcloud-profile.sh",
         "openxcloud-session-lifecycle.patch", "android-runtime-packages.txt", "stage-wine32.py",
         "diamond-camera.py", "debian_cache.py", "box_runtime.py", "prepare-sevenzip.py",
         "box86-launcher.py", "windows-launch.c"))

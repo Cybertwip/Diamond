@@ -2,6 +2,7 @@
 // Unprivileged entry point for the dashboard's Windows catalog.
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
+#define DIAMOND_WINDOWS_CATALOG 1
 #include "debug-windows.h"
 
 #ifdef DIAMOND_BOX64

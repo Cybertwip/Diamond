@@ -52,7 +52,6 @@ pub(super) fn apps_message(id: &str, state: &str) -> Option<&'static str> {
     match id {
         "phone" | "alice" => Some("No phone service is available on this J13."),
         "network" => Some("Wi-Fi controls are unavailable in this J13 session."),
-        "android" | "box86" => Some("This app requires writable ext4 SD storage, unavailable in this session."),
         "xbox" | "games" if !Path::new("/dev/uinput").exists() =>
             Some("This app requires a gamepad input device that is unavailable."),
         _ => None,
@@ -183,10 +182,10 @@ mod tests {
             assert_eq!(message.contains("No apps image"), state == "missing");
         }
         assert_eq!(apps_message("vault", "mounting"), apps_message("vault", "checking"));
-        for id in ["media", "camera", "neogeo", "books", "vault"] {
+        for id in ["media", "camera", "neogeo", "books", "vault", "android", "box86"] {
             assert!(apps_message(id, "ready").is_none());
         }
-        for id in ["phone", "alice", "network", "android", "box86"] {
+        for id in ["phone", "alice", "network"] {
             assert!(apps_message(id, "ready").is_some());
         }
     }

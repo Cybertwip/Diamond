@@ -169,7 +169,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
     Ok(Some(value))
 }
 
-fn new_screen(file: File, width: usize, height: usize) -> Screen {
+pub(super) fn new_screen(file: File, width: usize, height: usize) -> Screen {
     Screen { file, mapped: None, width, height, stride: width * 4,
         pixels: vec![0; width * height * 4], gpu: None, retiring: None, gpu_scanout_unconfirmed:false, gpu_failed: false,
         framebuffer_retry: Instant::now(), dashboard_ready: true, light: false }

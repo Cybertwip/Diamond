@@ -35,7 +35,7 @@ extern char *strstr(const char *, const char *);
 extern int fdprintf(int, const char *, ...);
 
 enum { WIDTH = 1024, HEIGHT = 600, ATLAS = 1024, ART_WIDTH = 256, ART_HEIGHT = 384, MAX_VERTICES = 1000000 };
-static uint8_t pixels[HEIGHT][WIDTH * 4];
+static uint8_t pixels[ATLAS][ATLAS * 4];
 static struct fb_var_screeninfo var;
 static struct fb_fix_screeninfo fix;
 static uint8_t *mapping;
@@ -44,7 +44,7 @@ static const struct gralloc_module *gralloc;
 enum {LEFT=320, TOP=108, RIGHT=WIDTH-LEFT, BOTTOM=HEIGHT-TOP};
 static struct native_buffer buffer, tile_buffer;
 static GLuint main_fbo, tile_fbo;
-enum material { SOLID, GLYPH, TEXTURED, MATERIAL_COUNT };
+enum material { SOLID, GLYPH, TEXTURED, RESTING, MATERIAL_COUNT };
 static GLuint programs[MATERIAL_COUNT];
 enum { BGRA_EXT = 0x80e1 };
 static GLenum read_format = GL_RGBA;
@@ -202,7 +202,7 @@ static void texture(unsigned unit, GLint filter) {
 // texture coordinate arithmetic for artwork and application surfaces.
 static enum material material_at(const float *vertex) {
     float u = vertex[7];
-    return u < 0.f ? SOLID : u < 2.f ? GLYPH : TEXTURED;
+    return u < 0.f ? SOLID : u < 2.f ? GLYPH : u < 6.f ? TEXTURED : RESTING;
 }
 
 static int program(enum material material, int inverted) {
@@ -214,6 +214,9 @@ static int program(enum material material, int inverted) {
             "precision mediump float; uniform sampler2D glyphs; uniform bool swap_rb;"
             "varying vec3 rgb; varying vec2 tex; varying float alpha;"
             "void main(){vec4 c=vec4(rgb,alpha*texture2D(glyphs,tex).a);gl_FragColor=swap_rb?c.bgra:c;}",
+        [RESTING] =
+            "precision mediump float; uniform sampler2D poses; uniform bool swap_rb;"
+            "varying vec2 tex; void main(){vec4 c=texture2D(poses,tex);gl_FragColor=swap_rb?c.bgra:c;}",
         [TEXTURED] =
             "precision mediump float; uniform sampler2D artwork,app; uniform bool swap_rb;"
             "varying vec3 rgb; varying vec2 tex; varying float alpha;"
@@ -226,7 +229,7 @@ static int program(enum material material, int inverted) {
     if (!attach(p,GL_VERTEX_SHADER,
         "attribute vec4 pos; attribute vec3 color; attribute vec2 uv; attribute float opacity;"
         "uniform vec2 flip; varying mediump vec3 rgb; varying mediump vec2 tex; varying mediump float alpha;"
-        "void main(){gl_Position=vec4(pos.xy*flip,pos.zw);rgb=color;tex=uv;alpha=opacity;}") ||
+        "void main(){gl_Position=vec4(pos.xy*flip,pos.zw);rgb=color;tex=uv.x>=6.0?vec2(uv.x-6.0,uv.y):uv;alpha=opacity;}") ||
         !attach(p,GL_FRAGMENT_SHADER,fragments[material])) return 0;
     const char *names[] = {"pos","color","uv","opacity"};
     for (unsigned i=0;i<4;i++) glBindAttribLocation(p,i,names[i]);
@@ -239,6 +242,7 @@ static int program(enum material material, int inverted) {
     // SGX writes RGBA bytes. Use the scanout bitfields directly here. The
     // CPU splash uses packed RGB words, and BGRA readback already swaps R/B.
     glUniform1i(glGetUniformLocation(p,"swap_rb"),(var.red.offset == 16) != (read_format == BGRA_EXT));
+    if (material == RESTING) glUniform1i(glGetUniformLocation(p,"poses"),3);
     if (material == GLYPH) glUniform1i(glGetUniformLocation(p,"glyphs"),0);
     if (material == TEXTURED) {
         glUniform1i(glGetUniformLocation(p,"artwork"),1);
@@ -248,7 +252,7 @@ static int program(enum material material, int inverted) {
 }
 
 static int setup(int inverted) {
-    if (!program(SOLID,inverted) || !program(GLYPH,inverted) || !program(TEXTURED,inverted)) return 0;
+    for (int i=0; i<MATERIAL_COUNT; ++i) if (!program(i,inverted)) return 0;
     glViewport(0,0,WIDTH,HEIGHT);
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ZERO,GL_ONE);
@@ -265,10 +269,13 @@ static int setup(int inverted) {
     texture(0,GL_LINEAR);
     if (!receive(pixels, ATLAS*ATLAS)) return 0;
     glTexImage2D(GL_TEXTURE_2D,0,GL_ALPHA,ATLAS,ATLAS,0,GL_ALPHA,GL_UNSIGNED_BYTE,pixels);
-    if (glGetError() != GL_NO_ERROR || !reply(12)) return 0;
+    if (glGetError() != GL_NO_ERROR || !reply(13)) return 0;
     texture(1,GL_LINEAR);
     if (!receive(pixels,ART_WIDTH*ART_HEIGHT*4)) return 0;
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ART_WIDTH,ART_HEIGHT,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    texture(3,GL_NEAREST);
+    if (!receive(pixels,ATLAS*ATLAS*4)) return 0;
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ATLAS,ATLAS,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
     texture(2,GL_NEAREST);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
     return glGetError() == GL_NO_ERROR && reply(1);
@@ -337,7 +344,7 @@ static void pace(void) {
     if (vsync_fd < 0) return;
     // Only a cropped shared buffer fits in one panel refresh. Pbuffer
     // readback and full scenes need two. Never wait forever in standby.
-    const unsigned target = partial && tile_fbo ? 1U : 2U;
+    const unsigned target = gralloc ? 1U : 2U;
     for (unsigned attempt=0;attempt<48;attempt++) {
         uint32_t now;
         if (!refresh_count(&now)) break;

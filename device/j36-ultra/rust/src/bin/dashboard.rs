@@ -199,7 +199,7 @@ impl Gpu {
             command.arg(rotation.to_string()).stderr(log)
                 .env("LD_LIBRARY_PATH","/system/vendor/lib/egl:/system/vendor/lib:/system/lib")
                 .env_remove("LD_PRELOAD");
-            return Self::spawn(command,12);
+            return Self::spawn(command,13);
         }
         let root="/opt/diamond/runtime";
         if !Path::new("/run/diamond-gpu-firmware-ready").is_file() {
@@ -233,6 +233,11 @@ impl Gpu {
         let startup = channel.write_all(FONT_ATLAS).and_then(|_| channel.read_exact(&mut status)).and_then(|_| {
             if status[0] == protocol { Ok(()) } else { Err(io::Error::other("GPU renderer protocol mismatch")) }
         }).and_then(|_| channel.write_all(&home_scene::artwork::atlas()))
+          .and_then(|_| {
+            #[cfg(feature = "joinet-j13")]
+            if protocol == 13 { return channel.write_all(&pvr::resting_poses()?); }
+            Ok(())
+          })
           .and_then(|_| channel.read_exact(&mut status)).and_then(|_| {
             if status[0] == 1 {Ok(())} else {Err(io::Error::other("GPU icon texture initialization failed"))}
         });
@@ -254,11 +259,11 @@ impl Gpu {
             }
             return Err(error);
         }
-        let (frames, incoming) = mpsc::sync_channel::<GpuPacket>(if protocol==12 { 2 } else { 1 });
+        let (frames, incoming) = mpsc::sync_channel::<GpuPacket>(if protocol==13 { 2 } else { 1 });
         let (done, results) = mpsc::sync_channel(1);
         thread::spawn(move || {
             #[cfg(feature = "joinet-j13")]
-            if protocol == 12 {
+            if protocol == 13 {
                 return pvr::run(channel, incoming, done);
             }
             while let Ok(packet) = incoming.recv() {

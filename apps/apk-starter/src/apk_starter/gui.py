@@ -662,15 +662,15 @@ class Window(Gtk.ApplicationWindow):
             detail = _("Restore") if row.offloaded else _("Get apps") if pkg == aurora.PACKAGE else row.version
             tiles.append(Tile(row.label, busy or detail or _("Installed"), pkg,
                               None if busy else lambda pkg=pkg: self.start(pkg, None),
-                              icon=row.icon, wide=not tiles))
+                              icon=row.icon))
         if not tiles:
-            tiles.append(Tile(_("Get apps"), _("Aurora Store"), "store", self.get_apps, symbol="↓", wide=True))
+            tiles.append(Tile(_("Get apps"), _("Aurora Store"), "store", self.get_apps, symbol="↓"))
         tiles.append(Tile(_("Add apps"), _("SD app library"), "inbox",
                           None if self.pending else self.choose_apk, symbol="+"))
         count = len(self.all_rows)
         message = next((f"{title} · {status}" for title, status in self.pending.values()), "")
         self.collection.show_tiles(tiles, _("1 app") if count == 1 else _("{count} apps").format(count=count),
-                                   message)
+                                   message, order_path=self.paths.data_home / "tiles.json")
 
     def show_list(self) -> None:
         if self.showing_collection():
@@ -1155,8 +1155,9 @@ class Window(Gtk.ApplicationWindow):
                 title = group[0].parent.name
             kind = group[0].suffix.lstrip(".").upper()
             tiles.append(Tile(title, _("Install {kind}").format(kind=kind), str(group[0]),
-                              lambda group=group: select(group), wide=not tiles))
-        library.show_tiles(tiles, _("SD app library"), _("Select a package you trust to install it."))
+                              lambda group=group: select(group)))
+        library.show_tiles(tiles, _("SD app library"), _("Select a package you trust to install it."),
+                           order_path=self.paths.data_home / "inbox-tiles.json")
         window.present()
 
     def choose_apk(self, expected_package: str | None = None, *, folder: Path | None = None) -> None:

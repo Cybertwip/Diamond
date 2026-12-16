@@ -18,7 +18,7 @@ mkdir -p /dev/input /dev/graphics
 # after a failed display open so that late-built platform devices can appear.
 if [ -w /proc/sys/kernel/hotplug ]; then echo /bin/mdev > /proc/sys/kernel/hotplug; fi
 mdev -s
-mount -t tmpfs -o mode=0755,size=32m tmpfs /run || park runtime
+mount -t tmpfs -o mode=0755,nosuid,nodev,size=32m tmpfs /run || park runtime
 mount -t tmpfs -o mode=1777,size=16m tmpfs /tmp || park temporary
 mkdir -p /run/diagnostics /run/Device
 if [ -f /etc/j13-modules ]; then

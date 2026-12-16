@@ -3,6 +3,66 @@
 //! frames, only the moving mesh and the layers touching it need to cross
 //! the renderer socket. Any other change starts with two full frames again.
 
+// Reuse the depth-rendered resting pose while its panel moves horizontally.
+// A focused, rotating, pressed or resized tile always draws its live mesh.
+const CELL: usize = 256;
+const ATLAS: usize = 4 * CELL;
+const IDLE_SIZE: f32 = (1024 / 3 - 24) as f32 * 0.68;
+
+fn cell(mesh: super::home_scene::HomeMesh) -> (usize, usize) {
+    let i = mesh as usize;
+    (i % 4 * CELL, i / 4 * CELL)
+}
+
+pub fn resting_poses() -> std::io::Result<Vec<u8>> {
+    let mut rgba = vec![0; ATLAS * ATLAS * 4];
+    let mut screen = super::touch_dashboard::new_screen(std::fs::File::open("/dev/null")?, CELL, CELL);
+    for mesh in super::shared_dashboard::HOME_MESHES {
+        let (x, y) = cell(mesh);
+        // Screen stores packed RGB with the high byte clear. Mark empty
+        // pixels with that byte set, including around black silhouettes.
+        screen.pixels.fill(255);
+        super::home_scene::Model::for_home(mesh).draw(&mut screen, 128., 128., IDLE_SIZE, 0.);
+        for (i, pixel) in screen.pixels.chunks_exact(4).enumerate() {
+            if pixel[3] == 255 { continue; }
+            let at = ((y + i / CELL) * ATLAS + x + i % CELL) * 4;
+            rgba[at..at+4].copy_from_slice(&[pixel[2],pixel[1],pixel[0],255]);
+        }
+    }
+    Ok(rgba)
+}
+
+pub fn draw_resting(screen: &mut super::Screen, mesh: super::home_scene::HomeMesh,
+                    cx: f32, cy: f32, size: f32) -> bool {
+    if (screen.width, screen.height) != (1024, 600) || size != IDLE_SIZE ||
+        cx.fract() != 0. || cy.fract() != 0. { return false; }
+    let Some(gpu) = &mut screen.gpu else { return false; };
+    let (x, y) = cell(mesh);
+    for (u,v) in [(0.,0.),(1.,0.),(1.,1.),(0.,0.),(1.,1.),(0.,1.)] {
+        let point = (cx + (u-0.5)*CELL as f32, cy + (v-0.5)*CELL as f32);
+        let uv = (6. + x as f32 / ATLAS as f32 + u*0.25, y as f32 / ATLAS as f32 + v*0.25);
+        gpu.vertex(point, 0xffffff, uv, 1., screen.width, screen.height);
+    }
+    true
+}
+
+#[test]
+fn resting_poses_fit_their_cells() {
+    let data = resting_poses().unwrap();
+    for mesh in super::shared_dashboard::HOME_MESHES {
+        let (x,y) = cell(mesh);
+        let mut count = 0;
+        for j in 0..CELL {
+            for i in 0..CELL {
+                if data[((y+j)*ATLAS+x+i)*4+3] == 0 {continue;}
+                assert!(i>0 && j>0 && i+1<CELL && j+1<CELL,"{mesh:?} clipped at {i},{j}");
+                count += 1;
+            }
+        }
+        assert!(count>200,"{mesh:?} has {count} pixels");
+    }
+}
+
 const VERTEX: usize = 40;
 const TRIANGLE: usize = 3 * VERTEX;
 // The worker clips to the central 384 x 384 of 1024 x 600, symmetric

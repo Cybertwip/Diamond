@@ -13,7 +13,7 @@ import (
 )
 
 // The USB worker is the sole owner of the outer ext4 filesystem. Only the
-// host mounts FAT. The dashboard uses the shared, read-only FAT directory
+// host writes FAT. The dashboard uses the shared, read-only FAT directory
 // reader in both modes, so it cannot write back stale allocation tables.
 type sdLibrary struct {
 	detect           func() sdCard
@@ -186,7 +186,6 @@ func (l *sdLibrary) writable(image sdCard, write bool) error {
 		current, err := l.start(l.physical, true)
 		if err == nil && current == image {
 			l.writing = true
-			publishRadio(l.run+"status", "PC transfers enabled\n")
 			return nil
 		}
 		if err == nil {
@@ -234,7 +233,7 @@ func (l *sdLibrary) share(image sdCard, on bool) error {
 		publishRadio(l.run+"status", "PC transfers enabled\n")
 		return nil
 	}
-	if l.profiles && l.requested() && l.image == l.probe() {
+	if l.profiles && l.requested() {
 		if l.exported {
 			syscall.Sync()
 		}
@@ -251,22 +250,36 @@ func (l *sdLibrary) share(image sdCard, on bool) error {
 	return nil
 }
 
-// Only the board's unique external SD slot and a checked, clean ext4
-// image can reach this point. Publish the live FUSE device number so
-// the app supervisor can pin the same mount before binding its profiles.
+// Keep the grant pinned to this mount for the entire app lifetime.
+// Removal invalidates it. A new card must wait for a fresh launch.
+func (l *sdLibrary) releaseProfiles() error {
+	os.Remove(l.run + "profiles")
+	if !l.exported && l.writing {
+		if err := l.writable(sdCard{}, false); err != nil {
+			return err
+		}
+	}
+	l.profiles = false
+	return nil
+}
+
+func (l *sdLibrary) closeProfiles() error {
+	if l.requested() {
+		return errors.New("Waiting for the SD application to close")
+	}
+	return l.releaseProfiles()
+}
+
 func (l *sdLibrary) profileTick() {
 	request := l.requested()
 	if l.profiles {
-		if request && l.probe().path != "" {
-			return
-		}
-		os.Remove(l.run + "profiles")
-		if !l.exported {
-			if err := l.writable(sdCard{}, false); err != nil {
-				return
+		if !request {
+			if err := l.releaseProfiles(); err != nil {
+				fmt.Fprintln(os.Stderr, "Closing SD profiles:", err)
 			}
+		} else if l.probe().path == "" {
+			os.Remove(l.run + "profiles")
 		}
-		l.profiles = false
 		return
 	}
 	if !request {
@@ -281,17 +294,20 @@ func (l *sdLibrary) profileTick() {
 			return
 		}
 	}
+	// The supervisor checks the live FUSE device number before and
+	// after unsharing. Never grant access on a changed or failed mount.
 	l.profiles = true
-	if !l.exported {
-		publishRadio(l.run+"status", "public FAT32 ready\n")
-	}
 	var st syscall.Stat_t
 	if syscall.Stat(l.root, &st) != nil || !l.mounted() || l.probe() != image {
 		return
 	}
 	major := (st.Dev >> 8) & 0xfff
 	minor := st.Dev&255 | (st.Dev>>12)&0xfff00
-	if err := publishRadio(l.run+"profiles", fmt.Sprintf("%d:%d\n", major, minor)); err == nil {
-		os.Chmod(l.run+"profiles", 0644)
+	marker := l.run + "profiles"
+	if err := publishRadio(marker, fmt.Sprintf("%d:%d\n", major, minor)); err != nil {
+		fmt.Fprintln(os.Stderr, "Publishing SD profiles:", err)
+	} else if err = os.Chmod(marker, 0644); err != nil {
+		os.Remove(marker)
+		fmt.Fprintln(os.Stderr, "Publishing SD profiles:", err)
 	}
 }
