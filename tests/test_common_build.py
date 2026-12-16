@@ -505,7 +505,7 @@ class CommonBuildTests(unittest.TestCase):
         self.assertFalse((destination / "update").exists())
         build.verify_checksums(destination)
 
-    def test_mac_transfers_use_unique_runs_and_check_source_receipts(self):
+    def test_mac_builds_reuse_locked_workspace_and_check_source_receipts(self):
         args = self.args("j36-ultra", "--kernel-only")
         args.stage.mkdir(parents=True)
         calls = []
@@ -520,10 +520,9 @@ class CommonBuildTests(unittest.TestCase):
         def fake_process(command, **options):
             command = list(map(str, command))
             calls.append(command)
-            if "-czf" in command:
-                self.assertEqual(command[command.index("-czf") + 1], "-")
+            if "diamond-worker" in command:
                 self.assertIn("flock", command)
-                self.assertEqual(options["stdin"], subprocess.DEVNULL)
+                self.assertEqual(options["stdin"].read(), b"source archive")
                 with tarfile.open(fileobj=options["stdout"], mode="w:gz") as archive:
                     archive.add(export, arcname=".")
             return subprocess.CompletedProcess(command, 0)
@@ -548,16 +547,13 @@ class CommonBuildTests(unittest.TestCase):
         worker_calls = [call for call in calls if "--worker" in call]
         self.assertEqual(len(worker_calls), 2)
         paths = [next(value for value in call if value.endswith("/device/common/build.py")) for call in worker_calls]
-        self.assertNotEqual(paths[0], paths[1])
+        self.assertEqual(paths[0], paths[1])
         self.assertTrue(all(call[2] == "diamond" for call in worker_calls))
         self.assertTrue(all("/home/ubuntu/diamond-work" in call for call in worker_calls))
-        self.assertEqual(len([call for call in calls if "-czf" in call]), 2)
-        self.assertEqual(len([call for call in calls if call[1] == "transfer"]), 2)  # uploads only
-        self.assertEqual(len([call for call in calls if "rm" in call]), 2)  # early input archives
-        cleanups = [call for call in calls if "diamond-session-cleanup" in call]
-        self.assertEqual(len(cleanups), 2)
-        self.assertNotEqual(cleanups[0][-2], cleanups[1][-2])
-        self.assertTrue(all("flock" in call for call in worker_calls))
+        self.assertFalse(any(call[1] == "transfer" for call in calls))
+        for command in worker_calls:
+            self.assertEqual(command[command.index("--no-fork") + 1], build.vm_workspace("j36-ultra", 32))
+            self.assertIn("diamond-worker", command)
 
     def test_alcatel_arm64_package_binds_both_images_and_rejects_mixed_architecture(self):
         args = self.args("alcatel-pixi7", "--architecture", "64")

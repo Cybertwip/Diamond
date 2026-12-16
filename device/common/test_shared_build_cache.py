@@ -39,9 +39,16 @@ class SharedToolchainTests(unittest.TestCase):
         self.spec = android.bootstrap_spec(self.packages, self.keyring, "default")
 
     def test_source_changes_keep_guest_but_not_build_output(self):
-        guest, old = android.toolchain_paths(self.root, self.spec, "old")
-        self.assertEqual(guest, android.toolchain_paths(self.root, self.spec, "new")[0])
-        self.assertNotEqual(old, android.toolchain_paths(self.root, self.spec, "new")[1])
+        guest, workspace = android.toolchain_paths(self.root, self.spec)
+        android.prepare_workspace(workspace, self.spec, "old")
+        stale = workspace / "native/build.ninja"
+        stale.parent.mkdir()
+        stale.touch()
+        android.prepare_workspace(workspace, self.spec, "old")
+        self.assertTrue(stale.is_file())
+        android.prepare_workspace(workspace, self.spec, "new")
+        self.assertFalse(stale.exists())
+        self.assertEqual(list((self.root / "builds").iterdir()), [workspace])
         self.assertEqual(self.spec, android.bootstrap_spec(
             ["pkg-config", "ccache", "ccache"], self.keyring, "default"))
         for new_spec in (
@@ -49,16 +56,22 @@ class SharedToolchainTests(unittest.TestCase):
             android.bootstrap_spec(self.packages, self.keyring, "security20261211"),
             dict(self.spec, arch="arm64"),
         ):
-            self.assertNotEqual(guest, android.toolchain_paths(self.root, new_spec, "old")[0])
+            new_guest, new_workspace = android.toolchain_paths(self.root, new_spec)
+            self.assertNotEqual(guest, new_guest)
+            self.assertEqual(workspace, new_workspace)
+            marker = workspace / ".diamond-build-complete"
+            marker.touch()
+            android.prepare_workspace(new_workspace, new_spec, "new")
+            self.assertFalse(marker.exists())
         self.keyring.write_text("new keyring")
         self.assertNotEqual(guest, android.toolchain_paths(
-            self.root, android.bootstrap_spec(self.packages, self.keyring, "default"), "old")[0])
+            self.root, android.bootstrap_spec(self.packages, self.keyring, "default"))[0])
 
     def test_runtime_packages_do_not_reprovision_compiler(self):
         native = android.native_packages()
         with mock.patch.object(android, "RUNTIME_PACKAGES", ["extra-device-package"]):
             self.assertEqual(android.native_packages(), native)
-        guest, _ = android.toolchain_paths(self.root, self.spec, "fixture")
+        guest, _ = android.toolchain_paths(self.root, self.spec)
         status = guest / "var/lib/dpkg/status"
         status.parent.mkdir(parents=True)
         (guest / ".diamond-bootstrap.json").write_text(json.dumps(self.spec))
@@ -183,16 +196,17 @@ class SharedToolchainTests(unittest.TestCase):
 
     @unittest.skipUnless(platform.system() == 'Linux', 'GNU worker utilities required')
     def test_reuses_guest_and_runs_real_cache_hooks(self):
-        guest, _ = android.toolchain_paths(self.root, self.spec, "blob")
+        guest, _ = android.toolchain_paths(self.root, self.spec)
         pool = self.root / "pool with spaces" / "archives"
         pool.mkdir(parents=True)
         (pool / "existing.deb").write_bytes(b"cached")
         invocations = []
 
         def run(args):
-            if args[0] != "mmdebstrap":
+            if "mmdebstrap" not in args:
                 subprocess.run([str(a) for a in args], check=True)
                 return
+            self.assertEqual(args[:5], ["unshare", "--mount", "--propagation", "private", "mmdebstrap"])
             invocations.append(args)
             key = Path(next(x.partition("=")[2] for x in args if x.startswith("--keyring=")))
             self.assertNotEqual(key, self.keyring)
@@ -225,11 +239,16 @@ class SharedToolchainTests(unittest.TestCase):
 
     @unittest.skipUnless(platform.system() == 'Linux', 'GNU worker utilities required')
     def test_incomplete_bootstrap_is_not_published(self):
-        guest, _ = android.toolchain_paths(self.root, self.spec, "blob")
+        guest, _ = android.toolchain_paths(self.root, self.spec)
         pool = self.root / "pool/archives"
+        partial = guest.parent / ".bootstrap-pending"
+        partial.mkdir(parents=True)
+        (partial / "abandoned").touch()
 
         def run(args):
-            if args[0] == "mmdebstrap":
+            if "mmdebstrap" in args:
+                self.assertEqual(args[-3], partial)
+                self.assertFalse((partial / "abandoned").exists())
                 (args[-3] / "partial-root").write_text("not bootstrapped")
                 raise subprocess.CalledProcessError(1, "mmdebstrap")
             subprocess.run([str(a) for a in args], check=True)

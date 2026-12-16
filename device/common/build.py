@@ -940,7 +940,6 @@ def mac_build(args, destination, loader_id=None):
             shutil.copytree(imported, destination, dirs_exist_ok=True)
 
 
-
 def main(argv=None):
     args = parse_args(argv)
     if args.target == "alcatel-pixi7" and args.architecture == 64 and not args.worker:
