@@ -40,13 +40,21 @@ The ARM32 stager checks Debian Wine32 10.0 and copies the i386 MinGW
 i386 binary through Box86. The launcher lets Wine use the session's
 private `/tmp` and keeps the persistent profile on ext4.
 
-On a Joinet J13, a test PE32 console program printed its expected output
-and exited successfully under Box86 0.3.9 in stock recovery RAM. This
-used the Windows catalog helper, a disposable profile and links to
-read-only Wine DLLs to fit the RAM disk. Initial setup took several
-minutes. Normal SD profiles allow Wine to populate its own system files.
+On a Joinet J13 in stock recovery, a PE32 console program printed its
+expected output and exited with status 0 on three successive launches
+through the Windows catalog helper and Box86 0.3.9. The first run took
+307 seconds including profile setup. An immediate relaunch took 3.2
+seconds. After a 15-second pause, longer than the Wine server's 8-second
+timeout, the next launch took 12.5 seconds. This last check exercises
+loading the saved registry in a fresh server.
 
-For a repeat test, open the same program again immediately, then once
-more after the server has exited. Check the output and exit status on
-each run. This test covers launching a console executable. Application
-graphics and game compatibility require separate checks in Diamond.
+The test used a disposable profile and links to read-only Wine DLLs to
+fit the RAM disk. Normal SD profiles allow Wine to populate their own
+system files. Startup times on SD can differ. Application graphics and
+game compatibility require separate checks in Diamond.
+
+To test the two libc calls used by Wine during startup and registry
+loading, set `DIAMOND_TEST_BOX86` to the command that runs the ARMhf
+Box86 build and run `python3 tests/test_box86_execution.py` on Linux.
+The test needs `x86_64-linux-gnu-gcc` and runs the guest with and
+without dynamic recompilation.
