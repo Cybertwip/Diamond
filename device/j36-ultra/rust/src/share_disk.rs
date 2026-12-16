@@ -18,7 +18,10 @@ pub fn new_disk_signature() -> io::Result<u32> {
 
 // A partitioned FAT32 disk, with a 1 MiB aligned partition, mirrored FATs,
 // backup boot sector and FSInfo. The file is newly allocated and zeroed.
-pub fn format_new(file: &fs::File, bytes: u64, label: &[u8;11], folders: [&[u8;11];4]) -> io::Result<()> {
+pub fn format_new<const N: usize>(file: &fs::File, bytes: u64, label: &[u8;11], folders: [&[u8;11];N]) -> io::Result<()> {
+    // The first 512 bytes contain the label, folders and any long-name slots.
+    let slots=1+N+folders.iter().filter(|&&name| name==b"DOWNLO~1   ").count();
+    if slots>16 {return Err(io::Error::other("Too many initial FAT32 folders"));}
     const START: u32 = 2048;
     const RESERVED: u32 = 32;
     let total = u32::try_from(bytes / 512).map_err(|_| io::Error::other("FAT32 share exceeds 2 TiB"))?;
@@ -48,16 +51,16 @@ pub fn format_new(file: &fs::File, bytes: u64, label: &[u8;11], folders: [&[u8;1
     let base = u64::from(START)*512;
     file.write_all_at(&boot,base)?; file.write_all_at(&boot,base+6*512)?;
     let mut info=[0u8;512]; put32(&mut info,0,0x41615252); put32(&mut info,484,0x61417272);
-    put32(&mut info,488,clusters-5); put32(&mut info,492,7); put32(&mut info,508,0xaa550000);
+    put32(&mut info,488,clusters-1-N as u32); put32(&mut info,492,3+N as u32); put32(&mut info,508,0xaa550000);
     file.write_all_at(&info,base+512)?; file.write_all_at(&info,base+7*512)?;
     let mut first=[0u8;512]; put32(&mut first,0,0x0ffffff8); put32(&mut first,4,0xffffffff);
-    for cluster in 2..=6 { put32(&mut first,cluster*4,0x0fffffff); }
+    for cluster in 2..=2+N { put32(&mut first,cluster*4,0x0fffffff); }
     for start in [RESERVED,RESERVED+fat] { file.write_all_at(&first,base+u64::from(start)*512)?; }
     let mut root=[0u8;512]; root[..11].copy_from_slice(label); root[11]=8; put16(&mut root,24,0x21);
     let data = base+u64::from(RESERVED+fat*2)*512;
+    let mut offset=32;
     for (i,name) in folders.iter().enumerate() {
-        let mut offset = 32*(i+1);
-        if i == 3 && *name == b"DOWNLO~1   " {
+        if *name == b"DOWNLO~1   " {
             // FAT needs a long-name entry for the nine-character directory.
             let entry = &mut root[offset..offset+32];
             entry[0] = 0x41;
@@ -74,6 +77,7 @@ pub fn format_new(file: &fs::File, bytes: u64, label: &[u8;11], folders: [&[u8;1
         if *name != b"DOWNLO~1   " { root[offset+12] = 0x08; }
         put16(&mut root,offset+16,0x21); put16(&mut root,offset+18,0x21); put16(&mut root,offset+24,0x21);
         put16(&mut root,offset+26,(i+3) as u16);
+        offset += 32;
         let mut directory = vec![0u8; cluster as usize*512];
         directory[..11].copy_from_slice(b".          ");
         directory[11] = 0x10;

@@ -127,7 +127,7 @@ pub const HOME_MESHES: [home_scene::HomeMesh; HOME_COUNT] = {
     use home_scene::HomeMesh::*;
     [Games, Media, Storage, Settings, Xbox, Alice, Phone, Android, Windows, Camera, NeoGeo, Books, Vault]
 };
-pub const HOME_LABELS: [&str; HOME_COUNT] = ["GAMES", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone", "Android", "Windows", "CAMERA", "NeoGeo", "Books", "Vault"];
+pub const HOME_LABELS: [&str; HOME_COUNT] = ["Virtua", "MEDIA", "STORAGE", "SETTINGS", "Xbox", "Alice", "Phone", "Android", "Windows", "CAMERA", "NeoGeo", "Books", "Vault"];
 
 pub fn background(screen: &mut Screen, phase: f32) {
     let (w, h) = (screen.width as i32, screen.height as i32);

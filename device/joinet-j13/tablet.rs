@@ -182,7 +182,7 @@ mod tests {
             assert_eq!(message.contains("No apps image"), state == "missing");
         }
         assert_eq!(apps_message("vault", "mounting"), apps_message("vault", "checking"));
-        for id in ["media", "camera", "neogeo", "books", "vault", "android", "box86"] {
+        for id in ["media", "camera", "neogeo", "books", "vault", "android", "box86", "virtua"] {
             assert!(apps_message(id, "ready").is_none());
         }
         for id in ["phone", "alice", "network"] {

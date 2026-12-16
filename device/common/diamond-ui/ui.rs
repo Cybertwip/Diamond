@@ -654,7 +654,7 @@ impl App {
     fn cancel_gestures(&mut self){self.gesture=None;self.edge_gesture=None;self.wifi.cancel_touch();}
     fn activate(&mut self,width:usize,height:usize) {
         match self.selected {
-            0=>self.open_files(FileKind::Games),1=>self.open_files(FileKind::Media),
+            0=>self.launch("virtua",None,width,height),1=>self.open_files(FileKind::Media),
             2=>self.open_files(FileKind::Storage),
             3=>{self.setting_selected=0;self.settings_scroll=0;self.settings_touch_active=false;self.page=Page::Settings;},4=>self.launch("xbox",None,width,height),5=>self.launch("alice",None,width,height),6=>self.launch("phone",None,width,height),7=>self.launch("android",None,width,height),8=>self.launch("box86",None,width,height),9=>self.launch("camera",None,width,height),
             10=>self.launch("neogeo",None,width,height),11=>self.launch("books",None,width,height),
@@ -847,6 +847,17 @@ impl App {
                 self.holding_select=false;
                 let debug=self.debug_run.take().is_some();
                 let was_parked=self.parked_app.take().is_some();
+                // Virtua hands gamepad shortcuts and native games back to
+                // the original browser without passing any untrusted path.
+                if status.code()==Some(42) && self.page==Page::Application("virtua") &&
+                    !was_parked && self.closing_to.is_none() && self.pending_system.is_none() {
+                    self.keyboard.visible=false;
+                    self.pointer=Pointer::new();
+                    self.cancel_gestures();
+                    self.app_menu=false;
+                    self.open_files(FileKind::Games);
+                    return;
+                }
                 self.app_error=session.error.clone().or_else(||(!status.success()).then(||format!("Application exited {status}; see /run/diagnostics/apps-runtime.log")));
                 if let Some(error)=&self.app_error {eprintln!("Diamond: application ended: {error}");}
                 if debug&&self.closing_to.is_none()&&self.pending_system.is_none() {
@@ -1239,7 +1250,7 @@ fn page_title(page:Page)->&'static str {
         Page::Defaults | Page::RevokeDebug => "RESTORE / RECOVERY",
         Page::Edl=>if BOARD.recovery==Recovery::AdfuInfo {"Actions ADFU"} else {"Qualcomm EDL"},Page::Power=>"Power",Page::Calibration=>"TOUCH SETUP",Page::TouchSettings=>"TOUCH",Page::Language=>"SETTINGS",Page::Wifi=>"WI-FI",
         Page::Files(FileKind::Games)=>"GAME LIBRARY",Page::Files(FileKind::Media)=>"MEDIA LIBRARY",Page::Files(FileKind::Storage)=>"STORAGE",
-        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android","box86"=>"Windows","camera"=>"Camera","neogeo"=>"NeoGeo","books"=>"Books","usb-debug"=>"USB Debug",_=>"Application"},
+        Page::Application(id)=>match id {"xbox"=>"Xbox","media"=>"Media","games"=>"Games","virtua"=>"Virtua","phone"=>"Phone","network"=>"Wi-Fi","alice"=>"Alice","android"=>"Android","box86"=>"Windows","camera"=>"Camera","neogeo"=>"NeoGeo","books"=>"Books","usb-debug"=>"USB Debug",_=>"Application"},
     }
 }
 
@@ -3462,7 +3473,7 @@ mod tests {
                 if page==Page::Home {
                     assert_eq!(TILE_COUNT,13);
                     assert_eq!(&app.tiles()[..2], &[0,10]);
-                    assert_eq!(view::HOME_LABELS,["GAMES","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","Android","Windows","CAMERA","NeoGeo","Books","Vault"]);
+                    assert_eq!(view::HOME_LABELS,["Virtua","MEDIA","STORAGE","SETTINGS","Xbox","Alice","Phone","Android","Windows","CAMERA","NeoGeo","Books","Vault"]);
                     assert!(!app.hits.iter().any(|hit|hit.action==Action::Open));
                 }else if page!=Page::Edl {assert!(!app.hits.iter().any(|hit|hit.action==Action::Back),"{page:?}: Back is a gesture");}
                 if page==Page::Power {
@@ -3487,7 +3498,7 @@ mod tests {
     }
     #[test]
     fn home_entries_activate_the_matching_application_or_page(){
-        let pages=[Page::Files(FileKind::Games),Page::Files(FileKind::Media),
+        let pages=[Page::Application("virtua"),Page::Files(FileKind::Media),
             Page::Files(FileKind::Storage),Page::Settings,Page::Application("xbox"),
             Page::Application("alice"),Page::Application("phone"),Page::Application("android"),Page::Application("box86"),Page::Application("camera"),Page::Application("neogeo"),Page::Application("books")];
         for (index,page) in pages.into_iter().enumerate(){

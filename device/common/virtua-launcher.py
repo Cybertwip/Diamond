@@ -166,8 +166,10 @@ def catalog():
             else:
                 programs = [directory / name for name in sorted(names) if not name.startswith(".")]
             metadata = desktop(directory, names)
-            if metadata:
-                programs = list(metadata) if marker.name not in names else programs
+            if metadata and marker.name not in names:
+                # Include nested launchers referenced by desktop files first.
+                # A launcher without a desktop file is still a valid Linux app.
+                programs = [*metadata, *programs]
             for path in programs:
                 if not path or path in seen or not engine(path):
                     continue
@@ -181,7 +183,7 @@ def catalog():
 
 def start_program(program):
     check_card()
-    if not any(program.is_relative_to(root) for root, _ in sources()):
+    if ".." in program.parts or not any(program.is_relative_to(root) for root, _ in sources()):
         raise RuntimeError("This app is outside the Virtua library.")
     runtime = engine(program)
     if not runtime:
@@ -239,7 +241,7 @@ def main():
                           icon=item.icon, blank=True) for item in entries]
             tiles += [Tile("Game library", "Games and NeoGeo", "library", library, symbol="▦"),
                       Tile("Add apps", "SD card", "inbox", add, symbol="+")]
-            panel.show_tiles(tiles, "", notice, order_path=CARD / "config/virtua-tiles.json")
+            panel.show_tiles(tiles, f"{len(entries)} apps", notice, order_path=CARD / "config/virtua-tiles.json")
             return False
 
         def finished():

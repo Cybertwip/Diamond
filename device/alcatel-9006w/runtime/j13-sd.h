@@ -109,7 +109,7 @@ static int j13_inbox_loop(int image,const char *scratch) {
             (check.lo_flags&info.lo_flags)==info.lo_flags && check.lo_offset==info.lo_offset &&
             check.lo_sizelimit==info.lo_sizelimit && !mkdir(scratch,0700))
             result=mount(path,scratch,"vfat",MS_RDONLY|MS_NOEXEC|MS_NOSUID|MS_NODEV,
-                         "utf8,uid=65534,gid=65534,dmask=0022,fmask=0133");
+                         "utf8,uid=65534,gid=65534,dmask=0022,fmask=0022");
         if (result) ioctl(loop,LOOP_CLR_FD,0);
         close(loop);
         return result;
@@ -140,9 +140,7 @@ static int j13_bind_inbox(int card,const char *scratch,const struct diamond_sd_p
     int root=open(scratch,O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     int result=0;
     if (root>=0) {
-        if (diamond_bind_directory(root,inbox->name,inbox->target,false,false) &&
-            !strcmp(inbox->name,"windows"))
-            result=mount(NULL,inbox->target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL);
+        result=diamond_bind_inbox(root,inbox->target,inbox->name,false);
         close(root);
     }
     if (umount2(scratch,MNT_DETACH)) return -1;

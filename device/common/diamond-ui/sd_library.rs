@@ -39,6 +39,7 @@ fn format_library(file: &File, bytes: u64) -> io::Result<()> {
             b"ANDROID    ",
             b"WINDOWS    ",
             b"BOOKS      ",
+            b"VIRTUA     ",
         ],
     )
 }
@@ -133,13 +134,15 @@ pub(super) fn mount_library(bytes: u64) -> io::Result<()> {
     let source = CString::new(device).unwrap();
     // Local consumers read the public FAT volume. Their writable profiles
     // remain on the private ext4 mount, outside the exported disk.
+    // Keep the base mount noexec. A read-only Virtua inbox bind needs
+    // executable file modes for native Linux programs on FAT.
     if unsafe {
         mount(
             source.as_ptr(),
             c"/storage/SD".as_ptr(),
             c"vfat".as_ptr(),
             1 | 2 | 4 | 8,
-            c"utf8=1,dmask=0022,fmask=0133".as_ptr().cast(),
+            c"utf8=1,dmask=0022,fmask=0022".as_ptr().cast(),
         )
     } != 0
     {
@@ -169,8 +172,8 @@ fn finder_disk_matches_tablet_browser() -> io::Result<()> {
     let image = format!("/proc/self/fd/{}", file.as_raw_fd());
     let root = Path::new(super::SD_CARD);
     let entries = diamond_j36::virtua::list(Path::new(&image), root, root)?;
-    assert_eq!(entries.len(), 4);
-    for folder in ["android", "windows", "media", "books"] {
+    assert_eq!(entries.len(), 5);
+    for folder in ["android", "windows", "media", "books", "virtua"] {
         assert!(entries.contains(&(root.join(folder), true)));
     }
     Ok(())

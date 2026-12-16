@@ -184,6 +184,22 @@ static int diamond_bind_sd_profile(int card,const char *target,uid_t owner,const
 
 struct diamond_sd_profile { const char *target, *name; };
 
+// A missing import folder must not hide already-installed apps. Only the
+// Windows and Linux runtime binds can map programs or companion libraries
+// executable. Neither the original card nor these public binds are writable
+// by the launched app. Keep the Android inbox noexec.
+static inline int diamond_bind_inbox(int root, const char *directory, const char *name, bool create) {
+    const char *names[] = {name, !strcmp(name,"virtua") ? "games" : NULL};
+    for (unsigned i=0;i<2 && names[i];i++) {
+        char target[PATH_MAX];
+        if (snprintf(target,sizeof target,"%s/%s",directory,names[i]) >= (int)sizeof target) return -1;
+        if (diamond_bind_directory(root,names[i],target,false,create && !i) &&
+            strcmp(name,"android") &&
+            mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)) return -1;
+    }
+    return 0;
+}
+
 // Pin one card across all profiles, including when mounted on demand.
 static int diamond_bind_sd_profiles(const char *scratch,uid_t owner,
                                     const struct diamond_sd_profile *profiles,size_t count,
@@ -196,10 +212,8 @@ static int diamond_bind_sd_profiles(const char *scratch,uid_t owner,
     size_t bound=0;
     while(bound<count && !diamond_bind_sd_profile(card,profiles[bound].target,owner,profiles[bound].name))
         ++bound;
-    // A missing or inaccessible public folder must not prevent opening installed apps.
-    if(bound==count && inbox)
-        diamond_bind_directory(card,inbox->name,inbox->target,false,true);
     int result=bound==count?0:-1;
+    if (!result && inbox) result=diamond_bind_inbox(card,inbox->target,inbox->name,true);
     int saved=errno;
     close(card);
     if(private_mount&&umount(scratch)){result=-1;saved=errno;}

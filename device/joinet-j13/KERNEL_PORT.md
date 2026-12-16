@@ -368,16 +368,19 @@ after the first successful frame.
 Leave the rotating Home screen visible for at least five seconds to check
 frame timing. The stock driver returns immediately from `FBIO_WAITFORVSYNC`,
 so the worker reads `/sys/devices/platform/act_de.1/display/de/vsync_cnt`
-before switching to a completed page. A full scene targets two refreshes
-per frame (about 28 fps), as does the pbuffer fallback. Once both pages
-have the same stationary layers, the shared-buffer renderer uses a
-second 384 × 384 render target for the central mesh at one refresh per
-frame (about 56 fps). The dashboard can send the next frame while the
-GPU finishes the previous one. Each flip still gets its own acknowledgment.
-If the smaller buffer is unavailable, the renderer clips the full-size
-target and keeps the two-refresh interval. A changed status bar, overlay, outlying mesh or
-application texture requires a full redraw. If the counter stalls, the
-worker stops waiting.
+before switching to a completed page. The shared-buffer renderer targets
+one frame per panel refresh (about 55–56 fps). Once both pages have matching
+stationary layers, it can redraw just the 384 × 384 central mesh area or
+a 1024 × 416 strip during swipes. Changes outside those areas and app
+textures trigger full redraws. The pbuffer fallback targets two refreshes
+per frame (about 28 fps).
+
+With asynchronous scanout, the GPU can render into a second buffer while
+the display thread copies the previous frame and waits for the panel.
+The dashboard allows two outstanding frames and gets an acknowledgment
+after each flip. The `SGX asynchronous scanout` line reports which targets
+have a second buffer. If only one is available, rendering waits for its
+previous flip. If the refresh counter stalls, the worker stops waiting.
 Look for `SGX page flips, refresh counter enabled` and the first continuous
 sample of 120 intervals in the PowerVR log. It reports the number that
 met their target and how many targeted a single panel refresh.

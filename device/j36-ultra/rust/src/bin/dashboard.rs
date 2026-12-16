@@ -2546,6 +2546,7 @@ fn app_label((path,args): &AppIdentity) -> String {
             Some("xbox") => "Xbox".to_owned(),
             Some("android") => "Android".to_owned(),
             Some("box86") => "Windows".to_owned(),
+            Some("virtua") => "Virtua".to_owned(),
             Some("neogeo") => args.get(1).map(|id|id.to_string_lossy().into_owned()).unwrap_or_else(||"NeoGeo".to_owned()),
             Some("books") => "Books".to_owned(),
             Some("debug-app") => args.get(1).map(|id| id.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -3830,6 +3831,14 @@ fn main() -> io::Result<()> {
                     notice = if launch_timed_out { "APPLICATION STARTUP TIMED OUT".into() } else if status.success() || app_exiting.is_some() { String::new() }
                     else if browser_running { eprintln!("Diamond: browser exited: {status}; config/browser.log"); "FIREFOX EXITED".into() }
                     else { eprintln!("Diamond: application exited: {status}"); "APPLICATION EXITED".into() };
+                    if status.code()==Some(42) && app_exiting.is_none() && !power_menu &&
+                        active_identity.as_ref().is_some_and(|(path,args)|path==Path::new(layout::app_runner()) &&
+                            args.first().is_some_and(|a|a==Path::new("virtua"))) {
+                        home=false;
+                        games.neogeo=diamond_j36::neogeo::library(layout::app_runner());
+                        games.refresh();
+                        notice.clear();
+                    }
                     let retry = browser_running && app_control.as_ref().is_some_and(|c| c.ready)
                         && app_exiting.is_none() && !status.success() && !browser_start_retried
                         && !standby && !power_menu && paused.is_none() && exit_pending.is_none();
@@ -4478,7 +4487,7 @@ fn main() -> io::Result<()> {
                     105|103 => home_selected = (home_selected+home_tiles.len()-1)%home_tiles.len(),
                     106|108 => home_selected = (home_selected+1)%home_tiles.len(),
                     28|0x130|0x13b => match home_tiles[home_selected] {
-                        0 => {
+                        0 if std::env::var("DIAMOND_MEDIA").as_deref()==Ok("FLASH") => {
                             home = false;
                             games.neogeo = diamond_j36::neogeo::library(layout::app_runner());
                             games.refresh();
@@ -4497,12 +4506,12 @@ fn main() -> io::Result<()> {
                             }
                         }
                         2 => browsing = Some(FileBrowser::new(false)),
-                        7 | 8 => {
+                        0 | 7 | 8 => {
                             if std::env::var("DIAMOND_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
                             } else {
                                 screen.retire_gpu();
-                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(if home_tiles[home_selected]==7 {"android"} else {"box86"})]));
+                                launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(match home_tiles[home_selected] {0=>"virtua",7=>"android",_=>"box86"})]));
                             }
                         },
                         12 => {

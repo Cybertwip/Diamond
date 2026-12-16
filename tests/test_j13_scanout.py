@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+"""Exercise the J13 render loop with real threads and simulated GPU and fbdev."""
+from pathlib import Path
+import select
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+
+RUNTIME = Path(__file__).resolve().parents[1] / "device/joinet-j13/runtime"
+
+# Use host libc declarations in place of the ARM32 imports. The CI input
+# test compiles the unmodified worker against the board's Bionic and GLES.
+HOST = r"""
+#include <assert.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#define _Static_assert(...)
+#define fdprintf dprintf
+static int test_ioctl(int, unsigned, void *);
+#define ioctl test_ioctl
+"""
+
+DISPLAY = r"""
+static uint32_t pages[3][HEIGHT][WIDTH], images[SCISSOR][HEIGHT][WIDTH+8];
+static atomic_uint drawn;
+static unsigned shown, bound;
+static int overlap, lock_failure, pan_failure;
+
+// Draw a serial number at the center of every target. Padded source rows
+// and alternating crops exercise the real row, pitch and offset handling.
+void glBindFramebuffer(GLenum type, GLuint id) { bound = id ? id-1 : FULL; }
+void glFinish(void) {
+    struct native_buffer *b = &buffers[bound];
+    images[bound][b->height/2][b->width/2] = atomic_load(&drawn)+1;
+    atomic_fetch_add(&drawn,1);
+}
+void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, void *p) {
+    ((uint32_t *)p)[w*(h/2)+w/2] = atomic_fetch_add(&drawn,1)+1;
+}
+GLenum glGetError(void) {return GL_NO_ERROR;}
+void glScissor(GLint x, GLint y, GLsizei w, GLsizei h) {}
+void glViewport(GLint x, GLint y, GLsizei w, GLsizei h) {}
+void glEnable(GLenum t) {}
+void glDisable(GLenum t) {}
+void glClear(GLbitfield t) {}
+void glBufferData(GLenum t, ptrdiff_t n, const void *p, GLenum usage) {}
+void glUseProgram(GLuint program) {}
+void glDrawArrays(GLenum t, GLint start, GLsizei count) {}
+void glTexImage2D(GLenum t, GLint i, GLint f, GLsizei w, GLsizei h, GLint b,
+                  GLenum fmt, GLenum type, const void *p) {}
+
+static int lock(const struct gralloc_module *m, buffer_handle image, int use, int x, int y,
+                int w, int h, void **p) {
+    if (lock_failure && shown == 2) return -1;
+    // Prove the next GPU pass can finish before this CPU copy begins.
+    // Reusing the same buffer here would overwrite the serial number.
+    if (overlap && shown == 0) while (atomic_load(&drawn) < 2) usleep(100);
+    *p = (void *)image;
+    return 0;
+}
+static int unlock(const struct gralloc_module *m, buffer_handle image) {return 0;}
+static const struct gralloc_module driver = {.lock=lock,.unlock=unlock};
+
+static int test_ioctl(int fd, unsigned op, void *arg) {
+    unsigned page = ((struct fb_var_screeninfo *)arg)->yoffset / HEIGHT;
+    assert(op == FBIOPAN_DISPLAY && page < 3);
+    if (flipping && page == 0) return 0; // Restore the original page on exit.
+    if (pan_failure && flipping && shown == 3) return -1;
+    assert(page == (flipping ? 1 + shown%2 : 0));
+    ++shown;
+    assert(pages[page][HEIGHT/2][WIDTH/2] == shown);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    const char *mode = argv[1];
+    overlap = !strcmp(mode,"overlap");
+    lock_failure = !strcmp(mode,"lock-failure");
+    pan_failure = !strcmp(mode,"pan-failure");
+    if (strcmp(mode,"pbuffer")) {
+        gralloc = &driver;
+        for (int i=0; i<SCISSOR; ++i) {
+            int tile = i == TILE || i == TILE_ALT;
+            int strip = i == STRIP || i == STRIP_ALT;
+            if ((i%2 && !strcmp(mode,"single")) || (tile && !strcmp(mode,"no-tile"))
+                || (strip && !strcmp(mode,"no-strip"))) continue;
+            fbos[i] = i+1;
+            buffers[i].handle = images[i];
+            buffers[i].stride = WIDTH+8;
+            buffers[i].width = tile ? RIGHT-LEFT : WIDTH;
+            buffers[i].height = tile ? BOTTOM-TOP : strip ? STRIP_HEIGHT : HEIGHT;
+        }
+    }
+    mapping = (uint8_t *)pages;
+    fix.line_length = WIDTH*4;
+    flipping = strcmp(mode,"single-page") != 0;
+    back_y = flipping ? HEIGHT : 0;
+    int status = run_frames();
+    assert(threaded == (gralloc != NULL && strcmp(mode,"single-page") != 0));
+    return status;
+}
+"""
+
+
+@unittest.skipUnless(shutil.which("cc"), "Host C compiler required")
+class J13Scanout(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.worker = Path(tmp.name) / "scanout"
+        code = (RUNTIME / "pvr-render.c").read_text()
+        code = code[:code.index("extern int read(")] + code[code.index("enum { WIDTH"):]
+        code = code.replace("static long display_thread;", "static pthread_t display_thread;")
+        code = code[:code.index("int main(")] + "static int run_frames(void) {\n" + code[code.index("    start_scanout();"):]
+        subprocess.run(["cc", "-O2", "-std=gnu11", "-pthread", "-I", RUNTIME, "-x", "c",
+                        "-", "-o", cls.worker], input=HOST + code + DISPLAY, text=True, check=True)
+
+    @staticmethod
+    def packet(flags=0):
+        return struct.pack("<I120x", flags | 3)
+
+    def test_alternating_pages_and_fallbacks(self):
+        packets = [self.packet(flag) for flag in
+                   ([0, 0] + [1 << 29] * 8 + [1 << 30] * 8 + [1 << 29, 1 << 30]) * 8]
+        for mode in ("overlap", "single", "no-tile", "no-strip", "pbuffer", "single-page", "pan-failure"):
+            with self.subTest(mode=mode):
+                result = subprocess.run([self.worker, mode], input=b"".join(packets) + bytes(4),
+                                        capture_output=True, timeout=8)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, bytes([1]) * len(packets))
+
+    def test_static_frame_and_failed_copy_wake_dashboard_without_next_packet(self):
+        with subprocess.Popen([self.worker, "lock-failure"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as worker:
+            try:
+                for expected in (1, 1, 0):
+                    worker.stdin.write(self.packet())
+                    self.assertTrue(select.select([worker.stdout], [], [], 3)[0])
+                    self.assertEqual(worker.stdout.read(1), bytes([expected]))
+                worker.stdin.close()
+                self.assertEqual(worker.wait(timeout=3), 1)
+            finally:
+                if worker.poll() is None:
+                    worker.kill()

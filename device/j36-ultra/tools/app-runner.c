@@ -342,7 +342,7 @@ static void bind_xbox_profile(void) {
 /* Only the local, managed FAT volume is an inbox. Never bind the whole
  * share, private profiles or a folder from a debug launch. A missing inbox
  * must not prevent the user opening an already installed application. */
-static int bind_app_inbox(bool windows) {
+static int bind_app_inbox(const char *name) {
     if (access("/storage-local",F_OK) || !access("/storage-exported",F_OK) ||
         !access("/storage-cancel",F_OK)) return 0;
     int root = open("/share",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
@@ -351,18 +351,14 @@ static int bind_app_inbox(bool windows) {
     struct statfs fs;
     int result = 0;
     if (!fstat(root,&st) && major(st.st_dev)==7 && !fstatfs(root,&fs) && fs.f_type==MSDOS_SUPER_MAGIC) {
-        const char *target = windows ? ROOT "/tmp/DIAMOND/windows" : ROOT "/tmp/DIAMOND/android";
         if (mkdir(ROOT "/tmp/DIAMOND",0755)) result = -1;
-        else if (diamond_bind_directory(root,windows?"windows":"android",target,false,false) && windows) {
-            /* Wine maps executable PE/DLL sections from this read-only bind. */
-            result = mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL);
-        }
+        else result=diamond_bind_inbox(root,ROOT "/tmp/DIAMOND",name,false);
     }
     close(root);
     return result;
 }
 
-static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool camera, bool neogeo, bool debug_app, int library_fd, int windows_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream, int apk_fd, const char *guest_source) {
+static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool virtua, bool camera, bool neogeo, bool debug_app, int library_fd, int windows_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream, int apk_fd, const char *guest_source) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
     if (browser) {
@@ -383,7 +379,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         return -1;
     }
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
-    bool graphics_app = browser || xbox || android || box86 || neogeo || debug_app;
+    bool graphics_app = browser || xbox || android || box86 || virtua || neogeo || debug_app;
     if (books) {
         books_card(ROOT "/tmp/books-sd", ROOT "/tmp/diamond-sd-mount");
         books_volume("/share", ROOT "/tmp/books-share", false, false);
@@ -458,7 +454,11 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         diamond_bind_sd_environment(ROOT DIAMOND_WIN_HOME, ROOT "/tmp/diamond-sd-mount", 65534, ".diamond-windows")) {
         fprintf(stderr,"Windows apps require a writable ext4 SD card: %s\n",strerror(errno)); return -1;
     }
-    if (((android && apk_fd < 0) || windows) && bind_app_inbox(windows)) return -1;
+    if (virtua && diamond_bind_box86_sd(ROOT "/tmp/diamond-box86",ROOT "/tmp/diamond-sd-mount",65534)) {
+        fprintf(stderr,"Virtua requires a writable SD profile: %s\n",strerror(errno)); return -1;
+    }
+    if (((android && apk_fd < 0) || windows || virtua) &&
+        bind_app_inbox(virtua ? "virtua" : windows ? "windows" : "android")) return -1;
     if (xbox) {
         bind_xbox_profile();
         if (mkdir(ROOT "/tmp/xbox-credentials",0700)<0) return -1;
@@ -526,7 +526,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
             if (bind_path(DEBUG_FILES, exchange, 0) ||
                 mount(NULL, exchange, NULL, MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL)) return -1;
         }
-    } else if (!browser && !xbox && !android && !box86 && !camera && !neogeo && !books) {
+    } else if (!browser && !xbox && !android && !box86 && !virtua && !camera && !neogeo && !books) {
         const char *player = "/opt/diamond/bin/music-player";
         if (!access(player, X_OK)) {
             const char *target = ROOT "/tmp/diamond-music";
@@ -576,7 +576,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     if (copy_file("/etc/resolv.conf",ROOT "/tmp/resolv.conf")<0) {
         FILE *f=fopen(ROOT "/tmp/resolv.conf","w"); if(f) fclose(f);
     }
-    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : (debug_app || xbox || android || box86 || camera || neogeo || books) ? "/tmp/home" : "/share")<0) return -1;
+    if (chroot(ROOT)<0 || chdir(browser ? browser_dir : (debug_app || xbox || android || box86 || virtua || camera || neogeo || books) ? "/tmp/home" : "/share")<0) return -1;
     setenv("HOME","/tmp/home",1); setenv("TMPDIR","/tmp",1);
     setenv("LANG","C",1); setenv("LC_ALL","C",1);
     setenv("PATH","/usr/bin:/bin",1);
@@ -1311,13 +1311,14 @@ int main(int argc,char **argv) {
     bool xbox=argc==2 && !strcmp(argv[1],"xbox");
     const bool browser=false;
     bool android=argc==2 && !strcmp(argv[1],"android");
+    bool virtua=argc==2 && !strcmp(argv[1],"virtua");
     bool box86=argc==2 && !strcmp(argv[1],"box86");
     bool camera=argc==2 && !strcmp(argv[1],"camera");
     if (argc == 2 && !strcmp(argv[1], "neogeo-library")) return neogeo_library(ROOT);
     bool neogeo = (argc == 2 || (argc == 3 && neogeo_slug(argv[2]))) && !strcmp(argv[1], "neogeo");
     books = argc == 2 && !strcmp(argv[1], "books");
     dashboard_controls = camera || neogeo || books;
-    bool compat=android||box86;
+    bool compat=android||box86||virtua;
     bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
     bool library_game = argc==4 && !strcmp(argv[1],"library-game");
     int library_fd = -1;
@@ -1398,7 +1399,7 @@ int main(int argc,char **argv) {
         /* Install has no window. Do not create Xvfb, a framebuffer owner,
          * input devices, or a session bus just to stage the signed APK. */
         pid_t dashboard = getppid();
-        if (enter_runtime(false, false, true, false, false, false, false, -1, -1, &media_fd, NULL, NULL, false, program, guest_source)) {
+        if (enter_runtime(false, false, true, false, false, false, false, false, -1, -1, &media_fd, NULL, NULL, false, program, guest_source)) {
             perror("Android SD install environment"); return 1;
         }
         close(program); close(package);
@@ -1453,7 +1454,7 @@ int main(int argc,char **argv) {
     if (browser || xbox) {
         prefetch_startup(browser ? ROOT "/opt/firefox/libxul.so" : ROOT "/usr/bin/openxcloud", 4 << 20);
     }
-    if(enter_runtime(browser, xbox, android, box86, camera, neogeo, debug_app && !debug_apk, library_fd, debug_windows ? package : -1, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL, debug_apk ? program : -1, debug_apk || debug_windows ? guest_source : NULL)<0) { perror("Diamond app environment"); return 1; }
+    if(enter_runtime(browser, xbox, android, box86, virtua, camera, neogeo, debug_app && !debug_apk, library_fd, debug_windows ? package : -1, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL, debug_apk ? program : -1, debug_apk || debug_windows ? guest_source : NULL)<0) { perror("Diamond app environment"); return 1; }
     if (*snapshot) argv[2] = snapshot;
     int gamepads = -1;
     if ((debug_app && !debug_apk) || xbox) {
@@ -1635,10 +1636,11 @@ int main(int argc,char **argv) {
             if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) _exit(126);
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
             execl("/usr/bin/python3","python3","/opt/diamond/bin/diamond-camera.py",(char*)NULL);
-        } else if(box86) {
+        } else if(box86 || virtua) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0) _exit(126);
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
-            execl("/usr/bin/dbus-run-session","dbus-run-session","--","/opt/diamond-apk/bin/diamond-box86",(char*)NULL);
+            execl("/usr/bin/dbus-run-session","dbus-run-session","--",
+                  virtua ? "/opt/diamond-apk/bin/diamond-virtua" : "/opt/diamond-apk/bin/diamond-box86",(char*)NULL);
         } else if(android) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0 || setenv("DIAMOND_APK_ENVIRONMENT","1",1)) _exit(126);
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);

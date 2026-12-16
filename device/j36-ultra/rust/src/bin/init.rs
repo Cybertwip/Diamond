@@ -757,7 +757,7 @@ mod share_tests {
 
 fn format_share(file: &fs::File, bytes: u64) -> io::Result<()> {
     diamond_j36::share_disk::format_new(file, bytes, SHARE_LABEL,
-        [b"GAMES      ", b"MEDIA      ", b"BOOKS      ", b"DOWNLO~1   "])
+        [b"GAMES      ", b"MEDIA      ", b"BOOKS      ", b"DOWNLO~1   ", b"VIRTUA     ", b"ANDROID    ", b"WINDOWS    "])
 }
 
 fn prepare_share() -> io::Result<()> {
@@ -923,7 +923,7 @@ fn mount_local_share() -> io::Result<fs::File> {
     }
     // The local mount has exclusive ownership of the backing image.
     // Preserve existing files and only create missing public directories.
-    for dir in ["/share/games", "/share/media", "/share/books", "/share/downloads", "/share/android", "/share/windows"] {
+    for dir in ["/share/games", "/share/media", "/share/books", "/share/downloads", "/share/android", "/share/windows", "/share/virtua"] {
         if let Err(error) = fs::create_dir_all(dir) {
             eprintln!("Diamond: share directory {dir}: {error}");
         }

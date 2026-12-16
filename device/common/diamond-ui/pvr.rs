@@ -181,9 +181,6 @@ impl Tile {
     }
 }
 
-// Send up to one prepared frame while the SGX renders the previous one.
-// A separate reader returns the allocation only after the corresponding
-// page flip. Waiting to write until then leaves the GPU idle on each flip.
 // While swiping the mesh is no longer centered. The full-width strip
 // includes labels and focus effects. Compare the actual triangles touching
 // the top and bottom bars, so a clock, banner or page change repaints both.
@@ -198,11 +195,12 @@ impl Strip {
     fn update(&mut self, vertices: &[u8], surface: bool) -> bool {
         self.scratch.clear();
         let mut carousel = false;
-        if !surface && vertices.len() <= MAX_BYTES {
+        if !surface && vertices.len() <= MAX_BYTES && vertices.len() % TRIANGLE == 0 {
             for tri in vertices.chunks_exact(TRIANGLE) {
                 carousel |= f32::from_le_bytes(tri[28..32].try_into().unwrap()) >= 6.;
                 if tri.chunks_exact(VERTEX).any(|p| {
                     let (_, y, w) = position(p);
+                    // Keep a pixel of margin inside the 416-row swipe target.
                     !(w > 0. && y.abs() < w * (207. / 300.))
                 }) {
                     self.scratch.extend_from_slice(tri);
@@ -222,6 +220,8 @@ impl Strip {
     }
 }
 
+// Send up to one prepared frame while the SGX renders the previous one.
+// The separate reader returns each allocation after its own page flip.
 pub(super) fn run(
     mut channel: std::os::unix::net::UnixStream,
     incoming: std::sync::mpsc::Receiver<super::GpuPacket>,
@@ -295,6 +295,33 @@ mod tests {
         vertex[..4].copy_from_slice(&x.to_le_bytes());
         vertex[12..16].copy_from_slice(&w.to_le_bytes());
         vertex.repeat(3)
+    }
+
+    #[test]
+    fn swipes_prime_both_pages_after_a_bar_change_or_an_app_frame() {
+        let mut strip = Strip::default();
+        let frame = |x, edge: f32| {
+            let mut moving = triangle(x, 1.);
+            for vertex in moving.chunks_exact_mut(VERTEX) {
+                vertex[28..32].copy_from_slice(&6f32.to_le_bytes());
+            }
+            let mut bar = triangle(0., 1.);
+            // One vertex outside the strip is enough to require both pages.
+            bar[2 * VERTEX + 4..2 * VERTEX + 8].copy_from_slice(&edge.to_le_bytes());
+            [moving, bar].concat()
+        };
+        for edge in [0.9, -0.9, 207. / 300.] {
+            assert!(!strip.update(&frame(0., edge), false));
+            assert!(!strip.update(&frame(0.1, edge), false));
+            assert!(strip.update(&frame(0.2, edge), false));
+        }
+        let same = frame(0.3, 207. / 300.);
+        assert!(!strip.update(&same, true));
+        assert!(!strip.update(&same, false));
+        assert!(!strip.update(&same, false));
+        assert!(strip.update(&same, false));
+        assert!(!strip.update(&same[..same.len() - 1], false));
+        assert!(!strip.update(&same, false));
     }
 
     #[test]

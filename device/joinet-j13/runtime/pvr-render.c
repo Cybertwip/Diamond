@@ -24,6 +24,10 @@ _Static_assert(sizeof(void *) == 4 && sizeof(struct fb_fix_screeninfo) == 68 &&
 extern int read(int, void *, size_t);
 extern int write(int, const void *, size_t);
 extern int open(const char *, int, ...);
+extern int close(int);
+extern int socketpair(int, int, int, int *);
+extern int pthread_create(long *, const void *, void *(*)(void *), void *);
+extern int pthread_join(long, void **);
 extern int lseek(int, int, int);
 extern int usleep(unsigned);
 extern int ioctl(int, unsigned, ...);
@@ -43,8 +47,12 @@ static int fb;
 static const struct gralloc_module *gralloc;
 enum {LEFT=320, TOP=108, RIGHT=WIDTH-LEFT, BOTTOM=HEIGHT-TOP};
 enum { STRIP_TOP=92, STRIP_HEIGHT=HEIGHT-2*STRIP_TOP };
-static struct native_buffer buffer, tile_buffer, strip_buffer;
-static GLuint main_fbo, tile_fbo, strip_fbo;
+// Each pair has an optional second target for overlap with scanout. SCISSOR
+// is a partial update of FULL when a separate tile could not be allocated.
+enum frame { FULL, FULL_ALT, TILE, TILE_ALT, STRIP, STRIP_ALT, SCISSOR };
+static struct native_buffer buffers[SCISSOR];
+static GLuint fbos[SCISSOR];
+static enum frame target_of(enum frame frame) { return frame == SCISSOR ? FULL : frame; }
 enum material { SOLID, GLYPH, TEXTURED, RESTING, MATERIAL_COUNT };
 static GLuint programs[MATERIAL_COUNT];
 enum { BGRA_EXT = 0x80e1 };
@@ -149,17 +157,24 @@ static int context(void) {
     if (!renderer || !strstr(renderer,"PowerVR") || !strstr(renderer,"540")) return 0;
     fdprintf(2, "Diamond GLES2 renderer %s\n",renderer);
     fdprintf(2, "SGX scanout R%u G%u B%u\n",var.red.offset,var.green.offset,var.blue.offset);
-    main_fbo = shared_target(d,&buffer,WIDTH,HEIGHT);
-    if (main_fbo) {
+    fbos[FULL] = shared_target(d,&buffers[FULL],WIDTH,HEIGHT);
+    if (fbos[FULL]) {
         // A small render target avoids resolving and synchronizing a full
         // 1024x600 buffer when only the center of Home changes.
-        tile_fbo = shared_target(d,&tile_buffer,RIGHT-LEFT,BOTTOM-TOP);
-        if (!tile_fbo) glGetError();
-        strip_fbo = shared_target(d,&strip_buffer,WIDTH,STRIP_HEIGHT);
-        if (!strip_fbo) glGetError();
-        glBindFramebuffer(GL_FRAMEBUFFER,main_fbo);
-        fdprintf(2,"SGX mesh buffer %s\n",tile_fbo ? "384x384" : "unavailable");
-        fdprintf(2,"SGX shared RGBA buffer, stride %d\n",buffer.stride);
+        fbos[TILE] = shared_target(d,&buffers[TILE],RIGHT-LEFT,BOTTOM-TOP);
+        if (!fbos[TILE]) glGetError();
+        fbos[STRIP] = shared_target(d,&buffers[STRIP],WIDTH,STRIP_HEIGHT);
+        if (!fbos[STRIP]) glGetError();
+        // Prioritize scrolling on memory-constrained systems. If an allocation
+        // fails, the renderer waits for that buffer's copy before reusing it.
+        for (int i=STRIP;i>=FULL;i-=2) {
+            if (!fbos[i]) continue;
+            fbos[i+1] = shared_target(d,&buffers[i+1],buffers[i].width,buffers[i].height);
+            if (!fbos[i+1]) glGetError();
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER,fbos[FULL]);
+        fdprintf(2,"SGX mesh buffer %s\n",fbos[TILE] ? "384x384" : "unavailable");
+        fdprintf(2,"SGX shared RGBA buffer, stride %d\n",buffers[FULL].stride);
     } else {
         // Keep the original pbuffer available on allocation or import failure.
         glBindFramebuffer(GL_FRAMEBUFFER,0);
@@ -284,17 +299,15 @@ static int setup(int inverted) {
     return glGetError() == GL_NO_ERROR && reply(1);
 }
 
-static int partial, strip;
-static int copy_frame(uint8_t *page) {
-    const int tile = partial && tile_fbo;
-    const struct native_buffer *target = tile ? &tile_buffer : strip ? &strip_buffer : &buffer;
+static int copy_frame(uint8_t *page, enum frame frame) {
+    const int tile = frame == TILE || frame == TILE_ALT;
+    const int partial = tile || frame == SCISSOR;
+    const int strip = frame == STRIP || frame == STRIP_ALT;
+    const struct native_buffer *target = &buffers[target_of(frame)];
     void *src = pixels;
     unsigned stride = WIDTH*4;
     if (gralloc) {
-        // Finish tile rendering before requesting a coherent CPU mapping.
-        glFinish();
-        if (glGetError() != GL_NO_ERROR ||
-            gralloc->lock(gralloc,target->handle,SW_READ_OFTEN,0,0,target->width,target->height,&src)) return 0;
+        if (gralloc->lock(gralloc,target->handle,SW_READ_OFTEN,0,0,target->width,target->height,&src)) return 0;
         stride = target->stride*4;
     } else {
         if (partial) {
@@ -348,9 +361,9 @@ static int refresh_count(uint32_t *count) {
 static void pace(void) {
     static unsigned samples, late, single;
     if (vsync_fd < 0) return;
-    // Cropped targets can follow the panel. Full scenes and pbuffer
-    // readback take two refreshes. Never wait forever in standby.
-    const unsigned target = (partial && tile_fbo) || strip ? 1U : 2U;
+    // A full scene can also follow the panel when rendering and scanout
+    // overlap. Keep the slower cadence for synchronous pbuffer readback.
+    const unsigned target = gralloc ? 1U : 2U;
     for (unsigned attempt=0;attempt<48;attempt++) {
         uint32_t now;
         if (!refresh_count(&now)) break;
@@ -391,8 +404,8 @@ static void presentation_init(void) {
     fdprintf(2,"SGX page flips, refresh counter %s\n",vsync_fd < 0 ? "unavailable" : "enabled");
 }
 
-static int present(void) {
-    if (!copy_frame(mapping+back_y*fix.line_length)) return 0;
+static int present(enum frame frame) {
+    if (!copy_frame(mapping+back_y*fix.line_length,frame)) return 0;
     __sync_synchronize();
     if (flipping) {
         struct fb_var_screeninfo next = var;
@@ -417,6 +430,59 @@ static int present(void) {
            live.xoffset==var.xoffset && live.xres==WIDTH && live.yres==HEIGHT;
 }
 
+// Keep GL on its owning thread. Transfer one finished buffer at a time to
+// the display thread. It alone owns back_y, the refresh counter and page
+// flips until it exits. The dashboard permits two packets in flight, so
+// render N+1 during the copy and refresh wait of N without another queue.
+static long display_thread;
+static int display_fds[2], threaded;
+static int pending = -1;
+
+static void *scanout(void *unused) {
+    (void)unused;
+    uint8_t frame;
+    while (read(display_fds[1],&frame,1) == 1) {
+        uint8_t ok = present(frame);
+        // A static screen may have no next packet to wake the GL thread.
+        // Always acknowledge here, after the page is on screen.
+        if (!reply(ok)) ok = 0;
+        if (write(display_fds[1],&ok,1) != 1 || !ok) break;
+    }
+    close(display_fds[1]);
+    return NULL;
+}
+
+static void start_scanout(void) {
+    if (!gralloc || !flipping || socketpair(1 /* AF_UNIX */,1 /* SOCK_STREAM */,0,display_fds)) return;
+    if (pthread_create(&display_thread,NULL,scanout,NULL)) {
+        close(display_fds[0]);
+        close(display_fds[1]);
+        return;
+    }
+    threaded = 1;
+    fdprintf(2,"SGX asynchronous scanout, paired targets full %u mesh %u swipe %u\n",
+             !!fbos[FULL_ALT],!!fbos[TILE_ALT],!!fbos[STRIP_ALT]);
+}
+
+static int wait_scanout(void) {
+    if (pending < 0) return 1;
+    uint8_t ok;
+    pending = -1;
+    return read(display_fds[0],&ok,1) == 1 && ok;
+}
+
+static int submit(enum frame frame) {
+    if (gralloc) {
+        glFinish();
+        if (glGetError() != GL_NO_ERROR) return 0;
+    }
+    if (!threaded) return present(frame) && reply(1);
+    uint8_t request = frame;
+    if (!wait_scanout() || write(display_fds[0],&request,1) != 1) return 0;
+    pending = target_of(frame);
+    return 1;
+}
+
 static int frames(void) {
     float *v = NULL;
     size_t capacity = 0;
@@ -426,10 +492,10 @@ static int frames(void) {
     while (receive(&header,sizeof(header)) && header) {
         // The dashboard compares both static layers before sending a
         // central crop. Both pages must already have a complete surround.
-        partial = (header & 0x40000000U) != 0;
-        strip = (header & 0x20000000U) != 0;
+        int partial = (header & 0x40000000U) != 0;
+        int strip = (header & 0x20000000U) != 0;
         if ((partial || strip) && (full < 2 || header >> 31 || (partial && strip))) return 1;
-        if (!strip_fbo) strip = 0;  // strip packets also contain the complete scene
+        if (!fbos[STRIP]) strip = 0;  // strip packets also contain the complete scene
         if (!partial && !strip && full < 2) full++;
         uint32_t n = header & 0x1fffffff;
         if (!n || n > MAX_VERTICES || n%3) return 1;
@@ -446,16 +512,17 @@ static int frames(void) {
                 dims[0]>WIDTH || dims[1]>HEIGHT || !receive(pixels,dims[0]*dims[1]*4)) return 1;
             glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,dims[0],dims[1],0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
         }
-        if (strip) {
-            glDisable(GL_SCISSOR_TEST);
-            glBindFramebuffer(GL_FRAMEBUFFER,strip_fbo);
-            glViewport(0,-STRIP_TOP,WIDTH,HEIGHT);
-        } else if (tile_fbo) {
-            glBindFramebuffer(GL_FRAMEBUFFER, partial ? tile_fbo : main_fbo);
-            // Shift the origin without changing the projection or scale.
-            glViewport(partial ? -LEFT : 0,partial ? -TOP : 0,WIDTH,HEIGHT);
-        } else if (partial) glEnable(GL_SCISSOR_TEST);
+        enum frame frame = strip ? STRIP : partial ? (fbos[TILE] ? TILE : SCISSOR) : FULL;
+        if ((int)target_of(frame) == pending) {
+            if (frame != SCISSOR && fbos[frame+1]) ++frame;
+            else if (!wait_scanout()) return 1;
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER,fbos[target_of(frame)]);
+        if (frame == SCISSOR) glEnable(GL_SCISSOR_TEST);
         else glDisable(GL_SCISSOR_TEST);
+        // Shift the origin without changing the projection or scale.
+        glViewport(frame == TILE || frame == TILE_ALT ? -LEFT : 0,
+                   strip ? -STRIP_TOP : frame == TILE || frame == TILE_ALT ? -TOP : 0,WIDTH,HEIGHT);
         glBufferData(GL_ARRAY_BUFFER,bytes,v,GL_STREAM_DRAW);
         glClear(GL_COLOR_BUFFER_BIT);
         // Most pixels are solid gradients or meshes. Don't evaluate the
@@ -479,7 +546,7 @@ static int frames(void) {
             glDrawArrays(GL_TRIANGLES,first,end-first);
             first=end;
         }
-        if (!present() || !reply(1)) return 1;
+        if (!submit(frame)) return 1;
     }
     return 0;
 }
@@ -491,7 +558,13 @@ int main(int argc, char **argv, char **envp) {
     if (!context()) { fdprintf(2,"SGX EGL initialization failed 0x%x\n",eglGetError()); return 1; }
     if (!setup(!strcmp(argv[1],"180"))) { fdprintf(2,"SGX setup failed\n"); return 1; }
     presentation_init();
+    start_scanout();
     int status = frames();
+    if (threaded) {
+        if (!wait_scanout()) status = 1;
+        close(display_fds[0]);
+        if (pthread_join(display_thread,NULL)) return 1;
+    }
     if (flipping && ioctl(fb,FBIOPAN_DISPLAY,&var)) {
         fdprintf(2,"SGX could not restore the dashboard page\n");
         return 1;
