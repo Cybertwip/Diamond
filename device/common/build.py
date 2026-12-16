@@ -856,6 +856,8 @@ keep=$2
 target=$3
 shift 3
 cd "$workspace"
+# Never clear a linked directory outside the managed workspace.
+test "$(pwd -P)" = "$workspace"
 clean() {
     rm -rf --one-file-system -- Diamond inputs export
 }

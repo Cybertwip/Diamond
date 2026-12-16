@@ -97,6 +97,13 @@ class WorkerTests(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_linked_workspace_is_not_cleared(self):
+        self.work.rmdir()
+        self.work.symlink_to(self.cache, target_is_directory=True)
+        (self.cache / "export").mkdir()
+        self.assertNotEqual(self.transaction("true").returncode, 0)
+        self.assertTrue((self.cache / "export").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

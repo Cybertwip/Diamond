@@ -14,6 +14,14 @@ Board targets publish firmware to `build/package/arm/<board>/` without building,
 reading or replacing `build/package/arm/apps.img`. Run `make apps -j16` separately
 to publish that image without rebuilding any board.
 
+Multipass reuses `~/diamond-work/workspaces/<architecture>/<target>/` for each
+build. Builds for the same target and architecture wait for the same lock.
+Sources and exports stream through this directory and are cleared on exit.
+Set `DIAMOND_KEEP_VM_RUN=1` to keep them for inspection until the next build
+in that directory. Board outputs, compiler caches and the shared apps bundle
+live separately. Android reuses one native build tree and clears incompatible
+output when the source or compiler recipe changes.
+
 The standard Joinet J13 boot discovers a versioned ARM32 apps image on internal
 storage. J36 also discovers a compatible apps volume independently. The Pixi
 requires `WITH_APPS=1` to mount apps. On the Pixi and J13, this option builds
