@@ -161,9 +161,25 @@ def bootstrap_spec(packages, keyring, refresh):
             "refresh": refresh, "worker_machine": platform.machine()}
 
 
-def toolchain_paths(work, spec, source):
+def toolchain_paths(work, spec):
     name = "armhf-" + identity(spec)
-    return work / "toolchains" / name, work / "builds" / name / source
+    return work / "toolchains" / name, work / "builds" / "current"
+
+
+def prepare_workspace(workspace, spec, source):
+    """Under .build.lock, resume only the exact source and compiler inputs."""
+    inputs = identity({"toolchain": spec, "source": source})
+    marker = workspace / ".diamond-build-inputs"
+    if workspace.is_symlink() or marker.is_symlink():
+        raise RuntimeError(f"Unexpected Android workspace link: {workspace}")
+    if marker.is_file() and marker.read_text().strip() == inputs:
+        return
+    # Includes generated sources, configured Ninja rules and any incomplete
+    # install. Never overlay them on another revision's source tree.
+    if workspace.exists():
+        shutil.rmtree(workspace)
+    workspace.mkdir(parents=True)
+    write_marker(marker, inputs + "\n")
 
 
 def native_packages():
@@ -212,7 +228,14 @@ def bootstrap_chroot(root, spec, keyring, archives, sudo):
         print(f"Reusing Debian ARMhf toolchain: {root}", flush=True)
         return
     root.parent.mkdir(parents=True, exist_ok=True)
-    temporary = Path(tempfile.mkdtemp(prefix=".bootstrap-", dir=root.parent))
+    # The enclosing Android build lock also serializes compiler setup.
+    # Reclaim a partial install left by a killed worker on its next attempt.
+    temporary = root.parent / ".bootstrap-pending"
+    if temporary.is_symlink():
+        raise RuntimeError(f"Unexpected bootstrap link: {temporary}")
+    if temporary.exists():
+        run([*sudo, "rm", "-rf", "--one-file-system", "--", temporary])
+    temporary.mkdir(mode=0o700)
     # Cache .debs by the Debian archive's own filename. mmdebstrap still resolves
     # and authenticates against its signed index; the cache supplies bytes only.
     # Copy rather than bind so APT cleanup cannot delete the shared originals.
@@ -223,9 +246,8 @@ def bootstrap_chroot(root, spec, keyring, archives, sudo):
                'dst=' + pool + '/"${f##*/}"; [ ! -e "$dst" ] || continue; '
                'cp --reflink=auto -- "$f" "$dst.pending"; chmod 0644 "$dst.pending"; mv -f -- "$dst.pending" "$dst"; done')
     try:
-        # mkdtemp defaults to 0700. In root mode that prevents APT's _apt
-        # worker from traversing to archives/partial before the archive download.
-        # Allow traversal without allowing a listing or writes to this directory.
+        # Allow _apt to traverse to archives/partial without allowing a
+        # listing or writes to this directory.
         temporary.chmod(0o711)
         with lock(archives.parent / ".download.lock"):
             archives.mkdir(parents=True, exist_ok=True)
@@ -242,7 +264,10 @@ def bootstrap_chroot(root, spec, keyring, archives, sudo):
                     raise RuntimeError("The Debian bootstrap keyring changed")
                 sandbox_keyring.chmod(0o644)
                 Path(key_dir).chmod(0o711)
-                run([*sudo, "mmdebstrap", "--mode=root", "--architectures=armhf",
+                # A killed bootstrap must not leave proc, sys or dev mounts
+                # attached to the VM's filesystem.
+                run([*sudo, "unshare", "--mount", "--propagation", "private",
+                     "mmdebstrap", "--mode=root", "--architectures=armhf",
                      "--variant=" + spec["variant"], "--include=" + ",".join(spec["packages"]),
                      "--skip=essential/unlink", "--setup-hook=set -eu; " + setup,
                      # Save downloaded archives before emulated package installation.
@@ -296,7 +321,8 @@ def compile_runtime(work, jobs):
     keyring, _ = authenticated_debian().archive_keyring()
     requested = bootstrap_spec(native_packages(), keyring, os.environ.get("DIAMOND_RUNTIME_REFRESH", "default"))
     spec = reusable_spec(work, requested)
-    root, workspace = toolchain_paths(work, spec, source_key)
+    root, workspace = toolchain_paths(work, spec)
+    prepare_workspace(workspace, spec, source_key)
     print(f"Android source workspace {source_key[:12]}: " +
           ("resuming" if (workspace / "src").is_dir() else "new source inputs"), flush=True)
     prefix = workspace / "output/opt/diamond-apk"

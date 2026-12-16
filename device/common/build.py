@@ -839,32 +839,39 @@ def vm_worker_command(args, remote, loader_id=None):
     return command
 
 
-# The worker holds an exclusive lock on its own session directory. If the
-# host loses its connection, cleanup must not remove sources from a worker
-# that is still running. A directory lock leaves no extra persistent files.
-VM_CLEANUP_SCRIPT = """\
+def vm_workspace(target, architecture):
+    # Only managed names can reach the cleanup command below.
+    if target not in (*BOARDS, "apps", "joinet-j13", "kernel-refresh"):
+        raise ValueError("Unknown Multipass build target")
+    return f"{VM_ROOT}/workspaces/{kernel_architecture(architecture)}/{target}"
+
+
+# One flock spans extraction, compilation and export, including for callers
+# from different checkouts. Keep the locked directory itself across builds.
+# A hard stop can skip EXIT, so also clear stale files on the next entry.
+VM_WORKER_SCRIPT = r"""
 set -eu
-if [ -d "$1" ]; then
-    flock --nonblock --exclusive "$1" rm -rf -- "$1" "$2"
+workspace=$1
+keep=$2
+target=$3
+shift 3
+cd "$workspace"
+clean() {
+    rm -rf --one-file-system -- Diamond inputs export
+}
+clean
+if [ "$keep" = 1 ]; then
+    echo "Keeping workspace until the next build: $workspace" >&2
 else
-    rm -f -- "$2"
+    trap clean EXIT
+fi
+tar -xzf -
+# Stdout is exclusively the binary result stream.
+"$@" </dev/null >&2
+if [ "$target" != kernel-refresh ]; then
+    tar -czf - -C export .
 fi
 """
-
-
-def cleanup_vm_run(vm, token):
-    if not re.fullmatch(r"[0-9a-f]{32}", token):
-        raise ValueError("invalid VM session token")
-    remote = VM_ROOT + "/runs/" + token
-    remote_input = "/tmp/diamond-" + token + "-input.tar.gz"
-    try:
-        run(["multipass", "exec", vm, "--", "sh", "-c", VM_CLEANUP_SCRIPT,
-             "diamond-session-cleanup", remote, remote_input], timeout=30)
-    except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
-        # Never replace the original compile/transfer failure, or discard a
-        # successfully verified host package, because remote cleanup failed.
-        print(f"WARNING: VM session {token} cleanup deferred (worker may still be active): {exc}. "
-              "Remove the abandoned session after all builds have stopped.", file=sys.stderr, flush=True)
 
 
 def mac_build(args, destination, loader_id=None):
@@ -876,76 +883,62 @@ def mac_build(args, destination, loader_id=None):
     # failure is not evidence that a VM is missing, and never triggers launch.
     with kernel_source._lock(args.work_root / "multipass-lifecycle.lock"):
         multipass_host.ensure_vm(args.vm, args.jobs)
-    token = uuid.uuid4().hex
-    remote = VM_ROOT + "/runs/" + token
-    remote_input = "/tmp/diamond-" + token + "-input.tar.gz"
-    try:
-        with tempfile.TemporaryDirectory(prefix="vm-transfer-", dir=args.stage) as temporary:
-            local = Path(temporary)
-            clients = vm_clients(args)
-            go = getattr(args, "go", "go")
-            if "DIAMOND_VAULT_CLIENT" in clients:
-                run([sys.executable, REPO / "apps/vault/build.py", local / "diamond-vault", go, str(args.architecture)])
-            if "DIAMOND_OTA_CLIENT" in clients:
-                run([go, "build", "-buildvcs=false", "-trimpath",
-                     "-ldflags=-s -w", "-o", local / "diamond-ota", "."], cwd=REPO / "device/common/ota-client",
-                    env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0"})
-                run([go, "build", "-buildvcs=false", "-trimpath",
-                     "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo",
-                    env={**os.environ, "GOOS": "linux", "GOARCH": "arm64" if args.architecture == 64 else "arm",
-                         "GOARM": "7", "CGO_ENABLED": "0"})
-            source_archive(local / "input.tar.gz", args, local)
-            run(["multipass", "transfer", local / "input.tar.gz", args.vm + ":" + remote_input])
-            run(["multipass", "exec", args.vm, "--", "mkdir", "-p", remote])
-            run(["multipass", "exec", args.vm, "--", "flock", "--exclusive", "--no-fork", remote,
-                 "tar", "-xzf", remote_input, "-C", remote])
-            run(["multipass", "exec", args.vm, "--", "rm", "-f", "--", remote_input])
-            arm64 = args.target in ("alcatel-pixi7", "apps") and args.architecture == 64
-            marker = VM_DEPENDENCIES_MARKER + ("-arm64" if arm64 else "")
-            packages = VM_DEPENDENCIES + (VM_ARM64_DEPENDENCIES if arm64 else ())
-            dependencies = subprocess.run(["multipass", "exec", args.vm, "--", "sh", "-c",
-                                           'test -f "$1" && command -v veritysetup >/dev/null '
-                                           '&& command -v mkfs.fat >/dev/null && command -v mmd >/dev/null',
-                                           "diamond-dependencies", marker],
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if dependencies.returncode:
-                run(["multipass", "exec", args.vm, "--", "sudo", "apt-get", "update"])
-                run(["multipass", "exec", args.vm, "--", "sudo", "env", "DEBIAN_FRONTEND=noninteractive",
-                     "apt-get", "install", "-y", *packages])
-                run(["multipass", "exec", args.vm, "--", "touch", marker, *([VM_DEPENDENCIES_MARKER] if arm64 else [])])
-            worker = vm_worker_command(args, remote, loader_id)
-            run([*worker[:4], "flock", "--exclusive", "--no-fork", remote, *worker[4:]])
-            if args.target == "kernel-refresh":
-                return
-            # Keep the archive on the host only. The session lock covers the
-            # entire transfer, and extraction starts only after tar succeeds.
-            with (local / "output.tar.gz").open("wb") as output:
-                run(["multipass", "exec", args.vm, "--", "flock", "--exclusive", "--no-fork", remote,
-                     "tar", "-czf", "-", "-C", remote + "/export", "."],
-                    stdin=subprocess.DEVNULL, stdout=output)
-            imported = local / "package"
-            imported.mkdir()
-            safe_extract(local / "output.tar.gz", imported)
-            verify_checksums(imported)
-            if args.target in ("apps", "joinet-j13"):
-                shutil.copytree(imported, destination, dirs_exist_ok=True)
-                return
-            report = json.loads((imported / "kernel-source.json").read_text())
-            validate_source_receipt(args, report)
-            if args.target == "alcatel-pixi7":
-                validate_alcatel_package(args, imported, report)
-            if args.target == "j36-ultra" and not args.kernel_only:
-                j36_package(args, imported, destination)
-                shutil.copy2(imported / update_package.VERSION_FILE, destination)
-                attach_source_receipt(destination, report, args)
-            else:
-                shutil.copytree(imported, destination, dirs_exist_ok=True)
-
-    finally:
-        if os.environ.get("DIAMOND_KEEP_VM_RUN") == "1":
-            print(f"Retaining VM session for debugging: {remote}", flush=True)
+    remote = vm_workspace(args.target, args.architecture)
+    with tempfile.TemporaryDirectory(prefix="vm-transfer-", dir=args.stage) as temporary:
+        local = Path(temporary)
+        clients = vm_clients(args)
+        go = getattr(args, "go", "go")
+        if "DIAMOND_VAULT_CLIENT" in clients:
+            run([sys.executable, REPO / "apps/vault/build.py", local / "diamond-vault", go, str(args.architecture)])
+        if "DIAMOND_OTA_CLIENT" in clients:
+            run([go, "build", "-buildvcs=false", "-trimpath",
+                 "-ldflags=-s -w", "-o", local / "diamond-ota", "."], cwd=REPO / "device/common/ota-client",
+                env={**os.environ, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7", "CGO_ENABLED": "0"})
+            run([go, "build", "-buildvcs=false", "-trimpath",
+                 "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo",
+                env={**os.environ, "GOOS": "linux", "GOARCH": "arm64" if args.architecture == 64 else "arm",
+                     "GOARM": "7", "CGO_ENABLED": "0"})
+        source_archive(local / "input.tar.gz", args, local)
+        run(["multipass", "exec", args.vm, "--", "mkdir", "-p", remote])
+        arm64 = args.target in ("alcatel-pixi7", "apps") and args.architecture == 64
+        marker = VM_DEPENDENCIES_MARKER + ("-arm64" if arm64 else "")
+        packages = VM_DEPENDENCIES + (VM_ARM64_DEPENDENCIES if arm64 else ())
+        dependencies = subprocess.run(["multipass", "exec", args.vm, "--", "sh", "-c",
+                                       'test -f "$1" && command -v veritysetup >/dev/null '
+                                       '&& command -v mkfs.fat >/dev/null && command -v mmd >/dev/null',
+                                       "diamond-dependencies", marker],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if dependencies.returncode:
+            run(["multipass", "exec", args.vm, "--", "sudo", "apt-get", "update"])
+            run(["multipass", "exec", args.vm, "--", "sudo", "env", "DEBIAN_FRONTEND=noninteractive",
+                 "apt-get", "install", "-y", *packages])
+            run(["multipass", "exec", args.vm, "--", "touch", marker, *([VM_DEPENDENCIES_MARKER] if arm64 else [])])
+        worker = vm_worker_command(args, remote, loader_id)
+        keep = "1" if os.environ.get("DIAMOND_KEEP_VM_RUN") == "1" else "0"
+        with (local / "input.tar.gz").open("rb") as source, (local / "output.tar.gz").open("wb") as output:
+            run([*worker[:4], "flock", "--exclusive", "--no-fork", remote,
+                 "sh", "-c", VM_WORKER_SCRIPT, "diamond-worker", remote, keep, args.target, *worker[4:]],
+                stdin=source, stdout=output)
+        if args.target == "kernel-refresh":
+            return
+        imported = local / "package"
+        imported.mkdir()
+        safe_extract(local / "output.tar.gz", imported)
+        verify_checksums(imported)
+        if args.target in ("apps", "joinet-j13"):
+            shutil.copytree(imported, destination, dirs_exist_ok=True)
+            return
+        report = json.loads((imported / "kernel-source.json").read_text())
+        validate_source_receipt(args, report)
+        if args.target == "alcatel-pixi7":
+            validate_alcatel_package(args, imported, report)
+        if args.target == "j36-ultra" and not args.kernel_only:
+            j36_package(args, imported, destination)
+            shutil.copy2(imported / update_package.VERSION_FILE, destination)
+            attach_source_receipt(destination, report, args)
         else:
-            cleanup_vm_run(args.vm, token)
+            shutil.copytree(imported, destination, dirs_exist_ok=True)
+
 
 
 def main(argv=None):
