@@ -125,6 +125,19 @@ int main(int argc, char **argv) {
             bridge.transfer_header(ch, b"OK")
             self.assertTrue(any(p.is_dir() for p in self.app_dir.iterdir()))
 
+    def test_local_revoke_takes_effect_on_the_connected_host(self):
+        self.ready.touch()
+        port = self.open(True)
+        with bridge.connection(port) as ch:
+            self.assertEqual(self.prove(ch), "unpaired")
+            self.assertEqual(self.consent_direct(ch, True), "paired")
+            record, = self.trusted.iterdir()
+            record.unlink()
+            bridge.write_all(ch, b"MIXDBG/2 BEGIN example\n")
+            with self.assertRaisesRegex(bridge.CommandError, "Pair"):
+                bridge.transfer_header(ch, b"OK")
+            self.assertFalse(any(self.app_dir.iterdir()))
+
     def test_no_storage_remains_diagnostics_only_even_after_temporary_consent(self):
         port = self.open(False)
         with bridge.connection(port) as ch:

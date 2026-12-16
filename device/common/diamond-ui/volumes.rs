@@ -9,7 +9,11 @@ use std::{
 };
 
 const EXPORTED: &str = "/run/diamond-sd-browsing";
-const IMAGE: &str = "/storage/.diamond-card/storage/share.img";
+const IMAGE: &str = if super::ACTIONS_USB {
+    "/run/diamond-sd-image"
+} else {
+    "/storage/.diamond-card/storage/share.img"
+};
 
 pub(super) fn exported_entries(dir: &Path, hidden: bool) -> std::io::Result<Vec<(PathBuf, bool)>> {
     if !Path::new(EXPORTED).is_file() {

@@ -8,7 +8,10 @@ needed). Check the computer key shown on its terminal before tapping **Trust**.
 The tablet accepts only paired status/diagnostics and scoped file and app
 operations, not a shell or arbitrary host command. Explicitly select
 **Exit Debug** under USB Mode or unplug the cable to end the USB session.
-USB Debug is not remembered after disconnect or reboot.
+The USB mode resets after disconnect or reboot. Approved computers remain
+paired when internal storage is available. To clear the list, select
+**Settings → Restore / Recovery → Revoke all debug pairings** and confirm.
+The connected computer also needs approval again.
 
 ## Transferring files in PC Mode
 
@@ -19,12 +22,13 @@ The tablet leaves other files on the card in place. It does not copy them
 into the public disk or reformat the card. A native FAT or exFAT card is
 shared directly, including all files on the selected volume.
 
-Close open and parked apps and exit USB Debug. Select **Settings → USB Mode
+Close apps using local SD files or profiles and exit USB Debug. Select **Settings → USB Mode
 → PC Mode** and tap PC Mode again to confirm. On macOS, open **DIAMOND**
 in Finder. If macOS says the disk is unreadable, choose **Eject** and
 leave the card unmodified. While the computer owns the disk, **Storage**
 can browse the FAT32 image read-only. Changes may appear after the host
-flushes the transfer. Eject before launching apps or playing media.
+flushes the transfer. Apps using device storage can keep running.
+Eject before playing SD media or launching an app that requires an SD profile.
 
 Copy files to the card. Create any missing folders. Keep each Windows app
 with its companion files. For example, the card could contain

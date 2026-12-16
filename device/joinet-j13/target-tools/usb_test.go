@@ -199,6 +199,15 @@ func TestUSBSessionSoftwareSwitch(t *testing.T) {
 	if nowDisk, e := os.Stat(g.disk); e != nil || !os.SameFile(disk, nowDisk) || g.lun == "" || token != s.token {
 		t.Fatal("slow host or bus reset tore down PC mode")
 	}
+	if err := g.write(g.lun+"file", ""); err != nil {
+		t.Fatal(err)
+	}
+	step("CONFIGURED", "", "standard", time.Second)
+	if s.token == token || g.disk != "" {
+		t.Fatal("host eject did not end sharing")
+	}
+	step("CONFIGURED", token+" pc", "standard", time.Second)
+	token = s.token
 	step("DISCONNECTED", token+" charge", "charge", time.Second)
 	step("DISCONNECTED", token+" pc", "pc", time.Second)
 	step("DISCONNECTED", token+" standard", "standard", time.Second)

@@ -56,17 +56,21 @@ func (l *sdLibrary) stop() error {
 }
 
 func (l *sdLibrary) start(card sdCard, write bool) (sdCard, error) {
-	if err := cleanCard(card.path); err != nil {
-		return sdCard{}, err
-	}
+	// fuse2fs opens the block device exclusively, including in read-only
+	// mode. A second raw mount from an app would conflict with that lease.
 	if l.done != nil || l.mounted() || card != l.detect() {
 		return sdCard{}, errors.New("SD slot changed or busy")
+	}
+	if err := cleanCard(card.path); err != nil {
+		return sdCard{}, err
 	}
 	opts := "nodev,nosuid,noexec,noatime"
 	if !write {
 		opts += ",ro,norecovery"
 	}
-	cmd := exec.Command(l.tools+"/ld-linux-armhf.so.3", "--library-path", l.tools, l.tools+"/fuse2fs", "-f", "-o", opts, card.path, l.root)
+	// Use a single FUSE worker. The multithreaded shutdown path depends
+	// on libgcc's pthread cancellation runtime, absent from the ramdisk.
+	cmd := exec.Command(l.tools+"/ld-linux-armhf.so.3", "--library-path", l.tools, l.tools+"/fuse2fs", "-f", "-s", "-o", opts, card.path, l.root)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
 		return sdCard{}, err
@@ -104,6 +108,7 @@ func (l *sdLibrary) start(card sdCard, write bool) (sdCard, error) {
 func (l *sdLibrary) unavailable(err error) {
 	l.image = sdCard{}
 	os.Remove(l.run + "browsing")
+	os.Remove(l.run + "image")
 	if err == nil {
 		os.Remove(l.run + "library-error")
 		publishRadio(l.run+"status", "no card\n")
@@ -141,6 +146,10 @@ func (l *sdLibrary) probe() sdCard {
 	l.physical = card
 	if card.path != "" {
 		image, err := l.start(card, false)
+		if err == nil {
+			// Dashboard runs in init's namespace. Publish only this fixed image.
+			err = os.Symlink(fmt.Sprintf("/proc/%d/root%s", os.Getpid(), image.path), l.run+"image")
+		}
 		if err == nil {
 			err = publishRadio(l.run+"browsing", fmt.Sprintln(time.Now().UnixNano()))
 		}

@@ -53,11 +53,6 @@ if [ -f /etc/j13-modules ]; then
         done
     ) > /run/diagnostics/audio.log 2>&1 &
 fi
-if [ -f /etc/j13-usb-modules ]; then
-    # The supervisor owns the UDC and loads only the requested function.
-    # A missing serial interface must never prevent local mode selection.
-    /sbin/diamond-target watch-usb > /run/diagnostics/usb.log 2>&1 &
-fi
 echo ram > /run/diamond-storage-kind
 # Do not let the apps image enroll a temporary PIN if internal storage fails.
 echo unavailable > /run/diamond-preferences-ready
@@ -129,6 +124,11 @@ if [ -f /etc/j13-storage-modules ] && prepare_storage; then
     fi
 elif [ -x /sbin/diamond-app ]; then
     echo failed > /run/diamond-apps-state
+fi
+if [ -f /etc/j13-usb-modules ]; then
+    # Inherit private settings, then isolate the SD mount so app namespaces
+    # cannot retain it when PC Mode changes or the card is ejected.
+    /bin/busybox unshare -m /sbin/diamond-target watch-usb > /run/diagnostics/usb.log 2>&1 &
 fi
 /sbin/diamond-target watch-radio &
 if [ -x /opt/diamond/bin/wpa_supplicant ]; then

@@ -336,6 +336,7 @@ static bool storage_ready(const char *path, uid_t owner) {
            (length == 5 && !memcmp(state, "emmc\n", 5));
 }
 static const char *neogeo_game;
+static bool card_access;
 static bool neogeo_sd_ready;
 static bool books_app(void) { return !strcmp(app_id,"books"); }
 static bool neogeo_app(void) { return !strcmp(app_id,"neogeo"); }
@@ -532,12 +533,11 @@ static int shared_runtime(bool service) {
     if (!service) {
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false)) return -1;
         if ((android || windows) && new_directory(RUNTIME "/tmp/SD", 0755, 0)) return -1;
-        if ((android || windows || books_app()) && bind_public_library(android,windows)) return -1;
+        if (card_access && (android || windows || books_app()) && bind_public_library(android,windows)) return -1;
     }
-    // A long-running service namespace must not keep the card mounted after
-    // the volume manager has unmounted it for PC mode.
-    if (service && umount2("/storage/SD", MNT_DETACH) && errno!=EINVAL && errno!=ENOENT) return -1;
-    if (service && umount2("/storage/.diamond-card", MNT_DETACH) && errno!=EINVAL && errno!=ENOENT) return -1;
+    // Do not pin an SD mount in a service or device-only app namespace.
+    if ((service || !card_access) && umount2("/storage/SD", MNT_DETACH) && errno!=EINVAL && errno!=ENOENT) return -1;
+    if ((service || !card_access) && umount2("/storage/.diamond-card", MNT_DETACH) && errno!=EINVAL && errno!=ENOENT) return -1;
     if (((service || (!debug_id && !camera_app() && !neogeo_app() && !books_app())) && (bind_mount("/run",RUNTIME "/run",false) || bind_mount("/sys",RUNTIME "/sys",true))) ||
         mount("proc", RUNTIME "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) return -1;
     if (service) {
@@ -562,18 +562,18 @@ static int shared_runtime(bool service) {
 #endif
         if (debug_id&&debug_mount()) return -1;
         if (books_app()) {
-            books_card(RUNTIME "/tmp/books-sd", RUNTIME "/tmp/diamond-sd-mount");
+            if (card_access) books_card(RUNTIME "/tmp/books-sd", RUNTIME "/tmp/diamond-sd-mount");
             books_volume("/run/diamond-data/media", RUNTIME "/tmp/books-device", false, true);
             books_volume("/run/diamond-data/apps", RUNTIME "/tmp/books-state", true, true);
         }
         if (neogeo_app()) {
-            neogeo_sd_ready = !diamond_bind_sd_environment(RUNTIME "/tmp/diamond-neogeo",
+            neogeo_sd_ready = card_access && !diamond_bind_sd_environment(RUNTIME "/tmp/diamond-neogeo",
                 RUNTIME "/tmp/diamond-sd-mount", APP_UID, "NeoGeo");
             if (neogeo_game && !neogeo_sd_ready) { guest_storage_failed=true; return -1; }
         }
         if (camera_app()) {
             (void)diamond_camera_nodes(RUNTIME,APP_UID);
-            camera_sd_ready=diamond_camera_sd(RUNTIME,APP_UID);
+            camera_sd_ready=card_access && diamond_camera_sd(RUNTIME,APP_UID);
         }
         if (android) {
             const struct diamond_sd_profile profile = {RUNTIME "/tmp/diamond-android", ".diamond-android"};
@@ -1228,7 +1228,7 @@ int main(int argc, char **argv) {
         debug_id=argv[2]; app_id="usb-debug"; debug_args=argv+6;
     } else {
         if (strcmp(argv[1], "launch") || !supported_app(argv[2])) return 2;
-        if ((!strcmp(argv[2], "phone") || !strcmp(argv[2], "alice")) &&
+        if (!plan && (!strcmp(argv[2], "phone") || !strcmp(argv[2], "alice")) &&
             access("/run/diamond-modem-present", F_OK) != 0) {
             fprintf(stderr, "diamond-app: this application requires a cellular modem\n");
             return 2;
@@ -1259,11 +1259,18 @@ int main(int argc, char **argv) {
         fprintf(stderr, "diamond-app: application storage is not prepared or shutdown is in progress; inspect /run/diagnostics/storage.log\n");
         return 1;
     }
-    if (hold_card()<0) {
-        fprintf(stderr,"diamond-app: eject DIAMOND and leave PC mode before launching apps.\n");
+    if (debug_id && debug_prepare()) {perror("Open installed USB Debug application");return 1;}
+    // Only private SD profiles and selected SD files require a local mount.
+    // Books, Camera and the game menu can run with just device storage.
+    bool needs_card = neogeo_game || !strcmp(app_id,"android") || !strcmp(app_id,"box86") ||
+        (file && !strncmp(file, SD_PREFIX, sizeof(SD_PREFIX)-1)) ||
+        (debug_id && (debug_kind==DEBUG_APP_APK || debug_kind==DEBUG_APP_WINDOWS));
+    if (needs_card || books_app() || camera_app() || neogeo_app())
+        card_access = hold_card() >= 0;
+    if (needs_card && !card_access) {
+        fprintf(stderr,"diamond-app: eject DIAMOND before opening files or profiles on the SD card.\n");
         return 1;
     }
-    if (debug_id && debug_prepare()) {perror("Open installed USB Debug application");return 1;}
     if (file && select_file(file, !strcmp(app_id, "games"))) { perror("Open selected application file"); return 1; }
     outer_pid = getpid();
     if (setpgid(0, 0) && getpgrp() != outer_pid) { perror("Own application group"); return 1; }

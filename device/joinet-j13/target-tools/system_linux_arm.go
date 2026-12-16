@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"math"
+	"os"
 	"syscall"
 	"unsafe"
 )
@@ -40,7 +41,9 @@ func powerAction(action string) error {
 	}
 	// A host may still have buffered writes. Let the USB worker close
 	// the writable outer filesystem after eject before shutting down.
-	if field(usbRun+"mode-state") == "pc" || field(usbRun+"switching") != "" || field("/run/diamond-sd-switching") != "" {
+	_, usbSwitch := os.Stat(usbRun + "switching")
+	_, sdSwitch := os.Stat("/run/diamond-sd-switching")
+	if field(usbRun+"mode-state") == "pc" || usbSwitch == nil || sdSwitch == nil {
 		return errors.New("eject DIAMOND and leave PC Mode before shutdown")
 	}
 	syscall.Sync()

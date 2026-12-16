@@ -35,7 +35,7 @@ class StartupOwnership(unittest.TestCase):
         self.assertLess(failure.index('drop(channel)'),failure.index('child.try_wait()'))
         self.assertLess(failure.index('child.wait()'),failure.index('return Err(error)'))
         self.assertNotIn('thread::spawn',failure)
-        fallback=UI.split('Ok(Err(error))=>{\n                    eprintln!("Diamond dashboard:',1)[1].split('Err(mpsc::TryRecvError::Empty)',1)[0]
+        fallback=UI.split('Ok(Err(error))=>{',1)[1].split('Err(mpsc::TryRecvError::Empty)',1)[0]
         self.assertEqual(fallback.count('framebuffer.invalidate()'),2)
         self.assertEqual(fallback.count('frame_clock.invalidate()'),2)
 

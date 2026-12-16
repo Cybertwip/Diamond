@@ -1,7 +1,7 @@
 # Joinet J13 ARMv7 development firmware
 
 The identified J13 reports `gs702c`, ARMv7, VFPv4 and a 32-bit Android ABI.
-Diamond reuses the Pixi 7 touch dashboard and packages the J13's own Linux
+Diamond uses the [shared touch dashboard](../common/diamond-ui) and the J13's own Linux
 3.4.0+ kernel and driver modules. The build rejects
 `ARCHITECTURE=64`. The captured kernel uses a legacy board configuration
 and has no appended DTB.
@@ -31,7 +31,12 @@ Keep personal captures and raw backups local.
 
 Build with Python 3.10+, Pillow, Go and GNU Make. The full app runtime uses
 the same Linux worker or macOS Multipass VM as the Pixi 7. The first build
-downloads uncached tools and packages.
+downloads uncached tools and packages. The SD service uses the ARMhf
+loader, `fuse2fs` and libraries pinned by SHA-256 in
+[`card_runtime.py`](card_runtime.py). The build uses `ar` and Python's
+XZ support to extract them from the Debian packages in
+`build/stage/joinet-j13/card-debs/`. The boot image includes the runtime
+and its copyright files, so Storage works without the apps image.
 
 For the PowerVR dashboard, put Clang with ARM support and `ld.lld` on
 `PATH`. Run `J13_PVR=1 make joinet-j13 -j16` to require the SGX540 worker.
@@ -266,13 +271,21 @@ Vault and Gamepad can start even when that serial interface is unavailable.
 
 * **USB Debug** enables the paired serial diagnostics service. Leave the
   dashboard idle and confirm the matching host name and fingerprint on
-  the tablet. The pairing lasts until reboot or explicit unpairing. The
-  J13 bridge supports diagnostics only.
-* **PC Mode** appears only for an unmounted SD card in the external
-  `asoc-mmc0.0` slot. Tap twice to share the entire card read-only.
-  The supervisor checks the card identity again before enabling USB.
-  Removing or replacing the card ends sharing and invalidates the old
-  choice. Internal storage and the apps image are never shared.
+  the tablet. Approved computers are stored in the private settings
+  directory on internal storage. If that storage is unavailable, approval
+  lasts for the current boot. Open **Settings → Restore / Recovery →
+  Revoke all debug pairings** and confirm to require fresh approval from
+  every computer, including the one connected now. The J13 bridge supports
+  diagnostics only.
+* **PC Mode** appears when the external `asoc-mmc0.0` slot contains a
+  clean ext4 Diamond SD card with a valid public FAT32 `storage/share.img`.
+  In Standard and Charge Only, open **Storage → DIAMOND** to browse it.
+  Tap **PC Mode** twice to allow the computer to read and write that volume.
+  Existing volume labels, including VIRTUA, are preserved. Internal storage,
+  the outer ext4 filesystem and private profiles stay off USB.
+  Removing or replacing the card invalidates the previous confirmation.
+  Eject the volume on the computer before switching modes, powering off
+  or removing the card. Host ejection automatically ends sharing.
 * **Charge Only** disables the USB gadget. Use Settings → USB → Exit Charge
   Mode to restore host detection.
 * **Gamepad** uses the touchscreen as an input-only USB HID controller.
@@ -317,6 +330,24 @@ available. Each module stays unloaded until selected. The ABI was derived
 from the captured binaries because the matching kernel sources are absent.
 The simulated controller tests cannot verify physical USB enumeration or
 the kernel ABI. Use test hardware and keep a recovery path.
+
+### SD storage on the stock kernel
+
+The stock kernel cannot mount ext4 cards with the metadata checksum seed
+feature. A single `fuse2fs` worker holds the card exclusively in its own
+mount namespace. It starts read-only without journal replay. A confirmed
+PC session reopens the outer volume for writing and binds only the public
+image to the first mass-storage slot. The second slot must be empty.
+The helper cannot journal writes, so always eject cleanly. The service
+never formats, repairs or creates a share on the card.
+
+Only the host mounts FAT32. Diamond's read-only FAT reader opens the image
+for each directory scan. Host changes appear after the computer flushes
+them. You can browse the public files and use device apps during a transfer.
+The J13 image view supports browsing only. It does not provide a local
+writable mount for apps that need private SD profiles.
+
+### Live checks
 
 After choosing USB Debug, run the host checks from the project root.
 

@@ -3907,6 +3907,45 @@ mod retained_app_regression {
     }
 
     #[test]
+    fn pc_mode_keeps_device_apps_and_storage_available() {
+        let mut app=App::new(true,Rotation::R90);
+        let (tx,_rx)=mpsc::channel();
+        app.usb.mode="pc".into();
+        app.open_files(FileKind::Storage);
+        assert_eq!(app.page,Page::Files(FileKind::Storage));
+        app.launch("xbox",None,1024,600);
+        assert_eq!(app.page,Page::Application("xbox"));
+        dispatch(&mut app,Action::Home,1024,600,&tx).unwrap();
+        app.open_files(FileKind::Storage);
+        assert!(app.parked_app.is_some());
+        app.launch("xbox",None,1024,600);
+        assert_eq!(app.page,Page::Application("xbox"));
+        assert_eq!(app.usb.mode,"pc");
+    }
+
+    #[test]
+    fn revoke_debug_requires_confirmation_and_defaults_to_cancel() {
+        if BOARD.recovery==Recovery::Unavailable {return;}
+        let mut app=App::new(true,Rotation::R90);
+        let (tx,rx)=mpsc::channel();
+        let select=|app:&mut App, action|dispatch(app,action,1024,600,&tx).unwrap();
+        select(&mut app,Action::Defaults);
+        select(&mut app,Action::Navigate(1));
+        select(&mut app,Action::Open);
+        assert_eq!(app.page,Page::RevokeDebug);
+        select(&mut app,Action::Open);
+        assert_eq!(app.page,Page::Defaults);
+        select(&mut app,Action::ConfirmRevoke);
+        assert!(rx.try_recv().is_err());
+        select(&mut app,Action::RevokeDebug);
+        app.preview=false;
+        select(&mut app,Action::Navigate(1));
+        select(&mut app,Action::Open);
+        assert!(matches!(rx.try_recv(),Ok(Work::RevokeDebug)));
+        assert!(app.busy && rx.try_recv().is_err());
+    }
+
+    #[test]
     fn launching_different_application_does_not_replace_retained_session() {
         let mut app=App::new(true,Rotation::R90);
         let(tx,_rx)=mpsc::channel();

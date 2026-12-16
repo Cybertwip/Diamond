@@ -222,9 +222,9 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
                 hid = usb_hid.build(stock, stage, gamepad=gamepad)
                 if hid:
                     files[f"misc/modules/{name}.ko"] = hid, stat.S_IFREG | 0o600
-            for applet in ("udhcpc", "ifconfig", "route"):
+            for applet in ("udhcpc", "ifconfig", "route", "unshare"):
                 if b"\0" + applet.encode() + b"\0" not in binary:
-                    raise ValueError(f"J13 DHCP needs the BusyBox {applet} applet")
+                    raise ValueError(f"J13 services need the BusyBox {applet} applet")
             files["etc/resolv.conf"] = b"/run/diamond-services/resolv.conf", stat.S_IFLNK | 0o777
             files["sbin/j13-dhcp"] = (HERE / "runtime/j13-dhcp").read_bytes(), stat.S_IFREG | 0o755
     elif touch_fallback:
