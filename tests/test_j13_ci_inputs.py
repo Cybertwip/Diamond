@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Check only the inputs shipped to the J13 ARM32 job, without local backups."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import runpy
 import shutil
 import stat
+import struct
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -35,8 +38,17 @@ class J13RunnerInputs(unittest.TestCase):
             self.assertEqual(worker[16:20], b"\x03\x00\x28\x00")
             for name in ("EGL", "GLES"):
                 self.assertIn(graphics[name].encode() + b"\0", worker)
-            self.assertIn("etc/pvr-libs.tar.gz", files)
-            self.assertIn("etc/pvr-properties", files)
+            self.assertIn(b"libhardware.so\0", worker)
+            self.assertIn(b"glEGLImageTargetRenderbufferStorageOES\0", worker)
+            self.assertIn(b"glReadPixels\0", worker)
+            self.assertNotIn("etc/pvr-properties", files)
+            with tarfile.open(fileobj=io.BytesIO(files["etc/pvr-libs.tar.gz"][0]), mode="r:gz") as libs:
+                self.assertIn("system/vendor/lib/hw/gralloc.ATM702X.so", libs.getnames())
+                self.assertIn("system/lib/libhardware.so", libs.getnames())
+                props = libs.getmember("etc/pvr-properties")
+                self.assertEqual(props.mode, 0o444)
+                header = struct.pack("<4I", 20, 0, 0x504F5250, 0xFC6ED0AB)
+                self.assertEqual(libs.extractfile(props).read(), header.ljust(128 * 1024, b"\0"))
             self.assertIn(b"/data/pvrsrv\0", files["system/vendor/bin/pvrsrvctl"][0])
             self.assertEqual(files["data"], (b"", stat.S_IFDIR | 0o700))
             self.assertNotIn(b"libc.so.6\0", worker)

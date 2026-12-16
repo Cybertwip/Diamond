@@ -46,6 +46,7 @@ EGLBoolean eglChooseConfig(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLi
 EGLSurface eglCreatePbufferSurface(EGLDisplay, EGLConfig, const EGLint *);
 EGLContext eglCreateContext(EGLDisplay, EGLConfig, EGLContext, const EGLint *);
 EGLBoolean eglMakeCurrent(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+void (*eglGetProcAddress(const char *))(void);
 
 // OpenGL ES 2.0.
 typedef uint32_t GLenum, GLuint, GLbitfield;
@@ -64,6 +65,21 @@ enum {
     GL_FRAGMENT_SHADER = 0x8b30, GL_VERTEX_SHADER = 0x8b31,
     GL_COMPILE_STATUS = 0x8b81, GL_LINK_STATUS = 0x8b82
 };
+enum {
+    GL_FRAMEBUFFER = 0x8d40, GL_RENDERBUFFER = 0x8d41,
+    GL_COLOR_ATTACHMENT0 = 0x8ce0, GL_DEPTH_ATTACHMENT = 0x8d00,
+    GL_DEPTH_COMPONENT16 = 0x81a5, GL_FRAMEBUFFER_COMPLETE = 0x8cd5,
+    GL_IMPLEMENTATION_COLOR_READ_FORMAT = 0x8b9b, GL_IMPLEMENTATION_COLOR_READ_TYPE = 0x8b9a
+};
+void glGenFramebuffers(GLsizei, GLuint *);
+void glBindFramebuffer(GLenum, GLuint);
+void glGenRenderbuffers(GLsizei, GLuint *);
+void glBindRenderbuffer(GLenum, GLuint);
+void glRenderbufferStorage(GLenum, GLenum, GLsizei, GLsizei);
+void glFramebufferRenderbuffer(GLenum, GLenum, GLenum, GLuint);
+GLenum glCheckFramebufferStatus(GLenum);
+void glFinish(void);
+void glGetIntegerv(GLenum, GLint *);
 void glActiveTexture(GLenum);
 void glAttachShader(GLuint, GLuint);
 void glBindAttribLocation(GLuint, GLuint, const char *);

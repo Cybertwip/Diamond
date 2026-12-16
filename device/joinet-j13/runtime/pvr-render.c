@@ -10,6 +10,7 @@
 #else
 #include "pvr-abi.h"
 #endif
+#include "pvr-gralloc.h"
 #include <stdint.h>
 #include <stddef.h>
 
@@ -36,6 +37,12 @@ static struct fb_var_screeninfo var;
 static struct fb_fix_screeninfo fix;
 static uint8_t *page;
 static int fb;
+static const struct gralloc_module *gralloc;
+static struct native_buffer buffer;
+enum material { SOLID, GLYPH, TEXTURED, MATERIAL_COUNT };
+static GLuint programs[MATERIAL_COUNT];
+enum { BGRA_EXT = 0x80e1 };
+static GLenum read_format = GL_RGBA;
 
 static int receive(void *dest, size_t size) {
     uint8_t *p = dest;
@@ -73,6 +80,49 @@ static int framebuffer(void) {
     return 1;
 }
 
+// The native buffer and its EGL image live for the entire worker process,
+// like the pbuffer and GL context. There is no window queue or ownership
+// transfer. No pointer into a locked buffer survives unlock.
+static void buffer_ref(void *unused) { (void)unused; }
+
+static int shared_target(EGLDisplay d) {
+    typedef void *(*CreateImage)(EGLDisplay, EGLContext, EGLenum, void *, const EGLint *);
+    typedef void (*BindImage)(GLenum, void *);
+    CreateImage create = (CreateImage)eglGetProcAddress("eglCreateImageKHR");
+    BindImage bind = (BindImage)eglGetProcAddress("glEGLImageTargetRenderbufferStorageOES");
+    const struct gralloc_module *module = NULL;
+    struct alloc_device *device = NULL;
+    if (!create || !bind || hw_get_module("gralloc", &module) || !module ||
+        module->tag != MODULE_TAG || !module->id || strcmp(module->id,"gralloc") ||
+        !module->lock || !module->unlock || !module->methods || !module->methods->open ||
+        module->methods->open(module,"gpu0",&device) || !device || !device->alloc) return 0;
+
+    buffer = (struct native_buffer){
+        .magic = NATIVE_BUFFER_MAGIC, .version = sizeof(buffer),
+        .inc_ref = buffer_ref, .dec_ref = buffer_ref,
+        .width = WIDTH, .height = HEIGHT, .format = RGBA_8888, .usage = HW_RENDER | SW_READ_OFTEN
+    };
+    if (device->alloc(device,WIDTH,HEIGHT,buffer.format,buffer.usage,&buffer.handle,&buffer.stride) ||
+        !buffer.handle || buffer.stride < WIDTH || buffer.stride > 4096) return 0;
+    void *image = create(d,EGL_NO_CONTEXT,NATIVE_BUFFER_ANDROID,&buffer,NULL);
+    if (!image) return 0;
+    GLuint target, color, depth;
+    glGenFramebuffers(1,&target);
+    glBindFramebuffer(GL_FRAMEBUFFER,target);
+    glGenRenderbuffers(1,&color);
+    glBindRenderbuffer(GL_RENDERBUFFER,color);
+    bind(GL_RENDERBUFFER,image);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_RENDERBUFFER,color);
+    glGenRenderbuffers(1,&depth);
+    glBindRenderbuffer(GL_RENDERBUFFER,depth);
+    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT16,WIDTH,HEIGHT);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depth);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
+        glGetError() != GL_NO_ERROR) return 0;
+    gralloc = module;
+    return 1;
+}
+
 static int context(void) {
     EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (d == EGL_NO_DISPLAY || !eglInitialize(d, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API))
@@ -92,6 +142,18 @@ static int context(void) {
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     if (!renderer || !strstr(renderer,"PowerVR") || !strstr(renderer,"540")) return 0;
     fdprintf(2, "Diamond GLES2 renderer %s\n",renderer);
+    if (shared_target(d)) {
+        fdprintf(2,"SGX shared RGBA buffer, stride %d\n",buffer.stride);
+    } else {
+        // Keep the original pbuffer available on allocation or import failure.
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
+        glGetError();
+        GLint format = 0, type = 0;
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT,&format);
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE,&type);
+        if (format == BGRA_EXT && type == GL_UNSIGNED_BYTE) read_format = BGRA_EXT;
+        fdprintf(2,"SGX pbuffer readback 0x%x\n",read_format);
+    }
     return 1;
 }
 
@@ -112,7 +174,7 @@ static int attach(GLuint program, GLenum type, const char *src) {
     return 1;
 }
 
-static void texture(GLuint program, const char *name, unsigned unit, GLint filter) {
+static void texture(unsigned unit, GLint filter) {
     GLuint id;
     glGenTextures(1,&id);
     glActiveTexture(GL_TEXTURE0+unit);
@@ -121,25 +183,38 @@ static void texture(GLuint program, const char *name, unsigned unit, GLint filte
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,filter);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-    glUniform1i(glGetUniformLocation(program,name),unit);
 }
 
-static int setup(int inverted) {
-    // glReadPixels starts at the bottom. Flip in the shader and output the
-    // actual panel channel order so the CPU only copies contiguous rows.
-    GLuint p = glCreateProgram();
+// The dashboard tags each triangle with a U range. Keep the original
+// texture coordinate arithmetic for artwork and application surfaces.
+static enum material material_at(const float *vertex) {
+    float u = vertex[7];
+    return u < 0.f ? SOLID : u < 2.f ? GLYPH : TEXTURED;
+}
+
+static int program(enum material material, int inverted) {
+    static const char *const fragments[MATERIAL_COUNT] = {
+        [SOLID] =
+            "precision mediump float; uniform bool swap_rb; varying vec3 rgb; varying float alpha;"
+            "void main(){vec4 c=vec4(rgb,alpha);gl_FragColor=swap_rb?c.bgra:c;}",
+        [GLYPH] =
+            "precision mediump float; uniform sampler2D glyphs; uniform bool swap_rb;"
+            "varying vec3 rgb; varying vec2 tex; varying float alpha;"
+            "void main(){vec4 c=vec4(rgb,alpha*texture2D(glyphs,tex).a);gl_FragColor=swap_rb?c.bgra:c;}",
+        [TEXTURED] =
+            "precision mediump float; uniform sampler2D artwork,app; uniform bool swap_rb;"
+            "varying vec3 rgb; varying vec2 tex; varying float alpha;"
+            "void main(){vec4 c=vec4(rgb,alpha);"
+            "if(tex.x>=4.0)c=vec4(texture2D(app,vec2(tex.x-4.0,tex.y)).bgr,1.0);"
+            "else c*=texture2D(artwork,vec2(tex.x-2.0,tex.y));"
+            "gl_FragColor=swap_rb?c.bgra:c;}"
+    };
+    GLuint p = programs[material] = glCreateProgram();
     if (!attach(p,GL_VERTEX_SHADER,
         "attribute vec4 pos; attribute vec3 color; attribute vec2 uv; attribute float opacity;"
         "uniform vec2 flip; varying mediump vec3 rgb; varying mediump vec2 tex; varying mediump float alpha;"
         "void main(){gl_Position=vec4(pos.xy*flip,pos.zw);rgb=color;tex=uv;alpha=opacity;}") ||
-        !attach(p,GL_FRAGMENT_SHADER,
-        "precision mediump float; uniform sampler2D glyphs,artwork,app; uniform bool swap_rb;"
-        "varying vec3 rgb; varying vec2 tex; varying float alpha;"
-        "void main(){vec4 c=vec4(rgb,alpha);"
-        "if(tex.x>=4.0)c=vec4(texture2D(app,vec2(tex.x-4.0,tex.y)).bgr,1.0);"
-        "else if(tex.x>=2.0)c*=texture2D(artwork,vec2(tex.x-2.0,tex.y));"
-        "else if(tex.x>=0.0)c.a*=texture2D(glyphs,tex).a;"
-        "gl_FragColor=swap_rb?c.bgra:c;}")) return 0;
+        !attach(p,GL_FRAGMENT_SHADER,fragments[material])) return 0;
     const char *names[] = {"pos","color","uv","opacity"};
     for (unsigned i=0;i<4;i++) glBindAttribLocation(p,i,names[i]);
     glLinkProgram(p);
@@ -148,7 +223,18 @@ static int setup(int inverted) {
     if (!ok) return 0;
     glUseProgram(p);
     glUniform2f(glGetUniformLocation(p,"flip"), inverted ? -1.f : 1.f, inverted ? 1.f : -1.f);
-    glUniform1i(glGetUniformLocation(p,"swap_rb"),var.red.offset == 0);
+    // Both sources start at the bottom. BGRA readback already swaps R/B.
+    glUniform1i(glGetUniformLocation(p,"swap_rb"),(var.red.offset == 0) != (read_format == BGRA_EXT));
+    if (material == GLYPH) glUniform1i(glGetUniformLocation(p,"glyphs"),0);
+    if (material == TEXTURED) {
+        glUniform1i(glGetUniformLocation(p,"artwork"),1);
+        glUniform1i(glGetUniformLocation(p,"app"),2);
+    }
+    return 1;
+}
+
+static int setup(int inverted) {
+    if (!program(SOLID,inverted) || !program(GLYPH,inverted) || !program(TEXTURED,inverted)) return 0;
     glViewport(0,0,WIDTH,HEIGHT);
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ZERO,GL_ONE);
@@ -162,16 +248,37 @@ static int setup(int inverted) {
         glVertexAttribPointer(i,sizes[i],GL_FLOAT,GL_FALSE,40,(const void *)(uintptr_t)off);
         off += sizes[i]*4;
     }
-    texture(p,"glyphs",0,GL_LINEAR);
+    texture(0,GL_LINEAR);
     if (!receive(pixels, ATLAS*ATLAS)) return 0;
     glTexImage2D(GL_TEXTURE_2D,0,GL_ALPHA,ATLAS,ATLAS,0,GL_ALPHA,GL_UNSIGNED_BYTE,pixels);
     if (glGetError() != GL_NO_ERROR || !reply(12)) return 0;
-    texture(p,"artwork",1,GL_LINEAR);
+    texture(1,GL_LINEAR);
     if (!receive(pixels,ART_WIDTH*ART_HEIGHT*4)) return 0;
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ART_WIDTH,ART_HEIGHT,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
-    texture(p,"app",2,GL_NEAREST);
+    texture(2,GL_NEAREST);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
     return glGetError() == GL_NO_ERROR && reply(1);
+}
+
+static int copy_frame(void) {
+    void *src = pixels;
+    unsigned stride = WIDTH*4;
+    if (gralloc) {
+        // Finish tile rendering before requesting a coherent CPU mapping.
+        glFinish();
+        if (glGetError() != GL_NO_ERROR ||
+            gralloc->lock(gralloc,buffer.handle,SW_READ_OFTEN,0,0,WIDTH,HEIGHT,&src)) return 0;
+        stride = buffer.stride*4;
+    } else {
+        if (fix.line_length == stride) src = page;
+        glReadPixels(0,0,WIDTH,HEIGHT,read_format,GL_UNSIGNED_BYTE,src);
+        if (glGetError() != GL_NO_ERROR) return 0;
+    }
+    if (src && src != page) {
+        for (unsigned y=0;y<HEIGHT;y++) memcpy(page+y*fix.line_length,(uint8_t *)src+y*stride,WIDTH*4);
+    }
+    if (gralloc && gralloc->unlock(gralloc,buffer.handle)) return 0;
+    return src != NULL;
 }
 
 static int frames(void) {
@@ -196,19 +303,26 @@ static int frames(void) {
         }
         glBufferData(GL_ARRAY_BUFFER,bytes,v,GL_STREAM_DRAW);
         glClear(GL_COLOR_BUFFER_BIT);
-        // Preserve UI ordering. Only groups of perspective vertices use depth.
+        // Most pixels are solid gradients or meshes. Don't evaluate the
+        // texture branches there. Keep the original triangle and depth order.
+        int depth = 0;
+        glDisable(GL_DEPTH_TEST);
         for (uint32_t first=0;first<n;) {
-            int depth = v[first*10+3] != 1.f;
+            int perspective = v[first*10+3] != 1.f;
+            enum material material = material_at(v+first*10);
             uint32_t end=first+3;
-            while (end<n && (v[end*10+3] != 1.f)==depth) end+=3;
-            if (depth) { glEnable(GL_DEPTH_TEST); glClear(GL_DEPTH_BUFFER_BIT); }
-            else glDisable(GL_DEPTH_TEST);
+            while (end<n && (v[end*10+3] != 1.f)==perspective &&
+                   material_at(v+end*10)==material) end+=3;
+            if (perspective != depth) {
+                depth = perspective;
+                if (depth) { glEnable(GL_DEPTH_TEST); glClear(GL_DEPTH_BUFFER_BIT); }
+                else glDisable(GL_DEPTH_TEST);
+            }
+            glUseProgram(programs[material]);
             glDrawArrays(GL_TRIANGLES,first,end-first);
             first=end;
         }
-        glReadPixels(0,0,WIDTH,HEIGHT,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
-        if (glGetError()!=GL_NO_ERROR) return 1;
-        for (unsigned y=0;y<HEIGHT;y++) memcpy(page+y*fix.line_length,pixels[y],WIDTH*4);
+        if (!copy_frame()) return 1;
         __sync_synchronize();
         // The copy is on the current page. Some act_fb builds reject a no-op pan.
         if (ioctl(fb,FBIOPAN_DISPLAY,&var)) {

@@ -196,7 +196,7 @@ selected modules. The Android startup scripts are never executed.
 | Motion | The MC3230 reports X near +60 in normal landscape. The dashboard starts at 180° for positive X and flips to 0° for negative X after a stable half-second. Portrait and flat positions hold the current side. Use Landscape Side for manual control. |
 | Power and audio | Load ATC260x power, gauge, clock, codec, sound and headset modules. Report the kernel's measured battery capacity. Route dashboard and app playback to the Actions driver. |
 | Camera and HDMI | Both stock camera detection nodes reported GC0309. Load the sensor with the stock dual-camera mask and the camera host. Track HDMI plug state separately from the video output nodes. Camera streaming and external display modes remain untested. |
-| PowerVR | Load the matching SGX540 1.12@2701748 modules and start the vendor firmware. The GLES2 worker draws to a pbuffer and copies completed frames to act_fb. Failures return the dashboard to CPU rendering. |
+| PowerVR | Load the matching SGX540 1.12@2701748 modules and start the vendor firmware. The GLES2 worker renders into a shared gralloc buffer, locks the completed frame for reading and copies its rows to act_fb. If import fails, it reads the pbuffer in the driver's preferred format. The dashboard can still fall back to CPU rendering. |
 | Wi-Fi | Use the captured SDIO ID `024c:b703`, RTL8703BS module and board map. Settings can scan, join WPA2 Personal (CCMP) or open networks, obtain IPv4 settings by DHCP and disconnect. Wi-Fi credentials stay in RAM. The Bluetooth module loads separately. Wireless association and Bluetooth pairing still need device tests. |
 
 Stock builds load the five captured NAND modules in stock order. The boot helper
@@ -328,9 +328,11 @@ python3 tools/diamond-debug.py wifi
 python3 tools/diamond-debug.py storage
 ```
 
-Only `SGX540 GLES2 frame completed` in the renderer field confirms that a
-frame reached the framebuffer through the worker. Firmware initialization
-alone does not confirm acceleration. Check for `Vault storage: actd`, then
+Look for `SGX shared RGBA buffer` or `SGX pbuffer readback` in the PowerVR
+log to identify the transfer method. The renderer reports `SGX540 GLES2 frame completed`
+after the first successful frame. To measure the live frame rate on an
+animated page, compare the changes in `frames` and `uptime_ms` between two
+dashboard samples several seconds apart. Check for `Vault storage: actd`, then
 reboot to check that the local PIN persists. After joining Wi-Fi in Settings,
 verify the assigned address on the tablet as well as the reported link.
 

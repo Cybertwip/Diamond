@@ -78,7 +78,7 @@ def add_to_boot(files: dict, stage: Path, stock: Path) -> None:
             "-Wl,--hash-style=sysv,-z,max-page-size=4096,--no-undefined,--dynamic-linker=/system/bin/linker",
             HERE / "runtime/pvr-start.c", HERE / "runtime/pvr-render.c",
             "-L", stock / "system/vendor/lib/egl", "-L", stock / "system/lib",
-            "-l:" + EGL, "-l:" + GLES, "-lc", "-o", binary,
+            "-l:" + EGL, "-l:" + GLES, "-l:libhardware.so", "-lc", "-o", binary,
         ], check=True)
         worker = binary.read_bytes()
         if worker[:7] != b"\x7fELF\x01\x01\x01" or worker[16:20] != b"\x03\x00\x28\x00" or (
@@ -91,17 +91,18 @@ def add_to_boot(files: dict, stage: Path, stock: Path) -> None:
         if not name.endswith(".so"):
             mode_bits = 0o755 if "/bin/" in name else 0o644
             files[name] = data, stat.S_IFREG | mode_bits
-    libs = {name: data for name, data in drivers.items() if name.endswith(".so")}
-    files["etc/pvr-libs.tar.gz"] = pack_boot_files(libs, 0o644), stat.S_IFREG | 0o600
     files["opt/diamond/bin/pvr-render"] = worker, stat.S_IFREG | 0o755
     # pvrsrvctl creates /data/pvrsrv on startup. Give it a private directory
     # in the RAM root. The tablet's persistent storage mounts under /mnt.
     files["data"] = b"", stat.S_IFDIR | 0o700
     # This Bionic build reads the property trie before main(), even in
     # pvrsrvctl. An empty area has a 128-byte header and a 20-byte root node.
-    # No property service or Android settings are needed.
+    # Pack the 128 KiB of mostly zero padding with the read-only libraries
+    # so it doesn't occupy that much space in the bootloader's raw ramdisk.
     header = struct.pack("<4I", 20, 0, 0x504F5250, 0xFC6ED0AB)
-    files["etc/pvr-properties"] = header.ljust(128 * 1024, b"\0"), stat.S_IFREG | 0o444
+    libs = {name: data for name, data in drivers.items() if name.endswith(".so")}
+    libs["etc/pvr-properties"] = header.ljust(128 * 1024, b"\0")
+    files["etc/pvr-libs.tar.gz"] = pack_boot_files(libs, 0o444), stat.S_IFREG | 0o600
     # With no ro.board.platform, libhardware selects gralloc.default.
     files["vendor"] = b"/system/vendor", stat.S_IFLNK | 0o777
     files["system/vendor/lib/hw/gralloc.default.so"] = b"gralloc.ATM702X.so", stat.S_IFLNK | 0o777
