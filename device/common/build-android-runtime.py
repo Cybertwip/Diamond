@@ -432,9 +432,10 @@ def build(work, output, jobs, dependencies):
             raise RuntimeError("GTK schema compilation did not produce a cache")
         if sum((output / "usr/bin" / name).is_file() for name in ("box86", "box64")) != 1:
             raise RuntimeError("Apps image requires exactly one Box86 or Box64 binary")
-        launcher = destination / "bin/diamond-box86"
-        shutil.copyfile(HERE / "box86-launcher.py", launcher)
-        launcher.chmod(0o755)
+        for app in ("box86", "virtua"):
+            launcher = destination / f"bin/diamond-{app}"
+            shutil.copyfile(HERE / f"{app}-launcher.py", launcher)
+            launcher.chmod(0o755)
 
 
 if __name__ == "__main__":

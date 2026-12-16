@@ -79,7 +79,7 @@ pub enum Event {
     Touch(Touch),
     // Raw normalized samples for the guide; never dashboard/app coordinates.
     CalibrationTouch(Touch),
-    Key(u16),Power(bool),Controller(physical_gamepad::Report),
+    Key(u16),SelectReleased,Power(bool),Controller(physical_gamepad::Report),
 }
 fn touch_event(touch:Touch,capture:bool)->Event {if capture {Event::CalibrationTouch(touch)}else{Event::Touch(touch)}}
 
@@ -649,6 +649,8 @@ impl Input {
                             let code=super::BOARD.key(raw.code);
                             if raw.kind==EV_KEY&&code==116&&matches!(raw.value,0|1) {
                                 result.push(Event::Power(raw.value==1));
+                            }else if raw.kind==EV_KEY && matches!(code,28|96) && raw.value==0 {
+                                result.push(Event::SelectReleased);
                             }else if raw.kind == EV_KEY && (raw.value == 1 || (raw.value == 2 && matches!(code,114|115)))&&(1..=255).contains(&code) {
                                 result.push(Event::Key(code));
                             }

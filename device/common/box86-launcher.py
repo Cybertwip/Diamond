@@ -163,6 +163,7 @@ def main():
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, GLib, Gtk
 
+    from apk_starter.diamond_icons import windows_icon
     from apk_starter.diamond_tiles import Collection, Tile
 
     app = Gtk.Application(application_id="org.diamond." + NAME,
@@ -185,7 +186,8 @@ def main():
         def scan(sequence, notice):
             try:
                 results = sorted(windows_catalog(), key=lambda item: item[1].casefold())
-                GLib.idle_add(show_catalog, sequence, results, notice)
+                artwork = [(path, text, windows_icon(path)) for path, text in results]
+                GLib.idle_add(show_catalog, sequence, artwork, notice)
             except (OSError, RuntimeError) as exc:
                 GLib.idle_add(show_catalog, sequence, [], str(exc))
 
@@ -199,11 +201,11 @@ def main():
                 return False
             collection.commands[0].set_sensitive(True)
             tiles = []
-            for path, text in entries:
+            for path, text, icon in entries:
                 label, _, kind = text.rpartition("   ·   ")
                 verb = "Install MSI" if kind == "Installer" else kind
                 tiles.append(Tile(label, verb, str(path), lambda path=path: choose(path),
-                                  symbol="+" if kind == "Installer" else ""))
+                                  icon=icon, platform="installer" if kind == "Installer" else "windows"))
             tiles.append(Tile("Add apps", "SD card", "inbox", add_apps, symbol="+"))
             if not entries:
                 tiles.append(Tile("Scan again", "SD card", "refresh", reload, symbol="↻"))

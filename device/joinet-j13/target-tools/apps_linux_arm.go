@@ -104,6 +104,42 @@ func prepareAppsRAM() error {
 	return file.Chmod(0644)
 }
 
+// Preview files are supplied only by an explicit development boot build.
+// Bind onto the RAM namespace after validating the original read-only image.
+func bindLauncherPreview(id string, out io.Writer) error {
+	const base = "/opt/diamond/preview/"
+	release, err := os.ReadFile(base + "release")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if string(release) != id+"\n" {
+		fmt.Fprintln(out, "Skipping launcher preview for a different apps release")
+		return nil
+	}
+	for _, item := range [][2]string{
+		{"apk_starter", appsRuntime + "/opt/diamond-apk/share/apk-starter/apk_starter"},
+		{"diamond-box86", appsRuntime + "/opt/diamond-apk/bin/diamond-box86"},
+		{"diamond-windows", appsRuntime + "/usr/bin/diamond-windows"},
+		{"supervisor", appsSupervisor},
+	} {
+		if _, err := plainEntry(appsMount, item[1], item[0] == "apk_starter"); err != nil {
+			return err
+		}
+		target := "/" + item[1]
+		if err := syscall.Mount(base+item[0], target, "", syscall.MS_BIND, ""); err != nil {
+			return err
+		}
+		if err := syscall.Mount("", target, "", syscall.MS_BIND|syscall.MS_REMOUNT|readOnlyFlags, ""); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintln(out, "Testing the boot image launchers in RAM")
+	return nil
+}
+
 func mountApps(root fs.FS, out io.Writer) (result error) {
 	if os.Geteuid() != 0 || !inJ13Initramfs(root) {
 		return errors.New("apps can only be mounted by the J13 initramfs")
@@ -197,6 +233,9 @@ func mountApps(root fs.FS, out io.Writer) (result error) {
 		if err := verifyMount(target, 0); err != nil {
 			return err
 		}
+	}
+	if err := bindLauncherPreview(id, out); err != nil {
+		return fmt.Errorf("J13 launcher preview: %w", err)
 	}
 	if cleanup, audioErr := bindAppAudio("/" + appsRuntime); audioErr != nil {
 		// A missing optional mixer must not prevent the dashboard, Vault

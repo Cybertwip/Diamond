@@ -23,6 +23,10 @@ mount -t tmpfs -o mode=1777,size=16m tmpfs /tmp || park temporary
 mkdir -p /run/diagnostics /run/Device
 if [ -f /etc/j13-modules ]; then
     # Extract into the RAM root before any storage mounts or service launches.
+    if [ -f /etc/j13-launchers.tar.gz ]; then
+        mkdir -p /opt/diamond/preview/apk_starter
+        /bin/busybox tar -xzf /etc/j13-launchers.tar.gz -C /opt/diamond/preview || park preview
+    fi
     /bin/busybox tar -xzf /etc/j13-programs.tar.gz -C /opt/diamond/bin || park programs
     mkdir -p /opt/diamond/bin/sd /storage/SD /storage/.diamond-card
     /bin/busybox tar -xzf /etc/j13-services.tar.gz -C /opt/diamond/bin || park services

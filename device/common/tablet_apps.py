@@ -46,7 +46,7 @@ def source_key(bits, compiler, box_compiler):
         "debug-windows.h", "launcher-restrictions.h", "xbox-credentials.h", "win32_config.py", "openxcloud-profile.sh",
         "openxcloud-session-lifecycle.patch", "android-runtime-packages.txt", "stage-wine32.py",
         "diamond-camera.py", "debian_cache.py", "box_runtime.py", "prepare-sevenzip.py",
-        "box86-launcher.py", "windows-launch.c"))
+        "box86-launcher.py", "virtua-launcher.py", "windows-launch.c"))
     files.extend(J36 / "tools" / name for name in (
         "debug-app.h", "wine32-runtime.h",
         "music-player.c", "video-player.c", "media-controls.h", "media-audio.h",

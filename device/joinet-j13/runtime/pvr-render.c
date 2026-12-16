@@ -42,8 +42,9 @@ static uint8_t *mapping;
 static int fb;
 static const struct gralloc_module *gralloc;
 enum {LEFT=320, TOP=108, RIGHT=WIDTH-LEFT, BOTTOM=HEIGHT-TOP};
-static struct native_buffer buffer, tile_buffer;
-static GLuint main_fbo, tile_fbo;
+enum { STRIP_TOP=92, STRIP_HEIGHT=HEIGHT-2*STRIP_TOP };
+static struct native_buffer buffer, tile_buffer, strip_buffer;
+static GLuint main_fbo, tile_fbo, strip_fbo;
 enum material { SOLID, GLYPH, TEXTURED, RESTING, MATERIAL_COUNT };
 static GLuint programs[MATERIAL_COUNT];
 enum { BGRA_EXT = 0x80e1 };
@@ -154,6 +155,8 @@ static int context(void) {
         // 1024x600 buffer when only the center of Home changes.
         tile_fbo = shared_target(d,&tile_buffer,RIGHT-LEFT,BOTTOM-TOP);
         if (!tile_fbo) glGetError();
+        strip_fbo = shared_target(d,&strip_buffer,WIDTH,STRIP_HEIGHT);
+        if (!strip_fbo) glGetError();
         glBindFramebuffer(GL_FRAMEBUFFER,main_fbo);
         fdprintf(2,"SGX mesh buffer %s\n",tile_fbo ? "384x384" : "unavailable");
         fdprintf(2,"SGX shared RGBA buffer, stride %d\n",buffer.stride);
@@ -281,10 +284,10 @@ static int setup(int inverted) {
     return glGetError() == GL_NO_ERROR && reply(1);
 }
 
-static int partial;
+static int partial, strip;
 static int copy_frame(uint8_t *page) {
     const int tile = partial && tile_fbo;
-    const struct native_buffer *target = tile ? &tile_buffer : &buffer;
+    const struct native_buffer *target = tile ? &tile_buffer : strip ? &strip_buffer : &buffer;
     void *src = pixels;
     unsigned stride = WIDTH*4;
     if (gralloc) {
@@ -304,7 +307,10 @@ static int copy_frame(uint8_t *page) {
         if (glGetError() != GL_NO_ERROR) return 0;
     }
     if (src && src != page) {
-        if (partial) {
+        if (strip) {
+            for (unsigned y=0;y<STRIP_HEIGHT;y++)
+                memcpy(page+(y+STRIP_TOP)*fix.line_length,(uint8_t *)src+y*stride,WIDTH*4);
+        } else if (partial) {
             uint8_t *p = (uint8_t *)src + (gralloc && !tile ? TOP*stride+LEFT*4 : 0);
             for (unsigned y=TOP;y<BOTTOM;y++,p+=stride) memcpy(page+y*fix.line_length+LEFT*4,p,(RIGHT-LEFT)*4);
         } else {
@@ -342,9 +348,9 @@ static int refresh_count(uint32_t *count) {
 static void pace(void) {
     static unsigned samples, late, single;
     if (vsync_fd < 0) return;
-    // Only a cropped shared buffer fits in one panel refresh. Pbuffer
-    // readback and full scenes need two. Never wait forever in standby.
-    const unsigned target = gralloc ? 1U : 2U;
+    // Cropped targets can follow the panel. Full scenes and pbuffer
+    // readback take two refreshes. Never wait forever in standby.
+    const unsigned target = (partial && tile_fbo) || strip ? 1U : 2U;
     for (unsigned attempt=0;attempt<48;attempt++) {
         uint32_t now;
         if (!refresh_count(&now)) break;
@@ -421,9 +427,11 @@ static int frames(void) {
         // The dashboard compares both static layers before sending a
         // central crop. Both pages must already have a complete surround.
         partial = (header & 0x40000000U) != 0;
-        if (partial && (full < 2 || header >> 31)) return 1;
-        if (!partial && full < 2) full++;
-        uint32_t n = header & 0x3fffffff;
+        strip = (header & 0x20000000U) != 0;
+        if ((partial || strip) && (full < 2 || header >> 31 || (partial && strip))) return 1;
+        if (!strip_fbo) strip = 0;  // strip packets also contain the complete scene
+        if (!partial && !strip && full < 2) full++;
+        uint32_t n = header & 0x1fffffff;
         if (!n || n > MAX_VERTICES || n%3) return 1;
         size_t bytes = n*40;
         if (bytes > capacity) {
@@ -438,7 +446,11 @@ static int frames(void) {
                 dims[0]>WIDTH || dims[1]>HEIGHT || !receive(pixels,dims[0]*dims[1]*4)) return 1;
             glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,dims[0],dims[1],0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
         }
-        if (tile_fbo) {
+        if (strip) {
+            glDisable(GL_SCISSOR_TEST);
+            glBindFramebuffer(GL_FRAMEBUFFER,strip_fbo);
+            glViewport(0,-STRIP_TOP,WIDTH,HEIGHT);
+        } else if (tile_fbo) {
             glBindFramebuffer(GL_FRAMEBUFFER, partial ? tile_fbo : main_fbo);
             // Shift the origin without changing the projection or scale.
             glViewport(partial ? -LEFT : 0,partial ? -TOP : 0,WIDTH,HEIGHT);
@@ -461,6 +473,8 @@ static int frames(void) {
                 if (depth) { glEnable(GL_DEPTH_TEST); glClear(GL_DEPTH_BUFFER_BIT); }
                 else glDisable(GL_DEPTH_TEST);
             }
+            if (perspective && material == SOLID) glDisable(GL_BLEND);
+            else glEnable(GL_BLEND);
             glUseProgram(programs[material]);
             glDrawArrays(GL_TRIANGLES,first,end-first);
             first=end;

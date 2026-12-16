@@ -13,21 +13,29 @@ set or Windows program with its companion files in a separate folder. After
 transfers finish, eject the drive on the computer and return to Standard
 mode before importing.
 
-- In **Android**, tap a tile to open an installed app. Choose **Add apps**
-  to install APK, APKS or XAPK packages from `android/`. Choose **Manage**
-  to search, sort or change an app, then **Back to apps** to return.
+- Tap a tile or press the selection button to launch it. Hold a tile or
+  hold the selection button for options. A secondary click or the Menu
+  key opens the same menu. Choose **Refresh** to rescan or **Close** to leave.
+- Choose **Arrange**, then tap the new position for the selected tile.
+  You can also drag tiles while arranging. Other tiles shift to fill the
+  space. The first slot is double width. Choose **Done** to save to this
+  card, **Cancel** to discard edits, or **Reset** followed by **Done** to
+  restore catalog order.
+- In **Android**, use **Add apps** to install APK, APKS or XAPK packages
+  from `android/`. Hold a tile and choose **Manage** to search, sort or
+  change an app, then **Back to apps** to return.
 - In **Windows**, tap a **Portable** tile to launch an EXE from `windows/`.
   Choose **Install MSI** and confirm **Install** to run an installer.
   The collection refreshes when the installer closes. **Installed** tiles
-  open programs in their original Wine profiles. **Linux** opens the
-  collection of compatible Linux programs.
-- **Refresh** rescans the collection. Installed apps and their private
-  settings stay on their original SD card. Keep the card inserted while
-  the app is open.
+  open programs in their original Wine profiles. The launcher reads
+  embedded EXE icons. A matching `.ico` or `.png` beside an EXE or MSI
+  can supply artwork when the file has none.
+- Installed apps, tile order and private settings stay on the original
+  SD card. Keep it inserted while the app is open.
 
 ## Android Apps storage
 
-These actions are available from **Android → Manage**.
+Hold an Android tile and choose **Manage** for these actions.
 
 - **Offload App** removes the installed APK/splits and that app's generated ART code. The app stays listed with the same icon and saved data. Close the app first.
 - **Restore…** chooses the exact original APK or bundle. For split apps, include the original matching base and each installed split. There is no automatic re-download, and a different version or package cannot inherit the retained data. Keep your original APK files before offloading.

@@ -3,11 +3,13 @@
 import importlib.util
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
+import zipfile
 
 
 try:
@@ -22,7 +24,7 @@ SOURCE = Path(__file__).resolve().parents[2] / "apps/apk-starter/src"
 
 class TileLayout(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(sys, "path", [str(SOURCE), *sys.path]))
+        self.enterContext(patch.object(sys, "path", [str(SOURCE), str(SOURCE.parent / "tests"), *sys.path]))
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_compact_moves_across_rows_in_both_directions(self):
@@ -33,6 +35,54 @@ class TileLayout(unittest.TestCase):
         self.assertEqual(move(order, "f", "e"), keys)
         self.assertEqual(compact("acdegh", order), list("acdegh"))
         self.assertEqual(compact("abcgh", ["g", "a", "a", "x"]), list("gabch"))
+
+    def test_bundle_icon_is_read_without_unpacking(self):
+        from apk_starter.diamond_icons import android_icon
+        from apkgen import Res, arsc_table, axml_manifest, make_apk, png_bytes
+        image = png_bytes(64, 64)
+        table, ids = arsc_table("org.example.demo", [Res("mipmap", "icon", {"xhdpi": "res/icon.png"})])
+        apk = make_apk(self.home / "demo.apk", manifest=axml_manifest(icon=ids["mipmap/icon"]),
+                       arsc=table, files={"res/icon.png": image})
+        self.assertEqual(android_icon([apk]), image)
+        bundle = self.home / "demo.apks"
+        with zipfile.ZipFile(bundle, "w") as archive:
+            archive.write(apk, "splits/base-master.apk")
+        self.assertEqual(android_icon([bundle]), image)
+        self.assertEqual(set(self.home.iterdir()), {apk, bundle})
+
+    def test_pe32_and_pe32_plus_group_icon_and_installer_sidecar(self):
+        from apk_starter.diamond_icons import windows_icon
+        from apkgen import png_bytes
+        icon = png_bytes(64, 64)
+        for magic, optional, resource in ((0x10b, 224, 112), (0x20b, 240, 128)):
+            # An inert PE resource tree containing a single main icon.
+            raw = bytearray(2048)
+            raw[:2] = b"MZ"
+            struct.pack_into("<I", raw, 60, 64)
+            raw[64:68] = b"PE\0\0"
+            struct.pack_into("<H12xH", raw, 70, 1, optional)
+            struct.pack_into("<H", raw, 88, magic)
+            struct.pack_into("<II", raw, 88 + resource, 4096, 1536)
+            struct.pack_into("<III", raw, 88 + optional + 12, 4096, 1536, 512)
+            for pos, pairs in ((0, [(3, 40), (14, 80)]), (40, [(7, 120)]), (80, [(1, 160)])):
+                struct.pack_into("<H", raw, 512 + pos + 14, len(pairs))
+                for i, (key, address) in enumerate(pairs):
+                    struct.pack_into("<II", raw, 512 + pos + 16 + i * 8, key, 0x80000000 | address)
+            for pos, leaf, address, length in ((120, 200, 300, len(icon)), (160, 216, 240, 20)):
+                struct.pack_into("<HII", raw, 512 + pos + 14, 1, 1033, leaf)
+                struct.pack_into("<II", raw, 512 + leaf, 4096 + address, length)
+            struct.pack_into("<HHHBBBBHHIH", raw, 752, 0, 1, 1, 64, 64, 0, 0, 1, 32, len(icon), 7)
+            raw[812:812 + len(icon)] = icon
+            exe = self.home / "editor.exe"
+            exe.write_bytes(raw)
+            self.assertEqual(windows_icon(exe), icon)
+            exe.write_bytes(raw[:820])
+            self.assertIsNone(windows_icon(exe))
+        setup = self.home / "setup.msi"
+        setup.touch()
+        setup.with_suffix(".ico").write_bytes(
+            struct.pack("<HHHBBBBHHII", 0, 1, 1, 64, 64, 0, 0, 1, 32, len(icon), 22) + icon)
+        self.assertEqual(windows_icon(setup), icon)
 
     def test_private_orders_ignore_corruption_aliases_and_missing_card(self):
         from apk_starter.diamond_layout import load_order, save_order
@@ -71,7 +121,7 @@ class LauncherTiles(unittest.TestCase):
 
     def test_android_launch_manage_and_add_from_empty(self):
         from apk_starter import diamond, gui
-        from apk_starter.diamond_tiles import Collection
+        from apk_starter.diamond_tiles import Collection, Gdk
         from apk_starter.gui_model import AppRow
         from apk_starter.paths import Paths
 
@@ -91,10 +141,21 @@ class LauncherTiles(unittest.TestCase):
         self.until(lambda: window.showing_collection() and panel.width >= 500 and
                    len(panel.buttons) == len(rows) + 1 and panel.buttons[1][0].get_width() >= 90)
         self.assertGreater(panel.buttons[0][0].get_width(), panel.buttons[1][0].get_width())
+        self.assertFalse(panel.menu.get_visible())
+        self.assertFalse(panel.edit_bar.get_visible())
         with patch.object(window, "start") as start:
             original = panel.keys.copy()
+            panel.buttons[5][0].grab_focus()
+            self.assertTrue(panel._key(None, Gdk.KEY_Return, 0, 0))
+            self.until(panel.menu.get_visible)
+            self.assertTrue(panel._key(None, Gdk.KEY_Return, 0, 0))
+            panel._released(None, Gdk.KEY_Return, 0, 0)
+            self.assertTrue(panel.menu.get_visible())
+            self.assertEqual(panel.anchor, original[5])
+            start.assert_not_called()
             panel.arrange.emit("clicked")
-            panel.buttons[5][0].emit("clicked")
+            self.assertFalse(panel.menu.get_visible())
+            self.assertEqual(panel.picked, original[5])
             panel.buttons[0][0].emit("clicked")
             self.assertEqual(panel.keys, [original[5], *original[:5], original[6]])
             start.assert_not_called()
@@ -111,8 +172,12 @@ class LauncherTiles(unittest.TestCase):
             panel.done.emit("clicked")
             window.show_rows(rows)
             self.assertEqual(panel.keys, original)
-            panel.buttons[1][0].emit("clicked")
+            panel.buttons[1][0].grab_focus()
+            panel._key(None, Gdk.KEY_space, 0, 0)
+            panel._released(None, Gdk.KEY_space, 0, 0)
             start.assert_called_once_with(rows[1].package, None)
+        panel._key(None, Gdk.KEY_Menu, 0, 0)
+        self.assertTrue(panel.menu.get_visible())
         panel.commands[0].emit("clicked")
         self.assertFalse(window.showing_collection())
         window.stack.get_child_by_name("list").get_first_child().emit("clicked")
@@ -151,8 +216,10 @@ class LauncherTiles(unittest.TestCase):
             window.set_default_size(1024, 600)
             panel = window.get_child()
             self.until(lambda: panel.width >= 900 and len(panel.buttons) == 3)
+            self.assertEqual([b.get_label() for b in panel.commands], ["Refresh", "Close"])
+            panel._open_menu(panel.keys[1])
+            self.assertTrue(panel.menu.get_visible())
             panel.arrange.emit("clicked")
-            panel.buttons[1][0].emit("clicked")
             panel.buttons[0][0].emit("clicked")
             panel.done.emit("clicked")
             start.assert_not_called()

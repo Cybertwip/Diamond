@@ -128,6 +128,7 @@ class Window(Gtk.ApplicationWindow):
                          default_height=self.state.height, icon_name=APP_ID)
         self.paths, self.lang, self.launcher = paths, lang, launcher
         self.env = dict(os.environ if env is None else env)
+        self.artwork: dict[str, bytes | None] = {}
         self.all_rows: list[AppRow] = []
         self.rows: dict[str, AppRow] = {}
         self.sort = self.state.sort
@@ -533,9 +534,24 @@ class Window(Gtk.ApplicationWindow):
     def refresh(self) -> None:
         self.generation += 1
         generation = self.generation
-        self.background(lambda: load_rows(self.paths),
-                        lambda rows: generation == self.generation and self.show_rows(rows),
-                        _("Cannot read the app list"), job=False)
+
+        def read():
+            rows = load_rows(self.paths)
+            artwork = {}
+            if self.collection is not None:
+                from .apkinfo import read_icon
+                for row in rows:
+                    if not row.icon and not row.offloaded:
+                        artwork[row.package] = read_icon(self.paths.apk(row.package),
+                                                        self.paths.installed_splits(row.package))
+            return rows, artwork
+
+        def loaded(result):
+            if generation == self.generation:
+                rows, self.artwork = result
+                self.show_rows(rows)
+
+        self.background(read, loaded, _("Cannot read the app list"), job=False)
 
     def on_apps_changed(self, _monitor, file: Gio.File, other: Gio.File | None, event: Gio.FileMonitorEvent) -> None:
         """An app's <pkg>.json is written last on install and removed on uninstall: reload the list once."""
@@ -662,7 +678,7 @@ class Window(Gtk.ApplicationWindow):
             detail = _("Restore") if row.offloaded else _("Get apps") if pkg == aurora.PACKAGE else row.version
             tiles.append(Tile(row.label, busy or detail or _("Installed"), pkg,
                               None if busy else lambda pkg=pkg: self.start(pkg, None),
-                              icon=row.icon))
+                              icon=row.icon or self.artwork.get(pkg), platform="android"))
         if not tiles:
             tiles.append(Tile(_("Get apps"), _("Aurora Store"), "store", self.get_apps, symbol="↓"))
         tiles.append(Tile(_("Add apps"), _("SD app library"), "inbox",
@@ -1133,7 +1149,7 @@ class Window(Gtk.ApplicationWindow):
                 self.alert(_("Cannot open the log folder"), f"{folder}: {e.message}")
         (launcher.open_containing_folder if marked else launcher.launch)(self, None, opened)
 
-    def show_sd_library(self, groups: list[list[Path]], expected_package: str | None) -> None:
+    def show_sd_library(self, groups: list[tuple[list[Path], bytes | None]], expected_package: str | None) -> None:
         if not groups:
             self.alert(_("SD app library"), _("Add APK, APKS or XAPK files to android on your SD card."))
             return
@@ -1149,20 +1165,22 @@ class Window(Gtk.ApplicationWindow):
             self.install(group, expected_package=expected_package)
 
         tiles = []
-        for group in groups:
+        for group, icon in groups:
             title = group[0].stem.replace("_", " ")
             if title.lower() == "base":
                 title = group[0].parent.name
             kind = group[0].suffix.lstrip(".").upper()
             tiles.append(Tile(title, _("Install {kind}").format(kind=kind), str(group[0]),
-                              lambda group=group: select(group)))
+                              lambda group=group: select(group), icon=icon, platform="android"))
         library.show_tiles(tiles, _("SD app library"), _("Select a package you trust to install it."),
                            order_path=self.paths.data_home / "inbox-tiles.json")
         window.present()
 
     def choose_apk(self, expected_package: str | None = None, *, folder: Path | None = None) -> None:
         if self.env.get(diamond.FLAG) == "1":
-            self.background(lambda: diamond.catalog(self.env),
+            from .diamond_icons import android_icon
+
+            self.background(lambda: [(group, android_icon(group)) for group in diamond.catalog(self.env)],
                             lambda groups: self.show_sd_library(groups, expected_package),
                             _("Cannot read the SD app library"))
             return

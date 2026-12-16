@@ -239,7 +239,7 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
 
 
 def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: bool = False,
-          apps: Path | None = None) -> dict:
+          apps: Path | None = None, launcher_preview: Path | None = None) -> dict:
     report = output.with_name(output.name + ".json")
     if stock and output.resolve().is_relative_to(stock.resolve()):
         raise ValueError("keep generated images outside the stock capture")
@@ -269,6 +269,24 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
             content.append(("usr/share/licenses/diamond/wpa_supplicant", (HERE / "wifi/LICENSE").read_bytes(), stat.S_IFREG | 0o644))
             content.append(("etc/j13-services.tar.gz", graphics.pack_boot_files(services, 0o755), stat.S_IFREG | 0o600))
             content.append(("etc/j13-drivers.tar.gz", graphics.pack_boot_files(modules, 0o600), stat.S_IFREG | 0o600))
+    if launcher_preview:
+        if not stock or not any(name=="sbin/diamond-app" for name, _, _ in content):
+            raise ValueError("The launcher preview requires the stock J13 apps service")
+        # Development boot only. The normal apps image already contains these
+        # files. Never shadow a different installed release or change actd.
+        release = json.loads(regular(stage / "apps/apps-image.json", 65536))["release_id"]
+        if not re.fullmatch("[0-9a-f]{64}", release):
+            raise ValueError("Invalid preview base release")
+        preview = {"release": (release + "\n").encode()}
+        for name in ("supervisor", "diamond-windows"):
+            data = regular(launcher_preview / name, 2 * 1024 * 1024)
+            if cpio.require_static_arm(data, name) != "arm":
+                raise ValueError("Preview executable is not ARM32")
+            preview[name] = data
+        preview["diamond-box86"] = (HERE.parent / "common/box86-launcher.py").read_bytes()
+        for module in (HERE.parents[1] / "apps/apk-starter/src/apk_starter").glob("*.py"):
+            preview["apk_starter/" + module.name] = module.read_bytes()
+        content.append(("etc/j13-launchers.tar.gz", graphics.pack_boot_files(preview, 0o755), stat.S_IFREG | 0o600))
     data = cpio.pack_initramfs(content)
     expanded_size = len(gzip.decompress(data))
     if expanded_size > BOARD["boot"]["stock_ramdisk_limit_bytes"]:
@@ -297,12 +315,13 @@ def main() -> None:
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--apps", type=Path, help="pin a read-only J13 ext4 apps image on actd")
+    parser.add_argument("--launcher-preview", type=Path, help="stage ARM32 launchers in RAM for a matching installed apps release")
     driver = parser.add_mutually_exclusive_group()
     driver.add_argument("--stock", type=Path, help="read-only root of the matching J13 stock capture")
     driver.add_argument("--touch-fallback", action="store_true", help="already initialized, unclaimed GSLX680 on a custom BSP only")
     args = parser.parse_args()
     try:
-        metadata = build(args.stage, args.output, args.stock, args.touch_fallback, args.apps)
+        metadata = build(args.stage, args.output, args.stock, args.touch_fallback, args.apps, args.launcher_preview)
     except (OSError, ValueError) as error:
         parser.exit(1, f"J13 ramdisk build failed: {error}\n")
     print(f"Built {args.output} ({metadata['size_bytes']} bytes, SHA256 {metadata['sha256']})")

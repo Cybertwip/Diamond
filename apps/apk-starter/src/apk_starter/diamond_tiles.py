@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Touch and keyboard app collection shared by Diamond's GTK launchers."""
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import blake2s
 from pathlib import Path
 from typing import Callable
@@ -9,7 +10,8 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk, Pango
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
 
 from . import diamond_layout
 from .i18n import _
@@ -69,14 +71,60 @@ CSS = """
 _style = None
 
 
+def _texture(icon):
+    if isinstance(icon, Path):
+        try:
+            image = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(icon), 64, 64, True)
+        except GLib.Error:
+            return None
+    else:
+        try:
+            loader = GdkPixbuf.PixbufLoader()
+            loader.connect("size-prepared", lambda ld, w, h: ld.set_size(64, 64))
+            loader.write(icon)
+            loader.close()
+            image = loader.get_pixbuf()
+        except GLib.Error:
+            return None
+    return Gdk.Texture.new_for_pixbuf(image) if image else None
+
+
+@lru_cache(maxsize=3)
+def _platform_icon(platform):
+    # Monochrome fallback for packages that do not supply their own artwork.
+    # These simple masks also work in minimal images without an SVG loader.
+    def filled(x, y):
+        if platform == "windows":
+            edge = 11 - x // 7
+            return 3 <= x < 61 and edge <= y < 64 - edge and not (27 <= x <= 30 or 30 <= y <= 33)
+        if platform == "installer":
+            return ((5 <= x < 59 and 39 <= y < 59 and (x < 13 or x >= 51 or y >= 51)) or
+                    (27 <= x <= 36 and 5 <= y < 30) or (29 <= y <= 45 and abs(x - 32) <= 45 - y))
+        if platform == "android":
+            distance = abs(x - 32)
+            if y < 13:
+                return y >= 3 and abs(distance - (16 - y // 2)) <= 1
+            if y <= 26:
+                return (distance**2 + (y - 29)**2 <= 19**2 and
+                        (distance - 8)**2 + (y - 19)**2 > 4)
+            return ((29 <= y < 50 and distance <= 18) or (29 <= y < 47 and 22 <= distance < 28)
+                    or (50 <= y < 61 and 4 <= distance < 12))
+        return False
+
+    pixels = bytes(255 if filled(x, y) else 0 for y in range(64) for x in range(64) for _channel in range(4))
+    return Gdk.MemoryTexture.new(64, 64, Gdk.MemoryFormat.R8G8B8A8, GLib.Bytes.new(pixels), 256)
+
+
 @dataclass(frozen=True)
 class Tile:
     name: str
     action: str
     key: str
     activate: Callable[[], None] | None
-    icon: Path | None = None
+    icon: Path | bytes | None = None
     symbol: str = ""
+    blank: bool = False
+    platform: str = ""
 
     def button(self, clicked):
         color = blake2s(self.key.encode("utf-8", "replace"), digest_size=1).digest()[0] % len(COLORS)
@@ -84,14 +132,15 @@ class Tile:
         button.add_css_class("tile")
         button.add_css_class(f"tint{color}")
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        icon = None
-        if self.icon is not None:
-            try:
-                icon = Gtk.Image.new_from_paintable(Gdk.Texture.new_from_filename(str(self.icon)))
-                icon.set_pixel_size(48)
-            except GLib.Error:
-                pass
-        if icon is None:
+        texture = _texture(self.icon) if self.icon else None
+        if not texture and self.platform:
+            texture = _platform_icon(self.platform)
+        if texture:
+            icon = Gtk.Image.new_from_paintable(texture)
+            icon.set_pixel_size(58)
+        elif self.blank:
+            icon = Gtk.Box()
+        else:
             words = self.name.split()
             initials = "".join(word[0] for word in words[:2]) or "?"
             icon = Gtk.Label(label=self.symbol or initials.upper())

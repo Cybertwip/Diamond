@@ -184,6 +184,44 @@ impl Tile {
 // Send up to one prepared frame while the SGX renders the previous one.
 // A separate reader returns the allocation only after the corresponding
 // page flip. Waiting to write until then leaves the GPU idle on each flip.
+// While swiping the mesh is no longer centered. The full-width strip
+// includes labels and focus effects. Compare the actual triangles touching
+// the top and bottom bars, so a clock, banner or page change repaints both.
+#[derive(Default)]
+struct Strip {
+    outside: Vec<u8>,
+    scratch: Vec<u8>,
+    matching: u8,
+}
+
+impl Strip {
+    fn update(&mut self, vertices: &[u8], surface: bool) -> bool {
+        self.scratch.clear();
+        let mut carousel = false;
+        if !surface && vertices.len() <= MAX_BYTES {
+            for tri in vertices.chunks_exact(TRIANGLE) {
+                carousel |= f32::from_le_bytes(tri[28..32].try_into().unwrap()) >= 6.;
+                if tri.chunks_exact(VERTEX).any(|p| {
+                    let (_, y, w) = position(p);
+                    !(w > 0. && y.abs() < w * (207. / 300.))
+                }) {
+                    self.scratch.extend_from_slice(tri);
+                }
+            }
+        }
+        if !carousel {
+            self.matching = 0;
+            return false;
+        }
+        if self.outside != self.scratch {
+            std::mem::swap(&mut self.outside, &mut self.scratch);
+            self.matching = 0;
+        }
+        self.matching = (self.matching + 1).min(3);
+        self.matching == 3
+    }
+}
+
 pub(super) fn run(
     mut channel: std::os::unix::net::UnixStream,
     incoming: std::sync::mpsc::Receiver<super::GpuPacket>,
@@ -214,6 +252,7 @@ pub(super) fn run(
         }
     });
     let mut tile = Tile::default();
+    let mut strip = Strip::default();
     for packet in incoming {
         if packet.vertices.is_empty() {
             let _ = channel.write_all(&0u32.to_le_bytes());
@@ -230,7 +269,10 @@ pub(super) fn run(
                     channel.write_all(layer)?;
                 }
             } else {
-                channel.write_all(&packet.header().to_le_bytes())?;
+                let header = if strip.update(&packet.vertices, !packet.surface.is_empty()) {
+                    packet.header() | 0x2000_0000
+                } else { packet.header() };
+                channel.write_all(&header.to_le_bytes())?;
                 channel.write_all(&packet.vertices)?;
                 channel.write_all(&packet.surface)?;
             }

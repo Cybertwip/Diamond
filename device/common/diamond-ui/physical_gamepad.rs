@@ -88,6 +88,9 @@ fn direction(state:State,axis:usize)->i32 {
     let hat=state.axes[6+axis];if hat!=0{hat.signum()}else if state.axes[axis].abs()>16000{state.axes[axis].signum()}else{0}
 }
 impl Broker {
+    pub fn selecting(&self)->bool {
+        self.devices.values().any(|d|d.state.buttons[0]||d.state.buttons[7])
+    }
     pub fn report(&mut self,report:Report)->Vec<u16> {
         let previous=self.devices.get(&report.id).map(|device|device.state).unwrap_or_default();
         if !report.connected{self.devices.remove(&report.id);return Vec::new();}

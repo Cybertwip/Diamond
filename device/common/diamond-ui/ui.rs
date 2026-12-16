@@ -575,6 +575,7 @@ struct App {
     keyboard:Keyboard,
     gamepad:Gamepad,
     pointer:Pointer,
+    holding_select:bool,
     power_down:Option<Instant>,
     screen_lock:screen_lock::Lock,
     auto_rotate:bool,
@@ -601,7 +602,7 @@ impl App {
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
             busy: false, preview, files: Vec::new(),volumes:Default::default(),media_scan:None,media_catalog:Vec::new(),media_filter:Category::All,neogeo:Default::default(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
             archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
-            power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),power_down:None,screen_lock:screen_lock::Lock::default(),
+            power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),holding_select:false,power_down:None,screen_lock:screen_lock::Lock::default(),
             auto_rotate:true,orientation_stability:orientation::Stability::new(),
             calibration:Calibration::default(),calibrated:false,calibration_guide:None,calibration_return:Page::Home,
             animation_until:Instant::now()+Duration::from_millis(600) }
@@ -784,7 +785,11 @@ impl App {
             for command in commands {if let Err(error)=session.send(&command) {session.fail(format!("Application input: {error}"));break;}}
         }
     }
+    fn release_selection(&mut self) {
+        if std::mem::take(&mut self.holding_select) {self.send(vec!["K 36 0\n".into()]);}
+    }
     fn release_input(&mut self,width:i32,height:i32) {
+        self.release_selection();
         let commands=self.physical.commands(false);self.send(commands);
         let commands=self.pointer.touch(Touch::Cancel,Instant::now());self.send(commands);
         self.gamepad.visible=false;let commands=self.gamepad.update(&[],width,height);self.send(commands);
@@ -839,6 +844,7 @@ impl App {
         match result {
             Ok(Some(status))=>{
                 let session=self.session.take().unwrap();
+                self.holding_select=false;
                 let debug=self.debug_run.take().is_some();
                 let was_parked=self.parked_app.take().is_some();
                 self.app_error=session.error.clone().or_else(||(!status.success()).then(||format!("Application exited {status}; see /run/diagnostics/apps-runtime.log")));
@@ -930,6 +936,21 @@ impl App {
     }
     fn input(&mut self, event: Event, width: i32,height:i32) -> Option<Action> {
         self.animate();
+        if event==Event::SelectReleased {self.release_selection();return None;}
+        if matches!(self.page,Page::Application("android"|"box86"|"virtua")) && !self.app_menu &&
+            self.session.as_ref().is_some_and(|s|s.ready()&&!s.closing()) {
+            if let Event::Key(code)=event {
+                if matches!(code,28|96|0x130|0x13b) {
+                    // Keep Xvfb Return down through a hold. A synthetic tap
+                    // would activate the tile before its options can open.
+                    if !self.holding_select {self.holding_select=true;self.send(vec!["K 36 1\n".into()]);}
+                    return None;
+                }
+                if let Some(key)=match code {103=>Some(65362),105=>Some(65361),106=>Some(65363),108=>Some(65364),_=>None} {
+                    self.send(vec![format!("S {key}\n")]);return None;
+                }
+            }
+        }
         if self.page==Page::Application("camera") && !self.app_menu &&
             self.session.as_ref().is_some_and(|session|session.ready()&&!session.closing()) {
             if let Event::Key(code)=event {
@@ -965,11 +986,11 @@ impl App {
                 Event::Key(114|1|158)=>return Some(Action::CancelCalibration),
                 Event::Key(115)=>{if let Some(guide)=&mut self.calibration_guide{guide.restart();}return None;},
                 Event::Power(_)=>{},
-                Event::Touch(_)|Event::Key(_)|Event::Controller(_)=>return None,
+                Event::Touch(_)|Event::Key(_)|Event::SelectReleased|Event::Controller(_)=>return None,
             }
         }
         match event {
-            Event::CalibrationTouch(_)|Event::Controller(_)=>None,
+            Event::CalibrationTouch(_)|Event::SelectReleased|Event::Controller(_)=>None,
             Event::Power(down)=>self.power_event(down,Instant::now()),
             Event::Key(code) => match code {
                 103|105|106|108 if matches!(self.page, Page::Settings | Page::TouchSettings) =>
@@ -2723,7 +2744,9 @@ fn run_live(options: Options) -> io::Result<()> {
             }
             let pad_was_visible=app.gamepad.visible;
             if let Event::Controller(report)=event{
+                let was_selecting=app.physical.selecting();
                 let mut keys=app.physical.report(report);
+                if was_selecting&&!app.physical.selecting(){app.release_selection();}
                 let game=!app.usb.active()&&matches!(app.page,Page::Application("games"|"xbox"))&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing());
                 let commands=app.physical.commands(game&&accept_actions&&!alert_input_blocked&&!app.app_menu&&!app.busy&&!keys.contains(&0x13c));app.send(commands);
                 if game&&!alert_input_blocked&&!app.app_menu{keys.retain(|key|*key==0x13c);}

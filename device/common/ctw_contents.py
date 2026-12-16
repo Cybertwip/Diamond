@@ -20,6 +20,7 @@ PROGRAMS = {
     "opt/diamond/libexec/wifi_service.py": "Wi-Fi",
     "opt/diamond-apk/share/apk-starter/aurora.apk": "Aurora Store",
     "opt/diamond-apk/bin/diamond-box86": "Windows",
+    "opt/diamond-apk/bin/diamond-virtua": "Virtua",
     "usr/bin/diamond-windows": "Windows",
     "usr/bin/7zz": "7-Zip",
     "usr/bin/box64": "Box64",

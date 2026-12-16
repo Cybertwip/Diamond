@@ -22,7 +22,7 @@ type usbSession struct {
 	seen, retried  bool
 	lost, deadline time.Time
 	nextCardCheck  time.Time
-	closeProfiles func() error
+	closeProfiles  func() error
 }
 
 func (s *usbSession) publish(name, value string) {
