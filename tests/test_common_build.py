@@ -942,6 +942,27 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual(passed["J36_JOBS"], "16")
         self.assertIn("MAKEFLAGS", environment)
 
+    def test_vm_worker_builds_and_verifies_in_its_private_export(self):
+        with patch.object(build, "VM_ROOT", str(self.root / "worker")):
+            export = Path(build.vm_workspace("j36-ultra", 32)) / "export"
+            export.parent.mkdir(parents=True)
+            args = self.args("j36-ultra", "--worker", "--kernel-only", "--package-dir", str(export))
+
+            def assemble(worker, destination, loader_id):
+                self.assertEqual(destination, export)
+                self.assertFalse(list(worker.stage.glob("package-run-*")))
+                (destination / "zImage").write_bytes(b"kernel")
+                build.write_checksums(destination)
+
+            with patch.object(build, "parse_args", return_value=args), \
+                 patch.object(build, "linux_build", side_effect=assemble), \
+                 patch.object(build, "verify_checksums", wraps=build.verify_checksums) as verify:
+                self.assertEqual(build.main(), 0)
+                verify.assert_called_once_with(export)
+                # A stale or concurrently created export must never be overlaid.
+                self.assertNotEqual(build.main(), 0)
+            self.assertEqual((export / "zImage").read_bytes(), b"kernel")
+
     def test_normal_build_prepares_host_tools_and_runtime_but_worker_never_builds_host_tools(self):
         for board in build.BOARDS:
             for worker in (False, True):

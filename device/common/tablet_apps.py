@@ -266,9 +266,12 @@ def main():
     work = ROOT / "build/stage/diamond"
     stage = work / "apps" / arch
     cache = args.cache or work / "shared-build-cache" / arch
-    stage.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="export-", dir=stage) as tmp:
-        output = args.output or Path(tmp)
+    if args.output is None or platform.system() == "Darwin":
+        stage.mkdir(parents=True, exist_ok=True)
+    export = (contextlib.nullcontext(args.output) if args.output else
+              tempfile.TemporaryDirectory(prefix="export-", dir=stage))
+    with export as tmp:
+        output = Path(tmp)
         if platform.system() == "Darwin":
             vm = pipeline.selected_environment("apps", "VM", "diamond")
             if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,62}", vm):

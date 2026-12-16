@@ -971,16 +971,23 @@ def main(argv=None):
             loader_id = None
             if args.target == "j36-ultra" and not args.kernel_only and not args.worker:
                 loader_id = prepare_j36_host(args)
-            with tempfile.TemporaryDirectory(prefix="package-run-", dir=args.stage) as temporary:
-                destination = Path(temporary)
-                if args.host == "mac":
-                    mac_build(args, destination, loader_id)
-                else:
-                    linux_build(args, destination, loader_id)
-                if args.worker:
-                    publish(destination, args.package_dir, args.stage)
-                else:
-                    publish_release(args, destination)
+            if args.worker and args.package_dir == Path(vm_workspace(args.target, args.architecture)) / "export":
+                # This export is already private to the locked VM transaction.
+                # Keep partial images out of the persistent kernel build tree.
+                args.package_dir.mkdir(mode=0o700)
+                linux_build(args, args.package_dir, loader_id)
+                verify_checksums(args.package_dir)
+            else:
+                with tempfile.TemporaryDirectory(prefix="package-run-", dir=args.stage) as temporary:
+                    destination = Path(temporary)
+                    if args.host == "mac":
+                        mac_build(args, destination, loader_id)
+                    else:
+                        linux_build(args, destination, loader_id)
+                    if args.worker:
+                        publish(destination, args.package_dir, args.stage)
+                    else:
+                        publish_release(args, destination)
         print("Compiled package only; no flash command was run.", flush=True)
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
