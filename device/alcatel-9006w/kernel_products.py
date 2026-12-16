@@ -51,6 +51,13 @@ BOOTLOG_REQUIRED = ("CONFIG_DIAMOND_BOOTLOG", "CONFIG_PSTORE",
                     "CONFIG_PSTORE_ZONE", "CONFIG_PSTORE_CONSOLE")
 
 
+def kernel_release(report: dict) -> str:
+    release = report.get("kernel_release") or report.get("release")
+    if not isinstance(release, str) or not re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", release):
+        raise ValueError("Compiled kernel report has no usable release string")
+    return release
+
+
 def mainline_runtime_required(config: dict[str, str]):
     return (ARM64_REQUIRED if config.get("CONFIG_ARM64") == "y" else ARM32_REQUIRED) + COMMON_REQUIRED
 

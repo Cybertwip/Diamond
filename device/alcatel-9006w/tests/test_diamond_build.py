@@ -177,6 +177,38 @@ class BuildBoundaryTests(unittest.TestCase):
         self.assertFalse((self.repo / "build").exists())
 
 
+class AssemblyTests(unittest.TestCase):
+    def test_board_only_writes_and_checksums_kernel_version_without_apps(self):
+        for arch, prefix in (("arm", ""), ("arm64", "arm64 ")):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                stage, package = root / "stage", root / "package"
+                (stage / "image").mkdir(parents=True)
+                package.mkdir()
+                args = argparse.Namespace(board_only=True, device=builder.DEFAULT, input_dir=root,
+                                          busybox=root / "busybox", stage=stage, output=package / "boot.img")
+                report = {"arch": arch, "kernel_release": "6.12-test+", "source": {}}
+                manifest = stage / "manifest.json"
+                manifest.write_text(json.dumps(report))
+                products = {name: stage / name for name in ("config", "config_report", "dt_report")}
+                for path in (*products.values(), stage / "dashboard", stage / "dashboard.json",
+                             stage / "diamond-target", stage / "image/driver-config-report.json"):
+                    path.write_text("fixture")
+
+                def pack(command):
+                    output = command[command.index("--output") + 1]
+                    output.write_bytes(b"fixture")
+                    output.with_name(output.name + ".json").write_text("{}")
+
+                with mock.patch.object(builder, "run", side_effect=pack), contextlib.redirect_stdout(io.StringIO()):
+                    builder.assemble_release(args, None, manifest, products, report, stage / "dashboard", {},
+                                             stage / "diamond-target", None, None, None, stage / "drivers")
+                version = package / "firmware-version.txt"
+                self.assertEqual(version.read_text(), f"Diamond alcatel-pixi7 {prefix}6.12-test+\n")
+                self.assertIn(f"{builder.sha256(version)}  {version.name}", (package / "SHA256SUMS").read_text().splitlines())
+                self.assertFalse(any("apps" in path.name for path in package.iterdir()))
+
+
 class ExportTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

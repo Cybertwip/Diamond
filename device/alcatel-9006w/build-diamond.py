@@ -28,6 +28,7 @@ from types import SimpleNamespace
 from build import default_jobs
 from gpt import load_capture
 from device_profile import DEFAULT, binding, is_device, load_device, load_layout
+from kernel_products import kernel_release, load_products
 from safe_output import check_output_paths, write_atomic
 
 HERE = Path(__file__).resolve().parent
@@ -193,7 +194,6 @@ def linux_build(args, stock):
     boot_builder = module("alcatel_apps_boot_builder", "build.py")
     helper_args = SimpleNamespace(go=go, arch="arm", stage=args.stage / "runtime")
     helper = boot_builder.build_target_helper(helper_args, [p for p in (stock, board_input(args), args.busybox, dashboard) if p is not None])
-    from kernel_products import load_products
     products, kernel_report = load_products(kernel_manifest)
     sys.path.append(str(HERE.parent / "common"))
     import board_drivers
@@ -227,6 +227,8 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     products, without duplicating the kernel, compiler or application SDK.
     """
     board_only = getattr(args, "board_only", False)
+    release = kernel_release(kernel_report)
+    version = "Diamond alcatel-pixi7 " + ("arm64 " if kernel_report["arch"] == "arm64" else "") + release
     from radio_firmware import profile_for_capture as firmware_profile_for_capture, render_profile as render_firmware_profile
     from storage_profile import profile_for_capture as storage_profile_for_capture, render_profile as render_storage_profile
     firmware_report = firmware_profile_for_capture(board_input(args))
@@ -275,8 +277,10 @@ def assemble_release(args, stock, kernel_manifest, products, kernel_report,
     exports["kernel-dt-report.json"] = products["dt_report"]
     if "emmc_bootlog_report" in products:
         exports["emmc-bootlog.json"] = products["emmc_bootlog_report"]
-    check_output_paths([package / name for name in exports],
+    version_file = package / "firmware-version.txt"
+    check_output_paths([version_file, *(package / name for name in exports)],
                        [p for p in (stock, board_input(args), args.busybox, HERE, REPO / "device/j36-ultra/rust") if p is not None])
+    write_atomic(version_file, (version + "\n").encode("ascii"))
     for name, source_file in exports.items():
         destination = package / name
         write_atomic(destination, source_file.read_bytes())
@@ -355,7 +359,6 @@ def build_microsoft_splash(package, capture_path):
 
 def export_kernel_products(manifest, package, protected):
     """Export a self-contained, hash-checked set without copying a build tree."""
-    from kernel_products import load_products
     products, report = load_products(manifest)
     files = {}
     for name in ("kernel", "dt_image", "config", "config_report", "dt_report", "vmlinux", "emmc_bootlog_report"):

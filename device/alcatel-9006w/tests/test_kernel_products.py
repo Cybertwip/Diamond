@@ -64,6 +64,12 @@ class KernelProductsTests(unittest.TestCase):
         self.assertEqual(resolved["modules"], self.directory / "modules")
         self.assertEqual(report, self.report)
 
+    def test_kernel_release_accepts_legacy_field_and_rejects_malformed_values(self):
+        self.assertEqual(products.kernel_release({"release": "6.12-legacy+"}), "6.12-legacy+")
+        for value in (None, "", 42, "6.12\nextra", "a" * 129):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "release string"):
+                products.kernel_release({"kernel_release": value})
+
     def test_built_in_only_kernel_can_have_no_module_inventory(self):
         self.report["modules"] = None
         self.write()

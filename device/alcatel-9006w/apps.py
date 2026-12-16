@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 
 from gpt import SECTOR_SIZE, file_sha256
 from device_profile import binding, is_device, load_device, load_layout
+from kernel_products import kernel_release
 from safe_output import check_output_paths, write_atomic
 import apps_verity
 
@@ -126,10 +127,7 @@ def bind_apps(capture_path, kernel_report, package, stage, receipt, application_
     if (receipt["runtime_sha256"] != application_report["runtime_sha256"] or
             receipt["executables"] != {"diamond-app-supervisor": application_report["supervisor_sha256"]}):
         raise ValueError("Application runtime differs from the sealed image")
-    kernel_release = kernel_report.get("kernel_release") or kernel_report.get("release")
-    if not isinstance(kernel_release, str) or not re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", kernel_release):
-        raise ValueError("Compiled kernel report has no usable release string")
-    version = "Diamond alcatel-pixi7 " + ("arm64 " if bits == 64 else "") + kernel_release
+    release = kernel_release(kernel_report)
     release_id = receipt["release_id"]
     manifest_sha256 = receipt["manifest_sha256"]
     package, stage = Path(package).resolve(), Path(stage).resolve()
@@ -143,8 +141,7 @@ def bind_apps(capture_path, kernel_report, package, stage, receipt, application_
     image = package / "diamond-apps.img"
     config = stage / "apps-runtime.conf"
     outputs = [image, package / "apps-image.json", package / "apps-build.json", config,
-               package / "rawprogram-apps.xml", package / "rawprogram-apps.xml.json",
-               package / "firmware-version.txt"]
+               package / "rawprogram-apps.xml", package / "rawprogram-apps.xml.json"]
     check_output_paths(outputs + [stage], protected_directories)
     stage.mkdir(parents=True, exist_ok=True)
     capacity = partition["num_sectors"] * SECTOR_SIZE
@@ -158,7 +155,7 @@ def bind_apps(capture_path, kernel_report, package, stage, receipt, application_
     write_atomic(config, config_data)
     report = {"schema": "diamond.alcatel9006w.apps.v1", "board": "alcatel-pixi7",
               "architecture": bits, "kernel_arch": arch, "release_id": release_id,
-              "kernel_release": kernel_release, "kernel_sha256": kernel_report["kernel"]["sha256"],
+              "kernel_release": release, "kernel_sha256": kernel_report["kernel"]["sha256"],
               **input_binding,
               "disk_sectors": capture["disk_sectors"], "gpt": capture["gpt"], "read_mode": read_mode,
               "partition": partition,
@@ -173,6 +170,5 @@ def bind_apps(capture_path, kernel_report, package, stage, receipt, application_
               "hardware_tested": False, "source_inventory": receipt["source_inventory"]}
     report_path = package / "apps-build.json"
     write_atomic(report_path, (json.dumps(report, indent=2) + "\n").encode())
-    write_atomic(package / "firmware-version.txt", (version + "\n").encode())
     make_apps_xml(capture_path, capture, partition, image, package / "rawprogram-apps.xml", report_path)
     return report, config
