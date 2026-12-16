@@ -146,6 +146,25 @@ class Box86Environment(unittest.TestCase):
             self.assertEqual(launcher.catalog(root / "alias"), [])
             check.assert_not_called()
 
+    def test_portable_window_hint_never_executes_a_script_or_other_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            program = base / "Game.exe"
+            program.write_bytes(b"MZ")
+            hint = base / "Windowed Mode.bat"
+            self.assertFalse(launcher.has_windowed_shortcut(program))
+            for line in (b"game.exe -window", b'"Game.exe" -window\r\n'):
+                hint.write_bytes(line)
+                self.assertTrue(launcher.has_windowed_shortcut(program))
+            for line in (b"game.exe", b"wrong.exe -window", b"game.exe -window & start other.exe",
+                         b"game.exe -window\r\nother.exe", b"game.exe -window" + b" " * 512):
+                hint.write_bytes(line)
+                self.assertFalse(launcher.has_windowed_shortcut(program))
+            hint.unlink()
+            hint.symlink_to(program)
+            program.write_bytes(b"Game.exe -window")
+            self.assertFalse(launcher.has_windowed_shortcut(program))
+
     def test_windows_launch_rechecks_file_and_shares_prefix(self):
         with tempfile.TemporaryDirectory() as tmp:
             card = Path(tmp).resolve() / "state"
@@ -190,6 +209,23 @@ class Box86Environment(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     launcher.start_program(exe, env)
                 spawn.assert_not_called()
+
+    def test_packed_program_uses_only_the_fixed_windowed_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            package, target = base / "Tile.exe", base / "Game.exe"
+            package.write_bytes(b"MZ")
+            target.write_bytes(b"MZ")
+            (base / "Windowed Mode.bat").write_bytes(b"Game.exe -window")
+            with patch.object(launcher, "WINDOWS_CARD", base), patch.object(
+                    launcher, "windows_sources", return_value=[(base, None)]), patch.object(
+                    launcher, "check_mount"), patch.object(Path, "read_text", return_value=""), patch.object(
+                    launcher, "prepare_prefix"), patch.object(launcher, "is_windows_package", return_value=True), patch(
+                    "apk_starter.diamond_portable.prepare", return_value=target), patch.object(
+                    launcher.subprocess, "Popen") as spawn:
+                launcher.start_program(package, {})
+                spawn.assert_called_once_with([launcher.WINDOWS_LAUNCHER, "--run-windowed", target.name],
+                                              cwd=base, env={}, stderr=launcher.subprocess.PIPE)
 
     def test_msi_flat_and_nested_keep_companions_and_installed_apps(self):
         for box64 in (False, True):
@@ -291,6 +327,7 @@ class Box86Environment(unittest.TestCase):
                            (b"wine client error:0: recvmsg: Connection reset by peer", "Wine server"),
                            (b"No space left on device", "full"), (b"Permission denied", "access"),
                            (b"Cannot allocate memory", "memory"), (b"Failed to initialize wined3d", "3D graphics"),
+                           (b"005a:err:wgl:could not initialize GLX", "3D graphics"),
                            (b"Bad EXE format", "Incompatible"), (b"unknown", "status 1")):
             message = launcher.windows_failure(1, b"guest output " + line)
             self.assertIn(text, message)

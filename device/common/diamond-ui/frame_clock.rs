@@ -6,6 +6,19 @@ use std::time::{Duration,Instant};
 pub const POLL_INTERVAL:Duration=Duration::from_millis(8);
 pub const FRAME_INTERVAL:Duration=Duration::from_nanos(16_666_667);
 
+// Cumulative CPU ticks from the two processes we own. This lets a host
+// separate display work from total CPU usage without listing applications.
+fn ticks(stat: &str) -> Option<u64> {
+    // comm (field 2) can contain both spaces and right parentheses.
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let user: u64 = fields.nth(11)?.parse().ok()?; // utime, field 14
+    user.checked_add(fields.next()?.parse().ok()?)
+}
+
+pub fn process_ticks(pid: u32) -> Option<u64> {
+    ticks(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
 pub struct FrameClock { dirty:bool, next:Instant, interval:Duration, completed:u64, submitted:u64 }
 impl FrameClock {
     pub fn new(now:Instant)->Self {Self{dirty:true,next:now,interval:FRAME_INTERVAL,completed:0,submitted:0}}
@@ -13,6 +26,7 @@ impl FrameClock {
     // halves the animation rate and adds avoidable touch latency.
     pub fn hardware_pacing(&mut self,enabled:bool){self.interval=if enabled{Duration::ZERO}else{FRAME_INTERVAL};self.dirty=true;}
     pub fn invalidate(&mut self){self.dirty=true;}
+    pub fn needs_redraw(&self)->bool { self.dirty }
     pub fn due(&self,now:Instant,animated:bool)->bool {(self.dirty||animated)&&now>=self.next}
     // Dirty content stays queued until the display can accept it. Otherwise a
     // permanently unconfirmed KMS owner would spend the remaining boot painting
@@ -79,6 +93,11 @@ impl HomeTiming {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cpu_ticks_exclude_children_and_tolerate_spaces_in_comm() {
+        assert_eq!(ticks("12 (a ) name) R 1 2 3 4 5 6 7 8 9 10 41 7 100 200"),Some(48));
+        assert_eq!(ticks("12 (a) R 1"),None);
+    }
     #[test]
     fn service_peak_attributes_a_pause_to_its_own_stage() {
         let mut peak = ServicePeak::default();

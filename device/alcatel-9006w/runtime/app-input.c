@@ -7,6 +7,7 @@
 #include <X11/Xatom.h>
 #include <X11/keysym.h>
 #include <X11/extensions/XTest.h>
+#include <X11/extensions/Xdamage.h>
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -48,6 +49,9 @@ struct state {
     int axes[8];
     char event_path[128];
     Atom wm_state, fullscreen;
+    Damage damage;
+    int damage_event;
+    bool redraw;
     bool window_ready, native_window;
     const char *window_ready_path;
 };
@@ -108,6 +112,10 @@ static void fit_window(struct state *state, Window window) {
 static void window_events(struct state *state) {
     for (unsigned n = 0; n < 64 && XPending(state->display); n++) {
         XEvent event; XNextEvent(state->display, &event);
+        if (state->damage && event.type == state->damage_event) {
+            XDamageSubtract(state->display, state->damage, None, None);
+            state->redraw = true;
+        }
         if (event.type == MapNotify) fit_window(state, event.xmap.window);
         if (event.type == ConfigureNotify) fit_window(state, event.xconfigure.window);
         if (event.type == ClientMessage && event.xclient.message_type == state->wm_state
@@ -125,6 +133,15 @@ static void window_events(struct state *state) {
 
 static void start_window_manager(struct state *state) {
     Display *display = state->display; Window root = DefaultRootWindow(display);
+    // Xvfb writes its XWD through a mapping, so file timestamps are unreliable.
+    // Report changes on the existing private input connection. Older dashboards
+    // never read it, so keep notifications optional and nonblocking.
+    int base, error, major, minor;
+    if (XDamageQueryExtension(display, &base, &error) &&
+        XDamageQueryVersion(display, &major, &minor)) {
+        state->damage = XDamageCreate(display, root, XDamageReportNonEmpty);
+        state->damage_event = base + XDamageNotify;
+    }
     Atom check = XInternAtom(display, "_NET_SUPPORTING_WM_CHECK", False);
     Window owner = XCreateSimpleWindow(display, root, 0, 0, 1, 1, 0, 0, 0);
     XChangeProperty(display, root, check, XA_WINDOW, 32, PropModeReplace, (unsigned char *)&owner, 1);
@@ -385,10 +402,19 @@ int main(int argc, char **argv) {
     char buffer[512]; size_t used = 0;
     while (!stopping) {
         window_events(&state);
-        struct pollfd watch = {.fd = client >= 0 ? client : server, .events = POLLIN};
-        int polled = poll(&watch, 1, 100);
+        if (client >= 0 && state.redraw) {
+            // A full socket already has a pending redraw for the dashboard.
+            (void)send(client, "D", 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+            state.redraw = false;
+        }
+        struct pollfd watch[] = {
+            {.fd = client >= 0 ? client : server, .events = POLLIN},
+            {.fd = ConnectionNumber(state.display), .events = POLLIN},
+        };
+        int polled = poll(watch, 2, XPending(state.display) ? 0 : 100);
         if (polled < 0) { if (errno == EINTR) continue; result = 1; break; }
-        if (!polled) continue;
+        if (watch[1].revents & (POLLERR | POLLHUP | POLLNVAL)) { result = 1; break; }
+        if (!watch[0].revents) continue;
         if (client < 0) {
             client = accept4(server, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
             if (client < 0) continue;
@@ -396,6 +422,7 @@ int main(int argc, char **argv) {
             if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &peer, &peer_size) < 0 || peer.uid != 0) {
                 close(client); client = -1; continue;
             }
+            state.redraw = state.damage != None;
             used = 0; continue;
         }
         ssize_t received = read(client, buffer + used, sizeof buffer - used);

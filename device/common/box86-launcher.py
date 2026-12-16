@@ -213,6 +213,29 @@ def windows_catalog(watch=lambda p: None):
             yield path, f"{title}   ·   {kind}"
 
 
+def has_windowed_shortcut(program):
+    """Recognize one literal package hint. Never run or interpret a batch file."""
+    try:
+        fd = os.open(program.with_name("Windowed Mode.bat"),
+                     os.O_NOFOLLOW | os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 512:
+            return False
+        body = os.read(fd, 513)
+        if len(body) != info.st_size:
+            return False
+        name = os.fsencode(program.name).lower()
+        line = body.lower().strip(b" \t\r\n")
+        return line in (name + b" -window", b'"' + name + b'" -window')
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def start_program(program, env, progress=lambda _: None):
     card = WINDOWS_CARD
     check_mount(card, Path("/proc/self/mountinfo").read_text())
@@ -229,6 +252,7 @@ def start_program(program, env, progress=lambda _: None):
         bits = "32-bit or 64-bit" if BOX64 else "32-bit"
         raise RuntimeError(f"Cannot open {program.name}. Choose a compatible {bits} Windows EXE or MSI.")
     prepare_prefix(card, guest, profile, progress)
+    action = "--install" if installer else "--run"
     if not profile and not installer:
         from apk_starter.diamond_portable import prepare
         key = hashlib.sha256(os.fsencode(program.relative_to(root.parent.parent))).hexdigest()
@@ -240,9 +264,11 @@ def start_program(program, env, progress=lambda _: None):
             if not is_windows_package(prepared):
                 raise RuntimeError("The program inside this portable package is incompatible with this device.")
             program = prepared
+            if has_windowed_shortcut(program):
+                action = "--run-windowed"
             print("diamond-windows: portable-ready", file=sys.stderr, flush=True)
     check_mount(card, Path("/proc/self/mountinfo").read_text())
-    command = [WINDOWS_LAUNCHER, "--install" if installer else "--run", program.name]
+    command = [WINDOWS_LAUNCHER, action, program.name]
     return subprocess.Popen(command, cwd=program.parent, env=guest, stderr=subprocess.PIPE)
 
 
@@ -273,7 +299,10 @@ def failure_reason(code, output):
         return "memory"
     if any(msg in text for msg in (b"failed to create a gl context", b"failed to create an opengl context",
                                    b"failed to initialize wined3d", b"failed to initialize 3d",
-                                   b"failed to load libgl", b"no opengl library available")):
+                                   b"failed to load libgl", b"no opengl library available",
+                                   b"failed to create a direct3d", b"d3derr_notavailable",
+                                   b"couldn't find matching glx visual", b"err:wgl:",
+                                   b"err:d3d:", b"err:dxgi:", b"err:x11drv:")):
         return "graphics"
     if any(msg in text for msg in (b"bad exe format", b"wrong elf class", b"exec format error",
                                    b"unsupported machine", b"c000007b", b"not a valid win32")):

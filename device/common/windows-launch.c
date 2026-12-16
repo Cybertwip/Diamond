@@ -63,8 +63,10 @@ int main(int argc, char **argv) {
         return (msi ? check_msi(fd) : diamond_debug_windows_pe32(fd)) ? 1 : 0;
     if (msi && !strcmp(argv[1], "--install")) {
         install_msi(fd, argv[2]);
-    } else if (!msi && !strcmp(argv[1], "--run")) {
-        if (!diamond_debug_windows_preflight(fd)) diamond_debug_windows_exec(fd, argv[2], NULL);
+    } else if (!msi && (!strcmp(argv[1], "--run") || !strcmp(argv[1], "--run-windowed"))) {
+        char *windowed[] = {"-window", NULL};
+        if (!diamond_debug_windows_preflight(fd))
+            diamond_debug_windows_exec(fd, argv[2], !strcmp(argv[1], "--run") ? NULL : windowed);
     } else {
         return 2;
     }

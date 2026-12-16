@@ -30,6 +30,7 @@
 #define DIAMOND_WIN_GUEST_CPU 62
 #define DIAMOND_WIN_ARCH "win64"
 #define DIAMOND_WIN_PREFIX "prefix64"
+#define DIAMOND_WIN_DLL_PATH "Z:\\usr\\lib\\x86_64-linux-gnu\\wine\\x86_64-windows;Z:\\usr\\lib\\x86_64-linux-gnu\\wine\\i386-windows"
 #else
 #define DIAMOND_WIN_BOX "/usr/bin/box86"
 #define DIAMOND_WIN_LOADER "/usr/lib/wine/wine"
@@ -40,6 +41,7 @@
 #define DIAMOND_WIN_GUEST_CPU 3
 #define DIAMOND_WIN_ARCH "win32"
 #define DIAMOND_WIN_PREFIX "prefix"
+#define DIAMOND_WIN_DLL_PATH "Z:\\usr\\lib\\i386-linux-gnu\\wine\\i386-windows"
 #endif
 #define DIAMOND_WIN_KERNEL32 DIAMOND_WIN_LIB "/i386-windows/kernel32.dll"
 #define DIAMOND_WIN_HOME "/tmp/diamond-windows"
@@ -137,10 +139,12 @@ static inline int diamond_win_runtime_preflight(void)
         diamond_win_trusted_file(DIAMOND_WIN_NTDLL,DIAMOND_WIN_GUEST_CPU,0) ||
 #ifdef DIAMOND_BOX64
         diamond_win_trusted_file(DIAMOND_WIN_LIB "/x86_64-windows/kernel32.dll",0,0) ||
+        diamond_win_trusted_file(DIAMOND_WIN_LIB "/x86_64-windows/zlib1.dll",0,0) ||
         diamond_win_trusted_file(DIAMOND_WIN_LIB "/x86_64-windows/wow64.dll",0,0) ||
         diamond_win_trusted_file(DIAMOND_WIN_LIB "/x86_64-windows/wow64cpu.dll",0,0) ||
         diamond_win_trusted_file(DIAMOND_WIN_LIB "/x86_64-windows/wow64win.dll",0,0) ||
 #endif
+        diamond_win_trusted_file(DIAMOND_WIN_LIB "/i386-windows/zlib1.dll",0,0) ||
         diamond_win_trusted_file(DIAMOND_WIN_KERNEL32,0,0)) {
         int error=errno;
         fprintf(stderr,"Windows runtime unavailable: the trusted apps image needs matching Box and Wine binaries.\n");
@@ -243,6 +247,10 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
         {"PATH","/usr/lib/wine:/usr/bin:/bin"},{ "HOME",home_path },
         {"WINEPREFIX",prefix},{ "WINEARCH",DIAMOND_WIN_ARCH },
         {"WINELOADER",DIAMOND_WIN_LOADER},{ "WINESERVER",DIAMOND_WIN_SERVER },
+        // WINEDLLPATH locates Wine builtins. Their native MinGW dependencies
+        // (notably user32's zlib1.dll) also need a Windows search path.
+        // Use only the packaged directories, even for existing SD prefixes.
+        {"WINEPATH",DIAMOND_WIN_DLL_PATH},
         {"WINEDLLPATH",DIAMOND_WIN_LIB},{ "WINEDLLOVERRIDES","mscoree,mshtml=" },
         {"WINEDEBUG","fixme-all"},
 #ifdef DIAMOND_BOX64

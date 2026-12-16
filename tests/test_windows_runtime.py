@@ -74,6 +74,7 @@ class WindowsRuntimeAdapter(unittest.TestCase):
 #include "debug-windows.h"
 int main(int argc, char **argv) {
     if (argc != 3) return 100;
+    if (argv[1][0] == 'd') return strcmp(DIAMOND_WIN_DLL_PATH, argv[2]) != 0;
     int f = open(argv[2], O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     if (f < 0) return 101;
     switch (argv[1][0]) {
@@ -92,6 +93,43 @@ int main(int argc, char **argv) {
         cls.wow = cls.base / "wow"
         subprocess.run(["cc", "-std=c99", "-Wall", "-Wextra", "-Werror", "-DDIAMOND_BOX64",
                         "-I", str(COMMON), str(source), "-o", str(cls.wow)], check=True)
+
+    def test_native_dll_directories_match_wine_guest_layout(self):
+        for adapter, directories in (
+            (self.check, [r"Z:\usr\lib\i386-linux-gnu\wine\i386-windows"]),
+            (self.wow, [r"Z:\usr\lib\x86_64-linux-gnu\wine\x86_64-windows",
+                        r"Z:\usr\lib\x86_64-linux-gnu\wine\i386-windows"]),
+        ):
+            subprocess.run([adapter, "dirs", ";".join(directories)], check=True)
+
+    def test_catalog_windowed_option_passes_one_literal_argument(self):
+        # Capture the catalog's call at the Wine boundary. No guest is run.
+        source = self.base / "catalog.c"
+        source.write_text(r'''
+#define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64
+#define DIAMOND_WINDOWS_CATALOG 1
+#include "debug-windows.h"
+static void capture(int fd, const char *leaf, char *const *args) {
+    if (fd < 0) exit(90);
+    puts(leaf);
+    if (args) while (*args) puts(*args++);
+    exit(0);
+}
+#define diamond_debug_windows_preflight diamond_debug_windows_pe32
+#define diamond_debug_windows_exec capture
+#include "windows-launch.c"
+''')
+        self.exe.write_bytes(pe32())
+        for flag in ([], ["-DDIAMOND_BOX64"]):
+            catalog = self.base / "catalog"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", *flag,
+                            "-I", str(COMMON), str(source), "-o", str(catalog)], check=True)
+            for option, expected in (("--run", []), ("--run-windowed", ["-window"])):
+                output = subprocess.check_output([catalog, option, self.exe.name], cwd=self.base, text=True)
+                self.assertEqual(output.splitlines(), [self.exe.name, *expected])
+            self.assertEqual(subprocess.run([catalog, "--run", self.exe.name, "-extra"],
+                                            cwd=self.base).returncode, 2)
 
     def test_wow64_accepts_both_pe_widths_and_checks_optional_header(self):
         def check(data):

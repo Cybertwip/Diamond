@@ -24,9 +24,10 @@ class NativeWindowReadiness(unittest.TestCase):
     def setUpClass(cls):
         cc = shutil.which('gcc')
         xtst = ctypes.util.find_library('Xtst')
-        if not cc or not xtst or not shutil.which('Xvfb') or not importlib.util.find_spec('tkinter'):
-            raise unittest.SkipTest('GCC, Xvfb, Tk and XTest are required')
-        header = subprocess.run([cc, '-E', '-x', 'c', '-'], input='#include <X11/extensions/XTest.h>\n',
+        damage = ctypes.util.find_library('Xdamage')
+        if not cc or not xtst or not damage or not shutil.which('Xvfb') or not importlib.util.find_spec('tkinter'):
+            raise unittest.SkipTest('GCC, Xvfb, Tk, XDamage and XTest are required')
+        header = subprocess.run([cc, '-E', '-x', 'c', '-'], input='#include <X11/extensions/XTest.h>\n#include <X11/extensions/Xdamage.h>\n',
                                 text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if header.returncode:
             raise unittest.SkipTest('X11/XTest development headers are required')
@@ -44,6 +45,25 @@ int main(int argc, char **argv) {
     if (!state.display) return 2;
     XSetErrorHandler(window_error);
     start_window_manager(&state);
+    if (!strcmp(argv[1], "damage")) {
+        Window root = DefaultRootWindow(state.display);
+        if (!state.damage) return 3;
+        XSync(state.display, False);
+        window_events(&state);
+        state.redraw = false;
+        for (int i = 0; i < 2; i++) {
+            XSync(state.display, False);
+            window_events(&state);
+            if (state.redraw) return 4;
+            XFillRectangle(state.display, root, DefaultGC(state.display, 0), i, i, 8, 8);
+            XSync(state.display, False);
+            window_events(&state);
+            if (!state.redraw) return 5;
+            state.redraw = false;
+        }
+        XCloseDisplay(state.display);
+        return 0;
+    }
     puts("watching"); fflush(stdout);
     for (int i = 0; i < 300 && !state.window_ready; i++) {
         window_events(&state);
@@ -54,7 +74,7 @@ int main(int argc, char **argv) {
 }
 ''')
         subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', str(source),
-                        '-lX11', '-l:' + xtst, '-o', str(cls.runner)], check=True)
+                        '-lX11', '-l:' + xtst, '-l:' + damage, '-o', str(cls.runner)], check=True)
 
     def check_window(self, body, native=True, expected=True, borderless=False):
         with tempfile.TemporaryDirectory(dir=self.work.name) as tmp:
@@ -74,6 +94,9 @@ int main(int argc, char **argv) {
             finally:
                 os.close(read_fd)
             env = dict(os.environ, DISPLAY=':' + number, PYTHONPATH=str(BOARD / 'applications'))
+            if body is None:
+                subprocess.run([str(self.runner), "damage", str(marker)], env=env, timeout=5, check=True)
+                return
             bridge = subprocess.Popen([str(self.runner), 'native' if native else 'managed', str(marker)],
                                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
@@ -99,6 +122,9 @@ int main(int argc, char **argv) {
                 self.stop(bridge)
                 bridge.stdout.close(); bridge.stderr.close()
                 self.stop(xvfb)
+
+    def test_damage_notifies_only_on_changes_and_rearms(self):
+        self.check_window(None)
 
     @staticmethod
     def stop(process):

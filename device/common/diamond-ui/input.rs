@@ -12,6 +12,28 @@ use std::{fs::{self, File, OpenOptions}, io::{self, Read, Write},
 
 extern "C" { fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int; }
 
+// Wait without consuming any events. The regular input loop still owns
+// decoding, contact cancellation and handling disconnected devices.
+#[cfg(target_os="linux")]
+fn wait_readable(fds: impl Iterator<Item = c_int>, timeout: Duration) -> bool {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PollFd { fd: c_int, events: i16, revents: i16 }
+    extern "C" { fn poll(fds: *mut PollFd, n: c_ulong, timeout: c_int) -> c_int; }
+    let mut watch = [PollFd { fd: -1, events: 1, revents: 0 }; 32]; // POLLIN
+    let mut count = 0;
+    for fd in fds {
+        if count == watch.len() { return false; }
+        watch[count].fd = fd;
+        count += 1;
+    }
+    if count == 0 { return false; }
+    let ms = timeout.as_millis().min(c_int::MAX as u128) as c_int;
+    // SAFETY: poll receives the initialized prefix of a live C-layout array.
+    let result = unsafe { poll(watch.as_mut_ptr(), count as c_ulong, ms) };
+    result >= 0 || io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+}
+
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
@@ -709,6 +731,17 @@ impl Input {
 
     pub fn take_scan_duration(&mut self) -> Duration { std::mem::take(&mut self.max_scan) }
 
+    pub fn wait_for_activity(&self, timeout: Duration, redraw: Option<&std::os::unix::net::UnixStream>) {
+        #[cfg(target_os="linux")]
+        if self.pending.is_empty() {
+            let devices = self.devices.iter().map(|d| d.file.as_raw_fd());
+            if wait_readable(devices.chain(redraw.map(AsRawFd::as_raw_fd)), timeout) { return; }
+        }
+        #[cfg(not(target_os="linux"))]
+        let _ = redraw;
+        thread::sleep(timeout.min(super::POLL_INTERVAL));
+    }
+
     pub fn poll(&mut self) -> Vec<Event> {
         self.poll_discovery(Instant::now());
         let mut result = std::mem::take(&mut self.pending);
@@ -782,6 +815,28 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os="linux")]
+    #[test]
+    fn idle_wait_wakes_for_input_or_redraw_without_eating_the_event() {
+        use std::os::unix::net::UnixStream;
+        let (mut key, mut keys) = UnixStream::pair().unwrap();
+        let (mut helper, mut redraw) = UnixStream::pair().unwrap();
+        let fds = [keys.as_raw_fd(), redraw.as_raw_fd()];
+        let mut byte = [0];
+        for (tx, rx) in [(&mut key, &mut keys), (&mut helper, &mut redraw)] {
+            tx.write_all(b"D").unwrap();
+            let start = Instant::now();
+            assert!(wait_readable(fds.into_iter(), Duration::from_secs(2)));
+            assert!(start.elapsed() < Duration::from_secs(1));
+            rx.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, *b"D");
+        }
+        let start = Instant::now();
+        assert!(wait_readable(fds.into_iter(), Duration::from_millis(20)));
+        assert!(start.elapsed() >= Duration::from_millis(15));
+        assert!(!wait_readable(std::iter::empty(), Duration::from_secs(1)));
+    }
 
     #[test]
     fn slow_discovery_does_not_block_input_or_queue_duplicate_scans() {

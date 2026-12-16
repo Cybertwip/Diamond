@@ -42,10 +42,31 @@ for 30 seconds or disconnecting power restores normal polling. Estimated
 percentages never trigger this policy.
 
 Touch dashboards pause redundant black frames after the lock frame
-reaches the display. They read unchanged application frames less often
-and back off further during battery loss. New pixels or input resume
-responsive polling. This leaves Home animation, screen brightness and
-hardware charging controls unchanged.
+reaches the display. The X11 input helper uses XDamage to notify the
+dashboard of changes through the private input socket. The dashboard
+coalesces events, wakes on input and checks once a second in case a
+notification was lost. Older helpers keep adaptive polling. This leaves
+Home animation, screen brightness and hardware charging controls unchanged.
+
+On an idle app screen check `app_damage_events`, `app_reads` and
+`app_unchanged` together. A static screen should need only about two
+fallback reads per two-second reporting interval after the first frame.
+Apps that keep drawing even when idle can generate more events.
+
+On Linux the dashboard waits on input devices and the application redraw
+socket while the display is static. Input wakes it immediately. Other
+services run at least every 64 ms while awake and every 200 ms after
+the lock frame is visible. Animation and live controller reports keep
+their existing cadence. Only a visible Wi-Fi panel or a pending operation
+needs the network list. Status bar connectivity is monitored separately.
+
+Each two-second report includes the loop count (`polls`), the number of
+idle waits (`idle_waits`) and the number of submitted render attempts
+(`samples`), including intervals with zero frames. Compare changes in
+`ui_ticks` and `renderer_ticks` with system CPU ticks over the same
+period. These are cumulative user and system CPU times for each process.
+An unavailable counter is null. Start a new comparison after a restart.
+An intentional idle wait can increase `max_poll_ms` on a static page.
 
 ## Tracking pauses
 

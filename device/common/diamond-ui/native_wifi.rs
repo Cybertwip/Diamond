@@ -63,30 +63,45 @@ fn request(method:&str,args:Value)->io::Result<Value>{
 struct Job{id:String,args:Value}
 #[derive(Default)]
 struct Mailbox{snapshot:Option<(Snapshot,Instant)>,failed:VecDeque<(String,Option<String>)>}
-pub struct Client{send:mpsc::SyncSender<Job>,mail:Arc<Mutex<Mailbox>>}
+enum Request { Refresh, Action(Job) }
+pub struct Client{send:mpsc::SyncSender<Request>,mail:Arc<Mutex<Mailbox>>,next:Option<Instant>}
 impl Client{
     pub fn new()->Self{
-        let(send,receive)=mpsc::sync_channel::<Job>(4);let mail=Arc::new(Mutex::new(Mailbox::default()));let shared=mail.clone();
-        thread::spawn(move||{let mut poll=Instant::now();loop{
-            match receive.recv_timeout(poll.saturating_duration_since(Instant::now())){
-                Ok(job)=>{let response=request("wifi.action",job.args);
-                    let accepted=response.as_ref().ok().is_some_and(|v|v.get("accepted").and_then(Value::as_bool)==Some(true)&&v.get("operation_id").and_then(Value::as_str)==Some(job.id.as_str()));
-                    if !accepted{let rejected=response.err().filter(|e|e.kind()==io::ErrorKind::PermissionDenied).map(|e|e.to_string());
-                        if let Ok(mut m)=shared.lock(){if m.failed.len()<8{m.failed.push_back((job.id,rejected));}}}poll=Instant::now();},
-                Err(mpsc::RecvTimeoutError::Disconnected)=>break,Err(mpsc::RecvTimeoutError::Timeout)=>{},
-            }
-            if Instant::now()>=poll{
-                if let Ok(value)=request("wifi.snapshot",json!({})).and_then(parse){
-                    let uptime=std::fs::read_to_string("/proc/uptime").ok().and_then(|v|super::radio_status::uptime_ms(&v));
-                    if !value.available||uptime.is_some_and(|now|value.updated<=now.saturating_add(1000)&&now.saturating_sub(value.updated)<=8000){
-                        if let Ok(mut m)=shared.lock(){m.snapshot=Some((value,Instant::now()));}
+        let(send,receive)=mpsc::sync_channel(1);let mail=Arc::new(Mutex::new(Mailbox::default()));let shared=mail.clone();
+        thread::spawn(move || {
+            for job in receive {
+                if let Request::Action(job) = job {
+                    let response = request("wifi.action",job.args);
+                    let accepted = response.as_ref().ok().is_some_and(|v|
+                        v.get("accepted").and_then(Value::as_bool)==Some(true)
+                        && v.get("operation_id").and_then(Value::as_str)==Some(job.id.as_str()));
+                    if !accepted {
+                        let rejected = response.err().filter(|e|e.kind()==io::ErrorKind::PermissionDenied)
+                            .map(|e|e.to_string());
+                        if let Ok(mut m)=shared.lock() {
+                            if m.failed.len()<8 { m.failed.push_back((job.id,rejected)); }
+                        }
                     }
                 }
-                poll=Instant::now()+Duration::from_millis(750);
+                if let Ok(value) = request("wifi.snapshot",json!({})).and_then(parse) {
+                    let uptime = std::fs::read_to_string("/proc/uptime").ok()
+                        .and_then(|v|super::radio_status::uptime_ms(&v));
+                    if !value.available || uptime.is_some_and(|now|value.updated<=now.saturating_add(1000)
+                            && now.saturating_sub(value.updated)<=8000) {
+                        if let Ok(mut m)=shared.lock() { m.snapshot=Some((value,Instant::now())); }
+                    }
+                }
             }
-        }});Self{send,mail}
+        });
+        Self{send,mail,next:None}
     }
-    pub fn poll(&self,panel:&mut Panel,now:Instant)->bool{
+    pub fn poll(&mut self,panel:&mut Panel,now:Instant,visible:bool)->bool{
+        // The status bar has its own radio reader. Only the panel and
+        // outstanding user actions need the full network list.
+        if !visible && panel.pending.is_none() && panel.outbox.is_empty() {
+            self.next=None;
+            return false;
+        }
         let before=panel.revision;
         if let Ok(mut m)=self.mail.try_lock(){
             if let Some((snapshot,received))=m.snapshot.take(){panel.apply(snapshot,received);}
@@ -104,10 +119,24 @@ impl Client{
         if panel.pending.is_some()&&panel.pending_since.is_some_and(|at|now.saturating_duration_since(at)>Duration::from_secs(30)){
             panel.pending=None;panel.pending_since=None;panel.message="Request not confirmed. Check Wi-Fi state before retrying.".into();panel.revision+=1;
         }
-        if let Some(job)=panel.outbox.pop_front(){match self.send.try_send(job){
-            Ok(())=>{},Err(mpsc::TrySendError::Full(job))=>panel.outbox.push_front(job),
-            Err(mpsc::TrySendError::Disconnected(_))=>{panel.pending=None;panel.message="Wi-Fi service unavailable".into();panel.revision+=1;},
-        }}panel.revision!=before
+        let next=now+Duration::from_millis(750);
+        if let Some(job) = panel.outbox.pop_front() {
+            match self.send.try_send(Request::Action(job)) {
+                Ok(()) => self.next=Some(next),
+                Err(mpsc::TrySendError::Full(request)) => {
+                    if let Request::Action(job)=request { panel.outbox.push_front(job); }
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    panel.pending=None;
+                    panel.message="Wi-Fi service unavailable".into();
+                    panel.revision+=1;
+                }
+            }
+        } else if self.next.is_none_or(|due|now>=due) {
+            let _=self.send.try_send(Request::Refresh);
+            self.next=Some(next);
+        }
+        visible && panel.revision!=before
     }
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
@@ -127,7 +156,9 @@ impl Panel{
         self.selected=self.selected.min(state.networks.len().saturating_sub(1));
         if let Some(id)=&self.pending{if let Some(op)=state.operations.iter().find(|o|&o.id==id){self.message=op.message.clone();if matches!(op.state.as_str(),"succeeded"|"failed"){self.pending=None;self.pending_since=None;if op.state=="failed"{self.message=format!("Wi-Fi action failed: {}",op.message);}}}}
         if !self.state.networks.iter().map(|n|(&n.hex,&n.security)).eq(state.networks.iter().map(|n|(&n.hex,&n.security))){self.gesture=None;}
-        self.received=Some(at);if self.state!=state{self.state=state;self.revision+=1;}
+        // A newer sample timestamp alone does not change a single pixel.
+        self.received=Some(at);self.state.updated=state.updated;
+        if self.state!=state{self.state=state;self.revision+=1;}
         if self.scan_when_ready&&self.state.available&&self.pending.is_none(){self.scan_when_ready=false;self.queue("scan",None);}
     }
     pub fn cancel_touch(&mut self){self.gesture=None;}
@@ -236,6 +267,26 @@ impl Panel{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn sleeping_panel_only_finishes_pending_actions(){
+        let (send,rx)=mpsc::sync_channel(1);
+        let mut client=Client{send,mail:Arc::default(),next:None};
+        let mut panel=Panel::new(false);
+        let now=Instant::now();
+        assert!(!client.poll(&mut panel,now,false));
+        assert!(rx.try_recv().is_err());
+        client.poll(&mut panel,now,true);
+        assert!(matches!(rx.try_recv(),Ok(Request::Refresh)));
+        panel.apply(parse(fixture()).unwrap(),now);
+        let revision=panel.revision;
+        let mut fresh=parse(fixture()).unwrap();fresh.updated+=1;
+        panel.apply(fresh,now);
+        assert_eq!(panel.revision,revision);
+        panel.open();
+        assert!(!client.poll(&mut panel,now,false));
+        assert!(matches!(rx.try_recv(),Ok(Request::Action(_))));
+        client.poll(&mut panel,now+Duration::from_secs(1),false);
+        assert!(matches!(rx.try_recv(),Ok(Request::Refresh)));
+    }
     fn fixture()->Value{json!({"version":1,"updated_boottime_ms":12000,"available":true,"state":"disconnected","scanning":false,"addresses":[],"operations":[],"networks":[{"ssid":"Example","ssid_hex":"4578616d706c65","security":"wpa-psk","signal_dbm":-63}]})}
     #[test]fn opening_before_service_readiness_defers_one_scan(){
         let mut p=Panel::new(false);p.open();assert!(p.outbox.is_empty());assert!(p.scan_when_ready);

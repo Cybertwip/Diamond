@@ -38,7 +38,23 @@ stderr and stop with a known-good native PE32 on each physical board first.
 ## Verification status
 
 The ARM32 stager checks Debian Wine32 10.0 and copies the i386 MinGW
-`zlib1.dll` required by `user32.dll`. The Wine server wrapper runs the
+`zlib1.dll` required by `user32.dll`. The shared Windows runner sets
+`WINEPATH` to the image's Windows module directories on every launch.
+Wine's builtin search path alone misses MinGW DLLs that wineboot leaves
+outside the prefix. A console test that only loads kernel32 won't catch
+this. Test an executable that imports USER32 and WINMM at startup on both
+a new and an existing profile. A missing zlib1 dependency can produce
+exit 53 before the application's entry point.
+
+For an extracted portable package, the catalog checks for a small regular
+file named `Windowed Mode.bat` next to the selected executable. Only a
+single literal line naming that same executable with `-window` selects
+windowed startup. The catalog never executes a script or forwards its
+contents as arguments. The native helper supplies the fixed argument
+after the usual executable checks. Installed programs, loose EXEs and MSI
+packages keep their normal startup behavior.
+
+The Wine server wrapper runs the
 i386 binary through Box86. The launcher lets Wine use the session's
 private `/tmp` and keeps the persistent profile on ext4.
 

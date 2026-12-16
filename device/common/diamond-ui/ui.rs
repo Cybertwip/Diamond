@@ -360,6 +360,12 @@ struct Status {
 }
 
 impl Status {
+    fn changed_on(&self, page: Page, old: &Self) -> bool {
+        page == Page::Device || (page == Page::Settings && self.audio_output != old.audio_output)
+            || self.clock != old.clock || self.battery_meter != old.battery_meter
+            || self.radio != old.radio || self.active_calls != old.active_calls
+            || self.volume != old.volume || self.usb != old.usb || self.brightness != old.brightness
+    }
     fn preview() -> Self {
         Self { reduced_background:false, kernel: "Preview: no kernel probed".into(), battery: "Preview".into(),
             #[cfg(feature = "joinet-j13")]
@@ -2380,7 +2386,7 @@ fn run_live(options: Options) -> io::Result<()> {
     if let Err(error)=app.debug_usb.open() {eprintln!("Diamond USB Debug: {error}");}
     // Services, radio queries and input probing are not boot-display gates.
     let alert_client=phone_notifications::Client::new();
-    let wifi_client=native_wifi::Client::new();
+    let mut wifi_client=native_wifi::Client::new();
     let mut alert_input_blocked=false;
     let mut inputs=input::Input::new(framebuffer.layout.width,framebuffer.layout.height,app.rotation)?;
     if app.calibrated {inputs.set_calibration(app.calibration);}
@@ -2448,12 +2454,15 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut dim_attempted=false;
     let mut light_retry=started;
     let mut gpu_wait=Duration::ZERO;
+    let mut polls=0u32;
+    let mut idle_waits=0u32;
     loop {
         // Wake on a completed frame so the prepared frame starts immediately.
         // The wait uses only the time remaining until the next input poll.
         let completion=screen.gpu.as_mut().map(|gpu|gpu.wait_touch(gpu_wait));
         gpu_wait=Duration::ZERO;
         let polled=Instant::now();
+        polls+=1;
         max_poll=max_poll.max(polled.duration_since(last_poll));
         last_poll=polled;
         home_timing.observe(polled, app.page==Page::Home && screen.gpu.is_some() &&
@@ -2462,27 +2471,31 @@ fn run_live(options: Options) -> io::Result<()> {
         let mut checkpoint=polled;
         if polled.duration_since(heartbeat)>=Duration::from_secs(2) {
             heartbeat=polled;
-            if perf_samples>0 || sampling.reads>0 {
+            {
                 let (gaps,late,longest)=home_timing.report();
                 let ms=|d:Duration|d.as_secs_f64()*1000.;
                 let count=perf_samples.max(1);
+                let ui_ticks=frame_clock::process_ticks(std::process::id());
+                let renderer_ticks=screen.gpu.as_ref().and_then(|gpu|gpu.child.as_ref())
+                    .and_then(|child|frame_clock::process_ticks(child.id()));
                 #[cfg(feature = "joinet-j13")]
                 let transfer=super::pvr::transfer_report();
                 #[cfg(not(feature = "joinet-j13"))]
                 let transfer="";
                 let report=format!(concat!(
-                    "{{\"samples\":{},\"mean_render_ms\":{:.2},\"mean_vertex_bytes\":{},\"home_intervals\":{},\"home_over_25ms\":{},\"max_home_gap_ms\":{:.2},",
+                    "{{\"ui_ticks\":{},\"renderer_ticks\":{},\"polls\":{},\"idle_waits\":{},\"samples\":{},\"mean_render_ms\":{:.2},\"mean_vertex_bytes\":{},\"home_intervals\":{},\"home_over_25ms\":{},\"max_home_gap_ms\":{:.2},",
                     "\"max_poll_ms\":{:.2},\"max_service_ms\":{:.2},\"max_render_ms\":{:.2},\"max_submit_ms\":{:.2},",
                     "\"slowest_service\":\"{}\",\"slowest_service_ms\":{:.2},\"input_scan_ms\":{:.2},",
-                    "\"app_reads\":{},\"app_unchanged\":{},\"mean_read_ms\":{:.2},\"max_read_ms\":{:.2}{}}}\n"),
-                    perf_samples,perf_render/count as f64,perf_bytes/count,gaps,late,longest,
+                    "\"app_reads\":{},\"app_unchanged\":{},\"app_damage_events\":{},\"mean_read_ms\":{:.2},\"max_read_ms\":{:.2}{}}}\n"),
+                    serde_json::Value::from(ui_ticks),serde_json::Value::from(renderer_ticks),
+                    polls,idle_waits,perf_samples,perf_render/count as f64,perf_bytes/count,gaps,late,longest,
                     ms(max_poll),ms(max_service),ms(max_render),ms(max_submit),
-                    service_peak.name,ms(service_peak.duration),ms(inputs.take_scan_duration()),sampling.reads,sampling.unchanged,
+                    service_peak.name,ms(service_peak.duration),ms(inputs.take_scan_duration()),sampling.reads,sampling.unchanged,sampling.damage_events,
                     ms(sampling.total)/sampling.reads.max(1) as f64,ms(sampling.peak),transfer);
                 let path=Path::new("/run/diagnostics/dashboard-cpu-timing.json");
                 let temporary=path.with_extension("tmp");
                 if fs::write(&temporary,report).is_ok(){let _=fs::rename(&temporary,path);}
-                perf_samples=0;perf_render=0.;perf_bytes=0;
+                polls=0;idle_waits=0;perf_samples=0;perf_render=0.;perf_bytes=0;
                 sampling=app_bridge::SamplingTiming::default();
             }
             service_peak=frame_clock::ServicePeak::default();
@@ -2526,7 +2539,9 @@ fn run_live(options: Options) -> io::Result<()> {
             frame_clock.invalidate();
         }
         if app.phone_capable&&alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
-        if wifi_client.poll(&mut app.wifi,polled){frame_clock.invalidate();}
+        if wifi_client.poll(&mut app.wifi,polled,app.page==Page::Wifi && !app.screen_lock.captures_input()){
+            frame_clock.invalidate();
+        }
         if app.phone_capable&&app.device_identity.poll(app.page==Page::Device,polled){frame_clock.invalidate();}
         if app.alerts.modal()&&!alert_input_blocked {
             app.gesture=None;app.edge_gesture=None;app.notice_touch=None;
@@ -2595,10 +2610,7 @@ fn run_live(options: Options) -> io::Result<()> {
             }
             // An uptime tick is visible only on Device. Keep unchanged apps
             // and static pages asleep while the input loop remains responsive.
-            if matches!(app.page,Page::Device|Page::Settings) || status.clock!=app.status.clock ||
-                status.battery_meter!=app.status.battery_meter || status.radio!=app.status.radio ||
-                status.active_calls!=app.status.active_calls || status.volume!=app.status.volume ||
-                status.usb!=app.status.usb || status.brightness!=app.status.brightness {
+            if status.changed_on(app.page,&app.status) {
                 frame_clock.invalidate();
             }
             status.orientation=app.status.orientation.clone();
@@ -3096,6 +3108,20 @@ fn run_live(options: Options) -> io::Result<()> {
         let fast_poll=screen.gpu.as_ref().is_some_and(|gpu|gpu.can_prepare_touch())
             && app_visible && matches!(app.page,Page::Application(_))
             && app.session.as_ref().is_some_and(app_bridge::Session::reading_app);
+        // A quiet screen can sleep on input and XDamage. Keep the normal
+        // cadence for animation, in-flight frames, HID reports and gestures.
+        let dark=app.screen_lock.dark_frame_visible();
+        let redraw=app.session.as_ref().and_then(app_bridge::Session::redraw_stream);
+        if !in_flight && !fast_poll && !animated && !vault_visible && ready && splash_released
+            && app.power_transition.is_none() && app.power_down.is_none() && !app.busy
+            && !app.usb.active() && !matches!(app.usb.mode.as_str(),"hid"|"vault")
+            && (dark || (can_present && !frame_clock.needs_redraw() && app_visible
+                && (!matches!(app.page,Page::Application(_)) || redraw.is_some())
+                && app.gesture.is_none() && app.edge_gesture.is_none() && app.notice_touch.is_none())) {
+            idle_waits+=1;
+            inputs.wait_for_activity(Duration::from_millis(if dark { 200 } else { 64 }),redraw);
+            continue;
+        }
         let interval=if fast_poll{Duration::from_millis(2)}
             else if app.screen_lock.view()==screen_lock::View::Dark{Duration::from_millis(40)}else{POLL_INTERVAL};
         if let Some(wait)=interval.checked_sub(polled.elapsed()){
@@ -3460,6 +3486,20 @@ mod tests {
         let parsed=options(&["--render-preview".into(),"view.ppm".into(),"--preview-page".into(),"settings".into()]).unwrap().unwrap();
         assert_eq!(parsed.preview_page,Page::Settings);
     }
+    #[test]
+    fn unchanged_settings_do_not_redraw_for_uptime() {
+        let old=Status::preview();
+        let mut new=Status::preview();
+        new.uptime="2 minutes".into();
+        assert!(!new.changed_on(Page::Settings,&old));
+        assert!(new.changed_on(Page::Device,&old));
+        new.audio_output="HEADPHONES";
+        assert!(new.changed_on(Page::Settings,&old));
+        assert!(!new.changed_on(Page::Application("box86"),&old));
+        new.battery_meter="49%".into();
+        assert!(new.changed_on(Page::Application("box86"),&old));
+    }
+
     #[test]
     fn demo_status_is_opt_in_and_respects_modem_capability() {
         let clock = "2026-12-13 10:08 UTC";

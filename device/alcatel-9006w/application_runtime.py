@@ -431,7 +431,7 @@ def compile_helpers(sdk: Path, destination: Path, cross_compile: str, *, arm64=F
     run([*common, *(["-DDIAMOND_BOX64"] if arm64 else []), "-static", HERE / "runtime/app-supervisor.c", "-o", supervisor])
     run([*common, "-I" + str(sdk / "usr/include"), "-I" + str(sdk / "usr/include" / TRIPLET),
          HERE / "runtime/app-input.c", "-L" + str(sdk / "usr/lib" / TRIPLET),
-         "-Wl,-rpath-link," + str(sdk / "usr/lib" / TRIPLET), "-lX11", "-lXtst", "-o", helper])
+         "-Wl,-rpath-link," + str(sdk / "usr/lib" / TRIPLET), "-lX11", "-lXtst", "-lXdamage", "-o", helper])
     for path in (supervisor, helper):
         run([cross_compile + "strip", "--strip-unneeded", path])
         require_arm_elf(path, static=path == supervisor)

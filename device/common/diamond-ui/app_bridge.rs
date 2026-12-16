@@ -120,6 +120,7 @@ impl AppMonitor {
 pub struct SamplingTiming {
     pub reads: u32,
     pub unchanged: u32,
+    pub damage_events: u32,
     pub peak: Duration,
     pub total: Duration,
 }
@@ -162,10 +163,12 @@ impl IdleSamples {
 // never wait for a multi-megabyte XWD read on the input/animation thread.
 // Closing either channel stops the worker, including on a parked session.
 struct AppReader {
-    request: mpsc::SyncSender<()>,
+    request: mpsc::SyncSender<bool>,
     result: mpsc::Receiver<io::Result<Sample>>,
     pending: bool,
     idle: IdleSamples,
+    damage_enabled: bool,
+    redraw: bool,
     next_probe: Option<Instant>,
     current: Option<Arc<Vec<u8>>>,
 }
@@ -178,11 +181,33 @@ impl AppReader {
         let (results, result) = mpsc::sync_channel(1);
         std::thread::Builder::new().name("app-scanout".into()).spawn(move || {
             let mut monitor = AppMonitor::default();
-            for () in requests {
+            for redraw in requests {
+                if redraw { monitor.next_probe = None; }
                 if results.send(monitor.sample(&file, &layout)).is_err() { break; }
             }
         })?;
-        Ok(Self { request, result, pending: false, idle: IdleSamples::default(), next_probe: None, current: None })
+        Ok(Self { request, result, pending: false, idle: IdleSamples::default(),
+            damage_enabled: false, redraw: false, next_probe: None, current: None })
+    }
+
+    // Probe only the reverse direction of the private command socket.
+    // MSG_DONTWAIT keeps the bounded write timeout on input commands intact.
+    #[cfg(target_os = "linux")]
+    fn update_damage(&mut self, input: &UnixStream, timing: &mut SamplingTiming) {
+        use std::os::fd::AsRawFd;
+        extern "C" { fn recv(fd: i32, bytes: *mut u8, len: usize, flags: i32) -> isize; }
+        const MSG_DONTWAIT: i32 = 0x40;
+        let mut bytes = [0u8; 256];
+        let n = unsafe { recv(input.as_raw_fd(), bytes.as_mut_ptr(), bytes.len(), MSG_DONTWAIT) };
+        if n == 0 {
+            // A disconnected stream is permanently readable.
+            self.damage_enabled = false;
+        } else if n > 0 && bytes[..n as usize].iter().all(|&b| b == b'D') {
+            timing.damage_events = timing.damage_events.saturating_add(n as u32);
+            self.damage_enabled = true;
+            // Don't lose a change that arrived during an earlier frame read.
+            self.redraw = true;
+        }
     }
 
     fn poll(&mut self, now: Instant, timing: &mut SamplingTiming) -> io::Result<bool> {
@@ -209,11 +234,17 @@ impl AppReader {
                         self.current = Some(pixels);
                         changed = true;
                     }
+                    // Keep a slow fallback probe for a missed notification. A
+                    // previous helper sends no data and keeps adaptive polling.
+                    if self.damage_enabled && (changed || sample.next_probe.is_some()) {
+                        self.next_probe = Some(now + Duration::from_secs(1));
+                    }
                 }
             }
         }
-        if self.next_probe.is_none_or(|next| now >= next) {
-            self.request.try_send(()).map_err(|_| io::Error::other("app reader unavailable"))?;
+        if self.redraw || self.next_probe.is_none_or(|next| now >= next) {
+            self.request.try_send(self.redraw).map_err(|_| io::Error::other("app reader unavailable"))?;
+            self.redraw = false;
             self.pending = true;
         }
         Ok(changed)
@@ -401,6 +432,8 @@ impl Session {
         }
         if let Some(reader) = &mut frame.reader {
             reader.idle.reduced = reduced;
+            #[cfg(target_os = "linux")]
+            if let Some(input) = self.input.as_ref() { reader.update_damage(input, timing); }
             return Ok(reader.poll(now, timing)? || reader.current.is_none());
         }
         frame.monitor.poll(&frame.file, &frame.layout, now)
@@ -415,6 +448,13 @@ impl Session {
 
     pub fn reading_app(&self) -> bool {
         self.frame.as_ref().and_then(|frame| frame.reader.as_ref()).is_some_and(|r| r.pending)
+    }
+
+    pub fn redraw_stream(&self) -> Option<&UnixStream> {
+        let reader = self.frame.as_ref()?.reader.as_ref()?;
+        if reader.damage_enabled && !reader.pending && !reader.redraw {
+            self.input.as_ref()
+        } else { None }
     }
 
     pub fn pause_reader(&mut self) {
@@ -432,6 +472,7 @@ impl Session {
             if let Some(reader) = self.frame.as_mut().and_then(|frame| frame.reader.as_mut()) {
                 reader.idle.repeats = 0;
                 reader.next_probe = None;
+                reader.redraw = true;
             }
         }
         Ok(())
@@ -451,6 +492,48 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn damage_wakes_a_static_frame_even_during_a_pending_read() {
+        let path = std::env::temp_dir().join(format!("diamond-damage-{}", std::process::id()));
+        let mut data = header(2, 3, 8);
+        data.resize(128, 1);
+        fs::write(&path, data).unwrap();
+        let writer = OpenOptions::new().write(true).open(&path).unwrap();
+        let frame = Frame::open(&path, 2, 3).unwrap();
+        fs::remove_file(path).unwrap();
+        let (input, mut bridge) = UnixStream::pair().unwrap();
+        let mut timing = SamplingTiming::default();
+        let mut reader = AppReader::start(&frame.file, &frame.layout).unwrap();
+        reader.update_damage(&input, &mut timing);
+        assert!(!reader.damage_enabled); // earlier helper
+        let now = Instant::now();
+        reader.poll(now, &mut timing).unwrap();
+        bridge.write_all(b"DD").unwrap();
+        reader.update_damage(&input, &mut timing);
+        assert!(reader.pending && reader.redraw && reader.damage_enabled);
+        let idle = |reader: &mut AppReader, timing: &mut SamplingTiming| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while reader.pending {
+                reader.poll(now, timing).unwrap();
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        };
+        idle(&mut reader, &mut timing);
+        assert_eq!((timing.reads, timing.damage_events), (2, 2));
+        reader.poll(now + Duration::from_millis(900), &mut timing).unwrap();
+        assert!(!reader.pending);
+        writer.write_all_at(&[42], 104).unwrap();
+        bridge.write_all(b"D").unwrap();
+        reader.update_damage(&input, &mut timing);
+        reader.poll(now, &mut timing).unwrap();
+        idle(&mut reader, &mut timing);
+        assert_eq!(reader.current.as_ref().unwrap()[0], 42);
+        reader.poll(now + Duration::from_secs(1), &mut timing).unwrap();
+        assert!(reader.pending); // fallback if an event is lost
+    }
+
     #[test]
     fn unchanged_frames_back_off_and_changes_reset_the_delay() {
         let mut idle = IdleSamples::default();
