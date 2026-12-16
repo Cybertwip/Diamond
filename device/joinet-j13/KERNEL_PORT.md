@@ -230,9 +230,9 @@ The J13 uses the shared Pixi ARMhf application builder with ARMv7 code
 generation and software display. Qualcomm firmware and the Pixi GPU and
 USB services are excluded. Packaging is distinct from launch support.
 Media, camera, games and streaming still need hardware validation. The
-last three depend on available input, camera and network devices. Android
-and Box86 require a writable ext4 SD volume, which the J13 does not yet
-mount. Modem functions remain disabled.
+last three depend on available input, camera and network devices. Android,
+Windows and Virtua use private profiles on an initialized ext4 SD card.
+Modem functions remain disabled.
 
 ### Speaker and wired headphones
 
@@ -336,18 +336,32 @@ the kernel ABI. Use test hardware and keep a recovery path.
 ### SD storage on the stock kernel
 
 The stock kernel cannot mount ext4 cards with the metadata checksum seed
-feature. A single `fuse2fs` worker holds the card exclusively in its own
-mount namespace. It starts read-only without journal replay. A confirmed
-PC session reopens the outer volume for writing and binds only the public
+feature. A single `fuse2fs` worker holds the card exclusively in the
+boot mount namespace. It starts read-only without journal replay. Selecting
+PC Mode reopens the outer volume for writing and binds only the public
 image to the first mass-storage slot. The second slot must be empty.
 The helper cannot journal writes. Wait for host transfers to finish. The service
 never formats, repairs or creates a share on the card.
 
-Only the host mounts FAT32. Diamond's read-only FAT reader opens the image
-for each directory scan. Host changes appear after the computer flushes
-them. You can browse the public files and use device apps during a transfer.
-The J13 image view supports browsing only. It does not provide a local
-writable mount for apps that need private SD profiles.
+Diamond's read-only FAT reader opens the image for each directory scan.
+Host changes appear after the computer flushes them. You can browse files
+and use device apps during a transfer.
+
+The app supervisor holds a lock while it needs a writable profile. The
+worker reopens the same card for writing if necessary and publishes the
+mount's device number. The supervisor validates the mount, takes a private
+namespace and binds just the selected app's directory. Android uses
+`.diamond-android`, Windows uses `.diamond-windows` and Virtua reuses
+`.diamond-box86`. The outer volume returns to read-only after the last
+app and PC Mode have both released it.
+
+In Standard or USB Debug mode, a private read-only FAT mount supplies
+the launcher's public inbox. In PC Mode the host owns FAT and the
+launchers use their installed apps. Debug status includes the apps
+release ID, launcher source and private profile state. A development
+`--launcher-preview` directory must include the exact installed release's
+`apps-image.json`, the ARM32 supervisor and `diamond-windows`. A mismatched
+release keeps the installed launcher and reports the mismatch.
 
 ### Live checks
 

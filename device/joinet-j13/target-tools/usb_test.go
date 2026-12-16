@@ -650,6 +650,36 @@ func TestPowerActionEjectsBeforeShutdown(t *testing.T) {
 	}
 }
 
+func TestShutdownWaitsForPrivateProfiles(t *testing.T) {
+	run := t.TempDir() + "/usb-"
+	s := usbSession{g: &gadget{}, run: run, mode: "debug"}
+	s.publish("attachment", "fixture")
+	s.publish("mode-state", "debug")
+	s.closeProfiles = func() error { return io.ErrClosedPipe }
+	done := make(chan error, 1)
+	go func() {
+		_, err := prepareUSBShutdown(run, 300*time.Millisecond)
+		done <- err
+	}()
+	until := time.Now().Add(time.Second)
+	for field(run+"shutdown") == "unavailable" && time.Now().Before(until) {
+		time.Sleep(time.Millisecond)
+	}
+	if !s.shutdown(time.Now()) || field(run+"ejected") != "unavailable" {
+		t.Fatal("acknowledged a busy private mount")
+	}
+	if err := <-done; err == nil || field(run+"shutdown") != "unavailable" {
+		t.Fatal("timeout should cancel an unfinished shutdown")
+	}
+	s.closeProfiles = func() error { return nil }
+	if err := publishRadio(run+"shutdown", "retry"); err != nil {
+		t.Fatal(err)
+	}
+	if !s.shutdown(time.Now()) || field(run+"ejected") != "retry" || field(run+"closing-profiles") != "unavailable" {
+		t.Fatal("shutdown retry did not release the private mount")
+	}
+}
+
 func TestPowerActionWithoutUSBWorker(t *testing.T) {
 	run := t.TempDir() + "/idle-"
 	cancel, err := prepareUSBShutdown(run, 0)

@@ -117,6 +117,7 @@ func bindLauncherPreview(id string, out io.Writer) error {
 	}
 	if string(release) != id+"\n" {
 		fmt.Fprintln(out, "Skipping launcher preview for a different apps release")
+		_ = publishRadio("/run/diamond-launcher-status", "installed (preview version mismatch)\n")
 		return nil
 	}
 	for _, item := range [][2]string{
@@ -136,6 +137,7 @@ func bindLauncherPreview(id string, out io.Writer) error {
 			return err
 		}
 	}
+	_ = publishRadio("/run/diamond-launcher-status", "RAM preview\n")
 	fmt.Fprintln(out, "Testing the boot image launchers in RAM")
 	return nil
 }

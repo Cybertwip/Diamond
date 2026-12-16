@@ -6,7 +6,7 @@
 - **J36 Ultra:** Press **Menu** from Home when apps are open in the background. Use the D-pad to select a card, **A** to resume, **X** to close, or **B** to return home.
 - Closing a card stops that process, not the app installation; it does not delete documents or saved data. Pixi's single display supervisor still retains only one app at a time. J36's existing bounded background stack is unchanged. Cards display app names, not screenshots.
 
-## Android and Windows collections
+## Android, Windows and Virtua collections
 
 Copy trusted apps to the public SD volume in PC Mode. Keep each split APK
 set or Windows program with its companion files in a separate folder. After
@@ -30,6 +30,15 @@ mode before importing.
   open programs in their original Wine profiles. The launcher reads
   embedded EXE icons. A matching `.ico` or `.png` beside an EXE or MSI
   can supply artwork when the file has none.
+- **Virtua** replaces Games on Home. Put Linux apps in `virtua/` on the
+  public volume. Create the folder when adding apps to an older card.
+  The collection also reads the existing `games/` library and installed
+  Linux apps in the private profile. **Game library** opens the original
+  game browser. Media, Windows and Android have their own Home tiles.
+- Keep each Linux executable with its libraries and data. A local
+  `.desktop` file can declare a name, relative executable path and icon.
+  Virtua also looks for artwork beside the program, including `icon.png`.
+  A Linux app without artwork keeps its label and a blank icon area.
 - Installed apps, tile order and private settings stay on the original
   SD card. Keep it inserted while the app is open.
 

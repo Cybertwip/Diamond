@@ -274,7 +274,12 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
             raise ValueError("The launcher preview requires the stock J13 apps service")
         # Development boot only. The normal apps image already contains these
         # files. Never shadow a different installed release or change actd.
-        release = json.loads(regular(stage / "apps/apps-image.json", 65536))["release_id"]
+        # A board-only build can leave an older apps receipt in stage.
+        # Require the receipt for the target tablet alongside the preview.
+        base = json.loads(regular(launcher_preview / "apps-image.json", 65536))
+        if base.get("board") != "diamond-tablet" or base.get("architecture") != "arm":
+            raise ValueError("Expected a tablet ARM32 preview base receipt")
+        release = base["release_id"]
         if not re.fullmatch("[0-9a-f]{64}", release):
             raise ValueError("Invalid preview base release")
         preview = {"release": (release + "\n").encode()}
@@ -315,7 +320,7 @@ def main() -> None:
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--apps", type=Path, help="pin a read-only J13 ext4 apps image on actd")
-    parser.add_argument("--launcher-preview", type=Path, help="stage ARM32 launchers in RAM for a matching installed apps release")
+    parser.add_argument("--launcher-preview", type=Path, help="directory with supervisor, diamond-windows and the installed ARM32 apps-image.json")
     driver = parser.add_mutually_exclusive_group()
     driver.add_argument("--stock", type=Path, help="read-only root of the matching J13 stock capture")
     driver.add_argument("--touch-fallback", action="store_true", help="already initialized, unclaimed GSLX680 on a custom BSP only")

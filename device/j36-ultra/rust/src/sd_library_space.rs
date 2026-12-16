@@ -357,14 +357,30 @@ mod tests {
                     .unwrap();
             }
         };
-        write_fat(7, 0x0fff_ffff);
+        // Use the formatter's first available cluster and directory slot.
+        // Downloads has a long-name slot before the new launcher folders.
+        let mut info = [0; 512];
+        src.read_exact_at(&mut info, base + 512).unwrap();
+        let first = word(&info, 492);
+        let mut entries = [0; 512];
+        src.read_exact_at(&mut entries, data).unwrap();
+        let slot = entries.chunks_exact(32).position(|e| e[0] == 0).unwrap();
+        let offset = data + slot as u64 * 32;
+        assert_eq!(first, 10);
+        assert_eq!(slot, 9);
+        let root = Path::new("/share");
+        let files = diamond_j36::virtua::list(&path, root, root).unwrap();
+        for name in ["downloads", "games", "virtua", "android", "windows"] {
+            assert!(files.contains(&(root.join(name), true)), "missing {name}");
+        }
+        write_fat(u64::from(first), 0x0fff_ffff);
         let mut entry = [0; 32];
         entry[..11].copy_from_slice(b"VERIFY  BIN");
         entry[11] = 0x20;
-        entry[26] = 7;
+        entry[26..28].copy_from_slice(&(first as u16).to_le_bytes());
         entry[28] = 4;
-        src.write_all_at(&entry, data + 192).unwrap();
-        src.write_all_at(b"test", data + 5 * cluster_bytes).unwrap();
+        src.write_all_at(&entry, offset).unwrap();
+        src.write_all_at(b"test", data + u64::from(first - 2) * cluster_bytes).unwrap();
         let inode = src.metadata().unwrap().ino();
         write_fat(tail, 0x0fff_ffff);
         reserve_native_space(&path, target, size).unwrap();
@@ -388,13 +404,13 @@ mod tests {
             .unwrap();
         src.write_all_at(b"test", data + (file_cluster - 2) * cluster_bytes)
             .unwrap();
-        src.write_all_at(&[0; 32], data + 192).unwrap();
+        src.write_all_at(&[0; 32], offset).unwrap();
         src.write_all_at(&(dir_cluster as u16).to_le_bytes(), data + 64 + 26)
             .unwrap();
         src.write_all_at(&((dir_cluster >> 16) as u16).to_le_bytes(), data + 64 + 20)
             .unwrap();
         write_fat(4, 0);
-        write_fat(7, 0);
+        write_fat(u64::from(first), 0);
         write_fat(dir_cluster, 0x0fff_ffff);
         write_fat(file_cluster, 0x0fff_ffff);
         src.write_all_at(&[1], base + 65).unwrap();
