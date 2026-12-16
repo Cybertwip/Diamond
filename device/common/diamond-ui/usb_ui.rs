@@ -20,7 +20,7 @@ pub struct UsbUi {
     pub protocol:GamepadProtocol,
     selected:Option<usize>,pressed:Option<Hit>,settings:bool,
     pad:Gamepad,last_poll:Option<Instant>,last_report:Option<Instant>,
-    last_error:String,prompted:String,await_release:bool,confirm_card:bool,
+    last_error:String,prompted:String,await_release:bool,
     pc_available:bool,vault_start:Option<Instant>,vault_error:String,
     vault_activity:Option<&'static str>,
 }
@@ -48,7 +48,7 @@ fn standard_button(w:i32)->Rect{Rect{x:w-168,y:42,w:148,h:40}}
 impl UsbUi {
     pub fn new()->Self{Self{available:false,debug_available:false,pad_available:false,mode:"standard".into(),token:String::new(),selected:None,
         protocol:if super::ACTIONS_USB {GamepadProtocol::Hid} else {GamepadProtocol::default()},pressed:None,settings:false,pad:Gamepad::new(),last_poll:None,last_report:None,
-        last_error:String::new(),prompted:String::new(),await_release:true,confirm_card:false,
+        last_error:String::new(),prompted:String::new(),await_release:true,
         pc_available:!super::ACTIONS_USB,vault_start:None,vault_error:String::new(),vault_activity:None}}
     // Only an explicit launch should take over USB. The native app also
     // runs in the background for enrollment and subsequent touch prompts.
@@ -94,7 +94,7 @@ impl UsbUi {
         if index==self.modes().len()&&self.show_debug(){Some("debug")}
         else {self.modes().get(index).map(|mode|mode.request(self.protocol))}
     }
-    pub fn open(&mut self){self.confirm_card=false;self.settings=false;self.selected=Some(0);self.pressed=None;self.await_release=true;}
+    pub fn open(&mut self){self.settings=false;self.selected=Some(0);self.pressed=None;self.await_release=true;}
     pub fn open_settings(&mut self){self.open();self.settings=true;}
     // The screen may have been locked since the supervisor first saw a PC.
     // Recheck the live discovery gadget before opening a deferred prompt.
@@ -124,7 +124,7 @@ impl UsbUi {
         let pc=!super::ACTIONS_USB || !token.is_empty() && bounded_text(PC_AVAILABLE,128).is_ok_and(|mark|mark==token);
         if self.debug_available!=debug||self.pad_available!=pad||self.pc_available!=pc {
             self.pc_available=pc;
-            self.confirm_card=false;
+
             self.pad_available=pad;
             self.pressed=None;
             self.debug_available=debug;
@@ -143,7 +143,7 @@ impl UsbUi {
         }
         let was_connected=!self.token.is_empty();
         if token!=self.token {
-            self.confirm_card=false;self.token=token;self.selected=None;self.pressed=None;self.await_release=true;
+            self.token=token;self.selected=None;self.pressed=None;self.await_release=true;
             if self.token.is_empty(){self.prompted.clear();self.pad=Gamepad::new();}
             change.changed=true;
         }
@@ -190,28 +190,25 @@ impl UsbUi {
             let footer=view::usb_prompt_footer(rect);
             if contains(footer,x,y) {
                 if x>=rect.x+rect.w/2 {return Some(Hit::Close);}
-                if self.settings&&!self.confirm_card&&(matches!(self.mode.as_str(),"debug"|"pc")||super::ACTIONS_USB&&matches!(self.mode.as_str(),"charge"|"vault")){return Some(Hit::Standard);}
+                if self.settings&&(matches!(self.mode.as_str(),"debug"|"pc")||super::ACTIONS_USB&&matches!(self.mode.as_str(),"charge"|"vault")){return Some(Hit::Standard);}
             }
         }else if self.pad.visible&&standard_button(w).contains(x,y){return Some(Hit::Standard);}
         None
     }
     fn request(&mut self,mode:&str)->io::Result<()>{
+        self.request_to(mode,REQUEST)
+    }
+    fn request_to(&mut self,mode:&str,path:&str)->io::Result<()>{
         self.vault_start=None;
         self.vault_error.clear();
         if mode=="pc" && !self.pc_available {
-            self.confirm_card=false;
+
             return Err(io::Error::new(io::ErrorKind::NotFound,"SD card unavailable"));
         }
         if self.token.is_empty()||!self.token.bytes().all(|b|b.is_ascii_digit()) {
             return Err(io::Error::new(io::ErrorKind::NotConnected,"USB cable is no longer connected"));
         }
-        if mode=="pc" && self.mode!="pc" && !self.confirm_card {
-            self.confirm_card=true;
-            self.pressed=None;
-            return Ok(());
-        }
-        self.confirm_card=false;
-        atomic(REQUEST,format!("{} {mode}\n",self.token).as_bytes())?;
+        atomic(path,format!("{} {mode}\n",self.token).as_bytes())?;
         if super::ACTIONS_USB {
             // A manual choice supersedes any deferred auto-prompt on this cable.
             self.prompted.clone_from(&self.token);
@@ -221,7 +218,6 @@ impl UsbUi {
         Ok(())
     }
     fn activate(&mut self,hit:Hit)->io::Result<()>{
-        if !matches!(hit,Hit::Mode(i) if self.mode_request(i)==Some("pc")) {self.confirm_card=false;}
         match hit {
             Hit::Mode(i)=>if let Some(mode)=self.mode_request(i){self.request(mode)?;},
             Hit::Close=>{self.selected=None;self.pressed=None;self.await_release=true;},
@@ -274,13 +270,11 @@ impl UsbUi {
             }
         }
         if let Some(selected)=self.selected {
-            let hint=if self.confirm_card {"PC CAN READ AND WRITE DIAMOND"}
-                else if super::ACTIONS_USB&&self.mode=="vault" {"EXIT SECURITY KEY"}
+            let hint=if super::ACTIONS_USB&&self.mode=="vault" {"EXIT SECURITY KEY"}
                 else if super::ACTIONS_USB&&self.mode=="charge" {"EXIT CHARGE MODE"}
-                else if self.settings&&self.mode=="pc" {"EXIT PC MODE AFTER EJECT"}
+                else if self.settings&&self.mode=="pc" {"EXIT PC MODE"}
                 else if self.settings&&self.mode=="debug" {"EXIT DEBUG"}else{"TAP MODE"};
-            let title=if self.confirm_card {"TAP PC MODE TO SHARE"}
-                else if self.settings {"USB SETTINGS"}else{"USB CONNECTED"};
+            let title=if self.settings {"USB SETTINGS"}else{"USB CONNECTED"};
             view::usb_mode_prompt_for(screen,selected,hint,title,self.modes(),self.show_debug());
             let rect=view::usb_prompt_layout_rows(w,h,self.mode_count());
             let footer=view::usb_prompt_footer(rect);
@@ -331,19 +325,20 @@ mod tests{
         }
     }
     #[test]
-    fn sharing_needs_confirmation_and_exit_restores_standard(){
+    fn pc_mode_requests_once_and_exit_restores_standard(){
         let mut ui=UsbUi::new();
         ui.token="4".into();
         if super::super::ACTIONS_USB {
             assert!(ui.request("pc").is_err());
-            assert!(!ui.confirm_card);
             ui.pc_available=true;
         }
         ui.open();
-        ui.activate(Hit::Mode(0)).unwrap();
-        assert!(ui.active()&&ui.confirm_card);
-        ui.activate(Hit::Close).unwrap();
-        assert!(!ui.confirm_card);
+        let path=std::env::temp_dir().join(format!("diamond-pc-mode-{}",std::process::id()));
+        assert_eq!(ui.mode_request(0),Some("pc"));
+        ui.request_to("pc",path.to_str().unwrap()).unwrap();
+        assert!(!ui.active());
+        assert_eq!(fs::read_to_string(&path).unwrap(),"4 pc\n");
+        fs::remove_file(path).unwrap();
         ui.mode="pc".into();
         ui.open_settings();
         let footer=view::usb_prompt_footer(view::usb_prompt_layout_rows(640,480,ui.mode_count()));

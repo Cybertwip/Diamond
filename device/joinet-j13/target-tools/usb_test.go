@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -36,6 +37,7 @@ assert "pair-v1" in caps and namespace == "diamond-usb"
 assert "Joinet J13" in request("identity")
 assert host["authenticate"](channel, caps, True, "Test host", namespace=namespace)
 assert request("usb") == "usb response\n"
+assert request("status") == "J13 frame " * 420 + "end\n"
 caps, namespace = host["greet"](channel)
 assert host["authenticate"](channel, caps, namespace=namespace)
 assert request("unpair") == "Unpaired\n"
@@ -61,7 +63,12 @@ assert not host["authenticate"](channel, caps, inspect=True, namespace=namespace
 	}
 	hosts := testHosts(t)
 	prompts := 0
-	session := debugSession{hosts: hosts, read: func(cmd string) string { return cmd + " response\n" },
+	session := debugSession{hosts: hosts, read: func(cmd string) string {
+		if cmd == "status" {
+			return strings.Repeat("J13 frame ", 420) + "end\n"
+		}
+		return cmd + " response\n"
+	},
 		consent: func(pub, name string) <-chan bool {
 			prompts++
 			answer := make(chan bool, 1)
@@ -585,5 +592,78 @@ func checkExternalSD(t *testing.T, cardName string) {
 		if probe().path != "" {
 			t.Fatal("accepted unexpected card path", other)
 		}
+	}
+}
+
+func TestPowerActionEjectsBeforeShutdown(t *testing.T) {
+	run := t.TempDir() + "/usb-"
+	g := &gadget{root: t.TempDir() + "/", lun: "lun/", disk: "/sd/storage/share.img"}
+	if err := os.Mkdir(g.root+"lun", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"enable": "1", "lun/file": g.disk} {
+		if err := os.WriteFile(g.root+name, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closed := false
+	g.share = func(_ sdCard, on bool) error {
+		if on || field(g.root+"enable") != "0" || field(g.root+"lun/file") != "" || field(run+"ejected") == field(run+"shutdown") {
+			t.Fatal("acknowledged poweroff before stopping USB and releasing the disk")
+		}
+		closed = true
+		return nil
+	}
+	s := usbSession{g: g, run: run, mode: "pc", debug: func(bool) error { return nil }}
+	s.renew(time.Now())
+	s.publish("mode-state", "pc")
+	s.publish("mode-request", s.token+" pc")
+	s.publish("ejected", "stale")
+	type result struct {
+		cancel func()
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		cancel, err := prepareUSBShutdown(run, 3*time.Second)
+		done <- result{cancel, err}
+	}()
+	limit := time.Now().Add(2 * time.Second)
+	for field(run+"shutdown") == "unavailable" && time.Now().Before(limit) {
+		time.Sleep(time.Millisecond)
+	}
+	s.tick(time.Now())
+	response := <-done
+	if response.err != nil {
+		t.Fatal(response.err)
+	}
+	if !closed || g.lun != "" || s.mode != "charge" || field(run+"mode-request") != "unavailable" {
+		t.Fatal("did not finish shutdown")
+	}
+	s.tick(time.Now())
+	if s.mode != "charge" {
+		t.Fatal("restarted USB during poweroff")
+	}
+	response.cancel()
+	if field(run+"shutdown") != "unavailable" {
+		t.Fatal("did not unlock USB after reboot failure")
+	}
+}
+
+func TestPowerActionWithoutUSBWorker(t *testing.T) {
+	run := t.TempDir() + "/idle-"
+	cancel, err := prepareUSBShutdown(run, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if publishRadio(run+"attachment", "1") != nil || publishRadio(run+"mode-state", "pc") != nil {
+		t.Fatal("fixture")
+	}
+	if _, err := prepareUSBShutdown(run, 0); err == nil {
+		t.Fatal("acknowledged a disk with no release")
+	}
+	if field(run+"shutdown") != "unavailable" {
+		t.Fatal("request left pending")
 	}
 }

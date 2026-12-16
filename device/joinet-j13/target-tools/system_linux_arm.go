@@ -6,8 +6,8 @@ package main
 import (
 	"errors"
 	"math"
-	"os"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -39,13 +39,11 @@ func powerAction(action string) error {
 	default:
 		return errors.New("unknown power action")
 	}
-	// A host may still have buffered writes. Let the USB worker close
-	// the writable outer filesystem after eject before shutting down.
-	_, usbSwitch := os.Stat(usbRun + "switching")
-	_, sdSwitch := os.Stat("/run/diamond-sd-switching")
-	if field(usbRun+"mode-state") == "pc" || usbSwitch == nil || sdSwitch == nil {
-		return errors.New("eject DIAMOND and leave PC Mode before shutdown")
+	cancel, err := prepareUSBShutdown(usbRun, 10*time.Second)
+	if err != nil {
+		return err
 	}
+	defer cancel()
 	syscall.Sync()
 	if err := syscall.Reboot(command); err != nil {
 		return err

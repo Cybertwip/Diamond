@@ -150,7 +150,61 @@ func (s *usbSession) request(now time.Time) bool {
 	return true
 }
 
+// Power control runs in a separate process. Hold USB mode requests until
+// the reboot or until power control cancels its own request. Acknowledge
+// only after the gadget has closed the disk and the SD writer has exited.
+func (s *usbSession) shutdown(now time.Time) bool {
+	token, err := os.ReadFile(s.run + "shutdown")
+	if err != nil || len(token) == 0 {
+		return false
+	}
+	if field(s.run+"ejected") == string(token) {
+		return true
+	}
+	if s.g.lun != "" || s.mode == "pc" {
+		if err := s.selectMode("charge", now); err != nil {
+			s.publish("mode-error", err.Error())
+			return true
+		}
+	}
+	os.Remove(s.run + "mode-request")
+	s.publish("ejected", string(token))
+	return true
+}
+
+func prepareUSBShutdown(run string, timeout time.Duration) (func(), error) {
+	if _, err := os.Stat(run + "attachment"); os.IsNotExist(err) {
+		return func() {}, nil
+	}
+	token := strconv.FormatInt(time.Now().UnixNano(), 10)
+	if err := publishRadio(run+"shutdown", token); err != nil {
+		return nil, err
+	}
+	cancel := func() {
+		if field(run+"shutdown") == token {
+			os.Remove(run + "shutdown")
+		}
+	}
+	until := time.Now().Add(timeout)
+	for time.Now().Before(until) {
+		if field(run+"ejected") == token {
+			return cancel, nil
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	// A stopped or absent USB worker with no exported disk must not
+	// prevent a normal reboot.
+	if _, err := os.Stat(run + "switching"); os.IsNotExist(err) && field(run+"mode-state") != "pc" && field(run+"mode-state") != "error" {
+		return cancel, nil
+	}
+	cancel()
+	return nil, errors.New("USB storage did not finish closing")
+}
+
 func (s *usbSession) tick(now time.Time) {
+	if s.shutdown(now) {
+		return
+	}
 	if s.g.probe != nil && (s.mode == "pc" || !now.Before(s.nextCardCheck)) {
 		s.nextCardCheck = now.Add(200 * time.Millisecond)
 		if card := s.g.probe(); card != s.g.card {

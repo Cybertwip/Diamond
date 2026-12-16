@@ -923,7 +923,7 @@ fn mount_local_share() -> io::Result<fs::File> {
     }
     // The local mount has exclusive ownership of the backing image.
     // Preserve existing files and only create missing public directories.
-    for dir in ["/share/games", "/share/media", "/share/books", "/share/downloads"] {
+    for dir in ["/share/games", "/share/media", "/share/books", "/share/downloads", "/share/android", "/share/windows"] {
         if let Err(error) = fs::create_dir_all(dir) {
             eprintln!("Diamond: share directory {dir}: {error}");
         }

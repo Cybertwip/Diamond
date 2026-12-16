@@ -243,8 +243,29 @@ func (s *debugSession) serve(ctx context.Context, tty io.ReadWriter) {
 		if len(body) > 65536 {
 			body = body[:65536]
 		}
-		if _, err = fmt.Fprintf(tty, "MIXDBG/1 %s %d\n%s", status, len(body), body); err != nil {
+		if err = writeReply(tty, status, body); err != nil {
 			return
 		}
 	}
+}
+
+// The Actions ACM function can lose one high-speed packet when a single
+// reply exceeds its 2 KiB queue. Keep the same length-prefixed protocol,
+// with a short transfer and time for the controller to drain each write.
+func writeReply(tty io.Writer, status, body string) error {
+	reply := fmt.Sprintf("MIXDBG/1 %s %d\n%s", status, len(body), body)
+	for len(reply) > 0 {
+		n, err := io.WriteString(tty, reply[:min(480, len(reply))])
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		reply = reply[n:]
+		if len(reply) > 0 {
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+	return nil
 }
