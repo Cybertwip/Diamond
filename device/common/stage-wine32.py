@@ -266,7 +266,9 @@ def install_box86_server(staged):
     if server.is_symlink() or not server.is_file():
         raise ValueError("Expected Debian's wineserver wrapper")
     old_size = server.stat().st_size
-    server.write_text('#!/bin/sh\nexec /usr/bin/box86 /usr/lib/wine/wineserver32 -p0 "$@"\n')
+    # A new Box86 client can take seconds to reach the socket on ARMv7.
+    # Keep the server around briefly between clients in the same session.
+    server.write_text('#!/bin/sh\nexec /usr/bin/box86 /usr/lib/wine/wineserver32 -p8 "$@"\n')
     server.chmod(0o755)
     return server.stat().st_size - old_size
 

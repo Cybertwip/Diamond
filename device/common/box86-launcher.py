@@ -169,6 +169,8 @@ def windows_failure(code, output, installer=False):
     text = output.lower()
     if b"no space left" in text or b"disk full" in text:
         return "The SD card is full. Free space before starting this app again."
+    if b"wine client error" in text and b"connection reset" in text:
+        return "Windows lost its connection to the Wine server. Wait a few seconds and open the app again."
     if any(msg in text for msg in (b"permission denied", b"read-only file system", b"access denied")):
         return "Windows could not access its files. Check the SD card and its writable Windows profile."
     if any(msg in text for msg in (b"bad exe format", b"wrong elf class", b"exec format error",
@@ -269,7 +271,9 @@ def main():
             if child is None or child.poll() is None:
                 return True
             code = child.returncode
-            diagnostics.finished.set()
+            # A second launch can reuse the server for eight seconds. Drain
+            # its inherited stderr until it closes, with a bounded grace time.
+            GLib.timeout_add_seconds(10, diagnostics.finished.set)
             message = (windows_failure(code, diagnostics.tail, installing) if code else
                        "Installer closed" if installing else "Application closed")
             child = diagnostics = None

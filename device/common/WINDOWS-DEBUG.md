@@ -35,13 +35,18 @@ stderr and stop with a known-good native PE32 on each physical board first.
 
 ## Verification status
 
-The build stager checked a signed Debian Wine32 10.0 package closure. The
-repository-built ARMhf Box86 0.3.9 ran `wine --version` under ARM emulation.
-In this cloud environment, the console PE32 smoke did not reach application
-stdout or stderr: Wine created its prefix, then aborted with
-`free(): invalid pointer` before the application started. This environment
-also restricts the local Unix sockets required by wineserver. This is not a
-physical-board failure diagnosis, and it is not a successful Windows
-execution test. The default changes image contents, not compatibility.
-Joinet J13 does not yet
-have a validated Diamond application runtime.
+The ARM32 stager checks Debian Wine32 10.0 and copies the i386 MinGW
+`zlib1.dll` required by `user32.dll`. The Wine server wrapper runs the
+i386 binary through Box86. The launcher lets Wine use the session's
+private `/tmp` and keeps the persistent profile on ext4.
+
+On a Joinet J13, a test PE32 console program printed its expected output
+and exited successfully under Box86 0.3.9 in stock recovery RAM. This
+used the Windows catalog helper, a disposable profile and links to
+read-only Wine DLLs to fit the RAM disk. Initial setup took several
+minutes. Normal SD profiles allow Wine to populate its own system files.
+
+For a repeat test, open the same program again immediately, then once
+more after the server has exited. Check the output and exit status on
+each run. This test covers launching a console executable. Application
+graphics and game compatibility require separate checks in Diamond.

@@ -251,7 +251,7 @@ class WineStager(unittest.TestCase):
                 guest = Path(command[1])
                 self.assertEqual((guest / "usr/lib/i386-linux-gnu/wine/i386-windows/zlib1.dll").read_bytes(), pe32())
                 server = guest / "usr/lib/wine/wineserver"
-                self.assertIn('exec /usr/bin/box86 /usr/lib/wine/wineserver32 -p0 "$@"', server.read_text())
+                self.assertIn('exec /usr/bin/box86 /usr/lib/wine/wineserver32 -p8 "$@"', server.read_text())
                 self.assertTrue(server.stat().st_mode & 0o111)
                 Path(command[2]).write_bytes(b"packed")
 
