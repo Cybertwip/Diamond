@@ -41,7 +41,9 @@ static struct fb_fix_screeninfo fix;
 static uint8_t *mapping;
 static int fb;
 static const struct gralloc_module *gralloc;
-static struct native_buffer buffer;
+enum {LEFT=320, TOP=108, RIGHT=WIDTH-LEFT, BOTTOM=HEIGHT-TOP};
+static struct native_buffer buffer, tile_buffer;
+static GLuint main_fbo, tile_fbo;
 enum material { SOLID, GLYPH, TEXTURED, MATERIAL_COUNT };
 static GLuint programs[MATERIAL_COUNT];
 enum { BGRA_EXT = 0x80e1 };
@@ -88,7 +90,7 @@ static int framebuffer(void) {
 // transfer. No pointer into a locked buffer survives unlock.
 static void buffer_ref(void *unused) { (void)unused; }
 
-static int shared_target(EGLDisplay d) {
+static GLuint shared_target(EGLDisplay d, struct native_buffer *out, int width, int height) {
     typedef void *(*CreateImage)(EGLDisplay, EGLContext, EGLenum, void *, const EGLint *);
     typedef void (*BindImage)(GLenum, void *);
     CreateImage create = (CreateImage)eglGetProcAddress("eglCreateImageKHR");
@@ -100,14 +102,14 @@ static int shared_target(EGLDisplay d) {
         !module->lock || !module->unlock || !module->methods || !module->methods->open ||
         module->methods->open(module,"gpu0",&device) || !device || !device->alloc) return 0;
 
-    buffer = (struct native_buffer){
-        .magic = NATIVE_BUFFER_MAGIC, .version = sizeof(buffer),
+    *out = (struct native_buffer){
+        .magic = NATIVE_BUFFER_MAGIC, .version = sizeof(*out),
         .inc_ref = buffer_ref, .dec_ref = buffer_ref,
-        .width = WIDTH, .height = HEIGHT, .format = RGBA_8888, .usage = HW_RENDER | SW_READ_OFTEN
+        .width = width, .height = height, .format = RGBA_8888, .usage = HW_RENDER | SW_READ_OFTEN
     };
-    if (device->alloc(device,WIDTH,HEIGHT,buffer.format,buffer.usage,&buffer.handle,&buffer.stride) ||
-        !buffer.handle || buffer.stride < WIDTH || buffer.stride > 4096) return 0;
-    void *image = create(d,EGL_NO_CONTEXT,NATIVE_BUFFER_ANDROID,&buffer,NULL);
+    if (device->alloc(device,width,height,out->format,out->usage,&out->handle,&out->stride) ||
+        !out->handle || out->stride < width || out->stride > 4096) return 0;
+    void *image = create(d,EGL_NO_CONTEXT,NATIVE_BUFFER_ANDROID,out,NULL);
     if (!image) return 0;
     GLuint target, color, depth;
     glGenFramebuffers(1,&target);
@@ -118,12 +120,12 @@ static int shared_target(EGLDisplay d) {
     glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_RENDERBUFFER,color);
     glGenRenderbuffers(1,&depth);
     glBindRenderbuffer(GL_RENDERBUFFER,depth);
-    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT16,WIDTH,HEIGHT);
+    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT16,width,height);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depth);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
         glGetError() != GL_NO_ERROR) return 0;
     gralloc = module;
-    return 1;
+    return target;
 }
 
 static int context(void) {
@@ -146,7 +148,14 @@ static int context(void) {
     if (!renderer || !strstr(renderer,"PowerVR") || !strstr(renderer,"540")) return 0;
     fdprintf(2, "Diamond GLES2 renderer %s\n",renderer);
     fdprintf(2, "SGX scanout R%u G%u B%u\n",var.red.offset,var.green.offset,var.blue.offset);
-    if (shared_target(d)) {
+    main_fbo = shared_target(d,&buffer,WIDTH,HEIGHT);
+    if (main_fbo) {
+        // A small render target avoids resolving and synchronizing a full
+        // 1024x600 buffer when only the center of Home changes.
+        tile_fbo = shared_target(d,&tile_buffer,RIGHT-LEFT,BOTTOM-TOP);
+        if (!tile_fbo) glGetError();
+        glBindFramebuffer(GL_FRAMEBUFFER,main_fbo);
+        fdprintf(2,"SGX mesh buffer %s\n",tile_fbo ? "384x384" : "unavailable");
         fdprintf(2,"SGX shared RGBA buffer, stride %d\n",buffer.stride);
     } else {
         // Keep the original pbuffer available on allocation or import failure.
@@ -265,17 +274,18 @@ static int setup(int inverted) {
     return glGetError() == GL_NO_ERROR && reply(1);
 }
 
-enum {LEFT=320, TOP=108, RIGHT=WIDTH-LEFT, BOTTOM=HEIGHT-TOP};
 static int partial;
 static int copy_frame(uint8_t *page) {
+    const int tile = partial && tile_fbo;
+    const struct native_buffer *target = tile ? &tile_buffer : &buffer;
     void *src = pixels;
     unsigned stride = WIDTH*4;
     if (gralloc) {
         // Finish tile rendering before requesting a coherent CPU mapping.
         glFinish();
         if (glGetError() != GL_NO_ERROR ||
-            gralloc->lock(gralloc,buffer.handle,SW_READ_OFTEN,0,0,WIDTH,HEIGHT,&src)) return 0;
-        stride = buffer.stride*4;
+            gralloc->lock(gralloc,target->handle,SW_READ_OFTEN,0,0,target->width,target->height,&src)) return 0;
+        stride = target->stride*4;
     } else {
         if (partial) {
             glReadPixels(LEFT,TOP,RIGHT-LEFT,BOTTOM-TOP,read_format,GL_UNSIGNED_BYTE,src);
@@ -288,13 +298,13 @@ static int copy_frame(uint8_t *page) {
     }
     if (src && src != page) {
         if (partial) {
-            uint8_t *p = (uint8_t *)src + (gralloc ? TOP*stride+LEFT*4 : 0);
+            uint8_t *p = (uint8_t *)src + (gralloc && !tile ? TOP*stride+LEFT*4 : 0);
             for (unsigned y=TOP;y<BOTTOM;y++,p+=stride) memcpy(page+y*fix.line_length+LEFT*4,p,(RIGHT-LEFT)*4);
         } else {
             for (unsigned y=0;y<HEIGHT;y++) memcpy(page+y*fix.line_length,(uint8_t *)src+y*stride,WIDTH*4);
         }
     }
-    if (gralloc && gralloc->unlock(gralloc,buffer.handle)) return 0;
+    if (gralloc && gralloc->unlock(gralloc,target->handle)) return 0;
     return src != NULL;
 }
 
@@ -327,7 +337,7 @@ static void pace(void) {
     if (vsync_fd < 0) return;
     // Only a cropped shared buffer fits in one panel refresh. Pbuffer
     // readback and full scenes need two. Never wait forever in standby.
-    const unsigned target = partial && gralloc ? 1U : 2U;
+    const unsigned target = partial && tile_fbo ? 1U : 2U;
     for (unsigned attempt=0;attempt<48;attempt++) {
         uint32_t now;
         if (!refresh_count(&now)) break;
@@ -380,13 +390,12 @@ static int present(void) {
             back_y = 3*HEIGHT - var.yoffset - back_y;
             return 1;
         }
-        // A driver that rejects a page change may still support copying
-        // into the selected page. Retry this same frame before replying.
         fdprintf(2,"SGX page change failed, returning to the original page\n");
-        partial = 0;
+        // The completed page contains both the surround and the tile.
+        // Preserve them together if the driver stops accepting page flips.
+        memcpy(mapping+var.yoffset*fix.line_length,mapping+back_y*fix.line_length,HEIGHT*fix.line_length);
         flipping = 0;
         back_y = var.yoffset;
-        if (!copy_frame(mapping+back_y*fix.line_length)) return 0;
         __sync_synchronize();
     }
     if (ioctl(fb,FBIOPAN_DISPLAY,&var) == 0) return 1;
@@ -422,7 +431,12 @@ static int frames(void) {
                 dims[0]>WIDTH || dims[1]>HEIGHT || !receive(pixels,dims[0]*dims[1]*4)) return 1;
             glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,dims[0],dims[1],0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
         }
-        if (partial) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+        if (tile_fbo) {
+            glBindFramebuffer(GL_FRAMEBUFFER, partial ? tile_fbo : main_fbo);
+            // Shift the origin without changing the projection or scale.
+            glViewport(partial ? -LEFT : 0,partial ? -TOP : 0,WIDTH,HEIGHT);
+        } else if (partial) glEnable(GL_SCISSOR_TEST);
+        else glDisable(GL_SCISSOR_TEST);
         glBufferData(GL_ARRAY_BUFFER,bytes,v,GL_STREAM_DRAW);
         glClear(GL_COLOR_BUFFER_BIT);
         // Most pixels are solid gradients or meshes. Don't evaluate the

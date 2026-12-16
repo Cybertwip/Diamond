@@ -121,6 +121,69 @@ impl Tile {
     }
 }
 
+// Send up to one prepared frame while the SGX renders the previous one.
+// A separate reader returns the allocation only after the corresponding
+// page flip. Waiting to write until then leaves the GPU idle on each flip.
+pub(super) fn run(
+    mut channel: std::os::unix::net::UnixStream,
+    incoming: std::sync::mpsc::Receiver<super::GpuPacket>,
+    done: std::sync::mpsc::SyncSender<super::GpuAcknowledgment>,
+) {
+    use std::io::{self, Read, Write};
+    use std::sync::mpsc::sync_channel;
+
+    let Ok(mut replies) = channel.try_clone() else {
+        return;
+    };
+    let (sent, pending) = sync_channel::<super::GpuAcknowledgment>(2);
+    std::thread::spawn(move || {
+        for (write, packet) in pending {
+            let result = write.and_then(|()| {
+                let mut status = [0];
+                replies.read_exact(&mut status)?;
+                if status == [1] {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("PowerVR frame failed"))
+                }
+            });
+            let failed = result.is_err();
+            if done.send((result, packet)).is_err() || failed {
+                break;
+            }
+        }
+    });
+    let mut tile = Tile::default();
+    for packet in incoming {
+        if packet.vertices.is_empty() {
+            let _ = channel.write_all(&0u32.to_le_bytes());
+            break;
+        }
+        let result = (|| {
+            if let Some(layers) = tile.update(&packet.vertices, !packet.surface.is_empty()) {
+                let vertices = layers
+                    .iter()
+                    .map(|layer| layer.len() / VERTEX)
+                    .sum::<usize>();
+                channel.write_all(&(0x4000_0000 | vertices as u32).to_le_bytes())?;
+                for layer in layers {
+                    channel.write_all(layer)?;
+                }
+            } else {
+                channel.write_all(&packet.header().to_le_bytes())?;
+                channel.write_all(&packet.vertices)?;
+                channel.write_all(&packet.surface)?;
+            }
+            Ok(())
+        })();
+        let failed = result.is_err();
+        if sent.send((result, packet)).is_err() || failed {
+            break;
+        }
+    }
+    let _ = channel.shutdown(std::net::Shutdown::Write);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

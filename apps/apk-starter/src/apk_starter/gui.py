@@ -213,7 +213,26 @@ class Window(Gtk.ApplicationWindow):
 
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
         self.stack.add_named(Gtk.Box(), "loading")
-        self.stack.add_named(apps, "list")
+        self.collection = None
+        if self.env.get(diamond.FLAG) == "1":
+            from .diamond_tiles import Collection
+
+            self.set_title(_("Android"))
+            self.stack.set_hhomogeneous(False)
+            self.stack.set_vhomogeneous(False)
+            self.collection = Collection(_("Android"), [
+                (_("Manage"), self.manage_apps), (_("Refresh"), self.refresh), (_("Close"), self.close)])
+            self.stack.add_named(self.collection, "collection")
+            manager = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            back = Gtk.Button(label=_("Back to apps"), halign=Gtk.Align.START, margin_start=10,
+                              margin_top=8, height_request=40)
+            back.connect("clicked", lambda _: self.open_collection())
+            manager.append(back)
+            apps.set_vexpand(True)
+            manager.append(apps)
+            self.stack.add_named(manager, "list")
+        else:
+            self.stack.add_named(apps, "list")
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         body.append(self.stack)
@@ -410,6 +429,9 @@ class Window(Gtk.ApplicationWindow):
         self.update_busy()
 
     def update_busy(self) -> None:
+        if self.showing_collection():
+            self.show_collection()
+            return
         for pkg, spinner in self.row_spinners.items():
             spinner.set_visible(self.status_of(pkg) is not None)
         if self.selected in self.rows and self.status_value is not None:
@@ -533,6 +555,9 @@ class Window(Gtk.ApplicationWindow):
         self.all_rows = rows
         self.rows = {r.package: r for r in rows}
         self.update_add_menu()
+        if self.collection is not None and self.stack.get_visible_child_name() != "list":
+            self.open_collection()
+            return
         self.stack.set_visible_child_name("list")
         if not rows and not self.pending:
             GLib.idle_add(self.focus_welcome_add)           # nothing else to do here but get an app
@@ -540,7 +565,7 @@ class Window(Gtk.ApplicationWindow):
 
     def update_stack(self) -> None:
         """Installs and set-ups show their row also on the empty page; the first list load decides first."""
-        if self.stack.get_visible_child_name() != "loading":
+        if self.stack.get_visible_child_name() != "loading" and not self.showing_collection():
             self.stack.set_visible_child_name("list")
 
     def focus_welcome_add(self) -> bool:
@@ -616,7 +641,41 @@ class Window(Gtk.ApplicationWindow):
     def visible_rows(self) -> list[AppRow]:
         return filter_rows(sort_rows(self.all_rows, self.sort), self.search.get_text())
 
+    def showing_collection(self) -> bool:
+        return self.collection is not None and self.stack.get_visible_child_name() == "collection"
+
+    def manage_apps(self) -> None:
+        self.stack.set_visible_child_name("list")
+        self.show_list()
+
+    def open_collection(self) -> None:
+        self.stack.set_visible_child_name("collection")
+        self.show_collection()
+
+    def show_collection(self) -> None:
+        from .diamond_tiles import Tile
+
+        tiles = []
+        for row in sort_rows(self.all_rows, self.sort):
+            pkg = row.package
+            busy = self.status_of(pkg) or (_("Starting…") if pkg in self.starting else None)
+            detail = _("Restore") if row.offloaded else _("Get apps") if pkg == aurora.PACKAGE else row.version
+            tiles.append(Tile(row.label, busy or detail or _("Installed"), pkg,
+                              None if busy else lambda pkg=pkg: self.start(pkg, None),
+                              icon=row.icon, wide=not tiles))
+        if not tiles:
+            tiles.append(Tile(_("Get apps"), _("Aurora Store"), "store", self.get_apps, symbol="↓", wide=True))
+        tiles.append(Tile(_("Add apps"), _("SD app library"), "inbox",
+                          None if self.pending else self.choose_apk, symbol="+"))
+        count = len(self.all_rows)
+        message = next((f"{title} · {status}" for title, status in self.pending.values()), "")
+        self.collection.show_tiles(tiles, _("1 app") if count == 1 else _("{count} apps").format(count=count),
+                                   message)
+
     def show_list(self) -> None:
+        if self.showing_collection():
+            self.show_collection()
+            return
         rows = self.visible_rows()
         keep = self.selected
         self.filling = True
@@ -710,6 +769,8 @@ class Window(Gtk.ApplicationWindow):
     def show_package(self, pkg: str) -> None:
         """The details of one app (also before the list is read: it is kept selected)."""
         self.selected = pkg
+        if self.collection is not None:
+            self.stack.set_visible_child_name("list")
         self.search.set_text("")
         if self.narrow:
             self.page = "details"
@@ -721,6 +782,11 @@ class Window(Gtk.ApplicationWindow):
         self.show_list()
 
     def on_key(self, _ctl, keyval: int, _code: int, state: Gdk.ModifierType) -> bool:
+        if self.showing_collection():
+            return False
+        if self.collection is not None and keyval == Gdk.KEY_Escape and self.page == "list":
+            self.open_collection()
+            return True
         focus = self.get_focus()
         in_search = focus is not None and (focus is self.search or focus.is_ancestor(self.search))
         name = Gdk.keyval_name(keyval) or ""
@@ -1036,7 +1102,9 @@ class Window(Gtk.ApplicationWindow):
         if on == (pkg in self.starting):
             return
         self.starting.add(pkg) if on else self.starting.discard(pkg)
-        if self.selected == pkg and pkg in self.rows:
+        if self.showing_collection():
+            self.show_collection()
+        elif self.selected == pkg and pkg in self.rows:
             self.show_details()
 
     def crashed(self, label_: str, meaning: str, recording: Path | None) -> None:
@@ -1071,22 +1139,24 @@ class Window(Gtk.ApplicationWindow):
             return
         window = Gtk.Window(title=_("SD app library"), transient_for=self, modal=True,
                             default_width=500, default_height=320)
-        scroll = Gtk.ScrolledWindow()
-        window.set_child(scroll)
-        listing = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        scroll.set_child(listing)
+        from .diamond_tiles import Collection, Tile
 
-        def select(_button, group):
+        library = Collection(_("SD card"), [(_("Cancel"), window.close)])
+        window.set_child(library)
+
+        def select(group):
             window.close()
             self.install(group, expected_package=expected_package)
 
+        tiles = []
         for group in groups:
             title = group[0].stem.replace("_", " ")
             if title.lower() == "base":
                 title = group[0].parent.name
-            button = Gtk.Button(label=title)
-            button.connect("clicked", select, group)
-            listing.append(button)
+            kind = group[0].suffix.lstrip(".").upper()
+            tiles.append(Tile(title, _("Install {kind}").format(kind=kind), str(group[0]),
+                              lambda group=group: select(group), wide=not tiles))
+        library.show_tiles(tiles, _("SD app library"), _("Select a package you trust to install it."))
         window.present()
 
     def choose_apk(self, expected_package: str | None = None, *, folder: Path | None = None) -> None:

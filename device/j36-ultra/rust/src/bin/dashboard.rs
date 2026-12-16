@@ -158,13 +158,18 @@ impl GpuPacket {
 // Return the allocation with its acknowledgment. A Pixi home frame may
 // contain close to a MiB of vertices; do not malloc/free it every vblank.
 type GpuAcknowledgment = (io::Result<()>, GpuPacket);
+#[cfg(feature = "touch-dashboard")]
+enum NextFrame {
+    Prepared(GpuPacket),
+    Sent,
+}
 struct Gpu {
     child: Option<Child>,
     frames: mpsc::SyncSender<GpuPacket>,
     results: mpsc::Receiver<GpuAcknowledgment>,
     in_flight: bool,
     #[cfg(feature = "touch-dashboard")]
-    pending_touch: Option<GpuPacket>,
+    pending_touch: Option<NextFrame>,
     vertices: Vec<u8>,
     #[cfg(feature = "touch-dashboard")]
     app_texture: Vec<u8>,
@@ -249,28 +254,18 @@ impl Gpu {
             }
             return Err(error);
         }
-        let (frames, incoming) = mpsc::sync_channel::<GpuPacket>(1);
+        let (frames, incoming) = mpsc::sync_channel::<GpuPacket>(if protocol==12 { 2 } else { 1 });
         let (done, results) = mpsc::sync_channel(1);
         thread::spawn(move || {
             #[cfg(feature = "joinet-j13")]
-            let mut tile = pvr::Tile::default();
+            if protocol == 12 {
+                return pvr::run(channel, incoming, done);
+            }
             while let Ok(packet) = incoming.recv() {
                 let result = (|| {
                     // An empty packet is the explicit graceful-retire command.
-                    #[cfg(feature = "joinet-j13")]
-                    let crop = if protocol == 12 {
-                        tile.update(&packet.vertices, !packet.surface.is_empty())
-                    } else { None };
-                    #[cfg(not(feature = "joinet-j13"))]
-                    let crop: Option<[&[u8]; 3]> = None;
-                    if let Some(layers) = crop {
-                        let vertices = layers.iter().map(|layer| layer.len() / 40).sum::<usize>();
-                        channel.write_all(&(0x4000_0000 | vertices as u32).to_le_bytes())?;
-                        for layer in layers { channel.write_all(layer)?; }
-                    } else {
-                        channel.write_all(&packet.header().to_le_bytes())?;
-                        channel.write_all(&packet.vertices)?;
-                    }
+                    channel.write_all(&packet.header().to_le_bytes())?;
+                    channel.write_all(&packet.vertices)?;
                     channel.write_all(&packet.surface)?;
                     channel.read_exact(&mut status)?;
                     // Mali may drop a frame when fb0's short-lived lock is
@@ -341,9 +336,10 @@ impl Gpu {
     }
     fn clip_vertex(&mut self, clip: [f32;4], rgb: u32, uv: (f32,f32), alpha: f32) {
         let color = [((rgb >> 16) & 255) as f32 / 255., ((rgb >> 8) & 255) as f32 / 255., (rgb & 255) as f32 / 255.];
-        for value in clip.into_iter().chain([color[0],color[1],color[2],uv.0,uv.1,alpha]) {
-            self.vertices.extend_from_slice(&value.to_le_bytes());
-        }
+        let [x,y,z,w]=clip;
+        let [r,g,b]=color;
+        let vertex=[x,y,z,w,r,g,b,uv.0,uv.1,alpha].map(f32::to_le_bytes);
+        self.vertices.extend_from_slice(vertex.as_flattened());
     }
     fn triangle(&mut self, points: [(f32, f32); 3], rgb: u32, width: usize, height: usize) {
         for point in points { self.vertex(point, rgb, (-1.,-1.), 1., width, height); }
@@ -373,8 +369,10 @@ impl Gpu {
                 self.in_flight=false; result?;
                 self.recycle(reusable);
                 #[cfg(feature = "touch-dashboard")]
-                if let Some(packet)=self.pending_touch.take() {
-                    self.frames.try_send(packet).map_err(|_|io::Error::other("Adreno worker unavailable"))?;
+                if let Some(next)=self.pending_touch.take() {
+                    if let NextFrame::Prepared(packet)=next {
+                        self.frames.try_send(packet).map_err(|_|io::Error::other("Adreno worker unavailable"))?;
+                    }
                     self.in_flight=true;
                 }
                 Ok(true)
@@ -391,14 +389,19 @@ impl Gpu {
     }
     #[cfg(feature = "touch-dashboard")]
     fn submit_touch(&mut self) -> io::Result<bool> {
-        // Build one frame ahead while the renderer waits for vblank. Keep it
-        // in the UI process: the worker still receives exactly one frame per
-        // completed KMS flip. No unbounded queue or competing scanout owner.
+        self.queue_touch(cfg!(feature="joinet-j13"))
+    }
+    #[cfg(feature = "touch-dashboard")]
+    fn queue_touch(&mut self, pipeline: bool) -> io::Result<bool> {
+        // KMS accepts the next frame only after the preceding flip. SGX
+        // can receive that same frame ahead of time. Both keep a maximum
+        // of two frames outstanding, including the one being displayed.
         if self.pending_touch.is_some() { return Ok(false); }
         let packet=self.take_frame();
-        if self.in_flight { self.pending_touch=Some(packet); }
+        if self.in_flight && !pipeline { self.pending_touch=Some(NextFrame::Prepared(packet)); }
         else {
-            self.frames.try_send(packet).map_err(|_|io::Error::other("Adreno worker unavailable"))?;
+            self.frames.try_send(packet).map_err(|_|io::Error::other("GPU worker unavailable"))?;
+            if self.in_flight { self.pending_touch=Some(NextFrame::Sent); }
             self.in_flight=true;
         }
         Ok(true)
@@ -942,17 +945,17 @@ mod fullscreen_splash_tests {
         let (done,results)=mpsc::sync_channel(1);
         let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_touch:None,
             vertices:vec![1;120],app_texture:Vec::new()};
-        assert!(gpu.submit_touch().unwrap());
+        assert!(gpu.queue_touch(false).unwrap());
         let first=incoming.try_recv().unwrap();
         assert_eq!(first.vertices,vec![1;120]);
         gpu.vertices=vec![2;120];
         assert!(gpu.can_prepare_touch());
-        assert!(gpu.submit_touch().unwrap());
+        assert!(gpu.queue_touch(false).unwrap());
         assert!(!gpu.can_prepare_touch());
         assert_eq!(gpu.frames_before_next_touch(),2);
         assert!(matches!(incoming.try_recv(),Err(mpsc::TryRecvError::Empty)));
         gpu.vertices=vec![3;120];
-        assert!(!gpu.submit_touch().unwrap());
+        assert!(!gpu.queue_touch(false).unwrap());
         assert!(!gpu.wait_touch(Duration::from_millis(1)).unwrap());
         assert_eq!(gpu.frames_before_next_touch(),2);
         assert!(matches!(incoming.try_recv(),Err(mpsc::TryRecvError::Empty)));
@@ -967,6 +970,39 @@ mod fullscreen_splash_tests {
         assert!(gpu.poll_touch().unwrap());
         assert!(!gpu.in_flight);
     }
+    #[cfg(feature="joinet-j13")]
+    #[test]
+    fn sgx_receives_the_second_frame_before_the_first_acknowledgment() {
+        let (host,mut renderer)=UnixStream::pair().unwrap();
+        renderer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let (frames,incoming)=mpsc::sync_channel(2);
+        let (done,results)=mpsc::sync_channel(1);
+        let worker=thread::spawn(move || pvr::run(host,incoming,done));
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_touch:None,
+            vertices:vec![1;120],app_texture:Vec::new()};
+        assert!(gpu.submit_touch().unwrap());
+        gpu.vertices=vec![2;120];
+        assert!(gpu.submit_touch().unwrap());
+        assert!(!gpu.submit_touch().unwrap());
+        assert_eq!(gpu.frames_before_next_touch(),2);
+        for id in [1,2] {
+            let mut frame=[0u8;124];
+            renderer.read_exact(&mut frame).unwrap();
+            assert_eq!(frame[..4],3u32.to_le_bytes());
+            assert_eq!(frame[4..],[id;120]);
+        }
+        assert!(!gpu.poll_touch().unwrap());
+        renderer.write_all(&[1,1]).unwrap();
+        for left in [1,0] {
+            assert!(gpu.wait_touch(Duration::from_secs(3)).unwrap());
+            assert_eq!(gpu.frames_before_next_touch(),left);
+        }
+        gpu.frames.send(GpuPacket::default()).unwrap();
+        let mut end=[1u8;4];
+        renderer.read_exact(&mut end).unwrap();
+        assert_eq!(end,[0;4]);
+        worker.join().unwrap();
+    }
     #[cfg(feature="touch-dashboard")]
     #[test]
     fn pixi_gpu_reuses_two_allocations_during_sustained_presentation() {
@@ -980,7 +1016,7 @@ mod fullscreen_splash_tests {
             gpu.begin_touch_frame();
             gpu.vertices.resize(960_000,n);
             if n%3!=0 {gpu.app_texture.resize(4096,n);}
-            assert!(gpu.submit_touch().unwrap());
+            assert!(gpu.queue_touch(false).unwrap());
         };
         prepare(&mut gpu,1);
         let mut rendering=incoming.recv().unwrap();

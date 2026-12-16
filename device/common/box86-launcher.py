@@ -201,100 +201,74 @@ def main():
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, GLib, Gtk
 
+    # APK Starter and the two compatibility engines ship in the same
+    # read-only prefix. Do not import code from a user program directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"))
+    from apk_starter.diamond_tiles import Collection, Tile
+
     app = Gtk.Application(application_id="org.diamond." + NAME,
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
 
     def activate(application):
-        window = Gtk.ApplicationWindow(application=application)
+        window = Gtk.ApplicationWindow(application=application, default_width=760, default_height=480)
         windows = has_windows
-        window.set_default_size(580, 360)
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        for side in ("top", "bottom", "start", "end"):
-            getattr(panel, f"set_margin_{side}")(12)
-        window.set_child(panel)
-        platforms = Gtk.Box(spacing=8)
-        win = Gtk.ToggleButton(label="Windows")
-        linux = Gtk.ToggleButton(label="Linux")
-        linux.set_group(win)
-        win.set_sensitive(has_windows)
-        (win if windows else linux).set_active(True)
-        platforms.append(win)
-        platforms.append(linux)
-        panel.append(platforms)
-        description = Gtk.Label(xalign=0)
-        description.set_wrap(True)
-        panel.append(description)
-        listing = Gtk.ListBox()
-        listing.set_activate_on_single_click(False)
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_vexpand(True)
-        scroll.set_child(listing)
-        panel.append(scroll)
-        status = Gtk.Label()
-        status.set_wrap(True)
-        panel.append(status)
-        controls = Gtk.Box(spacing=8)
-        refresh = Gtk.Button(label="Refresh")
-        launch = Gtk.Button(label="Launch")
-        close = Gtk.Button(label="Close")
-        for button in (refresh, launch, close):
-            controls.append(button)
-        panel.append(controls)
-        paths = []
         child = None
         installing = False
         generation = 0
+        entries = []
 
-        def selected(_listing, row):
-            msi = row is not None and windows and paths[row.get_index()].suffix.lower() == ".msi"
-            launch.set_label("Install" if msi else "Launch")
-            launch.set_sensitive(row is not None and child is None)
+        def switch():
+            nonlocal windows
+            windows = not windows
+            reload()
 
-        def reload(*_):
-            nonlocal windows, generation
+        def reload(notice=""):
+            nonlocal generation
             generation += 1
-            windows = win.get_active()
             title = "Windows" if windows else "Linux"
-            bits = "32/64-bit" if BOX64 else "32-bit"
             window.set_title(f"{title} library")
-            description.set_text(f"{title} x86 ({bits}) · DIAMOND library")
-            while listing.get_first_child() is not None:
-                listing.remove(listing.get_first_child())
-            paths.clear()
-            launch.set_sensitive(False)
-            refresh.set_sensitive(False)
-            status.set_text("Reading library…")
-            threading.Thread(target=scan, args=(generation, windows), daemon=True).start()
+            collection.title.set_text(title)
+            collection.commands[0].set_label("Linux" if windows else "Windows")
+            collection.commands[1].set_sensitive(False)
+            collection.show_tiles([], "Reading SD card…", notice)
+            threading.Thread(target=scan, args=(generation, windows, notice), daemon=True).start()
 
-        def scan(sequence, use_windows):
+        def scan(sequence, use_windows, notice):
             try:
                 if use_windows:
-                    entries = sorted(windows_catalog(), key=lambda item: item[1].casefold())
+                    results = sorted(windows_catalog(), key=lambda item: item[1].casefold())
                 else:
-                    entries = [(p, p.stem) for p in catalog(CARD / "apps")]
-                GLib.idle_add(show_catalog, sequence, entries, None)
+                    results = [(p, p.stem) for p in catalog(CARD / "apps")]
+                GLib.idle_add(show_catalog, sequence, results, notice)
             except (OSError, RuntimeError) as exc:
                 GLib.idle_add(show_catalog, sequence, [], str(exc))
 
-        def show_catalog(sequence, entries, error):
+        def add_apps():
+            collection.message(
+                "Copy an EXE or MSI and its companion files to windows/ on the SD card. "
+                "Return to Standard mode and open Windows again." if windows else
+                "Place an x86 Linux program and its libraries in .diamond-box86/apps on the SD card.")
+
+        def show_catalog(sequence, results, notice):
+            nonlocal entries
             if sequence != generation:
                 return False
-            refresh.set_sensitive(True)
-            paths[:] = [p for p, _ in entries]
-            for _, text in entries:
-                row = Gtk.ListBoxRow()
-                label = Gtk.Label(label=text, xalign=0)
-                label.set_wrap(True)
-                label.set_margin_top(8)
-                label.set_margin_bottom(8)
-                row.set_child(label)
-                listing.append(row)
-            if paths:
-                listing.select_row(listing.get_row_at_index(0))
-            launch.set_sensitive(bool(paths))
-            empty = ("Add EXE or MSI files to windows on the SD card." if windows else
-                     "Add Linux programs to .diamond-box86/apps on the SD card.")
-            status.set_text(error or (f"{len(paths)} apps" if paths else empty))
+            entries = results
+            collection.commands[1].set_sensitive(True)
+            tiles = []
+            for path, text in entries:
+                label, _, kind = text.rpartition("   ·   ") if windows else (text, "", "Linux")
+                verb = "Install MSI" if kind == "Installer" else kind
+                tiles.append(Tile(label, verb, str(path), lambda path=path: choose(path),
+                                  wide=not tiles, symbol="+" if kind == "Installer" else ""))
+            tiles.append(Tile("Add apps", "SD card", "inbox", add_apps, symbol="+", wide=not entries))
+            if not entries:
+                tiles.append(Tile("Scan again", "SD card", "refresh", reload, symbol="↻"))
+            bits = "32/64-bit" if BOX64 else "32-bit"
+            count = len(entries)
+            collection.show_tiles(tiles, f"{count} {'app' if count == 1 else 'apps'} · {bits}", notice)
+            if not entries and not notice:
+                add_apps()
             return False
 
         def done():
@@ -303,31 +277,45 @@ def main():
                 return True
             code = child.returncode
             child = None
+            collection.set_sensitive(True)
             if installing:
                 installing = False
-                reload()
-                status.set_text("Installer closed" if code == 0 else f"Installer exited with status {code}")
+                reload("Installer closed" if code == 0 else f"Installer exited with status {code}")
             else:
-                status.set_text("Application closed" if code == 0 else f"Application exited with status {code}")
-            launch.set_sensitive(bool(paths))
+                collection.message("Application closed" if code == 0 else f"Application exited with status {code}")
             window.present()
             return False
 
-        def start(*_):
+        def start(program):
             nonlocal child, installing
-            row = listing.get_selected_row()
-            if child is not None or row is None:
+            if child is not None:
                 return
             try:
-                program = paths[row.get_index()]
                 child = start_program(program, env, windows)
                 installing = windows and program.suffix.lower() == ".msi"
             except (OSError, RuntimeError) as exc:
-                status.set_text(str(exc))
+                collection.message(str(exc))
                 return
-            launch.set_sensitive(False)
+            collection.set_sensitive(False)
             window.hide()
             GLib.timeout_add(250, done)
+
+        def choose(program):
+            if not windows or program.suffix.lower() != ".msi":
+                start(program)
+                return
+            confirm = Gtk.MessageDialog(transient_for=window, modal=True, text="Install this package?",
+                                        secondary_text=f"{program.name}\nOnly install software you trust.")
+            confirm.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            confirm.add_button("Install", Gtk.ResponseType.ACCEPT)
+
+            def respond(dialog, response):
+                dialog.destroy()
+                if response == Gtk.ResponseType.ACCEPT:
+                    start(program)
+
+            confirm.connect("response", respond)
+            confirm.present()
 
         def closing(*_):
             nonlocal generation
@@ -336,13 +324,9 @@ def main():
                 child.terminate()
             return False
 
-        for tab in (win, linux):
-            tab.connect("toggled", lambda button: reload() if button.get_active() else None)
-        refresh.connect("clicked", reload)
-        listing.connect("row-selected", selected)
-        launch.connect("clicked", start)
-        listing.connect("row-activated", start)
-        close.connect("clicked", lambda *_: window.close())
+        collection = Collection("Windows", [("Linux", switch), ("Refresh", reload), ("Close", window.close)])
+        collection.commands[0].set_visible(has_windows)
+        window.set_child(collection)
         window.connect("close-request", closing)
         reload()
         window.present()

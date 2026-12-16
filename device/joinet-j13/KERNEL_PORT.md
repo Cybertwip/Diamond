@@ -370,9 +370,12 @@ frame timing. The stock driver returns immediately from `FBIO_WAITFORVSYNC`,
 so the worker reads `/sys/devices/platform/act_de.1/display/de/vsync_cnt`
 before switching to a completed page. A full scene targets two refreshes
 per frame (about 28 fps), as does the pbuffer fallback. Once both pages
-have the same stationary layers, the shared-buffer renderer can update
-just the central 384 × 384 pixels at one refresh
-per frame (about 56 fps). A changed status bar, overlay, outlying mesh or
+have the same stationary layers, the shared-buffer renderer uses a
+second 384 × 384 render target for the central mesh at one refresh per
+frame (about 56 fps). The dashboard can send the next frame while the
+GPU finishes the previous one. Each flip still gets its own acknowledgment.
+If the smaller buffer is unavailable, the renderer clips the full-size
+target and keeps the two-refresh interval. A changed status bar, overlay, outlying mesh or
 application texture requires a full redraw. If the counter stalls, the
 worker stops waiting.
 Look for `SGX page flips, refresh counter enabled` and the first continuous
