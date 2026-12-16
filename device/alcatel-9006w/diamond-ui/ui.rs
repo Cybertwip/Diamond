@@ -267,10 +267,12 @@ fn battery_read(class: &Path) -> io::Result<Battery> {
     let present=match bounded_text(path.join("present"),16).ok().as_deref(){Some("0")=>Some(false),Some("1")=>Some(true),_=>None};
     if present==Some(false) {return Ok(Battery{description:"No battery".into(),capacity:None,voltage:None,present,charging:false,estimated:false});}
     let status=bounded_text(path.join("status"),64).unwrap_or_else(|_|"Status unknown".into());
-    let capacity=diamond_j36::battery_gauge::reported_capacity(&path).map(u32::from);
     let voltage=bounded_text(path.join("voltage_now"),32).ok().and_then(|value|value.parse::<u32>().ok()).filter(|value|(1_000_000..=6_000_000).contains(value));
     let charging=status=="Charging";
-    let measured=capacity;
+    // ATC260x exposes 0% at 0 V until the first sample. A valid voltage
+    // makes a reported 0% meaningful, but cannot supply a percentage itself.
+    let measured=diamond_j36::battery_gauge::reported_capacity(&path).map(u32::from)
+        .filter(|&pct| pct!=0 || voltage.is_some() || path.file_name().and_then(|v|v.to_str())!=Some("atc260x-battery"));
     let estimate=if measured.is_none() && present==Some(true) && path.file_name().and_then(|v|v.to_str())==Some("pm8916-battery") {
         let temp=bounded_text(path.join("temp"),16).ok().and_then(|v|v.parse::<i32>().ok());
         let id=bounded_text(path.join("device/battery_id_ohms"),16).ok().and_then(|v|v.parse::<u32>().ok());
@@ -3060,6 +3062,26 @@ mod tests {
         apply_preferences(&mut restored,"volume=999\nbrightness=0\n");
         assert_eq!(restored.saved_gain,None);
         assert_eq!(restored.saved_brightness,None);
+    }
+    #[cfg(feature = "joinet-j13")]
+    #[test]
+    fn j13_battery_waits_for_a_sample_and_preserves_measured_zero() {
+        let sysfs = SysfsFixture::new();
+        sysfs.write("atc260x-battery/type", b"Battery\n");
+        sysfs.write("atc260x-battery/present", b"1\n");
+        sysfs.write("atc260x-battery/status", b"Charging\n");
+        sysfs.write("atc260x-battery/capacity", b"0\n");
+        sysfs.write("atc260x-battery/voltage_now", b"0\n");
+        let initial = battery_read(&sysfs.0).unwrap();
+        assert_eq!(initial.meter(), "+BAT");
+        assert_eq!(initial.capacity, None);
+        assert!(!initial.description.contains("0%"));
+        sysfs.write("atc260x-battery/voltage_now", b"3822000\n");
+        sysfs.write("atc260x-battery/capacity", b"32\n");
+        assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "+32%");
+        sysfs.write("atc260x-battery/voltage_now", b"3300000\n");
+        sysfs.write("atc260x-battery/capacity", b"0\n");
+        assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "+0%");
     }
     #[cfg(feature = "joinet-j13")]
     #[test]

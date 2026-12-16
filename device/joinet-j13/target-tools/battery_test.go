@@ -25,3 +25,18 @@ func TestBatteryNeverInventsPercentage(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestBatteryStartupAndEmpty(t *testing.T) {
+	f := fstest.MapFS{
+		batteryPath + "capacity":    {Data: []byte("0\n")},
+		batteryPath + "voltage_now": {Data: []byte("0\n")},
+		batteryPath + "present":     {Data: []byte("1\n")},
+	}
+	if r := batteryReport(f); r["capacity_percent"] != nil || r["capacity_source"] != "unavailable" {
+		t.Fatal(r)
+	}
+	f[batteryPath+"voltage_now"].Data = []byte("3300000\n")
+	if r := batteryReport(f); r["capacity_percent"] != int64(0) || r["capacity_source"] != "kernel-capacity" {
+		t.Fatal(r)
+	}
+}

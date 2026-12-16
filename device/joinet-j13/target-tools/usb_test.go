@@ -489,9 +489,30 @@ func TestSDHotplugAndStaleConfirmation(t *testing.T) {
 	}
 }
 
+func TestPCDiagnosticsRequireCurrentAttachment(t *testing.T) {
+	run := t.TempDir() + "/diamond-usb-"
+	if pcAvailable(run) {
+		t.Fatal("missing markers enabled PC mode")
+	}
+	for _, token := range []string{"", "1", "2"} {
+		session := usbSession{run: run}
+		session.publish("attachment", token)
+		session.publish("pc-available", "2")
+		if pcAvailable(run) != (token == "2") {
+			t.Fatal("incorrect PC mode availability", token)
+		}
+	}
+}
+
 func TestExternalSDRequiresStockSlotAndUnmountedCard(t *testing.T) {
+	for _, name := range []string{"sd_card", "mmc0:0001"} {
+		t.Run(name, func(t *testing.T) { checkExternalSD(t, name) })
+	}
+}
+
+func checkExternalSD(t *testing.T, cardName string) {
 	sys := t.TempDir()
-	slot := sys + "/devices/platform/asoc-mmc0.0/mmc_host/mmc0/mmc0:0001"
+	slot := sys + "/devices/platform/asoc-mmc0.0/mmc_host/mmc0/" + cardName
 	disk := sys + "/class/block/mmcblk0"
 	write := func(path, value string) {
 		t.Helper()
@@ -507,10 +528,16 @@ func TestExternalSDRequiresStockSlotAndUnmountedCard(t *testing.T) {
 	write(sys+"/mountinfo", mounts)
 	write(slot+"/type", "SD")
 	write(slot+"/cid", cid)
-	write(disk+"/size", "2048")
+	if err := os.MkdirAll(sys+"/class/block", 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(slot+"/block/mmcblk0/size", "7744512")
+	if err := os.Symlink("../../devices/platform/asoc-mmc0.0/mmc_host/mmc0/"+cardName+"/block/mmcblk0", disk); err != nil {
+		t.Fatal(err)
+	}
 	write(disk+"/dev", "179:0")
 	write(sys+"/class/block/actj/dev", "93:72")
-	if err := os.Symlink(slot, disk+"/device"); err != nil {
+	if err := os.Symlink("../..", disk+"/device"); err != nil {
 		t.Fatal(err)
 	}
 	probe := func() sdCard {
@@ -535,16 +562,17 @@ func TestExternalSDRequiresStockSlotAndUnmountedCard(t *testing.T) {
 		}
 		write(test[0], old)
 	}
-	if err := os.Rename(sys+"/devices", sys+"/other"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(disk + "/device"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(sys+"/other/platform/asoc-mmc0.0/mmc_host/mmc0/mmc0:0001", disk+"/device"); err != nil {
-		t.Fatal(err)
-	}
-	if probe().path != "" {
-		t.Fatal("accepted wrong host")
+	for _, other := range []string{sys + "/devices/platform/asoc-mmc1.0/mmc_host/mmc1/" + cardName, filepath.Dir(slot) + "/sd_card_backup"} {
+		write(other+"/type", "SD")
+		write(other+"/cid", cid)
+		if err := os.Remove(disk + "/device"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(other, disk+"/device"); err != nil {
+			t.Fatal(err)
+		}
+		if probe().path != "" {
+			t.Fatal("accepted unexpected card path", other)
+		}
 	}
 }

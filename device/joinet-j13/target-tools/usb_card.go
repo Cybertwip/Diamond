@@ -28,8 +28,11 @@ func externalSD(sys, mountInfo string, node func(string, uint64, uint64) (string
 			continue // partitions and special areas
 		}
 		dev, err := filepath.EvalSymlinks(filepath.Join(disk, "device"))
-		if err != nil || filepath.Dir(dev) != slot || !strings.HasPrefix(filepath.Base(dev), "mmc0:") ||
-			field(dev+"/type") != "SD" {
+		// The Actions 3.4 driver names the external card "sd_card" under
+		// mmc0. Other MMC drivers use the host:address form.
+		cardName := filepath.Base(dev)
+		if err != nil || filepath.Dir(dev) != slot ||
+			(cardName != "sd_card" && !strings.HasPrefix(cardName, "mmc0:")) || field(dev+"/type") != "SD" {
 			continue
 		}
 		if _, err := os.Stat(disk + "/partition"); !os.IsNotExist(err) || card.path != "" {

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -36,6 +37,8 @@ class J13RunnerInputs(unittest.TestCase):
                 self.assertIn(graphics[name].encode() + b"\0", worker)
             self.assertIn("etc/pvr-libs.tar.gz", files)
             self.assertIn("etc/pvr-properties", files)
+            self.assertIn(b"/data/pvrsrv\0", files["system/vendor/bin/pvrsrvctl"][0])
+            self.assertEqual(files["data"], (b"", stat.S_IFDIR | 0o700))
             self.assertNotIn(b"libc.so.6\0", worker)
             with mock.patch.dict(os.environ, J13_PVR="0"):
                 disabled = {}

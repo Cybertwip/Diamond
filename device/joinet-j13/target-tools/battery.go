@@ -43,6 +43,12 @@ func batteryReport(root fs.FS) map[string]any {
 	}
 	if v, ok := read("capacity"); ok {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 && n <= 100 {
+			// ATC260x publishes zeroes before its first sample. Keep a
+			// measured 0% once voltage is valid, even while charging.
+			uv, _ := report["voltage_now"].(int64)
+			if n == 0 && (uv < 1_000_000 || uv > 6_000_000) {
+				return report
+			}
 			report["capacity_percent"] = n
 			report["capacity_source"] = "kernel-capacity"
 		}

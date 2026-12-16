@@ -94,6 +94,9 @@ def add_to_boot(files: dict, stage: Path, stock: Path) -> None:
     libs = {name: data for name, data in drivers.items() if name.endswith(".so")}
     files["etc/pvr-libs.tar.gz"] = pack_boot_files(libs, 0o644), stat.S_IFREG | 0o600
     files["opt/diamond/bin/pvr-render"] = worker, stat.S_IFREG | 0o755
+    # pvrsrvctl creates /data/pvrsrv on startup. Give it a private directory
+    # in the RAM root. The tablet's persistent storage mounts under /mnt.
+    files["data"] = b"", stat.S_IFDIR | 0o700
     # This Bionic build reads the property trie before main(), even in
     # pvrsrvctl. An empty area has a 128-byte header and a 20-byte root node.
     # No property service or Android settings are needed.

@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -151,6 +152,13 @@ func (s *debugSession) reply(command string) (string, bool) {
 	return "J13 only supports diagnostics", false
 }
 
+// Report the same per-attachment decision as the USB menu. Never send
+// the CID or offer the disk to a host as part of diagnostics.
+func pcAvailable(run string) bool {
+	token := field(run + "attachment")
+	return token != "" && token != "unavailable" && field(run+"pc-available") == token
+}
+
 func diagnostics(command string) string {
 	switch command {
 	case "usb":
@@ -163,11 +171,20 @@ func diagnostics(command string) string {
 		wifi := wifiLink(os.DirFS("/"))
 		return fmt.Sprintf("Interface: %s\nConnected: %t\n", wifi.Interface, wifi.Connected)
 	case "storage":
-		return "Vault storage: " + field("/run/diamond-j13-vault-storage") + "\nApps: " + field("/run/diamond-apps-state") + "\n"
+		return "Vault storage: " + field("/run/diamond-j13-vault-storage") + "\nApps: " + field("/run/diamond-apps-state") + "\n" + diagnostics("pc-log")
 	case "pc-log":
-		return field("/run/diamond-usb-mode-error") + "\n"
+		return fmt.Sprintf("PC Mode available: %t\n%s\n", pcAvailable("/run/diamond-usb-"), field("/run/diamond-usb-mode-error"))
 	}
-	return "Joinet J13\n" + field("/run/diagnostics/drivers.json") + "\nPowerVR: " + field("/run/diagnostics/powervr.log") + "\nRenderer: " + field("/run/diamond-j13-renderer") + "\n" + diagnostics("usb") + diagnostics("wifi") + diagnostics("storage")
+	// The boot snapshot predates the first ATC260x sample on this board.
+	drivers, err := json.Marshal(driverReport(os.DirFS("/")))
+	if err != nil {
+		return "Driver diagnostics unavailable\n"
+	}
+	return "Joinet J13\n" + string(drivers) +
+		"\nPowerVR: " + field("/run/diagnostics/powervr.log") +
+		"\nRenderer: " + field("/run/diamond-j13-renderer") +
+		"\nDashboard: " + field("/run/diagnostics/dashboard-heartbeat") +
+		"\n" + diagnostics("usb") + diagnostics("wifi") + diagnostics("storage")
 }
 
 func serveDebug(ctx context.Context, tty io.ReadWriter, key *string) {
