@@ -162,6 +162,40 @@ func (f *boardFixture) options(action string) boardOptions {
 	return boardOptions{board: f.release.Board, action: action, device: "auto"}
 }
 
+func TestBoardVerifyOption(t *testing.T) {
+	for _, board := range []string{"j36-ultra", "alcatel-pixi7"} {
+		for _, action := range []string{"diamond", "apps", "splash"} {
+			for _, verify := range []bool{false, true} {
+				args := []string{board, action, "--yes", "--reboot"}
+				if verify {
+					args = append(args, "--verify")
+				}
+				o, err := parseBoardOptions(args)
+				if err != nil || o.verifyWrite() != verify {
+					t.Fatal(args, o, err)
+				}
+			}
+		}
+	}
+	for _, args := range [][]string{
+		{"j36-ultra", "lk", "--verify"},
+		{"alcatel-pixi7", "apps", "--device-digest"},
+		{"alcatel-pixi7", "diagnostic"},
+	} {
+		if o, err := parseBoardOptions(args); err != nil || !o.verifyWrite() {
+			t.Fatal(args, o, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"j36-ultra", "apps", "--verify=false"}, {"j36-ultra", "diamond", "--verify", "--verify"},
+		{"alcatel-pixi7", "diagnostic", "--verify"}, {"list", "--verify"}, {"j36-ultra", "--reboot", "--verify"},
+	} {
+		if _, err := parseBoardOptions(args); err == nil {
+			t.Fatal("accepted", args)
+		}
+	}
+}
+
 func TestBoardCLIOnlyKnownMinimalCommands(t *testing.T) {
 	for _, args := range [][]string{{}, {"--help"}, {"j36-ultra", "diamond"}, {"j36-ultra", "apps", "--dry-run"}, {"alcatel-pixi7", "apps", "--yes"}, {"j36-ultra", "apps", "--yes"}, {"j36-ultra", "diamond", "--reboot"}, {"alcatel-pixi7", "diamond", "--yes", "--reboot"}, {"alcatel-9006w", "diamond"}, {"list"}, {"list", "alcatel-pixi7"}} {
 		if _, err := parseBoardOptions(args); err != nil {

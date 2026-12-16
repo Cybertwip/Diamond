@@ -72,8 +72,8 @@ type config struct {
 	mtkFeedRebootSet     bool
 	mtkFeedNoReset       bool // Board CLI: no automatic reset on completion, interruption or recovery.
 	mtkNoWriteRetry      bool // Board CLI: never replay a possibly started storage transaction.
-	mtkRebootAfterVerify bool // Explicit board --reboot: final range readback precedes normal-boot FINISH.
-	mtkBoardSkipPreRead  bool // Skip resume comparison, not post-write verification.
+	mtkBoardReboot       bool // Explicit board --reboot on the final FINISH.
+	mtkBoardSkipPreRead  bool // Skip the resume comparison independently of --verify.
 	mtkBoardContext      context.Context
 	mtkBoardPlan         *boardFlashPlan
 	mtkSessionConnect    func(config, mtkFeedPayloadImage) (*mtkSerialClient, mtkFeedHello, func(), error)

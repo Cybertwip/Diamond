@@ -112,7 +112,9 @@ func TestBoardQualcommGeneratedPlanGPTAndReadback(t *testing.T) {
 	for _, action := range []string{"diamond", "apps"} {
 		t.Run(action, func(t *testing.T) {
 			f := newBoardFixture(t, "alcatel-pixi7")
-			p, err := prepareBoardFlash(f.root, f.options(action))
+			opts := f.options(action)
+			opts.verify = true
+			p, err := prepareBoardFlash(f.root, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -191,7 +193,9 @@ func TestBoardQualcommReportsWriteAndReadbackFailures(t *testing.T) {
 	for _, kind := range []string{"write", "read-error", "read-hash"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newBoardFixture(t, "alcatel-pixi7")
-			p, err := prepareBoardFlash(f.root, f.options("diamond"))
+			opts := f.options("diamond")
+			opts.verify = kind != "write"
+			p, err := prepareBoardFlash(f.root, opts)
 			if err != nil {
 				t.Fatal(err)
 			}

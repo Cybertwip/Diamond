@@ -49,13 +49,20 @@ func pixiTransferProgress(out io.Writer) func(string, uint64, uint64) {
 	}
 }
 
-// A failed reset acknowledgment must not turn a verified image into an
+// A failed reset acknowledgment must not turn a completed write into an
 // "incomplete flash" or trigger a reconnect/write retry. The target may already
 // be rebooting even when its final reply was lost.
-type boardRebootUnconfirmedError struct{ err error }
+type boardRebootUnconfirmedError struct {
+	err      error
+	verified bool
+}
 
 func (e *boardRebootUnconfirmedError) Error() string {
-	return fmt.Sprintf("image readback verified; reboot was requested but not confirmed: %v", e.err)
+	status := "post-write verification skipped"
+	if e.verified {
+		status = "image verified"
+	}
+	return fmt.Sprintf("%s; reboot was requested but not confirmed: %v", status, e.err)
 }
 func (e *boardRebootUnconfirmedError) Unwrap() error { return e.err }
 
@@ -237,7 +244,10 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 				}
 			}
 		}
-		return verifyBoardQualcommImage(ctx, p, session, out)
+		if p.options.verifyWrite() {
+			return verifyBoardQualcommImage(ctx, p, session, out)
+		}
+		return nil
 	}
 	writeList := func(file *os.File, length uint64, _ bool) error {
 		plan, err := boardProgram(file.Name(), "diamond-hashlist", update.slot.sector, length)
@@ -251,11 +261,11 @@ func verifyAndWriteBoardQualcomm(ctx context.Context, p *boardFlashPlan, session
 	}
 	if p.options.reboot {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("image readback verified; no reset was requested: %w", err)
+			return fmt.Errorf("no reset was requested: %w", err)
 		}
-		fmt.Fprintln(out, "Readback verified. Requesting normal reboot (--reboot)...")
+		fmt.Fprintln(out, "Requesting normal reboot (--reboot)...")
 		if err := session.Reset(ctx); err != nil {
-			return &boardRebootUnconfirmedError{err: err}
+			return &boardRebootUnconfirmedError{err: err, verified: p.options.verifyWrite()}
 		}
 	}
 	return nil

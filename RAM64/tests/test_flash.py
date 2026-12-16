@@ -109,6 +109,18 @@ class Install(unittest.TestCase):
             run.assert_called_once()
             self.assertIn("--dry-run",run.call_args.args[0])
 
+    def test_boot_writes_request_verification(self):
+        for board in ("j36-ultra", "alcatel-pixi7"):
+            with self.subTest(board=board), patch.object(flash,"checked_image",return_value=b"test"), \
+                 patch.object(flash,"diamond_boot",return_value=b"backup"), \
+                 patch("builtins.input",return_value=board), patch.object(flash.subprocess,"run") as run:
+                flash.install(board,write=True)
+                self.assertNotIn("--dry-run",run.call_args.args[0])
+                self.assertIn("--verify",run.call_args.args[0])
+        with patch("recovery.check_backups"), patch("recovery.verified_file"), patch("recovery.Recovery") as peer:
+            flash.install("joinet-j13",write=True,restore=True)
+            self.assertTrue(peer.return_value.install.call_args.kwargs["verify"])
+
     def test_smp_alias_uses_the_same_release(self):
         for board in ("j36-ultra", "alcatel-pixi7"):
             with patch.object(flash,"checked_image",return_value=b"test") as check, \

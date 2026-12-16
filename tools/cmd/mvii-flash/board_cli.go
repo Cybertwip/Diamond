@@ -51,8 +51,12 @@ func namesForApps(image string) boardImageNames {
 
 type boardOptions struct {
 	board, action, device, packageDir, imagePath string
-	dryRun, help, yes, reboot                    bool
+	dryRun, help, yes, reboot, verify            bool
 	noPreRead, deviceDigest                      bool
+}
+
+func (o boardOptions) verifyWrite() bool {
+	return o.verify || o.deviceDigest || o.action == "diagnostic"
 }
 
 const j36BROMProduct = 0x0003
@@ -155,9 +159,10 @@ func printBoardHelp(out io.Writer) {
 Usage:
   flash j36-ultra --reboot [--device ID] [--dry-run]
   flash alcatel-pixi7 --reboot [--device ID] [--dry-run]
-  flash j36-ultra diamond|apps|lk|splash [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
-  flash alcatel-pixi7 diamond|apps|splash [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
-  flash joinet-j13 verify|recovery|diamond|apps|splash [--package DIR] [--yes] [--dry-run]
+  flash j36-ultra diamond|apps|lk|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash alcatel-pixi7 diamond|apps|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash joinet-j13 diamond|apps|splash [--verify] [--package DIR] [--yes] [--dry-run]
+  flash joinet-j13 verify|recovery [--package DIR]
   flash alcatel-pixi7 diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash list [j36-ultra|alcatel-pixi7]
 
@@ -171,19 +176,21 @@ Other images default to build/package/arm/<board>. Use --package DIR to select a
 --image FILE replaces just the selected image and can differ from the package
 checksum. The package still supplies the loader, layout and matching boot image
 for sealed Pixi 7 apps. Relative paths start in the current working directory.
-Apps and diamond use a SHA-256 hash list in unused partition space to skip
-unchanged 1 MiB blocks. A missing list selects a full write. The complete
-image is verified before publishing the new list. Splash uses its live backup.
+Use --verify to check the complete installed image after writing diamond,
+apps or splash. By default these commands skip post-write verification.
+J36 and Pixi 7 use saved SHA-256 hashes to skip unchanged 1 MiB blocks.
+Only verified writes save new hashes. Splash uses its live backup.
 Each write checks its inputs, asks for confirmation, then waits for a device.
 Use --yes to skip typing FLASH. Ctrl+C cancels waiting. Start the command before
 connecting the powered-off J36 or entering Qualcomm EDL. Reboot is disabled by
-default. Use --reboot on the last image to request normal boot after successful
-readback verification; otherwise power the device on manually after all writes.
+default. Use --reboot on the last image to request normal boot after the write
+and any requested verification. Otherwise power on manually after all writes.
 --dry-run never opens USB; list returns immediately. A failed write is not retried.
---no-pre-read skips the optional J36 resume comparison for diamond/apps.
-Device/layout checks and post-write verification still run.
---device-digest prefers target SHA-256 on Pixi 7 diamond/apps. Clean unsupported
-responses fall back to streamed readback; a digest mismatch stops the flash.
+--no-pre-read skips the J36 diamond/apps block comparison. The metadata
+lookup still runs to invalidate saved hashes before writing.
+Device and layout checks always run.
+--device-digest enables verification on Pixi 7 diamond/apps using target SHA-256.
+Unsupported responses fall back to readback. A digest mismatch stops the flash.
 With no image action, --reboot requests normal reboot only, without image or
 partition writes. No firmware package or FLASH confirmation is needed. Release
 boot-mode buttons first. Alcatel uses EDL and its bundled signed programmer;
@@ -223,7 +230,7 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 			}
 			seen[name] = true
 			switch name {
-			case "dry-run", "yes", "reboot", "no-pre-read", "device-digest":
+			case "dry-run", "yes", "reboot", "verify", "no-pre-read", "device-digest":
 				if hasValue {
 					return o, fmt.Errorf("--%s does not take a value", name)
 				}
@@ -231,6 +238,8 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 					o.yes = true
 				} else if name == "reboot" {
 					o.reboot = true
+				} else if name == "verify" {
+					o.verify = true
 				} else if name == "no-pre-read" {
 					o.noPreRead = true
 				} else if name == "device-digest" {
@@ -283,11 +292,11 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 				return o, errors.New("reboot-only does not use --package; omit it")
 			}
 		} else if len(positional) != 2 {
-			return o, errors.New("usage: flash <board> diamond|apps|splash [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]; see flash --help for Alcatel diagnostic")
+			return o, errors.New("usage: flash <board> diamond|apps|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]; see flash --help for Alcatel diagnostic")
 		} else {
 			o.board, o.action = canonicalBoard(positional[0]), positional[1]
 			if o.board == "j36-ultra" && o.action == "lk" {
-				o.action = "splash" // same image, PMT check, backup and verified write
+				o.action = "splash" // same image, PMT check and backup
 			}
 			if o.action == "reboot" {
 				return o, errors.New("usage: flash <board> --reboot (no image action)")
@@ -302,6 +311,9 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 	}
 	if o.imagePath != "" && o.action != "diamond" && o.action != "apps" && o.action != "splash" {
 		return o, errors.New("--image only applies to diamond, apps or splash")
+	}
+	if o.verify && o.action != "diamond" && o.action != "apps" && o.action != "splash" {
+		return o, errors.New("--verify only applies to diamond, apps or splash")
 	}
 	if o.deviceDigest && (o.board != "alcatel-pixi7" || (o.action != "diamond" && o.action != "apps")) {
 		return o, errors.New("--device-digest only applies to Pixi 7 diamond/apps writes")
@@ -435,9 +447,17 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 	}
 	reboot := "disabled"
 	if o.reboot {
-		reboot = "enabled after successful readback (--reboot)"
+		reboot = "enabled after successful write (--reboot)"
+		if o.verifyWrite() {
+			reboot = "enabled after successful verification (--reboot)"
+		}
 	}
 	fmt.Fprintf(out, "Board: %s\nImage: %s (%d bytes)\nDestination: %s (%s)\nSHA-256: %s\nAutomatic reboot: %s\n", o.board, plan.image, plan.bytes, plan.selected.Partition, o.action, plan.imageHash, reboot)
+	if o.verifyWrite() {
+		fmt.Fprintln(out, "Post-write verification: enabled")
+	} else {
+		fmt.Fprintln(out, "Post-write verification: disabled (use --verify to enable)")
+	}
 	if plan.expandedJ36Apps() {
 		fmt.Fprintln(out, "WARNING: J36 Diamond apps overwrite stock CACHE and USERDATA without backup. The partition table is unchanged. Use the new Diamond boot before starting the device.")
 	}
@@ -445,8 +465,10 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 		fmt.Fprintf(out, "Warning: --image differs from the %s image in %s. Check the SHA-256 above before flashing.\n", o.action, plan.directory)
 	}
 	fmt.Fprintf(out, "Automatic plan: %d SHA-256 blocks (1 MiB each, final block may be shorter).\n", len(plan.manifest.Blocks))
-	if slot, ok := plan.hashListSlot(); ok {
-		fmt.Fprintf(out, "Hash list: %s sector %d (%d bytes). Reuse matching blocks if present. Save only in blank or Diamond-owned space after verification.\n", plan.selected.Partition, slot.sector, slot.length)
+	if o.noPreRead {
+		fmt.Fprintln(out, "Full image selected. Any existing Diamond hash list will be invalidated.")
+	} else if slot, ok := plan.hashListSlot(); ok {
+		fmt.Fprintf(out, "Hash list: %s sector %d (%d bytes). Reuse matching blocks if present. New hashes require verification.\n", plan.selected.Partition, slot.sector, slot.length)
 	} else if o.action == "splash" {
 		fmt.Fprintln(out, "The original partition backup will supply the comparison hashes.")
 	} else {
@@ -482,7 +504,6 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 	} else {
 		cfg := plan.mtkConfig(o.device)
 		cfg.mtkBoardContext = ctx
-		cfg.mtkBoardPlan = plan
 		if o.action == "splash" {
 			cfg.mtkBeforeBoardWrite = func(client *mtkSerialClient, seq uint32) (uint32, error) {
 				return prepareJ36SplashWrite(ctx, plan, client, seq, out)
@@ -498,12 +519,17 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 			return err
 		}
 	}
-	if o.deviceDigest {
+	if !o.verifyWrite() {
+		fmt.Fprintln(out, "Flash completed. Post-write verification skipped.")
+	} else if o.deviceDigest {
 		fmt.Fprintln(out, "Flash and write verification completed.")
-	} else if o.reboot {
-		fmt.Fprintln(out, "Flash and readback verification completed. Reboot request acknowledged.")
 	} else {
-		fmt.Fprintln(out, "Flash and readback verification completed. No reboot was requested. Power the device on manually after all desired writes.")
+		fmt.Fprintln(out, "Flash and readback verification completed.")
+	}
+	if o.reboot {
+		fmt.Fprintln(out, "Reboot request acknowledged.")
+	} else {
+		fmt.Fprintln(out, "No reboot was requested. Power the device on manually after all desired writes.")
 	}
 	return nil
 }
@@ -558,7 +584,8 @@ func (p *boardFlashPlan) mtkConfig(device string) config {
 	return config{root: p.directory, target: "arm", image: p.image, backend: "mtk-serial", device: device,
 		rawOffset: fmt.Sprintf("0x%x", offset), rawLength: "minimal", mtkFeedPart: "user", mtkFeedPayload: p.payload,
 		mtkFeedReuse: true, mtkFeedResume: true, mtkFeedNoReset: true, mtkNoWriteRetry: true,
-		mtkRebootAfterVerify: p.options.reboot, mtkBoardSkipPreRead: p.options.noPreRead, mtkFeedReboot: false, mtkFeedRebootSet: true, yes: true}
+		mtkBoardPlan: p, mtkBoardReboot: p.options.reboot, mtkBoardSkipPreRead: p.options.noPreRead,
+		mtkFeedReboot: false, mtkFeedRebootSet: true, yes: true}
 }
 
 func listBoardMTKDevices() ([]boardMTKDevice, error) {
@@ -853,7 +880,6 @@ func (p *boardFlashPlan) finishPlan(loader string) (*boardFlashPlan, error) {
 	if o.board == "j36-ultra" {
 		p.payload = loader
 		cfg := p.mtkConfig("auto")
-		cfg.mtkBoardPlan = p
 		if _, err := loadMTKFeedPayload(cfg); err != nil {
 			return nil, fmt.Errorf("package payload: %w", err)
 		}

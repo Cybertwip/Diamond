@@ -134,7 +134,7 @@ class IndependentAppsTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli["main"](["apps", "--yes"]), 0)
             device.return_value.install.assert_called_once_with(
-                "apps", self.image, self.sha, backup_dir=recovery.STOCK, restore=False, yes=True)
+                "apps", self.image, self.sha, backup_dir=recovery.STOCK, restore=False, yes=True, verify=False)
             self.board.mkdir()
             (self.board / "release.json").write_text("{}")
             device.reset_mock()
@@ -268,6 +268,21 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "splash"):
             package.verify(self.directory)
 
+    def test_verify_flag_applies_only_to_file_updates(self):
+        self.image()
+        self.release()
+        with patch.object(recovery, "Recovery") as device, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            for component in ("verify", "recovery"):
+                with self.assertRaises(SystemExit):
+                    cli["main"]([component, "--verify"])
+            device.assert_not_called()
+            for component in ("diamond", "splash"):
+                for flags in ([], ["--verify"]):
+                    command = [component, "--package", str(self.directory), "--yes", *flags]
+                    self.assertEqual(cli["main"](command), 0)
+                    self.assertEqual(device.return_value.install.call_args.kwargs["verify"], bool(flags))
+
     def test_shared_apps_pin_and_host_resolution(self):
         stage = self.directory
         self.directory = stage / "arm/joinet-j13"
@@ -282,8 +297,9 @@ class PackageTests(unittest.TestCase):
         package.release_package.write_checksums(self.directory)
         self.assertEqual(package.verify(self.directory), release)
         with patch.object(recovery, "Recovery") as device, contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(cli["main"](["apps", "--package", str(self.directory), "--yes"]), 0)
+            self.assertEqual(cli["main"](["apps", "--package", str(self.directory), "--yes", "--verify"]), 0)
             self.assertEqual(device.return_value.install.call_args.args[1], path)
+            self.assertTrue(device.return_value.install.call_args.kwargs["verify"])
         path.write_bytes(b"other release")
         with self.assertRaisesRegex(ValueError, "pin"):
             package.verify(self.directory)
@@ -313,7 +329,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(cli["main"](["diamond", "--yes", "--package", str(self.directory)]), 0)
             device.return_value.install.assert_called_once_with(
                 "diamond", self.directory / "boot.img", release["images"]["diamond"]["sha256"],
-                backup_dir=recovery.STOCK, restore=False, yes=True)
+                backup_dir=recovery.STOCK, restore=False, yes=True, verify=False)
         img[1024 * 1024] ^= 1  # First hash block, beyond the mounted ext4 prefix.
         path.write_bytes(img)
         with self.assertRaisesRegex(ValueError, "pin"):

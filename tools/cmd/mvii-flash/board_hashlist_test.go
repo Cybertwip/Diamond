@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -70,12 +71,15 @@ func TestPixiHashListLifecycle(t *testing.T) {
 	image := append(boardTestApps(), make([]byte, 2*block)...)
 	binary.LittleEndian.PutUint32(image[1028:], 3*256)
 	s := &hashDevice{boardFakeSession: &boardFakeSession{fixture: f}, base: app.StartSector, storage: make([]byte, 4*block)}
+	verify := true
 	run := func(wantError bool) {
 		t.Helper()
 		app.SizeBytes, app.SHA256 = uint64(len(image)), boardTestHash(image)
 		f.files[app.Filename], f.release.Images["apps"] = image, app
 		f.write(t)
-		p, err := prepareBoardFlash(f.root, f.options("apps"))
+		opts := f.options("apps")
+		opts.verify = verify
+		p, err := prepareBoardFlash(f.root, opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,9 +93,12 @@ func TestPixiHashListLifecycle(t *testing.T) {
 		if (err != nil) != wantError {
 			t.Fatal(err)
 		}
-		if !wantError && (!bytes.Equal(image, s.storage[:len(image)]) || len(s.readsAt) != 2 ||
-			s.readsAt[0] != 4*block-512 || s.readsAt[1] != 0) {
-			t.Fatalf("expected one list lookup and one complete verification, got %v", s.readsAt)
+		want := []uint64{4*block - 512}
+		if verify {
+			want = append(want, 0)
+		}
+		if !wantError && (!bytes.Equal(image, s.storage[:len(image)]) || !slices.Equal(s.readsAt, want)) {
+			t.Fatalf("expected reads at %v, got %v", want, s.readsAt)
 		}
 	}
 	run(false)
@@ -127,6 +134,17 @@ func TestPixiHashListLifecycle(t *testing.T) {
 	run(false)
 	if s.programs[0].DataBytes != 3*block {
 		t.Fatal("interrupted list reused")
+	}
+	verify = false
+	image[block+11]++
+	run(false)
+	if len(s.programs) != 2 || s.programs[0].Label != "diamond-hashlist" || s.programs[1].DataBytes != block {
+		t.Fatal("expected invalidation and one changed block, without publishing a list", s.programs)
+	}
+	verify = true
+	run(false)
+	if s.programs[0].DataBytes != 3*block {
+		t.Fatal("unverified write left a reusable list")
 	}
 }
 
@@ -166,14 +184,77 @@ func TestBoardHashListBoundsAndIntegrity(t *testing.T) {
 	}
 }
 
-func TestJ36BoardHashListChangesOnlyOneBlock(t *testing.T) {
+func TestJ36BoardHashListUpdates(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testJ36BoardBlockUpdate(t, false, false) })
+	t.Run("verify", func(t *testing.T) { testJ36BoardBlockUpdate(t, true, false) })
+	t.Run("forced full", func(t *testing.T) { testJ36BoardBlockUpdate(t, false, true) })
+}
+
+func TestJ36BoardRebootWithOptionalReadback(t *testing.T) {
+	for _, mode := range []string{"changed", "unchanged", "splash"} {
+		for _, verify := range []bool{false, true} {
+			t.Run(mode+"/verify="+strconv.FormatBool(verify), func(t *testing.T) {
+				const length, capacity = 1024, 4096
+				image := bytes.Repeat([]byte{0x52}, length)
+				base, action, name := uint64(j36UltraScatterBootImageOffset), "diamond", "boot.img"
+				if mode == "splash" {
+					base, action, name = j36UltraScatterLKOffset, "splash", "diamond-lk.img"
+					image = splashTestImage("j36-ultra")
+				}
+				path := filepath.Join(t.TempDir(), name)
+				if err := os.WriteFile(path, image, 0600); err != nil {
+					t.Fatal(err)
+				}
+				p := &boardFlashPlan{image: path, bytes: length, options: boardOptions{board: "j36-ultra", action: action, reboot: true, verify: verify},
+					selected: boardImageRecord{SectorSize: 512, StartSector: base / 512, PartitionSectors: capacity / 512}}
+				p.manifest, _ = imageplan.Hash(bytes.NewReader(image), length)
+				storage := make([]byte, capacity)
+				slot, _ := p.hashListSlot()
+				want := image
+				wantReads := slot.length
+				if mode == "unchanged" || (verify && mode == "changed") {
+					want = make([]byte, capacity)
+					copy(want, image)
+					copy(want[capacity-slot.length:], slot.encode(p.manifest))
+					if mode == "unchanged" {
+						copy(storage, want)
+					}
+				}
+				if verify {
+					// Read back the image and the final, reboot-bearing list transaction.
+					wantReads += length + slot.length
+				}
+				var completed []feedSession
+				var starts []uint64
+				failed := false
+				port := &segmentedFeedTestPort{t: t, image: want, storage: storage, base: base, limit: 512,
+					completed: &completed, starts: &starts, failed: &failed, rebootFinal: true}
+				connect := func(config, mtkFeedPayloadImage) (*mtkSerialClient, mtkFeedHello, func(), error) {
+					return &mtkSerialClient{port: port, feedNoReset: true}, mtkFeedHello{BlockSize: 512, MaxChunk: 512}, func() {}, nil
+				}
+				cfg := p.mtkConfig("auto")
+				cfg.mtkBoardContext = context.Background()
+				if err := feedPayloadMTKSerialSegmented(cfg, mtkFeedPayloadImage{}, path, length, base, length, 8, 512, 0, 512, connect); err != nil {
+					t.Fatal(err)
+				}
+				// The test port checks that only the last transaction arms reboot.
+				if port.readBytes != wantReads || len(completed) == 0 ||
+					completed[len(completed)-1].Start+512 != uint64(len(want)) || !bytes.Equal(storage[:len(want)], want) {
+					t.Fatalf("read %d bytes, want %d, completed %v", port.readBytes, wantReads, completed)
+				}
+			})
+		}
+	}
+}
+
+func testJ36BoardBlockUpdate(t *testing.T, verify, noPreRead bool) {
 	const block = imageplan.BlockBytes
 	const base = j36UltraScatterBootImageOffset
 	const capBytes = j36UltraScatterBootImageSize
 	image := make([]byte, 2*block+512)
 	storage := make([]byte, capBytes)
 	path := filepath.Join(t.TempDir(), "boot.img")
-	p := &boardFlashPlan{image: path, bytes: uint64(len(image)), options: boardOptions{board: "j36-ultra", action: "diamond"},
+	p := &boardFlashPlan{image: path, bytes: uint64(len(image)), options: boardOptions{board: "j36-ultra", action: "diamond", verify: verify, noPreRead: noPreRead},
 		selected: boardImageRecord{Partition: "BOOTIMG", SectorSize: 512, StartSector: base / 512, PartitionSectors: capBytes / 512}}
 	slot, ok := p.hashListSlot()
 	if !ok {
@@ -188,7 +269,18 @@ func TestJ36BoardHashListChangesOnlyOneBlock(t *testing.T) {
 	p.manifest, _ = imageplan.Hash(bytes.NewReader(image), p.bytes)
 	want := make([]byte, capBytes)
 	copy(want, image)
-	copy(want[capBytes-slot.length:], slot.encode(p.manifest))
+	wantStarts := []uint64{slot.sector * 512, base + block}
+	if noPreRead {
+		wantStarts = []uint64{slot.sector * 512, base, base + block, base + 2*block}
+	}
+	wantReads := slot.length
+	if verify {
+		copy(want[capBytes-slot.length:], slot.encode(p.manifest))
+		wantStarts = append(wantStarts, slot.sector*512)
+		wantReads += p.bytes
+	} else {
+		copy(want[capBytes-slot.length:], slot.marker())
+	}
 	var completed []feedSession
 	var starts []uint64
 	failed := false
@@ -197,11 +289,10 @@ func TestJ36BoardHashListChangesOnlyOneBlock(t *testing.T) {
 		return &mtkSerialClient{port: port, feedNoReset: true}, mtkFeedHello{BlockSize: 512, MaxChunk: 65536}, func() {}, nil
 	}
 	cfg := p.mtkConfig("auto")
-	cfg.mtkBoardPlan, cfg.mtkBoardContext = p, context.Background()
+	cfg.mtkBoardContext = context.Background()
 	port.markerOffset = slot.sector * 512
 	err := feedPayloadMTKSerialSegmented(cfg, mtkFeedPayloadImage{}, path, p.bytes, base, p.bytes, 8, 65536, 0, block, connect)
-	if err != nil || !bytes.Equal(storage, want) || len(starts) != 3 || starts[1] != base+block ||
-		starts[0] != slot.sector*512 || starts[2] != starts[0] || port.readBytes != p.bytes+slot.length {
+	if err != nil || !bytes.Equal(storage, want) || !slices.Equal(starts, wantStarts) || port.readBytes != wantReads {
 		t.Fatal(err, starts, port.readBytes)
 	}
 }

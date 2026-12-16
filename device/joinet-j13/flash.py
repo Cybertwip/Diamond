@@ -25,6 +25,8 @@ def main(argv=None):
     parser.add_argument("--stock-dir", type=Path, default=recovery.STOCK,
                         help="directory containing verified stock volume and file backups")
     parser.add_argument("--stock", action="store_true", help="restore the stock boot or splash file")
+    parser.add_argument("--verify", action="store_true",
+                        help="check the uploaded SHA-256 before replacement and again after remount")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--yes", action="store_true", help="skip the file replacement prompt")
     mode.add_argument("--dry-run", action="store_true", help="verify offline without USB")
@@ -42,8 +44,10 @@ def main(argv=None):
         parser.error("only boot and splash belong in the J13 misc filesystem")
     if args.backup and component != "recovery":
         parser.error("--backup needs the recovery command")
-    if component in ("verify", "recovery") and (args.yes or args.prepare_misc):
+    if component in ("verify", "recovery") and (args.yes or args.prepare_misc or args.verify):
         parser.error("file update options require diamond, apps or splash")
+    if args.prepare_misc and args.verify:
+        parser.error("--verify applies to recovery writes only")
     if component == "recovery" and args.dry_run:
         parser.error("recovery requires USB. Use verify for an offline check")
     try:
@@ -73,7 +77,9 @@ def main(argv=None):
         print(f"J13 ARMv7  {source.name}  {source.stat().st_size} bytes  SHA-256 {digest}")
         print(f"Stock recovery destination: {vol}/{dest}", flush=True)
         if component == "apps":
-            print("Apps SHA-256 verified. Current J13 firmware detects versioned ARM32 apps at startup.")
+            print("Local apps SHA-256 verified. Current J13 firmware detects versioned ARM32 apps at startup.")
+        if not args.prepare_misc:
+            print("Post-write verification: " + ("enabled" if args.verify else "disabled (use --verify to enable)"))
         if args.prepare_misc:
             misc_copy(args.package, component, release, *args.prepare_misc)
             print(f"Prepared local FAT image {args.prepare_misc[1]}. No USB access or installation.")
@@ -81,7 +87,7 @@ def main(argv=None):
             print("Offline verification passed. No USB access or installation.")
         else:
             recovery.Recovery(args.serial).install(component, source, digest, backup_dir=args.stock_dir,
-                                                   restore=args.stock, yes=args.yes)
+                                                   restore=args.stock, yes=args.yes, verify=args.verify)
         return 0
     except (ValueError, RuntimeError, OSError, ImportError, KeyError, TypeError, EOFError,
             subprocess.SubprocessError) as exc:

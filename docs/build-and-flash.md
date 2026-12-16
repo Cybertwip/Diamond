@@ -43,6 +43,18 @@ The cross builder downloads a hash-pinned libusb source archive and bundles the 
 Linux requires the libusb runtime. J13 recovery writes also need ADB and the local stock backup.
 On Windows install pyserial for `diamond-debug.py`.
 
+### Optional flash verification
+
+The `diamond`, `apps` and `splash` commands check the local image and device
+before writing. By default they finish without reading the installed image back.
+Add `--verify` to check the complete result, including any skipped blocks.
+For example, `./flash j36-ultra diamond --verify --reboot` requests a reboot
+only after verification succeeds. On Pixi 7, `--device-digest` also enables
+verification for `diamond` and `apps`, using the programmer's SHA-256 when
+available and falling back to readback. On J36, `--no-pre-read` forces a full
+write. The tool still looks up any saved block hashes so it can invalidate them
+before writing.
+
 ## Pixi 7 and J36 Ultra
 
 J36 uses LK for the splash. **A shared image larger than 1,200 MiB overwrites
@@ -65,7 +77,7 @@ see [Diamond updates](updates.md).
    ./flash "$board" diamond --dry-run
    ```
 
-2. Start each command below separately. When prompted, connect the powered-off device in its download mode. Verify each write before continuing.
+2. Start each command below separately. When prompted, connect the powered-off device in its download mode. Wait for each command to finish before continuing.
 
    - **Pixi 7** — Use the [EDL cable](#pixi-7-edl-cable). If Diamond's early boot handler is already installed, holding both volume buttons can also enter EDL.
    - **J36 Ultra** — Leave the battery connected, hold **Power + L1** and plug the data cable into **OTG**.
@@ -82,7 +94,7 @@ map and saves the full original slot before writing. On older J36 boards
 with PMT 1.1 it compares the primary and mirror entries. A dry run checks
 the package only. Use one board with stable power and the battery connected.
 If a connection drops, re-enter download mode and repeat the failed command.
-Wait for verification.
+Add `--verify` to check the installed image after the retry.
 
 ## Pixi 7 EDL cable
 
@@ -116,7 +128,7 @@ Use a **normal data cable**. Dashboard boot, landscape rotation and custom splas
    ./flash joinet-j13 diamond
    ```
 
-4. Wait for **Verified actb/boot.img after remount**. If space is tight the updater installs stock boot first, then Diamond. Select **Reboot system now** after the final verification.
+4. Wait for the final install to complete before selecting **Reboot system now**. If space is tight the updater installs stock boot first, then Diamond. With `--verify`, it checks the staged file and checks the installed file again after remounting read-only.
 
 To roll back, return with **Volume Down**, run `adb root`, then `./flash joinet-j13 diamond --stock`. To restore the original picture, use `./flash joinet-j13 splash --stock`.
 
@@ -131,7 +143,7 @@ Use Go 1.23+, Python 3, `pkg-config` and libusb development files for the host t
 
 The default macOS worker is `diamond`. Set `DIAMOND_VM` for another instance and `DIAMOND_JOBS` to limit jobs. New workers use up to 12 CPUs. Reuse the VM to retain Debian, Wine, GPU and Android build caches. Set a new `DIAMOND_RUNTIME_REFRESH` label to refresh Debian packages, then keep that label for subsequent builds.
 
-For Pixi 7 and J36, `--image FILE` selects one image and `--package DIR` selects a release. Check the SHA-256 independently when overriding an image. [Sealed Pixi apps](../device/alcatel-9006w/APPS-VERITY.md) must match the boot image on initial installation. Both boards verify full images after incremental writes. See [Diamond updates](updates.md) for signed updates.
+For Pixi 7 and J36, `--image FILE` selects one image and `--package DIR` selects a release. Check the SHA-256 independently when overriding an image. [Sealed Pixi apps](../device/alcatel-9006w/APPS-VERITY.md) must match the boot image on initial installation. Both boards can reuse saved block hashes for incremental writes. Changing the image invalidates the old list. Only verified writes save new hashes, so the next update after an unverified write may need to rewrite the whole image. See [Diamond updates](updates.md) for signed updates.
 
 </details>
 

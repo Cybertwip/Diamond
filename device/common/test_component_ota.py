@@ -160,6 +160,7 @@ class OTATests(unittest.TestCase):
                 with patch.object(ota.subprocess, "run", side_effect=native):
                     ota.main(args+["--apply", "--yes", "--receipt", str(root/"installed")])
                 self.assertEqual([c[-1] for c in calls], ["--dry-run", "--dry-run", "--yes"])
+                self.assertTrue(all("--verify" in c for c in calls))
                 self.assertEqual((root/"installed"/"latest.json").read_bytes(), (release/"latest.json").read_bytes())
             self.assertFalse((root/"cache"/apps["sha256"]).exists())
 
@@ -177,6 +178,7 @@ class OTATests(unittest.TestCase):
                                ["apps", "kernel"], True, True, None)
             self.assertEqual(len(run.call_args_list), 2)
             self.assertTrue(all("--dry-run" in x.args[0] for x in run.call_args_list))
+            self.assertTrue(all("--verify" in x.args[0] for x in run.call_args_list))
 
 
 if __name__ == "__main__":

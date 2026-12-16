@@ -15,8 +15,8 @@ The normal Multipass build provisions `cryptsetup-bin` alongside the existing
 policy checks, performs a full top-down authentication of the sealed image,
 and requires an independent `veritysetup verify` before publication. Release
 publication again authenticates the image using the matching configuration.
-The existing Qualcomm flasher retains full SHA-256 readback checks for each
-flashed image. Flash both apps and boot from the same successful release.
+Add `--verify` to each flash command for full SHA-256 readback. The default
+skips post-write verification. Flash both apps and boot from the same successful release.
 Never reboot in between these two writes. No new partitions are created.
 
 ## Normal boot

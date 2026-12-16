@@ -123,7 +123,7 @@ class FilePeer(recovery.Recovery):
         busybox() {
             case "$1" in
                 sync) return 0 ;;
-                stat) echo '0 700' ;;
+                stat) if [ "$3" = %s ]; then wc -c < "$4" | tr -d ' '; else echo '0 700'; fi ;;
                 mkdir|chmod|mv|rm) command "$@" ;;
                 *) exit 42 ;;
             esac
@@ -142,6 +142,8 @@ class FilePeer(recovery.Recovery):
             raise RuntimeError("disconnected")
         if self.fail == "short":
             Path(staging).write_bytes(b"short")
+        if self.fail == "corrupt":
+            Path(staging).write_bytes(b"x" * Path(source).stat().st_size)
 
 
 class FileUpdateTests(unittest.TestCase):
@@ -170,16 +172,27 @@ class FileUpdateTests(unittest.TestCase):
         self.source.write_bytes(b"new firmware")
         self.boot = self.root / "actb/boot.img"
 
-    def install(self, name="diamond", yes=True, restore=False):
+    def install(self, name="diamond", yes=True, restore=False, verify=False):
         source = self.root / self.originals[name][0] if restore else self.source
-        with redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()) as output:
             self.device.install(name, source, digest(source.read_bytes()), backup_dir=self.root,
-                                restore=restore, yes=yes)
+                                restore=restore, yes=yes, verify=verify)
+        return output.getvalue()
+
+    def test_default_skips_upload_hash_and_post_write_remount(self):
+        for component, (vol, name) in recovery.TARGETS.items():
+            with self.subTest(component), patch.object(self.device, "matches", wraps=self.device.matches) as check:
+                output = self.install(component)
+                self.assertIn("Post-write verification skipped", output)
+                self.assertEqual((self.root / vol / name).read_bytes(), self.source.read_bytes())
+                self.assertEqual(self.device.mounts[-1], (vol, True))
+                check.assert_not_called()
 
     def test_boot_splash_apps_readback_and_stock_restore(self):
         for component, (vol, name) in recovery.TARGETS.items():
             with self.subTest(component):
-                self.install(component)
+                output = self.install(component, verify=True)
+                self.assertIn(f"Verified {vol}/{name} after remount", output)
                 self.assertEqual((self.root / vol / name).read_bytes(), self.source.read_bytes())
                 self.assertEqual(self.device.mounts[-2:], [(vol, True), (vol, False)])
                 self.device.mounts.clear()
@@ -205,7 +218,7 @@ class FileUpdateTests(unittest.TestCase):
         self.source.write_bytes(b"new Diamond firmware")
         self.device.check_previous_boot = Mock(return_value=self.boot.stat().st_size)
         self.device.available = lambda _: recovery.RESERVE + 34 - self.boot.stat().st_size
-        self.install()
+        self.install(verify=True)
         self.assertEqual(self.boot.read_bytes(), self.source.read_bytes())
         self.assertEqual(self.device.mounts[-4:], [("actb", True), ("actb", False)] * 2)
 
@@ -236,9 +249,18 @@ class FileUpdateTests(unittest.TestCase):
         self.assertFalse(any(write for _, write in self.device.mounts))
 
     def test_transfer_error_or_bad_hash_preserves_original(self):
-        for mode in ("short", "disconnect"):
+        for mode in ("short", "disconnect", "corrupt"):
             self.device.fail = mode
             with self.assertRaises((ValueError, RuntimeError)):
-                self.install()
+                self.install(verify=mode == "corrupt")
             self.assertEqual(self.boot.read_bytes(), b"factory boot")
             self.assertEqual(list(self.boot.parent.glob("*.new-*")), [])
+
+    def test_verify_detects_corruption_on_read_only_remount(self):
+        sha = self.device.sha
+        def readback(path):
+            if Path(path) == self.boot and self.device.mounts[-2:] == [("actb", True), ("actb", False)]:
+                return digest(b"corrupt")
+            return sha(path)
+        with patch.object(self.device, "sha", side_effect=readback), self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            self.install(verify=True)

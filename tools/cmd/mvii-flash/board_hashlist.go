@@ -29,7 +29,7 @@ type boardHashSlot struct {
 func (p *boardFlashPlan) hashListSlot() (boardHashSlot, bool) {
 	var slot boardHashSlot
 	r := p.selected
-	if p.options.noPreRead || (p.options.action != "apps" && p.options.action != "diamond") ||
+	if (p.options.action != "apps" && p.options.action != "diamond") ||
 		r.SectorSize != 512 || r.PhysicalPartition != 0 || r.PartitionSectors > ^uint64(0)/512 ||
 		r.StartSector > ^uint64(0)-r.PartitionSectors {
 		return slot, false
@@ -124,8 +124,9 @@ func (p *boardFlashPlan) hashSplashBackup(path string) error {
 
 type boardUpdate struct {
 	imageplan.Plan
-	slot              boardHashSlot
-	previous, publish bool
+	slot     boardHashSlot
+	previous *imageplan.Manifest
+	publish  bool
 }
 
 func (p *boardFlashPlan) planUpdate(out io.Writer, read func(boardHashSlot) ([]byte, error)) (boardUpdate, error) {
@@ -145,7 +146,12 @@ func (p *boardFlashPlan) planUpdate(out io.Writer, read func(boardHashSlot) ([]b
 			fmt.Fprintln(out, "Partition tail contains other data. Preserving it and writing the full image.")
 		} else {
 			u.slot = slot
-			u.previous = baseline != nil
+			u.previous = baseline
+			// A forced full write must still retire any existing list. Otherwise
+			// a later flash without readback could skip blocks using stale hashes.
+			if p.options.noPreRead {
+				baseline = nil
+			}
 			u.publish = baseline == nil || baseline.Size != p.bytes || baseline.Digest != p.manifest.Digest
 		}
 	}
@@ -153,13 +159,15 @@ func (p *boardFlashPlan) planUpdate(out io.Writer, read func(boardHashSlot) ([]b
 	if err != nil && baseline != nil {
 		// A well-framed but inconsistent list cannot justify skipping data.
 		plan, err = imageplan.CompareUpdate(p.manifest, nil)
-		u.publish = u.previous
+		u.publish = u.previous != nil
 	}
 	if err != nil {
 		return u, err
 	}
 	u.Plan = plan
-	if u.publish && !plan.BaselineKnown {
+	if p.options.noPreRead {
+		fmt.Fprintln(out, "Skipping block comparison. Writing the full image.")
+	} else if u.publish && !plan.BaselineKnown {
 		fmt.Fprintln(out, "No valid Diamond hash list. Writing the full image.")
 	}
 	fmt.Fprintf(out, "Image plan: %d bytes to write in %d ranges, %d bytes unchanged.\n", plan.Bytes, len(plan.Ranges), plan.UnchangedBytes)
@@ -170,19 +178,19 @@ var errBoardImageMismatch = errors.New("image readback does not match")
 
 type programHashList func(file *os.File, length uint64, final bool) error
 
-// A saved list is a write optimization only. Verify the complete result once,
-// including every skipped range, before committing a new list or rebooting.
+// Retire the old list before changing image bytes. Only publish a new list
+// after verifying the complete result, including skipped ranges.
 func (u boardUpdate) apply(ctx context.Context, p *boardFlashPlan, out io.Writer, image func() error, program programHashList) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if u.previous && u.Bytes != 0 {
+	if u.previous != nil && u.Bytes != 0 {
 		if err := u.writeList(ctx, u.slot.marker(), false, program); err != nil {
 			return fmt.Errorf("invalidate previous hash list before image write: %w", err)
 		}
 	}
 	if err := image(); err != nil {
-		if u.previous && u.Bytes == 0 && errors.Is(err, errBoardImageMismatch) {
+		if u.previous != nil && u.Bytes == 0 && errors.Is(err, errBoardImageMismatch) {
 			// A different writer may have changed the image underneath the list.
 			// Only a definitive mismatch permits this, never a transport failure.
 			if invalidateErr := u.writeList(ctx, u.slot.marker(), false, program); invalidateErr != nil {
@@ -192,13 +200,15 @@ func (u boardUpdate) apply(ctx context.Context, p *boardFlashPlan, out io.Writer
 		}
 		return err
 	}
-	if u.publish || (u.previous && p.options.board == "j36-ultra" && p.options.reboot) {
-		// On older J36 loaders normal reboot requires a verified FINISH.
-		// Reuse this small transaction even if the image was already current.
+	if u.publish && p.options.verifyWrite() {
 		if err := u.writeList(ctx, u.slot.encode(p.manifest), true, program); err != nil {
 			return fmt.Errorf("image verified, final hash list transaction: %w", err)
 		}
 		fmt.Fprintln(out, "Saved Diamond hash list.")
+	} else if u.Bytes == 0 && u.previous != nil && p.options.board == "j36-ultra" && p.options.reboot {
+		// Older J36 loaders require a FINISH transaction to reboot. With no
+		// image ranges to write, re-send the existing list unchanged.
+		return u.writeList(ctx, u.slot.encode(*u.previous), true, program)
 	}
 	return nil
 }

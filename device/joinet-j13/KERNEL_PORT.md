@@ -122,17 +122,18 @@ Use `--yes` to accept the displayed replacement without prompting.
 ```
 
 The installer checks the USB transport, recovery build, partition sizes,
-stock backups, board settings and free space. It stages a temporary file
-on the destination filesystem, verifies its SHA-256, renames it, unmounts,
-then verifies the result from a read-only mount. Leave USB connected until
-the command completes. Never write an image directly over an `act*` device.
+stock backups, board settings and free space. By default it checks the size
+of the temporary upload before renaming the file and unmounting the volume.
+With `--verify` it checks SHA-256 before the rename and again after a read-only
+remount. Leave USB connected until the command completes. Never write an
+image directly over an `act*` device.
 
 Two Diamond boot images may exceed the space on `actb`. When updating
-a recognized Diamond build, the installer can stage and verify the smaller
-stock boot first. Keep USB connected through **both** steps. Wait for
+a recognized Diamond build, the installer can stage the smaller stock boot
+first. Keep USB connected through **both** steps. With `--verify`, wait for
 `Verified actb/boot.img after remount` before rebooting.
 
-When all files verify, choose **Reboot system now** in recovery. To roll
+When all installations complete, choose **Reboot system now** in recovery. To roll
 back, return with **Volume Down**, run `adb root`, then restore the affected
 files. The apps file stays on the data partition.
 
@@ -213,9 +214,10 @@ The apps helper uses a read-only bind mount of the same filesystem
 or a separate read-only mount without journal replay when the private mount
 is unavailable. It checks ownership and permissions, rejects incomplete updates,
 and validates the ARM32 version tag and filesystem size before mounting the
-image read-only on loop0. The flash host checks the SHA-256 and verifies
-readback. Boot skips the full scan. Missing or incompatible apps leave the embedded
-dashboard available. Ordinary app session data remains in RAM.
+image read-only on loop0. The flash host checks the local SHA-256 and
+verifies the installed copy with `--verify`. Boot skips the full scan.
+Missing or incompatible apps leave the embedded dashboard available.
+Ordinary app session data remains in RAM.
 Check `/run/diagnostics/` for `modules.log`, `storage.log`, `apps.log`,
 `usb.log`, `wifi.log`, `powervr.log` and `drivers.json`.
 

@@ -262,7 +262,7 @@ def stage_package(feed, cache, staged, board, components, actions, source=None):
 def run_native(flash, board, stage, actions, apply, yes, device):
     commands = []
     for action in actions:
-        cmd = [str(flash), board, ACTIONS[action], "--package", str(stage),
+        cmd = [str(flash), board, ACTIONS[action], "--package", str(stage), "--verify",
                "--no-pre-read" if board == "j36-ultra" else "--device-digest"]
         if device:
             cmd += ["--device", device]

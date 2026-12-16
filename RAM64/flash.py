@@ -114,7 +114,7 @@ def j13(source, digest, write, restore, serial):
                   source.parent/"trial.img")
     print("Checked J13 stock backups and actb/boot.img",digest,flush=True)
     if write:
-        recovery.Recovery(serial).install("diamond",source,digest,restore=restore)
+        recovery.Recovery(serial).install("diamond",source,digest,restore=restore,verify=True)
 
 
 def install(board, write=False, restore=False, serial=None, smp=False):
@@ -139,7 +139,7 @@ def install(board, write=False, restore=False, serial=None, smp=False):
         if board == "joinet-j13":
             j13(source,sha(data),write,restore,serial)
         else:
-            cmd = [str(ROOT/"flash"),board,"diamond","--image",str(source)]
+            cmd = [str(ROOT/"flash"),board,"diamond","--image",str(source),"--verify"]
             subprocess.run(cmd+["--dry-run"],cwd=ROOT,check=True)
             if write:
                 action = "restore Diamond on " if restore else "replace boot with RAM64 on "

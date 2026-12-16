@@ -20,7 +20,7 @@ func TestBoardRebootDryRunNeverAccessesDevice(t *testing.T) {
 		for _, action := range []string{"diamond", "apps"} {
 			t.Run(board+"/"+action, func(t *testing.T) {
 				f := newBoardFixture(t, board)
-				o, err := parseBoardOptions([]string{board, action, "--yes", "--reboot", "--dry-run"})
+				o, err := parseBoardOptions([]string{board, action, "--yes", "--reboot", "--verify", "--dry-run"})
 				if err != nil || !o.reboot {
 					t.Fatal(o, err)
 				}
@@ -30,7 +30,7 @@ func TestBoardRebootDryRunNeverAccessesDevice(t *testing.T) {
 				if err := executeBoardCommand(context.Background(), f.root, o, boardNoPromptReader{t}, &out, boardServices{}); err != nil {
 					t.Fatal(err)
 				}
-				if !strings.Contains(out.String(), "enabled after successful readback") || !strings.Contains(out.String(), "No device was opened") {
+				if !strings.Contains(out.String(), "enabled after successful verification") || !strings.Contains(out.String(), "No device was opened") {
 					t.Fatal(out.String())
 				}
 			})
@@ -46,7 +46,7 @@ func TestBoardMTKRebootIntentRetainsAutomaticResetProtection(t *testing.T) {
 	called := false
 	svc := boardServices{writeMTK: func(cfg config, image string, _ os.FileInfo) error {
 		called = true
-		if !cfg.mtkRebootAfterVerify || !cfg.mtkFeedNoReset || !cfg.mtkFeedResume || !cfg.mtkNoWriteRetry || cfg.mtkFeedReboot || cfg.mtkFeedExtraFlags != 0 || cfg.mtkBoardContext != ctx || cfg.mtkSessionConnect == nil {
+		if !cfg.mtkBoardReboot || !cfg.mtkFeedNoReset || !cfg.mtkFeedResume || !cfg.mtkNoWriteRetry || cfg.mtkFeedReboot || cfg.mtkFeedExtraFlags != 0 || cfg.mtkBoardContext != ctx || cfg.mtkSessionConnect == nil {
 			t.Fatalf("incorrect explicit-reboot policy: %+v", cfg)
 		}
 		if strings.HasPrefix(image, f.dir) {
@@ -96,12 +96,36 @@ func (s *boardRebootSession) Reset(ctx context.Context) error {
 	return s.resetError
 }
 
+func TestBoardQualcommDefaultRebootsWithoutImageReadback(t *testing.T) {
+	for _, action := range []string{"diamond", "apps"} {
+		f := newBoardFixture(t, "alcatel-pixi7")
+		o := f.options(action)
+		o.reboot = true
+		p, err := prepareBoardFlash(f.root, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := &boardRebootSession{boardFakeSession: &boardFakeSession{fixture: f, readbackError: true}}
+		if err := verifyAndWriteBoardQualcomm(context.Background(), p, session, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		want := "primary,backup,write,reset"
+		if action == "apps" {
+			want = "primary,backup,hashlist,write,reset"
+		}
+		if got := strings.Join(session.events, ","); got != want {
+			t.Fatal(got)
+		}
+	}
+}
+
 func TestBoardQualcommRebootRequiresSuccessfulReadback(t *testing.T) {
 	for _, action := range []string{"diamond", "apps"} {
 		for _, mode := range []string{"default", "success", "write-error", "read-error", "mismatch", "gpt-mismatch", "canceled", "reset-error"} {
 			t.Run(action+"/"+mode, func(t *testing.T) {
 				f := newBoardFixture(t, "alcatel-pixi7")
 				o := f.options(action)
+				o.verify = true
 				o.reboot = mode != "default"
 				p, err := prepareBoardFlash(f.root, o)
 				if err != nil {
@@ -146,7 +170,7 @@ func TestBoardQualcommRebootRequiresSuccessfulReadback(t *testing.T) {
 				}
 				if mode == "reset-error" {
 					var rebootErr *boardRebootUnconfirmedError
-					if !errors.As(err, &rebootErr) || !strings.Contains(err.Error(), "image readback verified") {
+					if !errors.As(err, &rebootErr) || !strings.Contains(err.Error(), "image verified") {
 						t.Fatal(err)
 					}
 				}
@@ -272,7 +296,7 @@ func TestBoardMTKRebootFollowsFinalReadbackAndNeverReplays(t *testing.T) {
 				}
 				return &mtkSerialClient{port: port, feedNoReset: true}, mtkFeedHello{BlockSize: 512, MaxChunk: chunk}, func() {}, nil
 			}
-			cfg := config{mtkFeedNoReset: true, mtkNoWriteRetry: true, mtkFeedResume: true, mtkRebootAfterVerify: mode != "default" && mode != "manifest", mtkBoardSkipPreRead: mode == "manifest", mtkBoardContext: ctx}
+			cfg := config{mtkFeedNoReset: true, mtkNoWriteRetry: true, mtkFeedResume: true, mtkBoardReboot: mode != "default" && mode != "manifest", mtkBoardSkipPreRead: mode == "manifest", mtkBoardContext: ctx}
 			err := feedPayloadMTKSerialSegmented(cfg, mtkFeedPayloadImage{}, path, length, j36UltraScatterBootImageOffset, length, 8, chunk, 0, limit, connect)
 			wantReboot := mode == "success" || mode == "matching" || mode == "lost-ack"
 			if (port.reboots == 1) != wantReboot || port.finalFinishes != port.reboots || connections != 1 || !port.closed {

@@ -237,7 +237,7 @@ class Recovery:
             package.apps_pin(ramdisk)
             return local.stat().st_size
 
-    def replace(self, point, component, source, digest, expected):
+    def replace(self, point, component, source, digest, expected, *, verify):
         dest = self.validate_path(point, component)
         if component != "apps" and self.installed_sha(dest) != expected:
             raise ValueError("installed firmware changed during the update")
@@ -247,7 +247,7 @@ class Recovery:
         if component == "apps":
             self.shell(f"test -d {point}/diamond || busybox mkdir -m 700 {point}/diamond")
         # Keep the old file until a complete upload on the same filesystem
-        # has been flushed and verified. The boot ROM consumes the filename.
+        # has been flushed. The boot ROM consumes the filename.
         staging = dest + ".new-" + secrets.token_hex(6)
         self.shell(f"test ! -e {staging} && test ! -L {staging}")
         renamed = False
@@ -256,14 +256,17 @@ class Recovery:
             if component == "apps":
                 self.shell(f"busybox chmod 600 {staging}")
             self.shell("busybox sync", timeout=180)
-            self.matches(staging, digest)
+            if verify:
+                self.matches(staging, digest)
+            elif self.shell(f"busybox stat -c %s {staging}") != str(size):
+                raise ValueError("incomplete recovery upload. Existing file preserved")
             self.shell(f"busybox mv -f {staging} {dest} && busybox sync", timeout=180)
             renamed = True
         finally:
             if not renamed:
                 self.shell(f"busybox rm -f {staging}")
 
-    def install(self, component, source, digest, *, backup_dir=STOCK, restore=False, yes=False):
+    def install(self, component, source, digest, *, backup_dir=STOCK, restore=False, yes=False, verify=False):
         check_backups(backup_dir)
         vol, name = TARGETS[component]
         info = self.inspect(apps=component == "apps")
@@ -284,7 +287,7 @@ class Recovery:
                 raise ValueError("missing boot file. Restore it with diamond --stock first")
             previous_size = self.check_previous_boot(current)
             # Two large Diamond ramdisks may not fit together on the 48 MiB FAT.
-            # Reinstall a verified stock file first so every step uses rename.
+            # Reinstall the stock backup first so every step uses rename.
             if available < required:
                 filename, stock_sha = ORIGINALS["diamond"]
                 stock = backup_dir / filename
@@ -293,22 +296,25 @@ class Recovery:
                 available += previous_size - stock.stat().st_size
                 steps.append((stock, stock_sha))
         if available < required:
-            raise ValueError(f"not enough room to stage a verified replacement on {vol}. "
+            raise ValueError(f"not enough room to stage a replacement on {vol}. "
                              f"Need {required} bytes including the {RESERVE}-byte reserve, "
                              f"have {available} bytes after staging. Existing file preserved.")
         if steps:
-            print("Limited boot space. Installing and verifying the smaller stock boot first.")
+            print("Limited boot space. Installing the smaller stock boot first.")
         steps.append((source, digest))
         print(f"Stock recovery verified. Replacing only {vol}/{name}. Keep USB connected.")
         if not yes and input("Proceed with this file update? [y/N] ").strip().lower() not in ("y", "yes"):
             raise ValueError("cancelled before writing")
         for path, expected in steps:
             with self.mount(vol, writable=True) as point:
-                self.replace(point, component, path, expected, current)
-            with self.mount(vol) as point:
-                self.matches(self.validate_path(point, component), expected)
+                self.replace(point, component, path, expected, current, verify=verify)
+            if verify:
+                with self.mount(vol) as point:
+                    self.matches(self.validate_path(point, component), expected)
             self.unmounted()
             current = expected
             if current != digest:
-                print("Stock boot verified. Staging the new Diamond boot.", flush=True)
-        print(f"Verified {vol}/{name} after remount. The tablet remains in stock recovery.")
+                print("Stock boot installed. Staging the new Diamond boot.", flush=True)
+        result = (f"Verified {vol}/{name} after remount." if verify else
+                  f"Installed {vol}/{name}. Post-write verification skipped.")
+        print(f"{result} The tablet remains in stock recovery.")
