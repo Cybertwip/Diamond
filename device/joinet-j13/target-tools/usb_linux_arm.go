@@ -189,6 +189,9 @@ func watchUSB() error {
 	for {
 		now := time.Now()
 		s.tick(now)
+		if _, err := os.Stat(usbRun + "shutdown"); os.IsNotExist(err) {
+			library.profileTick()
+		}
 		if s.mode == "hid" {
 			// The dashboard publishes a fresh atomic sample every 16 ms.
 			// The transport must release buttons if the dashboard stops.

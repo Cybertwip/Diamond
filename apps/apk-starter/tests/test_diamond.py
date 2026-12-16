@@ -1,7 +1,9 @@
+import os
 from pathlib import Path
+from types import SimpleNamespace
 import pytest
 
-from apk_starter import dexopt, diamond
+from apk_starter import dexopt, diamond, diamond_mount
 from apk_starter.errors import StarterError
 from apk_starter.paths import Paths
 
@@ -44,6 +46,52 @@ def test_card_mount_requires_real_writable_private_mmc():
                 good.replace("/tmp/diamond-android", "/tmp"), good + "\n" + good):
         with pytest.raises(StarterError):
             diamond.check_mount(card, bad)
+
+
+def test_card_mount_requires_root_attestation_for_fuse2fs(tmp_path, monkeypatch):
+    marker = tmp_path / "profiles"
+    monkeypatch.setattr(diamond_mount, "MARKER", marker)
+    card = diamond.CARD
+    good = (f"41 32 0:19 /.diamond-android {card} rw,nosuid,nodev,noatime - fuse.ext4 "
+            "/dev/block/mmcblk1 rw,user_id=0,group_id=0,default_permissions,allow_other")
+
+    def rejected(line=good):
+        with pytest.raises(StarterError):
+            diamond.check_mount(card, line)
+
+    rejected()
+    marker.write_text("0:19\n")
+    marker.chmod(0o644)
+    fstat = os.fstat
+    uid = 65534
+    # Check the actual open/read/permissions while simulating root ownership
+    # on developer machines and unprivileged CI workers.
+    monkeypatch.setattr(diamond_mount.os, "fstat",
+                        lambda fd: SimpleNamespace(st_mode=fstat(fd).st_mode, st_uid=uid))
+    rejected()
+    uid = 0
+    diamond.check_mount(card, good)
+    diamond.check_mount(card, good.replace("/dev/block/", "/dev/"))
+    for option in diamond_mount.FUSE2FS_OPTIONS:
+        rejected(good.replace("," + option, ""))
+    for old, new in (("0:19", "0:1"), ("rw,nosuid", "ro,nosuid"), ("nodev", "dev"),
+                     ("nosuid", "suid"), ("mmcblk1 rw", "mmcblk1 ro"), ("android ", "box86 "),
+                     ("fuse.ext4", "fuse"), ("fuse.ext4", "fuse.fuse2fs"),
+                     ("mmcblk1", "loop0"), ("mmcblk1", "mmcblk1p1")):
+        rejected(good.replace(old, new))
+    for value in ("0:190\n", "0:19", "0:19\n0:21\n"):
+        marker.write_text(value)
+        rejected()
+    marker.write_text("0:19\n")
+    marker.chmod(0o664)
+    rejected()
+    marker.chmod(0o644)
+    target = marker.rename(tmp_path / "other")
+    marker.symlink_to(target)
+    rejected()
+    marker.unlink()
+    marker.mkdir()
+    rejected()
 
 
 def test_card_private_dir_rejects_symlinks_and_public_modes(tmp_path):

@@ -10,6 +10,11 @@ import subprocess
 import sys
 import threading
 
+# APK Starter and the compatibility engines ship in the same read-only
+# prefix. Never import launcher modules from an SD app directory.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"))
+from apk_starter.diamond_mount import private_mount
+
 CARD = Path("/tmp/diamond-box86")
 WINDOWS_CARD = Path("/tmp/diamond-windows")
 WINDOWS_FOLDERS = (Path("/tmp/SD/windows"), Path("/tmp/DIAMOND/windows"))
@@ -21,21 +26,9 @@ EMULATOR = "/usr/bin/" + NAME.lower()
 
 
 def check_mount(card, mountinfo):
-    rows = []
-    for line in mountinfo.splitlines():
-        left, sep, right = line.partition(" - ")
-        fields, fs = left.split(), right.split()
-        if sep and len(fields) >= 6 and len(fs) >= 3 and fields[4] == str(card):
-            rows.append((fields, fs))
-    if len(rows) != 1:
-        raise RuntimeError("Insert a writable ext4 SD card; no internal-storage fallback.")
-    fields, fs = rows[0]
     profile = "/.diamond-windows" if card == WINDOWS_CARD else "/.diamond-box86"
-    if (fields[3] != profile or fs[0] != "ext4"
-            or not fs[1].startswith("/dev/mmcblk")
-            or not {"rw", "nodev", "nosuid"} <= set(fields[5].split(","))
-            or "rw" not in fs[2].split(",")):
-        raise RuntimeError(f"{NAME} requires its private writable SD environment.")
+    if not private_mount(card, profile, mountinfo):
+        raise RuntimeError(f"{NAME} requires its private writable ext4 SD environment.")
 
 
 def private_dir(path):
@@ -201,9 +194,6 @@ def main():
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, GLib, Gtk
 
-    # APK Starter and the two compatibility engines ship in the same
-    # read-only prefix. Do not import code from a user program directory.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"))
     from apk_starter.diamond_tiles import Collection, Tile
 
     app = Gtk.Application(application_id="org.diamond." + NAME,

@@ -339,6 +339,29 @@ static void bind_xbox_profile(void) {
     close(dir);
 }
 
+/* Only the local, managed FAT volume is an inbox. Never bind the whole
+ * share, private profiles or a folder from a debug launch. A missing inbox
+ * must not prevent the user opening an already installed application. */
+static int bind_app_inbox(bool windows) {
+    if (access("/storage-local",F_OK) || !access("/storage-exported",F_OK) ||
+        !access("/storage-cancel",F_OK)) return 0;
+    int root = open("/share",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (root < 0) return 0;
+    struct stat st;
+    struct statfs fs;
+    int result = 0;
+    if (!fstat(root,&st) && major(st.st_dev)==7 && !fstatfs(root,&fs) && fs.f_type==MSDOS_SUPER_MAGIC) {
+        const char *target = windows ? ROOT "/tmp/DIAMOND/windows" : ROOT "/tmp/DIAMOND/android";
+        if (mkdir(ROOT "/tmp/DIAMOND",0755)) result = -1;
+        else if (diamond_bind_directory(root,windows?"windows":"android",target,false,false) && windows) {
+            /* Wine maps executable PE/DLL sections from this read-only bind. */
+            result = mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL);
+        }
+    }
+    close(root);
+    return result;
+}
+
 static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool camera, bool neogeo, bool debug_app, int library_fd, int windows_fd, int *media_fd, const char *media_path, const char *selected_path, bool stream, int apk_fd, const char *guest_source) {
     if (unshare(CLONE_NEWNS|CLONE_NEWIPC)<0 ||
         mount(NULL,"/",NULL,MS_REC | (browser ? MS_SLAVE : MS_PRIVATE),NULL)<0) return -1;
@@ -352,7 +375,8 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         if (umount2("/share", MNT_DETACH)<0 && errno!=EINVAL && errno!=ENOENT) return -1;
     }
     if (mount("tmpfs",ROOT "/tmp","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=128m")<0) return -1;
-    if (windows_fd >= 0 && wine32_prepare_runtime() < 0) {
+    bool windows = box86 && !access(ROOT "/usr/bin/diamond-windows",X_OK);
+    if ((windows_fd >= 0 || windows) && wine32_prepare_runtime() < 0) {
         int error = errno;
         fprintf(stderr, "Cannot mount trusted Windows runtime read-only: %s\n", strerror(error));
         errno = error;
@@ -433,9 +457,17 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         diamond_bind_sd_environment(ROOT DIAMOND_WIN_HOME, ROOT "/tmp/diamond-sd-mount", 65534, ".diamond-windows")) {
         fprintf(stderr,"Windows apps require a writable ext4 SD card: %s\n",strerror(errno)); return -1;
     }
-    if (box86 && diamond_bind_box86_sd(ROOT "/tmp/diamond-box86",ROOT "/tmp/diamond-sd-mount",65534)) {
-        fprintf(stderr,"Box86 requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
+    if (box86) {
+        const struct diamond_sd_profile profiles[] = {
+            {ROOT "/tmp/diamond-box86", ".diamond-box86"},
+            {ROOT DIAMOND_WIN_HOME, ".diamond-windows"},
+        };
+        if (diamond_bind_sd_profiles(ROOT "/tmp/diamond-sd-mount",65534,profiles,windows ? 2 : 1,NULL)) {
+            fprintf(stderr,"Windows and Linux apps require a writable ext4 SD card: %s\n",strerror(errno));
+            return -1;
+        }
     }
+    if (((android && apk_fd < 0) || windows) && bind_app_inbox(windows)) return -1;
     if (xbox) {
         bind_xbox_profile();
         if (mkdir(ROOT "/tmp/xbox-credentials",0700)<0) return -1;

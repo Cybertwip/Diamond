@@ -126,9 +126,9 @@ elif [ -x /sbin/diamond-app ]; then
     echo failed > /run/diamond-apps-state
 fi
 if [ -f /etc/j13-usb-modules ]; then
-    # Inherit private settings, then isolate the SD mount so app namespaces
-    # cannot retain it when PC Mode changes or the card is ejected.
-    /bin/busybox unshare -m /sbin/diamond-target watch-usb > /run/diagnostics/usb.log 2>&1 &
+    # Linux 3.4 cannot join a sibling mount namespace. The supervisor
+    # takes its private namespace only after the SD service grants a lease.
+    /sbin/diamond-target watch-usb > /run/diagnostics/usb.log 2>&1 &
 fi
 /sbin/diamond-target watch-radio &
 if [ -x /opt/diamond/bin/wpa_supplicant ]; then

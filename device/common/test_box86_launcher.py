@@ -1,16 +1,34 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 import importlib.util
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("box86_launcher", Path(__file__).with_name("box86-launcher.py"))
 launcher = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(launcher)
+with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "apps/apk-starter/src"), *sys.path]):
+    spec.loader.exec_module(launcher)
 
 
 class Box86Environment(unittest.TestCase):
+    @patch("apk_starter.diamond_mount.approved_device")
+    def test_only_approved_fuse_mount_can_back_each_profile(self, approved):
+        for card, profile in ((launcher.CARD, "box86"), (launcher.WINDOWS_CARD, "windows")):
+            line = (f"23 10 0:14 /.diamond-{profile} {card} rw,nodev,nosuid - fuse.ext4 "
+                    "/dev/mmcblk1 rw,user_id=0,group_id=0,default_permissions,allow_other")
+            approved.return_value = False
+            with self.assertRaises(RuntimeError):
+                launcher.check_mount(card, line)
+            approved.return_value = True
+            launcher.check_mount(card, line)
+            approved.assert_called_with("0:14")
+            for bad in (line.replace("rw,nodev", "ro,nodev"), line.replace("nodev,", ""),
+                        line.replace(f"/.diamond-{profile}", "/.diamond-android")):
+                with self.assertRaises(RuntimeError):
+                    launcher.check_mount(card, bad)
+
     def test_mount_requires_dedicated_writable_profile(self):
         card = launcher.CARD
         valid = f"23 10 179:1 /.diamond-box86 {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"

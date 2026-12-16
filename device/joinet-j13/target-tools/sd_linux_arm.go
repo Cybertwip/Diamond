@@ -21,6 +21,8 @@ type sdLibrary struct {
 	physical, image  sdCard
 	done             chan struct{}
 	writing          bool
+	exported         bool
+	profiles         bool
 	retry            time.Time
 }
 
@@ -67,6 +69,10 @@ func (l *sdLibrary) start(card sdCard, write bool) (sdCard, error) {
 	opts := "nodev,nosuid,noexec,noatime"
 	if !write {
 		opts += ",ro,norecovery"
+	} else {
+		// The non-root Android and Windows processes get only their own
+		// private binds. Enforce the ext4 UID and mode on every access.
+		opts += ",allow_other,default_permissions"
 	}
 	// Use a single FUSE worker. The multithreaded shutdown path depends
 	// on libgcc's pthread cancellation runtime, absent from the ramdisk.
@@ -107,6 +113,7 @@ func (l *sdLibrary) start(card sdCard, write bool) (sdCard, error) {
 
 func (l *sdLibrary) unavailable(err error) {
 	l.image = sdCard{}
+	os.Remove(l.run + "profiles")
 	os.Remove(l.run + "browsing")
 	os.Remove(l.run + "image")
 	if err == nil {
@@ -163,7 +170,7 @@ func (l *sdLibrary) probe() sdCard {
 	return l.image
 }
 
-func (l *sdLibrary) share(image sdCard, write bool) error {
+func (l *sdLibrary) writable(image sdCard, write bool) error {
 	if write && (l.writing || image.path == "" || image != l.probe()) {
 		return errors.New("SD card changed")
 	}
@@ -194,4 +201,97 @@ func (l *sdLibrary) share(image sdCard, write bool) error {
 	l.retry = time.Time{}
 	l.probe()
 	return nil
+}
+
+// The supervisor holds an exclusive lock from before unshare through
+// teardown. A crashed supervisor drops its lease without leaving a request.
+func (l *sdLibrary) requested() bool {
+	f, err := os.OpenFile(l.run+"lease", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Sys().(*syscall.Stat_t).Uid != 0 || st.Mode().Perm()&0022 != 0 {
+		return false
+	}
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) == syscall.EWOULDBLOCK
+}
+
+// When the SD is already open for PC Mode, sharing the private profiles
+// must not detach the public LUN. The computer owns the FAT image alone.
+func (l *sdLibrary) share(image sdCard, on bool) error {
+	if on {
+		if image.path == "" || image != l.probe() || l.exported {
+			return errors.New("SD card changed")
+		}
+		if !l.writing {
+			if err := l.writable(image, true); err != nil {
+				return err
+			}
+		}
+		l.exported = true
+		publishRadio(l.run+"status", "PC transfers enabled\n")
+		return nil
+	}
+	if l.profiles && l.requested() && l.image == l.probe() {
+		if l.exported {
+			syscall.Sync()
+		}
+		l.exported = false
+		publishRadio(l.run+"status", "public FAT32 ready\n")
+		return nil
+	}
+	os.Remove(l.run + "profiles")
+	l.profiles = false
+	if err := l.writable(sdCard{}, false); err != nil {
+		return err
+	}
+	l.exported = false
+	return nil
+}
+
+// Only the board's unique external SD slot and a checked, clean ext4
+// image can reach this point. Publish the live FUSE device number so
+// the app supervisor can pin the same mount before binding its profiles.
+func (l *sdLibrary) profileTick() {
+	request := l.requested()
+	if l.profiles {
+		if request && l.probe().path != "" {
+			return
+		}
+		os.Remove(l.run + "profiles")
+		if !l.exported {
+			if err := l.writable(sdCard{}, false); err != nil {
+				return
+			}
+		}
+		l.profiles = false
+		return
+	}
+	if !request {
+		return
+	}
+	image := l.probe()
+	if image.path == "" {
+		return
+	}
+	if !l.writing {
+		if err := l.writable(image, true); err != nil {
+			return
+		}
+	}
+	l.profiles = true
+	if !l.exported {
+		publishRadio(l.run+"status", "public FAT32 ready\n")
+	}
+	var st syscall.Stat_t
+	if syscall.Stat(l.root, &st) != nil || !l.mounted() || l.probe() != image {
+		return
+	}
+	major := (st.Dev >> 8) & 0xfff
+	minor := st.Dev&255 | (st.Dev>>12)&0xfff00
+	if err := publishRadio(l.run+"profiles", fmt.Sprintf("%d:%d\n", major, minor)); err == nil {
+		os.Chmod(l.run+"profiles", 0644)
+	}
 }

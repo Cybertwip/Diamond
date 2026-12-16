@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import apksig, aurora
 from .apkinfo import read_apk_info
+from .diamond_mount import private_mount
 from .errors import StarterError
 from .paths import Paths
 
@@ -57,23 +58,8 @@ def fetch_seed(destination: Path):
 
 
 def check_mount(card: Path, mountinfo: str) -> None:
-    # mountinfo paths are octal-escaped; CARD deliberately contains no spaces.
-    # A bind mounted subdirectory still reports the original block device.
-    matches = []
-    for line in mountinfo.splitlines():
-        before, sep, after = line.partition(" - ")
-        fields, fs = before.split(), after.split()
-        if sep and len(fields) >= 6 and len(fs) >= 3 and fields[4] == str(card):
-            matches.append((fields, fs))
-    if len(matches) != 1:
-        raise StarterError("Insert an SD card and select its Android environment.")
-    fields, fs = matches[0]
-    if (fields[3] != "/.diamond-android" or fs[0] != "ext4" or not fs[1].startswith("/dev/mmcblk")
-            or not {"rw", "nodev", "nosuid"} <= set(fields[5].split(","))
-            or "rw" not in fs[2].split(",")):
-        raise StarterError("Android environment requires a private writable ext4 SD mount")
-    # The privileged supervisor must separately authenticate that this is
-    # removable SD storage, not an eMMC partition. This check is defense in depth.
+    if not private_mount(card, "/.diamond-android", mountinfo):
+        raise StarterError("Android requires a private writable ext4 SD mount.")
 
 
 def private_dir(path: Path) -> None:
