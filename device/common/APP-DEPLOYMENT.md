@@ -77,7 +77,14 @@ uses `prefix64` alongside it to keep the two Wine architectures separate.
 The public `windows/` folder contains files supplied by the user.
 
 The dashboard initializes Wine before launching the first program and
-checks for a C drive and registry. If there is one working legacy prefix
+checks for a C drive, registry and Windows desktop components. When the
+registry exists but Explorer, the X11 driver or User32 is missing or
+empty, the launcher runs the packaged `wineboot.exe -u` in the same
+SD prefix and rechecks those files before starting the program. If the update
+succeeds but leaves any of those files missing or empty, the launcher installs
+the matching module from the read-only Wine runtime in that directory. This
+step preserves nonempty files and refuses links.
+If there is one working legacy prefix
 for that architecture, the dashboard can reuse it in place. Existing
 installed apps still use the prefix that contains them. The launcher
 does not merge registries, move saves or delete old profiles.

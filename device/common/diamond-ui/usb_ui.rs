@@ -12,6 +12,38 @@ const STATE:&str="/run/diamond-usb-mode-state";
 const ATTACH:&str="/run/diamond-usb-attachment";
 const DEBUG_AVAILABLE:&str="/run/diamond-usb-debug-available";
 const ERROR:&str="/run/diamond-usb-mode-error";
+const IDLE:&str="/run/diamond-usb-idle";
+
+// Called on the background status reader. Keep this separate from the
+// user's mode request so an idle observation can never overwrite a tap.
+// Configfs reports "charge" while probing without an attachment token.
+fn idle_probe(mode:&str, token:&str, link:&str)->Option<String> {
+    if mode=="standard" && !token.is_empty() && link.eq_ignore_ascii_case("disconnected") {
+        Some(token.to_owned())
+    } else if mode=="charge" && token.is_empty() && link=="not attached" {
+        Some("unattached".into())
+    } else { None }
+}
+
+#[derive(Default)]
+pub(super) struct Discovery {
+    charger: diamond_j36::usb::IdleCharger,
+    probe: Option<String>,
+}
+impl Discovery {
+    pub fn observe(&mut self, now:Instant, powered:bool, link:&str) {
+        let mode=bounded_text(STATE,32).unwrap_or_default();
+        let token=bounded_text(ATTACH,128).unwrap_or_default();
+        let probe=idle_probe(&mode,&token,link);
+        if self.probe!=probe {
+            self.charger=Default::default();
+            self.probe=probe;
+        }
+        if self.charger.poll(now,powered,self.probe.is_some()) {
+            if let Some(token)=&self.probe { let _=atomic(IDLE,token.as_bytes()); }
+        }
+    }
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Hit{Mode(usize),Close,Standard}
 pub struct Change{pub changed:bool,pub notice:Option<String>}
@@ -283,6 +315,17 @@ impl UsbUi {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn only_idle_discovery_can_yield_to_charging() {
+        assert_eq!(idle_probe("standard","123","DISCONNECTED").as_deref(),Some("123"));
+        assert_eq!(idle_probe("charge","","not attached").as_deref(),Some("unattached"));
+        for link in ["CONNECTED","CONFIGURED","SUSPENDED","addressed","powered","Unavailable",""] {
+            assert_eq!(idle_probe("standard","123",link),None);
+        }
+        for mode in ["charge","pc","debug","hid","gip","vault","error"] {
+            assert_eq!(idle_probe(mode,"123","DISCONNECTED"),None);
+        }
+    }
     #[cfg(feature="joinet-j13")]
     #[test]
     fn vault_reports_a_missing_supervisor_and_driver_errors() {

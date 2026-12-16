@@ -66,6 +66,14 @@ pub fn bounds(w: i32, h: i32, i: usize, position: f32, count: usize) -> (i32, i3
 struct Vertex { position: Point, normal: Point, color: u32 }
 
 struct Face { indices: [usize;4], material: u32 }
+struct Projected {
+    xy: (f32, f32),
+    z: f32,
+    normal_z: f32,
+    diffuse: f32,
+    highlight: f32,
+    packed: std::cell::OnceCell<(u32, super::PackedVertex)>,
+}
 type MeshCache = std::cell::RefCell<Option<([u32; 6], Vec<u8>)>>;
 pub struct Model { cached: MeshCache, mesh: HomeMesh, gloss: f32, alice: Option<alice_mesh::Relief>, vertices: Vec<Vertex>, faces: Vec<Face> }
 
@@ -193,6 +201,10 @@ impl Model {
     }
 
     fn draw_uncached(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32) {
+        self.draw_mesh(screen,cx,cy,size,angle,true);
+    }
+
+    fn draw_mesh(&self, screen: &mut Screen, cx:f32, cy:f32, size:f32, angle:f32, reuse_vertices: bool) {
         if let Some(alice)=&self.alice {alice.draw(screen,cx,cy,size,angle);return;}
         let xbox = matches!(self.mesh, HomeMesh::Xbox);
         let neogeo = matches!(self.mesh, HomeMesh::NeoGeo);
@@ -220,18 +232,39 @@ impl Model {
             let diffuse=(-0.42*n[0]-0.48*n[1]+0.76*n[2]).max(0.);
             let highlight=(-0.23*n[0]-0.28*n[1]+0.932*n[2]).clamp(0.,1.).powi(18);
             let projection=if neogeo {size / 32.} else {size/(32.-z*0.15)};
-            ((cx+x*projection,cy+y*projection),z,n[2],shade(vertex.color,diffuse,highlight),diffuse,highlight)
+            Projected { xy:(cx+x*projection,cy+y*projection), z, normal_z:n[2], diffuse, highlight,
+                        packed:Default::default() }
         }).collect();
         // Sort-free depth test on the GPU and on framebuffer fallback.
         // Face-centre sorting was wrong where cup/gear surfaces intersected.
-        let mut depth=screen.gpu.is_none().then(||MeshDepth::bounded(points.iter().map(|p|p.0),screen.width,screen.height));
-        for face in self.faces.iter().filter(|face|face.indices.iter().any(|&i|points[i].2>0.)) {
-            let xy=face.indices.map(|i|points[i].0);
-            let z=face.indices.map(|i|points[i].1);
-            let lighting=face.indices.map(|i| {
-                if self.vertices[i].color==face.material { points[i].3 }
-                else { shade(face.material,points[i].4,points[i].5) }
-            });
+        let mut depth=screen.gpu.is_none().then(||MeshDepth::bounded(points.iter().map(|p|p.xy),screen.width,screen.height));
+        for face in self.faces.iter().filter(|face|face.indices.iter().any(|&i|points[i].normal_z>0.)) {
+            let corners=face.indices.map(|i|&points[i]);
+            let color=|p:&Projected| shade(face.material,p.diffuse,p.highlight);
+            // Adjacent faces share up to six copies of a projected vertex.
+            // Shade and encode only visible corners, once per material. A
+            // different material at a seam must keep its own lighting.
+            if let Some(gpu)=screen.gpu.as_mut().filter(|_|reuse_vertices) {
+                for tri in [[0,1,2],[2,3,0]] {
+                    let [a,b,c]=tri.map(|k|corners[k].xy);
+                    let area=(b.0-a.0)*(c.1-a.1)-(b.1-a.1)*(c.0-a.0);
+                    if !area.is_finite() || area.abs()<0.001 { continue; }
+                    for k in tri {
+                        let p=corners[k];
+                        let pack=||super::Gpu::pack_model_vertex(p.xy,p.z,color(p),screen.width,screen.height);
+                        let (material,bytes)=p.packed.get_or_init(||(face.material,pack()));
+                        if *material==face.material {
+                            gpu.vertices.extend_from_slice(bytes.as_flattened());
+                        } else {
+                            gpu.vertices.extend_from_slice(pack().as_flattened());
+                        }
+                    }
+                }
+                continue;
+            }
+            let xy=corners.map(|p|p.xy);
+            let z=corners.map(|p|p.z);
+            let lighting=corners.map(color);
             for tri in [[0,1,2],[2,3,0]] {
                 screen.shaded_model_triangle(tri.map(|k|xy[k]),tri.map(|k|z[k]),
                     tri.map(|k|lighting[k]),depth.as_mut());
@@ -307,6 +340,34 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn shared_corners_preserve_exact_triangle_bytes_at_material_seams() {
+        use super::super::{Gpu, shared_dashboard::HOME_MESHES};
+        use std::{fs::File, sync::mpsc, time::Instant};
+        let (frames, _incoming) = mpsc::sync_channel(1);
+        let (_done, results) = mpsc::sync_channel(1);
+        let gpu = Gpu { child:None, frames, results, in_flight:false, vertices:Vec::new(),
+            #[cfg(feature="touch-dashboard")] app_pixels:None,
+            #[cfg(feature="touch-dashboard")] pending_touch:None,
+            #[cfg(feature="touch-dashboard")] app_texture:Vec::new() };
+        let mut screen = Screen { file:File::open("/dev/null").unwrap(), mapped:None,
+            width:1024, height:600, stride:4096, pixels:Vec::new(), gpu:Some(gpu), retiring:None,
+            #[cfg(feature="touch-dashboard")] gpu_scanout_unconfirmed:false,
+            gpu_failed:false, framebuffer_retry:Instant::now(), dashboard_ready:true, light:false };
+        for kind in HOME_MESHES {
+            let model = Model::for_home(kind);
+            for angle in [0., 0.28, 1.57, 3.7, 5.2] {
+                let mut draw = |reuse| {
+                    model.draw_mesh(&mut screen, 512., 281., 317., angle, reuse);
+                    std::mem::take(&mut screen.gpu.as_mut().unwrap().vertices)
+                };
+                let reference = draw(false);
+                assert!(!reference.is_empty(), "{kind:?}");
+                assert!(reference == draw(true), "{kind:?}, angle {angle}");
+            }
+        }
+    }
+
     #[test]
     fn intersecting_faces_choose_nearest_per_pixel_independent_of_submission_order() {
         use std::{fs::File,time::Instant};

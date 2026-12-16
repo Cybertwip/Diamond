@@ -292,6 +292,24 @@ echo "$2" >'{self.vault}/UDC'
         self.wait_for("diamond-usb-attachment", "2")
         self.assertEqual("standard", self.lines("diamond-usb-mode-state"))
 
+    def test_idle_observation_yields_discovery_until_unplug(self):
+        self.start("not attached")
+        self.wait_for("diamond-usb-mode-state", "charge")
+        self.wait_samples(10)
+        idle = self.run / "diamond-usb-idle"
+        idle.write_text("unattached")
+        self.wait_samples(4)
+        self.assertEqual((self.acm / "UDC").read_text().strip(), "")
+        self.power.write_text("0\n")
+        self.wait_for("diamond-usb-mode-state", "standard")
+        self.assertEqual((self.acm / "UDC").read_text().strip(), "fixture-udc")
+        self.link.write_text("configured\n")
+        self.power.write_text("1\n")
+        self.wait_samples(5)
+        idle.write_text("unattached")
+        self.wait_samples(4)
+        self.assertEqual((self.acm / "UDC").read_text().strip(), "fixture-udc")
+
     def test_wall_power_never_prompts_and_late_configuration_works(self):
         self.start(link=None)
         self.wait_for("diamond-usb-mode-state", "charge")

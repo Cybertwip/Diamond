@@ -143,6 +143,65 @@ func TestPCModeTransferAndDetach(t *testing.T) {
 	}
 }
 
+func TestIdleWallChargeIsScopedToOneAttachment(t *testing.T) {
+	dir := t.TempDir()
+	g := &gadget{root: dir + "/"}
+	for _, path := range []string{"enable", "idVendor", "idProduct", "iProduct", "functions", "state"} {
+		if err := os.WriteFile(g.root+path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	power := "1"
+	s := &usbSession{run: dir + "/usb-", g: g, usbPower: func() string { return power },
+		debug: func(on bool) error {
+			if on {
+				t.Fatal("started debug")
+			}
+			return nil
+		}}
+	now := time.Unix(1000, 0)
+	s.tick(now)
+	token := s.token
+	step := func(link, idle, mode string) {
+		t.Helper()
+		if err := g.write("state", link); err != nil {
+			t.Fatal(err)
+		}
+		if idle != "" {
+			s.publish("idle", idle)
+		}
+		now = now.Add(time.Second)
+		s.tick(now)
+		if s.mode != mode || (field(g.root+"enable") == "1") != (mode == "standard") {
+			t.Fatalf("link %q: wanted %s, got %s (%s)", link, mode, s.mode, field(s.run+"mode-error"))
+		}
+	}
+	step("DISCONNECTED", "stale", "standard")
+	power = "unavailable"
+	step("DISCONNECTED", token, "standard")
+	power = "1"
+	step("CONNECTED", token, "standard")
+	step("DISCONNECTED", token, "charge")
+	power = "0"
+	step("DISCONNECTED", "", "charge")
+	power = "1"
+	step("DISCONNECTED", "", "charge")
+	power = "0"
+	step("DISCONNECTED", "", "charge")
+	step("DISCONNECTED", "", "standard")
+	if token == s.token {
+		t.Fatal("reused an old attachment")
+	}
+	power = "1"
+	step("CONFIGURED", s.token, "standard")
+	step("SUSPENDED", s.token, "standard")
+	s.publish("mode-request", s.token+" charge")
+	step("DISCONNECTED", s.token, "charge")
+	power = "0"
+	step("DISCONNECTED", "", "charge")
+	step("DISCONNECTED", "", "charge")
+}
+
 func TestUSBSessionSoftwareSwitch(t *testing.T) {
 	dir := t.TempDir()
 	g := &gadget{root: dir + "/android0/"}

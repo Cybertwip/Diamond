@@ -23,6 +23,9 @@ type usbSession struct {
 	lost, deadline time.Time
 	nextCardCheck  time.Time
 	closeProfiles  func() error
+	usbPower       func() string
+	autoCharge     bool
+	unplugged      time.Time
 }
 
 func (s *usbSession) publish(name, value string) {
@@ -49,6 +52,7 @@ func (s *usbSession) selectMode(next string, now time.Time) error {
 		return err
 	}
 	s.mode, s.seen, s.retried = "", false, false
+	s.autoCharge, s.unplugged = false, time.Time{}
 	s.lost, s.deadline = time.Time{}, time.Time{}
 	if s.profile != "" {
 		if err := s.hid(s.profile, false); err != nil {
@@ -138,6 +142,10 @@ func (s *usbSession) request(now time.Time) bool {
 		return true
 	}
 	// Stop serial I/O and release the card before handing the UDC to HID.
+	if next == "charge" {
+		// A manual choice stays in effect across cable changes.
+		s.autoCharge = false
+	}
 	if s.mode != next {
 		s.publish("mode-error", "")
 		s.publish("switching", next)
@@ -148,6 +156,36 @@ func (s *usbSession) request(now time.Time) bool {
 		}
 	}
 	s.publish("mode-error", "")
+	return true
+}
+
+// The shared power policy owns the idle timer. Only this process owns
+// the gadget. Recheck the actual power input and data link at handoff.
+func (s *usbSession) idleCharge(now time.Time, idle string) bool {
+	if s.usbPower == nil {
+		return false
+	}
+	if s.mode == "charge" && s.autoCharge {
+		if s.usbPower() != "0" {
+			s.unplugged = time.Time{}
+		} else if s.unplugged.IsZero() {
+			s.unplugged = now
+		} else if now.Sub(s.unplugged) >= time.Second {
+			s.renew(now)
+			s.passive(now, "")
+			return true
+		}
+	}
+	if idle == "" || s.token != idle || s.mode != "standard" || s.g.lun != "" ||
+		s.profile != "" || s.seen || s.usbPower() != "1" || field(s.g.root+"enable") != "1" ||
+		field(s.g.root+"state") != "DISCONNECTED" {
+		return false
+	}
+	if err := s.selectMode("charge", now); err != nil {
+		s.fail(now, err)
+	} else {
+		s.autoCharge = true
+	}
 	return true
 }
 
@@ -255,7 +293,13 @@ func (s *usbSession) tick(now time.Time) {
 	}
 	// Honor a queued local choice before a disconnect timer can invalidate
 	// it. In particular a PC -> Charge -> Vault sequence needs no host ACK.
-	if s.request(now) || s.mode == "error" {
+	// Consume the observation even when a simultaneous user request wins.
+	var idle string
+	if _, err := os.Stat(s.run + "idle"); err == nil {
+		idle = field(s.run + "idle")
+		os.Remove(s.run + "idle")
+	}
+	if s.request(now) || s.mode == "error" || s.idleCharge(now, idle) {
 		return
 	}
 	if s.profile != "" {

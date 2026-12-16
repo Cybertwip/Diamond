@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 //! Touch front end for the existing root-only Diamond USB Debug application IPC.
-use super::{fit_text, text_width, App, Event, Gamepad, Keyboard, Page, Pointer, Rect, Screen, Touch, TITLE_HEIGHT};
+use super::{fit_text, text_width, App, Event, Gamepad, Keyboard, Page, Pointer, Rect, Screen, Touch, APP_TOP};
 use super::super::debug_bridge::Launches;
 use std::{
     fs::{self, DirBuilder},
@@ -146,7 +146,7 @@ impl DebugUsb {
             let Ok((n,peer))=socket.recv_from(&mut packet) else {break;};
             let Some(peer)=peer.as_pathname().filter(|p|check_peer(p)) else {continue;};
             let message=std::str::from_utf8(&packet[..n]).unwrap_or("");
-            let idle=!clear&&!app.usb.active()&&!app.alerts.modal()&&!app.app_menu&&app.session.is_none();
+            let idle=!clear&&!app.usb.active()&&!app.alerts.modal()&&app.session.is_none();
             let answer=if !enabled {Some(b"USB Debug is off".to_vec())}
             else if let Some(request)=message.strip_prefix("PAIR ") {
                 if !idle||self.prompt.is_some() {Some(b"Return to the idle dashboard to pair".to_vec())}
@@ -185,8 +185,9 @@ impl DebugUsb {
                 if !idle||self.prompt.is_some() {Some(b"Close the current application or system dialog first".to_vec())}
                 else if let Ok(token)=self.logs.begin(id) {
                     let out=self.logs.latest(id).expect("fresh launch log");
-                    match super::app_bridge::Session::spawn_debug(id,&args,w,h-TITLE_HEIGHT as usize,out.clone()) {
+                    match super::app_bridge::Session::spawn_debug(id,&args,w,h-APP_TOP as usize,out.clone()) {
                         Ok(session)=>{
+                            app.flow=Default::default();
                             app.session=Some(session);app.debug_run=Some(id.into());
                             app.app_return=app.page;
                             app.page=Page::Application("usb-debug");app.app_error=None;app.closing_to=None;app.app_path=None;

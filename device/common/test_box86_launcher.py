@@ -19,6 +19,10 @@ class Box86Environment(unittest.TestCase):
     @staticmethod
     def populate(prefix):
         (prefix / "drive_c").mkdir(exist_ok=True)
+        windows = prefix / "drive_c/windows"
+        (windows / "system32").mkdir(parents=True, exist_ok=True)
+        for name in ("explorer.exe", "system32/winex11.drv", "system32/user32.dll"):
+            (windows / name).write_bytes(b"MZ")
         for name in ("system.reg", "user.reg"):
             (prefix / name).write_text("WINE REGISTRY Version 2")
 
@@ -41,6 +45,89 @@ class Box86Environment(unittest.TestCase):
                         launcher.prepare_prefix(card, guest, None, lambda _: None)
                         self.assertEqual(guest["DIAMOND_DEBUG_APP_ID"], "wine")
                     boot.assert_called_once()
+
+    def test_incomplete_desktop_updates_the_same_prefix_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            card = Path(tmp).resolve()
+            home = card / "wine"
+            prefix = launcher.prefix_dir(home)
+            home.mkdir(mode=0o700)
+            prefix.mkdir(mode=0o700)
+            self.populate(prefix)
+            driver = prefix / "drive_c/windows/system32/winex11.drv"
+            driver.unlink()
+            save = prefix / "drive_c/demo.sav"
+            save.write_bytes(b"keep")
+            mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+            def update(command, **opts):
+                self.assertEqual(command, [launcher.WINDOWS_LAUNCHER, "--update-prefix", "wineboot.exe"])
+                self.assertEqual(opts["env"]["WINEPREFIX"], str(prefix))
+                self.assertTrue(str(opts["cwd"]).startswith("/usr/lib/"))
+                driver.write_bytes(b"MZ")
+                return launcher.subprocess.CompletedProcess(command, 0)
+            with patch.object(Path, "read_text", return_value=mount), patch.object(
+                    launcher.subprocess, "run", side_effect=update) as boot:
+                launcher.prepare_prefix(card, {}, None, lambda _: None)
+                launcher.prepare_prefix(card, {}, None, self.fail)
+                boot.assert_called_once()
+                self.assertEqual(save.read_bytes(), b"keep")
+                driver.write_bytes(b"")
+                boot.side_effect = None
+                boot.return_value.returncode = 0
+                modules = card / "modules"
+                modules.mkdir()
+                with patch.object(launcher, "wine_modules", return_value=modules), self.assertRaisesRegex(
+                        RuntimeError, "winex11.drv"):
+                    launcher.prepare_prefix(card, {}, None, lambda _: None)
+
+    def test_successful_wineboot_can_still_leave_desktop_files_incomplete(self):
+        for box64 in (False, True):
+            with tempfile.TemporaryDirectory() as tmp, patch.object(launcher, "BOX64", box64):
+                card = Path(tmp).resolve()
+                home = card / "wine"
+                prefix = launcher.prefix_dir(home)
+                home.mkdir(mode=0o700)
+                prefix.mkdir(mode=0o700)
+                self.populate(prefix)
+                windows = prefix / "drive_c/windows"
+                modules = card / "modules"
+                modules.mkdir()
+                for name in ("explorer.exe", "winex11.drv"):
+                    (modules / name).write_bytes(b"MZ" + name.encode())
+                (windows / "explorer.exe").unlink()
+                (windows / "system32/winex11.drv").write_bytes(b"")
+                (windows / "system32/user32.dll").write_bytes(b"keep")
+                mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+                with patch.object(Path, "read_text", return_value=mount), patch.object(
+                        launcher, "wine_modules", return_value=modules), patch.object(
+                        launcher.subprocess, "run") as boot:
+                    boot.return_value.returncode = 0
+                    launcher.prepare_prefix(card, {}, None, lambda _: None)
+                    launcher.prepare_prefix(card, {}, None, self.fail)
+                    boot.assert_called_once()
+                self.assertEqual((windows / "explorer.exe").read_bytes(), b"MZexplorer.exe")
+                self.assertEqual((windows / "system32/winex11.drv").read_bytes(), b"MZwinex11.drv")
+                self.assertEqual((windows / "system32/user32.dll").read_bytes(), b"keep")
+                self.assertEqual((prefix / "user.reg").read_bytes(), b"WINE REGISTRY Version 2")
+                self.assertFalse(list(windows.rglob(".diamond-*")))
+
+    def test_desktop_repair_refuses_links_and_cleans_up_failed_copies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp).resolve()
+            self.populate(prefix)
+            module = prefix / "explorer.exe"
+            module.write_bytes(b"MZtest")
+            dest = prefix / "drive_c/windows/explorer.exe"
+            dest.unlink()
+            dest.symlink_to(module)
+            with self.assertRaisesRegex(RuntimeError, "Unsafe"):
+                launcher.restore_desktop(prefix, prefix)
+            self.assertEqual(module.read_bytes(), b"MZtest")
+            dest.unlink()
+            with patch.object(launcher.os, "fsync", side_effect=OSError(errno.ENOSPC, "full")), self.assertRaises(OSError):
+                launcher.restore_desktop(prefix, prefix)
+            self.assertFalse(dest.exists())
+            self.assertFalse(list(prefix.rglob(".diamond-*")))
 
     def test_initial_registry_can_finish_after_wineboot(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.subprocess, "run") as boot:
@@ -323,6 +410,18 @@ class Box86Environment(unittest.TestCase):
                 self.assertTrue(watch.changed())
 
     def test_diagnostics_are_bounded_and_explain_only_known_errors(self):
+        for line, reason in [(b"err:x11drv:X11DRV_CreateWindow", "display"),
+                             (b"err:winediag:nodrv_CreateWindow The explorer process failed to start.", "desktop"),
+                             (b"err:winediag:nodrv_CreateWindow The graphics driver is missing.", "display-driver"),
+                             (b"err:x11drv: failed to open display", "x11"),
+                             (b"x11drv: Can't open display: :0\nnodrv_CreateWindow The explorer process failed to start.", "x11"),
+                             (b"err:x11drv: failed to set display mode", "display-mode"),
+                             (b"err:wgl: could not initialize GLX", "opengl"),
+                             (b"err:d3d: failed to create a Direct3D device", "graphics"),
+                             (b"err:d3d: STATUS_CONFLICTING_ADDRESSES", "address-space")]:
+            output = b"/private/name Error loading needed lib libXcomposite.so.1\n" + line
+            self.assertEqual(launcher.failure_reason(1, output), reason)
+            self.assertNotIn("/private", launcher.windows_failure(1, output))
         for line, text in ((b"WINE: c0000135", "library"), (b"SIGSEGV", "crashed"),
                            (b"wine client error:0: recvmsg: Connection reset by peer", "Wine server"),
                            (b"No space left on device", "full"), (b"Permission denied", "access"),

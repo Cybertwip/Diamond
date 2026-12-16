@@ -70,7 +70,8 @@ func launcherEvents(tail string) string {
 					continue
 				}
 				switch reason {
-				case "closed", "storage-full", "server", "access", "memory", "graphics", "format", "library", "crash", "signal", "exit":
+				case "closed", "storage-full", "server", "access", "memory", "address-space", "display",
+					"desktop", "x11", "display-driver", "display-mode", "opengl", "graphics", "format", "library", "crash", "signal", "exit":
 					windows = reason + " " + strconv.FormatInt(status, 10)
 				}
 			}

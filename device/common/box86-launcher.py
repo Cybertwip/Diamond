@@ -7,7 +7,9 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import secrets
 import select
+import shutil
 import stat
 import subprocess
 import sys
@@ -126,6 +128,91 @@ def prefix_ready(home):
         return False
 
 
+DESKTOP_FILES = ("explorer.exe", "system32/winex11.drv", "system32/user32.dll")
+
+
+def wine_modules():
+    arch = "x86_64" if BOX64 else "i386"
+    return Path(f"/usr/lib/{arch}-linux-gnu/wine/{arch}-windows")
+
+
+def desktop_ready(prefix):
+    # The registry can be committed before Wine finishes populating the
+    # desktop. Never replace an existing SD prefix just because setup stopped.
+    windows = prefix / "drive_c/windows"
+    if not real_directory(windows / "system32"):
+        return False
+    for relative in DESKTOP_FILES:
+        try:
+            info = (windows / relative).lstat()
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISREG(info.st_mode) or not info.st_size:
+            return False
+    return True
+
+
+def restore_desktop(prefix, system):
+    """Finish an interrupted Wine file copy without resetting the SD registry."""
+    # Wine can return success from -u and still leave a missing/empty PE.
+    # These three files are verbatim copies of the runtime's Windows modules.
+    # Pin each parent on the private filesystem. Never follow a program's
+    # links or truncate an existing file, even if it has other hard links.
+    directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    parent = os.open(prefix, directory)
+    try:
+        device = os.fstat(parent).st_dev
+        for folder in ("drive_c", "windows", "system32"):
+            child = os.open(folder, directory, dir_fd=parent)
+            os.close(parent)
+            parent = child
+            if os.fstat(parent).st_dev != device:
+                raise RuntimeError("Windows desktop is outside its private SD profile.")
+            if folder == "drive_c":
+                continue
+            for relative in DESKTOP_FILES:
+                module = Path(relative)
+                if (folder == "system32") != (module.parent.name == "system32"):
+                    continue
+                name = module.name
+                try:
+                    before = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                except FileNotFoundError:
+                    before = None
+                if before is not None:
+                    if not stat.S_ISREG(before.st_mode):
+                        raise RuntimeError(f"Unsafe Windows desktop file: {name}")
+                    if before.st_size:
+                        continue
+                with (system / name).open("rb") as source:
+                    info = os.fstat(source.fileno())
+                    if not stat.S_ISREG(info.st_mode) or source.read(2) != b"MZ":
+                        raise RuntimeError(f"Windows runtime is missing a valid {name}.")
+                    source.seek(0)
+                    temporary = ".diamond-" + secrets.token_hex(12)
+                    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                 0o700 if name.endswith(".exe") else 0o600, dir_fd=parent)
+                    try:
+                        with os.fdopen(fd, "wb") as out:
+                            shutil.copyfileobj(source, out)
+                            out.flush()
+                            os.fsync(out.fileno())
+                        if before is None:
+                            os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+                        else:
+                            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                            if not os.path.samestat(current, before) or current.st_size:
+                                raise RuntimeError(f"Windows desktop changed while restoring {name}.")
+                            os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+                            temporary = None
+                    finally:
+                        if temporary is not None:
+                            os.unlink(temporary, dir_fd=parent)
+                    os.fsync(parent)
+    finally:
+        os.close(parent)
+
+
 def shared_home(card):
     # On an upgraded card reuse a single working prefix in place. Renaming
     # a legacy folder would also move its extracted programs and saved games.
@@ -155,14 +242,16 @@ def prepare_prefix(card, guest, installed, progress):
         # Older native launchers also use this field to select the SD home.
         guest["DIAMOND_DEBUG_APP_ID"] = profile
         guest["WINEPREFIX"] = str(prefix)
-        if prefix_ready(home):
+        existing = prefix_ready(home)
+        if existing and desktop_ready(prefix):
             return
-        progress("Setting up Windows on the SD card…")
-        arch = "x86_64" if BOX64 else "i386"
-        system = Path(f"/usr/lib/{arch}-linux-gnu/wine/{arch}-windows")
+        progress("Restoring Windows desktop files on the SD card…" if existing else
+                 "Setting up Windows on the SD card…")
+        system = wine_modules()
         # Use the image's own Wine executable through the normal runtime
         # checks. Do not run a package from the inbox to initialize Wine.
-        result = subprocess.run([WINDOWS_LAUNCHER, "--run", "wineboot.exe"],
+        action = "--update-prefix" if existing else "--run"
+        result = subprocess.run([WINDOWS_LAUNCHER, action, "wineboot.exe"],
                                 cwd=system, env=guest, stdin=subprocess.DEVNULL)
         # Wine's server can outlive wineboot by eight seconds. Give it
         # time to flush the first registry while we still hold the lock.
@@ -172,6 +261,13 @@ def prepare_prefix(card, guest, installed, progress):
                 time.sleep(0.25)
         if result.returncode or not prefix_ready(home):
             raise RuntimeError("Windows setup on the SD card failed. Check free space and try again.")
+        if not desktop_ready(prefix):
+            try:
+                restore_desktop(prefix, system)
+            except FileNotFoundError as exc:
+                raise RuntimeError(f"Windows setup is missing {Path(exc.filename).name}.") from exc
+            if not desktop_ready(prefix):
+                raise RuntimeError("Windows desktop files are still incomplete after repair.")
     finally:
         os.close(fd)
 
@@ -295,15 +391,35 @@ def failure_reason(code, output):
         return "server"
     if any(msg in text for msg in (b"permission denied", b"read-only file system", b"access denied")):
         return "access"
+    if any(msg in text for msg in (b"status_conflicting_addresses", b"c0000018",
+                                   b"cannot allocate required memory", b"address space conflict")):
+        return "address-space"
     if any(msg in text for msg in (b"out of memory", b"cannot allocate memory", b"c0000017")):
         return "memory"
+    # A window can fail before the program makes any 3D calls. Prefer
+    # the concrete cause over Wine's follow-on messages or optional DLLs.
+    if any(msg in text for msg in (b"could not open display", b"cannot open display",
+                                   b"can't open display", b"failed to open display",
+                                   b"make sure that your x server", b"make sure that your display server",
+                                   b"on x server ")):
+        return "x11"
+    if b"failed to start explorer" in text or b"explorer process failed to start" in text:
+        return "desktop"
+    if b"graphics driver is missing" in text or b"nodrv_createwindow" in text:
+        return "display-driver"
+    if any(msg in text for msg in (b"failed to change display mode", b"failed to set display mode",
+                                   b"no matching display mode", b"unsupported display mode")):
+        return "display-mode"
+    if any(msg in text for msg in (b"err:wgl:", b"couldn't find matching glx visual",
+                                   b"failed to load libgl", b"no opengl library available")):
+        return "opengl"
     if any(msg in text for msg in (b"failed to create a gl context", b"failed to create an opengl context",
                                    b"failed to initialize wined3d", b"failed to initialize 3d",
-                                   b"failed to load libgl", b"no opengl library available",
                                    b"failed to create a direct3d", b"d3derr_notavailable",
-                                   b"couldn't find matching glx visual", b"err:wgl:",
-                                   b"err:d3d:", b"err:dxgi:", b"err:x11drv:")):
+                                   b"err:d3d:", b"err:dxgi:")):
         return "graphics"
+    if b"err:x11drv:" in text:
+        return "display"
     if any(msg in text for msg in (b"bad exe format", b"wrong elf class", b"exec format error",
                                    b"unsupported machine", b"c000007b", b"not a valid win32")):
         return "format"
@@ -325,6 +441,13 @@ def windows_failure(code, output, installer=False):
                    ("32-bit and 64-bit" if BOX64 else "32-bit") + " Windows programs."),
         "library": "Windows could not load a required library. Keep the app, its DLLs and installer files together.",
         "memory": "Windows ran out of memory while opening this program.",
+        "address-space": "The program needs a memory address that is already in use.",
+        "desktop": "Wine could not start its desktop process.",
+        "x11": "Wine could not connect to the display. Close Windows and reopen it.",
+        "display-driver": "Wine could not load its window driver.",
+        "display": "Wine reported a window or display error while opening the program.",
+        "display-mode": "The program requested an unsupported screen mode.",
+        "opengl": "Wine reported an OpenGL error while starting 3D graphics.",
         "graphics": "Wine could not initialize 3D graphics on this device.",
         "crash": "The Windows runtime crashed. This program may be incompatible with this device.",
     }
@@ -422,12 +545,13 @@ def main():
             if child is None or child.poll() is None:
                 return True
             code = child.returncode
-            reason = failure_reason(code, diagnostics.tail) if code else "closed"
+            output = diagnostics.tail
+            reason = failure_reason(code, output) if code else "closed"
             print(f"diamond-windows: {reason} {code}", file=sys.stderr, flush=True)
             # A second launch can reuse the server for eight seconds. Drain
             # its inherited stderr until it closes, with a bounded grace time.
             GLib.timeout_add_seconds(10, diagnostics.finished.set)
-            message = (windows_failure(code, diagnostics.tail, installing) if code else
+            message = (windows_failure(code, output, installing) if code else
                        "Installer closed" if installing else "Application closed")
             child = diagnostics = None
             collection.set_sensitive(True)

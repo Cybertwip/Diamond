@@ -4,6 +4,7 @@
 mod fbdev;
 mod input;
 mod app_bridge;
+mod app_flow;
 mod touch_controls;
 mod orientation;
 mod calibration;
@@ -57,6 +58,7 @@ const SD_CARD: &str = "/storage/SD";
 const SD_READY: &str = "/run/diamond-sd-ready";
 const TARGET_HELPER: &str = "/sbin/diamond-target";
 const TITLE_HEIGHT: i32 = 78;
+const APP_TOP: i32 = 36; // Only the shared status strip is outside the app viewport.
 const DEVICE_INFO_ROWS: usize = 11;
 const TILE_COUNT: usize = view::HOME_COUNT;
 const ICONS: [Icon; TILE_COUNT] = view::HOME_ICONS;
@@ -254,11 +256,10 @@ impl Battery {
 
     fn meter(&self)->String {
         if self.present==Some(false) {return "NO BAT".into();}
-        let charging=if self.charging{"+"}else{""};
-        if let Some(value)=self.capacity {return format!("{charging}{value}%");}
+        if let Some(value)=self.capacity {return value.to_string();}
         // Keep the same battery symbol as J36. Voltage remains in Device Info;
         // without a calibrated gauge it cannot establish a charge percentage.
-        if self.present==Some(true) {format!("{charging}BAT")}else{"BAT ?".into()}
+        if self.present==Some(true) {"BAT".into()}else{"BAT ?".into()}
     }
 }
 fn battery_read(class: &Path) -> io::Result<Battery> {
@@ -356,13 +357,13 @@ struct Status {
     orientation:String,
     storage:String,
     active_calls:u32,
-    battery_meter:String,clock:String,radio:radio_status::Radio,
+    battery_meter:String,charging:bool,clock:String,radio:radio_status::Radio,
 }
 
 impl Status {
     fn changed_on(&self, page: Page, old: &Self) -> bool {
         page == Page::Device || (page == Page::Settings && self.audio_output != old.audio_output)
-            || self.clock != old.clock || self.battery_meter != old.battery_meter
+            || self.clock != old.clock || self.battery_meter != old.battery_meter || self.charging != old.charging
             || self.radio != old.radio || self.active_calls != old.active_calls
             || self.volume != old.volume || self.usb != old.usb || self.brightness != old.brightness
     }
@@ -373,7 +374,7 @@ impl Status {
             usb: "Not probed in preview".into(), uptime: "Not probed".into(),
             audio_output:if J13 {"UNAVAILABLE"} else {"SYSTEM MANAGED"},
             brightness: None,volume:None, backlight: "Not probed in preview".into(),orientation:"Not probed in preview".into(),storage:"Not probed in preview".into(),active_calls:0,
-            battery_meter:"BAT ?".into(),clock:"DATE/TIME ?".into(),radio:radio_status::Radio::default() }
+            battery_meter:"BAT ?".into(),charging:false,clock:"DATE/TIME ?".into(),radio:radio_status::Radio::default() }
     }
     fn demo(clock: String, phone: bool) -> Self {
         let battery = Battery {
@@ -381,7 +382,7 @@ impl Status {
             present: Some(true), charging: true, estimated: false,
         };
         Self {
-            clock, battery_meter: battery.meter(), battery: battery.description,
+            clock, battery_meter: battery.meter(), charging: battery.charging, battery: battery.description,
             radio: radio_status::Radio {
                 wifi_connected: true, wifi_dbm: Some(-48),
                 available: phone, registered: phone, quality: phone.then_some(88),
@@ -389,11 +390,15 @@ impl Status {
             ..Self::preview()
         }
     }
-    fn read(gauge:&mut touch_policy::BatteryDisplay) -> Self {
+    fn read(gauge:&mut touch_policy::BatteryDisplay, discovery:&mut usb_ui::Discovery) -> Self {
         let light = brightness();
         let supplies=if VIRTUAL {"/run/virtual-power"} else {"/sys/class/power_supply"};
         let mut battery=battery_read(Path::new(supplies));
         let online=diamond_j36::battery_gauge::external_power(Path::new(supplies));
+        let usb=usb_state(Path::new("/sys")).unwrap_or_else(|_| "Unavailable".into());
+        if !matches!(BOARD.usb,Usb::None) {
+            discovery.observe(Instant::now(),online,&usb);
+        }
         let measured=battery.as_ref().ok().filter(|b|!b.estimated).and_then(|b|b.capacity);
         let reduced_background=gauge.budget.observe(Instant::now(),online,measured);
         if let Some(value)=battery.as_mut().ok().filter(|b| !b.estimated) {
@@ -416,10 +421,12 @@ impl Status {
             reduced_background, kernel: attribute("/proc/sys/kernel/osrelease"),
             #[cfg(feature = "joinet-j13")]
             hdmi: joinet::hdmi(Path::new("/sys/class")),
-            battery_meter:battery.as_ref().map(Battery::meter).unwrap_or_else(|_|"BAT ?".into()),
+            battery_meter:gauge.meter.charging_summary().unwrap_or_else(||
+                battery.as_ref().map(Battery::meter).unwrap_or_else(|_|"BAT ?".into())),
+            charging:battery.as_ref().is_ok_and(|value|value.charging),
             battery:battery.map(|value|value.description).unwrap_or_else(|_|"Battery unavailable".into()),
             clock:super::clock::label(),radio,
-            usb: usb_state(Path::new("/sys")).unwrap_or_else(|_| "Unavailable".into()),
+            usb,
             uptime: uptime.split_whitespace().next().unwrap_or("Unavailable").to_owned(),
             brightness: light.as_ref().ok().map(|(current, maximum)| current * 100 / maximum),
             volume: audio.map(|v|v.0),
@@ -456,13 +463,13 @@ impl Assets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
     Brightness(i32), SetBrightness(u32), SetVolume(u32), AudioTest, Theme, Rotate, Defaults, RevokeDebug, ConfirmRevoke, Edl, ConfirmEdl, Power, PowerOff, Reboot, LockScreen,
-    MediaFilter(Category), File(usize), Extract(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppMenu,AppSwitcher,ParkApp,ResumeApp,CloseApp,GestureBack }
+    MediaFilter(Category), File(usize), Extract(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppSwitcher,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
 struct Hit { rect: Rect, action: Action }
 struct Gesture { start:(i32,i32),max:(i32,i32),at:Instant,band:bool,carousel:f32,files_scroll:usize,settings_scroll:i32, page:Page, pressed:Option<Hit> }
 #[derive(Clone, Copy)]
-enum Edge { Bottom, Left }
+enum Edge { Bottom, Left, Top }
 
 #[derive(Clone)]
 struct FileEntry { name:String,path:PathBuf,directory:bool }
@@ -568,8 +575,8 @@ struct App {
     notice_touch: Option<Rect>,
     gesture: Option<Gesture>,
     edge_gesture: Option<(Edge,(i32,i32))>,
-    app_menu: bool,
-    app_menu_controls: (bool,bool),
+    flow: app_flow::Flow,
+    home_slide: f32,
     hits: Vec<Hit>,
     busy: bool,
     preview: bool,
@@ -622,7 +629,7 @@ impl App {
         Self { recovery_second:false,saved_gain:None, saved_brightness:None, vault:super::native_panel::Panel::default(), usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., spin:home_scene::Spin::default(), angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,settings_touch_active:false,touch_setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { TOUCH_WAIT.into() },
-            volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,app_menu:false,app_menu_controls:(false,false), hits: Vec::new(),
+            volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,flow:app_flow::Flow::default(),home_slide:0., hits: Vec::new(),
             busy: false, preview, files: Vec::new(),volumes:Default::default(),media_scan:None,media_catalog:Vec::new(),media_filter:Category::All,neogeo:Default::default(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
             archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
             power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),holding_select:false,power_down:None,screen_lock:screen_lock::Lock::default(),
@@ -644,7 +651,7 @@ impl App {
     fn animate(&mut self) {self.animation_until=Instant::now()+Duration::from_millis(450);}
     fn animating(&self,now:Instant)->bool {
         if self.power_transition.is_some(){return true;}
-        if self.alerts.animating(now){return true;}
+        if self.alerts.animating(now)||self.flow.moving(){return true;}
         if !self.busy&&now<self.notice_until&&(now.saturating_duration_since(self.notice_started)<Duration::from_millis(450)||self.notice_until.saturating_duration_since(now)<Duration::from_millis(350)){return true;}
         match self.page {
             Page::Home=>true,
@@ -674,7 +681,7 @@ impl App {
         self.gesture.as_ref().filter(|g|g.page==self.page&&g.max.0<=touch_policy::SLOP&&g.max.1<=touch_policy::SLOP&&g.at.elapsed()<=Duration::from_secs(2))
             .and_then(|g|g.pressed.map(|h|h.action))
     }
-    fn cancel_gestures(&mut self){self.gesture=None;self.edge_gesture=None;self.wifi.cancel_touch();}
+    fn cancel_gestures(&mut self){self.gesture=None;self.edge_gesture=None;self.flow.release();self.wifi.cancel_touch();}
     fn activate(&mut self,width:usize,height:usize) {
         match self.selected {
             0=>self.launch("virtua",None,width,height),1=>self.open_files(FileKind::Media),
@@ -786,19 +793,21 @@ impl App {
         }
         if let Some(parked)=self.parked_app {
             if parked.id==id && self.app_path==path {self.resume_parked();}
-            else {self.notice("Resume or close the open application before starting another.");}
+            else if self.page==Page::Home {self.flow.overview();self.page=Page::Recent;}
+            else if self.page!=Page::Recent {self.notice("Swipe the open card up to close it before starting another app.");}
             return;
         }
         if self.session.is_some() {self.notice("Close the current application first");return;}
         let commands=self.physical.commands(false);self.send(commands);
         if !matches!(self.page,Page::Application(_)) {self.app_return=self.page;}
+        self.flow=app_flow::Flow::default();
         self.page=Page::Application(id);self.app_path=path;self.app_error=None;self.closing_to=None;
         self.keyboard=Keyboard::new();self.gamepad=Gamepad::new();self.gamepad.visible=(id=="games" || (id=="neogeo" && self.app_path.is_some()))&&self.touch_available&&!self.controller_available;
         self.gamepad.xbox=id=="xbox";
         self.xbox_touch=xbox_touch::Controls::new();
-        self.pointer=Pointer::new();self.cancel_gestures();self.app_menu=false;
+        self.pointer=Pointer::new();self.cancel_gestures();
         if self.preview {return;}
-        match app_bridge::Session::spawn(id,self.app_path.as_deref(),width,height-TITLE_HEIGHT as usize) {
+        match app_bridge::Session::spawn(id,self.app_path.as_deref(),width,height-APP_TOP as usize) {
             Ok(session)=>self.session=Some(session),Err(error)=>{eprintln!("Diamond: could not start {id}: {error}");self.app_error=Some("Application startup failed".into());},
         }
     }
@@ -818,6 +827,21 @@ impl App {
         self.gamepad.visible=false;let commands=self.gamepad.update(&[],width,height);self.send(commands);
         self.cancel_gestures();self.keyboard.visible=false;
     }
+    fn freeze_app(&mut self) {
+        if let Some(session)=&self.session {
+            match session.preview_frame() {
+                Ok(frame)=>self.flow.freeze(frame),
+                Err(error)=>eprintln!("Diamond: app preview: {error}"),
+            }
+        }
+    }
+    fn reset_dashboard(&mut self) {
+        if self.page!=Page::Home {self.home_slide=1.;}
+        self.selected=self.tiles()[0];
+        self.settings_scroll=0;self.info_scroll=0;self.files_scroll=0;
+        self.setting_selected=0;self.settings_touch_active=false;
+        self.recovery_second=false;
+    }
     fn park_current(&mut self,width:i32,height:i32) {
         if self.page==Page::Application("camera") {
             self.close_to(Page::Home,width,height);
@@ -828,10 +852,12 @@ impl App {
             // A failed or already closing application cannot be retained.
             self.close_to(Page::Home,width,height);return;
         }
-        let controls=if self.app_menu{self.app_menu_controls}else{(self.keyboard.visible,self.gamepad.visible)};
+        let controls=(self.keyboard.visible,self.gamepad.visible);
+        if self.flow.showing_app() {self.freeze_app();}
+        self.flow.dismiss();
         self.release_input(width,height);
         self.parked_app=Some(ParkedApp{id,controls});
-        self.app_menu=false;self.closing_to=None;self.pending_launch=None;
+        self.closing_to=None;self.pending_launch=None;
         self.page=Page::Home;
         // No stop(), drop(), second spawn(), or process signal here.
         self.animate();
@@ -842,14 +868,14 @@ impl App {
             self.notice("Application is no longer available.");return;
         }
         if self.page==Page::Wifi{self.wifi.close();}
-        self.parked_app=None;self.app_menu=false;self.cancel_gestures();
+        self.parked_app=None;self.flow.select();self.cancel_gestures();
         self.page=Page::Application(parked.id);self.app_return=Page::Home;
         self.keyboard.visible=parked.controls.0;
         self.gamepad.visible=parked.controls.1&&!self.controller_available;
         self.pointer=Pointer::new();self.animate();
     }
     fn close_to(&mut self,page:Page,width:i32,height:i32) {
-        self.pending_launch=None;self.app_menu=false;
+        self.pending_launch=None;
         if self.page==Page::Wifi{self.wifi.close();}
         self.release_input(width,height);
         // Dashboard navigation must not implicitly close a retained app.
@@ -877,7 +903,6 @@ impl App {
                     self.keyboard.visible=false;
                     self.pointer=Pointer::new();
                     self.cancel_gestures();
-                    self.app_menu=false;
                     self.open_files(FileKind::Games);
                     return;
                 }
@@ -892,6 +917,9 @@ impl App {
                     self.notice(if status.success(){"USB Debug application finished."}else{"USB Debug application failed. Check its captured host logs."});
                 }
                 if was_parked {
+                    self.flow=app_flow::Flow::default();
+                    if self.page==Page::Recent {self.cancel_gestures();self.page=Page::Home;}
+                    if self.power_return==Page::Recent {self.power_return=Page::Home;}
                     // A background exit cannot interrupt the active dashboard
                     // page, menu, or gesture. System transitions still wait for
                     // the reaped session via pending_system in the main loop.
@@ -905,7 +933,7 @@ impl App {
                     else if self.app_error.is_none() {self.page=self.app_return;}
                     else if self.page==Page::Power {self.power_return=self.app_return;}
                 }
-                self.keyboard.visible=false;self.gamepad=Gamepad::new();self.pointer=Pointer::new();self.cancel_gestures();self.app_menu=false;
+                self.keyboard.visible=false;self.gamepad=Gamepad::new();self.pointer=Pointer::new();self.cancel_gestures();
                 if self.pending_system.is_none(){if let Some(id)=self.pending_launch.take(){self.launch(id,None,width,height);}}
             },
             Ok(None)=>{},Err(error)=>{if let Some(session)=&mut self.session {session.fail(format!("Application supervisor: {error}"));}},
@@ -917,26 +945,51 @@ impl App {
         if self.page==Page::Calibration{return None;}
         match event {
             Touch::Down(x,y) if y>=height-touch_policy::EDGE ||
-                (x<touch_policy::EDGE && (self.vault.active() || y>=TITLE_HEIGHT && (self.page!=Page::Home || self.app_menu))) => {
-                let edge=if y>=height-touch_policy::EDGE{Edge::Bottom}else{Edge::Left};
+                (matches!(self.page,Page::Application(_)) && y<APP_TOP && !self.vault.active()) ||
+                (x<touch_policy::EDGE && (self.vault.active() || self.page!=Page::Home &&
+                    y>=if matches!(self.page,Page::Application(_)){APP_TOP}else{TITLE_HEIGHT})) => {
+                let edge=if y>=height-touch_policy::EDGE{Edge::Bottom}
+                    else if y<APP_TOP&&!self.vault.active(){Edge::Top}else{Edge::Left};
                 self.cancel_gestures();self.edge_gesture=Some((edge,(x,y)));
                 let commands=self.pointer.touch(Touch::Cancel,Instant::now()); self.send(commands);
                 let commands=self.gamepad.update(&[],width,height); self.send(commands);
                 Some(None)
             },
-            Touch::Move(_,_) if self.edge_gesture.is_some()=>Some(None),
+            Touch::Move(x,y) if self.edge_gesture.is_some()=>{
+                if let Some((Edge::Bottom,(sx,sy)))=self.edge_gesture {
+                    let rise=sy-y;
+                    if !self.vault.active() && rise>(sx-x).abs() && rise>touch_policy::SLOP {
+                        match self.page {
+                            Page::Application(id) if id!="camera" && self.app_error.is_none()=>{
+                                if self.flow.showing_app(){self.freeze_app();}
+                                self.flow.drag_app(rise,height);
+                            }
+                            Page::Recent=>self.flow.drag_card(rise,height),
+                            _=>{},
+                        }
+                    }
+                }
+                Some(None)
+            },
             Touch::Up(x,y) if self.edge_gesture.is_some()=>{
                 let (edge,start)=self.edge_gesture.take().unwrap();
+                self.flow.release();
                 let action=match edge {
                     Edge::Bottom if self.vault.active() && touch_policy::swipe_up(start,(x,y),height)=>Some(Action::GestureBack),
-                    Edge::Bottom if touch_policy::swipe_up(start,(x,y),height)=>Some(
-                        if !self.app_menu&&matches!(self.page,Page::Home|Page::Application(_)|Page::Recent) {Action::AppSwitcher}
-                        else {Action::AppMenu}),
+                    Edge::Bottom if touch_policy::swipe_up(start,(x,y),height)=>Some(match self.page {
+                        Page::Application(_)=>Action::AppSwitcher,
+                        Page::Home if self.parked_app.is_some() && self.selected_slot()==0=>Action::AppSwitcher,
+                        _=>Action::Home,
+                    }),
+                    Edge::Top if touch_policy::swipe_up((x,y),start,height)=>Some(
+                        if start.0>width/2 && matches!(self.page,Page::Application("xbox"|"games"|"neogeo")) {
+                            Action::Pad
+                        }else{Action::Keyboard}),
                     Edge::Left if touch_policy::swipe_right(start,(x,y),width)=>Some(Action::GestureBack),
                     _=>None,
                 };Some(action)
             },
-            Touch::Cancel if self.edge_gesture.is_some()=>{self.edge_gesture=None;Some(None)},
+            Touch::Cancel if self.edge_gesture.is_some()=>{self.edge_gesture=None;self.flow.release();Some(None)},
             _=>None,
         }
     }
@@ -944,7 +997,7 @@ impl App {
         if !matches!(self.page,Page::Application("xbox")){return false;}
         let ready=self.preview||self.session.as_ref().is_some_and(|s|s.ready()&&!s.closing());
         if !self.preview{self.xbox_touch.poll(now,ready);}
-        let blocked=!ready||self.app_menu||self.keyboard.visible||self.usb.active()
+        let blocked=!ready||self.keyboard.visible||self.usb.active()
             ||self.alerts.modal()||self.busy;
         let visible=self.xbox_touch.visible(self.touch_available,self.controller_available,blocked);
         if visible==self.gamepad.visible{return false;}
@@ -954,18 +1007,18 @@ impl App {
         true
     }
     fn app_touch(&mut self,event:Touch,width:i32,height:i32)->bool {
-        if self.app_menu {return false;}
+        if !self.flow.showing_app() && matches!(self.page,Page::Application(_)) {return true;}
         if !matches!(self.page,Page::Application(_))||self.session.as_ref().is_none_or(|session|!session.ready()||session.closing()) {return false;}
         let now=Instant::now();
         if self.pointer.active() {
-            let mapped=app_bridge::content_touch(event,width,height,TITLE_HEIGHT).unwrap_or(Touch::Cancel);
+            let mapped=app_bridge::content_touch(event,width,height,APP_TOP).unwrap_or(Touch::Cancel);
             let commands=self.pointer.touch(mapped,now);self.send(commands);return true;
         }
         if let Touch::Down(x,y)=event {
             if self.gamepad.captures(width,height,x,y) {self.gesture=None;return true;}
             let keyboard_top=self.keyboard.keys(width,height).first().map(|key|key.rect.y-8).unwrap_or(height);
-            if y>=TITLE_HEIGHT&&(!self.keyboard.visible||y<keyboard_top) {
-                if let Some(mapped)=app_bridge::content_touch(Touch::Down(x,y),width,height,TITLE_HEIGHT){
+            if y>=APP_TOP&&(!self.keyboard.visible||y<keyboard_top) {
+                if let Some(mapped)=app_bridge::content_touch(Touch::Down(x,y),width,height,APP_TOP){
                     let commands=self.pointer.touch(mapped,now);self.send(commands);self.gesture=None;return true;
                 }
             }
@@ -975,7 +1028,7 @@ impl App {
     fn input(&mut self, event: Event, width: i32,height:i32) -> Option<Action> {
         self.animate();
         if event==Event::SelectReleased {self.release_selection();return None;}
-        if matches!(self.page,Page::Application("android"|"box86"|"virtua")) && !self.app_menu &&
+        if matches!(self.page,Page::Application("android"|"box86"|"virtua")) &&
             self.session.as_ref().is_some_and(|s|s.ready()&&!s.closing()) {
             if let Event::Key(code)=event {
                 if matches!(code,28|96|0x130|0x13b) {
@@ -989,7 +1042,7 @@ impl App {
                 }
             }
         }
-        if self.page==Page::Application("camera") && !self.app_menu &&
+        if self.page==Page::Application("camera") &&
             self.session.as_ref().is_some_and(|session|session.ready()&&!session.closing()) {
             if let Event::Key(code)=event {
                 let key=match code {
@@ -999,7 +1052,7 @@ impl App {
                 if let Some(key)=key {self.send(vec![format!("S {key}\n")]);return None;}
             }
         }
-        if self.page==Page::Wifi&&!self.app_menu {
+        if self.page==Page::Wifi {
             match event{
                 Event::Touch(touch)=>return self.wifi.touch(touch,width,height).then_some(Action::Back),
                 Event::Key(key) if !matches!(key,114|115|116)=>return self.wifi.key(key).then_some(Action::Back),
@@ -1039,7 +1092,7 @@ impl App {
                 114=>Some(Action::Volume("down")),115=>Some(Action::Volume("up")),
                 28|0x130|0x13b => Some(Action::Open),
                 1 | 158|0x131|0x13a => Some(Action::Back),116=>Some(Action::Power),
-                139|0x13c if matches!(self.page,Page::Application(_))||self.app_menu=>Some(Action::AppMenu),
+                139|0x13c if matches!(self.page,Page::Application(_))=>Some(Action::AppSwitcher),
                 139|0x13c if self.page==Page::Recent || (self.page==Page::Home&&self.parked_app.is_some())=>Some(Action::AppSwitcher),
                 139|0x13c => Some(Action::Settings),
                 0x133 if self.page==Page::Recent=>Some(Action::CloseApp),
@@ -1051,10 +1104,10 @@ impl App {
                     =>Some(Action::Extract(self.files_scroll)),
                 172 => Some(Action::Home), _ => None,
             },
-            Event::Touch(Touch::Cancel) => {self.gesture=None;self.carousel=self.selected_slot() as f32;None},
+            Event::Touch(Touch::Cancel) => {self.flow.release();self.gesture=None;self.carousel=self.selected_slot() as f32;None},
             Event::Touch(Touch::Down(x,y)) => {
                 self.gesture=Some(Gesture{start:(x,y),max:(0,0),at:Instant::now(),
-                    band:!self.app_menu&&self.page==Page::Home&&band_rect(width,height).contains(x,y),carousel:self.carousel,
+                    band:self.page==Page::Home&&band_rect(width,height).contains(x,y),carousel:self.carousel,
                     files_scroll:if self.page==Page::Device{self.info_scroll}else{self.files_scroll},
                     settings_scroll:if self.page==Page::Settings && self.controller_available && !self.settings_touch_active {
                         view::touch_settings_offset(view::settings_start(self.setting_selected,height),view::SETTINGS_COUNT,height)
@@ -1065,7 +1118,10 @@ impl App {
                 if let Some(gesture)=&mut self.gesture {
                     let(dx,dy)=(x-gesture.start.0,y-gesture.start.1);
                     gesture.max.0=gesture.max.0.max(dx.abs());gesture.max.1=gesture.max.1.max(dy.abs());
-                    if self.app_menu||gesture.page!=self.page{return None;}
+                    if gesture.page!=self.page{return None;}
+                    if self.page==Page::Recent && gesture.max.1>touch_policy::SLOP && gesture.max.1>gesture.max.0 {
+                        self.flow.drag_card(-dy,height);
+                    }
                     if gesture.band&&gesture.max.0>18&&gesture.max.0>gesture.max.1 {
                         self.carousel=(gesture.carousel-dx as f32/(width as f32/3.)).rem_euclid(view::home_tiles(self.phone_capable).len() as f32);
                     }
@@ -1089,6 +1145,7 @@ impl App {
                 None
             }
             Event::Touch(Touch::Up(x,y)) => {
+                self.flow.release();
                 let Some(gesture)=self.gesture.take() else{return None;};
                 let(dx,dy)=(x-gesture.start.0,y-gesture.start.1);
                 let(max_x,max_y)=(gesture.max.0.max(dx.abs()),gesture.max.1.max(dy.abs()));
@@ -1100,12 +1157,15 @@ impl App {
                     if selected==self.selected_slot()&&dx.abs()>width/10 {selected=(selected+if dx<0{1}else{tiles.len()-1})%tiles.len();}
                     return Some(Action::Select(tiles[selected]));
                 }
-                if self.page==Page::Recent&&gesture.pressed.is_some_and(|hit|hit.action==Action::ResumeApp)
-                    &&gesture.at.elapsed()<=Duration::from_secs(2)&&touch_policy::swipe_up(gesture.start,(x,y),height)
+                if self.page==Page::Recent&&gesture.at.elapsed()<=Duration::from_secs(2)
+                    &&touch_policy::swipe_up(gesture.start,(x,y),height)
                     &&max_x*2<dy.abs() {
-                    return Some(Action::CloseApp);
+                    return Some(if gesture.pressed.is_some_and(|hit|hit.action==Action::ResumeApp){
+                        Action::CloseApp
+                    }else{Action::Home});
                 }
                 if max_x>touch_policy::SLOP||max_y>touch_policy::SLOP||gesture.at.elapsed()>Duration::from_secs(2){return None;}
+                if self.page==Page::Recent&&gesture.pressed.is_none(){return Some(Action::Home);}
                 let pressed=gesture.pressed?;
                 self.hits.iter().rev().find(|hit|hit.action==pressed.action&&hit.rect.contains(gesture.start.0,gesture.start.1)&&hit.rect.contains(x,y)).map(|hit|hit.action)
             }
@@ -1240,31 +1300,6 @@ fn button(screen: &mut Screen, app: &mut App, rect: Rect, label: &str, action: A
     app.hit(rect, action);
 }
 
-// The pause controls use the J36 panel palette and a real icon on every
-// action. No persistent outline, controller selection or touch marker.
-fn pause_button(screen: &mut Screen, app: &mut App, rect: Rect, label: &str, action: Action) {
-    let visual=pressed_rect(rect,app.pressed_action()==Some(action),5,3);
-    let (x,y,w,h)=(visual.x,visual.y,visual.w,visual.h);
-    screen.rounded(x,y+4,w,h,12,0x101426);
-    screen.rounded_gradient(x,y,w,h,12,0x526083,0x29334f);
-    let size=if visual.w>rect.w || visual.h>rect.h {26}else{24};
-    let ix=x+(w-size)/2;let iy=y+8;let c=0xffffff;
-    match action {
-        Action::AppMenu=>screen.triangle((ix as f32+5.,iy as f32+2.),(ix as f32+5.,(iy+size-2) as f32),((ix+size-2) as f32,(iy+size/2) as f32),c),
-        Action::ParkApp|Action::Home=>{
-            screen.triangle((ix as f32,(iy+size/2) as f32),((ix+size/2) as f32,iy as f32),((ix+size) as f32,(iy+size/2) as f32),c);
-            screen.rect(ix+4,iy+size/2,size-8,size/2-1,c);
-            screen.rect(ix+size/2-3,iy+size-8,6,7,0x405171);
-        },
-        Action::CloseApp=>screen.rounded(ix+3,iy+3,size-6,size-6,3,c),
-        _=>{},
-    }
-    let scale=if text_width(label,2)<=w-10{2}else{1};
-    let text=fit_text(label,scale,w-10);
-    screen.text_case(x+(w-text_width(text,scale))/2,y+h-9-7*scale,text,scale,c);
-    app.hit(rect,action);
-}
-
 fn card(screen: &mut Screen, app: &mut App, rect: Rect, kind: Icon, label: &str, value: &str, action: Action) {
     let visual=pressed_rect(rect,app.pressed_action()==Some(action),3,3);
     menu_card(screen,visual.x,visual.y,visual.w,visual.h,0.,kind,label,value);
@@ -1362,6 +1397,9 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         view::background(screen, if still { 0. } else { phase });
     }else{assets.paint_background(screen);}
     let page=if app.page==Page::Power {app.power_return}else{app.page};
+    app.flow.advance(delta,app.parked_app.is_some());
+    app.home_slide*=(-18.*delta.min(0.04)).exp();
+    if app.home_slide<0.002 {app.home_slide=0.;}
     let easing=(delta*10.).clamp(0.,1.);
     if !app.gesture.as_ref().is_some_and(|gesture|gesture.band&&gesture.max.0>18) {
         let slot=app.selected_slot();
@@ -1378,42 +1416,29 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     for(i,focus)in app.setting_focus.iter_mut().enumerate(){*focus+=((i==app.setting_selected) as u8 as f32-*focus)*easing;}
     // Press state is independent of controller focus or the selected row.
     // An overlay owns its own hits and must not press the hidden page.
-    let pressed=if app.app_menu||app.page==Page::Power{None}else{app.pressed_action()};
+    let pressed=if app.page==Page::Power{None}else{app.pressed_action()};
     match page {
         Page::Home=>{
             let storage=if app.usb.mode!="standard" {view::usb_label(&app.usb.mode)}
                 else if !app.preview&&app.status.usb.eq_ignore_ascii_case("configured"){ "STANDARD MODE / CONNECTED" }else{"STANDARD MODE"};
             let areas=view::home_pressed(screen,view::Home{tiles:app.tiles(),models:&assets.models,carousel:app.carousel,angles:&app.angles,
-                focus:&app.focus,phase,slide:0,storage},match pressed{Some(Action::Activate(i))=>Some(i),_=>None});
+                focus:&app.focus,phase,slide:(app.home_slide*h as f32*0.23) as i32,storage},match pressed{Some(Action::Activate(i))=>Some(i),_=>None});
             for(index,rect)in areas {
                 app.hit(touch_rect(rect),Action::Activate(index));
             }
-            if let Some(parked)=app.parked_app {
-                // The normal tiles end at h-68. Keep the resume action above
-                // the bottom edge gesture and independent of carousel focus.
-                let bw=(w-64).min(340);
-                let label=format!("Resume {}",page_title(Page::Application(parked.id)));
-                let left=(w-bw)/2;
-                button(screen,app,Rect{x:left,y:h-62,w:bw-86,h:34},&label,Action::ResumeApp,true);
-                button(screen,app,Rect{x:left+bw-74,y:h-62,w:74,h:34},"RECENTS",Action::AppSwitcher,false);
-            }else if app.controller_available {
+            if app.controller_available {
                 footer(screen,app,&[("PAD","SELECT"),("A","OPEN")],&[Some(Action::Navigate(1)),Some(Action::Open)]);
-            }else{
-                button(screen,app,Rect{x:(w-148)/2,y:h-62,w:148,h:34},"RECENT APPS",Action::AppSwitcher,false);
+            }
+            if app.flow.returning() {
+                app.hits.clear();
+                app.flow.draw(screen);
             }
         },
         Page::Recent=>{
-            let cards:Vec<_>=app.parked_app.iter().map(|parked| {
-                app.app_path.as_ref().and_then(|path|path.file_name()).map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(||page_title(Page::Application(parked.id)).to_owned())
-            }).collect();
-            if let Some(card)=view::app_switcher(screen,&cards,0,true).first() {
-                app.hit(touch_rect(*card),Action::ResumeApp);
-                button(screen,app,Rect{x:w/2+8,y:h-68,w:132,h:42},"CLOSE APP",Action::CloseApp,false);
-                screen.text_case((w-text_width("SWIPE UP ON CARD TO CLOSE",1))/2,h-80,"SWIPE UP ON CARD TO CLOSE",1,0xb7c4d9);
+            if app.parked_app.is_some() {
+                let card=app.flow.draw(screen);
+                app.hit(card,Action::ResumeApp);
             }
-            let left=if cards.is_empty(){(w-132)/2}else{w/2-140};
-            button(screen,app,Rect{x:left,y:h-68,w:132,h:42},"BACK",Action::Back,false);
         },
         Page::Settings=>{
             let areas=if app.controller_available && !app.settings_touch_active {
@@ -1642,25 +1667,28 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 }
             }
         },
+        Page::Application(_) if !app.flow.showing_app()=>{
+            app.flow.draw(screen);
+        },
         Page::Application(_)=>{
             let presented=match (&mut app.session, &mut screen.gpu) {
                 // Keep the latest complete snapshot independent of overlays.
-                (Some(session), Some(gpu)) if session.fills_content(screen.width,screen.height,TITLE_HEIGHT as usize) => {
+                (Some(session), Some(gpu)) if session.fills_content(screen.width,screen.height,APP_TOP as usize) => {
                     match session.app_snapshot().map(|pixels|
-                        gpu.app_snapshot(pixels,screen.width,screen.height,TITLE_HEIGHT as usize)
+                        gpu.app_snapshot(pixels,screen.width,screen.height,APP_TOP as usize)
                     ).transpose() {
                         Ok(ready) => ready.is_some(),
                         Err(error) => {session.fail(format!("Application frame: {error}"));false},
                     }
                 },
-                (Some(session),gpu)=>match session.present(&mut screen.pixels,screen.stride,TITLE_HEIGHT as usize) {
+                (Some(session),gpu)=>match session.present(&mut screen.pixels,screen.stride,APP_TOP as usize) {
                     Ok(true)=>{
                         // The Xvfb bridge provides a CPU-produced surface, not
                         // a reason to release KMS. Draw it in the same GPU batch
-                        // before title bar, keyboard, alerts and pause overlays.
+                        // before the status bar, keyboard and alerts.
                         if let Some(gpu)=gpu {
-                            let start=TITLE_HEIGHT as usize*screen.stride;
-                            if let Err(error)=gpu.app_surface(&screen.pixels[start..],screen.width,screen.height,TITLE_HEIGHT as usize) {
+                            let start=APP_TOP as usize*screen.stride;
+                            if let Err(error)=gpu.app_surface(&screen.pixels[start..],screen.width,screen.height,APP_TOP as usize) {
                                 session.fail(format!("Application texture: {error}"));false
                             }else{true}
                         }else{true}
@@ -1671,11 +1699,11 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             if !presented {
                 let message=app.app_error.clone().or_else(||app.session.as_ref().and_then(|session|session.error.clone()));
                 if let Some(reason)=message {
-                    screen.text_case(40,TITLE_HEIGHT+65,"Application could not continue",2,0xe1f1eb);
-                    wrapped(screen,40,TITLE_HEIGHT+110,&reason,2,w-80,0xdfc0ac);
+                    screen.text_case(40,APP_TOP+65,"Application could not continue",2,0xe1f1eb);
+                    wrapped(screen,40,APP_TOP+110,&reason,2,w-80,0xdfc0ac);
                     if app.session.is_none() {button(screen,app,Rect{x:40,y:h-105,w:170,h:50},"Try again",Action::Retry,true);}
                 } else if app.preview {
-                    screen.text_case(40,TITLE_HEIGHT+65,"Application preview",2,0xe1f1eb);
+                    screen.text_case(40,APP_TOP+65,"Application preview",2,0xe1f1eb);
                 } else {
                     native_splash::draw_application_spinner(screen,phase);
                 }
@@ -1704,8 +1732,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 for cap in app.keyboard.keys(w,h) {app.hit(cap.rect,Action::Key(cap.key));}
             }
             if app.session.as_ref().is_some_and(|session|session.closing()) {
-                screen.rounded(w/2-160,TITLE_HEIGHT+18,320,44,12,0x344c43);
-                screen.text_case(w/2-135,TITLE_HEIGHT+34,"Closing application...",2,0xffffff);
+                screen.rounded(w/2-160,APP_TOP+18,320,44,12,0x344c43);
+                screen.text_case(w/2-135,APP_TOP+34,"Closing application...",2,0xffffff);
             }
         },
     }
@@ -1714,39 +1742,17 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     if page!=Page::Calibration {
         let radio=app.status.radio;
         let phone=view::status_bar(screen,view::StatusBar{
-            clock:&app.status.clock,battery:&app.status.battery_meter,connected:radio.wifi_connected,signal:radio.wifi_dbm,
+            clock:&app.status.clock,battery:&app.status.battery_meter,charging:app.status.charging,connected:radio.wifi_connected,signal:radio.wifi_dbm,
             cellular:app.phone_capable.then_some(view::Cellular{available:radio.available,registered:radio.registered,
                 quality:radio.quality,active_call:app.status.active_calls>0}),
         });
         // Signal is a status indicator, not a permanent Phone shortcut in touch mode.
         if app.controller_available {if let Some(rect)=phone {app.hit(touch_rect(rect),Action::Launch("phone"));}}
         view::divider(screen);
-        if let Page::Application(id)=page {if app.controller_available {
-            let pad=matches!(id,"xbox"|"games");
-            let areas=view::hints_for(screen,24,44,96,&[(if pad{"MENU"}else{"B"},"BACK")],app.controller_available);
-            app.hit(touch_rect(areas[0]),Action::Back);
-            screen.text_case(128,49,fit_text(page_title(page),2,(w-360).max(48)),2,0xb7c4d9);
-            let hints:&[(&str,&str)]=if pad {&[("","KEYBOARD"),("","PAD")]}else{&[("Y","KEYBOARD")]};
-            let areas=view::hints_for(screen,w-224,44,200,hints,app.controller_available);
-            for(rect,action)in areas.into_iter().zip([Action::Keyboard,Action::Pad]) {app.hit(touch_rect(rect),action);}
-        }else if id=="xbox"&&app.touch_available {
-            let compact=w<540;
-            let title=if compact{"Xbox"}else{"Xbox Cloud Gaming"};
-            screen.text_case(24,49,title,2,0xd5f1d5);
-            let width=if compact{((w-140)/3).clamp(52,75)}else{108};
-            let labels=if compact {
-                [("PAUSE",Action::AppMenu),("KEYS",Action::Keyboard),(if app.gamepad.visible{"HIDE PAD"}else{"PAD"},Action::Pad)]
-            }else{
-                [("PAUSE",Action::AppMenu),("KEYBOARD",Action::Keyboard),(if app.gamepad.visible{"HIDE PAD"}else{"CONTROLS"},Action::Pad)]
-            };
-            for (i,(label,action)) in labels.into_iter().enumerate() {
-                let rect=Rect{x:w-24-(i as i32+1)*(width+7),y:40,w:width,h:36};
-                button(screen,app,rect,label,action,action==Action::Pad&&app.gamepad.visible);
-            }
-        }else{
-            view::title(screen,page_title(page));
-            button(screen,app,Rect{x:w-118,y:42,w:94,h:32},"PAUSE",Action::AppMenu,false);
-        }}else{view::title(screen,page_title(page));}
+        if !matches!(page,Page::Application(_)|Page::Recent) {view::title(screen,page_title(page));}
+        if matches!(page,Page::Recent|Page::Application(_)) && app.touch_available && !app.keyboard.visible {
+            screen.rounded(w/2-46,h-10,92,5,2,0xd6d9e2);
+        }
     }
     if app.page==Page::Power {
         app.hits.clear();
@@ -1755,28 +1761,6 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         let layout=view::power_layout(w,h);
         for(rect,action)in layout.rows.into_iter().zip([Action::PowerOff,Action::Reboot,Action::LockScreen]){app.hit(touch_rect(rect),action);}
         if app.controller_available {app.hit(touch_rect(layout.cancel),Action::Back);app.hit(touch_rect(layout.confirm),Action::Open);}
-    }
-    if app.app_menu {
-        app.hits.clear();
-        let is_app=matches!(app.page,Page::Application(_));
-        // One compact action row on every touchscreen application.
-        let pw=(w-24).min(426);let x=(w-pw)/2;let ph=158;let y=(h-ph)/2;
-        screen.rounded(x+3,y+7,pw,ph,23,0x090c1b);
-        screen.rounded_gradient(x,y,pw,ph,22,0x9185c9,0x354164);
-        screen.rounded_gradient(x+2,y+2,pw-4,ph-4,20,0x3a395f,0x14192e);
-        screen.rounded_gradient(x+18,y+6,pw-36,3,2,0xc1b4f9,0x61558f);
-        screen.text_case((w-text_width("PAUSED",3))/2,y+16,"PAUSED",3,0xffffff);
-        screen.text_case(x+18,y+46,if is_app{"Dashboard keeps app open"}else{"Dashboard paused"},1,0xb7c4d9);
-        let bw=(pw-36)/2;
-        if is_app {
-            let third=(pw-48)/3;
-            pause_button(screen,app,Rect{x:x+12,y:y+72,w:third,h:66},"RESUME",Action::AppMenu);
-            pause_button(screen,app,Rect{x:x+24+third,y:y+72,w:third,h:66},"DASHBOARD",Action::ParkApp);
-            pause_button(screen,app,Rect{x:x+36+third*2,y:y+72,w:third,h:66},"CLOSE",Action::CloseApp);
-        }else{
-            pause_button(screen,app,Rect{x:x+12,y:y+72,w:bw,h:66},"RESUME",Action::AppMenu);
-            pause_button(screen,app,Rect{x:x+24+bw,y:y+72,w:bw,h:66},"HOME",Action::Home);
-        }
     }
     let now=Instant::now();
     let archive_visible=!app.busy&&app.page!=Page::Power&&app.archives.draw(screen,now);
@@ -1970,44 +1954,29 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
     if app.busy{return Ok(());}
     app.cancel_gestures();app.animate();
     let(w,h)=(width as i32,height as i32);
-    if app.app_menu && !matches!(action,Action::AppMenu|Action::ParkApp|Action::ResumeApp|Action::CloseApp|Action::Home|Action::Back|Action::GestureBack|Action::Open|Action::Volume(_)|Action::Power|Action::LockScreen){return Ok(());}
     match action {
-        Action::AppMenu if app.page!=Page::Calibration=>{
-            if app.app_menu {
-                app.app_menu=false;app.keyboard.visible=app.app_menu_controls.0;app.gamepad.visible=app.app_menu_controls.1;
-            }else{
-                app.app_menu_controls=(app.keyboard.visible,app.gamepad.visible);
-                app.release_input(w,h);app.app_menu=true;
-            }
-        },
-        Action::AppMenu=>{},
         Action::AppSwitcher=>match app.page {
             Page::Application(_)=>{
                 app.park_current(w,h);
-                // A failed or already closing launch stays on its original
-                // error/closing route; do not attach it to a recent card.
-                if app.parked_app.is_some(){app.page=Page::Recent;}
+                if app.parked_app.is_some(){app.flow.overview();app.page=Page::Recent;}
             },
-            Page::Home=>app.page=Page::Recent,
-            Page::Recent=>app.page=Page::Home,
+            Page::Home if app.parked_app.is_some()=>{app.flow.overview();app.page=Page::Recent;},
+            Page::Recent=>return dispatch(app,Action::Home,width,height,work),
             _=>{},
         },
-        Action::ParkApp=>{if app.app_menu{app.park_current(w,h);}},
-        Action::ResumeApp=>{if matches!(app.page,Page::Home|Page::Recent)&&!app.app_menu{app.resume_parked();}},
+        Action::ResumeApp=>{if matches!(app.page,Page::Home|Page::Recent){app.resume_parked();}},
         Action::CloseApp=>{
-            if app.app_menu&&matches!(app.page,Page::Application(_)){app.close_to(Page::Home,w,h);}
-            else if matches!(app.page,Page::Home|Page::Recent)&&!app.app_menu&&app.parked_app.take().is_some(){
-                // Stop only the owned supervisor; retain the current
-                // dashboard view until its cleanup completes.
-                app.close_to(app.page,w,h);
+            if matches!(app.page,Page::Home|Page::Recent)&&app.parked_app.take().is_some(){
+                app.reset_dashboard();
+                app.flow.dismiss();
+                app.page=Page::Home;
+                app.close_to(Page::Home,w,h);
             }
         },
         Action::GestureBack=>{
-            if app.app_menu {return dispatch(app,Action::AppMenu,width,height,work);}
             if app.page==Page::Wifi {if app.wifi.key(1){app.page=Page::Settings;}return Ok(());}
             if matches!(app.page,Page::Application(_))&&app.keyboard.visible {return dispatch(app,Action::Keyboard,width,height,work);}
-            // Native communications views handle Escape locally. The pause
-            // menu is always available to leave an application at its root.
+            // Native communications views handle Escape locally.
             if matches!(app.page,Page::Application("phone"|"alice"))&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing()) {
                 app.send(vec!["S 65307\n".into()]);return Ok(());
             }
@@ -2016,7 +1985,6 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::ToggleNotifications=>{app.alerts.toggle_mode();if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Notifications kept in memory: {error}"));}}},
         Action::Select(index)=>{if app.page==Page::Home&&app.tiles().contains(&index){app.selected=index;}},
         Action::Activate(index)=>{if app.page==Page::Home&&app.tiles().contains(&index){app.selected=index;app.activate(width,height);}},
-        Action::Open if app.app_menu=>return dispatch(app,Action::AppMenu,width,height,work),
         Action::Open=>match app.page {
             Page::Home=>app.activate(width,height),
             Page::Recent=>return dispatch(app,Action::ResumeApp,width,height,work),
@@ -2101,7 +2069,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         },
         Action::Info(text)=>app.notice(text),
         Action::LockScreen=>app.lock_screen(w,h),
-        Action::Back if app.app_menu=>return dispatch(app,Action::AppMenu,width,height,work),
+        Action::Back if app.page==Page::Recent=>return dispatch(app,Action::Home,width,height,work),
         Action::Back=>match app.page {
             Page::Wifi=>{app.wifi.close();app.page=Page::Settings;},
             Page::Calibration=>app.cancel_calibration(),
@@ -2116,9 +2084,11 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             },_=>app.page=Page::Home,
         },
         Action::Home=>{
+            app.reset_dashboard();
+            if app.page==Page::Recent || app.page==Page::Power && app.power_return==Page::Recent {app.flow.dismiss();}
             if matches!(app.page,Page::Application(_)){app.park_current(w,h);}
             else if app.page==Page::Power&&matches!(app.power_return,Page::Application(_)) {
-                app.page=app.power_return;app.app_menu=false;
+                app.page=app.power_return;
                 app.keyboard.visible=app.power_controls.0;app.gamepad.visible=app.power_controls.1;
                 app.park_current(w,h);
             }
@@ -2164,7 +2134,6 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             }
         },
         Action::Power=>{
-            if app.app_menu {app.app_menu=false;}
             if app.page!=Page::Power {app.power_return=app.page;app.power_controls=(app.keyboard.visible,app.gamepad.visible);app.release_input(w,h);app.power_selected=0;app.page=Page::Power;}
         },
         Action::Brightness(change)=>{
@@ -2335,7 +2304,7 @@ fn run_live(options: Options) -> io::Result<()> {
     let display_lock=boot_animation::DisplayLock::open()?;
     let mut updates=super::updates::Updates::new();
     let show_update=|app:&App| app.page==Page::Home && !app.alerts.visible() && !app.screen_lock.captures_input()
-        && !app.usb.active() && !app.debug_usb.active() && !app.busy && !app.app_menu;
+        && !app.usb.active() && !app.debug_usb.active() && !app.busy;
     let mut app=App::new(false,DEFAULT_ROTATION);load_preferences(&mut app);
     // The J13 mount check finishes before the dashboard starts. A missing
     // mount must not send the background Vault service into PIN setup.
@@ -2347,7 +2316,7 @@ fn run_live(options: Options) -> io::Result<()> {
     // Use the absolute axis ranges reported by the direct touchscreen or virtio tablet.
     if BOARD.direct_axes { app.calibrated=true; app.auto_rotate=false; }
     if VIRTUAL {
-        app.status = Status::read(&mut touch_policy::BatteryDisplay::default());
+        app.status = Status::read(&mut touch_policy::BatteryDisplay::default(),&mut usb_ui::Discovery::default());
     }
     app.phone_capable = Path::new("/run/diamond-modem-present").is_file();
     if let Some(rotation)=options.rotation{app.rotation=rotation;}
@@ -2394,8 +2363,9 @@ fn run_live(options: Options) -> io::Result<()> {
     let (status_tx,status_rx)=mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut gauge=touch_policy::BatteryDisplay::default();
+        let mut discovery=usb_ui::Discovery::default();
         loop {
-            if let Err(mpsc::TrySendError::Disconnected(_))=status_tx.try_send(Status::read(&mut gauge)){break;}
+            if let Err(mpsc::TrySendError::Disconnected(_))=status_tx.try_send(Status::read(&mut gauge,&mut discovery)){break;}
             thread::sleep(Duration::from_secs(1));
         }
     });
@@ -2724,6 +2694,10 @@ fn run_live(options: Options) -> io::Result<()> {
         }
         let before=(app.page,app.session.as_ref().map(|s|(s.ready(),s.closing())));
         app.poll_session(screen.width,screen.height);
+        // A swipe during startup can park the process before its first XWD
+        // frame. Take that frame once, without polling a parked display.
+        if app.parked_app.is_some() && before.1==Some((false,false))
+            && app.session.as_ref().is_some_and(|s|s.ready()&&!s.closing()) {app.freeze_app();}
         if before!=(app.page,app.session.as_ref().map(|s|(s.ready(),s.closing()))){frame_clock.invalidate();}
         if app.pending_system.is_some()&&app.session.is_some()&&app.power_transition.as_ref().is_some_and(|p|p.began.elapsed()>=Duration::from_secs(15)) {
             app.pending_system=None;app.power_transition=None;app.busy=false;
@@ -2819,7 +2793,7 @@ fn run_live(options: Options) -> io::Result<()> {
             // its actual scroll. The pixel sampler invalidates on a change.
             let app_motion=J13 && screen.gpu.is_some() && matches!(event,Event::Touch(Touch::Move(..)))
                 && matches!(app.page,Page::Application(_)) && app.pointer.active()
-                && !app.screen_lock.captures_input() && !app.gamepad.visible && !app.app_menu
+                && !app.screen_lock.captures_input() && !app.gamepad.visible
                 && !app.usb.active() && !app.debug_usb.active() && !alert_input_blocked;
             if !app_motion {frame_clock.invalidate();}
             if app.screen_lock.captures_input() {
@@ -2855,8 +2829,8 @@ fn run_live(options: Options) -> io::Result<()> {
                 let mut keys=app.physical.report(report);
                 if was_selecting&&!app.physical.selecting(){app.release_selection();}
                 let game=!app.usb.active()&&matches!(app.page,Page::Application("games"|"xbox"))&&app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing());
-                let commands=app.physical.commands(game&&accept_actions&&!alert_input_blocked&&!app.app_menu&&!app.busy&&!keys.contains(&0x13c));app.send(commands);
-                if game&&!alert_input_blocked&&!app.app_menu{keys.retain(|key|*key==0x13c);}
+                let commands=app.physical.commands(game&&accept_actions&&!alert_input_blocked&&!app.busy&&!keys.contains(&0x13c));app.send(commands);
+                if game&&!alert_input_blocked{keys.retain(|key|*key==0x13c);}
                 for key in keys.into_iter().rev(){events.push_front(Event::Key(key));}
                 continue;
             }
@@ -2983,14 +2957,14 @@ fn run_live(options: Options) -> io::Result<()> {
             }else{if app.usb.contacts(&[],screen.width as i32,screen.height as i32){frame_clock.invalidate();}}
             app.usb.publish_pad(Instant::now());
         }
-        if !app.usb.active()&&accept_actions&&!app.screen_lock.captures_input()&&!alert_input_blocked&&!app.app_menu&&app.notice_touch.is_none()&&app.edge_gesture.is_none()&&matches!(app.page,Page::Application(_)) {
+        if !app.usb.active()&&accept_actions&&!app.screen_lock.captures_input()&&!alert_input_blocked&&app.notice_touch.is_none()&&app.edge_gesture.is_none()&&matches!(app.page,Page::Application(_))&&app.flow.showing_app() {
             let commands=app.pointer.tick(Instant::now());app.send(commands);
             for contacts in inputs.take_contact_frames(){
                 let commands=app.gamepad.update(&contacts,screen.width as i32,screen.height as i32);app.send(commands);
             }
             let commands=app.gamepad.update(&inputs.contacts(),screen.width as i32,screen.height as i32);app.send(commands);
         }
-        if app.app_menu||app.parked_app.is_some()||app.notice_touch.is_some()||app.edge_gesture.is_some(){inputs.take_contact_frames();}
+        if !app.flow.showing_app()||app.parked_app.is_some()||app.notice_touch.is_some()||app.edge_gesture.is_some(){inputs.take_contact_frames();}
         if inputs.contacts().is_empty(){app.notice_touch=None;}
         if alert_input_blocked {
             inputs.take_contact_frames();
@@ -3045,7 +3019,7 @@ fn run_live(options: Options) -> io::Result<()> {
         // display frame. UI invalidations and overlay animations still draw.
         let stream=if stream && can_present && screen.gpu.is_some() && app.power_transition.is_none() {
             match &mut app.session {
-                Some(session) if session.fills_content(screen.width,screen.height,TITLE_HEIGHT as usize) => {
+                Some(session) if session.fills_content(screen.width,screen.height,APP_TOP as usize) => {
                     session.monitor_app(now,&mut sampling,app.status.reduced_background).unwrap_or_else(|error| {
                         session.fail(format!("Application frame: {error}"));
                         true
@@ -3336,15 +3310,15 @@ mod tests {
         sysfs.write("atc260x-battery/capacity", b"0\n");
         sysfs.write("atc260x-battery/voltage_now", b"0\n");
         let initial = battery_read(&sysfs.0).unwrap();
-        assert_eq!(initial.meter(), "+BAT");
+        assert_eq!(initial.meter(), "BAT");
         assert_eq!(initial.capacity, None);
         assert!(!initial.description.contains("0%"));
         sysfs.write("atc260x-battery/voltage_now", b"3822000\n");
         sysfs.write("atc260x-battery/capacity", b"32\n");
-        assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "+32%");
+        assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "32");
         sysfs.write("atc260x-battery/voltage_now", b"3300000\n");
         sysfs.write("atc260x-battery/capacity", b"0\n");
-        assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "+0%");
+        assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "0");
     }
     #[test]
     fn usb_meter_confirms_zero_and_recovery_in_both_views() {
@@ -3357,9 +3331,9 @@ mod tests {
             value.stabilize_meter(&mut gauge, usb);
             (value.meter(), value.description)
         };
-        let five = ("+5%".into(), "Charging 5%".into());
-        let empty = ("+0%".into(), "Charging 0%".into());
-        for _ in 0..4 { assert_eq!(read(0, 3_299_000, true).0, "+BAT"); }
+        let five = ("5".into(), "Charging 5%".into());
+        let empty = ("0".into(), "Charging 0%".into());
+        for _ in 0..4 { assert_eq!(read(0, 3_299_000, true).0, "BAT"); }
         for _ in 0..5 {
             assert_eq!(read(5, 3_319_000, true), five);
             assert_eq!(read(0, 3_299_000, true), five);
@@ -3386,7 +3360,7 @@ mod tests {
         assert_eq!(brightness_at(&backlight_directory(&sysfs.0).unwrap()).unwrap(), (160, 255));
         assert_eq!(joinet::hdmi(&sysfs.0), "Connected");
         assert_eq!(usb_state(&sysfs.0).unwrap(), "configured");
-        assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "+53%");
+        assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "53");
         assert!(!options(&[]).unwrap().unwrap().preview_phone);
         assert_eq!(DEFAULT_ROTATION, Rotation::R180);
     }
@@ -3496,7 +3470,7 @@ mod tests {
         new.audio_output="HEADPHONES";
         assert!(new.changed_on(Page::Settings,&old));
         assert!(!new.changed_on(Page::Application("box86"),&old));
-        new.battery_meter="49%".into();
+        new.battery_meter="49".into();
         assert!(new.changed_on(Page::Application("box86"),&old));
     }
 
@@ -3509,7 +3483,7 @@ mod tests {
             .unwrap().unwrap();
         let status = Status::demo(parsed.preview_status.unwrap(), true);
         assert_eq!(status.clock, clock);
-        assert_eq!(status.battery_meter, "+86%");
+        assert_eq!(status.battery_meter, "86");
         assert!(status.radio.wifi_connected && status.radio.registered);
         assert!(status.radio.wifi_dbm.is_some() && status.radio.quality.is_some());
         let wifi_only = Status::demo(clock.into(), false);
@@ -3649,7 +3623,7 @@ mod tests {
         fixture.write("pm8916-battery/type",b"Battery\n");fixture.write("pm8916-battery/present",b"1\n");
         fixture.write("pm8916-battery/status",b"Charging\n");fixture.write("pm8916-battery/voltage_now",b"3695241\n");
         let battery=battery_read(&fixture.0).unwrap();
-        assert_eq!(battery.capacity,None);assert_eq!(battery.meter(),"+BAT");assert!(battery.description.contains("3.70V"));
+        assert_eq!(battery.capacity,None);assert_eq!(battery.meter(),"BAT");assert!(battery.description.contains("3.70V"));
         fixture.write("pm8916-battery/status",b"Not charging\n");
         assert_eq!(battery_read(&fixture.0).unwrap().meter(),"BAT");
         fixture.write("pm8916-battery/voltage_now",b"99999999\n");
@@ -3664,22 +3638,22 @@ mod tests {
         f.write("pm8916-battery/status",b"Charging\n");f.write("pm8916-battery/voltage_now",b"3710000\n");
         f.write("pm8916-battery/temp",b"250\n");f.write("pm8916-battery/device/battery_id_ohms",b"100000\n");
         let estimate=battery_read(&f.0).unwrap();
-        assert_eq!(estimate.meter(),"+17%");
+        assert_eq!(estimate.meter(),"17");
         assert!(estimate.estimated);
         assert!(estimate.description.contains("charging voltage estimate; not measured charge"));
         f.write("pm8916-battery/voltage_ocv",b"3806000\n");
         let ocv=battery_read(&f.0).unwrap();
-        assert_eq!(ocv.meter(),"+50%");
+        assert_eq!(ocv.meter(),"50");
         assert!(ocv.description.contains("OCV estimate; not measured charge"));
         f.write("pm8916-battery/status",b"Discharging\n");
-        assert_eq!(battery_read(&f.0).unwrap().meter(),"50%");
+        assert_eq!(battery_read(&f.0).unwrap().meter(),"50");
         f.write("pm8916-battery/status",b"Charging\n");
         f.write("pm8916-battery/device/battery_id_ohms",b"75000\n");
-        assert_eq!(battery_read(&f.0).unwrap().meter(),"+BAT");
+        assert_eq!(battery_read(&f.0).unwrap().meter(),"BAT");
         f.write("pm8916-battery/device/battery_id_ohms",b"100000\n");
         f.write("pm8916-battery/charge_now",b"648000\n");f.write("pm8916-battery/charge_full",b"3240000\n");
-        assert_eq!(battery_read(&f.0).unwrap().meter(),"+20%");
-        f.write("pm8916-battery/capacity",b"42\n");assert_eq!(battery_read(&f.0).unwrap().meter(),"+42%");
+        assert_eq!(battery_read(&f.0).unwrap().meter(),"20");
+        f.write("pm8916-battery/capacity",b"42\n");assert_eq!(battery_read(&f.0).unwrap().meter(),"42");
     }
     #[test]
     fn all_shared_pages_keep_touch_targets_inside_both_landscapes_and_skins() {
@@ -3761,7 +3735,7 @@ mod tests {
                 assert!(!app.hits.iter().any(|hit|matches!(hit.action,Action::Open|Action::Navigate(_)|Action::AdjustSetting(_)|Action::Back)),"{page:?}");
                 assert_eq!(app.edge_touch(Touch::Down(width as i32/2,height as i32-3),width as i32,height as i32),Some(None));
                 assert_eq!(app.edge_touch(Touch::Up(width as i32/2,height as i32-150),width as i32,height as i32),
-                    Some(Some(if page==Page::Home{Action::AppSwitcher}else{Action::AppMenu})));
+                    Some(Some(Action::Home)));
             }
         }
     }
@@ -3818,7 +3792,7 @@ mod tests {
         let(w,h)=(screen.width as i32,screen.height as i32);screen.light=app.light;
         screen.rounded_gradient(0,0,w,h,0,0x191919,0x050505);
         screen.rounded_gradient(w-180,-90,300,240,100,0x252525,0x151515);
-        view::status_bar(screen,view::StatusBar{clock:"DATE/TIME ?",battery:"BAT ?",connected:false,signal:None,cellular:None});
+        view::status_bar(screen,view::StatusBar{clock:"DATE/TIME ?",battery:"BAT ?",charging:false,connected:false,signal:None,cellular:None});
         screen.rect(24,35,w-48,1,0x383838);
         let page=if app.page==Page::Power{app.power_return}else{app.page};
         screen.text(24,49,page_title(page),2,0xb7c4d9);
@@ -3944,11 +3918,40 @@ mod tests {
         assert_eq!(comparisons,4*(view::home_tiles(false).len()+2));
     }
     #[test]
+    fn charging_changes_only_the_battery_icon_even_when_the_level_is_unchanged() {
+        let mut status = Status::demo("12:00".into(), false);
+        let charging = status.clone();
+        status.charging = false;
+        assert!(status.changed_on(Page::Settings, &charging));
+        assert!(charging.changed_on(Page::Home, &status));
+        let width = 640;
+        let left = width - 24 - 44;
+        for label in ["0", "5", "64", "100", "BAT", "NO BAT"] {
+            let draw = |charging| {
+                let mut screen = new_screen(File::open("/dev/null").unwrap(), width, 36);
+                view::status_bar(&mut screen, view::StatusBar {
+                    clock: "12:00", battery: label, charging, connected: false, signal: None, cellular: None,
+                });
+                screen.pixels
+            };
+            let off = draw(false);
+            let on = draw(true);
+            let mut white = 0;
+            for (i, (a, b)) in off.chunks_exact(4).zip(on.chunks_exact(4)).enumerate() {
+                if a == b { continue; }
+                assert!((left+2..left+38).contains(&(i % width)) && (9..25).contains(&(i / width)),
+                    "{label} pixel {},{} off {a:?} on {b:?}", i % width, i / width);
+                if b == 0xffffffu32.to_le_bytes() { white += 1; }
+            }
+            if label == "NO BAT" { assert_eq!(on, off); } else { assert!(white >= 32); }
+        }
+    }
+    #[test]
     fn antenna_is_immediately_before_battery_and_has_no_fabricated_strength() {
         let mut unknown=new_screen(File::open("/dev/null").unwrap(),640,480);
         let mut measured=new_screen(File::open("/dev/null").unwrap(),640,480);
         let draw=|screen:&mut Screen,quality|view::status_bar(screen,view::StatusBar{
-            clock:"2026-12-09 12:00 UTC",battery:"BAT ?",connected:false,signal:None,
+            clock:"2026-12-09 12:00 UTC",battery:"BAT ?",charging:false,connected:false,signal:None,
             cellular:Some(view::Cellular{available:true,registered:true,quality,active_call:false}),
         }).unwrap();
         let area=draw(&mut unknown,None);let other=draw(&mut measured,Some(67));
@@ -4173,11 +4176,11 @@ mod retained_app_regression {
         let(tx,_rx)=mpsc::channel();
         app.launch("xbox",None,1024,600);
         app.keyboard.visible=true;app.gamepad.visible=false;
-        dispatch(&mut app,Action::AppMenu,1024,600,&tx).unwrap();
-        dispatch(&mut app,Action::ParkApp,1024,600,&tx).unwrap();
+        dispatch(&mut app,Action::AppSwitcher,1024,600,&tx).unwrap();
+        dispatch(&mut app,Action::Home,1024,600,&tx).unwrap();
         assert_eq!(app.page,Page::Home);
         assert_eq!(app.parked_app,Some(ParkedApp{id:"xbox",controls:(true,false)}));
-        assert!(!app.keyboard.visible&&!app.gamepad.visible&&!app.app_menu);
+        assert!(!app.keyboard.visible&&!app.gamepad.visible);
         assert!(app.closing_to.is_none()&&app.pending_launch.is_none());
         dispatch(&mut app,Action::Settings,1024,600,&tx).unwrap();
         assert_eq!(app.page,Page::Settings);assert!(app.parked_app.is_some());
@@ -4238,11 +4241,11 @@ mod retained_app_regression {
         dispatch(&mut app,Action::Home,1024,600,&tx).unwrap();
         dispatch(&mut app,Action::Launch("phone"),1024,600,&tx).unwrap();
         app.launch("games",Some(PathBuf::from("/storage/Device/other.zip")),1024,600);
-        assert_eq!(app.page,Page::Home);assert_eq!(app.app_path.as_ref(),Some(&path));
+        assert_eq!(app.page,Page::Recent);assert_eq!(app.app_path.as_ref(),Some(&path));
         assert_eq!(app.parked_app.unwrap().id,"games");
         app.launch("games",Some(path),1024,600);
         assert_eq!(app.page,Page::Application("games"));assert!(app.parked_app.is_none());
-        dispatch(&mut app,Action::AppMenu,1024,600,&tx).unwrap();
+        dispatch(&mut app,Action::AppSwitcher,1024,600,&tx).unwrap();
         dispatch(&mut app,Action::CloseApp,1024,600,&tx).unwrap();
         assert_eq!(app.page,Page::Home);assert!(app.parked_app.is_none());
     }
@@ -4258,51 +4261,90 @@ mod retained_app_regression {
     }
 
     #[test]
-    fn pause_menu_dashboard_and_home_resume_have_independent_tap_targets() {
+    fn gesture_flow_animates_the_frame_without_a_title_or_action_buttons() {
         let assets=Assets::new();
+        let (tx,_rx)=mpsc::channel();
         for (w,h) in [(640,480),(1024,600)] {
+            let mut app=App::new(true,Rotation::R90);
             let mut screen=new_screen(File::open("/dev/null").unwrap(),w,h);
-            let mut app=App::new(true,Rotation::R90);let(tx,_rx)=mpsc::channel();
-            app.launch("xbox",None,w,h);
-            dispatch(&mut app,Action::AppMenu,w,h,&tx).unwrap();
+            let (width,height)=(w as i32,h as i32);
+            let (x,y)=(width/2,height-2);
+            app.selected=8;app.carousel=app.selected_slot() as f32;
+            app.launch("box86",None,w,h);
             render(&mut screen,&mut app,&assets,0.,0.);
-            let park=app.hits.iter().find(|hit|hit.action==Action::ParkApp).unwrap().rect;
-            let close=app.hits.iter().find(|hit|hit.action==Action::CloseApp).unwrap().rect;
-            assert!(park.x+park.w<close.x);
-            let point=(park.x+park.w/2,park.y+park.h/2);
-            app.input(Event::Touch(Touch::Down(point.0,point.1)),w as i32,h as i32);
-            assert_eq!(app.input(Event::Touch(Touch::Up(point.0,point.1)),w as i32,h as i32),Some(Action::ParkApp));
-            dispatch(&mut app,Action::ParkApp,w,h,&tx).unwrap();
-            render(&mut screen,&mut app,&assets,0.,0.);
-            let resume=app.hits.iter().find(|hit|hit.action==Action::ResumeApp).unwrap().rect;
-            assert!(resume.y>=h as i32-68&&resume.y+resume.h<=h as i32-touch_policy::EDGE);
-            assert_eq!(app.edge_touch(Touch::Down(resume.x+10,resume.y+10),w as i32,h as i32),None);
-        }
-    }
-}
-
-#[cfg(test)]
-mod app_menu_regression {
-    use super::*;
-    #[test]
-    fn pause_menu_has_only_three_application_actions_in_one_row() {
-        let assets=Assets::new();
-        for (w,h) in [(640,480),(1024,600)] {
-            for id in ["xbox","games","media","phone","alice"] {
-                let mut screen=new_screen(File::open("/dev/null").unwrap(),w,h);
-                let mut app=App::new(true,Rotation::R90);
-                app.page=Page::Application(id);app.app_menu=true;
-                render(&mut screen,&mut app,&assets,0.,0.);
-                let actions:Vec<_>=app.hits.iter().map(|hit|hit.action).collect();
-                assert_eq!(actions,vec![Action::AppMenu,Action::ParkApp,Action::CloseApp]);
-                for hit in &app.hits {
-                    assert_eq!(hit.rect.y,(h as i32-158)/2+72);
-                    assert_eq!(hit.rect.h,66);
-                }
-                assert!(app.hits.windows(2).all(|pair|pair[0].rect.x+pair[0].rect.w<pair[1].rect.x));
+            assert!(app.hits.is_empty());
+            let rows=h-APP_TOP as usize;
+            let mut pixels=vec![0;w*rows*4];
+            for (i,p) in pixels.chunks_exact_mut(4).enumerate(){
+                p.copy_from_slice(&(0x120000u32+i as u32).to_le_bytes());
             }
+            let frame=std::sync::Arc::new(pixels);
+            app.flow.freeze(Some(frame.clone()));
+            assert_eq!(app.edge_touch(Touch::Down(x,y),width,height),Some(None));
+            assert_eq!(app.edge_touch(Touch::Move(x,y-106),width,height),Some(None));
+            let at=app.flow.draw(&mut screen);
+            assert!(at.w<width && at.w>width*3/4);
+            let action=app.edge_touch(Touch::Up(x,y-116),width,height).flatten().unwrap();
+            dispatch(&mut app,action,w,h,&tx).unwrap();
+            assert!(app.animating(Instant::now()));
+            for _ in 0..20 {app.flow.advance(0.02,true);}
+            render(&mut screen,&mut app,&assets,0.,0.);
+            assert_eq!(app.hits.len(),1);
+            assert_eq!(app.hits[0].action,Action::ResumeApp);
+            let card=app.hits[0].rect;
+            assert_eq!(card.w,width*3/4);
+            let dest=((card.y+card.h/2) as usize*w+x as usize)*4;
+            let source=((card.h/2) as usize*rows/card.h as usize*w+w/2)*4;
+            assert_eq!(&screen.pixels[dest..dest+4],&frame[source..source+4]);
+            // Moving the card then cancelling leaves a live, selectable app.
+            app.input(Event::Touch(Touch::Down(x,height/2)),width,height);
+            app.input(Event::Touch(Touch::Move(x,height/2-90)),width,height);
+            assert!(app.flow.draw(&mut screen).y<card.y);
+            app.input(Event::Touch(Touch::Cancel),width,height);
+            for _ in 0..20 {app.flow.advance(0.02,true);}
+            assert_eq!(app.flow.draw(&mut screen),card);
+            // A second edge swipe returns to the first tile without closing.
+            for expected in [Page::Home,Page::Recent] {
+                app.edge_touch(Touch::Down(x,y),width,height);
+                let action=app.edge_touch(Touch::Up(x,y-132),width,height).flatten().unwrap();
+                dispatch(&mut app,action,w,h,&tx).unwrap();
+                assert_eq!(app.page,expected);
+                assert_eq!(app.selected_slot(),0);
+                assert_eq!(app.parked_app.unwrap().id,"box86");
+                for _ in 0..20 {app.flow.advance(0.02,true);}
+                render(&mut screen,&mut app,&assets,0.,0.02);
+                if expected==Page::Home {assert!(app.hits.iter().all(|hit|matches!(hit.action,Action::Activate(_))));}
+            }
+            dispatch(&mut app,Action::ResumeApp,w,h,&tx).unwrap();
+            app.flow.advance(0.016,false);
+            let expanding=app.flow.draw(&mut screen);
+            assert!(expanding.w>card.w && expanding.w<width);
+            for _ in 0..20 {app.flow.advance(0.02,false);}
+            assert!(app.flow.showing_app());
+            assert_eq!(std::sync::Arc::strong_count(&frame),1);
         }
     }
+
+    #[test]
+    fn dashboard_swipe_resets_navigation_and_top_swipes_keep_controls_accessible() {
+        let mut app=App::new(true,Rotation::R90);
+        let (tx,_rx)=mpsc::channel();
+        for page in [Page::Settings,Page::Device,Page::Files(FileKind::Storage),Page::Home] {
+            app.page=page;app.selected=3;app.settings_scroll=77;app.info_scroll=5;app.files_scroll=8;
+            app.edge_touch(Touch::Down(500,599),1024,600);
+            let action=app.edge_touch(Touch::Up(500,455),1024,600).flatten().unwrap();
+            dispatch(&mut app,action,1024,600,&tx).unwrap();
+            assert_eq!(app.page,Page::Home);
+            assert_eq!((app.selected_slot(),app.settings_scroll,app.info_scroll,app.files_scroll),(0,0,0,0));
+        }
+        app.launch("xbox",None,1024,600);
+        for (x,action) in [(128,Action::Keyboard),(850,Action::Pad)] {
+            assert_eq!(app.edge_touch(Touch::Down(x,3),1024,600),Some(None));
+            assert_eq!(app.edge_touch(Touch::Up(x,150),1024,600),Some(Some(action)));
+        }
+        assert_eq!(app.input(Event::Key(0x13c),1024,600),Some(Action::AppSwitcher));
+    }
+
     #[test]
     fn bottom_edge_swipe_parks_without_closing_and_card_tap_resumes() {
         let assets=Assets::new();
@@ -4339,7 +4381,7 @@ mod app_menu_regression {
             let action=app.input(Event::Touch(Touch::Up(x,y-104)),w as i32,h as i32);
             assert_eq!(action,Some(Action::CloseApp));
             dispatch(&mut app,action.unwrap(),w,h,&tx).unwrap();
-            assert_eq!(app.page,Page::Recent);
+            assert_eq!(app.page,Page::Home);
             assert!(app.parked_app.is_none());
             render(&mut screen,&mut app,&assets,0.,0.);
             assert!(!app.hits.iter().any(|hit|matches!(hit.action,Action::ResumeApp|Action::CloseApp)));

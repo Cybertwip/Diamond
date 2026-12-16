@@ -61,7 +61,15 @@ int main(int argc, char **argv) {
     if (fd < 0) return 1;
     if (!strcmp(argv[1], "--check"))
         return (msi ? check_msi(fd) : diamond_debug_windows_pe32(fd)) ? 1 : 0;
-    if (msi && !strcmp(argv[1], "--install")) {
+    if (!strcmp(argv[1], "--update-prefix")) {
+        // Only run the read-only runtime's own setup program with this flag.
+        char directory[PATH_MAX];
+        char *update[] = {"-u", NULL};
+        if (strcmp(argv[2], "wineboot.exe") || !getcwd(directory, sizeof directory) ||
+            strcmp(directory, SYSTEM_PE) || diamond_win_trusted_file(SYSTEM_PE "/wineboot.exe", 0, 0) ||
+            diamond_debug_windows_preflight(fd)) return 1;
+        diamond_debug_windows_exec(fd, argv[2], update);
+    } else if (msi && !strcmp(argv[1], "--install")) {
         install_msi(fd, argv[2]);
     } else if (!msi && (!strcmp(argv[1], "--run") || !strcmp(argv[1], "--run-windowed"))) {
         char *windowed[] = {"-window", NULL};

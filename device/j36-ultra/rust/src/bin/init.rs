@@ -145,6 +145,8 @@ fn removable_storage(
     let mut cable_conflict = false;
     let mut probing_upstream = empty_pc_reader() || vault_bound();
     let mut requested_vault = vault_bound();
+    let mut idle = diamond_j36::usb::IdleCharger::default();
+    let mut charging = false;
     loop {
         let stopping = stop.load(Ordering::Acquire) || shutting_down();
         // Gadget teardown must finish before the host worker can change the PHY.
@@ -179,9 +181,24 @@ fn removable_storage(
             // Let the host enumerate an empty reader to provide independent
             // evidence. Never attach the public image during discovery.
             let host_id = usb_host_requested().ok();
-            if !boot_from_otg && !attached && !usb_mounted && host_id == Some(false) {
-                let want_vault = !recovery && Path::new("/run/diamond-vault-ready").is_file();
-                if (!probing_upstream || (gadget.is_none() && !vault_bound()) || unbound_reader || requested_vault != want_vault)
+            let discovery = !boot_from_otg && !attached && !usb_mounted && host_id == Some(false);
+            let want_vault = !recovery && Path::new("/run/diamond-vault-ready").is_file();
+            // Only yield an empty discovery reader. Keep the peripheral role,
+            // local SD mounts and storage worker running across a wall charge.
+            let eligible = discovery && !recovery && !want_vault && !vault_bound()
+                && !Path::new(layout::USB_ATTACHMENT).exists();
+            let powered = eligible && otg_voltage() == Some(true)
+                && usb_bit("/sys/class/power_supply/usb/vbus_sourcing") == Some(false);
+            let detached = powered && probing_upstream && empty_pc_reader() && gadget_link(false) == Some(false);
+            if !powered { charging = false; }
+            if idle.poll(std::time::Instant::now(), powered, detached)
+                && empty_pc_reader() && !vault_bound() && gadget_link(false) == Some(false)
+                && stop_gadget().is_ok() {
+                charging = true;
+                probing_upstream = false;
+            }
+            if discovery {
+                if !charging && (!probing_upstream || (gadget.is_none() && !vault_bound()) || unbound_reader || requested_vault != want_vault)
                     && std::time::Instant::now() >= retry_at {
                     requested_vault = want_vault;
                     retry_at = std::time::Instant::now() + Duration::from_secs(1);

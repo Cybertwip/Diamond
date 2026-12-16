@@ -17,7 +17,7 @@ fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidDa
 
 /// The compositor and input bridge share one logical landscape viewport.
 /// Display rotation has already been applied by the input decoder. Only remove
-/// the title bar here; rotating again would move app input away from its pixels.
+/// the status strip here; rotating again would move app input away from its pixels.
 pub fn content_touch(event: Touch, width: i32, height: i32, top: i32) -> Option<Touch> {
     if width <= 0 || top < 0 || height <= top { return None; }
     match event {
@@ -446,6 +446,18 @@ impl Session {
             .or_else(|| frame.monitor.snapshot())
     }
 
+    /// Freeze one complete XWD frame before parking the reader. CPU rendering
+    /// also uses the validated frame layout, never the composited display with
+    /// its notifications, keyboard or lock screen.
+    pub fn preview_frame(&self) -> io::Result<Option<Arc<Vec<u8>>>> {
+        if let Some(snapshot) = self.app_snapshot() { return Ok(Some(snapshot)); }
+        if self.closing() { return Ok(None); }
+        let Some(frame) = &self.frame else { return Ok(None); };
+        let mut monitor = AppMonitor::default();
+        monitor.poll(&frame.file, &frame.layout, Instant::now())?;
+        Ok(monitor.snapshot())
+    }
+
     pub fn reading_app(&self) -> bool {
         self.frame.as_ref().and_then(|frame| frame.reader.as_ref()).is_some_and(|r| r.pending)
     }
@@ -650,28 +662,29 @@ mod tests {
     }
     #[test]
     fn app_pixels_and_cropped_taps_share_hardcoded_physical_landscape_points() {
-        // The app is 1024x522 under the 78-pixel title bar. These physical
+        // The app is 1024x564 under the 36-pixel status strip. These physical
         // portrait coordinates are independent fixtures, not values computed
         // with Rotation::to_physical (which could hide a matching inverse bug).
+        assert_eq!(super::super::APP_TOP, 36);
         let markers = [
-            ((0, 0), (521, 0), (78, 1023)),
-            ((1023, 0), (521, 1023), (78, 0)),
-            ((0, 521), (0, 0), (599, 1023)),
-            ((1023, 521), (0, 1023), (599, 0)),
-            ((100, 200), (321, 100), (278, 923)),
+            ((0, 0), (563, 0), (36, 1023)),
+            ((1023, 0), (563, 1023), (36, 0)),
+            ((0, 563), (0, 0), (599, 1023)),
+            ((1023, 563), (0, 1023), (599, 0)),
+            ((100, 200), (363, 100), (236, 923)),
         ];
         let path = std::env::temp_dir().join(format!("diamond-app-rotation-{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        let mut bytes = header(1024, 522, 4096); bytes.resize(104 + 4096 * 522, 0);
+        let mut bytes = header(1024, 564, 4096); bytes.resize(104 + 4096 * 564, 0);
         for (index, ((x, y), _, _)) in markers.iter().enumerate() {
             let offset = 104 + (y * 1024 + x) * 4;
             bytes[offset..offset + 4].copy_from_slice(&(0x123400u32 + index as u32).to_le_bytes());
         }
         fs::write(&path, bytes).unwrap();
-        let mut frame = Frame::open(&path, 1024, 522).unwrap();
+        let mut frame = Frame::open(&path, 1024, 564).unwrap();
         let mut logical = vec![0; 1024 * 600 * 4];
-        frame.copy_into(&mut logical, 4096, 78).unwrap();
-        assert!(logical[..78 * 4096].iter().all(|byte| *byte == 0));
+        frame.copy_into(&mut logical, 4096, 36).unwrap();
+        assert!(logical[..36 * 4096].iter().all(|byte| *byte == 0));
         let var = VarInfo { xres:600, yres:1024, xres_virtual:600, yres_virtual:1024, bits_per_pixel:32,
             red:Bitfield{offset:16,length:8,msb_right:0}, green:Bitfield{offset:8,length:8,msb_right:0},
             blue:Bitfield{offset:0,length:8,msb_right:0}, transp:Bitfield{offset:24,length:8,msb_right:0},
@@ -686,10 +699,10 @@ mod tests {
                 let offset = (physical_y * 600 + physical_x) * 4;
                 assert_eq!(&physical[offset..offset + 4], &(0xff123400u32 + index as u32).to_le_bytes());
                 let (x, y) = rotation.from_physical(physical_x, physical_y, 600, 1024);
-                assert_eq!((x, y), (*app_x, app_y + 78));
+                assert_eq!((x, y), (*app_x, app_y + 36));
                 let mut pointer = Pointer::new(); let now = Instant::now();
-                assert_eq!(pointer.touch(content_touch(Touch::Down(x as i32, y as i32), 1024, 600, 78).unwrap(), now), vec![format!("M {app_x} {app_y}\n")]);
-                assert_eq!(pointer.touch(content_touch(Touch::Up(x as i32, y as i32), 1024, 600, 78).unwrap(), now),
+                assert_eq!(pointer.touch(content_touch(Touch::Down(x as i32, y as i32), 1024, 600, 36).unwrap(), now), vec![format!("M {app_x} {app_y}\n")]);
+                assert_eq!(pointer.touch(content_touch(Touch::Up(x as i32, y as i32), 1024, 600, 36).unwrap(), now),
                     vec![format!("M {app_x} {app_y}\n"), "B 1 1\n".into(), "B 1 0\n".into()]);
             }
         }
@@ -697,26 +710,26 @@ mod tests {
     }
     #[test]
     fn app_horizontal_drags_keep_the_same_x_axis_in_both_landscapes() {
-        for (rotation, start, end) in [(Rotation::R90, (321, 100), (321, 320)),
-                                      (Rotation::R270, (278, 923), (278, 703))] {
+        for (rotation, start, end) in [(Rotation::R90, (363, 100), (363, 320)),
+                                      (Rotation::R270, (236, 923), (236, 703))] {
             let point = |(x, y)| rotation.from_physical(x, y, 600, 1024);
             let (sx, sy) = point(start); let (ex, ey) = point(end);
-            assert_eq!((sx, sy, ex, ey), (100, 278, 320, 278));
+            assert_eq!((sx, sy, ex, ey), (100, 236, 320, 236));
             let mut pointer = Pointer::new(); let now = Instant::now();
-            pointer.touch(content_touch(Touch::Down(sx as i32, sy as i32), 1024, 600, 78).unwrap(), now);
+            pointer.touch(content_touch(Touch::Down(sx as i32, sy as i32), 1024, 600, 36).unwrap(), now);
             assert_eq!(pointer.tick(now + Duration::from_millis(500)), vec!["M 100 200\n", "B 1 1\n"]);
-            assert_eq!(pointer.touch(content_touch(Touch::Move(ex as i32, ey as i32), 1024, 600, 78).unwrap(), now), vec!["M 320 200\n"]);
-            assert_eq!(pointer.touch(content_touch(Touch::Up(ex as i32, ey as i32), 1024, 600, 78).unwrap(), now), vec!["B 1 0\n"]);
+            assert_eq!(pointer.touch(content_touch(Touch::Move(ex as i32, ey as i32), 1024, 600, 36).unwrap(), now), vec!["M 320 200\n"]);
+            assert_eq!(pointer.touch(content_touch(Touch::Up(ex as i32, ey as i32), 1024, 600, 36).unwrap(), now), vec!["B 1 0\n"]);
         }
     }
     #[test]
-    fn app_titlebar_is_excluded_and_held_contacts_clip_to_content_edges() {
-        for (x, y) in [(100,77),(-1,200),(1024,200),(100,600)] {
-            assert_eq!(content_touch(Touch::Down(x,y),1024,600,78),None);
+    fn app_status_strip_is_excluded_and_held_contacts_clip_to_content_edges() {
+        for (x, y) in [(100,35),(-1,200),(1024,200),(100,600)] {
+            assert_eq!(content_touch(Touch::Down(x,y),1024,600,36),None);
         }
-        assert_eq!(content_touch(Touch::Move(-5,20),1024,600,78),Some(Touch::Move(0,0)));
-        assert_eq!(content_touch(Touch::Up(1100,800),1024,600,78),Some(Touch::Up(1023,521)));
-        assert_eq!(content_touch(Touch::Cancel,1024,600,78),Some(Touch::Cancel));
+        assert_eq!(content_touch(Touch::Move(-5,20),1024,600,36),Some(Touch::Move(0,0)));
+        assert_eq!(content_touch(Touch::Up(1100,800),1024,600,36),Some(Touch::Up(1023,563)));
+        assert_eq!(content_touch(Touch::Cancel,1024,600,36),Some(Touch::Cancel));
     }
     #[test]
     fn xwd_rejects_wrong_viewport_endianness_masks_and_unbounded_tables() {

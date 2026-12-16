@@ -267,6 +267,9 @@ open **Settings → USB** to choose a function, or open **Vault** directly.
 The menu works before a computer connects. The supervisor loads the
 controller on demand and switches functions with the cable in place.
 Standard mode uses the stock ACM serial interface for host detection.
+On a powered cable with no USB host for 15 seconds, Standard releases
+ACM and switches to Charge Only. Debounced cable removal restores
+discovery. You can also tap **Exit Charge Mode** to retry immediately.
 Vault and Gamepad can start even when that serial interface is unavailable.
 
 * **USB Debug** enables the paired serial diagnostics service. Leave the

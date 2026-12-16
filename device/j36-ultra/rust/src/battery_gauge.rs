@@ -38,6 +38,23 @@ mod tests {
     }
 
     #[test]
+    fn charging_summary_settles_without_changing_capacity_or_hiding_low_charge() {
+        let mut meter = Meter::default();
+        let uv = Some(3_790_000);
+        for _ in 0..60 { meter.capacity(Some(68), uv, true); }
+        for _ in 0..30 { assert_eq!(meter.capacity(Some(60), uv, true), Some(60)); }
+        assert_eq!(meter.charging_summary().as_deref(), Some("64"));
+        for _ in 0..30 { meter.capacity(Some(60), uv, true); }
+        assert_eq!(meter.charging_summary(), None);
+        for (pct, voltage, online) in [(62,uv,false),(10,uv,true),(55,None,true),
+            (52,Some(3_280_000),true),(0,uv,true),(3,uv,true)] {
+            for _ in 0..60 { meter.capacity(Some(60), uv, true); }
+            meter.capacity(Some(pct), voltage, online);
+            assert_eq!(meter.charging_summary(), None);
+        }
+    }
+
+    #[test]
     fn power_loss_must_persist_and_unplugging_cancels_reduction() {
         let mut budget = BackgroundBudget::default();
         let start = Instant::now();
@@ -95,10 +112,21 @@ pub struct Meter {
     last: Option<u32>,
     zeroes: u8,
     recovery: u8,
+    charging_samples: std::collections::VecDeque<u8>,
 }
 impl Meter {
     pub fn capacity(&mut self, capacity: Option<u32>, uv: Option<u32>, charging_online: bool) -> Option<u32> {
         let sample = capacity.filter(|v| *v <= 100);
+        // A voltage-based gauge can dip when the screen wakes and rebound
+        // when it sleeps. Smooth only the compact charging indicator. Keep
+        // the actual reading for Device Info and background power policy.
+        if let Some(pct) = sample.filter(|&p| charging_online && p > 20
+            && uv.is_some_and(|v| v > 3_300_000)) {
+            if self.charging_samples.len() == 60 { self.charging_samples.pop_front(); }
+            self.charging_samples.push_back(pct as u8);
+        } else {
+            self.charging_samples.clear();
+        }
         if sample == Some(0) {
             self.recovery = 0;
             self.zeroes = self.zeroes.saturating_add(1);
@@ -121,6 +149,13 @@ impl Meter {
         sample
     }
 
+    pub fn charging_summary(&self) -> Option<String> {
+        let latest = u32::from(*self.charging_samples.back()?);
+        let count = self.charging_samples.len() as u32;
+        let total: u32 = self.charging_samples.iter().copied().map(u32::from).sum();
+        let mean = (total + count / 2) / count;
+        (mean != latest).then(|| mean.to_string())
+    }
 }
 
 /// A charging label can persist while the battery loses charge. Ignore

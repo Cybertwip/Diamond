@@ -178,6 +178,7 @@ func watchUSB() error {
 	library.unavailable(nil)
 	s.g.probe, s.g.share = library.probe, library.share
 	s.closeProfiles = library.closeProfiles
+	s.usbPower = func() string { return field("/sys/class/power_supply/atc260x-usb/online") }
 	s.stock = func() error { return startUSBFunction("g_android", android+"enable") }
 	if _, err := os.Stat("/misc/modules/j13_fido.ko"); err == nil &&
 		field("/proc/version") == field("/etc/j13-version") && inJ13Initramfs(os.DirFS("/")) {

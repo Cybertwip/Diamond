@@ -168,6 +168,8 @@ enum NextFrame {
     Prepared(GpuPacket),
     Sent,
 }
+type PackedVertex = [[u8; 4]; 10];
+
 struct Gpu {
     child: Option<Child>,
     frames: mpsc::SyncSender<GpuPacket>,
@@ -320,17 +322,24 @@ impl Gpu {
     #[cfg(feature = "touch-dashboard")]
     fn app_layer(&mut self, bytes: usize, width: usize, height: usize, top: usize) -> io::Result<()> {
         let rows=height.checked_sub(top).ok_or(io::ErrorKind::InvalidData)?;
+        self.app_quad(bytes,(width,rows),(width,height),[0,top as i32,width as i32,height as i32])
+    }
+    #[cfg(feature = "touch-dashboard")]
+    fn app_quad(&mut self, bytes: usize, source: (usize,usize), viewport: (usize,usize),
+                [left,top,right,bottom]: [i32;4]) -> io::Result<()> {
+        let (width,rows)=source;
         let size=width.checked_mul(rows).and_then(|v|v.checked_mul(4)).ok_or(io::ErrorKind::InvalidData)?;
-        if width==0 || rows==0 || width>2048 || rows>2048 || bytes!=size || !self.app_texture.is_empty() {
+        if width==0 || rows==0 || width>2048 || rows>2048 || bytes!=size || !self.app_texture.is_empty()
+            || viewport.0==0 || viewport.1==0 || left>=right || top>=bottom {
             return Err(io::Error::other("invalid application texture extent"));
         }
         self.app_texture.extend_from_slice(&(width as u32).to_le_bytes());
         self.app_texture.extend_from_slice(&(rows as u32).to_le_bytes());
         // XWD is little-endian XRGB (B,G,R,X bytes). The fragment shader
         // swizzles BGR and forces opaque alpha; avoid a CPU conversion pass.
-        for (x,y,u,v) in [(0,top,4.,0.),(width,top,5.,0.),(width,height,5.,1.),
-                          (0,top,4.,0.),(width,height,5.,1.),(0,height,4.,1.)] {
-            self.vertex((x as f32,y as f32),0xffffff,(u,v),1.,width,height);
+        for (x,y,u,v) in [(left,top,4.,0.),(right,top,5.,0.),(right,bottom,5.,1.),
+                          (left,top,4.,0.),(right,bottom,5.,1.),(left,bottom,4.,1.)] {
+            self.vertex((x as f32,y as f32),0xffffff,(u,v),1.,viewport.0,viewport.1);
         }
         Ok(())
     }
@@ -354,21 +363,31 @@ impl Gpu {
         }
     }
     fn vertex(&mut self, point: (f32, f32), rgb: u32, uv: (f32, f32), alpha: f32, width: usize, height: usize) {
-        self.clip_vertex([2.*point.0/width as f32-1., 1.-2.*point.1/height as f32, 0., 1.], rgb, uv, alpha);
+        let v = Self::pack_vertex([2.*point.0/width as f32-1., 1.-2.*point.1/height as f32, 0., 1.], rgb, uv, alpha);
+        self.vertices.extend_from_slice(v.as_flattened());
     }
     fn model_vertex(&mut self, point: (f32,f32), z: f32, rgb: u32, width: usize,height: usize) {
+        let v = Self::pack_model_vertex(point, z, rgb, width, height);
+        self.vertices.extend_from_slice(v.as_flattened());
+    }
+    fn pack_model_vertex(point: (f32,f32), z: f32, rgb: u32, width: usize, height: usize) -> PackedVertex {
         // Both GPU workers already treat homogeneous w!=1 as an ordered
         // depth-tested batch. Projected XY is fixed; preserve it after division.
         const W: f32 = 2.;
-        self.clip_vertex([W*(2.*point.0/width as f32-1.), W*(1.-2.*point.1/height as f32),
-                          -W*z/32., W],rgb,(-1.,-1.),1.);
+        Self::pack_vertex([W*(2.*point.0/width as f32-1.), W*(1.-2.*point.1/height as f32),
+                          -W*z/32., W],rgb,(-1.,-1.),1.)
     }
-    fn clip_vertex(&mut self, clip: [f32;4], rgb: u32, uv: (f32,f32), alpha: f32) {
-        let color = [((rgb >> 16) & 255) as f32 / 255., ((rgb >> 8) & 255) as f32 / 255., (rgb & 255) as f32 / 255.];
+    fn pack_vertex(clip: [f32;4], rgb: u32, uv: (f32,f32), alpha: f32) -> PackedVertex {
+        // Exact normalized channels with no divisions in the per-vertex path.
+        const CHANNEL: [f32; 256] = {
+            let mut table = [0.; 256];
+            let mut i = 0;
+            while i < 256 { table[i] = i as f32 / 255.; i += 1; }
+            table
+        };
         let [x,y,z,w]=clip;
-        let [r,g,b]=color;
-        let vertex=[x,y,z,w,r,g,b,uv.0,uv.1,alpha].map(f32::to_le_bytes);
-        self.vertices.extend_from_slice(vertex.as_flattened());
+        let [b,g,r,_] = rgb.to_le_bytes();
+        [x,y,z,w,CHANNEL[r as usize],CHANNEL[g as usize],CHANNEL[b as usize],uv.0,uv.1,alpha].map(f32::to_le_bytes)
     }
     fn triangle(&mut self, points: [(f32, f32); 3], rgb: u32, width: usize, height: usize) {
         for point in points { self.vertex(point, rgb, (-1.,-1.), 1., width, height); }
@@ -971,6 +990,13 @@ mod fullscreen_splash_tests {
         gpu.begin_touch_frame();
         gpu.vertices.resize(120,0);
         assert_eq!(gpu.take_frame().header(),3);
+        // The preview moves the quad, never the texture coordinates or
+        // payload dimensions. A swipe may put the top outside the viewport.
+        gpu.app_quad(pixels.len(),(16,8),(16,12),[2,-3,14,3]).unwrap();
+        let first:Vec<_>=gpu.vertices[..40].chunks_exact(4)
+            .map(|b|f32::from_le_bytes(b.try_into().unwrap())).collect();
+        assert_eq!((first[0],first[1],first[7],first[8]),(-0.75,1.5,4.,0.));
+        assert_eq!(gpu.app_texture.len(),8);
     }
     #[cfg(feature="touch-dashboard")]
     #[test]
@@ -1497,43 +1523,24 @@ impl FileBrowser {
         }
     }
 }
-struct PauseMenu {
-    snapshot: Vec<u8>,
+struct AppPreview {
+    snapshot: std::sync::Arc<Vec<u8>>,
     started: Instant,
-    selected: usize,
 }
-impl PauseMenu {
+impl AppPreview {
     fn new(screen: &Screen) -> Self {
-        let mut snapshot = vec![0;screen.pixels.len()];
-        let _ = screen.file.read_exact_at(&mut snapshot,0);
-        Self { snapshot, started: Instant::now(), selected: 0 }
+        let mut snapshot=vec![0;screen.pixels.len()];
+        let _=screen.file.read_exact_at(&mut snapshot,0);
+        Self { snapshot: std::sync::Arc::new(snapshot), started: Instant::now() }
     }
     fn draw(&self, screen: &mut Screen, status: &wifi::Status, alerts:&mut phone_notifications::Overlay) -> io::Result<()> {
-        screen.pixels.copy_from_slice(&self.snapshot);
-        let (w,h) = (screen.width as i32,screen.height as i32);
-        let progress = (self.started.elapsed().as_secs_f32()*5.).min(1.);
-        let slide = ((1.-progress).powi(3)*140.) as i32;
-        screen.rounded_gradient(0,0,w,((1.-(1.-progress).powi(3))*44.) as i32,0,0x243855,0x111e34);
-        if progress > 0.7 { status.draw(screen); }
-        let y = h/2-75+slide;
-        let panel_width = (w-24).min(426);
-        let left = (w-panel_width)/2;
-        screen.rounded(left+3,y+7,panel_width,150,23,0x090c1b);
-        screen.rounded_gradient(left,y,panel_width,150,22,0x9185c9,0x354164);
-        screen.rounded_gradient(left+2,y+2,panel_width-4,146,20,0x3a395f,0x14192e);
-        screen.rounded_gradient(left+18,y+6,panel_width-36,3,2,0xc1b4f9,0x61558f);
-        screen.text(w/2-54,y+16,"PAUSED",3,0xffffff);
-        let button_width = (panel_width-32)/3;
-        for (i,label) in ["RESUME","DASHBOARD","CLOSE"].iter().enumerate() {
-            let x = left+8+i as i32*(button_width+8);
-            let focused = i == self.selected;
-            screen.rounded(x,y+82,button_width,48,12,0x101426);
-            screen.rounded_gradient(x,y+78,button_width,48,12,if focused {0xb0a0ff} else {0x526083},if focused {0x6550b9} else {0x29334f});
-            let label = localization::translate(label);
-            let scale = if text_width(&label,2) <= button_width-12 { 2 } else { 1 };
-            let label = fit_text(&label,scale,button_width-12);
-            screen.text(x+(button_width-text_width(label,scale))/2,y+78+17,label,scale,0xffffff);
-        }
+        let (w,h)=(screen.width as i32,screen.height as i32);
+        let t=1.-(1.-(self.started.elapsed().as_secs_f32()*4.).min(1.)).powi(3);
+        let (x,y)=((w as f32*t/8.) as i32,(h as f32*t/8.) as i32);
+        shared_dashboard::background(screen,0.);
+        shared_dashboard::app_card(screen,shared_dashboard::Rect{x,y,w:w-2*x,h:h-2*y},
+            Some(&self.snapshot),screen.height,screen.stride,true);
+        if y>=36 {status.draw(screen);}
         alerts.draw(screen);
         screen.present()
     }
@@ -2636,6 +2643,7 @@ impl UsbPrompt {
     }
 }
 struct BackgroundApp {
+    snapshot: Option<std::sync::Arc<Vec<u8>>>,
     output: Option<debug_bridge::Output>,
     identity: AppIdentity,
     child: Option<Child>,
@@ -2655,9 +2663,6 @@ fn app_label((path,args): &AppIdentity) -> String {
             Some("media") => args.get(1).and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| localization::translate("MEDIA").to_owned()),
             _ => path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| localization::translate("GAMES").to_owned()),
         }
-}
-impl BackgroundApp {
-    fn label(&self) -> String { app_label(&self.identity) }
 }
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
@@ -3162,7 +3167,7 @@ fn main() -> io::Result<()> {
     let mut debug_logs = debug_bridge::Launches::default();
     let mut launch_pending: Option<(PathBuf, Vec<PathBuf>)> = None;
     let mut browsing: Option<FileBrowser> = None;
-    let mut paused: Option<PauseMenu> = None;
+    let mut paused: Option<AppPreview> = None;
     let mut browser_running = false;
     let mut browser_start_retried = false;
     let mut browser_retry_at = Instant::now();
@@ -3625,7 +3630,7 @@ fn main() -> io::Result<()> {
                                 }
                                 if let Some(identity) = active_identity.take() {
                                     if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                                    background.push(BackgroundApp { output: active_output.take(), identity,
+                                    background.push(BackgroundApp { snapshot:paused.as_ref().map(|p|p.snapshot.clone()),output: active_output.take(), identity,
                                         child: child.take(), control: app_control.take() });
                                 }
                             }
@@ -3801,7 +3806,7 @@ fn main() -> io::Result<()> {
                         if app_exiting.is_none() { app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control)); }
                     } else if let Some(identity) = active_identity.take().filter(|_| child.is_some()) {
                         if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                        background.push(BackgroundApp { output: active_output.take(), identity, child: child.take(), control: app_control.take() });
+                        background.push(BackgroundApp { snapshot:paused.as_ref().map(|p|p.snapshot.clone()),output: active_output.take(), identity, child: child.take(), control: app_control.take() });
                     }
                     paused = None;
                     browser_running = false;
@@ -3886,7 +3891,7 @@ fn main() -> io::Result<()> {
             screen.gpu_failed=false;
             gpu_retry=frame+Duration::from_secs(10);
         }
-        if usb_prompt.is_none() && gpu_requested && !pc_mode && !setup_required && !language_picker && storage_idle_since.is_some_and(|since| frame.duration_since(since) >= Duration::from_secs(10)) && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && exit_pending.is_none() && launch_pending.is_none() && frame >= gpu_retry && child.is_none() && (Path::new("/dev/dri/renderD128").exists() || Path::new("/dev/dri/card0").exists()) {
+        if recent_selection.is_none() && usb_prompt.is_none() && gpu_requested && !pc_mode && !setup_required && !language_picker && storage_idle_since.is_some_and(|since| frame.duration_since(since) >= Duration::from_secs(10)) && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && exit_pending.is_none() && launch_pending.is_none() && frame >= gpu_retry && child.is_none() && (Path::new("/dev/dri/renderD128").exists() || Path::new("/dev/dri/card0").exists()) {
             let (tx,rx) = mpsc::channel();
             let (w,h) = (screen.width,screen.height);
             thread::spawn(move || { let _ = tx.send(Gpu::open(w,h)); });
@@ -3895,7 +3900,7 @@ fn main() -> io::Result<()> {
         if let Some(rx) = &gpu_pending {
             match rx.try_recv() {
                 Ok(Ok(gpu)) => {
-                    if usb_prompt.is_none() && child.is_none() && exit_pending.is_none() && launch_pending.is_none() && !setup_required && !language_picker && !pc_mode {
+                    if recent_selection.is_none() && usb_prompt.is_none() && child.is_none() && exit_pending.is_none() && launch_pending.is_none() && !setup_required && !language_picker && !pc_mode {
                         screen.gpu = Some(gpu); gpu_retry=frame;
                         eprintln!("Diamond: Mali dashboard renderer active");
                     } else { screen.retiring = gpu.retire(); }
@@ -4283,49 +4288,42 @@ fn main() -> io::Result<()> {
                         }
                     }
                     if !matches!(outcome, keyboard::Outcome::Editing) { browser_keyboard = None; break; }
-                } else if let Some(menu) = &mut paused {
+                } else if let Some(card) = &paused {
                     match key {
-                        105|103 => menu.selected = (menu.selected + 2) % 3,
-                        106|108 => menu.selected = (menu.selected + 1) % 3,
-                        0x13c|88|1|0x131 => {
-                            screen.pixels.copy_from_slice(&menu.snapshot);
+                        28|0x130|0x13b => {
+                            screen.pixels.copy_from_slice(&card.snapshot);
                             let _ = screen.present();
                             paused = None;
                             signal_game(&child,&mut app_control,18);
                             break;
                         }
-                        28|0x130|0x13b => {
-                            if menu.selected == 0 {
-                                screen.pixels.copy_from_slice(&menu.snapshot);
-                                let _ = screen.present();
-                                paused = None;
-                                signal_game(&child,&mut app_control,18);
-                            } else {
-                                if child.is_none() {
-                                    launch_pending = None;
-                                    active_identity = None;
-                                    paused = None;
-                                } else if menu.selected == 1 && !active_identity.as_ref().is_some_and(camera_identity) {
-                                    if let Some(identity) = active_identity.take() {
-                                        if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                                        background.push(BackgroundApp { output: active_output.take(), identity, child: child.take(), control: app_control.take() });
-                                        paused = None;
-                                        browser_running = false;
-                                        browser_keyboard = None;
-                                        let _ = keys(&mut devices);
-                                    } else {
-                                        app_exiting = child.as_ref().map(|child| request_foreground_exit(child,&mut app_control));
-                                    }
+                        0x13c|88|1|0x131|0x133 => {
+                            if child.is_none() {
+                                launch_pending=None;
+                                active_identity=None;
+                                paused=None;
+                            } else if key!=0x133 && !active_identity.as_ref().is_some_and(camera_identity) {
+                                if let Some(identity)=active_identity.take() {
+                                    if background.len()>=BACKGROUND_LIMIT {background.remove(0);}
+                                    background.push(BackgroundApp { snapshot:Some(card.snapshot.clone()),
+                                        output:active_output.take(),identity,child:child.take(),control:app_control.take() });
+                                    paused=None;
+                                    browser_running=false;
+                                    browser_keyboard=None;
+                                    let _=keys(&mut devices);
                                 } else {
-                                    app_exiting = child.as_ref().map(|child| request_foreground_exit(child,&mut app_control));
+                                    app_exiting=child.as_ref().map(|child|request_foreground_exit(child,&mut app_control));
                                 }
-                                home = true;
-                                browsing = None;
-                                settings_open = false;
+                            } else {
+                                app_exiting=child.as_ref().map(|child|request_foreground_exit(child,&mut app_control));
                             }
+                            home=true;
+                            home_selected=0;
+                            browsing=None;
+                            settings_open=false;
                             break;
                         }
-                        _ => {}
+                        _=>{}
                     }
                 } else if browser_running && matches!(key,0x133|0x134) {
                     if let Some(control) = &mut app_control {
@@ -4339,8 +4337,8 @@ fn main() -> io::Result<()> {
                 } else if matches!(key,0x13c|88) {
                     if !signal_game(&child,&mut app_control,19) { break; }
                     paused = Some(if let Some(snapshot) = native_volume_snapshot.take() {
-                        PauseMenu { snapshot, started: Instant::now(), selected: 0 }
-                    } else { PauseMenu::new(&screen) });
+                        AppPreview { snapshot:std::sync::Arc::new(snapshot), started:Instant::now() }
+                    } else { AppPreview::new(&screen) });
                     if !settings.muted && settings.volume > 0 && cue.is_none() {
                         cue = Some(SoundCue::play("pause"));
                     }
@@ -4725,7 +4723,7 @@ fn main() -> io::Result<()> {
         if child.is_some() || (launch_pending.is_some() && paused.is_some()) {
             if power_menu { let _ = power_overlay(&mut screen,power_row,true); }
             else if let Some(menu) = &paused {
-                if let Err(error) = menu.draw(&mut screen, &status, &mut alerts) { eprintln!("Diamond: application pause overlay: {error}"); }
+                if let Err(error) = menu.draw(&mut screen, &status, &mut alerts) { eprintln!("Diamond: application preview: {error}"); }
                 if Instant::now() < overlay_until { let _ = volume_overlay(&mut screen,&settings,true); }
             } else if let Some(snapshot) = &native_volume_snapshot {
                 screen.pixels.copy_from_slice(snapshot);
@@ -4743,7 +4741,7 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
-        if language_picker { screen.retire_gpu(); }
+        if language_picker || recent_selection.is_some() { screen.retire_gpu(); }
         // Input, timers and service results have already been processed. Do not
         // tessellate a dashboard frame that cannot yet be submitted to Mali.
         if let Some(gpu) = &mut screen.gpu {
@@ -4805,7 +4803,7 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
-        if !wifi.active() { shared_dashboard::title(&mut screen,if setup_required { "FIRST TIME SETUP" } else if device_info_open { "DEVICE INFO" } else if settings_open { "SETTINGS" } else if let Some(b) = &browsing { if b.media { "MEDIA" } else { "STORAGE" } } else if home { "HOME" } else { "GAME LIBRARY" }); }
+        if !wifi.active() && recent_selection.is_none() { shared_dashboard::title(&mut screen,if setup_required { "FIRST TIME SETUP" } else if device_info_open { "DEVICE INFO" } else if settings_open { "SETTINGS" } else if let Some(b) = &browsing { if b.media { "MEDIA" } else { "STORAGE" } } else if home { "HOME" } else { "GAME LIBRARY" }); }
         if language_picker {
             draw_language_picker(&mut screen,language_selected);
             notifications.draw(&mut screen, true);
@@ -4910,10 +4908,20 @@ fn main() -> io::Result<()> {
             continue;
         }
         if let Some(selected) = recent_selection {
-            shared_dashboard::title(&mut screen,"RECENT APPS");
-            let cards:Vec<_>=background.iter().map(BackgroundApp::label).collect();
-            shared_dashboard::app_switcher(&mut screen,&cards,selected,false);
-            button_hints(&mut screen,40,h-47,w-80,&[("A","RESUME"),("X","CLOSE"),("B","BACK")]);
+            let count=background.len() as i32;
+            let span=((w-32)/count.max(1)).min(w*3/4);
+            for (i,app) in background.iter().enumerate() {
+                let cw=span-if i==selected {14}else{30};
+                let ch=cw*h/w;
+                let x=(w-span*count)/2+i as i32*span+(span-cw)/2;
+                let rect=shared_dashboard::Rect{x,y:(h-ch)/2,w:cw,h:ch};
+                let (rows,stride)=(screen.height,screen.stride);
+                shared_dashboard::app_card(&mut screen,rect,app.snapshot.as_ref(),rows,stride,i==selected);
+                if app.snapshot.is_none() {
+                    let label=app_label(&app.identity);
+                    screen.text_case(x+8,rect.y+8,fit_text(&label,1,cw-16),1,0xffffff);
+                }
+            }
             if power_menu { power_overlay(&mut screen,power_row,false)?; }
             else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
             if !power_menu {alerts.draw(&mut screen);}

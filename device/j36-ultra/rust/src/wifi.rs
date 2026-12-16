@@ -561,7 +561,7 @@ impl Wifi {
     }
 }
 #[derive(Default)]
-pub struct Status { signal: Option<i32>, connected: bool, battery: String, pub capacity: Option<u8>, pub reduced_background: bool, clock: String }
+pub struct Status { signal: Option<i32>, connected: bool, battery: String, charging: bool, pub capacity: Option<u8>, pub reduced_background: bool, clock: String }
 impl Status {
     pub fn read(meter: &mut diamond_j36::battery_gauge::Meter,
                 budget: &mut diamond_j36::battery_gauge::BackgroundBudget) -> Self {
@@ -572,8 +572,10 @@ impl Status {
         let voltage = read("/sys/class/power_supply/battery/voltage_now").parse().ok();
         let reduced_background = budget.observe(std::time::Instant::now(), online, capacity.map(u32::from));
         let capacity = meter.capacity(capacity.map(u32::from),voltage,online && charging).map(|n| n as u8);
-        let battery = capacity.map(|v| format!("{}{}%",if charging {"+"} else {""},v)).unwrap_or_else(|| "BAT ?".into());
-        Self { battery, capacity, reduced_background, ..Self::default() }
+        let battery = meter.charging_summary()
+            .or_else(|| capacity.map(|v| v.to_string()))
+            .unwrap_or_else(|| "BAT ?".into());
+        Self { battery, charging, capacity, reduced_background, ..Self::default() }
     }
     pub fn update_clock(&mut self) { self.clock = super::clock::label(); }
     pub fn update_wifi(&mut self, wifi: &Wifi) {
@@ -581,7 +583,7 @@ impl Status {
     }
     pub fn draw(&self,s:&mut super::Screen) {
         super::shared_dashboard::status_bar(s,super::shared_dashboard::StatusBar{
-            clock:&self.clock,battery:&self.battery,connected:self.connected,signal:self.signal,cellular:None,
+            clock:&self.clock,battery:&self.battery,charging:self.charging,connected:self.connected,signal:self.signal,cellular:None,
         });
     }
 }

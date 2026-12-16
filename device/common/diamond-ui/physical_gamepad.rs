@@ -4,6 +4,22 @@
 use std::{collections::BTreeMap,fs::File,os::{fd::AsRawFd,raw::{c_int,c_ulong}}};
 extern "C" {fn ioctl(fd:c_int,request:c_ulong,...)->c_int;}
 const BUTTONS:[u16;11]=[0x130,0x131,0x134,0x133,0x136,0x137,0x13a,0x13b,0x13d,0x13e,0x13c];
+// Input capabilities in sysfs are hex words, most significant first.
+// A 32-bit dashboard can run on a 64-bit kernel. Only rule out a pad
+// if neither representation can contain a face button accepted by capable().
+pub(super) fn lacks_face_buttons(keys: &str) -> bool {
+    if keys.trim().is_empty() { return false; }
+    for (index, word) in keys.split_ascii_whitespace().rev().enumerate() {
+        let Ok(bits) = u64::from_str_radix(word, 16) else { return false; };
+        for width in [32usize, 64] {
+            if BUTTONS[..4].iter().any(|&code| {
+                let code = code as usize;
+                index == code / width && bits & (1 << (code % width)) != 0
+            }) { return false; }
+        }
+    }
+    true
+}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct State {pub buttons:[bool;11],pub axes:[i32;8]}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]

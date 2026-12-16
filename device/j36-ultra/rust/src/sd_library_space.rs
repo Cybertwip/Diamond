@@ -358,7 +358,7 @@ mod tests {
             }
         };
         // Use the formatter's first available cluster and directory slot.
-        // Downloads has a long-name slot before the new launcher folders.
+        // Both downloads and windows have long-name slots.
         let mut info = [0; 512];
         src.read_exact_at(&mut info, base + 512).unwrap();
         let first = word(&info, 492);
@@ -367,7 +367,7 @@ mod tests {
         let slot = entries.chunks_exact(32).position(|e| e[0] == 0).unwrap();
         let offset = data + slot as u64 * 32;
         assert_eq!(first, 10);
-        assert_eq!(slot, 9);
+        assert_eq!(slot, 10);
         let root = Path::new("/share");
         let files = diamond_j36::virtua::list(&path, root, root).unwrap();
         for name in ["downloads", "games", "virtua", "android", "windows"] {

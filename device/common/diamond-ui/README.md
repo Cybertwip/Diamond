@@ -34,7 +34,19 @@ reader in Standard mode as well. See the [J13 storage notes](../../joinet-j13/KE
 
 ## Power and redraws
 
+Touch dashboards and the handheld USB worker share the
+[idle charger policy](../../j36-ultra/rust/src/usb.rs). After 15 seconds
+of continuous incoming power with a disconnected data link, the USB
+worker can release its idle discovery function. It checks the live link
+again before doing so and resumes discovery after unplugging. A host
+that starts enumerating or suspends keeps the connection. Explicit USB
+modes and storage transfers take priority.
+
 The touch and handheld dashboards share the [gauge reader](../../j36-ultra/rust/src/battery_gauge.rs).
+The compact indicator shows digits beside the battery. While the gauge
+reports charging, a lightning bolt appears inside the battery. During charging above 20% and
+3.3 V it averages up to 60 readings. Low readings and unplugging clear
+the average. Device Info still shows the battery status and percentage.
 They check online power supplies independently of the battery's charging
 label. If measured capacity stays below its previous level for 15 seconds
 on external power, they defer automatic update checks. A sustained gain

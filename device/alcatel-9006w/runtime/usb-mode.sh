@@ -14,6 +14,7 @@ PROCESSING=$RUN/diamond-usb-mode-processing
 STATE=$RUN/diamond-usb-mode-state
 ATTACH=$RUN/diamond-usb-attachment
 ERROR=$RUN/diamond-usb-mode-error
+IDLE=$RUN/diamond-usb-idle
 PWR=/sys/class/power_supply/pm8916-usb/online
 # Prefer cable presence where available. The charger can temporarily stop
 # drawing current during a gadget change without losing VBUS.
@@ -286,7 +287,7 @@ shutdown_modes() {
 }
 trap 'shutdown_modes; exit 0' INT TERM HUP
 [ "$DEBUG_ALLOWED" != debug ] || publish "$RUN/diamond-usb-debug-available" enabled
-"$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$ERROR" "$STATE"
+"$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$ERROR" "$STATE" "$IDLE"
 last=unknown
 stable=0
 sample_in=0
@@ -384,6 +385,19 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
                 fi
                 standard || error "USB mode cleanup incomplete"
             fi
+        fi
+    fi
+    # The shared dashboard waits through enumeration. Release only our
+    # unused discovery ACM, never an attached host, Vault or a console.
+    # The existing debounced unplug path rebinds it via standard().
+    if [ -f "$IDLE" ]; then
+        observation=$("$BB" cat "$IDLE" 2>/dev/null || :)
+        "$BB" rm -f "$IDLE"
+        if [ "$observation" = unattached ] && [ "$DEBUG_ALLOWED" != none ] &&
+           [ "$MODE" = charge ] && [ "$ATTACHED" = 0 ] && [ "$POWERED" = 1 ] &&
+           [ "$stable" -ge 9 ] && [ ! -d "$G/diamond-vault" ] &&
+           [ "$(power_state)" = 1 ] && [ "$("$BB" cat "$LINK" 2>/dev/null)" = "not attached" ]; then
+            unbind_acm || error "Could not release idle USB discovery"
         fi
     fi
     if [ "$MODE" = pc ]; then

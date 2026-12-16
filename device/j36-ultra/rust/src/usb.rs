@@ -1,5 +1,49 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 use std::{fs, io, path::{Path, PathBuf}};
+use std::time::{Duration, Instant};
+
+/// Only the idle discovery function may yield to a powered cable. The
+/// controller owner must recheck the link before actually unbinding it.
+/// Wait past the adapter detector (10 s on Actions) and normal enumeration.
+#[derive(Default)]
+pub struct IdleCharger {
+    samples: Option<(Instant, Instant)>,
+}
+
+impl IdleCharger {
+    pub fn poll(&mut self, now: Instant, receiving: bool, disconnected: bool) -> bool {
+        if !receiving || !disconnected {
+            self.samples = None;
+            return false;
+        }
+        let (start, previous) = self.samples.get_or_insert((now, now));
+        // Time asleep, or a stalled status reader, is not an observation.
+        if now.duration_since(*previous) > Duration::from_secs(3) {
+            *start = now;
+        }
+        *previous = now;
+        if now.duration_since(*start) < Duration::from_secs(15) { return false; }
+        self.samples = None;
+        true
+    }
+}
+
+#[test]
+fn idle_charging_needs_continuous_power_and_no_host() {
+    let mut charger = IdleCharger::default();
+    let start = Instant::now();
+    let mut poll = |t, power, disconnected| {
+        charger.poll(start + Duration::from_secs(t), power, disconnected)
+    };
+    for t in 0..15 { assert!(!poll(t, true, true)); }
+    assert!(!poll(15, true, false)); // a late enumeration
+    for t in 16..31 { assert!(!poll(t, true, true)); }
+    assert!(!poll(31, false, true)); // unplug
+    assert!(!poll(32, true, true));
+    for t in 48..63 { assert!(!poll(t, true, true)); }
+    assert!(poll(63, true, true));
+    assert!(!poll(64, true, true));
+}
 
 pub const MUSB_DEVICE: &str = "11200000.usb";
 pub const MUSB_DRIVER: &str = "/sys/bus/platform/drivers/musb-mtk";

@@ -155,6 +155,7 @@ pub struct Cellular {
 pub struct StatusBar<'a> {
     pub clock: &'a str,
     pub battery: &'a str,
+    pub charging: bool,
     pub connected: bool,
     pub signal: Option<i32>,
     // None means that this board has no phone capability. Some(unknown) draws
@@ -163,14 +164,15 @@ pub struct StatusBar<'a> {
 }
 
 pub fn battery_percent(label:&str)->Option<u8> {
-    label.trim().trim_start_matches('+').trim_start_matches('~').strip_suffix('%')?.parse::<u8>().ok().filter(|value|*value<=100)
+    let digits = label.trim().trim_start_matches('+').trim_start_matches('~').trim_end_matches('%');
+    digits.parse::<u8>().ok().filter(|value|*value<=100)
 }
 pub fn battery_color(percent:u8)->u32 {
     match percent {80..=255=>0x4eaeff,50..=79=>0x62db92,20..=49=>0xf3cb52,_=>0xf16f72}
 }
-pub fn battery_width(label:&str)->i32 {if battery_percent(label).is_some(){if label.contains('~'){114}else{102}}else{46}}
+pub fn battery_width(label:&str)->i32 {if battery_percent(label).is_some(){90}else{46}}
 
-fn battery_meter(screen:&mut Screen,right:i32,label:&str) {
+fn battery_meter(screen:&mut Screen,right:i32,label:&str,charging:bool) {
     let percent=battery_percent(label);
     let color=percent.map(battery_color).unwrap_or(0x8995a6);
     let x=right-44;
@@ -180,20 +182,25 @@ fn battery_meter(screen:&mut Screen,right:i32,label:&str) {
     if let Some(value)=percent {
         let fill=(32*i32::from(value)+50)/100;
         if fill>0 {screen.rounded_colors(x+4,11,fill,12,2,color,color);}
-        let text=format!("{}{value}%",if label.contains('~'){"~"}else{""});
+        let text=value.to_string();
         screen.text_case(x-6-text_width(&text,2),10,&text,2,color);
     } else if label.contains("NO BAT") {
         screen.text_case(x+14,10,"X",2,color);
-    } else {
+        return;
+    } else if !charging {
         // A detected battery without a calibrated gauge stays visible. Raw
         // voltage belongs in Device Info; it cannot establish a percentage.
         for n in 0..4 {screen.rect(x+6+n*8,14,4,5,0x657184);}
-        screen.text_case(x+17,10,"?",2,0xd5deea);
+        screen.text_case(x+14,9,"?",2,0xd5deea);
     }
-    if label.starts_with('+') {
-        let x=x as f32;
-        screen.triangle((x+23.,9.),(x+15.,18.),(x+21.,18.),0xffffff);
-        screen.triangle((x+19.,16.),(x+25.,16.),(x+17.,25.),0xffffff);
+    if charging {
+        // Center the bolt inside the cell. Its dark edge keeps the same
+        // silhouette over an empty, partially filled or full battery.
+        let c = (x + 20) as f32;
+        screen.triangle((c+5.,9.), (c-8.,19.), (c+2.,19.), 0x17202b);
+        screen.triangle((c-5.,25.), (c+8.,15.), (c-2.,15.), 0x17202b);
+        screen.triangle((c+4.,10.), (c-6.,18.), (c+1.,18.), 0xffffff);
+        screen.triangle((c-4.,24.), (c+6.,16.), (c-1.,16.), 0xffffff);
     }
 }
 
@@ -211,7 +218,7 @@ pub fn status_bar(s: &mut Screen, state: StatusBar<'_>) -> Option<Rect> {
     let y = 16-7*scale/2;
     s.text_case(48,y,fit_text(connection,scale,center-56),scale,0xa3a4c8);
     s.text_case(center,y,fit_text(clock,scale,battery_x-center-8-phone_width),scale,0xf0efff);
-    battery_meter(s,w-24,state.battery);
+    battery_meter(s,w-24,state.battery,state.charging);
     state.cellular.map(|cell| {
         let x = battery_x-phone_width;
         let accent = if cell.active_call {0xffce7d} else {0x71e6ba};
@@ -332,42 +339,42 @@ pub fn wifi_panel_from_pressed(s:&mut Screen,message:&str,networks:&[WifiNetwork
     hits
 }
 
-/// In-memory sessions only: closing a card never removes an installed app
-/// or its documents. Each board still owns and releases its own processes.
-pub fn app_switcher(screen: &mut Screen, cards: &[String], selected: usize, touch: bool) -> Vec<Rect> {
-    let (w,h)=(screen.width as i32,screen.height as i32);
-    let count=cards.len() as i32;
-    if count==0 {
-        let text=localization::translate("NO OPEN APPS");
-        let scale=if text_width(text,2)<=w-48 {2}else{1};
-        screen.text_case((w-text_width(text,scale))/2,h/2,text,scale,0xb7c4d9);
-        return Vec::new();
+/// One frozen app frame. Native scanout may include row padding. Touch
+/// frames are tight XRGB and travel with the GPU batch without a CPU resize.
+pub fn app_card(screen: &mut Screen, rect: Rect, frame: Option<&std::sync::Arc<Vec<u8>>>,
+                rows: usize, stride: usize, focused: bool) {
+    let Rect{x,y,w,h}=rect;
+    let width=screen.width;
+    let height=screen.height;
+    if w<=0 || h<=0 || y+h<=0 || y>=height as i32 { return; }
+    screen.rounded(x-5,y-1,w+10,h+13,9,0x090d18);
+    screen.rounded(x-3,y-3,w+6,h+6,6,if focused {0x97b9ff}else{0x535d76});
+    let Some(pixels)=frame.filter(|p| rows>0 && stride>=width*4 && stride.checked_mul(rows)==Some(p.len())) else {
+        // A just-started app might not have produced its first frame yet.
+        screen.rect(x,y,w,h,0x151a26);
+        for i in -1..=1 { screen.rounded(x+w/2+i*14-3,y+h/2-3,6,6,3,0xa4b2c8); }
+        return;
+    };
+    #[cfg(feature="touch-dashboard")]
+    if let Some(gpu)=&mut screen.gpu {
+        if gpu.app_quad(pixels.len(), (width,rows), (width,height), [x,y,x+w,y+h]).is_ok() {
+            gpu.app_pixels=Some(std::sync::Arc::clone(pixels));
+        }
+        return;
     }
-    let gap=12;
-    let width=((w-48-gap*(count-1))/count).clamp(1,340);
-    let height=(h-172).max(60);
-    let left=(w-count*width-(count-1)*gap)/2;
-    cards.iter().enumerate().map(|(i,name)| {
-        let rect=Rect{x:left+i as i32*(width+gap),y:88,w:width,h:height};
-        let focused=i==selected;
-        let (x,y)=(rect.x,rect.y);
-        screen.rounded(x+3,y+6,width,height,16,0x090c1b);
-        screen.rounded(x,y,width,height,16,if focused {0x97b9ff}else{0x35445b});
-        screen.rounded_gradient(x+3,y+3,width-6,height-6,13,0x263e64,0x111e34);
-        let available=(width-24).max(6);
-        let scale=if text_width(name,2)<=available {2}else{1};
-        screen.text_case(x+12,y+16,fit_text(name,scale,available),scale,0xffffff);
-        screen.rounded(x+12,y+46,width-24,height-80,12,0x151c29);
-        let glyph=if focused {0xc9dcff}else{0x8099b8};
-        let cx=x+width/2;
-        let cy=y+height/2+6;
-        screen.rounded_colors(cx-22,cy-17,44,34,7,glyph,glyph);
-        screen.rounded_colors(cx-19,cy-14,38,28,5,0x273954,0x273954);
-        screen.rect(cx-19,cy-7,38,2,glyph);
-        let hint=localization::translate(if touch {"TAP TO RESUME"}else if focused {"RESUME"}else{"OPEN IN BACKGROUND"});
-        screen.text_case(x+12,y+height-21,fit_text(hint,1,available),1,0xe0edff);
-        rect
-    }).collect()
+    // Clip partially dismissed cards before indexing either surface.
+    let left=x.max(0);
+    let right=(x+w).min(width as i32);
+    if right<=left {return;}
+    for sy in y.max(0)..(y+h).min(height as i32) {
+        let row=(sy-y) as usize * rows / h as usize;
+        let src=&pixels[row*stride..][..width*4];
+        let start=sy as usize*screen.stride + left as usize*4;
+        for (i,dst) in screen.pixels[start..start+(right-left) as usize*4].chunks_exact_mut(4).enumerate() {
+            let offset=(i+(left-x) as usize) * width / w as usize * 4;
+            dst.copy_from_slice(&src[offset..offset+4]);
+        }
+    }
 }
 
 /// Carousel positions are contiguous. Keep model, hit and launch IDs stable.
@@ -653,7 +660,7 @@ mod meter_tests {
     #[test]
     fn raw_voltage_or_unknown_capacity_never_becomes_a_charge_percentage() {
         assert_eq!(battery_percent("+100%"),Some(100));assert_eq!(battery_percent("0%"),Some(0));
-        for(value,width)in [("+3.71V",46),("+BAT",46),("BAT ?",46),("101%",46),("NO BAT",46),("100%",102)] {
+        for(value,width)in [("+3.71V",46),("+BAT",46),("BAT ?",46),("101%",46),("NO BAT",46),("100%",90),("64",90)] {
             assert_eq!(battery_width(value),width);if width==46{assert_eq!(battery_percent(value),None);}
         }
     }

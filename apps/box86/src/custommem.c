@@ -1089,7 +1089,10 @@ void* findBlockNearHint(void* hint, size_t size, uintptr_t mask)
 }
 void* find32bitBlock(size_t size)
 {
-    void* ret = findBlockHinted(MEDIAN, size, 0);
+    // Keep the 1 GiB boundary available for legacy Win32 programs that
+    // reserve a fixed arena there. This only changes the first search for
+    // unhinted mappings. A fragmented process still gets the full fallback.
+    void* ret = findBlockHinted(box86_wine ? (void*)0x50000000 : MEDIAN, size, 0);
     if(!ret) ret = findBlockHinted(LOWEST, size, 0);
     return ret;
 }

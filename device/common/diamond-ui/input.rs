@@ -464,15 +464,10 @@ fn test_bit(bytes: &[u8], code: usize) -> bool {
 
 // Opening an evdev node can wake the underlying sensor. Avoid doing that
 // on every hotplug scan for unrelated sensors and headset switches. All
-// gamepads accepted by physical_gamepad::Decoder have a face button at or
-// above BTN_GAMEPAD. Sysfs drops leading zero words. Assume 64 bits per
-// word so this remains conservative on both 32- and 64-bit kernels.
-fn lacks_gamepad_buttons(keys: &str) -> bool {
-    const BTN_GAMEPAD: usize = 0x130;
-    let mut words = keys.split_ascii_whitespace();
-    let count = words.clone().count();
-    count != 0 && count * 64 <= BTN_GAMEPAD
-        && words.all(|word| u64::from_str_radix(word, 16).is_ok())
+// supported controllers must emit EV_KEY. Some kernels return a blank
+// key bitmap for sensors, so check the event types independently.
+fn lacks_key_events(events: &str) -> bool {
+    u64::from_str_radix(events.trim(), 16).is_ok_and(|bits| bits & (1 << EV_KEY) == 0)
 }
 
 struct Device {
@@ -520,8 +515,12 @@ impl Scan {
             let name = fs::read_to_string(&sys_name).unwrap_or_default().trim().to_owned();
             let is_touch = (super::BOARD.accepts_touch)(&name, &sys_name);
             let is_keys = super::BOARD.keypad(&name);
-            if !is_touch && !is_keys && fs::read_to_string(sys_name.with_file_name("capabilities/key"))
-                .is_ok_and(|keys| lacks_gamepad_buttons(&keys)) { continue; }
+            if !is_touch && !is_keys {
+                let capabilities = sys_name.with_file_name("capabilities");
+                if fs::read_to_string(capabilities.join("ev")).is_ok_and(|ev| lacks_key_events(&ev))
+                    || fs::read_to_string(capabilities.join("key")).is_ok_and(|keys| physical_gamepad::lacks_face_buttons(&keys))
+                { continue; }
+            }
             let file=match OpenOptions::new().read(true).custom_flags(0x800).open(&path) {
                 Ok(file)=>file,Err(error)=>{self.messages.push(format!("device={} open failed: {error}\n",path.display()));continue;},
             };
@@ -874,6 +873,12 @@ mod tests {
 
     #[test]
     fn controller_scan_preserves_both_kernel_word_sizes_and_unknown_capabilities() {
+        use physical_gamepad::lacks_face_buttons as lacks_gamepad_buttons;
+        assert!(lacks_key_events("9\n")); // EV_SYN and EV_ABS
+        for ev in ["b\n", "3", "", "unknown"] { assert!(!lacks_key_events(ev)); }
+        assert!(lacks_gamepad_buttons("400 0 0 0 0 0 0 0 0 0 0")); // BTN_TOUCH, 32-bit
+        assert!(lacks_gamepad_buttons("400 0 0 0 0 0")); // BTN_TOUCH, 64-bit
+        assert!(!lacks_gamepad_buttons("400 80000 0 0 0 0 0 0 0 0 0")); // BTN_NORTH
         assert!(lacks_gamepad_buttons("0\n"));
         assert!(lacks_gamepad_buttons("100000 0 0 0\n")); // 32-bit KEY_POWER
         assert!(lacks_gamepad_buttons("10000000000000 0\n")); // 64-bit KEY_POWER

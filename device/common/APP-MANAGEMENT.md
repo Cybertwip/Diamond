@@ -2,9 +2,25 @@
 
 ## Recent Apps
 
-- **Pixi 7:** Swipe up from the bottom edge to go to Recent Apps. From an app, this keeps the same session open. Tap its card to resume, or swipe the card upward (or use **Close App**) to end the session. **Back** returns home without ending the session. **Pause** is still available in the app title bar.
-- **J36 Ultra:** Press **Menu** from Home when apps are open in the background. Use the D-pad to select a card, **A** to resume, **X** to close, or **B** to return home.
-- Closing a card stops that process, not the app installation; it does not delete documents or saved data. Pixi's single display supervisor still retains only one app at a time. J36's existing bounded background stack is unchanged. Cards display app names, not screenshots.
+On a touchscreen, swipe up from the bottom of an app to see a preview.
+The app stays open. Tap the preview to return to it.
+
+- Swipe up **from the bottom edge again** to return to the first dashboard
+  tile. You can also tap the space outside the preview.
+- Swipe up **on the preview itself** to close the app.
+- From Settings, Storage or another dashboard page, swipe up from the bottom
+  edge to return to the first tile. Swipe up from that tile to see the open
+  app again.
+- Swipe down from the status bar for the keyboard. In Xbox, Games and NeoGeo,
+  the left half controls the keyboard and the right half controls the gamepad.
+
+On J36 Ultra, press **Menu** for the preview. Press **A** to return to the app,
+**X** to close it or **B** or **Menu** to go to the dashboard. Press **Menu**
+from the dashboard and use the D-pad to select a background app.
+
+Previews stay in memory. Touch devices keep one app session open at a time,
+and J36 Ultra keeps up to three in the background. Leaving Camera ends capture.
+Closing an app keeps its installation, documents and saves.
 
 ## Android, Windows and Virtua collections
 
