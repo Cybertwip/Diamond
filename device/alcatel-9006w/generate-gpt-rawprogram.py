@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from boot_image import parse_stock
+from boot_image import parse_stock, pixi7_arm64_layout
 from gpt import MAX_BOOT_BYTES, SECTOR_SIZE, file_sha256, load_capture
 from safe_output import check_output_paths, write_atomic
 from device_profile import DEFAULT, binding, boot_metadata, is_device, load_device, load_layout
@@ -63,11 +63,23 @@ def make_rawprogram(capture_path: Path, image: Path, output: Path,
             raise ValueError("selected boot image build report has a different measured boot partition size")
     elif provenance_required:
         raise ValueError("default boot.img needs its matching boot.img.json build report; run make alcatel-9006w first")
-    selected = parse_stock(image.read_bytes())
-    stock = boot_metadata(model) if model_mode else parse_stock((capture_path.resolve().parent / "stock-boot.img").read_bytes())
+    data = image.read_bytes()
+    selected = parse_stock(data)
+    stock = boot_metadata(model) if model_mode else parse_stock((directory / "stock-boot.img").read_bytes())
+    expected = stock
+    if stock["kernel_arch"] == "arm" and selected["kernel_arch"] == "arm64":
+        # Only the source-built Pixi 7 profile relocates the kernel and ramdisk.
+        # Derive both addresses from the packed Image just as the boot packer does.
+        if (build_report is None or build_report.get("kernel_arch") != "arm64"
+                or build_report["inputs"].get("kernel_origin") != "source-built"):
+            raise ValueError("Pixi 7 ARM64 requires a matching source-built kernel report")
+        start = selected["page_size"]
+        expected, span = pixi7_arm64_layout(stock, data[start:start + selected["kernel_size"]])
+        if build_report["inputs"].get("kernel_memory") != span:
+            raise ValueError("ARM64 kernel memory span differs from the packed Image header")
     for key in ("page_size", "kernel_address", "ramdisk_address", "tags_address", "kernel_arch", "dt_layout", "dt_version"):
-        if selected[key] != stock[key]:
-            raise ValueError(f"selected boot image {key} differs from this device's stock boot")
+        if selected[key] != expected[key]:
+            raise ValueError(f"selected boot image {key} differs from the expected {expected['kernel_arch']} boot layout")
     relative = os.path.relpath(image, output.parent.resolve())
     if relative == ".." or relative.startswith(".." + os.sep):
         raise ValueError("place rawprogram0.xml beside or above the selected boot image")

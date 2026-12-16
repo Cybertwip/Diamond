@@ -15,6 +15,16 @@ sys.path.pop(0)
 
 
 class SharedImageTests(unittest.TestCase):
+    def test_j36_worker_matches_standalone_apps_source_key(self):
+        worker = COMMON.parent / "j36-ultra/../common/tablet_apps.py"
+        args = (32, "arm-linux-gnueabihf-", "arm-linux-gnueabihf-gcc")
+        # Skip the large vendored trees, but hash the builder and its path as in CI.
+        with patch.object(apps, "fingerprint_tree", return_value="tree"), \
+             patch.object(apps.runpy, "run_path", return_value={"source_id": lambda: "android"}):
+            standalone = apps.source_key(*args)
+            with patch.object(apps, "__file__", str(worker)):
+                self.assertEqual(apps.source_key(*args), standalone)
+
     def test_unsigned_standalone_apps_replace_checksum_without_touching_previous_update(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(apps.update_package, "signing_enabled",
                                                               return_value=False):

@@ -49,6 +49,18 @@ list without making changes. The list also locks after one minute.
 another way to sign in. To revoke registration at the site, use the site's
 security settings separately.
 
+If a site rejects a passkey and the browser asks again, tap **Cancel**
+on the device. Vault pauses that site's sign-in and registration prompts
+for one minute. A duplicate passkey, no matching key or a full Vault also
+starts the pause. Automatic retries neither reopen the keypad nor extend
+the timer. Other sites can still request a sign-in. To try again sooner,
+open Vault and tap **Resume** (Up on J36), then start a new request in
+the browser. The new request still needs your PIN and approval.
+
+Vault cannot tell whether a site accepted a signature or revoked a key.
+Cancel leaves your saved passkeys in place. If needed, use **Manage
+passkeys** to review the old entry after checking your account settings.
+
 For a browser check, use a disposable name at [WebAuthn.io](https://webauthn.io/).
 Start registration, select the USB security key and check that Vault displays
 `webauthn.io`. After registration, try signing in with the same name.

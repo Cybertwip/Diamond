@@ -35,7 +35,8 @@ LICENSES = (J36 / "assets/ui/LICENSE_DEJAVU", J36 / "assets/ui/LICENSE_UNIFONT")
 def source_key(bits, compiler, box_compiler):
     """Exclude device profiles, drivers, captured inputs, UI and kernel sources."""
     android = runpy.run_path(str(HERE / "build-android-runtime.py"))
-    files = [Path(__file__), TABLET / "application_runtime.py", TABLET / "apps_verity.py",
+    # J36 invokes this script via ../common. Hash the same repository path as make apps.
+    files = [Path(__file__).resolve(), TABLET / "application_runtime.py", TABLET / "apps_verity.py",
              TABLET / "runtime/app-input.c", TABLET / "runtime/app-supervisor.c",
              TABLET / "openxcloud-device-code.patch", J36 / "build-apps-image.py",
              J36 / "build-app-gl.sh", J36 / "virtualgl-lima.patch", J36 / "tools/app-gl-device.c", HERE / "apt-cache.sh",

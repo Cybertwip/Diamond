@@ -265,6 +265,28 @@ class MainlineIntegrationTests(unittest.TestCase):
         parsed = parse_stock(output.read_bytes())
         for key in ("kernel_arch", "kernel_address", "ramdisk_address", "tags_address", "dt_version"):
             self.assertEqual(parsed[key], layout[key])
+
+        # The board worker generates the GPT plan from this exact boot image and receipt.
+        generator = full_builder.module("arm64_rawprogram", "generate-gpt-rawprogram.py")
+        plan = output.with_name("rawprogram0.xml")
+        xml, provenance = generator.make_rawprogram(DEFAULT, output, plan)
+        self.assertIn(b'label="boot"', xml)
+        self.assertEqual(provenance["entries"][0]["start_sector"], 400480)
+        receipt = output.with_suffix(".img.json")
+        report = json.loads(receipt.read_text())
+        report["inputs"]["kernel_memory"] = dict(span, memory_size_bytes=10)
+        receipt.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "memory span"):
+            generator.make_rawprogram(DEFAULT, output, plan)
+        report["inputs"]["kernel_memory"] = span
+        image = bytearray(output.read_bytes())
+        struct.pack_into("<I", image, 12, original["kernel_address"])
+        output.write_bytes(image)
+        report["sha256"] = hashlib.sha256(image).hexdigest()
+        receipt.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "kernel_address"):
+            generator.make_rawprogram(DEFAULT, output, plan)
+
         manifest["kernel_memory"] = dict(span, memory_size_bytes=10)
         self.assertIn("memory span", pack().stderr)
         manifest["kernel_memory"] = span
