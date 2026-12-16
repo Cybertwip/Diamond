@@ -205,15 +205,21 @@ func diagnostics(command string) string {
 		wifi := wifiLink(os.DirFS("/"))
 		return fmt.Sprintf("Interface: %s\nConnected: %t\n", wifi.Interface, wifi.Connected)
 	case "storage":
+		state := field("/run/diamond-apps-state")
+		if state == "failed" {
+			if step := field("/run/diamond-apps-failure"); step != "unavailable" {
+				state += " at " + step
+			}
+		}
 		launcher := field("/run/diamond-launcher-status")
-		if launcher == "unavailable" {
+		if launcher == "unavailable" && state == "ready" {
 			launcher = "installed"
 		}
 		profiles := "idle"
 		if field("/run/diamond-sd-profiles") != "unavailable" {
 			profiles = "active"
 		}
-		return "Vault storage: " + field("/run/diamond-j13-vault-storage") + "\nApps: " + field("/run/diamond-apps-state") +
+		return "Vault storage: " + field("/run/diamond-j13-vault-storage") + "\nApps: " + state +
 			"\nApps release: " + field("/run/diamond-apps-ready") + "\nLaunchers: " + launcher +
 			"\nSD profiles: " + profiles + "\nLast SD worker error: " + field("/run/diamond-sd-worker-error") + "\n" + diagnostics("pc-log")
 	case "pc-log":

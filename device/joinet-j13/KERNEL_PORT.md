@@ -364,6 +364,13 @@ release ID, launcher source and private profile state. A development
 and a static `diamond-windows`. Add `--launcher-scripts-only` to preview
 the Python scripts using the native programs from the installed image.
 A mismatched release keeps the installed launcher and reports the mismatch.
+The stock kernel rejects launcher bind mounts from the initial root
+filesystem. Init unpacks the preview into a private directory on the
+`/run` tmpfs. The mounted package directory must be traversable by
+the application UID. On a mount failure the helper removes the preview
+mounts in reverse order and uses the installed release only if cleanup
+succeeds. The USB Debug `storage` command reports the launcher source
+and the failed startup step if apps are unavailable.
 
 Windows keeps each Wine prefix on ext4. At startup, init creates the
 private directory `/run/user/65534` on tmpfs for Wine's server files.
@@ -409,6 +416,9 @@ waits for six consecutive one-second zero readings before showing 0% and
 three positive readings before leaving it. On battery power it confirms
 three zero readings above 3300 mV and shows zero immediately at or below
 that threshold. USB Debug always reports the raw readings.
+After the panel acknowledges the black lock frame, the dashboard
+continues polling for input and power changes without resubmitting
+black frames on each status refresh.
 
 Look for `SGX shared RGBA buffer` or `SGX pbuffer readback` in the PowerVR
 log to identify the transfer method. The renderer reports `SGX540 GLES2 frame completed`

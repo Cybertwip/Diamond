@@ -27,6 +27,9 @@ pub struct Lock {
 
 impl Lock {
     pub fn view(&self) -> View { self.view }
+    pub fn dark_frame_visible(&self) -> bool {
+        self.view == View::Dark && self.changed_at.is_none()
+    }
     pub fn captures_input(&self) -> bool {
         self.view != View::Awake || self.changed_at.is_some()
     }
@@ -179,6 +182,28 @@ fn centered(screen: &mut Screen, y: i32, text: &str, scale: i32, color: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dark_frame_stops_redraws_only_after_its_own_flip() {
+        let mut lock = Lock::default();
+        let now = Instant::now();
+        lock.lock(now);
+        assert!(!lock.dark_frame_visible());
+        lock.submitted(5);
+        assert!(!lock.acknowledge(5));
+        assert!(!lock.dark_frame_visible());
+        assert!(lock.acknowledge(6));
+        assert!(lock.dark_frame_visible());
+        lock.activity(now);
+        assert!(!lock.dark_frame_visible());
+        assert!(lock.tick(now + PEEK_TIME));
+        assert!(!lock.dark_frame_visible());
+        lock.submitted(7);
+        assert!(lock.acknowledge(8));
+        assert!(lock.dark_frame_visible());
+        lock.power(now + PEEK_TIME);
+        assert!(!lock.dark_frame_visible());
+    }
 
     #[test]
     fn preview_times_out_and_power_wakes_from_either_locked_state() {

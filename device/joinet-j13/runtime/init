@@ -31,8 +31,22 @@ mkdir -m 0755 /run/user &&
 if [ -f /etc/j13-modules ]; then
     # Extract into the RAM root before any storage mounts or service launches.
     if [ -f /etc/j13-launchers.tar.gz ]; then
-        mkdir -p /opt/diamond/preview/apk_starter
-        /bin/busybox tar -xzf /etc/j13-launchers.tar.gz -C /opt/diamond/preview || park preview
+        # The stock kernel rejects bind sources on the initial rootfs.
+        # Use the existing /run tmpfs with a private staging directory.
+        # Bind mounts retain the source directory permissions. UID 65534
+        # must be able to traverse the Python package after the bind.
+        # Publish only a complete preview. The installed launchers can run
+        # independently if this optional archive is missing or damaged.
+        if ! (
+            stage=/run/diamond-launchers.new
+            umask 022
+            mkdir -m 0700 "$stage" &&
+            mkdir -m 0755 "$stage/apk_starter" &&
+            /bin/busybox tar -xzf /etc/j13-launchers.tar.gz -C "$stage" &&
+            /bin/busybox mv "$stage" /run/diamond-launchers
+        ); then
+            echo 'installed (RAM preview extraction failed)' > /run/diamond-launcher-status
+        fi
     fi
     /bin/busybox tar -xzf /etc/j13-programs.tar.gz -C /opt/diamond/bin || park programs
     mkdir -p /opt/diamond/bin/sd /storage/SD /storage/.diamond-card

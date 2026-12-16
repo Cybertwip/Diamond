@@ -106,8 +106,8 @@ func prepareAppsRAM() error {
 
 // Preview files are supplied only by an explicit development boot build.
 // Bind onto the RAM namespace after validating the original read-only image.
-func bindLauncherPreview(id string, out io.Writer) error {
-	const base = "/opt/diamond/preview/"
+func bindLauncherPreview(id string, out io.Writer, mounts *launcherMounts) error {
+	const base = "/run/diamond-launchers/"
 	release, err := os.ReadFile(base + "release")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -130,27 +130,56 @@ func bindLauncherPreview(id string, out io.Writer) error {
 	} else if err != nil {
 		return err
 	}
-	for _, item := range items {
-		if _, err := plainEntry(appsMount, item[1], item[0] == "apk_starter"); err != nil {
+	for i, item := range items {
+		dir := item[0] == "apk_starter"
+		if _, err := plainEntry(appsMount, item[1], dir); err != nil {
 			return err
 		}
-		target := "/" + item[1]
-		if err := syscall.Mount(base+item[0], target, "", syscall.MS_BIND, ""); err != nil {
+		info, err := plainEntry(base, item[0], dir)
+		if err != nil {
 			return err
 		}
-		if err := syscall.Mount("", target, "", syscall.MS_BIND|syscall.MS_REMOUNT|readOnlyFlags, ""); err != nil {
-			return err
+		if info.Mode().Perm()&0005 != 0005 {
+			return fmt.Errorf("launcher %s is inaccessible to apps", item[0])
 		}
+		items[i] = [2]string{base + item[0], "/" + item[1]}
+	}
+	if err := mounts.apply(items); err != nil {
+		return err
 	}
 	_ = publishRadio("/run/diamond-launcher-status", "RAM preview\n")
 	fmt.Fprintln(out, "Testing the boot image launchers in RAM")
 	return nil
 }
 
+func previewMounts() *launcherMounts {
+	return &launcherMounts{
+		bind: func(source, target string) error {
+			return syscall.Mount(source, target, "", syscall.MS_BIND, "")
+		},
+		readOnly: func(target string) error {
+			return syscall.Mount("", target, "", syscall.MS_BIND|syscall.MS_REMOUNT|readOnlyFlags, "")
+		},
+		detach: func(target string) error { return syscall.Unmount(target, 0) },
+	}
+}
+
 func mountApps(root fs.FS, out io.Writer) (result error) {
 	if os.Geteuid() != 0 || !inJ13Initramfs(root) {
 		return errors.New("apps can only be mounted by the J13 initramfs")
 	}
+	stage := "device check"
+	defer func() {
+		// Only report a known step and errno to USB Debug. Keep the full
+		// error, which can include paths, in the local boot log.
+		if result != nil && !errors.Is(result, errAppsMissing) {
+			var code syscall.Errno
+			if errors.As(result, &code) {
+				stage += fmt.Sprintf(" (errno %d)", code)
+			}
+			_ = publishRadio("/run/diamond-apps-failure", stage+"\n")
+		}
+	}()
 	pin, err := appsMediaPin(root)
 	if err != nil {
 		return err
@@ -163,6 +192,7 @@ func mountApps(root fs.FS, out io.Writer) (result error) {
 	if err != nil {
 		return err
 	}
+	stage = "internal storage mount"
 	if attribute(root, "run/diamond-j13-vault-storage") == "actd" {
 		if err := syscall.Mount(privateData, actdMount, "", syscall.MS_BIND, ""); err != nil {
 			return err
@@ -185,11 +215,13 @@ func mountApps(root fs.FS, out io.Writer) (result error) {
 		return err
 	}
 	fmt.Fprintln(out, "Attaching J13 apps image read-only")
+	stage = "apps image check"
 	image, err := openAppsImage(actdMount, pin)
 	if err != nil {
 		return err
 	}
 	defer image.Close()
+	stage = "loop attachment"
 	loop, err := os.OpenFile(loopPath, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
@@ -206,6 +238,7 @@ func mountApps(root fs.FS, out io.Writer) (result error) {
 	if err := checkLoop(loop); err != nil {
 		return err
 	}
+	stage = "apps filesystem mount"
 	if err := syscall.Mount(loopPath, appsMount, "ext4", readOnlyFlags, "noload"); err != nil {
 		return fmt.Errorf("mount verified J13 apps: %w", err)
 	}
@@ -217,13 +250,16 @@ func mountApps(root fs.FS, out io.Writer) (result error) {
 	if err := verifyMount(appsMount, 0); err != nil {
 		return err
 	}
+	stage = "release check"
 	id, err := appsRelease(appsMount)
 	if err != nil {
 		return err
 	}
+	stage = "session setup"
 	if err := prepareAppsRAM(); err != nil {
 		return err
 	}
+	stage = "runtime mount"
 	for _, relative := range []string{appsRuntime, appsSupervisor} {
 		target := "/" + relative
 		if err := syscall.Mount(filepath.Join(appsMount, relative), target, "", syscall.MS_BIND, ""); err != nil {
@@ -241,9 +277,21 @@ func mountApps(root fs.FS, out io.Writer) (result error) {
 			return err
 		}
 	}
-	if err := bindLauncherPreview(id, out); err != nil {
-		return fmt.Errorf("J13 launcher preview: %w", err)
+	stage = "launcher mount"
+	preview := previewMounts()
+	if err := bindLauncherPreview(id, out, preview); err != nil {
+		if undo := preview.undo(); undo != nil {
+			return fmt.Errorf("J13 launcher preview rollback: %w", errors.Join(err, undo))
+		}
+		fmt.Fprintln(out, "Using installed launchers:", err)
+		_ = publishRadio("/run/diamond-launcher-status", "installed (RAM preview failed)\n")
 	}
+	defer func() {
+		if result != nil {
+			_ = preview.undo()
+		}
+	}()
+	stage = "ready marker"
 	if cleanup, audioErr := bindAppAudio("/" + appsRuntime); audioErr != nil {
 		// A missing optional mixer must not prevent the dashboard, Vault
 		// or applications that do not play sound from starting.

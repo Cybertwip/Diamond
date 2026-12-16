@@ -45,7 +45,7 @@ pub(super) fn apps_message(id: &str, state: &str) -> Option<&'static str> {
     match state {
         "mounting" | "checking" => return Some("Checking the J13 apps image. Try again shortly."),
         "missing" => return Some("No apps image is installed. Run ./flash joinet-j13 apps in recovery."),
-        "failed" => return Some("J13 apps unavailable. See /run/diagnostics/apps.log."),
+        "failed" => return Some("J13 apps failed to start. USB Debug can show which step failed."),
         "ready" => {}
         _ => return Some("The J13 apps service is unavailable."),
     }

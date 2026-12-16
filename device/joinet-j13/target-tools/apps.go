@@ -26,6 +26,37 @@ const (
 
 var errAppsMissing = errors.New("J13 apps image is not installed")
 
+// The development launcher is optional. A failed bind or read-only remount
+// must leave a complete installed release, never a mix of the two versions.
+type launcherMounts struct {
+	bind     func(source, target string) error
+	readOnly func(target string) error
+	detach   func(target string) error
+	targets  []string
+}
+
+func (m *launcherMounts) apply(items [][2]string) error {
+	for _, item := range items {
+		if err := m.bind(item[0], item[1]); err != nil {
+			return fmt.Errorf("bind %s: %w", filepath.Base(item[0]), err)
+		}
+		m.targets = append(m.targets, item[1])
+		if err := m.readOnly(item[1]); err != nil {
+			return fmt.Errorf("protect %s: %w", filepath.Base(item[0]), err)
+		}
+	}
+	return nil
+}
+
+func (m *launcherMounts) undo() error {
+	var failures error
+	for i := len(m.targets) - 1; i >= 0; i-- {
+		failures = errors.Join(failures, m.detach(m.targets[i]))
+	}
+	m.targets = nil
+	return failures
+}
+
 type appsPin struct {
 	size int64 // Zero on board-only builds, which require a versioned image.
 }

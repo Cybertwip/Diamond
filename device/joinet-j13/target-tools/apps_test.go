@@ -4,6 +4,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,57 @@ import (
 	"testing"
 	"testing/fstest"
 )
+
+func TestLauncherMountsRollback(t *testing.T) {
+	items := [][2]string{{"scripts", "/pkg"}, {"wrapper", "/exe"}}
+	for _, test := range []struct {
+		fail, removed string
+	}{
+		{"bind /pkg", ""},
+		{"protect /pkg", "/pkg"},
+		{"bind /exe", "/pkg"},
+		{"protect /exe", "/exe /pkg"},
+		{"", "/exe /pkg"},
+	} {
+		failure := errors.New("failure")
+		var removed []string
+		step := func(name string) error {
+			if name == test.fail {
+				return failure
+			}
+			return nil
+		}
+		m := launcherMounts{
+			bind:     func(_, path string) error { return step("bind " + path) },
+			readOnly: func(path string) error { return step("protect " + path) },
+			detach: func(path string) error {
+				removed = append(removed, path)
+				return nil
+			},
+		}
+		if err := m.apply(items); errors.Is(err, failure) != (test.fail != "") {
+			t.Fatalf("%s: %v", test.fail, err)
+		}
+		if err := m.undo(); err != nil || strings.Join(removed, " ") != test.removed {
+			t.Fatalf("%s: removed %v, error %v", test.fail, removed, err)
+		}
+	}
+}
+
+func TestLauncherRollbackMustNotHideDetachFailure(t *testing.T) {
+	busy := errors.New("busy")
+	var removed []string
+	m := launcherMounts{targets: []string{"/pkg", "/exe"}, detach: func(path string) error {
+		removed = append(removed, path)
+		if path == "/exe" {
+			return busy
+		}
+		return nil
+	}}
+	if !errors.Is(m.undo(), busy) || strings.Join(removed, " ") != "/exe /pkg" {
+		t.Fatal(removed)
+	}
+}
 
 func writeAppsFile(t *testing.T, root, path string, data []byte, mode os.FileMode) {
 	t.Helper()

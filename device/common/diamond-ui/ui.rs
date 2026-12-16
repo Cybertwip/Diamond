@@ -3004,7 +3004,10 @@ fn run_live(options: Options) -> io::Result<()> {
                 },
             }
         }
-        let can_present=screen.retiring.is_none()&&!screen.gpu_scanout_unconfirmed&&app.rotation==framebuffer.rotation
+        // Status polls still run while locked. Avoid waking SGX to paint
+        // the same black frame once the panel has acknowledged it.
+        let can_present=(!J13 || !app.screen_lock.dark_frame_visible() || app.power_transition.is_some())
+            && screen.retiring.is_none()&&!screen.gpu_scanout_unconfirmed&&app.rotation==framebuffer.rotation
             &&!screen.gpu.as_ref().is_some_and(|gpu|!gpu.can_prepare_touch());
         let app_visible=!vault_visible&&!app.screen_lock.captures_input();
         let stream=app_visible&&matches!(app.page,Page::Application(_))&&app.session.is_some();

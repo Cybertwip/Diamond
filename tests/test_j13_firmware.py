@@ -354,6 +354,35 @@ class RamdiskTests(unittest.TestCase):
         self.assertEqual((self.root / "user").stat().st_mode & 0o777, 0o755)
         self.assertEqual((self.root / "user/65534").stat().st_mode & 0o777, 0o700)
 
+    def test_preview_package_access_and_failed_extraction(self):
+        init = (J13 / "runtime/init").read_text()
+        start = init.index("if [ -f /etc/j13-launchers.tar.gz ]")
+        end = init.index("/bin/busybox tar -xzf /etc/j13-programs", start)
+        self.assertLess(init.index("tmpfs /run "), start)
+        self.assertIn("/run/diamond-launchers.new", init[start:end])
+        script = init[start:end].replace("/bin/busybox ", "")
+        script = script.replace("/etc/j13-launchers.tar.gz", "./test.tgz").replace("/run/", "./")
+        for valid in (True, False):
+            root = self.root / str(valid)
+            root.mkdir()
+            payload = root / "test.tgz"
+            if valid:
+                with tarfile.open(payload, "w:gz") as archive:
+                    entry = tarfile.TarInfo("apk_starter/launcher.py")
+                    entry.mode = 0o755
+                    archive.addfile(entry)
+            else:
+                payload.write_bytes(b"incomplete")
+            subprocess.run(["sh", "-c", "umask 077\n" + script], cwd=root, capture_output=True, check=True)
+            if valid:
+                package = root / "diamond-launchers/apk_starter"
+                self.assertEqual(package.parent.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(package.stat().st_mode & 0o777, 0o755)
+                self.assertTrue((package / "launcher.py").stat().st_mode & 0o004)
+            else:
+                self.assertFalse((root / "diamond-launchers").exists())
+                self.assertIn("extraction failed", (root / "diamond-launcher-status").read_text())
+
     def test_rejects_old_helper_without_actions_audio(self):
         (self.stage / "diamond-target").write_bytes(executable(b"joinet-j13 watch-radio mount-apps"))
         with self.assertRaisesRegex(ValueError, "playback service"):
