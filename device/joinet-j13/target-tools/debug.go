@@ -194,6 +194,11 @@ func diagnostics(command string) string {
 		return "Mode: " + field("/run/diamond-usb-mode-state") + "\nUSB: " + field(android+"state") + "\nFunctions: " + field(android+"functions") + "\n"
 	case "power":
 		return fmt.Sprintf("%+v\n", batteryReport(os.DirFS("/")))
+	case "services":
+		return "Performance: " + performanceReport(os.DirFS("/")) + "\n" +
+			recentLauncherEvents() + "Dashboard: " + field("/run/diagnostics/dashboard-heartbeat") +
+			"\nDashboard CPU: " + field("/run/diagnostics/dashboard-cpu-timing.json") +
+			"\n" + diagnostics("power") + diagnostics("storage")
 	case "kernel":
 		return field("/proc/version") + "\n" + field("/run/diagnostics/modules.log") + "\n"
 	case "wifi":

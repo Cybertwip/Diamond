@@ -1,5 +1,8 @@
+import errno
+import json
 import os
 from pathlib import Path
+import shutil
 from types import SimpleNamespace
 import pytest
 
@@ -171,3 +174,83 @@ def test_gui_defers_seed_but_all_store_launch_paths_still_verify():
                  [diamond.aurora.PACKAGE, app], ["/tmp/store.apk"], ["--list"]):
         assert diamond.verify_before_start(args, env)
         assert diamond.verify_before_start(args, {})
+
+
+@pytest.mark.parametrize("error,category", [
+    (PermissionError(errno.EACCES, "personal-path-on-SD"), "profile"),
+    (FileNotFoundError(errno.ENOENT, "personal-path-on-SD"), "storage-io"),
+    (OSError(errno.ENOSPC, "personal-path-on-SD"), "storage-full"),
+    (MemoryError(), "memory"),
+    (StarterError("personal-path-on-SD"), "install"),
+    (ValueError("personal-path-on-SD"), "error"),
+])
+def test_store_diagnostics_only_emit_fixed_results(error, category, monkeypatch, capsys):
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(diamond, "_ensure_aurora", fail)
+    with pytest.raises(diamond.AuroraError) as result:
+        diamond.ensure_aurora(None, {})
+    assert result.value.category == category
+    assert "personal-path-on-SD" not in str(result.value)
+    assert capsys.readouterr().err == f"diamond-aurora: {category}\n"
+
+
+def test_store_missing_and_untrusted_seed_refused_before_install(tmp_path, capsys):
+    paths = Paths(tmp_path / "data", tmp_path / "cache", tmp_path / "prefix")
+    seed = paths.prefix / "share/apk-starter/aurora.apk"
+    seed.parent.mkdir(parents=True)
+    for category in ("seed-missing", "seed-checksum"):
+        with pytest.raises(diamond.AuroraError):
+            diamond.ensure_aurora(paths, {})
+        assert capsys.readouterr().err == f"diamond-aurora: {category}\n"
+        assert not paths.apk(diamond.aurora.PACKAGE).exists()
+        seed.write_bytes(b"incomplete")
+
+
+@pytest.mark.skipif(not os.path.isfile(os.environ.get("APK_STARTER_SIGNED_APK", "")),
+                    reason="requires the signed Aurora APK")
+def test_signed_store_verification_and_metadata_repair(tmp_path, monkeypatch, capsys):
+    from apk_starter import apkinfo, splits
+
+    paths = Paths(tmp_path / "data", tmp_path / "cache", tmp_path / "prefix")
+    env = {diamond.FLAG: "1", "APK_STARTER_NATIVE": "1", "APK_STARTER_PREFIX": str(paths.prefix),
+           "XDG_DATA_HOME": str(paths.data_home), "XDG_CACHE_HOME": str(paths.cache_home),
+           "APK_STARTER_MENU_DIR": str(tmp_path / "menu")}
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(splits.platform, "machine", lambda: "armv7l")
+    pkg = diamond.aurora.PACKAGE
+    seed = paths.prefix / "share/apk-starter/aurora.apk"
+    seed.parent.mkdir(parents=True)
+    shutil.copyfile(os.environ["APK_STARTER_SIGNED_APK"], seed)
+    assert diamond.verify_seed(seed, pinned=True).version_code == diamond.SEED_CODE
+    diamond.ensure_aurora(paths, env)
+    assert capsys.readouterr().err == "diamond-aurora: installed\n"
+    assert paths.apk(pkg).read_bytes() == seed.read_bytes()
+    paths.meta(pkg).write_text("[]")
+    diamond.ensure_aurora(paths, env)
+    assert capsys.readouterr().err == "diamond-aurora: repaired\n"
+    assert json.loads(paths.meta(pkg).read_text())["package"] == pkg
+    monkeypatch.setattr(apkinfo, "parse_table", lambda data: pytest.fail("decoded installed resources"))
+    diamond.ensure_aurora(paths, env)
+    assert capsys.readouterr().err == "diamond-aurora: ready\n"
+    for attr, value, category in (("SIGNER", "00" * 32, "signer"), ("PACKAGE", "wrong.package", "manifest")):
+        with monkeypatch.context() as m:
+            m.setattr(diamond.aurora, attr, value)
+            with pytest.raises(diamond.AuroraError) as error:
+                diamond.verify_seed(seed)
+            assert error.value.category == category
+    with monkeypatch.context() as m:
+        m.setattr(diamond, "SEED_CODE", 0)
+        with pytest.raises(diamond.AuroraError) as error:
+            diamond.verify_seed(seed, pinned=True)
+        assert error.value.category == "version"
+    installed = paths.apk(pkg)
+    data = bytearray(installed.read_bytes())
+    data[5000] ^= 1
+    installed.write_bytes(data)
+    with pytest.raises(diamond.AuroraError):
+        diamond.ensure_aurora(paths, env)
+    assert capsys.readouterr().err == "diamond-aurora: signature\n"
+    assert installed.read_bytes() == data

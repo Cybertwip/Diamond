@@ -141,7 +141,7 @@ def windows_catalog(watch=lambda p: None):
             yield path, f"{title}   ·   {kind}"
 
 
-def start_program(program, env):
+def start_program(program, env, progress=lambda _: None):
     card = WINDOWS_CARD
     check_mount(card, Path("/proc/self/mountinfo").read_text())
     guest = dict(env)
@@ -159,29 +159,61 @@ def start_program(program, env):
     if not profile:
         key = hashlib.sha256(os.fsencode(program.relative_to(root.parent.parent))).hexdigest()
         profile = ("msi-" if installer else "sd-") + key[:32]
+        if not installer:
+            from apk_starter.diamond_portable import prepare
+            prepared = prepare(program, card / profile, progress)
+            if prepared != program:
+                if not is_windows_package(prepared):
+                    raise RuntimeError("The program inside this portable package is incompatible with this device.")
+                program = prepared
+                print("diamond-windows: portable-ready", file=sys.stderr, flush=True)
     guest["DIAMOND_DEBUG_APP_ID"] = profile
     command = [WINDOWS_LAUNCHER, "--install" if installer else "--run", program.name]
     return subprocess.Popen(command, cwd=program.parent, env=guest, stderr=subprocess.PIPE)
 
 
-def windows_failure(code, output, installer=False):
-    """Translate known runtime failures without showing guest output or paths."""
+def failure_reason(code, output):
+    """Only fixed categories can be published on USB. Never include guest output."""
     text = output.lower()
     if b"no space left" in text or b"disk full" in text:
-        return "The SD card is full. Free space before starting this app again."
+        return "storage-full"
     if b"wine client error" in text and b"connection reset" in text:
-        return "Windows lost its connection to the Wine server. Wait a few seconds and open the app again."
+        return "server"
     if any(msg in text for msg in (b"permission denied", b"read-only file system", b"access denied")):
-        return "Windows could not access its files. Check the SD card and its writable Windows profile."
+        return "access"
+    if any(msg in text for msg in (b"out of memory", b"cannot allocate memory", b"c0000017")):
+        return "memory"
+    if any(msg in text for msg in (b"failed to create a gl context", b"failed to create an opengl context",
+                                   b"failed to initialize wined3d", b"failed to initialize 3d",
+                                   b"failed to load libgl", b"no opengl library available")):
+        return "graphics"
     if any(msg in text for msg in (b"bad exe format", b"wrong elf class", b"exec format error",
                                    b"unsupported machine", b"c000007b", b"not a valid win32")):
-        return ("Incompatible application or DLL. This device supports " +
-                ("32-bit and 64-bit" if BOX64 else "32-bit") + " Windows programs.")
+        return "format"
     if any(msg in text for msg in (b"c0000135", b"err:module:import_dll", b"error loading needed lib",
                                    b"error while loading shared libraries", b"library not found")):
-        return "Windows could not load a required library. Keep the app, its DLLs and installer files together."
+        return "library"
     if code in (-11, 139) or b"segmentation fault" in text or b"sigsegv" in text:
-        return "The Windows runtime crashed. This program may be incompatible with this device."
+        return "crash"
+    return "signal" if code < 0 else "exit"
+
+
+def windows_failure(code, output, installer=False):
+    """Translate known runtime failures without showing guest output or paths."""
+    messages = {
+        "storage-full": "Storage is full. Check free space on the SD card and the app's temporary storage.",
+        "server": "Windows lost its connection to the Wine server. Wait a few seconds and open the app again.",
+        "access": "Windows could not access its files. Check the SD card and its writable Windows profile.",
+        "format": ("Incompatible application or DLL. This device supports " +
+                   ("32-bit and 64-bit" if BOX64 else "32-bit") + " Windows programs."),
+        "library": "Windows could not load a required library. Keep the app, its DLLs and installer files together.",
+        "memory": "Windows ran out of memory while opening this program.",
+        "graphics": "Wine could not initialize 3D graphics on this device.",
+        "crash": "The Windows runtime crashed. This program may be incompatible with this device.",
+    }
+    reason = failure_reason(code, output)
+    if reason in messages:
+        return messages[reason]
     label = "Installer" if installer else "Program"
     return (f"{label} stopped by signal {-code}." if code < 0 else
             f"{label} exited with status {code}. Check that all companion files are in the app folder.")
@@ -234,10 +266,11 @@ def main():
         child = None
         installing = False
         diagnostics = None
+        preparing = False
+        closed = threading.Event()
 
         def scan(watch):
-            results = sorted(windows_catalog(watch), key=lambda item: item[1].casefold())
-            return [(path, text, windows_icon(path)) for path, text in results]
+            return sorted(windows_catalog(watch), key=lambda item: item[1].casefold())
 
         def packages(folder, files, watch, select):
             for path in files:
@@ -246,7 +279,7 @@ def main():
                 watch(path)
                 installer = path.suffix.lower() == ".msi"
                 yield Tile(path.name, "Install MSI" if installer else "Run EXE", str(path),
-                           lambda path=path: select(path), icon=windows_icon(path),
+                           lambda path=path: select(path), load_icon=lambda path=path: windows_icon(path),
                            platform="installer" if installer else "windows")
 
         def add_apps():
@@ -255,11 +288,12 @@ def main():
 
         def show_catalog(entries, notice):
             tiles = []
-            for path, text, icon in entries or ():
+            for path, text in entries or ():
                 label, _, kind = text.rpartition("   ·   ")
                 verb = "Install MSI" if kind == "Installer" else kind
                 tiles.append(Tile(label, verb, str(path), lambda path=path: choose(path),
-                                  icon=icon, platform="installer" if kind == "Installer" else "windows"))
+                                  load_icon=lambda path=path: windows_icon(path),
+                                  platform="installer" if kind == "Installer" else "windows"))
             bits = "32/64-bit" if BOX64 else "32-bit"
             count = len(tiles)
             tiles.append(Tile("Add apps", "SD card", "inbox", add_apps, symbol="+"))
@@ -271,6 +305,8 @@ def main():
             if child is None or child.poll() is None:
                 return True
             code = child.returncode
+            reason = failure_reason(code, diagnostics.tail) if code else "closed"
+            print(f"diamond-windows: {reason} {code}", file=sys.stderr, flush=True)
             # A second launch can reuse the server for eight seconds. Drain
             # its inherited stderr until it closes, with a bounded grace time.
             GLib.timeout_add_seconds(10, diagnostics.finished.set)
@@ -284,20 +320,47 @@ def main():
             window.present()
             return False
 
-        def start(program):
-            nonlocal child, installing, diagnostics
-            if child is not None:
-                return
-            try:
-                child = start_program(program, env)
-                diagnostics = Diagnostics(child.stderr)
-                installing = program.suffix.lower() == ".msi"
-            except (OSError, RuntimeError) as exc:
-                collection.message(str(exc))
-                return
-            collection.set_sensitive(False)
+        def started(process, error):
+            nonlocal preparing, child, diagnostics
+            preparing = False
+            if closed.is_set():
+                if process is not None and process.poll() is None:
+                    process.terminate()
+                return False
+            if process is None:
+                collection.set_sensitive(True)
+                collection.message(error)
+                return False
+            child = process
+            diagnostics = Diagnostics(child.stderr)
             window.set_visible(False)
             GLib.timeout_add(250, done)
+            return False
+
+        def progress(text):
+            if closed.is_set():
+                raise RuntimeError("Windows closed.")
+            GLib.idle_add(collection.message, text)
+
+        def launch(program):
+            try:
+                process = start_program(program, env, progress)
+            except (OSError, RuntimeError, ValueError) as exc:
+                print("diamond-windows: prepare-error", file=sys.stderr, flush=True)
+                GLib.idle_add(started, None, str(exc))
+                return
+            GLib.idle_add(started, process, None)
+
+        def start(program):
+            nonlocal preparing, installing
+            if preparing or child is not None:
+                return
+            preparing = True
+            installing = program.suffix.lower() == ".msi"
+            collection.set_sensitive(False)
+            collection.message("Starting Windows…")
+            print("diamond-windows: preparing", file=sys.stderr, flush=True)
+            threading.Thread(target=launch, args=(program,), daemon=True).start()
 
         def choose(program):
             if program.suffix.lower() != ".msi":
@@ -317,6 +380,7 @@ def main():
             confirm.present()
 
         def closing(*_):
+            closed.set()
             discovery.stop()
             if diagnostics:
                 diagnostics.finished.set()

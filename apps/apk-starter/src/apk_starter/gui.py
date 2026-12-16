@@ -151,68 +151,7 @@ class Window(Gtk.ApplicationWindow):
         self.layout = 0                             # extra right margin of the details
         self.start_button: Gtk.Button | None = None
 
-        self.search = Gtk.SearchEntry(placeholder_text=_("Search apps"), hexpand=True)
-        self.search.connect("search-changed", lambda _e: self.show_list())
-        self.search.connect("activate", lambda _e: self.focus_list())
-        self.search.set_key_capture_widget(self)
-        sort_menu = Gio.Menu()
-        for key, text in (("name", _("Name")), ("started", _("Last started")), ("installed", _("Last installed")),
-                          ("size", _("Data size"))):
-            sort_menu.append(text, f"win.sort::{key}")
-        sort = Gtk.MenuButton(menu_model=sort_menu, tooltip_text=_("Sort"))
-        # Breeze has no symbolic variant of this icon
-        sort.set_child(Gtk.Image.new_from_gicon(Gio.ThemedIcon.new_from_names(
-            ["view-sort-descending-symbolic", "view-sort-descending"])))
-        self.add_menu = Gio.Menu()
-        install = Gtk.MenuButton(menu_model=self.add_menu, icon_name="list-add-symbolic", tooltip_text=_("Add apps"))
-        main_menu = Gio.Menu()
-        main_menu.append(_("About APK Starter"), "win.about")
-        main = Gtk.MenuButton(menu_model=main_menu, icon_name="open-menu-symbolic", tooltip_text=_("Main menu"))
-        top = Gtk.Box(spacing=6, margin_top=10, margin_bottom=8, margin_start=10, margin_end=10)
-        for w in (self.search, sort, install, main):
-            top.append(w)
-        self.add_button = install
-        self.main_button = main
-        self.listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, activate_on_single_click=False)
-        self.listbox.add_css_class("navigation-sidebar")
-        self.listbox.set_has_tooltip(True)          # asked for the row under the pointer, never kept from an old row
-        self.listbox.connect("query-tooltip", self.on_list_tooltip)
-        self.listbox.connect("row-selected", self.on_row_selected)
-        self.listbox.connect("row-activated", self.on_row_activated)
-        self.nothing = label(_("No app matches."), "dim-label", xalign=0.5, margin_top=24, visible=False)
-        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, width_request=SIDE_WIDTH)
-        side.append(top)
-        scroll = Gtk.ScrolledWindow(child=self.listbox, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        side.append(self.nothing)
-        side.append(scroll)
-        self.side = side
-
-        self.back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=_("Back"), visible=False,
-                               halign=Gtk.Align.START, margin_top=10, margin_start=10)
-        self.back.connect("clicked", lambda _b: self.go_back())
-        self.welcome = self.make_welcome()
-        self.details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=24, margin_bottom=24,
-                               margin_start=DETAILS_MARGIN, margin_end=DETAILS_MARGIN, halign=Gtk.Align.FILL)
-        detail_side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
-        # no app yet: the list column is hidden, so «+» and the main menu sit up here (the same menus)
-        self.welcome_bar = Gtk.Box(spacing=6, halign=Gtk.Align.END, margin_top=10, margin_end=10, visible=False)
-        self.welcome_add = Gtk.MenuButton(menu_model=self.add_menu, icon_name="list-add-symbolic",
-                                          tooltip_text=_("Add apps"))
-        self.welcome_main = Gtk.MenuButton(menu_model=main_menu, icon_name="open-menu-symbolic",
-                                           tooltip_text=_("Main menu"))
-        for button in (sort, install, main, self.welcome_add, self.welcome_main):
-            button.get_popover().set_has_arrow(False)       # a plain menu under the button, no speech-bubble arrow
-        self.welcome_bar.append(self.welcome_add)
-        self.welcome_bar.append(self.welcome_main)
-        detail_side.append(self.welcome_bar)
-        detail_side.append(self.back)
-        detail_side.append(Gtk.ScrolledWindow(child=self.details, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
-        self.detail_side = detail_side
-        self.split = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
-        apps = Gtk.Box()
-        for w in (side, self.split, detail_side):
-            apps.append(w)
-
+        self.search = None
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
         self.stack.add_named(Gtk.Box(), "loading")
         self.collection = None
@@ -220,21 +159,14 @@ class Window(Gtk.ApplicationWindow):
             from .diamond_tiles import Collection
 
             self.set_title(_("Android"))
+            self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
             self.stack.set_hhomogeneous(False)
             self.stack.set_vhomogeneous(False)
             self.collection = Collection(_("Android"), [
                 (_("Manage"), self.manage_apps), (_("Refresh"), self.refresh), (_("Close"), self.close)])
             self.stack.add_named(self.collection, "collection")
-            manager = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            back = Gtk.Button(label=_("Back to apps"), halign=Gtk.Align.START, margin_start=10,
-                              margin_top=8, height_request=40)
-            back.connect("clicked", lambda _: self.open_collection())
-            manager.append(back)
-            apps.set_vexpand(True)
-            manager.append(apps)
-            self.stack.add_named(manager, "list")
         else:
-            self.stack.add_named(apps, "list")
+            self.build_manager()
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         body.append(self.stack)
@@ -305,8 +237,7 @@ class Window(Gtk.ApplicationWindow):
             # card where verifying and copying the store can take seconds.
             self.jobs[aurora.PACKAGE] = _("Checking…")
             self.open_collection()
-            self.background(lambda: diamond.ensure_aurora(self.paths, self.env), None,
-                            _("Cannot verify Aurora Store"), job=False, end=self.store_checked)
+            GLib.idle_add(self.check_store)
         self.refresh()
         # updates Aurora Store knows, as a notification: now and daily while the window is open (Spec 18 Phase 3)
         if app.lookup_action("aurora-updates") is None:
@@ -324,13 +255,103 @@ class Window(Gtk.ApplicationWindow):
                                                 lambda w: GLib.idle_add(self.set_working, w)),
                             self.prepared, None)
 
+    def build_manager(self) -> None:
+        """Only construct search, popovers, and the details panes when needed on Diamond."""
+        if self.search is not None:
+            return
+        self.search = Gtk.SearchEntry(placeholder_text=_("Search apps"), hexpand=True)
+        self.search.connect("search-changed", lambda _e: self.show_list())
+        self.search.connect("activate", lambda _e: self.focus_list())
+        self.search.set_key_capture_widget(self)
+        sort_menu = Gio.Menu()
+        for key, text in (("name", _("Name")), ("started", _("Last started")), ("installed", _("Last installed")),
+                          ("size", _("Data size"))):
+            sort_menu.append(text, f"win.sort::{key}")
+        sort = Gtk.MenuButton(menu_model=sort_menu, tooltip_text=_("Sort"))
+        # Breeze has no symbolic variant of this icon
+        sort.set_child(Gtk.Image.new_from_gicon(Gio.ThemedIcon.new_from_names(
+            ["view-sort-descending-symbolic", "view-sort-descending"])))
+        self.add_menu = Gio.Menu()
+        install = Gtk.MenuButton(menu_model=self.add_menu, icon_name="list-add-symbolic", tooltip_text=_("Add apps"))
+        main_menu = Gio.Menu()
+        main_menu.append(_("About APK Starter"), "win.about")
+        main = Gtk.MenuButton(menu_model=main_menu, icon_name="open-menu-symbolic", tooltip_text=_("Main menu"))
+        top = Gtk.Box(spacing=6, margin_top=10, margin_bottom=8, margin_start=10, margin_end=10)
+        for w in (self.search, sort, install, main):
+            top.append(w)
+        self.add_button = install
+        self.main_button = main
+        self.listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, activate_on_single_click=False)
+        self.listbox.add_css_class("navigation-sidebar")
+        self.listbox.set_has_tooltip(True)          # asked for the row under the pointer, never kept from an old row
+        self.listbox.connect("query-tooltip", self.on_list_tooltip)
+        self.listbox.connect("row-selected", self.on_row_selected)
+        self.listbox.connect("row-activated", self.on_row_activated)
+        self.nothing = label(_("No app matches."), "dim-label", xalign=0.5, margin_top=24, visible=False)
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, width_request=SIDE_WIDTH)
+        side.append(top)
+        scroll = Gtk.ScrolledWindow(child=self.listbox, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        side.append(self.nothing)
+        side.append(scroll)
+        self.side = side
+
+        self.back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=_("Back"), visible=False,
+                               halign=Gtk.Align.START, margin_top=10, margin_start=10)
+        self.back.connect("clicked", lambda _b: self.go_back())
+        self.welcome = self.make_welcome()
+        self.details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=24, margin_bottom=24,
+                               margin_start=DETAILS_MARGIN, margin_end=DETAILS_MARGIN, halign=Gtk.Align.FILL)
+        detail_side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+        # no app yet: the list column is hidden, so «+» and the main menu sit up here (the same menus)
+        self.welcome_bar = Gtk.Box(spacing=6, halign=Gtk.Align.END, margin_top=10, margin_end=10, visible=False)
+        self.welcome_add = Gtk.MenuButton(menu_model=self.add_menu, icon_name="list-add-symbolic",
+                                          tooltip_text=_("Add apps"))
+        self.welcome_main = Gtk.MenuButton(menu_model=main_menu, icon_name="open-menu-symbolic",
+                                           tooltip_text=_("Main menu"))
+        for button in (sort, install, main, self.welcome_add, self.welcome_main):
+            button.get_popover().set_has_arrow(False)       # a plain menu under the button, no speech-bubble arrow
+        self.welcome_bar.append(self.welcome_add)
+        self.welcome_bar.append(self.welcome_main)
+        detail_side.append(self.welcome_bar)
+        detail_side.append(self.back)
+        detail_side.append(Gtk.ScrolledWindow(child=self.details, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        self.detail_side = detail_side
+        self.split = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+        apps = Gtk.Box()
+        for w in (side, self.split, detail_side):
+            apps.append(w)
+
+        if self.collection is not None:
+            manager = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            back = Gtk.Button(label=_("Back to apps"), halign=Gtk.Align.START, margin_start=10,
+                              margin_top=8, height_request=40)
+            back.connect("clicked", lambda _: self.open_collection())
+            manager.append(back)
+            apps.set_vexpand(True)
+            manager.append(apps)
+            self.stack.add_named(manager, "list")
+        else:
+            self.stack.add_named(apps, "list")
+
+        if self.collection is not None:
+            self.update_add_menu()
+            width = self.get_width()
+            if width:
+                layout = details_layout(width - (0 if is_narrow(width) else SIDE_WIDTH + 1) - 2 * DETAILS_MARGIN)
+                self.set_narrow(is_narrow(width), layout)
+
+    def check_store(self) -> bool:
+        self.background(lambda: diamond.ensure_aurora(self.paths, self.env), None,
+                        _("Cannot prepare Aurora Store"), job=False, end=self.store_checked)
+        return GLib.SOURCE_REMOVE
+
     def store_checked(self) -> None:
         self.jobs.pop(aurora.PACKAGE, None)
-        if aurora.PACKAGE not in self.rows:
+        if self.apps_changed:
+            return  # The metadata monitor has already scheduled the catalog refresh.
+        if aurora.PACKAGE not in self.rows and self.paths.meta(aurora.PACKAGE).is_file():
             self.refresh()
-        elif self.showing_collection() and not self.collection.menu.get_visible():
-            self.show_collection()
-        elif not self.showing_collection():
+        else:
             self.update_busy()
 
     def check_updates(self) -> bool:
@@ -513,6 +534,8 @@ class Window(Gtk.ApplicationWindow):
     # -- layout: wide = list + details, narrow = one page at a time ----------------------------------------
     def do_size_allocate(self, width: int, height: int, baseline: int) -> None:
         Gtk.ApplicationWindow.do_size_allocate(self, width, height, baseline)
+        if self.search is None:
+            return
         layout = details_layout(width - (0 if is_narrow(width) else SIDE_WIDTH + 1) - 2 * DETAILS_MARGIN)
         if is_narrow(width) != self.narrow or layout != self.layout:
             GLib.idle_add(lambda: self.set_narrow(is_narrow(width), layout) or False)
@@ -599,7 +622,8 @@ class Window(Gtk.ApplicationWindow):
     def show_rows(self, rows: list[AppRow]) -> None:
         self.all_rows = rows
         self.rows = {r.package: r for r in rows}
-        self.update_add_menu()
+        if self.search is not None:
+            self.update_add_menu()
         if self.stack.get_visible_child_name() == "folders":
             return
         if self.collection is not None and self.stack.get_visible_child_name() != "list":
@@ -692,6 +716,7 @@ class Window(Gtk.ApplicationWindow):
         return self.collection is not None and self.stack.get_visible_child_name() == "collection"
 
     def manage_apps(self) -> None:
+        self.build_manager()
         self.stack.set_visible_child_name("list")
         self.show_list()
         self.refresh()
@@ -710,7 +735,7 @@ class Window(Gtk.ApplicationWindow):
             detail = _("Restore") if row.offloaded else _("Get apps") if pkg == aurora.PACKAGE else row.version
             tiles.append(Tile(row.label, busy or detail or _("Installed"), pkg,
                               None if busy else lambda pkg=pkg: self.start(pkg, None),
-                              icon=row.icon or self.artwork.get(pkg), platform="android"))
+                              icon=row.icon or self.artwork.get(pkg), platform="android", revision=row.installed))
         if not tiles:
             checking = self.jobs.get(aurora.PACKAGE)
             tiles.append(Tile(_("Aurora Store"), checking or _("Get apps"), "store",
@@ -725,6 +750,8 @@ class Window(Gtk.ApplicationWindow):
     def show_list(self) -> None:
         if self.showing_collection():
             self.show_collection()
+            return
+        if self.search is None:
             return
         rows = self.visible_rows()
         keep = self.selected
@@ -820,7 +847,9 @@ class Window(Gtk.ApplicationWindow):
         """The details of one app (also before the list is read: it is kept selected)."""
         self.selected = pkg
         if self.collection is not None:
+            self.build_manager()
             self.stack.set_visible_child_name("list")
+            self.refresh()
         self.search.set_text("")
         if self.narrow:
             self.page = "details"
@@ -1196,7 +1225,8 @@ class Window(Gtk.ApplicationWindow):
                     title = directory.name if len(group) > 1 or first.stem.lower() == "base" else first.stem
                     kind = first.suffix.lstrip(".").upper()
                     yield Tile(title.replace("_", " "), _("Install {kind}").format(kind=kind), str(first),
-                               lambda group=group: select(group), icon=android_icon(group), platform="android")
+                               lambda group=group: select(group), platform="android",
+                               load_icon=lambda group=group: android_icon(group))
 
             browse(self.stack, (diamond.USB_APKS, diamond.SD_APKS), entries,
                    lambda group: self.install(group, expected_package=expected_package),
@@ -1246,7 +1276,8 @@ class Window(Gtk.ApplicationWindow):
         def done(info) -> None:
             new = info.package not in self.rows
             self.selected = info.package
-            self.search.set_text("")
+            if self.search is not None:
+                self.search.set_text("")
             if warnings:
                 self.alert(_("{app} installed").format(app=info.label), "\n".join(warnings))
             if new and wants_microg(self.paths, info):      # asked once: when the app is new, not on updates
@@ -1274,7 +1305,8 @@ class Window(Gtk.ApplicationWindow):
 
             def done(info) -> None:
                 self.selected = info.package
-                self.search.set_text("")
+                if self.search is not None:
+                    self.search.set_text("")
                 if warnings:
                     self.alert(_("{app} installed").format(app=info.label), "\n".join(warnings))
                 self.start(info.package, None)
@@ -1293,7 +1325,8 @@ class Window(Gtk.ApplicationWindow):
 
         def done(info) -> None:
             self.selected = info.package
-            self.search.set_text("")
+            if self.search is not None:
+                self.search.set_text("")
             self.alert(_("microG is set up"), "\n".join(warnings + [microg_hint()]))
         progress, end = self.begin("microG", _("Downloading microG…"))
         self.background(lambda: installed(lambda: setup_microg(self.paths, self.lang, self.env, progress,
@@ -1501,7 +1534,8 @@ def run(paths: Paths, env: Mapping[str, str], launcher: list[str] | None = None,
     def startup(_a: Gtk.Application) -> None:
         display = Gdk.Display.get_default()
         install_styles(display)
-        app.theme = ThemeWatcher(display, env)
+        if env.get(diamond.FLAG) != "1":
+            app.theme = ThemeWatcher(display, env)
 
     def window(a: Gtk.Application) -> "Window":
         win = a.get_active_window() or next((w for w in a.get_windows() if isinstance(w, Window)), None)

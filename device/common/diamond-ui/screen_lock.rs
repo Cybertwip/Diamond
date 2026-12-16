@@ -101,26 +101,47 @@ impl Lock {
     }
 }
 
+enum Restore {
+    Brightness(PathBuf, u32),
+    Power(PathBuf),
+}
+
 #[derive(Default)]
-pub struct Backlight(Option<(PathBuf, u32)>);
+pub struct Backlight(Option<Restore>);
 
 impl Backlight {
     pub fn dim(&mut self, class_root: &Path) -> io::Result<()> {
         if self.0.is_some() { return Ok(()); }
         let directory = backlight_directory(class_root)?;
+        // The stock ATC260x power driver tracks the Actions backlight's
+        // bl_power state, independently of its requested PWM brightness.
+        // Leave the board's USB detection and current policy to that driver.
+        if super::J13 && directory == class_root.join("backlight/act_pwm_backlight") {
+            let power = directory.join("bl_power");
+            if fs::read_to_string(&power).is_ok_and(|s| s.trim() == "0") &&
+                fs::write(&power, "4\n").is_ok() { // FB_BLANK_POWERDOWN
+                self.0 = Some(Restore::Power(power));
+                return Ok(());
+            }
+        }
         let (current, _) = brightness_at(&directory)?;
         if current <= 1 { return Ok(()); }
         // Use a black frame plus minimum nonzero PWM on Pixi. A missing
         // userspace release or unverified PMIC wake cannot strand a fully
         // disabled panel. The runtime applies no suspend-to-RAM mode.
         fs::write(directory.join("brightness"), "1\n")?;
-        self.0 = Some((directory, current));
+        self.0 = Some(Restore::Brightness(directory, current));
         Ok(())
     }
     pub fn restore(&mut self) -> io::Result<()> {
-        let Some((directory, saved)) = self.0.as_ref() else { return Ok(()); };
-        let (_, max) = brightness_at(directory)?;
-        fs::write(directory.join("brightness"), format!("{}\n", (*saved).min(max)))?;
+        match self.0.as_ref() {
+            None => return Ok(()),
+            Some(Restore::Power(path)) => fs::write(path, "0\n")?,
+            Some(Restore::Brightness(directory, saved)) => {
+                let (_, max) = brightness_at(directory)?;
+                fs::write(directory.join("brightness"), format!("{}\n", (*saved).min(max)))?;
+            }
+        }
         self.0 = None;
         Ok(())
     }

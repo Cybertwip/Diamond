@@ -84,14 +84,21 @@ fn caption(screen:&mut Screen,viewport:Viewport,text:&str) {
     for (i,ch) in label.chars().take(count).enumerate(){
         let unicode=diamond_j36::font::unicode_glyph(ch);
         let glyph=diamond_j36::font::glyph(ch);
-        for dy in 0..7*scale {
-            for dx in 0..6*scale {
-                let set=if let Some(rows)=&unicode{rows[dy*16/(7*scale)]&(1<<(15-dx*16/(6*scale)))!=0}
-                    else{dx/scale<5&&glyph[dy/scale]&(1<<(4-dx/scale))!=0};
-                if !set{continue;}
-                let x=start+i*6*scale+dx;let y=365+dy;
+        // Adjacent design pixels share an exact projected boundary. Batch
+        // horizontal runs and both rows of double-size 5x7 glyphs. This
+        // keeps the original artwork without six GPU vertices per pixel.
+        let rows=if unicode.is_some(){1}else{scale};
+        for dy in (0..7*scale).step_by(rows) {
+            let set=|dx:usize|if let Some(bits)=&unicode{bits[dy*16/(7*scale)]&(1<<(15-dx*16/(6*scale)))!=0}
+                else{dx/scale<5&&glyph[dy/scale]&(1<<(4-dx/scale))!=0};
+            let mut dx=0;
+            while dx<6*scale {
+                if !set(dx){dx+=1;continue;}
+                let first=dx;
+                while dx<6*scale&&set(dx){dx+=1;}
+                let x=start+i*6*scale+first;let y=365+dy;
                 let(a,b)=point(viewport,(x as i32*16,y as i32*16));
-                let(c,d)=point(viewport,((x+1) as i32*16,(y+1) as i32*16));
+                let(c,d)=point(viewport,((x+dx-first) as i32*16,(y+rows) as i32*16));
                 if c/16>a/16&&d/16>b/16{screen.rect(a/16,b/16,c/16-a/16,d/16-b/16,0xfff1f2f4);}
             }
         }

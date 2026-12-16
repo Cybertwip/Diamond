@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 import zipfile
 
 
@@ -163,6 +163,13 @@ class LauncherTiles(unittest.TestCase):
         self.until(lambda: window.showing_collection() and panel.width >= 500 and
                    len(panel.buttons) == len(rows) + 1 and panel.buttons[1][0].get_width() >= 90)
         self.assertGreater(panel.buttons[0][0].get_width(), panel.buttons[1][0].get_width())
+        self.assertIsNone(window.search)
+        original_button = panel.buttons[1][0]
+        window.set_starting(rows[1].package, True)
+        self.assertIs(panel.buttons[1][0], original_button)
+        self.assertFalse(original_button.get_sensitive())
+        window.set_starting(rows[1].package, False)
+        self.assertTrue(original_button.get_sensitive())
         self.assertFalse(panel.menu.get_visible())
         self.assertFalse(panel.edit_bar.get_visible())
         with patch.object(window, "start") as start:
@@ -202,6 +209,7 @@ class LauncherTiles(unittest.TestCase):
         self.assertTrue(panel.menu.get_visible())
         panel.commands[0].emit("clicked")
         self.assertFalse(window.showing_collection())
+        self.assertIsNotNone(window.search)
         window.stack.get_child_by_name("list").get_first_child().emit("clicked")
         self.assertTrue(window.showing_collection())
 
@@ -261,14 +269,14 @@ class LauncherTiles(unittest.TestCase):
             panel.reset.emit("clicked")
             panel.done.emit("clicked")
             panel.buttons[0][0].emit("clicked")
-            start.assert_called_once_with(apps[0][0], {})
-            self.until(window.get_visible)
+            self.until(lambda: start.call_count == 1 and panel.is_sensitive() and window.get_visible())
+            start.assert_called_once_with(apps[0][0], {}, ANY)
             panel.buttons[1][0].emit("clicked")
             confirm = next(w for w in Gtk.Window.get_toplevels() if isinstance(w, Gtk.MessageDialog))
             self.assertEqual(start.call_count, 1)
             confirm.response(Gtk.ResponseType.ACCEPT)
-            start.assert_called_with(apps[1][0], {})
-            self.until(lambda: window.get_visible() and panel.commands[0].get_sensitive())
+            self.until(lambda: start.call_count == 2 and panel.is_sensitive() and window.get_visible())
+            start.assert_called_with(apps[1][0], {}, ANY)
             apps.clear()
             panel.commands[0].emit("clicked")
             self.until(lambda: panel.keys == ["inbox"])
@@ -289,8 +297,8 @@ class LauncherTiles(unittest.TestCase):
             folders.buttons[0][0].emit("clicked")
             self.until(lambda: folders.keys == [str(setup)])
             folders.buttons[0][0].emit("clicked")
-            start.assert_called_with(setup, {})
-            self.until(window.get_visible)
+            self.until(lambda: start.call_count == 3 and panel.is_sensitive() and window.get_visible())
+            start.assert_called_with(setup, {}, ANY)
             self.assertEqual(stack.get_visible_child(), panel)
             return 0
 

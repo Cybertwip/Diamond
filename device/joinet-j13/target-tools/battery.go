@@ -38,6 +38,18 @@ func batteryReport(root fs.FS) map[string]any {
 			}
 		}
 	}
+	// Charger detection, backlight power and battery status are independent
+	// on this board. A cable and a "Charging" label do not prove net gain.
+	for key, path := range map[string]string{
+		"usb_online":        "sys/class/power_supply/atc260x-usb/online",
+		"ac_online":         "sys/class/power_supply/atc260x-ac/online",
+		"bl_power":          "sys/class/backlight/act_pwm_backlight/bl_power",
+		"actual_brightness": "sys/class/backlight/act_pwm_backlight/actual_brightness",
+	} {
+		if n, err := strconv.ParseInt(attribute(root, path), 10, 64); err == nil {
+			report[key] = n
+		}
+	}
 	if report["present"] == int64(0) {
 		return report
 	}

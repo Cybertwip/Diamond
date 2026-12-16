@@ -3,6 +3,21 @@
 //! frames, only the moving mesh and the layers touching it need to cross
 //! the renderer socket. Any other change starts with two full frames again.
 
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::time::Instant;
+
+// Sample at the worker, independently of when the UI polls completions.
+// ACK time includes the socket write, GL, any previous frame, and scanout.
+static MAX_WRITE_US: AtomicU32 = AtomicU32::new(0);
+static MAX_ACK_US: AtomicU32 = AtomicU32::new(0);
+static APP_BYTES: AtomicU32 = AtomicU32::new(0);
+
+pub(super) fn transfer_report() -> String {
+    format!(",\"max_gpu_write_ms\":{:.2},\"max_gpu_ack_ms\":{:.2},\"app_upload_bytes\":{}",
+        MAX_WRITE_US.swap(0, Relaxed) as f64 / 1000.,
+        MAX_ACK_US.swap(0, Relaxed) as f64 / 1000., APP_BYTES.swap(0, Relaxed))
+}
+
 // Cache the stationary models and both endpoints of the emblem's pulse.
 // The latter are a little smaller than the largest tile so the projected
 // outline stays inside the cell, even with bilinear sampling at its edges.
@@ -135,12 +150,23 @@ fn position(v: &[u8]) -> (f32, f32, f32) {
     (f(0), f(4), f(12))
 }
 
+// A candidate can contain a rotating model, artwork, the cached pulse or
+// a translucent spinner. Only use it if the entire batch stays inside the
+// crop and both surrounding layers have already been painted on both pages.
+fn animated_vertex(v: &[u8]) -> bool {
+    let field = |i: usize| f32::from_le_bytes(v[i..i + 4].try_into().unwrap());
+    let w = field(12);
+    if w == 2. { return true; }
+    let u = field(28);
+    w == 1. && (u >= 6. || (2.0..4.0).contains(&u) || (u == -1. && field(36) < 1.))
+}
+
 fn centered(mesh: &[u8]) -> bool {
-    !mesh.is_empty()
-        && mesh.chunks_exact(VERTEX).all(|v| {
-            let (x, y, w) = position(v);
-            w == 2. && x.abs() < w * (X - MARGIN) && y.abs() < w * (Y - MARGIN)
-        })
+    if mesh.is_empty() { return false; }
+    mesh.chunks_exact(VERTEX).all(|v| {
+        let (x, y, w) = position(v);
+        (w == 1. || w == 2.) && x.abs() < w * (X - MARGIN) && y.abs() < w * (Y - MARGIN)
+    })
 }
 
 // Keep foreground and background in draw order. Skip only triangles
@@ -182,15 +208,25 @@ pub struct Tile {
 
 impl Tile {
     fn remember(&mut self, data: &[u8]) -> bool {
-        // A model is one uninterrupted run of homogeneous w=2 vertices.
-        // Look only for a complete central model, never split a triangle.
+        // Look only for a complete central batch, never split a triangle.
         let mut triangles = data.chunks_exact(TRIANGLE).enumerate().peekable();
         while let Some((index, tri)) = triangles.next() {
-            if position(tri).2 != 2. {
+            if !animated_vertex(tri) {
                 continue;
             }
-            let start = index * TRIANGLE;
-            while triangles.peek().is_some_and(|(_, t)| position(t).2 == 2.) {
+            let mut start = index * TRIANGLE;
+            let u = f32::from_le_bytes(tri[28..32].try_into().unwrap());
+            // The envelope and its seal rotate together. The opaque paper
+            // triangles precede the textured decal, with no depth pass.
+            if (2.0..4.0).contains(&u) {
+                while start >= TRIANGLE {
+                    let paper = &data[start-TRIANGLE..start];
+                    if position(paper).2 != 1. || f32::from_le_bytes(paper[28..32].try_into().unwrap()) >= 0.
+                        || !centered(paper) { break; }
+                    start -= TRIANGLE;
+                }
+            }
+            while triangles.peek().is_some_and(|(_, t)| animated_vertex(t)) {
                 triangles.next();
             }
             let end = triangles.peek().map_or(data.len(), |(i, _)| i * TRIANGLE);
@@ -353,6 +389,7 @@ fn write_surface(
         out.write_all(dimensions)?;
     }
     out.write_all(&pixels[rows.start * stride..rows.end * stride])?;
+    APP_BYTES.fetch_add((rows.len() * stride) as u32, Relaxed);
     *previous = Some(SentSurface { width, height, pixels: Arc::clone(pixels) });
     Ok(())
 }
@@ -370,9 +407,9 @@ pub(super) fn run(
     let Ok(mut replies) = channel.try_clone() else {
         return;
     };
-    let (sent, pending) = sync_channel::<super::GpuAcknowledgment>(2);
+    let (sent, pending) = sync_channel::<(Instant, super::GpuAcknowledgment)>(2);
     std::thread::spawn(move || {
-        for (write, packet) in pending {
+        for (start, (write, packet)) in pending {
             let result = write.and_then(|()| {
                 let mut status = [0];
                 replies.read_exact(&mut status)?;
@@ -382,6 +419,7 @@ pub(super) fn run(
                     Err(io::Error::other("PowerVR frame failed"))
                 }
             });
+            MAX_ACK_US.fetch_max(start.elapsed().as_micros() as u32, Relaxed);
             let failed = result.is_err();
             if done.send((result, packet)).is_err() || failed {
                 break;
@@ -398,6 +436,7 @@ pub(super) fn run(
         }
         if packet.app_pixels.is_none() { previous = None; }
         let app = packet.app_pixels.is_some() || !packet.surface.is_empty();
+        let start = Instant::now();
         let result = (|| {
             if let Some(layers) = tile.update(&packet.vertices, app) {
                 let vertices = layers
@@ -422,8 +461,9 @@ pub(super) fn run(
             }
             Ok(())
         })();
+        MAX_WRITE_US.fetch_max(start.elapsed().as_micros() as u32, Relaxed);
         let failed = result.is_err();
-        if sent.send((result, packet)).is_err() || failed {
+        if sent.send((start, (result, packet))).is_err() || failed {
             break;
         }
     }

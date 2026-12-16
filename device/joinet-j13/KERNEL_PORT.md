@@ -371,9 +371,28 @@ After choosing USB Debug, run the host checks from the project root.
 python3 tools/diamond-debug.py devices
 python3 tools/diamond-debug.py pair
 python3 tools/diamond-debug.py status
+python3 tools/diamond-debug.py services
+python3 tools/diamond-debug.py power
 python3 tools/diamond-debug.py wifi
 python3 tools/diamond-debug.py storage
 ```
+
+Take two `services` samples a few seconds apart while reproducing a stall.
+Compare the CPU ticks, major page faults, blocked tasks, and dashboard
+poll, app read and submission times. A static application submits fewer
+frames because the dashboard skips unchanged pixels. The last Windows and
+Aurora events contain fixed categories and an optional exit code. Guest
+log lines, account data and paths remain on the tablet.
+
+`power` shows raw kernel samples, including USB online state, battery
+voltage and current, and backlight power when present. Check the trend
+over time. The stock driver can report charging while the tablet still
+draws most of the available input power. Locking the screen requests
+backlight power-down through `act_pwm_backlight/bl_power`. The factory
+driver retains control of USB detection, current limits and temperature
+protection. The dashboard confirms isolated 0% samples above the board's
+3300 mV empty threshold. At or below that threshold it displays a
+reported 0% immediately.
 
 Look for `SGX shared RGBA buffer` or `SGX pbuffer readback` in the PowerVR
 log to identify the transfer method. The renderer reports `SGX540 GLES2 frame completed`

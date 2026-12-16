@@ -4,7 +4,6 @@ digests of the APK's contents, as apksigner verifies them. Used for downloads wh
 
 https://source.android.com/docs/security/features/apksigning/v2"""
 import hashlib
-import mmap
 import os
 import struct
 import subprocess
@@ -160,51 +159,73 @@ def _verify_dsa(public_key: bytes, message: bytes, signature: bytes) -> None:
             raise _bad("DSA signature verification failed") from error
 
 
-def _content_digest(data: memoryview, sections: list[tuple[int, int]], cd_offset_fix: tuple[int, int],
+def _content_digest(data, sections: list[tuple[int, int]], cd_offset_fix: tuple[int, int],
                     hash_name: str) -> bytes:
     """The v2 top-level digest: each section in 1 MiB chunks (0xa5, length, data), then 0x5a, count, chunk digests.
     The offset of the central directory in the EOCD counts as the start of the signing block."""
     digests = []
     eocd_start, sig_block_start = cd_offset_fix
+    stream = hasattr(data, "read")
     for start, end in sections:
+        if stream:
+            data.seek(start)
         for o in range(start, end, CHUNK):
-            chunk = bytes(data[o:min(o + CHUNK, end)])
+            length = min(CHUNK, end - o)
+            chunk = data.read(length) if stream else data[o:o + length]
+            if len(chunk) != length:
+                raise _bad("truncated content")
             if start == eocd_start:
-                chunk = chunk[:16] + struct.pack("<I", sig_block_start) + chunk[20:]
-            digests.append(hashlib.new(hash_name, b"\xa5" + struct.pack("<I", len(chunk)) + chunk).digest())
+                chunk = bytes(chunk[:16]) + struct.pack("<I", sig_block_start) + bytes(chunk[20:])
+            digest = hashlib.new(hash_name, b"\xa5" + struct.pack("<I", length))
+            digest.update(chunk)
+            digests.append(digest.digest())
     return hashlib.new(hash_name, b"\x5a" + struct.pack("<I", len(digests)) + b"".join(digests)).digest()
 
 
 def verify(path: Path) -> Signer:
     """Check the v2 signature (one signer) and return the verified signer."""
-    # A full APK may be larger than a handheld's available RAM. Only
-    # fixed-size digest chunks and the bounded signing block are copied.
+    # Some legacy FUSE mounts reject mmap, and an APK may exceed the
+    # contiguous address space of a 32-bit process. Use bounded reads.
     with Path(path).open("rb") as stream:
         size = os.fstat(stream.fileno()).st_size
         if not 22 <= size <= MAX_APK:
             raise _bad("APK size outside the supported range")
-        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as contents:
-            try:
-                return _verify_v2(contents)
-            except (IndexError, struct.error, ValueError, OverflowError) as error:
-                raise _bad("malformed v2 signature") from error
+        try:
+            result = _verify_v2(stream, size)
+        except (IndexError, struct.error, ValueError, OverflowError) as error:
+            raise _bad("malformed v2 signature") from error
+        if os.fstat(stream.fileno()).st_size != size:
+            raise _bad("APK size changed")
+        return result
 
 
-def _verify_v2(data) -> Signer:
-    eocd = data.rfind(b"PK\x05\x06", max(0, len(data) - 0x10000 - 22))
-    if eocd < 0 or eocd + 22 > len(data):
+def _verify_v2(stream, length: int) -> Signer:
+    start = max(0, length - 0x10000 - 22)
+    stream.seek(start)
+    tail = stream.read(length - start)
+    at = tail.rfind(b"PK\x05\x06")
+    if at < 0 or at + 22 > len(tail):
         raise _bad("not a ZIP file")
-    cd_offset = struct.unpack_from("<I", data, eocd + 16)[0]
-    if not 32 <= cd_offset <= eocd or data[cd_offset - 16:cd_offset] != MAGIC:
+    eocd = start + at
+    cd_offset = struct.unpack_from("<I", tail, at + 16)[0]
+    if not 32 <= cd_offset <= eocd:
         raise _bad("no APK signing block")
-    size = struct.unpack_from("<Q", data, cd_offset - 24)[0]
+    stream.seek(cd_offset - 24)
+    footer = stream.read(24)
+    if footer[8:] != MAGIC:
+        raise _bad("no APK signing block")
+    size = struct.unpack_from("<Q", footer)[0]
     block_start = cd_offset - size - 8
-    if not 24 <= size <= MAX_SIGNING_BLOCK or block_start < 0 or struct.unpack_from("<Q", data, block_start)[0] != size:
+    if not 24 <= size <= MAX_SIGNING_BLOCK or block_start < 0:
         raise _bad("APK signing block")
-    o, v2 = block_start + 8, None
-    while o < cd_offset - 24:
+    stream.seek(block_start)
+    data = stream.read(size - 16)
+    if len(data) != size - 16 or struct.unpack_from("<Q", data)[0] != size:
+        raise _bad("APK signing block")
+    o, v2 = 8, None
+    while o < len(data):
         n, pid = struct.unpack_from("<QI", data, o)
-        if n < 4 or o + 8 + n > cd_offset - 24:
+        if n < 4 or o + 8 + n > len(data):
             raise _bad("APK signing block")
         if pid == V2_ID:
             if v2 is not None:
@@ -248,9 +269,8 @@ def _verify_v2(data) -> Signer:
             want = _lp(d, 4)[0]
     if want is None:
         raise _bad("no content digest")
-    with memoryview(data) as view:
-        got = _content_digest(view, [(0, block_start), (cd_offset, eocd), (eocd, len(data))], (eocd, block_start),
-                              hash_name)
+    got = _content_digest(stream, [(0, block_start), (cd_offset, eocd), (eocd, length)], (eocd, block_start),
+                          hash_name)
     if got != want:
         raise _bad("the contents were changed")
     return Signer(hashlib.sha256(cert).hexdigest())

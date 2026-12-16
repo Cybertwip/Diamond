@@ -31,6 +31,11 @@ mode before importing.
   Hold a tile and choose **Manage** to search, sort or
   change an app, then **Back to apps** to return.
 - In **Windows**, tap a **Portable** tile to launch an EXE from `windows/`.
+  If the EXE is a 7-Zip self-extractor with a single matching program name
+  inside it, Windows unpacks the program and its companion files into the
+  private SD profile. The first launch shows progress. Later launches of
+  the same package reuse those files and keep local saves. Leave the EXE
+  in `windows/` so its tile stays available.
   Choose **Install MSI** and confirm **Install** to run an installer.
   The collection refreshes when the installer closes. **Installed** tiles
   open programs in their original Wine profiles. The launcher reads

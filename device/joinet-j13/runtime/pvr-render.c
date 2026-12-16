@@ -56,7 +56,7 @@ static enum frame target_of(enum frame frame) {
     if (frame == SCISSOR || (frame == STRIP && !fbos[STRIP])) return FULL;
     return frame;
 }
-enum material { SOLID, GLYPH, TEXTURED, RESTING, MATERIAL_COUNT };
+enum material { SOLID, GLYPH, TEXTURED, APPLICATION, RESTING, MATERIAL_COUNT };
 static GLuint programs[MATERIAL_COUNT];
 enum { BGRA_EXT = 0x80e1 };
 static GLenum read_format = GL_RGBA;
@@ -219,11 +219,12 @@ static void texture(unsigned unit, GLint filter) {
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
 }
 
-// The dashboard tags each triangle with a U range. Keep the original
-// texture coordinate arithmetic for artwork and application surfaces.
+// The dashboard tags each triangle with a U range. Remove the tag in the
+// vertex shader before mediump interpolation. At U=4..5 the same precision
+// can otherwise select several adjacent app pixels as one during a scroll.
 static enum material material_at(const float *vertex) {
     float u = vertex[7];
-    return u < 0.f ? SOLID : u < 2.f ? GLYPH : u < 6.f ? TEXTURED : RESTING;
+    return u < 0.f ? SOLID : u < 2.f ? GLYPH : u < 4.f ? TEXTURED : u < 6.f ? APPLICATION : RESTING;
 }
 
 static int program(enum material material, int inverted) {
@@ -239,18 +240,20 @@ static int program(enum material material, int inverted) {
             "precision mediump float; uniform sampler2D poses; uniform bool swap_rb;"
             "varying vec2 tex; varying float alpha; void main(){vec4 c=texture2D(poses,tex);c.a*=alpha;gl_FragColor=swap_rb?c.bgra:c;}",
         [TEXTURED] =
-            "precision mediump float; uniform sampler2D artwork,app; uniform bool swap_rb;"
+            "precision mediump float; uniform sampler2D artwork; uniform bool swap_rb;"
             "varying vec3 rgb; varying vec2 tex; varying float alpha;"
-            "void main(){vec4 c=vec4(rgb,alpha);"
-            "if(tex.x>=4.0)c=vec4(texture2D(app,vec2(tex.x-4.0,tex.y)).bgr,1.0);"
-            "else c*=texture2D(artwork,vec2(tex.x-2.0,tex.y));"
+            "void main(){vec4 c=vec4(rgb,alpha)*texture2D(artwork,tex);"
+            "gl_FragColor=swap_rb?c.bgra:c;}",
+        [APPLICATION] =
+            "precision mediump float; uniform sampler2D app; uniform bool swap_rb;"
+            "varying vec2 tex; void main(){vec4 c=vec4(texture2D(app,tex).bgr,1.0);"
             "gl_FragColor=swap_rb?c.bgra:c;}"
     };
     GLuint p = programs[material] = glCreateProgram();
     if (!attach(p,GL_VERTEX_SHADER,
         "attribute vec4 pos; attribute vec3 color; attribute vec2 uv; attribute float opacity;"
-        "uniform vec2 flip; varying mediump vec3 rgb; varying mediump vec2 tex; varying mediump float alpha;"
-        "void main(){gl_Position=vec4(pos.xy*flip,pos.zw);rgb=color;tex=uv.x>=6.0?vec2(uv.x-6.0,uv.y):uv;alpha=opacity;}") ||
+        "uniform vec2 flip,tag; varying mediump vec3 rgb; varying mediump vec2 tex; varying mediump float alpha;"
+        "void main(){gl_Position=vec4(pos.xy*flip,pos.zw);rgb=color;alpha=opacity;tex=uv-tag;}") ||
         !attach(p,GL_FRAGMENT_SHADER,fragments[material])) return 0;
     const char *names[] = {"pos","color","uv","opacity"};
     for (unsigned i=0;i<4;i++) glBindAttribLocation(p,i,names[i]);
@@ -260,15 +263,15 @@ static int program(enum material material, int inverted) {
     if (!ok) return 0;
     glUseProgram(p);
     glUniform2f(glGetUniformLocation(p,"flip"), inverted ? -1.f : 1.f, inverted ? 1.f : -1.f);
+    glUniform2f(glGetUniformLocation(p,"tag"),material == RESTING ? 6.f :
+                material == APPLICATION ? 4.f : material == TEXTURED ? 2.f : 0.f,0.f);
     // SGX writes RGBA bytes. Use the scanout bitfields directly here. The
     // CPU splash uses packed RGB words, and BGRA readback already swaps R/B.
     glUniform1i(glGetUniformLocation(p,"swap_rb"),(var.red.offset == 16) != (read_format == BGRA_EXT));
     if (material == RESTING) glUniform1i(glGetUniformLocation(p,"poses"),3);
     if (material == GLYPH) glUniform1i(glGetUniformLocation(p,"glyphs"),0);
-    if (material == TEXTURED) {
-        glUniform1i(glGetUniformLocation(p,"artwork"),1);
-        glUniform1i(glGetUniformLocation(p,"app"),2);
-    }
+    if (material == TEXTURED) glUniform1i(glGetUniformLocation(p,"artwork"),1);
+    if (material == APPLICATION) glUniform1i(glGetUniformLocation(p,"app"),2);
     return 1;
 }
 
@@ -567,15 +570,18 @@ static int frames(void) {
             uint32_t end=first+3;
             while (end<n && (v[end*10+3] != 1.f)==perspective &&
                    material_at(v+end*10)==material) end+=3;
-            if (!has_app && material == TEXTURED) {
-                for (uint32_t i=first;i<end;i++) if (v[i*10+7] >= 4.f) return 1;
+            if (material == APPLICATION && !has_app) return 1;
+            if (material == APPLICATION || material == TEXTURED) {
+                for (uint32_t i=first;i<end;i++) if (material_at(v+i*10) != material) return 1;
             }
             if (perspective != depth) {
                 depth = perspective;
                 if (depth) { glEnable(GL_DEPTH_TEST); glClear(GL_DEPTH_BUFFER_BIT); }
                 else glDisable(GL_DEPTH_TEST);
             }
-            if (perspective && material == SOLID) glDisable(GL_BLEND);
+            // The app quad covers the content and always emits opaque
+            // pixels. Let SGX discard the background beneath it.
+            if ((perspective && material == SOLID) || material == APPLICATION) glDisable(GL_BLEND);
             else glEnable(GL_BLEND);
             glUseProgram(programs[material]);
             glDrawArrays(GL_TRIANGLES,first,end-first);

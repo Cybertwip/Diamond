@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+package main
+
+import (
+	"encoding/json"
+	"testing"
+	"testing/fstest"
+)
+
+func TestPerformanceCounters(t *testing.T) {
+	root := fstest.MapFS{
+		"proc/meminfo":                  {Data: []byte("Cached:  512 kB\nDirty: 3 kB\nOther: 0\n")},
+		"proc/stat":                     {Data: []byte("cpu  108 50 14 389 67 14 3 0 0\ncpu0 10 13\nprocs_blocked 2\n")},
+		"proc/vmstat":                   {Data: []byte("pgmajfault 300\npswpout 84\n")},
+		"proc/uptime":                   {Data: []byte("41.30 3.2\n")},
+		"sys/devices/system/cpu/online": {Data: []byte("0-1\n")},
+	}
+	var values map[string]string
+	if err := json.Unmarshal([]byte(performanceReport(root)), &values); err != nil {
+		t.Fatal(err)
+	}
+	if values["cpu_ticks"] != "108 50 14 389 67 14 3 0 0" || values["Cached_kB"] != "512" || values["uptime_s"] != "41.30" ||
+		values["procs_blocked"] != "2" || values["online"] != "0-1" || values["pgmajfault"] != "300" || len(values) != 8 {
+		t.Fatal(values)
+	}
+}
+
+func TestLauncherEventsNeverShowAppOutput(t *testing.T) {
+	text := "a user path\ndiamond-aurora: ready\ndiamond-windows: preparing\ndiamond-windows: portable-ready\n" +
+		"diamond-aurora: signature\ndiamond-windows: graphics 1\ndiamond-aurora: signature my account\n" +
+		"diamond-windows: private 2\ndiamond-windows: closed 0 /private/example\ndiamond-windows: library 889\n"
+	if got := launcherEvents(text); got != "Last Windows event: graphics 1\nLast Aurora event: signature\n" {
+		t.Fatal(got)
+	}
+	if got := launcherEvents("no diagnostic"); got != "Last Windows event: none\nLast Aurora event: none\n" {
+		t.Fatal(got)
+	}
+}
+
+func TestPowerReportsCableAndChargeIndependently(t *testing.T) {
+	root := fstest.MapFS{
+		batteryPath + "status":                           {Data: []byte("Charging\n")},
+		batteryPath + "voltage_now":                      {Data: []byte("3267000\n")},
+		batteryPath + "capacity":                         {Data: []byte("0\n")},
+		batteryPath + "current_now":                      {Data: []byte("7000\n")},
+		"sys/class/power_supply/atc260x-usb/online":      {Data: []byte("1\n")},
+		"sys/class/backlight/act_pwm_backlight/bl_power": {Data: []byte("0\n")},
+	}
+	r := batteryReport(root)
+	if r["usb_online"] != int64(1) || r["bl_power"] != int64(0) || r["current_now"] != int64(7000) || r["capacity_percent"] != int64(0) || r["ac_online"] != nil {
+		t.Fatal(r)
+	}
+}

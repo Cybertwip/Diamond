@@ -145,6 +145,10 @@ while :; do
     mdev -s
     /sbin/diamond-target drivers > /run/diagnostics/drivers.json
     /opt/diamond/bin/dashboard
+    # If a locked dashboard died before restoring the panel, its replacement
+    # starts awake. Use the same backlight interface as the lock screen.
+    light=/sys/class/backlight/act_pwm_backlight/bl_power
+    if [ -w "$light" ] && [ "$(cat "$light")" = 4 ]; then echo 0 > "$light"; fi
     echo "Diamond J13 dashboard exited. Retrying in 3 seconds." >&2
     sleep 3
 done

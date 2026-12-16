@@ -7,7 +7,7 @@ use std::{
 };
 use super::input::Touch;
 #[cfg(feature = "joinet-j13")]
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 const SESSION_ROOT: &str = "/run/diamond-app/session";
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -119,10 +119,97 @@ impl AppMonitor {
     }
 }
 
+#[derive(Default)]
+pub struct SamplingTiming {
+    pub reads: u32,
+    pub unchanged: u32,
+    pub peak: Duration,
+    pub total: Duration,
+}
+
+#[cfg(feature = "joinet-j13")]
+struct Sample {
+    changed: Option<Arc<Vec<u8>>>,
+    next_probe: Option<Instant>,
+    elapsed: Duration,
+}
+
+#[cfg(feature = "joinet-j13")]
+impl AppMonitor {
+    fn sample(&mut self, file: &File, layout: &XwdLayout) -> io::Result<Sample> {
+        let start = Instant::now();
+        let changed = if self.poll(file, layout, start)? { self.snapshot() } else { None };
+        Ok(Sample { changed, next_probe: self.next_probe, elapsed: start.elapsed() })
+    }
+}
+
+// One request at a time. Retain the last complete snapshot for overlays;
+// never wait for a multi-megabyte XWD read on the input/animation thread.
+// Closing either channel stops the worker, including on a parked session.
+#[cfg(feature = "joinet-j13")]
+struct AppReader {
+    request: mpsc::SyncSender<()>,
+    result: mpsc::Receiver<io::Result<Sample>>,
+    pending: bool,
+    next_probe: Option<Instant>,
+    current: Option<Arc<Vec<u8>>>,
+}
+
+#[cfg(feature = "joinet-j13")]
+impl AppReader {
+    fn start(file: &File, layout: &XwdLayout) -> io::Result<Self> {
+        let file = file.try_clone()?;
+        let layout = layout.clone();
+        let (request, requests) = mpsc::sync_channel(1);
+        let (results, result) = mpsc::sync_channel(1);
+        std::thread::Builder::new().name("app-scanout".into()).spawn(move || {
+            let mut monitor = AppMonitor::default();
+            for () in requests {
+                if results.send(monitor.sample(&file, &layout)).is_err() { break; }
+            }
+        })?;
+        Ok(Self { request, result, pending: false, next_probe: None, current: None })
+    }
+
+    fn poll(&mut self, now: Instant, timing: &mut SamplingTiming) -> io::Result<bool> {
+        let mut changed = false;
+        if self.pending {
+            match self.result.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return Ok(false),
+                Err(mpsc::TryRecvError::Disconnected) => return Err(io::Error::other("app reader stopped")),
+                Ok(sample) => {
+                    self.pending = false;
+                    let sample = sample?;
+                    self.next_probe = sample.next_probe;
+                    // With both older snapshots still queued the sampler
+                    // defers a read. Don't count that as a static frame.
+                    if sample.changed.is_some() || sample.next_probe.is_some() {
+                        timing.reads += 1;
+                        timing.unchanged += u32::from(sample.changed.is_none());
+                        timing.peak = timing.peak.max(sample.elapsed);
+                        timing.total += sample.elapsed;
+                    }
+                    if let Some(pixels) = sample.changed {
+                        self.current = Some(pixels);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if self.next_probe.is_none_or(|next| now >= next) {
+            self.request.try_send(()).map_err(|_| io::Error::other("app reader unavailable"))?;
+            self.pending = true;
+        }
+        Ok(changed)
+    }
+}
+
 struct Frame {
     file: File, layout: XwdLayout, pixels: Vec<u8>,
     #[cfg(feature = "joinet-j13")]
     monitor: AppMonitor,
+    #[cfg(feature = "joinet-j13")]
+    reader: Option<AppReader>,
 }
 impl Frame {
     fn open(path: &Path, width: usize, height: usize) -> io::Result<Self> {
@@ -134,6 +221,8 @@ impl Frame {
         Ok(Self { file, layout, pixels: Vec::new(),
             #[cfg(feature = "joinet-j13")]
             monitor: AppMonitor::default(),
+            #[cfg(feature = "joinet-j13")]
+            reader: None,
         })
     }
     fn copy_into(&mut self, destination: &mut [u8], stride: usize, top: usize) -> io::Result<()> {
@@ -290,21 +379,38 @@ impl Session {
     }
 
     #[cfg(feature = "joinet-j13")]
-    pub fn monitor_app(&mut self, now: Instant) -> io::Result<bool> {
+    pub fn monitor_app(&mut self, now: Instant, timing: &mut SamplingTiming) -> io::Result<bool> {
         if self.closing() { return Ok(true); }
         let Some(frame) = &mut self.frame else { return Ok(true); }; // starting spinner
+        if frame.reader.is_none() && frame.monitor.current.is_none() {
+            // Low-memory fallback keeps using the bounded synchronous path.
+            match AppReader::start(&frame.file, &frame.layout) {
+                Ok(reader) => frame.reader = Some(reader),
+                Err(error) => eprintln!("Diamond: synchronous app reads: {error}"),
+            }
+        }
+        if let Some(reader) = &mut frame.reader {
+            return Ok(reader.poll(now, timing)? || reader.current.is_none());
+        }
         frame.monitor.poll(&frame.file, &frame.layout, now)
     }
 
     #[cfg(feature = "joinet-j13")]
-    pub fn app_snapshot(&mut self) -> io::Result<Option<Arc<Vec<u8>>>> {
-        if self.closing() { return Ok(None); }
-        let Some(frame) = &mut self.frame else { return Ok(None); };
-        // Startup and display handoffs can render outside the ordinary poll.
-        if frame.monitor.current.is_none() {
-            frame.monitor.poll(&frame.file, &frame.layout, Instant::now())?;
-        }
-        Ok(frame.monitor.snapshot())
+    pub fn app_snapshot(&self) -> Option<Arc<Vec<u8>>> {
+        if self.closing() { return None; }
+        let frame = self.frame.as_ref()?;
+        frame.reader.as_ref().and_then(|reader| reader.current.clone())
+            .or_else(|| frame.monitor.snapshot())
+    }
+
+    #[cfg(feature = "joinet-j13")]
+    pub fn reading_app(&self) -> bool {
+        self.frame.as_ref().and_then(|frame| frame.reader.as_ref()).is_some_and(|r| r.pending)
+    }
+
+    #[cfg(feature = "joinet-j13")]
+    pub fn pause_reader(&mut self) {
+        if let Some(frame) = &mut self.frame { frame.reader = None; }
     }
 
     pub fn send(&mut self, command: &str) -> io::Result<()> {
@@ -343,6 +449,45 @@ mod tests {
         assert_eq!((layout.width,layout.height,layout.stride,layout.offset), (1024,522,4112,104));
         assert_eq!(layout.end,104+4112*522);
     }
+    #[cfg(feature = "joinet-j13")]
+    #[test]
+    fn background_reader_coalesces_requests_and_keeps_observing_idle_apps() {
+        let path = std::env::temp_dir().join(format!("diamond-reader-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut bytes = header(2, 3, 8);
+        bytes.resize(104+24, 3);
+        fs::write(&path, bytes).unwrap();
+        let writer = OpenOptions::new().write(true).open(&path).unwrap();
+        let frame = Frame::open(&path, 2, 3).unwrap();
+        fs::remove_file(path).unwrap();
+        let mut timing = SamplingTiming::default();
+        let mut reader = AppReader::start(&frame.file, &frame.layout).unwrap();
+        assert!(!reader.poll(Instant::now(), &mut timing).unwrap());
+        assert!(reader.pending);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let wait = |reader: &mut AppReader, timing: &mut SamplingTiming| -> io::Result<()> {
+            loop {
+                if reader.poll(Instant::now(), timing)? { return Ok(()); }
+                assert!(Instant::now() < deadline, "timed out waiting for app pixels");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        wait(&mut reader, &mut timing).unwrap();
+        let first = reader.current.clone().unwrap();
+        while timing.unchanged == 0 {
+            assert!(Instant::now() < deadline);
+            assert!(!reader.poll(Instant::now(), &mut timing).unwrap());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        writer.write_all_at(&[9; 8], 104+16).unwrap();
+        wait(&mut reader, &mut timing).unwrap();
+        assert_eq!(first.as_slice(), &[3; 24]);
+        assert_eq!(reader.current.as_ref().unwrap()[16..], [9; 8]);
+        assert_eq!(timing.reads - timing.unchanged, 2);
+        writer.set_len(104+12).unwrap();
+        assert_eq!(wait(&mut reader,&mut timing).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
     #[cfg(feature = "joinet-j13")]
     #[test]
     fn app_monitor_ignores_padding_but_finds_idle_changes_and_preserves_queued_frames() {

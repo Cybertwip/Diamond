@@ -6,10 +6,7 @@ import struct
 import zipfile
 import zlib
 
-from .apkinfo import read_icon
-from .errors import ApkError
 from .icons import MAX_ICON, MAX_ICON_EDGE, png_size
-from .splits import MAX_PARTS, read_part
 
 
 def _png(data):
@@ -20,6 +17,10 @@ def _png(data):
 
 
 def android_icon(parts: list[Path]) -> bytes | None:
+    from .apkinfo import read_icon
+    from .errors import ApkError
+    from .splits import MAX_PARTS, read_part
+
     if not parts:
         return None
     base = parts[0]

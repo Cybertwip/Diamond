@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Touch and keyboard app collection shared by Diamond's GTK launchers."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from hashlib import blake2s
 from pathlib import Path
@@ -28,6 +28,7 @@ CSS = """
 .diamond-collection .caption { font-size: 13px; opacity: 0.85; }
 .diamond-collection button {
     background: transparent; border: 0; border-radius: 0; box-shadow: none;
+    transition: none;
     color: white; font-size: 15px; padding: 5px 10px; min-height: 32px;
 }
 .diamond-collection button.command {
@@ -37,7 +38,7 @@ CSS = """
 .diamond-collection button.arrange { background: linear-gradient(#126889, #084464); }
 .diamond-collection .popup {
     background: #161a21; padding: 10px; border: 1px solid #505867;
-    box-shadow: 0 6px 14px rgba(0,0,0,0.6);
+    box-shadow: 0 4px rgba(0,0,0,0.6);
 }
 .diamond-collection .popup button { min-height: 36px; }
 .diamond-collection button.shade { background: rgba(0,0,0,0.36); outline: none; }
@@ -46,11 +47,8 @@ CSS = """
                                        rgba(0,0,0,0.16));
     border-style: solid; border-width: 1px 3px 5px 1px;
     border-color: rgba(255,255,255,0.48) rgba(0,0,0,0.25) rgba(0,0,0,0.42) rgba(255,255,255,0.28);
-    box-shadow: inset 0 1px rgba(255,255,255,0.14), inset 0 -1px rgba(255,255,255,0.10),
-                0 2px 2px rgba(0,0,0,0.50);
     padding: 7px 9px 8px 10px;
 }
-.diamond-collection button.tile label { text-shadow: 0 1px 2px rgba(0,0,0,0.32); }
 .diamond-collection button.tile .glyph { font-size: 37px; font-weight: 300; }
 .diamond-collection button.tile .name { font-size: 16px; font-weight: 600; }
 .diamond-collection button.tile .action { font-size: 12px; opacity: 0.92; }
@@ -59,7 +57,6 @@ CSS = """
 .diamond-collection button.tile:active {
     border-width: 4px 1px 2px 3px;
     border-color: rgba(0,0,0,0.44) rgba(255,255,255,0.24) rgba(255,255,255,0.4) rgba(0,0,0,0.3);
-    box-shadow: inset 0 2px 6px rgba(0,0,0,0.35);
 }
 .diamond-collection.editing button.tile { outline: 1px dashed rgba(255,255,255,0.5); outline-offset: -6px; }
 .diamond-collection.editing button.tile:focus-visible,
@@ -113,7 +110,7 @@ def _platform_icon(platform):
                     or (50 <= y < 61 and 4 <= distance < 12))
         return False
 
-    pixels = bytes(255 if filled(x, y) else 0 for y in range(64) for x in range(64) for _channel in range(4))
+    pixels = b"".join(b"\xff" * 4 if filled(x, y) else b"\0" * 4 for y in range(64) for x in range(64))
     return Gdk.MemoryTexture.new(64, 64, Gdk.MemoryFormat.R8G8B8A8, GLib.Bytes.new(pixels), 256)
 
 
@@ -127,6 +124,12 @@ class Tile:
     symbol: str = ""
     blank: bool = False
     platform: str = ""
+    revision: int | float | None = None
+    load_icon: Callable[[], bytes | None] | None = None
+
+    def same_face(self, other):
+        return (self.name == other.name and self.icon == other.icon and self.symbol == other.symbol
+                and self.blank == other.blank and self.platform == other.platform and self.revision == other.revision)
 
     def button(self, clicked):
         color = blake2s(self.key.encode("utf-8", "replace"), digest_size=1).digest()[0] % len(COLORS)
@@ -154,7 +157,7 @@ class Tile:
             text.add_css_class(style)
             body.append(text)
         button.set_child(body)
-        button.connect("clicked", lambda _button: clicked(self.key))
+        button.connect("clicked", lambda _button, key=self.key: clicked(key))
         return button
 
 
@@ -165,6 +168,9 @@ class Collection(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         global _style
         if _style is None:
+            # Only the Diamond launcher runs in this GTK process. Avoid
+            # continuous animation frames on software-rendered X11.
+            Gtk.Settings.get_for_display(self.get_display()).set_property("gtk-enable-animations", False)
             _style = Gtk.CssProvider()
             _style.load_from_string(CSS)
             Gtk.StyleContext.add_provider_for_display(self.get_display(), _style,
@@ -236,6 +242,11 @@ class Collection(Gtk.Box):
         self.keys = []
         self.buttons = []
         self.width = self.height = 0
+        self.layout_pending = False
+        self.layout_buttons = None
+        self.cell_height = 0
+        self.icon_pass = None
+        self.connect("unrealize", lambda _: setattr(self, "icon_pass", None))
         self.scroll.get_hadjustment().connect("changed", self._resize)
         self.scroll.get_vadjustment().connect("changed", self._resize)
 
@@ -248,14 +259,35 @@ class Collection(Gtk.Box):
         # replace buttons while the user has a tile focused or held.
         for key, data in artwork.items():
             if data and key in self.tiles:
-                image = self.tiles[key][1].get_child().get_first_child()
+                tile, button = self.tiles[key]
+                image = button.get_child().get_first_child()
                 if isinstance(image, Gtk.Image) and (texture := _texture(data)):
                     image.set_from_paintable(texture)
+                    self.tiles[key] = replace(tile, icon=data), button
+
+    def _read_icons(self, ticket, pending):
+        def deliver(key, data):
+            if ticket is self.icon_pass:
+                self.update_icons({key: data})
+            return GLib.SOURCE_REMOVE
+
+        for key, load in pending:
+            if self.icon_pass is not ticket:
+                return
+            try:
+                data = load()
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if data:
+                GLib.idle_add(deliver, key, data)
 
     def show_tiles(self, tiles: list[Tile], summary: str, message="", *, order_path: Path | None = None):
-        self._dismiss()
-        self._cancel_hold()
+        previous = self.tiles
+        if order_path != self.order_path or list(previous) != [t.key for t in tiles]:
+            self._dismiss()
+            self._cancel_hold()
         if self.order_path != order_path:
+            previous = {}
             self.order_path = order_path
             self.order = diamond_layout.load_order(order_path) if order_path else []
             self.draft = self.picked = self.dragging = None
@@ -263,13 +295,24 @@ class Collection(Gtk.Box):
         self.message(message)
         self.tiles = {}
         for tile in tiles:
-            button = tile.button(self._click)
-            if order_path:
-                self._drag_controls(button, tile.key)
+            old = previous.get(tile.key)
+            if old and tile.same_face(old[0]):
+                button = old[1]
+                if tile.action != old[0].action:
+                    button.get_child().get_last_child().set_text(tile.action)
+                    button.set_tooltip_text(f"{tile.name} · {tile.action}")
+            else:
+                button = tile.button(self._click)
             self.tiles[tile.key] = tile, button
         if self.picked not in self.tiles:
             self.picked = None
         self._update()
+        # Folder labels and actions work as soon as discovery finishes.
+        # Read compressed package artwork in order and stop on navigation.
+        self.icon_pass = object()
+        pending = [(tile.key, tile.load_icon) for tile in tiles if tile.load_icon]
+        if pending:
+            threading.Thread(target=self._read_icons, args=(self.icon_pass, pending), daemon=True).start()
 
     def _update(self, focus=None):
         editing = self.draft is not None
@@ -285,6 +328,9 @@ class Collection(Gtk.Box):
         self.buttons = [(self.tiles[key][1], i == 0) for i, key in enumerate(self.keys)]
         for tile, button in self.tiles.values():
             button.set_sensitive(editing or tile.activate is not None)
+            if editing and not getattr(button, "_diamond_drag", False):
+                self._drag_controls(button, tile.key)
+                button._diamond_drag = True
         self._highlight()
         self._layout()
         if focus in self.tiles:
@@ -459,17 +505,27 @@ class Collection(Gtk.Box):
         height = int(self.scroll.get_vadjustment().get_page_size())
         if width > 0 and height > 0 and (width, height) != (self.width, self.height):
             self.width, self.height = width, height
-            GLib.idle_add(self._layout)
+            if not self.layout_pending:
+                self.layout_pending = True
+                GLib.idle_add(self._layout)
 
     def _layout(self):
-        while (child := self.grid.get_first_child()) is not None:
-            self.grid.remove(child)
+        self.layout_pending = False
         width = self.width or 300
         columns = min(8, max(2, (width + 7) // 146))
         height = min(156, max(112, (width + 7) // columns - 10))
         if self.height:
             rows = max(1, round((self.height + 7) / (height + 7)))
             height = min(height, max(112, (self.height + 7) // rows - 7))
+        if self.layout_buttons == (columns, self.buttons):
+            if height != self.cell_height:
+                for button, _wide in self.buttons:
+                    button.set_size_request(100, height)
+                self.cell_height = height
+            return GLib.SOURCE_REMOVE
+        self.layout_buttons, self.cell_height = (columns, self.buttons), height
+        while (child := self.grid.get_first_child()) is not None:
+            self.grid.remove(child)
         x = y = 0
         for button, wide in self.buttons:
             span = 2 if wide and x + 2 <= columns else 1

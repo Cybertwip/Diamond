@@ -198,6 +198,7 @@ class Box86Environment(unittest.TestCase):
         for line, text in ((b"WINE: c0000135", "library"), (b"SIGSEGV", "crashed"),
                            (b"wine client error:0: recvmsg: Connection reset by peer", "Wine server"),
                            (b"No space left on device", "full"), (b"Permission denied", "access"),
+                           (b"Cannot allocate memory", "memory"), (b"Failed to initialize wined3d", "3D graphics"),
                            (b"Bad EXE format", "Incompatible"), (b"unknown", "status 1")):
             message = launcher.windows_failure(1, b"guest output " + line)
             self.assertIn(text, message)

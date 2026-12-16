@@ -86,6 +86,16 @@ def _table(z: zipfile.ZipFile) -> ResourceTable | None:
         return None
 
 
+def read_manifest(path: Path):
+    """Read identity fields without parsing icon and localization resources."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return parse_manifest(_read(archive, "AndroidManifest.xml", MAX_MANIFEST))
+    except (KeyError, zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, EOFError,
+            zlib.error, ValueError, struct.error) as error:
+        raise ApkError(_("Cannot read the Android manifest.")) from error
+
+
 def read_apk_info(path: Path, lang: str | None = None) -> ApkInfo:
     path = Path(path)
     if path.suffix.lower() in (".apks", ".xapk"):

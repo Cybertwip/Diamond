@@ -378,6 +378,17 @@ impl Status {
         let light = brightness();
         let supplies=if VIRTUAL {"/run/virtual-power"} else {"/sys/class/power_supply"};
         let mut battery=battery_read(Path::new(supplies));
+        if J13 {
+            let measured=battery.as_ref().ok();
+            let shown=gauge.joinet_capacity(measured.and_then(|b|b.capacity),measured.and_then(|b|b.voltage));
+            if let Ok(value)=&mut battery {
+                if value.capacity==Some(0) && shown!=Some(0) {
+                    let label=shown.map_or_else(||"--%".to_owned(),|pct|format!("{pct}%"));
+                    value.description=value.description.replacen(" 0%",&format!(" {label}"),1);
+                    value.capacity=shown;
+                }
+            }
+        }
         let estimate=battery.as_ref().ok().filter(|b|b.estimated).and_then(|b|b.capacity);
         let filtered=gauge.sample(estimate);
         if let Ok(value)=&mut battery {
@@ -1621,12 +1632,10 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 // worker. Title, keyboard and other overlays remain separate.
                 #[cfg(feature = "joinet-j13")]
                 (Some(session), Some(gpu)) if session.fills_content(screen.width,screen.height,TITLE_HEIGHT as usize) => {
-                    match session.app_snapshot().and_then(|pixels| {
-                        let Some(pixels) = pixels else { return Ok(false); };
-                        gpu.app_snapshot(pixels,screen.width,screen.height,TITLE_HEIGHT as usize)?;
-                        Ok(true)
-                    }) {
-                        Ok(ready) => ready,
+                    match session.app_snapshot().map(|pixels|
+                        gpu.app_snapshot(pixels,screen.width,screen.height,TITLE_HEIGHT as usize)
+                    ).transpose() {
+                        Ok(ready) => ready.is_some(),
                         Err(error) => {session.fail(format!("Application frame: {error}"));false},
                     }
                 },
@@ -2421,6 +2430,9 @@ fn run_live(options: Options) -> io::Result<()> {
     let mut gpu_start_failures=0u8;
     let mut heartbeat=started;
     let mut home_timing=frame_clock::HomeTiming::default();
+    let mut sampling=app_bridge::SamplingTiming::default();
+    let mut last_poll=started;
+    let (mut max_poll,mut max_service,mut max_render,mut max_submit)=(Duration::ZERO,Duration::ZERO,Duration::ZERO,Duration::ZERO);
     let mut perf_samples=0u64;let mut perf_render=0f64;let mut perf_bytes=0u64;
     let mut ownership_block_reported=false;let mut input_enabled=false;
     let mut standby_light=screen_lock::Backlight::default();
@@ -2433,18 +2445,35 @@ fn run_live(options: Options) -> io::Result<()> {
         let completion=screen.gpu.as_mut().map(|gpu|gpu.wait_touch(gpu_wait));
         gpu_wait=Duration::ZERO;
         let polled=Instant::now();
+        max_poll=max_poll.max(polled.duration_since(last_poll));
+        last_poll=polled;
         home_timing.observe(polled, app.page==Page::Home && screen.gpu.is_some() &&
             app.screen_lock.view()==screen_lock::View::Awake && app.power_transition.is_none() &&
             !app.vault.active(), matches!(completion,Some(Ok(true))));
         if polled.duration_since(heartbeat)>=Duration::from_secs(2) {
             heartbeat=polled;
-            if perf_samples>0 {
+            if perf_samples>0 || sampling.reads>0 {
                 let (gaps,late,longest)=home_timing.report();
-                let _=fs::write("/run/diagnostics/dashboard-cpu-timing.json",format!(
-                    "{{\"samples\":{},\"mean_render_ms\":{:.2},\"mean_vertex_bytes\":{},\"home_intervals\":{},\"home_over_25ms\":{},\"max_home_gap_ms\":{:.2}}}\n",
-                    perf_samples,perf_render/perf_samples as f64,perf_bytes/perf_samples,gaps,late,longest));
+                let ms=|d:Duration|d.as_secs_f64()*1000.;
+                let count=perf_samples.max(1);
+                #[cfg(feature = "joinet-j13")]
+                let transfer=super::pvr::transfer_report();
+                #[cfg(not(feature = "joinet-j13"))]
+                let transfer="";
+                let report=format!(concat!(
+                    "{{\"samples\":{},\"mean_render_ms\":{:.2},\"mean_vertex_bytes\":{},\"home_intervals\":{},\"home_over_25ms\":{},\"max_home_gap_ms\":{:.2},",
+                    "\"max_poll_ms\":{:.2},\"max_service_ms\":{:.2},\"max_render_ms\":{:.2},\"max_submit_ms\":{:.2},",
+                    "\"app_reads\":{},\"app_unchanged\":{},\"mean_read_ms\":{:.2},\"max_read_ms\":{:.2}{}}}\n"),
+                    perf_samples,perf_render/count as f64,perf_bytes/count,gaps,late,longest,
+                    ms(max_poll),ms(max_service),ms(max_render),ms(max_submit),sampling.reads,sampling.unchanged,
+                    ms(sampling.total)/sampling.reads.max(1) as f64,ms(sampling.peak),transfer);
+                let path=Path::new("/run/diagnostics/dashboard-cpu-timing.json");
+                let temporary=path.with_extension("tmp");
+                if fs::write(&temporary,report).is_ok(){let _=fs::rename(&temporary,path);}
                 perf_samples=0;perf_render=0.;perf_bytes=0;
+                sampling=app_bridge::SamplingTiming::default();
             }
+            max_poll=Duration::ZERO;max_service=Duration::ZERO;max_render=Duration::ZERO;max_submit=Duration::ZERO;
             let diagnostic=Path::new("/run/diagnostics/dashboard-heartbeat");
             let temporary=diagnostic.with_extension("tmp");
             let beat=format!("pid={} uptime_ms={} frames={} submitted={} page={:?} screen={:?} gpu={} gpu_queued={} gpu_starting={} retiring={} scanout_unconfirmed={} input_enabled={}\n",
@@ -2746,7 +2775,14 @@ fn run_live(options: Options) -> io::Result<()> {
             if VIRTUAL && matches!(event, Event::Touch(Touch::Down(..))) && std::env::var_os("DIAMOND_SMOKE").is_some() {
                 eprintln!("DIAMOND TOUCH down");
             }
-            frame_clock.invalidate();
+            // The X server owns an active app drag. Repainting the identical
+            // texture for each raw motion can queue two stale frames ahead of
+            // its actual scroll. The pixel sampler invalidates on a change.
+            let app_motion=J13 && screen.gpu.is_some() && matches!(event,Event::Touch(Touch::Move(..)))
+                && matches!(app.page,Page::Application(_)) && app.pointer.active()
+                && !app.screen_lock.captures_input() && !app.gamepad.visible && !app.app_menu
+                && !app.usb.active() && !app.debug_usb.active() && !alert_input_blocked;
+            if !app_motion {frame_clock.invalidate();}
             if app.screen_lock.captures_input() {
                 let now=Instant::now();
                 let previous=app.screen_lock.view();
@@ -2968,14 +3004,20 @@ fn run_live(options: Options) -> io::Result<()> {
         let stream=if stream && can_present && screen.gpu.is_some() && app.power_transition.is_none() {
             match &mut app.session {
                 Some(session) if session.fills_content(screen.width,screen.height,TITLE_HEIGHT as usize) => {
-                    session.monitor_app(now).unwrap_or_else(|error| {
+                    session.monitor_app(now,&mut sampling).unwrap_or_else(|error| {
                         session.fail(format!("Application frame: {error}"));
                         true
                     })
                 },
                 _ => stream,
             }
-        } else { stream };
+        } else {
+            if app.parked_app.is_some() || screen.gpu.is_none() || app.screen_lock.captures_input() {
+                if let Some(session)=&mut app.session {session.pause_reader();}
+            }
+            stream
+        };
+        max_service=max_service.max(polled.elapsed());
         let animated=framebuffer.turning()||app_visible&&app.animating(now)||stream;
         if frame_clock.due_if_visible(now,animated,can_present) {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
@@ -3000,22 +3042,33 @@ fn run_live(options: Options) -> io::Result<()> {
                 if updates.visible() && show_update(&app) {updates.draw(&mut screen);}
             }
             perf_samples+=1;
-            perf_render+=render_started.elapsed().as_secs_f64()*1000.;
+            let rendered=render_started.elapsed();
+            perf_render+=rendered.as_secs_f64()*1000.;
+            max_render=max_render.max(rendered);
             perf_bytes+=screen.gpu.as_ref().map_or(0,|gpu|gpu.vertices.len() as u64);
             let submitted=frame_clock.submitted_frames();
             let before=frame_clock.completed_frames().saturating_add(
                 screen.gpu.as_ref().map_or(0,|gpu|gpu.frames_before_next_touch()));
+            let submitting=Instant::now();
             present_frame(&mut framebuffer,&mut screen,&display_lock,&mut frame_clock,&mut ready,now,gpu_pending.is_some())?;
+            max_submit=max_submit.max(submitting.elapsed());
             if gpu_pending.is_none()&&frame_clock.submitted_frames()!=submitted {
                 app.screen_lock.submitted(before);
             }
         }
         // Input and application lifecycle checks continue while a static page
         // sleeps. A redraw never makes us wait an additional whole frame.
-        // Poll GPU completion promptly rather than quantizing every 60 Hz flip
-        // to the 8 ms input polling period. Static/CPU pages keep the old cadence.
+        // recv_timeout wakes on the actual flip. When both SGX slots are
+        // full, rerunning every service at 500 Hz only steals CPU from the
+        // display and app. Check sooner while a sample can fill a free slot.
         let in_flight=screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight);
-        let interval=if in_flight{Duration::from_millis(2)}
+        #[cfg(feature = "joinet-j13")]
+        let fast_poll=screen.gpu.as_ref().is_some_and(|gpu|gpu.can_prepare_touch())
+            && app_visible && matches!(app.page,Page::Application(_))
+            && app.session.as_ref().is_some_and(app_bridge::Session::reading_app);
+        #[cfg(not(feature = "joinet-j13"))]
+        let fast_poll=in_flight;
+        let interval=if fast_poll{Duration::from_millis(2)}
             else if app.screen_lock.view()==screen_lock::View::Dark{Duration::from_millis(40)}else{POLL_INTERVAL};
         if let Some(wait)=interval.checked_sub(polled.elapsed()){
             if in_flight {gpu_wait=wait;}else{thread::sleep(wait);}
@@ -3131,6 +3184,47 @@ mod tests {
         app.animation_until=now;app.carousel=0.;app.focus[0]=1.;
         assert!(app.animating(now+Duration::from_secs(10)));
         app.selected=1;assert!(app.animating(now+Duration::from_secs(10)));
+    }
+
+    #[cfg(feature = "joinet-j13")]
+    #[test]
+    fn startup_spinner_and_all_home_tiles_repaint_both_pages_before_cropping() {
+        let mut screen=new_screen(File::open("/dev/null").unwrap(),1024,600);
+        let (frames,_incoming)=mpsc::sync_channel(2);
+        let (_done,results)=mpsc::sync_channel(1);
+        screen.gpu=Some(super::super::Gpu { child:None,frames,results,in_flight:false,
+            app_pixels:None,pending_touch:None,vertices:Vec::new(),app_texture:Vec::new() });
+        let assets=Assets::new();
+        let mut app=App::new(true,Rotation::R0);
+        app.preview=false;
+        app.page=Page::Application("android");
+        let mut tile=super::super::pvr::Tile::default();
+        let mut largest=0;
+        for i in 0..180 {
+            if i==90 { app.status.clock="01:42".into(); }
+            render(&mut screen,&mut app,&assets,i as f32/55.,1./55.);
+            let vertices=&screen.gpu.as_ref().unwrap().vertices;
+            let cropped=tile.update(vertices,false);
+            assert_eq!(cropped.is_some(), i%90>=2, "frame {i} ({} bytes)",vertices.len());
+            if let Some(layers)=cropped {
+                largest=largest.max(layers.iter().map(|layer|layer.len()).sum::<usize>());
+            }
+        }
+        assert!(largest<100_000,"{largest} bytes per spinner update");
+        app.page=Page::Home;
+        for index in 0..TILE_COUNT {
+            if !app.tiles().contains(&index) {continue;}
+            app.selected=index;
+            app.focus.fill(0.);
+            app.focus[index]=1.;
+            app.angles.fill(0.);
+            app.carousel=app.selected_slot() as f32;
+            for i in 0..6 {
+                render(&mut screen,&mut app,&assets,i as f32/55.,1./55.);
+                let vertices=&screen.gpu.as_ref().unwrap().vertices;
+                assert_eq!(tile.update(vertices,false).is_some(),i>=2,"tile {index}, frame {i}");
+            }
+        }
     }
     struct SysfsFixture(PathBuf);
     impl SysfsFixture {
@@ -3809,6 +3903,28 @@ mod tests {
         assert_eq!(app.power_event(true,now),None);
         assert_eq!(app.power_tick(now+Duration::from_millis(1200)),Some(Action::Power));
         assert_eq!(app.power_event(false,now+Duration::from_millis(1250)),None);
+    }
+
+    #[test]
+    #[cfg(feature="joinet-j13")]
+    fn joinet_standby_reports_the_actual_backlight_state_to_the_stock_driver() {
+        let fixture=SysfsFixture::new();
+        fixture.write("backlight/act_pwm_backlight/max_brightness",b"1020\n");
+        fixture.write("backlight/act_pwm_backlight/brightness",b"0\n");
+        fixture.write("backlight/act_pwm_backlight/bl_power",b"0\n");
+        let panel=fixture.0.join("backlight/act_pwm_backlight");
+        let mut guard=screen_lock::Backlight::default();
+        guard.dim(&fixture.0).unwrap();
+        guard.dim(&fixture.0).unwrap();
+        assert_eq!(fs::read(panel.join("bl_power")).unwrap(),b"4\n");
+        assert_eq!(brightness_at(&panel).unwrap(),(0,1020));
+        guard.restore().unwrap();
+        assert_eq!(fs::read(panel.join("bl_power")).unwrap(),b"0\n");
+        fixture.write("backlight/act_pwm_backlight/brightness",b"160\n");
+        guard.dim(&fixture.0).unwrap();
+        drop(guard);
+        assert_eq!(fs::read(panel.join("bl_power")).unwrap(),b"0\n");
+        assert_eq!(brightness_at(&panel).unwrap(),(160,1020));
     }
 
     #[test]

@@ -5,19 +5,21 @@ writable ext4 SD volume at CARD. No falling back to RAM, eMMC or the normal
 Linux home. This is storage separation, not a per-APK security sandbox.
 """
 import argparse
+import errno
 import fcntl
 import hashlib
 import json
 import os
 import stat
+import sys
 import tempfile
 from pathlib import Path
 
 from . import apksig, aurora
-from .apkinfo import PACKAGE_RE, read_apk_info
+from .apkinfo import PACKAGE_RE, read_manifest
 from .diamond_library import folder_ok, visible
 from .diamond_mount import private_mount
-from .errors import StarterError
+from .errors import ApkError, StarterError
 from .paths import Paths
 
 CARD = Path("/tmp/diamond-android")
@@ -27,17 +29,58 @@ SEED_CODE = 76
 SEED_SHA256 = "fd9c75d90d0f4a7c132b9b4a5a2cf1992a45e03b8d8ff988b7dcfbc0db2c4d11"
 FLAG = "DIAMOND_APK_ENVIRONMENT"
 
+# Only these fixed tokens go to the device diagnostics channel.
+AURORA_ERRORS = {
+    "profile": "The private Android profile cannot be opened or locked. Check the SD card.",
+    "seed-missing": "The bundled Aurora Store APK is missing from this apps image.",
+    "seed-checksum": "The bundled Aurora Store APK failed its SHA-256 check.",
+    "signature": "Aurora Store failed APK signature or content verification.",
+    "signer": "Aurora Store is signed by a different publisher.",
+    "manifest": "The signed APK does not contain a valid Aurora Store manifest.",
+    "version": "The bundled Aurora Store version is incorrect.",
+    "storage-full": "The Android profile is out of space. Free space on the SD card.",
+    "storage-io": "The Android profile could not read or write its files. Check the SD card.",
+    "install": "The verified Aurora Store app could not be registered in the Android profile.",
+    "memory": "There is not enough free memory to check Aurora Store. Close other apps and try again.",
+    "error": "Aurora Store setup stopped unexpectedly.",
+}
+
+
+class AuroraError(StarterError):
+    def __init__(self, category):
+        super().__init__(AURORA_ERRORS[category])
+        self.category = category
+
+
+def _check_seed_digest(path):
+    try:
+        with path.open("rb") as stream:
+            digest = hashlib.sha256()
+            for data in iter(lambda: stream.read(256 * 1024), b""):
+                digest.update(data)
+            if digest.hexdigest() != SEED_SHA256:
+                raise AuroraError("seed-checksum")
+    except FileNotFoundError as error:
+        raise AuroraError("seed-missing") from error
+
 
 def verify_seed(path: Path, pinned: bool = False):
     if pinned:
-        with path.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != SEED_SHA256:
-                raise StarterError("Aurora Store seed SHA-256 mismatch")
-    if apksig.verify(path).cert_sha256 != aurora.SIGNER:
-        raise StarterError("Aurora Store signature does not match Aurora OSS")
-    info = read_apk_info(path)
-    if info.package != aurora.PACKAGE or (pinned and info.version_code != SEED_CODE):
-        raise StarterError("Aurora Store seed package or version mismatch")
+        _check_seed_digest(path)
+    try:
+        signer = apksig.verify(path)
+    except ApkError as error:
+        raise AuroraError("signature") from error
+    if signer.cert_sha256 != aurora.SIGNER:
+        raise AuroraError("signer")
+    try:
+        info = read_manifest(path)
+    except ApkError as error:
+        raise AuroraError("manifest") from error
+    if info.package != aurora.PACKAGE:
+        raise AuroraError("manifest")
+    if pinned and info.version_code != SEED_CODE:
+        raise AuroraError("version")
     return info
 
 
@@ -156,7 +199,41 @@ def verify_before_start(argv, env):
                 argv[-1] != aurora.PACKAGE)
 
 
+def _failure(error):
+    if isinstance(error, AuroraError):
+        return error.category
+    if isinstance(error, MemoryError):
+        return "memory"
+    if isinstance(error, OSError):
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
+            return "storage-full"
+        if error.errno == errno.ENOMEM:
+            return "memory"
+        if error.errno in (errno.EPERM, errno.EACCES, errno.ELOOP, errno.ENOLCK):
+            return "profile"
+        return "storage-io"
+    if isinstance(error, StarterError):
+        return "install"
+    return "error"
+
+
 def ensure_aurora(paths: Paths, env) -> None:
+    result = "error"
+    try:
+        result = _ensure_aurora(paths, env)
+    except Exception as error:
+        result = _failure(error)
+        if isinstance(error, AuroraError):
+            raise
+        raise AuroraError(result) from error
+    finally:
+        try:
+            print(f"diamond-aurora: {result}", file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass  # A closed diagnostics pipe must not change the verification outcome.
+
+
+def _ensure_aurora(paths: Paths, env):
     from .cli import install_files, lang_from_env, _stderr
     from .dexopt import QUICK
     # A card-local lock makes simultaneous GUI/CLI starts idempotent. Do not
@@ -167,29 +244,36 @@ def ensure_aurora(paths: Paths, env) -> None:
     with os.fdopen(fd, "rb+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         installed = paths.apk(aurora.PACKAGE)
-        if installed.exists() or installed.is_symlink():
-            if installed.is_symlink():
-                raise StarterError("Aurora Store APK must not be a symlink")
+        try:
+            existing = installed.lstat()
+        except FileNotFoundError:
+            existing = None
+        if existing:
+            if not stat.S_ISREG(existing.st_mode):
+                raise AuroraError("profile")
             info = verify_seed(installed)
-            # Recover only an interrupted metadata write; never delete an
-            # untrusted APK or silently overwrite a different signing identity.
+            # Only repair incomplete metadata for an independently verified APK.
             try:
                 metadata = json.loads(paths.meta(aurora.PACKAGE).read_text())
-            except (OSError, ValueError):
+            except (FileNotFoundError, ValueError):
                 metadata = {}
-            if (metadata.get("package") == aurora.PACKAGE
+            if (isinstance(metadata, dict) and metadata.get("package") == aurora.PACKAGE
                     and metadata.get("version_code") == info.version_code):
-                return
-            install_files(paths, [installed], lang_from_env(env), env, _stderr, _stderr, flt=QUICK, prepare=False)
-            return
-        seed = paths.prefix / "share/apk-starter/aurora.apk"
-        verify_seed(seed, pinned=True)
-        # Register the verified APK in the card-local catalog. Full ART boot-image
-        # generation belongs to the ordinary app-launch worker, not the dashboard
-        # startup watchdog, particularly on the 512 MiB ARM32 handheld.
-        _stderr("Installing mandatory Aurora Store into this SD card environment")
-        install_files(paths, [seed], lang_from_env(env), env, _stderr, _stderr, flt=QUICK, prepare=False)
-        verify_seed(installed)
+                return "ready"
+            source = installed
+        else:
+            source = paths.prefix / "share/apk-starter/aurora.apk"
+            _check_seed_digest(source)
+
+        # install_parts checks the publisher, signature, contents and package
+        # before writing. Do not decode the entire resource table a second time.
+        install_files(paths, [source], lang_from_env(env), {**env, FLAG: "1"}, _stderr, _stderr,
+                      flt=QUICK, prepare=False, expected_package=aurora.PACKAGE)
+        if existing:
+            return "repaired"
+        if verify_seed(installed).version_code != SEED_CODE:
+            raise AuroraError("version")
+        return "installed"
 
 
 if __name__ == "__main__":
