@@ -40,9 +40,11 @@ func batteryReport(root fs.FS) map[string]any {
 	}
 	// Charger detection, backlight power and battery status are independent
 	// on this board. A cable and a "Charging" label do not prove net gain.
+	// Keep raw sysfs units. USB voltage is in mV, battery voltage in µV.
 	for key, path := range map[string]string{
 		"usb_online":        "sys/class/power_supply/atc260x-usb/online",
-		"ac_online":         "sys/class/power_supply/atc260x-ac/online",
+		"usb_voltage_now":   "sys/class/power_supply/atc260x-usb/voltage_now",
+		"wall_online":       "sys/class/power_supply/atc260x-wall/online",
 		"bl_power":          "sys/class/backlight/act_pwm_backlight/bl_power",
 		"actual_brightness": "sys/class/backlight/act_pwm_backlight/actual_brightness",
 	} {
@@ -50,6 +52,8 @@ func batteryReport(root fs.FS) map[string]any {
 			report[key] = n
 		}
 	}
+	_, gaugeErr := fs.Stat(root, "sys/module/atc260x_cap_gauge")
+	report["gauge_loaded"] = gaugeErr == nil
 	if report["present"] == int64(0) {
 		return report
 	}

@@ -363,6 +363,17 @@ release ID, launcher source and private profile state. A development
 `apps-image.json`, the ARM32 supervisor and `diamond-windows`. A mismatched
 release keeps the installed launcher and reports the mismatch.
 
+Windows keeps each Wine prefix on ext4. At startup, init creates the
+private directory `/run/user/65534` on tmpfs for Wine's server files.
+Without this directory, Wine can exit with status 1 before creating
+`drive_c` or the registry on the J13's FUSE mount.
+
+The ARM32 build strips unused symbols from Wine's built-in Windows
+modules before Wine copies them into each new prefix. On build hosts
+whose GNU `strip` lacks `pei-i386` support, install
+`binutils-mingw-w64-i686` for the same space saving. The staging receipt
+records the number of bytes removed in `builtin_symbols_removed_bytes`.
+
 ### Live checks
 
 After choosing USB Debug, run the host checks from the project root.
@@ -384,8 +395,9 @@ frames because the dashboard skips unchanged pixels. The last Windows and
 Aurora events contain fixed categories and an optional exit code. Guest
 log lines, account data and paths remain on the tablet.
 
-`power` shows raw kernel samples, including USB online state, battery
-voltage and current, and backlight power when present. Check the trend
+`power` shows raw kernel samples, including USB and wall online states,
+gauge module status and backlight power when present. The J13 reports
+`usb_voltage_now` in mV and battery `voltage_now` in µV. Check the trend
 over time. The stock driver can report charging while the tablet still
 draws most of the available input power. Locking the screen requests
 backlight power-down through `act_pwm_backlight/bl_power`. The factory

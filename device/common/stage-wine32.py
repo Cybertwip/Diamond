@@ -273,6 +273,41 @@ def install_box86_server(staged):
     return server.stat().st_size - old_size
 
 
+def pe_strip_tool():
+    # Native GNU binutils on x86 hosts can also handle i386 Windows images.
+    for name in ("i686-w64-mingw32-strip", "strip"):
+        tool = shutil.which(name)
+        if tool:
+            formats = subprocess.run([tool, "--info"], capture_output=True, text=True)
+            if not formats.returncode and "pei-i386" in formats.stdout.split():
+                return tool
+    return None
+
+
+def strip_wine32_builtins(directory, tool):
+    """Wine copies its builtins into each new prefix on the SD card."""
+    if not tool:
+        return 0
+
+    def builtin(path):
+        with path.open("rb") as stream:
+            stream.seek(64)
+            return stream.read(16) == b"Wine builtin DLL"
+
+    # Leave third-party DLLs (including zlib) and directory links alone.
+    modules = [p for p in sorted(directory.iterdir())
+               if not p.is_symlink() and p.is_file() and builtin(p)]
+    before = sum(p.stat().st_size for p in modules)
+    for i in range(0, len(modules), 64):
+        call([tool, "--strip-unneeded", "--preserve-dates",
+              *(str(p) for p in modules[i:i+64])])
+    for path in modules:
+        check_pe(path, 0x14c)
+        if not builtin(path):
+            raise ValueError(f"Wine builtin signature lost during stripping: {path}")
+    return before - sum(p.stat().st_size for p in modules)
+
+
 def create_squashfs(staged, work, jobs):
     # Pack only runtime directories. Notices and receipts remain accessible
     # without opening a guest filesystem. All guest files were already checked.
@@ -353,6 +388,7 @@ def stage(destination, work, *, squashfs=False, jobs=None):
             raise ValueError(f"Refusing to replace existing apps-image data: {result}")
     elf(destination/"usr/bin/box86",40)
     resolved = packages(work)
+    strip_tool = pe_strip_tool()
 
     def populate(staged, temp):
         raw = temp/"raw"
@@ -362,6 +398,8 @@ def stage(destination, work, *, squashfs=False, jobs=None):
         files, added = install_zlib(raw, staged / "usr/lib/i386-linux-gnu/wine/i386-windows", "i686")
         count += files
         size += added
+        saved = strip_wine32_builtins(staged / "usr/lib/i386-linux-gnu/wine/i386-windows", strip_tool)
+        size -= saved
         elf_count=verify_guest(staged)
         size += install_box86_server(staged)
         packed = create_squashfs(staged, Path(temp), jobs) if squashfs else None
@@ -376,6 +414,7 @@ def stage(destination, work, *, squashfs=False, jobs=None):
                 if copyright.is_relative_to(raw):
                     shutil.copyfile(copyright,license_root/record["package"])
         report={"schema": "diamond.wine32-staging.v1","debian_version": WINE_VERSION,
+                "builtin_symbols_removed_bytes": saved,
                 "architecture": "i386", "required_host": "ARMhf Box86",
                 "files": count, "bytes": size, "i386_elf_objects_checked": elf_count, "packages": [x[1] for x in resolved],
                 "application_compatibility_tested_on_device": False}
@@ -397,7 +436,8 @@ def stage(destination, work, *, squashfs=False, jobs=None):
         print(f"Staged signed Wine32 {WINE_VERSION} payload: {count} files, {size} bytes" +
               (f"; stored in {report['storage']['bytes']} SquashFS bytes" if packed else ""))
 
-    inputs = [sha256(Path(__file__)), squashfs, [record for _, record in resolved]]
+    inputs = [sha256(Path(__file__)), sha256(Path(strip_tool)) if strip_tool else None,
+              squashfs, [record for _, record in resolved]]
     # J36 stages ARM libraries in lib/ and exposes them via usr/lib -> ../lib.
     # Install the Wine subdirectories there without replacing that alias.
     debian_cache.stage_payload(work / "wine32-staged", inputs, populate, destination,

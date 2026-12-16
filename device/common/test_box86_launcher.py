@@ -176,6 +176,10 @@ class Box86Environment(unittest.TestCase):
             nested.mkdir(parents=True)
             card = root / "card"
             card.mkdir()
+            # ext4 can timestamp mkdir and the first entry in the same clock
+            # tick. Model folders that existed before the discovery pass.
+            for folder in (nested, card):
+                os.utime(folder, (1, 1))
             with patch.multiple(launcher, WINDOWS_FOLDERS=(windows,), WINDOWS_CARD=card):
                 watch = Watch()
                 self.assertEqual(list(launcher.windows_catalog(watch)), [])

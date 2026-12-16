@@ -44,10 +44,19 @@ func TestPowerReportsCableAndChargeIndependently(t *testing.T) {
 		batteryPath + "capacity":                         {Data: []byte("0\n")},
 		batteryPath + "current_now":                      {Data: []byte("7000\n")},
 		"sys/class/power_supply/atc260x-usb/online":      {Data: []byte("1\n")},
+		"sys/class/power_supply/atc260x-usb/voltage_now": {Data: []byte("4783\n")},
+		"sys/class/power_supply/atc260x-wall/online":     {Data: []byte("0\n")},
+		"sys/module/atc260x_cap_gauge/initstate":         {Data: []byte("live\n")},
 		"sys/class/backlight/act_pwm_backlight/bl_power": {Data: []byte("0\n")},
 	}
 	r := batteryReport(root)
-	if r["usb_online"] != int64(1) || r["bl_power"] != int64(0) || r["current_now"] != int64(7000) || r["capacity_percent"] != int64(0) || r["ac_online"] != nil {
+	if r["usb_online"] != int64(1) || r["bl_power"] != int64(0) || r["current_now"] != int64(7000) || r["capacity_percent"] != int64(0) ||
+		r["wall_online"] != int64(0) || r["usb_voltage_now"] != int64(4783) || r["gauge_loaded"] != true {
+		t.Fatal(r)
+	}
+	delete(root, "sys/module/atc260x_cap_gauge/initstate")
+	delete(root, "sys/class/power_supply/atc260x-wall/online")
+	if r = batteryReport(root); r["gauge_loaded"] != false || r["wall_online"] != nil {
 		t.Fatal(r)
 	}
 }

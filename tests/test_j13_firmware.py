@@ -312,6 +312,20 @@ class RamdiskTests(unittest.TestCase):
         self.assertNotIn("echo ram > /run/diamond-preferences-ready", text)
         self.assertNotIn("/dev/act", text)
 
+    def test_wine_server_directory_is_private_and_in_ram(self):
+        init = (J13 / "runtime/init").read_text()
+        start = init.index("mkdir -m 0755 /run/user")
+        end = init.index("if [ -f /etc/j13-modules ]", start)
+        self.assertLess(init.index("tmpfs /run "), start)
+        self.assertLess(end, init.index("diamond-target mount-apps"))
+        # Exercise the boot umask and mode bits without changing host ownership.
+        script = init[start:end].replace("/run/user", "./user").replace("/bin/busybox chown", "echo")
+        result = subprocess.run(["sh", "-c", "umask 077\n" + script], cwd=self.root,
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), "65534:65534 ./user/65534")
+        self.assertEqual((self.root / "user").stat().st_mode & 0o777, 0o755)
+        self.assertEqual((self.root / "user/65534").stat().st_mode & 0o777, 0o700)
+
     def test_rejects_old_helper_without_actions_audio(self):
         (self.stage / "diamond-target").write_bytes(executable(b"joinet-j13 watch-radio mount-apps"))
         with self.assertRaisesRegex(ValueError, "playback service"):

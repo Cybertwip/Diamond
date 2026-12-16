@@ -229,7 +229,29 @@ class WineStager(unittest.TestCase):
                     self.assertEqual(list((dest / tree).iterdir()), [])
             self.assertEqual(packed, [3])
 
-    def test_compressed_guest_and_mount_directories_reused_across_builds(self):
+    def test_strip_only_wine_builtins_and_check_the_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            module = directory / "kernel32.dll"
+            data = pe32()
+            data[64:80] = b"Wine builtin DLL"
+            module.write_bytes(data + b"symbols")
+            (directory / "zlib1.dll").write_bytes(pe32())
+            (directory / "link.dll").symlink_to(module)
+            self.assertEqual(wine.strip_wine32_builtins(directory, None), 0)
+
+            def strip(command):
+                self.assertEqual(command, ["strip", "--strip-unneeded", "--preserve-dates", str(module)])
+                module.write_bytes(data)
+
+            with patch.object(wine, "call", side_effect=strip):
+                self.assertEqual(wine.strip_wine32_builtins(directory, "strip"), 7)
+            with patch.object(wine, "call", side_effect=lambda _: module.write_bytes(pe32())):
+                with self.assertRaisesRegex(ValueError, "Wine builtin"):
+                    wine.strip_wine32_builtins(directory, "strip")
+
+    @patch.object(wine, "pe_strip_tool", return_value=None)
+    def test_compressed_guest_and_mount_directories_reused_across_builds(self, _strip):
         calls = []
 
         def package_tool(command):

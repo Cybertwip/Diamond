@@ -21,6 +21,13 @@ mdev -s
 mount -t tmpfs -o mode=0755,nosuid,nodev,size=32m tmpfs /run || park runtime
 mount -t tmpfs -o mode=1777,size=16m tmpfs /tmp || park temporary
 mkdir -p /run/diagnostics /run/Device
+# Wine looks for /run/user/<uid> before creating its server rendezvous
+# file in the prefix. The J13's ext4 FUSE mount rejects that operation.
+# Set this up once on fresh tmpfs before any app runs. The prefix stays on SD.
+mkdir -m 0755 /run/user &&
+    mkdir -m 0700 /run/user/65534 &&
+    /bin/busybox chown 65534:65534 /run/user/65534 ||
+    echo "Cannot prepare Windows runtime directory" >&2
 if [ -f /etc/j13-modules ]; then
     # Extract into the RAM root before any storage mounts or service launches.
     if [ -f /etc/j13-launchers.tar.gz ]; then
