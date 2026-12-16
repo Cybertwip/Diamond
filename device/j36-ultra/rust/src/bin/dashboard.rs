@@ -140,6 +140,10 @@ mod gpu_retirement_tests {
     }
 }
 
+#[cfg(feature = "joinet-j13")]
+#[path = "../../../../common/diamond-ui/pvr.rs"]
+mod pvr;
+
 #[derive(Default, Debug, PartialEq, Eq)]
 struct GpuPacket {
     vertices: Vec<u8>,
@@ -248,11 +252,25 @@ impl Gpu {
         let (frames, incoming) = mpsc::sync_channel::<GpuPacket>(1);
         let (done, results) = mpsc::sync_channel(1);
         thread::spawn(move || {
+            #[cfg(feature = "joinet-j13")]
+            let mut tile = pvr::Tile::default();
             while let Ok(packet) = incoming.recv() {
                 let result = (|| {
                     // An empty packet is the explicit graceful-retire command.
-                    channel.write_all(&packet.header().to_le_bytes())?;
-                    channel.write_all(&packet.vertices)?;
+                    #[cfg(feature = "joinet-j13")]
+                    let crop = if protocol == 12 {
+                        tile.update(&packet.vertices, !packet.surface.is_empty())
+                    } else { None };
+                    #[cfg(not(feature = "joinet-j13"))]
+                    let crop: Option<[&[u8]; 3]> = None;
+                    if let Some(layers) = crop {
+                        let vertices = layers.iter().map(|layer| layer.len() / 40).sum::<usize>();
+                        channel.write_all(&(0x4000_0000 | vertices as u32).to_le_bytes())?;
+                        for layer in layers { channel.write_all(layer)?; }
+                    } else {
+                        channel.write_all(&packet.header().to_le_bytes())?;
+                        channel.write_all(&packet.vertices)?;
+                    }
                     channel.write_all(&packet.surface)?;
                     channel.read_exact(&mut status)?;
                     // Mali may drop a frame when fb0's short-lived lock is

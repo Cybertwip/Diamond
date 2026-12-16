@@ -107,6 +107,8 @@ void glGetShaderInfoLog(GLuint, GLsizei, GLsizei *, char *);
 const GLubyte *glGetString(GLenum);
 GLint glGetUniformLocation(GLuint, const char *);
 void glLinkProgram(GLuint);
+enum { GL_SCISSOR_TEST = 0x0C11 };
+void glScissor(GLint, GLint, GLsizei, GLsizei);
 void glReadPixels(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
 void glShaderSource(GLuint, GLsizei, const char *const *, const GLint *);
 void glTexImage2D(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);

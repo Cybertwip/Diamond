@@ -280,12 +280,14 @@ Vault and Gamepad can start even when that serial interface is unavailable.
 * **PC Mode** appears when the external `asoc-mmc0.0` slot contains a
   clean ext4 Diamond SD card with a valid public FAT32 `storage/share.img`.
   In Standard and Charge Only, open **Storage → DIAMOND** to browse it.
-  Tap **PC Mode** twice to allow the computer to read and write that volume.
+  Tap **PC Mode** once to let the computer read and write that volume.
   Existing volume labels, including VIRTUA, are preserved. Internal storage,
   the outer ext4 filesystem and private profiles stay off USB.
-  Removing or replacing the card invalidates the previous confirmation.
-  Eject the volume on the computer before switching modes, powering off
-  or removing the card. Host ejection automatically ends sharing.
+  Removing or replacing the card cancels sharing. Wait for transfers on
+  the computer to finish. Diamond automatically disconnects the volume
+  and flushes device writes before shutdown or restart. It cannot flush
+  data still cached on the computer. Ejecting on the computer also ends
+  sharing. Always eject before unplugging USB or removing the card.
 * **Charge Only** disables the USB gadget. Use Settings → USB → Exit Charge
   Mode to restore host detection.
 * **Gamepad** uses the touchscreen as an input-only USB HID controller.
@@ -338,7 +340,7 @@ feature. A single `fuse2fs` worker holds the card exclusively in its own
 mount namespace. It starts read-only without journal replay. A confirmed
 PC session reopens the outer volume for writing and binds only the public
 image to the first mass-storage slot. The second slot must be empty.
-The helper cannot journal writes, so always eject cleanly. The service
+The helper cannot journal writes. Wait for host transfers to finish. The service
 never formats, repairs or creates a share on the card.
 
 Only the host mounts FAT32. Diamond's read-only FAT reader opens the image
@@ -366,11 +368,17 @@ after the first successful frame.
 Leave the rotating Home screen visible for at least five seconds to check
 frame timing. The stock driver returns immediately from `FBIO_WAITFORVSYNC`,
 so the worker reads `/sys/devices/platform/act_de.1/display/de/vsync_cnt`
-before switching to a completed page. It targets two panel refreshes per
-frame (about 28 fps). If the counter stalls, the worker stops waiting.
+before switching to a completed page. A full scene targets two refreshes
+per frame (about 28 fps), as does the pbuffer fallback. Once both pages
+have the same stationary layers, the shared-buffer renderer can update
+just the central 384 × 384 pixels at one refresh
+per frame (about 56 fps). A changed status bar, overlay, outlying mesh or
+application texture requires a full redraw. If the counter stalls, the
+worker stops waiting.
 Look for `SGX page flips, refresh counter enabled` and the first continuous
-sample of 120 intervals in the PowerVR log. A count of `120/120` means
-every interval spanned two refreshes. For the average frame rate, compare
+sample of 120 intervals in the PowerVR log. It reports the number that
+met their target and how many targeted a single panel refresh.
+For the average frame rate, compare
 the changes in `frames` and `uptime_ms` between two dashboard samples
 several seconds apart. Static screens redraw only when needed.
 

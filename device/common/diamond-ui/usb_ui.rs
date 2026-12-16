@@ -124,7 +124,6 @@ impl UsbUi {
         let pc=!super::ACTIONS_USB || !token.is_empty() && bounded_text(PC_AVAILABLE,128).is_ok_and(|mark|mark==token);
         if self.debug_available!=debug||self.pad_available!=pad||self.pc_available!=pc {
             self.pc_available=pc;
-
             self.pad_available=pad;
             self.pressed=None;
             self.debug_available=debug;
@@ -202,7 +201,6 @@ impl UsbUi {
         self.vault_start=None;
         self.vault_error.clear();
         if mode=="pc" && !self.pc_available {
-
             return Err(io::Error::new(io::ErrorKind::NotFound,"SD card unavailable"));
         }
         if self.token.is_empty()||!self.token.bytes().all(|b|b.is_ascii_digit()) {

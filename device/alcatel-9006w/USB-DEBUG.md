@@ -23,7 +23,7 @@ into the public disk or reformat the card. A native FAT or exFAT card is
 shared directly, including all files on the selected volume.
 
 Close apps using local SD files or profiles and exit USB Debug. Select **Settings → USB Mode
-→ PC Mode** and tap PC Mode again to confirm. On macOS, open **DIAMOND**
+→ PC Mode** once. On macOS, open **DIAMOND**
 in Finder. If macOS says the disk is unreadable, choose **Eject** and
 leave the card unmodified. While the computer owns the disk, **Storage**
 can browse the FAT32 image read-only. Changes may appear after the host
@@ -44,8 +44,9 @@ DIAMOND/
   books/Novel.epub
 ```
 
-Eject the volume on the computer before unplugging or choosing
-**Settings → USB Mode → Exit PC Mode**.
+Let transfers finish before restarting or shutting down. Diamond disconnects
+the share automatically during shutdown and restart. Eject the volume on
+the computer before unplugging or choosing **Settings → USB Mode → Exit PC Mode**.
 Once the tablet remounts it, open **Android → + → SD app library** and
 select an APK. In **Windows**, select an MSI and tap **Install**, or select
 a portable EXE and tap **Launch**. Use only packages you trust.

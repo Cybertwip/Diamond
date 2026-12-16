@@ -213,6 +213,7 @@ func diagnostics(command string) string {
 		"\nPowerVR: " + field("/run/diagnostics/powervr.log") +
 		"\nRenderer: " + field("/run/diamond-j13-renderer") +
 		"\nDashboard: " + field("/run/diagnostics/dashboard-heartbeat") +
+		"\nDashboard CPU: " + field("/run/diagnostics/dashboard-cpu-timing.json") +
 		"\n" + diagnostics("usb") + diagnostics("wifi") + diagnostics("storage")
 }
 

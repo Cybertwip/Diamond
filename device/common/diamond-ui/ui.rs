@@ -1295,7 +1295,11 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
     }
     let (w,h)=(screen.width as i32,screen.height as i32);
     if let Some(gpu)=&mut screen.gpu {
-        gpu.begin_touch_frame();view::background(screen,phase);
+        gpu.begin_touch_frame();
+        // Keep the decorative gradient still while PowerVR reuses the
+        // parts of Home outside the rotating mesh.
+        let still = matches!(BOARD.renderer, Renderer::PowerVr) && app.page == Page::Home;
+        view::background(screen, if still { 0. } else { phase });
     }else{assets.paint_background(screen);}
     let page=if app.page==Page::Power {app.power_return}else{app.page};
     let easing=(delta*10.).clamp(0.,1.);
@@ -2136,7 +2140,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             if diamond_j36::library::private_path(&path){app.notice("File location unavailable");return Ok(());}
             if entry.directory{app.file_directory=path;app.files_scroll=0;app.refresh_files();}
             else if app.volumes.image && path.starts_with(SD_CARD){
-                app.notice(if app.usb.mode=="pc" {"Eject DIAMOND to finish the transfer."} else {"Browsing the SD card is read-only."});
+                app.notice("Browsing the SD card is read-only.");
             }
             else if app.volumes.usb.iter().any(|(root,_)|path.starts_with(root)){app.notice("USB storage is read-only.");}
             else if path.starts_with(SD_CARD)&&archive.is_some(){app.notice("Archive extraction is unavailable on removable storage.");}

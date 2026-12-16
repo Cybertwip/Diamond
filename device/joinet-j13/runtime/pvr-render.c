@@ -265,6 +265,8 @@ static int setup(int inverted) {
     return glGetError() == GL_NO_ERROR && reply(1);
 }
 
+enum {LEFT=320, TOP=108, RIGHT=WIDTH-LEFT, BOTTOM=HEIGHT-TOP};
+static int partial;
 static int copy_frame(uint8_t *page) {
     void *src = pixels;
     unsigned stride = WIDTH*4;
@@ -275,12 +277,22 @@ static int copy_frame(uint8_t *page) {
             gralloc->lock(gralloc,buffer.handle,SW_READ_OFTEN,0,0,WIDTH,HEIGHT,&src)) return 0;
         stride = buffer.stride*4;
     } else {
-        if (fix.line_length == stride) src = page;
-        glReadPixels(0,0,WIDTH,HEIGHT,read_format,GL_UNSIGNED_BYTE,src);
+        if (partial) {
+            glReadPixels(LEFT,TOP,RIGHT-LEFT,BOTTOM-TOP,read_format,GL_UNSIGNED_BYTE,src);
+            stride = (RIGHT-LEFT)*4;
+        } else {
+            if (fix.line_length == stride) src = page;
+            glReadPixels(0,0,WIDTH,HEIGHT,read_format,GL_UNSIGNED_BYTE,src);
+        }
         if (glGetError() != GL_NO_ERROR) return 0;
     }
     if (src && src != page) {
-        for (unsigned y=0;y<HEIGHT;y++) memcpy(page+y*fix.line_length,(uint8_t *)src+y*stride,WIDTH*4);
+        if (partial) {
+            uint8_t *p = (uint8_t *)src + (gralloc ? TOP*stride+LEFT*4 : 0);
+            for (unsigned y=TOP;y<BOTTOM;y++,p+=stride) memcpy(page+y*fix.line_length+LEFT*4,p,(RIGHT-LEFT)*4);
+        } else {
+            for (unsigned y=0;y<HEIGHT;y++) memcpy(page+y*fix.line_length,(uint8_t *)src+y*stride,WIDTH*4);
+        }
     }
     if (gralloc && gralloc->unlock(gralloc,buffer.handle)) return 0;
     return src != NULL;
@@ -311,24 +323,27 @@ static int refresh_count(uint32_t *count) {
 }
 
 static void pace(void) {
-    static unsigned samples, late;
+    static unsigned samples, late, single;
     if (vsync_fd < 0) return;
-    // Two refreshes per frame. A late frame presents immediately. Never
-    // block the renderer indefinitely if the display goes to sleep.
+    // Only a cropped shared buffer fits in one panel refresh. Pbuffer
+    // readback and full scenes need two. Never wait forever in standby.
+    const unsigned target = partial && gralloc ? 1U : 2U;
     for (unsigned attempt=0;attempt<48;attempt++) {
         uint32_t now;
         if (!refresh_count(&now)) break;
         uint32_t elapsed = now-last_refresh;
-        if (!have_refresh || elapsed >= 2) {
+        if (!have_refresh || elapsed >= target) {
             // Report one continuous animation sample. Long gaps are normal
             // on static pages and after the display has been asleep.
             if (have_refresh && samples < 120) {
                 if (elapsed > 8) {
-                    samples = late = 0;
+                    samples = late = single = 0;
                 } else {
-                    if (elapsed > 2) late++;
+                    if (target == 1) single++;
+                    if (elapsed > target) late++;
                     if (++samples == 120)
-                        fdprintf(2,"SGX pacing: %u/120 intervals took two refreshes\n",samples-late);
+                        fdprintf(2,"SGX pacing: %u/120 on time, %u single-refresh targets\n",
+                                 samples-late,single);
                 }
             }
             last_refresh = now;
@@ -368,6 +383,7 @@ static int present(void) {
         // A driver that rejects a page change may still support copying
         // into the selected page. Retry this same frame before replying.
         fdprintf(2,"SGX page change failed, returning to the original page\n");
+        partial = 0;
         flipping = 0;
         back_y = var.yoffset;
         if (!copy_frame(mapping+back_y*fix.line_length)) return 0;
@@ -383,8 +399,15 @@ static int frames(void) {
     float *v = NULL;
     size_t capacity = 0;
     uint32_t header;
+    unsigned full = 0;
+    glScissor(LEFT,TOP,RIGHT-LEFT,BOTTOM-TOP);
     while (receive(&header,sizeof(header)) && header) {
-        uint32_t n = header & 0x7fffffff;
+        // The dashboard compares both static layers before sending a
+        // central crop. Both pages must already have a complete surround.
+        partial = (header & 0x40000000U) != 0;
+        if (partial && (full < 2 || header >> 31)) return 1;
+        if (!partial && full < 2) full++;
+        uint32_t n = header & 0x3fffffff;
         if (!n || n > MAX_VERTICES || n%3) return 1;
         size_t bytes = n*40;
         if (bytes > capacity) {
@@ -399,6 +422,7 @@ static int frames(void) {
                 dims[0]>WIDTH || dims[1]>HEIGHT || !receive(pixels,dims[0]*dims[1]*4)) return 1;
             glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,dims[0],dims[1],0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
         }
+        if (partial) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
         glBufferData(GL_ARRAY_BUFFER,bytes,v,GL_STREAM_DRAW);
         glClear(GL_COLOR_BUFFER_BIT);
         // Most pixels are solid gradients or meshes. Don't evaluate the
