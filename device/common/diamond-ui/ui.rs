@@ -243,6 +243,15 @@ fn usb_state(sysfs: &Path) -> io::Result<String> {
 
 struct Battery {description:String,capacity:Option<u32>,voltage:Option<u32>,present:Option<bool>,charging:bool,estimated:bool}
 impl Battery {
+    fn stabilize_joinet(&mut self, gauge: &mut touch_policy::BatteryDisplay, usb_online: bool) {
+        let shown = gauge.joinet_capacity(self.capacity, self.voltage, usb_online && self.charging);
+        if let Some(raw) = self.capacity.filter(|v| Some(*v) != shown) {
+            let label = shown.map_or_else(|| "--%".to_owned(), |pct| format!("{pct}%"));
+            self.description = self.description.replacen(&format!(" {raw}%"), &format!(" {label}"), 1);
+            self.capacity = shown;
+        }
+    }
+
     fn meter(&self)->String {
         if self.present==Some(false) {return "NO BAT".into();}
         let charging=if self.charging{"+"}else{""};
@@ -379,14 +388,11 @@ impl Status {
         let supplies=if VIRTUAL {"/run/virtual-power"} else {"/sys/class/power_supply"};
         let mut battery=battery_read(Path::new(supplies));
         if J13 {
-            let measured=battery.as_ref().ok();
-            let shown=gauge.joinet_capacity(measured.and_then(|b|b.capacity),measured.and_then(|b|b.voltage));
-            if let Ok(value)=&mut battery {
-                if value.capacity==Some(0) && shown!=Some(0) {
-                    let label=shown.map_or_else(||"--%".to_owned(),|pct|format!("{pct}%"));
-                    value.description=value.description.replacen(" 0%",&format!(" {label}"),1);
-                    value.capacity=shown;
-                }
+            if let Ok(value) = &mut battery {
+                let online = bounded_text(Path::new(supplies).join("atc260x-usb/online"), 16);
+                value.stabilize_joinet(gauge, online.as_deref().is_ok_and(|v| v == "1"));
+            } else {
+                gauge.joinet_capacity(None, None, false);
             }
         }
         let estimate=battery.as_ref().ok().filter(|b|b.estimated).and_then(|b|b.capacity);
@@ -870,6 +876,10 @@ impl App {
                     return;
                 }
                 self.app_error=session.error.clone().or_else(||(!status.success()).then(||format!("Application exited {status}; see /run/diagnostics/apps-runtime.log")));
+                if J13 && self.app_error.as_deref().is_some_and(|msg|msg.starts_with("A writable ext4 SD card is required.")) &&
+                    attribute("/run/diamond-sd-status").starts_with("SD card requires a filesystem check") {
+                    self.app_error=Some("The SD card needs a filesystem check before apps can write to it.".into());
+                }
                 if let Some(error)=&self.app_error {eprintln!("Diamond: application ended: {error}");}
                 if debug&&self.closing_to.is_none()&&self.pending_system.is_none() {
                     self.closing_to=Some(self.app_return);
@@ -3291,6 +3301,33 @@ mod tests {
         sysfs.write("atc260x-battery/voltage_now", b"3300000\n");
         sysfs.write("atc260x-battery/capacity", b"0\n");
         assert_eq!(battery_read(&sysfs.0).unwrap().meter(), "+0%");
+    }
+    #[cfg(feature = "joinet-j13")]
+    #[test]
+    fn joinet_usb_meter_confirms_zero_and_recovery_in_both_views() {
+        let mut gauge = touch_policy::BatteryDisplay::default();
+        let mut read = |raw: u32, uv: u32, usb: bool| {
+            let mut value = Battery {
+                description: format!("Charging {raw}%"), capacity: Some(raw), voltage: Some(uv),
+                present: Some(true), charging: true, estimated: false,
+            };
+            value.stabilize_joinet(&mut gauge, usb);
+            (value.meter(), value.description)
+        };
+        let five = ("+5%".into(), "Charging 5%".into());
+        let empty = ("+0%".into(), "Charging 0%".into());
+        for _ in 0..4 { assert_eq!(read(0, 3_299_000, true).0, "+BAT"); }
+        for _ in 0..5 {
+            assert_eq!(read(5, 3_319_000, true), five);
+            assert_eq!(read(0, 3_299_000, true), five);
+        }
+        for _ in 0..4 { assert_eq!(read(0, 3_310_000, true), five); }
+        assert_eq!(read(0, 3_290_000, true), empty);
+        assert_eq!(read(5, 3_350_000, true), empty);
+        assert_eq!(read(0, 3_295_000, true), empty);
+        for _ in 0..2 { assert_eq!(read(5, 3_350_000, true), empty); }
+        assert_eq!(read(5, 3_350_000, true), five);
+        assert_eq!(read(0, 3_299_000, false), empty);
     }
     #[cfg(feature = "joinet-j13")]
     #[test]

@@ -360,8 +360,10 @@ the launcher's public inbox. In PC Mode the host owns FAT and the
 launchers use their installed apps. Debug status includes the apps
 release ID, launcher source and private profile state. A development
 `--launcher-preview` directory must include the exact installed release's
-`apps-image.json`, the ARM32 supervisor and `diamond-windows`. A mismatched
-release keeps the installed launcher and reports the mismatch.
+`apps-image.json`. By default, it also needs a static ARM32 supervisor
+and a static `diamond-windows`. Add `--launcher-scripts-only` to preview
+the Python scripts using the native programs from the installed image.
+A mismatched release keeps the installed launcher and reports the mismatch.
 
 Windows keeps each Wine prefix on ext4. At startup, init creates the
 private directory `/run/user/65534` on tmpfs for Wine's server files.
@@ -402,9 +404,11 @@ over time. The stock driver can report charging while the tablet still
 draws most of the available input power. Locking the screen requests
 backlight power-down through `act_pwm_backlight/bl_power`. The factory
 driver retains control of USB detection, current limits and temperature
-protection. The dashboard confirms isolated 0% samples above the board's
-3300 mV empty threshold. At or below that threshold it displays a
-reported 0% immediately.
+protection. With USB online and the kernel reporting charging, the dashboard
+waits for six consecutive one-second zero readings before showing 0% and
+three positive readings before leaving it. On battery power it confirms
+three zero readings above 3300 mV and shows zero immediately at or below
+that threshold. USB Debug always reports the raw readings.
 
 Look for `SGX shared RGBA buffer` or `SGX pbuffer readback` in the PowerVR
 log to identify the transfer method. The renderer reports `SGX540 GLES2 frame completed`

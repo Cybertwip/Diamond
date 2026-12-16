@@ -215,7 +215,7 @@ func diagnostics(command string) string {
 		}
 		return "Vault storage: " + field("/run/diamond-j13-vault-storage") + "\nApps: " + field("/run/diamond-apps-state") +
 			"\nApps release: " + field("/run/diamond-apps-ready") + "\nLaunchers: " + launcher +
-			"\nSD profiles: " + profiles + "\n" + diagnostics("pc-log")
+			"\nSD profiles: " + profiles + "\nLast SD worker error: " + field("/run/diamond-sd-worker-error") + "\n" + diagnostics("pc-log")
 	case "pc-log":
 		return fmt.Sprintf("SD: %s\nPC Mode available: %t\n%s\n", field("/run/diamond-sd-status"), pcAvailable("/run/diamond-usb-"), field("/run/diamond-usb-mode-error"))
 	}

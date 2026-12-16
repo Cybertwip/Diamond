@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+import errno
 import importlib.util
 import os
 from pathlib import Path
@@ -15,6 +16,15 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "apps/
 
 
 class Box86Environment(unittest.TestCase):
+    def test_prepare_errors_classify_storage_and_memory_without_exposing_paths(self):
+        for number, reason in [(errno.EPIPE, "pipe"), (errno.ENOSPC, "full"), (errno.ENOMEM, "memory"),
+                               (errno.ENOTCONN, "io"), (errno.EIO, "io"), (errno.EROFS, "io")]:
+            code, message = launcher.preparation_error(OSError(number, "private filename"))
+            self.assertEqual(code, "prepare-" + reason)
+            self.assertNotIn("private filename", message)
+        self.assertEqual(launcher.preparation_error(ValueError("Invalid archive.")),
+                         ("prepare-error", "Invalid archive."))
+
     @patch("apk_starter.diamond_mount.approved_device")
     def test_only_approved_fuse_mount_can_back_each_profile(self, approved):
         card = launcher.WINDOWS_CARD

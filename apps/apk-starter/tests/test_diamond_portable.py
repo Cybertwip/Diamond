@@ -47,6 +47,26 @@ class PortablePackages(unittest.TestCase):
             with self.subTest(path=bad), self.assertRaises(ValueError):
                 portable.contents(records(self.app, bad), self.package)
 
+    def test_syncs_complete_batches_and_each_files_tail(self):
+        data = b"a" * 281
+        files = [(Path(name), len(payload), portable.zlib.crc32(payload))
+                 for name, payload in (("one", data), ("two", data[:128]))]
+        offsets = []
+        with patch.object(portable, "WRITE_BATCH", 128), patch.object(
+                portable, "_sync_batch", side_effect=lambda target: offsets.append(target.tell())):
+            portable._read(BytesIO(data + data[:128]), files, self.root, lambda _: None)
+        self.assertEqual(offsets, [128, 256, 281, 128])
+
+    def test_failed_sync_never_publishes_partial_result(self):
+        self.package.write_bytes(stub() + portable.MAGIC)
+        def run(program, args, consume):
+            listing = f"Path = {self.app}\nSize = 1\nCRC = E8B7BE43".encode()
+            return consume(BytesIO(listing if args[0] == "l" else b"a"))
+        with patch.object(portable, "_run", run), patch.object(
+                portable.os, "fsync", side_effect=BrokenPipeError), self.assertRaises(BrokenPipeError):
+            portable.prepare(self.package, self.profile, lambda _: None)
+        self.assertEqual(list(self.profile.iterdir()), [])
+
     def test_failed_unpack_never_publishes_partial_result(self):
         self.package.write_bytes(stub() + portable.MAGIC)
         for payload in (b"", b"a", b"aa"):

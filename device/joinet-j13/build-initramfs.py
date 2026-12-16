@@ -239,7 +239,10 @@ def entries(stage: Path, stock: Path | None = None, touch_fallback: bool = False
 
 
 def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: bool = False,
-          apps: Path | None = None, launcher_preview: Path | None = None) -> dict:
+          apps: Path | None = None, launcher_preview: Path | None = None,
+          launcher_scripts_only: bool = False) -> dict:
+    if launcher_scripts_only and not launcher_preview:
+        raise ValueError("--launcher-scripts-only requires --launcher-preview")
     report = output.with_name(output.name + ".json")
     if stock and output.resolve().is_relative_to(stock.resolve()):
         raise ValueError("keep generated images outside the stock capture")
@@ -283,11 +286,14 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
         if not re.fullmatch("[0-9a-f]{64}", release):
             raise ValueError("Invalid preview base release")
         preview = {"release": (release + "\n").encode()}
-        for name in ("supervisor", "diamond-windows"):
-            data = regular(launcher_preview / name, 2 * 1024 * 1024)
-            if cpio.require_static_arm(data, name) != "arm":
-                raise ValueError("Preview executable is not ARM32")
-            preview[name] = data
+        if launcher_scripts_only:
+            preview["scripts-only"] = b"1\n"
+        else:
+            for name in ("supervisor", "diamond-windows"):
+                data = regular(launcher_preview / name, 2 * 1024 * 1024)
+                if cpio.require_static_arm(data, name) != "arm":
+                    raise ValueError("Preview executable is not ARM32")
+                preview[name] = data
         preview["diamond-box86"] = (HERE.parent / "common/box86-launcher.py").read_bytes()
         for module in (HERE.parents[1] / "apps/apk-starter/src/apk_starter").glob("*.py"):
             preview["apk_starter/" + module.name] = module.read_bytes()
@@ -321,12 +327,15 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--apps", type=Path, help="pin a read-only J13 ext4 apps image on actd")
     parser.add_argument("--launcher-preview", type=Path, help="directory with supervisor, diamond-windows and the installed ARM32 apps-image.json")
+    parser.add_argument("--launcher-scripts-only", action="store_true",
+                        help="preview Python scripts with the installed release's native programs")
     driver = parser.add_mutually_exclusive_group()
     driver.add_argument("--stock", type=Path, help="read-only root of the matching J13 stock capture")
     driver.add_argument("--touch-fallback", action="store_true", help="already initialized, unclaimed GSLX680 on a custom BSP only")
     args = parser.parse_args()
     try:
-        metadata = build(args.stage, args.output, args.stock, args.touch_fallback, args.apps, args.launcher_preview)
+        metadata = build(args.stage, args.output, args.stock, args.touch_fallback, args.apps,
+                         args.launcher_preview, args.launcher_scripts_only)
     except (OSError, ValueError) as error:
         parser.exit(1, f"J13 ramdisk build failed: {error}\n")
     print(f"Built {args.output} ({metadata['size_bytes']} bytes, SHA256 {metadata['sha256']})")

@@ -86,6 +86,15 @@ func (l *sdLibrary) start(card sdCard, write bool) (sdCard, error) {
 	go func() {
 		defer close(done)
 		if err := cmd.Wait(); err != nil {
+			// Preserve the worker exit across remount attempts. Never send
+			// filesystem diagnostics containing filenames to USB Debug.
+			if exit, ok := err.(*exec.ExitError); ok {
+				reason := fmt.Sprintf("exit %d", exit.ExitCode())
+				if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+					reason = fmt.Sprintf("signal %d", status.Signal())
+				}
+				_ = publishRadio(l.run+"worker-error", fmt.Sprintf("writable=%t %s\n", write, reason))
+			}
 			fmt.Fprintln(os.Stderr, "SD reader:", err)
 		}
 	}()

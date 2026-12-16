@@ -20,6 +20,7 @@ TOOL = "/usr/bin/7zz"
 MAGIC = b"7z\xbc\xaf\x27\x1c"
 MAX_LIST = 4 << 20
 MAX_BYTES = 8 << 30
+WRITE_BATCH = 4 << 20
 
 
 def overlay(path):
@@ -92,6 +93,18 @@ def contents(raw, program):
     return matches[0], files
 
 
+def _sync_batch(target):
+    # The J13 writes through both the FUSE cache and the underlying SD
+    # device. Commit each batch before asking Linux to release clean pages.
+    target.flush()
+    os.fsync(target.fileno())
+    if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
+        try:
+            os.posix_fadvise(target.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass  # Advisory only. A write or sync error above is fatal.
+
+
 def _read(stream, files, dest, progress):
     total = sum(n for _, n, _ in files)
     copied, reported = 0, -1
@@ -101,14 +114,19 @@ def _read(stream, files, dest, progress):
         # The output is always a fresh regular file, even for Unix 7z entries.
         remaining, check = size, 0
         with output.open("xb") as target:
+            pending = 0
             while remaining:
-                data = stream.read(min(remaining, 256 << 10))
+                data = stream.read(min(remaining, 64 << 10, WRITE_BATCH - pending))
                 if not data:
                     raise ValueError("Incomplete portable package.")
                 target.write(data)
                 check = zlib.crc32(data, check)
                 remaining -= len(data)
+                pending += len(data)
                 copied += len(data)
+                if pending == WRITE_BATCH or not remaining:
+                    _sync_batch(target)
+                    pending = 0
                 percent = copied * 100 // total
                 if percent != reported:
                     progress(f"Preparing portable app on SD… {percent}%")

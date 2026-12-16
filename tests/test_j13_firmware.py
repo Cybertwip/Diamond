@@ -208,6 +208,34 @@ class RamdiskTests(unittest.TestCase):
             self.assertEqual(archive.extractfile("release").read(), b"b" * 64 + b"\n")
             self.assertIn("apk_starter/diamond_tiles.py", archive.getnames())
             self.assertIn("apk_starter/diamond_mount.py", archive.getnames())
+            self.assertNotIn("scripts-only", archive.getnames())
+            self.assertIn("supervisor", archive.getnames())
+            self.assertIn("diamond-windows", archive.getnames())
+
+    def test_scripts_only_preview_requires_a_matching_receipt_and_omits_native_programs(self):
+        preview = self.root / "preview"
+        preview.mkdir()
+        with self.assertRaisesRegex(ValueError, "requires --launcher-preview"):
+            ramdisk.build(self.stage, self.out, launcher_scripts_only=True)
+        with mock.patch.object(ramdisk, "stock_drivers", return_value={}):
+            def build():
+                ramdisk.build(self.stage, self.out, stock=self.root / "stock", launcher_preview=preview,
+                              launcher_scripts_only=True)
+            with self.assertRaises(FileNotFoundError):
+                build()
+            receipt = dict(board="diamond-tablet", architecture="arm", release_id="c" * 64)
+            (preview / "apps-image.json").write_text(json.dumps(receipt))
+            build()
+        raw = gzip.decompress(self.out.read_bytes())
+        name = b"etc/j13-launchers.tar.gz\0"
+        offset = raw.index(name) + len(name)
+        with tarfile.open(fileobj=io.BytesIO(raw[(offset+3) & ~3:]), mode="r:gz") as archive:
+            self.assertEqual(archive.extractfile("release").read(), b"c" * 64 + b"\n")
+            self.assertIn("scripts-only", archive.getnames())
+            self.assertIn("diamond-box86", archive.getnames())
+            self.assertIn("apk_starter/diamond_portable.py", archive.getnames())
+            self.assertNotIn("supervisor", archive.getnames())
+            self.assertNotIn("diamond-windows", archive.getnames())
 
     def test_stock_boot_discovers_apps_without_an_image_pin(self):
         # Run the storage branch in a disposable root. No image, drivers or

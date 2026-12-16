@@ -8,19 +8,31 @@ pub struct BatteryDisplay {
     shown: Option<u32>,
     joinet_last: Option<u32>,
     joinet_zeroes: u8,
+    joinet_recovery: u8,
 }
 impl BatteryDisplay {
-    /// The ATC260x occasionally publishes a single zero between valid readings.
-    /// Confirm that transition for three one-second samples, except at or below
-    /// the board's stock charger.zero_cap_v (3300 mV). Never derive a percentage
-    /// from voltage or substitute a cached reading for an absent battery.
-    pub fn joinet_capacity(&mut self, capacity: Option<u32>, uv: Option<u32>) -> Option<u32> {
+    /// Samples arrive once per second. The J13 can cross its stock 3300 mV
+    /// empty threshold under load even with USB online. Confirm both edges
+    /// of a charging zero without converting voltage to a charge percentage.
+    pub fn joinet_capacity(&mut self, capacity: Option<u32>, uv: Option<u32>, usb_charging: bool) -> Option<u32> {
         let sample = capacity.filter(|v| *v <= 100);
-        if sample == Some(0) && uv.is_some_and(|v| v > 3_300_000) {
+        if sample == Some(0) {
+            self.joinet_recovery = 0;
             self.joinet_zeroes = self.joinet_zeroes.saturating_add(1);
-            if self.joinet_zeroes < 3 { return self.joinet_last; }
+            let low = uv.is_none_or(|v| v <= 3_300_000);
+            let confirm = if usb_charging { 6 } else if low { 1 } else { 3 };
+            if self.joinet_zeroes < confirm {
+                // Don't carry a high percentage into a low-voltage dip.
+                if low && self.joinet_last.is_some_and(|v| v > 5) { self.joinet_last = None; }
+                return self.joinet_last;
+            }
         } else {
             self.joinet_zeroes = 0;
+            if usb_charging && self.joinet_last == Some(0) && sample.is_some() {
+                self.joinet_recovery += 1;
+                if self.joinet_recovery < 3 { return Some(0); }
+            }
+            self.joinet_recovery = 0;
         }
         self.joinet_last = sample;
         sample
@@ -65,20 +77,20 @@ mod tests {
     fn joinet_confirms_transient_zeroes_but_reports_empty_without_delay() {
         let mut display = BatteryDisplay::default();
         let high = Some(3_822_000);
-        assert_eq!(display.joinet_capacity(Some(0),high),None);
+        assert_eq!(display.joinet_capacity(Some(0),high,false),None);
         for _ in 0..10 {
-            assert_eq!(display.joinet_capacity(Some(32),high),Some(32));
-            assert_eq!(display.joinet_capacity(Some(0),high),Some(32));
+            assert_eq!(display.joinet_capacity(Some(32),high,false),Some(32));
+            assert_eq!(display.joinet_capacity(Some(0),high,false),Some(32));
         }
-        assert_eq!(display.joinet_capacity(Some(0),high),Some(32));
-        assert_eq!(display.joinet_capacity(Some(0),high),Some(0));
+        assert_eq!(display.joinet_capacity(Some(0),high,false),Some(32));
+        assert_eq!(display.joinet_capacity(Some(0),high,false),Some(0));
         for uv in [3_300_000, 3_267_000] {
-            assert_eq!(display.joinet_capacity(Some(5),high),Some(5));
-            assert_eq!(display.joinet_capacity(Some(0),Some(uv)),Some(0));
+            assert_eq!(display.joinet_capacity(Some(5),high,false),Some(5));
+            assert_eq!(display.joinet_capacity(Some(0),Some(uv),false),Some(0));
         }
-        assert_eq!(display.joinet_capacity(Some(30),high),Some(30));
-        assert_eq!(display.joinet_capacity(None,None),None);
-        assert_eq!(display.joinet_capacity(Some(0),high),None);
+        assert_eq!(display.joinet_capacity(Some(30),high,false),Some(30));
+        assert_eq!(display.joinet_capacity(None,None,false),None);
+        assert_eq!(display.joinet_capacity(Some(0),high,false),None);
     }
     #[test]
     fn estimate_holds_on_alternation_but_follows_a_sustained_change() {

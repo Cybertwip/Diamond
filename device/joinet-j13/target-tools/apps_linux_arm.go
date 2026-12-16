@@ -120,12 +120,17 @@ func bindLauncherPreview(id string, out io.Writer) error {
 		_ = publishRadio("/run/diamond-launcher-status", "installed (preview version mismatch)\n")
 		return nil
 	}
-	for _, item := range [][2]string{
+	items := [][2]string{
 		{"apk_starter", appsRuntime + "/opt/diamond-apk/share/apk-starter/apk_starter"},
 		{"diamond-box86", appsRuntime + "/opt/diamond-apk/bin/diamond-box86"},
-		{"diamond-windows", appsRuntime + "/usr/bin/diamond-windows"},
-		{"supervisor", appsSupervisor},
-	} {
+	}
+	if _, err := os.Stat(base + "scripts-only"); errors.Is(err, fs.ErrNotExist) {
+		items = append(items, [2]string{"diamond-windows", appsRuntime + "/usr/bin/diamond-windows"},
+			[2]string{"supervisor", appsSupervisor})
+	} else if err != nil {
+		return err
+	}
+	for _, item := range items {
 		if _, err := plainEntry(appsMount, item[1], item[0] == "apk_starter"); err != nil {
 			return err
 		}

@@ -26,6 +26,12 @@ func TestPerformanceCounters(t *testing.T) {
 }
 
 func TestLauncherEventsNeverShowAppOutput(t *testing.T) {
+	for _, event := range []string{"prepare-full", "prepare-io", "prepare-pipe", "prepare-memory"} {
+		text := "diamond-windows: " + event + "\ndiamond-windows: prepare-io /private/file\n"
+		if got := launcherEvents(text); got != "Last Windows event: "+event+"\nLast Aurora event: none\n" {
+			t.Fatal(got)
+		}
+	}
 	text := "a user path\ndiamond-aurora: ready\ndiamond-windows: preparing\ndiamond-windows: portable-ready\n" +
 		"diamond-aurora: signature\ndiamond-windows: graphics 1\ndiamond-aurora: signature my account\n" +
 		"diamond-windows: private 2\ndiamond-windows: closed 0 /private/example\ndiamond-windows: library 889\n"

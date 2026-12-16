@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Launch Windows packages from the DIAMOND SD library and keep runtime state on SD."""
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -170,6 +171,20 @@ def start_program(program, env, progress=lambda _: None):
     guest["DIAMOND_DEBUG_APP_ID"] = profile
     command = [WINDOWS_LAUNCHER, "--install" if installer else "--run", program.name]
     return subprocess.Popen(command, cwd=program.parent, env=guest, stderr=subprocess.PIPE)
+
+
+def preparation_error(exc):
+    """Only fixed categories go to USB diagnostics."""
+    if isinstance(exc, OSError):
+        if exc.errno == errno.ENOSPC:
+            return "prepare-full", "Not enough space on the SD card to prepare this app."
+        if exc.errno in (errno.EIO, errno.EROFS, errno.ENODEV, errno.ENOTCONN, errno.ESTALE):
+            return "prepare-io", "SD storage stopped responding. Check the card before trying again."
+        if exc.errno == errno.EPIPE:
+            return "prepare-pipe", "The transfer stopped while preparing this app. Check SD storage before retrying."
+        if exc.errno == errno.ENOMEM:
+            return "prepare-memory", "Not enough memory to prepare this app."
+    return "prepare-error", str(exc)
 
 
 def failure_reason(code, output):
@@ -346,8 +361,9 @@ def main():
             try:
                 process = start_program(program, env, progress)
             except (OSError, RuntimeError, ValueError) as exc:
-                print("diamond-windows: prepare-error", file=sys.stderr, flush=True)
-                GLib.idle_add(started, None, str(exc))
+                reason, message = preparation_error(exc)
+                print(f"diamond-windows: {reason}", file=sys.stderr, flush=True)
+                GLib.idle_add(started, None, message)
                 return
             GLib.idle_add(started, process, None)
 
