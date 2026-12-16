@@ -207,10 +207,13 @@ def _dex2oat(paths: Paths, env: Mapping[str, str], location: str, context: str, 
     tmp.mkdir()
     isa, features = ISAS[platform.machine()]
     try:
+        # Idle CPU priority alone still lets dex2oat allocate one compiler per
+        # core and compete with the running app for memory and SD bandwidth.
+        jobs = 1 if idle and env.get("DIAMOND_APK_ENVIRONMENT") == "1" else len(os.sched_getaffinity(0))
         proc = _run(["dex2oat", f"--dex-file={location}", f"--oat-file={tmp / out.name}",
                      f"--instruction-set={isa}", f"--instruction-set-features={features}", "--host",
                      f"--boot-image={boot_image(paths)}", f"--class-loader-context={context}",
-                     f"--compiler-filter={flt}", f"-j{len(os.sched_getaffinity(0))}"],
+                     f"--compiler-filter={flt}", f"-j{jobs}"],
                     env, idle, (lambda: urgent_active(paths, own=location)) if pausable else None)
         if proc.returncode != 0 or not (tmp / out.name).is_file():
             raise DexoptError(_failure(proc))

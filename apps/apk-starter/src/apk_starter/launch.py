@@ -31,6 +31,18 @@ def parse_size(s: str) -> tuple[int, int]:
     raise UsageError(_("invalid --size, expected WxH: {value}").format(value=s))
 
 
+def default_size(env: Mapping[str, str]) -> tuple[int, int]:
+    """Allocate the first Android surface at the supervisor's usable X11 size."""
+    if env.get("DIAMOND_APK_ENVIRONMENT") == "1":
+        width, height = env.get("DIAMOND_APP_WIDTH", ""), env.get("DIAMOND_APP_HEIGHT", "")
+        if len(width) <= 5 and len(height) <= 5:
+            try:
+                return parse_size(f"{width}x{height}")
+            except UsageError:
+                pass
+    return DEFAULT_SIZE
+
+
 def sdk_for(info: ApkInfo, override: int | None) -> int:
     """The override, else the level the app was built for: targetSdk up to ATL_MAX_SDK, not below its minSdk."""
     if override is not None:

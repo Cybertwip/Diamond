@@ -123,3 +123,51 @@ def test_sd_library_omits_hidden_folders_links_and_unrelated_files(tmp_path, mon
     monkeypatch.setattr(gui_model, "group_parts", lambda files: [files])
     assert diamond.catalog({diamond.FLAG: "1"}) == [parts]
     assert diamond.catalog({}) == []
+
+
+def test_open_folder_preserves_split_groups_and_rechecks_selection(tmp_path, monkeypatch):
+    from apk_starter import gui_model
+    from apk_starter.diamond_library import Watch, read_folder
+    usb = tmp_path / "DIAMOND/android"
+    sd = tmp_path / "SD/android"
+    root = usb / "Downloads/Reader"
+    root.mkdir(parents=True)
+    parts = [root / "base.apk", root / "config.arm.apk"]
+    for f in parts + [root / "Notes.txt", root / ".other.apk"]:
+        f.touch()
+    monkeypatch.setattr(diamond, "USB_APKS", usb)
+    monkeypatch.setattr(diamond, "SD_APKS", sd)
+    monkeypatch.setattr(gui_model, "group_parts", lambda files: [files])
+    env = {diamond.FLAG: "1"}
+    watch = Watch()
+    folder, folders, files = read_folder((usb, sd), root, watch)
+    assert (folder, folders, diamond.packages(files)) == (root, [], [parts])
+    diamond.check_selection(parts, env)
+    assert not watch.changed()
+    sd.mkdir(parents=True)
+    assert watch.changed()
+    with pytest.raises(StarterError):
+        diamond.check_selection([parts[0], sd / "config.apk"], env)
+    parts[1].unlink()
+    parts[1].symlink_to(parts[0])
+    with pytest.raises(StarterError):
+        diamond.check_selection(parts, env)
+    moved = root.rename(root.parent / "moved")
+    root.symlink_to(moved)
+    with pytest.raises(StarterError):
+        diamond.check_selection(parts[:1], env)
+    with pytest.raises(OSError):
+        read_folder((usb, sd), root, Watch())
+
+
+def test_gui_defers_seed_but_all_store_launch_paths_still_verify():
+    app = "org.example.reader"
+    env = {"APK_STARTER_FROM_WINDOW": "1"}
+    assert not diamond.verify_before_start([], {})
+    assert not diamond.verify_before_start([app], env)
+    assert not diamond.verify_before_start(["--debug", "--", app], env)
+    assert diamond.verify_before_start([app], {})
+    for args in ([diamond.aurora.PACKAGE], ["--debug-full", "--", diamond.aurora.PACKAGE],
+                 [diamond.aurora.PACKAGE, app], ["/tmp/store.apk"], ["--list"]):
+        assert diamond.verify_before_start(args, env)
+        assert diamond.verify_before_start(args, {})

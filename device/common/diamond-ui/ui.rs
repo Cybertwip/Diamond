@@ -1330,7 +1330,8 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         gpu.begin_touch_frame();
         // Keep the decorative gradient still while PowerVR reuses the
         // parts of Home outside the rotating mesh.
-        let still = matches!(BOARD.renderer, Renderer::PowerVr) && app.page == Page::Home;
+        let still = matches!(BOARD.renderer, Renderer::PowerVr)
+            && matches!(app.page, Page::Home | Page::Application(_));
         view::background(screen, if still { 0. } else { phase });
     }else{assets.paint_background(screen);}
     let page=if app.page==Page::Power {app.power_return}else{app.page};
@@ -1615,13 +1616,26 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             }
         },
         Page::Application(_)=>{
-            let presented=match app.session.as_mut() {
-                Some(session)=>match session.present(&mut screen.pixels,screen.stride,TITLE_HEIGHT as usize) {
+            let presented=match (&mut app.session, &mut screen.gpu) {
+                // The J13 can send the scanout snapshot straight to its
+                // worker. Title, keyboard and other overlays remain separate.
+                #[cfg(feature = "joinet-j13")]
+                (Some(session), Some(gpu)) if session.fills_content(screen.width,screen.height,TITLE_HEIGHT as usize) => {
+                    match session.app_snapshot().and_then(|pixels| {
+                        let Some(pixels) = pixels else { return Ok(false); };
+                        gpu.app_snapshot(pixels,screen.width,screen.height,TITLE_HEIGHT as usize)?;
+                        Ok(true)
+                    }) {
+                        Ok(ready) => ready,
+                        Err(error) => {session.fail(format!("Application frame: {error}"));false},
+                    }
+                },
+                (Some(session),gpu)=>match session.present(&mut screen.pixels,screen.stride,TITLE_HEIGHT as usize) {
                     Ok(true)=>{
                         // The Xvfb bridge provides a CPU-produced surface, not
                         // a reason to release KMS. Draw it in the same GPU batch
                         // before title bar, keyboard, alerts and pause overlays.
-                        if let Some(gpu)=&mut screen.gpu {
+                        if let Some(gpu)=gpu {
                             let start=TITLE_HEIGHT as usize*screen.stride;
                             if let Err(error)=gpu.app_surface(&screen.pixels[start..],screen.width,screen.height,TITLE_HEIGHT as usize) {
                                 session.fail(format!("Application texture: {error}"));false
@@ -1629,7 +1643,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                         }else{true}
                     },
                     Ok(false)=>false,Err(error)=>{session.fail(format!("Application frame: {error}"));false},
-                },None=>false,
+                },(None,_)=>false,
             };
             if !presented {
                 let message=app.app_error.clone().or_else(||app.session.as_ref().and_then(|session|session.error.clone()));
@@ -2944,10 +2958,25 @@ fn run_live(options: Options) -> io::Result<()> {
                 },
             }
         }
-        let animated=framebuffer.turning()||!vault_visible&&!app.screen_lock.captures_input()
-            &&(app.animating(now)||matches!(app.page,Page::Application(_))&&app.session.is_some());
         let can_present=screen.retiring.is_none()&&!screen.gpu_scanout_unconfirmed&&app.rotation==framebuffer.rotation
             &&!screen.gpu.as_ref().is_some_and(|gpu|!gpu.can_prepare_touch());
+        let app_visible=!vault_visible&&!app.screen_lock.captures_input();
+        let stream=app_visible&&matches!(app.page,Page::Application(_))&&app.session.is_some();
+        // Keep watching Xvfb on an idle app without submitting a duplicate
+        // display frame. UI invalidations and overlay animations still draw.
+        #[cfg(feature = "joinet-j13")]
+        let stream=if stream && can_present && screen.gpu.is_some() && app.power_transition.is_none() {
+            match &mut app.session {
+                Some(session) if session.fills_content(screen.width,screen.height,TITLE_HEIGHT as usize) => {
+                    session.monitor_app(now).unwrap_or_else(|error| {
+                        session.fail(format!("Application frame: {error}"));
+                        true
+                    })
+                },
+                _ => stream,
+            }
+        } else { stream };
+        let animated=framebuffer.turning()||app_visible&&app.animating(now)||stream;
         if frame_clock.due_if_visible(now,animated,can_present) {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
             let render_started=Instant::now();

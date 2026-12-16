@@ -17,7 +17,7 @@ from .apkinfo import PACKAGE_RE, ApkInfo, read_apk_info, read_icon
 from .errors import ApkError, NoMenuEntry, SignatureConflict, StarterError, UsageError, describe_error
 from .i18n import _
 from . import apksig, dexopt, diag, i18n, isolation, offload, splits
-from .launch import (DEFAULT_SIZE, build_command, build_env, cached_apk_info, parse_size, prepare_apk,
+from .launch import (build_command, build_env, cached_apk_info, default_size, parse_size, prepare_apk,
                      remember_size, remembered_size, sdk_for)
 from .paths import PROFILE_RE, Paths, apply_profile
 from .settings import load_settings
@@ -677,7 +677,7 @@ def _run_installed(paths: Paths, args, level: str | None, into: Path | None, inf
     if args.size:
         size = parse_size(args.size)
     else:
-        size = remembered_size(paths, info.package) or DEFAULT_SIZE
+        size = remembered_size(paths, info.package) or default_size(env)
     started = datetime.now().astimezone()
     mine = load_settings(paths.settings()).app(info.package)
     if level is None and not mixed_debug:           # «Debug» / «Debug full» ticked for this app in the window: every start

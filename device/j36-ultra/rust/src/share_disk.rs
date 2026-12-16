@@ -16,11 +16,21 @@ pub fn new_disk_signature() -> io::Result<u32> {
     }
 }
 
+// One VFAT slot suffices for these names. Spell out windows even on hosts
+// that don't preserve the lowercase hint on the short directory entry.
+fn long_folder_name(name: &[u8;11]) -> Option<&'static str> {
+    match name {
+        b"DOWNLO~1   " => Some("downloads"),
+        b"WINDOWS    " => Some("windows"),
+        _ => None,
+    }
+}
+
 // A partitioned FAT32 disk, with a 1 MiB aligned partition, mirrored FATs,
 // backup boot sector and FSInfo. The file is newly allocated and zeroed.
 pub fn format_new<const N: usize>(file: &fs::File, bytes: u64, label: &[u8;11], folders: [&[u8;11];N]) -> io::Result<()> {
     // The first 512 bytes contain the label, folders and any long-name slots.
-    let slots=1+N+folders.iter().filter(|&&name| name==b"DOWNLO~1   ").count();
+    let slots=1+N+folders.iter().filter(|&&name| long_folder_name(name).is_some()).count();
     if slots>16 {return Err(io::Error::other("Too many initial FAT32 folders"));}
     const START: u32 = 2048;
     const RESERVED: u32 = 32;
@@ -60,14 +70,13 @@ pub fn format_new<const N: usize>(file: &fs::File, bytes: u64, label: &[u8;11], 
     let data = base+u64::from(RESERVED+fat*2)*512;
     let mut offset=32;
     for (i,name) in folders.iter().enumerate() {
-        if *name == b"DOWNLO~1   " {
-            // FAT needs a long-name entry for the nine-character directory.
+        if let Some(long) = long_folder_name(name) {
             let entry = &mut root[offset..offset+32];
             entry[0] = 0x41;
             entry[11] = 0x0f;
             entry[13] = name.iter().fold(0u8, |sum, &byte| sum.rotate_right(1).wrapping_add(byte));
             for (pos, unit) in [1,3,5,7,9,14,16,18,20,22,24,28,30].into_iter().zip(
-                "downloads".encode_utf16().chain([0]).chain(std::iter::repeat(0xffff))) {
+                long.encode_utf16().chain([0]).chain(std::iter::repeat(0xffff))) {
                 put16(entry, pos, unit);
             }
             offset += 32;
@@ -132,4 +141,34 @@ pub fn attach_loop(image: &fs::File, partition: Option<(u64, u64)>) -> io::Resul
         if error.raw_os_error() != Some(16) { return Err(error); } // EBUSY
     }
     Err(io::Error::new(io::ErrorKind::WouldBlock, "loop devices busy"))
+}
+
+#[cfg(test)]
+#[test]
+fn windows_has_an_explicit_lowercase_vfat_name() -> io::Result<()> {
+    let path = std::env::temp_dir().join(format!("diamond-lfn-{}.img", std::process::id()));
+    let file = fs::OpenOptions::new().create_new(true).read(true).write(true).open(&path)?;
+    fs::remove_file(path)?;
+    let bytes = 64 << 20;
+    file.set_len(bytes)?;
+    format_new(&file, bytes, b"DIAMOND    ", [b"DOWNLO~1   ", b"WINDOWS    ", b"ANDROID    "])?;
+    let mut boot = [0; 512];
+    file.read_exact_at(&mut boot, 1 << 20)?;
+    let reserved = u16::from_le_bytes(boot[14..16].try_into().unwrap());
+    let fat = u32::from_le_bytes(boot[36..40].try_into().unwrap());
+    let mut directory = [0; 512];
+    file.read_exact_at(&mut directory, (1 << 20) + 512 *
+        (u64::from(reserved) + u64::from(boot[16]) * u64::from(fat)))?;
+    let alias = directory.chunks_exact(32).position(|e| &e[..11] == b"WINDOWS    ").unwrap();
+    let long = &directory[(alias - 1)*32..alias*32];
+    assert_eq!((long[0], long[11]), (0x41, 0x0f));
+    assert_eq!(long[13], b"WINDOWS    ".iter().fold(0u8, |sum, b| sum.rotate_right(1).wrapping_add(*b)));
+    let units: Vec<_> = [1,3,5,7,9,14,16,18].iter().map(|&i|
+        u16::from_le_bytes([long[i], long[i+1]])).collect();
+    assert_eq!(String::from_utf16(&units).unwrap(), "windows\0");
+    assert_eq!(alias, 4);
+    assert_eq!(&directory[5*32..5*32+11], b"ANDROID    ");
+    assert_eq!(directory[5*32+12], 0x08);
+    assert!(format_new(&file, bytes, b"DIAMOND    ", [b"WINDOWS    "; 8]).is_err());
+    Ok(())
 }

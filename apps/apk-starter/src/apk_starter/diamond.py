@@ -14,7 +14,8 @@ import tempfile
 from pathlib import Path
 
 from . import apksig, aurora
-from .apkinfo import read_apk_info
+from .apkinfo import PACKAGE_RE, read_apk_info
+from .diamond_library import folder_ok, visible
 from .diamond_mount import private_mount
 from .errors import StarterError
 from .paths import Paths
@@ -102,31 +103,57 @@ def apk_folders(env) -> list[Path]:
             if not path.is_symlink() and path.is_dir() and os.access(path, os.R_OK | os.X_OK)]
 
 
+def packages(files):
+    from .gui_model import group_parts
+    candidates = [path for path in files if visible(path.name) and
+                  path.suffix.lower() in (".apk", ".apks", ".xapk")]
+    return group_parts(candidates) if candidates else []
+
+
+def check_selection(files, env):
+    """An in-progress selection can outlive a USB transfer or card removal."""
+    if not files or not folder_ok(files[0].parent, apk_folders(env)):
+        raise StarterError("The selected Android folder is no longer available.")
+    for path in files:
+        if (path.parent != files[0].parent or not visible(path.name)
+                or path.suffix.lower() not in (".apk", ".apks", ".xapk")
+                or not stat.S_ISREG(path.lstat().st_mode)):
+            raise StarterError("The Android package changed. Select it again.")
+
+
 def catalog(env) -> list[list[Path]]:
     """Group split APKs only with siblings from the same app directory."""
-    from .gui_model import group_parts
     groups = []
     remaining = 10000
     for root in apk_folders(env):
         for directory, dirs, files in os.walk(root, followlinks=False):
             base = Path(directory)
-            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not (base / d).is_symlink())
+            dirs[:] = sorted(d for d in dirs if visible(d) and not (base / d).is_symlink())
             if len(base.relative_to(root).parts) >= 8:
                 dirs.clear()
-            packages = []
+            candidates = []
             for name in sorted(files):
                 remaining -= 1
                 if remaining < 0:
                     break
                 path = base / name
-                if (not name.startswith(".") and path.suffix.lower() in (".apk", ".apks", ".xapk")
-                        and not path.is_symlink() and path.is_file()):
-                    packages.append(path)
-            if packages:
-                groups.extend(group_parts(packages))
+                if not path.is_symlink() and path.is_file():
+                    candidates.append(path)
+            if candidates:
+                groups.extend(packages(candidates))
             if remaining <= 0 or len(groups) >= 512:
                 return groups[:512]
     return groups
+
+
+def verify_before_start(argv, env):
+    """Only the GUI and its ordinary app launches can defer the store check."""
+    if not argv:
+        return False
+    from_window = env.get("APK_STARTER_FROM_WINDOW") == "1"
+    window_args = len(argv) == 1 or argv[:-1] in (["--debug", "--"], ["--debug-full", "--"])
+    return not (from_window and window_args and PACKAGE_RE.fullmatch(argv[-1]) and
+                argv[-1] != aurora.PACKAGE)
 
 
 def ensure_aurora(paths: Paths, env) -> None:
@@ -157,7 +184,7 @@ def ensure_aurora(paths: Paths, env) -> None:
             return
         seed = paths.prefix / "share/apk-starter/aurora.apk"
         verify_seed(seed, pinned=True)
-        # Register the verified APK before showing the catalog. Full ART boot-image
+        # Register the verified APK in the card-local catalog. Full ART boot-image
         # generation belongs to the ordinary app-launch worker, not the dashboard
         # startup watchdog, particularly on the 512 MiB ARM32 handheld.
         _stderr("Installing mandatory Aurora Store into this SD card environment")

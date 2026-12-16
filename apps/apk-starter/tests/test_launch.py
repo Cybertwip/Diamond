@@ -5,7 +5,7 @@ import pytest
 from apk_starter.apkinfo import ApkInfo
 from apk_starter.errors import UsageError
 from apk_starter.settings import Settings, save_settings
-from apk_starter.launch import (build_command, build_env, parse_size, prepare_apk, remember_size,
+from apk_starter.launch import (DEFAULT_SIZE, build_command, build_env, default_size, parse_size, prepare_apk, remember_size,
                                 remembered_size, sdk_for)
 from apk_starter.paths import Paths
 
@@ -14,6 +14,15 @@ P = Paths(Path("/nonexistent"), Path("/nonexistent"), Path("/app"))
 
 def info(path=Path("/x/a.apk"), target_sdk=34):
     return ApkInfo(path, "org.example.demo", "Demo", "1.2", 7, 21, target_sdk, None)
+
+
+def test_diamond_surface_uses_available_x11_area():
+    env = {"DIAMOND_APP_WIDTH": "1024", "DIAMOND_APP_HEIGHT": "552"}
+    assert default_size(env) == DEFAULT_SIZE
+    env["DIAMOND_APK_ENVIRONMENT"] = "1"
+    assert default_size(env) == (1024, 552)
+    for bad in ("", "-3", "0", "3", "10001", "9" * 5000):
+        assert default_size(dict(env, DIAMOND_APP_HEIGHT=bad)) == DEFAULT_SIZE
 
 
 def test_sdk_default_clamped_and_override():

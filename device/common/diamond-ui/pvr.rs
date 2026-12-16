@@ -297,6 +297,66 @@ fn visible_strip(vertices: &[u8]) -> &[u8] {
     }
 }
 
+// Track exactly what this connection sent, independently of what the UI
+// sampled. A dropped preparation or GPU restart cannot become the base of
+// a partial update. Holding the Arc also keeps that buffer immutable.
+struct SentSurface {
+    width: usize,
+    height: usize,
+    pixels: std::sync::Arc<Vec<u8>>,
+}
+
+const APP_ROWS: u32 = 0x1000_0000;
+
+fn write_surface(
+    out: &mut impl std::io::Write,
+    previous: &mut Option<SentSurface>,
+    packet: &super::GpuPacket,
+    pixels: &std::sync::Arc<Vec<u8>>,
+) -> std::io::Result<()> {
+    use std::{io, sync::Arc};
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid SGX application surface");
+    let dimensions: &[u8; 8] = packet.surface.as_slice().try_into().map_err(|_| invalid())?;
+    let width = u32::from_le_bytes(dimensions[..4].try_into().unwrap()) as usize;
+    let height = u32::from_le_bytes(dimensions[4..].try_into().unwrap()) as usize;
+    if !(1..=1024).contains(&width) || !(1..=600).contains(&height)
+        || pixels.len() != width * height * 4 {
+        return Err(invalid());
+    }
+    let stride = width * 4;
+    let rows = match previous.as_ref() {
+        Some(old) if old.width == width && old.height == height => {
+            if Arc::ptr_eq(&old.pixels, pixels) {
+                0..0
+            } else {
+                let compare = || old.pixels.chunks_exact(stride).zip(pixels.chunks_exact(stride));
+                match compare().position(|(a, b)| a != b) {
+                    Some(first) => first..compare().rposition(|(a, b)| a != b).unwrap() + 1,
+                    None => 0..0,
+                }
+            }
+        },
+        _ => 0..height,
+    };
+    let partial = rows.len() < height;
+    let header = packet.header() | if partial { APP_ROWS } else { 0 };
+    out.write_all(&header.to_le_bytes())?;
+    out.write_all(&packet.vertices)?;
+    if partial {
+        // A zero-length range explicitly reuses the current texture for
+        // title bar, keyboard or other dashboard-only changes.
+        let mut span = [0u8; 8];
+        span[..4].copy_from_slice(&(rows.start as u32).to_le_bytes());
+        span[4..].copy_from_slice(&(rows.len() as u32).to_le_bytes());
+        out.write_all(&span)?;
+    } else {
+        out.write_all(dimensions)?;
+    }
+    out.write_all(&pixels[rows.start * stride..rows.end * stride])?;
+    *previous = Some(SentSurface { width, height, pixels: Arc::clone(pixels) });
+    Ok(())
+}
+
 // Send up to one prepared frame while the SGX renders the previous one.
 // The separate reader returns each allocation after its own page flip.
 pub(super) fn run(
@@ -330,13 +390,16 @@ pub(super) fn run(
     });
     let mut tile = Tile::default();
     let mut strip = Strip::default();
+    let mut previous = None;
     for packet in incoming {
         if packet.vertices.is_empty() {
             let _ = channel.write_all(&0u32.to_le_bytes());
             break;
         }
+        if packet.app_pixels.is_none() { previous = None; }
+        let app = packet.app_pixels.is_some() || !packet.surface.is_empty();
         let result = (|| {
-            if let Some(layers) = tile.update(&packet.vertices, !packet.surface.is_empty()) {
+            if let Some(layers) = tile.update(&packet.vertices, app) {
                 let vertices = layers
                     .iter()
                     .map(|layer| layer.len() / VERTEX)
@@ -345,11 +408,13 @@ pub(super) fn run(
                 for layer in layers {
                     channel.write_all(layer)?;
                 }
-            } else if strip.update(&packet.vertices, !packet.surface.is_empty()) {
+            } else if strip.update(&packet.vertices, app) {
                 let visible = visible_strip(&packet.vertices);
                 let header = 0x2000_0000 | (visible.len() / VERTEX) as u32;
                 channel.write_all(&header.to_le_bytes())?;
                 channel.write_all(visible)?;
+            } else if let Some(pixels) = &packet.app_pixels {
+                write_surface(&mut channel, &mut previous, &packet, pixels)?;
             } else {
                 channel.write_all(&packet.header().to_le_bytes())?;
                 channel.write_all(&packet.vertices)?;

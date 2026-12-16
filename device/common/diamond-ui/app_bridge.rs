@@ -6,6 +6,8 @@ use std::{
     path::Path, process::{Child, Command, ExitStatus, Stdio}, time::{Duration, Instant},
 };
 use super::input::Touch;
+#[cfg(feature = "joinet-j13")]
+use std::sync::Arc;
 
 const SESSION_ROOT: &str = "/run/diamond-app/session";
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -72,7 +74,56 @@ impl XwdLayout {
     }
 }
 
-struct Frame { file: File, layout: XwdLayout, pixels: Vec<u8> }
+// Xvfb writes through a mapping. File timestamps and input activity cannot
+// tell us whether a timer, video decoder or background task drew a frame.
+// Keep two possible in-flight snapshots plus one writable sample. Never
+// map the file here: a truncated XWD must not SIGBUS the dashboard.
+#[cfg(feature = "joinet-j13")]
+#[derive(Default)]
+struct AppMonitor {
+    buffers: [Arc<Vec<u8>>; 3],
+    current: Option<usize>,
+    next_probe: Option<Instant>,
+}
+
+#[cfg(feature = "joinet-j13")]
+impl AppMonitor {
+    fn poll(&mut self, file: &File, layout: &XwdLayout, now: Instant) -> io::Result<bool> {
+        if self.next_probe.is_some_and(|next| now < next) { return Ok(false); }
+        let Some((slot, pixels)) = self.buffers.iter_mut().enumerate()
+            .find_map(|(i, buffer)| {
+                if Some(i) == self.current { return None; }
+                Arc::get_mut(buffer).map(|bytes| (i, bytes))
+            }) else { return Ok(false); };
+        let row_bytes = layout.width * 4;
+        pixels.resize(layout.stride * layout.height, 0);
+        file.read_exact_at(pixels, layout.offset)?;
+        if layout.stride != row_bytes {
+            for row in 1..layout.height {
+                let start = row * layout.stride;
+                pixels.copy_within(start..start + row_bytes, row * row_bytes);
+            }
+            pixels.truncate(row_bytes * layout.height);
+        }
+        if self.current.is_some_and(|i| self.buffers[i] == self.buffers[slot]) {
+            self.next_probe = Some(now + Duration::from_millis(16));
+            return Ok(false);
+        }
+        self.current = Some(slot);
+        self.next_probe = None;
+        Ok(true)
+    }
+
+    fn snapshot(&self) -> Option<Arc<Vec<u8>>> {
+        self.current.map(|i| Arc::clone(&self.buffers[i]))
+    }
+}
+
+struct Frame {
+    file: File, layout: XwdLayout, pixels: Vec<u8>,
+    #[cfg(feature = "joinet-j13")]
+    monitor: AppMonitor,
+}
 impl Frame {
     fn open(path: &Path, width: usize, height: usize) -> io::Result<Self> {
         let file = OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path)?;
@@ -80,15 +131,22 @@ impl Frame {
         if !meta.is_file() { return Err(invalid("application scanout is not a regular file")); }
         let mut header = [0u8; 100]; file.read_exact_at(&mut header, 0)?;
         let layout = XwdLayout::parse(&header, meta.len(), width, height)?;
-        let pixels = vec![0; layout.stride * layout.height];
-        Ok(Self { file, layout, pixels })
+        Ok(Self { file, layout, pixels: Vec::new(),
+            #[cfg(feature = "joinet-j13")]
+            monitor: AppMonitor::default(),
+        })
     }
     fn copy_into(&mut self, destination: &mut [u8], stride: usize, top: usize) -> io::Result<()> {
         let last = top.checked_add(self.layout.height).and_then(|rows| rows.checked_mul(stride))
             .ok_or_else(|| invalid("application compositor extent overflow"))?;
         if self.layout.width * 4 > stride || destination.len() < last { return Err(invalid("application does not fit compositor")); }
         // Read instead of mmap: a truncated/terminated Xvfb cannot SIGBUS the dashboard.
+        self.pixels.resize(self.layout.stride * self.layout.height, 0);
         self.file.read_exact_at(&mut self.pixels, self.layout.offset)?;
+        if self.layout.width * 4 == stride && self.layout.stride == stride {
+            destination[top * stride..last].copy_from_slice(&self.pixels);
+            return Ok(());
+        }
         for (row, source) in self.pixels.chunks_exact(self.layout.stride).enumerate() {
             let start = (top + row) * stride;
             destination[start..start + self.layout.width * 4].copy_from_slice(&source[..self.layout.width * 4]);
@@ -226,6 +284,29 @@ impl Session {
         if let Some(frame) = &mut self.frame { frame.copy_into(pixels, stride, top)?; Ok(true) } else { Ok(false) }
     }
 
+    #[cfg(feature = "joinet-j13")]
+    pub fn fills_content(&self, width: usize, height: usize, top: usize) -> bool {
+        self.width == width && self.height.checked_add(top) == Some(height)
+    }
+
+    #[cfg(feature = "joinet-j13")]
+    pub fn monitor_app(&mut self, now: Instant) -> io::Result<bool> {
+        if self.closing() { return Ok(true); }
+        let Some(frame) = &mut self.frame else { return Ok(true); }; // starting spinner
+        frame.monitor.poll(&frame.file, &frame.layout, now)
+    }
+
+    #[cfg(feature = "joinet-j13")]
+    pub fn app_snapshot(&mut self) -> io::Result<Option<Arc<Vec<u8>>>> {
+        if self.closing() { return Ok(None); }
+        let Some(frame) = &mut self.frame else { return Ok(None); };
+        // Startup and display handoffs can render outside the ordinary poll.
+        if frame.monitor.current.is_none() {
+            frame.monitor.poll(&frame.file, &frame.layout, Instant::now())?;
+        }
+        Ok(frame.monitor.snapshot())
+    }
+
     pub fn send(&mut self, command: &str) -> io::Result<()> {
         if command.len() > 300 || !command.ends_with('\n') || command[..command.len()-1].contains('\n')
             || command.bytes().any(|byte| byte != b'\n' && !(32..=126).contains(&byte)) {
@@ -261,6 +342,59 @@ mod tests {
         let layout = XwdLayout::parse(&header(1024,522,4112), 104+4112*522, 1024,522).unwrap();
         assert_eq!((layout.width,layout.height,layout.stride,layout.offset), (1024,522,4112,104));
         assert_eq!(layout.end,104+4112*522);
+    }
+    #[cfg(feature = "joinet-j13")]
+    #[test]
+    fn app_monitor_ignores_padding_but_finds_idle_changes_and_preserves_queued_frames() {
+        let path = std::env::temp_dir().join(format!("diamond-monitor-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut bytes = header(2, 3, 12);
+        bytes.resize(104, 0);
+        for row in 1..=3 {
+            bytes.extend_from_slice(&[row; 8]);
+            bytes.extend_from_slice(&[99; 4]);
+        }
+        fs::write(&path, bytes).unwrap();
+        let writer = OpenOptions::new().write(true).open(&path).unwrap();
+        let mut frame = Frame::open(&path, 2, 3).unwrap();
+        fs::remove_file(path).unwrap();
+        let start = Instant::now();
+        let poll = |frame: &mut Frame, ms| {
+            frame.monitor.poll(&frame.file, &frame.layout, start + Duration::from_millis(ms))
+        };
+        assert!(poll(&mut frame, 0).unwrap());
+        let first = frame.monitor.snapshot().unwrap();
+        assert_eq!(first.as_slice(), [[1; 8], [2; 8], [3; 8]].concat());
+        writer.write_all_at(&[17; 4], 104 + 8).unwrap(); // padding only
+        assert!(!poll(&mut frame, 1).unwrap());
+        writer.write_all_at(&[4; 8], 104 + 12).unwrap();
+        assert!(!poll(&mut frame, 2).unwrap()); // static polling interval
+        assert!(poll(&mut frame, 17).unwrap()); // app changed without input
+        let second = frame.monitor.snapshot().unwrap();
+        assert_eq!(second.as_slice(), [[1; 8], [4; 8], [3; 8]].concat());
+        writer.write_all_at(&[5; 8], 104).unwrap();
+        assert!(poll(&mut frame, 18).unwrap());
+        writer.write_all_at(&[6; 8], 104 + 24).unwrap();
+        assert!(!poll(&mut frame, 19).unwrap()); // both older buffers still in use
+        assert_eq!(first.as_slice(), [[1; 8], [2; 8], [3; 8]].concat());
+        assert!(frame.pixels.is_empty(), "GPU polling must not allocate CPU compositing storage");
+        drop(first);
+        assert!(poll(&mut frame, 20).unwrap());
+        let latest = frame.monitor.snapshot().unwrap();
+        assert_eq!(latest.as_slice(), [[5; 8], [4; 8], [6; 8]].concat());
+        // Switching to the CPU still composites into the correct partial layout.
+        let mut target = [0x55; 48];
+        frame.copy_into(&mut target,12,1).unwrap();
+        assert_eq!(&target[..12], &[0x55;12]);
+        for row in 0..3 {
+            let start = 12 + row * 12;
+            assert_eq!(&target[start..start + 8], &latest[row * 8..row * 8 + 8]);
+            assert_eq!(&target[start + 8..start + 12], &[0x55; 4]);
+        }
+        drop(second);
+        writer.set_len(104 + 24).unwrap();
+        assert!(poll(&mut frame, 21).is_err());
+        assert!(Arc::ptr_eq(&frame.monitor.snapshot().unwrap(), &latest));
     }
     #[test]
     fn app_pixels_and_cropped_taps_share_hardcoded_physical_landscape_points() {

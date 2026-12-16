@@ -129,6 +129,7 @@ class Window(Gtk.ApplicationWindow):
         self.paths, self.lang, self.launcher = paths, lang, launcher
         self.env = dict(os.environ if env is None else env)
         self.artwork: dict[str, bytes | None] = {}
+        self.icon_versions: dict[str, float | None] = {}
         self.all_rows: list[AppRow] = []
         self.rows: dict[str, AppRow] = {}
         self.sort = self.state.sort
@@ -299,6 +300,13 @@ class Window(Gtk.ApplicationWindow):
             self.apps_monitor.connect("changed", self.on_apps_changed)
         except (OSError, GLib.Error):
             pass                                    # the list then follows this window's own jobs only
+        if self.collection is not None:
+            # Show the SD picker immediately, even on the first boot of a
+            # card where verifying and copying the store can take seconds.
+            self.jobs[aurora.PACKAGE] = _("Checking…")
+            self.open_collection()
+            self.background(lambda: diamond.ensure_aurora(self.paths, self.env), None,
+                            _("Cannot verify Aurora Store"), job=False, end=self.store_checked)
         self.refresh()
         # updates Aurora Store knows, as a notification: now and daily while the window is open (Spec 18 Phase 3)
         if app.lookup_action("aurora-updates") is None:
@@ -315,6 +323,15 @@ class Window(Gtk.ApplicationWindow):
             self.background(lambda: prepare_all(self.paths, self.env, lambda _t: None,
                                                 lambda w: GLib.idle_add(self.set_working, w)),
                             self.prepared, None)
+
+    def store_checked(self) -> None:
+        self.jobs.pop(aurora.PACKAGE, None)
+        if aurora.PACKAGE not in self.rows:
+            self.refresh()
+        elif self.showing_collection() and not self.collection.menu.get_visible():
+            self.show_collection()
+        elif not self.showing_collection():
+            self.update_busy()
 
     def check_updates(self) -> bool:
         """Read Aurora Store's list of updates (see aurora.pending_updates) and tell new ones; never installs."""
@@ -534,24 +551,36 @@ class Window(Gtk.ApplicationWindow):
     def refresh(self) -> None:
         self.generation += 1
         generation = self.generation
+        details = self.collection is None or self.sort == "size" or self.stack.get_visible_child_name() == "list"
 
-        def read():
-            rows = load_rows(self.paths)
-            artwork = {}
-            if self.collection is not None:
+        def loaded(rows):
+            if generation != self.generation:
+                return
+            self.show_rows(rows)
+            if self.collection is None:
+                return
+            missing = [r for r in rows if not r.icon and not r.offloaded and
+                       (r.package not in self.artwork or self.icon_versions.get(r.package) != r.installed)]
+            if not missing:
+                return
+
+            def artwork():
                 from .apkinfo import read_icon
-                for row in rows:
-                    if not row.icon and not row.offloaded:
-                        artwork[row.package] = read_icon(self.paths.apk(row.package),
-                                                        self.paths.installed_splits(row.package))
-            return rows, artwork
+                return {r.package: read_icon(self.paths.apk(r.package), self.paths.installed_splits(r.package))
+                        for r in missing if generation == self.generation}
 
-        def loaded(result):
-            if generation == self.generation:
-                rows, self.artwork = result
-                self.show_rows(rows)
+            def icons_ready(icons):
+                if generation != self.generation:
+                    return
+                self.artwork.update(icons)
+                self.icon_versions.update({r.package: r.installed for r in missing})
+                if self.showing_collection() and any(icons.values()):
+                    self.collection.update_icons(icons)
 
-        self.background(read, loaded, _("Cannot read the app list"), job=False)
+            self.background(artwork, icons_ready, None, job=False)
+
+        self.background(lambda: load_rows(self.paths, details=details), loaded,
+                        _("Cannot read the app list"), job=False)
 
     def on_apps_changed(self, _monitor, file: Gio.File, other: Gio.File | None, event: Gio.FileMonitorEvent) -> None:
         """An app's <pkg>.json is written last on install and removed on uninstall: reload the list once."""
@@ -571,6 +600,8 @@ class Window(Gtk.ApplicationWindow):
         self.all_rows = rows
         self.rows = {r.package: r for r in rows}
         self.update_add_menu()
+        if self.stack.get_visible_child_name() == "folders":
+            return
         if self.collection is not None and self.stack.get_visible_child_name() != "list":
             self.open_collection()
             return
@@ -581,7 +612,7 @@ class Window(Gtk.ApplicationWindow):
 
     def update_stack(self) -> None:
         """Installs and set-ups show their row also on the empty page; the first list load decides first."""
-        if self.stack.get_visible_child_name() != "loading" and not self.showing_collection():
+        if self.stack.get_visible_child_name() not in ("loading", "folders") and not self.showing_collection():
             self.stack.set_visible_child_name("list")
 
     def focus_welcome_add(self) -> bool:
@@ -663,6 +694,7 @@ class Window(Gtk.ApplicationWindow):
     def manage_apps(self) -> None:
         self.stack.set_visible_child_name("list")
         self.show_list()
+        self.refresh()
 
     def open_collection(self) -> None:
         self.stack.set_visible_child_name("collection")
@@ -680,7 +712,9 @@ class Window(Gtk.ApplicationWindow):
                               None if busy else lambda pkg=pkg: self.start(pkg, None),
                               icon=row.icon or self.artwork.get(pkg), platform="android"))
         if not tiles:
-            tiles.append(Tile(_("Get apps"), _("Aurora Store"), "store", self.get_apps, symbol="↓"))
+            checking = self.jobs.get(aurora.PACKAGE)
+            tiles.append(Tile(_("Aurora Store"), checking or _("Get apps"), "store",
+                              None if checking else self.get_apps, symbol="↓"))
         tiles.append(Tile(_("Add apps"), _("SD app library"), "inbox",
                           None if self.pending else self.choose_apk, symbol="+"))
         count = len(self.all_rows)
@@ -798,7 +832,7 @@ class Window(Gtk.ApplicationWindow):
         self.show_list()
 
     def on_key(self, _ctl, keyval: int, _code: int, state: Gdk.ModifierType) -> bool:
-        if self.showing_collection():
+        if self.showing_collection() or self.stack.get_visible_child_name() == "folders":
             return False
         if self.collection is not None and keyval == Gdk.KEY_Escape and self.page == "list":
             self.open_collection()
@@ -1149,40 +1183,25 @@ class Window(Gtk.ApplicationWindow):
                 self.alert(_("Cannot open the log folder"), f"{folder}: {e.message}")
         (launcher.open_containing_folder if marked else launcher.launch)(self, None, opened)
 
-    def show_sd_library(self, groups: list[tuple[list[Path], bytes | None]], expected_package: str | None) -> None:
-        if not groups:
-            self.alert(_("SD app library"), _("Add APK, APKS or XAPK files to android on your SD card."))
-            return
-        window = Gtk.Window(title=_("SD app library"), transient_for=self, modal=True,
-                            default_width=500, default_height=320)
-        from .diamond_tiles import Collection, Tile
-
-        library = Collection(_("SD card"), [(_("Cancel"), window.close)])
-        window.set_child(library)
-
-        def select(group):
-            window.close()
-            self.install(group, expected_package=expected_package)
-
-        tiles = []
-        for group, icon in groups:
-            title = group[0].stem.replace("_", " ")
-            if title.lower() == "base":
-                title = group[0].parent.name
-            kind = group[0].suffix.lstrip(".").upper()
-            tiles.append(Tile(title, _("Install {kind}").format(kind=kind), str(group[0]),
-                              lambda group=group: select(group), icon=icon, platform="android"))
-        library.show_tiles(tiles, _("SD app library"), _("Select a package you trust to install it."),
-                           order_path=self.paths.data_home / "inbox-tiles.json")
-        window.present()
-
     def choose_apk(self, expected_package: str | None = None, *, folder: Path | None = None) -> None:
-        if self.env.get(diamond.FLAG) == "1":
+        if self.collection is not None:
             from .diamond_icons import android_icon
+            from .diamond_tiles import Tile, browse
 
-            self.background(lambda: [(group, android_icon(group)) for group in diamond.catalog(self.env)],
-                            lambda groups: self.show_sd_library(groups, expected_package),
-                            _("Cannot read the SD app library"))
+            def entries(directory, files, watch, select):
+                for group in diamond.packages(files):
+                    for item in group:
+                        watch(item)
+                    first = group[0]
+                    title = directory.name if len(group) > 1 or first.stem.lower() == "base" else first.stem
+                    kind = first.suffix.lstrip(".").upper()
+                    yield Tile(title.replace("_", " "), _("Install {kind}").format(kind=kind), str(first),
+                               lambda group=group: select(group), icon=android_icon(group), platform="android")
+
+            browse(self.stack, (diamond.USB_APKS, diamond.SD_APKS), entries,
+                   lambda group: self.install(group, expected_package=expected_package),
+                   _("Copy APK, APKS or XAPK files into android/ on the SD card."),
+                   returned=self.show_list)
             return
         apks = Gtk.FileFilter(name=_("Android apps"))
         for suffix in ("apk", "apks", "xapk"):
@@ -1233,14 +1252,18 @@ class Window(Gtk.ApplicationWindow):
             if new and wants_microg(self.paths, info):      # asked once: when the app is new, not on updates
                 self.ask_setup_microg(_("This app uses Google services. Set up microG?"), _("Not now"))
         progress, end = self.begin(name, _("Restoring…") if expected_package else _("Installing…"))
-        self.background(lambda: installed(lambda: install_files(self.paths, files, self.lang, self.env, progress,
-                                                               warnings.append, expected_package=expected_package), warnings),
-                        done, _("Cannot restore {file}").format(file=name) if expected_package else
+        def install_selected():
+            if self.collection is not None:
+                diamond.check_selection(files, self.env)
+            return install_files(self.paths, files, self.lang, self.env, progress,
+                                 warnings.append, expected_package=expected_package)
+
+        self.background(lambda: installed(install_selected, warnings), done, _("Cannot restore {file}").format(file=name) if expected_package else
                         _("Cannot install {file}").format(file=name), end=end)
 
     def get_apps(self) -> None:
         """Aurora Store: started when it is installed, else set up (asked first) and then started."""
-        if self.paths.meta(aurora.PACKAGE).is_file():
+        if self.collection is not None or self.paths.meta(aurora.PACKAGE).is_file():
             self.start(aurora.PACKAGE, None)
         else:
             self.ask_setup_aurora()

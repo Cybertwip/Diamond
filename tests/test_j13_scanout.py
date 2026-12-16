@@ -34,6 +34,8 @@ static uint32_t pages[3][HEIGHT][WIDTH], images[SCISSOR][HEIGHT][WIDTH+8];
 static atomic_uint drawn;
 static unsigned shown, bound;
 static int overlap, lock_failure, pan_failure;
+static int app_mode, app_draw;
+static unsigned tex_width, tex_height, tex_rows[HEIGHT];
 
 // Mark the center, side and top of every target. Padded source rows
 // and alternating crops exercise the real row, pitch and offset handling.
@@ -56,11 +58,29 @@ void glViewport(GLint x, GLint y, GLsizei w, GLsizei h) {}
 void glEnable(GLenum t) {}
 void glDisable(GLenum t) {}
 void glClear(GLbitfield t) {}
-void glBufferData(GLenum t, ptrdiff_t n, const void *p, GLenum usage) {}
+void glBufferData(GLenum t, ptrdiff_t n, const void *p, GLenum usage) {
+    app_draw = ((const float *)p)[7] == 4.f;
+}
 void glUseProgram(GLuint program) {}
-void glDrawArrays(GLenum t, GLint start, GLsizei count) {}
+void glDrawArrays(GLenum t, GLint start, GLsizei count) {
+    if (app_draw) {
+        assert(tex_height);
+        dprintf(2,"sample %u %u %u\n",tex_rows[0],tex_rows[1],tex_rows[tex_height-1]);
+    }
+}
 void glTexImage2D(GLenum t, GLint i, GLint f, GLsizei w, GLsizei h, GLint b,
-                  GLenum fmt, GLenum type, const void *p) {}
+                  GLenum fmt, GLenum type, const void *p) {
+    assert(w>0 && w<=WIDTH && h>0 && h<=HEIGHT);
+    tex_width=w; tex_height=h;
+    for (int j=0;j<h;j++) tex_rows[j]=((const uint8_t *)p)[j*w*4];
+    dprintf(2,"allocate %d %d\n",w,h);
+}
+void glTexSubImage2D(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h,
+                     GLenum fmt, GLenum type, const void *p) {
+    assert(x==0 && y>=0 && w==tex_width && h>0 && y+h<=tex_height);
+    for (int j=0;j<h;j++) tex_rows[y+j]=((const uint8_t *)p)[j*w*4];
+    dprintf(2,"update %d %d\n",y,h);
+}
 
 static int lock(const struct gralloc_module *m, buffer_handle image, int use, int x, int y,
                 int w, int h, void **p) {
@@ -90,8 +110,8 @@ static int test_ioctl(int fd, unsigned op, void *arg) {
     // independently on both pages, including gralloc and GL fallbacks.
     unsigned phase = shown%20;
     ++shown;
-    if (phase < 2) top[page] = shown;
-    if (phase < 10 || phase == 18) side[page] = shown;
+    if (app_mode || phase < 2) top[page] = shown;
+    if (app_mode || phase < 10 || phase == 18) side[page] = shown;
     assert(pages[page][0][0] == top[page]);
     assert(pages[page][HEIGHT/2][0] == side[page]);
     assert(pages[page][HEIGHT/2][WIDTH/2] == shown);
@@ -100,6 +120,7 @@ static int test_ioctl(int fd, unsigned op, void *arg) {
 
 int main(int argc, char **argv) {
     const char *mode = argv[1];
+    app_mode = !strcmp(mode,"app");
     overlap = !strcmp(mode,"overlap");
     lock_failure = !strcmp(mode,"lock-failure");
     pan_failure = !strcmp(mode,"pan-failure");
@@ -146,6 +167,43 @@ class J13Scanout(unittest.TestCase):
     @staticmethod
     def packet(flags=0):
         return struct.pack("<I120x", flags | 3)
+
+    @staticmethod
+    def application(a, b, payload=b"", partial=False):
+        vertex = struct.pack("<10f", 0, 0, 0, 1, 1, 1, 1, 4, 0, 1)
+        header = 0x90000003 if partial else 0x80000003
+        return struct.pack("<I", header) + vertex * 3 + struct.pack("<II", a, b) + payload
+
+    def test_app_reuses_storage_and_updates_only_the_requested_rows(self):
+        frame = self.application
+        packets = [frame(2, 3, bytes([11])*8 + bytes([22])*8 + bytes([33])*8),
+                   frame(1, 1, bytes([77])*8, True), frame(0, 0, partial=True),
+                   frame(2, 3, bytes([99])*24), self.packet(),
+                   frame(2, 3, bytes([66])*24), frame(1, 2, bytes([44])*4 + bytes([55])*4)]
+        result = subprocess.run([self.worker, "app"], input=b"".join(packets) + bytes(4),
+                                capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, bytes([1]) * len(packets))
+        log = [line for line in result.stderr.decode().splitlines() if not line.startswith("SGX ")]
+        self.assertEqual(log, ["allocate 2 3", "sample 11 22 33", "update 1 1", "sample 11 77 33",
+                               "sample 11 77 33", "update 0 3", "sample 99 99 99",
+                               "update 0 3", "sample 66 66 66", "allocate 1 2", "sample 44 55 55"])
+
+    def test_invalid_or_stale_app_updates_are_rejected(self):
+        full = self.application(2, 3, bytes(24))
+        keep = self.application(0, 0, partial=True)
+        for label, data in [
+            ("missing", keep), ("expired", full + self.packet() + keep),
+            ("overrun", full + self.application(2, 2, bytes(16), True)),
+            ("empty offset", full + self.application(1, 0, partial=True)),
+            ("truncated", full + self.application(0, 2, bytes(15), True)),
+            ("excess width", self.application(1025, 1, bytes(4100))),
+            ("flag alone", self.packet(1 << 28)),
+            ("stale sample", full + struct.pack("<I", 3) + full[4:124]),
+        ]:
+            with self.subTest(label=label):
+                result = subprocess.run([self.worker, "app"], input=data, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_alternating_pages_and_fallbacks(self):
         packets = [self.packet(flag) for flag in

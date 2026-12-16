@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import blake2s
 from pathlib import Path
+import threading
 from typing import Callable
 
 import gi
@@ -14,6 +15,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
 
 from . import diamond_layout
+from .diamond_library import Watch, read_folder
 from .i18n import _
 
 
@@ -240,6 +242,15 @@ class Collection(Gtk.Box):
     def message(self, text):
         self.notice.set_text(text)
         self.notice.set_visible(bool(text))
+
+    def update_icons(self, artwork):
+        # Icons that need APK parsing arrive after the initial list. Do not
+        # replace buttons while the user has a tile focused or held.
+        for key, data in artwork.items():
+            if data and key in self.tiles:
+                image = self.tiles[key][1].get_child().get_first_child()
+                if isinstance(image, Gtk.Image) and (texture := _texture(data)):
+                    image.set_from_paintable(texture)
 
     def show_tiles(self, tiles: list[Tile], summary: str, message="", *, order_path: Path | None = None):
         self._dismiss()
@@ -471,3 +482,140 @@ class Collection(Gtk.Box):
             # Reserve unused columns so a short collection does not stretch.
             self.grid.attach(Gtk.Box(), x, 0, columns - x, 1)
         return GLib.SOURCE_REMOVE
+
+
+class Discovery:
+    """Watch active collections without revalidating packages on every tick."""
+
+    def __init__(self, panel, read, show):
+        self.panel, self.read, self.show = panel, read, show
+        self.generation = 0
+        self.watch = None
+        self.checking = False
+        self.timer = GLib.timeout_add_seconds(4, self._poll)
+
+    def stop(self):
+        self.generation += 1
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = None
+
+    def refresh(self, notice=""):
+        self.generation += 1
+        self.watch = None
+        if not self.panel.keys:
+            self.panel.message(_("Reading SD card…"))
+        threading.Thread(target=self._scan, args=(self.generation, notice), daemon=True).start()
+
+    def _scan(self, generation, notice):
+        watch = Watch()
+        try:
+            result = self.read(watch)
+        except (RuntimeError, OSError, ValueError) as error:
+            result, notice = None, str(error)
+        GLib.idle_add(self._loaded, generation, result, notice, watch)
+
+    def _loaded(self, generation, result, notice, watch):
+        if generation == self.generation:
+            self.watch = watch
+            self.show(result, notice)
+        return GLib.SOURCE_REMOVE
+
+    def _idle(self):
+        return (self.panel.get_mapped() and self.panel.is_sensitive() and
+                self.panel.draft is None and self.panel.held is None and not self.panel.menu.get_visible())
+
+    def _poll(self):
+        if self.watch and not self.checking and self._idle():
+            self.checking = True
+            threading.Thread(target=self._check, args=(self.watch,), daemon=True).start()
+        return GLib.SOURCE_CONTINUE
+
+    def _check(self, watch):
+        GLib.idle_add(self._checked, watch, watch.changed())
+
+    def _checked(self, watch, changed):
+        self.checking = False
+        if changed and self.timer and watch is self.watch and self._idle():
+            self.refresh()
+        return GLib.SOURCE_REMOVE
+
+
+def browse(stack, roots, entries, choose, hint, returned=None):
+    """An in-window folder picker, also usable on displays with a single X11 surface."""
+    previous = stack.get_visible_child()
+    page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    header = Gtk.Box(spacing=12, margin_start=16, margin_top=8, margin_end=16)
+    back = Gtk.Button(label=_("‹  Back"), height_request=41, width_request=106)
+    path = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.START, hexpand=True)
+    header.append(back)
+    header.append(path)
+    page.append(header)
+    current = None
+    history = []
+
+    def close():
+        discovery.stop()
+        stack.set_visible_child(previous)
+        stack.remove(page)
+        if returned:
+            returned()
+
+    def up(*_args):
+        nonlocal current
+        if history:
+            current = history.pop()
+            refresh()
+        else:
+            close()
+
+    def enter(folder):
+        nonlocal current
+        history.append(current)
+        current = folder
+        refresh()
+
+    def select(item):
+        close()
+        choose(item)
+
+    def read(watch):
+        folder, dirs, files = read_folder(roots, current, watch)
+        tiles = [Tile(d.name if folder else f"{d.parent.name}/{d.name}", _("Folder"), str(d),
+                      lambda d=d: enter(d), symbol="▸") for d in dirs]
+        if folder:
+            tiles.extend(entries(folder, files, watch, select))
+        return folder, tiles
+
+    def display(result, notice):
+        nonlocal current
+        current, tiles = result or (current, [])
+        root = next((root for root in roots if current and current.is_relative_to(root)), None)
+        label = f"{root.parent.name}/{current.relative_to(root.parent)}/" if root else _("SD card")
+        path.set_text(label)
+        panel.show_tiles(tiles, label, notice or ("" if tiles else hint))
+        if tiles:
+            panel.buttons[0][0].grab_focus()
+
+    def refresh():
+        panel.show_tiles([], "")
+        discovery.refresh()
+
+    def key(_controller, keyval, *_args):
+        if keyval in (Gdk.KEY_Escape, Gdk.KEY_BackSpace) and not panel.menu.get_visible():
+            up()
+            return True
+        return False
+
+    panel = Collection(_("Add apps"), [(_("Back"), up), (_("Close"), close)])
+    page.append(panel)
+    keys = Gtk.EventControllerKey()
+    keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    keys.connect("key-pressed", key)
+    page.add_controller(keys)
+    back.connect("clicked", up)
+    discovery = Discovery(panel, read, display)
+    page.connect("unrealize", lambda _: discovery.stop())
+    stack.add_named(page, "folders")
+    stack.set_visible_child(page)
+    refresh()

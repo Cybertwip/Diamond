@@ -176,6 +176,24 @@ def test_missing_dex2oat_is_a_dexopt_error(art, tmp_path):
         dexopt.compile_app(art.paths, art.env, loc, "verify")
 
 
+def test_diamond_limits_only_background_compiler(art, tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 1}, raising=False)
+    calls = []
+
+    def record(cmd, _env, idle, _paused):
+        calls.append((cmd[-1], idle))
+        Path(next(a.split("=", 1)[1] for a in cmd if a.startswith("--oat-file="))).touch()
+        return types.SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(dexopt, "_run", record)
+    loc = str(make_apk(tmp_path / "demo.apk", manifest=axml_manifest()))
+    env = dict(art.env, DIAMOND_APK_ENVIRONMENT="1")
+    dexopt.compile_app(art.paths, env, loc, dexopt.QUICK)
+    dexopt.compile_app(art.paths, env, loc, dexopt.FULL, idle=True)
+    dexopt.compile_app(art.paths, art.env, loc, dexopt.FULL, idle=True)
+    assert calls == [("-j2", False), ("-j1", True), ("-j2", True)]
+
+
 def test_background_compile_runs_idle(art, tmp_path):
     loc = str(make_apk(tmp_path / "demo.apk", manifest=axml_manifest()))
     dexopt.compile_app(art.paths, art.env, loc, "speed", idle=True)

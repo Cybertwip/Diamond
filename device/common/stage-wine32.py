@@ -233,7 +233,8 @@ def verify_guest(staged, *, wow64=False):
         for name in ("usr/lib/wine/wine", "usr/lib/wine/wineserver32",
                      "usr/lib/i386-linux-gnu/wine/i386-unix/ntdll.so"):
             elf(staged / name, 3)
-        for module in ("kernel32.dll", "msiexec.exe", "msi.dll"):
+        for module in ("ntdll.dll", "kernel32.dll", "kernelbase.dll", "wineboot.exe", "user32.dll",
+                       "zlib1.dll", "cmd.exe", "msiexec.exe", "msi.dll"):
             check_pe(staged / "usr/lib/i386-linux-gnu/wine/i386-windows" / module, 0x14c)
     for path in objects:
         needed = re.findall(r"\(NEEDED\).*?\[([^\]]+)\]",call(["readelf","-dW",str(path)],capture=True))
@@ -241,6 +242,33 @@ def verify_guest(staged, *, wow64=False):
         if missing:
             raise ValueError(f"Unresolved Wine dependencies in {path.relative_to(staged)}: {', '.join(sorted(missing))}")
     return len(objects)
+
+
+def install_zlib(raw, directory, machine):
+    """Debian installs MinGW zlib outside Wine. Staging never runs package scripts."""
+    target = directory / "zlib1.dll"
+    dll = raw / "usr" / f"{machine}-w64-mingw32/lib/zlib1.dll"
+    if target.is_symlink():
+        raise ValueError(f"Unexpected Wine zlib link: {target}")
+    if target.is_file():
+        return 0, 0
+    if dll.is_symlink() or not dll.is_file() or not dll.resolve().is_relative_to(raw.resolve()):
+        raise ValueError(f"Missing Debian {machine} zlib1.dll")
+    check_pe(dll, {"i686": 0x14c, "x86_64": 0x8664}[machine])
+    shutil.copyfile(dll, target)
+    return 1, target.stat().st_size
+
+
+def install_box86_server(staged):
+    # Wine also looks up the sibling "wineserver" during prefix setup. The
+    # Debian shell wrapper execs an x86 ELF on the ARM kernel, outside Box86.
+    server = staged / "usr/lib/wine/wineserver"
+    if server.is_symlink() or not server.is_file():
+        raise ValueError("Expected Debian's wineserver wrapper")
+    old_size = server.stat().st_size
+    server.write_text('#!/bin/sh\nexec /usr/bin/box86 /usr/lib/wine/wineserver32 -p0 "$@"\n')
+    server.chmod(0o755)
+    return server.stat().st_size - old_size
 
 
 def create_squashfs(staged, work, jobs):
@@ -286,17 +314,10 @@ def stage_wow64(destination, work, jobs):
         pe32 = "usr/lib/i386-linux-gnu/wine/i386-windows"
         count32, size32 = copy_guest(temp / "i386", temp / "pe", (pe32,))
         (temp / "pe" / pe32).rename(guest / WOW64_ROOT / "i386-windows")
-        # Debian installs these outside the Wine trees. No package scripts
-        # run during staging, so supply the DLL for each PE width explicitly.
         for machine, directory in (("i686", "i386-windows"), ("x86_64", "x86_64-windows")):
-            dll = temp / "amd64/usr" / f"{machine}-w64-mingw32/lib/zlib1.dll"
-            target = guest / WOW64_ROOT / directory / "zlib1.dll"
-            if not target.exists():
-                if dll.is_symlink() or not dll.is_file():
-                    raise ValueError(f"Missing Debian {machine} zlib1.dll")
-                shutil.copyfile(dll, target)
-                size += dll.stat().st_size
-                count += 1
+            files, added = install_zlib(temp / "amd64", guest / WOW64_ROOT / directory, machine)
+            count += files
+            size += added
         checked = verify_guest(guest, wow64=True)
         packed = create_squashfs(guest, temp, jobs)
         for name in WOW64_TREES:
@@ -336,7 +357,11 @@ def stage(destination, work, *, squashfs=False, jobs=None):
         for path,_ in resolved:
             call(["dpkg-deb","--extract",str(path),str(raw)])
         count,size = copy_guest(raw,staged)
+        files, added = install_zlib(raw, staged / "usr/lib/i386-linux-gnu/wine/i386-windows", "i686")
+        count += files
+        size += added
         elf_count=verify_guest(staged)
+        size += install_box86_server(staged)
         packed = create_squashfs(staged, Path(temp), jobs) if squashfs else None
         license_root=staged/LICENSES
         license_root.mkdir(parents=True)

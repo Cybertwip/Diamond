@@ -9,7 +9,6 @@ import shlex
 import stat
 import subprocess
 import sys
-import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"))
 from apk_starter.diamond_mount import private_mount
@@ -137,14 +136,16 @@ class Entry:
         return str(self.program)
 
 
-def catalog():
+def catalog(watch=lambda p: None):
     seen = set()
     for root, source in sources():
+        watch(root)
         if root.is_symlink() or not root.is_dir():
             continue
         budget = 10000
         for directory, dirs, names in os.walk(root, followlinks=False):
             directory = Path(directory)
+            watch(directory)
             budget -= 1 + len(names) + len(dirs)
             if budget < 0:
                 break
@@ -174,6 +175,7 @@ def catalog():
                 if not path or path in seen or not engine(path):
                     continue
                 seen.add(path)
+                watch(path)
                 name, icon = metadata.get(path, ("", ""))
                 if not name:
                     name = directory.name if directory != root and path.stem.lower() in (
@@ -203,40 +205,37 @@ def main():
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, GLib, Gtk
-    from apk_starter.diamond_tiles import Collection, Tile
+    from apk_starter.diamond_tiles import Collection, Discovery, Tile, browse
 
     app = Gtk.Application(application_id="org.diamond.Virtua", flags=Gio.ApplicationFlags.NON_UNIQUE)
     result = 0
 
     def activate(application):
         window = Gtk.ApplicationWindow(application=application, title="Virtua", default_width=760, default_height=480)
-        generation = 0
         child = None
 
-        def refresh():
-            nonlocal generation
-            generation += 1
-            panel.show_tiles([], "", "Reading SD card…")
-            threading.Thread(target=scan, args=(generation,), daemon=True).start()
+        def scan(watch):
+            return sorted(catalog(watch), key=lambda e: e.label.casefold())
 
-        def scan(sequence):
-            try:
-                entries = sorted(catalog(), key=lambda e: e.label.casefold())
-                GLib.idle_add(display, sequence, entries, "")
-            except (RuntimeError, OSError) as error:
-                GLib.idle_add(display, sequence, [], str(error))
+        def packages(folder, files, watch, select):
+            # Reuse entry-point and desktop metadata rules. In particular,
+            # never promote an installed package's helper binary to an app.
+            for item in scan(watch):
+                if item.program.parent == folder:
+                    yield Tile(item.label, item.source, item.key, lambda path=item.program: select(path),
+                               icon=item.icon, blank=True)
 
         def add():
-            panel.message("Copy Linux apps and their files to virtua/ on the public SD volume. Return to Standard mode and reopen Virtua.")
+            browse(stack, tuple(base / "virtua" for base in BASES), packages, launch,
+                   "Copy Linux apps with their companion files to virtua/ on the SD card.")
 
         def library():
             nonlocal result
             result = LIBRARY_EXIT
             window.close()
 
-        def display(sequence, entries, notice):
-            if sequence != generation:
-                return False
+        def display(entries, notice):
+            entries = entries or []
             tiles = [Tile(item.label, item.source, item.key, lambda path=item.program: launch(path),
                           icon=item.icon, blank=True) for item in entries]
             tiles += [Tile("Game library", "Games and NeoGeo", "library", library, symbol="▦"),
@@ -268,16 +267,19 @@ def main():
             GLib.timeout_add(250, finished)
 
         def closing(*_):
-            nonlocal generation
-            generation += 1
+            discovery.stop()
             if child is not None and child.poll() is None:
                 child.terminate()
             return False
 
-        panel = Collection("Virtua", [("Refresh", refresh), ("Close", window.close)])
-        window.set_child(panel)
+        stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
+        panel = Collection("Virtua", [("Refresh", lambda: discovery.refresh()), ("Close", window.close)])
+        stack.add_named(panel, "collection")
+        window.set_child(stack)
         window.connect("close-request", closing)
-        refresh()
+        discovery = Discovery(panel, scan, display)
+        display([], "Reading SD card…")
+        discovery.refresh()
         window.present()
 
     app.connect("activate", activate)

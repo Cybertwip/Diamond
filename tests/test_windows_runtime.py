@@ -239,9 +239,20 @@ class WineStager(unittest.TestCase):
                     directory = Path(command[-1]) / name
                     directory.mkdir(parents=True)
                     (directory / "fixture").write_bytes(b"guest")
+                raw = Path(command[-1])
+                (raw / "usr/lib/wine/wineserver").write_text("exec wineserver32")
+                (raw / "usr/lib/i386-linux-gnu/wine/i386-windows").mkdir(parents=True)
+                dll = raw / "usr/i686-w64-mingw32/lib/zlib1.dll"
+                dll.parent.mkdir(parents=True)
+                dll.write_bytes(pe32())
             else:
                 self.assertEqual(command[0], "mksquashfs")
                 self.assertEqual(command[command.index("-processors") + 1], "12")
+                guest = Path(command[1])
+                self.assertEqual((guest / "usr/lib/i386-linux-gnu/wine/i386-windows/zlib1.dll").read_bytes(), pe32())
+                server = guest / "usr/lib/wine/wineserver"
+                self.assertIn('exec /usr/bin/box86 /usr/lib/wine/wineserver32 -p0 "$@"', server.read_text())
+                self.assertTrue(server.stat().st_mode & 0o111)
                 Path(command[2]).write_bytes(b"packed")
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(wine.shutil, "which", return_value="mksquashfs"), \
@@ -260,6 +271,18 @@ class WineStager(unittest.TestCase):
                 for tree in wine.TREES:
                     self.assertEqual(list((destination / tree).iterdir()), [])
             self.assertEqual(calls, ["dpkg-deb", "mksquashfs"])
+
+    def test_box86_requires_the_i386_zlib_module(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dll = root / "usr/i686-w64-mingw32/lib/zlib1.dll"
+            dll.parent.mkdir(parents=True)
+            dll.write_bytes(pe64())
+            with self.assertRaisesRegex(ValueError, "Wrong Wine PE"):
+                wine.install_zlib(root, root, "i686")
+            dll.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing Debian"):
+                wine.install_zlib(root, root, "i686")
 
     def test_closure_copy_never_link_aliases_into_native_libraries(self):
         with tempfile.TemporaryDirectory(prefix="diamond-wine-copy-") as tmp:

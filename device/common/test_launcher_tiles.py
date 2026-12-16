@@ -36,6 +36,27 @@ class TileLayout(unittest.TestCase):
         self.assertEqual(compact("acdegh", order), list("acdegh"))
         self.assertEqual(compact("abcgh", ["g", "a", "a", "x"]), list("gabch"))
 
+    def test_browser_shows_only_the_current_directory_and_allowed_roots(self):
+        from apk_starter.diamond_library import Watch, read_folder
+        sd, usb = [self.home / root / "windows" for root in ("SD", "DIAMOND")]
+        watch = Watch()
+        self.assertEqual(read_folder((sd, usb), None, watch), (None, [], []))
+        sub = sd / "Games" / "Puzzle"
+        sub.mkdir(parents=True)
+        package = sub / "Puzzle.exe"
+        package.touch()
+        (sd / ".private").mkdir()
+        (sd / "Alias").symlink_to(sub)
+        (sd / "bad:name").mkdir()
+        self.assertTrue(watch.changed())
+        self.assertEqual(read_folder((sd, usb), None, Watch()), (sd, [sd / "Games"], []))
+        self.assertEqual(read_folder((sd, usb), sub, Watch()), (sub, [], [package]))
+        usb.mkdir(parents=True)
+        self.assertEqual(read_folder((sd, usb), None, Watch()), (None, [sd, usb], []))
+        for path in (sd / ".private", sd / "Alias", sd / "../windows", self.home, self.home / "SD"):
+            with self.assertRaises(OSError):
+                read_folder((sd, usb), path, Watch())
+
     def test_bundle_icon_is_read_without_unpacking(self):
         from apk_starter.diamond_icons import android_icon
         from apkgen import Res, arsc_table, axml_manifest, make_apk, png_bytes
@@ -121,7 +142,7 @@ class LauncherTiles(unittest.TestCase):
 
     def test_android_launch_manage_and_add_from_empty(self):
         from apk_starter import diamond, gui
-        from apk_starter.diamond_tiles import Collection, Gdk
+        from apk_starter.diamond_tiles import Gdk
         from apk_starter.gui_model import AppRow
         from apk_starter.paths import Paths
 
@@ -133,6 +154,7 @@ class LauncherTiles(unittest.TestCase):
         rows = [AppRow("org.example." + name.lower(), name, "1", 1, None, None, None, None, True)
                 for name in ("Atlas", "Books", "Camera", "Date", "Editor", "Forecast")]
         self.enterContext(patch.object(gui, "load_rows", return_value=rows))
+        self.enterContext(patch.object(diamond, "ensure_aurora"))
         window = gui.Window(app, paths, None, [], env={diamond.FLAG: "1"})
         self.addCleanup(window.close)
         window.set_default_size(640, 480)
@@ -185,17 +207,25 @@ class LauncherTiles(unittest.TestCase):
 
         window.show_rows([])
         self.assertEqual(len(panel.buttons), 2)
-        parts = [self.home / "base.apk", self.home / "config.apk"]
-
-        def pickers():
-            return [w for w in Gtk.Window.get_toplevels()
-                    if w.get_transient_for() == window and isinstance(w.get_child(), Collection)]
-
-        with patch.object(diamond, "catalog", return_value=[parts]), patch.object(window, "install") as install:
+        inbox = self.home / "android"
+        app_dir = inbox / "Reader"
+        app_dir.mkdir(parents=True)
+        parts = [app_dir / "base.apk", app_dir / "config.apk"]
+        for part in parts:
+            part.touch()
+        with patch.multiple(diamond, USB_APKS=inbox, SD_APKS=self.home / "absent",
+                            packages=lambda files: [files] if files else []), patch.object(window, "install") as install:
             panel.buttons[-1][0].emit("clicked")
-            self.until(pickers)
+            self.assertEqual(window.stack.get_visible_child_name(), "folders")
+            folders = window.stack.get_visible_child().get_last_child()
+            self.until(lambda: folders.keys == [str(app_dir)])
+            folders.buttons[0][0].emit("clicked")
+            self.until(lambda: folders.keys == [str(parts[0])])
             install.assert_not_called()
-            pickers()[0].get_child().buttons[0][0].emit("clicked")
+            window.show_rows(rows)
+            self.assertEqual(window.stack.get_visible_child_name(), "folders")
+            folders.buttons[0][0].emit("clicked")
+            self.assertTrue(window.showing_collection())
             install.assert_called_once_with(parts, expected_package=None)
 
     def test_windows_launch_confirm_install_and_empty_refresh(self):
@@ -204,7 +234,7 @@ class LauncherTiles(unittest.TestCase):
         spec.loader.exec_module(launcher)
         apps = [(self.home / "Atlas.exe", "Atlas   ·   Portable"),
                 (self.home / "Editor.msi", "Editor   ·   Installer")]
-        child = Mock(returncode=0)
+        child = Mock(returncode=0, stderr=None)
         child.poll.return_value = 0
         start = Mock(return_value=child)
 
@@ -214,7 +244,8 @@ class LauncherTiles(unittest.TestCase):
             window = app.get_active_window()
             self.addCleanup(window.close)
             window.set_default_size(1024, 600)
-            panel = window.get_child()
+            stack = window.get_child()
+            panel = stack.get_visible_child()
             self.until(lambda: panel.width >= 900 and len(panel.buttons) == 3)
             self.assertEqual([b.get_label() for b in panel.commands], ["Refresh", "Close"])
             panel._open_menu(panel.keys[1])
@@ -240,15 +271,33 @@ class LauncherTiles(unittest.TestCase):
             self.until(lambda: window.get_visible() and panel.commands[0].get_sensitive())
             apps.clear()
             panel.commands[0].emit("clicked")
-            self.until(lambda: len(panel.buttons) == 2)
+            self.until(lambda: panel.keys == ["inbox"])
+            root = self.home / "windows"
+            nested = root / "More"
+            nested.mkdir(parents=True)
+            setup = nested / "Game.exe"
+            setup.touch()
             panel.buttons[0][0].emit("clicked")
-            self.assertIn("windows/", panel.notice.get_text())
+            page = stack.get_visible_child()
+            folders = page.get_last_child()
+            self.until(lambda: folders.keys == [str(nested)])
+            folders.buttons[0][0].emit("clicked")
+            self.until(lambda: folders.keys == [str(setup)])
+            page.get_first_child().get_first_child().emit("clicked")
+            self.until(lambda: folders.keys == [str(nested)])
             self.assertEqual(start.call_count, 2)
+            folders.buttons[0][0].emit("clicked")
+            self.until(lambda: folders.keys == [str(setup)])
+            folders.buttons[0][0].emit("clicked")
+            start.assert_called_with(setup, {})
+            self.until(window.get_visible)
+            self.assertEqual(stack.get_visible_child(), panel)
             return 0
 
         with patch.multiple(launcher, WINDOWS_CARD=self.home, WINDOWS_LAUNCHER=sys.executable,
                             configure=Mock(return_value={}), check_mount=Mock(), private_dir=Mock(),
-                            windows_catalog=lambda: apps, start_program=start), \
+                            WINDOWS_FOLDERS=(self.home / "windows",),
+                            windows_catalog=lambda watch: apps, start_program=start), \
                 patch.object(Gtk.Application, "run", exercise):
             self.assertEqual(launcher.main(), 0)
 

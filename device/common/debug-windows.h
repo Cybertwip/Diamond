@@ -210,6 +210,12 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
     }
     argv[i+3]=NULL;
     const char *const clear[]={
+#ifndef DIAMOND_BOX64
+        /* The Wine 10 i386 prefix bootstrap frees the TMPDIR environment
+         * pointer under Box86. Its default /tmp is private to this session.
+         * Keep the persistent prefix and HOME on the card. */
+        "TMPDIR",
+#endif
         "LD_PRELOAD","LD_AUDIT","LD_LIBRARY_PATH","BOX86_BASH","BOX86_LD_PRELOAD",
         "BOX64_BASH","BOX64_LD_PRELOAD",
         "WINELOADERNOEXEC","WINEWRAPPER","WINEPATH","XDG_CONFIG_HOME","XDG_CACHE_HOME","XDG_DATA_HOME"
@@ -226,6 +232,10 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
         {"BOX64_LD_LIBRARY_PATH","/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu"},
 #else
         { "BOX86_NORCFILES","1" },
+        /* There is no i386 wine-preloader on the ARM kernel. Wine recreates
+         * its reservation string when spawning wineboot and other children.
+         * Clear it on each Box86 start, before ntdll tries to parse it. */
+        {"BOX86_ENV","WINEPRELOADRESERVE="},
         {"BOX86_PATH","/usr/lib/wine"},{ "BOX86_LD_LIBRARY_PATH","/usr/lib/i386-linux-gnu:/lib/i386-linux-gnu" },
 #endif
     };

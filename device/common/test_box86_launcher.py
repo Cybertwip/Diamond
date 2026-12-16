@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 import importlib.util
+import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -164,6 +166,57 @@ class Box86Environment(unittest.TestCase):
             (root / "program").write_bytes(b"\x7fELF" + bytes(48))
             self.assertEqual(launcher.catalog(root), [])
             checker.assert_not_called()
+
+    def test_auto_discovery_tracks_nested_and_new_folders_without_rechecking_each_tick(self):
+        from apk_starter.diamond_library import Watch
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.subprocess, "run") as checker:
+            root = Path(tmp).resolve()
+            windows = root / "windows"
+            nested = windows / "Tools" / "Reader"
+            nested.mkdir(parents=True)
+            card = root / "card"
+            card.mkdir()
+            with patch.multiple(launcher, WINDOWS_FOLDERS=(windows,), WINDOWS_CARD=card):
+                watch = Watch()
+                self.assertEqual(list(launcher.windows_catalog(watch)), [])
+                self.assertFalse(watch.changed())
+                (nested / "Launch.exe").touch()
+                self.assertTrue(watch.changed())
+                checker.return_value.returncode = 0
+                watch = Watch()
+                self.assertEqual(list(launcher.windows_catalog(watch))[0][0], nested / "Launch.exe")
+                self.assertFalse(watch.changed())
+                checker.assert_called_once()
+                (nested / "Launch.exe").write_bytes(b"MZ")
+                self.assertTrue(watch.changed())
+                watch = Watch()
+                list(launcher.windows_catalog(watch))
+                (card / ("sd-" + "e" * 32)).mkdir()
+                self.assertTrue(watch.changed())
+
+    def test_diagnostics_are_bounded_and_explain_only_known_errors(self):
+        for line, text in ((b"WINE: c0000135", "library"), (b"SIGSEGV", "crashed"),
+                           (b"No space left on device", "full"), (b"Permission denied", "access"),
+                           (b"Bad EXE format", "Incompatible"), (b"unknown", "status 1")):
+            message = launcher.windows_failure(1, b"guest output " + line)
+            self.assertIn(text, message)
+            self.assertNotIn("guest output", message)
+        self.assertIn("crashed", launcher.windows_failure(-11, b""))
+        self.assertIn("Installer", launcher.windows_failure(1, b"", True))
+        read, write = os.pipe()
+        with os.fdopen(write, "wb", buffering=0) as writer, os.fdopen(read, "rb") as reader:
+            diagnostics = launcher.Diagnostics(reader)
+            writer.write(b"x" * 49000 + b"WINE SIGSEGV")
+            limit = time.monotonic() + 3
+            while not diagnostics.tail.endswith(b"SIGSEGV") and time.monotonic() < limit:
+                time.sleep(.01)
+            self.assertTrue(diagnostics.tail.endswith(b"SIGSEGV"))
+            self.assertLessEqual(len(diagnostics.tail), 16384)
+            # A helper still holds its descriptor. Do not wait for it to exit.
+            diagnostics.finished.set()
+            while not reader.closed and time.monotonic() < limit:
+                time.sleep(.01)
+            self.assertTrue(reader.closed)
 
 
 if __name__ == "__main__":

@@ -144,10 +144,15 @@ mod gpu_retirement_tests {
 #[path = "../../../../common/diamond-ui/pvr.rs"]
 mod pvr;
 
+// Version 14 permits a row range to update the previous application texture.
+const PVR_PROTOCOL: u8 = 14;
+
 #[derive(Default, Debug, PartialEq, Eq)]
 struct GpuPacket {
     vertices: Vec<u8>,
     surface: Vec<u8>,
+    #[cfg(feature = "joinet-j13")]
+    app_pixels: Option<std::sync::Arc<Vec<u8>>>,
 }
 impl GpuPacket {
     fn header(&self)->u32 {
@@ -173,6 +178,8 @@ struct Gpu {
     vertices: Vec<u8>,
     #[cfg(feature = "touch-dashboard")]
     app_texture: Vec<u8>,
+    #[cfg(feature = "joinet-j13")]
+    app_pixels: Option<std::sync::Arc<Vec<u8>>>,
 }
 impl Gpu {
     fn open(width: usize, height: usize) -> io::Result<Self> {
@@ -199,7 +206,7 @@ impl Gpu {
             command.arg(rotation.to_string()).stderr(log)
                 .env("LD_LIBRARY_PATH","/system/vendor/lib/egl:/system/vendor/lib:/system/lib")
                 .env_remove("LD_PRELOAD");
-            return Self::spawn(command,13);
+            return Self::spawn(command,PVR_PROTOCOL);
         }
         let root="/opt/diamond/runtime";
         if !Path::new("/run/diamond-gpu-firmware-ready").is_file() {
@@ -235,7 +242,7 @@ impl Gpu {
         }).and_then(|_| channel.write_all(&home_scene::artwork::atlas()))
           .and_then(|_| {
             #[cfg(feature = "joinet-j13")]
-            if protocol == 13 { return channel.write_all(&pvr::resting_poses()?); }
+            if protocol == PVR_PROTOCOL { return channel.write_all(&pvr::resting_poses()?); }
             Ok(())
           })
           .and_then(|_| channel.read_exact(&mut status)).and_then(|_| {
@@ -259,11 +266,11 @@ impl Gpu {
             }
             return Err(error);
         }
-        let (frames, incoming) = mpsc::sync_channel::<GpuPacket>(if protocol==13 { 2 } else { 1 });
+        let (frames, incoming) = mpsc::sync_channel::<GpuPacket>(if protocol==PVR_PROTOCOL { 2 } else { 1 });
         let (done, results) = mpsc::sync_channel(1);
         thread::spawn(move || {
             #[cfg(feature = "joinet-j13")]
-            if protocol == 13 {
+            if protocol == PVR_PROTOCOL {
                 return pvr::run(channel, incoming, done);
             }
             while let Ok(packet) = incoming.recv() {
@@ -284,6 +291,7 @@ impl Gpu {
             }
         });
         Ok(Self { child: Some(child), frames, results, in_flight: false, vertices: Vec::new(),
+            #[cfg(feature = "joinet-j13")] app_pixels: None,
             #[cfg(feature = "touch-dashboard")] pending_touch: None,
             #[cfg(feature = "touch-dashboard")] app_texture: Vec::new() })
     }
@@ -292,17 +300,30 @@ impl Gpu {
     #[cfg(feature = "touch-dashboard")]
     fn begin_touch_frame(&mut self) {
         self.vertices.clear(); self.app_texture.clear();
+        #[cfg(feature = "joinet-j13")]
+        self.app_pixels.take();
     }
     #[cfg(feature = "touch-dashboard")]
     fn app_surface(&mut self, pixels: &[u8], width: usize, height: usize, top: usize) -> io::Result<()> {
+        self.app_layer(pixels.len(),width,height,top)?;
+        self.app_texture.extend_from_slice(pixels);
+        Ok(())
+    }
+    #[cfg(feature = "joinet-j13")]
+    fn app_snapshot(&mut self, pixels: std::sync::Arc<Vec<u8>>, width: usize, height: usize, top: usize) -> io::Result<()> {
+        self.app_layer(pixels.len(),width,height,top)?;
+        self.app_pixels=Some(pixels);
+        Ok(())
+    }
+    #[cfg(feature = "touch-dashboard")]
+    fn app_layer(&mut self, bytes: usize, width: usize, height: usize, top: usize) -> io::Result<()> {
         let rows=height.checked_sub(top).ok_or(io::ErrorKind::InvalidData)?;
         let size=width.checked_mul(rows).and_then(|v|v.checked_mul(4)).ok_or(io::ErrorKind::InvalidData)?;
-        if width==0 || rows==0 || width>2048 || rows>2048 || pixels.len()!=size || !self.app_texture.is_empty() {
+        if width==0 || rows==0 || width>2048 || rows>2048 || bytes!=size || !self.app_texture.is_empty() {
             return Err(io::Error::other("invalid application texture extent"));
         }
         self.app_texture.extend_from_slice(&(width as u32).to_le_bytes());
         self.app_texture.extend_from_slice(&(rows as u32).to_le_bytes());
-        self.app_texture.extend_from_slice(pixels);
         // XWD is little-endian XRGB (B,G,R,X bytes). The fragment shader
         // swizzles BGR and forces opaque alpha; avoid a CPU conversion pass.
         for (x,y,u,v) in [(0,top,4.,0.),(width,top,5.,0.),(width,height,5.,1.),
@@ -313,6 +334,7 @@ impl Gpu {
     }
     fn take_frame(&mut self) -> GpuPacket {
         GpuPacket{vertices:std::mem::take(&mut self.vertices),
+            #[cfg(feature = "joinet-j13")] app_pixels:self.app_pixels.take(),
             #[cfg(feature = "touch-dashboard")] surface:std::mem::take(&mut self.app_texture),
             #[cfg(not(feature = "touch-dashboard"))] surface:Vec::new()}
     }
@@ -421,6 +443,8 @@ impl Gpu {
                 Ok((result, reusable)) => { self.in_flight = false; result?; Some(reusable) }
                 Err(mpsc::TryRecvError::Empty) => {
                     self.vertices.clear();
+                    #[cfg(feature = "joinet-j13")]
+                    self.app_pixels.take();
                     #[cfg(feature = "touch-dashboard")]
                     self.app_texture.clear();
                     return Ok(());
@@ -895,7 +919,8 @@ mod fullscreen_splash_tests {
     fn mesh_depth_reuses_vertex_wire_format_and_keeps_2d_layers() {
         let (frames,_incoming)=mpsc::sync_channel(1);
         let (_done,results)=mpsc::sync_channel(1);
-        let mut gpu=Gpu{child:None,frames,results,in_flight:false,vertices:Vec::new(),
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,
+            #[cfg(feature="joinet-j13")] app_pixels:None, vertices:Vec::new(),
             #[cfg(feature="touch-dashboard")] pending_touch:None,
             #[cfg(feature="touch-dashboard")] app_texture:Vec::new()};
         let point=(30.,40.);
@@ -915,7 +940,8 @@ mod fullscreen_splash_tests {
     fn ordinary_gpu_packet_preserves_vertex_wire_format() {
         let (frames,_incoming)=mpsc::sync_channel(1);
         let (_done,results)=mpsc::sync_channel(1);
-        let mut gpu=Gpu{child:None,frames,results,in_flight:false,vertices:vec![0x7f;120],
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,
+            #[cfg(feature="joinet-j13")] app_pixels:None, vertices:vec![0x7f;120],
             #[cfg(feature="touch-dashboard")] pending_touch:None,
             #[cfg(feature="touch-dashboard")] app_texture:Vec::new()};
         let packet=gpu.take_frame();
@@ -929,7 +955,8 @@ mod fullscreen_splash_tests {
     fn app_texture_packet_is_atomic_and_not_reused_on_home() {
         let (frames,_incoming)=mpsc::sync_channel(1);
         let (_done,results)=mpsc::sync_channel(1);
-        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_touch:None,vertices:Vec::new(),app_texture:Vec::new()};
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,
+            #[cfg(feature="joinet-j13")] app_pixels:None, pending_touch:None,vertices:Vec::new(),app_texture:Vec::new()};
         let pixels=vec![0x29;16*8*4];
         assert!(gpu.app_surface(&pixels[..10],16,12,4).is_err());
         gpu.app_surface(&pixels,16,12,4).unwrap();
@@ -948,7 +975,8 @@ mod fullscreen_splash_tests {
     fn touch_prepares_one_frame_ahead_without_early_kms_submission() {
         let (frames,incoming)=mpsc::sync_channel(1);
         let (done,results)=mpsc::sync_channel(1);
-        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_touch:None,
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,
+            #[cfg(feature="joinet-j13")] app_pixels:None, pending_touch:None,
             vertices:vec![1;120],app_texture:Vec::new()};
         assert!(gpu.queue_touch(false).unwrap());
         let first=incoming.try_recv().unwrap();
@@ -977,13 +1005,81 @@ mod fullscreen_splash_tests {
     }
     #[cfg(feature="joinet-j13")]
     #[test]
+    fn sgx_app_frames_use_ordered_row_updates_across_overlays_and_page_changes() {
+        use std::sync::Arc;
+        let (host,mut renderer) = UnixStream::pair().unwrap();
+        renderer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let (frames,incoming) = mpsc::sync_channel(2);
+        let (done,results) = mpsc::sync_channel(1);
+        let worker = thread::spawn(move || pvr::run(host,incoming,done));
+        let mut gpu = Gpu { child:None, frames, results, in_flight:false, pending_touch:None,
+            vertices:Vec::new(), app_texture:Vec::new(), app_pixels:None };
+        let read_frame = |socket: &mut UnixStream, header: u32, payload: &[u8]| {
+            let mut word = [0; 4];
+            socket.read_exact(&mut word).unwrap();
+            assert_eq!(u32::from_le_bytes(word), header);
+            let mut vertices = vec![0; (header as usize & 0x0fff_ffff) * 40];
+            socket.read_exact(&mut vertices).unwrap();
+            let mut body = vec![0; payload.len()];
+            socket.read_exact(&mut body).unwrap();
+            assert_eq!(body, payload);
+        };
+        let pixels = Arc::new(vec![1; 24]);
+        gpu.app_snapshot(Arc::clone(&pixels), 2, 4, 1).unwrap();
+        assert_eq!(gpu.app_texture.len(), 8);
+        assert!(Arc::ptr_eq(gpu.app_pixels.as_ref().unwrap(), &pixels));
+        assert!(gpu.submit_touch().unwrap());
+        // Queue a keyboard overlay before the original frame is acknowledged.
+        gpu.begin_touch_frame();
+        gpu.app_snapshot(Arc::clone(&pixels), 2, 4, 1).unwrap();
+        gpu.triangle([(0.,0.),(1.,0.),(0.,1.)],0xffffff,2,4);
+        assert!(gpu.submit_touch().unwrap());
+        let full = [&[2,0,0,0,3,0,0,0][..], pixels.as_slice()].concat();
+        read_frame(&mut renderer,0x8000_0006,&full);
+        read_frame(&mut renderer,0x9000_0009,&[0;8]);
+        renderer.write_all(&[1,1]).unwrap();
+        for _ in 0..2 { assert!(gpu.wait_touch(Duration::from_secs(3)).unwrap()); }
+
+        let changed = Arc::new([[1;8], [7;8], [1;8]].concat());
+        gpu.begin_touch_frame();
+        gpu.app_snapshot(Arc::clone(&changed),2,4,1).unwrap();
+        assert!(gpu.submit_touch().unwrap());
+        read_frame(&mut renderer,0x9000_0006,&[[1,0,0,0,1,0,0,0], [7;8]].concat());
+        renderer.write_all(&[1]).unwrap();
+        assert!(gpu.wait_touch(Duration::from_secs(3)).unwrap());
+        // A discarded preparation neither updates nor carries the texture.
+        gpu.begin_touch_frame();
+        gpu.app_snapshot(Arc::clone(&pixels),2,4,1).unwrap();
+        gpu.begin_touch_frame();
+        gpu.triangle([(0.,0.),(1.,0.),(0.,1.)],0xffffff,2,4);
+        assert!(gpu.submit_touch().unwrap());
+        read_frame(&mut renderer,3,&[]);
+        renderer.write_all(&[1]).unwrap();
+        assert!(gpu.wait_touch(Duration::from_secs(3)).unwrap());
+        // Returning with the exact same Arc still needs a complete upload.
+        for (width,rows) in [(2,3), (3,2)] {
+            gpu.begin_touch_frame();
+            gpu.app_snapshot(Arc::clone(&changed),width,rows+1,1).unwrap();
+            assert!(gpu.submit_touch().unwrap());
+            let dims = [(width as u32).to_le_bytes(), (rows as u32).to_le_bytes()].concat();
+            read_frame(&mut renderer,0x8000_0006,&[dims.as_slice(), changed.as_slice()].concat());
+            renderer.write_all(&[1]).unwrap();
+            assert!(gpu.wait_touch(Duration::from_secs(3)).unwrap());
+        }
+        gpu.frames.send(GpuPacket::default()).unwrap();
+        read_frame(&mut renderer,0,&[]);
+        worker.join().unwrap();
+    }
+    #[cfg(feature="joinet-j13")]
+    #[test]
     fn sgx_receives_the_second_frame_before_the_first_acknowledgment() {
         let (host,mut renderer)=UnixStream::pair().unwrap();
         renderer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let (frames,incoming)=mpsc::sync_channel(2);
         let (done,results)=mpsc::sync_channel(1);
         let worker=thread::spawn(move || pvr::run(host,incoming,done));
-        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_touch:None,
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,
+            #[cfg(feature="joinet-j13")] app_pixels:None, pending_touch:None,
             vertices:vec![1;120],app_texture:Vec::new()};
         assert!(gpu.submit_touch().unwrap());
         gpu.vertices=vec![2;120];
@@ -1013,7 +1109,8 @@ mod fullscreen_splash_tests {
     fn pixi_gpu_reuses_two_allocations_during_sustained_presentation() {
         let (frames,incoming)=mpsc::sync_channel(1);
         let (done,results)=mpsc::sync_channel(1);
-        let mut gpu=Gpu{child:None,frames,results,in_flight:false,pending_touch:None,
+        let mut gpu=Gpu{child:None,frames,results,in_flight:false,
+            #[cfg(feature="joinet-j13")] app_pixels:None, pending_touch:None,
             vertices:Vec::with_capacity(960_000),app_texture:Vec::with_capacity(4096)};
         let first=gpu.vertices.as_ptr();
         let first_texture=gpu.app_texture.as_ptr();
@@ -1051,7 +1148,8 @@ mod fullscreen_splash_tests {
         let (mut screen,path,before) = fixture(640,480,0,false);
         let (frames,incoming) = mpsc::sync_channel(1);
         let (_done,results) = mpsc::sync_channel(1);
-        screen.gpu = Some(Gpu { child:None,frames,results,in_flight:false,vertices:vec![0x7f;120],
+        screen.gpu = Some(Gpu { child:None,frames,results,in_flight:false,
+            #[cfg(feature="joinet-j13")] app_pixels:None, vertices:vec![0x7f;120],
             #[cfg(feature = "touch-dashboard")] pending_touch:None,
             #[cfg(feature = "touch-dashboard")] app_texture:Vec::new() });
         let mut source = vec![0;boot_splash::WIDTH*boot_splash::HEIGHT];

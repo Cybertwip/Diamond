@@ -49,6 +49,18 @@ def test_filter_matches_name_and_package_ignoring_case():
     assert filter_rows(rows, "zzz") == []
 
 
+def test_tile_catalog_defers_data_walk_and_art_status(tmp_path, monkeypatch):
+    from apk_starter import gui_model
+    paths = _paths(tmp_path)
+    _meta(paths, "org.a.app", label="Reader")
+    def unexpected(*args):
+        raise AssertionError("tile discovery should not inspect app data or ART")
+    monkeypatch.setattr(gui_model, "data_size", unexpected)
+    monkeypatch.setattr(gui_model.dexopt, "app_filter", unexpected)
+    row, = load_rows(paths, details=False)
+    assert row.label == "Reader"
+
+
 def test_sort_by_name_started_installed_and_size():
     a = _row("a.a", "alpha", size=5, installed=30, started=None)
     b = _row("b.b", "Bravo", size=50, installed=10, started=200)

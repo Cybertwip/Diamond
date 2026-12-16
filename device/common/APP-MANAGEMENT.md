@@ -15,14 +15,20 @@ mode before importing.
 
 - Tap a tile or press the selection button to launch it. Hold a tile or
   hold the selection button for options. A secondary click or the Menu
-  key opens the same menu. Choose **Refresh** to rescan or **Close** to leave.
+  key opens the same menu. Choose **Close** to leave.
+- The collections update automatically. Use **Add apps** to browse the
+  SD card, open nested folders or select a package directly. The path at
+  the top tracks your location. **Back** returns to the previous folder
+  and then to the collection.
 - Choose **Arrange**, then tap the new position for the selected tile.
   You can also drag tiles while arranging. Other tiles shift to fill the
   space. The first slot is double width. Choose **Done** to save to this
   card, **Cancel** to discard edits, or **Reset** followed by **Done** to
   restore catalog order.
 - In **Android**, use **Add apps** to install APK, APKS or XAPK packages
-  from `android/`. Hold a tile and choose **Manage** to search, sort or
+  from `android/`. Keep all parts of a split APK in the same folder.
+  You can browse while the launcher checks Aurora Store.
+  Hold a tile and choose **Manage** to search, sort or
   change an app, then **Back to apps** to return.
 - In **Windows**, tap a **Portable** tile to launch an EXE from `windows/`.
   Choose **Install MSI** and confirm **Install** to run an installer.

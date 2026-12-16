@@ -36,7 +36,8 @@ def _mtime(path: Path) -> float | None:
         return None
 
 
-def load_rows(paths: Paths) -> list[AppRow]:
+def load_rows(paths: Paths, *, details: bool = True) -> list[AppRow]:
+    """Tile views can defer per-app data walks and ART checks until Manage."""
     rows = []
     for d in list_installed(paths):
         pkg = d["package"]
@@ -44,10 +45,10 @@ def load_rows(paths: Paths) -> list[AppRow]:
         sdk = d.get("target_sdk")
         is_offloaded = offload.KEY in d
         rows.append(AppRow(pkg, str(d.get("label") or pkg), str(d.get("version_name") or ""),
-                           data_size(paths, pkg), icon if icon.is_file() else None,
+                           data_size(paths, pkg) if details else 0, icon if icon.is_file() else None,
                            sdk if isinstance(sdk, int) and not isinstance(sdk, bool) else None,
                            _mtime(paths.apk(pkg)), _mtime(paths.started(pkg)),
-                           not is_offloaded and dexopt.app_filter(paths, str(paths.apk(pkg))) == dexopt.FULL,
+                           details and not is_offloaded and dexopt.app_filter(paths, str(paths.apk(pkg))) == dexopt.FULL,
                            is_offloaded))
     return sort_rows(rows, "name")
 

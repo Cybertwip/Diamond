@@ -290,7 +290,7 @@ static int setup(int inverted) {
     texture(0,GL_LINEAR);
     if (!receive(pixels, ATLAS*ATLAS)) return 0;
     glTexImage2D(GL_TEXTURE_2D,0,GL_ALPHA,ATLAS,ATLAS,0,GL_ALPHA,GL_UNSIGNED_BYTE,pixels);
-    if (glGetError() != GL_NO_ERROR || !reply(13)) return 0;
+    if (glGetError() != GL_NO_ERROR || !reply(14)) return 0;
     texture(1,GL_LINEAR);
     if (!receive(pixels,ART_WIDTH*ART_HEIGHT*4)) return 0;
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,ART_WIDTH,ART_HEIGHT,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
@@ -489,20 +489,50 @@ static int submit(enum frame frame) {
     return 1;
 }
 
+struct app_texture { unsigned width, height; int current; };
+
+// Texture unit 2 remains bound after setup. Keep its allocation across
+// pages but only accept row updates against the preceding app frame.
+static int update_app(struct app_texture *app, int rows) {
+    uint32_t info[2];
+    if (!receive(info,sizeof(info))) return 0;
+    unsigned y = 0, width = info[0], height = info[1];
+    if (rows) {
+        y = info[0];
+        if (!app->current || y >= app->height || height > app->height-y) return 0;
+        if (!height) return y == 0; // Overlay-only frame, no pixel payload.
+        width = app->width;
+    } else if (!width || !height || width > WIDTH || height > HEIGHT) return 0;
+    if (!receive(pixels,width*height*4)) return 0;
+    if (rows || (width == app->width && height == app->height)) {
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,y,width,height,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    } else {
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+        app->width = width;
+        app->height = height;
+    }
+    app->current = 1;
+    return 1;
+}
+
 static int frames(void) {
     float *v = NULL;
     size_t capacity = 0;
     uint32_t header;
     unsigned full = 0;
+    struct app_texture app = {0};
     glScissor(LEFT,TOP,RIGHT-LEFT,BOTTOM-TOP);
     while (receive(&header,sizeof(header)) && header) {
         // The dashboard compares both static layers before sending a
         // central crop. Both pages must already have a complete surround.
         int partial = (header & 0x40000000U) != 0;
         int strip = (header & 0x20000000U) != 0;
-        if ((partial || strip) && (full < 2 || header >> 31 || (partial && strip))) return 1;
+        int has_app = header >> 31;
+        int rows = (header & 0x10000000U) != 0;
+        if ((partial || strip) && (full < 2 || has_app || (partial && strip))) return 1;
+        if (rows && !has_app) return 1;
         if (!partial && !strip && full < 2) full++;
-        uint32_t n = header & 0x1fffffff;
+        uint32_t n = header & 0x0fffffff;
         if (!n || n > MAX_VERTICES || n%3) return 1;
         size_t bytes = n*40;
         if (bytes > capacity) {
@@ -511,12 +541,9 @@ static int frames(void) {
             capacity = bytes;
         }
         if (!receive(v,bytes)) return 1;
-        if (header >> 31) {
-            uint32_t dims[2];
-            if (!receive(dims,sizeof(dims)) || !dims[0] || !dims[1] ||
-                dims[0]>WIDTH || dims[1]>HEIGHT || !receive(pixels,dims[0]*dims[1]*4)) return 1;
-            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,dims[0],dims[1],0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
-        }
+        if (has_app) {
+            if (!update_app(&app,rows)) return 1;
+        } else app.current = 0;
         enum frame frame = strip ? STRIP : partial ? (fbos[TILE] ? TILE : SCISSOR) : FULL;
         if ((int)target_of(frame) == pending) {
             if (frame != SCISSOR && fbos[frame+1]) ++frame;
@@ -540,6 +567,9 @@ static int frames(void) {
             uint32_t end=first+3;
             while (end<n && (v[end*10+3] != 1.f)==perspective &&
                    material_at(v+end*10)==material) end+=3;
+            if (!has_app && material == TEXTURED) {
+                for (uint32_t i=first;i<end;i++) if (v[i*10+7] >= 4.f) return 1;
+            }
             if (perspective != depth) {
                 depth = perspective;
                 if (depth) { glEnable(GL_DEPTH_TEST); glClear(GL_DEPTH_BUFFER_BIT); }

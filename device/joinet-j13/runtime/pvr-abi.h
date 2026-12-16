@@ -112,6 +112,7 @@ void glScissor(GLint, GLint, GLsizei, GLsizei);
 void glReadPixels(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
 void glShaderSource(GLuint, GLsizei, const char *const *, const GLint *);
 void glTexImage2D(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
+void glTexSubImage2D(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *);
 void glTexParameteri(GLenum, GLenum, GLint);
 void glUniform1i(GLint, GLint);
 void glUniform2f(GLint, float, float);
