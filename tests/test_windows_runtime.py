@@ -102,7 +102,7 @@ int main(int argc, char **argv) {
         ):
             subprocess.run([adapter, "dirs", ";".join(directories)], check=True)
 
-    def test_catalog_windowed_option_passes_one_literal_argument(self):
+    def test_catalog_supplies_only_fixed_windowed_options(self):
         # Capture the catalog's call at the Wine boundary. No guest is run.
         source = self.base / "catalog.c"
         source.write_text(r'''
@@ -128,6 +128,11 @@ static void capture(int fd, const char *leaf, char *const *args) {
             for option, expected in (("--run", []), ("--run-windowed", ["-window"])):
                 output = subprocess.check_output([catalog, option, self.exe.name], cwd=self.base, text=True)
                 self.assertEqual(output.splitlines(), [self.exe.name, *expected])
+            halo = self.base / "HaloCE.EXE"
+            halo.write_bytes(pe32())
+            for option, expected in (("--run", []), ("--run-windowed", ["-window", "-width640", "-useff"])):
+                output = subprocess.check_output([catalog, option, halo.name], cwd=self.base, text=True)
+                self.assertEqual(output.splitlines(), [halo.name, *expected])
             self.assertEqual(subprocess.run([catalog, "--run", self.exe.name, "-extra"],
                                             cwd=self.base).returncode, 2)
 

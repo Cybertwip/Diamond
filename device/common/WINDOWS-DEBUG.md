@@ -53,8 +53,10 @@ For an extracted portable package, the catalog checks for a small regular
 file named `Windowed Mode.bat` next to the selected executable. Only a
 single literal line naming that same executable with `-window` selects
 windowed startup. The catalog never executes a script or forwards its
-contents as arguments. The native helper supplies the fixed argument
-after the usual executable checks. Installed programs, loose EXEs and MSI
+contents as arguments. The native helper supplies fixed arguments
+after the usual executable checks. For the portable `haloce.exe` windowed
+shortcut, it also requests 640-pixel width and fixed-function rendering
+with `-width640 -useff`. Installed programs, loose EXEs and MSI
 packages keep their normal startup behavior.
 
 The launcher finishes unpacking the portable program before starting Wine.

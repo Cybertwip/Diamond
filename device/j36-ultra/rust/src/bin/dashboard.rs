@@ -4668,6 +4668,9 @@ fn main() -> io::Result<()> {
                 _=>{},
             }
         }
+        // The next iteration takes ownership of shutdown. Do not present
+        // the underlying dashboard or app after dismissing the power menu.
+        if power_requested.is_some() && exit_pending.is_none() { continue; }
         if child.is_none() || standby || paused.is_some() || power_menu || native_volume_snapshot.is_some() {
             native_display = None;
         } else if let Some(watch) = native_display.as_mut() {

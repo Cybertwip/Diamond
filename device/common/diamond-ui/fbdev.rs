@@ -461,13 +461,10 @@ impl Framebuffer {
         Ok(())
     }
 
-    // The first CPU frame is already committed and the MSM fbdev mmap is
-    // its GEM backing object. During GPU startup the worker may hold DRM
-    // master but has not received any frame, so keep updating the current
-    // buffer without FBIOPAN_DISPLAY (which would attempt another modeset).
-    // Do not update the committed-frame cache: a normal CPU commit is required
-    // after a failed startup or GPU retirement.
-    pub fn present_during_gpu_startup(&mut self, pixels: &[u8]) -> io::Result<()> {
+    // Prepare the original fbdev page while the GPU may own the display.
+    // It is visible during startup and restored at renderer exit. Do not
+    // pan or modeset here. The first subsequent CPU commit must be complete.
+    pub fn prepare_gpu_handoff(&mut self, pixels: &[u8]) -> io::Result<()> {
         let target = unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.layout.mapped_len) };
         self.layout.copy_rgb(target, pixels, self.rotation)?;
         fence(Ordering::SeqCst);
@@ -759,9 +756,7 @@ mod tests {
         assert!(Layout::validate(&var, &fix).is_err());
     }
 
-    #[test]
-    fn boot_spinner_keeps_live_scanout_and_falls_back_to_a_real_commit_when_unverified() {
-        let (var,fix)=fixture();
+    fn mapped_fixture(var:VarInfo,fix:FixInfo,rotation:Rotation)->Framebuffer {
         let layout=Layout::validate(&var,&fix).unwrap();
         let map_anon = if cfg!(target_os = "macos") { 0x1000 } else { 0x20 };
         let address=unsafe{mmap(std::ptr::null_mut(),layout.mapped_len,3,2 | map_anon,-1,0)};
@@ -769,9 +764,46 @@ mod tests {
         let mapped=NonNull::new(address.cast()).unwrap();
         // /dev/null has no fb ioctl: an attempted modeset in either verified
         // frame would fail this test. No physical framebuffer is opened.
-        let mut fb=Framebuffer{file:File::open("/dev/null").unwrap(),mapped,console:None,layout,var,
-            path:"/dev/null",id:"fixture".into(),rotation:Rotation::R0,gpu_rotation:Rotation::R0,previous:Vec::new(),
-            previous_rotation:None,turn_started:None,turn_frame:Vec::new()};
+        Framebuffer{file:File::open("/dev/null").unwrap(),mapped,console:None,layout,var,
+            path:"/dev/null",id:"fixture".into(),rotation,gpu_rotation:rotation,previous:Vec::new(),
+            previous_rotation:None,turn_started:None,turn_frame:Vec::new()}
+    }
+
+    #[test]
+    fn power_handoff_replaces_the_entire_saved_dashboard_before_gpu_exit() {
+        use super::super::{native_splash,new_screen,PowerTransition};
+        use std::{sync::mpsc,time::Instant};
+        for (target,rotation) in [("poweroff",Rotation::R90),("reboot",Rotation::R270)] {
+            let (mut var,fix)=fixture();
+            var.yoffset=1024;
+            let mut fb=mapped_fixture(var,fix,rotation);
+            let (w,h)=fb.dimensions();
+            let mut screen=new_screen(fb.file_clone().unwrap(),w,h);
+            screen.pixels.fill(0x35);
+            fb.present_spinner(&screen.pixels,(0,0,w,h),true).unwrap();
+            let (frames,_)=mpsc::sync_channel(1);
+            let (_,results)=mpsc::sync_channel(1);
+            screen.gpu=Some(super::super::super::Gpu {child:None,frames,results,in_flight:false,
+                app_pixels:None,pending_touch:None,vertices:Vec::new(),app_texture:Vec::new()});
+            let now=Instant::now();
+            let p=PowerTransition{target,began:now,submitted_after:Some(1)};
+            p.prepare_restore(&mut screen,&mut fb,now).unwrap();
+            assert!(screen.gpu.is_some());
+            assert!(fb.previous_rotation.is_none());
+            let mut expected=new_screen(fb.file_clone().unwrap(),w,h);
+            native_splash::draw_system_spinner(&mut expected,0.,p.label());
+            let mut reference=vec![0;fb.layout.mapped_len];
+            fb.layout.copy_rgb(&mut reference,&expected.pixels,rotation).unwrap();
+            let mapped=unsafe{std::slice::from_raw_parts(fb.mapped.as_ptr(),fb.layout.mapped_len)};
+            assert!(mapped==reference,"stale pixels during {target}");
+        }
+    }
+
+    #[test]
+    fn boot_spinner_keeps_live_scanout_and_falls_back_to_a_real_commit_when_unverified() {
+        let (var,fix)=fixture();
+        let mut fb=mapped_fixture(var,fix,Rotation::R0);
+        let mapped=fb.mapped;
         let pixel=|x:usize|unsafe{
             std::slice::from_raw_parts(mapped.as_ptr().add(x*4),4).to_vec()
         };

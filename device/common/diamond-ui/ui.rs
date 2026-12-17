@@ -468,7 +468,7 @@ impl Assets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
     Brightness(i32), SetBrightness(u32), SetVolume(u32), AudioTest, Theme, Rotate, Defaults, RevokeDebug, ConfirmRevoke, Edl, ConfirmEdl, Power, PowerOff, Reboot, LockScreen,
-    MediaFilter(Category), File(usize), Extract(usize), Launch(&'static str), Retry, Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppSwitcher,ResumeApp,CloseApp,GestureBack }
+    MediaFilter(Category), File(usize), Extract(usize), Launch(&'static str), Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppSwitcher,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
 struct Hit { rect: Rect, action: Action }
@@ -521,6 +521,18 @@ struct PowerTransition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PowerHandoff { Wait, RetireRenderer, CancelUnreleasedRenderer, Ready }
 impl PowerTransition {
+    fn draw(&self,screen:&mut Screen,now:Instant) {
+        if let Some(gpu)=&mut screen.gpu {gpu.begin_touch_frame();}
+        native_splash::draw_system_spinner(screen,now.saturating_duration_since(self.began).as_secs_f32(),self.label_at(now));
+    }
+    fn prepare_restore(&self,screen:&mut Screen,framebuffer:&mut Framebuffer,now:Instant)->io::Result<()> {
+        // Both page-flipping fbdev and KMS restore the original CPU page
+        // on GPU exit. Replace the old desktop before asking them to exit.
+        let gpu=screen.gpu.take();
+        self.draw(screen,now);
+        screen.gpu=gpu;
+        framebuffer.prepare_gpu_handoff(&screen.pixels)
+    }
     fn may_dispatch(&self,now:Instant,completed:u64)->bool {
         self.submitted_after.is_some_and(|n|completed>n) ||
             now.saturating_duration_since(self.began)>=Duration::from_secs(1)
@@ -601,7 +613,6 @@ struct App {
     parked_app:Option<ParkedApp>,
     app_return:Page,
     app_path:Option<PathBuf>,
-    app_error:Option<String>,
     closing_to:Option<Page>,
     power_return:Page,
     power_controls:(bool,bool),
@@ -637,7 +648,7 @@ impl App {
             touch: if preview { "Not probed in preview".into() } else { TOUCH_WAIT.into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,flow:app_flow::Flow::default(),home_slide:0., hits: Vec::new(),
             busy: false, preview, files: Vec::new(),volumes:Default::default(),media_scan:None,media_catalog:Vec::new(),media_filter:Category::All,neogeo:Default::default(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
-            archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,app_return:Page::Home,app_path:None,app_error:None,closing_to:None,
+            archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,app_return:Page::Home,app_path:None,closing_to:None,
             power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),holding_select:false,power_down:None,screen_lock:screen_lock::Lock::default(),
             auto_rotate:true,orientation_stability:orientation::Stability::new(),
             calibration:Calibration::default(),calibrated:false,calibration_guide:None,calibration_return:Page::Home,
@@ -817,7 +828,7 @@ impl App {
         let commands=self.physical.commands(false);self.send(commands);
         if !matches!(self.page,Page::Application(_)) {self.app_return=self.page;}
         self.flow=app_flow::Flow::default();
-        self.page=Page::Application(id);self.app_path=path;self.app_error=None;self.closing_to=None;
+        self.page=Page::Application(id);self.app_path=path;self.closing_to=None;
         self.keyboard=Keyboard::new();self.gamepad=Gamepad::new();self.gamepad.visible=(id=="games" || (id=="neogeo" && self.app_path.is_some()))&&self.touch_available&&!self.controller_available;
         self.gamepad.xbox=id=="xbox";
         self.xbox_touch=xbox_touch::Controls::new();
@@ -828,7 +839,11 @@ impl App {
             if let Err(error)=zram::setup(true) {eprintln!("Diamond: compressed swap unavailable: {error}");}
         }
         match app_bridge::Session::spawn(id,self.app_path.as_deref(),width,height-APP_TOP as usize) {
-            Ok(session)=>self.session=Some(session),Err(error)=>{eprintln!("Diamond: could not start {id}: {error}");self.app_error=Some("Application startup failed".into());},
+            Ok(session)=>self.session=Some(session),
+            Err(error)=>{
+                eprintln!("Diamond: could not start {id}: {error}");
+                self.page=self.app_return;self.app_path=None;self.gamepad=Gamepad::new();
+            },
         }
     }
     fn send(&mut self,commands:Vec<String>) {
@@ -901,7 +916,7 @@ impl App {
         // Dashboard navigation must not implicitly close a retained app.
         if self.parked_app.is_some() {self.page=page;return;}
         if let Some(session)=&mut self.session {session.stop();self.closing_to=Some(page);}
-        else {self.page=page;self.app_error=None;}
+        else {self.page=page;}
     }
     fn rotate_to(&mut self,rotation:Rotation,width:i32,height:i32) {
         let controls=(self.keyboard.visible,self.gamepad.visible);
@@ -926,14 +941,18 @@ impl App {
                     self.open_files(FileKind::Games);
                     return;
                 }
-                self.app_error=session.error.clone().or_else(||(!status.success()).then(||format!("Application exited {status}; see /run/diagnostics/apps-runtime.log")));
-                if self.app_error.as_deref().is_some_and(|msg|msg.starts_with("A writable ext4 SD card is required.")) {
-                    if let Some(message)=volumes::sd_message() {self.app_error=Some(message.into());}
+                self.app_path=None;
+                if let Some(error)=&session.error {
+                    eprintln!("Diamond: application ended: {error}");
+                    if !was_parked && self.pending_system.is_none() && self.closing_to.is_none()
+                        && error.starts_with("A writable ext4 SD card is required.") {
+                        self.notice(volumes::sd_message().unwrap_or("Insert a writable ext4 SD card to use this app."));
+                    }
+                } else if !status.success() {
+                    eprintln!("Diamond: application exited {status}");
                 }
-                if let Some(error)=&self.app_error {eprintln!("Diamond: application ended: {error}");}
-                if debug&&self.closing_to.is_none()&&self.pending_system.is_none() {
-                    self.closing_to=Some(self.app_return);
-                    self.notice(if status.success(){"USB Debug application finished."}else{"USB Debug application failed. Check its captured host logs."});
+                if debug&&status.success()&&session.error.is_none()&&self.closing_to.is_none()&&self.pending_system.is_none() {
+                    self.notice("USB Debug application finished.");
                 }
                 if was_parked {
                     self.flow=app_flow::Flow::default();
@@ -942,19 +961,15 @@ impl App {
                     // A background exit cannot interrupt the active dashboard
                     // page, menu, or gesture. System transitions still wait for
                     // the reaped session via pending_system in the main loop.
-                    if self.app_error.is_some()&&self.pending_system.is_none(){self.notice("The open application ended; see apps-runtime.log.");}
-                    self.app_error=None;self.app_path=None;
                     self.closing_to=None;self.pending_launch=None;
                     return;
                 }
                 if self.pending_system.is_none() {
-                    let destination=if let Some(page)=self.closing_to.take() {
-                        self.app_error=None;Some(page)
-                    } else {self.app_error.is_none().then_some(self.app_return)};
+                    let destination=self.closing_to.take().unwrap_or(self.app_return);
                     if self.page==Page::Power {
-                        if let Some(page)=destination {self.power_return=page;}
+                        self.power_return=destination;
                         self.power_controls=(false,false);
-                    } else if let Some(page)=destination {self.page=page;}
+                    } else {self.page=destination;}
                 }
                 self.keyboard.visible=false;self.gamepad=Gamepad::new();self.pointer=Pointer::new();self.cancel_gestures();
                 if self.pending_system.is_none(){if let Some(id)=self.pending_launch.take(){self.launch(id,None,width,height);}}
@@ -983,7 +998,7 @@ impl App {
                     let rise=sy-y;
                     if !self.vault.active() && rise>(sx-x).abs() && rise>touch_policy::SLOP {
                         match self.page {
-                            Page::Application(id) if id!="camera" && self.app_error.is_none()=>{
+                            Page::Application(id) if id!="camera"=>{
                                 if self.flow.showing_app(){self.freeze_app();}
                                 self.flow.drag_app(rise,height);
                             }
@@ -1431,8 +1446,7 @@ fn render_frame(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f
                 vault:bool,update:Option<&super::updates::Updates>) {
     app.hits.clear();screen.light=app.light;
     if let Some(transition)=&app.power_transition {
-        if let Some(gpu)=&mut screen.gpu {gpu.begin_touch_frame();}
-        native_splash::draw_system_spinner(screen,transition.began.elapsed().as_secs_f32(),transition.label_at(Instant::now()));
+        transition.draw(screen,Instant::now());
         return; // no navigation, banners, notifications, or volume overlays
     }
     if app.screen_lock.view()!=screen_lock::View::Awake {
@@ -1787,12 +1801,7 @@ fn render_page(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f3
                 },(None,_)=>false,
             };
             if !presented {
-                let message=app.app_error.clone().or_else(||app.session.as_ref().and_then(|session|session.error.clone()));
-                if let Some(reason)=message {
-                    screen.text_case(40,APP_TOP+65,"Application could not continue",2,0xe1f1eb);
-                    wrapped(screen,40,APP_TOP+110,&reason,2,w-80,0xdfc0ac);
-                    if app.session.is_none() {button(screen,app,Rect{x:40,y:h-105,w:170,h:50},"Try again",Action::Retry,true);}
-                } else if app.preview {
+                if app.preview {
                     screen.text_case(40,APP_TOP+65,"Application preview",2,0xe1f1eb);
                 } else {
                     native_splash::draw_application_spinner(screen,phase);
@@ -2020,7 +2029,7 @@ fn action_worker() -> (mpsc::Sender<Work>,mpsc::Sender<Work>,mpsc::Receiver<(Wor
 }
 
 fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Sender<Work>)->io::Result<()> {
-    if app.screen_lock.captures_input(){return Ok(());}
+    if app.power_transition.is_some() || app.screen_lock.captures_input(){return Ok(());}
     if let Action::Volume(direction)=action {
         app.volume.step(direction=="up",app.status.volume,Instant::now());
         return Ok(());
@@ -2294,7 +2303,6 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
                 if app.page!=Page::Application(id){app.close_to(Page::Home,w,h);app.pending_launch=Some(id);}
             }else{app.launch(id,None,width,height);}
         },
-        Action::Retry=>{if let Page::Application(id)=app.page{app.launch(id,app.app_path.clone(),width,height);}},
         Action::Keyboard=>{
             let commands=app.pointer.touch(Touch::Cancel,Instant::now());app.send(commands);
             if app.keyboard.visible {app.keyboard=Keyboard::new();}else{app.keyboard.visible=true;}
@@ -2327,7 +2335,7 @@ fn present_frame(framebuffer:&mut Framebuffer,screen:&mut Screen,display_lock:&b
     // out until the first GPU page flip. Continue drawing to its mapped GEM.
     if gpu_starting {
         debug_assert!(*ready && screen.gpu.is_none());
-        framebuffer.present_during_gpu_startup(&screen.pixels)?;
+        framebuffer.prepare_gpu_handoff(&screen.pixels)?;
         frame_clock.submitted(now);
         return Ok(());
     }
@@ -2798,7 +2806,12 @@ fn run_live(options: Options) -> io::Result<()> {
                     app.pending_system=None;
                     // A returned target helper is a failure, not completion.
                     // Restore navigation after the owned application is reaped.
-                    if app.session.is_none(){app.page=Page::Home;app.power_return=Page::Home;app.closing_to=None;}
+                    if app.session.is_none() {
+                        if app.page==Page::Power {
+                            app.page=if matches!(app.power_return,Page::Application(_)){app.app_return}else{app.power_return};
+                        }
+                        app.closing_to=None;
+                    }
                 }
                 match result {Ok(message)=>app.notice(message),Err(error)=>{eprintln!("Diamond: {error}");app.notice(error);}}
             }
@@ -2821,7 +2834,11 @@ fn run_live(options: Options) -> io::Result<()> {
                                    screen.retiring.is_some(),gpu_pending.is_some()));
             match handoff {
                 PowerHandoff::RetireRenderer=>{
-                    eprintln!("Diamond: retiring dashboard KMS before power request");
+                    let transition=app.power_transition.as_ref().unwrap();
+                    if let Err(error)=display_lock.acquire().and_then(|_guard|
+                        transition.prepare_restore(&mut screen,&mut framebuffer,Instant::now())) {
+                        eprintln!("Diamond: cannot prepare power spinner for display handoff: {error}");
+                    }
                     screen.retire_gpu();frame_clock.hardware_pacing(false);frame_clock.invalidate();
                 },
                 PowerHandoff::CancelUnreleasedRenderer=>{
@@ -4331,6 +4348,41 @@ mod volume_overlay_regression {
             system(&mut app,Event::Touch(Touch::Up(5,5)));
             assert_eq!(app.page,previous);
             assert_eq!(app.usb.active(),usb);
+        }
+    }
+    #[test]
+    fn power_spinner_owns_the_first_frame_over_apps_vault_and_settings() {
+        let assets=Assets::new();
+        let (tx,_rx)=mpsc::channel();
+        for (page,vault) in [(Page::Home,true),(Page::Application("box86"),false),
+                            (Page::Settings,false),(Page::Recent,false)] {
+            for action in [Action::PowerOff,Action::Reboot] {
+                let mut app=App::new(true,Rotation::R0);
+                app.page=page;
+                app.status.volume=Some(volume_control::Level{gain:35,muted:false});
+                dispatch(&mut app,Action::Volume("up"),640,480,&tx).unwrap();
+                dispatch(&mut app,Action::Power,640,480,&tx).unwrap();
+                dispatch(&mut app,action,640,480,&tx).unwrap();
+                dispatch(&mut app,Action::Home,640,480,&tx).unwrap();
+                assert_eq!(app.page,Page::Power);
+                assert_eq!(app.power_return,page);
+                let mut screen=new_screen(File::open("/dev/null").unwrap(),640,480);
+                screen.pixels.fill(0x55);
+                render_frame(&mut screen,&mut app,&assets,0.,0.,vault,None);
+                assert!(app.hits.is_empty());
+                let mut expected=new_screen(File::open("/dev/null").unwrap(),640,480);
+                let label=if action==Action::PowerOff {"SHUTTING DOWN"} else {"RESTARTING DIAMOND"};
+                native_splash::draw_system_spinner(&mut expected,0.,label);
+                // Compare everything around the animated facets, including the title.
+                let (top,bottom,left,right)=diamond_j36::boot_splash::Viewport::new(640,480).unwrap().animation_bounds();
+                for y in 0..480 {
+                    let (a,b)=if (top..bottom).contains(&y){(left,right)}else{(640,640)};
+                    let row=y*640*4;
+                    for span in [row..row+4*a,row+4*b..row+4*640] {
+                        assert!(screen.pixels[span.clone()]==expected.pixels[span]);
+                    }
+                }
+            }
         }
     }
     #[test]

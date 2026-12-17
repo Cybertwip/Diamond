@@ -190,7 +190,7 @@ impl DebugUsb {
                             app.flow=Default::default();
                             app.session=Some(session);app.debug_run=Some(id.into());
                             app.app_return=app.page;
-                            app.page=Page::Application("usb-debug");app.app_error=None;app.closing_to=None;app.app_path=None;
+                            app.page=Page::Application("usb-debug");app.closing_to=None;app.app_path=None;
                             app.keyboard=Keyboard::new();app.gamepad=Gamepad::new();app.pointer=Pointer::new();
                             app.cancel_gestures();app.animate();changed=true;
                             Some(if legacy{b"queued".to_vec()}else{format!("OK {token}").into_bytes()})

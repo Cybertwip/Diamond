@@ -28,8 +28,9 @@ func TestPerformanceCounters(t *testing.T) {
 
 func TestLauncherEventsNeverShowAppOutput(t *testing.T) {
 	for _, event := range []string{"prepare-full", "prepare-io", "prepare-pipe", "prepare-memory",
+		"running", "live-opengl", "live-graphics", "live-display-mode", "live-address-space", "live-memory", "live-x11",
 		"address-space 1", "display 1", "display-mode 1", "desktop 1", "display-driver 1", "x11 1", "opengl 1"} {
-		text := "diamond-windows: " + event + "\ndiamond-windows: prepare-io /private/file\n"
+		text := "diamond-windows: " + event + "\ndiamond-windows: prepare-io /private/file\ndiamond-windows: live-graphics /private/file\n"
 		if got := launcherEvents(text); got != "Last Windows event: "+event+"\nLast Aurora event: none\n" {
 			t.Fatal(got)
 		}

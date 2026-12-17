@@ -73,8 +73,15 @@ int main(int argc, char **argv) {
         install_msi(fd, argv[2]);
     } else if (!msi && (!strcmp(argv[1], "--run") || !strcmp(argv[1], "--run-windowed"))) {
         char *windowed[] = {"-window", NULL};
+        // Halo CE can select a shader path based on Wine's advertised
+        // adapter. Use its built-in fixed-function path in the portable
+        // window, without resetting preferences or changing Wine globally.
+        char *halo[] = {"-window", "-width640", "-useff", NULL};
+        char **options = NULL;
+        if (!strcmp(argv[1], "--run-windowed"))
+            options = !strcasecmp(argv[2], "haloce.exe") ? halo : windowed;
         if (!diamond_debug_windows_preflight(fd))
-            diamond_debug_windows_exec(fd, argv[2], !strcmp(argv[1], "--run") ? NULL : windowed);
+            diamond_debug_windows_exec(fd, argv[2], options);
     } else {
         return 2;
     }

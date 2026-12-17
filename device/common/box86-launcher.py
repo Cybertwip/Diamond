@@ -475,6 +475,10 @@ class Diagnostics:
             threading.Thread(target=self._drain, args=(pipe,), daemon=True).start()
 
     def _drain(self, pipe):
+        # Wine can leave the program in a modal dialog indefinitely. Publish
+        # each fixed category once while it is still running, without guest
+        # output or paths. Keep overlap for messages split across reads.
+        reported = set()
         try:
             with pipe:
                 fd = pipe.fileno()
@@ -484,7 +488,11 @@ class Diagnostics:
                     chunk = os.read(fd, 8192)
                     if not chunk:
                         break
+                    reason = failure_reason(1, self.tail[-128:] + chunk)
                     self.tail = (self.tail + chunk)[-16384:]
+                    if reason in ("opengl", "graphics", "display-mode", "address-space", "memory", "x11") and reason not in reported:
+                        reported.add(reason)
+                        print(f"\ndiamond-windows: live-{reason}", file=sys.stderr, flush=True)
         except (OSError, ValueError):
             pass
         finally:
@@ -493,6 +501,7 @@ class Diagnostics:
 
 def wait_for_program(pid, pipe, installing):
     """Remain the supervised parent, without the launcher renderer or tile cache."""
+    print("\ndiamond-windows: running", file=sys.stderr, flush=True)
     diagnostics = Diagnostics(pipe)
     _, status = os.waitpid(pid, 0)
     code = os.waitstatus_to_exitcode(status)
@@ -501,7 +510,7 @@ def wait_for_program(pid, pipe, installing):
     diagnostics.finished.wait(0.15)
     output = diagnostics.tail
     reason = failure_reason(code, output) if code else "closed"
-    print(f"diamond-windows: {reason} {code}", file=sys.stderr, flush=True)
+    print(f"\ndiamond-windows: {reason} {code}", file=sys.stderr, flush=True)
     timer = threading.Timer(10, diagnostics.finished.set)
     timer.daemon = True
     timer.start()

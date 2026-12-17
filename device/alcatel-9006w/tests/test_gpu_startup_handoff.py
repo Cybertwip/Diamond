@@ -16,9 +16,9 @@ class StartupOwnership(unittest.TestCase):
     def test_pending_gpu_never_issues_a_framebuffer_modeset(self):
         present=UI.split('fn present_frame(',1)[1].split('fn accepts_display_input',1)[0]
         pending=present.split('if gpu_starting {',1)[1].split('if let Some(gpu)',1)[0]
-        self.assertIn('present_during_gpu_startup',pending)
+        self.assertIn('prepare_gpu_handoff',pending)
         self.assertIn('return Ok(())',pending)
-        mapped=FB.split('pub fn present_during_gpu_startup(',1)[1].split('pub fn start_landscape_turn',1)[0]
+        mapped=FB.split('pub fn prepare_gpu_handoff(',1)[1].split('pub fn start_landscape_turn',1)[0]
         self.assertNotIn('ioctl(',mapped)
         self.assertIn('self.layout.copy_rgb(',mapped)
         self.assertIn('self.invalidate()',mapped)

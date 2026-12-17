@@ -58,7 +58,8 @@ func launcherEvents(tail string) string {
 		}
 		if code, ok := strings.CutPrefix(line, "diamond-windows: "); ok {
 			switch code {
-			case "preparing", "portable-ready", "prepare-error", "prepare-full", "prepare-io", "prepare-pipe", "prepare-memory":
+			case "preparing", "portable-ready", "prepare-error", "prepare-full", "prepare-io", "prepare-pipe", "prepare-memory",
+				"running", "live-opengl", "live-graphics", "live-display-mode", "live-address-space", "live-memory", "live-x11":
 				windows = code
 			default:
 				reason, raw, ok := strings.Cut(code, " ")

@@ -769,6 +769,35 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
     #[test]
+    fn failed_supervisor_returns_silently_without_stealing_the_current_screen() {
+        use super::super::{App,Page,ParkedApp,Rotation};
+        for (page,parked,expected) in [
+            (Page::Application("box86"),false,Page::Settings),
+            (Page::Power,false,Page::Power),
+            (Page::Device,true,Page::Device),
+            (Page::Recent,true,Page::Home),
+        ] {
+            let mut app=App::new(true,Rotation::R0);
+            app.page=page;
+            app.app_return=Page::Settings;
+            app.power_return=Page::Application("box86");
+            if parked {app.parked_app=Some(ParkedApp{id:"box86",controls:(false,false)});}
+            let mut child=Command::new("/bin/sh").args(["-c","exit 1"]).process_group(0).spawn().unwrap();
+            assert!(!child.wait().unwrap().success());
+            app.session=Some(Session{child,started:Instant::now(),stopping:None,reaped:false,width:640,height:444,
+                frame:None,input:None,error:Some("private supervisor diagnostics".into()),debug_output:None,debug_headless:false});
+            app.poll_session(640,480);
+            assert!(app.session.is_none() && app.parked_app.is_none());
+            assert_eq!(app.page,expected);
+            assert!(app.notice.is_empty() && app.notice_pending.is_empty());
+            if page==Page::Power {assert_eq!(app.power_return,Page::Settings);}
+            if !parked && page!=Page::Power {
+                app.launch("box86",None,640,480);
+                assert_eq!(app.page,Page::Application("box86"));
+            }
+        }
+    }
+    #[test]
     fn session_stop_reaps_its_owned_child_without_terminating_an_unrelated_process() {
         let child=Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
         let mut unrelated=Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();

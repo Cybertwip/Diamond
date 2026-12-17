@@ -338,6 +338,24 @@ class Box86Environment(unittest.TestCase):
                 spawn.assert_called_once_with([launcher.WINDOWS_LAUNCHER, "--run-windowed", target.name],
                                               cwd=base, env={}, stderr=launcher.subprocess.PIPE)
 
+    def test_live_graphics_event_is_bounded_and_private_before_exit(self):
+        from io import StringIO
+        read, write = os.pipe()
+        with os.fdopen(write, "wb", buffering=0) as writer, os.fdopen(read, "rb") as reader, \
+                patch.object(sys, "stderr", new_callable=StringIO) as events:
+            diagnostics = launcher.Diagnostics(reader)
+            deadline = time.monotonic() + 3
+            writer.write(b"secret-file: Failed to initialize wine")
+            while not diagnostics.tail and time.monotonic() < deadline:
+                time.sleep(.01)
+            writer.write(b"d3d\n" + b"err:d3d: private\n"*1024)
+            while not events.getvalue() and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertFalse(diagnostics.finished.is_set())
+            writer.close()
+            self.assertTrue(diagnostics.finished.wait(2))
+            self.assertEqual(events.getvalue().strip(), "diamond-windows: live-graphics")
+
     def test_waiter_keeps_the_same_child_and_reports_its_last_error(self):
         proc = launcher.subprocess.Popen([sys.executable, "-c",
             "import sys; sys.stderr.write('x'*64000+'Failed to initialize wined3d'); sys.exit(1)"],
