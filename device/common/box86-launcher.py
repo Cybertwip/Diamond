@@ -20,6 +20,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"))
 from apk_starter.diamond_mount import private_mount
 from apk_starter.diamond_library import visible
+from apk_starter.diamond_icons import windows_title
 
 # The supervisor binds the SD directory /.diamond-windows here in the
 # app namespace. Never create this mount point or fall back to local tmpfs.
@@ -312,6 +313,15 @@ def windows_sources(watch=lambda p: None):
             yield root, None
 
 
+def display_title(path, fallback):
+    title = windows_title(path)
+    if not title:
+        return fallback
+    # Some launchers embed the packaging label in their version resource.
+    # Keep ordinary words in product titles, including names like PortableApps.
+    return re.sub(r"\s*(?:\[portable\]|\(portable\))$", "", title, flags=re.I).strip() or fallback
+
+
 def windows_catalog(watch=lambda p: None):
     installed = set()
     for root, installed_id in windows_sources(watch):
@@ -322,6 +332,7 @@ def windows_catalog(watch=lambda p: None):
             # A matching installer remains accessible in Add apps. The
             # installed tile always points directly at its actual EXE.
             key = "".join(c for c in title.casefold() if c.isalnum())
+            title = display_title(path, title)
             if installed_id:
                 installed.add(key)
                 title += "   ·   Installed"
@@ -587,7 +598,7 @@ def main():
                     continue
                 watch(path)
                 installer = path.suffix.lower() == ".msi"
-                yield Tile(path.name, "Install MSI" if installer else "Run EXE", str(path),
+                yield Tile(display_title(path, path.name), "Install MSI" if installer else "Run EXE", str(path),
                            lambda path=path: select(path), load_icon=lambda path=path: windows_icon(path),
                            platform="installer" if installer else "windows")
 

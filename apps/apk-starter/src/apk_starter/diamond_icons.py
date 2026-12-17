@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Read launcher artwork without running a package or unpacking it on the card."""
+from functools import lru_cache
 from io import BytesIO
+import os
 from pathlib import Path
+import stat
 import struct
 import zipfile
 import zlib
@@ -174,13 +177,13 @@ def _ico(data: bytes) -> bytes | None:
     return None
 
 
-def _pe(stream) -> bytes | None:
-    """Follow PE32/PE32+ resource RVAs to the main group and its RT_ICON."""
+def _pe_resources(stream):
+    """Resolve PE32/PE32+ resource entries without mapping or executing the image."""
     def read(offset, length):
         stream.seek(offset)
         data = stream.read(length)
         if len(data) != length:
-            raise ValueError("short icon resource")
+            raise ValueError("short PE resource")
         return data
 
     pe, = struct.unpack("<I", read(60, 4))
@@ -218,13 +221,106 @@ def _pe(stream) -> bytes | None:
         n = min(sum(struct.unpack("<HH", resource(start + 12, 4))), 1024)
         return dict(struct.iter_unpack("<II", resource(start + 16, n * 8)))
 
-    def payload(offset):
-        # Only the first resource language is relevant to the app icon.
-        leaf = next(iter(directory(offset).values()))
+    def data(leaf, limit):
         rva, size = struct.unpack("<II", resource(leaf, 8))
-        return at(rva, size) if 0 < size <= MAX_ICON else b""
+        return at(rva, size) if 0 < size <= limit else b""
 
-    resources = directory(0x80000000)
+    return directory(0x80000000), directory, data
+
+
+def _version_title(blob):
+    """Read VS_VERSION_INFO. Lengths are bytes except for UTF-16 text values."""
+    def block(start, limit):
+        size, count, kind = struct.unpack_from("<HHH", blob, start)
+        end = start + size
+        if size < 8 or end > limit or kind > 1:
+            raise ValueError("invalid version block")
+        pos = start + 6
+        while pos + 2 <= end and blob[pos:pos + 2] != b"\0\0":
+            pos += 2
+        if pos + 2 > end:
+            raise ValueError("unterminated version key")
+        name = blob[start + 6:pos].decode("utf-16le")
+        value = (pos + 5) & ~3
+        after = value + count * (2 if kind else 1)
+        if count and after > end:
+            raise ValueError("truncated version value")
+        return name, blob[value:after] if kind else b"", (after + 3) & ~3, end
+
+    def children(parent):
+        _, _, pos, end = parent
+        while pos + 8 <= end:
+            child = block(pos, end)
+            yield child
+            pos = (child[3] + 3) & ~3
+
+    root = block(0, len(blob))
+    if root[0] != "VS_VERSION_INFO":
+        return None
+    product = None
+    for group in children(root):
+        if group[0] != "StringFileInfo":
+            continue
+        for table in children(group):
+            for key, raw, _, _ in children(table):
+                if key not in ("FileDescription", "ProductName") or not raw:
+                    continue
+                try:
+                    value = raw.decode("utf-16le").split("\0", 1)[0]
+                except UnicodeDecodeError:
+                    continue
+                value = " ".join(value.split())
+                if not value or not value.isprintable() or len(value) > 160:
+                    continue
+                if key == "FileDescription":
+                    return value
+                product = product or value
+    return product
+
+
+@lru_cache(maxsize=512)
+def _cached_title(path, stamp):
+    # Cache only a small string. Replacing a file invalidates the entry.
+    with open(path, "rb", opener=_open_exe) as stream:
+        if stream.read(2) != b"MZ" or not (tree := _pe_resources(stream)):
+            return None
+        resources, directory, data = tree
+        versions = directory(resources[16])  # RT_VERSION
+        entry = versions[1] if 1 in versions else next(iter(versions.values()))
+        for leaf in list(directory(entry).values())[:8]:
+            try:
+                if title := _version_title(data(leaf, 65536)):
+                    return title
+            except (ValueError, struct.error):
+                continue
+    return None
+
+
+def _open_exe(path, flags):
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+def windows_title(path: Path) -> str | None:
+    """A display name only. File selection and tile order still use the original path."""
+    if path.suffix.lower() == ".exe":
+        try:
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode):
+                stamp = info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+                return _cached_title(path, stamp)
+        except (OSError, ValueError, StopIteration, KeyError, struct.error):
+            pass
+    return None
+
+
+def _pe(stream) -> bytes | None:
+    if not (tree := _pe_resources(stream)):
+        return None
+    resources, directory, data = tree
+
+    def payload(offset):
+        return data(next(iter(directory(offset).values())), MAX_ICON)
+
     icons = directory(resources[3])
     if 14 in resources:
         group = payload(next(iter(directory(resources[14]).values())))

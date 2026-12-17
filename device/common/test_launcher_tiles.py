@@ -106,6 +106,50 @@ class TileLayout(unittest.TestCase):
             struct.pack("<HHHBBBBHHII", 0, 1, 1, 64, 64, 0, 0, 1, 32, len(icon), 22) + icon)
         self.assertEqual(windows_icon(setup), icon)
 
+    def test_executable_titles_read_version_strings_without_icons(self):
+        from apk_starter.diamond_icons import windows_title
+
+        def utf16(text):
+            return (text + "\0").encode("utf-16le")
+
+        def block(key, value=b"", children=(), kind=1):
+            raw = bytearray(struct.pack("<HHH", 0, len(value) // (2 if kind else 1), kind) + utf16(key))
+            for piece in (value, *children):
+                raw.extend(bytes(-len(raw) % 4) + piece)
+            struct.pack_into("<H", raw, 0, len(raw))
+            return raw
+
+        def executable(magic, entries):
+            table = block("040904b0", children=[block(k, utf16(v)) for k, v in entries])
+            info = block("StringFileInfo", children=[table])
+            data = block("VS_VERSION_INFO", bytes(52), [info], kind=0)
+            raw = bytearray(768)
+            raw[:2] = b"MZ"
+            struct.pack_into("<I4s", raw, 60, 64, b"PE\0\0")
+            optional, resource = (224, 112) if magic == 0x10b else (240, 128)
+            struct.pack_into("<H12xH", raw, 70, 1, optional)
+            struct.pack_into("<H", raw, 88, magic)
+            struct.pack_into("<II", raw, 88 + resource, 4096, 256 + len(data))
+            struct.pack_into("<III", raw, 88 + optional + 12, 4096, 256 + len(data), 512)
+            for pos, name, ref in ((0, 16, 0x80000020), (32, 1, 0x80000040), (64, 1033, 96)):
+                struct.pack_into("<HII", raw, 512 + pos + 14, 1, name, ref)
+            struct.pack_into("<II", raw, 608, 4096 + 256, len(data))
+            return raw + data
+
+        exe = self.home / "a.EXE"
+        for magic in (0x10b, 0x20b):
+            entries = [("ProductName", "Suite"), ("FileDescription", "  Éditeur  棋  ")]
+            raw = executable(magic, entries)
+            exe.write_bytes(raw)
+            self.assertEqual(windows_title(exe), "Éditeur 棋")
+            exe.write_bytes(executable(magic, entries[:1] + [("FileDescription", " \t")]))
+            self.assertEqual(windows_title(exe), "Suite")
+            for invalid in [raw[:-1], raw[:768] + bytes(len(raw) - 768),
+                            executable(magic, [("OriginalFilename", "wrong.exe")]),
+                            executable(magic, [("FileDescription", "wrong\u202eexe")])]:
+                exe.write_bytes(invalid)
+                self.assertIsNone(windows_title(exe))
+
     def test_paletted_binary_icon_and_mask(self):
         from apk_starter.diamond_icons import windows_icon
         # Two padded scan lines, bottom first. Red, green, red on top,

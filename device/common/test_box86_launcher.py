@@ -16,6 +16,19 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "apps/
 
 
 class Box86Environment(unittest.TestCase):
+    def test_display_title_preserves_package_identity_and_the_existing_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            program = root / "My_Program.exe"
+            program.write_bytes(b"MZ")
+            with patch.object(launcher, "windows_sources", return_value=[(root, "wine")]), \
+                    patch.object(launcher, "is_windows_package", return_value=True):
+                self.assertEqual(list(launcher.windows_catalog()), [(program, "My Program   ·   Installed")])
+                with patch.object(launcher, "windows_title", return_value="Example [Portable]"):
+                    self.assertEqual(list(launcher.windows_catalog()), [(program, "Example   ·   Installed")])
+                with patch.object(launcher, "windows_title", return_value="Portable Reader"):
+                    self.assertEqual(launcher.display_title(program, program.name), "Portable Reader")
+
     def test_installer_inboxes_use_sd_volume_paths(self):
         self.assertEqual(launcher.WINDOWS_FOLDERS, (Path("/volumes/SD/windows"),
                                                     Path("/volumes/DIAMOND/windows")))

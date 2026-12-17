@@ -38,10 +38,8 @@ open the Windows tiles, start X11, run wineboot or execute an SD program.
 The server and foreground clients share the Wine socket directory under
 `/run/user/65534`. They use separate temporary directories. If the card
 or prefix is unavailable at boot, normal on-demand startup still works.
-Opening Windows on a configured card starts Wine services alongside
-catalog discovery. This uses the runtime's `cmd.exe /d /c exit`, once per
-launcher session. The Wine server starts independently at boot. First-time
-setup and repairs still wait for a user to open a Windows program.
+Opening the Windows catalog leaves Wine's server alone. First-time setup,
+repairs and guest processes wait for a user to open a Windows program.
 
 The supervisor rejects a missing or unsuitable card. The Windows package
 is exposed read-only. Programs using the same Wine prefix can modify its
@@ -70,7 +68,10 @@ exit 53 before the application's entry point.
 The same launcher runs selected executables on all boards. An installer
 controls its own extraction. The catalog never executes nearby scripts or
 adds command-line switches. It prefers an installed program with the same
-normalized title as the source EXE. Existing completed programs from older
+normalized filename as the source EXE. Tiles read the executable's PE
+version resource and prefer FileDescription, then ProductName, then the
+existing filename label. Display names never change the launch path, the
+installed-program match or the saved tile order. Existing completed programs from older
 SD layouts remain discoverable without the original installer. The ARM32
 Wine build disables Quartz's incompatible optional DirectShow probe for
 `haloce.exe`.
@@ -82,6 +83,10 @@ the supervisor checks the render node and GLX presentation through VirtualGL.
 On ARMhf devices with a matched Android PowerVR SGX stack, the shared
 `windows-gles` bridge presents offscreen GLES2 surfaces to X11. Its probe
 checks the driver name and verifies a rendered pixel under the guest UID.
+The bridge opens the resolved vendor libraries so that EGL and GLES share
+the same context. The supervisor creates private nodes for the SGX service,
+allocator and synchronization driver using the registered device numbers.
+The dashboard retains control of the framebuffer.
 If no accelerated path passes, Wine disables OpenGL, WineD3D and WineVulkan.
 Programs importing those libraries may exit with status 53. Ordinary GDI
 windows and the installer UI remain available.
@@ -99,10 +104,12 @@ live warning and the first recognized Direct3D failure from that run.
 Only fixed categories are exposed. A warning alone cannot identify the
 cause of a crash.
 
-The launcher prepares or repairs the shared SD prefix only when needed. During program
-execution the supervised launcher keeps its PID and releases the GTK tile
-renderer. A small waiter drains diagnostics, waits for the same child and
-reopens the collection with the result. The X11 bridge keeps Wine dialogs at
+The launcher prepares or repairs the shared SD prefix only when needed. It
+releases its window surface while a program runs and retains the collection.
+A worker waits for that program and returns control to the tiles immediately
+on exit. Wine services holding the diagnostic pipe open cannot block the
+return. The launcher refreshes the catalog in the background.
+The X11 bridge keeps Wine dialogs at
 their requested size, including the coordinates of their buttons.
 
 On tablets with up to 1 GiB of RAM and no active swap, opening Windows can
