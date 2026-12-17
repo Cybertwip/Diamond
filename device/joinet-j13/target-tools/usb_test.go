@@ -2,6 +2,8 @@
 package main
 
 import (
+	"diamond/sdcheck"
+
 	"bytes"
 	"context"
 	"io"
@@ -26,7 +28,7 @@ func TestPublicShareExcludesWindowsUntilDetach(t *testing.T) {
 		return syscall.Flock(int(windows.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 	}
 	calls, fail := 0, false
-	share := exclusivePublicShare(path, func(_ sdCard, on bool) error {
+	share := sdcheck.ExclusivePublicShare(path, func(_ sdCard, on bool) error {
 		calls++
 		if lock() != syscall.EWOULDBLOCK {
 			t.Fatal("Windows could mount during USB transition")

@@ -5,8 +5,15 @@
 #include <GL/glx.h>
 #include <X11/Xutil.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+static int hardware_renderer(const char *name)
+{
+    return name && *name && !strstr(name,"llvmpipe") && !strstr(name,"softpipe") &&
+           !strstr(name,"Software Rasterizer") && !strstr(name,"SwiftShader") && !strstr(name,"swrast");
+}
 
 /* The EGL probe and X11 presentation exercise different parts of the stack.
  * Test the GLX path with the same credentials and libraries as the app. */
@@ -69,7 +76,9 @@ static int present(int core33)
         }
         if (!ok) usleep(10000);
     }
-    if (ok) fprintf(stderr, "X11 GL presentation passed on %s\n", glGetString(GL_RENDERER));
+    const char *renderer=(const char *)glGetString(GL_RENDERER);
+    if (getenv("DIAMOND_REQUIRE_GPU") && !hardware_renderer(renderer)) ok=0;
+    if (ok) fprintf(stderr, "X11 GL presentation passed on %s\n", renderer);
     glXMakeCurrent(d, None, NULL);
     glXDestroyContext(d, ctx);
     XDestroyWindow(d, win);
@@ -108,7 +117,7 @@ int main(int argc, char **argv)
             EGLContext ctx=eglCreateContext(d,EGL_NO_CONFIG_KHR,EGL_NO_CONTEXT,NULL);
             if (ctx && eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,ctx)) {
                 const char *renderer=(const char *)glGetString(GL_RENDERER);
-                if (renderer) {
+                if (renderer && (!hardware || hardware_renderer(renderer))) {
                     fprintf(stderr,"Application GL renderer: %s\n",renderer);
                     printf("egl%d\n",index);
                     return 0;

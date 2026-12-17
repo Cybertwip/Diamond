@@ -2,6 +2,8 @@
 package main
 
 import (
+	"diamond/sdcheck"
+
 	"errors"
 	"fmt"
 	"os"
@@ -150,6 +152,14 @@ func (s *usbSession) request(now time.Time) bool {
 		s.publish("mode-error", "")
 		s.publish("switching", next)
 		defer os.Remove(s.run + "switching")
+		if next == "pc" && s.g.publicLock != "" {
+			request, err := sdcheck.RequestPublicShare(s.g.publicLock, 3*time.Second)
+			if err != nil {
+				s.publish("mode-error", err.Error())
+				return true
+			}
+			defer request.Close()
+		}
 		if err := s.selectMode(next, now); err != nil {
 			s.fail(now, err)
 			return true

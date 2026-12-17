@@ -379,7 +379,7 @@ while [ ! -e "$RUN/diamond-shutdown" ]; do
             sample_power
             if ! switch_mode "$requested"; then
                 if [ "$requested" = pc ]; then
-                    error "PC mode needs an SD card. Close open apps and retry."
+                    error "The SD card is unavailable or still saving files."
                 else
                     error "USB mode $requested unavailable"
                 fi

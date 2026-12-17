@@ -162,19 +162,62 @@ static inline int diamond_debug_windows_preflight(int program_fd)
     return diamond_win_runtime_preflight();
 }
 
-static inline const char *diamond_win_dll_overrides(const char *leaf, char *const *args)
+static inline const char *diamond_win_dll_overrides(const char *leaf)
 {
 #if defined(DIAMOND_WINDOWS_CATALOG) && !defined(DIAMOND_BOX64)
     // The ARM32 Wine build cannot resolve the GStreamer functions used by
-    // Quartz during this portable game's DirectShow probe. Decline the probe
+    // Quartz during this game's DirectShow probe. Decline the probe
     // at the COM boundary. Disabling just the decoder aborts on delay-load.
-    if (!strcasecmp(leaf,"haloce.exe") && args && args[0] && !strcmp(args[0],"-window"))
-        return "mscoree,mshtml,quartz=";
+    if (!strcasecmp(leaf,"haloce.exe"))
+        return "mscoree,mshtml,winemenubuilder.exe,winebth.sys,quartz=";
 #else
     (void)leaf;
-    (void)args;
 #endif
-    return "mscoree,mshtml=";
+    return "mscoree,mshtml,winemenubuilder.exe,winebth.sys=";
+}
+
+// A private Xvfb screen can advertise direct GLX even when it has no
+// renderer other than Mesa's CPU rasterizer. Admit only a probed path.
+// Ordinary GDI programs and setup dialogs still work without a 3D device.
+static inline int diamond_win_graphics(void)
+{
+    const char *clear[]={"LIBGL_ALWAYS_SOFTWARE","GALLIUM_DRIVER","LP_NUM_THREADS",
+        "LIBGL_DRIVERS_PATH","MESA_LOADER_DRIVER_OVERRIDE","BOX86_LIBGL","BOX64_LIBGL",
+        "LIBGL_GLES","LIBGL_EGL","LIBGL_FB","LIBGL_GL","LIBGL_ES","__GLX_VENDOR_LIBRARY_NAME"};
+    for (unsigned j=0;j<sizeof clear/sizeof *clear;++j) if (unsetenv(clear[j])) return -1;
+#ifndef DIAMOND_BOX64
+    if (getenv("DIAMOND_WINDOWS_GLES") &&
+        !diamond_win_trusted_file("/volumes/gl/libGL.so.1",40,0) &&
+        !diamond_win_trusted_file("/volumes/gl/android.so",40,0)) {
+        // Android provides EGL and GLES2. Use offscreen hardware surfaces
+        // and present through the existing X11 bridge.
+        const char *const options[][2]={
+            {"BOX86_LIBGL","/volumes/gl/libGL.so.1"},
+            {"LIBGL_FB","3"},{"LIBGL_ES","2"},{"LIBGL_GL","21"},
+            {"LIBGL_EGL","/volumes/gl/android.so"},{"LIBGL_GLES","/volumes/gl/android.so"},
+            {"HYBRIS_LINKER_DIR","/volumes/gl"},{"HYBRIS_ANDROID_SDK_VERSION","19"},
+            {"VK_DRIVER_FILES","/dev/null"}
+        };
+        if (unsetenv("HYBRIS_LD_LIBRARY_PATH")) return -1;
+        for (unsigned i=0;i<sizeof options/sizeof *options;++i)
+            if (setenv(options[i][0],options[i][1],1)) return -1;
+        return 0;
+    }
+    if (getenv("DIAMOND_WINDOWS_EGL") && getenv("VGL_DISPLAY") &&
+        !access("/usr/lib/arm-linux-gnueabihf/libvglfaker.so",R_OK) &&
+        !access("/usr/lib/arm-linux-gnueabihf/libdlfaker.so",R_OK)) {
+        return setenv("LD_PRELOAD","/usr/lib/arm-linux-gnueabihf/libdlfaker.so:/usr/lib/arm-linux-gnueabihf/libvglfaker.so",1);
+    }
+#endif
+    // Xvfb may still expose Mesa through indirect GLX. Close Wine's
+    // graphics entry points as well, without disabling GDI or MSI.
+    if (setenv("WINEDLLOVERRIDES","mscoree,mshtml,winemenubuilder.exe,winebth.sys,opengl32,wined3d,winevulkan=",1) ||
+        setenv("__GLX_VENDOR_LIBRARY_NAME","diamond_unavailable",1) ||
+        setenv("LIBGL_DRIVERS_PATH","/dev/null",1) ||
+        setenv("__EGL_VENDOR_LIBRARY_FILENAMES","/dev/null",1) ||
+        setenv("VK_DRIVER_FILES","/dev/null",1)) return -1;
+    fprintf(stderr,"diamond-windows: gpu-unavailable\n");
+    return 0;
 }
 
 /* The caller validates the PE or MSI first. Run from the pinned file's
@@ -277,7 +320,7 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
         // (notably user32's zlib1.dll) also need a Windows search path.
         // Use only the packaged directories, even for existing SD prefixes.
         {"WINEPATH",DIAMOND_WIN_DLL_PATH},
-        {"WINEDLLPATH",DIAMOND_WIN_LIB},{ "WINEDLLOVERRIDES",diamond_win_dll_overrides(entry_leaf,args) },
+        {"WINEDLLPATH",DIAMOND_WIN_LIB},{ "WINEDLLOVERRIDES",diamond_win_dll_overrides(entry_leaf) },
         // Wine reports the HRESULT of a failed CreateDevice as a warning.
         // Keep per-frame tracing off. The launcher only exports fixed labels.
         {"WINEDEBUG","fixme-all,warn+d3d9"},
@@ -291,25 +334,8 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
     };
     for (size_t j=0;j<sizeof environment/sizeof *environment;++j)
         if (setenv(environment[j][0],environment[j][1],1)) return -1;
-    // Keep software rendering synchronous on half-gigabyte tablets. Each
-    // extra llvmpipe worker needs its own stack and per-thread raster data.
-    long pages = sysconf(_SC_PHYS_PAGES), page_size = sysconf(_SC_PAGESIZE);
-    if (pages > 0 && page_size > 0 && !getenv("VGL_DISPLAY")) {
-        uint64_t ram = (uint64_t)pages * page_size;
-        if (ram <= (512ULL << 20)) {
-            if (setenv("LP_NUM_THREADS","0",1) || setenv("mesa_glthread","false",1) ||
-                setenv("MALLOC_ARENA_MAX","2",1)) return -1;
-        } else if (ram <= (1ULL << 30) && sysconf(_SC_NPROCESSORS_ONLN) > 1 &&
-                   setenv("LP_NUM_THREADS","2",1)) return -1;
-    }
-#ifndef DIAMOND_BOX64
-    // Only the fixed ARMhf GL bridge can be restored after sanitizing the
-    // environment. Never forward an application-provided preload path.
-    if (getenv("VGL_DISPLAY") && !access("/usr/lib/arm-linux-gnueabihf/libvglfaker.so",R_OK) &&
-        !access("/usr/lib/arm-linux-gnueabihf/libdlfaker.so",R_OK) &&
-        setenv("LD_PRELOAD","/usr/lib/arm-linux-gnueabihf/libdlfaker.so:/usr/lib/arm-linux-gnueabihf/libvglfaker.so",1))
-        return -1;
-#endif
+    if (guest && diamond_win_graphics()) return -1;
+    if (setenv("MALLOC_ARENA_MAX","2",1)) return -1;
     umask(0077);
 #ifdef DIAMOND_WINDOWS_CATALOG
     if (!guest) {

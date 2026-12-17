@@ -46,12 +46,10 @@ mode before importing.
   You can browse while the launcher checks Aurora Store.
   Hold a tile and choose **Manage** to search, sort or
   change an app, then **Back to apps** to return.
-- In **Windows**, tap a **Portable** tile to launch an EXE from `windows/`.
-  If the EXE is a 7-Zip self-extractor with a single matching program name
-  inside it, Windows unpacks the program and its companion files into the
-  private SD profile. The first launch shows progress. Later launches of
-  the same package reuse those files and keep local saves. Leave the EXE
-  in `windows/` so its tile stays available.
+- In **Windows**, select an EXE in `windows/` to run it normally.
+  Keep its companion files beside it. If it opens an installer or extracts
+  files, follow the program's own prompts. Choose **Add apps** to browse
+  for an installer whose installed program already has a tile.
   Choose **Install MSI** and confirm **Install** to run an installer.
   The collection refreshes when the installer closes. **Installed** tiles
   open programs in their original Wine profiles. The launcher reads

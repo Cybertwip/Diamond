@@ -303,6 +303,15 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
                         or data[16:20] not in (b"\x02\0\x28\0", b"\x03\0\x28\0")):
                     raise ValueError("Expected an ARM32 X11 input bridge")
                 preview[helper.name] = data
+            gles = launcher_preview / "gles"
+            if gles.exists():
+                for name in ("check", "libGL.so.1", "android.so", "libhybris-common.so", "jb.so", "NOTICE"):
+                    data = regular(gles / name, 2 * 1024 * 1024)
+                    if name != "NOTICE" and (len(data) < 52 or data[:7] != b"\x7fELF\x01\x01\x01"
+                                              or data[16:20] not in (b"\x02\0\x28\0", b"\x03\0\x28\0")
+                                              or not int.from_bytes(data[36:40], "little") & 0x400):
+                        raise ValueError(f"Expected ARMhf Windows graphics component {name}")
+                    preview["apk_starter/gles/" + name] = data
         preview["diamond-box86"] = (HERE.parent / "common/box86-launcher.py").read_bytes()
         for module in (HERE.parents[1] / "apps/apk-starter/src/apk_starter").glob("*.py"):
             preview["apk_starter/" + module.name] = module.read_bytes()

@@ -47,7 +47,7 @@ func performanceReport(root fs.FS) string {
 // The log also contains private guest output. Report only fixed status codes
 // from this boot. Never forward paths, arguments, account names or log text.
 func launcherEvents(tail string) string {
-	var windows, aurora, warning, graphics string
+	var windows, aurora, warning, graphics, renderer string
 	ended := false
 	for _, line := range strings.Split(tail, "\n") {
 		if code, ok := strings.CutPrefix(line, "diamond-aurora: "); ok {
@@ -59,7 +59,12 @@ func launcherEvents(tail string) string {
 		}
 		if code, ok := strings.CutPrefix(line, "diamond-windows: "); ok {
 			switch code {
-			case "preparing", "portable-ready", "prepare-error", "prepare-full", "prepare-io", "prepare-pipe", "prepare-memory", "running":
+			case "gpu-sgx", "gpu-egl", "gpu-probe-failed", "live-sgx-context", "live-gpu-unavailable":
+				renderer = code
+			case "preparing", "prepare-error", "prepare-full", "prepare-io", "prepare-pipe", "prepare-memory", "running":
+				if code == "preparing" && strings.HasPrefix(renderer, "live-") {
+					renderer = ""
+				}
 				windows, warning, graphics, ended = code, "", "", false
 			case "live-video-memory", "live-gl-context", "live-gl-adapter", "live-shader",
 				"live-swapchain", "live-d3d-unavailable", "live-d3d-invalid", "live-d3d-device":
@@ -98,6 +103,9 @@ func launcherEvents(tail string) string {
 		aurora = "none"
 	}
 	report := "Last Windows event: " + windows + "\nLast Aurora event: " + aurora + "\n"
+	if renderer != "" {
+		report += "Windows graphics: " + renderer + "\n"
+	}
 	if graphics != "" && windows != "closed 0" {
 		report += "Windows 3D diagnostic: " + graphics + "\n"
 	}

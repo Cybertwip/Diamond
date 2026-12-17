@@ -105,6 +105,19 @@ if [ -x /opt/diamond/bin/pvr-render ]; then
         export LD_LIBRARY_PATH=/system/vendor/lib/egl:/system/vendor/lib:/system/lib
         /system/vendor/bin/pvrsrvctl --start || { echo 'SGX firmware start failed'; exit 1; }
         echo 'SGX firmware ready'
+        # This kernel rejects bind sources on the initial rootfs. Stage
+        # the verified userspace libraries on tmpfs for the app namespace.
+        # Keep dashboard startup independent of the optional bridge.
+        (
+            umask 022
+            mkdir -m 0700 /run/diamond-gles &&
+            /bin/busybox tar -xzf /etc/pvr-libs.tar.gz -C /run/diamond-gles &&
+            vendor=/run/diamond-gles/system/vendor/lib &&
+            /bin/busybox ln -s libEGL_POWERVR_SGX540_130.so "$vendor/egl/libEGL.so" &&
+            /bin/busybox ln -s libGLESv2_POWERVR_SGX540_130.so "$vendor/egl/libGLESv2.so" &&
+            /bin/busybox ln -s gralloc.ATM702X.so "$vendor/hw/gralloc.default.so" &&
+            /bin/busybox mv /run/diamond-gles/system /run/diamond-gles/driver
+        ) || echo 'Windows GPU libraries unavailable'
         echo sgx540 > /run/diamond-gpu-firmware-ready
     ) > /run/diagnostics/powervr.log 2>&1 &
 fi

@@ -28,8 +28,9 @@ sockets and temporary runtime files can still use `/tmp`.
 Installers can write beside their executable under `Z:\volumes\SD\windows`
 or `Z:\volumes\DIAMOND\windows` while Diamond owns the volume. This
 allows installers to create or replace files in that directory. Use `C:`
-for the private SD profile. Portable package keys are relative to the volume
-directory, so moving the mount points leaves existing extractions usable.
+for the private SD profile. PC Mode hands writes to the computer while the
+private profile remains writable. An active installer can delay the handoff
+until it has closed the files it is writing.
 
 During tablet startup, the app supervisor starts Wine's server in the
 background for an existing, initialized shared SD prefix. It does not
@@ -37,7 +38,10 @@ open the Windows tiles, start X11, run wineboot or execute an SD program.
 The server and foreground clients share the Wine socket directory under
 `/run/user/65534`. They use separate temporary directories. If the card
 or prefix is unavailable at boot, normal on-demand startup still works.
-First-time setup and repairs run when the user opens a Windows program.
+Opening Windows on a configured card starts Wine services alongside
+catalog discovery. This uses the runtime's `cmd.exe /d /c exit`, once per
+launcher session. The Wine server starts independently at boot. First-time
+setup and repairs still wait for a user to open a Windows program.
 
 The supervisor rejects a missing or unsuitable card. The Windows package
 is exposed read-only. Programs using the same Wine prefix can modify its
@@ -63,29 +67,39 @@ this. Test an executable that imports USER32 and WINMM at startup on both
 a new and an existing profile. A missing zlib1 dependency can produce
 exit 53 before the application's entry point.
 
-For an extracted portable package, the catalog checks for a small regular
-file named `Windowed Mode.bat` next to the selected executable. Only a
-single literal line naming that same executable with `-window` selects
-windowed startup. The catalog never executes a script or forwards its
-contents as arguments. The native helper supplies fixed arguments
-after the usual executable checks. For the portable `haloce.exe` windowed
-shortcut, the helper passes `-window -novideo` to skip the intro movies
-and lets the game choose its Direct3D rendering path. Installed programs,
-loose EXEs and MSI packages keep their normal startup behavior.
-The ARM32 helper also declines the optional DirectShow probe for that
-shortcut. Wine's Quartz module can otherwise load an incompatible
-GStreamer decoder even when the movies are skipped. Suppressing only
-the decoder causes a delay-load exception.
+The same launcher runs selected executables on all boards. An installer
+controls its own extraction. The catalog never executes nearby scripts or
+adds command-line switches. It prefers an installed program with the same
+normalized title as the source EXE. Existing completed programs from older
+SD layouts remain discoverable without the original installer. The ARM32
+Wine build disables Quartz's incompatible optional DirectShow probe for
+`haloce.exe`.
+
+## Windows graphics
+
+A working dashboard GPU does not establish Wine's renderer. On DRM devices
+the supervisor checks the render node and GLX presentation through VirtualGL.
+On ARMhf devices with a matched Android PowerVR SGX stack, the shared
+`windows-gles` bridge presents offscreen GLES2 surfaces to X11. Its probe
+checks the driver name and verifies a rendered pixel under the guest UID.
+If no accelerated path passes, Wine disables OpenGL, WineD3D and WineVulkan.
+Programs importing those libraries may exit with status 53. Ordinary GDI
+windows and the installer UI remain available.
+
+On builds with Windows USB diagnostics, `gpu-sgx` means the startup probe
+passed. `live-sgx-context` records a successful context inside a guest
+process. Neither establishes game compatibility or a frame rate. A
+`gpu-probe-failed` or `live-gpu-unavailable` event means the corresponding
+check failed. Compare the guest's GL renderer with the active driver.
+Wine can report a compatibility adapter name to a Direct3D application.
 
 After an application crash the launcher returns to the tiles without
 a crash banner. USB Debug retains the exit code, the last recognized
 live warning and the first recognized Direct3D failure from that run.
 Only fixed categories are exposed. A warning alone cannot identify the
-cause of a crash. On devices with up to 512 MiB of RAM, software rendering
-uses synchronous llvmpipe to avoid allocating additional worker stacks.
+cause of a crash.
 
-The launcher finishes unpacking the portable program before starting Wine.
-It prepares or repairs the shared SD prefix only when needed. During program
+The launcher prepares or repairs the shared SD prefix only when needed. During program
 execution the supervised launcher keeps its PID and releases the GTK tile
 renderer. A small waiter drains diagnostics, waits for the same child and
 reopens the collection with the result. The X11 bridge keeps Wine dialogs at

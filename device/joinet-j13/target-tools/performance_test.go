@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -50,7 +51,7 @@ func TestLauncherEventsNeverShowAppOutput(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
-	text := "a user path\ndiamond-aurora: ready\ndiamond-windows: preparing\ndiamond-windows: portable-ready\n" +
+	text := "a user path\ndiamond-aurora: ready\ndiamond-windows: preparing\n" +
 		"diamond-aurora: signature\ndiamond-windows: graphics 1\ndiamond-aurora: signature my account\n" +
 		"diamond-windows: private 2\ndiamond-windows: closed 0 /private/example\ndiamond-windows: library 889\n"
 	if got := launcherEvents(text); got != "Last Windows event: graphics 1\nLast Aurora event: signature\n" {
@@ -58,6 +59,20 @@ func TestLauncherEventsNeverShowAppOutput(t *testing.T) {
 	}
 	if got := launcherEvents("no diagnostic"); got != "Last Windows event: none\nLast Aurora event: none\n" {
 		t.Fatal(got)
+	}
+}
+
+func TestWindowsGraphicsContextIsSeparateFromTheProbe(t *testing.T) {
+	log := "diamond-windows: gpu-sgx\ndiamond-windows: preparing\ndiamond-windows: running\n"
+	if !strings.Contains(launcherEvents(log), "Windows graphics: gpu-sgx\n") {
+		t.Fatal(launcherEvents(log))
+	}
+	log += "diamond-windows: live-sgx-context\ndiamond-windows: private/path\n"
+	if got := launcherEvents(log); !strings.Contains(got, "Windows graphics: live-sgx-context\n") || strings.Contains(got, "private") {
+		t.Fatal(got)
+	}
+	if strings.Contains(launcherEvents(log+"diamond-windows: preparing\n"), "live-sgx-context") {
+		t.Fatal("carried a previous program's renderer into the next launch")
 	}
 }
 

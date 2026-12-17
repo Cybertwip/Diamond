@@ -1,0 +1,88 @@
+--- a/src/glx/glx.c
++++ b/src/glx/glx.c
+@@ -418,7 +418,7 @@
+     egl_eglGetConfigAttrib(eglDisplay, eglConfig, EGL_SAMPLE_BUFFERS, &fbConfig->nMultiSampleBuffers);
+     egl_eglGetConfigAttrib(eglDisplay, eglConfig, EGL_SURFACE_TYPE, &tmp);
+     fbConfig->drawableType = 0;
+-    if(tmp&EGL_WINDOW_BIT) fbConfig->drawableType |= GLX_WINDOW_BIT;
++    if((tmp&EGL_WINDOW_BIT) || (globals4es.usepbuffer && (tmp&EGL_PBUFFER_BIT))) fbConfig->drawableType |= GLX_WINDOW_BIT;
+     if(tmp&EGL_PBUFFER_BIT) fbConfig->drawableType |= GLX_PBUFFER_BIT;
+     if(tmp&EGL_PIXMAP_BIT) fbConfig->drawableType |= GLX_PIXMAP_BIT;
+     egl_eglGetConfigAttrib(eglDisplay, eglConfig, EGL_MAX_PBUFFER_WIDTH, &fbConfig->maxPbufferWidth);
+@@ -458,6 +458,9 @@
+     LOAD_EGL(eglChooseConfig);
+     LOAD_EGL(eglGetConfigAttrib);
+     EGLint configAttribs[] = {
++        // The default filter requests window surfaces. On a pbuffer-only
++        // display that leaves allFBConfig empty while X11 is still usable.
++        EGL_SURFACE_TYPE, globals4es.usepbuffer ? EGL_PBUFFER_BIT : EGL_WINDOW_BIT,
+         EGL_RENDERABLE_TYPE, (hardext.esversion==1)?EGL_OPENGL_ES_BIT:EGL_OPENGL_ES2_BIT,
+         EGL_NONE
+     };
+@@ -901,8 +904,8 @@
+         return createPBufferContext(display, share_context, config);
+     } else {
+         EGLint type = 0;
+-        if(config->drawableType&GLX_PIXMAP_BIT) type|=EGL_PIXMAP_BIT;
+-        if(config->drawableType&GLX_WINDOW_BIT) type|=EGL_WINDOW_BIT;
++        if(!globals4es.usepbuffer && (config->drawableType&GLX_PIXMAP_BIT)) type|=EGL_PIXMAP_BIT;
++        if(!globals4es.usepbuffer && (config->drawableType&GLX_WINDOW_BIT)) type|=EGL_WINDOW_BIT;
+         if(config->drawableType&GLX_PBUFFER_BIT) type|=EGL_PBUFFER_BIT;
+         EGLint configAttribs[] = {
+ #ifdef PANDORA
+@@ -1855,7 +1858,7 @@
+ 
+     // Android (E)GL drivers usually don't support the EGL_PIXMAP_BIT here,
+     // so only use EGL_PBUFFER_BIT
+-    attr[1] |= (globals4es.usepbuffer)?(hardext.android?(EGL_PBUFFER_BIT):(/*EGL_PBUFFER_BIT|*/EGL_PIXMAP_BIT)):(EGL_WINDOW_BIT);
++    if (globals4es.usepbuffer) attr[1] = EGL_PBUFFER_BIT; else attr[1] |= EGL_WINDOW_BIT;
+ 
+     attr[cur++] = EGL_RENDERABLE_TYPE;
+     attr[cur++] = (hardext.esversion==1)?EGL_OPENGL_ES_BIT:EGL_OPENGL_ES2_BIT;
+@@ -1958,7 +1961,7 @@
+     int cur = 0;
+     int tmp;
+     attr[cur++] = EGL_SURFACE_TYPE;
+-    attr[cur++] = (globals4es.usepbuffer)?(hardext.android?EGL_PBUFFER_BIT:(EGL_PBUFFER_BIT|EGL_PIXMAP_BIT)):EGL_WINDOW_BIT;
++    attr[cur++] = (globals4es.usepbuffer)?EGL_PBUFFER_BIT:EGL_WINDOW_BIT;
+     attr[cur++] = EGL_RENDERABLE_TYPE;
+     attr[cur++] = (hardext.esversion==1)?EGL_OPENGL_ES_BIT:EGL_OPENGL_ES2_BIT;
+     attr[cur++] = EGL_NONE; // end list
+@@ -1995,8 +1998,12 @@
+     }
+ 
+     switch (attribute) {
++        case GLX_BUFFER_SIZE:
++            *value = config->redBits + config->greenBits + config->blueBits + config->alphaBits;
++            break;
+         case GLX_RGBA:
+-            *value = config->alphaBits>0?1:0;
++            *value = 1;
++            break;
+         case GLX_RED_SIZE:
+             *value = config->redBits;
+             break;
+@@ -2037,8 +2044,10 @@
+             *value = config->drawableType;  //GLX_WINDOW_BIT
+             break;
+         case GLX_X_VISUAL_TYPE:
++            *value = GLX_TRUE_COLOR;
++            break;
+         case GLX_CONFIG_CAVEAT:
+-            *value = 0;
++            *value = GLX_NONE;
+             break;
+         case GLX_SAMPLE_BUFFERS:
+             *value = config->nMultiSampleBuffers;
+--- a/src/gl/loader.c
++++ b/src/gl/loader.c
+@@ -132,7 +132,8 @@
+             if(!globals4es.nobanner) LOGD("LIBGL:loaded: %s\n", path_name);
+             return lib;
+         } else {
+-            LOGE("LIBGL_GLES override failed: %s\n", dlerror());
++            LOGE("Required EGL/GLES bridge unavailable: %s\n", dlerror());
++            return NULL;
+         }
+     }
+     for (int p = 0; path_prefix[p]; p++) {

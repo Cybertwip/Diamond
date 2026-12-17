@@ -3,7 +3,6 @@
 """Launch Windows packages from the DIAMOND SD library and keep runtime state on SD."""
 import errno
 import fcntl
-import hashlib
 import os
 from pathlib import Path
 import re
@@ -224,6 +223,23 @@ def shared_home(card):
     return SHARED_HOME
 
 
+def start_session(env):
+    """Overlap Wine service startup with the first interactive catalog scan."""
+    try:
+        check_mount(WINDOWS_CARD, Path("/proc/self/mountinfo").read_text())
+        home = WINDOWS_CARD / SHARED_HOME
+        if not (real_directory(home) and prefix_ready(home) and desktop_ready(prefix_dir(home))):
+            return
+        # Wine serializes concurrent clients through the boot-time server.
+        # The first tap needn't start another initialization or wait on GTK.
+        subprocess.run([WINDOWS_LAUNCHER, "--start-session", "cmd.exe"],
+                       cwd=wine_modules(), env=dict(env, DIAMOND_DEBUG_APP_ID=SHARED_HOME),
+                       stdin=subprocess.DEVNULL, timeout=90)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        # The regular launch path handles first setup, repairs and errors.
+        return
+
+
 def prepare_prefix(card, guest, installed, progress):
     check_mount(card, Path("/proc/self/mountinfo").read_text())
     # Serialize the initial wineboot across simultaneous launch requests.
@@ -276,15 +292,29 @@ def windows_sources(watch=lambda p: None):
     """An installer and its installed programs must use the same Wine prefix."""
     watch(WINDOWS_CARD)
     for profile in sorted(WINDOWS_CARD.iterdir()):
-        if profile.name != SHARED_HOME and not LEGACY_HOME.fullmatch(profile.name):
+        legacy = LEGACY_HOME.fullmatch(profile.name)
+        if profile.name not in (SHARED_HOME, "packages") and not legacy:
             continue
         if not real_directory(profile):
+            continue
+        # Surface completed installations from older images without ever
+        # re-opening the original SFX archive or staging a new prefix.
+        if profile.name == "packages" or legacy:
+            watch(profile)
+            for folder in sorted(profile.iterdir()):
+                if re.fullmatch(r"portable-[0-9a-f]{32}", folder.name) and real_directory(folder):
+                    yield folder, profile.name if legacy and prefix_ready(profile) else shared_home(WINDOWS_CARD)
+        if profile.name == "packages":
             continue
         drive = prefix_dir(profile) / "drive_c"
         watch(drive)
         if not real_directory(drive):
             continue
-        roots = [drive / "Program Files", drive / "Program Files (x86)"]
+        # Some installers default to C:\Games or a product directory at C:\.
+        # Keep Wine's system executables and user documents out of the list.
+        roots = [item for item in sorted(drive.iterdir()) if visible(item.name)
+                 and item.name.casefold() not in {"windows", "users", "programdata", "recovery",
+                                                  "system volume information", "temp"}]
         users = drive / "users"
         watch(users)
         if real_directory(users) and os.access(users, os.R_OK | os.X_OK):
@@ -300,36 +330,23 @@ def windows_sources(watch=lambda p: None):
 
 
 def windows_catalog(watch=lambda p: None):
+    installed = set()
     for root, installed_id in windows_sources(watch):
         for path in catalog(root, installed=bool(installed_id), watch=watch):
             title = path.stem.replace("_", " ")
             if title.casefold() in ("start", "launcher", "game", "setup") and path.parent != root:
                 title = path.parent.name
-            kind = "Installed" if installed_id else "Installer" if path.suffix.lower() == ".msi" else "Portable"
-            yield path, f"{title}   ·   {kind}"
-
-
-def has_windowed_shortcut(program):
-    """Recognize one literal package hint. Never run or interpret a batch file."""
-    try:
-        fd = os.open(program.with_name("Windowed Mode.bat"),
-                     os.O_NOFOLLOW | os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError:
-        return False
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 512:
-            return False
-        body = os.read(fd, 513)
-        if len(body) != info.st_size:
-            return False
-        name = os.fsencode(program.name).lower()
-        line = body.lower().strip(b" \t\r\n")
-        return line in (name + b" -window", b'"' + name + b'" -window')
-    except OSError:
-        return False
-    finally:
-        os.close(fd)
+            # A matching installer remains accessible in Add apps. The
+            # installed tile always points directly at its actual EXE.
+            key = "".join(c for c in title.casefold() if c.isalnum())
+            if installed_id:
+                installed.add(key)
+                title += "   ·   Installed"
+            elif key and key in installed:
+                continue
+            elif path.suffix.lower() == ".msi":
+                title += "   ·   Installer"
+            yield path, title
 
 
 def start_program(program, env, progress=lambda _: None):
@@ -348,22 +365,8 @@ def start_program(program, env, progress=lambda _: None):
         bits = "32-bit or 64-bit" if BOX64 else "32-bit"
         raise RuntimeError(f"Cannot open {program.name}. Choose a compatible {bits} Windows EXE or MSI.")
     action = "--install" if installer else "--run"
-    if not profile and not installer:
-        from apk_starter.diamond_portable import prepare
-        key = hashlib.sha256(os.fsencode(program.relative_to(root.parent.parent))).hexdigest()
-        legacy = card / ("sd-" + key[:32])
-        # Keep already-unpacked packages at their original path. Package
-        # data and the shared Wine registry have independent lifetimes.
-        prepared = prepare(program, legacy if real_directory(legacy) else card / "packages", progress)
-        if prepared != program:
-            if not is_windows_package(prepared):
-                raise RuntimeError("The program inside this portable package is incompatible with this device.")
-            program = prepared
-            if has_windowed_shortcut(program):
-                action = "--run-windowed"
-            print("diamond-windows: portable-ready", file=sys.stderr, flush=True)
-    # Finish extraction before Wine opens a window or starts its background
-    # services. A failed unpack must not start or change the shared prefix.
+    # Let Wine run the selected EXE, including self-extracting installers.
+    # Do not interpret archives or neighboring batch files in the catalog.
     prepare_prefix(card, guest, profile, progress)
     check_mount(card, Path("/proc/self/mountinfo").read_text())
     progress("Opening Windows app…")
@@ -526,6 +529,10 @@ class Diagnostics:
                     if not chunk:
                         break
                     recent = self.tail[-128:] + chunk
+                    if b"diamond-gles: sgx-context" in recent:
+                        report("sgx-context")
+                    if b"diamond-windows: gpu-unavailable" in recent:
+                        report("gpu-unavailable")
                     reason = failure_reason(1, recent)
                     self.tail = (self.tail + chunk)[-16384:]
                     # A failed media probe may be optional. Record it for
@@ -586,6 +593,8 @@ def main():
     if not os.access(WINDOWS_LAUNCHER, os.X_OK):
         raise RuntimeError("The Windows runtime is missing from this apps image.")
     env = configure()
+    if len(sys.argv) == 1:
+        threading.Thread(target=start_session, args=(env,), daemon=True).start()
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, GLib, Gtk
@@ -625,7 +634,7 @@ def main():
         def show_catalog(entries, notice):
             tiles = []
             for path, text in entries or ():
-                label, _, kind = text.rpartition("   ·   ")
+                label, _, kind = text.partition("   ·   ")
                 verb = "Install MSI" if kind == "Installer" else kind
                 tiles.append(Tile(label, verb, str(path), lambda path=path: choose(path),
                                   load_icon=lambda path=path: windows_icon(path),

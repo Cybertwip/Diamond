@@ -49,13 +49,13 @@ the share automatically during shutdown and restart. Eject the volume on
 the computer before unplugging or choosing **Settings → USB Mode → Exit PC Mode**.
 Once the tablet remounts it, open **Android → Add apps** and select a
 package in the SD app library. In **Windows**, select an **Install MSI**
-tile and confirm **Install**, or tap a **Portable** tile to open its EXE.
+tile and confirm **Install**, or tap an EXE tile to run it.
 Use only packages you trust.
 
 Android and Windows need a writable ext4 SD card for installed apps and
-private data. The launchers read the public folders without changing them.
-A portable app needs its folder every time it runs. Installed Windows apps
-in standard Program Files folders can run after you remove the MSI.
+private data. Windows installers can write beside the EXE while Diamond
+owns the public volume. PC Mode keeps the private profiles available.
+Installed Windows apps can run from their SD profile after you remove the MSI.
 **Media** indexes music and videos in DIAMOND, skipping hidden folders.
 
 ## Debug connection

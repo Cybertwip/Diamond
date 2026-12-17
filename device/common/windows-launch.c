@@ -70,7 +70,16 @@ int main(int argc, char **argv) {
     if (fd < 0) return 1;
     if (!strcmp(argv[1], "--check"))
         return (msi ? check_msi(fd) : diamond_debug_windows_pe32(fd)) ? 1 : 0;
-    if (!strcmp(argv[1], "--update-prefix")) {
+    if (!strcmp(argv[1], "--start-session")) {
+        // Start Wine's normal service initialization in the user's X11
+        // session. Never run an inbox program or a shell startup script.
+        char directory[PATH_MAX];
+        char *start[] = {"/d", "/c", "exit", NULL};
+        if (strcmp(argv[2], "cmd.exe") || !getcwd(directory, sizeof directory) ||
+            strcmp(directory, SYSTEM_PE) || diamond_win_trusted_file(SYSTEM_PE "/cmd.exe", 0, 0) ||
+            diamond_debug_windows_preflight(fd)) return 1;
+        diamond_debug_windows_exec(fd, argv[2], start);
+    } else if (!strcmp(argv[1], "--update-prefix")) {
         // Only run the read-only runtime's own setup program with this flag.
         char directory[PATH_MAX];
         char *update[] = {"-u", NULL};
@@ -80,16 +89,9 @@ int main(int argc, char **argv) {
         diamond_debug_windows_exec(fd, argv[2], update);
     } else if (msi && !strcmp(argv[1], "--install")) {
         install_msi(fd, argv[2]);
-    } else if (!msi && (!strcmp(argv[1], "--run") || !strcmp(argv[1], "--run-windowed"))) {
-        char *windowed[] = {"-window", NULL};
-        // Skip the portable edition's intro movies. Let Direct3D negotiate
-        // the rendering path and leave the user's video settings intact.
-        char *halo[] = {"-window", "-novideo", NULL};
-        char **options = NULL;
-        if (!strcmp(argv[1], "--run-windowed"))
-            options = !strcasecmp(argv[2], "haloce.exe") ? halo : windowed;
+    } else if (!msi && !strcmp(argv[1], "--run")) {
         if (!diamond_debug_windows_preflight(fd))
-            diamond_debug_windows_exec(fd, argv[2], options);
+            diamond_debug_windows_exec(fd, argv[2], NULL);
     } else {
         return 2;
     }

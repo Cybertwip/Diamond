@@ -307,7 +307,7 @@ class LauncherTiles(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("launcher", Path(__file__).with_name("box86-launcher.py"))
         launcher = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(launcher)
-        apps = [(self.home / "Atlas.exe", "Atlas   ·   Portable"),
+        apps = [(self.home / "Atlas.exe", "Atlas"),
                 (self.home / "Editor.msi", "Editor   ·   Installer")]
         child = Mock(returncode=0, stderr=None)
         child.poll.return_value = 0

@@ -16,14 +16,9 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "apps/
 
 
 class Box86Environment(unittest.TestCase):
-    def test_installer_inboxes_use_sd_volume_paths_and_keep_portable_keys(self):
+    def test_installer_inboxes_use_sd_volume_paths(self):
         self.assertEqual(launcher.WINDOWS_FOLDERS, (Path("/volumes/SD/windows"),
                                                     Path("/volumes/DIAMOND/windows")))
-        for root in launcher.WINDOWS_FOLDERS:
-            program = root / "Demo" / "Setup.exe"
-            # The portable cache key excludes the old /tmp or new /volumes root.
-            self.assertEqual(program.relative_to(root.parent.parent),
-                             Path(root.parent.name) / "windows/Demo/Setup.exe")
 
     def test_wine_and_launcher_use_the_same_private_card_home(self):
         card = launcher.WINDOWS_CARD
@@ -50,6 +45,25 @@ class Box86Environment(unittest.TestCase):
             (windows / name).write_bytes(b"MZ")
         for name in ("system.reg", "user.reg"):
             (prefix / name).write_text("WINE REGISTRY Version 2")
+
+    def test_session_prepares_services_only_for_an_existing_ready_shared_profile(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.subprocess, "run") as run:
+            card = Path(tmp).resolve()
+            mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+            with patch.object(launcher, "WINDOWS_CARD", card), patch.object(Path, "read_text", return_value=mount):
+                launcher.start_session({})
+                self.assertFalse(list(card.iterdir()))
+                run.assert_not_called()
+                prefix = launcher.prefix_dir(card / "wine")
+                prefix.mkdir(parents=True)
+                self.populate(prefix)
+                launcher.start_session({})
+                run.assert_called_once_with([launcher.WINDOWS_LAUNCHER, "--start-session", "cmd.exe"],
+                                            cwd=launcher.wine_modules(), env={"DIAMOND_DEBUG_APP_ID": "wine"},
+                                            stdin=launcher.subprocess.DEVNULL, timeout=90)
+                (prefix / "drive_c/windows/explorer.exe").unlink()
+                launcher.start_session({})
+                self.assertEqual(run.call_count, 1)
 
     def test_prefix_bootstrap_precedes_launch_and_is_reused(self):
         for box64 in (False, True):
@@ -258,25 +272,6 @@ class Box86Environment(unittest.TestCase):
             self.assertEqual(launcher.catalog(root / "alias"), [])
             check.assert_not_called()
 
-    def test_portable_window_hint_never_executes_a_script_or_other_command(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp).resolve()
-            program = base / "Game.exe"
-            program.write_bytes(b"MZ")
-            hint = base / "Windowed Mode.bat"
-            self.assertFalse(launcher.has_windowed_shortcut(program))
-            for line in (b"game.exe -window", b'"Game.exe" -window\r\n'):
-                hint.write_bytes(line)
-                self.assertTrue(launcher.has_windowed_shortcut(program))
-            for line in (b"game.exe", b"wrong.exe -window", b"game.exe -window & start other.exe",
-                         b"game.exe -window\r\nother.exe", b"game.exe -window" + b" " * 512):
-                hint.write_bytes(line)
-                self.assertFalse(launcher.has_windowed_shortcut(program))
-            hint.unlink()
-            hint.symlink_to(program)
-            program.write_bytes(b"Game.exe -window")
-            self.assertFalse(launcher.has_windowed_shortcut(program))
-
     def test_windows_launch_rechecks_file_and_shares_prefix(self):
         with tempfile.TemporaryDirectory() as tmp:
             card = Path(tmp).resolve() / "state"
@@ -322,30 +317,51 @@ class Box86Environment(unittest.TestCase):
                     launcher.start_program(exe, env)
                 spawn.assert_not_called()
 
-    def test_packed_program_uses_only_the_fixed_windowed_mode(self):
+    def test_exe_runs_directly_even_with_an_archive_and_batch_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
-            package, target = base / "Tile.exe", base / "Game.exe"
-            package.write_bytes(b"MZ")
-            target.write_bytes(b"MZ")
-            (base / "Windowed Mode.bat").write_bytes(b"Game.exe -window")
-            with patch.object(launcher, "WINDOWS_CARD", base), patch.object(
-                    launcher, "windows_sources", return_value=[(base, None)]), patch.object(
-                    launcher, "check_mount"), patch.object(Path, "read_text", return_value=""), patch.object(
-                    launcher, "prepare_prefix") as prefix, patch.object(launcher, "is_windows_package", return_value=True), patch(
-                    "apk_starter.diamond_portable.prepare") as unpack, patch.object(
-                    launcher.subprocess, "Popen") as spawn:
-                unpack.side_effect = ValueError("partial package")
-                with self.assertRaisesRegex(ValueError, "partial package"):
-                    launcher.start_program(package, {})
-                prefix.assert_not_called()
-                spawn.assert_not_called()
-                unpack.side_effect = None
-                unpack.return_value = target
+            package = base / "Installer.exe"
+            package.write_bytes(b"MZ" + bytes(96) + b"7z\xbc\xaf\x27\x1c")
+            (base / "Windowed Mode.bat").write_bytes(b"Installer.exe -window")
+            with patch.multiple(launcher, WINDOWS_CARD=base, WINDOWS_FOLDERS=(base,)), \
+                    patch.object(Path, "read_text", return_value=""), patch.object(launcher, "check_mount"), \
+                    patch.object(launcher, "prepare_prefix"), \
+                    patch.object(launcher, "is_windows_package", return_value=True), \
+                    patch.object(launcher.subprocess, "Popen") as spawn:
+                self.assertEqual(list(launcher.windows_catalog()), [(package, "Installer")])
                 launcher.start_program(package, {})
-                prefix.assert_called_once()
-                spawn.assert_called_once_with([launcher.WINDOWS_LAUNCHER, "--run-windowed", target.name],
+                spawn.assert_called_once_with([launcher.WINDOWS_LAUNCHER, "--run", package.name],
                                               cwd=base, env={}, stderr=launcher.subprocess.PIPE)
+
+    def test_installed_tile_points_to_program_even_without_original_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            card, inbox = base / "state", base / "windows"
+            inbox.mkdir()
+            setup = inbox / "HALO-CE.exe"
+            setup.touch()
+            done = card / "packages" / ("portable-" + "a" * 32) / "Game files"
+            done.mkdir(parents=True)
+            app = done / "haloce.exe"
+            app.touch()
+            pending = done.parents[1] / ".unpacking-abc"
+            pending.mkdir()
+            (pending / "partial.exe").touch()
+            new = launcher.prefix_dir(card / "wine") / "drive_c/Games/Example/Play.exe"
+            new.parent.mkdir(parents=True)
+            new.touch()
+            with patch.multiple(launcher, WINDOWS_CARD=card, WINDOWS_FOLDERS=(inbox,)), \
+                    patch.object(Path, "read_text", return_value=""), patch.object(launcher, "check_mount"), \
+                    patch.object(launcher, "prepare_prefix"), \
+                    patch.object(launcher, "is_windows_package", return_value=True), \
+                    patch.object(launcher.subprocess, "Popen") as spawn:
+                expected = [(app, "haloce   ·   Installed"), (new, "Play   ·   Installed")]
+                self.assertCountEqual(launcher.windows_catalog(), expected)
+                setup.unlink()
+                self.assertCountEqual(launcher.windows_catalog(), expected)
+                launcher.start_program(app, {})
+                spawn.assert_called_once_with([launcher.WINDOWS_LAUNCHER, "--run", app.name],
+                                              cwd=done, env={}, stderr=launcher.subprocess.PIPE)
 
     def test_graphics_detail_is_fixed_and_does_not_expose_paths(self):
         for message, label in (

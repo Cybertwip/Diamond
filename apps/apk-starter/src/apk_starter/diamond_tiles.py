@@ -145,7 +145,7 @@ class Tile:
 
     def button(self, clicked):
         color = blake2s(self.key.encode("utf-8", "replace"), digest_size=1).digest()[0] % len(COLORS)
-        button = Gtk.Button(hexpand=True, tooltip_text=f"{self.name} · {self.action}")
+        button = Gtk.Button(hexpand=True, tooltip_text=f"{self.name} · {self.action}" if self.action else self.name)
         button.add_css_class("tile")
         button.add_css_class(f"tint{color}")
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -167,6 +167,7 @@ class Tile:
         for value, style in ((self.name, "name"), (self.action, "action")):
             text = Gtk.Label(label=value, xalign=0, ellipsize=Pango.EllipsizeMode.END, width_chars=1)
             text.add_css_class(style)
+            text.set_visible(bool(value))
             body.append(text)
         button.set_child(body)
         button.connect("clicked", lambda _button, key=self.key: clicked(key))
@@ -312,7 +313,8 @@ class Collection(Gtk.Box):
                 button = old[1]
                 if tile.action != old[0].action:
                     button.get_child().get_last_child().set_text(tile.action)
-                    button.set_tooltip_text(f"{tile.name} · {tile.action}")
+                    button.get_child().get_last_child().set_visible(bool(tile.action))
+                    button.set_tooltip_text(f"{tile.name} · {tile.action}" if tile.action else tile.name)
             else:
                 button = tile.button(self._click)
             self.tiles[tile.key] = tile, button

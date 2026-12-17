@@ -75,6 +75,17 @@ class WindowsRuntimeAdapter(unittest.TestCase):
 int main(int argc, char **argv) {
     if (argc != 3) return 100;
     if (argv[1][0] == 'd') return strcmp(DIAMOND_WIN_DLL_PATH, argv[2]) != 0;
+    if (argv[1][0] == 'g') {
+        unsetenv("DIAMOND_WINDOWS_GLES");
+        unsetenv("DIAMOND_WINDOWS_EGL");
+        setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
+        setenv("GALLIUM_DRIVER","llvmpipe",1);
+        setenv("BOX86_LIBGL","/tmp/untrusted",1);
+        if (diamond_win_graphics()) return 105;
+        const char *overrides=getenv("WINEDLLOVERRIDES");
+        return getenv("LIBGL_ALWAYS_SOFTWARE") || getenv("GALLIUM_DRIVER") ||
+            getenv("BOX86_LIBGL") || !overrides || !strstr(overrides,"opengl32,wined3d,winevulkan=");
+    }
     int f = open(argv[2], O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     if (f < 0) return 101;
     switch (argv[1][0]) {
@@ -102,7 +113,7 @@ int main(int argc, char **argv) {
         ):
             subprocess.run([adapter, "dirs", ";".join(directories)], check=True)
 
-    def test_catalog_supplies_only_fixed_windowed_options(self):
+    def test_catalog_runs_the_selected_exe_without_injecting_switches(self):
         # Capture the catalog's call at the Wine boundary. No guest is run.
         source = self.base / "catalog.c"
         source.write_text(r'''
@@ -112,7 +123,7 @@ int main(int argc, char **argv) {
 #include "debug-windows.h"
 static void capture(int fd, const char *leaf, char *const *args) {
     if (fd < 0) exit(90);
-    puts(diamond_win_dll_overrides(leaf, args));
+    puts(diamond_win_dll_overrides(leaf));
     puts(leaf);
     if (args) while (*args) puts(*args++);
     exit(0);
@@ -126,17 +137,18 @@ static void capture(int fd, const char *leaf, char *const *args) {
             catalog = self.base / "catalog"
             subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", *flag,
                             "-I", str(COMMON), str(source), "-o", str(catalog)], check=True)
-            for option, expected in (("--run", []), ("--run-windowed", ["-window"])):
-                output = subprocess.check_output([catalog, option, self.exe.name], cwd=self.base, text=True)
-                self.assertEqual(output.splitlines(), ["mscoree,mshtml=", self.exe.name, *expected])
-            halo = self.base / "HaloCE.EXE"
-            halo.write_bytes(pe32())
-            for option, expected in (("--run", []), ("--run-windowed", ["-window", "-novideo"])):
-                output = subprocess.check_output([catalog, option, halo.name], cwd=self.base, text=True)
-                overrides = "mscoree,mshtml,quartz=" if not flag and option == "--run-windowed" else "mscoree,mshtml="
-                self.assertEqual(output.splitlines(), [overrides, halo.name, *expected])
+            for name in (self.exe.name, "HaloCE.EXE"):
+                (self.base / name).write_bytes(pe32())
+                output = subprocess.check_output([catalog, "--run", name], cwd=self.base, text=True)
+                self.assertEqual(output.splitlines()[1:], [name])
+                self.assertEqual(subprocess.run([catalog, "--run-windowed", name],
+                                                cwd=self.base).returncode, 2)
             self.assertEqual(subprocess.run([catalog, "--run", self.exe.name, "-extra"],
                                             cwd=self.base).returncode, 2)
+
+    def test_unprobed_display_cannot_fall_back_to_software(self):
+        for runner in (self.check, self.wow):
+            subprocess.run([runner, "graphics", "-"], check=True)
 
     def test_wow64_accepts_both_pe_widths_and_checks_optional_header(self):
         def check(data):

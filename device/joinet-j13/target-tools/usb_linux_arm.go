@@ -4,6 +4,8 @@
 package main
 
 import (
+	"diamond/sdcheck"
+
 	"context"
 	"errors"
 	"fmt"
@@ -180,7 +182,8 @@ func watchUSB() error {
 		os.Remove(library.run + key)
 	}
 	s.g.probe = library.probe
-	s.g.share = exclusivePublicShare(library.run+"public-lock", library.share)
+	s.g.publicLock = sdcheck.PublicLock
+	s.g.share = sdcheck.ExclusivePublicShare(s.g.publicLock, library.share)
 	s.closeProfiles = library.closeProfiles
 	s.usbPower = func() string { return field("/sys/class/power_supply/atc260x-usb/online") }
 	s.stock = func() error { return startUSBFunction("g_android", android+"enable") }

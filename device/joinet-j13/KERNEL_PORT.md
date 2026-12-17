@@ -227,7 +227,9 @@ Check `/run/diagnostics/` for `modules.log`, `storage.log`, `apps.log`,
 `usb.log`, `wifi.log`, `powervr.log` and `drivers.json`.
 
 The J13 uses the shared Pixi ARMhf application builder with ARMv7 code
-generation and software display. Qualcomm firmware and the Pixi GPU and
+generation and private X11 displays. On this board init exposes the pinned
+EGL, GLES2 and gralloc names to the shared Windows graphics bridge. Wine
+enables 3D only after an unprivileged SGX rendering test. Qualcomm firmware and the Pixi GPU and
 USB services are excluded. Packaging is distinct from launch support.
 Media, camera, games and streaming still need hardware validation. The
 last three depend on available input, camera and network devices. Android,
@@ -378,16 +380,19 @@ its supervisor stops the server before releasing that lease.
 In Standard or USB Debug mode, a private FAT mount supplies the selected
 launcher's inbox. Windows can write to `windows/` for installers that
 unpack beside their executable. Android and Virtua have read-only inboxes.
-The Windows supervisor and USB worker take the same exclusive lock before
-writing FAT. Close Windows before switching to PC Mode. The boot-time
-Wine server uses only the private profile and does not hold this lock.
-In PC Mode the host owns FAT and the launchers use their installed apps.
+The shared inbox worker flushes FAT and makes its mount read-only before
+USB takes the write lock. It continues running when Windows is suspended.
+After eject it replaces the cached mount so new opens see host changes.
+The boot-time Wine server uses only the private profile. Windows can
+continue using its ext4 profile during PC Mode.
 Debug status includes the apps
 release ID, launcher source and private profile state. A development
 `--launcher-preview` directory must include the exact installed release's
 `apps-image.json`. By default, it also needs a static ARM32 supervisor
 and a static `diamond-windows`. It can also include the matching ARM32
 `diamond-app-input` bridge, which uses X11 libraries from that release.
+An optional `gles/` directory contains the output of
+`device/common/windows-gles/build.sh` for a matched ARMhf apps release.
 Add `--launcher-scripts-only` to preview
 the Python scripts using the native programs from the installed image.
 A mismatched release keeps the installed launcher and reports the mismatch.

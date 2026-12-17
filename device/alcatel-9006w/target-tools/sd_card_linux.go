@@ -2,6 +2,8 @@
 package main
 
 import (
+	"diamond/sdcheck"
+
 	"fmt"
 	"os"
 	"os/exec"
@@ -268,6 +270,14 @@ func (m *serviceManager) watchCard() {
 	}
 	defer lock.Close()
 	var previous, mounted, exported string
+	var handoff *os.File
+	release := func() {
+		if handoff != nil {
+			handoff.Close()
+			handoff = nil
+		}
+	}
+	defer release()
 	privateMounted := false
 	unmountPublic := func(flags int) bool {
 		if mounted == "" {
@@ -296,11 +306,18 @@ func (m *serviceManager) watchCard() {
 		return true
 	}
 	defer drop(syscall.MNT_DETACH)
-	// While a LUN exists, exclude app namespaces and never mount the public
-	// volume locally. Keep its private backing filesystem mounted.
+	// Ask managed app namespaces to yield the public FAT filesystem.
+	// Private ext4 profiles stay mounted and keep serving running apps.
 	export := func(key string) error {
 		if mounted == "" || previous != key {
 			return syscall.ENODEV
+		}
+		if privateMounted {
+			var err error
+			handoff, err = sdcheck.RequestPublicShare(sdcheck.PublicLock, time.Second)
+			if err != nil {
+				return err
+			}
 		}
 		name := mounted
 		dev, err := volumeDevice(name)
@@ -388,6 +405,7 @@ func (m *serviceManager) watchCard() {
 				os.Remove(browsing)
 				os.Remove(pcReady)
 				syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+				release()
 				exported = ""
 			} else if key != exported {
 				os.Remove(browsing)

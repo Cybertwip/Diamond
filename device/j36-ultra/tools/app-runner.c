@@ -1649,6 +1649,13 @@ int main(int argc,char **argv) {
             execl("/usr/bin/python3","python3","/opt/diamond/bin/diamond-camera.py",(char*)NULL);
         } else if(box86 || virtua) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0) _exit(126);
+            if (box86 && *render_node) {
+                unsetenv("LIBGL_ALWAYS_SOFTWARE");
+                setenv("DIAMOND_REQUIRE_GPU","1",1);
+                setenv("DIAMOND_LIMA_GLX","1",1);
+                if (probe_app_gl(render_node)) setenv("DIAMOND_WINDOWS_EGL","1",1);
+                else unsetenv("DIAMOND_LIMA_GLX");
+            }
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
             execl("/usr/bin/dbus-run-session","dbus-run-session","--",
                   virtua ? "/opt/diamond-apk/bin/diamond-virtua" : "/opt/diamond-apk/bin/diamond-box86",(char*)NULL);
