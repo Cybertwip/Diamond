@@ -205,15 +205,36 @@ static inline int diamond_windows_volumes(const char *target) {
                  "mode=0755,size=64k");
 }
 
-// A missing import folder must not hide already-installed apps. Only the
-// Windows and Linux runtime binds can map programs or companion libraries
-// executable. Neither the original card nor these public binds are writable
-// by the launched app. Keep the Android inbox noexec.
+// Self-extracting Windows installers write beside their executable. Allow
+// this inside the Windows directory only. Keep the other inboxes read-only.
+static inline int diamond_bind_windows(int volume, const char *target, bool create) {
+    bool created = create && mkdirat(volume,"windows",0755)==0;
+    int fd=openat(volume,"windows",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return errno==ENOENT ? 0 : -1;
+    struct stat base, st;
+    int result=-1;
+    if (fstat(volume,&base) || fstat(fd,&st) || st.st_dev!=base.st_dev) goto done;
+    // Older ext4 inboxes were created as root:root 0755. Grant the app
+    // access to this directory without modifying any existing children.
+    if (create && st.st_uid==0 && st.st_gid==0 &&
+        (created || (st.st_mode&07777)==0755) &&
+        (fchown(fd,65534,65534) || fchmod(fd,0755))) goto done;
+    char source[64];
+    snprintf(source,sizeof source,"/proc/self/fd/%d",fd);
+    if (mkdir(target,0700) || mount(source,target,NULL,MS_BIND,NULL)) goto done;
+    result=mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV,NULL);
+    if (result) umount(target);
+done:
+    close(fd);
+    return result;
+}
+
 static inline int diamond_bind_inbox(int root, const char *directory, const char *name, bool create) {
     const char *names[] = {name, !strcmp(name,"virtua") ? "games" : NULL};
     for (unsigned i=0;i<2 && names[i];i++) {
         char target[PATH_MAX];
         if (snprintf(target,sizeof target,"%s/%s",directory,names[i]) >= (int)sizeof target) return -1;
+        if (!strcmp(name,"windows")) return diamond_bind_windows(root,target,create);
         if (diamond_bind_directory(root,names[i],target,false,create && !i) &&
             strcmp(name,"android") &&
             mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)) return -1;

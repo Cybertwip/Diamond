@@ -10,6 +10,7 @@ import time
 import unittest
 from unittest.mock import ANY, Mock, patch
 import zipfile
+import zlib
 
 
 try:
@@ -104,6 +105,54 @@ class TileLayout(unittest.TestCase):
         setup.with_suffix(".ico").write_bytes(
             struct.pack("<HHHBBBBHHII", 0, 1, 1, 64, 64, 0, 0, 1, 32, len(icon), 22) + icon)
         self.assertEqual(windows_icon(setup), icon)
+
+    def test_paletted_binary_icon_and_mask(self):
+        from apk_starter.diamond_icons import windows_icon
+        # Two padded scan lines, bottom first. Red, green, red on top,
+        # with the central pixel transparent. No external image codec.
+        for bits, top, bottom in ((1, b"\x40", b"\xa0"), (4, b"\x01\x00", b"\x10\x10"),
+                                  (8, b"\x00\x01\x00", b"\x01\x00\x01")):
+            dib = struct.pack("<IiiHH6I", 40, 3, 4, 1, bits, 0, 0, 0, 0, 2, 0)
+            dib += bytes.fromhex("0000ff00 00ff0000")
+            dib += bottom.ljust(4, b"\0") + top.ljust(4, b"\0") + bytes.fromhex("00000000 40000000")
+            exe = self.home / "installer.exe"
+            exe.with_suffix(".ico").write_bytes(
+                struct.pack("<HHHBBBBHHII", 0, 1, 1, 3, 2, 2, 0, 1, bits, len(dib), 22) + dib)
+            png = windows_icon(exe)
+            self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(struct.unpack_from(">II", png, 16), (3, 2))
+            self.assertEqual(zlib.decompress(png[41:]), bytes.fromhex(
+                "00 ff0000ff 00ff0000 ff0000ff 00 00ff00ff ff0000ff 00ff00ff"))
+
+    def test_bitmap_icon_depths_and_alpha_precedence(self):
+        from apk_starter.diamond_icons import _resource_image
+        for bits, compression, data, expected in (
+            (16, 0, "007c0000 00000000", "ff0000ff"),
+            (16, 3, "00f80000 e0070000 1f000000 e0070000 00000000", "00ff00ff"),
+            (24, 0, "12345600 00000000", "563412ff"),
+            (32, 0, "12345600 00000000", "563412ff"),
+            (32, 0, "12345680 80000000", "56341280"),
+            (32, 0, "123456ff", "563412ff"),
+        ):
+            dib = struct.pack("<IiiHH6I", 40, 1, 2, 1, bits, compression, 0, 0, 0, 0, 0)
+            png = _resource_image(dib + bytes.fromhex(data))
+            self.assertEqual(zlib.decompress(png[41:]), b"\0" + bytes.fromhex(expected))
+
+    def test_invalid_icon_frame_falls_through(self):
+        from apk_starter.diamond_icons import _ico, _resource_image
+        from apkgen import png_bytes
+        png = png_bytes(32, 32)
+        bad = struct.pack("<IiiHH6I", 40, 64, 128, 1, 4, 0, 0, 0, 0, 0, 0)
+        ico = (struct.pack("<HHH", 0, 1, 2) +
+               struct.pack("<BBBBHHII", 64, 64, 0, 0, 1, 4, len(bad), 38) +
+               struct.pack("<BBBBHHII", 32, 32, 0, 0, 1, 32, len(png), 38 + len(bad)) + bad + png)
+        self.assertEqual(_ico(ico), png)
+        for end in (4, 8, 30, 39, len(ico) - 1):
+            self.assertIsNone(_ico(ico[:end]))
+        for width, height, bits, compression in ((-1, 2, 24, 0), (257, 2, 32, 0), (1, 3, 4, 0),
+                                                  (1, 2, 8, 1), (1, 2, 16, 3)):
+            dib = struct.pack("<IiiHH6I", 40, width, height, 1, bits, compression, 0, 0, 0, 0, 0)
+            self.assertIsNone(_resource_image(dib + bytes(2048)))
 
     def test_private_orders_ignore_corruption_aliases_and_missing_card(self):
         from apk_starter.diamond_layout import load_order, save_order
@@ -235,6 +284,24 @@ class LauncherTiles(unittest.TestCase):
             folders.buttons[0][0].emit("clicked")
             self.assertTrue(window.showing_collection())
             install.assert_called_once_with(parts, expected_package=None)
+
+    def test_windows_binary_icon_replaces_placeholder(self):
+        from apk_starter.diamond_icons import windows_icon
+        from apk_starter.diamond_tiles import Collection, Tile
+
+        exe = self.home / "Example.exe"
+        dib = struct.pack("<IiiHH6I", 40, 32, 64, 1, 4, 0, 0, 0, 0, 0, 0)
+        dib += bytes(4) + bytes.fromhex("153aff00") + bytes(14 * 4) + b"\x11" * 512 + bytes(128)
+        exe.with_suffix(".ico").write_bytes(
+            struct.pack("<HHHBBBBHHII", 0, 1, 1, 32, 32, 0, 0, 1, 4, len(dib), 22) + dib)
+        panel = Collection("Windows", [])
+        tile = Tile("Example", "Run", "app", lambda: None, platform="windows", load_icon=lambda: windows_icon(exe))
+        panel.show_tiles([tile], "1 app")
+        image = panel.tiles["app"][1].get_child().get_first_child()
+        placeholder = image.get_paintable()
+        self.until(lambda: panel.tiles["app"][0].icon is not None)
+        self.assertIsNotNone(image.get_paintable())
+        self.assertNotEqual(placeholder, image.get_paintable())
 
     def test_windows_launch_confirm_install_and_empty_refresh(self):
         spec = importlib.util.spec_from_file_location("launcher", Path(__file__).with_name("box86-launcher.py"))

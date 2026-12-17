@@ -347,6 +347,20 @@ class Box86Environment(unittest.TestCase):
                 spawn.assert_called_once_with([launcher.WINDOWS_LAUNCHER, "--run-windowed", target.name],
                                               cwd=base, env={}, stderr=launcher.subprocess.PIPE)
 
+    def test_graphics_detail_is_fixed_and_does_not_expose_paths(self):
+        for message, label in (
+            (b"err:d3d:Failed to initialize device, hr 0x8876017c.", "video-memory"),
+            (b"Failed to create a WGL context.", "gl-context"),
+            (b"Failed to initialize GL caps for adapter 0x123.", "gl-adapter"),
+            (b"Failed to initialize pixel shader, hr 0x1.", "shader"),
+            (b"Failed to initialize swapchain, hr 0x1.", "swapchain"),
+            (b"D3DERR_NOTAVAILABLE", "d3d-unavailable"),
+            (b"Failed to initialize device, hr 0x8876086c.", "d3d-invalid"),
+            (b"Failed to initialize device, hr 0x1.", "d3d-device"),
+            (b"err:d3d: unknown", None),
+        ):
+            self.assertEqual(launcher.graphics_detail(b"/private/path " + message), label)
+
     def test_live_graphics_event_is_bounded_and_private_before_exit(self):
         from io import StringIO
         read, write = os.pipe()
@@ -376,7 +390,8 @@ class Box86Environment(unittest.TestCase):
             diagnostics = launcher.Diagnostics(os.fdopen(read, "rb"))
             self.assertTrue(diagnostics.finished.wait(2))
             self.assertEqual(events.getvalue().split(), ["diamond-windows:", "live-media",
-                                                        "diamond-windows:", "live-graphics"])
+                                                        "diamond-windows:", "live-graphics",
+                                                        "diamond-windows:", "live-d3d-device"])
 
     def test_crash_returns_to_tiles_but_reports_the_signal_to_debug(self):
         from io import StringIO

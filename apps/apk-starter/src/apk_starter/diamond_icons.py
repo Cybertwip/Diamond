@@ -51,27 +51,104 @@ def android_icon(parts: list[Path]) -> bytes | None:
     return None
 
 
+def _rgba_png(width, height, rows):
+    def chunk(name, payload):
+        body = name + payload
+        return struct.pack(">I", len(payload)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
+            chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b""))
+
+
 def _resource_image(data: bytes) -> bytes | None:
-    png = _png(data)
-    if png:
+    """Decode an ICO frame or RT_ICON without Pillow or an ICO pixbuf loader."""
+    if png := _png(data):
         return png
-    if len(data) < 40:
+    if len(data) < 12:
         return None
-    header, w, h, planes, bits = struct.unpack_from("<IiiHH", data)
-    # Icon bitmaps contain both the color plane and a transparency mask.
-    if (header not in (40, 108, 124) or not 0 < w <= 256 or h != w * 2 or planes != 1 or
-            bits not in (1, 4, 8, 16, 24, 32)):
+    header, = struct.unpack_from("<I", data)
+    if header == 12:  # BITMAPCOREHEADER has three-byte palette entries.
+        w, h, planes, bits = struct.unpack_from("<4H", data, 4)
+        compression = colors = 0
+    elif header in (40, 52, 56, 108, 124) and header <= len(data):
+        w, h, planes, bits, compression, colors = struct.unpack_from("<iiHHI12xI", data, 4)
+    else:
         return None
-    ico = struct.pack("<HHHBBBBHHII", 0, 1, 1, w % 256, w % 256, 0, 0, planes, bits, len(data), 22) + data
-    # The small tablet image may omit the optional GdkPixbuf ICO loader.
-    try:
-        from PIL import Image
-        with Image.open(BytesIO(ico), formats=["ICO"]) as icon:
-            out = BytesIO()
-            icon.save(out, format="PNG")
-            return out.getvalue()
-    except (ImportError, OSError, ValueError, IndexError, struct.error):
-        return ico
+    # The DIB height includes the XOR color plane and the 1-bit AND mask.
+    height = abs(h) // 2
+    if (not 0 < w <= 256 or not 0 < height <= 256 or h % 2 or planes != 1 or
+            bits not in (1, 4, 8, 16, 24, 32) or compression not in (0, 3, 6)):
+        return None
+    offset = header
+    masks = ()
+    if compression:  # BI_BITFIELDS / BI_ALPHABITFIELDS
+        count = 4 if compression == 6 or header >= 56 else 3
+        end = 40 + 4 * count
+        if bits not in (16, 32) or len(data) < end or (header != 40 and header < end):
+            return None
+        masks = struct.unpack_from("<" + "I" * count, data, 40)
+        offset = max(offset, end)
+    elif bits == 16:
+        masks = (0x7c00, 0x03e0, 0x001f)
+    channels = []
+    used = 0
+    for i, mask in enumerate(masks):
+        if i == 3 and not mask and compression != 6:
+            break
+        if not mask or mask >> bits or mask & used:
+            return None
+        shift = (mask & -mask).bit_length() - 1
+        maximum = mask >> shift
+        if maximum & (maximum + 1):
+            return None
+        channels.append((shift, maximum))
+        used |= mask
+
+    if bits <= 8:
+        colors = colors or 1 << bits
+        if colors > 1 << bits:
+            return None
+    entry_size = 3 if header == 12 else 4
+    pixels = offset + colors * entry_size
+    stride = ((w * bits + 31) // 32) * 4
+    mask_start = pixels + height * stride
+    mask_stride = ((w + 31) // 32) * 4
+    has_mask = mask_start + height * mask_stride <= len(data)
+    if mask_start > len(data) or (not has_mask and (bits != 32 or mask_start != len(data))):
+        return None
+    # Legacy 32-bit icons reserve the high byte and leave it zero. Only
+    # prefer per-pixel alpha when the icon actually supplies some alpha.
+    alpha = False
+    if bits == 32 and not channels:
+        alpha = any(data[pixels + 3:mask_start:4])
+    palette = [data[i:i + 3][::-1] for i in range(offset, pixels, entry_size)] if bits <= 8 else []
+    rows = bytearray()
+    for y in range(height):
+        row = height - 1 - y if h > 0 else y
+        start = pixels + row * stride
+        mask = mask_start + row * mask_stride
+        rows.append(0)  # PNG filter None
+        for x in range(w):
+            pos = start + (x * bits // 8)
+            a = 0 if has_mask and data[mask + x // 8] & (128 >> (x % 8)) else 255
+            if bits <= 8:
+                index = (data[pos] >> (8 - bits - x * bits % 8)) & ((1 << bits) - 1)
+                if index >= len(palette):
+                    return None
+                rows.extend(palette[index])
+            elif channels:
+                value = int.from_bytes(data[pos:pos + bits // 8], "little")
+                samples = [((value >> shift) & maximum) * 255 // maximum for shift, maximum in channels]
+                rows.extend(samples[:3])
+                if len(samples) == 4:
+                    a = samples[3]
+            else:
+                rows.extend(data[pos:pos + 3][::-1])
+                if alpha:
+                    a = data[pos + 3]
+            rows.append(a)
+    return _rgba_png(w, height, rows)
 
 
 def _best(entries):
@@ -80,15 +157,16 @@ def _best(entries):
 
 
 def _ico(data: bytes) -> bytes | None:
-    if not data.startswith(b"\0\0\1\0"):
+    if len(data) < 6 or len(data) > MAX_ICON or not data.startswith(b"\0\0\1\0"):
         return None
     count, = struct.unpack_from("<H", data, 4)
-    if not 0 < count <= 128:
+    table_end = 6 + count * 16
+    if not 0 < count <= 128 or table_end > len(data):
         return None
     entries = []
     for i in range(count):
         width, _, _, _, _, bits, length, offset = struct.unpack_from("<BBBBHHII", data, 6 + i * 16)
-        if offset + length <= len(data):
+        if offset >= table_end and 0 < length <= len(data) - offset:
             entries.append((width or 256, bits, offset, length))
     for _, _, offset, length in _best(entries):
         if image := _resource_image(data[offset:offset + length]):

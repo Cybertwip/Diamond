@@ -77,13 +77,25 @@ def _texture(icon):
         except GLib.Error:
             return None
     else:
+        # The minimal ARM runtime has PNG support but format sniffing by
+        # PixbufLoader can fail. Request the decoder explicitly and retain
+        # the 64px size limit for large collections.
+        png = icon.startswith(b"\x89PNG\r\n\x1a\n")
         try:
-            loader = GdkPixbuf.PixbufLoader()
+            loader = GdkPixbuf.PixbufLoader.new_with_type("png") if png else GdkPixbuf.PixbufLoader()
             loader.connect("size-prepared", lambda ld, w, h: ld.set_size(64, 64))
             loader.write(icon)
             loader.close()
             image = loader.get_pixbuf()
         except GLib.Error:
+            if png and hasattr(Gdk.Texture, "new_from_bytes"):
+                from .icons import MAX_ICON_EDGE, png_size
+                size = png_size(icon)
+                if size and all(0 < n <= MAX_ICON_EDGE for n in size):
+                    try:
+                        return Gdk.Texture.new_from_bytes(GLib.Bytes.new(icon))
+                    except GLib.Error:
+                        pass
             return None
     return Gdk.Texture.new_for_pixbuf(image) if image else None
 

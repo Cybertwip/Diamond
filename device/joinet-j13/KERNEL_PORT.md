@@ -375,9 +375,14 @@ client and PC Mode have both released it. A prewarmed Wine server on a
 configured card also holds a lease. On shutdown or loss of the card grant,
 its supervisor stops the server before releasing that lease.
 
-In Standard or USB Debug mode, a private read-only FAT mount supplies
-the launcher's public inbox. In PC Mode the host owns FAT and the
-launchers use their installed apps. Debug status includes the apps
+In Standard or USB Debug mode, a private FAT mount supplies the selected
+launcher's inbox. Windows can write to `windows/` for installers that
+unpack beside their executable. Android and Virtua have read-only inboxes.
+The Windows supervisor and USB worker take the same exclusive lock before
+writing FAT. Close Windows before switching to PC Mode. The boot-time
+Wine server uses only the private profile and does not hold this lock.
+In PC Mode the host owns FAT and the launchers use their installed apps.
+Debug status includes the apps
 release ID, launcher source and private profile state. A development
 `--launcher-preview` directory must include the exact installed release's
 `apps-image.json`. By default, it also needs a static ARM32 supervisor

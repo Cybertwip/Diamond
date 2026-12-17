@@ -1830,10 +1830,6 @@ fn render_page(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f3
                 app.keyboard.draw(screen,pressed);
                 for cap in app.keyboard.keys(w,h) {app.hit(cap.rect,Action::Key(cap.key));}
             }
-            if app.session.as_ref().is_some_and(|session|session.closing()) {
-                screen.rounded(w/2-160,APP_TOP+18,320,44,12,0x344c43);
-                screen.text_case(w/2-135,APP_TOP+34,"Closing application...",2,0xffffff);
-            }
         },
     }
     // The calibration guide does not depend on mapped touch controls.

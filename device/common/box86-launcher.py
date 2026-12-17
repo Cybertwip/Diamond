@@ -385,6 +385,29 @@ def preparation_error(exc):
     return "prepare-error", str(exc)
 
 
+def graphics_detail(output):
+    """A fixed diagnostic for the first failing stage of Wine's 3D setup."""
+    text = output.lower()
+    for label, markers in (
+        ("video-memory", (b"gl_out_of_memory", b"d3derr_outofvideomemory", b"0x8876017c", b"0x8007000e")),
+        ("gl-context", (b"failed to create default context", b"failed to create a wgl context",
+                        b"failed to create a gl context", b"failed to create an opengl context",
+                        b"failed to create a glx context", b"could not initialize glx")),
+        ("gl-adapter", (b"failed to initialize gl caps", b"failed to initialize gl format info",
+                        b"received a null gl_renderer", b"failed to initialize adapter")),
+        ("shader", (b"failed to initialize vertex shader", b"failed to initialize pixel shader",
+                    b"failed to compile shader", b"failed to link shader")),
+        ("swapchain", (b"failed to initialize swapchain", b"failed to create swapchain")),
+        ("d3d-unavailable", (b"d3derr_notavailable", b"0x8876086a")),
+        ("d3d-invalid", (b"d3derr_invalidcall", b"0x8876086c")),
+        ("d3d-device", (b"failed to initialize device, hr", b"failed to create a direct3d device",
+                        b"failed to create wined3d device", b"failed to create the primary stateblock")),
+    ):
+        if any(marker in text for marker in markers):
+            return label
+    return None
+
+
 def failure_reason(code, output):
     """Only fixed categories can be published on USB. Never include guest output."""
     # A failed optional DLL lookup earlier in startup must not hide the
@@ -423,7 +446,7 @@ def failure_reason(code, output):
     if any(msg in text for msg in (b"failed to create a gl context", b"failed to create an opengl context",
                                    b"failed to initialize wined3d", b"failed to initialize 3d",
                                    b"failed to create a direct3d", b"d3derr_notavailable",
-                                   b"err:d3d:", b"err:dxgi:")):
+                                   b"err:d3d:", b"err:d3d9:", b"err:dxgi:")):
         return "graphics"
     if b"err:x11drv:" in text:
         return "display"
@@ -512,6 +535,9 @@ class Diagnostics:
                         report("media")
                     if reason in ("opengl", "graphics", "display-mode", "address-space", "memory", "x11"):
                         report(reason)
+                    detail = graphics_detail(recent)
+                    if detail:
+                        report(detail)
         except (OSError, ValueError):
             pass
         finally:

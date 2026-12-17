@@ -169,17 +169,15 @@ pub(super) fn mount_library(bytes: u64) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("Missing public FAT32 partition"))?;
     let (device, _handle) = attach_loop(&file, Some(partition))?;
     let source = CString::new(device).unwrap();
-    // Local consumers read the public FAT volume. Their writable profiles
-    // remain on the private ext4 mount, outside the exported disk.
-    // Keep the base mount noexec. A read-only Virtua inbox bind needs
-    // executable file modes for native Linux programs on FAT.
+    // The local owner can write until PC Mode unmounts the volume. Keep
+    // the base noexec and expose only the selected launcher directory.
     if unsafe {
         mount(
             source.as_ptr(),
             c"/storage/SD".as_ptr(),
             c"vfat".as_ptr(),
-            1 | 2 | 4 | 8,
-            c"utf8=1,dmask=0022,fmask=0022".as_ptr().cast(),
+            2 | 4 | 8,
+            c"utf8=1,uid=65534,gid=65534,dmask=0022,fmask=0022".as_ptr().cast(),
         )
     } != 0
     {

@@ -15,9 +15,9 @@ import (
 	"diamond/sdcheck"
 )
 
-// The USB worker is the sole owner of the outer ext4 filesystem. Only the
-// host writes FAT. The dashboard uses the shared, read-only FAT directory
-// reader in both modes, so it cannot write back stale allocation tables.
+// The USB worker owns the outer ext4 filesystem. Windows and the USB
+// host take turns writing FAT. The dashboard reads directories directly
+// in both modes, so it cannot write back stale allocation tables.
 type sdLibrary struct {
 	detect           func() sdCard
 	tools, root, run string

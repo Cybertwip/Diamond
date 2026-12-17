@@ -10,9 +10,59 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestPublicShareExcludesWindowsUntilDetach(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "public-lock")
+	windows, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.Close()
+	lock := func() error {
+		return syscall.Flock(int(windows.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+	calls, fail := 0, false
+	share := exclusivePublicShare(path, func(_ sdCard, on bool) error {
+		calls++
+		if lock() != syscall.EWOULDBLOCK {
+			t.Fatal("Windows could mount during USB transition")
+		}
+		if fail {
+			return os.ErrInvalid
+		}
+		return nil
+	})
+	if lock() != nil || share(sdCard{}, true) == nil || calls != 0 {
+		t.Fatal("USB exported a writable Windows mount")
+	}
+	unlock := func() {
+		if err := syscall.Flock(int(windows.Fd()), syscall.LOCK_UN); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unlock()
+	fail = true
+	if share(sdCard{}, true) != os.ErrInvalid || lock() != nil {
+		t.Fatal("failed export held lock")
+	}
+	unlock()
+	fail = false
+	if share(sdCard{}, true) != nil || lock() != syscall.EWOULDBLOCK {
+		t.Fatal("Windows could mount an exported image")
+	}
+	fail = true
+	if share(sdCard{}, false) != os.ErrInvalid || lock() != syscall.EWOULDBLOCK {
+		t.Fatal("failed detach released lock")
+	}
+	fail = false
+	if share(sdCard{}, false) != nil || lock() != nil {
+		t.Fatal("successful detach held lock")
+	}
+}
 
 func TestDebugHostInteroperability(t *testing.T) {
 	if runtime.GOOS == "windows" {

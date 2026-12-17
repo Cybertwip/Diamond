@@ -11,7 +11,7 @@ func TestPerformanceCounters(t *testing.T) {
 	root := fstest.MapFS{
 		"proc/meminfo":                  {Data: []byte("MemTotal: 409600 kB\nCached:  512 kB\nDirty: 3 kB\nSwapTotal: 204796 kB\nSwapFree: 0 kB\nOther: 0\n")},
 		"proc/stat":                     {Data: []byte("cpu  108 50 14 389 67 14 3 0 0\ncpu0 10 13\nprocs_blocked 2\n")},
-		"proc/vmstat":                   {Data: []byte("pgmajfault 300\npswpout 84\n")},
+		"proc/vmstat":                   {Data: []byte("pgmajfault 300\npswpout 84\noom_kill 1\n")},
 		"proc/uptime":                   {Data: []byte("41.30 3.2\n")},
 		"sys/devices/system/cpu/online": {Data: []byte("0-1\n")},
 	}
@@ -21,8 +21,23 @@ func TestPerformanceCounters(t *testing.T) {
 	}
 	if values["cpu_ticks"] != "108 50 14 389 67 14 3 0 0" || values["Cached_kB"] != "512" || values["uptime_s"] != "41.30" ||
 		values["procs_blocked"] != "2" || values["online"] != "0-1" || values["pgmajfault"] != "300" ||
-		values["MemTotal_kB"] != "409600" || values["SwapTotal_kB"] != "204796" || values["SwapFree_kB"] != "0" || len(values) != 11 {
+		values["MemTotal_kB"] != "409600" || values["SwapTotal_kB"] != "204796" || values["SwapFree_kB"] != "0" ||
+		values["oom_kill"] != "1" || len(values) != 12 {
 		t.Fatal(values)
+	}
+}
+
+func TestGraphicsCausePersistsOnlyForFailedLaunch(t *testing.T) {
+	log := "diamond-windows: running\ndiamond-windows: live-gl-adapter /private/file\n" +
+		"diamond-windows: live-video-memory\ndiamond-windows: live-d3d-device\ndiamond-windows: live-graphics\n"
+	if got := launcherEvents(log + "diamond-windows: graphics -9\n"); got !=
+		"Last Windows event: graphics -9\nLast Aurora event: none\nWindows 3D diagnostic: live-video-memory\nWindows warning before exit: live-graphics\n" {
+		t.Fatal(got)
+	}
+	for _, event := range []string{"closed 0", "running"} {
+		if got := launcherEvents(log + "diamond-windows: " + event + "\n"); got != "Last Windows event: "+event+"\nLast Aurora event: none\n" {
+			t.Fatal(got)
+		}
 	}
 }
 

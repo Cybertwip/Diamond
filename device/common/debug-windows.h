@@ -278,7 +278,9 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
         // Use only the packaged directories, even for existing SD prefixes.
         {"WINEPATH",DIAMOND_WIN_DLL_PATH},
         {"WINEDLLPATH",DIAMOND_WIN_LIB},{ "WINEDLLOVERRIDES",diamond_win_dll_overrides(entry_leaf,args) },
-        {"WINEDEBUG","fixme-all"},
+        // Wine reports the HRESULT of a failed CreateDevice as a warning.
+        // Keep per-frame tracing off. The launcher only exports fixed labels.
+        {"WINEDEBUG","fixme-all,warn+d3d9"},
 #ifdef DIAMOND_BOX64
         {"BOX64_NORCFILES","1"},{"BOX64_PATH","/usr/lib/wine"},
         {"BOX64_LD_LIBRARY_PATH","/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu"},
@@ -289,11 +291,17 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
     };
     for (size_t j=0;j<sizeof environment/sizeof *environment;++j)
         if (setenv(environment[j][0],environment[j][1],1)) return -1;
-    // On small systems Wine and Box already need CPU time and memory while
-    // llvmpipe creates its worker pool. This has no effect on hardware GL.
+    // Keep software rendering synchronous on half-gigabyte tablets. Each
+    // extra llvmpipe worker needs its own stack and per-thread raster data.
     long pages = sysconf(_SC_PHYS_PAGES), page_size = sysconf(_SC_PAGESIZE);
-    if (pages > 0 && page_size > 0 && (uint64_t)pages * page_size <= (1ULL << 30) &&
-        sysconf(_SC_NPROCESSORS_ONLN) > 1 && setenv("LP_NUM_THREADS","2",1)) return -1;
+    if (pages > 0 && page_size > 0 && !getenv("VGL_DISPLAY")) {
+        uint64_t ram = (uint64_t)pages * page_size;
+        if (ram <= (512ULL << 20)) {
+            if (setenv("LP_NUM_THREADS","0",1) || setenv("mesa_glthread","false",1) ||
+                setenv("MALLOC_ARENA_MAX","2",1)) return -1;
+        } else if (ram <= (1ULL << 30) && sysconf(_SC_NPROCESSORS_ONLN) > 1 &&
+                   setenv("LP_NUM_THREADS","2",1)) return -1;
+    }
 #ifndef DIAMOND_BOX64
     // Only the fixed ARMhf GL bridge can be restored after sanitizing the
     // environment. Never forward an application-provided preload path.

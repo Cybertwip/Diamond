@@ -33,7 +33,7 @@ func performanceReport(root fs.FS) string {
 			switch fields[0] {
 			case "MemTotal:", "MemFree:", "MemAvailable:", "Cached:", "Dirty:", "Writeback:", "Shmem:", "SwapTotal:", "SwapFree:":
 				values[strings.TrimSuffix(fields[0], ":")+"_kB"] = fields[1]
-			case "pgmajfault", "pswpin", "pswpout", "allocstall", "procs_running", "procs_blocked":
+			case "pgmajfault", "pswpin", "pswpout", "allocstall", "oom_kill", "procs_running", "procs_blocked":
 				values[fields[0]] = fields[1]
 			case "cpu":
 				values["cpu_ticks"] = strings.Join(fields[1:], " ")
@@ -47,7 +47,7 @@ func performanceReport(root fs.FS) string {
 // The log also contains private guest output. Report only fixed status codes
 // from this boot. Never forward paths, arguments, account names or log text.
 func launcherEvents(tail string) string {
-	var windows, aurora, warning string
+	var windows, aurora, warning, graphics string
 	ended := false
 	for _, line := range strings.Split(tail, "\n") {
 		if code, ok := strings.CutPrefix(line, "diamond-aurora: "); ok {
@@ -60,7 +60,14 @@ func launcherEvents(tail string) string {
 		if code, ok := strings.CutPrefix(line, "diamond-windows: "); ok {
 			switch code {
 			case "preparing", "portable-ready", "prepare-error", "prepare-full", "prepare-io", "prepare-pipe", "prepare-memory", "running":
-				windows, warning, ended = code, "", false
+				windows, warning, graphics, ended = code, "", "", false
+			case "live-video-memory", "live-gl-context", "live-gl-adapter", "live-shader",
+				"live-swapchain", "live-d3d-unavailable", "live-d3d-invalid", "live-d3d-device":
+				// The first 3D failure is often followed by a generic
+				// device error. Preserve the cause through process exit.
+				if !ended && graphics == "" {
+					graphics = code
+				}
 			case "live-opengl", "live-graphics", "live-display-mode", "live-address-space", "live-memory", "live-x11", "live-media":
 				// A Wine helper may continue writing after the child exits.
 				if !ended {
@@ -91,6 +98,9 @@ func launcherEvents(tail string) string {
 		aurora = "none"
 	}
 	report := "Last Windows event: " + windows + "\nLast Aurora event: " + aurora + "\n"
+	if graphics != "" && windows != "closed 0" {
+		report += "Windows 3D diagnostic: " + graphics + "\n"
+	}
 	if ended && warning != "" && windows != "closed 0" {
 		report += "Windows warning before exit: " + warning + "\n"
 	}

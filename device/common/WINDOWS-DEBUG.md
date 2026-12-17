@@ -25,9 +25,10 @@ plus an ext4 app SD card. Windows programs share the hidden
 directory. Wine uses that mount for its home, registry and C drive. The
 launcher keeps configuration, data and caches on the same card. Session
 sockets and temporary runtime files can still use `/tmp`.
-Installers see read-only SD sources under `Z:\volumes\SD\windows` or
-`Z:\volumes\DIAMOND\windows`. Install to `C:` for writable storage on
-the private SD profile. Portable package keys are relative to the volume
+Installers can write beside their executable under `Z:\volumes\SD\windows`
+or `Z:\volumes\DIAMOND\windows` while Diamond owns the volume. This
+allows installers to create or replace files in that directory. Use `C:`
+for the private SD profile. Portable package keys are relative to the volume
 directory, so moving the mount points leaves existing extractions usable.
 
 During tablet startup, the app supervisor starts Wine's server in the
@@ -77,9 +78,11 @@ GStreamer decoder even when the movies are skipped. Suppressing only
 the decoder causes a delay-load exception.
 
 After an application crash the launcher returns to the tiles without
-a crash banner. USB Debug retains the exit code and the last recognized
-live warning from that run. The warning alone does not identify the
-cause of a crash.
+a crash banner. USB Debug retains the exit code, the last recognized
+live warning and the first recognized Direct3D failure from that run.
+Only fixed categories are exposed. A warning alone cannot identify the
+cause of a crash. On devices with up to 512 MiB of RAM, software rendering
+uses synchronous llvmpipe to avoid allocating additional worker stacks.
 
 The launcher finishes unpacking the portable program before starting Wine.
 It prepares or repairs the shared SD prefix only when needed. During program

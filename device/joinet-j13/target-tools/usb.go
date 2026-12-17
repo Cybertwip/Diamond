@@ -6,11 +6,50 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 )
 
 const android = "/sys/class/android_usb/android0/"
 const usbRun = "/run/diamond-usb-"
+
+// A writable FAT mount in the Windows namespace and a USB block export
+// must never overlap. Keep the lock through LUN removal and any retry.
+func exclusivePublicShare(path string, share func(sdCard, bool) error) func(sdCard, bool) error {
+	var writer *os.File
+	return func(image sdCard, on bool) error {
+		if !on {
+			if err := share(image, false); err != nil {
+				return err
+			}
+			if writer != nil {
+				writer.Close()
+				writer = nil
+			}
+			return nil
+		}
+		if writer != nil {
+			return errors.New("SD card already shared")
+		}
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+		if err != nil {
+			return err
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			f.Close()
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				return errors.New("Close Windows before sharing the SD card")
+			}
+			return err
+		}
+		if err := share(image, true); err != nil {
+			f.Close()
+			return err
+		}
+		writer = f
+		return nil
+	}
+}
 
 func usbRequest(token, line string) (string, error) {
 	parts := strings.Fields(line)
