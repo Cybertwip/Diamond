@@ -13,7 +13,7 @@ extra = pathlib.Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
 arch = "arm-linux-gnueabihf"
 lib = output / "lib" / arch
 packages = set()
-for name in ("lib", "usr/bin", "bin", "opt", "share", "volumes", "tmp", "dev", "proc", "sys", "etc", "licenses"):
+for name in ("lib", "usr/bin", "bin", "opt", "share", "volumes", "tmp", "dev", "proc", "sys", "etc", "licenses", "home/diamond-app"):
     (output / name).mkdir(parents=True, exist_ok=True)
 lib.mkdir(exist_ok=True)
 (output / "downloads").symlink_to("volumes/downloads")

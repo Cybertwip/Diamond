@@ -606,15 +606,10 @@ pub fn files_pressed(screen:&mut Screen,state:Files<'_>,pressed:Option<usize>)->
 
 pub struct PowerLayout {
     pub panel:Rect,pub rows:[Rect;3],
-    // A physical B button serves this target on the J36 adapter.
-    #[cfg_attr(not(feature="touch-dashboard"),allow(dead_code))]
-    pub cancel:Rect,
-    #[cfg_attr(not(feature="touch-dashboard"),allow(dead_code))]
-    pub confirm:Rect,
 }
 pub fn power_layout(width:i32,height:i32)->PowerLayout {
     let(x,y)=(width/2-148,height/2-106);
-    PowerLayout{panel:Rect{x,y,w:296,h:212},rows:std::array::from_fn(|i|Rect{x:x+12,y:y+44+i as i32*42,w:272,h:37}),cancel:Rect{x:x+138,y:y+176,w:146,h:32},confirm:Rect{x:x+12,y:y+176,w:120,h:32}}
+    PowerLayout{panel:Rect{x,y,w:296,h:212},rows:std::array::from_fn(|i|Rect{x:x+12,y:y+44+i as i32*42,w:272,h:37})}
 }
 
 pub fn power(screen:&mut Screen,selected:usize) {

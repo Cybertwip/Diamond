@@ -16,6 +16,22 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "apps/
 
 
 class Box86Environment(unittest.TestCase):
+    def test_wine_and_launcher_use_the_same_private_card_home(self):
+        card = launcher.WINDOWS_CARD
+        self.assertEqual(card, Path("/home/diamond-app"))
+        header = Path(__file__).with_name("debug-windows.h").read_text()
+        self.assertIn(f'#define DIAMOND_WIN_HOME "{card}"', header)
+        with patch.object(launcher, "check_mount") as check, patch.object(launcher, "private_dir"), \
+             patch.object(os, "getuid", return_value=65534), patch.dict(os.environ), \
+             patch.object(Path, "read_text", return_value="mountinfo"):
+            env = launcher.configure()
+        check.assert_called_once_with(card, "mountinfo")
+        for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+            self.assertEqual(Path(env[key]).parent, card)
+        for box64, name in ((False, "prefix"), (True, "prefix64")):
+            with patch.object(launcher, "BOX64", box64):
+                self.assertEqual(launcher.prefix_dir(card / launcher.SHARED_HOME), card / "wine" / name)
+
     @staticmethod
     def populate(prefix):
         (prefix / "drive_c").mkdir(exist_ok=True)

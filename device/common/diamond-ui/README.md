@@ -42,6 +42,12 @@ reader in Standard mode as well. See the [J13 storage notes](../../joinet-j13/KE
 
 ## Power and redraws
 
+Hold Power to open the system menu over the current app, including
+Vault. The volume keys display the volume bar above the menu. Swipe
+right or tap outside Power, USB Connected or USB Settings to dismiss
+the top panel. Dismissing a USB picker preserves the current mode.
+Controller users can still press Back.
+
 Landscape half-turns keep the active GPU worker and its color conversion.
 The framebuffer transforms the scene coordinates relative to the worker's
 starting orientation. Touch input follows the new orientation once the

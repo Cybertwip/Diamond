@@ -44,7 +44,7 @@
 #define DIAMOND_WIN_DLL_PATH "Z:\\usr\\lib\\i386-linux-gnu\\wine\\i386-windows"
 #endif
 #define DIAMOND_WIN_KERNEL32 DIAMOND_WIN_LIB "/i386-windows/kernel32.dll"
-#define DIAMOND_WIN_HOME "/tmp/diamond-windows"
+#define DIAMOND_WIN_HOME "/home/diamond-app"
 #define DIAMOND_WIN_ARGS 32
 
 static inline uint16_t diamond_win_le16(const unsigned char *p)
@@ -189,7 +189,7 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
         errno=EPERM; return -1;
     }
     // Both supervisors bind the validated private SD volume before dropping
-    // privileges. Never populate the underlying RAM directory if the bind is
+    // privileges. Never populate the underlying home directory if the bind is
     // absent, even if it has the expected owner and permissions.
     struct statfs volume;
     if (statfs(DIAMOND_WIN_HOME,&volume)<0) return -1;

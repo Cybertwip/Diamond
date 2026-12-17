@@ -172,11 +172,20 @@ static int diamond_bind_sd_profile(int card,const char *target,uid_t owner,const
        (!created||(!fchown(home,owner,owner)&&!fchmod(home,0700)))&&
        !fstat(home,&st)&&st.st_uid==owner&&st.st_gid==owner&&(st.st_mode&0777)==0700) {
         char source[64];snprintf(source,sizeof source,"/proc/self/fd/%d",home);
-        if(!mkdir(target,0700)&&!mount(source,target,NULL,MS_BIND,NULL)){
+        // In a Windows namespace the read-only runtime already contains
+        // /home/diamond-app. Cover it with the private SD profile before
+        // starting the launcher. Other guests use new per-session targets.
+        if (!strcmp(name,".diamond-windows")) {
+            struct stat dest;
+            if (lstat(target,&dest)) goto done;
+            if (!S_ISDIR(dest.st_mode)) {errno=ENOTDIR;goto done;}
+        } else if (mkdir(target,0700)) goto done;
+        if(!mount(source,target,NULL,MS_BIND,NULL)){
             if(!mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV,NULL))result=0;
             else umount(target);
         }
     }else errno=EPERM;
+done: ;
     int saved=errno;
     if(home>=0)close(home);
     errno=saved;return result;

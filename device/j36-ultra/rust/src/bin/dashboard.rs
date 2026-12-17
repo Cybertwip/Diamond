@@ -4198,6 +4198,24 @@ fn main() -> io::Result<()> {
                 if child.is_some() || launch_pending.is_some() || recent_selection.is_some() ||
                     (home && !settings_open && browsing.is_none() && !background.is_empty()) { 0x13c } else { 0x134 }
             } else { key };
+            if matches!(key,114|115) && !standby && exit_pending.is_none() && app_exiting.is_none() {
+                settings.volume = if key == 114 { settings.volume.saturating_sub(1) } else { (settings.volume+1).min(6) };
+                settings.muted = settings.volume == 0;
+                audio.submit((settings.clone(), jack));
+                if !setup_required { generation += 1; save.submit(generation, &settings); }
+                overlay_until = Instant::now() + Duration::from_secs(2);
+                if let Some(control) = &mut app_control {
+                    let level = if settings.muted { 0 } else { settings.volume };
+                    let _ = control.channel.write_all(format!("V{level}\n").as_bytes());
+                } else if child.is_some() && native_volume_snapshot.is_none() && paused.is_none() && !power_menu {
+                    if signal_game(&child, &mut app_control, 19) {
+                        let mut snapshot = vec![0; screen.pixels.len()];
+                        let _ = screen.file.read_exact_at(&mut snapshot, 0);
+                        native_volume_snapshot = Some(snapshot);
+                    }
+                }
+                continue;
+            }
             if pad_controls && !standby && !power_menu && exit_pending.is_none() {
                 if !gip && matches!(key,0x13c|88) {
                     pad_controls = false;
@@ -4220,7 +4238,7 @@ fn main() -> io::Result<()> {
                 app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control));
                 home=true;notice.clear();break;
             }
-            if child.is_none() && launch_pending.is_some() && paused.is_none() && !matches!(key,0x13c|88) { continue; }
+            if child.is_none() && launch_pending.is_some() && paused.is_none() && !power_menu && !matches!(key,0x13c|88) { continue; }
             if child.is_none() && launch_pending.is_none() && !settings.muted && settings.volume > 0 && cue.is_none()
                 && Path::new("/audio-ready").exists() && last_cue.elapsed() > Duration::from_millis(90) {
                 let sound = match key {
@@ -4234,24 +4252,6 @@ fn main() -> io::Result<()> {
                     cue = Some(SoundCue::play(sound));
                     last_cue = Instant::now();
                 }
-            }
-            if matches!(key, 114 | 115) {
-                settings.volume = if key == 114 { settings.volume.saturating_sub(1) } else { (settings.volume+1).min(6) };
-                settings.muted = settings.volume == 0;
-                audio.submit((settings.clone(), jack));
-                if !setup_required { generation += 1; save.submit(generation, &settings); }
-                overlay_until = Instant::now() + Duration::from_secs(2);
-                if let Some(control) = &mut app_control {
-                    let level = if settings.muted { 0 } else { settings.volume };
-                    let _ = control.channel.write_all(format!("V{level}\n").as_bytes());
-                } else if child.is_some() && native_volume_snapshot.is_none() && paused.is_none() && !power_menu {
-                    if signal_game(&child, &mut app_control, 19) {
-                        let mut snapshot = vec![0; screen.pixels.len()];
-                        let _ = screen.file.read_exact_at(&mut snapshot, 0);
-                        native_volume_snapshot = Some(snapshot);
-                    }
-                }
-                continue;
             }
             if power_menu {
                 match key {
@@ -4681,6 +4681,13 @@ fn main() -> io::Result<()> {
             launch_pending=None;launch_splash=None;active_identity=None;
             notice="APPLICATION STARTUP TIMED OUT".into();home=true;
         }
+        // All dashboard-owned surfaces finish in the same order, including
+        // full-screen native panels and the paired-device dialog.
+        let present_ui=|screen:&mut Screen| -> io::Result<()> {
+            if power_menu {power_overlay(screen,power_row,false)?;}
+            if Instant::now()<overlay_until {volume_overlay(screen,&settings,false)?;}
+            screen.present()
+        };
         let opening = if child.is_none() { launch_pending.as_ref() }
             else if (native_display.is_some() || app_control.as_ref().is_some_and(|c| !c.suspended && !c.ready))
                 && paused.is_none() && !power_menu && app_exiting.is_none() { active_identity.as_ref() }
@@ -4696,6 +4703,7 @@ fn main() -> io::Result<()> {
             if let Some((_, start, pixels)) = &mut launch_splash {
                 boot_splash::animate(pixels, 6, boot_splash::spin_phase(start.elapsed().as_micros()));
                 screen.present_splash(pixels)?;
+                if Instant::now()<overlay_until {volume_overlay(&mut screen,&settings,true)?;}
             }
             thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
             continue;
@@ -4715,21 +4723,23 @@ fn main() -> io::Result<()> {
                 screen.rect(0,0,screen.width as i32,screen.height as i32,screen.surface(0x10192c));
                 notifications.draw(&mut screen, true);
                 if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+                present_ui(&mut screen)?;
             }
             thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
             continue;
         }
         if child.is_some() || (launch_pending.is_some() && paused.is_some()) {
-            if power_menu { let _ = power_overlay(&mut screen,power_row,true); }
+            if power_menu {
+                let _ = power_overlay(&mut screen,power_row,true);
+                if Instant::now()<overlay_until {let _ = volume_overlay(&mut screen,&settings,true);}
+            }
             else if let Some(menu) = &paused {
                 if let Err(error) = menu.draw(&mut screen, &status, &mut alerts) { eprintln!("Diamond: application preview: {error}"); }
                 if Instant::now() < overlay_until { let _ = volume_overlay(&mut screen,&settings,true); }
             } else if let Some(snapshot) = &native_volume_snapshot {
                 screen.pixels.copy_from_slice(snapshot);
-                volume_overlay(&mut screen,&settings,false)?;
                 if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+                present_ui(&mut screen)?;
             }
             thread::sleep(Duration::from_millis(40));
             continue;
@@ -4737,7 +4747,7 @@ fn main() -> io::Result<()> {
         if let Some(prompt)=pairing.as_ref().filter(|_| !power_menu && !standby) {
             prompt.draw(&mut screen);
             if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+            present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
@@ -4791,15 +4801,14 @@ fn main() -> io::Result<()> {
                 }
                 button_hints(&mut screen,24,h-45,w-48,&[("MENU","SETTINGS")]);
             }
-            if power_menu { power_overlay(&mut screen,power_row,false)?; }
             if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+            present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
-        if vault_visible && !power_menu && !standby {
+        if vault_allowed && vault.active() && !standby {
             vault.draw(&mut screen);
-            screen.present()?;
+            present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
@@ -4807,9 +4816,8 @@ fn main() -> io::Result<()> {
         if language_picker {
             draw_language_picker(&mut screen,language_selected);
             notifications.draw(&mut screen, true);
-            if power_menu { power_overlay(&mut screen,power_row,false)?; }
             if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+            present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
@@ -4820,10 +4828,8 @@ fn main() -> io::Result<()> {
                 screen.text(24,h/2-12,"INITIALIZING CLOCK...",2,0xf4f6ff);
             }
             if !wifi.active() && mode_pending.is_none() && !calibration { notifications.draw(&mut screen, true); }
-        if power_menu { power_overlay(&mut screen,power_row,false)?; }
-            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
             if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+            present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
@@ -4833,19 +4839,15 @@ fn main() -> io::Result<()> {
             shared_dashboard::device_info(&mut screen,&info_rows,info_scroll);
             button_hints(&mut screen,24,h-45,w-48,&[("PAD","SCROLL"),("B","BACK")]);
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
-        if power_menu { power_overlay(&mut screen,power_row,false)?; }
-            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
             if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+            present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         if settings_open && wifi.active() {
             wifi.draw(&mut screen);
-            if power_menu { power_overlay(&mut screen,power_row,false)?; }
-            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
             if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+            present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
@@ -4876,7 +4878,7 @@ fn main() -> io::Result<()> {
             if let Some(menu)=&restore_menu {
                 menu.draw(&mut screen);
                 if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+                present_ui(&mut screen)?;
                 thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
                 continue;
             }
@@ -4888,10 +4890,8 @@ fn main() -> io::Result<()> {
             if let Some((value, field)) = &clock_editor { draw_clock_editor(&mut screen,value,*field,false,clock_busy); }
             button_hints(&mut screen,24,h-45,w-48,shared_dashboard::settings_hints(setting_row));
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
-        if power_menu { power_overlay(&mut screen,power_row,false)?; }
-            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
             if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+            present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
@@ -4900,10 +4900,8 @@ fn main() -> io::Result<()> {
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration {
                 notifications.draw(&mut screen, browser.media || (pc_mode && browser.directory == browser.root));
             }
-        if power_menu { power_overlay(&mut screen,power_row,false)?; }
-            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
             if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+            present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
@@ -4922,10 +4920,8 @@ fn main() -> io::Result<()> {
                     screen.text_case(x+8,rect.y+8,fit_text(&label,1,cw-16),1,0xffffff);
                 }
             }
-            if power_menu { power_overlay(&mut screen,power_row,false)?; }
-            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
             if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+            present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
@@ -4948,20 +4944,16 @@ fn main() -> io::Result<()> {
             });
             button_hints(&mut screen,24,h-45,w-48,if background.is_empty() { &[("PAD","SELECT"),("A","OPEN")] } else { &[("A","OPEN"),("MENU","RECENT APPS")] });
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
-        if power_menu { power_overlay(&mut screen,power_row,false)?; }
-            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
             if !power_menu {alerts.draw(&mut screen);}
             if update_open {updates.draw(&mut screen);}
-                screen.present()?;
+            present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
         games.draw(&mut screen,pc_mode,local_ready,usb_status,false);
         if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
-        if power_menu { power_overlay(&mut screen,power_row,false)?; }
-            else if Instant::now() < overlay_until { volume_overlay(&mut screen,&settings,false)?; }
         if !power_menu {alerts.draw(&mut screen);}
-                screen.present()?;
+        present_ui(&mut screen)?;
         thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
     }
 }

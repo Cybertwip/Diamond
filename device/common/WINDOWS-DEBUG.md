@@ -21,7 +21,10 @@ Use the explicit opt-out if capacity is tight.
 Windows debug starts require the trusted image's real ARMhf Box86 and i386 Wine
 plus an ext4 app SD card. Windows programs share the hidden
 `.diamond-windows/wine/prefix` directory on that card. The guest path
-`/tmp/diamond-windows` is a bind mount of the card's private directory.
+`/home/diamond-app` is a private bind mount of the card's `.diamond-windows`
+directory. Wine uses that mount for its home, registry and C drive. The
+launcher keeps configuration, data and caches on the same card. Session
+sockets and temporary runtime files can still use `/tmp`.
 The supervisor rejects a missing or unsuitable card. The Windows package
 is exposed read-only. Programs using the same Wine prefix can modify its
 registry and files, so use only trusted programs. The runner does not elevate the

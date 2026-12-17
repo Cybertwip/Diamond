@@ -940,9 +940,13 @@ impl App {
                     return;
                 }
                 if self.pending_system.is_none() {
-                    if let Some(page)=self.closing_to.take() {self.page=page;self.app_error=None;}
-                    else if self.app_error.is_none() {self.page=self.app_return;}
-                    else if self.page==Page::Power {self.power_return=self.app_return;}
+                    let destination=if let Some(page)=self.closing_to.take() {
+                        self.app_error=None;Some(page)
+                    } else {self.app_error.is_none().then_some(self.app_return)};
+                    if self.page==Page::Power {
+                        if let Some(page)=destination {self.power_return=page;}
+                        self.power_controls=(false,false);
+                    } else if let Some(page)=destination {self.page=page;}
                 }
                 self.keyboard.visible=false;self.gamepad=Gamepad::new();self.pointer=Pointer::new();self.cancel_gestures();
                 if self.pending_system.is_none(){if let Some(id)=self.pending_launch.take(){self.launch(id,None,width,height);}}
@@ -1161,6 +1165,14 @@ impl App {
                 let(dx,dy)=(x-gesture.start.0,y-gesture.start.1);
                 let(max_x,max_y)=(gesture.max.0.max(dx.abs()),gesture.max.1.max(dy.abs()));
                 if gesture.page!=self.page{return None;}
+                if self.page==Page::Power {
+                    let panel=touch_rect(view::power_layout(width,height).panel);
+                    let outside=!panel.contains(gesture.start.0,gesture.start.1)&&!panel.contains(x,y);
+                    if touch_policy::swipe_right(gesture.start,(x,y),width) ||
+                        outside && max_x.max(max_y)<=touch_policy::SLOP && gesture.at.elapsed()<=Duration::from_secs(2) {
+                        return Some(Action::Back);
+                    }
+                }
                 if gesture.band&&max_x>18&&max_x>max_y {
                     self.carousel=(gesture.carousel-dx as f32/(width as f32/3.)).rem_euclid(view::home_tiles(self.phone_capable).len() as f32);
                     let tiles=self.tiles();
@@ -1180,6 +1192,22 @@ impl App {
                 let pressed=gesture.pressed?;
                 self.hits.iter().rev().find(|hit|hit.action==pressed.action&&hit.rect.contains(gesture.start.0,gesture.start.1)&&hit.rect.contains(x,y)).map(|hit|hit.action)
             }
+        }
+    }
+    // Outer Some consumes the event. Inner None means the hold or gesture
+    // is still in progress, or that Power masked an unrelated shortcut.
+    fn system_input(&mut self,event:Event,w:i32,h:i32,ready:bool)->Option<Option<Action>> {
+        match event {
+            Event::Power(down)=>Some(self.power_event(down,Instant::now())),
+            Event::Key(116)=>Some(Some(Action::Power)),
+            Event::Key(key @ (114|115)) if self.page!=Page::Calibration=>
+                Some(Some(Action::Volume(if key==115 {"up"} else {"down"}))),
+            _ if self.page==Page::Power=>{
+                if !ready || self.busy {return Some(None);}
+                Some(self.input(event,w,h).filter(|a|matches!(a,Action::Back|Action::Navigate(_)|
+                    Action::Open|Action::PowerOff|Action::Reboot|Action::LockScreen)))
+            }
+            _=>None,
         }
     }
     fn power_event(&mut self, pressed:bool, now:Instant)->Option<Action> {
@@ -1387,6 +1415,12 @@ fn setting_action(setting:view::Setting,change:i32)->Option<Action> {
 const TOUCH_SETTING_ACTIONS: [Action; 3] = [Action::Calibrate, Action::Rotate, Action::AutoRotate];
 
 fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta: f32) {
+    let vault=app.vault.active() && app.session.is_none() && app.page!=Page::Calibration;
+    render_frame(screen,app,assets,phase,delta,vault,None);
+}
+
+fn render_frame(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f32,
+                vault:bool,update:Option<&super::updates::Updates>) {
     app.hits.clear();screen.light=app.light;
     if let Some(transition)=&app.power_transition {
         if let Some(gpu)=&mut screen.gpu {gpu.begin_touch_frame();}
@@ -1398,6 +1432,42 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         screen_lock::draw(screen,app.screen_lock.view(),&app.status.clock,&app.status.battery_meter,app.touch_available);
         return; // lock owns the entire framebuffer, including banners and app overlays
     }
+    // Native panels own their background, but all awake frames finish
+    // with the same system overlays, including frames with a GPU app texture.
+    if vault {
+        screen.light=false;
+        if let Some(gpu)=&mut screen.gpu {gpu.begin_touch_frame();}
+        app.vault.draw_with_usb_status(screen,app.usb.vault_status());
+    } else {
+        render_page(screen,app,assets,phase,delta);
+        if app.page==Page::Calibration {return;}
+        if let Some(update)=update {update.draw(screen);}
+    }
+    let (w,h)=(screen.width as i32,screen.height as i32);
+    if app.page==Page::Power {
+        app.hits.clear();
+        view::power_for_pressed(screen,if app.controller_available{app.power_selected}else{usize::MAX},app.controller_available,
+            match app.pressed_action(){Some(Action::PowerOff)=>Some(0),Some(Action::Reboot)=>Some(1),Some(Action::LockScreen)=>Some(2),_=>None});
+        let layout=view::power_layout(w,h);
+        for(rect,action)in layout.rows.into_iter().zip([Action::PowerOff,Action::Reboot,Action::LockScreen]){app.hit(touch_rect(rect),action);}
+    }
+    let now=Instant::now();
+    if app.volume.visible(now) {
+        let x=w-212;
+        // Keep independent system notices readable on small displays.
+        let notice=!vault && app.page!=Page::Power && !app.busy && (app.archives.visible(now)||now<app.notice_until);
+        let y=if notice && x<(w+420)/2 {90}else{12};
+        screen.rounded(x,y,200,60,14,0x111e34);
+        let level=app.volume.displayed(app.status.volume,now);
+        let label=match level {Some(v) if v.percent()==0=>"SILENT",Some(_)=>"VOLUME",None=>"UNAVAILABLE"};
+        screen.text(x+12,y+8,label,2,0xf6f5ff);
+        screen.rounded(x+12,y+36,176,12,6,0x39334e);
+        if let Some(level)=level {let fill=176*level.percent() as i32/100;
+            if fill>0{screen.rounded(x+12,y+36,fill,12,6,0x8d79ff);}}
+    }
+}
+
+fn render_page(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f32) {
     let (w,h)=(screen.width as i32,screen.height as i32);
     if let Some(gpu)=&mut screen.gpu {
         gpu.begin_touch_frame();
@@ -1766,31 +1836,10 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
             screen.rounded(w/2-46,h-10,92,5,2,0xd6d9e2);
         }
     }
-    if app.page==Page::Power {
-        app.hits.clear();
-        view::power_for_pressed(screen,if app.controller_available{app.power_selected}else{usize::MAX},app.controller_available,
-            match app.pressed_action(){Some(Action::PowerOff)=>Some(0),Some(Action::Reboot)=>Some(1),Some(Action::LockScreen)=>Some(2),_=>None});
-        let layout=view::power_layout(w,h);
-        for(rect,action)in layout.rows.into_iter().zip([Action::PowerOff,Action::Reboot,Action::LockScreen]){app.hit(touch_rect(rect),action);}
-        if app.controller_available {app.hit(touch_rect(layout.cancel),Action::Back);app.hit(touch_rect(layout.confirm),Action::Open);}
-    }
     let now=Instant::now();
     let archive_visible=!app.busy&&app.page!=Page::Power&&app.archives.draw(screen,now);
     if !app.busy&&!archive_visible&&now<app.notice_until {
         view::system_notice(screen,&app.notice,now.saturating_duration_since(app.notice_started).as_secs_f32(),Some("DISMISS"),app.controller_available);
-    }
-    // J36 Ultra's dedicated non-interactive volume bar, not a push notice.
-    if app.volume.visible(now) {
-        let x=w-212;
-        // Keep simultaneous, independent system notices readable on small displays.
-        let y=if !app.busy&&(archive_visible||now<app.notice_until)&&x<(w+420)/2{90}else{12};
-        screen.rounded(x,y,200,60,14,0x111e34);
-        let level=app.volume.displayed(app.status.volume,now);
-        let label=match level {Some(v) if v.percent()==0=>"SILENT",Some(_)=>"VOLUME",None=>"UNAVAILABLE"};
-        screen.text(x+12,y+8,label,2,0xf6f5ff);
-        screen.rounded(x+12,y+36,176,12,6,0x39334e);
-        if let Some(level)=level {let fill=176*level.percent() as i32/100;
-            if fill>0{screen.rounded(x+12,y+36,fill,12,6,0x8d79ff);}}
     }
     if app.show_sd_prompt() {
         app.hits.clear();
@@ -2090,7 +2139,10 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
         Action::Back=>match app.page {
             Page::Wifi=>{app.wifi.close();app.page=Page::Settings;},
             Page::Calibration=>app.cancel_calibration(),
-            Page::Power=>{app.page=app.power_return;app.keyboard.visible=app.power_controls.0;app.gamepad.visible=app.power_controls.1;},
+            Page::Power=>{
+                app.hits.clear();
+                app.page=app.power_return;app.keyboard.visible=app.power_controls.0;app.gamepad.visible=app.power_controls.1;
+            },
             Page::Application(_)=>app.close_to(app.app_return,w,h),
             Page::Edl|Page::RevokeDebug=>{app.recovery_second=false;app.page=Page::Defaults;},
             Page::Defaults|Page::Device|Page::TouchSettings|Page::Language|Page::VolumeLevel|Page::BrightnessLevel|Page::DateTime=>app.page=Page::Settings,
@@ -2155,7 +2207,16 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             }
         },
         Action::Power=>{
-            if app.page!=Page::Power {app.power_return=app.page;app.power_controls=(app.keyboard.visible,app.gamepad.visible);app.release_input(w,h);app.power_selected=0;app.page=Page::Power;}
+            if app.page!=Page::Power {
+                app.power_return=app.page;app.power_controls=(app.keyboard.visible,app.gamepad.visible);
+                app.release_input(w,h);
+                app.hits.clear();app.notice_touch=None;app.alerts.cancel_touch();
+                app.usb.cancel_touch();
+                app.debug_usb.event(&Event::Touch(Touch::Cancel),w,h);
+                app.sd_prompt.event(Event::Touch(Touch::Cancel),w,h);
+                if app.vault.active(){app.vault.touch(true,-1,-1);}
+                app.power_selected=0;app.page=Page::Power;
+            }
         },
         Action::Brightness(change)=>{
             if let Some(value)=app.status.brightness {
@@ -2641,7 +2702,7 @@ fn run_live(options: Options) -> io::Result<()> {
             frame_clock.invalidate();
         }
         let vault_visible=use_vault && app.vault.active();
-        let can_open=!vault_visible && app.page!=Page::Calibration&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input()&&!app.debug_usb.active();
+        let can_open=!vault_visible && !matches!(app.page,Page::Power|Page::Calibration)&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input()&&!app.debug_usb.active();
         let usb_change=app.usb.poll(polled,can_open,&app.status.usb);
         if usb_change.changed {
             if app.usb.active()&&!usb_before {
@@ -2810,23 +2871,6 @@ fn run_live(options: Options) -> io::Result<()> {
             frame_clock.invalidate();
         }
         while let Some(event)=events.pop_front(){
-            if vault_visible && !app.screen_lock.captures_input() && !matches!(event,Event::Power(_)) {
-                if let Event::Touch(touch)=event {
-                    app.screen_lock.activity(Instant::now());
-                    if let Some(action)=app.edge_touch(if accept_actions {touch} else {Touch::Cancel},screen.width as i32,screen.height as i32) {
-                        if matches!(action,Some(Action::GestureBack)) {app.vault.back();}
-                    } else {match touch {
-                        Touch::Down(x,y) if accept_actions=>app.vault.touch(true,x,y),
-                        Touch::Up(x,y) if accept_actions=>app.vault.touch(false,x,y),
-                        Touch::Move(..) if accept_actions=>{},
-                        _=>app.vault.touch(true,-1,-1),
-                    }}
-                    frame_clock.invalidate();
-                } else if matches!(event,Event::Key(1|158|0x131)) && accept_actions {
-                    app.vault.back();
-                }
-                continue;
-            }
             if VIRTUAL && matches!(event, Event::Touch(Touch::Down(..))) && std::env::var_os("DIAMOND_SMOKE").is_some() {
                 eprintln!("DIAMOND TOUCH down");
             }
@@ -2876,16 +2920,39 @@ fn run_live(options: Options) -> io::Result<()> {
                 for key in keys.into_iter().rev(){events.push_front(Event::Key(key));}
                 continue;
             }
-            if !accept_actions&&!matches!(event,Event::Power(_)){continue;}
-            // Hardware volume keys do not wait on a modal/system action and
-            // never enter the application's input or notification queues.
-            if app.page!=Page::Calibration&&matches!(event,Event::Key(114|115)){
-                let action=Action::Volume(if matches!(event,Event::Key(115)){"up"}else{"down"});
-                dispatch(&mut app,action,screen.width,screen.height,&work)?;
+            // System controls get first refusal over every awake surface.
+            // Never forward a Power gesture to a modal or app underneath.
+            if let Some(action)=app.system_input(event,screen.width as i32,screen.height as i32,accept_actions) {
+                let was_power=app.page==Page::Power;
+                if let Some(action)=action {dispatch(&mut app,action,screen.width,screen.height,&work)?;}
+                if was_power || app.page==Page::Power || app.screen_lock.captures_input() {
+                    inputs.take_contact_frames();
+                    if was_power!=(app.page==Page::Power) || app.screen_lock.captures_input() {
+                        inputs.discard_pending_contacts();
+                        events.retain(|e|!matches!(e,Event::Touch(_)));
+                    }
+                }
                 continue;
             }
-            if app.busy{continue;}
-            if app.show_sd_prompt() && !matches!(event,Event::Power(_)|Event::Key(116)) {
+            if !accept_actions || app.busy {continue;}
+            if vault_visible {
+                if let Event::Touch(touch)=event {
+                    app.screen_lock.activity(Instant::now());
+                    if let Some(action)=app.edge_touch(if accept_actions {touch} else {Touch::Cancel},screen.width as i32,screen.height as i32) {
+                        if matches!(action,Some(Action::GestureBack)) {app.vault.back();}
+                    } else {match touch {
+                        Touch::Down(x,y) if accept_actions=>app.vault.touch(true,x,y),
+                        Touch::Up(x,y) if accept_actions=>app.vault.touch(false,x,y),
+                        Touch::Move(..) if accept_actions=>{},
+                        _=>app.vault.touch(true,-1,-1),
+                    }}
+                    frame_clock.invalidate();
+                } else if matches!(event,Event::Key(1|158|0x131)) && accept_actions {
+                    app.vault.back();
+                }
+                continue;
+            }
+            if app.show_sd_prompt() {
                 if app.sd_prompt.event(event,screen.width as i32,screen.height as i32) {
                     if app.sd_prompt.send().is_err() {
                         app.sd_prompt.reopen();
@@ -2896,7 +2963,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 frame_clock.invalidate();
                 continue;
             }
-            if updates.visible() && show_update(&app) && !matches!(event,Event::Power(_)|Event::Key(116)) {
+            if updates.visible() && show_update(&app) {
                 let restart=match event {
                     Event::Key(key)=>updates.key(key),
                     Event::Touch(touch)=>{
@@ -2935,9 +3002,13 @@ fn run_live(options: Options) -> io::Result<()> {
                     _=>{},
                 }
             }
-            if app.usb.active()&&app.page!=Page::Calibration&&!matches!(event,Event::Power(_)|Event::Key(116)){
+            if app.usb.active()&&app.page!=Page::Calibration{
                 if let Err(error)=app.usb.event(&event,screen.width as i32,screen.height as i32){
                     app.notice(format!("USB mode request failed: {error}"));
+                }
+                if !app.usb.active() {
+                    inputs.discard_pending_contacts();
+                    events.retain(|e|!matches!(e,Event::Touch(_)));
                 }
                 continue;
             }
@@ -3100,17 +3171,8 @@ fn run_live(options: Options) -> io::Result<()> {
                     transition.submitted_after=Some(frame_clock.completed_frames().saturating_add(earlier));
                 }
             }
-            if vault_visible && app.screen_lock.view()==screen_lock::View::Awake && app.power_transition.is_none() {
-                // The native panel is opaque. Rendering the entire animated
-                // carousel behind it can starve touch handling on the J13.
-                app.hits.clear();
-                screen.light=false;
-                if let Some(gpu)=&mut screen.gpu {gpu.begin_touch_frame();}
-                app.vault.draw_with_usb_status(&mut screen,app.usb.vault_status());
-            } else {
-                render(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta);
-                if updates.visible() && show_update(&app) {updates.draw(&mut screen);}
-            }
+            let update=(updates.visible() && show_update(&app)).then_some(&updates);
+            render_frame(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta,vault_visible,update);
             perf_samples+=1;
             let rendered=render_started.elapsed();
             perf_render+=rendered.as_secs_f64()*1000.;
@@ -4202,6 +4264,57 @@ mod tests {
 #[cfg(test)]
 mod volume_overlay_regression {
     use super::*;
+    #[test]
+    fn system_controls_cover_vault_usb_and_app_frames_and_consume_dismissals() {
+        let assets=Assets::new();
+        let (tx,_rx)=mpsc::channel();
+        let (w,h)=(640,480);
+        let mut screen=new_screen(File::open("/dev/null").unwrap(),w,h);
+        for (vault,usb) in [(true,false),(false,true),(false,false)] {
+            let mut app=App::new(true,Rotation::R0);
+            app.page=if vault {Page::Home} else {Page::Application("box86")};
+            let previous=app.page;
+            if usb {app.usb.open_settings();}
+            app.controller_available=true;
+            app.status.volume=Some(volume_control::Level{gain:40,muted:false});
+            let system=|app:&mut App,event| {
+                let action=app.system_input(event,w as i32,h as i32,true).expect("system owns input");
+                if let Some(action)=action {dispatch(app,action,w,h,&tx).unwrap();}
+            };
+            system(&mut app,Event::Key(115));
+            render_frame(&mut screen,&mut app,&assets,0.,0.,vault,None);
+            let pixel=|s:&Screen,x:usize,y:usize| {
+                let at=y*s.stride+x*4;
+                u32::from_le_bytes(s.pixels[at..at+4].try_into().unwrap()) & 0xffffff
+            };
+            assert_eq!(pixel(&screen,w-178,54),screen.surface(0x8d79ff));
+            system(&mut app,Event::Power(true));
+            let action=app.power_tick(Instant::now()+Duration::from_secs(2)).unwrap();
+            dispatch(&mut app,action,w,h,&tx).unwrap();
+            system(&mut app,Event::Power(false));
+            system(&mut app,Event::Key(114));
+            render_frame(&mut screen,&mut app,&assets,0.,0.,vault,None);
+            assert_eq!(app.hits.len(),3);
+            assert_eq!(pixel(&screen,w-178,54),screen.surface(0x8d79ff));
+            let r=app.hits[0].rect;
+            assert_eq!(pixel(&screen,(r.x+220) as usize,(r.y+18) as usize),screen.surface(0x2469ac));
+            system(&mut app,Event::Touch(Touch::Down(r.x+10,r.y+12)));
+            system(&mut app,Event::Touch(Touch::Up(r.x+140,r.y+12)));
+            assert_eq!(app.page,previous);
+            assert!(app.pending_system.is_none());
+            assert_eq!(app.usb.active(),usb);
+            system(&mut app,Event::Key(116));
+            render_frame(&mut screen,&mut app,&assets,0.,0.,vault,None);
+            for touch in [Touch::Up(3,3),Touch::Down(3,3),Touch::Cancel,Touch::Up(3,3)] {
+                system(&mut app,Event::Touch(touch));
+            }
+            assert_eq!(app.page,Page::Power);
+            system(&mut app,Event::Touch(Touch::Down(5,5)));
+            system(&mut app,Event::Touch(Touch::Up(5,5)));
+            assert_eq!(app.page,previous);
+            assert_eq!(app.usb.active(),usb);
+        }
+    }
     #[test]
     fn volume_does_not_block_or_close_foreground_application() {
         let mut app=App::new(true,Rotation::R90);

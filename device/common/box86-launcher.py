@@ -24,7 +24,7 @@ from apk_starter.diamond_library import visible
 
 # The supervisor binds the SD directory /.diamond-windows here in the
 # app namespace. Never create this mount point or fall back to local tmpfs.
-WINDOWS_CARD = Path("/tmp/diamond-windows")
+WINDOWS_CARD = Path("/home/diamond-app")
 SHARED_HOME = "wine"
 LEGACY_HOME = re.compile(r"(?:msi|sd)-[0-9a-f]{32}")
 WINDOWS_FOLDERS = (Path("/tmp/SD/windows"), Path("/tmp/DIAMOND/windows"))
