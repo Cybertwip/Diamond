@@ -66,15 +66,17 @@ a new and an existing profile. A missing zlib1 dependency can produce
 exit 53 before the application's entry point.
 
 The same launcher runs selected executables on all boards. An installer
-controls its own extraction. The catalog never executes nearby scripts or
-adds command-line switches. It prefers an installed program with the same
+controls its own extraction. The catalog never executes nearby scripts.
+It prefers an installed program with the same
 normalized filename as the source EXE. Tiles read the executable's PE
 version resource and prefer FileDescription, then ProductName, then the
 existing filename label. Display names never change the launch path, the
 installed-program match or the saved tile order. Existing completed programs from older
 SD layouts remain discoverable without the original installer. The ARM32
 Wine build disables Quartz's incompatible optional DirectShow probe for
-`haloce.exe`.
+`haloce.exe`. For the installed game in the private SD profile the ARM32
+runner also requests windowed startup at 640 pixels wide and skips the
+intro video. These options do not apply to the installer.
 
 ## Windows graphics
 
@@ -104,11 +106,14 @@ live warning and the first recognized Direct3D failure from that run.
 Only fixed categories are exposed. A warning alone cannot identify the
 cause of a crash.
 
-The launcher prepares or repairs the shared SD prefix only when needed. It
-releases its window surface while a program runs and retains the collection.
-A worker waits for that program and returns control to the tiles immediately
-on exit. Wine services holding the diagnostic pipe open cannot block the
-return. The launcher refreshes the catalog in the background.
+The launcher prepares or repairs the shared SD prefix only when needed.
+Android, Windows and Virtua use the same collection and hand the selected
+entry to the dashboard through each launcher's private session directory.
+The supervisor gives each guest its own window surface, input channel and
+process group. Swipe up to see the preview, swipe sideways to switch cards
+and swipe a card up to close just that task. Closing a foreground program
+returns to its collection if the collection is still open. Wine services
+holding the diagnostic pipe open cannot block the return.
 The X11 bridge keeps Wine dialogs at
 their requested size, including the coordinates of their buttons.
 

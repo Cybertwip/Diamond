@@ -1,9 +1,9 @@
 # Deploy and inspect Diamond apps over USB
 
-J36 Ultra and Alcatel Pixi 7 share the existing Diamond USB Debug protocol over USB
-CDC ACM. The host signs a fresh device challenge; the first pairing requires
-approval on the device. The protocol carries narrowly scoped deployment and
-app lifecycle commands, not a shell. The old diagnostic console (where
+J36 Ultra, Alcatel Pixi 7 and Joinet J13 share Diamond USB Debug over USB
+CDC ACM. The host signs a fresh device challenge. The first pairing requires
+approval on the device. The protocol carries deployment and app lifecycle
+commands. The old diagnostic console (where
 available) and BusyBox are separate tools. Debug mode should be enabled
 only while developing.
 
@@ -13,6 +13,10 @@ current Diamond USB greetings. When upgrading from an earlier tool name,
 pair again so the device recognizes the new host key.
 
 - J36: turn on **PC Debug** and select **PC Mode**.
+- On the J13 running Diamond, enable **Settings → USB → USB Debug**.
+  The deployment service requires the apps runtime and private internal
+  storage. A device advertising only `flash-diagnostics` needs an updated
+  boot image or a working runtime before it can accept native packages.
 - Pixi: connect the cable and use **Settings → USB → USB Debug**. The
   attachment popup still offers only PC Mode, Charge Only and Gamepad.
   Automatic Standard does not start an unpaired root console on a normal
@@ -98,11 +102,19 @@ native Linux debug deployments. This does not add a general remote shell,
 transport USB Android Debug Bridge, native JDWP, WinDbg, or breakpoint-level
 debugger attachment.
 
+## PowerEngine
+
+Select a paired Diamond device in the editor and use the Linux target for
+its reported architecture. J13 accepts native ARMv7 hard-float packages.
+The editor can reuse unchanged package files and follow stdout and stderr.
+PowerEngine's debug build accepts `--power-bridge-debug` and a session ID.
+It reads breakpoint and continue commands from its own read-only exchange
+directory and emits structured debug events on stdout.
+
 ## Stock Joinet J13
 
-Joinet J13 still boots its stock Android OS. The same host entry point can
-use **authorized stock ADB** for supported APKs, without enabling a fake
-Diamond USB Debug endpoint or writing firmware:
+When the J13 is running its original Android OS, the same host entry point
+can use **authorized stock ADB** for supported APKs.
 
 ```sh
 python3 tools/diamond-debug.py --stock-j13 install ./demo.apk

@@ -263,6 +263,18 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
             content = [entry for entry in content if entry[0] not in modules and entry[0] not in executables]
             content.append(("sbin/diamond-target", b"/opt/diamond/bin/diamond-target", stat.S_IFLNK | 0o777))
             services = {"diamond-target": executables["sbin/diamond-target"]}
+            # Keep diagnostics available with older, independently built apps.
+            # The transfer worker uses the same verified tablet app store and
+            # protocol as the supervisor and never contains pairing material.
+            bridge = (launcher_preview or stage / "apps") / "diamond-debug-transfer"
+            if bridge.is_file():
+                worker = regular(bridge, 2 * 1024 * 1024)
+                if cpio.require_static_arm(worker, bridge.name) != "arm":
+                    raise ValueError("Expected a static ARM32 debug transfer worker")
+                services[bridge.name] = worker
+                if not pin:
+                    notice = regular(bridge.parent / "libsodium-copyright", 256 * 1024)
+                    content.append(("usr/share/licenses/diamond/libsodium", notice, stat.S_IFREG | 0o644))
             services["wpa_supplicant"] = wifi_binary()
             for path, binary in card_runtime.files(stage).items():
                 if path.endswith(".copyright"):
@@ -313,6 +325,7 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
                         raise ValueError(f"Expected ARMhf Windows graphics component {name}")
                     preview["apk_starter/gles/" + name] = data
         preview["diamond-box86"] = (HERE.parent / "common/box86-launcher.py").read_bytes()
+        preview["diamond-virtua"] = (HERE.parent / "common/virtua-launcher.py").read_bytes()
         for module in (HERE.parents[1] / "apps/apk-starter/src/apk_starter").glob("*.py"):
             preview["apk_starter/" + module.name] = module.read_bytes()
         content.append(("etc/j13-launchers.tar.gz", graphics.pack_boot_files(preview, 0o755), stat.S_IFREG | 0o600))

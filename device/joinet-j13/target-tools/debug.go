@@ -2,6 +2,8 @@
 package main
 
 import (
+	"diamond/debugbridge"
+
 	"bufio"
 	"context"
 	"crypto/ed25519"
@@ -30,6 +32,7 @@ type debugSession struct {
 	approval <-chan bool
 	consent  func(string, string) <-chan bool
 	read     func(string) string
+	transfer *debugbridge.Transfer
 }
 
 func signedChallenge(nonce []byte) []byte {
@@ -89,6 +92,9 @@ func (s *debugSession) reply(command string) (string, bool) {
 	case "identity":
 		return "Name: Joinet J13\nPlatform: linux\nArchitecture: armv7hf\n", true
 	case "capabilities":
+		if s.transfer != nil {
+			return "identity-v1 pair-v1 " + debugbridge.Capabilities + "\n", true
+		}
 		return "identity-v1 pair-v1 flash-diagnostics\n", true
 	case "challenge":
 		s.proved = ""
@@ -178,7 +184,7 @@ func (s *debugSession) reply(command string) (string, bool) {
 	case "status", "usb", "power", "kernel", "wifi", "storage", "services", "pc-log":
 		return s.read(command), true
 	}
-	return "J13 only supports diagnostics", false
+	return "Unknown diagnostic", false
 }
 
 // Report the same per-attachment decision as the USB menu. Never send
@@ -247,15 +253,51 @@ func serveDebug(ctx context.Context, tty io.ReadWriter) {
 
 func (s *debugSession) serve(ctx context.Context, tty io.ReadWriter) {
 	defer s.endPrompt()
-	reader := bufio.NewReaderSize(tty, 512)
+	defer func() {
+		if s.transfer != nil {
+			s.transfer.Close()
+		}
+	}()
+	reader := bufio.NewReaderSize(tty, 1024)
 	for ctx.Err() == nil {
 		line, err := reader.ReadSlice('\n')
 		if err != nil {
 			return
 		}
-		cmd, ok := strings.CutPrefix(string(line[:len(line)-1]), "MIXDBG/1 ")
+		request := strings.TrimSuffix(string(line[:len(line)-1]), "\r")
+		if command, ok := strings.CutPrefix(request, "MIXDBG/2 "); ok {
+			// A paired host can be revoked while a package is in flight.
+			// Check the record again for every file, commit and launch.
+			if s.transfer == nil || time.Now().After(s.expires) || !s.hosts.known(s.proved) {
+				if s.transfer != nil {
+					s.transfer.Close()
+					s.transfer = nil
+				}
+				message := "Pair this computer and check deployment storage"
+				if _, err = fmt.Fprintf(tty, "MIXDBG/2 ERR %d\n%s", len(message), message); err != nil {
+					return
+				}
+			} else if command == "" || s.transfer.Command(command) != nil {
+				return
+			} else {
+				// A single file can take longer than the idle timeout.
+				s.expires = time.Now().Add(75 * time.Second)
+			}
+			continue
+		}
+		cmd, ok := strings.CutPrefix(request, "MIXDBG/1 ")
 		if !ok {
 			continue
+		}
+		if cmd == "capabilities" && s.transfer == nil {
+			if port, ok := tty.(*os.File); ok {
+				s.transfer, _ = debugbridge.Start(ctx, "/opt/diamond/bin/diamond-debug-transfer", port)
+			}
+		}
+		if s.transfer != nil && (cmd == "hello" || cmd == "challenge" || cmd == "unpair") {
+			if s.transfer.Command("") != nil {
+				return
+			}
 		}
 		body, ok := s.reply(cmd)
 		status := "OK"

@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File, OpenOptions}, io::{self, Read, Write},
     os::unix::{fs::{FileExt, MetadataExt, OpenOptionsExt}, net::UnixStream, process::CommandExt},
-    path::Path, process::{Child, Command, ExitStatus, Stdio}, time::{Duration, Instant},
+    path::{Path,PathBuf}, process::{Child, Command, ExitStatus, Stdio}, time::{Duration, Instant},
 };
 use super::input::Touch;
 use std::sync::{Arc, mpsc};
@@ -39,9 +39,9 @@ fn supervisor_error(bytes: &[u8], pid: u32) -> Option<String> {
     Some(message.to_owned())
 }
 
-fn read_supervisor_error(pid: u32) -> Option<String> {
+fn read_supervisor_error(root:&Path, pid: u32) -> Option<String> {
     let file = OpenOptions::new().read(true).custom_flags(O_NOFOLLOW)
-        .open(Path::new(SESSION_ROOT).join("error")).ok()?;
+        .open(root.join("error")).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 || meta.len() > 512 { return None; }
     let mut bytes = Vec::new(); file.take(513).read_to_end(&mut bytes).ok()?;
@@ -291,7 +291,8 @@ use super::super::debug_bridge::Output;
 use std::os::unix::process::ExitStatusExt;
 
 pub struct Session {
-    child: Child, started: Instant, stopping: Option<Instant>, reaped: bool,
+    pub slot:u8, root:PathBuf,
+    child: Child, started: Instant, startup_limit: Duration, stopping: Option<Instant>, reaped: bool,
     width: usize, height: usize, frame: Option<Frame>, input: Option<UnixStream>,
     pub error: Option<String>,
     debug_output: Option<Output>,
@@ -301,12 +302,13 @@ pub struct Session {
 pub fn valid_app(id: &str) -> bool { matches!(id, "xbox" | "media" | "virtua" | "games" | "phone" | "network" | "alice" | "android" | "box86" | "camera" | "neogeo" | "books") }
 
 impl Session {
-    pub fn spawn(id: &str, path: Option<&Path>, width: usize, height: usize) -> io::Result<Self> {
+    pub fn spawn(id: &str, path: Option<&Path>, width: usize, height: usize, slot:u8) -> io::Result<Self> {
         if !valid_app(id) || !(160..=4096).contains(&width) || !(120..=4096).contains(&height)
             || width.checked_mul(height).is_none_or(|pixels| pixels > 4 * 1024 * 1024) {
             return Err(invalid("unsupported application or viewport"));
         }
-        if path.is_some_and(|path| !path.is_absolute()) { return Err(invalid("application file must have an absolute path")); }
+        if slot>6 || path.is_some_and(|path| id!="android" && !path.is_absolute()) { return Err(invalid("invalid session slot or application path")); }
+        let root=if slot==0 {PathBuf::from(SESSION_ROOT)} else {PathBuf::from(format!("/run/diamond-app-{slot}/session"))};
         let mut log = OpenOptions::new().create(true).append(true).mode(0o600)
             .custom_flags(O_NOFOLLOW).open("/run/diagnostics/apps-runtime.log")?;
         let metadata = log.metadata()?;
@@ -319,16 +321,21 @@ impl Session {
         }
         writeln!(log, "diamond-app: starting {id} ({width}x{height})")?;
         let mut command = Command::new("/sbin/diamond-app");
+        if slot!=0 {command.env("DIAMOND_APP_SLOT",slot.to_string());}
         command.arg("launch").arg(id);
         if let Some(path) = path {
-            if id == "neogeo" {
+            if matches!(id,"android"|"box86"|"virtua") {
+                command.env("DIAMOND_LAUNCH_ENTRY",path);
+            } else if id == "neogeo" {
                 if path.parent() != Some(Path::new("/neogeo")) { return Err(invalid("invalid game shortcut")); }
                 command.arg("--game").arg(path.file_name().ok_or_else(|| invalid("missing game ID"))?);
             } else { command.arg(path); }
         }
         let child = command.arg("--width").arg(width.to_string()).arg("--height").arg(height.to_string())
             .stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).process_group(0).spawn()?;
-        Ok(Self { child, started: Instant::now(), stopping: None, reaped: false,
+        // Allow display setup in addition to the supervisor's window deadline.
+        let startup_limit=Duration::from_secs(if id=="box86" && path.is_some() {210} else {90});
+        Ok(Self { child, slot, root, started: Instant::now(), startup_limit, stopping: None, reaped: false,
             width, height, frame: None, input: None, error: None, debug_output: None, debug_headless: false })
     }
 
@@ -338,7 +345,7 @@ impl Session {
             .args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .process_group(0).spawn()?;
         output.attach(&mut child);
-        Ok(Self{child,started:Instant::now(),stopping:None,reaped:false,
+        Ok(Self{child,slot:0,root:PathBuf::from(SESSION_ROOT),started:Instant::now(),startup_limit:Duration::from_secs(90),stopping:None,reaped:false,
             width,height,frame:None,input:None,error:None,debug_output:Some(output),
             debug_headless:args==["--diamond-install-only"]})
     }
@@ -356,6 +363,24 @@ impl Session {
     }
 
     pub fn ready(&self) -> bool { self.frame.is_some() && self.input.is_some() }
+    pub fn take_launch(&self, id:&str)->Option<PathBuf> {
+        if self.slot==0 || self.closing() || !self.ready() {return None;}
+        // Claim an atomic publication into the root-only session directory.
+        // A guest cannot address another launcher, provide a shell command or
+        // select its executable. The unprivileged launcher checks its library.
+        let source=self.root.join("tmp/.diamond-open");
+        if !source.exists() {return None;}
+        let path=self.root.join("request");
+        fs::rename(source,&path).ok()?;
+        let file=OpenOptions::new().read(true).custom_flags(O_NOFOLLOW|0x800).open(&path);
+        let _=fs::remove_file(path);
+        let file=file.ok()?;
+        let meta=file.metadata().ok()?;
+        if !meta.is_file() || meta.uid()!=65534 || meta.mode()&0o077!=0 || meta.len()>=4096 {return None;}
+        let mut item=String::new();
+        file.take(4096).read_to_string(&mut item).ok()?;
+        launch_item(id,&item)
+    }
     pub fn closing(&self) -> bool { self.stopping.is_some() }
 
     pub fn stop(&mut self) {
@@ -374,7 +399,8 @@ impl Session {
             if let Some(output)=&self.debug_output {
                 output.exited(status.code().unwrap_or_else(||128+status.signal().unwrap_or(0)));
             }
-            if !status.success() && self.error.is_none() { self.error = read_supervisor_error(self.child.id()); }
+            if !status.success() && self.error.is_none() { self.error = read_supervisor_error(&self.root,self.child.id()); }
+            if self.slot!=0 {let _=fs::remove_dir_all(&self.root);}
             self.reaped = true; return Ok(Some(status));
         }
         if let Some(started) = self.stopping {
@@ -390,15 +416,18 @@ impl Session {
                 Err(error) if error.kind() == io::ErrorKind::NotFound || error.kind() == io::ErrorKind::ConnectionRefused => {},
                 Err(error) => self.fail(format!("Application display: {error}")),
             }
-            if !self.ready() && self.started.elapsed() > Duration::from_secs(90) {
-                self.fail("Application display did not become ready within 90 seconds; see apps-runtime.log");
+            if !self.ready() && self.started.elapsed() > self.startup_limit {
+                self.fail("Application display did not become ready before its deadline");
             }
         }
         Ok(None)
     }
 
     fn connect(&mut self) -> io::Result<()> {
-        let root = Path::new(SESSION_ROOT);
+        // A boot-only update may be paired with an older single-session
+        // supervisor. Accept its original endpoint only for this child PID.
+        let legacy = self.slot!=0 && !self.root.join("ready").exists();
+        let root = if legacy {Path::new(SESSION_ROOT)} else {self.root.as_path()};
         let marker = OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(root.join("ready"))?;
         let meta = marker.metadata()?;
         if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 { return Err(invalid("untrusted app readiness marker")); }
@@ -407,6 +436,7 @@ impl Session {
         let frame = Frame::open(&root.join("scanout/Xvfb_screen0"), self.width, self.height)?;
         let input = UnixStream::connect(root.join("bridge/input.sock"))?;
         input.set_write_timeout(Some(Duration::from_millis(20)))?;
+        if legacy {self.slot=0;self.root=PathBuf::from(SESSION_ROOT);}
         self.frame = Some(frame); self.input = Some(input);
         Ok(())
     }
@@ -491,6 +521,19 @@ impl Session {
     }
 }
 
+fn launch_item(id:&str, item:&str)->Option<PathBuf> {
+    if item.is_empty() || item.len()>=4096 || item.chars().any(char::is_control) {return None;}
+    let path=Path::new(item);
+    if path.components().any(|p|p==std::path::Component::ParentDir){return None;}
+    match id {
+        "android" if item.len()<=255 && item.contains('.') && item.split('.').all(|part|
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()||b==b'_'))=>{},
+        "box86"|"virtua" if path.is_absolute()=>{},
+        _=>return None,
+    }
+    Some(path.to_owned())
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.input.take();
@@ -504,6 +547,19 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn launcher_entries_cannot_select_commands_or_other_app_types() {
+        for (id, item) in [("android", "org.example.game"), ("virtua", "/tmp/SD/virtua/Run"),
+                           ("box86", "/volumes/SD/windows/Example Game.exe")] {
+            assert_eq!(launch_item(id, item).as_deref(), Some(Path::new(item)));
+        }
+        for (id, item) in [("android", "--run"), ("android", "bad..name"), ("android", "/tmp/file"),
+                           ("box86", "cmd.exe"), ("box86", "/tmp/../file"), ("virtua", "/tmp/a\nb"),
+                           ("usb-debug", "/tmp/file")] {
+            assert_eq!(launch_item(id, item), None);
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn damage_wakes_a_static_frame_even_during_a_pending_read() {
@@ -784,7 +840,7 @@ mod tests {
             if parked {app.parked_app=Some(ParkedApp{id:"box86",controls:(false,false)});}
             let mut child=Command::new("/bin/sh").args(["-c","exit 1"]).process_group(0).spawn().unwrap();
             assert!(!child.wait().unwrap().success());
-            app.session=Some(Session{child,started:Instant::now(),stopping:None,reaped:false,width:640,height:444,
+            app.session=Some(Session{child,slot:0,root:PathBuf::from(SESSION_ROOT),started:Instant::now(),startup_limit:Duration::from_secs(90),stopping:None,reaped:false,width:640,height:444,
                 frame:None,input:None,error:Some("private supervisor diagnostics".into()),debug_output:None,debug_headless:false});
             app.poll_session(640,480);
             assert!(app.session.is_none() && app.parked_app.is_none());
@@ -805,7 +861,7 @@ mod tests {
             app.page=Page::Application("box86");
             app.app_return=Page::Home;
             let child=Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
-            app.session=Some(Session{child,started:Instant::now(),stopping:None,reaped:false,width:640,height:444,
+            app.session=Some(Session{child,slot:0,root:PathBuf::from(SESSION_ROOT),started:Instant::now(),startup_limit:Duration::from_secs(90),stopping:None,reaped:false,width:640,height:444,
                 frame:None,input:None,error:None,debug_output:None,debug_headless:false});
             app.close_to(Page::Home,640,480);
             assert_eq!(app.page,Page::Home);
@@ -824,7 +880,7 @@ mod tests {
     fn session_stop_reaps_its_owned_child_without_terminating_an_unrelated_process() {
         let child=Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
         let mut unrelated=Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
-        let mut session=Session{child,started:Instant::now(),stopping:None,reaped:false,width:1024,height:522,frame:None,input:None,error:None,debug_output:None,debug_headless:false};
+        let mut session=Session{child,slot:0,root:PathBuf::from(SESSION_ROOT),started:Instant::now(),startup_limit:Duration::from_secs(90),stopping:None,reaped:false,width:1024,height:522,frame:None,input:None,error:None,debug_output:None,debug_headless:false};
         session.stop();assert!(session.closing());
         let deadline=Instant::now()+Duration::from_secs(2);
         while session.poll().unwrap().is_none(){assert!(Instant::now()<deadline);std::thread::sleep(Duration::from_millis(5));}

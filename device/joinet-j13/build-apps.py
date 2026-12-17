@@ -44,6 +44,10 @@ def build_image(output, cache, jobs):
                     "-I", output, HERE / "ctw-main.c", sdk / "usr/lib/arm-linux-gnueabihf/libsodium.a",
                     "-o", output / "diamond-update"], check=True)
     (output / "update-key.h").unlink()
+    subprocess.run(["arm-linux-gnueabihf-gcc", "-Os", "-Wall", "-Wextra", "-Werror",
+                    "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-static", "-s",
+                    HERE.parent / "common/debug-transfer.c", sdk / "usr/lib/arm-linux-gnueabihf/libsodium.a",
+                    "-o", output / "diamond-debug-transfer"], check=True)
     shutil.copyfile(sdk / "usr/share/doc/libsodium-dev/copyright", output / "libsodium-copyright")
     pipeline.write_checksums(output)
 

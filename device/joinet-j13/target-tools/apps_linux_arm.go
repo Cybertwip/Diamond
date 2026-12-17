@@ -124,6 +124,9 @@ func bindLauncherPreview(id string, out io.Writer, mounts *launcherMounts) error
 		{"apk_starter", appsRuntime + "/opt/diamond-apk/share/apk-starter/apk_starter"},
 		{"diamond-box86", appsRuntime + "/opt/diamond-apk/bin/diamond-box86"},
 	}
+	if _, err := os.Stat(base + "diamond-virtua"); err == nil {
+		items = append(items, [2]string{"diamond-virtua", appsRuntime + "/opt/diamond-apk/bin/diamond-virtua"})
+	}
 	if _, err := os.Stat(base + "scripts-only"); errors.Is(err, fs.ErrNotExist) {
 		items = append(items, [2]string{"diamond-windows", appsRuntime + "/usr/bin/diamond-windows"},
 			[2]string{"supervisor", appsSupervisor})
@@ -313,6 +316,11 @@ func mountApps(root fs.FS, out io.Writer) (result error) {
 	if _, err := image.ReadAt(header[:], 0); err == nil && string(header[:8]) == "DMAPP003" {
 		_ = os.WriteFile("/run/diamond-apps-version", []byte(fmt.Sprintln(binary.LittleEndian.Uint64(header[9:]))), 0600)
 		_ = os.WriteFile("/run/diamond-apps-device", []byte(loopPath+"\n"), 0600)
+	}
+	if _, err := os.Stat("/opt/diamond/bin/diamond-debug-transfer"); err == nil {
+		if err := mountDebugStore(); err != nil {
+			fmt.Fprintln(out, "USB deployment unavailable:", err)
+		}
 	}
 	if err := os.WriteFile("/run/diamond-apps-ready", []byte(id+"\n"), 0600); err != nil {
 		return err

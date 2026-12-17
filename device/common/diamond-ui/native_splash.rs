@@ -39,8 +39,7 @@ impl Scene {
     pub fn invalidate(&mut self){self.first=true;}
 }
 
-/// Same artwork on both boards. Keep the application title bar and its
-/// cancel action in the dashboard's ordinary input/overlay path.
+/// The live application surface and its swipe preview use the same artwork.
 pub fn draw_application_spinner(screen:&mut Screen,elapsed_seconds:f32) {
     draw_system_spinner(screen,elapsed_seconds,"STARTING APPLICATION");
 }

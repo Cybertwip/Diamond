@@ -48,8 +48,21 @@ func performanceReport(root fs.FS) string {
 // from this boot. Never forward paths, arguments, account names or log text.
 func launcherEvents(tail string) string {
 	var windows, aurora, warning, graphics, renderer string
+	var startup string
 	ended := false
 	for _, line := range strings.Split(tail, "\n") {
+		switch line {
+		case "diamond-app: window-timeout 60", "diamond-app: window-timeout 180":
+			startup = "Last app startup: first window timed out\n"
+		}
+		if times, ok := strings.CutPrefix(line, "diamond-app: startup-ms "); ok {
+			setup, frame, split := strings.Cut(times, " ")
+			a, errA := strconv.ParseUint(setup, 10, 32)
+			b, errB := strconv.ParseUint(frame, 10, 32)
+			if split && errA == nil && errB == nil {
+				startup = "Last app startup (ms): setup=" + strconv.FormatUint(a, 10) + " window=" + strconv.FormatUint(b, 10) + "\n"
+			}
+		}
 		if code, ok := strings.CutPrefix(line, "diamond-aurora: "); ok {
 			switch code {
 			case "ready", "installed", "repaired", "profile", "seed-missing", "seed-checksum", "signature",
@@ -73,7 +86,7 @@ func launcherEvents(tail string) string {
 				if !ended && graphics == "" {
 					graphics = code
 				}
-			case "live-opengl", "live-graphics", "live-display-mode", "live-address-space", "live-memory", "live-x11", "live-media":
+			case "live-opengl", "live-graphics", "live-display-mode", "live-address-space", "live-memory", "live-x11", "live-media", "live-exception", "live-server", "live-library", "live-desktop", "live-display-driver":
 				// A Wine helper may continue writing after the child exits.
 				if !ended {
 					windows, warning = code, code
@@ -112,7 +125,7 @@ func launcherEvents(tail string) string {
 	if ended && warning != "" && windows != "closed 0" {
 		report += "Windows warning before exit: " + warning + "\n"
 	}
-	return report
+	return report + startup
 }
 
 func recentLauncherEvents() string {

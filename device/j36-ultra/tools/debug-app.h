@@ -39,7 +39,7 @@ static inline int debug_native_arm64(int fd)
 }
 #endif
 
-#ifdef DIAMOND_DEBUG_PIXI7
+#if defined(DIAMOND_DEBUG_PIXI7) || defined(DIAMOND_DEBUG_TABLET)
 #define DEBUG_ROOT "/run/diamond-data/system/usb-debug"
 #define DEBUG_FILES DEBUG_ROOT "/files"
 #define DEBUG_APPS DEBUG_ROOT "/apps"

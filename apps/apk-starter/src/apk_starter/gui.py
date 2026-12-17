@@ -156,15 +156,14 @@ class Window(Gtk.ApplicationWindow):
         self.stack.add_named(Gtk.Box(), "loading")
         self.collection = None
         if self.env.get(diamond.FLAG) == "1":
-            from .diamond_tiles import Collection
+            from .diamond_tiles import Launcher
 
             self.set_title(_("Android"))
             self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
             self.stack.set_hhomogeneous(False)
             self.stack.set_vhomogeneous(False)
-            self.collection = Collection(_("Android"), [
-                (_("Manage"), self.manage_apps), (_("Refresh"), self.refresh), (_("Close"), self.close)])
-            self.stack.add_named(self.collection, "collection")
+            self.collection = Launcher(self, self.stack, _("Android"), self.paths.data_home / "tiles.json",
+                                       self.refresh, [(_("Manage"), self.manage_apps)])
         else:
             self.build_manager()
 
@@ -740,12 +739,9 @@ class Window(Gtk.ApplicationWindow):
             checking = self.jobs.get(aurora.PACKAGE)
             tiles.append(Tile(_("Aurora Store"), checking or _("Get apps"), "store",
                               None if checking else self.get_apps, symbol="↓"))
-        tiles.append(Tile(_("Add apps"), _("SD app library"), "inbox",
-                          None if self.pending else self.choose_apk, symbol="+"))
-        count = len(self.all_rows)
         message = next((f"{title} · {status}" for title, status in self.pending.values()), "")
-        self.collection.show_tiles(tiles, _("1 app") if count == 1 else _("{count} apps").format(count=count),
-                                   message, order_path=self.paths.data_home / "tiles.json")
+        self.collection.populate(tiles, len(self.all_rows), None if self.pending else self.choose_apk,
+                                 message, source=_("SD app library"))
 
     def show_list(self) -> None:
         if self.showing_collection():
@@ -1124,6 +1120,8 @@ class Window(Gtk.ApplicationWindow):
             return                                  # being deleted or uninstalled, or just started
         if (row := self.rows.get(pkg)) is not None and row.offloaded:
             self.choose_apk(expected_package=pkg)
+            return
+        if self.collection is not None and level is None and self.collection.request(pkg):
             return
         before = {rec.path for rec in diag.recordings(self.paths, pkg)}
         ready = self.paths.data(pkg) / READY_FILE

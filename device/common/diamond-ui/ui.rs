@@ -7,6 +7,7 @@ mod app_bridge;
 #[cfg(target_os = "linux")]
 mod zram;
 mod app_flow;
+mod tasks;
 mod touch_controls;
 mod orientation;
 mod calibration;
@@ -494,9 +495,6 @@ impl FileEntry {
 }
 
 
-// The Pixi 7 supervisor owns a single private X11 session. Keep the same
-// live session in place while the dashboard is visible; never launch a
-// second supervisor into its locked session directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ParkedApp { id:&'static str, controls:(bool,bool) }
 
@@ -611,6 +609,8 @@ struct App {
     debug_run: Option<String>,
     debug_usb: debug_usb::DebugUsb,
     parked_app:Option<ParkedApp>,
+    cards:Vec<tasks::Card>,
+    retiring_apps:Vec<app_bridge::Session>,
     app_return:Page,
     app_path:Option<PathBuf>,
     closing_to:Option<Page>,
@@ -648,7 +648,7 @@ impl App {
             touch: if preview { "Not probed in preview".into() } else { TOUCH_WAIT.into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,flow:app_flow::Flow::default(),home_slide:0., hits: Vec::new(),
             busy: false, preview, files: Vec::new(),volumes:Default::default(),media_scan:None,media_catalog:Vec::new(),media_filter:Category::All,neogeo:Default::default(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
-            archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,app_return:Page::Home,app_path:None,closing_to:None,
+            archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,cards:Vec::new(),retiring_apps:Vec::new(),app_return:Page::Home,app_path:None,closing_to:None,
             power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),holding_select:false,power_down:None,screen_lock:screen_lock::Lock::default(),
             auto_rotate:true,orientation_stability:orientation::Stability::new(),
             calibration:Calibration::default(),calibrated:false,calibration_guide:None,calibration_return:Page::Home,
@@ -815,12 +815,21 @@ impl App {
                 return;
             }
         }
-        if let Some(parked)=self.parked_app {
-            if parked.id==id && self.app_path==path {self.resume_parked();}
-            else if self.page==Page::Home {self.flow.overview();self.page=Page::Recent;}
-            else if self.page!=Page::Recent {self.notice("Swipe the open card up to close it before starting another app.");}
+        if self.parked_app.is_some() && self.select_card(id,&path) {
+            self.resume_parked();
             return;
         }
+        if self.parked_app.is_some() && self.debug_run.is_some() {
+            self.flow.overview();self.page=Page::Recent;return;
+        }
+        if !self.preview && matches!(id,"android"|"box86"|"virtua") {
+            if let Some(message)=volumes::sd_message() {self.notice(message);return;}
+        }
+        let Some(slot)=self.free_slot(id) else {
+            self.notice("Swipe a card up in Recent Apps to free a display.");
+            return;
+        };
+        self.save_card();
         if let Some(session)=&self.session {
             // An exit may still be reaping Wine helpers when the user taps
             // a tile. Only the last request may acquire the private display.
@@ -828,9 +837,6 @@ impl App {
                 self.pending_launch=Some(id);
             }else{self.notice("Close the current application first");}
             return;
-        }
-        if !self.preview && matches!(id,"android"|"box86"|"virtua") {
-            if let Some(message)=volumes::sd_message() {self.notice(message);return;}
         }
         let commands=self.physical.commands(false);self.send(commands);
         if !matches!(self.page,Page::Application(_)) {self.app_return=self.page;}
@@ -845,11 +851,11 @@ impl App {
         if id=="box86" {
             if let Err(error)=zram::setup(true) {eprintln!("Diamond: compressed swap unavailable: {error}");}
         }
-        match app_bridge::Session::spawn(id,self.app_path.as_deref(),width,height-APP_TOP as usize) {
+        match app_bridge::Session::spawn(id,self.app_path.as_deref(),width,height-APP_TOP as usize,slot) {
             Ok(session)=>self.session=Some(session),
             Err(error)=>{
                 eprintln!("Diamond: could not start {id}: {error}");
-                self.page=self.app_return;self.app_path=None;self.gamepad=Gamepad::new();
+                self.page=self.app_return;self.app_path=None;self.gamepad=Gamepad::new();self.previous_card(None);
             },
         }
     }
@@ -937,6 +943,7 @@ impl App {
         self.keyboard.visible=controls.0;self.gamepad.visible=controls.1;
     }
     fn poll_session(&mut self,width:usize,height:usize) {
+        self.poll_cards(width,height);
         let result=match &mut self.session {Some(session)=>session.poll(),None=>return};
         match result {
             Ok(Some(status))=>{
@@ -944,6 +951,11 @@ impl App {
                 self.holding_select=false;
                 let debug=self.debug_run.take().is_some();
                 let was_parked=self.parked_app.take().is_some();
+                let launcher=match self.page {
+                    Page::Application(id @ ("android"|"box86"|"virtua")) if self.app_path.is_some()
+                        && !was_parked && self.closing_to.is_none()=>Some(id),
+                    _=>None
+                };
                 // Virtua hands gamepad shortcuts and native games back to
                 // the original browser without passing any untrusted path.
                 if status.code()==Some(42) && self.page==Page::Application("virtua") &&
@@ -951,6 +963,7 @@ impl App {
                     self.keyboard.visible=false;
                     self.pointer=Pointer::new();
                     self.cancel_gestures();
+                    self.previous_card(None);
                     self.open_files(FileKind::Games);
                     return;
                 }
@@ -975,6 +988,7 @@ impl App {
                     // page, menu, or gesture. System transitions still wait for
                     // the reaped session via pending_system in the main loop.
                     self.closing_to=None;self.pending_launch=None;
+                    self.previous_card(None);
                     return;
                 }
                 if self.pending_system.is_none() {
@@ -986,6 +1000,7 @@ impl App {
                     } else if matches!(self.page,Page::Application(_)){self.page=destination;}
                 }
                 self.keyboard.visible=false;self.gamepad=Gamepad::new();self.pointer=Pointer::new();self.cancel_gestures();
+                self.previous_card(launcher);
                 if let Some(id)=self.pending_launch.take(){
                     if self.pending_system.is_none()&&self.page==Page::Home {self.launch(id,None,width,height);}
                 }
@@ -1218,6 +1233,9 @@ impl App {
                     let mut selected=self.carousel.round() as usize%tiles.len();
                     if selected==self.selected_slot()&&dx.abs()>width/10 {selected=(selected+if dx<0{1}else{tiles.len()-1})%tiles.len();}
                     return Some(Action::Select(tiles[selected]));
+                }
+                if self.page==Page::Recent && !self.cards.is_empty() && dx.abs()>width/10 && dx.abs()>max_y*2 {
+                    return Some(Action::Navigate(-dx.signum()));
                 }
                 if self.page==Page::Recent&&gesture.at.elapsed()<=Duration::from_secs(2)
                     &&touch_policy::swipe_up(gesture.start,(x,y),height)
@@ -1557,6 +1575,11 @@ fn render_page(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f3
             if app.parked_app.is_some() {
                 let card=app.flow.draw(screen);
                 app.hit(card,Action::ResumeApp);
+                if !app.cards.is_empty() {
+                    for x in [w/25,w-w/25-6] {
+                        screen.rounded(x,h/2-16,6,32,3,0x97b9ff);
+                    }
+                }
             }
         },
         Page::Settings=>{
@@ -1820,7 +1843,7 @@ fn render_page(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f3
                 if app.preview {
                     screen.text_case(40,APP_TOP+65,"Application preview",2,0xe1f1eb);
                 } else {
-                    native_splash::draw_application_spinner(screen,phase);
+                    app.flow.draw_startup(screen,phase);
                 }
             }
             if app.gamepad.visible&&(app.preview||app.session.as_ref().is_some_and(|session|session.ready()&&!session.closing())) {
@@ -2064,8 +2087,11 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             if matches!(app.page,Page::Home|Page::Recent)&&app.parked_app.take().is_some(){
                 app.reset_dashboard();
                 app.flow.dismiss();
-                app.page=Page::Home;
-                app.close_to(Page::Home,w,h);
+                if let Some(mut session)=app.session.take(){session.stop();app.retiring_apps.push(session);}
+                app.debug_run=None;app.app_path=None;app.closing_to=None;
+                if app.cards.is_empty() {app.page=Page::Home;}
+                else {app.previous_card(None);app.flow.slide(1);}
+                app.animate();
             }
         },
         Action::GestureBack=>{
@@ -2098,6 +2124,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             _=>{},
         },
         Action::Navigate(change)=>match app.page {
+            Page::Recent=>app.step_card(change),
             Page::Home=>{
                 let tiles=app.tiles();
                 app.selected=tiles[(app.selected_slot() as i32+change).rem_euclid(tiles.len() as i32) as usize];
@@ -2229,6 +2256,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             };
             if let Some(target)=target {
                 app.release_input(w,h);if let Some(session)=&mut app.session{session.stop();}
+                app.stop_cards();
                 app.archives.cancel("Cancelled for power transition",Instant::now());
                 app.pending_launch=None;app.pending_system=Some(target);app.busy=true;
                 app.notice_until=Instant::now();app.notice_pending.clear();app.notice_touch=None;
@@ -2837,12 +2865,12 @@ fn run_live(options: Options) -> io::Result<()> {
         if app.parked_app.is_some() && before.1==Some((false,false))
             && app.session.as_ref().is_some_and(|s|s.ready()&&!s.closing()) {app.freeze_app();}
         if before!=(app.page,app.session.as_ref().map(|s|(s.ready(),s.closing()))){frame_clock.invalidate();}
-        if app.pending_system.is_some()&&app.session.is_some()&&app.power_transition.as_ref().is_some_and(|p|p.began.elapsed()>=Duration::from_secs(15)) {
+        if app.pending_system.is_some()&&(app.session.is_some()|| !app.retiring_apps.is_empty())&&app.power_transition.as_ref().is_some_and(|p|p.began.elapsed()>=Duration::from_secs(15)) {
             app.pending_system=None;app.power_transition=None;app.busy=false;
             app.notice("Power action cancelled: foreground application has not stopped.");
             frame_clock.invalidate();
         }
-        if app.session.is_none()&&app.pending_system.is_some() {
+        if app.session.is_none()&&app.retiring_apps.is_empty()&&app.pending_system.is_some() {
             let handoff=app.power_transition.as_ref().map_or(PowerHandoff::Ready,|transition|
                 transition.handoff(polled,frame_clock.completed_frames(),screen.gpu.is_some(),
                                    screen.retiring.is_some(),gpu_pending.is_some()));
@@ -4492,21 +4520,31 @@ mod retained_app_regression {
     }
 
     #[test]
-    fn launching_different_application_does_not_replace_retained_session() {
+    fn launcher_and_guests_keep_separate_cards_and_close_independently() {
         let mut app=App::new(true,Rotation::R90);
         let(tx,_rx)=mpsc::channel();
-        let path=PathBuf::from("/storage/Device/game.zip");
-        app.launch("games",Some(path.clone()),1024,600);
-        dispatch(&mut app,Action::Home,1024,600,&tx).unwrap();
-        dispatch(&mut app,Action::Launch("phone"),1024,600,&tx).unwrap();
-        app.launch("games",Some(PathBuf::from("/storage/Device/other.zip")),1024,600);
-        assert_eq!(app.page,Page::Recent);assert_eq!(app.app_path.as_ref(),Some(&path));
-        assert_eq!(app.parked_app.unwrap().id,"games");
-        app.launch("games",Some(path),1024,600);
-        assert_eq!(app.page,Page::Application("games"));assert!(app.parked_app.is_none());
+        app.launch("box86",None,1024,600);
+        for path in ["/volumes/SD/windows/first.exe","/volumes/SD/windows/second.exe"] {
+            app.park_current(1024,600);
+            app.launch("box86",Some(path.into()),1024,600);
+            assert_eq!(app.app_path.as_deref(),Some(Path::new(path)));
+            app.park_current(1024,600);
+            app.launch("box86",None,1024,600);
+            assert_eq!(app.page,Page::Application("box86"));
+            assert!(app.app_path.is_none());
+        }
+        assert_eq!(app.cards.len(),2);
         dispatch(&mut app,Action::AppSwitcher,1024,600,&tx).unwrap();
+        app.step_card(-1);
+        assert_eq!(app.app_path.as_deref(),Some(Path::new("/volumes/SD/windows/second.exe")));
         dispatch(&mut app,Action::CloseApp,1024,600,&tx).unwrap();
-        assert_eq!(app.page,Page::Home);assert!(app.parked_app.is_none());
+        assert_eq!(app.page,Page::Recent);
+        assert_eq!(app.cards.len(),1);
+        app.launch("box86",None,1024,600);
+        assert!(app.app_path.is_none());
+        app.park_current(1024,600);
+        app.launch("box86",Some("/volumes/SD/windows/first.exe".into()),1024,600);
+        assert_eq!(app.cards.len(),1);
     }
 
     #[test]

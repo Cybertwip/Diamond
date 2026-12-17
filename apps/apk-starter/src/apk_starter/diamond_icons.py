@@ -278,9 +278,7 @@ def _version_title(blob):
     return product
 
 
-@lru_cache(maxsize=512)
-def _cached_title(path, stamp):
-    # Cache only a small string. Replacing a file invalidates the entry.
+def _read_title(path):
     with open(path, "rb", opener=_open_exe) as stream:
         if stream.read(2) != b"MZ" or not (tree := _pe_resources(stream)):
             return None
@@ -296,6 +294,11 @@ def _cached_title(path, stamp):
     return None
 
 
+@lru_cache(maxsize=512)
+def _cached_title(path, stamp):
+    return _read_title(path)
+
+
 def _open_exe(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
@@ -306,6 +309,10 @@ def windows_title(path: Path) -> str | None:
         try:
             info = path.lstat()
             if stat.S_ISREG(info.st_mode):
+                # Tiny launch stubs can be rewritten in a single filesystem
+                # clock tick without changing inode, timestamp or size.
+                if info.st_size <= 16384:
+                    return _read_title(path)
                 stamp = info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
                 return _cached_title(path, stamp)
         except (OSError, ValueError, StopIteration, KeyError, struct.error):

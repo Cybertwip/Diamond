@@ -86,9 +86,11 @@ static int diamond_inbox_loop(int image,const char *scratch,bool writable,bool m
 #define DIAMOND_PUBLIC_LOCK "/run/diamond-sd-public-lock"
 static pid_t diamond_inbox_worker;
 
-static bool diamond_local_writer(int request,int writer) {
+static bool diamond_local_writer(int request,int writer,bool managed) {
     if (flock(request,LOCK_SH|LOCK_NB)) return false;
-    bool held=!flock(writer,LOCK_EX|LOCK_NB);
+    // Service-managed sessions reuse the same mounted filesystem. Independent
+    // loop mounts must instead have exactly one writer. USB is exclusive.
+    bool held=!flock(writer,(managed ? LOCK_SH : LOCK_EX)|LOCK_NB);
     flock(request,LOCK_UN);
     return held;
 }
@@ -150,7 +152,7 @@ static void diamond_watch_inbox(int image,int request,int writer,const char *scr
                     local=false;
                 }
             }
-        } else if (diamond_local_writer(request,writer)) {
+        } else if (diamond_local_writer(request,writer,managed)) {
             // Discard old FAT metadata before making host edits writable.
             diamond_drop_inbox(scratch,inbox);
             if (!diamond_mount_inbox(image,scratch,inbox,true,managed)) local=true;
@@ -160,10 +162,10 @@ static void diamond_watch_inbox(int image,int request,int writer,const char *scr
 }
 
 static int diamond_bind_fat_inbox(int card,const char *scratch,const struct diamond_sd_profile *inbox,
-                                  bool managed) {
+                                  bool managed,bool program) {
     int dir=openat(card,"storage",O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     if (dir<0) return 0;
-    bool windows=!strcmp(inbox->name,"windows");
+    bool windows=program && !strcmp(inbox->name,"windows");
     int image=openat(dir,"share.img",(windows && !managed ? O_RDWR : O_RDONLY)|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
     close(dir);
     if (image<0) return 0;
@@ -176,7 +178,7 @@ static int diamond_bind_fat_inbox(int card,const char *scratch,const struct diam
         writer=open(DIAMOND_PUBLIC_LOCK,O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600);
         if (request<0 || writer<0) goto done;
     }
-    bool local=writer>=0 && diamond_local_writer(request,writer);
+    bool local=writer>=0 && diamond_local_writer(request,writer,managed);
     if ((!managed || local) && diamond_mount_inbox(image,scratch,inbox,local,managed)) {
         if (!managed) goto done;
         flock(writer,LOCK_UN);

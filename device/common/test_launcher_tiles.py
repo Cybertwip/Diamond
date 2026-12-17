@@ -233,6 +233,27 @@ class LauncherTiles(unittest.TestCase):
             GLib.MainContext.default().iteration(False)
             time.sleep(0.002)
 
+    def test_guest_requests_are_atomic_and_do_not_own_the_collection(self):
+        from apk_starter.diamond_tiles import Launcher
+        panel = Mock()
+        request = self.home / "request"
+        link = os.link
+        def publish(src, dest):
+            self.assertEqual(dest, "/tmp/.diamond-open")
+            link(src, request)
+        with patch.dict(os.environ, DIAMOND_TASKS="1"), patch.object(os, "link", publish):
+            for entry in ("org.example.app", "/volumes/SD/windows/Example Game.exe", "/tmp/SD/virtua/Run"):
+                self.assertTrue(Launcher.request(panel, entry))
+                self.assertTrue(Launcher.request(panel, "another.app"))
+                self.assertEqual(request.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(request.read_text(), entry)
+                request.unlink()
+            self.assertTrue(Launcher.request(panel, "bad\nentry"))
+            panel.message.assert_called_once()
+            self.assertFalse(request.exists())
+        with patch.dict(os.environ, DIAMOND_TASKS="0"):
+            self.assertFalse(Launcher.request(panel, "org.example.app"))
+
     def test_android_launch_manage_and_add_from_empty(self):
         from apk_starter import diamond, gui
         from apk_starter.diamond_tiles import Gdk

@@ -86,3 +86,13 @@
          }
      }
      for (int p = 0; path_prefix[p]; p++) {
+--- a/src/gl/getter.c
++++ b/src/gl/getter.c
+@@ -168,7 +168,6 @@
+                 "GL_EXT_packed_depth_stencil "
+                 "GL_EXT_framebuffer_blit "
+                 "GL_ARB_draw_buffers "
+-                "GL_EXT_draw_buffers2 "
+                 );
+         if(hardext.pointsprite)
+             strcat(extensions, "GL_ARB_point_sprite ");

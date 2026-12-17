@@ -27,17 +27,21 @@ static inline void prefetch_startup(const char *path, off_t limit) {
 // from the card here or keep a second copy of the libraries in memory.
 static inline void diamond_prefetch_display(const char *root, int python, int gtk) {
     char path[PATH_MAX];
-    const char *files[]={"/usr/bin/Xvfb", "/usr/bin/python3",
 #if defined(__aarch64__)
-        "/usr/lib/aarch64-linux-gnu/libgtk-4.so.1"
+#define STARTUP_LIB "/usr/lib/aarch64-linux-gnu/"
 #else
-        "/usr/lib/arm-linux-gnueabihf/libgtk-4.so.1"
+#define STARTUP_LIB "/usr/lib/arm-linux-gnueabihf/"
 #endif
+    const char *files[]={"/usr/bin/Xvfb", "/usr/bin/python3",
+        STARTUP_LIB "libgtk-4.so.1", STARTUP_LIB "libgio-2.0.so.0",
+        STARTUP_LIB "libglib-2.0.so.0", STARTUP_LIB "girepository-1.0/Gtk-4.0.typelib",
+        STARTUP_LIB "libgobject-2.0.so.0", STARTUP_LIB "libpango-1.0.so.0"
     };
-    for (unsigned i=0;i<3;++i) {
-        if ((i==1 && !python) || (i==2 && !gtk)) continue;
+#undef STARTUP_LIB
+    for (unsigned i=0;i<sizeof files/sizeof *files;++i) {
+        if ((i==1 && !python) || (i>=2 && !gtk)) continue;
         if (snprintf(path,sizeof path,"%s%s",root,files[i])<(int)sizeof path)
-            prefetch_startup(path, 2<<20);
+            prefetch_startup(path, i==2 ? 4<<20 : 2<<20);
     }
 }
 #endif

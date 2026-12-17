@@ -62,6 +62,13 @@ func TestLauncherEventsNeverShowAppOutput(t *testing.T) {
 	}
 }
 
+func TestStartupTelemetryOmitsGuestOutput(t *testing.T) {
+	log := "diamond-app: startup-ms 8 422\ndiamond-app: startup-ms 50 private\ndiamond-windows: live-exception\n"
+	if got := launcherEvents(log); strings.Contains(got, "private") || !strings.Contains(got, "setup=8 window=422\n") || !strings.Contains(got, "live-exception") {
+		t.Fatal(got)
+	}
+}
+
 func TestWindowsGraphicsContextIsSeparateFromTheProbe(t *testing.T) {
 	log := "diamond-windows: gpu-sgx\ndiamond-windows: preparing\ndiamond-windows: running\n"
 	if !strings.Contains(launcherEvents(log), "Windows graphics: gpu-sgx\n") {

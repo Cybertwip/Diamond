@@ -323,19 +323,31 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
         {"WINEDLLPATH",DIAMOND_WIN_LIB},{ "WINEDLLOVERRIDES",diamond_win_dll_overrides(entry_leaf) },
         // Wine reports the HRESULT of a failed CreateDevice as a warning.
         // Keep per-frame tracing off. The launcher only exports fixed labels.
+#if defined(DIAMOND_WINDOWS_CATALOG) && !defined(DIAMOND_BOX64)
+        // This title reports a failed fixed-address allocation only through
+        // MessageBox. Diagnostics reduces its private pipe to fixed categories.
+        {"WINEDEBUG",guest && !strcasecmp(entry_leaf,"haloce.exe") ?
+            "fixme-all,warn+d3d9,trace+msgbox" : "fixme-all,warn+d3d9"},
+#else
         {"WINEDEBUG","fixme-all,warn+d3d9"},
+#endif
 #ifdef DIAMOND_BOX64
         {"BOX64_NORCFILES","1"},{"BOX64_PATH","/usr/lib/wine"},
         {"BOX64_LD_LIBRARY_PATH","/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu"},
 #else
         { "BOX86_NORCFILES","1" },
+        // Bound translation bursts and allocator arenas on 32-bit Wine.
+        // Keep the dynamic recompiler and the accelerated GL path enabled.
+        {"BOX86_DYNAREC_BIGBLOCK","0"},{"MALLOC_ARENA_MAX","1"},
         {"BOX86_PATH","/usr/lib/wine"},{ "BOX86_LD_LIBRARY_PATH","/usr/lib/i386-linux-gnu:/lib/i386-linux-gnu" },
 #endif
     };
     for (size_t j=0;j<sizeof environment/sizeof *environment;++j)
         if (setenv(environment[j][0],environment[j][1],1)) return -1;
     if (guest && diamond_win_graphics()) return -1;
+#ifdef DIAMOND_BOX64
     if (setenv("MALLOC_ARENA_MAX","2",1)) return -1;
+#endif
     umask(0077);
 #ifdef DIAMOND_WINDOWS_CATALOG
     if (!guest) {

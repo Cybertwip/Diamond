@@ -382,8 +382,10 @@ int main(int argc, char **argv)
             DIR *entries=fdopendir(dup(apps));
             if (entries) {
                 struct dirent *e;
-                while ((e=readdir(entries)))
+                while ((e=readdir(entries))) {
                     if (!strncmp(e->d_name,".mixdbg-pkg-",12)) remove_app_at(apps,e->d_name);
+                    if (!strncmp(e->d_name,".mixdbg-old-",12) && recover_app(apps,e->d_name)) return 1;
+                }
                 closedir(entries);
             }
         }

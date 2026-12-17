@@ -201,18 +201,20 @@ def start_program(program):
 
 
 def main():
+    entry = os.environ.pop("DIAMOND_LAUNCH_ENTRY", "")
     configure()
+    if entry:
+        return start_program(Path(entry)).wait()
     import gi
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gio, GLib, Gtk
-    from apk_starter.diamond_tiles import Collection, Discovery, Tile, browse
+    from gi.repository import Gio, Gtk
+    from apk_starter.diamond_tiles import Launcher, Tile, browse
 
     app = Gtk.Application(application_id="org.diamond.Virtua", flags=Gio.ApplicationFlags.NON_UNIQUE)
     result = 0
 
     def activate(application):
         window = Gtk.ApplicationWindow(application=application, title="Virtua", default_width=760, default_height=480)
-        child = None
 
         def scan(watch):
             return sorted(catalog(watch), key=lambda e: e.label.casefold())
@@ -238,49 +240,16 @@ def main():
             entries = entries or []
             tiles = [Tile(item.label, item.source, item.key, lambda path=item.program: launch(path),
                           icon=item.icon, blank=True) for item in entries]
-            tiles += [Tile("Game library", "Games and NeoGeo", "library", library, symbol="▦"),
-                      Tile("Add apps", "SD card", "inbox", add, symbol="+")]
-            panel.show_tiles(tiles, f"{len(entries)} apps", notice, order_path=CARD / "config/virtua-tiles.json")
-            return False
-
-        def finished():
-            nonlocal child
-            if child is not None and child.poll() is None:
-                return True
-            if child and child.returncode:
-                panel.message(f"Program exited with status {child.returncode}")
-            child = None
-            panel.set_sensitive(True)
-            window.present()
-            return False
+            tiles.append(Tile("Game library", "Games and NeoGeo", "library", library, symbol="▦"))
+            panel.populate(tiles, len(entries), add, notice)
 
         def launch(program):
-            nonlocal child
-            if child is not None:
-                return
-            try:
-                child = start_program(program)
-            except (OSError, RuntimeError) as error:
-                panel.message(str(error))
-                return
-            panel.set_sensitive(False)
-            GLib.timeout_add(250, finished)
-
-        def closing(*_):
-            discovery.stop()
-            if child is not None and child.poll() is None:
-                child.terminate()
-            return False
+            panel.start(program, lambda item, progress: start_program(item), lambda child: child.wait() and "")
 
         stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
-        panel = Collection("Virtua", [("Refresh", lambda: discovery.refresh()), ("Close", window.close)])
-        stack.add_named(panel, "collection")
+        panel = Launcher(window, stack, "Virtua", CARD / "config/virtua-tiles.json")
         window.set_child(stack)
-        window.connect("close-request", closing)
-        discovery = Discovery(panel, scan, display)
-        display([], "Reading SD card…")
-        discovery.refresh()
-        window.present()
+        panel.discover(scan, display)
 
     app.connect("activate", activate)
     return app.run([sys.argv[0]]) or result

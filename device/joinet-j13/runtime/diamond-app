@@ -1,13 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-# Only launch ordinary applications from the validated ARM runtime. The Pixi
-# modem, debug and device service commands are not J13 entry points.
+# Use the shared tablet supervisor for ordinary and paired debug launches.
+# Modem and device service commands are not application entry points.
 if [ ! -f /run/diamond-apps-ready ] || [ ! -x /opt/diamond/bin/diamond-app-supervisor ]; then
     echo 'J13 apps are unavailable or still mounting. See /run/diagnostics/apps.log.' >&2
     exit 1
 fi
 case "$1:$2" in
     stop:) ;;
+    debug-launch:*) [ -f /run/diamond-usb-debug/persistent ] || exit 1 ;;
     launch:media|launch:android|launch:box86|launch:virtua|launch:camera|launch:neogeo|launch:books|neogeo-library:) ;;
     launch:xbox|launch:games) [ -c /dev/uinput ] || exit 1 ;;
     *) echo 'This application requires services or storage unavailable in this J13 session.' >&2; exit 2 ;;

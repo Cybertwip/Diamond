@@ -220,6 +220,37 @@ static int lock_installed_app(int old, const char *id, const char *launcher)
     errno=EBUSY;
     return -1;
 }
+/* On kernels predating renameat2, keep a recoverable old generation until
+ * the verified new directory has been published. Only the store owner runs
+ * this, under the same exclusive directory lock as package uploads. */
+static int recover_app(int parent, const char *backup)
+{
+    const char *id=backup+sizeof(".mixdbg-old-")-1;
+    if (!app_name(id)) { errno=EINVAL; return -1; }
+    struct stat st;
+    if (fstatat(parent,id,&st,AT_SYMLINK_NOFOLLOW)==0) {
+        remove_app_at(parent,backup);
+        return 0;
+    }
+    return errno==ENOENT ? renameat(parent,backup,parent,id) : -1;
+}
+
+static int replace_app_legacy(int parent, const char *staged, const char *id)
+{
+    char backup[96];
+    snprintf(backup,sizeof backup,".mixdbg-old-%s",id);
+    if (renameat(parent,id,parent,backup)) return -1;
+    if (fsync(parent) || renameat(parent,staged,parent,id)) {
+        int error=errno;
+        (void)recover_app(parent,backup);
+        errno=error;
+        return -1;
+    }
+    if (fsync(parent)) return -1;
+    remove_app_at(parent,backup);
+    return 0;
+}
+
 static int publish_app(int parent, const char *staged, const char *id, const char *launcher)
 {
     int old=openat(parent,id,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
@@ -229,6 +260,8 @@ static int publish_app(int parent, const char *staged, const char *id, const cha
     if (!result) {
         result=syscall(SYS_renameat2,parent,staged,parent,id,2 /* RENAME_EXCHANGE */);
         if (!result) remove_app_at(parent,staged);
+        else if (errno==ENOSYS || errno==EINVAL || errno==EOPNOTSUPP)
+            result=replace_app_legacy(parent,staged,id);
     }
     int error=errno;
     close(old);
@@ -299,12 +332,20 @@ static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int
 {
     struct statvfs space;
     if (fstatvfs(parent,&space)==0 && space.f_frsize && size/space.f_frsize+(size%space.f_frsize!=0)>space.f_bavail)
-        return v2_reply(fd,"ERR","Not enough free space on the SD card");
+        return v2_reply(fd,"ERR","Not enough free space on the deployment volume");
     static unsigned serial;
     char tmp[64], buf[32768];
     /* O_TMPFILE keeps interrupted transfers invisible, including when the
      * bridge process is stopped as the user changes USB modes. */
+    snprintf(tmp,sizeof tmp,".mixdbg-%ld-%u",(long)getpid(),++serial);
     int out = openat(parent, ".", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+    int named=0;
+    if (out<0 && (errno==EISDIR || errno==EINVAL || errno==EOPNOTSUPP || errno==ENOSYS)) {
+        /* Older ext4 kernels lack O_TMPFILE. The reserved name is never
+         * accessible through the protocol and is not the destination. */
+        named=1;
+        out=openat(parent,tmp,O_CREAT|O_EXCL|O_NOFOLLOW|O_RDWR|O_CLOEXEC,0600);
+    }
     if (out < 0) return v2_reply(fd, "ERR", strerror(errno));
     int disconnected = v2_header(fd, "READY", 0), error = 0;
     uint32_t crc = ~0u, received = 0;
@@ -329,10 +370,9 @@ static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int
     if (!disconnected && !error) {
         if (fchmod(out, app ? 0555 : 0644) || (!staged && fsync(out))) error = errno;
         else {
-            snprintf(tmp, sizeof tmp, ".mixdbg-%ld-%u", (long)getpid(), ++serial);
             char proc_fd[48];
             snprintf(proc_fd, sizeof proc_fd, "/proc/self/fd/%d", out);
-            if (linkat(AT_FDCWD, proc_fd, parent, tmp, AT_SYMLINK_FOLLOW)) error = errno;
+            if (!named && linkat(AT_FDCWD, proc_fd, parent, tmp, AT_SYMLINK_FOLLOW)) error = errno;
             else {
                 if (app ? publish_app(parent,tmp,leaf,launcher) : renameat(parent, tmp, parent, leaf)) { error = errno; unlinkat(parent, tmp, 0); }
                 else if (!staged && fsync(parent)) error = errno;
@@ -340,6 +380,7 @@ static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int
         }
     }
     close(out);
+    if (named && (error || disconnected)) unlinkat(parent,tmp,0);
     return disconnected ? -1 : v2_reply(fd, error ? "ERR" : "OK", error ? strerror(error) : "");
 }
 
@@ -536,7 +577,7 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
     }
     if (app && !app_name(args)) return v2_reply(fd,"ERR","Invalid application ID");
     const char *root=package ? pkg->path : app ? paths->apps : paths->files;
-#ifdef DIAMOND_DEBUG_PIXI7
+#if defined(DIAMOND_DEBUG_PIXI7) || defined(DIAMOND_DEBUG_TABLET)
     // The exchange root stays private (0700). The supervisor can bind a
     // single session subtree read-only for an unprivileged debug app.
     mode_t mode=0755;

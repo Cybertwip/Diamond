@@ -45,6 +45,27 @@ int main(int argc, char **argv) {
     if (!state.display) return 2;
     XSetErrorHandler(window_error);
     start_window_manager(&state);
+    if (!strcmp(argv[1], "modal")) {
+        Display *d = state.display;
+        Window root = DefaultRootWindow(d);
+        Window owner = XCreateSimpleWindow(d, root, 0, 0, 1, 1, 0, 0, 0);
+        Window dialog = XCreateSimpleWindow(d, root, 365, 250, 294, 89, 0, 0, 0);
+        XClassHint hint = {.res_name="sample", .res_class="Sample.exe"};
+        XSetClassHint(d, dialog, &hint);
+        XSetTransientForHint(d, dialog, owner);
+        XMapWindow(d, owner);
+        XSync(d, False);
+        window_events(&state);
+        if (state.window_ready) return 3;
+        XMapWindow(d, dialog);
+        XSync(d, False);
+        window_events(&state);
+        XWindowAttributes a;
+        if (!state.window_ready || !XGetWindowAttributes(d, dialog, &a) ||
+            a.width != 294 || a.height != 89 || a.x != 365 || a.y != 250) return 4;
+        XCloseDisplay(d);
+        return 0;
+    }
     if (!strcmp(argv[1], "dialog")) {
         Display *d = state.display;
         Window root = DefaultRootWindow(d);
@@ -155,6 +176,9 @@ int main(int argc, char **argv) {
 
     def test_wine_dialog_keeps_geometry_and_receives_the_visible_tap(self):
         self.check_window(None, mode="dialog")
+
+    def test_short_wine_modal_is_a_first_window(self):
+        self.check_window(None, mode="modal")
 
     @staticmethod
     def stop(process):

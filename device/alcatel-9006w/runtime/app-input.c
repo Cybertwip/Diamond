@@ -86,8 +86,11 @@ static void fit_window(struct state *state, Window window, bool mapped) {
     XWindowAttributes attributes;
     Window transient;
     if (!XGetWindowAttributes(state->display, window, &attributes)
-        || attributes.class != InputOutput || attributes.map_state != IsViewable
-        || XGetTransientForHint(state->display, window, &transient)) return;
+        || attributes.class != InputOutput || attributes.map_state != IsViewable) return;
+    // A Wine program can show a short modal dialog before it has a main
+    // window. Keep its requested coordinates and expose it for input.
+    bool client = !attributes.override_redirect && diamond_client_geometry(state->display, window);
+    if (!client && XGetTransientForHint(state->display, window, &transient)) return;
     if (attributes.override_redirect) {
         // Native apps deliberately create a fullscreen borderless Tk window.
         // The old filter ignored it forever, leaving the dashboard spinner up.
@@ -105,8 +108,8 @@ static void fit_window(struct state *state, Window window, bool mapped) {
         return;
     }
     if (attributes.width <= 1 || attributes.height <= 1) return;
-    if (diamond_client_geometry(state->display, window)) {
-        if (mapped && attributes.width > 100 && attributes.height > 100) {
+    if (client) {
+        if (mapped && attributes.width > 100 && attributes.height >= 48) {
             XSetInputFocus(state->display, window, RevertToPointerRoot, CurrentTime);
             publish_window_ready(state, false);
         }

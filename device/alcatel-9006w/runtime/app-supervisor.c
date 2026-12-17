@@ -65,6 +65,11 @@
 static volatile sig_atomic_t stop_requested;
 static pid_t outer_pid;
 static const char *app_id;
+static unsigned app_slot;
+static char guest_entry[PATH_MAX];
+static bool catalog_app(void) {
+    return app_id && (!strcmp(app_id,"android") || !strcmp(app_id,"box86") || !strcmp(app_id,"virtua"));
+}
 static unsigned width, height;
 static char selected[PATH_MAX], selected_name[NAME_MAX + 1];
 static int selected_fd = -1;
@@ -197,6 +202,57 @@ static void signal_stop(int sig) { (void)sig; stop_requested = 1; }
 static uint64_t now_ms(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+// Wine and installers may call setsid(). The process-group signal alone
+// misses those helpers and a single survivor pins the private SD mounts.
+// This supervisor is single-threaded and is the session's child subreaper.
+// Only signal its own children, including newly adopted orphans. An
+// unreaped child keeps its PID until the next waitpid below.
+static void signal_adopted(int sig) {
+    DIR *proc=opendir("/proc");
+    if (!proc) return;
+    struct dirent *entry;
+    while ((entry=readdir(proc))) {
+        char *end, path[64], line[1024];
+        long pid=strtol(entry->d_name,&end,10);
+        if (*end || pid<=1 || pid>INT_MAX || pid==outer_pid) continue;
+        snprintf(path,sizeof path,"/proc/%ld/stat",pid);
+        FILE *file=fopen(path,"re");
+        if (!file) continue;
+        size_t n=fread(line,1,sizeof line-1,file);
+        fclose(file);
+        line[n]=0;
+        char *name_end=strrchr(line,')');
+        long parent;
+        if (!name_end || sscanf(name_end+1," %*c %ld",&parent)!=1 || parent!=outer_pid) continue;
+        siginfo_t info={0};
+        if (!waitid(P_PID,(id_t)pid,&info,WEXITED|WNOHANG|WNOWAIT) && !info.si_pid)
+            kill((pid_t)pid,sig);
+    }
+    closedir(proc);
+}
+
+static void stop_children(void) {
+    // Keep the supervisor (and its profile lease) alive through the last
+    // wait. Killing the entire group with SIGKILL would also kill us.
+    kill(-outer_pid,SIGTERM);
+    uint64_t started=now_ms(), next_scan=started+100;
+    for (;;) {
+        int ignored;
+        pid_t done=waitpid(-1,&ignored,WNOHANG);
+        if (done<0 && errno==ECHILD) return;
+        uint64_t now=now_ms();
+        if (now>=started+3500) {
+            fprintf(stderr,"diamond-app: child-cleanup-timeout\n");
+            return;
+        }
+        if (now>=next_scan) {
+            signal_adopted(now>=started+1500 ? SIGKILL : SIGTERM);
+            next_scan=now+150;
+        }
+        if (done==0) usleep(20000);
+    }
 }
 static int directory(const char *path, mode_t mode, uid_t uid) {
     struct stat st;
@@ -452,7 +508,10 @@ static int managed_profile(const struct diamond_sd_profile *profile,
         result=diamond_bind_inbox(card,inbox->target,inbox->name,true) ||
                new_directory(public.target,0755,0);
     }
-    if (!result) result=diamond_bind_fat_inbox(card,SESSION "/fat",&public,native);
+    // A parked collection must not keep the FAT writer away from its
+    // installer. An older single-session launcher still needs that lease.
+    bool program = !app_slot || *guest_entry;
+    if (!result) result=diamond_bind_fat_inbox(card,SESSION "/fat",&public,native,program);
     close(card);
     return result;
 }
@@ -649,11 +708,6 @@ static int shared_runtime(bool service) {
     bool launcher = android || windows || virtua;
     if (windows && access(RUNTIME "/usr/bin/diamond-windows",X_OK)) return -1;
     bool j13_profiles = j13 && launcher;
-    // Keep this descriptor open for the supervisor lifetime, like hold_card().
-    if (j13_profiles && j13_request_profiles()<0) {
-        guest_storage_failed=true;
-        return -1;
-    }
     if (unshare(CLONE_NEWNS | CLONE_NEWIPC) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) return -1;
     if (bind_mount(RUNTIME, RUNTIME, true)) return -1;
     const struct diamond_sd_profile inbox = {
@@ -805,9 +859,9 @@ static void environment(uid_t uid) {
     setenv("MOZ_ENABLE_WAYLAND", "0", 1);
     setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt", 1);
 }
-static int restrict_child(uid_t uid, bool legacy_launcher) {
+static int restrict_child(uid_t uid) {
     if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0) &&
-        (!legacy_launcher || errno!=EINVAL || !diamond_legacy_restrictions(true))) {
+        (errno!=EINVAL || !diamond_legacy_restrictions(true))) {
         errno=EPERM;
         return -1;
     }
@@ -840,7 +894,7 @@ static int warm_runtime(bool managed, const struct stat *expected, pid_t parent)
 #ifdef DIAMOND_BOX64
     if (wine32_prepare_runtime()<0) return 1;
 #endif
-    if (chroot(RUNTIME) || chdir("/") || restrict_child(APP_UID,true)) return 1;
+    if (chroot(RUNTIME) || chdir("/") || restrict_child(APP_UID)) return 1;
     // Changing credentials clears the parent-death signal.
     if (prctl(PR_SET_PDEATHSIG,SIGTERM) || getppid()!=parent) return 1;
     clearenv();
@@ -851,6 +905,7 @@ static int warm_runtime(bool managed, const struct stat *expected, pid_t parent)
 
 static int warm_windows(void) {
     if (geteuid()!=0 || access(RUNTIME "/usr/bin/diamond-windows",X_OK)) return 1;
+    diamond_prefetch_display(RUNTIME,true,true);
     if (directory("/run/user",0755,0) ||
         (!mkdir("/run/user/65534",0700) && chown("/run/user/65534",APP_UID,APP_UID)) ||
         directory("/run/user/65534",0700,APP_UID)) return 1;
@@ -938,8 +993,6 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
     if (prctl(PR_SET_PDEATHSIG, SIGKILL)) child_error(role, "parent-death setup");
     if (getppid() != outer_pid) _exit(126);
     if (inherited_fd >= 0 && fcntl(inherited_fd, F_SETFD, 0) < 0) child_error(role, "readiness pipe setup");
-    bool legacy_launcher = !debug_id && (!strcmp(app_id,"android") || !strcmp(app_id,"box86") || !strcmp(app_id,"virtua")) &&
-        !access("/etc/j13-version",F_OK);
     if (chroot(RUNTIME)) child_error(role, "chroot");
     if (chdir(app && !strcmp(app_id, "games") ? "/tmp/game" : "/tmp")) child_error(role, "working-directory setup");
     environment(uid);
@@ -947,14 +1000,30 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
     if (app && camera_app() && camera_sd_ready)
         (void)setenv("DIAMOND_CAMERA_OUTPUT","/tmp/diamond-camera",1);
     if (app && !strcmp(app_id,"android")) setenv("DIAMOND_APK_ENVIRONMENT","1",1);
+    if (app && app_slot && catalog_app()) {
+        if (!*guest_entry) {
+            setenv("DIAMOND_TASKS","1",1);
+            setenv("GSETTINGS_BACKEND","memory",1);
+            setenv("GTK_A11Y","none",1);
+        }
+        else if (!strcmp(app_id,"android")) setenv("APK_STARTER_FROM_WINDOW","1",1);
+        else setenv("DIAMOND_LAUNCH_ENTRY",guest_entry,1);
+    }
     if (app && !strcmp(app_id, "xbox")) {
         setenv("GILRS_DISABLE_UDEV", "1", 1);
         setenv("OPENXCLOUD_DIAMOND_TOUCH_STATE", "1", 1);
         if (xbox_credentials) setenv("OPENXCLOUD_DIAMOND_CREDENTIALS", "/tmp/xbox-credentials", 1);
         else setenv("OPENXCLOUD_MEMORY_TOKENS", "1", 1);
     }
-    if (restrict_child(uid,legacy_launcher)) child_error(role, "identity setup");
-    if (app && !debug_id && !native_app() && !books_app() && !camera_app()) app_graphics();
+    if (restrict_child(uid)) child_error(role, "identity setup");
+    // setresuid/setresgid clear the signal registered before chroot.
+    if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=outer_pid) _exit(126);
+    // A catalog only draws GTK tiles. Probe the 3D provider in each actual
+    // guest, never serially on the path to showing the collection.
+    if (app && app_slot && catalog_app() && !*guest_entry && !*render_node) {
+        setenv("GSK_RENDERER","cairo",1);
+        setenv("GDK_DISABLE","vulkan,gl",1);
+    } else if (app && !debug_id && !native_app() && !books_app() && !camera_app()) app_graphics();
     if (app&&debug_id) {
         debug_exec();
         child_error("USB Debug application","exec");
@@ -1075,6 +1144,15 @@ static bool wait_session_bus(int fd, pid_t session_bus, pid_t xvfb, pid_t input)
 }
 static int prepare_session(void) {
     if (directory("/run/diamond-app", 0700, 0)) return -1;
+    // Preserve the original protocol and absolute paths in each namespace.
+    // The dashboard opens the corresponding slot from the outer namespace.
+    if (app_slot) {
+        char slot[64];
+        snprintf(slot,sizeof slot,"/run/diamond-app-%u",app_slot);
+        if (directory(slot,0700,0) || unshare(CLONE_NEWNS) ||
+            mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL) ||
+            mount(slot,"/run/diamond-app",NULL,MS_BIND,NULL)) return -1;
+    }
     int lock = open("/run/diamond-app/lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) return -1;
     // Retain the lock in this supervisor, but never in its exec'd children.
@@ -1158,8 +1236,15 @@ static int launch(void) {
     int available=sched_getaffinity(0,sizeof allowed,&allowed) ? -1 : CPU_COUNT(&allowed);
     fprintf(stderr,"diamond-app: %s CPUs online=%ld allowed=%d\n",app_id,sysconf(_SC_NPROCESSORS_ONLN),available);
     uint64_t started=now_ms();
-    bool catalog=!strcmp(app_id,"android") || !strcmp(app_id,"box86") || !strcmp(app_id,"virtua");
-    if (!debug_install_only) diamond_prefetch_display(RUNTIME, catalog || native_app() || camera_app() || books_app(), catalog);
+    bool catalog=catalog_app();
+    // Acquire the profile lease before prepare_session snapshots the mount
+    // namespace. Otherwise a first launch cannot see the newly mounted SD.
+    if (catalog && !access("/etc/j13-version",F_OK) && j13_request_profiles()<0) {
+        fail_message("The SD card is unavailable for applications.");
+        save_failure(false,false);
+        return 1;
+    }
+    if (!debug_install_only) diamond_prefetch_display(RUNTIME, catalog || native_app() || camera_app() || books_app(), catalog && !*guest_entry);
     int lock = prepare_session();
     if (lock < 0) { fail_message("Prepare application session failed: %s", strerror(errno)); save_failure(false, false); return 1; }
     session_owned = true;
@@ -1195,14 +1280,7 @@ static int launch(void) {
         }
         // Stop adopted descendants as well, retaining the installer's exact
         // observed status whenever it completed.
-        kill(-outer_pid,SIGTERM);
-        deadline=now_ms()+2000;
-        while (now_ms()<deadline) {
-            pid_t reaped=waitpid(-1,&done_status,WNOHANG);
-            if (reaped<0&&errno==ECHILD) break;
-            if (reaped==0) usleep(20000);
-        }
-        if (waitpid(-1,&done_status,WNOHANG)==0) kill(-outer_pid,SIGKILL);
+        stop_children();
         unlink("/run/diamond-app/control.sock"); close(control_fd); close(lock); return status;
     }
     char geometry[40], w[16], h[16];
@@ -1273,7 +1351,7 @@ static int launch(void) {
     char script[128]; snprintf(script, sizeof script, "/opt/diamond/libexec/%s.py", app_id);
     char *native[] = {"/usr/bin/python3", script, NULL};
     char *camera[] = {"/usr/bin/python3", "/opt/diamond/bin/diamond-camera.py", NULL};
-    char *android[] = {"/opt/diamond-apk/bin/apk-starter", NULL};
+    char *android[] = {"/opt/diamond-apk/bin/apk-starter", *guest_entry ? guest_entry : NULL, NULL};
     char *virtua[] = {"/opt/diamond-apk/bin/diamond-virtua", NULL};
     char *box86[] = {"/opt/diamond-apk/bin/diamond-box86", NULL};
     char *neogeo[] = {"/usr/bin/neogeo", neogeo_game ? "--play" : NULL, (char *)neogeo_game, NULL};
@@ -1287,7 +1365,10 @@ static int launch(void) {
         FILE *pid=fopen(SESSION "/debug-pid","wx");
         if (pid) {fprintf(pid,"%ld %ld\n",(long)outer_pid,(long)application);fclose(pid);}
     }
-    deadline=now_ms()+60000;
+    // An emulated Windows program can still be loading DLLs and probing
+    // graphics after a minute. Keep processing stop requests and child exits.
+    unsigned window_seconds=*guest_entry && !strcmp(app_id,"box86") ? 180 : 60;
+    deadline=now_ms()+window_seconds*1000;
     while(!debug_id&&!stop_requested&&now_ms()<deadline){
         int fd=open(SESSION "/bridge/window-ready",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
         bool matched=false;
@@ -1301,7 +1382,13 @@ static int launch(void) {
         if(!child_running(application,app_id)||!child_running(input,"input bridge")||!child_running(xvfb,"Xvfb")||!child_running(session_bus,"session bus"))goto cleanup;
         usleep(20000);
     }
-    if(stop_requested||now_ms()>=deadline){if(!stop_requested)fail_message("Application window did not appear within 60 seconds");goto cleanup;}
+    if(stop_requested||now_ms()>=deadline){
+        if(!stop_requested) {
+            fprintf(stderr,"diamond-app: window-timeout %u\n",window_seconds);
+            fail_message("Application window did not appear within %u seconds",window_seconds);
+        }
+        goto cleanup;
+    }
     FILE *ready = fopen(SESSION "/ready", "wx");
     if (!ready) { fail_message("Application readiness marker failed: %s", strerror(errno)); goto cleanup; }
     fprintf(ready, "%ld\n", (long)outer_pid); fclose(ready);
@@ -1335,17 +1422,7 @@ cleanup:
     if (control_fd >= 0) close(control_fd);
     if (diamond_inbox_worker>0 && waitpid(diamond_inbox_worker,NULL,WNOHANG)==0)
         kill(diamond_inbox_worker,SIGKILL);
-    // This process owns its group, established in main. The dashboard's group
-    // is never signalled. Subreaper + PDEATHSIG also cover ordinary child exits.
-    kill(-outer_pid, SIGTERM);
-    deadline = now_ms() + 2000;
-    while (now_ms() < deadline) {
-        int ignored; pid_t reaped = waitpid(-1, &ignored, WNOHANG);
-        if (reaped < 0 && errno == ECHILD) break;
-        if (reaped == 0) usleep(20000);
-    }
-    int ignored;
-    if (waitpid(-1, &ignored, WNOHANG) == 0) kill(-outer_pid, SIGKILL);
+    stop_children();
     close(lock); return status;
 }
 static int modem_udev_rules(void) {
@@ -1466,6 +1543,18 @@ int main(int argc, char **argv) {
             neogeo_game = argv[++i];
         else if (argv[i][0] == '/' && file == NULL) file = argv[i];
         else return 2;
+    }
+    const char *slot=getenv("DIAMOND_APP_SLOT"), *entry=getenv("DIAMOND_LAUNCH_ENTRY");
+    if (slot) {
+        if (strlen(slot)!=1 || *slot<'1' || *slot>'6' || debug_id) return 2;
+        app_slot=(unsigned)(*slot-'0');
+    }
+    if (entry) {
+        if (!app_slot || !catalog_app() || !*entry || strlen(entry)>=sizeof guest_entry || strpbrk(entry,"\r\n")) return 2;
+        if (!strcmp(app_id,"android")) {
+            if (strlen(entry)>255 || !strchr(entry,'.') || strspn(entry,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._")!=strlen(entry)) return 2;
+        } else if (*entry!='/' || strstr(entry,"/../")) return 2;
+        strcpy(guest_entry,entry);
     }
     if (width < 320 || height < 200 || width > 1920 || height > 1200 || width < height) return 2;
     bool needs_file = !strcmp(app_id, "media") || !strcmp(app_id, "games");

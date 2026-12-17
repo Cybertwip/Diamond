@@ -13,10 +13,10 @@
 #include <sys/prctl.h>
 #include <sys/utsname.h>
 
-// The stock GS702C kernel predates no_new_privs. Its local launchers
+// Older tablet kernels predate no_new_privs. All supervised app processes
 // require nosuid on every mount visible inside the chroot, an empty
 // capability bounding set and the locked NOROOT securebit. Check these
-// again after exec before starting Wine. USB Debug still requires NNP.
+// again after exec before starting Wine. Other kernels require NNP.
 static inline bool diamond_legacy_mounts(void) {
     struct utsname kernel;
     if (uname(&kernel) || strcmp(kernel.release,"3.4.0+")) return false;

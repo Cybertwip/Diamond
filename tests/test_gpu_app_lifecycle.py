@@ -23,7 +23,7 @@ class GpuAppLifecycle(unittest.TestCase):
         self.assertIn('!screen.gpu_scanout_unconfirmed', start)
 
     def test_app_surface_precedes_overlay_and_has_frame_local_lifetime(self):
-        render = UI.split('fn render(', 1)[1].split('fn ', 1)[0]
+        render = UI.split('fn render_page(', 1)[1].split('fn ', 1)[0]
         self.assertLess(render.index('gpu.begin_touch_frame()'), render.index('gpu.app_surface('))
         self.assertLess(render.index('gpu.app_surface('), render.index('if app.gamepad.visible'))
         self.assertLess(render.index('gpu.app_surface('), render.index('view::status_bar('))

@@ -534,8 +534,12 @@ class Diagnostics:
                     if (b"relocating Plt symbols in elf winegstreamer.so" in recent or
                             b"failed to delay load winegstreamer.dll" in recent):
                         report("media")
-                    if reason in ("opengl", "graphics", "display-mode", "address-space", "memory", "x11"):
+                    if reason in ("opengl", "graphics", "display-mode", "address-space", "memory", "x11",
+                                  "server", "library", "desktop", "display-driver"):
                         report(reason)
+                    if any(message in recent.lower() for message in
+                           (b"unhandled exception", b"unhandled page fault", b"unhandled stack overflow")):
+                        report("exception")
                     detail = graphics_detail(recent)
                     if detail:
                         report(detail)
@@ -570,13 +574,25 @@ def wait_for_program(process, installing):
 def main():
     if not os.access(WINDOWS_LAUNCHER, os.X_OK):
         raise RuntimeError("The Windows runtime is missing from this apps image.")
+    entry = os.environ.pop("DIAMOND_LAUNCH_ENTRY", "")
     env = configure()
+    if entry:
+        # A supervised guest never imports GTK, scans icons, or owns the
+        # launcher's event loop. The existing mount and PE checks still run.
+        print("diamond-windows: preparing", file=sys.stderr, flush=True)
+        try:
+            process = start_program(Path(entry), env)
+        except (OSError, RuntimeError, ValueError) as error:
+            print("diamond-windows: " + preparation_error(error)[0], file=sys.stderr, flush=True)
+            return 1
+        wait_for_program(process, entry.lower().endswith(".msi"))
+        return process.returncode or 0
     import gi
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gio, GLib, Gtk
+    from gi.repository import Gio, Gtk
 
     from apk_starter.diamond_icons import windows_icon
-    from apk_starter.diamond_tiles import Collection, Discovery, Tile, browse
+    from apk_starter.diamond_tiles import Launcher, Tile, browse
 
     app = Gtk.Application(application_id="org.diamond." + NAME,
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
@@ -584,11 +600,6 @@ def main():
     def activate(application):
         window = Gtk.ApplicationWindow(application=application, default_width=760, default_height=480)
         window.set_title("Windows")
-        child = None
-        installing = False
-        preparing = False
-        closed = threading.Event()
-
         def scan(watch):
             return sorted(windows_catalog(watch), key=lambda item: item[1].casefold())
 
@@ -616,74 +627,17 @@ def main():
                                   platform="installer" if kind == "Installer" else "windows"))
             bits = "32/64-bit" if BOX64 else "32-bit"
             count = len(tiles)
-            tiles.append(Tile("Add apps", "SD card", "inbox", add_apps, symbol="+"))
-            collection.show_tiles(tiles, f"{count} {'app' if count == 1 else 'apps'} · {bits}", notice,
-                                  order_path=WINDOWS_CARD / "tiles.json")
-
-        def done(process, message):
-            nonlocal child
-            if closed.is_set() or child is not process:
-                return False
-            child = None
-            collection.set_sensitive(True)
-            collection.message(message)
-            # Reuse the same GTK application and tiles. A fresh scan for
-            # installed programs must never block reopening or the next tap.
-            window.present()
-            discovery.refresh(message)
-            return False
-
-        def watch_program(process, installer):
-            message = ""
-            try:
-                message = wait_for_program(process, installer)
-            finally:
-                GLib.idle_add(done, process, message)
-
-        def started(process, error):
-            nonlocal preparing, child
-            preparing = False
-            if closed.is_set():
-                if process is not None and process.poll() is None:
-                    process.terminate()
-                return False
-            if process is None:
-                collection.set_sensitive(True)
-                collection.message(error)
-                return False
-            child = process
-            window.set_visible(False)
-            # Release the launcher surface while Wine owns the display.
-            # Keep the application registered and its event loop running.
-            window.unrealize()
-            threading.Thread(target=watch_program, args=(child, installing), daemon=True).start()
-            return False
-
-        def progress(text):
-            if closed.is_set():
-                raise RuntimeError("Windows closed.")
-            GLib.idle_add(collection.message, text)
-
-        def launch(program):
-            try:
-                process = start_program(program, env, progress)
-            except (OSError, RuntimeError, ValueError) as exc:
-                reason, message = preparation_error(exc)
-                print(f"diamond-windows: {reason}", file=sys.stderr, flush=True)
-                GLib.idle_add(started, None, message)
-                return
-            GLib.idle_add(started, process, None)
+            collection.populate(tiles, count, add_apps, notice, f" · {bits}")
 
         def start(program):
-            nonlocal preparing, installing
-            if preparing or child is not None:
-                return
-            preparing = True
-            installing = program.suffix.lower() == ".msi"
-            collection.set_sensitive(False)
-            collection.message("Starting Windows…")
-            print("diamond-windows: preparing", file=sys.stderr, flush=True)
-            threading.Thread(target=launch, args=(program,), daemon=True).start()
+            def failed(error):
+                reason, message = preparation_error(error)
+                print(f"diamond-windows: {reason}", file=sys.stderr, flush=True)
+                return message
+
+            installer = program.suffix.lower() == ".msi"
+            collection.start(program, lambda item, progress: start_program(item, env, progress),
+                             lambda process: wait_for_program(process, installer), failed)
 
         def choose(program):
             if program.suffix.lower() != ".msi":
@@ -702,22 +656,10 @@ def main():
             confirm.connect("response", respond)
             confirm.present()
 
-        def closing(*_):
-            closed.set()
-            discovery.stop()
-            if child is not None and child.poll() is None:
-                child.terminate()
-            return False
-
         stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
-        collection = Collection("Windows", [("Refresh", lambda: discovery.refresh()), ("Close", window.close)])
-        stack.add_named(collection, "collection")
+        collection = Launcher(window, stack, "Windows", WINDOWS_CARD / "tiles.json")
         window.set_child(stack)
-        window.connect("close-request", closing)
-        discovery = Discovery(collection, scan, show_catalog)
-        show_catalog([], "Reading SD card…")
-        discovery.refresh()
-        window.present()
+        collection.discover(scan, show_catalog)
 
     app.connect("activate", activate)
     return app.run([sys.argv[0]])

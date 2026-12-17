@@ -4,6 +4,8 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from hashlib import blake2s
 from pathlib import Path
+import os
+import tempfile
 import threading
 from typing import Callable
 
@@ -552,6 +554,115 @@ class Collection(Gtk.Box):
             # Reserve unused columns so a short collection does not stretch.
             self.grid.attach(Gtk.Box(), x, 0, columns - x, 1)
         return GLib.SOURCE_REMOVE
+
+
+class Launcher(Collection):
+    """One collection, context menu, launch and reload policy for all platforms."""
+
+    def __init__(self, window, stack, title, order, refresh=None, commands=()):
+        self.reload = refresh
+        super().__init__(title, [*commands, (_("Refresh"), lambda: self.reload()), (_("Close"), window.close)])
+        self.window, self.layout_file = window, order
+        self.discovery = None
+        self.closed = threading.Event()
+        self.child = None
+        self.starting = False
+        stack.add_named(self, "collection")
+        window.connect("close-request", self._shutdown)
+
+    def populate(self, tiles, count, add, notice="", detail="", source=None):
+        summary = _("1 app") if count == 1 else _("{count} apps").format(count=count)
+        inbox = Tile(_("Add apps"), source or _("SD card"), "inbox", add, symbol="+")
+        self.show_tiles([*tiles, inbox], summary + detail, notice, order_path=self.layout_file)
+
+    def discover(self, read, show):
+        self.discovery = Discovery(self, read, show)
+        self.reload = self.discovery.refresh
+        show([], _("Reading SD card…"))
+        self.window.present()
+        self.reload()
+
+    def request(self, item):
+        """The dashboard reads only this launcher's private session directory.
+        It starts the guest as a separate supervised app with its own display.
+        A pending request is never overwritten by a fast second tap.
+        """
+        if os.environ.get("DIAMOND_TASKS") != "1":
+            return False
+        try:
+            value = str(item).encode("utf-8")
+            if not value or len(value) >= 4096 or any(b < 32 for b in value):
+                raise ValueError(_("Invalid application entry"))
+            with tempfile.NamedTemporaryFile(dir="/tmp", prefix=".diamond-open-") as request:
+                request.write(value)
+                request.flush()
+                os.link(request.name, "/tmp/.diamond-open")
+        except FileExistsError:
+            pass
+        except (OSError, ValueError) as error:
+            self.message(str(error))
+        return True
+
+    def start(self, item, spawn, wait, failed=str):
+        # Standalone launchers also work with older dashboards. All blocking
+        # process waits and validation stay outside the GTK event handler.
+        if self.closed.is_set() or self.starting or self.child is not None or self.request(item):
+            return
+        self.starting = True
+        self.set_sensitive(False)
+
+        def progress(text):
+            if self.closed.is_set():
+                raise RuntimeError(_("Launcher closed"))
+            GLib.idle_add(self.message, text)
+
+        def watch(process):
+            notice = ""
+            try:
+                notice = wait(process)
+            finally:
+                GLib.idle_add(self._returned, process, notice)
+
+        def started(process, error):
+            self.starting = False
+            if self.closed.is_set():
+                if process is not None and process.poll() is None:
+                    process.terminate()
+            elif process is None:
+                self.set_sensitive(True)
+                self.message(error)
+            else:
+                self.child = process
+                self.window.set_visible(False)
+                self.window.unrealize()
+                threading.Thread(target=watch, args=(process,), daemon=True).start()
+
+        def launch():
+            try:
+                process = spawn(item, progress)
+            except (OSError, ValueError, RuntimeError) as error:
+                GLib.idle_add(started, None, failed(error))
+                return
+            GLib.idle_add(started, process, "")
+
+        threading.Thread(target=launch, daemon=True).start()
+
+    def _returned(self, process, notice):
+        if self.closed.is_set() or self.child is not process:
+            return
+        self.child = None
+        self.set_sensitive(True)
+        self.message(notice or "")
+        self.window.present()
+        self.reload(notice or "")
+
+    def _shutdown(self, *_):
+        self.closed.set()
+        if self.discovery:
+            self.discovery.stop()
+        if self.child is not None and self.child.poll() is None:
+            self.child.terminate()
+        return False
 
 
 class Discovery:

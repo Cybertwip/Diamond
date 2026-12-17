@@ -415,6 +415,7 @@ class Box86Environment(unittest.TestCase):
             self.assertEqual(launcher.wait_for_program(process, False), "")
             process.wait.assert_called_once_with()
             self.assertEqual(events.getvalue().split(), ["diamond-windows:", "running",
+                                                        "diamond-windows:", "live-library",
                                                         "diamond-windows:", "crash", "-11"])
         for code, output in [(-11, b""), (-6, b""), (139, b""), (1, b"SIGSEGV")]:
             self.assertEqual(launcher.windows_failure(code, output), "")

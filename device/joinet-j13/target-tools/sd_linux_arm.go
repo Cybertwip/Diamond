@@ -26,7 +26,7 @@ type sdLibrary struct {
 	done             chan struct{}
 	writing          bool
 	exported         bool
-	profiles         bool
+	profiles         sdcheck.ProfileLease
 	seeding          bool
 	retry            time.Time
 }
@@ -231,7 +231,7 @@ func (l *sdLibrary) initialize() {
 	}
 	defer os.Remove(l.run + "initialize")
 	card := l.physical
-	if card.path == "" || l.done != nil || l.mounted() || l.requested() || l.exported || l.writing || l.profiles ||
+	if card.path == "" || l.done != nil || l.mounted() || l.requested() || l.exported || l.writing || l.profiles.Held() ||
 		card != l.detect() || field(l.run+"offer") == "unavailable" || field(l.run+"offer") != field(l.run+"initialize") {
 		publishRadio(l.run+"result", "SD card changed or busy. Initialization cancelled.\n")
 		return
@@ -292,7 +292,11 @@ func (l *sdLibrary) writable(image sdCard, write bool) error {
 	}
 	l.image = sdCard{}
 	l.retry = time.Time{}
-	l.probe()
+	// A power transition must finish with the writer closed. If shutdown
+	// is cancelled the normal USB poll will resume read-only browsing.
+	if _, err := os.Stat(usbRun + "shutdown"); os.IsNotExist(err) {
+		l.probe()
+	}
 	return nil
 }
 
@@ -327,7 +331,7 @@ func (l *sdLibrary) share(image sdCard, on bool) error {
 		publishRadio(l.run+"status", "PC transfers enabled\n")
 		return nil
 	}
-	if l.profiles && l.requested() {
+	if l.profiles.Held() && l.requested() {
 		if l.exported {
 			syscall.Sync()
 		}
@@ -335,9 +339,7 @@ func (l *sdLibrary) share(image sdCard, on bool) error {
 		publishRadio(l.run+"status", "public FAT32 ready\n")
 		return nil
 	}
-	os.Remove(l.run + "profiles")
-	l.profiles = false
-	if err := l.writable(sdCard{}, false); err != nil {
+	if err := l.profiles.Release(l.revokeProfiles, func() error { return l.writable(sdCard{}, false) }); err != nil {
 		return err
 	}
 	l.exported = false
@@ -346,14 +348,12 @@ func (l *sdLibrary) share(image sdCard, on bool) error {
 
 // Keep the grant pinned to this mount for the entire app lifetime.
 // Removal invalidates it. A new card must wait for a fresh launch.
-func (l *sdLibrary) releaseProfiles() error {
-	os.Remove(l.run + "profiles")
+func (l *sdLibrary) revokeProfiles() { os.Remove(l.run + "profiles") }
+
+func (l *sdLibrary) closeProfileMount() error {
 	if !l.exported && l.writing {
-		if err := l.writable(sdCard{}, false); err != nil {
-			return err
-		}
+		return l.writable(sdCard{}, false)
 	}
-	l.profiles = false
 	return nil
 }
 
@@ -361,47 +361,59 @@ func (l *sdLibrary) closeProfiles() error {
 	if l.requested() {
 		return errors.New("Waiting for the SD application to close")
 	}
-	return l.releaseProfiles()
+	return l.profiles.Release(l.revokeProfiles, func() error {
+		if l.exported {
+			return errors.New("Waiting for the USB disk to close")
+		}
+		if err := l.stop(); err != nil {
+			return err
+		}
+		l.writing = false
+		l.image = sdCard{}
+		return nil
+	})
 }
 
 func (l *sdLibrary) profileTick() {
-	request := l.requested()
-	if l.profiles {
-		if !request {
-			if err := l.releaseProfiles(); err != nil {
-				fmt.Fprintln(os.Stderr, "Closing SD profiles:", err)
-			}
-		} else if l.probe().path == "" {
-			os.Remove(l.run + "profiles")
-		}
-		return
+	if err := l.profiles.Tick(l.requested(), l.writing && !l.exported,
+		func() bool { return l.probe().path != "" }, l.acquireProfiles, l.revokeProfiles, l.closeProfileMount); err != nil {
+		fmt.Fprintln(os.Stderr, "Closing SD profiles:", err)
 	}
-	if !request {
-		return
+}
+
+func (l *sdLibrary) acquireProfiles() bool {
+	// A previous unmount may have succeeded while the worker was still
+	// flushing. Finish waiting before trying to open the same block device.
+	if l.writing && !l.mounted() {
+		if l.exported || l.closeProfileMount() != nil {
+			return false
+		}
 	}
 	image := l.probe()
 	if image.path == "" {
-		return
+		return false
 	}
 	if !l.writing {
 		if err := l.writable(image, true); err != nil {
-			return
+			return false
 		}
 	}
 	// The supervisor checks the live FUSE device number before and
 	// after unsharing. Never grant access on a changed or failed mount.
-	l.profiles = true
 	var st syscall.Stat_t
 	if syscall.Stat(l.root, &st) != nil || !l.mounted() || l.probe() != image {
-		return
+		return false
 	}
 	major := (st.Dev >> 8) & 0xfff
 	minor := st.Dev&255 | (st.Dev>>12)&0xfff00
 	marker := l.run + "profiles"
 	if err := publishRadio(marker, fmt.Sprintf("%d:%d\n", major, minor)); err != nil {
 		fmt.Fprintln(os.Stderr, "Publishing SD profiles:", err)
+		return false
 	} else if err = os.Chmod(marker, 0644); err != nil {
 		os.Remove(marker)
 		fmt.Fprintln(os.Stderr, "Publishing SD profiles:", err)
+		return false
 	}
+	return true
 }

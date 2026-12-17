@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+//! The selected card owns the existing foreground fields. Other cards keep
+//! their own supervisor, inputs, entry identity and last complete frame.
+use super::{app_bridge, app_flow, App, Page, ParkedApp, PathBuf};
+
+pub(super) struct Card {
+    info: ParkedApp,
+    session: Option<app_bridge::Session>,
+    path: Option<PathBuf>,
+    flow: app_flow::Flow,
+}
+
+impl App {
+    pub(super) fn free_slot(&self, id: &str) -> Option<u8> {
+        // Xbox uses the original touch-state endpoint. USB Debug also uses
+        // that slot and has its own exclusive start/stop lifecycle.
+        let available = |slot| {
+            !self
+                .session
+                .iter()
+                .chain(self.cards.iter().filter_map(|c| c.session.as_ref()))
+                .chain(self.retiring_apps.iter())
+                .any(|s| s.slot == slot)
+        };
+        if id == "xbox" {
+            return available(0).then_some(0);
+        }
+        (1..=6).find(|&s| available(s))
+    }
+
+    pub(super) fn save_card(&mut self) {
+        let Some(info) = self.parked_app.take() else {
+            return;
+        };
+        if let Some(session) = &mut self.session {
+            session.pause_reader();
+        }
+        self.cards.push(Card {
+            info,
+            session: self.session.take(),
+            path: self.app_path.take(),
+            flow: std::mem::take(&mut self.flow),
+        });
+    }
+
+    pub(super) fn restore_card(&mut self, index: usize) {
+        let card = self.cards.remove(index);
+        self.parked_app = Some(card.info);
+        self.session = card.session;
+        self.app_path = card.path;
+        self.flow = card.flow;
+        if self.page == Page::Recent {
+            self.flow.overview();
+        } else {
+            self.flow.dismiss();
+        }
+        self.animate();
+    }
+
+    pub(super) fn select_card(&mut self, id: &str, path: &Option<PathBuf>) -> bool {
+        if self.parked_app.is_some_and(|app| app.id == id) && &self.app_path == path {
+            return true;
+        }
+        let Some(index) = self
+            .cards
+            .iter()
+            .position(|card| card.info.id == id && &card.path == path)
+        else {
+            return false;
+        };
+        self.save_card();
+        self.restore_card(index);
+        true
+    }
+
+    pub(super) fn step_card(&mut self, delta: i32) {
+        if self.cards.is_empty() || self.parked_app.is_none() {
+            return;
+        }
+        self.save_card();
+        let index = if delta < 0 {
+            self.cards.rotate_right(1);
+            self.cards.len() - 1
+        } else {
+            0
+        };
+        self.restore_card(index);
+        self.flow.slide(delta);
+        self.cancel_gestures();
+    }
+
+    pub(super) fn previous_card(&mut self, launcher: Option<&'static str>) {
+        if self.parked_app.is_some() || self.session.is_some() || self.pending_system.is_some() {
+            return;
+        }
+        if let Some(id) = launcher {
+            if self.select_card(id, &None) {
+                if self.page == Page::Home {
+                    self.resume_parked();
+                }
+                return;
+            }
+        }
+        if let Some(index) = self.cards.len().checked_sub(1) {
+            self.restore_card(index);
+        }
+    }
+
+    pub(super) fn poll_cards(&mut self, width: usize, height: usize) {
+        self.retiring_apps
+            .retain_mut(|s| !matches!(s.poll(), Ok(Some(_))));
+        self.cards.retain_mut(|card| {
+            let Some(session) = &mut card.session else {
+                return true;
+            };
+            let ready = session.ready();
+            match session.poll() {
+                Ok(Some(_)) => false,
+                Err(error) => {
+                    session.fail(error);
+                    true
+                }
+                Ok(None) => {
+                    if !ready && session.ready() {
+                        card.flow.freeze(session.preview_frame().ok().flatten());
+                    }
+                    true
+                }
+            }
+        });
+        if self.pending_system.is_some()
+            || self.parked_app.is_some()
+            || self.app_path.is_some()
+            || self.usb.active()
+            || self.screen_lock.captures_input()
+        {
+            return;
+        }
+        let Page::Application(id @ ("box86" | "android" | "virtua")) = self.page else {
+            return;
+        };
+        if let Some(item) = self.session.as_ref().and_then(|s| s.take_launch(id)) {
+            self.park_current(width as i32, height as i32);
+            self.launch(id, Some(item), width, height);
+        }
+    }
+
+    pub(super) fn stop_cards(&mut self) {
+        for card in self.cards.drain(..) {
+            if let Some(mut session) = card.session {
+                session.stop();
+                self.retiring_apps.push(session);
+            }
+        }
+    }
+}
