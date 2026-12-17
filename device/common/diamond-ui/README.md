@@ -25,6 +25,14 @@ USB picker and pairing revocation code.
 
 ## Storage and USB
 
+The shared [setup prompt](sd_prompt.rs) handles both touch and key input.
+The storage service identifies the external slot and asks the
+[SD helper](sd_format.rs) whether a card needs ext4 setup. The user
+must choose Initialize and then confirm erasure of the whole card.
+The helper rechecks the insertion and the disk layout under an exclusive
+claim. Existing ext filesystems on the disk or its partitions block setup.
+The service prepares the [public library](sd_library.rs) after formatting.
+
 The card service chooses the public volume and owns mode transitions.
 [volumes.rs](volumes.rs) lists the card only while that service reports
 it ready. For a shared FAT32 image, the [directory reader](../../j36-ultra/rust/src/virtua.rs)
@@ -33,6 +41,11 @@ own FAT writes while Storage displays the folders. The J13 uses that
 reader in Standard mode as well. See the [J13 storage notes](../../joinet-j13/KERNEL_PORT.md#sd-storage-on-the-stock-kernel).
 
 ## Power and redraws
+
+Landscape half-turns keep the active GPU worker and its color conversion.
+The framebuffer transforms the scene coordinates relative to the worker's
+starting orientation. Touch input follows the new orientation once the
+turn finishes.
 
 Touch dashboards and the handheld USB worker share the
 [idle charger policy](../../j36-ultra/rust/src/usb.rs). After 15 seconds

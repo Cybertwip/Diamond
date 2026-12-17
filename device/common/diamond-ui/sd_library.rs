@@ -40,8 +40,45 @@ fn format_library(file: &File, bytes: u64) -> io::Result<()> {
             b"WINDOWS    ",
             b"BOOKS      ",
             b"VIRTUA     ",
+            b"GAMES      ",
+            b"DOWNLO~1   ",
         ],
     )
+}
+
+// fuse2fs on older kernels has neither O_TMPFILE nor fallocate. This path
+// runs only on the newly formatted, private mount before it is published.
+pub(super) fn seed(bytes: u64) -> io::Result<()> {
+    if !super::ACTIONS_USB
+        || !(36 << 20..=u64::from(u32::MAX) * 512).contains(&bytes)
+        || bytes % 512 != 0
+        || !fs::read_to_string("/proc/self/mountinfo")?
+            .lines()
+            .any(|line| {
+                let fields: Vec<_> = line.split_ascii_whitespace().collect();
+                fields.get(4) == Some(&CARD)
+                    && line.contains(" - fuse")
+                    && fields
+                        .get(5)
+                        .is_some_and(|s| s.split(',').any(|v| v == "rw"))
+            })
+    {
+        return Err(io::Error::other("Expected a new writable SD mount"));
+    }
+    DirBuilder::new().mode(0o700).create(STORE)?;
+    let file = OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(IMAGE)?;
+    file.set_len(bytes)?;
+    format_library(&file, bytes)?;
+    file.sync_all()?;
+    if share_partition(&file)?.is_none() {
+        return Err(io::Error::other("Incomplete SD library"));
+    }
+    Ok(())
 }
 
 // Create only an unnamed, fully allocated file. A crash before publication
@@ -172,8 +209,16 @@ fn finder_disk_matches_tablet_browser() -> io::Result<()> {
     let image = format!("/proc/self/fd/{}", file.as_raw_fd());
     let root = Path::new(super::SD_CARD);
     let entries = diamond_j36::virtua::list(Path::new(&image), root, root)?;
-    assert_eq!(entries.len(), 5);
-    for folder in ["android", "windows", "media", "books", "virtua"] {
+    assert_eq!(entries.len(), 7);
+    for folder in [
+        "android",
+        "windows",
+        "media",
+        "books",
+        "virtua",
+        "games",
+        "downloads",
+    ] {
         assert!(entries.contains(&(root.join(folder), true)));
     }
     Ok(())

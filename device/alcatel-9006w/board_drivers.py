@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Compile the Pixi hardware helpers and stage only verified boot firmware."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -135,6 +136,13 @@ def build(root, work, cross_compile, arm64):
     sdk = prepare_sdk(work)
     binaries = root / "usr/bin"
     binaries.mkdir(parents=True)
+    spec = importlib.util.spec_from_file_location("card_runtime", HERE.parent / "common/card_runtime.py")
+    tools = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tools)
+    for name, data in tools.files(work, fuse=False).items():
+        path = binaries / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
     compile_gpu_renderer(sdk, binaries, cross_compile)
     compile_usb_debug(sdk, root, cross_compile, arm64=arm64)
     prepare_gpu_firmware(root, work, include_wcnss=True)

@@ -19,6 +19,10 @@ const shareImage = privateRoot + "/storage/share.img"
 const libraryError = "/run/diamond-sd-library-error"
 const browsing = "/run/diamond-sd-browsing"
 const sdReady = "/run/diamond-sd-ready"
+const sdOffer = "/run/diamond-sd-offer"
+const sdRequest = "/run/diamond-sd-initialize"
+const sdFormatting = "/run/diamond-sd-formatting"
+const sdResult = "/run/diamond-sd-result"
 const usbVolumes = "/run/diamond-usb-volumes"
 const pcLUN = "/sys/kernel/config/usb_gadget/diamond-pc/functions/mass_storage.share/lun.0/file"
 const pcRequest = "/run/diamond-sd-export"
@@ -249,6 +253,10 @@ func (m *serviceManager) watchCard() {
 	os.Remove(libraryError)
 	defer os.Remove(libraryError)
 	os.Remove(sdReady)
+	os.Remove(sdOffer)
+	os.Remove(sdRequest)
+	os.Remove(sdFormatting)
+	defer os.Remove(sdOffer)
 	os.Remove(pcReady)
 	os.Remove(usbVolumes)
 	disks := usbMounts{}
@@ -348,6 +356,33 @@ func (m *serviceManager) watchCard() {
 		key := seq + ":" + strings.Join(volumes, ",")
 		request, _ := os.ReadFile(pcRequest)
 		_, lunErr := os.Stat(pcLUN)
+		if _, err := os.Stat(sdRequest); err == nil {
+			// Drop read-only FAT before claiming the whole external SD. The
+			// Rust helper rechecks the insertion token under O_EXCL.
+			result := "SD card changed or busy. Initialization cancelled."
+			if previous == key && seq != "" && !privateMounted && exported == "" && os.IsNotExist(lunErr) && len(request) == 0 &&
+				syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+				if drop(0) && volumeStatus(sdFormatting, "1") == nil {
+					previous = ""
+					dev, err := volumeDevice("mmcblk1")
+					if err == nil {
+						cmd := exec.Command("/opt/diamond/bin/dashboard", "--initialize-sd", dev)
+						cmd.Stderr = os.Stderr
+						if cmd.Run() == nil {
+							result = "SD formatted. Preparing the DIAMOND library."
+						} else {
+							result = "SD initialization failed. Check the card."
+						}
+					}
+					os.Remove(sdOffer)
+				}
+				syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+			}
+			os.Remove(sdRequest)
+			volumeStatus(sdResult, result)
+			os.Remove(sdFormatting)
+			continue
+		}
 		if exported != "" {
 			if os.IsNotExist(lunErr) {
 				os.Remove(browsing)
@@ -371,6 +406,14 @@ func (m *serviceManager) watchCard() {
 			}
 		} else if os.IsNotExist(lunErr) && key != previous && drop(syscall.MNT_DETACH) {
 			previous = key
+			os.Remove(sdOffer)
+			if seq != "" {
+				if dev, err := volumeDevice("mmcblk1"); err == nil {
+					if data, err := exec.CommandContext(m.ctx, "/opt/diamond/bin/dashboard", "--sd-offer", dev).Output(); err == nil {
+						volumeStatus(sdOffer, strings.TrimSpace(string(data)))
+					}
+				}
+			}
 			os.Remove(libraryError)
 			status := "absent"
 			for _, name := range volumes {

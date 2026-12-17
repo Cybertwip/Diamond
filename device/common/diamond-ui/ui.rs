@@ -22,6 +22,9 @@ mod usb_ui;
 mod volumes;
 #[cfg(target_os="linux")]
 mod sd_library;
+#[cfg(target_os="linux")]
+mod sd_format;
+mod sd_prompt;
 use volumes::Category;
 mod debug_usb;
 mod xbox_touch;
@@ -576,6 +579,7 @@ struct App {
     gesture: Option<Gesture>,
     edge_gesture: Option<(Edge,(i32,i32))>,
     flow: app_flow::Flow,
+    sd_prompt: sd_prompt::Prompt,
     home_slide: f32,
     hits: Vec<Hit>,
     busy: bool,
@@ -626,7 +630,7 @@ impl App {
         self.phone_capable || !matches!(id, "alice" | "phone")
     }
     fn new(preview: bool, rotation: Rotation) -> Self {
-        Self { recovery_second:false,saved_gain:None, saved_brightness:None, vault:super::native_panel::Panel::default(), usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., spin:home_scene::Spin::default(), angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
+        Self { sd_prompt:Default::default(),recovery_second:false,saved_gain:None, saved_brightness:None, vault:super::native_panel::Panel::default(), usb:usb_ui::UsbUi::new(), page: Page::Home, clock_digits:String::new(), device_identity:device_identity::Client::default(), alerts:phone_notifications::Overlay::new(phone_notifications::Mode::Alert),wifi:native_wifi::Panel::new(preview),controller_available:false,touch_available:preview,physical:physical_gamepad::Broker::default(),xbox_touch:xbox_touch::Controls::new(), selected: 0, carousel: 0., spin:home_scene::Spin::default(), angles: [0.; TILE_COUNT], focus: [0.; TILE_COUNT],
             light: false,phone_capable:true,show_hidden:false,setting_selected:0,settings_scroll:0,settings_touch_active:false,touch_setting_selected:0,setting_focus:[0.;view::SETTINGS_COUNT],info_scroll:0,power_selected:0,language_selected:0, rotation, status: Status::preview(), display: String::new(),
             touch: if preview { "Not probed in preview".into() } else { TOUCH_WAIT.into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,flow:app_flow::Flow::default(),home_slide:0., hits: Vec::new(),
@@ -711,7 +715,14 @@ impl App {
             self.usb.open_vault(Instant::now());
         }
     }
+    fn show_sd_prompt(&self)->bool {
+        self.sd_prompt.visible() && self.session.is_none() && !self.busy && !self.usb.active()
+            && !self.debug_usb.active() && !self.vault.active() && !self.alerts.visible()
+            && !matches!(self.usb.mode.as_str(),"pc"|"vault"|"hid")
+            && matches!(self.page,Page::Home|Page::Files(FileKind::Storage|FileKind::Media))
+    }
     fn open_files(&mut self,kind:FileKind) {
+        if kind==FileKind::Storage {self.sd_prompt.reopen();}
         self.neogeo.clear();
         if kind==FileKind::Games && !self.preview {
             self.neogeo=diamond_j36::neogeo::library("/sbin/diamond-app");
@@ -1609,6 +1620,7 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
                 else if kind==FileKind::Storage {app.file_directory.strip_prefix("/storage").unwrap_or(&app.file_directory).display().to_string()}
                 else if location.as_os_str().is_empty(){"Game library".into()}else{format!("Games / {}",location.display())};
             let empty=match kind {
+                FileKind::Storage|FileKind::Media if app.sd_prompt.pending()=>"SD CARD NEEDS EXT4 SETUP IN STORAGE",
                 FileKind::Storage|FileKind::Media if app.volumes.unavailable=>"DIAMOND UNAVAILABLE - CHECK SD SPACE AND LIBRARY",
                 FileKind::Media if app.media_scan.is_some()=>"SCANNING DIAMOND",
                 FileKind::Media if app.volumes.card.is_none()=>"INSERT SD CARD TO VIEW MEDIA",
@@ -1779,6 +1791,11 @@ fn render(screen: &mut Screen, app: &mut App, assets: &Assets, phase: f32, delta
         screen.rounded(x+12,y+36,176,12,6,0x39334e);
         if let Some(level)=level {let fill=176*level.percent() as i32/100;
             if fill>0{screen.rounded(x+12,y+36,fill,12,6,0x8d79ff);}}
+    }
+    if app.show_sd_prompt() {
+        app.hits.clear();
+        app.sd_prompt.draw(screen,app.controller_available);
+        return;
     }
     if app.usb.active() {
         app.hits.clear();
@@ -2120,6 +2137,10 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             app.busy=true;app.page=Page::Settings;
         },
         Action::ConfirmEdl|Action::PowerOff|Action::Reboot=>{
+            if app.sd_prompt.busy() {
+                app.notice("Wait for SD card setup to finish.");
+                return Ok(());
+            }
             let target=match action {
                 Action::ConfirmEdl if BOARD.recovery==Recovery::Edl && app.page==Page::Edl=>Some("edl"),
                 Action::PowerOff if app.page==Page::Power=>Some("poweroff"),
@@ -2242,6 +2263,7 @@ fn present_frame(framebuffer:&mut Framebuffer,screen:&mut Screen,display_lock:&b
         return Ok(());
     }
     if let Some(gpu)=&mut screen.gpu {
+        framebuffer.orient_gpu(&mut gpu.vertices);
         match gpu.submit_touch() {
             Ok(true)=>frame_clock.submitted(now),
             Ok(false)=>frame_clock.invalidate(),
@@ -2272,6 +2294,15 @@ fn synchronize_landscape(app:&mut App,framebuffer:&mut Framebuffer,inputs:&mut i
                          screen:&mut Screen,assets:&Assets,display_lock:&boot_animation::DisplayLock,
                          frame_clock:&mut FrameClock,ready:&mut bool,gpu_starting:bool,splash_released:bool)->io::Result<bool> {
     if app.rotation==framebuffer.rotation{return Ok(false);}
+    if app.rotation==framebuffer.rotation.opposite() && screen.gpu.is_some()
+        && !gpu_starting && splash_released && !screen.gpu_scanout_unconfirmed {
+        framebuffer.rotation=app.rotation;
+        framebuffer.start_landscape_turn();
+        inputs.set_rotation(app.rotation);
+        app.cancel_gestures();
+        frame_clock.invalidate();
+        return Ok(true);
+    }
     // A rotation is one display/input transaction. Finish the new scanout
     // before accepting events in that coordinate system; discard queued old
     // events and require any held finger to release through Input's resync.
@@ -2303,7 +2334,7 @@ fn run_live(options: Options) -> io::Result<()> {
     startup_stage("loading-preferences");
     let display_lock=boot_animation::DisplayLock::open()?;
     let mut updates=super::updates::Updates::new();
-    let show_update=|app:&App| app.page==Page::Home && !app.alerts.visible() && !app.screen_lock.captures_input()
+    let show_update=|app:&App| app.page==Page::Home && !app.show_sd_prompt() && !app.alerts.visible() && !app.screen_lock.captures_input()
         && !app.usb.active() && !app.debug_usb.active() && !app.busy;
     let mut app=App::new(false,DEFAULT_ROTATION);load_preferences(&mut app);
     // The J13 mount check finishes before the dashboard starts. A missing
@@ -2409,6 +2440,7 @@ fn run_live(options: Options) -> io::Result<()> {
     eprintln!("Diamond: renderer policy {policy}");
     let _=fs::write("/run/diagnostics/dashboard-renderer-policy",format!("{policy}\n"));
     let mut volume_poll=started;
+    let mut sd_poll=started;
     let mut gpu_retry=started;
     let mut gpu_attempted=false;
     let mut gpu_start_failures=0u8;
@@ -2533,6 +2565,7 @@ fn run_live(options: Options) -> io::Result<()> {
                 Ok(Ok(gpu))=>{
                     if *rotation==app.rotation&&*rotation==framebuffer.rotation
                         &&splash_released&&!screen.gpu_scanout_unconfirmed&&app.power_transition.is_none() {
+                        framebuffer.gpu_rotation=*rotation;
                         screen.gpu=Some(gpu);gpu_start_failures=0;frame_clock.hardware_pacing(true);frame_clock.invalidate();
                         eprintln!("Diamond dashboard: {} renderer active",if J13 {"PowerVR SGX540 GLES2"} else {"Adreno EGL/GBM/KMS"});
                     }else{screen.retiring=gpu.retire();}
@@ -2618,6 +2651,15 @@ fn run_live(options: Options) -> io::Result<()> {
             if let Some(notice)=usb_change.notice{app.notice(notice);}
             volume_poll=polled;
             frame_clock.invalidate();
+        }
+        if polled>=sd_poll {
+            sd_poll=polled+Duration::from_millis(500);
+            let (changed,result)=app.sd_prompt.poll();
+            if changed || result.is_some() {
+                if app.show_sd_prompt(){app.cancel_gestures();}
+                if let Some(message)=result {app.notice(message);}
+                frame_clock.invalidate();
+            }
         }
         if matches!(app.page,Page::Files(FileKind::Storage|FileKind::Media)) && polled>=volume_poll {
             volume_poll=polled+Duration::from_millis(500);
@@ -2843,6 +2885,17 @@ fn run_live(options: Options) -> io::Result<()> {
                 continue;
             }
             if app.busy{continue;}
+            if app.show_sd_prompt() && !matches!(event,Event::Power(_)|Event::Key(116)) {
+                if app.sd_prompt.event(event,screen.width as i32,screen.height as i32) {
+                    if app.sd_prompt.send().is_err() {
+                        app.sd_prompt.reopen();
+                        app.notice("SD card changed or unavailable. Setup cancelled.");
+                    }
+                }
+                inputs.take_contact_frames();
+                frame_clock.invalidate();
+                continue;
+            }
             if updates.visible() && show_update(&app) && !matches!(event,Event::Power(_)|Event::Key(116)) {
                 let restart=match event {
                     Event::Key(key)=>updates.key(key),
@@ -3109,6 +3162,15 @@ pub fn run() -> io::Result<()> {
     #[cfg(target_os="linux")]
     if args.len()==2 && args[0]=="--mount-sd-library" {
         return sd_library::mount_library(args[1].parse().map_err(|_|invalid("invalid SD capacity"))?);
+    }
+    #[cfg(target_os="linux")]
+    if args.len()==2 {
+        match args[0].as_str() {
+            "--sd-offer"=>return sd_format::offer(Path::new(&args[1])),
+            "--initialize-sd"=>return sd_format::initialize(Path::new(&args[1])),
+            "--seed-sd-library"=>return sd_library::seed(args[1].parse().map_err(|_|invalid("invalid SD capacity"))?),
+            _=>{},
+        }
     }
     let Some(options)=options(&args)? else {return Ok(());};
     if let Some(path)=options.preview.clone() {preview(options,&path)}

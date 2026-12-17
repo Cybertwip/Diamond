@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -23,6 +24,7 @@ type sdLibrary struct {
 	writing          bool
 	exported         bool
 	profiles         bool
+	seeding          bool
 	retry            time.Time
 }
 
@@ -100,6 +102,18 @@ func (l *sdLibrary) start(card sdCard, write bool) (sdCard, error) {
 	}()
 	for i := 0; i < 150; i++ {
 		if l.mounted() {
+			if l.seeding && write && card == l.detect() {
+				var space syscall.Statfs_t
+				if err := syscall.Statfs(l.root, &space); err != nil {
+					return sdCard{}, err
+				}
+				sectors := min(uint64(space.Bavail)*uint64(space.Bsize)/1024, uint64(0xffffffff))
+				seed := exec.Command("/opt/diamond/bin/dashboard", "--seed-sd-library", strconv.FormatUint(sectors*512, 10))
+				seed.Stderr = os.Stderr
+				if err := seed.Run(); err != nil {
+					return sdCard{}, err
+				}
+			}
 			path, err := publicImage(l.root, write)
 			if err != nil {
 				return sdCard{}, err
@@ -140,6 +154,10 @@ func (l *sdLibrary) unavailable(err error) {
 // mass storage before attempting to unmount or discover a replacement.
 func (l *sdLibrary) probe() sdCard {
 	card := l.detect()
+	if card != l.physical {
+		os.Remove(l.run + "offer")
+		os.Remove(l.run + "initialize")
+	}
 	if card == l.physical {
 		if l.image.path != "" {
 			select {
@@ -148,6 +166,10 @@ func (l *sdLibrary) probe() sdCard {
 				return l.image
 			}
 		} else if card.path == "" || time.Now().Before(l.retry) {
+			return sdCard{}
+		} else if _, err := os.Stat(l.run + "offer"); err == nil {
+			// Leave an uninitialized card closed until the user confirms.
+			l.retry = time.Now().Add(15 * time.Second)
 			return sdCard{}
 		}
 	}
@@ -171,12 +193,59 @@ func (l *sdLibrary) probe() sdCard {
 		}
 		if err != nil {
 			l.unavailable(errors.Join(err, l.stop()))
+			if l.done == nil && !l.mounted() && card == l.detect() {
+				if data, err := exec.Command("/opt/diamond/bin/dashboard", "--sd-offer", card.path).Output(); err == nil && card == l.detect() {
+					publishRadio(l.run+"offer", string(data))
+					publishRadio(l.run+"status", "SD card needs initialization\n")
+				}
+			}
 		} else {
 			l.image = image
 			publishRadio(l.run+"status", "public FAT32 ready\n")
 		}
 	}
 	return l.image
+}
+
+// Run in the storage owner, serialized with gadget selection and app grants.
+// Never carry the UI's confirmation across a disconnect or a new probe.
+func (l *sdLibrary) initialize() {
+	if _, err := os.Stat(l.run + "initialize"); err != nil {
+		return
+	}
+	defer os.Remove(l.run + "initialize")
+	card := l.physical
+	if card.path == "" || l.done != nil || l.mounted() || l.requested() || l.exported || l.writing || l.profiles ||
+		card != l.detect() || field(l.run+"offer") == "unavailable" || field(l.run+"offer") != field(l.run+"initialize") {
+		publishRadio(l.run+"result", "SD card changed or busy. Initialization cancelled.\n")
+		return
+	}
+	if publishRadio(l.run+"formatting", "1\n") != nil {
+		return
+	}
+	defer os.Remove(l.run + "formatting")
+	defer os.Remove(l.run + "offer")
+	l.retry = time.Time{}
+	cmd := exec.Command("/opt/diamond/bin/dashboard", "--initialize-sd", card.path)
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil || card != l.detect() {
+		publishRadio(l.run+"result", "SD initialization failed. Check the card before retrying.\n")
+		return
+	}
+	l.seeding = true
+	_, err := l.start(card, true)
+	l.seeding = false
+	if err = errors.Join(err, l.stop()); err != nil || card != l.detect() {
+		fmt.Fprintln(os.Stderr, "SD setup:", err)
+		publishRadio(l.run+"result", "SD formatted. Could not prepare the public library.\n")
+		return
+	}
+	os.Remove(l.run + "offer")
+	if l.probe().path != "" {
+		publishRadio(l.run+"result", "SD card initialized. DIAMOND is ready.\n")
+	} else {
+		publishRadio(l.run+"result", "SD formatted. The library could not be opened.\n")
+	}
 }
 
 func (l *sdLibrary) writable(image sdCard, write bool) error {

@@ -176,6 +176,9 @@ func watchUSB() error {
 		tools:  "/opt/diamond/bin/sd", root: "/storage/.diamond-card", run: "/run/diamond-sd-",
 	}
 	library.unavailable(nil)
+	for _, key := range []string{"offer", "initialize", "formatting"} {
+		os.Remove(library.run + key)
+	}
 	s.g.probe, s.g.share = library.probe, library.share
 	s.closeProfiles = library.closeProfiles
 	s.usbPower = func() string { return field("/sys/class/power_supply/atc260x-usb/online") }
@@ -192,6 +195,9 @@ func watchUSB() error {
 		now := time.Now()
 		s.tick(now)
 		if _, err := os.Stat(usbRun + "shutdown"); os.IsNotExist(err) {
+			if s.mode != "pc" && s.mode != "hid" && s.mode != "vault" {
+				library.initialize()
+			}
 			library.profileTick()
 		}
 		if s.mode == "hid" {

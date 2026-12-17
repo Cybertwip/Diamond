@@ -33,7 +33,7 @@ Build with Python 3.10+, Pillow, Go and GNU Make. The full app runtime uses
 the same Linux worker or macOS Multipass VM as the Pixi 7. The first build
 downloads uncached tools and packages. The SD service uses the ARMhf
 loader, `fuse2fs` and libraries pinned by SHA-256 in
-[`card_runtime.py`](card_runtime.py). The build uses `ar` and Python's
+[`card_runtime.py`](../common/card_runtime.py). The build uses `ar` and Python's
 XZ support to extract them from the Debian packages in
 `build/stage/joinet-j13/card-debs/`. The boot image includes the runtime
 and its copyright files, so Storage works without the apps image.
@@ -343,8 +343,15 @@ feature. A single `fuse2fs` worker holds the card exclusively in the
 boot mount namespace. It starts read-only without journal replay. Selecting
 PC Mode reopens the outer volume for writing and binds only the public
 image to the first mass-storage slot. The second slot must be empty.
-The helper cannot journal writes. Wait for host transfers to finish. The service
-never formats, repairs or creates a share on the card.
+The helper cannot journal writes. Wait for host transfers to finish.
+
+For a new card, choose **Initialize** on Home or in Storage. The second
+confirmation erases every partition on the external SD card. Diamond
+creates one ext4 filesystem and a public FAT32 disk at `storage/share.img`
+sized to half the available space. It checks the public disk before
+enabling PC Mode. Cancelling leaves the card untouched. Reopen Storage
+to see the prompt again. Existing ext filesystems, including ones that
+need a check, are excluded from this setup flow.
 
 Diamond's read-only FAT reader opens the image for each directory scan.
 Host changes appear after the computer flushes them. You can browse files

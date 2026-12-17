@@ -16,7 +16,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 PIXI = HERE.parent / "alcatel-9006w"
-sys.path[:0] = [str(HERE), str(PIXI)]
+sys.path[:0] = [str(HERE), str(PIXI), str(HERE.parent / "common")]
 from package import apps_data_blocks
 import card_runtime
 import graphics

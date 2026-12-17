@@ -350,6 +350,7 @@ pub struct Framebuffer {
     pub path: &'static str,
     pub id: String,
     pub rotation: Rotation,
+    pub gpu_rotation: Rotation,
     previous:Vec<u8>,
     previous_rotation:Option<Rotation>,
     turn_started:Option<std::time::Instant>,
@@ -396,7 +397,7 @@ impl Framebuffer {
         };
         let mut framebuffer = Self { file, mapped, console: None, layout, var, path,
             id: String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_owned(), rotation,
-            previous:Vec::new(),previous_rotation:None,turn_started:None,turn_frame:Vec::new() };
+            gpu_rotation:rotation, previous:Vec::new(),previous_rotation:None,turn_started:None,turn_frame:Vec::new() };
         if take_console { framebuffer.take_console()?; }
         // Keep the driver's mode, timing, and offsets. FB_ACTIVATE_NOW asks for
         // the current scanout; upstream MSM's fbdev helper performs a DRM
@@ -476,6 +477,11 @@ impl Framebuffer {
 
     pub fn start_landscape_turn(&mut self){self.turn_started=Some(std::time::Instant::now());self.invalidate();}
     pub fn turning(&self)->bool {self.turn_started.is_some()}
+    pub fn orient_gpu(&mut self, vertices:&mut [u8]) {
+        let progress=self.turn_started.map_or(1.,|start|start.elapsed().as_secs_f32()/0.32);
+        if progress>=1. {self.turn_started=None;}
+        rotate_vertices(vertices,self.dimensions(),self.rotation!=self.gpu_rotation,progress);
+    }
     pub fn present(&mut self, pixels: &[u8]) -> io::Result<()> {
         if let Some(started)=self.turn_started {
             let elapsed=started.elapsed().as_secs_f32();
@@ -514,6 +520,58 @@ impl Framebuffer {
     }
 }
 
+fn turn_transform(w:usize,h:usize,t:f32)->(f32,f32,f32) {
+    if t>=1. {return (0.,1.,1.);}
+    if t<=0. {return (0.,-1.,1.);}
+    let q=1.-(1.-t)*(1.-t)*(1.-t);
+    let angle=std::f32::consts::PI*(1.-q)-0.085*(std::f32::consts::PI*t).sin()*t;
+    let (sn,cs)=angle.sin_cos();
+    let (wf,hf)=(w as f32,h as f32);
+    let scale=(wf/(wf*cs.abs()+hf*sn.abs())).min(hf/(wf*sn.abs()+hf*cs.abs())).min(1.);
+    (sn,cs,scale)
+}
+
+// Transform clip coordinates only. The same GPU worker keeps its scanout
+// format, textures, depth, and color conversion through a landscape turn.
+fn rotate_vertices(vertices:&mut [u8],(w,h):(usize,usize),opposite:bool,t:f32) {
+    if t>=1. || t<=0. {
+        if opposite != (t<=0.) {
+            for v in vertices.chunks_exact_mut(40) {v[3]^=0x80; v[7]^=0x80;}
+        }
+        return;
+    }
+    let (sn,cs,scale)=turn_transform(w,h,t);
+    let scale=if opposite {-scale}else{scale};
+    let ratio=w as f32/h as f32;
+    for v in vertices.chunks_exact_mut(40) {
+        let x=f32::from_le_bytes(v[..4].try_into().unwrap());
+        let y=f32::from_le_bytes(v[4..8].try_into().unwrap());
+        v[..4].copy_from_slice(&((cs*x+sn*y/ratio)*scale).to_le_bytes());
+        v[4..8].copy_from_slice(&((cs*y-sn*x*ratio)*scale).to_le_bytes());
+    }
+}
+
+#[test]
+fn gpu_turn_preserves_windows_blue_and_texture_coordinates() {
+    let mut vertex=[0u8;40];
+    for (dst,value) in vertex.chunks_exact_mut(4).zip([0.5f32,-0.75,0.,1.,0.125,0.61,0.94,4.5,0.2,1.]) {
+        dst.copy_from_slice(&value.to_le_bytes());
+    }
+    let original=vertex;
+    for opposite in [false,true] {
+        for t in [0.,0.25,0.5,0.75,1.] {
+            vertex=original;
+            rotate_vertices(&mut vertex,(1024,600),opposite,t);
+            assert_eq!(vertex[8..],original[8..]);
+            if t==0. || t==1. {
+                let sign=if opposite!=(t==0.) {-1.}else{1.};
+                assert_eq!(f32::from_le_bytes(vertex[..4].try_into().unwrap()),0.5*sign);
+                assert_eq!(f32::from_le_bytes(vertex[4..8].try_into().unwrap()),-0.75*sign);
+            }
+        }
+    }
+}
+
 // Render the complete logical landscape into the new scanout orientation.
 // At t=0 the reversed frame has the old physical orientation; the final
 // frame is unmodified. Fit the intermediate rotated rectangle in the panel.
@@ -524,11 +582,8 @@ fn turn_scene(source:&[u8],target:&mut Vec<u8>,w:usize,h:usize,t:f32)->io::Resul
     let t=t.clamp(0.,1.);
     if t>=1. {target.copy_from_slice(source);return Ok(());}
     // Small damped overshoot in angle; do not crop intermediate content.
-    let q=1.-(1.-t)*(1.-t)*(1.-t);
-    let angle=std::f32::consts::PI*(1.-q)-0.085*(std::f32::consts::PI*t).sin()*t;
-    let (sn,cs)=angle.sin_cos();
+    let (sn,cs,scale)=turn_transform(w,h,t);
     let (wf,hf)=(w as f32,h as f32);
-    let scale=(wf/(wf*cs.abs()+hf*sn.abs())).min(hf/(wf*sn.abs()+hf*cs.abs())).min(1.);
     let (cx,cy)=((wf-1.)*0.5,(hf-1.)*0.5);
     let (dx,dy)=(cs/scale,-sn/scale);
     for y in 0..h {
@@ -715,7 +770,7 @@ mod tests {
         // /dev/null has no fb ioctl: an attempted modeset in either verified
         // frame would fail this test. No physical framebuffer is opened.
         let mut fb=Framebuffer{file:File::open("/dev/null").unwrap(),mapped,console:None,layout,var,
-            path:"/dev/null",id:"fixture".into(),rotation:Rotation::R0,previous:Vec::new(),
+            path:"/dev/null",id:"fixture".into(),rotation:Rotation::R0,gpu_rotation:Rotation::R0,previous:Vec::new(),
             previous_rotation:None,turn_started:None,turn_frame:Vec::new()};
         let pixel=|x:usize|unsafe{
             std::slice::from_raw_parts(mapped.as_ptr().add(x*4),4).to_vec()
