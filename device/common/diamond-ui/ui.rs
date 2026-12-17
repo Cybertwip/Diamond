@@ -821,7 +821,14 @@ impl App {
             else if self.page!=Page::Recent {self.notice("Swipe the open card up to close it before starting another app.");}
             return;
         }
-        if self.session.is_some() {self.notice("Close the current application first");return;}
+        if let Some(session)=&self.session {
+            // An exit may still be reaping Wine helpers when the user taps
+            // a tile. Only the last request may acquire the private display.
+            if session.closing() && self.pending_system.is_none() && path.is_none() {
+                self.pending_launch=Some(id);
+            }else{self.notice("Close the current application first");}
+            return;
+        }
         if !self.preview && matches!(id,"android"|"box86"|"virtua") {
             if let Some(message)=volumes::sd_message() {self.notice(message);return;}
         }
@@ -915,7 +922,13 @@ impl App {
         self.release_input(width,height);
         // Dashboard navigation must not implicitly close a retained app.
         if self.parked_app.is_some() {self.page=page;return;}
-        if let Some(session)=&mut self.session {session.stop();self.closing_to=Some(page);}
+        if let Some(session)=&mut self.session {
+            session.stop();
+            self.closing_to=Some(page);
+            // The input bridge is already disconnected. A closing session
+            // can never supply a first frame for the startup spinner.
+            if matches!(self.page,Page::Application(_)){self.page=page;}
+        }
         else {self.page=page;}
     }
     fn rotate_to(&mut self,rotation:Rotation,width:i32,height:i32) {
@@ -966,13 +979,16 @@ impl App {
                 }
                 if self.pending_system.is_none() {
                     let destination=self.closing_to.take().unwrap_or(self.app_return);
-                    if self.page==Page::Power {
+                    let destination=if matches!(destination,Page::Application(_)){Page::Home}else{destination};
+                    if self.page==Page::Power && matches!(self.power_return,Page::Application(_)) {
                         self.power_return=destination;
                         self.power_controls=(false,false);
-                    } else {self.page=destination;}
+                    } else if matches!(self.page,Page::Application(_)){self.page=destination;}
                 }
                 self.keyboard.visible=false;self.gamepad=Gamepad::new();self.pointer=Pointer::new();self.cancel_gestures();
-                if self.pending_system.is_none(){if let Some(id)=self.pending_launch.take(){self.launch(id,None,width,height);}}
+                if let Some(id)=self.pending_launch.take(){
+                    if self.pending_system.is_none()&&self.page==Page::Home {self.launch(id,None,width,height);}
+                }
             },
             Ok(None)=>{},Err(error)=>{if let Some(session)=&mut self.session {session.fail(format!("Application supervisor: {error}"));}},
         }
@@ -2296,7 +2312,9 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             if !app.supports(id) { return Ok(()); }
             if app.parked_app.is_some(){app.launch(id,None,width,height);}
             else if app.session.is_some(){
-                if app.page!=Page::Application(id){app.close_to(Page::Home,w,h);app.pending_launch=Some(id);}
+                if app.page!=Page::Application(id)||app.session.as_ref().is_some_and(|s|s.closing()){
+                    app.close_to(Page::Home,w,h);app.pending_launch=Some(id);
+                }
             }else{app.launch(id,None,width,height);}
         },
         Action::Keyboard=>{

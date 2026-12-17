@@ -311,6 +311,7 @@ class LauncherTiles(unittest.TestCase):
                 (self.home / "Editor.msi", "Editor   ·   Installer")]
         child = Mock(returncode=0, stderr=None)
         child.poll.return_value = 0
+        child.wait.return_value = 0
         start = Mock(return_value=child)
 
         def exercise(app, argv):

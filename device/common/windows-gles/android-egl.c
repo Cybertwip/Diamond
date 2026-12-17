@@ -4,6 +4,7 @@
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <dlfcn.h>
+#include <limits.h>
 #include <hybris/common/binding.h>
 #include <hybris/common/hooks.h>
 #include <stdint.h>
@@ -37,7 +38,20 @@ __attribute__((constructor)) static void register_modules(void) {
     hybris_set_hook_callback(module_hook);
 }
 
-HYBRIS_LIBRARY_INITIALIZE(egl, "libEGL.so")
+// The Android linker keys objects by basename. A driver opening its
+// versioned GLES library and our wrapper opening a generic symlink would
+// otherwise get different copies, with different current-context state.
+static void *driver_library(const char *alias) {
+    static const char root[]="/volumes/driver/system/vendor/lib/egl/";
+    char path[PATH_MAX],resolved[PATH_MAX];
+    if (snprintf(path,sizeof path,"%s%s",root,alias)>=(int)sizeof path ||
+        !realpath(path,resolved) || strncmp(resolved,root,sizeof root-1) ||
+        strchr(resolved+sizeof root-1,'/')) return NULL;
+    return android_dlopen(resolved,RTLD_LAZY);
+}
+void *egl_handle, *glesv2_handle;
+void hybris_egl_initialize(void) { egl_handle=driver_library("libEGL.so"); }
+void hybris_glesv2_initialize(void) { glesv2_handle=driver_library("libGLESv2.so"); }
 HYBRIS_IMPLEMENT_FUNCTION0(egl, EGLint, eglGetError)
 HYBRIS_IMPLEMENT_FUNCTION1(egl, EGLDisplay, eglGetDisplay, EGLNativeDisplayType)
 HYBRIS_IMPLEMENT_FUNCTION3(egl, EGLBoolean, eglInitialize, EGLDisplay, EGLint *, EGLint *)

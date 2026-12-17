@@ -798,6 +798,29 @@ mod tests {
         }
     }
     #[test]
+    fn close_leaves_the_spinner_and_replays_only_the_last_tile_after_reaping() {
+        use super::super::{App,Page,Rotation};
+        for navigate_away in [false,true] {
+            let mut app=App::new(true,Rotation::R0);
+            app.page=Page::Application("box86");
+            app.app_return=Page::Home;
+            let child=Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
+            app.session=Some(Session{child,started:Instant::now(),stopping:None,reaped:false,width:640,height:444,
+                frame:None,input:None,error:None,debug_output:None,debug_headless:false});
+            app.close_to(Page::Home,640,480);
+            assert_eq!(app.page,Page::Home);
+            assert!(app.session.as_ref().unwrap().closing());
+            app.launch("android",None,640,480);
+            app.launch("box86",None,640,480);
+            assert_eq!(app.pending_launch,Some("box86"));
+            if navigate_away {app.page=Page::Settings;}
+            app.session.as_mut().unwrap().child.wait().unwrap();
+            app.poll_session(640,480);
+            assert_eq!(app.page,if navigate_away {Page::Settings}else{Page::Application("box86")});
+            assert!(app.pending_launch.is_none()&&app.notice.is_empty());
+        }
+    }
+    #[test]
     fn session_stop_reaps_its_owned_child_without_terminating_an_unrelated_process() {
         let child=Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
         let mut unrelated=Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();

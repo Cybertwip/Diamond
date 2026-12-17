@@ -223,23 +223,6 @@ def shared_home(card):
     return SHARED_HOME
 
 
-def start_session(env):
-    """Overlap Wine service startup with the first interactive catalog scan."""
-    try:
-        check_mount(WINDOWS_CARD, Path("/proc/self/mountinfo").read_text())
-        home = WINDOWS_CARD / SHARED_HOME
-        if not (real_directory(home) and prefix_ready(home) and desktop_ready(prefix_dir(home))):
-            return
-        # Wine serializes concurrent clients through the boot-time server.
-        # The first tap needn't start another initialization or wait on GTK.
-        subprocess.run([WINDOWS_LAUNCHER, "--start-session", "cmd.exe"],
-                       cwd=wine_modules(), env=dict(env, DIAMOND_DEBUG_APP_ID=SHARED_HOME),
-                       stdin=subprocess.DEVNULL, timeout=90)
-    except (OSError, RuntimeError, subprocess.TimeoutExpired):
-        # The regular launch path handles first setup, repairs and errors.
-        return
-
-
 def prepare_prefix(card, guest, installed, progress):
     check_mount(card, Path("/proc/self/mountinfo").read_text())
     # Serialize the initial wineboot across simultaneous launch requests.
@@ -551,50 +534,32 @@ class Diagnostics:
             self.finished.set()
 
 
-def wait_for_program(pid, pipe, installing):
-    """Remain the supervised parent, without the launcher renderer or tile cache."""
+def wait_for_program(process, installing):
+    """Reap this program independently of Wine services sharing the pipe."""
     print("\ndiamond-windows: running", file=sys.stderr, flush=True)
-    diagnostics = Diagnostics(pipe)
-    _, status = os.waitpid(pid, 0)
-    code = os.waitstatus_to_exitcode(status)
+    diagnostics = Diagnostics(process.stderr)
+    code = process.wait()
     # Allow the drain thread to consume a final short error. A Wine helper
     # can hold stderr open, so never wait for EOF without a deadline.
-    diagnostics.finished.wait(0.15)
+    if code:
+        diagnostics.finished.wait(0.1)
     output = diagnostics.tail
     reason = failure_reason(code, output) if code else "closed"
     print(f"\ndiamond-windows: {reason} {code}", file=sys.stderr, flush=True)
-    timer = threading.Timer(10, diagnostics.finished.set)
-    timer.daemon = True
-    timer.start()
+    if not diagnostics.finished.is_set():
+        # A service can still be flushing stderr. Bound its drain time
+        # independently of returning control to the user.
+        timer = threading.Timer(10, diagnostics.finished.set)
+        timer.daemon = True
+        timer.start()
     return (windows_failure(code, output, installing) if code else
             "Installer closed" if installing else "Application closed")
 
 
-def handoff(process, installing):
-    # Preserve the PID that the supervisor tracks. Only the diagnostic pipe
-    # needs to cross exec. Wine was started once, with its own cwd and env.
-    fd = process.stderr.fileno()
-    os.set_inheritable(fd, True)
-    try:
-        os.execl(sys.executable, sys.executable, __file__, "--wait",
-                 str(process.pid), str(fd), str(int(installing)))
-    finally:
-        os.set_inheritable(fd, False)
-
-
 def main():
-    notice = ""
-    if len(sys.argv) == 5 and sys.argv[1] == "--wait":
-        pid, fd, mode = map(int, sys.argv[2:])
-        if pid <= 0 or fd < 3 or mode not in (0, 1) or not stat.S_ISFIFO(os.fstat(fd).st_mode):
-            raise RuntimeError("Invalid Windows launch state.")
-        os.set_inheritable(fd, False)
-        notice = wait_for_program(pid, os.fdopen(fd, "rb"), bool(mode))
     if not os.access(WINDOWS_LAUNCHER, os.X_OK):
         raise RuntimeError("The Windows runtime is missing from this apps image.")
     env = configure()
-    if len(sys.argv) == 1:
-        threading.Thread(target=start_session, args=(env,), daemon=True).start()
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, GLib, Gtk
@@ -610,7 +575,6 @@ def main():
         window.set_title("Windows")
         child = None
         installing = False
-        diagnostics = None
         preparing = False
         closed = threading.Event()
 
@@ -645,29 +609,28 @@ def main():
             collection.show_tiles(tiles, f"{count} {'app' if count == 1 else 'apps'} · {bits}", notice,
                                   order_path=WINDOWS_CARD / "tiles.json")
 
-        def done():
-            nonlocal child, diagnostics
-            if child is None or child.poll() is None:
-                return True
-            code = child.returncode
-            output = diagnostics.tail
-            reason = failure_reason(code, output) if code else "closed"
-            print(f"diamond-windows: {reason} {code}", file=sys.stderr, flush=True)
-            # A second launch can reuse the server for eight seconds. Drain
-            # its inherited stderr until it closes, with a bounded grace time.
-            GLib.timeout_add_seconds(10, diagnostics.finished.set)
-            message = (windows_failure(code, output, installing) if code else
-                       "Installer closed" if installing else "Application closed")
-            child = diagnostics = None
+        def done(process, message):
+            nonlocal child
+            if closed.is_set() or child is not process:
+                return False
+            child = None
             collection.set_sensitive(True)
-            # An EXE may itself be an installer. Recheck its profile too.
             collection.message(message)
-            discovery.refresh(message)
+            # Reuse the same GTK application and tiles. A fresh scan for
+            # installed programs must never block reopening or the next tap.
             window.present()
+            discovery.refresh(message)
             return False
 
+        def watch_program(process, installer):
+            message = ""
+            try:
+                message = wait_for_program(process, installer)
+            finally:
+                GLib.idle_add(done, process, message)
+
         def started(process, error):
-            nonlocal preparing, child, diagnostics
+            nonlocal preparing, child
             preparing = False
             if closed.is_set():
                 if process is not None and process.poll() is None:
@@ -678,15 +641,11 @@ def main():
                 collection.message(error)
                 return False
             child = process
-            try:
-                handoff(child, installing)
-            except OSError:
-                # A failed exec must not lose or start a second copy of the
-                # running program. Keep watching from this GTK instance.
-                pass
-            diagnostics = Diagnostics(child.stderr)
             window.set_visible(False)
-            GLib.timeout_add(250, done)
+            # Release the launcher surface while Wine owns the display.
+            # Keep the application registered and its event loop running.
+            window.unrealize()
+            threading.Thread(target=watch_program, args=(child, installing), daemon=True).start()
             return False
 
         def progress(text):
@@ -735,8 +694,6 @@ def main():
         def closing(*_):
             closed.set()
             discovery.stop()
-            if diagnostics:
-                diagnostics.finished.set()
             if child is not None and child.poll() is None:
                 child.terminate()
             return False
@@ -748,7 +705,7 @@ def main():
         window.connect("close-request", closing)
         discovery = Discovery(collection, scan, show_catalog)
         show_catalog([], "Reading SD card…")
-        discovery.refresh(notice)
+        discovery.refresh()
         window.present()
 
     app.connect("activate", activate)

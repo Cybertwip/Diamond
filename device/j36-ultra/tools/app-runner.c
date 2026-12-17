@@ -47,6 +47,7 @@
 #include "../../common/camera-device.h"
 #include "../../common/debug-apk.h"
 #include "../../common/debug-windows.h"
+#include "../../common/app-startup.h"
 #define ROOT "/usb/system/apps"
 #include "wine32-runtime.h"
 static volatile sig_atomic_t resumed;
@@ -1277,22 +1278,6 @@ static int prepare_browser(void) {
     return 0;
 }
 
-/* Let the kernel bring startup pages in sequentially while Xvfb starts.
- * Each hint is bounded. The mapped application and the loader share these pages. */
-static void prefetch_startup(const char *path, off_t limit) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        struct stat st;
-        if (!fstat(fd,&st)) {
-            if (st.st_size < limit) limit = st.st_size;
-            const off_t chunk = 256 * 1024;
-            for (off_t at = 0; at < limit; at += chunk)
-                if (posix_fadvise(fd, at, limit-at < chunk ? limit-at : chunk, POSIX_FADV_WILLNEED)) break;
-        }
-        close(fd);
-    }
-}
-
 static unsigned long startup_resident_pages(pid_t app) {
     char path[48];
     unsigned long pages = 0;
@@ -1461,6 +1446,7 @@ int main(int argc,char **argv) {
     int resolver_directory = (browser || xbox || compat) ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
+    diamond_prefetch_display(ROOT, android || box86 || virtua || camera || books, android || box86 || virtua);
     if (browser || xbox) {
         prefetch_startup(browser ? ROOT "/opt/firefox/libxul.so" : ROOT "/usr/bin/openxcloud", 4 << 20);
     }

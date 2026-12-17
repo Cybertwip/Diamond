@@ -46,25 +46,6 @@ class Box86Environment(unittest.TestCase):
         for name in ("system.reg", "user.reg"):
             (prefix / name).write_text("WINE REGISTRY Version 2")
 
-    def test_session_prepares_services_only_for_an_existing_ready_shared_profile(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.subprocess, "run") as run:
-            card = Path(tmp).resolve()
-            mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
-            with patch.object(launcher, "WINDOWS_CARD", card), patch.object(Path, "read_text", return_value=mount):
-                launcher.start_session({})
-                self.assertFalse(list(card.iterdir()))
-                run.assert_not_called()
-                prefix = launcher.prefix_dir(card / "wine")
-                prefix.mkdir(parents=True)
-                self.populate(prefix)
-                launcher.start_session({})
-                run.assert_called_once_with([launcher.WINDOWS_LAUNCHER, "--start-session", "cmd.exe"],
-                                            cwd=launcher.wine_modules(), env={"DIAMOND_DEBUG_APP_ID": "wine"},
-                                            stdin=launcher.subprocess.DEVNULL, timeout=90)
-                (prefix / "drive_c/windows/explorer.exe").unlink()
-                launcher.start_session({})
-                self.assertEqual(run.call_count, 1)
-
     def test_prefix_bootstrap_precedes_launch_and_is_reused(self):
         for box64 in (False, True):
             with tempfile.TemporaryDirectory() as tmp, patch.object(launcher, "BOX64", box64):
@@ -414,9 +395,12 @@ class Box86Environment(unittest.TestCase):
         read, write = os.pipe()
         with os.fdopen(write, "wb") as writer:
             writer.write(b"Error loading needed lib /private/file")
-        with patch.object(os, "waitpid", return_value=(42, 11)), \
+        with patch.object(launcher.subprocess, "Popen") as process, \
                 patch.object(sys, "stderr", new_callable=StringIO) as events:
-            self.assertEqual(launcher.wait_for_program(42, os.fdopen(read, "rb"), False), "")
+            process.wait.return_value = -11
+            process.stderr = os.fdopen(read, "rb")
+            self.assertEqual(launcher.wait_for_program(process, False), "")
+            process.wait.assert_called_once_with()
             self.assertEqual(events.getvalue().split(), ["diamond-windows:", "running",
                                                         "diamond-windows:", "crash", "-11"])
         for code, output in [(-11, b""), (-6, b""), (139, b""), (1, b"SIGSEGV")]:
@@ -427,19 +411,26 @@ class Box86Environment(unittest.TestCase):
         proc = launcher.subprocess.Popen([sys.executable, "-c",
             "import sys; sys.stderr.write('x'*64000+'Failed to initialize wined3d'); sys.exit(1)"],
             stderr=launcher.subprocess.PIPE)
-        fd = proc.stderr.fileno()
-        def fake_exec(*args):
-            self.assertTrue(os.get_inheritable(fd))
-            self.assertEqual(args[-4:], ("--wait", str(proc.pid), str(fd), "0"))
-            raise OSError("simulated exec failure")
-        with patch.object(os, "execl", side_effect=fake_exec), self.assertRaises(OSError):
-            launcher.handoff(proc, False)
-        self.assertFalse(os.get_inheritable(fd))
-        message = launcher.wait_for_program(proc.pid, proc.stderr, False)
-        self.assertIn("3D graphics", message)
+        self.assertIn("3D graphics", launcher.wait_for_program(proc, False))
+        self.assertEqual(proc.returncode, 1)
         self.assertTrue(proc.stderr.closed)
-        # wait_for_program has reaped this child in place of Popen.wait().
-        proc.returncode = 1
+
+    def test_return_does_not_wait_for_lingering_wine_service_or_close_next_app(self):
+        import subprocess
+        with subprocess.Popen([sys.executable, "-c", "pass"], stderr=subprocess.PIPE) as first:
+            read, write = os.pipe()
+            first.stderr.close()
+            first.stderr = os.fdopen(read, "rb")
+            with os.fdopen(write, "wb"), subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(5)"]) as other:
+                try:
+                    start = time.monotonic()
+                    self.assertEqual(launcher.wait_for_program(first, False), "Application closed")
+                    self.assertLess(time.monotonic() - start, 1.0)
+                    self.assertIsNone(other.poll())
+                    self.assertEqual(first.returncode, 0)
+                finally:
+                    other.terminate()
 
     def test_msi_flat_and_nested_keep_companions_and_installed_apps(self):
         for box64 in (False, True):

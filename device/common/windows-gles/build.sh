@@ -46,7 +46,7 @@ linker=(common/jb/{dlfcn,linker,linker_environ,linker_format,rt}.c common/strlcp
 # Only generate GLES2 core calls. libhybris uses pcs("aapcs") for calls
 # into the Android library, including glClearColor and uniform setters.
 sed -e '/#include "..\/egl\/ws.h"/d' -e '/(glesv2, glReadBuffer,/,$d' \
-    -e '/^HYBRIS_LIBRARY_INITIALIZE/c HYBRIS_LIBRARY_INITIALIZE(glesv2, "libGLESv2.so")' \
+    -e '/^HYBRIS_LIBRARY_INITIALIZE/c extern void *glesv2_handle; extern void hybris_glesv2_initialize(void);' \
     glesv2/glesv2.c > "$work/gles2.c"
 "$CC" "${opts[@]}" -s -shared -Wl,-Bsymbolic-functions,-z,defs,-soname,android.so,-rpath,/volumes/gl \
     "$work/gles2.c" "$here/android-egl.c" -L"$out" -lhybris-common -ldl -o "$out/android.so"

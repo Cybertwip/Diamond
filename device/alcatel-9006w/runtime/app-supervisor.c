@@ -39,6 +39,7 @@
 #include "../../common/camera-device.h"
 #include "../../common/debug-apk.h"
 #include "../../common/debug-windows.h"
+#include "../../common/app-startup.h"
 #define DIAMOND_DEBUG_PIXI7 1
 #include "../../j36-ultra/tools/debug-app.h"
 
@@ -1125,6 +1126,9 @@ static int launch(void) {
     cpu_set_t allowed;
     int available=sched_getaffinity(0,sizeof allowed,&allowed) ? -1 : CPU_COUNT(&allowed);
     fprintf(stderr,"diamond-app: %s CPUs online=%ld allowed=%d\n",app_id,sysconf(_SC_NPROCESSORS_ONLN),available);
+    uint64_t started=now_ms();
+    bool catalog=!strcmp(app_id,"android") || !strcmp(app_id,"box86") || !strcmp(app_id,"virtua");
+    if (!debug_install_only) diamond_prefetch_display(RUNTIME, catalog || native_app() || camera_app() || books_app(), catalog);
     int lock = prepare_session();
     if (lock < 0) { fail_message("Prepare application session failed: %s", strerror(errno)); save_failure(false, false); return 1; }
     session_owned = true;
@@ -1179,8 +1183,13 @@ static int launch(void) {
         unlink("/run/diamond-app/control.sock"); close(control_fd); close(lock); return 1;
     }
     char notify_number[16]; snprintf(notify_number, sizeof notify_number, "%d", notify[1]);
+    // A headless X server otherwise loads Mesa's rasterizer at startup.
+    // The GLES bridge supplies GLX directly. Retain the server extension
+    // for render-node probes and programs that need it.
+    bool glx=debug_id || *render_node || !(native_app() || books_app() || camera_app() ||
+              !strcmp(app_id,"virtua") || !strcmp(app_id,"box86"));
     char *xargv[] = {"/usr/bin/Xvfb", "-displayfd", notify_number, "-screen", "0", geometry, "-fbdir", "/tmp/scanout",
-                     "-ac", "-nolisten", "tcp", "-noreset", "+extension", "XTEST", "+extension", "GLX", NULL};
+                     "-ac", "-nolisten", "tcp", "-noreset", "+extension", "XTEST", glx ? "+extension" : "-extension", "GLX", NULL};
     pid_t xvfb = child(xargv, APP_UID, false, "Xvfb", XVFB_LOG, notify[1]), input = -1, application = -1, session_bus = -1;
     close(notify[1]);
     int status = 1;
@@ -1193,16 +1202,8 @@ static int launch(void) {
                      "--ready", "/tmp/bridge/input-ready", "--width", w, "--height", h,
                      (native_app() || camera_app() || books_app() || (neogeo_app() && !neogeo_game) || debug_id || !strcmp(app_id,"android") || !strcmp(app_id,"box86") || !strcmp(app_id,"virtua")) ? "--native-window" : gamepad ? "--gamepad" : NULL, NULL};
     input = child(iargv, 0, false, "input bridge", INPUT_LOG, -1);
-    deadline = now_ms() + 10000;
-    while (!stop_requested && now_ms() < deadline && !ready_input(input)) {
-        control_poll();
-        if (!child_running(input, "input bridge") || !child_running(xvfb, "Xvfb")) goto cleanup;
-        usleep(20000);
-    }
-    if (stop_requested || !ready_input(input)) {
-        if (!stop_requested) fail_message("Input bridge did not initialize within 10 seconds; see app-input.log");
-        goto cleanup;
-    }
+    // X input and D-Bus are independent. Start both before waiting on
+    // either readiness signal, and require both before launching the app.
     if (pipe2(notify, O_CLOEXEC | O_NONBLOCK)) {
         fail_message("Session bus readiness pipe failed: %s", strerror(errno)); goto cleanup;
     }
@@ -1215,6 +1216,17 @@ static int launch(void) {
     bool bus_ready = wait_session_bus(notify[0], session_bus, xvfb, input);
     close(notify[0]);
     if (!bus_ready) goto cleanup;
+    deadline = now_ms() + 10000;
+    while (!stop_requested && now_ms() < deadline && !ready_input(input)) {
+        control_poll();
+        if (!child_running(input, "input bridge") || !child_running(xvfb, "Xvfb") ||
+            !child_running(session_bus, "session bus")) goto cleanup;
+        usleep(20000);
+    }
+    if (stop_requested || !ready_input(input)) {
+        if (!stop_requested) fail_message("Input bridge did not initialize within 10 seconds; see app-input.log");
+        goto cleanup;
+    }
     char *xbox[] = {"/usr/bin/openxcloud", NULL};
     const char *media_ext = strrchr(selected_name, '.');
     bool music_media = media_ext && !strcasecmp(media_ext, ".mp3");
@@ -1237,6 +1249,7 @@ static int launch(void) {
     char *books[] = {"/usr/bin/python3", "-B", "/opt/diamond/books/reader.py", NULL};
     char **command = books_app() ? books : neogeo_app() ? neogeo : camera_app() ? camera : !strcmp(app_id,"virtua") ? virtua : !strcmp(app_id,"box86") ? box86 : !strcmp(app_id,"android") ? android : native_app() ? native :
                      !strcmp(app_id, "xbox") ? xbox : !strcmp(app_id, "media") ? media : games;
+    uint64_t launching=now_ms();
     application = child(command, native_app() ? NATIVE_UID : APP_UID, true, app_id, NULL, -1);
     if (application < 0) { fail_message("Application process could not start: %s", strerror(errno)); goto cleanup; }
     if (debug_id) {
@@ -1261,6 +1274,8 @@ static int launch(void) {
     FILE *ready = fopen(SESSION "/ready", "wx");
     if (!ready) { fail_message("Application readiness marker failed: %s", strerror(errno)); goto cleanup; }
     fprintf(ready, "%ld\n", (long)outer_pid); fclose(ready);
+    fprintf(stderr,"diamond-app: startup-ms %llu %llu\n",
+            (unsigned long long)(launching-started),(unsigned long long)(now_ms()-launching));
     fprintf(stderr, "diamond-app: %s running on private %ux%u X11 display\n", app_id, width, height);
     for (;;) {
         control_poll();
