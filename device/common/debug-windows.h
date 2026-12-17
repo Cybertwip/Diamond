@@ -183,7 +183,8 @@ static inline int diamond_win_graphics(void)
 {
     const char *clear[]={"LIBGL_ALWAYS_SOFTWARE","GALLIUM_DRIVER","LP_NUM_THREADS",
         "LIBGL_DRIVERS_PATH","MESA_LOADER_DRIVER_OVERRIDE","BOX86_LIBGL","BOX64_LIBGL",
-        "LIBGL_GLES","LIBGL_EGL","LIBGL_FB","LIBGL_GL","LIBGL_ES","__GLX_VENDOR_LIBRARY_NAME"};
+        "LIBGL_GLES","LIBGL_EGL","LIBGL_FB","LIBGL_GL","LIBGL_ES","__GLX_VENDOR_LIBRARY_NAME",
+        "WINE_D3D_CONFIG"};
     for (unsigned j=0;j<sizeof clear/sizeof *clear;++j) if (unsetenv(clear[j])) return -1;
 #ifndef DIAMOND_BOX64
     if (getenv("DIAMOND_WINDOWS_GLES") &&
@@ -193,6 +194,9 @@ static inline int diamond_win_graphics(void)
         // and present through the existing X11 bridge.
         const char *const options[][2]={
             {"BOX86_LIBGL","/volumes/gl/libGL.so.1"},
+            // Submit on the caller's thread. The pbuffer bridge shares its
+            // current GL state and cannot move it between Wine render threads.
+            {"WINE_D3D_CONFIG","csmt=0"},
             {"LIBGL_FB","3"},{"LIBGL_ES","2"},{"LIBGL_GL","21"},
             {"LIBGL_EGL","/volumes/gl/android.so"},{"LIBGL_GLES","/volumes/gl/android.so"},
             {"HYBRIS_LINKER_DIR","/volumes/gl"},{"HYBRIS_ANDROID_SDK_VERSION","19"},

@@ -74,6 +74,22 @@
              break;
          case GLX_SAMPLE_BUFFERS:
              *value = config->nMultiSampleBuffers;
+@@ -2955,4 +2964,2 @@
+-        "GLX_ARB_create_context "
+-        "GLX_ARB_create_context_profile "
+         "GLX_ARB_get_proc_address "
+         "GLX_ARB_multisample "
+@@ -2970,5 +2977,9 @@
+         inited = 1;
+         strcpy(extensions, basic_extensions);
+-        if(globals4es.es>1 && !globals4es.noes2)
++        // The offscreen EGL path can only create a legacy GLX context.
++        // Asking for a second profile on the same surface fails EGL_BAD_MATCH.
++        if(!globals4es.usepbuffer)
++            strcat(extensions, "GLX_ARB_create_context GLX_ARB_create_context_profile ");
++        if(!globals4es.usepbuffer && globals4es.es>1 && !globals4es.noes2)
+             strcat(extensions, es2_profile);
+     }
 --- a/src/gl/loader.c
 +++ b/src/gl/loader.c
 @@ -132,7 +132,8 @@
@@ -96,3 +112,65 @@
                  );
          if(hardext.pointsprite)
              strcat(extensions, "GL_ARB_point_sprite ");
+--- a/src/gl/shaderconv.c
++++ b/src/gl/shaderconv.c
+@@ -755,3 +755,11 @@
+   // builtin varying
++  // Some WineD3D vertex variants read the fixed-function specular
++  // temporary without declaring it. Keep explicit Wine outputs intact.
++  if(isVertex && gl4es_find_string(Tmp, "ffp_varying_specular") &&
++     !strstr(Tmp, "vec4 ffp_varying_specular")) {
++    Tmp = gl4es_inplace_insert(gl4es_getline(Tmp, headline++),
++        "vec4 ffp_varying_specular = vec4(0.0, 0.0, 0.0, 1.0);\n",
++        Tmp, &tmpsize);
++  }
+   int nvarying = 0;
+   if(strstr(Tmp, "gl_Color") || need->need_color) {
+--- a/src/gl/fpe.h
++++ b/src/gl/fpe.h
+@@ -230,2 +230,3 @@
+   program_t *glprogram;
++  int rejected;
+ } fpe_fpe_t;
+--- a/src/gl/fpe.c
++++ b/src/gl/fpe.c
+@@ -464,7 +464,21 @@
++// A failed specialization used to compile again on every draw, leaking
++// the previous attempt. Keep the original GPU program for this state.
++// Never store the parent in the cache, which owns its program handles.
++static void reject_variant(fpe_fpe_t *fpe)
++{
++    if(fpe->prog) gl4es_glDeleteProgram(fpe->prog);
++    if(fpe->vert) gl4es_glDeleteShader(fpe->vert);
++    if(fpe->frag) gl4es_glDeleteShader(fpe->frag);
++    fpe->prog = fpe->vert = fpe->frag = 0;
++    fpe->rejected = 1;
++}
++
+ program_t* APIENTRY_GL4ES fpe_CustomShader(program_t* glprogram, fpe_state_t* state)
+ {
+     // state is not empty and glprogram already has some cache (it may be empty, but kh'thingy is initialized)
+     // TODO: what if program is composed of more then 1 vertex or fragment shader?
+     fpe_fpe_t *fpe = fpe_GetCache((fpe_cache_t*)glprogram->fpe_cache, state, 0);
++    if(fpe->rejected)
++        return glprogram;
+     if(fpe->glprogram==NULL) {
+         GLint status;
+@@ -477,4 +491,5 @@
+             gl4es_glGetShaderInfoLog(fpe->vert, 1000, NULL, buff);
+             printf("LIBGL: FPE Custom Vertex shader compile failed: %s\n", buff);
++            reject_variant(fpe);
+             return glprogram;   // fallback to non-customized custom program..
+         }
+@@ -487,4 +502,5 @@
+             gl4es_glGetShaderInfoLog(fpe->frag, 1000, NULL, buff);
+             printf("LIBGL: FPE Custom Fragment shader compile failed: %s\n", buff);
++            reject_variant(fpe);
+             return glprogram;   // fallback to non-customized custom program..
+         }
+@@ -506,4 +522,5 @@
+             gl4es_glGetProgramInfoLog(fpe->prog, 1000, NULL, buff);
+             printf("LIBGL: FPE Custom Program link failed: %s\n", buff);
++            reject_variant(fpe);
+             return glprogram;   // fallback to non-customized custom program..
+         }

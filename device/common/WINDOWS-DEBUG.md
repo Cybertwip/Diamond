@@ -100,8 +100,13 @@ process. Neither establishes game compatibility or a frame rate. A
 check failed. Compare the guest's GL renderer with the active driver.
 Wine can report a compatibility adapter name to a Direct3D application.
 
-After an application crash the launcher returns to the tiles without
-a crash banner. USB Debug retains the exit code, the last recognized
+On the shared dashboard, dismissing a task or losing its foreground
+process returns to the most recently used live task, usually the launcher.
+If that was the last task, Diamond keeps the dashboard selection and
+scroll position. Browsing previews does not change the order. A background
+exit leaves the foreground app in place.
+
+USB Debug retains the exit code, the last recognized
 live warning and the first recognized Direct3D failure from that run.
 Only fixed categories are exposed. A warning alone cannot identify the
 cause of a crash.
@@ -111,8 +116,7 @@ Android, Windows and Virtua use the same collection and hand the selected
 entry to the dashboard through each launcher's private session directory.
 The supervisor gives each guest its own window surface, input channel and
 process group. Swipe up to see the preview, swipe sideways to switch cards
-and swipe a card up to close just that task. Closing a foreground program
-returns to its collection if the collection is still open. Wine services
+and swipe a card up to close just that task. Wine services
 holding the diagnostic pipe open cannot block the return.
 The X11 bridge keeps Wine dialogs at
 their requested size, including the coordinates of their buttons.

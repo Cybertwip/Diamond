@@ -363,6 +363,8 @@ class Box86Environment(unittest.TestCase):
             (b"Failed to create a WGL context.", "gl-context"),
             (b"Failed to initialize GL caps for adapter 0x123.", "gl-adapter"),
             (b"Failed to initialize pixel shader, hr 0x1.", "shader"),
+            (b"LIBGL: FPE Custom Vertex shader compile failed: 0:102", "shader"),
+            (b"LIBGL: FPE Custom Program link failed: missing varying", "shader"),
             (b"Failed to initialize swapchain, hr 0x1.", "swapchain"),
             (b"D3DERR_NOTAVAILABLE", "d3d-unavailable"),
             (b"Failed to initialize device, hr 0x8876086c.", "d3d-invalid"),

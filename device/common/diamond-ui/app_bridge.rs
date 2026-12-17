@@ -854,6 +854,22 @@ mod tests {
         }
     }
     #[test]
+    fn crashed_guest_resumes_the_last_app_if_its_launcher_was_dismissed() {
+        use super::super::{App,Page,Rotation};
+        let mut app=App::new(true,Rotation::R0);
+        app.launch("books",None,640,480);
+        app.park_current(640,480);
+        app.launch("box86",Some("/volumes/SD/windows/game.exe".into()),640,480);
+        let mut child=Command::new("/bin/sh").args(["-c","exit 1"]).process_group(0).spawn().unwrap();
+        child.wait().unwrap();
+        app.session=Some(Session{child,slot:0,root:PathBuf::from(SESSION_ROOT),started:Instant::now(),startup_limit:Duration::from_secs(90),stopping:None,reaped:false,width:640,height:444,
+            frame:None,input:None,error:Some("test guest exit".into()),debug_output:None,debug_headless:false});
+        app.poll_session(640,480);
+        assert_eq!(app.page,Page::Application("books"));
+        assert!(app.parked_app.is_none() && app.app_path.is_none() && app.notice.is_empty());
+    }
+
+    #[test]
     fn close_leaves_the_spinner_and_replays_only_the_last_tile_after_reaping() {
         use super::super::{App,Page,Rotation};
         for navigate_away in [false,true] {
