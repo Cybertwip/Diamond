@@ -9,27 +9,6 @@ import (
 	"syscall"
 )
 
-// An older kernel can't mount metadata_csum_seed. Do not try to repair,
-// downgrade, or replay a journal on a card from another Diamond system.
-func cleanCard(path string) error {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	var sb [128]byte
-	if _, err := f.ReadAt(sb[:], 1024); err != nil {
-		return err
-	}
-	if binary.LittleEndian.Uint16(sb[56:]) != 0xef53 {
-		return errors.New("expected an ext4 Diamond SD card")
-	}
-	if binary.LittleEndian.Uint16(sb[58:]) != 1 || binary.LittleEndian.Uint32(sb[96:])&4 != 0 {
-		return errors.New("SD card requires a filesystem check")
-	}
-	return nil
-}
-
 // Accept the single FAT32 partition created by share_disk::format_new, or
 // a FAT32 volume without an MBR. The label can change on the computer.
 func checkFAT32(f io.ReaderAt, size int64) error {

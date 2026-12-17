@@ -45,6 +45,33 @@ int main(int argc, char **argv) {
     if (!state.display) return 2;
     XSetErrorHandler(window_error);
     start_window_manager(&state);
+    if (!strcmp(argv[1], "dialog")) {
+        Display *d = state.display;
+        Window root = DefaultRootWindow(d);
+        Window dialog = XCreateSimpleWindow(d, root, 212, 54, 600, 414, 0, 0, 0);
+        XClassHint hint = {.res_name="sample", .res_class="Sample.exe"};
+        XSetClassHint(d, dialog, &hint);
+        XSelectInput(d, dialog, ButtonPressMask | ButtonReleaseMask);
+        XMapWindow(d, dialog);
+        Window helper = XCreateSimpleWindow(d, root, 0, 0, 1, 1, 0, 0, 0);
+        XMapWindow(d, helper);
+        XSync(d, False);
+        window_events(&state);
+        XWindowAttributes a;
+        if (!XGetWindowAttributes(d, dialog, &a) || a.x != 212 || a.y != 54 ||
+            a.width != 600 || a.height != 414) return 6;
+        if (!XGetWindowAttributes(d, helper, &a) || a.width != 1 || a.height != 1) return 7;
+        apply_command(&state, &(struct command){.type='M', .a=331, .b=441});
+        apply_command(&state, &(struct command){.type='B', .a=1, .b=1});
+        apply_command(&state, &(struct command){.type='B', .a=1, .b=0});
+        XSync(d, False);
+        XEvent click;
+        for (int type=ButtonPress; type<=ButtonRelease; ++type)
+            if (!XCheckTypedWindowEvent(d, dialog, type, &click) ||
+                click.xbutton.x != 119 || click.xbutton.y != 387) return 8;
+        XCloseDisplay(d);
+        return 0;
+    }
     if (!strcmp(argv[1], "damage")) {
         Window root = DefaultRootWindow(state.display);
         if (!state.damage) return 3;
@@ -76,7 +103,7 @@ int main(int argc, char **argv) {
         subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', str(source),
                         '-lX11', '-l:' + xtst, '-l:' + damage, '-o', str(cls.runner)], check=True)
 
-    def check_window(self, body, native=True, expected=True, borderless=False):
+    def check_window(self, body, native=True, expected=True, borderless=False, mode="damage"):
         with tempfile.TemporaryDirectory(dir=self.work.name) as tmp:
             marker = Path(tmp) / 'window-ready'
             read_fd, write_fd = os.pipe()
@@ -95,7 +122,7 @@ int main(int argc, char **argv) {
                 os.close(read_fd)
             env = dict(os.environ, DISPLAY=':' + number, PYTHONPATH=str(BOARD / 'applications'))
             if body is None:
-                subprocess.run([str(self.runner), "damage", str(marker)], env=env, timeout=5, check=True)
+                subprocess.run([str(self.runner), mode, str(marker)], env=env, timeout=5, check=True)
                 return
             bridge = subprocess.Popen([str(self.runner), 'native' if native else 'managed', str(marker)],
                                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -125,6 +152,9 @@ int main(int argc, char **argv) {
 
     def test_damage_notifies_only_on_changes_and_rearms(self):
         self.check_window(None)
+
+    def test_wine_dialog_keeps_geometry_and_receives_the_visible_tap(self):
+        self.check_window(None, mode="dialog")
 
     @staticmethod
     def stop(process):

@@ -9,7 +9,7 @@ import (
 
 func TestPerformanceCounters(t *testing.T) {
 	root := fstest.MapFS{
-		"proc/meminfo":                  {Data: []byte("Cached:  512 kB\nDirty: 3 kB\nOther: 0\n")},
+		"proc/meminfo":                  {Data: []byte("MemTotal: 409600 kB\nCached:  512 kB\nDirty: 3 kB\nSwapTotal: 204796 kB\nSwapFree: 0 kB\nOther: 0\n")},
 		"proc/stat":                     {Data: []byte("cpu  108 50 14 389 67 14 3 0 0\ncpu0 10 13\nprocs_blocked 2\n")},
 		"proc/vmstat":                   {Data: []byte("pgmajfault 300\npswpout 84\n")},
 		"proc/uptime":                   {Data: []byte("41.30 3.2\n")},
@@ -20,7 +20,8 @@ func TestPerformanceCounters(t *testing.T) {
 		t.Fatal(err)
 	}
 	if values["cpu_ticks"] != "108 50 14 389 67 14 3 0 0" || values["Cached_kB"] != "512" || values["uptime_s"] != "41.30" ||
-		values["procs_blocked"] != "2" || values["online"] != "0-1" || values["pgmajfault"] != "300" || len(values) != 8 {
+		values["procs_blocked"] != "2" || values["online"] != "0-1" || values["pgmajfault"] != "300" ||
+		values["MemTotal_kB"] != "409600" || values["SwapTotal_kB"] != "204796" || values["SwapFree_kB"] != "0" || len(values) != 11 {
 		t.Fatal(values)
 	}
 }

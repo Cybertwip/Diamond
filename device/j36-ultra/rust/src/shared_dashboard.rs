@@ -170,7 +170,9 @@ pub fn battery_percent(label:&str)->Option<u8> {
 pub fn battery_color(percent:u8)->u32 {
     match percent {80..=255=>0x4eaeff,50..=79=>0x62db92,20..=49=>0xf3cb52,_=>0xf16f72}
 }
-pub fn battery_width(label:&str)->i32 {if battery_percent(label).is_some(){90}else{46}}
+pub fn battery_width(label:&str)->i32 {
+    if battery_percent(label).is_some(){54+text_width("100%",2)}else{46}
+}
 
 fn battery_meter(screen:&mut Screen,right:i32,label:&str,charging:bool) {
     let percent=battery_percent(label);
@@ -182,7 +184,7 @@ fn battery_meter(screen:&mut Screen,right:i32,label:&str,charging:bool) {
     if let Some(value)=percent {
         let fill=(32*i32::from(value)+50)/100;
         if fill>0 {screen.rounded_colors(x+4,11,fill,12,2,color,color);}
-        let text=value.to_string();
+        let text=format!("{value}%");
         screen.text_case(x-6-text_width(&text,2),10,&text,2,color);
     } else if label.contains("NO BAT") {
         screen.text_case(x+14,10,"X",2,color);
@@ -655,7 +657,7 @@ mod meter_tests {
     #[test]
     fn raw_voltage_or_unknown_capacity_never_becomes_a_charge_percentage() {
         assert_eq!(battery_percent("+100%"),Some(100));assert_eq!(battery_percent("0%"),Some(0));
-        for(value,width)in [("+3.71V",46),("+BAT",46),("BAT ?",46),("101%",46),("NO BAT",46),("100%",90),("64",90)] {
+        for(value,width)in [("+3.71V",46),("+BAT",46),("BAT ?",46),("101%",46),("NO BAT",46),("100%",102),("64",102)] {
             assert_eq!(battery_width(value),width);if width==46{assert_eq!(battery_percent(value),None);}
         }
     }

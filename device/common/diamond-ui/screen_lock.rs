@@ -168,7 +168,8 @@ pub fn draw(screen: &mut Screen, view: View, clock: &str, battery: &str, touch: 
     screen.rounded(cx - 17, icon_y + 12, 34, 26, 5, 0xd8e8f9);
     screen.rounded(cx - 2, icon_y + 21, 4, 9, 2, 0x24334a);
     centered(screen, h / 2 - 48, clock, 4, 0xecf5ff);
-    centered(screen, h / 2, battery, 2, 0xa9bdd8);
+    let percent = super::view::battery_percent(battery).map(|level| format!("{level}%"));
+    centered(screen, h / 2, percent.as_deref().unwrap_or(battery), 2, 0xa9bdd8);
     centered(screen, h - 96, "SCREEN LOCKED", 2, 0xebf0f6);
     centered(screen, h - 63, if touch { "SWIPE UP OR PRESS POWER" } else { "PRESS POWER TO RESUME" }, 1, 0xa9bdd8);
     if touch { screen.rounded(cx - 36, h - 29, 72, 4, 2, 0x9eacc0); }

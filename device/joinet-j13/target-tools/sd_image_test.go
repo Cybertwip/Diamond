@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"os"
 	"testing"
+
+	"diamond/sdcheck"
 )
 
 func TestCleanCard(t *testing.T) {
@@ -14,13 +16,15 @@ func TestCleanCard(t *testing.T) {
 	for _, tc := range []struct {
 		magic, state uint16
 		incompat     uint32
-		ok           bool
+		want         error
 	}{
-		{0xef53, 1, 0x22c2, true}, // modern metadata checksum seed
-		{0xef53, 0, 0x22c2, false},
-		{0xef53, 3, 0x22c2, false},
-		{0xef53, 1, 0x22c6, false}, // journal needs recovery
-		{0, 1, 0, false},
+		{0xef53, 1, 0x22c2, nil},                    // modern metadata checksum seed
+		{0xef53, 0, 0x22c2, sdcheck.ErrUnavailable}, // checker missing
+		{0xef53, 2, 0x22c2, sdcheck.ErrRepair},
+		{0xef53, 3, 0x22c2, sdcheck.ErrRepair},
+		{0xef53, 1, 0x22c6, sdcheck.ErrJournal},
+		{0xef53, 0, 0x22c6, sdcheck.ErrJournal},
+		{0, 1, 0, sdcheck.ErrNotExt},
 	} {
 		binary.LittleEndian.PutUint16(raw[1080:], tc.magic)
 		binary.LittleEndian.PutUint16(raw[1082:], tc.state)
@@ -28,7 +32,8 @@ func TestCleanCard(t *testing.T) {
 		if err := os.WriteFile(path, raw[:], 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := cleanCard(path); (err == nil) != tc.ok {
+		var check sdcheck.Guard
+		if err := check.Check(path, t.TempDir()); err != tc.want {
 			t.Fatalf("%+v: %v", tc, err)
 		}
 	}

@@ -263,6 +263,11 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
     };
     for (size_t j=0;j<sizeof environment/sizeof *environment;++j)
         if (setenv(environment[j][0],environment[j][1],1)) return -1;
+    // On small systems Wine and Box already need CPU time and memory while
+    // llvmpipe creates its worker pool. This has no effect on hardware GL.
+    long pages = sysconf(_SC_PHYS_PAGES), page_size = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && page_size > 0 && (uint64_t)pages * page_size <= (1ULL << 30) &&
+        sysconf(_SC_NPROCESSORS_ONLN) > 1 && setenv("LP_NUM_THREADS","2",1)) return -1;
 #ifndef DIAMOND_BOX64
     // Only the fixed ARMhf GL bridge can be restored after sanitizing the
     // environment. Never forward an application-provided preload path.

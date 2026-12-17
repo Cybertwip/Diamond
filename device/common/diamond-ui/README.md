@@ -33,6 +33,12 @@ The helper rechecks the insertion and the disk layout under an exclusive
 claim. Existing ext filesystems on the disk or its partitions block setup.
 The service prepares the [public library](sd_library.rs) after formatting.
 
+For userspace ext4 mounts, [sdcheck](../sdcheck/check.go) runs a read-only
+check after an interrupted unmount. A successful check allows the normal
+mount sequence. Storage and the app launchers distinguish a running check,
+an incomplete check, a pending journal and a filesystem that needs repair.
+Native ext4 mounts continue to use the kernel's journal handling.
+
 The card service chooses the public volume and owns mode transitions.
 [volumes.rs](volumes.rs) lists the card only while that service reports
 it ready. For a shared FAT32 image, the [directory reader](../../j36-ultra/rust/src/virtua.rs)
@@ -62,7 +68,7 @@ that starts enumerating or suspends keeps the connection. Explicit USB
 modes and storage transfers take priority.
 
 The touch and handheld dashboards share the [gauge reader](../../j36-ultra/rust/src/battery_gauge.rs).
-The compact indicator shows digits beside the battery. While the gauge
+The compact indicator shows a percentage such as `52%` beside the battery. While the gauge
 reports charging, a lightning bolt appears inside the battery. During charging above 20% and
 3.3 V it averages up to 60 readings. Low readings and unplugging clear
 the average. Device Info still shows the battery status and percentage.

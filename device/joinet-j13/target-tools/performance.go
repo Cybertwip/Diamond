@@ -31,7 +31,7 @@ func performanceReport(root fs.FS) string {
 				break
 			}
 			switch fields[0] {
-			case "MemFree:", "MemAvailable:", "Cached:", "Dirty:", "Writeback:", "Shmem:", "SwapFree:":
+			case "MemTotal:", "MemFree:", "MemAvailable:", "Cached:", "Dirty:", "Writeback:", "Shmem:", "SwapTotal:", "SwapFree:":
 				values[strings.TrimSuffix(fields[0], ":")+"_kB"] = fields[1]
 			case "pgmajfault", "pswpin", "pswpout", "allocstall", "procs_running", "procs_blocked":
 				values[fields[0]] = fields[1]

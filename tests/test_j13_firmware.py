@@ -200,6 +200,11 @@ class RamdiskTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ARM32"):
             build()
         target.write_text(json.dumps(dict(receipt, release_id="b" * 64)))
+        bridge = preview / "diamond-app-input"
+        bridge.write_bytes(b"not an ARM executable")
+        with self.assertRaisesRegex(ValueError, "ARM32 X11"):
+            build()
+        bridge.write_bytes(executable(b"X11"))
         build()
         raw = gzip.decompress(self.out.read_bytes())
         name = b"etc/j13-launchers.tar.gz\0"
@@ -211,10 +216,12 @@ class RamdiskTests(unittest.TestCase):
             self.assertNotIn("scripts-only", archive.getnames())
             self.assertIn("supervisor", archive.getnames())
             self.assertIn("diamond-windows", archive.getnames())
+            self.assertEqual(archive.extractfile("diamond-app-input").read(), bridge.read_bytes())
 
     def test_scripts_only_preview_requires_a_matching_receipt_and_omits_native_programs(self):
         preview = self.root / "preview"
         preview.mkdir()
+        (preview / "diamond-app-input").write_bytes(executable(b"X11"))
         with self.assertRaisesRegex(ValueError, "requires --launcher-preview"):
             ramdisk.build(self.stage, self.out, launcher_scripts_only=True)
         with mock.patch.object(ramdisk, "stock_drivers", return_value={}):
@@ -236,6 +243,7 @@ class RamdiskTests(unittest.TestCase):
             self.assertIn("apk_starter/diamond_portable.py", archive.getnames())
             self.assertNotIn("supervisor", archive.getnames())
             self.assertNotIn("diamond-windows", archive.getnames())
+            self.assertNotIn("diamond-app-input", archive.getnames())
 
     def test_stock_boot_discovers_apps_without_an_image_pin(self):
         # Run the storage branch in a disposable root. No image, drivers or

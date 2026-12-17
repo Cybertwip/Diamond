@@ -57,6 +57,20 @@ contents as arguments. The native helper supplies the fixed argument
 after the usual executable checks. Installed programs, loose EXEs and MSI
 packages keep their normal startup behavior.
 
+The launcher finishes unpacking the portable program before starting Wine.
+It prepares or repairs the shared SD prefix only when needed. During program
+execution the supervised launcher keeps its PID and releases the GTK tile
+renderer. A small waiter drains diagnostics, waits for the same child and
+reopens the collection with the result. The X11 bridge keeps Wine dialogs at
+their requested size, including the coordinates of their buttons.
+
+On tablets with up to 1 GiB of RAM and no active swap, opening Windows can
+activate an unused kernel zram device. Its logical size is half of RAM.
+Kernels with a physical memory limit cap compressed storage at a quarter
+of RAM. This uses volatile memory and creates no swap file on the card.
+Compare free swap, page activity and allocation stalls during startup.
+Signal 9 alone does not identify which process or kernel service stopped Wine.
+
 The Wine server wrapper runs the
 i386 binary through Box86. The launcher lets Wine use the session's
 private `/tmp` and keeps the persistent profile on ext4.

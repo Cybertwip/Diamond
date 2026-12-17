@@ -345,6 +345,14 @@ PC Mode reopens the outer volume for writing and binds only the public
 image to the first mass-storage slot. The second slot must be empty.
 The helper cannot journal writes. Wait for host transfers to finish.
 
+After an interrupted unmount, the [shared checker](../common/sdcheck/check.go)
+runs `e2fsck -fn` in the background on an exclusively opened, read-only
+descriptor. It runs only when ext4 reports neither an explicit error nor
+a pending journal. The worker checks the card identity and superblock
+again before mounting. The result stays in memory until removal or the
+first writable mount. Diamond never sets the filesystem state manually.
+If a check fails, use a Linux system to inspect the unmounted card.
+
 For a new card, choose **Initialize** on Home or in Storage. The second
 confirmation erases every partition on the external SD card. Diamond
 creates one ext4 filesystem and a public FAT32 disk at `storage/share.img`
@@ -371,7 +379,9 @@ launchers use their installed apps. Debug status includes the apps
 release ID, launcher source and private profile state. A development
 `--launcher-preview` directory must include the exact installed release's
 `apps-image.json`. By default, it also needs a static ARM32 supervisor
-and a static `diamond-windows`. Add `--launcher-scripts-only` to preview
+and a static `diamond-windows`. It can also include the matching ARM32
+`diamond-app-input` bridge, which uses X11 libraries from that release.
+Add `--launcher-scripts-only` to preview
 the Python scripts using the native programs from the installed image.
 A mismatched release keeps the installed launcher and reports the mismatch.
 The stock kernel rejects launcher bind mounts from the initial root

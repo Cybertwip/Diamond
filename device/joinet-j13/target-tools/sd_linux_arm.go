@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"diamond/sdcheck"
 )
 
 // The USB worker is the sole owner of the outer ext4 filesystem. Only the
@@ -20,6 +22,7 @@ type sdLibrary struct {
 	detect           func() sdCard
 	tools, root, run string
 	physical, image  sdCard
+	check            sdcheck.Guard
 	done             chan struct{}
 	writing          bool
 	exported         bool
@@ -65,13 +68,18 @@ func (l *sdLibrary) start(card sdCard, write bool) (sdCard, error) {
 	if l.done != nil || l.mounted() || card != l.detect() {
 		return sdCard{}, errors.New("SD slot changed or busy")
 	}
-	if err := cleanCard(card.path); err != nil {
+	if err := l.check.Check(card.path, l.tools); err != nil {
 		return sdCard{}, err
+	}
+	if card != l.detect() {
+		l.check.Reset()
+		return sdCard{}, errors.New("SD card changed during check")
 	}
 	opts := "nodev,nosuid,noexec,noatime"
 	if !write {
 		opts += ",ro,norecovery"
 	} else {
+		l.check.Reset()
 		// The non-root Android and Windows processes get only their own
 		// private binds. Enforce the ext4 UID and mode on every access.
 		opts += ",allow_other,default_permissions"
@@ -155,6 +163,8 @@ func (l *sdLibrary) unavailable(err error) {
 func (l *sdLibrary) probe() sdCard {
 	card := l.detect()
 	if card != l.physical {
+		l.check.Reset()
+		l.retry = time.Time{}
 		os.Remove(l.run + "offer")
 		os.Remove(l.run + "initialize")
 	}
@@ -173,7 +183,7 @@ func (l *sdLibrary) probe() sdCard {
 			return sdCard{}
 		}
 	}
-	if l.writing {
+	if l.writing || l.check.Running() {
 		return sdCard{}
 	}
 	l.unavailable(nil)
@@ -184,6 +194,12 @@ func (l *sdLibrary) probe() sdCard {
 	l.physical = card
 	if card.path != "" {
 		image, err := l.start(card, false)
+		if errors.Is(err, sdcheck.ErrChecking) {
+			// Keep USB and input responsive while the checker owns the slot.
+			// Poll on the next normal probe, without an initialization offer.
+			publishRadio(l.run+"status", err.Error()+"\n")
+			return sdCard{}
+		}
 		if err == nil {
 			// Dashboard runs in init's namespace. Publish only this fixed image.
 			err = os.Symlink(fmt.Sprintf("/proc/%d/root%s", os.Getpid(), image.path), l.run+"image")
@@ -193,7 +209,7 @@ func (l *sdLibrary) probe() sdCard {
 		}
 		if err != nil {
 			l.unavailable(errors.Join(err, l.stop()))
-			if l.done == nil && !l.mounted() && card == l.detect() {
+			if errors.Is(err, sdcheck.ErrNotExt) && l.done == nil && !l.mounted() && card == l.detect() {
 				if data, err := exec.Command("/opt/diamond/bin/dashboard", "--sd-offer", card.path).Output(); err == nil && card == l.detect() {
 					publishRadio(l.run+"offer", string(data))
 					publishRadio(l.run+"status", "SD card needs initialization\n")

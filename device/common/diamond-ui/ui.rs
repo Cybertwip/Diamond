@@ -811,6 +811,9 @@ impl App {
             return;
         }
         if self.session.is_some() {self.notice("Close the current application first");return;}
+        if !self.preview && matches!(id,"android"|"box86"|"virtua") {
+            if let Some(message)=volumes::sd_message() {self.notice(message);return;}
+        }
         let commands=self.physical.commands(false);self.send(commands);
         if !matches!(self.page,Page::Application(_)) {self.app_return=self.page;}
         self.flow=app_flow::Flow::default();
@@ -924,9 +927,8 @@ impl App {
                     return;
                 }
                 self.app_error=session.error.clone().or_else(||(!status.success()).then(||format!("Application exited {status}; see /run/diagnostics/apps-runtime.log")));
-                if self.app_error.as_deref().is_some_and(|msg|msg.starts_with("A writable ext4 SD card is required.")) &&
-                    attribute("/run/diamond-sd-status").starts_with("SD card requires a filesystem check") {
-                    self.app_error=Some("The SD card needs a filesystem check before apps can write to it.".into());
+                if self.app_error.as_deref().is_some_and(|msg|msg.starts_with("A writable ext4 SD card is required.")) {
+                    if let Some(message)=volumes::sd_message() {self.app_error=Some(message.into());}
                 }
                 if let Some(error)=&self.app_error {eprintln!("Diamond: application ended: {error}");}
                 if debug&&self.closing_to.is_none()&&self.pending_system.is_none() {
@@ -1697,7 +1699,7 @@ fn render_page(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f3
                 else if location.as_os_str().is_empty(){"Game library".into()}else{format!("Games / {}",location.display())};
             let empty=match kind {
                 FileKind::Storage|FileKind::Media if app.sd_prompt.pending()=>"SD CARD NEEDS EXT4 SETUP IN STORAGE",
-                FileKind::Storage|FileKind::Media if app.volumes.unavailable=>"DIAMOND UNAVAILABLE - CHECK SD SPACE AND LIBRARY",
+                FileKind::Storage|FileKind::Media if app.volumes.unavailable.is_some()=>app.volumes.unavailable.unwrap(),
                 FileKind::Media if app.media_scan.is_some()=>"SCANNING DIAMOND",
                 FileKind::Media if app.volumes.card.is_none()=>"INSERT SD CARD TO VIEW MEDIA",
                 FileKind::Media if app.media_filter==Category::Music=>"NO MUSIC ON DIAMOND",
@@ -4056,7 +4058,7 @@ mod tests {
         assert!(charging.changed_on(Page::Home, &status));
         let width = 640;
         let left = width - 24 - 44;
-        for label in ["0", "5", "64", "100", "BAT", "NO BAT"] {
+        for label in ["0", "5", "52", "64%", "100", "BAT", "NO BAT"] {
             let draw = |charging| {
                 let mut screen = new_screen(File::open("/dev/null").unwrap(), width, 36);
                 view::status_bar(&mut screen, view::StatusBar {
@@ -4066,6 +4068,16 @@ mod tests {
             };
             let off = draw(false);
             let on = draw(true);
+            if let Some(value) = view::battery_percent(label) {
+                let mut expected = new_screen(File::open("/dev/null").unwrap(), width, 36);
+                let text = format!("{value}%");
+                let start = left - 6 - super::text_width(&text,2) as usize;
+                expected.text_case(start as i32,10,&text,2,view::battery_color(value));
+                for y in 10..24 {
+                    let span = (y*width+start)*4..(y*width+left-6)*4;
+                    assert_eq!(on[span.clone()], expected.pixels[span], "battery {label}");
+                }
+            }
             let mut white = 0;
             for (i, (a, b)) in off.chunks_exact(4).zip(on.chunks_exact(4)).enumerate() {
                 if a == b { continue; }

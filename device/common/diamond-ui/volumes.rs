@@ -9,6 +9,28 @@ use std::{
 };
 
 const EXPORTED: &str = "/run/diamond-sd-browsing";
+const STATUS: &str = "/run/diamond-sd-status";
+
+// Only display known service states. Raw tool diagnostics may name files.
+fn check_message(status: &str) -> Option<&'static str> {
+    match status {
+        "checking SD filesystem" => {
+            Some("Checking SD card. Keep it inserted and try again shortly.")
+        }
+        "SD journal needs recovery" => Some("The SD card needs journal recovery on Linux."),
+        "SD filesystem needs repair" => Some("The SD card needs filesystem repair on Linux."),
+        "SD filesystem check could not finish" => {
+            Some("SD check incomplete. Reinsert the card to retry.")
+        }
+        "SD card requires a filesystem check" => Some("The SD card needs a filesystem check."),
+        _ => None,
+    }
+}
+
+pub(super) fn sd_message() -> Option<&'static str> {
+    check_message(&super::bounded_text(STATUS, 128).ok()?)
+}
+
 const IMAGE: &str = if super::ACTIONS_USB {
     "/run/diamond-sd-image"
 } else {
@@ -32,14 +54,18 @@ pub(super) fn exported_entries(dir: &Path, hidden: bool) -> std::io::Result<Vec<
 pub(super) struct Volumes {
     pub card: Option<String>,
     pub image: bool,
-    pub unavailable: bool,
+    pub unavailable: Option<&'static str>,
     pub usb: Vec<(PathBuf, String)>,
 }
 
 impl Volumes {
     pub fn read(pc: bool) -> Self {
         let mut result = Self::default();
-        result.unavailable = Path::new("/run/diamond-sd-library-error").is_file();
+        result.unavailable = sd_message().or_else(|| {
+            Path::new("/run/diamond-sd-library-error")
+                .is_file()
+                .then_some("DIAMOND UNAVAILABLE - CHECK SD SPACE AND LIBRARY")
+        });
         // Only the card service publishes these markers. A leftover mount
         // directory, internal media and USB gadget endpoints are not drives.
         if pc || super::ACTIONS_USB {
@@ -209,6 +235,23 @@ pub(super) fn scan(exported: bool) -> Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn card_check_messages_distinguish_waiting_from_repair() {
+        assert!(check_message("checking SD filesystem")
+            .unwrap()
+            .contains("Keep it inserted"));
+        assert!(check_message("SD journal needs recovery")
+            .unwrap()
+            .contains("journal"));
+        assert!(check_message("SD filesystem needs repair")
+            .unwrap()
+            .contains("repair"));
+        assert!(check_message("SD filesystem check could not finish")
+            .unwrap()
+            .contains("retry"));
+        assert_eq!(check_message("public FAT32 ready"), None);
+        assert_eq!(check_message("unknown diagnostic"), None);
+    }
     #[test]
     fn card_and_usb_only() {
         let mut volumes = Volumes::default();

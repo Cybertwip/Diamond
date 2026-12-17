@@ -323,12 +323,38 @@ class Box86Environment(unittest.TestCase):
             with patch.object(launcher, "WINDOWS_CARD", base), patch.object(
                     launcher, "windows_sources", return_value=[(base, None)]), patch.object(
                     launcher, "check_mount"), patch.object(Path, "read_text", return_value=""), patch.object(
-                    launcher, "prepare_prefix"), patch.object(launcher, "is_windows_package", return_value=True), patch(
-                    "apk_starter.diamond_portable.prepare", return_value=target), patch.object(
+                    launcher, "prepare_prefix") as prefix, patch.object(launcher, "is_windows_package", return_value=True), patch(
+                    "apk_starter.diamond_portable.prepare") as unpack, patch.object(
                     launcher.subprocess, "Popen") as spawn:
+                unpack.side_effect = ValueError("partial package")
+                with self.assertRaisesRegex(ValueError, "partial package"):
+                    launcher.start_program(package, {})
+                prefix.assert_not_called()
+                spawn.assert_not_called()
+                unpack.side_effect = None
+                unpack.return_value = target
                 launcher.start_program(package, {})
+                prefix.assert_called_once()
                 spawn.assert_called_once_with([launcher.WINDOWS_LAUNCHER, "--run-windowed", target.name],
                                               cwd=base, env={}, stderr=launcher.subprocess.PIPE)
+
+    def test_waiter_keeps_the_same_child_and_reports_its_last_error(self):
+        proc = launcher.subprocess.Popen([sys.executable, "-c",
+            "import sys; sys.stderr.write('x'*64000+'Failed to initialize wined3d'); sys.exit(1)"],
+            stderr=launcher.subprocess.PIPE)
+        fd = proc.stderr.fileno()
+        def fake_exec(*args):
+            self.assertTrue(os.get_inheritable(fd))
+            self.assertEqual(args[-4:], ("--wait", str(proc.pid), str(fd), "0"))
+            raise OSError("simulated exec failure")
+        with patch.object(os, "execl", side_effect=fake_exec), self.assertRaises(OSError):
+            launcher.handoff(proc, False)
+        self.assertFalse(os.get_inheritable(fd))
+        message = launcher.wait_for_program(proc.pid, proc.stderr, False)
+        self.assertIn("3D graphics", message)
+        self.assertTrue(proc.stderr.closed)
+        # wait_for_program has reaped this child in place of Popen.wait().
+        proc.returncode = 1
 
     def test_msi_flat_and_nested_keep_companions_and_installed_apps(self):
         for box64 in (False, True):

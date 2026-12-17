@@ -14,7 +14,7 @@ import urllib.request
 # loader and its dependencies together, independent of apps and vendor Bionic.
 PACKAGES = {
     "e/e2fsprogs/e2fsprogs_1.47.2-3+b12": ("5fb2e333d5fc2c4fdc45318124c52c1d39013a9f9714496e60abfc9a85e2d1ce",
-        {"mke2fs": "mke2fs", "mke2fs.conf": "mke2fs.conf"}),
+        {"mke2fs": "mke2fs", "mke2fs.conf": "mke2fs.conf", "e2fsck": "e2fsck"}),
     "e/e2fsprogs/fuse2fs_1.47.2-3+b12": ("80aba35501237181748681a851841be7e016fe4b57e03d5eda292b4c4d05055c",
         {"fuse2fs": "fuse2fs"}),
     "e/e2fsprogs/libext2fs2t64_1.47.2-3+b12": ("c29e2ea1ba6db003466fe51c8388ec7ad1d7ea9a9501072161facd5cdd87ed8c",
@@ -68,6 +68,8 @@ def files(stage: Path, *, fuse=True) -> dict[str, bytes]:
         data = subprocess.check_output(["ar", "-p", archive, "data.tar.xz"])
         pkg = archive.name.split("_")[0]
         sources = {**names, "copyright": f"{pkg}.copyright"}
+        if not fuse:
+            sources.pop("e2fsck", None)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r|xz") as tar:
             for member in tar:
                 name = PurePosixPath(member.name).name
