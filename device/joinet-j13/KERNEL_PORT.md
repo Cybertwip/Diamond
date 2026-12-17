@@ -365,13 +365,15 @@ Diamond's read-only FAT reader opens the image for each directory scan.
 Host changes appear after the computer flushes them. You can browse files
 and use device apps during a transfer.
 
-The app supervisor holds a lock while it needs a writable profile. The
+The app supervisor holds a shared lock while it needs a writable profile. The
 worker reopens the same card for writing if necessary and publishes the
 mount's device number. The supervisor validates the mount, takes a private
 namespace and binds just the selected app's directory. Android uses
 `.diamond-android`, Windows uses `.diamond-windows` and Virtua reuses
 `.diamond-box86`. The outer volume returns to read-only after the last
-app and PC Mode have both released it.
+client and PC Mode have both released it. A prewarmed Wine server on a
+configured card also holds a lease. On shutdown or loss of the card grant,
+its supervisor stops the server before releasing that lease.
 
 In Standard or USB Debug mode, a private read-only FAT mount supplies
 the launcher's public inbox. In PC Mode the host owns FAT and the

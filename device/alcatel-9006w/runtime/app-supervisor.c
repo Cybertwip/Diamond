@@ -405,8 +405,9 @@ static int bind_public_library(const char *inbox) {
         if (books_app()) {
             diamond_bind_directory(root,"books",RUNTIME "/tmp/books-share",false,false);
         } else if (inbox) {
-            if (new_directory(RUNTIME "/tmp/DIAMOND",0755,0)) result=-1;
-            else result=diamond_bind_inbox(root,RUNTIME "/tmp/DIAMOND",inbox,false);
+            const char *target = !strcmp(inbox,"windows") ? RUNTIME DIAMOND_WIN_PUBLIC : RUNTIME "/tmp/DIAMOND";
+            if (new_directory(target,0755,0)) result=-1;
+            else result=diamond_bind_inbox(root,target,inbox,false);
         }
     }
     close(root);
@@ -538,11 +539,13 @@ static int shared_runtime(bool service) {
     if (unshare(CLONE_NEWNS | CLONE_NEWIPC) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) return -1;
     if (bind_mount(RUNTIME, RUNTIME, true)) return -1;
     const struct diamond_sd_profile inbox = {
-        RUNTIME "/tmp/SD", android ? "android" : windows ? "windows" : "virtua"
+        windows ? RUNTIME DIAMOND_WIN_SD : RUNTIME "/tmp/SD",
+        android ? "android" : windows ? "windows" : "virtua"
     };
     if (!service) {
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false)) return -1;
-        if (launcher && new_directory(RUNTIME "/tmp/SD", 0755, 0)) return -1;
+        if (windows && diamond_windows_volumes(RUNTIME DIAMOND_WIN_VOLUMES)) return -1;
+        if (launcher && new_directory(inbox.target, 0755, 0)) return -1;
         if (card_access && (launcher || books_app()) && bind_public_library(launcher ? inbox.name : NULL)) return -1;
     }
     // Do not pin an SD mount in a service or device-only app namespace.
@@ -592,7 +595,8 @@ static int shared_runtime(bool service) {
                           : (struct diamond_sd_profile){RUNTIME "/tmp/diamond-box86", ".diamond-box86"};
             // Never try a competing raw mount if the J13 lease failed.
             if ((j13_profiles ? j13_bind_profiles : diamond_bind_sd_profiles)(
-                    RUNTIME "/tmp/diamond-sd-mount",APP_UID,&profile,1,&inbox)) {
+                    windows ? RUNTIME DIAMOND_WIN_SCRATCH : RUNTIME "/tmp/diamond-sd-mount",
+                    APP_UID,&profile,1,&inbox)) {
                 guest_storage_failed=true;
                 fprintf(stderr,"Cannot open the %s SD profile: %s\n",inbox.name,strerror(errno));
                 return -1;
@@ -688,6 +692,80 @@ static int restrict_child(uid_t uid, bool legacy_launcher) {
         return -1;
     }
     return setgroups(0,NULL) || setresgid(uid,uid,uid) || setresuid(uid,uid,uid) ? -1 : 0;
+}
+
+// Start only the trusted server at boot. The foreground launcher gets a
+// separate mount namespace, X server and /tmp, but the same Wine socket
+// directory and the same SD prefix inode. Never mount an unknown card here.
+static int warm_runtime(bool managed, const struct stat *expected, pid_t parent) {
+    if (unshare(CLONE_NEWNS | CLONE_NEWIPC) || mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL) ||
+        bind_mount(RUNTIME,RUNTIME,true) ||
+        mount("tmpfs",RUNTIME "/tmp","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=8m") ||
+        mount("tmpfs",RUNTIME "/run","tmpfs",MS_NOSUID|MS_NODEV,"mode=0755,size=1m") ||
+        mkdir(RUNTIME "/run/user",0755) || mkdir(RUNTIME "/run/user/65534",0700) ||
+        bind_mount("/run/user/65534",RUNTIME "/run/user/65534",false) ||
+        mount("proc",RUNTIME "/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) ||
+        mount("tmpfs",RUNTIME "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m") ||
+        private_basic_device("null",1,3) || private_basic_device("zero",1,5) ||
+        private_basic_device("random",1,8) || private_basic_device("urandom",1,9)) return 1;
+    // /proc/self/fd must refer to the cloned mount, not its parent namespace.
+    int card=managed ? j13_card_root() : diamond_sd_mounted_root();
+    struct stat current;
+    if (card<0 || fstatat(card,".diamond-windows",&current,AT_SYMLINK_NOFOLLOW) ||
+        current.st_dev!=expected->st_dev || current.st_ino!=expected->st_ino ||
+        diamond_bind_sd_profile(card,RUNTIME DIAMOND_WIN_HOME,APP_UID,".diamond-windows")) return 1;
+    close(card);
+    if (umount2("/storage/SD",MNT_DETACH) && errno!=EINVAL && errno!=ENOENT) return 1;
+    if (umount2("/storage/.diamond-card",MNT_DETACH) && errno!=EINVAL && errno!=ENOENT) return 1;
+#ifdef DIAMOND_BOX64
+    if (wine32_prepare_runtime()<0) return 1;
+#endif
+    if (chroot(RUNTIME) || chdir("/") || restrict_child(APP_UID,true)) return 1;
+    // Changing credentials clears the parent-death signal.
+    if (prctl(PR_SET_PDEATHSIG,SIGTERM) || getppid()!=parent) return 1;
+    clearenv();
+    setenv("LANG","C.UTF-8",1);
+    execl("/usr/bin/diamond-windows","diamond-windows","--warm-server",(char *)NULL);
+    return 1;
+}
+
+static int warm_windows(void) {
+    if (geteuid()!=0 || access(RUNTIME "/usr/bin/diamond-windows",X_OK)) return 1;
+    if (directory("/run/user",0755,0) ||
+        (!mkdir("/run/user/65534",0700) && chown("/run/user/65534",APP_UID,APP_UID)) ||
+        directory("/run/user/65534",0700,APP_UID)) return 1;
+    bool managed = !access("/etc/j13-version",F_OK);
+    if (managed && j13_request_profiles()<0) return 0;
+    int card=managed ? j13_card_root() : diamond_sd_mounted_root();
+    if (card<0) return 0;
+    struct stat st;
+    if (fstatat(card,".diamond-windows",&st,AT_SYMLINK_NOFOLLOW) || !S_ISDIR(st.st_mode)) {
+        close(card);
+        return 0;
+    }
+    close(card);
+    struct sigaction action={.sa_handler=signal_stop};
+    sigaction(SIGTERM,&action,NULL);
+    sigaction(SIGINT,&action,NULL);
+    pid_t parent=getpid(), server=fork();
+    if (server==0) {
+        signal(SIGTERM,SIG_DFL);
+        _exit(warm_runtime(managed,&st,parent));
+    }
+    if (server<0) return 1;
+    int status;
+    while (!stop_requested && access("/run/diamond-shutdown",F_OK) &&
+           access("/run/diamond-usb-shutdown",F_OK) &&
+           (managed ? !access(J13_GRANT,F_OK) : access("/run/diamond-sd-export",F_OK))) {
+        pid_t done=waitpid(server,&status,WNOHANG);
+        if (done==server) return 0;
+        if (done<0 && errno!=EINTR) return 1;
+        usleep(500000);
+    }
+    // Keep the lease until Wine has flushed and exited.
+    kill(server,SIGTERM);
+    while (waitpid(server,&status,0)<0 && errno==EINTR) {}
+    return 0;
 }
 static void child_error(const char *role, const char *operation) {
     fprintf(stderr, "diamond-app: %s %s failed: %s\n", role, operation, strerror(errno));
@@ -1216,6 +1294,7 @@ static int hold_card(void) {
 int main(int argc, char **argv) {
     bool plan = argc > 1 && !strcmp(argv[1], "--plan");
     if (plan) { argc--; argv++; }
+    if (argc == 2 && !strcmp(argv[1],"warm-windows")) return plan ? 0 : warm_windows();
     if (argc == 2 && !strcmp(argv[1], "neogeo-library")) return plan ? 0 : hold_card()<0 ? 1 : neogeo_library(RUNTIME);
     if (argc == 2 && !strcmp(argv[1], "stop")) return plan ? 0 : stop_session();
     if (argc < 3) { fprintf(stderr, "Usage: diamond-app launch APP [FILE] --width W --height H | service NAME [ARGS] | debug-launch ID W H -- [ARGS]\n"); return 2; }

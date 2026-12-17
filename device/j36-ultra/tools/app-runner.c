@@ -352,8 +352,9 @@ static int bind_app_inbox(const char *name) {
     struct statfs fs;
     int result = 0;
     if (!fstat(root,&st) && major(st.st_dev)==7 && !fstatfs(root,&fs) && fs.f_type==MSDOS_SUPER_MAGIC) {
-        if (mkdir(ROOT "/tmp/DIAMOND",0755)) result = -1;
-        else result=diamond_bind_inbox(root,ROOT "/tmp/DIAMOND",name,false);
+        const char *target = !strcmp(name,"windows") ? ROOT DIAMOND_WIN_PUBLIC : ROOT "/tmp/DIAMOND";
+        if (mkdir(target,0755)) result = -1;
+        else result=diamond_bind_inbox(root,target,name,false);
     }
     close(root);
     return result;
@@ -451,8 +452,10 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     }
     if (apk_fd >= 0 && diamond_debug_apk_mount(apk_fd, guest_source, ROOT)) return -1;
     if (box86 && !windows) { errno=ENOENT; return -1; }
+    if (windows && diamond_windows_volumes(ROOT DIAMOND_WIN_VOLUMES)) return -1;
     if ((windows_fd >= 0 || windows) &&
-        diamond_bind_sd_environment(ROOT DIAMOND_WIN_HOME, ROOT "/tmp/diamond-sd-mount", 65534, ".diamond-windows")) {
+        diamond_bind_sd_environment(ROOT DIAMOND_WIN_HOME,
+            windows ? ROOT DIAMOND_WIN_SCRATCH : ROOT "/tmp/diamond-sd-mount", 65534, ".diamond-windows")) {
         fprintf(stderr,"Windows apps require a writable ext4 SD card: %s\n",strerror(errno)); return -1;
     }
     if (virtua && diamond_bind_box86_sd(ROOT "/tmp/diamond-box86",ROOT "/tmp/diamond-sd-mount",65534)) {

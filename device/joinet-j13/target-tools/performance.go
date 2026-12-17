@@ -47,7 +47,8 @@ func performanceReport(root fs.FS) string {
 // The log also contains private guest output. Report only fixed status codes
 // from this boot. Never forward paths, arguments, account names or log text.
 func launcherEvents(tail string) string {
-	var windows, aurora string
+	var windows, aurora, warning string
+	ended := false
 	for _, line := range strings.Split(tail, "\n") {
 		if code, ok := strings.CutPrefix(line, "diamond-aurora: "); ok {
 			switch code {
@@ -58,9 +59,13 @@ func launcherEvents(tail string) string {
 		}
 		if code, ok := strings.CutPrefix(line, "diamond-windows: "); ok {
 			switch code {
-			case "preparing", "portable-ready", "prepare-error", "prepare-full", "prepare-io", "prepare-pipe", "prepare-memory",
-				"running", "live-opengl", "live-graphics", "live-display-mode", "live-address-space", "live-memory", "live-x11":
-				windows = code
+			case "preparing", "portable-ready", "prepare-error", "prepare-full", "prepare-io", "prepare-pipe", "prepare-memory", "running":
+				windows, warning, ended = code, "", false
+			case "live-opengl", "live-graphics", "live-display-mode", "live-address-space", "live-memory", "live-x11", "live-media":
+				// A Wine helper may continue writing after the child exits.
+				if !ended {
+					windows, warning = code, code
+				}
 			default:
 				reason, raw, ok := strings.Cut(code, " ")
 				if !ok {
@@ -74,6 +79,7 @@ func launcherEvents(tail string) string {
 				case "closed", "storage-full", "server", "access", "memory", "address-space", "display",
 					"desktop", "x11", "display-driver", "display-mode", "opengl", "graphics", "format", "library", "crash", "signal", "exit":
 					windows = reason + " " + strconv.FormatInt(status, 10)
+					ended = true
 				}
 			}
 		}
@@ -84,7 +90,11 @@ func launcherEvents(tail string) string {
 	if aurora == "" {
 		aurora = "none"
 	}
-	return "Last Windows event: " + windows + "\nLast Aurora event: " + aurora + "\n"
+	report := "Last Windows event: " + windows + "\nLast Aurora event: " + aurora + "\n"
+	if ended && warning != "" && windows != "closed 0" {
+		report += "Windows warning before exit: " + warning + "\n"
+	}
+	return report
 }
 
 func recentLauncherEvents() string {

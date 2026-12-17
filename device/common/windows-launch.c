@@ -53,6 +53,15 @@ static int install_msi(int fd, const char *name) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--warm-server")) {
+        // Only the bundled server may run in the background. Do not take
+        // an executable or a prefix path from the catalog.
+        if (diamond_win_runtime_preflight() || chdir("/usr/lib/wine")) return 1;
+        int fd = open(DIAMOND_WIN_SERVER, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) return 1;
+        diamond_win_run_pinned(fd, strrchr(DIAMOND_WIN_SERVER, '/') + 1, NULL, NULL);
+        return 1;
+    }
     if (argc != 3 || strpbrk(argv[2], "/\\:") || strlen(argv[2]) <= 4) return 2;
     const char *suffix = argv[2] + strlen(argv[2]) - 4;
     int msi = !strcasecmp(suffix, ".msi");
@@ -73,10 +82,9 @@ int main(int argc, char **argv) {
         install_msi(fd, argv[2]);
     } else if (!msi && (!strcmp(argv[1], "--run") || !strcmp(argv[1], "--run-windowed"))) {
         char *windowed[] = {"-window", NULL};
-        // Halo CE can select a shader path based on Wine's advertised
-        // adapter. Use its built-in fixed-function path in the portable
-        // window, without resetting preferences or changing Wine globally.
-        char *halo[] = {"-window", "-width640", "-useff", NULL};
+        // Skip the portable edition's intro movies. Let Direct3D negotiate
+        // the rendering path and leave the user's video settings intact.
+        char *halo[] = {"-window", "-novideo", NULL};
         char **options = NULL;
         if (!strcmp(argv[1], "--run-windowed"))
             options = !strcasecmp(argv[2], "haloce.exe") ? halo : windowed;

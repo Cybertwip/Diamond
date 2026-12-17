@@ -27,7 +27,7 @@ from apk_starter.diamond_library import visible
 WINDOWS_CARD = Path("/home/diamond-app")
 SHARED_HOME = "wine"
 LEGACY_HOME = re.compile(r"(?:msi|sd)-[0-9a-f]{32}")
-WINDOWS_FOLDERS = (Path("/tmp/SD/windows"), Path("/tmp/DIAMOND/windows"))
+WINDOWS_FOLDERS = (Path("/volumes/SD/windows"), Path("/volumes/DIAMOND/windows"))
 WINDOWS_LAUNCHER = "/usr/bin/diamond-windows"
 # Keep the existing app ID and SD layout when moving between images.
 BOX64 = Path("/usr/bin/box64").is_file()
@@ -387,6 +387,10 @@ def preparation_error(exc):
 
 def failure_reason(code, output):
     """Only fixed categories can be published on USB. Never include guest output."""
+    # A failed optional DLL lookup earlier in startup must not hide the
+    # terminating signal. The diagnostic worker reports live errors separately.
+    if code in (-11, 139):
+        return "crash"
     text = output.lower()
     if b"no space left" in text or b"disk full" in text:
         return "storage-full"
@@ -429,13 +433,18 @@ def failure_reason(code, output):
     if any(msg in text for msg in (b"c0000135", b"err:module:import_dll", b"error loading needed lib",
                                    b"error while loading shared libraries", b"library not found")):
         return "library"
-    if code in (-11, 139) or b"segmentation fault" in text or b"sigsegv" in text:
+    if b"segmentation fault" in text or b"sigsegv" in text:
         return "crash"
     return "signal" if code < 0 else "exit"
 
 
 def windows_failure(code, output, installer=False):
     """Translate known runtime failures without showing guest output or paths."""
+    reason = failure_reason(code, output)
+    # Both the lightweight waiter and the GTK fallback already recorded the
+    # exit on USB Debug. Return straight to the tiles after an app crash.
+    if not installer and (code < 0 or reason == "crash"):
+        return ""
     messages = {
         "storage-full": "Storage is full. Check free space on the SD card and the app's temporary storage.",
         "server": "Windows lost its connection to the Wine server. Wait a few seconds and open the app again.",
@@ -454,7 +463,6 @@ def windows_failure(code, output, installer=False):
         "graphics": "Wine could not initialize 3D graphics on this device.",
         "crash": "The Windows runtime crashed. This program may be incompatible with this device.",
     }
-    reason = failure_reason(code, output)
     if reason in messages:
         return messages[reason]
     label = "Installer" if installer else "Program"
@@ -479,6 +487,12 @@ class Diagnostics:
         # each fixed category once while it is still running, without guest
         # output or paths. Keep overlap for messages split across reads.
         reported = set()
+
+        def report(reason):
+            if reason not in reported:
+                reported.add(reason)
+                print(f"\ndiamond-windows: live-{reason}", file=sys.stderr, flush=True)
+
         try:
             with pipe:
                 fd = pipe.fileno()
@@ -488,11 +502,16 @@ class Diagnostics:
                     chunk = os.read(fd, 8192)
                     if not chunk:
                         break
-                    reason = failure_reason(1, self.tail[-128:] + chunk)
+                    recent = self.tail[-128:] + chunk
+                    reason = failure_reason(1, recent)
                     self.tail = (self.tail + chunk)[-16384:]
-                    if reason in ("opengl", "graphics", "display-mode", "address-space", "memory", "x11") and reason not in reported:
-                        reported.add(reason)
-                        print(f"\ndiamond-windows: live-{reason}", file=sys.stderr, flush=True)
+                    # A failed media probe may be optional. Record it for
+                    # debugging without treating it as the program's exit.
+                    if (b"relocating Plt symbols in elf winegstreamer.so" in recent or
+                            b"failed to delay load winegstreamer.dll" in recent):
+                        report("media")
+                    if reason in ("opengl", "graphics", "display-mode", "address-space", "memory", "x11"):
+                        report(reason)
         except (OSError, ValueError):
             pass
         finally:

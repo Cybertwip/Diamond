@@ -162,6 +162,21 @@ static inline int diamond_debug_windows_preflight(int program_fd)
     return diamond_win_runtime_preflight();
 }
 
+static inline const char *diamond_win_dll_overrides(const char *leaf, char *const *args)
+{
+#if defined(DIAMOND_WINDOWS_CATALOG) && !defined(DIAMOND_BOX64)
+    // The ARM32 Wine build cannot resolve the GStreamer functions used by
+    // Quartz during this portable game's DirectShow probe. Decline the probe
+    // at the COM boundary. Disabling just the decoder aborts on delay-load.
+    if (!strcasecmp(leaf,"haloce.exe") && args && args[0] && !strcmp(args[0],"-window"))
+        return "mscoree,mshtml,quartz=";
+#else
+    (void)leaf;
+    (void)args;
+#endif
+    return "mscoree,mshtml=";
+}
+
 /* The caller validates the PE or MSI first. Run from the pinned file's
  * directory so adjacent DLLs, CAB files and assets remain reachable. */
 static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
@@ -214,15 +229,26 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
     char home_path[sizeof DIAMOND_WIN_HOME+65], prefix[sizeof home_path+sizeof DIAMOND_WIN_PREFIX];
     snprintf(home_path,sizeof home_path,DIAMOND_WIN_HOME "/%s",id);
     snprintf(prefix,sizeof prefix,"%s/" DIAMOND_WIN_PREFIX,home_path);
-    if (!legacy && mkdir(home_path,0700)<0 && errno!=EEXIST) return -1;
+    if (guest && !legacy && mkdir(home_path,0700)<0 && errno!=EEXIST) return -1;
     if (lstat(home_path,&home)<0) return -1;
     if (!S_ISDIR(home.st_mode) || home.st_uid!=geteuid() || (home.st_mode&0077)) {
         errno=EPERM; return -1;
     }
-    if (!legacy && mkdir(prefix,0700)<0 && errno!=EEXIST) return -1;
+    if (guest && !legacy && mkdir(prefix,0700)<0 && errno!=EEXIST) return -1;
     if (lstat(prefix,&home)<0) return -1;
     if (!S_ISDIR(home.st_mode) || home.st_uid!=geteuid() || (home.st_mode&0077)) {
         errno=EPERM; return -1;
+    }
+    if (!guest) {
+        // A first-time prefix must finish wineboot and flush its registry
+        // before a persistent server can take ownership of it.
+        char path[sizeof prefix + 16];
+        const char *files[]={"user.reg","system.reg","drive_c"};
+        for (unsigned j=0;j<3;j++) {
+            snprintf(path,sizeof path,"%s/%s",prefix,files[j]);
+            if (lstat(path,&home) || (j==2 ? !S_ISDIR(home.st_mode) :
+                (!S_ISREG(home.st_mode) || !home.st_size))) return -1;
+        }
     }
     char *argv[DIAMOND_WIN_ARGS+4]={(char *)DIAMOND_WIN_BOX,(char *)DIAMOND_WIN_LOADER,guest};
     size_t i=0;
@@ -251,7 +277,7 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
         // (notably user32's zlib1.dll) also need a Windows search path.
         // Use only the packaged directories, even for existing SD prefixes.
         {"WINEPATH",DIAMOND_WIN_DLL_PATH},
-        {"WINEDLLPATH",DIAMOND_WIN_LIB},{ "WINEDLLOVERRIDES","mscoree,mshtml=" },
+        {"WINEDLLPATH",DIAMOND_WIN_LIB},{ "WINEDLLOVERRIDES",diamond_win_dll_overrides(entry_leaf,args) },
         {"WINEDEBUG","fixme-all"},
 #ifdef DIAMOND_BOX64
         {"BOX64_NORCFILES","1"},{"BOX64_PATH","/usr/lib/wine"},
@@ -277,6 +303,15 @@ static inline int diamond_win_run_pinned(int program_fd, const char *entry_leaf,
         return -1;
 #endif
     umask(0077);
+#ifdef DIAMOND_WINDOWS_CATALOG
+    if (!guest) {
+        // Stay in the launcher's supervised process group. A detached
+        // persistent server would outlive the private SD mount.
+        char *server[] = {DIAMOND_WIN_BOX, DIAMOND_WIN_SERVER, "-f", "-p", NULL};
+        execv(DIAMOND_WIN_BOX,server);
+        return -1;
+    }
+#endif
     execv(DIAMOND_WIN_BOX,argv);
     return -1;
 }

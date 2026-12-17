@@ -46,6 +46,17 @@ func TestLauncherEventsNeverShowAppOutput(t *testing.T) {
 	}
 }
 
+func TestLauncherWarningBelongsToOneRun(t *testing.T) {
+	log := "diamond-windows: running\ndiamond-windows: live-media\ndiamond-windows: live-graphics /private/file\n" +
+		"diamond-windows: crash -11\ndiamond-windows: live-x11\n"
+	if got := launcherEvents(log); got != "Last Windows event: crash -11\nLast Aurora event: none\nWindows warning before exit: live-media\n" {
+		t.Fatal(got)
+	}
+	if got := launcherEvents(log + "diamond-windows: preparing\ndiamond-windows: running\ndiamond-windows: crash -11\n"); got != "Last Windows event: crash -11\nLast Aurora event: none\n" {
+		t.Fatal(got)
+	}
+}
+
 func TestPowerReportsCableAndChargeIndependently(t *testing.T) {
 	root := fstest.MapFS{
 		batteryPath + "status":                           {Data: []byte("Charging\n")},

@@ -296,8 +296,8 @@ func (l *sdLibrary) writable(image sdCard, write bool) error {
 	return nil
 }
 
-// The supervisor holds an exclusive lock from before unshare through
-// teardown. A crashed supervisor drops its lease without leaving a request.
+// Each supervisor holds a shared lock from before unshare through teardown.
+// Only the last exit releases the card, including after a crashed client.
 func (l *sdLibrary) requested() bool {
 	f, err := os.OpenFile(l.run+"lease", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -308,7 +308,7 @@ func (l *sdLibrary) requested() bool {
 	if err != nil || !st.Mode().IsRegular() || st.Sys().(*syscall.Stat_t).Uid != 0 || st.Mode().Perm()&0022 != 0 {
 		return false
 	}
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) == syscall.EWOULDBLOCK
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == syscall.EWOULDBLOCK
 }
 
 // When the SD is already open for PC Mode, sharing the private profiles

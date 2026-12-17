@@ -251,12 +251,16 @@ class RamdiskTests(unittest.TestCase):
         init = (J13 / "runtime/init").read_text()
         branch = init[init.index("if [ -x /sbin/diamond-app ]"):init.index("/sbin/diamond-target watch-radio")]
         branch = branch.replace("/sbin/", "./sbin/").replace("/etc/", "./etc/").replace("/run/", "./run/")
+        branch = branch.replace("/opt/diamond/bin/diamond-app-supervisor", "./sbin/test-supervisor")
         (self.root / "run/diagnostics").mkdir(parents=True)
         (self.root / "etc").mkdir()
         (self.root / "etc/j13-storage-modules").touch()
         (self.root / "sbin").mkdir()
         app = self.root / "sbin/diamond-app"
         app.touch(mode=0o755)
+        supervisor = self.root / "sbin/test-supervisor"
+        supervisor.write_text('#!/bin/sh\necho "$1" >> calls\n')
+        supervisor.chmod(0o755)
         target = self.root / "sbin/diamond-target"
         target.write_text('#!/bin/sh\necho "$1" >> calls\nif [ "$1" = mount-apps ]; then exit "$RESULT"; fi\n')
         target.chmod(0o755)
@@ -264,7 +268,8 @@ class RamdiskTests(unittest.TestCase):
             (self.root / "calls").write_text("")
             subprocess.run(["sh", "-c", "prepare_storage() { return 0; }\n" + branch + "wait\n"],
                            cwd=self.root, check=True, env={**os.environ, "RESULT": str(result)})
-            self.assertEqual((self.root / "calls").read_text().splitlines(), ["mount-vault", "mount-apps"])
+            calls = ["mount-vault", "mount-apps"] + (["warm-windows"] if result == 0 else [])
+            self.assertEqual((self.root / "calls").read_text().splitlines(), calls)
             self.assertEqual((self.root / "run/diamond-apps-state").read_text().strip(), expected)
 
     def test_apps_rejects_aliases_and_wrong_format(self):

@@ -61,7 +61,9 @@ static int j13_card_root(void) {
 static int j13_request_profiles(void) {
     int lease=open(J13_LEASE,O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
     if (lease<0) return -1;
-    if (flock(lease,LOCK_EX|LOCK_NB)) { close(lease); return -1; }
+    // The headless Wine server and a foreground launcher can both hold the
+    // same validated mount. The SD worker probes for the last reader.
+    if (flock(lease,LOCK_SH)) { close(lease); return -1; }
     for (unsigned i=0; i<280; i++) {
         int card=j13_card_root();
         if (card>=0) { close(card); return lease; }

@@ -112,6 +112,7 @@ int main(int argc, char **argv) {
 #include "debug-windows.h"
 static void capture(int fd, const char *leaf, char *const *args) {
     if (fd < 0) exit(90);
+    puts(diamond_win_dll_overrides(leaf, args));
     puts(leaf);
     if (args) while (*args) puts(*args++);
     exit(0);
@@ -127,12 +128,13 @@ static void capture(int fd, const char *leaf, char *const *args) {
                             "-I", str(COMMON), str(source), "-o", str(catalog)], check=True)
             for option, expected in (("--run", []), ("--run-windowed", ["-window"])):
                 output = subprocess.check_output([catalog, option, self.exe.name], cwd=self.base, text=True)
-                self.assertEqual(output.splitlines(), [self.exe.name, *expected])
+                self.assertEqual(output.splitlines(), ["mscoree,mshtml=", self.exe.name, *expected])
             halo = self.base / "HaloCE.EXE"
             halo.write_bytes(pe32())
-            for option, expected in (("--run", []), ("--run-windowed", ["-window", "-width640", "-useff"])):
+            for option, expected in (("--run", []), ("--run-windowed", ["-window", "-novideo"])):
                 output = subprocess.check_output([catalog, option, halo.name], cwd=self.base, text=True)
-                self.assertEqual(output.splitlines(), [halo.name, *expected])
+                overrides = "mscoree,mshtml,quartz=" if not flag and option == "--run-windowed" else "mscoree,mshtml="
+                self.assertEqual(output.splitlines(), [overrides, halo.name, *expected])
             self.assertEqual(subprocess.run([catalog, "--run", self.exe.name, "-extra"],
                                             cwd=self.base).returncode, 2)
 

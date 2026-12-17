@@ -193,6 +193,18 @@ done: ;
 
 struct diamond_sd_profile { const char *target, *name; };
 
+// Both runtime images already have /volumes. The private namespace only
+// needs root-owned mount points here. The directories visible to Wine are
+// individual SD binds, never a writable fallback or the entire card.
+#define DIAMOND_WIN_VOLUMES "/volumes"
+#define DIAMOND_WIN_SD DIAMOND_WIN_VOLUMES "/SD"
+#define DIAMOND_WIN_PUBLIC DIAMOND_WIN_VOLUMES "/DIAMOND"
+#define DIAMOND_WIN_SCRATCH DIAMOND_WIN_VOLUMES "/.card"
+static inline int diamond_windows_volumes(const char *target) {
+    return mount("diamond-volumes",target,"tmpfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,
+                 "mode=0755,size=64k");
+}
+
 // A missing import folder must not hide already-installed apps. Only the
 // Windows and Linux runtime binds can map programs or companion libraries
 // executable. Neither the original card nor these public binds are writable

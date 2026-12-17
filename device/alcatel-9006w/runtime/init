@@ -323,6 +323,7 @@ if [ -x /sbin/diamond-storage ]; then
            [ -x /opt/diamond/runtime/usr/bin/python3 ]; then
             /bin/sh /sbin/diamond-services start >>/run/diagnostics/services.log 2>&1 &
             echo "Diamond device service supervisor started (PID $!)."
+            /sbin/diamond-app warm-windows </dev/null >>/run/diagnostics/wine-server.log 2>&1 &
         fi
     else
         echo 'Application storage preparation failed; full applications remain unavailable. Inspect storage.log.'

@@ -16,6 +16,15 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "apps/
 
 
 class Box86Environment(unittest.TestCase):
+    def test_installer_inboxes_use_sd_volume_paths_and_keep_portable_keys(self):
+        self.assertEqual(launcher.WINDOWS_FOLDERS, (Path("/volumes/SD/windows"),
+                                                    Path("/volumes/DIAMOND/windows")))
+        for root in launcher.WINDOWS_FOLDERS:
+            program = root / "Demo" / "Setup.exe"
+            # The portable cache key excludes the old /tmp or new /volumes root.
+            self.assertEqual(program.relative_to(root.parent.parent),
+                             Path(root.parent.name) / "windows/Demo/Setup.exe")
+
     def test_wine_and_launcher_use_the_same_private_card_home(self):
         card = launcher.WINDOWS_CARD
         self.assertEqual(card, Path("/home/diamond-app"))
@@ -356,6 +365,33 @@ class Box86Environment(unittest.TestCase):
             self.assertTrue(diagnostics.finished.wait(2))
             self.assertEqual(events.getvalue().strip(), "diamond-windows: live-graphics")
 
+    def test_media_probe_failure_is_reported_once_without_guest_paths(self):
+        from io import StringIO
+        read, write = os.pipe()
+        with os.fdopen(write, "wb") as writer:
+            writer.write(b"Error: relocating Plt symbols in elf winegstreamer.so\n"
+                         b"/private/file failed to delay load winegstreamer.dll\n"
+                         b"err:d3d: failed to create a Direct3D device")
+        with patch.object(sys, "stderr", new_callable=StringIO) as events:
+            diagnostics = launcher.Diagnostics(os.fdopen(read, "rb"))
+            self.assertTrue(diagnostics.finished.wait(2))
+            self.assertEqual(events.getvalue().split(), ["diamond-windows:", "live-media",
+                                                        "diamond-windows:", "live-graphics"])
+
+    def test_crash_returns_to_tiles_but_reports_the_signal_to_debug(self):
+        from io import StringIO
+        read, write = os.pipe()
+        with os.fdopen(write, "wb") as writer:
+            writer.write(b"Error loading needed lib /private/file")
+        with patch.object(os, "waitpid", return_value=(42, 11)), \
+                patch.object(sys, "stderr", new_callable=StringIO) as events:
+            self.assertEqual(launcher.wait_for_program(42, os.fdopen(read, "rb"), False), "")
+            self.assertEqual(events.getvalue().split(), ["diamond-windows:", "running",
+                                                        "diamond-windows:", "crash", "-11"])
+        for code, output in [(-11, b""), (-6, b""), (139, b""), (1, b"SIGSEGV")]:
+            self.assertEqual(launcher.windows_failure(code, output), "")
+        self.assertIn("crashed", launcher.windows_failure(-11, b"", True))
+
     def test_waiter_keeps_the_same_child_and_reports_its_last_error(self):
         proc = launcher.subprocess.Popen([sys.executable, "-c",
             "import sys; sys.stderr.write('x'*64000+'Failed to initialize wined3d'); sys.exit(1)"],
@@ -482,7 +518,7 @@ class Box86Environment(unittest.TestCase):
             output = b"/private/name Error loading needed lib libXcomposite.so.1\n" + line
             self.assertEqual(launcher.failure_reason(1, output), reason)
             self.assertNotIn("/private", launcher.windows_failure(1, output))
-        for line, text in ((b"WINE: c0000135", "library"), (b"SIGSEGV", "crashed"),
+        for line, text in ((b"WINE: c0000135", "library"),
                            (b"wine client error:0: recvmsg: Connection reset by peer", "Wine server"),
                            (b"No space left on device", "full"), (b"Permission denied", "access"),
                            (b"Cannot allocate memory", "memory"), (b"Failed to initialize wined3d", "3D graphics"),
@@ -491,7 +527,6 @@ class Box86Environment(unittest.TestCase):
             message = launcher.windows_failure(1, b"guest output " + line)
             self.assertIn(text, message)
             self.assertNotIn("guest output", message)
-        self.assertIn("crashed", launcher.windows_failure(-11, b""))
         self.assertIn("Installer", launcher.windows_failure(1, b"", True))
         read, write = os.pipe()
         with os.fdopen(write, "wb", buffering=0) as writer, os.fdopen(read, "rb") as reader:

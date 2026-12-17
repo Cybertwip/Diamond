@@ -25,6 +25,19 @@ plus an ext4 app SD card. Windows programs share the hidden
 directory. Wine uses that mount for its home, registry and C drive. The
 launcher keeps configuration, data and caches on the same card. Session
 sockets and temporary runtime files can still use `/tmp`.
+Installers see read-only SD sources under `Z:\volumes\SD\windows` or
+`Z:\volumes\DIAMOND\windows`. Install to `C:` for writable storage on
+the private SD profile. Portable package keys are relative to the volume
+directory, so moving the mount points leaves existing extractions usable.
+
+During tablet startup, the app supervisor starts Wine's server in the
+background for an existing, initialized shared SD prefix. It does not
+open the Windows tiles, start X11, run wineboot or execute an SD program.
+The server and foreground clients share the Wine socket directory under
+`/run/user/65534`. They use separate temporary directories. If the card
+or prefix is unavailable at boot, normal on-demand startup still works.
+First-time setup and repairs run when the user opens a Windows program.
+
 The supervisor rejects a missing or unsuitable card. The Windows package
 is exposed read-only. Programs using the same Wine prefix can modify its
 registry and files, so use only trusted programs. The runner does not elevate the
@@ -55,9 +68,18 @@ single literal line naming that same executable with `-window` selects
 windowed startup. The catalog never executes a script or forwards its
 contents as arguments. The native helper supplies fixed arguments
 after the usual executable checks. For the portable `haloce.exe` windowed
-shortcut, it also requests 640-pixel width and fixed-function rendering
-with `-width640 -useff`. Installed programs, loose EXEs and MSI
-packages keep their normal startup behavior.
+shortcut, the helper passes `-window -novideo` to skip the intro movies
+and lets the game choose its Direct3D rendering path. Installed programs,
+loose EXEs and MSI packages keep their normal startup behavior.
+The ARM32 helper also declines the optional DirectShow probe for that
+shortcut. Wine's Quartz module can otherwise load an incompatible
+GStreamer decoder even when the movies are skipped. Suppressing only
+the decoder causes a delay-load exception.
+
+After an application crash the launcher returns to the tiles without
+a crash banner. USB Debug retains the exit code and the last recognized
+live warning from that run. The warning alone does not identify the
+cause of a crash.
 
 The launcher finishes unpacking the portable program before starting Wine.
 It prepares or repairs the shared SD prefix only when needed. During program

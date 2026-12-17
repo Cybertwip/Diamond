@@ -139,6 +139,9 @@ if [ -f /etc/j13-storage-modules ] && prepare_storage; then
         (
             if /sbin/diamond-target mount-apps; then
                 echo ready > /run/diamond-apps-state
+                # This mount worker is already asynchronous. Replace it with
+                # the server supervisor so init owns the worker until exit.
+                exec /opt/diamond/bin/diamond-app-supervisor warm-windows </dev/null >>/run/diagnostics/wine-server.log 2>&1
             elif [ "$?" -eq 3 ]; then
                 echo missing > /run/diamond-apps-state
             else
