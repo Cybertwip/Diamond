@@ -347,7 +347,6 @@ def start_program(program, env, progress=lambda _: None):
     if (installer and profile) or not is_windows_package(program):
         bits = "32-bit or 64-bit" if BOX64 else "32-bit"
         raise RuntimeError(f"Cannot open {program.name}. Choose a compatible {bits} Windows EXE or MSI.")
-    prepare_prefix(card, guest, profile, progress)
     action = "--install" if installer else "--run"
     if not profile and not installer:
         from apk_starter.diamond_portable import prepare
@@ -363,7 +362,11 @@ def start_program(program, env, progress=lambda _: None):
             if has_windowed_shortcut(program):
                 action = "--run-windowed"
             print("diamond-windows: portable-ready", file=sys.stderr, flush=True)
+    # Finish extraction before Wine opens a window or starts its background
+    # services. A failed unpack must not start or change the shared prefix.
+    prepare_prefix(card, guest, profile, progress)
     check_mount(card, Path("/proc/self/mountinfo").read_text())
+    progress("Opening Windows app…")
     command = [WINDOWS_LAUNCHER, action, program.name]
     return subprocess.Popen(command, cwd=program.parent, env=guest, stderr=subprocess.PIPE)
 
@@ -484,9 +487,48 @@ class Diagnostics:
                     self.tail = (self.tail + chunk)[-16384:]
         except (OSError, ValueError):
             pass
+        finally:
+            self.finished.set()
+
+
+def wait_for_program(pid, pipe, installing):
+    """Remain the supervised parent, without the launcher renderer or tile cache."""
+    diagnostics = Diagnostics(pipe)
+    _, status = os.waitpid(pid, 0)
+    code = os.waitstatus_to_exitcode(status)
+    # Allow the drain thread to consume a final short error. A Wine helper
+    # can hold stderr open, so never wait for EOF without a deadline.
+    diagnostics.finished.wait(0.15)
+    output = diagnostics.tail
+    reason = failure_reason(code, output) if code else "closed"
+    print(f"diamond-windows: {reason} {code}", file=sys.stderr, flush=True)
+    timer = threading.Timer(10, diagnostics.finished.set)
+    timer.daemon = True
+    timer.start()
+    return (windows_failure(code, output, installing) if code else
+            "Installer closed" if installing else "Application closed")
+
+
+def handoff(process, installing):
+    # Preserve the PID that the supervisor tracks. Only the diagnostic pipe
+    # needs to cross exec. Wine was started once, with its own cwd and env.
+    fd = process.stderr.fileno()
+    os.set_inheritable(fd, True)
+    try:
+        os.execl(sys.executable, sys.executable, __file__, "--wait",
+                 str(process.pid), str(fd), str(int(installing)))
+    finally:
+        os.set_inheritable(fd, False)
 
 
 def main():
+    notice = ""
+    if len(sys.argv) == 5 and sys.argv[1] == "--wait":
+        pid, fd, mode = map(int, sys.argv[2:])
+        if pid <= 0 or fd < 3 or mode not in (0, 1) or not stat.S_ISFIFO(os.fstat(fd).st_mode):
+            raise RuntimeError("Invalid Windows launch state.")
+        os.set_inheritable(fd, False)
+        notice = wait_for_program(pid, os.fdopen(fd, "rb"), bool(mode))
     if not os.access(WINDOWS_LAUNCHER, os.X_OK):
         raise RuntimeError("The Windows runtime is missing from this apps image.")
     env = configure()
@@ -573,6 +615,12 @@ def main():
                 collection.message(error)
                 return False
             child = process
+            try:
+                handoff(child, installing)
+            except OSError:
+                # A failed exec must not lose or start a second copy of the
+                # running program. Keep watching from this GTK instance.
+                pass
             diagnostics = Diagnostics(child.stderr)
             window.set_visible(False)
             GLib.timeout_add(250, done)
@@ -637,7 +685,7 @@ def main():
         window.connect("close-request", closing)
         discovery = Discovery(collection, scan, show_catalog)
         show_catalog([], "Reading SD card…")
-        discovery.refresh()
+        discovery.refresh(notice)
         window.present()
 
     app.connect("activate", activate)

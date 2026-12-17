@@ -294,6 +294,15 @@ def build(stage: Path, output: Path, stock: Path | None = None, touch_fallback: 
                 if cpio.require_static_arm(data, name) != "arm":
                     raise ValueError("Preview executable is not ARM32")
                 preview[name] = data
+            # Unlike the static supervisor, the X11 bridge runs inside the
+            # matching apps image and uses that image's Xlib and XTest.
+            helper = launcher_preview / "diamond-app-input"
+            if helper.exists():
+                data = regular(helper, 2 * 1024 * 1024)
+                if (len(data) < 52 or data[:7] != b"\x7fELF\x01\x01\x01"
+                        or data[16:20] not in (b"\x02\0\x28\0", b"\x03\0\x28\0")):
+                    raise ValueError("Expected an ARM32 X11 input bridge")
+                preview[helper.name] = data
         preview["diamond-box86"] = (HERE.parent / "common/box86-launcher.py").read_bytes()
         for module in (HERE.parents[1] / "apps/apk-starter/src/apk_starter").glob("*.py"):
             preview["apk_starter/" + module.name] = module.read_bytes()

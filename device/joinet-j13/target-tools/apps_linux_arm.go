@@ -127,6 +127,11 @@ func bindLauncherPreview(id string, out io.Writer, mounts *launcherMounts) error
 	if _, err := os.Stat(base + "scripts-only"); errors.Is(err, fs.ErrNotExist) {
 		items = append(items, [2]string{"diamond-windows", appsRuntime + "/usr/bin/diamond-windows"},
 			[2]string{"supervisor", appsSupervisor})
+		if _, err := os.Stat(base + "diamond-app-input"); err == nil {
+			items = append(items, [2]string{"diamond-app-input", appsRuntime + "/usr/bin/diamond-app-input"})
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	} else if err != nil {
 		return err
 	}

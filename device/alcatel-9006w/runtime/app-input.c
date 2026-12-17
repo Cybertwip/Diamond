@@ -28,6 +28,7 @@
 #include <sys/types.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include "../../common/x11-window.h"
 #include <dirent.h>
 
 static volatile sig_atomic_t stopping;
@@ -81,7 +82,7 @@ static void publish_window_ready(struct state *state, bool borderless) {
     } else unlink(state->window_ready_path);
 }
 
-static void fit_window(struct state *state, Window window) {
+static void fit_window(struct state *state, Window window, bool mapped) {
     XWindowAttributes attributes;
     Window transient;
     if (!XGetWindowAttributes(state->display, window, &attributes)
@@ -103,6 +104,14 @@ static void fit_window(struct state *state, Window window) {
         publish_window_ready(state, true);
         return;
     }
+    if (attributes.width <= 1 || attributes.height <= 1) return;
+    if (diamond_client_geometry(state->display, window)) {
+        if (mapped && attributes.width > 100 && attributes.height > 100) {
+            XSetInputFocus(state->display, window, RevertToPointerRoot, CurrentTime);
+            publish_window_ready(state, false);
+        }
+        return;
+    }
     if (attributes.x || attributes.y || attributes.width != state->width || attributes.height != state->height)
         XMoveResizeWindow(state->display, window, 0, 0, (unsigned)state->width, (unsigned)state->height);
     XSetInputFocus(state->display, window, RevertToPointerRoot, CurrentTime);
@@ -116,8 +125,8 @@ static void window_events(struct state *state) {
             XDamageSubtract(state->display, state->damage, None, None);
             state->redraw = true;
         }
-        if (event.type == MapNotify) fit_window(state, event.xmap.window);
-        if (event.type == ConfigureNotify) fit_window(state, event.xconfigure.window);
+        if (event.type == MapNotify) fit_window(state, event.xmap.window, true);
+        if (event.type == ConfigureNotify) fit_window(state, event.xconfigure.window, false);
         if (event.type == ClientMessage && event.xclient.message_type == state->wm_state
             && event.xclient.format == 32
             && ((Atom)event.xclient.data.l[1] == state->fullscreen || (Atom)event.xclient.data.l[2] == state->fullscreen)
@@ -125,7 +134,7 @@ static void window_events(struct state *state) {
             /* This session's content area is always the requested viewport. */
             XChangeProperty(state->display, event.xclient.window, state->wm_state, XA_ATOM,
                 32, PropModeReplace, (unsigned char *)&state->fullscreen, 1);
-            fit_window(state, event.xclient.window);
+            fit_window(state, event.xclient.window, false);
         }
     }
     XFlush(state->display);
@@ -133,6 +142,7 @@ static void window_events(struct state *state) {
 
 static void start_window_manager(struct state *state) {
     Display *display = state->display; Window root = DefaultRootWindow(display);
+    diamond_root_pointer(display);
     // Xvfb writes its XWD through a mapping, so file timestamps are unreliable.
     // Report changes on the existing private input connection. Older dashboards
     // never read it, so keep notifications optional and nonblocking.
@@ -257,7 +267,11 @@ static bool tap_symbol(Display *display, KeySym symbol) {
 static bool apply_command(struct state *state, const struct command *command) {
     int a = command->a, b = command->b;
     switch (command->type) {
-    case 'M': XTestFakeMotionEvent(state->display, 0, a, b, CurrentTime); break;
+    case 'M':
+        XTestFakeMotionEvent(state->display, 0, a, b, CurrentTime);
+        // A pointer move without application drawing need not damage the root.
+        if (state->damage) state->redraw = true;
+        break;
     case 'B': XTestFakeButtonEvent(state->display, a, b, CurrentTime); state->buttons[a] = b; break;
     case 'K': XTestFakeKeyEvent(state->display, a, b, CurrentTime); state->keys[a] = b; break;
     case 'S': if (!tap_symbol(state->display, (KeySym)a)) return false; break;

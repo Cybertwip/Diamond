@@ -4,6 +4,8 @@
 mod fbdev;
 mod input;
 mod app_bridge;
+#[cfg(target_os = "linux")]
+mod zram;
 mod app_flow;
 mod touch_controls;
 mod orientation;
@@ -818,6 +820,10 @@ impl App {
         self.xbox_touch=xbox_touch::Controls::new();
         self.pointer=Pointer::new();self.cancel_gestures();
         if self.preview {return;}
+        #[cfg(target_os = "linux")]
+        if id=="box86" {
+            if let Err(error)=zram::setup(true) {eprintln!("Diamond: compressed swap unavailable: {error}");}
+        }
         match app_bridge::Session::spawn(id,self.app_path.as_deref(),width,height-APP_TOP as usize) {
             Ok(session)=>self.session=Some(session),Err(error)=>{eprintln!("Diamond: could not start {id}: {error}");self.app_error=Some("Application startup failed".into());},
         }

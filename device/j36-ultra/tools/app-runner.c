@@ -43,6 +43,7 @@
 #include "../../common/xbox-credentials.h"
 #include "../../common/neogeo.h"
 #include "../../common/books.h"
+#include "../../common/x11-window.h"
 #include "../../common/camera-device.h"
 #include "../../common/debug-apk.h"
 #include "../../common/debug-windows.h"
@@ -253,11 +254,11 @@ static bool present_frame(int fb, char *mapped, const char *pixels, size_t strid
         if (!write_pixels(fb, pixels+y*stride, row, base+(off_t)y*fix->line_length)) return false;
     return true;
 }
-enum { CURSOR_WIDTH=8, CURSOR_HEIGHT=15 };
 static void draw_cursor(XImage *image, int mx, int my) {
-    for (int y=0; y<CURSOR_HEIGHT && my+y<image->height; ++y)
-        for (int x=0; x<=y/2 && mx+x<image->width; ++x)
-            XPutPixel(image,mx+x,my+y,x==0||x==y/2||y==CURSOR_HEIGHT-1 ? 0x182335 : 0xffffff);
+    for (int y=0; y<DIAMOND_ARROW_HEIGHT && my+y<image->height; ++y)
+        for (int x=0; diamond_arrow[y][x] && mx+x<image->width; ++x)
+            if (diamond_arrow[y][x]!=' ')
+                XPutPixel(image,mx+x,my+y,diamond_arrow[y][x]=='#' ? 0 : 0xffffff);
 }
 static void on_resume(int signal_number) {
     (void)signal_number;
@@ -1137,6 +1138,12 @@ static bool fit_browser_window(Display *display, Window root) {
     }
     XSync(display, False);
     fit_error = false;
+    if (candidate && diamond_client_geometry(display, candidate)) {
+        // Leave positioning and subsequent focus changes to the guest.
+        if (children) XFree(children);
+        fitting_window = false;
+        return true;
+    }
     if (candidate) {
         XSetWindowBorderWidth(display,candidate,0);
         XMoveResizeWindow(display, candidate, 0, 0, browser_width,
@@ -1519,6 +1526,7 @@ int main(int argc,char **argv) {
     XSetErrorHandler(report_x_error);
     XSetIOErrorHandler(report_x_io_error);
     Window root=DefaultRootWindow(display);
+    diamond_root_pointer(display);
     struct browser_wm wm={0};
     if (browser || xbox || compat || camera || neogeo || books) wm=start_browser_wm(display,root);
     int event_base, damage_error;

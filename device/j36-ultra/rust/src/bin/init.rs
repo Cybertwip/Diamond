@@ -3048,13 +3048,10 @@ fn request_power_transition(restart: bool, clean: bool, splash: Option<&Splash>)
 const RUNTIME_SWAP: &str = "/run/diamond-userdata/diamond/runtime.swap";
 
 #[cfg(target_os = "linux")]
-fn swap_header(size: u64) -> [u8; 4096] {
-    let mut header = [0; 4096];
-    header[1024..1028].copy_from_slice(&1u32.to_le_bytes());
-    header[1028..1032].copy_from_slice(&((size / 4096 - 1) as u32).to_le_bytes());
-    header[4086..].copy_from_slice(b"SWAPSPACE2");
-    header
-}
+#[path = "../../../../common/diamond-ui/zram.rs"]
+mod zram;
+#[cfg(target_os = "linux")]
+use zram::swap_header;
 
 #[cfg(target_os = "linux")]
 fn runtime_swap_active() -> io::Result<bool> {
@@ -3111,36 +3108,6 @@ fn start_runtime_swap() -> io::Result<()> {
     }
     eprintln!("Diamond: internal userdata swap online ({} MiB)", meta.len()/MIB);
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn setup_zram() -> io::Result<()> {
-    let sys = Path::new("/sys/block/zram0");
-    if !sys.exists() { return Ok(()); }
-    if fs::read_to_string("/proc/swaps")?.lines().any(|line| line.split_whitespace().next() == Some("/dev/zram0")) {
-        return Ok(());
-    }
-    let total = fs::read_to_string("/proc/meminfo")?.lines()
-        .find_map(|line| line.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok())
-        .ok_or_else(|| io::Error::other("Missing MemTotal"))? * 1024;
-    // Keep at most a quarter of physical RAM in compressed swap. The device
-    // is private and volatile; its header is compatible with Linux swap v1.
-    const PAGE: usize = 4096;
-    let size = (total / 2 / PAGE as u64) * PAGE as u64;
-    if size < 64 * 1024 * 1024 { return Ok(()); }
-    fs::write(sys.join("reset"), "1")?;
-    fs::write(sys.join("disksize"), size.to_string())?;
-    let result = (|| -> io::Result<()> {
-        fs::write(sys.join("mem_limit"), (total / 4).to_string())?;
-        let file = fs::OpenOptions::new().write(true).open("/dev/zram0")?;
-        file.write_all_at(&swap_header(size), 0)?;
-        let device = CString::new("/dev/zram0").unwrap();
-        if unsafe { swapon(device.as_ptr(), 0x8000 | 100) } != 0 { return Err(io::Error::last_os_error()); }
-        eprintln!("Diamond: compressed RAM swap online ({} MiB)", size / 1024 / 1024);
-        Ok(())
-    })();
-    if result.is_err() { let _ = fs::write(sys.join("reset"), "1"); }
-    result
 }
 
 fn main() {
@@ -3453,7 +3420,7 @@ fn main() {
         let mut peripherals = Some(thread::spawn(move || {
             let _ = fs::write("/usb-hardware-ready", "1");
             #[cfg(target_os = "linux")]
-            if let Err(error) = setup_zram() { eprintln!("Diamond: compressed swap unavailable: {error}"); }
+            if let Err(error) = zram::setup(false) { eprintln!("Diamond: compressed swap unavailable: {error}"); }
             // Let the Dashboard draw before loading optional peripherals.
             while !Path::new("/dashboard-ready").exists() {
                 if shutting_down() { return; }
