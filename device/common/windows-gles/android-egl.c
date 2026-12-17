@@ -5,6 +5,7 @@
 #include <GLES2/gl2.h>
 #include <dlfcn.h>
 #include <limits.h>
+#include <pthread.h>
 #include <hybris/common/binding.h>
 #include <hybris/common/hooks.h>
 #include <stdint.h>
@@ -31,7 +32,12 @@ static int load_gralloc(const char *name,const struct android_module **result) {
     return 0;
 }
 static void *module_hook(const char *symbol,const char *requester) {
-    (void)requester;
+    // The legacy linker forwards key creation and writes to glibc, but
+    // its Android read hook treats key zero as unallocated. Zero is valid
+    // for the first key that EGL allocates in a fresh process.
+    if (!strcmp(symbol,"pthread_getspecific") && requester &&
+        (!strcmp(requester,"libIMGegl.so") || !strncmp(requester,"libGLES",7)))
+        return (void *)pthread_getspecific;
     return !strcmp(symbol,"hw_get_module") ? (void *)load_gralloc : NULL;
 }
 __attribute__((constructor)) static void register_modules(void) {

@@ -268,6 +268,29 @@ static void prepare_render_node(uid_t uid) {
 // node. Use only the verified boot driver and the read-only runtime bridge.
 // Do not expose the framebuffer, card nodes or the rest of /system.
 static bool windows_gles;
+
+static int private_gpu_node(const char *name, dev_t device) {
+    char target[PATH_MAX];
+    snprintf(target,sizeof target,RUNTIME "/dev/%s",name);
+    if (mknod(target,S_IFCHR|0600,device) || chown(target,APP_UID,APP_UID)) return -1;
+    return chmod(target,0600);
+}
+
+// Device owners differ between devtmpfs, mdev and Android. Take the
+// identity of each optional allocator/sync device from the kernel. These
+// are the only misc devices used by the stock SGX gralloc implementation.
+static int sgx_misc_node(const char *name) {
+    char path[PATH_MAX];
+    snprintf(path,sizeof path,"/sys/class/misc/%s/dev",name);
+    FILE *file=fopen(path,"re");
+    if (!file) return errno==ENOENT ? 0 : -1;
+    unsigned ma,mi;
+    int fields=fscanf(file,"%u:%u",&ma,&mi);
+    fclose(file);
+    if (fields!=2 || ma!=10 || mi>255) return -1;
+    return private_gpu_node(name,makedev(ma,mi));
+}
+
 static void prepare_windows_gles(void) {
     char driver[16]={0};
     FILE *ready=fopen("/run/diamond-gpu-firmware-ready","re");
@@ -289,16 +312,11 @@ static void prepare_windows_gles(void) {
     if (bind_mount(bridge,RUNTIME "/volumes/gl",true) ||
         bind_mount("/run/diamond-gles/driver/lib",RUNTIME "/volumes/driver/system/lib",true) ||
         bind_mount("/run/diamond-gles/driver/vendor/lib",RUNTIME "/volumes/driver/system/vendor/lib",true)) return;
-    const char *nodes[]={"/dev/pvrsrvkm","/dev/ion"};
-    for (unsigned i=0;i<sizeof nodes/sizeof *nodes;i++) {
-        if (lstat(nodes[i],&st)) {
-            if (i && errno==ENOENT) continue;
-            return;
-        }
-        char target[PATH_MAX];
-        snprintf(target,sizeof target,RUNTIME "%s",nodes[i]);
-        if (!S_ISCHR(st.st_mode) || st.st_uid || mknod(target,S_IFCHR|0600,st.st_rdev) ||
-            chown(target,APP_UID,APP_UID) || chmod(target,0600)) return;
+    if (lstat("/dev/pvrsrvkm",&st) || !S_ISCHR(st.st_mode) || st.st_uid ||
+        private_gpu_node("pvrsrvkm",st.st_rdev) ||
+        sgx_misc_node("ion") || sgx_misc_node("nvhost-ctrl")) {
+        fprintf(stderr,"diamond-windows: gpu-device\n");
+        return;
     }
     windows_gles=true;
 }
@@ -323,7 +341,21 @@ static bool gl_probe(const char *arg,char *reply,size_t size) {
     if (pid<0) return false;
     int status;
     while (waitpid(pid,&status,0)<0) if (errno!=EINTR) return false;
-    if (n<0 || !WIFEXITED(status) || WEXITSTATUS(status)) return false;
+    if (n<0 || !WIFEXITED(status) || WEXITSTATUS(status)) {
+        if (!arg) {
+            const char *stage="gpu-probe-failed";
+            if (WIFEXITED(status)) switch (WEXITSTATUS(status)) {
+                case 1: stage="gpu-initialize"; break;
+                case 2: stage="gpu-config"; break;
+                case 3: stage="gpu-context"; break;
+                case 4: stage="gpu-renderer"; break;
+                case 5: stage="gpu-pixel"; break;
+                case 127: stage="gpu-loader"; break;
+            }
+            fprintf(stderr,"diamond-windows: %s\n",stage);
+        }
+        return false;
+    }
     reply[n]=0;
     return true;
 }
@@ -339,7 +371,6 @@ static void app_graphics(void) {
             fprintf(stderr,"diamond-windows: gpu-sgx\n");
             return;
         }
-        fprintf(stderr,"diamond-windows: gpu-probe-failed\n");
     }
     if (*render_node && gl_probe(render_node,which,sizeof which) &&
         !strncmp(which,"egl",3) && which[3]>='0' && which[3]<='9') {
