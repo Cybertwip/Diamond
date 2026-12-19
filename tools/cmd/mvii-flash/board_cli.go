@@ -163,8 +163,16 @@ Usage:
   flash alcatel-pixi7 diamond|apps|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash joinet-j13 diamond|apps|splash [--verify] [--package DIR] [--yes] [--dry-run]
   flash joinet-j13 verify|recovery [--package DIR]
+  flash vizio-m260va-mx gui|ports|check
+  flash vizio-m260va-mx upload|probe|listen|identify --port PORT
+  flash vizio-m260va-mx backup --port PORT --backup NEW.bin
+  flash vizio-m260va-mx verify --port PORT --image FILE.bin
+  flash vizio-m260va-mx flash --image FILE.bin (--dry-run | --port PORT --backup NEW.bin) [--yes]
   flash alcatel-pixi7 diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
-  flash list [j36-ultra|alcatel-pixi7]
+  flash list [j36-ultra|alcatel-pixi7|vizio-m260va-mx]
+
+M260VA upload replaces the Mega 2560 sketch. TV flash uses its VGA UART and
+checks an 8 MiB NOR image. See docs/vizio/m260va before connecting anything.
 
 Apps use build/package/arm/apps.img with apps.img.sha256 or the signed
 update/full/apps.ctw index (legacy update/apps.ctw also works). They can be
@@ -328,8 +336,14 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 }
 
 func runBoardFlash(args []string, in io.Reader, out, stderr io.Writer) error {
+	if len(args) == 2 && args[0] == "list" && (args[1] == "vizio-m260va-mx" || args[1] == "vizio-m260va") {
+		args = []string{"vizio-m260va-mx", "ports"}
+	}
+	if len(args) != 0 && (args[0] == "vizio-m260va-mx" || args[0] == "vizio-m260va") {
+		return runBoardPython("vizio-m260va-mx", args[1:], in, out, stderr)
+	}
 	if len(args) != 0 && args[0] == "joinet-j13" {
-		return runJoinet(args[1:], in, out, stderr)
+		return runBoardPython("joinet-j13", args[1:], in, out, stderr)
 	}
 	if len(args) > 0 && strings.HasPrefix(args[0], "_capture-") {
 		return runBoardCapture(args, in, out, stderr)
@@ -354,14 +368,14 @@ func runBoardFlash(args []string, in io.Reader, out, stderr io.Writer) error {
 	return executeBoardCommand(ctx, root, o, in, out, defaultBoardServices())
 }
 
-func runJoinet(args []string, in io.Reader, out, stderr io.Writer) error {
+func runBoardPython(board string, args []string, in io.Reader, out, stderr io.Writer) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	script := filepath.Join(filepath.Dir(exe), "support/device/joinet-j13/flash.py")
+	script := filepath.Join(filepath.Dir(exe), "support", "device", board, "flash.py")
 	if !regularBoardMarker(script) {
-		return errors.New("missing Joinet support files next to flash, use the project launcher or a complete platform package")
+		return fmt.Errorf("missing %s support files next to flash, run make tools or use a complete platform package", board)
 	}
 	python := os.Getenv("PYTHON")
 	if python == "" {

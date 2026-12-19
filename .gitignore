@@ -28,7 +28,10 @@ wget-log*
 /firmware/joinet-j13/
 
 # Keep TV service files and device-specific backups local.
-/firmware/vizio-m260va-mx/
+/firmware/vizio-m260va-mx/*
+!/firmware/vizio-m260va-mx/M260VA/
+/firmware/vizio-m260va-mx/M260VA/*
+!/firmware/vizio-m260va-mx/M260VA/M260VA.ino
 
 # Finder metadata.  It appears in any directory that has been opened, holds icon
 # positions and nothing else, and there is no way to stop it being written.

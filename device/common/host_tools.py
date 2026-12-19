@@ -21,7 +21,9 @@ if os.name != "nt":
     import kernel_source
 
 TARGETS = {"macos": "darwin", "windows": "windows", "linux": "linux"}
+VIZIO_SKETCH = Path("firmware/vizio-m260va-mx/M260VA/M260VA.ino")
 BOARD_SUPPORT = {
+    "vizio-m260va-mx": ("flash.py", "vga.py", "vga_gui.py", "stock.py", "lzhs.py", "tpv.py"),
     "joinet-j13": ("flash.py", "package.py", "recovery.py", "misc_volume.py",
                    "build-boot.py", "device.json", "kernel/stock.json"),
     "common": ("release_package.py",),
@@ -89,6 +91,9 @@ def build_board_support(repo, temporary, destination, *, required):
             target = support / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(repo / relative, target)
+    # Only the adapter sketch is portable. Never bundle TV backups.
+    (support / VIZIO_SKETCH).parent.mkdir(parents=True)
+    shutil.copyfile(repo / VIZIO_SKETCH, support / VIZIO_SKETCH)
     for source in support.rglob("*"):
         if source.is_file():
             target = destination / source.relative_to(temporary)

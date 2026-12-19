@@ -34,6 +34,10 @@ if [ "${1:-}" = joinet-j13 ]; then
 fi
 diamond_flash_binary="$diamond_flash_root/build/package/tools/flash"
 if [ ! -x "$diamond_flash_binary" ] ||
+   { case "${1:-} ${2:-}" in
+       vizio-m260va*|list\ vizio-m260va*) [ ! -s "$diamond_flash_root/build/package/tools/support/device/vizio-m260va-mx/flash.py" ] ;;
+       *) false ;;
+     esac; } ||
    { [ "${1:-}" = j36-ultra ] && [ "${2:-}" = apps ] &&
      [ ! -s "$diamond_flash_root/build/package/tools/support/device/j36-ultra/MVIIFlash.bin.sha256" ]; }; then
     printf '%s\n' 'Building the native flash tool...'

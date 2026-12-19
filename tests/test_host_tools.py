@@ -52,6 +52,10 @@ class NativeHostToolTests(unittest.TestCase):
         return subprocess.CompletedProcess(command, 0, "", "")
 
     def standalone(self, platform=None):
+        sketch = self.repo / helper.VIZIO_SKETCH
+        sketch.parent.mkdir(parents=True, exist_ok=True)
+        sketch.write_text("Mega sketch")
+        (sketch.parents[1] / "VIZIO_M260VA.bin").write_bytes(b"private")
         for folder, files in helper.BOARD_SUPPORT.items():
             for name in files:
                 path = self.repo / "device" / folder / name
@@ -68,8 +72,11 @@ class NativeHostToolTests(unittest.TestCase):
             with self.subTest(platform=platform):
                 root = self.standalone(platform)
                 for relative in ("alcatel-9006w/device.json", "alcatel-9006w/firehose/prog_firehose.mbn",
-                                 "joinet-j13/flash.py"):
+                                 "joinet-j13/flash.py", "vizio-m260va-mx/flash.py", "vizio-m260va-mx/vga.py",
+                                 "vizio-m260va-mx/vga_gui.py"):
                     self.assertEqual((root / relative).read_text(), Path(relative).name)
+                self.assertEqual((root.parent / helper.VIZIO_SKETCH).read_text(), "Mega sketch")
+                self.assertFalse((root.parent / "firmware/vizio-m260va-mx/VIZIO_M260VA.bin").exists())
                 loader = root / "j36-ultra/MVIIFlash.bin"
                 self.assertEqual(loader.read_bytes(), self.loader)
                 self.assertFalse(loader.with_suffix(".elf").exists())
