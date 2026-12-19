@@ -16,7 +16,9 @@ to publish that image without rebuilding any board.
 
 Multipass reuses `~/diamond-work/workspaces/<architecture>/<target>/` for each
 build. Builds for the same target and architecture wait for the same lock.
-Sources and exports stream through this directory and are cleared on exit.
+Each build uploads its own source archive with `multipass transfer`. The VM
+verifies its SHA-256 checksum before unpacking it and removes the archive
+after extraction. Extracted sources and exports are cleared on exit.
 Set `DIAMOND_KEEP_VM_RUN=1` to keep them for inspection until the next build
 in that directory. Board outputs, compiler caches and the shared apps bundle
 live separately. Android reuses one native build tree and clears incompatible

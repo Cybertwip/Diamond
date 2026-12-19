@@ -509,6 +509,7 @@ class CommonBuildTests(unittest.TestCase):
         args = self.args("j36-ultra", "--kernel-only")
         args.stage.mkdir(parents=True)
         calls = []
+        uploads = {}
         report = dict(self.report(args), board=args.target)
         export = self.root / "mock VM export"
         export.mkdir()
@@ -520,9 +521,17 @@ class CommonBuildTests(unittest.TestCase):
         def fake_process(command, **options):
             command = list(map(str, command))
             calls.append(command)
+            if command[1] == "transfer":
+                source = Path(command[2])
+                self.assertEqual(source.read_bytes(), b"source archive")
+                self.assertNotIn(command[3], uploads)
+                uploads[command[3]] = build.sha256(source)
             if "diamond-worker" in command:
                 self.assertIn("flock", command)
-                self.assertEqual(options["stdin"].read(), b"source archive")
+                self.assertEqual(options["stdin"], subprocess.DEVNULL)
+                index = command.index("diamond-worker")
+                upload, digest = command[index + 4:index + 6]
+                self.assertEqual(uploads[f"{args.vm}:{upload}"], digest)
                 with tarfile.open(fileobj=options["stdout"], mode="w:gz") as archive:
                     archive.add(export, arcname=".")
             return subprocess.CompletedProcess(command, 0)
@@ -550,10 +559,33 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual(paths[0], paths[1])
         self.assertTrue(all(call[2] == "diamond" for call in worker_calls))
         self.assertTrue(all("/home/ubuntu/diamond-work" in call for call in worker_calls))
-        self.assertFalse(any(call[1] == "transfer" for call in calls))
+        self.assertEqual(len(uploads), 2)
         for command in worker_calls:
             self.assertEqual(command[command.index("--no-fork") + 1], build.vm_workspace("j36-ultra", 32))
             self.assertIn("diamond-worker", command)
+
+    def test_mac_failed_upload_or_worker_cleans_only_its_own_archive(self):
+        args = self.args("alcatel-pixi7", "--board-only")
+        args.stage.mkdir(parents=True)
+        for failure in ("transfer", "diamond-worker"):
+            calls = []
+
+            def fake_process(command, **options):
+                calls.append(command)
+                if failure in command:
+                    raise subprocess.CalledProcessError(19, command)
+                return subprocess.CompletedProcess(command, 0)
+
+            with self.subTest(failure=failure), patch.object(build.multipass_host, "ensure_vm"), \
+                 patch.object(build, "source_archive", side_effect=lambda path, *args: path.write_bytes(b"test")), \
+                 patch.object(build.subprocess, "run", side_effect=fake_process):
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    build.mac_build(args, self.root / "unused")
+                self.assertEqual(error.exception.returncode, 19)
+                upload = next(call for call in calls if call[1] == "transfer")
+                self.assertEqual(calls[-1], ["multipass", "exec", args.vm, "--", "rm", "-f", "--",
+                                             upload[3].split(":", 1)[1]])
+                self.assertEqual(any("diamond-worker" in call for call in calls), failure == "diamond-worker")
 
     def test_alcatel_arm64_package_binds_both_images_and_rejects_mixed_architecture(self):
         args = self.args("alcatel-pixi7", "--architecture", "64")

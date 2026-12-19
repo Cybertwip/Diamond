@@ -35,6 +35,7 @@ class WorkerTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name).resolve()
+        self.upload = root / "input.tar.gz"
         self.work = root / "workspace"
         self.work.mkdir()
         self.cache = root / "shared-build-cache"
@@ -42,17 +43,21 @@ class WorkerTests(unittest.TestCase):
         self.untouched = self.cache / "keep"
         self.untouched.touch()
 
-    def transaction(self, script, *, keep=False, archive=None, target="apps"):
+    def transaction(self, script, *, keep=False, archive=None, target="apps", truncate=False):
         if archive is None:
             buf = io.BytesIO()
             with tarfile.open(fileobj=buf, mode="w:gz") as tar:
                 tar.add(self.untouched, arcname="Diamond/source")
                 tar.add(self.untouched, arcname="inputs/client")
             archive = buf.getvalue()
+        self.upload.write_bytes(archive)
+        digest = build.sha256(self.upload)
+        if truncate:
+            self.upload.write_bytes(archive[:-1])
         return subprocess.run(["flock", "-n", "--no-fork", self.work, "sh", "-c",
                                build.VM_WORKER_SCRIPT, "diamond-worker", self.work,
-                               str(int(keep)), target, "sh", "-ec", script],
-                              input=archive, capture_output=True, timeout=10)
+                               str(int(keep)), target, self.upload, digest, "sh", "-ec", script],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
 
     def test_reuse_clears_stale_output_and_keeps_binary_stream_clean(self):
         inode = self.work.stat().st_ino
@@ -67,7 +72,18 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(tar.extractfile("./image").read(), b"fresh\n")
             self.assertEqual(inode, self.work.stat().st_ino)
             self.assertEqual(list(self.work.iterdir()), [])
+            self.assertFalse(self.upload.exists())
             self.assertTrue(self.untouched.exists())
+
+    def test_truncated_upload_rejected_before_workspace_changes(self):
+        (self.work / "Diamond").mkdir()
+        kept = self.work / "Diamond/kept"
+        kept.touch()
+        result = self.transaction("echo unexpected", truncate=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(b"sha256sum", result.stderr)
+        self.assertTrue(kept.exists())
 
     def test_failed_extraction_worker_and_export_clear_the_slot(self):
         for script, archive in (("true", b"truncated"), ("mkdir export; exit 19", None), ("true", None)):
@@ -80,6 +96,7 @@ class WorkerTests(unittest.TestCase):
     def test_debug_retention_until_next_build_and_refresh_without_export(self):
         result = self.transaction("touch Diamond/kept; exit 15", keep=True)
         self.assertEqual(result.returncode, 15)
+        self.assertFalse(self.upload.exists())
         self.assertTrue((self.work / "Diamond/kept").exists())
         result = self.transaction("test ! -e Diamond/kept", target="kernel-refresh")
         self.assertEqual(result.returncode, 0, result.stderr)

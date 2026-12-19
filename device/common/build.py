@@ -854,10 +854,13 @@ set -eu
 workspace=$1
 keep=$2
 target=$3
-shift 3
+archive=$4
+digest=$5
+shift 5
 cd "$workspace"
 # Never clear a linked directory outside the managed workspace.
 test "$(pwd -P)" = "$workspace"
+printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --quiet - >&2
 clean() {
     rm -rf --one-file-system -- Diamond inputs export
 }
@@ -867,7 +870,8 @@ if [ "$keep" = 1 ]; then
 else
     trap clean EXIT
 fi
-tar -xzf -
+tar -xzf "$archive"
+rm -f -- "$archive"
 # Stdout is exclusively the binary result stream.
 "$@" </dev/null >&2
 if [ "$target" != kernel-refresh ]; then
@@ -900,7 +904,8 @@ def mac_build(args, destination, loader_id=None):
                  "-ldflags=-s -w", "-o", local / "neogeo", "."], cwd=REPO / "apps/neogeo",
                 env={**os.environ, "GOOS": "linux", "GOARCH": "arm64" if args.architecture == 64 else "arm",
                      "GOARM": "7", "CGO_ENABLED": "0"})
-        source_archive(local / "input.tar.gz", args, local)
+        source = local / "input.tar.gz"
+        source_archive(source, args, local)
         run(["multipass", "exec", args.vm, "--", "mkdir", "-p", remote])
         arm64 = args.target in ("alcatel-pixi7", "apps") and args.architecture == 64
         marker = VM_DEPENDENCIES_MARKER + ("-arm64" if arm64 else "")
@@ -917,10 +922,23 @@ def mac_build(args, destination, loader_id=None):
             run(["multipass", "exec", args.vm, "--", "touch", marker, *([VM_DEPENDENCIES_MARKER] if arm64 else [])])
         worker = vm_worker_command(args, remote, loader_id)
         keep = "1" if os.environ.get("DIAMOND_KEEP_VM_RUN") == "1" else "0"
-        with (local / "input.tar.gz").open("rb") as source, (local / "output.tar.gz").open("wb") as output:
-            run([*worker[:4], "flock", "--exclusive", "--no-fork", remote,
-                 "sh", "-c", VM_WORKER_SCRIPT, "diamond-worker", remote, keep, args.target, *worker[4:]],
-                stdin=source, stdout=output)
+        # Multipass exec can truncate large stdin streams. Upload before taking
+        # the lock, using a separate file for each caller waiting on this slot.
+        archive = f"{VM_ROOT}/input-{uuid.uuid4().hex}.tar.gz"
+        digest = sha256(source)
+        try:
+            run(["multipass", "transfer", source, f"{args.vm}:{archive}"])
+            with (local / "output.tar.gz").open("wb") as output:
+                run([*worker[:4], "flock", "--exclusive", "--no-fork", remote,
+                     "sh", "-c", VM_WORKER_SCRIPT, "diamond-worker", remote, keep, args.target,
+                     archive, digest, *worker[4:]], stdin=subprocess.DEVNULL, stdout=output)
+        except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+            # An interrupted upload or launch can leave a partial archive.
+            try:
+                run(["multipass", "exec", args.vm, "--", "rm", "-f", "--", archive], timeout=30)
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"Could not remove VM upload {archive}: {exc}", file=sys.stderr)
+            raise
         if args.target == "kernel-refresh":
             return
         imported = local / "package"
