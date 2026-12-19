@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="342" viewBox="0 0 1040 342" role="img" aria-labelledby="title description">
+  <title id="title">Isolated UART between the TV and Arduino Mega 2560</title>
+  <desc id="description">After identification, TV TX feeds Mega D19 through an isolated translator. Leave the D18 to TV RX path physically disconnected for listen. Keep isolated grounds separate.</desc>
+  <style>
+    text{font:20px Arial,sans-serif;fill:#163346;text-anchor:middle}
+    .heading{font-size:24px;font-weight:bold}
+    .pin{font-weight:bold;font-size:18px}
+    .note{font-size:18px;fill:#435f70}
+    .candidate{fill:#ffdc9d;stroke:#a35a05}
+    .reference{fill:#a4e6d8;stroke:#14675b}
+    .power{fill:#ffc7c8;stroke:#ac263d}
+  </style>
+  <rect width="1040" height="342" rx="18" fill="#f2f6f9"/>
+  <rect x="24" y="28" width="251" height="248" rx="14" fill="white" stroke="#a3b9c5"/>
+  <rect x="765" y="28" width="251" height="248" rx="14" fill="white" stroke="#a3b9c5"/>
+  <rect x="352" y="28" width="336" height="248" rx="14" fill="#e2ecf2" stroke="#a3b9c5"/>
+  <text class="heading" x="150" y="68">TV · VGA</text>
+  <text class="heading" x="890" y="68">Mega 2560</text>
+  <text class="heading" x="520" y="68">Isolated level adapter</text>
+  <text x="150" y="121">Confirmed TX</text>
+  <text x="890" y="121">D19 · RX1</text>
+  <text x="150" y="184">Confirmed RX</text>
+  <text x="890" y="184">D18 · TX1</text>
+  <text x="150" y="249">Signal ground</text>
+  <text x="890" y="249">Mega GND</text>
+  <g stroke-width="5" fill="none">
+    <path d="M275 114H752" stroke="#116b66"/>
+    <path d="M765 177H374M312 177H288" stroke="#ac5e07" stroke-dasharray="12 8"/>
+    <path d="M275 242H382M658 242H765" stroke="#516a7a"/>
+    <path d="M515 86V263M525 86V263" stroke="white"/>
+    <path d="M316 177l48 -24" stroke="#ac5e07"/>
+  </g>
+  <path d="M765 114l-20 -11v22Z" fill="#116b66"/>
+  <path d="M275 177l20 -11v22Z" fill="#ac5e07"/>
+  <circle cx="316" cy="177" r="6" fill="#ac5e07"/><circle cx="370" cy="177" r="6" fill="#ac5e07"/>
+  <text class="note" x="448" y="249">TV GND</text>
+  <text class="note" x="594" y="249">USB GND</text>
+  <text x="520" y="317" font-weight="bold">Listen first with the return path physically open. Keep isolated grounds separate.</text>
+</svg>

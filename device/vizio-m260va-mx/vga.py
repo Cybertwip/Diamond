@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """M260VA V2.19 X935 NOR service via the M260VA Mega adapter."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+import errno
 import hashlib
 import os
 import re
@@ -36,13 +37,23 @@ def serial_link(port):
         with serial.Serial(port, 115200, timeout=0.2, write_timeout=2) as channel:
             yield Link(lambda: channel.read(max(1, min(channel.in_waiting, 4096))), channel.write)
         return
+    import fcntl
     import select
     import termios
     import tty
-    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.EBUSY:
+            raise RuntimeError(f"{port} is busy. Close the other serial session before using Probe.") from exc
+        raise
+    exclusive = False
     try:
         if not os.isatty(fd):
             raise ValueError("Select a serial terminal")
+        if hasattr(termios, "TIOCEXCL") and hasattr(termios, "TIOCNXCL"):
+            fcntl.ioctl(fd, termios.TIOCEXCL)
+            exclusive = True
         saved = termios.tcgetattr(fd)
         try:
             tty.setraw(fd)
@@ -57,7 +68,7 @@ def serial_link(port):
                     return b""
                 data = os.read(fd, 4096)
                 if not data:
-                    raise OSError("Mega disconnected")
+                    raise OSError(errno.ENXIO, "Mega disconnected")
                 return data
 
             def write(data):
@@ -71,15 +82,44 @@ def serial_link(port):
                 termios.tcsetattr(fd, termios.TCSANOW, saved)
             except termios.error:
                 pass  # unplugged during the operation
+    except termios.error as exc:
+        raise RuntimeError(f"Could not configure the Mega on {port}. Check USB and rescan. {exc}") from exc
     finally:
+        if exclusive:
+            with suppress(OSError):  # A removed USB device has no lock to clear.
+                fcntl.ioctl(fd, termios.TIOCNXCL)
         os.close(fd)
+
+
+class NoHandshake(TimeoutError):
+    """USB accepted HELLO but returned no bytes while the Mega was starting."""
 
 
 class Link:
     def __init__(self, read, write):
         self.read, self.write = read, write
+        self.disconnected = False
+
+    def handshake(self, report):
+        # A resetting Mega may miss the first HELLO. Never retry a TV operation.
+        try:
+            self.request("HELLO", 4)
+        except NoHandshake:
+            report("No USB handshake yet. Retrying HELLO once on the same port.")
+            self.request("HELLO", 4)
 
     def request(self, text, timeout=20):
+        try:
+            return self._exchange(text, timeout)
+        except OSError as exc:
+            if exc.errno in (errno.ENXIO, errno.ENODEV, errno.EIO):
+                self.disconnected = True
+                op = text.split()[0]
+                raise ConnectionError(f"Mega USB connection lost during {op}. No command replayed. "
+                                      "Check USB with VGA disconnected and use Probe.") from exc
+            raise
+
+    def _exchange(self, text, timeout):
         data = (text + "\n").encode("ascii")
         if self.write(data) != len(data):
             raise OSError("Incomplete Mega request")
@@ -91,6 +131,11 @@ class Link:
             if len(reply) > 16384:
                 raise ValueError(f"Oversized response to {op}")
             if reply.endswith(b"\nERROR\n"):
+                if op == "LISTEN":
+                    raise ValueError("The Mega responded, but no matching MT5387 boot banner arrived on RX1 in 60 seconds.")
+                if op == "BOOT":
+                    raise ValueError("The Mega responded, but the MT5387 banner or DTV prompt was missing. "
+                                     "Confirm the receive path with Listen only first.")
                 raise ValueError(f"Mega stopped during {op}. Check wiring, boot banner and console echo.")
             if op == "HELLO":
                 if reply.endswith(b"\n"):
@@ -99,7 +144,10 @@ class Link:
                     return b""
             elif reply.endswith(b"\nOK\n"):
                 return bytes(reply[:-4])
-        raise TimeoutError(f"No complete {op} response. Check the Mega, TV boot and VGA wiring.")
+        if op == "HELLO":
+            error = TimeoutError if reply else NoHandshake
+            raise error("No complete HELLO from the Mega over USB. Disconnect VGA, close serial monitors and use Probe.")
+        raise TimeoutError(f"No complete USB reply from the Mega during {op}. The TV result is unknown.")
 
     def console(self, text):
         reply = self.request(text)

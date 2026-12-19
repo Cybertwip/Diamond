@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="387" viewBox="0 0 1040 387" role="img" aria-labelledby="title description">
+  <title id="title">Pixi 7 USB cable, electrical schematic</title>
+  <desc id="description">All four USB wires run continuously. A normally open momentary pushbutton connects D+ to ground only. Never short VBUS. Micro-B pin 4 is unused.</desc>
+  <style>
+    text{font:20px Arial,sans-serif;fill:#163346;text-anchor:middle}
+    .heading{font-size:24px;font-weight:bold}
+    .pin{font-weight:bold;font-size:18px}
+    .note{font-size:18px;fill:#435f70}
+    .candidate{fill:#ffdc9d;stroke:#a35a05}
+    .reference{fill:#a4e6d8;stroke:#14675b}
+    .power{fill:#ffc7c8;stroke:#ac263d}
+  </style>
+  <rect width="1040" height="387" rx="18" fill="#f2f6f9"/>
+  <text x="158" y="42" class="heading">USB-A · host</text>
+  <text x="880" y="42" class="heading">Micro-B · tablet</text>
+  <rect x="36" y="60" width="240" height="261" rx="14" fill="white" stroke="#a3b9c5"/>
+  <rect x="764" y="60" width="240" height="261" rx="14" fill="white" stroke="#a3b9c5"/>
+  <g stroke-width="5" fill="none">
+    <path d="M276 95H764" stroke="#af3550"/>
+    <path d="M276 143H764" stroke="#4b76a6"/>
+    <path d="M276 191H764M428 191V216" stroke="#107870"/>
+    <path d="M276 288H764M428 288V263L402 219" stroke="#29485b"/>
+  </g>
+  <g fill="#107870"><circle cx="428" cy="191" r="7"/><circle cx="428" cy="216" r="6"/></g>
+  <g fill="#29485b"><circle cx="428" cy="288" r="7"/><circle cx="428" cy="263" r="6"/></g>
+  <text x="156" y="102">1 · VBUS (+5 V)</text><text x="884" y="102">1 · VBUS (+5 V)</text>
+  <text x="156" y="150">2 · D−</text><text x="884" y="150">2 · D−</text>
+  <text x="156" y="198">3 · D+</text><text x="884" y="198">3 · D+</text>
+  <text x="884" y="246" class="note">4 · ID · open</text>
+  <text x="156" y="295">4 · GND</text><text x="884" y="295">5 · GND</text>
+  <text x="587" y="234">Normally open</text><text x="587" y="259">momentary switch</text>
+  <text x="520" y="362">Electrical connections only · Verify pins with both ends unplugged. Keep VBUS clear.</text>
+</svg>

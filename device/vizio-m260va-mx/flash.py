@@ -144,12 +144,13 @@ def execute(action, port, image, backup, dry_run, report, confirm):
                 "Only continue with verified level translation, steady power and an independent recovery method.")
     with vga.serial_link(port) as link:
         time.sleep(2.5)  # Mega auto-reset and bootloader
-        link.request("HELLO", 4)
-        report(f"Verified M260VA adapter on {port}")
+        link.handshake(report)
+        report(f"Verified M260VA adapter on {port} over USB.")
         if action in ("upload", "probe"):
             return
         try:
-            report("Apply TV power now. Waiting up to 60 seconds for the MT5387 boot banner.")
+            mode = "Listen only (RX1)" if action == "listen" else "TV console (RX1 and TX1)"
+            report(f"{mode} · Power the TV only with verified isolated wiring. Waiting 60 s for the MT5387 boot banner.")
             if action == "listen":
                 link.request("LISTEN", 65)
                 report("Received MT5387 Boot Loader v0.1. TV transmit path confirmed.")
@@ -169,10 +170,11 @@ def execute(action, port, image, backup, dry_run, report, confirm):
                 vga.program(link, current, vga.target_bytes(current, target), report)
         finally:
             # Release TX on the Mega. Never send a reboot or an automatic retry.
-            try:
-                link.request("HELLO", 2)
-            except (OSError, ValueError):
-                pass
+            if not link.disconnected:
+                try:
+                    link.request("HELLO", 2)
+                except (OSError, ValueError):
+                    pass
 
 
 def prompt(message):

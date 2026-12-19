@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="343" viewBox="0 0 1040 343" role="img" aria-labelledby="title description">
+  <title id="title">VGA DE-15 mating faces, wide side up</title>
+  <desc id="description">The socket top row runs from 5 to 1. The plug is mirrored. Pins 12 and 15 are DDC. UART on 4 and 11 is unconfirmed. Leave 9 open. Check the TV signal reference on 5 or 10.</desc>
+  <style>
+    text{font:20px Arial,sans-serif;fill:#163346;text-anchor:middle}
+    .heading{font-size:24px;font-weight:bold}
+    .pin{font-weight:bold;font-size:18px}
+    .note{font-size:18px;fill:#435f70}
+    .candidate{fill:#ffdc9d;stroke:#a35a05}
+    .ddc{fill:#cee3ff;stroke:#235892}
+    .reference{fill:#a4e6d8;stroke:#14675b}
+    .power{fill:#ffc7c8;stroke:#ac263d}
+  </style>
+  <rect width="1040" height="343" rx="18" fill="#f2f6f9"/>
+  <g transform="translate(267 0)">
+    <text class="heading" y="39">TV socket · front view</text>
+    <rect x="-232" y="62" width="464" height="176" rx="26" fill="#d5e0e7" stroke="#829aab" stroke-width="2"/>
+    <g fill="#f7fafc" stroke="#728b9b" stroke-width="3">
+      <circle cx="-202" cy="150" r="14"/><circle cx="202" cy="150" r="14"/>
+      <path d="M-150 73H150Q175 73 170 98L151 205Q147 227 126 227H-126Q-147 227-151 205L-170 98Q-175 73-150 73Z" fill="#29485b"/>
+    </g>
+    <circle cx="97" cy="101" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="97" y="107">1</text>
+    <circle cx="42" cy="101" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="42" y="107">2</text>
+    <circle cx="-13" cy="101" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="-13" y="107">3</text>
+    <circle cx="-68" cy="101" r="20" fill="#fff" stroke="#738b9a" stroke-width="2" class="candidate"/><text class="pin" x="-68" y="107">4</text>
+    <circle cx="-123" cy="101" r="20" class="reference" stroke-width="2"/><text class="pin" x="-123" y="107">5</text>
+    <circle cx="123" cy="150" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="123" y="156">6</text>
+    <circle cx="68" cy="150" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="68" y="156">7</text>
+    <circle cx="13" cy="150" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="13" y="156">8</text>
+    <circle cx="-42" cy="150" r="20" fill="#fff" stroke="#738b9a" stroke-width="2" class="power"/><text class="pin" x="-42" y="156">9</text>
+    <circle cx="-97" cy="150" r="20" fill="#fff" stroke="#738b9a" stroke-width="2" class="reference"/><text class="pin" x="-97" y="156">10</text>
+    <circle cx="97" cy="199" r="20" fill="#fff" stroke="#738b9a" stroke-width="2" class="candidate"/><text class="pin" x="97" y="205">11</text>
+    <circle cx="42" cy="199" r="20" class="ddc" stroke-width="2"/><text class="pin" x="42" y="205">12</text>
+    <circle cx="-13" cy="199" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="-13" y="205">13</text>
+    <circle cx="-68" cy="199" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="-68" y="205">14</text>
+    <circle cx="-123" cy="199" r="20" class="ddc" stroke-width="2"/><text class="pin" x="-123" y="205">15</text>
+  </g>
+  <g transform="translate(773 0)">
+    <text class="heading" y="39">Male plug · pin face</text>
+    <rect x="-232" y="62" width="464" height="176" rx="26" fill="#d5e0e7" stroke="#829aab" stroke-width="2"/>
+    <g fill="#f7fafc" stroke="#728b9b" stroke-width="3">
+      <circle cx="-202" cy="150" r="14"/><circle cx="202" cy="150" r="14"/>
+      <path d="M-150 73H150Q175 73 170 98L151 205Q147 227 126 227H-126Q-147 227-151 205L-170 98Q-175 73-150 73Z" fill="#e4ebef"/>
+    </g>
+    <circle cx="-97" cy="101" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="-97" y="107">1</text>
+    <circle cx="-42" cy="101" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="-42" y="107">2</text>
+    <circle cx="13" cy="101" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="13" y="107">3</text>
+    <circle cx="68" cy="101" r="20" fill="#fff" stroke="#738b9a" stroke-width="2" class="candidate"/><text class="pin" x="68" y="107">4</text>
+    <circle cx="123" cy="101" r="20" class="reference" stroke-width="2"/><text class="pin" x="123" y="107">5</text>
+    <circle cx="-123" cy="150" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="-123" y="156">6</text>
+    <circle cx="-68" cy="150" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="-68" y="156">7</text>
+    <circle cx="-13" cy="150" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="-13" y="156">8</text>
+    <circle cx="42" cy="150" r="20" fill="#fff" stroke="#738b9a" stroke-width="2" class="power"/><text class="pin" x="42" y="156">9</text>
+    <circle cx="97" cy="150" r="20" fill="#fff" stroke="#738b9a" stroke-width="2" class="reference"/><text class="pin" x="97" y="156">10</text>
+    <circle cx="-97" cy="199" r="20" fill="#fff" stroke="#738b9a" stroke-width="2" class="candidate"/><text class="pin" x="-97" y="205">11</text>
+    <circle cx="-42" cy="199" r="20" class="ddc" stroke-width="2"/><text class="pin" x="-42" y="205">12</text>
+    <circle cx="13" cy="199" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="13" y="205">13</text>
+    <circle cx="68" cy="199" r="20" fill="#fff" stroke="#738b9a" stroke-width="2"/><text class="pin" x="68" y="205">14</text>
+    <circle cx="123" cy="199" r="20" class="ddc" stroke-width="2"/><text class="pin" x="123" y="205">15</text>
+  </g>
+  <rect x="20" y="258" width="282" height="44" rx="8" class="candidate"/>
+  <text x="161" y="287">4 / 11 · UART unconfirmed</text>
+  <rect x="314" y="258" width="228" height="44" rx="8" class="ddc"/>
+  <text x="428" y="287">12 / 15 · DDC bus</text>
+  <rect x="554" y="258" width="242" height="44" rx="8" class="reference"/>
+  <text x="675" y="287">5 / 10 · verify ground</text>
+  <rect x="808" y="258" width="212" height="44" rx="8" class="power"/>
+  <text x="914" y="287">9 · +5 V · leave open</text>
+  <text x="520" y="330" class="note">Wide edge up. Leave both signal pairs disconnected until UART routing and voltage are verified.</text>
+</svg>

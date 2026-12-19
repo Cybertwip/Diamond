@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -38,6 +39,8 @@ class NativeHostToolTests(unittest.TestCase):
 
     def process(self, command, **options):
         self.calls.append((command, options))
+        if command[0] == "clang":
+            Path(command[command.index("-o") + 1]).write_bytes(b"Finder launcher")
         if command[1:3] == ["env", "-json"]:
             return subprocess.CompletedProcess(command, 0, json.dumps({"GOHOSTOS": self.host, "GOHOSTARCH": "amd64"}), "")
         if command[1] == "build":
@@ -83,6 +86,9 @@ class NativeHostToolTests(unittest.TestCase):
                 self.assertFalse((root.parent / "firmware/vizio-m260va-mx/VIZIO_M260VA.bin").exists())
                 if platform == "macos":
                     bundle = root.parents[1] / "Diamond Flash.app/Contents"
+                    info = plistlib.loads((bundle / "Info.plist").read_bytes())
+                    self.assertEqual((bundle / "MacOS" / info["CFBundleExecutable"]).read_bytes(), b"Finder launcher")
+                    self.assertEqual(info["DiamondPython"], sys.executable)
                     self.assertEqual((bundle / "MacOS/flash").read_bytes(), b"native executable fixture")
                     self.assertTrue((bundle / "Resources/support" / helper.VIZIO_SKETCH).is_file())
                     self.assertTrue((bundle / "Resources/support/device/common/flash_panel.py").is_file())

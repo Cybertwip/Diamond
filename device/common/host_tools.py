@@ -121,6 +121,9 @@ def build_macos_app(repo, temporary, destination):
     executable = contents / "MacOS/flash"
     executable.parent.mkdir(parents=True)
     shutil.copy(temporary / "flash", executable)
+    launcher = executable.with_name("DiamondFlash")
+    subprocess.run(["clang", "-fobjc-arc", "-framework", "AppKit", repo / "device/common/flash_macos.m",
+                    "-o", launcher], check=True)
     shutil.copytree(temporary / "support", resources / "support")
     shutil.copyfile(repo / "device/common/flash-icon.icns", resources / "Diamond.icns")
     # Finder does not source the user's shell profile.
@@ -128,7 +131,8 @@ def build_macos_app(repo, temporary, destination):
                             "/Library/Frameworks/Python.framework/Versions/Current/bin", "/usr/bin", "/bin", "/usr/sbin"])
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleName": "Diamond Flash", "CFBundleDisplayName": "Diamond Flash",
-        "CFBundleExecutable": "flash", "CFBundleIdentifier": identifier, "CFBundleIconFile": "Diamond.icns",
+        "CFBundleExecutable": launcher.name, "CFBundleIdentifier": identifier, "CFBundleIconFile": "Diamond.icns",
+        "DiamondPython": sys.executable,
         "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1",
         "NSHighResolutionCapable": True, "LSEnvironment": {"PATH": path},
     }))
@@ -146,6 +150,7 @@ def build_macos_app(repo, temporary, destination):
         subprocess.run(["install_name_tool", "-change", lib, "@executable_path/../Frameworks/" + lib.name,
                         executable], check=True)
         subprocess.run(["codesign", "--force", "--sign", "-", framework], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", executable], check=True)
     subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
     subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
     old = temporary / "previous.app"
