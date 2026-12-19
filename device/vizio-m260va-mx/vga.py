@@ -3,7 +3,6 @@
 from contextlib import contextmanager
 import hashlib
 import os
-from pathlib import Path
 import re
 import stat
 import struct
@@ -17,6 +16,8 @@ PAGE = 4096
 CODE_SHA256 = "31f09a344132f9954b86c473ae2c7838deb9293e9e09d93ad117f9e1ec58b469"
 PROJECT = "5387DTD_TPVLST_P_atdna"
 BANNER = b"VZ1 MEGA2560"
+DIAMOND_IMAGE = (stock.PACKAGE_DIR / stock.VGA_NAME).as_posix()
+STOCK_IMAGE = "firmware/vizio-m260va-mx/VIZIO_M260VA.bin"
 ROW = re.compile(rb"0x([0-9a-fA-F]{8}) \| " + b" ".join([rb"([0-9A-Fa-f]{8})"] * 4))
 MAP_ROW = re.compile(rb"([0-9]+): 0x([0-9a-fA-F]{8}) - 0x([0-9a-fA-F]{8})")
 
@@ -163,16 +164,75 @@ def check_map(reply):
         raise ValueError("Expected 128 contiguous 64 KiB NOR erase blocks on an 8 MiB TV")
 
 
-def image_bytes(path):
-    if not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_size != stock.NOR_SIZE:
-        raise ValueError("Select a regular 8 MiB M260VA NOR backup")
-    data = path.read_bytes()
-    report, component = stock.parse_backup(data)
-    if report["project"] != PROJECT or report["loader"]["decoded_sha256"] != stock.VA_LOADER_SHA256:
-        raise ValueError("Incompatible Vizio VA project or X935 loader")
-    if data[stock.FIRM+len(component):stock.RESOURCES].strip(b"\xff"):
+def default_image(roots):
+    for name in (DIAMOND_IMAGE, STOCK_IMAGE):
+        for root in roots:
+            path = root / name
+            if path.is_file() and not path.is_symlink():
+                return path
+    return None
+
+
+def diamond_program(component):
+    program = stock.decode_p935(component)
+    if not program.startswith(stock.WARM_ID, 4):
+        raise ValueError("Expected the fitted Diamond MT5387 warm entry")
+    at = program.find(b"DMLX0001vizio-m260va-mx\0")
+    if at < 0 or at + 128 > len(program):
+        raise ValueError("Missing embedded M260VA Linux diagnostic")
+    version, size = struct.unpack_from("<II", program, at + 24)
+    payload = program[at+128:at+128+size]
+    if (not version or not size or len(payload) != size
+            or hashlib.sha256(payload).digest() != program[at+32:at+64]):
+        raise ValueError("Invalid embedded M260VA diagnostic")
+
+
+def nor_component(data):
+    loader = stock.decode_loader(data)
+    if digest(loader) != stock.VA_LOADER_SHA256:
+        raise ValueError("Incompatible Vizio VA X935 loader")
+    size, = struct.unpack_from("<I", data, stock.FIRM+4)
+    end = stock.FIRM + stock.HEADER_BYTES + size
+    if end > stock.RESOURCES or data[end:stock.RESOURCES].strip(b"\xff"):
         raise ValueError("Unexpected data following the P935 component")
+    if not data.startswith(b"PQHD", stock.PICTURE):
+        raise ValueError("Missing picture settings header")
+    return data[stock.FIRM:end]
+
+
+def image_bytes(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or not stock.HEADER_BYTES <= info.st_size <= stock.NOR_SIZE:
+        raise ValueError("Select a fitted Diamond P935 image or an 8 MiB M260VA NOR backup")
+    data = path.read_bytes()
+    if data.startswith(b"P935"):
+        diamond_program(data)
+        return data
+    if len(data) != stock.NOR_SIZE:
+        raise ValueError("Expected a fitted Diamond P935 image or an 8 MiB NOR backup. QEMU binaries are unsupported.")
+    component = nor_component(data)
+    program = stock.decode_p935(component)
+    if program.startswith(stock.WARM_ID, 4):
+        diamond_program(component)
+    else:
+        stock.stock_identity(program)
+        if stock.identify_project(stock.decode_loader(data), program) != PROJECT:
+            raise ValueError("Incompatible Vizio VA project")
     return data
+
+
+def target_bytes(current, image):
+    if len(image) == stock.NOR_SIZE:
+        return image
+    # A fitted component inherits the TV's own loader, resources and settings.
+    # Only the length and checksum can differ in the P935 header.
+    original = nor_component(current)
+    stock.decode_p935(original)
+    for start, end in ((0, 4), (8, 24), (28, stock.HEADER_BYTES)):
+        if original[start:end] != image[start:end]:
+            raise ValueError("The TV's P935 header differs from the fitted image")
+    return (current[:stock.FIRM] + image.ljust(stock.RESOURCES-stock.FIRM, b"\xff")
+            + current[stock.RESOURCES:])
 
 
 def changed_blocks(before, target):

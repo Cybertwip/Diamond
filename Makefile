@@ -38,7 +38,7 @@ test-samsung: samsung
 
 .PHONY: vizio-m260va vizio-m260va-mx test-vizio vizio-usb-photos vizio-inspect vizio-stock vizio-records
 .PHONY: vizio-emulator vizio-ram-update test-vizio-package vizio-fit vizio-pkg vizio-pkg-unsigned test-vizio-epk
-# The board folder contains only the requested package. CTWs require Diamond.
+# Publish the RAM diagnostic and, with a compatible stock input, the VGA firmware.
 vizio-m260va: vizio-m260va-mx
 vizio-m260va-mx: vizio-emulator vizio-ram-update
 ifneq ($(wildcard firmware/vizio-m260va-mx/VIZIO_M260VA.bin),)

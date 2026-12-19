@@ -8,6 +8,9 @@ Choose the exact board. Back up your data, charge to at least 50% and use a USB 
 | J36 Ultra | `make j36-ultra -j16` | [MediaTek BROM](#pixi-7-and-j36-ultra) |
 | Joinet J13 | `make joinet-j13 -j16` with [bundled inputs](../device/joinet-j13/KERNEL_PORT.md#build) | [Stock recovery](#joinet-j13) · experimental |
 
+For Vizio M260VA / M260VA-MX NOR service, run `make tools` and follow
+the [Mega 2560 and VGA guide](vizio/m260va/README.md) before connecting the TV.
+
 Build firmware on Linux or on macOS with Multipass. Alternatively, download matching [nightly artifacts](nightly-firmware.md) for your board and architecture.
 
 Board targets publish firmware to `build/package/arm/<board>/` without building,
@@ -37,7 +40,22 @@ Use a current apps-enabled boot image on the device.
 
 ## Host tools
 
-Run `make tools` for the project launcher `./flash`. For standalone packages, choose a platform.
+Run `make tools`, then open `build/package/tools/Diamond Flash.app` in Finder
+on macOS or run `./flash gui` on any supported host. The app uses Python 3.10+
+and PySide6 (`python3 -m pip install PySide6`). Use the board selector,
+or open a specific board directly with a command such as `./flash joinet-j13 gui`.
+Use `./flash --help` for terminal commands.
+
+For Pixi 7, J36 Ultra and Joinet J13, choose a component and click **Check offline**
+to validate local files. Leave the paths empty for the local build. Use **Flash**
+and review the destination, warnings and SHA-256 before confirming. Verification
+is selected by default in the window. **Cancel wait** is available while the
+tool is waiting for a download device. Keep power and USB connected during writes.
+J13 also offers recovery inspection and backup. Vizio has a separate set of
+Mega upload, VGA and NOR controls in the same window. **Show log** expands
+the live output. The CLI works without PySide6.
+
+For standalone packages, choose a platform.
 
 ```sh
 make tools PLATFORM=macos
@@ -110,7 +128,9 @@ Add `--verify` to check the installed image after the retry.
 
 Some Pixi 7 tablets only enter Qualcomm **9008** with a switched cable. Use a purpose-built EDL cable or the switch shown here.
 
-![Pixi 7 Micro-B to USB-A data cable with a normally open push button between D+ and ground](images/pixi7-edl-cable.jpeg)
+![Pixi 7 USB wiring with a normally open push button between D+ and ground](images/pixi7-edl-wiring.svg)
+
+See the [cable photo](images/pixi7-edl-cable.jpeg) for the physical layout.
 
 1. Power off the Pixi 7. Hold the cable button while connecting USB.
 2. Release the button so USB data can flow. Keep the cable connected.

@@ -15,6 +15,8 @@ import lzhs
 import tpv
 
 ROOT = Path(__file__).resolve().parents[2]
+PACKAGE_DIR = Path("build/package/armv5te/vizio-m260va-mx")
+VGA_NAME = "diamond-vga.p935"
 DEFAULT_INPUT = ROOT / "firmware/vizio-m260va-mx/VIZIO_M260VA.bin"
 REFERENCE = DEFAULT_INPUT.parent / "reference/upgrade_loader.pkg"
 REPORT = ROOT / "build/reports/armv5te/vizio-m260va-mx/stock"

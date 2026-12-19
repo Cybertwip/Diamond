@@ -1,161 +1,139 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Desktop front end to the same operations as flash vizio-m260va-mx."""
+"""Mega adapter, TV service and firmware controls."""
 from pathlib import Path
-from queue import Empty, Queue
-from threading import Thread
-import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
-from tkinter.scrolledtext import ScrolledText
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QVBoxLayout, QWidget
+
+import flash
+from flash_panel import FileLabel, Selector, button, card, divider, label, row
 
 
-def show(execute, ports):
-    root = tk.Tk()
-    root.title("Diamond  ·  Vizio M260VA")
-    root.minsize(740, 550)
-    frame = ttk.Frame(root, padding=20)
-    frame.pack(fill="both", expand=True)
-    frame.columnconfigure(0, weight=1)
-    frame.rowconfigure(6, weight=1)
-    ttk.Label(frame, text="M260VA / M260VA-MX", font=("TkDefaultFont", 20, "bold")).grid(sticky="w")
-    ttk.Label(frame, text="Experimental VGA service  ·  Confirm the UART pins and level translation before connecting.",
-              wraplength=680).grid(sticky="w", pady=(4, 12))
-    controls = []
-    events = Queue()
-    busy = False
-    port = tk.StringVar()
-    image = tk.StringVar()
-    status = tk.StringVar(value="Select the Mega USB port to begin.")
+class VizioPanel(QWidget):
+    def __init__(self, window):
+        super().__init__()
+        self.setObjectName("panel")
+        self.window = window
+        self.image = flash.default_image()
+        self.ports = None
+        self.needs_port = []
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
 
-    def section(title, row):
-        box = ttk.LabelFrame(frame, text=title, padding=10)
-        box.grid(row=row, column=0, sticky="ew", pady=4)
-        return box
+        def action(title, name, style=""):
+            widget = button(title, lambda: self.start(name), style)
+            if name not in ("check", "dry"):
+                self.needs_port.append(widget)
+            return widget
 
-    def button(parent, text, action, col, row=0):
-        widget = ttk.Button(parent, text=text, command=lambda: start(action))
-        widget.grid(row=row, column=col, padx=3, sticky="ew")
-        controls.append(widget)
+        connection = card(layout, True)
+        connection.addWidget(label("Arduino Mega 2560", "title"))
+        self.port = Selector()
+        self.port.setMinimumContentsLength(18)
+        self.port.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.port.currentIndexChanged.connect(self.selected)
+        connection.addWidget(self.port, 1)
+        connection.addWidget(button("Rescan", lambda: self.scan(force=True)))
+        connection.addWidget(action("Probe", "probe", "mint"))
 
-    adapter = section("1   Arduino Mega 2560  ·  Disconnect VGA for upload", 2)
-    adapter.columnconfigure(0, weight=1)
-    chooser = ttk.Combobox(adapter, textvariable=port, state="readonly", width=25)
-    chooser.grid(sticky="ew")
-    controls.append(chooser)
-    for i, (label, op) in enumerate([("Rescan", "ports"), ("Check build", "check"),
-                                     ("Upload sketch…", "upload"), ("Probe", "probe")], 1):
-        button(adapter, label, op, i)
-    tv = section("2   TV connection  ·  Listen with D18 disconnected first", 3)
-    for i, (label, op) in enumerate([("Listen only", "listen"), ("Identify NOR", "identify"),
-                                     ("Save backup…", "backup")]):
-        button(tv, label, op, i)
-        tv.columnconfigure(i, weight=1)
-    firmware = section("3   TV firmware  ·  Use a matching 8 MiB NOR backup", 4)
-    firmware.columnconfigure(0, weight=1)
-    path = ttk.Entry(firmware, textvariable=image, state="readonly")
-    path.grid(row=0, column=0, columnspan=3, sticky="ew", padx=3, pady=(0, 8))
+        columns = QHBoxLayout()
+        columns.setSpacing(14)
+        layout.addLayout(columns)
+        left, right = card(columns), card(columns)
+        left.addWidget(label("01    ARDUINO ADAPTER", "eyebrow"))
+        left.addWidget(label("M260VA.ino", "title"))
+        left.addWidget(label("Disconnect VGA and any Magnos equipment before uploading the sketch.", wrap=True))
+        row(left, action("Check build", "check"), action("Upload sketch…", "upload", "blue"))
+        divider(left)
+        row(left, label("02    TV CONNECTION", "eyebrow"), None, label("115200  ·  8N1"))
+        left.addWidget(label("Listen with D18 and the output to the TV disconnected. Confirm TV RX before driving it.", wrap=True))
+        row(left, action("Listen only", "listen", "blue"), action("Identify NOR", "identify"))
+        right.addWidget(label("03    TV FIRMWARE", "eyebrow"))
+        self.name = FileLabel()
+        self.detail = label("")
+        right.addWidget(self.name)
+        right.addWidget(self.detail)
+        self.show_image()
+        row(right, button("Choose image…", self.choose, "blue"), action("Check image", "dry"))
+        divider(right)
+        right.addWidget(label("NOR SERVICE   /   8 MiB", "eyebrow"))
+        row(right, action("Save backup…", "backup"), action("Verify TV", "verify"))
+        right.addWidget(action("Back up and flash TV…", "flash", "peach"))
+        window.warning.setText("Experimental VGA service  ·  Confirm the UART pins and isolation. Use stable power and independent recovery.")
+        self.scan()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.scan)
+        self.timer.start(1200)
 
-    def choose():
-        filename = filedialog.askopenfilename(title="Select NOR image", filetypes=[("NOR image", "*.bin"), ("All", "*")])
-        if filename:
-            image.set(filename)
-            path.xview_moveto(1)
-
-    browse = ttk.Button(firmware, text="Browse…", command=choose)
-    browse.grid(row=0, column=3, pady=(0, 8))
-    controls.append(browse)
-    button(firmware, "Check image", "dry", 1, 1)
-    button(firmware, "Verify TV", "verify", 2, 1)
-    button(firmware, "Back up and flash TV…", "flash", 3, 1)
-    ttk.Label(frame, textvariable=status, wraplength=680).grid(row=5, column=0, sticky="w", pady=8)
-    log = ScrolledText(frame, width=80, height=9, wrap="word", state="disabled")
-    log.grid(row=6, column=0, sticky="nsew")
-
-    def append(line):
-        log.configure(state="normal")
-        log.insert("end", line + "\n")
-        log.see("end")
-        log.configure(state="disabled")
-
-    def report(line):
-        if line:
-            events.put(("log", line))
-
-    def confirm(message):
-        answer = Queue()
-        events.put(("ask", (message, answer)))
-        if not answer.get():
-            raise ValueError("Cancelled before writing.")
-
-    def start(action):
-        nonlocal busy
-        if busy:
+    def scan(self, force=False):
+        if self.window.busy:
             return
-        selected = port.get()
-        if action not in ("ports", "check", "dry") and not selected:
-            messagebox.showinfo("USB port", "Select the Mega USB port first.")
+        try:
+            names = flash.serial_ports()
+        except (OSError, RuntimeError) as exc:
+            self.window.status.setText(str(exc))
+            names = []
+        if self.ports == names and not force:
             return
-        if action in ("dry", "flash", "verify") and not image.get():
-            choose()
-            if not image.get():
-                return
-        source = Path(image.get())
+        previous = self.port.currentData()
+        self.ports = names
+        self.port.blockSignals(True)
+        self.port.clear()
+        if len(names) != 1:
+            self.port.addItem("Choose a serial port" if names else "No USB serial port")
+        for name in names:
+            self.port.addItem(name, name)
+        if previous in names:
+            self.port.setCurrentIndex(self.port.findData(previous))
+        self.port.blockSignals(False)
+        self.selected()
+        if not names:
+            self.window.status.setText("Waiting for USB. Check the data cable and connect the Mega directly. Scanning automatically.")
+        else:
+            self.window.status.setText("Probe checks the installed sketch. Use Upload sketch for a new adapter.")
+
+    def selected(self):
+        selected = self.port.currentData()
+        for widget in self.needs_port:
+            widget.setEnabled(bool(selected))
+        if selected:
+            self.window.state("PORT DETECTED", "#61e7be")
+        else:
+            self.window.state("SELECT PORT" if self.ports else "DISCONNECTED")
+
+    def show_image(self):
+        self.name.set_file(self.image, "No image selected")
+        if not self.image:
+            self.detail.setText("Choose a fitted P935 or an 8 MiB NOR backup.")
+            return
+        kind = "Diamond P935" if self.image.suffix.lower() == ".p935" else "NOR image"
+        try:
+            size = self.image.stat().st_size
+        except OSError:
+            self.detail.setText("File unavailable. Choose another image.")
+        else:
+            self.detail.setText(f"{kind}   ·   {size / 1048576:.2f} MiB")
+        self.detail.setToolTip(str(self.image))
+
+    def choose(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Select TV firmware",
+            str(self.image.parent) if self.image else "", "TV images (*.p935 *.bin *.BIN);;All files (*)")
+        if path:
+            self.image = Path(path)
+            self.show_image()
+            self.window.status.setText(str(self.image))
+        return bool(path)
+
+    def start(self, action):
+        if action in ("verify", "flash", "dry") and not self.image and not self.choose():
+            return
         backup = None
         if action in ("backup", "flash"):
-            dest = filedialog.asksaveasfilename(title="New backup file for this TV", defaultextension=".bin")
-            if not dest:
+            path, _ = QFileDialog.getSaveFileName(self, "New backup for this TV", "", "NOR backup (*.bin)")
+            if not path:
                 return
-            backup = Path(dest)
-        busy = True
-        for widget in controls:
-            widget.state(["disabled"])
-        status.set("Working… Keep USB and power connected.")
-
-        def work():
-            try:
-                if action == "ports":
-                    events.put(("ports", list(ports())))
-                else:
-                    execute("flash" if action == "dry" else action, selected, source, backup,
-                            action == "dry", report, confirm)
-            except Exception as exc:
-                events.put(("error", str(exc)))
-            finally:
-                events.put(("done", None))
-
-        Thread(target=work).start()
-
-    def poll():
-        nonlocal busy
-        try:
-            while True:
-                kind, value = events.get_nowait()
-                if kind == "ask":
-                    message, answer = value
-                    answer.put(messagebox.askyesno("Confirm flash", message, icon="warning", default="no"))
-                elif kind == "done":
-                    for widget in controls:
-                        widget.state(["!disabled"])
-                    busy = False
-                elif kind == "ports":
-                    chooser["values"] = value
-                    if port.get() not in value:
-                        port.set("")
-                    status.set("Select the Mega USB port." if value else "No USB serial ports found. Connect the Mega and rescan.")
-                else:
-                    line = ("Stopped. " if kind == "error" else "") + value
-                    status.set(line.splitlines()[0][:110] if line else "Stopped.")
-                    append(line)
-        except Empty:
-            pass
-        root.after(80, poll)
-
-    def close():
-        if busy:
-            messagebox.showinfo("Operation in progress", "Wait for the current operation before closing.")
-        else:
-            root.destroy()
-
-    root.protocol("WM_DELETE_WINDOW", close)
-    root.after(0, poll)
-    start("ports")
-    root.mainloop()
+            backup = Path(path)
+        port, image, window = self.port.currentData(), self.image, self.window
+        window.run(lambda: flash.execute("flash" if action == "dry" else action, port, image, backup,
+            action == "dry", lambda line: window.report(line + "\n"), window.confirm))

@@ -10,8 +10,9 @@ import tempfile
 
 import stock
 import tpv
+import update
 
-OUTPUT = stock.ROOT / "build/package/armv5te/vizio-m260va-mx"
+OUTPUT = stock.ROOT / stock.PACKAGE_DIR
 REQUEST = "package-request.json"
 UNSIGNED = "diamond-unsigned.pkg"
 
@@ -83,9 +84,10 @@ def unsigned_program(data):
     return program
 
 
-def package_files(folder):
+def package_files(folder, *, board=False):
     for path in folder.iterdir():
-        if path.name == ".DS_Store" and not path.is_symlink() and path.is_file():
+        companion = board and path.name in (stock.VGA_NAME, update.NAME)
+        if (path.name == ".DS_Store" or companion) and not path.is_symlink() and path.is_file():
             continue
         yield path
 
@@ -98,7 +100,7 @@ def publish_unsigned(record, program_sha256, output=OUTPUT):
         raise ValueError("Refusing to publish through a symlink")
     output.mkdir(parents=True, exist_ok=True)
     dest = output / UNSIGNED
-    if dest.is_symlink() or any(p != dest for p in package_files(output)):
+    if dest.is_symlink() or any(p != dest for p in package_files(output, board=True)):
         raise ValueError(f"Refusing to mix unsigned output with other files in {output}")
     if dest.exists():
         if not dest.is_file():
@@ -121,9 +123,9 @@ def verified_output(output):
     if output.is_symlink():
         raise ValueError("Refusing to publish through a symlink")
     output.mkdir(parents=True, exist_ok=True)
-    unsigned = output / UNSIGNED
-    if unsigned.is_file() and not unsigned.is_symlink():
-        if any(p.name not in (UNSIGNED, "usb") for p in package_files(output)):
+    if any(p.name in (UNSIGNED, stock.VGA_NAME, update.NAME) and p.is_file() and not p.is_symlink()
+           for p in package_files(output)):
+        if any(p.name not in (UNSIGNED, "usb") for p in package_files(output, board=True)):
             raise ValueError(f"Unexpected files in {output}")
         output = output / "usb"
         if output.is_symlink():

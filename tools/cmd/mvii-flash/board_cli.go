@@ -157,6 +157,8 @@ func defaultBoardServices() boardServices {
 func printBoardHelp(out io.Writer) {
 	fmt.Fprintln(out, `Diamond flash
 Usage:
+  flash [gui]
+  flash j36-ultra|alcatel-pixi7|joinet-j13|vizio-m260va-mx gui
   flash j36-ultra --reboot [--device ID] [--dry-run]
   flash alcatel-pixi7 --reboot [--device ID] [--dry-run]
   flash j36-ultra diamond|apps|lk|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
@@ -336,6 +338,21 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 }
 
 func runBoardFlash(args []string, in io.Reader, out, stderr io.Writer) error {
+	if len(args) == 0 || (len(args) == 1 && (args[0] == "gui" || args[0] == "--gui")) {
+		return runBoardPython("common", nil, in, out, stderr)
+	}
+	if len(args) == 2 && (args[1] == "gui" || args[1] == "--gui") {
+		board := canonicalBoard(args[0])
+		if board == "vizio-m260va" {
+			board = "vizio-m260va-mx"
+		}
+		switch board {
+		case "alcatel-pixi7", "j36-ultra", "joinet-j13", "vizio-m260va-mx":
+			return runBoardPython("common", []string{board}, in, out, stderr)
+		default:
+			return fmt.Errorf("unknown flash board %q", board)
+		}
+	}
 	if len(args) == 2 && args[0] == "list" && (args[1] == "vizio-m260va-mx" || args[1] == "vizio-m260va") {
 		args = []string{"vizio-m260va-mx", "ports"}
 	}
@@ -368,12 +385,24 @@ func runBoardFlash(args []string, in io.Reader, out, stderr io.Writer) error {
 	return executeBoardCommand(ctx, root, o, in, out, defaultBoardServices())
 }
 
+func boardSupportRoot(exe string) string {
+	dir := filepath.Dir(exe)
+	if filepath.Base(dir) == "MacOS" && filepath.Base(filepath.Dir(dir)) == "Contents" {
+		dir = filepath.Join(filepath.Dir(dir), "Resources")
+	}
+	return filepath.Join(dir, "support", "device")
+}
+
 func runBoardPython(board string, args []string, in io.Reader, out, stderr io.Writer) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	script := filepath.Join(filepath.Dir(exe), "support", "device", board, "flash.py")
+	script := filepath.Join(boardSupportRoot(exe), board, "flash.py")
+	if board == "common" {
+		script = filepath.Join(filepath.Dir(script), "flash_gui.py")
+		args = append([]string{exe}, args...)
+	}
 	if !regularBoardMarker(script) {
 		return fmt.Errorf("missing %s support files next to flash, run make tools or use a complete platform package", board)
 	}

@@ -130,6 +130,8 @@ class VizioFirmwareTests(unittest.TestCase):
             self.assertFalse(out.exists())
             dest = stock_usb.publish_unsigned(record, digest, out)
             self.assertEqual(list(out.iterdir()), [out / "diamond-unsigned.pkg"])
+            (out / "DIAMOND.CTW").write_bytes(b"diagnostic")
+            (out / "diamond-vga.p935").write_bytes(b"TV")
             self.assertEqual(dest.read_bytes(), record)
             self.assertEqual(stock_usb.publish_unsigned(record, digest, out), dest)
             info = inspect_image(dest)
@@ -181,6 +183,14 @@ class VizioFirmwareTests(unittest.TestCase):
                 stock_usb.verified_output(out)
             self.assertEqual(offline.read_bytes(), b"existing")
             self.assertEqual((usb / "upgrade.pkg").read_bytes(), b"keep")
+
+    def test_verified_usb_output_never_mixes_with_tv_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "DIAMOND.CTW").write_bytes(b"diagnostic")
+            (out / "diamond-vga.p935").write_bytes(b"TV")
+            self.assertEqual(stock_usb.verified_output(out), out / "usb")
+            self.assertEqual((out / "diamond-vga.p935").read_bytes(), b"TV")
 
     def test_versioned_firmware_requires_vendor_confirmation_and_identical_p935(self):
         # Test the result contract in memory only. No vendor envelope is generated.

@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import shlex
 import shutil
 import stat
@@ -26,7 +27,7 @@ BOARD_SUPPORT = {
     "vizio-m260va-mx": ("flash.py", "vga.py", "vga_gui.py", "stock.py", "lzhs.py", "tpv.py"),
     "joinet-j13": ("flash.py", "package.py", "recovery.py", "misc_volume.py",
                    "build-boot.py", "device.json", "kernel/stock.json"),
-    "common": ("release_package.py",),
+    "common": ("release_package.py", "flash_gui.py", "flash_panel.py", "flash-icon.svg"),
     "alcatel-9006w": ("apps_verity.py", "boot_image.py", "safe_output.py",
                       "device.json", "firehose/prog_firehose.mbn"),
 }
@@ -56,7 +57,7 @@ def require_libusb(pkg_config, environment):
         raise ValueError("libusb development files are missing. On macOS run brew install libusb pkg-config")
 
 
-def build_board_support(repo, temporary, destination, *, required):
+def build_board_support(repo, temporary, destination, *, required, mac_app=False):
     # Compile the freestanding ARM loader with the host toolchain in a fresh
     # directory, independent of both the cgo target and any built board image.
     loader = Path("device/j36-ultra/MVIIFlash.bin")
@@ -94,12 +95,69 @@ def build_board_support(repo, temporary, destination, *, required):
     # Only the adapter sketch is portable. Never bundle TV backups.
     (support / VIZIO_SKETCH).parent.mkdir(parents=True)
     shutil.copyfile(repo / VIZIO_SKETCH, support / VIZIO_SKETCH)
+    if mac_app:
+        build_macos_app(repo, temporary, destination)
     for source in support.rglob("*"):
         if source.is_file():
             target = destination / source.relative_to(temporary)
             checked_directory(target.parent, destination)
             target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(source, target)
+
+
+def build_macos_app(repo, temporary, destination):
+    """Package the same native CLI, private copy of support files and USB library."""
+    name = "Diamond Flash.app"
+    target = destination / name
+    identifier = "com.cybertwip.diamond.flash"
+    if target.is_symlink() or target.exists():
+        info = target / "Contents/Info.plist"
+        if (target.is_symlink() or not info.is_file()
+                or plistlib.loads(info.read_bytes()).get("CFBundleIdentifier") != identifier):
+            raise ValueError(f"Refusing to replace an unrelated app at {target}")
+    app = temporary / name
+    contents = app / "Contents"
+    resources = contents / "Resources"
+    executable = contents / "MacOS/flash"
+    executable.parent.mkdir(parents=True)
+    shutil.copy(temporary / "flash", executable)
+    shutil.copytree(temporary / "support", resources / "support")
+    shutil.copyfile(repo / "device/common/flash-icon.icns", resources / "Diamond.icns")
+    # Finder does not source the user's shell profile.
+    path = os.pathsep.join([str(Path(sys.executable).parent), "/opt/homebrew/bin", "/usr/local/bin",
+                            "/Library/Frameworks/Python.framework/Versions/Current/bin", "/usr/bin", "/bin", "/usr/sbin"])
+    (contents / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleName": "Diamond Flash", "CFBundleDisplayName": "Diamond Flash",
+        "CFBundleExecutable": "flash", "CFBundleIdentifier": identifier, "CFBundleIconFile": "Diamond.icns",
+        "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1",
+        "NSHighResolutionCapable": True, "LSEnvironment": {"PATH": path},
+    }))
+    links = subprocess.run(["otool", "-L", executable], check=True, text=True, capture_output=True).stdout
+    for line in links.splitlines():
+        lib = Path(line.strip().split(" (compatibility")[0])
+        if not lib.is_absolute() or not lib.name.startswith("libusb-"):
+            continue
+        framework = contents / "Frameworks" / lib.name
+        framework.parent.mkdir(exist_ok=True)
+        shutil.copyfile(lib, framework)
+        license_file = lib.parent.parent / "COPYING"
+        if license_file.is_file():
+            shutil.copyfile(license_file, resources / "libusb-COPYING.txt")
+        subprocess.run(["install_name_tool", "-change", lib, "@executable_path/../Frameworks/" + lib.name,
+                        executable], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", framework], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
+    subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
+    old = temporary / "previous.app"
+    if target.exists():
+        os.replace(target, old)
+    try:
+        os.replace(app, target)
+    except OSError:
+        if old.exists():
+            os.replace(old, target)
+        raise
+    print(f"macOS app ready: {target}", flush=True)
 
 
 def prepare(repo=REPO, go="go", jobs=None, platform=None, *, standalone=False):
@@ -158,7 +216,7 @@ def prepare(repo=REPO, go="go", jobs=None, platform=None, *, standalone=False):
             temporary = Path(temporary)
             command = [go_path, "build", "-buildvcs=false", "-trimpath", "-tags", "libusb", "-ldflags=" + link_flags,
                        "-o", str(temporary / output.name), "./cmd/mvii-flash"]
-            print(f"Preparing {target}/{environment['GOARCH']} flash tool (MediaTek and Qualcomm USB).", flush=True)
+            print(f"Preparing {target}/{environment['GOARCH']} Diamond flash tool.", flush=True)
             subprocess.run(command, cwd=repo / "tools", env=environment, check=True)
             binary = temporary / output.name
             if not stat.S_ISREG(binary.lstat().st_mode) or binary.stat().st_size == 0:
@@ -168,7 +226,7 @@ def prepare(repo=REPO, go="go", jobs=None, platform=None, *, standalone=False):
             shutil.copyfile(repo / "tools/diamond-debug.py", helper)
             helper.chmod(0o755)
             if platform or standalone:
-                build_board_support(repo, temporary, destination, required=bool(platform))
+                build_board_support(repo, temporary, destination, required=bool(platform), mac_app=target == "darwin")
             for source in extras:
                 name = source.name if source.suffix == ".dll" else "libusb-COPYING.txt"
                 shutil.copyfile(source, temporary / name)

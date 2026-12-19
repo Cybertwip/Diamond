@@ -17,6 +17,13 @@ BOARD = "arduino:avr:mega:cpu=atmega2560"
 SKETCH = Path(__file__).resolve().parents[2] / "firmware/vizio-m260va-mx/M260VA/M260VA.ino"
 
 
+def default_image():
+    roots = [Path.cwd(), Path(__file__).resolve().parents[2]]
+    if os.environ.get("DIAMOND_FLASH_ROOT"):
+        roots.insert(0, Path(os.environ["DIAMOND_FLASH_ROOT"]))
+    return vga.default_image(roots)
+
+
 def arduino_cli():
     override = os.environ.get("ARDUINO_CLI")
     if override:
@@ -47,11 +54,37 @@ def arduino(*args, cache=None):
     return result.stdout
 
 
+def serial_ports(dev=Path("/dev")):
+    """Like Magnos, enumerate without opening ports or resetting the Mega."""
+    if os.name == "nt":
+        try:
+            from serial.tools import list_ports
+        except ImportError as exc:
+            raise RuntimeError("Install pyserial for Windows serial access") from exc
+        return sorted(p.device for p in list_ports.comports() if "Bluetooth" not in p.description)
+    return sorted(str(p) for p in dev.iterdir()
+                  if p.name.startswith(("ttyACM", "ttyUSB", "cu."))
+                  and not any(tag in p.name.lower() for tag in ("bluetooth", "cu.blth", "debug-console")))
+
+
 def ports():
-    listing = json.loads(arduino("board", "list", "--json"))
-    return {row["port"]["address"]: [b["fqbn"] for b in row.get("matching_boards", []) if "fqbn" in b]
-            for row in listing.get("detected_ports", []) if row["port"].get("protocol") == "serial"
-            and not any(tag in row["port"]["address"].lower() for tag in ("bluetooth", "cu.blth"))}
+    current = {name: [] for name in serial_ports()}
+    if not current:
+        return current
+    # CLI discovery can lag hotplug, omit clones or be unavailable for probing.
+    try:
+        listing = json.loads(arduino("board", "list", "--json"))
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+        return current
+    rows = listing if isinstance(listing, list) else listing.get("detected_ports", [])
+    for row in rows:
+        port = row.get("port", row)
+        address = port.get("address", "")
+        if address.startswith("/dev/tty."):
+            address = "/dev/cu." + address[9:]
+        if address in current:
+            current[address] = [b["fqbn"] for b in row.get("matching_boards") or [] if "fqbn" in b]
+    return current
 
 
 def check_port(port):
@@ -92,7 +125,8 @@ def execute(action, port, image, backup, dry_run, report, confirm):
     target = None
     if action in ("flash", "verify"):
         target = vga.image_bytes(image)
-        report(f"Validated 8 MiB VA image  SHA-256 {vga.digest(target)}")
+        kind = "8 MiB VA NOR" if len(target) == vga.stock.NOR_SIZE else "Diamond P935"
+        report(f"Validated {kind} image  SHA-256 {vga.digest(target)}")
         if dry_run:
             report("Offline check only. Live comparison and backup required before programming.")
             return
@@ -106,6 +140,7 @@ def execute(action, port, image, backup, dry_run, report, confirm):
     if action == "flash":
         confirm(f"Program the TV's single-bank firmware via {port} after a verified backup to {backup}?\n"
                 f"Image  {image}\nSHA-256  {vga.digest(target)}\n"
+                "Hardware startup is untested. A failed update can leave this TV unbootable.\n"
                 "Only continue with verified level translation, steady power and an independent recovery method.")
     with vga.serial_link(port) as link:
         time.sleep(2.5)  # Mega auto-reset and bootloader
@@ -124,13 +159,14 @@ def execute(action, port, image, backup, dry_run, report, confirm):
             if action == "identify":
                 return
             if action == "verify":
-                if vga.snapshot(link, report, "Verifying NOR") != target:
+                current = vga.snapshot(link, report, "Verifying NOR")
+                if current != vga.target_bytes(current, target):
                     raise ValueError("TV NOR differs from the selected image")
-                report("Verified the complete 8 MiB image.")
+                report("Verified the selected image against the TV.")
                 return
             current = vga.backup(link, backup, report)
             if action == "flash":
-                vga.program(link, current, target, report)
+                vga.program(link, current, vga.target_bytes(current, target), report)
         finally:
             # Release TX on the Mega. Never send a reboot or an automatic retry.
             try:
@@ -157,7 +193,7 @@ def main(argv=None):
         ("listen", "Check the TV boot banner with RX only"),
         ("identify", "Check the TV loader and NOR geometry"),
         ("backup", "Read the entire NOR twice and save a new backup"),
-        ("verify", "Compare all NOR bytes to an 8 MiB VA image"),
+        ("verify", "Compare a fitted Diamond P935 or full 8 MiB VA image"),
         ("flash", "Back up NOR, program changed P935 blocks and verify")):
         p = actions.add_parser(name, help=help_text)
         if name not in ("gui", "ports", "check"):
@@ -172,8 +208,9 @@ def main(argv=None):
             p.add_argument("--yes", action="store_true", help="Skip the FLASH prompt")
     args = parser.parse_args(argv)
     if args.action in (None, "gui"):
-        from vga_gui import show
-        show(execute, ports)
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
+        import flash_gui
+        flash_gui.show(None, "vizio-m260va-mx")
         return
     if args.action == "flash" and not args.dry_run and not (args.port and args.backup):
         parser.error("TV flash requires --port and --backup or an offline --dry-run")

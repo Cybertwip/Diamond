@@ -24,7 +24,7 @@ if [ "${1:-}" = joinet-j13 ] && [ "${2:-}" = adfu ]; then
     exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/adfu-probe.py" "$@"
 fi
 # J13 package operations must never fall through to Android diagnostics.
-if [ "${1:-}" = joinet-j13 ]; then
+if [ "${1:-}" = joinet-j13 ] && [ "${2:-}" != gui ] && [ "${2:-}" != --gui ]; then
     shift
     case "${1:-}" in
         diamond|apps|splash|verify|recovery)
@@ -33,13 +33,14 @@ if [ "${1:-}" = joinet-j13 ]; then
     exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/deploy-diagnostic.py" "$@"
 fi
 diamond_flash_binary="$diamond_flash_root/build/package/tools/flash"
-if [ ! -x "$diamond_flash_binary" ] ||
-   { case "${1:-} ${2:-}" in
-       vizio-m260va*|list\ vizio-m260va*) [ ! -s "$diamond_flash_root/build/package/tools/support/device/vizio-m260va-mx/flash.py" ] ;;
-       *) false ;;
-     esac; } ||
-   { [ "${1:-}" = j36-ultra ] && [ "${2:-}" = apps ] &&
-     [ ! -s "$diamond_flash_root/build/package/tools/support/device/j36-ultra/MVIIFlash.bin.sha256" ]; }; then
+support="$diamond_flash_root/build/package/tools/support/device"
+required="$diamond_flash_binary"
+case "${1:-} ${2:-}" in
+    ' '|gui\ *|--gui\ *|*\ gui|*\ --gui) required="$support/common/flash_gui.py" ;;
+    vizio-m260va*|list\ vizio-m260va*) required="$support/vizio-m260va-mx/flash.py" ;;
+    j36-ultra\ apps) required="$support/j36-ultra/MVIIFlash.bin.sha256" ;;
+esac
+if [ ! -x "$diamond_flash_binary" ] || [ ! -s "$required" ]; then
     printf '%s\n' 'Building the native flash tool...'
     make -C "$diamond_flash_root" tools
 fi

@@ -5,6 +5,9 @@ The dashboard needs an initialized MT5387, display and peripherals.
 The Linux diagnostic can also start without an active display. Cold panel
 power-up and TV reception have yet to be demonstrated on an M260VA-MX.
 
+See the [VGA pinout and Mega 2560 service guide](vizio/m260va/README.md)
+for the experimental stock NOR adapter, wiring checks and flash commands.
+
 The [Vizio manual, pp. 10–12](https://cdn.vizio.com/manuals/kb/legacy/m260va.pdf#page=10)
 lists the side keys, remote sensor, two HDMI connectors, RF, composite,
 component, RGB, headphones, optical audio and USB. The

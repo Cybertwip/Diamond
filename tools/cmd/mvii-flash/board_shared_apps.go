@@ -105,7 +105,7 @@ func prepareSharedApps(root string, o boardOptions) (*boardFlashPlan, error) {
 
 func boardSupportDir(root, board, marker string) string {
 	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Join(filepath.Dir(exe), "support/device", board)
+		dir := filepath.Join(boardSupportRoot(exe), board)
 		if regularBoardMarker(filepath.Join(dir, marker)) {
 			return dir
 		}

@@ -14,15 +14,16 @@ and fail if their import differs.
 | `boot-joinet-j13-arm32` | `build/package/arm/joinet-j13/` | `boot.img`, `splash.img`, `stock-boot.img` |
 | `apps-arm32` | `build/package/arm/` | `apps.img` |
 | `apps-arm64` | `build/package/arm64/` | `apps.img` |
-| `tools-linux` | `build/package/tools/linux/` | `flash`, `diamond-debug`, J13 support |
-| `tools-macos` | `build/package/tools/macos/` | `flash`, `diamond-debug`, J13 support |
-| `tools-windows` | `build/package/tools/windows/` | `flash.exe`, libusb DLL, `diamond-debug.py`, J13 support |
+| `tools-linux` | `build/package/tools/linux/` | `flash`, `diamond-debug`, board support |
+| `tools-macos` | `build/package/tools/macos/` | `Diamond Flash.app`, `flash`, `diamond-debug`, board support |
+| `tools-windows` | `build/package/tools/windows/` | `flash.exe`, libusb DLL, `diamond-debug.py`, board support |
 
 Extract the entire board folder including its release manifest and checksums.
 For apps, keep `apps.img` and its `apps.img.sha256`, `SHA256SUMS` or signed
 `update/full/apps.ctw` index. A standalone apps flash works without the board
 folder. Keep the
-tools folder together. On Linux or macOS, run `chmod +x flash diamond-debug`
+tools folder together, including `support/`. Run `flash gui` with Python 3.10+
+and PySide6 for the graphical board selector. On Linux or macOS, run `chmod +x flash diamond-debug`
 in the extracted tools directory if needed. Install libusb on the host.
 From the project root, for example, run
 `build/package/tools/linux/flash alcatel-pixi7 diamond --dry-run`.

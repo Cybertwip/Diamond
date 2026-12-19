@@ -140,10 +140,9 @@ make vizio-m260va-mx
 make test-vizio-package
 ```
 
-The first command uses the normal Diamond update signer and stages
-`build/stage/armv5te/vizio-m260va-mx/post-install/DIAMOND.CTW`.
-This command leaves `build/package/armv5te/vizio-m260va-mx/` untouched.
-The second command reads the staged CTW and repeats the test. Both run the ARM926 board library's
+The first command uses the normal Diamond update signer and publishes
+`build/package/armv5te/vizio-m260va-mx/DIAMOND.CTW`.
+The second command reads the packaged CTW and repeats the test. Both run the ARM926 board library's
 FAT reader, signature check, device-tree preparation and RAM layout checks
 in QEMU. Linux then uses the Versatile/PB peripheral tree with the exact
 kernel and initramfs from the CTW. The test checks for the kernel version
@@ -201,6 +200,12 @@ byte with the original build. QEMU runs it at `0x10000` in four cases.
 **Do not flash this record.** It lacks the authenticated stock USB envelope.
 These tests exercise neither the TV's installer nor cold panel power-up.
 
+For the known V2.19 loader the fit step separately exports the tested P935
+component as `build/package/armv5te/vizio-m260va-mx/diamond-vga.p935`.
+See the [experimental VGA service
+guide](vizio/m260va/README.md) for the hardware limitations and the image
+picker. Keep `diamond-virt.bin` in QEMU.
+
 ### Building a headerless package
 
 After staging the Linux diagnostic with `make vizio-ram-update`, run
@@ -247,7 +252,7 @@ interface belongs to Diamond and has not been tested with TPV tooling.
 
 Diamond checks the returned identity, package hash and exact firmware bytes.
 Only then can it publish `build/package/armv5te/vizio-m260va-mx/upgrade.pkg`.
-If that directory already contains the offline `diamond-unsigned.pkg`,
+If that directory already contains the CTW, VGA image or offline `diamond-unsigned.pkg`,
 the verified output goes into its own `usb/` subdirectory.
 The adapter is responsible for authentication. Hardware validation and a
 recovery path are still required before installing a new build.

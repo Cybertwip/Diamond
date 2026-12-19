@@ -52,6 +52,9 @@ class NativeHostToolTests(unittest.TestCase):
         return subprocess.CompletedProcess(command, 0, "", "")
 
     def standalone(self, platform=None):
+        icon = self.repo / "device/common/flash-icon.icns"
+        icon.parent.mkdir(parents=True, exist_ok=True)
+        icon.write_bytes(b"icns")
         sketch = self.repo / helper.VIZIO_SKETCH
         sketch.parent.mkdir(parents=True, exist_ok=True)
         sketch.write_text("Mega sketch")
@@ -71,12 +74,18 @@ class NativeHostToolTests(unittest.TestCase):
         for platform in (None, "linux", "macos", "windows"):
             with self.subTest(platform=platform):
                 root = self.standalone(platform)
-                for relative in ("alcatel-9006w/device.json", "alcatel-9006w/firehose/prog_firehose.mbn",
+                for relative in ("common/flash_gui.py", "common/flash_panel.py",
+                                 "alcatel-9006w/device.json", "alcatel-9006w/firehose/prog_firehose.mbn",
                                  "joinet-j13/flash.py", "vizio-m260va-mx/flash.py", "vizio-m260va-mx/vga.py",
                                  "vizio-m260va-mx/vga_gui.py"):
                     self.assertEqual((root / relative).read_text(), Path(relative).name)
                 self.assertEqual((root.parent / helper.VIZIO_SKETCH).read_text(), "Mega sketch")
                 self.assertFalse((root.parent / "firmware/vizio-m260va-mx/VIZIO_M260VA.bin").exists())
+                if platform == "macos":
+                    bundle = root.parents[1] / "Diamond Flash.app/Contents"
+                    self.assertEqual((bundle / "MacOS/flash").read_bytes(), b"native executable fixture")
+                    self.assertTrue((bundle / "Resources/support" / helper.VIZIO_SKETCH).is_file())
+                    self.assertTrue((bundle / "Resources/support/device/common/flash_panel.py").is_file())
                 loader = root / "j36-ultra/MVIIFlash.bin"
                 self.assertEqual(loader.read_bytes(), self.loader)
                 self.assertFalse(loader.with_suffix(".elf").exists())

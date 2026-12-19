@@ -19,6 +19,7 @@ import stock
 import stock_usb
 import tpv
 import update
+import vga
 
 HERE = port.HERE
 REPORT = stock.REPORT.parent / "warm"
@@ -255,7 +256,7 @@ def main():
                                    "Linux simplefb console on Versatile/PB" if startup
                                    else "unknown loader, skipped"),
                   "test": "Diamond warm ABI, 1366x768 simulated display, ARM926 Versatile/PB, PID 1",
-                  "note": "Unverified hardware startup and TPV USB envelope. Do not flash."}
+                  "note": "The internal TPV record is for inspection only. Hardware startup remains unverified."}
         if startup:
             report["display_handoff"] = {
                 "panel_off": "Simulated kernel entry with framebuffer disabled",
@@ -267,9 +268,30 @@ def main():
             spec.write_text(json.dumps(request, indent=2) + "\n")
             os.replace(spec, OUTPUT / spec.name)
         os.replace(candidate, OUTPUT / RECORD)
+        if startup:
+            # Export only the TV component after all four handoff tests.
+            # The adapter merges it with the live backup, never the QEMU image.
+            vga.diamond_program(component)
+            destination = port.ROOT / vga.DIAMOND_IMAGE
+            if destination.parent.is_symlink() or destination.is_symlink():
+                raise ValueError("Refusing to publish VGA firmware through a symlink")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.exists():
+                if not destination.is_file() or destination.stat().st_size > stock.RESOURCES - stock.FIRM:
+                    raise ValueError(f"Unexpected VGA output at {destination}")
+                vga.diamond_program(destination.read_bytes())
+            export = folder / destination.name
+            export.write_bytes(component)
+            if export.read_bytes() != component:
+                raise ValueError("VGA image readback failed")
+            os.replace(export, destination)
+            report["vga"] = {"image": vga.DIAMOND_IMAGE, "sha256": vga.digest(component),
+                             "bytes": len(component), "hardware_verified": False}
         (REPORT / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"Verified inner record at {(OUTPUT / RECORD).relative_to(port.ROOT)}")
     print(report["note"])
+    if startup:
+        print(f"Experimental VGA image {vga.DIAMOND_IMAGE}  SHA-256 {report['vga']['sha256']}")
     if args.pkg or args.unsigned_pkg:
         if not startup:
             raise ValueError("This loader has no verified startup profile")

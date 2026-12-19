@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Stage a RAM-only update for an existing Diamond loader, separate from stock USB files."""
+"""Publish the RAM-only update for an existing Diamond loader."""
 import argparse
 import hashlib
 import json
@@ -14,10 +14,11 @@ import time
 
 import port
 import softboot
+import stock
 import update
 
 HERE = port.HERE
-OUTPUT = port.ROOT / "build/stage/armv5te" / HERE.name / "post-install"
+OUTPUT = port.ROOT / stock.PACKAGE_DIR
 DTB = "mt5387-vizio-m260va-mx.dtb"
 INITRD = "initramfs.cpio.gz"
 sys.path.insert(0, str(HERE.parent / "common"))
@@ -49,13 +50,8 @@ def verifier(folder, pieces):
 
 def check_output():
     dest = OUTPUT / update.NAME
-    if OUTPUT.is_symlink() or dest.is_symlink():
+    if OUTPUT.is_symlink() or dest.is_symlink() or (dest.exists() and not dest.is_file()):
         raise ValueError("Expected a regular package directory and file")
-    if not OUTPUT.exists():
-        return dest
-    for p in OUTPUT.iterdir():
-        if p != dest or not p.is_file():
-            raise ValueError(f"Unexpected file in the post-install staging directory: {p}")
     if dest.exists():
         with dest.open("rb") as stream:
             if stream.read(24) != b"DMLX0001" + update.BOARD.ljust(16, b"\0"):
