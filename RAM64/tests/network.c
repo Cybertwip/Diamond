@@ -27,8 +27,12 @@ int main(void) {
     assert(!beacon(GREETING " 1023",sizeof GREETING+4));
     assert(!beacon(GREETING " 65536",sizeof GREETING+5));
     assert(!beacon(GREETING " 88xx",sizeof GREETING+4));
+    host->pool_bytes=1061027840u;
     assert(!ws_begin("192.168.1.4",4567));
-    assert(strstr((char *)bytes,"GET /ram64/v1?cpus=8&mib=1011 HTTP/1.1\r\n"));
+    assert(strstr((char *)bytes,"GET /ram64/v1?cpus=8&mib=1011&board=j36-ultra&pool=1061027840 HTTP/1.1\r\n"));
+    host->hyper_words=4231528448u;
+    assert(!ws_begin("192.168.1.4",4567));
+    assert(strstr((char *)bytes,"&pool=1061027840&hyper_words=4231528448 HTTP/1.1\r\n"));
     assert(!strcmp(ws.accept,"ICX+Yqv66kxgM0FcWaLWlFLwTAI="));
     char response[]="HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                     "Sec-WebSocket-Accept: ICX+Yqv66kxgM0FcWaLWlFLwTAI=\r\n"

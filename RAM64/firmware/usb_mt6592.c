@@ -235,7 +235,7 @@ void usb_device(struct worker *w) {
     j36_park_screen();
 #ifdef RAM64_PANEL
     struct panel_client panel;
-    unsigned cold=1, rescue=held_b(), waits=0;
+    unsigned cold=1, rescue=held_b(), waits=0, detached=0;
 #endif
     // Enumerate before reading settings or running any extension code.
     if (peripheral) attach(&u,&e,w);
@@ -307,6 +307,24 @@ void usb_device(struct worker *w) {
 #endif
         unsigned controls=rescue ? 0 : panel_poll(&panel,u.configured);
         unsigned prefer_wifi=!!(controls&PREFER_WIFI);
+        // Withdraw the CDC device for an established Wi-Fi session. This
+        // leaves VBUS and PMIC service alone and removes the stale USB peer
+        // even on hosts that cache the port. Reattach once on session loss.
+        unsigned joined=!!(controls&LAN_JOINED);
+        if (peripheral && joined!=detached) {
+            if (joined) {
+                POWER=0x20; // retain high-speed enable, clear SOFTCONN
+                usb_reset(&u,w,0);
+                e=(struct ep0){0,0,-1,0};
+            } else {
+                attach(&u,&e,w);
+                stage=5;
+                started=REG32(0x10008048);
+                retries=0;
+            }
+            notified=suspended=0;
+            detached=joined;
+        }
         if (wireless!=prefer_wifi) {
             // A partial USB request must never survive a transport switch.
             usb_clear(&u);

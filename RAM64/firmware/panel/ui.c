@@ -155,8 +155,7 @@ int navigation_active(void) { return view!=CLOSED; }
 static char password[64];
 static unsigned selected;
 enum { LINK_GRACE_MS=3000 };
-static uint32_t without_usb;
-static int boot_grace, auto_grace, skip_wifi;
+static int boot_grace, skip_wifi;
 static enum { NO_REQUEST, USER_SCAN, USER_JOIN } radio_request;
 static void manual_scan(void) {
     radio_request=USER_SCAN;
@@ -428,8 +427,7 @@ static void press(enum key k) {
         }
         radio_request=NO_REQUEST;
         skip_wifi=0;
-        if (cursor==LINK_USB || (cursor==LINK_AUTO && host->configured) ||
-            wifi==FAILED || wifi==UNAVAILABLE) wifi_off();
+        if (cursor==LINK_USB || wifi==FAILED || wifi==UNAVAILABLE) wifi_off();
 #else
         if (cursor==LINK_WIFI) { open_wifi(); return; }
 #endif
@@ -460,11 +458,7 @@ static void press(enum key k) {
     }
 }
 #if BOARD==1
-static unsigned link_policy(unsigned configured, unsigned prior_usb) {
-    // A USB reset is not an unplug. Wait for the host to reconfigure before
-    // taking the worker away from CDC, including on a cold AUTO boot.
-    if (configured || prior_usb) { auto_grace=1; without_usb=now_ms; }
-    else if (now_ms-without_usb>=LINK_GRACE_MS) auto_grace=0;
+static unsigned link_policy(unsigned configured) {
     int browsing=view==NETWORKS || view==KEYBOARD;
     if (radio_request==USER_SCAN && !browsing) {
         wifi_off();
@@ -475,11 +469,14 @@ static unsigned link_policy(unsigned configured, unsigned prior_usb) {
         radio_request=NO_REQUEST;
     }
     int manual=browsing || radio_request==USER_JOIN;
-    int prefer=!skip_wifi && prefs.wifi.ssid[0] &&
-        (prefs.transport==LINK_WIFI || (prefs.transport==LINK_AUTO && !auto_grace));
+    // A data cable can supply power while Auto looks for a wireless host.
+    int prefer=!skip_wifi && prefs.wifi.ssid[0] && prefs.transport!=LINK_USB;
     if (!prefer && !manual && wifi!=OFFLINE) wifi_off();
     if (prefer && !manual && !boot_grace && wifi==OFFLINE) wifi_scan(1);
-    return prefer || manual ? PREFER_WIFI : 0;
+    // Start the worker without CDC on a power-only cable. Explicit Wi-Fi
+    // and manual setup are exclusive. Auto switches at the LAN handshake.
+    return manual || (prefer && (prefs.transport==LINK_WIFI || (!configured && !boot_grace)))
+        ? PREFER_WIFI : 0;
 }
 #endif
 #ifndef PANEL_TEST
@@ -499,8 +496,7 @@ unsigned panel(struct controls *io,unsigned init) {
         dirty=1;
         settings_load();
 #if BOARD==1
-        without_usb=started;
-        auto_grace=boot_grace=1;
+        boot_grace=1;
         skip_wifi=previous_usb=0;
         radio_request=NO_REQUEST;
 #endif
@@ -579,7 +575,7 @@ unsigned panel(struct controls *io,unsigned init) {
     static enum status old_wifi;
     static uint32_t power_wait;
     static int power_notice;
-    flags|=link_policy(io->configured,previous_usb);
+    flags|=link_policy(io->configured);
     wifi_poll();
     unsigned ip=wifi==ONLINE && network_ready();
     static unsigned prior_dhcp;
@@ -591,6 +587,7 @@ unsigned panel(struct controls *io,unsigned init) {
     }
     if (ip) flags|=WIRELESS;
     unsigned joined=ip && network_joined();
+    if (joined) flags|=PREFER_WIFI|LAN_JOINED;
     if (prior_join && !joined) notify(T_LAN_OFF);
     if (prior_ip!=ip) {
         prior_ip=ip;

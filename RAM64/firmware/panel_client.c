@@ -51,6 +51,7 @@ void panel_begin(struct panel_client *p, struct worker *w, volatile uint8_t *fb)
 #if BOARD==1
     p->io.compute=compute;
     p->io.power_blocked=0;
+    p->io.pool_bytes=p->io.hyper_words=0;
 #else
     p->io.compute=NULL;
 #endif
@@ -68,6 +69,12 @@ unsigned panel_poll(struct panel_client *p, int configured) {
     struct worker *w=p->io.worker;
     p->io.cores=(w->words && w->state==1) ? w->cores : 0;
     p->io.mib=POOL_TOTAL_MIB;
+#if BOARD==1
+    p->io.pool_bytes=POOL_TOTAL_BYTES;
+#ifdef RAM64_HYPER
+    p->io.hyper_words=(uint32_t)(w->storage / 4);
+#endif
+#endif
     p->io.configured=configured;
     return p->call(&p->io,0);
 }

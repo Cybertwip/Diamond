@@ -109,6 +109,16 @@ unsigned panel_poll(struct panel_client *p,int configured) {
         return 0; // select USB, dropping the stale transfer
     case 7:
         assert(configured && !link->remaining && worker.state==1);
+        link->rx=8;
+        return PREFER_WIFI|LAN_JOINED;
+    case 8:
+        assert(!configured && !link->rx && !(POWER&0x40) && worker.state==1);
+        return PREFER_WIFI|LAN_JOINED;
+    case 9:
+        assert(!configured && !(POWER&0x40));
+        return 0;
+    case 10:
+        assert(!configured && (POWER&0x40) && worker.state==1 && starts==1);
         mac8[10]=0x20;
         return 0;
     default:

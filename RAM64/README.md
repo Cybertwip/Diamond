@@ -528,9 +528,11 @@ the reported J36 test. This does not establish long-term idle stability.
 
 On a J36, USB enumeration starts before loading settings. If there is no
 data host, the worker opens the controls after a two-second wait. With a
-saved network, **Auto** gives USB three seconds to configure after
-controls start or a host disconnects. **Wi-Fi** also works on a power-only
-cable. Both wait for stable input power before starting the radio.
+saved network, **Auto** tries Wi-Fi after the three-second recovery window
+even with a USB host connected. A completed Conquest handshake withdraws
+the USB data port. Auto restores USB if the session ends. **Wi-Fi** keeps
+compute wireless even while reconnecting. **USB Bridge** disables Wi-Fi.
+The radio waits for stable input power. The cable can stay connected for power.
 
 For a USB-only recovery boot, hold **B** before the diamond appears and
 keep it down through USB enumeration or the two-second wait. This skips

@@ -63,6 +63,9 @@ int ws_begin(const char *address,unsigned port) {
     char *p=append(ws.http,"GET /ram64/v1?cpus=");
     p=number(p,host->cores);
     p=number(append(p,"&mib="),host->mib);
+    // Describe the board without exposing addresses or adding LAN storage commands.
+    p=number(append(p,"&board=j36-ultra&pool="),host->pool_bytes);
+    if (host->hyper_words) p=number(append(p,"&hyper_words="),host->hyper_words);
     p=append(append(p," HTTP/1.1\r\nHost: "),address);
     *p++=':'; p=number(p,port);
     p=append(p,"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"

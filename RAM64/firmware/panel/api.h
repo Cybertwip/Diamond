@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
-enum { SHOWING=1, RESTORE=2, WIRELESS=4, PREFER_WIFI=8 };
+enum { SHOWING=1, RESTORE=2, WIRELESS=4, PREFER_WIFI=8, LAN_JOINED=16 };
 #if BOARD==2
 enum { ERASE_NOTICE=16 };
 #endif
@@ -13,7 +13,7 @@ struct controls {
     void (*compute)(void *, unsigned, unsigned, unsigned, unsigned, const float *, const float *, float *);
     unsigned cores, mib, configured, redraw;
 #if BOARD==1
-    unsigned power_blocked;
+    unsigned power_blocked, pool_bytes, hyper_words;
 #endif
 };
 typedef unsigned (*panel_fn)(struct controls *, unsigned);

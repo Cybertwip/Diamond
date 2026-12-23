@@ -254,15 +254,20 @@ static void test_interfaces(void) {
     assert(!(after(2999)&PREFER_WIFI));
     assert((after(1)&PREFER_WIFI) && auto_scans==1 && wifi==JOINING);
     io.configured=1;
-    assert(!(after(1)&PREFER_WIFI) && wifi==OFFLINE);
+    assert(!(after(1)&PREFER_WIFI) && wifi==JOINING);
+    restart(1); // cold boot with the USB host already configured
+    assert(!(after(3000)&PREFER_WIFI) && auto_scans==2 && wifi==JOINING);
+    wifi=ONLINE; dhcp=1;
+    assert(!(after(1)&PREFER_WIFI)); // DHCP alone is not a compute session
+    session=1;
+    assert((after(1)&(PREFER_WIFI|LAN_JOINED))==(PREFER_WIFI|LAN_JOINED));
     io.configured=0;
-    assert(!(after(1)&PREFER_WIFI));
-    assert(!(after(2999)&PREFER_WIFI));
+    assert(after(1)&LAN_JOINED);
     io.configured=1;
-    assert(!(after(1)&PREFER_WIFI) && auto_scans==1);
-    io.configured=0;
-    assert(!(after(1)&PREFER_WIFI));
-    assert((after(3000)&PREFER_WIFI) && auto_scans==2 && writes==before);
+    assert((after(1)&PREFER_WIFI) && wifi==ONLINE);
+    session=0;
+    assert(!(after(1)&PREFER_WIFI) && wifi==ONLINE && writes==before);
+    dhcp=0;
     go(INTERFACE,LINK_USB); press(ACCEPT);
     restart(0);
     assert(prefs.transport==LINK_USB && !(after(5000)&PREFER_WIFI));
