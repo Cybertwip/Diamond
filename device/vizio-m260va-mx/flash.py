@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Upload the M260VA adapter and service an M260VA/M260VA-MX over VGA."""
+"""Service an M260VA/M260VA-MX via VGA or restore a detached SPI chip."""
 import argparse
 import json
 import os
@@ -11,17 +11,19 @@ import sys
 import tempfile
 import time
 
+import direct_spi
 import vga
 
 BOARD = "arduino:avr:mega:cpu=atmega2560"
 SKETCH = Path(__file__).resolve().parents[2] / "firmware/vizio-m260va-mx/M260VA/M260VA.ino"
+SPI_SKETCH = SKETCH.parents[1] / "M260VASPI/M260VASPI.ino"
 
 
-def default_image():
+def default_image(*, stock_only=False):
     roots = [Path.cwd(), Path(__file__).resolve().parents[2]]
     if os.environ.get("DIAMOND_FLASH_ROOT"):
         roots.insert(0, Path(os.environ["DIAMOND_FLASH_ROOT"]))
-    return vga.default_image(roots)
+    return vga.default_image(roots, stock_only=stock_only)
 
 
 def arduino_cli():
@@ -95,15 +97,15 @@ def check_port(port):
         raise ValueError(f"Arduino CLI identified {entries[port]}, expected a Mega 2560")
 
 
-def sketch(port, report):
+def sketch(port, report, source_file=SKETCH):
     # Like Magnos, isolate the sketch, build and cache from prior uploads.
     with tempfile.TemporaryDirectory(prefix="diamond-m260va-") as temp:
         root = Path(temp)
-        source = root / "M260VA"
+        source = root / source_file.stem
         source.mkdir()
-        shutil.copyfile(SKETCH, source / SKETCH.name)
+        shutil.copyfile(source_file, source / source_file.name)
         flags = ["--no-color", "--fqbn", BOARD, "--build-path", root / "build"]
-        report("Compiling M260VA for Arduino Mega 2560")
+        report(f"Compiling {source_file.name} for Arduino Mega 2560")
         report(arduino("compile", *flags, source, cache=root / "cache").strip())
         if port:
             check_port(port)
@@ -111,7 +113,12 @@ def sketch(port, report):
             report(arduino("upload", "--verify", "--port", port, *flags, source).strip())
 
 
-def execute(action, port, image, backup, dry_run, report, confirm):
+def execute(action, port, image, backup, dry_run, report, confirm, *, spi=False, chip=""):
+    source_file = SPI_SKETCH if spi else SKETCH
+    if spi and action in ("listen", "identify"):
+        raise ValueError("The TV boot console is available only in VGA mode.")
+    if chip and not spi:
+        raise ValueError("--chip requires --spi")
     if action == "ports":
         found = ports()
         for address, boards in found.items():
@@ -120,11 +127,11 @@ def execute(action, port, image, backup, dry_run, report, confirm):
             report("No USB serial ports found.")
         return
     if action == "check":
-        sketch(None, report)
+        sketch(None, report, source_file)
         return
     target = None
     if action in ("flash", "verify"):
-        target = vga.image_bytes(image)
+        target = vga.image_bytes(image, stock_only=spi)
         kind = "8 MiB VA NOR" if len(target) == vga.stock.NOR_SIZE else "Diamond P935"
         report(f"Validated {kind} image  SHA-256 {vga.digest(target)}")
         if dry_run:
@@ -135,8 +142,14 @@ def execute(action, port, image, backup, dry_run, report, confirm):
             raise ValueError("Choose a new backup filename")
     check_port(port)
     if action == "upload":
-        confirm(f"Replace the Mega 2560 sketch on {port}? Disconnect the TV and any Magnos equipment.")
-        sketch(port, report)
+        confirm(f"Upload {source_file.name} to the Mega 2560 on {port}? Disconnect VGA, the SPI fixture and all other equipment.")
+        sketch(port, report, source_file)
+        if spi:
+            report("SPI sketch uploaded and verified. Disconnect USB before attaching a voltage-matched fixture.")
+            return
+    if spi:
+        direct_spi.run(action, port, chip, target, backup, report, confirm)
+        return
     if action == "flash":
         confirm(f"Program the TV's single-bank firmware via {port} after a verified backup to {backup}?\n"
                 f"Image  {image}\nSHA-256  {vga.digest(target)}\n"
@@ -198,6 +211,10 @@ def main(argv=None):
         ("verify", "Compare a fitted Diamond P935 or full 8 MiB VA image"),
         ("flash", "Back up NOR, program changed P935 blocks and verify")):
         p = actions.add_parser(name, help=help_text)
+        if name in ("check", "upload", "probe", "backup", "verify", "flash"):
+            p.add_argument("--spi", action="store_true", help="Use the separate M260VASPI sketch and detached NOR fixture")
+        if name in ("probe", "backup", "verify", "flash"):
+            p.add_argument("--chip", default="", help="Exact flashrom chip name for SPI")
         if name not in ("gui", "ports", "check"):
             p.add_argument("--port", required=name != "flash")
         if name in ("verify", "flash"):
@@ -216,9 +233,12 @@ def main(argv=None):
         return
     if args.action == "flash" and not args.dry_run and not (args.port and args.backup):
         parser.error("TV flash requires --port and --backup or an offline --dry-run")
+    if getattr(args, "spi", False) and getattr(args, "yes", False) and args.action == "flash":
+        parser.error("Direct SPI restoration requires interactive confirmation after backup")
     execute(args.action, getattr(args, "port", None), getattr(args, "image", None),
             getattr(args, "backup", None), getattr(args, "dry_run", False),
-            lambda msg: print(msg, flush=True), (lambda _: None) if getattr(args, "yes", False) else prompt)
+            lambda msg: print(msg, flush=True), (lambda _: None) if getattr(args, "yes", False) else prompt,
+            spi=getattr(args, "spi", False), chip=getattr(args, "chip", ""))
 
 
 if __name__ == "__main__":

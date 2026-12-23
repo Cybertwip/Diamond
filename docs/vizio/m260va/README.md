@@ -1,8 +1,9 @@
-# Vizio M260VA / M260VA-MX VGA service with a Mega 2560
+# Vizio M260VA / M260VA-MX service with a Mega 2560
 
 **Experimental. The UART contacts, voltage, boot timing and NOR operations still
 need validation on a physical TV.** Keep the TV disconnected while preparing
-the Mega. The first TV test is receive-only. A failed single-bank write can leave
+the Mega. VGA service requires a responding bootloader. For a silent TV, see
+[Direct SPI recovery](#direct-spi-recovery). A failed single-bank write can leave
 the TV unbootable. Have stable power and independent NOR recovery available.
 
 ## Prepare the Mega over USB
@@ -186,6 +187,55 @@ loss can damage the installation even with the header written last.
 After success, power down before disconnecting the adapter and boot normally.
 If a write is interrupted or verification fails, keep the backup and log.
 Avoid blind retries or power cycles. Use qualified recovery assistance.
+
+## Direct SPI recovery
+
+A missing banner can mean the wrong UART contact, a silent console, a USB
+disconnect or a startup fault. It cannot establish a damaged bootloader.
+**Direct SPI recovery** uses the flash chip outside the TV. It never uses
+the VGA cable, TV power or the boot console.
+
+**Keep VGA disconnected.** The [Mega 2560](https://store.arduino.cc/products/arduino-mega-2560-rev3)
+uses 5 V logic. Have a qualified technician identify the actual chip, confirm
+it is a supported 8 MiB SPI NOR, and place it in a matching off-board fixture.
+Use level translation in both directions and a regulated supply matched to
+the chip datasheet. The fixture must handle ground, chip-select bias and
+protection pins. The marking determines the package and pin numbers.
+Never attach the Mega directly to the chip or the powered board.
+
+![The Mega uses pins 50–53 through a voltage-matched fixture with a detached SPI NOR.](mega-spi.svg)
+
+1. Select **Vizio → Direct SPI recovery**. Choose this set’s known-good **full
+   8 MiB stock backup**. Use **Check image** offline. The P935 component lacks
+   the bootloader. This mode defaults to `VIZIO_M260VA.bin` and leaves the
+   picker available if the file is absent.
+2. With USB alone, check and upload [M260VASPI.ino](../../../firmware/vizio-m260va-mx/M260VASPI/M260VASPI.ino).
+   This replaces the VGA sketch. Unplug USB before fitting the adapter.
+3. Use [flashrom](https://manpages.debian.org/trixie/flashrom/flashrom.8.en.html)
+   with [serprog](https://chromium.googlesource.com/chromiumos/third_party/flashrom/+/master/doc/supported_hw/supported_prog/serprog/arduino_flasher.rst)
+   support. Install it on PATH, keep its executable beside `flash`, or set
+   `FLASHROM`. **Probe chip** drives SPI. Compare the log against the chip
+   marking and enter the exact matching flashrom name. Stop on ambiguity.
+4. **Back up and restore stock** requires a new destination and two matching
+   chip reads. It verifies the saved backup before asking to replace all
+   differing areas, including boot code and settings. Keep power steady and
+   the Mac awake. The tool verifies the write and reads back all 8 MiB.
+   Keep both backups. If verification fails, stop before reinstalling the chip.
+
+```sh
+IMAGE=firmware/vizio-m260va-mx/VIZIO_M260VA.bin
+"$FLASH" vizio-m260va-mx flash --spi --dry-run --image "$IMAGE"
+"$FLASH" vizio-m260va-mx check --spi
+"$FLASH" vizio-m260va-mx upload --spi --port "$PORT"  # USB only
+# With the detached chip and voltage-matched fixture ready
+"$FLASH" vizio-m260va-mx probe --spi --port "$PORT"
+# Set CHIP from the physical marking and the probe results first
+"$FLASH" vizio-m260va-mx flash --spi --port "$PORT" --chip "$CHIP" \
+    --image "$IMAGE" --backup "$HOME/M260VA/before-recovery.bin"
+```
+
+The SPI workflow has been tested with a simulated NOR and Mega.
+Physical chip compatibility and cold startup remain unverified.
 
 ## Protocol evidence and open checks
 

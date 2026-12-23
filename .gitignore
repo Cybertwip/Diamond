@@ -32,6 +32,9 @@ wget-log*
 !/firmware/vizio-m260va-mx/M260VA/
 /firmware/vizio-m260va-mx/M260VA/*
 !/firmware/vizio-m260va-mx/M260VA/M260VA.ino
+!/firmware/vizio-m260va-mx/M260VASPI/
+/firmware/vizio-m260va-mx/M260VASPI/*
+!/firmware/vizio-m260va-mx/M260VASPI/M260VASPI.ino
 
 # Finder metadata.  It appears in any directory that has been opened, holds icon
 # positions and nothing else, and there is no way to stop it being written.

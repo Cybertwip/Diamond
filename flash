@@ -38,9 +38,10 @@ required="$diamond_flash_binary"
 case "${1:-} ${2:-}" in
     ' '|gui\ *|--gui\ *|*\ gui|*\ --gui) required="$support/common/flash_gui.py" ;;
     vizio-m260va*|list\ vizio-m260va*) required="$support/vizio-m260va-mx/flash.py" ;;
-    j36-ultra\ apps) required="$support/j36-ultra/MVIIFlash.bin.sha256" ;;
+    j36-ultra\ apps|j36-ultra\ ram64|j36-ultra\ dram) required="$support/j36-ultra/MVIIFlash.bin.sha256" ;;
 esac
-if [ ! -x "$diamond_flash_binary" ] || [ ! -s "$required" ]; then
+if [ ! -x "$diamond_flash_binary" ] || [ ! -s "$required" ] ||
+    [ "$diamond_flash_root/tools/cmd/mvii-flash/board_ram64.go" -nt "$diamond_flash_binary" ]; then
     printf '%s\n' 'Building the native flash tool...'
     make -C "$diamond_flash_root" tools
 fi

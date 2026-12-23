@@ -51,6 +51,7 @@ func namesForApps(image string) boardImageNames {
 
 type boardOptions struct {
 	board, action, device, packageDir, imagePath string
+	worker                                       string
 	dryRun, help, yes, reboot, verify            bool
 	noPreRead, deviceDigest                      bool
 }
@@ -161,6 +162,7 @@ Usage:
   flash j36-ultra|alcatel-pixi7|joinet-j13|vizio-m260va-mx gui
   flash j36-ultra --reboot [--device ID] [--dry-run]
   flash alcatel-pixi7 --reboot [--device ID] [--dry-run]
+  flash j36-ultra ram64|dram [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash j36-ultra diamond|apps|lk|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash alcatel-pixi7 diamond|apps|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash joinet-j13 diamond|apps|splash [--verify] [--package DIR] [--yes] [--dry-run]
@@ -170,11 +172,17 @@ Usage:
   flash vizio-m260va-mx backup --port PORT --backup NEW.bin
   flash vizio-m260va-mx verify --port PORT --image FILE.bin
   flash vizio-m260va-mx flash --image FILE.bin (--dry-run | --port PORT --backup NEW.bin) [--yes]
+  flash vizio-m260va-mx check --spi
+  flash vizio-m260va-mx upload|probe --spi --port PORT
+  flash vizio-m260va-mx backup --spi --port PORT --chip NAME --backup NEW.bin
+  flash vizio-m260va-mx verify --spi --port PORT --chip NAME --image STOCK.bin
+  flash vizio-m260va-mx flash --spi --image STOCK.bin (--dry-run | --port PORT --chip NAME --backup NEW.bin)
   flash alcatel-pixi7 diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash list [j36-ultra|alcatel-pixi7|vizio-m260va-mx]
 
 M260VA upload replaces the Mega 2560 sketch. TV flash uses its VGA UART and
-checks an 8 MiB NOR image. See docs/vizio/m260va before connecting anything.
+checks an 8 MiB NOR image. Direct SPI uses a separate sketch, flashrom and a
+detached chip in a voltage-matched fixture. See docs/vizio/m260va before wiring.
 
 Apps use build/package/arm/apps.img with apps.img.sha256 or the signed
 update/full/apps.ctw index (legacy update/apps.ctw also works). They can be
@@ -183,6 +191,11 @@ flashed before any board package is built. Select another apps directory with
 reject --image and overwrite stock cache and userdata. Install the matching
 Diamond boot before starting the J36.
 Other images default to build/package/arm/<board>. Use --package DIR to select another.
+J36 ram64 and dram replace BOOTIMG only. Both verify before reboot.
+They read ram64.img or dram.img plus its .sha256 from ../RAM64/build/j36-ultra
+beside the Diamond checkout, or from --package DIR or --image FILE.
+USB auto-start requires a matching RAM64 LK already installed.
+
 --image FILE replaces just the selected image and can differ from the package
 checksum. The package still supplies the loader, layout and matching boot image
 for sealed Pixi 7 apps. Relative paths start in the current working directory.
@@ -305,6 +318,10 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 			return o, errors.New("usage: flash <board> diamond|apps|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]; see flash --help for Alcatel diagnostic")
 		} else {
 			o.board, o.action = canonicalBoard(positional[0]), positional[1]
+			if o.board == "j36-ultra" && (o.action == "ram64" || o.action == "dram") {
+				// Use the canonical boot target for snapshot, hash list and MTK transport.
+				o.worker, o.action, o.verify = o.action, "diamond", true
+			}
 			if o.board == "j36-ultra" && o.action == "lk" {
 				o.action = "splash" // same image, PMT check and backup
 			}
@@ -487,6 +504,9 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 	plan, err := prepareBoardFlash(root, o)
 	if err != nil {
 		return err
+	}
+	if o.worker != "" {
+		fmt.Fprintf(out, "J36 %s worker. USB auto-start requires RAM64 LK. UBOOT is unchanged.\n", o.worker)
 	}
 	reboot := "disabled"
 	if o.reboot {
@@ -829,6 +849,9 @@ func (p *boardFlashPlan) revalidate() error {
 	return nil
 }
 func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
+	if o.worker != "" {
+		return prepareRAM64(root, o)
+	}
 	if o.action == "apps" {
 		if p, err := prepareSharedApps(root, o); err != nil || p != nil {
 			return p, err

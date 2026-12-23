@@ -3,18 +3,19 @@
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 import flash
 from flash_panel import FileLabel, Selector, button, card, divider, label, row
 
 
 class VizioPanel(QWidget):
-    def __init__(self, window):
+    def __init__(self, window, *, spi=False):
         super().__init__()
         self.setObjectName("panel")
         self.window = window
-        self.image = flash.default_image()
+        self.spi = spi
+        self.image = flash.default_image(stock_only=spi)
         self.ports = None
         self.needs_port = []
         layout = QVBoxLayout(self)
@@ -28,28 +29,39 @@ class VizioPanel(QWidget):
             return widget
 
         connection = card(layout, True)
-        connection.addWidget(label("Arduino Mega 2560", "title"))
+        self.mode = Selector()
+        self.mode.addItems(["VGA console", "Direct SPI recovery"])
+        self.mode.setCurrentIndex(int(spi))
+        self.mode.currentIndexChanged.connect(lambda i: window.change_board(spi=bool(i)))
+        connection.addWidget(self.mode)
         self.port = Selector()
         self.port.setMinimumContentsLength(18)
         self.port.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.port.currentIndexChanged.connect(self.selected)
         connection.addWidget(self.port, 1)
         connection.addWidget(button("Rescan", lambda: self.scan(force=True)))
-        connection.addWidget(action("Probe", "probe", "mint"))
+        connection.addWidget(action("Probe chip" if spi else "Probe", "probe", "mint"))
 
         columns = QHBoxLayout()
         columns.setSpacing(14)
         layout.addLayout(columns)
         left, right = card(columns), card(columns)
-        left.addWidget(label("01    ARDUINO ADAPTER", "eyebrow"))
-        left.addWidget(label("M260VA.ino", "title"))
-        left.addWidget(label("Disconnect VGA and any Magnos equipment before uploading the sketch.", wrap=True))
+        left.addWidget(label("01    ARDUINO MEGA 2560", "eyebrow"))
+        left.addWidget(label("M260VASPI.ino" if spi else "M260VA.ino", "title"))
+        left.addWidget(label("Upload with USB only. Disconnect VGA, the chip fixture and all other equipment.", wrap=True))
         row(left, action("Check build", "check"), action("Upload sketch…", "upload", "blue"))
         divider(left)
-        row(left, label("02    TV CONNECTION", "eyebrow"), None, label("115200  ·  8N1"))
-        left.addWidget(label("For Listen only, disconnect D18 and the adapter output to the TV. Verify TV RX before Identify NOR.", wrap=True))
-        row(left, action("Listen only", "listen", "blue"), action("Identify NOR", "identify"))
-        right.addWidget(label("03    TV FIRMWARE", "eyebrow"))
+        if spi:
+            left.addWidget(label("02    DETACHED SPI NOR", "eyebrow"))
+            left.addWidget(label("Match the chip marking to the flashrom probe log. No TV boot banner is needed.", wrap=True))
+            self.chip = QLineEdit()
+            self.chip.setPlaceholderText("Exact flashrom chip name")
+            left.addWidget(self.chip)
+        else:
+            row(left, label("02    TV CONNECTION", "eyebrow"), None, label("115200  ·  8N1"))
+            left.addWidget(label("For Listen only, disconnect D18 and the adapter output to the TV. Verify TV RX before Identify NOR.", wrap=True))
+            row(left, action("Listen only", "listen", "blue"), action("Identify NOR", "identify"))
+        right.addWidget(label("03    STOCK BACKUP" if spi else "03    TV FIRMWARE", "eyebrow"))
         self.name = FileLabel()
         self.detail = label("")
         right.addWidget(self.name)
@@ -58,9 +70,10 @@ class VizioPanel(QWidget):
         row(right, button("Choose image…", self.choose, "blue"), action("Check image", "dry"))
         divider(right)
         right.addWidget(label("NOR SERVICE   /   8 MiB", "eyebrow"))
-        row(right, action("Save backup…", "backup"), action("Verify TV", "verify"))
-        right.addWidget(action("Back up and flash TV…", "flash", "peach"))
-        window.warning.setText("No direct VGA wires. Use a voltage-matched, isolated UART adapter and verified TV pins.")
+        row(right, action("Save backup…", "backup"), action("Verify chip" if spi else "Verify TV", "verify"))
+        right.addWidget(action("Back up and restore stock…" if spi else "Back up and flash TV…", "flash", "peach"))
+        window.warning.setText("Disconnect VGA. Use only a detached chip in a voltage-matched SPI fixture. The Mega uses 5 V."
+                               if spi else "No direct VGA wires. Use a voltage-matched, isolated UART adapter and verified TV pins.")
         self.scan()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.scan)
@@ -91,7 +104,8 @@ class VizioPanel(QWidget):
         if not names:
             self.window.status.setText("Waiting for USB. Check the data cable and connect the Mega directly. Scanning automatically.")
         else:
-            self.window.status.setText("Probe checks the installed sketch. Use Upload sketch for a new adapter.")
+            self.window.status.setText("Probe chip uses flashrom and drives SPI. Check image works offline." if self.spi
+                                       else "Probe checks the installed sketch. Use Upload sketch for a new adapter.")
 
     def selected(self):
         selected = self.port.currentData()
@@ -105,7 +119,7 @@ class VizioPanel(QWidget):
     def show_image(self):
         self.name.set_file(self.image, "No image selected")
         if not self.image:
-            self.detail.setText("Choose a fitted P935 or an 8 MiB NOR backup.")
+            self.detail.setText("Choose this TV’s 8 MiB stock backup." if self.spi else "Choose a fitted P935 or an 8 MiB NOR backup.")
             return
         kind = "Diamond P935" if self.image.suffix.lower() == ".p935" else "NOR image"
         try:
@@ -118,7 +132,8 @@ class VizioPanel(QWidget):
 
     def choose(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select TV firmware",
-            str(self.image.parent) if self.image else "", "TV images (*.p935 *.bin *.BIN);;All files (*)")
+            str(self.image.parent) if self.image else "",
+            "Stock NOR (*.bin *.BIN);;All files (*)" if self.spi else "TV images (*.p935 *.bin *.BIN);;All files (*)")
         if path:
             self.image = Path(path)
             self.show_image()
@@ -135,5 +150,6 @@ class VizioPanel(QWidget):
                 return
             backup = Path(path)
         port, image, window = self.port.currentData(), self.image, self.window
+        chip = self.chip.text().strip() if self.spi else ""
         window.run(lambda: flash.execute("flash" if action == "dry" else action, port, image, backup,
-            action == "dry", lambda line: window.report(line + "\n"), window.confirm))
+            action == "dry", lambda line: window.report(line + "\n"), window.confirm, spi=self.spi, chip=chip))

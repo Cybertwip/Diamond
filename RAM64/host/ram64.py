@@ -24,7 +24,7 @@ BOARDS = ("j36-ultra", "alcatel-pixi7", "joinet-j13")
 NAMES = ("J36 Ultra", "Alcatel Pixi 7", "Joinet J13", "RAM64 app")
 SOC = ("MT6592", "MSM8916", "ATM702x", "WebAssembly")
 OPS = ("hello", "put", "get", "zero", "matmul", "add", "mul", "relu",
-       "softmax", "rmsnorm", "silu", "layernorm", "gelu", "save", "load")
+       "softmax", "rmsnorm", "silu", "layernorm", "gelu", "save", "load", "hyper_info", "hyper_trim")
 MATH = OPS[4:13]
 MAGIC, HEADER, CHUNK, DIM = 0x314d3652, struct.Struct("<11I"), 4096, 512
 CPU1, CPU2 = 0x31555043, 0x32555043
@@ -52,7 +52,8 @@ def cpu_report(board, payload):
                 code=error, detail=detail, released=released, signalled=signalled,
                 online=online, last=last, last_cores=last.bit_count())
 SCRATCH = 3 * DIM * DIM  # first 3 MiB reserved for transient solver tiles
-ERRORS = ("ok", "checksum", "opcode", "length", "bounds", "overlap", "shape", "storage")
+ERRORS = ("ok", "checksum", "opcode", "length", "bounds", "overlap", "shape", "storage",
+          "Hyper Memory full", "Hyper Memory data error")
 
 
 def encode(values):
@@ -237,7 +238,7 @@ class Node:
                 if k == CPU1 and self.smp is None:
                     self.smp = dict(version=1, maximum=8 if board == 1 else 4)
                 payload, count = payload[:8], 2
-            expected = 2 if op == "hello" else n if op == "get" else 0
+            expected = {"hello": 2, "get": n, "hyper_info": 12}.get(op, 0)
             if count != expected:
                 raise OSError("short response")
             if hasattr(self,"board") and (self.board,self.words) != (board,words):

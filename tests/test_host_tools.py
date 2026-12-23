@@ -58,9 +58,10 @@ class NativeHostToolTests(unittest.TestCase):
         icon = self.repo / "device/common/flash-icon.icns"
         icon.parent.mkdir(parents=True, exist_ok=True)
         icon.write_bytes(b"icns")
-        sketch = self.repo / helper.VIZIO_SKETCH
-        sketch.parent.mkdir(parents=True, exist_ok=True)
-        sketch.write_text("Mega sketch")
+        for relative in (helper.VIZIO_SKETCH, helper.VIZIO_SPI_SKETCH):
+            sketch = self.repo / relative
+            sketch.parent.mkdir(parents=True, exist_ok=True)
+            sketch.write_text("Mega sketch")
         (sketch.parents[1] / "VIZIO_M260VA.bin").write_bytes(b"private")
         for folder, files in helper.BOARD_SUPPORT.items():
             for name in files:
@@ -83,6 +84,7 @@ class NativeHostToolTests(unittest.TestCase):
                                  "vizio-m260va-mx/vga_gui.py"):
                     self.assertEqual((root / relative).read_text(), Path(relative).name)
                 self.assertEqual((root.parent / helper.VIZIO_SKETCH).read_text(), "Mega sketch")
+                self.assertEqual((root.parent / helper.VIZIO_SPI_SKETCH).read_text(), "Mega sketch")
                 self.assertFalse((root.parent / "firmware/vizio-m260va-mx/VIZIO_M260VA.bin").exists())
                 if platform == "macos":
                     bundle = root.parents[1] / "Diamond Flash.app/Contents"
@@ -91,6 +93,7 @@ class NativeHostToolTests(unittest.TestCase):
                     self.assertEqual(info["DiamondPython"], sys.executable)
                     self.assertEqual((bundle / "MacOS/flash").read_bytes(), b"native executable fixture")
                     self.assertTrue((bundle / "Resources/support" / helper.VIZIO_SKETCH).is_file())
+                    self.assertTrue((bundle / "Resources/support" / helper.VIZIO_SPI_SKETCH).is_file())
                     self.assertTrue((bundle / "Resources/support/device/common/flash_panel.py").is_file())
                 loader = root / "j36-ultra/MVIIFlash.bin"
                 self.assertEqual(loader.read_bytes(), self.loader)

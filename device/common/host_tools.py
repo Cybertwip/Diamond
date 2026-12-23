@@ -23,8 +23,9 @@ if os.name != "nt":
 
 TARGETS = {"macos": "darwin", "windows": "windows", "linux": "linux"}
 VIZIO_SKETCH = Path("firmware/vizio-m260va-mx/M260VA/M260VA.ino")
+VIZIO_SPI_SKETCH = Path("firmware/vizio-m260va-mx/M260VASPI/M260VASPI.ino")
 BOARD_SUPPORT = {
-    "vizio-m260va-mx": ("flash.py", "vga.py", "vga_gui.py", "stock.py", "lzhs.py", "tpv.py"),
+    "vizio-m260va-mx": ("flash.py", "vga.py", "vga_gui.py", "direct_spi.py", "stock.py", "lzhs.py", "tpv.py"),
     "joinet-j13": ("flash.py", "package.py", "recovery.py", "misc_volume.py",
                    "build-boot.py", "device.json", "kernel/stock.json"),
     "common": ("release_package.py", "flash_gui.py", "flash_panel.py", "flash-icon.svg"),
@@ -92,9 +93,10 @@ def build_board_support(repo, temporary, destination, *, required, mac_app=False
             target = support / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(repo / relative, target)
-    # Only the adapter sketch is portable. Never bundle TV backups.
-    (support / VIZIO_SKETCH).parent.mkdir(parents=True)
-    shutil.copyfile(repo / VIZIO_SKETCH, support / VIZIO_SKETCH)
+    # Only the adapter sketches are portable. Never bundle TV backups.
+    for sketch in (VIZIO_SKETCH, VIZIO_SPI_SKETCH):
+        (support / sketch).parent.mkdir(parents=True)
+        shutil.copyfile(repo / sketch, support / sketch)
     if mac_app:
         build_macos_app(repo, temporary, destination)
     for source in support.rglob("*"):

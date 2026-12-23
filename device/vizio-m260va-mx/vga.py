@@ -212,8 +212,8 @@ def check_map(reply):
         raise ValueError("Expected 128 contiguous 64 KiB NOR erase blocks on an 8 MiB TV")
 
 
-def default_image(roots):
-    for name in (DIAMOND_IMAGE, STOCK_IMAGE):
+def default_image(roots, *, stock_only=False):
+    for name in ((STOCK_IMAGE,) if stock_only else (DIAMOND_IMAGE, STOCK_IMAGE)):
         for root in roots:
             path = root / name
             if path.is_file() and not path.is_symlink():
@@ -248,12 +248,14 @@ def nor_component(data):
     return data[stock.FIRM:end]
 
 
-def image_bytes(path):
+def image_bytes(path, *, stock_only=False):
     info = path.lstat()
+    if stock_only and info.st_size != stock.NOR_SIZE:
+        raise ValueError("Direct recovery requires a full 8 MiB stock backup from this TV.")
     if not stat.S_ISREG(info.st_mode) or not stock.HEADER_BYTES <= info.st_size <= stock.NOR_SIZE:
         raise ValueError("Select a fitted Diamond P935 image or an 8 MiB M260VA NOR backup")
     data = path.read_bytes()
-    if data.startswith(b"P935"):
+    if data.startswith(b"P935") and not stock_only:
         diamond_program(data)
         return data
     if len(data) != stock.NOR_SIZE:
@@ -261,6 +263,8 @@ def image_bytes(path):
     component = nor_component(data)
     program = stock.decode_p935(component)
     if program.startswith(stock.WARM_ID, 4):
+        if stock_only:
+            raise ValueError("Choose a known-good stock backup for direct SPI recovery.")
         diamond_program(component)
     else:
         stock.stock_identity(program)
@@ -312,6 +316,10 @@ def backup(link, path, report):
     current = snapshot(link, report, "Reading NOR")
     if snapshot(link, report, "Checking NOR") != current:
         raise ValueError("Two NOR reads differ. Check the UART link before programming.")
+    return save_backup(path, current, report)
+
+
+def save_backup(path, current, report):
     with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600), "wb") as f:
         f.write(current)
         f.flush()

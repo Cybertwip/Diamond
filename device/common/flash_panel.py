@@ -294,7 +294,7 @@ class Window(QWidget):
         self.timer.timeout.connect(self.poll)
         self.timer.start(60)
 
-    def change_board(self):
+    def change_board(self, *, spi=False):
         board = self.select.currentData()
         if self.panel:
             self.stack.removeWidget(self.panel)
@@ -304,7 +304,7 @@ class Window(QWidget):
         self.append("\n" + BOARDS[board][0] + "\n")
         if board == VIZIO:
             from vga_gui import VizioPanel
-            self.panel = VizioPanel(self)
+            self.panel = VizioPanel(self, spi=spi)
         else:
             self.panel = BoardPanel(self, board)
         self.stack.insertWidget(1, self.panel)

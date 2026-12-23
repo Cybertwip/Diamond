@@ -8,7 +8,14 @@
 struct bank { uint32_t start, words; };
 #include "pool_map.h"
 
+#ifdef RAM64_HYPER
+#include "hyper.h"
+#endif
 static inline unsigned capacity(const struct worker *w) {
+#ifdef RAM64_HYPER
+    // Only solver scratch may be directly addressed. The rest backs SAVE/LOAD.
+    if (w->initialized) return HYPER_SCRATCH;
+#endif
     return w->initialized ? POOL_TOTAL_WORDS : w->words;
 }
 

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 312" width="1040" height="312" role="img" aria-labelledby="title description">
+  <title id="title">Off-board SPI recovery signal paths</title>
+  <desc id="description">A fixture translates every signal. The detached NOR sends data to Mega D50. D51 sends data, D52 supplies the clock, D53 selects the chip. VGA and the TV remain disconnected.</desc>
+  <style>
+    text{font:20px Arial,sans-serif;fill:#163346;text-anchor:middle}
+    .head{font-size:24px;font-weight:bold}
+    .warn{fill:#922637;font-weight:bold}
+    .box{fill:white;stroke:#a3b9c5}
+  </style>
+  <defs>
+    <marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+      <path d="M0 0L6 3L0 6Z" fill="#116b66"/>
+    </marker>
+  </defs>
+  <rect width="1040" height="312" rx="18" fill="#f2f6f9"/>
+  <rect x="24" y="20" width="246" height="232" rx="14" class="box"/>
+  <rect x="770" y="20" width="246" height="232" rx="14" class="box"/>
+  <rect x="350" y="20" width="340" height="232" rx="14" fill="#dcefe9" stroke="#68ab9d"/>
+  <text class="head" x="147" y="57">Mega 2560 · 5 V</text>
+  <text class="head" x="520" y="57">Level translation</text>
+  <text class="head" x="893" y="57">Detached NOR</text>
+  <g fill="none" stroke="#116b66" stroke-width="3.5" marker-end="url(#arrow)">
+    <path d="M768 94H274"/><path d="M272 137H766"/><path d="M272 180H766"/><path d="M272 223H766"/>
+  </g>
+  <text x="147" y="101">D50 · CIPO / MISO</text><text x="893" y="101">SO · data out</text>
+  <text x="147" y="144">D51 · COPI / MOSI</text><text x="893" y="144">SI · data in</text>
+  <text x="147" y="187">D52 · SCK</text><text x="893" y="187">CLK · clock</text>
+  <text x="147" y="230">D53 · SS</text><text x="893" y="230">CS# · select</text>
+  <text class="warn" x="520" y="290">No VGA or TV connection. The fixture supplies the chip at its rated voltage.</text>
+</svg>

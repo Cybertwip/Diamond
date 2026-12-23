@@ -22,6 +22,9 @@ void configure(struct worker *w, const struct resources *r) {
     w->words = WORDS;
     w->resources = r;
     w->storage = 0;
+#ifdef RAM64_HYPER
+    if (w->initialized) w->storage = HYPER_BYTES;
+#endif
 #if !__STDC_HOSTED__
     // Only a resident loader with an authoritative memory map can enlarge
     // this span. Never probe for RAM by touching an unknown address.
@@ -177,6 +180,10 @@ static enum status dispatch(struct worker *w, unsigned *reply) {
     uint32_t expected = h->crc;
     if (h->magic != MAGIC || checksum(f) != expected) return BAD_CRC;
     if (h->count && h->op != PUT) return BAD_LENGTH;
+#ifdef RAM64_HYPER
+    if (w->initialized && h->op >= SAVE)
+        return hyper_dispatch(w, reply);
+#endif
     switch (h->op) {
     case HELLO: {
         uint64_t bytes = w->storage;

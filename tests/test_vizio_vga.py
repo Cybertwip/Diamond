@@ -19,6 +19,7 @@ BOARD = HERE.parent / "device/vizio-m260va-mx"
 sys.path.insert(0, str(BOARD))
 import stock
 import vga
+import direct_spi
 spec = importlib.util.spec_from_file_location("vizio_flash", BOARD / "flash.py")
 flash = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(flash)
@@ -66,6 +67,9 @@ class VizioHostTests(unittest.TestCase):
             self.assertEqual(vga.default_image([root]), backup)
             warm.touch()
             self.assertEqual(vga.default_image([root]), warm)
+            self.assertEqual(vga.default_image([root], stock_only=True), backup)
+            backup.unlink()
+            self.assertIsNone(vga.default_image([root], stock_only=True))
 
     def test_component_integrity_and_merge_with_live_nor(self):
         original = bytearray(stock.HEADER_BYTES)
@@ -242,6 +246,94 @@ class VizioHostTests(unittest.TestCase):
                 os.write(master, vga.BANNER + b"\r\n")
                 link.request("HELLO", 1)
                 self.assertEqual(os.read(master, 64), b"HELLO\n")
+
+
+class DirectSPITests(unittest.TestCase):
+    def test_recovery_rejects_component_before_serial_access(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(flash, "check_port") as port:
+            image = Path(tmp) / "diamond.p935"
+            image.write_bytes(b"P935" + bytes(512))
+            with self.assertRaisesRegex(ValueError, "8 MiB stock"):
+                flash.main(["flash", "--spi", "--dry-run", "--image", str(image)])
+            port.assert_not_called()
+
+    def test_spi_upload_uses_other_sketch_and_never_waits_for_uart(self):
+        with patch.object(flash, "check_port"), patch.object(flash, "sketch") as sketch, \
+                patch.object(vga, "serial_link") as uart, patch("builtins.print"):
+            flash.main(["upload", "--spi", "--port", "test", "--yes"])
+            self.assertEqual(sketch.call_args.args[2].name, "M260VASPI.ino")
+            self.assertTrue(sketch.call_args.args[2].is_file())
+            uart.assert_not_called()
+
+    def test_spi_backup_and_restore_faults(self):
+        original = b"A" * stock.NOR_SIZE
+        target = b"B" * stock.NOR_SIZE
+        for fault in ("mismatch", "cancel", "error", "readback", "noop", "restore"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                backup = Path(tmp) / "preserved.bin"
+                operations = []
+                def invoke(command, **kw):
+                    self.assertEqual(command[:5], ["flashrom", "-p", "serprog:dev=test:115200", "-c", "test-chip"])
+                    op, path = command[-2:]
+                    operations.append(op)
+                    result = 0
+                    if op == "-r":
+                        wrong = fault == "mismatch" and len(operations) == 2
+                        restored = "-w" in operations and fault != "readback"
+                        path.write_bytes(target if wrong or restored else original)
+                    else:
+                        self.assertEqual(op, "-w")
+                        self.assertEqual(backup.read_bytes(), original)
+                        self.assertEqual(path.read_bytes(), target)
+                        result = int(fault == "error")
+                    return subprocess.CompletedProcess(command, result, stdout="simulated")
+
+                def confirm(msg):
+                    if fault == "cancel" and backup.exists():
+                        raise ValueError("cancelled")
+
+                errors = {"mismatch": "reads differ", "cancel": "cancelled",
+                          "error": "flashrom stopped", "readback": "readback mismatch"}
+                check = self.assertRaisesRegex((ValueError, RuntimeError), errors[fault]) if fault in errors else nullcontext()
+                with patch.object(direct_spi, "flashrom", return_value="flashrom"), \
+                        patch.object(direct_spi.subprocess, "run", side_effect=invoke), check:
+                    direct_spi.run("flash", "test", "test-chip", original if fault == "noop" else target,
+                                   backup, Mock(), confirm)
+                self.assertEqual(operations[:2], ["-r", "-r"])
+                self.assertEqual(operations.count("-w"), int(fault in ("error", "readback", "restore")))
+                self.assertEqual(backup.exists(), fault != "mismatch")
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("c++"), "POSIX sketch simulation")
+    def test_flashrom_serprog_and_sketch_over_pseudoterminal(self):
+        import tty
+        local = HERE.parent / "build/package/tools/flashrom"
+        binary = os.environ.get("FLASHROM") or shutil.which("flashrom") or (str(local) if local.is_file() else None)
+        if not binary:
+            self.skipTest("Install flashrom with serprog for this integration test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("Arduino.h", "SPI.h"):
+                (root / name).touch()
+            exe = root / "spi-simulator"
+            subprocess.run(["c++", "-std=c++11", "-I", root, HERE / "vizio_spi.cpp", "-o", exe], check=True)
+            before = root / "simulated-chip.bin"
+            backup = root / "backup.bin"
+            data = bytes(range(256)) * (stock.NOR_SIZE // 256)
+            before.write_bytes(data)
+            changed = bytearray(data)
+            for offset in (0, stock.FIRM, stock.PICTURE, stock.NOR_SIZE - 1):
+                changed[offset] ^= 0x5a
+            master, slave = os.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            tty.setraw(slave)
+            with subprocess.Popen([exe, before], stdin=master, stdout=master) as simulator, \
+                    patch.object(direct_spi, "flashrom", return_value=binary):
+                try:
+                    direct_spi.run("flash", os.ttyname(slave), "MX25L6405D", changed, backup, Mock(), Mock())
+                    self.assertEqual(backup.read_bytes(), data)
+                finally:
+                    simulator.terminate()
 
 
 @unittest.skipUnless(shutil.which("c++"), "C++ compiler required for sketch simulation")
