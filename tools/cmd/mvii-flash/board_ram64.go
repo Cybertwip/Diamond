@@ -11,27 +11,32 @@ import (
 	"path/filepath"
 )
 
+func requireWorkerImage(worker string, o boardOptions) error {
+	if o.imagePath == "" {
+		return fmt.Errorf("j36-ultra %s requires --image FILE", worker)
+	}
+	if o.packageDir != "" {
+		return fmt.Errorf("j36-ultra %s uses --image FILE only. Omit --package", worker)
+	}
+	return nil
+}
+
 // Both standalone workers are J36 boot images. Neither the image nor its
 // sidecar may choose a partition, memory layout or USB programmer.
 func prepareRAM64(root string, o boardOptions) (*boardFlashPlan, error) {
 	if o.board != "j36-ultra" || o.action != "diamond" || (o.worker != "ram64" && o.worker != "dram") {
 		return nil, errors.New("RAM64 requires the J36 BOOTIMG target")
 	}
-	path := o.imagePath
-	if path == "" {
-		dir := o.packageDir
-		if dir == "" {
-			dir = filepath.Join(filepath.Dir(root), "RAM64", "build", o.board)
-		}
-		path = filepath.Join(dir, o.worker+".img")
+	if err := requireWorkerImage(o.worker, o); err != nil {
+		return nil, err
 	}
-	path, err := filepath.Abs(path)
+	path, err := filepath.Abs(o.imagePath)
 	if err != nil {
 		return nil, err
 	}
 	image, info, err := readBoardFile(path, int64(j36UltraScatterBootImageSize))
 	if err != nil {
-		return nil, fmt.Errorf("build with make -C ../RAM64/firmware: %w", err)
+		return nil, fmt.Errorf("--image: %w", err)
 	}
 	want, err := readSidecar(path)
 	if err != nil {

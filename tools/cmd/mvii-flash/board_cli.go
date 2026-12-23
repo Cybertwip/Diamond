@@ -162,7 +162,7 @@ Usage:
   flash j36-ultra|alcatel-pixi7|joinet-j13|vizio-m260va-mx gui
   flash j36-ultra --reboot [--device ID] [--dry-run]
   flash alcatel-pixi7 --reboot [--device ID] [--dry-run]
-  flash j36-ultra ram64|dram [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash j36-ultra ram64|dram --image FILE [--verify] [--yes] [--reboot] [--device ID] [--no-pre-read] [--dry-run]
   flash j36-ultra diamond|apps|lk|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash alcatel-pixi7 diamond|apps|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash joinet-j13 diamond|apps|splash [--verify] [--package DIR] [--yes] [--dry-run]
@@ -190,12 +190,11 @@ flashed before any board package is built. Select another apps directory with
 --package DIR. J36 apps larger than 1200 MiB require a verified apps.img,
 reject --image and overwrite stock cache and userdata. Install the matching
 Diamond boot before starting the J36.
-Other images default to build/package/arm/<board>. Use --package DIR to select another.
-J36 ram64 and dram replace BOOTIMG only. Both verify before reboot.
-They read ram64.img or dram.img plus its .sha256 from ../RAM64/build/j36-ultra
-beside the Diamond checkout, or from --package DIR or --image FILE.
-USB auto-start requires a matching RAM64 LK already installed.
+J36 ram64 and dram require --image FILE with its matching FILE.sha256.
+They replace BOOTIMG only and verify before reboot. USB auto-start
+requires a matching RAM64 LK already installed.
 
+Other images default to build/package/arm/<board>. Use --package DIR to select another.
 --image FILE replaces just the selected image and can differ from the package
 checksum. The package still supplies the loader, layout and matching boot image
 for sealed Pixi 7 apps. Relative paths start in the current working directory.
@@ -319,6 +318,9 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 		} else {
 			o.board, o.action = canonicalBoard(positional[0]), positional[1]
 			if o.board == "j36-ultra" && (o.action == "ram64" || o.action == "dram") {
+				if err := requireWorkerImage(o.action, o); err != nil {
+					return o, err
+				}
 				// Use the canonical boot target for snapshot, hash list and MTK transport.
 				o.worker, o.action, o.verify = o.action, "diamond", true
 			}

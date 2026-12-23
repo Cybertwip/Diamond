@@ -8,11 +8,17 @@ import (
 
 func TestRAM64Actions(t *testing.T) {
 	for _, name := range []string{"dram", "ram64"} {
-		o, err := parseBoardOptions([]string{"j36-ultra", name, "--yes", "--reboot", "--dry-run", "--no-pre-read", "--package", "/images"})
-		if err != nil || o.action != "diamond" || o.worker != name || !o.yes || !o.reboot || !o.dryRun || !o.noPreRead || !o.verifyWrite() || o.packageDir != "/images" {
+		path := "/images/" + name + ".img"
+		for _, args := range [][]string{nil, {"--package", "/images"}, {"--package", "/images", "--image", path}} {
+			if _, err := parseBoardOptions(append([]string{"j36-ultra", name}, args...)); err == nil {
+				t.Fatalf("accepted invalid %s source %v", name, args)
+			}
+		}
+		o, err := parseBoardOptions([]string{"j36-ultra", name, "--yes", "--reboot", "--dry-run", "--no-pre-read", "--image", path})
+		if err != nil || o.action != "diamond" || o.worker != name || !o.yes || !o.reboot || !o.dryRun || !o.noPreRead || !o.verifyWrite() || o.imagePath != path || o.packageDir != "" {
 			t.Fatalf("bad %s options: %+v %v", name, o, err)
 		}
-		if _, err := parseBoardOptions([]string{"alcatel-pixi7", name}); err == nil {
+		if _, err := parseBoardOptions([]string{"alcatel-pixi7", name, "--image", path}); err == nil {
 			t.Fatal("accepted non-J36 target")
 		}
 	}
