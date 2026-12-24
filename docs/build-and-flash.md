@@ -76,8 +76,10 @@ On Windows install pyserial for `diamond-debug.py`.
 The `diamond`, `apps` and `splash` commands check the local image and device
 before writing. By default they finish without reading the installed image back.
 Add `--verify` to check the complete result, including any skipped blocks.
-For example, `./flash j36-ultra diamond --verify --reboot` requests a reboot
-only after verification succeeds. On Pixi 7, `--device-digest` also enables
+`--verify --reboot` requests a reboot only after verification succeeds.
+Readback confirms the installed bytes. A reboot acknowledgement confirms
+that the device received the request. Neither checks whether Linux started.
+On Pixi 7, `--device-digest` also enables
 verification for `diamond` and `apps`, using the programmer's SHA-256 when
 available and falling back to readback. On J36, `--no-pre-read` forces a full
 write. The tool still looks up any saved block hashes so it can invalidate them
@@ -85,44 +87,85 @@ before writing.
 
 ## Pixi 7 and J36 Ultra
 
-J36 uses LK for the splash. **A shared image larger than 1,200 MiB overwrites
-stock CACHE and USERDATA without a backup or migration.** Use the updated
-Diamond boot and LK before starting the device. The expanded layout uses
-1,712 MiB from the 80 MiB offset of the 2 GB eMMC after checking its live
-capacity and partition map. The partition table stays in place. In this layout
-private settings use temporary memory and reset on reboot. Internal swap is
-disabled. Use the validated shared package for this write. The raw `--image`
-override is unavailable for the expanded layout.
-The embedded dashboard can run from boot alone. For incremental updates after the initial installation,
+Run each command separately. A dry run checks local files only. For each live
+command, connect one powered-off device in download mode when prompted. Keep
+the battery connected and wait for verification to finish. If the connection
+drops, re-enter download mode and repeat the failed command with `--verify`.
+Skip the apps commands for the embedded dashboard alone. For later updates,
 see [Diamond updates](updates.md).
 
-1. Set `board` once and check the package offline. Skip both `apps` commands
-   below for a board-only installation.
+### J36 Ultra
 
-   ```sh
-   board=alcatel-pixi7   # or j36-ultra
-   ./flash "$board" apps --dry-run
-   ./flash "$board" diamond --dry-run
-   ```
+**Back up stock data first.** An apps image over 1,200 MiB uses stock CACHE
+and can overwrite USERDATA without backup or migration. Install the matching
+Diamond boot and LK before booting with expanded apps. The `diamond` command
+writes BOOTIMG only. Both `lk` and its alias `splash` replace the bootloader
+in UBOOT. Keep the original firmware available for recovery.
 
-2. Start each command below separately. When prompted, connect the powered-off device in its download mode. Wait for each command to finish before continuing.
+For a first install, use the ARM32 boot and apps packages from the same run.
+Hold **Power + L1** and connect the data cable to **OTG** when prompted.
+Release the buttons before normal startup. Check that the dashboard starts
+before installing apps.
 
-   - **Pixi 7** — Use the [EDL cable](#pixi-7-edl-cable). If Diamond's early boot handler is already installed, holding both volume buttons can also enter EDL.
-   - **J36 Ultra** — Leave the battery connected, hold **Power + L1** and plug the data cable into **OTG**.
+```sh
+./flash j36-ultra diamond --dry-run
+./flash j36-ultra lk --dry-run
+./flash j36-ultra apps --dry-run
 
-   ```sh
-   ./flash "$board" apps
-   ./flash "$board" diamond --reboot
-   ```
+./flash j36-ultra diamond --verify
+./flash j36-ultra lk --verify --reboot
 
-The splash is optional. Run `./flash "$board" splash` before the final reboot.
-On **J36 Ultra**, `./flash j36-ultra lk` and `./flash j36-ultra splash` both
-install the LK bootloader in UBOOT. The flasher verifies the live partition
-map and saves the full original slot before writing. On older J36 boards
-with PMT 1.1 it compares the primary and mirror entries. A dry run checks
-the package only. Use one board with stable power and the battery connected.
-If a connection drops, re-enter download mode and repeat the failed command.
-Add `--verify` to check the installed image after the retry.
+# After the dashboard starts, power off and re-enter download mode for apps.
+./flash j36-ultra apps --verify --reboot
+```
+
+The expanded apps area starts at 80 MiB and ends at 1,792 MiB, for a maximum
+of 1,712 MiB. The flasher checks live capacity and the stock partition map,
+leaves the table in place and protects the final 21 MiB. Use the validated
+shared package. The expanded layout disables `--image`, uses temporary
+private settings that reset on reboot and disables internal swap.
+
+#### J36 partition checks and boot loops
+
+The **4 GB J36** with `0xe9000000` bytes of eMMC USER space (3,728 MiB) is
+a known layout. Capacity alone cannot identify the board. During the size
+probe, a read at sector `0x00748000` is just past the end. An out-of-range
+response there is expected if the tool then reports that capacity.
+
+Before writing LK, the flasher checks the live UBOOT location and saves the
+full 2 MiB slot as `original.bin` with `backup.json`. Keep both files. On this
+layout the PMT 1.1 pages at `0xe8f00000` and `0xe8f01000` must agree. The
+final USER marker `BMTPOOL` at `0xffff00a8` can report 21 MiB or zero. Both
+encodings reserve the full 21 MiB. If a check fails, stop and save the exact
+error. Never force a raw offset.
+
+If apps and BOOTIMG already verified but the console loops with stock LK,
+use a Windows tools package containing the PMT fix and the **same**
+`boot-j36-ultra-arm32` package as the installed boot image. With the default
+[package paths](nightly-firmware.md), run these from the project root in
+PowerShell. There is no need to rewrite apps.
+
+```powershell
+.\build\package\tools\windows\flash.exe j36-ultra lk --dry-run
+.\build\package\tools\windows\flash.exe j36-ultra lk --verify --reboot
+```
+
+If the console still resets, record the nightly run, whether the Diamond LK
+splash appears, the last visible message or LED color and any serial boot log.
+
+### Pixi 7
+
+Use the [EDL cable](#pixi-7-edl-cable). If Diamond's early boot handler is
+already installed, holding both volume buttons can also enter EDL. The Pixi
+splash is optional. Run `./flash alcatel-pixi7 splash` before the final reboot
+to install it.
+
+```sh
+./flash alcatel-pixi7 apps --dry-run
+./flash alcatel-pixi7 diamond --dry-run
+./flash alcatel-pixi7 apps
+./flash alcatel-pixi7 diamond --reboot
+```
 
 ## Pixi 7 EDL cable
 
