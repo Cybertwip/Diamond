@@ -72,10 +72,13 @@ impl Memory {
             (Some(bytes), true) => format!("{:.2} GiB max ({FACTOR}x)", gib(bytes)),
             (Some(bytes), false) => format!("{:.2} GiB max ({FACTOR}x, offline)", gib(bytes)),
             // Keep the target distinct from kernel-backed capacity on stock images.
-            (None, _) => self.physical_bytes.and_then(|b| b.checked_mul(FACTOR)).map_or_else(
-                || "Unavailable".into(),
-                |bytes| format!("{:.2} GiB target ({FACTOR}x, offline)", gib(bytes)),
-            ),
+            (None, _) => self
+                .physical_bytes
+                .and_then(|b| b.checked_mul(FACTOR))
+                .map_or_else(
+                    || "Unavailable".into(),
+                    |bytes| format!("{:.2} GiB target ({FACTOR}x, offline)", gib(bytes)),
+                ),
         };
         let ram = self.physical_bytes.map_or_else(
             || "Unavailable".into(),
