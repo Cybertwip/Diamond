@@ -1,0 +1,12 @@
+PASS reference 16 caps | arm64   | resident |  8 bytes | return=42 | RAM=D65F03C0D2800540
+PASS reference 16 caps | arm64   | stream   | 12 bytes | return=12 | RAM=00000000D65F03C0
+PASS reference 16 caps | arm64   | data     | 24 bytes | return=12 | RAM=000000000000000C
+PASS reference 16 caps | x86_64  | resident |  6 bytes | return=42 | RAM=0000C30000002AB8
+PASS reference 16 caps | x86_64  | stream   |  9 bytes | return=12 | RAM=00000000000000C3
+PASS reference 16 caps | x86_64  | data     | 17 bytes | return=12 | RAM=000000000000000C
+PASS reference  7 caps | arm64   | resident |  8 bytes | return=42 | RAM=D65F03C0D2800540
+PASS reference  7 caps | arm64   | stream   | 12 bytes | return=12 | RAM=00000000D65F03C0
+PASS reference  7 caps | arm64   | data     | 24 bytes | return=12 | RAM=000000000000000C
+PASS reference  7 caps | x86_64  | resident |  6 bytes | return=42 | RAM=0000C30000002AB8
+PASS reference  7 caps | x86_64  | stream   |  9 bytes | return=12 | RAM=00000000000000C3
+PASS reference  7 caps | x86_64  | data     | 17 bytes | return=12 | RAM=000000000000000C

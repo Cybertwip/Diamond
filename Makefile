@@ -84,6 +84,28 @@ vizio-kernel:
 test-vizio-kernel: vizio-kernel
 	$(PYTHON) device/vizio-m260va-mx/softboot.py --local-kernel
 
+# Desktop simulator and Arduino Mega 2560 serial panel.
+MEGA_SOURCE := RAM64/mega
+MEGA_OUTPUT := $(abspath build/package/ram64/mega)
+MEGA_HOST := $(if $(filter Darwin,$(shell uname -s)),macos,linux)
+MEGA_TARGETS = $(or $(PLATFORM),$(MEGA_HOST))
+mega test-mega: export CARGO_TARGET_DIR := $(abspath build/stage/ram64-mega/cargo)
+.PHONY: mega test-mega
+mega:
+	@set -eu; for host in $(MEGA_TARGETS); do \
+		case "$$host" in \
+			macos|windows) sh "$(MEGA_SOURCE)/package-$$host.sh" ;; \
+			linux) cargo build --locked --release --manifest-path "$(MEGA_SOURCE)/Cargo.toml"; \
+				mkdir -p "$(MEGA_OUTPUT)"; install -m 755 "$$CARGO_TARGET_DIR/release/ram64-lab" "$(MEGA_OUTPUT)/ram64-lab" ;; \
+			*) echo "Choose macos, windows or linux" >&2; exit 2 ;; \
+		esac; \
+	done
+
+test-mega:
+	cargo test --locked --manifest-path "$(MEGA_SOURCE)/Cargo.toml"
+	$(PYTHON) -B $(MEGA_SOURCE)/validation/check_samples.py
+	$(PYTHON) -B $(MEGA_SOURCE)/validation/check_hello.py
+
 # Standalone J36 workers and local compressed memory launcher.
 .PHONY: dram test-dram hyper test-hyper
 dram:

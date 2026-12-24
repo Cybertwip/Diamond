@@ -1,0 +1,26 @@
+[package]
+name = "ram64-lab"
+version = "1.0.0"
+edition = "2021"
+description = "Native RAM64 simulator and Arduino Mega 2560 panel"
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts", "x11"] }
+tempfile = "3"
+rfd = "0.15.4"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29", features = ["term", "fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_Communication",
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+strip = true

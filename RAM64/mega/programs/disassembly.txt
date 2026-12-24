@@ -1,0 +1,58 @@
+
+arm64_arithmetic.o:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+0000000000000000 <ltmp0>:
+       0: d28000e0     	mov	x0, #0x7                ; =7
+       4: 91001400     	add	x0, x0, #0x5
+       8: d65f03c0     	ret
+
+arm64_data.o:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+0000000000000000 <ltmp0>:
+       0: d28000e0     	mov	x0, #0x7                ; =7
+       4: 91001400     	add	x0, x0, #0x5
+       8: d2800001     	mov	x1, #0x0                ; =0
+       c: f9000020     	str	x0, [x1]
+      10: f9400022     	ldr	x2, [x1]
+      14: d65f03c0     	ret
+
+arm64_return42.o:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+0000000000000000 <ltmp0>:
+       0: d2800540     	mov	x0, #0x2a               ; =42
+       4: d65f03c0     	ret
+
+x86_64_arithmetic.o:	file format mach-o 64-bit x86-64
+
+Disassembly of section __TEXT,__text:
+
+0000000000000000 <_ram64_program>:
+       0: b8 07 00 00 00               	movl	$0x7, %eax
+       5: 83 c0 05                     	addl	$0x5, %eax
+       8: c3                           	retq
+
+x86_64_data.o:	file format mach-o 64-bit x86-64
+
+Disassembly of section __TEXT,__text:
+
+0000000000000000 <_ram64_program>:
+       0: b8 07 00 00 00               	movl	$0x7, %eax
+       5: 83 c0 05                     	addl	$0x5, %eax
+       8: 31 c9                        	xorl	%ecx, %ecx
+       a: 48 89 01                     	movq	%rax, (%rcx)
+       d: 48 8b 11                     	movq	(%rcx), %rdx
+      10: c3                           	retq
+
+x86_64_return42.o:	file format mach-o 64-bit x86-64
+
+Disassembly of section __TEXT,__text:
+
+0000000000000000 <_ram64_program>:
+       0: b8 2a 00 00 00               	movl	$0x2a, %eax
+       5: c3                           	retq

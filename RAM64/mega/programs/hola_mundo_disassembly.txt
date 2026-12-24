@@ -1,0 +1,33 @@
+
+programs/arm64_hola_mundo.o:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+0000000000000000 <ltmp0>:
+       0: 528de900     	mov	w0, #0x6f48             ; =28488
+       4: 72ac2d80     	movk	w0, #0x616c, lsl #16
+       8: 528da402     	mov	w2, #0x6d20             ; =27936
+       c: 72adcea2     	movk	w2, #0x6e75, lsl #16
+      10: 52800101     	mov	w1, #0x8                ; =8
+      14: d4000c81     	svc	#0x64
+      18: 528dec80     	mov	w0, #0x6f64             ; =28516
+      1c: 72a00140     	movk	w0, #0xa, lsl #16
+      20: 52800002     	mov	w2, #0x0                ; =0
+      24: 52800061     	mov	w1, #0x3                ; =3
+      28: d4000c81     	svc	#0x64
+      2c: d65f03c0     	ret
+
+programs/x86_64_hola_mundo.o:	file format mach-o 64-bit x86-64
+
+Disassembly of section __TEXT,__text:
+
+0000000000000000 <_ram64_program>:
+       0: b8 48 6f 6c 61               	movl	$0x616c6f48, %eax       ## imm = 0x616C6F48
+       5: ba 20 6d 75 6e               	movl	$0x6e756d20, %edx       ## imm = 0x6E756D20
+       a: b9 08 00 00 00               	movl	$0x8, %ecx
+       f: 0f 05                        	syscall
+      11: b8 64 6f 0a 00               	movl	$0xa6f64, %eax          ## imm = 0xA6F64
+      16: ba 00 00 00 00               	movl	$0x0, %edx
+      1b: b9 03 00 00 00               	movl	$0x3, %ecx
+      20: 0f 05                        	syscall
+      22: c3                           	retq

@@ -1,0 +1,4 @@
+PASS arm64 | 48 code bytes | 8 physical RAM bytes | b'Hola mundo\n' | modified=False
+PASS arm64 | 48 code bytes | 8 physical RAM bytes | b'Xola mundo\n' | modified=True
+PASS x86_64 | 35 code bytes | 8 physical RAM bytes | b'Hola mundo\n' | modified=False
+PASS x86_64 | 35 code bytes | 8 physical RAM bytes | b'Xola mundo\n' | modified=True
