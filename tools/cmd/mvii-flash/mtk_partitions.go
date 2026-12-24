@@ -173,7 +173,7 @@ func (c *mtkSerialClient) readMTKFeedLivePartitions(seq uint32) ([]mtkLivePartit
 
 	// Check the observed capacity first, then only the documented legacy
 	// metadata locations. A capacity probe is never a substitute for a table.
-	fmt.Println("Checking eMMC USER capacity.")
+	fmt.Println("Checking eMMC USER capacity. The boundary probe expects an out-of-range read.")
 	actualSize, next, err := c.discoverEMMCUserSize(seq)
 	seq = next
 	if err != nil {

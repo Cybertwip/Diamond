@@ -189,7 +189,7 @@ update/full/apps.ctw index (legacy update/apps.ctw also works). They can be
 flashed before any board package is built. Select another apps directory with
 --package DIR. J36 apps larger than 1200 MiB require a verified apps.img,
 reject --image and overwrite stock cache and userdata. Install the matching
-Diamond boot before starting the J36.
+Diamond boot and LK before the first reboot. J36 diamond writes BOOTIMG only.
 J36 ram64 and dram require --image FILE with its matching FILE.sha256.
 They replace BOOTIMG only and verify before reboot. USB auto-start
 requires a matching RAM64 LK already installed.
@@ -524,7 +524,10 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 		fmt.Fprintln(out, "Post-write verification: disabled (use --verify to enable)")
 	}
 	if plan.expandedJ36Apps() {
-		fmt.Fprintln(out, "WARNING: J36 Diamond apps overwrite stock CACHE and USERDATA without backup. The partition table is unchanged. Use the new Diamond boot before starting the device.")
+		fmt.Fprintln(out, "WARNING: J36 Diamond apps overwrite stock CACHE and USERDATA without backup. The partition table is unchanged. Install matching Diamond boot and LK before the first reboot.")
+	}
+	if o.board == "j36-ultra" && o.action == "diamond" && o.worker == "" {
+		fmt.Fprintln(out, "J36 diamond writes BOOTIMG only. UBOOT is unchanged. For apps larger than 1200 MiB, install the matching Diamond LK (flash j36-ultra lk --verify) before rebooting.")
 	}
 	if o.imagePath != "" && plan.imageHash != plan.release.Images[o.action].SHA256 {
 		fmt.Fprintf(out, "Warning: --image differs from the %s image in %s. Check the SHA-256 above before flashing.\n", o.action, plan.directory)

@@ -360,6 +360,10 @@ func TestBoardDryRunAllImagesNeverAccessesDevice(t *testing.T) {
 			if !strings.Contains(out.String(), "Dry run passed") {
 				t.Fatal(out.String())
 			}
+			wantLKNote := board == "j36-ultra" && action == "diamond"
+			if strings.Contains(out.String(), "flash j36-ultra lk --verify") != wantLKNote {
+				t.Fatalf("unexpected LK guidance for %s %s: %s", board, action, out.String())
+			}
 		}
 	}
 }
