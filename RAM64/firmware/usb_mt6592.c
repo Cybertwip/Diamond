@@ -224,6 +224,28 @@ static int link_ready(struct j36_startup *s, uint32_t now, int configured, int s
     return s->waiting>=2000000u;
 }
 
+#ifdef RAM64_POWER_STATS
+// Configuration proves a data link, not a stable input under load. Apply
+// the panel's existing J36 start/hold thresholds before powering MP1 and
+// accepting bulk work. EP0 and the power service continue independently.
+int lk_j36_charger_input_mv(void);
+struct otg_supply { uint32_t last; unsigned sampled, good; };
+static int otg_ready(struct otg_supply *s, uint32_t now, int active) {
+    if (!active) {
+        s->sampled=s->good=0;
+        return 0;
+    }
+    if (!s->sampled || now-s->last>=1625000u) { // 125 ms at 13 MHz
+        s->sampled=1;
+        s->last=now;
+        int mv=lk_j36_charger_input_mv();
+        if (mv<(s->good==5 ? 4400 : 4600)) s->good=0;
+        else if (s->good<5) ++s->good;
+    }
+    return s->good==5;
+}
+#endif
+
 void usb_device(struct worker *w) {
     j36_step(3);
     // Nothing below may touch a gated USB controller. The local controls,
@@ -248,6 +270,9 @@ void usb_device(struct worker *w) {
     uint32_t activity = started, last_idle = started, last_clear = started;
     unsigned idle=0;
     struct j36_startup startup={0};
+#ifdef RAM64_POWER_STATS
+    struct otg_supply supply={0};
+#endif
 #ifdef RAM64_PANEL
     uint32_t attached=started;
 #endif
@@ -275,14 +300,14 @@ void usb_device(struct worker *w) {
         uint8_t events = peripheral ? MAC8(10) : 0;
         uint16_t tx = peripheral ? MAC16(2) : 0, rx = peripheral ? MAC16(4) : 0;
         if (events || tx || rx) {
-            // Always service EP0 immediately. A serial probe on a cable
-            // supplying power must not trigger a second of fast polling
-            // when Wi-Fi owns the worker.
-            if (!wireless) {
+            // Before startup, keep enumeration responsive. Once running,
+            // an idle HELLO must not start a second of continuous polling.
+            // Endpoint events and unfinished transfers bypass idle below.
+            if (!wireless && !w->words) {
                 activity=now;
                 idle=0;
             }
-        } else if (idle || now-activity >= 13000000u) {
+        } else if (idle || w->state==1 || now-activity >= 13000000u) {
             // Latch idle across GPT wrap. Avoid touching the panel, memory
             // and endpoint FIFOs at full polling speed for a quiet host.
             // USB events always bypass this delay, as do outstanding frames.
@@ -312,6 +337,16 @@ void usb_device(struct worker *w) {
         if (tx & 1) stage = 7;
         if (peripheral) control(&u,&e,tx&1);
         int ready=link_ready(&startup,now,u.configured,suspended);
+        int weak=0;
+#ifdef RAM64_POWER_STATS
+        // On Wi-Fi the panel already samples the same input. Switching
+        // back to bulk requires a fresh set of samples.
+        int check_usb=!wireless || !w->words;
+        int stable=otg_ready(&supply,now,check_usb && u.configured && !suspended &&
+                             !w->power_retry && w->hold_status>=0);
+        weak=ready && check_usb && !stable;
+        ready=ready && !weak;
+#endif
 #ifdef RAM64_PANEL
         if (cold) {
             // A charger or a missing USB controller must still reach Wi-Fi.
@@ -348,11 +383,14 @@ void usb_device(struct worker *w) {
             }
             notified=0;
             wireless=prefer_wifi;
+#ifdef RAM64_POWER_STATS
+            if (!wireless) ready=0;
+#endif
             // Don't overlap the first radio stages with the one-second
             // busy-poll tail of the last USB job. EP0 still bypasses idle.
             if (wireless) idle=1;
         }
-        if (!w->words && wireless && (!u.configured || ready)) {
+        if (!w->words && wireless && !panel.io.power_blocked && !gated && (!u.configured || ready)) {
             if (usb_start_worker(w)) { j36_step(10); return; }
             panel.io.redraw=1;
             shown=~0u;
@@ -384,12 +422,12 @@ void usb_device(struct worker *w) {
             }
         }
         int cleared = w->words && w->cleared == w->words;
-        unsigned code = w->hold_status < 0 ? 9 : !u.configured ? stage : cleared ? 0 : 8;
+        unsigned code = w->hold_status < 0 ? 9 : weak ? 18 : !u.configured ? stage : cleared ? 0 : 8;
 #ifdef RAM64_PANEL
         if (wireless && cleared && w->hold_status>=0) code=0;
         if (!(controls&SHOWING))
 #endif
-        if (w->words && shown != code) { j36_step(code); shown = code; }
+        if ((w->words || weak) && shown != code) { j36_step(code); shown = code; }
         if (peripheral && !wireless && stage == 5 && !u.configured && retries < 2 &&
             REG32(0x10008048)-started >= 5u * 13000000u) {
             attach(&u,&e,w);
@@ -404,6 +442,7 @@ void usb_device(struct worker *w) {
             if (RXCSR&1) RXCSR=16;
             continue;
         }
+        if (!ready) continue;
         if (!notified) {
             static const uint8_t carrier[] = {0xa1,0x20,0,0,0,0,2,0,3,0};
             INDEX = 2;

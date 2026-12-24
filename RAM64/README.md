@@ -477,8 +477,9 @@ can offer math jobs. The worker initiates an unencrypted WebSocket
 connection and accepts bounded matrix multiply, add and multiply tiles.
 
 A successful join saves one profile and enables reconnection on boot.
-New profiles use **Auto** so USB can carry work while the wireless
-connection recovers. An explicit **Wi-Fi** selection stays wireless only.
+New profiles use **Auto**. A configured USB data host takes priority on
+OTG. A manual join overrides Auto for the current boot. An explicit
+**Wi-Fi** selection stays wireless only.
 After a link failure the saved profile retries after 3, 10 and then
 30 seconds between attempts. **Scan unavailable** indicates a scan error.
 **DHCP retry** means the board is waiting for an address.
@@ -516,12 +517,14 @@ A bus reset preserves the existing worker and its RAM.
 This feature handles startup. It does not power down a running worker
 when the host goes idle.
 
-The J36 build reporting USB revision 1.03 waits for half a second of
-configured, unsuspended USB before starting compute over USB. Reset,
-disconnect or suspend restarts that wait. The worker spreads the initial
-24 MiB RAM clear across USB polls. After a second of USB inactivity it
-checks the quiet control panel once per millisecond while continuing to
-watch USB events and service power. With the RAM64 LK backlight setting,
+The J36 build reporting USB revision 1.04 waits for half a second of
+configured, unsuspended USB and five input samples of at least 4.6 V
+at 125 ms intervals before starting compute over OTG. Reset, disconnect
+or suspend restarts that wait. A reading below 4.4 V or a failed input
+check pauses bulk work until the input qualifies again. The worker spreads
+the initial 24 MiB RAM clear across USB polls. After startup it returns to
+idle polling between USB transfers while continuing to watch USB events
+and service power. With the RAM64 LK backlight setting,
 30 seconds on the diamond reduces backlight duty from 12% to 6%. Opening
 a menu restores 12%. The diamond stays on screen.
 
@@ -545,10 +548,9 @@ the reported J36 test. This does not establish long-term idle stability.
 
 On a J36, USB enumeration starts before loading settings. If there is no
 data host, the worker opens the controls after a two-second wait. With a
-saved network, **Auto** tries Wi-Fi after the three-second recovery window
-even with a USB host connected. A completed Conquest handshake blocks USB
-jobs while keeping the USB power configuration. Auto restores USB compute
-if the session ends. **Wi-Fi** keeps
+saved network, **Auto** tries Wi-Fi after three seconds without a configured
+USB host. A brief hub reset does not start a radio scan. Choose **Wi-Fi** to
+use LAN even when an OTG data host is present. **Wi-Fi** keeps
 compute wireless even while reconnecting. **USB Bridge** disables Wi-Fi.
 The radio waits for stable input power. The cable can stay connected for power.
 
@@ -650,6 +652,7 @@ The dashboard additionally requires a valid HELLO reply.
 | USB 13–14 | Entering and returning from panel initialization |
 | USB 15–16 | Configuring memory and starting the other CPU cores, then running the startup check |
 | USB 17 | Control panel checksum failed, USB-only fallback |
+| USB 18 | OTG input check pending or failed. Bulk work waits for stable input. |
 
 The Pixi uses the [MSM8916 clock sequence](https://github.com/msm8916-mainline/lk2nd/blob/main/platform/msm8916/acpuclock.c),
 [USB register map](https://github.com/msm8916-mainline/lk2nd/blob/main/platform/msm_shared/hsusb.h)

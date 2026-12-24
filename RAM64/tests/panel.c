@@ -255,17 +255,23 @@ static void test_interfaces(void) {
     assert(!(after(2999)&PREFER_WIFI));
     assert((after(1)&PREFER_WIFI) && auto_scans==1 && wifi==JOINING);
     io.configured=1;
-    assert(!(after(1)&PREFER_WIFI) && wifi==JOINING);
+    assert(!(after(1)&PREFER_WIFI) && wifi==OFFLINE);
     restart(1); // cold boot with the USB host already configured
-    assert(!(after(3000)&PREFER_WIFI) && auto_scans==2 && wifi==JOINING);
-    wifi=ONLINE; dhcp=1;
-    assert(!(after(1)&PREFER_WIFI)); // DHCP alone is not a compute session
-    session=1;
-    assert(after(1)&PREFER_WIFI);
+    for (unsigned i=0;i<60;i++)
+        assert(!(after(3000)&PREFER_WIFI) && auto_scans==1 && wifi==OFFLINE);
+    // A reset must not start radio calibration during USB enumeration.
     io.configured=0;
+    assert(!(after(2999)&PREFER_WIFI) && auto_scans==1);
+    io.configured=1;
+    assert(!(after(1)&PREFER_WIFI) && auto_scans==1);
+    io.configured=0;
+    assert((after(3000)&PREFER_WIFI) && auto_scans==2 && wifi==JOINING);
+    wifi=ONLINE; dhcp=session=1;
     assert(after(1)&PREFER_WIFI);
     io.configured=1;
-    assert((after(1)&PREFER_WIFI) && wifi==ONLINE);
+    assert(!(after(1)&PREFER_WIFI) && wifi==OFFLINE);
+    radio_request=USER_JOIN; wifi=ONLINE;
+    assert((after(1)&PREFER_WIFI) && wifi==ONLINE && manual_wifi);
     session=0;
     assert(!(after(1)&PREFER_WIFI) && wifi==ONLINE && writes==before);
     dhcp=0;

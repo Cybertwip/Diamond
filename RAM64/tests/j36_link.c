@@ -40,12 +40,16 @@ static int held_b(void) { return rescue; }
 void execute(struct worker *w) { (void)w; assert(0); }
 int lk_rtc_ensure_power_hold(void) { ++checks; return 0; }
 int lk_park_charger_checked(void) { return 1; }
-void j36_step(unsigned code) { assert(code!=10); }
+static int supply_mv=4900;
+static unsigned readings, weak_notice, recovered;
+int lk_j36_charger_input_mv(void) { ++readings; return supply_mv; }
+void j36_step(unsigned code) { assert(code!=10); if (code==18) ++weak_notice; }
 void latch_diamond(void) {}
 void j36_park_screen(void) {}
 int usb_start_worker(struct worker *w) {
     assert(++starts==1);
     if (rescue || quiet) assert(ticks-attached>=6500000u);
+    if (quiet) assert(recovered && ticks-recovered>=6500000u && weak_notice);
     if (rescue) { assert(!round_no); longjmp(done,1); }
     w->words=2*CHUNK;
     return 0;
@@ -61,6 +65,11 @@ unsigned panel_poll(struct panel_client *p,int configured) {
     mac16[1]=0;
     if (quiet) {
         assert(configured);
+        if (!starts && ticks-attached>=12u*13000000u && !recovered) {
+            assert(!worker.words && p->io.power_blocked && checks>=20);
+            supply_mv=4900;
+            recovered=ticks;
+        }
         if (!starts || worker.state!=1) return 0;
         if (!idle_ticks) {
             idle_ticks=ticks;
@@ -156,6 +165,29 @@ unsigned panel_poll(struct panel_client *p,int configured) {
 int main(void) {
     struct j36_startup ramp={0};
     uint32_t t=UINT32_MAX-1000000;
+    struct otg_supply supply={0};
+    const uint32_t period=1625000u;
+    assert(!otg_ready(&supply,t,0) && !readings);
+    for (unsigned i=0;i<4;i++) {
+        assert(!otg_ready(&supply,t+i*period,1));
+        assert(!otg_ready(&supply,t+i*period+period-1,1));
+    }
+    assert(readings==4);
+    supply_mv=4599;
+    assert(!otg_ready(&supply,t+4*period,1));
+    supply_mv=4600;
+    for (unsigned i=5;i<9;i++) assert(!otg_ready(&supply,t+i*period,1));
+    assert(otg_ready(&supply,t+9*period,1));
+    supply_mv=4400;
+    assert(otg_ready(&supply,t+10*period,1));
+    supply_mv=4399;
+    assert(!otg_ready(&supply,t+11*period,1));
+    supply_mv=-1;
+    assert(!otg_ready(&supply,t+12*period,1));
+    supply_mv=4900;
+    for (unsigned i=13;i<17;i++) assert(!otg_ready(&supply,t+i*period,1));
+    assert(!otg_ready(&supply,t+17*period,0)); // suspend cancels qualification
+    assert(!otg_ready(&supply,t+18*period,1) && supply.good==1);
     assert(!link_ready(&ramp,t,1,0));
     assert(!link_ready(&ramp,t+4000000u,0,0)); // disconnect
     assert(!link_ready(&ramp,t+6500000u,1,0));
@@ -186,6 +218,7 @@ int main(void) {
     memset(&worker,0,sizeof worker);
     memset(mac8,0,sizeof mac8);
     starts=rescue=checks=0;
+    supply_mv=4500;
     quiet=1;
     if (!setjmp(done)) { usb_device(&worker); assert(0); }
     assert(idle_polls==1004);

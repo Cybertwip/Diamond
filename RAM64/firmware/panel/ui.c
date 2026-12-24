@@ -156,6 +156,8 @@ static char password[64];
 static unsigned selected;
 enum { LINK_GRACE_MS=3000 };
 static int boot_grace, skip_wifi;
+static unsigned usb_hold, manual_wifi;
+static uint32_t last_usb;
 static enum { NO_REQUEST, USER_SCAN, USER_JOIN } radio_request;
 static void manual_scan(void) {
     radio_request=USER_SCAN;
@@ -437,6 +439,7 @@ static void press(enum key k) {
         }
         radio_request=NO_REQUEST;
         skip_wifi=0;
+        manual_wifi=0;
         if (cursor==LINK_USB || wifi==FAILED || wifi==UNAVAILABLE) wifi_off();
 #else
         if (cursor==LINK_WIFI) { open_wifi(); return; }
@@ -469,19 +472,28 @@ static void press(enum key k) {
 }
 #if BOARD==1
 static unsigned link_policy(unsigned configured) {
+    // A configured OTG port has a data host. Avoid bringing up the radio
+    // on the same supply in Auto, including during a brief USB bus reset.
+    if (configured) {
+        usb_hold=1;
+        last_usb=now_ms;
+    } else if (usb_hold && now_ms-last_usb>=LINK_GRACE_MS) {
+        usb_hold=0;
+    }
     int browsing=view==NETWORKS || view==KEYBOARD;
     if (radio_request==USER_SCAN && !browsing) {
         wifi_off();
         radio_request=NO_REQUEST;
     }
     if (radio_request==USER_JOIN && wifi!=BUSY && wifi!=JOINING && wifi!=WAIT_POWER) {
-        if (wifi==ONLINE) skip_wifi=0;
+        if (wifi==ONLINE) { skip_wifi=0; manual_wifi=1; }
         radio_request=NO_REQUEST;
     }
     int manual=browsing || radio_request==USER_JOIN;
-    // A data cable can supply power while Auto looks for a wireless host.
-    int prefer=!skip_wifi && prefs.wifi.ssid[0] && prefs.transport!=LINK_USB;
-    if (!prefer && !manual && wifi!=OFFLINE) wifi_off();
+    // Respect an explicit wireless choice or a manual join for this boot.
+    int prefer=!skip_wifi && prefs.wifi.ssid[0] &&
+        (prefs.transport==LINK_WIFI || (prefs.transport==LINK_AUTO && (!usb_hold || manual_wifi)));
+    if (!prefer && !manual && wifi!=OFFLINE && !host->power_blocked) wifi_off();
     if (prefer && !manual && !boot_grace && wifi==OFFLINE) wifi_scan(1);
     // Release the USB worker after a failed scan or join in Auto. Opening
     // the Wi-Fi page must not strand it until the user closes the menu.
@@ -509,6 +521,7 @@ unsigned panel(struct controls *io,unsigned init) {
 #if BOARD==1
         boot_grace=1;
         skip_wifi=previous_usb=0;
+        usb_hold=manual_wifi=0;
         radio_request=NO_REQUEST;
 #endif
         return 0;
