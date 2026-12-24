@@ -7,9 +7,14 @@ Diamond checks the disk identity and size, then activates it as swap at
 priority 100. Processes use it through the normal Linux memory manager.
 The driver formats only its newly allocated volatile disk.
 
+On the J36 Ultra, `/init` activates RAM64 before looking for dashboard media.
+The embedded dashboard can use it even when no apps volume is present.
+This startup code ships in `boot.img`. Updating `apps.img` alone leaves it unchanged.
+
 **Device Info** shows the logical Hyper RAM maximum and physical RAM separately.
-An offline target means that the current kernel lacks a verified RAM64 disk.
-A verified disk that is absent from `/proc/swaps` also shows as offline.
+`target (16x, offline)` means Diamond could not verify the kernel disk.
+`max (16x, offline)` means the disk passed the capacity checks but Diamond
+could not confirm it in `/proc/swaps`. An active disk shows `max (16x)`.
 The stock J13 recovery build, standard emulator and third-party kernels can
 still use the existing zram fallback when available. Ordinary swap and zram
 do not count toward the Hyper RAM maximum.

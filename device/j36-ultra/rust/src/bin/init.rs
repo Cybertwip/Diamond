@@ -3211,6 +3211,12 @@ fn main() {
             eprintln!("Diamond: removable update unavailable: {error}");
         }
     }
+    // The embedded dashboard can run without ever mounting apps media.
+    // Activate RAM64 before either dashboard starts, including on recovery.
+    #[cfg(target_os = "linux")]
+    if let Err(error) = zram::setup(false) {
+        eprintln!("Diamond: compressed swap unavailable: {error}");
+    }
     monitor_gadget_connection();
     if let Some(animation) = &splash { animation.update(7, "CHECKING STORAGE"); }
     eprintln!("Diamond: base modules ready after {:?}; CPUs online: {}", started.elapsed(),
@@ -3419,8 +3425,6 @@ fn main() {
         let disk_swap = matches!(media, "SD" | "eMMC") && !warm_recovery;
         let mut peripherals = Some(thread::spawn(move || {
             let _ = fs::write("/usb-hardware-ready", "1");
-            #[cfg(target_os = "linux")]
-            if let Err(error) = zram::setup(false) { eprintln!("Diamond: compressed swap unavailable: {error}"); }
             // Let the Dashboard draw before loading optional peripherals.
             while !Path::new("/dashboard-ready").exists() {
                 if shutting_down() { return; }

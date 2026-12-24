@@ -49,6 +49,16 @@ class BootDownload(unittest.TestCase):
         for later in ('update::boot(&mut splash)', 'monitor_gadget_connection()', 'userdata::prepare(', 'find_dashboard('):
             self.assertLess(check, main.index(later), later)
 
+    def test_ram64_starts_after_boot_keys_before_dashboard_media_selection(self):
+        source = (BOARD / "rust/src/bin/init.rs").read_text()
+        main = source[source.index("fn main() {"):]
+        setup = main.index("zram::setup(false)")
+        self.assertLess(main.index("boot_download::check("), setup)
+        # Flash-only boots can stay in the media discovery loop indefinitely.
+        self.assertLess(setup, main.index('boot_option("diamond.boot_only=1")'))
+        self.assertLess(setup, main.index("find_dashboard("))
+        self.assertLess(setup, main.index("Command::new(layout::DASHBOARD)"))
+
 
 if __name__ == "__main__":
     unittest.main()
