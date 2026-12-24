@@ -14,6 +14,17 @@ assert(!valid("10.4.2.1:100",4000));
 assert(!valid("10.4.2.1",80));
 assert(valid("192.168.1.2",48000));
 
+const HyperTiles = new Function(session+"\nreturn HyperTiles")();
+const cache = new HyperTiles(16384);
+const words = new Uint32Array(4096).fill(0x06050403);
+assert.equal(cache.remember(words),1);
+assert.deepEqual([...cache.slots[0].data],[1,0x06050403,65536+4095]);
+assert.equal(cache.remember(words),1);
+assert.equal(cache.resident,12);
+const decoded = new Uint32Array(4096);
+cache.read(2,decoded);
+assert.deepEqual(decoded,words);
+assert.throws(()=>cache.read(3,decoded));
 let created = 0, announced = 0;
 const slices = [], shares = [];
 class Lane {
@@ -53,12 +64,12 @@ const limits = {getItem:()=>JSON.stringify({cpus:3,mib:64})};
 new Function("document","window","Worker","localStorage",session+"\n"+client)(document,window,Lane,limits);
 for(let i=0; i<200; i++) {
   await pause(70);
-  if(Number(elements.total.textContent) === 8) break;
+  if(Number(elements.total.textContent) === 12) break;
 }
-assert.equal(Number(elements.total.textContent), 8);
+assert.equal(Number(elements.total.textContent), 12);
 assert.equal(announced,2);
 assert.equal(created,6);
-assert.deepEqual(shares, [22,21,21,22,21,21]);
-assert.deepEqual(slices,[1,1,1,1,1,1,1,1,2,2, 1,1,1,1,1,1,1,1,2,2]);
+assert.deepEqual(shares, [16,16,16,16,16,16]);
+assert.deepEqual(slices,[1,1,1,1,1,1,1,1,2,2,1,1, 1,1,1,1,1,1,1,1,2,2,1,1]);
 console.log("Automatic join and reconnect, CPU and memory limits, row splitting, graph totals and frame validation passed");
 process.exit(0);

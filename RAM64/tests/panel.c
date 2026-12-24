@@ -260,9 +260,9 @@ static void test_interfaces(void) {
     wifi=ONLINE; dhcp=1;
     assert(!(after(1)&PREFER_WIFI)); // DHCP alone is not a compute session
     session=1;
-    assert((after(1)&(PREFER_WIFI|LAN_JOINED))==(PREFER_WIFI|LAN_JOINED));
+    assert(after(1)&PREFER_WIFI);
     io.configured=0;
-    assert(after(1)&LAN_JOINED);
+    assert(after(1)&PREFER_WIFI);
     io.configured=1;
     assert((after(1)&PREFER_WIFI) && wifi==ONLINE);
     session=0;

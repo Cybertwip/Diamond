@@ -1,6 +1,7 @@
 package lan
 
 import (
+	"diamond/ram64/lan/hyperram"
 	"encoding/binary"
 	"io"
 	"math"
@@ -18,9 +19,10 @@ const (
 )
 
 type projection struct {
-	packed []byte
-	scales []float32
-	width  int
+	tiles          tiles
+	packed, scales []*hyperram.Page
+	usage          hyperram.Stats
+	width          int
 }
 
 func finiteFloats(dst []float32, in []byte) bool {
@@ -35,7 +37,7 @@ func finiteFloats(dst []float32, in []byte) bool {
 }
 
 // Accept exactly one complete frame. Stream large loads directly into the
-// resident byte slice, keeping even a replacement under the memory slider.
+// resident pages, keeping even a replacement under the memory slider.
 func (p *projection) read(r io.Reader, l Limits) (reply []byte, solved bool, err error) {
 	var h [24]byte
 	if _, err = io.ReadFull(r, h[:]); err != nil || !l.Valid() {
@@ -43,10 +45,14 @@ func (p *projection) read(r io.Reader, l Limits) (reply []byte, solved bool, err
 	}
 	word := func(i int) uint32 { return binary.LittleEndian.Uint32(h[i*4:]) }
 	op, width := word(2), int(word(5))
-	if op != 8 && op != 9 {
+	if word(0) == tileMagic || op != 8 && op != 9 {
 		body, err := io.ReadAll(io.LimitReader(r, 32769))
 		if err != nil || len(body) > 32768 {
 			return nil, false, invalid
+		}
+		if word(0) == tileMagic {
+			out, err := p.tiles.run(append(h[:], body...), l)
+			return out, err == nil, err
 		}
 		out, err := calculate(append(h[:], body...), l)
 		return out, err == nil, err
@@ -61,17 +67,41 @@ func (p *projection) read(r io.Reader, l Limits) (reply []byte, solved bool, err
 		return n == 0 && e == io.EOF
 	}
 	if op == 8 {
-		*p = projection{}
-		packed := make([]byte, q8Rows*width)
-		scales := make([]float32, len(packed)/q8Block)
-		b := make([]byte, len(scales)*4)
-		if _, err = io.ReadFull(r, packed); err != nil {
+		*p = projection{tiles: p.tiles}
+		// Keep row boundaries intact for SIMD. The two sections arrive in
+		// sequence. Never allocate an uncompressed copy of the whole shard.
+		pool := hyperram.New(9 << 20)
+		per := hyperram.PageSize / width
+		var buf [hyperram.PageSize]byte
+		var packed, scales []*hyperram.Page
+		for section, bytesPerRow := range []int{width, width / q8Block * 4} {
+			for first := 0; first < q8Rows; first += per {
+				data := buf[:min(per, q8Rows-first)*bytesPerRow]
+				if _, err = io.ReadFull(r, data); err != nil {
+					return nil, false, invalid
+				}
+				if section == 1 {
+					for off := 0; off < len(data); off += 4 {
+						if binary.LittleEndian.Uint32(data[off:])&0x7f800000 == 0x7f800000 {
+							return nil, false, invalid
+						}
+					}
+				}
+				page := pool.Put(data)
+				if page == nil {
+					return nil, false, invalid
+				}
+				if section == 0 {
+					packed = append(packed, page)
+				} else {
+					scales = append(scales, page)
+				}
+			}
+		}
+		if !complete() {
 			return nil, false, invalid
 		}
-		if _, err = io.ReadFull(r, b); err != nil || !complete() || !finiteFloats(scales, b) {
-			return nil, false, invalid
-		}
-		*p = projection{packed, scales, width}
+		p.packed, p.scales, p.width, p.usage = packed, scales, width, pool.Stats()
 		return h[:8], false, nil
 	}
 	x, b := make([]float32, width), make([]byte, 4*width)
@@ -82,8 +112,18 @@ func (p *projection) read(r io.Reader, l Limits) (reply []byte, solved bool, err
 	var wg sync.WaitGroup
 	run := func(i int) {
 		defer wg.Done()
-		begin, end := i*q8Rows/l.CPUs, (i+1)*q8Rows/l.CPUs
-		projectRows(out[begin:end], x, p.packed[begin*width:], p.scales[begin*width/q8Block:])
+		per := hyperram.PageSize / width
+		var weights [hyperram.PageSize]byte
+		var b [hyperram.PageSize / q8Block * 4]byte
+		var scales [hyperram.PageSize / q8Block]float32
+		for j := i; j < len(p.packed); j += l.CPUs {
+			first := j * per
+			rows := min(per, q8Rows-first)
+			values := p.packed[j].View(weights[:])
+			factors := scales[:rows*width/q8Block]
+			finiteFloats(factors, p.scales[j].View(b[:]))
+			projectRows(out[first:first+rows], x, values, factors)
+		}
 	}
 	wg.Add(l.CPUs)
 	for i := 1; i < l.CPUs; i++ {

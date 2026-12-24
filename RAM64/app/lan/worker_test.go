@@ -63,7 +63,7 @@ func TestBackground(t *testing.T) {
 	}
 	sockets := make(chan *websocket.Conn, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if r.URL.RequestURI() != "/ram64/v1?cpus=1&mib=64&rank=1&q8=1" {
+		if r.URL.RequestURI() != "/ram64/v1?cpus=1&mib=64&rank=1&hyper=1&q8=1" {
 			t.Error("limits not applied")
 		}
 		upgrade := websocket.Upgrader{Subprotocols: []string{protocol}}

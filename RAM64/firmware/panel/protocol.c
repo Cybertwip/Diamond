@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// Outbound LAN worker. Only the inline tile protocol is reachable here.
-// Storage, physical addresses, USB frames and the main pool stay private.
+// Outbound LAN worker. Only compute tiles and this session's cached operands
+// are reachable here. Storage, physical addresses and USB frames stay private.
 #include "panel.h"
 #include "protocol.h"
 #include "mt6592_wifi_crypto.h"
@@ -46,7 +46,7 @@ static struct {
     uint8_t h[4],control[125];
     union { uint8_t bytes[32792]; uint32_t words[8198]; float values[8198]; } tile;
 } ws;
-static union { uint8_t bytes[8+8+4096*4]; float values[4+4096]; } reply;
+static union { uint8_t bytes[8+12+4096*4]; float values[5+4096]; } reply;
 
 int ws_greeted(void) { return ws.greeted; }
 int ws_begin(const char *address,unsigned port) {
@@ -66,6 +66,11 @@ int ws_begin(const char *address,unsigned port) {
     // Describe the board without exposing addresses or adding LAN storage commands.
     p=number(append(p,"&board=j36-ultra&pool="),host->pool_bytes);
     if (host->hyper_words) p=number(append(p,"&hyper_words="),host->hyper_words);
+    if (host->adaptive) {
+        host->adaptive(host->worker,NULL,NULL,NULL);
+        p=append(p,"&adaptive=1");
+    }
+    if (host->power_checks) p=append(p,"&power=1");
     p=append(append(p," HTTP/1.1\r\nHost: "),address);
     *p++=':'; p=number(p,port);
     p=append(p,"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
@@ -120,16 +125,35 @@ static int message(void) {
             return send_frame(1,"RAM64/1",7);
         }
         if (ws.greeted && ws.total==4 && !memcmp(ws.tile.bytes,"ping",4)) return send_frame(1,"pong",4);
+        if (ws.greeted && host->power_checks && ws.total==5 && !memcmp(ws.tile.bytes,"power",5)) {
+            // JHP1, ten little-endian words. No worker memory or control commands.
+            const uint32_t stats[]={0x3150484au,host->uptime_ms,host->input_mv,host->min_mv,
+                host->weak_samples,host->adc_errors,host->power_checks,host->power_errors,
+                host->no_input,host->hold_restores};
+            return send_frame(2,stats,sizeof stats);
+        }
         return -1;
     }
     uint32_t *h=ws.tile.words;
-    if (!ws.greeted || !host->cores || ws.total<24 || h[0]!=0x314c3652u || !h[1]) return -1;
+    if (!ws.greeted || !host->cores || ws.total<24 || !h[1]) return -1;
+    int adaptive=h[0]==0x324c3652u && host->adaptive;
+    if (!adaptive && h[0]!=0x314c3652u) return -1;
     unsigned op=h[2],m=h[3],n=h[4],k=h[5];
+    // R6L2 uses the upper halves of m,n for 1-based operand references.
+    unsigned ra=adaptive ? m>>16 : 0, rb=adaptive ? n>>16 : 0;
+    if (adaptive) { m&=65535; n&=65535; }
     if (!m || m>512 || !n || n>512 || k>512 || op<4 || op>6 || (op==4)!=(k!=0)) return -1;
     unsigned a=k ? m*k : m*n, b=k ? k*n : m*n;
-    if (a>4096 || b>4096 || m*n>4096 || m*n*k>131072 || ws.total!=24+4*(a+b)) return -1;
-    for (unsigned i=6;i<6+a+b;i++) if ((h[i]&0x7f800000)==0x7f800000) return -1;
+    unsigned words=(ra ? 0 : a)+(rb ? 0 : b);
+    if (a>4096 || b>4096 || m*n>4096 || m*n*k>131072 || ws.total!=24+4*words) return -1;
+    for (unsigned i=6;i<6+words;i++) if ((h[i]&0x7f800000)==0x7f800000) return -1;
     memcpy(reply.bytes+8,h,8);
+    if (adaptive) {
+        uint32_t mask=host->adaptive(host->worker,h,ws.tile.values+6,reply.values+5);
+        if (mask>7) return -1;
+        memcpy(reply.bytes+16,&mask,4);
+        return send_frame(2,reply.bytes+8,12+4*m*n);
+    }
     host->compute(host->worker,op,m,n,k,ws.tile.values+6,ws.tile.values+6+a,reply.values+4);
     return send_frame(2,reply.bytes+8,8+4*m*n);
 }

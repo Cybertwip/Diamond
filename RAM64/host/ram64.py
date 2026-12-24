@@ -26,6 +26,7 @@ SOC = ("MT6592", "MSM8916", "ATM702x", "WebAssembly")
 OPS = ("hello", "put", "get", "zero", "matmul", "add", "mul", "relu",
        "softmax", "rmsnorm", "silu", "layernorm", "gelu", "save", "load", "hyper_info", "hyper_trim")
 MATH = OPS[4:13]
+OPS += ("hyper_stats",) + tuple("hyper_" + op for op in MATH)
 MAGIC, HEADER, CHUNK, DIM = 0x314d3652, struct.Struct("<11I"), 4096, 512
 CPU1, CPU2 = 0x31555043, 0x32555043
 PWR1 = 0x31525750
@@ -238,7 +239,7 @@ class Node:
                 if k == CPU1 and self.smp is None:
                     self.smp = dict(version=1, maximum=8 if board == 1 else 4)
                 payload, count = payload[:8], 2
-            expected = {"hello": 2, "get": n, "hyper_info": 12}.get(op, 0)
+            expected = {"hello": 2, "get": n, "hyper_info": 12, "hyper_stats": 8}.get(op, 0)
             if count != expected:
                 raise OSError("short response")
             if hasattr(self,"board") and (self.board,self.words) != (board,words):

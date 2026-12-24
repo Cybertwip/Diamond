@@ -3,6 +3,9 @@
 #include "panel_config.h"
 #include "power.h"
 #include "smp.h"
+#ifdef RAM64_HYPER
+#include "hyper.h"
+#endif
 
 static void service(void *cookie) { service_power(cookie); }
 
@@ -50,8 +53,12 @@ void panel_begin(struct panel_client *p, struct worker *w, volatile uint8_t *fb)
     p->io.redraw=1;
 #if BOARD==1
     p->io.compute=compute;
+    p->io.adaptive=NULL;
     p->io.power_blocked=0;
     p->io.pool_bytes=p->io.hyper_words=0;
+    p->io.uptime_ms=p->io.input_mv=p->io.min_mv=0;
+    p->io.weak_samples=p->io.adc_errors=0;
+    p->io.power_checks=p->io.power_errors=p->io.no_input=p->io.hold_restores=0;
 #else
     p->io.compute=NULL;
 #endif
@@ -71,8 +78,15 @@ unsigned panel_poll(struct panel_client *p, int configured) {
     p->io.mib=POOL_TOTAL_MIB;
 #if BOARD==1
     p->io.pool_bytes=POOL_TOTAL_BYTES;
+#ifdef RAM64_POWER_STATS
+    p->io.power_checks=w->power_checks;
+    p->io.power_errors=w->power_errors;
+    p->io.no_input=w->power_no_input;
+    p->io.hold_restores=w->power_restored;
+#endif
 #ifdef RAM64_HYPER
     p->io.hyper_words=(uint32_t)(w->storage / 4);
+    p->io.adaptive=p->io.hyper_words && w->initialized ? hyper_wifi : NULL;
 #endif
 #endif
     p->io.configured=configured;

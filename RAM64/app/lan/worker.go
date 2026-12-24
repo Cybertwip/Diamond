@@ -240,7 +240,7 @@ func (w *Worker) JSON() string { b, _ := json.Marshal(w.Snapshot()); return stri
 func (w *Worker) serve(ctx context.Context, addr netip.AddrPort, l Limits) {
 	// Dial the discovered address directly. Never use an HTTP proxy or redirects.
 	d := websocket.Dialer{HandshakeTimeout: 3 * time.Second, Subprotocols: []string{protocol}}
-	url := fmt.Sprintf("ws://%s/ram64/v1?cpus=%d&mib=%d&rank=1", addr, l.CPUs, l.MiB)
+	url := fmt.Sprintf("ws://%s/ram64/v1?cpus=%d&mib=%d&rank=1&hyper=1", addr, l.CPUs, l.MiB)
 	limit := int64(32792)
 	if l.MiB >= q8MinMiB {
 		url += "&q8=1"

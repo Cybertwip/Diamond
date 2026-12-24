@@ -513,6 +513,7 @@ unsigned panel(struct controls *io,unsigned init) {
     }
     unsigned flags=0;
 #if BOARD==1
+    io->uptime_ms=now_ms-started;
     if (now_ms-started>=LINK_GRACE_MS) boot_grace=0;
 #else
     (void)started;
@@ -587,8 +588,11 @@ unsigned panel(struct controls *io,unsigned init) {
     }
     if (ip) flags|=WIRELESS;
     unsigned joined=ip && network_joined();
-    if (joined) flags|=PREFER_WIFI|LAN_JOINED;
-    if (prior_join && !joined) notify(T_LAN_OFF);
+    if (joined) flags|=PREFER_WIFI;
+    if (prior_join && !joined) {
+        if (io->adaptive) io->adaptive(io->worker,NULL,NULL,NULL);
+        notify(T_LAN_OFF);
+    }
     if (prior_ip!=ip) {
         prior_ip=ip;
         notify(ip ? T_WIFI_ON : T_WIFI_OFF);

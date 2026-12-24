@@ -222,6 +222,9 @@ apply_kernel_patch() {
     log "Applying the $what patch"
     git -C "$KERNEL_SRC" apply "$patch"
 }
+# Add RAM64 alongside the configured default. Init probes before selecting it.
+python3 "$ROOT/device/common/hyperram/install.py" "$KERNEL_SRC"
+
 # Preserve Kbuild dependency timestamps when the board overlay is unchanged.
 install_kernel_input() {
     local from="$1" to="$2"

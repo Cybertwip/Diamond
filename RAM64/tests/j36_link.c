@@ -69,12 +69,20 @@ unsigned panel_poll(struct panel_client *p,int configured) {
             // 1 ms between idle passes. A wrap must not resume busy polling.
             assert(ticks-(UINT32_MAX-130000u)>=13000000u);
             assert(starts==1 && checks>=3);
+            idle_ticks=ticks; // baseline is the last scheduled poll
             mac8[10]=1; mac16[1]=2;
+            return PREFER_WIFI;
         } else if (idle_polls==1002) {
             assert(p->io.power_blocked);
             mac8[10]=2;
+            return PREFER_WIFI;
         } else if (idle_polls==1003) {
             assert(!p->io.power_blocked && starts==1);
+            return PREFER_WIFI;
+        } else if (idle_polls==1004) {
+            // Resume was serviced at once. Unrelated cable traffic did not
+            // restart continuous polling during the Wi-Fi session.
+            assert(ticks-idle_ticks>=13000u);
             longjmp(done,1);
         }
         return 0;
@@ -110,15 +118,16 @@ unsigned panel_poll(struct panel_client *p,int configured) {
     case 7:
         assert(configured && !link->remaining && worker.state==1);
         link->rx=8;
-        return PREFER_WIFI|LAN_JOINED;
+        return PREFER_WIFI;
     case 8:
-        assert(!configured && !link->rx && !(POWER&0x40) && worker.state==1);
-        return PREFER_WIFI|LAN_JOINED;
+        assert(configured && !link->rx && (POWER&0x40) && worker.state==1);
+        RXCSR=1; // stale bulk OUT must be drained, never executed
+        return PREFER_WIFI;
     case 9:
-        assert(!configured && !(POWER&0x40));
+        assert(configured && (POWER&0x40) && RXCSR==16 && !link->rx);
         return 0;
     case 10:
-        assert(!configured && (POWER&0x40) && worker.state==1 && starts==1);
+        assert(configured && (POWER&0x40) && worker.state==1 && starts==1);
         mac8[10]=0x20;
         return 0;
     default:
@@ -157,5 +166,5 @@ int main(void) {
     starts=rescue=checks=0;
     quiet=1;
     if (!setjmp(done)) { usb_device(&worker); assert(0); }
-    assert(idle_polls==1003);
+    assert(idle_polls==1004);
 }

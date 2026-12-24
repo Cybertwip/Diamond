@@ -31,6 +31,19 @@ fn capacity(total: u64, app_start: bool, swaps: &str) -> Option<u64> {
     (size >= 64 * MIB).then_some(size)
 }
 
+// Only negotiate on an unused device. The default remains usable on
+// vendor kernels and on builds without the Diamond zcomp backend.
+fn select_hyperram(sys: &Path) -> bool {
+    let path = sys.join("comp_algorithm");
+    let Ok(list) = fs::read_to_string(&path) else {
+        return false;
+    };
+    if list.split_whitespace().any(|name| name == "[hyperram]") {
+        return true;
+    }
+    list.split_whitespace().any(|name| name == "hyperram") && fs::write(path, "hyperram").is_ok()
+}
+
 pub fn setup(app_start: bool) -> io::Result<()> {
     let sys = Path::new("/sys/block/zram0");
     if !sys.exists() || unsafe { getpagesize() } != PAGE as i32 {
@@ -66,6 +79,7 @@ pub fn setup(app_start: bool) -> io::Result<()> {
     {
         return Err(io::Error::other("Unexpected zram device"));
     }
+    let hyper = select_hyperram(sys);
     fs::write(sys.join("disksize"), size.to_string())?;
     let result = (|| {
         // Old kernels have disksize but no separate physical memory cap.
@@ -81,7 +95,11 @@ pub fn setup(app_start: bool) -> io::Result<()> {
         if unsafe { swapon(c"/dev/zram0".as_ptr(), 0x8000 | 100) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        eprintln!("Diamond: compressed RAM swap online ({} MiB)", size / MIB);
+        let codec = if hyper { "Hyper RAM" } else { "kernel default" };
+        eprintln!(
+            "Diamond: compressed RAM swap online ({} MiB, {codec})",
+            size / MIB
+        );
         Ok(())
     })();
     if result.is_err() {
@@ -93,6 +111,22 @@ pub fn setup(app_start: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hyperram_negotiates_only_an_advertised_backend() {
+        let dir = std::env::temp_dir().join(format!("diamond-zram-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("comp_algorithm");
+        assert!(!select_hyperram(&dir));
+        fs::write(&path, "[lz4] hyperram2").unwrap();
+        assert!(!select_hyperram(&dir));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[lz4] hyperram2");
+        fs::write(&path, "[lz4] hyperram zstd").unwrap();
+        assert!(select_hyperram(&dir));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "hyperram");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn tablet_swap_is_only_for_small_devices_without_swap() {

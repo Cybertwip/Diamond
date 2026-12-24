@@ -58,6 +58,7 @@ int main(void) {
     tick(); supply_mv=-1; tick(); supply_mv=4599;
     for (unsigned i=0;i<10;i++) tick();
     assert(!binds && wifi==WAIT_POWER);
+    assert(host->adc_errors==1 && host->min_mv==4599 && host->weak_samples==0);
     supply_mv=4950;
     for (unsigned i=0;i<4;i++) tick();
     assert(!binds);
@@ -67,6 +68,7 @@ int main(void) {
     tick(); assert(binds==1 && patches==0);
     supply_mv=4300; tick();
     assert(wifi==WAIT_POWER && patches==0);
+    assert(host->min_mv==4300 && host->weak_samples==1);
     supply_mv=4900;
     sdio.wifi_rail_ready=0;
     until(UNAVAILABLE);
@@ -85,6 +87,7 @@ int main(void) {
     assert(!saves);
     associated=1; tick();
     assert(wifi==ONLINE && joined && saves==1 && prefs.wifi.secure && prefs.transport==LINK_WIFI);
+    assert(host->input_mv==4900 && host->min_mv==4300);
     supply_mv=4500; tick(); assert(joined); // hysteresis
     supply_mv=4399; tick();
     assert(wifi==WAIT_POWER && !joined && !associated && saves==1);

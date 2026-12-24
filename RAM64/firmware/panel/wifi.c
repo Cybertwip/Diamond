@@ -32,6 +32,14 @@ static int power_ready(int new_stage) {
     last_sample=now_ms;
     sampled=1;
     int mv=lk_j36_charger_input_mv();
+    // Keep low-water and fault counters across reconnects until a new boot.
+    // Count missing input separately from conversion errors and low voltage.
+    host->input_mv=mv>0 ? (unsigned)mv : 0;
+    if (mv<0) ++host->adc_errors;
+    if (mv>0) {
+        if (!host->min_mv || (unsigned)mv<host->min_mv) host->min_mv=(unsigned)mv;
+        if (mv<HOLD_MV) ++host->weak_samples;
+    }
     if (mv < (samples==STABLE_SAMPLES ? HOLD_MV : START_MV)) {
         samples=0;
         return -1;

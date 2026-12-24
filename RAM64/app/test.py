@@ -14,7 +14,7 @@ MAGIC = 0x314C3652
 
 def test_lan(link, results):
     try:
-        assert link.request.path == "/ram64/v1?cpus=3&mib=64"
+        assert link.request.path == "/ram64/v1?cpus=3&mib=64&hyper=1"
         assert link.subprotocol == "power-ram64.v1"
         link.send("Power Intelligence RAM64/1")
         assert link.recv(timeout=4) == "RAM64/1"
@@ -28,6 +28,12 @@ def test_lan(link, results):
         # Five rows split into slices of 1, 2 and 2. Check the result order.
         link.send(struct.pack("<6I10f", MAGIC, 7, 5, 5, 1, 0, *range(10)))
         assert link.recv(timeout=4) == struct.pack("<2I5f", MAGIC, 7, 5, 7, 9, 11, 13)
+        # R6L2 uses the previous result and right operand without resending them.
+        magic = 0x324C3652
+        link.send(struct.pack("<6I2f", magic, 8, 5, 1, 1, 0, 1, 2))
+        assert link.recv(timeout=4) == struct.pack("<3If", magic, 8, 7, 3)
+        link.send(struct.pack("<6I", magic, 9, 5, 1 + (3 << 16), 1 + (2 << 16), 0))
+        assert link.recv(timeout=4) == struct.pack("<3If", magic, 9, 7, 5)
         # Mailbox requests and non-finite inputs must both close the socket.
         if results.empty():
             link.send(struct.pack("<6I2f", MAGIC, 8, 2, 1, 1, 0, 0, 0))

@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 BOARD = HERE.parent
 sys.path.insert(0, str(BOARD))
 sys.path.insert(0, str(BOARD.parent / "common"))
+from hyperram.install import install as install_hyperram
 from kernel_ccache import configure as kernel_cache, locate_compiler
 from boot_image import kernel_architecture, pixi7_arm64_layout
 from kernel_config import extract_kernel_config
@@ -744,6 +745,7 @@ def compile_kernel(args):
         install_kernel_patch(source, filename, description, preflight_only=True)
     patches = [install_kernel_patch(source, filename, description) for filename, description in patch_inputs]
     installed = install_source(source, header, captured_dtsi, generated_bootlog, arch=arch)
+    installed.extend(install_hyperram(source))
     # Multiple independent board patches can touch different hunks of one
     # upstream file (for example the VBAT and thermistor VADC channels). Record
     # the final source compiled below, never an intermediate patch state.

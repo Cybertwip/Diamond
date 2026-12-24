@@ -16,6 +16,13 @@ static void compute(void *cookie,unsigned op,unsigned m,unsigned n,unsigned k,
     assert(!cookie && op==4 && m==1 && n==1 && k==2);
     out[0]=left[0]*right[0]+left[1]*right[1];
 }
+static unsigned adaptive(void *cookie,const uint32_t *h,const float *data,float *out) {
+    if (!h) return 0;
+    assert(!cookie && h[2]==4 && h[3]==65537 && h[4]==1 && h[5]==2);
+    assert(data[0]==3 && data[1]==4);
+    *out=11;
+    return 7;
+}
 static int receive(const void *p,unsigned n) {
     const uint8_t *s=p;
     for (unsigned i=0;i<n;i++) if (ws_receive(s+i,1)) return -1;
@@ -33,6 +40,15 @@ int main(void) {
     host->hyper_words=4231528448u;
     assert(!ws_begin("192.168.1.4",4567));
     assert(strstr((char *)bytes,"&pool=1061027840&hyper_words=4231528448 HTTP/1.1\r\n"));
+    host->adaptive=adaptive;
+    assert(!ws_begin("192.168.1.4",4567));
+    assert(strstr((char *)bytes,"&hyper_words=4231528448&adaptive=1 HTTP/1.1\r\n"));
+    host->power_checks=42;
+    host->uptime_ms=917253;
+    host->input_mv=4850;
+    host->min_mv=4601;
+    assert(!ws_begin("192.168.1.4",4567));
+    assert(strstr((char *)bytes,"&adaptive=1&power=1 HTTP/1.1\r\n"));
     assert(!strcmp(ws.accept,"ICX+Yqv66kxgM0FcWaLWlFLwTAI="));
     char response[]="HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                     "Sec-WebSocket-Accept: ICX+Yqv66kxgM0FcWaLWlFLwTAI=\r\n"
@@ -48,6 +64,21 @@ int main(void) {
     float x; memcpy(&x,bytes+14,4);
     assert(sent==18 && bytes[0]==0x82 && !memcmp(bytes+6,job,8) && x==11);
     assert(!receive("\x81\x04ping",6) && !memcmp(bytes+6,"pong",4));
+    assert(!receive("\x81\x05power",7));
+    const uint32_t stats[]={0x3150484a,917253,4850,4601,0,0,42,0,0,0};
+    assert(sent==46 && bytes[0]==0x82 && !memcmp(bytes+6,stats,sizeof stats));
+    uint32_t cached[]={0x324c3652,10,4,65537,1,2,0x40400000,0x40800000};
+    assert(!receive("\x82\x20",2) && !receive(cached,sizeof cached));
+    memcpy(&x,bytes+18,4);
+    assert(sent==22 && !memcmp(bytes+6,cached,8) && bytes[14]==7 && x==11);
+    // A rejected frame closes the connection. Exercise the validator
+    // separately so the final malformed shape still reaches the parser.
+    ws.total=24;
+    assert(message()<0);
+    host->adaptive=NULL;
+    ws.total=sizeof cached;
+    assert(message()<0);
+    ws.total=0;
     job[3]=513;
     assert(!receive("\x82\x28",2) && receive(job,sizeof job)<0);
     assert(!ws_begin("10.0.0.1",4567));

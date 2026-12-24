@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
-enum { SHOWING=1, RESTORE=2, WIRELESS=4, PREFER_WIFI=8, LAN_JOINED=16 };
+enum { SHOWING=1, RESTORE=2, WIRELESS=4, PREFER_WIFI=8 };
 #if BOARD==2
 enum { ERASE_NOTICE=16 };
 #endif
@@ -14,6 +14,12 @@ struct controls {
     unsigned cores, mib, configured, redraw;
 #if BOARD==1
     unsigned power_blocked, pool_bytes, hyper_words;
+    // Sampled by the existing worker power service and Wi-Fi input guard.
+    // A heartbeat never initiates a PMIC transaction.
+    uint32_t uptime_ms, input_mv, min_mv, weak_samples, adc_errors;
+    uint32_t power_checks, power_errors, no_input, hold_restores;
+    // Optional session-local tile references. A null header resets the session.
+    unsigned (*adaptive)(void *, const uint32_t *, const float *, float *);
 #endif
 };
 typedef unsigned (*panel_fn)(struct controls *, unsigned);
