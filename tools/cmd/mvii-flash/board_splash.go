@@ -64,8 +64,7 @@ func saveBoardSplashBackup(ctx context.Context, p *boardFlashPlan, out io.Writer
 	if p.backupBase == "" || p.capacity == 0 || p.capacity > 8*1024*1024 {
 		return "", errors.New("splash backup destination or partition size is invalid")
 	}
-	// Remember the first existing ancestor. Sync every newly created directory
-	// entry, including the parent's entry for the unique backup directory.
+	// Remember the first existing ancestor for platforms that sync directories.
 	durableStop := filepath.Clean(p.backupBase)
 	for {
 		info, e := os.Stat(durableStop)
@@ -91,7 +90,8 @@ func saveBoardSplashBackup(ctx context.Context, p *boardFlashPlan, out io.Writer
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, "original.bin.partial")
+	final := filepath.Join(dir, "original.bin")
+	path := final + ".partial"
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return "", err
@@ -120,9 +120,8 @@ func saveBoardSplashBackup(ctx context.Context, p *boardFlashPlan, out io.Writer
 	if err != nil || actual != digest || uint64(info.Size()) != p.capacity {
 		return "", fmt.Errorf("original splash backup could not be verified at %s; no image write requested", path)
 	}
-	final := filepath.Join(dir, "original.bin")
-	if err := os.Rename(path, final); err != nil {
-		return "", err
+	if err := publishSplashBackupFile(final, durableStop); err != nil {
+		return "", fmt.Errorf("could not save original partition at %s: %w", final, err)
 	}
 	record := map[string]any{"schema": "diamond.splash-backup.v1", "board": p.options.board,
 		"partition": p.selected.Partition, "start_sector": p.selected.StartSector,
@@ -135,7 +134,8 @@ func saveBoardSplashBackup(ctx context.Context, p *boardFlashPlan, out io.Writer
 		return "", err
 	}
 	metadata = append(metadata, '\n')
-	r, err := os.OpenFile(filepath.Join(dir, "backup.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	receipt := filepath.Join(dir, "backup.json")
+	r, err := os.OpenFile(receipt+".partial", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return "", err
 	}
@@ -150,22 +150,8 @@ func saveBoardSplashBackup(ctx context.Context, p *boardFlashPlan, out io.Writer
 	if err != nil {
 		return "", err
 	}
-	for current := dir; ; current = filepath.Dir(current) {
-		parent, e := os.Open(current)
-		if e != nil {
-			return "", e
-		}
-		e = parent.Sync()
-		_ = parent.Close()
-		if e != nil {
-			return "", e
-		}
-		if current == durableStop {
-			break
-		}
-		if filepath.Dir(current) == current {
-			return "", errors.New("backup ancestor changed during sync")
-		}
+	if err := publishSplashBackupFile(receipt, durableStop); err != nil {
+		return "", fmt.Errorf("could not save backup receipt at %s: %w", receipt, err)
 	}
 	fmt.Fprintf(out, "Original %s partition saved: %s\nBackup SHA-256: %s\n", p.selected.Partition, final, digest)
 	return final, nil

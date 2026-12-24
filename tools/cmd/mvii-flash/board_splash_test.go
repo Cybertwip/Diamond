@@ -165,7 +165,8 @@ func TestJ36SplashRejectsGuessedAmbiguousOrOverlappingMap(t *testing.T) {
 	}
 }
 func TestSplashBackupIsCompleteDurableAndUnique(t *testing.T) {
-	p := &boardFlashPlan{options: boardOptions{board: "alcatel-pixi7", action: "splash"}, backupBase: t.TempDir(), capacity: 1024, selected: boardImageRecord{Partition: "splash", StartSector: 32, PartitionSectors: 2}, imageHash: strings.Repeat("a", 64)}
+	base := filepath.Join(t.TempDir(), "build", "backups", "alcatel-pixi7")
+	p := &boardFlashPlan{options: boardOptions{board: "alcatel-pixi7", action: "splash"}, backupBase: base, capacity: 1024, selected: boardImageRecord{Partition: "splash", StartSector: 32, PartitionSectors: 2}, imageHash: strings.Repeat("a", 64)}
 	data := bytes.Repeat([]byte{0xa5}, 1024)
 	read := func(w io.Writer) error { _, e := w.Write(data); return e }
 	a, err := saveBoardSplashBackup(context.Background(), p, io.Discard, read)
@@ -191,7 +192,34 @@ func TestSplashBackupIsCompleteDurableAndUnique(t *testing.T) {
 	if r["complete"] != true || r["sha256"] != boardTestHash(data) {
 		t.Fatal(r)
 	}
+	if files, err := filepath.Glob(filepath.Join(base, "*", "*.partial")); err != nil || len(files) != 0 {
+		t.Fatal("unfinished backup files", files, err)
+	}
 }
+
+func TestSplashBackupPublishFailureStopsPreflight(t *testing.T) {
+	for _, name := range []string{"original.bin", "backup.json"} {
+		t.Run(name, func(t *testing.T) {
+			p := &boardFlashPlan{backupBase: t.TempDir(), capacity: 512}
+			_, err := saveBoardSplashBackup(context.Background(), p, io.Discard, func(w io.Writer) error {
+				dirs, err := os.ReadDir(p.backupBase)
+				if err != nil || len(dirs) != 1 {
+					t.Fatal(dirs, err)
+				}
+				// A directory blocks the final rename after the file was synced.
+				if err := os.Mkdir(filepath.Join(p.backupBase, dirs[0].Name(), name), 0700); err != nil {
+					t.Fatal(err)
+				}
+				_, err = w.Write(make([]byte, p.capacity))
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("failed %s publication did not stop preflight: %v", name, err)
+			}
+		})
+	}
+}
+
 func TestSplashBackupFailureNeverProducesCompleteReceipt(t *testing.T) {
 	for _, kind := range []string{"short", "long", "error", "cancel"} {
 		t.Run(kind, func(t *testing.T) {
