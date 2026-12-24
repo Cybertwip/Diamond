@@ -55,6 +55,8 @@ Diamond receives funding from Microsoft.
 
 [GitHub Actions](docs/nightly-firmware.md) publishes four board packages, shared ARM32 and ARM64 apps images and tools for macOS, Windows and Linux. Each run keeps its artifacts for one day.
 
+Use `make arduino` for the [RAM64 C/C++ library for Arduino AVR](RAM64/arduino/RAM64/README.md). Use `make test-arduino` to check both example sketches on Uno and Mega toolchains.
+
 Use `make mega` for the [Arduino Mega simulator and serial panel](RAM64/mega/README.md). The [handover](RAM64/HANDOVER.md) covers build targets, package locations and verification.
 
 Run `make dram` for both [J36 memory worker images](RAM64/dram/README.md) in `build/j36-ultra/`. Run `make hyper` for the [HyperRAM launcher](RAM64/HyperLauncher/README.md) in `build/package/hyperram/`. These targets run offline and do not flash hardware.

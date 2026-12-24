@@ -1,5 +1,7 @@
 # RAM64
 
+Use `make arduino` for the [RAM64 C/C++ library for Arduino AVR](arduino/RAM64/README.md). Use `make test-arduino` to check both example sketches on Uno and Mega toolchains.
+
 Use `make mega` for the [Arduino Mega simulator and serial panel](mega/README.md). The [handover](HANDOVER.md) covers build targets, package locations and verification.
 
 From the Diamond root, use `make dram` for [J36 RAM64 and DRAM images](dram/README.md) or `make hyper` for [HyperRAM](HyperLauncher/README.md), the local memory launcher. These builds are separate from the LAN worker apps.
