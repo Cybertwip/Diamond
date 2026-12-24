@@ -148,6 +148,9 @@ void network_poll(int enable) {
         start_lease();
     }
     for (unsigned i=0;i<8;i++) {
+        // A receive callback can compute a tile and synchronously drain a
+        // whole TCP window. Keep CPU0's power service live between frames.
+        if (host->service) host->service(host->worker);
         int size=mt6592_wifi_hif_net_poll_rx(rx,sizeof rx);
         if (size<=0) break;
         struct pbuf *p=pbuf_alloc(PBUF_RAW,size,PBUF_POOL);

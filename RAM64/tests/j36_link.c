@@ -14,7 +14,10 @@ static uint8_t phy[128], mac8[256];
 static uint16_t mac16[128];
 static uint32_t *reg32(uintptr_t address) {
     if (address==0x10008048) { ticks+=quiet ? 1300 : 13000; return &ticks; }
-    if (address==0x10003018) return &clocks;
+    if (address==0x10003018) {
+        if (clocks) phy_ok=0; // any further MAC access will assert
+        return &clocks;
+    }
     return &scratch;
 }
 static void reset(struct usb *u,struct worker *w,int speed) {
@@ -128,6 +131,21 @@ unsigned panel_poll(struct panel_client *p,int configured) {
         return 0;
     case 10:
         assert(configured && (POWER&0x40) && worker.state==1 && starts==1);
+        link->rx=12;
+        clocks=3u<<17;
+        return 0;
+    case 11:
+        assert(!configured && !link->rx && p->io.power_blocked);
+        ticks+=13000000;
+        return 0;
+    case 12:
+        assert(p->io.power_blocked && checks>=2 && worker.state==1);
+        clocks=0;
+        phy_ok=1;
+        return 0;
+    case 13:
+        assert(!configured && (POWER&0x40) && !link->rx && starts==1);
+        link->configured=1;
         mac8[10]=0x20;
         return 0;
     default:

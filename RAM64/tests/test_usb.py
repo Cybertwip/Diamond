@@ -111,7 +111,7 @@ class UsbFleet(unittest.TestCase):
             for transport in ("serial","native"):
                 node=r.Node("power",r.Process([binary]),transport)
                 try:
-                    self.assertEqual(node.power["checks"],7204)
+                    self.assertEqual(node.power["checks"],7205)
                     self.assertEqual(node.power["skipped"],2)
                     if transport=="serial":
                         self.assertEqual(node.power["no_input"],1)

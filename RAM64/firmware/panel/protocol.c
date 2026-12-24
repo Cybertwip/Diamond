@@ -71,6 +71,7 @@ int ws_begin(const char *address,unsigned port) {
         p=append(p,"&adaptive=1");
     }
     if (host->power_checks) p=append(p,"&power=1");
+    p=append(p,"&scale=1");
     p=append(append(p," HTTP/1.1\r\nHost: "),address);
     *p++=':'; p=number(p,port);
     p=append(p,"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
@@ -137,15 +138,26 @@ static int message(void) {
     uint32_t *h=ws.tile.words;
     if (!ws.greeted || !host->cores || ws.total<24 || !h[1]) return -1;
     int adaptive=h[0]==0x324c3652u && host->adaptive;
-    if (!adaptive && h[0]!=0x314c3652u) return -1;
+    int scale=h[0]==0x334c3652u;
+    if (!adaptive && !scale && h[0]!=0x314c3652u) return -1;
     unsigned op=h[2],m=h[3],n=h[4],k=h[5];
     // R6L2 uses the upper halves of m,n for 1-based operand references.
     unsigned ra=adaptive ? m>>16 : 0, rb=adaptive ? n>>16 : 0;
     if (adaptive) { m&=65535; n&=65535; }
     if (!m || m>512 || !n || n>512 || k>512 || op<4 || op>6 || (op==4)!=(k!=0)) return -1;
     unsigned a=k ? m*k : m*n, b=k ? k*n : m*n;
+    // R6L3 carries one FP32 scale per 16-value row. Expand backwards
+    // inside the existing tile, leaving adaptive session slots untouched.
+    if (scale) {
+        if (op!=6 || n!=16 || a>4096 || ws.total!=24+4*(a+m)) return -1;
+        uint32_t *right=h+6+a;
+        for (unsigned i=m;i--;) {
+            uint32_t value=right[i];
+            for (unsigned j=0;j<n;j++) right[i*n+j]=value;
+        }
+    }
     unsigned words=(ra ? 0 : a)+(rb ? 0 : b);
-    if (a>4096 || b>4096 || m*n>4096 || m*n*k>131072 || ws.total!=24+4*words) return -1;
+    if (a>4096 || b>4096 || m*n>4096 || m*n*k>131072 || (!scale && ws.total!=24+4*words)) return -1;
     for (unsigned i=6;i<6+words;i++) if ((h[i]&0x7f800000)==0x7f800000) return -1;
     memcpy(reply.bytes+8,h,8);
     if (adaptive) {

@@ -38,11 +38,13 @@ static void test_service(void) {
     service_at(&worker,start+7800000u);
     assert(worker.power_errors==2 && worker.power_retry);
     service_at(&worker,start+9100000u);
-    assert(worker.power_skipped==1 && worker.power_no_input==1 && !worker.power_retry);
+    assert(worker.power_skipped==1 && worker.power_no_input==1 && worker.power_retry);
+    service_at(&worker,start+10400000u);
+    assert(worker.power_checks==4 && !worker.power_retry); // disabled, no error
     // Simulate an hour without any math or USB frames, including counter wrap.
     for (unsigned i=1; i<=7200; ++i)
-        service_at(&worker,start+9100000u+i*6500000u);
-    assert(worker.power_checks==7203 && checks==7203 && kicks==7203);
+        service_at(&worker,start+10400000u+i*6500000u);
+    assert(worker.power_checks==7204 && checks==7204 && kicks==7204);
     assert(worker.power_skipped==2 && worker.power_no_input==1 && !worker.power_retry);
 #else
     service_at(&worker,start+12999999u);

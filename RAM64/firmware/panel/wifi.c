@@ -42,7 +42,9 @@ static int power_ready(int new_stage) {
         if (!host->min_mv || (unsigned)mv<host->min_mv) host->min_mv=(unsigned)mv;
         if (mv<HOLD_MV) ++host->weak_samples;
     }
-    if (mv < (samples==STABLE_SAMPLES ? HOLD_MV : START_MV)) {
+    // The lower hold threshold is only for an existing radio operation.
+    // Each new startup stage, including calibration, needs startup margin.
+    if (mv < (samples==STABLE_SAMPLES && !new_stage ? HOLD_MV : START_MV)) {
         samples=0;
         return -1;
     }
@@ -148,10 +150,11 @@ void wifi_poll(void) {
                 // Resume a manual join from its derived profile after a fresh
                 // scan. Never save a profile until the radio confirms it.
                 resume_join=wifi==JOINING && !automatic;
-                mt6592_wifi_hif_abort_association();
-                network_poll(0);
+                // Do not initiate a teardown burst (TCP reset, lease
+                // release and radio commands) while input is weak or USB
+                // suspended. No network callbacks run in WAIT_POWER.
                 network_count=0;
-                stage=SCAN;
+                stage=DISCONNECT;
             }
             wifi=WAIT_POWER;
         }

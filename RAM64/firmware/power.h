@@ -20,7 +20,10 @@ static inline void j36_keep_power(struct worker *w) {
     if (charger == 0 || charger == 2) ++w->power_skipped;
     if (w->hold_status > 0) ++w->power_restored;
     if (charger < 0 || w->hold_status < 0) ++w->power_errors;
-    w->power_retry = charger < 0 || w->hold_status < 0;
+    // CHRDET may disappear briefly during USB resets. Recheck it on the
+    // short interval and pause radio startup until input returns. The LK
+    // helper still skips all charger writes when CHRDET is absent.
+    w->power_retry = charger <= 0 || w->hold_status < 0;
 #else
     lk_park_charger_service();
 #endif

@@ -67,6 +67,8 @@ int main(void) {
     for (unsigned i=0;i<4;i++) tick();
     assert(!binds);
     tick(); assert(binds==1 && patches==0);
+    supply_mv=4500; tick();
+    assert(wifi==WAIT_POWER && patches==0); // good enough to hold, not to start
     supply_mv=4300; tick();
     assert(wifi==WAIT_POWER && patches==0);
     assert(host->min_mv==4300 && host->weak_samples==1);
@@ -90,8 +92,16 @@ int main(void) {
     assert(wifi==ONLINE && joined && saves==1 && prefs.wifi.secure && prefs.transport==LINK_AUTO);
     assert(host->input_mv==4900 && host->min_mv==4300);
     supply_mv=4500; tick(); assert(joined); // hysteresis
+    int held=aborts;
     supply_mv=4399; tick();
-    assert(wifi==WAIT_POWER && !joined && !associated && saves==1);
+    assert(wifi==WAIT_POWER && aborts==held && saves==1);
+    for (int i=0;i<12;i++) tick();
+    assert(aborts==held && wifi==WAIT_POWER);
+    supply_mv=4900;
+    for (int i=0;i<4;i++) tick();
+    assert(aborts==held);
+    tick();
+    assert(aborts==held+1 && !joined && !associated);
     supply_mv=4900; until(JOINING);
     associated=1; tick();
     assert(joined && saves==1);

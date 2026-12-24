@@ -234,7 +234,7 @@ void usb_device(struct worker *w) {
     struct ep0 e={0,0,-1,0};
     uint8_t packet[USB_MPS];
     unsigned notified = 0, stage = 5, shown = 4, retries = 0;
-    unsigned wireless=0, suspended=0;
+    unsigned wireless=0, suspended=0, gated=0;
     struct j36_clock_guard clock = {0};
     j36_park_screen();
 #ifdef RAM64_PANEL
@@ -254,6 +254,24 @@ void usb_device(struct worker *w) {
     for (;;) {
         uint32_t now = REG32(0x10008048);
         j36_poll_power(w,&clock,now);
+        // A gated APB read can hang CPU0, including the PMIC service.
+        // The boot check in phy_on() does not cover a later idle transition.
+        // Discard partial requests and wait for the clocks to return without
+        // probing the MAC or re-running PHY calibration on a live cable.
+        if (peripheral && (REG32(0x10003018) & (3u<<17))) {
+            peripheral=0;
+            gated=1;
+            usb_reset(&u,w,0);
+            e=(struct ep0){0,0,-1,0};
+            notified=0;
+            stage=11;
+        } else if (gated && !(REG32(0x10003018) & (3u<<17))) {
+            attach(&u,&e,w);
+            gated=suspended=retries=0;
+            peripheral=1;
+            stage=5;
+            started=now;
+        }
         uint8_t events = peripheral ? MAC8(10) : 0;
         uint16_t tx = peripheral ? MAC16(2) : 0, rx = peripheral ? MAC16(4) : 0;
         if (events || tx || rx) {
@@ -311,7 +329,7 @@ void usb_device(struct worker *w) {
         }
         // A running worker can outlive a USB reset or suspend. Requalify
         // the data link after each one before starting any radio work.
-        panel.io.power_blocked=(u.configured ? !ready : u.address!=0) || w->hold_status<0 ||
+        panel.io.power_blocked=gated || (u.configured ? !ready : u.address!=0) || w->hold_status<0 ||
                                (w->words && w->cleared<w->words);
 #ifdef RAM64_POWER_STATS
         panel.io.power_blocked |= w->power_retry;
