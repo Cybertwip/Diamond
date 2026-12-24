@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+/ {
+	model = "Joinet J13 (GS702C, Q88 HD)";
+	compatible = "joinet,j13", "actions,gs702c";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&gic>;
+
+	chosen {
+		bootargs = "rdinit=/init";
+		linux,initrd-start = <0x01000000>;
+		// The builder fills in the end of the exact uncompressed newc.
+		linux,initrd-end = <J13_INITRD_END>;
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x20000000>;
+	};
+
+	// Keep the boot CPU until the board's secondary release is verified.
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a5";
+			reg = <0>;
+		};
+	};
+
+	gic: interrupt-controller@b0021000 {
+		compatible = "arm,cortex-a9-gic";
+		reg = <0xb0021000 0x1000>, <0xb0020100 0x100>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+		#address-cells = <0>;
+	};
+
+	osc: clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
+	// GS702C uses the Owl T0/T1 layout at +8/+20 and IRQs 43/44.
+	timer@b0158000 {
+		compatible = "actions,gs702c-timer", "actions,s500-timer";
+		reg = <0xb0158000 0x20>;
+		clocks = <&osc>;
+		interrupts = <0 11 4>, <0 12 4>;
+		interrupt-names = "timer0", "timer1";
+	};
+};
