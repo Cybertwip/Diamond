@@ -779,8 +779,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
             if not arm64:
                 run(["bash", HERE.parent / "common/windows-gles/build.sh", shared / "windows-gles",
                      root / "usr/lib/diamond-gles"],
-                    env=dict(os.environ, JOBS=str(jobs), GL_HEADERS=str(sdk / "usr/include"),
-                             GL_LIBS=str(sdk / "usr/lib" / TRIPLET)))
+                    env=dict(os.environ, JOBS=str(jobs), GL_SYSROOT=str(sdk)))
             run(["python3", HERE.parent / "common/stage-wine32.py",
                  "--work", shared / ("wow64" if arm64 else "wine32"), "--apps-root", root,
                  "--jobs", str(jobs), *(["--wow64"] if arm64 else [])])
