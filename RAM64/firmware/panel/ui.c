@@ -277,7 +277,14 @@ static enum text network_status(void) {
     case BUSY: return T_SCANNING;
     case JOINING: return T_JOINING;
     case ONLINE: return network_ready() ? T_JOINED : network_dhcp_delayed() ? T_DHCP_RETRY : T_DHCP;
-    case FAILED: return T_ERROR;
+    case FAILED:
+        switch (wifi_problem) {
+        case SCAN_FAILED: return T_SCAN_FAILED;
+        case AUTH_FAILED: return T_AUTH;
+        case LEASE_FAILED: return T_DHCP_RETRY;
+        case LINK_LOST: return T_WIFI_OFF;
+        default: return T_ERROR;
+        }
     case SCANNED: return network_count ? T_WIFI : T_EMPTY;
     case UNAVAILABLE: return T_UNAVAILABLE;
     case WAIT_POWER: return T_CHECK_USB;
@@ -443,7 +450,7 @@ static void press(enum key k) {
             radio_request=NO_REQUEST;
             wifi_off(); memset(&prefs.wifi,0,sizeof prefs.wifi);
             prefs.transport=LINK_AUTO; save(); go(MAIN,1);
-        } else if (wifi==BUSY || wifi==JOINING) return;
+        } else if (wifi==BUSY || wifi==JOINING || wifi==WAIT_POWER) return;
         else if (!cursor) manual_scan();
         else if (wifi==ONLINE) go(MAIN,1);
         else {
@@ -473,9 +480,10 @@ static unsigned link_policy(unsigned configured) {
     int prefer=!skip_wifi && prefs.wifi.ssid[0] && prefs.transport!=LINK_USB;
     if (!prefer && !manual && wifi!=OFFLINE) wifi_off();
     if (prefer && !manual && !boot_grace && wifi==OFFLINE) wifi_scan(1);
-    // Start the worker without CDC on a power-only cable. Explicit Wi-Fi
-    // and manual setup are exclusive. Auto switches at the LAN handshake.
-    return manual || (prefer && (prefs.transport==LINK_WIFI || (!configured && !boot_grace)))
+    // Release the USB worker after a failed scan or join in Auto. Opening
+    // the Wi-Fi page must not strand it until the user closes the menu.
+    int setup=manual && wifi!=FAILED && wifi!=UNAVAILABLE;
+    return setup || (prefer && (prefs.transport==LINK_WIFI || (!configured && !boot_grace)))
         ? PREFER_WIFI : 0;
 }
 #endif

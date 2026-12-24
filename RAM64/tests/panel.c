@@ -164,6 +164,7 @@ mt6592_wifi_scan_result networks[20];
 unsigned network_count;
 static unsigned auto_scans;
 enum status wifi;
+enum wifi_problem wifi_problem;
 void wifi_scan(int automatic) {
     if (automatic) {
         auto_scans++;
@@ -274,6 +275,13 @@ static void test_interfaces(void) {
     io.configured=1;
     go(MAIN,1); press(ACCEPT);
     assert((after(1)&PREFER_WIFI) && wifi==SCANNED);
+    wifi=FAILED; wifi_problem=SCAN_FAILED;
+    assert(!(after(1)&PREFER_WIFI) && network_status()==T_SCAN_FAILED);
+    wifi_problem=LEASE_FAILED;
+    assert(network_status()==T_DHCP_RETRY);
+    wifi=WAIT_POWER;
+    press(ACCEPT);
+    assert(wifi==WAIT_POWER);
     press(BACK);
     assert(!(after(1)&PREFER_WIFI) && wifi==OFFLINE && prefs.transport==LINK_USB);
     go(INTERFACE,LINK_WIFI); press(ACCEPT);

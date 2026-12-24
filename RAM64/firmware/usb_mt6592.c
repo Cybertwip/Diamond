@@ -217,7 +217,11 @@ static int link_ready(struct j36_startup *s, uint32_t now, int configured, int s
     }
     if (!s->waiting) s->since=now;
     // A stopped GPT must not prevent USB startup forever.
-    return ++s->waiting>=2000000u || now-s->since>=6500000u;
+    if (s->waiting<2000000u) {
+        ++s->waiting;
+        if (now-s->since>=6500000u) s->waiting=2000000u;
+    }
+    return s->waiting>=2000000u;
 }
 
 void usb_device(struct worker *w) {
@@ -289,7 +293,7 @@ void usb_device(struct worker *w) {
         }
         if (tx & 1) stage = 7;
         if (peripheral) control(&u,&e,tx&1);
-        int ready=w->words || link_ready(&startup,now,u.configured,suspended);
+        int ready=link_ready(&startup,now,u.configured,suspended);
 #ifdef RAM64_PANEL
         if (cold) {
             // A charger or a missing USB controller must still reach Wi-Fi.
@@ -305,7 +309,9 @@ void usb_device(struct worker *w) {
                 if (!peripheral) j36_step(11);
             }
         }
-        panel.io.power_blocked=(u.configured && suspended) || w->hold_status<0 ||
+        // A running worker can outlive a USB reset or suspend. Requalify
+        // the data link after each one before starting any radio work.
+        panel.io.power_blocked=(u.configured ? !ready : u.address!=0) || w->hold_status<0 ||
                                (w->words && w->cleared<w->words);
 #ifdef RAM64_POWER_STATS
         panel.io.power_blocked |= w->power_retry;

@@ -77,7 +77,7 @@ unsigned panel_poll(struct panel_client *p,int configured) {
             mac8[10]=2;
             return PREFER_WIFI;
         } else if (idle_polls==1003) {
-            assert(!p->io.power_blocked && starts==1);
+            assert(p->io.power_blocked && starts==1); // just resumed
             return PREFER_WIFI;
         } else if (idle_polls==1004) {
             // Resume was serviced at once. Unrelated cable traffic did not
@@ -113,7 +113,7 @@ unsigned panel_poll(struct panel_client *p,int configured) {
         mac8[10]=2;
         return PREFER_WIFI;
     case 6:
-        assert(!p->io.power_blocked && configured && link->remaining==32);
+        assert(p->io.power_blocked && configured && link->remaining==32);
         return 0; // select USB, dropping the stale transfer
     case 7:
         assert(configured && !link->remaining && worker.state==1);
@@ -145,6 +145,10 @@ int main(void) {
     assert(!link_ready(&ramp,t+13000001u,1,0));
     assert(!link_ready(&ramp,t+19500000u,1,0));
     assert(link_ready(&ramp,t+19500001u,1,0));
+    assert(link_ready(&ramp,t+13000001u,1,0)); // latched across wrap
+    assert(!link_ready(&ramp,t+19500002u,1,1));
+    assert(!link_ready(&ramp,t+19500003u,1,0));
+    assert(link_ready(&ramp,t+26000003u,1,0));
     for (phy_ok=0;phy_ok<2;++phy_ok) {
         memset(&worker,0,sizeof worker);
         ticks=6500000;

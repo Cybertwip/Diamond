@@ -147,9 +147,11 @@ the host. Worker counts show completed tiles and do not imply a speedup.
 Set `POWER_RAM64_TRACE=1` on the inference host to log accepted media
 results or `POWER_RAM64=0` to disable distribution.
 
-**Optional high power mode.** In Conquest open **Worker pool**, stop any
-current LAN session, then select **Start LAN** and check **High power for
-this session**. Automatic LAN restore uses ordinary tiles. This option sends
+**High power mode.** In Conquest open **Worker pool**, stop any
+current LAN session, then select **Start LAN**. **High power** starts
+checked. Clear it to use ordinary tiles. Conquest restores your choice on
+the same interface and subnet. Sessions saved before this option was
+remembered keep using ordinary tiles until restarted. This option sends
 numeric model weights over the unencrypted LAN. Enable it only for models
 you can share with every participant on that network.
 
@@ -175,15 +177,27 @@ Small or infrequent blocks can leave most of a device idle.
 
 ### Build the apps
 
-From the Diamond root, run any subset of the following targets. Packages
-are written under `build/package/ram64/apps/`. The native targets embed the
-page built in staging. The `web` and `simulator` targets are optional.
+From the Diamond root, `make platform` builds and verifies the apps in
+`build/package/ram64/apps/`. On macOS it builds Web, Windows, Linux, Android,
+macOS, iOS and the iOS simulator. On Linux it builds Web, Windows, Linux
+and Android. Select one target or a space-separated list with `PLATFORM`.
 
 ```sh
-python3 RAM64/app/build.py web
+make platform
+make platform PLATFORM=android
+make platform PLATFORM="windows linux"
+```
+
+The build compiles the shared web page once for all selected apps. The
+[RAM64 apps workflow](../.github/workflows/ram64-apps.yml) tests that page
+on loopback and reuses it in each packaging job. To follow the same process
+locally, run these commands in order.
+
+```sh
+make platform PLATFORM=web
 python3 RAM64/app/test.py
-(cd RAM64/app && go test -race ./lan)
-python3 RAM64/app/build.py --reuse-page windows linux macos ios simulator android
+(cd RAM64/app && go test -race ./lan/...)
+make platform PLATFORM="windows linux macos ios simulator android" REUSE_PAGE=1
 ```
 
 Use Clang with `wasm-ld` for the web build. Set `WASM_CC` to select a
@@ -194,9 +208,7 @@ iOS continued processing support. Set
 `LLVM_BIN` if the LLVM tools are outside the search path. Android needs
 a JDK, SDK platform 36 with build tools 36.1.0 under `ANDROID_HOME`,
 and NDK r28 or later under `ANDROID_NDK_HOME` or the SDK's `ndk` folder.
-Use `make -C RAM64 app APP_TARGETS="windows linux"` to build the page
-and those packages together. Use the board commands below only for the
-bare-metal devices.
+The board commands below are for the bare-metal devices.
 
 ## Connect the boards
 
@@ -465,6 +477,11 @@ can offer math jobs. The worker initiates an unencrypted WebSocket
 connection and accepts bounded matrix multiply, add and multiply tiles.
 
 A successful join saves one profile and enables reconnection on boot.
+New profiles use **Auto** so USB can carry work while the wireless
+connection recovers. An explicit **Wi-Fi** selection stays wireless only.
+After a link failure the saved profile retries after 3, 10 and then
+30 seconds between attempts. **Scan unavailable** indicates a scan error.
+**DHCP retry** means the board is waiting for an address.
 The SSID and the WPA2 derived key, when applicable, are stored unencrypted.
 Treat that key as sensitive. The typed password is cleared when leaving
 the keyboard. Two CRC-checked 512-byte records occupy reserved padding

@@ -6,7 +6,7 @@ static mt6592_wifi_hif_state state={.adie_probe_state=ADIE_PROBE_RAN,.scan_end_r
 static mt6592_wifi_sdio_state sdio={.wifi_rail_ready=1};
 static mt6592_wifi_wmt_state wmt={.ready=1};
 static unsigned scans,binds,patches,loads,saves,associated,joined,attempts,encrypted=1;
-static int supply_mv,no_lease;
+static int supply_mv,no_lease,aborts,poll_error;
 static struct controls controls;
 struct controls *host=&controls;
 struct settings prefs;
@@ -24,8 +24,8 @@ int mt6592_wifi_wmt_load_patch(const void *p,uint32_t len) {
 }
 const mt6592_wifi_wmt_state *mt6592_wifi_wmt_get_state(void) {return &wmt;}
 int mt6592_wifi_hif_bind(void) {return 0;}
-int mt6592_wifi_hif_abort_association(void) {associated=0;return 0;}
-int mt6592_wifi_hif_poll(void) {return 0;}
+int mt6592_wifi_hif_abort_association(void) {aborts++;associated=0;return 0;}
+int mt6592_wifi_hif_poll(void) {return poll_error;}
 const mt6592_wifi_hif_state *mt6592_wifi_hif_get_state(void) {return &state;}
 void mt6592_wifi_hif_set_defer_start(int defer) {assert(!defer);}
 int mt6592_wifi_hif_load_firmware(const void *p,uint32_t n) {(void)n;assert(p==fw);loads++;return 0;}
@@ -45,6 +45,7 @@ int mt6592_wifi_hif_auth_associate(const char *ssid,const uint8_t *pmk) {
 }
 int mt6592_wifi_hif_net_ready(void) {return associated;}
 int network_dhcp_expired(void) {return no_lease;}
+int network_ready(void) {return joined && !no_lease;}
 void network_poll(int active) {joined=active;}
 static void tick(void) { now_ms+=PERIOD_MS; wifi_poll(); }
 static void until(enum status target) {
@@ -86,7 +87,7 @@ int main(void) {
     supply_mv=4900; until(JOINING);
     assert(!saves);
     associated=1; tick();
-    assert(wifi==ONLINE && joined && saves==1 && prefs.wifi.secure && prefs.transport==LINK_WIFI);
+    assert(wifi==ONLINE && joined && saves==1 && prefs.wifi.secure && prefs.transport==LINK_AUTO);
     assert(host->input_mv==4900 && host->min_mv==4300);
     supply_mv=4500; tick(); assert(joined); // hysteresis
     supply_mv=4399; tick();
@@ -96,7 +97,8 @@ int main(void) {
     assert(joined && saves==1);
     associated=0; tick();
     assert(wifi==FAILED && !joined);
-    now_ms+=30000;
+    now_ms+=2800; tick();
+    assert(wifi==FAILED && wifi_problem==LINK_LOST);
     until(JOINING);
     assert(attempts==3);
     associated=1; tick();
@@ -113,9 +115,37 @@ int main(void) {
     // An association without a lease must eventually release the radio
     // and rejoin the saved network. No additional flash writes are needed.
     no_lease=1; tick();
-    assert(!associated && !joined && wifi==FAILED);
+    assert(!associated && !joined && wifi==FAILED && wifi_problem==LEASE_FAILED);
     no_lease=0; now_ms+=30000;
     until(JOINING);
     associated=1; tick();
     assert(joined && wifi==ONLINE && saves==2);
+    // A rescan must not touch the old association before power settles.
+    int old=aborts;
+    unsigned before=scans;
+    host->power_blocked=1;
+    wifi_scan(0);
+    for (int i=0;i<10;i++) tick();
+    assert(wifi==WAIT_POWER && aborts==old && scans==before);
+    host->power_blocked=0;
+    for (int i=0;i<4;i++) tick();
+    assert(aborts==old && scans==before);
+    tick(); assert(aborts==old+1 && scans==before);
+    tick(); assert(scans==before+1);
+    state.scan_end_reason=SCAN_END_TIMEOUT;
+    state.scan_result_count=1;
+    poll_error=-1;
+    tick(); assert(wifi==SCANNED && network_count==1);
+    state.scan_end_reason=SCAN_END_ABNORMAL;
+    wifi_scan(0); until(FAILED);
+    assert(wifi_problem==SCAN_FAILED && network_count==0);
+    poll_error=0;
+    state.scan_end_reason=SCAN_END_DONE;
+    prefs.transport=LINK_WIFI;
+    wifi_scan(0); until(SCANNED); wifi_connect(0,NULL); until(JOINING);
+    supply_mv=4200; tick();
+    assert(wifi==WAIT_POWER && saves==2);
+    supply_mv=4900; until(JOINING);
+    associated=1; tick();
+    assert(joined && saves==3 && prefs.transport==LINK_WIFI);
 }

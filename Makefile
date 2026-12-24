@@ -84,6 +84,15 @@ vizio-kernel:
 test-vizio-kernel: vizio-kernel
 	$(PYTHON) device/vizio-m260va-mx/softboot.py --local-kernel
 
+# Build RAM64 launchers with one shared WebAssembly page. Apple packages need Xcode.
+.PHONY: platform
+RAM64_DEFAULTS = web windows linux android $(if $(filter Darwin,$(shell uname -s)),macos ios simulator)
+platform: RAM64_TARGETS = $(or $(PLATFORM),$(APP_TARGETS),$(RAM64_DEFAULTS))
+platform: export PYTHONDONTWRITEBYTECODE := 1
+platform:
+	$(PYTHON) RAM64/app/build.py $(if $(filter 1,$(REUSE_PAGE)),--reuse-page) $(RAM64_TARGETS)
+	$(PYTHON) RAM64/app/check_packages.py $(RAM64_TARGETS)
+
 .PHONY: apps
 apps:
 	$(PYTHON) device/common/tablet_apps.py --architecture "$(ARCHITECTURE)" $(if $(APPS_BUNDLE),--output "$(APPS_BUNDLE)")

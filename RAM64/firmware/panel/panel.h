@@ -22,6 +22,8 @@ void power_request(int reboot);
 extern mt6592_wifi_scan_result networks[20];
 extern unsigned network_count;
 extern enum status wifi;
+enum wifi_problem { SCAN_FAILED, JOIN_FAILED, AUTH_FAILED, LEASE_FAILED, LINK_LOST };
+extern enum wifi_problem wifi_problem;
 void wifi_scan(int automatic);
 void wifi_connect(unsigned index, const char *password);
 void wifi_off(void);

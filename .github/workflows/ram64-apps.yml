@@ -7,6 +7,7 @@ on:
   push:
     paths:
       - '.github/workflows/ram64-apps.yml'
+      - 'Makefile'
       - 'RAM64/app/**'
       - 'RAM64/layout.py'
       - 'RAM64/firmware/worker.c'
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/ram64-apps.yml'
+      - 'Makefile'
       - 'RAM64/app/**'
       - 'RAM64/layout.py'
       - 'RAM64/firmware/worker.c'
@@ -41,6 +43,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /Makefile
             /RAM64/app/
             /RAM64/layout.py
             /RAM64/firmware/worker.c
@@ -56,12 +59,12 @@ jobs:
           cache: false
       - name: Check native background worker and score ranking
         working-directory: RAM64/app
-        run: go test -race ./lan
+        run: go test -race ./lan/...
       - name: Compile the shared math code to WebAssembly
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang-18 lld-18 python3-venv
-          PATH="/usr/lib/llvm-18/bin:$PATH" WASM_CC=clang python3 RAM64/app/build.py web
+          PATH="/usr/lib/llvm-18/bin:$PATH" WASM_CC=clang make platform PLATFORM=web
       - name: Check automatic LAN connection, resource limits and remote tiles on loopback
         run: |
           python3 -m venv "$RUNNER_TEMP/ram64-env"
@@ -93,6 +96,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            /Makefile
             /RAM64/app/
             /RAM64/layout.py
           sparse-checkout-cone-mode: false
@@ -123,19 +127,13 @@ jobs:
           xcode=$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' | sort -V | tail -1)
           test -n "$xcode"
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
-      - name: Package the tested worker
+      - name: Package and verify the tested worker
         env:
           PLATFORM: ${{ matrix.platform }}
-        run: python3 RAM64/app/build.py --reuse-page "$PLATFORM"
-      - name: Build the iOS simulator app
+        run: make platform PLATFORM="$PLATFORM" REUSE_PAGE=1
+      - name: Package and verify the iOS simulator app
         if: matrix.platform == 'ios'
-        run: |
-          python3 RAM64/app/build.py --reuse-page simulator
-          python3 RAM64/app/check_packages.py simulator
-      - name: Verify the launcher icon and embedded app
-        env:
-          PLATFORM: ${{ matrix.platform }}
-        run: python3 RAM64/app/check_packages.py "$PLATFORM"
+        run: make platform PLATFORM=simulator REUSE_PAGE=1
       # Upload only finished packages. Never include build caches or the Android debug key.
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:

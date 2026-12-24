@@ -11,9 +11,11 @@ int lk_j36_charger_input_mv(void);
 mt6592_wifi_scan_result networks[20];
 unsigned network_count;
 enum status wifi;
+enum wifi_problem wifi_problem;
 static unsigned loaded,automatic,stage,deadline,retry;
+static unsigned misses,resume_join;
 static struct profile pending;
-enum { BIND=1, PATCH1, PATCH0, HIF, FIRMWARE, SCAN, ASSOCIATE };
+enum { BIND=1, PATCH1, PATCH0, HIF, FIRMWARE, SCAN, ASSOCIATE, DISCONNECT };
 
 // Match the charger-class VCHR window used by Diamond's J36 PMIC driver.
 // Keep the USB port in peripheral mode. CHRIN is valid on a power-only
@@ -53,23 +55,33 @@ void wifi_off(void) {
     network_poll(0);
     memset(&pending,0,sizeof pending);
     wifi=OFFLINE;
-    network_count=stage=automatic=retry=0;
+    network_count=stage=automatic=retry=resume_join=0;
     samples=sampled=0;
 }
 void wifi_scan(int reconnect) {
-    wifi_off();
+    // Rescan can arrive during USB enumeration or while the supply is
+    // recovering. Defer even the old link's teardown until power is stable.
+    if (!reconnect || wifi!=FAILED) misses=0;
+    memset(&pending,0,sizeof pending);
+    samples=sampled=network_count=resume_join=0;
     automatic=reconnect;
     wifi=BUSY;
-    stage=loaded ? SCAN : BIND;
+    stage=loaded ? DISCONNECT : BIND;
 }
-static void fail(void) {
+static void fail(enum wifi_problem reason) {
+    wifi_problem=reason;
     wifi=loaded ? FAILED : UNAVAILABLE;
-    if (automatic && loaded) retry=now_ms+30000;
+    if (automatic && loaded) {
+        const unsigned delays[]={3000,10000,30000};
+        retry=now_ms+delays[misses];
+        if (misses<2) ++misses;
+    }
+    resume_join=0;
     memset(&pending,0,sizeof pending);
 }
 static void associate(void) {
     if (mt6592_wifi_hif_auth_associate(pending.ssid,pending.secure ? pending.pmk : NULL)) {
-        fail(); return;
+        fail(JOIN_FAILED); return;
     }
     wifi=JOINING;
     deadline=now_ms+20000;
@@ -82,7 +94,7 @@ void wifi_connect(unsigned index,const char *password) {
     pending.secure=target.encrypted;
     if (pending.secure && (!password || mt6592_wifi_pbkdf2_sha1(password,(uint8_t *)pending.ssid,
             strlen(pending.ssid),pending.pmk,minos_machine64_io_yield))) {
-        fail(); return;
+        fail(AUTH_FAILED); return;
     }
     // The key derivation can take longer than a supply sample. Recheck
     // input before the first transmission.
@@ -93,6 +105,11 @@ static int startup(void) {
     // Each step consumes a fresh sample. In particular WMT calibration,
     // the VCN33_WIFI handoff and WLAN startup run on separate passes.
     switch (stage++) {
+    case DISCONNECT:
+        network_poll(0);
+        mt6592_wifi_hif_abort_association();
+        stage=SCAN;
+        return 0;
     case BIND: return mt6592_wifi_sdio_bind();
     case PATCH1: return mt6592_wifi_wmt_load_patch(patch1,patch1_end-patch1);
     case PATCH0: return mt6592_wifi_wmt_load_patch(patch0,patch0_end-patch0);
@@ -128,11 +145,11 @@ void wifi_poll(void) {
     if (ready<=0) {
         if (ready<0 && wifi!=WAIT_POWER) {
             if (wifi==JOINING || wifi==ONLINE) {
-                // Quiesce the session without forgetting the saved profile or
-                // toggling the PA rail under a live WLAN firmware.
+                // Resume a manual join from its derived profile after a fresh
+                // scan. Never save a profile until the radio confirms it.
+                resume_join=wifi==JOINING && !automatic;
                 mt6592_wifi_hif_abort_association();
                 network_poll(0);
-                memset(&pending,0,sizeof pending);
                 network_count=0;
                 stage=SCAN;
             }
@@ -141,16 +158,23 @@ void wifi_poll(void) {
         return;
     }
     if (wifi==WAIT_POWER) wifi=BUSY;
-    if (wifi==BUSY && stage) { if (startup()) fail(); return; }
+    if (wifi==BUSY && stage) { if (startup()) fail(SCAN_FAILED); return; }
     if (wifi==BUSY || wifi==JOINING) {
-        if (mt6592_wifi_hif_poll()<0 || (int32_t)(now_ms-deadline)>=0) { fail(); return; }
+        int result=mt6592_wifi_hif_poll();
         const mt6592_wifi_hif_state *s=mt6592_wifi_hif_get_state();
+        // A missing SCAN_DONE can leave valid beacons in the driver's
+        // completed scan. Never reuse stale data after a transport error.
+        int partial=wifi==BUSY && !s->scan_active && s->scan_end_reason==SCAN_END_TIMEOUT && s->scan_result_count;
+        if (!partial && (result<0 || (int32_t)(now_ms-deadline)>=0)) {
+            fail(wifi==BUSY ? SCAN_FAILED : JOIN_FAILED); return;
+        }
         if (wifi==BUSY && !s->scan_active) {
-            if (s->scan_end_reason!=SCAN_END_DONE) { fail(); return; }
+            if (!partial && s->scan_end_reason!=SCAN_END_DONE) { fail(SCAN_FAILED); return; }
             network_count=mt6592_wifi_hif_get_scan_results(networks,20);
             wifi=SCANNED;
-            if (automatic) {
-                pending=prefs.wifi;
+            if (automatic || resume_join) {
+                if (automatic) pending=prefs.wifi;
+                resume_join=0;
                 network_count=0;
                 stage=ASSOCIATE;
                 wifi=BUSY;
@@ -160,20 +184,21 @@ void wifi_poll(void) {
                 wifi=ONLINE;
                 if (!automatic) {
                     prefs.wifi=pending;
-                    prefs.transport=LINK_WIFI;
+                    if (prefs.transport==LINK_USB) prefs.transport=LINK_AUTO;
                     if (settings_save()) notify_save_failed();
                 }
                 automatic=1;
                 memset(&pending,0,sizeof pending);
-            } else if (s->assoc_phase==WIFI_ASSOC_FAILED) fail();
+            } else if (s->assoc_phase==WIFI_ASSOC_FAILED) fail(JOIN_FAILED);
         }
     }
     if (wifi==ONLINE) {
         network_poll(1);
-        if (!mt6592_wifi_hif_net_ready() || network_dhcp_expired()) {
+        int expired=network_dhcp_expired();
+        if (!mt6592_wifi_hif_net_ready() || expired) {
             network_poll(0);
             mt6592_wifi_hif_abort_association();
-            fail();
-        }
+            fail(expired ? LEASE_FAILED : LINK_LOST);
+        } else if (network_ready()) misses=0;
     }
 }

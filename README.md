@@ -55,6 +55,9 @@ Diamond receives funding from Microsoft.
 
 [GitHub Actions](docs/nightly-firmware.md) publishes four board packages, shared ARM32 and ARM64 apps images and tools for macOS, Windows and Linux. Each run keeps its artifacts for one day.
 
+Run `make platform` to build and verify the [RAM64 platform apps](RAM64/README.md#build-the-apps) in `build/package/ram64/apps/`.
+Use `make platform PLATFORM="android windows"` for just the APK and Windows executables.
+
 Run `make tools` for the current host or select `PLATFORM=macos`, `PLATFORM=windows` or `PLATFORM=linux`. See [host prerequisites](docs/build-and-flash.md#host-tools) for cross builds.
 
 ```sh
