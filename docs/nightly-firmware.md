@@ -1,7 +1,7 @@
 # Nightly firmware
 
 Run **Actions → Nightly firmware → Run workflow** or use the daily run at 08:37 UTC.
-The workflow runs on public repositories and keeps successful artifacts for one day.
+The workflow runs on public repositories and keeps release inputs for one day.
 Choose a board and its matching apps artifact from the **same run**. Each apps job
 builds one filesystem. Board jobs check its source key, architecture and hashes
 and fail if their import differs.
@@ -12,6 +12,7 @@ and fail if their import differs.
 | `boot-alcatel-pixi7-arm32` | `build/package/arm/alcatel-pixi7/` | `boot.img`, `splash.img`, `prog_firehose.mbn` |
 | `boot-alcatel-pixi7-arm64` | `build/package/arm64/alcatel-pixi7/` | Experimental Pixi boot, splash and programmer |
 | `boot-joinet-j13-arm32` | `build/package/arm/joinet-j13/` | `boot.img`, `splash.img`, `stock-boot.img` |
+| `joinet-j13-mainline-arm32` | `build/package/arm/joinet-j13-mainline/` | Development only, `zImage`, DTB and boot container |
 | `apps-arm32` | `build/package/arm/` | `apps.img` |
 | `apps-arm64` | `build/package/arm64/` | `apps.img` |
 | `tools-linux` | `build/package/tools/linux/` | `flash`, `diamond-debug`, board support |
@@ -87,6 +88,11 @@ It verifies the finished package and checks that the shared apps image is
 unchanged. ARM64 runs independently. Download `boot-joinet-j13-arm32` and
 `apps-arm32` from the same run.
 
-The archive contains the stock boot image, kernel modules, board resources
+The same job uploads `joinet-j13-mainline-arm32` separately for seven days.
+It contains the [source-built development kernel](../device/joinet-j13/KERNEL_PORT.md#mainline-kernel)
+with RAM64, its device tree, boot container, configuration and build records.
+Only the recovery package is eligible for installation.
+
+The bundled `stock-inputs.zip` contains the stock boot image, kernel modules, board resources
 and PowerVR files. Keep the tablet's [recovery backup](../device/joinet-j13/KERNEL_PORT.md#stock-recovery)
 local for flashing and rollback.

@@ -47,13 +47,24 @@ Use `make -C RAM64 release` for the board set alone. The installer verifies
 the worker embedded in each published boot image against its manifest.
 It never chooses an older single-core image for J36 or Pixi.
 
-## Run the app
+## GitHub Actions artifacts
 
 The [RAM64 apps workflow](../.github/workflows/ram64-apps.yml) runs nightly,
 on relevant pushes and pull requests, and from **Actions → RAM64 apps → Run
-workflow**. It tests the native LAN worker and the WebAssembly fallback,
-then packages the worker and activity graph for each platform. The workflow only uploads apps.
-The separate Diamond firmware workflows and RAM64 board builds are unchanged.
+workflow**. The run keeps the following downloads for seven days.
+
+| Build from the Diamond root | Artifact | Contents |
+| --- | --- | --- |
+| `make arduino` | `RAM64-arduino` | Installable `RAM64.zip` library |
+| `make mega` | `RAM64-mega-{linux,windows,macos}` | Linux tarball, Windows ZIP, or macOS app ZIP |
+| `make dram` | `RAM64-dram` | J36 `ram64.img`, `dram.img` and both SHA-256 files |
+| `make hyper` | `RAM64-hyper-{linux,windows,macos,android}` | Desktop launcher ZIP or Android debug APK |
+| `make platform` | `RAM64-<platform>` | LAN worker and activity graph, including the web and iOS simulator builds |
+
+The DRAM images boot standalone workers. For Linux on Diamond use the
+[kernel RAM64 instructions](../device/common/hyperram/README.md).
+
+## Run the app
 
 | Platform | Launch from `build/package/ram64/apps/` |
 | --- | --- |

@@ -57,6 +57,14 @@ jobs:
         env:
           DIAMOND_UPDATE_KEY: ${{ secrets.DIAMOND_UPDATE_KEY }}
         run: bash .github/scripts/sign-firmware-update.sh boot "build/package/${{ env.PACKAGE_ARCH }}/$BOARD" "$ARCHITECTURE" "$BOARD"
+      - name: Save the separate J13 mainline development build
+        if: inputs.board == 'joinet-j13'
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: joinet-j13-mainline-arm32
+          path: build/package/arm/joinet-j13-mainline/
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: boot-${{ inputs.board }}-arm${{ inputs.bits }}

@@ -6,6 +6,7 @@
 #include <linux/memblock.h>
 #include <linux/platform_data/simplefb.h>
 #include <linux/platform_device.h>
+#include <linux/sizes.h>
 #include <asm/early_ioremap.h>
 #include <asm/mach/arch.h>
 

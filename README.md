@@ -62,6 +62,9 @@ Use `make mega` for the [Arduino Mega simulator and serial panel](RAM64/mega/REA
 Run `make dram` for both [J36 memory worker images](RAM64/dram/README.md) in `build/j36-ultra/`. Run `make hyper` for the [HyperRAM launcher](RAM64/HyperLauncher/README.md) in `build/package/hyperram/`. These targets run offline and do not flash hardware.
 
 Run `make platform` to build and verify the [RAM64 platform apps](RAM64/README.md#build-the-apps) in `build/package/ram64/apps/`.
+
+Download the finished packages from [RAM64 apps in GitHub Actions](RAM64/README.md#github-actions-artifacts).
+Diamond's [Linux RAM64 driver](device/common/hyperram/README.md) provides a 16× logical memory window. Device Info lists Hyper RAM first and physical RAM separately.
 Use `make platform PLATFORM="android windows"` for just the APK and Windows executables.
 
 Run `make tools` for the current host or select `PLATFORM=macos`, `PLATFORM=windows` or `PLATFORM=linux`. See [host prerequisites](docs/build-and-flash.md#host-tools) for cross builds.

@@ -6,7 +6,7 @@ Choose the exact board. Back up your data, charge to at least 50% and use a USB 
 | --- | --- | --- |
 | Alcatel Pixi 7 / 9006W | `make alcatel-pixi7 -j16` | [Qualcomm EDL](#pixi-7-edl-cable) |
 | J36 Ultra | `make j36-ultra -j16` | [MediaTek BROM](#pixi-7-and-j36-ultra) |
-| Joinet J13 | `make joinet-j13 -j16` with [bundled inputs](../device/joinet-j13/KERNEL_PORT.md#build) | [Stock recovery](#joinet-j13) · experimental |
+| Joinet J13 | `make joinet-j13 -j16` builds [mainline](../device/joinet-j13/KERNEL_PORT.md#mainline-kernel) and the recovery package | [Stock recovery](#joinet-j13) · recovery package only |
 
 For Vizio M260VA / M260VA-MX NOR service, run `make tools` and follow
 the [Mega 2560 and VGA guide](vizio/m260va/README.md) before connecting the TV.
@@ -27,7 +27,7 @@ in that directory. Board outputs, compiler caches and the shared apps bundle
 live separately. Android reuses one native build tree and clears incompatible
 output when the source or compiler recipe changes.
 
-The standard Joinet J13 boot discovers a versioned ARM32 apps image on internal
+The Joinet J13 recovery boot discovers a versioned ARM32 apps image on internal
 storage. J36 also discovers a compatible apps volume independently. The Pixi
 requires `WITH_APPS=1` to mount apps. On the Pixi and J13, this option builds
 and pins a matching apps image. Building apps later leaves that binding unchanged.

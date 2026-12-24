@@ -1,12 +1,12 @@
 # Joinet J13 ARMv7 development firmware
 
 The identified J13 reports `gs702c`, ARMv7, VFPv4 and a 32-bit Android ABI.
-Diamond uses the [shared touch dashboard](../common/diamond-ui) and the J13's own Linux
-3.4.0+ kernel and driver modules. The build rejects
-`ARCHITECTURE=64`. The captured kernel uses a legacy board configuration
-and has no appended DTB.
+Diamond builds the [shared touch dashboard](../common/diamond-ui) for two
+ARM32 kernels. The [mainline development port](#mainline-kernel) builds Linux
+from source with RAM64. The recovery package retains the J13's Linux 3.4.0+
+kernel and matched driver modules. The build rejects `ARCHITECTURE=64`.
 
-The owner confirmed dashboard boot, automatic landscape flips and custom splash
+On the recovery package the owner confirmed dashboard boot, automatic landscape flips and custom splash
 display on the tablet. The bootloader takes RGBA splash pixels. The Linux
 dashboard corrects the red and blue channels on act_fb. Apps and stock
 restore still need hardware tests.
@@ -14,7 +14,8 @@ See the [short flash guide](../../docs/build-and-flash.md#joinet-j13).
 
 ## Build
 
-On a fresh checkout, Make verifies and extracts the [bundled boot inputs](kernel/stock-inputs.zip)
+The default target builds both packages. For the recovery package, Make
+verifies and extracts the [bundled boot inputs](kernel/stock-inputs.zip)
 into `build/stage/joinet-j13/bundled-stock/`. You can build without a tablet
 connected. Save a separate [stock recovery backup](#stock-recovery) before flashing.
 
@@ -46,7 +47,7 @@ uses [ARM32 declarations](runtime/pvr-abi.h) and the tablet's pinned
 Bionic and PowerVR libraries. Only set `J13_PVR_INCLUDE` to cross-check
 against an external ARM Linux UAPI and Khronos SDK.
 
-The board files are published in `build/package/arm/joinet-j13/`.
+The recovery files are published in `build/package/arm/joinet-j13/`.
 The optional apps-enabled build shares `build/package/arm/apps.img` with the Pixi 7.
 Build receipts and the standalone ramdisk live under
 `build/reports/arm/joinet-j13/`. Only a successful package build replaces
@@ -67,12 +68,31 @@ image and include the CTW updater. Legacy untagged images require their paired b
 The older `J13_APPS=1` option still works. Running `make apps -j16`
 independently leaves the boot package unchanged.
 
-Use `make joinet-j13 J13_STOCK=` to build a standalone ramdisk for an
+Use `make joinet-j13-initramfs J13_STOCK=` to build just a standalone ramdisk for an
 appropriate BSP with drivers built in. Use `make joinet-j13-boot` to build
 the boot image from the selected stock inputs and
 `make joinet-j13-diagnostic` to build just the ARM32 diagnostic helpers.
 If switching modes, check the current receipts because a standalone
 ramdisk build leaves previously generated boot images untouched.
+
+## Mainline kernel
+
+Run `make joinet-j13-kernel` for the standalone port. This target needs no
+vendor kernel or captured modules. Linux builds use the ARMhf cross compiler
+and device tree compiler. macOS uses the Diamond Multipass VM. The worker
+selects Linux 6.12.y through the common kernel cache and records the revision
+in `source.json`. The output is under `build/package/arm/joinet-j13-mainline/`.
+
+The development boot container carries a zImage with an appended GS702C
+device tree and an independent uncompressed initramfs. The profile uses one
+boot CPU, 512 MiB of DRAM, the GIC and Owl timers. It can inherit an active
+1024 × 600 boot framebuffer if the register values pass the layout and
+memory bounds checks. It includes the [native RAM64 disk](../common/hyperram/README.md).
+
+**Hardware boot and panel handoff remain unverified.** This build lacks the
+stock NAND, touch, GPU, radio and power drivers. It has no flash or update
+path. Keep the development image separate from the recovery files.
+Use `make joinet-j13-package` for just the stock-compatible package.
 
 ## Stock recovery
 
@@ -484,7 +504,7 @@ Check for `Vault storage: actd`, then
 reboot to check that the local PIN persists. After joining Wi-Fi in Settings,
 verify the assigned address on the tablet as well as the reported link.
 
-## Optional source kernel
+## Optional Linux 3.4 vendor source
 
 When available, save the tablet's original configuration with
 `./flash joinet-j13 kernel-info --config-output build/reports/arm/joinet-j13/stock-arm.config`.

@@ -126,6 +126,32 @@ class RamdiskTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "optional GSLX680"):
             ramdisk.entries(self.stage, touch_fallback=True)
 
+    def test_mainline_boot_has_its_own_kernel_dtb_and_module_free_ramdisk(self):
+        mainline = load("build-mainline")
+        receipt = ramdisk.build(self.stage, self.out)
+        raw = mainline.unpack_ramdisk(self.out)
+        image = bytearray(128)
+        struct.pack_into("<III", image, 0x24, 0x016F2818, 0, len(image))
+        dtb = bytearray(40) + b"joinet,j13\0actions,gs702c\0"
+        struct.pack_into(">II", dtb, 0, 0xd00dfeed, len(dtb))
+        packed = mainline.pack(image, dtb, raw)
+        header, kernel_blob, archive = mainline.boot["unpack"](packed)
+        self.assertEqual(kernel_blob, image + dtb)
+        self.assertEqual(archive, raw)
+        self.assertEqual(struct.unpack_from("<III", header, 12), (0x8000, len(raw), 0x1000000))
+        with self.assertRaisesRegex(ValueError, "device tree"):
+            mainline.pack(image, dtb[:-1], raw)
+        receipt["stock_boot_sha256"] = "a" * 64
+        manifest = Path(str(self.out) + ".json")
+        manifest.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError, "stock modules"):
+            mainline.unpack_ramdisk(self.out)
+        receipt["stock_boot_sha256"] = None
+        receipt["files"]["etc/j13-drivers.tar.gz"] = "b" * 64
+        manifest.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError, "stock modules"):
+            mainline.unpack_ramdisk(self.out)
+
     def test_other_board_and_unverified_image_rejected(self):
         (self.stage / "dashboard.json").write_text('{"feature":"alcatel-9006w"}')
         with self.assertRaisesRegex(ValueError, "receipt"):

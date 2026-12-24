@@ -230,8 +230,8 @@ J13_BUNDLED_STOCK := $(J13_STAGE)/bundled-stock
 J13_STOCK ?= $(if $(J13_SOURCE_BUILD),,$(or $(J13_CAPTURE),$(J13_BUNDLED_STOCK)))
 J13_APPS ?= $(if $(strip $(J13_STOCK)),$(WITH_APPS),0)
 J13_APPS_IMAGE := $(J13_STAGE)/apps/diamond-apps.img
-joinet-j13: $(if $(strip $(J13_STOCK)),joinet-j13-package,joinet-j13-initramfs) $(if $(J13_SOURCE_BUILD),joinet-j13-kernel)
-	@echo 'J13 ARMv7 development build complete. Run ./flash joinet-j13 verify to inspect the package.'
+joinet-j13: joinet-j13-kernel $(if $(strip $(J13_STOCK)),joinet-j13-package)
+	@echo 'J13 ARMv7 build complete. The source-built kernel is for development only.'
 joinet-j13-check:
 	@test "$(J13_APPS)" = 0 || { test "$(J13_APPS)" = 1 && test -n "$(strip $(J13_STOCK))"; } || { echo 'J13_APPS must be 0 or 1. The apps image needs the matching J13 stock capture.' >&2; exit 2; }
 	@test "$(ARCHITECTURE)" = 32 && test "$(J13_BUSYBOX_ARCH)" = arm || { echo 'The identified J13 is ARMv7. Use ARCHITECTURE=32 and J13_BUSYBOX_ARCH=arm.' >&2; exit 2; }
@@ -262,5 +262,17 @@ joinet-j13-boot: joinet-j13-initramfs
 	$(PYTHON) device/joinet-j13/build-boot.py --stock "$(J13_STOCK)" --ramdisk $(J13_REPORT)/initramfs-joinet-j13.cpio.gz --output $(J13_REPORT)/boot.img
 joinet-j13-package: joinet-j13-boot
 	$(PYTHON) device/joinet-j13/package.py --report $(J13_REPORT) --output $(J13_PACKAGE) --stock "$(J13_STOCK)" $(if $(filter 1,$(J13_APPS)),--apps $(J13_APPS_IMAGE))
+ifneq ($(J13_SOURCE_BUILD),)
 joinet-j13-kernel: joinet-j13-initramfs
 	$(PYTHON) device/joinet-j13/build-kernel.py --source "$(J13_KERNEL_SOURCE)" --config "$(J13_KERNEL_CONFIG)" --ramdisk $(J13_REPORT)/initramfs-joinet-j13.cpio.gz --stage $(J13_STAGE)/kernel --output $(J13_REPORT)/kernel $(J13_KERNEL_ARGS)
+else
+# Keep the new kernel and its module-free ramdisk separate from the stock ABI.
+ifneq ($(strip $(J13_STOCK)),)
+joinet-j13-kernel: joinet-j13-ui joinet-j13-busybox joinet-j13-target
+	$(PYTHON) device/joinet-j13/build-initramfs.py --stage $(J13_STAGE) --output $(J13_REPORT)/mainline/initramfs.cpio.gz
+	$(PYTHON) device/joinet-j13/build-mainline.py --ramdisk $(J13_REPORT)/mainline/initramfs.cpio.gz $(J13_KERNEL_ARGS)
+else
+joinet-j13-kernel: joinet-j13-initramfs
+	$(PYTHON) device/joinet-j13/build-mainline.py --ramdisk $(J13_REPORT)/initramfs-joinet-j13.cpio.gz $(J13_KERNEL_ARGS)
+endif
+endif

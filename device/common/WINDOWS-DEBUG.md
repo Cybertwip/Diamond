@@ -121,10 +121,11 @@ holding the diagnostic pipe open cannot block the return.
 The X11 bridge keeps Wine dialogs at
 their requested size, including the coordinates of their buttons.
 
-On tablets with up to 1 GiB of RAM and no active swap, opening Windows can
-activate an unused kernel zram device. Its logical size is half of RAM.
-Kernels with a physical memory limit cap compressed storage at a quarter
-of RAM. This uses volatile memory and creates no swap file on the card.
+On supported kernels, Diamond activates [RAM64](hyperram/README.md) during
+startup. Its logical maximum is 16× Linux-visible RAM. Check `/proc/swaps`
+and `/sys/block/diamond-ram64/ram64_stats` for actual use. On other kernels,
+tablets with up to 1 GiB of RAM and no active swap can use an idle zram
+device at half the physical capacity. Both paths use volatile memory.
 Compare free swap, page activity and allocation stalls during startup.
 Signal 9 alone does not identify which process or kernel service stopped Wine.
 
