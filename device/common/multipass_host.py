@@ -202,6 +202,7 @@ def ensure_vm(name, jobs):
     started = False
     observed = state is not None
     retried = False
+    waiting_for_state = False
     while True:
         if state == 'Running':
             # The daemon can report Running before SSH accepts transfers.
@@ -233,6 +234,12 @@ def ensure_vm(name, jobs):
         elif state in ('Stopped', 'Suspended'):
             if not started:
                 command = [cli, 'start', name]
+        elif state == 'Unknown':
+            # On macOS the list RPC can come up while QEMU is still restoring
+            # an existing guest. Only observe until the daemon resolves it.
+            if not waiting_for_state:
+                print(f'Waiting for Multipass to resolve the state of VM {name}...', flush=True)
+                waiting_for_state = True
         elif state not in ('Starting', 'Restarting', 'Suspending'):
             raise ValueError(f'Multipass VM {name} is {state}; it was preserved. Resolve that state in Multipass before building.')
         if command:
@@ -244,7 +251,7 @@ def ensure_vm(name, jobs):
                 # Wait for the socket and reconcile before retrying once.
                 state = _wait_for_service(cli).get(name)
                 observed = observed or state is not None
-                if state not in ('Running', 'Starting', 'Restarting'):
+                if state not in ('Running', 'Starting', 'Restarting', 'Unknown'):
                     if not retried and _connection_error(result) and (not observed or state in ('Stopped', 'Suspended')):
                         retried = True
                         print('Multipass connection interrupted. Retrying after checking VM state...', flush=True)
@@ -258,6 +265,9 @@ def ensure_vm(name, jobs):
                 continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            if state == 'Unknown':
+                raise ValueError(f'Multipass VM {name} is still Unknown after {VM_WAIT_SECONDS} seconds. '
+                                 f'The VM was preserved. Check `multipass info {name}` and the daemon log.')
             raise ValueError(f'Multipass VM {name} did not become ready within {VM_WAIT_SECONDS} seconds')
         time.sleep(1)
         states = _wait_for_service(cli, timeout=min(remaining, SERVICE_WAIT_SECONDS))

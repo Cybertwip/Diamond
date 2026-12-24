@@ -353,7 +353,8 @@ static void __exit ram64_exit(void)
 	put_disk(disk);
 	ram64_destroy();
 }
-module_init(ram64_init);
+// zsmalloc and the block layer must be initialized before formatting slot 0.
+late_initcall(ram64_init);
 module_exit(ram64_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Diamond RAM64 sparse compressed swap disk");

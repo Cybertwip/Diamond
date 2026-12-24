@@ -26,29 +26,16 @@ def append_once(path, text, marker):
     return old.encode()
 
 
-def install(source):
-    block = Path(source) / "drivers/block"
-    folder = block / "zram"
+def zram_files(folder):
     zcomp, make = folder / "zcomp.c", folder / "Makefile"
     backend = folder / "backend_hyperram.c"
     if not (folder / "zcomp.h").exists():
-        return []  # Older vendor kernels keep their existing compressor.
+        return {}
     header = (folder / "zcomp.h").read_text()
     if "struct zcomp_ops" not in header:
-        return []
+        return {}
     if not all(field in header for field in ("struct zcomp_req", "setup_params", "create_ctx", "dict_sz")):
         raise ValueError("unrecognized zram backend interface")
-    driver, codec = block / "diamond_ram64.c", block / "ram64_codec.h"
-    kconfig, kbuild = block / "Kconfig", block / "Makefile"
-    targets = (driver, codec, kconfig, kbuild, backend, zcomp, make)
-    if any(p.is_symlink() or p.resolve() != Path(source).resolve() / p.relative_to(source)
-           for p in targets):
-        raise ValueError("unexpected RAM64 target")
-    for target, signature in ((driver, b"Diamond RAM64 for Linux"),
-                              (codec, b"DIAMOND_RAM64_CODEC_H"),
-                              (backend, b"Diamond Linux zram adapter")):
-        if target.exists() and signature not in target.read_bytes():
-            raise ValueError(f"refusing to replace an unrelated file: {target}")
     src = zcomp.read_text()
     mk = make.read_text()
     marker = "static const struct zcomp_ops *backends[] = {"
@@ -62,13 +49,32 @@ def install(source):
         if "backend_hyperram" in mk or "zcomp.o" not in mk:
             raise ValueError("unrecognized zram Makefile")
         mk = mk.rstrip("\n") + "\n" + rule + "\n"
+    return {backend: Path(__file__).with_name(backend.name).read_bytes(),
+            zcomp: src.encode(), make: mk.encode()}
+
+
+def install(source):
+    source = Path(source).resolve()
+    block = source / "drivers/block"
+    driver, codec = block / "diamond_ram64.c", block / "ram64_codec.h"
+    kconfig, kbuild = block / "Kconfig", block / "Makefile"
     here = Path(__file__).parent
-    payloads = [(here / driver.name).read_bytes(), (here / codec.name).read_bytes(),
-                append_once(kconfig, KCONFIG, "DIAMOND_RAM64"),
-                append_once(kbuild, "obj-$(CONFIG_DIAMOND_RAM64) += diamond_ram64.o\n", "diamond_ram64"),
-                (here / backend.name).read_bytes(), src.encode(), mk.encode()]
+    payloads = {
+        driver: (here / driver.name).read_bytes(),
+        codec: (here / codec.name).read_bytes(),
+        kconfig: append_once(kconfig, KCONFIG, "DIAMOND_RAM64"),
+        kbuild: append_once(kbuild, "obj-$(CONFIG_DIAMOND_RAM64) += diamond_ram64.o\n", "diamond_ram64"),
+        **zram_files(block / "zram"),
+    }
+    if any(p.is_symlink() or p.resolve() != p for p in payloads):
+        raise ValueError("unexpected RAM64 target")
+    for target, signature in ((driver, b"Diamond RAM64 for Linux"),
+                              (codec, b"DIAMOND_RAM64_CODEC_H"),
+                              (block / "zram/backend_hyperram.c", b"Diamond Linux zram adapter")):
+        if target in payloads and target.exists() and signature not in target.read_bytes():
+            raise ValueError(f"refusing to replace an unrelated file: {target}")
     records = []
-    for target, data in zip(targets, payloads):
+    for target, data in payloads.items():
         if not target.exists() or target.read_bytes() != data:
             with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
                 tmp.write(data)

@@ -234,8 +234,31 @@ class MultipassStartupTests(unittest.TestCase):
         host.ensure_vm(VM, 8)
         self.assertEqual(self.actions(), [])
 
+    def test_unknown_during_daemon_start_settles_without_second_start(self):
+        self.list_responses = [response(error='connection refused', code=1), response({VM: 'Unknown'}),
+                               response({VM: 'Unknown'}), response({VM: 'Running'})]
+        host.ensure_vm(VM, 8)
+        self.assertEqual(self.actions(), [['/usr/bin/sudo', '/bin/launchctl', 'load', '-w', str(self.plist)]])
+        self.assertEqual(self.commands()[-1], [CLI, 'exec', VM, '--', 'true'])
+
+    def test_unknown_can_resolve_to_stopped_before_start(self):
+        self.list_responses = [response({VM: 'Unknown'}), response({VM: 'Stopped'}),
+                               response({VM: 'Unknown'}), response({VM: 'Running'})]
+        host.ensure_vm(VM, 8)
+        self.assertEqual(self.actions(), [[CLI, 'start', VM]])
+
+    def test_unknown_does_not_authorize_replacement_or_wait_forever(self):
+        self.list_responses = [response({VM: 'Unknown'}), response()]
+        with self.assertRaisesRegex(ValueError, 'not recreated'):
+            host.ensure_vm(VM, 8)
+        self.list_responses = [response({VM: 'Unknown'})]
+        with patch.object(host.time, 'monotonic', side_effect=[0, host.VM_WAIT_SECONDS + 1]):
+            with self.assertRaisesRegex(ValueError, 'still Unknown.*preserved'):
+                host.ensure_vm(VM, 8)
+        self.assertEqual(self.actions(), [])
+
     def test_unusual_vm_states_are_preserved(self):
-        for state in ('Deleted', 'Unknown', 'Unavailable', 'Delayed Shutdown'):
+        for state in ('Deleted', 'Unavailable', 'Delayed Shutdown'):
             with self.subTest(state=state):
                 self.calls.clear()
                 self.list_responses = [response({VM: state})]
