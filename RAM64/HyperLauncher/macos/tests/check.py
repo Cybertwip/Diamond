@@ -80,6 +80,14 @@ with tempfile.TemporaryDirectory(prefix="Hyper RAM ") as d:
     stats = run("--run",32,bundle,"editor",contains="Editor startup passed")
     assert stats["packed"] and stats["restored"] and not stats["denied"]
     print("Hardened opt-in, host crash handlers and direct file reads passed")
+    parallel = Path(d)/"Parallel Client"
+    sp.run(["xcrun","clang","-O2","-Wall","-Werror","-mmacosx-version-min=14.0",
+            here/"WorkingSet.c","-o",parallel],check=True)
+    sp.run(["codesign","--force","--sign","-",parallel],check=True)
+    counters = run("--run",512,parallel,contains="Parallel working set passed")
+    assert counters["peak"] == 256*1048576
+    assert not any(counters[k] for k in ("denied","packed","raw","restored","cache","stored"))
+    print("Four workers reused 256 MB without pager traffic")
     script = Path(d)/"script"
     script.write_text("#!/bin/sh\necho should-never-run\n")
     script.chmod(0o755)

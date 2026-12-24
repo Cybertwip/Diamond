@@ -128,6 +128,17 @@ static void discard(Page *p, uint8_t *dst) {
     p->length=0;
 }
 
+static void map_frames(size_t index,uint8_t *dst,size_t count) {
+    // Publish a fully populated mapping in one step. No partially restored
+    // bytes are visible to concurrent readers of the same allocation.
+    mach_vm_address_t target=(uintptr_t)address(index);
+    vm_prot_t current,maximum;
+    kern_return_t kr=mach_vm_remap(mach_task_self(),&target,count*HR_BLOCK,0,
+        VM_FLAGS_FIXED|VM_FLAGS_OVERWRITE,mach_task_self(),(uintptr_t)dst,
+        FALSE,&current,&maximum,VM_INHERIT_COPY);
+    if (kr!=KERN_SUCCESS || !(current&VM_PROT_WRITE)) fail(HR_PAGER_ERROR);
+}
+
 static void resolve(size_t index,size_t keep,size_t count) {
     Page *p=&pool.pages[index];
     if (!p->run) fail(HR_PAGER_ERROR);
@@ -164,17 +175,9 @@ static void resolve(size_t index,size_t keep,size_t count) {
         if (p->length) discard(p,dst);
         else { memset(dst,0,HR_BLOCK); ++pool.touched; }
     }
-    // Publish a fully populated mapping in one step. No partially restored
-    // bytes are visible to concurrent readers of the same allocation.
-    mach_vm_address_t target=(uintptr_t)address(index);
-    vm_prot_t current,maximum;
-    kern_return_t kr=mach_vm_remap(mach_task_self(),&target,HR_BLOCK,0,
-        VM_FLAGS_FIXED|VM_FLAGS_OVERWRITE,mach_task_self(),(uintptr_t)dst,
-        FALSE,&current,&maximum,VM_INHERIT_COPY);
-    if (kr!=KERN_SUCCESS || !(current&VM_PROT_WRITE)) fail(HR_PAGER_ERROR);
+    map_frames(index,dst,1);
     pool.owner[f]=(uint32_t)index;
     p->frame=f;
-    publish();
 }
 
 // A kernel read into a PROT_NONE buffer returns EFAULT instead of
@@ -182,6 +185,30 @@ static void resolve(size_t index,size_t keep,size_t count) {
 // the hot cache before returning them. Larger ranges stay demand paged.
 static void prepare_buffer(size_t start,size_t count) {
     if (count>pool.frames) return;
+    // Map a contiguous run in one operation. Anonymous zero-fill leaves
+    // first writes to the caller's threads, outside the allocator lock.
+    size_t first=pool.hand;
+    if (count<=pool.frames-pool.hot && first+count<=pool.frames) {
+        size_t j=0;
+        while (j<count && pool.owner[first+j]==NONE &&
+               pool.pages[start+j].frame==NONE && !pool.pages[start+j].length) ++j;
+        if (j==count) {
+            uint8_t *dst=frame(first);
+            // Recycled cache frames can contain payload from a previous owner.
+            if (mmap(dst,count*HR_BLOCK,PROT_READ|PROT_WRITE,
+                     MAP_FIXED|MAP_ANON|MAP_PRIVATE,-1,0)==MAP_FAILED)
+                fail(HR_PAGER_ERROR);
+            map_frames(start,dst,count);
+            for (j=0;j<count;j++) {
+                pool.owner[first+j]=(uint32_t)(start+j);
+                pool.pages[start+j].frame=(uint32_t)(first+j);
+            }
+            pool.hot+=count;
+            pool.touched+=count;
+            pool.hand=(first+count)%pool.frames;
+            return;
+        }
+    }
     for (size_t j=0;j<count;j++) resolve(start+j,start,count);
 }
 
@@ -196,6 +223,7 @@ static void *pager(void *unused) {
         if (n!=sizeof fault) fail(HR_PAGER_ERROR);
         pool_lock();
         resolve(fault->index,0,0);
+        publish();
         pool_unlock();
         atomic_store_explicit(&fault->done,1,memory_order_release);
     }
@@ -248,7 +276,11 @@ bool pool_start(void *report, size_t capacity) {
     // Bookkeeping and the pager's transient scratch are separate.
     size_t budget=capacity/HR_FACTOR;
     pool.frames=budget/(4*HR_BLOCK);
-    if (pool.frames>128) pool.frames=128;
+    // Leave room for compressed blocks but keep active worker buffers
+    // writable together, including shader and asset batches during startup.
+    if (budget>=256*HR_MIB) pool.frames*=3;
+    const size_t maxFrames=1536*HR_MIB/HR_BLOCK;
+    if (pool.frames>maxFrames) pool.frames=maxFrames;
     pool.freeSlot=NONE;
     pool.limit=(uint32_t)((budget-pool.frames*HR_BLOCK)/SLOTSIZE);
     const int rw=PROT_READ|PROT_WRITE;
@@ -373,11 +405,11 @@ bool pool_resize(void *ptr,size_t bytes) {
     else if (n>old) {
         claim(i+old,n-old,0);
         pool.used+=n-old;
-        publish();
     }
     pool.pages[i].bytes=bytes;
     for (size_t j=0;j<n;j++) pool.pages[i+j].run=(uint32_t)(n-j);
     prepare_buffer(i,n);
+    publish();
     pool_unlock();
     return true;
 }

@@ -84,6 +84,18 @@ vizio-kernel:
 test-vizio-kernel: vizio-kernel
 	$(PYTHON) device/vizio-m260va-mx/softboot.py --local-kernel
 
+# Installable AVR library and independent checks. Only sync writes to PowerEngine.
+POWERENGINE ?= $(HOME)/Projects/PowerEngineV3/PowerEngine
+.PHONY: arduino test-arduino sync-arduino check-arduino
+arduino:
+	$(PYTHON) -B RAM64/arduino/build.py
+test-arduino:
+	$(PYTHON) -B RAM64/arduino/build.py --test
+sync-arduino:
+	$(PYTHON) -B RAM64/arduino/build.py --powerengine "$(POWERENGINE)"
+check-arduino:
+	$(PYTHON) -B RAM64/arduino/build.py --powerengine "$(POWERENGINE)" --check
+
 # Desktop simulator and Arduino Mega 2560 serial panel.
 MEGA_SOURCE := RAM64/mega
 MEGA_OUTPUT := $(abspath build/package/ram64/mega)
@@ -95,7 +107,8 @@ mega:
 	@set -eu; for host in $(MEGA_TARGETS); do \
 		case "$$host" in \
 			macos|windows) sh "$(MEGA_SOURCE)/package-$$host.sh" ;; \
-			linux) cargo build --locked --release --manifest-path "$(MEGA_SOURCE)/Cargo.toml"; \
+			linux) test "$$(uname -s)" = Linux || { echo "Build the Linux Mega panel on Linux" >&2; exit 2; }; \
+				cargo build --locked --release --manifest-path "$(MEGA_SOURCE)/Cargo.toml"; \
 				mkdir -p "$(MEGA_OUTPUT)"; install -m 755 "$$CARGO_TARGET_DIR/release/ram64-lab" "$(MEGA_OUTPUT)/ram64-lab" ;; \
 			*) echo "Choose macos, windows or linux" >&2; exit 2 ;; \
 		esac; \

@@ -27,7 +27,11 @@ Large malloc-family requests from 256 KB up are rounded to 256 KB blocks. Small 
 
 For direct file reads during startup, new and resized buffers that fit in the hot cache are prepared before the allocator returns. They count as touched even before the caller writes them. Larger buffers are demand paged. An evicted block or a buffer larger than the cache can still cause a direct kernel I/O request to fail. Use a small ordinary staging buffer when developing applications that stream files into the pool. The launcher does not attach to existing processes. No external device, LAN service or disk-backed memory store is used.
 
-Capacity is virtual and depends on compressibility. The hot cache uses up to a quarter of the selected size, capped at 32 MB. Cold blocks use LZ4 with raw fallback. The rest of the selected physical budget is available for backing slots. Cache and slot storage are allocated on demand. Metadata, temporary buffers, free slots and unrelated process allocations also consume RAM. Normal logical exhaustion returns ENOMEM. If the backing limit is reached during a page fault the child exits with code 74 to avoid silent data loss. A test pass with repeating data cannot predict how much random data will fit.
+Capacity is virtual and depends on compressibility. Below 256 MB the cache uses a quarter of the physical budget. At 256 MB and above it uses three quarters, capped at 1.5 GB. Threads can first-touch newly mapped contiguous buffers in parallel. Evictions and restores still run through a single pager. Cold blocks use LZ4 with raw fallback. The rest of the selected physical budget is available for backing slots. Cache and slot storage are allocated on demand. Metadata, temporary buffers, free slots and unrelated process allocations also consume RAM. Normal logical exhaustion returns ENOMEM. If the backing limit is reached during a page fault the child exits with code 74 to avoid silent data loss. A test pass with repeating data cannot predict how much random data will fit.
+
+### PowerEngine and Ultimate
+
+Use **2 GB physical** for the tested Ultimate startup. This provides a 1.5 GB hot cache and a 32 GB logical limit. The guest runtime installs its own fault handlers during startup. Large active buffers must stay writable together or the guest can stop before its first frame. Use the [handover](../../HANDOVER.md) for a reproducible launch. The default 64 MB is for small workloads.
 
 ## Terminal and verification
 

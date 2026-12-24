@@ -25,6 +25,11 @@ final class Launcher: ObservableObject {
         guard !busy, url.isFileURL else { return }
         file = url
         arguments = ""
+        if url.deletingPathExtension().lastPathComponent == "PowerEngine" {
+            detail = "For Ultimate, select 2 GB of physical RAM to keep startup buffers in the cache."
+        } else {
+            detail = "The test fills the 16× logical pool, checks the limit and verifies every byte."
+        }
     }
 
     func choose() {

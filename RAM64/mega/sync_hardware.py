@@ -5,7 +5,8 @@ from pathlib import Path
 from shutil import copyfile
 
 HERE = Path(__file__).resolve().parent
-FILES = ["hardware/firmware/RAM64/RAM64.ino", "hardware/firmware/README.md"]
+FILES = ["hardware/firmware/RAM64/RAM64.ino", "hardware/firmware/README.md",
+         "hardware/kicad/pinout.csv"]
 for language in ("", "-es"):
     FILES.append(f"docs/wiring{language}.pdf")
     FILES.extend(f"docs/wiring{language}-{n}.png" for n in range(1,7))
