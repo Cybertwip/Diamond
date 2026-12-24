@@ -31,10 +31,10 @@ From the project root, for example, run
 See [Build and flash](build-and-flash.md) for device-specific instructions.
 
 ARM64 is a build-only Pixi profile. The USB flasher accepts ARM32 releases.
-The J36 uses LK for splash.
-The J36 expanded apps layout overwrites stock CACHE and USERDATA.
-Read the [installation warning](build-and-flash.md#pixi-7-and-j36-ultra)
-before flashing. Boot and LK are independent of the size of the apps image.
+The J36 board package includes BOOTIMG and LK. Flash them separately with
+`diamond` and `lk`. Before installing expanded apps, read the
+[J36 installation steps](build-and-flash.md#j36-ultra). This layout can
+overwrite stock CACHE and USERDATA.
 
 ## Optional signed updates
 

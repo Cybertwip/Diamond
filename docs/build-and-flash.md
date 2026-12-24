@@ -102,10 +102,10 @@ Diamond boot and LK before booting with expanded apps. The `diamond` command
 writes BOOTIMG only. Both `lk` and its alias `splash` replace the bootloader
 in UBOOT. Keep the original firmware available for recovery.
 
-For a first install, use the ARM32 boot and apps packages from the same run.
-Hold **Power + L1** and connect the data cable to **OTG** when prompted.
-Release the buttons before normal startup. Check that the dashboard starts
-before installing apps.
+For a first install with expanded apps, use the ARM32 boot and apps packages
+from the same run. Hold **Power + L1** and connect the data cable to **OTG**
+when prompted. Release the buttons before normal startup. Check that the
+dashboard starts before installing apps.
 
 ```sh
 ./flash j36-ultra diamond --dry-run
@@ -118,6 +118,9 @@ before installing apps.
 # After the dashboard starts, power off and re-enter download mode for apps.
 ./flash j36-ultra apps --verify --reboot
 ```
+
+For a dashboard-only test on stock firmware, you can keep the stock LK.
+Run only the `diamond` commands and add `--reboot` to the verified write.
 
 The expanded apps area starts at 80 MiB and ends at 1,792 MiB, for a maximum
 of 1,712 MiB. The flasher checks live capacity and the stock partition map,
