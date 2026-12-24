@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>HyperRAM</title>
+  <defs>
+    <linearGradient id="case" x1="0%" y1="0%" x2="38%" y2="100%">
+      <stop stop-color="#3d3a33"/><stop offset="1" stop-color="#100f10"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0%" y1="0%" x2="65%" y2="100%">
+      <stop stop-color="#797362"/><stop offset="1" stop-color="#312c20"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="16%" y1="0%" x2="84%" y2="100%">
+      <stop stop-color="#fff6bd"/><stop offset=".38" stop-color="#ffda38"/><stop offset="1" stop-color="#ff9415"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="35%" y1="0%" x2="60%" y2="100%">
+      <stop stop-color="#ffffff"/><stop offset=".62" stop-color="#ffe95a"/><stop offset="1" stop-color="#ffb500"/>
+    </linearGradient>
+  </defs>
+  <rect x="36" y="44" width="952" height="952" rx="218" fill="#171614"/>
+  <rect x="36" y="32" width="952" height="952" rx="218" fill="url(#case)" stroke="url(#edge)" stroke-width="9"/>
+  <path d="M352 162V272 M459 162V272 M565 162V272 M672 162V272 M352 752V862 M459 752V862 M565 752V862 M672 752V862" stroke="#ffbc22" stroke-width="46" stroke-linecap="round"/>
+  <path d="M162 352H272 M162 459H272 M162 565H272 M162 672H272 M752 352H862 M752 459H862 M752 565H862 M752 672H862" stroke="#ffda38" stroke-width="46" stroke-linecap="round"/>
+  <rect x="234" y="234" width="556" height="556" rx="98" fill="url(#metal)"/>
+  <rect x="287" y="287" width="450" height="450" rx="56" fill="#201c15"/>
+  <rect x="296" y="296" width="432" height="432" rx="51" fill="url(#case)"/>
+  <circle cx="349" cy="349" r="14" fill="#ffd437"/>
+  <path d="M570 344 Q584 328 582 350 L549 472 H649 Q667 472 654 488 L454 684 Q441 697 444 676 L475 556 H373 Q357 556 369 541Z" fill="#100f0b"/>
+  <path d="M570 331 Q584 315 582 337 L549 459 H649 Q667 459 654 475 L454 671 Q441 684 444 663 L475 543 H373 Q357 543 369 528Z" fill="url(#bolt)"/>
+</svg>

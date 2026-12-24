@@ -84,6 +84,17 @@ vizio-kernel:
 test-vizio-kernel: vizio-kernel
 	$(PYTHON) device/vizio-m260va-mx/softboot.py --local-kernel
 
+# Standalone J36 workers and local compressed memory launcher.
+.PHONY: dram test-dram hyper test-hyper
+dram:
+	$(PYTHON) -B RAM64/dram/build.py
+test-dram: dram
+	$(PYTHON) -B RAM64/dram/tests/check.py
+hyper:
+	$(PYTHON) -B RAM64/HyperLauncher/build.py $(PLATFORM)
+test-hyper: hyper
+	$(PYTHON) -B RAM64/HyperLauncher/build.py --check $(PLATFORM)
+
 # Build RAM64 launchers with one shared WebAssembly page. Apple packages need Xcode.
 .PHONY: platform
 RAM64_DEFAULTS = web windows linux android $(if $(filter Darwin,$(shell uname -s)),macos ios simulator)

@@ -1,5 +1,7 @@
 # RAM64
 
+From the Diamond root, use `make dram` for [J36 RAM64 and DRAM images](dram/README.md) or `make hyper` for [HyperRAM](HyperLauncher/README.md), the local memory launcher. These builds are separate from the LAN worker apps.
+
 RAM64 turns a set of ARM boards into a pool of memory and FP32 math workers.
 Each board runs a freestanding ARMv7 program. The Android boot image carries
 the worker in the kernel slot. J36 and Pixi also load a fixed-address control
