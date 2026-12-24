@@ -67,15 +67,15 @@ impl Memory {
     }
 
     pub fn rows(self) -> [(String, String); 2] {
-        let hyper = match self.hyperram_bytes {
-            Some(bytes) => {
-                let suffix = if self.active { "" } else { " (offline)" };
-                format!(
-                    "{:.2} GiB max (16x){suffix}",
-                    bytes as f64 / (1024 * MIB) as f64
-                )
-            }
-            None => "Unavailable".into(),
+        let gib = |bytes: u64| bytes as f64 / (1024 * MIB) as f64;
+        let hyper = match (self.hyperram_bytes, self.active) {
+            (Some(bytes), true) => format!("{:.2} GiB max ({FACTOR}x)", gib(bytes)),
+            (Some(bytes), false) => format!("{:.2} GiB max ({FACTOR}x, offline)", gib(bytes)),
+            // Keep the target distinct from kernel-backed capacity on stock images.
+            (None, _) => self.physical_bytes.and_then(|b| b.checked_mul(FACTOR)).map_or_else(
+                || "Unavailable".into(),
+                |bytes| format!("{:.2} GiB target ({FACTOR}x, offline)", gib(bytes)),
+            ),
         };
         let ram = self.physical_bytes.map_or_else(
             || "Unavailable".into(),
@@ -105,7 +105,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_kernel_disk_can_advertise_16x() {
+    fn distinguish_the_16x_target_from_verified_active_capacity() {
         let dir = std::env::temp_dir().join(format!("diamond-ram64-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let physical = 1024 * MIB;
@@ -126,7 +126,8 @@ mod tests {
             physical_bytes: Some(physical),
             ..Memory::default()
         };
-        assert_eq!(memory.rows()[0].1, "Unavailable");
+        assert_eq!(Memory::default().rows()[0].1, "Unavailable");
+        assert_eq!(memory.rows()[0].1, "16.00 GiB target (16x, offline)");
         memory.hyperram_bytes = Some(logical);
         assert!(memory.rows()[0].1.contains("offline"));
         memory.active = true;

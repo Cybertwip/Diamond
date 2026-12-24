@@ -2456,6 +2456,9 @@ fn startup_stage(stage:&str) {
 }
 
 fn run_live(options: Options) -> io::Result<()> {
+    // Kernel swap should work even before panel discovery on bring-up ports.
+    #[cfg(target_os = "linux")]
+    if let Err(error)=zram::setup(true) {eprintln!("Diamond: compressed swap unavailable: {error}");}
     startup_stage("loading-preferences");
     let display_lock=boot_animation::DisplayLock::open()?;
     let mut updates=super::updates::Updates::new();
@@ -2518,9 +2521,6 @@ fn run_live(options: Options) -> io::Result<()> {
     eprintln!("Diamond: touch {}; input polls between frames; hardware pages follow vblank",if app.calibrated{"calibration restored"}else{"first-use setup"});
     let (status_tx,status_rx)=mpsc::sync_channel(1);
     thread::spawn(move || {
-        // Once per live dashboard, after first frame and outside the render loop.
-        #[cfg(target_os = "linux")]
-        if let Err(error)=zram::setup(true) {eprintln!("Diamond: compressed swap unavailable: {error}");}
         let mut gauge=touch_policy::BatteryDisplay::default();
         let mut discovery=usb_ui::Discovery::default();
         loop {

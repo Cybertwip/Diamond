@@ -1,6 +1,11 @@
 # Baseline for the exact model's vendor kernel. The panel, touchscreen,
 # clocks, regulators and other SoC drivers must also be available at boot.
 CONFIG_ARM64=y
+CONFIG_BLOCK=y
+CONFIG_BLK_DEV=y
+CONFIG_SWAP=y
+# On supported Linux 6.12 sources apply device/common/hyperram/install.py first.
+CONFIG_DIAMOND_RAM64=y
 CONFIG_BLK_DEV_INITRD=y
 CONFIG_RD_GZIP=y
 CONFIG_BINFMT_ELF=y

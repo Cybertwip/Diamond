@@ -9,6 +9,24 @@ from install import install
 
 
 class HyperRAM(unittest.TestCase):
+    def test_native_disk_does_not_depend_on_zram(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            block = Path(tmp) / "drivers/block"
+            block.mkdir(parents=True)
+            (block / "Kconfig").write_text("config BLK_DEV\n")
+            (block / "Makefile").write_text("# block drivers\n")
+            driver = block / "diamond_ram64.c"
+            driver.write_text("another driver")
+            with self.assertRaisesRegex(ValueError, "unrelated file"):
+                install(tmp)
+            self.assertEqual(driver.read_text(), "another driver")
+            driver.unlink()
+            result = install(tmp)
+            self.assertEqual(len(result), 4)
+            self.assertEqual(result, install(tmp))
+            self.assertIn("CONFIG_DIAMOND_RAM64", (block / "Makefile").read_text())
+            self.assertFalse((block / "zram").exists())
+
     def test_overlay_and_packets(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
