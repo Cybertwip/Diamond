@@ -2733,11 +2733,13 @@ fn device_info() -> Vec<(String, String)> {
         ("Linux kernel".into(),read("/proc/sys/kernel/osrelease")),
         ("Processor".into(),model),
         ("CPU cores".into(),cores),
-        ("System memory".into(),memory("MemTotal")),
+    ];
+    rows.extend(diamond_j36::ram64::Memory::read().rows());
+    rows.extend([
         ("Available memory".into(),memory("MemAvailable")),
         ("Swap capacity".into(),memory("SwapTotal")),
         ("Free swap".into(),memory("SwapFree")),
-    ];
+    ]);
     let version = |path| fs::read_to_string(path).ok().map(|v| v.trim().to_owned());
     let boot = version("/firmware-version");
     let system = version("/usb/system/firmware-version");

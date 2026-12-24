@@ -222,7 +222,7 @@ apply_kernel_patch() {
     log "Applying the $what patch"
     git -C "$KERNEL_SRC" apply "$patch"
 }
-# Add RAM64 alongside the configured default. Init probes before selecting it.
+# Build the RAM64 swap disk and retain zram for older boot environments.
 python3 "$ROOT/device/common/hyperram/install.py" "$KERNEL_SRC"
 
 # Preserve Kbuild dependency timestamps when the board overlay is unchanged.
@@ -1008,13 +1008,8 @@ done
 # medium is slower than one that does not swap at all, and it wears the card out
 # doing it.
 #
-# So the swap device is RAM.  zram is a block device that compresses what is
-# written to it and keeps it in memory, which is not a way of getting memory out of
-# nothing -- it is trading CPU for capacity, and this board has eight Cortex-A7
-# cores that are doing nothing whenever it is short of memory.  At the ~2:1 lz4
-# gets on browser heap, 768 MiB of swap costs about 380 MiB of RAM and gives back
-# 768, so the machine behaves roughly like one with 1.3 GiB.  /init sizes it from
-# MemTotal and caps what it may physically eat -- see setup_zram.
+# RAM64 exposes a sparse 16x swap disk. The driver limits compressed backing
+# independently and init activates it before starting lower-priority disk swap.
 #
 # =y AND NOT =m, which is the opposite of the rule every driver in this file
 # follows.  There is no modprobe on this rootfs: modules are staged into
@@ -1024,6 +1019,7 @@ done
 # cannot be a payload is this one.  zram and zsmalloc together are on the order of
 # 30 KiB of text.
 config_y SWAP
+config_y DIAMOND_RAM64
 config_y HIBERNATION
 config_y CRYPTO_LZ4
 config_y HIBERNATION_COMP_LZ4
@@ -1209,7 +1205,7 @@ for required in MACH_MT6592 ARM_APPENDED_DTB ARM_ATAG_DTB_COMPAT \
                 NET UNIX INET SECCOMP_FILTER NAMESPACES NET_NS PID_NS SYSVIPC IPC_NS \
                 CGROUPS FHANDLE INOTIFY_USER SIGNALFD TIMERFD EPOLL \
                 DEVTMPFS DEVTMPFS_MOUNT TMPFS TMPFS_XATTR TMPFS_POSIX_ACL \
-                PROC_FS PROC_SYSCTL SYSFS SWAP HIBERNATION HIBERNATION_COMP_LZ4 ZRAM ZSMALLOC \
+                PROC_FS PROC_SYSCTL SYSFS SWAP DIAMOND_RAM64 HIBERNATION HIBERNATION_COMP_LZ4 ZRAM ZSMALLOC \
                 EXT2_FS_XATTR EXT2_FS_POSIX_ACL BTRFS_FS_POSIX_ACL \
                 DRM DEVMEM SOUND POWER_SUPPLY BACKLIGHT_CLASS_DEVICE WIRELESS \
                 USB_SUPPORT USB_PHY GENERIC_PHY HID_SUPPORT INPUT_JOYSTICK \

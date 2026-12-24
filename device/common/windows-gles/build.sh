@@ -20,21 +20,23 @@ checkout() {
 checkout gl4es https://github.com/ptitSeb/gl4es.git 806c8089e60c2a266588f2580a4a3d90452c7b6d
 checkout libhybris https://github.com/libhybris/libhybris.git 7079712a42ea2754adf747e70c6cc75764c8596e
 (cd source/gl4es && patch --batch -p1 < "$here/pbuffer.patch")
-# Use the target X11 and the architecture-independent X11 and Khronos headers.
 headers=${GL_HEADERS:-"$work/dev/usr/include"}
 libs=${GL_LIBS:-"$work/libraries"}
 export CC=arm-linux-gnueabihf-gcc
 arch=(-march=armv7-a -mfpu=neon -mfloat-abi=hard)
+# Debian splits libc headers between usr/include and its multiarch directory.
+# Keep math.h and bits/* from the same SDK for both GL4ES and libhybris.
+includes=(-I"$headers/arm-linux-gnueabihf" -I"$headers")
 cmake -S source/gl4es -B build-pbuffer -GNinja -DCMAKE_SYSTEM_NAME=Linux \
     -DCMAKE_SYSTEM_PROCESSOR=arm -DCMAKE_BUILD_TYPE=MinSizeRel -DNOX11=OFF \
-    "-DCMAKE_C_FLAGS=-I$headers ${arch[*]}" "-DCMAKE_SHARED_LINKER_FLAGS=-L$libs"
+    "-DCMAKE_C_FLAGS=${includes[*]} ${arch[*]}" "-DCMAKE_SHARED_LINKER_FLAGS=-L$libs"
 cmake --build build-pbuffer -j "${JOBS:-4}"
 arm-linux-gnueabihf-strip --strip-unneeded -o "$out/libGL.so.1" source/gl4es/lib/libGL.so.1
 cd source/libhybris/hybris
 mkdir -p "$work/include/cutils"
 touch "$work/include/config.h" "$work/include/android-config.h"
 echo 'typedef struct native_handle{int version,numFds,numInts; int data[0];} native_handle_t;' > "$work/include/cutils/native_handle.h"
-opts=("${arch[@]}" -D_GNU_SOURCE -fPIC -Os -I"$work/include" -Iinclude -Icommon -I"$headers"
+opts=("${arch[@]}" -D_GNU_SOURCE -fPIC -Os -I"$work/include" -Iinclude -Icommon "${includes[@]}"
       -DNO_RUNTIME_PROPERTY_CACHE -DWANT_LINKER_JB '-DLINKER_PLUGIN_DIR="/volumes/gl"')
 arm-linux-gnueabihf-g++ "${opts[@]}" -std=gnu++11 -c common/dso_handle_counters.cpp -o "$work/dso.o"
 common=(common/{hooks,hooks_shm,strlcpy,strlcat,logging,native_handle,sysconf,legacy_properties/properties,legacy_properties/cache}.c)

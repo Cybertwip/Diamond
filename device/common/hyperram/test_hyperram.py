@@ -14,6 +14,8 @@ class HyperRAM(unittest.TestCase):
             root = Path(tmp)
             folder = root / "drivers/block/zram"
             folder.mkdir(parents=True)
+            (folder.parent / "Kconfig").write_text("config BLK_DEV\n")
+            (folder.parent / "Makefile").write_text("obj-$(CONFIG_ZRAM) += zram/\n")
             (folder / "linux").mkdir()
             for header in ("slab.h", "string.h", "kernel.h"):
                 (folder / "linux" / header).touch()
@@ -42,6 +44,11 @@ struct zcomp_ops {
 };
 """)
             installed = install(root)
+            self.assertIn("config DIAMOND_RAM64", (folder.parent / "Kconfig").read_text())
+            self.assertIn("obj-$(CONFIG_DIAMOND_RAM64) += diamond_ram64.o",
+                          (folder.parent / "Makefile").read_text())
+            for name in ("diamond_ram64.c", "ram64_codec.h"):
+                self.assertEqual((folder.parent / name).read_bytes(), Path(__file__).with_name(name).read_bytes())
             stamp = (folder / "zcomp.c").stat().st_mtime_ns
             self.assertEqual(install(root), installed)
             self.assertEqual(stamp, (folder / "zcomp.c").stat().st_mtime_ns)

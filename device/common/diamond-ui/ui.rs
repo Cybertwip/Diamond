@@ -65,7 +65,7 @@ const SD_READY: &str = "/run/diamond-sd-ready";
 const TARGET_HELPER: &str = "/sbin/diamond-target";
 const TITLE_HEIGHT: i32 = 78;
 const APP_TOP: i32 = 36; // Only the shared status strip is outside the app viewport.
-const DEVICE_INFO_ROWS: usize = 11;
+const DEVICE_INFO_ROWS: usize = 13;
 const TILE_COUNT: usize = view::HOME_COUNT;
 const ICONS: [Icon; TILE_COUNT] = view::HOME_ICONS;
 
@@ -356,6 +356,7 @@ fn read_audio() -> Option<(volume_control::Level, &'static str)> {
 
 #[derive(Clone)]
 struct Status {
+    memory: diamond_j36::ram64::Memory,
     kernel: String, battery: String, usb: String, uptime: String, reduced_background: bool,
     #[cfg(feature = "joinet-j13")]
     hdmi: String,
@@ -374,7 +375,7 @@ impl Status {
             || self.volume != old.volume || self.usb != old.usb || self.brightness != old.brightness
     }
     fn preview() -> Self {
-        Self { reduced_background:false, kernel: "Preview: no kernel probed".into(), battery: "Preview".into(),
+        Self { memory: Default::default(), reduced_background:false, kernel: "Preview: no kernel probed".into(), battery: "Preview".into(),
             #[cfg(feature = "joinet-j13")]
             hdmi: "Not probed in preview".into(),
             usb: "Not probed in preview".into(), uptime: "Not probed".into(),
@@ -424,6 +425,7 @@ impl Status {
         let radio=radio_status::read(Path::new("/run/diamond-radio-status"),radio_status::uptime_ms(&uptime));
         let audio=read_audio();
         Self {
+            memory: diamond_j36::ram64::Memory::read(),
             reduced_background, kernel: attribute("/proc/sys/kernel/osrelease"),
             #[cfg(feature = "joinet-j13")]
             hdmi: joinet::hdmi(Path::new("/sys/class")),
@@ -849,10 +851,6 @@ impl App {
         self.xbox_touch=xbox_touch::Controls::new();
         self.pointer=Pointer::new();self.cancel_gestures();
         if self.preview {return;}
-        #[cfg(target_os = "linux")]
-        if id=="box86" {
-            if let Err(error)=zram::setup(true) {eprintln!("Diamond: compressed swap unavailable: {error}");}
-        }
         match app_bridge::Session::spawn(id,self.app_path.as_deref(),width,height-APP_TOP as usize,slot) {
             Ok(session)=>self.session=Some(session),
             Err(error)=>{
@@ -1684,11 +1682,15 @@ fn render_page(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f3
         },
         Page::Device=>{
             let mut rows:Vec<(String,String)>=vec![
-                ("KERNEL".into(),app.status.kernel.clone()),("FRAMEBUFFER".into(),app.display.clone()),("TOUCH".into(),app.touch.clone()),
+                ("KERNEL".into(),app.status.kernel.clone()),
+            ];
+            rows.extend(app.status.memory.rows());
+            rows.extend([
+                ("FRAMEBUFFER".into(),app.display.clone()),("TOUCH".into(),app.touch.clone()),
                 ("USB CONSOLE".into(),app.status.usb.clone()),("BATTERY".into(),app.status.battery.clone()),("BACKLIGHT".into(),app.status.backlight.clone()),
                 ("ACCELEROMETER".into(),app.status.orientation.clone()),("STORAGE".into(),app.status.storage.clone()),
                 ("UPTIME".into(),app.status.uptime.clone()),
-            ];
+            ]);
             #[cfg(feature = "joinet-j13")]
             rows.extend([("BOARD".into(), TABLET.into()), ("HDMI".into(), app.status.hdmi.clone())]);
             #[cfg(not(feature = "joinet-j13"))]
@@ -2516,6 +2518,9 @@ fn run_live(options: Options) -> io::Result<()> {
     eprintln!("Diamond: touch {}; input polls between frames; hardware pages follow vblank",if app.calibrated{"calibration restored"}else{"first-use setup"});
     let (status_tx,status_rx)=mpsc::sync_channel(1);
     thread::spawn(move || {
+        // Once per live dashboard, after first frame and outside the render loop.
+        #[cfg(target_os = "linux")]
+        if let Err(error)=zram::setup(true) {eprintln!("Diamond: compressed swap unavailable: {error}");}
         let mut gauge=touch_policy::BatteryDisplay::default();
         let mut discovery=usb_ui::Discovery::default();
         loop {

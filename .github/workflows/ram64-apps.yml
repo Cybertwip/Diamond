@@ -8,22 +8,32 @@ on:
     paths:
       - '.github/workflows/ram64-apps.yml'
       - 'Makefile'
-      - 'RAM64/app/**'
-      - 'RAM64/layout.py'
-      - 'RAM64/firmware/worker.c'
-      - 'RAM64/firmware/worker.h'
-      - 'RAM64/firmware/pool.h'
-      - 'RAM64/firmware/power.h'
+      - 'RAM64/**'
+      - 'MVII/**'
+      - 'device/alcatel-9006w/build-initramfs.py'
+      - 'device/alcatel-9006w/safe_output.py'
+      - 'device/j36-ultra/assets/ui/localized-glyphs.bin'
+      - 'device/j36-ultra/create_boot_image.py'
+      - 'device/j36-ultra/device.json'
+      - 'device/j36-ultra/firmware/mediatek/mt6592/**'
+      - 'device/j36-ultra/mvii-board/**'
+      - 'device/j36-ultra/rust/src/keyboard.rs'
+      - 'device/j36-ultra/rust/src/localization.*'
   pull_request:
     paths:
       - '.github/workflows/ram64-apps.yml'
       - 'Makefile'
-      - 'RAM64/app/**'
-      - 'RAM64/layout.py'
-      - 'RAM64/firmware/worker.c'
-      - 'RAM64/firmware/worker.h'
-      - 'RAM64/firmware/pool.h'
-      - 'RAM64/firmware/power.h'
+      - 'RAM64/**'
+      - 'MVII/**'
+      - 'device/alcatel-9006w/build-initramfs.py'
+      - 'device/alcatel-9006w/safe_output.py'
+      - 'device/j36-ultra/assets/ui/localized-glyphs.bin'
+      - 'device/j36-ultra/create_boot_image.py'
+      - 'device/j36-ultra/device.json'
+      - 'device/j36-ultra/firmware/mediatek/mt6592/**'
+      - 'device/j36-ultra/mvii-board/**'
+      - 'device/j36-ultra/rust/src/keyboard.rs'
+      - 'device/j36-ultra/rust/src/localization.*'
 
 permissions:
   contents: read
@@ -147,6 +157,142 @@ jobs:
         with:
           name: RAM64-ios-simulator
           path: build/package/ram64/apps/ios-simulator/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  arduino:
+    name: Arduino AVR library
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: RAM64/arduino
+      - run: make arduino
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: RAM64-arduino
+          path: build/package/ram64/arduino/RAM64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  dram:
+    name: J36 memory workers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            RAM64
+            MVII
+            device/j36-ultra
+            device/alcatel-9006w
+      - name: Build and verify both J36 images
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
+          make dram
+          cd build/j36-ultra
+          sha256sum -c ram64.img.sha256 dram.img.sha256
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: RAM64-dram
+          path: |
+            build/j36-ultra/ram64.img
+            build/j36-ultra/ram64.img.sha256
+            build/j36-ultra/dram.img
+            build/j36-ultra/dram.img.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  mega:
+    name: Mega panel for ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux, runner: ubuntu-24.04, package: RAM64-Linux-x64.tar.gz}
+          - {platform: windows, runner: ubuntu-24.04, package: RAM64-Windows-x64.zip}
+          - {platform: macos, runner: macos-15, package: RAM64-macOS.zip}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: RAM64/mega
+      - name: Install Linux display headers
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Install the Windows cross toolchain
+        if: matrix.platform == 'windows'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 zip unzip
+          rustup target add x86_64-pc-windows-gnu
+      - name: Build the panel and preserve executable permissions
+        run: |
+          make mega PLATFORM="$PLATFORM"
+          cd build/package/ram64/mega
+          case "$PLATFORM" in
+            linux) tar -czf RAM64-Linux-x64.tar.gz ram64-lab ;;
+            macos) ditto -c -k --keepParent RAM64.app RAM64-macOS.zip ;;
+          esac
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: RAM64-mega-${{ matrix.platform }}
+          path: build/package/ram64/mega/${{ matrix.package }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  hyper:
+    name: HyperRAM for ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux, runner: ubuntu-24.04, package: HyperRAM-Linux.zip}
+          - {platform: windows, runner: ubuntu-24.04, package: HyperRAM-Windows.zip}
+          - {platform: macos, runner: macos-15, package: HyperRAM-macOS.zip}
+          - {platform: android, runner: ubuntu-24.04, package: HyperRAM-debug.apk}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: RAM64/HyperLauncher
+      - name: Install the Windows launcher compiler
+        if: matrix.platform == 'windows'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+      - name: Install Android SDK components
+        if: matrix.platform == 'android'
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.1.0"
+      - name: Build and check the launcher
+        run: |
+          make hyper PLATFORM="$PLATFORM"
+          python3 -B RAM64/HyperLauncher/build.py --check "$PLATFORM"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: RAM64-hyper-${{ matrix.platform }}
+          path: build/package/hyperram/${{ matrix.package }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
