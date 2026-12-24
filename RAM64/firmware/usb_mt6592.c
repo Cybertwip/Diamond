@@ -330,6 +330,9 @@ void usb_device(struct worker *w) {
             }
             notified=0;
             wireless=prefer_wifi;
+            // Don't overlap the first radio stages with the one-second
+            // busy-poll tail of the last USB job. EP0 still bypasses idle.
+            if (wireless) idle=1;
         }
         if (!w->words && wireless && (!u.configured || ready)) {
             if (usb_start_worker(w)) { j36_step(10); return; }

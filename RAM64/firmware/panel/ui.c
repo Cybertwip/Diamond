@@ -430,6 +430,9 @@ static void press(enum key k) {
     } else if (view==INTERFACE) {
 #if BOARD==1
         if (cursor==LINK_WIFI && !prefs.wifi.ssid[0]) {
+            // A deliberate wireless-only choice must survive provisioning.
+            // The profile and its transport are saved together on success.
+            prefs.transport=LINK_WIFI;
             go(NETWORKS,0); manual_scan(); return;
         }
         radio_request=NO_REQUEST;

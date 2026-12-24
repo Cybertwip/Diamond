@@ -306,6 +306,10 @@ static void test_interfaces(void) {
     wifi=WAIT_POWER;
     after(1); after(1000);
     assert(notice==T_CHECK_USB && notice_until && writes==before);
+    memset(&prefs.wifi,0,sizeof prefs.wifi);
+    prefs.transport=LINK_AUTO;
+    go(INTERFACE,LINK_WIFI); press(ACCEPT);
+    assert(view==NETWORKS && prefs.transport==LINK_WIFI && writes==before);
 }
 #endif
 #if BOARD==2
