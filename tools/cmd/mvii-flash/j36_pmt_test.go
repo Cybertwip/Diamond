@@ -52,6 +52,24 @@ func olderJ36PMT(t *testing.T) []byte {
 }
 
 func TestOlderJ36LKPreflight(t *testing.T) {
+	checkJ36LKPreflight(t, olderJ36PMT(t))
+}
+
+func zeroSizeBMTPOOLPMT(t *testing.T) []byte {
+	t.Helper()
+	data := olderJ36PMT(t)
+	for _, page := range []int{0, j36PMTBlock} {
+		binary.LittleEndian.PutUint64(data[page+0x788+64:], 0)
+	}
+	return data
+}
+
+func TestJ36ZeroSizeBMTPOOLPreflight(t *testing.T) {
+	checkJ36LKPreflight(t, zeroSizeBMTPOOLPMT(t))
+}
+
+func checkJ36LKPreflight(t *testing.T, data []byte) {
+	t.Helper()
 	opts, err := parseBoardOptions([]string{"j36-ultra", "lk", "--reboot"})
 	if err != nil || opts.action != "splash" || !opts.reboot {
 		t.Fatalf("LK alias: %+v %v", opts, err)
@@ -59,7 +77,6 @@ func TestOlderJ36LKPreflight(t *testing.T) {
 	if _, err := parseBoardOptions([]string{"alcatel-pixi7", "lk"}); err == nil {
 		t.Fatal("LK accepted for Pixi")
 	}
-	data := olderJ36PMT(t)
 	parts, err := parseJ36PMT11(data, 0xe8f00000, 0xe9000000)
 	if err != nil || len(parts) != 19 {
 		t.Fatalf("USER map: %+v %v", parts, err)
@@ -92,6 +109,34 @@ func TestOlderJ36LKPreflight(t *testing.T) {
 	}
 }
 
+func TestJ36ZeroSizeBMTPOOLRejectsBadPMT(t *testing.T) {
+	if _, err := parseJ36PMT11(zeroSizeBMTPOOLPMT(t), 0xe9f00000, 0xea000000); err == nil {
+		t.Fatal("accepted an implicit tail on an unknown eMMC geometry")
+	}
+	for _, tc := range []struct {
+		name  string
+		at    int
+		value uint64
+	}{
+		{"wrong region", 0x788 + 72, 1},
+		{"wrong marker", 0x788 + 80, 0},
+		{"data after marker", 0x788 + 96, 1},
+		{"USRDATA overlaps reserved tail", 0x728 + 64, 0x7d300200},
+		{"empty PRELOADER", 8 + 64, 0},
+		{"empty UBOOT", 0x308 + 64, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zeroSizeBMTPOOLPMT(t)
+			for _, page := range []int{0, j36PMTBlock} {
+				binary.LittleEndian.PutUint64(data[page+tc.at:], tc.value)
+			}
+			if _, err := parseJ36PMT11(data, 0xe8f00000, 0xe9000000); err == nil {
+				t.Fatal("accepted invalid PMT")
+			}
+		})
+	}
+}
+
 func TestOlderJ36RejectsBadPMT(t *testing.T) {
 	good := olderJ36PMT(t)
 	for _, n := range []int{0, 4, 4096, 8191} {
@@ -113,6 +158,7 @@ func TestOlderJ36RejectsBadPMT(t *testing.T) {
 		{"wrong region", 0x308 + 72, 1, false}, {"zero size", 0x308 + 64, 0, false},
 		{"overflow", 0x308 + 64, ^uint64(511), false}, {"wrong size", 0x308 + 64, 0x100000, false},
 		{"overlap", 0x368 + 80, 0x1d60000, false}, {"invalid BMTPOOL", 0x788 + 80, 0, false},
+		{"BMTPOOL mismatch", 0x788 + 64, 0, true}, {"short BMTPOOL", 0x788 + 64, 0x200, false},
 		{"hidden entries", 0x308, 0, false}, {"duplicate", 0x368, 0x544f4f4255, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

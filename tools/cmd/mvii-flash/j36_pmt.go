@@ -70,6 +70,21 @@ func parseJ36PMT11(data []byte, base, capacity uint64) ([]mtkLivePartition, erro
 		size := binary.LittleEndian.Uint64(row[64:72])
 		region := binary.LittleEndian.Uint64(row[72:80])
 		offset := binary.LittleEndian.Uint64(row[80:88])
+		// The 4 GB J36 can omit the size on this terminal, end-relative
+		// marker. Always keep the full reserved tail out of the USER map.
+		if name == "BMTPOOL" {
+			validSize := size == j36ReservedTail || (size == 0 && capacity == j36UltraObservedUserBytes)
+			if region != mtkLegacyEMMCPartUser || offset != 0xffff00a8 || !validSize {
+				return nil, fmt.Errorf("invalid BMTPOOL marker (region 0x%x, offset 0x%x, size 0x%x)", region, offset, size)
+			}
+			if capacity < j36ReservedTail || lastEnd > capacity-j36ReservedTail {
+				return nil, fmt.Errorf("USER partitions end at 0x%x inside the reserved BMTPOOL tail", lastEnd)
+			}
+			if len(bytes.Trim(primary[pos+entrySize:end], "\x00")) != 0 {
+				return nil, fmt.Errorf("nonempty data after BMTPOOL marker")
+			}
+			break
+		}
 		if size == 0 || size%mtkSerialBlockSize != 0 {
 			return nil, fmt.Errorf("invalid %s size 0x%x", name, size)
 		}
@@ -78,15 +93,6 @@ func parseJ36PMT11(data []byte, base, capacity uint64) ([]mtkLivePartition, erro
 		}
 		if region != mtkLegacyEMMCPartUser || name == "PRELOADER" {
 			return nil, fmt.Errorf("unexpected eMMC region 0x%x for %s", region, name)
-		}
-		// This is the stock end-relative reservation marker, not a byte
-		// address. Exclude it from the writable partition map.
-		if name == "BMTPOOL" {
-			if offset != 0xffff00a8 || size != 0x1500000 || size > capacity || lastEnd > capacity-size ||
-				len(bytes.Trim(primary[pos+entrySize:end], "\x00")) != 0 {
-				return nil, fmt.Errorf("invalid trailing BMTPOOL reservation")
-			}
-			break
 		}
 		if offset%mtkSerialBlockSize != 0 || offset < lastEnd || offset >= base || size > base-offset {
 			return nil, fmt.Errorf("overlapping or invalid USER bounds for %s", name)
