@@ -36,11 +36,26 @@ uses the existing RAM64 worker package ID and signing settings. A compatible
 target must consume the budget from the launch intent. Android isolates each
 app's heap.
 
-On macOS the [native allocator](macos/README.md) handles eligible allocations
-in compatible processes. Use trusted builds and disposable workloads. The
-allocator does not manage graphics driver allocations. The PowerEngine
-Intelligence plugin and Conquest also use Hyper64 budget variables to size
-lossless CPU prepack and GPU staging caches in their inference runtime.
+## PowerEngine, Intelligence and Conquest
+
+PowerEngine and its inference workers include the native Hyper64 runtime.
+Launch a rebuilt editor or Conquest normally. Each process detects its
+physical memory limit and allocates compressed backing on demand. In the
+editor, **Project Settings** shows the Hyper64 mode, limits and live
+RAM64, CPU64 and VRAM64 data sizes. Set `HYPER64_PHYSICAL_MB` to lower
+the limit or `POWER_HYPER64=0` to disable the built-in cache.
+
+Axmol can also use the desktop launcher for CPU64 and VRAM64. The launcher
+shows cumulative block writes, including writes for resources later freed.
+CPU64 holds decoded pixels and immutable buffer copies. VRAM64 can release
+idle file textures and re-upload their pixels on demand. GPU allocations
+that are still in use stay resident. The inference workers share a native
+budget among streamed weights, CPU prepack and accelerator staging caches
+within each worker.
+
+On macOS the optional [native allocator](macos/README.md) also handles
+eligible heap allocations in compatible processes. Use trusted builds and
+disposable workloads.
 
 ## Test a program
 

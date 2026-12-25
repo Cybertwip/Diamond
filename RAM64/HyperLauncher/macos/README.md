@@ -31,6 +31,12 @@ Capacity is virtual and depends on compressibility. Below 256 MB the cache uses 
 
 ### PowerEngine and Ultimate
 
+PowerEngine's native Hyper64 cache runs on ordinary launches. Rebuild the
+editor and Axmol together. Launching through this app additionally routes
+eligible heap allocations through the macOS allocator. New CPU64 and
+VRAM64 blocks can be compressed immediately. The counters report accepted
+blocks over the session, including blocks that have since been released.
+
 Use **2 GB physical** for the tested Ultimate startup. This provides a 1.5 GB hot cache and a 32 GB logical limit. The guest runtime installs its own fault handlers during startup. Large active buffers must stay writable together or the guest can stop before its first frame. Use the [handover](../../HANDOVER.md) for a reproducible launch. The default 64 MB is for small workloads.
 
 ## Terminal and verification

@@ -43,7 +43,9 @@ with tempfile.TemporaryDirectory(prefix="Hyper RAM ") as d:
     blocks = Path(d)/"Hyper64 blocks"
     sp.run(["xcrun","clang","-O2","-Wall","-Werror",app/"Contents/Resources/Client.c","-o",blocks],check=True)
     sp.run(["codesign","--force","--sign","-",blocks],check=True)
-    run("--run",16,blocks,"two words",contains="Native client passed")
+    activity = run("--run",16,blocks,"two words",contains="Native client passed")
+    assert activity["CPU64"] == activity["VRAM64"] == 1
+    assert activity["packed"] >= 2 and activity["restored"] >= 1
     client = Path(d)/"Test Client"
     build(client)
     sp.run(["codesign","--force","--sign","-",client],check=True)
