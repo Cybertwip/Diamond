@@ -1469,6 +1469,18 @@ int main(int argc,char **argv) {
             before.st_dev != after.st_dev || before.st_ino != after.st_ino) {
             fprintf(stderr,"Deployed package changed while opening the guest environment.\n"); return 1;
         }
+        if (!debug_windows) {
+            /* The original fd pins the card's noexec mount. Use the runtime's
+             * read-only app mount for fexecve, retaining the same entry inode. */
+            int entry = *executable ? package_file(local, executable) : fcntl(local, F_DUPFD_CLOEXEC, 3);
+            if (entry < 0) { perror("Open deployed executable in runtime"); return 1; }
+            if (fstat(program, &before) || fstat(entry, &after) ||
+                before.st_dev != after.st_dev || before.st_ino != after.st_ino) {
+                fprintf(stderr,"Deployed executable changed while opening the guest environment.\n"); return 1;
+            }
+            close(program);
+            program = entry;
+        }
         close(package); package = local;
         /* Keep a lease in the supervisor while the app is active. A Windows
          * mount uses the package directory itself rather than the full store. */

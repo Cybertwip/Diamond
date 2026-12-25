@@ -4237,12 +4237,6 @@ fn main() -> io::Result<()> {
                 continue;
             }
             if exit_pending.is_some() || app_exiting.is_some() { continue; }
-            if paused.is_none()&&!power_menu&&matches!(key,1|0x131)&&
-                (launch_pending.is_some()&&child.is_none() || child.is_some()&&app_control.as_ref().is_some_and(|c|!c.ready)) {
-                launch_pending=None;launch_splash=None;
-                app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control));
-                home=true;notice.clear();break;
-            }
             if child.is_none() && launch_pending.is_some() && paused.is_none() && !power_menu && !matches!(key,0x13c|88) { continue; }
             if child.is_none() && launch_pending.is_none() && !settings.muted && settings.volume > 0 && cue.is_none()
                 && Path::new("/audio-ready").exists() && last_cue.elapsed() > Duration::from_millis(90) {
@@ -4703,7 +4697,7 @@ fn main() -> io::Result<()> {
         if let Some(identity) = opening.filter(|_| !power_menu && paused.is_none() && exit_pending.is_none()) {
             screen.retire_gpu();
             if launch_splash.as_ref().is_none_or(|(app, _, _)| app != identity) {
-                let label = format!("{}  -  B: CANCEL",app_label(identity));
+                let label = app_label(identity);
                 let mut pixels = vec![0; boot_splash::WIDTH * boot_splash::HEIGHT];
                 boot_splash::render_frame(&mut pixels, 6, false, &label, 0);
                 launch_splash = Some((identity.clone(), frame, pixels));

@@ -361,7 +361,7 @@ impl Library {
                 Err(e) => return Err(e),
             }
             clear_offer();
-            mount_fs(&source, CARD, "ext4", MEDIA_MOUNT_FLAGS | 8 | 256)?; // NOEXEC | NOSYMFOLLOW
+            mount_fs(&source, CARD, "ext4", MEDIA_MOUNT_FLAGS | 256)?; // NOSYMFOLLOW
             let backing = match prepare_public_image().and_then(|path| { prepare_deploy_store()?; Ok(path) }) {
                 Ok(path) => path,
                 Err(error) => {

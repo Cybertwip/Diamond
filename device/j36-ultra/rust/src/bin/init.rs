@@ -329,6 +329,11 @@ fn removable_storage(
                 let disk=if identity.path.join("partition").exists() { identity.path.parent() } else { Some(identity.path.as_path()) };
                 if let Some(disk)=disk { let _ = fs::write(disk.join("queue/read_ahead_kb"),"1024"); }
             }
+            let flags = if media_kind(&identity.path) == Some("SD") {
+                MEDIA_MOUNT_FLAGS
+            } else {
+                MEDIA_MOUNT_FLAGS | 8 // MS_NOEXEC on USB drives
+            };
             let kind = ["vfat", "exfat", "ntfs3", "ext4"].into_iter().find(|kind| {
                 let data = match *kind {
                     "ext4" => b"noload\0".as_ptr().cast(),
@@ -337,14 +342,14 @@ fn removable_storage(
                 };
                 let kind = CString::new(*kind).unwrap();
                 unsafe { mount(source.as_ptr(), destination.as_ptr(), kind.as_ptr(),
-                    MEDIA_MOUNT_FLAGS | MS_RDONLY | 8, data) == 0 } // MS_NOEXEC
+                    flags | MS_RDONLY, data) == 0 }
             });
             let os_media = kind.is_some() && (target.join("system/bin/dashboard").exists() || target.join("dashboard").exists() || target.join("diamond.marker").is_file());
             if let Some(kind) = kind.filter(|_| !os_media) {
                 // Check for Diamond on a read-only mount first. Filesystems that
                 // need repair remain available for copying files out.
                 let source = format!("/dev/{name}");
-                if let Err(error) = mount_fs(&source, &target.to_string_lossy(), kind, MEDIA_MOUNT_FLAGS | MS_REMOUNT | 8) {
+                if let Err(error) = mount_fs(&source, &target.to_string_lossy(), kind, flags | MS_REMOUNT) {
                     eprintln!("Diamond: {name} remains read-only: {error}");
                 }
                 let label = volume_label(&source).unwrap_or_else(|| if identity.on_otg() { "USB drive" } else { "SD card" }.into());
