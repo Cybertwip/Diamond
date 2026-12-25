@@ -99,6 +99,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let s = job.snapshot()
             let result=job.summary(s)
+            if s.cpuBlocks > 0 || s.vramBlocks > 0 {
+                log("Blocks stored  CPU64=\(s.cpuBlocks) VRAM64=\(s.vramBlocks)")
+            }
             log("peak=\(s.peak) written=\(s.written) verified=\(s.verified) denied=\(s.denied) packed=\(s.packed) raw=\(s.raw) restored=\(s.restores) cache=\(s.hot) stored=\(s.stored)")
             log(result.message)
             if job.cancelled { return 130 }

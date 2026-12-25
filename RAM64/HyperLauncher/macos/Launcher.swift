@@ -217,6 +217,10 @@ struct Dashboard: View {
                     .help("Active cache and compressed or raw backing. Excludes process overhead.")
                 metric("Space ratio",stats.ratio).help("Touched bytes divided by cache and backing bytes in use.")
             }
+            if stats.cpuBlocks > 0 || stats.vramBlocks > 0 {
+                Text("Blocks stored  ·  CPU64 \(stats.cpuBlocks)  ·  VRAM64 \(stats.vramBlocks)")
+                    .font(.system(size:12)).foregroundStyle(secondary)
+            }
             Text(model.detail).font(.system(size:12)).foregroundStyle(model.failed ? warning : secondary)
                 .lineLimit(2).frame(maxWidth:.infinity,minHeight:30,alignment:.topLeading)
                 .help(model.detail)

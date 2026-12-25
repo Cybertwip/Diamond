@@ -103,6 +103,33 @@ static void pack(Page *page, uint8_t *bytes) {
     *next=NONE;
 }
 
+// A cooperative cache owns one complete block and has finished writing
+// it. Move it out of the resident window immediately. Reserve enough
+// slots for raw data before withdrawing, leaving headroom for heap faults.
+__attribute__((visibility("default"))) int hyper64_park_block(void *ptr,unsigned domain) {
+    if ((domain!=1 && domain!=2) || !pool_owns(ptr)) return 0;
+    pool_lock();
+    const size_t worst=(HR_BLOCK+sizeof(pool.slots->data)-1)/sizeof(pool.slots->data);
+    if (pool_size(ptr)!=HR_BLOCK || pool.stored+worst>pool.limit/2) {
+        pool_unlock();
+        return 0;
+    }
+    size_t index=((uintptr_t)ptr-(uintptr_t)pool.base)/HR_BLOCK;
+    Page *p=&pool.pages[index];
+    if (p->frame!=NONE) {
+        withdraw(index);
+        pack(p,frame(p->frame));
+        pool.owner[p->frame]=NONE;
+        p->frame=NONE;
+        --pool.hot;
+        publish();
+    }
+    int ok=p->length!=0;
+    if (ok) ++pool.stats[domain==1 ? HR_CPU_BLOCKS : HR_VRAM_BLOCKS];
+    pool_unlock();
+    return ok;
+}
+
 static void discard(Page *p, uint8_t *dst) {
     size_t length=p->length;
     uint32_t id=p->first;

@@ -25,7 +25,17 @@ import (
 	"time"
 )
 
-func serveClient(ctx context.Context, c net.Conn, token string, p *pool.Pool, count *atomic.Uint64) {
+type sessionStats struct {
+	operations atomic.Uint64
+	puts       [3]atomic.Uint64
+}
+
+func (s *sessionStats) activity() string {
+	return fmt.Sprintf("%d operations · blocks stored  RAM64=%d CPU64=%d VRAM64=%d",
+		s.operations.Load(), s.puts[0].Load(), s.puts[1].Load(), s.puts[2].Load())
+}
+
+func serveClient(ctx context.Context, c net.Conn, token string, p *pool.Pool, stats *sessionStats) {
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
@@ -54,7 +64,10 @@ func serveClient(ctx context.Context, c net.Conn, token string, p *pool.Pool, co
 		var status byte
 		if p.Request(op, k, buf) {
 			status = 1
-			count.Add(1)
+			stats.operations.Add(1)
+			if op == pool.Put {
+				stats.puts[k.Domain].Add(1)
+			}
 		}
 		if _, err := c.Write([]byte{status}); err != nil {
 			return
@@ -101,7 +114,7 @@ func run(ctx context.Context, mb int, args []string, report pool.Progress) error
 			cmd.Env = append(cmd.Env, prefix+name+"="+strconv.FormatUint(value, 10))
 		}
 	}
-	var count atomic.Uint64
+	var stats sessionStats
 	serving, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -111,7 +124,7 @@ func run(ctx context.Context, mb int, args []string, report pool.Progress) error
 			if err != nil {
 				return
 			}
-			serveClient(serving, c, token, p, &count)
+			serveClient(serving, c, token, p, &stats)
 		}
 	}()
 	defer func() { cancel(); l.Close(); <-done }()
@@ -126,16 +139,16 @@ func run(ctx context.Context, mb int, args []string, report pool.Progress) error
 			if err != nil {
 				return err
 			}
-			if count.Load() == 0 {
+			if stats.operations.Load() == 0 {
 				// In-process consumers such as Conquest use the budget
 				// directly and need no loopback requests.
 				report(100, "Program finished without block API requests")
 				return nil
 			}
-			report(100, fmt.Sprintf("Finished %d operations", count.Load()))
+			report(100, "Finished "+stats.activity())
 			return nil
 		case <-tick.C:
-			report(0, fmt.Sprintf("%d block operations", count.Load()))
+			report(0, stats.activity())
 		}
 	}
 }

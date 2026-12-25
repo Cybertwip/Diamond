@@ -125,6 +125,8 @@ struct Snapshot {
     var result: UInt64 = 0
     var offset: UInt64 = 0
     var budget: UInt64 = 0
+    var cpuBlocks: UInt64 = 0
+    var vramBlocks: UInt64 = 0
     var footprint: UInt64 { hot &+ stored }
     var ratio: String { footprint == 0 ? "—" : String(format:"%.2f×",Double(touched)/Double(footprint)) }
     var phase: String { written < capacity ? "Filling" : "Verifying" }
@@ -210,7 +212,8 @@ final class Session {
                         touched:get(HR_TOUCHED),hot:get(HR_HOT),stored:get(HR_STORED),
                         packed:get(HR_PACKED),raw:get(HR_RAW),restores:get(HR_RESTORES),
                         denied:get(HR_DENIED),written:get(HR_WRITTEN),verified:get(HR_VERIFIED),
-                        result:get(HR_RESULT),offset:get(HR_OFFSET),budget:get(HR_BUDGET))
+                        result:get(HR_RESULT),offset:get(HR_OFFSET),budget:get(HR_BUDGET),
+                        cpuBlocks:get(HR_CPU_BLOCKS),vramBlocks:get(HR_VRAM_BLOCKS))
     }
 
     func stop() {
