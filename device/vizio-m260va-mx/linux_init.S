@@ -9,6 +9,29 @@ _start:
     svc #0
     cmp r0, #1
     bne idle
+    /* initramfs PID 1 must mount devtmpfs itself. The shared Linux driver
+       supplies the swap header on its own volatile disk. */
+    ldr r0, =devfs
+    ldr r1, =dev
+    mov r2, r0
+    mov r3, #0
+    mov r4, #0
+    mov r7, #21                /* mount */
+    svc #0
+    cmp r0, #0
+    bne identify
+    ldr r0, =ram64
+    ldr r1, =0x8064            /* SWAP_FLAG_PREFER | 100 */
+    mov r7, #87                /* swapon */
+    svc #0
+    cmp r0, #0
+    bne identify
+    mov r0, #1
+    ldr r1, =enabled
+    mov r2, #end_enabled - enabled
+    mov r7, #4
+    svc #0
+identify:
     sub sp, sp, #512
     mov r0, sp
     mov r7, #122                /* uname */
@@ -49,4 +72,9 @@ idle:
     b idle
 ready: .ascii "Diamond Linux PID 1 ready, kernel "
 end_ready:
+devfs: .asciz "devtmpfs"
+dev: .asciz "/dev"
+ram64: .asciz "/dev/diamond-ram64"
+enabled: .ascii "Hyper64: RAM64 swap online\n"
+end_enabled:
 .section .note.GNU-stack,"",%progbits

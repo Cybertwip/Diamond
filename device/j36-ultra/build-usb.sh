@@ -85,6 +85,18 @@ install -m 755 "$init" "$stage/init/init"
 mkdir -p "$stage/init/opt/diamond/volumes/downloads"
 mkdir -p "$stage/init/opt/diamond/"{bin,etc} "$stage/init/run/diamond-userdata"
 install -m 755 "$dashboard" "$stage/init/opt/diamond/bin/dashboard"
+# Keep card initialization available before the shared apps image mounts.
+python3 - "$ROOT/../common" "$SHARED_BUILD_CACHE" "$stage/init/opt/diamond" <<'SD_TOOLS'
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+import card_runtime
+for name, data in card_runtime.files(Path(sys.argv[2]), fuse=False).items():
+    path = Path(sys.argv[3]) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    path.chmod(0o755 if path.name in ("mke2fs", "ld-linux-armhf.so.3") else 0o644)
+SD_TOOLS
 printf 'volume=4\nmuted=0\nbrightness=40\nspeaker=1\nauto_audio=1\ntheme=dark\n' > "$stage/init/opt/diamond/etc/settings"
 printf 'ctrl_interface=/run/diamond-wifi\nupdate_config=1\n' > "$stage/init/opt/diamond/etc/wifi.conf"
 SYSROOT="${J36_ARM_SYSROOT:-$WORK/armhf-chroot}"
@@ -243,7 +255,7 @@ fit_ramdisk LZ4 LZ4 lz4 -l -12 -q -c ||
     fit_ramdisk gzip GZIP gzip -n -9 -c ||
     fit_ramdisk XZ XZ xz --threads=1 --check=crc32 --lzma2=preset=9e,dict=4MiB -c ||
     { grep -qx 'CONFIG_XZ_DEC_ARM=y' "$ARTIFACTS/kernel.config" &&
-      fit_ramdisk XZ-ARM XZ xz --threads=1 --check=crc32 --arm --lzma2=preset=9e,dict=4MiB -c; } ||
+      fit_ramdisk XZ-ARM XZ xz --threads=1 --check=crc32 --arm --lzma2=preset=9e,dict=16MiB -c; } ||
     { echo "No supported ramdisk fits the J36 BOOTIMG slot" >&2; exit 1; }
 pack_boot
 

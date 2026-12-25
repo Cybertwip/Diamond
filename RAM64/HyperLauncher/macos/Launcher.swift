@@ -83,7 +83,7 @@ final class Launcher: ObservableObject {
             if Date().timeIntervalSince(job.start) > 1 {
                 failed = true
                 state = "Unconfirmed"
-                detail = "The program is running without a confirmed HyperRAM allocator."
+                detail = "The program is running without a confirmed Hyper64 allocator."
             }
         } else {
             failed = false
@@ -268,7 +268,10 @@ struct Dashboard: View {
         VStack(spacing:14) {
             HStack(spacing:12) {
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:43,height:43)
-                Text("HyperRAM").foregroundStyle(gold).font(.system(size:26,weight:.bold,design:.rounded))
+                VStack(alignment:.leading,spacing:2) {
+                    Text("Hyper64").foregroundStyle(gold).font(.system(size:26,weight:.bold,design:.rounded))
+                    Text("RAM64   /   CPU64   /   VRAM64").font(.caption).foregroundStyle(secondary)
+                }
                 Spacer()
                 Label("\(quantity(hostBytes)) installed RAM",systemImage:"memorychip").foregroundStyle(secondary)
             }.padding(.bottom,3)

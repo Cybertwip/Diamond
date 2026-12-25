@@ -2643,7 +2643,7 @@ impl UsbPrompt {
     }
 }
 struct BackgroundApp {
-    snapshot: Option<std::sync::Arc<Vec<u8>>>,
+    snapshot: Option<diamond_j36::hyper64::Frame>,
     output: Option<debug_bridge::Output>,
     identity: AppIdentity,
     child: Option<Child>,
@@ -3534,6 +3534,9 @@ fn main() -> io::Result<()> {
                 app.identity.1.first().and_then(|arg|arg.to_str()).is_some_and(|arg| matches!(arg,"browser"|"xbox")));
             recent_selection = None;
         }
+        if recent_selection.is_none() {
+            for frame in background.iter_mut().filter_map(|app| app.snapshot.as_mut()) { frame.hide(); }
+        }
         if background.is_empty() { recent_selection = None; }
         else if let Some(selected) = &mut recent_selection { *selected = (*selected).min(background.len()-1); }
         if let Some(request) = mode_pending.take().filter(|_| exit_pending.is_none()) {
@@ -3632,7 +3635,7 @@ fn main() -> io::Result<()> {
                                 }
                                 if let Some(identity) = active_identity.take() {
                                     if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                                    background.push(BackgroundApp { snapshot:paused.as_ref().map(|p|p.snapshot.clone()),output: active_output.take(), identity,
+                                    background.push(BackgroundApp { snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity,
                                         child: child.take(), control: app_control.take() });
                                 }
                             }
@@ -3808,7 +3811,7 @@ fn main() -> io::Result<()> {
                         if app_exiting.is_none() { app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control)); }
                     } else if let Some(identity) = active_identity.take().filter(|_| child.is_some()) {
                         if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                        background.push(BackgroundApp { snapshot:paused.as_ref().map(|p|p.snapshot.clone()),output: active_output.take(), identity, child: child.take(), control: app_control.take() });
+                        background.push(BackgroundApp { snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity, child: child.take(), control: app_control.take() });
                     }
                     paused = None;
                     browser_running = false;
@@ -4307,7 +4310,7 @@ fn main() -> io::Result<()> {
                             } else if key!=0x133 && !active_identity.as_ref().is_some_and(camera_identity) {
                                 if let Some(identity)=active_identity.take() {
                                     if background.len()>=BACKGROUND_LIMIT {background.remove(0);}
-                                    background.push(BackgroundApp { snapshot:Some(card.snapshot.clone()),
+                                    background.push(BackgroundApp { snapshot:Some(diamond_j36::hyper64::Frame::park(card.snapshot.clone(), screen.gpu.is_some())),
                                         output:active_output.take(),identity,child:child.take(),control:app_control.take() });
                                     paused=None;
                                     browser_running=false;
@@ -4913,14 +4916,15 @@ fn main() -> io::Result<()> {
         if let Some(selected) = recent_selection {
             let count=background.len() as i32;
             let span=((w-32)/count.max(1)).min(w*3/4);
-            for (i,app) in background.iter().enumerate() {
+            for (i,app) in background.iter_mut().enumerate() {
                 let cw=span-if i==selected {14}else{30};
                 let ch=cw*h/w;
                 let x=(w-span*count)/2+i as i32*span+(span-cw)/2;
                 let rect=shared_dashboard::Rect{x,y:(h-ch)/2,w:cw,h:ch};
                 let (rows,stride)=(screen.height,screen.stride);
-                shared_dashboard::app_card(&mut screen,rect,app.snapshot.as_ref(),rows,stride,i==selected);
-                if app.snapshot.is_none() {
+                let pixels = app.snapshot.as_mut().and_then(diamond_j36::hyper64::Frame::pixels);
+                shared_dashboard::app_card(&mut screen,rect,pixels,rows,stride,i==selected);
+                if pixels.is_none() {
                     let label=app_label(&app.identity);
                     screen.text_case(x+8,rect.y+8,fit_text(&label,1,cw-16),1,0xffffff);
                 }

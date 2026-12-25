@@ -42,6 +42,7 @@ impl App {
         if let Some(session) = &mut self.session {
             session.pause_reader();
         }
+        self.flow.park();
         self.cards.push(Card {
             info,
             last_active: self.last_active,
@@ -147,6 +148,7 @@ impl App {
                 Ok(None) => {
                     if !ready && session.ready() {
                         card.flow.freeze(session.preview_frame().ok().flatten());
+                        card.flow.park();
                     }
                     true
                 }

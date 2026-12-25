@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>HyperRAM</string>
-<key>CFBundleDisplayName</key><string>HyperRAM</string>
-<key>CFBundleExecutable</key><string>HyperRAM</string>
+<key>CFBundleName</key><string>Hyper64</string>
+<key>CFBundleDisplayName</key><string>Hyper64</string>
+<key>CFBundleExecutable</key><string>Hyper64</string>
 <key>CFBundleIdentifier</key><string>com.cybertwip.ram64.hyperram</string>
 <key>CFBundleIconFile</key><string>HyperRAM.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>

@@ -195,6 +195,9 @@ final class Session {
         environment["HYPERRAM_FACTOR"] = String(factor)
         environment["HYPERRAM_MB"] = String(megabytes*factor)
         environment["HYPERRAM_BYTES"] = String(capacity)
+        for name in ["HOST_BYTES","PHYSICAL_MB","PHYSICAL_BYTES","FACTOR","MB","BYTES"] {
+            environment["HYPER64_" + name] = environment["HYPERRAM_" + name]
+        }
         process.environment = environment
     }
     func launch() throws { try process.run() }

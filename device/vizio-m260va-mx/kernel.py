@@ -62,6 +62,8 @@ def multipass_kernel(machine, jobs, collect):
     if not collect:
         run("multipass", "exec", machine, "--", "mkdir", "-p", work + "/src")
         run("multipass", "transfer", COMMON / "kernel_source.py",
+            *(COMMON / "hyperram" / name for name in
+              ("install.py", "diamond_ram64.c", "ram64_codec.h", "backend_hyperram.c")),
             *sorted(p for p in SOURCE.iterdir() if p.is_file()), f"{machine}:{work}/src/")
         cmd = (f"cd {shlex.quote(work)} && python3 src/kernel_source.py --cache ../kernel-cache "
                "--work-source kernel-sources > kernel.json.tmp && mv kernel.json.tmp kernel.json && "
@@ -92,7 +94,8 @@ def main():
         parser.error("Use Linux or the Diamond Multipass VM on macOS")
     receipt = json.loads(files.pop("source.json"))
     for symbol in ("ARCH_MT5387", "ARCH_VERSATILE", "CPU_ARM926T", "AEABI", "BLK_DEV_INITRD",
-                   "FB_SIMPLE", "FRAMEBUFFER_CONSOLE", "VT_CONSOLE", "RD_GZIP"):
+                   "FB_SIMPLE", "FRAMEBUFFER_CONSOLE", "VT_CONSOLE", "RD_GZIP",
+                   "SWAP", "DIAMOND_RAM64", "ZSMALLOC"):
         if f"CONFIG_{symbol}=y".encode() not in files["config"].splitlines():
             raise ValueError(f"Expected CONFIG_{symbol}")
     for target in ("mt5387-vizio-m260va-mx.dtb", "versatile-pb.dtb"):

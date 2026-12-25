@@ -15,6 +15,15 @@ int main(int argc,char **argv) {
     assert(hr_read(&s,last,dst) && !memcmp(src,dst,sizeof(src)));
     assert(hr_trim(&s,last) && hr_read(&s,last,dst));
     for (size_t i=0;i<sizeof(dst);i++) assert(!dst[i]);
+    assert(s.capacity==strtoull(getenv("HYPER64_BYTES"),NULL,10));
+    assert(hyper64_put(&s,H64_CPU64,last,src));
+    assert(!hyper64_put(&s,H64_VRAM64,last+1,src));
+    assert(hyper64_read(&s,H64_VRAM64,last,dst));
+    for (size_t i=0;i<sizeof(dst);i++) assert(!dst[i]);
+    assert(hyper64_put(&s,H64_VRAM64,last,dst));
+    assert(hyper64_read(&s,H64_CPU64,last,dst) && !memcmp(src,dst,sizeof(src)));
+    assert(hyper64_trim(&s,H64_CPU64,last));
+    assert(hyper64_trim(&s,H64_VRAM64,last));
     hr_close(&s);
     puts("Native client passed");
 }

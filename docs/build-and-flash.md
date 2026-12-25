@@ -122,6 +122,14 @@ dashboard starts before installing apps.
 For a dashboard-only test on stock firmware, you can keep the stock LK.
 Run only the `diamond` commands and add `--reboot` to the verified write.
 
+Both the embedded dashboard and the internal apps runtime detect microSD
+insertion and removal. Diamond uses an existing ext4 volume when available.
+For a writable card without ext4, press **B** to leave the card untouched or
+**A** to review initialization. **Y erases every partition on the card** and
+creates a single ext4 filesystem. Back up the card first. Keep it inserted
+until initialization finishes. Removing or replacing the card cancels a
+pending confirmation.
+
 The expanded apps area starts at 80 MiB and ends at 1,792 MiB, for a maximum
 of 1,712 MiB. The flasher checks live capacity and the stock partition map,
 leaves the table in place and protects the final 21 MiB. Use the validated

@@ -10,11 +10,12 @@ from icons import llvm_tool
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import layout
 
-PAGE = (layout.STAGE / "apps/RAM64.html").read_bytes()
-WORKER = PAGE.split(b'id="kernel">', 1)[1].split(b"</script>", 1)[0]
-assert b'power-ram64.v1' in PAGE and b'WebAssembly.Memory' in WORKER
-assert all(name in PAGE for name in (b'id="graph"', b'id="cpus"', b'id="ram"'))
-assert all(name not in PAGE for name in (b'id="run"', b'/matrix.csv', b'Join center'))
+if sys.argv[1:] != ["android"]:
+    PAGE = (layout.STAGE / "apps/RAM64.html").read_bytes()
+    WORKER = PAGE.split(b'id="kernel">', 1)[1].split(b"</script>", 1)[0]
+    assert b'power-ram64.v1' in PAGE and b'WebAssembly.Memory' in WORKER
+    assert all(name in PAGE for name in (b'id="graph"', b'id="cpus"', b'id="ram"'))
+    assert all(name not in PAGE for name in (b'id="run"', b'/matrix.csv', b'Join center'))
 
 
 def contents(folder):
@@ -45,15 +46,15 @@ def check(platform):
                 assert b"Shell_NotifyIconW" in data
     elif platform == "android":
         files = contents(folder)
-        assert files in ({"RAM64-debug.apk"}, {"RAM64.apk"})
+        assert files in ({"Hyper64-debug.apk"}, {"Hyper64.apk"})
         with zipfile.ZipFile(folder / next(iter(files))) as package:
-            assert package.read("assets/index.html") == PAGE
-            dex = package.read("classes.dex")
-            assert all(item in dex for item in (b"_power-ram64._tcp", b"WorkerService", b"startForeground", b"RAM64:worker"))
+            assert "assets/index.html" not in package.namelist()
+            assert not any(name.endswith((".dex",".jar",".class")) for name in package.namelist())
             for abi in ("arm64-v8a","armeabi-v7a","x86_64","x86"):
                 library = package.read("lib/"+abi+"/libram64.so")
                 assert library.startswith(b"\x7fELF") and b"&rank=1" in library
-                assert b"Java_org_diamond_ram64_NativeWorker_configure" in library
+                assert b"Hyper64Configure" in library and b"_power-ram64._tcp" in library
+                assert b"ANativeActivity_onCreate" in library and b"Hyper64Screen" in library
             assert "res/mipmap-anydpi-v26/ic_launcher.xml" in package.namelist()
             assert all(not name.endswith(".p12") for name in package.namelist())
     elif platform in ("macos", "ios", "simulator"):

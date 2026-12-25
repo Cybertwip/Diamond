@@ -10,13 +10,13 @@ Run these targets from the Diamond root. Each works independently. Checks do not
 | --- | --- | --- | --- |
 | [RAM64 Arduino library](arduino/RAM64/README.md) | `make arduino` | `make test-arduino` | `build/package/ram64/arduino/RAM64.zip` |
 | [Mega simulator and serial panel](mega/README.md) | `make mega` | `make test-mega` | `build/package/ram64/mega/` |
-| [HyperRAM launcher](HyperLauncher/README.md) | `make hyper` | `make test-hyper` | `build/package/hyperram/` |
+| [Hyper64 launcher](HyperLauncher/README.md) | `make hyper` | `make test-hyper` | `build/package/hyperram/` |
 | [J36 Ultra workers](dram/README.md) | `make dram` | `make test-dram` | `build/j36-ultra/{dram,ram64}.img` and matching SHA-256 files |
 | [LAN worker apps](README.md) | `make platform PLATFORM=macos` | Build includes package checks | `build/package/ram64/apps/macos/` |
 
 The Mega panel uses Rust and Cargo. On macOS use `make mega PLATFORM="macos windows"` for RAM64.app and RAM64-Windows-x64.zip. Windows needs the GNU x64 Rust target, MinGW-w64, zip and unzip. Build the Linux executable on Linux. The app starts in simulation mode. Select **Simulator → Run** for the offline demo.
 
-HyperRAM builds HyperRAM.app and HyperRAM-macOS.zip on macOS, HyperRAM-Windows.zip and HyperRAM-Linux.zip with Java, and HyperRAM-debug.apk when its Android SDK is installed. Use `PLATFORM=macos`, `windows`, `linux` or `android` to select a single target. The macOS allocator operates on compatible native processes. Windows and Linux clients use the supplied block API. Android exposes the capacity through Intent extras and tests its own pool.
+Hyper64 packages a native macOS app, Windows and Linux executables, and the Android NativeActivity APK. Use `PLATFORM=macos`, `windows`, `linux` or `android` to select a single target. The macOS allocator operates on compatible native processes. Windows and Linux clients use the supplied block API. Android exposes the capacity through intent extras and includes the visible LAN worker.
 
 ## Arduino development
 
@@ -51,19 +51,19 @@ Override the checkout with `POWERENGINE=/path/to/PowerEngine`. Sync replaces mat
 
 Restart PowerEngine. Open **Sandbox/Science/Space → Factory Builder → Mechanics → Build → Boards**. Select the Uno or Mega, then open Logic and load a fresh Vision, Motion + Vision, Proximity + Vision or generated sensor array sketch. Compile and run the simulation. Camera sketches store 32-byte frames and generated arrays use a four-byte event history. If a record cannot fit, the history is cleared and the newest record is retried. Existing saved source and HEX are preserved. See Space's `Technical/ARDUINO.md` for wiring, upload and replay tests.
 
-## Launch Ultimate with HyperRAM
+## Launch Ultimate with Hyper64
 
 Select **2 GB physical** for the tested 32 GB logical limit. The 1.5 GB writable cache accommodates the startup buffers in this configuration. Close the old launcher and start the new one. In the GUI select PowerEngine.app and supply `--game --project` followed by the full absolute project path. The GUI does not expand shell variables. From Terminal use the following command.
 
 ```sh
 engine="$HOME/Projects/PowerEngineV3/PowerEngine"
-launcher="$HOME/Projects/Diamond/build/package/hyperram/HyperRAM.app/Contents/MacOS/HyperRAM"
+launcher="$HOME/Projects/Diamond/build/package/hyperram/Hyper64.app/Contents/MacOS/Hyper64"
 cd "$engine"
 "$launcher" --run 2048 "$engine/build/Release/package/bin/PowerEngine.app" \
   --game --project "$engine/Sandbox/Ultimate" --no-conquest
 ```
 
-The packaged launcher reached the first guest frame with a temporary save profile and background Conquest disabled. On the test Mac the guest log reported 10.64 seconds to that frame. Before the change, a guest thread stopped during initialization and there was no first frame within 50 seconds. Check for `first rendered guest frame` in the log. This was a startup check. Longer sessions or smaller budgets can still hit a guest fault handler or the physical limit. The four-thread working-set test exercises contiguous allocations and cache reuse. The separate **Exhaustion Test** verifies compressed evictions and restores. HyperRAM does not change the target's signed permissions.
+The packaged launcher reached the first guest frame with a temporary save profile and background Conquest disabled. On the test Mac the guest log reported 10.64 seconds to that frame. Before the change, a guest thread stopped during initialization and there was no first frame within 50 seconds. Check for `first rendered guest frame` in the log. This was a startup check. Longer sessions or smaller budgets can still hit a guest fault handler or the physical limit. The four-thread working-set test exercises contiguous allocations and cache reuse. The separate **Exhaustion Test** verifies compressed evictions and restores. Hyper64 does not change the target's signed permissions.
 
 ## Update the panel's embedded hardware files
 

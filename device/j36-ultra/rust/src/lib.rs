@@ -10,6 +10,7 @@ pub mod localization;
 pub mod layout;
 pub mod preferences;
 pub mod ram64;
+pub mod hyper64;
 pub mod library;
 pub mod neogeo;
 pub mod game_install;

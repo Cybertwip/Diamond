@@ -11,6 +11,8 @@ const AWAY: f32 = 2.;
 #[derive(Default)]
 pub(super) struct Flow {
     pixels: Option<Arc<Vec<u8>>>,
+    parked: Option<diamond_j36::hyper64::Frame>,
+    gpu: bool,
     startup_phase: f32,
     position: f32,
     target: f32,
@@ -25,7 +27,13 @@ impl Flow {
     }
 
     pub fn freeze(&mut self, pixels: Option<Arc<Vec<u8>>>) {
-        if pixels.is_some() { self.pixels = pixels; }
+        if pixels.is_some() { self.parked = None; self.pixels = pixels; }
+    }
+
+    pub fn park(&mut self) {
+        if let Some(pixels) = self.pixels.take() {
+            self.parked = Some(diamond_j36::hyper64::Frame::park(pixels, self.gpu));
+        }
     }
 
     pub fn showing_app(&self) -> bool { self.position == OPEN && self.target == OPEN }
@@ -64,6 +72,7 @@ impl Flow {
         }
         if self.showing_app() || (!retained && self.position == AWAY) {
             self.pixels = None;
+            self.parked = None;
         }
     }
 
@@ -77,6 +86,10 @@ impl Flow {
     }
 
     pub fn draw(&mut self, screen: &mut Screen) -> Rect {
+        self.gpu = screen.gpu.is_some();
+        if let Some(mut frame) = self.parked.take() {
+            self.pixels = frame.pixels().cloned();
+        }
         let (width, height) = (screen.width, screen.height);
         let rect = self.bounds(width as i32, height as i32);
         // Before the first guest frame the spinner is the app's surface.

@@ -1,11 +1,70 @@
 // SPDX-License-Identifier: MPL-2.0
-// Single-client native API for the Windows and Linux HyperRAM launcher.
+// Native Hyper64 client. The original RAM64 wire commands remain 1, 2 and 3.
 // Include before windows.h. On Windows link ws2_32.
 #ifndef DIAMOND_HYPERRAM_H
 #define DIAMOND_HYPERRAM_H
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#define HR_BLOCK_BYTES 262144
+#if defined(__APPLE__) && !defined(HYPER64_TCP)
+#include <dlfcn.h>
+// The macOS allocator pages 256 KiB malloc requests. Keep the three
+// namespaces in that same physical pool, including ordinary allocations.
+typedef struct hr_entry {
+    struct hr_entry *next;
+    uint32_t index;
+    unsigned domain;
+    void *data;
+} hr_entry;
+typedef struct { hr_entry *buckets[257]; uint64_t capacity; } hr_session;
+static inline int hr_open(hr_session *s) {
+    uint64_t (*capacity)(void) = (uint64_t (*)(void))dlsym(RTLD_DEFAULT,"hyperram_capacity_bytes");
+    memset(s,0,sizeof(*s));
+    if (capacity) s->capacity=capacity();
+    return s->capacity!=0;
+}
+static inline void hr_close(hr_session *s) {
+    for (unsigned i=0;i<257;i++) {
+        while (s->buckets[i]) {
+            hr_entry *p=s->buckets[i];
+            s->buckets[i]=p->next;
+            free(p->data);
+            free(p);
+        }
+    }
+    s->capacity=0;
+}
+static inline int hr_request(hr_session *s,uint8_t op,uint32_t block,void *data) {
+    if (!op || op>9 || block>=s->capacity/HR_BLOCK_BYTES) return 0;
+    unsigned domain=(op-1)/3, command=(op-1)%3+1;
+    if (command!=3 && !data) return 0;
+    hr_entry **slot=&s->buckets[block%257];
+    while (*slot && ((*slot)->index!=block || (*slot)->domain!=domain))
+        slot=&(*slot)->next;
+    hr_entry *p=*slot;
+    if (command==1) {
+        if (!p) {
+            p=(hr_entry*)calloc(1,sizeof(*p));
+            if (!p) return 0;
+            p->data=malloc(HR_BLOCK_BYTES);
+            if (!p->data) { free(p); return 0; }
+            p->index=block;
+            p->domain=domain;
+            *slot=p;
+        }
+        memcpy(p->data,data,HR_BLOCK_BYTES);
+    } else if (command==2) {
+        if (p) memcpy(data,p->data,HR_BLOCK_BYTES);
+        else memset(data,0,HR_BLOCK_BYTES);
+    } else if (p) {
+        *slot=p->next;
+        free(p->data);
+        free(p);
+    }
+    return 1;
+}
+#else
 #ifdef _WIN32
 #include <winsock2.h>
 typedef SOCKET hr_socket;
@@ -17,7 +76,6 @@ typedef SOCKET hr_socket;
 typedef int hr_socket;
 #define HR_BAD (-1)
 #endif
-#define HR_BLOCK_BYTES 262144
 typedef struct { hr_socket fd; uint64_t capacity; } hr_session;
 
 static inline int hr_transfer(hr_session *s, void *buffer, int n, int writing) {
@@ -70,15 +128,32 @@ static inline int hr_open(hr_session *s) {
 }
 
 static inline int hr_request(hr_session *s,uint8_t op,uint32_t block,void *data) {
+    if (op < 1 || op > 9) return 0;
+    unsigned command = (op-1)%3+1;
+    if (command!=3 && !data) return 0;
     uint8_t msg[5],success;
     msg[0]=op;
     uint32_t net=htonl(block);
     memcpy(msg+1,&net,4);
-    return hr_transfer(s,msg,5,1) && (op!=1 || hr_transfer(s,data,HR_BLOCK_BYTES,1)) &&
+    return hr_transfer(s,msg,5,1) && (command!=1 || hr_transfer(s,data,HR_BLOCK_BYTES,1)) &&
            hr_transfer(s,&success,1,0) && success==1 &&
-           (op!=2 || hr_transfer(s,data,HR_BLOCK_BYTES,0));
+           (command!=2 || hr_transfer(s,data,HR_BLOCK_BYTES,0));
 }
+#endif
 static inline int hr_put(hr_session *s,uint32_t block,const void *src) { return hr_request(s,1,block,(void*)src); }
 static inline int hr_read(hr_session *s,uint32_t block,void *dst) { return hr_request(s,2,block,dst); }
 static inline int hr_trim(hr_session *s,uint32_t block) { return hr_request(s,3,block,NULL); }
+
+// All three domains share one budget. Only pass CPU-accessible staging
+// bytes for VRAM64. Synchronize the GPU before saving or restoring them.
+enum hyper64_domain { H64_RAM64, H64_CPU64, H64_VRAM64 };
+static inline int hyper64_put(hr_session *s,enum hyper64_domain d,uint32_t block,const void *src) {
+    return (unsigned)d<3 && hr_request(s,1+3*d,block,(void*)src);
+}
+static inline int hyper64_read(hr_session *s,enum hyper64_domain d,uint32_t block,void *dst) {
+    return (unsigned)d<3 && hr_request(s,2+3*d,block,dst);
+}
+static inline int hyper64_trim(hr_session *s,enum hyper64_domain d,uint32_t block) {
+    return (unsigned)d<3 && hr_request(s,3+3*d,block,NULL);
+}
 #endif

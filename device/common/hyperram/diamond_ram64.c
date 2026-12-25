@@ -5,6 +5,8 @@
 #include <linux/blkdev.h>
 #include <linux/hashtable.h>
 #include <linux/highmem.h>
+#include <linux/miscdevice.h>
+#include <linux/uaccess.h>
 #include <linux/module.h>
 #include <linux/refcount.h>
 #include <linux/slab.h>
@@ -113,21 +115,34 @@ static struct ram64_object *retain_object(u32 hash, size_t bytes)
 	return obj;
 }
 
-static void ram64_trim(unsigned long index)
+// Charge cache references individually, even if they deduplicate with swap.
+// Cover sparse xarray paths as well as payloads to bound metadata overhead.
+static u64 cache_bytes;
+static u64 cache_charge(size_t bytes)
 {
-	struct ram64_object *obj = xa_erase(&slots, index);
+	return bytes + sizeof(struct ram64_object) + sizeof(struct xa_node) *
+		DIV_ROUND_UP(BITS_PER_LONG, XA_CHUNK_SHIFT);
+}
+
+static void ram64_trim(struct xarray *map, unsigned long index, atomic_long_t *counter)
+{
+	struct ram64_object *obj = xa_erase(map, index);
 
 	if (obj) {
-		atomic_long_dec(&mapped);
+		if (counter)
+			cache_bytes -= cache_charge(obj->bytes);
+		atomic_long_dec(counter ?: &mapped);
 		release_object(obj);
 	}
 }
 
-static int ram64_store(unsigned long index, struct page *page)
+static int ram64_store(struct xarray *map, unsigned long index, struct page *page,
+		       atomic_long_t *counter)
 {
 	struct ram64_object *obj, *old;
 	const u32 *src;
 	size_t bytes;
+	u64 charge = 0;
 	u32 hash;
 	int error = 0;
 
@@ -135,7 +150,7 @@ static int ram64_store(unsigned long index, struct page *page)
 	src = kmap_local_page(page);
 	if (!memchr_inv(src, 0, PAGE_SIZE)) {
 		kunmap_local(src);
-		ram64_trim(index);
+		ram64_trim(map, index, counter);
 		goto done;
 	}
 	hash = fingerprint(src);
@@ -144,6 +159,14 @@ static int ram64_store(unsigned long index, struct page *page)
 		memcpy(encoded, src, bytes);
 	kunmap_local(src);
 
+	if (counter) {
+		old = xa_load(map, index);
+		charge = cache_bytes + cache_charge(bytes) - (old ? cache_charge(old->bytes) : 0);
+		if (charge > (u64)(physical_pages / 16) << PAGE_SHIFT) {
+			error = -ENOSPC;
+			goto done;
+		}
+	}
 	obj = retain_object(hash, bytes);
 	if (!obj) {
 		error = -ENOMEM;
@@ -151,15 +174,17 @@ static int ram64_store(unsigned long index, struct page *page)
 	}
 	// Publish only a complete replacement. A failed allocation leaves the
 	// previous mapping, and all other references to it, intact.
-	old = xa_store(&slots, index, obj, RAM64_GFP);
+	old = xa_store(map, index, obj, RAM64_GFP);
 	if (xa_is_err(old)) {
 		error = xa_err(old);
 		release_object(obj);
 	} else if (old) {
 		release_object(old);
 	} else {
-		atomic_long_inc(&mapped);
+		atomic_long_inc(counter ?: &mapped);
 	}
+	if (!error && counter)
+		cache_bytes = charge;
 done:
 	if (error)
 		atomic_long_inc(&refused);
@@ -167,18 +192,18 @@ done:
 	return error;
 }
 
-static int ram64_load(unsigned long index, struct page *page)
+static int ram64_load(struct xarray *map, unsigned long index, struct page *page)
 {
 	struct ram64_object *obj;
 	const void *data;
 	u32 *dst;
 	int error = 0;
 
-	xa_lock(&slots);
-	obj = xa_load(&slots, index);
+	xa_lock(map);
+	obj = xa_load(map, index);
 	if (obj)
 		refcount_inc(&obj->refs);
-	xa_unlock(&slots);
+	xa_unlock(map);
 	if (!obj) {
 		clear_highpage(page);
 	} else {
@@ -213,7 +238,7 @@ static void ram64_submit(struct bio *bio)
 	case REQ_OP_DISCARD:
 	case REQ_OP_WRITE_ZEROES:
 		while (count--)
-			ram64_trim(index++);
+			ram64_trim(&slots, index++, NULL);
 		break;
 	case REQ_OP_READ:
 	case REQ_OP_WRITE:
@@ -221,7 +246,8 @@ static void ram64_submit(struct bio *bio)
 			if (bv.bv_offset || bv.bv_len != PAGE_SIZE)
 				goto fail;
 			if (bio_op(bio) == REQ_OP_READ ?
-			    ram64_load(index, bv.bv_page) : ram64_store(index, bv.bv_page))
+			    ram64_load(&slots, index, bv.bv_page) :
+			    ram64_store(&slots, index, bv.bv_page, NULL))
 				goto fail;
 			index++;
 		}
@@ -237,7 +263,7 @@ fail:
 
 static void ram64_free_slot(struct block_device *bdev, unsigned long index)
 {
-	ram64_trim(index);
+	ram64_trim(&slots, index, NULL);
 }
 
 static const struct block_device_operations ram64_ops = {
@@ -266,7 +292,133 @@ static ssize_t ram64_stats_show(struct device *dev, struct device_attribute *att
 }
 static DEVICE_ATTR_RO(ram64_stats);
 
+// CPU64 and VRAM64 hold private, CPU-addressable pages. GPU owners must
+// synchronize and stage a resource before writing it here. Never access a
+// device address, coherent DMA mapping or hardware cache tag from this driver.
+struct hyper64_cache {
+	struct xarray pages;
+	atomic_long_t *counter;
+};
+
+static atomic_long_t cpu_pages, vram_pages;
+static struct miscdevice cpu64;
+
+static int cache_open(struct inode *inode, struct file *file)
+{
+	const struct miscdevice *dev = file->private_data;
+	struct hyper64_cache *cache = kzalloc(sizeof(*cache), GFP_KERNEL);
+
+	if (!cache)
+		return -ENOMEM;
+	xa_init(&cache->pages);
+	cache->counter = dev == &cpu64 ? &cpu_pages : &vram_pages;
+	file->private_data = cache;
+	return 0;
+}
+
+static loff_t cache_seek(struct file *file, loff_t offset, int whence)
+{
+	return fixed_size_llseek(file, offset, whence, logical_pages << PAGE_SHIFT);
+}
+
+static bool cache_valid(loff_t pos, size_t bytes)
+{
+	return pos >= 0 && IS_ALIGNED(pos, PAGE_SIZE) && bytes == PAGE_SIZE &&
+	       (pos >> PAGE_SHIFT) < logical_pages;
+}
+
+static ssize_t cache_read(struct file *file, char __user *dst, size_t bytes, loff_t *pos)
+{
+	struct hyper64_cache *cache = file->private_data;
+	struct page *page;
+	int error;
+
+	if (!cache_valid(*pos, bytes))
+		return -EINVAL;
+	page = alloc_page(GFP_KERNEL);
+	if (!page)
+		return -ENOMEM;
+	error = ram64_load(&cache->pages, *pos >> PAGE_SHIFT, page);
+	if (!error && copy_to_user(dst, page_address(page), PAGE_SIZE))
+		error = -EFAULT;
+	__free_page(page);
+	if (error)
+		return error;
+	*pos += PAGE_SIZE;
+	return PAGE_SIZE;
+}
+
+static ssize_t cache_write(struct file *file, const char __user *src, size_t bytes, loff_t *pos)
+{
+	struct hyper64_cache *cache = file->private_data;
+	struct page *page;
+	int error;
+
+	if (!cache_valid(*pos, bytes))
+		return -EINVAL;
+	page = alloc_page(GFP_KERNEL);
+	if (!page)
+		return -ENOMEM;
+	// A user page fault may itself swap. Copy before taking the codec lock.
+	if (copy_from_user(page_address(page), src, PAGE_SIZE))
+		error = -EFAULT;
+	else
+		error = ram64_store(&cache->pages, *pos >> PAGE_SHIFT, page, cache->counter);
+	__free_page(page);
+	if (error)
+		return error;
+	*pos += PAGE_SIZE;
+	return PAGE_SIZE;
+}
+
+static int cache_release(struct inode *inode, struct file *file)
+{
+	struct hyper64_cache *cache = file->private_data;
+	unsigned long index;
+	struct ram64_object *obj;
+
+	xa_for_each(&cache->pages, index, obj) {
+		mutex_lock(&writer);
+		ram64_trim(&cache->pages, index, cache->counter);
+		mutex_unlock(&writer);
+		cond_resched();
+	}
+	xa_destroy(&cache->pages);
+	kfree(cache);
+	return 0;
+}
+
+static const struct file_operations cache_ops = {
+	.owner = THIS_MODULE,
+	.open = cache_open,
+	.llseek = cache_seek,
+	.read = cache_read,
+	.write = cache_write,
+	.release = cache_release,
+};
+
+static struct miscdevice cpu64 = {
+	.minor = MISC_DYNAMIC_MINOR, .name = "hyper64-cpu", .fops = &cache_ops, .mode = 0600,
+};
+static struct miscdevice vram64 = {
+	.minor = MISC_DYNAMIC_MINOR, .name = "hyper64-vram", .fops = &cache_ops, .mode = 0600,
+};
+
+static ssize_t hyper64_stats_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	u64 bytes;
+
+	mutex_lock(&writer);
+	bytes = cache_bytes;
+	mutex_unlock(&writer);
+	return sysfs_emit(buf, "cpu64_pages=%ld vram64_pages=%ld charged_bytes=%llu limit_bytes=%llu\n",
+			  atomic_long_read(&cpu_pages), atomic_long_read(&vram_pages),
+			  bytes, (u64)(physical_pages / 16) << PAGE_SHIFT);
+}
+static DEVICE_ATTR_RO(hyper64_stats);
+
 static struct attribute *ram64_attrs[] = {
+	&dev_attr_hyper64_stats.attr,
 	&dev_attr_physical_bytes.attr,
 	&dev_attr_hyperram_bytes.attr,
 	&dev_attr_ram64_stats.attr,
@@ -288,7 +440,7 @@ static int __init ram64_format(void)
 	hdr->info.version = 1;
 	hdr->info.last_page = logical_pages - 1;
 	memcpy(hdr->magic.magic, "SWAPSPACE2", 10);
-	error = ram64_store(0, page);
+	error = ram64_store(&slots, 0, page, NULL);
 	__free_page(page);
 	return error;
 }
@@ -299,10 +451,12 @@ static void ram64_destroy(void)
 	struct ram64_object *obj;
 
 	xa_for_each(&slots, index, obj)
-		ram64_trim(index);
+		ram64_trim(&slots, index, NULL);
 	xa_destroy(&slots);
 	zs_destroy_pool(pool);
 }
+
+static bool caches_online;
 
 static int __init ram64_init(void)
 {
@@ -339,8 +493,21 @@ static int __init ram64_init(void)
 	strscpy(disk->disk_name, RAM64_NAME, DISK_NAME_LEN);
 	set_capacity(disk, logical_pages << PAGE_SECTORS_SHIFT);
 	error = device_add_disk(NULL, disk, ram64_groups);
-	if (!error)
-		return 0;
+	if (error)
+		goto put;
+	// Never lose swap if a cache endpoint cannot be registered.
+	error = misc_register(&cpu64);
+	if (!error) {
+		error = misc_register(&vram64);
+		if (error)
+			misc_deregister(&cpu64);
+	}
+	if (error)
+		pr_warn("Hyper64: CPU64/VRAM64 unavailable (%d)\n", error);
+	else
+		caches_online = true;
+	return 0;
+put:
 	put_disk(disk);
 destroy:
 	ram64_destroy();
@@ -349,6 +516,10 @@ destroy:
 
 static void __exit ram64_exit(void)
 {
+	if (caches_online) {
+		misc_deregister(&vram64);
+		misc_deregister(&cpu64);
+	}
 	del_gendisk(disk);
 	put_disk(disk);
 	ram64_destroy();
@@ -357,4 +528,4 @@ static void __exit ram64_exit(void)
 late_initcall(ram64_init);
 module_exit(ram64_exit);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Diamond RAM64 sparse compressed swap disk");
+MODULE_DESCRIPTION("Diamond Hyper64 compressed RAM64 swap and CPU64/VRAM64 caches");

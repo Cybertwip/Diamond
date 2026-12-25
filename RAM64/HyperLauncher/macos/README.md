@@ -1,6 +1,6 @@
-# HyperRAM on macOS
+# Hyper64 on macOS
 
-Build with `make hyper PLATFORM=macos` from the repository root, using Xcode Command Line Tools with a recent macOS SDK. Open `HyperRAM.app` on macOS 14 or newer. The script also creates `build/package/hyperram/HyperRAM-macOS.zip`. Both Intel and Apple silicon binaries are included. The build is ad hoc signed for local use.
+Build with `make hyper PLATFORM=macos` from the repository root, using Xcode Command Line Tools with a recent macOS SDK. Open `Hyper64.app` on macOS 14 or newer. The script also creates `build/package/hyperram/Hyper64-macOS.zip`. Both Intel and Apple silicon binaries are included. The build is ad hoc signed for local use.
 
 1. Choose a physical budget from 16 MB up to installed memory (implementation ceiling 1 TB) with the slider or its presets. The logical limit is 16× that amount. On a 16 GB Mac, the maximum is 256 GB logical. The default is 64 MB physical for 1 GB logical. Each MB represents 1,048,576 bytes and each GB represents 1,024 MB.
 2. Click **Exhaustion Test** to start a dedicated process covering the full 16× logical pool. It fills every 256 KB block with an identifiable repeating pattern, requests one extra block, checks for rejection, and compares every byte on readback. The test requires actual compression and restoration to pass. The activity bar shows written blocks in yellow and verified blocks in amber. Stop cancels the test. The process releases its memory on exit and the panel retains the final counters.
@@ -21,7 +21,7 @@ The same numbers appear in the launcher. Labels for cache and storage count acti
 
 ## Limitations
 
-This experimental allocator is intended for disposable workloads and trusted native builds. Save your work first. System, privileged, sandboxed and explicitly restricted executables remain excluded. Hardened apps are eligible only if their existing signature permits both dynamic loader environment variables and external libraries. PowerEngine’s local developer build already opts in through `PowerSuite.entitlements`. HyperRAM checks the selected executable’s signed permissions on every launch. The launcher does not change a program's signing policy or any machine-wide settings. Read [Apple’s description of loader environment restrictions](https://developer.apple.com/documentation/BundleResources/Entitlements/com.apple.security.cs.allow-dyld-environment-variables).
+This experimental allocator is intended for disposable workloads and trusted native builds. Save your work first. System, privileged, sandboxed and explicitly restricted executables remain excluded. Hardened apps are eligible only if their existing signature permits both dynamic loader environment variables and external libraries. PowerEngine’s local developer build already opts in through `PowerSuite.entitlements`. Hyper64 checks the selected executable’s signed permissions on every launch. The launcher does not change a program's signing policy or any machine-wide settings. Read [Apple’s description of loader environment restrictions](https://developer.apple.com/documentation/BundleResources/Entitlements/com.apple.security.cs.allow-dyld-environment-variables).
 
 Large malloc-family requests from 256 KB up are rounded to 256 KB blocks. Small allocations, custom allocators, direct mappings, alignment above 256 KB, GPU buffers and stacks are outside the pool. The pager installs its handlers on the first managed allocation and forwards unrelated faults to the application's earlier handlers. A program that replaces the handlers again later, closes unrelated file descriptors, or forks without exec may fail.
 
@@ -36,7 +36,7 @@ Use **2 GB physical** for the tested Ultimate startup. This provides a 1.5 GB ho
 ## Terminal and verification
 
 ```sh
-launcher=build/package/hyperram/HyperRAM.app/Contents/MacOS/HyperRAM
+launcher=build/package/hyperram/Hyper64.app/Contents/MacOS/Hyper64
 "$launcher" --test 64
 "$launcher" --run 64 /path/to/compatible/program "argument with spaces"
 python3 RAM64/HyperLauncher/macos/tests/check.py

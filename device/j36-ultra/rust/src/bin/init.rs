@@ -2175,7 +2175,7 @@ fn storage_worker(device_name: String, session: StorageSession, initial_local: O
         let _ = fs::remove_file("/storage-done");
 
         if Path::new("/usb/diamond-apps.marker").is_file() {
-            emmc_library::serve(session);
+            emmc_library::serve(Some(session));
             return None;
         }
         let mut local = initial_local;
@@ -3236,6 +3236,7 @@ fn main() {
         let mut flash_preferences = None;
         let flash_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut flash_usb = None;
+        let mut flash_sd: Option<thread::JoinHandle<()>> = None;
         let mut previous = String::new();
         let mut next_boot_host_attempt = std::time::Instant::now() + Duration::from_secs(5);
         let scan_started = std::time::Instant::now();
@@ -3246,6 +3247,7 @@ fn main() {
                     if matches!(status.code(), Some(72 | 73)) {
                         let _ = fs::write("/power-transition", "1");
                         flash_stop.store(true, std::sync::atomic::Ordering::Release);
+                        if let Some(worker) = flash_sd.take() { let _ = worker.join(); }
                         request_power_transition(status.code() == Some(73), false, None);
                     }
                     eprintln!("Diamond: embedded dashboard exited {status}; retrying");
@@ -3275,6 +3277,12 @@ fn main() {
                     Ok(child) => {
                         flash_dashboard = Some(child);
                         flash_started = true;
+                        // Flash diagnostics own USB. Give the local SD library
+                        // its own worker even when no apps volume is available.
+                        // Legacy boot still needs exclusive access to its SD.
+                        if flash_sd.is_none() && !boot_option("diamond.legacy_media=on") {
+                            flash_sd = Some(thread::spawn(|| emmc_library::serve(None)));
+                        }
                         if flash_usb.is_none() {
                             let stop = flash_stop.clone();
                             flash_usb = Some(thread::spawn(move || flash_usb_session(stop)));
@@ -3310,6 +3318,11 @@ fn main() {
             thread::sleep(Duration::from_millis(if flash_started { 500 } else if scan_started.elapsed() < Duration::from_secs(30) { 50 } else { 250 }));
         };
         flash_stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(worker) = flash_sd {
+            let _ = fs::write("/storage-cancel", "1");
+            let _ = worker.join();
+            let _ = fs::remove_file("/storage-cancel");
+        }
         if let Some(mut child) = flash_dashboard {
             if shutting_down() {
                 let restart = child.wait().is_ok_and(|s| s.code() == Some(73));

@@ -10,9 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         let main = NSMenu()
         menu.addItem(withTitle:"",action:nil,keyEquivalent:"").submenu = main
-        main.addItem(withTitle:"About HyperRAM",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
+        main.addItem(withTitle:"About Hyper64",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
         main.addItem(.separator())
-        main.addItem(withTitle:"Quit HyperRAM",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        main.addItem(withTitle:"Quit Hyper64",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         let edit = NSMenu(title:"Edit")
         menu.addItem(withTitle:"",action:nil,keyEquivalent:"").submenu = edit
         for (name,key) in [("Cut","x"),("Copy","c"),("Paste","v"),("Select All","a")] {
@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window = NSWindow(contentRect:bounds, styleMask:[.titled,.closable,.miniaturizable,.fullSizeContentView],
                           backing:.buffered,defer:false)
         window.isReleasedWhenClosed = false
-        window.title = "HyperRAM"
+        window.title = "Hyper64"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.appearance = NSAppearance(named:.darkAqua)
@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@main struct HyperRAM {
+@main struct Hyper64 {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         if let first=args.first, !first.hasPrefix("-psn_") {
@@ -64,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     static func command(_ args:[String]) -> Int32 {
         func log(_ message:String) {
-            FileHandle.standardError.write(Data(("HyperRAM  "+message+"\n").utf8))
+            FileHandle.standardError.write(Data(("Hyper64  "+message+"\n").utf8))
         }
         guard args.count >= 2, let size=Int(args[1]),
               (args[0]=="--test" && args.count==2) || (args[0]=="--run" && args.count>=3) else {

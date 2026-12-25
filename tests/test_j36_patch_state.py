@@ -196,7 +196,7 @@ class RealJ36PatchStackTests(unittest.TestCase):
         cls.base_files = {name: git(cls.kernel, "show", "HEAD:" + name).stdout for name in targets}
         cls.upstream_commit = git(cls.kernel, "rev-parse", "HEAD").stdout.strip()
         start = SCRIPT.index("apply_kernel_patch() {")
-        end = SCRIPT.index("\n}\napply_kernel_patch", start) + 2
+        end = SCRIPT.index("\n}\n", start) + 2
         cls.function = SCRIPT[start:end]
 
     def setUp(self):
@@ -232,6 +232,17 @@ class RealJ36PatchStackTests(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn("read-only chain check", second.stdout)
         self.assertEqual(snapshot(self.tree), before)
+
+    def test_charger_patch_keeps_upstream_irq_drain_before_j36_irq_release(self):
+        self.apply_complete()
+        core = (self.tree / "drivers/usb/musb/musb_core.c").read_text()
+        teardown = core[core.index("/* Stop the board PHY"):].split("musb_platform_exit(musb);", 1)[0]
+        self.assertLess(teardown.index("phy_set_mode("), teardown.index("musb_host_cleanup("))
+        release = teardown.index("free_irq(musb->nIrq, musb);")
+        self.assertLess(teardown.index("musb_disable_interrupts("), release)
+        self.assertLess(release, teardown.index("musb->nIrq = -1;"))
+        if "synchronize_irq(musb->nIrq);" in self.base_files["drivers/usb/musb/musb_core.c"].split("musb_exit_debugfs(musb);")[-1]:
+            self.assertLess(teardown.index("synchronize_irq(musb->nIrq);"), release)
 
     def test_predecessor_only_tree_completes_and_then_remains_unchanged(self):
         predecessor = REPO / "device/j36-ultra/linux/0007-watchdog-mt6592-preloader-handshake.patch"

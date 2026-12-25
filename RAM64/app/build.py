@@ -139,19 +139,12 @@ def apple(target, tmp, output):
 
 
 def android(tmp, output):
-    sdk=Path(os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or HOME/"Library/Android/sdk")
+    sdk=Path(os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or HOME/("Library/Android/sdk" if sys.platform=="darwin" else "Android/Sdk"))
     tools=sdk/"build-tools"/os.getenv("ANDROID_BUILD_TOOLS","36.1.0")
     jar=sdk/"platforms/android-36/android.jar"
-    assets=tmp/"assets"
-    classes=tmp/"classes"
-    assets.mkdir()
-    classes.mkdir()
-    shutil.copyfile(OUT/"RAM64.html",assets/"index.html")
     run(tools/"aapt2","compile","--dir",icons.android(tmp),"-o",tmp/"res.zip")
-    run(tools/"aapt2","link","-I",jar,"-A",assets,"--manifest",HERE/"AndroidManifest.xml",
+    run(tools/"aapt2","link","-I",jar,"--manifest",HERE/"AndroidManifest.xml",
         "-o",tmp/"base.apk",tmp/"res.zip")
-    run("javac","--release","8","-Xlint:-options","-classpath",jar,"-d",classes,*HERE.glob("*.java"))
-    run(tools/"d8","--min-api","26","--lib",jar,"--output",tmp,*classes.rglob("*.class"))
     ndk = os.getenv("ANDROID_NDK_HOME") or os.getenv("ANDROID_NDK_ROOT")
     roots = [Path(ndk)] if ndk else [HOME/"Android/ndk", *sorted((sdk/"ndk").glob("*"),reverse=True)]
     host = "darwin" if sys.platform=="darwin" else "linux"
@@ -159,7 +152,6 @@ def android(tmp, output):
     if not compilers:
         raise SystemExit("Set ANDROID_NDK_HOME to an Android NDK r28 or newer.")
     with ZipFile(tmp/"base.apk","a") as apk:
-        apk.write(tmp/"classes.dex","classes.dex")
         for abi,arch,prefix in (("arm64-v8a","arm64","aarch64"),("armeabi-v7a","arm","armv7a"),
                                 ("x86_64","amd64","x86_64"),("x86","386","i686")):
             compiler=prefix+"-linux-android"+("eabi" if arch=="arm" else "")+"26-clang"
@@ -175,7 +167,7 @@ def android(tmp, output):
         signing=["--ks",store,"--ks-key-alias",alias,"--ks-pass","env:RAM64_ANDROID_STORE_PASS"]
         if os.getenv("RAM64_ANDROID_KEY_PASS"):
             signing.extend(["--key-pass","env:RAM64_ANDROID_KEY_PASS"])
-        apk=tmp/"RAM64.apk"
+        apk=tmp/"Hyper64.apk"
     else:
         store=OUT/"debug.p12"
         if not store.exists():
@@ -183,7 +175,7 @@ def android(tmp, output):
                 "-keystore",store,"-storepass","android","-keypass","android","-validity","3650",
                 "-dname","CN=RAM64 Local Debug")
         signing=["--ks",store,"--ks-pass","pass:android"]
-        apk=tmp/"RAM64-debug.apk"
+        apk=tmp/"Hyper64-debug.apk"
     run(tools/"apksigner","sign",*signing,"--out",apk,tmp/"aligned.apk")
     run(tools/"apksigner","verify",apk)
     shutil.copyfile(apk,output/apk.name)
@@ -198,7 +190,9 @@ if __name__=="__main__":
     args=parser.parse_args()
     OUT.mkdir(exist_ok=True,parents=True)
     os.environ["TMPDIR"] = str(OUT)
-    if args.reuse_page:
+    if args.targets == ["android"]:
+        html = None
+    elif args.reuse_page:
         html=(OUT/"RAM64.html").read_text(encoding="utf8")
         if 'id="kernel"' not in html or "__KERNEL__" in html:
             parser.error("Missing the compiled web worker")

@@ -9,6 +9,10 @@ case "$kernel" in
     "$work/kernel-sources/"*) ;;
     *) echo "Expected a dedicated TV kernel worktree" >&2; exit 1 ;;
 esac
+# Multipass stages the shared installer and its source files beside this script.
+overlay="$src/../../common/hyperram"
+if [[ -f "$src/install.py" ]]; then overlay="$src"; fi
+python3 "$overlay/install.py" "$kernel"
 out="$work/out"
 mkdir -p "$out" "$kernel/arch/arm/mach-mt5387"
 for input in Kconfig Makefile platform.c bim.c; do
@@ -35,7 +39,7 @@ export KBUILD_BUILD_USER=diamond KBUILD_BUILD_HOST=arm926
 export KBUILD_BUILD_TIMESTAMP="$(git -C "$kernel" log -1 --format=%cD)"
 build_kernel() { make -s -C "$kernel" O="$out" -j"${JOBS:-3}" "$@"; }
 build_kernel KCONFIG_ALLCONFIG="$src/diamond.config" allnoconfig
-for flag in ARCH_MT5387 ARCH_VERSATILE CPU_ARM926T AEABI BLK_DEV_INITRD BINFMT_ELF SERIAL_AMBA_PL011_CONSOLE; do
+for flag in ARCH_MT5387 ARCH_VERSATILE CPU_ARM926T AEABI BLK_DEV_INITRD BINFMT_ELF SERIAL_AMBA_PL011_CONSOLE SWAP DIAMOND_RAM64 ZSMALLOC; do
     grep -qx "CONFIG_$flag=y" "$out/.config" || { echo "Missing $flag" >&2; exit 1; }
 done
 build_kernel arch/arm/mach-mt5387/

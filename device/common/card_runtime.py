@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Isolated ARMhf SD formatter and optional userspace ext4 reader for touch devices."""
+"""Isolated ARMhf SD formatter and optional userspace ext4 reader for Diamond."""
 import hashlib
 import io
 from pathlib import Path, PurePosixPath

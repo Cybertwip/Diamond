@@ -5,6 +5,10 @@ Hold the PHY awake for the first reset and give the host a disconnect
 interval across gadget rebinds. Keep the LUN bound across cable removal.
 Defer pending bulk OUT service to IRQ work and limit DMA to aligned high-speed IN.
 
+Anchor the two removal changes at debugfs and platform exit. Linux 6.12.123
+moved work cancellation between those anchors. Keep its synchronize_irq()
+before the J36 path frees the IRQ and invalidates nIrq.
+
 diff --git a/drivers/usb/musb/musb_core.h b/drivers/usb/musb/musb_core.h
 --- a/drivers/usb/musb/musb_core.h
 +++ b/drivers/usb/musb/musb_core.h
@@ -211,21 +215,15 @@ diff --git a/drivers/usb/musb/musb_core.c b/drivers/usb/musb/musb_core.c
  	pm_runtime_mark_last_busy(musb->controller);
  	pm_runtime_put_autosuspend(musb->controller);
  
-@@ -2633,6 +2711,10 @@
+@@ -2633,3 +2711,7 @@
  	 */
  	musb_exit_debugfs(musb);
- 
++
 +	/* Stop the board PHY from changing DEVCTL while the HCD exits. */
 +	if (musb->is_j36 && musb->port_mode == MUSB_HOST)
 +		phy_set_mode(musb->phy, PHY_MODE_INVALID);
-+
- 	cancel_delayed_work_sync(&musb->irq_work);
- 	cancel_delayed_work_sync(&musb->finish_resume_work);
- 	cancel_delayed_work_sync(&musb->deassert_reset_work);
-@@ -2645,11 +2727,36 @@
- 	musb_disable_interrupts(musb);
- 	musb_writeb(musb->mregs, MUSB_DEVCTL, 0);
- 	spin_unlock_irqrestore(&musb->lock, flags);
+
+@@ -2648,8 +2730,33 @@
 +
 +	if (musb->is_j36) {
 +		/* Release the IRQ while the PHY clock is active, then drain

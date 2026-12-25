@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-//! Public microSD ownership when the runtime lives on the stock ANDROID slot.
+//! Public microSD ownership for the embedded and internal apps dashboards.
 use super::*;
 use std::os::unix::fs::{symlink, FileTypeExt, MetadataExt};
 #[path = "sd_erase.rs"]
@@ -12,28 +12,45 @@ const CARD: &str = layout::SD_ROOT;
 // session. Its child survives a Standard/PC/Charge handoff.
 static FORMAT: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
 
-fn sd_volumes() -> io::Result<Vec<String>> {
+// Only the removable controller can own this library. A disk sequence
+// distinguishes a quick replacement even when Linux reuses the same name.
+#[derive(Debug, PartialEq, Eq)]
+struct Card {
+    disk: std::path::PathBuf,
+    sequence: u64,
+}
+
+fn current_card(block: &Path) -> io::Result<Option<Card>> {
+    for entry in fs::read_dir(block)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(number) = name.to_str().and_then(|n| n.strip_prefix("mmcblk")) else { continue };
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) { continue; }
+        let disk = entry.path().canonicalize()?;
+        if !removable_slot(&disk) { continue; }
+        let sequence = diamond_j36::library::disk_sequence(&disk)
+            .ok_or_else(|| io::Error::other("SD card identity unavailable"))?;
+        return Ok(Some(Card { disk, sequence }));
+    }
+    Ok(None)
+}
+
+fn sd_volumes(disk: &Path) -> io::Result<Vec<String>> {
     let mut volumes = Vec::new();
-    for entry in fs::read_dir("/sys/class/block")?.flatten() {
-        let path = entry.path();
-        if media_kind(&path) != Some("SD") {
-            continue;
-        }
-        if !path.join("partition").exists()
-            && fs::read_dir(&path)?
-                .flatten()
-                .any(|child| child.path().join("partition").is_file())
-        {
-            continue;
-        }
+    for entry in fs::read_dir(disk)? {
+        let entry = entry?;
+        if !entry.path().join("partition").is_file() { continue; }
         if let Some(name) = entry.file_name().to_str() {
             volumes.push(format!("/dev/{name}"));
         }
     }
+    if volumes.is_empty() {
+        volumes.push(format!("/dev/{}", disk.file_name().unwrap().to_string_lossy()));
+    }
     // Prefer the data partition over the small EFI partition on GPT cards.
     volumes.sort_by_cached_key(|source| {
         let node = Path::new(source).file_name().unwrap();
-        let sectors = fs::read_to_string(Path::new("/sys/class/block").join(node).join("size"))
+        let sectors = fs::read_to_string(disk.join(node).join("size"))
             .ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
         (std::cmp::Reverse(sectors), source.clone())
     });
@@ -163,7 +180,7 @@ fn prepare_public_image() -> io::Result<String> {
 
 fn removable_slot(disk: &Path) -> bool {
     !disk.join("partition").exists() && disk.ancestors().any(|p| {
-        p.ends_with("11240000.mmc")
+        p.ends_with("11240000.mmc") || p.ends_with("mmc@11240000")
             || fs::read_link(p.join("of_node")).is_ok_and(|n| n.ends_with("mmc@11240000"))
     }) && fs::read_to_string(disk.join("device/type")).is_ok_and(|s| s.trim() == "SD")
 }
@@ -182,6 +199,10 @@ fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
     }
     let card_sectors = fs::read_to_string(disk.join("size"))?.trim().parse::<u64>()
         .map_err(|_| io::Error::other("Invalid card size"))?;
+    if card_sectors == 0 || fs::read_to_string(disk.join("ro"))?.trim() != "0" {
+        clear_offer();
+        return Err(io::Error::other("SD card is empty or read-only"));
+    }
     let disk_name = disk.file_name().ok_or_else(|| io::Error::other("Missing SD card name"))?;
     let identity = format!("erase-card-v1 {} {} {card_sectors}", disk_name.to_string_lossy(), sequence.trim());
     let token = match fs::read_to_string(layout::SD_OFFER) {
@@ -275,10 +296,9 @@ fn initialize_card(disk: &Path, sequence: &str, sectors: u64) -> io::Result<()> 
     require_unformatted(&file)?;
     let (device, _handle) = attach_loop(&file, None)?;
     let formatter = || {
-        let mut cmd = Command::new("/usb/system/apps/lib/ld-linux-armhf.so.3");
-        cmd.args(["--library-path", "/usb/system/apps/lib/arm-linux-gnueabihf",
-                  "/usb/system/apps/usr/sbin/mke2fs"])
-            .env("MKE2FS_CONFIG", "/usb/system/apps/etc/mke2fs.conf");
+        let mut cmd = Command::new("/opt/diamond/sd/ld-linux-armhf.so.3");
+        cmd.args(["--library-path", "/opt/diamond/sd", "/opt/diamond/sd/mke2fs"])
+            .env("MKE2FS_CONFIG", "/opt/diamond/sd/mke2fs.conf");
         cmd
     };
     if !formatter().arg("-V").output()?.status.success() {
@@ -324,12 +344,14 @@ fn require_unformatted(file: &fs::File) -> io::Result<()> {
 }
 
 impl Library {
-    fn discover() -> io::Result<Option<Self>> {
-        if formatting()? { return Ok(None); }
+    fn discover(card: &Card) -> io::Result<Option<Self>> {
         fs::create_dir_all(CARD)?;
         let mut unsupported = None;
-        for source in sd_volumes()? {
+        for source in sd_volumes(&card.disk)? {
             let sequence = diskseq(&source)?;
+            if sequence.trim().parse().ok() != Some(card.sequence) {
+                return Err(io::Error::other("SD card changed during discovery"));
+            }
             match ext4_size(&source) {
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => {
@@ -425,8 +447,8 @@ fn release_mount(target: &std::ffi::CStr, removed: bool) -> io::Result<()> {
     }
 }
 
-fn release(removed: bool, keep_reader: bool) -> io::Result<()> {
-    if !keep_reader || !empty_pc_reader() { stop_gadget()?; }
+fn release(removed: bool, keep_reader: Option<bool>) -> io::Result<()> {
+    if keep_reader.is_some_and(|keep| !keep || !empty_pc_reader()) { stop_gadget()?; }
     release_mount(c"/opt/diamond/volumes/downloads", removed)?;
     release_mount(c"/share", removed)?;
     if let Err(error) = release_mount(c"/run/diamond-library-card", removed) {
@@ -447,42 +469,53 @@ fn release(removed: bool, keep_reader: bool) -> io::Result<()> {
     Ok(())
 }
 
-pub fn serve(session: StorageSession) {
+// None is the embedded dashboard. Its separate USB worker owns diagnostics
+// and never exports the card while it is mounted locally.
+pub fn serve(session: Option<StorageSession>) {
     clear_offer();
     let _ = fs::remove_file(layout::SD_INITIALIZE);
-    let pc = session.is_pc();
+    let pc = session.is_some_and(StorageSession::is_pc);
+    let mut inserted = None;
     let mut bridge = None;
     let mut library: Option<Library> = None;
     let mut active = false;
     let mut last_error = String::new();
     // Retire the old session before accepting a new owner.
-    while check_storage_transition().is_ok() && release(false, pc || session == StorageSession::Standard).is_err() {
+    while check_storage_transition().is_ok() && release(false, session.map(|s| pc || s == StorageSession::Standard)).is_err() {
         thread::sleep(Duration::from_millis(150));
     }
     let _ = fs::write("/storage-prepared", "1");
     while check_storage_transition().is_ok() {
         let step = (|| -> io::Result<()> {
+            let current = current_card(Path::new("/sys/class/block"))?;
+            let changed = current != inserted;
+            if changed {
+                clear_offer();
+                let _ = fs::remove_file(layout::SD_INITIALIZE);
+                let notice = if current.is_some() { "SD CARD INSERTED" } else { "SD CARD REMOVED" };
+                let _ = fs::write("/storage-notice", notice);
+            }
             if library.as_ref().is_some_and(|l| {
-                diskseq(&l.source).is_ok_and(|seq| seq != l.diskseq)
+                changed || diskseq(&l.source).is_ok_and(|seq| seq != l.diskseq)
                     || !Path::new(&l.source).exists()
             }) {
                 drop(bridge.take());
-                release(true, pc)?;
+                release(true, session.map(|_| pc))?;
                 library = None;
                 active = false;
             }
-            if session == StorageSession::Charge {
+            inserted = current;
+            if library.is_none() && !formatting()? {
+                if let Some(card) = &inserted {
+                    library = Library::discover(card)?;
+                }
+            }
+            if session == Some(StorageSession::Charge) {
                 validate_peripheral().or_else(|_| switch_usb(UsbRole::Peripheral))?;
             }
             if pc {
                 arm_pc_reader()?;
                 DebugBridge::selected(&mut bridge, library.is_none());
-            }
-            if library.is_none() {
-                library = Library::discover()?;
-                if pc && library.is_some() {
-                    DebugBridge::selected(&mut bridge, false);
-                }
             }
             let Some(card) = &library else {
                 // The internal runtime is ready even when both removable ports are empty.
@@ -523,14 +556,50 @@ pub fn serve(session: StorageSession) {
     }
     clear_offer();
     drop(bridge);
-    if shutting_down() {
+    if shutting_down() || session.is_none() {
         while formatting().unwrap_or(false) { thread::sleep(Duration::from_millis(100)); }
     }
     // The next session must acquire an unmounted card. If busy, it retries.
     let keep_reader = !shutting_down() && fs::read_to_string("/storage-mode").is_ok_and(|mode| mode.trim() == "pc");
     if let Err(error) = release(library.is_some_and(|l| {
         diskseq(&l.source).is_ok_and(|seq| seq != l.diskseq) || !Path::new(&l.source).exists()
-    }), keep_reader) {
+    }), session.map(|_| keep_reader)) {
         eprintln!("Diamond: releasing public SD: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_removable_slot_can_trigger_card_events() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("j36-card-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let class = root.join("block");
+        fs::create_dir(&class)?;
+        for (slot, name) in [("11230000.mmc", "mmcblk1"), ("11240000.mmc", "mmcblk0")] {
+            let path = root.join(slot).join(name);
+            fs::create_dir_all(path.join("device"))?;
+            fs::write(path.join("device/type"), "SD\n")?;
+            fs::write(path.join("diskseq"), "31\n")?;
+            symlink(&path, class.join(name))?;
+            if name == "mmcblk1" { assert!(current_card(&class)?.is_none()); }
+        }
+        let first = current_card(&class)?.unwrap();
+        assert_eq!(sd_volumes(&first.disk)?, ["/dev/mmcblk0"]);
+        for (name, sectors) in [("mmcblk0p1", "100"), ("mmcblk0p2", "500")] {
+            let part = first.disk.join(name);
+            fs::create_dir(&part)?;
+            fs::write(part.join("partition"), "1")?;
+            fs::write(part.join("size"), sectors)?;
+            symlink(part, class.join(name))?;
+        }
+        assert_eq!(sd_volumes(&first.disk)?, ["/dev/mmcblk0p2", "/dev/mmcblk0p1"]);
+        fs::write(first.disk.join("diskseq"), "32")?;
+        assert_ne!(current_card(&class)?, Some(first));
+        fs::remove_file(class.join("mmcblk0"))?;
+        assert!(current_card(&class)?.is_none());
+        fs::remove_dir_all(root)
     }
 }

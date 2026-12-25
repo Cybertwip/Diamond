@@ -9,8 +9,8 @@ import time
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
-app = here.parents[3] / "build/package/hyperram/HyperRAM.app"
-launcher = app / "Contents/MacOS/HyperRAM"
+app = here.parents[3] / "build/package/hyperram/Hyper64.app"
+launcher = app / "Contents/MacOS/Hyper64"
 
 
 def run(*args, code=0, contains=""):
@@ -40,6 +40,10 @@ for size in (0,15,1048577):
 run("--run",32,"/usr/bin/true",code=1,contains="protects system")
 run("--test","abc",code=64)
 with tempfile.TemporaryDirectory(prefix="Hyper RAM ") as d:
+    blocks = Path(d)/"Hyper64 blocks"
+    sp.run(["xcrun","clang","-O2","-Wall","-Werror",app/"Contents/Resources/Client.c","-o",blocks],check=True)
+    sp.run(["codesign","--force","--sign","-",blocks],check=True)
+    run("--run",16,blocks,"two words",contains="Native client passed")
     client = Path(d)/"Test Client"
     build(client)
     sp.run(["codesign","--force","--sign","-",client],check=True)

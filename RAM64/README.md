@@ -4,7 +4,7 @@ Use `make arduino` for the [RAM64 C/C++ library for Arduino AVR](arduino/RAM64/R
 
 Use `make mega` for the [Arduino Mega simulator and serial panel](mega/README.md). The [handover](HANDOVER.md) covers build targets, package locations and verification.
 
-From the Diamond root, use `make dram` for [J36 RAM64 and DRAM images](dram/README.md) or `make hyper` for [HyperRAM](HyperLauncher/README.md), the local memory launcher. These builds are separate from the LAN worker apps.
+From the Diamond root, use `make dram` for [J36 RAM64 and DRAM images](dram/README.md) or `make hyper` for [Hyper64](HyperLauncher/README.md), the local memory launcher. Android shares one APK with the LAN worker.
 
 RAM64 turns a set of ARM boards into a pool of memory and FP32 math workers.
 Each board runs a freestanding ARMv7 program. The Android boot image carries
@@ -58,8 +58,8 @@ workflow**. The run keeps the following downloads for seven days.
 | `make arduino` | `RAM64-arduino` | Installable `RAM64.zip` library |
 | `make mega` | `RAM64-mega-{linux,windows,macos}` | Linux tarball, Windows ZIP, or macOS app ZIP |
 | `make dram` | `RAM64-dram` | J36 `ram64.img`, `dram.img` and both SHA-256 files |
-| `make hyper` | `RAM64-hyper-{linux,windows,macos,android}` | Desktop launcher ZIP or Android debug APK |
-| `make platform` | `RAM64-<platform>` | LAN worker and activity graph, including the web and iOS simulator builds |
+| `make hyper` | `Hyper64-{linux,windows,macos,android}` | Desktop launcher ZIP or Android debug APK |
+| `make platform` | `RAM64-<platform>` | LAN worker and activity graph. Android ships once as Hyper64-android. |
 
 The DRAM images boot standalone workers. For Linux on Diamond use the
 [kernel RAM64 instructions](../device/common/hyperram/README.md).
@@ -71,7 +71,7 @@ The DRAM images boot standalone workers. For Linux on Diamond use the
 | Windows | Open `windows/<arch>/RAM64.exe`. |
 | Linux | Run `linux/<arch>/RAM64`. The adjacent `install-linux.sh` adds a per-user menu entry and icon. |
 | macOS | Open the ad hoc signed universal `macos/RAM64.app` on macOS 13 or newer. |
-| Android | Install `android/RAM64-debug.apk` on Android 8 or newer with an up-to-date WebView. Keep the debug key in staging for updates. |
+| Android | Install `android/Hyper64-debug.apk` on Android 8 or newer with the native Hyper64 launcher. Keep the debug key in staging for updates. |
 | iOS | Sign and provision `ios/RAM64.app` for an iOS 16+ device. For an explicit simulator build, use `xcrun simctl install booted ios-simulator/RAM64.app`. |
 | Web | Open `web/RAM64.html` to preview the graph. LAN discovery requires the native launcher. |
 
@@ -79,9 +79,9 @@ For Android distribution, set `RAM64_ANDROID_KEYSTORE`, `RAM64_ANDROID_KEY_ALIAS
 and `RAM64_ANDROID_STORE_PASS` in a private build environment. If the key
 password differs, also set `RAM64_ANDROID_KEY_PASS`. Run
 `python3 RAM64/app/build.py android` from the repository root. This produces
-`build/package/ram64/apps/android/RAM64.apk` using the release key. Keep
+`build/package/ram64/apps/android/Hyper64.apk` using the release key. Keep
 the key for future updates. Without a configured keystore the build produces
-`RAM64-debug.apk` for local testing.
+`Hyper64-debug.apk` for local testing.
 
 For Windows and Linux, choose `amd64` or `arm64` for `<arch>`. If a GitHub
 Actions download loses executable permissions, restore them with `chmod +x`
@@ -113,11 +113,9 @@ The graph refreshes from those counters when it becomes visible.
   The Windows notification area and macOS menu bar offer **Show RAM64** and
   **Quit RAM64**. Linux and Windows also have **Quit RAM64** below the sliders.
   The local dashboard on Windows and Linux uses loopback port 47665.
-* On Android, allow notifications to see the active connection and
-  **Stop sharing**. A [connected device foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device)
-  keeps working when the graph is hidden. It holds a partial wake lock
-  only during a live connection. Android power restrictions and Wi-Fi
-  availability can still interrupt sharing.
+* On Android, select **Start LAN sharing** and keep Hyper64 visible. The
+  native worker stops when the activity is hidden. Return to Hyper64 and
+  restart sharing to reconnect.
 * On iOS 26 or newer, connect to Conquest and tap **Start background session**
   before leaving the app or locking the screen. Each [continued processing task](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados/)
   ends at 10,000 tiles, 15 minutes or one minute idle, whichever comes first.

@@ -55,6 +55,7 @@ jobs:
           sparse-checkout: |
             /Makefile
             /RAM64/app/
+            /RAM64/HyperLauncher/native/
             /RAM64/layout.py
             /RAM64/firmware/worker.c
             /RAM64/firmware/worker.h
@@ -108,6 +109,7 @@ jobs:
           sparse-checkout: |
             /Makefile
             /RAM64/app/
+            /RAM64/HyperLauncher/native/
             /RAM64/layout.py
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
@@ -147,7 +149,7 @@ jobs:
       # Upload only finished packages. Never include build caches or the Android debug key.
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: RAM64-${{ matrix.platform }}
+          name: ${{ matrix.platform == 'android' && 'Hyper64-android' || format('RAM64-{0}', matrix.platform) }}
           path: build/package/ram64/apps/${{ matrix.platform }}/
           if-no-files-found: error
           compression-level: 0
@@ -256,15 +258,14 @@ jobs:
           retention-days: 7
 
   hyper:
-    name: HyperRAM for ${{ matrix.platform }}
+    name: Hyper64 for ${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {platform: linux, runner: ubuntu-24.04, package: HyperRAM-Linux.zip}
-          - {platform: windows, runner: ubuntu-24.04, package: HyperRAM-Windows.zip}
-          - {platform: macos, runner: macos-15, package: HyperRAM-macOS.zip}
-          - {platform: android, runner: ubuntu-24.04, package: HyperRAM-debug.apk}
+          - {platform: linux, runner: ubuntu-24.04, package: Hyper64-Linux.zip}
+          - {platform: windows, runner: ubuntu-24.04, package: Hyper64-Windows.zip}
+          - {platform: macos, runner: macos-15, package: Hyper64-macOS.zip}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     env:
@@ -274,24 +275,23 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: RAM64/HyperLauncher
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        if: matrix.platform != 'macos'
+        with:
+          go-version: '1.24.x'
+          cache: false
       - name: Install the Windows launcher compiler
         if: matrix.platform == 'windows'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
-      - name: Install Android SDK components
-        if: matrix.platform == 'android'
-        run: |
-          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.1.0"
       - name: Build and check the launcher
         run: |
           make hyper PLATFORM="$PLATFORM"
           python3 -B RAM64/HyperLauncher/build.py --check "$PLATFORM"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: RAM64-hyper-${{ matrix.platform }}
+          name: Hyper64-${{ matrix.platform }}
           path: build/package/hyperram/${{ matrix.package }}
           if-no-files-found: error
           compression-level: 0
