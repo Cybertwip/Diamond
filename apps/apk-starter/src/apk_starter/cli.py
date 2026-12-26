@@ -207,8 +207,8 @@ def prepare_installed(paths: Paths, env: Mapping[str, str], info: ApkInfo, repor
     works: ART compiles at the start and ATL unpacks, as before; the reason is reported."""
     try:
         if offload.enabled(env):
-            # The SD runtime uses ART's JIT. Keep installation independent
-            # of the boot image and any other app's compiler lock.
+            # The SD runtime can execute DEX directly. Keep installation
+            # independent of the boot image and any other app's compiler lock.
             _unpack_natives(paths, info.package, paths.apk(info.package))
             return
         dexopt.ensure_runtime(paths, env, report)

@@ -77,6 +77,17 @@ def test_command_and_env(tmp_path):
     assert env["ATL_APP_DETAILS_COMMAND"] == f"{program} --details"
 
 
+def test_diamond_software_display_avoids_gtk_shader_startup(tmp_path):
+    p = Paths(tmp_path / "d", tmp_path / "c", Path("/app"))
+    base = {"DIAMOND_APK_ENVIRONMENT": "1", "LIBGL_ALWAYS_SOFTWARE": "1"}
+    env = build_env(p, "org.example.demo", base)
+    assert env["GSK_RENDERER"] == "cairo" and "GDK_DISABLE" not in env
+    assert "GSK_RENDERER" not in base
+    assert build_env(p, "org.a", dict(base, GSK_RENDERER="gl"))["GSK_RENDERER"] == "gl"
+    assert "GSK_RENDERER" not in build_env(p, "org.a", {"DIAMOND_APK_ENVIRONMENT": "1"})
+    assert "GSK_RENDERER" not in build_env(p, "org.a", {"LIBGL_ALWAYS_SOFTWARE": "1"})
+
+
 def test_titlebar_of_the_app_reaches_atl(tmp_path):
     p = Paths(tmp_path / "d", tmp_path / "c", Path("/app"))
     save_settings(p.settings(), Settings().with_app("org.a", titlebar="system").with_app("org.b", titlebar="system-navigation"))

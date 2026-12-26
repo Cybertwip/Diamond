@@ -37,7 +37,8 @@ storage are ready and no app is starting or running, J36 Ultra calls
 launcher files. This leaves programs on the SD card untouched.
 
 Virtua, Android and Windows use GTK's Cairo renderer for their menus.
-Apps keep their own graphics settings. Android checks Aurora Store in the
+Apps keep their own graphics settings. On software-only displays, Android
+defaults to Cairo for GTK compositing. Android checks Aurora Store in the
 background. Android uses existing compiled code when compatible and starts
 without waiting for a new boot image. Uncached methods use the interpreter
 on ARM32 and the JIT on ARM64. On J36 Ultra, Windows can check

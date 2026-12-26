@@ -20,6 +20,18 @@ import java.math.BigInteger;
 import java.util.Random;
 
 public class BigIntegerTest extends junit.framework.TestCase {
+    public void test_modPow_largeUnsignedMagnitudes() {
+        // Both the modulus and exponent need a leading sign byte in Java.
+        BigInteger modulus = BigInteger.ONE.shiftLeft(512).subtract(BigInteger.ONE);
+        BigInteger exponent = BigInteger.ONE.shiftLeft(31).add(BigInteger.ONE);
+        BigInteger two = BigInteger.valueOf(2);
+        // 2^512 is 1 modulo this modulus, so 2^exponent reduces to 2.
+        assertEquals(two, two.modPow(exponent, modulus));
+        assertEquals(modulus.subtract(two), two.negate().modPow(exponent, modulus));
+        assertEquals(BigInteger.ONE.shiftLeft(511), two.modPow(exponent.negate(), modulus));
+        assertEquals(BigInteger.ZERO, modulus.modPow(exponent, modulus));
+    }
+
     // http://code.google.com/p/android/issues/detail?id=18452
     public void test_hashCode() {
         BigInteger firstBig  = new BigInteger("30003543667898318853");

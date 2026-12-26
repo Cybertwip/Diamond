@@ -103,6 +103,10 @@ def build_command(paths: Paths, apk_path: Path, *, size: tuple[int, int], sdk: i
 
 def build_env(paths: Paths, pkg: str, base: Mapping[str, str]) -> dict[str, str]:
     env = dict(base)
+    # The J36 software display otherwise compiles Mesa shaders just to
+    # composite GTK. Leave explicit renderer choices and app GL contexts alone.
+    if base.get("DIAMOND_APK_ENVIRONMENT") == "1" and base.get("LIBGL_ALWAYS_SOFTWARE") == "1":
+        env.setdefault("GSK_RENDERER", "cairo")
     data = paths.data(pkg)
     data.mkdir(parents=True, exist_ok=True)
     env["ANDROID_APP_DATA_DIR"] = str(data)
