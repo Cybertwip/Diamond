@@ -139,22 +139,6 @@ func TestJ36USBHandover(t *testing.T) {
 	}
 }
 
-func TestJ36USBShortCommands(t *testing.T) {
-	for _, action := range []string{"apps", "diamond"} {
-		for _, flags := range [][]string{nil, {"--verify", "--reboot", "--dry-run"}, {"--image", "test.img", "--no-pre-read"}} {
-			args := append([]string{action}, flags...)
-			got, err := parseBoardOptions(args)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want, err := parseBoardOptions(append([]string{"j36-ultra"}, args...))
-			if err != nil || got != want || got.yes || got.board != "j36-ultra" || got.action != action {
-				t.Fatalf("%q got %+v, want %+v: %v", args, got, want, err)
-			}
-		}
-	}
-}
-
 // Pass the host's actual wire bytes to the loader's C frame reader. Only
 // USB input and the eMMC sink are replaced with stdin and stdout.
 func TestJ36USBWireData(t *testing.T) {

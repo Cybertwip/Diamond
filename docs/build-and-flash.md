@@ -119,8 +119,8 @@ dashboard starts before installing apps.
 ./flash j36-ultra apps --verify --reboot
 ```
 
-`./flash apps` and `./flash diamond` are shortcuts for the J36 Ultra commands
-and accept the same options. Both start over the boot ROM connection. The
+Always specify the board when flashing an image. Both `./flash j36-ultra apps`
+and `./flash j36-ultra diamond` start over the boot ROM connection. The
 current loader then reconnects on the same USB port before any writes.
 Leave the cable in place. Look for `J36 USB high-speed (480 Mbit/s, 512-byte
 bulk packets)`. The MiB/s line reports image bytes acknowledged by the

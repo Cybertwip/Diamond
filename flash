@@ -41,7 +41,7 @@ required="$diamond_flash_binary"
 case "${1:-} ${2:-}" in
     ' '|gui\ *|--gui\ *|*\ gui|*\ --gui) required="$support/common/flash_gui.py" ;;
     vizio-m260va*|list\ vizio-m260va*) required="$support/vizio-m260va-mx/flash.py" ;;
-    apps\ *|j36-ultra\ apps|j36-ultra\ ram64|j36-ultra\ dram) required="$support/j36-ultra/MVIIFlash.bin.sha256" ;;
+    j36-ultra\ apps|j36-ultra\ ram64|j36-ultra\ dram) required="$support/j36-ultra/MVIIFlash.bin.sha256" ;;
 esac
 flash_needs_build() {
     [ -x "$diamond_flash_binary" ] && [ -s "$required" ] || return 0

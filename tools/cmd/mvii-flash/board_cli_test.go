@@ -196,6 +196,21 @@ func TestBoardVerifyOption(t *testing.T) {
 	}
 }
 
+func TestBoardImageCommandsRequireBoard(t *testing.T) {
+	for _, action := range []string{"apps", "diamond"} {
+		for _, flags := range [][]string{nil, {"--verify"}, {"--yes", "--reboot"}, {"--image", "test.img", "--dry-run"}} {
+			args := append([]string{action}, flags...)
+			if _, err := parseBoardOptions(args); err == nil {
+				t.Fatalf("accepted image command without a board: %q", args)
+			}
+			o, err := parseBoardOptions(append([]string{"j36-ultra"}, args...))
+			if err != nil || o.board != "j36-ultra" || o.action != action {
+				t.Fatalf("explicit J36 command %q: %+v, %v", args, o, err)
+			}
+		}
+	}
+}
+
 func TestBoardCLIOnlyKnownMinimalCommands(t *testing.T) {
 	for _, args := range [][]string{{}, {"--help"}, {"j36-ultra", "diamond"}, {"j36-ultra", "apps", "--dry-run"}, {"alcatel-pixi7", "apps", "--yes"}, {"j36-ultra", "apps", "--yes"}, {"j36-ultra", "diamond", "--reboot"}, {"alcatel-pixi7", "diamond", "--yes", "--reboot"}, {"alcatel-9006w", "diamond"}, {"list"}, {"list", "alcatel-pixi7"}} {
 		if _, err := parseBoardOptions(args); err != nil {
