@@ -28,7 +28,11 @@ func j36LinkOf(port mtkPort) j36USBLink {
 }
 
 func j36TTYLink(device string) j36USBLink {
-	dir, err := filepath.EvalSymlinks(filepath.Join("/sys/class/tty", filepath.Base(device), "device"))
+	return j36TTYLinkAt("/sys/class/tty", device)
+}
+
+func j36TTYLinkAt(sysRoot, device string) j36USBLink {
+	dir, err := filepath.EvalSymlinks(filepath.Join(sysRoot, filepath.Base(device), "device"))
 	if err != nil {
 		return j36USBLink{}
 	}
@@ -87,6 +91,10 @@ func reopenJ36USB(ctx context.Context, path string) (mtkPort, string, error) {
 		}
 		// Use the operation context for IO after this function returns.
 		port, err := openBoardMTKPort(ctx, device)
+		if errors.Is(err, errBoardConnectAgain) {
+			// Linux may publish the sysfs entry before the tty is ready.
+			continue
+		}
 		if err != nil {
 			return nil, "", err
 		}
@@ -96,6 +104,11 @@ func reopenJ36USB(ctx context.Context, path string) (mtkPort, string, error) {
 
 func (c *mtkSerialClient) prepareJ36USB(ctx context.Context, hello mtkFeedHello, reopen j36USBReopen) (mtkFeedHello, error) {
 	link := j36LinkOf(c.port)
+	active := hello.Flags&mtkFeedUSBActive != 0
+	if active != link.loader || (active && hello.Flags&mtkFeedCapUSBSwitch == 0) ||
+		(!active && hello.Flags&mtkFeedUSBHighSpeed != 0) {
+		return hello, errors.New("J36 USB descriptor and loader capabilities disagree")
+	}
 	if hello.Flags&mtkFeedCapUSBSwitch == 0 {
 		fmt.Println("Using the ROM USB link. For high speed, use a current loader and enter download mode from power off.")
 		return hello, nil
@@ -103,7 +116,7 @@ func (c *mtkSerialClient) prepareJ36USB(ctx context.Context, hello mtkFeedHello,
 	if hello.Name != "MVIIFlash MT6592 USER PIO" || hello.BlockSize != 512 || hello.MaxChunk != mtkFeedDefaultChunkSize {
 		return hello, errors.New("unexpected J36 USB loader identity")
 	}
-	if hello.Flags&mtkFeedUSBActive == 0 {
+	if !active {
 		if link.path == "" || envFlag("MVII_MTK_FEED_ROM_USB") {
 			fmt.Println("Using the ROM USB link (high-speed handover disabled or USB port path unavailable).")
 			return hello, nil

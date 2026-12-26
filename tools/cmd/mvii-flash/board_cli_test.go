@@ -571,7 +571,7 @@ func TestBoardLinuxDiscoveryFiltersOtherVendorsAndConsole(t *testing.T) {
 		if err := os.MkdirAll(device, 0700); err != nil {
 			t.Fatal(err)
 		}
-		for file, value := range map[string]string{"idVendor": pair[0], "idProduct": pair[1]} {
+		for file, value := range map[string]string{"idVendor": pair[0], "idProduct": pair[1], "bcdDevice": "0201\n", "speed": "480\n"} {
 			if err := os.WriteFile(filepath.Join(filepath.Dir(device), file), []byte(value), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -581,6 +581,15 @@ func TestBoardLinuxDiscoveryFiltersOtherVendorsAndConsole(t *testing.T) {
 		}
 		if err := os.Symlink(device, filepath.Join(sysRoot, name, "device")); err != nil {
 			t.Fatal(err)
+		}
+		link := j36TTYLinkAt(sysRoot, filepath.Join("/dev", name))
+		if name == "ttyACM0" {
+			physical, err := filepath.EvalSymlinks(filepath.Dir(device))
+			if err != nil || link.path != physical || link.mbps != 480 || !link.loader {
+				t.Fatalf("unexpected loader link %+v, expected %q: %v", link, physical, err)
+			}
+		} else if link != (j36USBLink{}) {
+			t.Fatalf("matched an unrelated USB device %s: %+v", name, link)
 		}
 	}
 	devices, err := listLinuxBoardMTKDevices(sysRoot, "/dev")

@@ -294,3 +294,22 @@ func TestJ36USBLegacyFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestJ36USBRejectInconsistentCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		loader bool
+		flags  uint32
+	}{
+		{true, 0},
+		{true, mtkFeedUSBActive},
+		{false, mtkFeedUSBHighSpeed | mtkFeedCapUSBSwitch},
+		{false, mtkFeedUSBActive | mtkFeedCapUSBSwitch},
+	} {
+		p := &j36TestPort{link: j36USBLink{path: "20-1.1", loader: tc.loader}}
+		c := &mtkSerialClient{port: p, feedNoReset: true}
+		h := mtkFeedHello{MaxChunk: 65536, BlockSize: 512, Name: "MVIIFlash MT6592 USER PIO", Flags: tc.flags}
+		if _, err := c.prepareJ36USB(context.Background(), h, nil); err == nil || len(p.writes) != 0 {
+			t.Fatalf("accepted inconsistent USB device %+v", tc)
+		}
+	}
+}
