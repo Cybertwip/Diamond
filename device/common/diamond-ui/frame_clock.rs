@@ -34,6 +34,16 @@ impl FrameClock {
     pub fn due_if_visible(&self,now:Instant,animated:bool,can_present:bool)->bool {
         can_present&&self.due(now,animated)
     }
+    // Two 8 ms service polls leave less than a millisecond before a 60 Hz
+    // software frame. A third full poll would push that frame out to 24 ms.
+    // Hardware-paced displays already wake on completion of the pending flip.
+    pub fn poll_wait(&self,now:Instant,budget:Duration,animated:bool,can_present:bool)->Duration {
+        if can_present && !self.interval.is_zero() && (self.dirty || animated) {
+            budget.min(self.next.saturating_duration_since(now))
+        } else {
+            budget
+        }
+    }
     pub fn submitted(&mut self,started:Instant){self.dirty=false;self.next=started+self.interval;self.submitted=self.submitted.saturating_add(1);}
     pub fn completed(&mut self){self.completed=self.completed.saturating_add(1);}
     pub fn presented(&mut self,started:Instant){self.submitted(started);self.completed();}
@@ -135,6 +145,39 @@ mod tests {
         clock.presented(now+FRAME_INTERVAL);
         assert!(!clock.due(now+FRAME_INTERVAL+FRAME_INTERVAL-Duration::from_nanos(1),true));
         assert!(clock.due(now+FRAME_INTERVAL+FRAME_INTERVAL,true));
+    }
+    #[test]
+    fn animated_software_frames_wake_at_the_deadline_between_service_polls(){
+        let start=Instant::now();
+        let mut clock=FrameClock::new(start);
+        let mut now=start;
+        for frame in 1..=60 {
+            clock.presented(now);
+            for expected in [POLL_INTERVAL,POLL_INTERVAL,Duration::from_nanos(666_667)] {
+                assert!(!clock.due(now,true));
+                let wait=clock.poll_wait(now,POLL_INTERVAL,true,true);
+                assert_eq!(wait,expected);
+                now+=wait;
+            }
+            assert_eq!(now,start+FRAME_INTERVAL*frame);
+            assert!(clock.due(now,true));
+        }
+    }
+    #[test]
+    fn redraw_shortens_only_a_visible_software_wait(){
+        let start=Instant::now();
+        let mut clock=FrameClock::new(start);
+        clock.presented(start);
+        let budget=Duration::from_millis(3);
+        let remaining=Duration::from_micros(400);
+        let now=start+FRAME_INTERVAL-remaining;
+        assert_eq!(clock.poll_wait(now,budget,false,true),budget);
+        clock.invalidate();
+        assert_eq!(clock.poll_wait(now,budget,false,true),remaining);
+        assert_eq!(clock.poll_wait(now,budget,true,false),budget);
+        assert_eq!(clock.poll_wait(now+budget,budget,false,true),Duration::ZERO);
+        clock.hardware_pacing(true);
+        assert_eq!(clock.poll_wait(now+budget,budget,true,true),budget);
     }
     #[test]
     fn blocked_scanout_does_not_paint_and_keeps_invalidation_until_released(){

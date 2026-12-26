@@ -1110,13 +1110,15 @@ struct PoweredCable {
     candidate: Option<(bool,std::time::Instant)>,
     next: std::time::Instant,
     rebind: Option<GadgetRebind>,
+    deferred_choice: Option<String>,
 }
 impl PoweredCable {
     // Switching between a reader and a different USB function can briefly
     // remove the only reliable attach signal on some boards.
     fn changing_descriptors(&mut self) {
         if self.attached {
-            self.link_seen = false;
+            // The original discovery link still counts if the only unplug
+            // interrupt arrives while the new descriptors are settling.
             self.peer_missing_since = None;
             self.supply_went_low = false;
             self.candidate = None;
@@ -1131,7 +1133,7 @@ impl PoweredCable {
         let input = CableInput::read(attached);
         Self { disconnects:None, power_only:input.power_only(false), charge_fallback:false, port_power_seen:false, link_seen:false,
             stale_link:false, peer_missing_since:None, supply_went_low:false, host_frames:None, last_traffic:None, attached,
-            candidate:None, next:std::time::Instant::now(), rebind:None }
+            candidate:None, next:std::time::Instant::now(), rebind:None, deferred_choice:None }
     }
     fn observe(&mut self, now:std::time::Instant, sample:Option<bool>) -> Option<bool> {
         let Some(sample)=sample else { self.candidate=None; return None; };
@@ -1214,6 +1216,7 @@ impl PoweredCable {
             self.observe(now, sample)?
         };
         if !edge {
+            self.deferred_choice = None;
             self.stale_link = link == Some(true);
             self.last_traffic = None;
             self.link_seen = false;
@@ -1328,6 +1331,44 @@ mod cable_reconnect_tests {
         assert_eq!(cable.transition(start, input), None);
         assert_eq!(cable.transition(start + Duration::from_millis(300), input), Some(true));
         cable
+    }
+
+    #[test]
+    fn pc_choice_waits_for_the_same_host_through_a_reset() {
+        let session = StorageSession::Standard;
+        let mut pending = None;
+        let mut input = pc();
+        input.link = Some(false);
+        assert_eq!(session.decode_request("mac pc", "mac", input, &mut pending), None);
+        input.link = None;
+        let retry = pending.take().unwrap();
+        assert_eq!(session.decode_request(&retry, "mac", input, &mut pending), None);
+        // Changing the debug preference doesn't cancel an accepted menu choice.
+        assert_eq!(session.decode_request("debug-on", "mac", input, &mut pending), Some(("debug-on",false)));
+        let retry = pending.take().unwrap();
+        assert_eq!(session.decode_request(&retry, "mac", pc(), &mut pending), Some(("pc",true)));
+        assert!(pending.is_none());
+        assert_eq!(session.decode_request(&retry, "other", pc(), &mut pending), None);
+        assert_eq!(session.decode_request(&retry, "", pc(), &mut pending), None);
+        assert_eq!(session.decode_request(&retry, "mac", CableInput { sourcing:Some(true), ..pc() }, &mut pending), None);
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn unplug_during_rebind_retires_the_old_choice_without_another_irq() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut cable = attached(start, pc());
+        cable.changing_descriptors();
+        cable.deferred_choice = Some("old pc".into());
+        let input = CableInput { link:Some(false), disconnects:Some(1), ..pc() };
+        for ms in [500, 1500, 4000, 6000] {
+            assert_eq!(cable.transition(at(ms), input), None);
+        }
+        assert_eq!(cable.transition(at(6300), input), Some(false));
+        assert!(cable.deferred_choice.is_none());
+        assert_eq!(cable.transition(at(7000), pc()), None);
+        assert_eq!(cable.transition(at(7300), pc()), Some(true));
     }
 
     #[test]
@@ -1960,21 +2001,40 @@ impl StorageSession {
         }
     }
 
-    fn request(self, debug: &mut bool) -> Option<Self> {
-        fs::rename(layout::MODE_REQUEST, "/storage-mode-processing").ok()?;
-        let value = fs::read_to_string("/storage-mode-processing").unwrap_or_default();
-        let _ = fs::remove_file("/storage-mode-processing");
-        let attachment=fs::read_to_string(layout::USB_ATTACHMENT).unwrap_or_default();
-        // An open menu may still have the old token during detach debounce.
-        // Only the discovery reader needs to be configured at selection time.
-        let host_available = !attachment.is_empty() && (self != Self::Standard || {
-            let input = CableInput::read(false);
-            input.receiving() && input.link == Some(true)
-        });
-        let command=if let Some((token,mode))=value.trim().split_once(' ') {
-            if token!=attachment.trim() {return None;}
-            mode
-        } else { value.trim() };
+    // The menu is offered only after initial configuration. Keep a choice
+    // across a bus reset, scoped to that exact attachment. A suspended host
+    // already owns an established link and can accept the choice immediately.
+    fn decode_request<'a>(self, value: &'a str, attachment: &str, input: CableInput,
+                          deferred: &mut Option<String>) -> Option<(&'a str, bool)> {
+        let available = !attachment.is_empty() && (self != Self::Standard ||
+            (input.receiving() && input.link == Some(true)));
+        let Some((token, command)) = value.trim().split_once(' ') else {
+            if !matches!(value.trim(), "debug-on" | "debug-off") { *deferred = None; }
+            return Some((value.trim(), available));
+        };
+        if token != attachment.trim() { return None; }
+        *deferred = None;
+        if input.host_id == Some(true) || input.sourcing == Some(true) { return None; }
+        if !available {
+            *deferred = Some(value.to_owned());
+            return None;
+        }
+        Some((command, true))
+    }
+
+    fn request(self, debug: &mut bool, cable: &mut PoweredCable) -> Option<Self> {
+        let value = if fs::rename(layout::MODE_REQUEST, "/storage-mode-processing").is_ok() {
+            let value = fs::read_to_string("/storage-mode-processing").unwrap_or_default();
+            let _ = fs::remove_file("/storage-mode-processing");
+            value
+        } else {
+            cable.deferred_choice.take()?
+        };
+        let attachment = if cable.attached {
+            fs::read_to_string(layout::USB_ATTACHMENT).unwrap_or_default()
+        } else { String::new() };
+        let (command, host_available) = self.decode_request(&value, &attachment,
+            CableInput::read(cable.attached), &mut cable.deferred_choice)?;
         let target=match command {
             "debug-on" | "debug-off" => {
                 *debug=command=="debug-on";
@@ -2105,7 +2165,7 @@ fn flash_usb_session(stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> (Po
     let _ = selected.publish(&cable);
     while !stop.load(Ordering::Acquire) && !shutting_down() {
         if let Some(target) = cable.poll(selected) { selected=target; chosen=false; let _=selected.publish(&cable); }
-        if let Some(target) = selected.request(&mut debug) {
+        if let Some(target) = selected.request(&mut debug, &mut cable) {
             if target != selected && !(selected.is_pc() && target.is_pc()) { cable.changing_descriptors(); }
             selected = target;
             let _ = selected.publish(&cable);
@@ -3586,7 +3646,7 @@ fn main() {
                     if !shutting_down() && matches!(media, "SD" | "eMMC") {
                         let selected = requested_mode.map_or(session, |(target, _)| target);
                         mode_request=cable.poll(selected);
-                        if let Some(target) = selected.request(&mut debug_enabled) {
+                        if let Some(target) = selected.request(&mut debug_enabled, &mut cable) {
                             retry_export = target.is_pc() && target == selected && !Path::new(DEBUG_PREFERENCE_PENDING).exists()
                                 && requested_mode.is_none() && !Path::new("/storage-exported").exists();
                             mode_request = Some(target);

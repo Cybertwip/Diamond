@@ -16,6 +16,7 @@
 #include <grp.h>
 #include <linux/fb.h>
 #include <linux/input.h>
+#include <poll.h>
 #include <time.h>
 #include <sched.h>
 #include <signal.h>
@@ -25,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/inotify.h>
 #include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
@@ -643,10 +645,45 @@ static void sync_keyboard(struct InputDevice *input) {
     input->management_key = input->meta && input_bit(keys,KEY_M);
 }
 
+// Closing a newly probed evdev client can wait for an RCU grace period.
+// Never reopen the rejected devices (including our own virtual pads) on
+// every scan. Watch the host directory before entering the guest namespace.
+static int watch_inputs(const char *directory) {
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd >= 0 && inotify_add_watch(fd, directory, IN_CREATE | IN_DELETE |
+            IN_MOVED_TO | IN_MOVED_FROM | IN_ATTRIB | IN_MOVE_SELF | IN_DELETE_SELF) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static bool inputs_changed(int *watch) {
+    if (*watch < 0) return true; // Retain periodic discovery on older kernels.
+    char events[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+    ssize_t n = read(*watch, events, sizeof events);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return false;
+    if (n > 0) {
+        for (ssize_t pos = 0; pos < n;) {
+            const struct inotify_event *e = (const void *)(events + pos);
+            if (e->mask & (IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT)) {
+                close(*watch);
+                *watch = -1;
+                break;
+            }
+            pos += sizeof *e + e->len;
+        }
+    } else {
+        close(*watch);
+        *watch = -1;
+    }
+    return true; // Includes queue overflow. Reconcile against the pinned directory.
+}
+
 /* Only the supervisor retains host input. Games see brokered virtual pads;
  * Browser and media use the X11 translator. Both paths share the alert gate. */
-static unsigned refresh_inputs(int directory, int gamepads, bool xbox, struct InputDevice *inputs, unsigned count) {
-    (void)xbox;
+static unsigned refresh_inputs(int directory, int gamepads, struct InputDevice *inputs, unsigned count, bool *retry) {
+    *retry = false;
     if (directory < 0) return count;
     for (unsigned i = 0; i < count;) {
         struct stat current;
@@ -657,9 +694,9 @@ static unsigned refresh_inputs(int directory, int gamepads, bool xbox, struct In
         } else ++i;
     }
     int scan = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (scan < 0) return count;
+    if (scan < 0) { *retry = true; return count; }
     DIR *dir = fdopendir(scan);
-    if (!dir) { close(scan); return count; }
+    if (!dir) { *retry = true; close(scan); return count; }
     struct dirent *entry;
     while (count < 32 && (entry = readdir(dir))) {
         const char *name = entry->d_name;
@@ -670,7 +707,7 @@ static unsigned refresh_inputs(int directory, int gamepads, bool xbox, struct In
             if (!strcmp(inputs[i].name, entry->d_name)) known = true;
         if (known) continue;
         int fd = openat(directory, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-        if (fd < 0) continue;
+        if (fd < 0) { *retry = true; continue; }
         struct stat host;
         if (fstat(fd, &host) < 0 || !S_ISCHR(host.st_mode)) {
             close(fd);
@@ -679,11 +716,12 @@ static unsigned refresh_inputs(int directory, int gamepads, bool xbox, struct In
         struct InputDevice device = { .fd = fd, .host_inode = host.st_ino, .host_rdev = host.st_rdev, .proxy={.fd=-1} };
         struct input_id id;
         unsigned long keys[INPUT_WORDS(KEY_CNT)] = {0};
-        device.keyboard = ioctl(fd,EVIOCGID,&id) == 0 && id.bustype == BUS_USB &&
+        if (ioctl(fd,EVIOCGID,&id) < 0) { *retry = true; close(fd); continue; }
+        if (id.bustype == BUS_VIRTUAL) { close(fd); continue; }
+        device.keyboard = id.bustype == BUS_USB &&
             ioctl(fd,EVIOCGBIT(EV_KEY,sizeof keys),keys) >= 0 &&
             (input_bit(keys,KEY_A) || input_bit(keys,KEY_ENTER) || input_bit(keys,KEY_KPENTER) ||
              input_bit(keys,KEY_TAB) || input_bit(keys,KEY_ESC) || input_bit(keys,KEY_M));
-        if(ioctl(fd,EVIOCGID,&id)==0&&id.bustype==BUS_VIRTUAL){close(fd);continue;}
         strcpy(device.name, name);
         if (device.keyboard) {
             sync_keyboard(&device);
@@ -693,6 +731,7 @@ static unsigned refresh_inputs(int directory, int gamepads, bool xbox, struct In
         if (gamepads >= 0) {
             if (!app_gamepad(fd)) { close(fd); continue; }
             if(proxy_open(&device.proxy,fd,host_devices,gamepads,name)<0) {
+                *retry = true;
                 perror("Managed game controller unavailable (uinput required)");close(fd);continue;
             }
             device.published=true;
@@ -1108,6 +1147,50 @@ static bool display_events(Display *d, const struct browser_wm *wm, int damage_e
     return changed;
 }
 
+// Wake on a completed X11 update instead of sampling the display every
+// eight milliseconds. Xlib may already have read the event into its queue.
+// Leave both queues for display_events and control_input. The timeout keeps
+// evdev, child status and heartbeat processing live when the image is still.
+static void wait_for_game_damage(Display *display) {
+    if (XPending(display)) return;
+    struct pollfd fds[] = {
+        { .fd = ConnectionNumber(display), .events = POLLIN },
+        { .fd = STDIN_FILENO, .events = POLLIN },
+    };
+    if (poll(fds, 2, 8) < 0 && errno != EINTR)
+        usleep(8000);
+}
+
+// These timestamps end at the framebuffer write. Compare them with the
+// game's X11 interval reports to separate delivery gaps from render time.
+struct frame_timing {
+    uint64_t start, previous, longest, copy_max;
+    unsigned intervals, over50, over100;
+};
+
+static uint64_t timestamp_us(const struct timespec *ts) {
+    return (uint64_t)ts->tv_sec * 1000000 + ts->tv_nsec / 1000;
+}
+
+static void record_frame(struct frame_timing *t, uint64_t begin, uint64_t end) {
+    if (!t->previous) {
+        t->start = t->previous = end;
+        return;
+    }
+    uint64_t gap = end - t->previous;
+    t->previous = end;
+    ++t->intervals;
+    if (gap > t->longest) t->longest = gap;
+    if (end - begin > t->copy_max) t->copy_max = end - begin;
+    if (gap > 50000) ++t->over50;
+    if (gap > 100000) ++t->over100;
+    if (end - t->start < 8000000) return;
+    fprintf(stderr, "Diamond framebuffer %u intervals/%llu ms max_us=%llu copy_max_us=%llu over50=%u over100=%u\n",
+            t->intervals, (unsigned long long)((end - t->start) / 1000),
+            (unsigned long long)t->longest, (unsigned long long)t->copy_max, t->over50, t->over100);
+    *t = (struct frame_timing){.start = end, .previous = end};
+}
+
 static bool fit_browser_window(Display *display, Window root) {
     Window parent, root_return, *children = NULL, candidate = None;
     unsigned count = 0;
@@ -1301,6 +1384,20 @@ static int debug_open_package(const char *base, const char *id)
     return package;
 }
 
+// Both launch paths pin the package root inside the guest. Check the export
+// marker there before a library game changes to the executable's directory.
+static bool native_gles_package(int package)
+{
+    int marker = package_file(package, "axslc/diamond-gles2");
+    if (marker < 0) return false;
+    struct stat info;
+    char version[3];
+    bool valid = !fstat(marker, &info) && S_ISREG(info.st_mode) && info.st_size == 2 &&
+        read(marker, version, sizeof version) == 2 && !memcmp(version, "1\n", 2);
+    close(marker);
+    return valid;
+}
+
 int main(int argc,char **argv) {
     if (argc == 2 && (!strcmp(argv[1],"--warm-firefox") || !strcmp(argv[1],"browser"))) return 2;
     bool xbox=argc==2 && !strcmp(argv[1],"xbox");
@@ -1443,6 +1540,7 @@ int main(int argc,char **argv) {
     }
     struct InputDevice inputs[32];
     int input_directory = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int input_watch = input_directory >= 0 ? watch_inputs("/dev/input") : -1;
     int resolver_directory = (browser || xbox || compat) ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
@@ -1457,7 +1555,8 @@ int main(int argc,char **argv) {
         gamepads = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (gamepads < 0) { perror("Game controller directory"); return 1; }
     }
-    unsigned count = refresh_inputs(input_directory, gamepads, xbox, inputs, 0);
+    bool retry_inputs;
+    unsigned count = refresh_inputs(input_directory, gamepads, inputs, 0, &retry_inputs);
     if (debug_apk) { close(program); close(package); program = package = -1; }
     if (debug_app && !debug_apk && !library_game) {
         /* Never fchdir to an open directory from outside the guest mount.
@@ -1569,6 +1668,16 @@ int main(int argc,char **argv) {
             if (video!=MAP_FAILED) atomic_init(&video->middle,1);
         }
     }
+    bool measure_frames = false;
+    struct frame_timing timing = {0};
+    if (debug_app && !debug_apk && !debug_windows && !library_game && *executable) {
+        int marker = package_file(package,"axslc/diamond-gles2-stats");
+        if (marker >= 0) {
+            struct stat info;
+            measure_frames = !fstat(marker, &info) && S_ISREG(info.st_mode);
+            close(marker);
+        }
+    }
     pid_t app=fork();
     if(app==0) {
         stop_with_parent(runner);
@@ -1578,6 +1687,7 @@ int main(int argc,char **argv) {
         if (keyboard_fd >= 0) close(keyboard_fd);
         if(notification_fd>=0)close(notification_fd);
         if(host_devices>=0)close(host_devices);
+        if (input_watch >= 0) close(input_watch);
         for(unsigned i=0;i<count;i++)if(inputs[i].proxy.fd>=0)close(inputs[i].proxy.fd);
         if (input_directory >= 0) close(input_directory);
         for (unsigned i = 0; i < count; i++) close(inputs[i].fd);
@@ -1612,15 +1722,7 @@ int main(int argc,char **argv) {
             }
             // GLES2 exports open the Lima render node themselves. Xvfb still
             // handles input and presentation, with no VirtualGL interposer.
-            int marker = !library_game && *executable
-                ? package_file(package,"axslc/diamond-gles2") : -1;
-            char version[3];
-            struct stat marker_info;
-            bool native_gles = marker >= 0 && !fstat(marker,&marker_info) &&
-                S_ISREG(marker_info.st_mode) && read(marker,version,sizeof version)==2 &&
-                !memcmp(version,"1\n",2);
-            if (marker>=0) close(marker);
-            if (native_gles) {
+            if (*executable && native_gles_package(package)) {
                 if (!*render_node) {
                     fprintf(stderr,"Native GLES2 requires the Mali render node.\n");
                     _exit(1);
@@ -1756,8 +1858,13 @@ int main(int argc,char **argv) {
             refresh_resolver(resolver_directory,"/tmp/resolv.conf");
             next_resolver_check = monotonic_ms() + 1000;
         }
-        if (input_frames++ % 15 == 0)
-            count = refresh_inputs(input_directory, gamepads, xbox, inputs, count);
+        if (input_frames++ % 15 == 0 && (inputs_changed(&input_watch) || retry_inputs)) {
+            uint64_t start = measure_frames ? monotonic_ms() : 0;
+            count = refresh_inputs(input_directory, gamepads, inputs, count, &retry_inputs);
+            if (measure_frames)
+                fprintf(stderr,"Diamond input discovery %llu ms devices=%u retry=%d\n",
+                        (unsigned long long)(monotonic_ms() - start), count, retry_inputs);
+        }
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
         float dt = (float)(now.tv_sec - previous_time.tv_sec) +
@@ -1779,6 +1886,7 @@ int main(int argc,char **argv) {
             break;
         }
         if (paused) {
+            timing = (struct frame_timing){0};
             if (!presented) startup_deadline=monotonic_ms()+75000;
             struct input_event ignored;
             for (unsigned i=0; i<count; i++)
@@ -1843,11 +1951,17 @@ int main(int argc,char **argv) {
         bool active_overlay=show_buttons || keyboard_open || notification_pixels || monotonic_ms()<volume_until;
         if(notification_changed){redraw=true;notification_changed=false;}
         bool cursor_moved=(browser || compat) && (mx!=last_x || my!=last_y);
+        bool game_damage = debug_app && !debug_apk && !debug_windows && damage && !video_active;
         if (presented && (damage || video_active) && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
             heartbeat(&last_heartbeat);
-            usleep(8000);
+            if (game_damage)
+                wait_for_game_damage(display);
+            else
+                usleep(8000);
             continue;
         }
+        struct timespec copy_start;
+        if (measure_frames) clock_gettime(CLOCK_MONOTONIC, &copy_start);
         XImage *image=overlay;
         if (video_active && !active_overlay) {
             if (present_frame(fb,mapped,(const char *)video_slot(video,video_front,video_bytes),var.xres*4,&var,&fix)) {
@@ -1884,6 +1998,11 @@ int main(int argc,char **argv) {
                 draw_volume(image);
                 draw_notification(image);
                 if (present_frame(fb, mapped, image->data, (size_t)image->bytes_per_line, &var, &fix)) {
+                    if (measure_frames) {
+                        struct timespec complete;
+                        clock_gettime(CLOCK_MONOTONIC, &complete);
+                        record_frame(&timing, timestamp_us(&copy_start), timestamp_us(&complete));
+                    }
                     presented=true;
                     heartbeat(&last_heartbeat);
                     redraw=false;
@@ -1893,6 +2012,12 @@ int main(int argc,char **argv) {
                 }
             }
             if (image != overlay) XDestroyImage(image);
+        }
+        // A game already paces its X11 submissions. Wait for the next one
+        // without imposing a second, drifting 60 Hz clock after each copy.
+        if (game_damage && presented && !redraw && !active_overlay) {
+            wait_for_game_damage(display);
+            continue;
         }
         // Budget the whole frame, including the X11 round trip and scanout.
         struct timespec end;
@@ -1905,6 +2030,7 @@ int main(int argc,char **argv) {
     for (unsigned i = 0; i < count; i++) close_input(&inputs[i], gamepads);
     if (gamepads >= 0) close(gamepads);
     if (input_directory >= 0) close(input_directory);
+    if (input_watch >= 0) close(input_watch);
     if (resolver_directory >= 0) close(resolver_directory);
     if(video!=MAP_FAILED) munmap(video,video_mapping_size(var.xres,var.yres));
     if(video_fd>=0) close(video_fd);

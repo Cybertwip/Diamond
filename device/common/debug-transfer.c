@@ -22,7 +22,10 @@ static int send_all(int fd, const char *p, int n)
         struct pollfd event={.fd=fd,.events=POLLOUT};
         int ready=poll(&event,1,3000);
         if (ready<0 && errno==EINTR) continue;
-        if (ready<=0 || !(event.revents&POLLOUT)) return -1;
+        /* A disconnected tty can report writable and hung up together.
+         * Return control to the serial owner to open a fresh session. */
+        if (ready<=0 || (event.revents & (POLLHUP | POLLERR | POLLNVAL)) ||
+            !(event.revents & POLLOUT)) return -1;
         ssize_t count=write(fd,p,n>480 ? 480 : n);
         if (count<0 && (errno==EAGAIN || errno==EINTR)) continue;
         if (count<=0) return -1;

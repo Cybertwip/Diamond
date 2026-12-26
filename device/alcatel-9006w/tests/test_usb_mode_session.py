@@ -239,7 +239,7 @@ echo "$2" >'{self.vault}/UDC'
         (self.run / "diamond-sd-ready").unlink()
         self.start()
         self.request("1 pc")
-        self.wait_for("diamond-usb-mode-error", "PC mode needs an SD card. Close open apps and retry.")
+        self.wait_for("diamond-usb-mode-error", "The SD card is unavailable or still saving files.")
         self.wait_samples(3)
         self.assertFalse(self.pc.exists())
         self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
@@ -248,7 +248,7 @@ echo "$2" >'{self.vault}/UDC'
         (self.run / "decline").touch()
         self.start()
         self.request("1 pc")
-        self.wait_for("diamond-usb-mode-error", "PC mode needs an SD card. Close open apps and retry.")
+        self.wait_for("diamond-usb-mode-error", "The SD card is unavailable or still saving files.")
         self.wait_samples(3)
         self.assertEqual("fixture-udc", (self.acm / "UDC").read_text().strip())
         self.assertFalse(self.pc.exists())
@@ -422,7 +422,10 @@ publish() { printf '%s' "$2" > "$1"; }
 mkdir "$DEBUG_RUN"
 debug_serial
 first=$(cat "$DEBUG_RUN/serial")
+printf enabled > "$DEBUG_RUN/persistent"
 stop_debug
+test "$(cat "$DEBUG_RUN/persistent")" = enabled
+test ! -e "$DEBUG_RUN/serial"
 debug_serial
 test -n "$first" && test "$first" = "$(cat "$DEBUG_RUN/serial")"
 """)

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 import importlib.util
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -69,6 +70,49 @@ class VirtuaTests(unittest.TestCase):
                          (program, "Puzzle", "Installed", root / "icon.png"))
         (root / ".mixdbg-kind").write_text("windows\n")
         self.assertFalse(list(launcher.catalog()))
+
+    @patch.object(launcher, "check_card")
+    @patch.object(launcher.subprocess, "Popen")
+    def test_owned_public_copies_never_launch_outside_game_library(self, popen, check):
+        for base in launcher.BASES:
+            games = base / "games"
+            root = games / "Example-1.0"
+            cached = executable(root / "bin/run")
+            helper = executable(root / "helper")
+            (root / ".mixdbg-entry").write_text("bin/run")
+            (games / "shortcut.desktop").write_text(
+                "[Desktop Entry]\nName=Cached\nExec=Example-1.0/bin/run\n")
+            self.assertIn(cached, [item.program for item in launcher.catalog()])
+            (root / ".diamond-package-owner").write_bytes(b"Example-1.0")
+            self.assertEqual(list(launcher.catalog()), [])
+            for path in (cached, helper):
+                with self.assertRaisesRegex(RuntimeError, "Game library"):
+                    launcher.start_program(path)
+            with patch.object(launcher, "configure"), patch.dict(
+                    os.environ, DIAMOND_LAUNCH_ENTRY=str(cached)):
+                self.assertEqual(launcher.main(), launcher.LIBRARY_EXIT)
+            # The mirror may have lost its entry file during publication.
+            (root / ".mixdbg-entry").unlink()
+            self.assertEqual(list(launcher.catalog()), [])
+        popen.assert_not_called()
+
+    def test_only_exact_public_game_owners_are_reserved(self):
+        public = self.public / "games"
+        single = executable(public / "Single/Single")
+        (single.parent / ".diamond-package-owner").write_bytes(b"Single")
+        expected = [executable(self.installed / "Single"), executable(self.library / "Single/Single")]
+        (self.library / "Single/.diamond-package-owner").write_bytes(b"Single")
+        for folder, owner in (("Mismatch", "other"), ("Outside ID", "Outside ID"),
+                              ("Tail", "Tail\n"), ("x" * 65, "x" * 65)):
+            expected.append(executable(public / folder / "run"))
+            (public / folder / ".diamond-package-owner").write_text(owner)
+        raw = executable(public / "Unowned/run")
+        marker = self.public / "unrelated"
+        marker.write_text("Unowned")
+        (raw.parent / ".diamond-package-owner").symlink_to(marker)
+        expected.append(raw)
+        self.assertTrue(launcher.managed_game(single))
+        self.assertCountEqual([e.program for e in launcher.catalog()], expected)
 
     def test_foreign_files_symlinks_and_invalid_entries_are_skipped(self):
         outside = executable(self.public / "android/elsewhere")

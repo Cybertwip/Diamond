@@ -215,7 +215,8 @@ static int send_all(int fd, const char *p, int n)
 {
     while (n > 0) {
         struct pollfd pollfd = { .fd = fd, .events = POLLOUT };
-        if (poll(&pollfd, 1, 2000) <= 0 || !(pollfd.revents & POLLOUT)) return -1;
+        if (poll(&pollfd, 1, 2000) <= 0 || (pollfd.revents & (POLLHUP | POLLERR | POLLNVAL)) ||
+            !(pollfd.revents & POLLOUT)) return -1;
         ssize_t written = write(fd, p, n);
         if (written < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (written <= 0) return -1;
@@ -246,7 +247,7 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
         struct pollfd pfd = { .fd = fd, .events = POLLIN };
         int ready = poll(&pfd, 1, used ? 3000 : *package.path ? 120000 : -1);
         if (ready < 0 && errno == EINTR) continue;
-        if (ready <= 0 || !(pfd.revents & POLLIN)) break;
+        if (ready <= 0 || (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) || !(pfd.revents & POLLIN)) break;
         char ch;
         if (read(fd, &ch, 1) != 1) break;
         if (ch != '\n') {

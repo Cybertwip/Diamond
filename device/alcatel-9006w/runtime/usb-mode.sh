@@ -283,10 +283,18 @@ shutdown_modes() {
         error "USB mode cleanup incomplete"
     fi
     "$BB" sync
-    "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$STATE" "$RUN/diamond-usb-debug-available"
+    "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$STATE" "$RUN/diamond-usb-debug-available" "$DEBUG_RUN/persistent"
 }
 trap 'shutdown_modes; exit 0' INT TERM HUP
-[ "$DEBUG_ALLOWED" != debug ] || publish "$RUN/diamond-usb-debug-available" enabled
+if [ "$DEBUG_ALLOWED" = debug ]; then
+    publish "$RUN/diamond-usb-debug-available" enabled
+    # Restore an existing Games store without binding ACM or starting the
+    # debug service. Require the same verified ext4 mount as a fresh deploy.
+    if debug_dir "$DEBUG_RUN" 700; then
+        "$BB" rm -f "$DEBUG_RUN/persistent"
+        if [ -d "$DEBUG_STORE/apps" ]; then debug_prepare_store || :; fi
+    fi
+fi
 "$BB" rm -f "$ATTACH" "$REQ" "$PROCESSING" "$ERROR" "$STATE" "$IDLE"
 last=unknown
 stable=0

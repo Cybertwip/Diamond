@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::Duration,
 };
 
@@ -12,15 +12,99 @@ pub const APPS: &str = "/run/diamond-library-card/.diamond-deploy/apps";
 const RECEIPTS: &str = "/run/diamond-library-card/.diamond-deploy/published-games";
 const OWNER: &str = ".diamond-package-owner";
 
-pub fn app_id(path: &Path) -> Option<&str> {
-    let id = path.file_name()?.to_str()?;
-    (path.parent()? == Path::new(APPS)
+pub fn valid_app_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
         && !id.starts_with('.')
-        && id.len() <= 64
         && id
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
-    .then_some(id)
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+pub fn app_id(path: &Path) -> Option<&str> {
+    let id = path.file_name()?.to_str()?;
+    (path.parent()? == Path::new(APPS) && valid_app_id(id)).then_some(id)
+}
+
+fn read_record(path: &Path, bytes: &mut [u8]) -> io::Result<usize> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() >= bytes.len() as u64 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let n = meta.len() as usize;
+    File::open(path)?.read_exact(&mut bytes[..n])?;
+    Ok(n)
+}
+
+fn owns_mirror(dir: &Path, id: &str) -> io::Result<bool> {
+    let marker = dir.join(OWNER);
+    let mut bytes = [0; 65];
+    let result = if library::image_available() {
+        crate::virtua::prefix(
+            Path::new(layout::share_image()),
+            &marker,
+            Path::new("/share"),
+            &mut bytes,
+        )
+    } else {
+        if !fs::symlink_metadata(dir)?.is_dir() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        read_record(&marker, &mut bytes)
+    };
+    match result {
+        Ok(n) => Ok(&bytes[..n] == id.as_bytes()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+// A cached Games folder can outlive an update. Only the current entry of
+// an owned mirror names a managed app. Never execute a stale copy on error.
+pub fn launch_id(path: &Path) -> io::Result<Option<&str>> {
+    if let Some(id) = app_id(path) {
+        return Ok(Some(id));
+    }
+    mirror_launch_id(path, Path::new(library::GAMES), Path::new(APPS))
+}
+
+fn mirror_launch_id<'a>(path: &'a Path, games: &Path, apps: &Path) -> io::Result<Option<&'a str>> {
+    let Ok(relative) = path.strip_prefix(games) else {
+        return Ok(None);
+    };
+    let mut parts = relative.components();
+    let Some(Component::Normal(name)) = parts.next() else {
+        return Ok(None);
+    };
+    let Some(id) = name.to_str().filter(|id| valid_app_id(id)) else {
+        return Ok(None);
+    };
+    let dir = games.join(id);
+    if parts.as_path().as_os_str().is_empty() || !owns_mirror(&dir, id)? {
+        return Ok(None);
+    }
+    let package = apps.join(id);
+    let meta = fs::symlink_metadata(&package)?;
+    let mut bytes = [0; 1024];
+    let entry = if meta.is_file() {
+        id
+    } else if meta.is_dir() {
+        let n = read_record(&package.join(".mixdbg-entry"), &mut bytes)?;
+        std::str::from_utf8(&bytes[..n]).map_err(|_| io::ErrorKind::InvalidData)?
+    } else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    let invalid_entry = entry.split('/').enumerate().any(|(depth, part)| {
+        depth >= 32
+            || matches!(part, "" | "." | "..")
+            || part.len() > 255
+            || part.starts_with(".mixdbg-")
+            || part.bytes().any(|b| b.is_ascii_control())
+    });
+    if invalid_entry || dir.join(entry).as_os_str() != path.as_os_str() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    // app-runner pins and validates the executable inside its sandbox.
+    Ok(Some(id))
 }
 
 fn generation(path: &Path) -> io::Result<String> {
@@ -41,37 +125,26 @@ pub fn append_pending(entries: &mut library::Entries) {
     for app in fs::read_dir(APPS).into_iter().flatten().flatten() {
         let path = app.path();
         let Some(id) = app_id(&path) else { continue };
-        let Ok(version) = generation(&path) else {
-            continue;
-        };
-        let published = fs::read_to_string(Path::new(RECEIPTS).join(id))
-            .ok()
-            .as_ref()
-            == Some(&version);
-        if let Some(entry) = entries
-            .iter_mut()
-            .find(|(p, _)| p.file_name() == path.file_name())
-        {
-            if published && entry.1 {
-                let marker = entry.0.join(OWNER);
-                let mut bytes = [0; 65];
-                let n = if library::image_available() {
-                    crate::virtua::prefix(
-                        Path::new(layout::share_image()),
-                        &marker,
-                        Path::new("/share"),
-                        &mut bytes,
-                    )
-                } else {
-                    File::open(marker).and_then(|mut f| f.read(&mut bytes))
-                };
-                if n.is_ok_and(|n| &bytes[..n] == id.as_bytes()) {
-                    *entry = (path, false);
-                }
-            }
-        } else if !published {
-            entries.push((path, false));
+        merge_package(entries, &path, id, Path::new(RECEIPTS));
+    }
+}
+
+fn merge_package(entries: &mut library::Entries, path: &Path, id: &str, receipts: &Path) {
+    let Ok(version) = generation(path) else {
+        return;
+    };
+    if let Some(entry) = entries
+        .iter_mut()
+        .find(|(p, _)| p.file_name() == path.file_name())
+    {
+        // A deployed update can precede the VIRTUA copy by an entire PC
+        // session. Always launch the current package for its own mirror.
+        if entry.1 && owns_mirror(&entry.0, id).unwrap_or(false) {
+            *entry = (path.to_owned(), false);
         }
+    } else if fs::read_to_string(receipts.join(id)).ok().as_ref() != Some(&version) {
+        // Respect a user's deletion of an already published game.
+        entries.push((path.to_owned(), false));
     }
 }
 
@@ -285,6 +358,94 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_game_paths_select_only_the_owned_installed_entry() {
+        let tmp = std::env::temp_dir().join(format!("diamond-game-launch-{}", std::process::id()));
+        let games = tmp.join("games");
+        let apps = tmp.join("apps");
+        let public = games.join("game");
+        let src = apps.join("game");
+        let entry = src.join(".mixdbg-entry");
+        let marker = public.join(OWNER);
+        fs::create_dir_all(public.join("bin")).unwrap();
+        fs::create_dir_all(src.join("bin")).unwrap();
+        fs::write(src.join("bin/run"), "new").unwrap();
+        fs::write(public.join("bin/run"), "old").unwrap();
+        fs::write(&entry, "bin/run").unwrap();
+        let resolve = |path: &str| {
+            mirror_launch_id(&games.join(path), &games, &apps).map(|id| id.map(str::to_owned))
+        };
+        assert_eq!(resolve("game/bin/run").unwrap(), None);
+        fs::write(&marker, "another").unwrap();
+        assert_eq!(resolve("game/bin/run").unwrap(), None);
+        fs::write(&marker, "game").unwrap();
+        assert_eq!(resolve("game/bin/run").unwrap().as_deref(), Some("game"));
+        assert_eq!(resolve("other").unwrap(), None);
+        for path in ["game/run", "game/bin/Run", "game/bin/./run", "game/other"] {
+            assert!(resolve(path).is_err());
+        }
+        for invalid in ["bin/run\n", "../escape", "/absolute", "bin//run", ""] {
+            fs::write(&entry, invalid).unwrap();
+            assert!(resolve("game/bin/run").is_err());
+        }
+        fs::remove_file(&entry).unwrap();
+        assert!(resolve("game/bin/run").is_err());
+        std::os::unix::fs::symlink(&marker, &entry).unwrap();
+        assert!(resolve("game/game").is_err());
+        fs::remove_dir_all(&src).unwrap();
+        assert!(resolve("game/bin/run").is_err());
+        fs::write(&src, "single executable").unwrap();
+        assert_eq!(resolve("game/game").unwrap().as_deref(), Some("game"));
+        assert!(resolve("game/bin/run").is_err());
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn owned_mirror_launches_the_latest_package_while_publication_is_pending() {
+        let tmp = std::env::temp_dir().join(format!("diamond-game-menu-{}", std::process::id()));
+        let src = tmp.join("apps/game");
+        let public = tmp.join("games/game");
+        let receipts = tmp.join("receipts");
+        for dir in [&src, &public, &receipts] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(src.join(".mixdbg-entry"), "run").unwrap();
+        fs::write(src.join("run"), "new").unwrap();
+        fs::write(public.join("run"), "old").unwrap();
+        let marker = public.join(OWNER);
+        let receipt = receipts.join("game");
+        let menu = |mut entries: library::Entries| {
+            merge_package(&mut entries, &src, "game", &receipts);
+            entries
+        };
+        let folder = vec![(public.clone(), true)];
+        let package = vec![(src.clone(), false)];
+        fs::write(&marker, "game").unwrap();
+        assert_eq!(menu(folder.clone()), package);
+        fs::write(&receipt, "old generation").unwrap();
+        assert_eq!(menu(folder.clone()), package);
+        assert_eq!(menu(Vec::new()), package);
+        fs::write(&receipt, generation(&src).unwrap()).unwrap();
+        assert_eq!(menu(folder.clone()), package);
+        assert!(menu(Vec::new()).is_empty());
+        assert_eq!(fs::read(public.join("run")).unwrap(), b"old");
+
+        fs::write(&receipt, "old generation").unwrap();
+        let file = vec![(public.clone(), false)];
+        assert_eq!(menu(file.clone()), file);
+        for value in ["Game", "game\n", "other"] {
+            fs::write(&marker, value).unwrap();
+            assert_eq!(menu(folder.clone()), folder);
+        }
+        fs::remove_file(&marker).unwrap();
+        assert_eq!(menu(folder.clone()), folder);
+        fs::write(&marker, "game").unwrap();
+        fs::remove_file(src.join(".mixdbg-entry")).unwrap();
+        assert_eq!(menu(folder.clone()), folder);
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
     #[test]
     fn interrupted_update_resumes_and_preserves_unmanaged_games() {
         let tmp = std::env::temp_dir().join(format!("diamond-game-publish-{}", std::process::id()));

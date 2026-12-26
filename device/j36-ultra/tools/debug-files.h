@@ -9,6 +9,7 @@
 #include <sys/xattr.h>
 #include <sys/statvfs.h>
 #include <limits.h>
+#include <time.h>
 
 #include "debug-app.h"
 #include "debug-ipc.h"
@@ -30,12 +31,25 @@ static int v2_reply(int fd, const char *status, const char *message)
 
 static int receive_exact(int fd, void *data, size_t size)
 {
+    /* Limit each payload block independently. After an interrupted upload,
+     * later host probes are still binary data and cannot renew its deadline. */
+    struct timespec start, now;
+    if (clock_gettime(CLOCK_MONOTONIC, &start)) return -1;
     char *p = data;
     while (size) {
+        if (clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
+        int64_t remaining = (10 - (int64_t)(now.tv_sec - start.tv_sec)) * 1000000000
+                            + start.tv_nsec - now.tv_nsec;
+        if (remaining <= 0) { errno = ETIMEDOUT; return -1; }
         struct pollfd f = { .fd = fd, .events = POLLIN };
-        int ready = poll(&f, 1, 10000);
+        int ready = poll(&f, 1, (int)((remaining + 999999) / 1000000));
         if (ready < 0 && errno == EINTR) continue;
-        if (ready <= 0 || !(f.revents & POLLIN)) return -1;
+        if (ready < 0) return -1;
+        if (!ready) { errno = ETIMEDOUT; return -1; }
+        if ((f.revents & (POLLHUP | POLLERR | POLLNVAL)) || !(f.revents & POLLIN)) {
+            errno = EIO;
+            return -1;
+        }
         ssize_t n = read(fd, p, size);
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (n <= 0) return -1;
@@ -411,11 +425,11 @@ static int dashboard_query(int fd, const char *path, const char *message, int le
     if (dashboard_send(&call,path,message)) return v2_reply(fd,"ERR",strerror(errno));
     struct pollfd p = { .fd = call.fd, .events = POLLIN };
     char answer[8192];
-    ssize_t n=-1;
-    if (poll(&p,1,2500)>0) n=recv(call.fd,answer,sizeof answer-1,0);
-    int error=errno;
+    int ready=poll(&p,1,2500);
+    ssize_t n=ready>0 ? recv(call.fd,answer,sizeof answer-1,0) : ready;
+    int error=n<0 ? errno : ETIMEDOUT;
     dashboard_close(&call);
-    if (n<=0) return v2_reply(fd,"ERR",strerror(n<0 && error ? error : ETIMEDOUT));
+    if (n<=0) return v2_reply(fd,"ERR",strerror(error));
     answer[n]=0;
     if (legacy && !strcmp(answer,"queued")) return v2_reply(fd,"OK","queued");
     if (n>=3 && !memcmp(answer,"OK ",3)) return v2_header(fd,"OK",n-3) || send_all(fd,answer+3,n-3);

@@ -52,7 +52,9 @@ stop_debug() {
         DEBUG_PID=
     fi
     if [ -d "$DEBUG_RUN" ] && [ ! -L "$DEBUG_RUN" ]; then
-        "$BB" rm -f "$DEBUG_RUN/persistent" "$DEBUG_RUN/serial"
+        # The verified private store is also used for local Games launches.
+        # Stopping the serial service does not unmount userdata.
+        "$BB" rm -f "$DEBUG_RUN/serial"
         for socket in "$DEBUG_RUN"/launch.[0-9]*.[0-9]*; do
             [ ! -S "$socket" ] || "$BB" rm -f "$socket"
         done

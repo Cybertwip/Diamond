@@ -30,6 +30,31 @@ pair again so the device recognizes the new host key.
 The host requires Python 3 and OpenSSH's `ssh-keygen`; Windows serial
 transport also requires pyserial. Firmware and the app image must match.
 
+## Launch an installed game
+
+Deploy the directory with a stable application ID and the executable path
+relative to the package root. A subsequent deployment under the same ID
+updates that game. The Games page and a USB run with no arguments select
+the same installed entry on J36, Pixi and J13.
+
+```sh
+./diamond-debug deploy ./export my-game --exec PowerGame
+./diamond-debug run my-game
+./diamond-debug app-status my-game --json
+./diamond-debug logs my-game
+```
+
+To test from the handheld, skip the run command and select the package in
+Games. On J36, the VIRTUA mirror can lag behind a deployment until local
+storage resumes. The package is available while copying is pending. Diamond
+checks the owner marker before merging the mirror with a package card.
+Unmanaged games remain available through the file browser. On tablets the
+board must have verified its private app volume before the cards appear.
+
+After a cable interruption, allow the previous transfer to time out before
+retrying. The host serializes requests on each port. An interrupted upload
+does not replace the installed package before a successful commit.
+
 ## APK / ATL
 
 ```sh

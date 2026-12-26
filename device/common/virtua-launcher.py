@@ -57,6 +57,31 @@ def regular(path, limit=None):
         return False
 
 
+def managed_game(path):
+    """Only the dashboard can verify and launch an installed game's private package."""
+    for base in BASES:
+        games = base / "games"
+        if not path.is_relative_to(games):
+            continue
+        parts = path.relative_to(games).parts
+        if not parts:
+            return False
+        package = parts[0]
+        if (len(package) > 64 or package.startswith(".") or not package.isascii()
+                or not all(c.isalnum() or c in "._-" for c in package)):
+            return False
+        owner = games / package / ".diamond-package-owner"
+        if not regular(owner, 64):
+            return False
+        try:
+            with owner.open("rb") as record:
+                return record.read(65) == package.encode("ascii")
+        except OSError:
+            # The card changed while verifying a potential mirror.
+            raise RuntimeError("Open Game library to refresh installed games.") from None
+    return False
+
+
 def engine(path):
     """Select an engine only for little-endian Linux executables of the right ABI."""
     if path.suffix.lower() in (".exe", ".msi", ".apk", ".so", ".dll") or ".so." in path.name:
@@ -146,6 +171,11 @@ def catalog(watch=lambda p: None):
         for directory, dirs, names in os.walk(root, followlinks=False):
             directory = Path(directory)
             watch(directory)
+            if directory.parent == root and managed_game(directory):
+                # A public copy may be an older generation, including helpers
+                # and obsolete executables. Leave it to Game library.
+                dirs.clear()
+                continue
             budget -= 1 + len(names) + len(dirs)
             if budget < 0:
                 break
@@ -172,7 +202,13 @@ def catalog(watch=lambda p: None):
                 # A launcher without a desktop file is still a valid Linux app.
                 programs = [*metadata, *programs]
             for path in programs:
-                if not path or path in seen or not engine(path):
+                if not path or path in seen:
+                    continue
+                # A desktop file at the library root can also name a nested
+                # executable without traversing the package directory.
+                if directory == root and path.parent != root and managed_game(path):
+                    continue
+                if not engine(path):
                     continue
                 seen.add(path)
                 watch(path)
@@ -187,6 +223,8 @@ def start_program(program):
     check_card()
     if ".." in program.parts or not any(program.is_relative_to(root) for root, _ in sources()):
         raise RuntimeError("This app is outside the Virtua library.")
+    if managed_game(program):
+        raise RuntimeError("Open installed games from Game library.")
     runtime = engine(program)
     if not runtime:
         raise RuntimeError("This program is no longer available.")
@@ -204,6 +242,8 @@ def main():
     entry = os.environ.pop("DIAMOND_LAUNCH_ENTRY", "")
     configure()
     if entry:
+        if managed_game(Path(entry)):
+            return LIBRARY_EXIT
         return start_program(Path(entry)).wait()
     import gi
     gi.require_version("Gtk", "4.0")
@@ -244,6 +284,9 @@ def main():
             panel.populate(tiles, len(entries), add, notice)
 
         def launch(program):
+            if managed_game(program):
+                # A cached tile may have become managed since discovery.
+                return library()
             panel.start(program, lambda item, progress: start_program(item), lambda child: child.wait() and "")
 
         stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)

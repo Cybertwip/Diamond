@@ -268,22 +268,36 @@ impl Frame {
             reader: None,
         })
     }
-    fn copy_into(&mut self, destination: &mut [u8], stride: usize, top: usize) -> io::Result<()> {
+    fn snapshot(&self) -> Option<Arc<Vec<u8>>> {
+        self.reader.as_ref().and_then(|reader| reader.current.clone())
+            .or_else(|| self.monitor.snapshot())
+    }
+    fn copy_into(&mut self, destination: &mut [u8], stride: usize, top: usize) -> io::Result<bool> {
         let last = top.checked_add(self.layout.height).and_then(|rows| rows.checked_mul(stride))
             .ok_or_else(|| invalid("application compositor extent overflow"))?;
         if self.layout.width * 4 > stride || destination.len() < last { return Err(invalid("application does not fit compositor")); }
+        // Fullscreen app snapshots are packed even if the XWD rows have
+        // padding. While a sample is pending, reuse the last complete one
+        // for overlay changes without reading the file on the UI thread.
+        if self.layout.width * 4 == stride && last == destination.len() {
+            if let Some(pixels) = self.snapshot() {
+                destination[top * stride..last].copy_from_slice(&pixels);
+                return Ok(true);
+            }
+            if self.reader.is_some() { return Ok(false); }
+        }
         // Read instead of mmap: a truncated/terminated Xvfb cannot SIGBUS the dashboard.
         self.pixels.resize(self.layout.stride * self.layout.height, 0);
         self.file.read_exact_at(&mut self.pixels, self.layout.offset)?;
         if self.layout.width * 4 == stride && self.layout.stride == stride {
             destination[top * stride..last].copy_from_slice(&self.pixels);
-            return Ok(());
+            return Ok(true);
         }
         for (row, source) in self.pixels.chunks_exact(self.layout.stride).enumerate() {
             let start = (top + row) * stride;
             destination[start..start + self.layout.width * 4].copy_from_slice(&source[..self.layout.width * 4]);
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -443,7 +457,7 @@ impl Session {
 
     pub fn present(&mut self, pixels: &mut [u8], stride: usize, top: usize) -> io::Result<bool> {
         if self.closing() { return Ok(false); }
-        if let Some(frame) = &mut self.frame { frame.copy_into(pixels, stride, top)?; Ok(true) } else { Ok(false) }
+        if let Some(frame) = &mut self.frame { frame.copy_into(pixels, stride, top) } else { Ok(false) }
     }
 
     pub fn fills_content(&self, width: usize, height: usize, top: usize) -> bool {
@@ -471,9 +485,7 @@ impl Session {
 
     pub fn app_snapshot(&self) -> Option<Arc<Vec<u8>>> {
         if self.closing() { return None; }
-        let frame = self.frame.as_ref()?;
-        frame.reader.as_ref().and_then(|reader| reader.current.clone())
-            .or_else(|| frame.monitor.snapshot())
+        self.frame.as_ref()?.snapshot()
     }
 
     /// Freeze one complete XWD frame before parking the reader. CPU rendering
@@ -625,6 +637,42 @@ mod tests {
         let layout = XwdLayout::parse(&header(1024,522,4112), 104+4112*522, 1024,522).unwrap();
         assert_eq!((layout.width,layout.height,layout.stride,layout.offset), (1024,522,4112,104));
         assert_eq!(layout.end,104+4112*522);
+    }
+    #[test]
+    fn fullscreen_cpu_uses_complete_samples_and_preserves_the_status_strip() {
+        let path = std::env::temp_dir().join(format!("diamond-cpu-frame-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut bytes = header(2, 2, 12);
+        bytes.resize(104, 0);
+        for row in [1, 2] {
+            bytes.extend_from_slice(&[row; 8]);
+            bytes.extend_from_slice(&[99; 4]);
+        }
+        fs::write(&path, bytes).unwrap();
+        let writer = OpenOptions::new().write(true).open(&path).unwrap();
+        let mut frame = Frame::open(&path, 2, 2).unwrap();
+        fs::remove_file(path).unwrap();
+        frame.reader = Some(AppReader::start(&frame.file, &frame.layout).unwrap());
+        let mut target = [90; 24];
+        assert!(!frame.copy_into(&mut target, 8, 1).unwrap());
+        assert_eq!(target, [90; 24]);
+        let reader = frame.reader.as_mut().unwrap();
+        reader.damage_enabled = true;
+        let mut timing = SamplingTiming::default();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !reader.poll(Instant::now(), &mut timing).unwrap() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        // The next sample cannot be read. An overlay still uses the first
+        // finished image, with no synchronous second read of the XWD.
+        writer.set_len(104).unwrap();
+        reader.redraw = true;
+        assert!(!reader.poll(Instant::now(), &mut timing).unwrap());
+        assert!(reader.pending);
+        assert!(frame.copy_into(&mut target, 8, 1).unwrap());
+        assert_eq!(target.as_slice(), [[90; 8], [1; 8], [2; 8]].concat());
+        assert!(frame.pixels.is_empty());
     }
     #[test]
     fn background_reader_coalesces_requests_and_keeps_observing_idle_apps() {

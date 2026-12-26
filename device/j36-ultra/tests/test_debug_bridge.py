@@ -1,5 +1,6 @@
 """Exercise the production host/handheld protocol over a Linux pseudo-terminal."""
 import contextlib
+import errno
 import importlib.util
 import json
 import fcntl
@@ -105,7 +106,9 @@ int main(int argc, char **argv) {
     if (argc != 8) return 2;
     struct debug_paths paths = { argv[2], argv[3], argv[4] };
     struct trust_paths trust = {argv[5], argv[6], argv[7], argv[4]};
-    serve(atoi(argv[1]), !strcmp(argv[2], "-") ? NULL : &paths, &trust);
+    // Exercise the production return-to-serve path after an abandoned transfer.
+    for (int attempt=0; attempt<2; ++attempt)
+        serve(atoi(argv[1]), !strcmp(argv[2], "-") ? NULL : &paths, &trust);
     return 0;
 }
 ''')
@@ -147,10 +150,12 @@ int main(int argc, char **argv) {
         # Host uses the normal serial connection on the slave. The device end
         # uses the master, which supports termios and poll like ttyGS0.
         self.port = os.ttyname(slave)
+        self.slave = os.fdopen(slave, "rb", buffering=0)
+        self.addCleanup(self.slave.close)
+        os.set_blocking(master, False)
         self.proc = subprocess.Popen([self.gadget, str(master), files, self.apps, self.launch, self.trust, self.base/"temporary", self.ready],
                                      pass_fds=[master])
         os.close(master)
-        self.addCleanup(os.close, slave)
         self.addCleanup(self.stop)
 
     def stop(self):
@@ -320,7 +325,8 @@ int main(int argc, char **argv) {
     def test_files(self):
         src = self.base / "input"
         dst = self.base / "download"
-        for payload in [b"", bytes(range(256)) * 8193, b"short replacement\x00\n"]:
+        # Valid binary payloads can contain command text across block boundaries.
+        for payload in [b"", bytes(range(256)) * 8193, b"MIXDBG/1 hello\n" * 3000, b"short replacement\x00\n"]:
             src.write_bytes(payload)
             self.cli("push", src, "folder with space/test.bin")
             self.cli("pull", "folder with space/test.bin", dst)
@@ -369,6 +375,46 @@ int main(int argc, char **argv) {
             self.stop()
         self.assertEqual(current.read_bytes(), b"old")
         self.assertEqual(list(self.files.iterdir()), [current])
+
+    def test_abandoned_block_expires_despite_host_probes(self):
+        with bridge.connection(self.port) as ch:
+            self.login(ch)
+            bridge.reply_command(ch, "BEGIN demo")
+            bridge.send_command(ch, "PPUT 65536 entry")
+            self.assertEqual(bridge.transfer_header(ch, b"READY"), 0)
+            bridge.write_all(ch, bytes(32768) + b"partial")
+            # Each greeting is binary input until the second block expires.
+            for _ in range(4):
+                time.sleep(2)
+                bridge.write_all(ch, b"MIXDBG/1 hello\n")
+            time.sleep(3)
+            with self.assertRaises(bridge.CommandError):
+                bridge.request(ch, "status")
+            self.assertEqual(list(self.apps.iterdir()), [])
+            self.login(ch)
+            self.assertIn("VIRTUA", bridge.request(ch, "status"))
+
+    def test_disconnect_during_payload_discards_staging_promptly(self):
+        with bridge.connection(self.port) as ch:
+            self.login(ch)
+            bridge.reply_command(ch, "BEGIN demo")
+            bridge.send_command(ch, "PPUT 32768 entry")
+            self.assertEqual(bridge.transfer_header(ch, b"READY"), 0)
+            bridge.write_all(ch, b"partial")
+            self.slave.close()
+        self.assertEqual(self.proc.wait(timeout=2), 0)
+        self.assertEqual(list(self.apps.iterdir()), [])
+
+    def test_dashboard_timeout_does_not_return_previous_errno(self):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as dashboard, bridge.connection(self.port, io_timeout=5) as ch:
+            dashboard.bind(str(self.launch))
+            self.login(ch)
+            with self.assertRaises(bridge.CommandError):
+                bridge.request(ch, "invalid")
+            with self.assertRaises(bridge.CommandError) as error:
+                bridge.reply_command(ch, "LOG demo latest stderr 0")
+            self.assertEqual(str(error.exception), os.strerror(errno.ETIMEDOUT))
+            self.assertIn("VIRTUA", bridge.request(ch, "status"))
 
     def preapprove_fixture_key(self):
         _,public=bridge.host_identity(True)

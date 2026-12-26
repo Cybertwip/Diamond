@@ -757,6 +757,7 @@ impl App {
         self.media_catalog.clear();
         self.files.clear();
         if self.page==Page::Files(FileKind::Games) && self.file_directory==Path::new(FILE_ROOT) {
+            if !self.preview { self.files.extend(debug_usb::installed_games()); }
             self.files.extend(self.neogeo.iter().map(|(path,item)| FileEntry {
                 name:item.title.clone(), path:path.clone(), directory:false,
             }));
@@ -2315,6 +2316,12 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             let Page::Files(kind)=app.page else{return Ok(());};
             let Some(entry)=app.files.get(index) else{return Ok(());};
             let path=entry.path.clone();
+            if let Some(id)=debug_usb::installed_id(&path).filter(|_|kind==FileKind::Games) {
+                if let Err(error)=debug_usb::launch_installed(app,id,width,height) {
+                    app.notice(error.to_string());
+                }
+                return Ok(());
+            }
             if kind==FileKind::Games && app.neogeo.contains_key(&path) {
                 app.launch("neogeo",Some(path),width,height);
                 return Ok(());
@@ -3217,18 +3224,22 @@ fn run_live(options: Options) -> io::Result<()> {
         let stream=app_visible&&matches!(app.page,Page::Application(_))&&app.session.is_some();
         // Keep watching Xvfb on an idle app without submitting a duplicate
         // display frame. UI invalidations and overlay animations still draw.
-        let stream=if stream && can_present && screen.gpu.is_some() && app.power_transition.is_none() {
+        let stream=if stream && can_present && app.power_transition.is_none() {
             match &mut app.session {
                 Some(session) if session.fills_content(screen.width,screen.height,APP_TOP as usize) => {
-                    session.monitor_app(now,&mut sampling,app.status.reduced_background).unwrap_or_else(|error| {
+                    let changed=session.monitor_app(now,&mut sampling,app.status.reduced_background).unwrap_or_else(|error| {
                         session.fail(format!("Application frame: {error}"));
                         true
-                    })
+                    });
+                    // The reader may deliver a single update before the next
+                    // software deadline. Keep it queued until presentation.
+                    if changed {frame_clock.invalidate();}
+                    changed
                 },
                 _ => stream,
             }
         } else {
-            if app.parked_app.is_some() || screen.gpu.is_none() || app.screen_lock.captures_input() {
+            if app.parked_app.is_some() || app.screen_lock.captures_input() {
                 if let Some(session)=&mut app.session {session.pause_reader();}
             }
             stream
@@ -3270,7 +3281,7 @@ fn run_live(options: Options) -> io::Result<()> {
         // full, rerunning every service at 500 Hz only steals CPU from the
         // display and app. Check sooner while a sample can fill a free slot.
         let in_flight=screen.gpu.as_ref().is_some_and(|gpu|gpu.in_flight);
-        let fast_poll=screen.gpu.as_ref().is_some_and(|gpu|gpu.can_prepare_touch())
+        let fast_poll=screen.gpu.as_ref().is_none_or(|gpu|gpu.can_prepare_touch())
             && app_visible && matches!(app.page,Page::Application(_))
             && app.session.as_ref().is_some_and(app_bridge::Session::reading_app);
         // A quiet screen can sleep on input and XDamage. Keep the normal
@@ -3290,7 +3301,8 @@ fn run_live(options: Options) -> io::Result<()> {
         let interval=if fast_poll{Duration::from_millis(2)}
             else if app.screen_lock.view()==screen_lock::View::Dark{Duration::from_millis(40)}else{POLL_INTERVAL};
         if let Some(wait)=interval.checked_sub(polled.elapsed()){
-            if in_flight {gpu_wait=wait;}else{thread::sleep(wait);}
+            let wait=frame_clock.poll_wait(Instant::now(),wait,animated,can_present);
+            if in_flight {gpu_wait=wait;}else if !wait.is_zero(){thread::sleep(wait);}
         }
     }
 }

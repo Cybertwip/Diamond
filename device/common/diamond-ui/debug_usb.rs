@@ -12,10 +12,64 @@ use std::{
 
 const ROOT: &str = "/run/diamond-usb-debug";
 const SOCKET: &str = "/run/diamond-usb-debug/launch";
+const PACKAGES: &str = "/run/diamond-data/system/usb-debug/apps";
 
 fn app_id(id: &str) -> bool {
-    (1..=64).contains(&id.len()) && !id.starts_with('.') &&
-        id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    diamond_j36::game_install::valid_app_id(id)
+}
+
+// The board publishes this marker only after verifying its private store.
+// Never interpret a path from Device, an SD card or Downloads as a package ID.
+pub(super) fn installed_id(path:&Path)->Option<&str> {
+    if path.parent()?!=Path::new(PACKAGES) { return None; }
+    path.file_name()?.to_str().filter(|id|app_id(id))
+}
+
+fn packages_at(root:&Path)->Vec<super::FileEntry> {
+    if !fs::symlink_metadata(root).is_ok_and(|m|m.is_dir()) {return Vec::new();}
+    fs::read_dir(root).into_iter().flatten().flatten().take(2048).filter_map(|item|{
+        let path=item.path();
+        let name=path.file_name()?.to_str().filter(|id|app_id(id))?.to_owned();
+        let kind=item.file_type().ok()?;
+        if !(kind.is_file() || kind.is_dir() &&
+            fs::symlink_metadata(path.join(".mixdbg-entry")).is_ok_and(|m|m.is_file() && (1..1024).contains(&m.len()))) {
+            return None;
+        }
+        Some(super::FileEntry{name,path,directory:false})
+    }).collect()
+}
+
+pub(super) fn installed_games()->Vec<super::FileEntry> {
+    if !Path::new(ROOT).join("persistent").is_file() {return Vec::new();}
+    packages_at(Path::new(PACKAGES))
+}
+
+// USB and the local Games page use the same supervisor, log and session.
+// The supervisor revalidates the package and pins its executable at launch.
+fn launch(app:&mut App,logs:&mut Launches,id:&str,args:&[String],w:usize,h:usize)->io::Result<String> {
+    if !app_id(id) || app.session.is_some() || app.pending_system.is_some() || app.busy {
+        return Err(io::Error::other("Close the current application or system dialog first"));
+    }
+    let (token,out)=logs.begin(id)?;
+    let session=super::app_bridge::Session::spawn_debug(id,args,w,h-APP_TOP as usize,out.clone())
+        .inspect_err(|error|out.failed(error))?;
+    app.flow=Default::default();
+    app.session=Some(session);app.debug_run=Some(id.into());
+    app.app_return=app.page;
+    app.page=Page::Application("usb-debug");app.closing_to=None;app.app_path=None;
+    app.keyboard=Keyboard::new();app.gamepad=Gamepad::new();app.pointer=Pointer::new();
+    app.cancel_gestures();app.animate();
+    Ok(token)
+}
+
+pub(super) fn launch_installed(app:&mut App,id:&str,w:usize,h:usize)->io::Result<()> {
+    if app.preview || app.debug_usb.active() || !Path::new(ROOT).join("persistent").is_file() {
+        return Err(io::Error::other("Installed game storage unavailable"));
+    }
+    let mut logs=std::mem::take(&mut app.debug_usb.logs);
+    let result=launch(app,&mut logs,id,&[],w,h);
+    app.debug_usb.logs=logs;
+    result.map(|_|())
 }
 
 fn command_args(message: &str) -> Option<(&str, Vec<String>, bool)> {
@@ -183,20 +237,15 @@ impl DebugUsb {
                 }
             } else if let Some((id,args,legacy))=command_args(message) {
                 if !idle||self.prompt.is_some() {Some(b"Close the current application or system dialog first".to_vec())}
-                else if let Ok((token,out))=self.logs.begin(id) {
-                    match super::app_bridge::Session::spawn_debug(id,&args,w,h-APP_TOP as usize,out.clone()) {
-                        Ok(session)=>{
-                            app.flow=Default::default();
-                            app.session=Some(session);app.debug_run=Some(id.into());
-                            app.app_return=app.page;
-                            app.page=Page::Application("usb-debug");app.closing_to=None;app.app_path=None;
-                            app.keyboard=Keyboard::new();app.gamepad=Gamepad::new();app.pointer=Pointer::new();
-                            app.cancel_gestures();app.animate();changed=true;
+                else {
+                    match launch(app,&mut self.logs,id,&args,w,h) {
+                        Ok(token)=>{
+                            changed=true;
                             Some(if legacy{b"queued".to_vec()}else{format!("OK {token}").into_bytes()})
                         },
-                        Err(error)=>{out.failed(&error);Some(error.to_string().into_bytes())}
+                        Err(error)=>Some(error.to_string().into_bytes())
                     }
-                } else {Some(b"Launch log capacity reached".to_vec())}
+                }
             } else {Some(b"Invalid application or command".to_vec())};
             if let Some(answer)=answer {let _=socket.send_to(&answer,peer);}
         }
@@ -210,6 +259,28 @@ impl Drop for DebugUsb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn installed_games_are_launchable_entries_only_in_the_private_store() {
+        use std::os::unix::fs::symlink;
+        let root=std::env::temp_dir().join(format!("diamond-tablet-games-{}",std::process::id()));
+        fs::create_dir(&root).unwrap();
+        for dir in ["bundle","empty","invalid name",".mixdbg-pkg-old","linked"] {
+            fs::create_dir(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("bundle/.mixdbg-entry"),"bin/start").unwrap();
+        fs::write(root.join("single"),"game").unwrap();
+        fs::write(root.join(".mixdbg-pkg-old/.mixdbg-entry"),"old").unwrap();
+        symlink(root.join("single"),root.join("linked/.mixdbg-entry")).unwrap();
+        symlink(root.join("single"),root.join("alias")).unwrap();
+        let mut entries=packages_at(&root);
+        entries.sort_by_key(|e|e.name.clone());
+        assert_eq!(entries.iter().map(|e|e.name.as_str()).collect::<Vec<_>>(),["bundle","single"]);
+        assert!(entries.iter().all(|e|!e.directory && installed_id(&e.path).is_none()));
+        assert_eq!(installed_id(&Path::new(PACKAGES).join("bundle")),Some("bundle"));
+        assert_eq!(installed_id(&Path::new(PACKAGES).join("bundle/start")),None);
+        assert_eq!(installed_id(Path::new("/storage/Device/bundle")),None);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn launch_arguments_are_literal_bounded_and_package_scoped() {
         assert_eq!(command_args("STARTV test 2428484929 612062 "),Some(("test",vec!["$(HI)".into(),"a b".into(),"".into()],false)));

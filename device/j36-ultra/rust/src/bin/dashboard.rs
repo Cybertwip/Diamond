@@ -1353,6 +1353,13 @@ impl FileBrowser {
         let current = *directory == self.directory;
         self.scan = None;
         if !current { self.refresh(); return; }
+        // Publication moves an owned game folder to a private staging name.
+        // A browser opened before the update may still point inside it.
+        if entries.as_ref().is_err_and(|e| matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
+            && self.return_to_games() {
+            self.refresh();
+            return;
+        }
         let previous = self.preferred.take().or_else(|| self.entries.get(self.selected).map(|entry| entry.0.clone()));
         self.scan_failed = entries.is_err();
         self.entries = entries.unwrap_or_default();
@@ -1362,6 +1369,19 @@ impl FileBrowser {
         self.volume_labels = fs::read_dir(layout::VOLUME_LABELS).into_iter().flatten().flatten()
             .filter_map(|e| Some((Path::new("/storage").join(e.file_name()), fs::read_to_string(e.path()).ok()?))).collect();
         self.selected = previous.and_then(|p| self.entries.iter().position(|entry| entry.0 == p)).unwrap_or(0);
+    }
+    fn return_to_games(&mut self) -> bool {
+        if self.root != Path::new(library::GAMES) { return false; }
+        let Some(name) = self.directory.strip_prefix(&self.root).ok()
+            .and_then(|p|p.iter().next()).and_then(|name|name.to_str())
+            .filter(|id|game_install::valid_app_id(id)) else { return false; };
+        self.preferred = Some(Path::new(game_install::APPS).join(name));
+        self.directory = self.root.clone();
+        self.parents.clear();
+        self.entries.clear();
+        self.scan_failed = false;
+        self.selected = 0;
+        true
     }
     fn enter(&mut self, directory: PathBuf) {
         self.parents.push(std::mem::replace(&mut self.directory,directory));
@@ -2479,6 +2499,21 @@ fn watch_native_display() -> Option<File> {
 }
 
 type AppIdentity = (PathBuf, Vec<PathBuf>);
+fn managed_app(id: &str) -> Option<AppIdentity> {
+    game_install::valid_app_id(id).then(|| (PathBuf::from(layout::app_runner()),
+        vec![PathBuf::from("debug-app"), PathBuf::from(id)]))
+}
+fn game_launch(path: PathBuf) -> io::Result<AppIdentity> {
+    if let Some(id) = game_install::launch_id(&path)? {
+        return managed_app(id).ok_or_else(|| io::ErrorKind::InvalidData.into());
+    }
+    if !library::accepts(&path,Path::new(library::GAMES)) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(if library::dynamic_game(&path)? {
+        (PathBuf::from(layout::app_runner()),vec![PathBuf::from("library-game"),path])
+    } else { (path,Vec::new()) })
+}
 fn camera_identity(identity:&AppIdentity)->bool {
     identity.0==Path::new(layout::app_runner()) && identity.1.first().is_some_and(|arg|arg==Path::new("camera"))
 }
@@ -2950,21 +2985,20 @@ impl Notifications {
     }
 }
 
-fn debug_launch(message: &str) -> Option<(&str, Vec<PathBuf>, bool)> {
+fn debug_launch(message: &str) -> Option<(&str, AppIdentity, bool)> {
     let (body, encoded, legacy) = if let Some(args)=message.strip_prefix("STARTV ") { (args,true,false) }
         else if let Some(id)=message.strip_prefix("START ") { (id,false,false) } else { (message,false,true) };
     let mut fields=body.split(' ');
     let id=fields.next()?;
-    if !(1..=64).contains(&id.len()) || id.starts_with('.') ||
-        !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) { return None; }
-    let mut args=vec![PathBuf::from("debug-app"),PathBuf::from(id)];
+    let mut identity=managed_app(id)?;
+    let args=&mut identity.1;
     for word in fields {
         if !encoded || args.len()>=34 || word.len()%2!=0 || !word.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
         let bytes=(0..word.len()).step_by(2).map(|i| u8::from_str_radix(&word[i..i+2],16).ok()).collect::<Option<Vec<_>>>()?;
         if bytes.contains(&0) { return None; }
         args.push(PathBuf::from(String::from_utf8(bytes).ok()?));
     }
-    Some((id,args,legacy))
+    Some((id,identity,legacy))
 }
 
 #[test]
@@ -2984,12 +3018,41 @@ fn archive_action_is_storage_only_and_respects_writable_ownership() {
 
 #[test]
 fn debug_launch_preserves_literals_and_refuses_invalid_argv() {
-    let (id,args,legacy)=debug_launch("STARTV test 2d2d6465627567 612062  2431").unwrap();
+    let (id,(_,args),legacy)=debug_launch("STARTV test 2d2d6465627567 612062  2431").unwrap();
     assert_eq!(id,"test");
     assert_eq!(args,["debug-app","test","--debug","a b","","$1"].map(PathBuf::from));
     assert!(!legacy);
     for invalid in ["START ../escape","STARTV app ff","STARTV app 00","START app extra","STARTV app xyz"] {
         assert!(debug_launch(invalid).is_none());
+    }
+}
+
+#[test]
+fn updated_game_folder_returns_to_its_package_card() {
+    let mut games = FileBrowser::at(library::GAMES);
+    assert!(!games.return_to_games());
+    games.directory = games.root.join("game-123/bin");
+    games.parents.push(games.root.clone());
+    games.entries.push((games.directory.join("start"), false));
+    games.scan_failed = true;
+    assert!(games.return_to_games());
+    assert_eq!(games.directory, games.root);
+    assert_eq!(games.preferred, Some(Path::new(game_install::APPS).join("game-123")));
+    assert!(games.parents.is_empty() && games.entries.is_empty() && !games.scan_failed);
+    games.directory = PathBuf::from("/storage/other/game-123");
+    assert!(!games.return_to_games());
+}
+
+#[test]
+fn games_and_usb_share_managed_launch_identity() {
+    let game=game_launch(Path::new(game_install::APPS).join("example-1.2")).unwrap();
+    assert_eq!(debug_app_id(&game),Some("example-1.2"));
+    for request in ["START example-1.2","STARTV example-1.2","example-1.2"] {
+        assert_eq!(debug_launch(request).unwrap().1,game);
+    }
+    for invalid in [".hidden","bad id","../escape"] {
+        assert!(managed_app(invalid).is_none());
+        assert!(game_launch(Path::new(game_install::APPS).join(invalid)).is_err());
     }
 }
 
@@ -3617,11 +3680,10 @@ fn main() -> io::Result<()> {
                             None
                         } else { Some(b"Invalid pairing request".to_vec()) }
                     } else {
-                        let Some((id,args,legacy))=debug_launch(message) else {
+                        let Some((id,identity,legacy))=debug_launch(message) else {
                             let _=socket.send_to(b"Invalid application or arguments",client);
                             continue;
                         };
-                        let path=PathBuf::from(layout::app_runner());
                         let installed=Path::new(game_install::APPS).join(id);
                         if exit_pending.is_some() || standby || power_menu || pairing.is_some() {
                             Some(b"Finish the system dialog or wake the device to launch".to_vec())
@@ -3658,7 +3720,7 @@ fn main() -> io::Result<()> {
                                     browser_running = false;
                                     browser_retry_at = frame;
                                     screen.retire_gpu();
-                                    launch_pending=Some((path,args));
+                                    launch_pending=Some(identity);
                                     Some(if legacy { b"queued".to_vec() } else { format!("OK {token}").into_bytes() })
                                 }
                                 Err(e) => Some(e.to_string().into_bytes()),
@@ -4658,17 +4720,11 @@ fn main() -> io::Result<()> {
                         launch_pending=Some((PathBuf::from(layout::app_runner()),
                             vec![PathBuf::from("neogeo"),PathBuf::from(path.file_name().unwrap())]));
                     }
-                    else if let Some(id) = game_install::app_id(&path) {
-                        screen.retire_gpu();
-                        launch_pending=Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from("debug-app"),PathBuf::from(id)]));
-                    }
-                    else if library::accepts(&path,Path::new(library::GAMES)) {
-                        match library::dynamic_game(&path) {
-                            Ok(dynamic) => {
+                    else {
+                        match game_launch(path) {
+                            Ok(identity) => {
                                 screen.retire_gpu();
-                                launch_pending = Some(if dynamic {
-                                    (PathBuf::from(layout::app_runner()),vec![PathBuf::from("library-game"),path])
-                                } else { (path,Vec::new()) });
+                                launch_pending = Some(identity);
                             }
                             Err(_) => notice = "APPLICATION UNAVAILABLE".into(),
                         }
