@@ -97,7 +97,7 @@ impl Fat {
         })
     }
 
-    fn entries(&self, mut cluster: u32) -> io::Result<Vec<Entry>> {
+    fn entries(&self, mut cluster: u32, wanted: Option<&[u8]>) -> io::Result<Vec<Entry>> {
         let mut entries = Vec::new();
         let mut visited = BTreeSet::new();
         let mut block = vec![0; self.cluster_bytes as usize];
@@ -192,6 +192,7 @@ impl Fat {
                 if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
                     continue;
                 }
+                if wanted.is_some_and(|key| !key.eq_ignore_ascii_case(name.as_bytes())) { continue; }
                 entries.push(Entry {
                     name,
                     hidden: b[11] & 2 != 0,
@@ -201,6 +202,7 @@ impl Fat {
                     cluster: ((u32::from(word(b, 20)) << 16) | u32::from(word(b, 26)))
                         & 0x0fff_ffff,
                 });
+                if wanted.is_some() { return Ok(entries); }
             }
             let mut link = [0; 4];
             self.image
@@ -214,21 +216,23 @@ impl Fat {
 }
 
 impl Fat {
+    fn child(&self, cluster: u32, name: &[u8]) -> io::Result<Entry> {
+        self.entries(cluster, Some(name))?.pop().ok_or(io::ErrorKind::NotFound.into())
+    }
+
     fn lookup(&self, path: &Path, root: &Path) -> io::Result<Entry> {
         let mut entry = Entry { name: String::new(), hidden: false, directory: true, cluster: self.root, size: 0, modified:0 };
         for part in path.strip_prefix(root).map_err(|_| invalid())?.components() {
             let Component::Normal(name) = part else { return Err(invalid()); };
             if !entry.directory { return Err(invalid()); }
-            entry = self.entries(entry.cluster)?.into_iter()
-                .find(|child| name.as_encoded_bytes().eq_ignore_ascii_case(child.name.as_bytes()))
-                .ok_or(io::ErrorKind::NotFound)?;
+            entry = self.child(entry.cluster, name.as_encoded_bytes())?;
         }
         Ok(entry)
     }
 }
 
 pub fn list(image: &Path, directory: &Path, root: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
-    library_entries(image, directory, root, None, None)
+    library_entries(image, directory, root, None)
 }
 
 // Cache FAT links, never the media payload. A seek into an MP4 index at EOF
@@ -318,22 +322,52 @@ pub fn prefix(image: &Path, path: &Path, root: &Path, bytes: &mut [u8]) -> io::R
     let fat = Fat::open(File::open(image)?)?;
     fat.prefix(&fat.lookup(path,root)?, bytes)
 }
-pub fn library_entries(image: &Path, directory: &Path, root: &Path, show_hidden: Option<bool>, filter: Option<fn(&[u8])->bool>) -> io::Result<Vec<(PathBuf, bool)>> {
+pub(crate) fn native_game(image: &Path, path: &Path, root: &Path) -> io::Result<crate::library::GameLaunch<'static>> {
     let fat = Fat::open(File::open(image)?)?;
-    let entry = fat.lookup(directory, root)?;
-    if !entry.directory { return Err(invalid()); }
-    let mut entries = Vec::new();
-    for item in fat.entries(entry.cluster)? {
-        if show_hidden.is_some_and(|show| !crate::library::explorer_name(item.name.as_bytes()) || (item.hidden && !show)) { continue; }
-        if let Some(accept) = filter {
-            if !item.directory {
-                let mut header = [0;52];
-                if item.size < 52 || fat.prefix(&item,&mut header)? != 52 || !accept(&header) { continue; }
-            }
-        }
-        entries.push((directory.join(item.name),item.directory));
+    let entry = fat.lookup(path,root)?;
+    crate::library::native_game(|bytes| fat.prefix(&entry, bytes))
+}
+
+// Hold the directory index for one scan. Looking up a game's owner or testing
+// its program headers must not reopen the image and rescan every sibling.
+pub(crate) struct Directory {
+    fat: Fat,
+    items: Vec<Entry>,
+}
+impl Directory {
+    pub(crate) fn open(image: &Path, directory: &Path, root: &Path) -> io::Result<Self> {
+        let fat = Fat::open(File::open(image)?)?;
+        let entry = fat.lookup(directory, root)?;
+        if !entry.directory { return Err(invalid()); }
+        let items = fat.entries(entry.cluster, None)?;
+        Ok(Self { fat, items })
     }
-    Ok(entries)
+
+    fn visible(&self, directory: &Path, show_hidden: Option<bool>, keep: impl Fn(&Entry) -> bool) -> crate::library::Entries {
+        let mut entries = Vec::new();
+        for item in &self.items {
+            if show_hidden.is_some_and(|show| !crate::library::explorer_name(item.name.as_bytes()) || (item.hidden && !show)) { continue; }
+            if item.directory || keep(item) { entries.push((directory.join(&item.name), item.directory)); }
+        }
+        entries
+    }
+
+    pub(crate) fn games(&self, directory: &Path, show_hidden: bool) -> crate::library::Entries {
+        self.visible(directory, Some(show_hidden), |item| {
+            item.size >= 52 && crate::library::native_game(|bytes| self.fat.prefix(item, bytes)).is_ok()
+        })
+    }
+
+    pub(crate) fn child_record(&self, id: &str, name: &str, bytes: &mut [u8]) -> io::Result<usize> {
+        let child = self.items.iter().find(|e| e.directory && e.name == id).ok_or(io::ErrorKind::NotFound)?;
+        let marker = self.fat.child(child.cluster, name.as_bytes())?;
+        self.fat.prefix(&marker, bytes)
+    }
+}
+
+pub fn library_entries(image: &Path, directory: &Path, root: &Path, show_hidden: Option<bool>) -> io::Result<Vec<(PathBuf, bool)>> {
+    let scan = Directory::open(image, directory, root)?;
+    Ok(scan.visible(directory, show_hidden, |_| true))
 }
 
 // Read through the image without creating a second filesystem mount. Keep
@@ -444,18 +478,45 @@ mod tests {
         );
         b[43] |= 2;
         file.write_all_at(&b, 4 * 512).unwrap();
-        assert!(library_entries(&path,&media,base,Some(false),None).unwrap().is_empty());
-        assert_eq!(library_entries(&path,&media,base,Some(true),None).unwrap(),[(media.join(name),false)]);
+        assert!(library_entries(&path,&media,base,Some(false)).unwrap().is_empty());
+        assert_eq!(library_entries(&path,&media,base,Some(true)).unwrap(),[(media.join(name),false)]);
         b[1..3].copy_from_slice(&u16::from(b'.').to_le_bytes());
         file.write_all_at(&b, 4 * 512).unwrap();
-        assert!(library_entries(&path,&media,base,Some(true),None).unwrap().is_empty());
+        assert!(library_entries(&path,&media,base,Some(true)).unwrap().is_empty());
         assert_eq!(list(&path,&media,base).unwrap().len(),1);
         b[1..3].copy_from_slice(&u16::from(b'N').to_le_bytes());
         file.write_all_at(&b, 4 * 512).unwrap();
-        file.write_all_at(&[0x5a; 512], 5 * 512).unwrap();
         file.write_all_at(b"end", 9 * 512).unwrap();
         file.write_all_at(&8u32.to_le_bytes(), 2 * 512 + 4 * 4).unwrap();
         file.write_all_at(&0x0fff_ffffu32.to_le_bytes(), 2 * 512 + 8 * 4).unwrap();
+
+        // A table crossing a fragmented cluster boundary must produce the
+        // same result as launch, regardless of the file extension.
+        let mut elf = [0; 512];
+        elf[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
+        elf[16] = 2;
+        elf[18] = 40;
+        elf[24] = 1;
+        elf[28..32].copy_from_slice(&451u32.to_le_bytes());
+        elf[42] = 32;
+        elf[44] = 2;
+        elf[451] = 1;
+        elf[483] = 3;
+        file.write_all_at(&elf, 5 * 512).unwrap();
+        let root = Directory::open(&path,base,base).unwrap();
+        assert_eq!(root.games(base,false), [(media.clone(),true)]);
+        let mut marker = [0; 7];
+        assert_eq!(root.child_record("media", name, &mut marker).unwrap(), 7);
+        assert_eq!(marker, elf[..7]);
+        let scan = Directory::open(&path,&media,base).unwrap();
+        assert!(scan.games(&media,false).is_empty());
+        assert_eq!(scan.games(&media,true), [(media.join(name),false)]);
+        assert_eq!(native_game(&path,&media.join(name),base).unwrap(), crate::library::GameLaunch::Dynamic);
+        file.write_all_at(&452u32.to_le_bytes(), 5 * 512 + 28).unwrap();
+        assert!(scan.games(&media,true).is_empty());
+        assert!(native_game(&path,&media.join(name),base).is_err());
+
+        file.write_all_at(&[0x5a; 512], 5 * 512).unwrap();
         let mut stream = MediaFile::open(&path,&Path::new("/share/media").join(name)).unwrap();
         let mut across = [0;6];
         assert_eq!(stream.read_at(&mut across,510).unwrap(),5);

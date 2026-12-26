@@ -30,11 +30,7 @@ fn packages_at(root:&Path)->Vec<super::FileEntry> {
     fs::read_dir(root).into_iter().flatten().flatten().take(2048).filter_map(|item|{
         let path=item.path();
         let name=path.file_name()?.to_str().filter(|id|app_id(id))?.to_owned();
-        let kind=item.file_type().ok()?;
-        if !(kind.is_file() || kind.is_dir() &&
-            fs::symlink_metadata(path.join(".mixdbg-entry")).is_ok_and(|m|m.is_file() && (1..1024).contains(&m.len()))) {
-            return None;
-        }
+        diamond_j36::game_install::installed_entry(&path,&name).ok()?;
         Some(super::FileEntry{name,path,directory:false})
     }).collect()
 }
@@ -66,6 +62,7 @@ pub(super) fn launch_installed(app:&mut App,id:&str,w:usize,h:usize)->io::Result
     if app.preview || app.debug_usb.active() || !Path::new(ROOT).join("persistent").is_file() {
         return Err(io::Error::other("Installed game storage unavailable"));
     }
+    diamond_j36::game_install::installed_entry(&Path::new(PACKAGES).join(id),id)?;
     let mut logs=std::mem::take(&mut app.debug_usb.logs);
     let result=launch(app,&mut logs,id,&[],w,h);
     app.debug_usb.logs=logs;
@@ -264,9 +261,12 @@ mod tests {
         use std::os::unix::fs::symlink;
         let root=std::env::temp_dir().join(format!("diamond-tablet-games-{}",std::process::id()));
         fs::create_dir(&root).unwrap();
-        for dir in ["bundle","empty","invalid name",".mixdbg-pkg-old","linked"] {
+        for dir in ["bundle","empty","invalid name",".mixdbg-pkg-old","linked","missing"] {
             fs::create_dir(root.join(dir)).unwrap();
         }
+        fs::create_dir(root.join("bundle/bin")).unwrap();
+        fs::write(root.join("bundle/bin/start"),"game").unwrap();
+        fs::write(root.join("missing/.mixdbg-entry"),"no-entry").unwrap();
         fs::write(root.join("bundle/.mixdbg-entry"),"bin/start").unwrap();
         fs::write(root.join("single"),"game").unwrap();
         fs::write(root.join(".mixdbg-pkg-old/.mixdbg-entry"),"old").unwrap();

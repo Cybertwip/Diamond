@@ -15,7 +15,7 @@ mod frame_clock;
 mod boot_animation;
 mod native_splash;
 mod radio_status;
-mod physical_gamepad;
+use super::physical_gamepad;
 mod native_wifi;
 mod device_identity;
 mod battery_estimate;
@@ -60,6 +60,14 @@ const STATE_DIR: &str = if J13 { "/mnt/private/.diamond-settings" } else { "/run
 const SETTINGS: &str = BOARD.settings;
 pub(super) const OTA_BOARD: Option<&str> = BOARD.ota;
 const FILE_ROOT: &str = "/storage/Device";
+
+// The tablet supervisor opens loose games from Device with execute permission.
+// A package or NeoGeo shortcut uses its own launcher and never enters this path.
+fn device_game(path:&Path, root:&Path)->bool {
+    use std::os::unix::fs::MetadataExt;
+    path.starts_with(root) && fs::symlink_metadata(path).is_ok_and(|m|m.is_file() && m.mode()&0o111!=0)
+        && diamond_j36::library::local_game(path).is_ok()
+}
 const SD_CARD: &str = "/storage/SD";
 const SD_READY: &str = "/run/diamond-sd-ready";
 const TARGET_HELPER: &str = "/sbin/diamond-target";
@@ -800,6 +808,7 @@ impl App {
                     if !kind.is_file()&&!kind.is_dir() {continue;}
                     let Ok(canonical)=entry.path().canonicalize() else {continue;};
                     if !canonical.starts_with(&canonical_root)||diamond_j36::library::private_path(&canonical)||diamond_j36::library::private_path(&entry.path()) {continue;}
+                    if self.page==Page::Files(FileKind::Games) && kind.is_file() && !device_game(&canonical,&canonical_root) {continue;}
                     let path=entry.path();
                     let label = entry.file_name().to_string_lossy().chars()
                         .filter(|c| !c.is_control()).take(128).collect::<String>();
@@ -1158,6 +1167,10 @@ impl App {
             Event::Key(code) => match code {
                 103|105|106|108 if matches!(self.page, Page::Settings | Page::TouchSettings) =>
                     view::SettingDirection::from_key(code).map(Action::MoveSetting),
+                103|105|106|108 if self.page==Page::Files(FileKind::Games) => {
+                    let next=view::GameGrid::new(width,height).navigate(self.files_scroll,self.files.len(),code);
+                    Some(Action::Navigate(next as i32-self.files_scroll as i32))
+                }
                 103=>Some(Action::Navigate(if self.page==Page::Language{-3}else{-1})),
                 105=>Some(Action::Navigate(-1)),106=>Some(Action::Navigate(1)),
                 108=>Some(Action::Navigate(if self.page==Page::Language{3}else{1})),
@@ -1198,10 +1211,20 @@ impl App {
                         self.carousel=(gesture.carousel-dx as f32/(width as f32/3.)).rem_euclid(view::home_tiles(self.phone_capable).len() as f32);
                     }
                     if matches!(self.page,Page::Files(_))&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18&&gesture.max.1>gesture.max.0 {
-                        let volumes=self.page==Page::Files(FileKind::Storage)&&self.file_directory==Path::new(FILE_ROOT);
-                        let rows=view::file_visible(height,volumes,false);
-                        let stride=if volumes {62}else{44};
-                        self.files_scroll=(gesture.files_scroll as i32-dy/stride).clamp(0,self.files.len().saturating_sub(rows) as i32) as usize;
+                        if self.page==Page::Files(FileKind::Games) {
+                            let grid=view::GameGrid::new(width,height);
+                            let page=grid.start(gesture.files_scroll);
+                            self.files_scroll=if dy < -36 && page+grid.capacity()<self.files.len() {
+                                page+grid.capacity()
+                            } else if dy > 36 && page>0 {
+                                page-grid.capacity()
+                            } else { gesture.files_scroll };
+                        } else {
+                            let volumes=self.page==Page::Files(FileKind::Storage)&&self.file_directory==Path::new(FILE_ROOT);
+                            let rows=view::file_visible(height,volumes,false);
+                            let stride=if volumes {62}else{44};
+                            self.files_scroll=(gesture.files_scroll as i32-dy/stride).clamp(0,self.files.len().saturating_sub(rows) as i32) as usize;
+                        }
                     }
                     if self.page==Page::Device&&gesture.start.1>=TITLE_HEIGHT&&gesture.max.1>18&&gesture.max.1>gesture.max.0 {
                         self.info_scroll=(gesture.files_scroll as i32-dy/42).clamp(0,DEVICE_INFO_ROWS.saturating_sub(view::info_visible(height)) as i32) as usize;
@@ -1770,13 +1793,18 @@ fn render_page(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f3
                 FileKind::Storage=>"EMPTY FOLDER",
                 _=>"NO GAMES",
             };
-            let entries:Vec<_>=app.files.iter().map(|entry|view::FileEntry{
+            let (offset,limit)=if kind==FileKind::Games {
+                let grid=view::GameGrid::new(w,h);
+                (grid.start(app.files_scroll),grid.capacity())
+            } else { (0,app.files.len()) };
+            let entries:Vec<_>=app.files.iter().skip(offset).take(limit).map(|entry|view::FileEntry{
                 name:&entry.name,directory:entry.directory,origin:if entry.path==Path::new(SD_CARD){"Removable storage"}else{"USB storage"},archive:entry.archive_row(kind),
                 cover:app.neogeo.get(&entry.path).map(|item|item.cover.as_slice()),
+                installed:kind==FileKind::Games && debug_usb::installed_id(&entry.path).is_some(),
             }).collect();
             let areas=view::files_pressed(screen,view::Files{
-                kind:match kind{FileKind::Games=>view::FileKind::Games,FileKind::Media=>view::FileKind::Media,FileKind::Storage=>view::FileKind::Storage},
-                location:&label,volume_root,pc_mode:app.usb.mode=="pc",entries:&entries,start:app.files_scroll,selected:if app.controller_available{app.files_scroll}else{usize::MAX},
+                kind:match kind{FileKind::Games=>view::FileKind::Games{offset,total:app.files.len()},FileKind::Media=>view::FileKind::Media,FileKind::Storage=>view::FileKind::Storage},
+                location:&label,volume_root,pc_mode:app.usb.mode=="pc",entries:&entries,start:app.files_scroll-offset,selected:if app.controller_available{app.files_scroll}else{usize::MAX},
                 empty_message:app.files.is_empty().then_some(empty),usb_status:"",
             },match pressed{Some(Action::File(i)|Action::Extract(i))=>Some(i),_=>None});
             if kind==FileKind::Media {
@@ -2339,7 +2367,13 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             }
             else{
                 let app_id=match kind {
-                    FileKind::Games=>Some("games"),FileKind::Media=>Some("media"),
+                    FileKind::Games=>{
+                        let valid=Path::new(FILE_ROOT).canonicalize().and_then(|root|path.canonicalize()
+                            .map(|file|device_game(&file,&root))).unwrap_or(false);
+                        if !valid {app.notice("Game unavailable");return Ok(());}
+                        Some("games")
+                    },
+                    FileKind::Media=>Some("media"),
                     FileKind::Storage=>match path.extension().and_then(|value|value.to_str()).map(str::to_ascii_lowercase).as_deref(){
                         _ if volumes::category(&path).is_some()=>Some("media"),
                         Some("nes"|"sfc"|"smc"|"gb"|"gbc"|"gba"|"gen"|"md"|"sms"|"gg"|"pce"|"cue"|"iso"|"chd"|"zip")=>Some("games"),_=>None,
@@ -4073,6 +4107,41 @@ mod tests {
         // Existing zipped ROM launch is distinct from the Extract badge.
         dispatch(&mut app,Action::File(0),1024,600,&tx).unwrap();
         assert_eq!(app.page,Page::Application("games"));
+    }
+
+    #[test]
+    fn games_swipe_and_direction_keys_open_the_same_tile_on_page_two() {
+        let mut app=App::new(true,Rotation::R90);
+        app.page=Page::Files(FileKind::Games);
+        let mut screen=new_screen(File::open("/dev/null").unwrap(),640,480);
+        let assets=Assets::new();
+        let capacity=view::GameGrid::new(640,480).capacity();
+        for i in 0..capacity+2 {
+            let name=format!("Game {i}");
+            app.files.push(FileEntry {path:app.file_directory.join(&name), name, directory:i==0});
+        }
+        render(&mut screen,&mut app,&assets,0.,0.);
+        let tiles=|a:&App|a.hits.iter().filter_map(|hit|match hit.action {
+            Action::File(i)=>Some(i), _=>None
+        }).collect::<Vec<_>>();
+        assert_eq!(tiles(&app),(0..capacity).collect::<Vec<_>>());
+        for event in [Touch::Down(140,350),Touch::Move(140,200),Touch::Up(140,200)] {
+            assert_eq!(app.input(Event::Touch(event),640,480),None);
+        }
+        render(&mut screen,&mut app,&assets,0.,0.);
+        assert_eq!(tiles(&app),[capacity,capacity+1]);
+        let hit=app.hits.iter().find(|h|h.action==Action::File(capacity+1)).unwrap().rect;
+        let (x,y)=(hit.x+hit.w/2,hit.y+hit.h/2);
+        assert_eq!(app.input(Event::Touch(Touch::Down(x,y)),640,480),None);
+        assert_eq!(app.input(Event::Touch(Touch::Up(x,y)),640,480),Some(Action::File(capacity+1)));
+        app.controller_available=true;
+        app.files_scroll=1;
+        let (tx,_rx)=mpsc::channel();
+        for _ in 0..2 {
+            let down=app.input(Event::Key(108),640,480).unwrap();
+            dispatch(&mut app,down,640,480,&tx).unwrap();
+        }
+        assert_eq!(app.files_scroll,capacity+1);
     }
 
     #[test]

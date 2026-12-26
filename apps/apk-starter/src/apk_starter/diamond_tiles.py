@@ -54,13 +54,15 @@ CSS = """
 .diamond-collection button.tile .glyph { font-size: 37px; font-weight: 300; }
 .diamond-collection button.tile .name { font-size: 16px; font-weight: 600; }
 .diamond-collection button.tile .action { font-size: 12px; opacity: 0.92; }
-.diamond-collection button:hover { outline: 2px solid rgba(255,255,255,0.65); outline-offset: -2px; }
+.diamond-collection:not(.selection-only) button:hover { outline: 2px solid rgba(255,255,255,0.65); outline-offset: -2px; }
+.diamond-collection.selection-only button:focus,
 .diamond-collection button:focus-visible { outline: 3px solid white; outline-offset: -3px; }
 .diamond-collection button.tile:active {
     border-width: 4px 1px 2px 3px;
     border-color: rgba(0,0,0,0.44) rgba(255,255,255,0.24) rgba(255,255,255,0.4) rgba(0,0,0,0.3);
 }
 .diamond-collection.editing button.tile { outline: 1px dashed rgba(255,255,255,0.5); outline-offset: -6px; }
+.diamond-collection.selection-only.editing button.tile:focus,
 .diamond-collection.editing button.tile:focus-visible,
 .diamond-collection.editing button.tile:drop(active) { outline: 3px solid white; }
 .diamond-collection.editing button.tile.picked {
@@ -179,7 +181,7 @@ class Tile:
 class Collection(Gtk.Box):
     """Relayout on actual viewport changes. Keep tiles and focus while resizing."""
 
-    def __init__(self, title: str, commands):
+    def __init__(self, title: str, commands, *, selection_only=False):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         global _style
         if _style is None:
@@ -191,6 +193,12 @@ class Collection(Gtk.Box):
             Gtk.StyleContext.add_provider_for_display(self.get_display(), _style,
                                                       Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.add_css_class("diamond-collection")
+        self.selection_only = selection_only
+        self.selection = None
+        if selection_only:
+            self.add_css_class("selection-only")
+            self.set_can_target(False)
+            self.connect("map", lambda _: self._restore_selection())
         self.overlay = Gtk.Overlay(vexpand=True)
         self.append(self.overlay)
         self.shade = Gtk.Button(visible=False, focusable=False)
@@ -240,12 +248,13 @@ class Collection(Gtk.Box):
         self.overlay.set_child(self.scroll)
         # A stationary tablet contact first reaches X11 as a held pointer
         # after the dashboard distinguishes it from scrolling.
-        hold = Gtk.GestureLongPress(delay_factor=0.5)
-        secondary = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
-        for gesture in (hold, secondary):
-            gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-            gesture.connect("pressed", self._pressed)
-            self.scroll.add_controller(gesture)
+        if not selection_only:
+            hold = Gtk.GestureLongPress(delay_factor=0.5)
+            secondary = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+            for gesture in (hold, secondary):
+                gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+                gesture.connect("pressed", self._pressed)
+                self.scroll.add_controller(gesture)
         self.notice = Gtk.Label(wrap=True, xalign=0, visible=False, wrap_mode=Pango.WrapMode.WORD_CHAR)
         self.notice.add_css_class("caption")
         self.append(self.notice)
@@ -319,6 +328,8 @@ class Collection(Gtk.Box):
                     button.set_tooltip_text(f"{tile.name} · {tile.action}" if tile.action else tile.name)
             else:
                 button = tile.button(self._click)
+                if self.selection_only:
+                    button.connect("notify::has-focus", self._focused, tile.key)
             self.tiles[tile.key] = tile, button
         if self.picked not in self.tiles:
             self.picked = None
@@ -344,7 +355,7 @@ class Collection(Gtk.Box):
         self.buttons = [(self.tiles[key][1], i == 0) for i, key in enumerate(self.keys)]
         for tile, button in self.tiles.values():
             button.set_sensitive(editing or tile.activate is not None)
-            if editing and not getattr(button, "_diamond_drag", False):
+            if editing and not self.selection_only and not getattr(button, "_diamond_drag", False):
                 self._drag_controls(button, tile.key)
                 button._diamond_drag = True
         self._highlight()
@@ -352,8 +363,55 @@ class Collection(Gtk.Box):
         if focus in self.tiles:
             self.tiles[focus][1].grab_focus()
 
+    def _focused(self, button, _prop, key):
+        if button.has_focus():
+            self.selection = key
+
+    def _restore_selection(self):
+        if not self.selection_only or not self.get_mapped() or self.menu.get_visible() or not self.is_sensitive():
+            return
+        if self.selection not in self.tiles or not self.tiles[self.selection][1].is_sensitive():
+            self.selection = next((key for key in self.keys if self.tiles[key][1].is_sensitive()), None)
+        if self.selection is not None:
+            self.tiles[self.selection][1].grab_focus()
+
+    def _navigate(self, key, focus, target):
+        step = 1 if key in (Gdk.KEY_Right, Gdk.KEY_Down) else -1
+        if self.menu.get_visible():
+            commands = [b for b in [self.arrange, *self.commands] if b.get_visible()]
+        elif target is None:
+            commands = [self.reset, self.cancel, self.done]
+            if focus not in commands or key == Gdk.KEY_Up:
+                self._restore_selection()
+                return
+        else:
+            commands = None
+        if commands:
+            index = commands.index(focus) if focus in commands else -step
+            commands[(index + step) % len(commands)].grab_focus()
+            return
+        index = self.keys.index(target)
+        columns = self.layout_buttons[0]
+        # The first tile spans cells 0 and 1. All other tiles occupy
+        # cell index + 1. Clamp a vertical move into a short final row.
+        row = (index + 1) // columns
+        if key == Gdk.KEY_Up:
+            index = max(0, index - columns) if row else index
+        elif key == Gdk.KEY_Down:
+            if row < len(self.keys) // columns:
+                index = min(len(self.keys) - 1, index + columns)
+            elif self.draft is not None:
+                self.done.grab_focus()
+                return
+        else:
+            index = (index + step) % len(self.keys)
+        self.tiles[self.keys[index]][1].grab_focus()
+
     def _highlight(self):
-        if self.draft is not None:
+        if self.draft is not None and self.selection_only:
+            self.hint.set_text(_("Choose a new position for {name}").format(name=self.tiles[self.picked][0].name)
+                               if self.picked else _("Choose a tile, then its new position"))
+        elif self.draft is not None:
             self.hint.set_text(_("Tap a new position for {name}").format(name=self.tiles[self.picked][0].name)
                                if self.picked else _("Tap a tile, then its new position, or drag it"))
         for key, (_tile, button) in self.tiles.items():
@@ -384,6 +442,7 @@ class Collection(Gtk.Box):
         self.draft = self.picked = self.dragging = None
         self.message(self.previous_message)
         self._update()
+        self._restore_selection()
 
     def _command(self, callback):
         self._dismiss()
@@ -452,14 +511,17 @@ class Collection(Gtk.Box):
     def _key(self, _controller, key, _code, state):
         if self.held and key == self.held[0]:
             return True  # A held key repeats while the menu owns focus.
+        focus = self.get_root().get_focus()
+        target = next((k for k, (_, b) in self.tiles.items() if b == focus), None)
+        if self.selection_only and key in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
+            self._navigate(key, focus, target)
+            return True
         if self.menu.get_visible():
             if key == Gdk.KEY_Escape:
                 self._dismiss()
                 return True
             return False
         if self.draft is None:
-            focus = self.get_root().get_focus()
-            target = next((k for k, (_, b) in self.tiles.items() if b == focus), None)
             if key == Gdk.KEY_Menu or (key == Gdk.KEY_F10 and state & Gdk.ModifierType.SHIFT_MASK):
                 self._open_menu(target)
                 return True
@@ -540,6 +602,7 @@ class Collection(Gtk.Box):
                 self.cell_height = height
             return GLib.SOURCE_REMOVE
         self.layout_buttons, self.cell_height = (columns, self.buttons), height
+        selected = self.selection
         while (child := self.grid.get_first_child()) is not None:
             self.grid.remove(child)
         x = y = 0
@@ -553,15 +616,19 @@ class Collection(Gtk.Box):
         if y == 0 and x:
             # Reserve unused columns so a short collection does not stretch.
             self.grid.attach(Gtk.Box(), x, 0, columns - x, 1)
+        self.selection = selected
+        self._restore_selection()
         return GLib.SOURCE_REMOVE
 
 
 class Launcher(Collection):
     """One collection, context menu, launch and reload policy for all platforms."""
 
-    def __init__(self, window, stack, title, order, refresh=None, commands=()):
+    def __init__(self, window, stack, title, order, refresh=None, commands=(), *, guest_input=None):
         self.reload = refresh
-        super().__init__(title, [*commands, (_("Refresh"), lambda: self.reload()), (_("Close"), window.close)])
+        self.guest_input = guest_input
+        super().__init__(title, [*commands, (_("Refresh"), lambda: self.reload()), (_("Close"), window.close)],
+                         selection_only=guest_input is not None)
         self.window, self.layout_file = window, order
         self.discovery = None
         self.closed = threading.Event()
@@ -569,6 +636,12 @@ class Launcher(Collection):
         self.starting = False
         stack.add_named(self, "collection")
         window.connect("close-request", self._shutdown)
+
+    def _key(self, controller, key, code, state):
+        if self.selection_only and key == Gdk.KEY_Escape and self.draft is None and not self.menu.get_visible():
+            self.window.close()
+            return True
+        return super()._key(controller, key, code, state)
 
     def populate(self, tiles, count, add, notice="", detail="", source=None):
         summary = _("1 app") if count == 1 else _("{count} apps").format(count=count)
@@ -578,7 +651,11 @@ class Launcher(Collection):
     def discover(self, read, show):
         self.discovery = Discovery(self, read, show)
         self.reload = self.discovery.refresh
-        show([], _("Reading SD card…"))
+        if self.selection_only:
+            # Do not focus a temporary command tile ahead of the first app.
+            self.message(_("Reading SD card…"))
+        else:
+            show([], _("Reading SD card…"))
         self.window.present()
         self.reload()
 
@@ -631,10 +708,13 @@ class Launcher(Collection):
             elif process is None:
                 self.set_sensitive(True)
                 self.message(error)
+                self._restore_selection()
             else:
                 self.child = process
                 self.window.set_visible(False)
                 self.window.unrealize()
+                if self.guest_input:
+                    self.guest_input(True)
                 threading.Thread(target=watch, args=(process,), daemon=True).start()
 
         def launch():
@@ -651,6 +731,8 @@ class Launcher(Collection):
         if self.closed.is_set() or self.child is not process:
             return
         self.child = None
+        if self.guest_input:
+            self.guest_input(False)
         self.set_sensitive(True)
         self.message(notice or "")
         self.window.present()
@@ -745,8 +827,11 @@ def browse(stack, roots, entries, choose, hint, returned=None):
     def up(*_args):
         nonlocal current
         if history:
+            previous_folder = current
             current = history.pop()
             refresh()
+            if panel.selection_only:
+                panel.selection = str(previous_folder)
         else:
             close()
 
@@ -775,7 +860,7 @@ def browse(stack, roots, entries, choose, hint, returned=None):
         label = f"{root.parent.name}/{current.relative_to(root.parent)}/" if root else _("SD card")
         path.set_text(label)
         panel.show_tiles(tiles, label, notice or ("" if tiles else hint))
-        if tiles:
+        if tiles and not panel.selection_only:
             panel.buttons[0][0].grab_focus()
 
     def refresh():
@@ -788,7 +873,10 @@ def browse(stack, roots, entries, choose, hint, returned=None):
             return True
         return False
 
-    panel = Collection(_("Add apps"), [(_("Back"), up), (_("Close"), close)])
+    panel = Collection(_("Add apps"), [(_("Back"), up), (_("Close"), close)],
+                       selection_only=getattr(previous, "selection_only", False))
+    if panel.selection_only:
+        back.set_can_target(False)
     page.append(panel)
     keys = Gtk.EventControllerKey()
     keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)

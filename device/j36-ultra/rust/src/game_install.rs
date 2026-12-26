@@ -35,10 +35,12 @@ fn read_record(path: &Path, bytes: &mut [u8]) -> io::Result<usize> {
     Ok(n)
 }
 
-fn owns_mirror(dir: &Path, id: &str) -> io::Result<bool> {
+fn owns_mirror(dir: &Path, id: &str, scan: Option<&crate::virtua::Directory>) -> io::Result<bool> {
     let marker = dir.join(OWNER);
     let mut bytes = [0; 65];
-    let result = if library::image_available() {
+    let result = if let Some(scan) = scan {
+        scan.child_record(id, OWNER, &mut bytes)
+    } else if library::image_available() {
         crate::virtua::prefix(
             Path::new(layout::share_image()),
             &marker,
@@ -58,10 +60,20 @@ fn owns_mirror(dir: &Path, id: &str) -> io::Result<bool> {
     }
 }
 
+pub(crate) fn in_owned_mirror(path: &Path) -> io::Result<bool> {
+    let games = Path::new(library::GAMES);
+    let Some(id) = path.strip_prefix(games).ok().and_then(|p| p.iter().next())
+        .and_then(|name| name.to_str()).filter(|id| valid_app_id(id)) else {
+        return Ok(false);
+    };
+    owns_mirror(&games.join(id), id, None)
+}
+
 // A cached Games folder can outlive an update. Only the current entry of
 // an owned mirror names a managed app. Never execute a stale copy on error.
 pub fn launch_id(path: &Path) -> io::Result<Option<&str>> {
     if let Some(id) = app_id(path) {
+        installed_entry(path, id)?;
         return Ok(Some(id));
     }
     mirror_launch_id(path, Path::new(library::GAMES), Path::new(APPS))
@@ -79,32 +91,58 @@ fn mirror_launch_id<'a>(path: &'a Path, games: &Path, apps: &Path) -> io::Result
         return Ok(None);
     };
     let dir = games.join(id);
-    if parts.as_path().as_os_str().is_empty() || !owns_mirror(&dir, id)? {
+    if parts.as_path().as_os_str().is_empty() || !owns_mirror(&dir, id, None)? {
         return Ok(None);
     }
-    let package = apps.join(id);
-    let meta = fs::symlink_metadata(&package)?;
-    let mut bytes = [0; 1024];
-    let entry = if meta.is_file() {
-        id
-    } else if meta.is_dir() {
-        let n = read_record(&package.join(".mixdbg-entry"), &mut bytes)?;
-        std::str::from_utf8(&bytes[..n]).map_err(|_| io::ErrorKind::InvalidData)?
-    } else {
+    let entry = installed_entry(&apps.join(id), id)?;
+    if dir.join(entry).as_os_str() != path.as_os_str() {
         return Err(io::ErrorKind::InvalidData.into());
-    };
-    let invalid_entry = entry.split('/').enumerate().any(|(depth, part)| {
-        depth >= 32
+    }
+    Ok(Some(id))
+}
+
+// Match debug-app.h for both the tile and the launch request. The runner
+// still pins the selected files and validates them inside the sandbox.
+pub fn installed_entry(package: &Path, id: &str) -> io::Result<String> {
+    if !valid_app_id(id) || package.file_name().and_then(|n|n.to_str()) != Some(id) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let meta = fs::symlink_metadata(package)?;
+    if meta.is_file() {
+        return Ok(id.to_owned());
+    }
+    if !meta.is_dir() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut kind = [0; 16];
+    match read_record(&package.join(".mixdbg-kind"), &mut kind) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+        Ok(n) if matches!(&kind[..n], b"apk\n" | b"windows\n") => (),
+        Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+    }
+    let mut bytes = [0; 1024];
+    let n = read_record(&package.join(".mixdbg-entry"), &mut bytes)?;
+    let entry = std::str::from_utf8(&bytes[..n]).map_err(|_| io::ErrorKind::InvalidData)?;
+    let mut target = package.to_owned();
+    let mut parts = entry.split('/').enumerate().peekable();
+    while let Some((depth, part)) = parts.next() {
+        if depth >= 32
             || matches!(part, "" | "." | "..")
             || part.len() > 255
             || part.starts_with(".mixdbg-")
             || part.bytes().any(|b| b.is_ascii_control())
-    });
-    if invalid_entry || dir.join(entry).as_os_str() != path.as_os_str() {
-        return Err(io::ErrorKind::InvalidData.into());
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        target.push(part);
+        let item = fs::symlink_metadata(&target)?;
+        let valid = if parts.peek().is_some() { item.is_dir() } else { item.is_file() };
+        if !valid {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
     }
-    // app-runner pins and validates the executable inside its sandbox.
-    Ok(Some(id))
+    Ok(entry.to_owned())
 }
 
 fn generation(path: &Path) -> io::Result<String> {
@@ -121,30 +159,46 @@ fn generation(path: &Path) -> io::Result<String> {
     ))
 }
 
-pub fn append_pending(entries: &mut library::Entries) {
-    for app in fs::read_dir(APPS).into_iter().flatten().flatten() {
-        let path = app.path();
-        let Some(id) = app_id(&path) else { continue };
-        merge_package(entries, &path, id, Path::new(RECEIPTS));
-    }
+pub(crate) fn append_pending(entries: &mut library::Entries, scan: Option<&crate::virtua::Directory>) {
+    merge_packages(entries, Path::new(APPS), Path::new(RECEIPTS), scan);
 }
 
-fn merge_package(entries: &mut library::Entries, path: &Path, id: &str, receipts: &Path) {
-    let Ok(version) = generation(path) else {
-        return;
-    };
-    if let Some(entry) = entries
-        .iter_mut()
-        .find(|(p, _)| p.file_name() == path.file_name())
-    {
+fn receipt_matches(receipt: &Path, version: &str) -> bool {
+    let mut bytes = [0; 128];
+    read_record(receipt, &mut bytes).is_ok_and(|n| &bytes[..n] == version.as_bytes())
+}
+
+fn merge_packages(entries: &mut library::Entries, apps: &Path, receipts: &Path, scan: Option<&crate::virtua::Directory>) {
+    let mut pending = std::collections::BTreeSet::new();
+    for app in fs::read_dir(apps).into_iter().flatten().flatten() {
+        if let Some(id) = app.file_name().to_str().filter(|id| valid_app_id(id)) {
+            pending.insert(id.to_owned());
+        }
+    }
+    entries.retain_mut(|(path, directory)| {
+        let Some(id) = path.file_name().and_then(|s| s.to_str()).filter(|id| valid_app_id(id)) else {
+            return true;
+        };
+        // Avoid walking unrelated folders on an exported card.
+        let installed = pending.remove(id);
+        if !*directory || (!installed && !receipts.join(id).is_file()) || !owns_mirror(path, id, scan).unwrap_or(false) {
+            return true;
+        }
         // A deployed update can precede the VIRTUA copy by an entire PC
         // session. Always launch the current package for its own mirror.
-        if entry.1 && owns_mirror(&entry.0, id).unwrap_or(false) {
-            *entry = (path.to_owned(), false);
-        }
-    } else if fs::read_to_string(receipts.join(id)).ok().as_ref() != Some(&version) {
+        let package = apps.join(id);
+        if installed_entry(&package, id).is_err() { return false; }
+        *path = package;
+        *directory = false;
+        true
+    });
+    for id in pending {
+        let path = apps.join(&id);
+        let Ok(version) = generation(&path) else { continue; };
         // Respect a user's deletion of an already published game.
-        entries.push((path.to_owned(), false));
+        if !receipt_matches(&receipts.join(&id), &version) && installed_entry(&path, &id).is_ok() {
+            entries.push((path, false));
+        }
     }
 }
 
@@ -325,7 +379,7 @@ pub fn start() {
                 continue;
             };
             let receipt = Path::new(RECEIPTS).join(id);
-            if fs::read_to_string(&receipt).ok().as_ref() == Some(&version) {
+            if receipt_matches(&receipt, &version) {
                 continue;
             }
             if active().is_err() {
@@ -402,6 +456,36 @@ mod tests {
     }
 
     #[test]
+    fn package_entries_and_kind_match_the_runner() {
+        let tmp = std::env::temp_dir().join(format!("diamond-game-entry-{}", std::process::id()));
+        let src = tmp.join("apps/game");
+        let kind = src.join(".mixdbg-kind");
+        let entry = src.join(".mixdbg-entry");
+        fs::create_dir_all(src.join("bin")).unwrap();
+        fs::write(src.join("bin/run"), "program").unwrap();
+        fs::write(&entry, "bin/run").unwrap();
+        let menu = || {
+            let mut entries = Vec::new();
+            merge_packages(&mut entries, &tmp.join("apps"), &tmp, None);
+            entries
+        };
+        for value in ["apk\n", "windows\n"] {
+            fs::write(&kind, value).unwrap();
+            assert_eq!(menu(), [(src.clone(), false)]);
+        }
+        fs::write(&kind, "apk").unwrap();
+        assert!(menu().is_empty());
+        fs::remove_file(&kind).unwrap();
+        std::os::unix::fs::symlink("bin",src.join("link")).unwrap();
+        std::os::unix::fs::symlink("bin/run",src.join("alias")).unwrap();
+        for value in ["bin", "bin/missing", "link/run", "alias", "bin/../bin/run", ".mixdbg-entry"] {
+            fs::write(&entry, value).unwrap();
+            assert!(menu().is_empty());
+        }
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
     fn owned_mirror_launches_the_latest_package_while_publication_is_pending() {
         let tmp = std::env::temp_dir().join(format!("diamond-game-menu-{}", std::process::id()));
         let src = tmp.join("apps/game");
@@ -416,7 +500,7 @@ mod tests {
         let marker = public.join(OWNER);
         let receipt = receipts.join("game");
         let menu = |mut entries: library::Entries| {
-            merge_package(&mut entries, &src, "game", &receipts);
+            merge_packages(&mut entries, &tmp.join("apps"), &receipts, None);
             entries
         };
         let folder = vec![(public.clone(), true)];
@@ -442,6 +526,10 @@ mod tests {
         assert_eq!(menu(folder.clone()), folder);
         fs::write(&marker, "game").unwrap();
         fs::remove_file(src.join(".mixdbg-entry")).unwrap();
+        assert!(menu(folder.clone()).is_empty());
+        fs::remove_dir_all(&src).unwrap();
+        assert!(menu(folder.clone()).is_empty());
+        fs::remove_file(&marker).unwrap();
         assert_eq!(menu(folder.clone()), folder);
         fs::remove_dir_all(tmp).unwrap();
     }

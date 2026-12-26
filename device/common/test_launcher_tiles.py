@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import ANY, Mock, patch
@@ -253,6 +254,100 @@ class LauncherTiles(unittest.TestCase):
             self.assertFalse(request.exists())
         with patch.dict(os.environ, DIAMOND_TASKS="0"):
             self.assertFalse(Launcher.request(panel, "org.example.app"))
+
+    def test_virtua_selection_and_guest_return(self):
+        from apk_starter.diamond_tiles import Gdk, Launcher, Tile, browse
+        self.enterContext(patch.dict(os.environ, DIAMOND_TASKS="0"))
+        window = Gtk.Window(default_width=640, default_height=480)
+        self.addCleanup(window.close)
+        stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
+        events, opened = [], []
+        panel = Launcher(window, stack, "Virtua", self.home / "layout.json", Mock(), guest_input=events.append)
+        window.set_child(stack)
+        window.present()
+        tiles = [Tile(str(i), "Games", str(i), lambda i=i: opened.append(i)) for i in range(10)]
+        panel.populate(tiles, len(tiles), Mock())
+
+        def focused(index):
+            return window.get_focus() == panel.tiles[str(index)][1]
+
+        def press(key):
+            self.assertTrue(panel._key(None, key, 0, 0))
+            panel._released(None, key, 0, 0)
+
+        self.until(lambda: panel.width >= 500 and focused(0))
+        self.assertFalse(panel.get_can_target())
+        press(Gdk.KEY_Right)
+        self.assertTrue(focused(1))
+        press(Gdk.KEY_Down)
+        self.assertTrue(focused(1 + panel.layout_buttons[0]))
+        press(Gdk.KEY_Up)
+        self.assertTrue(focused(1))
+        press(Gdk.KEY_Menu)
+        self.assertTrue(panel.menu.get_visible())
+        self.assertEqual(panel.anchor, "1")
+        self.assertEqual(window.get_focus(), panel.arrange)
+        press(Gdk.KEY_Down)
+        self.assertEqual(window.get_focus(), panel.commands[0])
+        press(Gdk.KEY_Escape)
+        self.assertFalse(panel.menu.get_visible())
+        self.assertTrue(focused(1))
+        press(Gdk.KEY_Menu)
+        window.get_focus().activate()
+        self.until(lambda: panel.picked == "1" and focused(1))
+        for _ in panel.keys:
+            press(Gdk.KEY_Down)
+            if window.get_focus() == panel.done:
+                break
+        self.assertEqual(window.get_focus(), panel.done)
+        press(Gdk.KEY_Left)
+        self.assertEqual(window.get_focus(), panel.cancel)
+        press(Gdk.KEY_Up)
+        self.assertIn(window.get_focus(), [button for button, _ in panel.buttons])
+        press(Gdk.KEY_Down)
+        self.assertEqual(window.get_focus(), panel.done)
+        window.get_focus().activate()
+        self.until(lambda: panel.draft is None and focused(panel.selection))
+        panel.tiles["1"][1].grab_focus()
+        press(Gdk.KEY_Return)
+        self.assertEqual(opened, [1])
+        panel.populate(tiles[::-1], len(tiles), Mock())
+        self.assertTrue(focused(1))
+        panel.width = 300
+        panel._layout()
+        self.assertTrue(focused(1))
+
+        root = self.home / "virtua"
+        (root / "Tools").mkdir(parents=True)
+        (root / "Games" / "Puzzle").mkdir(parents=True)
+        (root / "Tools" / "Notes").mkdir()
+        browse(stack, (root,), lambda *_: (), Mock(), "Empty")
+        page = stack.get_visible_child()
+        folders = page.get_last_child()
+        self.until(lambda: folders.keys and window.get_focus() == folders.buttons[0][0])
+        self.assertFalse(folders.get_can_target())
+        folders._key(None, Gdk.KEY_Right, 0, 0)
+        folders._key(None, Gdk.KEY_Return, 0, 0)
+        folders._released(None, Gdk.KEY_Return, 0, 0)
+        self.until(lambda: folders.keys == [str(root / "Tools" / "Notes")])
+        back = page.get_first_child().get_first_child()
+        back.emit("clicked")
+        self.until(lambda: len(folders.keys) == 2 and window.get_focus() == folders.buttons[1][0])
+        back.emit("clicked")
+        self.until(lambda: stack.get_visible_child() == panel and focused(1))
+
+        panel.start("bad", Mock(side_effect=OSError("missing")), Mock())
+        self.until(lambda: not panel.starting and focused(1))
+        self.assertEqual(events, [])
+        finished = threading.Event()
+        self.addCleanup(finished.set)
+        panel.start("game", Mock(), lambda _: finished.wait() and "")
+        self.until(lambda: events == [True] and not window.get_visible())
+        finished.set()
+        self.until(lambda: events == [True, False] and window.get_visible() and focused(1))
+        self.assertEqual(opened, [1])
+        press(Gdk.KEY_Escape)
+        self.assertTrue(panel.closed.is_set())
 
     def test_android_launch_manage_and_add_from_empty(self):
         from apk_starter import diamond, gui

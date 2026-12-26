@@ -39,6 +39,42 @@ class VirtuaTests(unittest.TestCase):
         settings.start()
         self.addCleanup(settings.stop)
 
+    def test_control_channel_is_private_and_only_live_during_launcher(self):
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        os.set_blocking(reader, False)
+        os.set_inheritable(writer, True)
+
+        def run(guest_input):
+            self.assertNotIn("DIAMOND_VIRTUA_CONTROL_FD", os.environ)
+            self.assertFalse(os.get_inheritable(writer))
+            guest_input(True)
+            guest_input(False)
+            return launcher.LIBRARY_EXIT
+
+        with patch.dict(os.environ, DIAMOND_VIRTUA_CONTROL_FD=str(writer)), patch.object(launcher, "run", run):
+            self.assertEqual(launcher.main(), launcher.LIBRARY_EXIT)
+        self.assertEqual(os.read(reader, 2), b"PS")
+        self.assertEqual(os.read(reader, 1), b"")
+
+    def test_invalid_control_channel_cannot_write_to_stdout_or_a_file(self):
+        with tempfile.TemporaryFile() as stream, patch.object(launcher, "run") as run:
+            for value in ("bad", "1", str(stream.fileno())):
+                with patch.dict(os.environ, DIAMOND_VIRTUA_CONTROL_FD=value), self.assertRaises(RuntimeError):
+                    launcher.main()
+            run.assert_not_called()
+
+    @patch.object(launcher, "configure")
+    @patch.object(launcher, "start_program")
+    def test_direct_entry_hands_over_only_while_child_is_running(self, start, configure):
+        program = executable(self.installed / "Notes")
+        events = []
+        start.return_value.wait.side_effect = lambda: events.append("wait") or 7
+        with patch.dict(os.environ, DIAMOND_LAUNCH_ENTRY=str(program)):
+            self.assertEqual(launcher.run(events.append), 7)
+        self.assertEqual(events, [True, "wait", False])
+        start.assert_called_once_with(program)
+
     def test_collections_and_desktop_icons(self):
         game = executable(self.public / "games/Puzzle/launch", machine=3)
         installed = executable(self.installed / "Notes")

@@ -513,17 +513,140 @@ pub fn device_info(screen:&mut Screen, rows:&[(String,String)], scroll:usize) {
 }
 
 #[derive(Clone,Copy)]
-pub enum FileKind {Storage,Media,Games}
+pub enum FileKind {Storage,Media,Games { offset: usize, total: usize }}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveRow { Extract, ReadOnly }
 pub struct FileEntry<'a> {
     pub name:&'a str,pub directory:bool,pub origin:&'a str,pub archive:Option<ArchiveRow>,
-    pub cover:Option<&'a [u8]>,
+    pub cover:Option<&'a [u8]>,pub installed:bool,
 }
 pub struct Files<'a> {
     pub kind:FileKind,pub location:&'a str,pub volume_root:bool,pub pc_mode:bool,
     pub entries:&'a [FileEntry<'a>],pub start:usize,pub selected:usize,
     pub empty_message:Option<&'a str>,pub usb_status:&'a str,
+}
+
+/// One page of the library. Both input paths and the renderer use these cells.
+#[derive(Clone, Copy)]
+pub struct GameGrid {
+    columns: usize,
+    rows: usize,
+    width: i32,
+    height: i32,
+}
+
+impl GameGrid {
+    pub fn new(width: i32, height: i32) -> Self {
+        let width = (width - 48).max(1);
+        let height = (height - 106 - 58).max(1);
+        let columns = ((width + 12) / 168).clamp(if width >= 260 { 2 } else { 1 }, 8) as usize;
+        let rows = ((height + 12) / 138).clamp(1, 6) as usize;
+        Self { columns, rows, width, height }
+    }
+
+    pub fn capacity(self) -> usize { self.columns * self.rows }
+    pub fn start(self, index: usize) -> usize { index / self.capacity() * self.capacity() }
+
+    pub fn navigate(self, index: usize, count: usize, key: u16) -> usize {
+        let last = count.saturating_sub(1);
+        let i = index.min(last);
+        let cols = self.columns;
+        match key {
+            105 if i % cols != 0 => i - 1,
+            106 if i % cols + 1 < cols => (i + 1).min(last),
+            103 if i >= cols => i - cols,
+            108 if i / cols < last / cols => (i + cols).min(last),
+            _ => i,
+        }
+    }
+
+    fn cell(self, slot: usize) -> Rect {
+        let column = (slot % self.columns) as i32;
+        let row = (slot / self.columns) as i32;
+        let x = |col| col * (self.width + 12) / self.columns as i32;
+        let y = |row| row * (self.height + 12) / self.rows as i32;
+        Rect { x: 24 + x(column), y: 106 + y(row),
+            w: x(column + 1) - x(column) - 12, h: y(row + 1) - y(row) - 12 }
+    }
+}
+
+// Keep the original package ID for dispatch. Only shorten the generated
+// PowerEngine suffix in the caption. The selected ID remains in the header.
+fn game_caption<'a>(entry: &FileEntry<'a>) -> &'a str {
+    if entry.installed && entry.name.starts_with("power-") {
+        if let Some((name, suffix)) = entry.name.rsplit_once('-') {
+            if name.len() > 6 && suffix.len() == 12 && suffix.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return name;
+            }
+        }
+    }
+    entry.name
+}
+
+fn game_tile(screen: &mut Screen, rect: Rect, entry: &FileEntry<'_>, selected: bool) {
+    let Rect { x, y, w, h } = rect;
+    let color = if entry.directory { 0xffce7d } else if entry.installed { 0x6ee5c7 } else { 0x91c9ff };
+    let accent = if screen.light { blend(color, 0x153959, 0.60) } else { color };
+    let border = if selected { 3 } else { 1 };
+    if selected {
+        screen.rounded_colors(x, y, w, h, 15, accent, accent);
+    } else {
+        screen.rounded(x, y, w, h, 15, 0x475363);
+    }
+    let top = if selected { 0x3a5063 } else { 0x253442 };
+    let bottom = if selected { 0x263e50 } else { 0x131d28 };
+    screen.rounded_gradient(x + border, y + border, w - 2*border, h - 2*border, 15 - border, top, bottom);
+    let cx = x + w/2;
+    let cy = y + (h-35)/2;
+    let size = (h-62).clamp(18, 52).min(w-20);
+    if entry.directory {
+        let left = cx - size/2;
+        screen.rounded_colors(left, cy - size*2/5, size/2, size/3, 5, accent, accent);
+        screen.rounded_colors(left, cy - size/4, size, size*3/5, 5, accent, blend(accent,0x704c23,0.24));
+    } else if let Some(tile) = entry.cover.filter(|tile| tile.len() == 40*40*3) {
+        let side = size.min(40);
+        for dy in 0..side {
+            for dx in 0..side {
+                let i = ((dy*40/side)*40 + dx*40/side) as usize * 3;
+                let rgb = u32::from_be_bytes([0, tile[i], tile[i+1], tile[i+2]]);
+                screen.rect(cx - side/2 + dx, cy - side/2 + dy, 1, 1, rgb);
+            }
+        }
+    } else {
+        icon(screen, cx - size/2, cy - size/2, size, if entry.installed {Icon::Joystick} else {Icon::Games}, accent);
+    }
+    let name = game_caption(entry);
+    let scale = if text_width(name, 2) <= w - 20 { 2 } else { 1 };
+    let label = fit_text(name, scale, w - 20);
+    let ty = y + h - 29;
+    screen.text_case(cx - text_width(label, scale)/2, ty, label, scale, 0xf2f6fc);
+    if selected {
+        screen.rounded_colors(cx - 16, y + 8, 32, 4, 2, accent, accent);
+    }
+}
+
+fn game_tiles(screen: &mut Screen, state: &Files<'_>, offset: usize, total: usize,
+              pressed: Option<usize>) -> Vec<(usize, Rect)> {
+    let width = screen.width as i32;
+    let grid = GameGrid::new(width, screen.height as i32);
+    let pages = total.div_ceil(grid.capacity());
+    let mut available = width - 52;
+    if pages > 1 {
+        let label = format!("{} / {}", offset / grid.capacity() + 1, pages);
+        let span = text_width(&label, 2);
+        screen.text_case(width - 26 - span, 80, &label, 2, 0xb8d5eb);
+        available -= span + 16;
+    }
+    let caption = state.selected.checked_sub(offset).and_then(|i| state.entries.get(i))
+        .map_or(state.location, |entry| entry.name);
+    let scale = if text_width(caption, 2) <= available { 2 } else { 1 };
+    screen.text_case(26, 80, fit_text(caption, scale, available), scale, 0xb8d5eb);
+    state.entries.iter().take(grid.capacity()).enumerate().map(|(slot, entry)| {
+        let index = slot + offset;
+        let cell = grid.cell(slot);
+        game_tile(screen, cell.pressed(pressed == Some(index), 4, 4), entry, state.selected == index);
+        (index, cell)
+    }).collect()
 }
 
 pub fn file_visible(height:i32,volume_root:bool,usb_status:bool)->usize {
@@ -542,9 +665,12 @@ pub fn files(screen:&mut Screen,state:Files<'_>)->Vec<(usize,Rect)> {
 }
 pub fn files_pressed(screen:&mut Screen,state:Files<'_>,pressed:Option<usize>)->Vec<(usize,Rect)> {
     let(w,h)=(screen.width as i32,screen.height as i32);
+    if let FileKind::Games { offset, total } = state.kind {
+        if !state.entries.is_empty() { return game_tiles(screen, &state, offset, total, pressed); }
+    }
     if !state.location.is_empty(){screen.text_case(26,80,fit_text(state.location,2,w-52),2,0xb8d5eb);}
     if state.volume_root {screen.text(26,80,if state.pc_mode {"PC MODE"} else {"STANDARD MODE"},2,0xb8d5eb);}
-    let kind=match state.kind {FileKind::Storage=>Icon::Storage,FileKind::Media=>Icon::Media,FileKind::Games=>Icon::Games};
+    let kind=match state.kind {FileKind::Storage=>Icon::Storage,FileKind::Media=>Icon::Media,FileKind::Games{..}=>Icon::Games};
     let mut areas=Vec::new();
     if let Some(message)=state.empty_message {
         icon(screen,(w-52)/2,h/2-59,52,kind,if screen.light {0x486582} else {0x98b2ce});
@@ -568,14 +694,6 @@ pub fn files_pressed(screen:&mut Screen,state:Files<'_>,pressed:Option<usize>)->
             else if entry.directory {
                 screen.rounded_colors(39,y+8,13,8,3,accent,accent);
                 screen.rounded_colors(38,y+13,28,17,4,accent,blend(accent,0x704c23,0.2));
-            } else if let Some(tile) = entry.cover.filter(|tile| tile.len() == 40*40*3) {
-                for dy in 0..32 {
-                    for dx in 0..32 {
-                        let i = ((dy*40/32)*40 + dx*40/32)*3;
-                        let rgb = u32::from_be_bytes([0, tile[i], tile[i+1], tile[i+2]]);
-                        screen.rect(36+dx as i32,y+4+dy as i32,1,1,rgb);
-                    }
-                }
             } else if entry.archive.is_some() {
                 // A zip fastener distinguishes archives without adding
                 // another selectable element or changing the list geometry.
@@ -584,7 +702,7 @@ pub fn files_pressed(screen:&mut Screen,state:Files<'_>,pressed:Option<usize>)->
                     screen.rect(48+dx,y+8+i as i32*3,3,2,0x454663);
                 }
                 screen.rounded(49,y+24,5,5,2,0x454663);
-            } else if matches!(state.kind,FileKind::Media|FileKind::Games) {icon(screen,39,y+5,27,kind,accent);}
+            } else if matches!(state.kind,FileKind::Media) {icon(screen,39,y+5,27,kind,accent);}
             else {
                 screen.rounded_colors(42,y+6,19,26,3,accent,blend(accent,0x546e93,0.2));
                 screen.rect(46,y+14,11,2,0x385578);screen.rect(46,y+20,8,2,0x385578);
@@ -643,6 +761,52 @@ pub fn power_for_pressed(screen:&mut Screen,selected:usize,controller:bool,press
         screen.text(x+56,top+10,label,2,0xf6f5ff);
     }
     if controller{screen.text(x+16,y+184,"A SELECT   B CANCEL",2,0xa3a4c8);}
+}
+
+#[cfg(test)]
+mod game_grid_tests {
+    use super::*;
+    #[test]
+    fn directions_follow_cells_and_reach_the_incomplete_last_page() {
+        let grid = GameGrid::new(640,480);
+        assert_eq!((grid.columns,grid.rows), (3,2));
+        assert_eq!(grid.navigate(0,8,105),0);
+        assert_eq!(grid.navigate(2,8,106),2);
+        assert_eq!(grid.navigate(2,8,108),5);
+        assert_eq!(grid.navigate(5,8,108),7);
+        assert_eq!(grid.start(7),6);
+        assert_eq!(grid.navigate(7,8,108),7);
+        assert_eq!(grid.navigate(7,8,103),4);
+        assert_eq!(grid.navigate(7,8,105),6);
+        assert_eq!(grid.navigate(6,8,106),7);
+        assert_eq!(grid.navigate(0,0,108),0);
+    }
+    #[test]
+    fn tiles_fit_between_the_title_and_controls() {
+        for (w,h) in [(320,240),(480,320),(640,480),(720,1280),(1280,720)] {
+            let grid = GameGrid::new(w,h);
+            for index in 0..grid.capacity() {
+                let r = grid.cell(index);
+                assert!(r.x >= 24 && r.y >= 106 && r.w > 0 && r.h > 0);
+                assert!(r.x+r.w <= w-24 && r.y+r.h <= h-58);
+                if index % grid.columns > 0 {
+                    let previous = grid.cell(index-1);
+                    assert_eq!(previous.x+previous.w+12,r.x);
+                }
+            }
+        }
+    }
+    #[test]
+    fn only_installed_package_captions_omit_generated_suffixes() {
+        let mut entry = FileEntry { name:"power-Example-38807e023a24", installed:true,
+            directory:false, origin:"", cover:None, archive:None };
+        assert_eq!(game_caption(&entry),"power-Example");
+        entry.installed=false;
+        assert_eq!(game_caption(&entry),entry.name);
+        entry.installed=true;
+        entry.name="power-Example-abcdefghijkl";
+        assert_eq!(game_caption(&entry),entry.name);
+    }
 }
 
 #[cfg(test)]

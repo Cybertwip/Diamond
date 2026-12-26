@@ -612,6 +612,8 @@ struct InputDevice {
     bool pad, published, keyboard, management_key;
     unsigned meta;
     float x, y;
+    KeySym direction;
+    uint64_t repeat_at;
     struct input_absinfo axes[2];
     struct app_input_proxy proxy;
     unsigned long blocked_keys[INPUT_WORDS(KEY_CNT)];
@@ -753,12 +755,49 @@ static unsigned refresh_inputs(int directory, int gamepads, struct InputDevice *
     return count;
 }
 
-static void move_pointer(Display *display, int *mx, int *my, int width, int height) {
-    if (*mx < 0) *mx = 0;
-    if (*my < 0) *my = 0;
-    if (*mx >= width) *mx = width - 1;
-    if (*my >= height) *my = height - 1;
-    XTestFakeMotionEvent(display, 0, *mx, *my, CurrentTime);
+struct AppPointer {
+    int x, y;
+    uint64_t until;
+};
+
+static void pointer_activity(struct AppPointer *pointer, uint64_t now) {
+    pointer->until = now + 3500;
+}
+
+static bool pointer_changed(bool visible, bool previous, int x, int y, int last_x, int last_y) {
+    // Hiding needs one clean copy even if the application has stopped drawing.
+    return visible != previous || (visible && (x != last_x || y != last_y));
+}
+
+static void move_pointer(Display *display, struct AppPointer *pointer, int width, int height, uint64_t now) {
+    if (pointer->x < 0) pointer->x = 0;
+    if (pointer->y < 0) pointer->y = 0;
+    if (pointer->x >= width) pointer->x = width - 1;
+    if (pointer->y >= height) pointer->y = height - 1;
+    pointer_activity(pointer, now);
+    XTestFakeMotionEvent(display, 0, pointer->x, pointer->y, CurrentTime);
+}
+
+static KeySym selection_step(struct InputDevice *pad, uint64_t now) {
+    float x = pad->x, y = pad->y;
+    float ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+    KeySym next = NoSymbol;
+    // Hysteresis prevents tiny diagonal fluctuations from switching rows.
+    if (ax >= .45f || ay >= .45f) {
+        bool horizontal = pad->direction == XK_Left || pad->direction == XK_Right;
+        if (ax > ay + .12f || ay > ax + .12f || !pad->direction) horizontal = ax >= ay;
+        next = horizontal ? (x < 0 ? XK_Left : XK_Right) : (y < 0 ? XK_Up : XK_Down);
+    } else if (ax > .25f || ay > .25f) {
+        return NoSymbol;
+    }
+    if (next != pad->direction) {
+        pad->direction = next;
+        pad->repeat_at = now + 360;
+        return next;
+    }
+    if (!next || now < pad->repeat_at) return NoSymbol;
+    pad->repeat_at = now + 120;
+    return next;
 }
 
 static void forward_key(Display *display, struct InputDevice *input, struct input_event event) {
@@ -778,7 +817,9 @@ static void forward_key(Display *display, struct InputDevice *input, struct inpu
         XTestFakeKeyEvent(display,event.code+8,event.value!=0,CurrentTime);
 }
 
-static void send_input(Display *display, struct InputDevice *inputs, unsigned count, bool captured, bool browser, bool keyboards_only, int *mx, int *my, int width, int height, float dt) {
+static void send_input(Display *display, struct InputDevice *inputs, unsigned count, bool captured,
+                       struct AppPointer *pointer, bool selecting, bool keyboards_only,
+                       int width, int height, float dt, uint64_t now) {
     struct input_event event;
     for(unsigned i=0;i<count;i++) for(unsigned n=0;n<256 && read(inputs[i].fd,&event,sizeof event)==sizeof event;n++) {
         if(inputs[i].published) {
@@ -794,6 +835,10 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
                 continue;
             }
         }
+        if(event.type==EV_ABS && (event.code==ABS_HAT0X || event.code==ABS_HAT0Y)) {
+            if(captured){inputs[i].blocked_axes[event.code]=event.value!=0;continue;}
+            if(inputs[i].blocked_axes[event.code]){if(!event.value)inputs[i].blocked_axes[event.code]=false;continue;}
+        }
         if(event.type==EV_ABS&&event.code<ABS_CNT&&inputs[i].pad) {
             unsigned axis=event.code==ABS_X?0:1;
             if(event.code==ABS_X||event.code==ABS_Y) {
@@ -808,24 +853,25 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
             if (event.type==EV_SYN && event.code==SYN_DROPPED) sync_keyboard(&inputs[i]);
         }
         if (keyboards_only) continue;
-        if (!browser && event.type == EV_ABS && (event.code == ABS_HAT0X || event.code == ABS_HAT0Y)) {
+        if (!pointer && event.type == EV_ABS && (event.code == ABS_HAT0X || event.code == ABS_HAT0Y)) {
             if (!event.value) continue;
             event.code = event.code == ABS_HAT0X ? (event.value < 0 ? KEY_LEFT : KEY_RIGHT)
                                                  : (event.value < 0 ? KEY_UP : KEY_DOWN);
             event.type = EV_KEY;
             event.value = 1;
         }
-        if (browser && event.type == EV_ABS && inputs[i].pad) {
+        if ((pointer || selecting) && event.type == EV_ABS && inputs[i].pad) {
             if (event.code == ABS_X) inputs[i].x = stick_value(&inputs[i].axes[0], event.value);
             if (event.code == ABS_Y) inputs[i].y = stick_value(&inputs[i].axes[1], event.value);
             continue;
         }
-        if (browser && event.type == EV_REL) {
-            if (event.code == REL_X) *mx += event.value;
-            if (event.code == REL_Y) *my += event.value;
+        if (pointer && event.type == EV_REL && event.value) {
+            if (event.code == REL_X) pointer->x += event.value;
+            if (event.code == REL_Y) pointer->y += event.value;
             if (event.code == REL_X || event.code == REL_Y)
-                move_pointer(display, mx, my, width, height);
+                move_pointer(display, pointer, width, height, now);
             if (event.code == REL_WHEEL || event.code == REL_HWHEEL) {
+                pointer_activity(pointer, now);
                 unsigned button = event.code == REL_WHEEL ? (event.value > 0 ? 4 : 5) : (event.value > 0 ? 7 : 6);
                 int steps = event.value > 0 ? event.value : -event.value;
                 for (int j = 0; j < steps && j < 16; j++) {
@@ -841,7 +887,7 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
         if(event.code==BTN_DPAD_DOWN) event.code=KEY_DOWN;
         if(event.code==BTN_DPAD_LEFT) event.code=KEY_LEFT;
         if(event.code==BTN_DPAD_RIGHT) event.code=KEY_RIGHT;
-        if (dashboard_controls) {
+        if (dashboard_controls || selecting) {
             KeySym ks=NoSymbol;
             switch(event.code) {
               case KEY_UP:ks=XK_Up;break; case KEY_DOWN:ks=XK_Down;break;
@@ -850,19 +896,21 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
               case BTN_EAST:case KEY_ESC:ks=XK_Escape;break;
               case KEY_SPACE:ks=XK_space;break;
               case BTN_WEST:if (books) ks=XK_m;break;
-              case BTN_NORTH:if (books) ks=XK_n;break;
+              case BTN_NORTH:if (selecting) ks=XK_Menu;else if (books) ks=XK_n;break;
               case BTN_TL:if (books) ks=XK_minus;break;
               case BTN_TR:if (books) ks=XK_plus;break;
             }
-            if (ks!=NoSymbol && event.value==1) tap(display,ks);
-        } else if(browser) {
-            if (event.code == BTN_SOUTH || event.code == BTN_LEFT)
-                XTestFakeButtonEvent(display, 1, event.value != 0, CurrentTime);
-            else if (event.code == BTN_EAST || event.code == BTN_RIGHT)
-                XTestFakeButtonEvent(display, 3, event.value != 0, CurrentTime);
-            else if (event.code == BTN_MIDDLE)
-                XTestFakeButtonEvent(display, 2, event.value != 0, CurrentTime);
-            else if (event.code==BTN_START && event.value!=2) key(display,XK_Return,event.value!=0);
+            bool repeat = selecting && event.value == 2 && (ks==XK_Up || ks==XK_Down || ks==XK_Left || ks==XK_Right);
+            if (ks!=NoSymbol && (event.value==1 || repeat)) tap(display,ks);
+        } else if(pointer) {
+            unsigned button = event.code == BTN_SOUTH || event.code == BTN_LEFT ? 1 :
+                              event.code == BTN_EAST || event.code == BTN_RIGHT ? 3 :
+                              event.code == BTN_MIDDLE ? 2 : 0;
+            if (button) {
+                if (event.value == 2) continue;
+                pointer_activity(pointer, now);
+                XTestFakeButtonEvent(display, button, event.value != 0, CurrentTime);
+            } else if (event.code==BTN_START && event.value!=2) key(display,XK_Return,event.value!=0);
             else if (event.value==1 && (event.code==KEY_LEFT || event.code==KEY_RIGHT ||
                                       event.code==KEY_UP || event.code==KEY_DOWN))
                 tap(display,event.code==KEY_LEFT ? XK_Left : event.code==KEY_RIGHT ? XK_Right :
@@ -900,12 +948,22 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
             }
         }
     }
-    if (browser && !keyboards_only && !captured) {
+    if ((pointer || selecting) && !keyboards_only && !captured) {
+        int dx = 0, dy = 0;
         for (unsigned i = 0; i < count; i++) if (inputs[i].pad) {
-            *mx += (int)(inputs[i].x * dt * 260.f);
-            *my += (int)(inputs[i].y * dt * 260.f);
+            if (selecting) {
+                KeySym direction = selection_step(&inputs[i], now);
+                if (direction != NoSymbol) tap(display, direction);
+            } else {
+                dx += (int)(inputs[i].x * dt * 260.f);
+                dy += (int)(inputs[i].y * dt * 260.f);
+            }
         }
-        move_pointer(display, mx, my, width, height);
+        if (pointer && (dx || dy)) {
+            pointer->x += dx;
+            pointer->y += dy;
+            move_pointer(display, pointer, width, height, now);
+        }
     }
     XFlush(display);
 }
@@ -929,18 +987,48 @@ static void type_text(Display *display,const char *line) {
     if (*line=='U') tap(display,XK_Return);
     XFlush(display);
 }
-static void capture_notification_input(struct InputDevice *inputs,unsigned count)
+static void capture_held_input(struct InputDevice *inputs,unsigned count)
 {
     for(unsigned i=0;i<count;i++) {
         if(inputs[i].published)proxy_capture(&inputs[i].proxy,inputs[i].fd);
         (void)ioctl(inputs[i].fd,EVIOCGKEY(sizeof inputs[i].blocked_keys),inputs[i].blocked_keys);
+        for(unsigned code=ABS_HAT0X; code<=ABS_HAT0Y; ++code) {
+            struct input_absinfo hat;
+            if (ioctl(inputs[i].fd,EVIOCGABS(code),&hat)>=0)
+                inputs[i].blocked_axes[code]=hat.value!=0;
+        }
         if(inputs[i].pad)for(unsigned axis=0;axis<2;axis++) {
             unsigned code=axis?ABS_Y:ABS_X;struct input_absinfo current=inputs[i].axes[axis];
             (void)ioctl(inputs[i].fd,EVIOCGABS(code),&current);
             inputs[i].blocked_axes[code]=stick_value(&inputs[i].axes[axis],current.value)!=0;
         }
         inputs[i].x=inputs[i].y=0;
+        inputs[i].direction=NoSymbol;
     }
+}
+
+// The Virtua frontend owns the write end. A child that needs pointer input
+// temporarily takes over the display. Ignore unknown bytes; EOF returns to
+// selection mode. Bound per-frame reads even if a guest writes continuously.
+static bool virtua_mode(int *fd, bool *selecting) {
+    if (*fd < 0) return false;
+    char commands[64];
+    ssize_t n = read(*fd, commands, sizeof commands);
+    bool before = *selecting;
+    if (n <= 0) {
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) return false;
+        close(*fd);
+        *fd = -1;
+        *selecting = true;
+    }
+    bool changed = before != *selecting;
+    for (ssize_t i = 0; i < n; ++i) {
+        if (commands[i] != 'P' && commands[i] != 'S') continue;
+        bool next = commands[i] == 'S';
+        if (*selecting != next) changed = true;
+        *selecting = next;
+    }
+    return changed;
 }
 static void discard_input(Display *display, struct InputDevice *inputs, unsigned count) {
     struct input_event event;
@@ -1030,7 +1118,7 @@ static enum control_status control_input(Display *display, pid_t app, struct Inp
                     notification_captured=notification_frame.bytes!=0;
                     if(notification_captured!=previous) {
                         discard_input(display,inputs,count);
-                        capture_notification_input(inputs,count);
+                        capture_held_input(inputs,count);
                     }
                     line[length]='\n';(void)send(STDIN_FILENO,line,length+1,MSG_NOSIGNAL);
                 }
@@ -1604,7 +1692,9 @@ int main(int argc,char **argv) {
     if(server==0) { stop_with_parent(runner);
         const char *ext = argc > 2 ? strrchr(argv[2],'.') : NULL;
         bool glx = compat || xbox || debug_app || (*render_node && (browser || !ext || strcasecmp(ext,".mp3")));
-        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nolisten","tcp","-ac","-noreset",glx ? "+extension" : "-extension","GLX",(char*)NULL);
+        // The shared XWD otherwise contains a persistent server-side cursor,
+        // even in gamepad-only apps. Composite one arrow on active input.
+        execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nocursor","-nolisten","tcp","-ac","-noreset",glx ? "+extension" : "-extension","GLX",(char*)NULL);
         perror("Xvfb launch"); _exit(127);
     }
     if(server<0) { perror("Xvfb fork"); return 1; }
@@ -1626,7 +1716,6 @@ int main(int argc,char **argv) {
     XSetErrorHandler(report_x_error);
     XSetIOErrorHandler(report_x_io_error);
     Window root=DefaultRootWindow(display);
-    diamond_root_pointer(display);
     struct browser_wm wm={0};
     if (browser || xbox || compat || camera || neogeo || books) wm=start_browser_wm(display,root);
     int event_base, damage_error;
@@ -1677,6 +1766,12 @@ int main(int argc,char **argv) {
             measure_frames = !fstat(marker, &info) && S_ISREG(info.st_mode);
             close(marker);
         }
+    }
+    int virtua_control[2] = {-1, -1};
+    if (virtua && pipe2(virtua_control, O_NONBLOCK | O_CLOEXEC) < 0) {
+        perror("Virtua input control");
+        terminate_child(server, SIGTERM);
+        return 1;
     }
     pid_t app=fork();
     if(app==0) {
@@ -1770,6 +1865,13 @@ int main(int argc,char **argv) {
             execl("/usr/bin/python3","python3","/opt/diamond/bin/diamond-camera.py",(char*)NULL);
         } else if(box86 || virtua) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0) _exit(126);
+            if (virtua) {
+                char fd[24];
+                close(virtua_control[0]);
+                snprintf(fd, sizeof fd, "%d", virtua_control[1]);
+                if (fcntl(virtua_control[1], F_SETFD, 0) < 0 ||
+                    setenv("DIAMOND_VIRTUA_CONTROL_FD", fd, 1) < 0) _exit(126);
+            }
             if (box86 && *render_node) {
                 unsetenv("LIBGL_ALWAYS_SOFTWARE");
                 setenv("DIAMOND_REQUIRE_GPU","1",1);
@@ -1819,12 +1921,14 @@ int main(int argc,char **argv) {
         }
         perror("Diamond launch"); _exit(127);
     }
+    if (virtua) close(virtua_control[1]);
     if (debug_app && app>0) {
         char message[32];
         int length=snprintf(message,sizeof message,"I%ld\n",(long)app);
         send(STDIN_FILENO,message,length,MSG_NOSIGNAL);
     }
-    int mx=var.xres/2,my=var.yres/2;
+    bool selecting = virtua, last_cursor = false;
+    struct AppPointer pointer = {.x = var.xres/2, .y = var.yres/2};
     struct sigaction resume_action={0};
     resume_action.sa_handler=on_resume;
     sigemptyset(&resume_action.sa_mask);
@@ -1879,6 +1983,7 @@ int main(int argc,char **argv) {
             break;
         }
         if(terminated(server)) { fprintf(stderr,"Xvfb exited while application was running\n"); server=-1; break; }
+        bool was_paused = paused;
         enum control_status control = control_input(display,app,inputs,count,&paused,fb,has_frame);
         if (control != CONTROL_READY) {
             if (control == CONTROL_CLOSED) result = 0;
@@ -1886,6 +1991,7 @@ int main(int argc,char **argv) {
             break;
         }
         if (paused) {
+            pointer.until = 0;
             timing = (struct frame_timing){0};
             if (!presented) startup_deadline=monotonic_ms()+75000;
             struct input_event ignored;
@@ -1893,6 +1999,14 @@ int main(int argc,char **argv) {
                 for (unsigned n=0; n<512 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; n++) {}
             usleep(16000);
             continue;
+        }
+        if (virtua_mode(&virtua_control[0], &selecting) || (virtua && was_paused)) {
+            // A held launcher action cannot click into a new window. Do the
+            // same in reverse so a child's final input cannot open a tile.
+            discard_input(display, inputs, count);
+            capture_held_input(inputs, count);
+            pointer.until = 0;
+            redraw = true;
         }
         if (display_events(display,(browser || xbox || compat) ? &wm : NULL,damage ? event_base+XDamageNotify : -1)) {
             XDamageSubtract(display,damage,None,None);
@@ -1921,6 +2035,8 @@ int main(int argc,char **argv) {
             }
             if(browser || compat) for (unsigned button = 1; button <= 3; button++)
                 XTestFakeButtonEvent(display,button,False,CurrentTime);
+            if (virtua) capture_held_input(inputs, count);
+            pointer.until = 0;
         }
         if (video!=MAP_FAILED && video_acquire(video,&video_front)) {
             video_active=true;
@@ -1946,11 +2062,16 @@ int main(int argc,char **argv) {
             }
             has_frame=true;
         }
-        send_input(display,inputs,count,notification_captured,browser || compat,(debug_app && !debug_apk) || xbox || keyboard_open,&mx,&my,var.xres,var.yres,dt);
+        bool pointer_mode = (browser || compat) && !selecting && !keyboard_open;
+        uint64_t input_time = monotonic_ms();
+        if (!pointer_mode || notification_captured) pointer.until = 0;
+        send_input(display,inputs,count,notification_captured,pointer_mode ? &pointer : NULL,
+                   selecting,(debug_app && !debug_apk) || xbox || keyboard_open,var.xres,var.yres,dt,input_time);
         bool show_buttons = !debug_app && !xbox && !compat && !browser && !camera && !neogeo && !books && !music_controls && (media_paused || monotonic_ms() < controls_until);
         bool active_overlay=show_buttons || keyboard_open || notification_pixels || monotonic_ms()<volume_until;
         if(notification_changed){redraw=true;notification_changed=false;}
-        bool cursor_moved=(browser || compat) && (mx!=last_x || my!=last_y);
+        bool cursor_visible = input_time < pointer.until;
+        bool cursor_moved = pointer_changed(cursor_visible, last_cursor, pointer.x, pointer.y, last_x, last_y);
         bool game_damage = debug_app && !debug_apk && !debug_windows && damage && !video_active;
         if (presented && (damage || video_active) && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
             heartbeat(&last_heartbeat);
@@ -1989,10 +2110,7 @@ int main(int argc,char **argv) {
         }
         if(image) {
             if(image->bits_per_pixel==32 && image->red_mask==0xff0000 && image->green_mask==0xff00 && image->blue_mask==0xff) {
-                if(browser || compat) {
-                    // XGetImage excludes the hardware cursor.
-                    draw_cursor(image,mx,my);
-                }
+                if(cursor_visible) draw_cursor(image,pointer.x,pointer.y);
                 if (show_buttons) draw_media_controls(image,x11_button_span,image->width,image->height,media_focus,media_paused,true);
                 draw_keyboard(image);
                 draw_volume(image);
@@ -2007,8 +2125,9 @@ int main(int argc,char **argv) {
                     heartbeat(&last_heartbeat);
                     redraw=false;
                     last_overlay=active_overlay;
-                    last_x=mx;
-                    last_y=my;
+                    last_x=pointer.x;
+                    last_y=pointer.y;
+                    last_cursor=cursor_visible;
                 }
             }
             if (image != overlay) XDestroyImage(image);
@@ -2027,6 +2146,7 @@ int main(int argc,char **argv) {
     }
     /* Every exit path reaps its application before releasing the X server. */
     if(app>0) terminate_child(app,SIGTERM);
+    if(virtua_control[0]>=0) close(virtua_control[0]);
     for (unsigned i = 0; i < count; i++) close_input(&inputs[i], gamepads);
     if (gamepads >= 0) close(gamepads);
     if (input_directory >= 0) close(input_directory);

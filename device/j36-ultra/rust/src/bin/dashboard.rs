@@ -7,6 +7,9 @@
 mod native_panel;
 #[path = "../shared_dashboard.rs"]
 mod shared_dashboard;
+#[cfg_attr(not(feature = "touch-dashboard"), allow(dead_code))]
+#[path = "../../../../common/diamond-ui/physical_gamepad.rs"]
+mod physical_gamepad;
 #[path = "../updates.rs"]
 mod updates;
 #[path = "../notifications.rs"]
@@ -1288,7 +1291,7 @@ impl FileBrowser {
             }
             if image_browsable() && path.starts_with("/storage/Library") {
                 let root = if media { "/share" } else { "/storage/Library" };
-                let entries = diamond_j36::virtua::library_entries(Path::new(layout::share_image()), &path, Path::new(root), Some(show_hidden), None);
+                let entries = diamond_j36::virtua::library_entries(Path::new(layout::share_image()), &path, Path::new(root), Some(show_hidden));
                 let _ = tx.send(entries.map(|mut entries| {
                     entries.sort_by(|a,b| (!a.1, &a.0).cmp(&(!b.1, &b.0)));
                     entries
@@ -1482,8 +1485,13 @@ impl FileBrowser {
         let location=if self.directory==self.root {String::new()}
             else if self.directory==Path::new("/storage/Library") {"VIRTUA".to_owned()}
             else {self.volume_labels.get(&self.directory).cloned().unwrap_or_else(||self.directory.file_name().unwrap_or_default().to_string_lossy().into_owned())};
-        let visible=shared_dashboard::file_visible(h,storage_root,show_usb_status);
-        let start=self.selected.saturating_sub(visible-1);
+        let (start,visible)=if games {
+            let grid=shared_dashboard::GameGrid::new(w,h);
+            (grid.start(self.selected),grid.capacity())
+        } else {
+            let visible=shared_dashboard::file_visible(h,storage_root,show_usb_status);
+            (self.selected.saturating_sub(visible-1),visible)
+        };
         let names:Vec<String>=self.entries.iter().skip(start).take(visible).map(|(path,_)| {
             if let Some(game)=self.neogeo.get(path) {game.title.clone()}
             else if path==Path::new("/storage/Library") {"VIRTUA".into()}
@@ -1492,6 +1500,7 @@ impl FileBrowser {
         }).collect();
         let entries:Vec<_>=self.entries.iter().skip(start).take(visible).zip(&names).map(|((path,directory),name)|shared_dashboard::FileEntry{
             name,directory:*directory,cover:self.neogeo.get(path).map(|item|item.cover.as_slice()),
+            installed:games && game_install::app_id(path).is_some(),
             archive:self.archive_row(path,*directory,local_ready,pc_mode),
             origin:if path==Path::new("/storage/Library") {
                 if local_ready {"LOCAL STORAGE"} else if pc_mode {"SHARED WITH COMPUTER / READ ONLY"} else {"LOCAL STORAGE UNAVAILABLE"}
@@ -1502,9 +1511,9 @@ impl FileBrowser {
             else if !local_ready&&storage_root {if pc_mode {"SWITCH TO STANDARD MODE"} else {"LOCAL STORAGE UNAVAILABLE"}}
             else {"NO FILES / ADD VIA STORAGE"})} else {None};
         shared_dashboard::files(screen,shared_dashboard::Files{
-            kind:if games {shared_dashboard::FileKind::Games} else if self.media {shared_dashboard::FileKind::Media} else {shared_dashboard::FileKind::Storage},
+            kind:if games {shared_dashboard::FileKind::Games { offset:start, total:self.entries.len() }} else if self.media {shared_dashboard::FileKind::Media} else {shared_dashboard::FileKind::Storage},
             location:&location,volume_root:storage_root,pc_mode,entries:&entries,
-            start:0,selected:self.selected-start,empty_message,
+            start:0,selected:if games {self.selected} else {self.selected-start},empty_message,
             usb_status:if show_usb_status {usb_status} else {""},
         });
         let selected_archive=self.entries.get(self.selected)
@@ -1570,11 +1579,71 @@ struct InputDevice {
     file: File,
     usb: bool,
     meta: u8,
+    pad: Option<physical_gamepad::Decoder>,
+    navigation: LibraryNavigation,
+}
+
+// Use only physical left-stick and hat events here. The D-pad buttons
+// already arrive through key(), and games have their own controller broker.
+#[derive(Default)]
+struct LibraryNavigation {
+    direction: Option<u16>,
+    repeat: Option<Instant>,
+    blocked: bool,
+}
+impl LibraryNavigation {
+    fn axes(&mut self, axes: [i32;8]) {
+        let (x,y) = if axes[6]!=0 || axes[7]!=0 {
+            (axes[6]*32767,axes[7]*32767)
+        } else { (axes[0],axes[1]) };
+        let next = match x.abs().max(y.abs()) {
+            0..=8192 => None,
+            8193..=14999 => return,
+            _ => {
+                let horizontal = if (x.abs()-y.abs()).abs() < 4000 && self.direction.is_some() {
+                    matches!(self.direction,Some(105|106))
+                } else { x.abs() >= y.abs() };
+                Some(if horizontal { if x<0 {105} else {106} } else if y<0 {103} else {108})
+            }
+        };
+        if self.direction!=next {
+            self.direction=next;
+            self.repeat=None;
+            if next.is_none() { self.blocked=false; }
+        }
+    }
+    fn step(&mut self, active:bool, now:Instant)->Option<u16> {
+        let direction=self.direction?;
+        if !active { self.blocked=true; }
+        if self.blocked || self.repeat.is_some_and(|at|now<at) { return None; }
+        let delay=if self.repeat.is_some(){120}else{360};
+        self.repeat=Some(now+Duration::from_millis(delay));
+        Some(direction)
+    }
+}
+
+#[test]
+fn library_navigation_uses_left_stick_and_hat_without_replaying_held_input() {
+    let mut nav=LibraryNavigation::default();
+    let now=Instant::now();
+    nav.axes([2500,0,30000,0,0,0,0,0]);
+    assert_eq!(nav.step(true,now),None);
+    nav.axes([24000,0,0,0,0,0,0,0]);
+    assert_eq!(nav.step(true,now),Some(106));
+    nav.axes([20000,20700,0,0,0,0,0,0]);
+    assert_eq!(nav.step(true,now+Duration::from_millis(200)),None);
+    assert_eq!(nav.step(true,now+Duration::from_millis(360)),Some(106));
+    assert_eq!(nav.step(false,now+Duration::from_secs(1)),None);
+    assert_eq!(nav.step(true,now+Duration::from_secs(2)),None);
+    nav.axes([0;8]);
+    nav.axes([0,0,0,0,0,0,0,-1]);
+    assert_eq!(nav.step(true,now+Duration::from_secs(2)),Some(103));
 }
 
 #[test]
 fn usb_keyboard_uses_dashboard_bindings_only_while_dashboard_owns_input() {
-    let mut dev=InputDevice { path: "/dev/null".into(), file: File::open("/dev/null").unwrap(), usb: true, meta: 0 };
+    let mut dev=InputDevice { path: "/dev/null".into(), file: File::open("/dev/null").unwrap(), usb: true, meta: 0,
+        pad:None, navigation:Default::default() };
     for (raw, mapped) in [(1,0x131),(15,15),(28,0x130),(96,0x130)] {
         assert_eq!(dev.key(raw,1,false),Some(mapped));
         assert_eq!(dev.key(raw,1,true),None);
@@ -1640,7 +1709,8 @@ fn discover_inputs(known: Vec<PathBuf>, found: mpsc::Sender<InputDevice>) {
             let identified = unsafe { ioctl(file.as_raw_fd(), 0x8008_4502, id.as_mut_ptr()) } >= 0;
             if identified && id[0] == 6 { continue; } // BUS_VIRTUAL managed application controller
             let usb = identified && id[0] == 3;
-            let mut device = InputDevice { path, file, usb, meta: 0 };
+            let pad=physical_gamepad::Decoder::open(&file);
+            let mut device = InputDevice { path, file, usb, meta: 0, pad, navigation:Default::default() };
             device.sync_meta();
             if found.send(device).is_err() { break; }
         }
@@ -1696,6 +1766,11 @@ fn read_keys(devices:&mut Vec<InputDevice>, mut view:Option<&mut gamepad_view::V
                         let value = i32::from_ne_bytes(e[12..16].try_into().unwrap());
                         if let Some(v)=view.as_deref_mut() {
                             v.event(&device.path,kind,code,value,Instant::now());
+                        }
+                        if kind==0 || kind==3 && matches!(code,0|1|16|17) {
+                            if let Some(state)=device.pad.as_mut().and_then(|pad|pad.feed(&device.file,kind,code,value)) {
+                                device.navigation.axes(state.axes);
+                            }
                         }
                         if kind == 1 {
                             if local_only && device.usb {continue;}
@@ -2504,15 +2579,11 @@ fn managed_app(id: &str) -> Option<AppIdentity> {
         vec![PathBuf::from("debug-app"), PathBuf::from(id)]))
 }
 fn game_launch(path: PathBuf) -> io::Result<AppIdentity> {
-    if let Some(id) = game_install::launch_id(&path)? {
-        return managed_app(id).ok_or_else(|| io::ErrorKind::InvalidData.into());
+    match library::game_launch(&path)? {
+        library::GameLaunch::Managed(id) => managed_app(id).ok_or_else(|| io::ErrorKind::InvalidData.into()),
+        library::GameLaunch::Dynamic => Ok((PathBuf::from(layout::app_runner()),vec![PathBuf::from("library-game"),path])),
+        library::GameLaunch::Static => Ok((path,Vec::new())),
     }
-    if !library::accepts(&path,Path::new(library::GAMES)) {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(if library::dynamic_game(&path)? {
-        (PathBuf::from(layout::app_runner()),vec![PathBuf::from("library-game"),path])
-    } else { (path,Vec::new()) })
 }
 fn camera_identity(identity:&AppIdentity)->bool {
     identity.0==Path::new(layout::app_runner()) && identity.1.first().is_some_and(|arg|arg==Path::new("camera"))
@@ -3045,7 +3116,8 @@ fn updated_game_folder_returns_to_its_package_card() {
 
 #[test]
 fn games_and_usb_share_managed_launch_identity() {
-    let game=game_launch(Path::new(game_install::APPS).join("example-1.2")).unwrap();
+    let game=managed_app("example-1.2").unwrap();
+    assert!(game_launch(Path::new(game_install::APPS).join("missing-test-package")).is_err());
     assert_eq!(debug_app_id(&game),Some("example-1.2"));
     for request in ["START example-1.2","STARTV example-1.2","example-1.2"] {
         assert_eq!(debug_launch(request).unwrap().1,game);
@@ -4247,7 +4319,10 @@ fn main() -> io::Result<()> {
         let app_owns_keyboard = child.is_some() && app_control.as_ref().is_none_or(|c|c.ready) && paused.is_none()
             && !power_menu && pairing.is_none() && !standby
             && !(alerts.visible() && (child.is_none() || app_control.as_ref().is_some_and(|control|control.notification.runner.is_some())));
-        let pressed=read_keys(&mut devices,gip.then_some(&mut gip_view),app_owns_keyboard,vault_visible);
+        let mut pressed=read_keys(&mut devices,gip.then_some(&mut gip_view),app_owns_keyboard,vault_visible);
+        let selecting_games=games_visible && !power_menu && !standby && !pad_controls && !vault_visible
+            && recent_selection.is_none() && pairing.is_none() && !alerts.visible() && !wifi.active();
+        pressed.extend(devices.iter_mut().filter_map(|d|d.navigation.step(selecting_games,frame)));
         if gip && !storage_switching && gip_view.update(Instant::now(),&devices) {
             mode_pending=Some("pc");
         }
@@ -4711,8 +4786,8 @@ fn main() -> io::Result<()> {
             }
             match key {
                 0x13c|88|0x134 => { settings_open = true; notice.clear(); },
-                103|105 => games.selected=games.selected.saturating_sub(1),
-                106|108 => games.selected=(games.selected+1).min(games.entries.len().saturating_sub(1)),
+                103|105|106|108 => games.selected=shared_dashboard::GameGrid::new(screen.width as i32,screen.height as i32)
+                    .navigate(games.selected,games.entries.len(),key),
                 28|0x130|0x13b => if let Some((path,dir))=games.entries.get(games.selected).cloned() {
                     if dir { games.enter(path); }
                     else if games.neogeo.contains_key(&path) {

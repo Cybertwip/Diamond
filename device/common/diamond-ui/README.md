@@ -6,6 +6,25 @@ shared tablet event loop in [ui.rs](ui.rs). Both use the same Rust crate,
 Home scene, mesh rotation, drawing routines, settings, on-screen keyboard,
 USB picker and pairing revocation code.
 
+## Virtua and Game library
+
+On J36 Ultra, use the D-pad or left stick to move the highlight, A or
+Start to open a tile, and B to go back. X opens the Virtua menu, where
+you can rearrange tiles. The launcher ignores mouse input. In apps that
+accept pointer input the arrow appears on pointer activity and disappears
+after 3.5 seconds of inactivity. Touch launchers keep their touch controls.
+
+The J36 app runner passes a private pipe to Virtua. The launcher switches
+input to pointer mode while its guest is running and restores selection
+on return. Ship the runner in `boot.img` and the launcher in `apps.img`
+together. Selecting **Game library** returns control to the dashboard.
+
+The handheld and touch dashboards share [the game grid](../../j36-ultra/rust/src/shared_dashboard.rs).
+Move down past the last row or swipe up on a touchscreen for another page.
+Package tiles open the current private installation through the same
+supervisor as USB Debug. The visible copy on the card can lag an update.
+Keep package IDs intact for launch even when shortening a display label.
+
 ## Add a device
 
 1. In [Cargo.toml](../../j36-ultra/rust/Cargo.toml), enable

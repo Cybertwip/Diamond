@@ -239,12 +239,48 @@ def start_program(program):
 
 
 def main():
+    # The J36 launcher and its guest share one X server. The runner starts in
+    # selection mode and switches to pointer input only while the guest owns it.
+    fd_text = os.environ.pop("DIAMOND_VIRTUA_CONTROL_FD", None)
+    if fd_text is None:
+        return run()
+    try:
+        fd = int(fd_text)
+        if fd < 3:
+            raise ValueError
+        mode = os.fstat(fd).st_mode
+        if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
+            raise ValueError
+        os.set_inheritable(fd, False)
+    except (ValueError, OverflowError, OSError) as exc:
+        raise RuntimeError("Invalid Virtua input channel") from exc
+
+    def guest_input(active):
+        try:
+            os.write(fd, b"P" if active else b"S")
+        except OSError:
+            pass  # The supervising runner may already be shutting down.
+
+    try:
+        return run(guest_input)
+    finally:
+        os.close(fd)
+
+
+def run(guest_input=None):
     entry = os.environ.pop("DIAMOND_LAUNCH_ENTRY", "")
     configure()
     if entry:
         if managed_game(Path(entry)):
             return LIBRARY_EXIT
-        return start_program(Path(entry)).wait()
+        process = start_program(Path(entry))
+        if guest_input:
+            guest_input(True)
+        try:
+            return process.wait()
+        finally:
+            if guest_input:
+                guest_input(False)
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, Gtk
@@ -290,7 +326,7 @@ def main():
             panel.start(program, lambda item, progress: start_program(item), lambda child: child.wait() and "")
 
         stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
-        panel = Launcher(window, stack, "Virtua", CARD / "config/virtua-tiles.json")
+        panel = Launcher(window, stack, "Virtua", CARD / "config/virtua-tiles.json", guest_input=guest_input)
         window.set_child(stack)
         panel.discover(scan, display)
 

@@ -46,7 +46,6 @@ pub(super) fn exported_entries(dir: &Path, hidden: bool) -> std::io::Result<Vec<
         dir,
         Path::new(SD_CARD),
         Some(hidden),
-        None,
     )
 }
 
