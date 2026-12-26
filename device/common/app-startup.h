@@ -35,7 +35,9 @@ static inline void diamond_prefetch_display(const char *root, int python, int gt
     const char *files[]={"/usr/bin/Xvfb", "/usr/bin/python3",
         STARTUP_LIB "libgtk-4.so.1", STARTUP_LIB "libgio-2.0.so.0",
         STARTUP_LIB "libglib-2.0.so.0", STARTUP_LIB "girepository-1.0/Gtk-4.0.typelib",
-        STARTUP_LIB "libgobject-2.0.so.0", STARTUP_LIB "libpango-1.0.so.0"
+        STARTUP_LIB "libgobject-2.0.so.0", STARTUP_LIB "libpango-1.0.so.0",
+        STARTUP_LIB "libcairo.so.2", STARTUP_LIB "libgdk_pixbuf-2.0.so.0",
+        STARTUP_LIB "libharfbuzz.so.0", STARTUP_LIB "libfontconfig.so.1"
     };
 #undef STARTUP_LIB
     for (unsigned i=0;i<sizeof files/sizeof *files;++i) {

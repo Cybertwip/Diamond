@@ -9,7 +9,7 @@ import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from . import aurora, dexopt, diag, diamond, diamond_mount, microg, offload, permissions, splits, theme
+from . import aurora, dexopt, diag, diamond, diamond_catalog, microg, offload, permissions, splits, theme
 from .cli import (APP_ID, ENTRY_PREFIX, add_menu_entry, clear_data, has_menu_entry, install_files, lang_from_env,
                   microg_hint, native_notice, offload_app, prepare_all, remove_app, remove_menu_entry, setup_microg, VERSION)
 from .apkinfo import read_apk_info
@@ -23,7 +23,7 @@ from .gui_model import (AppRow, WindowState, crash_meaning, details_layout, filt
 from .paths import Paths
 from .settings import SDK_CHOICES, TITLEBARS, load_settings, save_settings
 
-_guest_settings = diamond_mount.catalog_renderer() if os.environ.get(diamond.FLAG) == "1" else {}
+_guest_settings = diamond_catalog.catalog_renderer() if os.environ.get(diamond.FLAG) == "1" else {}
 
 try:
     import gi
@@ -239,6 +239,7 @@ class Window(Gtk.ApplicationWindow):
             self.jobs[aurora.PACKAGE] = _("Checking…")
             self.open_collection()
             GLib.idle_add(self.check_store)
+            GLib.timeout_add(350, self.warm_runtime)
         self.refresh()
         # updates Aurora Store knows, as a notification: now and daily while the window is open (Spec 18 Phase 3)
         if app.lookup_action("aurora-updates") is None:
@@ -340,6 +341,18 @@ class Window(Gtk.ApplicationWindow):
             if width:
                 layout = details_layout(width - (0 if is_narrow(width) else SIDE_WIDTH + 1) - 2 * DETAILS_MARGIN)
                 self.set_narrow(is_narrow(width), layout)
+
+    def warm_runtime(self) -> bool:
+        # Share the normal marker and runtime.lock with a simultaneous launch.
+        # Only prepare ART and the bundled jars, never a library of user APKs.
+        def prepare():
+            try:
+                dexopt.ensure_runtime(self.paths, self.env, lambda _message: None)
+            except (OSError, StarterError):
+                pass  # The normal launch path can retry and report failures.
+        if self.get_mapped() and not self.starting:
+            self.background(prepare, None, None, job=False)
+        return GLib.SOURCE_REMOVE
 
     def check_store(self) -> bool:
         self.background(lambda: diamond.ensure_aurora(self.paths, self.env), None,

@@ -277,8 +277,16 @@ class LauncherTiles(unittest.TestCase):
 
         self.until(lambda: panel.width >= 500 and focused(0))
         self.assertFalse(panel.get_can_target())
+        first, second = (panel.tiles[str(i)][1] for i in range(2))
+        animate = first.get_settings().get_property("gtk-enable-animations")
+        if animate:
+            self.until(lambda: first._frame > 0)
+            self.assertFalse(second._tick)
         press(Gdk.KEY_Right)
         self.assertTrue(focused(1))
+        if animate:
+            self.assertFalse(first._tick)
+            self.until(lambda: second._frame > 0)
         press(Gdk.KEY_Down)
         self.assertTrue(focused(1 + panel.layout_buttons[0]))
         press(Gdk.KEY_Up)
@@ -364,6 +372,7 @@ class LauncherTiles(unittest.TestCase):
                 for name in ("Atlas", "Books", "Camera", "Date", "Editor", "Forecast")]
         self.enterContext(patch.object(gui, "load_rows", return_value=rows))
         self.enterContext(patch.object(diamond, "ensure_aurora"))
+        self.enterContext(patch.object(gui.dexopt, "ensure_runtime"))
         window = gui.Window(app, paths, None, [], env={diamond.FLAG: "1"})
         self.addCleanup(window.close)
         window.set_default_size(640, 480)

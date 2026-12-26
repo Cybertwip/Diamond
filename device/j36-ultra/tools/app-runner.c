@@ -1370,6 +1370,15 @@ static bool media_window_ready(Display *display, Window root) {
     return ready;
 }
 
+static void virtualgl_options(void) {
+    setenv("VGL_COMPRESS","proxy",1);
+    setenv("VGL_READBACK","sync",1);
+    setenv("VGL_PROBEGLX","0",1);
+    // Avoid picking up libraries shipped in a guest's own directory.
+    setenv("VGL_EGLLIB","/lib/arm-linux-gnueabihf/libEGL.so.1",1);
+    setenv("VGL_GLLIB","/lib/arm-linux-gnueabihf/libGL.so.1",1);
+}
+
 static bool probe_app_gl(const char *node) {
     int output[2], status;
     if (pipe2(output,O_CLOEXEC)<0) return false;
@@ -1391,13 +1400,7 @@ static bool probe_app_gl(const char *node) {
         which[n-1]!='\n' || strspn(which+3,"0123456789")!=(size_t)n-4) return false;
     which[n-1]=0;
     setenv("VGL_DISPLAY",which,1);
-    setenv("VGL_COMPRESS","proxy",1);
-    setenv("VGL_READBACK","sync",1);
-    setenv("VGL_PROBEGLX","0",1);
-    // The exported game or browser can ship other libraries in its own
-    // directory. Resolve the real EGL/GL providers inside the system runtime.
-    setenv("VGL_EGLLIB","/lib/arm-linux-gnueabihf/libEGL.so.1",1);
-    setenv("VGL_GLLIB","/lib/arm-linux-gnueabihf/libGL.so.1",1);
+    virtualgl_options();
     setenv("LD_PRELOAD","/lib/arm-linux-gnueabihf/libdlfaker.so:/lib/arm-linux-gnueabihf/libvglfaker.so",1);
     child=fork();
     if (child==0) {
@@ -1412,6 +1415,35 @@ static bool probe_app_gl(const char *node) {
     }
     unsetenv("LD_PRELOAD");
     return false;
+}
+
+// Keep the two driver probes off GTK's startup path. Only the selected Wine
+// process needs their result and the VirtualGL interposer. Older apps images
+// lack the catalog helper and still expect synchronous setup.
+static bool start_windows_probe(void) {
+    int result[2];
+    if (access("/opt/diamond-apk/share/apk-starter/apk_starter/diamond_catalog.py",R_OK)
+        || pipe2(result,O_CLOEXEC)) return false;
+    pid_t parent=getpid(), child=fork();
+    if (!child) {
+        close(result[0]);
+        stop_with_parent(parent);
+        setenv("DIAMOND_LIMA_GLX","1",1);
+        if (probe_app_gl(render_node)) {
+            const char *display=getenv("VGL_DISPLAY");
+            if (display && write(result[1],display,strlen(display))<0) _exit(1);
+        }
+        _exit(0);
+    }
+    close(result[1]);
+    char fd[24];
+    snprintf(fd,sizeof fd,"%d",result[0]);
+    if (child<0 || fcntl(result[0],F_SETFD,0)<0 || setenv("DIAMOND_WINDOWS_GL_FD",fd,1)) {
+        close(result[0]);
+        return false;
+    }
+    virtualgl_options();
+    return true;
 }
 static bool configure_app_gl(void) {
     if (access("/usr/bin/diamond-gl-device",X_OK)) return false;
@@ -1891,9 +1923,11 @@ int main(int argc,char **argv) {
             if (box86 && *render_node) {
                 unsetenv("LIBGL_ALWAYS_SOFTWARE");
                 setenv("DIAMOND_REQUIRE_GPU","1",1);
-                setenv("DIAMOND_LIMA_GLX","1",1);
-                if (probe_app_gl(render_node)) setenv("DIAMOND_WINDOWS_EGL","1",1);
-                else unsetenv("DIAMOND_LIMA_GLX");
+                if (!start_windows_probe()) {
+                    setenv("DIAMOND_LIMA_GLX","1",1);
+                    if (probe_app_gl(render_node)) setenv("DIAMOND_WINDOWS_EGL","1",1);
+                    else unsetenv("DIAMOND_LIMA_GLX");
+                }
             }
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
             execl("/usr/bin/dbus-run-session","dbus-run-session","--",

@@ -16,6 +16,36 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "apps/
 
 
 class Box86Environment(unittest.TestCase):
+    def test_catalog_batches_native_checks_and_keeps_result_order(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.subprocess, "run") as check:
+            root = Path(tmp)
+            files = [root / f"app{i:03}.exe" for i in range(130)]
+            for path in files:
+                path.touch()
+            (root / "not:valid.exe").touch()
+            check.side_effect = [launcher.subprocess.CompletedProcess([], 0, mask)
+                                 for mask in (b"1" + 126 * b"0" + b"1", b"01")]
+            self.assertEqual(launcher.catalog(root), [files[0], files[127], files[129]])
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual(check.call_args.args[0], [launcher.WINDOWS_LAUNCHER, "--check-many",
+                                                       "app128.exe", "app129.exe"])
+
+    def test_deferred_windows_gpu_result_is_only_applied_to_guest(self):
+        for data in (b"egl2", b"", b"egl2\nBAD=0", b"other"):
+            reader, writer = os.pipe()
+            os.write(writer, data)
+            os.close(writer)
+            with patch.dict(os.environ, DIAMOND_WINDOWS_GL_FD=str(reader)):
+                channel = launcher.graphics_channel()
+                self.assertNotIn("DIAMOND_WINDOWS_GL_FD", os.environ)
+                self.assertFalse(os.get_inheritable(reader))
+                guest = {}
+                launcher.finish_graphics(channel, guest)
+                launcher.finish_graphics(channel, guest)
+                self.assertTrue(channel.closed)
+                self.assertEqual(guest, dict(VGL_DISPLAY="egl2", DIAMOND_WINDOWS_EGL="1",
+                                             DIAMOND_LIMA_GLX="1") if data == b"egl2" else {})
+
     def test_display_title_preserves_package_identity_and_the_existing_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

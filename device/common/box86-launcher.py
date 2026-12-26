@@ -18,7 +18,8 @@ import time
 # APK Starter and the compatibility engines ship in the same read-only
 # prefix. Never import launcher modules from an SD app directory.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"))
-from apk_starter.diamond_mount import catalog_renderer, private_mount
+from apk_starter.diamond_catalog import catalog_renderer
+from apk_starter.diamond_mount import private_mount
 from apk_starter.diamond_library import visible
 from apk_starter.diamond_icons import windows_title
 
@@ -78,6 +79,22 @@ def is_windows_package(path):
         return False
 
 
+def checked_packages(directory, candidates):
+    for position in range(0, len(candidates), 128):
+        batch = candidates[position:position + 128]
+        if len(batch) == 1:
+            if is_windows_package(batch[0]):
+                yield batch[0]
+            continue
+        try:
+            result = subprocess.run([WINDOWS_LAUNCHER, "--check-many", *(p.name for p in batch)],
+                                    cwd=directory, stdout=subprocess.PIPE)
+        except OSError:
+            continue
+        if not result.returncode and len(result.stdout) == len(batch):
+            yield from (path for path, valid in zip(batch, result.stdout) if valid == ord("1"))
+
+
 def catalog(root, installed=False, watch=lambda p: None):
     result = []
     if root.is_symlink():
@@ -93,17 +110,22 @@ def catalog(root, installed=False, watch=lambda p: None):
                        {"common files", "internet explorer", "windows media player", "windows nt"}]
         if len(base.relative_to(root).parts) >= 8:
             dirs[:] = []
-        for name in sorted(files):
-            scanned += 1
-            if scanned > 10000 or len(result) >= 512:
-                return result
+        candidates = []
+        for name in sorted(files)[:10000 - scanned]:
             path = base / name
             if installed and (path.suffix.lower() != ".exe" or name.lower().startswith("unins")):
                 continue
-            if visible(name) and path.suffix.lower() in (".exe", ".msi"):
+            if (visible(name) and path.suffix.lower() in (".exe", ".msi")
+                    and not any(c in name for c in ":\\") and not path.is_symlink()):
                 watch(path)
-                if is_windows_package(path):
-                    result.append(path)
+                candidates.append(path)
+        for path in checked_packages(base, candidates):
+            result.append(path)
+            if len(result) == 512:
+                return result
+        scanned += len(files)
+        if scanned >= 10000:
+            return result
     return result
 
 
@@ -349,11 +371,14 @@ def start_program(program, env, progress=lambda _: None):
     guest = dict(env)
     if ".." in program.parts or program.resolve(strict=True) != program:
         raise RuntimeError("The selected executable is no longer available.")
-    for root, profile in windows_sources():
-        if program.is_relative_to(root):
-            break
+    if any(program.is_relative_to(root) and real_directory(root) for root in WINDOWS_FOLDERS):
+        profile = None
     else:
-        raise RuntimeError("The Windows folder is no longer available.")
+        for root, profile in windows_sources():
+            if program.is_relative_to(root):
+                break
+        else:
+            raise RuntimeError("The Windows folder is no longer available.")
     installer = program.suffix.lower() == ".msi"
     if (installer and profile) or not is_windows_package(program):
         bits = "32-bit or 64-bit" if BOX64 else "32-bit"
@@ -572,10 +597,32 @@ def wait_for_program(process, installing):
             "Installer closed" if installing else "Application closed")
 
 
+def graphics_channel():
+    value = os.environ.pop("DIAMOND_WINDOWS_GL_FD", None)
+    if value is None:
+        return None
+    fd = int(value)
+    if fd < 3 or not stat.S_ISFIFO(os.fstat(fd).st_mode):
+        raise RuntimeError("Invalid Windows graphics channel")
+    os.set_inheritable(fd, False)
+    return os.fdopen(fd, "rb")
+
+
+def finish_graphics(channel, env):
+    # Called on the launch worker. The runner closes the pipe with no data
+    # if either the EGL probe or the X11 presentation check failed.
+    if channel is not None and not channel.closed:
+        with channel:
+            display = channel.read(32)
+        if re.fullmatch(rb"egl[0-9]{1,3}", display):
+            env.update(VGL_DISPLAY=display.decode("ascii"), DIAMOND_WINDOWS_EGL="1", DIAMOND_LIMA_GLX="1")
+
+
 def main():
     if not os.access(WINDOWS_LAUNCHER, os.X_OK):
         raise RuntimeError("The Windows runtime is missing from this apps image.")
     entry = os.environ.pop("DIAMOND_LAUNCH_ENTRY", "")
+    graphics = graphics_channel()
     env = configure()
     if entry:
         # A supervised guest never imports GTK, scans icons, or owns the
@@ -639,8 +686,11 @@ def main():
                 return message
 
             installer = program.suffix.lower() == ".msi"
-            collection.start(program, lambda item, progress: start_program(item, env, progress),
-                             lambda process: wait_for_program(process, installer), failed)
+            def spawn(item, progress):
+                finish_graphics(graphics, env)
+                return start_program(item, env, progress)
+
+            collection.start(program, spawn, lambda process: wait_for_program(process, installer), failed)
 
         def choose(program):
             if program.suffix.lower() != ".msi":
@@ -665,7 +715,11 @@ def main():
         collection.discover(scan, show_catalog)
 
     app.connect("activate", activate)
-    return app.run([sys.argv[0]])
+    try:
+        return app.run([sys.argv[0]])
+    finally:
+        if graphics is not None:
+            graphics.close()
 
 
 if __name__ == "__main__":

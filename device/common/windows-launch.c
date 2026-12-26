@@ -52,7 +52,31 @@ static int install_msi(int fd, const char *name) {
     return diamond_win_run_pinned(fd, name, SYSTEM_PE "/msiexec.exe", args);
 }
 
+static int package_kind(const char *name) {
+    if (strpbrk(name, "/\\:") || strlen(name) <= 4) return -1;
+    const char *suffix = name + strlen(name) - 4;
+    if (!strcasecmp(suffix, ".msi")) return 1;
+    return !strcasecmp(suffix, ".exe") ? 0 : -1;
+}
+
+static int check_package(const char *name) {
+    int msi = package_kind(name);
+    if (msi < 0) return 2;
+    int fd = open(name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return 1;
+    int error = msi ? check_msi(fd) : diamond_debug_windows_pe32(fd);
+    close(fd);
+    return error ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
+    // One process per directory batch. Return a fixed-width mask so even
+    // names containing newlines cannot change the result order.
+    if (argc >= 3 && argc <= 130 && !strcmp(argv[1], "--check-many")) {
+        for (int i = 2; i < argc; ++i)
+            if (putchar(check_package(argv[i]) ? '0' : '1') == EOF) return 1;
+        return fflush(stdout) ? 1 : 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--warm-server")) {
         // Only the bundled server may run in the background. Do not take
         // an executable or a prefix path from the catalog.
@@ -62,14 +86,12 @@ int main(int argc, char **argv) {
         diamond_win_run_pinned(fd, strrchr(DIAMOND_WIN_SERVER, '/') + 1, NULL, NULL);
         return 1;
     }
-    if (argc != 3 || strpbrk(argv[2], "/\\:") || strlen(argv[2]) <= 4) return 2;
-    const char *suffix = argv[2] + strlen(argv[2]) - 4;
-    int msi = !strcasecmp(suffix, ".msi");
-    if (!msi && strcasecmp(suffix, ".exe")) return 2;
+    if (argc != 3) return 2;
+    if (!strcmp(argv[1], "--check")) return check_package(argv[2]);
+    int msi = package_kind(argv[2]);
+    if (msi < 0) return 2;
     int fd = open(argv[2], O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return 1;
-    if (!strcmp(argv[1], "--check"))
-        return (msi ? check_msi(fd) : diamond_debug_windows_pe32(fd)) ? 1 : 0;
     if (!strcmp(argv[1], "--update-prefix")) {
         // Only run the read-only runtime's own setup program with this flag.
         char directory[PATH_MAX];

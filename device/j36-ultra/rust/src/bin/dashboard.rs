@@ -921,6 +921,30 @@ mod fullscreen_splash_tests {
     }
 
     #[test]
+    fn recents_expands_the_selected_frame_without_a_launch_splash() {
+        let identity = (PathBuf::from(layout::app_runner()), vec![PathBuf::from("virtua")]);
+        let parked = [BackgroundApp { identity: identity.clone(), snapshot: None,
+            child: None, control: None, output: None }];
+        assert_eq!(parked_index(&parked, &identity), Some(0));
+        assert_eq!(parked_index(&parked, &(identity.0, vec![PathBuf::from("android")])), None);
+        let pixels = Arc::new(vec![0x63; 640*480*4]);
+        for count in 1..=3 {
+            for index in 0..count {
+                let origin = recent_bounds(640, 480, count, index, true);
+                let mut card = AppPreview::from_pixels(pixels.clone());
+                card.expand(origin);
+                let start = card.bounds(640, 480, Duration::ZERO);
+                let mid = card.bounds(640, 480, AppPreview::RESUME/2);
+                let end = card.bounds(640, 480, AppPreview::RESUME);
+                assert_eq!((start.x,start.y,start.w,start.h), (origin.x,origin.y,origin.w,origin.h));
+                assert!(start.w < mid.w && mid.w < end.w && start.h < mid.h && mid.h < end.h);
+                assert_eq!((end.x,end.y,end.w,end.h), (0,0,640,480));
+                assert!(Arc::ptr_eq(&card.snapshot, &pixels));
+            }
+        }
+    }
+
+    #[test]
     fn splash_covers_each_visible_pixel_and_preserves_padding() {
         let mut source = vec![0;boot_splash::WIDTH*boot_splash::HEIGHT];
         boot_splash::render_frame(&mut source,8,false,"STARTING DIAMOND",128);
@@ -2779,6 +2803,9 @@ struct BackgroundApp {
     child: Option<Child>,
     control: Option<AppControl>,
 }
+fn parked_index(background: &[BackgroundApp], identity: &AppIdentity) -> Option<usize> {
+    background.iter().position(|app| &app.identity == identity)
+}
 fn app_label((path,args): &AppIdentity) -> String {
         match args.first().and_then(|arg| arg.to_str()) {
             Some("xbox") => "Xbox".to_owned(),
@@ -3437,6 +3464,7 @@ fn main() -> io::Result<()> {
     let mut last_power_context = None;
     let mut next_power_check = Instant::now();
     let mut storage_idle_since = None;
+    let mut warm_launchers = std::env::var("DIAMOND_MEDIA").as_deref() != Ok("FLASH");
     let mut last_storage_refresh = Instant::now();
     loop {
         alert_client.poll(&mut alerts,Instant::now());
@@ -3483,6 +3511,16 @@ fn main() -> io::Result<()> {
             storage_idle_since.get_or_insert(frame);
         } else {
             storage_idle_since = None;
+        }
+        if warm_launchers && screen.dashboard_ready && !standby && !storage_switching &&
+            storage_status.ready && child.is_none() && launch_pending.is_none() && exit_pending.is_none() {
+            warm_launchers = false;
+            // This is a one-shot read-ahead hint, never a speculative launch.
+            let _ = thread::Builder::new().name("launcher-cache".into()).spawn(|| {
+                let _ = Command::new(layout::app_runner()).arg("--warm-launchers")
+                    .env("LD_LIBRARY_PATH", "/usb/system/apps/lib/arm-linux-gnueabihf")
+                    .stdin(Stdio::null()).status();
+            });
         }
         // A presented dashboard frame completes boot, including the setup screen.
         if let Ok(result) = boot_clear_rx.try_recv() {
@@ -3851,9 +3889,6 @@ fn main() -> io::Result<()> {
                 let launches_browser = managed && args.first().is_some_and(|arg| arg == Path::new("browser"));
                 let launches_debug = managed && args.first().is_some_and(|arg| arg == Path::new("debug-app"));
                 let media = managed && args.first().is_some_and(|a| a == Path::new("media"));
-                if managed && !media {
-                    let _=fs::write("/app-gpu-request","1");
-                }
                 let on_share = args.get(1).is_some_and(|p| p.starts_with("/share"));
                 if media && on_share && (storage_switching || Path::new(layout::MODE_REQUEST).exists()) {
                     launch_pending=Some((game,args));
@@ -3868,7 +3903,7 @@ fn main() -> io::Result<()> {
                 app_exiting = None;
                 let from_recents = recent_selection.take().is_some();
                 native_volume_snapshot = None;
-                if let Some(index) = background.iter().position(|app| app.identity == identity) {
+                if let Some(index) = parked_index(&background, &identity) {
                     let mut app = background.remove(index);
                     active_output = app.output.take();
                     child = app.child.take();
@@ -3891,6 +3926,9 @@ fn main() -> io::Result<()> {
                         }
                     }
                     continue;
+                }
+                if managed && !media && !matches!(args.first().and_then(|p| p.to_str()), Some("books" | "camera")) {
+                    let _=fs::write("/app-gpu-request","1");
                 }
                 while !background.is_empty() && fs::read_to_string("/proc/meminfo").ok()
                     .and_then(|text| text.lines().find_map(|line| line.strip_prefix("MemAvailable:").and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u64>().ok())))
@@ -4867,7 +4905,7 @@ fn main() -> io::Result<()> {
         // Keep the selected card on screen through the GPU handoff. If its
         // child exits meanwhile, the next pass can still start it normally.
         if child.is_none() && !power_menu && exit_pending.is_none() &&
-            launch_pending.as_ref().is_some_and(|id| background.iter().any(|app| &app.identity==id)) {
+            launch_pending.as_ref().and_then(|id| parked_index(&background,id)).is_some() {
             launch_splash=None;
             thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
             continue;

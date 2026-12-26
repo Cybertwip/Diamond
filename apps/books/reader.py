@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Diamond Books. Keyboard, controller and touch share the same navigation."""
 import functools
+import queue
 import sys
+import threading
 import tkinter as tk
 from tkinter import font
 from pathlib import Path
@@ -39,6 +41,8 @@ class Reader:
         self.history = {}
         self.zoom = 1
         self.pan = 0
+        self.books = []
+        self.scanning = False
         self.refresh()
         root.bind("<Configure>", self.resize)
         root.bind("<KeyPress>", lambda e: self.key(e.keysym))
@@ -85,8 +89,31 @@ class Reader:
         self.targets.append((x, y, x+w, y+40, command))
 
     def refresh(self):
-        self.books = discover(self.roots)
-        self.selected = min(self.selected, max(0, len(self.books)-1))
+        if self.scanning:
+            return
+        self.scanning = True
+        results = queue.SimpleQueue()
+
+        def scan():
+            try:
+                results.put(discover(self.roots))
+            except OSError:
+                results.put([])
+
+        def publish():
+            try:
+                self.books = results.get_nowait()
+            except queue.Empty:
+                self.win.after(40, publish)
+                return
+            self.scanning = False
+            self.selected = min(self.selected, max(0, len(self.books)-1))
+            if self.mode == "shelf":
+                self.draw()
+
+        # Keep removable-card I/O off Tk's first paint and its event thread.
+        threading.Thread(target=scan, daemon=True).start()
+        self.win.after(20, publish)
 
     def shelf(self):
         self.text(24, 35, "Books", 30, INK, True, serif=True)
@@ -94,6 +121,9 @@ class Reader:
         self.button(self.w-228, 16, 120, "Get books", self.help, True)
         self.button(self.w-100, 16, 78, "Close", self.close)
         self.text(24, 82, f"LIBRARY    /    {len(self.books)}", 13, MUTED, True)
+        if not self.books and self.scanning:
+            self.text(self.w//2, self.h//2, "Finding books…", 18, MUTED, anchor="center")
+            return
         if not self.books:
             self.text(self.w//2, self.h//2-28, "Your next read", 30, GOLD, True, anchor="center", serif=True)
             self.text(self.w//2, self.h//2+14, "Copy EPUB, PDF, FB2, CBZ, HTML or text files into books/.",

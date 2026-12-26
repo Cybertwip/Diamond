@@ -11,7 +11,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"))
-from apk_starter.diamond_mount import catalog_renderer, private_mount
+from apk_starter.diamond_catalog import catalog_renderer
+from apk_starter.diamond_mount import private_mount
 
 # Keep previously installed Linux apps and their HOME in place.
 CARD = Path("/tmp/diamond-box86")
