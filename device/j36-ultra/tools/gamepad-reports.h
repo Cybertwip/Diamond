@@ -34,7 +34,7 @@ static const uint8_t hid_descriptor[] = {
     0x16,0,0x80, 0x26,0xff,0x7f, 0x35,0, 0x45,0, 0x75,16, 0x95,4, 0x81,2,
     0x09,0x32, 0x09,0x35, 0x15,0, 0x26,0xff,3, 0x95,2, 0x81,2, 0xc0
 };
-static void hid_report(const struct pad_state *s, uint8_t out[15]) {
+static inline void hid_report(const struct pad_state *s, uint8_t out[15]) {
     const unsigned bits[]={4,5,6,7,12,13,0,0,3,2,14,15};
     uint16_t b=0;
     for(unsigned i=0;i<12;i++)

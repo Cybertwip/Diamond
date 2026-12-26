@@ -145,10 +145,18 @@ void j36_decompress_splash_poll(void)
 static void set_digits(char *field, int width, unsigned int value)
 {
     int i;
-    if (!field) return;
+    unsigned long line, end;
+    if (!field || width <= 0) return;
     for (i=0;i<width;i++) if (field[i]<'0' || field[i]>'9') return;
     if (field[width] && field[width]!=' ') return;
+    end = (unsigned long)(field + width);
     while (width) { field[--width]='0'+value%10; value/=10; }
+    /* The boot arguments live in the appended FDT, outside the unpacked
+     * kernel. Publish the final digits before zImage drops its cached map.
+     * A field can straddle two Cortex-A7 cache lines. */
+    for (line = (unsigned long)field & ~63UL; line < end; line += 64)
+        asm volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(line) : "memory");
+    asm volatile("dsb sy" : : : "memory");
 }
 
 void j36_decompress_splash_finish(void)

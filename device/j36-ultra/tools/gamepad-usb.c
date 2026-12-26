@@ -21,7 +21,7 @@
 #include <linux/magic.h>
 #include <time.h>
 #include <unistd.h>
-#include "gamepad-reports.h"
+#include "gamepad-evdev.h"
 
 #ifndef CONFIGFS_MAGIC
 #define CONFIGFS_MAGIC 0x62656570
@@ -107,54 +107,6 @@ static int builtin(void) {
     }
     closedir(dir);return fd;
 }
-static bool held(const uint8_t *keys,unsigned code) { return keys[code/8]&(1u<<(code%8)); }
-static const unsigned buttons[] = {
-    BTN_START, BTN_SELECT, BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST,
-    BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT,
-    BTN_TL, BTN_TR, BTN_THUMBL, BTN_THUMBR
-};
-static const unsigned axes[] = {ABS_X, ABS_Y, ABS_RX, ABS_RY};
-
-static int16_t normalize(int value, const struct input_absinfo *axis) {
-    int64_t min = axis->minimum, max = axis->maximum, mid = (min + max) / 2;
-    if (value <= min) return INT16_MIN;
-    if (value >= max) return INT16_MAX;
-    return value < mid ? (int16_t)((value-mid)*32768/(mid-min))
-                       : (int16_t)((value-mid)*32767/(max-mid));
-}
-
-static int sample(int fd, struct pad_state *s, struct input_absinfo ranges[4]) {
-    uint8_t keys[(KEY_CNT+7)/8]={0};
-    if (ioctl(fd,EVIOCGKEY(sizeof keys),keys)<0) return -1;
-    s->buttons=0;
-    for (unsigned i=0; i<sizeof buttons/sizeof *buttons; i++)
-        if (held(keys,buttons[i])) s->buttons |= 1u<<(i+2);
-    s->triggers[0]=held(keys,BTN_TL2)?1023:0;
-    s->triggers[1]=held(keys,BTN_TR2)?1023:0;
-    for (unsigned i=0; i<4; i++) {
-        if (ioctl(fd,EVIOCGABS(axes[i]),&ranges[i])<0 || ranges[i].maximum <= ranges[i].minimum)
-            return -1;
-        s->axes[i]=normalize(ranges[i].value,&ranges[i]);
-    }
-    return 0;
-}
-
-static void apply_event(struct pad_state *s, const struct input_event *e,
-                        const struct input_absinfo ranges[4]) {
-    if (e->type == EV_KEY) {
-        for (unsigned i=0; i<sizeof buttons/sizeof *buttons; i++) {
-            if (e->code != buttons[i]) continue;
-            uint16_t mask=1u<<(i+2);
-            if (e->value) s->buttons |= mask;
-            else s->buttons &= ~mask;
-        }
-        if (e->code==BTN_TL2 || e->code==BTN_TR2) s->triggers[e->code==BTN_TR2]=e->value?1023:0;
-    } else if (e->type==EV_ABS) {
-        for (unsigned i=0; i<4; i++)
-            if (e->code==axes[i]) s->axes[i]=normalize(e->value,&ranges[i]);
-    }
-}
-
 // Synchronous FunctionFS endpoint reads may sleep until the host sends a packet.
 // Keep that wait independent of the input endpoint and evdev.
 struct output_reader { int endpoint, notify; };
@@ -247,7 +199,7 @@ static int serve(struct gip_writer *writer,int control,int hid,int out,int pad,b
     bool hid_dirty=true, release=false;
     struct input_absinfo ranges[4];
     bool dropped=false;
-    if(!touch&&sample(pad,&state,ranges))return -1;
+    if(!touch&&pad_sample(pad,&state,ranges))return -1;
     while(!stopping){
         if(touch){struct pad_state latest;touch_state(&latest);if(memcmp(&latest,&state,sizeof state)){state=latest;dirty=hid_dirty=true;}}
         // Finish publishing a complete input frame before consuming another.
@@ -262,10 +214,10 @@ static int serve(struct gip_writer *writer,int control,int hid,int out,int pad,b
             if(read(pad,&e,sizeof e)!=sizeof e)return -1;
             if(e.type==EV_SYN && e.code==SYN_DROPPED) dropped=true;
             else if(e.type==EV_SYN && e.code==SYN_REPORT) {
-                if(dropped && sample(pad,&state,ranges)) return -1;
+                if(dropped && pad_sample(pad,&state,ranges)) return -1;
                 dropped=false;
                 dirty=hid_dirty=true;
-            } else if(!dropped) apply_event(&state,&e,ranges);
+            } else if(!dropped) pad_apply_event(&state,&e,ranges);
         }
         if(fds[1].revents&POLLIN){
             struct usb_functionfs_event e;
@@ -278,7 +230,7 @@ static int serve(struct gip_writer *writer,int control,int hid,int out,int pad,b
             else if(e.type==FUNCTIONFS_DISABLE || e.type==FUNCTIONFS_UNBIND)enabled=false;
             else if(e.type==FUNCTIONFS_SETUP){
                 /* Stall requests not implemented by this interface. */
-                uint8_t tmp;
+                uint8_t tmp = 0;
                 ssize_t result=(e.u.setup.bRequestType&USB_DIR_IN)?read(control,&tmp,0):write(control,&tmp,0);
                 if(result<0 && errno!=EL2HLT && !endpoint_reset(errno) && errno!=EINTR && errno!=EAGAIN) return -1;
             }
