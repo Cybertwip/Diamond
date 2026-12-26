@@ -185,9 +185,10 @@ func TestBoardHashListBoundsAndIntegrity(t *testing.T) {
 }
 
 func TestJ36BoardHashListUpdates(t *testing.T) {
-	t.Run("default", func(t *testing.T) { testJ36BoardBlockUpdate(t, false, false) })
-	t.Run("verify", func(t *testing.T) { testJ36BoardBlockUpdate(t, true, false) })
-	t.Run("forced full", func(t *testing.T) { testJ36BoardBlockUpdate(t, false, true) })
+	t.Run("default", func(t *testing.T) { testJ36BoardBlockUpdate(t, false, false, false) })
+	t.Run("verify", func(t *testing.T) { testJ36BoardBlockUpdate(t, true, false, false) })
+	t.Run("forced full", func(t *testing.T) { testJ36BoardBlockUpdate(t, false, true, false) })
+	t.Run("high speed verified full", func(t *testing.T) { testJ36BoardBlockUpdate(t, true, true, true) })
 }
 
 func TestJ36BoardRebootWithOptionalReadback(t *testing.T) {
@@ -247,7 +248,7 @@ func TestJ36BoardRebootWithOptionalReadback(t *testing.T) {
 	}
 }
 
-func testJ36BoardBlockUpdate(t *testing.T, verify, noPreRead bool) {
+func testJ36BoardBlockUpdate(t *testing.T, verify, noPreRead, highSpeed bool) {
 	const block = imageplan.BlockBytes
 	const base = j36UltraScatterBootImageOffset
 	const capBytes = j36UltraScatterBootImageSize
@@ -273,6 +274,16 @@ func testJ36BoardBlockUpdate(t *testing.T, verify, noPreRead bool) {
 	if noPreRead {
 		wantStarts = []uint64{slot.sector * 512, base, base + block, base + 2*block}
 	}
+	hello := mtkFeedHello{BlockSize: 512, MaxChunk: 65536}
+	requested, limit := uint64(block), uint64(block)
+	if highSpeed {
+		t.Setenv("MVII_MTK_FEED_SESSION_BYTES", "")
+		hello.Flags = mtkFeedCapUSBSwitch | mtkFeedUSBActive | mtkFeedUSBHighSpeed
+		requested, limit = mtkFeedFeedSessionSize, 16<<20
+		// The full image now fits in one transaction between invalidating
+		// the old list and publishing the verified one.
+		wantStarts = []uint64{slot.sector * 512, base}
+	}
 	wantReads := slot.length
 	if verify {
 		copy(want[capBytes-slot.length:], slot.encode(p.manifest))
@@ -284,14 +295,14 @@ func testJ36BoardBlockUpdate(t *testing.T, verify, noPreRead bool) {
 	var completed []feedSession
 	var starts []uint64
 	failed := false
-	port := &segmentedFeedTestPort{t: t, image: want, storage: storage, base: base, limit: block, completed: &completed, starts: &starts, failed: &failed}
+	port := &segmentedFeedTestPort{t: t, image: want, storage: storage, base: base, limit: limit, completed: &completed, starts: &starts, failed: &failed}
 	connect := func(config, mtkFeedPayloadImage) (*mtkSerialClient, mtkFeedHello, func(), error) {
-		return &mtkSerialClient{port: port, feedNoReset: true}, mtkFeedHello{BlockSize: 512, MaxChunk: 65536}, func() {}, nil
+		return &mtkSerialClient{port: port, feedNoReset: true, feedPayloadHello: hello}, hello, func() {}, nil
 	}
 	cfg := p.mtkConfig("auto")
 	cfg.mtkBoardContext = context.Background()
 	port.markerOffset = slot.sector * 512
-	err := feedPayloadMTKSerialSegmented(cfg, mtkFeedPayloadImage{}, path, p.bytes, base, p.bytes, 8, 65536, 0, block, connect)
+	err := feedPayloadMTKSerialSegmented(cfg, mtkFeedPayloadImage{}, path, p.bytes, base, p.bytes, 8, 65536, 0, requested, connect)
 	if err != nil || !bytes.Equal(storage, want) || !slices.Equal(starts, wantStarts) || port.readBytes != wantReads {
 		t.Fatal(err, starts, port.readBytes)
 	}

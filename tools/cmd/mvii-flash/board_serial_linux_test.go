@@ -116,7 +116,11 @@ func TestBoardSerialPTYCancellationDuringIO(t *testing.T) {
 
 func TestBoardSerialPTYTransfersWithoutLosingBytes(t *testing.T) {
 	master, port := openBoardSerialPTY(t)
-	payload := []byte("Diamond serial transfer")
+	// Include CR, LF, XON, XOFF and high bits. USB bulk data is binary.
+	payload := make([]byte, 256)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
 	if n, err := syscall.Write(master, payload); err != nil || n != len(payload) {
 		t.Fatalf("queue PTY input: %d, %v", n, err)
 	}
