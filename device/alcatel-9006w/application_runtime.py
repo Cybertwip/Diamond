@@ -410,6 +410,40 @@ def prepare_runtime(root: Path, records):
     normalize_links(root, remove_dangling=True)
 
 
+def prepare_startup_caches(root: Path):
+    """Build caches for the read-only ARMhf userspace shared by both images."""
+    root = root.resolve()
+    emulator = shutil.which("qemu-arm-static") or shutil.which("qemu-arm")
+    # The build host may have a different Python minor version and pointer
+    # width. Use the image's interpreter, libraries and fontconfig format.
+    if emulator:
+        target = [emulator, "-L", root]
+    else:
+        libraries = root / "usr/lib" / TRIPLET
+        target = [libraries / "ld-linux-armhf.so.3", "--library-path", libraries]
+    env = {"PATH": os.defpath, "LC_ALL": "C", "PYTHONHOME": str(root / "usr"), "PYTHONHASHSEED": "0"}
+    # mke2fs stores whole seconds. Give fontconfig the same directory times
+    # it will see after mounting, including on a device without a set clock.
+    fonts = root / "usr/share/fonts"
+    for folder, _, _ in os.walk(fonts):
+        os.utime(folder, (0, 0))
+    cache = root / "var/cache/fontconfig"
+    cache.mkdir(parents=True, exist_ok=True)
+    run([*target, root / "usr/bin/fc-cache", "--sysroot", root, "--system-only"], env=env)
+    if not any(cache.glob("*.cache-*")):
+        raise RuntimeError("Missing ARMhf font cache")
+
+    # Sources and bytecode are sealed together. Never compile profile files
+    # or embed the build worker's temporary paths in tracebacks.
+    starter = root / "opt/diamond-apk/share/apk-starter/apk_starter"
+    run([*target, root / "usr/bin/python3", "-B", "-sSP", "-m", "compileall", "-q",
+         "--invalidation-mode", "unchecked-hash", "-s", root, "-p", "/",
+         root / "usr/lib/python3.13", root / "usr/lib/python3/dist-packages/gi",
+         starter, root / "opt/diamond/books"], env=env)
+    if not any((starter / "__pycache__").glob("diamond_tiles.*.pyc")):
+        raise RuntimeError("Missing launcher bytecode")
+
+
 def require_arm_elf(path: Path, *, static=False):
     with path.open("rb") as stream:
         header = stream.read(52)
@@ -828,6 +862,7 @@ def build_application_runtime(stage, *, cross_compile="arm-linux-gnueabihf-", jo
         camera.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(HERE.parent / "common/diamond-camera.py", camera)
         camera.chmod(0o644)
+        prepare_startup_caches(root)
         dependencies = validate_runtime(root, staged_wine32=windows and not arm64, jobs=jobs, architecture=architecture)
         entries, identity = runtime_inventory(root)
         final = root_parent / "root"

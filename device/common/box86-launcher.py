@@ -18,7 +18,7 @@ import time
 # APK Starter and the compatibility engines ship in the same read-only
 # prefix. Never import launcher modules from an SD app directory.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"))
-from apk_starter.diamond_mount import private_mount
+from apk_starter.diamond_mount import catalog_renderer, private_mount
 from apk_starter.diamond_library import visible
 from apk_starter.diamond_icons import windows_title
 
@@ -588,6 +588,8 @@ def main():
             return 1
         wait_for_program(process, entry.lower().endswith(".msi"))
         return process.returncode or 0
+    # configure() already captured the environment for Wine.
+    catalog_renderer()
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, Gtk

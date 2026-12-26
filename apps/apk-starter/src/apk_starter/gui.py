@@ -9,7 +9,7 @@ import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from . import aurora, dexopt, diag, diamond, microg, offload, permissions, splits, theme
+from . import aurora, dexopt, diag, diamond, diamond_mount, microg, offload, permissions, splits, theme
 from .cli import (APP_ID, ENTRY_PREFIX, add_menu_entry, clear_data, has_menu_entry, install_files, lang_from_env,
                   microg_hint, native_notice, offload_app, prepare_all, remove_app, remove_menu_entry, setup_microg, VERSION)
 from .apkinfo import read_apk_info
@@ -22,6 +22,8 @@ from .gui_model import (AppRow, WindowState, crash_meaning, details_layout, filt
                         component_lines, key_action, load_rows, load_state, save_state, sort_rows, start_argv)
 from .paths import Paths
 from .settings import SDK_CHOICES, TITLEBARS, load_settings, save_settings
+
+_guest_settings = diamond_mount.catalog_renderer() if os.environ.get(diamond.FLAG) == "1" else {}
 
 try:
     import gi
@@ -1128,6 +1130,11 @@ class Window(Gtk.ApplicationWindow):
         ready.unlink(missing_ok=True)
         try:
             launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.NONE)
+            for key, value in _guest_settings.items():
+                if value is None:
+                    launcher.unsetenv(key)
+                else:
+                    launcher.setenv(key, value, True)
             launcher.setenv("APK_STARTER_FROM_WINDOW", "1", True)   # this window says a crash itself (crashed())
             launcher.setenv("ATL_READY_FILE", str(ready), True)     # ATL creates it when its window is on screen
             token = self.activation_token()

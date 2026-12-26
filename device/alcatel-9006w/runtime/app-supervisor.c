@@ -70,6 +70,10 @@ static char guest_entry[PATH_MAX];
 static bool catalog_app(void) {
     return app_id && (!strcmp(app_id,"android") || !strcmp(app_id,"box86") || !strcmp(app_id,"virtua"));
 }
+// A managed collection has its own X server. Its guests get separate slots.
+static bool catalog_only(void) {
+    return app_slot && catalog_app() && !*guest_entry;
+}
 static unsigned width, height;
 static char selected[PATH_MAX], selected_name[NAME_MAX + 1];
 static int selected_fd = -1;
@@ -792,9 +796,9 @@ static int shared_runtime(bool service) {
         }
         if (private_basic_device("null", 1, 3) || private_basic_device("zero", 1, 5) ||
             private_basic_device("random", 1, 8) || private_basic_device("urandom", 1, 9)) return -1;
-        if (!debug_id && !native_app() && !camera_app() && !neogeo_app() && !books_app())
+        if (!debug_id && !native_app() && !camera_app() && !neogeo_app() && !books_app() && !catalog_only())
             prepare_render_node(APP_UID);
-        if (windows && !*render_node) prepare_windows_gles();
+        if (windows && !*render_node && !catalog_only()) prepare_windows_gles();
         if (new_directory(RUNTIME "/dev/shm", 01777, 0) ||
             mount("tmpfs", RUNTIME "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=64m") ||
             new_directory(RUNTIME "/dev/input", 0755, 0)) return -1;
@@ -1020,7 +1024,7 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
     if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=outer_pid) _exit(126);
     // A catalog only draws GTK tiles. Probe the 3D provider in each actual
     // guest, never serially on the path to showing the collection.
-    if (app && app_slot && catalog_app() && !*guest_entry && !*render_node) {
+    if (app && catalog_only()) {
         setenv("GSK_RENDERER","cairo",1);
         setenv("GDK_DISABLE","vulkan,gl",1);
     } else if (app && !debug_id && !native_app() && !books_app() && !camera_app()) app_graphics();
@@ -1295,7 +1299,7 @@ static int launch(void) {
     // A headless X server otherwise loads Mesa's rasterizer at startup.
     // The GLES bridge supplies GLX directly. Retain the server extension
     // for render-node probes and programs that need it.
-    bool glx=debug_id || *render_node || !(native_app() || books_app() || camera_app() ||
+    bool glx=debug_id || *render_node || !(catalog_only() || native_app() || books_app() || camera_app() ||
               !strcmp(app_id,"virtua") || !strcmp(app_id,"box86"));
     char *xargv[] = {"/usr/bin/Xvfb", "-displayfd", notify_number, "-screen", "0", geometry, "-fbdir", "/tmp/scanout",
                      "-ac", "-nolisten", "tcp", "-noreset", "+extension", "XTEST", glx ? "+extension" : "-extension", "GLX", NULL};

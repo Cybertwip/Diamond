@@ -1553,23 +1553,47 @@ impl FileBrowser {
     }
 }
 struct AppPreview {
-    snapshot: std::sync::Arc<Vec<u8>>,
+    snapshot: Arc<Vec<u8>>,
     started: Instant,
+    expanding: Option<shared_dashboard::Rect>,
+}
+
+fn recent_bounds(w:i32,h:i32,count:usize,index:usize,selected:bool)->shared_dashboard::Rect {
+    let span=((w-32)/(count as i32).max(1)).min(w*3/4);
+    let width=span-if selected {14}else{30};
+    let height=width*h/w;
+    shared_dashboard::Rect{x:(w-span*count as i32)/2+index as i32*span+(span-width)/2,
+        y:(h-height)/2,w:width,h:height}
 }
 impl AppPreview {
+    const RESUME:Duration=Duration::from_millis(165);
+    fn from_pixels(snapshot:Arc<Vec<u8>>)->Self {
+        Self {snapshot,started:Instant::now(),expanding:None}
+    }
     fn new(screen: &Screen) -> Self {
         let mut snapshot=vec![0;screen.pixels.len()];
         let _=screen.file.read_exact_at(&mut snapshot,0);
-        Self { snapshot: std::sync::Arc::new(snapshot), started: Instant::now() }
+        Self::from_pixels(Arc::new(snapshot))
+    }
+    fn expand(&mut self, origin:shared_dashboard::Rect) {
+        self.started=Instant::now();
+        self.expanding=Some(origin);
+    }
+    fn bounds(&self,w:i32,h:i32,elapsed:Duration)->shared_dashboard::Rect {
+        if let Some(from)=self.expanding {
+            let remaining=(1.-(elapsed.as_secs_f32()/Self::RESUME.as_secs_f32()).min(1.)).powi(3);
+            let scale=|v:i32| (v as f32*remaining).round() as i32;
+            return shared_dashboard::Rect{x:scale(from.x),y:scale(from.y),w:w-scale(w-from.w),h:h-scale(h-from.h)};
+        }
+        let t=1.-(1.-(elapsed.as_secs_f32()*4.).min(1.)).powi(3);
+        let (x,y)=((w as f32*t/8.) as i32,(h as f32*t/8.) as i32);
+        shared_dashboard::Rect{x,y,w:w-2*x,h:h-2*y}
     }
     fn draw(&self, screen: &mut Screen, status: &wifi::Status, alerts:&mut phone_notifications::Overlay) -> io::Result<()> {
-        let (w,h)=(screen.width as i32,screen.height as i32);
-        let t=1.-(1.-(self.started.elapsed().as_secs_f32()*4.).min(1.)).powi(3);
-        let (x,y)=((w as f32*t/8.) as i32,(h as f32*t/8.) as i32);
+        let rect=self.bounds(screen.width as i32,screen.height as i32,self.started.elapsed());
         shared_dashboard::background(screen,0.);
-        shared_dashboard::app_card(screen,shared_dashboard::Rect{x,y,w:w-2*x,h:h-2*y},
-            Some(&self.snapshot),screen.height,screen.stride,true);
-        if y>=36 {status.draw(screen);}
+        shared_dashboard::app_card(screen,rect,Some(&self.snapshot),screen.height,screen.stride,true);
+        if rect.y>=36 {status.draw(screen);}
         alerts.draw(screen);
         screen.present()
     }
@@ -3842,7 +3866,7 @@ fn main() -> io::Result<()> {
                 browser_running = launches_browser;
                 app_control = None;
                 app_exiting = None;
-                recent_selection = None;
+                let from_recents = recent_selection.take().is_some();
                 native_volume_snapshot = None;
                 if let Some(index) = background.iter().position(|app| app.identity == identity) {
                     let mut app = background.remove(index);
@@ -3850,6 +3874,14 @@ fn main() -> io::Result<()> {
                     child = app.child.take();
                     app_control = app.control.take();
                     let _ = keys(&mut devices);
+                    if let Some(pixels) = app.snapshot.as_mut().and_then(diamond_j36::hyper64::Frame::pixels) {
+                        let mut preview=AppPreview::from_pixels(pixels.clone());
+                        let (w,h)=(screen.width as i32,screen.height as i32);
+                        preview.expand(if from_recents { recent_bounds(w,h,background.len()+1,index,true) }
+                            else { preview.bounds(w,h,Duration::from_secs(1)) });
+                        paused=Some(preview);
+                        continue;
+                    }
                     if !signal_game(&child, &mut app_control, 18) {
                         app_exiting = Some(Instant::now());
                         if browser_running {
@@ -4434,13 +4466,11 @@ fn main() -> io::Result<()> {
                         }
                     }
                     if !matches!(outcome, keyboard::Outcome::Editing) { browser_keyboard = None; break; }
-                } else if let Some(card) = &paused {
+                } else if let Some(card) = &mut paused {
+                    if card.expanding.is_some() { continue; }
                     match key {
                         28|0x130|0x13b => {
-                            screen.pixels.copy_from_slice(&card.snapshot);
-                            let _ = screen.present();
-                            paused = None;
-                            signal_game(&child,&mut app_control,18);
+                            card.expand(card.bounds(screen.width as i32,screen.height as i32,card.started.elapsed()));
                             break;
                         }
                         0x13c|88|1|0x131|0x133 => {
@@ -4484,7 +4514,7 @@ fn main() -> io::Result<()> {
                 } else if matches!(key,0x13c|88) {
                     if !signal_game(&child,&mut app_control,19) { break; }
                     paused = Some(if let Some(snapshot) = native_volume_snapshot.take() {
-                        AppPreview { snapshot:std::sync::Arc::new(snapshot), started:Instant::now() }
+                        AppPreview::from_pixels(Arc::new(snapshot))
                     } else { AppPreview::new(&screen) });
                     if !settings.muted && settings.volume > 0 && cue.is_none() {
                         cue = Some(SoundCue::play("pause"));
@@ -4530,7 +4560,7 @@ fn main() -> io::Result<()> {
                         browser_retry_at = Instant::now();
                         launch_pending = Some(app.identity.clone());
                         screen.retire_gpu();
-                        recent_selection = None;
+                        break;
                     },
                     0x133 => if *selected < background.len() { background.remove(*selected); },
                     0x13c | 88 | 1 | 0x131 => recent_selection = None,
@@ -4833,6 +4863,15 @@ fn main() -> io::Result<()> {
             if Instant::now()<overlay_until {volume_overlay(screen,&settings,false)?;}
             screen.present()
         };
+        // Input queues a selection one frame before the launch loop runs.
+        // Keep the selected card on screen through the GPU handoff. If its
+        // child exits meanwhile, the next pass can still start it normally.
+        if child.is_none() && !power_menu && exit_pending.is_none() &&
+            launch_pending.as_ref().is_some_and(|id| background.iter().any(|app| &app.identity==id)) {
+            launch_splash=None;
+            thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
+            continue;
+        }
         let opening = if child.is_none() { launch_pending.as_ref() }
             else if (native_display.is_some() || app_control.as_ref().is_some_and(|c| !c.suspended && !c.ready))
                 && paused.is_none() && !power_menu && app_exiting.is_none() { active_identity.as_ref() }
@@ -4879,8 +4918,21 @@ fn main() -> io::Result<()> {
                 if Instant::now()<overlay_until {let _ = volume_overlay(&mut screen,&settings,true);}
             }
             else if let Some(menu) = &paused {
+                // Keep exclusive display ownership until the last complete
+                // snapshot has replaced the card, even for a static X window.
+                if menu.expanding.is_some() && menu.started.elapsed()>=AppPreview::RESUME && app_exiting.is_none() {
+                    screen.pixels.copy_from_slice(&menu.snapshot);
+                    screen.present()?;
+                    paused=None;
+                    if !signal_game(&child,&mut app_control,18) { app_exiting=Some(Instant::now()); }
+                    continue;
+                }
                 if let Err(error) = menu.draw(&mut screen, &status, &mut alerts) { eprintln!("Diamond: application preview: {error}"); }
                 if Instant::now() < overlay_until { let _ = volume_overlay(&mut screen,&settings,true); }
+                if menu.expanding.is_some() || menu.started.elapsed()<Duration::from_millis(250) {
+                    thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
+                    continue;
+                }
             } else if let Some(snapshot) = &native_volume_snapshot {
                 screen.pixels.copy_from_slice(snapshot);
                 if !power_menu {alerts.draw(&mut screen);}
@@ -5051,19 +5103,15 @@ fn main() -> io::Result<()> {
             continue;
         }
         if let Some(selected) = recent_selection {
-            let count=background.len() as i32;
-            let span=((w-32)/count.max(1)).min(w*3/4);
+            let count=background.len();
             for (i,app) in background.iter_mut().enumerate() {
-                let cw=span-if i==selected {14}else{30};
-                let ch=cw*h/w;
-                let x=(w-span*count)/2+i as i32*span+(span-cw)/2;
-                let rect=shared_dashboard::Rect{x,y:(h-ch)/2,w:cw,h:ch};
+                let rect=recent_bounds(w,h,count,i,i==selected);
                 let (rows,stride)=(screen.height,screen.stride);
                 let pixels = app.snapshot.as_mut().and_then(diamond_j36::hyper64::Frame::pixels);
                 shared_dashboard::app_card(&mut screen,rect,pixels,rows,stride,i==selected);
                 if pixels.is_none() {
                     let label=app_label(&app.identity);
-                    screen.text_case(x+8,rect.y+8,fit_text(&label,1,cw-16),1,0xffffff);
+                    screen.text_case(rect.x+8,rect.y+8,fit_text(&label,1,rect.w-16),1,0xffffff);
                 }
             }
             if !power_menu {alerts.draw(&mut screen);}

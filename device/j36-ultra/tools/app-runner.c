@@ -1201,12 +1201,13 @@ static struct browser_wm start_browser_wm(Display *d, Window root) {
     XSync(d,False);
     return wm;
 }
-static bool display_events(Display *d, const struct browser_wm *wm, int damage_event) {
+static bool display_events(Display *d, const struct browser_wm *wm, int damage_event, uint64_t *next_check) {
     bool changed = false;
     while (XPending(d)) {
         XEvent e;
         XNextEvent(d,&e);
         if (e.type == damage_event) changed = true;
+        if (e.type == MapNotify || e.type == UnmapNotify) *next_check = 0;
         if (!wm || e.type!=ClientMessage || e.xclient.message_type!=wm->state || e.xclient.format!=32)
             continue;
         long *arg=e.xclient.data.l;
@@ -1487,6 +1488,13 @@ static bool native_gles_package(int package)
 }
 
 int main(int argc,char **argv) {
+    const uint64_t started_at=monotonic_ms();
+    if (argc==2 && !strcmp(argv[1],"--warm-launchers")) {
+        // Only hint the shared, read-only image. No profile mounts, input
+        // devices, child apps or persistent allocations on the Home screen.
+        diamond_prefetch_display(ROOT,1,1);
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1],"--warm-firefox") || !strcmp(argv[1],"browser"))) return 2;
     bool xbox=argc==2 && !strcmp(argv[1],"xbox");
     const bool browser=false;
@@ -1688,10 +1696,13 @@ int main(int argc,char **argv) {
     snprintf(display_name,sizeof display_name,":%ld",1000L+(long)runner%50000L);
     if(setenv("DISPLAY",display_name,1)<0) return 1;
     if (mkdir("/tmp/scanout",0700)<0) { perror("Media scanout"); return 1; }
+    const uint64_t display_at=monotonic_ms();
     pid_t server=fork();
     if(server==0) { stop_with_parent(runner);
         const char *ext = argc > 2 ? strrchr(argv[2],'.') : NULL;
-        bool glx = compat || xbox || debug_app || (*render_node && (browser || !ext || strcasecmp(ext,".mp3")));
+        // The compatibility launchers share their server with 3D guests.
+        bool glx = compat || xbox || debug_app ||
+            (!camera && !books && *render_node && (browser || !ext || strcasecmp(ext,".mp3")));
         // The shared XWD otherwise contains a persistent server-side cursor,
         // even in gamepad-only apps. Composite one arrow on active input.
         execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nocursor","-nolisten","tcp","-ac","-noreset",glx ? "+extension" : "-extension","GLX",(char*)NULL);
@@ -1701,7 +1712,7 @@ int main(int argc,char **argv) {
     Display *display=NULL;
     bool paused=false, has_frame=false, presented=false;
     uint64_t last_heartbeat = 0;
-    for(int i=0;i<200 && !display;) {
+    for(int i=0;i<1000 && !display;) {
         enum control_status control = control_input(NULL,0,inputs,count,&paused,fb,has_frame);
         if (control != CONTROL_READY) {
             terminate_child(server,SIGTERM);
@@ -1710,7 +1721,10 @@ int main(int argc,char **argv) {
         if (paused) { usleep(16000); continue; }
         i++;
         if(terminated(server)) { fprintf(stderr,"Xvfb exited during initialization\n"); return 1; }
-        usleep(50000); display=XOpenDisplay(display_name);
+        // XOpenDisplay can block on the server's still-initializing socket.
+        // Wait for the socket to appear without a fixed delay per attempt.
+        if (access("/tmp/.X11-unix",F_OK)==0) display=XOpenDisplay(display_name);
+        if (!display) usleep(10000);
     }
     if(!display) { fprintf(stderr,"Xvfb display connection timed out\n"); terminate_child(server,SIGTERM); return 1; }
     XSetErrorHandler(report_x_error);
@@ -1773,6 +1787,8 @@ int main(int argc,char **argv) {
         terminate_child(server, SIGTERM);
         return 1;
     }
+    const uint64_t app_at=monotonic_ms();
+    bool reported=false;
     pid_t app=fork();
     if(app==0) {
         stop_with_parent(runner);
@@ -2000,6 +2016,7 @@ int main(int argc,char **argv) {
             usleep(16000);
             continue;
         }
+        if (was_paused) redraw=true;
         if (virtua_mode(&virtua_control[0], &selecting) || (virtua && was_paused)) {
             // A held launcher action cannot click into a new window. Do the
             // same in reverse so a child's final input cannot open a tile.
@@ -2008,7 +2025,7 @@ int main(int argc,char **argv) {
             pointer.until = 0;
             redraw = true;
         }
-        if (display_events(display,(browser || xbox || compat) ? &wm : NULL,damage ? event_base+XDamageNotify : -1)) {
+        if (display_events(display,(browser || xbox || compat) ? &wm : NULL,damage ? event_base+XDamageNotify : -1,&next_window_check)) {
             XDamageSubtract(display,damage,None,None);
             redraw=true;
         }
@@ -2131,6 +2148,13 @@ int main(int argc,char **argv) {
                 }
             }
             if (image != overlay) XDestroyImage(image);
+        }
+        if (presented && !reported) {
+            const uint64_t now=monotonic_ms();
+            fprintf(stderr,"Diamond first frame (ms): setup=%lu display=%lu app=%lu total=%lu\n",
+                (unsigned long)(display_at-started_at),(unsigned long)(app_at-display_at),
+                (unsigned long)(now-app_at),(unsigned long)(now-started_at));
+            reported=true;
         }
         // A game already paces its X11 submissions. Wait for the next one
         // without imposing a second, drifting 60 Hz clock after each copy.

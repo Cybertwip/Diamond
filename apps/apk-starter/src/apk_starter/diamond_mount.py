@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Check the private SD profile bound by Diamond's privileged launcher."""
+"""Shared setup for the three Diamond launchers."""
 import os
 from pathlib import Path
 import re
@@ -8,6 +8,15 @@ import stat
 
 MARKER = Path("/run/diamond-sd-profiles")
 FUSE2FS_OPTIONS = {"user_id=0", "group_id=0", "default_permissions", "allow_other"}
+
+
+def catalog_renderer():
+    """Set up the tile window before GTK opens X11. Keep guest settings intact."""
+    settings = dict(GSK_RENDERER="cairo", GDK_DISABLE="vulkan,gl", GTK_A11Y="none",
+                    GSETTINGS_BACKEND="memory", PYTHONDONTWRITEBYTECODE="1")
+    original = {key: os.environ.get(key) for key in settings}
+    os.environ.update(settings)
+    return original
 
 
 def approved_device(device: str) -> bool:

@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"))
-from apk_starter.diamond_mount import private_mount
+from apk_starter.diamond_mount import catalog_renderer, private_mount
 
 # Keep previously installed Linux apps and their HOME in place.
 CARD = Path("/tmp/diamond-box86")
@@ -219,7 +219,7 @@ def catalog(watch=lambda p: None):
                 yield Entry(path, name.replace("_", " ")[:128], origin, artwork(path, directory, icon))
 
 
-def start_program(program):
+def start_program(program, guest_env=None):
     check_card()
     if ".." in program.parts or not any(program.is_relative_to(root) for root, _ in sources()):
         raise RuntimeError("This app is outside the Virtua library.")
@@ -228,7 +228,7 @@ def start_program(program):
     runtime = engine(program)
     if not runtime:
         raise RuntimeError("This program is no longer available.")
-    env = dict(os.environ)
+    env = dict(os.environ if guest_env is None else guest_env)
     command = [str(program)]
     if runtime != "native":
         command.insert(0, runtime)
@@ -281,6 +281,8 @@ def run(guest_input=None):
         finally:
             if guest_input:
                 guest_input(False)
+    guest_env = dict(os.environ)
+    catalog_renderer()
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, Gtk
@@ -323,7 +325,7 @@ def run(guest_input=None):
             if managed_game(program):
                 # A cached tile may have become managed since discovery.
                 return library()
-            panel.start(program, lambda item, progress: start_program(item), lambda child: child.wait() and "")
+            panel.start(program, lambda item, progress: start_program(item, guest_env), lambda child: child.wait() and "")
 
         stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
         panel = Launcher(window, stack, "Virtua", CARD / "config/virtua-tiles.json", guest_input=guest_input)

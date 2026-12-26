@@ -14,7 +14,8 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Graphene, Gtk, Pango
 
 from . import diamond_layout
 from .diamond_library import Watch, read_folder
@@ -57,6 +58,12 @@ CSS = """
 .diamond-collection:not(.selection-only) button:hover { outline: 2px solid rgba(255,255,255,0.65); outline-offset: -2px; }
 .diamond-collection.selection-only button:focus,
 .diamond-collection button:focus-visible { outline: 3px solid white; outline-offset: -3px; }
+.diamond-collection button.tile:focus {
+    outline: 2px solid #8deaff; outline-offset: -3px;
+    box-shadow: inset 0 0 0 4px #188bff, inset 0 0 16px 4px rgba(0,119,255,0.75);
+    background-image: linear-gradient(150deg, rgba(73,202,255,0.32), rgba(0,85,255,0.16) 56%,
+                                       rgba(0,64,222,0.38));
+}
 .diamond-collection button.tile:active {
     border-width: 4px 1px 2px 3px;
     border-color: rgba(0,0,0,0.44) rgba(255,255,255,0.24) rgba(255,255,255,0.4) rgba(0,0,0,0.3);
@@ -130,6 +137,58 @@ def _platform_icon(platform):
     return Gdk.MemoryTexture.new(64, 64, Gdk.MemoryFormat.R8G8B8A8, GLib.Bytes.new(pixels), 256)
 
 
+class TileButton(Gtk.Button):
+    """Animate the focus ring on the frame clock without rebuilding the grid."""
+
+    _tick = 0
+    _frame = 0
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.connect("notify::has-focus", self._sync)
+        self.connect("map", self._sync)
+        self.connect("unmap", self._sync)
+
+    def _sync(self, *_):
+        animate = self.get_mapped() and self.has_focus() and self.get_settings().get_property("gtk-enable-animations")
+        if animate and not self._tick:
+            self._tick = self.add_tick_callback(self._advance)
+        elif not animate and self._tick:
+            self.remove_tick_callback(self._tick)
+            self._tick = 0
+            self.queue_draw()
+
+    def _advance(self, _button, clock):
+        frame = clock.get_frame_time() // 41667  # cap the software renderer at 24 updates/s
+        if frame != self._frame:
+            self._frame = frame
+            self.queue_draw()
+        return True
+
+    def do_snapshot(self, snapshot):
+        Gtk.Button.do_snapshot(self, snapshot)
+        if not self._tick or not self.is_sensitive() or self.has_css_class("picked"):
+            return
+        # The content origin is inside the tile's border and padding. Draw
+        # only four little crosses, with a translucent halo and a bright core.
+        width, height = self.get_width() + 15, self.get_height() + 8
+        perimeter = 2 * (width + height)
+        rect, color = Graphene.Rect(), Gdk.RGBA()
+        for i in range(4):
+            distance = (self._frame * 3 + i * perimeter // 4) % perimeter
+            x = min(distance, width, max(0, 2 * width + height - distance)) - 7
+            y = min(max(0, distance - width), height, perimeter - distance) - 4
+            radius = 5 - abs((self._frame + 7 * i) % 20 - 10) // 2
+            if not radius:
+                continue
+            color.red, color.green, color.blue, color.alpha = 0.2, 0.8, 1.0, 0.35
+            snapshot.append_color(color, rect.init(x - 3, y - 3, 7, 7))
+            color.red, color.green, color.alpha = 1.0, 1.0, 1.0
+            snapshot.append_color(color, rect.init(x - radius, y, 2 * radius + 1, 1))
+            snapshot.append_color(color, rect.init(x, y - radius, 1, 2 * radius + 1))
+            snapshot.append_color(color, rect.init(x - 1, y - 1, 3, 3))
+
+
 @dataclass(frozen=True)
 class Tile:
     name: str
@@ -149,7 +208,7 @@ class Tile:
 
     def button(self, clicked):
         color = blake2s(self.key.encode("utf-8", "replace"), digest_size=1).digest()[0] % len(COLORS)
-        button = Gtk.Button(hexpand=True, tooltip_text=f"{self.name} · {self.action}" if self.action else self.name)
+        button = TileButton(hexpand=True, tooltip_text=f"{self.name} · {self.action}" if self.action else self.name)
         button.add_css_class("tile")
         button.add_css_class(f"tint{color}")
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
