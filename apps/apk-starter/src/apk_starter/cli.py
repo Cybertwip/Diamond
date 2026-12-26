@@ -85,7 +85,7 @@ def resolve_target(paths: Paths, target: str) -> Path:
 def native_notice(paths: Paths, env: Mapping[str, str]) -> str | None:
     """Once: a native build (native/, no Flatpak) says that the apps run without a sandbox."""
     marker = paths.data_home / "native-notice-shown"
-    if env.get("APK_STARTER_NATIVE") != "1" or marker.exists():
+    if offload.enabled(env) or env.get("APK_STARTER_NATIVE") != "1" or marker.exists():
         return None
     with contextlib.suppress(OSError):
         marker.parent.mkdir(parents=True, exist_ok=True)
@@ -206,6 +206,11 @@ def prepare_installed(paths: Paths, env: Mapping[str, str], info: ApkInfo, repor
     """Install dexopt: runtime, app code (FULL) and native libraries (in parallel). On failure the app still
     works: ART compiles at the start and ATL unpacks, as before; the reason is reported."""
     try:
+        if offload.enabled(env):
+            # The SD runtime uses ART's JIT. Keep installation independent
+            # of the boot image and any other app's compiler lock.
+            _unpack_natives(paths, info.package, paths.apk(info.package))
+            return
         dexopt.ensure_runtime(paths, env, report)
         report(_("Preparing {app} for this computer…").format(app=info.label))
         _compile_and_unpack(paths, env, info.package, paths.apk(info.package), flt)
@@ -214,14 +219,20 @@ def prepare_installed(paths: Paths, env: Mapping[str, str], info: ApkInfo, repor
                                                                             reason=describe_error(e)))
 
 
+def _unpack_natives(paths: Paths, pkg: str, apk: Path) -> None:
+    dexopt.extract_natives(paths, pkg, apk)
+    if apk == paths.apk(pkg):
+        for part in paths.installed_splits(pkg):
+            dexopt.extract_natives(paths, pkg, part)
+
+
 def _compile_and_unpack(paths: Paths, env: Mapping[str, str], pkg: str, apk: Path, flt: str,
                         is_urgent: bool = False) -> None:
     """dex2oat and unpacking the native libraries side by side (F181); raises the first failure."""
     failed: list[Exception] = []
     def natives() -> None:
         try:
-            for f in [apk] + (paths.installed_splits(pkg) if apk == paths.apk(pkg) else []):
-                dexopt.extract_natives(paths, pkg, f)        # the base, then the ABI part of a split APK
+            _unpack_natives(paths, pkg, apk)
         except (StarterError, OSError) as e:
             failed.append(e)
     t = threading.Thread(target=natives)
@@ -688,6 +699,14 @@ def _run_installed(paths: Paths, args, level: str | None, into: Path | None, inf
     apk_path = prepare_apk(paths, info)
     parts = paths.installed_splits(info.package) if apk_path == paths.apk(info.package) else []
     app_id = f"{ENTRY_PREFIX}.{info.package}"
+    if offload.enabled(env):
+        # Use a valid existing image when available. A fresh SD profile
+        # must be able to start an APK without compiling the entire OS.
+        # The standalone ARM32 JIT can fault both in its unaligned ELF
+        # debug-data reader and in generated code. Use the interpreter for
+        # uncached methods there. Diamond also ships a 64-bit runtime.
+        jit = "-Xusejit:false" if sys.maxsize <= 2**32 else "-Xusejit:true"
+        atl_args = ["-X", "-Xnoimage-dex2oat", "-X", jit, *atl_args]
     cmd = build_command(paths, apk_path, size=size, sdk=sdk_for(info, args.sdk if args.sdk is not None else mine.sdk), atl_args=atl_args,
                         app_id=app_id, splits=parts)
     child_env = build_env(paths, info.package, env)
@@ -703,8 +722,9 @@ def _run_installed(paths: Paths, args, level: str | None, into: Path | None, inf
     if paths.meta(info.package).is_file():         # «last started» in the window
         with contextlib.suppress(OSError):
             paths.started(info.package).touch()
-    background = threading.Thread(target=_compile_later, args=(paths, env, later), daemon=True)
-    background.start()
+    if later:
+        background = threading.Thread(target=_compile_later, args=(paths, env, later), daemon=True)
+        background.start()
     ended: dict = {}
     try:
         if debug_dir is not None:
@@ -729,7 +749,8 @@ def _run_installed(paths: Paths, args, level: str | None, into: Path | None, inf
         # the Flatpak instance (and every process in it) ends with this one: a compile that is nearly done may
         # finish, a long one is given up (renamed into place only when done, tried again at the next start), so
         # that closing the last window always ends the Starter
-        background.join(COMPILE_GRACE_S)
+        if later:
+            background.join(COMPILE_GRACE_S)
 
 
 def _prepare_start(paths: Paths, env: Mapping[str, str], pkg: str, apk: Path) -> list[str]:
@@ -737,6 +758,12 @@ def _prepare_start(paths: Paths, env: Mapping[str, str], pkg: str, apk: Path) ->
     code (direct start, F180), its native libraries meanwhile. Returns the APKs to compile with FULL in the
     background while the app runs. The app being started comes first: every other compile is paused until
     this is done (dexopt.urgent), and what the start needs is only the runtime and this app."""
+    if offload.enabled(env):
+        # USB installs and the bundled store skip install-time extraction.
+        # ATL can still unpack any missing libraries itself on an I/O error.
+        with contextlib.suppress(StarterError, OSError):
+            _unpack_natives(paths, pkg, apk)
+        return []
     location = str(apk)
     with dexopt.urgent(paths, location):
         return _prepare_start_urgent(paths, env, pkg, apk, location)
@@ -755,10 +782,6 @@ def _prepare_start_urgent(paths: Paths, env: Mapping[str, str], pkg: str, apk: P
         except (StarterError, OSError):
             pass                # ART compiles it at the start and ATL unpacks, as before
     later = [] if flt == dexopt.FULL else [location]
-    if offload.enabled(env):
-        # The SD runtime compiles the foreground package. Leave unrelated
-        # packages alone until their own launch.
-        return later
     return later + [loc for loc in dexopt.stale_installed(paths) if loc != location]
 
 

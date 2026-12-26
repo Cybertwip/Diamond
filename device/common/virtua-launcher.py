@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"))
 from apk_starter.diamond_catalog import catalog_renderer
+from apk_starter.diamond_library import ProgramFile, RemovedPrograms
 from apk_starter.diamond_mount import private_mount
 
 # Keep previously installed Linux apps and their HOME in place.
@@ -220,6 +221,14 @@ def catalog(watch=lambda p: None):
                 yield Entry(path, name.replace("_", " ")[:128], origin, artwork(path, directory, icon))
 
 
+def removal_target(program):
+    check_card()
+    root = next((base for base, _ in sources() if program.is_relative_to(base)), None)
+    if root is None or managed_game(program) or not engine(program):
+        raise RuntimeError("This app is no longer available in Virtua.")
+    return ProgramFile(root, program)
+
+
 def start_program(program, guest_env=None):
     check_card()
     if ".." in program.parts or not any(program.is_relative_to(root) for root, _ in sources()):
@@ -283,6 +292,7 @@ def run(guest_input=None):
             if guest_input:
                 guest_input(False)
     guest_env = dict(os.environ)
+    guest_env.pop("DIAMOND_LAUNCHER_BUTTON_FD", None)
     catalog_renderer()
     import gi
     gi.require_version("Gtk", "4.0")
@@ -294,20 +304,23 @@ def run(guest_input=None):
 
     def activate(application):
         window = Gtk.ApplicationWindow(application=application, title="Virtua", default_width=760, default_height=480)
+        removed = RemovedPrograms(CARD / "config/virtua-removed.json")
 
         def scan(watch):
-            return sorted(catalog(watch), key=lambda e: e.label.casefold())
+            return sorted((e for e in catalog(watch) if not removed.contains(e.program)),
+                          key=lambda e: e.label.casefold())
 
         def packages(folder, files, watch, select):
             # Reuse entry-point and desktop metadata rules. In particular,
             # never promote an installed package's helper binary to an app.
-            for item in scan(watch):
+            for item in sorted(catalog(watch), key=lambda e: e.label.casefold()):
                 if item.program.parent == folder:
                     yield Tile(item.label, item.source, item.key, lambda path=item.program: select(path),
                                icon=item.icon, blank=True)
 
         def add():
-            browse(stack, tuple(base / "virtua" for base in BASES), packages, launch,
+            roots = tuple(base / name for base in BASES for name in ("virtua", "games"))
+            browse(stack, roots, packages, launch,
                    "Copy Linux apps with their companion files to virtua/ on the SD card.")
 
         def library():
@@ -318,14 +331,40 @@ def run(guest_input=None):
         def display(entries, notice):
             entries = entries or []
             tiles = [Tile(item.label, item.source, item.key, lambda path=item.program: launch(path),
-                          icon=item.icon, blank=True) for item in entries]
+                          icon=item.icon, blank=True, uninstall=lambda path=item.program: uninstall(path))
+                     for item in entries]
             tiles.append(Tile("Game library", "Games and NeoGeo", "library", library, symbol="▦"))
             panel.populate(tiles, len(entries), add, notice)
+
+        def uninstall(program):
+            item = removal_target(program)
+            installed = item.root == CARD / "apps"
+            relative = program.relative_to(item.root)
+            detail = ("Remove the executable and keep other files and saves." if installed else
+                      "Keep the original files on the SD card. Choose Add apps to restore the tile.")
+
+            def remove():
+                removal_target(program)
+                if installed:
+                    item.unlink()
+                else:
+                    removed.remove(item)
+
+            panel.confirm_removal(str(program), f"{item.root.name}/{relative}\n{detail}",
+                                  lambda: panel.remove_program(remove), installed=installed)
 
         def launch(program):
             if managed_game(program):
                 # A cached tile may have become managed since discovery.
                 return library()
+            if program in removed.entries:
+                try:
+                    removal_target(program)
+                    removed.restore(program)
+                except (OSError, ValueError, RuntimeError) as error:
+                    panel.message(str(error))
+                    return
+                panel.reload()
             panel.start(program, lambda item, progress: start_program(item, guest_env), lambda child: child.wait() and "")
 
         stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)

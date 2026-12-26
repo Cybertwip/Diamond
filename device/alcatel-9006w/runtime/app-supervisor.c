@@ -42,6 +42,7 @@
 #include "../../common/app-startup.h"
 #define DIAMOND_DEBUG_PIXI7 1
 #include "../../j36-ultra/tools/debug-app.h"
+#include "../../j36-ultra/tools/debug-windows-view.h"
 
 #ifndef DIAMOND_RUNTIME_ROOT
 #define DIAMOND_RUNTIME_ROOT "/opt/diamond/runtime"
@@ -721,6 +722,7 @@ static int shared_runtime(bool service) {
     if (!service) {
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false)) return -1;
         if (windows && diamond_windows_volumes(RUNTIME DIAMOND_WIN_VOLUMES)) return -1;
+        if (windows) bind_windows_view(RUNTIME WINDOWS_MOUNT);
         if (launcher && new_directory(inbox.target, 0755, 0)) return -1;
         if (card_access && !managed_profiles && (launcher || books_app()) && bind_public_library(launcher ? inbox.name : NULL)) return -1;
     }

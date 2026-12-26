@@ -2229,6 +2229,13 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
                 app.hits.clear();
                 app.page=app.power_return;app.keyboard.visible=app.power_controls.0;app.gamepad.visible=app.power_controls.1;
             },
+            Page::Application("android"|"box86"|"virtua") if app.app_path.is_none() => {
+                // Back navigates the launcher's own folders and dialogs.
+                // Only the app switcher may dismiss the launcher itself.
+                if app.session.as_ref().is_some_and(|s|s.ready()&&!s.closing()) {
+                    app.send(vec!["S 65307\n".into()]);
+                }
+            },
             Page::Application(_)=>{
                 app.release_input(w,h);
                 app.dismiss_task(true);
@@ -4658,6 +4665,11 @@ mod retained_app_regression {
         assert_eq!(app.page,Page::Application("box86"));
         assert!(app.app_path.is_none());
         action(&mut app,Action::Back);
+        // Back is forwarded to the collection. Only the switcher closes it.
+        assert_eq!(app.page,Page::Application("box86"));
+        assert!(app.app_path.is_none());
+        action(&mut app,Action::AppSwitcher);
+        action(&mut app,Action::CloseApp);
         assert_eq!(app.page,Page::Application("books"));
         action(&mut app,Action::AppSwitcher);
         action(&mut app,Action::CloseApp);

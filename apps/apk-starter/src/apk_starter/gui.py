@@ -103,6 +103,22 @@ class Dialog(Gtk.Window):
         self.set_child(box)
         self.set_default_widget(row.get_first_child())          # Enter = the first, harmless button
         self.set_focus(row.get_first_child())                   # not the text (it would show as selected)
+        if destructive and getattr(parent, "collection", None) is not None:
+            def navigate(_controller, key, *_):
+                if key == Gdk.KEY_Escape:
+                    self.respond(buttons[0][0])
+                elif key in (Gdk.KEY_Left, Gdk.KEY_Right):
+                    (row.get_first_child() if key == Gdk.KEY_Left else row.get_last_child()).grab_focus()
+                elif key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_Select) and self.get_focus() == row.get_last_child():
+                    self.respond(buttons[-1][0])
+                else:
+                    return False
+                return True
+
+            keys = Gtk.EventControllerKey()
+            keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            keys.connect("key-pressed", navigate)
+            self.add_controller(keys)
         self.connect("close-request", lambda _w: self.respond(buttons[0][0]) or True)
         parent.dialog = self
 
@@ -158,7 +174,7 @@ class Window(Gtk.ApplicationWindow):
         self.stack.add_named(Gtk.Box(), "loading")
         self.collection = None
         if self.env.get(diamond.FLAG) == "1":
-            from .diamond_tiles import Launcher
+            from .diamond_tiles import Discovery, Launcher
 
             self.set_title(_("Android"))
             self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
@@ -166,6 +182,10 @@ class Window(Gtk.ApplicationWindow):
             self.stack.set_vhomogeneous(False)
             self.collection = Launcher(self, self.stack, _("Android"), self.paths.data_home / "tiles.json",
                                        self.refresh, [(_("Manage"), self.manage_apps)])
+            # USB installers can reach this directory through another mount.
+            # Watch the directory stamp too, even if Gio registered successfully.
+            self.collection.discovery = Discovery(self.collection, lambda watch: watch(paths.apps_dir()),
+                                                   lambda *_: self.refresh())
         else:
             self.build_manager()
 
@@ -238,9 +258,10 @@ class Window(Gtk.ApplicationWindow):
             # card where verifying and copying the store can take seconds.
             self.jobs[aurora.PACKAGE] = _("Checking…")
             self.open_collection()
-            GLib.idle_add(self.check_store)
-            GLib.timeout_add(350, self.warm_runtime)
-        self.refresh()
+            GLib.idle_add(self.check_store, priority=GLib.PRIORITY_DEFAULT)
+            self.collection.discovery.refresh()
+        else:
+            self.refresh()
         # updates Aurora Store knows, as a notification: now and daily while the window is open (Spec 18 Phase 3)
         if app.lookup_action("aurora-updates") is None:
             updates = Gio.SimpleAction.new("aurora-updates", None)      # the notification's click
@@ -248,8 +269,7 @@ class Window(Gtk.ApplicationWindow):
             app.add_action(updates)
         self.check_updates()
         GLib.timeout_add_seconds(24 * 3600, self.check_updates)
-        # On SD, eagerly compiling the entire catalog competes with the
-        # selected app for I/O and memory. _prepare_start handles it on demand.
+        # Diamond launches directly without a compiler competing for SD I/O.
         if self.env.get(diamond.FLAG) != "1" and (
                 not dexopt.runtime_ready(self.paths, self.env) or dexopt.stale_installed(self.paths)):
             # after a Flatpak update: rebuild once in the background; apps started meanwhile wait for the runtime
@@ -342,18 +362,6 @@ class Window(Gtk.ApplicationWindow):
                 layout = details_layout(width - (0 if is_narrow(width) else SIDE_WIDTH + 1) - 2 * DETAILS_MARGIN)
                 self.set_narrow(is_narrow(width), layout)
 
-    def warm_runtime(self) -> bool:
-        # Share the normal marker and runtime.lock with a simultaneous launch.
-        # Only prepare ART and the bundled jars, never a library of user APKs.
-        def prepare():
-            try:
-                dexopt.ensure_runtime(self.paths, self.env, lambda _message: None)
-            except (OSError, StarterError):
-                pass  # The normal launch path can retry and report failures.
-        if self.get_mapped() and not self.starting:
-            self.background(prepare, None, None, job=False)
-        return GLib.SOURCE_REMOVE
-
     def check_store(self) -> bool:
         self.background(lambda: diamond.ensure_aurora(self.paths, self.env), None,
                         _("Cannot prepare Aurora Store"), job=False, end=self.store_checked)
@@ -424,7 +432,7 @@ class Window(Gtk.ApplicationWindow):
                 result, error = work(), None
             except Exception as e:                  # shown to the user, never a traceback
                 result, error = None, e
-            GLib.idle_add(finish, result, error)
+            GLib.idle_add(finish, result, error, priority=GLib.PRIORITY_DEFAULT)
 
         def finish(result, error) -> bool:
             try:
@@ -500,6 +508,8 @@ class Window(Gtk.ApplicationWindow):
             return _("Offloaded · App data kept")
         if r.package in self.problems:
             return self.problems[r.package]
+        if self.collection is not None:
+            return _("Installed")
         return _("Prepared for this computer") if r.prepared else _("Not prepared yet (done at the next start)")
 
     def begin(self, title: str, text: str) -> tuple[Callable[[str], None], Callable[[], None]]:
@@ -622,7 +632,7 @@ class Window(Gtk.ApplicationWindow):
     def on_apps_changed(self, _monitor, file: Gio.File, other: Gio.File | None, event: Gio.FileMonitorEvent) -> None:
         """An app's <pkg>.json is written last on install and removed on uninstall: reload the list once."""
         names = [f.get_basename() for f in (file, other) if f is not None]
-        if event == Gio.FileMonitorEvent.ATTRIBUTE_CHANGED or not any(n.endswith(".json") for n in names):
+        if event == Gio.FileMonitorEvent.ATTRIBUTE_CHANGED or not any(n.endswith((".json", ".png")) for n in names):
             return
         if self.apps_changed:
             GLib.source_remove(self.apps_changed)
@@ -630,7 +640,10 @@ class Window(Gtk.ApplicationWindow):
 
     def reload_apps(self) -> bool:
         self.apps_changed = 0
-        self.refresh()
+        if self.showing_collection():
+            self.collection.discovery.refresh()
+        else:
+            self.refresh()
         return False
 
     def show_rows(self, rows: list[AppRow]) -> None:
@@ -749,7 +762,9 @@ class Window(Gtk.ApplicationWindow):
             detail = _("Restore") if row.offloaded else _("Get apps") if pkg == aurora.PACKAGE else row.version
             tiles.append(Tile(row.label, busy or detail or _("Installed"), pkg,
                               None if busy else lambda pkg=pkg: self.start(pkg, None),
-                              icon=row.icon or self.artwork.get(pkg), platform="android", revision=row.installed))
+                              icon=row.icon or self.artwork.get(pkg), platform="android", revision=row.installed,
+                              uninstall=None if busy or pkg in offload.PROTECTED else
+                              lambda pkg=pkg: self.ask_uninstall(pkg)))
         if not tiles:
             checking = self.jobs.get(aurora.PACKAGE)
             tiles.append(Tile(_("Aurora Store"), checking or _("Get apps"), "store",
@@ -1393,10 +1408,21 @@ class Window(Gtk.ApplicationWindow):
 
     def ask_uninstall(self, pkg: str) -> None:
         diamond_mode = offload.enabled(self.env)
-        if pkg in self.jobs or (diamond_mode and pkg == aurora.PACKAGE):
+        if self.status_of(pkg) or pkg in self.starting or (diamond_mode and pkg == aurora.PACKAGE):
             return
-        label_ = self.rows[pkg].label if pkg in self.rows else pkg
-        purge = Gtk.CheckButton(label=_("Also delete app data"), active=diamond_mode)
+        row = self.rows.get(pkg)
+        label_ = row.label if row else pkg
+        purge = Gtk.CheckButton(label=_("Also delete app data"), active=diamond_mode and not self.showing_collection())
+
+        def uninstall() -> None:
+            current = self.rows.get(pkg)
+            if (self.status_of(pkg) or pkg in self.starting or
+                    (row and (not current or current.installed != row.installed))):
+                return
+            delete_data = purge.get_active()
+            self.run_for(pkg, _("Uninstalling…"),
+                         lambda: remove_app(self.paths, pkg, delete_data, env=self.env), removed,
+                         _("Cannot uninstall {app}").format(app=label_))
 
         def removed(warnings: list[str]) -> None:
             if self.selected == pkg:
@@ -1407,9 +1433,7 @@ class Window(Gtk.ApplicationWindow):
         self._confirm((_("Delete {app}?") if diamond_mode else _("Uninstall {app}?")).format(app=label_),
                       _("The app and its menu entry are removed. Close the app first."),
                       _("Delete App") if diamond_mode else _("Uninstall"),
-                      lambda: self.run_for(pkg, _("Uninstalling…"),
-                                           lambda: remove_app(self.paths, pkg, purge.get_active(), env=self.env), removed,
-                                           _("Cannot uninstall {app}").format(app=label_)),
+                      uninstall,
                       extra=purge)
 
 

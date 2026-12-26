@@ -58,3 +58,6 @@ device/j36-ultra/generated/
 # Historical validation reports belong in build output or release artifacts.
 /VALIDATION*.json
 /validation/**/*.json
+
+# Experimental build artifacts that are not part of the official release process.
+device/j36-ultra/system/

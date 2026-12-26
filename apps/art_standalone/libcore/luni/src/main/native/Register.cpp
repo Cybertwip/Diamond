@@ -58,7 +58,11 @@ jint JNI_OnLoad(JavaVM* vm, void*) {
 // -- Very important if we restart multiple DalvikVMs in the same process to reset the state.
 void JNI_OnUnload(JavaVM* vm, void*) {
     JNIEnv* env;
-    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+    const jint status = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    // The standalone VM can unload libjavacore after detaching its last
+    // thread. There is no live JNIEnv through which to release references.
+    if (status == JNI_EDETACHED) return;
+    if (status != JNI_OK) {
         ALOGE("JavaVM::GetEnv() failed");
         abort();
     }

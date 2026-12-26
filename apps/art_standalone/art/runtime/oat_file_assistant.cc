@@ -214,7 +214,10 @@ std::unique_ptr<OatFile> OatFileAssistant::GetBestOatFile(ClassLoaderContext* co
   bool context_okay = GetBestInfo().ClassLoaderContextIsOkay(context, std::vector<int>());
   // Without dex files (the resource splits of an app) there is nothing to compile, as in GetDexOptNeeded();
   // dex2oat would only fail with "No dex files" at every start.
-  if ((!IsUpToDate() || !context_okay) && !is_framework_res && HasOriginalDexFiles()) {
+  // In JIT-only mode a cold profile has no boot image for dex2oat.
+  // Reuse compatible code, but never spawn a compiler for every jar and APK.
+  if (Runtime::Current()->IsImageDex2OatEnabled() &&
+      (!IsUpToDate() || !context_okay) && !is_framework_res && HasOriginalDexFiles()) {
     // Compile the dex file.
     std::vector<std::string> arg_vector;
 

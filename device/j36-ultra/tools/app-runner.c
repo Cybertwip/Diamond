@@ -38,6 +38,7 @@
 #include <unistd.h>
 
 #include "debug-app.h"
+#include "debug-windows-view.h"
 #include "app-gamepads.h"
 #include "app-input-proxy.h"
 #include "notification-overlay.h"
@@ -456,6 +457,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     if (apk_fd >= 0 && diamond_debug_apk_mount(apk_fd, guest_source, ROOT)) return -1;
     if (box86 && !windows) { errno=ENOENT; return -1; }
     if (windows && diamond_windows_volumes(ROOT DIAMOND_WIN_VOLUMES)) return -1;
+    if (windows) bind_windows_view(ROOT WINDOWS_MOUNT);
     if ((windows_fd >= 0 || windows) &&
         diamond_bind_sd_environment(ROOT DIAMOND_WIN_HOME,
             windows ? ROOT DIAMOND_WIN_SCRATCH : ROOT "/tmp/diamond-sd-mount", 65534, ".diamond-windows")) {
@@ -817,6 +819,11 @@ static void forward_key(Display *display, struct InputDevice *input, struct inpu
         XTestFakeKeyEvent(display,event.code+8,event.value!=0,CurrentTime);
 }
 
+// A launcher and its guest can share X11. Never synthesize a Delete key
+// into the active game, Wine desktop or Android text field.
+static int launcher_buttons = -1;
+static uint64_t launcher_removal_until;
+
 static void send_input(Display *display, struct InputDevice *inputs, unsigned count, bool captured,
                        struct AppPointer *pointer, bool selecting, bool keyboards_only,
                        int width, int height, float dt, uint64_t now) {
@@ -887,6 +894,12 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
         if(event.code==BTN_DPAD_DOWN) event.code=KEY_DOWN;
         if(event.code==BTN_DPAD_LEFT) event.code=KEY_LEFT;
         if(event.code==BTN_DPAD_RIGHT) event.code=KEY_RIGHT;
+        if (event.code==BTN_NORTH && launcher_buttons>=0) {
+            if (event.value==1 && (selecting || pointer) &&
+                send(launcher_buttons, pointer && pointer->until>now ? "P" : "S", 1, MSG_NOSIGNAL)==1)
+                launcher_removal_until=now+60000;
+            continue;
+        }
         if (dashboard_controls || selecting) {
             KeySym ks=NoSymbol;
             switch(event.code) {
@@ -895,7 +908,7 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
               case BTN_SOUTH:case BTN_START:case KEY_ENTER:ks=XK_Return;break;
               case BTN_EAST:case KEY_ESC:ks=XK_Escape;break;
               case KEY_SPACE:ks=XK_space;break;
-              case BTN_WEST:if (books) ks=XK_m;break;
+              case BTN_WEST:if (selecting) ks=XK_Menu;else if (books) ks=XK_m;break;
               case BTN_NORTH:if (selecting) ks=XK_Menu;else if (books) ks=XK_n;break;
               case BTN_TL:if (books) ks=XK_minus;break;
               case BTN_TR:if (books) ks=XK_plus;break;
@@ -912,9 +925,11 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
                 XTestFakeButtonEvent(display, button, event.value != 0, CurrentTime);
             } else if (event.code==BTN_START && event.value!=2) key(display,XK_Return,event.value!=0);
             else if (event.value==1 && (event.code==KEY_LEFT || event.code==KEY_RIGHT ||
-                                      event.code==KEY_UP || event.code==KEY_DOWN))
+                                      event.code==KEY_UP || event.code==KEY_DOWN)) {
+                if (launcher_buttons>=0) pointer->until=0;
                 tap(display,event.code==KEY_LEFT ? XK_Left : event.code==KEY_RIGHT ? XK_Right :
                             event.code==KEY_UP ? XK_Up : XK_Down);
+            }
             else if(event.code==KEY_BACKSPACE) key(display,XK_BackSpace,event.value!=0);
             else if(event.code==KEY_ENTER) key(display,XK_Return,event.value!=0);
             else {
@@ -1670,6 +1685,7 @@ int main(int argc,char **argv) {
     int input_directory = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     int input_watch = input_directory >= 0 ? watch_inputs("/dev/input") : -1;
     int resolver_directory = (browser || xbox || compat) ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
+    int windows_apps = box86 && !debug_app ? view_directory(AT_FDCWD,DEBUG_APPS) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
     diamond_prefetch_display(ROOT, android || box86 || virtua || camera || books, android || box86 || virtua);
@@ -1819,6 +1835,9 @@ int main(int argc,char **argv) {
         terminate_child(server, SIGTERM);
         return 1;
     }
+    int buttons[2]={-1,-1};
+    if (compat && !debug_app && socketpair(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0,buttons)<0)
+        perror("Launcher buttons");
     const uint64_t app_at=monotonic_ms();
     bool reported=false;
     pid_t app=fork();
@@ -1833,8 +1852,16 @@ int main(int argc,char **argv) {
         if (input_watch >= 0) close(input_watch);
         for(unsigned i=0;i<count;i++)if(inputs[i].proxy.fd>=0)close(inputs[i].proxy.fd);
         if (input_directory >= 0) close(input_directory);
+        if (windows_apps>=0) close(windows_apps);
         for (unsigned i = 0; i < count; i++) close(inputs[i].fd);
         if(setgroups(0,NULL)<0 || setgid(65534)<0 || setuid(65534)<0) { perror("Application credentials"); _exit(126); }
+        if (buttons[1]>=0) {
+            char fd[24];
+            close(buttons[0]);
+            if (windows_apps>=0 && setenv("DIAMOND_WINDOWS_MANAGEMENT","1",1)<0) _exit(126);
+            snprintf(fd,sizeof fd,"%d",buttons[1]);
+            if (fcntl(buttons[1],F_SETFD,0)<0 || setenv("DIAMOND_LAUNCHER_BUTTON_FD",fd,1)<0) _exit(126);
+        }
         // Linux clears the parent-death signal when credentials change.
         stop_with_parent(runner);
         if (debug_apk) {
@@ -1972,6 +1999,8 @@ int main(int argc,char **argv) {
         perror("Diamond launch"); _exit(127);
     }
     if (virtua) close(virtua_control[1]);
+    if (buttons[1]>=0) close(buttons[1]);
+    launcher_buttons=buttons[0];
     if (debug_app && app>0) {
         char message[32];
         int length=snprintf(message,sizeof message,"I%ld\n",(long)app);
@@ -2118,6 +2147,19 @@ int main(int argc,char **argv) {
         if (!pointer_mode || notification_captured) pointer.until = 0;
         send_input(display,inputs,count,notification_captured,pointer_mode ? &pointer : NULL,
                    selecting,(debug_app && !debug_apk) || xbox || keyboard_open,var.xres,var.yres,dt,input_time);
+        if (windows_apps>=0 && launcher_buttons>=0) {
+            char request[96], id[65], extra;
+            unsigned long long generation;
+            ssize_t n=recv(launcher_buttons,request,sizeof request-1,MSG_DONTWAIT|MSG_TRUNC);
+            if (n>0 && n<(ssize_t)sizeof request && request[0]=='U') {
+                request[n]=0;
+                bool valid=input_time<launcher_removal_until && !memchr(request,0,n) &&
+                    sscanf(request,"U%llu %64s%c",&generation,id,&extra)==2;
+                launcher_removal_until=0;
+                bool ok=valid && !windows_uninstall(windows_apps,id,generation);
+                (void)send(launcher_buttons,ok ? "K" : "E",1,MSG_NOSIGNAL);
+            }
+        }
         bool show_buttons = !debug_app && !xbox && !compat && !browser && !camera && !neogeo && !books && !music_controls && (media_paused || monotonic_ms() < controls_until);
         bool active_overlay=show_buttons || keyboard_open || notification_pixels || monotonic_ms()<volume_until;
         if(notification_changed){redraw=true;notification_changed=false;}
@@ -2205,6 +2247,8 @@ int main(int argc,char **argv) {
     /* Every exit path reaps its application before releasing the X server. */
     if(app>0) terminate_child(app,SIGTERM);
     if(virtua_control[0]>=0) close(virtua_control[0]);
+    if(launcher_buttons>=0) close(launcher_buttons);
+    if(windows_apps>=0) close(windows_apps);
     for (unsigned i = 0; i < count; i++) close_input(&inputs[i], gamepads);
     if (gamepads >= 0) close(gamepads);
     if (input_directory >= 0) close(input_directory);

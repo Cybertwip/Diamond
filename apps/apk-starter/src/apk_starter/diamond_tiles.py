@@ -5,6 +5,7 @@ from functools import lru_cache
 from hashlib import blake2s
 from pathlib import Path
 import os
+import stat
 import tempfile
 import threading
 from typing import Callable
@@ -83,14 +84,20 @@ _style = None
 
 def _texture(icon):
     if isinstance(icon, Path):
+        # The minimal image can decode a PNG with an explicit loader even
+        # when Pixbuf's file type discovery fails for a cached app icon.
+        from .icons import MAX_ICON
         try:
-            image = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(icon), 64, 64, True)
-        except GLib.Error:
+            fd = os.open(icon, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as source:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_ICON:
+                    return None
+                icon = source.read(MAX_ICON + 1)
+        except OSError:
             return None
-    else:
-        # The minimal ARM runtime has PNG support but format sniffing by
-        # PixbufLoader can fail. Request the decoder explicitly and retain
-        # the 64px size limit for large collections.
+    if icon:
+        # Keep the decoded texture small even in large collections.
         png = icon.startswith(b"\x89PNG\r\n\x1a\n")
         try:
             loader = GdkPixbuf.PixbufLoader.new_with_type("png") if png else GdkPixbuf.PixbufLoader()
@@ -108,7 +115,8 @@ def _texture(icon):
                     except GLib.Error:
                         pass
             return None
-    return Gdk.Texture.new_for_pixbuf(image) if image else None
+        return Gdk.Texture.new_for_pixbuf(image) if image else None
+    return None
 
 
 @lru_cache(maxsize=3)
@@ -201,6 +209,7 @@ class Tile:
     platform: str = ""
     revision: int | float | None = None
     load_icon: Callable[[], bytes | None] | None = None
+    uninstall: Callable[[], None] | None = None
 
     def same_face(self, other):
         return (self.name == other.name and self.icon == other.icon and self.symbol == other.symbol
@@ -361,7 +370,7 @@ class Collection(Gtk.Box):
             except (OSError, ValueError, RuntimeError):
                 continue
             if data:
-                GLib.idle_add(deliver, key, data)
+                GLib.idle_add(deliver, key, data, priority=GLib.PRIORITY_DEFAULT)
 
     def show_tiles(self, tiles: list[Tile], summary: str, message="", *, order_path: Path | None = None):
         previous = self.tiles
@@ -391,7 +400,10 @@ class Collection(Gtk.Box):
             self.tiles[tile.key] = tile, button
         if self.picked not in self.tiles:
             self.picked = None
-        self._update()
+        root = self.get_root()
+        focused = root.get_focus() if root else None
+        restore = next((key for key, (_, button) in previous.items() if button == focused), None)
+        self._update(restore)
         # Folder labels and actions work as soon as discovery finishes.
         # Read compressed package artwork in order and stop on navigation.
         self.icon_pass = object()
@@ -518,6 +530,8 @@ class Collection(Gtk.Box):
     def _open_menu(self, key):
         if self.draft is not None or not self.get_mapped():
             return
+        if not self.arrange.get_visible() and not self.commands:
+            return
         self.anchor = key
         self.menu.set_margin_start(0)
         self.menu.set_margin_top(0)
@@ -643,7 +657,7 @@ class Collection(Gtk.Box):
             self.width, self.height = width, height
             if not self.layout_pending:
                 self.layout_pending = True
-                GLib.idle_add(self._layout)
+                GLib.idle_add(self._layout, priority=GLib.PRIORITY_DEFAULT)
 
     def _layout(self):
         self.layout_pending = False
@@ -685,19 +699,131 @@ class Launcher(Collection):
     def __init__(self, window, stack, title, order, refresh=None, commands=(), *, guest_input=None):
         self.reload = refresh
         self.guest_input = guest_input
-        super().__init__(title, [*commands, (_("Refresh"), lambda: self.reload()), (_("Close"), window.close)],
-                         selection_only=guest_input is not None)
+        super().__init__(title, commands, selection_only=guest_input is not None)
         self.window, self.layout_file = window, order
+        window.set_decorated(False)
         self.discovery = None
         self.closed = threading.Event()
         self.child = None
         self.starting = False
+        self.confirmation = None
         stack.add_named(self, "collection")
         window.connect("close-request", self._shutdown)
+        self.button_watch = None
+        self.removing_package = False
+        channel = os.environ.pop("DIAMOND_LAUNCHER_BUTTON_FD", None)
+        if channel is not None:
+            fd = int(channel)
+            if fd < 3 or not stat.S_ISSOCK(os.fstat(fd).st_mode):
+                raise RuntimeError("Invalid launcher input channel")
+            os.set_inheritable(fd, False)
+            self.button_fd = fd
+            self.button_watch = GLib.unix_fd_add_full(
+                GLib.PRIORITY_DEFAULT, fd, GLib.IO_IN, self._button)
+
+    def _button(self, fd, _condition):
+        event = os.read(fd, 1)
+        if event in (b"P", b"S") and self.window.is_active():
+            self._uninstall(pointer=event == b"P")
+        elif self.removing_package and event in (b"K", b"E"):
+            self.removing_package = False
+            self.set_sensitive(True)
+            self.reload("" if event == b"K" else _("Could not uninstall this app. Check if it is open or has changed."))
+        return GLib.SOURCE_CONTINUE
+
+    def uninstall_package(self, package, generation):
+        # Only the supervisor can modify the read-only deployment. It
+        # verifies both the physical button press and the package generation.
+        os.write(self.button_fd, f"U{generation} {package}".encode("ascii"))
+        self.removing_package = True
+        self.set_sensitive(False)
+        self.message(_("Uninstalling…"))
+
+    def _uninstall(self, pointer=False):
+        if (not self.get_mapped() or not self.is_sensitive() or self.starting or self.child is not None
+                or self.closed.is_set() or self.confirmation or self.draft is not None or self.held
+                or self.menu.get_visible() or getattr(self.window, "dialog", None)):
+            return
+        focus = self.window.get_focus()
+        for tile, button in self.tiles.values():
+            if (button.get_state_flags() & Gtk.StateFlags.PRELIGHT if pointer else button == focus):
+                if tile.uninstall and tile.activate and button.is_sensitive():
+                    try:
+                        tile.uninstall()
+                    except (OSError, RuntimeError, ValueError) as error:
+                        self.message(str(error))
+                return
+
+    def confirm_removal(self, key, description, accept, *, installed=True):
+        tile, button = self.tiles[key]
+        verb = _("Uninstall") if installed else _("Remove")
+        dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, destroy_with_parent=True,
+                                   text=_("{action} {app}?").format(action=verb, app=tile.name),
+                                   secondary_text=description)
+        self.confirmation = dialog
+        cancel = dialog.add_button(_("Cancel"), Gtk.ResponseType.CANCEL)
+        confirm = dialog.add_button(verb, Gtk.ResponseType.ACCEPT)
+        confirm.add_css_class("destructive-action")
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        dialog.set_focus(cancel)
+
+        def respond(_dialog, response):
+            if self.confirmation is not dialog:
+                return
+            self.confirmation = None
+            dialog.destroy()
+            if self.tiles.get(key, (None, None))[1] != button or not button.is_sensitive():
+                return
+            button.grab_focus()
+            if response == Gtk.ResponseType.ACCEPT and not self.closed.is_set():
+                try:
+                    accept()
+                except (OSError, RuntimeError, ValueError) as error:
+                    self.message(str(error))
+
+        def navigate(_keys, keyval, *_):
+            if keyval in (Gdk.KEY_Left, Gdk.KEY_Up, Gdk.KEY_Right, Gdk.KEY_Down):
+                (cancel if keyval in (Gdk.KEY_Left, Gdk.KEY_Up) else confirm).grab_focus()
+            elif keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_Select):
+                dialog.response(Gtk.ResponseType.ACCEPT if confirm.has_focus() else Gtk.ResponseType.CANCEL)
+            elif keyval == Gdk.KEY_Escape:
+                dialog.response(Gtk.ResponseType.CANCEL)
+            else:
+                return False
+            return True
+
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", navigate)
+        dialog.add_controller(keys)
+        dialog.connect("response", respond)
+        dialog.present()
+
+    def remove_program(self, work):
+        self.set_sensitive(False)
+
+        def done(notice):
+            if not self.closed.is_set():
+                self.set_sensitive(True)
+                self.reload(notice)
+
+        def remove():
+            try:
+                work()
+            except (OSError, RuntimeError, ValueError) as error:
+                GLib.idle_add(done, str(error), priority=GLib.PRIORITY_DEFAULT)
+            else:
+                GLib.idle_add(done, "", priority=GLib.PRIORITY_DEFAULT)
+
+        threading.Thread(target=remove, daemon=True).start()
 
     def _key(self, controller, key, code, state):
-        if self.selection_only and key == Gdk.KEY_Escape and self.draft is None and not self.menu.get_visible():
-            self.window.close()
+        if key in (Gdk.KEY_x, Gdk.KEY_X, Gdk.KEY_Delete) and not state & (
+                Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SUPER_MASK):
+            self._uninstall()
+            return True
+        if key == Gdk.KEY_Escape and self.draft is None and not self.menu.get_visible():
+            # Back can dismiss a submenu. Only the system switcher closes a launcher.
             return True
         return super()._key(controller, key, code, state)
 
@@ -756,7 +882,7 @@ class Launcher(Collection):
             try:
                 notice = wait(process)
             finally:
-                GLib.idle_add(self._returned, process, notice)
+                GLib.idle_add(self._returned, process, notice, priority=GLib.PRIORITY_DEFAULT)
 
         def started(process, error):
             self.starting = False
@@ -779,9 +905,9 @@ class Launcher(Collection):
             try:
                 process = spawn(item, progress)
             except (OSError, ValueError, RuntimeError) as error:
-                GLib.idle_add(started, None, failed(error))
+                GLib.idle_add(started, None, failed(error), priority=GLib.PRIORITY_DEFAULT)
                 return
-            GLib.idle_add(started, process, "")
+            GLib.idle_add(started, process, "", priority=GLib.PRIORITY_DEFAULT)
 
         threading.Thread(target=launch, daemon=True).start()
 
@@ -798,6 +924,10 @@ class Launcher(Collection):
 
     def _shutdown(self, *_):
         self.closed.set()
+        if self.button_watch is not None:
+            GLib.source_remove(self.button_watch)
+            self.button_watch = None
+            os.close(self.button_fd)
         if self.discovery:
             self.discovery.stop()
         if self.child is not None and self.child.poll() is None:
@@ -813,7 +943,8 @@ class Discovery:
         self.generation = 0
         self.watch = None
         self.checking = False
-        self.timer = GLib.timeout_add_seconds(4, self._poll)
+        self.timer = GLib.timeout_add(1000, self._poll)
+        self.panel.connect("map", lambda _: self._poll())
 
     def stop(self):
         self.generation += 1
@@ -834,7 +965,9 @@ class Discovery:
             result = self.read(watch)
         except (RuntimeError, OSError, ValueError) as error:
             result, notice = None, str(error)
-        GLib.idle_add(self._loaded, generation, result, notice, watch)
+        # A continuously repainting GTK surface on a slow CPU can starve
+        # default-idle callbacks. Deliver scan results at normal event priority.
+        GLib.idle_add(self._loaded, generation, result, notice, watch, priority=GLib.PRIORITY_DEFAULT)
 
     def _loaded(self, generation, result, notice, watch):
         if generation == self.generation:
@@ -844,16 +977,17 @@ class Discovery:
 
     def _idle(self):
         return (self.panel.get_mapped() and self.panel.is_sensitive() and
+                not getattr(self.panel, "confirmation", None) and
                 self.panel.draft is None and self.panel.held is None and not self.panel.menu.get_visible())
 
     def _poll(self):
-        if self.watch and not self.checking and self._idle():
+        if self.timer and self.watch and not self.checking and self._idle():
             self.checking = True
             threading.Thread(target=self._check, args=(self.watch,), daemon=True).start()
         return GLib.SOURCE_CONTINUE
 
     def _check(self, watch):
-        GLib.idle_add(self._checked, watch, watch.changed())
+        GLib.idle_add(self._checked, watch, watch.changed(), priority=GLib.PRIORITY_DEFAULT)
 
     def _checked(self, watch, changed):
         self.checking = False

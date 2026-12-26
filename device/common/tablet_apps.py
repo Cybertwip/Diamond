@@ -50,7 +50,7 @@ def source_key(bits, compiler, box_compiler):
         "diamond-camera.py", "debian_cache.py", "box_runtime.py", "prepare-sevenzip.py",
         "box86-launcher.py", "virtua-launcher.py", "windows-launch.c"))
     files.extend(J36 / "tools" / name for name in (
-        "debug-app.h", "wine32-runtime.h",
+        "debug-app.h", "debug-windows-view.h", "wine32-runtime.h",
         "music-player.c", "video-player.c", "media-controls.h", "media-audio.h",
         "audio-output.h", "video-scale.h", "video-scanout.h"))
     def include(path):

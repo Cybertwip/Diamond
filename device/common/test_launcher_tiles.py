@@ -3,6 +3,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import socket
 import struct
 import sys
 import tempfile
@@ -37,6 +38,43 @@ class TileLayout(unittest.TestCase):
         self.assertEqual(move(order, "f", "e"), keys)
         self.assertEqual(compact("acdegh", order), list("acdegh"))
         self.assertEqual(compact("abcgh", ["g", "a", "a", "x"]), list("gabch"))
+
+    def test_private_removal_does_not_follow_links_or_remove_neighbors(self):
+        from apk_starter.diamond_library import ProgramFile
+        root = self.home.resolve()
+        folder = root / "Tools"
+        folder.mkdir()
+        saved = folder / "data.sav"
+        saved.write_bytes(b"keep")
+        program = folder / "app"
+        program.write_bytes(b"program")
+        item = ProgramFile(root, program)
+        program.unlink()
+        program.symlink_to(saved)
+        with self.assertRaises(ValueError):
+            item.unlink()
+        program.unlink()
+        program.write_bytes(b"new")
+        with self.assertRaises(ValueError):
+            item.unlink()
+        ProgramFile(root, program).unlink()
+        self.assertFalse(program.exists())
+        self.assertEqual(saved.read_bytes(), b"keep")
+
+    def test_public_removal_survives_rescan_and_restore_keeps_source(self):
+        from apk_starter.diamond_library import ProgramFile, RemovedPrograms
+        root = self.home.resolve()
+        store = root / "removed.json"
+        app = root / "public.exe"
+        app.write_bytes(b"portable")
+        RemovedPrograms(store).remove(ProgramFile(root, app))
+        self.assertTrue(RemovedPrograms(store).contains(app))
+        self.assertEqual(app.read_bytes(), b"portable")
+        RemovedPrograms(store).restore(app)
+        self.assertFalse(RemovedPrograms(store).contains(app))
+        RemovedPrograms(store).remove(ProgramFile(root, app))
+        app.write_bytes(b"another program")
+        self.assertFalse(RemovedPrograms(store).contains(app))
 
     def test_browser_shows_only_the_current_directory_and_allowed_roots(self):
         from apk_starter.diamond_library import Watch, read_folder
@@ -241,6 +279,81 @@ class LauncherTiles(unittest.TestCase):
             GLib.MainContext.default().iteration(False)
             time.sleep(0.002)
 
+    def test_launcher_button_asks_once_for_selected_app_without_launching(self):
+        from apk_starter.diamond_tiles import Gdk, Launcher, Tile
+        send, listener = socket.socketpair(type=socket.SOCK_DGRAM)
+        self.addCleanup(send.close)
+        self.enterContext(patch.dict(os.environ, DIAMOND_LAUNCHER_BUTTON_FD=str(listener.detach())))
+        window = Gtk.Window(default_width=640, default_height=480)
+        self.addCleanup(window.close)
+        stack = Gtk.Stack()
+        panel = Launcher(window, stack, "Virtua", self.home / "order", guest_input=Mock())
+        window.set_child(stack)
+        window.present()
+        start, remove = Mock(), Mock()
+        panel.populate([Tile("Notes", "", "app", start, uninstall=lambda: panel.confirm_removal(
+            "app", "Keep saves.", remove)), Tile("Game library", "", "library", start)], 1, start)
+        self.until(lambda: window.get_focus() == panel.tiles["app"][1] and panel.get_mapped())
+        with patch.object(window, "is_active", return_value=True):
+            send.send(b"S")
+            self.until(lambda: panel.confirmation is not None)
+        dialog = panel.confirmation
+        self.assertEqual(dialog.get_focus(), dialog.get_widget_for_response(Gtk.ResponseType.CANCEL))
+        panel._key(None, Gdk.KEY_x, 0, 0)
+        self.assertIs(panel.confirmation, dialog)
+        dialog.response(Gtk.ResponseType.CANCEL)
+        remove.assert_not_called()
+        panel._key(None, Gdk.KEY_x, 0, 0)
+        panel.confirmation.response(Gtk.ResponseType.ACCEPT)
+        remove.assert_called_once_with()
+        for key in ("library", "inbox"):
+            panel.tiles[key][1].grab_focus()
+            panel._key(None, Gdk.KEY_x, 0, 0)
+            self.assertIsNone(panel.confirmation)
+        start.assert_not_called()
+        panel.reload = Mock()
+        for reply in (b"E", b"K"):
+            panel.uninstall_package("win.game", 1234)
+            self.assertFalse(panel.is_sensitive())
+            self.assertEqual(send.recv(96), b"U1234 win.game")
+            send.send(reply)
+            self.until(panel.is_sensitive)
+            self.assertEqual(bool(panel.reload.call_args.args[0]), reply == b"E")
+
+    def test_android_tiles_follow_external_installs_without_file_monitor(self):
+        import json
+        from apk_starter import diamond, gui
+        from apk_starter.diamond_tiles import _texture, _platform_icon
+        from apk_starter.paths import Paths
+        self.enterContext(patch.object(sys, "path", [str(SOURCE.parent / "tests"), *sys.path]))
+        from apkgen import png_bytes
+        app = Gtk.Application(application_id="org.diamond.TestLiveApps", flags=Gio.ApplicationFlags.NON_UNIQUE)
+        app.register(None)
+        paths = Paths(self.home / "data", self.home / "cache", self.home / "prefix")
+        self.enterContext(patch.object(diamond, "ensure_aurora"))
+        window = gui.Window(app, paths, None, [], env={diamond.FLAG: "1"})
+        self.addCleanup(window.close)
+        if window.apps_monitor:
+            window.apps_monitor.cancel()
+        window.present()
+        panel = window.collection
+        self.until(lambda: panel.get_mapped() and panel.discovery.watch and not window.jobs)
+        self.assertEqual([b.get_label() for b in panel.commands], ["Manage"])
+        pkg = "org.example.reader"
+        paths.apk(pkg).touch()
+        paths.icon(pkg).write_bytes(png_bytes(192, 192))
+        self.assertIsNotNone(_texture(paths.icon(pkg)))
+        meta = paths.meta(pkg)
+        tmp = meta.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"package": pkg, "label": "Reader"}))
+        tmp.replace(meta)
+        self.until(lambda: pkg in panel.tiles)
+        icon = panel.tiles[pkg][1].get_child().get_first_child().get_paintable()
+        self.assertIsNotNone(icon)
+        self.assertNotEqual(icon, _platform_icon("android"))
+        meta.unlink()
+        self.until(lambda: pkg not in panel.tiles)
+
     def test_guest_requests_are_atomic_and_do_not_own_the_collection(self):
         from apk_starter.diamond_tiles import Launcher
         panel = Mock()
@@ -303,7 +416,8 @@ class LauncherTiles(unittest.TestCase):
         self.assertEqual(panel.anchor, "1")
         self.assertEqual(window.get_focus(), panel.arrange)
         press(Gdk.KEY_Down)
-        self.assertEqual(window.get_focus(), panel.commands[0])
+        self.assertEqual(panel.commands, [])
+        self.assertEqual(window.get_focus(), panel.arrange)
         press(Gdk.KEY_Escape)
         self.assertFalse(panel.menu.get_visible())
         self.assertTrue(focused(1))
@@ -364,7 +478,8 @@ class LauncherTiles(unittest.TestCase):
         self.until(lambda: second._tick)
         self.assertEqual(opened, [1])
         press(Gdk.KEY_Escape)
-        self.assertTrue(panel.closed.is_set())
+        self.assertFalse(panel.closed.is_set())
+        self.assertTrue(window.get_visible())
 
     def test_android_launch_manage_and_add_from_empty(self):
         from apk_starter import diamond, gui
@@ -397,6 +512,16 @@ class LauncherTiles(unittest.TestCase):
         self.assertFalse(original_button.get_sensitive())
         window.set_starting(rows[1].package, False)
         self.assertTrue(original_button.get_sensitive())
+        with patch.object(gui, "remove_app", return_value=[]) as remove:
+            original_button.grab_focus()
+            panel._key(None, Gdk.KEY_x, 0, 0)
+            self.assertFalse(window.dialog.extra.get_active())
+            window.dialog.respond("cancel")
+            remove.assert_not_called()
+            panel._key(None, Gdk.KEY_x, 0, 0)
+            window.dialog.respond("ok")
+            self.until(lambda: remove.called and not window.jobs)
+            remove.assert_called_once_with(paths, rows[1].package, False, env=window.env)
         self.assertFalse(panel.menu.get_visible())
         self.assertFalse(panel.edit_bar.get_visible())
         with patch.object(window, "start") as start:
@@ -501,15 +626,16 @@ class LauncherTiles(unittest.TestCase):
             stack = window.get_child()
             panel = stack.get_visible_child()
             self.until(lambda: panel.width >= 900 and len(panel.buttons) == 3)
-            self.assertEqual([b.get_label() for b in panel.commands], ["Refresh", "Close"])
+            self.assertEqual(panel.commands, [])
             panel._open_menu(panel.keys[1])
             self.assertTrue(panel.menu.get_visible())
             panel.arrange.emit("clicked")
             panel.buttons[0][0].emit("clicked")
             panel.done.emit("clicked")
             start.assert_not_called()
-            panel.commands[0].emit("clicked")
-            self.until(lambda: len(panel.buttons) == 3)
+            apps.append((self.home / "HALO-CE.exe", "HALO CE   ·   Installed"))
+            (self.home / "HALO-CE.exe").touch()
+            self.until(lambda: len(panel.buttons) == 4)
             self.assertEqual(panel.keys[0], str(apps[1][0]))
             panel.arrange.emit("clicked")
             panel.reset.emit("clicked")
@@ -524,8 +650,10 @@ class LauncherTiles(unittest.TestCase):
             self.until(lambda: start.call_count == 2 and panel.is_sensitive() and window.get_visible())
             start.assert_called_with(apps[1][0], {}, ANY)
             apps.clear()
-            panel.commands[0].emit("clicked")
+            (self.home / "HALO-CE.exe").unlink()
             self.until(lambda: panel.keys == ["inbox"])
+            panel._open_menu("inbox")
+            self.assertFalse(panel.menu.get_visible())
             root = self.home / "windows"
             nested = root / "More"
             nested.mkdir(parents=True)
@@ -551,7 +679,7 @@ class LauncherTiles(unittest.TestCase):
         with patch.multiple(launcher, WINDOWS_CARD=self.home, WINDOWS_LAUNCHER=sys.executable,
                             configure=Mock(return_value={}), check_mount=Mock(), private_dir=Mock(),
                             WINDOWS_FOLDERS=(self.home / "windows",),
-                            windows_catalog=lambda watch: apps, start_program=start), \
+                            windows_catalog=lambda watch: watch(self.home) or apps, start_program=start), \
                 patch.object(Gtk.Application, "run", exercise):
             self.assertEqual(launcher.main(), 0)
 

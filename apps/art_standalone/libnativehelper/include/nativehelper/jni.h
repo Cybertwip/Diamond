@@ -1105,7 +1105,13 @@ jint JNI_GetCreatedJavaVMs(JavaVM**, jsize, jsize*);
 
 #define JNIIMPORT
 #define JNIEXPORT  __attribute__ ((visibility ("default")))
+#if defined(__arm__) && defined(__ARM_PCS_VFP)
+/* ART's ARM32 JNI stubs marshal floats in core registers and on the
+ * stack, including on armhf. Leave the host JNIEnv function table alone. */
+#define JNICALL __attribute__((pcs("aapcs")))
+#else
 #define JNICALL
+#endif
 
 /*
  * Prototypes for functions exported by loadable shared libs.  These are

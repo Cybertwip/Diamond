@@ -55,6 +55,7 @@ LOCAL_SRC_FILES := \
     SocketOutputStream.c \
     Float.c \
     Double.c \
+    BigInteger.c \
     StrictMath.c \
     Math.c \
     ProcessEnvironment_md.c \

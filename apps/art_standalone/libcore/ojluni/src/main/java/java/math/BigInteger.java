@@ -3795,7 +3795,13 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
                            ? this.mod(m) : this);
         BigInteger result;
         if (m.testBit(0)) { // odd modulus
-            result = base.oddModPow(exponent, m);
+            // Certificate loading can do hundreds of large modPow calls on
+            // the interpreter. Use the system OpenSSL implementation when
+            // available, preserving the ordinary Java fallback and sign rules.
+            byte[] bytes = m.bitLength() >= 512 && exponent.bitLength() >= 32
+                    ? nativeModPow(base.toByteArray(), exponent.toByteArray(), m.toByteArray())
+                    : null;
+            result = bytes == null ? base.oddModPow(exponent, m) : new BigInteger(1, bytes);
         } else {
             /*
              * Even modulus.  Tear it into an "odd part" (m1) and power of two
@@ -3839,6 +3845,8 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
 
         return (invertResult ? result.modInverse(m) : result);
     }
+
+    private static native byte[] nativeModPow(byte[] base, byte[] exponent, byte[] modulus);
 
     static int[] bnExpModThreshTable = {7, 25, 81, 241, 673, 1793,
                                                 Integer.MAX_VALUE}; // Sentinel

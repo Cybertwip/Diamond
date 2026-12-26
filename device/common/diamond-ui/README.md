@@ -9,7 +9,7 @@ USB picker and pairing revocation code.
 ## Virtua and Game library
 
 On J36 Ultra, use the D-pad or left stick to move the highlight, A or
-Start to open a tile, and B to go back. X opens the Virtua menu, where
+Start to open a tile, and B to go back. Y opens the Virtua menu, where
 you can rearrange tiles. The launcher ignores mouse input. In apps that
 accept pointer input the arrow appears on pointer activity and disappears
 after 3.5 seconds of inactivity. Touch launchers keep their touch controls.
@@ -18,6 +18,10 @@ The J36 app runner passes a private pipe to Virtua. The launcher switches
 input to pointer mode while its guest is running and restores selection
 on return. Ship the runner in `boot.img` and the launcher in `apps.img`
 together. Selecting **Game library** returns control to the dashboard.
+
+Use Recent Apps to leave a launcher. Swipe up from the bottom edge on
+touchscreens or press Menu on J36 Ultra. The first Menu press shows the
+current preview and the background apps together.
 
 The handheld and touch dashboards share [the game grid](../../j36-ultra/rust/src/shared_dashboard.rs).
 Move down past the last row or swipe up on a touchscreen for another page.
@@ -33,12 +37,19 @@ storage are ready and no app is starting or running, J36 Ultra calls
 launcher files. This leaves programs on the SD card untouched.
 
 Virtua, Android and Windows use GTK's Cairo renderer for their menus.
-Apps keep their own graphics settings. Android prepares its runtime and
-checks Aurora Store in the background. On J36 Ultra, Windows can check
+Apps keep their own graphics settings. Android checks Aurora Store in the
+background. Android uses existing compiled code when compatible and starts
+without waiting for a new boot image. Uncached methods use the interpreter
+on ARM32 and the JIT on ARM64. On J36 Ultra, Windows can check
 graphics support while you browse. Only the focused tile animates its
 blue border, capped at 24 updates per second. The sparkles stop when the
 tile loses focus or the menu is hidden. Disabling GTK animations keeps
 the highlight static.
+
+Open collections check directory and file metadata once per second and
+rescan changed sources. The Windows launcher sees a read-only view of USB
+installs. Each package supplies one tile from its declared EXE. The runner
+holds the selected directory open while Wine uses it.
 
 To measure a fresh launcher start on J36 Ultra, close it with **X** in
 [Recent Apps](../APP-MANAGEMENT.md#recent-apps) and open it from Home.

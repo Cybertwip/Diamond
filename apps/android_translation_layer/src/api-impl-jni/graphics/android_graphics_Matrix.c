@@ -148,7 +148,7 @@ JNIEXPORT jboolean JNICALL Java_android_graphics_Matrix_native_1postRotate__JFFF
 	return true;
 }
 
-JNIEXPORT void Java_android_graphics_Matrix_native_1setScale__JFF(JNIEnv *env, jclass class, jlong matrix_ptr, jfloat x, jfloat y)
+JNIEXPORT void JNICALL Java_android_graphics_Matrix_native_1setScale__JFF(JNIEnv *env, jclass class, jlong matrix_ptr, jfloat x, jfloat y)
 {
 	graphene_matrix_t *matrix = (graphene_matrix_t *)_PTR(matrix_ptr);
 	graphene_matrix_init_scale(matrix, x, y, 1.f);

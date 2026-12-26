@@ -21,6 +21,7 @@ class VirtuaInput(unittest.TestCase):
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
 typedef int Display;
@@ -171,6 +172,30 @@ int main(void) {
     close(mode[1]);
     assert(virtua_mode(&mode[0], &selecting) && selecting && mode[0] == -1);
     assert(!virtua_mode(&mode[0], &selecting));
+    int buttons_fd[2];
+    assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, buttons_fd)==0);
+    launcher_buttons=buttons_fd[1];
+    pad.published=false;
+    queue(EV_KEY,BTN_NORTH,1);
+    queue(EV_KEY,BTN_NORTH,2);
+    queue(EV_KEY,BTN_NORTH,0);
+    queue(EV_KEY,BTN_WEST,1);
+    frame(4090);
+    char action;
+    assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)==1 && action=='S');
+    assert(ntaps==13 && taps[12]==XK_Menu);
+    assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)<0);
+    selecting=false;
+    queue(EV_REL,REL_X,10);
+    queue(EV_KEY,BTN_NORTH,1);
+    queue(EV_KEY,BTN_DPAD_LEFT,1);
+    queue(EV_KEY,BTN_NORTH,1);
+    frame(4100);
+    assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)==1 && action=='P');
+    assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)==1 && action=='S');
+    assert(ntaps==14 && taps[13]==XK_Left);
+    close(buttons_fd[0]);
+    close(buttons_fd[1]);
     return 0;
 }
 """

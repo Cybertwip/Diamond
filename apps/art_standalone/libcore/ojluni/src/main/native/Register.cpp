@@ -43,6 +43,7 @@ extern void register_java_io_ObjectOutputStream(JNIEnv*);
 extern void register_java_io_ObjectStreamClass(JNIEnv*);
 extern void register_java_io_UnixFileSystem(JNIEnv*);
 extern void register_java_lang_Double(JNIEnv*);
+extern void register_java_math_BigInteger(JNIEnv*);
 extern void register_java_lang_Float(JNIEnv*);
 extern void register_java_lang_ProcessEnvironment(JNIEnv*);
 extern void register_java_lang_Runtime(JNIEnv*);
@@ -135,5 +136,6 @@ jint JNI_OnLoad(JavaVM* vm, void*) { JNIEnv* env;
     register_sun_nio_ch_DatagramDispatcher(env);
     register_java_nio_MappedByteBuffer(env);
     net_JNI_OnLoad(vm, NULL);
+    register_java_math_BigInteger(env);
     return JNI_VERSION_1_6;
 }

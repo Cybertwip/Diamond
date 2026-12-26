@@ -386,7 +386,7 @@ static jint NativeConverter_getMinBytesPerChar(JNIEnv*, jclass, jlong address) {
     return (cnv != NULL) ? ucnv_getMinCharSize(cnv) : -1;
 }
 
-static jfloat NativeConverter_getAveBytesPerChar(JNIEnv*, jclass, jlong address) {
+static jfloat JNICALL NativeConverter_getAveBytesPerChar(JNIEnv*, jclass, jlong address) {
     UConverter* cnv = toUConverter(address);
     return (cnv != NULL) ? ((ucnv_getMaxCharSize(cnv) + ucnv_getMinCharSize(cnv)) / 2.0) : -1;
 }
@@ -573,7 +573,7 @@ static void NativeConverter_setCallbackDecode(JNIEnv* env, jclass, jlong address
     maybeThrowIcuException(env, "ucnv_setToUCallBack", errorCode);
 }
 
-static jfloat NativeConverter_getAveCharsPerByte(JNIEnv* env, jclass, jlong handle) {
+static jfloat JNICALL NativeConverter_getAveCharsPerByte(JNIEnv* env, jclass, jlong handle) {
     return (1 / (jfloat) NativeConverter_getMaxBytesPerChar(env, NULL, handle));
 }
 

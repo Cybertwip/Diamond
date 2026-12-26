@@ -56,7 +56,7 @@ JNIEXPORT void JNICALL Java_android_graphics_Path_native_1line_1to(JNIEnv *env, 
 }
 
 /* translated to gsk_path_builder_svg_arc_to, maybe there are more performant ways to implement this? */
-void Java_android_graphics_Path_native_1arc_1to(JNIEnv *env, jclass this, jlong builder_ptr, jfloat left, jfloat top, jfloat right, jfloat bottom,
+JNIEXPORT void JNICALL Java_android_graphics_Path_native_1arc_1to(JNIEnv *env, jclass this, jlong builder_ptr, jfloat left, jfloat top, jfloat right, jfloat bottom,
                                                 jfloat start_angle_deg, jfloat sweep_angle_deg, jboolean force_move_to)
 {
 	GskPathBuilder *builder = _PTR(builder_ptr);
@@ -157,7 +157,7 @@ static gboolean path_foreach_transform(GskPathOperation op, const graphene_point
 	return TRUE;
 }
 
-void Java_android_graphics_Path_native_1add_1arc(JNIEnv *env, jclass this, jlong builder_ptr, jfloat left, jfloat top, jfloat right, jfloat bottom,
+JNIEXPORT void JNICALL Java_android_graphics_Path_native_1add_1arc(JNIEnv *env, jclass this, jlong builder_ptr, jfloat left, jfloat top, jfloat right, jfloat bottom,
                                                  jfloat start_angle_deg, jfloat sweep_angle_deg)
 {
 	GskPathBuilder *builder = _PTR(builder_ptr);

@@ -35,6 +35,7 @@ def test_exec_quoting(monkeypatch, tmp_path):
 def test_notice_once_and_only_native(tmp_path):
     paths = Paths(data_home=tmp_path / "d", cache_home=tmp_path / "c", prefix=tmp_path / "p")
     assert native_notice(paths, {}) is None
+    assert native_notice(paths, {"APK_STARTER_NATIVE": "1", "DIAMOND_APK_ENVIRONMENT": "1"}) is None
     assert "without a sandbox" in native_notice(paths, {"APK_STARTER_NATIVE": "1"})
     assert native_notice(paths, {"APK_STARTER_NATIVE": "1"}) is None
 

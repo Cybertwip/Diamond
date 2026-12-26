@@ -12,6 +12,7 @@
 #include <time.h>
 
 #include "debug-app.h"
+#include "debug-windows-view.h"
 #include "debug-ipc.h"
 #include <sys/syscall.h>
 struct debug_paths { const char *files, *apps, *launch; };
@@ -197,20 +198,6 @@ static int application_kind(const char *name,enum debug_app_kind kind,int fd)
     errno=ENOEXEC; return -1;
 }
 
-/* Only private, bridge-created app generations are retired here. */
-static void remove_app_at(int parent, const char *name)
-{
-    int dir=directory_at(parent,name,0);
-    if (dir<0) { unlinkat(parent,name,0); return; }
-    DIR *entries=fdopendir(dir);
-    if (!entries) { close(dir); return; }
-    struct dirent *ent;
-    while ((ent=readdir(entries)))
-        if (strcmp(ent->d_name,".") && strcmp(ent->d_name,"..")) remove_app_at(dir,ent->d_name);
-    closedir(entries);
-    unlinkat(parent,name,AT_REMOVEDIR);
-}
-
 /* A verified replacement may stop its own previous instance, including a
  * suspended one. Keep its directory intact until the runner releases it. */
 static int lock_installed_app(int old, const char *id, const char *launcher)
@@ -265,7 +252,7 @@ static int replace_app_legacy(int parent, const char *staged, const char *id)
     return 0;
 }
 
-static int publish_app(int parent, const char *staged, const char *id, const char *launcher)
+static int publish_generation(int parent, const char *staged, const char *id, const char *launcher)
 {
     int old=openat(parent,id,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     if (old<0) return errno==ENOENT ? renameat(parent,staged,parent,id) : -1;
@@ -279,6 +266,26 @@ static int publish_app(int parent, const char *staged, const char *id, const cha
     }
     int error=errno;
     close(old);
+    errno=error;
+    return result;
+}
+
+static int publish_app(int parent, const char *staged, const char *id, const char *launcher)
+{
+    int incoming=view_directory(parent,staged);
+    int windows=incoming>=0 && debug_package_kind(incoming)==DEBUG_APP_WINDOWS;
+    if (incoming>=0) close(incoming);
+    int view=windows ? windows_view_open(parent) : view_directory(parent,WINDOWS_VIEW);
+    if (view<0) return windows ? -1 : publish_generation(parent,staged,id,launcher);
+    if (flock(view,LOCK_EX)) { close(view); return -1; }
+    int old=view_directory(view,id), result=-1;
+    if (old<0 || !flock(old,LOCK_EX|LOCK_NB)) {
+        result=publish_generation(parent,staged,id,launcher);
+        if (!result && (windows || old>=0)) result=windows_view_update(parent,view,id);
+    }
+    int error=errno;
+    if (old>=0) close(old);
+    close(view);
     errno=error;
     return result;
 }

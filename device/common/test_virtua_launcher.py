@@ -39,6 +39,25 @@ class VirtuaTests(unittest.TestCase):
         settings.start()
         self.addCleanup(settings.stop)
 
+    @patch.object(launcher, "check_card")
+    def test_removal_is_scoped_to_the_selected_program(self, check):
+        app = executable(self.installed / "Notes/bin/run")
+        sibling = executable(app.parent / "Calendar")
+        save = app.parent / "file.txt"
+        save.write_text("keep")
+        target = launcher.removal_target(app)
+        self.assertEqual(target.root, self.installed)
+        target.unlink()
+        self.assertEqual([entry.program for entry in launcher.catalog()], [sibling])
+        self.assertEqual(save.read_text(), "keep")
+        managed = executable(self.public / "games/Pack/run")
+        (managed.parent / ".diamond-package-owner").write_text("Pack")
+        for path in (managed, executable(self.public / "other/run")):
+            with self.assertRaises(RuntimeError):
+                launcher.removal_target(path)
+            self.assertTrue(path.is_file())
+        self.assertEqual(check.call_count, 3)
+
     def test_control_channel_is_private_and_only_live_during_launcher(self):
         reader, writer = os.pipe()
         self.addCleanup(os.close, reader)

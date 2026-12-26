@@ -16,6 +16,83 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "apps/
 
 
 class Box86Environment(unittest.TestCase):
+    def test_live_windows_deployment_exposes_only_the_published_exe(self):
+        from apk_starter.diamond_library import Watch
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            card, view = base / "profile", base / "Installed"
+            card.mkdir()
+            view.mkdir()
+            with patch.multiple(launcher, DEPLOYMENTS=view, WINDOWS_FOLDERS=(), WINDOWS_CARD=card), \
+                    patch.object(launcher, "is_windows_package", return_value=True):
+                watch = Watch()
+                self.assertEqual(list(launcher.windows_catalog(watch)), [])
+                stage = view / ".new"
+                (stage / "data").mkdir(parents=True)
+                (stage / ".mixdbg-kind").write_bytes(b"windows\n")
+                (stage / ".mixdbg-entry").write_bytes(b"data/HALO-CE.exe")
+                (stage / "data/HALO-CE.exe").touch()
+                (stage / "helper.exe").touch()
+                self.assertFalse(list(launcher.windows_catalog()))
+                folder = stage.rename(view / "HALO")
+                self.assertTrue(watch.changed())
+                exe = folder / "data/HALO-CE.exe"
+                self.assertEqual(list(launcher.windows_catalog()), [(exe, "HALO-CE   ·   Installed")])
+                with patch.object(launcher, "check_mount"), patch.object(Path, "read_text", autospec=True,
+                        side_effect=lambda p, **kw: "" if p == Path("/proc/self/mountinfo") else p.read_bytes().decode()), \
+                        patch.object(launcher, "prepare_prefix"), patch.object(launcher.subprocess, "Popen") as spawn:
+                    with self.assertRaises(RuntimeError):
+                        launcher.start_program(folder / "helper.exe", {})
+                    process = launcher.start_program(exe, {})
+                    os.close(process.diamond_package_fd)
+                    spawn.assert_called_once_with([launcher.WINDOWS_LAUNCHER, "--run", exe.name],
+                                                  cwd=exe.parent, env={}, stderr=launcher.subprocess.PIPE)
+                (folder / ".mixdbg-kind").write_bytes(b"apk\n")
+                self.assertFalse(list(launcher.windows_catalog()))
+                (folder / ".mixdbg-kind").write_bytes(b"windows\n")
+                for entry in ["../HALO/helper.exe", "/other.exe", "link.exe"]:
+                    (folder / ".mixdbg-entry").write_text(entry)
+                    if entry == "link.exe":
+                        (folder / entry).symlink_to(exe)
+                    self.assertFalse(list(launcher.windows_catalog()))
+
+    @patch.object(launcher, "is_windows_package", return_value=True)
+    def test_uninstall_stays_in_the_selected_wine_program(self, package):
+        with tempfile.TemporaryDirectory() as tmp:
+            card = Path(tmp).resolve()
+            drive = launcher.prefix_dir(card / "wine") / "drive_c"
+            root = drive / "Program Files"
+            app = root / "Notes/Notes.exe"
+            app.parent.mkdir(parents=True)
+            app.touch()
+            save = app.with_suffix(".sav")
+            save.write_text("preserve")
+            other = root / "Other/Other.exe"
+            other.parent.mkdir()
+            other.touch()
+            (other.parent / "uninstall.exe").touch()
+            inbox = card / "public"
+            inbox.mkdir()
+            setup = inbox / "Notes.msi"
+            setup.touch()
+            mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+            with patch.multiple(launcher, WINDOWS_CARD=card, WINDOWS_FOLDERS=(inbox,)), \
+                    patch.object(Path, "read_text", return_value=mount):
+                self.assertEqual(launcher.removal_target(setup)[1:], (None, None))
+                helper = app.parent / "unins000.exe"
+                helper.touch()
+                item, profile, uninstaller = launcher.removal_target(app)
+                self.assertEqual((profile, uninstaller.path), ("wine", helper))
+                helper.unlink()
+                item, profile, uninstaller = launcher.removal_target(app)
+                self.assertIsNone(uninstaller)
+                item.unlink()
+                self.assertFalse(app.exists())
+                self.assertTrue(other.exists() and setup.exists())
+                self.assertEqual(save.read_bytes(), b"preserve")
+                with self.assertRaises(RuntimeError):
+                    launcher.removal_target(drive / "windows/wineboot.exe")
+
     def test_catalog_batches_native_checks_and_keeps_result_order(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.subprocess, "run") as check:
             root = Path(tmp)

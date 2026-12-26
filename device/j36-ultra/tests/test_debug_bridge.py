@@ -103,6 +103,10 @@ class BridgeTest(unittest.TestCase):
 #include "usb-debug.c"
 #undef main
 int main(int argc, char **argv) {
+    if (argc==5 && !strcmp(argv[1],"remove")) {
+        int apps=view_directory(AT_FDCWD,argv[2]);
+        return apps<0 || windows_uninstall(apps,argv[3],strtoull(argv[4],NULL,10));
+    }
     if (argc != 8) return 2;
     struct debug_paths paths = { argv[2], argv[3], argv[4] };
     struct trust_paths trust = {argv[5], argv[6], argv[7], argv[4]};
@@ -131,7 +135,7 @@ int main(int argc, char **argv) {
         self.apps = self.base / "apps"
         self.files = self.base / "files"
         self.launch = self.base / "launcher"
-        self.apps.mkdir()
+        self.apps.mkdir(mode=0o755)
         self.files.mkdir()
         self.trust=self.base/"trusted"
         self.ready=self.base/"ready"
@@ -502,6 +506,35 @@ int main(int argc, char **argv) {
         self.cli("install",package,"win.game","--exec","bin/play.exe")
         self.assertEqual((self.apps/"win.game"/".mixdbg-entry").read_text(),"bin/play.exe")
         self.assertEqual((self.apps/"win.game"/"asset.txt").read_bytes(),b"asset")
+        # A live Windows launcher sees a completed generation and all its
+        # companion files, without making another copy of the payload.
+        view = self.apps/".windows"/"win.game"
+        self.assertTrue((view/"bin/play.exe").samefile(self.apps/"win.game/bin/play.exe"))
+        self.assertEqual((view/".mixdbg-entry").read_text(), "bin/play.exe")
+        self.assertEqual((view/"asset.txt").read_bytes(), b"asset")
+        generation = (view/".mixdbg-entry").stat().st_ino
+        def uninstall(inode):
+            return subprocess.run([self.gadget, "remove", self.apps, "win.game", str(inode)]).returncode
+        (package/"asset.txt").write_bytes(b"updated")
+        lease = os.open(view, os.O_DIRECTORY)
+        try:
+            fcntl.flock(lease, fcntl.LOCK_SH)
+            self.assertNotEqual(uninstall(generation), 0)
+            self.assertNotEqual(self.cli("install",package,"win.game","--exec","bin/play.exe",check=False).returncode,0)
+            self.assertEqual((view/"asset.txt").read_bytes(), b"asset")
+        finally:
+            os.close(lease)
+        self.cli("install",package,"win.game","--exec","bin/play.exe")
+        self.assertEqual((view/"asset.txt").read_bytes(), b"updated")
+        self.assertNotEqual(uninstall(generation), 0)
+        self.assertEqual(uninstall((view/".mixdbg-entry").stat().st_ino), 0)
+        self.assertFalse(view.exists())
+        self.assertFalse((self.apps/"win.game").exists())
+        self.assertTrue((self.apps/"desktop.demo/test.exe").is_file())
+        native = self.base/"native"
+        native.write_bytes(self.elf())
+        self.cli("deploy", native, "win.game")
+        self.assertFalse(view.exists())
         exe.write_bytes(self.fp_exe(0x8664))
         self.assertNotEqual(self.cli("deploy",exe,"desktop.demo",check=False).returncode,0)
         self.assertEqual((stored/"test.exe").read_bytes(),self.fp_exe())

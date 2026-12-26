@@ -16,8 +16,10 @@ The app stays open. Tap the preview to return to it.
 
 On **J36 Ultra**, press **Menu** twice to leave an app open and return to Home.
 
-- The first press shows a preview. Press **A** or **Start** to resume,
-  **X** to close the app, or **Menu** or **B** to return to Home.
+- The first press shows the current app alongside the apps already in
+  the background. Use the D-pad or left stick to select a preview.
+  Press **A** or **Start** to switch to it, **X** to close it, or
+  **Menu** or **B** to return to Home.
 - From Home, press **Menu** to open Recent Apps. Use the D-pad to select a
   preview. Press **A** or **Start** to resume, **X** to close the selected
   app, or **B** or **Menu** to leave Recent Apps.
@@ -40,12 +42,15 @@ mode before importing.
 The selected tile has a blue highlight. When animations are enabled,
 sparkles travel around its border. On J36 Ultra, use the D-pad or left
 stick in **Virtua** and press **A** or **Start** to open the tile.
-Press **X** for tile options. **Menu** opens the app preview.
+Press **Y** for Virtua tile options. To leave a collection, use **Menu**
+on J36 Ultra or swipe up from the bottom edge on a touchscreen. Choose
+whether to keep it open or close it in [Recent Apps](#recent-apps).
 
 - Tap a tile or press the selection button to launch it. Hold a tile or
   hold the selection button for options. A secondary click or the keyboard
-  Menu key opens the same menu. Choose **Close** to leave.
-- The collections update automatically. Use **Add apps** to browse the
+  Menu key opens the same menu.
+- Installs and removals update the open collection automatically, including
+  installs from the command line. Use **Add apps** to browse the
   SD card, open nested folders or select a package directly. The path at
   the top tracks your location. **Back** returns to the previous folder
   and then to the collection.
@@ -56,7 +61,7 @@ Press **X** for tile options. **Menu** opens the app preview.
   restore catalog order.
 - In **Android**, use **Add apps** to install APK, APKS or XAPK packages
   from `android/`. Keep all parts of a split APK in the same folder.
-  You can browse while the launcher prepares Android and checks Aurora Store.
+  You can browse while the launcher checks Aurora Store.
   Hold a tile and choose **Manage** to search, sort or
   change an app, then **Back to apps** to return.
 - In **Windows**, select an EXE in `windows/` to run it normally.
@@ -65,8 +70,11 @@ Press **X** for tile options. **Menu** opens the app preview.
   files, follow the program's own prompts. Choose **Add apps** to browse
   for an installer whose installed program already has a tile.
   Choose **Install MSI** and confirm **Install** to run an installer.
-  The collection refreshes when the installer closes. **Installed** tiles
-  open programs in their original Wine profiles. The launcher reads
+  For a USB installation, run `./diamond-debug install /path/to/folder`.
+  If the folder contains multiple EXEs, add `--exec bin/program.exe` to
+  choose the entry point. The tile runs that file with its companion
+  files beside it. Any setup or unpacking is up to you. Programs installed
+  inside Wine open in their original profiles. The launcher reads
   embedded EXE icons. A matching `.ico` or `.png` beside an EXE or MSI
   can supply artwork when the file has none.
 - **Virtua** replaces Games on Home. Put Linux apps in `virtua/` on the

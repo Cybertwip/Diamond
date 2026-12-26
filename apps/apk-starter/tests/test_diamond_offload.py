@@ -27,7 +27,10 @@ def setup(box):
 
 def test_offload_releases_code_and_restores_exact_split_set(box, capsys):
     env, paths, originals, document = setup(box)
-    assert dexopt.cache_file(paths, str(paths.apk(PKG)), env).is_file()
+    # An upgraded card can still have compiled code from the previous image.
+    code = dexopt.cache_file(paths, str(paths.apk(PKG)), env)
+    code.parent.mkdir(parents=True, exist_ok=True)
+    code.write_bytes(b"old compiled app")
     assert main(["--offload", PKG], env=env) == 0
     assert not paths.apk(PKG).exists()
     assert not paths.splits_dir(PKG).exists()
@@ -46,6 +49,18 @@ def test_offload_releases_code_and_restores_exact_split_set(box, capsys):
     assert len(paths.installed_splits(PKG)) == 2
     assert main([PKG], env=env) == 0
     assert document.read_bytes() == b"saved-app-data"
+
+
+@pytest.mark.parametrize("bits, jit", [(32, "false"), (64, "true")])
+def test_diamond_install_and_launch_do_not_wait_for_a_compiler(box, monkeypatch, bits, jit):
+    monkeypatch.setattr("apk_starter.cli.sys.maxsize", 2 ** (bits - 1) - 1)
+    env, paths, _, _ = setup(box)
+    assert main([PKG], env=env) == 0
+    assert box.art() == []
+    args = json.loads(box.record.read_text())["argv"]
+    assert "-Xnoimage-dex2oat" in args and f"-Xusejit:{jit}" in args
+    assert str(paths.apk(PKG)) in args
+    assert all(str(p) in args for p in paths.installed_splits(PKG))
 
 
 def test_modified_restore_is_conflict_for_store_and_never_binds_retained_data(box, monkeypatch):
