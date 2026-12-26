@@ -25,6 +25,35 @@ Package tiles open the current private installation through the same
 supervisor as USB Debug. The visible copy on the card can lag an update.
 Keep package IDs intact for launch even when shortening a display label.
 
+## Launcher startup and resume
+
+The apps build prepares the Fontconfig and Python caches. Once Home and
+storage are ready and no app is starting or running, J36 Ultra calls
+`app-runner --warm-launchers` once to request read-ahead for shared
+launcher files. This leaves programs on the SD card untouched.
+
+Virtua, Android and Windows use GTK's Cairo renderer for their menus.
+Apps keep their own graphics settings. Android prepares its runtime and
+checks Aurora Store in the background. On J36 Ultra, Windows can check
+graphics support while you browse. Only the focused tile animates its
+blue border, capped at 24 updates per second. The sparkles stop when the
+tile loses focus or the menu is hidden. Disabling GTK animations keeps
+the highlight static.
+
+To measure a fresh launcher start on J36 Ultra, close it with **X** in
+[Recent Apps](../APP-MANAGEMENT.md#recent-apps) and open it from Home.
+Find `Diamond first frame (ms)` in `/usb/config/media.log`. The runner logs
+setup, display startup and time to the first app frame separately.
+`total` measures from runner startup to the first frame it presents.
+Launching a program from the collection takes additional time.
+
+To check resume, press **Menu** twice, then **Menu** from Home. Select
+a preview and press **A**. The saved frame should expand from the selected
+card to full screen over 165 ms without a Diamond spinner. The dashboard
+presents the full frame before it resumes the process. For changes to
+both the runner and the launchers, install the [dashboard and app updates](../../../docs/build-and-flash.md#signed-updates)
+separately.
+
 ## Add a device
 
 1. In [Cargo.toml](../../j36-ultra/rust/Cargo.toml), enable

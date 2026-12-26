@@ -14,13 +14,21 @@ The app stays open. Tap the preview to return to it.
 - Swipe down from the status bar for the keyboard. In Xbox, Games and NeoGeo,
   the left half controls the keyboard and the right half controls the gamepad.
 
-On J36 Ultra, press **Menu** for the preview. Press **A** to return to the app,
-**X** to close it or **B** or **Menu** to go to the dashboard. Press **Menu**
-from the dashboard and use the D-pad to select a background app.
+On **J36 Ultra**, press **Menu** twice to leave an app open and return to Home.
 
-Previews stay in memory. Touch devices keep one app session open at a time,
-and J36 Ultra keeps up to three in the background. Leaving Camera ends capture.
-Closing an app keeps its installation, documents and saves.
+- The first press shows a preview. Press **A** or **Start** to resume,
+  **X** to close the app, or **Menu** or **B** to return to Home.
+- From Home, press **Menu** to open Recent Apps. Use the D-pad to select a
+  preview. Press **A** or **Start** to resume, **X** to close the selected
+  app, or **B** or **Menu** to leave Recent Apps.
+- You can also reopen the same tile on Home. In either case, the saved
+  preview expands to fill the screen without showing the Diamond spinner.
+
+Touch devices keep one session open. J36 Ultra keeps up to three apps in
+the background and closes the oldest when you put a fourth there. Low
+memory can close a background app sooner. A closed app starts fresh the
+next time you open it. Leaving Camera ends capture. Closing an app keeps
+its installation, documents and saves.
 
 ## Android, Windows and Virtua collections
 
@@ -29,9 +37,14 @@ set or Windows program with its companion files in a separate folder. After
 transfers finish, eject the drive on the computer and return to Standard
 mode before importing.
 
+The selected tile has a blue highlight. When animations are enabled,
+sparkles travel around its border. On J36 Ultra, use the D-pad or left
+stick in **Virtua** and press **A** or **Start** to open the tile.
+Press **X** for tile options. **Menu** opens the app preview.
+
 - Tap a tile or press the selection button to launch it. Hold a tile or
-  hold the selection button for options. A secondary click or the Menu
-  key opens the same menu. Choose **Close** to leave.
+  hold the selection button for options. A secondary click or the keyboard
+  Menu key opens the same menu. Choose **Close** to leave.
 - The collections update automatically. Use **Add apps** to browse the
   SD card, open nested folders or select a package directly. The path at
   the top tracks your location. **Back** returns to the previous folder
@@ -43,10 +56,11 @@ mode before importing.
   restore catalog order.
 - In **Android**, use **Add apps** to install APK, APKS or XAPK packages
   from `android/`. Keep all parts of a split APK in the same folder.
-  You can browse while the launcher checks Aurora Store.
+  You can browse while the launcher prepares Android and checks Aurora Store.
   Hold a tile and choose **Manage** to search, sort or
   change an app, then **Back to apps** to return.
 - In **Windows**, select an EXE in `windows/` to run it normally.
+  The first launch can take longer while Wine sets up the program's profile.
   Keep its companion files beside it. If it opens an installer or extracts
   files, follow the program's own prompts. Choose **Add apps** to browse
   for an installer whose installed program already has a tile.

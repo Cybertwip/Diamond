@@ -244,9 +244,8 @@ class Collection(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         global _style
         if _style is None:
-            # Only the Diamond launcher runs in this GTK process. Avoid
-            # continuous animation frames on software-rendered X11.
-            Gtk.Settings.get_for_display(self.get_display()).set_property("gtk-enable-animations", False)
+            # CSS disables button transitions. Leave GTK's motion preference
+            # intact so the focused tile can animate its border.
             _style = Gtk.CssProvider()
             _style.load_from_string(CSS)
             Gtk.StyleContext.add_provider_for_display(self.get_display(), _style,

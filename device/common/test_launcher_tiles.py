@@ -221,6 +221,13 @@ class TileLayout(unittest.TestCase):
 @unittest.skipUnless(Gtk is not None and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")),
                      "requires GTK4 and a display (e.g. xvfb-run)")
 class LauncherTiles(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        settings = Gtk.Settings.get_default()
+        key = "gtk-enable-animations"
+        cls.addClassCleanup(settings.set_property, key, settings.get_property(key))
+        settings.set_property(key, True)
+
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
@@ -278,21 +285,21 @@ class LauncherTiles(unittest.TestCase):
         self.until(lambda: panel.width >= 500 and focused(0))
         self.assertFalse(panel.get_can_target())
         first, second = (panel.tiles[str(i)][1] for i in range(2))
-        animate = first.get_settings().get_property("gtk-enable-animations")
-        if animate:
-            self.until(lambda: first._frame > 0)
-            self.assertFalse(second._tick)
+        self.assertTrue(first._tick)
+        self.assertFalse(second._tick)
+        frame = first._frame
+        self.until(lambda: first._frame > frame)
         press(Gdk.KEY_Right)
         self.assertTrue(focused(1))
-        if animate:
-            self.assertFalse(first._tick)
-            self.until(lambda: second._frame > 0)
+        self.assertFalse(first._tick)
+        self.until(lambda: second._frame > 0)
         press(Gdk.KEY_Down)
         self.assertTrue(focused(1 + panel.layout_buttons[0]))
         press(Gdk.KEY_Up)
         self.assertTrue(focused(1))
         press(Gdk.KEY_Menu)
         self.assertTrue(panel.menu.get_visible())
+        self.assertFalse(second._tick)
         self.assertEqual(panel.anchor, "1")
         self.assertEqual(window.get_focus(), panel.arrange)
         press(Gdk.KEY_Down)
@@ -351,8 +358,10 @@ class LauncherTiles(unittest.TestCase):
         self.addCleanup(finished.set)
         panel.start("game", Mock(), lambda _: finished.wait() and "")
         self.until(lambda: events == [True] and not window.get_visible())
+        self.assertFalse(second._tick)
         finished.set()
         self.until(lambda: events == [True, False] and window.get_visible() and focused(1))
+        self.until(lambda: second._tick)
         self.assertEqual(opened, [1])
         press(Gdk.KEY_Escape)
         self.assertTrue(panel.closed.is_set())

@@ -13,7 +13,7 @@ the [Mega 2560 and VGA guide](vizio/m260va/README.md) before connecting the TV.
 
 Build firmware on Linux or on macOS with Multipass. Alternatively, download matching [nightly artifacts](nightly-firmware.md) for your board and architecture.
 
-Board targets publish firmware to `build/package/arm/<board>/` without building,
+By default, board targets publish firmware to `build/package/arm/<board>/` without building,
 reading or replacing `build/package/arm/apps.img`. Run `make apps -j16` separately
 to publish that image without rebuilding any board.
 
@@ -33,7 +33,7 @@ requires `WITH_APPS=1` to mount apps. On the Pixi and J13, this option builds
 and pins a matching apps image. Building apps later leaves that binding unchanged.
 The experimental Pixi build with `ARCHITECTURE=64`
 uses `build/package/arm64/alcatel-pixi7/` and `build/package/arm64/apps.img`.
-The flasher accepts ARM32 packages only. Run `make apps -j16` and `make tools`
+Raw flashing accepts ARM32 packages only. Run `make apps -j16` and `make tools`
 to flash apps independently. Keep the apps checksum or signed index beside
 the shared image. A board directory is unnecessary for `./flash <board> apps`.
 Use a current apps-enabled boot image on the device.
@@ -85,14 +85,52 @@ available and falling back to readback. On J36, `--no-pre-read` forces a full
 write. The tool still looks up any saved block hashes so it can invalidate them
 before writing.
 
+## Signed updates
+
+Use `./flash BOARD --update [APP ...]` while Diamond is running. This
+requires an installed boot and apps release with the updater, plus a mounted
+writable SD card or supported USB drive with enough free space. Keep the
+drive attached and power connected through each restart.
+
+In **PC Mode / USB Debug**, run `./diamond-debug pair` and approve the
+computer on the device. The tool looks for the paired device on the same
+trusted private network, then tries USB Debug. Add `--usb` to use USB only.
+
+For **J36 Ultra**, use the configured release signing key to build both
+packages. Stage the dashboard first if the dashboard or app runner changed.
+This updates the boot image, including the kernel, and leaves LK in place.
+
+```sh
+make -j16 j36-ultra WITH_APPS=1
+./flash j36-ultra --update dashboard
+```
+
+Choose **Restart now** on the device and wait for Home. Pair again if
+you approved the computer for one boot only. Then stage all newer changed
+apps and their dependencies with the following command.
+
+```sh
+./flash j36-ultra --update
+```
+
+To update just the three launchers and their dependencies, use
+`./flash j36-ultra --update virtua android windows` in place of the last
+command. Choose **Restart now** after staging. The dashboard always needs
+its own command and restart. An app update alone leaves it unchanged.
+
+Use `./flash j36-ultra --update --list` for app names. Add `--dry-run` to
+verify local packages offline or `--check` to compare with the device
+without staging. See [Diamond updates](updates.md#send-an-update-from-a-computer)
+for package paths, other boards and connection options.
+
 ## Pixi 7 and J36 Ultra
 
 Run each command separately. A dry run checks local files only. For each live
 command, connect one powered-off device in download mode when prompted. Keep
 the battery connected and wait for verification to finish. If the connection
 drops, re-enter download mode and repeat the failed command with `--verify`.
-Skip the apps commands for the embedded dashboard alone. For later updates,
-see [Diamond updates](updates.md).
+Skip the apps commands for the embedded dashboard alone. For later updates
+on a running device, see [Signed updates](#signed-updates).
 
 ### J36 Ultra
 
