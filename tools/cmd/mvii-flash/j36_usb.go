@@ -47,6 +47,24 @@ func j36TTYLink(device string) j36USBLink {
 
 type j36USBReopen func(context.Context, string) (mtkPort, string, error)
 
+func (c *mtkSerialClient) waitJ36SwitchAck(seq uint32) error {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		f, err := c.readMTKFeedFrame(time.Until(deadline))
+		if err != nil {
+			return fmt.Errorf("J36 USB handover ACK: %w", err)
+		}
+		if f.Type == mtkFeedFrameHello || f.Type == mtkFeedFrameLog {
+			continue // a queued response to a readiness probe
+		}
+		if f.Type != mtkFeedFrameAck || f.Seq != seq || len(f.Payload) < 4 || binary.LittleEndian.Uint32(f.Payload) != 0 {
+			return errors.New("J36 USB handover rejected or invalid ACK")
+		}
+		return nil
+	}
+	return errors.New("timed out waiting for J36 USB handover ACK")
+}
+
 // A single bounded handover, before partition checks or START. Never follow
 // another port, start another loader, or signal a retry of the board command.
 func reopenJ36USB(ctx context.Context, path string) (mtkPort, string, error) {
@@ -102,7 +120,7 @@ func (c *mtkSerialClient) prepareJ36USB(ctx context.Context, hello mtkFeedHello,
 		if err := c.writeMTKFeedFrame(mtkFeedFrameUSBSwitch, seq, token[:]); err != nil {
 			return hello, fmt.Errorf("request J36 USB handover: %w", err)
 		}
-		if err := c.waitMTKFeedAck(seq, "USB handover", false); err != nil {
+		if err := c.waitJ36SwitchAck(seq); err != nil {
 			return hello, err
 		}
 		_ = c.port.Close()

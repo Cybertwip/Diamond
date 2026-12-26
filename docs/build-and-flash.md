@@ -119,6 +119,22 @@ dashboard starts before installing apps.
 ./flash j36-ultra apps --verify --reboot
 ```
 
+`./flash apps` and `./flash diamond` are shortcuts for the J36 Ultra commands
+and accept the same options. Both start over the boot ROM connection. The
+current loader then reconnects on the same USB port before any writes.
+Leave the cable in place. Look for `J36 USB high-speed (480 Mbit/s, 512-byte
+bulk packets)`. The MiB/s line reports image bytes acknowledged by the
+loader, including the time to write them to eMMC. Compression can change
+that rate. With `--verify`, the tool also reports readback speed.
+
+If the tool reports ROM USB, power off and re-enter download mode to
+replace an older loader still in RAM. `make tools` refreshes the loader
+for shared apps. `make j36-ultra` builds the loader pinned by the board
+package for Diamond and explicit board packages. A 12 Mbit/s connection
+after the switch indicates full speed. Check the OTG cable and hub.
+If reconnection fails, power off and set `MVII_MTK_FEED_ROM_USB=1` on
+the next command to stay on the original ROM connection.
+
 For a dashboard-only test on stock firmware, you can keep the stock LK.
 Run only the `diamond` commands and add `--reboot` to the verified write.
 

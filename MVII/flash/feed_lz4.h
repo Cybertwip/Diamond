@@ -40,6 +40,21 @@ static int feed_lz4_decode(uint8_t *out, uint32_t size,
             return 0;
         length += 4;
         if (out + pos + length > src) return 0;
+        // Long uniform runs are common in padded images. Expand them
+        // with aligned word stores, keeping the same input/output bounds.
+        if (offset == 1u && length >= 16u) {
+            typedef uint32_t word __attribute__((may_alias));
+            uint32_t fill = (uint32_t)out[pos - 1u] * 0x01010101u;
+            while ((uintptr_t)(out + pos) & 3u) {
+                out[pos++] = (uint8_t)fill;
+                --length;
+            }
+            while (length >= 4u) {
+                *(word *)(out + pos) = fill;
+                pos += 4u;
+                length -= 4u;
+            }
+        }
         while (length--) {
             out[pos] = out[pos - offset];
             ++pos;

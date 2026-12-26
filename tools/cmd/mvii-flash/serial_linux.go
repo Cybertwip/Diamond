@@ -16,7 +16,8 @@ func configureMTKSerialFD(fd int) error {
 	if err := ioctlTermios(fd, syscall.TCGETS, &termios); err != nil {
 		return err
 	}
-	termios.Iflag &^= syscall.IGNPAR | syscall.ISTRIP | syscall.IXON | syscall.IXOFF | syscall.IXANY
+	// CDC carries binary M7F1 frames. In particular, never translate CR/LF.
+	termios.Iflag = 0
 	termios.Oflag = 0
 	termios.Lflag &^= syscall.ICANON | syscall.ECHO | syscall.ECHOE | syscall.ECHOK | syscall.ECHONL | syscall.ISIG
 	termios.Cflag &^= syscall.CSIZE | syscall.PARENB | syscall.CSTOPB

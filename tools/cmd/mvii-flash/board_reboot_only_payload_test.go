@@ -153,6 +153,8 @@ int main(void) {
     assert(g_started==1 && g_transfer_len==512 && g_next_stream_offset==256);
     prepare(); g_started=1; g_transfer_len=512; g_next_stream_offset=513;
     normal_request(0); assert_refused(FLASH_ERR_SEQUENCE,0);
+    prepare(); g_started=FEED_INTERRUPTED; g_transfer_len=g_next_stream_offset=512;
+    normal_request(0); assert_refused(FLASH_ERR_SEQUENCE,0);
 
     prepare(); clear_succeeds=0;
     normal_request(0); assert_refused(FLASH_ERR_BOOT,1);

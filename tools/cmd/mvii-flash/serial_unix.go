@@ -10,6 +10,8 @@ import (
 	"os"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type mtkSerialPort struct {
@@ -92,6 +94,32 @@ func (p *mtkSerialPort) Close() error {
 	return p.file.Close()
 }
 
+// Wake as soon as a CDC buffer is ready. Fixed sleeps on every partial
+// write and every ACK were especially expensive with high-speed USB.
+func (p *mtkSerialPort) waitReady(events int16, deadline time.Time) error {
+	raw, err := p.file.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var pollErr error
+	err = raw.Control(func(fd uintptr) {
+		fds := []unix.PollFd{{Fd: int32(fd), Events: events}}
+		// Check cancellation regularly even when the board stops responding.
+		ms := min(20, max(1, int(time.Until(deadline).Milliseconds())))
+		_, pollErr = unix.Poll(fds, ms)
+		if pollErr == unix.EINTR {
+			pollErr = nil
+		}
+		if fds[0].Revents&events == 0 && fds[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+			pollErr = syscall.EIO
+		}
+	})
+	if err != nil {
+		return err
+	}
+	return pollErr
+}
+
 func (p *mtkSerialPort) ReadExact(n int, timeout time.Duration) ([]byte, error) {
 	if n < 0 {
 		return nil, fmt.Errorf("invalid read length %d", n)
@@ -108,24 +136,15 @@ func (p *mtkSerialPort) ReadExact(n int, timeout time.Duration) ([]byte, error) 
 			read += count
 			continue
 		}
-		if err != nil {
-			if isWouldBlock(err) {
-				if time.Now().After(deadline) {
-					return nil, fmt.Errorf("serial read timeout after %s: got %d/%d bytes", timeout, read, n)
-				}
-				time.Sleep(2 * time.Millisecond)
-				continue
-			}
-			if errors.Is(err, io.EOF) && time.Now().Before(deadline) {
-				time.Sleep(2 * time.Millisecond)
-				continue
-			}
+		if err != nil && !isWouldBlock(err) && !errors.Is(err, io.EOF) {
 			return nil, err
 		}
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("serial read timeout after %s: got %d/%d bytes", timeout, read, n)
 		}
-		time.Sleep(2 * time.Millisecond)
+		if err := p.waitReady(unix.POLLIN, deadline); err != nil {
+			return nil, err
+		}
 	}
 	return buf, nil
 }
@@ -141,20 +160,15 @@ func (p *mtkSerialPort) WriteAll(data []byte, timeout time.Duration) error {
 			data = data[count:]
 			continue
 		}
-		if err != nil {
-			if isWouldBlock(err) {
-				if time.Now().After(deadline) {
-					return fmt.Errorf("serial write timeout after %s with %d bytes pending", timeout, len(data))
-				}
-				time.Sleep(2 * time.Millisecond)
-				continue
-			}
+		if err != nil && !isWouldBlock(err) {
 			return err
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("serial write timeout after %s with %d bytes pending", timeout, len(data))
 		}
-		time.Sleep(2 * time.Millisecond)
+		if err := p.waitReady(unix.POLLOUT, deadline); err != nil {
+			return err
+		}
 	}
 	return nil
 }

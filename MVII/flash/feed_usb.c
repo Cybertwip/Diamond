@@ -49,7 +49,7 @@ _Static_assert(sizeof(config) == 67, "CDC configuration length");
 static uint8_t control[sizeof(config)];
 static uint8_t line[7] = {0, 0xc2, 1, 0, 0, 0, 8};
 static unsigned configured, pending_address, line_out, ctrl_pos, ctrl_len;
-static unsigned packet, unread;
+static unsigned packet, unread, link_reset;
 
 int feed_usb_high_speed(void) {
     return packet == 512;
@@ -199,6 +199,7 @@ static int poll_usb(void) {
     if (events & (RESET | DISCONNECT)) {
         FADDR = 0;
         configured = pending_address = ctrl_len = line_out = unread = 0;
+        link_reset = 1;
     }
     if (tx & 1) service_control();
     INDEX = 1;
@@ -212,6 +213,8 @@ static void delay_us(uint32_t us) {
     for (volatile uint32_t i = 0; i < us * 33u; i++)
         if (*timer - start >= 13u * us) break;
 }
+
+extern void feed_usb_enable_cache(void);
 
 void feed_usb_attach(void) {
     delay_us(20000); // let the ROM's last ACK drain before removing D+
@@ -227,11 +230,7 @@ void feed_usb_attach(void) {
     USB16(6) = 7;
     USB16(8) = 2;
     USB8(11) = 0x27;
-    // Like LK, cache instructions only. The entry stub has invalidated
-    // the I-cache and the ROM no longer needs to run its USB callbacks.
-    uint32_t sctlr;
-    __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
-    __asm__ volatile("mcr p15, 0, %0, c1, c0, 0\n isb" :: "r"(sctlr | 0x1000u) : "memory");
+    feed_usb_enable_cache();
     POWER = HSENAB | SOFTCONN;
 }
 
@@ -242,7 +241,11 @@ typedef uint32_t word __attribute__((may_alias));
 int feed_usb_read(uint8_t *dst, uint32_t length) {
     while (length) {
         while (!unread) {
-            if (!poll_usb()) return 0;
+            // A reset seen while transmitting also aborts the transaction.
+            if (link_reset || !poll_usb()) {
+                link_reset = 0;
+                return 0;
+            }
             if (!configured || !(RXCSR & RXPKTRDY)) continue;
             unread = RXCOUNT;
             if (unread > packet) {
@@ -258,6 +261,14 @@ int feed_usb_read(uint8_t *dst, uint32_t length) {
         while (n && ((uintptr_t)dst & 3u)) {
             *dst++ = USB8(FIFO(1));
             n--;
+        }
+        while (n >= 16) {
+            word a = USB32(FIFO(1)), b = USB32(FIFO(1));
+            word c = USB32(FIFO(1)), d = USB32(FIFO(1));
+            word *out = (word *)dst;
+            out[0] = a; out[1] = b; out[2] = c; out[3] = d;
+            dst += 16;
+            n -= 16;
         }
         while (n >= 4) {
             *(word *)dst = USB32(FIFO(1));

@@ -41,10 +41,24 @@ required="$diamond_flash_binary"
 case "${1:-} ${2:-}" in
     ' '|gui\ *|--gui\ *|*\ gui|*\ --gui) required="$support/common/flash_gui.py" ;;
     vizio-m260va*|list\ vizio-m260va*) required="$support/vizio-m260va-mx/flash.py" ;;
-    j36-ultra\ apps|j36-ultra\ ram64|j36-ultra\ dram) required="$support/j36-ultra/MVIIFlash.bin.sha256" ;;
+    apps\ *|j36-ultra\ apps|j36-ultra\ ram64|j36-ultra\ dram) required="$support/j36-ultra/MVIIFlash.bin.sha256" ;;
 esac
-if [ ! -x "$diamond_flash_binary" ] || [ ! -s "$required" ] ||
-    [ "$diamond_flash_root/tools/cmd/mvii-flash/board_ram64.go" -nt "$diamond_flash_binary" ]; then
+flash_needs_build() {
+    [ -x "$diamond_flash_binary" ] && [ -s "$required" ] || return 0
+    for source in "$diamond_flash_root"/tools/cmd/mvii-flash/*.go; do
+        case "$source" in *_test.go) continue ;; esac
+        [ "$source" -nt "$diamond_flash_binary" ] && return 0
+    done
+    if [ "$required" = "$support/j36-ultra/MVIIFlash.bin.sha256" ]; then
+        loader="$support/j36-ultra/MVIIFlash.bin"
+        [ -s "$loader" ] || return 0
+        for source in "$diamond_flash_root"/MVII/flash/*; do
+            [ "$source" -nt "$loader" ] && return 0
+        done
+    fi
+    return 1
+}
+if flash_needs_build; then
     printf '%s\n' 'Building the native flash tool...'
     make -C "$diamond_flash_root" tools
 fi

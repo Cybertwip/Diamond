@@ -60,6 +60,9 @@ enum {
     BOOT_RAM_LIMIT = 0x20000000u,
 };
 
+// An interrupted transaction still blocks normal reboot until a new START.
+enum { FEED_IDLE, FEED_WRITING, FEED_INTERRUPTED };
+
 typedef int (*usb_data_fn)(void*, uint32_t);
 typedef int (*usb_flush_fn)(void);
 typedef void (*usb_response_fn)(int, int, int);
@@ -181,7 +184,11 @@ static void crc32_init(void) {
 static uint32_t crc32_ieee(const uint8_t* data, uint32_t len) {
     typedef uint32_t word __attribute__((may_alias));
     uint32_t crc = 0xffffffffu;
-    while (len >= 4 && !((uintptr_t)data & 3u)) {
+    while (len && ((uintptr_t)data & 3u)) {
+        crc = (crc >> 8) ^ crc_table[0][(crc ^ *data++) & 255];
+        len--;
+    }
+    while (len >= 4) {
         crc ^= *(const word*)data;
         crc = crc_table[3][crc & 255] ^ crc_table[2][(crc >> 8) & 255] ^
               crc_table[1][(crc >> 16) & 255] ^ crc_table[0][crc >> 24];
@@ -313,6 +320,14 @@ struct frame {
     uint32_t len;
 };
 
+// Leave room to expand LZ4 blocks in place. Align the incoming wire data
+// for word transfers even if the compressed block ends on an odd byte.
+static uint8_t* frame_buffer(uint16_t type, uint32_t len) {
+    if (type == FRAME_DATA_LZ4)
+        return g_frame_payload + ((sizeof(g_frame_payload) - len) & ~3u);
+    return g_frame_payload;
+}
+
 static int read_frame(struct frame* out) {
     static const uint8_t magic[4] = {'M', '7', 'F', '1'};
     uint8_t b = 0;
@@ -343,8 +358,9 @@ static int read_frame(struct frame* out) {
     len = get_le32(header + 12);
     want_crc = get_le32(header + 16);
     if (len > MAX_FRAME_PAYLOAD) return -2;
-    if (len && !usb_read_exact(g_frame_payload, len)) return -4;
-    got_crc = crc32_ieee(g_frame_payload, len);
+    uint8_t* body = frame_buffer(out->type, len);
+    if (len && !usb_read_exact(body, len)) return -4;
+    got_crc = crc32_ieee(body, len);
     if (got_crc != want_crc) return -3;
     out->len = len;
     return 0;
@@ -427,7 +443,7 @@ static void handle_start(const struct frame* f) {
     part = get_le32(g_frame_payload + 24);
     block_size = get_le32(g_frame_payload + 28);
     chunk_size = get_le32(g_frame_payload + 32);
-    g_started = 0;
+    g_started = FEED_IDLE;
     g_start_flags = get_le32(g_frame_payload + 36);
     if ((g_start_flags & FEED_FLAG_BOOT_AFTER_FLASH) != 0) {
         send_status(FRAME_ERROR, f->seq, FLASH_ERR_UNSUPPORTED, "DRAM handoff during flashing is disabled");
@@ -462,7 +478,7 @@ static void handle_start(const struct frame* f) {
 
     g_next_stream_offset = 0;
     g_emmc_part = part;
-    g_started = 1;
+    g_started = FEED_WRITING;
     send_status(FRAME_ACK, f->seq, FLASH_OK, "eMMC ready");
 }
 
@@ -473,7 +489,7 @@ static void handle_data(const struct frame* f) {
     uint32_t sparse;
     int err;
 
-    if (!g_started) {
+    if (g_started != FEED_WRITING) {
         send_status(FRAME_ERROR, f->seq, FLASH_ERR_SEQUENCE, "DATA before START");
         return;
     }
@@ -516,16 +532,15 @@ static void handle_data(const struct frame* f) {
 }
 
 static void handle_compressed_data(struct frame* f) {
-    if (!g_started || f->len <= 24u) goto invalid;
-    uint32_t size = get_le32(g_frame_payload + 16);
-    uint32_t crc = get_le32(g_frame_payload + 20);
+    if (g_started != FEED_WRITING || f->len <= 24u) goto invalid;
+    const uint8_t *body = frame_buffer(f->type, f->len);
+    uint32_t size = get_le32(body + 16);
+    uint32_t crc = get_le32(body + 20);
     uint32_t packed = f->len - 24u;
     if (!size || size > MAX_FEED_CHUNK || size % EMMC_BLOCK_SIZE || packed >= size)
         goto invalid;
-    uint8_t *end = g_frame_payload + sizeof(g_frame_payload);
-    uint8_t *src = end - packed;
-    for (uint32_t i = packed; i != 0; --i) src[i-1] = g_frame_payload[24u+i-1];
-    if (!feed_lz4_decode(g_frame_payload + 16, size, src, end) ||
+    copy_bytes(g_frame_payload, body, 16);
+    if (!feed_lz4_decode(g_frame_payload + 16, size, body + 24, body + f->len) ||
         crc32_ieee(g_frame_payload + 16, size) != crc) goto invalid;
     f->len = 16u + size;
     handle_data(f);
@@ -546,7 +561,7 @@ static void handle_finish(const struct frame* f) {
         return;
     }
     expected = get_le64(g_frame_payload);
-    if (!g_started || expected != g_transfer_len || g_next_stream_offset != g_transfer_len) {
+    if (g_started != FEED_WRITING || expected != g_transfer_len || g_next_stream_offset != g_transfer_len) {
         send_status(FRAME_ERROR, f->seq, FLASH_ERR_SEQUENCE, "FINISH length mismatch");
         return;
     }
@@ -577,6 +592,7 @@ static void handle_finish(const struct frame* f) {
         }
         mt6592_watchdog_reboot();
     }
+    g_started = FEED_IDLE;
     send_status(FRAME_DONE, f->seq, FLASH_OK, "flash complete");
 }
 
@@ -654,7 +670,7 @@ static void handle_reboot_normal(const struct frame* f) {
         send_status(FRAME_ERROR, f->seq, FLASH_ERR_FRAME, "normal reboot payload must be empty");
         return;
     }
-    if (g_started && g_next_stream_offset != g_transfer_len) {
+    if (g_started == FEED_INTERRUPTED || (g_started && g_next_stream_offset != g_transfer_len)) {
         send_status(FRAME_ERROR, f->seq, FLASH_ERR_SEQUENCE, "unfinished flash transfer; normal reboot refused");
         return;
     }
@@ -684,6 +700,10 @@ static int stage1_usb_sink(void* ctx, const uint8_t* sector, uint32_t size, uint
 /* Run the stage1 display bring-up in-process. The payload command loop resumes
  * afterwards, so the host keeps the same connection for further reads/runs. */
 static void handle_run_stage1(const struct frame* f) {
+    if (g_usb_active) {
+        send_status(FRAME_ERROR, f->seq, FLASH_ERR_UNSUPPORTED, "stage1 requires ROM USB");
+        return;
+    }
     g_stage1_stream_seq = f->seq;
     send_log("running stage1 display bring-up in-payload; VCOM stays up");
     mt6592_watchdog_disable();
@@ -712,7 +732,10 @@ void mvii_arm_flash_stage_main(void) {
 
     for (;;) {
         int err = read_frame(&f);
-        if (err == -4) continue; // USB reset or disconnect
+        if (err == -4) {
+            if (g_started) g_started = FEED_INTERRUPTED;
+            continue;
+        }
         if (err != 0) {
             send_status(FRAME_ERROR, 0, FLASH_ERR_FRAME, "bad M7F1 frame");
             continue;

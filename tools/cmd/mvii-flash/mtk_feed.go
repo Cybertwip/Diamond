@@ -570,7 +570,7 @@ func startMTKFeedPayloadSessionWithClient(cfg config, payload mtkFeedPayloadImag
 			return nil, mtkFeedHello{}, func() {}, err
 		}
 	}
-	if p := cfg.mtkBoardPlan; p != nil && p.options.worker == "" &&
+	if p := cfg.mtkBoardPlan; p != nil && p.options.board == "j36-ultra" && p.options.worker == "" &&
 		(p.options.action == "apps" || p.options.action == "diamond") {
 		hello, err = client.prepareJ36USB(cfg.mtkBoardContext, hello, reopenJ36USB)
 		if err != nil {
@@ -2798,6 +2798,8 @@ func (c *mtkSerialClient) matchMTKFeedRange(seq *uint32, src io.ReaderAt, readSi
 	// The native payload supports READ responses of at most 64 KiB.
 	chunkSize = min(chunkSize, mtkFeedDefaultChunkSize)
 	buf := make([]byte, chunkSize)
+	started := time.Now()
+	lastProgress := started
 	for done := uint64(0); done < session.Length; {
 		count := min(uint64(chunkSize), session.Length-done)
 		want := buf[:int(count)]
@@ -2818,6 +2820,9 @@ func (c *mtkSerialClient) matchMTKFeedRange(seq *uint32, src io.ReaderAt, readSi
 			return false, nil
 		}
 		done += count
+		if session.Length >= 1<<20 {
+			printMTKFeedRate("verified", done, session.Length, started, &lastProgress)
+		}
 	}
 	return true, nil
 }
@@ -4689,7 +4694,7 @@ func (c *mtkSerialClient) waitMTKFeedReadDataAt(seq uint32, label string, wantOf
 				return nil, fmt.Errorf("feed payload returned READDATA offset/length 0x%x/0x%x, got %d bytes",
 					offset, length, len(data))
 			}
-			return append([]byte(nil), data...), nil
+			return data, nil
 		case mtkFeedFrameLog:
 			printMTKFeedLog(frame.Payload)
 		case mtkFeedFrameProgress:
@@ -4841,7 +4846,9 @@ func (c *mtkSerialClient) readMTKFeedFrame(timeout time.Duration) (mtkFeedFrame,
 			accum = accum[idx+1:]
 			continue
 		}
-		frame.Payload = append([]byte(nil), payload...)
+		// accum belongs to this call. Hand its verified bytes to the
+		// caller without two more full-size copies on every READ_DATA.
+		frame.Payload = payload
 		return frame, nil
 	}
 	if lastErr != nil {

@@ -68,3 +68,70 @@ mt6592_stage1_exception_vectors:
 .Lflash_stage_unhandled_exception:
     wfi
     b .Lflash_stage_unhandled_exception
+
+/* After the ROM detaches, the loader uses CPU transfers exclusively. Keep
+ * the frame, CRC tables and LZ4 history in cache. No DMA or DRAM is used.
+ * TTBCR.N=3 covers the low 512 MiB with a 2 KiB short-descriptor table.
+ * TTBR1 walks are disabled. All unmapped entries stay zero in BSS. */
+.pushsection .bss.feed_table,"aw",%nobits
+.balign 2048
+feed_table:
+    .space 2048
+.popsection
+
+.global feed_usb_enable_cache
+.type feed_usb_enable_cache, %function
+feed_usb_enable_cache:
+    mrc p15, 0, r0, c1, c0, 0
+    orr r0, r0, #0x1000           /* instruction cache, invalidated at entry */
+    mcr p15, 0, r0, c1, c0, 0
+    isb
+    tst r0, #5
+    bxne lr
+    tst r0, #(1 << 19)            /* WXN */
+    bxne lr
+    mrc p15, 0, r1, c2, c0, 2
+    tst r1, #0x80000000           /* leave long-descriptor regimes alone */
+    bxne lr
+
+    dsb sy
+    mrc p15, 0, r1, c1, c0, 1
+    orr r1, r1, #(1 << 6)         /* Cortex-A7 ACTLR.SMP for L1 allocation */
+    mcr p15, 0, r1, c1, c0, 1
+    isb
+    /* Discard any ROM-era lines for the loader's own physical SRAM. */
+    ldr r1, =__image_base
+    ldr r2, =__stack_top
+1:  mcr p15, 0, r1, c7, c6, 1
+    add r1, r1, #32
+    cmp r1, r2
+    blo 1b
+    dsb sy
+
+    ldr r1, =feed_table
+    ldr r2, =0x0010140e           /* SRAM, privileged, normal WBWA */
+    str r2, [r1, #4]
+    ldr r2, =0x10000412           /* peripherals, strongly ordered, XN */
+    mov r3, #0x100
+2:  str r2, [r1, r3, lsl #2]
+    add r2, r2, #0x100000
+    add r3, r3, #1
+    cmp r3, #0x120
+    blo 2b
+    dsb sy
+    mov r2, #0x23
+    mcr p15, 0, r2, c2, c0, 2
+    isb
+    mcr p15, 0, r1, c2, c0, 0
+    mov r2, #1
+    mcr p15, 0, r2, c3, c0, 0     /* domain zero, client */
+    mov r2, #0
+    mcr p15, 0, r2, c8, c7, 0
+    dsb sy
+    isb
+    bic r0, r0, #(3 << 28)
+    orr r0, r0, #5
+    mcr p15, 0, r0, c1, c0, 0
+    isb
+    bx lr
+.size feed_usb_enable_cache, . - feed_usb_enable_cache

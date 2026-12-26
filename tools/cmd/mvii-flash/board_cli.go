@@ -165,6 +165,7 @@ Usage:
   flash j36-ultra --reboot [--device ID] [--dry-run]
   flash alcatel-pixi7 --reboot [--device ID] [--dry-run]
   flash j36-ultra ram64|dram --image FILE [--verify] [--yes] [--reboot] [--device ID] [--no-pre-read] [--dry-run]
+  flash diamond|apps [options]  (short for flash j36-ultra diamond|apps)
   flash j36-ultra diamond|apps|lk|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash alcatel-pixi7 diamond|apps|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash joinet-j13 diamond|apps|splash [--verify] [--package DIR] [--yes] [--dry-run]
@@ -307,6 +308,9 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 	if o.help || len(args) == 0 {
 		o.help = true
 		return o, nil
+	}
+	if len(positional) == 1 && (positional[0] == "apps" || positional[0] == "diamond") {
+		positional = []string{"j36-ultra", positional[0]}
 	}
 	if len(positional) > 0 && positional[0] == "list" {
 		if len(positional) > 2 || len(seen) != 0 {

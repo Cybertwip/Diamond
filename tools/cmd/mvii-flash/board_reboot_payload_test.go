@@ -174,7 +174,11 @@ int main(void) {
     assert(resets==1 && done==1 && cleared==1);
 
     prepare(0); data(); readback(); finish();
-    assert(resets==0 && cleared==0 && done==1 && errors==0);
+    assert(g_started==FEED_IDLE && resets==0 && cleared==0 && done==1 && errors==0);
+
+    prepare(FEED_FLAG_REBOOT_AFTER_FLASH); data();
+    g_started=FEED_INTERRUPTED; finish();
+    assert(errors==1 && resets==0 && cleared==0 && done==0);
 
     prepare(FEED_FLAG_REBOOT_AFTER_FLASH); finish();
     assert(errors==1 && resets==0 && cleared==0 && done==0);
