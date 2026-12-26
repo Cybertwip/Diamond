@@ -106,27 +106,52 @@ func (c *client) localOffer(ctx context.Context, high uint64) (offer, error) {
 	return o, nil
 }
 
+// Pin imports to a private temporary directory on the selected update drive.
+func openImport(media *os.File, source string) (*previous, error) {
+	parent, leaf := filepath.Dir(source), filepath.Base(source)
+	if !filepath.IsAbs(source) || filepath.Clean(source) != source ||
+		(parent != media.Name() && parent != anchor(media)) || strings.EqualFold(leaf, "update") {
+		return nil, errors.New("invalid temporary update directory")
+	}
+	dir, err := openDir(filepath.Join(anchor(media), leaf))
+	if err != nil {
+		return nil, err
+	}
+	files, err := contents(dir)
+	if err != nil {
+		dir.Close()
+		return nil, errors.New("invalid files in temporary update directory")
+	}
+	return &previous{dir, files}, nil
+}
+
+// Move only the exact entry verified under the pinned source.
+func (p *previous) moveImport(name, root string) error {
+	from, to := filepath.Join(anchor(p.dir), name), filepath.Join(root, name)
+	if st, err := os.Lstat(from); err != nil || !sameDir(p.dir) || !unchanged(p.files[name], st) {
+		return errors.New("source changed during import")
+	}
+	if err := os.Rename(from, to); err != nil {
+		return err
+	}
+	if st, err := os.Lstat(to); err != nil || !os.SameFile(p.files[name], st) {
+		return errors.New("file changed during import")
+	}
+	return nil
+}
+
 // Pin the source under the mounted drive and keep import state private to
 // this call. No HTTP transport is involved in local verification or staging.
 func (c client) importComponents(ctx context.Context, media *os.File, source string, current installed) error {
 	if c.componentDir == "" || current.apps == 0 {
 		return errors.New("component updates unavailable on this installation")
 	}
-	parent, leaf := filepath.Dir(source), filepath.Base(source)
-	if !filepath.IsAbs(source) || filepath.Clean(source) != source ||
-		(parent != media.Name() && parent != anchor(media)) || strings.EqualFold(leaf, "update") {
-		return errors.New("invalid temporary update directory")
-	}
-	dir, err := openDir(filepath.Join(anchor(media), leaf))
+	p, err := openImport(media, source)
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
-	files, err := contents(dir)
-	if err != nil {
-		return errors.New("invalid files in temporary update directory")
-	}
-	c.local = &localSource{previous{dir, files}, make(map[string]*manifest)}
+	defer p.dir.Close()
+	c.local = &localSource{*p, make(map[string]*manifest)}
 	c.http = nil
 	o, err := c.localOffer(ctx, current.apps)
 	if err != nil {
@@ -156,15 +181,8 @@ func (c *client) moveComponent(ctx context.Context, root string, item component,
 	if err := c.verifyStoredParts(ctx, p, item.Slug, m, buf); err != nil {
 		return fmt.Errorf("%s payload: %w", item.Slug, err)
 	}
-	if !sameDir(p.dir) || !sameDir(dir) {
-		return errors.New("temporary update directory changed during import")
-	}
-	dest := filepath.Join(root, item.Slug)
-	if err := os.Rename(dir.Name(), dest); err != nil {
+	if err := p.moveImport(item.Slug, root); err != nil {
 		return err
-	}
-	if info, err := os.Lstat(dest); err != nil || !os.SameFile(p.files[item.Slug], info) {
-		return errors.New("app directory changed during import")
 	}
 	return dir.Sync()
 }

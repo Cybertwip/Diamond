@@ -264,7 +264,7 @@ def _component_listing(directory, meta, public_key):
         if (child.slug, child.arch, child.version) != (folder.name, meta.arch, meta.version):
             raise ValueError("Unexpected component in CTW release")
         components[child.slug] = child
-    legacy = components.keys() - (ctw_components.APPS + ctw_components.RUNTIMES)
+    legacy = components.keys() - ctw_components.PACKAGES
     for title, slugs in (("App folder", ctw_components.APPS), ("Shared runtime", ctw_components.RUNTIMES),
                          ("Legacy component", legacy)):
         selected = sorted(components.keys() & slugs)

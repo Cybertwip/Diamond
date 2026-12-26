@@ -22,6 +22,16 @@ if os.name != "nt":
     import kernel_source
 
 TARGETS = {"macos": "darwin", "windows": "windows", "linux": "linux"}
+# The updater resolves its modules, debug transport and pinned public key
+# relative to its own location, also in the Mac app's private support tree.
+APP_UPDATE_SUPPORT = (
+    "device/common/app_update.py",
+    "device/common/ctw_components.py",
+    "device/common/ctw_contents.py",
+    "device/common/split_ctw.py",
+    "device/j36-ultra/resources/update-public.pem",
+    "tools/diamond-debug.py",
+)
 VIZIO_SKETCH = Path("firmware/vizio-m260va-mx/M260VA/M260VA.ino")
 VIZIO_SPI_SKETCH = Path("firmware/vizio-m260va-mx/M260VASPI/M260VASPI.ino")
 BOARD_SUPPORT = {
@@ -79,7 +89,7 @@ def build_board_support(repo, temporary, destination, *, required, mac_app=False
         if not stat.S_ISREG(source.lstat().st_mode) or not 0 < source.stat().st_size <= 16 << 20:
             raise ValueError("J36 loader build did not produce a valid MVIIFlash.bin")
         target = support / loader
-        target.parent.mkdir(parents=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
         target.with_suffix(".bin.sha256").write_bytes(f"{digest}  {loader.name}\n".encode("ascii"))
@@ -99,6 +109,10 @@ def build_board_support(repo, temporary, destination, *, required, mac_app=False
         shutil.copyfile(repo / sketch, support / sketch)
     if mac_app:
         build_macos_app(repo, temporary, destination)
+
+
+def publish_support(temporary, destination):
+    support = temporary / "support"
     for source in support.rglob("*"):
         if source.is_file():
             target = destination / source.relative_to(temporary)
@@ -232,8 +246,13 @@ def prepare(repo=REPO, go="go", jobs=None, platform=None, *, standalone=False):
             helper = temporary / debug_name
             shutil.copyfile(repo / "tools/diamond-debug.py", helper)
             helper.chmod(0o755)
+            for relative in APP_UPDATE_SUPPORT:
+                target_path = temporary / "support" / relative
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(repo / relative, target_path)
             if platform or standalone:
                 build_board_support(repo, temporary, destination, required=bool(platform), mac_app=target == "darwin")
+            publish_support(temporary, destination)
             for source in extras:
                 name = source.name if source.suffix == ".dll" else "libusb-COPYING.txt"
                 shutil.copyfile(source, temporary / name)

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 """Build real ext4 fixtures, independently decode their signed component streams."""
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import stat
@@ -237,6 +238,34 @@ class Components(unittest.TestCase):
         self.assertNotEqual(before.splitlines()[1], after.splitlines()[1])
         with self.assertRaisesRegex(ValueError, "component inventory"):
             self.publish()
+
+    def test_app_change_does_not_republish_unchanged_factory_runtime(self):
+        library = self.runtime / "usr/lib/libc.so.6"
+        library.parent.mkdir(parents=True)
+        library.write_bytes(b"shared library")
+        metadata = self.tree / "etc"
+        metadata.mkdir()
+        (metadata / "diamond-apps-release").write_text("factory\n")
+        before = components.tree_inventory(self.tree, 32)
+        (self.tree / components.INVENTORY).write_bytes(before)
+        factory = dict(line.split() for line in before.decode().splitlines())
+
+        # New image metadata, timestamps and inode assignments are not file stream fields.
+        (metadata / "diamond-apps-release").write_text("next\n")
+        (metadata / "diamond-apps.sha256").write_text("new checksums\n")
+        replacement = library.with_suffix(".tmp")
+        replacement.write_bytes(library.read_bytes())
+        replacement.chmod(stat.S_IMODE(library.stat().st_mode))
+        os.utime(replacement, (1234, 1234))
+        replacement.replace(library)
+        self.assertEqual(components.tree_inventory(self.tree, 32), before)
+        (self.books / "reader.py").write_bytes(b"new reader")
+        (self.tree / components.INVENTORY).write_bytes(components.tree_inventory(self.tree, 32))
+        slugs = self.publish(version=124)
+        self.assertEqual(set(slugs), {"books", "system-runtime"})
+        changed = {slug for slug in slugs if factory[slug] != components.content_id(
+            components.read_manifest(self.destination / slug, self.public))}
+        self.assertEqual(changed, {"books"})
 
     def test_large_stream_includes_zero_chunks_and_handles_duplicate_hashes(self):
         data = b"prefix" + bytes(3 * BLOCK) + b"last"

@@ -66,7 +66,9 @@ fn offer_text(data: &str) -> Option<String> {
                     return None;
                 }
                 bytes = bytes.checked_add(size)?;
-                if !matches!(slug, "system-runtime" | "launcher-runtime" | "windows-runtime") {
+                if matches!(slug, "openxcloud" | "virtua" | "windows" | "android-runtime" |
+                    "aurora-store" | "music" | "video" | "neogeo" | "camera" | "books" |
+                    "phone" | "alice" | "wi-fi") {
                     names.push(component_name(slug));
                 }
             }
@@ -78,7 +80,7 @@ fn offer_text(data: &str) -> Option<String> {
                 names.join(", ")
             };
             if boot > 0 {
-                label.push_str(" and system");
+                label.push_str(" and dashboard");
             }
             let size = if bytes < 1 << 20 {
                 format!("{} KiB", bytes.div_ceil(1 << 10))
@@ -89,9 +91,9 @@ fn offer_text(data: &str) -> Option<String> {
         }
     }
     let label = match (apps > 0, boot > 0) {
-        (true, true) => "Apps and system",
+        (true, true) => "Apps and dashboard",
         (true, false) => "Apps",
-        (false, true) => "System",
+        (false, true) => "Diamond dashboard and kernel",
         _ => return None,
     };
     Some(format!(
@@ -189,10 +191,15 @@ impl Updates {
     }
 
     pub fn poll(&mut self, connected: bool, now: Instant) -> bool {
+        let mut changed = false;
         // Keep local discovery independent of the Internet feed and its
         // backoff. Never poll the child or the filesystem on every frame.
         if !BOARD.is_empty() && now >= self.receiver_check {
             self.receiver_check = now + Duration::from_secs(5);
+            if self.worker.is_none() && fs::remove_dir("/run/diamond-local-update-ready").is_ok() {
+                self.show(State::Ready, "Keep the update drive attached.".into());
+                changed = true;
+            }
             if let Some(child) = self.receiver.as_mut() {
                 if matches!(child.try_wait(), Ok(Some(_))) {
                     self.receiver = None;
@@ -209,7 +216,6 @@ impl Updates {
                     .ok();
             }
         }
-        let mut changed = false;
         while let Some(channel) = &self.worker {
             let event = match channel.try_recv() {
                 Ok(event) => event,
@@ -458,7 +464,7 @@ mod tests {
         );
         assert_eq!(
             offer_text(r#"{"apps":null,"boot":{"bytes":1048576},"components":[{"slug":"wi-fi","bytes":17}]}"#).as_deref(),
-            Some("Wi-Fi and system  ·  2 MiB")
+            Some("Wi-Fi and dashboard  ·  2 MiB")
         );
         assert!(offer_text(r#"{"apps":null,"boot":null,"components":[]}"#).is_none());
         assert!(
@@ -474,7 +480,7 @@ mod tests {
         assert!(offer.len() > 4096 && offer.len() <= MAX_OFFER_BYTES);
         assert_eq!(
             offer_text(&offer).as_deref(),
-            Some("45 app updates  ·  45 KiB")
+            Some("App dependencies  ·  45 KiB")
         );
     }
 }

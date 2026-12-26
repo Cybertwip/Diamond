@@ -164,10 +164,7 @@ func (c *client) latest(ctx context.Context, local installed) (offer, error) {
 	if err := c.selectComponents(ctx, &o, local.apps); err != nil {
 		return offer{}, err
 	}
-	// These are the usable slots in ctw-boot.h. Pixi reserves 2 MiB for
-	// the console, while the J13 uses the stock kernel and a 16 MiB ramdisk.
-	bootLimit := map[uint16]int64{1: 30 << 20, 2: 9 << 20, 3: 8962048 + 16<<20}
-	if o.Boot != nil && o.Boot.Bytes > bootLimit[c.id] ||
+	if o.Boot != nil && o.Boot.Bytes > c.bootLimit() ||
 		o.Apps != nil && o.Apps.Bytes > limit {
 		return offer{}, errors.New("update exceeds this board's available space")
 	}
@@ -237,18 +234,18 @@ func run(ctx context.Context, args []string) error {
 			c.componentDir = "/mnt/apps/.diamond-ctw"
 		}
 	}
-	if args[0] == "inventory" {
-		state, err := c.installedComponents(av)
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(c.progress).Encode(state)
-	}
 	bv, err := readDecimal(bootVersion)
 	if err != nil {
 		return fmt.Errorf("installed boot version: %w", err)
 	}
 	local := installed{av, bv}
+	if args[0] == "inventory" {
+		state, err := c.installedComponents(av)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(c.progress).Encode(localInventory{state, local.boot})
+	}
 	switch args[0] {
 	case "serve", "receive":
 		c.progress = io.Discard

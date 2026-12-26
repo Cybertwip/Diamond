@@ -161,6 +161,12 @@ func sameDir(f *os.File) bool {
 }
 
 func (c *client) stage(ctx context.Context, root *os.File, o offer, current *os.File, local installed) error {
+	return c.stageFiles(ctx, root, o, local, func(dir string) error {
+		return c.download(ctx, dir, o, current)
+	})
+}
+
+func (c *client) stageFiles(ctx context.Context, root *os.File, o offer, local installed, prepare func(string) error) error {
 	if err := syscall.Flock(int(root.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("lock update drive: %w", err)
 	}
@@ -189,7 +195,7 @@ func (c *client) stage(ctx context.Context, root *os.File, o offer, current *os.
 		}
 	}()
 	fmt.Fprintln(c.progress, "Verifying update files")
-	if err := c.download(ctx, anchor(dir), o, current); err != nil {
+	if err := prepare(anchor(dir)); err != nil {
 		return err
 	}
 	if err := c.mark(dir, o); err != nil {

@@ -37,6 +37,7 @@ _APPLICATIONS = {
 }
 APPS = tuple(_APPLICATIONS.values())
 RUNTIMES = ("system-runtime", "launcher-runtime", "windows-runtime")
+PACKAGES = APPS + RUNTIMES
 _LABELS = {slug: label for label, slug in _APPLICATIONS.items()}
 _LABELS.update({slug: slug.replace("-", " ").capitalize() for slug in RUNTIMES})
 

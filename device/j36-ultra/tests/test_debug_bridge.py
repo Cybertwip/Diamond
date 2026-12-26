@@ -114,8 +114,11 @@ int main(int argc, char **argv) {
 ''')
         subprocess.run([sys.executable, BOARD / "update-key-header.py", src.with_name("update-key.h")], check=True)
         cls.gadget = src.with_name("gadget")
+        receiver = src.with_name("diamond-ota")
+        receiver.write_text('#!/bin/sh\nprintf "receiver %s %s %s\\n" "$1" "$2" "$3"\n')
+        receiver.chmod(0o700)
         subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-O2", "-I", cls.build.name, "-I", str(BOARD / "tools"),
-                        str(src), "-l:libsodium.so.23", "-o", str(cls.gadget)], check=True)
+                        f'-DUPDATE_CLIENT="{receiver}"', str(src), "-l:libsodium.so.23", "-o", str(cls.gadget)], check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -221,6 +224,18 @@ int main(int argc, char **argv) {
         self.assertIn(b"for this boot",self.enroll().stdout)
         self.assertFalse(any(self.trust.iterdir()))
         self.assertIn(b"VIRTUA",self.cli("status").stdout)
+
+    def test_ctw_requires_pairing_and_returns_to_debug(self):
+        with bridge.connection(self.port) as ch:
+            caps, namespace = bridge.greet(ch)
+            self.assertIn("app-update-v1", caps)
+            with self.assertRaisesRegex(bridge.CommandError, "Pair"):
+                bridge.reply_command(ch, "CTW")
+            bridge.authenticate(ch, caps, namespace=namespace)
+            self.assertEqual(bridge.reply_command(ch, "CTW"), b"")
+            expected = b"receiver receive j36-ultra arm\n"
+            self.assertEqual(bridge.exact(ch, len(expected)), expected)
+            self.assertIn("VIRTUA", bridge.request(ch, "status"))
 
     def test_engine_discovery_and_control(self):
         device=json.loads(self.cli("devices","--json").stdout)[0]

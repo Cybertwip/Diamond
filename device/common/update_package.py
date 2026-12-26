@@ -113,8 +113,7 @@ def pack(directory, arch, component, output, public_key=ctw.PUBLIC_KEY):
         raise ValueError("Wrong update architecture")
     if single:
         slug = component.removeprefix("app-")
-        if (index.parent.name != "full" or not ctw_components.SLUG.fullmatch(slug)
-                or slug == "full" or len(slug) > 63):
+        if index.parent.name != "full" or slug not in ctw_components.PACKAGES:
             raise ValueError("Invalid CTW component or missing full update")
         return _pack_app(directory / "update" / slug, arch, meta.version, output, public_key)
     output.parent.mkdir(parents=True, exist_ok=True)

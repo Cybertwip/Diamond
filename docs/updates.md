@@ -1,8 +1,69 @@
 # Diamond updates
 
 Install a matching [boot and apps release](build-and-flash.md) once to get
-the split updater and Wi-Fi client. Both the updater and dashboard live in
-boot. Apps are shared by boards using the same architecture.
+the local updater. The dashboard and the early installer ship in the board
+boot image. The signed apps image supplies the OTA client and initial app
+inventory. Boards using the same architecture share their apps.
+
+## Send an update from a computer
+
+For J36 Ultra, build the initial pair with `make -j16 j36-ultra WITH_APPS=1`.
+A board-only build refreshes the dashboard package. Use `make apps -j16` for
+later app changes. Signed builds require the configured release signing key.
+A new build of identical app content may have a newer timestamp and still
+have nothing to send.
+
+1. Boot Diamond with a writable SD card or supported USB drive mounted.
+   The drive must have space for the selected packages. The exported
+   VIRTUA share is separate from the physical update drive.
+2. Pair once in **PC Mode / USB Debug** with `./diamond-debug pair` and
+   approve the computer on the device. A persistent pairing works over
+   Wi-Fi with the cable disconnected. Pairing for one boot expires at restart.
+3. Connect the computer and device to the same trusted private IPv4 LAN.
+   Run a check, then send the selected update. The normal command discovers
+   the device over Wi-Fi and falls back to USB Debug if no LAN connection
+   is available. No browser, cloud upload or download mode is involved.
+
+```sh
+./flash j36-ultra --update --list
+./flash j36-ultra --update --check
+./flash j36-ultra --update virtua xbox
+```
+
+Keep the drive attached and use **Restart now** after staging. Finish one
+installation before staging another. The updater preserves a pending or
+unrecognized `update/` folder. If the last acknowledgment is lost, check
+the dashboard and drive before retrying.
+
+| Command | Operation |
+| --- | --- |
+| `./flash j36-ultra --update` | All newer changed apps and required dependencies |
+| `./flash j36-ultra --update android --dry-run` | Verify local packages offline without contacting a device |
+| `./flash j36-ultra --update windows --check` | Compare with a live device without writing to the drive |
+| `./flash j36-ultra --update virtua --host 192.168.1.42` | Select a device when broadcasts are blocked or multiple devices respond |
+| `./flash j36-ultra --update xbox --usb` | Force the paired USB Debug transport |
+| `./flash j36-ultra --update dashboard` | Stage the signed dashboard and kernel from `build/package/arm/j36-ultra/update.ctw` |
+
+The dashboard is an explicit, separate board update and requires a newer
+signed boot version. J13 also needs the matching `stock-boot.img`. LK is
+outside this flow. The J36 has a single bootloader slot. Use the
+[host backup and verification procedure](build-and-flash.md#pixi-7-and-j36-ultra)
+if LK needs replacement.
+
+Use the same commands with `joinet-j13` or `alcatel-pixi7`. Use
+`--arch arm64` for the experimental ARM64 Pixi build. The default source
+for apps is `build/package/arm/update/` or `build/package/arm64/update/`.
+Use `--source DIR` to point to an extracted signed app catalog or, for
+`dashboard`, the extracted board directory. The host needs Python 3,
+OpenSSL with Ed25519 support and OpenSSH with `ssh-keygen -Y sign`.
+
+Discovery uses UDP port 47784 and the transfer uses TCP on the same port.
+The receiver accepts local subnet peers and authenticates the paired
+computer using a fresh challenge. The computer signs the selection again
+at commit. The device checks pairing again, verifies the release signatures
+and validates every transferred block. This transfer is unencrypted. Use a
+trusted network or force USB. A failed authentication never switches to a
+different USB device.
 
 ## Install over Wi-Fi
 
@@ -19,31 +80,29 @@ app blocks that already match the installed image. Leave an existing manual
 `update/` folder intact or move it elsewhere before starting a Wi-Fi download.
 If the device lacks working Wi-Fi or a writable mount, use prepared media.
 
-## Update just one app
+## App dependencies and installed versions
 
-Use `build/package/arm/update/` for ARM32 or `build/package/arm64/update/`
-for ARM64. Open `contents.txt` for the available folder names, sizes and block
-counts. Each folder contains a signed `component.ctw` and its own blocks of
-up to 4 MiB. The same folder works on all boards with that architecture
-and a component-capable boot image.
+The local sender and the website resolve the same dependency groups. The
+device checks signed component indexes before deciding which payloads it
+needs. Each installed component has a version floor and, on current builds,
+a content digest covering the file stream. Equal content can be skipped
+across releases. A changed dependency can be installed even when the app
+itself still matches. Older installations without digests use version
+checks until a verified update records the content.
 
-For example, to update only Books and Camera on ARM32, start with an empty
-`update/` folder on the drive and copy these two directories intact.
+| App | Required bundles |
+| --- | --- |
+| Windows | `system-runtime`, `launcher-runtime`, `windows-runtime` |
+| Virtua and Android | `system-runtime`, `launcher-runtime` |
+| All other apps, including Xbox (`openxcloud`) | `system-runtime` |
 
-```text
-update/
-  books/
-    component.ctw
-    <hash>.ctw
-  camera/
-    component.ctw
-    <hash>.ctw
-```
-
-To install Books alone, copy only `books/`. Do not flatten the folders.
-Leave `full/` on the computer. If an app requires a new shared library, include
-the corresponding library folder from the same release. The updater replaces
-the files in each signed stream. It preserves files absent from that stream.
+Shared system libraries, glibc and command-line tools travel in the system
+bundle. The device installs dependencies first. For manual removable media,
+copy the selected app folders **and** their required runtime folders from
+the same signed release, once each. Use the generated `contents.txt` for
+the folder names. Each folder contains its signed `component.ctw` and
+blocks of up to 4 MiB. Preserve the folder structure and leave `full/` on
+the computer. File updates preserve files absent from the signed stream.
 Use a full replacement to remove obsolete files or change filesystem layout.
 
 These commands inspect a catalog, a single signed folder and a board update.
@@ -71,7 +130,7 @@ packaging also needs the e2fsprogs `debugfs` utility on the signing host.
 
 | Component | ARM32 source under `build/package/arm/` | Destination on the drive |
 | --- | --- | --- |
-| Selected apps | `update/<name>/` with all its CTWs | `update/<name>/` |
+| Selected apps and required runtimes | `update/<name>/` with all its CTWs | `update/<name>/` |
 | Complete apps replacement | Contents of `update/full/`, including `apps.ctw` | `update/` |
 | Board boot | `<board>/update.ctw` | `update/update.ctw` |
 | J13 boot fallback | `joinet-j13/stock-boot.img` | `update/stock-boot.img` |
@@ -105,12 +164,14 @@ USB port runs in peripheral mode. See [board limitations](build-and-flash.md).
 2. The monthly workflow uses the last default-branch push through the 25th
    UTC. It runs on the 26th with retries on the 27th and 28th. Later pushes
    enter the next cycle. No source changes means no new release. The release
-   includes one signed pack per app and architecture, full-image and board
+   includes signed app and runtime packs per architecture, full-image and board
    packs, flash and tool ZIPs, and signed checksums. If tagging a historical revision requires additional permission
    for workflow changes, configure the optional `DIAMOND_RELEASE_TOKEN`.
-3. Deploy the cybertwip.com changes with `migrations/0016_diamond.sql` and
-   durable PostgreSQL storage. In **Dashboard → Diamond**, choose a release
-   and the app folders for each architecture, select **Import and verify**, review the versions and
+3. Deploy the cybertwip.com changes with all migrations through
+   `migrations/0024_diamond_dependencies.sql` and durable PostgreSQL storage.
+   Discard and reimport old app drafts. In **Dashboard → Diamond**, choose a release
+   and the apps for each architecture. The importer adds shared dependencies.
+   Select **Import and verify**, review the versions and
    digests, then select **Publish selected**. Devices only see published
    components. The website's `DIAMOND.md` covers capacity and resuming imports.
 

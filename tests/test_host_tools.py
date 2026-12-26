@@ -7,6 +7,7 @@ import json
 import os
 import plistlib
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,10 @@ class NativeHostToolTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.repo = Path(self.temporary.name).resolve() / "checkout with spaces"
         (self.repo / "tools").mkdir(parents=True)
-        (self.repo / "tools/diamond-debug.py").write_text("#!/usr/bin/env python3\n")
+        for relative in helper.APP_UPDATE_SUPPORT:
+            path = self.repo / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO / relative, path)
         self.calls = []
         self.host = "linux"
         self.loader = b"newly built J36 loader"
@@ -78,6 +82,7 @@ class NativeHostToolTests(unittest.TestCase):
         for platform in (None, "linux", "macos", "windows"):
             with self.subTest(platform=platform):
                 root = self.standalone(platform)
+                self.check_updater(root.parent)
                 for relative in ("common/flash_gui.py", "common/flash_panel.py",
                                  "alcatel-9006w/device.json", "alcatel-9006w/firehose/prog_firehose.mbn",
                                  "joinet-j13/flash.py", "vizio-m260va-mx/flash.py", "vizio-m260va-mx/vga.py",
@@ -95,6 +100,7 @@ class NativeHostToolTests(unittest.TestCase):
                     self.assertTrue((bundle / "Resources/support" / helper.VIZIO_SKETCH).is_file())
                     self.assertTrue((bundle / "Resources/support" / helper.VIZIO_SPI_SKETCH).is_file())
                     self.assertTrue((bundle / "Resources/support/device/common/flash_panel.py").is_file())
+                    self.check_updater(bundle / "Resources/support")
                 loader = root / "j36-ultra/MVIIFlash.bin"
                 self.assertEqual(loader.read_bytes(), self.loader)
                 self.assertFalse(loader.with_suffix(".elf").exists())
@@ -114,7 +120,6 @@ class NativeHostToolTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.standalone("linux")
         self.assertFalse((self.repo / "build/package/tools/linux/flash").exists())
-        (root / "j36-ultra").mkdir()
         (root / "j36-ultra/MVIIFlash.bin").write_bytes(b"stale")
         with self.assertRaisesRegex(ValueError, "Cannot refresh"):
             self.standalone()
@@ -122,12 +127,20 @@ class NativeHostToolTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.standalone()
 
+    def check_updater(self, support):
+        key = "device/j36-ultra/resources/update-public.pem"
+        self.assertEqual((support / key).read_bytes(), (REPO / key).read_bytes())
+        command = [sys.executable, "-B", support / "device/common/app_update.py", "j36-ultra", "--list"]
+        result = subprocess.run(command, cwd=support, check=True, text=True, capture_output=True)
+        self.assertIn("xbox=openxcloud", result.stdout)
+
     def test_only_unified_flash_and_debug_helper_are_atomically_published_as_executables(self):
         with patch.object(helper.shutil, "which", side_effect=self.tool), \
              patch.object(helper.subprocess, "run", side_effect=self.process), redirect_stdout(io.StringIO()):
             output = helper.prepare(self.repo)
         self.assertEqual(output, self.repo / "build/package/tools/flash")
-        self.assertEqual({p.name for p in output.parent.iterdir()}, {"flash", "diamond-debug"})
+        self.assertEqual({p.name for p in output.parent.iterdir()}, {"flash", "diamond-debug", "support"})
+        self.check_updater(output.parent / "support")
         self.assertEqual(output.read_bytes(), b"native executable fixture")
         self.assertEqual(output.stat().st_mode & 0o777, 0o755)
         self.assertEqual((output.parent / "diamond-debug").stat().st_mode & 0o777, 0o755)

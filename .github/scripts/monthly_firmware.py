@@ -34,7 +34,7 @@ BOARD_FILES = {"alcatel-pixi7": ("splash.img", "prog_firehose.mbn"),
 PLATFORMS = ("linux", "windows", "macos")
 LIMIT = 2 << 30
 MAX_ASSETS = 1000
-APP_ASSET = re.compile(r"diamond-(?:arm|arm64)-app-([a-z0-9-]{1,63})\.ctwpack")
+APP_ASSET = re.compile(r"diamond-(arm|arm64)-app-([a-z0-9-]{1,63})\.ctwpack")
 
 
 def api(path, *, pages=False, method="GET", body=None):
@@ -140,8 +140,18 @@ def archive(source, prefix, output, *, apps_digest=None):
                              release_package.apps_checksum(apps_digest))
 
 
+def check_dependencies(slugs):
+    """A release must provide every runtime needed by its apps for this architecture."""
+    for slug in slugs:
+        if slug in ctw_components.APPS:
+            for runtime in ctw_components.dependencies(slug):
+                if runtime not in slugs:
+                    raise ValueError(f"Missing {runtime} dependency for {slug}")
+
+
 def files(directory):
     names = {f"diamond-tools-{platform}.zip" for platform in PLATFORMS}
+    catalogs = {"arm": set(), "arm64": set()}
     for bits, components in COMPONENTS.items():
         arch = "arm" if bits == 32 else "arm64"
         names.update(f"diamond-{arch}-{component}.{ext}"
@@ -150,9 +160,12 @@ def files(directory):
         if path.name in names or path.name in ("SHA256SUMS", "SHA256SUMS.sig"):
             continue
         match = APP_ASSET.fullmatch(path.name)
-        if not match or match[1] == "full" or not ctw_components.SLUG.fullmatch(match[1]):
+        if not match or match[2] not in ctw_components.PACKAGES:
             raise ValueError(f"Unexpected release asset {path.name}")
+        catalogs[match[1]].add(match[2])
         names.add(path.name)
+    for slugs in catalogs.values():
+        check_dependencies(slugs)
     if len(names) + 2 > MAX_ASSETS:
         raise ValueError("Too many release assets including signed checksums")
     for name in sorted(names):
@@ -180,13 +193,13 @@ def apps_inputs(source):
     for folder in sorted(update.iterdir()):
         if folder in (full, contents):
             continue
-        if (folder.is_symlink() or not folder.is_dir() or len(folder.name) > 63
-                or not ctw_components.SLUG.fullmatch(folder.name)):
+        if folder.is_symlink() or not folder.is_dir() or folder.name not in ctw_components.PACKAGES:
             raise ValueError(f"Unexpected entry in CTW release: {folder.name}")
         required.append(f"update/{folder.name}/{ctw_components.MANIFEST}")
         slugs.append(folder.name)
     if not slugs:
         raise ValueError("Missing signed app components")
+    check_dependencies(slugs)
     return required, slugs
 
 
@@ -263,7 +276,8 @@ def publish(output, tag, sha):
     notes = (f"Firmware through {tag[8:12]}-{tag[-2:]}-25 UTC at {sha}.\n\n"
              "Choose the tools ZIP for your host. Extract the apps ZIP and any "
              "board ZIP into the same package directory. Apps can also be flashed separately. "
-             "Use app-<name> CTW packs for individual updates or apps for a full replacement.\n\n"
+             "Select an app in Diamond to download it with any required runtime updates. "
+             "Use the apps image for a full replacement.\n\n"
              "ARM64 Pixi builds are experimental. Check partition capacity before installing apps.")
     draft = current.get(tag)
     if not draft:

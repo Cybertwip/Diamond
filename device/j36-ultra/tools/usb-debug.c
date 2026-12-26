@@ -30,7 +30,9 @@
 #define DEBUG_SERIAL "/run/j36/usb-serial"
 #define DEBUG_OFFLINE "Diamond app storage is offline. Insert a valid VIRTUA SD card."
 #endif
+#ifndef UPDATE_CLIENT
 #define UPDATE_CLIENT "/opt/diamond/runtime/usr/bin/diamond-ota"
+#endif
 #include "debug-app.h"
 #include "../../common/debug-apk.h"
 #ifdef DIAMOND_BOX64

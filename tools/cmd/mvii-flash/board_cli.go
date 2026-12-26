@@ -160,6 +160,8 @@ func printBoardHelp(out io.Writer) {
 Usage:
   flash [gui]
   flash j36-ultra|alcatel-pixi7|joinet-j13|vizio-m260va-mx gui
+  flash j36-ultra|alcatel-pixi7|joinet-j13 --update [APP ...] [--list | --dry-run | --check]
+        [--source DIR] [--arch arm|arm64] [--host IP | --usb | --port PORT]
   flash j36-ultra --reboot [--device ID] [--dry-run]
   flash alcatel-pixi7 --reboot [--device ID] [--dry-run]
   flash j36-ultra ram64|dram --image FILE [--verify] [--yes] [--reboot] [--device ID] [--no-pre-read] [--dry-run]
@@ -183,6 +185,13 @@ Usage:
 M260VA upload replaces the Mega 2560 sketch. TV flash uses its VGA UART and
 checks an 8 MiB NOR image. Direct SPI uses a separate sketch, flashrom and a
 detached chip in a voltage-matched fixture. See docs/vizio/m260va before wiring.
+
+Use --update on a running Diamond device to stage signed apps and their shared
+dependencies over LAN or paired USB Debug. Use --list for names, or --help for
+all update options. A standalone package can use --source DIR to select the
+signed app update directory. For example, run flash j36-ultra --update xbox virtua.
+Run flash j36-ultra --update dashboard separately for the signed dashboard
+and kernel update. LK remains a separate host operation.
 
 Apps use build/package/arm/apps.img with apps.img.sha256 or the signed
 update/full/apps.ctw index (legacy update/apps.ctw also works). They can be
@@ -357,6 +366,17 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 }
 
 func runBoardFlash(args []string, in io.Reader, out, stderr io.Writer) error {
+	// Route updates before board-specific commands, including the J13 flasher.
+	// A missing helper or invalid selection must never enter the image path.
+	if len(args) >= 2 && args[1] == "--update" {
+		board := canonicalBoard(args[0])
+		switch board {
+		case "j36-ultra", "alcatel-pixi7", "joinet-j13":
+			return runBoardPython("app-update", append([]string{board}, args[2:]...), in, out, stderr)
+		default:
+			return fmt.Errorf("app updates are unavailable for board %q", board)
+		}
+	}
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "gui" || args[0] == "--gui")) {
 		return runBoardPython("common", nil, in, out, stderr)
 	}
@@ -421,6 +441,8 @@ func runBoardPython(board string, args []string, in io.Reader, out, stderr io.Wr
 	if board == "common" {
 		script = filepath.Join(filepath.Dir(script), "flash_gui.py")
 		args = append([]string{exe}, args...)
+	} else if board == "app-update" {
+		script = filepath.Join(boardSupportRoot(exe), "common", "app_update.py")
 	}
 	if !regularBoardMarker(script) {
 		return fmt.Errorf("missing %s support files next to flash, run make tools or use a complete platform package", board)

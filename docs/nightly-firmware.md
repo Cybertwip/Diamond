@@ -42,7 +42,7 @@ See [Diamond updates](updates.md) for the monthly release cutoff and administrat
 
 The nine artifact names stay the same. For signed runs, the two apps artifacts
 contain `update/<component>/component.ctw` with independent blocks for each
-app, plus `update/full/apps.ctw` and the full replacement blocks.
+app and shared runtime, plus `update/full/apps.ctw` and the full replacement blocks.
 Each of the four board artifacts also includes its own `update.ctw`. The
 J13 stock boot image stays in the J13 artifact. Keep it for recovery.
 
@@ -57,8 +57,10 @@ stops publication of that artifact.
 
 Apps and boot carry independent increasing versions. The workflow checks each
 signed target and version against its build receipt. For a tablet with the
-component updater installed, copy the selected folders such as `update/books/`
-to the same path on the SD card or USB drive. For a complete replacement
+local updater installed, use `./flash j36-ultra --update books` with the
+appropriate board name. For manual updates, copy the selected folders
+and [required runtimes](updates.md#app-dependencies-and-installed-versions)
+to the same paths on the SD card or USB drive. For a complete replacement
 copy the contents of `update/full/` to an empty `update/` instead. Add the
 matching board's `update.ctw` there only when updating boot. For a J13 boot
 update, include its `stock-boot.img` in that same directory. The updater checks

@@ -176,7 +176,7 @@ func (c *client) readPart(r io.Reader, m *manifest, hash [32]byte, tag, data []b
 
 // Hash the full prospective image in order, including implicit zero blocks
 // and exact matches at the same offset on the currently installed device.
-func (c *client) payload(ctx context.Context, dir string, m *manifest, dst, current *os.File) error {
+func (c *client) payload(ctx context.Context, dir string, m *manifest, dst io.Writer, current *os.File) error {
 	buf := make([]byte, blockSize)
 	zeroHash := sha256.Sum256(buf)
 	seen := make(map[[32]byte]bool)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Stage signed Diamond apps over the LAN or a paired USB Debug connection."""
+"""Stage signed Diamond apps or a dashboard release over LAN or paired USB Debug."""
 import argparse
 import hashlib
 import importlib.util
@@ -24,6 +24,8 @@ PORT = 47784
 PROTOCOL = "DIAMOND-OTA/1"
 ALIASES = {"xbox": "openxcloud", "android": "android-runtime", "wifi": "wi-fi"}
 BOARDS = ("j36-ultra", "joinet-j13", "alcatel-pixi7")
+BOOT_LIMIT = {"j36-ultra": 9 << 20, "alcatel-pixi7": 30 << 20, "joinet-j13": 8962048 + (16 << 20)}
+STOCK_HASH = "0b46d3a46f1acc1f03d0e8e1b967921bbdd29e91415a31bc110ef5f10485fba0"
 NETWORKS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
 spec = importlib.util.spec_from_file_location("diamond_debug", ROOT / "tools/diamond-debug.py")
@@ -94,8 +96,38 @@ def discover(board, arch):
     return next(iter(found), None)
 
 
+def dashboard_files(args, meta):
+    path = args.source / "update.ctw"
+    if meta.arch != (64 if args.arch == "arm64" else 32) or not 8 <= meta.size <= BOOT_LIMIT[args.board]:
+        raise ValueError("dashboard architecture or image size does not match the device")
+    with path.open("rb") as stream:
+        data = stream.read(len(meta.signed) + meta.size + 1)
+    image = memoryview(data)[len(meta.signed):]
+    if (not data.startswith(meta.signed) or len(image) != meta.size or image[:8] != b"ANDROID!"
+            or hashlib.sha256(image).digest() != meta.image_digest or
+            any(hashlib.sha256(image[i*ctw.BLOCK:(i+1)*ctw.BLOCK]).digest() != digest
+                for i, digest in enumerate(meta.hashes))):
+        raise ValueError("dashboard package failed verification")
+    yield path.name, data
+    if args.board == "joinet-j13":
+        stock = args.source / "stock-boot.img"
+        ctw._require_regular(stock)
+        if stock.stat().st_size != 11585536 or hashlib.sha256(data := stock.read_bytes()).hexdigest() != STOCK_HASH:
+            raise ValueError("expected the original Joinet J13 stock boot image")
+        yield stock.name, data
+
+
 def catalog(args):
     apps = list(dict.fromkeys(ALIASES.get(name, name) for name in args.apps))
+    if "lk" in apps:
+        raise ValueError("LK is not an OTA target. Use the separate host LK backup and verify procedure.")
+    if "dashboard" in apps:
+        if len(apps) != 1:
+            raise ValueError("request dashboard separately from app updates")
+        meta = ctw._read(args.source / "update.ctw", PUBLIC_KEY, ctw.BOOT, ctw.BOARDS[args.board])
+        for _ in dashboard_files(args, meta):
+            pass
+        return {"dashboard": meta}
     for slug in apps:
         if slug not in components.APPS:
             raise ValueError(f"{slug} is not an app. Use --list to see app names.")
@@ -143,6 +175,13 @@ def select(manifests, state):
 def plan(args, manifests, state):
     if state is not None and (state["board"], state["arch"]) != (args.board, args.arch):
         raise ValueError("inventory belongs to another board or architecture")
+    if "dashboard" in manifests:
+        meta = manifests["dashboard"]
+        print(f"Diamond dashboard and kernel ({args.board})  {meta.version}  {meta.size / 2**20:.2f} MiB")
+        if state is not None and meta.version <= int(state["boot"]):
+            print("Installed boot version is current or newer.")
+            return set()
+        return {"dashboard"}
     changed = select(manifests, state)
     for name, meta in manifests.items():
         if name in changed:
@@ -193,10 +232,17 @@ def session(channel, args, manifests):
             response(channel, "DONE")
     if args.check or not changed:
         return
-    send(channel, "BEGIN")
+    send(channel, "BEGIN DASHBOARD" if "dashboard" in changed else "BEGIN")
     response(channel, "OK")
     indexes = hashlib.sha256()
     for name, meta in manifests.items():
+        if name == "dashboard":
+            for filename, data in dashboard_files(args, meta):
+                indexes.update(data)
+                send(channel, f"FILE {filename} {len(data)}")
+                debug.write_all(channel, data)
+                response(channel, "OK")
+            continue
         indexes.update(meta.signed)
         send(channel, f"FILE {name}/{components.MANIFEST} {len(meta.signed)}")
         debug.write_all(channel, meta.signed)
@@ -259,10 +305,10 @@ def transfer(args, manifests):
 def main():
     parser = argparse.ArgumentParser(prog="./flash BOARD --update", description=__doc__)
     parser.add_argument("board", choices=BOARDS, help=argparse.SUPPRESS)
-    parser.add_argument("apps", nargs="*", type=str.lower, help="app names, default all built apps")
+    parser.add_argument("apps", nargs="*", type=str.lower, help="app names (default all built apps), or dashboard alone")
     parser.add_argument("--list", action="store_true", help="print supported app names")
     parser.add_argument("--arch", choices=("arm", "arm64"), default="arm")
-    parser.add_argument("--source", type=Path, help="signed update directory (default build/package/ARCH/update)")
+    parser.add_argument("--source", type=Path, help="signed app catalog or board directory for dashboard")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="verify the local release offline")
     mode.add_argument("--check", action="store_true", help="compare with a live device without staging")
@@ -275,13 +321,15 @@ def main():
     if args.list:
         print(" ".join(components.APPS))
         print("Aliases: " + ", ".join(f"{a}={s}" for a, s in ALIASES.items()))
+        print("Separate board update: dashboard (includes kernel)")
         return
     if args.arch == "arm64" and args.board != "alcatel-pixi7":
         parser.error("ARM64 app updates are supported only on alcatel-pixi7")
     if args.inventory and args.check:
         parser.error("use --inventory for offline comparison or --check for a connected device")
     root = Path(os.environ.get("DIAMOND_FLASH_ROOT", ROOT))
-    args.source = args.source or root / "build/package" / args.arch / "update"
+    folder = args.board if "dashboard" in args.apps else "update"
+    args.source = args.source or root / "build/package" / args.arch / folder
     manifests = catalog(args)
     if args.dry_run or args.inventory:
         plan(args, manifests, json.loads(args.inventory.read_bytes()) if args.inventory else None)
@@ -293,4 +341,4 @@ if __name__ == "__main__":
     try:
         main()
     except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError, debug.CommandError) as exc:
-        sys.exit(f"App update failed: {exc}")
+        sys.exit(f"Diamond update failed: {exc}")

@@ -199,8 +199,12 @@ class MonthlyArtifacts(unittest.TestCase):
         self.fixtures()
         expected = {
             "diamond-arm-app-books.ctwpack": self.component_fixture(32, repeated=True),
-            "diamond-arm-app-phone-dialer.ctwpack": self.component_fixture(32, slug="phone-dialer"),
+            "diamond-arm-app-windows.ctwpack": self.component_fixture(32, slug="windows"),
+            "diamond-arm-app-system-runtime.ctwpack": self.component_fixture(32, slug="system-runtime"),
+            "diamond-arm-app-launcher-runtime.ctwpack": self.component_fixture(32, slug="launcher-runtime"),
+            "diamond-arm-app-windows-runtime.ctwpack": self.component_fixture(32, slug="windows-runtime"),
             "diamond-arm64-app-books.ctwpack": self.component_fixture(64),
+            "diamond-arm64-app-system-runtime.ctwpack": self.component_fixture(64, slug="system-runtime"),
         }
         with patch.object(monthly, "COMMON", self.common):
             monthly.package(self.artifacts, self.output)
@@ -218,19 +222,39 @@ class MonthlyArtifacts(unittest.TestCase):
                              index + part.read_bytes())
         with patch.object(monthly, "MAX_ASSETS", len(listed) + 1), self.assertRaisesRegex(ValueError, "Too many"):
             list(monthly.files(self.output))
-        (self.output / "diamond-arm-app-unknown--slug.ctwpack").write_bytes(b"bad")
-        with self.assertRaisesRegex(ValueError, "Unexpected release asset"):
+        for slug in ("unknown--slug", "usr-bin", "arm-linux-gnueabihf-libraries"):
+            asset = self.output / f"diamond-arm-app-{slug}.ctwpack"
+            asset.write_bytes(b"bad")
+            with self.assertRaisesRegex(ValueError, "Unexpected release asset"):
+                list(monthly.files(self.output))
+            asset.unlink()
+        (self.output / "diamond-arm64-app-system-runtime.ctwpack").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing system-runtime"):
             list(monthly.files(self.output))
+
+    def test_release_requires_app_dependencies_and_rejects_raw_components(self):
+        self.fixtures()
+        source = self.artifacts / "apps-arm32"
+        self.component_fixture(32, slug="windows")
+        for dependency in monthly.ctw_components.RUNTIMES:
+            with self.assertRaisesRegex(ValueError, f"Missing {dependency}"):
+                monthly.apps_inputs(source)
+            self.component_fixture(32, slug=dependency)
+        monthly.apps_inputs(source)
+        self.component_fixture(32, slug="usr-bin")
+        with self.assertRaisesRegex(ValueError, "Unexpected entry"):
+            monthly.apps_inputs(source)
 
     def test_component_pack_rejects_mismatched_or_damaged_parts(self):
         self.fixtures()
-        self.component_fixture(32, slug="wrong-version", version=3)
-        self.component_fixture(32, slug="wrong-arch", component_arch=64)
-        self.component_fixture(32, slug="damaged")
+        self.component_fixture(32, slug="books", version=3)
+        self.component_fixture(32, slug="system-runtime", component_arch=64)
+        self.component_fixture(32, slug="music")
+        self.component_fixture(32, slug="usr-bin")
         source = self.artifacts / "apps-arm32"
-        broken = next((source / "update/damaged").glob("?" * 64 + ".ctw"))
+        broken = next((source / "update/music").glob("?" * 64 + ".ctw"))
         broken.write_bytes(broken.read_bytes() + b"extra")
-        for slug in ("wrong-version", "wrong-arch", "damaged", "../bad"):
+        for slug in ("books", "system-runtime", "music", "usr-bin", "../bad"):
             with self.subTest(slug=slug):
                 dest = self.root / "output.ctwpack"
                 result = subprocess.run([sys.executable, self.common / "update_package.py", "pack", source,

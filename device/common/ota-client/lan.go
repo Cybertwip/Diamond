@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// Local app updates use a separate protocol. Neither the debug shell nor raw
-// image writes are network accessible. Both transports finish in importComponents.
+// Local updates expose only signed CTW staging, never the USB debug commands.
 package main
 
 import (
@@ -27,6 +26,11 @@ import (
 const updatePort = ":47784"
 const updateProtocol = "DIAMOND-OTA/1"
 
+type localInventory struct {
+	*componentInventory
+	Boot uint64 `json:"boot,string"`
+}
+
 func privateRecord(path string, directory bool) bool {
 	st, err := os.Lstat(path)
 	return err == nil && st.Mode().Perm()&0077 == 0 &&
@@ -47,8 +51,15 @@ func (c *client) paired(key string) bool {
 		}
 	case "joinet-j13":
 		if strings.TrimSpace(string(ready)) == "actd" {
-			store = "/mnt/private/.diamond-settings/paired-hosts"
+			temp = "/mnt/private/.diamond-settings/paired-hosts"
 		}
+		if !privateRecord(filepath.Dir(temp), true) || !privateRecord(temp, true) {
+			return false
+		}
+		st, err := os.Lstat(filepath.Join(temp, key))
+		return err == nil && st.Mode().IsRegular() && st.Mode().Perm() == 0600 &&
+			st.Size() > 0 && st.Size() <= 63 && st.Sys().(*syscall.Stat_t).Nlink == 1 &&
+			st.Sys().(*syscall.Stat_t).Uid == uint32(os.Geteuid())
 	case "alcatel-pixi7":
 		if strings.TrimSpace(string(ready)) == "emmc" && privateRecord("/run/diamond-data/system", true) {
 			store = "/run/diamond-data/system/usb-debug/paired-hosts"
@@ -88,7 +99,7 @@ func updateMedia() (*os.File, error) {
 			return media, nil
 		}
 	}
-	return nil, errors.New("insert a writable SD card or USB drive for app staging")
+	return nil, errors.New("insert a writable SD card or USB drive for update staging")
 }
 
 func updateFile(name string, size uint64) bool {
@@ -99,7 +110,7 @@ func updateFile(name string, size uint64) bool {
 	if file == componentIndex {
 		return size <= maxJSON
 	}
-	if len(file) != 68 || !strings.HasSuffix(file, ".ctw") || size > blockSize+24 {
+	if len(file) != 68 || !strings.HasSuffix(file, ".ctw") || size > blockSize+17 {
 		return false
 	}
 	_, err := hex.DecodeString(file[:64])
@@ -112,6 +123,7 @@ type updateLink struct {
 	deadline func(time.Time) error
 	paired   func(string) bool
 	media    func() (*os.File, error)
+	staged   func()
 }
 
 func (l updateLink) command(timeout time.Duration) ([]string, error) {
@@ -150,7 +162,7 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 	if err != nil {
 		return err
 	}
-	if err = json.NewEncoder(l.writer).Encode(inventory); err != nil {
+	if err = json.NewEncoder(l.writer).Encode(localInventory{inventory, current.boot}); err != nil {
 		return err
 	}
 	fields, err = l.command(2 * time.Minute)
@@ -160,7 +172,8 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 	if slices.Equal(fields, []string{"QUIT"}) {
 		return nil
 	}
-	if !slices.Equal(fields, []string{"BEGIN"}) {
+	dashboard := slices.Equal(fields, []string{"BEGIN", "DASHBOARD"})
+	if !dashboard && !slices.Equal(fields, []string{"BEGIN"}) {
 		return errors.New("expected BEGIN")
 	}
 	media, err := l.media()
@@ -172,12 +185,16 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(source)
 	dir, err := openDir(source)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
+	defer func() {
+		if sameDir(dir) {
+			_ = os.RemoveAll(source)
+		}
+	}()
 	// The second proof binds approval to exactly the signed indexes sent
 	// over this connection. Those indexes in turn authenticate all blocks.
 	indexes := sha256.New()
@@ -198,13 +215,39 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 			if n == 0 || !updateProof(public, fields[1], message) || !l.paired(key) || !sameDir(dir) {
 				return errors.New("update authorization failed or expired")
 			}
-			return c.importComponents(ctx, media, source, current)
+			if dashboard {
+				err = c.importBoot(ctx, media, source, current)
+			} else {
+				err = c.importComponents(ctx, media, source, current)
+			}
+			if err == nil {
+				l.staged()
+			}
+			return err
 		}
 		if len(fields) != 3 || fields[0] != "FILE" || n >= 1024 {
 			return errors.New("invalid app transfer")
 		}
 		name := fields[1]
 		size, err := decimal(fields[2])
+		if dashboard {
+			// Authorize a boot transfer independently of app updates. Only
+			// the exact board file and J13 fallback can reach the importer.
+			if err != nil || !(n == 0 && name == "update.ctw" && size > 0 && size <= (30<<20)+384 ||
+				n == 1 && c.id == 3 && name == "stock-boot.img" && size == stockSize) {
+				return errors.New("invalid dashboard update file")
+			}
+			if err = l.deadline(time.Now().Add(2 * time.Minute)); err != nil {
+				return err
+			}
+			if err = save(filepath.Join(anchor(dir), name), func(out *os.File) error {
+				_, err := io.CopyN(io.MultiWriter(out, indexes), l.reader, int64(size))
+				return err
+			}); err != nil {
+				return err
+			}
+			continue
+		}
 		if err != nil || !updateFile(name, size) || total+size > 3<<30 {
 			return errors.New("invalid app file or length")
 		}
@@ -236,7 +279,13 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 }
 
 func (c client) updateSession(ctx context.Context, current installed, in io.Reader, out io.Writer, deadline func(time.Time) error) {
-	l := updateLink{bufio.NewReaderSize(in, 4096), out, deadline, c.paired, updateMedia}
+	l := updateLink{
+		reader: bufio.NewReaderSize(in, 4096), writer: out, deadline: deadline,
+		paired: c.paired, media: updateMedia,
+		// A one-shot notification for the dashboard, independent of
+		// Internet reachability. Only the boot verifier installs updates.
+		staged: func() { _ = os.Mkdir("/run/diamond-local-update-ready", 0700) },
+	}
 	if err := c.receiveUpdate(ctx, current, l); err != nil {
 		fmt.Fprintf(out, "ERR %s\n", strings.Join(strings.Fields(err.Error()), " "))
 		return
@@ -265,7 +314,7 @@ func localPeer(ip net.IP) bool {
 	return false
 }
 
-func (c client) discovery(conn net.PacketConn) {
+func (c client) discovery(conn net.PacketConn, allowed func(net.IP) bool) {
 	var buf [128]byte
 	for {
 		n, src, err := conn.ReadFrom(buf[:])
@@ -277,7 +326,7 @@ func (c client) discovery(conn net.PacketConn) {
 		if !ok || len(nonce) != 32 {
 			continue
 		}
-		if _, err = hex.DecodeString(nonce); err != nil || !localPeer(src.(*net.UDPAddr).IP) {
+		if _, err = hex.DecodeString(nonce); err != nil || !allowed(src.(*net.UDPAddr).IP) {
 			continue
 		}
 		conn.WriteTo([]byte(strings.Replace(query, " FIND ", " HERE ", 1)), src)
@@ -289,6 +338,9 @@ func localUpdate(ctx context.Context, mode string, c *client, current installed)
 		return errors.New("this installation lacks component update support")
 	}
 	if mode == "receive" {
+		if err := os.Stdout.SetWriteDeadline(time.Now().Add(30 * time.Minute)); err != nil {
+			return err
+		}
 		c.updateSession(ctx, current, os.Stdin, os.Stdout, os.Stdin.SetReadDeadline)
 		return nil
 	}
@@ -302,7 +354,7 @@ func localUpdate(ctx context.Context, mode string, c *client, current installed)
 		return err
 	}
 	defer udp.Close()
-	go c.discovery(udp)
+	go c.discovery(udp, localPeer)
 	stop := context.AfterFunc(ctx, func() { tcp.Close() })
 	defer stop()
 	slots := make(chan struct{}, 3)
