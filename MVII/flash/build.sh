@@ -34,6 +34,8 @@ flags=(
     --target=armv7a-none-eabi
     -mcpu=cortex-a7
     -marm
+    # With the MMU off, odd halfword stores in packed USB descriptors fault.
+    -mno-unaligned-access
     -mfloat-abi=soft
     -ffreestanding
     -fno-builtin

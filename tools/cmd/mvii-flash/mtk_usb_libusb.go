@@ -64,15 +64,16 @@ func libusbErrName(rc C.int) string {
 }
 
 type mtkUSBPort struct {
-	link   j36USBLink
-	ctx    context.Context // Optional board-operation cancellation; set before use.
-	handle *C.libusb_device_handle
-	iface  C.int
-	epIn   C.uchar
-	epOut  C.uchar
-	mu     sync.Mutex
-	closed bool
-	rbuf   []byte // bytes already pulled from the device but not yet consumed
+	link    j36USBLink
+	ctx     context.Context // Optional board-operation cancellation; set before use.
+	handle  *C.libusb_device_handle
+	iface   C.int
+	epIn    C.uchar
+	epOut   C.uchar
+	mu      sync.Mutex
+	closed  bool
+	scratch []byte // owned under mu, reused only after rbuf has drained
+	rbuf    []byte // bytes already pulled from the device but not yet consumed
 }
 
 func (p *mtkUSBPort) j36Link() j36USBLink { return p.link }
@@ -435,7 +436,6 @@ func (p *mtkUSBPort) ReadExact(n int, timeout time.Duration) ([]byte, error) {
 		return nil, errMTKUSBClosed
 	}
 	out := make([]byte, 0, n)
-	scratch := make([]byte, usbReadChunk)
 	deadline := time.Now().Add(timeout)
 	for len(out) < n {
 		// Serve from the leftover buffer first.
@@ -462,9 +462,18 @@ func (p *mtkUSBPort) ReadExact(n int, timeout time.Duration) ([]byte, error) {
 		if ms > 200 {
 			ms = 200 // cap per-call so the deadline is re-checked promptly
 		}
-		got, err := p.bulk(p.epIn, scratch, C.uint(ms))
+		if p.scratch == nil {
+			size := usbReadChunk
+			if p.link.loader {
+				// A single IN request fits an entire READ_DATA frame, including
+				// metadata, rounded up to a 512-byte packet boundary.
+				size = mtkFeedDefaultChunkSize + 512
+			}
+			p.scratch = make([]byte, size)
+		}
+		got, err := p.bulk(p.epIn, p.scratch, C.uint(ms))
 		if got > 0 {
-			p.rbuf = append(p.rbuf, scratch[:got]...)
+			p.rbuf = p.scratch[:got]
 		}
 		if err != nil {
 			if errors.Is(err, errMTKUSBTimeout) {

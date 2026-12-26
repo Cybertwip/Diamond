@@ -2626,6 +2626,12 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 		if err := ensureSession(); err != nil {
 			return err
 		}
+		// The ROM VCOM needs short transactions. Our own USB controller
+		// can keep the same 64 KiB buffer and ACKs across a much longer run.
+		if client.feedPayloadHello.Flags&mtkFeedUSBActive != 0 && sessionLimit == mtkFeedFeedSessionSize &&
+			strings.TrimSpace(os.Getenv("MVII_MTK_FEED_SESSION_BYTES")) == "" {
+			sessionLimit = 16 << 20
+		}
 		update, err := p.planUpdate(os.Stdout, func(slot boardHashSlot) ([]byte, error) {
 			if slot.length > mtkFeedDefaultChunkSize {
 				return nil, errors.New("hash list exceeds one MVIIFlash READ")
@@ -4233,54 +4239,55 @@ func (c *mtkSerialClient) streamMTKFeedImageRange(image string, imageSize, targe
 
 func (c *mtkSerialClient) streamMTKFeedFileRange(file io.ReaderAt, imageSize, targetOffset, fileOffset, transferLength uint64, chunkSize int, seq uint32) (uint32, error) {
 	src := io.NewSectionReader(file, int64(fileOffset), int64(transferLength))
-	buf := make([]byte, chunkSize)
+	// Read and compress straight into the wire buffers. Each buffer can be
+	// reused after WriteAll returns, including on the last partial block.
+	const prefix = mtkFeedHeaderSize + 16
+	raw := make([]byte, prefix+chunkSize)
 	var packed []byte
 	var encoder lz4.Compressor
 	if c.feedPayloadHello.Flags&mtkFeedCapLZ4 != 0 {
-		packed = make([]byte, lz4.CompressBlockBound(chunkSize))
+		packed = make([]byte, prefix+8+lz4.CompressBlockBound(chunkSize))
 	}
 	sent := uint64(0)
+	started := time.Now()
 	lastProgress := time.Time{}
 	for sent < transferLength {
-		count := uint64(chunkSize)
-		if remaining := transferLength - sent; remaining < count {
-			count = remaining
-		}
-		chunk := buf[:int(count)]
-		clear(chunk)
+		count := min(uint64(chunkSize), transferLength-sent)
+		frame := raw[:prefix+int(count)]
+		chunk := frame[prefix:]
 		absolute := fileOffset + sent
+		var toRead uint64
 		if absolute < imageSize {
-			toRead := count
-			if remainingImage := imageSize - absolute; remainingImage < toRead {
-				toRead = remainingImage
-			}
+			toRead = min(count, imageSize-absolute)
 			if _, err := io.ReadFull(src, chunk[:int(toRead)]); err != nil {
 				return seq, fmt.Errorf("read image chunk at 0x%x: %w", absolute, err)
 			}
 		}
+		clear(chunk[toRead:])
 		kind := uint16(mtkFeedFrameData)
-		body := chunk
 		if packed != nil {
-			n, err := encoder.CompressBlock(chunk, packed)
+			n, err := encoder.CompressBlock(chunk, packed[prefix+8:])
 			if err != nil {
 				return seq, err
 			}
 			if n > 0 && n+8 < len(chunk) {
 				kind = mtkFeedFrameDataLZ4
-				body = binary.LittleEndian.AppendUint32(nil, uint32(len(chunk)))
-				body = binary.LittleEndian.AppendUint32(body, crc32.ChecksumIEEE(chunk))
-				body = append(body, packed[:n]...)
+				frame = packed[:prefix+8+n]
+				binary.LittleEndian.PutUint32(frame[prefix:], uint32(len(chunk)))
+				binary.LittleEndian.PutUint32(frame[prefix+4:], crc32.ChecksumIEEE(chunk))
 			}
 		}
-		payload := buildMTKFeedDataPayload(targetOffset+sent, sent, body)
-		if err := c.writeMTKFeedFrame(kind, seq, payload); err != nil {
+		binary.LittleEndian.PutUint64(frame[mtkFeedHeaderSize:], targetOffset+sent)
+		binary.LittleEndian.PutUint64(frame[mtkFeedHeaderSize+8:], sent)
+		putMTKFeedHeader(frame, kind, seq)
+		if err := c.writeRaw(frame); err != nil {
 			return seq, fmt.Errorf("send feed DATA seq %d at 0x%x: %w", seq, sent, err)
 		}
 		if err := c.waitMTKFeedAck(seq, fmt.Sprintf("DATA seq %d at 0x%x", seq, sent), false); err != nil {
 			return seq, err
 		}
 		sent += count
-		printMTKFeedProgress(sent, transferLength, &lastProgress)
+		printMTKFeedRate("sent", sent, transferLength, started, &lastProgress)
 		seq++
 	}
 	return seq, nil
@@ -4733,14 +4740,19 @@ func (c *mtkSerialClient) checkMTKFeedResetPolicy(frameType uint16, payload []by
 
 func encodeMTKFeedFrame(frameType uint16, seq uint32, payload []byte) []byte {
 	out := make([]byte, mtkFeedHeaderSize+len(payload))
+	copy(out[mtkFeedHeaderSize:], payload)
+	putMTKFeedHeader(out, frameType, seq)
+	return out
+}
+
+func putMTKFeedHeader(out []byte, frameType uint16, seq uint32) {
+	payload := out[mtkFeedHeaderSize:]
 	copy(out[0:4], mtkFeedMagic)
 	binary.LittleEndian.PutUint16(out[4:6], mtkFeedVersion)
 	binary.LittleEndian.PutUint16(out[6:8], frameType)
 	binary.LittleEndian.PutUint32(out[8:12], seq)
 	binary.LittleEndian.PutUint32(out[12:16], uint32(len(payload)))
 	binary.LittleEndian.PutUint32(out[16:20], crc32.ChecksumIEEE(payload))
-	copy(out[20:], payload)
-	return out
 }
 
 func (c *mtkSerialClient) readMTKFeedFrame(timeout time.Duration) (mtkFeedFrame, error) {
@@ -5914,6 +5926,10 @@ func printMTKFeedPayloadProgress(payload []byte) {
 }
 
 func printMTKFeedProgress(done, total uint64, last *time.Time) {
+	printMTKFeedRate("sent", done, total, time.Time{}, last)
+}
+
+func printMTKFeedRate(action string, done, total uint64, start time.Time, last *time.Time) {
 	if total == 0 {
 		return
 	}
@@ -5925,7 +5941,11 @@ func printMTKFeedProgress(done, total uint64, last *time.Time) {
 	if percent > 100 {
 		percent = 100
 	}
-	fmt.Printf("  sent %s / %s (%.1f%%)\n", formatBytes(done), formatBytes(total), percent)
+	rate := ""
+	if !start.IsZero() && now.After(start) && done >= 64<<10 {
+		rate = fmt.Sprintf("  %.2f MiB/s", float64(done)/(1<<20)/now.Sub(start).Seconds())
+	}
+	fmt.Printf("  %s %s / %s (%.1f%%)%s\n", action, formatBytes(done), formatBytes(total), percent, rate)
 	*last = now
 }
 
