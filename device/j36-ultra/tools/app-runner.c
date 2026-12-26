@@ -1610,7 +1610,28 @@ int main(int argc,char **argv) {
                 (*executable && setenv("LD_LIBRARY_PATH","$ORIGIN:$ORIGIN/lib:./lib:/lib/arm-linux-gnueabihf",1))) {
                 perror("Debug application environment"); _exit(126);
             }
-            (void)configure_app_gl();
+            // GLES2 exports open the Lima render node themselves. Xvfb still
+            // handles input and presentation, with no VirtualGL interposer.
+            int marker = !library_game && *executable
+                ? package_file(package,"axslc/diamond-gles2") : -1;
+            char version[3];
+            struct stat marker_info;
+            bool native_gles = marker >= 0 && !fstat(marker,&marker_info) &&
+                S_ISREG(marker_info.st_mode) && read(marker,version,sizeof version)==2 &&
+                !memcmp(version,"1\n",2);
+            if (marker>=0) close(marker);
+            if (native_gles) {
+                if (!*render_node) {
+                    fprintf(stderr,"Native GLES2 requires the Mali render node.\n");
+                    _exit(1);
+                }
+                unsetenv("LIBGL_ALWAYS_SOFTWARE");
+                if (setenv("DIAMOND_RENDER_NODE",render_node,1)) {
+                    perror("GLES2 render node"); _exit(126);
+                }
+            } else {
+                (void)configure_app_gl();
+            }
             if (library_game) {
                 char *leaf=strrchr(executable,'/');
                 if (leaf) {

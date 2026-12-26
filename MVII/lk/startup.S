@@ -26,6 +26,18 @@ _start:
     isb
 #else
     cps #0x13
+    /* A Cortex-A7 in AMP mode does not allocate data in L1, even with
+     * SCTLR.C set. Join coherency before the first cache maintenance and
+     * keep it through zImage. Linux normally sets ACTLR.SMP only *after*
+     * decompression. This does not release or power any secondary CPU. */
+    mrc p15, 0, r0, c1, c0, 1
+    tst r0, #(1 << 6)
+    bne 7f
+    dsb sy
+    orr r0, r0, #(1 << 6)
+    mcr p15, 0, r0, c1, c0, 1
+    isb
+7:
     /* Also accept an inherited identity mapping of the transition code.
      * The original LK entry disables the MMU before using physical DRAM. */
     mrc p15, 0, r0, c1, c0, 0
@@ -59,8 +71,7 @@ _start:
     mcr p15, 0, r0, c8, c7, 0
     dsb
     isb
-    /* Use instruction cache for SHA-1, splash rendering and eMMC polling.
-     * Data and DMA stay uncached with the MMU off. */
+    /* Storage transfers always run with just the instruction cache on. */
     mrc p15, 0, r0, c1, c0, 0
     orr r0, r0, #0x1000
     mcr p15, 0, r0, c1, c0, 0
@@ -92,7 +103,7 @@ fatal:
 
 /* ARMv7 CLIDR/CCSIDR set-way clean and invalidate. */
 clean_caches:
-    /* Startup-only routine: no stack access until physical mapping is active. */
+    /* No stack access here. Preserve r6 and r12 across set/way maintenance. */
     mrc p15, 1, r0, c0, c0, 1
     mov r10, #0
 2:  add r2, r10, r10, lsr #1
@@ -124,6 +135,107 @@ clean_caches:
     dsb
     isb
     bx lr
+
+/* Short-descriptor identity map used only between a completed MSDC read
+ * and the next transfer. Keep the active IRQ stack and LK code in the same
+ * section. Never cache the display controller's live scanout or MMIO. */
+.pushsection .bss.verify_table,"aw",%nobits
+.balign 16384
+verify_table:
+    .space 16384
+.popsection
+
+.pushsection .text.verify_cache,"ax",%progbits
+.macro map_sections first, count, attributes
+    ldr r1, =verify_table + (\first * 4)
+    ldr r2, =(\first << 20) | \attributes
+    mov r3, #\count
+1:  str r2, [r1], #4
+    add r2, r2, #0x100000
+    subs r3, r3, #1
+    bne 1b
+.endm
+
+.global lk_verify_cache_enter
+.type lk_verify_cache_enter,%function
+lk_verify_cache_enter:
+    push {r4, lr}
+    mrs r12, cpsr
+    cpsid i
+    mrc p15, 0, r1, c1, c0, 0   /* SCTLR */
+    mrc p15, 0, r2, c2, c0, 2   /* TTBCR */
+    /* Leave unexpected translation regimes alone. */
+    tst r1, #5
+    bne .Luncached
+    tst r1, #(1 << 19)          /* WXN would prevent LK from executing */
+    bne .Luncached
+    tst r2, #0x80000000
+    bne .Luncached
+    mrc p15, 0, r3, c2, c0, 0   /* TTBR0 */
+    mrc p15, 0, r4, c3, c0, 0   /* DACR */
+    stmia r0, {r1-r4}
+    mov r4, r1
+
+    /* Privileged only, domain 0. Unused entries stay faulting in BSS. */
+    map_sections 0x100, 0x50, 0x0412  /* peripherals, strongly ordered, XN */
+    map_sections 0x800, 10,   0x141e  /* kernel at 0x80008000, WBWA, XN */
+    map_sections 0x81e, 1,    0x140e  /* LK, vectors, stacks and state, WBWA */
+    map_sections 0x827, 2,    0x1412  /* panel, normal non-cacheable, XN */
+    map_sections 0x840, 9,    0x141e  /* ramdisk at 0x84000000, WBWA, XN */
+    dsb sy
+    mov r0, #0
+    mcr p15, 0, r0, c2, c0, 2
+    isb
+    ldr r1, =verify_table
+    mcr p15, 0, r1, c2, c0, 0
+    mov r1, #1
+    mcr p15, 0, r1, c3, c0, 0
+    mcr p15, 0, r0, c8, c7, 0
+    dsb sy
+    isb
+    bic r4, r4, #(3 << 28)      /* standard TEX and AP interpretation */
+    orr r4, r4, #5              /* M | C */
+    mcr p15, 0, r4, c1, c0, 0
+    isb
+    mov r0, #1
+    b .Lentered
+.Luncached:
+    mov r0, #0
+.Lentered:
+    tst r12, #0x80
+    bne 1f
+    cpsie i
+1:  pop {r4, pc}
+
+.global lk_verify_cache_leave
+.type lk_verify_cache_leave,%function
+lk_verify_cache_leave:
+    mrs r12, cpsr
+    cpsid i
+    push {r4-r12, lr}
+    mov r6, r0
+    ldr r12, [r6]
+    dsb sy
+    bl clean_caches
+    /* No data accesses between the final clean and disabling translation. */
+    mcr p15, 0, r12, c1, c0, 0
+    isb
+    ldmia r6, {r0-r3}
+    mcr p15, 0, r1, c2, c0, 2
+    isb
+    mcr p15, 0, r2, c2, c0, 0
+    mcr p15, 0, r3, c3, c0, 0
+    mov r0, #0
+    mcr p15, 0, r0, c8, c7, 0
+    dsb sy
+    isb
+    pop {r4-r12, lr}
+    tst r12, #0x80
+    bne 1f
+    cpsie i
+1:  bx lr
+.ltorg
+.popsection
 
 .align 5
 vectors:

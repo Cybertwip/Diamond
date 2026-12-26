@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Keep the loader's panel IRQ and controls active while gzip owns the CPU.
- * The direct-output inflater retains its full DEFLATE history. */
+/* Keep the loader's panel IRQ and controls active during decompression. */
 #include <linux/libfdt_env.h>
 #include <libfdt.h>
 #include "misc.h"
 
 struct {
 	unsigned int *pixels;
-	unsigned int start_tick, last_tick, phase, tint, hold_ms;
+	unsigned long long start_tick;
+	unsigned int last_tick, phase, tint, hold_ms;
 	int zoom;
-	char *phase_arg, *zoom_arg, *face_arg;
+	char *phase_arg, *zoom_arg, *face_arg, *unpack_arg;
 	int irq_active;
 } j36_boot_frame;
 
@@ -21,13 +21,13 @@ static void splash_fill(unsigned int *dst, unsigned int color, int words)
 #include "j36_splash_diamond.h"
 struct diamond_history j36_boot_history;
 
-static unsigned int ticks(void)
+static unsigned long long ticks(void)
 {
 	/* CNT(P)CT is accessible with or without the zImage identity map. */
 	unsigned int low, high;
 
 	asm volatile("mrrc p15, 0, %0, %1, c14" : "=r"(low), "=r"(high));
-	return low;
+	return ((unsigned long long)high << 32) | low;
 }
 
 static char *argument(char *args, const char *name)
@@ -80,7 +80,9 @@ void j36_decompress_splash_setup(void *fdt, unsigned long heap_end)
 	j36_boot_frame.zoom = (zoom >= 45 && zoom <= 100 ? zoom : 85) * 100;
 	face = number(argument(args, "diamond.splash="));
 	j36_boot_frame.tint = colors[face < 5 ? face : 0];
-	j36_boot_frame.start_tick = j36_boot_frame.last_tick = ticks();
+	j36_boot_frame.unpack_arg = argument(args, "diamond.unpack_ms=");
+	j36_boot_frame.start_tick = ticks();
+	j36_boot_frame.last_tick = j36_boot_frame.start_tick;
 	j36_boot_frame.pixels = (unsigned int *)0x82700000;
     {
         char *field = argument(args, "diamond.lk_ms=");
@@ -94,9 +96,13 @@ void j36_decompress_splash_setup(void *fdt, unsigned long heap_end)
     j36_boot_frame.face_arg = argument(args,"diamond.splash=");
     /* The relocated zImage, its output, stack and heap must all fit below LK.
      * The loader's IRQ stack and vectors survive the ARM boot ABI handoff. */
-    unsigned long vbar, control;
+    unsigned long vbar, control, aux;
     asm volatile("mrc p15,0,%0,c12,c0,0" : "=r"(vbar));
     asm volatile("mrc p15,0,%0,c1,c0,0" : "=r"(control));
+    asm volatile("mrc p15,0,%0,c1,c0,1" : "=r"(aux));
+    char *cache = argument(args,"diamond.unpack_cache=");
+    if (cache && cache[0]=='0' && (!cache[1] || cache[1]==' ') &&
+        (control & 5)==5 && (aux & (1<<6))) cache[0]='1';
     if (number(argument(args,"diamond.frameirq="))==1 && !(control & (1<<13)) &&
         vbar>=0x81e00000 && vbar<LK_SPLASH && heap_end>0x80008000 && heap_end<=0x81e00000 &&
         *(volatile unsigned int *)LK_SPLASH==0x4a365301 &&
@@ -148,6 +154,12 @@ static void set_digits(char *field, int width, unsigned int value)
 void j36_decompress_splash_finish(void)
 {
     unsigned int style[3];
+    if (j36_boot_frame.unpack_arg) {
+        /* 26 MHz physical counter. Shift before dividing to cover several
+         * minutes without requiring a 64-bit division helper in zImage. */
+        unsigned int elapsed = (ticks() - j36_boot_frame.start_tick) >> 3;
+        set_digits(j36_boot_frame.unpack_arg, 6, elapsed / 3250);
+    }
     if (!j36_boot_frame.irq_active) return;
     LK_STOP(style);
     j36_boot_frame.irq_active=0;

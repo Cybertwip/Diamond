@@ -323,6 +323,9 @@ for symbol in KERNEL_GZIP KERNEL_BZIP2 KERNEL_LZMA KERNEL_LZO KERNEL_LZ4 \
     config_n "$symbol"
 done
 config_y KERNEL_XZ
+# Btrfs pulls in RAID6 even on a single eMMC. Use the kernel's default
+# implementation instead of timing every candidate on every cold boot.
+config_n RAID6_PQ_BENCHMARK
 # Dashboard archive extraction runs 7-Zip in private mount/network namespaces.
 config_y NAMESPACES
 config_y NET_NS
@@ -1168,6 +1171,9 @@ config_n CFG80211_WEXT
 config_n CFG80211_DEBUGFS
 
 kernel_make olddefconfig
+if grep -qxF 'CONFIG_RAID6_PQ_BENCHMARK=y' "$CONFIG"; then
+    die "J36 must not benchmark RAID6 during startup"
+fi
 # Normal staged startup must be able to online both four-core clusters.
 for required in CONFIG_SMP=y CONFIG_HOTPLUG_CPU=y CONFIG_NR_CPUS=8; do
     grep -qxF "$required" "$CONFIG" || die "MT6592 full-core configuration missing: $required"

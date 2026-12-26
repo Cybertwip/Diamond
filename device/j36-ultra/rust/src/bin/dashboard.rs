@@ -3167,6 +3167,9 @@ fn main() -> io::Result<()> {
     let mut waiting_pair: Option<PairPrompt> = None;
     let mut waiting_power_menu = false;
     let mut debug_logs = debug_bridge::Launches::default();
+    // USB launches reserve a token before the renderer releases the display.
+    // Menu launches allocate their own output only when a new child is needed.
+    let mut pending_output: Option<debug_bridge::Output> = None;
     let mut launch_pending: Option<(PathBuf, Vec<PathBuf>)> = None;
     let mut browsing: Option<FileBrowser> = None;
     let mut paused: Option<AppPreview> = None;
@@ -3590,7 +3593,7 @@ fn main() -> io::Result<()> {
                             } else if let Some(pos)=parked { background.remove(pos); }
                             else if pending {
                                 launch_pending=None;
-                                if let Some(log)=debug_logs.latest(id) { log.failed(&io::Error::new(io::ErrorKind::Interrupted,"Launch cancelled")); }
+                                if let Some(log)=pending_output.take() { log.failed(&io::Error::new(io::ErrorKind::Interrupted,"Launch cancelled")); }
                             }
                             Some(b"OK ".to_vec())
                         } else {
@@ -3627,7 +3630,6 @@ fn main() -> io::Result<()> {
                         else if !installed.is_file() && !installed.is_dir() { Some(b"App is not installed".to_vec()) }
                         else {
                             let restarting = active_identity.as_ref().and_then(debug_app_id) == Some(id);
-                            let previous_log = launch_pending.as_ref().and_then(debug_app_id).and_then(|app| debug_logs.latest(app));
                             if child.is_some() && !restarting && app_exiting.is_none() {
                                 if browser_keyboard.take().is_some() {
                                     if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); }
@@ -3643,8 +3645,8 @@ fn main() -> io::Result<()> {
                                 }
                             }
                             match debug_logs.begin(id) {
-                                Ok(token) => {
-                                    if let Some(log) = previous_log { log.failed(&io::Error::new(io::ErrorKind::Interrupted,"Launch superseded")); }
+                                Ok((token, output)) => {
+                                    if let Some(log) = pending_output.replace(output) { log.failed(&io::Error::new(io::ErrorKind::Interrupted,"Launch superseded")); }
                                     if restarting && app_exiting.is_none() {
                                         app_exiting = child.as_ref().map(|c| request_foreground_exit(c,&mut app_control));
                                     }
@@ -3729,7 +3731,12 @@ fn main() -> io::Result<()> {
                     .is_some_and(|available| available < 96*1024) {
                     background.remove(0);
                 }
-                let debug_output = if launches_debug { args.get(1).and_then(|id| id.to_str()).and_then(|id| debug_logs.latest(id)) } else { None };
+                let debug_output = if launches_debug {
+                    pending_output.take().or_else(|| {
+                        let id = args.get(1)?.to_str()?;
+                        debug_logs.begin(id).ok().map(|(_, output)| output)
+                    })
+                } else { None };
                 let mut command = if (managed && args.first().is_some_and(|a| a==Path::new("library-game"))) ||
                     (!managed && library::accepts(&game,Path::new(library::GAMES))) {
                     let mut cmd=Command::new(layout::dashboard());
@@ -4302,6 +4309,7 @@ fn main() -> io::Result<()> {
                         0x13c|88|1|0x131|0x133 => {
                             if child.is_none() {
                                 launch_pending=None;
+                                if let Some(log)=pending_output.take() { log.failed(&io::Error::new(io::ErrorKind::Interrupted,"Launch cancelled")); }
                                 active_identity=None;
                                 paused=None;
                             } else if key!=0x133 && !active_identity.as_ref().is_some_and(camera_identity) {
@@ -4684,6 +4692,7 @@ fn main() -> io::Result<()> {
         if child.is_none()&&launch_pending.is_some()&&paused.is_none()&&
             launch_splash.as_ref().is_some_and(|(_,start,_)|start.elapsed()>=Duration::from_secs(90)) {
             launch_pending=None;launch_splash=None;active_identity=None;
+            if let Some(log)=pending_output.take() { log.failed(&io::Error::new(io::ErrorKind::TimedOut,"Launch timed out")); }
             notice="APPLICATION STARTUP TIMED OUT".into();home=true;
         }
         // All dashboard-owned surfaces finish in the same order, including

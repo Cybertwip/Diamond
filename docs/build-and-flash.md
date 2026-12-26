@@ -122,6 +122,36 @@ dashboard starts before installing apps.
 For a dashboard-only test on stock firmware, you can keep the stock LK.
 Run only the `diamond` commands and add `--reboot` to the verified write.
 
+For the faster startup on an existing Diamond installation, use the verified
+`diamond` and `lk` commands above. Leave apps in place. A signed boot update
+alone leaves the existing loader and its image verification speed unchanged.
+
+In PC Mode with USB Debug enabled, run `./build/package/tools/diamond-debug status`
+after a cold boot. **LK loading and verification** already includes **LK eMMC
+reads** and **LK SHA-1**. Kernel decompression follows LK. **First dashboard
+frame** measures Linux uptime from its own clock, which starts after
+decompression. The decompressor also reports whether the MMU, data cache
+and Cortex-A7 SMP mode were all enabled during unpacking. Older firmware
+may omit some of these measurements.
+
+#### J36 games using native GLES2
+
+The Linux ARMv7 PowerGame export includes GLES2 shaders and a version marker
+at `axslc/diamond-gles2` containing `1` followed by a newline. The J36
+launcher passes the Lima render node in `DIAMOND_RENDER_NODE` and leaves
+presentation to the game. A desktop OpenGL 3.3 export needs to be rebuilt
+and redeployed with its matching shaders. Flashing Diamond alone leaves
+the installed game's renderer unchanged.
+
+After starting an installed game from Games, connect in PC Mode with
+USB Debug enabled. On a paired computer, use the installed package ID
+to inspect the latest run, including its renderer and any exit status.
+
+```sh
+./build/package/tools/diamond-debug logs APP_ID
+./build/package/tools/diamond-debug app-status APP_ID --json
+```
+
 Both the embedded dashboard and the internal apps runtime detect microSD
 insertion and removal. Diamond uses an existing ext4 volume when available.
 For a writable card without ext4, press **B** to leave the card untouched or

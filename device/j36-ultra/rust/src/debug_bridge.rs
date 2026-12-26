@@ -89,7 +89,7 @@ pub struct Launches {
     runs: VecDeque<(String, String, Output)>,
 }
 impl Launches {
-    pub fn begin(&mut self, app: &str) -> io::Result<String> {
+    pub fn begin(&mut self, app: &str) -> io::Result<(String, Output)> {
         if self.runs.len() == 8 {
             let index = self
                 .runs
@@ -101,9 +101,9 @@ impl Launches {
         let mut nonce = [0; 8];
         File::open("/dev/urandom")?.read_exact(&mut nonce)?;
         let token = format!("{:016x}", u64::from_le_bytes(nonce));
-        self.runs
-            .push_back((app.to_owned(), token.clone(), Output::default()));
-        Ok(token)
+        let output = Output::default();
+        self.runs.push_back((app.to_owned(), token.clone(), output.clone()));
+        Ok((token, output))
     }
     pub fn latest(&self, id: &str) -> Option<Output> {
         self.runs
@@ -168,13 +168,28 @@ mod tests {
     use super::*;
     use std::process::{Command, Stdio};
     #[test]
+    fn local_run_gets_its_own_status_and_streams_after_usb_run() {
+        let mut runs = Launches::default();
+        let (token, usb) = runs.begin("game").unwrap();
+        usb.streams[1].lock().unwrap().append(b"USB");
+        usb.exited(0);
+        let (local, menu) = runs.begin("game").unwrap();
+        assert_eq!(runs.latest("game").unwrap().exit_code(), None);
+        menu.streams[1].lock().unwrap().append(b"renderer");
+        menu.exited(1);
+        assert_eq!(runs.status("game", &token), br#"OK {"exit_code":0}"#);
+        assert_eq!(runs.status("game", &local), br#"OK {"exit_code":1}"#);
+        assert_eq!(runs.reply("game latest stderr 0"), format!("OK {local} 0 open\nrenderer").as_bytes());
+        assert_eq!(runs.reply(&format!("game {token} stderr 0")), format!("OK {token} 0 open\nUSB").as_bytes());
+    }
+    #[test]
     fn install_status_identifies_the_exact_superseded_run() {
         let mut runs=Launches::default();
-        let first=runs.begin("apk").unwrap();
+        let (first, _)=runs.begin("apk").unwrap();
         let output=runs.latest("apk").unwrap();
         assert_eq!(runs.status("apk",&first),b"OK {\"exit_code\":null}");
         output.exited(38);
-        let next=runs.begin("apk").unwrap();
+        let (next, _)=runs.begin("apk").unwrap();
         assert_eq!(runs.status("apk",&first),b"OK {\"exit_code\":38}");
         assert_eq!(runs.status("apk",&next),b"OK {\"exit_code\":null}");
         assert_eq!(runs.status("another",&first),b"Launch status expired or unknown");
@@ -183,7 +198,7 @@ mod tests {
     #[test]
     fn capture_separate_streams_and_preserve_generation_cursors() {
         let mut runs = Launches::default();
-        let token = runs.begin("app").unwrap();
+        let (token, _) = runs.begin("app").unwrap();
         let out = runs.latest("app").unwrap();
         let mut proc = Command::new("sh")
             .args(["-c", "printf music; printf video >&2"])
@@ -207,7 +222,7 @@ mod tests {
         assert!(runs
             .reply(&format!("app {token} stderr 0"))
             .ends_with(b"closed\nvideo"));
-        let new = runs.begin("app").unwrap();
+        let (new, _) = runs.begin("app").unwrap();
         assert_ne!(token, new);
         let bytes = vec![b'x'; STREAM_LIMIT + 9];
         runs.latest("app").unwrap().streams[0]

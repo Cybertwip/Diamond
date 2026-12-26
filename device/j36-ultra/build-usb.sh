@@ -187,7 +187,8 @@ cat "$ARTIFACTS/zImage" "$stage/release.dtb" > "$stage/release.zImage"
 # Bring both clusters online as soon as PMIC telemetry permits.
 smp=${J36_APP_SMP:-staged}
 case "$smp" in staged|mp0|apps) ;; *) echo "J36_APP_SMP must be staged, mp0 or apps" >&2; exit 2;; esac
-cmdline="diamond.usb=standard maxcpus=1 diamond.smp=$smp"
+# The ARM decompressor fills this field before Linux starts its uptime clock.
+cmdline="diamond.usb=standard maxcpus=1 diamond.smp=$smp diamond.unpack_ms=000000 diamond.unpack_cache=0"
 if $boot_only; then cmdline+=" diamond.boot_only=1"; fi
 # Use a sortable, numeric UTC build version for support and retain the content
 # signature for warm-boot integrity. Reproducible builds may set SOURCE_DATE_EPOCH.

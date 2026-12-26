@@ -183,8 +183,7 @@ impl DebugUsb {
                 }
             } else if let Some((id,args,legacy))=command_args(message) {
                 if !idle||self.prompt.is_some() {Some(b"Close the current application or system dialog first".to_vec())}
-                else if let Ok(token)=self.logs.begin(id) {
-                    let out=self.logs.latest(id).expect("fresh launch log");
+                else if let Ok((token,out))=self.logs.begin(id) {
                     match super::app_bridge::Session::spawn_debug(id,&args,w,h-APP_TOP as usize,out.clone()) {
                         Ok(session)=>{
                             app.flow=Default::default();

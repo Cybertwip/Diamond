@@ -145,6 +145,8 @@ static int snapshot(const char *command, int app_storage)
             if (sscanf(option,"diamond.lk_ms=%lu",&ms)==1) fprintf(out,"LK loading and verification (ms): %lu\n",ms);
             if (sscanf(option,"diamond.lk_read_ms=%lu",&ms)==1) fprintf(out,"LK eMMC reads (ms): %lu\n",ms);
             if (sscanf(option,"diamond.lk_verify_ms=%lu",&ms)==1) fprintf(out,"LK SHA-1 (ms): %lu\n",ms);
+            if (sscanf(option,"diamond.unpack_ms=%lu",&ms)==1 && ms) fprintf(out,"Kernel decompression (ms): %lu\n",ms);
+            if (sscanf(option,"diamond.unpack_cache=%lu",&ms)==1) fprintf(out,"Decompressor MMU, D-cache and SMP enabled: %s\n",ms ? "yes" : "no");
         }
         if (cmdline) fclose(cmdline);
 #endif

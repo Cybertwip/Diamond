@@ -37,7 +37,7 @@ extern volatile unsigned lk_splash_pio_active;
 #define REG32(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
 #define FRAME_TICKS (13000000u / 60)
 #define TICKS REG32(0x10008048)
-static volatile uint32_t last_frame, last_irq;
+static volatile uint32_t last_frame, last_irq, frame_finished, work_ticks;
 static volatile int running, deferred;
 
 static uint32_t mask_irq(void)
@@ -53,6 +53,17 @@ static void present(uint32_t now)
     last_frame = now;
     deferred = 0;
     lk_splash_frame(now, elapsed);
+    /* The frame IRQ preempts the only CPU loading and unpacking Linux.
+     * Give the loader at least three times each frame's render cost before
+     * painting another one. Cheap frames still run at panel refresh. */
+    uint32_t end = TICKS;
+    frame_finished = end;
+    work_ticks = (end - now) * 3;
+}
+
+static int frame_due(uint32_t now, uint32_t interval)
+{
+    return now - last_frame >= interval && now - frame_finished >= work_ticks;
 }
 
 #if defined(MVII_J36_LK_JD9365) && !MVII_LK_DISPLAY_TEST
@@ -119,7 +130,7 @@ void lk_splash_irq(void)
         if (RDMA(MTK_RDMA_INT_STATUS) & FRAME_END) {
             last_irq = now;
             if (lk_splash_pio_active) deferred = 1;
-            else if (now - last_frame >= FRAME_TICKS / 2) present(now);
+            else if (frame_due(now, FRAME_TICKS / 2)) present(now);
         } else {
             /* Silent or incorrectly routed panel IRQ. Keep the loader live. */
             DIST(0x180 + BANK * 4) = BIT_IN_BANK;
@@ -161,7 +172,8 @@ static void disarm_frame_irq(void) {}
 
 void lk_splash_clock_start(void)
 {
-    last_frame = last_irq = TICKS;
+    last_frame = last_irq = frame_finished = TICKS;
+    work_ticks = 0;
     running = 1;
     arm_frame_irq();
 }
@@ -177,7 +189,7 @@ void lk_splash_clock_stop(void)
  * Normally the storage and SHA paths do no rendering at all. */
 static int fallback_due(uint32_t now)
 {
-    return running && !lk_splash_pio_active && now - last_frame >= FRAME_TICKS &&
+    return running && !lk_splash_pio_active && frame_due(now, FRAME_TICKS) &&
            (deferred || now - last_irq >= 3 * FRAME_TICKS);
 }
 

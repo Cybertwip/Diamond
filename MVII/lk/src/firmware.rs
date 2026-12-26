@@ -26,6 +26,8 @@ extern "C" {
     fn mt6592_backlight_on(percent: u32);
     fn mt6592_pwrap_read(address: u32, value: *mut u32) -> i32;
     fn mt6592_emmc_read_user(offset: u64, data: *mut u8, size: u32) -> i32;
+    fn lk_verify_cache_enter(saved: *mut u32) -> u32;
+    fn lk_verify_cache_leave(saved: *const u32);
     fn mt6592_uart_init();
     fn mt6592_uart_puts(text: *const u8);
     #[cfg(feature = "power-test")]
@@ -345,9 +347,14 @@ fn load(
         unsafe { slice::from_raw_parts_mut(address as *mut u8, align(payload_size, SECTOR)) };
     read(offset + SECTOR, payload, timing)?;
     let start=splash_ticks();
+    // MSDC has stopped. Cache the loaded image and the verifier's working
+    // set only while the CPU owns them. The next read can DMA into the stack.
+    let mut saved = [0u32; 4];
+    let cached = unsafe { lk_verify_cache_enter(saved.as_mut_ptr()) != 0 };
     hash_component_with_progress(hash, header, &payload[..payload_size], || {
         lk_storage_progress();
     });
+    if cached { unsafe { lk_verify_cache_leave(saved.as_ptr()) }; }
     timing.verify=timing.verify.wrapping_add(splash_ticks().wrapping_sub(start));
     Ok(())
 }
