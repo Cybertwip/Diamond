@@ -5,6 +5,17 @@
 #include "ctw-components.h"
 #define DIAMOND_CTW_COMPONENTS 1
 
+static int cmp_priority(const char *slug) {
+    for (int i=0; i<CMP_GROUPS; ++i)
+        if (!strcmp(slug,cmp_groups[i].slug)) return i;
+    return CMP_GROUPS;
+}
+
+static int cmp_order(const void *a, const void *b) {
+    int diff = cmp_priority(a) - cmp_priority(b);
+    return diff ? diff : strcmp(a,b);
+}
+
 /* Enumerate only one level. Reopen "." to avoid sharing the directory offset
  * between the J13 probe, preflight and install passes. */
 static int cmp_folders(int media, char (*names)[64]) {
@@ -19,16 +30,18 @@ static int cmp_folders(int media, char (*names)[64]) {
         if (!e) { if (errno) count = -1; break; }
         if (!cmp_slug(e->d_name)) continue;
         int sub = openat(media,e->d_name,CMP_DIR);
-        if (sub < 0) continue;
         struct stat st;
-        int found = !fstatat(sub,"component.ctw",&st,AT_SYMLINK_NOFOLLOW);
-        close(sub);
-        if (!found) continue;
-        if (!S_ISREG(st.st_mode) || count >= CMP_MAX) { count = -1; break; }
+        int found = sub >= 0 && !fstatat(sub,"component.ctw",&st,AT_SYMLINK_NOFOLLOW);
+        if (sub >= 0) close(sub);
+        /* A truncated runtime folder must fail verification before any
+         * dependent application can be installed. */
+        if (!found && cmp_priority(e->d_name) == CMP_GROUPS) continue;
+        if ((found && !S_ISREG(st.st_mode)) || count >= CMP_MAX) { count = -1; break; }
         if (!names) { count = 1; break; }
         strcpy(names[count++],e->d_name);
     }
     closedir(d);
+    if (names && count > 1) qsort(names,count,sizeof names[0],cmp_order);
     return count;
 }
 
@@ -129,9 +142,9 @@ static int ctw_component_slot(int media, int fd, const char *device, unsigned ar
         if (i == count) return -2;
         if (i) {
             char first[64];
-            memcpy(first,names[0],sizeof first);
-            memcpy(names[0],names[i],sizeof first);
-            memcpy(names[i],first,sizeof first);
+            memcpy(first,names[i],sizeof first);
+            memmove(names+1,names,i*sizeof first);
+            memcpy(names[0],first,sizeof first);
         }
     }
     struct cmp_stream s = {.buf = malloc(CTW3_BLOCK)};
@@ -148,6 +161,7 @@ static int ctw_component_slot(int media, int fd, const char *device, unsigned ar
         fprintf(stderr,"Diamond CTW %s: %s\n",names[i],rc < 0 ? "rejected" :
                 !rc ? "already current" : writable ? "installed" : "verified");
         if (rc == -2 || (rc < 0 && retry && i == 0)) { result = -2; break; }
+        if (rc < 0 && cmp_priority(names[i]) < CMP_GROUPS) { result = -1; break; }
         if (rc == 1) result = 1;
         else if (rc < 0 && !result) result = -1;
         if (rc == 1 && !writable && retry) break;

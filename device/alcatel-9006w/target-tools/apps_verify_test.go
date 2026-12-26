@@ -63,6 +63,19 @@ func pinAppsFixture(t *testing.T, root string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(rows.String())))
 }
 
+func TestAppsContentPinned(t *testing.T) {
+	root, release := makeAppsFixture(t)
+	writeAppsFixture(t, root, appsContent, "books "+strings.Repeat("a", 64)+"\n")
+	pin := pinAppsFixture(t, root)
+	if err := verifyAppsTree(root, release, pin, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	writeAppsFixture(t, root, appsContent, "books "+strings.Repeat("b", 64)+"\n")
+	if err := verifyAppsTree(root, release, pin, io.Discard); err == nil {
+		t.Fatal("modified component inventory accepted")
+	}
+}
+
 func TestAppsNativeVerification(t *testing.T) {
 	for _, kind := range []string{"valid", "valid-links", "modified", "extra", "missing", "bad-manifest", "wrong-release", "unlisted-link", "escaping-link", "dangling-link", "hardlink", "nonexec", "omitted-metadata", "empty-links", "linked-root"} {
 		t.Run(kind, func(t *testing.T) {

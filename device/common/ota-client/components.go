@@ -74,30 +74,14 @@ func (c *client) componentFloor(slug string, high uint64) (uint64, error) {
 	return v, nil
 }
 
-func (c *client) selectComponents(o *offer, high uint64) error {
-	if c.componentDir == "" {
-		o.Components = nil
-		return nil
-	}
-	selected := o.Components[:0]
-	for _, item := range o.Components {
-		floor, err := c.componentFloor(item.Slug, high)
-		if err != nil {
-			return err
-		}
-		if version, _ := decimal(item.Version); version > floor {
-			selected = append(selected, item)
-		}
-	}
-	o.Components = selected
-	if len(selected) > 0 {
-		// Whole-image replacement and file-level updates are exclusive.
-		o.Apps = nil
-	}
-	return nil
-}
-
 func (c *client) readComponent(ctx context.Context, item component) (*manifest, error) {
+	if c.local != nil {
+		m := c.local.manifests[item.Slug]
+		if m == nil || *m.image != item.image {
+			return nil, errors.New("local component identity changed")
+		}
+		return m, nil
+	}
 	res, err := c.get(ctx, item.path(componentIndex), 0)
 	if err != nil {
 		return nil, err
@@ -161,6 +145,9 @@ func (c *client) downloadComponent(ctx context.Context, root string, item compon
 	if err != nil {
 		return err
 	}
+	if c.local != nil {
+		return c.moveComponent(ctx, root, item, m, buf)
+	}
 	path := filepath.Join(root, item.Slug)
 	if err := os.Mkdir(path, 0700); err != nil {
 		return err
@@ -171,6 +158,9 @@ func (c *client) downloadComponent(ctx context.Context, root string, item compon
 	}
 	defer dir.Close()
 	for i, part := range m.parts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := c.part(ctx, anchor(dir), m, part.hash, buf[:part.size], nil); err != nil {
 			return err
 		}

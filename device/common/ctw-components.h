@@ -16,7 +16,7 @@ enum { CMP_HEADER = 104, CMP_PATH = 4096, CMP_MAX = 128 };
 
 struct cmp_stream {
     struct ctw3_image image;
-    unsigned char id[32], *buf;
+    unsigned char id[32], content[32], *buf;
     unsigned files;
     uint64_t pos;
 };
@@ -52,7 +52,10 @@ static int cmp_open(struct cmp_stream *s, int dir, const char *slug, unsigned ar
     if (!im->version || !s->files || s->files > 65536 || im->length < s->files * 17ULL ||
         im->length > (uint64_t)CTW3_BLOCKS * CTW3_BLOCK) goto done;
     im->blocks = (im->length + CTW3_BLOCK - 1) / CTW3_BLOCK;
-    if (body != CMP_HEADER + im->blocks * 32 || crypto_hash_sha256(s->id,raw,st.st_size)) goto done;
+    /* Keep the exact signed identity for power-cut recovery. Content IDs
+     * omit the release header and signature for cross-release comparisons. */
+    if (body != CMP_HEADER + im->blocks * 32 || crypto_hash_sha256(s->id,raw,st.st_size) ||
+        crypto_hash_sha256(s->content,raw+24,body-24)) goto done;
     im->directory = dir;
     im->data[8] = CTW_COMPONENT;
     im->data[9] = arch;
@@ -139,18 +142,88 @@ static int cmp_version(int state, const char *name, uint64_t *v) {
     return errno ? -1 : 1;
 }
 
+/* Dependency order and the former owners of each group's files. Wine's
+ * compressed guest images used to be included in diamond-services. */
+static const struct {
+    const char *slug;
+    const char *previous[20];
+} cmp_groups[] = {
+    {"system-runtime", {"7-zip", "aarch64-linux-gnu-libraries", "arm-linux-gnueabihf-libraries",
+        "diamond-app-supervisor", "diamond-input", "diamond-services", "diamond-updater",
+        "ffplay", "licenses", "python", "runtime-settings", "usr-bin", "usr-lib",
+        "usr-libexec", "usr-sbin", "usr-share", "var-lib", NULL}},
+    {"launcher-runtime", {"box86", "box64", "android-runtime", NULL}},
+    {"windows-runtime", {"wine", "i386-linux-gnu-libraries", "x86-64-linux-gnu-libraries",
+        "diamond-services", NULL}},
+};
+enum { CMP_GROUPS = sizeof cmp_groups / sizeof cmp_groups[0] };
+
+/* Old Android streams included the shared launcher. Treat a missing or
+ * stale marker as an old stream so it still protects those files. */
+static int cmp_android_split(int state, uint64_t version) {
+    struct stat st;
+    int fd = ctw3_file(state,"android-runtime.content",&st);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    char prefix[24], text[88] = {0};
+    int n = snprintf(prefix,sizeof prefix,"%llu ",(unsigned long long)version);
+    int valid = st.st_size == n+65 && !ctw3_io(fd,(unsigned char *)text,st.st_size,0,0) &&
+                !memcmp(text,prefix,n) && text[n+64] == '\n' &&
+                strspn(text+n,"0123456789abcdef") == 64;
+    close(fd);
+    return valid;
+}
+
+static int cmp_related_floor(int state, const char *slug, uint64_t *floor) {
+    for (int i=0; i<CMP_GROUPS; ++i) {
+        int grouped = !strcmp(slug,cmp_groups[i].slug);
+        for (const char *const *p=cmp_groups[i].previous; *p; ++p) {
+            if (!grouped && strcmp(slug,*p)) continue;
+            /* Incoming Android records are checked for shared files below. */
+            if (!grouped && !strcmp(slug,"android-runtime")) continue;
+            uint64_t v = 0;
+            if (cmp_version(state,grouped ? *p : cmp_groups[i].slug,&v) < 0) return -1;
+            if (v <= *floor) continue;
+            if (grouped && !strcmp(*p,"android-runtime")) {
+                int split = cmp_android_split(state,v);
+                if (split < 0) return -1;
+                if (split) continue;
+            }
+            *floor = v;
+        }
+    }
+    return 0;
+}
+
 static int cmp_new_file(int dir) {
     if (unlinkat(dir,".stage",0) && errno != ENOENT) return -1;
     return openat(dir,".stage",O_CREAT|O_EXCL|O_NOFOLLOW|O_WRONLY|O_CLOEXEC,0600);
 }
 
-static int cmp_save(int state, const char *name, uint64_t version) {
-    unsigned char text[24];
-    int n = snprintf((char *)text,sizeof text,"%llu\n",(unsigned long long)version);
+static int cmp_save_text(int state, const char *name, unsigned char *text, size_t n) {
     int fd = cmp_new_file(state);
     if (fd < 0) return -1;
     int bad = ctw3_io(fd,text,n,0,1) || fsync(fd);
     return close(fd) || bad || renameat(state,".stage",state,name) || fsync(state) ? -1 : 0;
+}
+
+static int cmp_save(int state, const char *name, uint64_t version) {
+    unsigned char text[24];
+    int n = snprintf((char *)text,sizeof text,"%llu\n",(unsigned long long)version);
+    return cmp_save_text(state,name,text,n);
+}
+
+static int cmp_save_content(int state, const char *slug, const struct cmp_stream *s) {
+    char name[64 + sizeof ".content"];
+    snprintf(name,sizeof name,"%s.content",slug);
+    unsigned char text[88];
+    int n = snprintf((char *)text,sizeof text,"%llu ",(unsigned long long)s->image.version);
+    const char hex[] = "0123456789abcdef";
+    for (unsigned i=0; i<32; ++i) {
+        text[n++] = hex[s->content[i] >> 4];
+        text[n++] = hex[s->content[i] & 15];
+    }
+    text[n++] = '\n';
+    return cmp_save_text(state,name,text,n);
 }
 
 struct cmp_space { int64_t bytes; uint64_t inodes; };
@@ -206,14 +279,15 @@ static int cmp_process(struct cmp_stream *s, int root, const char *slug, uint64_
     if (state < 0 && errno != ENOENT) return -1;
     if (state >= 0 && (cmp_version(state,"base",&base) < 0 || base > installed)) goto out;
     current = base;
-    if (state >= 0 && (cmp_version(state,slug,&current) < 0 || current < base)) goto out;
+    if (state >= 0 && (cmp_version(state,slug,&current) < 0 || current < base ||
+                       cmp_related_floor(state,slug,&current))) goto out;
     if (s->image.version <= current) { rc = 0; goto out; }
     struct cmp_space space = {0};
     if (!write) {
         struct statvfs info;
-        if (fstatvfs(root,&info) || info.f_favail < 4) goto out;
-        space.bytes = (int64_t)info.f_bavail * info.f_frsize - 16384;
-        space.inodes = info.f_favail - 3;
+        if (fstatvfs(root,&info) || info.f_favail < 5) goto out;
+        space.bytes = (int64_t)info.f_bavail * info.f_frsize - 20480;
+        space.inodes = info.f_favail - 4;
         /* A failed write can leave most of the free space in our private
          * staging inode. cmp_save unlinks it before the first new write. */
         struct stat temp;
@@ -229,6 +303,7 @@ static int cmp_process(struct cmp_stream *s, int root, const char *slug, uint64_
     }
     if (write && cmp_save(state,"base",base)) goto out;
     char path[CMP_PATH], last[CMP_PATH] = {0};
+    int old_android = 0;
     s->pos = 0;
     for (unsigned i=0; i<s->files; ++i) {
         unsigned char record[16];
@@ -238,13 +313,26 @@ static int cmp_process(struct cmp_stream *s, int root, const char *slug, uint64_
         if ((kind != 1 && kind != 2) || !n || n >= sizeof path || mode > 0777 ||
             size > s->image.length || cmp_read(s,path,-1,n) || memchr(path,0,n)) goto out;
         path[n] = 0;
+        static const char python[] = CMP_RUNTIME "opt/diamond-apk/share/apk-starter/apk_starter/";
+        static const char locale[] = CMP_RUNTIME "opt/diamond-apk/share/locale/";
+        if (!old_android && !strcmp(slug,"android-runtime") &&
+            (!strncmp(path,python,sizeof python-1) || !strncmp(path,locale,sizeof locale-1))) {
+            old_android = 1;
+            uint64_t launcher = 0;
+            if (state >= 0 && cmp_version(state,"launcher-runtime",&launcher) < 0) goto out;
+            if (s->image.version <= launcher) { rc = 0; goto out; }
+        }
         size_t prev = strlen(last);
         if (strcmp(last,path) >= 0 || (prev && !strncmp(last,path,prev) && path[prev]=='/') ||
             !cmp_safe_path(path,kind == 2) ||
             cmp_record(s,root,state,path,kind == 2,mode,size,write ? NULL : &space)) goto out;
         memcpy(last,path,n+1);
     }
-    if (s->pos != s->image.length || (write && cmp_save(state,slug,s->image.version))) goto out;
+    if (s->pos != s->image.length) goto out;
+    /* The version is the commit point. Until then a mismatched sidecar is
+     * ignored. Legacy Android must remain identifiable by its unknown ID. */
+    if (write && ((!old_android && cmp_save_content(state,slug,s)) ||
+                  cmp_save(state,slug,s->image.version))) goto out;
     rc = 1;
 out:
     if (state >= 0) close(state);

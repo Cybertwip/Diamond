@@ -23,6 +23,23 @@ PART = struct.Struct("<8sBQ")
 RUNTIME = "opt/diamond/runtime/"
 
 
+class Policy(unittest.TestCase):
+    def test_only_applications_are_selectable(self):
+        self.assertEqual(set(components.APPS), {
+            "openxcloud", "virtua", "windows", "android-runtime", "aurora-store",
+            "music", "video", "neogeo", "camera", "books", "phone", "alice", "wi-fi"})
+        for slug in components.APPS:
+            expected = ["system-runtime"]
+            if slug in ("virtua", "windows", "android-runtime"):
+                expected.append("launcher-runtime")
+            if slug == "windows":
+                expected.append("windows-runtime")
+            self.assertEqual(components.dependencies(slug), tuple(expected))
+        for slug in (*components.RUNTIMES, "usr-bin", "libc", "box64", "wine"):
+            with self.assertRaises(ValueError):
+                components.dependencies(slug)
+
+
 @unittest.skipUnless(shutil.which(ctw.openssl()) and shutil.which("mke2fs") and ctw_contents.debugfs_path(),
                      "requires OpenSSL and e2fsprogs")
 class Components(unittest.TestCase):
@@ -136,14 +153,20 @@ class Components(unittest.TestCase):
         (self.tree / "etc").mkdir()
         (self.tree / "etc/diamond-apps.sha256").write_text("protected")
         (self.tree / "unrelated.bin").write_bytes(b"outside")
+        inventory = components.tree_inventory(self.tree, 64)
+        (self.tree / components.INVENTORY).write_bytes(inventory)
         labels = self.publish(64)
-        self.assertEqual(set(labels), {"books", "alice", "phone", "camera", "runtime-settings",
-                                       "usr-bin", "usr-lib", "neogeo"})
+        self.assertEqual(set(labels), {"books", "alice", "phone", "camera", "system-runtime", "neogeo"})
         self.assertEqual(set(d.name for d in self.destination.iterdir()), set(labels))
         self.assertEqual(labels["alice"], "Alice (SMS)")
-        for slug in labels:
+        lines = []
+        for slug in sorted(labels):
             meta = components.validate_previous(self.destination / slug, self.public, 64, 123)
             self.assertEqual(meta.slug, slug)
+            digest = hashlib.sha256(meta.signed[24:-64]).hexdigest()
+            self.assertEqual(components.content_id(meta), digest)
+            lines.append(f"{slug} {digest}\n")
+        self.assertEqual(inventory, "".join(lines).encode("ascii"))
         files = self.decode("books", 64, 123)
         self.assertEqual(len(files), 5)
         for path in self.books.iterdir():
@@ -152,25 +175,74 @@ class Components(unittest.TestCase):
             self.assertEqual(files[path.relative_to(self.tree).as_posix()],
                              (kind, stat.S_IMODE(path.lstat().st_mode), content))
         mode = stat.S_IMODE((self.runtime / "bin").lstat().st_mode)
-        self.assertEqual(self.decode("runtime-settings", 64, 123), {RUNTIME + "bin": (2, mode, b"usr/bin")})
-        self.assertEqual(self.decode("usr-lib", 64, 123)[RUNTIME + "usr/lib/alias"], (2, mode, b"../bin/extra"))
+        system = self.decode("system-runtime", 64, 123)
+        self.assertEqual(system[RUNTIME + "bin"], (2, mode, b"usr/bin"))
+        self.assertEqual(system[RUNTIME + "usr/lib/alias"], (2, mode, b"../bin/extra"))
+        self.assertEqual(system[RUNTIME + "usr/lib/regular"][2], b"runtime")
+        self.assertEqual(system[RUNTIME + "usr/bin/extra"][2], b"")
 
-    def test_windows_catalog_and_native_helper_ship_together(self):
-        paths = {"opt/diamond-apk/bin/diamond-box86", "usr/bin/diamond-windows"}
-        for name in paths | {"opt/diamond-apk/bin/apk-starter", "usr/bin/box86"}:
-            program = self.runtime / name
-            program.parent.mkdir(parents=True, exist_ok=True)
-            program.write_text(name)
-            program.chmod(0o755)
-        self.publish()
-        self.assertEqual(set(self.decode("windows", 32, 123)), {RUNTIME + name for name in paths})
-        self.assertEqual(set(self.decode("android-runtime", 32, 123)),
-                         {RUNTIME + "opt/diamond-apk/bin/apk-starter"})
-        self.assertEqual(set(self.decode("box86", 32, 123)), {RUNTIME + "usr/bin/box86"})
+    def test_grouped_dependencies_and_catalog(self):
+        packages = {
+            "windows": {"opt/diamond-apk/bin/diamond-box86", "usr/bin/diamond-windows"},
+            "android-runtime": {"opt/diamond-apk/bin/apk-starter", "opt/diamond-apk/lib/libandroid.so"},
+            "virtua": {"opt/diamond-apk/bin/diamond-virtua"},
+            "openxcloud": {"usr/bin/openxcloud"},
+            "aurora-store": {"opt/diamond-apk/share/apk-starter/aurora.apk"},
+            "launcher-runtime": {"usr/bin/box86", "usr/bin/box64",
+                                 "opt/diamond-apk/share/locale/de/LC_MESSAGES/apk-starter.mo",
+                                 "opt/diamond-apk/share/apk-starter/apk_starter/launch/run.py"},
+            "windows-runtime": {"usr/lib/i386-linux-gnu/libc.so.6", "usr/lib/x86_64-linux-gnu/libc.so.6",
+                                "opt/diamond/wow64-runtime.squashfs", "opt/diamond/wine32-runtime.squashfs",
+                                "opt/diamond/wow64-debian-packages.json",
+                                "usr/share/wine/icon.svg", "usr/lib/wine/wineserver"},
+            "system-runtime": {"usr/bin/7zz", "usr/bin/ffplay", "usr/bin/diamond-ota", "etc/config",
+                               "usr/lib/diamond-gles/libGL.so",
+                               "usr/lib/arm-linux-gnueabihf/libc.so.6", "usr/lib/aarch64-linux-gnu/libc.so.6",
+                               "usr/lib/python3.13/os.py", "opt/diamond/licenses/wine/NOTICE", "new/tool"},
+        }
+        for paths in packages.values():
+            for name in paths:
+                program = self.runtime / name
+                program.parent.mkdir(parents=True, exist_ok=True)
+                program.write_text(name)
+                program.chmod(0o755)
+        (self.tree / "etc").mkdir()
+        (self.tree / components.INVENTORY).write_bytes(components.tree_inventory(self.tree, 32))
+        (self.tree / "etc/diamond-apps.sha256").write_text("protected")
+        self.assertEqual(set(self.publish()), set(packages) | {"books"})
+        for slug, paths in packages.items():
+            self.assertEqual(set(self.decode(slug, 32, 123)), {RUNTIME + name for name in paths})
+        with self.image.open("r+b") as out:
+            out.write(PART.pack(b"DMAPP003", 32, 124))
+        release = self.root / "release"
+        ctw.publish_apps(self.image, release, 32, 124, key=self.key, public_key=self.public)
+        report = (release / "contents.txt").read_text()
+        self.assertIn("requires system-runtime/, launcher-runtime/, windows-runtime/", report)
+        for slug in packages:
+            old = components.read_manifest(self.destination / slug, self.public)
+            new = components.read_manifest(release / slug, self.public)
+            self.assertNotEqual(old.version, new.version)
+            self.assertEqual(components.content_id(old), components.content_id(new))
+
+    def test_reject_inventory_after_runtime_change(self):
+        library = self.runtime / "usr/lib/libc.so.6"
+        library.parent.mkdir(parents=True)
+        library.write_bytes(b"old")
+        (self.tree / "etc").mkdir()
+        before = components.tree_inventory(self.tree, 32)
+        (self.tree / components.INVENTORY).write_bytes(before)
+        library.write_bytes(b"new")
+        after = components.tree_inventory(self.tree, 32)
+        self.assertEqual(before.splitlines()[0], after.splitlines()[0])
+        self.assertNotEqual(before.splitlines()[1], after.splitlines()[1])
+        with self.assertRaisesRegex(ValueError, "component inventory"):
+            self.publish()
 
     def test_large_stream_includes_zero_chunks_and_handles_duplicate_hashes(self):
         data = b"prefix" + bytes(3 * BLOCK) + b"last"
         (self.books / "reader.py").write_bytes(data)
+        (self.tree / "etc").mkdir()
+        (self.tree / components.INVENTORY).write_bytes(components.tree_inventory(self.tree, 32))
         self.publish()
         folder = self.destination / "books"
         self.assertEqual(len(list(folder.glob("*.ctw"))), 4)

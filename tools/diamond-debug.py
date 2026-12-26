@@ -263,7 +263,7 @@ def host_identity(create):
 
 
 def sign_challenge(key, nonce, namespace="diamond-usb"):
-    if namespace not in BRIDGE_NAMESPACES.values():
+    if namespace != "diamond-ota" and namespace not in BRIDGE_NAMESPACES.values():
         raise CommandError("Unknown debug bridge protocol")
     result = subprocess.run(["ssh-keygen","-Y","sign","-n",namespace,"-O","hashalg=sha512","-f",str(key)],
                             input=nonce, capture_output=True, check=True)

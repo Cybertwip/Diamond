@@ -8,7 +8,6 @@ from collections import defaultdict
 from contextlib import contextmanager
 import ctypes
 import errno
-import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -114,6 +113,7 @@ def _read(path, public_key, kind=APPS, board=0):
 
 @contextmanager
 def _stage(destination):
+    import fcntl  # Only the publishing host needs POSIX directory locking.
     # Lock the parent so the version check and the rename are a single
     # transaction even when two workers finish in reverse order.
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -253,17 +253,32 @@ def _check_image(image, meta, *, skip=0):
 
 def _component_listing(directory, meta, public_key):
     lines = [CONTENTS_TITLE, f"ARM{meta.arch}   Version {meta.version}", "",
-             "Copy each selected folder, including component.ctw and all its blocks,",
-             "into update/ on SD or USB. Leave full/ on the computer.",
-             "For a complete replacement copy the contents of full/ into an empty update/.", "",
-             f"{'Component folder':36} {'Files':>7} {'Blocks':>7} {'Payload bytes':>15}"]
+             "Copy selected app folders and their required runtime folders into update/ on SD or USB.",
+             "Include component.ctw and every block in each folder. Copy shared runtimes only once.",
+             "For a complete replacement copy the contents of full/ into an empty update/."]
+    components = {}
     for folder in sorted(directory.iterdir()):
         if folder.name in (CONTENTS_FILE, "full") or finder_metadata(folder):
             continue
         child = ctw_components.read_manifest(folder, public_key)
         if (child.slug, child.arch, child.version) != (folder.name, meta.arch, meta.version):
             raise ValueError("Unexpected component in CTW release")
-        lines.append(f"{child.slug + '/':36} {child.file_count:7} {len(child.hashes):7} {child.size:15}")
+        components[child.slug] = child
+    legacy = components.keys() - (ctw_components.APPS + ctw_components.RUNTIMES)
+    for title, slugs in (("App folder", ctw_components.APPS), ("Shared runtime", ctw_components.RUNTIMES),
+                         ("Legacy component", legacy)):
+        selected = sorted(components.keys() & slugs)
+        if not selected:
+            continue
+        lines.extend(["", f"{title:36} {'Files':>7} {'Blocks':>7} {'Payload bytes':>15}"])
+        for slug in selected:
+            child = components[slug]
+            line = f"{slug + '/':36} {child.file_count:7} {len(child.hashes):7} {child.size:15}"
+            if slug in ctw_components.APPS:
+                required = [dep + "/" for dep in ctw_components.dependencies(slug) if dep in components]
+                if required:
+                    line += "   requires " + ", ".join(required)
+            lines.append(line)
     lines.extend(["", f"full/apps.ctw   {meta.size} bytes   SHA-256 {meta.image_digest.hex()}"])
     return "\n".join(lines) + "\n"
 

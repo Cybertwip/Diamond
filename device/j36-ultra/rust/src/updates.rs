@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{BufRead, BufReader},
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
     time::{Duration, Instant},
@@ -43,6 +43,8 @@ pub struct Updates {
     confirm: bool,
     press: Option<bool>,
     arch: &'static str,
+    receiver: Option<Child>,
+    receiver_check: Instant,
 }
 
 fn offer_text(data: &str) -> Option<String> {
@@ -64,13 +66,14 @@ fn offer_text(data: &str) -> Option<String> {
                     return None;
                 }
                 bytes = bytes.checked_add(size)?;
-                if parts.len() <= 3 {
+                if !matches!(slug, "system-runtime" | "launcher-runtime" | "windows-runtime") {
                     names.push(component_name(slug));
                 }
             }
-            let mut label = if names.is_empty() || (names.len() > 1 && names.join(", ").len() > 32)
-            {
-                format!("{} app updates", parts.len())
+            let mut label = if names.is_empty() {
+                "App dependencies".to_owned()
+            } else if names.len() > 3 || (names.len() > 1 && names.join(", ").len() > 32) {
+                format!("{} app updates", names.len())
             } else {
                 names.join(", ")
             };
@@ -101,7 +104,8 @@ fn offer_text(data: &str) -> Option<String> {
 fn component_name(slug: &str) -> String {
     match slug {
         "neogeo" => "NeoGeo".into(),
-        "openxcloud" => "OpenXCloud".into(),
+        "openxcloud" => "Xbox".into(),
+        "android-runtime" => "Android".into(),
         "wi-fi" => "Wi-Fi".into(),
         _ => {
             let mut name = slug.replace('-', " ");
@@ -143,6 +147,15 @@ fn destination(mounts: &str) -> Option<String> {
         .map(|(_, path)| path.replace("\\040", " "))
 }
 
+impl Drop for Updates {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.receiver.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 impl Updates {
     pub fn new() -> Self {
         let arch = if fs::read_to_string("/etc/diamond-ctw-arch").is_ok_and(|v| v.trim() == "arm64")
@@ -160,6 +173,8 @@ impl Updates {
             confirm: false,
             press: None,
             arch,
+            receiver: None,
+            receiver_check: Instant::now(),
         }
     }
     pub fn visible(&self) -> bool {
@@ -174,6 +189,26 @@ impl Updates {
     }
 
     pub fn poll(&mut self, connected: bool, now: Instant) -> bool {
+        // Keep local discovery independent of the Internet feed and its
+        // backoff. Never poll the child or the filesystem on every frame.
+        if !BOARD.is_empty() && now >= self.receiver_check {
+            self.receiver_check = now + Duration::from_secs(5);
+            if let Some(child) = self.receiver.as_mut() {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    self.receiver = None;
+                    self.receiver_check = now + Duration::from_secs(60);
+                }
+            } else if connected && Path::new("/etc/diamond-ctw-components").is_file()
+                && Path::new("/run/diamond-apps-version").is_file() && Path::new(CLIENT).is_file()
+            {
+                self.receiver = Command::new(CLIENT)
+                    .args(["serve", BOARD, self.arch])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .ok();
+            }
+        }
         let mut changed = false;
         while let Some(channel) = &self.worker {
             let event = match channel.try_recv() {
@@ -409,6 +444,14 @@ mod tests {
     }
     #[test]
     fn component_offers_show_selected_names_and_combined_size() {
+        assert_eq!(
+            offer_text(r#"{"components":[{"slug":"system-runtime","bytes":512},{"slug":"launcher-runtime","bytes":256},{"slug":"android-runtime","bytes":256}]}"#).as_deref(),
+            Some("Android  ·  1 KiB")
+        );
+        assert_eq!(
+            offer_text(r#"{"components":[{"slug":"system-runtime","bytes":1024}]}"#).as_deref(),
+            Some("App dependencies  ·  1 KiB")
+        );
         assert_eq!(
             offer_text(r#"{"apps":null,"boot":null,"components":[{"slug":"books","bytes":1025},{"slug":"neogeo","bytes":1024}]}"#).as_deref(),
             Some("Books, NeoGeo  ·  3 KiB")

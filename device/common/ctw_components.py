@@ -24,7 +24,52 @@ FILE, LINK = 1, 2
 MAX_CHUNKS, MAX_FILES = 512, 65536
 RUNTIME = "opt/diamond/runtime/"
 SUPERVISOR = "opt/diamond/bin/diamond-app-supervisor"
+INVENTORY = "etc/diamond-component-content"
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+# Only allow known applications into the user-facing catalog. The diagnostic
+# labels from ctw_contents may also describe directories or individual tools.
+_APPLICATIONS = {
+    "OpenXCloud": "openxcloud", "Virtua": "virtua", "Windows": "windows",
+    "Android runtime": "android-runtime", "Aurora Store": "aurora-store",
+    "Music": "music", "Video": "video", "NeoGeo": "neogeo", "Camera": "camera",
+    "Books": "books", "Phone": "phone", "Alice (SMS)": "alice", "Wi-Fi": "wi-fi",
+}
+APPS = tuple(_APPLICATIONS.values())
+RUNTIMES = ("system-runtime", "launcher-runtime", "windows-runtime")
+_LABELS = {slug: label for label, slug in _APPLICATIONS.items()}
+_LABELS.update({slug: slug.replace("-", " ").capitalize() for slug in RUNTIMES})
+
+
+def dependencies(slug):
+    """Return the ordered runtime groups needed by a public app."""
+    if slug not in APPS:
+        raise ValueError(f"Unknown Diamond app: {slug}")
+    if slug == "windows":
+        return RUNTIMES
+    if slug in ("virtua", "android-runtime"):
+        return RUNTIMES[:2]
+    return RUNTIMES[:1]
+
+
+def _group(name):
+    if not name.startswith(RUNTIME):
+        return "system-runtime"
+    path = name.removeprefix(RUNTIME)
+    if (path in ("usr/bin/box86", "usr/bin/box64")
+            or path.startswith(("opt/diamond-apk/share/apk-starter/apk_starter/",
+                                "opt/diamond-apk/share/locale/"))):
+        return "launcher-runtime"
+    # The guest may be a directory tree (Wine32) or one compressed image
+    # (WoW64 and optional compressed Wine32 builds).
+    if (path.startswith(("usr/lib/i386-linux-gnu/", "usr/lib/x86_64-linux-gnu/",
+                         "lib/i386-linux-gnu/", "lib/x86_64-linux-gnu/", "usr/bin/wine",
+                         "usr/lib/wine/", "lib/wine/", "usr/share/wine/"))
+            or path in ("usr/lib/ld-linux.so.2", "usr/lib64/ld-linux-x86-64.so.2",
+                        "opt/diamond/wine32-debian-packages.json", "opt/diamond/wow64-debian-packages.json",
+                        "opt/diamond/wine32-runtime.squashfs", "opt/diamond/wow64-runtime.squashfs")):
+        return "windows-runtime"
+    return _APPLICATIONS.get(ctw_contents.component(name), "system-runtime")
 
 
 class Manifest(NamedTuple):
@@ -35,6 +80,11 @@ class Manifest(NamedTuple):
     file_count: int
     hashes: tuple[bytes, ...]
     signed: bytes
+
+
+def content_id(manifest: Manifest) -> str:
+    """Compare verified manifests independently of release number and signature."""
+    return hashlib.sha256(manifest.signed[24:-64]).hexdigest()
 
 
 def read_manifest(path, public_key):
@@ -100,11 +150,25 @@ class Entry(NamedTuple):
     size: int
 
 
+def _add_entry(groups, path, inode, mode, size):
+    # Exclude the image inventory, lost+found and non-runtime material.
+    if not (path.startswith((RUNTIME, "opt/diamond/share/licenses/")) or path == SUPERVISOR):
+        return
+    if stat.S_ISREG(mode):
+        kind = FILE
+    elif stat.S_ISLNK(mode) and path.startswith(RUNTIME) and 0 < size < 4096:
+        kind = LINK
+    else:
+        raise ValueError(f"Unsupported application entry: {path}")
+    groups[_group(path)].append(Entry(path, inode, kind, mode & 0o777, size))
+
+
 def _inventory(tool, image):
     """List ext4 directories by inode. Never pass a guest path to the host."""
     directories = {2: ""}
     seen = {2}
     groups = defaultdict(list)
+    embedded = None
     while directories:
         current, directories = directories, {}
         for parent, entries in ctw_contents._batch(tool, image, "ls -p", current):
@@ -117,27 +181,21 @@ def _inventory(tool, image):
                 if (inode < 1 or not name or "\\" in name or not name.isprintable()
                         or len(path.encode()) > 4095):
                     raise ValueError(f"Invalid apps image path: {path!r}")
-                if stat.S_ISDIR(mode):
+                if path == INVENTORY:
+                    if not stat.S_ISREG(mode) or not 0 < int(size) <= len(_LABELS) * 129 or embedded is not None:
+                        raise ValueError("Invalid component inventory")
+                    embedded = subprocess.check_output([tool, "-R", f"cat <{inode}>", str(image.resolve())],
+                                                       stderr=subprocess.PIPE)
+                    if len(embedded) != int(size):
+                        raise ValueError("Truncated component inventory")
+                elif stat.S_ISDIR(mode):
                     if inode in seen:
                         raise ValueError("Duplicate apps directory inode")
                     seen.add(inode)
                     directories[inode] = path + "/"
-                    continue
-                # Exclude the image inventory, lost+found and any non-runtime
-                # material. The verity tree lives outside the ext4 filesystem.
-                if not (path.startswith((RUNTIME, "opt/diamond/share/licenses/")) or path == SUPERVISOR):
-                    continue
-                if stat.S_ISREG(mode):
-                    kind = FILE
-                elif stat.S_ISLNK(mode) and path.startswith(RUNTIME) and 0 < int(size) < 4096:
-                    kind = LINK
                 else:
-                    raise ValueError(f"Unsupported application entry: {path}")
-                label = ctw_contents.component(path)
-                if kind == LINK and "/" not in path.removeprefix(RUNTIME):
-                    label = "Runtime settings"
-                groups[label].append(Entry(path, inode, kind, mode & 0o777, int(size)))
-    return groups
+                    _add_entry(groups, path, inode, mode, int(size))
+    return groups, embedded
 
 
 def _check_link(entry, data):
@@ -157,8 +215,30 @@ def _check_link(entry, data):
         raise ValueError(f"Component link points to the runtime root: {entry.path}")
 
 
-def _records(tool, image, entries):
+def _record(entry, data, target=None):
     import split_ctw as ctw
+    name = entry.path.encode()
+    yield RECORD.pack(entry.kind, len(name), entry.mode, entry.size) + name
+    if not entry.size:
+        return
+    if target is None:
+        ctw._require_regular(data)
+        if data.stat().st_size != entry.size:
+            raise ValueError(f"Unexpected file size for {entry.path}")
+    if entry.kind == LINK:
+        if target is None:
+            target = data.read_bytes()
+        if len(target) != entry.size:
+            raise ValueError(f"Unexpected link size for {entry.path}")
+        _check_link(entry, target)
+        yield target
+    else:
+        with data.open("rb") as stream:
+            while block := stream.read(ctw.BLOCK):
+                yield block
+
+
+def _records(tool, image, entries):
     # debugfs 'dump' does not handle short symlinks stored inside the inode.
     # Ask 'stat' for those bytes, checking their length against the directory.
     inline = {e.inode for e in entries if e.kind == LINK and e.size < 60}
@@ -188,25 +268,14 @@ def _records(tool, image, entries):
                 if len(result.stderr.splitlines()) > 1:
                     raise ValueError(f"Cannot extract app data: {result.stderr.strip()}")
             for entry in batch:
-                name = entry.path.encode()
-                yield RECORD.pack(entry.kind, len(name), entry.mode, entry.size) + name
-                if not entry.size:
-                    continue
-                data = Path(tmp) / str(entry.inode)
-                if entry.inode not in targets:
-                    ctw._require_regular(data)
-                    if data.stat().st_size != entry.size:
-                        raise ValueError(f"Unexpected file size for {entry.path}")
-                if entry.kind == LINK:
-                    target = targets[entry.inode] if entry.inode in targets else data.read_bytes()
-                    if len(target) != entry.size:
-                        raise ValueError(f"Unexpected link size for {entry.path}")
-                    _check_link(entry, target)
-                    yield target
-                else:
-                    with data.open("rb") as stream:
-                        while block := stream.read(ctw.BLOCK):
-                            yield block
+                yield from _record(entry, Path(tmp) / str(entry.inode), targets.get(entry.inode))
+
+
+def _tree_records(tree, entries):
+    for entry in entries:
+        path = tree / entry.path
+        target = os.fsencode(os.readlink(path)) if entry.kind == LINK else None
+        yield from _record(entry, path, target)
 
 
 def _blocks(records):
@@ -221,6 +290,53 @@ def _blocks(records):
         yield buffer
 
 
+def _manifest_body(slug, entries, records, arch, version, folder=None):
+    """Use the same serialization before sealing and when emitting signed parts."""
+    import split_ctw as ctw
+    expected = sum(RECORD.size + len(e.path.encode()) + e.size for e in entries)
+    if len(entries) > MAX_FILES or expected > MAX_CHUNKS * ctw.BLOCK:
+        raise ValueError(f"CTW component exceeds size or file count limit: {slug}")
+    hashes = []
+    size = 0
+    for payload in _blocks(records):
+        digest = hashlib.sha256(payload).digest()
+        hashes.append(digest)
+        size += len(payload)
+        if folder is not None:
+            path = folder / (digest.hex() + ".ctw")
+            if not path.exists():
+                with path.open("xb") as stream:
+                    stream.write(ctw.PART.pack(ctw.PART_MAGIC, arch, version))
+                    stream.write(payload)
+    if size != expected:
+        raise ValueError(f"Incomplete CTW component: {slug}")
+    header = HEADER.pack(MAGIC, arch, version, size, ctw.BLOCK, len(entries), slug.encode())
+    return header + b"".join(hashes)
+
+
+def _inventory_text(bodies):
+    # Skip magic, architecture and version. Include size, file count, slug and
+    # every ordered block digest, so file names, modes and links are covered.
+    return "".join(f"{slug} {hashlib.sha256(body[24:]).hexdigest()}\n"
+                   for slug, body in sorted(bodies.items())).encode("ascii")
+
+
+def tree_inventory(tree, arch):
+    """Generate the component IDs pinned by the full apps image without writing parts."""
+    groups = defaultdict(list)
+    for path in (tree / "opt/diamond").rglob("*"):
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode):
+            _add_entry(groups, path.relative_to(tree).as_posix(), info.st_ino, info.st_mode, info.st_size)
+    if not groups:
+        raise ValueError("No Diamond app files found")
+    bodies = {}
+    for slug, entries in groups.items():
+        records = _tree_records(tree, sorted(entries))
+        bodies[slug] = _manifest_body(slug, entries, records, arch, 0)
+    return _inventory_text(bodies)
+
+
 def publish(image: Path, destination: Path, arch: int, version: int, *, key, public_key):
     """Build each slug inside the caller's empty transactional staging directory."""
     import split_ctw as ctw
@@ -232,39 +348,22 @@ def publish(image: Path, destination: Path, arch: int, version: int, *, key, pub
     tool = ctw_contents.debugfs_path()
     if not tool:
         raise FileNotFoundError("Install e2fsprogs to package CTW components")
-    groups = _inventory(tool, image)
+    groups, embedded = _inventory(tool, image)
     if not groups:
         raise ValueError("No Diamond app files found")
     destination.mkdir(parents=True, exist_ok=True)
-    labels = {}
-    for label, entries in sorted(groups.items()):
-        slug = re.sub(r"[^a-z0-9]+", "-", label.lower().split(" (")[0]).strip("-")
-        if not SLUG.fullmatch(slug) or len(slug) > 63 or slug in labels or slug in ("base", "full"):
-            raise ValueError(f"Invalid or duplicate CTW component name: {label}")
-        expected = sum(RECORD.size + len(e.path.encode()) + e.size for e in entries)
-        if len(entries) > MAX_FILES or expected > MAX_CHUNKS * ctw.BLOCK:
-            raise ValueError(f"CTW component exceeds size or file count limit: {label}")
-        labels[slug] = label
+    bodies = {}
+    for slug, entries in sorted(groups.items()):
         folder = destination / slug
         folder.mkdir()
-        hashes = []
-        size = 0
-        for payload in _blocks(_records(tool, image, sorted(entries))):
-            digest = hashlib.sha256(payload).digest()
-            hashes.append(digest)
-            size += len(payload)
-            path = folder / (digest.hex() + ".ctw")
-            if not path.exists():
-                with path.open("xb") as stream:
-                    stream.write(ctw.PART.pack(ctw.PART_MAGIC, arch, version))
-                    stream.write(payload)
-        if size != expected:
-            raise ValueError(f"Incomplete CTW component: {label}")
-        header = HEADER.pack(MAGIC, arch, version, size, ctw.BLOCK, len(entries), slug.encode())
-        body = header + b"".join(hashes)
+        records = _records(tool, image, sorted(entries))
+        body = _manifest_body(slug, entries, records, arch, version, folder)
+        bodies[slug] = body
         (folder / MANIFEST).write_bytes(body + ctw._signature(body, public_key, key=key))
+    if embedded is not None and embedded != _inventory_text(bodies):
+        raise ValueError("Apps image component inventory differs from the signed streams")
     after = image.stat()
     if (not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns
             or before.st_size != after.st_size):
         raise ValueError("Apps image changed during CTW component generation")
-    return labels
+    return {slug: _LABELS[slug] for slug in bodies}

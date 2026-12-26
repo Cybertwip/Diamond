@@ -196,7 +196,7 @@ def validate_tree_policy(tree):
     tree = Path(tree).resolve(strict=True)
     runtime = tree / "opt/diamond/runtime"
     metadata = {"etc/diamond-apps-release", "etc/diamond-apps-board",
-                "etc/diamond-apps.links", "etc/diamond-apps.sha256"}
+                "etc/diamond-apps.links", "etc/diamond-apps.sha256", "etc/diamond-component-content"}
     supervisor = "opt/diamond/bin/diamond-app-supervisor"
     if runtime.is_symlink() or not runtime.is_dir():
         raise ValueError("missing private runtime directory")

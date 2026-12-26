@@ -20,6 +20,7 @@ const (
 	appsBoard    = "etc/diamond-apps-board"
 	appsKernel   = "etc/diamond-apps-kernel"
 	appsLinks    = "etc/diamond-apps.links"
+	appsContent  = "etc/diamond-component-content"
 	appsTree     = "opt/diamond"
 	appsRuntime  = "opt/diamond/runtime"
 )
@@ -61,7 +62,7 @@ func appsRelative(s string) bool {
 }
 
 func appsMetadata(s string) bool {
-	return s == appsRelease || s == appsBoard || s == appsKernel || s == appsLinks
+	return s == appsRelease || s == appsBoard || s == appsKernel || s == appsLinks || s == appsContent
 }
 
 func appsIndependent(info fs.FileInfo) bool {
@@ -231,9 +232,9 @@ func verifyAppsTree(root, release, pinned string, out io.Writer) error {
 		total += n
 		return nil
 	}
-	for _, name := range []string{appsRelease, appsBoard, appsKernel, appsLinks} {
+	for _, name := range []string{appsRelease, appsBoard, appsKernel, appsLinks, appsContent} {
 		info, err := os.Lstat(filepath.Join(root, name))
-		if name == appsLinks && os.IsNotExist(err) {
+		if (name == appsLinks || name == appsContent) && os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {

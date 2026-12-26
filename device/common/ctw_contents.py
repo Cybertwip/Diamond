@@ -38,7 +38,7 @@ PROGRAMS = {
 def component(name):
     if name == "opt/diamond/bin/diamond-app-supervisor":
         return "Diamond app supervisor"
-    if name.startswith("etc/diamond-apps"):
+    if name.startswith("etc/diamond-apps") or name == "etc/diamond-component-content":
         return "Apps inventory"
     path = name.removeprefix("opt/diamond/runtime/")
     if path in PROGRAMS:

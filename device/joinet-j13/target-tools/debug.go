@@ -16,6 +16,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 	"unicode"
@@ -93,7 +94,7 @@ func (s *debugSession) reply(command string) (string, bool) {
 		return "Name: Joinet J13\nPlatform: linux\nArchitecture: armv7hf\n", true
 	case "capabilities":
 		if s.transfer != nil {
-			return "identity-v1 pair-v1 " + debugbridge.Capabilities + "\n", true
+			return "identity-v1 pair-v1 app-update-v1 " + debugbridge.Capabilities + "\n", true
 		}
 		return "identity-v1 pair-v1 flash-diagnostics\n", true
 	case "challenge":
@@ -275,6 +276,16 @@ func (s *debugSession) serve(ctx context.Context, tty io.ReadWriter) {
 				}
 				message := "Pair this computer and check deployment storage"
 				if _, err = fmt.Fprintf(tty, "MIXDBG/2 ERR %d\n%s", len(message), message); err != nil {
+					return
+				}
+			} else if command == "CTW" {
+				port, ok := tty.(*os.File)
+				if !ok || reader.Buffered() != 0 || s.transfer.Command("") != nil {
+					return
+				}
+				cmd := exec.CommandContext(ctx, "/opt/diamond/runtime/usr/bin/diamond-ota", "receive", "joinet-j13", "arm")
+				cmd.Stdin, cmd.Stdout = port, port
+				if _, err = io.WriteString(tty, "MIXDBG/2 OK 0\n"); err != nil || cmd.Run() != nil {
 					return
 				}
 			} else if command == "" || s.transfer.Command(command) != nil {

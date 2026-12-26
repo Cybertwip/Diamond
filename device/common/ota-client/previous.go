@@ -151,6 +151,22 @@ func checkImage(r io.Reader, n int64, digest string) error {
 	return requireEOF(r)
 }
 
+func (c *client) verifyStoredParts(ctx context.Context, p *previous, slug string, m *manifest, buf []byte) error {
+	for _, part := range m.parts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := fmt.Sprintf("%s/%x.ctw", slug, part.hash)
+		if err := p.read(name, func(r io.Reader) error {
+			var tag [17]byte
+			return c.readPart(r, m, part.hash, tag[:], buf[:part.size])
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Only retire our own already-installed update. Check the signed versions,
 // every file's contents and the exact whitelist, even on writable media.
 func (c *client) verifyPrevious(ctx context.Context, p *previous, local installed) error {
@@ -186,17 +202,11 @@ func (c *client) verifyPrevious(ctx context.Context, p *previous, local installe
 				return errKeep
 			}
 			expected += 2 + len(m.parts) // directory, manifest and unique payloads
-			for _, part := range m.parts {
-				if err := ctx.Err(); err != nil {
-					return err
+			if err := c.verifyStoredParts(ctx, p, item.Slug, m, buf); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
-				name := fmt.Sprintf("%s/%x.ctw", item.Slug, part.hash)
-				if err := p.read(name, func(r io.Reader) error {
-					var tag [17]byte
-					return c.readPart(r, m, part.hash, tag[:], buf[:part.size])
-				}); err != nil {
-					return errKeep
-				}
+				return errKeep
 			}
 		}
 	}

@@ -60,6 +60,7 @@ type client struct {
 	http         *http.Client
 	key          ed25519.PublicKey
 	progress     io.Writer
+	local        *localSource
 	componentDir string // empty when the running boot verifier only handles whole images
 }
 
@@ -160,7 +161,7 @@ func (c *client) latest(ctx context.Context, local installed) (offer, error) {
 			o.Boot = nil
 		}
 	}
-	if err := c.selectComponents(&o, local.apps); err != nil {
+	if err := c.selectComponents(ctx, &o, local.apps); err != nil {
 		return offer{}, err
 	}
 	// These are the usable slots in ctw-boot.h. Pixi reserves 2 MiB for
@@ -184,11 +185,6 @@ func (c *client) check(ctx context.Context, local installed) error {
 			if _, err := c.readManifest(ctx, kind, img, true); err != nil {
 				return err
 			}
-		}
-	}
-	for _, part := range o.Components {
-		if _, err := c.readComponent(ctx, part); err != nil {
-			return err
 		}
 	}
 	return json.NewEncoder(c.progress).Encode(o)
@@ -218,8 +214,9 @@ func (c *client) confirm(ctx context.Context, local installed, raw string) (offe
 }
 
 func run(ctx context.Context, args []string) error {
-	if !(len(args) == 3 && args[0] == "check" || len(args) == 5 && args[0] == "stage") {
-		return errors.New("usage: diamond-ota check BOARD ARCH | diamond-ota stage BOARD ARCH MEDIA OFFER")
+	argc := map[string]int{"check": 3, "inventory": 3, "serve": 3, "receive": 3, "stage": 5, "import": 5}
+	if len(args) == 0 || len(args) != argc[args[0]] {
+		return errors.New("usage: diamond-ota check|inventory|serve|receive BOARD ARCH | diamond-ota stage BOARD ARCH MEDIA OFFER | diamond-ota import BOARD ARCH MEDIA SOURCE")
 	}
 	target, err := boardTarget(args[1], args[2])
 	if err != nil {
@@ -229,27 +226,47 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("installed apps version: %w", err)
 	}
-	bv, err := readDecimal(bootVersion)
-	if err != nil {
-		return fmt.Errorf("installed boot version: %w", err)
-	}
-	local := installed{av, bv}
-	transport, err := downloadClient()
-	if err != nil {
-		return err
-	}
-	defer transport.CloseIdleConnections()
 	key, err := hex.DecodeString(releaseKey)
 	if err != nil {
 		return err
 	}
-	c := client{target: target, http: transport, key: key, progress: os.Stdout}
+	c := client{target: target, key: key, progress: os.Stdout}
 	if flag, err := os.Lstat("/etc/diamond-ctw-components"); av > 0 && err == nil && flag.Mode().IsRegular() {
 		c.componentDir = "/run/diamond-apps/.diamond-ctw"
 		if target.board == "joinet-j13" {
 			c.componentDir = "/mnt/apps/.diamond-ctw"
 		}
 	}
+	if args[0] == "inventory" {
+		state, err := c.installedComponents(av)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(c.progress).Encode(state)
+	}
+	bv, err := readDecimal(bootVersion)
+	if err != nil {
+		return fmt.Errorf("installed boot version: %w", err)
+	}
+	local := installed{av, bv}
+	switch args[0] {
+	case "serve", "receive":
+		c.progress = io.Discard
+		return localUpdate(ctx, args[0], &c, local)
+	case "import":
+		media, err := openMedia(args[3])
+		if err != nil {
+			return err
+		}
+		defer media.Close()
+		return c.importComponents(ctx, media, args[4], local)
+	}
+	transport, err := downloadClient()
+	if err != nil {
+		return err
+	}
+	defer transport.CloseIdleConnections()
+	c.http = transport
 	if args[0] == "check" {
 		return c.check(ctx, local)
 	}

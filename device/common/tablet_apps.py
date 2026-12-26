@@ -22,6 +22,7 @@ J36 = HERE.parent / "j36-ultra"
 sys.path.append(str(TABLET))
 import application_runtime as runtime
 import apps_verity
+import ctw_components
 import update_package
 from build_cache import digest_file, fingerprint_tree, identity, lock, write_marker
 from win32_config import win32_setting
@@ -42,6 +43,7 @@ def source_key(bits, compiler, box_compiler):
              J36 / "build-app-gl.sh", J36 / "virtualgl-lima.patch", J36 / "tools/app-gl-device.c", HERE / "apt-cache.sh",
              J36 / "openxcloud-gl.patch", J36 / "openxcloud-handheld.patch", *LICENSES]
     files.extend(HERE / name for name in (
+        "ctw_components.py", "ctw_contents.py", "split_ctw.py",
         "android-sd.h", "share-inbox.h", "app-startup.h", "camera-device.h", "neogeo.h", "books.h", "debug-apk.h", "debug-guest-mount.h",
         "debug-windows.h", "x11-window.h", "launcher-restrictions.h", "xbox-credentials.h", "win32_config.py", "openxcloud-profile.sh",
         "openxcloud-session-lifecycle.patch", "android-runtime-packages.txt", "stage-wine32.py",
@@ -110,6 +112,8 @@ def seal_runtime(source, report, output, capacity=apps_verity.MAX_BYTES):
             f"{p.relative_to(tree).as_posix()}\t{os.readlink(p)}\n"
             for p in sorted((prefix / "runtime").rglob("*")) if p.is_symlink()))
         apps_verity.validate_tree_policy(tree)
+        (tree / ctw_components.INVENTORY).write_bytes(
+            ctw_components.tree_inventory(tree, 64 if arch == "arm64" else 32))
         manifest = etc / "diamond-apps.sha256"
         manifest.write_text("".join(
             f"{digest_file(p)}  {p.relative_to(tree).as_posix()}\n"

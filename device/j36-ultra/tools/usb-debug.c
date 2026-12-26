@@ -11,6 +11,7 @@
 #include <sys/klog.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/wait.h>
 #ifdef DIAMOND_DEBUG_PIXI7
 #include <sys/ioctl.h>
 #include <sys/vfs.h>
@@ -29,6 +30,7 @@
 #define DEBUG_SERIAL "/run/j36/usb-serial"
 #define DEBUG_OFFLINE "Diamond app storage is offline. Insert a valid VIRTUA SD card."
 #endif
+#define UPDATE_CLIENT "/opt/diamond/runtime/usr/bin/diamond-ota"
 #include "debug-app.h"
 #include "../../common/debug-apk.h"
 #ifdef DIAMOND_BOX64
@@ -86,7 +88,8 @@ static int snapshot(const char *command, int app_storage)
     if (!strcmp(command, "capabilities")) {
         if (!app_storage) return snprintf(reply,sizeof reply,"pair-v1 identity-v1 flash-diagnostics\n");
         return snprintf(reply,sizeof reply,
-            "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1 typed-apps-v1 apkm-v1%s%s\n",
+            "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1 typed-apps-v1 apkm-v1%s%s%s\n",
+            !access(UPDATE_CLIENT,X_OK) ? " app-update-v1" : "",
             debug_guest_ready(DEBUG_APP_APK) ? " apk-install-v1 apkm-install-v1" : "",
             debug_guest_ready(DEBUG_APP_WINDOWS) ? " windows-runtime-v1" : "");
     }
@@ -229,6 +232,34 @@ static int send_all(int fd, const char *p, int n)
 #include "debug-files.h"
 #include "debug-pair.h"
 
+/* Give one authenticated session to the same receiver used for Wi-Fi.
+ * No command arguments or filesystem paths come from the host. */
+static int receive_update(int fd)
+{
+#ifdef DIAMOND_DEBUG_PIXI7
+    const char *board = "alcatel-pixi7";
+#else
+    const char *board = "j36-ultra";
+#endif
+#ifdef DIAMOND_BOX64
+    const char *arch = "arm64";
+#else
+    const char *arch = "arm";
+#endif
+    if (access(UPDATE_CLIENT,X_OK)) return v2_reply(fd,"ERR","App updater unavailable");
+    pid_t pid = fork();
+    if (pid < 0) return v2_reply(fd,"ERR","Cannot start app updater");
+    if (!pid) {
+        if (dup2(fd,STDIN_FILENO) < 0 || dup2(fd,STDOUT_FILENO) < 0 ||
+            v2_reply(fd,"OK","")) _exit(1);
+        execl(UPDATE_CLIENT,"diamond-ota","receive",board,arch,(char *)NULL);
+        _exit(1);
+    }
+    int status;
+    while (waitpid(pid,&status,0) < 0) if (errno != EINTR) return -1;
+    return WIFEXITED(status) && !WEXITSTATUS(status) ? 0 : -1;
+}
+
 static void serve(int fd, const struct debug_paths *paths, const struct trust_paths *trust)
 {
     struct termios tty;
@@ -267,6 +298,9 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
         if (!strncmp(cmd, "MIXDBG/2 ", 9)) {
             if (!pair.authorized) {
                 if (v2_reply(fd,"ERR","Pair this computer with the handheld first")) break;
+            } else if (paths && !strcmp(cmd+9,"CTW")) {
+                discard_package(&package);
+                if (receive_update(fd)) break;
             } else if (paths ? transfer(fd, cmd+9, paths, &package) : v2_reply(fd,"ERR",DEBUG_OFFLINE)) break;
         } else if (!strncmp(cmd, "MIXDBG/1 ", 9)) {
             char *command = cmd+9;

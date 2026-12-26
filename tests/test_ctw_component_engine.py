@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,30 @@ int exercise(int media, int root, const char *slug, unsigned arch, uint64_t inst
     free(stream.buf);
     return result;
 }
+
+/* Run the real slot state machine on a tag file and a separate temporary
+ * directory. Stub only the privileged loop/mount operations. */
+static int mounted_root;
+#undef open
+#define open(path,flags) dup(mounted_root)
+#define mkdtemp(point) (mounted_root < 0 ? NULL : (point))
+#define rmdir(point) ((void)(point))
+#define mount(dev,point,kind,flags,options) ((void)(flags), 0)
+#define umount(point) 0
+#define ioctl(fd,command,arg) ((void)(arg), 0)
+#define MS_NODEV 0
+#define MS_NOSUID 0
+#define MS_NOEXEC 0
+#define MS_NOATIME 0
+#define MS_RDONLY 1
+#include "ctw-component-slot.h"
+
+int slot_update(int media, int fd, int root, const unsigned char *key, int writable) {
+    mounted_root = root;
+    free_bytes = 0;
+    if (ctw_components_present(media) != 1) return -3;
+    return ctw_component_slot(media,fd,NULL,32,key,writable);
+}
 """
 
 
@@ -71,14 +96,20 @@ class ComponentEngine(unittest.TestCase):
         root = Path(temp.name)
         source, library = root / "component.c", root / "component.so"
         source.write_text(HARNESS)
+        (root / "linux").mkdir()
+        (root / "linux/loop.h").write_text("/* no loop device */\n")
         link = sodium if os.path.isabs(sodium) else "-l:" + sodium
         shared = "-dynamiclib" if sys.platform == "darwin" else "-shared"
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-fPIC",
-                        shared, "-I", COMMON, source, link, "-o", library], check=True)
-        cls.engine = ctypes.CDLL(str(library)).exercise
+                        shared, "-I", root, "-I", COMMON, source, link, "-o", library], check=True)
+        lib = ctypes.CDLL(str(library))
+        cls.engine = lib.exercise
         cls.engine.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint,
                                ctypes.c_uint64, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint]
         cls.engine.restype = ctypes.c_int
+        cls.slot_update = lib.slot_update
+        cls.slot_update.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        cls.slot_update.restype = ctypes.c_int
         cls.keys = dict(key=root / "test.pem", public_key=root / "test.pub")
         subprocess.run([ctw.openssl(), "genpkey", "-algorithm", "Ed25519", "-out", cls.keys["key"]],
                        check=True)
@@ -124,6 +155,33 @@ class ComponentEngine(unittest.TestCase):
         self.assertEqual(self.process(folder, **options), 1)
         self.assertEqual(self.process(folder, write=True, **options), 1)
 
+    def media(self, *folders, pending=None):
+        directory = self.root / "update"
+        directory.mkdir()
+        for folder in folders:
+            folder.rename(directory / folder.name)
+        sectors = bytearray(2048)
+        ctw.PART.pack_into(sectors, 0, b"DMAPP003", 32, 10)
+        if pending:
+            header = (directory / pending / component.MANIFEST).read_bytes()
+            struct.pack_into("<8sQQB8s32s64s", sectors, 512, b"DMPEND03", 10, 20, 32, b"DMCMP001",
+                             hashlib.sha256(header).digest(), pending.encode())
+        struct.pack_into("<I", sectors, 1024 + 24, 2)
+        struct.pack_into("<H", sectors, 1024 + 56, 0xef53)
+        struct.pack_into("<16s", sectors, 1024 + 120, b"DIAMOND_APPS")
+        (self.root / "sectors").write_bytes(sectors)
+        return directory
+
+    def update(self, writable=True):
+        media = os.open(self.root / "update", os.O_RDONLY | os.O_DIRECTORY)
+        root = os.open(self.slot, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with (self.root / "sectors").open("r+b") as fd:
+                return self.slot_update(media, fd.fileno(), root, self.public, writable)
+        finally:
+            os.close(root)
+            os.close(media)
+
     @unittest.skipUnless(shutil.which("mke2fs") and ctw_contents.debugfs_path(), "e2fsprogs required")
     def test_books_and_camera_from_real_ext4(self):
         tree, image, update = self.root / "tree", self.root / "apps.img", self.root / "update"
@@ -158,7 +216,91 @@ class ComponentEngine(unittest.TestCase):
         self.assertEqual((self.state / "base").read_bytes(), b"10\n")
         for folder in (books, camera_update):
             self.assertEqual((self.state / folder.name).read_bytes(), b"20\n")
+            digest = hashlib.sha256((folder / "component.ctw").read_bytes()[24:-64]).hexdigest()
+            self.assertEqual((self.state / (folder.name + ".content")).read_text(), f"20 {digest}\n")
             self.assertEqual(self.process(folder, installed=20), 0)
+
+    def test_content_marker_failure_keeps_floor_retriable(self):
+        version = 2**64 - 1
+        folder = self.signed([record(BOOKS + "new", b"data")], version=version)
+        self.state.mkdir()
+        marker = self.state / "books.content"
+        marker.mkdir()
+        self.assertEqual(self.process(folder, write=True), -1)
+        self.assertFalse((self.state / "books").exists())
+        marker.rmdir()
+        self.install(folder)
+        digest = hashlib.sha256((folder / "component.ctw").read_bytes()[24:-64]).hexdigest()
+        self.assertEqual(marker.read_text(), f"{version} {digest}\n")
+
+    def test_legacy_floors_protect_overlapping_groups_in_both_directions(self):
+        self.state.mkdir()
+        (self.state / "base").write_text("10\n")
+        for old, group in (("usr-bin", "system-runtime"), ("diamond-services", "windows-runtime"),
+                           ("arm-linux-gnueabihf-libraries", "system-runtime"), ("box86", "launcher-runtime"),
+                           ("wine", "windows-runtime")):
+            with self.subTest(old=old, group=group):
+                path = component.RUNTIME + "usr/bin/test"
+                (self.state / old).write_text("30\n")
+                self.assertEqual(self.process(self.signed([record(path, b"x")], group), installed=30), 0)
+                (self.state / old).unlink()
+                (self.state / group).write_text("30\n")
+                self.assertEqual(self.process(self.signed([record(path, b"x")], old), installed=30), 0)
+                (self.state / group).unlink()
+
+    def test_legacy_android_and_split_launcher_versions(self):
+        path = component.RUNTIME + "opt/diamond-apk/share/apk-starter/apk_starter/launch.py"
+        apk = component.RUNTIME + "opt/diamond-apk/bin/apk-starter"
+        self.install(self.signed([record(path, b"legacy")], "android-runtime", version=21))
+        self.assertFalse((self.state / "android-runtime.content").exists())
+        self.assertEqual(self.process(self.signed([record(path, b"x")], "launcher-runtime"), installed=21), 0)
+        self.install(self.signed([record(path, b"launcher")], "launcher-runtime", version=25), installed=21)
+        self.assertEqual(self.process(self.signed([record(path, b"x")], "android-runtime", version=23),
+                                      installed=25), 0)
+        self.install(self.signed([record(apk, b"android")], "android-runtime", version=25), installed=25)
+        self.install(self.signed([record(apk, b"new")], "android-runtime", version=30), installed=25)
+        self.install(self.signed([record(path, b"next")], "launcher-runtime", version=26), installed=30)
+        self.assertEqual((self.slot / path).read_bytes(), b"next")
+
+    def test_slot_dependencies_stop_on_incomplete_runtime_and_retry(self):
+        folders = [self.signed([record(component.RUNTIME + slug, b"new")], slug)
+                   for slug in ("windows", "windows-runtime", "launcher-runtime", "system-runtime")]
+        media = self.media(*folders)
+        index = media / "launcher-runtime" / component.MANIFEST
+        missing = index.rename(self.root / "missing")
+        self.assertEqual(self.update(writable=False), -1)
+        self.assertFalse(self.state.exists())
+        self.assertEqual(self.update(), -1)
+        self.assertTrue((self.state / "system-runtime").is_file())
+        self.assertFalse((self.state / "windows-runtime").exists())
+        self.assertFalse((self.state / "windows").exists())
+        missing.rename(index)
+        self.assertEqual(self.update(), 1)
+        self.assertEqual(self.update(), 0)
+        for folder in folders:
+            self.assertEqual((self.state / folder.name).read_text(), "20\n")
+
+    def test_pending_digest_stays_pinned_and_remaining_runtimes_stay_ordered(self):
+        payload = [record(BOOKS + "reader", b"unchanged")]
+        books = self.signed(payload)
+        media = self.media(books, self.signed([record(component.RUNTIME + "sys", b"s")], "system-runtime"),
+                           self.signed([record(component.RUNTIME + "shared", b"l")], "launcher-runtime"),
+                           self.signed([record(component.RUNTIME + "wine", b"w")], "windows-runtime"),
+                           pending="books")
+        index = media / "books" / component.MANIFEST
+        original = index.read_bytes()
+        # Equal content with a different signed release must never clear a pending update.
+        index.write_bytes((self.signed(payload, version=21) / component.MANIFEST).read_bytes())
+        self.assertEqual(self.update(), -2)
+        self.assertFalse(self.state.exists())
+        index.write_bytes(original)
+        launcher = media / "launcher-runtime"
+        next(p for p in launcher.iterdir() if p.name != component.MANIFEST).unlink()
+        self.assertEqual(self.update(), -1)
+        self.assertEqual((self.state / "books").read_text(), "20\n")
+        self.assertEqual((self.state / "system-runtime").read_text(), "20\n")
+        self.assertFalse((self.state / "windows-runtime").exists())
+        self.assertEqual((self.root / "sectors").read_bytes()[512:1024], bytes(512))
 
     def test_independent_floors_and_corrupt_state(self):
         def books(v):
