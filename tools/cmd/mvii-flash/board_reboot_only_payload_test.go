@@ -56,6 +56,9 @@ _Static_assert(FEED_CAP_REBOOT_NORMAL == (1u << 17), "normal reboot capability c
 struct frame { uint16_t type; uint32_t seq, len; };
 static uint64_t g_next_stream_offset, g_transfer_len;
 static uint32_t g_started;
+static uint32_t g_usb_active;
+static uint8_t g_usb_token[USB_TOKEN_SIZE];
+static int feed_usb_high_speed(void) { return 0; }
 static uint32_t expected_sequence, last_status, advertised_caps;
 static unsigned clears, brom_sets, resets, done, errors, hellos;
 static unsigned events[8], event_count;
@@ -108,6 +111,7 @@ FORBIDDEN_HANDLER(handle_data)
 FORBIDDEN_HANDLER(handle_finish)
 FORBIDDEN_HANDLER(handle_read)
 FORBIDDEN_HANDLER(handle_user_capacity)
+FORBIDDEN_HANDLER(handle_usb_switch)
 FORBIDDEN_HANDLER(handle_run_stage1)
 `
 

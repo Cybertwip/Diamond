@@ -9,6 +9,8 @@ import (
 
 const mtkLinuxTCSBRK = 0x5409
 
+func (p *mtkSerialPort) j36Link() j36USBLink { return j36TTYLink(p.file.Name()) }
+
 func configureMTKSerialFD(fd int) error {
 	var termios syscall.Termios
 	if err := ioctlTermios(fd, syscall.TCGETS, &termios); err != nil {

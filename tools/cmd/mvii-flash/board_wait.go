@@ -88,6 +88,9 @@ func waitBoardMTKSession(ctx context.Context, cfg config, payload mtkFeedPayload
 			selected.device = device.ID
 			client, hello, stop, err := svc.connectMTK(ctx, selected, payload, device)
 			if err == nil {
+				if client.device != "" {
+					device.ID = client.device // the USB address may change at high-speed negotiation
+				}
 				fmt.Fprintf(out, "Device: %s\n", device.ID)
 				return client, hello, stop, nil
 			}
@@ -152,34 +155,8 @@ func connectBoardMTKSession(ctx context.Context, cfg config, payload mtkFeedPayl
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	var port mtkPort
-	usb, native, err := openBoardMTKUSBPort(ctx, device)
-	if native {
-		port = usb
-	} else if err == nil {
-		// Verify tty descriptor identity again immediately before opening it.
-		devices, listErr := listBoardMTKDevices()
-		if listErr != nil {
-			return fail(listErr)
-		}
-		current, count := boardBROM(devices, device.ID)
-		if count != 1 {
-			return fail(errBoardConnectAgain)
-		}
-		if current != device {
-			return fail(errors.New("selected J36 USB identity changed before opening"))
-		}
-		var serial *mtkSerialPort
-		serial, err = openMTKSerialPort(device.ID, 115200)
-		if err == nil {
-			serial.setContext(ctx)
-			port = serial
-		}
-	}
+	port, err := openBoardMTKPort(ctx, device)
 	if err != nil {
-		if errors.Is(err, errBoardConnectAgain) || os.IsNotExist(err) || isDeviceGoneError(err) {
-			return fail(fmt.Errorf("%w: %v", errBoardConnectAgain, err))
-		}
 		return fail(err)
 	}
 	client := &mtkSerialClient{port: port, device: device.ID, feedNoReset: true, feedQuiet: true,
@@ -191,7 +168,14 @@ func connectBoardMTKSession(ctx context.Context, cfg config, payload mtkFeedPayl
 			_ = port.Close()
 		}
 	}()
-	if err := client.handshake(time.Now().Add(mtkSerialOpenHandshake)); err != nil {
+	if j36LinkOf(port).loader {
+		// This USB revision only speaks M7F1. Never send a BROM handshake.
+		hello, ready, err := client.probeMTKFeedPayloadQuick()
+		if !ready || hello.Flags&mtkFeedUSBActive == 0 {
+			return fail(fmt.Errorf("resident J36 USB loader did not answer HELLO: %v", err))
+		}
+		client.feedPayloadReady, client.feedPayloadHello = true, hello
+	} else if err := client.handshake(time.Now().Add(mtkSerialOpenHandshake)); err != nil {
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
 		}
@@ -232,4 +216,38 @@ func connectBoardMTKSession(ctx context.Context, cfg config, payload mtkFeedPayl
 	// return any error to the caller; never restart an uncertain transaction.
 	keep = true
 	return startMTKFeedPayloadSessionWithClient(cfg, payload, client)
+}
+
+func openBoardMTKPort(ctx context.Context, device boardMTKDevice) (mtkPort, error) {
+	var port mtkPort
+	usb, native, err := openBoardMTKUSBPort(ctx, device)
+	if native {
+		port = usb
+	} else if err == nil {
+		// Verify tty descriptor identity again immediately before opening it.
+		devices, listErr := listBoardMTKDevices()
+		if listErr != nil {
+			return nil, listErr
+		}
+		current, count := boardBROM(devices, device.ID)
+		if count != 1 {
+			return nil, errBoardConnectAgain
+		}
+		if current != device {
+			return nil, errors.New("selected J36 USB identity changed before opening")
+		}
+		var serial *mtkSerialPort
+		serial, err = openMTKSerialPort(device.ID, 115200)
+		if err == nil {
+			serial.setContext(ctx)
+			port = serial
+		}
+	}
+	if err != nil {
+		if errors.Is(err, errBoardConnectAgain) || os.IsNotExist(err) || isDeviceGoneError(err) {
+			return nil, fmt.Errorf("%w: %v", errBoardConnectAgain, err)
+		}
+		return nil, err
+	}
+	return port, nil
 }

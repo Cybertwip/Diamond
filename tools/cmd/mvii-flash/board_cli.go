@@ -679,13 +679,27 @@ func (p *boardFlashPlan) mtkConfig(device string) config {
 }
 
 func listBoardMTKDevices() ([]boardMTKDevice, error) {
-	if devices, supported, err := listBoardMTKUSBDevices(); supported || err != nil {
+	return listBoardMTKDevicesAt("")
+}
+
+func listBoardMTKDevicesAt(loaderPath string) ([]boardMTKDevice, error) {
+	if devices, supported, err := listBoardMTKUSBDevices(loaderPath); supported || err != nil {
 		return devices, err
 	}
 	if runtime.GOOS != "linux" {
 		return nil, errors.New("J36 requires a libusb-enabled macOS or Windows build, or Linux tty USB support")
 	}
-	return listLinuxBoardMTKDevices("/sys/class/tty", "/dev")
+	devices, err := listLinuxBoardMTKDevices("/sys/class/tty", "/dev")
+	if loaderPath == "" || err != nil {
+		return devices, err
+	}
+	var matches []boardMTKDevice
+	for _, d := range devices {
+		if link := j36TTYLink(d.ID); link.loader && link.path == loaderPath {
+			matches = append(matches, d)
+		}
+	}
+	return matches, nil
 }
 func listLinuxBoardMTKDevices(sysRoot, devRoot string) ([]boardMTKDevice, error) {
 	entries, err := os.ReadDir(sysRoot)

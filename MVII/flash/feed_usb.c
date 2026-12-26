@@ -227,6 +227,11 @@ void feed_usb_attach(void) {
     USB16(6) = 7;
     USB16(8) = 2;
     USB8(11) = 0x27;
+    // Like LK, cache instructions only. The entry stub has invalidated
+    // the I-cache and the ROM no longer needs to run its USB callbacks.
+    uint32_t sctlr;
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
+    __asm__ volatile("mcr p15, 0, %0, c1, c0, 0\n isb" :: "r"(sctlr | 0x1000u) : "memory");
     POWER = HSENAB | SOFTCONN;
 }
 

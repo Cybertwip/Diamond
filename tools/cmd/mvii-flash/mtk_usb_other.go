@@ -12,7 +12,7 @@ func openBoardMTKUSBPort(context.Context, boardMTKDevice) (mtkPort, bool, error)
 	return nil, false, nil
 }
 
-func listBoardMTKUSBDevices() ([]boardMTKDevice, bool, error) {
+func listBoardMTKUSBDevices(string) ([]boardMTKDevice, bool, error) {
 	return nil, false, nil
 }
 

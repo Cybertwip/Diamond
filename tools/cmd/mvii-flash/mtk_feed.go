@@ -43,8 +43,12 @@ const (
 	mtkFeedFrameCommand      = 0x0008
 	mtkFeedFrameDataLZ4      = 0x0009
 	mtkFeedFrameRebootNormal = 0x000A
+	mtkFeedFrameUSBSwitch    = 0x000C
 	mtkFeedCapLZ4            = 1 << 16
 	mtkFeedCapRebootNormal   = 1 << 17
+	mtkFeedCapUSBSwitch      = 1 << 18
+	mtkFeedUSBActive         = 1 << 19
+	mtkFeedUSBHighSpeed      = 1 << 20
 	mtkFeedFrameAck          = 0x8001
 	mtkFeedFrameDone         = 0x8002
 	mtkFeedFrameLog          = 0x8003
@@ -137,6 +141,9 @@ var mtkFeedMagic = []byte{'M', '7', 'F', '1'}
 //	         a battery pull after an interrupted run.
 //	REBOOT_NORMAL empty payload; advertised by capability bit 17. Clears the
 //	         volatile download latch and resets to normal boot without storage IO.
+//	USB_SWITCH [16 random bytes] before START, only with capability bit 18.
+//	         After re-enumeration HELLO returns the token after the name's
+//	         terminating NUL. Bit 19 indicates the new transport, bit 20 HS.
 //	COMMAND  ASCII command for live hardware probes (help, probe, keys, display,
 //	         sd, usb, wifi, audio, speaker-noise). The payload remains resident.
 //
@@ -167,6 +174,7 @@ type mtkFeedHello struct {
 	BlockSize uint32
 	Flags     uint32
 	Name      string
+	USBToken  [16]byte
 }
 
 type mtkFeedWritePlan struct {
@@ -558,6 +566,13 @@ func startMTKFeedPayloadSessionWithClient(cfg config, payload mtkFeedPayloadImag
 		}
 
 		hello, err = client.waitMTKFeedHello()
+		if err != nil {
+			return nil, mtkFeedHello{}, func() {}, err
+		}
+	}
+	if p := cfg.mtkBoardPlan; p != nil && p.options.worker == "" &&
+		(p.options.action == "apps" || p.options.action == "diamond") {
+		hello, err = client.prepareJ36USB(cfg.mtkBoardContext, hello, reopenJ36USB)
 		if err != nil {
 			return nil, mtkFeedHello{}, func() {}, err
 		}
@@ -4865,6 +4880,12 @@ func parseMTKFeedHello(payload []byte) mtkFeedHello {
 		hello.BlockSize = binary.LittleEndian.Uint32(payload[4:8])
 		hello.Flags = binary.LittleEndian.Uint32(payload[8:12])
 		hello.Name = trimMTKFeedString(payload[12:])
+		if hello.Flags&mtkFeedUSBActive != 0 {
+			_, token, found := bytes.Cut(payload[12:], []byte{0})
+			if found && len(token) == len(hello.USBToken) {
+				copy(hello.USBToken[:], token)
+			}
+		}
 	} else {
 		hello.Name = trimMTKFeedString(payload)
 	}

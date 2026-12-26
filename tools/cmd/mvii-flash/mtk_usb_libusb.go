@@ -64,6 +64,7 @@ func libusbErrName(rc C.int) string {
 }
 
 type mtkUSBPort struct {
+	link   j36USBLink
 	ctx    context.Context // Optional board-operation cancellation; set before use.
 	handle *C.libusb_device_handle
 	iface  C.int
@@ -72,6 +73,27 @@ type mtkUSBPort struct {
 	mu     sync.Mutex
 	closed bool
 	rbuf   []byte // bytes already pulled from the device but not yet consumed
+}
+
+func (p *mtkUSBPort) j36Link() j36USBLink { return p.link }
+
+func mtkUSBLink(dev *C.libusb_device) j36USBLink {
+	var link j36USBLink
+	var ports [8]C.uint8_t
+	if n := C.libusb_get_port_numbers(dev, &ports[0], C.int(len(ports))); n > 0 {
+		link.path = fmt.Sprintf("%d-%v", C.libusb_get_bus_number(dev), ports[:n])
+	}
+	var desc C.struct_libusb_device_descriptor
+	if C.libusb_get_device_descriptor(dev, &desc) == 0 {
+		link.loader = desc.bcdDevice == 0x0201 && desc.bcdUSB == 0x0200
+	}
+	switch C.libusb_get_device_speed(dev) {
+	case C.LIBUSB_SPEED_HIGH:
+		link.mbps = 480
+	case C.LIBUSB_SPEED_FULL:
+		link.mbps = 12
+	}
+	return link
 }
 
 // usbReadChunk is the scratch size for a single bulk IN. It is a multiple of the
@@ -186,7 +208,7 @@ func openMTKUSBPortIdentity(selected, description string, bromOnly bool) (*mtkUS
 
 // Listing reads cached USB descriptors only; it does not open, claim, reset or
 // change the configuration of any device.
-func listBoardMTKUSBDevices() ([]boardMTKDevice, bool, error) {
+func listBoardMTKUSBDevices(loaderPath string) ([]boardMTKDevice, bool, error) {
 	if err := libusbInit(); err != nil {
 		return nil, true, err
 	}
@@ -201,6 +223,12 @@ func listBoardMTKUSBDevices() ([]boardMTKDevice, bool, error) {
 		var desc C.struct_libusb_device_descriptor
 		if C.libusb_get_device_descriptor(dev, &desc) != 0 || uint16(desc.idVendor) != mtkUSBVendorID || uint16(desc.idProduct) == mviiDebugConsolePID {
 			continue
+		}
+		if loaderPath != "" {
+			link := mtkUSBLink(dev)
+			if !link.loader || link.path != loaderPath {
+				continue
+			}
 		}
 		found = append(found, boardMTKDevice{
 			Product:     uint16(desc.idProduct),
@@ -344,7 +372,7 @@ func openMTKUSBDevice(dev *C.libusb_device) (*mtkUSBPort, error) {
 		C.libusb_close(handle)
 		return nil, mtkUSBOpenError(fmt.Sprintf("claim MediaTek interface %d", ifaceNum), rc)
 	}
-	return &mtkUSBPort{handle: handle, iface: C.int(ifaceNum), epIn: epIn, epOut: epOut}, nil
+	return &mtkUSBPort{link: mtkUSBLink(dev), handle: handle, iface: C.int(ifaceNum), epIn: epIn, epOut: epOut}, nil
 }
 
 func mtkUSBOpenError(operation string, rc C.int) error {
