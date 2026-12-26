@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #include "feed_lz4.h"
+#include "feed_usb.h"
 #include "mt6592_bootstatus.h"
 #include "mt6592_msdc.h"
 #include "mt6592_uart.h"
@@ -19,8 +20,13 @@ enum {
     FRAME_DATA_LZ4 = 0x0009u,
     FRAME_REBOOT_NORMAL = 0x000au,
     FRAME_USER_CAPACITY = 0x000bu,
+    FRAME_USB_SWITCH = 0x000cu,
     FEED_CAP_LZ4 = 1u << 16,
     FEED_CAP_REBOOT_NORMAL = 1u << 17,
+    FEED_CAP_USB_SWITCH = 1u << 18,
+    FEED_USB_ACTIVE = 1u << 19,
+    FEED_USB_HIGH_SPEED = 1u << 20,
+    USB_TOKEN_SIZE = 16u,
     FRAME_ACK = 0x8001u,
     FRAME_DONE = 0x8002u,
     FRAME_LOG = 0x8003u,
@@ -62,7 +68,9 @@ extern uint8_t __bss_start;
 extern uint8_t __bss_end;
 
 
-static uint8_t g_frame_payload[MAX_FRAME_PAYLOAD + (MAX_FEED_CHUNK >> 8) + 32u];
+static _Alignas(4) uint8_t g_frame_payload[MAX_FRAME_PAYLOAD + (MAX_FEED_CHUNK >> 8) + 32u];
+static uint8_t g_usb_token[USB_TOKEN_SIZE];
+static uint32_t g_usb_active;
 static usb_data_fn g_usb_get;
 static usb_data_fn g_usb_put;
 static usb_flush_fn g_usb_flush;
@@ -155,19 +163,32 @@ static void put_le64(uint8_t* p, uint64_t v) {
     put_le32(p + 4, (uint32_t)(v >> 32));
 }
 
-static uint32_t crc32_ieee(const uint8_t* data, uint32_t len) {
-    static const uint32_t table[16] = {
-        0x00000000u, 0x1db71064u, 0x3b6e20c8u, 0x26d930acu,
-        0x76dc4190u, 0x6b6b51f4u, 0x4db26158u, 0x5005713cu,
-        0xedb88320u, 0xf00f9344u, 0xd6d6a3e8u, 0xcb61b38cu,
-        0x9b64c2b0u, 0x86d3d2d4u, 0xa00ae278u, 0xbdbdf21cu,
-    };
-    uint32_t crc = 0xffffffffu;
-    for (uint32_t i = 0; i < len; ++i) {
-        crc ^= data[i];
-        crc = (crc >> 4) ^ table[crc & 0x0fu];
-        crc = (crc >> 4) ^ table[crc & 0x0fu];
+// Generate the slicing-by-four tables in SRAM once. Keep both the wire
+// CRC and the independent CRC of the uncompressed data.
+static uint32_t crc_table[4][256];
+
+static void crc32_init(void) {
+    for (unsigned i = 0; i < 256; i++) {
+        uint32_t c = i;
+        for (unsigned j = 0; j < 4; j++) {
+            for (unsigned bit = 0; bit < 8; bit++)
+                c = (c >> 1) ^ ((c & 1u) ? 0xedb88320u : 0);
+            crc_table[j][i] = c;
+        }
     }
+}
+
+static uint32_t crc32_ieee(const uint8_t* data, uint32_t len) {
+    typedef uint32_t word __attribute__((may_alias));
+    uint32_t crc = 0xffffffffu;
+    while (len >= 4 && !((uintptr_t)data & 3u)) {
+        crc ^= *(const word*)data;
+        crc = crc_table[3][crc & 255] ^ crc_table[2][(crc >> 8) & 255] ^
+              crc_table[1][(crc >> 16) & 255] ^ crc_table[0][crc >> 24];
+        data += 4;
+        len -= 4;
+    }
+    while (len--) crc = (crc >> 8) ^ crc_table[0][(crc ^ *data++) & 255];
     return ~crc;
 }
 
@@ -206,9 +227,10 @@ static void usb_reinit_for_vcom(void) {
     ((usb_response_fn)(uintptr_t)0x0000535du)(1, 0, 1);
 }
 
-static void usb_read_exact(void* data, uint32_t len) {
-    if (len == 0) return;
+static int usb_read_exact(void* data, uint32_t len) {
+    if (g_usb_active) return feed_usb_read(data, len);
     (void)g_usb_get(data, len);
+    return 1;
 }
 
 static void usb_write_exact(const void* data, uint32_t len) {
@@ -229,8 +251,12 @@ static void send_frame(uint16_t type, uint32_t seq, const uint8_t* payload, uint
     put_le32(header + 8, seq);
     put_le32(header + 12, payload_len);
     put_le32(header + 16, crc32_ieee(payload, payload_len));
-    usb_write_exact(header, FRAME_HEADER_SIZE);
-    usb_write_exact(payload, payload_len);
+    if (g_usb_active) {
+        feed_usb_reply(header, FRAME_HEADER_SIZE, payload, payload_len);
+    } else {
+        usb_write_exact(header, FRAME_HEADER_SIZE);
+        usb_write_exact(payload, payload_len);
+    }
 }
 
 static void send_status(uint16_t type, uint32_t seq, uint32_t status, const char* message) {
@@ -248,13 +274,21 @@ static void send_log(const char* message) {
 }
 
 static void send_hello(uint32_t seq) {
-    uint8_t payload[48];
     const char name[] = "MVIIFlash MT6592 USER PIO";
+    uint8_t payload[12 + sizeof(name) + USB_TOKEN_SIZE];
+    uint32_t flags = FEED_CAP_LZ4 | FEED_CAP_REBOOT_NORMAL | FEED_CAP_USB_SWITCH;
+    uint32_t len = 12 + sizeof(name);
+    if (g_usb_active) {
+        flags |= FEED_USB_ACTIVE;
+        if (feed_usb_high_speed()) flags |= FEED_USB_HIGH_SPEED;
+        copy_bytes(payload + len, g_usb_token, USB_TOKEN_SIZE);
+        len += USB_TOKEN_SIZE;
+    }
     put_le32(payload, MAX_FEED_CHUNK);
     put_le32(payload + 4, EMMC_BLOCK_SIZE);
-    put_le32(payload + 8, FEED_CAP_LZ4 | FEED_CAP_REBOOT_NORMAL);
+    put_le32(payload + 8, flags);
     copy_bytes(payload + 12, (const uint8_t*)name, sizeof(name));
-    send_frame(FRAME_HELLO, seq, payload, 12u + (uint32_t)sizeof(name));
+    send_frame(FRAME_HELLO, seq, payload, len);
 }
 
 static char* append_text(char* out, char* end, const char* text) {
@@ -289,7 +323,7 @@ static int read_frame(struct frame* out) {
     uint32_t got_crc;
 
     for (;;) {
-        usb_read_exact(&b, 1);
+        if (!usb_read_exact(&b, 1)) return -4;
         if (b == magic[matched]) {
             ++matched;
             if (matched == 4u) break;
@@ -301,7 +335,7 @@ static int read_frame(struct frame* out) {
     header[1] = magic[1];
     header[2] = magic[2];
     header[3] = magic[3];
-    usb_read_exact(header + 4, FRAME_HEADER_SIZE - 4u);
+    if (!usb_read_exact(header + 4, FRAME_HEADER_SIZE - 4u)) return -4;
 
     if (get_le16(header + 4) != FRAME_VERSION) return -1;
     out->type = get_le16(header + 6);
@@ -309,11 +343,22 @@ static int read_frame(struct frame* out) {
     len = get_le32(header + 12);
     want_crc = get_le32(header + 16);
     if (len > MAX_FRAME_PAYLOAD) return -2;
-    if (len != 0) usb_read_exact(g_frame_payload, len);
+    if (len && !usb_read_exact(g_frame_payload, len)) return -4;
     got_crc = crc32_ieee(g_frame_payload, len);
     if (got_crc != want_crc) return -3;
     out->len = len;
     return 0;
+}
+
+static void handle_usb_switch(const struct frame *f) {
+    if (g_started || g_usb_active || f->len != USB_TOKEN_SIZE) {
+        send_status(FRAME_ERROR, f->seq, FLASH_ERR_SEQUENCE, "invalid USB handover");
+        return;
+    }
+    copy_bytes(g_usb_token, g_frame_payload, USB_TOKEN_SIZE);
+    send_status(FRAME_ACK, f->seq, FLASH_OK, "");
+    feed_usb_attach();
+    g_usb_active = 1;
 }
 
 static void report_msdc_error(uint32_t seq, int err, const char* prefix) {
@@ -661,11 +706,13 @@ void mvii_arm_flash_stage_main(void) {
     mt6592_watchdog_disable();
     mt6592_uart_init();
     mt6592_uart_puts("\nMVIIFlash MT6592 native payload\n");
+    crc32_init();
     usb_init();
     send_hello(0);
 
     for (;;) {
         int err = read_frame(&f);
+        if (err == -4) continue; // USB reset or disconnect
         if (err != 0) {
             send_status(FRAME_ERROR, 0, FLASH_ERR_FRAME, "bad M7F1 frame");
             continue;
@@ -674,6 +721,9 @@ void mvii_arm_flash_stage_main(void) {
         switch (f.type) {
             case FRAME_HELLO:
                 send_hello(f.seq);
+                break;
+            case FRAME_USB_SWITCH:
+                handle_usb_switch(&f);
                 break;
             case FRAME_START:
                 handle_start(&f);

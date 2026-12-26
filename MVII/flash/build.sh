@@ -49,7 +49,7 @@ flags=(
     -Os
 )
 objects=()
-for source in flash_stage.S flash_stage.c stage1.c mt6592_pwrap.c mt6592_dram.c mt6592_bootinfo.c mt6592_bootstatus.c mt6592_msdc.c mt6592_uart.c backlight.c dsi_drv.c lcd_drv.c; do
+for source in flash_stage.S flash_stage.c feed_usb.c stage1.c mt6592_pwrap.c mt6592_dram.c mt6592_bootinfo.c mt6592_bootstatus.c mt6592_msdc.c mt6592_uart.c backlight.c dsi_drv.c lcd_drv.c; do
     object="$out/$source.o"
     "$clang" "${flags[@]}" -I"$here" -c "$here/$source" -o "$object"
     objects+=("$object")
