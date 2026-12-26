@@ -921,6 +921,38 @@ mod fullscreen_splash_tests {
     }
 
     #[test]
+    fn first_menu_shows_current_and_all_parked_cards_without_evicting_any() {
+        let (mut screen,path,_) = fixture(640,480,0,false);
+        let pixels=|value| Arc::new(vec![value;640*480*4]);
+        let mut apps:Vec<_>=(0..BACKGROUND_LIMIT).map(|i| BackgroundApp {
+            identity:(PathBuf::from(i.to_string()),vec![]), child:None,control:None,output:None,
+            snapshot:Some(diamond_j36::hyper64::Frame::park(pixels(10+i as u8),false)),
+        }).collect();
+        let mut card=AppPreview::from_pixels(pixels(13));
+        card.started-=Duration::from_secs(1);
+        assert_eq!(card.focus(&apps),3);
+        let current=card.current_bounds(640,480,&apps);
+        draw_recents(&mut screen,&mut apps,4,3);
+        shared_dashboard::app_card(&mut screen,current,Some(&card.snapshot),480,640*4,true);
+        for index in 0..4 {
+            let r=recent_bounds(640,480,4,index,index==3);
+            let center=(r.y+r.h/2) as usize*screen.stride+(r.x+r.w/2) as usize*4;
+            assert_eq!(screen.pixels[center],10+index as u8);
+        }
+        for index in [2,1,0,0] {
+            card.navigate(&apps,false);
+            assert_eq!(card.focus(&apps),index);
+        }
+        card.navigate(&apps,true);
+        assert_eq!(card.focus(&apps),1);
+        apps.remove(0);
+        assert_eq!(card.focus(&apps),0);
+        apps.remove(0);
+        assert_eq!(card.focus(&apps),apps.len());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn recents_expands_the_selected_frame_without_a_launch_splash() {
         let identity = (PathBuf::from(layout::app_runner()), vec![PathBuf::from("virtua")]);
         let parked = [BackgroundApp { identity: identity.clone(), snapshot: None,
@@ -928,7 +960,7 @@ mod fullscreen_splash_tests {
         assert_eq!(parked_index(&parked, &identity), Some(0));
         assert_eq!(parked_index(&parked, &(identity.0, vec![PathBuf::from("android")])), None);
         let pixels = Arc::new(vec![0x63; 640*480*4]);
-        for count in 1..=3 {
+        for count in 1..=BACKGROUND_LIMIT+1 {
             for index in 0..count {
                 let origin = recent_bounds(640, 480, count, index, true);
                 let mut card = AppPreview::from_pixels(pixels.clone());
@@ -1580,6 +1612,9 @@ struct AppPreview {
     snapshot: Arc<Vec<u8>>,
     started: Instant,
     expanding: Option<shared_dashboard::Rect>,
+    // The foreground app stays in its own slot until a switch is confirmed.
+    // Track a background choice by identity in case a process exits.
+    selected: Option<AppIdentity>,
 }
 
 fn recent_bounds(w:i32,h:i32,count:usize,index:usize,selected:bool)->shared_dashboard::Rect {
@@ -1589,10 +1624,23 @@ fn recent_bounds(w:i32,h:i32,count:usize,index:usize,selected:bool)->shared_dash
     shared_dashboard::Rect{x:(w-span*count as i32)/2+index as i32*span+(span-width)/2,
         y:(h-height)/2,w:width,h:height}
 }
+fn draw_recents(screen: &mut Screen, background: &mut [BackgroundApp], count: usize, selected: usize) {
+    for (i,app) in background.iter_mut().enumerate() {
+        let rect=recent_bounds(screen.width as i32,screen.height as i32,count,i,i==selected);
+        let (rows,stride)=(screen.height,screen.stride);
+        let pixels = app.snapshot.as_mut().and_then(diamond_j36::hyper64::Frame::pixels);
+        shared_dashboard::app_card(screen,rect,pixels,rows,stride,i==selected);
+        if pixels.is_none() {
+            let label=app_label(&app.identity);
+            screen.text_case(rect.x+8,rect.y+8,fit_text(&label,1,rect.w-16),1,0xffffff);
+        }
+    }
+}
+
 impl AppPreview {
     const RESUME:Duration=Duration::from_millis(165);
     fn from_pixels(snapshot:Arc<Vec<u8>>)->Self {
-        Self {snapshot,started:Instant::now(),expanding:None}
+        Self {snapshot,started:Instant::now(),expanding:None,selected:None}
     }
     fn new(screen: &Screen) -> Self {
         let mut snapshot=vec![0;screen.pixels.len()];
@@ -1602,6 +1650,22 @@ impl AppPreview {
     fn expand(&mut self, origin:shared_dashboard::Rect) {
         self.started=Instant::now();
         self.expanding=Some(origin);
+    }
+    fn focus(&self, apps: &[BackgroundApp]) -> usize {
+        self.selected.as_ref().and_then(|id| parked_index(apps,id)).unwrap_or(apps.len())
+    }
+    fn navigate(&mut self, apps: &[BackgroundApp], forward: bool) {
+        let index = self.focus(apps);
+        let next = if forward { index+1 } else { index.saturating_sub(1) };
+        self.selected = apps.get(next).map(|app| app.identity.clone());
+    }
+    fn current_bounds(&self,w:i32,h:i32,apps:&[BackgroundApp]) -> shared_dashboard::Rect {
+        let elapsed=self.started.elapsed();
+        if self.expanding.is_some() || apps.is_empty() { return self.bounds(w,h,elapsed); }
+        let target=recent_bounds(w,h,apps.len()+1,apps.len(),self.focus(apps)==apps.len());
+        let t=1.-(1.-(elapsed.as_secs_f32()*4.).min(1.)).powi(3);
+        let scale=|v:i32| (v as f32*t).round() as i32;
+        shared_dashboard::Rect{x:scale(target.x),y:scale(target.y),w:w-scale(w-target.w),h:h-scale(h-target.h)}
     }
     fn bounds(&self,w:i32,h:i32,elapsed:Duration)->shared_dashboard::Rect {
         if let Some(from)=self.expanding {
@@ -1613,10 +1677,13 @@ impl AppPreview {
         let (x,y)=((w as f32*t/8.) as i32,(h as f32*t/8.) as i32);
         shared_dashboard::Rect{x,y,w:w-2*x,h:h-2*y}
     }
-    fn draw(&self, screen: &mut Screen, status: &wifi::Status, alerts:&mut phone_notifications::Overlay) -> io::Result<()> {
-        let rect=self.bounds(screen.width as i32,screen.height as i32,self.started.elapsed());
+    fn draw(&self, screen: &mut Screen, status: &wifi::Status, alerts:&mut phone_notifications::Overlay,
+            apps:&mut [BackgroundApp]) -> io::Result<()> {
+        let rect=self.current_bounds(screen.width as i32,screen.height as i32,apps);
         shared_dashboard::background(screen,0.);
-        shared_dashboard::app_card(screen,rect,Some(&self.snapshot),screen.height,screen.stride,true);
+        let focus=self.focus(apps);
+        if self.expanding.is_none() { draw_recents(screen,apps,apps.len()+1,focus); }
+        shared_dashboard::app_card(screen,rect,Some(&self.snapshot),screen.height,screen.stride,focus==apps.len());
         if rect.y>=36 {status.draw(screen);}
         alerts.draw(screen);
         screen.present()
@@ -3737,7 +3804,7 @@ fn main() -> io::Result<()> {
                 app.identity.1.first().and_then(|arg|arg.to_str()).is_some_and(|arg| matches!(arg,"browser"|"xbox")));
             recent_selection = None;
         }
-        if recent_selection.is_none() {
+        if recent_selection.is_none() && paused.as_ref().is_none_or(|card|card.expanding.is_some()) {
             for frame in background.iter_mut().filter_map(|app| app.snapshot.as_mut()) { frame.hide(); }
         }
         if background.is_empty() { recent_selection = None; }
@@ -4392,7 +4459,9 @@ fn main() -> io::Result<()> {
         let mut pressed=read_keys(&mut devices,gip.then_some(&mut gip_view),app_owns_keyboard,vault_visible);
         let selecting_games=games_visible && !power_menu && !standby && !pad_controls && !vault_visible
             && recent_selection.is_none() && pairing.is_none() && !alerts.visible() && !wifi.active();
-        pressed.extend(devices.iter_mut().filter_map(|d|d.navigation.step(selecting_games,frame)));
+        let selecting_apps = (recent_selection.is_some() || paused.as_ref().is_some_and(|c|c.expanding.is_none()))
+            && !power_menu && !standby && pairing.is_none() && !alerts.visible();
+        pressed.extend(devices.iter_mut().filter_map(|d|d.navigation.step(selecting_games || selecting_apps,frame)));
         if gip && !storage_switching && gip_view.update(Instant::now(),&devices) {
             mode_pending=Some("pc");
         }
@@ -4506,12 +4575,19 @@ fn main() -> io::Result<()> {
                     if !matches!(outcome, keyboard::Outcome::Editing) { browser_keyboard = None; break; }
                 } else if let Some(card) = &mut paused {
                     if card.expanding.is_some() { continue; }
+                    let index = card.focus(&background);
+                    let switching = matches!(key,28|0x130|0x13b) && index < background.len();
                     match key {
-                        28|0x130|0x13b => {
-                            card.expand(card.bounds(screen.width as i32,screen.height as i32,card.started.elapsed()));
+                        103|105|106|108 => card.navigate(&background,matches!(key,106|108)),
+                        0x133 if index < background.len() => {
+                            background.remove(index);
+                            card.selected=background.get(index).map(|app|app.identity.clone());
+                        }
+                        28|0x130|0x13b if !switching => {
+                            card.expand(card.current_bounds(screen.width as i32,screen.height as i32,&background));
                             break;
                         }
-                        0x13c|88|1|0x131|0x133 => {
+                        0x13c|88|1|0x131|0x133|28|0x130|0x13b => {
                             if child.is_none() {
                                 launch_pending=None;
                                 if let Some(log)=pending_output.take() { log.failed(&io::Error::new(io::ErrorKind::Interrupted,"Launch cancelled")); }
@@ -4519,7 +4595,8 @@ fn main() -> io::Result<()> {
                                 paused=None;
                             } else if key!=0x133 && !active_identity.as_ref().is_some_and(camera_identity) {
                                 if let Some(identity)=active_identity.take() {
-                                    if background.len()>=BACKGROUND_LIMIT {background.remove(0);}
+                                    // The pending resume takes its slot back on the next pass.
+                                    if !switching && background.len()>=BACKGROUND_LIMIT {background.remove(0);}
                                     background.push(BackgroundApp { snapshot:Some(diamond_j36::hyper64::Frame::park(card.snapshot.clone(), screen.gpu.is_some())),
                                         output:active_output.take(),identity,child:child.take(),control:app_control.take() });
                                     paused=None;
@@ -4531,6 +4608,12 @@ fn main() -> io::Result<()> {
                                 }
                             } else {
                                 app_exiting=child.as_ref().map(|child|request_foreground_exit(child,&mut app_control));
+                            }
+                            if switching {
+                                recent_selection=Some(index);
+                                launch_pending=Some(background[index].identity.clone());
+                                browser_start_retried=false;
+                                browser_retry_at=Instant::now();
                             }
                             home=true;
                             home_selected=0;
@@ -4965,7 +5048,7 @@ fn main() -> io::Result<()> {
                     if !signal_game(&child,&mut app_control,18) { app_exiting=Some(Instant::now()); }
                     continue;
                 }
-                if let Err(error) = menu.draw(&mut screen, &status, &mut alerts) { eprintln!("Diamond: application preview: {error}"); }
+                if let Err(error) = menu.draw(&mut screen, &status, &mut alerts, &mut background) { eprintln!("Diamond: application preview: {error}"); }
                 if Instant::now() < overlay_until { let _ = volume_overlay(&mut screen,&settings,true); }
                 if menu.expanding.is_some() || menu.started.elapsed()<Duration::from_millis(250) {
                     thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
@@ -5142,16 +5225,7 @@ fn main() -> io::Result<()> {
         }
         if let Some(selected) = recent_selection {
             let count=background.len();
-            for (i,app) in background.iter_mut().enumerate() {
-                let rect=recent_bounds(w,h,count,i,i==selected);
-                let (rows,stride)=(screen.height,screen.stride);
-                let pixels = app.snapshot.as_mut().and_then(diamond_j36::hyper64::Frame::pixels);
-                shared_dashboard::app_card(&mut screen,rect,pixels,rows,stride,i==selected);
-                if pixels.is_none() {
-                    let label=app_label(&app.identity);
-                    screen.text_case(rect.x+8,rect.y+8,fit_text(&label,1,rect.w-16),1,0xffffff);
-                }
-            }
+            draw_recents(&mut screen,&mut background,count,selected);
             if !power_menu {alerts.draw(&mut screen);}
             present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
