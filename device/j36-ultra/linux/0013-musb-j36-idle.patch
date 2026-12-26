@@ -1,0 +1,25 @@
+usb: musb: keep the J36 gadget connected during host idle and suspend
+
+diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
+--- a/drivers/usb/musb/musb_gadget.c
++++ b/drivers/usb/musb/musb_gadget.c
+@@ -1818,10 +1818,17 @@
+ 		u16 frame = musb_readw(musb->mregs, MUSB_FRAME);
+ 		bool moving = frame != musb->j36_last_frame;
+ 
++		/* Host suspend stops SOFs. Only count idle samples toward a
++		 * synthetic disconnect after a supply we actually saw goes low.
++		 * On boards with no power indication, rely on the disconnect IRQ.
++		 */
++		bool supply_lost = musb->j36_vbus_seen ? vbus == 0 :
++			musb->j36_charger_seen && charger == 0 &&
++			(vbus == 0 || vbus == -ENODATA);
++
+ 		if (moving)
+ 			WRITE_ONCE(j36_host_frames, j36_host_frames + 1);
+-		if (moving || (vbus != 0 && vbus != -ENODATA) ||
+-		    (musb->j36_charger_seen && charger != 0))
++		if (moving || !supply_lost)
+ 			musb->j36_idle_samples = 0;
+ 		else if (musb->j36_idle_samples < 15)
+ 			musb->j36_idle_samples++;

@@ -196,7 +196,7 @@ fi
 # selecting another upstream revision creates a fresh tree but could leave a stamp
 # claiming otherwise. Direct reverse checks recognize independent changes. A
 # later dependent patch can alter an earlier patch's context, so the watchdog
-# pair additionally proves the earlier state in an independent temporary copy.
+# and MUSB pairs also prove the earlier state in an independent temporary copy.
 #
 # A conflict can also contain developer changes. Preserve the tree and stop;
 # refreshing a patch or selecting a new board source container is explicit.
@@ -240,7 +240,8 @@ apply_kernel_patch 0004-usb-phy-generic-no-node-no-vbus.patch "usb_phy_generic V
 apply_kernel_patch 0005-arm-mediatek-mt6592-smp.patch "MT6592 SMP"
 apply_kernel_patch 0011-mt6592-cross-cluster-tlb.patch "MT6592 cross-cluster TLB shootdown"
 install_kernel_input "$ROOT/device/j36-ultra/linux/mt6592-secondary.S" "$KERNEL_SRC/arch/arm/mach-mediatek/mt6592-secondary.S"
-apply_kernel_patch 0006-musb-mt6592-charger-detection.patch "MT6592 runtime USB charger detection"
+apply_kernel_patch 0006-musb-mt6592-charger-detection.patch "MT6592 runtime USB charger detection" 0013-musb-j36-idle.patch
+apply_kernel_patch 0013-musb-j36-idle.patch "J36 USB suspend handling"
 apply_kernel_patch 0007-watchdog-mt6592-preloader-handshake.patch "MT6592 watchdog boot status" 0012-watchdog-mt6592-brom.patch
 install_kernel_input "$ROOT/device/j36-ultra/linux/j36_boot_intent.h" "$KERNEL_SRC/drivers/watchdog/j36_boot_intent.h"
 apply_kernel_patch 0012-watchdog-mt6592-brom.patch "J36 verified BROM restart"

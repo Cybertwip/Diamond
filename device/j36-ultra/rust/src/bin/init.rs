@@ -579,7 +579,22 @@ fn expand_media(device: &str, target: &str, sectors: u64) -> io::Result<()> {
     Ok(())
 }
 
-fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>) -> Result<(&'static str, String), String> {
+// Only legacy boots can load a dashboard from removable media. Retail
+// firmware probes the internal apps image first, then runs the embedded
+// dashboard while continuing to look for a late eMMC device.
+fn embedded_dashboard_delay(boot_only: bool, legacy_media: bool) -> Duration {
+    if !boot_only && legacy_media { Duration::from_secs(5) } else { Duration::ZERO }
+}
+
+#[test]
+fn only_legacy_removable_boot_waits_for_sd() {
+    assert_eq!(embedded_dashboard_delay(false, false), Duration::ZERO);
+    assert_eq!(embedded_dashboard_delay(true, false), Duration::ZERO);
+    assert_eq!(embedded_dashboard_delay(true, true), Duration::ZERO);
+    assert_eq!(embedded_dashboard_delay(false, true), Duration::from_secs(5));
+}
+
+fn find_dashboard(legacy_media: bool, peripheral: bool, recover_crash: bool, splash: Option<&Splash>) -> Result<(&'static str, String), String> {
     if let Some(source) = mounted_source(userdata::APPS_MOUNT) {
         return Ok(("eMMC", source.trim_start_matches("/dev/").to_owned()));
     }
@@ -590,7 +605,7 @@ fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>
         if source.starts_with("/dev/loop") && Path::new("/usb/diamond-apps.marker").is_file() {
             return Ok(("eMMC", source[5..].to_owned()));
         }
-        if let Some(name) = source.strip_prefix("/dev/").filter(|_| boot_option("diamond.legacy_media=on")) {
+        if let Some(name) = source.strip_prefix("/dev/").filter(|_| legacy_media) {
             if fs::read_to_string("/usb/diamond.marker").is_ok_and(|s| s.trim() == "Diamond J36 Ultra v1") {
                 if let Some(kind) = media_kind(&Path::new("/sys/class/block").join(name)) {
                     return Ok((kind, name.to_owned()));
@@ -600,7 +615,7 @@ fn find_dashboard(peripheral: bool, recover_crash: bool, splash: Option<&Splash>
     }
     // Retail boots trust only the internal runtime. Removable media may
     // supply signed updates, never executable fallback system files.
-    if !boot_option("diamond.legacy_media=on") { return Err("INTERNAL APPS OFFLINE".into()); }
+    if !legacy_media { return Err("INTERNAL APPS OFFLINE".into()); }
     let mut devices: Vec<_> = match fs::read_dir("/sys/class/block") {
         Ok(entries) => entries.flatten().filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
@@ -1147,7 +1162,11 @@ impl PoweredCable {
         let disconnect_irq = self.attached && self.disconnects.zip(disconnects)
             .is_some_and(|(old, new)| new != old && new.wrapping_sub(old) < (1 << 31));
         if disconnects.is_some() { self.disconnects = disconnects; }
-        let correlated = if self.attached && self.charge_fallback { charger } else { None };
+        // CHRDET can belong to the separate DC inlet. Rely on it only if
+        // this attachment has never had a usable OTG voltage reading.
+        let correlated = if self.attached && !self.port_power_seen && self.charge_fallback {
+            charger
+        } else { None };
         // On some J36s the UDC keeps its last configured speed after the plug is
         // out. Real SOFs distinguish that state from a host still using the bus.
         let traffic = self.last_traffic.is_some_and(|at| now.duration_since(at) < Duration::from_millis(350));
@@ -1175,15 +1194,17 @@ impl PoweredCable {
         }
         let lost_peer = self.peer_missing_since.is_some_and(|since|
             now.duration_since(since) >= Duration::from_secs(2));
-        // A wall adapter and a slow host both supply VBUS. Keep the empty
-        // discovery reader available until a host actually configures it.
+        // An always-low monitor cannot prove a falling edge. Otherwise a
+        // transient UDC read failure would bypass the peer-loss timer and
+        // retire the PC reader, debug service and user's choice after 250 ms.
+        let observed_port = port.filter(|&high| high || self.port_power_seen);
         let sample = if lost_supply || lost_peer || (!self.attached && !connected) { Some(false) } else {
-            upstream_power(host_id, sourcing, port, connected, correlated)
+            upstream_power(host_id, sourcing, observed_port, connected || traffic, correlated)
         };
-        // Preserve quick physical replug detection with a real port-power
-        // witness; a brief drop during the deliberate gadget swap is not one.
-        let power_returned = self.supply_went_low && receiving && port == Some(true);
-        self.supply_went_low = !reconfiguring && self.port_power_seen && lost_supply
+        // Charge Only has no bound reader. Preserve quick replug detection
+        // there, but never turn a single low sample on a live PC into unplug.
+        let power_returned = self.supply_went_low && receiving && port == Some(true) && link.is_none();
+        self.supply_went_low = link.is_none() && !reconfiguring && self.port_power_seen && lost_supply
             && port == Some(false) && charger == Some(false);
         let edge = if power_returned {
             self.attached = false;
@@ -1193,7 +1214,6 @@ impl PoweredCable {
             self.observe(now, sample)?
         };
         if !edge {
-            self.peer_missing_since = None;
             self.stale_link = link == Some(true);
             self.last_traffic = None;
             self.link_seen = false;
@@ -1384,6 +1404,56 @@ mod cable_reconnect_tests {
         input.link = Some(true);
         input.frames = Some(11);
         assert_eq!(cable.transition(at(2100), input), None);
+        assert!(cable.attached);
+    }
+
+    #[test]
+    fn pc_idle_and_reset_with_stuck_low_power_inputs_keep_the_selection() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for charger in [Some(false), None] {
+            let mut input = CableInput { charger, ..pc() };
+            let mut cable = attached(start, input);
+            // No SOFs during host sleep, then an unreadable UDC and a
+            // temporarily unconfigured reader during enumeration.
+            for ms in [500, 5_000, 120_000] {
+                assert_eq!(cable.transition(at(ms), input), None);
+            }
+            input.link = None;
+            for ms in [120_100, 120_500, 123_000] {
+                assert_eq!(cable.transition(at(ms), input), None);
+            }
+            input.link = Some(false);
+            input.disconnects = Some(1);
+            for ms in [123_100, 123_500, 124_800] {
+                assert_eq!(cable.transition(at(ms), input), None);
+            }
+            input.link = Some(true);
+            input.frames = Some(11);
+            assert_eq!(cable.transition(at(124_900), input), None);
+            assert!(cable.attached);
+
+            // A sustained loss on a bound reader still retires the token.
+            input.link = Some(false);
+            input.disconnects = Some(2);
+            assert_eq!(cable.transition(at(126_000), input), None);
+            assert_eq!(cable.transition(at(128_000), input), None);
+            assert_eq!(cable.transition(at(128_300), input), Some(false));
+        }
+    }
+
+    #[test]
+    fn one_low_sample_cannot_disconnect_a_configured_pc_when_power_returns() {
+        let start = Instant::now();
+        let mut input = CableInput { port: Some(true), ..pc() };
+        let mut cable = attached(start, input);
+        input.port = Some(false);
+        input.charger = Some(false);
+        assert_eq!(cable.transition(start + Duration::from_secs(10), input), None);
+        input.port = Some(true);
+        input.charger = Some(true);
+        input.frames = Some(11);
+        assert_eq!(cable.transition(start + Duration::from_millis(10_100), input), None);
         assert!(cable.attached);
     }
 
@@ -3229,14 +3299,13 @@ fn main() {
 
     let mut peripheral = boot_option("diamond.usb=peripheral");
     let boot_only = boot_option("diamond.boot_only=1");
-    if !boot_only { println!("Diamond: insert the J36 dashboard media"); }
+    let legacy_media = boot_option("diamond.legacy_media=on");
+    if !boot_only && legacy_media { println!("Diamond: insert the J36 dashboard media"); }
     loop {
         let mut animation = Some(splash.take().unwrap_or_else(Splash::start));
         let mut flash_dashboard: Option<std::process::Child> = None;
-        // Give the SD controller a chance to publish partitions before presenting
-        // first-time setup on the embedded dashboard.
         let mut next_flash_attempt = std::time::Instant::now()
-            + if boot_only { Duration::ZERO } else { Duration::from_secs(5) };
+            + embedded_dashboard_delay(boot_only, legacy_media);
         let mut flash_started = false;
         let mut flash_preferences = None;
         let flash_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3268,7 +3337,7 @@ fn main() {
                 fs::read_to_string("/storage-mode").map_or(peripheral, |m| m.trim() == "pc")
             } else { peripheral };
             if !boot_only {
-                match find_dashboard(pc, kernel_crash.fatal || flash_started, animation.as_ref()) {
+                match find_dashboard(legacy_media, pc, kernel_crash.fatal || flash_started, animation.as_ref()) {
                     Ok(media) => break media,
                     Err(error) if error != previous => { eprintln!("Diamond: storage: {error}"); previous = error; }
                     Err(_) => {},
@@ -3280,12 +3349,13 @@ fn main() {
                 match Command::new(layout::DASHBOARD).current_dir("/")
                     .env("DIAMOND_MEDIA", "FLASH").env("DIAMOND_WIFI_ENABLED", "0").spawn() {
                     Ok(child) => {
+                        eprintln!("Diamond: embedded dashboard launch after {:?}", started.elapsed());
                         flash_dashboard = Some(child);
                         flash_started = true;
                         // Flash diagnostics own USB. Give the local SD library
                         // its own worker even when no apps volume is available.
                         // Legacy boot still needs exclusive access to its SD.
-                        if flash_sd.is_none() && !boot_option("diamond.legacy_media=on") {
+                        if flash_sd.is_none() && !legacy_media {
                             flash_sd = Some(thread::spawn(|| emmc_library::serve(None)));
                         }
                         if flash_usb.is_none() {

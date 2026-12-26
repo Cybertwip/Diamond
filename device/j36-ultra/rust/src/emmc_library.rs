@@ -20,6 +20,17 @@ struct Card {
     sequence: u64,
 }
 
+// The storage worker is replaced when USB changes mode. Linux's diskseq
+// belongs to the physical insertion and survives local/PC ownership changes.
+static ANNOUNCED_CARD: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+fn card_notice(previous: &mut Option<u64>, current: Option<&Card>) -> Option<&'static str> {
+    let sequence = current.map(|card| card.sequence);
+    if *previous == sequence { return None; }
+    *previous = sequence;
+    Some(if current.is_some() { "SD CARD INSERTED" } else { "SD CARD REMOVED" })
+}
+
 fn current_card(block: &Path) -> io::Result<Option<Card>> {
     for entry in fs::read_dir(block)? {
         let entry = entry?;
@@ -27,7 +38,7 @@ fn current_card(block: &Path) -> io::Result<Option<Card>> {
         let Some(number) = name.to_str().and_then(|n| n.strip_prefix("mmcblk")) else { continue };
         if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) { continue; }
         let disk = entry.path().canonicalize()?;
-        if !removable_slot(&disk) { continue; }
+        if !removable_slot(&disk)? { continue; }
         let sequence = diamond_j36::library::disk_sequence(&disk)
             .ok_or_else(|| io::Error::other("SD card identity unavailable"))?;
         return Ok(Some(Card { disk, sequence }));
@@ -178,11 +189,12 @@ fn prepare_public_image() -> io::Result<String> {
     Ok(format!("{CARD}/storage/share.img"))
 }
 
-fn removable_slot(disk: &Path) -> bool {
-    !disk.join("partition").exists() && disk.ancestors().any(|p| {
+fn removable_slot(disk: &Path) -> io::Result<bool> {
+    // A transient sysfs read failure must not tear down an active PC export.
+    Ok(!disk.join("partition").try_exists()? && disk.ancestors().any(|p| {
         p.ends_with("11240000.mmc") || p.ends_with("mmc@11240000")
             || fs::read_link(p.join("of_node")).is_ok_and(|n| n.ends_with("mmc@11240000"))
-    }) && fs::read_to_string(disk.join("device/type")).is_ok_and(|s| s.trim() == "SD")
+    }) && fs::read_to_string(disk.join("device/type"))?.trim() == "SD")
 }
 
 fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
@@ -193,7 +205,7 @@ fn offer_initialization(source: &str, sequence: &str) -> io::Result<()> {
     } else {
         &sys
     };
-    if !removable_slot(disk) {
+    if !removable_slot(disk)? {
         clear_offer();
         return Ok(());
     }
@@ -253,7 +265,7 @@ pub(super) fn format_from_args() -> io::Result<()> {
     let sequence = args.next().ok_or_else(|| io::Error::other("Missing SD sequence"))?;
     let sectors = args.next().and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::other("Missing SD size"))?;
     let disk = Path::new("/sys/class/block").join(name).canonicalize()?;
-    if !removable_slot(&disk) { return Err(io::Error::other("Card is outside the removable SD slot")); }
+    if !removable_slot(&disk)? { return Err(io::Error::other("Card is outside the removable SD slot")); }
     initialize_card(&disk, &sequence, sectors)
 }
 
@@ -492,12 +504,14 @@ pub fn serve(session: Option<StorageSession>) {
             if changed {
                 clear_offer();
                 let _ = fs::remove_file(layout::SD_INITIALIZE);
-                let notice = if current.is_some() { "SD CARD INSERTED" } else { "SD CARD REMOVED" };
+            }
+            let notice = card_notice(&mut ANNOUNCED_CARD.lock().unwrap(), current.as_ref());
+            if let Some(notice) = notice {
                 let _ = fs::write("/storage-notice", notice);
             }
             if library.as_ref().is_some_and(|l| {
                 changed || diskseq(&l.source).is_ok_and(|seq| seq != l.diskseq)
-                    || !Path::new(&l.source).exists()
+                    || matches!(Path::new(&l.source).try_exists(), Ok(false))
             }) {
                 drop(bridge.take());
                 release(true, session.map(|_| pc))?;
@@ -573,6 +587,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn usb_handoffs_do_not_announce_the_same_card_again() {
+        let mut previous = None;
+        let mut card = Card { disk: "/sys/devices/11240000.mmc/mmcblk1".into(), sequence: 31 };
+        assert_eq!(card_notice(&mut previous, None), None);
+        assert_eq!(card_notice(&mut previous, Some(&card)), Some("SD CARD INSERTED"));
+        for _ in 0..3 {
+            assert_eq!(card_notice(&mut previous, Some(&card)), None);
+        }
+        card.sequence += 1;
+        assert_eq!(card_notice(&mut previous, Some(&card)), Some("SD CARD INSERTED"));
+        assert_eq!(card_notice(&mut previous, None), Some("SD CARD REMOVED"));
+        assert_eq!(card_notice(&mut previous, None), None);
+    }
+
+    #[test]
     fn only_the_removable_slot_can_trigger_card_events() -> io::Result<()> {
         let root = std::env::temp_dir().join(format!("j36-card-{}", std::process::id()));
         fs::create_dir(&root)?;
@@ -587,6 +616,10 @@ mod tests {
             if name == "mmcblk1" { assert!(current_card(&class)?.is_none()); }
         }
         let first = current_card(&class)?.unwrap();
+        fs::remove_file(first.disk.join("device/type"))?;
+        assert!(current_card(&class).is_err());
+        fs::write(first.disk.join("device/type"), "SD\n")?;
+        assert_eq!(current_card(&class)?.as_ref(), Some(&first));
         assert_eq!(sd_volumes(&first.disk)?, ["/dev/mmcblk0"]);
         for (name, sectors) in [("mmcblk0p1", "100"), ("mmcblk0p2", "500")] {
             let part = first.disk.join(name);

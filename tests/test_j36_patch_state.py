@@ -224,13 +224,14 @@ class RealJ36PatchStackTests(unittest.TestCase):
         result = self.worker()
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_complete_twelve_patch_stack_second_pass_is_unchanged(self):
-        self.assertEqual(len(self.patch_paths), 12)
+    def test_complete_patch_stack_second_pass_is_unchanged(self):
+        self.assertEqual(len(self.patch_paths), 13)
         self.apply_complete()
         before = snapshot(self.tree)
         second = self.worker()
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn("read-only chain check", second.stdout)
+        self.assertIn("beneath 0013-musb-j36-idle.patch", second.stdout)
         self.assertEqual(snapshot(self.tree), before)
 
     def test_charger_patch_keeps_upstream_irq_drain_before_j36_irq_release(self):

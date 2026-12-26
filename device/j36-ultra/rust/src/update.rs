@@ -183,26 +183,32 @@ pub fn removable(splash: Option<&Splash>) -> io::Result<()> {
 }
 
 pub fn boot(animation: &mut Option<Splash>) {
-    // Sample held key state even when Linux emitted the press before init.
-    let prefs = userdata::prepare(false, false);
-    let start = Instant::now();
-    let mut chord = false;
-    while start.elapsed() < Duration::from_secs(3) {
-        chord |= key_down("j36/system-keys", 114, 115);
-        if chord
-            || (start.elapsed() > Duration::from_millis(300)
-                && Path::new(layout::PREFS_READY).exists())
-        {
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let marker = Path::new(layout::PREFS).join(layout::UPDATE_PENDING);
     let split = split_updates();
-    let pending = if split { None } else { fs::read_to_string(&marker).ok() };
-    if !chord && pending.is_none() {
-        return;
-    }
+    // Split updates scan removable media directly. Only the recovery menu
+    // needs settings here. Normal startup prepares them after the scan.
+    let recovery_held = || key_down("j36/system-keys", 114, 115);
+    if split && !recovery_held() { return; }
+
+    let prefs = userdata::prepare(false, false);
+    let marker = Path::new(layout::PREFS).join(layout::UPDATE_PENDING);
+    let pending = if split {
+        None
+    } else {
+        // Legacy USB update requests live on the preferences volume.
+        let start = Instant::now();
+        let mut chord = false;
+        while start.elapsed() < Duration::from_secs(3) {
+            chord = recovery_held();
+            if chord || (start.elapsed() >= Duration::from_millis(300)
+                && Path::new(layout::PREFS_READY).exists()) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let pending = fs::read_to_string(&marker).ok();
+        if !chord && pending.is_none() { return; }
+        pending
+    };
     drop(animation.take());
     let splash = Splash::titled("RECOVERY");
     let mut choice = 0;

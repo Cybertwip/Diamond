@@ -3302,7 +3302,10 @@ fn main() -> io::Result<()> {
             for (kind, token, seen) in [(AttachmentDialog::Usb, &snapshot.attachment, &mut usb_ack),
                 (AttachmentDialog::Update, &snapshot.update, &mut update_seen),
                 (AttachmentDialog::Sd, &snapshot.sd, &mut sd_seen)] {
-                if token.is_empty() { seen.clear(); }
+                // USB and SD tokens identify an insertion. A missing snapshot
+                // during a mode change closes the dialog without forgetting
+                // the choice. Only update offers can reuse the same token.
+                if kind == AttachmentDialog::Update && token.is_empty() { seen.clear(); }
                 dialogs.observe(kind, token, seen);
             }
             storage_status = snapshot;

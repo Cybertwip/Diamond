@@ -5,7 +5,7 @@
 
 #[path = "boot_keys.rs"]
 mod boot_keys;
-use boot_keys::{Action, Chord, Keys, START_WINDOW_MS};
+use boot_keys::{Action, Chord, Keys};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -22,6 +22,9 @@ const VOL_DOWN: usize = 114;
 const VOL_UP: usize = 115;
 const O_NONBLOCK: i32 = 0x800;
 const O_NOFOLLOW: i32 = 0x20000;
+// The built-in keypad publishes its first scan asynchronously. Allow for
+// debounce and several 5 ms scans, even when evdev is already registered.
+const INPUT_SETTLE_MS: u32 = 100;
 
 extern "C" { fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int; }
 
@@ -193,6 +196,17 @@ impl Inputs {
     }
 }
 
+// Like LK, look for keys held at startup. Only a real chord needs the longer
+// hold/release timers. Missing devices must not stall a normal boot either.
+fn startup_action(chord: &mut Chord, now: u32, keys: Option<Keys>) -> Action {
+    let action = keys.map_or(Action::Wait, |keys| chord.sample(now, keys));
+    if action == Action::Wait && now >= INPUT_SETTLE_MS {
+        chord.cancel();
+        return Action::Done;
+    }
+    action
+}
+
 /// Called once before update::boot, gadget workers and userdata preparation.
 /// Returns true only after the complete held/released sequence. Callers must
 /// not defer the reset to an asynchronous worker after runtime startup.
@@ -214,29 +228,23 @@ pub fn check(recovering_runtime: bool, mut status: impl FnMut(&'static str)) -> 
     let mut inputs = None;
     let mut previous = Action::Done;
     loop {
-        let now = start.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
         if inputs.is_none() {
             inputs = Inputs::discover()?;
-            if inputs.is_none() && now >= START_WINDOW_MS { return Ok(false); }
         }
-        if let Some(inputs) = &mut inputs {
-            let keys = match inputs.sample(&mut chord) {
-                Ok(keys) => keys,
-                Err(error) => { chord.cancel(); return Err(error); }
-            };
-            let action = chord.sample(now, keys);
-            if action != previous {
-                match action {
-                    Action::Hold => status("HOLD BOTH VOLUME KEYS FOR BROM"),
-                    Action::Release => status("RELEASE BOTH VOLUME KEYS FOR BROM"),
-                    Action::Request => status("ENTERING BROM DOWNLOAD MODE"),
-                    _ => {},
-                }
-                previous = action;
+        let keys = inputs.as_mut().map(|inputs| inputs.sample(&mut chord)).transpose()?;
+        let now = start.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+        let action = startup_action(&mut chord, now, keys);
+        if action != previous {
+            match action {
+                Action::Hold => status("HOLD BOTH VOLUME KEYS FOR BROM"),
+                Action::Release => status("RELEASE BOTH VOLUME KEYS FOR BROM"),
+                Action::Request => status("ENTERING BROM DOWNLOAD MODE"),
+                _ => {},
             }
-            if action == Action::Request { marker.write_all(b"released\n")?; return Ok(true); }
-            if action == Action::Done { marker.write_all(b"finished\n")?; return Ok(false); }
+            previous = action;
         }
+        if action == Action::Request { marker.write_all(b"released\n")?; return Ok(true); }
+        if action == Action::Done { marker.write_all(b"finished\n")?; return Ok(false); }
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -262,6 +270,41 @@ pub fn request_brom() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_missing_or_single_keys_finish_within_100_ms() {
+        for keys in [None, Some(Keys::default()),
+            Some(Keys { volume_up: true, ..Keys::default() }),
+            Some(Keys { volume_down: true, ..Keys::default() })] {
+            let mut chord = Chord::new(0);
+            let done = (0..=100).step_by(20).find(|&ms| {
+                match startup_action(&mut chord, ms, keys) {
+                    Action::Wait => false,
+                    Action::Done => true,
+                    action => panic!("unexpected action: {action:?}"),
+                }
+            });
+            assert!(done.is_some());
+        }
+    }
+
+    #[test]
+    fn delayed_first_scan_still_requires_full_hold_and_stable_release() {
+        let mut chord = Chord::new(0);
+        let both = Some(Keys { volume_up: true, volume_down: true, other: false });
+        let idle = Some(Keys::default());
+        assert_eq!(startup_action(&mut chord, 0, None), Action::Wait);
+        assert_eq!(startup_action(&mut chord, 20, idle), Action::Wait);
+        for ms in (40..2040).step_by(20) {
+            assert_eq!(startup_action(&mut chord, ms, both), Action::Hold);
+        }
+        assert_eq!(startup_action(&mut chord, 2040, both), Action::Release);
+        for ms in (2060..2160).step_by(20) {
+            assert_eq!(startup_action(&mut chord, ms, idle), Action::Release);
+        }
+        assert_eq!(startup_action(&mut chord, 2160, idle), Action::Request);
+    }
+
     fn event(kind: u16, code: u16, value: i32) -> Vec<u8> {
         let event = InputEvent { seconds: 0, micros: 0, kind, code, value };
         unsafe { std::slice::from_raw_parts((&event as *const InputEvent).cast(), std::mem::size_of::<InputEvent>()).to_vec() }
