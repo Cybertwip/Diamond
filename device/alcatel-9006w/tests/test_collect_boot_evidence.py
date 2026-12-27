@@ -51,7 +51,7 @@ class BootEvidenceTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.repo = Path(self.temporary.name) / "Diamond"
+        self.repo = Path(self.temporary.name).resolve() / "Diamond"
         self.flash = self.repo / "build/package/tools/flash"
         self.flash.parent.mkdir(parents=True)
         self.flash.write_text("#!/bin/false\n")
@@ -117,7 +117,7 @@ class BootEvidenceTests(unittest.TestCase):
 
     @property
     def diagnostics(self):
-        return self.repo / "build/diagnostics/alcatel-pixi7"
+        return self.repo / "build/stage/diagnostics/alcatel-pixi7"
 
     def assert_failed_before_partitions(self):
         self.assertEqual(len(self.reads), 2)

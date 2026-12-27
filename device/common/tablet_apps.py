@@ -248,7 +248,7 @@ def publish_apps(bundle, destination, arch):
             or image.is_symlink() or not image.is_file() or receipt["image_bytes"] != image.stat().st_size
             or receipt["image_sha256"] != digest_file(image)):
         raise ValueError("Export did not match the requested apps architecture or digest")
-    with lock(destination.parent / ".apps.lock"):
+    with lock(release_package.apps_lock_path(destination)):
         release_package.publish_shared_image(image, destination, receipt["image_sha256"])
         if "ctw_version" in receipt and update_package.signing_enabled():
             update_package.sign_apps(destination, 64 if arch == "arm64" else 32)

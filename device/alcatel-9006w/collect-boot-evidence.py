@@ -3,7 +3,7 @@
 """Collect the Alcatel's current boot and OEM aboot through read-only EDL reads.
 
 Start a fresh Qualcomm 9008 session first. A completed collection produces one
-evidence.zip under build/diagnostics/alcatel-pixi7. This is diagnostic evidence,
+evidence.zip under build/stage/diagnostics/alcatel-pixi7. This is diagnostic evidence,
 not a stock-backup replacement or a flashable package.
 Use --include-splash to also capture the original GPT-named splash partition.
 """
@@ -49,7 +49,7 @@ def inside(path: Path, directory: Path) -> bool:
 
 
 def checked_output_parent(baseline: Path, protected: list[Path]) -> Path:
-    parent = (REPO / "build/diagnostics/alcatel-pixi7").resolve()
+    parent = (REPO / "build/stage/diagnostics/alcatel-pixi7").resolve()
     if inside(parent, baseline) or inside(baseline, parent):
         raise ValueError("diagnostic output directory overlaps the baseline capture")
     for source in protected:

@@ -114,7 +114,7 @@ def build(args) -> Path:
     if not programmer.is_file() or programmer.is_symlink() or sha256(programmer.read_bytes()) != PROGRAMMER_SHA256:
         raise ValueError("the recorded Alcatel programmer is missing or changed")
     package_destination = REPO / "build/package/arm" / PACKAGE_NAME
-    reports_destination = REPO / "build/reports/arm" / PACKAGE_NAME
+    reports_destination = REPO / "build/stage/reports/arm" / PACKAGE_NAME
     work = REPO / "build/stage" / PACKAGE_NAME
     for destination in (package_destination, reports_destination, work):
         host_tools.checked_directory(destination, REPO)

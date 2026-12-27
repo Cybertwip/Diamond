@@ -14,7 +14,7 @@ endif
 export ARCHITECTURE
 PACKAGE_ARCH := $(if $(filter 64,$(ARCHITECTURE)),arm64,arm)
 BOARD_PACKAGE_ROOT := build/package/$(PACKAGE_ARCH)
-BOARD_REPORT_ROOT := build/reports/$(PACKAGE_ARCH)
+BOARD_REPORT_ROOT := build/stage/reports/$(PACKAGE_ARCH)
 HOST_TOOL_TAGS ?= $(shell pkg-config --exists libusb-1.0 2>/dev/null && echo libusb)
 MVII_FLASH_DRIVERS ?= $(abspath MVII/flash)
 all: j36-ultra
@@ -223,8 +223,8 @@ firmware:
 	bash build-device.sh j36-ultra --architecture "$(ARCHITECTURE)" --check-architecture
 	bash MVII/flash/build.sh
 	mkdir -p $(BOARD_PACKAGE_ROOT)/j36-ultra
-	install -m 755 build/stage/mvii-flash/MVIIFlash.bin $(BOARD_PACKAGE_ROOT)/j36-ultra/MVIIFlash.bin.new
-	mv $(BOARD_PACKAGE_ROOT)/j36-ultra/MVIIFlash.bin.new $(BOARD_PACKAGE_ROOT)/j36-ultra/MVIIFlash.bin
+	install -m 755 build/stage/mvii-flash/MVIIFlash.bin build/stage/mvii-flash/MVIIFlash.bin.new
+	mv build/stage/mvii-flash/MVIIFlash.bin.new $(BOARD_PACKAGE_ROOT)/j36-ultra/MVIIFlash.bin
 
 .PHONY: lk
 lk:

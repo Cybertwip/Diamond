@@ -69,7 +69,7 @@ func prepareRAM64(root string, o boardOptions) (*boardFlashPlan, error) {
 	}
 	p := &boardFlashPlan{options: o, root: root, directory: filepath.Dir(path), image: path, imageInfo: info,
 		bytes: size, imageHash: want, capacity: j36UltraScatterBootImageSize, files: map[string]string{path: want, loader: pin},
-		backupBase: filepath.Join(root, "build", "backups", o.board)}
+		backupBase: filepath.Join(root, "firmware", "backups", o.board)}
 	p.selected = boardImageRecord{Filename: "boot.img", Partition: "BOOTIMG", SectorSize: 512, SizeBytes: size, SHA256: want,
 		StartSector: j36UltraScatterBootImageOffset / 512, PartitionSectors: j36UltraScatterBootImageSize / 512}
 	p.release = boardRelease{Board: o.board, Role: o.worker, Architecture: 32, KernelArch: "arm",

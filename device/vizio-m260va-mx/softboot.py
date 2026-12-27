@@ -27,7 +27,7 @@ HASHES = {
     "versatile-pb.dtb": "50988e69ef3f3b08bfb9146e8fe414129990029e8dfbed444953b7e14809530a",
 }
 PACKAGE = ROOT / "build/stage/armv5te" / HERE.name / "linux-ram"
-REPORT = ROOT / "build/reports/armv5te" / HERE.name / "linux-ram"
+REPORT = ROOT / "build/stage/reports/armv5te" / HERE.name / "linux-ram"
 
 
 def fetch(name, offline):

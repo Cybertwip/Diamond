@@ -111,11 +111,11 @@ and use new filenames for each capture.
 tools/edid list
 id=0x100014166
 tools/edid status "$id"
-mkdir -p build/backups/edid
-tools/edid read "$id" build/backups/edid/original.bin
-tools/edid inspect build/backups/edid/original.bin
-tools/edid edit build/backups/edid/original.bin build/backups/edid/demo.bin --name Diamond
-tools/edid write "$id" build/backups/edid/demo.bin
+mkdir -p firmware/backups/edid
+tools/edid read "$id" firmware/backups/edid/original.bin
+tools/edid inspect firmware/backups/edid/original.bin
+tools/edid edit firmware/backups/edid/original.bin firmware/backups/edid/demo.bin --name Diamond
+tools/edid write "$id" firmware/backups/edid/demo.bin
 ```
 
 `status` checks the live EDID and sends only DDC/CI Get VCP requests for

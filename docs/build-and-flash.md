@@ -13,6 +13,17 @@ the [Mega 2560 and VGA guide](vizio/m260va/README.md) before connecting the TV.
 
 Build firmware on Linux or on macOS with Multipass. Alternatively, download matching [nightly artifacts](nightly-firmware.md) for your board and architecture.
 
+## Build outputs
+
+`build/` has two independent directories. Keep temporary files, compiler caches, logs and test results in `build/stage/`. Board reports go in `build/stage/reports/<architecture>/<board>/`. Keep only finished releases in `build/package/`. You can clear the staging directory once all builds have stopped. The flash tools use the release directory directly.
+
+| Build | Published files |
+| --- | --- |
+| `make j36-ultra WITH_APPS=1 -j16` | `build/package/arm/j36-ultra/`, `build/package/arm/apps.img` and, when signed, `build/package/arm/update/` |
+| `make stream -j16` | `build/package/stream/<platform>/` |
+| `make tools` | `build/package/tools/` |
+| `make dram` | `build/package/ram64/j36-ultra/` |
+
 By default, board targets publish firmware to `build/package/arm/<board>/` without building,
 reading or replacing `build/package/arm/apps.img`. Run `make apps -j16` separately
 to publish that image without rebuilding any board.
@@ -258,7 +269,8 @@ probe, a read at sector `0x00748000` is just past the end. An out-of-range
 response there is expected if the tool then reports that capacity.
 
 Before writing LK, the flasher checks the live UBOOT location and saves the
-full 2 MiB slot as `original.bin` with `backup.json`. Keep both files. On this
+full 2 MiB slot as `original.bin` with `backup.json` under
+`firmware/backups/j36-ultra/`. Keep both files. On this
 layout the PMT 1.1 pages at `0xe8f00000` and `0xe8f01000` must agree. The
 final USER marker `BMTPOOL` at `0xffff00a8` can report 21 MiB or zero. Both
 encodings reserve the full 21 MiB. If a check fails, stop and save the exact
@@ -347,7 +359,7 @@ For Pixi 7 and J36, `--image FILE` selects one image and `--package DIR` selects
 
 ### Experimental Pixi 7 ARM64 build
 
-**Build and inspect only.** The Pixi bootloader's AArch64 handoff remains unverified. Use `make alcatel-pixi7 ARCHITECTURE=64 -j12` or `make alcatel-kernel ARCHITECTURE=64 -j12`. Output goes under `build/package/arm64/alcatel-pixi7/` and `build/reports/arm64/alcatel-pixi7/`.
+**Build and inspect only.** The Pixi bootloader's AArch64 handoff remains unverified. Use `make alcatel-pixi7 ARCHITECTURE=64 -j12` or `make alcatel-kernel ARCHITECTURE=64 -j12`. Output goes under `build/package/arm64/alcatel-pixi7/` and `build/stage/reports/arm64/alcatel-pixi7/`.
 
 The Linux worker needs ARMhf and AArch64 cross compilers, an ARM64 libc sysroot and `squashfs-tools`. It builds a native kernel, Box64, Box32 and optional Wine WoW64 (`DIAMOND_WIN32=0` omits Wine). The ARMhf dashboard, services and Android runtime use AArch32 compatibility. See [Linux boot requirements](https://docs.kernel.org/arch/arm64/booting.html).
 

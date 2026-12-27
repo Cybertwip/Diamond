@@ -36,7 +36,7 @@ boot configuration. For an ARM64 build, replace both `arm` paths with `arm64`.
 ```sh
 python3 device/alcatel-9006w/apps_verity.py verify \
   build/package/arm/apps.img \
-  build/reports/arm/alcatel-pixi7/apps-runtime.conf
+  build/stage/reports/arm/alcatel-pixi7/apps-runtime.conf
 ```
 
 For startup diagnostics, inspect `/run/diagnostics/boot-timing.log`,

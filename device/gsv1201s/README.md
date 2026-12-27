@@ -88,10 +88,10 @@ Pair once on each new host and accept the prompt on the J36.
 
 ```sh
 make gsv1201s-viewer
-./build/gsv1201s/receiver-sdl --list
-./build/gsv1201s/receiver-sdl --bars
+./build/stage/gsv1201s/receiver-sdl --list
+./build/stage/gsv1201s/receiver-sdl --bars
 ./diamond-debug pair
-./diamond-debug video --follow | ./build/gsv1201s/receiver-sdl
+./diamond-debug video --follow | ./build/stage/gsv1201s/receiver-sdl
 ```
 
 The bars exercise the encoder, decoder and host screen for five seconds
@@ -112,7 +112,7 @@ repository root.
 
 ```sh
 lib="$SYSROOT/usr/lib/arm-linux-gnueabihf"
-make -C device/gsv1201s viewer OUT=../../build/gsv1201s/armhf \
+make -C device/gsv1201s viewer OUT=../../build/stage/gsv1201s/armhf \
   CC="arm-linux-gnueabihf-gcc --sysroot=$SYSROOT" \
   SDL2_FLAGS="-I$SYSROOT/usr/include/SDL2 -I$SYSROOT/usr/include/arm-linux-gnueabihf -L$lib -Wl,-rpath-link,$lib -lSDL2"
 ```

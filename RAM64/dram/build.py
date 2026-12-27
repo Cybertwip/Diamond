@@ -16,8 +16,8 @@ import memory_map
 import panel
 
 BOARD = "j36-ultra"
-STAGE = ROOT / "build/stage"
-DEST = ROOT / "build" / BOARD
+STAGE = ROOT / "build/stage/ram64/dram"
+DEST = ROOT / "build/package/ram64" / BOARD
 POOL = memory_map.pool_bytes(1)
 START = 0x80008000
 TAGS = {"ram64": b"R64BASE1", "dram": b"R64HYP16"}

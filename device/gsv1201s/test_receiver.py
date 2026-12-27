@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import zlib
 
-OUT = Path(__file__).resolve().parents[2] / "build/gsv1201s"
+OUT = Path(__file__).resolve().parents[2] / "build/stage/gsv1201s"
 
 
 def split_frames(data):

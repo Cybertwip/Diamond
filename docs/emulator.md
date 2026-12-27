@@ -30,14 +30,14 @@ Use `--offline` to disconnect the network. Battery and charging are simulated.
   marker before starting the dashboard. Select `--apps PATH` or `--no-apps`
   to override automatic selection.
 - Interactive runs keep a 256 MiB data disk and a 512 MiB SD disk under
-  `build/emulator/<arch>/<profile>/`.
+  `build/stage/emulator/<arch>/<profile>/`.
 - `--sd PATH` and `--usb PATH` accept directories or raw ext4 or FAT
   filesystem images. Each directory seeds a temporary 512 MiB disk. QEMU
   applies guest writes to a temporary snapshot for an existing image.
   The originals stay unchanged.
 - `make test-emulator ARCHITECTURE=32` and `make test-emulator ARCHITECTURE=64`
   run headless boots with disposable storage. The tests check serial output,
-  the framebuffer and a simulated press. Look under `build/reports/<arch>/<profile>/`
+  the framebuffer and a simulated press. Look under `build/stage/reports/<arch>/<profile>/`
   for `serial.log` and `dashboard.ppm`.
 
 ## Native Android ARM32 tests
@@ -80,9 +80,9 @@ Android system tree. Otherwise omit `--liblog`.
 
 ```sh
 python3 device/diamond-virtual/android32-runtime.py \
-    /path/to/com.android.runtime-arm.apex build/emulator/arm/bionic \
+    /path/to/com.android.runtime-arm.apex build/stage/emulator/arm/bionic \
     --liblog /path/to/system/lib/liblog.so
-./emulate --android32 build/emulator/arm/bionic --android-data /tmp/android-example --timeout 300
+./emulate --android32 build/stage/emulator/arm/bionic --android-data /tmp/android-example --timeout 300
 ```
 
 The helper reads only local inputs, checks the ARM32 ELF headers and copies
@@ -185,7 +185,7 @@ Open System, press Enter to check the drive, then Enter again to confirm
 or Escape to cancel. These packages have a QEMU board ID and disposable
 test key. Test images, ELF files, drivers and kernel objects stay under
 `build/stage/`. Serial logs and screen captures go to
-`build/reports/armv5te/vizio-m260va-mx/linux-ram/`.
+`build/stage/reports/armv5te/vizio-m260va-mx/linux-ram/`.
 
 ### Signed RAM diagnostic for a running Diamond loader
 
@@ -249,7 +249,7 @@ byte with the original build. QEMU runs it at `0x10000` in four cases.
   attach the framebuffer console at 1366 × 768 and reach PID 1.
 
 * The internal record is `build/stage/armv5te/vizio-m260va-mx/warm/diamond.tpv-records`.
-* Measurements and serial output are in `build/reports/armv5te/vizio-m260va-mx/warm/`.
+* Measurements and serial output are in `build/stage/reports/armv5te/vizio-m260va-mx/warm/`.
 
 **Do not flash this record.** It lacks the authenticated stock USB envelope.
 These tests exercise neither the TV's installer nor cold panel power-up.
@@ -379,7 +379,7 @@ reports candidate strings only. To inspect an individual file elsewhere, use
 checks the boot area, X935 loader, P935 payload and decoded firmware using
 the original checksums. The decoder implements [MediaTek LZHS](https://github.com/openlgtv/epk2extract/tree/master/include/lzhs).
 The report and original inner component are saved under
-`build/reports/armv5te/vizio-m260va-mx/stock/`. To use another file, run
+`build/stage/reports/armv5te/vizio-m260va-mx/stock/`. To use another file, run
 `python3 device/vizio-m260va-mx/stock.py "/path/to/original.bin"`.
 
 The supplied V2.19 software contains both M260VA and M260VA-MX in its model
@@ -428,7 +428,7 @@ record bodies and compares the full archive SHA-256 with the original.
 The AOC header is only included in that hash. Setting `EPK2EXTRACT` for
 `make vizio-pkg` or `make vizio-pkg-unsigned` runs the same checks before
 publishing.
-Results go to `build/reports/armv5te/vizio-m260va-mx/warm/epk2extract.json`.
+Results go to `build/stage/reports/armv5te/vizio-m260va-mx/warm/epk2extract.json`.
 
 [Revision ea8ef804](https://github.com/openlgtv/epk2extract/tree/ea8ef80472030cebe7bcbe116a120b3eb3979cdb)
 reported the whole VA NOR and the MG521 UTV as unsupported. The scanner
@@ -450,7 +450,7 @@ that the outer package or the firmware is compatible. Keep this reference
 away from the TV and off any update drive.
 
 Run `make vizio-records` to reconstruct the Vizio components for offline
-comparison. The output appears in `build/reports/armv5te/vizio-m260va-mx/stock/`.
+comparison. The output appears in `build/stage/reports/armv5te/vizio-m260va-mx/stock/`.
 `distribution_record_offsets` reports framed components found in the original
 NOR bytes and the decoded loader and application. All three were empty for
 the supplied backup. The same scan found `cfig`, `load` and `pqda` in the AOC

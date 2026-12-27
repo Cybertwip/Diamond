@@ -121,6 +121,10 @@ class ReleasePublicationTests(unittest.TestCase):
                 build.publish_release(args, staged)
                 expected = {"boot.img", "firmware-version.txt", "SHA256SUMS", "release.json"}
                 self.assertTrue((args.package_dir.parent / "apps.img").is_file())
+                self.assertFalse((args.package_dir.parent / ".apps.lock").exists())
+                self.assertTrue((self.repo / "build/stage/locks/arm/apps.lock").is_file())
+                self.assertEqual(list((self.repo / "build/stage/publish").iterdir()), [])
+                self.assertFalse((args.package_dir / "boot.img").samefile(staged / "boot.img"))
                 expected |= {"MVIIFlash.bin", "diamond-lk.img", "update.ctw"} if board == "j36-ultra" else {"prog_firehose.mbn"}
                 self.assertEqual({p.name for p in args.package_dir.iterdir()}, expected)
                 self.assertTrue(all(p.is_file() for p in args.package_dir.iterdir()))
@@ -162,7 +166,7 @@ class ReleasePublicationTests(unittest.TestCase):
         for arch, bits in (("arm", 32), ("arm64", 64)):
             args.kernel_arch, args.architecture = arch, bits
             args.package_dir = self.repo / "build/package" / arch / args.target
-            args.reports_dir = self.repo / "build/reports" / arch / args.target
+            args.reports_dir = self.repo / "build/stage/reports" / arch / args.target
             config = staged / "apps-runtime.conf"
             config.write_text(config.read_text().replace("architecture=arm\n", f"architecture={arch}\n"))
             for filename in ("kernel-source.json", "apps-build.json", "boot.img.json"):

@@ -114,6 +114,7 @@ def _read(path, public_key, kind=APPS, board=0):
 @contextmanager
 def _stage(destination):
     import fcntl  # Only the publishing host needs POSIX directory locking.
+    from release_package import publication_dir
     # Lock the parent so the version check and the rename are a single
     # transaction even when two workers finish in reverse order.
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -122,7 +123,7 @@ def _stage(destination):
         fcntl.flock(fd, fcntl.LOCK_EX)
         if destination.is_symlink():
             raise ValueError("Refusing to replace a linked CTW destination")
-        with tempfile.TemporaryDirectory(prefix=".ctw-", dir=destination.parent) as tmp:
+        with tempfile.TemporaryDirectory(prefix=".ctw-", dir=publication_dir(destination)) as tmp:
             yield Path(tmp)
     finally:
         os.close(fd)
@@ -133,7 +134,7 @@ def _swap(staged, directory):
         os.replace(staged, directory)
         return
     # An ordinary rename cannot replace a non-empty directory. Exchange
-    # siblings so an interruption leaves one complete generation visible.
+    # directories so an interruption leaves one complete generation visible.
     libc = ctypes.CDLL(None, use_errno=True)
     if sys.platform == "darwin":
         result = libc.renamex_np(os.fsencode(staged), os.fsencode(directory), 2)  # RENAME_SWAP
@@ -335,13 +336,20 @@ def _reuse(source, dest, arch, version, digest, length):
         magic, bits, origin = PART.unpack(stream.read(PART.size))
         if (magic, bits) != (PART_MAGIC, arch) or not 0 < origin <= version:
             return False
-        if hashlib.sha256(stream.read(length)).digest() != digest:
+        data = stream.read(length)
+        if hashlib.sha256(data).digest() != digest:
             return False
-        try:
-            os.link(source, dest)
-        except OSError:
-            stream.seek(0)
-            dest.write_bytes(stream.read())
+        # Standalone exports may reuse a part between sibling generations.
+        # A repository publish crosses from package to stage and needs its own copy.
+        if source.parent.parent == dest.parent.parent:
+            try:
+                os.link(source, dest)
+                return True
+            except OSError:
+                pass
+        with dest.open("xb") as target:
+            target.write(PART.pack(magic, bits, origin))
+            target.write(data)
     return True
 
 

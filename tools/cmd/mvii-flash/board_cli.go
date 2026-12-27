@@ -943,7 +943,7 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 		backupRoot = filepath.Dir(dir)
 	}
 	p := &boardFlashPlan{options: o, root: root, directory: dir, files: map[string]string{},
-		backupBase: filepath.Join(backupRoot, "build", "backups", o.board)}
+		backupBase: filepath.Join(backupRoot, "firmware", "backups", o.board)}
 	invHash, _, err := hashBoardFile(filepath.Join(dir, "SHA256SUMS"), boardMetadataLimit)
 	if err != nil {
 		return nil, err

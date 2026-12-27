@@ -139,6 +139,18 @@ def validate_board_architecture(board, architecture):
     raise ValueError(f"Unknown ARM64 board: {board}")
 
 
+def build_path(path, tree):
+    """Keep local working files and releases separate, including through aliases."""
+    root = REPO.resolve() / "build"
+    path = Path(os.path.abspath(path.expanduser()))
+    resolved = path.resolve()
+    for candidate in (path, resolved):
+        if candidate.is_relative_to(root):
+            if root / tree not in candidate.parents or not resolved.is_relative_to(root / tree):
+                raise ValueError(f"expected a directory under build/{tree}/, got {path}")
+    return resolved
+
+
 def validate_output_architecture(path, kernel_arch):
     """Keep architecture-labelled package/report paths consistent with the build."""
     # Check both the user's spelling and symlink-resolved path. Unlabelled
@@ -238,32 +250,35 @@ def parse_args(argv=None):
     args.vm = args.vm or selected_environment(args.target, "VM", "diamond")
     if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]{0,62}", args.vm):
         parser.error("invalid Multipass instance name")
-    args.work_root = (args.work_root or Path(os.environ.get("DIAMOND_WORK_ROOT", REPO / "build/stage/diamond"))).expanduser().resolve()
+    work_root = args.work_root or Path(os.environ.get("DIAMOND_WORK_ROOT", REPO / "build/stage/diamond"))
+    try:
+        args.work_root = build_path(work_root, "stage")
+        args.cache = build_path(Path(os.environ.get("DIAMOND_KERNEL_CACHE", args.work_root / "kernel-cache")), "stage")
+    except ValueError as exc:
+        parser.error(str(exc))
     legacy_work = os.environ.get("J36_WORK_DIR") if args.target == "j36-ultra" and args.architecture == 32 else None
     if args.architecture == 32 or args.target == "kernel-refresh":
         board_work = REPO / "build/stage/j36-ultra" if args.target == "j36-ultra" else args.work_root / "boards" / args.target
     else:
         # Keep ARM64 kernel configuration and mixed-ABI staging isolated.
         board_work = args.work_root / "boards" / args.kernel_arch / args.target
-    args.stage = (args.stage or (Path(legacy_work) if legacy_work else board_work)).expanduser().resolve()
+    stage = args.stage or (Path(legacy_work) if legacy_work else board_work)
     package_env = os.environ.get("J36_PACKAGE_DIR" if args.target == "j36-ultra" else "ALCATEL_PACKAGE_DIR")
     package_dir = (args.package_dir or (args.output.parent if args.output else None)
                    or (Path(package_env) if package_env else REPO / "build/package" / args.kernel_arch / args.target))
+    reports_dir = args.reports_dir or REPO / "build/stage/reports" / args.kernel_arch / args.target
     try:
+        args.stage = build_path(stage, "stage")
         validate_output_architecture(package_dir, args.kernel_arch)
+        args.package_dir = build_path(package_dir, "package")
         if args.output:
             validate_output_architecture(args.output.parent, args.kernel_arch)
-            if args.package_dir and args.package_dir.expanduser().resolve() != args.output.parent.expanduser().resolve():
+            if args.package_dir != build_path(args.output.parent, "package"):
                 raise ValueError("--package-dir and --output must select the same package directory")
-    except ValueError as exc:
-        parser.error(str(exc))
-    args.package_dir = package_dir.expanduser().resolve()
-    reports_dir = args.reports_dir or REPO / "build/reports" / args.kernel_arch / args.target
-    try:
         validate_output_architecture(reports_dir, args.kernel_arch)
+        args.reports_dir = build_path(reports_dir, "stage")
     except ValueError as exc:
         parser.error(str(exc))
-    args.reports_dir = reports_dir.expanduser().resolve()
     args.output_name = args.output.name if args.output else "boot.img"
     if args.output_name in (".", "..", "SHA256SUMS", "kernel-source.json"):
         parser.error("boot output filename conflicts with package metadata")
@@ -278,7 +293,6 @@ def parse_args(argv=None):
         args.board_input = args.device
     args.busybox_explicit = args.busybox is not None or bool(os.environ.get("ALCATEL_BUSYBOX"))
     args.busybox = (args.busybox or Path(os.environ.get("ALCATEL_BUSYBOX") or args.input_dir / "busybox")).expanduser().absolute()
-    args.cache = Path(os.environ.get("DIAMOND_KERNEL_CACHE", args.work_root / "kernel-cache")).expanduser().resolve()
     if args.host == "auto":
         args.host = {"Linux": "linux", "Darwin": "mac"}.get(platform.system())
         if args.host is None:
@@ -405,7 +419,8 @@ def publish(staged, destination, work):
     """Consume a private staging directory, keeping the current export until verified."""
     verify_checksums(staged)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    new = Path(tempfile.mkdtemp(prefix="diamond-package-", dir=destination.parent))
+    scratch = release_package.publication_dir(destination)
+    new = Path(tempfile.mkdtemp(prefix="diamond-package-", dir=scratch))
     previous = None
     try:
         # The worker's package-run directory is disposable. Move it intact so
@@ -420,7 +435,7 @@ def publish(staged, destination, work):
         if destination.exists() or destination.is_symlink():
             if destination.is_symlink() or not destination.is_dir():
                 raise ValueError(f"package output is not a regular directory: {destination}")
-            previous = destination.parent / (".diamond-previous-" + uuid.uuid4().hex + "-" + destination.name)
+            previous = scratch / (".diamond-previous-" + uuid.uuid4().hex + "-" + destination.name)
             os.replace(destination, previous)
         try:
             os.replace(new, destination)

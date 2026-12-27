@@ -50,7 +50,7 @@ against an external ARM Linux UAPI and Khronos SDK.
 The recovery files are published in `build/package/arm/joinet-j13/`.
 The optional apps-enabled build shares `build/package/arm/apps.img` with the Pixi 7.
 Build receipts and the standalone ramdisk live under
-`build/reports/arm/joinet-j13/`. Only a successful package build replaces
+`build/stage/reports/arm/joinet-j13/`. Only a successful package build replaces
 the previous package.
 
 | File | Contents |
@@ -507,7 +507,7 @@ verify the assigned address on the tablet as well as the reported link.
 ## Optional Linux 3.4 vendor source
 
 When available, save the tablet's original configuration with
-`./flash joinet-j13 kernel-info --config-output build/reports/arm/joinet-j13/stock-arm.config`.
+`./flash joinet-j13 kernel-info --config-output build/stage/reports/arm/joinet-j13/stock-arm.config`.
 The observed stock kernel did not expose `/proc/config.gz`. A matching
 vendor configuration and source tree are still required for this path.
 On a Linux build host with the BSP's ARM cross compiler installed, use

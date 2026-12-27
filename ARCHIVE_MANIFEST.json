@@ -24,7 +24,7 @@
     "release.json",
     "SHA256SUMS"
   ],
-  "reports_namespace": "build/reports/arm/<package-name>",
+  "reports_namespace": "build/stage/reports/arm/<package-name>",
   "normal_make_prepares_tools_and_alcatel_busybox": true,
   "macos_multipass_autostart": true,
   "unified_flash": "./flash BOARD diamond|apps|splash [--yes] [--reboot]; ./flash BOARD --reboot; Alcatel also supports diagnostic",

@@ -266,7 +266,7 @@ def run_tv(bits, args):
     print("Diamond TV · virtual ARM926 · native apps only", flush=True)
     if args.smoke:
         with tempfile.TemporaryDirectory(prefix="diamond-tv-", dir="/tmp") as tmp:
-            return smoke(cmd, Path(tmp), ROOT / "build/reports/armv5te" / TV,
+            return smoke(cmd, Path(tmp), ROOT / "build/stage/reports/armv5te" / TV,
                          "armv5te", None, args, 1024, 576)
     raise SystemExit(subprocess.call(cmd + ["-name", "Diamond TV - ARM926", "-serial", "stdio"]))
 
@@ -414,9 +414,9 @@ def main():
             tmp = Path(scratch)
             if args.diagnostic:
                 diagnostic_boot(cmd, args.board, package, tmp)
-                report = ROOT / "build/reports" / arch / args.board / "diagnostic"
+                report = ROOT / "build/stage/reports" / arch / args.board / "diagnostic"
                 return smoke(cmd, tmp, report, arch, None, args, width, height)
-            state = tmp if args.smoke else ROOT / "build/emulator" / arch / args.board
+            state = tmp if args.smoke else ROOT / "build/stage/emulator" / arch / args.board
             for tag in ("data", "sd", "usb"):
                 source = getattr(args, tag, None)
                 if tag == "usb" and source is None:
@@ -430,7 +430,7 @@ def main():
             if apps:
                 cmd += disk("apps", apps, readonly=True)
             if args.smoke:
-                report = ROOT / "build/reports" / arch / args.board
+                report = ROOT / "build/stage/reports" / arch / args.board
                 smoke(cmd, tmp, report, arch, apps, args, width, height)
             else:
                 title = GALAXY.get(args.board, {}).get("name", args.board)

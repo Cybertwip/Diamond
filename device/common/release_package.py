@@ -24,6 +24,34 @@ SHARED_APPS = "apps.img"
 APPS_CHECKSUM = SHARED_APPS + ".sha256"
 
 
+def package_stage(destination):
+    """Find the staging tree for a local build/package output, if applicable."""
+    for parent in destination.absolute().parents:
+        if parent.name == "package" and parent.parent.name == "build":
+            stage = parent.parent / "stage"
+            if stage.is_symlink() or parent.is_symlink():
+                raise ValueError("build/stage and build/package must be independent directories")
+            return stage
+    return None
+
+
+def publication_dir(destination):
+    """Prepare local replacements in stage, keeping custom exports on their own filesystem."""
+    stage = package_stage(destination)
+    if stage is None:
+        return destination.parent
+    scratch = stage / "publish"
+    scratch.mkdir(parents=True, exist_ok=True)
+    return scratch
+
+
+def apps_lock_path(image):
+    stage = package_stage(image)
+    if stage is None:
+        return image.parent / ".apps.lock"
+    return stage / "locks" / image.parent.name / "apps.lock"
+
+
 def apps_checksum(digest):
     return f"{digest}  {SHARED_APPS}\n".encode("ascii")
 
@@ -412,7 +440,7 @@ def publish_pair(package, reports, package_destination, reports_destination, wor
                 and shared_image.is_file() and shared_image.stat().st_size == record["size_bytes"],
                 "invalid shared application image")
         shared = (shared_image, destination, record["sha256"])
-        guard = lock(destination.parent / ".apps.lock")
+        guard = lock(apps_lock_path(destination))
     with guard:
         # Signing belongs on the publishing host. Never send the signing key
         # to a VM, a board builder, or an application chroot.
@@ -465,7 +493,7 @@ def _publish(sources, shared, verify_checksums):
             if destination.is_file() and sha256(destination) == digest:
                 print(f"Reusing {destination}", flush=True)
             else:
-                fd, name = tempfile.mkstemp(prefix=".diamond-apps-", dir=destination.parent)
+                fd, name = tempfile.mkstemp(prefix=".diamond-apps-", dir=publication_dir(destination))
                 os.close(fd)
                 new = Path(name)
                 prepared.append((new, destination))
@@ -474,7 +502,7 @@ def _publish(sources, shared, verify_checksums):
             # Give raw flashers an independent digest, even if a previous signed
             # index remains on disk. Successful signing retires this sidecar.
             if not checksum.exists() or checksum.read_bytes() != apps_checksum(digest):
-                fd, name = tempfile.mkstemp(prefix=".diamond-apps-", dir=destination.parent)
+                fd, name = tempfile.mkstemp(prefix=".diamond-apps-", dir=publication_dir(destination))
                 prepared.append((Path(name), checksum))
                 with os.fdopen(fd, "wb") as stream:
                     stream.write(apps_checksum(digest))
@@ -482,13 +510,13 @@ def _publish(sources, shared, verify_checksums):
         # rename occurs on its destination filesystem.
         for source, destination in sources:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            new = Path(tempfile.mkdtemp(prefix=".diamond-release-", dir=destination.parent))
+            new = Path(tempfile.mkdtemp(prefix=".diamond-release-", dir=publication_dir(destination)))
             prepared.append((new, destination))
             shutil.copytree(source, new, dirs_exist_ok=True)
             verify_checksums(new)
         for new, destination in prepared:
             if destination.exists():
-                backup = destination.parent / (".diamond-previous-" + token + "-" + destination.name)
+                backup = publication_dir(destination) / (".diamond-previous-" + token + "-" + destination.name)
                 os.replace(destination, backup)
                 previous.append((backup, destination))
             os.replace(new, destination)

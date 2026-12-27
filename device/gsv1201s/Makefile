@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 # No chip firmware or flash target. The ELF is for QEMU's ARM board only.
-OUT := ../../build/gsv1201s
+OUT := ../../build/stage/gsv1201s
 CORE := ../common/usb-video
 ARM_CC ?= arm-none-eabi-gcc
 SDL2_FLAGS ?= $$(sdl2-config --cflags --libs)

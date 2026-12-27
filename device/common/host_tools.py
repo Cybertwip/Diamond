@@ -228,13 +228,14 @@ def prepare(repo=REPO, go="go", jobs=None, platform=None, *, standalone=False):
     for name in ("GOARM", "GOARM64", "GOAMD64"):
         environment.pop(name, None)
     stage = repo / "build/stage/diamond"
+    stage.mkdir(parents=True, exist_ok=True)
     with (kernel_source._lock(stage / "host-tools.lock") if os.name != "nt" else nullcontext()):
         extras = host_usb.prepare(stage / "host-usb", target, environment,
                                   jobs or os.cpu_count() or 1) if cross else ()
         if platform:
             require_libusb(pkg_config, environment)
         destination.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".flash-build-", dir=destination) as temporary:
+        with tempfile.TemporaryDirectory(prefix=".flash-build-", dir=stage) as temporary:
             temporary = Path(temporary)
             command = [go_path, "build", "-buildvcs=false", "-trimpath", "-tags", "libusb", "-ldflags=" + link_flags,
                        "-o", str(temporary / output.name), "./cmd/mvii-flash"]

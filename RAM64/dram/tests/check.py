@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "RAM64/tests"))
 from test_pool import Mailbox
 import memory_map
 
-OUT = ROOT / "build/j36-ultra"
+OUT = ROOT / "build/package/ram64/j36-ultra"
 PAGE = 16384
 CHUNK = ram64.CHUNK
 

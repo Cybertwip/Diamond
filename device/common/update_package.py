@@ -117,7 +117,7 @@ def pack(directory, arch, component, output, public_key=ctw.PUBLIC_KEY):
             raise ValueError("Invalid CTW component or missing full update")
         return _pack_app(directory / "update" / slug, arch, meta.version, output, public_key)
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=output.parent) as stage:
+    with tempfile.TemporaryDirectory(dir=release_package.publication_dir(output)) as stage:
         path = Path(stage) / "release"
         digest = hashlib.sha256()
         seen = set()

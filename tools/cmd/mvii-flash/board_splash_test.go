@@ -132,7 +132,7 @@ func TestSplashDryRunCreatesNoBackupAndNeverEnumerates(t *testing.T) {
 	if err := executeBoardCommand(context.Background(), f.root, o, strings.NewReader(""), io.Discard, boardServices{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(f.root, "build/backups")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(f.root, "firmware/backups")); !os.IsNotExist(err) {
 		t.Fatal("dry run created backup destination", err)
 	}
 	for _, board := range []string{"alcatel-pixi7", "j36-ultra"} {
@@ -165,7 +165,7 @@ func TestJ36SplashRejectsGuessedAmbiguousOrOverlappingMap(t *testing.T) {
 	}
 }
 func TestSplashBackupIsCompleteDurableAndUnique(t *testing.T) {
-	base := filepath.Join(t.TempDir(), "build", "backups", "alcatel-pixi7")
+	base := filepath.Join(t.TempDir(), "firmware", "backups", "alcatel-pixi7")
 	p := &boardFlashPlan{options: boardOptions{board: "alcatel-pixi7", action: "splash"}, backupBase: base, capacity: 1024, selected: boardImageRecord{Partition: "splash", StartSector: 32, PartitionSectors: 2}, imageHash: strings.Repeat("a", 64)}
 	data := bytes.Repeat([]byte{0xa5}, 1024)
 	read := func(w io.Writer) error { _, e := w.Write(data); return e }

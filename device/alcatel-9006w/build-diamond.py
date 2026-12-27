@@ -166,7 +166,7 @@ def linux_build(args, stock):
     if source is None:
         common = module("diamond_kernel_source", "../common/kernel_source.py")
         values = common.prepare(
-            Path(os.environ.get("DIAMOND_KERNEL_CACHE", REPO / "build/cache/kernel")),
+            Path(os.environ.get("DIAMOND_KERNEL_CACHE", REPO / "build/stage/cache/kernel")),
             args.stage / "kernel-sources",
             os.environ.get("DIAMOND_KERNEL_URL", common.DEFAULT_URL),
             os.environ.get("DIAMOND_KERNEL_BRANCH", common.DEFAULT_BRANCH),

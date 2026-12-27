@@ -211,6 +211,17 @@ class SplitUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match"):
             ctw.list_contents(index, self.image, public_key=self.public)
 
+    def test_local_ctw_generation_is_independent_of_the_prior_package(self):
+        self.directory = self.root / "build/package/arm/update"
+        data = b"shared"
+        self.apps(data, 10)
+        with self.part(data).open("rb") as prior:
+            self.apps(data, 11)
+            self.assertFalse(os.path.samestat(os.fstat(prior.fileno()), self.part(data).stat()))
+            self.assertEqual(self.part(data).read_bytes(), prior.read())
+        self.assertEqual(list((self.root / "build/stage/publish").iterdir()), [])
+        self.assertEqual(set(self.directory.parent.iterdir()), {self.directory})
+
     def test_signed_apps_reuse_unique_blocks_omit_zeros_and_drop_obsolete_parts(self):
         a = b"1" * BLOCK
         original = a + bytes(BLOCK) + a + b"end"

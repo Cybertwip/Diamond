@@ -2,7 +2,7 @@
 
 These two images are alternative bootable workers for Diamond's **1 GiB MT6592 J36 Ultra** profile. Each goes in `BOOTIMG`. Flashing one replaces the other. Both keep the board's existing DRAM initialization, timing and refresh settings. The 16× feature runs in software.
 
-| File in `build/j36-ultra/` | Purpose |
+| File in `build/package/ram64/j36-ultra/` | Purpose |
 | --- | --- |
 | `ram64.img` | Standard Diamond USB worker with 1,011.875 MiB of mapped DRAM, including solver scratch |
 | `dram.img` | Adaptive solver with a 15.763671875 GiB logical window for compressible data and a 3 MiB compatibility window for older USB clients |
@@ -19,7 +19,7 @@ make dram
 make test-dram
 ```
 
-Set `CROSS_COMPILE` to override the default `arm-none-eabi-` prefix. Diamond keeps these images and checksums in its `build/j36-ultra/` directory and intermediates in `build/stage/`. The build checks the J36 component headers, ARM entry, worker digest, physical map and control panel before publishing the pair.
+Set `CROSS_COMPILE` to override the default `arm-none-eabi-` prefix. Diamond keeps these images and checksums in its `build/package/ram64/j36-ultra/` directory and intermediates in `build/stage/`. The build checks the J36 component headers, ARM entry, worker digest, physical map and control panel before publishing the pair.
 
 ## Flash one worker
 
@@ -27,20 +27,20 @@ First check the plan from the Diamond checkout. Each command requires an explici
 
 ```sh
 cd ~/Projects/Diamond
-./flash j36-ultra dram --image ~/Projects/Diamond/build/j36-ultra/dram.img --yes --reboot --dry-run
-./flash j36-ultra ram64 --image ~/Projects/Diamond/build/j36-ultra/ram64.img --yes --reboot --dry-run
+./flash j36-ultra dram --image ~/Projects/Diamond/build/package/ram64/j36-ultra/dram.img --yes --reboot --dry-run
+./flash j36-ultra ram64 --image ~/Projects/Diamond/build/package/ram64/j36-ultra/ram64.img --yes --reboot --dry-run
 ```
 
 Confirm the board is the supported 1 GiB model, keep it on stable power and retain a known-good boot image. With one J36 connected as directed by Diamond, use this command for Hyper Memory.
 
 ```sh
-./flash j36-ultra dram --image ~/Projects/Diamond/build/j36-ultra/dram.img --yes --reboot
+./flash j36-ultra dram --image ~/Projects/Diamond/build/package/ram64/j36-ultra/dram.img --yes --reboot
 ```
 
 To return to the standard RAM64 worker, use the following command instead.
 
 ```sh
-./flash j36-ultra ram64 --image ~/Projects/Diamond/build/j36-ultra/ram64.img --yes --reboot
+./flash j36-ultra ram64 --image ~/Projects/Diamond/build/package/ram64/j36-ultra/ram64.img --yes --reboot
 ```
 
 The commands use Diamond's bundled MVII programmer. They verify the image after writing and reboot only after successful verification. Omit `--yes` for interactive confirmation or `--reboot` to leave the board stopped. Diamond reads the checksum beside the selected file. These two commands reject `--package` and an image tagged for the other worker.

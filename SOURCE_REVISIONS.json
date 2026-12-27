@@ -68,8 +68,8 @@
         "alcatel-pixi7": "build/package/arm/alcatel-pixi7"
       },
       "reports_directories": {
-        "j36-ultra": "build/reports/arm/j36-ultra",
-        "alcatel-pixi7": "build/reports/arm/alcatel-pixi7"
+        "j36-ultra": "build/stage/reports/arm/j36-ultra",
+        "alcatel-pixi7": "build/stage/reports/arm/alcatel-pixi7"
       }
     }
   },
@@ -275,7 +275,7 @@
     "legacy_mode": "J36_APPS_IMAGE_MODE=legacy",
     "physical_partition_capacity_bytes": 1258291200,
     "image_algorithm": "Estimate content blocks and proportional inodes, create a compact read-only ext4 filesystem without a journal, populate and check, shrink with resize2fs -M and round to MiB with no default extra headroom, check again",
-    "image_report": "build/reports/arm/j36-ultra/apps-image.json",
+    "image_report": "build/stage/reports/arm/j36-ultra/apps-image.json",
     "compact_update_format": "J36CTW02",
     "legacy_update_format": "J36CTW01",
     "old_verifier_migration": "install one legacy full-size signed update containing the new boot verifier before compact signed updates",
@@ -415,7 +415,7 @@
     "alcatel_additional_files": [
       "prog_firehose.mbn"
     ],
-    "build_reports": "build/reports/{arm|arm64}/{board}",
+    "build_reports": "build/stage/reports/{arm|arm64}/{board}",
     "previous_release_preserved": true,
     "paired_publication_rollback": true,
     "diagnostic_package": "build/package/arm/alcatel-pixi7-diagnostic",
@@ -1203,7 +1203,7 @@
       "persistent_device_writes": false,
       "reset_requested": false,
       "baseline_overwritten": false,
-      "completed_archive": "build/diagnostics/alcatel-pixi7/<timestamp-random>/evidence.zip",
+      "completed_archive": "build/stage/diagnostics/alcatel-pixi7/<timestamp-random>/evidence.zip",
       "device_transport_tested": false
     },
     "physical_flash_performed": false,

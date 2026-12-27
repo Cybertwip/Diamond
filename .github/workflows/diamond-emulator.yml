@@ -65,8 +65,8 @@ jobs:
         with:
           name: emulator-reports-arm${{ matrix.bits }}
           path: |
-            build/reports/**/serial.log
-            build/reports/**/dashboard.ppm
+            build/stage/reports/**/serial.log
+            build/stage/reports/**/dashboard.ppm
             build/stage/armv5te/vizio-m260va-mx/usb/*.JPG
           if-no-files-found: warn
           retention-days: 7

@@ -111,15 +111,38 @@ class CommonBuildTests(unittest.TestCase):
         self.assertEqual(j36.kernel_arch, "arm")
         self.assertEqual(j36.package_dir, self.repo / "build/package/arm/j36-ultra")
         self.assertEqual(alcatel.package_dir, self.repo / "build/package/arm/alcatel-pixi7")
-        self.assertEqual(alcatel.reports_dir, self.repo / "build/reports/arm/alcatel-pixi7")
+        self.assertEqual(alcatel.reports_dir, self.repo / "build/stage/reports/arm/alcatel-pixi7")
 
     def test_reports_override_stays_separate_from_package_stage_and_inputs(self):
         reports = self.root / "separate reports"
         args = self.args("alcatel-pixi7", "--reports-dir", str(reports))
         self.assertEqual(args.reports_dir, reports)
-        for forbidden in (args.package_dir, args.stage, args.input_dir, self.repo / "device", self.repo / "build/reports/arm64/alcatel-pixi7"):
+        for forbidden in (args.package_dir, args.stage, args.input_dir, self.repo / "device", self.repo / "build/stage/reports/arm64/alcatel-pixi7"):
             with self.subTest(forbidden=forbidden), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 self.args("alcatel-pixi7", "--reports-dir", str(forbidden))
+
+    def test_build_tree_separates_release_and_work_paths_before_creating_files(self):
+        root = self.repo / "build"
+        for flag, value in (("--package-dir", "stage/other/package/arm/j36-ultra"),
+                            ("--package-dir", "package"), ("--reports-dir", "reports/arm/test"),
+                            ("--reports-dir", "package/arm/logs"), ("--stage", "temporary"),
+                            ("--stage", "package/scratch"), ("--work-root", "package/cache")):
+            with self.subTest(flag=flag, value=value), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.args("j36-ultra", flag, str(root / value))
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.args("alcatel-pixi7", "--output", str(root / "stage/boot.img"))
+        with patch.dict(os.environ, {"DIAMOND_KERNEL_CACHE": str(root / "package/kernel-cache")}), \
+                redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.args("j36-ultra")
+        self.assertFalse(root.exists())
+
+    def test_build_tree_rejects_linked_stage_and_package(self):
+        root = self.repo / "build"
+        (root / "stage").mkdir(parents=True)
+        (root / "package").symlink_to(root / "stage", target_is_directory=True)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.args("j36-ultra")
+        self.assertFalse(list((root / "stage").iterdir()))
 
     def test_architecture64_refusal_precedes_every_build_side_effect(self):
         board = "j36-ultra"
@@ -220,7 +243,7 @@ class CommonBuildTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('--architecture "' + bits + '"', result.stdout)
             self.assertIn('device/alcatel-9006w/build-diagnostic.py --architecture "' + bits + '"', result.stdout)
-            self.assertIn("build/reports/" + kernel_arch + "/alcatel-pixi7/ui/dashboard", result.stdout)
+            self.assertIn("build/stage/reports/" + kernel_arch + "/alcatel-pixi7/ui/dashboard", result.stdout)
             self.assertIn("build/package/" + kernel_arch + "/j36-ultra/MVIIFlash.bin", result.stdout)
             self.assertIn("--check-architecture", result.stdout)
         # Exercise each shared-build recipe's first command. The independent

@@ -24,7 +24,7 @@ WINDOWS = "x86_64-pc-windows-gnu"
 def copy(source, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
     # Replace the inode instead of truncating a program that may still be open.
-    with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
+    with tempfile.TemporaryDirectory(dir=STAGE) as scratch:
         staged = Path(scratch) / dest.name
         shutil.copyfile(source, staged)
         staged.chmod(0o644)

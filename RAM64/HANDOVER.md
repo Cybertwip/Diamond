@@ -11,7 +11,7 @@ Run these targets from the Diamond root. Each works independently. Checks do not
 | [RAM64 Arduino library](arduino/RAM64/README.md) | `make arduino` | `make test-arduino` | `build/package/ram64/arduino/RAM64.zip` |
 | [Mega simulator and serial panel](mega/README.md) | `make mega` | `make test-mega` | `build/package/ram64/mega/` |
 | [Hyper64 launcher](HyperLauncher/README.md) | `make hyper` | `make test-hyper` | `build/package/hyperram/` |
-| [J36 Ultra workers](dram/README.md) | `make dram` | `make test-dram` | `build/j36-ultra/{dram,ram64}.img` and matching SHA-256 files |
+| [J36 Ultra workers](dram/README.md) | `make dram` | `make test-dram` | `build/package/ram64/j36-ultra/{dram,ram64}.img` and matching SHA-256 files |
 | [LAN worker apps](README.md) | `make platform PLATFORM=macos` | Build includes package checks | `build/package/ram64/apps/macos/` |
 
 The Mega panel uses Rust and Cargo. On macOS use `make mega PLATFORM="macos windows"` for RAM64.app and RAM64-Windows-x64.zip. Windows needs the GNU x64 Rust target, MinGW-w64, zip and unzip. Build the Linux executable on Linux. The app starts in simulation mode. Select **Simulator → Run** for the offline demo.
@@ -86,7 +86,7 @@ Both images target the same BOOTIMG slot on the supported 1 GiB MT6592 profile. 
 ```sh
 cd ~/Projects/Diamond
 make test-dram
-./flash j36-ultra dram --image "$PWD/build/j36-ultra/dram.img" --yes --reboot --dry-run
+./flash j36-ultra dram --image "$PWD/build/package/ram64/j36-ultra/dram.img" --yes --reboot --dry-run
 ```
 
 The dry run does not write the device. See [the board instructions](dram/README.md) before flashing. Keep the explicit `--image` path.
