@@ -9,9 +9,8 @@
 #include <sys/mount.h>
 #include <sys/syscall.h>
 
-/* Keep the launcher out of the mixed deployment store. The private ext4
- * store owns both trees. Link files from complete Windows generations
- * only, so games and their assets consume no additional data blocks. */
+/* Keep Wine out of the mixed deployment store. This view has its own
+ * directories. Only the immutable files of a complete upload are shared. */
 #define WINDOWS_VIEW ".windows"
 #define WINDOWS_MOUNT "/volumes/Installed"
 #define VIRTUA_VIEW ".virtua"
@@ -36,9 +35,20 @@ static inline void remove_app_at(int parent, const char *name)
     unlinkat(parent,name,AT_REMOVEDIR);
 }
 
-static inline int link_windows_files(int from, int to, unsigned depth)
+/* Wine can extract beside its EXE and change its own output. The sticky
+ * bit keeps the guest from renaming or replacing bridge-owned files or
+ * directories. Never chown a file hard-linked to the original upload.
+ * For an older view walk only directories named by the original package,
+ * never a guest-created path. Mark the root ready last so retries are safe. */
+#define WINDOWS_GUEST_GID 65534
+#define WINDOWS_DIR_MODE 01775
+static inline int prepare_windows_files(int from, int to, unsigned depth, int create)
 {
     if (depth>=DEBUG_MAX_DEPTH) { errno=ELOOP; return -1; }
+    struct stat parent;
+    if (fstat(to,&parent) || parent.st_uid!=geteuid()) { errno=EPERM; return -1; }
+    if (!create && parent.st_gid==WINDOWS_GUEST_GID &&
+        (parent.st_mode&07777)==WINDOWS_DIR_MODE) return 0;
     int fd=view_directory(from,".");
     if (fd<0) return -1;
     DIR *dir=fdopendir(fd);
@@ -52,18 +62,21 @@ static inline int link_windows_files(int from, int to, unsigned depth)
         if (!strcmp(name,".") || !strcmp(name,"..")) continue;
         struct stat st;
         if (fstatat(from,name,&st,AT_SYMLINK_NOFOLLOW)) break;
+        if (st.st_uid!=geteuid() || (st.st_mode&0022)) { errno=EPERM; break; }
         if (S_ISREG(st.st_mode)) {
-            if (linkat(from,name,to,name,0)) break;
+            if (create && linkat(from,name,to,name,0)) break;
         } else if (S_ISDIR(st.st_mode)) {
-            if (mkdirat(to,name,0755)) break;
+            if (create && mkdirat(to,name,0755)) break;
             int src=view_directory(from,name), dst=view_directory(to,name);
-            int failed=src<0 || dst<0 || link_windows_files(src,dst,depth+1);
+            int failed=src<0 || dst<0 || prepare_windows_files(src,dst,depth+1,create);
             if (src>=0) close(src);
             if (dst>=0) close(dst);
             if (failed) break;
         } else { errno=EINVAL; break; }
     }
     closedir(dir);
+    if (!result && geteuid()==0 &&
+        (fchown(to,(uid_t)-1,WINDOWS_GUEST_GID) || fchmod(to,WINDOWS_DIR_MODE))) return -1;
     return result;
 }
 
@@ -250,11 +263,14 @@ static inline int windows_view_update(int apps, int view, const char *id)
     struct stat before,after;
     if (old>=0 && !fstatat(old,DEBUG_ENTRY,&before,AT_SYMLINK_NOFOLLOW) &&
         !fstatat(source,DEBUG_ENTRY,&after,AT_SYMLINK_NOFOLLOW) &&
-        before.st_dev==after.st_dev && before.st_ino==after.st_ino) goto done;
+        before.st_dev==after.st_dev && before.st_ino==after.st_ino) {
+        result=prepare_windows_files(source,old,0,0);
+        goto done;
+    }
     remove_app_at(view,".new");
     if (mkdirat(view,".new",0755)) { result=-1; goto done; }
     int stage=view_directory(view,".new");
-    result=stage<0 ? -1 : link_windows_files(source,stage,0);
+    result=stage<0 ? -1 : prepare_windows_files(source,stage,0,1);
     if (stage>=0) close(stage);
     if (!result) {
         if (old<0) result=renameat(view,".new",view,id);
@@ -318,14 +334,80 @@ static inline int windows_uninstall(int apps,const char *id,unsigned long long g
     return deployment_uninstall(apps,id,generation,DEBUG_APP_WINDOWS);
 }
 
-static inline void bind_deployment_view(int view,const char *target)
+/* Pin only the selected Windows generation. A running installer and its
+ * output must stay together even if a USB transfer starts before Wine does.
+ * No guest-supplied path below the package ID is used as a mount source. */
+static inline int windows_launch_view(int apps,const char *id,int package)
+{
+    if (!app_name(id)) { errno=EINVAL; return -1; }
+    int view=windows_view_open(apps);
+    if (view<0) return -1;
+    int original=-1,tile=-1,rc=-1;
+    struct stat marker,requested,current;
+    if (flock(view,LOCK_EX|LOCK_NB)) goto done;
+    original=view_directory(apps,id);
+    if (original<0 || debug_package_kind(original)!=DEBUG_APP_WINDOWS ||
+        fstatat(original,DEBUG_ENTRY,&marker,AT_SYMLINK_NOFOLLOW) ||
+        !S_ISREG(marker.st_mode) || marker.st_uid!=geteuid() || (marker.st_mode&0022)) goto done;
+    if (package>=0 && (fstat(package,&requested) || fstat(original,&current) ||
+        current.st_dev!=requested.st_dev || current.st_ino!=requested.st_ino)) {
+        errno=ESTALE; goto done;
+    }
+    tile=view_directory(view,id);
+    if (tile<0 || !same_deployment(tile,&marker,0,NULL)) {
+        if (tile>=0 && flock(tile,LOCK_EX|LOCK_NB)) goto done;
+        if (windows_view_update(apps,view,id)) goto done;
+        if (tile>=0) close(tile);
+        tile=view_directory(view,id);
+    }
+    if (tile<0 || flock(tile,LOCK_SH|LOCK_NB) || !same_deployment(tile,&marker,0,NULL) ||
+        prepare_windows_files(original,tile,0,0)) goto done;
+    rc=tile;
+done: ;
+    int error=errno;
+    if (rc<0 && tile>=0) close(tile);
+    if (original>=0) close(original);
+    close(view);
+    errno=error;
+    return rc;
+}
+
+static inline int mount_deployment(int view,const char *target,unsigned long flags)
 {
     char source[64];
     snprintf(source,sizeof source,"/proc/self/fd/%d",view);
-    if (!mkdir(target,0755) && !mount(source,target,NULL,MS_BIND,NULL) &&
-        mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NODEV|MS_NOSUID,NULL))
-        umount(target);
-    close(view);
+    if (mkdir(target,0755) || mount(source,target,NULL,MS_BIND,NULL)) return -1;
+    if (!mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_NODEV|MS_NOSUID|flags,NULL)) return 0;
+    int error=errno;
+    umount(target);
+    errno=error;
+    return -1;
+}
+
+/* The returned CLOEXEC descriptor is the supervisor's lease. Guests
+ * launched from an inbox or Wine's C: drive need no USB catalog scan. */
+static inline int bind_windows_entry(const char *target,const char *entry,int *lease)
+{
+    if (strncmp(entry,WINDOWS_MOUNT "/",sizeof(WINDOWS_MOUNT))) return 0;
+    const char *name=entry+sizeof(WINDOWS_MOUNT);
+    const char *slash=strchr(name,'/');
+    char id[65],dest[PATH_MAX];
+    if (!slash || !slash[1] || (size_t)(slash-name)>=sizeof id) { errno=EINVAL; return -1; }
+    memcpy(id,name,slash-name);
+    id[slash-name]=0;
+    if (!app_name(id) || snprintf(dest,sizeof dest,"%s/%s",target,id)>=(int)sizeof dest) {
+        errno=EINVAL; return -1;
+    }
+    int apps=view_directory(AT_FDCWD,DEBUG_APPS);
+    if (apps<0) return -1;
+    int tile=windows_launch_view(apps,id,-1);
+    close(apps);
+    if (tile<0) return -1;
+    if (mkdir(target,0755) || mount_deployment(tile,dest,0)) {
+        int error=errno; close(tile); errno=error; return -1;
+    }
+    *lease=tile;
+    return 0;
 }
 
 static inline void bind_app_views(const char *target,const char *native)
@@ -352,7 +434,13 @@ static inline void bind_app_views(const char *target,const char *native)
         } else close(apps);
         flock(view,LOCK_UN);
     } else close(apps);
-    if (art>=0) bind_deployment_view(art,native);
-    bind_deployment_view(view,target);
+    if (art>=0) {
+        (void)mount_deployment(art,native,MS_RDONLY);
+        close(art);
+    }
+    /* The legacy standalone catalog runs Wine in its own namespace. The
+     * unified picker only reads this view and dispatches a separate guest. */
+    (void)mount_deployment(view,target,native ? MS_RDONLY : 0);
+    close(view);
 }
 #endif
