@@ -12,6 +12,48 @@ package android.os;
 import junit.framework.TestCase;
 
 public class SystemPropertiesTest extends TestCase {
+	public void testRuntimeAbi() {
+		assertEquals("armeabi-v7a", SystemProperties.abiForInstructionSet("arm"));
+		assertEquals("arm64-v8a", SystemProperties.abiForInstructionSet("arm64"));
+		assertEquals("x86", SystemProperties.abiForInstructionSet("x86"));
+		assertEquals("x86_64", SystemProperties.abiForInstructionSet("x86_64"));
+		dalvik.system.VMRuntime runtime = dalvik.system.VMRuntime.getRuntime();
+		String abi = SystemProperties.abiForInstructionSet(runtime.vmInstructionSet());
+		assertNotNull(abi);
+		assertEquals(abi, SystemProperties.get("ro.product.cpu.abi"));
+		assertEquals(abi, SystemProperties.get("ro.product.cpu.abilist").split(",")[0]);
+		String bits = runtime.is64Bit() ? "64" : "32";
+		assertEquals(abi, SystemProperties.get("ro.product.cpu.abilist" + bits).split(",")[0]);
+		if (System.getProperty("ro.dalvik.vm.native.bridge") == null)
+			assertEquals("", SystemProperties.get("ro.product.cpu.abilist" + (runtime.is64Bit() ? "32" : "64")));
+	}
+
+	public void testPropertyDefaults() {
+		assertEquals("", SystemProperties.get("missing"));
+		assertEquals("", SystemProperties.get("missing", null));
+		assertEquals("fallback", SystemProperties.get("missing", "fallback"));
+		assertEquals(42, SystemProperties.getInt("ro.build.type", 42));
+		assertEquals(-8L, SystemProperties.getLong("missing", -8L));
+		assertTrue(SystemProperties.getBoolean("ro.build.type", true));
+	}
+
+	public void testPropertyBooleans() {
+		for (String value : new String[]{"1", "y", "yes", "on", "true"})
+			assertTrue(SystemProperties.parseBoolean(value, false));
+		for (String value : new String[]{"0", "n", "no", "off", "false"})
+			assertFalse(SystemProperties.parseBoolean(value, true));
+		assertTrue(SystemProperties.parseBoolean("NO", true));
+		assertFalse(SystemProperties.parseBoolean("Yes", false));
+	}
+
+	public void testPropertyNumbers() {
+		assertEquals(16L, SystemProperties.parseLong("0x10", -1));
+		assertEquals(10L, SystemProperties.parseLong("010", -1));
+		assertEquals(-17L, SystemProperties.parseLong("  -17", 0));
+		for (String value : new String[]{"", "  ", "12 ", "0x-1", "7m", "9223372036854775808"})
+			assertEquals(33L, SystemProperties.parseLong(value, 33));
+	}
+
 	public void testTzZoneId() {
 		assertEquals("Europe/Zurich", SystemProperties.hostTimeZoneId("Europe/Zurich", null, null));
 	}
