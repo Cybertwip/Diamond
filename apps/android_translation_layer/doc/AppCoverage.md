@@ -6,25 +6,25 @@ its class, name and JVM descriptor. IDs describe one build only.
 
 ## Coverage checkpoint
 
-The Java and DEX rebuild lists 5,294 candidates, down 159 from the original.
-162 signatures left the inventory and three entered it, including compiler
+The Java and DEX rebuild lists 5,285 candidates, down 168 from the original.
+171 signatures left the inventory and three entered it, including compiler
 renumbering of anonymous classes. Intermediate builds listed 5,393, 5,381,
-5,376, 5,350, 5,347, 5,346, 5,339, 5,333, 5,330, 5,329, 5,326 and 5,313 candidates. The detector flags
+5,376, 5,350, 5,347, 5,346, 5,339, 5,333, 5,330, 5,329, 5,326, 5,313 and 5,294 candidates. The detector flags
 correct framework defaults and misses some partial implementations. The
 exact number of missing behaviors is unknown.
 
 | Detector label | Methods |
 | --- | ---: |
 | `empty` | 2,201 |
-| `empty0` | 2,147 |
+| `empty0` | 2,138 |
 | `const` | 589 |
 | `throws` | 192 |
 | `emptythis` | 111 |
 | `returnsarg` | 53 |
 | `logs` | 1 |
 
-All 152 behavior tests passed with the rebuilt DEX on the emulated ARM
-runtime. Seven new tests exercise package queries and thread priority.
+The suite now includes six canvas tests and a native heap test alongside
+the existing 155 checks. Seven tests exercise package queries and thread priority.
 The suite includes 10 connectivity tests, 19 account tests, 13 sync tests, 20 AudioTrack tests, six
 WebView tests, 16 activity result and installer tests and 14 notification
 and photo picker tests. The original 47 cover display timing, mode snapshots,
@@ -33,6 +33,31 @@ pointer history, multitouch, joystick axes, preferences, scheduling,
 instrumentation, traffic accounting and media. The display uses the active
 GDK monitor's refresh rate and falls back to 60 Hz when timing is unavailable.
 The presentation deadline is estimated at one refresh interval.
+
+## Native game startup and drawing
+
+The J36 crash trace for Angry Birds Classic pointed to the call into a
+native library's constructor array. The ARM loader had replaced in-place
+relative addends with the library base. An ARM test library with ordered
+constructors, a Thumb function pointer, a data pointer and a destructor
+reproduced the crash with ordinary REL and Android packed relocations.
+Both formats and RELR passed with the updated loader. Verify the original
+game on the J36 after installing the rebuilt Android runtime.
+
+The build places uncompressed, four-byte-aligned DEX entries before bulk
+resources in the runtime JARs. This adds about 14 MiB to the uncompressed
+runtime. ART can map these entries directly from the read-only image.
+The launcher reads ahead the core class tables before the framework, within
+the existing 24 MiB budget. Signed APKs keep their original layout.
+
+All six `Canvas.quickReject` overloads now use the active clip and transform.
+The bounds include partially covered pixels. For perspective transforms and
+inverse paths the canvas keeps potentially visible drawing. Matrix and clip
+queries preserve the bitmap's generation so repeated queries can reuse its
+cached texture. The three `Debug.getNativeHeap*` methods report the process
+allocator's live, free and total bytes, including directly mapped allocations.
+
+## Activity and installer results
 
 Activity, fragment, permission and picker results now track their recipient
 through recreation. Pending intents honor cancellation, one-shot delivery
