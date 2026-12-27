@@ -36,7 +36,7 @@ JNIEXPORT jlong JNICALL Java_android_os_SystemClock_currentThreadTimeMillis(JNIE
 {
 	struct timespec now;
 	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
-	return now.tv_sec * 1000 + lround(now.tv_nsec / 1e6);
+	return now.tv_sec * 1000LL + lround(now.tv_nsec / 1e6);
 }
 
 JNIEXPORT jboolean JNICALL Java_android_os_SystemClock_setCurrentTimeMillis(JNIEnv *env, jclass this, jlong millis)
