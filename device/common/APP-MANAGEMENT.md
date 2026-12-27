@@ -85,6 +85,11 @@ whether to keep it open or close it in [Recent Apps](#recent-apps).
   `.desktop` file can declare a name, relative executable path and icon.
   Virtua also looks for artwork beside the program, including `icon.png`.
   A Linux app without artwork keeps its label and a blank icon area.
+- Games deployed from Power Engine appear directly in **Virtua**. The
+  card shows the exported game name. After changing the game name, deploy
+  again to update the existing card. Package titles can include spaces and
+  differ from the slug or folder name. The launcher uses the deployment ID
+  when no display name is available.
 - Installed apps, tile order and private settings stay on the original
   SD card. Keep it inserted while the app is open.
 

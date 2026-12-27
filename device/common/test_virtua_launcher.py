@@ -13,6 +13,7 @@ launcher = importlib.util.module_from_spec(spec)
 with patch.dict(sys.modules, {spec.name: launcher}), patch.object(
         sys, "path", [str(Path(__file__).resolve().parents[2] / "apps/apk-starter/src"), *sys.path]):
     spec.loader.exec_module(launcher)
+    from apk_starter.diamond_library import Watch
 
 
 def executable(path, machine=40, elf_class=1):
@@ -112,6 +113,39 @@ class VirtuaTests(unittest.TestCase):
         self.assertEqual(by_name["Notes"].icon, installed.with_suffix(".svg"))
         self.assertEqual(by_name["Text Editor"].icon, icon)
         self.assertIsNone(by_name["Other Tool"].icon)
+
+    def test_power_game_display_name_is_independent_of_its_identity(self):
+        folder = self.installed / "power-ReganX-123456789abc"
+        program = executable(folder / "Power Game")
+        (folder / ".mixdbg-entry").write_text(program.name)
+        (folder / "Content").mkdir()
+        settings = folder / "Content/game.settings"
+        settings.write_text('{"gameName":"Power Game"}')
+        watch = Watch()
+        item, = launcher.catalog(watch)
+        self.assertEqual((item.label, item.key), ("Power Game", str(program)))
+        settings.write_text('{"gameName":"ReganX"}')
+        self.assertTrue(watch.changed())
+        item, = launcher.catalog()
+        self.assertEqual((item.label, item.key), ("ReganX", str(program)))
+        (folder / "manifest.json").write_text('{"title":"Regan_X Deluxe","slug":"regan-x"}')
+        item, = launcher.catalog()
+        self.assertEqual((item.label, item.key), ("Regan_X Deluxe", str(program)))
+
+    def test_title_handles_bad_or_missing_metadata(self):
+        folder = self.installed / "demo"
+        folder.mkdir(parents=True)
+        name = folder / ".mixdbg-title"
+        for bad in (b'\xff', b'{}', b'"\\u0000oops"', b'null', b'""', b'"\\ud800"', b'"' + b'a'*2048 + b'"'):
+            name.write_bytes(bad)
+            self.assertFalse(launcher.package_title(folder, lambda _: None, deployed=True))
+        name.write_bytes(b'"Caf\\u00e9 \\"One\\""')
+        self.assertEqual(launcher.package_title(folder, lambda _: None, deployed=True), 'Café "One"')
+        name.unlink()
+        other = self.installed / "private"
+        other.write_text('"Hidden"')
+        name.symlink_to(other)
+        self.assertFalse(launcher.package_title(folder, lambda _: None, deployed=True))
 
     def test_installed_bundle_keeps_its_entry_point(self):
         program = executable(self.library / "Puzzle/bin/main")

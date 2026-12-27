@@ -5,6 +5,7 @@
 #include "debug-app.h"
 #include <dirent.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/mount.h>
 #include <sys/syscall.h>
 
@@ -84,8 +85,84 @@ static inline int app_view_open(int apps,const char *name)
 
 static inline int windows_view_open(int apps) { return app_view_open(apps,WINDOWS_VIEW); }
 
+/* Export one bounded JSON string, never an entire settings file (which may
+ * include licensing or online configuration). The unprivileged reader decodes
+ * escapes and validates the title. Match literal top-level keys only. */
+#define VIRTUA_TITLE ".mixdbg-title"
+static inline const char *view_string_end(const char *p)
+{
+    while (*++p) {
+        if (*p=='"') return p+1;
+        if ((unsigned char)*p<' ') break;
+        if (*p=='\\' && !*++p) break;
+    }
+    return NULL;
+}
+
+static inline const char *view_title_literal(const char *json,const char *field,size_t *size)
+{
+    const char *p=json+strspn(json," \t\r\n"), *value=NULL;
+    if (*p!='{') return NULL;
+    int depth=1;
+    for (++p; *p; ++p) {
+        if (*p=='{' || *p=='[') ++depth;
+        else if (*p=='}' || *p==']') {
+            if (!--depth) return *p=='}' && !p[1+strspn(p+1," \t\r\n")] ? value : NULL;
+        } else if (*p=='"') {
+            const char *end=view_string_end(p);
+            if (!end) return NULL;
+            if (depth==1 && (size_t)(end-p)==strlen(field)+2 && !memcmp(p+1,field,strlen(field))) {
+                const char *colon=end+strspn(end," \t\r\n");
+                if (*colon==':') {
+                    const char *start=colon+1+strspn(colon+1," \t\r\n");
+                    if (value || *start!='"' || !(end=view_string_end(start))) return NULL;
+                    *size=(size_t)(end-start);
+                    if (*size<=2 || *size>2048) return NULL;
+                    value=start;
+                }
+            }
+            p=end-1;
+        }
+    }
+    return NULL;
+}
+
+static inline void virtua_view_title(int source,int stage)
+{
+    static const char *const metadata[][2]={
+        {"manifest.json","title"}, {"Content/game.settings","gameName"}, {"game.settings","gameName"}
+    };
+    for (size_t i=0;i<sizeof metadata/sizeof *metadata;++i) {
+        int fd=package_file(source,metadata[i][0]);
+        if (fd<0) continue;
+        struct stat st;
+        if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<=0 || st.st_size>65536) {
+            close(fd);
+            continue;
+        }
+        size_t length=(size_t)st.st_size, n=0;
+        char *data=malloc(length+1);
+        const char *title=NULL;
+        if (data && read(fd,data,length)==(ssize_t)length && !memchr(data,0,length)) {
+            data[length]=0;
+            title=view_title_literal(data,metadata[i][1],&n);
+        }
+        close(fd);
+        if (title) {
+            int out=openat(stage,VIRTUA_TITLE,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0444);
+            if (out>=0) {
+                if (write(out,title,n)!=(ssize_t)n || fchmod(out,0444)) unlinkat(stage,VIRTUA_TITLE,0);
+                close(out);
+            }
+        }
+        int found=title!=NULL;
+        free(data);
+        if (found) break;
+    }
+}
+
 /* A native deployment is always started by ID through the existing package
- * verifier. Publish just the generation marker and optional art, never
+ * verifier. Publish just the generation marker, title and optional art, never
  * expose game data or executable files to the collection. Serialized by
  * the same view lock as a platform change during a USB deployment. */
 static inline int virtua_view_update(int apps,int view,const char *id)
@@ -100,11 +177,17 @@ static inline int virtua_view_update(int apps,int view,const char *id)
     }
     int old=view_directory(view,id), result=0;
     if (old>=0 && !fstatat(old,DEBUG_ENTRY,&previous,AT_SYMLINK_NOFOLLOW) &&
-        previous.st_dev==stamp.st_dev && previous.st_ino==stamp.st_ino) goto done;
+        previous.st_dev==stamp.st_dev && previous.st_ino==stamp.st_ino) {
+        /* Upgrade previously published tiles without requiring a redeploy. */
+        if (faccessat(old,VIRTUA_TITLE,F_OK,AT_SYMLINK_NOFOLLOW) && errno==ENOENT)
+            virtua_view_title(source,old);
+        goto done;
+    }
     remove_app_at(view,".new");
     if (mkdirat(view,".new",0755)) {result=-1;goto done;}
     int stage=view_directory(view,".new");
     result=stage<0 || linkat(source,DEBUG_ENTRY,stage,DEBUG_ENTRY,0);
+    if (!result) virtua_view_title(source,stage);
     struct stat image;
     if (!result && !fstatat(source,"icon.png",&image,AT_SYMLINK_NOFOLLOW) &&
         S_ISREG(image.st_mode) && image.st_size>0 && image.st_size<=2*1024*1024)

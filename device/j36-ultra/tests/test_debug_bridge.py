@@ -162,6 +162,11 @@ static struct dv_capture *test_panel_open(const char *path) {
 #include "usb-debug.c"
 #undef main
 int main(int argc, char **argv) {
+    if (argc==4 && !strcmp(argv[1],"index-native")) {
+        int apps=view_directory(AT_FDCWD,argv[2]);
+        int view=app_view_open(apps,VIRTUA_VIEW);
+        return apps<0 || view<0 || virtua_view_update(apps,view,argv[3]);
+    }
     if (argc==5 && !strcmp(argv[1],"remove-native")) {
         int apps=view_directory(AT_FDCWD,argv[2]);
         return apps<0 || deployment_uninstall(apps,argv[3],strtoull(argv[4],NULL,10),DEBUG_APP_LINUX);
@@ -452,23 +457,58 @@ int main(int argc, char **argv) {
         self.assertFalse((self.base / "outside").exists())
         self.assertIn(b"VIRTUA", self.cli("status").stdout)
 
+    def test_typed_existing_power_deployment_is_indexed_without_exporting_settings(self):
+        key = "power-ReganX-123456789abc"
+        game = self.apps / key
+        content = game / "Content"
+        content.mkdir(parents=True)
+        (game / ".mixdbg-entry").write_text("Power Game")
+        (game / "Power Game").write_bytes(self.elf())
+        title = 'ReganX "Démo"'
+        (content / "game.settings").write_text(json.dumps({
+            "other": [{"gameName":"wrong", "nickname":"\"gameName\": \"bad\""}],
+            "gameName":title, "licensing":{"key":"private"}
+        }))
+        tile = self.apps / ".virtua" / key
+        def index():
+            subprocess.run([self.gadget, "index-native", self.apps, key], check=True)
+        index()
+        self.assertEqual(set(p.name for p in tile.iterdir()), {".mixdbg-entry", ".mixdbg-title"})
+        label = tile / ".mixdbg-title"
+        self.assertEqual(json.loads(label.read_text()), title)
+        label.unlink()  # Previously indexed by a build without metadata.
+        index()
+        self.assertEqual(json.loads(label.read_text()), title)
+        label.unlink()
+        (content / "game.settings").unlink()
+        (game / "secret").write_text('{"gameName":"private"}')
+        (content / "game.settings").symlink_to(game / "secret")
+        index()
+        self.assertFalse(label.exists())
+
     def test_native_tile_exposes_only_current_artwork_and_generation(self):
         # The launcher creates its read-only views on first open.
-        (self.apps/".windows").mkdir()
-        (self.apps/".virtua").mkdir()
+        (self.apps/".windows").mkdir(mode=0o755)
+        (self.apps/".virtua").mkdir(mode=0o755)
         game = self.base / "project"
         game.mkdir()
         (game / "run").write_bytes(self.elf())
         (game / "private").write_bytes(b"payload")
         (game / "icon.png").write_bytes(b"cover")
+        (game / "Content").mkdir()
+        settings = game / "Content/game.settings"
+        settings.write_text('{"gameName":"Power Game"}')
         self.cli("deploy", game, "demo", "--exec", "run")
         tile = self.apps / ".virtua/demo"
-        self.assertEqual(set(p.name for p in tile.iterdir()), {".mixdbg-entry", "icon.png"})
+        self.assertEqual(set(p.name for p in tile.iterdir()), {".mixdbg-entry", "icon.png", ".mixdbg-title"})
+        self.assertEqual(json.loads((tile / ".mixdbg-title").read_text()), "Power Game")
         self.assertTrue((tile / "icon.png").samefile(self.apps / "demo/icon.png"))
         original = (tile / ".mixdbg-entry").stat().st_ino
         (game / "icon.png").unlink()
+        settings.write_text('{"gameName":"ReganX"}')
         self.cli("deploy", game, "demo", "--exec", "run")
         self.assertFalse((tile / "icon.png").exists())
+        self.assertEqual(json.loads((tile / ".mixdbg-title").read_text()), "ReganX")
         def remove(inode):
             return subprocess.run([self.gadget, "remove-native", self.apps, "demo", str(inode)]).returncode
         self.assertNotEqual(remove(original), 0)

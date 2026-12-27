@@ -16,8 +16,11 @@ after 3.5 seconds of inactivity. Touch launchers keep their touch controls.
 
 A single Virtua grid shows installed APK artwork, Windows EXE or ICO
 artwork and Linux icons. A Linux deployment can include `icon.png` at
-the package root. The supervisor publishes the icon and package marker
-in a read-only directory and opens the actual game by its deployment ID.
+the package root. For a folder deployment, Virtua reads the manifest
+`title` or Power Engine’s exported `gameName` in `Content/game.settings`.
+The supervisor shares the title, icon and package marker in a read-only
+directory. Launch, removal and saved tile positions still use the original
+deployment ID. A title change takes effect when the new build is deployed.
 
 The J36 app runner passes selections to the dashboard over a private
 socket. The dashboard parks Virtua and opens the guest with its own

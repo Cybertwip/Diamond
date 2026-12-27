@@ -925,7 +925,7 @@ mod fullscreen_splash_tests {
         let (mut screen,path,_) = fixture(640,480,0,false);
         let pixels=|value| Arc::new(vec![value;640*480*4]);
         let mut apps:Vec<_>=(0..BACKGROUND_LIMIT).map(|i| BackgroundApp {
-            identity:(PathBuf::from(i.to_string()),vec![]), child:None,control:None,output:None,
+            label: Default::default(), identity:(PathBuf::from(i.to_string()),vec![]), child:None,control:None,output:None,
             snapshot:Some(diamond_j36::hyper64::Frame::park(pixels(10+i as u8),false)),
         }).collect();
         let mut card=AppPreview::from_pixels(pixels(13));
@@ -955,7 +955,7 @@ mod fullscreen_splash_tests {
     #[test]
     fn recents_expands_the_selected_frame_without_a_launch_splash() {
         let identity = (PathBuf::from(layout::app_runner()), vec![PathBuf::from("virtua")]);
-        let parked = [BackgroundApp { identity: identity.clone(), snapshot: None,
+        let parked = [BackgroundApp { label: Default::default(), identity: identity.clone(), snapshot: None,
             child: None, control: None, output: None }];
         assert_eq!(parked_index(&parked, &identity), Some(0));
         assert_eq!(parked_index(&parked, &(identity.0, vec![PathBuf::from("android")])), None);
@@ -1256,6 +1256,7 @@ mod fullscreen_splash_tests {
 }
 
 type BrowserEntries = Vec<(PathBuf, bool)>;
+type BrowserScan = (BrowserEntries, std::collections::HashMap<PathBuf, String>);
 type MountIdentity = (u64, Option<u64>);
 
 fn volume_identity(volume: &Path) -> io::Result<Option<MountIdentity>> {
@@ -1300,7 +1301,7 @@ struct FileBrowser {
     volume_labels: std::collections::HashMap<PathBuf,String>,
     selected: usize,
     preferred: Option<PathBuf>,
-    scan: Option<(PathBuf, mpsc::Receiver<io::Result<BrowserEntries>>)>,
+    scan: Option<(PathBuf, mpsc::Receiver<io::Result<BrowserScan>>)>,
     scan_failed: bool,
     menu: Option<FileMenu>,
     clipboard: Option<(storage::Selection, bool)>,
@@ -1342,7 +1343,14 @@ impl FileBrowser {
         let (tx, rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
             if media || root == Path::new(library::GAMES) {
-                let _ = tx.send(library::entries(&path,&root,show_hidden));
+                // Resolve labels on the scan worker, never from the render loop.
+                let _ = tx.send(library::entries(&path,&root,show_hidden).map(|entries| {
+                    let labels = entries.iter().filter_map(|(path, _)| {
+                        game_install::app_id(path)?;
+                        Some((path.clone(), game_install::installed_title(path)?))
+                    }).collect();
+                    (entries, labels)
+                }));
                 return;
             }
             if image_browsable() && path.starts_with("/storage/Library") {
@@ -1350,7 +1358,7 @@ impl FileBrowser {
                 let entries = diamond_j36::virtua::library_entries(Path::new(layout::share_image()), &path, Path::new(root), Some(show_hidden));
                 let _ = tx.send(entries.map(|mut entries| {
                     entries.sort_by(|a,b| (!a.1, &a.0).cmp(&(!b.1, &b.0)));
-                    entries
+                    (entries, Default::default())
                 }));
                 return;
             }
@@ -1371,7 +1379,7 @@ impl FileBrowser {
                     } else { None }
                 }).collect();
             entries.sort_by(|a,b| (!a.1, &a.0).cmp(&(!b.1, &b.0)));
-            let _ = tx.send(Ok(entries));
+            let _ = tx.send(Ok((entries, Default::default())));
         });
         self.scan = Some((directory, rx));
     }
@@ -1421,12 +1429,14 @@ impl FileBrowser {
         }
         let previous = self.preferred.take().or_else(|| self.entries.get(self.selected).map(|entry| entry.0.clone()));
         self.scan_failed = entries.is_err();
-        self.entries = entries.unwrap_or_default();
+        let (entries, labels) = entries.unwrap_or_default();
+        self.entries = entries;
         if self.directory==self.root && self.root==Path::new(library::GAMES) {
             self.entries.extend(self.neogeo.keys().cloned().map(|p|(p,false)));
         }
         self.volume_labels = fs::read_dir(layout::VOLUME_LABELS).into_iter().flatten().flatten()
             .filter_map(|e| Some((Path::new("/storage").join(e.file_name()), fs::read_to_string(e.path()).ok()?))).collect();
+        self.volume_labels.extend(labels);
         self.selected = previous.and_then(|p| self.entries.iter().position(|entry| entry.0 == p)).unwrap_or(0);
     }
     fn return_to_games(&mut self) -> bool {
@@ -1631,8 +1641,8 @@ fn draw_recents(screen: &mut Screen, background: &mut [BackgroundApp], count: us
         let pixels = app.snapshot.as_mut().and_then(diamond_j36::hyper64::Frame::pixels);
         shared_dashboard::app_card(screen,rect,pixels,rows,stride,i==selected);
         if pixels.is_none() {
-            let label=app_label(&app.identity);
-            screen.text_case(rect.x+8,rect.y+8,fit_text(&label,1,rect.w-16),1,0xffffff);
+            let label=app.label.get_or_init(|| app_label(&app.identity));
+            screen.text_case(rect.x+8,rect.y+8,fit_text(label,1,rect.w-16),1,0xffffff);
         }
     }
 }
@@ -2921,6 +2931,7 @@ impl UsbPrompt {
     }
 }
 struct BackgroundApp {
+    label: std::cell::OnceCell<String>,
     snapshot: Option<diamond_j36::hyper64::Frame>,
     output: Option<debug_bridge::Output>,
     identity: AppIdentity,
@@ -2940,7 +2951,11 @@ fn app_label((path,args): &AppIdentity) -> String {
             Some("virtua") => "Virtua".to_owned(),
             Some("neogeo") => args.get(1).map(|id|id.to_string_lossy().into_owned()).unwrap_or_else(||"NeoGeo".to_owned()),
             Some("books") => "Books".to_owned(),
-            Some("debug-app") => args.get(1).map(|id| id.to_string_lossy().into_owned()).unwrap_or_default(),
+            Some("debug-app") => args.get(1).map(|id| {
+                id.to_str().filter(|s| game_install::valid_app_id(s))
+                    .and_then(|s| game_install::installed_title(&Path::new(game_install::APPS).join(s)))
+                    .unwrap_or_else(|| id.to_string_lossy().into_owned())
+            }).unwrap_or_default(),
             Some("library-game") => args.get(1).and_then(|p|p.file_name()).map(|s|s.to_string_lossy().into_owned()).unwrap_or_default(),
             Some("browser") => "Firefox".to_owned(),
             Some("media") => args.get(1).and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| localization::translate("MEDIA").to_owned()),
@@ -3977,7 +3992,7 @@ fn main() -> io::Result<()> {
                                 }
                                 if let Some(identity) = active_identity.take() {
                                     if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                                    background.push(BackgroundApp { snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity,
+                                    background.push(BackgroundApp { label: Default::default(), snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity,
                                         child: child.take(), control: app_control.take() });
                                 }
                             }
@@ -4026,7 +4041,7 @@ fn main() -> io::Result<()> {
                 if signal_game(&child,&mut app_control,19) {
                     if background.len()>=BACKGROUND_LIMIT { background.remove(0); }
                     background.push(BackgroundApp {
-                        snapshot:None, output:active_output.take(), identity:collection.clone(),
+                        label: Default::default(), snapshot:None, output:active_output.take(), identity:collection.clone(),
                         child:child.take(), control:app_control.take()
                     });
                     active_identity=None;
@@ -4195,7 +4210,7 @@ fn main() -> io::Result<()> {
                         if app_exiting.is_none() { app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control)); }
                     } else if let Some(identity) = active_identity.take().filter(|_| child.is_some()) {
                         if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                        background.push(BackgroundApp { snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity, child: child.take(), control: app_control.take() });
+                        background.push(BackgroundApp { label: Default::default(), snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity, child: child.take(), control: app_control.take() });
                     }
                     paused = None;
                     browser_running = false;
@@ -4709,7 +4724,7 @@ fn main() -> io::Result<()> {
                                 if let Some(identity)=active_identity.take() {
                                     // The pending resume takes its slot back on the next pass.
                                     if !switching && background.len()>=BACKGROUND_LIMIT {background.remove(0);}
-                                    background.push(BackgroundApp { snapshot:Some(diamond_j36::hyper64::Frame::park(card.snapshot.clone(), screen.gpu.is_some())),
+                                    background.push(BackgroundApp { label: Default::default(), snapshot:Some(diamond_j36::hyper64::Frame::park(card.snapshot.clone(), screen.gpu.is_some())),
                                         output:active_output.take(),identity,child:child.take(),control:app_control.take() });
                                     paused=None;
                                     browser_running=false;

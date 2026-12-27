@@ -3,6 +3,7 @@
 """Virtua collection for native Linux apps, installed packages and legacy games."""
 from configparser import ConfigParser, Error as ConfigError
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import shlex
@@ -61,6 +62,32 @@ def regular(path, limit=None):
                 and path.resolve(strict=True) == path)
     except (OSError, RuntimeError):
         return False
+
+
+def package_title(directory, watch, *, deployed=False):
+    # USB deployments expose just the JSON title literal. Local folders may
+    # use a Virtua manifest or the settings exported with a Power Engine game.
+    sources = ((".mixdbg-title", None),) if deployed else (
+        ("manifest.json", "title"), ("Content/game.settings", "gameName"), ("game.settings", "gameName"))
+    for relative, key in sources:
+        path = directory / relative
+        watch(path)
+        limit = 2048 if deployed else 65536
+        if not regular(path, limit):
+            continue
+        try:
+            with path.open("rb") as stream:
+                data = stream.read(limit + 1)
+            if len(data) > limit:
+                continue
+            value = json.loads(data.decode("utf-8"))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if key is not None:
+            value = value.get(key) if isinstance(value, dict) else None
+        if isinstance(value, str) and value.strip() and value.strip().isprintable():
+            return value.strip()[:128]
+    return ""
 
 
 def managed_game(path):
@@ -207,6 +234,7 @@ def catalog(watch=lambda p: None):
                 # Include nested launchers referenced by desktop files first.
                 # A launcher without a desktop file is still a valid Linux app.
                 programs = [*metadata, *programs]
+            title = None
             for path in programs:
                 if not path or path in seen:
                     continue
@@ -218,6 +246,8 @@ def catalog(watch=lambda p: None):
                     continue
                 seen.add(path)
                 watch(path)
+                if title is None:
+                    title = package_title(directory, watch)
                 name, icon = metadata.get(path, ("", ""))
                 if not name:
                     name = directory.name if directory != root and path.stem.lower() in (
@@ -225,7 +255,7 @@ def catalog(watch=lambda p: None):
                 image = artwork(path, directory, icon)
                 if image:
                     watch(image)
-                yield Entry(path, name.replace("_", " ")[:128], origin, image)
+                yield Entry(path, title or name.replace("_", " ")[:128], origin, image)
 
 
 def removal_target(program):

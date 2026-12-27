@@ -3969,8 +3969,9 @@ mod tests {
         app.phone_capable=false;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
         assert_eq!(app.tiles(), &[0,10,1,11,12,2,3,4,9]);
-        app.selected=7;app.carousel=app.selected_slot() as f32;render(&mut screen,&mut app,&assets,0.,0.);
-        assert!(app.hits.iter().any(|hit|hit.action==Action::Activate(7)&&hit.rect.contains(320,220)));
+        assert!(!app.tiles().iter().any(|&id|matches!(id,7|8)));
+        app.selected=9;app.carousel=app.selected_slot() as f32;render(&mut screen,&mut app,&assets,0.,0.);
+        assert!(app.hits.iter().any(|hit|hit.action==Action::Activate(9)&&hit.rect.contains(320,220)));
         let(tx,_rx)=mpsc::channel();
         for action in [Action::Activate(5),Action::Activate(6),Action::Launch("alice"),Action::Launch("phone")] {
             dispatch(&mut app,action,640,480,&tx).unwrap();
@@ -4053,8 +4054,9 @@ mod tests {
         screen.text(24,49,page_title(page),2,0xb7c4d9);
         match page {
             Page::Home=>{
-                for (slot,&i) in [0,10,1,11,12,2,3,4,9].iter().enumerate() {
-                    let(x,y,width,height)=home_scene::bounds(w,h,slot,app.carousel,11);
+                let reference=[0,10,1,11,12,2,3,4,9];
+                for (slot,&i) in reference.iter().enumerate() {
+                    let(x,y,width,height)=home_scene::bounds(w,h,slot,app.carousel,reference.len());
                     home_scene::tile(screen,&assets.models[i],(x,y,width,height),
                         app.angles[i],app.focus[i],ICONS[i],view::HOME_LABELS[i],if matches!(ICONS[i],Icon::Storage){"STANDARD MODE"}else{""});
                 }
@@ -4712,7 +4714,7 @@ mod retained_app_regression {
             let mut screen=new_screen(File::open("/dev/null").unwrap(),w,h);
             let (width,height)=(w as i32,h as i32);
             let (x,y)=(width/2,height-2);
-            app.selected=8;app.carousel=app.selected_slot() as f32;
+            app.selected=9;app.carousel=app.selected_slot() as f32;
             app.launch("box86",None,w,h);
             render(&mut screen,&mut app,&assets,0.,0.);
             assert!(app.hits.is_empty());

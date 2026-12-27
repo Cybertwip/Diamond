@@ -145,6 +145,40 @@ pub fn installed_entry(package: &Path, id: &str) -> io::Result<String> {
     Ok(entry.to_owned())
 }
 
+/// Display metadata belongs to the installed generation. It never changes
+/// which package gets launched, even when two games have the same name.
+pub fn installed_title(package: &Path) -> Option<String> {
+    if !fs::symlink_metadata(package).ok()?.is_dir()
+        || fs::symlink_metadata(package.join(".mixdbg-kind")).is_ok()
+    {
+        return None;
+    }
+    for (dir, name, field) in [
+        ("", "manifest.json", "title"),
+        ("Content", "game.settings", "gameName"),
+        ("", "game.settings", "gameName"),
+    ] {
+        let base = package.join(dir);
+        if !dir.is_empty() && !fs::symlink_metadata(&base).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        let path = base.join(name);
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 65536) {
+            continue;
+        }
+        let Ok(file) = File::open(path) else { continue };
+        let Ok(data) = serde_json::from_reader::<_, serde_json::Value>(file.take(65537)) else {
+            continue;
+        };
+        if let Some(title) = data[field].as_str().map(str::trim)
+            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        {
+            return Some(title.chars().take(128).collect());
+        }
+    }
+    None
+}
+
 fn generation(path: &Path) -> io::Result<String> {
     let m = fs::symlink_metadata(path)?;
     if !(m.is_file() || m.is_dir() && path.join(".mixdbg-entry").is_file()) {
@@ -412,6 +446,27 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deployment_title_is_independent_of_the_package_id_and_executable() {
+        let root = std::env::temp_dir().join(format!("diamond-game-title-{}", std::process::id()));
+        let id = "power-ReganX-123456789abc";
+        let game = root.join(id);
+        fs::create_dir_all(game.join("Content")).unwrap();
+        fs::write(game.join("Power Game"), "game").unwrap();
+        fs::write(game.join(".mixdbg-entry"), "Power Game").unwrap();
+        let settings = game.join("Content/game.settings");
+        fs::write(&settings, r#"{"gameName":" ReganX "}"#).unwrap();
+        assert_eq!(installed_title(&game).as_deref(), Some("ReganX"));
+        let manifest = game.join("manifest.json");
+        fs::write(&manifest, r#"{"title":"ReganX Demo","slug":"regan-x"}"#).unwrap();
+        assert_eq!(installed_title(&game).as_deref(), Some("ReganX Demo"));
+        assert_eq!(installed_entry(&game, id).unwrap(), "Power Game");
+        fs::write(manifest, r#"{"title":"x\nx"}"#).unwrap();
+        fs::write(settings, vec![b' '; 65537]).unwrap();
+        assert_eq!(installed_title(&game), None);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn cached_game_paths_select_only_the_owned_installed_entry() {

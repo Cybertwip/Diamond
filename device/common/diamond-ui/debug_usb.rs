@@ -31,6 +31,7 @@ fn packages_at(root:&Path)->Vec<super::FileEntry> {
         let path=item.path();
         let name=path.file_name()?.to_str().filter(|id|app_id(id))?.to_owned();
         diamond_j36::game_install::installed_entry(&path,&name).ok()?;
+        let name=diamond_j36::game_install::installed_title(&path).unwrap_or(name);
         Some(super::FileEntry{name,path,directory:false})
     }).collect()
 }
@@ -268,13 +269,16 @@ mod tests {
         fs::write(root.join("bundle/bin/start"),"game").unwrap();
         fs::write(root.join("missing/.mixdbg-entry"),"no-entry").unwrap();
         fs::write(root.join("bundle/.mixdbg-entry"),"bin/start").unwrap();
+        fs::create_dir(root.join("bundle/Content")).unwrap();
+        fs::write(root.join("bundle/Content/game.settings"),r#"{"gameName":"ReganX"}"#).unwrap();
         fs::write(root.join("single"),"game").unwrap();
         fs::write(root.join(".mixdbg-pkg-old/.mixdbg-entry"),"old").unwrap();
         symlink(root.join("single"),root.join("linked/.mixdbg-entry")).unwrap();
         symlink(root.join("single"),root.join("alias")).unwrap();
         let mut entries=packages_at(&root);
         entries.sort_by_key(|e|e.name.clone());
-        assert_eq!(entries.iter().map(|e|e.name.as_str()).collect::<Vec<_>>(),["bundle","single"]);
+        assert_eq!(entries.iter().map(|e|e.name.as_str()).collect::<Vec<_>>(),["ReganX","single"]);
+        assert_eq!(entries[0].path,root.join("bundle"));
         assert!(entries.iter().all(|e|!e.directory && installed_id(&e.path).is_none()));
         assert_eq!(installed_id(&Path::new(PACKAGES).join("bundle")),Some("bundle"));
         assert_eq!(installed_id(&Path::new(PACKAGES).join("bundle/start")),None);

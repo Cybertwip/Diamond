@@ -116,7 +116,8 @@ class Library:
             if panel.button_watch is not None:
                 remove = partial(panel.uninstall_package, app.name, stamp[1], native=True)
                 uninstall = partial(panel.confirm_removal, str(app), "Remove this app and its companion files.", remove)
-            yield Tile(app.name, "Linux", str(app), partial(panel.request, app), icon=image,
+            title = self.linux.package_title(app, watch, deployed=True) or app.name
+            yield Tile(title, "Linux", str(app), partial(panel.request, app), icon=image,
                        blank=True, revision=(stamp, watch.stamp(icon)), uninstall=uninstall)
 
     def linux_tiles(self, watch):

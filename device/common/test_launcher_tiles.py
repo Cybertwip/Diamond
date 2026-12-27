@@ -407,9 +407,11 @@ class LauncherTiles(unittest.TestCase):
         self.assertEqual(os.read(read, 1), b"S")
         self.assertNotIn("inbox", panel.tiles)
         self.assertIn("store", panel.tiles)
-        native = art / "Game"
+        native = art / "power-ReganX-123456789abc"
         native.mkdir()
-        (native / ".mixdbg-entry").write_text("bin/run")
+        (native / ".mixdbg-entry").write_text("Power Game")
+        label = native / ".mixdbg-title"
+        label.write_text('"Power Game"')
         (native / "icon.png").write_bytes(icon)
         folder = win / "HALO"
         folder.mkdir()
@@ -421,6 +423,10 @@ class LauncherTiles(unittest.TestCase):
         (folder / ".mixdbg-entry").write_text(program.name)
         self.until(lambda: str(native) in panel.tiles and str(program) in panel.tiles and
                    panel.tiles[str(program)][0].icon == icon)
+        self.assertEqual(panel.tiles[str(native)][0].name, "Power Game")
+        label.write_text('"ReganX"')
+        self.until(lambda: panel.tiles[str(native)][0].name == "ReganX")
+        self.assertEqual(sum(tile.name == "ReganX" for tile, _ in panel.tiles.values()), 1)
         for key, platform in [(apk, "android"), (str(program), "windows"), (str(native), "")]:
             tile, button = panel.tiles[key]
             image = button.get_child().get_first_child().get_paintable()

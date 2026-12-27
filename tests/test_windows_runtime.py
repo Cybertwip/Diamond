@@ -351,6 +351,23 @@ class WineStager(unittest.TestCase):
                     self.assertEqual(list((destination / tree).iterdir()), [])
             self.assertEqual(calls, ["dpkg-deb", "mksquashfs"])
 
+    def test_trusted_zlib_permissions_are_independent_of_worker_umask(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dll = root / "usr/i686-w64-mingw32/lib/zlib1.dll"
+            dll.parent.mkdir(parents=True)
+            dll.write_bytes(pe32())
+            mask = os.umask(0o002)
+            try:
+                self.assertEqual(wine.install_zlib(root, root, "i686")[0], 1)
+                staged = root / "zlib1.dll"
+                self.assertEqual(staged.stat().st_mode & 0o777, 0o644)
+                staged.chmod(0o664)
+                self.assertEqual(wine.install_zlib(root, root, "i686")[0], 0)
+                self.assertEqual(staged.stat().st_mode & 0o777, 0o644)
+            finally:
+                os.umask(mask)
+
     def test_box86_requires_the_i386_zlib_module(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
