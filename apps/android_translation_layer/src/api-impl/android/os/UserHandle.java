@@ -109,14 +109,15 @@ public final class UserHandle implements Parcelable {
 	 * @hide
 	 */
 	public static final boolean isIsolated(int uid) {
-		return false;
+		return Process.isIsolatedUid(uid);
 	}
 
 	/**
 	 * @hide
 	 */
 	public static boolean isApp(int uid) {
-		return true;
+		int appId = getAppId(uid);
+		return appId >= Process.FIRST_APPLICATION_UID && appId <= Process.LAST_APPLICATION_UID;
 	}
 
 	/**
@@ -163,7 +164,10 @@ public final class UserHandle implements Parcelable {
 	 * @hide
 	 */
 	public static final int getSharedAppGid(int id) {
-		return id; // TODO wtf is this
+		int appId = getAppId(id);
+		if (appId >= Process.FIRST_APPLICATION_UID && appId <= Process.LAST_APPLICATION_UID)
+			return Process.FIRST_SHARED_APPLICATION_GID + appId - Process.FIRST_APPLICATION_UID;
+		return appId >= 0 && appId < Process.FIRST_APPLICATION_UID ? appId : -1;
 	}
 
 	/**
@@ -172,7 +176,20 @@ public final class UserHandle implements Parcelable {
 	 * @hide
 	 */
 	public static void formatUid(StringBuilder sb, int uid) {
-		sb.append(uid);
+		if (uid < Process.FIRST_APPLICATION_UID) {
+			sb.append(uid);
+			return;
+		}
+		int appId = getAppId(uid);
+		sb.append('u').append(getUserId(uid));
+		if (appId >= Process.FIRST_ISOLATED_UID && appId <= Process.LAST_ISOLATED_UID)
+			sb.append('i').append(appId - Process.FIRST_ISOLATED_UID);
+		else if (appId >= Process.FIRST_APP_ZYGOTE_ISOLATED_UID && appId <= Process.LAST_APP_ZYGOTE_ISOLATED_UID)
+			sb.append("ai").append(appId - Process.FIRST_APP_ZYGOTE_ISOLATED_UID);
+		else if (appId >= Process.FIRST_APPLICATION_UID)
+			sb.append('a').append(appId - Process.FIRST_APPLICATION_UID);
+		else
+			sb.append('s').append(appId);
 	}
 
 	/**
@@ -181,7 +198,13 @@ public final class UserHandle implements Parcelable {
 	 * @hide
 	 */
 	public static void formatUid(PrintWriter pw, int uid) {
-		pw.print(uid);
+		pw.print(formatUid(uid));
+	}
+
+	public static String formatUid(int uid) {
+		StringBuilder result = new StringBuilder();
+		formatUid(result, uid);
+		return result.toString();
 	}
 
 	/**
@@ -190,7 +213,7 @@ public final class UserHandle implements Parcelable {
 	 * @hide
 	 */
 	public static final int myUserId() {
-		return 1000;
+		return getUserId(Process.myUid());
 	}
 
 	/* AOSP: UserHandle.of(getUserId(uid)); ATL has no UserHandle cache, so make a new handle */

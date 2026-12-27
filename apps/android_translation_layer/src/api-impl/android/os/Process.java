@@ -17,11 +17,17 @@
 package android.os;
 
 import android.util.Log;
+import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.DataInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileReader;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import libcore.io.Libcore;
 
 /**
@@ -413,9 +419,7 @@ public class Process {
 	 * a uid identifies a specific app sandbox in a specific user.
 	 */
 	public static final int myUid() {
-		// HACK: provide wrong Uid, as some applications like Whatsapp don't accept files with their own Uid for security reasons
-		return -1;
-		// return Libcore.os.getuid();
+		return Libcore.os.getuid();
 	}
 
 	/**
@@ -758,23 +762,81 @@ public class Process {
 	/**
 	 * @hide
 	 */
-	public static final native long getFreeMemory();
+	public static final long getFreeMemory() {
+		long[] sizes = new long[2];
+		readProcLines("/proc/meminfo", new String[]{"MemFree:", "Cached:"}, sizes);
+		return (sizes[0] + sizes[1]) * 1024L;
+	}
 
 	/**
 	 * @hide
 	 */
-	public static final native long getTotalMemory();
+	public static final long getTotalMemory() {
+		long[] sizes = new long[1];
+		readProcLines("/proc/meminfo", new String[]{"MemTotal:"}, sizes);
+		return sizes[0] * 1024L;
+	}
 
 	/**
 	 * @hide
 	 */
-	public static final native void readProcLines(String path,
-	                                              String[] reqFields, long[] outSizes);
+	public static final void readProcLines(String path, String[] reqFields, long[] outSizes) {
+		if (outSizes.length < reqFields.length)
+			throw new IllegalArgumentException("Missing output slots");
+		try (BufferedReader reader = new BufferedReader(new FileReader(path))) {
+			int remaining = reqFields.length;
+			String line;
+			while (remaining > 0 && (line = reader.readLine()) != null) {
+				for (int i = 0; i < reqFields.length; i++) {
+					if (!line.startsWith(reqFields[i]))
+						continue;
+					int start = reqFields[i].length();
+					while (start < line.length() && Character.isWhitespace(line.charAt(start)))
+						start++;
+					int end = start;
+					if (end < line.length() && line.charAt(end) == '-')
+						end++;
+					while (end < line.length() && line.charAt(end) >= '0' && line.charAt(end) <= '9')
+						end++;
+					try {
+						outSizes[i] = Long.parseLong(line.substring(start, end));
+						remaining--;
+					} catch (NumberFormatException ignored) {}
+					break;
+				}
+			}
+		} catch (IOException ignored) {
+			// A process can disappear between reading its pid and opening status.
+			// Keep caller-supplied sentinels for fields that could not be read.
+		}
+	}
 
 	/**
 	 * @hide
 	 */
-	public static final native int[] getPids(String path, int[] lastArray);
+	public static final int[] getPids(String path, int[] lastArray) {
+		String[] names = new File(path).list();
+		if (names == null)
+			return null;
+		int[] pids = lastArray == null ? new int[0] : lastArray;
+		int count = 0;
+		for (String name : names) {
+			if (name.isEmpty() || name.charAt(0) < '0' || name.charAt(0) > '9')
+				continue;
+			int pid;
+			try {
+				pid = Integer.parseInt(name);
+			} catch (NumberFormatException invalid) {
+				continue;
+			}
+			if (count == pids.length)
+				pids = Arrays.copyOf(pids, Math.max(10, count * 2));
+			pids[count++] = pid;
+		}
+		Arrays.sort(pids, 0, count);
+		Arrays.fill(pids, count, pids.length, -1);
+		return pids;
+	}
 
 	/**
 	 * @hide
@@ -816,26 +878,106 @@ public class Process {
 	 * @hide
 	 */
 	public static final int PROC_OUT_FLOAT = 0x4000;
+	public static final int PROC_CHAR = 0x800;
 
 	/**
 	 * @hide
 	 */
-	public static final /*native*/ boolean readProcFile(String file, int[] format,
-	                                                    String[] outStrings, long[] outLongs, float[] outFloats) {
-		System.out.println("readProcFile(" + file + ") called");
-		return false;
+	public static final boolean readProcFile(String file, int[] format,
+	                                         String[] outStrings, long[] outLongs, float[] outFloats) {
+		try (FileInputStream input = new FileInputStream(file)) {
+			byte[] buffer = new byte[4096];
+			int size = input.read(buffer);
+			return size > 0 && parseProcLine(buffer, 0, size, format, outStrings, outLongs, outFloats);
+		} catch (IOException ignored) {
+			return false;
+		}
 	}
 
 	/**
 	 * @hide
 	 */
-	public static final native boolean parseProcLine(byte[] buffer, int startIndex,
-	                                                 int endIndex, int[] format, String[] outStrings, long[] outLongs, float[] outFloats);
+	public static final boolean parseProcLine(byte[] buffer, int startIndex, int endIndex,
+	                                          int[] format, String[] outStrings, long[] outLongs, float[] outFloats) {
+		if (startIndex < 0 || endIndex > buffer.length || endIndex < startIndex)
+			throw new IndexOutOfBoundsException();
+		int offset = startIndex, output = 0;
+		for (int spec : format) {
+			if (offset >= endIndex)
+				return false;
+			byte term = (byte)(spec & PROC_TERM_MASK);
+			boolean parens = (spec & PROC_PARENS) != 0 && buffer[offset] == '(';
+			boolean quoted = (spec & PROC_QUOTES) != 0 && buffer[offset] == '"';
+			int start = offset, end;
+			if (parens || quoted) {
+				start = ++offset;
+				byte close = (byte)(parens ? ')' : '"');
+				while (offset < endIndex && buffer[offset] != close)
+					offset++;
+				if (offset == endIndex)
+					return false;
+				end = offset++;
+				while (offset < endIndex && buffer[offset] != term)
+					offset++;
+			} else {
+				while (offset < endIndex && buffer[offset] != term)
+					offset++;
+				end = offset;
+			}
+			if (offset < endIndex)
+				offset++;
+			if ((spec & PROC_COMBINE) != 0)
+				while (offset < endIndex && buffer[offset] == term)
+					offset++;
+			if ((spec & (PROC_OUT_STRING | PROC_OUT_LONG | PROC_OUT_FLOAT)) == 0)
+				continue;
+			String value = new String(buffer, start, end - start, StandardCharsets.UTF_8);
+			if ((spec & PROC_OUT_STRING) != 0 && outStrings != null && output < outStrings.length)
+				outStrings[output] = value;
+			if ((spec & PROC_OUT_LONG) != 0 && outLongs != null && output < outLongs.length) {
+				try {
+					outLongs[output] = (spec & PROC_CHAR) != 0 && start < end
+							? buffer[start] & 0xff : Long.parseLong(value.trim());
+				} catch (NumberFormatException ignored) {
+					outLongs[output] = 0;
+				}
+			}
+			if ((spec & PROC_OUT_FLOAT) != 0 && outFloats != null && output < outFloats.length) {
+				try {
+					outFloats[output] = Float.parseFloat(value);
+				} catch (NumberFormatException ignored) {
+					outFloats[output] = 0;
+				}
+			}
+			output++;
+		}
+		return true;
+	}
 
 	/**
 	 * @hide
 	 */
-	public static final native int[] getPidsForCommands(String[] cmds);
+	public static final int[] getPidsForCommands(String[] cmds) {
+		int[] pids = getPids("/proc", null);
+		if (pids == null)
+			return null;
+		int count = 0;
+		int[] format = {PROC_ZERO_TERM | PROC_OUT_STRING};
+		String[] name = new String[1];
+		for (int pid : pids) {
+			if (pid == -1)
+				break;
+			if (readProcFile("/proc/" + pid + "/cmdline", format, name, null, null)) {
+				for (String command : cmds) {
+					if (name[0].equals(command)) {
+						pids[count++] = pid;
+						break;
+					}
+				}
+			}
+		}
+		return Arrays.copyOf(pids, count);
+	}
 
 	/**
 	 * Gets the total Pss value for a given process, in bytes.
@@ -845,7 +987,10 @@ public class Process {
 	 *  or -1 if the value cannot be determined
 	 * @hide
 	 */
-	public static final native long getPss(int pid);
+	public static final long getPss(int pid) {
+		long kb = Debug.readPss(pid);
+		return kb < 0 ? -1 : kb * 1024L;
+	}
 
 	/**
 	 * Specifies the outcome of having started a process.
@@ -867,8 +1012,44 @@ public class Process {
 	public static final native boolean is64Bit();
 
 	public static long getStartUptimeMillis() {
-		return 1000;
-	};
+		return startTimes().uptime;
+	}
+
+	// /proc stat field 22 is measured in clock ticks since boot, including
+	// suspend. Capture the offset to the uptime clock once per fork.
+	private static final class StartTimes {
+		final int pid;
+		final long elapsed, uptime;
+
+		StartTimes(int pid) {
+			this.pid = pid;
+			long bootNow = SystemClock.elapsedRealtime();
+			long upNow = SystemClock.uptimeMillis();
+			long start = bootNow;
+			try (BufferedReader reader = new BufferedReader(new FileReader("/proc/self/stat"))) {
+				String stat = reader.readLine();
+				// The command name in parentheses can itself contain spaces and ')'.
+				int close = stat == null ? -1 : stat.lastIndexOf(')');
+				if (close > 0) {
+					String[] fields = stat.substring(close + 1).trim().split(" +", 21);
+					long ticks = Libcore.os.sysconf(android.system.OsConstants._SC_CLK_TCK);
+					if (fields.length >= 20 && ticks > 0)
+						start = Long.parseLong(fields[19]) * 1000L / ticks;
+				}
+			} catch (IOException | NumberFormatException ignored) {}
+			elapsed = Math.min(start, bootNow);
+			uptime = Math.max(0, upNow - (bootNow - elapsed));
+		}
+	}
+
+	private static volatile StartTimes start;
+	private static StartTimes startTimes() {
+		StartTimes times = start;
+		int pid = myPid();
+		if (times == null || times.pid != pid)
+			start = times = new StartTimes(pid);
+		return times;
+	}
 
 	/* AOSP getStartRequestedUptimeMillis(): the time the zygote was asked to fork; ATL has no zygote, so the
 	 * request is the start */
@@ -928,6 +1109,6 @@ public class Process {
 	}
 
 	public static long getStartElapsedRealtime() {
-		return 1000;
-	};
+		return startTimes().elapsed;
+	}
 }

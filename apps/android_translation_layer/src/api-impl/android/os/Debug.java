@@ -874,22 +874,26 @@ public final class Debug {
 		}
 	}
 
-	private static int globalAllocCount;
-	private static int globalAllocSize;
-	private static int globalFreedCount;
-	private static int globalFreedSize;
-	private static int globalExternalAllocCount;
-	private static int globalExternalAllocSize;
-	private static int globalExternalFreedCount;
-	private static int globalExternalFreedSize;
-	private static int threadAllocCount;
-	private static int threadAllocSize;
-	private static int threadExternalAllocCount;
-	private static int threadExternalAllocSize;
-	private static int threadGcInvocationCount;
-	private static int globalGcInvocationCount;
+	public static final int TRACE_COUNT_ALLOCS = VMDebug.TRACE_COUNT_ALLOCS;
+	private static volatile boolean waiting;
 
 	public static void waitForDebugger() {
+		if (!VMDebug.isDebuggingEnabled() || VMDebug.isDebuggerConnected())
+			return;
+		waiting = true;
+		try {
+			while (!VMDebug.isDebuggerConnected() && VMDebug.isDebuggingEnabled())
+				SystemClock.sleep(200);
+		} finally {
+			waiting = false;
+		}
+		// Give the debugger time to set its initial breakpoints.
+		while (VMDebug.isDebuggerConnected()) {
+			long idle = VMDebug.lastDebuggerActivity();
+			if (idle < 0 || idle >= 1300)
+				break;
+			SystemClock.sleep(200);
+		}
 	}
 
 	/* AOSP Debug.InstructionCount: all methods are stubs in AOSP too */
@@ -922,18 +926,21 @@ public final class Debug {
 		android.util.Log.w("Debug", "Unimplemented");
 	}
 
-	/* AOSP counts class initialisations in the runtime (VMDebug); ATL's runtime does not, so they stay 0 */
 	public static int getGlobalClassInitCount() {
-		return 0;
+		return VMDebug.getAllocCount(VMDebug.KIND_GLOBAL_CLASS_INIT_COUNT);
 	}
 
-	public static void resetGlobalClassInitCount() {}
+	public static void resetGlobalClassInitCount() {
+		VMDebug.resetAllocCount(VMDebug.KIND_GLOBAL_CLASS_INIT_COUNT);
+	}
 
 	public static int getGlobalClassInitTime() {
-		return 0;
+		return VMDebug.getAllocCount(VMDebug.KIND_GLOBAL_CLASS_INIT_TIME);
 	}
 
-	public static void resetGlobalClassInitTime() {}
+	public static void resetGlobalClassInitTime() {
+		VMDebug.resetAllocCount(VMDebug.KIND_GLOBAL_CLASS_INIT_TIME);
+	}
 
 	/* AOSP Debug.setAllocationLimit()/setGlobalAllocationLimit(): not implemented, -1 */
 	public static int setAllocationLimit(int limit) {
@@ -944,14 +951,12 @@ public final class Debug {
 		return -1;
 	}
 
-	/* AOSP counts live instances by walking the ART heap (VMDebug.countInstancesOfClass); the JVM has no such call,
-	 * so the count is 0 */
 	public static long getInstanceCount(Class cls) {
 		return getInstanceCount(cls, true);
 	}
 
 	public static long getInstanceCount(Class cls, boolean includeAssignable) {
-		return 0;
+		return VMDebug.countInstancesOfClass(cls, includeAssignable);
 	}
 
 	public static long[] getInstanceCounts(java.util.List<Class> classes) {
@@ -959,7 +964,7 @@ public final class Debug {
 	}
 
 	public static long[] getInstanceCounts(java.util.List<Class> classes, boolean includeAssignable) {
-		return new long[classes.size()];
+		return classes.isEmpty() ? new long[0] : VMDebug.countInstancesOfClasses(classes.toArray(new Class<?>[0]), includeAssignable);
 	}
 
 	/* AOSP Debug.dumpService(): false if there is no such service */
@@ -1015,7 +1020,7 @@ public final class Debug {
 	}
 
 	public static boolean isDebuggerConnected() {
-		return false;
+		return VMDebug.isDebuggerConnected();
 	}
 
 	public static long getNativeHeapFreeSize() {
@@ -1027,7 +1032,7 @@ public final class Debug {
 	}
 
 	public static boolean waitingForDebugger() {
-		return false;
+		return waiting;
 	}
 
 	public static long threadCpuTimeNanos() {
@@ -1044,11 +1049,12 @@ public final class Debug {
 
 	public static void getMemoryInfo(MemoryInfo memoryInfo) {}
 
-	public static void stopAllocCounting() {}
+	public static void stopAllocCounting() {
+		VMDebug.stopAllocCounting();
+	}
 
 	public static void startAllocCounting() {
-		globalAllocCount = 100;
-		globalAllocSize = 10000;
+		VMDebug.startAllocCounting();
 	}
 
 	public static long getNativeHeapSize() {
@@ -1056,80 +1062,67 @@ public final class Debug {
 	}
 
 	public static void resetAllCounts() {
-		globalAllocCount = 0;
-		globalAllocSize = 0;
-		globalFreedCount = 0;
-		globalFreedSize = 0;
-		globalExternalAllocCount = 0;
-		globalExternalAllocSize = 0;
-		globalExternalFreedCount = 0;
-		globalExternalFreedSize = 0;
-		threadAllocCount = 0;
-		threadAllocSize = 0;
-		threadExternalAllocCount = 0;
-		threadExternalAllocSize = 0;
-		threadGcInvocationCount = 0;
-		globalGcInvocationCount = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_ALL_COUNTS);
 	}
 
 	public static int getGlobalAllocCount() {
-		return globalAllocCount;
+		return VMDebug.getAllocCount(VMDebug.KIND_GLOBAL_ALLOCATED_OBJECTS);
 	}
 
 	public static int getGlobalAllocSize() {
-		return globalAllocSize;
+		return VMDebug.getAllocCount(VMDebug.KIND_GLOBAL_ALLOCATED_BYTES);
 	}
 
 	public static int getGlobalFreedCount() {
-		return globalFreedCount;
+		return VMDebug.getAllocCount(VMDebug.KIND_GLOBAL_FREED_OBJECTS);
 	}
 
 	public static int getGlobalFreedSize() {
-		return globalFreedSize;
+		return VMDebug.getAllocCount(VMDebug.KIND_GLOBAL_FREED_BYTES);
 	}
 
 	public static int getGlobalExternalAllocCount() {
-		return globalExternalAllocCount;
+		return VMDebug.getAllocCount(VMDebug.KIND_GLOBAL_EXT_ALLOCATED_OBJECTS);
 	}
 
 	public static int getGlobalExternalAllocSize() {
-		return globalExternalAllocSize;
+		return VMDebug.getAllocCount(VMDebug.KIND_GLOBAL_EXT_ALLOCATED_BYTES);
 	}
 
 	public static int getGlobalExternalFreedCount() {
-		return globalExternalFreedCount;
+		return VMDebug.getAllocCount(VMDebug.KIND_GLOBAL_EXT_FREED_OBJECTS);
 	}
 
 	public static int getGlobalExternalFreedSize() {
-		return globalExternalFreedSize;
+		return VMDebug.getAllocCount(VMDebug.KIND_GLOBAL_EXT_FREED_BYTES);
 	}
 
 	public static int getGlobalGcInvocationCount() {
-		return globalGcInvocationCount;
+		return VMDebug.getAllocCount(VMDebug.KIND_GLOBAL_GC_INVOCATIONS);
 	}
 
 	public static int getLoadedClassCount() {
-		return 0;
+		return VMDebug.getLoadedClassCount();
 	}
 
 	public static int getThreadAllocCount() {
-		return threadAllocCount;
+		return VMDebug.getAllocCount(VMDebug.KIND_THREAD_ALLOCATED_OBJECTS);
 	}
 
 	public static int getThreadAllocSize() {
-		return threadAllocSize;
+		return VMDebug.getAllocCount(VMDebug.KIND_THREAD_ALLOCATED_BYTES);
 	}
 
 	public static int getThreadExternalAllocCount() {
-		return threadExternalAllocCount;
+		return VMDebug.getAllocCount(VMDebug.KIND_THREAD_EXT_ALLOCATED_OBJECTS);
 	}
 
 	public static int getThreadExternalAllocSize() {
-		return threadExternalAllocSize;
+		return VMDebug.getAllocCount(VMDebug.KIND_THREAD_EXT_ALLOCATED_BYTES);
 	}
 
 	public static int getThreadGcInvocationCount() {
-		return threadGcInvocationCount;
+		return VMDebug.getAllocCount(VMDebug.KIND_THREAD_GC_INVOCATIONS);
 	}
 
 	public static int getBinderDeathObjectCount() {
@@ -1153,77 +1146,110 @@ public final class Debug {
 	}
 
 	public static void resetGlobalAllocCount() {
-		globalAllocCount = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_GLOBAL_ALLOCATED_OBJECTS);
 	}
 
 	public static void resetGlobalAllocSize() {
-		globalAllocSize = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_GLOBAL_ALLOCATED_BYTES);
 	}
 
 	public static void resetGlobalExternalAllocCount() {
-		globalExternalAllocCount = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_GLOBAL_EXT_ALLOCATED_OBJECTS);
 	}
 
 	public static void resetGlobalExternalAllocSize() {
-		globalExternalAllocSize = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_GLOBAL_EXT_ALLOCATED_BYTES);
 	}
 
 	public static void resetGlobalExternalFreedCount() {
-		globalExternalFreedCount = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_GLOBAL_EXT_FREED_OBJECTS);
 	}
 
 	public static void resetGlobalExternalFreedSize() {
-		globalExternalFreedSize = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_GLOBAL_EXT_FREED_BYTES);
 	}
 
 	public static void resetGlobalFreedCount() {
-		globalFreedCount = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_GLOBAL_FREED_OBJECTS);
 	}
 
 	public static void resetGlobalFreedSize() {
-		globalFreedSize = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_GLOBAL_FREED_BYTES);
 	}
 
 	public static void resetGlobalGcInvocationCount() {
-		globalGcInvocationCount = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_GLOBAL_GC_INVOCATIONS);
 	}
 
 	public static void resetThreadAllocCount() {
-		threadAllocCount = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_THREAD_ALLOCATED_OBJECTS);
 	}
 
 	public static void resetThreadAllocSize() {
-		threadAllocSize = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_THREAD_ALLOCATED_BYTES);
 	}
 
 	public static void resetThreadExternalAllocCount() {
-		threadExternalAllocCount = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_THREAD_EXT_ALLOCATED_OBJECTS);
 	}
 
 	public static void resetThreadExternalAllocSize() {
-		threadExternalAllocSize = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_THREAD_EXT_ALLOCATED_BYTES);
 	}
 
 	public static void resetThreadGcInvocationCount() {
-		threadGcInvocationCount = 0;
+		VMDebug.resetAllocCount(VMDebug.KIND_THREAD_GC_INVOCATIONS);
 	}
 
-	public static void dumpHprofData(String fileName) throws IOException {}
+	public static void dumpHprofData(String fileName) throws IOException {
+		VMDebug.dumpHprofData(fileName);
+	}
 
-	public static void printLoadedClasses(int flags) {}
+	public static void printLoadedClasses(int flags) {
+		VMDebug.printLoadedClasses(flags);
+	}
 
-	public static void startMethodTracing() {}
+	private static String tracePath(String name) {
+		if (name == null || name.isEmpty())
+			name = "dmtrace";
+		if (!name.endsWith(".trace"))
+			name += ".trace";
+		if (new java.io.File(name).isAbsolute())
+			return name;
+		android.app.Application app = android.app.ActivityThread.currentApplication();
+		java.io.File dir = app == null ? null : app.getExternalFilesDir(null);
+		return new java.io.File(dir == null ? Environment.getExternalStorageDirectory() : dir, name).getPath();
+	}
 
-	public static void startMethodTracing(String traceName) {}
+	public static void startMethodTracing() {
+		startMethodTracing(null, 0, 0);
+	}
 
-	public static void startMethodTracing(String traceName, int bufferSize) {}
+	public static void startMethodTracing(String traceName) {
+		startMethodTracing(traceName, 0, 0);
+	}
 
-	public static void startMethodTracing(String traceName, int bufferSize, int flags) {}
+	public static void startMethodTracing(String traceName, int bufferSize) {
+		startMethodTracing(traceName, bufferSize, 0);
+	}
 
-	/* like startMethodTracing(): ATL has no VM tracer behind VMDebug.startMethodTracing */
-	public static void startMethodTracingSampling(String traceName, int bufferSize, int intervalUs) {}
+	public static void startMethodTracing(String traceName, int bufferSize, int flags) {
+		VMDebug.startMethodTracing(tracePath(traceName), bufferSize, flags, false, 0);
+	}
 
-	public static void stopMethodTracing() {}
+	public static void startMethodTracingSampling(String traceName, int bufferSize, int intervalUs) {
+		if (intervalUs <= 0)
+			throw new IllegalArgumentException("Sampling interval must be positive");
+		VMDebug.startMethodTracing(tracePath(traceName), bufferSize, 0, true, intervalUs);
+	}
+
+	public static void stopMethodTracing() {
+		VMDebug.stopMethodTracing();
+	}
+
+	public static int getMethodTracingMode() {
+		return VMDebug.getMethodTracingMode();
+	}
 
 	public static void startNativeTracing() {}
 

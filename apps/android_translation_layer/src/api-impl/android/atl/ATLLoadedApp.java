@@ -291,6 +291,9 @@ public final class ATLLoadedApp {
 			ATLSigHelper.addGMSSignatures(pkg);
 		}
 		pkg.applicationInfo.sourceDir = mainApk;
+		// Packages loaded into this process share its Linux identity. Keep
+		// ApplicationInfo, local Binder calls and Process.myUid() consistent.
+		pkg.applicationInfo.uid = android.os.Process.myUid();
 		setSplits(pkg.applicationInfo, mainApk, apkPaths);
 		parseSplitApks(packageParser, pkg, mainApk, classLoader, outError);
 		return new ATLLoadedApp(track(resources, null), classLoader, pkg);
