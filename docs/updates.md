@@ -56,6 +56,15 @@ indexes before upload and verifies the contents of both downloads before
 switching folders. An interrupted transfer leaves the previous download active.
 Equal or newer pending releases and unrecognized folders remain protected.
 
+After a successful installation, Diamond checks the installed dashboard,
+apps and component versions against the signed download. It automatically
+removes the verified OTA files from the card or USB drive when all selected
+components are installed. Cleanup works offline and can finish when you
+reinsert the drive. **Restart Later** keeps the download until installation.
+Diamond leaves incomplete, modified and manually copied folders without a
+matching OTA receipt in place. It also preserves backups made with
+`--recover`.
+
 On older receivers, a check can compare versions only. If a pending folder
 blocks the first upgrade, restart with the drive attached to complete it or
 use a different writable drive. The exported VIRTUA volume is separate.

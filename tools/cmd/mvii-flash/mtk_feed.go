@@ -2571,14 +2571,34 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 			client = nil
 		}
 	}
-	defer closeSession()
+	shared := cfg.mtkBoardSession
+	defer func() {
+		if shared != nil && client != nil {
+			shared.client, shared.stop, shared.seq = client, stopInterruptReset, seq
+			return
+		}
+		closeSession()
+	}()
 	ensureSession := func() error {
 		if client != nil {
 			return nil
 		}
-		c, hello, stop, err := connect(connectCfg, payload)
-		if err != nil {
-			return err
+		var c *mtkSerialClient
+		var hello mtkFeedHello
+		var stop func()
+		next := uint32(1)
+		if shared != nil && shared.client != nil {
+			c, hello, stop, next = shared.client, shared.hello, shared.stop, shared.seq
+			shared.client = nil // ownership returns on completion
+		} else {
+			var err error
+			c, hello, stop, err = connect(connectCfg, payload)
+			if err != nil {
+				return err
+			}
+			if shared != nil {
+				shared.hello = hello
+			}
 		}
 		if hello.BlockSize != 0 && hello.BlockSize != mtkSerialBlockSize {
 			stop()
@@ -2592,7 +2612,6 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 			return err
 		}
 		chunkSize = negotiated
-		next := uint32(1)
 		if cfg.mtkBeforeBoardWrite != nil {
 			next, err = cfg.mtkBeforeBoardWrite(c, next)
 			if err != nil {

@@ -362,7 +362,6 @@ def run(guest_input=None):
                           load_icon=None if item.icon else lambda path=item.program: player_icon(path),
                           uninstall=lambda path=item.program: uninstall(path, panel, removed))
                      for item in entries]
-            tiles.append(Tile("Game library", "Games and NeoGeo", "library", library, symbol="▦"))
             panel.populate(tiles, len(entries), notice)
 
         def launch(program):

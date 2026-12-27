@@ -8,7 +8,7 @@ Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard 
 
 [Watch the 720p Home and Virtua tour (MP4)](docs/images/dashboard-carousel.mp4) · [Using the launcher](device/common/APP-MANAGEMENT.md) · [Stream to a computer or TV](tools/stream/README.md)
 
-Open **Virtua** to find Android apps, Windows programs and Linux games together. Install an app or deploy a game from Power Engine and its card appears while you browse. Select **Game library** for the game browser and NeoGeo titles.
+Open **Virtua** to find Android apps, Windows programs and Linux games together. Installed programs and Power Engine deployments appear automatically. Select the Aurora Store icon at the bottom and press **A** to open the store or **Y** for settings. Press **X**, move an app and press **X** again to save its position.
 
 *The previews use the dashboard and Virtua renderers with simulated status indicators and sample installations. The ReganX card illustrates a deployment with a game name and no icon.*
 

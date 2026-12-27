@@ -47,28 +47,29 @@ Press **X** to rearrange the selected tile or **Y** to review removal. To leave 
 on J36 Ultra or swipe up from the bottom edge on a touchscreen. Choose
 whether to keep it open or close it in [Recent Apps](#recent-apps).
 
-- Tap a tile or press the selection button to launch it. On a touchscreen,
-  press and hold the tile to start rearranging it. A secondary click also
-  starts rearranging. On a keyboard, use **X** to rearrange and **Delete**
-  to review removal. The confirmation starts on **Cancel**.
+- Press **X** to pick up a tile. Move it with the D-pad, left stick or
+  arrow keys. The other tiles shift immediately and the first slot is double
+  width. Press **X** again to save, or **B** to cancel. On a touchscreen,
+  hold the tile, drag it to its new position and release it to save.
+- Tap a tile to launch it. On a keyboard, use **Delete** to review removal.
+  The confirmation starts on **Cancel**.
 - Installs and removals update the open collection automatically, including
   installs from the command line. Select an installer tile to start setup.
-  To show hidden files again, choose **Manage**, then **Restore hidden apps**.
-- Tap the new position or select it with the D-pad and press **A**.
-  You can also drag tiles while arranging. **B** cancels the changes. Other tiles shift to fill the
-  space. The first slot is double width. Choose **Done** to save to this
-  card, **Cancel** to discard edits, or **Reset** followed by **Done** to
-  restore catalog order.
+  To show hidden programs again, open Android settings from the Aurora
+  icon and choose **Restore hidden** in the bottom bar.
 - Put APK, APKS and XAPK files in `android/`. Keep split APKs together.
   Select the **Install APK** tile and confirm **Install**. The installed app
-  uses its own artwork. **Aurora Store** also opens directly in Virtua.
-  Choose **Manage** in the header to search, sort or change a package, then
-  **Back to apps** to return.
+  uses its own artwork. Move down past the last row to the **Aurora Store**
+  icon. Press **A** or tap to open the store. Press **Y** or hold the icon
+  for Android settings. Use the bottom bar to sort, add apps or go back.
 - Select an EXE in `windows/` to run it normally.
   The first launch can take longer while Wine sets up the program's profile.
   Keep its companion files beside it. If it opens an installer or extracts
   files, follow the program's own prompts. Installers remain selectable
-  alongside installed programs.
+  alongside installed programs. Virtua scans nested folders for EXEs and
+  MSIs automatically. A ↗ marks a program identified by a Windows shortcut.
+  Virtua reads shortcut targets and starts the selected program directly.
+  Shortcut arguments and automatic launch commands are ignored.
   Choose **Install MSI** and confirm **Install** to run an installer.
   For a USB installation, run `./diamond-debug install /path/to/folder`.
   If the folder contains multiple EXEs, add `--exec bin/program.exe` to
@@ -105,7 +106,12 @@ whether to keep it open or close it in [Recent Apps](#recent-apps).
 
 ## Android Apps storage
 
-Open **Manage** in the library header. On the J36, press Up from the first row to reach it.
+Select the Aurora Store icon and press **Y**. On touchscreens, hold the icon.
+Wait until the SD card has finished initializing before opening Virtua.
+Installed APKs live under `.diamond-android/data/apps` on the physical SD
+card. Android downloads, temporary files and install sessions use the
+private card profile too. The exported VIRTUA drive shows only the public
+part of the card. Leave room for the download and the installed copy.
 
 - **Offload App** removes the installed APK/splits and that app's generated ART code. The app stays listed with the same icon and saved data. Close the app first.
 - **Restore…** chooses the exact original APK or bundle. For split apps, include the original matching base and each installed split. There is no automatic re-download, and a different version or package cannot inherit the retained data. Keep your original APK files before offloading.

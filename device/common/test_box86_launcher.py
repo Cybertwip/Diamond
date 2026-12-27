@@ -3,11 +3,12 @@ import errno
 import importlib.util
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("box86_launcher", Path(__file__).with_name("box86-launcher.py"))
 launcher = importlib.util.module_from_spec(spec)
@@ -16,6 +17,104 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "apps/
 
 
 class Box86Environment(unittest.TestCase):
+    def test_extracted_programs_are_independent_live_tiles_in_the_same_lease(self):
+        from apk_starter.diamond_library import Watch
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            view, card = base / "Installed", base / "profile"
+            card.mkdir()
+            folder = view / "HALO"
+            folder.mkdir(parents=True)
+            setup = folder / "HALO-CE.exe"
+            (folder / ".mixdbg-kind").write_bytes(b"windows\n")
+            (folder / ".mixdbg-entry").write_text(setup.name)
+            setup.touch()
+            self.enterContext(patch.multiple(launcher, DEPLOYMENTS=view, WINDOWS_FOLDERS=(), WINDOWS_CARD=card,
+                                              check_mount=Mock(), prepare_prefix=Mock(), is_windows_package=lambda p: True))
+            self.enterContext(patch.object(launcher, "checked_packages", lambda d, paths: paths))
+            watch = Watch()
+            self.assertEqual(list(launcher.windows_catalog(watch)), [(setup, "HALO-CE   ·   Installed")])
+            extracted = folder / "HALO CE [Portable]"
+            (extracted / "Watson").mkdir(parents=True)
+            programs = [extracted / s for s in ("haloce.exe", "haloceded.exe", "haloupdate.exe", "Uninstal.exe",
+                                                "chktrust.exe", "Watson/dw15.exe", "AddOn.msi")]
+            for path in programs:
+                path.touch()
+            (extracted / "loose.dll").touch()
+            (extracted / "alias.exe").symlink_to(setup)
+            (extracted / "outside").symlink_to(base)
+            self.assertTrue(watch.changed())
+            watch = Watch()
+            found = dict(launcher.windows_catalog(watch))
+            self.assertCountEqual(found, [setup, *programs])
+            self.assertIn("Installer", found[programs[-1]])
+            self.assertIn("USB package", found[setup])
+            self.assertFalse(watch.changed())
+            programs[5].unlink()
+            self.assertTrue(watch.changed())
+            self.assertNotIn(programs[5], dict(launcher.windows_catalog()))
+            with patch.object(Path, "read_text", autospec=True,
+                              side_effect=lambda p, **kw: "" if p == Path("/proc/self/mountinfo") else p.read_bytes().decode()), \
+                    patch.object(launcher.subprocess, "Popen") as spawn:
+                for invalid in (programs[5], extracted / "alias.exe", extracted / "outside/Installed/HALO/HALO-CE.exe"):
+                    with self.assertRaises(RuntimeError):
+                        launcher.start_program(invalid, {})
+                spawn.assert_not_called()
+                for path, verb in [(programs[0], "--run"), (programs[-1], "--install")]:
+                    process = launcher.start_program(path, {}, supervised=True)
+                    os.close(process.diamond_package_fd)
+                    spawn.assert_called_with([launcher.WINDOWS_LAUNCHER, verb, path.name],
+                                             cwd=extracted, env={}, stderr=launcher.subprocess.PIPE)
+                panel = Mock()
+                with patch.dict(os.environ, DIAMOND_WINDOWS_MANAGEMENT="1"):
+                    launcher.uninstall(programs[1], panel, Mock(), Mock())
+                    panel.confirm_removal.call_args.args[2]()
+                    panel.remove_program.call_args.args[0]()
+                panel.uninstall_package.assert_not_called()
+                self.assertFalse(programs[1].exists())
+                self.assertTrue(setup.exists() and programs[0].exists())
+
+    def test_shortcuts_label_only_validated_programs_and_track_changes(self):
+        from apk_starter.diamond_library import Watch
+        with tempfile.TemporaryDirectory() as tmp:
+            card = Path(tmp).resolve()
+            drive = launcher.prefix_dir(card / "wine") / "drive_c"
+            program = drive / "Program Files/Game/Play.exe"
+            program.parent.mkdir(parents=True)
+            program.touch()
+            self.enterContext(patch.multiple(launcher, WINDOWS_CARD=card, WINDOWS_FOLDERS=(),
+                                             DEPLOYMENTS=card / "Installed", is_windows_package=lambda p: True))
+            header = bytes.fromhex("4c000000 01140200 0000 0000 c000 000000000046")
+            def string(text):
+                data = text.encode("utf-16le")
+                return struct.pack("<H", len(data) // 2) + data
+            def link(flags, data):
+                return header + struct.pack("<I", flags) + bytes(52) + data
+            watch = Watch()
+            self.assertEqual(list(launcher.windows_catalog(watch)), [(program, "Play   ·   Installed")])
+            desktop = drive / "users/player/Desktop"
+            desktop.mkdir(parents=True)
+            shortcut = desktop / "My Game.lnk"
+            shortcut.write_bytes(link(0xac, string("Description") +
+                                      string(r"..\..\..\PROGRAM FILES\Game\play.exe") + string("--do-not-run")))
+            (desktop / "Malformed.lnk").write_bytes(link(3, b"\xff\xff"))
+            (desktop / "External.lnk").write_bytes(link(0x88, string(r"\\server\Play.exe")))
+            (desktop / "Missing.lnk").write_bytes(link(0x88, string(r"C:\Missing.exe")))
+            self.assertTrue(watch.changed())
+            watch = Watch()
+            self.assertEqual(list(launcher.windows_catalog(watch)), [(program, "My Game   ·   Shortcut")])
+            shortcut.unlink()
+            self.assertTrue(watch.changed())
+            menu = drive / "ProgramData/Microsoft/Windows/Start Menu/Programs/Tools"
+            menu.mkdir(parents=True)
+            local = "C:\\Program Files\\Game\\Play.exe\x00".encode("utf-16le")
+            block = struct.pack("<9I", 36 + len(local), 36, 1, 0, 0, 0, 0, 36, 0) + local
+            (menu / "Installed Game.LNK").write_bytes(link(3, b"\x02\x00\x00\x00" + block))
+            (menu / "Second alias.lnk").write_bytes(link(8, b"\x00\x00"))
+            self.assertEqual(list(launcher.windows_catalog()), [(program, "Installed Game   ·   Shortcut")])
+            program.unlink()
+            self.assertEqual(list(launcher.windows_catalog()), [])
+
     def test_live_windows_deployment_exposes_only_the_published_exe(self):
         from apk_starter.diamond_library import Watch
         with tempfile.TemporaryDirectory() as tmp:
@@ -34,7 +133,9 @@ class Box86Environment(unittest.TestCase):
                 (stage / ".mixdbg-kind").write_bytes(b"windows\n")
                 (stage / ".mixdbg-entry").write_bytes(b"data/HALO-CE.exe")
                 (stage / "data/HALO-CE.exe").touch()
-                (stage / "helper.exe").touch()
+                # The supervisor hard-links the immutable USB original into Wine's view.
+                (base / "helper.exe").touch()
+                os.link(base / "helper.exe", stage / "helper.exe")
                 self.assertFalse(list(launcher.windows_catalog()))
                 folder = stage.rename(view / "HALO")
                 self.assertTrue(watch.changed())

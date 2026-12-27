@@ -559,11 +559,15 @@ public abstract class Context {
 		}
 	}
 
-	/* ATL: in /tmp/atl_cache (AOSP: <data dir>/cache), what the system may clear at any time */
+	// On Diamond, /tmp is the small runtime tmpfs. Install sessions and
+	// downloads must share the app's private SD filesystem and free space.
+	private static final boolean CARD_PROFILE = "1".equals(System.getenv("DIAMOND_APK_ENVIRONMENT"));
+
 	public File getCacheDir() {
 		synchronized (mSync) {
 			if (cache_dir == null) {
-				cache_dir = new File("/tmp/atl_cache/" + getPackageName());
+				cache_dir = CARD_PROFILE ? new File(getDataDirFile(), "cache")
+				                         : new File("/tmp/atl_cache/" + getPackageName());
 			}
 			return ensurePrivateDirExists(cache_dir);
 		}

@@ -8,6 +8,26 @@ import java.nio.charset.StandardCharsets;
 import junit.framework.TestCase;
 
 public class ProcessStatsTest extends TestCase {
+	public void testThreadPriorityIsLocalToWorker() throws Exception {
+		String library = System.getProperty("atl.test.process");
+		if (library != null) System.load(library);
+		int original = Process.getThreadPriority(0);
+		java.util.concurrent.FutureTask<Integer> task = new java.util.concurrent.FutureTask<>(() -> {
+			int priority = Math.max(Process.getThreadPriority(0), Process.THREAD_PRIORITY_BACKGROUND);
+			Process.setThreadPriority(priority);
+			assertEquals(priority, Process.getThreadPriority(Process.myTid()));
+			Process.setThreadPriority(Process.myTid(), 19);
+			return Process.getThreadPriority(0);
+		});
+		new Thread(task).start();
+		assertEquals(19, task.get().intValue());
+		assertEquals(original, Process.getThreadPriority(0));
+		try {
+			Process.setThreadPriority(-1, 10);
+			fail("negative tid");
+		} catch (IllegalArgumentException expected) {}
+	}
+
 	public void testOwnIdentity() {
 		assertEquals(android.system.Os.getuid(), Process.myUid());
 		assertEquals(Process.myUid(), Process.getUidForPid(Process.myPid()));

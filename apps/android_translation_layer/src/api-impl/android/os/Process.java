@@ -532,10 +532,20 @@ public class Process {
 	 * not have permission to modify the given thread, or to use the given
 	 * priority.
 	 */
-	public static final /*native*/ void setThreadPriority(int tid, int priority)
+	public static final void setThreadPriority(int tid, int priority)
 	    throws IllegalArgumentException, SecurityException {
-		// TODO - this is clearly not critical
+		if (tid < 0 || priority < -20 || priority > 19)
+			throw new IllegalArgumentException("Invalid thread or priority");
+		// ATL guests can share a host UID. Restrict changes to this process.
+		if (tid != 0 && tid != myTid()) {
+			int leader = getThreadGroupLeader(tid);
+			if (leader < 0) throw new IllegalArgumentException("Unknown thread");
+			if (leader != myPid()) throw new SecurityException("Thread belongs to another process");
+		}
+		nativeSetThreadPriority(tid, priority);
 	}
+
+	private static native void nativeSetThreadPriority(int tid, int priority);
 
 	/**
 	 * Call with 'false' to cause future calls to {@link #setThreadPriority(int)} to
@@ -607,8 +617,10 @@ public class Process {
 	 *
 	 * @see #setThreadPriority(int, int)
 	 */
-	public static final /*native*/ void setThreadPriority(int priority)
-	    throws IllegalArgumentException, SecurityException {}
+	public static final void setThreadPriority(int priority)
+	    throws IllegalArgumentException, SecurityException {
+		setThreadPriority(0, priority);
+	}
 
 	/**
 	 * Return the current priority of a thread, based on Linux priorities.

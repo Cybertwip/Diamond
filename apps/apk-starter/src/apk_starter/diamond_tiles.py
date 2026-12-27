@@ -25,9 +25,9 @@ from .i18n import _
 
 
 # Consistent colors for each app even when the card or sort order changes.
-COLORS = ("#00769a", "#8b3092", "#087968", "#b33759", "#3058aa", "#bc4c16", "#6042a4", "#467510")
+COLORS = ("#116183", "#633c88", "#0d685f", "#913653", "#294f94", "#994424", "#504290", "#496724")
 CSS = """
-.diamond-collection { background: #0b0c10; color: white; }
+.diamond-collection { background: #09121e; color: white; }
 .diamond-collection .library-content { padding: 12px 16px; }
 .diamond-collection label { color: white; text-shadow: none; }
 .diamond-collection .platform { font-size: 19px; font-weight: 600; }
@@ -50,14 +50,18 @@ CSS = """
     transition: none;
     color: white; font-size: 15px; padding: 5px 10px; min-height: 32px;
 }
-.diamond-collection button.command {
-    background: linear-gradient(#323743, #20242c);
-    box-shadow: inset 0 1px rgba(255,255,255,0.16), inset 0 -2px rgba(0,0,0,0.38);
+.diamond-collection .dock, .diamond-manager-dock {
+    background: #101e30; border: 1px solid #233f59; border-radius: 12px;
+    padding: 5px 9px;
 }
-.diamond-collection button.arrange { background: linear-gradient(#126889, #084464); }
-.diamond-collection button.manage {
-    color: #cae8ff; background: #193451; border-radius: 6px; min-height: 26px;
-    padding: 2px 10px; font-size: 13px;
+.diamond-collection .dock label { color: #bfd3eb; font-weight: 500; font-size: 14px; }
+.diamond-collection .dock button, .diamond-manager-dock button {
+    min-width: 34px; min-height: 34px; border-radius: 9px;
+    background: #20344e; color: #ecf6ff; padding: 3px 8px;
+}
+.diamond-collection .dock button:hover, .diamond-manager-dock button:hover { background: #274b72; }
+.diamond-collection .dock button:focus, .diamond-manager-dock button:focus {
+    outline: 2px solid #92eaff; outline-offset: 1px; background: #1454a0;
 }
 .diamond-collection .removal-shade { background: rgba(2, 7, 16, 0.76); }
 .diamond-collection .removal-card {
@@ -91,8 +95,8 @@ CSS = """
 .diamond-collection button.tile {
     background-image: linear-gradient(155deg, rgba(255,255,255,0.20), rgba(255,255,255,0.025) 44%,
                                        rgba(0,0,0,0.16));
-    border-style: solid; border-width: 1px 3px 5px 1px;
-    border-color: rgba(255,255,255,0.48) rgba(0,0,0,0.25) rgba(0,0,0,0.42) rgba(255,255,255,0.28);
+    border: 1px solid rgba(181,222,255,0.24); border-radius: 13px;
+    box-shadow: inset 0 1px rgba(255,255,255,0.12), 0 3px 5px rgba(0,0,0,0.2);
     padding: 7px 9px 8px 10px;
 }
 .diamond-collection button.tile .glyph { font-size: 37px; font-weight: 300; }
@@ -108,13 +112,8 @@ CSS = """
                                        rgba(0,64,222,0.38));
 }
 .diamond-collection button.tile:active {
-    border-width: 4px 1px 2px 3px;
-    border-color: rgba(0,0,0,0.44) rgba(255,255,255,0.24) rgba(255,255,255,0.4) rgba(0,0,0,0.3);
+    box-shadow: inset 0 0 0 3px #a6e7ff;
 }
-.diamond-collection.editing button.tile { outline: 1px dashed rgba(255,255,255,0.5); outline-offset: -6px; }
-.diamond-collection.selection-only.editing button.tile:focus,
-.diamond-collection.editing button.tile:focus-visible,
-.diamond-collection.editing button.tile:drop(active) { outline: 3px solid white; }
 .diamond-collection.editing button.tile.picked {
     outline: 4px solid #ffdf72; outline-offset: -4px; box-shadow: 0 0 4px #ffc544;
 }
@@ -411,7 +410,11 @@ class Collection(Gtk.Box):
         self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         self.content.add_css_class("library-content")
         self.overlay.set_child(self.content)
-        self.manage = None
+        self.store = None
+        self.store_action = None
+        self.store_key = None
+        self.store_icon = None
+        self.management = manage
         self.title = Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.title.add_css_class("platform")
         self.summary = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
@@ -426,35 +429,16 @@ class Collection(Gtk.Box):
             self.summary.connect("notify::label", lambda label, _: label.set_visible(bool(label.get_text())))
             bar.append(self.title)
             bar.append(self.summary)
-            if manage:
-                self.manage = Gtk.Button(label=_("Manage"), valign=Gtk.Align.CENTER)
-                self.manage.add_css_class("manage")
-                self.manage.connect("clicked", lambda _: manage())
-                bar.append(self.manage)
             self.content.append(bar)
-        self.edit_bar = Gtk.Box(spacing=6, visible=False)
-        self.hint = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
-        self.edit_bar.append(self.hint)
-        self.content.append(self.edit_bar)
-
-        def command(name, callback):
-            button = Gtk.Button(label=name, valign=Gtk.Align.CENTER)
-            button.add_css_class("command")
-            button.connect("clicked", lambda _: callback())
-            self.edit_bar.append(button)
-            return button
-
-        self.reset = command(_("Reset"), self._reset)
-        self.cancel = command(_("Cancel"), lambda: self._finish(False))
-        self.done = command(_("Done"), lambda: self._finish(True))
-        self.done.add_css_class("arrange")
+        self.summary_text = ""
+        self.x_down = False
         self.held = None
         keyboard = Gtk.EventControllerKey()
         keyboard.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keyboard.connect("key-pressed", self._key)
         keyboard.connect("key-released", self._released)
         self.add_controller(keyboard)
-        self.connect("unmap", lambda _: self._cancel_hold())
+        self.connect("unmap", self._unmap)
         self.grid = Gtk.Grid(row_spacing=7, column_spacing=7, column_homogeneous=True,
                              valign=Gtk.Align.START, hexpand=True)
         self.scroll = Gtk.ScrolledWindow(child=self.grid, vexpand=True,
@@ -464,14 +448,36 @@ class Collection(Gtk.Box):
         # after the dashboard distinguishes it from scrolling.
         if not selection_only:
             hold = Gtk.GestureLongPress(delay_factor=0.5)
-            secondary = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
-            for gesture in (hold, secondary):
+            drag = Gtk.GestureDrag()
+            # Both gestures follow the same contact on the scroll view. Ordinary
+            # taps and scrolling remain unclaimed until the long press fires.
+            for gesture in (hold, drag):
                 gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-                gesture.connect("pressed", self._pressed)
                 self.scroll.add_controller(gesture)
+            hold.group(drag)
+            hold.connect("pressed", self._pressed)
+            drag.connect("drag-update", self._drag_update)
+            drag.connect("drag-end", self._drag_end)
+            drag.connect("cancel", self._drag_cancel)
         self.notice = Gtk.Label(wrap=True, xalign=0, visible=False, wrap_mode=Pango.WrapMode.WORD_CHAR)
         self.notice.add_css_class("caption")
         self.content.append(self.notice)
+        if manage:
+            dock = Gtk.Box(spacing=12)
+            dock.add_css_class("dock")
+            self.store = Gtk.Button(tooltip_text=_("Aurora Store"))
+            self.store_image = Gtk.Image(icon_name="system-software-install-symbolic", pixel_size=34)
+            self.store.set_child(self.store_image)
+            self.store.connect("clicked", lambda _: self._open_store())
+            self.store.connect("notify::has-focus", self._store_focus)
+            hold = Gtk.GestureLongPress()
+            hold.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            hold.connect("pressed", self._manage_store)
+            self.store.add_controller(hold)
+            self.controls = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+            dock.append(self.store)
+            dock.append(self.controls)
+            self.content.append(dock)
         self.order_path = None
         self.order = []
         self.draft = None
@@ -492,10 +498,41 @@ class Collection(Gtk.Box):
         self.notice.set_text(text)
         self.notice.set_visible(bool(text))
 
+    def set_store(self, key, icon, action):
+        self.store_key, self.store_action = key, action
+        if icon and icon != self.store_icon:
+            if texture := _texture(icon):
+                self.store_image.set_from_paintable(texture)
+                self.store_icon = icon
+
+    def _open_store(self):
+        if self.store_action and self.draft is None and not self.confirmation:
+            self.store_action()
+
+    def _manage_store(self, gesture, *_args):
+        if self.draft is None and not self.confirmation:
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            self.management()
+
+    def _store_focus(self, *_args):
+        if self.store is None:
+            return
+        if self.draft is not None:
+            hint = _("Move with the D-pad     X  Place") if self.selection_only else _("Drag to a new position")
+        elif self.store.has_focus() or not self.keys:
+            hint = _("A  Open store     Y  Settings") if self.selection_only else _("Hold for settings")
+        elif self.selection_only:
+            hint = _("A  Open     X  Move     Y  Uninstall")
+        else:
+            hint = _("Hold an app to move it")
+        self.controls.set_text(hint)
+
     def update_icons(self, artwork):
         # Icons that need APK parsing arrive after the initial list. Do not
         # replace buttons while the user has a tile focused or held.
         for key, data in artwork.items():
+            if key == self.store_key and data:
+                self.set_store(key, data, self.store_action)
             if data and key in self.tiles:
                 tile, button = self.tiles[key]
                 image = button.get_child().get_first_child()
@@ -528,7 +565,7 @@ class Collection(Gtk.Box):
             self.order_path = order_path
             self.order = diamond_layout.load_order(order_path) if order_path else []
             self.draft = self.picked = self.dragging = None
-        self.summary.set_text(summary)
+        self.summary_text = summary
         self.message(message)
         self.tiles = {}
         for tile in tiles:
@@ -549,12 +586,12 @@ class Collection(Gtk.Box):
                 if self.selection_only:
                     button.connect("notify::has-focus", self._focused, tile.key)
             self.tiles[tile.key] = tile, button
-        if self.picked not in self.tiles:
-            self.picked = None
+        if self.picked not in self.tiles or len(self.tiles) < 2:
+            self.draft = self.picked = self.dragging = None
         root = self.get_root()
         focused = root.get_focus() if root else None
         restore = next((key for key, (_, button) in previous.items() if button == focused), None)
-        self._update(restore)
+        self._update(self.picked or restore)
         # Folder labels and actions work as soon as discovery finishes.
         # Read compressed package artwork in order and stop on navigation.
         self.icon_pass = object()
@@ -570,21 +607,25 @@ class Collection(Gtk.Box):
             self.add_css_class("editing")
         else:
             self.remove_css_class("editing")
-        self.edit_bar.set_visible(editing)
-        if self.manage is not None:
-            self.manage.set_visible(not editing)
+        self.summary.set_text((_("Release to place") if self.dragging else _("X to place"))
+                              if editing else self.summary_text)
+        if self.store is not None:
+            self.store.set_sensitive(not editing)
+            self._store_focus()
         # The first position is always wide. Moving a tile there promotes it
         # and every remaining tile flows into the next free cell.
         self.buttons = [(self.tiles[key][1], i == 0) for i, key in enumerate(self.keys)]
         for tile, button in self.tiles.values():
             button.set_sensitive(editing or tile.activate is not None)
-            if editing and not self.selection_only and not getattr(button, "_diamond_drag", False):
-                self._drag_controls(button, tile.key)
-                button._diamond_drag = True
-        self._highlight()
+            if tile.key == self.picked:
+                button.add_css_class("picked")
+            else:
+                button.remove_css_class("picked")
         self._layout()
         if not self.confirmation and focus in self.tiles:
             self.tiles[focus][1].grab_focus()
+        elif self.store is not None and not self.keys and not self.confirmation:
+            self.store.grab_focus()
 
     def _focused(self, button, _prop, key):
         if button.has_focus():
@@ -593,30 +634,26 @@ class Collection(Gtk.Box):
     def _restore_selection(self):
         if not self.selection_only or not self.get_mapped() or self.confirmation or not self.is_sensitive():
             return
+        if self.store is not None and self.store.has_focus() and self.keys and self.selection in self.tiles:
+            return
         if self.selection not in self.tiles or not self.tiles[self.selection][1].is_sensitive():
             self.selection = next((key for key in self.keys if self.tiles[key][1].is_sensitive()), None)
         if self.selection is not None:
             self.tiles[self.selection][1].grab_focus()
+        elif self.store is not None:
+            self.store.grab_focus()
 
     def _navigate(self, key, focus, target):
         step = 1 if key in (Gdk.KEY_Right, Gdk.KEY_Down) else -1
-        if self.manage is not None and self.manage.get_visible():
-            if focus == self.manage:
-                self._restore_selection()
-                return
-            if key == Gdk.KEY_Up and target in self.keys and self.keys.index(target) + 1 < self.layout_buttons[0]:
-                self.manage.grab_focus()
-                return
+        if self.store is not None and focus == self.store:
+            if self.keys:
+                preferred = self.selection if self.selection in self.tiles else self.keys[0]
+                for candidate in [preferred, *self.keys]:
+                    if self.tiles[candidate][1].grab_focus():
+                        break
+            return
         if target is None:
-            commands = [self.reset, self.cancel, self.done]
-            if focus not in commands or key == Gdk.KEY_Up:
-                self._restore_selection()
-                return
-        else:
-            commands = None
-        if commands:
-            index = commands.index(focus) if focus in commands else -step
-            commands[(index + step) % len(commands)].grab_focus()
+            self._restore_selection()
             return
         index = self.keys.index(target)
         columns = self.layout_buttons[0]
@@ -628,27 +665,20 @@ class Collection(Gtk.Box):
         elif key == Gdk.KEY_Down:
             if row < len(self.keys) // columns:
                 index = min(len(self.keys) - 1, index + columns)
-            elif self.draft is not None:
-                self.done.grab_focus()
+            elif self.store is not None and self.draft is None:
+                self.store.grab_focus()
                 return
         else:
             index = (index + step) % len(self.keys)
-        self.tiles[self.keys[index]][1].grab_focus()
+        if self.draft is not None:
+            self._move(self.keys[index])
+        else:
+            for _ in self.keys:
+                if self.tiles[self.keys[index]][1].grab_focus():
+                    break
+                index = (index + step) % len(self.keys)
 
-    def _highlight(self):
-        if self.draft is not None and self.selection_only:
-            self.hint.set_text(_("Choose a new position for {name}").format(name=self.tiles[self.picked][0].name)
-                               if self.picked else _("Choose a tile, then its new position"))
-        elif self.draft is not None:
-            self.hint.set_text(_("Tap a new position for {name}").format(name=self.tiles[self.picked][0].name)
-                               if self.picked else _("Tap a tile, then its new position, or drag it"))
-        for key, (_tile, button) in self.tiles.items():
-            if key == self.picked:
-                button.add_css_class("picked")
-            else:
-                button.remove_css_class("picked")
-
-    def _edit(self, key):
+    def _edit(self, key, *, drag=False):
         if (self.draft is not None or self.confirmation or key not in self.tiles or not self.order_path
                 or len(self.keys) < 2 or not self.get_mapped() or not self.is_sensitive()):
             return
@@ -656,55 +686,86 @@ class Collection(Gtk.Box):
         self.draft = self.order.copy()
         self.previous_message = self.notice.get_text()
         self.picked = key
+        self.dragging = key if drag else None
         self._update(key)
 
-    def _reset(self):
-        self.draft = []
-        self.picked = None
-        self._update()
-
     def _finish(self, save):
-        if save and self.draft != self.order:
+        if self.draft is None:
+            return
+        key, message = self.picked, self.previous_message
+        if save and self.keys != diamond_layout.compact(self.tiles, self.order):
             try:
-                diamond_layout.save_order(self.order_path, self.draft)
+                diamond_layout.save_order(self.order_path, self.keys)
+                self.order = self.keys.copy()
             except OSError:
-                self.message(_("Could not save this layout. Check the SD card and try again."))
-                return
-            self.order = self.draft
+                message = _("Could not save this layout. Check the SD card and try again.")
         self.draft = self.picked = self.dragging = None
-        self.message(self.previous_message)
-        self._update()
+        self.message(message)
+        self._update(key)
         self._restore_selection()
 
-    def _pressed(self, gesture, *args):
-        if self.draft is None:
-            x, y = args[-2:]
-            widget = self.scroll.pick(x, y, Gtk.PickFlags.DEFAULT)
-            button = widget if isinstance(widget, Gtk.Button) else widget.get_ancestor(Gtk.Button) if widget else None
-            key = next((k for k, (_, item) in self.tiles.items() if item == button), None)
-            if key is not None and self.order_path and len(self.keys) > 1:
-                gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-                self._edit(key)
+    def _unmap(self, _widget):
+        self.x_down = False
+        self._cancel_hold()
+        self._finish(False)
+
+    def _tile_at(self, x, y):
+        widget = self.scroll.pick(x, y, Gtk.PickFlags.DEFAULT)
+        button = widget if isinstance(widget, Gtk.Button) else widget.get_ancestor(Gtk.Button) if widget else None
+        return next((k for k, (_, item) in self.tiles.items() if item == button), None)
+
+    def _pressed(self, gesture, x, y):
+        if self.draft is not None:
+            return
+        self._edit(self._tile_at(x, y), drag=True)
+        if self.dragging is not None:
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+
+    def _drag_update(self, drag, dx, dy):
+        if self.dragging is None:
+            return
+        valid, x, y = drag.get_start_point()
+        if valid:
+            self._move(self._tile_at(x + dx, y + dy))
+
+    def _drag_end(self, drag, dx, dy):
+        if self.dragging is not None:
+            # The last motion already moved the tile. Picking again before
+            # GTK allocates the new grid could undo that move on release.
+            self._finish(True)
+
+    def _drag_cancel(self, *_args):
+        if self.dragging is not None:
+            self._finish(False)
 
     def _cancel_hold(self):
         self.held = None
 
     def _released(self, _controller, key, _code, _state):
+        if key in (Gdk.KEY_x, Gdk.KEY_X):
+            self.x_down = False
         if self.held and key == self.held[0]:
             target = self.held[1]
             self._cancel_hold()
-            self._click(target)
+            if self.store is not None and target == self.store:
+                self._open_store()
+            else:
+                self._click(target)
 
     def _key(self, _controller, key, _code, state):
         if self.held and key == self.held[0]:
             return True
         focus = self.get_root().get_focus()
         target = next((k for k, (_, b) in self.tiles.items() if b == focus), None)
-        if self.selection_only and key in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
-            self._navigate(key, focus, target)
+        if (self.selection_only or self.draft is not None or self.store is not None) and key in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
+            if self.dragging is None:
+                self._navigate(key, focus, self.picked or target)
             return True
+        if self.store is not None and focus == self.store:
+            target = self.store
         if key in (Gdk.KEY_space, Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_Select) and target is not None:
-            self.held = key, target
+            if self.draft is None:
+                self.held = key, target
             return True
         if self.draft is not None and key == Gdk.KEY_Escape:
             self._finish(False)
@@ -712,43 +773,17 @@ class Collection(Gtk.Box):
         return False
 
     def _click(self, key):
-        if self.confirmation or self.dragging is not None or key not in self.tiles:
+        if self.confirmation or self.draft is not None or key not in self.tiles:
             return
-        if self.draft is None:
-            callback = self.tiles[key][0].activate
-            if callback:
-                callback()
-        elif self.picked is None or self.picked == key:
-            self.picked = key if not self.picked else None
-            self._highlight()
-        else:
-            self._move(self.picked, key)
+        callback = self.tiles[key][0].activate
+        if callback:
+            callback()
 
-    def _move(self, source, target):
-        self.draft = diamond_layout.move(self.keys, source, target)
-        self.picked = None
-        self._update(source)
-
-    def _drag_controls(self, button, key):
-        def begin(source, _drag):
-            self.dragging = self.picked = key
-            source.set_icon(Gtk.WidgetPaintable.new(source.get_widget()), 16, 16)
-            self._highlight()
-
-        def drop(_target, value, _x, _y):
-            if self.draft is None or value != self.dragging or value not in self.tiles:
-                return False
-            self._move(value, key)
-            return True
-
-        source = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
-        source.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(key) if self.draft is not None else None)
-        source.connect("drag-begin", begin)
-        source.connect("drag-end", lambda *_: setattr(self, "dragging", None))
-        button.add_controller(source)
-        target = Gtk.DropTarget.new(str, Gdk.DragAction.MOVE)
-        target.connect("drop", drop)
-        button.add_controller(target)
+    def _move(self, target):
+        if self.picked is None or target == self.picked or target not in self.tiles:
+            return
+        self.draft = diamond_layout.move(self.keys, self.picked, target)
+        self._update(self.picked)
 
     def _resize(self, _adjustment):
         width = int(self.scroll.get_hadjustment().get_page_size())
@@ -773,7 +808,21 @@ class Collection(Gtk.Box):
                     button.set_size_request(100, height)
                 self.cell_height = height
             return GLib.SOURCE_REMOVE
+        # A layout move keeps every widget parented. Reparenting the held
+        # button would break the active touch sequence and keyboard focus.
+        previous = self.layout_buttons
         self.layout_buttons, self.cell_height = (columns, self.buttons), height
+        if (previous and previous[0] == columns
+                and {b for b, _ in previous[1]} == {b for b, _ in self.buttons}):
+            manager = self.grid.get_layout_manager()
+            for index, (button, wide) in enumerate(self.buttons):
+                row, column = divmod(0 if wide else index + 1, columns)
+                child = manager.get_layout_child(button)
+                child.set_column(column)
+                child.set_row(row)
+                child.set_column_span(2 if wide else 1)
+                button.set_size_request(100, height)
+            return GLib.SOURCE_REMOVE
         selected = self.selection
         while (child := self.grid.get_first_child()) is not None:
             self.grid.remove(child)
@@ -846,10 +895,19 @@ class Launcher(Collection):
 
     def _tile_action(self, arrange, *, pointer=False):
         if (not self.get_mapped() or not self.is_sensitive() or self.starting or self.child is not None
-                or self.closed.is_set() or self.confirmation or self.draft is not None or self.held
+                or self.closed.is_set() or self.confirmation or self.held or self.dragging is not None
                 or getattr(self.window, "dialog", None)):
             return
+        if self.draft is not None:
+            if arrange:
+                self._finish(True)
+            return
         focus = self.window.get_focus()
+        if self.store is not None and (self.store.get_state_flags() & Gtk.StateFlags.PRELIGHT
+                                       if pointer else focus == self.store):
+            if not arrange:
+                self.management()
+            return
         for tile, button in self.tiles.values():
             if (button.get_state_flags() & Gtk.StateFlags.PRELIGHT if pointer else button == focus):
                 if arrange:
@@ -916,7 +974,12 @@ class Launcher(Collection):
             return self.confirmation.navigate(key)
         if key in (Gdk.KEY_x, Gdk.KEY_X, Gdk.KEY_y, Gdk.KEY_Y, Gdk.KEY_Delete) and not state & (
                 Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SUPER_MASK):
-            self._tile_action(key in (Gdk.KEY_x, Gdk.KEY_X))
+            arrange = key in (Gdk.KEY_x, Gdk.KEY_X)
+            if arrange and self.x_down:
+                return True
+            if arrange:
+                self.x_down = True
+            self._tile_action(arrange)
             return True
         if key == Gdk.KEY_Escape and self.draft is None:
             # Only the system switcher closes a launcher.

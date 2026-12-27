@@ -136,14 +136,21 @@ class Library:
         for program, title in self.windows.windows_catalog(watch):
             if self.hidden[1].contains(program):
                 continue
-            name = title.partition("   ·   ")[0]
+            name, _, kind = title.partition("   ·   ")
             launch = partial(panel.request, program)
             installer = program.suffix.lower() == ".msi"
             if installer:
                 launch = partial(self.window.confirm_install, program.name, launch)
             revision = tuple(watch.stamp(p) for p in (program, program.with_suffix(".ico"), program.with_suffix(".png"),
                                                 program.with_name("icon.ico"), program.with_name("icon.png")))
-            yield Tile(name, "Install MSI" if installer else "Windows", str(program), launch,
+            subtitle = "Install MSI" if installer else "Windows"
+            if kind == "Shortcut":
+                subtitle = "↗ " + program.name
+            elif kind == "Extracted":
+                subtitle = program.name
+            elif kind == "USB package":
+                subtitle = "Windows · USB"
+            yield Tile(name, subtitle, str(program), launch,
                        load_icon=partial(windows_icon, program), revision=revision,
                        uninstall=partial(self.windows.uninstall, program, panel, self.hidden[1], panel.request),
                        platform="installer" if installer else "windows")
@@ -159,8 +166,3 @@ class Library:
             yield Tile(label, "Install APK", str(base),
                        None if self.window.pending else partial(self.window.confirm_install, label, install),
                        load_icon=partial(android_icon, parts), platform="android", revision=revision)
-
-    def library(self):
-        app = self.window.get_application()
-        app.library_exit = self.linux.LIBRARY_EXIT
-        app.quit()

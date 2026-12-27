@@ -84,7 +84,7 @@ func TestBoardWaitCancellationIsPrompt(t *testing.T) {
 					_, _, _, err := waitBoardMTKSession(ctx, config{device: "auto"}, mtkFeedPayloadImage{}, io.Discard, svc)
 					result <- err
 				} else {
-					result <- waitAndWriteBoardQualcomm(ctx, &boardFlashPlan{options: boardOptions{device: "auto"}}, io.Discard, svc)
+					result <- waitAndWriteBoardQualcomm(ctx, []*boardFlashPlan{{options: boardOptions{device: "auto"}}}, io.Discard, svc)
 				}
 			}()
 			<-started
@@ -117,7 +117,7 @@ func TestBoardQualcommOnlyOpenDisappearanceRetries(t *testing.T) {
 					}
 				}
 				return []qdl.DeviceInfo{d}, nil
-			}, writeQDL: func(context.Context, *boardFlashPlan, qdl.DeviceInfo, io.Writer) error {
+			}, writeQDL: func(context.Context, []*boardFlashPlan, qdl.DeviceInfo, io.Writer) error {
 				writes++
 				if mode == "permission" {
 					return os.ErrPermission
@@ -132,7 +132,7 @@ func TestBoardQualcommOnlyOpenDisappearanceRetries(t *testing.T) {
 			}}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			err := waitAndWriteBoardQualcomm(ctx, &boardFlashPlan{options: boardOptions{device: "auto"}}, io.Discard, svc)
+			err := waitAndWriteBoardQualcomm(ctx, []*boardFlashPlan{{options: boardOptions{device: "auto"}}}, io.Discard, svc)
 			switch mode {
 			case "reenumerate":
 				if err != nil || writes != 2 || scans != 2 {
@@ -192,7 +192,8 @@ func TestBoardYesKeepsChecksAndDefersDiscoveryUntilPrepared(t *testing.T) {
 				}
 				return []qdl.DeviceInfo{{ID: "usb:020:008:0", VendorID: 0x05c6, ProductID: 0x9008}}, nil
 			}
-			svc.writeQDL = func(ctx context.Context, p *boardFlashPlan, d qdl.DeviceInfo, out io.Writer) error {
+			svc.writeQDL = func(ctx context.Context, plans []*boardFlashPlan, d qdl.DeviceInfo, out io.Writer) error {
+				p := plans[0]
 				if strings.HasPrefix(p.image, f.dir) || p.qualcomm == nil || p.options.action != "apps" {
 					t.Fatal("unprepared QDL package")
 				}

@@ -267,9 +267,7 @@ public class PackageManager {
 	public Property getProperty(String propertyName, String packageName) throws NameNotFoundException {
 		Objects.requireNonNull(packageName);
 		Objects.requireNonNull(propertyName);
-		PackageParser.Package pkg = ATLLoadedAppManager.getPackageFromPackageName(packageName);
-		if (pkg == null && package_info.packageName.equals(packageName))
-			pkg = ATLLoadedApp.getPrimaryApplication().pkg;
+		PackageParser.Package pkg = parsedPackage(packageName);
 		Property property = pkg != null ? pkg.mProperties.get(propertyName) : null;
 		if (property == null)
 			throw new NameNotFoundException();
@@ -1633,8 +1631,6 @@ public class PackageManager {
 	 */
 	public static final String ACTION_REQUEST_PERMISSION = "android.content.pm.action.REQUEST_PERMISSION";
 
-	PackageInfo package_info;
-
 	/**
 	 * Extra field name for the list of permissions, which the user must approve.
 	 *
@@ -1642,8 +1638,14 @@ public class PackageManager {
 	 */
 	public static final String EXTRA_REQUEST_PERMISSION_PERMISSION_LIST = "android.content.pm.extra.PERMISSION_LIST";
 
-	public PackageManager() {
-		package_info = PackageParser.generatePackageInfo(ATLLoadedApp.getPrimaryApplication().pkg, new int[0], PackageManager.GET_META_DATA, 0, 0, new HashSet<>(), new PackageUserState());
+	// Every Context creates a manager. Look up a visible manifest only
+	// when asked, without instantiating the other application.
+	PackageParser.Package parsedPackage(String name) {
+		return ATLLoadedAppManager.getPackageFromPackageName(name);
+	}
+
+	List<String> visiblePackageNames() {
+		return ATLLoadedAppManager.getInstalledPackageNames();
 	}
 
 	/**
@@ -1681,26 +1683,28 @@ public class PackageManager {
 	 * @see #GET_UNINSTALLED_PACKAGES
 	 */
 	public PackageInfo getPackageInfo(String packageName, int flags) throws NameNotFoundException {
-		ATLLoadedApp primary = ATLLoadedApp.getPrimaryApplication();
-		if (packageName.equals(primary.pkg.packageName)) {
-			return PackageParser.generatePackageInfo(primary.pkg, new int[0], flags, 0, 0, new HashSet<>(), new PackageUserState());
+		PackageParser.Package pkg = parsedPackage(Objects.requireNonNull(packageName));
+		if (pkg == null) throw new NameNotFoundException(packageName);
+		HashSet<String> granted = null;
+		if ((flags & GET_PERMISSIONS) != 0) {
+			granted = new HashSet<>();
+			for (String permission : pkg.requestedPermissions) {
+				if (checkPermission(permission, packageName) == PERMISSION_GRANTED)
+					granted.add(permission);
+			}
 		}
+		PackageInfo info = PackageParser.generatePackageInfo(pkg, new int[0], flags, 0, 0, granted, new PackageUserState());
+		if (info == null) throw new NameNotFoundException(packageName);
+		info.applicationInfo = snapshot(new ApplicationInfo(info.applicationInfo), flags);
+		info.applicationInfo.packageName = packageName;
 		if (packageName.equals("atl") || packageName.equals("android")) {
-			PackageInfo info = new PackageInfo();
 			info.packageName = packageName;
-			/* signed with ATL's platform certificate, like "android" with a device's platform key */
 			if ((flags & GET_SIGNATURES) != 0)
 				info.signatures = android.atl.ATLSigHelper.getPlatformSignatures();
 			if ((flags & GET_SIGNING_CERTIFICATES) != 0)
 				info.signingInfo = new SigningInfo(android.atl.ATLSigHelper.getPlatformSignatures());
-			return info;
 		}
-		PackageParser.Package pkg = ATLLoadedAppManager.getPackageFromPackageName(packageName);
-		if (pkg != null) {
-			return PackageParser.generatePackageInfo(pkg, new int[0],
-			                                         flags, 0, 0, new HashSet<>(), new PackageUserState());
-		}
-		throw new NameNotFoundException(packageName);
+		return info;
 	}
 
 	/**
@@ -1711,7 +1715,8 @@ public class PackageManager {
 	 * the canonical name for each package.
 	 */
 	public String[] currentToCanonicalPackageNames(String[] names) {
-		return null;
+		// ATL installs APKs under their manifest name and has no package rename table.
+		return names.clone();
 	}
 
 	/**
@@ -1721,7 +1726,7 @@ public class PackageManager {
 	 * the current name for each package.
 	 */
 	public String[] canonicalToCurrentPackageNames(String[] names) {
-		return null;
+		return names.clone();
 	}
 
 	/**
@@ -1855,25 +1860,11 @@ public class PackageManager {
 	 */
 	public int[] getPackageGids(String packageName)
 	    throws NameNotFoundException {
-		return null;
+		return getPackageGids(packageName, 0);
 	}
 
-	/**
-	 * @hide Return the uid associated with the given package name for the
-	 * given user.
-	 *
-	 * <p>Throws {@link NameNotFoundException} if a package with the given
-	 * name can not be found on the system.
-	 *
-	 * @param packageName The full name (i.e. com.google.apps.contacts) of the
-	 *                    desired package.
-	 * @param userHandle The user handle identifier to look up the package under.
-	 *
-	 * @return Returns an integer uid who owns the given package name.
-	 */
-	public int getPackageUid(String packageName, int userHandle)
-	    throws NameNotFoundException {
-		return -1;
+	public int getPackageUid(String packageName, int flags) throws NameNotFoundException {
+		return getApplicationInfo(packageName, flags).uid;
 	}
 
 	/**
@@ -1892,25 +1883,39 @@ public class PackageManager {
 	 */
 	public PermissionInfo getPermissionInfo(String name, int flags)
 	    throws NameNotFoundException {
-		// AOSP asks the permission registry of all packages; ATL knows the app, the framework
-		// (framework-res's manifest) and Play Services, which it always makes visible
-		ArrayList<PackageParser.Package> pkgs = new ArrayList<>();
-		pkgs.add(ATLLoadedApp.getPrimaryApplication().pkg);
-		pkgs.add(ATLLoadedApp.getSystemApplication().pkg);
+		// Resolve common declarations before looking up any optional APKs.
+		PermissionInfo info = declaredPermission(ATLLoadedApp.getPrimaryApplication().pkg, name, flags);
+		if (info != null) return info;
+		info = declaredPermission(parsedPackage("android"), name, flags);
+		if (info != null) return info;
 		for (String packageName : ATLLoadedApp.play_services) {
-			PackageParser.Package pkg = ATLLoadedAppManager.getPackageFromPackageName(packageName);
-			if (pkg != null) {
-				pkgs.add(pkg);
-			}
-		}
-		for (PackageParser.Package pkg : pkgs) {
-			for (PackageParser.Permission permission : pkg.permissions) {
-				if (name.equals(permission.info.name)) {
-					return PackageParser.generatePermissionInfo(permission, flags);
-				}
-			}
+			info = declaredPermission(parsedPackage(packageName), name, flags);
+			if (info != null) return info;
 		}
 		throw new NameNotFoundException(name);
+	}
+
+	private static PermissionInfo declaredPermission(PackageParser.Package pkg, String name, int flags) {
+		if (pkg != null) {
+			for (PackageParser.Permission permission : pkg.permissions) {
+				if (name.equals(permission.info.name))
+					return snapshot(new PermissionInfo(PackageParser.generatePermissionInfo(permission, flags)), flags);
+			}
+		}
+		return null;
+	}
+
+	private static <T extends PackageItemInfo> T snapshot(T copy, int flags) {
+		copy.metaData = (flags & GET_META_DATA) != 0 && copy.metaData != null
+				? new android.os.Bundle(copy.metaData) : null;
+		return copy;
+	}
+
+	private Set<String> permissionSources() {
+		Set<String> names = new LinkedHashSet<>();
+		names.add("android");
+		names.addAll(visiblePackageNames());
+		return names;
 	}
 
 	/**
@@ -1930,7 +1935,22 @@ public class PackageManager {
 	 */
 	public List<PermissionInfo> queryPermissionsByGroup(String group,
 	                                                    int flags) throws NameNotFoundException {
-		return null;
+		boolean found = group == null;
+		Map<String, PermissionInfo> result = new LinkedHashMap<>();
+		for (String name : permissionSources()) {
+			PackageParser.Package pkg = parsedPackage(name);
+			if (pkg == null) continue;
+			for (PackageParser.PermissionGroup declaration : pkg.permissionGroups)
+				if (Objects.equals(group, declaration.info.name)) found = true;
+			for (PackageParser.Permission permission : pkg.permissions) {
+				if (Objects.equals(group, permission.info.group) && !result.containsKey(permission.info.name)) {
+					PermissionInfo info = PackageParser.generatePermissionInfo(permission, flags);
+					result.put(info.name, snapshot(new PermissionInfo(info), flags));
+				}
+			}
+		}
+		if (!found) throw new NameNotFoundException(group);
+		return new ArrayList<>(result.values());
 	}
 
 	/**
@@ -1950,7 +1970,19 @@ public class PackageManager {
 	 */
 	public PermissionGroupInfo getPermissionGroupInfo(String name,
 	                                                  int flags) throws NameNotFoundException {
-		return null;
+		for (String source : permissionSources()) {
+			PackageParser.Package pkg = parsedPackage(source);
+			if (pkg == null) continue;
+			for (PackageParser.PermissionGroup group : pkg.permissionGroups) {
+				if (name.equals(group.info.name)) return groupInfo(group, flags);
+			}
+		}
+		throw new NameNotFoundException(name);
+	}
+
+	private static PermissionGroupInfo groupInfo(PackageParser.PermissionGroup group, int flags) {
+		PermissionGroupInfo info = PackageParser.generatePermissionGroupInfo(group, flags);
+		return snapshot(new PermissionGroupInfo(info), flags);
 	}
 
 	/**
@@ -1963,7 +1995,14 @@ public class PackageManager {
 	 * information about all of the known permission groups.
 	 */
 	public List<PermissionGroupInfo> getAllPermissionGroups(int flags) {
-		return null;
+		Map<String, PermissionGroupInfo> groups = new LinkedHashMap<>();
+		for (String name : permissionSources()) {
+			PackageParser.Package pkg = parsedPackage(name);
+			if (pkg == null) continue;
+			for (PackageParser.PermissionGroup group : pkg.permissionGroups)
+				groups.putIfAbsent(group.info.name, groupInfo(group, flags));
+		}
+		return new ArrayList<>(groups.values());
 	}
 
 	/**
@@ -1995,14 +2034,13 @@ public class PackageManager {
 	 */
 	public ApplicationInfo getApplicationInfo(String packageName,
 	                                          int flags) throws NameNotFoundException {
-		if (package_info.packageName.equals(packageName)) {
-			return package_info.applicationInfo;
-		}
-		PackageParser.Package pkg = ATLLoadedAppManager.getPackageFromPackageName(packageName);
-		if (pkg != null) {
-			return PackageParser.generateApplicationInfo(pkg, flags, new PackageUserState());
-		}
-		throw new NameNotFoundException(packageName);
+		PackageParser.Package pkg = parsedPackage(Objects.requireNonNull(packageName));
+		if (pkg == null) throw new NameNotFoundException(packageName);
+		ApplicationInfo info = PackageParser.generateApplicationInfo(pkg, flags, new PackageUserState());
+		if (info == null) throw new NameNotFoundException(packageName);
+		ApplicationInfo copy = snapshot(new ApplicationInfo(info), flags);
+		copy.packageName = packageName;
+		return copy;
 	}
 
 	/**
@@ -2027,14 +2065,29 @@ public class PackageManager {
 	 */
 	public ActivityInfo getActivityInfo(ComponentName component,
 	                                    int flags) throws NameNotFoundException {
+		ActivityInfo[] items = getPackageInfo(component.getPackageName(), flags | GET_ACTIVITIES | GET_DISABLED_COMPONENTS).activities;
+		return componentCopy(new ActivityInfo(findItem(items, component, flags)), flags);
+	}
 
-		PackageInfo packageInfo = getPackageInfo(component.getPackageName(), PackageManager.GET_ACTIVITIES);
-		for (ActivityInfo info : packageInfo.activities) {
-			if (info.name.equals(component.getClassName())) {
-				return info;
+	// Include manifest-disabled components in the initial search, because
+	// the user may have explicitly enabled them after installation.
+	private static <T extends PackageItemInfo> T findItem(T[] items, ComponentName component, int flags)
+			throws NameNotFoundException {
+		if (items != null) {
+			for (T item : items) {
+				if (item == null || !component.getClassName().equals(item.name)
+						|| !component.getPackageName().equals(item.packageName)) continue;
+				if (!(item instanceof ComponentInfo) || atlIsComponentEnabled((ComponentInfo)item, flags))
+					return item;
 			}
 		}
-		throw new NameNotFoundException();
+		throw new NameNotFoundException(component.flattenToString());
+	}
+
+	private static <T extends ComponentInfo> T componentCopy(T copy, int flags) {
+		if (copy.applicationInfo != null)
+			copy.applicationInfo = snapshot(new ApplicationInfo(copy.applicationInfo), flags);
+		return snapshot(copy, flags);
 	}
 
 	/**
@@ -2059,7 +2112,8 @@ public class PackageManager {
 	 */
 	public ActivityInfo getReceiverInfo(ComponentName component,
 	                                    int flags) throws NameNotFoundException {
-		return null;
+		ActivityInfo[] items = getPackageInfo(component.getPackageName(), flags | GET_RECEIVERS | GET_DISABLED_COMPONENTS).receivers;
+		return componentCopy(new ActivityInfo(findItem(items, component, flags)), flags);
 	}
 
 	/**
@@ -2083,12 +2137,8 @@ public class PackageManager {
 	 */
 	public ServiceInfo getServiceInfo(ComponentName component,
 	                                  int flags) throws NameNotFoundException {
-		for (PackageParser.Service s : ATLLoadedApp.getPrimaryApplication().pkg.services) {
-			if (s.className.equals(component.getClassName())) {
-				return s.info;
-			}
-		}
-		return new ServiceInfo();
+		ServiceInfo[] items = getPackageInfo(component.getPackageName(), flags | GET_SERVICES | GET_DISABLED_COMPONENTS).services;
+		return componentCopy(new ServiceInfo(findItem(items, component, flags)), flags);
 	}
 
 	/**
@@ -2112,13 +2162,9 @@ public class PackageManager {
 	 * @see #GET_SHARED_LIBRARY_FILES
 	 */
 	public ProviderInfo getProviderInfo(ComponentName component,
-	                                    int flags) throws Exception {
-		for (PackageParser.Provider p : ATLLoadedApp.getPrimaryApplication().pkg.providers) {
-			if (p.className.equals(component.getClassName())) {
-				return p.info;
-			}
-		}
-		throw new NameNotFoundException();
+	                                    int flags) throws NameNotFoundException {
+		ProviderInfo[] items = getPackageInfo(component.getPackageName(), flags | GET_PROVIDERS | GET_DISABLED_COMPONENTS).providers;
+		return componentCopy(new ProviderInfo(findItem(items, component, flags)), flags);
 	}
 
 	/**
@@ -2166,7 +2212,7 @@ public class PackageManager {
 
 	public List<PackageInfo> getInstalledPackages(int flags) {
 		List<PackageInfo> ret = new ArrayList<PackageInfo>();
-		for (String packageName : ATLLoadedAppManager.getInstalledPackageNames()) {
+		for (String packageName : visiblePackageNames()) {
 			try {
 				ret.add(getPackageInfo(packageName, flags));
 			} catch (NameNotFoundException e) {
@@ -2208,7 +2254,30 @@ public class PackageManager {
 	 */
 	public List<PackageInfo> getPackagesHoldingPermissions(
 	    String[] permissions, int flags) {
-		return null;
+		Objects.requireNonNull(permissions);
+		ArrayList<PackageInfo> result = new ArrayList<>();
+		if (permissions.length == 0) return result;
+		for (String name : visiblePackageNames()) {
+			PackageParser.Package pkg = parsedPackage(name);
+			if (pkg == null) continue;
+			ArrayList<String> matches = new ArrayList<>();
+			for (String permission : permissions) {
+				if (!matches.contains(permission) && pkg.requestedPermissions.contains(permission)
+						&& checkPermission(permission, name) == PERMISSION_GRANTED)
+					matches.add(permission);
+			}
+			if (matches.isEmpty()) continue;
+			try {
+				PackageInfo info = getPackageInfo(name, flags);
+				// Without GET_PERMISSIONS Android reports just the matching names.
+				if ((flags & GET_PERMISSIONS) == 0)
+					info.requestedPermissions = matches.toArray(new String[0]);
+				result.add(info);
+			} catch (NameNotFoundException ignored) {
+				// Removed between enumeration and reading package info.
+			}
+		}
+		return result;
 	}
 
 	/**
@@ -2348,12 +2417,13 @@ public class PackageManager {
 			case "android.permission.BLUETOOTH_SCAN":
 			case "android.permission.BLUETOOTH_CONNECT":
 			case "android.permission.BLUETOOTH_ADVERTISE": {
-				ATLLoadedApp app = ATLLoadedApp.getPrimaryApplication();
-				if (app.pkg.requestedPermissions.contains(permName))
+				PackageParser.Package pkg = parsedPackage(pkgName);
+				if (pkg == null) return PERMISSION_DENIED;
+				if (pkg.requestedPermissions.contains(permName))
 					return PERMISSION_GRANTED;
-				if (app.pkg.applicationInfo.targetSdkVersion < 31
-				    && (app.pkg.requestedPermissions.contains("android.permission.BLUETOOTH")
-				        || app.pkg.requestedPermissions.contains("android.permission.BLUETOOTH_ADMIN")))
+				if (pkg.applicationInfo.targetSdkVersion < 31
+				    && (pkg.requestedPermissions.contains("android.permission.BLUETOOTH")
+				        || pkg.requestedPermissions.contains("android.permission.BLUETOOTH_ADMIN")))
 					return PERMISSION_GRANTED;
 				return PERMISSION_DENIED;
 			}
@@ -2364,14 +2434,14 @@ public class PackageManager {
 			case "android.permission.READ_SMS":
 			case "android.permission.RECEIVE_MMS":
 			case "android.permission.RECEIVE_WAP_PUSH":
-				return ATLLoadedApp.getPrimaryApplication().pkg.requestedPermissions.contains(permName) && hasSystemFeature(FEATURE_TELEPHONY_MESSAGING)
+				return requestedPermissions(pkgName).contains(permName) && hasSystemFeature(FEATURE_TELEPHONY_MESSAGING)
 				    ? PERMISSION_GRANTED : PERMISSION_DENIED;
 			case "android.permission.READ_PHONE_NUMBERS":
-				return ATLLoadedApp.getPrimaryApplication().pkg.requestedPermissions.contains(permName) && hasSystemFeature(FEATURE_TELEPHONY)
+				return requestedPermissions(pkgName).contains(permName) && hasSystemFeature(FEATURE_TELEPHONY)
 				    ? PERMISSION_GRANTED : PERMISSION_DENIED;
 			/* calls go to the desktop's dialer (tel: link), which asks the user itself */
 			case "android.permission.CALL_PHONE":
-				return ATLLoadedApp.getPrimaryApplication().pkg.requestedPermissions.contains(permName) ? PERMISSION_GRANTED : PERMISSION_DENIED;
+				return requestedPermissions(pkgName).contains(permName) ? PERMISSION_GRANTED : PERMISSION_DENIED;
 			// the camera of PipeWire; in a Flatpak the camera portal asks the user
 			case "android.permission.CAMERA":
 				if (android.hardware.camera2.impl.ExternalCameraDevice.available())
@@ -2388,13 +2458,11 @@ public class PackageManager {
 		}
 	}
 
-	/* AOSP checks the permissions of the package asked about (its own uid): a package loaded into this process, such
-	 * as microG's Play Services, has those of its own manifest; any other name (also the framework's) those of the app */
-	private static java.util.List<String> requestedPermissions(String pkgName) {
-		ATLLoadedApp app = pkgName != null ? android.atl.ATLLoadedAppManager.peekAppFromPackageName(pkgName) : null;
-		if (app == null || app == ATLLoadedApp.getSystemApplication())
-			app = ATLLoadedApp.getPrimaryApplication();
-		return app.pkg.requestedPermissions;
+	private List<String> requestedPermissions(String pkgName) {
+		if (pkgName == null || "android".equals(pkgName) || "atl".equals(pkgName))
+			return ATLLoadedApp.getPrimaryApplication().pkg.requestedPermissions;
+		PackageParser.Package pkg = parsedPackage(pkgName);
+		return pkg == null ? Collections.emptyList() : pkg.requestedPermissions;
 	}
 
 	/* AOSP: the system grants a permission of protection level normal at install time to the app that requests it
@@ -2667,7 +2735,7 @@ public class PackageManager {
 	 */
 	public List<ApplicationInfo> getInstalledApplications(int flags) {
 		List<ApplicationInfo> ret = new ArrayList<ApplicationInfo>();
-		for (String packageName : ATLLoadedAppManager.getInstalledPackageNames()) {
+		for (String packageName : visiblePackageNames()) {
 			try {
 				ret.add(getApplicationInfo(packageName, flags));
 			} catch (NameNotFoundException e) {
@@ -2857,34 +2925,13 @@ public class PackageManager {
 	 * @see #GET_RESOLVED_FILTER
 	 */
 	public ResolveInfo resolveActivity(Intent intent, int flags) {
-		ResolveInfo info = null;
-		ActivityInfo activity_info = null;
+		List<ResolveInfo> matches = queryIntentActivities(intent, flags);
+		return matches.isEmpty() ? null : matches.get(0);
+	}
 
-		if (intent.getComponent() != null) {
-			for (PackageParser.Activity activity : ATLLoadedApp.getPrimaryApplication().pkg.activities) {
-				if (Objects.equals(intent.getComponent().getClassName(), activity.className))
-					activity_info = activity.info;
-			}
-		} else {
-			for (PackageParser.Activity activity : ATLLoadedApp.getPrimaryApplication().pkg.activities) {
-				for (PackageParser.IntentInfo intentInfo : activity.intents) {
-					if (intentInfo.matchAction(intent.getAction())) {
-						activity_info = activity.info;
-						break;
-					}
-				}
-			}
-		}
-
-		if (activity_info == null) {
-			return null;
-		}
-
-		info = new ResolveInfo();
-		info.activityInfo.exported = true;
-		info.activityInfo = activity_info;
-
-		return info;
+	private static boolean currentUser(int userId) {
+		return userId == UserHandle.USER_CURRENT || userId == UserHandle.USER_CURRENT_OR_SELF
+		    || userId == UserHandle.myUserId();
 	}
 
 	/**
@@ -2919,7 +2966,7 @@ public class PackageManager {
 	 * @hide
 	 */
 	public ResolveInfo resolveActivityAsUser(Intent intent, int flags, int userId) {
-		return null;
+		return currentUser(userId) ? resolveActivity(intent, flags) : null;
 	}
 
 	/**
@@ -2942,7 +2989,18 @@ public class PackageManager {
 	 */
 	public List<ResolveInfo> queryIntentActivities(Intent intent,
 	                                               int flags) {
-		if ("android.intent.action.VIEW".equals(intent.getAction()) && intent.getData() != null
+		ArrayList<ResolveInfo> matches = new ArrayList<>();
+		if (intent.getComponent() != null) {
+			try {
+				ResolveInfo result = new ResolveInfo();
+				result.activityInfo = getActivityInfo(intent.getComponent(), flags);
+				matches.add(result);
+			} catch (NameNotFoundException ignored) {
+				// Explicit intents must never fall through to the implicit resolver.
+			}
+			return matches;
+		}
+		if (intent.getPackage() == null && Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null
 		    && ("http".equals(intent.getData().getScheme()) || "https".equals(intent.getData().getScheme()))) {
 			ResolveInfo ri = new ResolveInfo();
 			ri.activityInfo.exported = true;
@@ -2957,14 +3015,31 @@ public class PackageManager {
 			ri.filter.addDataScheme("https");
 			return new ArrayList<ResolveInfo>(Arrays.asList(ri));
 		}
-		/* AOSP ApplicationPackageManager.queryIntentActivities() returns ParceledListSlice.getList(), which the app
-		 * process unparcels into a new ArrayList (BaseParceledListSlice); apps cast to ArrayList and modify it */
-		/* FIXME - we may need to return more than one */
-		ResolveInfo info = resolveActivity(intent, flags);
-		List<ResolveInfo> list = new ArrayList<ResolveInfo>(1);
-		if (info != null)
-			list.add(info);
-		return list;
+		PackageParser.Package pkg = intent.getPackage() != null ? parsedPackage(intent.getPackage())
+		    : ATLLoadedApp.getPrimaryApplication().pkg;
+		if (pkg == null) return matches;
+		for (PackageParser.Activity activity : pkg.activities) {
+			if (!atlIsComponentEnabled(activity.info, flags)) continue;
+			ResolveInfo best = null;
+			for (PackageParser.IntentInfo filter : activity.intents) {
+				boolean isDefault = filter.hasCategory(Intent.CATEGORY_DEFAULT);
+				if (!isDefault && (flags & MATCH_DEFAULT_ONLY) != 0) continue;
+				int match = filter.match(intent.getAction(), intent.getType(), intent.getScheme(),
+				    intent.getData(), intent.getCategories(), TAG);
+				if (match < 0 || (best != null && (best.priority > filter.getPriority()
+				    || (best.priority == filter.getPriority() && best.match >= match)))) continue;
+				best = new ResolveInfo();
+				best.activityInfo = componentCopy(new ActivityInfo(activity.info), flags);
+				best.match = match;
+				best.priority = filter.getPriority();
+				best.isDefault = isDefault;
+				best.filter = (flags & GET_RESOLVED_FILTER) != 0 ? new IntentFilter(filter) : null;
+			}
+			if (best != null) matches.add(best);
+		}
+		matches.sort((a, b) -> a.priority != b.priority ? Integer.compare(b.priority, a.priority)
+		    : Integer.compare(b.match, a.match));
+		return matches;
 	}
 
 	/**
@@ -2988,7 +3063,7 @@ public class PackageManager {
 	 */
 	public List<ResolveInfo> queryIntentActivitiesAsUser(Intent intent,
 	                                                     int flags, int userId) {
-		return new ArrayList<ResolveInfo>();
+		return currentUser(userId) ? queryIntentActivities(intent, flags) : new ArrayList<>();
 	}
 
 	/**
@@ -3321,7 +3396,8 @@ public class PackageManager {
 	 */
 	public InstrumentationInfo getInstrumentationInfo(
 	    ComponentName className, int flags) throws NameNotFoundException {
-		return null;
+		InstrumentationInfo[] items = getPackageInfo(className.getPackageName(), flags | GET_INSTRUMENTATION).instrumentation;
+		return snapshot(new InstrumentationInfo(findItem(items, className, flags)), flags);
 	}
 
 	/**
@@ -3340,9 +3416,15 @@ public class PackageManager {
 	 */
 	public List<InstrumentationInfo> queryInstrumentation(
 	    String targetPackage, int flags) {
-		/* AOSP ApplicationPackageManager.queryInstrumentation(): ParceledListSlice.getList(), an empty ArrayList when
-		 * no package declares an instrumentation (ATL installs none) */
-		return new ArrayList<InstrumentationInfo>();
+		List<InstrumentationInfo> result = new ArrayList<>();
+		for (PackageInfo pkg : getInstalledPackages(flags | GET_INSTRUMENTATION)) {
+			if (pkg.instrumentation == null) continue;
+			for (InstrumentationInfo info : pkg.instrumentation) {
+				if (targetPackage == null || targetPackage.equals(info.targetPackage))
+					result.add(snapshot(new InstrumentationInfo(info), flags));
+			}
+		}
+		return result;
 	}
 
 	/**
@@ -3440,10 +3522,7 @@ public class PackageManager {
 	 * @see #getApplicationIcon(String)
 	 */
 	public Drawable getApplicationIcon(ApplicationInfo info) {
-		ATLLoadedApp app = ATLLoadedAppManager.getAppFromPackageName(info.packageName);
-		if (app == null)
-			return null;
-		return app.default_resources.getDrawable(info.icon, app.getDefaultTheme());
+		return info.loadIcon(this);
 	}
 
 	/**
@@ -3463,10 +3542,7 @@ public class PackageManager {
 	 * @see #getApplicationIcon(ApplicationInfo)
 	 */
 	public Drawable getApplicationIcon(String packageName) throws NameNotFoundException {
-		ATLLoadedApp app = ATLLoadedAppManager.getAppFromPackageName(packageName);
-		if (app == null)
-			return null;
-		return app.default_resources.getDrawable(app.pkg.applicationInfo.icon, app.getDefaultTheme());
+		return getApplicationIcon(getApplicationInfo(packageName, 0));
 	}
 
 	/**
@@ -3486,7 +3562,7 @@ public class PackageManager {
 	 * @see #getActivityLogo(Intent)
 	 */
 	public Drawable getActivityLogo(ComponentName activityName) throws NameNotFoundException {
-		return null;
+		return getActivityInfo(activityName, 0).loadLogo(this);
 	}
 
 	/**
@@ -3508,7 +3584,10 @@ public class PackageManager {
 	 * @see #getActivityLogo(ComponentName)
 	 */
 	public Drawable getActivityLogo(Intent intent) throws NameNotFoundException {
-		return null;
+		if (intent.getComponent() != null) return getActivityLogo(intent.getComponent());
+		ResolveInfo info = resolveActivity(intent, MATCH_DEFAULT_ONLY);
+		if (info != null && info.activityInfo != null) return info.activityInfo.loadLogo(this);
+		throw new NameNotFoundException(intent.toUri(0));
 	}
 
 	/**
@@ -3523,7 +3602,7 @@ public class PackageManager {
 	 * @see #getApplicationLogo(String)
 	 */
 	public Drawable getApplicationLogo(ApplicationInfo info) {
-		return null;
+		return info.loadLogo(this);
 	}
 
 	/**
@@ -3544,7 +3623,7 @@ public class PackageManager {
 	 * @see #getApplicationLogo(ApplicationInfo)
 	 */
 	public Drawable getApplicationLogo(String packageName) throws NameNotFoundException {
-		return null;
+		return getApplicationLogo(getApplicationInfo(packageName, 0));
 	}
 
 	/**
@@ -3621,7 +3700,7 @@ public class PackageManager {
 	 * @see #getResourcesForApplication(ApplicationInfo)
 	 */
 	public Resources getResourcesForActivity(ComponentName activityName) throws NameNotFoundException {
-		return null;
+		return getResourcesForApplication(getActivityInfo(activityName, 0).applicationInfo);
 	}
 
 	/**
@@ -3664,7 +3743,8 @@ public class PackageManager {
 
 	/* AOSP getPackageGids(String, int) -> getPackageGids(String, PackageInfoFlags.of(flags)) */
 	public int[] getPackageGids(String packageName, int flags) throws NameNotFoundException {
-		return getPackageGids(packageName, PackageInfoFlags.of(flags));
+		int[] gids = getPackageInfo(packageName, flags | GET_GIDS).gids;
+		return gids == null ? new int[0] : gids.clone();
 	}
 
 	public Resources getResourcesForApplication(String appPackageName) throws NameNotFoundException {
@@ -4541,13 +4621,12 @@ public class PackageManager {
 	/* AOSP ApplicationPackageManager.isPackageSuspended(String): PackageManagerService answers false for an installed
 	 * package nobody suspended (ATL has no suspend API); an unknown package is a NameNotFoundException */
 	public boolean isPackageSuspended(String packageName) throws NameNotFoundException {
-		getPackageInfo(packageName, 0);
-		return false;
+		return (getApplicationInfo(packageName, 0).flags & ApplicationInfo.FLAG_SUSPENDED) != 0;
 	}
 
 	/* AOSP ApplicationPackageManager.isPackageSuspended(): the calling package, never suspended here */
 	public boolean isPackageSuspended() {
-		return false;
+		return (ATLLoadedApp.getPrimaryApplication().pkg.applicationInfo.flags & ApplicationInfo.FLAG_SUSPENDED) != 0;
 	}
 
 	/* AOSP ApplicationPackageManager.getUserBadgedIcon(): hasUserBadge() is false for the only (owner) user, so the
@@ -4726,13 +4805,7 @@ public class PackageManager {
 	}
 
 	public ProviderInfo getProviderInfo(ComponentName component, ComponentInfoFlags flags) throws NameNotFoundException {
-		try {
-			return getProviderInfo(component, (int)flags.getValue());
-		} catch (NameNotFoundException e) {
-			throw e;
-		} catch (Exception e) {
-			throw new NameNotFoundException(component.toString());
-		}
+		return getProviderInfo(component, (int)flags.getValue());
 	}
 
 	public ProviderInfo resolveContentProvider(String authority, ComponentInfoFlags flags) {
@@ -4752,7 +4825,7 @@ public class PackageManager {
 	}
 
 	public int[] getPackageGids(String packageName, PackageInfoFlags flags) throws NameNotFoundException {
-		return getPackageGids(packageName);
+		return getPackageGids(packageName, (int)flags.getValue());
 	}
 
 	public int getPackageUid(String packageName, PackageInfoFlags flags) throws NameNotFoundException {

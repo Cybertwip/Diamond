@@ -6,25 +6,26 @@ its class, name and JVM descriptor. IDs describe one build only.
 
 ## Coverage checkpoint
 
-The Java and DEX rebuild lists 5,313 candidates, down 140 from the original.
-143 signatures left the inventory and three entered it, including compiler
+The Java and DEX rebuild lists 5,294 candidates, down 159 from the original.
+162 signatures left the inventory and three entered it, including compiler
 renumbering of anonymous classes. Intermediate builds listed 5,393, 5,381,
-5,376, 5,350, 5,347, 5,346, 5,339, 5,333, 5,330, 5,329 and 5,326 candidates. The detector flags
+5,376, 5,350, 5,347, 5,346, 5,339, 5,333, 5,330, 5,329, 5,326 and 5,313 candidates. The detector flags
 correct framework defaults and misses some partial implementations. The
 exact number of missing behaviors is unknown.
 
 | Detector label | Methods |
 | --- | ---: |
-| `empty` | 2,203 |
-| `empty0` | 2,163 |
-| `const` | 590 |
+| `empty` | 2,201 |
+| `empty0` | 2,147 |
+| `const` | 589 |
 | `throws` | 192 |
 | `emptythis` | 111 |
 | `returnsarg` | 53 |
 | `logs` | 1 |
 
-All 145 behavior tests passed with the rebuilt DEX on the emulated ARM
-runtime. The suite includes 10 connectivity tests, 19 account tests, 13 sync tests, 20 AudioTrack tests, six
+All 152 behavior tests passed with the rebuilt DEX on the emulated ARM
+runtime. Seven new tests exercise package queries and thread priority.
+The suite includes 10 connectivity tests, 19 account tests, 13 sync tests, 20 AudioTrack tests, six
 WebView tests, 16 activity result and installer tests and 14 notification
 and photo picker tests. The original 47 cover display timing, mode snapshots,
 filtered listener events, process and memory reporting, ART debugging, system properties,
@@ -215,6 +216,28 @@ subscription and enterprise IDs, but the host does not provide cellular
 service. Live F-Droid sync and Aurora session creation still need a J36
 with working Internet access.
 
+## Package queries and worker priority
+
+This checkpoint removed 19 signatures from the detector inventory.
+Seventeen cover [PackageManager](https://developer.android.com/reference/android/content/pm/PackageManager)
+queries for package names, identity, declared permission groups, grants,
+component resources, instrumentation, suspension and activity resolution.
+ATL uses the package manifest name and host UID. It assigns no additional
+Android package groups. Queries for other Android user profiles return no
+activities. Explicit intents resolve the named component. Unscoped activity
+discovery remains limited to the active package and the existing web handler.
+
+Both [setThreadPriority](https://developer.android.com/reference/android/os/Process)
+overloads now use [Linux task priorities](https://man7.org/linux/man-pages/man2/setpriority.2.html).
+The ARM test lowered a worker's priority and verified that the calling thread
+kept its own priority. Host permissions still limit priority increases.
+
+Diamond stores the Android cache and package installer sessions under the
+app's SD data directory. The launcher supplies a private Java temporary
+directory per package. Concurrent garbage collection uses at most two
+helper threads. Measure input latency and frame timing on the J36 before
+making any performance claim.
+
 ## App replays
 
 Offline ARM replays on a virtual display used the 5,350-candidate runtime.
@@ -234,9 +257,9 @@ separate Android UID. Full platform compatibility remains unverified.
 
 ## Implementation order
 
-1. Replay Aurora Store session creation and F-Droid repository updates with the
-   rebuilt apps image. Check account and network errors, retries and Back
-   handling during a request. Record whether a session or update completes.
+1. Replay Aurora Store session creation and installation on the rebuilt apps
+   image. Check account and network errors, free space on the card, retries
+   and Back handling. Record whether the install completes.
 2. Exercise the target APKs on Android and ATL with the same inputs. Record
    `ATL_STUB_HITS` to a new file per run and use atl-doctor to compare the
    flows. Prioritize reproducible launch, navigation, rendering, storage and

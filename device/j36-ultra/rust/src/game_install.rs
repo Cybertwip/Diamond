@@ -101,8 +101,21 @@ fn mirror_launch_id<'a>(path: &'a Path, games: &Path, apps: &Path) -> io::Result
     Ok(Some(id))
 }
 
-// Match debug-app.h for both the tile and the launch request. The runner
-// still pins the selected files and validates them inside the sandbox.
+// The Windows deployment contains the original USB entry (often a setup
+// program). Its writable output lives in the separate Wine view. Virtua
+// indexes both there. Never publish the original again as a native game.
+fn check_game_kind(package: &Path) -> io::Result<()> {
+    let mut kind = [0; 16];
+    match read_record(&package.join(".mixdbg-kind"), &mut kind) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(n) if &kind[..n] == b"apk\n" => Ok(()),
+        Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+// Validate both the tile and cached library launch requests. Direct debug
+// launches still use the supervisor's own typed package validation.
 pub fn installed_entry(package: &Path, id: &str) -> io::Result<String> {
     if !valid_app_id(id) || package.file_name().and_then(|n|n.to_str()) != Some(id) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -114,13 +127,7 @@ pub fn installed_entry(package: &Path, id: &str) -> io::Result<String> {
     if !meta.is_dir() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut kind = [0; 16];
-    match read_record(&package.join(".mixdbg-kind"), &mut kind) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-        Err(e) => return Err(e),
-        Ok(n) if matches!(&kind[..n], b"apk\n" | b"windows\n") => (),
-        Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
-    }
+    check_game_kind(package)?;
     let mut bytes = [0; 1024];
     let n = read_record(&package.join(".mixdbg-entry"), &mut bytes)?;
     let entry = std::str::from_utf8(&bytes[..n]).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -181,6 +188,9 @@ pub fn installed_title(package: &Path) -> Option<String> {
 
 fn generation(path: &Path) -> io::Result<String> {
     let m = fs::symlink_metadata(path)?;
+    if m.is_dir() {
+        check_game_kind(path)?;
+    }
     if !(m.is_file() || m.is_dir() && path.join(".mixdbg-entry").is_file()) {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -524,10 +534,23 @@ mod tests {
             merge_packages(&mut entries, &tmp.join("apps"), &tmp, None);
             entries
         };
-        for value in ["apk\n", "windows\n"] {
-            fs::write(&kind, value).unwrap();
-            assert_eq!(menu(), [(src.clone(), false)]);
-        }
+        fs::write(&kind, "apk\n").unwrap();
+        assert_eq!(menu(), [(src.clone(), false)]);
+        fs::write(&kind, "windows\n").unwrap();
+        assert!(menu().is_empty());
+        assert!(generation(&src).is_err());
+        let mirror = tmp.join("games/game");
+        fs::create_dir_all(&mirror).unwrap();
+        fs::write(mirror.join(OWNER), "game").unwrap();
+        let mut entries = vec![(mirror.clone(), true)];
+        merge_packages(&mut entries, &tmp.join("apps"), &tmp, None);
+        assert!(entries.is_empty());
+        assert!(mirror_launch_id(&mirror.join("bin/run"), &tmp.join("games"), &tmp.join("apps")).is_err());
+        assert!(mirror.join(OWNER).exists());
+        fs::remove_file(mirror.join(OWNER)).unwrap();
+        let mut entries = vec![(mirror.clone(), true)];
+        merge_packages(&mut entries, &tmp.join("apps"), &tmp, None);
+        assert_eq!(entries, [(mirror, true)]);
         fs::write(&kind, "apk").unwrap();
         assert!(menu().is_empty());
         fs::remove_file(&kind).unwrap();

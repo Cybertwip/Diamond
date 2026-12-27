@@ -98,7 +98,7 @@ def checked_packages(directory, candidates):
             yield from (path for path, valid in zip(batch, result.stdout) if valid == ord("1"))
 
 
-def catalog(root, installed=False, watch=lambda p: None):
+def catalog(root, installed=False, watch=lambda p: None, *, deployment=None, shortcuts=None):
     result = []
     if root.is_symlink():
         return result
@@ -106,27 +106,36 @@ def catalog(root, installed=False, watch=lambda p: None):
     for directory, dirs, files in os.walk(root, followlinks=False):
         base = Path(directory)
         watch(base)
+        if shortcuts is not None:
+            for name in sorted(n for n in files if n.lower().endswith(".lnk")):
+                from apk_starter.diamond_shortcuts import remember
+                remember(shortcuts, base / name, None, watch)
         dirs[:] = sorted(d for d in dirs if visible(d) and not (base / d).is_symlink())
         if installed and base == root:
             # Wine creates these directories before the installer has even run.
             dirs[:] = [d for d in dirs if d.casefold() not in
                        {"common files", "internet explorer", "windows media player", "windows nt"}]
-        if len(base.relative_to(root).parts) >= 8:
+        if len(base.relative_to(root).parts) >= (31 if deployment else 8):
             dirs[:] = []
         candidates = []
-        for name in sorted(files)[:10000 - scanned]:
+        # Game archives can contain thousands of textures before the first
+        # program. Only candidate filenames should count against the scan limit.
+        names = sorted(n for n in files if n.lower().endswith((".exe", ".msi")))
+        for name in names[:10000 - scanned]:
             path = base / name
             if installed and (path.suffix.lower() != ".exe" or name.lower().startswith("unins")):
                 continue
             if (visible(name) and path.suffix.lower() in (".exe", ".msi")
                     and not any(c in name for c in ":\\") and not path.is_symlink()):
                 watch(path)
+                if deployment and (path == deployment or not extracted_program(root, path)):
+                    continue
                 candidates.append(path)
         for path in checked_packages(base, candidates):
             result.append(path)
             if len(result) == 512:
                 return result
-        scanned += len(files)
+        scanned += len(names)
         if scanned >= 10000:
             return result
     return result
@@ -307,7 +316,7 @@ def prepare_prefix(card, guest, installed, progress, *, before_setup=None):
 
 
 def deployed_entry(folder):
-    """Only the published entry point, never helpers or a partial upload."""
+    """The USB entry identifies a complete Windows deployment."""
     try:
         if (folder.parent != DEPLOYMENTS or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}", folder.name)
                 or not real_directory(folder)):
@@ -329,7 +338,29 @@ def deployed_entry(folder):
     return None
 
 
-def windows_sources(watch=lambda p: None):
+def extracted_program(folder, program):
+    """Wine owns newly created files. The USB originals are protected hard links."""
+    try:
+        parts = program.relative_to(folder).parts
+        if (not 1 <= len(parts) <= 32 or not all(visible(part) for part in parts)
+                or program.suffix.lower() not in (".exe", ".msi")):
+            return False
+        info = program.lstat()
+        return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and info.st_nlink == 1 and info.st_dev == folder.stat().st_dev
+                and program.resolve(strict=True) == program)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def deployment_selection(folder, program):
+    entry = deployed_entry(folder)
+    if not entry or (program != entry and not extracted_program(folder, program)):
+        raise RuntimeError("The installed program has changed.")
+    return entry
+
+
+def windows_sources(watch=lambda p: None, *, drives=None):
     """An installer and its installed programs must use the same Wine prefix."""
     watch(WINDOWS_CARD)
     for profile in sorted(WINDOWS_CARD.iterdir()):
@@ -351,6 +382,8 @@ def windows_sources(watch=lambda p: None):
         watch(drive)
         if not real_directory(drive):
             continue
+        if drives is not None:
+            drives.append(drive)
         # Some installers default to C:\Games or a product directory at C:\.
         # Keep Wine's system executables and user documents out of the list.
         roots = [item for item in sorted(drive.iterdir()) if visible(item.name)
@@ -369,6 +402,7 @@ def windows_sources(watch=lambda p: None):
             if real_directory(folder):
                 watch(folder)
                 watch(folder / ".mixdbg-entry")
+                watch(folder / ".mixdbg-kind")
             if deployed_entry(folder):
                 yield folder, None
     for root in WINDOWS_FOLDERS:
@@ -394,27 +428,40 @@ def display_title(path, fallback):
 
 
 def windows_catalog(watch=lambda p: None):
-    for root, installed_id in windows_sources(watch):
+    from apk_starter.diamond_shortcuts import from_profiles
+    drives = []
+    roots = list(windows_sources(watch, drives=drives))
+    shortcuts = from_profiles(drives, watch)
+    for root, installed_id in roots:
         deployed = root.parent == DEPLOYMENTS
         if deployed:
             entry = deployed_entry(root)
-            if not entry or not is_windows_package(entry):
+            if not entry:
                 continue
             watch(entry)
-            programs = [entry]
+            programs = catalog(root, watch=watch, deployment=entry, shortcuts=shortcuts)
+            if is_windows_package(entry):
+                programs.insert(0, entry)
         else:
-            programs = catalog(root, installed=bool(installed_id), watch=watch)
+            programs = catalog(root, installed=bool(installed_id), watch=watch, shortcuts=shortcuts)
         for path in programs:
             title = path.stem.replace("_", " ")
             if title.casefold() in ("start", "launcher", "game", "setup") and path.parent != root:
                 title = path.parent.name
             # A loose installer is a separate file even when a program in
             # the Wine prefix has the same display name.
-            title = display_title(path, title)
-            if installed_id or deployed:
-                title += "   ·   Installed"
-            elif path.suffix.lower() == ".msi":
+            shortcut = shortcuts.get(str(path).casefold())
+            title = shortcut or display_title(path, title)
+            if path.suffix.lower() == ".msi":
                 title += "   ·   Installer"
+            elif shortcut:
+                title += "   ·   Shortcut"
+            elif deployed and path != entry:
+                title += "   ·   Extracted"
+            elif deployed and len(programs) > 1:
+                title += "   ·   USB package"
+            elif installed_id or deployed:
+                title += "   ·   Installed"
             yield path, title
 
 
@@ -426,8 +473,8 @@ def removal_target(program):
     else:
         raise RuntimeError("This program is outside the Windows collection.")
     item = ProgramFile(root, program)
-    if root.parent == DEPLOYMENTS and deployed_entry(root) != program:
-        raise RuntimeError("The installed program has changed.")
+    if root.parent == DEPLOYMENTS:
+        deployment_selection(root, program)
     if not is_windows_package(program) or (profile and program.suffix.lower() != ".exe"):
         raise RuntimeError("This program is no longer available.")
     # Never infer an uninstaller from another directory, a command string,
@@ -474,8 +521,9 @@ def start_program(program, env, progress=lambda _: None, *, supervised=False, gr
     fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        if not os.path.samestat(os.fstat(fd), folder.lstat()) or deployed_entry(folder) != program:
+        if not os.path.samestat(os.fstat(fd), folder.lstat()):
             raise RuntimeError("The installed program has changed.")
+        deployment_selection(folder, program)
         process = _start_program(program, env, progress, supervised, graphics)
         process.diamond_package_fd = fd
         return process
@@ -491,7 +539,7 @@ def _start_program(program, env, progress, supervised, graphics):
     if not supervised:
         check_mount(card, Path("/proc/self/mountinfo").read_text())
     guest = dict(env)
-    # deployed_entry already resolved the exact file under its live lease.
+    # deployment_selection resolved the exact file under its live lease.
     deployed = program.is_relative_to(DEPLOYMENTS)
     if not deployed and (".." in program.parts or program.resolve(strict=True) != program):
         raise RuntimeError("The selected executable is no longer available.")
@@ -767,7 +815,10 @@ def uninstall(program, collection, removed, start):
     item, profile, helper = removal_target(program)
     relative = program.relative_to(item.root)
     generation = None
-    if (item.root.parent == DEPLOYMENTS and collection.button_watch is not None
+    extracted = item.root.parent == DEPLOYMENTS and deployment_selection(item.root, program) != program
+    if extracted:
+        detail = "Remove only this file. Keep the USB package, other programs and saves."
+    elif (item.root.parent == DEPLOYMENTS and collection.button_watch is not None
             and os.environ.get("DIAMOND_WINDOWS_MANAGEMENT") == "1"):
         generation = (item.root / ".mixdbg-entry").lstat().st_ino
         detail = "Remove this package and all files created beside it. Keep the shared Windows C: drive."
@@ -782,7 +833,7 @@ def uninstall(program, collection, removed, start):
 
     def remove():
         check_mount(WINDOWS_CARD, Path("/proc/self/mountinfo").read_text())
-        if profile:
+        if profile or extracted:
             item.unlink()
         else:
             removed.remove(item)
@@ -799,7 +850,7 @@ def uninstall(program, collection, removed, start):
             collection.remove_program(remove)
 
     collection.confirm_removal(str(program), f"{item.root.name}/{relative}\n{detail}",
-                               accept, installed=bool(profile) or generation is not None)
+                               accept, installed=bool(profile) or extracted or generation is not None)
 
 def main():
     if not os.access(WINDOWS_LAUNCHER, os.X_OK):

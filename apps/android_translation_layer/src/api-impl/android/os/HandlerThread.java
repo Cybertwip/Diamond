@@ -56,7 +56,12 @@ public class HandlerThread extends Thread {
 			mLooper = Looper.myLooper();
 			notifyAll();
 		}
-		Process.setThreadPriority(mPriority);
+		try {
+			Process.setThreadPriority(mPriority);
+		} catch (SecurityException denied) {
+			// An unprivileged worker may inherit a lower host priority.
+			// Keep its already-published Looper alive at that priority.
+		}
 		onLooperPrepared();
 		Looper.loop();
 		mTid = -1;

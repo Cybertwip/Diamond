@@ -466,6 +466,7 @@ fn release_mount(target: &std::ffi::CStr, removed: bool) -> io::Result<()> {
 }
 
 fn release(removed: bool, keep_reader: Option<bool>) -> io::Result<()> {
+    let _ = fs::remove_file(layout::SD_READY);
     if keep_reader.is_some_and(|keep| !keep || !empty_pc_reader()) { stop_gadget()?; }
     release_mount(c"/opt/diamond/volumes/downloads", removed)?;
     release_mount(c"/share", removed)?;
@@ -554,8 +555,9 @@ pub fn serve(session: Option<StorageSession>) {
                 } else {
                     card.local()?;
                 }
+                fs::write("/storage-done", "1")?;
+                fs::write(layout::SD_READY, "1")?;
                 active = true;
-                let _ = fs::write("/storage-done", "1");
             } else if pc && gadget_lun().and_then(fs::read_to_string)?.trim().is_empty() {
                 let _ = fs::remove_file("/storage-exported");
                 let _ = fs::write("/storage-ejected", "1");

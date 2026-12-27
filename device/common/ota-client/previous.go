@@ -408,6 +408,29 @@ func (p *previous) archive(root *os.File, dest string) (string, error) {
 	return backup, nil
 }
 
+// Only a previous boot's fully installed, receipt-owned transfer qualifies.
+// A partial install or a deferred restart still needs the original directory.
+func (c *client) cleanupInstalled(ctx context.Context, root *os.File, local installed) error {
+	if err := syscall.Flock(int(root.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(root.Fd()), syscall.LOCK_UN)
+	dest := filepath.Join(anchor(root), "update")
+	old, err := c.inspectPrevious(ctx, dest, local, true, 0)
+	if err != nil || old == nil {
+		return err
+	}
+	defer old.dir.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	backup, err := old.archive(root, dest)
+	if err != nil {
+		return err
+	}
+	return retireVerified(root, backup, old)
+}
+
 // A paired operator can move a consumed download aside without installing
 // anything. Never take a path from the host or touch pending downloads.
 func (c *client) checkMedia(ctx context.Context, root *os.File, local installed, incoming uint64, recover bool, authorized func() bool) (string, error) {
@@ -464,6 +487,10 @@ func publish(root *os.File, temp, dest string, old *previous) error {
 	if err := syscall.Rename(temp, dest); err != nil {
 		return errors.Join(err, syscall.Rename(backup, dest))
 	}
+	return retireVerified(root, backup, old)
+}
+
+func retireVerified(root *os.File, backup string, old *previous) error {
 	if err := root.Sync(); err != nil {
 		return err
 	}
@@ -475,7 +502,10 @@ func publish(root *os.File, temp, dest string, old *previous) error {
 	if !old.matchesDir(retired) {
 		return errKeep
 	}
-	return old.files.retire(retired, "")
+	if err := old.files.retire(retired, ""); err != nil {
+		return err
+	}
+	return root.Sync()
 }
 
 // Remove only checked names via the open directory. Never follow a

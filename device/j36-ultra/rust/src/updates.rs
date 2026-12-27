@@ -49,6 +49,8 @@ pub struct Updates {
     arch: &'static str,
     receiver: Option<Child>,
     receiver_check: Instant,
+    cleanup: Option<thread::JoinHandle<()>>,
+    cleanup_check: Instant,
 }
 
 fn offer_text(data: &str) -> Option<String> {
@@ -125,7 +127,7 @@ fn component_name(slug: &str) -> String {
 
 // Restrict candidates to mounted physical SD and USB volumes. The client
 // checks the mount identity again before creating any staging files.
-fn destination(mounts: &str) -> Option<String> {
+fn destinations(mounts: &str) -> impl Iterator<Item = (u8, &str)> {
     mounts
         .lines()
         .filter_map(|line| {
@@ -149,8 +151,27 @@ fn destination(mounts: &str) -> Option<String> {
             };
             Some((rank, path))
         })
-        .min()
+}
+
+fn destination(mounts: &str) -> Option<String> {
+    destinations(mounts).min()
         .map(|(_, path)| path.replace("\\040", " "))
+}
+
+// The boot installer scans read-only. Once the installed versions are
+// available, let the updater verify its own receipt on each writable drive.
+// No network, pairing, or new update check is required.
+fn cleanup_installed(arch: &str) {
+    if !Path::new("/run/diamond-apps-version").is_file() || !Path::new(CLIENT).is_file() {
+        return;
+    }
+    let Ok(mounts) = fs::read_to_string("/proc/mounts") else { return };
+    for (_, path) in destinations(&mounts) {
+        let path = path.replace("\\040", " ");
+        if !Path::new(&path).join("update/.diamond-ota").is_file() { continue; }
+        let _ = Command::new(CLIENT).args(["cleanup", BOARD, arch, &path])
+            .stdin(Stdio::null()).stdout(Stdio::null()).status();
+    }
 }
 
 impl Drop for Updates {
@@ -183,6 +204,8 @@ impl Updates {
             arch,
             receiver: None,
             receiver_check: Instant::now(),
+            cleanup: None,
+            cleanup_check: Instant::now(),
         }
     }
     pub fn visible(&self) -> bool {
@@ -242,6 +265,13 @@ impl Updates {
 
     pub fn poll(&mut self, connected: bool, now: Instant) -> bool {
         let mut changed = false;
+        if !BOARD.is_empty() && now >= self.cleanup_check && self.worker.is_none() && self.state != State::Ready {
+            self.cleanup_check = now + Duration::from_secs(30);
+            if self.cleanup.as_ref().is_none_or(|task| task.is_finished()) {
+                let arch = self.arch;
+                self.cleanup = Some(thread::spawn(move || cleanup_installed(arch)));
+            }
+        }
         // Keep local discovery independent of the Internet feed and its
         // backoff. Never poll the child or the filesystem on every frame.
         if !BOARD.is_empty() && now >= self.receiver_check {

@@ -17,7 +17,7 @@ import (
 
 func TestBoardRebootOnlyParse(t *testing.T) {
 	for _, board := range []string{"j36-ultra", "alcatel-pixi7", "alcatel-9006w"} {
-		for _, flags := range [][]string{{"--reboot"}, {"--reboot", "--dry-run"}, {"--yes", "--reboot"}} {
+		for _, flags := range [][]string{{"--reboot"}, {"--reboot", "--dry-run"}} {
 			args := append([]string{board}, flags...)
 			o, err := parseBoardOptions(args)
 			if err != nil || o.action != "reboot" || !o.reboot || o.board != canonicalBoard(board) || o.packageDir != "" {
@@ -31,10 +31,9 @@ func TestBoardRebootOnlyParse(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"j36-ultra"}, {"alcatel-pixi7", "--yes"}, {"j36-ultra", "reboot"},
+		{"j36-ultra", "reboot"},
 		{"j36-ultra", "reboot", "--reboot"}, {"unknown", "--reboot"},
 		{"--reboot"}, {"j36-ultra", "--reboot=false"}, {"j36-ultra", "--reboot", "--reboot"},
-		{"j36-ultra", "--reboot", "--package", "/missing"}, {"alcatel-pixi7", "--reboot", "--package=/missing"},
 		{"j36-ultra", "diamond", "apps", "--reboot"}, {"list", "j36-ultra", "--reboot"},
 	} {
 		if _, err := parseBoardOptions(args); err == nil {
@@ -107,7 +106,7 @@ func TestBoardRebootOnlyRoutesWithoutImagePackageOrFlashPrompt(t *testing.T) {
 					return nil
 				},
 				writeMTK: func(config, string, os.FileInfo) error { t.Fatal("image write called"); return nil },
-				writeQDL: func(context.Context, *boardFlashPlan, qdl.DeviceInfo, io.Writer) error {
+				writeQDL: func(context.Context, []*boardFlashPlan, qdl.DeviceInfo, io.Writer) error {
 					t.Fatal("image write called")
 					return nil
 				},

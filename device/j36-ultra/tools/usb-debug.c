@@ -172,6 +172,22 @@ static int snapshot(const char *command, int app_storage)
         field(out, "Settings volume", "/run/diamond-preferences-volume");
         field(out, "Settings storage error", "/run/diamond-preferences-error");
         field(out, "First dashboard frame (s)", "/first-dashboard-frame");
+        field(out, "Dashboard renderer", "/run/diamond-dashboard-renderer");
+        field(out, "Backlight brightness", "/sys/class/backlight/j36-backlight/brightness");
+        field(out, "Backlight maximum", "/sys/class/backlight/j36-backlight/max_brightness");
+        field(out, "CPU frequency (kHz)", "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");
+        field(out, "Memory pressure", "/proc/pressure/memory");
+        field(out, "I/O pressure", "/proc/pressure/io");
+        FILE *mem = fopen("/proc/meminfo", "r");
+        if (mem) {
+            char line[128];
+            while (fgets(line, sizeof line, mem)) {
+                if (!strncmp(line,"MemAvailable:",13) || !strncmp(line,"SwapFree:",9)
+                        || !strncmp(line,"Dirty:",6) || !strncmp(line,"Writeback:",10))
+                    fputs(line,out);
+            }
+            fclose(mem);
+        }
 #endif
         struct statvfs space;
         if (app_storage && !statvfs(DEBUG_APPS,&space))

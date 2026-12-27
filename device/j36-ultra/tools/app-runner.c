@@ -1654,6 +1654,13 @@ int main(int argc,char **argv) {
     unified=virtua && !guest && !access(ROOT DIAMOND_COLLECTION_MODULE,R_OK);
     bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
     bool library_game = argc==4 && !strcmp(argv[1],"library-game");
+    if ((compat || camera || neogeo || debug_app || library_game) &&
+        !access("/usb/diamond-apps.marker", F_OK) &&
+        (access("/run/diamond-sd-ready", F_OK) || !access("/storage-cancel", F_OK) ||
+         !access("/run/diamond-sd-initialize", F_OK) || !access("/run/diamond-sd-erase-percent", F_OK))) {
+        fprintf(stderr, "SD card not ready\n");
+        return 1;
+    }
     int library_fd = -1;
     if (library_game) {
         char *end;

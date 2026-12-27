@@ -15,6 +15,9 @@ pub const DEVICE_CARD: &str = "/storage/Device";
 pub const VOLUME_LABELS: &str = "/run/diamond-volume-labels";
 pub const SD_OFFER: &str = "/run/diamond-sd-offer";
 pub const SD_INITIALIZE: &str = "/run/diamond-sd-initialize";
+// Unlike /storage-done, this specifically means the physical SD profile
+// and the deployment store are ready, including in USB export mode.
+pub const SD_READY: &str = "/run/diamond-sd-ready";
 pub const SD_ERASE_PERCENT: &str = "/run/diamond-sd-erase-percent";
 pub const PUBLIC_SD: &str = "/run/diamond-public-sd";
 pub const SD_ROOT: &str = "/run/diamond-library-card";

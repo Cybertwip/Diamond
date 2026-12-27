@@ -200,6 +200,8 @@ public final class ATLLoadedAppManager {
 
 	private static void setInstalledPaths(PackageParser.Package pkg) {
 		File apk = new File(ATLPaths.installed_apks_dir, pkg.packageName + ".apk");
+		// Parsed-only packages use the same host identity as ATLLoadedApp.
+		pkg.applicationInfo.uid = android.os.Process.myUid();
 		pkg.applicationInfo.sourceDir = apk.getPath();
 		pkg.applicationInfo.publicSourceDir = apk.getPath();
 		pkg.applicationInfo.dataDir = getDataDir(pkg.packageName).getPath();

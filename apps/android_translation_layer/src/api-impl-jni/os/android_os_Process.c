@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <grp.h>
 #include <pwd.h>
 #include <stdlib.h>
@@ -18,7 +19,22 @@ JNIEXPORT jboolean JNICALL Java_android_os_Process_is64Bit(JNIEnv *env, jclass t
 
 JNIEXPORT jint JNICALL Java_android_os_Process_getThreadPriority(JNIEnv *env, jclass this, jint tid)
 {
-	return getpriority(PRIO_PROCESS, tid);
+	errno = 0;
+	int value = getpriority(PRIO_PROCESS, tid);
+	if (value == -1 && errno != 0)
+		(*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalArgumentException"), "Unknown thread");
+	return value;
+}
+
+JNIEXPORT void JNICALL Java_android_os_Process_nativeSetThreadPriority(JNIEnv *env, jclass this, jint tid, jint priority)
+{
+	// Linux applies PRIO_PROCESS to the individual task. Zero selects the caller.
+	if (setpriority(PRIO_PROCESS, tid, priority) != 0) {
+		int error = errno;
+		const char *type = error == EACCES || error == EPERM
+			? "java/lang/SecurityException" : "java/lang/IllegalArgumentException";
+		(*env)->ThrowNew(env, (*env)->FindClass(env, type), strerror(error));
+	}
 }
 
 JNIEXPORT jlong JNICALL Java_android_os_Process_getElapsedCpuTime(JNIEnv *env, jclass this)

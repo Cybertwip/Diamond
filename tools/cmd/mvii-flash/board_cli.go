@@ -144,7 +144,7 @@ type boardServices struct {
 	writeMTK   func(config, string, os.FileInfo) error
 	connectMTK func(context.Context, config, mtkFeedPayloadImage, boardMTKDevice) (*mtkSerialClient, mtkFeedHello, func(), error)
 	listQDL    func(context.Context) ([]qdl.DeviceInfo, error)
-	writeQDL   func(context.Context, *boardFlashPlan, qdl.DeviceInfo, io.Writer) error
+	writeQDL   func(context.Context, []*boardFlashPlan, qdl.DeviceInfo, io.Writer) error
 	rebootMTK  func(context.Context, boardMTKDevice, io.Writer) error
 	rebootQDL  func(context.Context, string, qdl.DeviceInfo, io.Writer) error
 }
@@ -162,12 +162,14 @@ Usage:
   flash j36-ultra|alcatel-pixi7|joinet-j13|vizio-m260va-mx gui
   flash j36-ultra|alcatel-pixi7|joinet-j13 --ota [APP ...] [--list | --dry-run | --check]
         [--source DIR] [--arch arm|arm64] [--host IP | --usb | --port PORT]
+  flash j36-ultra|alcatel-pixi7 [all] [--verify] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
+  flash joinet-j13 [all] [--verify] [--yes] [--reboot] [--serial ID] [--package DIR] [--dry-run]
   flash j36-ultra --reboot [--device ID] [--dry-run]
   flash alcatel-pixi7 --reboot [--device ID] [--dry-run]
   flash j36-ultra ram64|dram --image FILE [--verify] [--yes] [--reboot] [--device ID] [--no-pre-read] [--dry-run]
   flash j36-ultra diamond|apps|lk|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash alcatel-pixi7 diamond|apps|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
-  flash joinet-j13 diamond|apps|splash [--verify] [--package DIR] [--yes] [--dry-run]
+  flash joinet-j13 diamond|apps|splash [--verify] [--package DIR] [--yes] [--reboot] [--dry-run]
   flash joinet-j13 verify|recovery [--package DIR]
   flash gsv1201s [probe] [--compare] [--device VID:PID] [--json]
   flash gsv1201s --dry-run [--image FILE] [--verify] [--yes] [--reboot]
@@ -184,6 +186,18 @@ Usage:
   flash vizio-m260va-mx flash --spi --image STOCK.bin (--dry-run | --port PORT --chip NAME --backup NEW.bin)
   flash alcatel-pixi7 diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash list [j36-ultra|alcatel-pixi7|vizio-m260va-mx|gsv1201s]
+
+A board name alone installs the full ARM32 release. Preview it offline with
+flash j36-ultra --dry-run. Use flash j36-ultra --yes --verify --reboot for
+one install without a prompt. Use all --reboot for a prompted full install.
+  J36 Ultra     LK (UBOOT), Diamond (BOOTIMG), apps
+  Pixi 7        splash, apps, Diamond (boot). OEM aboot stays in place.
+  Joinet J13    splash, apps, Diamond files via rooted stock recovery.
+                Requires verified stock backups. Keeps the OEM bootloader.
+Full installs take a board --package directory and require its matching
+apps image. --image requires an explicit component. See docs/build-and-flash.md.
+On J36 and Pixi, --reboot alone still requests a reboot without flashing.
+Adding --yes to --reboot now selects a FULL INSTALL.
 
 M260VA upload replaces the Mega 2560 sketch. TV flash uses its VGA UART and
 checks an 8 MiB NOR image. Direct SPI uses a separate sketch, flashrom and a
@@ -214,7 +228,7 @@ Use --verify to check the complete installed image after writing diamond,
 apps or splash. By default these commands skip post-write verification.
 J36 and Pixi 7 use saved SHA-256 hashes to skip unchanged 1 MiB blocks.
 Only verified writes save new hashes. Splash uses its live backup.
-Each write checks its inputs, asks for confirmation, then waits for a device.
+J36 and Pixi check all requested inputs, ask once, then wait for a device.
 Use --yes to skip typing FLASH. Ctrl+C cancels waiting. Start the command before
 connecting the powered-off J36 or entering Qualcomm EDL. Reboot is disabled by
 default. Use --reboot on the last image to request normal boot after the write
@@ -225,15 +239,14 @@ lookup still runs to invalidate saved hashes before writing.
 Device and layout checks always run.
 --device-digest enables verification on Pixi 7 diamond/apps using target SHA-256.
 Unsupported responses fall back to readback. A digest mismatch stops the flash.
-With no image action, --reboot requests normal reboot only, without image or
-partition writes. No firmware package or FLASH confirmation is needed. Release
+On J36 and Pixi, standalone --reboot allows --device and --dry-run. No firmware package or FLASH confirmation is needed. Release
 boot-mode buttons first. Alcatel uses EDL and its bundled signed programmer;
 J36 uses a permitted MT6592 BROM/preloader session or the reboot-capable resident
 MVIIFlash loader. Older resident loaders are refused without a BROM reset.
 Both board profiles currently use ARM32 packages.
 Alcatel diagnostic uses the separate alcatel-pixi7-diagnostic package, writes
 only the BOOT image prefix and preserves its final 2 MiB of persistent logs.
-Splash is an explicit separate write with a complete original partition backup.
+J36 LK and Pixi splash writes require a complete original partition backup.
 Alcatel splash requires the inspected OEM aboot; it never writes aboot. J36 lk (alias splash)
 installs diamond-lk.img in UBOOT only after a live named PMT confirms its location.
 Reference scatter offsets alone cannot authorize a J36 splash write.
@@ -320,13 +333,15 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 			o.board = canonicalBoard(positional[1])
 		}
 	} else {
-		if len(positional) == 1 && o.reboot {
-			o.board, o.action = canonicalBoard(positional[0]), "reboot"
-			if o.packageDir != "" {
-				return o, errors.New("reboot-only does not use --package; omit it")
+		if len(positional) == 1 {
+			o.board, o.action = canonicalBoard(positional[0]), "all"
+			// Keep the established reboot-only command. Install flags (including
+			// --yes) or an explicit 'all' always select an image operation.
+			if o.reboot && !o.yes && !o.verify && !o.deviceDigest && !o.noPreRead && o.packageDir == "" {
+				o.action = "reboot"
 			}
 		} else if len(positional) != 2 {
-			return o, errors.New("usage: flash <board> diamond|apps|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]; see flash --help for Alcatel diagnostic")
+			return o, errors.New("usage: flash <board> [all|diamond|apps|splash] [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]; see flash --help for Alcatel diagnostic")
 		} else {
 			o.board, o.action = canonicalBoard(positional[0]), positional[1]
 			if o.board == "j36-ultra" && (o.action == "ram64" || o.action == "dram") {
@@ -347,19 +362,19 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 	if o.board != "j36-ultra" && o.board != "alcatel-pixi7" && !(o.action == "list" && o.board == "") {
 		return o, fmt.Errorf("unsupported board %q; use j36-ultra or alcatel-pixi7", o.board)
 	}
-	if o.action != "list" && o.action != "reboot" && o.action != "diamond" && o.action != "apps" && o.action != "splash" && !(o.action == "diagnostic" && o.board == "alcatel-pixi7") {
-		return o, fmt.Errorf("unsupported action %q; use diamond, apps, splash or Alcatel diagnostic", o.action)
+	if o.action != "list" && o.action != "reboot" && o.action != "all" && o.action != "diamond" && o.action != "apps" && o.action != "splash" && !(o.action == "diagnostic" && o.board == "alcatel-pixi7") {
+		return o, fmt.Errorf("unsupported action %q; use all, diamond, apps, splash or Alcatel diagnostic", o.action)
 	}
 	if o.imagePath != "" && o.action != "diamond" && o.action != "apps" && o.action != "splash" {
 		return o, errors.New("--image only applies to diamond, apps or splash")
 	}
-	if o.verify && o.action != "diamond" && o.action != "apps" && o.action != "splash" {
-		return o, errors.New("--verify only applies to diamond, apps or splash")
+	if o.verify && o.action != "all" && o.action != "diamond" && o.action != "apps" && o.action != "splash" {
+		return o, errors.New("--verify only applies to all, diamond, apps or splash")
 	}
-	if o.deviceDigest && (o.board != "alcatel-pixi7" || (o.action != "diamond" && o.action != "apps")) {
+	if o.deviceDigest && (o.board != "alcatel-pixi7" || (o.action != "all" && o.action != "diamond" && o.action != "apps")) {
 		return o, errors.New("--device-digest only applies to Pixi 7 diamond/apps writes")
 	}
-	if o.noPreRead && (o.board != "j36-ultra" || (o.action != "diamond" && o.action != "apps")) {
+	if o.noPreRead && (o.board != "j36-ultra" || (o.action != "all" && o.action != "diamond" && o.action != "apps")) {
 		return o, errors.New("--no-pre-read only applies to J36 diamond/apps writes")
 	}
 	if runtime.GOOS == "darwin" && o.board == "j36-ultra" && o.device != "auto" {
@@ -534,14 +549,53 @@ func listBoardDevices(ctx context.Context, board string, out io.Writer, svc boar
 	return nil
 }
 
-func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io.Reader, out io.Writer, svc boardServices) error {
-	if o.action == "reboot" {
-		return executeBoardReboot(ctx, root, o, out, svc)
+func prepareBoardInstall(root string, o boardOptions) ([]*boardFlashPlan, error) {
+	if o.action != "all" {
+		p, err := prepareBoardFlash(root, o)
+		if err != nil {
+			return nil, err
+		}
+		return []*boardFlashPlan{p}, nil
 	}
-	plan, err := prepareBoardFlash(root, o)
-	if err != nil {
-		return err
+	actions := []string{"splash", "diamond", "apps"}
+	if o.board == "alcatel-pixi7" {
+		actions = []string{"splash", "apps", "diamond"}
 	}
+	var plans []*boardFlashPlan
+	for i, action := range actions {
+		step := o
+		step.action, step.reboot = action, o.reboot && i == len(actions)-1
+		if action == "splash" {
+			step.verify, step.deviceDigest, step.noPreRead = o.verifyWrite(), false, false
+		}
+		if i != 0 {
+			// Respect boot pins on combined releases. Only split releases
+			// obtain their independent shared image from the parent directory.
+			step.packageDir = plans[0].directory
+			if action == "apps" && plans[0].release.Role == "board-only" {
+				step.packageDir = filepath.Dir(step.packageDir)
+			}
+		}
+		p, err := prepareBoardFlash(root, step)
+		if err != nil {
+			return nil, fmt.Errorf("full install, %s: %w", action, err)
+		}
+		if i != 0 {
+			first := plans[0]
+			if first.release.Loader != p.release.Loader {
+				return nil, errors.New("incompatible programmers in full install; rebuild the tools and board together")
+			}
+			if p.release.Role != "shared-apps" && first.files[filepath.Join(first.directory, "release.json")] != p.files[filepath.Join(p.directory, "release.json")] {
+				return nil, errors.New("board release changed during preflight")
+			}
+		}
+		plans = append(plans, p)
+	}
+	return plans, nil
+}
+
+func printBoardPlan(out io.Writer, plan *boardFlashPlan, full bool) {
+	o := plan.options
 	if o.worker != "" {
 		fmt.Fprintf(out, "J36 %s worker. USB auto-start requires RAM64 LK. UBOOT is unchanged.\n", o.worker)
 	}
@@ -561,7 +615,7 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 	if plan.expandedJ36Apps() {
 		fmt.Fprintln(out, "WARNING: J36 Diamond apps overwrite stock CACHE and USERDATA without backup. The partition table is unchanged. Install matching Diamond boot and LK before the first reboot.")
 	}
-	if o.board == "j36-ultra" && o.action == "diamond" && o.worker == "" {
+	if !full && o.board == "j36-ultra" && o.action == "diamond" && o.worker == "" {
 		fmt.Fprintln(out, "J36 diamond writes BOOTIMG only. UBOOT is unchanged. For apps larger than 1200 MiB, install the matching Diamond LK (flash j36-ultra lk --verify) before rebooting.")
 	}
 	if o.imagePath != "" && plan.imageHash != plan.release.Images[o.action].SHA256 {
@@ -577,6 +631,22 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 	} else {
 		fmt.Fprintln(out, "Full image selected. No hash list will be stored.")
 	}
+}
+
+func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io.Reader, out io.Writer, svc boardServices) error {
+	if o.action == "reboot" {
+		return executeBoardReboot(ctx, root, o, out, svc)
+	}
+	plans, err := prepareBoardInstall(root, o)
+	if err != nil {
+		return err
+	}
+	if o.action == "all" {
+		fmt.Fprintln(out, "Full install. All images use one device. A failure stops the install without rollback.")
+	}
+	for _, plan := range plans {
+		printBoardPlan(out, plan, o.action == "all")
+	}
 	if o.dryRun {
 		fmt.Fprintln(out, "Dry run passed. No device was opened or modified.")
 		return nil
@@ -591,36 +661,23 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 		return err
 	}
 	fmt.Fprintln(out, "Preparing verified image and loader; wait for the Waiting message before connecting.")
-	if err := plan.revalidate(); err != nil {
-		return fmt.Errorf("package changed after preflight: %w", err)
+	for i, plan := range plans {
+		if err := plan.revalidate(); err != nil {
+			return fmt.Errorf("package changed after preflight: %w", err)
+		}
+		snapshot, cleanup, err := plan.snapshot()
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		plans[i] = snapshot
 	}
-	snapshot, cleanup, err := plan.snapshot()
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	plan = snapshot
 	if o.board == "alcatel-pixi7" {
-		if err := waitAndWriteBoardQualcomm(ctx, plan, out, svc); err != nil {
+		if err := waitAndWriteBoardQualcomm(ctx, plans, out, svc); err != nil {
 			return err
 		}
-	} else {
-		cfg := plan.mtkConfig(o.device)
-		cfg.mtkBoardContext = ctx
-		if o.action == "splash" {
-			cfg.mtkBeforeBoardWrite = func(client *mtkSerialClient, seq uint32) (uint32, error) {
-				return prepareJ36SplashWrite(ctx, plan, client, seq, out)
-			}
-		}
-		// The backend hashes the complete padded image and loads its payload
-		// before calling this connector. Never enumerate/pin a transient J36
-		// before those potentially slow operations have finished.
-		cfg.mtkSessionConnect = func(cfg config, payload mtkFeedPayloadImage) (*mtkSerialClient, mtkFeedHello, func(), error) {
-			return waitBoardMTKSession(ctx, cfg, payload, out, svc)
-		}
-		if err := svc.writeMTK(cfg, plan.image, plan.imageInfo); err != nil {
-			return err
-		}
+	} else if err := writeBoardMTK(ctx, plans, out, svc); err != nil {
+		return err
 	}
 	if !o.verifyWrite() {
 		fmt.Fprintln(out, "Flash completed. Post-write verification skipped.")

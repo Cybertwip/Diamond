@@ -88,7 +88,8 @@ func (p *boardPrefixedTransport) Read(ctx context.Context, out []byte) (int, err
 }
 func (p *boardPrefixedTransport) LastReadEndedTransfer() bool { return p.ended }
 
-func executeBoardQualcomm(ctx context.Context, p *boardFlashPlan, device qdl.DeviceInfo, out io.Writer) error {
+func executeBoardQualcomm(ctx context.Context, plans []*boardFlashPlan, device qdl.DeviceInfo, out io.Writer) error {
+	p := plans[0]
 	transport, err := qdl.OpenSelectedDevice(ctx, device)
 	if err != nil {
 		if errors.Is(err, qdl.ErrDeviceNotFound) {
@@ -102,7 +103,15 @@ func executeBoardQualcomm(ctx context.Context, p *boardFlashPlan, device qdl.Dev
 	if err != nil {
 		return err
 	}
-	return verifyAndWriteBoardQualcomm(ctx, p, session, out)
+	for _, plan := range plans {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := verifyAndWriteBoardQualcomm(ctx, plan, session, out); err != nil {
+			return fmt.Errorf("%s: %w", plan.options.action, err)
+		}
+	}
+	return nil
 }
 func initializeBoardQualcomm(ctx context.Context, t qdl.Transport, programmer, readMode string, out io.Writer, probeTimeout time.Duration) (*qdl.Firehose, error) {
 	// Only an observed Sahara HELLO selects upload. A quiet resident session

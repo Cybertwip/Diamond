@@ -725,11 +725,20 @@ def _run_installed(paths: Paths, args, level: str | None, into: Path | None, inf
         # ARM32 cannot safely execute the old store's generated code. Avoid
         # on-demand dex2oat for both architectures. The launcher and ART's
         # GC share the supervisor's allowed CPUs, including its main thread.
-        options = ["-Xnoimage-dex2oat", "-Xms16m"]
+        # java.io.tmpdir is independent of the native TMPDIR. Both must
+        # stay inside the card profile even on installs initiated by a store.
+        from .diamond import private_dir
+        temporary = paths.data(info.package) / "tmp"
+        temporary.parent.mkdir(parents=True, exist_ok=True)
+        private_dir(temporary)
+        options = ["-Xnoimage-dex2oat", "-Xms16m", f"-Djava.io.tmpdir={temporary}"]
         options.append("-Xusejit:false" if sys.maxsize <= 2**32 else "-Xusejit:true")
-        workers = available_cpus() - 1
-        if workers > 0:
-            options += [f"-XX:ParallelGCThreads={workers}", f"-XX:ConcGCThreads={workers}"]
+        cpus = available_cpus()
+        if cpus > 1:
+            # Let stop-the-world collections finish in parallel. Concurrent
+            # collections compete with input, drawing and repository imports.
+            concurrent = min(2, max(1, cpus // 4))
+            options += [f"-XX:ParallelGCThreads={cpus - 1}", f"-XX:ConcGCThreads={concurrent}"]
         atl_args = [arg for option in options for arg in ("-X", option)] + atl_args
     cmd = build_command(paths, apk_path, size=size, sdk=sdk_for(info, args.sdk if args.sdk is not None else mine.sdk), atl_args=atl_args,
                         app_id=app_id, splits=parts)

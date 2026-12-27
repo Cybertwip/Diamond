@@ -337,7 +337,8 @@ func TestBoardImageOverride(t *testing.T) {
 					listQDL: func(context.Context) ([]qdl.DeviceInfo, error) {
 						return []qdl.DeviceInfo{{ID: "test"}}, nil
 					},
-					writeQDL: func(_ context.Context, plan *boardFlashPlan, _ qdl.DeviceInfo, _ io.Writer) error {
+					writeQDL: func(_ context.Context, plans []*boardFlashPlan, _ qdl.DeviceInfo, _ io.Writer) error {
+						plan := plans[0]
 						checkSnapshot(plan.image)
 						op := plan.qualcomm.Operations[0]
 						if op.Label != target.Partition || op.NumSectors*512 != uint64(len(data)) || plan.imageHash != boardTestHash(data) {
@@ -639,7 +640,7 @@ func TestBoardListDoesNotOpenDevices(t *testing.T) {
 		return []boardMTKDevice{{"/dev/ttyACM0", "USB 0e8d:0003", j36BROMProduct}}, nil
 	}, listQDL: func(context.Context) ([]qdl.DeviceInfo, error) {
 		return []qdl.DeviceInfo{{ID: "usb:020:008:0", VendorID: 0x05c6, ProductID: 0x9008}}, nil
-	}, writeMTK: func(config, string, os.FileInfo) error { t.Fatal("list write"); return nil }, writeQDL: func(context.Context, *boardFlashPlan, qdl.DeviceInfo, io.Writer) error {
+	}, writeMTK: func(config, string, os.FileInfo) error { t.Fatal("list write"); return nil }, writeQDL: func(context.Context, []*boardFlashPlan, qdl.DeviceInfo, io.Writer) error {
 		t.Fatal("list write")
 		return nil
 	}}

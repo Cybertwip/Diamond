@@ -23,8 +23,11 @@ app with its own artwork and a ReganX deployment with a text-only card.
 </details>
 
 On J36 Ultra, use the D-pad or left stick to move the highlight, A or
-Start to open a tile, and B to go back. Y opens the Virtua menu, where
-you can rearrange tiles. The launcher ignores mouse input. In apps that
+Start to open a tile, and B to go back. Press X to pick up a tile, move
+it, and press X again to save. Y opens the removal prompt for an app.
+Move down to the Aurora Store icon and press Y for Android settings.
+On a touchscreen, hold a tile, drag it and release it to save. Hold the
+store icon to open settings. In apps that
 accept pointer input the arrow appears on pointer activity and disappears
 after 3.5 seconds of inactivity. Touch launchers keep their touch controls.
 
@@ -39,7 +42,9 @@ deployment ID. A title change takes effect when the new build is deployed.
 The J36 app runner passes selections to the dashboard over a private
 socket. The dashboard parks Virtua and opens the guest with its own
 input and display. Install the dashboard and apps from the same build.
-Selecting **Game library** opens the dashboard's game browser.
+Virtua displays programs directly, including executables found in nested
+Windows installation folders. The dashboard's native game browser excludes
+deployments marked as Windows programs.
 
 Use Recent Apps to leave a launcher. Swipe up from the bottom edge on
 touchscreens or press Menu on J36 Ultra. The first Menu press shows the

@@ -3189,6 +3189,17 @@ fn wifi_hardware() {
     }
 }
 
+fn dashboard_gpu_allowed(recovery: bool, cmdline: &str) -> bool {
+    !recovery && !cmdline.split_whitespace().any(|word| word == "diamond.gpu=off")
+}
+
+#[test]
+fn normal_boot_requests_mali_without_an_opt_in() {
+    assert!(dashboard_gpu_allowed(false, "diamond.usb=peripheral"));
+    assert!(!dashboard_gpu_allowed(false, "diamond.gpu=on diamond.gpu=off"));
+    assert!(!dashboard_gpu_allowed(true, "diamond.gpu=on"));
+}
+
 fn optional_hardware(gpu_requested: bool) {
     let mut gpu_pending = gpu_requested && !Path::new("/sys/module/lima").is_dir();
     let app_gpu_allowed = !boot_option("diamond.gpu=off") && Path::new("/usb/system/gpu/mfgpower").is_file();
@@ -3708,7 +3719,7 @@ fn main() {
         if recovery { eprintln!("Diamond: interrupted boot; recovery mode enabled"); }
         // Keep the default dashboard on the framebuffer, including on media
         // with the old, automatically installed GPU enable file.
-        let gpu_requested = !recovery && boot_option("diamond.gpu=on") && !boot_option("diamond.gpu=off");
+        let gpu_requested = dashboard_gpu_allowed(recovery, &fs::read_to_string("/proc/cmdline").unwrap_or_default());
         let wifi_enabled = !recovery && !boot_option("diamond.wifi=off");
         for marker in ["/dashboard-ready", "/setup-complete", "/audio-ready", "/usb-hardware-ready", "/storage-notice", "/storage-notice-seen", "/storage-error", "/storage-done", "/storage-prepared", "/storage-local", "/storage-exported", "/storage-cancel", layout::MODE_REQUEST, layout::DEBUG_SELECTED, "/storage-mode", "/power-transition", "/app-cpu-request", diamond_j36::USB_HOST_STATUS, diamond_j36::USB_PC_STATUS] {
             if marker == layout::MODE_REQUEST && flash_started && matches!(media, "SD" | "eMMC") { continue; }

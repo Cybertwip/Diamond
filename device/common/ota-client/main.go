@@ -211,9 +211,9 @@ func (c *client) confirm(ctx context.Context, local installed, raw string) (offe
 }
 
 func run(ctx context.Context, args []string) error {
-	argc := map[string]int{"check": 3, "inventory": 3, "serve": 3, "receive": 3, "stage": 5, "import": 5}
+	argc := map[string]int{"check": 3, "inventory": 3, "serve": 3, "receive": 3, "cleanup": 4, "stage": 5, "import": 5}
 	if len(args) == 0 || len(args) != argc[args[0]] {
-		return errors.New("usage: diamond-ota check|inventory|serve|receive BOARD ARCH | diamond-ota stage BOARD ARCH MEDIA OFFER | diamond-ota import BOARD ARCH MEDIA SOURCE")
+		return errors.New("usage: diamond-ota check|inventory|serve|receive BOARD ARCH | diamond-ota cleanup BOARD ARCH MEDIA | diamond-ota stage BOARD ARCH MEDIA OFFER | diamond-ota import BOARD ARCH MEDIA SOURCE")
 	}
 	target, err := boardTarget(args[1], args[2])
 	if err != nil {
@@ -247,6 +247,13 @@ func run(ctx context.Context, args []string) error {
 		return json.NewEncoder(c.progress).Encode(localInventory{state, local.boot})
 	}
 	switch args[0] {
+	case "cleanup":
+		media, err := openMedia(args[3])
+		if err != nil {
+			return err
+		}
+		defer media.Close()
+		return c.cleanupInstalled(ctx, media, local)
 	case "serve", "receive":
 		c.progress = io.Discard
 		return localUpdate(ctx, args[0], &c, local)

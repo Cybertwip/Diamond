@@ -107,7 +107,67 @@ func waitBoardMTKSession(ctx context.Context, cfg config, payload mtkFeedPayload
 	}
 }
 
-func waitAndWriteBoardQualcomm(ctx context.Context, plan *boardFlashPlan, out io.Writer, svc boardServices) error {
+// A full install owns the resident loader from the first live layout
+// check through the final FINISH. Never rediscover a device between images.
+type boardMTKSession struct {
+	client *mtkSerialClient
+	hello  mtkFeedHello
+	stop   func()
+	seq    uint32
+}
+
+func (s *boardMTKSession) close() {
+	if s.client != nil {
+		s.stop()
+		_ = s.client.port.Close()
+		s.client = nil
+	}
+}
+
+func writeBoardMTK(ctx context.Context, plans []*boardFlashPlan, out io.Writer, svc boardServices) error {
+	var session boardMTKSession
+	defer session.close()
+	for _, plan := range plans {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cfg := plan.mtkConfig(plan.options.device)
+		cfg.mtkBoardContext = ctx
+		if len(plans) > 1 {
+			cfg.mtkBoardSession = &session
+		}
+		if plan.options.action == "splash" {
+			cfg.mtkBeforeBoardWrite = func(client *mtkSerialClient, seq uint32) (uint32, error) {
+				// Refuse an incompatible apps layout before touching LK.
+				for _, other := range plans {
+					if other.options.action == "apps" {
+						var err error
+						seq, err = verifyAppsSlot(client, seq)
+						if err == nil && other.expandedJ36Apps() {
+							seq, err = verifyDiamondAppsExtent(client, seq)
+						}
+						if err != nil {
+							return seq, err
+						}
+					}
+				}
+				return prepareJ36SplashWrite(ctx, plan, client, seq, out)
+			}
+		}
+		// The backend prepares the payload and image before pinning a
+		// transient BROM interface. Only the first image may open it.
+		cfg.mtkSessionConnect = func(cfg config, payload mtkFeedPayloadImage) (*mtkSerialClient, mtkFeedHello, func(), error) {
+			return waitBoardMTKSession(ctx, cfg, payload, out, svc)
+		}
+		if err := svc.writeMTK(cfg, plan.image, plan.imageInfo); err != nil {
+			return fmt.Errorf("%s: %w", plan.options.action, err)
+		}
+	}
+	return nil
+}
+
+func waitAndWriteBoardQualcomm(ctx context.Context, plans []*boardFlashPlan, out io.Writer, svc boardServices) error {
+	plan := plans[0]
 	printBoardWaiting(out, "alcatel-pixi7", plan.options.device)
 	seen := map[string]qdl.DeviceInfo{}
 	for {
@@ -127,7 +187,7 @@ func waitAndWriteBoardQualcomm(ctx context.Context, plan *boardFlashPlan, out io
 				return fmt.Errorf("%w: %s", qdl.ErrDeviceChanged, device.ID)
 			}
 			seen[device.ID] = device
-			err = svc.writeQDL(ctx, plan, device, out)
+			err = svc.writeQDL(ctx, plans, device, out)
 			var rebootErr *boardRebootUnconfirmedError
 			if errors.As(err, &rebootErr) {
 				return err

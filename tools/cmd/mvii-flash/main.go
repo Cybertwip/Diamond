@@ -76,6 +76,7 @@ type config struct {
 	mtkBoardSkipPreRead  bool // Skip the resume comparison independently of --verify.
 	mtkBoardContext      context.Context
 	mtkBoardPlan         *boardFlashPlan
+	mtkBoardSession      *boardMTKSession
 	mtkSessionConnect    func(config, mtkFeedPayloadImage) (*mtkSerialClient, mtkFeedHello, func(), error)
 	mtkBeforeBoardWrite  func(*mtkSerialClient, uint32) (uint32, error)
 	mtkFeedBootPreloader bool

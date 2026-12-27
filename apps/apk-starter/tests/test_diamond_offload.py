@@ -52,10 +52,11 @@ def test_offload_releases_code_and_restores_exact_split_set(box, capsys):
     assert document.read_bytes() == b"saved-app-data"
 
 
-@pytest.mark.parametrize("bits, jit", [(32, "false"), (64, "true")])
-def test_diamond_install_and_launch_do_not_wait_for_a_compiler(box, monkeypatch, bits, jit):
+@pytest.mark.parametrize("bits, jit, cores, concurrent", [(32, "false", 8, 2), (32, "false", 2, 1),
+                                                         (64, "true", 4, 1), (64, "true", 1, 0)])
+def test_diamond_install_and_launch_do_not_wait_for_a_compiler(box, monkeypatch, bits, jit, cores, concurrent):
     monkeypatch.setattr("apk_starter.cli.sys.maxsize", 2 ** (bits - 1) - 1)
-    monkeypatch.setattr("os.sched_getaffinity", lambda _: {0, 1, 2, 3}, raising=False)
+    monkeypatch.setattr("os.sched_getaffinity", lambda _: set(range(cores)), raising=False)
     env, paths, _, _ = setup(box)
     remember_size(paths, PKG, (1200, 840))
     env.update(DIAMOND_APP_WIDTH="640", DIAMOND_APP_HEIGHT="448")
@@ -67,7 +68,13 @@ def test_diamond_install_and_launch_do_not_wait_for_a_compiler(box, monkeypatch,
     assert record["cache_home"] == str(paths.cache_home / "atl-arm32" if bits == 32 else paths.cache_home)
     assert env["XDG_CACHE_HOME"] == str(paths.cache_home)
     assert record["skip_extraction"] == "1"
-    assert "-XX:ParallelGCThreads=3" in args and "-XX:ConcGCThreads=3" in args
+    assert f"-Djava.io.tmpdir={paths.data(PKG) / 'tmp'}" in args
+    assert (paths.data(PKG) / "tmp").is_dir()
+    if cores > 1:
+        assert f"-XX:ParallelGCThreads={cores - 1}" in args
+        assert f"-XX:ConcGCThreads={concurrent}" in args
+    else:
+        assert not any("GCThreads=" in arg for arg in args)
     assert "-Xnoimage-dex2oat" in args and f"-Xusejit:{jit}" in args
     assert "-Xint" not in args
     assert str(paths.apk(PKG)) in args

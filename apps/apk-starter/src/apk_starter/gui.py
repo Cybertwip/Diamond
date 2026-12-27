@@ -304,7 +304,7 @@ class Window(Gtk.ApplicationWindow):
         main_menu.append(_("About APK Starter"), "win.about")
         main = Gtk.MenuButton(menu_model=main_menu, icon_name="open-menu-symbolic", tooltip_text=_("Main menu"))
         top = Gtk.Box(spacing=6, margin_top=10, margin_bottom=8, margin_start=10, margin_end=10)
-        for w in (self.search, sort, install, main):
+        for w in ((self.search,) if self.collection is not None else (self.search, sort, install, main)):
             top.append(w)
         self.add_button = install
         self.main_button = main
@@ -350,18 +350,23 @@ class Window(Gtk.ApplicationWindow):
 
         if self.collection is not None:
             manager = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            back = Gtk.Button(label=_("Back to apps"), halign=Gtk.Align.START, margin_start=10,
-                              margin_top=8, height_request=40)
+            back = Gtk.Button(label=_("Back"), halign=Gtk.Align.START)
             back.connect("clicked", lambda _: self.open_collection())
-            actions = Gtk.Box(spacing=10)
+            actions = Gtk.Box(spacing=8, margin_start=10, margin_end=10, margin_bottom=8)
+            actions.add_css_class("diamond-manager-dock")
+            self.manager_dock = actions
             actions.append(back)
             if self.library.unified:
-                restore = Gtk.Button(label=_("Restore hidden apps"), margin_top=8, height_request=40)
+                restore = Gtk.Button(label=_("Restore hidden"))
                 restore.connect("clicked", lambda _: self.library.restore())
                 actions.append(restore)
-            manager.append(actions)
+            actions.append(Gtk.Box(hexpand=True))
+            for button in (sort, install, main):
+                button.set_direction(Gtk.ArrowType.UP)
+                actions.append(button)
             apps.set_vexpand(True)
             manager.append(apps)
+            manager.append(actions)
             self.stack.add_named(manager, "list")
         else:
             self.stack.add_named(apps, "list")
@@ -593,7 +598,7 @@ class Window(Gtk.ApplicationWindow):
         self.side.set_visible(not details and not welcome)
         self.split.set_visible(not self.narrow and not welcome)
         self.detail_side.set_visible(not self.narrow or details or welcome)
-        self.welcome_bar.set_visible(welcome)
+        self.welcome_bar.set_visible(welcome and self.collection is None)
         self.side.set_hexpand(self.narrow)
         self.back.set_visible(details)
         self.nothing.set_visible(bool(self.all_rows) and not self.visible_rows())
@@ -754,10 +759,14 @@ class Window(Gtk.ApplicationWindow):
         return self.collection is not None and self.stack.get_visible_child_name() == "collection"
 
     def manage_apps(self) -> None:
-        self.build_manager()
-        self.stack.set_visible_child_name("list")
-        self.show_list()
-        self.refresh()
+        self.show_package(aurora.PACKAGE)
+        if self.selected == aurora.PACKAGE:
+            self.page = "details"
+            self.update_pages()
+            if self.start_button:
+                self.start_button.grab_focus()
+        else:
+            self.manager_dock.get_first_child().grab_focus()
 
     def open_collection(self) -> None:
         self.stack.set_visible_child_name("collection")
@@ -766,28 +775,28 @@ class Window(Gtk.ApplicationWindow):
     def show_collection(self) -> None:
         from .diamond_tiles import Tile
 
+        store = self.rows.get(aurora.PACKAGE)
+        self.collection.set_store(aurora.PACKAGE,
+                                  (store.icon if store else None) or self.artwork.get(aurora.PACKAGE),
+                                  None if self.status_of(aurora.PACKAGE) or aurora.PACKAGE in self.starting
+                                  else self.get_apps)
         tiles = []
         for row in sort_rows(self.all_rows, self.sort):
             pkg = row.package
+            if pkg == aurora.PACKAGE:
+                continue
             busy = self.status_of(pkg) or (_("Starting…") if pkg in self.starting else None)
-            detail = _("Restore") if row.offloaded else _("Get apps") if pkg == aurora.PACKAGE else row.version
+            detail = _("Restore") if row.offloaded else row.version
             tiles.append(Tile(row.label, busy or detail or _("Installed"), pkg,
                               None if busy else lambda pkg=pkg: self.start(pkg, None),
                               icon=row.icon or self.artwork.get(pkg), platform="android", revision=row.installed,
                               uninstall=None if busy or pkg in offload.PROTECTED else
                               lambda pkg=pkg: self.ask_uninstall(pkg)))
-        if aurora.PACKAGE not in self.rows:
-            checking = self.jobs.get(aurora.PACKAGE)
-            tiles.append(Tile(_("Aurora Store"), checking or _("Get apps"), "store",
-                              None if checking else self.get_apps, symbol="↓"))
         message = next((f"{title} · {status}" for title, status in self.pending.values()), "")
         tiles.extend(self.library.tiles())
-        count = len(tiles)
-        if self.library.unified:
-            if self.sort == "name":
-                tiles.sort(key=lambda item: item.name.casefold())
-            tiles.append(Tile(_("Game library"), _("Games and NeoGeo"), "library", self.library.library, symbol="▦"))
-        self.collection.populate(tiles, count, message or self.library.notice)
+        if self.library.unified and self.sort == "name":
+            tiles.sort(key=lambda item: item.name.casefold())
+        self.collection.populate(tiles, len(tiles), message or self.library.notice)
 
     def confirm_install(self, name, install):
         if not self.dialog and not self.pending:
@@ -911,11 +920,32 @@ class Window(Gtk.ApplicationWindow):
     def on_key(self, _ctl, keyval: int, _code: int, state: Gdk.ModifierType) -> bool:
         if self.showing_collection() or self.stack.get_visible_child_name() == "folders":
             return False
-        if self.collection is not None and keyval == Gdk.KEY_Escape and self.page == "list":
+        if self.collection is not None and keyval == Gdk.KEY_Escape and (self.page == "list" or not self.narrow):
             self.open_collection()
             return True
         focus = self.get_focus()
         in_search = focus is not None and (focus is self.search or focus.is_ancestor(self.search))
+        if self.collection is not None and focus is not None and not focus.get_ancestor(Gtk.Popover):
+            if keyval in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right):
+                # The pad has no Tab key. Traverse across nested panes and
+                # reach the bottom actions even from a short list.
+                reverse = keyval in (Gdk.KEY_Left, Gdk.KEY_Up)
+                direction = Gtk.DirectionType.TAB_BACKWARD if reverse else Gtk.DirectionType.TAB_FORWARD
+                pane = self.stack.get_visible_child()
+                if not pane.child_focus(direction):
+                    self.set_focus(None)
+                    pane.child_focus(direction)
+                return True
+            if keyval in (Gdk.KEY_Select, Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not in_search:
+                if isinstance(focus, Gtk.ListBoxRow):
+                    self.on_row_activated(self.listbox, focus)
+                elif isinstance(focus, Gtk.Switch):
+                    focus.set_active(not focus.get_active())
+                elif isinstance(focus, Gtk.MenuButton):
+                    focus.popup()
+                else:
+                    return focus.activate()
+                return True
         name = Gdk.keyval_name(keyval) or ""
         action = key_action(name, bool(state & Gdk.ModifierType.CONTROL_MASK), in_search)
         if action == "search":
@@ -990,8 +1020,11 @@ class Window(Gtk.ApplicationWindow):
         if diamond_mode and not r.offloaded and r.package not in offload.PROTECTED:
             buttons.append(Gtk.Button(label=_("Offload App…"), action_name="win.offload", action_target=target,
                                       sensitive=r.package not in self.jobs and r.package not in self.starting))
-        buttons.extend((Gtk.Button(label=_("Delete data…"), action_name="win.clear-data", action_target=target,
-                                   sensitive=r.package not in self.jobs), uninstall, self.debug_badge))
+        buttons.append(Gtk.Button(label=_("Delete data…"), action_name="win.clear-data", action_target=target,
+                                  sensitive=r.package not in self.jobs))
+        if not (diamond_mode and r.package == aurora.PACKAGE):
+            buttons.append(uninstall)
+        buttons.append(self.debug_badge)
         for w in buttons:
             actions.append(w)
             w.get_parent().set_focusable(False)         # Tab reaches the buttons, not their cells
@@ -1659,5 +1692,4 @@ def run(paths: Paths, env: Mapping[str, str], launcher: list[str] | None = None,
             app.activate_action("setup-microg", None)
         if app.get_is_remote():
             return 0
-    status = app.run([sys.argv[0]])
-    return getattr(app, "library_exit", status)
+    return app.run([sys.argv[0]])

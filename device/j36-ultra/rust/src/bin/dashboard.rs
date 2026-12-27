@@ -2118,6 +2118,9 @@ struct Service<T> {
 }
 impl<T: Send + 'static> Service<T> {
     fn new(mut action: impl FnMut(T) + Send + 'static) -> Self {
+        Self::interruptible(move |task, _| action(task))
+    }
+    fn interruptible(mut action: impl FnMut(T, &dyn Fn(Duration) -> bool) + Send + 'static) -> Self {
         let pending = Arc::new((Mutex::new(None), Condvar::new()));
         let mailbox = Arc::clone(&pending);
         thread::spawn(move || loop {
@@ -2126,7 +2129,10 @@ impl<T: Send + 'static> Service<T> {
             while item.is_none() { item = ready.wait(item).unwrap(); }
             let task = item.take().unwrap();
             drop(item);
-            action(task);
+            action(task, &|delay| {
+                let (next, _) = ready.wait_timeout_while(lock.lock().unwrap(), delay, |p| p.is_none()).unwrap();
+                next.is_some()
+            });
         });
         Self { pending }
     }
@@ -2139,6 +2145,57 @@ impl<T: Send + 'static> Service<T> {
 
 const BACKLIGHT: &str = "/sys/class/backlight/j36-backlight";
 const DEFAULT_BRIGHTNESS: u8 = 40;
+
+// PID 1 probes the backlight after the first dashboard frame. Wait only on
+// the brightness worker, and let a newer sleep/wake request cancel a retry.
+fn set_backlight(dir: &Path, percent: Option<u8>, superseded: &dyn Fn(Duration) -> bool) -> Option<io::Result<()>> {
+    let write = || -> io::Result<()> {
+        let level = if let Some(percent) = percent {
+            let max = fs::read_to_string(dir.join("max_brightness"))?.trim().parse::<u32>()
+                .ok().filter(|&n| n > 0).ok_or_else(|| io::Error::other("Invalid brightness range"))?;
+            (u64::from(max) * u64::from(percent.min(100)) / 100).max(1)
+        } else { 0 };
+        OpenOptions::new().write(true).truncate(true).open(dir.join("brightness"))?
+            .write_all(level.to_string().as_bytes())
+    };
+    for _ in 0..40 {
+        match write() {
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
+                || matches!(e.raw_os_error(), Some(16 | 19)) => { // Linux EBUSY / ENODEV
+                if superseded(Duration::from_millis(50)) { return None; }
+            }
+            result => return Some(result),
+        }
+    }
+    Some(write())
+}
+
+#[test]
+fn delayed_backlight_probe_respects_sleep_and_reports_persistent_failures() {
+    let dir = std::env::temp_dir().join(format!("diamond-backlight-{}",std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let max = dir.join("max_brightness");
+    let brightness = dir.join("brightness");
+    assert!(set_backlight(&dir, Some(80), &|_| true).is_none());
+    assert_eq!(set_backlight(&dir, None, &|_| false).unwrap().unwrap_err().kind(), io::ErrorKind::NotFound);
+    let attempts = std::cell::Cell::new(0);
+    set_backlight(&dir, Some(40), &|_| {
+        attempts.set(attempts.get() + 1);
+        match attempts.get() {
+            1 => fs::write(&max, "1023\n").unwrap(),
+            2 => fs::write(&brightness, "358").unwrap(),
+            _ => panic!("backlight was ready"),
+        }
+        false
+    }).unwrap().unwrap();
+    assert_eq!(attempts.get(), 2);
+    assert_eq!(fs::read_to_string(&brightness).unwrap(), "409");
+    set_backlight(&dir, None, &|_| panic!()).unwrap().unwrap();
+    assert_eq!(fs::read_to_string(&brightness).unwrap(), "0");
+    fs::write(&max, "0").unwrap();
+    assert!(set_backlight(&dir, Some(40), &|_| panic!()).unwrap().is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
 
 struct SoundCue {
     cancel: mpsc::SyncSender<()>,
@@ -2250,11 +2307,6 @@ impl Settings {
             .args([self.volume.to_string(), ((!self.muted) as u8).to_string(), (speaker as u8).to_string()])
             .status()?;
         if status.success() { Ok(()) } else { Err(io::Error::other("Audio mixer unavailable")) }
-    }
-    fn display(&self) -> io::Result<()> {
-        let max: u32 = fs::read_to_string(format!("{BACKLIGHT}/max_brightness"))?.trim().parse()
-            .map_err(|_| io::Error::other("Invalid brightness range"))?;
-        fs::write(format!("{BACKLIGHT}/brightness"), (max * u32::from(self.brightness) / 100).max(1).to_string())
     }
 }
 #[test]
@@ -3036,6 +3088,35 @@ fn watch_native_display() -> Option<File> {
 }
 
 type AppIdentity = (PathBuf, Vec<PathBuf>);
+
+fn sd_apps_ready() -> bool {
+    !Path::new("/usb/diamond-apps.marker").is_file() ||
+        (Path::new(layout::SD_READY).is_file() && !Path::new("/storage-cancel").exists()
+         && !Path::new(layout::SD_INITIALIZE).exists() && !Path::new(layout::SD_ERASE_PERCENT).exists())
+}
+
+fn requires_sd((path, args): &AppIdentity) -> bool {
+    if path != Path::new(layout::app_runner()) {
+        return path.starts_with(layout::SD_ROOT) || path.starts_with("/share");
+    }
+    match args.first().and_then(|arg| arg.to_str()) {
+        Some("virtua" | "android" | "box86" | "debug-app" | "library-game" | "neogeo" | "camera") => true,
+        Some("media") => args.get(1).is_some_and(|p| p.starts_with("/share") || p.starts_with(layout::SD_ROOT)),
+        _ => false,
+    }
+}
+
+#[test]
+fn sd_gate_covers_launcher_guests_and_direct_installs() {
+    assert!(requires_sd(&collection_identity()));
+    assert!(requires_sd(&managed_app("Test").unwrap()));
+    for name in ["android", "box86", "camera", "neogeo", "library-game"] {
+        assert!(requires_sd(&(layout::app_runner().into(), vec![name.into()])));
+    }
+    assert!(!requires_sd(&(layout::app_runner().into(), vec!["xbox".into()])));
+    assert!(!requires_sd(&(layout::app_runner().into(), vec!["media".into(), "/storage/Device/test".into()])));
+}
+
 fn collection_guest(request: &str) -> Option<(AppIdentity, Option<String>)> {
     let (item, title) = match request.split_once('\t') {
         None => (request, None),
@@ -3777,13 +3858,11 @@ fn main() -> io::Result<()> {
     let display_tx = notice_tx.clone();
     let illuminated=Arc::new(Mutex::new(None));
     let light=Arc::clone(&illuminated);
-    let display = Service::new(move |s: Option<Settings>| {
-        let result=match s.as_ref() {
-            Some(s) => s.display(),
-            None => fs::write(format!("{BACKLIGHT}/brightness"), "0"),
-        };
+    let display = Service::interruptible(move |s: Option<Settings>, superseded| {
+        let Some(result) = set_backlight(Path::new(BACKLIGHT), s.as_ref().map(|s| s.brightness), superseded)
+            else { return; };
         *light.lock().unwrap()=(s.is_some() && result.is_ok()).then(Instant::now);
-        reporter("DISPLAY",result,&display_tx);
+        reporter("BACKLIGHT",result,&display_tx);
     });
     let factory = preferences::read(Path::new("/opt/diamond/etc/settings")).unwrap_or_default();
     let path = Path::new(layout::settings());
@@ -3891,6 +3970,7 @@ fn main() -> io::Result<()> {
     localization::set(language_selected);
     let mut language_picker = setup == SetupStep::Language;
     let mut initial_settings = false;
+    let mut initial_display = false;
     let mut status = wifi::Status::default();
     let mut settings_open = false;
     let mut home = true;
@@ -3942,7 +4022,8 @@ fn main() -> io::Result<()> {
     let mut native_volume_snapshot: Option<Vec<u8>> = None;
     let mut overlay_until = Instant::now();
     let gpu_requested = std::env::var("DIAMOND_GPU").as_deref() == Ok("1");
-    let mut gpu_retry = Instant::now() + Duration::from_secs(15);
+    let mut gpu_retry = Instant::now();
+    let mut last_renderer = "";
     let mut gpu_pending: Option<mpsc::Receiver<io::Result<Gpu>>> = None;
     let mut power_button = PowerButton::new();
     let mut power_menu = false;
@@ -3964,10 +4045,23 @@ fn main() -> io::Result<()> {
     let power_updates = Service::new(move |(foreground, standby, group)| power_policy.update(foreground, standby, group));
     let mut last_power_context = None;
     let mut next_power_check = Instant::now();
-    let mut storage_idle_since = None;
+    let mut storage_was_ready = false;
     let mut warm_launchers = std::env::var("DIAMOND_MEDIA").as_deref() != Ok("FLASH");
     let mut last_storage_refresh = Instant::now();
     loop {
+        // Expose the dashboard's own state separately from app rendering
+        // and the sysfs backlight. Only publish on a transition.
+        let renderer = if screen.gpu.is_some() { "Mali-450 (Lima)" }
+            else if screen.retiring.is_some() { "Releasing GPU" }
+            else if child.is_some() { "Application active" }
+            else if gpu_pending.is_some() { "Starting Mali" }
+            else if !gpu_requested { "Framebuffer (GPU disabled)" }
+            else if screen.gpu_failed || Instant::now() < gpu_retry { "Framebuffer (GPU retry pending)" }
+            else { "Framebuffer" };
+        if renderer != last_renderer {
+            let _ = fs::write("/run/diamond-dashboard-renderer", renderer);
+            last_renderer = renderer;
+        }
         lock_dirty |= alert_client.poll(&mut alerts,Instant::now());
         let frame = Instant::now();
         input_discovery.poll(&mut devices, frame);
@@ -4005,14 +4099,10 @@ fn main() -> io::Result<()> {
         let local_ready = storage_status.local;
         let pc_mode = storage_status.mode == "pc";
         let charge_only = storage_status.mode == "charge";
-        if storage_status.ready {
-            if storage_idle_since.is_none() {
-                if let Some(browser) = &mut browsing { browser.refresh(); }
-            }
-            storage_idle_since.get_or_insert(frame);
-        } else {
-            storage_idle_since = None;
+        if storage_status.ready && !storage_was_ready {
+            if let Some(browser) = &mut browsing { browser.refresh(); }
         }
+        storage_was_ready = storage_status.ready;
         if warm_launchers && screen.dashboard_ready && !standby && !storage_switching &&
             storage_status.ready && child.is_none() && launch_pending.is_none() && exit_pending.is_none() {
             warm_launchers = false;
@@ -4136,7 +4226,7 @@ fn main() -> io::Result<()> {
                         settings.setup_step(retained_language, clock::now().is_some(), true);
                         save.changes.previous = settings.fields();
                         screen.light = settings.light;
-                        if !standby { display.submit(Some(settings.clone())); }
+                        if initial_display && !standby { display.submit(Some(settings.clone())); }
                         if initial_settings { audio.submit((settings.clone(), jack)); }
                         if let Some(language) = settings.language {
                             language_selected = language;
@@ -4352,6 +4442,7 @@ fn main() -> io::Result<()> {
                         if exit_pending.is_some() || standby || power_menu || pairing.is_some() {
                             Some(b"Finish the system dialog or wake the device to launch".to_vec())
                         }
+                        else if !sd_apps_ready() { Some(b"SD card not ready".to_vec()) }
                         else if active_identity.as_ref().is_some_and(camera_identity) { Some(b"Close Camera before starting a debug app".to_vec()) }
                         else if !installed.is_file() && !installed.is_dir() { Some(b"App is not installed".to_vec()) }
                         else {
@@ -4443,7 +4534,9 @@ fn main() -> io::Result<()> {
             launch_pending.is_none() && exit_pending.is_none() && app_exiting.is_none() &&
             !standby && !power_menu && paused.is_none() && pairing.is_none() && !attachment_open {
             if let Some((guest,label))=app_control.as_mut().filter(|c|c.ready).and_then(|c|c.guest_request.take()) {
-                if signal_game(&child,&mut app_control,19) {
+                if requires_sd(&guest) && !sd_apps_ready() {
+                    notice = "SD CARD NOT READY".into();
+                } else if signal_game(&child,&mut app_control,19) {
                     if background.len()>=BACKGROUND_LIMIT { background.remove(0); }
                     background.push(BackgroundApp {
                         library: None, label: Default::default(), snapshot:None, output:active_output.take(), identity:collection.clone(),
@@ -4464,6 +4557,15 @@ fn main() -> io::Result<()> {
         // Native and managed J36 applications own fb0 while foreground.
         // Even the managed runner must wait for the previous worker to be
         // reaped; a pending startup must never race a new app's first frame.
+        // Recheck after queuing, before the splash, process spawn or resume.
+        if launch_pending.as_ref().is_some_and(requires_sd) && !sd_apps_ready() {
+            launch_pending = None;
+            launch_splash = None;
+            collection_child = None;
+            collection_label = None;
+            notice = "SD CARD NOT READY".into();
+            if let Some(log) = pending_output.take() { log.failed(&io::Error::other("SD card not ready")); }
+        }
         let runner_pending = launch_pending.as_ref().is_some_and(|(path,_)| path == Path::new(layout::app_runner()));
         if !attachment_open && pairing.is_none() && child.is_none() && paused.is_none()
             && gpu_released && screen.gpu.is_none() && gpu_pending.is_none()
@@ -4611,9 +4713,12 @@ fn main() -> io::Result<()> {
                 }
             }
         }
+        if !initial_display && screen.dashboard_ready {
+            initial_display = true;
+            display.submit(if standby && preview_until.is_none() { None } else { Some(settings.clone()) });
+        }
         if !initial_settings && Path::new("/audio-ready").exists() {
             initial_settings = true;
-            display.submit(if standby && preview_until.is_none() { None } else { Some(settings.clone()) });
             audio.submit((settings.clone(), jack));
         }
         if exit_pending.is_some() { standby = false; power_menu = false; }
@@ -4759,7 +4864,14 @@ fn main() -> io::Result<()> {
             screen.gpu_failed=false;
             gpu_retry=frame+Duration::from_secs(10);
         }
-        if recent_selection.is_none() && paused.is_none() && usb_prompt.is_none() && gpu_requested && !pc_mode && !setup_required && !language_picker && storage_idle_since.is_some_and(|since| frame.duration_since(since) >= Duration::from_secs(10)) && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && exit_pending.is_none() && launch_pending.is_none() && frame >= gpu_retry && child.is_none() && (Path::new("/dev/dri/renderD128").exists() || Path::new("/dev/dri/card0").exists()) {
+        // The renderer lives on the system volume, independent of VIRTUA
+        // being exported to a PC. Wait for readiness, not a fixed boot delay.
+        let can_render = gpu_requested && screen.dashboard_ready && storage_status.ready
+            && recent_selection.is_none() && paused.is_none() && usb_prompt.is_none()
+            && !setup_required && !language_picker && child.is_none()
+            && exit_pending.is_none() && launch_pending.is_none();
+        if can_render && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && frame >= gpu_retry
+            && (Path::new("/dev/dri/renderD128").exists() || Path::new("/dev/dri/card0").exists()) {
             let (tx,rx) = mpsc::channel();
             let (w,h) = (screen.width,screen.height);
             thread::spawn(move || { let _ = tx.send(Gpu::open(w,h)); });
@@ -4768,7 +4880,7 @@ fn main() -> io::Result<()> {
         if let Some(rx) = &gpu_pending {
             match rx.try_recv() {
                 Ok(Ok(gpu)) => {
-                    if recent_selection.is_none() && paused.is_none() && usb_prompt.is_none() && child.is_none() && exit_pending.is_none() && launch_pending.is_none() && !setup_required && !language_picker && !pc_mode {
+                    if can_render {
                         screen.gpu = Some(gpu); gpu_retry=frame;
                         eprintln!("Diamond: Mali dashboard renderer active");
                     } else { screen.retiring = gpu.retire(); }
@@ -5193,6 +5305,10 @@ fn main() -> io::Result<()> {
                     if card.expanding.is_some() { continue; }
                     let index = card.focus(&background);
                     let switching = matches!(key,28|0x130|0x13b) && index < background.len();
+                    if switching && requires_sd(&background[index].identity) && !sd_apps_ready() {
+                        notice = "SD CARD NOT READY".into();
+                        continue;
+                    }
                     match key {
                         103|105|106|108 => card.navigate(&background,matches!(key,106|108)),
                         0x133 if index < background.len() => {
@@ -5302,6 +5418,10 @@ fn main() -> io::Result<()> {
                     103 | 105 => *selected = selected.saturating_sub(1),
                     108 | 106 => *selected = (*selected+1).min(background.len().saturating_sub(1)),
                     28 | 0x130 | 0x13b => if let Some(app) = background.get(*selected) {
+                        if requires_sd(&app.identity) && !sd_apps_ready() {
+                            notice = "SD CARD NOT READY".into();
+                            continue;
+                        }
                         browser_start_retried = false;
                         browser_retry_at = Instant::now();
                         launch_pending = Some(app.identity.clone());
@@ -5560,6 +5680,8 @@ fn main() -> io::Result<()> {
                         0 | 7 | 8 => {
                             if std::env::var("DIAMOND_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
+                            } else if !sd_apps_ready() {
+                                notice = "SD CARD NOT READY".into();
                             } else {
                                 screen.retire_gpu();
                                 launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(match home_tiles[home_selected] {0=>"virtua",7=>"android",_=>"box86"})]));
@@ -5573,6 +5695,8 @@ fn main() -> io::Result<()> {
                         9 | 10 | 11 => {
                             if std::env::var("DIAMOND_MEDIA").as_deref() == Ok("FLASH") {
                                 notice = "INTERNAL APPS OFFLINE".into();
+                            } else if home_tiles[home_selected] != 11 && !sd_apps_ready() {
+                                notice = "SD CARD NOT READY".into();
                             } else {
                                 screen.retire_gpu();
                                 launch_pending = Some((PathBuf::from(layout::app_runner()),vec![PathBuf::from(match home_tiles[home_selected] {10=>"neogeo",11=>"books",_=>"camera"})]));

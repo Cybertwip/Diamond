@@ -21,6 +21,46 @@ func (f *fixture) initialStage(root *os.File) string {
 	return filepath.Join(root.Name(), "update")
 }
 
+func TestCleanupOnlyAfterBothSlotsAreInstalled(t *testing.T) {
+	f := newFixture(t, "j36-ultra", "arm")
+	root := testDir(t)
+	dir := f.initialStage(root)
+	for _, incomplete := range []installed{{8, 5}, {9, 4}} {
+		if err := f.cleanupInstalled(context.Background(), root, incomplete); err == nil {
+			t.Fatal("pending release was eligible")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "update.ctw")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := f.cleanupInstalled(context.Background(), root, installed{9, 5}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if entries, err := os.ReadDir(root.Name()); err != nil || len(entries) != 0 {
+		t.Fatal("update files left behind", entries, err)
+	}
+}
+
+func TestCleanupProtectsUnknownAndDamagedFiles(t *testing.T) {
+	for _, file := range []string{"notes.txt", "update.ctw", receipt} {
+		f := newFixture(t, "j36-ultra", "arm")
+		root := testDir(t)
+		dir := f.initialStage(root)
+		name := filepath.Join(dir, file)
+		if err := os.WriteFile(name, []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.cleanupInstalled(context.Background(), root, installed{9, 5}); err == nil {
+			t.Fatal("accepted modified transfer", file)
+		}
+		if b, err := os.ReadFile(name); err != nil || string(b) != "keep" {
+			t.Fatal("changed file was removed", name, err)
+		}
+	}
+}
+
 func TestRepeatedOTA(t *testing.T) {
 	f := newFixture(t, "alcatel-pixi7", "arm64")
 	root := testDir(t)
