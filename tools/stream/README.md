@@ -8,7 +8,24 @@ Preview a J36 Ultra on your computer and send the same picture to a TV. The comp
 4. Choose **24 FPS**, **30 FPS** or **60 FPS** before or during playback. The default is 30. The footer measures new preview frames per second. It can fall to zero on a still image.
 5. Under **Display output**, select the TV and **Send to display**. With one display, its name appears without a menu. Press **Esc** to exit full screen and return to the controls.
 
-Video is 640 × 480 at 4:3. The source and connection may limit the measured frame rate. Older J36 Wi-Fi receivers limit playback to 30 FPS. The updated receiver ships in the apps OTA. Audio stays on the J36. Stop the USB stream before running other USB Debug or flash commands. Removing a computer from the handheld's paired list ends its stream.
+Video is 640 × 480 at 4:3. The source and connection may limit the measured frame rate. Older J36 Wi-Fi receivers limit playback to 30 FPS. The updated receiver ships in the apps OTA. Stop the USB stream before running other USB Debug or flash commands. Removing a computer from the handheld's paired list ends its stream.
+
+## Audio and controls
+
+Stereo playback starts automatically on your computer's default audio output. Choose the TV as the system audio output before starting the stream to hear it over HDMI. The speaker button mutes the viewer independently of the J36. Stream reads the handheld's playback audio and leaves its speakers and headphone settings alone. It never opens a microphone. Older receivers continue to provide video with unsupported controls disabled.
+
+Open **Controls** and enable **Gamepad**, **Keyboard**, or both. Close the panel with **Done** and keep the preview or full-screen window focused. The first compatible gamepad and keyboard share one controller on the J36. The desktop OS must recognize the GIP or HID gamepad. On Linux the current user needs read access to its gamepad event node and the ALSA runtime for sound. Pressing keys in the controls panel previews their positions locally. Input stops when you open the controls panel, switch away from the viewer, or stop streaming.
+
+| Keyboard | J36 |
+|---|---|
+| W A S D | D-pad |
+| Arrow keys | Left stick |
+| J K U I | A B X Y |
+| Q E | L1 R1 |
+| 1 3 | L2 R2 |
+| Z X | L3 R3 |
+| Enter, Backspace, Tab | Start, Select, Menu |
+| Esc | Leave full screen on the computer |
 
 For the Android viewer, see the [Android setup and build instructions](android/README.md). Build its APK with `make stream -j16 PLATFORM=android`. Android Wi-Fi needs the updated receiver.
 

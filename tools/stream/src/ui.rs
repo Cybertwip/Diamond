@@ -548,13 +548,13 @@ fn gamepad_icon(p: &Painter, at: Pos2, color: C) {
     ];
     p.add(egui::Shape::closed_line(
         points.map(|(x, y)| at + vec2(x, y)).to_vec(),
-        Stroke::new(1.7, color),
+        Stroke::new(1.7_f32, color),
     ));
     for (x, y) in [(2., 0.), (0., 2.)] {
         let center = at - vec2(5., 1.);
         p.line_segment(
             [center - vec2(x, y), center + vec2(x, y)],
-            Stroke::new(1.6, color),
+            Stroke::new(1.6_f32, color),
         );
     }
     for offset in [vec2(3., 0.), vec2(6., -2.)] {
@@ -572,13 +572,13 @@ fn speaker_icon(p: &Painter, at: Pos2, color: C, muted: bool) {
     ];
     p.add(egui::Shape::closed_line(
         points.map(|(x, y)| at + vec2(x, y)).to_vec(),
-        Stroke::new(1.6, color),
+        Stroke::new(1.6_f32, color),
     ));
     if muted {
         for h in [-3., 3.] {
             p.line_segment(
                 [at + vec2(4., h), at + vec2(10., -h)],
-                Stroke::new(1.7, color),
+                Stroke::new(1.7_f32, color),
             );
         }
     } else {
@@ -590,7 +590,7 @@ fn speaker_icon(p: &Painter, at: Pos2, color: C, muted: bool) {
                         at + vec2(angle.cos(), angle.sin()) * r
                     })
                     .collect(),
-                Stroke::new(1.6, color),
+                Stroke::new(1.6_f32, color),
             ));
         }
     }
@@ -676,9 +676,10 @@ impl Panel {
         let frame = egui::Frame::new()
             .fill(CARD)
             .corner_radius(18)
-            .stroke(Stroke::new(1., EDGE))
+            .stroke(Stroke::new(1_f32, EDGE))
             .inner_margin(22);
         let modal = egui::Modal::new("controls-panel".into())
+            .area(egui::Modal::default_area("controls-panel".into()).fade_in(false))
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(542.);
@@ -714,7 +715,7 @@ impl Panel {
                         p.rect_stroke(
                             r,
                             11,
-                            Stroke::new(1., if *on { BLUE } else { EDGE }),
+                            Stroke::new(1_f32, if *on { BLUE } else { EDGE }),
                             egui::StrokeKind::Inside,
                         );
                         text(
@@ -775,13 +776,18 @@ impl Panel {
                             C::from_rgb(30, 48, 73)
                         },
                     );
-                    p.rect_stroke(rect, 7, Stroke::new(1., tint), egui::StrokeKind::Inside);
+                    p.rect_stroke(rect, 7, Stroke::new(1_f32, tint), egui::StrokeKind::Inside);
                     let key_pos = if label {
                         rect.center() - vec2(0., 9.)
                     } else {
                         rect.center()
                     };
-                    text(p, key_pos, Align2::CENTER_CENTER, key, 16., INK);
+                    if idx>=17 {
+                        let dir=[vec2(0.,-1.),vec2(0.,1.),vec2(-1.,0.),vec2(1.,0.)][idx-17];
+                        p.arrow(key_pos-dir*7.,dir*14.,Stroke::new(1.8_f32,INK));
+                    } else {
+                        text(p, key_pos, Align2::CENTER_CENTER, key, 16., INK);
+                    }
                     if label {
                         text(
                             p,
@@ -804,7 +810,7 @@ impl Panel {
                 p.hline(
                     (at.x + 18.)..=(bounds.max.x - 18.),
                     at.y + 138.,
-                    Stroke::new(1., EDGE),
+                    Stroke::new(1_f32, EDGE),
                 );
                 for (i, idx) in [8, 9, 10, 11, 15, 16, 14, 13, 12].into_iter().enumerate() {
                     cap(

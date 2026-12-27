@@ -8,8 +8,9 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::Duration,
 };
+#[cfg(not(target_os="linux"))]
+use std::time::Duration;
 type Stereo = [i16; 2];
 
 pub const MAX_BYTES: usize = 32768;
@@ -39,6 +40,7 @@ struct Queue {
     frames: VecDeque<Stereo>,
     rate: u32,
     playing: bool,
+    waiting: usize,
     phase: u64,
 }
 impl Default for Queue {
@@ -47,6 +49,7 @@ impl Default for Queue {
             frames: VecDeque::with_capacity(10000),
             rate: 48000,
             playing: false,
+            waiting: 0,
             phase: 0,
         }
     }
@@ -56,6 +59,7 @@ impl Queue {
         self.frames.clear();
         self.phase = 0;
         self.playing = false;
+        self.waiting = 0;
     }
     fn push(&mut self, rate: u32, bytes: &[u8]) {
         if rate != self.rate {
@@ -75,10 +79,11 @@ impl Queue {
             }));
     }
     fn render(&mut self, frames: &mut [Stereo], output: u32) {
-        // About one 24 Hz packet of jitter protection. Play short UI effects
-        // as soon as there is a complete callback's worth of sound.
+        // Buffer at most one 24 Hz interval at startup. Short UI effects
+        // must also play when no more audio arrives.
         let threshold = self.rate as usize * 42 / 1000;
-        if !self.playing && self.frames.len() < threshold {
+        if !self.playing && self.frames.len() < threshold && self.waiting < output as usize * 42 / 1000 {
+            if !self.frames.is_empty() { self.waiting+=frames.len(); }
             frames.fill([0; 2]);
             return;
         }
@@ -259,5 +264,11 @@ mod tests {
         assert_eq!(q.frames.len(), 1);
         q.render(&mut samples, 48000);
         assert!(samples.iter().all(|p| p == &[0, 0]));
+        let mut heard=false;
+        for _ in 0..20 {
+            q.render(&mut samples,48000);
+            heard |= samples[0]==[1,0];
+        }
+        assert!(heard && q.frames.is_empty());
     }
 }
