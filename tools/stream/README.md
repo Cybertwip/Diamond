@@ -14,7 +14,11 @@ Video is 640 × 480 at 4:3. The source and connection may limit the measured fra
 
 Stereo playback starts automatically on your computer's default audio output. Choose the TV as the system audio output before starting the stream to hear it over HDMI. The speaker button mutes the viewer independently of the J36. Stream reads the handheld's playback audio and leaves its speakers and headphone settings alone. It never opens a microphone. Older receivers continue to provide video with unsupported controls disabled.
 
-Open **Controls** and enable **Gamepad**, **Keyboard**, or both. Close the panel with **Done** and keep the preview or full-screen window focused. The first compatible gamepad and keyboard share one controller on the J36. The desktop OS must recognize the GIP or HID gamepad. On Linux the current user needs read access to its gamepad event node and the ALSA runtime for sound. Pressing keys in the controls panel previews their positions locally. Input stops when you open the controls panel, switch away from the viewer, or stop streaming.
+Open **Controls** and enable **Gamepad**, **Keyboard**, or both. Press a button or move the left stick to check the highlighted keys locally. Close the panel with **Done** and keep the preview or full-screen window focused. The first compatible gamepad and keyboard share one controller on the J36. Input stops when you open the controls panel, switch away from the viewer, or stop streaming.
+
+Opening **Controls** starts wired controller detection. Stream can initialize supported PDP, Microsoft Xbox One/Series, PowerA and Virtua J36 GIP gamepads over USB. Allow a few seconds for the name to appear. The Xbox button maps to Menu, View to Select and the controller's Menu button to Start. Both sticks are analog. The J36 treats L2 and R2 as buttons at one-quarter travel. Controllers already claimed by an OS driver use the OS gamepad path, as do supported HID controllers. Stream never detaches a driver.
+
+On Linux, allow access to the gamepad event node for system controllers or to the USB device for unclaimed GIP controllers. Sound uses the ALSA runtime. Desktop builds include libusb through Cargo's vendored `rusb` feature, so the Stream viewer does not require a separate libusb installation.
 
 | Keyboard | J36 |
 |---|---|

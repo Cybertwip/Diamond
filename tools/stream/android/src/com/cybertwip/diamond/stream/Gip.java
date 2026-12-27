@@ -64,6 +64,7 @@ final class Gip {
         if (command != INPUT || length < 14) return OTHER;
         packet.order(ByteOrder.LITTLE_ENDIAN);
         int keys = packet.getShort(4) & 0xffff;
+        // ABXY, D-pad, shoulders and stick clicks in diamond-pad/1 order.
         buttons = (keys & 0xf0) | ((keys & 0x0f00) >> 8) | ((keys & 0x3000) >> 4) | ((keys & 0xc000) << 1);
         if ((keys & 4) != 0) buttons |= Pad.START;
         if ((keys & 8) != 0) buttons |= Pad.SELECT;
@@ -77,7 +78,9 @@ final class Gip {
     }
 
     private static byte stick(int value) {
-        return Pad.axis(value / (value < 0 ? 32768f : 32767f), 0);
+        // Keep the desktop viewer's 15% dead zone and symmetric rounding.
+        if (Math.abs(value) < 4915) return 0;
+        return (byte) ((value * 127 + Integer.signum(value) * 16384) / 32768);
     }
 
     void publish(Pad pad, int id) {

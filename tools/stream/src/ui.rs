@@ -755,7 +755,13 @@ impl Panel {
                 let cap = |idx: usize, x: f32, y: f32, w: f32, h: f32, label: bool| {
                     let (_, key, meaning) = crate::controls::BINDINGS[idx];
                     let active = c.keys & (1 << idx) != 0
-                        || (idx < 17 && c.physical[idx / 8] & (1 << (idx % 8)) != 0);
+                        || match idx {
+                            17 => (c.physical[5] as i8) < 0,
+                            18 => (c.physical[5] as i8) > 0,
+                            19 => (c.physical[4] as i8) < 0,
+                            20 => (c.physical[4] as i8) > 0,
+                            _ => c.physical[idx / 8] & (1 << (idx % 8)) != 0,
+                        };
                     let rect = Rect::from_min_size(at + vec2(x, y), vec2(w, h));
                     let tint = if active { MINT } else { EDGE };
                     p.rect_filled(

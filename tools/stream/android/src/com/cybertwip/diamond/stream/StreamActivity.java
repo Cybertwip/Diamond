@@ -52,6 +52,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
     private Output output;
     private Session session;
     private AndroidInput input;
+    private WiredGamepad wired;
     private boolean resumed, controlsAvailable;
     private ImageButton controls;
     private ImageButton sound;
@@ -78,9 +79,11 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         manual = getPreferences(MODE_PRIVATE).getString("ip", null);
         if (manual != null && Discovery.address(manual) == null) manual = null;
         input = new AndroidInput(getSystemService(InputManager.class), this::refreshControls);
+        wired = new WiredGamepad(this, usb, input, this::refreshControls);
         output = new Output(this, this::refreshOutput);
         build();
         IntentFilter filter = new IntentFilter(PERMISSION);
+        filter.addAction(WiredGamepad.PERMISSION);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -111,6 +114,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         if (discovery != null) discovery.interrupt();
         discovery = null;
         stopStream();
+        wired.enable(false);
         input.stop();
         output.stop();
         super.onStop();
@@ -124,7 +128,9 @@ public final class StreamActivity extends Activity implements Session.Viewer {
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (PERMISSION.equals(intent.getAction())) {
+            if (WiredGamepad.PERMISSION.equals(intent.getAction())) {
+                wired.permission(intent.getIdentifier());
+            } else if (PERMISSION.equals(intent.getAction())) {
                 if (pending == null) return;
                 UsbDevice device = usb.getDeviceList().get(pending);
                 pending = null;
@@ -135,6 +141,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
                     begin(device);
                 }
             } else {
+                wired.scan();
                 if (session != null && devices.containsKey(source) && !usb.getDeviceList().containsKey(source))
                     stopStream();
                 if (started) findSources();
@@ -373,7 +380,9 @@ public final class StreamActivity extends Activity implements Session.Viewer {
     }
 
     private void refreshControls() {
-        input.focus(resumed && hasWindowFocus() && output.live() && !stopping && controlsAvailable
+        boolean live = started && output.live() && !stopping && controlsAvailable;
+        wired.enable(live && input.gamepad);
+        input.focus(resumed && hasWindowFocus() && live
                 && (controlsDialog == null || !controlsDialog.isShowing()));
         boolean selected = input.gamepad || input.keyboard;
         boolean unavailable = output.live() && !controlsAvailable;
@@ -381,7 +390,8 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         controls.setBackground(pill(selected && !unavailable ? BLUE : CARD, 12));
         controls.setColorFilter(unavailable && selected ? 0xffffcd8a : selected ? INK : ACCENT);
         if (controlsDialog != null) {
-            padInfo.setText(input.padName == null ? "Connect a USB or Bluetooth controller" : input.padName);
+            padInfo.setText(input.padName != null ? input.padName : wired.status != null ? wired.status :
+                    input.gamepad && !live ? "Wired USB access starts with the stream" : "Connect a USB or Bluetooth controller");
             keyboardInfo.setText(input.keyboardName == null ? "No external keyboard connected" : input.keyboardName);
             sharingInfo.setText(unavailable ? "Update the J36 to share controls on this connection."
                     : "Input goes to the J36 only while the live viewer has focus.");

@@ -2,6 +2,7 @@
 package com.cybertwip.diamond.stream;
 
 import android.hardware.input.InputManager;
+import android.hardware.usb.UsbDevice;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -14,7 +15,7 @@ final class AndroidInput implements InputManager.InputDeviceListener {
     private final InputManager manager;
     private final Runnable refresh;
     boolean gamepad, keyboard;
-    String padName, keyboardName;
+    String padName, wiredName, keyboardName;
     private boolean focused;
 
     AndroidInput(InputManager manager, Runnable refresh) {
@@ -44,6 +45,15 @@ final class AndroidInput implements InputManager.InputDeviceListener {
                 && device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
     }
 
+    boolean owns(UsbDevice usb) {
+        for (int id : manager.getInputDeviceIds()) {
+            InputDevice device = manager.getInputDevice(id);
+            if (isPad(device) && device.getVendorId() == usb.getVendorId()
+                    && device.getProductId() == usb.getProductId()) return true;
+        }
+        return false;
+    }
+
     private void scan() {
         padName = keyboardName = null;
         for (int id : manager.getInputDeviceIds()) {
@@ -61,7 +71,8 @@ final class AndroidInput implements InputManager.InputDeviceListener {
 
     void focus(boolean active) {
         focused = active;
-        pad.enable(active && ((gamepad && padName != null) || (keyboard && keyboardName != null)));
+        pad.enable(active && ((gamepad && (padName != null || wiredName != null))
+                || (keyboard && keyboardName != null)));
     }
 
     static int controller(int key) {

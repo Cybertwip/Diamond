@@ -64,6 +64,7 @@ struct Desktop {
     proxy: EventLoopProxy<Event>,
     next_scan: Instant,
     pads: controls::Gamepads,
+    wired: gip::Wired,
     next_pad: Instant,
     modifiers: ModifiersState,
     scanning: bool,
@@ -120,6 +121,7 @@ impl Desktop {
             proxy,
             next_scan: Instant::now(),
             pads: Default::default(),
+            wired: Default::default(),
             next_pad: Instant::now(),
             modifiers: Default::default(),
             scanning: false,
@@ -292,11 +294,17 @@ impl Desktop {
             && (self.panel.controls.open
                 || (self.panel.live && self.panel.supports_pad && self.panel.controls.gamepad));
         if !active {
+            let c = &mut self.panel.controls;
+            self.wired.pause(c.open || c.gamepad);
+            c.physical = [0; 8];
             self.next_pad = now;
             return;
         }
         if now >= self.next_pad {
-            let (name, report) = self.pads.sample();
+            let (name, report) = match self.wired.sample(!self.panel.controls.open) {
+                Some((name, report)) => (Some(name), report),
+                None => self.pads.sample(),
+            };
             let c = &mut self.panel.controls;
             if c.open && (c.name != name || c.physical != report) {
                 self.main.request_redraw();
@@ -438,6 +446,7 @@ impl Desktop {
 
     fn draw(&mut self, el: &ActiveEventLoop, capture: Vec<egui::UserData>) {
         let input = self.input.take_egui_input(&self.main);
+        let controls_were_open = self.panel.controls.open;
         let mut action = None;
         self.panel.wireless =
             self.panel.manual || matches!(self.sources.get(self.panel.port), Some(Source::Lan(_)));
@@ -446,6 +455,10 @@ impl Desktop {
                 action = Some(a);
             }
         });
+        if controls_were_open != self.panel.controls.open {
+            self.panel.controls.physical = [0; 8];
+            self.next_pad = Instant::now();
+        }
         self.input
             .handle_platform_output(&self.main, output.platform_output);
         let shapes = self.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -506,6 +519,7 @@ impl ApplicationHandler<Event> for App {
             WindowEvent::Focused(focus) => {
                 d.panel.controls.keys = 0;
                 d.panel.controls.physical = [0; 8];
+                d.wired.pause(true);
                 d.modifiers = ModifiersState::default();
                 d.next_pad = Instant::now();
                 if !focus {
