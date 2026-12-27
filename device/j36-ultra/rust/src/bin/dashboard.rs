@@ -1064,6 +1064,24 @@ mod fullscreen_splash_tests {
     }
 
     #[test]
+    fn streaming_launch_updates_only_the_animation_after_a_complete_frame() {
+        let (mut screen,path,mut expected)=fixture(640,480,12,true);
+        let mut source=vec![0;640*480];
+        boot_splash::render_frame(&mut source,6,false,"Aurora Store",0);
+        let viewport=boot_splash::Viewport::new(640,480).unwrap();
+        for phase in [0,22,213,923] {
+            boot_splash::animate(&mut source,6,phase);
+            screen.present_splash_frame(&source,true).unwrap();
+            assert!(screen.splash_valid);
+            assert!(viewport.write_xrgb8888(&source,&mut expected,screen.stride));
+            assert_eq!(fs::read(&path).unwrap(),expected);
+        }
+        screen.present().unwrap();
+        assert!(!screen.splash_valid);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn splash_covers_each_visible_pixel_and_preserves_padding() {
         let mut source = vec![0;boot_splash::WIDTH*boot_splash::HEIGHT];
         boot_splash::render_frame(&mut source,8,false,"STARTING DIAMOND",128);

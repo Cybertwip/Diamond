@@ -16,6 +16,7 @@ final class Session extends Thread {
 
     interface Viewer {
         void controlsAvailable(boolean available);
+        void audioAvailable(boolean available, boolean failed);
         void pairing(String fingerprint);
         void frame(int[] pixels);
         void fps(float fps);
@@ -26,6 +27,7 @@ final class Session extends Thread {
     private final Connector connector;
     private final Viewer viewer;
     private final Pad pad;
+    private final AudioPlayer audio;
     private final int[] latest = new int[Frames.WIDTH * Frames.HEIGHT];
     private boolean pending;
     private volatile boolean stopped;
@@ -36,8 +38,13 @@ final class Session extends Thread {
         this.connector = connector;
         this.viewer = viewer;
         this.pad = pad;
+        audio = new AudioPlayer(() -> main.post(() -> {
+            if (!stopped) viewer.audioAvailable(false, true);
+        }));
         setTarget(fps);
     }
+
+    void mute(boolean mute) { audio.mute(mute); }
 
     void setTarget(int fps) {
         if (fps != 24 && fps != 30 && fps != 60) throw new IllegalArgumentException("Unknown FPS");
@@ -46,6 +53,7 @@ final class Session extends Thread {
 
     void stopStreaming() {
         stopped = true;
+        audio.shutdown();
         interrupt();
     }
 
@@ -71,12 +79,21 @@ final class Session extends Thread {
             Frames decoder = new Frames();
             byte[] report = new byte[Pad.SIZE];
             boolean supported = stream.controls();
-            main.post(() -> { if (!stopped) viewer.controlsAvailable(supported); });
+            boolean av = stream.audio();
+            main.post(() -> {
+                if (!stopped) {
+                    viewer.controlsAvailable(supported);
+                    viewer.audioAvailable(av, false);
+                }
+            });
+            if (av) audio.start();
             long since = System.nanoTime(), deadline = since;
             int count = 0;
             while (!stopped) {
                 byte[] controls = supported && pad.snapshot(report) ? report : null;
-                if (decoder.decode(stream.pull(decoder.packet, controls))) {
+                boolean changed = decoder.decode(stream.pull(decoder.packet, controls), av);
+                if (decoder.pcmBytes > 0) audio.offer(decoder);
+                if (changed) {
                     publish(decoder.pixels);
                     count++;
                 }
@@ -100,6 +117,15 @@ final class Session extends Thread {
             error = "The handheld closed the video connection.";
         } catch (Exception e) {
             error = e.getMessage() == null ? "Could not start the stream." : e.getMessage();
+        } finally {
+            audio.shutdown();
+            while (audio.isAlive()) {
+                try {
+                    audio.join();
+                } catch (InterruptedException ignored) {
+                    // stopStreaming also interrupts a blocked network worker.
+                }
+            }
         }
         String result = error;
         main.post(() -> viewer.ended(this, stopped ? null : result));

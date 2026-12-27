@@ -593,7 +593,7 @@ mod tests {
             let mut screen=Screen{file:std::fs::OpenOptions::new().read(true).write(true).open("/dev/null").unwrap(),
                 mapped:None,width,height,stride:width*4,pixels:vec![0;width*height*4],gpu:None,retiring:None,
                 #[cfg(feature="touch-dashboard")] gpu_scanout_unconfirmed:false,
-                gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,light:false};
+                gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,splash_valid:false,light:false};
             let now=Instant::now();let mut o=Overlay::new(Mode::Alert);o.apply(state(vec![sms("1")]),now);o.button(Button::Reply,now);o.draw(&mut screen);
             let keyboard_top=height as i32-((height as i32-155)/4).clamp(26,48)*4-38;
             assert_eq!(o.hits.len(),2);

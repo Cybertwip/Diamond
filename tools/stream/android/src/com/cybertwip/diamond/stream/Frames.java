@@ -10,7 +10,9 @@ final class Frames {
     static final int WIDTH = 640, HEIGHT = 480;
     private static final int TW = 32, TH = 16, TILE = TW * TH, COUNT = WIDTH * HEIGHT / TILE;
     static final int LIMIT = 16 + COUNT * (4 + TILE * 2);
-    final byte[] packet = new byte[LIMIT];
+    static final int MAX_PCM = 32768, AV_HEADER = 8;
+    final byte[] packet = new byte[LIMIT + AV_HEADER + MAX_PCM];
+    int rate, pcmOffset, pcmBytes;
     final int[] pixels = new int[WIDTH * HEIGHT];
     private final int[] tile = new int[TILE];
     private final Adler32 checksum = new Adler32();
@@ -33,18 +35,35 @@ final class Frames {
         if (!condition) throw new IOException("Invalid video frame. Restart the stream.");
     }
 
-    boolean decode(int size) throws IOException {
+    boolean decode(int size, boolean audio) throws IOException {
+        rate = pcmOffset = pcmBytes = 0;
+        int base = 0;
+        if (audio) {
+            // AV replies carry independently sized DVF1 and interleaved stereo S16LE.
+            require(size >= AV_HEADER && size <= packet.length);
+            int video = integer(0);
+            rate = integer(4);
+            require(video >= 0 && video <= LIMIT && video <= size - AV_HEADER);
+            pcmOffset = AV_HEADER + video;
+            pcmBytes = size - pcmOffset;
+            require(pcmBytes <= MAX_PCM && pcmBytes % 4 == 0);
+            require(pcmBytes == 0 ? rate == 0 : rate >= 8000 && rate <= 48000);
+            if (video == 0) return false;
+            base = AV_HEADER;
+            size = pcmOffset;
+        }
         if (size == 0 && sequence >= 0) return false;
         int previous = sequence;
         sequence = -1; // Never use a partial frame as a base, even after an exception.
-        require(size >= 16 && size <= LIMIT && integer(0) == 0x31465644 && integer(8) == size - 16);
-        int seq = word(4), count = word(6);
+        require(size - base >= 16 && size - base <= LIMIT && integer(base) == 0x31465644
+                && integer(base + 8) == size - base - 16);
+        int seq = word(base + 4), count = word(base + 6);
         require(count > 0 && count <= COUNT && (count == COUNT || previous == ((seq - 1) & 65535)));
         checksum.reset();
-        checksum.update(packet, 0, 12);
-        checksum.update(packet, 16, size - 16);
-        require((int) checksum.getValue() == integer(12));
-        int at = 16, next = 0;
+        checksum.update(packet, base, 12);
+        checksum.update(packet, base + 16, size - base - 16);
+        require((int) checksum.getValue() == integer(base + 12));
+        int at = base + 16, next = 0;
         for (int i = 0; i < count; ++i) {
             require(at + 4 <= size);
             int index = word(at), runs = word(at + 2);

@@ -50,7 +50,7 @@ public final class StreamTest {
 
     private static boolean decode(Frames f, byte[] data) throws IOException {
         System.arraycopy(data, 0, f.packet, 0, data.length);
-        return f.decode(data.length);
+        return f.decode(data.length, false);
     }
 
     private static void rejected(Frames frames, byte[] packet) {
@@ -85,31 +85,65 @@ public final class StreamTest {
         buf.write(value);
     }
 
-    private static void usb(byte[] key, byte[] change, boolean encoder, boolean padSupport) throws Exception {
+    private static byte[] av(byte[] video, int rate, byte[] pcm) {
+        return ByteBuffer.allocate(8 + video.length + pcm.length).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(video.length).putInt(rate).put(video).put(pcm).array();
+    }
+
+    private static void audio() throws Exception {
+        Frames f = new Frames();
+        for (byte[] data : new byte[][]{EMPTY, new byte[7], av(new byte[1], 0, EMPTY),
+                av(EMPTY, 0, new byte[4]), av(EMPTY, 48000, EMPTY), av(EMPTY, 48000, new byte[3]),
+                av(EMPTY, 7999, new byte[4]), av(EMPTY, 48001, new byte[4]),
+                av(EMPTY, 8000, new byte[Frames.MAX_PCM + 4]),
+                {(byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, 0, 0, 0, 0}}) {
+            System.arraycopy(data, 0, f.packet, 0, data.length);
+            try {
+                f.decode(data.length, true);
+                throw new AssertionError("Invalid AV reply accepted");
+            } catch (IOException expected) {}
+        }
+        for (int rate : new int[]{8000, 44100, 48000}) {
+            byte[] packet = av(EMPTY, rate, new byte[Frames.MAX_PCM]);
+            System.arraycopy(packet, 0, f.packet, 0, packet.length);
+            assert !f.decode(packet.length, true) && f.rate == rate && f.pcmBytes == Frames.MAX_PCM;
+        }
+    }
+
+    private static void usb(byte[] key, byte[] change, boolean encoder, boolean padSupport, boolean audio) throws Exception {
         KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         Identity host = new Identity(pair);
         ByteArrayOutputStream script = new ByteArrayOutputStream(), sent = new ByteArrayOutputStream();
-        for (String line : new String[]{"Diamond J36 debug 1\n", "pair-v1 video-dvf1" + (padSupport ? " video-pad1" : "") + "\n", "ab".repeat(32),
+        String caps = "pair-v1 video-dvf1" + (padSupport ? " video-pad1" : "") + (audio ? " video-av1" : "");
+        for (String line : new String[]{"Diamond J36 debug 1\n", caps + "\n", "ab".repeat(32),
                 "unpaired", "pending", "paired for this boot"}) reply(script, 1, line.getBytes(StandardCharsets.US_ASCII));
-        reply(script, 2, key);
-        reply(script, 2, EMPTY);
-        reply(script, 2, change);
+        byte[] samples = {12, 0, -5, -1};
+        reply(script, 2, audio ? av(key, 48000, samples) : key);
+        reply(script, 2, audio ? av(EMPTY, 44100, samples) : EMPTY);
+        reply(script, 2, audio ? av(change, 0, EMPTY) : change);
         List<String> prompts = new ArrayList<>();
         try (MixDebug link = new MixDebug(new ByteArrayInputStream(script.toByteArray()), sent)) {
             link.pair(host, prompts::add);
             Frames f = new Frames();
             assert link.controls() == padSupport;
+            assert link.audio() == audio;
             byte[] pad = {16, 0, 1, 0, 127, -127, 0, 0};
-            assert f.decode(link.pull(f.packet, pad)) && f.pixels[0] == 0xffff0000;
-            assert !f.decode(link.pull(f.packet, pad));
-            assert f.decode(link.pull(f.packet, null)) && f.pixels[LAST] == 0xffffffff;
+            assert f.decode(link.pull(f.packet, pad), audio) && f.pixels[0] == 0xffff0000;
+            if (audio) {
+                assert f.rate == 48000 && f.pcmOffset == 8 + key.length && f.pcmBytes == 4;
+                assert Arrays.equals(samples, Arrays.copyOfRange(f.packet, f.pcmOffset, f.pcmOffset + f.pcmBytes));
+            }
+            assert !f.decode(link.pull(f.packet, pad), audio);
+            if (audio) assert f.rate == 44100 && f.pcmBytes == 4 && f.pcmOffset == 8;
+            assert f.decode(link.pull(f.packet, null), audio) && f.pixels[LAST] == 0xffffffff;
+            assert f.rate == 0 && f.pcmBytes == 0;
             if (encoder) assert f.pixels[33 + 17 * 640] == 0xff00ffff;
         }
         assert prompts.equals(Arrays.asList(host.fingerprint(), null));
         String commands = sent.toString(StandardCharsets.US_ASCII);
-        assert commands.endsWith("MIXDBG/1 pair Diamond Stream\nMIXDBG/1 pair-result\n"
-                + "MIXDBG/2 VIDEO\nMIXDBG/2 VIDEO-NEXT" + (padSupport ? " 100001007f810000" : "")
-                + "\nMIXDBG/2 VIDEO-NEXT\n");
+        String video = audio ? "MIXDBG/2 VIDEO-AV" : "MIXDBG/2 VIDEO";
+        assert commands.endsWith("MIXDBG/1 pair Diamond Stream\nMIXDBG/1 pair-result\n" + video
+                + "\n" + video + "-NEXT" + (padSupport ? " 100001007f810000" : "") + "\n" + video + "-NEXT\n");
         byte[] nonce = new byte[32];
         Arrays.fill(nonce, (byte) 0xab);
         byte[] proof = host.proof(true, nonce);
@@ -175,12 +209,14 @@ public final class StreamTest {
         frames();
         invalidReply();
         controls();
-        usb(keyframe(), delta(), false, false);
-        usb(keyframe(), delta(), false, true);
+        audio();
+        usb(keyframe(), delta(), false, false, false);
+        usb(keyframe(), delta(), false, true, false);
+        usb(keyframe(), delta(), false, true, true);
         if (args.length > 0) {
             byte[] data = Files.readAllBytes(Path.of(args[0]));
             int cut = 16 + ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).getInt(8);
-            usb(Arrays.copyOf(data, cut), Arrays.copyOfRange(data, cut, data.length), true, true);
+            usb(Arrays.copyOf(data, cut), Arrays.copyOfRange(data, cut, data.length), true, true, true);
         }
         System.out.println("Android Stream host tests passed");
     }

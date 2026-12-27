@@ -26,8 +26,10 @@ const (
 	streamPort     = ":47785"
 	streamProtocol = "DIAMOND-STREAM/1"
 	padProtocol    = "diamond-pad/1"
+	avProtocol     = "diamond-av/1"
 	mirrorTool     = "/usb/system/bin/diamond-mirror"
 	maxPacket      = 16 + 600*1028
+	maxAVPacket    = 8 + maxPacket + 32768
 	// Viewers pace their pulls at 24, 30 or 60 FPS. Limit faster clients
 	// to one panel refresh without delaying a slower viewer.
 	minFrameInterval = time.Second / 60
@@ -71,7 +73,7 @@ func videoCertificate() (*tls.Config, error) {
 	}
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true,
-		NextProtos:   []string{padProtocol},
+		NextProtos:   []string{avProtocol, padProtocol},
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
 	}, nil
 }
@@ -141,7 +143,7 @@ func (v videoService) session(ctx context.Context, raw net.Conn) error {
 		return err
 	}
 
-	frame := make([]byte, 4+maxPacket)
+	frame := make([]byte, 4+maxAVPacket)
 	var next time.Time
 	idle := 5 * time.Second
 	for {
@@ -156,7 +158,8 @@ func (v videoService) session(ctx context.Context, raw net.Conn) error {
 		}
 		requestSize := 1
 		idle = 5 * time.Second
-		if frame[0] == 'P' && state.NegotiatedProtocol == padProtocol {
+		av := state.NegotiatedProtocol == avProtocol && (frame[0] == 'A' || frame[0] == 'B')
+		if (frame[0] == 'P' && state.NegotiatedProtocol == padProtocol) || (av && frame[0] == 'B') {
 			if _, err = io.ReadFull(conn, frame[1:9]); err != nil {
 				return err
 			}
@@ -165,7 +168,7 @@ func (v videoService) session(ctx context.Context, raw net.Conn) error {
 			}
 			requestSize = 9
 			idle = time.Second
-		} else if frame[0] != 'F' {
+		} else if frame[0] != 'F' && !av {
 			return errors.New("stream stopped")
 		}
 		time.Sleep(time.Until(next))
@@ -180,16 +183,32 @@ func (v videoService) session(ctx context.Context, raw net.Conn) error {
 			return err
 		}
 		n := binary.LittleEndian.Uint32(frame)
-		if n > maxPacket || (n > 0 && n < 16) {
+		if av && (n < 8 || n > maxAVPacket) || !av && (n > maxPacket || (n > 0 && n < 16)) {
 			return errors.New("invalid panel frame")
 		}
 		if _, err = io.ReadFull(response, frame[4:4+n]); err != nil {
 			return err
 		}
+		if av && !validAV(frame[4:4+n]) {
+			return errors.New("invalid audio/video frame")
+		}
 		if _, err = conn.Write(frame[:4+n]); err != nil {
 			return err
 		}
 	}
+}
+
+func validAV(frame []byte) bool {
+	if len(frame) < 8 {
+		return false
+	}
+	video := binary.LittleEndian.Uint32(frame)
+	rate := binary.LittleEndian.Uint32(frame[4:])
+	if video > maxPacket || (video > 0 && video < 16) || video > uint32(len(frame)-8) {
+		return false
+	}
+	audio := len(frame) - 8 - int(video)
+	return (audio == 0 && rate == 0) || (audio > 0 && audio <= 32768 && audio%4 == 0 && rate >= 8000 && rate <= 48000)
 }
 
 func (c *client) serveVideo(ctx context.Context) {

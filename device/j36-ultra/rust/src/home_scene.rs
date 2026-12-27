@@ -353,7 +353,7 @@ mod tests {
         let mut screen = Screen { file:File::open("/dev/null").unwrap(), mapped:None,
             width:1024, height:600, stride:4096, pixels:Vec::new(), gpu:Some(gpu), retiring:None,
             #[cfg(feature="touch-dashboard")] gpu_scanout_unconfirmed:false,
-            gpu_failed:false, framebuffer_retry:Instant::now(), dashboard_ready:true, light:false };
+            gpu_failed:false, framebuffer_retry:Instant::now(), dashboard_ready:true,splash_valid:false, light:false };
         for kind in HOME_MESHES {
             let model = Model::for_home(kind);
             for angle in [0., 0.28, 1.57, 3.7, 5.2] {
@@ -374,7 +374,7 @@ mod tests {
         let mut screen=Screen{file:File::open("/dev/null").unwrap(),mapped:None,width:24,height:24,stride:96,
             pixels:vec![0;24*96],gpu:None,retiring:None,
             #[cfg(feature="touch-dashboard")] gpu_scanout_unconfirmed:false,
-            gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,light:false};
+            gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,splash_valid:false,light:false};
         let shape=[(1.,1.),(21.,1.),(1.,21.)];
         let draw=|screen:&mut Screen, order:[usize;2]| {
             let mut depth=MeshDepth::bounded(shape.into_iter(),screen.width,screen.height);
@@ -434,7 +434,7 @@ mod tests {
             pixels:vec![0;96*384],gpu:None,retiring:None,
             #[cfg(feature="touch-dashboard")] gpu_scanout_unconfirmed:false,
             gpu_failed:false,framebuffer_retry:Instant::now(),
-            dashboard_ready:true,light:false};
+            dashboard_ready:true,splash_valid:false,light:false};
         let mut shapes=HashSet::new();
         let xbox=Model::for_home(HomeMesh::Xbox);
         xbox.draw(&mut screen,48.,48.,88.,0.);

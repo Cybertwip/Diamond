@@ -96,7 +96,7 @@ static int snapshot(const char *command, int app_storage)
         return snprintf(reply,sizeof reply,
             "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1 typed-apps-v1 apkm-v1"
 #ifndef DIAMOND_DEBUG_PIXI7
-            " video-dvf1 video-pad1"
+            " video-dvf1 video-pad1 video-av1"
 #endif
             "%s%s%s\n",
             !access(UPDATE_CLIENT,X_OK) ? " app-update-v1" : "",
@@ -330,9 +330,11 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
 #ifndef DIAMOND_DEBUG_PIXI7
         /* Pull exactly one frame per authenticated command. A new greeting,
          * revocation, other operation or idle host drops the previous image. */
-        static const char controls[]="MIXDBG/2 VIDEO-NEXT ";
-        int with_pad = !strncmp(cmd,controls,sizeof controls-1);
-        int next_frame = with_pad || !strcmp(cmd, "MIXDBG/2 VIDEO-NEXT");
+        int audio=!strncmp(cmd,"MIXDBG/2 VIDEO-AV",17);
+        const char *next=audio ? "MIXDBG/2 VIDEO-AV-NEXT" : "MIXDBG/2 VIDEO-NEXT";
+        size_t prefix=strlen(next);
+        int with_pad=!strncmp(cmd,next,prefix) && cmd[prefix]==' ';
+        int next_frame=with_pad || !strcmp(cmd,next);
         if (!with_pad || !pair.authorized) stream_pad_close(&pad);
         if (video && (!pair.authorized || !next_frame)) {
             dv_capture_close(video);
@@ -343,10 +345,10 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
             if (!pair.authorized) {
                 if (v2_reply(fd,"ERR","Pair this computer with the handheld first")) break;
 #ifndef DIAMOND_DEBUG_PIXI7
-            } else if (paths && (next_frame || !strcmp(cmd+9, "VIDEO"))) {
+            } else if (paths && (next_frame || !strcmp(cmd+9, "VIDEO") || !strcmp(cmd+9, "VIDEO-AV"))) {
                 discard_package(&package);
                 uint8_t state[8];
-                if (with_pad && (!video || stream_pad_decode(cmd+sizeof controls-1,state) ||
+                if (with_pad && (!video || stream_pad_decode(cmd+prefix+1,state) ||
                                  stream_pad_apply(&pad,state))) {
                     stream_pad_close(&pad);
                     if (v2_reply(fd,"ERR","Stream controller unavailable")) break;
@@ -357,8 +359,13 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
                     if (v2_reply(fd, "ERR", "640x480 panel unavailable")) break;
                     continue;
                 }
-                size_t n = dv_capture_next(video);
-                if (v2_header(fd, "OK", n) || send_all(fd, (const char *)video->packet, (int)n)) break;
+                uint8_t *data;
+                size_t n=dv_capture_pull(video,audio,&data);
+                char header[DV_PREFIX];
+                int len=snprintf(header,sizeof header,"MIXDBG/2 OK %zu\n",n);
+                if (len<=0 || len>=DV_PREFIX) break;
+                memcpy(data-len,header,len);
+                if (send_all(fd,(const char *)data-len,(int)n+len)) break;
 #endif
             } else if (paths && !strcmp(cmd+9,"CTW")) {
                 discard_package(&package);

@@ -89,6 +89,7 @@
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
 #include "j36_mt6592_pmic.h"
+#include "j36_playback.h"
 
 /* ---- AFE, at the reg of our own node (AudioAfeReg.h offsets) -------------- */
 #define J36_AUDIO_TOP_CON0		0x0000
@@ -254,6 +255,7 @@ struct j36_afe {
 
 	dma_addr_t		dma_addr;
 	unsigned int		dma_bytes;
+	unsigned int		monitor_off;
 	unsigned int		period_bytes;
 	unsigned int		rate;
 	unsigned int		frame_bytes;
@@ -964,6 +966,7 @@ static int j36_afe_pcm_prepare(struct snd_pcm_substream *substream)
 	afe->rate = runtime->rate;
 	afe->frame_bytes = runtime->channels * 2;
 	afe->hw_off = 0;
+	afe->monitor_off = 0;
 	afe->polled_cursor = 0;
 	afe->cursor_live = false;
 	afe->soft_paced = false;
@@ -1023,6 +1026,11 @@ static snd_pcm_uframes_t j36_afe_pcm_pointer(struct snd_pcm_substream *substream
 	unsigned int off = READ_ONCE(afe->running) && !READ_ONCE(afe->soft_paced)
 			 ? j36_afe_cursor(afe) : READ_ONCE(afe->hw_off);
 
+	if (READ_ONCE(afe->running)) {
+		j36_monitor_audio(substream->runtime->dma_area, afe->dma_bytes,
+				  afe->monitor_off, off, afe->rate);
+		afe->monitor_off = off;
+	}
 	return bytes_to_frames(substream->runtime, off);
 }
 
@@ -1370,6 +1378,11 @@ static int j36_afe_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "register the card\n");
 
 	platform_set_drvdata(pdev, afe);
+	ret = misc_register(&j36_monitor);
+	if (!ret)
+		ret = devm_add_action_or_reset(dev, j36_monitor_remove, &j36_monitor);
+	if (ret)
+		dev_warn(dev, "playback monitor unavailable (%d)\n", ret);
 	dev_info(dev,
 		 "playback on DL1, %u KiB ring, speaker amp %s, headphone %s, downlink %s\n",
 		 J36_AFE_BUFFER_BYTES / 1024,

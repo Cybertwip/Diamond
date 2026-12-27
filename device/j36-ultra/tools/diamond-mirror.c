@@ -1034,21 +1034,22 @@ static int stream_session(const char *fbpath, int once, int pull)
     while (!stop_requested) {
         /* The LAN service owns pacing. Never sample or queue another
          * frame until the authenticated viewer asks for it. */
+        int audio=0;
         if (pull) {
             int cmd=getchar();
-            if (cmd=='P') {
+            audio=cmd=='A' || cmd=='B';
+            if (cmd=='P' || cmd=='B') {
                 uint8_t state[8];
                 if (fread(state,1,8,stdin)!=8 || stream_pad_apply(&pad,state)) { result=1; break; }
-            } else if (cmd=='F') stream_pad_close(&pad);
+            } else if (cmd=='F' || cmd=='A') stream_pad_close(&pad);
             else break;
         }
         uint64_t start = now_us();
-        size_t bytes = dv_capture_next(capture);
+        uint8_t *data;
+        size_t bytes = dv_capture_pull(capture,audio,&data);
         if (pull) {
-            uint8_t size[4];
-            dv_put32(size, (uint32_t)bytes);
-            if (fwrite(size, 1, sizeof size, stdout) != sizeof size ||
-                fwrite(capture->packet, 1, bytes, stdout) != bytes || fflush(stdout)) {
+            dv_put32(data-4, (uint32_t)bytes);
+            if (fwrite(data-4, 1, bytes+4, stdout) != bytes+4 || fflush(stdout)) {
                 result = 1;
                 break;
             }

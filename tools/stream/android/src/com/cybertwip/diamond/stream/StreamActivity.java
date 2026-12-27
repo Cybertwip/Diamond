@@ -54,6 +54,8 @@ public final class StreamActivity extends Activity implements Session.Viewer {
     private AndroidInput input;
     private boolean resumed, controlsAvailable;
     private ImageButton controls;
+    private ImageButton sound;
+    private boolean muted, audioAvailable = true;
     private TextView padInfo, keyboardInfo, sharingInfo;
     private Dialog controlsDialog;
     private Thread discovery;
@@ -68,6 +70,8 @@ public final class StreamActivity extends Activity implements Session.Viewer {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
+        muted = getPreferences(MODE_PRIVATE).getBoolean("muted", false);
         usb = getSystemService(UsbManager.class);
         target = getPreferences(MODE_PRIVATE).getInt("target", 30);
         if (target != 24 && target != 60) target = 30;
@@ -238,6 +242,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
             if (ip == null) throw new IOException("Select a handheld first.");
             return Lan.connect(new InetSocketAddress(ip, Discovery.PORT), HostKey.load(false));
         }, this, target, input.pad);
+        session.mute(muted);
         session.start();
         getWindow().getDecorView().setKeepScreenOn(true);
         refresh();
@@ -273,6 +278,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         session = null;
         stopping = false;
         controlsAvailable = false;
+        audioAvailable(true, false);
         getWindow().getDecorView().setKeepScreenOn(false);
         output.clear();
         measured.setText("— FPS");
@@ -333,6 +339,17 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         if (!available && (input.gamepad || input.keyboard))
             message("Video only. Install the latest dashboard and apps OTA to use controls.");
         refreshControls();
+    }
+
+    @Override public void audioAvailable(boolean available, boolean failed) {
+        audioAvailable = available;
+        if (failed) message("Could not play audio on this device. Video will continue.");
+        String label = !available ? "Audio unavailable for this stream" : muted ? "Unmute audio" : "Mute audio";
+        sound.setEnabled(available);
+        sound.setContentDescription(label);
+        sound.setTooltipText(label);
+        sound.setImageResource(available && !muted ? R.drawable.sound : R.drawable.muted);
+        sound.setColorFilter(!available ? 0xff61738a : muted ? MUTED : ACCENT);
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
@@ -554,7 +571,19 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         LinearLayout caption = box(false);
         add(caption, text("Preview", 16, INK), 24, 0, 1);
         add(caption, text("640 × 480    /    4:3", 12, MUTED), 24, 0, 0);
-        add(preview, caption, 24, 0, 0);
+        sound = new ImageButton(this);
+        sound.setBackground(pill(FIELD, 9));
+        sound.setOnClickListener(view -> {
+            muted = !muted;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("muted", muted).apply();
+            if (session != null) session.mute(muted);
+            audioAvailable(audioAvailable, false);
+        });
+        LinearLayout.LayoutParams audioParams = new LinearLayout.LayoutParams(dp(44), dp(38));
+        audioParams.setMarginStart(dp(10));
+        caption.addView(sound, audioParams);
+        audioAvailable(true, false);
+        add(preview, caption, 38, 0, 0);
         FrameLayout picture = new FrameLayout(this);
         picture.setBackground(shape(0xff04080d, 8));
         picture.setClipToOutline(true);
@@ -625,7 +654,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
             boolean wide = width >= dp(620);
             boolean compact = wide && height < dp(344);
             body.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-            int portrait = Math.min((width - dp(26)) * 3 / 4 + dp(54), Math.max(dp(150), height - dp(354)));
+            int portrait = Math.min((width - dp(26)) * 3 / 4 + dp(68), Math.max(dp(150), height - dp(354)));
             preview.setLayoutParams(new LinearLayout.LayoutParams(wide ? 0 : -1, wide ? -1 : portrait, wide ? 1 : 0));
             LinearLayout.LayoutParams panel = new LinearLayout.LayoutParams(wide ? dp(312) : -1,
                     wide ? -1 : 0, wide ? 0 : 1);

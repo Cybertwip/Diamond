@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"os"
@@ -12,6 +13,24 @@ import (
 	"testing"
 	"time"
 )
+
+func TestAVLimits(t *testing.T) {
+	for _, test := range []struct {
+		video, rate uint32
+		pcm         int
+		ok          bool
+	}{
+		{0, 0, 0, true}, {16, 48000, 4, true}, {0, 44100, 32768, true}, {maxPacket, 0, 0, true},
+		{15, 0, 0, false}, {0, 48000, 3, false}, {0, 0, 4, false}, {16, 48000, 32772, false}, {0, 96000, 4, false},
+	} {
+		buf := make([]byte, 8+int(test.video)+test.pcm)
+		binary.LittleEndian.PutUint32(buf, test.video)
+		binary.LittleEndian.PutUint32(buf[4:], test.rate)
+		if validAV(buf) != test.ok {
+			t.Errorf("unexpected AV validation for %+v", test)
+		}
+	}
+}
 
 func TestVideoDiscovery(t *testing.T) {
 	server, err := net.ListenPacket("udp4", "127.0.0.1:0")

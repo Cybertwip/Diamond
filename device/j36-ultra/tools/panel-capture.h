@@ -149,10 +149,13 @@ static void pack565(uint16_t *out, const uint32_t *in, uint32_t count)
 
 /* A connection owns its own previous image. Only an explicit request opens
  * the panel. The sender neither polls in the background nor queues frames. */
+enum { DV_PCM_BYTES=32768, DV_PREFIX=64, DV_AV_HEADER=8 };
 struct dv_capture {
     struct source panel;
     uint16_t pixels[DV_PIXELS];
-    uint8_t packet[DV_MAX_PACKET];
+    uint8_t wire[DV_PREFIX + DV_AV_HEADER + DV_MAX_PACKET + 4 + DV_PCM_BYTES];
+    uint8_t *packet;
+    int playback;
     uint16_t sequence;
     int first;
 };
@@ -168,12 +171,15 @@ static struct dv_capture *dv_capture_open(const char *path)
         return NULL;
     }
     c->first = 1;
+    c->packet = c->wire + DV_PREFIX + DV_AV_HEADER;
+    c->playback = -1;
     return c;
 }
 
 static void dv_capture_close(struct dv_capture *c)
 {
     if (!c) return;
+    if (c->playback>=0) close(c->playback);
     source_close(&c->panel);
     free(c);
 }
@@ -202,6 +208,36 @@ static size_t dv_capture_next(struct dv_capture *c)
     size_t size = dv_encode(c->packet, c->sequence, c->pixels, c->first ? NULL : dirty);
     if (size) ++c->sequence;
     c->first = 0;
+    return size;
+}
+
+/* AV1 keeps the DVF1 delta intact, followed by zero or more stereo frames.
+ * Read after scanout, including when the screen hasn't changed. */
+static inline size_t dv_capture_pull(struct dv_capture *c, int audio, uint8_t **data)
+{
+    if (audio && c->playback==-1) {
+        c->playback=open("/dev/diamond-playback",O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+        if (c->playback<0) c->playback=-2;
+    } else if (!audio && c->playback!=-1) {
+        if (c->playback>=0) close(c->playback);
+        c->playback=-1;
+    }
+    size_t video=dv_capture_next(c);
+    *data=c->packet;
+    if (!audio) return video;
+    *data-=DV_AV_HEADER;
+    dv_put32(*data,video);
+    dv_put32(*data+4,0);
+    size_t size=DV_AV_HEADER+video;
+    if (c->playback>=0) {
+        uint8_t *pcm=c->packet+video;
+        ssize_t bytes=read(c->playback,pcm,4+DV_PCM_BYTES);
+        if (bytes>=8 && !(bytes%4) && dv_get32(pcm)>=8000 && dv_get32(pcm)<=48000) {
+            dv_put32(*data+4,dv_get32(pcm));
+            memmove(pcm,pcm+4,bytes-4);
+            size+=bytes-4;
+        }
+    }
     return size;
 }
 #endif

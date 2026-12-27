@@ -21,10 +21,11 @@ import javax.net.ssl.TrustManagerFactory;
 final class Lan implements StreamLink {
     private static final String NAME = "diamond-stream.local";
     private static final String PAD = "diamond-pad/1";
+    private static final String AV = "diamond-av/1";
     private final SSLSocket tls;
     private final DataInputStream input;
     private final OutputStream output;
-    private final boolean controls;
+    private final boolean controls, audio;
     private final byte[] request = new byte[1 + Pad.SIZE];
 
     static Lan connect(InetSocketAddress peer, Identity host) throws IOException, GeneralSecurityException {
@@ -61,11 +62,12 @@ final class Lan implements StreamLink {
         tls = (SSLSocket) context.getSocketFactory().createSocket(socket, NAME, socket.getPort(), true);
         tls.setEnabledProtocols(new String[]{"TLSv1.3"});
         SSLParameters parameters = tls.getSSLParameters();
-        parameters.setApplicationProtocols(new String[]{PAD});
+        parameters.setApplicationProtocols(new String[]{AV, PAD});
         parameters.setEndpointIdentificationAlgorithm("HTTPS");
         tls.setSSLParameters(parameters);
         tls.startHandshake();
-        controls = PAD.equals(tls.getApplicationProtocol());
+        audio = AV.equals(tls.getApplicationProtocol());
+        controls = audio || PAD.equals(tls.getApplicationProtocol());
         if (!Arrays.equals(tls.getSession().getPeerCertificates()[0].getEncoded(), der))
             throw new IOException("Stream certificate changed during connection.");
         byte[] challenge = SSLSockets.exportKeyingMaterial(tls, "EXPORTER-Diamond-Stream", null, 32);
@@ -83,14 +85,15 @@ final class Lan implements StreamLink {
     }
 
     @Override public boolean controls() { return controls; }
+    @Override public boolean audio() { return audio; }
 
     @Override public int pull(byte[] packet, byte[] pad) throws IOException {
         if (controls && pad != null) {
-            request[0] = 'P';
+            request[0] = (byte) (audio ? 'B' : 'P');
             System.arraycopy(pad, 0, request, 1, Pad.SIZE);
             output.write(request);
         } else {
-            output.write('F');
+            output.write(audio ? 'A' : 'F');
         }
         output.flush();
         int length = Integer.reverseBytes(input.readInt());

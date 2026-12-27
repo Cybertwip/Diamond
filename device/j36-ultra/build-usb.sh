@@ -153,7 +153,8 @@ python3 "$ROOT/update-key-header.py" "$stage/update-key.h"
 musl_lib="$musl_root/usr/lib/arm-linux-musleabihf"
 bash "$ROOT/build-debug-crypto.sh" "$WORK" "$SYSROOT" "$musl_root"
 arm-linux-gnueabihf-gcc -mcpu=cortex-a7 -mfpu=neon-vfpv4 -Os -mthumb -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
-    -static -s -nostdinc -isystem "$musl_root/usr/include/arm-linux-musleabihf" -nostdlib \
+    -static -s -nostdinc -isystem "$musl_root/usr/include/arm-linux-musleabihf" \
+    -isystem "$(arm-linux-gnueabihf-gcc -print-file-name=include)" -idirafter /usr/arm-linux-gnueabihf/include -nostdlib \
     "$musl_lib/crt1.o" "$musl_lib/crti.o" -DDIAMOND_CTW_BOOT -I"$stage" "$ROOT/tools/usb-debug.c" -Wl,--gc-sections \
     -Wl,--start-group "$WORK/bridge-crypto/libsodium.a" "$musl_lib/libc.a" -lgcc -Wl,--end-group "$musl_lib/crtn.o" \
     -o "$stage/init/opt/diamond/bin/usb-debug"

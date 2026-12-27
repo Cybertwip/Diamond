@@ -319,9 +319,19 @@ int main(int argc, char **argv) {
         with bridge.connection(self.port) as ch:
             caps, namespace = bridge.greet(ch)
             self.assertIn("video-dvf1", caps)
+            self.assertIn("video-pad1", caps)
+            self.assertIn("video-av1", caps)
+            with self.assertRaisesRegex(bridge.CommandError, "Pair"):
+                bridge.reply_command(ch, "VIDEO-AV-NEXT 1000000000000000")
             with self.assertRaisesRegex(bridge.CommandError, "Pair"):
                 bridge.reply_command(ch, "VIDEO")
             bridge.authenticate(ch, caps, namespace=namespace)
+            av = bridge.reply_command(ch, "VIDEO-AV")
+            self.assertEqual(av, struct.pack("<II", len(frame), 0) + frame)
+            self.assertEqual(bridge.reply_command(ch, "VIDEO-AV-NEXT"), bytes(8))
+            for bad in ("ffffffffffffffff", "0000000080000000", "0011", "not a controller"):
+                with self.assertRaisesRegex(bridge.CommandError, "controller"):
+                    bridge.reply_command(ch, "VIDEO-AV-NEXT " + bad)
             self.assertEqual(bridge.reply_command(ch, "VIDEO"), frame)
             self.assertEqual(bridge.reply_command(ch, "VIDEO-NEXT"), b"")
             with panel.open("r+b") as fp:
