@@ -58,7 +58,6 @@ import android.window.SizeConfigurationBuckets;
 import android.app.assist.AssistContent;
 import android.os.PersistableBundle;
 import java.io.FileDescriptor;
-import java.io.IOException;
 import java.io.PrintWriter;
 import java.util.concurrent.Executor;
 import java.lang.reflect.Constructor;
@@ -77,6 +76,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 	public static final int RESULT_CANCELED = 0;
 	public static final int RESULT_OK = -1;
+	public static final int RESULT_FIRST_USER = 1;
 
 	Window window;
 	int requested_orientation = -1 /*ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED*/; // dummy
@@ -673,8 +673,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		}
 	}
 
-	private static final class ResultHost {
-		Activity owner;
+	static final class ResultHost {
+		volatile Activity owner;
 		final android.util.SparseArray<PickerRequest> pickers = new android.util.SparseArray<>();
 		int nextToken;
 
@@ -850,15 +850,6 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 			}
 			Slog.i(TAG, "startActivityForResult: role " + role + (held ? " is held" : " is not available"));
 			postResult(who, requestCode, held ? RESULT_OK : RESULT_CANCELED, null);
-		} else if ("android.intent.action.INSTALL_PACKAGE".equals(intent.getAction())) {
-			try {
-				Process p = new ProcessBuilder("/usr/bin/env", "android-translation-layer", "--install", intent.getData().getPath()).start();
-				int exitValue = p.waitFor();
-				postResult(who, requestCode, exitValue == 0 ? RESULT_OK : RESULT_CANCELED, null);
-			} catch (IOException | InterruptedException e) {
-				e.printStackTrace();
-				postResult(who, requestCode, RESULT_CANCELED, null);
-			}
 		} else {
 			Slog.i(TAG, "startActivityForResult: intent was not handled. Calling onActivityResult(RESULT_CANCELED).");
 			postResult(who, requestCode, RESULT_CANCELED, null);
@@ -1190,6 +1181,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		@Override
 		public void onStartActivityFromFragment(Fragment fragment, Intent intent, int requestCode, Bundle options) {
 			Activity.this.startActivityFromFragment(fragment, intent, requestCode, options);
+		}
+
+		@Override
+		public void onStartIntentSenderFromFragment(Fragment fragment, IntentSender intent, int requestCode,
+				Intent fillInIntent, int flagsMask, int flagsValues, int extraFlags, Bundle options) throws IntentSender.SendIntentException {
+			startIntentSenderForResultInner(fragment.mWho, intent, requestCode, fillInIntent, flagsMask, flagsValues, options);
 		}
 
 		@Override
@@ -3166,9 +3163,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	 * activity (resultCode is the code of send(), data the given intent filled in with the sent one); null
 	 * if the flags ask for a PendingIntent that does not exist (FLAG_NO_CREATE) */
 	public PendingIntent createPendingResult(int requestCode, @NonNull Intent data, int flags) {
-		if ((flags & PendingIntent.FLAG_NO_CREATE) != 0)
+		if (finishing || destroyed)
 			return null;
-		return PendingIntent.getActivityResult(this, requestCode, data);
+		return PendingIntent.getActivityResult(resultHost, requestCode, data, flags);
 	}
 
 	/* what PendingIntent.send() of createPendingResult() does (ActivityThread.handleSendResult()): the result
@@ -3502,21 +3499,23 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	}
 
 	public void startIntentSenderForResult(IntentSender intent, int requestCode, @Nullable Intent fillInIntent, int flagsMask, int flagsValues, int extraFlags, @Nullable Bundle options) throws IntentSender.SendIntentException {
+		startIntentSenderForResultInner(null, intent, requestCode, fillInIntent, flagsMask, flagsValues, options);
+	}
+
+	private void startIntentSenderForResultInner(String who, IntentSender intent, int requestCode, Intent fillInIntent,
+			int flagsMask, int flagsValues, Bundle options) throws IntentSender.SendIntentException {
 		PendingIntent target = intent.getPendingIntent();
 		if (target == null)
 			throw new IntentSender.SendIntentException("no PendingIntent");
-		Intent filled = new Intent(target.getIntent());
-		if (fillInIntent != null)
-			filled.putExtras(fillInIntent);
-		filled.setFlags((filled.getFlags() & ~flagsMask) | (flagsValues & flagsMask));
-		if (target.type == 0) {
-			startActivityForResult(filled, requestCode, options);
-		} else {
-			try {
-				target.send(this, 0, fillInIntent);
-			} catch (PendingIntent.CanceledException e) {
-				throw new IntentSender.SendIntentException(e);
+		try {
+			if (target.isActivity()) {
+				Intent filled = target.prepareIntent(fillInIntent, flagsMask, flagsValues);
+				startActivityForResultInner(who, filled, requestCode, options);
+			} else {
+				target.send(this, 0, fillInIntent, null, null, null, options);
 			}
+		} catch (PendingIntent.CanceledException e) {
+			throw new IntentSender.SendIntentException(e);
 		}
 	}
 

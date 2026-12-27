@@ -183,8 +183,16 @@ public class AlarmManager {
 			@Override
 			public void run() {
 				Slog.i(TAG, "delivering repeating alarm: " + operation);
-				operation.send();
-				sHandler.postDelayed(this, interval);
+				try {
+					operation.send();
+				} catch (PendingIntent.CanceledException e) {
+					delivered(operation, this);
+					return;
+				}
+				synchronized (sAlarms) {
+					if (sAlarms.get(operation) == this)
+						sHandler.postDelayed(this, interval);
+				}
 			}
 		}, delay);
 	}
@@ -198,7 +206,11 @@ public class AlarmManager {
 			public void run() {
 				delivered(operation, this);
 				Slog.i(TAG, "delivering alarm: " + operation);
-				operation.send();
+				try {
+					operation.send();
+				} catch (PendingIntent.CanceledException ignored) {
+					// The creator revoked the operation before the alarm fired.
+				}
 			}
 		}, delay);
 	}

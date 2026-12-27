@@ -524,7 +524,8 @@ public class Intent implements Parcelable {
 	public static final int URI_ANDROID_APP_SCHEME = 1 << 1;
 	public static final int URI_ALLOW_UNSAFE = 1 << 2;
 
-	private static final int IMMUTABLE_FLAGS = FLAG_GRANT_READ_URI_PERMISSION | FLAG_GRANT_WRITE_URI_PERMISSION
+	/** @hide Grant flags that a sender's flagsMask cannot change. */
+	public static final int IMMUTABLE_FLAGS = FLAG_GRANT_READ_URI_PERMISSION | FLAG_GRANT_WRITE_URI_PERMISSION
 	                                           | FLAG_GRANT_PERSISTABLE_URI_PERMISSION | FLAG_GRANT_PREFIX_URI_PERMISSION;
 
 	/* AOSP Intent.parseUri()/parseUriInternal(): the intent of a URI made by toUri() ("...#Intent;...;end",

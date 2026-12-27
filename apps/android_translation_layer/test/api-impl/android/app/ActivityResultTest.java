@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package android.app;
 
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.IntentSender;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInstaller;
+import android.net.Uri;
 import android.os.Looper;
 import android.os.Message;
 import android.os.MessageQueue;
@@ -10,6 +16,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.function.BooleanSupplier;
 import junit.framework.TestCase;
 
 public class ActivityResultTest extends TestCase {
@@ -77,11 +84,21 @@ public class ActivityResultTest extends TestCase {
 	private void drain() throws Exception {
 		boolean[] end = {false};
 		host.mHandler.post(() -> end[0] = true);
+		pumpUntil(() -> end[0]);
+	}
+
+	private void pumpUntil(BooleanSupplier done) throws Exception {
 		Method next = MessageQueue.class.getDeclaredMethod("next");
 		next.setAccessible(true);
-		while (!end[0]) {
-			Message msg = (Message)next.invoke(Looper.myQueue());
-			msg.getTarget().dispatchMessage(msg);
+		Runnable timeout = () -> fail("No result arrived before the timeout");
+		host.mHandler.postDelayed(timeout, 10000);
+		try {
+			while (!done.getAsBoolean()) {
+				Message msg = (Message)next.invoke(Looper.myQueue());
+				msg.getTarget().dispatchMessage(msg);
+			}
+		} finally {
+			host.mHandler.removeCallbacks(timeout);
 		}
 	}
 
@@ -160,5 +177,232 @@ public class ActivityResultTest extends TestCase {
 		host.destroyed = true;
 		drain();
 		assertTrue(host.events.isEmpty());
+	}
+
+	public void testPendingResultIdentityAndCancellation() throws Exception {
+		Intent original = new Intent("install").putExtra("id", 1);
+		int flags = PendingIntent.FLAG_MUTABLE;
+		PendingIntent receipt = host.createPendingResult(9, original, flags);
+		assertSame(receipt, host.createPendingResult(9, new Intent("install"), flags | PendingIntent.FLAG_NO_CREATE));
+		assertNull(new Host().createPendingResult(9, original, flags | PendingIntent.FLAG_NO_CREATE));
+		Host old = host;
+		attachHost(new Host());
+		old.transferResultsTo(host);
+		assertSame(receipt, host.createPendingResult(9, original.putExtra("id", 2), flags | PendingIntent.FLAG_UPDATE_CURRENT));
+		receipt.getIntent().putExtra("id", 3);
+		receipt.send(host, 4, new Intent().putExtra("id", 5).putExtra("status", 6));
+		drain();
+		assertEquals(Arrays.asList("host:9:4"), host.events);
+		assertTrue(old.events.isEmpty());
+		assertEquals(2, host.lastData.getIntExtra("id", -1));
+		assertEquals(6, host.lastData.getIntExtra("status", -1));
+		assertFalse(receipt.getIntent().hasExtra("status"));
+		PendingIntent replacement = host.createPendingResult(9, original, flags | PendingIntent.FLAG_CANCEL_CURRENT);
+		assertNotSame(receipt, replacement);
+		try {
+			receipt.send();
+			fail("Canceled result sent");
+		} catch (PendingIntent.CanceledException expected) {}
+		receipt.cancel();
+		assertSame(replacement, host.createPendingResult(9, original, flags | PendingIntent.FLAG_NO_CREATE));
+		replacement.cancel();
+		assertNull(host.createPendingResult(9, original, flags | PendingIntent.FLAG_NO_CREATE));
+	}
+
+	public void testImmutableSenderCompletionAndOneShot() throws Exception {
+		Intent data = new Intent("receipt").putExtra("id", 7);
+		int flags = PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE;
+		PendingIntent receipt = host.createPendingResult(1, data, flags);
+		data.putExtra("id", 8);
+		IntentSender sender = receipt.getIntentSender();
+		ArrayList<Runnable> callbacks = new ArrayList<>();
+		sender.sendIntent(host, 12, new Intent("other").putExtra("status", 42), null, null,
+		    callbacks::add, (source, sent, code, result, extras) -> {
+			    assertSame(sender, source);
+			    assertEquals(0, code);
+			    assertEquals("receipt", sent.getAction());
+			    assertFalse(sent.hasExtra("status"));
+			    sent.putExtra("id", 9);
+		    });
+		assertEquals(1, callbacks.size());
+		callbacks.get(0).run();
+		assertNull(host.createPendingResult(1, data, flags | PendingIntent.FLAG_NO_CREATE));
+		try {
+			sender.sendIntent(host, 13, null, (s, i, c, r, b) -> fail("Canceled sender completed"), null);
+			fail("One-shot result delivered twice");
+		} catch (IntentSender.SendIntentException expected) {}
+		drain();
+		assertEquals(Arrays.asList("host:1:12"), host.events);
+		assertEquals(7, host.lastData.getIntExtra("id", -1));
+		assertFalse(host.lastData.hasExtra("status"));
+	}
+
+	public void testFragmentIntentSenderAndConsumedToken() throws Exception {
+		Fragment fragment = attach("fragment");
+		Intent open = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+		PendingIntent pick = PendingIntent.getActivity(host, 90, open, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE);
+		fragment.startIntentSenderForResult(pick.getIntentSender(), 10, null, 0, 0, 0, null);
+		try {
+			host.startIntentSenderForResult(pick.getIntentSender(), 11, null, 0, 0, 0);
+			fail("Consumed token launched again");
+		} catch (IntentSender.SendIntentException expected) {}
+		assertEquals(1, host.tokens.size());
+		host.fileChooserResultCallback(host.tokens.get(0), null);
+		drain();
+		assertEquals(Arrays.asList("fragment:10:0"), host.events);
+	}
+
+	public void testHandlerReceivesCompletionAfterDelivery() throws Exception {
+		IntentSender sender = host.createPendingResult(21, new Intent("test"), PendingIntent.FLAG_MUTABLE).getIntentSender();
+		sender.sendIntent(host, 3, new Intent().putExtra("status", 4), (source, sent, code, message, extras) -> {
+			assertSame(sender, source);
+			assertEquals(4, sent.getIntExtra("status", -1));
+			host.events.add("complete");
+		}, host.mHandler);
+		assertTrue(host.events.isEmpty());
+		drain();
+		assertEquals(Arrays.asList("host:21:3", "complete"), host.events);
+	}
+
+	public void testSenderFillsMissingFieldsAndPreservesGrantFlags() throws Exception {
+		Intent original = new Intent("creator").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+		PendingIntent token = PendingIntent.getActivity(host, 91, original, PendingIntent.FLAG_MUTABLE);
+		int mask = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK;
+		Intent sent = token.prepareIntent(new Intent("sender").setType("text/plain"), mask,
+		    Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+		assertEquals("creator", sent.getAction());
+		assertEquals("text/plain", sent.getType());
+		assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK, sent.getFlags());
+		assertNull(token.getIntent().getType());
+		assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, token.getIntent().getFlags());
+		token.cancel();
+	}
+
+	public void testServiceKindsHaveDistinctTokens() {
+		Intent service = new Intent("download");
+		PendingIntent normal = PendingIntent.getService(host, 1, service, 0);
+		PendingIntent foreground = PendingIntent.getForegroundService(host, 1, service, 0);
+		assertNotSame(normal, foreground);
+		assertTrue(normal.isService());
+		assertFalse(normal.isForegroundService());
+		assertFalse(foreground.isService());
+		assertTrue(foreground.isForegroundService());
+		normal.cancel();
+		foreground.cancel();
+	}
+
+	// No APK is staged. The real session must report the error without invoking an installer.
+	public void testInstallerStatusSurvivesConfirmation() throws Exception {
+		PackageInstaller installer = new PackageInstaller("test.host");
+		PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+		params.setAppPackageName("test.payload");
+		int id = installer.createSession(params);
+		PendingIntent status = host.createPendingResult(13, new Intent("status"), PendingIntent.FLAG_MUTABLE);
+		try (PackageInstaller.Session session = installer.openSession(id)) {
+			session.commit(status.getIntentSender());
+			assertTrue(host.events.isEmpty());
+			pumpUntil(() -> host.events.size() == 1);
+			assertEquals(id, host.lastData.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, 0));
+			assertEquals("test.payload", host.lastData.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME));
+			assertEquals(PackageInstaller.STATUS_PENDING_USER_ACTION, host.lastData.getIntExtra(PackageInstaller.EXTRA_STATUS, 99));
+			Intent confirm = (Intent)host.lastData.getParcelableExtra(Intent.EXTRA_INTENT);
+			assertTrue(PackageInstaller.handleConfirmIntent(confirm));
+			assertTrue(PackageInstaller.handleConfirmIntent(confirm));
+			pumpUntil(() -> host.events.size() == 2);
+			drain();
+			assertEquals(PackageInstaller.STATUS_FAILURE_INVALID, host.lastData.getIntExtra(PackageInstaller.EXTRA_STATUS, 99));
+			assertFalse(host.lastData.hasExtra(Intent.EXTRA_INTENT));
+			assertNull(installer.getSessionInfo(id));
+			assertEquals(Arrays.asList("host:13:0", "host:13:0"), host.events);
+		} finally {
+			status.cancel();
+			if (installer.getSessionInfo(id) != null)
+				installer.abandonSession(id);
+		}
+	}
+
+	public void testAbandonBeforeConfirmationOnlyReportsAbort() throws Exception {
+		PackageInstaller installer = new PackageInstaller("test.host");
+		int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+		PendingIntent status = host.createPendingResult(14, new Intent("status"), PendingIntent.FLAG_MUTABLE);
+		try (PackageInstaller.Session session = installer.openSession(id)) {
+			session.commit(status.getIntentSender());
+			session.abandon();
+			session.abandon();
+			pumpUntil(() -> !host.events.isEmpty());
+			drain();
+			assertEquals(Arrays.asList("host:14:0"), host.events);
+			assertEquals(PackageInstaller.STATUS_FAILURE_ABORTED, host.lastData.getIntExtra(PackageInstaller.EXTRA_STATUS, 99));
+			assertFalse(host.lastData.hasExtra(Intent.EXTRA_INTENT));
+			assertNull(installer.getSessionInfo(id));
+		} finally {
+			status.cancel();
+		}
+	}
+
+	public void testStoreBroadcastReceivesSeparateStatusIntents() throws Exception {
+		Context app = android.atl.ATLLoadedApp.getPrimaryApplication().getApplication();
+		PackageInstaller installer = new PackageInstaller("test.host");
+		int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+		String action = "test.host.INSTALL_STATUS";
+		PendingIntent status = PendingIntent.getBroadcast(app, id, new Intent(action).putExtra("item", 4), PendingIntent.FLAG_MUTABLE);
+		ArrayList<Intent> receipts = new ArrayList<>();
+		BroadcastReceiver receiver = new BroadcastReceiver() {
+			@Override public void onReceive(Context context, Intent intent) {
+				assertEquals(0, getResultCode());
+				assertEquals(4, intent.getIntExtra("item", -1));
+				assertEquals(id, intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1));
+				receipts.add(intent);
+			}
+		};
+		app.registerReceiver(receiver, new IntentFilter(action));
+		try (PackageInstaller.Session session = installer.openSession(id)) {
+			session.commit(status.getIntentSender());
+			pumpUntil(() -> !receipts.isEmpty());
+			session.abandon();
+			pumpUntil(() -> receipts.size() == 2);
+			assertNotSame(receipts.get(0), receipts.get(1));
+			assertEquals(PackageInstaller.STATUS_PENDING_USER_ACTION, receipts.get(0).getIntExtra(PackageInstaller.EXTRA_STATUS, 99));
+			assertTrue(receipts.get(0).hasExtra(Intent.EXTRA_INTENT));
+			assertEquals(PackageInstaller.STATUS_FAILURE_ABORTED, receipts.get(1).getIntExtra(PackageInstaller.EXTRA_STATUS, 99));
+			assertFalse(receipts.get(1).hasExtra(Intent.EXTRA_INTENT));
+		} finally {
+			app.unregisterReceiver(receiver);
+			status.cancel();
+			if (installer.getSessionInfo(id) != null)
+				installer.abandonSession(id);
+		}
+	}
+
+	public void testCanceledReceiverDoesNotStrandSealedSession() throws Exception {
+		PackageInstaller installer = new PackageInstaller("test.host");
+		int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+		PendingIntent status = host.createPendingResult(15, new Intent("status"), PendingIntent.FLAG_MUTABLE);
+		try (PackageInstaller.Session session = installer.openSession(id)) {
+			try {
+				session.commit(null);
+				fail("Accepted a missing receiver");
+			} catch (NullPointerException expected) {}
+			session.commit(status.getIntentSender());
+			status.cancel();
+			drain();
+			assertNull(installer.getSessionInfo(id));
+			assertTrue(host.events.isEmpty());
+		} finally {
+			if (installer.getSessionInfo(id) != null)
+				installer.abandonSession(id);
+		}
+	}
+
+	public void testLegacyInstallMissingSourceReturnsToRequester() throws Exception {
+		Fragment fragment = attach("installer");
+		fragment.startActivityForResult(new Intent(Intent.ACTION_INSTALL_PACKAGE)
+		    .putExtra(Intent.EXTRA_RETURN_RESULT, true), 16);
+		assertTrue(host.events.isEmpty());
+		pumpUntil(() -> !host.events.isEmpty());
+		assertEquals(Arrays.asList("installer:16:1"), host.events);
+		host.startActivityForResult(new Intent(Intent.ACTION_INSTALL_PACKAGE, Uri.parse("file:///no-such-path/missing.apk")), 17);
+		pumpUntil(() -> host.events.size() == 2);
+		assertEquals(Arrays.asList("installer:16:1", "host:17:0"), host.events);
 	}
 }

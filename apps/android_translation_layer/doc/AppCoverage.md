@@ -6,19 +6,47 @@ its class, name and JVM descriptor. IDs describe one build only.
 
 ## Coverage checkpoint
 
-The Java and DEX rebuild lists 5,347 candidates, down 106 from the original.
-109 signatures left the inventory and three entered it, including compiler
+The Java and DEX rebuild lists 5,346 candidates, down 107 from the original.
+110 signatures left the inventory and three entered it, including compiler
 renumbering of anonymous classes. Intermediate builds listed 5,393, 5,381,
-5,376 and 5,350 candidates. These counts measure the detector's output.
-Correct framework defaults can still trigger it, and it misses some gaps.
+5,376, 5,350 and 5,347 candidates. The detector flags correct framework
+defaults and misses some partial implementations. The exact number of
+missing behaviors is unknown.
 
-All 47 behavior tests passed on the ARM runtime under emulation with the J36
-heap settings. These cover display timing, mode snapshots, filtered listener
+| Detector label | Methods |
+| --- | ---: |
+| `empty` | 2,211 |
+| `empty0` | 2,183 |
+| `const` | 594 |
+| `throws` | 192 |
+| `emptythis` | 112 |
+| `returnsarg` | 53 |
+| `logs` | 1 |
+
+All 77 behavior tests passed with the rebuilt DEX on the emulated ARM
+runtime. The suite includes 16 activity result and installer tests and 14
+notification and photo picker tests. The original 47 cover display timing,
+mode snapshots, filtered listener
 events, process and memory reporting, ART debugging, system properties,
 pointer history, multitouch, joystick axes, preferences, scheduling,
 instrumentation, traffic accounting and media. The display uses the active
 GDK monitor's refresh rate and falls back to 60 Hz when timing is unavailable.
 The presentation deadline is estimated at one refresh interval.
+
+Activity, fragment, permission and picker results now track their recipient
+through recreation. Pending intents honor cancellation, one-shot delivery
+and immutable data when starting activities or sending installation status.
+Only `PendingIntent.isForegroundService()` left the detector inventory in
+the latest change. The other fixes cover behavior that the detector missed.
+The tests exercised status delivery to both activity results and broadcast
+receivers, duplicate confirmation, abandonment, a canceled receiver and
+invalid or missing APKs. They did not install software.
+
+Before relying on store installs, check a successful APK and split install,
+cancel at the confirmation dialog and retry on the J36. Confirm the store
+receives one final status per session and the UI remains responsive during
+the installer prompt. Cross-process delivery and recovery after process
+death remain unverified.
 
 Offline ARM replays on a virtual display used the 5,350-candidate runtime.
 F-Droid reached Search and My apps and returned to Discover with Back.

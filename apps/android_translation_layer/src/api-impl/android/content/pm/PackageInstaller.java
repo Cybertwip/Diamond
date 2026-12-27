@@ -1,6 +1,8 @@
 package android.content.pm;
 
+import android.app.Activity;
 import android.atl.ATLLoadedApp;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentSender;
@@ -95,7 +97,8 @@ public class PackageInstaller {
 		final File stageDir;
 		final String installer;
 		float progress;
-		boolean sealed;
+		volatile boolean sealed;
+		boolean installing;
 		boolean active;
 		IntentSender statusReceiver;
 
@@ -233,7 +236,7 @@ public class PackageInstaller {
 		SessionState state = session(sessionId);
 		if (state == null)
 			throw new SecurityException("Caller has no access to session " + sessionId);
-		destroy(state, false);
+		abandon(state);
 	}
 
 	public void updateSessionAppIcon(int sessionId, Bitmap appIcon) {
@@ -274,10 +277,27 @@ public class PackageInstaller {
 		f.delete();
 	}
 
-	private static void destroy(SessionState state, final boolean success) {
+	private static boolean removeSession(SessionState state) {
 		synchronized (sSessions) {
+			if (sSessions.get(state.sessionId) != state)
+				return false;
 			sSessions.remove(state.sessionId);
+			return true;
 		}
+	}
+
+	/* A queued request for confirmation must not outlive an abandoned session. */
+	private static void abandon(SessionState state) {
+		if (!removeSession(state))
+			return;
+		if (state.sealed) {
+			new Handler(Looper.getMainLooper()).post(() ->
+			    sendStatus(state, STATUS_FAILURE_ABORTED, "Session was abandoned", null));
+		}
+		destroy(state, false);
+	}
+
+	private static void destroy(SessionState state, final boolean success) {
 		deleteRecursively(state.stageDir);
 		final int sessionId = state.sessionId;
 		notifyCallbacks(new CallbackCall() {
@@ -287,7 +307,7 @@ public class PackageInstaller {
 
 	/* AOSP PackageInstallerSession.sendOnPackageInstalled()/sendPendingUserActionIntent(): the fill-in intent
 	 * for the IntentSender given to commit() */
-	private static void sendStatus(SessionState state, int status, String message, Intent confirm) {
+	private static boolean sendStatus(SessionState state, int status, String message, Intent confirm) {
 		Intent fillIn = new Intent();
 		fillIn.putExtra(EXTRA_SESSION_ID, state.sessionId);
 		fillIn.putExtra(EXTRA_STATUS, status);
@@ -300,8 +320,10 @@ public class PackageInstaller {
 		Slog.i(TAG, "session " + state.sessionId + " (" + state.params.appPackageName + "): status " + status);
 		try {
 			state.statusReceiver.sendIntent(appContext(), 0, fillIn, null, null);
+			return true;
 		} catch (IntentSender.SendIntentException e) {
 			Slog.w(TAG, "status for session " + state.sessionId + " not delivered: " + e);
+			return false;
 		}
 	}
 
@@ -310,10 +332,14 @@ public class PackageInstaller {
 	public static boolean handleConfirmIntent(Intent intent) {
 		if (intent == null || !ACTION_CONFIRM_INSTALL.equals(intent.getAction()))
 			return false;
-		final SessionState state = session(intent.getIntExtra(EXTRA_SESSION_ID, -1));
-		if (state == null || !state.sealed) {
-			Slog.w(TAG, "confirm intent for an unknown or open session: " + intent);
-			return true;
+		final SessionState state;
+		synchronized (sSessions) {
+			state = sSessions.get(intent.getIntExtra(EXTRA_SESSION_ID, -1));
+			if (state == null || !state.sealed || state.installing) {
+				Slog.w(TAG, "Ignoring stale or duplicate install confirmation");
+				return true;
+			}
+			state.installing = true;
 		}
 		new Thread(new Runnable() {
 			@Override
@@ -337,46 +363,81 @@ public class PackageInstaller {
 		return apks;
 	}
 
+	private static String[] runInstaller(List<String> apks, String installer) {
+		if (apks.isEmpty())
+			return new String[] {String.valueOf(STATUS_FAILURE_INVALID), "No APKs in session"};
+		List<String> command = new ArrayList<>();
+		String installCommand = System.getenv("ATL_INSTALL_COMMAND");
+		if (installCommand != null && !installCommand.trim().isEmpty()) {
+			command.addAll(Arrays.asList(installCommand.trim().split("\\s+")));
+			command.addAll(apks);
+		} else if (apks.size() == 1) {
+			command.addAll(Arrays.asList("/usr/bin/env", "android-translation-layer", "--install", apks.get(0)));
+		} else {
+			return new String[] {String.valueOf(STATUS_FAILURE_INCOMPATIBLE), "Split APKs need ATL_INSTALL_COMMAND"};
+		}
+		return runLauncher(command, installer);
+	}
+
 	private static void install(final SessionState state) {
 		List<String> apks = stagedApks(state);
-		int status;
-		String message = null;
-		if (apks.isEmpty()) {
-			status = STATUS_FAILURE_INVALID;
-			message = "No APKs in session";
-		} else {
-			List<String> command = new ArrayList<>();
-			String installCommand = System.getenv("ATL_INSTALL_COMMAND");
-			if (installCommand != null && !installCommand.trim().isEmpty()) {
-				command.addAll(Arrays.asList(installCommand.trim().split("\\s+")));
-				command.addAll(apks);
-			} else if (apks.size() == 1) {
-				command.addAll(Arrays.asList("/usr/bin/env", "android-translation-layer", "--install", apks.get(0)));
-			} else {
-				command = null;
-			}
-			if (command == null) {
-				status = STATUS_FAILURE_INCOMPATIBLE;
-				message = "Split APKs need ATL_INSTALL_COMMAND";
-			} else {
-				String[] result = runLauncher(command, state.installer);
-				status = Integer.parseInt(result[0]);
-				if (status != STATUS_SUCCESS)
-					message = result[1];
-			}
-		}
-		if (message != null)
-			Slog.i(TAG, "session " + state.sessionId + ": " + message);
+		if (session(state.sessionId) != state)
+			return;
+		String[] result = runInstaller(apks, state.installer);
+		final int finalStatus = Integer.parseInt(result[0]);
+		final String finalMessage = finalStatus == STATUS_SUCCESS ? null : result[1];
+		if (finalMessage != null)
+			Slog.i(TAG, "session " + state.sessionId + ": " + finalMessage);
 		/* the receiver runs on the main thread, as broadcasts do */
-		final int finalStatus = status;
-		final String finalMessage = message;
 		new Handler(Looper.getMainLooper()).post(new Runnable() {
 			@Override
 			public void run() {
-				sendStatus(state, finalStatus, finalMessage, null);
-				destroy(state, finalStatus == STATUS_SUCCESS);
+				if (!removeSession(state))
+					return;
+				try {
+					sendStatus(state, finalStatus, finalMessage, null);
+				} finally {
+					destroy(state, finalStatus == STATUS_SUCCESS);
+				}
 			}
 		});
+	}
+
+	/* Legacy ACTION_INSTALL_PACKAGE uses the same launcher and confirmation as
+	 * a session. A content URI names a provider document, so copy its bytes
+	 * while the grant is valid. Only the temporary copy belongs to ATL. */
+	private static int installUri(Uri uri, String installer) {
+		File copy = null;
+		try {
+			File apk;
+			if (uri != null && ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+				try (InputStream in = appContext().getContentResolver().openInputStream(uri)) {
+					if (in == null)
+						return STATUS_FAILURE_INVALID;
+					copy = File.createTempFile("atl-install-", ".apk", appContext().getCacheDir());
+					try (OutputStream out = new FileOutputStream(copy)) {
+						byte[] buffer = new byte[65536];
+						int count;
+						while ((count = in.read(buffer)) != -1)
+							out.write(buffer, 0, count);
+					}
+				}
+				apk = copy;
+			} else if (uri != null && ContentResolver.SCHEME_FILE.equals(uri.getScheme()) && uri.getPath() != null) {
+				apk = new File(uri.getPath());
+			} else {
+				return STATUS_FAILURE_INVALID;
+			}
+			if (!apk.isFile() || !apk.canRead() || apk.length() == 0)
+				return STATUS_FAILURE_INVALID;
+			return Integer.parseInt(runInstaller(Arrays.asList(apk.getAbsolutePath()), installer)[0]);
+		} catch (IOException | RuntimeException e) {
+			Slog.w(TAG, "Cannot install APK", e);
+			return STATUS_FAILURE;
+		} finally {
+			if (copy != null && !copy.delete())
+				Slog.w(TAG, "Cannot delete temporary APK " + copy);
+		}
 	}
 
 	/* Runs the launcher's command (ATL_INSTALL_COMMAND, ATL_UNINSTALL_COMMAND) with the caller as installer:
@@ -486,6 +547,19 @@ public class PackageInstaller {
 	 * (RESULT_FIRST_USER, failed) like UninstallerActivity with EXTRA_RETURN_RESULT. */
 	public static boolean handlePackageIntent(Context context, Intent intent, final java.util.function.IntConsumer result) {
 		Uri data = intent != null ? intent.getData() : null;
+		if (intent != null && intent.getComponent() == null && Intent.ACTION_INSTALL_PACKAGE.equals(intent.getAction())) {
+			String installer = context.getPackageName();
+			boolean reportFailure = intent.getBooleanExtra(Intent.EXTRA_RETURN_RESULT, false);
+			new Thread(() -> {
+				int status = installUri(data, installer);
+				if (result != null) {
+					int code = status == STATUS_SUCCESS ? Activity.RESULT_OK :
+					    status == STATUS_FAILURE_ABORTED || !reportFailure ? Activity.RESULT_CANCELED : Activity.RESULT_FIRST_USER;
+					new Handler(Looper.getMainLooper()).post(() -> result.accept(code));
+				}
+			}, "PackageInstaller-install").start();
+			return true;
+		}
 		if (data == null)
 			return false;
 		String action = intent.getAction();
@@ -626,24 +700,32 @@ public class PackageInstaller {
 		}
 
 		public void commit(IntentSender statusReceiver) {
-			assertOpen();
-			mState.sealed = true;
-			mState.statusReceiver = statusReceiver;
+			java.util.Objects.requireNonNull(statusReceiver, "statusReceiver");
+			if (statusReceiver.getPendingIntent() != null && statusReceiver.getPendingIntent().isImmutable()
+			    && ATLLoadedApp.getPrimaryApplication().pkg.applicationInfo.targetSdkVersion >= android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM)
+				throw new IllegalArgumentException("PackageInstaller requires a mutable status receiver");
 			final SessionState state = mState;
+			synchronized (sSessions) {
+				assertOpen();
+				state.statusReceiver = statusReceiver;
+				state.sealed = true;
+			}
 			final Intent confirm = new Intent(ACTION_CONFIRM_INSTALL);
 			confirm.putExtra(EXTRA_SESSION_ID, state.sessionId);
 			/* as from the system server, the status arrives after commit() has returned */
 			new Handler(Looper.getMainLooper()).post(new Runnable() {
 				@Override
 				public void run() {
-					sendStatus(state, STATUS_PENDING_USER_ACTION, null, confirm);
+					if (session(state.sessionId) != state)
+						return;
+					if (!sendStatus(state, STATUS_PENDING_USER_ACTION, null, confirm) && removeSession(state))
+						destroy(state, false);
 				}
 			});
 		}
 
 		public void abandon() {
-			if (session(mState.sessionId) != null)
-				destroy(mState, false);
+			PackageInstaller.abandon(mState);
 		}
 
 		@Override

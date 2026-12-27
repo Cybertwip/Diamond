@@ -315,7 +315,13 @@ public class ConnectivityManager {
 			if (available) {
 				r.handler.post(new Runnable() {
 					public void run() {
-						r.operation.send();
+						try {
+							r.operation.send();
+						} catch (PendingIntent.CanceledException e) {
+							synchronized (registrations) {
+								registrations.remove(r);
+							}
+						}
 					}
 				});
 			}

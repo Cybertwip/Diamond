@@ -82,7 +82,11 @@ public class TileService extends Service {
 	/* AOSP: the service starts the PendingIntent's activity and collapses the panel */
 	public final void startActivityAndCollapse(PendingIntent pendingIntent) {
 		Objects.requireNonNull(pendingIntent);
-		pendingIntent.send();
+		try {
+			pendingIntent.send();
+		} catch (PendingIntent.CanceledException e) {
+			Log.w(TAG, "Tile activity was canceled", e);
+		}
 	}
 
 	public final Tile getQsTile() {

@@ -47,7 +47,14 @@ public class IntentSender implements Parcelable {
 		if (mPendingIntent == null)
 			throw new SendIntentException("no PendingIntent");
 		try {
-			mPendingIntent.send(context, code, intent);
+			PendingIntent.OnFinished done = onFinished == null ? null : (target, sent, resultCode, data, extras) -> {
+				Runnable notify = () -> onFinished.onSendFinished(this, sent, resultCode, data, extras);
+				if (executor != null)
+					executor.execute(notify);
+				else
+					notify.run();
+			};
+			mPendingIntent.send(context, code, intent, done, null, requiredPermission, options);
 		} catch (PendingIntent.CanceledException e) {
 			throw new SendIntentException(e);
 		}

@@ -3448,8 +3448,11 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 				new Thread(() -> {
 					android.view.textclassifier.TextClassification classification = classifier.classifyText(request);
 					if (classification != null && !classification.getActions().isEmpty()) {
-						// AOSP catches PendingIntent.CanceledException here; ATL's send() does not throw it
-						classification.getActions().get(0).getActionIntent().send();
+						try {
+							classification.getActions().get(0).getActionIntent().send();
+						} catch (android.app.PendingIntent.CanceledException e) {
+							Log.w("TextView", "Link action was canceled", e);
+						}
 					} else {
 						Log.d("TextView", "No link action to perform");
 					}

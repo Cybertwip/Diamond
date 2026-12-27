@@ -205,8 +205,12 @@ public class NotificationManager {
 			new NotificationManager().cancel(sbn.getTag(), sbn.getId());
 		if (intent == null)
 			return false;
-		intent.send();
-		return intent.isActivity();
+		try {
+			intent.send();
+			return intent.isActivity();
+		} catch (PendingIntent.CanceledException e) {
+			return false;
+		}
 	}
 
 	/* AOSP NotificationManagerService keeps the posted notifications of the app for
