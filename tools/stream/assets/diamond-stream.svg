@@ -16,12 +16,12 @@
   <path fill="#279bff" d="M130 414 295 215H729L894 414 512 842Z"/>
   <path fill="#a4f5ff" d="M130 414 295 215 378 414Z"/>
   <path fill="#48c5ff" d="M295 215H512L378 414Z"/>
-  <path fill="#e1fcff" d="M378 414 512 215 646 414Z"/>
+  <path fill="#8adaff" d="M378 414 512 215 646 414Z"/>
   <path fill="#68e4f6" d="M512 215H729L646 414Z"/>
   <path fill="#36afff" d="M646 414 729 215 894 414Z"/>
   <path fill="#1a7dff" d="M130 414H378L512 842Z"/>
   <path fill="#4347e4" d="M646 414H894L512 842Z"/>
   <path fill="url(#core)" d="M378 414H646L512 842Z"/>
-  <path fill="#0644b9" d="M426 365 Q426 338 449 352L653 474 Q675 488 653 502L449 624 Q426 638 426 611Z"/>
-  <path fill="#ffffff" d="M426 349 Q426 322 449 336L653 458 Q675 472 653 486L449 608 Q426 622 426 595Z"/>
+  <path transform="translate(-16 26)" fill="#0644b9" d="M426 365 Q426 338 449 352L653 474 Q675 488 653 502L449 624 Q426 638 426 611Z"/>
+  <path transform="translate(-16 26)" fill="#ffffff" d="M426 349 Q426 322 449 336L653 458 Q675 472 653 486L449 608 Q426 622 426 595Z"/>
 </svg>

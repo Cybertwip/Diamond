@@ -15,18 +15,10 @@ pollster = "0.4"
 sha2 = "0.10"
 hex = "0.4"
 adler2 = "2.0"
-
-[target.'cfg(unix)'.dependencies]
-nix = { version = "0.29", features = ["term", "fs"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-  "Win32_Devices_Communication",
-  "Win32_Foundation",
-  "Win32_Storage_FileSystem",
-  "Win32_System_Console",
-  "Win32_System_Threading",
-] }
+png = "0.18.1"
+tempfile = "3.27"
+ssh-key = { version = "0.6.7", default-features = false, features = ["std", "ed25519", "getrandom"] }
+serialport = { version = "4.7", default-features = false }
 
 [profile.release]
 strip = true
