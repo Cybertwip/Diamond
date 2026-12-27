@@ -24,6 +24,7 @@ ssh-key = { version = "0.6.7", default-features = false, features = ["std", "ed2
 serialport = { version = "4.7", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 if-addrs = "0.14"
+rusb = { version = "0.9", features = ["vendored"] }
 
 [profile.release]
 strip = true

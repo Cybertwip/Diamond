@@ -5,6 +5,7 @@
 #define DIAMOND_PANEL_CAPTURE_H
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -134,11 +135,12 @@ static void pack565(uint16_t *out, const uint32_t *in, uint32_t count)
 {
 #ifdef __ARM_NEON
     for (; count >= 8; count -= 8, in += 8, out += 8) {
-        uint8x8x4_t bgrx = vld4_u8((const uint8_t *)in);
-        uint16x8_t r = vshlq_n_u16(vmovl_u8(bgrx.val[2]), 8);
-        uint16x8_t g = vshlq_n_u16(vmovl_u8(bgrx.val[1]), 8);
-        uint16x8_t b = vshlq_n_u16(vmovl_u8(bgrx.val[0]), 8);
-        vst1q_u16(out, vsriq_n_u16(vsriq_n_u16(r, g, 5), b, 11));
+        /* Issue contiguous loads from the write-combined framebuffer.
+         * The upper bits of each narrowed lane hold R, G and B in turn. */
+        uint32x4_t lo=vld1q_u32(in), hi=vld1q_u32(in+4);
+        uint16x8_t rg=vcombine_u16(vshrn_n_u32(lo,8),vshrn_n_u32(hi,8));
+        uint16x8_t gb=vcombine_u16(vmovn_u32(lo),vmovn_u32(hi));
+        vst1q_u16(out,vsriq_n_u16(vsriq_n_u16(rg,gb,5),vshlq_n_u16(gb,8),11));
     }
 #endif
     for (uint32_t i = 0; i < count; ++i) {
@@ -149,7 +151,12 @@ static void pack565(uint16_t *out, const uint32_t *in, uint32_t count)
 
 /* A connection owns its own previous image. Only an explicit request opens
  * the panel. The sender neither polls in the background nor queues frames. */
-enum { DV_PCM_BYTES=32768, DV_PREFIX=64, DV_AV_HEADER=8 };
+enum { DV_PCM_BYTES=32768, DV_PREFIX=64, DV_AV_HEADER=8, DV_HELPERS=3 };
+struct dv_worker {
+    struct dv_capture *capture;
+    pthread_t thread;
+    unsigned index;
+};
 struct dv_capture {
     struct source panel;
     uint16_t pixels[DV_PIXELS];
@@ -158,7 +165,85 @@ struct dv_capture {
     int playback;
     uint16_t sequence;
     int first;
+    uint8_t dirty[DV_TILES];
+    struct dv_worker workers[DV_HELPERS];
+    unsigned helpers, generation, pending;
+    int closing;
+    pthread_mutex_t lock;
+    pthread_cond_t start, done;
 };
+
+/* Split on tile-row boundaries. Each scanline, previous pixel and dirty
+ * byte has exactly one writer, with one ordered encoder after the join. */
+static void dv_scan_band(struct dv_capture *c, unsigned index)
+{
+    const unsigned bands=c->helpers+1, rows=DV_HEIGHT/DV_TH;
+    const unsigned first=(rows*index/bands)*DV_TH, end=(rows*(index+1)/bands)*DV_TH;
+    const struct source *s=&c->panel;
+    uint16_t row[DV_WIDTH];
+    for (unsigned y=first; y<end; ++y) {
+        const uint8_t *src=s->pix+(size_t)y*s->stride;
+        uint16_t *dst=c->pixels+y*DV_WIDTH;
+        if (s->rgb565) memcpy(row,src,sizeof row);
+        else pack565(row,(const uint32_t *)src,DV_WIDTH);
+        if (!c->first) {
+            if (!memcmp(row,dst,sizeof row)) continue;
+            uint8_t *tiles=c->dirty+(y/DV_TH)*DV_COLS;
+            for (unsigned t=0; t<DV_COLS; ++t) {
+                unsigned off=t*DV_TW;
+                if (!tiles[t] && memcmp(row+off,dst+off,DV_TW*sizeof *row))
+                    tiles[t]=1;
+            }
+        }
+        memcpy(dst,row,sizeof row);
+    }
+}
+
+static void *dv_worker_loop(void *opaque)
+{
+    struct dv_worker *worker=opaque;
+    struct dv_capture *c=worker->capture;
+    unsigned seen=0;
+    pthread_mutex_lock(&c->lock);
+    for (;;) {
+        while (seen==c->generation && !c->closing)
+            pthread_cond_wait(&c->start,&c->lock);
+        if (c->closing) break;
+        seen=c->generation;
+        pthread_mutex_unlock(&c->lock);
+        dv_scan_band(c,worker->index);
+        pthread_mutex_lock(&c->lock);
+        if (!--c->pending) pthread_cond_signal(&c->done);
+    }
+    pthread_mutex_unlock(&c->lock);
+    return NULL;
+}
+
+static void dv_start_workers(struct dv_capture *c)
+{
+    long cpus=sysconf(_SC_NPROCESSORS_ONLN);
+    if (cpus<2 || pthread_mutex_init(&c->lock,NULL)) return;
+    if (pthread_cond_init(&c->start,NULL)) goto destroy_lock;
+    if (pthread_cond_init(&c->done,NULL)) goto destroy_start;
+    pthread_attr_t attr;
+    if (!pthread_attr_init(&attr)) {
+        pthread_attr_setstacksize(&attr,128*1024);
+        while (c->helpers<DV_HELPERS && c->helpers+1<(unsigned)cpus) {
+            struct dv_worker *w=&c->workers[c->helpers];
+            w->capture=c;
+            w->index=c->helpers+1;
+            if (pthread_create(&w->thread,&attr,dv_worker_loop,w)) break;
+            ++c->helpers;
+        }
+        pthread_attr_destroy(&attr);
+    }
+    if (c->helpers) return;
+    pthread_cond_destroy(&c->done);
+destroy_start:
+    pthread_cond_destroy(&c->start);
+destroy_lock:
+    pthread_mutex_destroy(&c->lock);
+}
 
 static struct dv_capture *dv_capture_open(const char *path)
 {
@@ -173,12 +258,23 @@ static struct dv_capture *dv_capture_open(const char *path)
     c->first = 1;
     c->packet = c->wire + DV_PREFIX + DV_AV_HEADER;
     c->playback = -1;
+    dv_start_workers(c);
     return c;
 }
 
 static void dv_capture_close(struct dv_capture *c)
 {
     if (!c) return;
+    if (c->helpers) {
+        pthread_mutex_lock(&c->lock);
+        c->closing=1;
+        pthread_cond_broadcast(&c->start);
+        pthread_mutex_unlock(&c->lock);
+        for (unsigned i=0;i<c->helpers;++i) pthread_join(c->workers[i].thread,NULL);
+        pthread_cond_destroy(&c->done);
+        pthread_cond_destroy(&c->start);
+        pthread_mutex_destroy(&c->lock);
+    }
     if (c->playback>=0) close(c->playback);
     source_close(&c->panel);
     free(c);
@@ -186,26 +282,21 @@ static void dv_capture_close(struct dv_capture *c)
 
 static size_t dv_capture_next(struct dv_capture *c)
 {
-    uint16_t row[DV_WIDTH];
-    uint8_t dirty[DV_TILES] = {0};
-    const struct source *s = &c->panel;
-    for (unsigned y = 0; y < DV_HEIGHT; ++y) {
-        const uint8_t *src = s->pix + (size_t)y * s->stride;
-        uint16_t *dst = c->pixels + y * DV_WIDTH;
-        if (s->rgb565) memcpy(row, src, sizeof row);
-        else pack565(row, (const uint32_t *)src, DV_WIDTH);
-        if (!c->first) {
-            if (!memcmp(row, dst, sizeof row)) continue;
-            uint8_t *tiles = dirty + (y / DV_TH) * DV_COLS;
-            for (unsigned t = 0; t < DV_COLS; ++t) {
-                unsigned off = t * DV_TW;
-                if (!tiles[t] && memcmp(row + off, dst + off, DV_TW * sizeof *row))
-                    tiles[t] = 1;
-            }
-        }
-        memcpy(dst, row, sizeof row);
+    memset(c->dirty,0,sizeof c->dirty);
+    if (c->helpers) {
+        pthread_mutex_lock(&c->lock);
+        c->pending=c->helpers;
+        ++c->generation;
+        pthread_cond_broadcast(&c->start);
+        pthread_mutex_unlock(&c->lock);
     }
-    size_t size = dv_encode(c->packet, c->sequence, c->pixels, c->first ? NULL : dirty);
+    dv_scan_band(c,0);
+    if (c->helpers) {
+        pthread_mutex_lock(&c->lock);
+        while (c->pending) pthread_cond_wait(&c->done,&c->lock);
+        pthread_mutex_unlock(&c->lock);
+    }
+    size_t size = dv_encode(c->packet, c->sequence, c->pixels, c->first ? NULL : c->dirty);
     if (size) ++c->sequence;
     c->first = 0;
     return size;
