@@ -26,6 +26,7 @@ pub struct Panel {
     pub live: bool,
     pub connecting: bool,
     pub demo: bool,
+    pub wireless: bool,
     pub pairing: Option<String>,
     pub message: Option<String>,
     pub stats: String,
@@ -128,9 +129,11 @@ impl Panel {
         let (title, hint) = if self.pairing.is_some() {
             ("Approve Diamond Stream", "Match this key on your handheld before pairing.")
         } else if self.connecting {
-            ("Connecting to J36 Ultra", "Waiting for a frame from USB Debug…")
+            ("Connecting to J36 Ultra", "Waiting for the first frame…")
         } else if self.ports.is_empty() {
-            ("Connect your J36 Ultra", "Use the OTG port and choose PC Mode → USB Debug.")
+            ("Connect your J36 Ultra", "Choose PC Mode → USB Debug or join the same Wi-Fi.")
+        } else if self.wireless {
+            ("J36 Ultra on Wi-Fi","Pair once over USB Debug, then stream wirelessly.")
         } else {
             ("Ready to stream", "Start the stream and approve pairing on your handheld.")
         };
@@ -146,7 +149,7 @@ impl Panel {
         panel(p,rect);
         let at = rect.left_top() + vec2(20.,20.);
         icon(p, at, output);
-        text(p, at+vec2(32.,10.),Align2::LEFT_CENTER,if output {"Display output"} else {"USB source"},17.,INK);
+        text(p, at+vec2(32.,10.),Align2::LEFT_CENTER,if output {"Display output"} else {"Handheld"},17.,INK);
         let body = Rect::from_min_max(at+vec2(0.,36.),rect.right_bottom()-vec2(20.,12.));
         let mut action = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
@@ -167,7 +170,7 @@ impl Panel {
                 };
                 ui.label(RichText::new(hint).size(14.).color(SOFT));
             } else {
-                picker(ui,"port",&self.ports,&mut self.port,"Waiting for USB Debug",!busy);
+                picker(ui,"port",&self.ports,&mut self.port,"Looking for USB and Wi-Fi…",!busy);
                 if button(ui,if self.live {"Stop stream"} else if busy {"Cancel connection"} else {"Start stream"},busy || !self.ports.is_empty(),!busy) {
                     action = Some(if busy {Action::Stop} else {Action::Connect});
                 }
@@ -189,7 +192,7 @@ impl Panel {
             text(&p,top+vec2(57.,22.),Align2::LEFT_CENTER,"Diamond Stream",24.,INK);
             let (status, color) = if self.live {("Live",MINT)} else if self.connecting {("Connecting",BLUE)}
                 else if self.demo {("Test pattern",BLUE)} else if self.ports.is_empty() {("Disconnected",SOFT)}
-                else {("USB ready",MINT)};
+                else {("Ready",MINT)};
             let badge = Rect::from_center_size(outer.right_top()+vec2(-65.,23.),vec2(130.,30.));
             p.rect_filled(badge,15,CARD);
             p.circle_filled(badge.left_center()+vec2(16.,0.),4.,color);
@@ -216,7 +219,7 @@ impl Panel {
             let (s,col) = if let Some(msg) = &self.message {(msg.as_str(),WARN)}
                 else if self.demo {("Color bars   /   Local display test",BLUE)}
                 else if self.live {(self.stats.as_str(),SOFT)}
-                else {("J36 Ultra    /    USB Debug",SOFT)};
+                else {("J36 Ultra    /    USB Debug  +  Wi-Fi",SOFT)};
             text(&p,footer,Align2::LEFT_CENTER,s,14.,col);
             if self.sending {
                 text(&p,outer.right_bottom()-vec2(0.,7.),Align2::RIGHT_CENTER,"Output active",14.,MINT);
