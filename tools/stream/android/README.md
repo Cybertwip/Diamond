@@ -23,6 +23,8 @@ If Android has no gamepad driver for a supported wired Xbox One, Xbox Series, PD
 
 Use a USB host hub to connect both a wired controller and the J36 over USB, or stream over Wi-Fi and connect the controller directly to the phone. Guide sends Menu, View sends Select and the Xbox Menu button sends Start.
 
+On the updated J36, Stream shares player one with the built-in controller, including in games that were already running when Stream connected. Use the left stick and A for pointer navigation.
+
 Only a focused, live viewer sends input. Opening the controls, leaving the app or disconnecting a controller releases its inputs. Older J36 firmware can continue receiving video without input. Install the current dashboard and apps OTA for controls on both links.
 
 | J36 control | External keyboard |

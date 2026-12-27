@@ -18,6 +18,8 @@ Stereo playback starts automatically on your computer's default audio output. Ch
 
 Wired controller detection starts automatically. Stream can initialize supported PDP, Microsoft Xbox One/Series, PowerA and Virtua J36 GIP gamepads over USB. Allow a few seconds for the name to appear. The Xbox button maps to Menu, View to Select and the controller's Menu button to Start. Both sticks are analog. The J36 treats L2 and R2 as buttons at one-quarter travel. Controllers already claimed by an OS driver use the OS gamepad path, as do supported HID controllers. Stream never detaches a driver.
 
+The J36 combines Stream and its built-in controls on player one, even if the game was open before Stream connected. A button stays down until both sources release it. Each stick axis uses the stronger deflection. The app runner keeps Menu for app management. The launcher and Android pointer still use the left stick and A to select or click.
+
 On Linux, allow access to the gamepad event node for system controllers or to the USB device for unclaimed GIP controllers. Sound uses the ALSA runtime. Desktop builds include libusb through Cargo's vendored `rusb` feature, so the Stream viewer does not require a separate libusb installation.
 
 | Keyboard | J36 |
