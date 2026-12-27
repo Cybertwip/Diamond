@@ -19,6 +19,7 @@ struct input {
     uint8_t buffer[16384];
     uint8_t *pattern;
     size_t pos, end;
+    uint64_t bytes;
 };
 
 static void make_bars(struct input *in)
@@ -64,6 +65,7 @@ static int input_read(void *ctx, uint8_t *dst, size_t capacity)
     if (n > capacity) n = capacity;
     memcpy(dst, (in->pattern ? in->pattern : in->buffer) + in->pos, n);
     in->pos += n;
+    in->bytes += n;
     return (int)n;
 }
 
@@ -78,6 +80,9 @@ static int run(int display, int fullscreen, int bars)
     int rc = 1;
     struct input in = {0};
     unsigned frames = 0;
+    unsigned previous_frames = 0;
+    uint64_t previous_bytes = 0;
+    Uint32 previous_ticks = 0;
     if (!texture || SDL_RenderSetLogicalSize(renderer, DV_WIDTH, DV_HEIGHT)) goto failure;
     if (bars) {
         in.pattern = malloc(DV_MAX_PACKET);
@@ -99,6 +104,19 @@ static int run(int display, int fullscreen, int bars)
             goto failure;
         SDL_RenderPresent(renderer);
         ++frames;
+        /* Count only completed frame changes. Static screens have no DVF1
+         * payload, and the monitor refresh rate is independent of the USB link. */
+        Uint32 now = SDL_GetTicks();
+        Uint32 elapsed = now - previous_ticks;
+        if (frames == 1 || elapsed >= 2000) {
+            if (frames > 1)
+                fprintf(stderr, "%.1f updates/s  %.2f MiB/s DVF1\n",
+                        (frames - previous_frames) * 1000.0 / elapsed,
+                        (in.bytes - previous_bytes) * 1000.0 / (elapsed * 1048576.0));
+            previous_frames = frames;
+            previous_bytes = in.bytes;
+            previous_ticks = now;
+        }
         if (bars) {
             Uint32 start = SDL_GetTicks();
             while (SDL_GetTicks() - start < 5000 && !closing()) {
@@ -138,7 +156,10 @@ int main(int argc, char **argv)
         return 1;
     }
     int count = SDL_GetNumVideoDisplays(), rc = 0;
-    if (list) {
+    if (count <= 0) {
+        fprintf(stderr, "No display available%s%s\n", count < 0 ? ": " : "", count < 0 ? SDL_GetError() : "");
+        rc = 1;
+    } else if (list) {
         for (int i = 0; i < count; ++i)
             printf("%d  %s\n", i, SDL_GetDisplayName(i));
     } else {

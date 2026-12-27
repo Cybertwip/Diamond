@@ -3,16 +3,59 @@
 This project uses the `32#_GSV1201S_3in1_PD_V1.6` adapter as the **last stage**
 of a display. It leaves the converter's embedded firmware intact.
 
-The photographed board exposes separate cable pads for USB 2.0 D+ and D−
-(`A6` and `A7`) and the high-speed pairs. The visible routing suggests a USB-A
-pass-through. Continuity has not been measured. The [GSV1201S specification,
+## Video and data paths
+
+On the March 2024 board, the back traces near `A6` and `A7` appear to run
+toward USB-A. On the component side, two pairs near `A2/A3` and `B11/B10`
+appear to reach the converter through four series components. Separate
+traces lead from the converter to the center HDMI socket. These are photo
+observations. Continuity has not been measured. The [GSV1201S specification,
 section 1.3.1](https://www.onwaytech.com/static/upload/file/20231213/1702437265597444.pdf#page=5)
 shows a DisplayPort video input and a separate USB 2.0 Billboard function.
 It documents no interface for sending pixels over USB to the HDMI transmitter.
 The chip's instruction set, memory map, programming interface and pixel input
 would need to be established before targeting its internal MCU.
 
+To check the routing on this board, unplug **all** cables and power sources.
+With a multimeter and a USB-A breakout, check the two expected connections
+from [USB Type-C table 3-19](https://www.usb.org/sites/default/files/USB%20Type-C%20Spec%20R2.0%20-%20August%202019_0.pdf#page=86).
+
+| Cable pad | USB-A contact |
+| --- | --- |
+| A6 (D+) | 3 (D+) |
+| A7 (D−) | 2 (D−) |
+
+Continuity on both supports a direct data path to USB-A. To check for a
+branch to the converter, also check A6 to chip pin 41 and A7 to pin 40
+if the pads can be identified and reached individually. A missing connection
+could indicate a switch or different routing. Even a connection to the
+chip's USB pins would only establish wiring.
+
+### Chip reference for tracing
+
+[Figure 12 of CN119357101A](https://patentimages.storage.googleapis.com/1c/67/c0/c16c58a6e2436c/CN119357101A.pdf#page=18)
+uses the same chip in a different design. The following are package pin
+numbers. The unlabeled round pads beside the converter on this adapter
+have no confirmed assignment.
+
+| Function in the reference schematic | GSV1201S pins |
+| --- | --- |
+| USB D+, D− | 41, 40 |
+| DisplayPort lane 0 and lane 1 (−/+) | 43/44 and 46/47 |
+| DisplayPort AUX (+/−) | 5/6 |
+| HDMI clock, data 0, data 1, data 2 (−/+) | 13/14, 16/17, 18/19, 21/22 |
+| Multiplexed JTAG signals, reset | 30, 31, 32 |
+| Multiplexed I²C clock/data, UART transmit/receive | 33/34, 35/36 |
+
+For a future MCU port, first map the round pads to those pins with power
+removed. Leave them undriven until the I/O voltage, active pin functions
+and vendor programming procedure are known.
+
 ## Bench setup
+
+```text
+J36 USB Debug ──USB 2.0──► Linux host ──DP Alt Mode──► GSV1201S ──HDMI──► monitor
+```
 
 1. Plug the adapter's captive USB-C cable into a host with DP Alt Mode.
    Connect the HDMI monitor to the adapter.
@@ -22,11 +65,11 @@ would need to be established before targeting its internal MCU.
    PC Mode with USB Debug and use a paired host. The viewer occupies the debug
    port while running. Close it before using OTA or deployment tools.
 
-Build and check the receiver from the repository root with SDL2, Arm GNU
-Toolchain, Python 3 and QEMU installed.
+On the host, build the viewer from the repository root with a C compiler,
+Make and the SDL2 development package. The USB client needs Python 3.
 
 ```sh
-make test-gsv1201s
+make gsv1201s-viewer
 ./build/gsv1201s/receiver-sdl --list
 ./build/gsv1201s/receiver-sdl --bars
 ./diamond-debug video --follow | ./build/gsv1201s/receiver-sdl
@@ -34,8 +77,10 @@ make test-gsv1201s
 
 The bars exercise the encoder, decoder and host screen for five seconds
 without a connected J36. The last command opens a live window.
-Add `--display INDEX` to the receiver
-command to select a specific fullscreen display. Escape exits. To save a
+Add `--display INDEX` to the receiver command to select a specific fullscreen
+display from `--list`. Escape exits. During motion, the viewer reports decoded
+updates per second and payload MiB/s on stderr. Unchanged frames are skipped,
+so measure the 30 or 24 fps target on a continuously changing scene. To save a
 single frame, run `./diamond-debug video > frame.dvf`. On the handheld,
 `diamond-mirror -w` can also produce a stream without the debug transport.
 
@@ -55,6 +100,8 @@ receiver needs a USB host for this transport and a display transmitter.
 Reusing this particular dongle requires native DisplayPort output from
 the receiver. Hardware with its own HDMI transmitter can drive HDMI directly.
 
+With the Arm GNU bare-metal toolchain and QEMU installed, run
+`make test-gsv1201s` to exercise the sender, viewer and emulated board.
 `receiver-versatilepb.elf` targets the ARM Versatile/PB emulator only.
 The test uses a virtual UART to feed the decoder and checks PL110 scanout.
 It does not measure physical USB throughput or HDMI timing. Never flash

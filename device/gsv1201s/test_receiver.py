@@ -99,8 +99,16 @@ def main():
         data = subprocess.check_output([OUT / "test-stream"], cwd=directory, timeout=15)
         frames = split_frames(data)
         env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software")
+        viewer = OUT / "receiver-sdl"
+        displays = subprocess.check_output([viewer, "--list"], cwd=directory, env=env, timeout=10)
+        assert displays.startswith(b"0  "), displays
+        for args, status in ((["--display", "0"], 0), (["--display", "1"], 2),
+                             (["--display", "0abc"], 2), (["--bars", "--display", "-1"], 2)):
+            result = subprocess.run([viewer, *args], cwd=directory, env=env,
+                                    input=data, capture_output=True, timeout=10)
+            assert result.returncode == status, result.stderr
         for stream, expected in ((data, 0), (data[:-1], 1), (frames[1], 1)):
-            result = subprocess.run([OUT / "receiver-sdl"], cwd=directory, env=env,
+            result = subprocess.run([viewer], cwd=directory, env=env,
                                     input=stream, capture_output=True, timeout=10)
             assert result.returncode == expected, result.stderr
         arm_test(directory, frames)

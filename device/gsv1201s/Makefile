@@ -9,8 +9,9 @@ LCD_LD := ../vizio-m260va-mx/virtual.ld
 DEPS := $(CORE)/stream.h $(CORE)/receive.c
 ARM_FLAGS := -Os -mcpu=arm926ej-s -marm -ffreestanding -fno-builtin -nostdlib -Wl,-z,noexecstack
 
-.PHONY: all test
-all: $(OUT)/receiver-versatilepb.elf $(OUT)/receiver-sdl
+.PHONY: all viewer test
+all: $(OUT)/receiver-versatilepb.elf viewer
+viewer: $(OUT)/receiver-sdl
 
 $(OUT):
 	mkdir -p $@
