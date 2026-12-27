@@ -19,6 +19,9 @@ struct app_input_proxy {
     struct input_absinfo ranges[ABS_CNT];
     bool axis_quarantine[ABS_CNT];
     bool separate_right_stick;
+    /* Source state for the built-in pad and Stream, before combining them. */
+    unsigned long down[INPUT_WORDS(KEY_CNT)];
+    int position[ABS_CNT];
 };
 static void proxy_bit(unsigned long *bits,unsigned code,bool value)
 {
@@ -68,22 +71,23 @@ static bool proxy_write(struct app_input_proxy *proxy,unsigned short type,unsign
 }
 static void proxy_capture(struct app_input_proxy *proxy,int host)
 {
-    if(proxy->fd<0)return;
+    memset(proxy->down,0,sizeof proxy->down);
+    memset(proxy->position,0,sizeof proxy->position);
     unsigned long held[INPUT_WORDS(KEY_CNT)]={0};
     (void)ioctl(host,EVIOCGKEY(sizeof held),held);
     for(unsigned code=0;code<KEY_CNT;code++)if(input_bit(proxy->keys,code)) {
         proxy_bit(proxy->quarantine,code,input_bit(held,code));
-        (void)proxy_write(proxy,EV_KEY,code,0);
+        if(proxy->fd>=0)(void)proxy_write(proxy,EV_KEY,code,0);
     }
     for(unsigned code=0;code<ABS_CNT;code++)if(input_bit(proxy->axes,code)) {
         struct input_absinfo current=proxy->ranges[code];
         (void)ioctl(host,EVIOCGABS(code),&current);
         proxy->axis_quarantine[code]=!proxy_centered(&proxy->ranges[code],code,current.value,proxy->separate_right_stick);
-        (void)proxy_write(proxy,EV_ABS,code,proxy_neutral(&proxy->ranges[code],code,proxy->separate_right_stick));
+        if(proxy->fd>=0)(void)proxy_write(proxy,EV_ABS,code,proxy_neutral(&proxy->ranges[code],code,proxy->separate_right_stick));
     }
-    (void)proxy_write(proxy,EV_SYN,SYN_REPORT,0);
+    if(proxy->fd>=0)(void)proxy_write(proxy,EV_SYN,SYN_REPORT,0);
 }
-static int proxy_open(struct app_input_proxy *proxy,int host,int host_devices,int private_input,const char *name)
+static int proxy_open(struct app_input_proxy *proxy,int host,int host_devices,int virtual_devices,int private_input,const char *name)
 {
     memset(proxy,0,sizeof *proxy);proxy->fd=-1;
     int fd=openat(host_devices,"uinput",O_RDWR|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
@@ -107,13 +111,19 @@ static int proxy_open(struct app_input_proxy *proxy,int host,int host_devices,in
     char sysname[80]={0},path[512];
     if(ioctl(fd,UI_GET_SYSNAME(sizeof sysname),sysname)<0||strncmp(sysname,"input",5)||
        strspn(sysname+5,"0123456789")!=strlen(sysname+5))goto destroy;
-    snprintf(path,sizeof path,"/sys/devices/virtual/input/%s",sysname);
-    DIR *directory=opendir(path);if(!directory)goto destroy;
+    /* Use the supervisor's pinned sysfs directory. Some guests (including
+     * launchers without a DRM node) have no sysfs mount of their own. */
+    snprintf(path,sizeof path,"input/%s",sysname);
+    int sysdir=openat(virtual_devices,path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(sysdir<0)goto destroy;
+    DIR *directory=fdopendir(sysdir);if(!directory){close(sysdir);goto destroy;}
     dev_t device=0;struct dirent *entry;
     while((entry=readdir(directory))) {
         if(strncmp(entry->d_name,"event",5)||!entry->d_name[5]||strspn(entry->d_name+5,"0123456789")!=strlen(entry->d_name+5))continue;
-        snprintf(path,sizeof path,"/sys/devices/virtual/input/%s/%s/dev",sysname,entry->d_name);
-        FILE *dev=fopen(path,"r");if(!dev)continue;
+        snprintf(path,sizeof path,"%s/dev",entry->d_name);
+        int info=openat(sysdir,path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        if(info<0)continue;
+        FILE *dev=fdopen(info,"r");if(!dev){close(info);continue;}
         unsigned major_number,minor_number;
         if(fscanf(dev,"%u:%u",&major_number,&minor_number)==2)device=makedev(major_number,minor_number);
         fclose(dev);if(device)break;
