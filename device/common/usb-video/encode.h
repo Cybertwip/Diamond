@@ -3,6 +3,7 @@
 #define DIAMOND_VIDEO_ENCODE_H
 
 #include "stream.h"
+#include <string.h>
 
 static inline void dv_put16(uint8_t *p, uint16_t v)
 {
@@ -26,9 +27,14 @@ static unsigned dv_pack_tile(uint8_t *out, const uint16_t *src)
             uint16_t pixel = src[y * DV_WIDTH + x];
             if (pixel != color) {
                 if (runs + 2 >= DV_TILE_BYTES / 4) {
-                    for (unsigned row = 0; row < DV_TH; ++row)
+                    for (unsigned row = 0; row < DV_TH; ++row) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                        memcpy(out + 2 * row * DV_TW, src + row * DV_WIDTH, 2 * DV_TW);
+#else
                         for (unsigned col = 0; col < DV_TW; ++col)
                             dv_put16(out + 2 * (row * DV_TW + col), src[row * DV_WIDTH + col]);
+#endif
+                    }
                     return 0;
                 }
                 dv_put16(out + 4 * runs, length);

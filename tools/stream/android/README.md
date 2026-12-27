@@ -8,3 +8,27 @@ Install `diamond-stream.apk` on an Android 13 or newer device with USB host supp
 4. With one display, tap **Full screen** and tap again or use Back to return. With an external display connected in extended mode, select it under **Display output** and tap **Send to display**. Android must expose a separate presentation display. Mirroring alone uses the phone's screen.
 
 Leaving the app stops the stream and closes external output. Stop before using the USB Debug connection for another task.
+
+## Gamepad and keyboard
+
+Tap the gamepad icon beside the title. Turn on **GIP / HID gamepads** or **External keyboard**, then tap **Done**. Both are off on first launch. Android must recognize the controller as a gamepad or joystick. Wired GIP support depends on the phone's drivers. USB and Bluetooth HID devices can share the session.
+
+Only a focused, live viewer sends input. Opening the controls, leaving the app or disconnecting a controller releases its inputs. Older J36 firmware can continue receiving video without input. Install the current dashboard and apps OTA for controls on both links.
+
+| J36 control | External keyboard |
+| --- | --- |
+| D-pad | W A S D |
+| Left stick | Arrow keys |
+| A, B, X, Y | J, K, U, I |
+| L, R, L2, R2 | Q, E, 1, 3 |
+| Start, Select, Menu | Enter, Backspace, Tab |
+| Exit full screen | Esc |
+
+## Build from source
+
+Install JDK 17 or newer, Android SDK Platform 36 and Android SDK Build-Tools 36. Set `ANDROID_HOME` if the SDK is outside its default location.
+
+- Run `make stream -j16 PLATFORM=android` from the Diamond checkout to build and verify `build/package/stream/android/diamond-stream.apk`. The app uses Android platform APIs and needs no Gradle downloads.
+- Run `make test-stream -j16 PLATFORM=android` for host tests and a verification build. On macOS and Linux these tests also exercise the J36 encoder with a C compiler.
+
+By default the APK uses a local test signing key in `build/stage/stream/android/`. Deleting that key prevents future APKs from updating an installed copy in place. For a distributable build, set `DIAMOND_STREAM_KEYSTORE`, `DIAMOND_STREAM_KEY_ALIAS` and `DIAMOND_STREAM_KS_PASS`. Set `DIAMOND_STREAM_KEY_PASS` if the private key uses a separate password. Keep the same signing identity for upgrades.

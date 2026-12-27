@@ -776,6 +776,9 @@ class Launcher(Collection):
         event = os.read(fd, 1)
         if event in (b"P", b"S") and self.window.is_active():
             self._uninstall(pointer=event == b"P")
+        elif event in (b"F", b"T"):
+            self.message(_("Application startup timed out.") if event == b"T" else
+                         _("The application stopped unexpectedly. Check USB Debug for details."))
         elif self.removing_package and event in (b"K", b"E"):
             self.removing_package = False
             self.set_sensitive(True)

@@ -533,6 +533,7 @@ struct Screen {
     gpu_failed: bool,
     framebuffer_retry: Instant,
     dashboard_ready: bool,
+    splash_valid: bool,
     light: bool,
 }
 impl Screen {
@@ -553,7 +554,7 @@ impl Screen {
         let mapped = diamond_j36::framebuffer::Scanout::map(&file, len, fix[5] as usize);
         Ok(Self { file, mapped, width, height, stride, pixels: vec![0; len], gpu: None, retiring: None,
             #[cfg(feature = "touch-dashboard")] gpu_scanout_unconfirmed:false,
-            gpu_failed: false, framebuffer_retry: Instant::now(), dashboard_ready: false, light: false })
+            gpu_failed: false, framebuffer_retry: Instant::now(), dashboard_ready: false, splash_valid:false, light: false })
     }
     fn retire_gpu(&mut self) {
         if let Some(gpu) = self.gpu.take() { self.retiring = gpu.retire(); }
@@ -796,6 +797,9 @@ impl Screen {
         }
     }
     fn present_splash(&mut self, pixels: &[u32]) -> io::Result<()> {
+        self.present_splash_frame(pixels, false)
+    }
+    fn present_splash_frame(&mut self, pixels:&[u32], animation:bool) -> io::Result<()> {
         let viewport = boot_splash::Viewport::new(self.width, self.height)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid splash dimensions"))?;
         if pixels.len() < boot_splash::WIDTH * boot_splash::HEIGHT {
@@ -804,6 +808,19 @@ impl Screen {
         // These frames are prepared on the CPU. Retire any GPU batch before
         // present(), otherwise it would submit old vertices instead of pixels.
         self.retire_gpu();
+        // On a running launch animation only the gem changes. Copy the
+        // caption and background again after an overlay or a missed lock.
+        let partial = animation && self.splash_valid && self.mapped.is_some() &&
+            self.width==boot_splash::WIDTH && self.height==boot_splash::HEIGHT;
+        if partial {
+            let (top,bottom,left,right)=viewport.animation_bounds();
+            for y in top..bottom {
+                let row=&pixels[y*self.width+left..y*self.width+right];
+                let bytes=unsafe { std::slice::from_raw_parts(row.as_ptr().cast(),row.len()*4) };
+                self.pixels[y*self.stride+left*4..y*self.stride+right*4].copy_from_slice(bytes);
+            }
+            return self.present_frame(true, Some((top,bottom,left,right)));
+        }
         for (y,row) in self.pixels.chunks_exact_mut(self.stride).take(self.height).enumerate() {
             if self.width == boot_splash::WIDTH && self.height == boot_splash::HEIGHT {
                 let source = &pixels[y * self.width..(y+1) * self.width];
@@ -816,9 +833,13 @@ impl Screen {
                 }
             }
         }
-        self.present()
+        self.present_frame(animation,None)
     }
     fn present(&mut self) -> io::Result<()> {
+        self.present_frame(false,None)
+    }
+    fn present_frame(&mut self, animation:bool, dirty:Option<(usize,usize,usize,usize)>) -> io::Result<()> {
+        self.splash_valid=false;
         if let Some(gpu) = &mut self.gpu {
             if let Err(error) = gpu.present() {
                 eprintln!("Diamond: Mali frame failed: {error}; switching to CPU");
@@ -841,7 +862,13 @@ impl Screen {
             // spinner. It too must retire the old producer only with a ready
             // frame and the scanout lock held.
             if !self.dashboard_ready { diamond_j36::framebuffer::release_kernel_splash()?; }
-            if self.stride == self.width * 4 {
+            if let (Some((top,bottom,left,right)),Some(scanout))=(dirty,&mut self.mapped) {
+                for y in top..bottom {
+                    let start=y*self.stride+left*4;
+                    scanout.write(start,&self.pixels[start..y*self.stride+right*4])?;
+                }
+                Ok(())
+            } else if self.stride == self.width * 4 {
                 match &mut self.mapped {
                     Some(scanout) => scanout.write(0, &self.pixels),
                     None => self.file.write_all_at(&self.pixels, 0),
@@ -859,6 +886,7 @@ impl Screen {
             }
         })();
         let first_frame = result.is_ok() && !self.dashboard_ready;
+        self.splash_valid = result.is_ok() && animation;
         if first_frame {
             // Publish ownership before unlocking, otherwise the spinner can
             // acquire the lock and paint over this completed dashboard frame.
@@ -930,7 +958,7 @@ mod fullscreen_splash_tests {
         (Screen { file,mapped:scanout,width,height,stride,pixels:vec![0x33;stride*height],
             gpu:None,retiring:None,
             #[cfg(feature = "touch-dashboard")] gpu_scanout_unconfirmed:false,
-            gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,light:false },path,before)
+            gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,splash_valid:false,light:false },path,before)
     }
 
     #[test]
@@ -4483,6 +4511,7 @@ fn main() -> io::Result<()> {
                         output.exited(status.code().unwrap_or_else(|| 128+status.signal().unwrap_or(0)));
                     }
                     unsafe { kill(-(game.id() as c_int), 9); }
+                    launch_timed_out |= status.code()==Some(124) && app_control.as_ref().is_some_and(|c|!c.ready);
                     notice = if launch_timed_out { "APPLICATION STARTUP TIMED OUT".into() } else if status.success() || app_exiting.is_some() { String::new() }
                     else if browser_running { eprintln!("Diamond: browser exited: {status}; config/browser.log"); "FIREFOX EXITED".into() }
                     else { eprintln!("Diamond: application exited: {status}"); "APPLICATION EXITED".into() };
@@ -4517,6 +4546,13 @@ fn main() -> io::Result<()> {
                         eprintln!("Diamond: retrying browser after abnormal exit: {status}");
                     }
                     if collection_child.is_some() && active_identity==collection_child {
+                        if !status.success() && app_exiting.is_none() {
+                            if let Some(index)=parked_index(&background,&collection) {
+                                if let Some(parent)=&mut background[index].control {
+                                    let _=parent.channel.write_all(if launch_timed_out {b"!T\n"} else {b"!E\n"});
+                                }
+                            }
+                        }
                         collection_child=None;
                         collection_label=None;
                         if launch_pending.is_none() && exit_pending.is_none() && !standby && !power_menu &&
@@ -5295,6 +5331,7 @@ fn main() -> io::Result<()> {
         if let Some(identity) = opening.filter(|_| !power_menu && paused.is_none() && exit_pending.is_none()) {
             screen.retire_gpu();
             if launch_splash.as_ref().is_none_or(|(app, _, _)| app != identity) {
+                screen.splash_valid=false;
                 let label = collection_label.as_ref().filter(|_| collection_child.as_ref()==Some(identity))
                     .cloned().unwrap_or_else(||app_label(identity));
                 let mut pixels = vec![0; boot_splash::WIDTH * boot_splash::HEIGHT];
@@ -5303,7 +5340,7 @@ fn main() -> io::Result<()> {
             }
             if let Some((_, start, pixels)) = &mut launch_splash {
                 boot_splash::animate(pixels, 6, boot_splash::spin_phase(start.elapsed().as_micros()));
-                screen.present_splash(pixels)?;
+                screen.present_splash_frame(pixels,true)?;
                 if Instant::now()<overlay_until {volume_overlay(&mut screen,&settings,true)?;}
             }
             thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));

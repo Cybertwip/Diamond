@@ -1105,7 +1105,9 @@ static enum control_status control_input(Display *display, pid_t app, struct Inp
         if(byte=='\n') {
             line[length]=0;
             if (length==1 && line[0]=='Q') return CONTROL_CLOSED;
-            if (length==9 && (line[0]=='P' || line[0]=='R')) {
+            if (length==2 && line[0]=='!' && (line[1]=='E' || line[1]=='T') && launcher_buttons>=0) {
+                (void)send(launcher_buttons,line[1]=='T' ? "T" : "F",1,MSG_NOSIGNAL|MSG_DONTWAIT);
+            } else if (length==9 && (line[0]=='P' || line[0]=='R')) {
                 bool pause=line[0]=='P';
                 if (pause != *paused) {
                     if (pause) {
