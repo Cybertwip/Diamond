@@ -2672,17 +2672,17 @@ fn present_frame(&mut self, animated: bool, claim: impl FnOnce() -> io::Result<(
         if let Some(mapped) = &mut self.mapped {
             // Present completed rows only. A static background is never erased
             // in scanout while the next diamond is being rasterized.
-            let (top, bottom, left, right) = if animated {
-                (boot_splash::ANIMATION_TOP, boot_splash::ANIMATION_BOTTOM,
-                 boot_splash::ANIMATION_LEFT * 4, boot_splash::ANIMATION_RIGHT * 4)
-            } else { (0, height, 0, stride) };
-            for y in top..bottom {
-                let offset = y * stride + left;
-                let row = &data[offset..y * stride + right];
-                let previous = &mut self.frame[offset..y * stride + right];
-                if !animated || row != previous {
-                    mapped.write(offset, row)?;
-                    previous.copy_from_slice(row);
+            let full = [(0, height, 0, width)];
+            let regions = if animated { &boot_splash::ANIMATION_RECTS[..] } else { &full[..] };
+            for &(top, bottom, left, right) in regions {
+                for y in top..bottom {
+                    let offset = y * stride + left * 4;
+                    let row = &data[offset..y * stride + right * 4];
+                    let previous = &mut self.frame[offset..y * stride + right * 4];
+                    if !animated || row != previous {
+                        mapped.write(offset, row)?;
+                        previous.copy_from_slice(row);
+                    }
                 }
             }
             return Ok(());
@@ -2699,7 +2699,7 @@ fn present_frame(&mut self, animated: bool, claim: impl FnOnce() -> io::Result<(
     let pixels = &self.pixels;
     let frame = &mut self.frame;
     // Fill the complete visible screen on first presentation. Later frames
-    // convert only the uniformly scaled diamond, retaining the full background.
+    // convert the area covering the uniformly scaled diamond and ring.
     let (top, bottom, left, right) = if animated {
         viewport.animation_bounds()
     } else { (0, height, 0, width) };
@@ -2809,7 +2809,10 @@ mod splash_handoff_tests {
         let second = fs::read(&path).unwrap();
         assert_ne!(first, second);
         assert_eq!(&first[..80*640*4], &second[..80*640*4]);
-        assert_eq!(&first[360*640*4..], &second[360*640*4..]);
+        let (top, bottom, _, _) = boot_splash::ANIMATION_RECTS[1];
+        assert_eq!(&first[360*640*4..top*640*4], &second[360*640*4..top*640*4]);
+        assert_ne!(&first[top*640*4..bottom*640*4], &second[top*640*4..bottom*640*4]);
+        assert_eq!(&first[bottom*640*4..], &second[bottom*640*4..]);
         fs::remove_file(path).unwrap();
     }
 

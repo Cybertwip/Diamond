@@ -808,18 +808,19 @@ impl Screen {
         // These frames are prepared on the CPU. Retire any GPU batch before
         // present(), otherwise it would submit old vertices instead of pixels.
         self.retire_gpu();
-        // On a running launch animation only the gem changes. Copy the
+        // Only the gem and loading ring change during launch. Copy the
         // caption and background again after an overlay or a missed lock.
         let partial = animation && self.splash_valid && self.mapped.is_some() &&
             self.width==boot_splash::WIDTH && self.height==boot_splash::HEIGHT;
         if partial {
-            let (top,bottom,left,right)=viewport.animation_bounds();
-            for y in top..bottom {
-                let row=&pixels[y*self.width+left..y*self.width+right];
-                let bytes=unsafe { std::slice::from_raw_parts(row.as_ptr().cast(),row.len()*4) };
-                self.pixels[y*self.stride+left*4..y*self.stride+right*4].copy_from_slice(bytes);
+            for (top,bottom,left,right) in boot_splash::ANIMATION_RECTS {
+                for y in top..bottom {
+                    let row=&pixels[y*self.width+left..y*self.width+right];
+                    let bytes=unsafe { std::slice::from_raw_parts(row.as_ptr().cast(),row.len()*4) };
+                    self.pixels[y*self.stride+left*4..y*self.stride+right*4].copy_from_slice(bytes);
+                }
             }
-            return self.present_frame(true, Some((top,bottom,left,right)));
+            return self.present_frame(true, true);
         }
         for (y,row) in self.pixels.chunks_exact_mut(self.stride).take(self.height).enumerate() {
             if self.width == boot_splash::WIDTH && self.height == boot_splash::HEIGHT {
@@ -833,12 +834,12 @@ impl Screen {
                 }
             }
         }
-        self.present_frame(animation,None)
+        self.present_frame(animation,false)
     }
     fn present(&mut self) -> io::Result<()> {
-        self.present_frame(false,None)
+        self.present_frame(false,false)
     }
-    fn present_frame(&mut self, animation:bool, dirty:Option<(usize,usize,usize,usize)>) -> io::Result<()> {
+    fn present_frame(&mut self, animation:bool, partial:bool) -> io::Result<()> {
         self.splash_valid=false;
         if let Some(gpu) = &mut self.gpu {
             if let Err(error) = gpu.present() {
@@ -862,10 +863,12 @@ impl Screen {
             // spinner. It too must retire the old producer only with a ready
             // frame and the scanout lock held.
             if !self.dashboard_ready { diamond_j36::framebuffer::release_kernel_splash()?; }
-            if let (Some((top,bottom,left,right)),Some(scanout))=(dirty,&mut self.mapped) {
-                for y in top..bottom {
-                    let start=y*self.stride+left*4;
-                    scanout.write(start,&self.pixels[start..y*self.stride+right*4])?;
+            if let (true,Some(scanout))=(partial,&mut self.mapped) {
+                for (top,bottom,left,right) in boot_splash::ANIMATION_RECTS {
+                    for y in top..bottom {
+                        let start=y*self.stride+left*4;
+                        scanout.write(start,&self.pixels[start..y*self.stride+right*4])?;
+                    }
                 }
                 Ok(())
             } else if self.stride == self.width * 4 {

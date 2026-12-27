@@ -2,7 +2,7 @@
 // Rasterize vector facets at the actual output dimensions. The CPU fallback
 // caches its static background and uses four coverage samples only at edges.
 use super::super::Screen;
-use diamond_j36::boot_splash::{self,Viewport,Facet,Style};
+use diamond_j36::boot_splash::{self,Viewport,Facet,Spinner,Style};
 
 pub struct Scene {viewport:Viewport,base:Vec<u8>,width:usize,height:usize,first:bool}
 impl Scene {
@@ -34,6 +34,7 @@ impl Scene {
         for facet in boot_splash::facets(8,phase,Style { zoom: 85, tint: [248, 255, 255] }) {
             draw_facet(screen,self.viewport,facet);
         }
+        draw_spinner(screen,self.viewport,phase);
         self.first=false;
     }
     pub fn invalidate(&mut self){self.first=true;}
@@ -50,6 +51,7 @@ pub fn draw_system_spinner(screen:&mut Screen,elapsed_seconds:f32,label:&str) {
     let phase=boot_splash::spin_phase((elapsed_seconds.max(0.)*1_000_000.) as u128);
     background(screen,viewport);caption(screen,viewport,label);
     for facet in boot_splash::facets(6,phase,Style {zoom:85,tint:[248,255,255]}) {draw_facet(screen,viewport,facet);}
+    draw_spinner(screen,viewport,phase);
 }
 
 fn point(viewport:Viewport,(x,y):(i32,i32))->(i32,i32) {
@@ -102,12 +104,36 @@ fn caption(screen:&mut Screen,viewport:Viewport,text:&str) {
             }
         }
     }
-    for i in 0..8 {
-        let(a,b)=point(viewport,((269+i*14)*16,404*16));
-        let(c,d)=point(viewport,((277+i*14)*16,408*16));
-        screen.rect(a/16,b/16,((c-a)/16).max(1),((d-b)/16).max(1),0xffe2e5eb);
-    }
     debug_assert!(bottom<=screen.height);
+}
+
+fn draw_spinner(screen: &mut Screen, viewport: Viewport, phase: usize) {
+    let ring = Spinner::new(viewport, phase);
+    let Some(gpu) = &mut screen.gpu else {
+        ring.rasterize(|x, y, color| screen.pixel(x as i32, y as i32, color));
+        return;
+    };
+    // Interpolate the shading between concentric strips on the GPU. Keep
+    // samples close together on the bright rim and wider apart in the glow.
+    let spoke = |i: usize| {
+        let (sin, cos) = (i as f32 * core::f32::consts::TAU / 64.).sin_cos();
+        [-10., -5., -2.5, -1.5, -0.75, 0., 0.75, 1.5, 2.5, 5., 10.].map(|offset| {
+            let radius = Spinner::RADIUS + offset;
+            let (x, y) = (cos*radius, sin*radius);
+            ((ring.center.0 + x*ring.scale, ring.center.1 + y*ring.scale), ring.color(x, y))
+        })
+    };
+    let mut prev = spoke(0);
+    for i in 1..=64 {
+        let next = spoke(i % 64);
+        for j in 1..next.len() {
+            let (a, b, c, d) = (prev[j-1], prev[j], next[j], next[j-1]);
+            for (point, color) in [a, b, c, a, c, d] {
+                gpu.vertex(point, color, (-1., -1.), 1., screen.width, screen.height);
+            }
+        }
+        prev = next;
+    }
 }
 fn color(light:u32,source_y:i32)->u32 {
     let highlight=(48-(source_y-145).abs()/2).max(0) as u32;

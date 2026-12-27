@@ -13,11 +13,19 @@ pub const WIDTH: usize = 640;
 pub const HEIGHT: usize = 480;
 type Point = (i32, i32);
 const SUBPIXEL: i32 = 16;
-// Conservative bounds of every projected vertex, including the perspective tilt.
+// Keep the gem clear separate from the ring so that the caption between
+// them survives incremental animation. All right and bottom edges are exclusive.
 pub const ANIMATION_TOP: usize = 80;
-pub const ANIMATION_BOTTOM: usize = 360;
+const GEM_BOTTOM: usize = 360;
 pub const ANIMATION_LEFT: usize = 180;
 pub const ANIMATION_RIGHT: usize = 460;
+const RING_Y: usize = 411;
+const RING_EXTENT: usize = 26;
+pub const ANIMATION_BOTTOM: usize = RING_Y + RING_EXTENT;
+pub const ANIMATION_RECTS: [(usize,usize,usize,usize); 2] = [
+    (ANIMATION_TOP, GEM_BOTTOM, ANIMATION_LEFT, ANIMATION_RIGHT),
+    (RING_Y - RING_EXTENT, ANIMATION_BOTTOM, WIDTH/2 - RING_EXTENT, WIDTH/2 + RING_EXTENT),
+];
 
 /// Present the shared artwork on a complete display without stretching it.
 /// The row-matched background extends beyond the fitted artwork in both axes,
@@ -169,7 +177,7 @@ fn all_boot_facets_fit_the_dirty_region_through_a_full_rotation(){
         for facet in facets(8,phase,Style::BOOT){
             for (x,y) in facet.points {
                 assert!(x>=ANIMATION_LEFT as i32*SUBPIXEL&&x<ANIMATION_RIGHT as i32*SUBPIXEL);
-                assert!(y>=ANIMATION_TOP as i32*SUBPIXEL&&y<ANIMATION_BOTTOM as i32*SUBPIXEL);
+                assert!(y>=ANIMATION_TOP as i32*SUBPIXEL&&y<GEM_BOTTOM as i32*SUBPIXEL);
             }
         }
     }
@@ -358,7 +366,7 @@ pub fn render_boot_prompt(pixels: &mut [u32], caption: &str) {
     }
     for y in 365..408 { pixels[y*WIDTH..(y+1)*WIDTH].fill(0xff000000); }
     centered_text(pixels, caption, 365, 2, 0xfff1f2f4);
-    draw_progress(pixels, 1);
+    draw_firmware_marks(pixels, 1);
 }
 
 pub fn render_styled(pixels: &mut [u32], stage: usize, failed: bool, _title: &str, caption: &str, phase: usize, style: Style) {
@@ -368,7 +376,12 @@ pub fn render_styled(pixels: &mut [u32], stage: usize, failed: bool, _title: &st
     }
     diamond(pixels, stage, phase, style);
     centered_text(pixels, caption, 365, 2, if failed { 0xffef9191 } else { 0xfff1f2f4 });
-    if !failed { draw_progress(pixels, stage); }
+    if !failed {
+        #[cfg(target_os = "none")]
+        draw_firmware_marks(pixels, stage);
+        #[cfg(not(target_os = "none"))]
+        draw_spinner(pixels, phase);
+    }
 }
 
 pub fn update_boot_caption(pixels: &mut [u32], stage: usize) {
@@ -380,20 +393,89 @@ pub fn update_boot_caption(pixels: &mut [u32], stage: usize) {
         pixels[y*WIDTH..(y+1)*WIDTH].fill(background(y));
     }
     centered_text(pixels, message(stage, false), 365, 2, 0xfff1f2f4);
-    draw_progress(pixels, stage);
+    draw_firmware_marks(pixels, stage);
 }
 
-fn draw_progress(pixels: &mut [u32], stage: usize) {
-        for i in 0..FACES.len() {
-            let x = 269 + i * 14;
-            let color = if i < stage { 0xffe2e5eb } else { 0xff41454e };
-            for y in 404..408 { pixels[y * WIDTH + x..y * WIDTH + x + 8].fill(color); }
-        }
+fn draw_firmware_marks(pixels: &mut [u32], stage: usize) {
+    for i in 0..FACES.len() {
+        let x = 269 + i * 14;
+        let color = if i < stage { 0xffe2e5eb } else { 0xff41454e };
+        for y in 404..408 { pixels[y * WIDTH + x..y * WIDTH + x + 8].fill(color); }
+    }
 }
 
 fn background(y: usize) -> u32 {
     let shade = 14 + (240usize.saturating_sub(y.abs_diff(240)) / 30) as u32;
     0xff000000 | (shade << 16) | (shade << 8) | (shade + 3)
+}
+
+/// The live spinner uses the gem's clock, with three clockwise orbits per
+/// revolution. Evaluate the same shaded arc on the framebuffer and GPU.
+#[cfg(not(target_os = "none"))]
+pub struct Spinner {
+    pub center: (f32, f32),
+    pub scale: f32,
+    head: (f32, f32),
+}
+
+#[cfg(not(target_os = "none"))]
+impl Spinner {
+    pub const RADIUS: f32 = 15.5;
+
+    pub fn new(viewport: Viewport, phase: usize) -> Self {
+        let (top, bottom, left, right) = viewport.artwork_bounds();
+        let scale = (bottom - top) as f32 / HEIGHT as f32;
+        let (sin, cos) = ((phase & 1023) as f32 * (3. * core::f32::consts::TAU / 1024.)).sin_cos();
+        Self {
+            center: ((left + right) as f32 * 0.5, top as f32 + RING_Y as f32 * scale),
+            scale,
+            head: (sin, -cos),
+        }
+    }
+
+    /// Coordinates relative to the ring center in artwork pixels. The dot
+    /// and cross products give a continuous sweep without per-pixel trig.
+    pub fn color(&self, x: f32, y: f32) -> u32 {
+        let base = background((RING_Y as f32 + y) as usize);
+        let radius = (x*x + y*y).sqrt();
+        let d = (radius - Self::RADIUS).abs();
+        if d >= 10. { return base; }
+        let along = x*self.head.0 + y*self.head.1;
+        let side = y*self.head.0 - x*self.head.1;
+        let u = along / (along.abs() + side.abs());
+        let turn = if side > 0. { (1. - u)*0.25 } else { (3. + u)*0.25 };
+        let trail = ((turn - 0.14) / 0.86).max(0.);
+        let tip = ((along - Self::RADIUS).powi(2) + side*side).sqrt();
+        let edge = |distance: f32| (0.5 - distance*self.scale).clamp(0., 1.);
+        let bloom = |distance: f32| (1. - distance*0.1).max(0.).powi(3);
+        let glow = (bloom(d)*(0.09 + 0.91*trail)).max(bloom(tip));
+        let stroke = edge(d - (0.85 + trail)).max(edge(tip - 1.85));
+        let light = (trail * stroke).max(edge(tip - 1.85));
+        let shine = light.powi(6) * (1. - d*0.36).max(0.);
+        let channel = |shift: u32, halo: f32, track: f32, arc: f32, highlight: f32| -> u32 {
+            let bg = ((base >> shift) & 255u32) as f32;
+            ((bg + halo*glow + track*stroke + arc*light + highlight*shine).min(255.) as u32) << shift
+        };
+        0xff000000 | channel(16, 0., 0., 9., 134.)
+            | channel(8, 69., 17., 72., 70.) | channel(0, 165., 42., 260., 0.)
+    }
+
+    pub fn rasterize(&self, mut put: impl FnMut(usize, usize, u32)) {
+        let (cx, cy) = self.center;
+        let extent = RING_EXTENT as f32 * self.scale;
+        let inverse = 1. / self.scale;
+        for y in (cy-extent) as usize..(cy+extent).ceil() as usize {
+            for x in (cx-extent) as usize..(cx+extent).ceil() as usize {
+                put(x, y, self.color((x as f32 + 0.5 - cx)*inverse, (y as f32 + 0.5 - cy)*inverse));
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+fn draw_spinner(pixels: &mut [u32], phase: usize) {
+    Spinner::new(Viewport::new(WIDTH, HEIGHT).unwrap(), phase)
+        .rasterize(|x,y,color| pixels[y*WIDTH+x] = color);
 }
 
 /// Redraw only the animated portion of an already rendered frame.
@@ -403,10 +485,12 @@ pub fn animate(pixels: &mut [u32], stage: usize, phase: usize) {
 
 pub fn animate_styled(pixels: &mut [u32], stage: usize, phase: usize, style: Style) {
     if pixels.len() < WIDTH * HEIGHT { return; }
-    for y in ANIMATION_TOP..ANIMATION_BOTTOM {
+    for y in ANIMATION_TOP..GEM_BOTTOM {
         pixels[y * WIDTH + ANIMATION_LEFT..y * WIDTH + ANIMATION_RIGHT].fill(background(y));
     }
     diamond(pixels, stage, phase, style);
+    #[cfg(not(target_os = "none"))]
+    draw_spinner(pixels, phase);
 }
 
 #[cfg(test)]
