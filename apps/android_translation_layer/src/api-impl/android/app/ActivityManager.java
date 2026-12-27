@@ -313,23 +313,9 @@ public class ActivityManager {
 	 * device with less than 700 MB would need the display size too: this takes the memory scale only);
 	 * advertisedMem is totalMem here (not looked up) */
 	public void getMemoryInfo(MemoryInfo outInfo) {
-		long free = 0, cached = 0, total = 0;
-		try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/meminfo"))) {
-			String line;
-			while ((line = r.readLine()) != null) {
-				String[] f = line.split("\\s+");
-				if (f.length < 2)
-					continue;
-				if (f[0].equals("MemFree:"))
-					free = Long.parseLong(f[1]) * 1024;
-				else if (f[0].equals("Cached:"))
-					cached = Long.parseLong(f[1]) * 1024;
-				else if (f[0].equals("MemTotal:"))
-					total = Long.parseLong(f[1]) * 1024;
-			}
-		} catch (java.io.IOException | NumberFormatException e) {
-			/* total 0, as the native code when the file can't be read */
-		}
+		long[] kb = new long[3];
+		Process.readProcLines("/proc/meminfo", new String[]{"MemFree:", "Cached:", "MemTotal:"}, kb);
+		long total = kb[2] * 1024L;
 		final float scaleMem = ((float)(total / (1024 * 1024) - 350)) / (700 - 350);
 		final float scale = scaleMem < 0 ? 0 : scaleMem > 1 ? 1 : scaleMem;
 		final int[] low = {12288, 18432, 24576, 36864, 43008, 49152};
@@ -340,7 +326,7 @@ public class ActivityManager {
 		final long homeAppMem = level[4]; // getMemLevel(HOME_APP_ADJ 600): the first level with adj >= 600 is 900
 		final long cachedAppMem = level[4];
 		outInfo.advertisedMem = total;
-		outInfo.availMem = free + cached;
+		outInfo.availMem = (kb[0] + kb[1]) * 1024L;
 		outInfo.totalMem = total;
 		outInfo.threshold = homeAppMem;
 		outInfo.lowMemory = outInfo.availMem < (homeAppMem + ((cachedAppMem - homeAppMem) / 2));
@@ -403,7 +389,8 @@ public class ActivityManager {
 		Debug.MemoryInfo[] infos = new Debug.MemoryInfo[pids.length];
 		for (int i = 0; i < pids.length; i++) {
 			infos[i] = new Debug.MemoryInfo();
-			Debug.getMemoryInfo(infos[i]);
+			if (pids[i] == Process.myPid() || (pids[i] > 0 && Process.getUidForPid(pids[i]) == Process.myUid()))
+				Debug.getMemoryInfo(pids[i], infos[i]);
 		}
 		return infos;
 	}

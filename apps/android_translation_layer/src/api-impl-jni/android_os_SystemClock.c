@@ -7,7 +7,7 @@ JNIEXPORT jlong JNICALL Java_android_os_SystemClock_elapsedRealtime(JNIEnv *env,
 {
 	struct timespec t;
 	clock_gettime(CLOCK_BOOTTIME, &t);
-	jlong ret = t.tv_sec * 1000 + lround(t.tv_nsec / 1e6);
+	jlong ret = t.tv_sec * 1000LL + lround(t.tv_nsec / 1e6);
 	return ret;
 }
 
@@ -15,7 +15,7 @@ JNIEXPORT jlong JNICALL Java_android_os_SystemClock_uptimeMillis(JNIEnv *env, jc
 {
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
-	return now.tv_sec * 1000 + lround(now.tv_nsec / 1e6);
+	return now.tv_sec * 1000LL + lround(now.tv_nsec / 1e6);
 }
 
 JNIEXPORT jlong JNICALL Java_android_os_SystemClock_uptimeNanos(JNIEnv *env, jclass this)
@@ -29,7 +29,7 @@ JNIEXPORT jlong JNICALL Java_android_os_SystemClock_elapsedRealtimeNanos(JNIEnv 
 {
 	struct timespec t;
 	clock_gettime(CLOCK_BOOTTIME, &t);
-	return t.tv_sec * 1000000000 + t.tv_nsec;
+	return t.tv_sec * 1000000000LL + t.tv_nsec;
 }
 
 JNIEXPORT jlong JNICALL Java_android_os_SystemClock_currentThreadTimeMillis(JNIEnv *env, jclass this)
