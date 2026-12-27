@@ -104,6 +104,7 @@ class AdapterProbe(unittest.TestCase):
             candidate = Path(tmp) / "input"
             candidate.write_bytes(b"unknown")
             info = self.invoke("--dry-run", "--image", str(candidate), "--yes", "--reboot")
+            self.assertEqual(info["chip_programming_reference"]["socket"], "QFN48(6x6)-AG145")
             self.assertEqual(info["image"]["sha256"], hashlib.sha256(b"unknown").hexdigest())
             self.assertIsNone(info["image"]["compatible"])
             for magic in (b"\x7fELF", b"ANDROID!", b"DMCTW003", b"DVF1", b"\x1f\x8b", b""):

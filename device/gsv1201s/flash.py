@@ -13,10 +13,14 @@ import stat
 import subprocess
 import sys
 
-BLOCKER = ("No verified GSV1201S programming protocol or MCU image format is available. "
-           "The ARM receiver, J36 images and monitor EDID cannot program this chip.")
-NEXT = ("Obtain the programming specification, original firmware and recovery procedure "
-        "for board 32#_GSV1201S_3in1_PD_V1.6 before attempting a write.")
+BOARD = "32#_GSV1201S_3in1_PD_V1.6"
+SOCKET = "QFN48(6x6)-AG145"
+REFERENCE = "https://www.acroview.cc/rjgx/5189.html"
+BLOCKER = ("Diamond has no verified in-circuit programming protocol or MCU image for this adapter. "
+           "The ARM receiver and J36 images are incompatible.")
+NEXT = (f"Acroview lists a separate chip programmer socket {SOCKET} for GSV1201S. "
+        f"Leave the board intact until the vendor confirms the programming procedure, "
+        f"stock image and recovery method for {BOARD}.")
 
 
 def usb_row(vid, pid, name, device_class, interfaces):
@@ -188,7 +192,8 @@ def main(argv=None):
     offline = args.dry_run or action == "check"
     if args.compare and (offline or action != "probe"):
         parser.error("--compare is only available for a live probe")
-    result = dict(target="gsv1201s", action=action, offline=offline, devices=[], ready=False,
+    result = dict(target="gsv1201s", board_design=BOARD, action=action, offline=offline, devices=[], ready=False,
+                  chip_programming_reference={"vendor": "Acroview", "socket": SOCKET, "url": REFERENCE},
                   written=False, rebooted=False, reason=BLOCKER, next_step=NEXT)
     try:
         if args.image:
@@ -228,6 +233,7 @@ def main(argv=None):
                 print("To compare before and after plug-in, run ./flash gsv1201s probe --compare")
         print(BLOCKER)
         print(NEXT)
+        print(REFERENCE)
         print("No device data was written. No reboot was sent.")
     # A successful offline report or enumeration never represents a flash.
     return int("error" in result or (not offline and action not in ("probe", "check")))

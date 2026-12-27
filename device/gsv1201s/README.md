@@ -56,6 +56,17 @@ For a future MCU port, first map the round pads to those pins with power
 removed. Leave them undriven until the I/O voltage, active pin functions
 and vendor programming procedure are known.
 
+### Programming the converter
+
+[Acroview's AP8000 software support table](https://www.acroview.cc/rjgx/5189.html)
+lists GSV1201S in a 6 × 6 mm QFN48 package with socket `QFN48(6x6)-AG145`.
+That entry describes a chip fixture. It gives no in-circuit programming
+sequence for the populated adapter and no way to upload firmware via its
+USB-C cable. Keep the chip on the board. Confirm the board revision, obtain
+the stock image and recovery instructions, and establish whether Acroview
+or the board vendor supports this board in circuit before connecting a
+programmer. The prototype has no MCU binary for this chip.
+
 ## Bench setup
 
 ```text
