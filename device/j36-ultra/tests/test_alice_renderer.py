@@ -40,12 +40,14 @@ def function(source, name):
     raise ValueError("unterminated Rust function " + name)
 
 
-def shader(source, kind):
-    # The J13 worker uses adjacent C string literals for the shader body.
+def shader(source, kind, material=None):
+    # J13 selects its fragment shader from a table of adjacent C literals.
     literal = r'"(?:[^"\\]|\\.)*"'
-    match = re.search(r'(?:shader\(|attach\(p,)GL_' + kind + r'_SHADER,((?:\s*' + literal + r')+)', source)
+    prefix = (r'\[' + re.escape(material) + r'\]\s*=' if material else
+              r'(?:shader\(|attach\(p,)GL_' + kind + r'_SHADER,')
+    match = re.search(prefix + r'((?:\s*' + literal + r')+)', source)
     if not match:
-        raise ValueError("production shader not found")
+        raise ValueError(f"production shader not found for {material or kind}")
     return "".join(json.loads(part) for part in re.findall(literal, match[1])).encode()
 
 
@@ -113,7 +115,7 @@ class GLES:
         fn.restype, fn.argtypes = result, args
         return fn
 
-    def program(self, vertex, fragment):
+    def program(self, vertex, fragment, tag=0.):
         p = self.g.glCreateProgram()
         for kind, source in [(0x8B31, vertex), (0x8B30, fragment)]:
             ident = self.g.glCreateShader(kind)
@@ -137,6 +139,7 @@ class GLES:
         self.g.glUseProgram(p)
         self.g.glUniform1i(self.g.glGetUniformLocation(p, b"turn"), 1)
         self.g.glUniform2f(self.g.glGetUniformLocation(p, b"flip"), 1., -1.)
+        self.g.glUniform2f(self.g.glGetUniformLocation(p, b"tag"), tag, 0.)
         for unit, uniform, width, height, fmt, pixels in [
             (0, b"glyphs", 4, 4, 0x1906, bytes([128]) * 16),
             (1, b"artwork", 256, 384, 0x1908, artwork_atlas()),
@@ -204,9 +207,15 @@ class AliceRenderer(unittest.TestCase):
                          ROOT / "device/joinet-j13/runtime/pvr-render.c"]:
                 with self.subTest(board=path.parent.parent.name):
                     source = path.read_text()
-                    gl.program(shader(source, "VERTEX"), shader(source, "FRAGMENT"))
+                    vertex = shader(source, "VERTEX")
+                    split = path.name == "pvr-render.c"
+                    gl.program(vertex, shader(source, "FRAGMENT", "SOLID" if split else None))
                     self.assertEqual(gl.pixel((-1., -1.), (1., 0., 0.)), [255, 0, 0])
+                    if split:
+                        gl.program(vertex, shader(source, "FRAGMENT", "GLYPH"))
                     self.assertLessEqual(abs(gl.pixel((.5, .5), (0., 1., 0.))[1] - 128), 1)
+                    if split:
+                        gl.program(vertex, shader(source, "FRAGMENT", "TEXTURED"), tag=2.)
                     # Opaque points in the yellow and blue portions of the original mark.
                     for x, y in [(52, 86), (87, 188)]:
                         at = (y * 256 + x) * 4
