@@ -27,6 +27,7 @@ $(OUT)/test-stream: test_stream.c $(DEPS) $(CORE)/encode.h ../j36-ultra/tools/di
 	$(CC) $(FLAGS) -O2 test_stream.c $(CORE)/receive.c -o $@
 
 test: all $(OUT)/test-stream
+	$(PYTHON) -B ../../tests/test_gsv1201s_flash.py
 	$(PYTHON) -B test_receiver.py
 	$(PYTHON) -B ../j36-ultra/tests/test_displaylink.py
 	$(PYTHON) -B ../j36-ultra/tests/test_debug_bridge.py HostAppInstall BridgeTest.test_video_over_paired_usb
