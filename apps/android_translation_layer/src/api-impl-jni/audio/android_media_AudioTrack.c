@@ -2,6 +2,7 @@
 
 #include <alsa/asoundlib.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <string.h>
 #include <poll.h>
@@ -66,70 +67,47 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1constructor(JNIEnv 
 	snd_pcm_hw_params_alloca(&params);
 	helper_hw_params_init(pcm_handle, params, rate, channel_count == 1 ? 4 /* CHANNEL_OUT_MONO */ : 12 /* CHANNEL_OUT_STEREO */, SND_PCM_FORMAT_S16_LE, &channels);
 
-	/*--↓*/
 	snd_pcm_uframes_t buffer_size_as_uframes_t = buffer_size / (channel_count * bytes_per_sample(encoding)); // the track's frames
-	snd_pcm_hw_params_set_buffer_size_near(pcm_handle, params, &buffer_size_as_uframes_t);
-	/*--↑*/
+	if (snd_pcm_hw_params_set_buffer_size_near(pcm_handle, params, &buffer_size_as_uframes_t) < 0)
+		goto fail;
 
 	/* set the period time to 1/4 of the buffer time */
-	ret = snd_pcm_hw_params_get_buffer_time(params, &buffer_time, NULL);
-	period_time = buffer_time / 4;
-	ret = snd_pcm_hw_params_set_period_time_near(pcm_handle, params, &period_time, NULL);
+	if (snd_pcm_hw_params_get_buffer_time(params, &buffer_time, NULL) == 0) {
+		period_time = buffer_time / 4;
+		snd_pcm_hw_params_set_period_time_near(pcm_handle, params, &period_time, NULL);
+	}
 
 	/* Write parameters */
 	ret = snd_pcm_hw_params(pcm_handle, params);
-	if (ret < 0)
-		printf("ERROR: Can't set harware parameters. %s\n", snd_strerror(ret));
+	snd_pcm_uframes_t period_size, boundary;
+	if (ret < 0 || snd_pcm_get_params(pcm_handle, &buffer_size_as_uframes_t, &period_size) < 0 ||
+	    !period_size || !buffer_size_as_uframes_t || buffer_size_as_uframes_t > INT_MAX ||
+	    snd_pcm_hw_params_get_channels(params, &channels_out) < 0 || channels_out != channels ||
+	    snd_pcm_hw_params_get_period_time(params, &period_time, NULL) < 0)
+		goto fail;
 
-	//snd_pcm_hw_params_free (hw_params);
-
-	/*--↓*/
-	snd_pcm_uframes_t period_size;
-
-	ret = snd_pcm_hw_params_get_period_size(params, &period_size, 0);
-	if (ret < 0)
-		printf("Error calling snd_pcm_hw_params_get_period_size: %s\n", snd_strerror(ret));
-
+	/* A stopped stream can be prefilled right up to capacity. ALSA's boundary
+	 * disables automatic start until play() installs the app's threshold. */
 	snd_pcm_sw_params_t *sw_params;
-
-	snd_pcm_sw_params_malloc(&sw_params);
-	snd_pcm_sw_params_current(pcm_handle, sw_params);
-
-	snd_pcm_sw_params_set_start_threshold(pcm_handle, sw_params, (buffer_size_as_uframes_t / period_size) * period_size);
-	snd_pcm_sw_params_set_avail_min(pcm_handle, sw_params, period_size);
-
-	snd_pcm_sw_params(pcm_handle, sw_params);
-
-	//snd_pcm_sw_params_free (sw_params);
-	/*--↑*/
-
-	/* Resume information */
-	printf("PCM name: '%s'\n", snd_pcm_name(pcm_handle));
-
-	printf("PCM state: %s\n", snd_pcm_state_name(snd_pcm_state(pcm_handle)));
-
-	snd_pcm_hw_params_get_channels(params, &channels_out);
-	printf("channels: %i ", channels_out);
-
-	if (channels_out == 1)
-		printf("(mono)\n");
-	else if (channels_out == 2)
-		printf("(stereo)\n");
-
-	unsigned int tmp;
-	snd_pcm_hw_params_get_rate(params, &tmp, 0);
-	printf("rate: %d bps\n", tmp);
-
-	snd_pcm_hw_params_get_period_time(params, &period_time, NULL);
+	snd_pcm_sw_params_alloca(&sw_params);
+	if (snd_pcm_sw_params_current(pcm_handle, sw_params) < 0 ||
+	    snd_pcm_sw_params_get_boundary(sw_params, &boundary) < 0 ||
+	    snd_pcm_sw_params_set_start_threshold(pcm_handle, sw_params, boundary) < 0 ||
+	    snd_pcm_sw_params_set_avail_min(pcm_handle, sw_params, period_size) < 0 ||
+	    snd_pcm_sw_params(pcm_handle, sw_params) < 0)
+		goto fail;
 
 	_SET_LONG_FIELD(this, "pcm_handle", _INTPTR(pcm_handle));
-	_SET_LONG_FIELD(this, "params", _INTPTR(params));
 	_SET_INT_FIELD(this, "channels", channels_out);
-	snd_pcm_hw_params_get_buffer_size(params, &buffer_size_as_uframes_t);
 	_SET_INT_FIELD(this, "bufferSizeInFrames", buffer_size_as_uframes_t);
 	_SET_INT_FIELD(this, "period_time", period_time);
 	/* AOSP ClientProxy::interrupt(): pause() and stop() wake a write() that waits for room */
 	_SET_INT_FIELD(this, "interrupt_fd", eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
+	return;
+
+fail:
+	printf("AudioTrack: cannot configure PCM output\n");
+	snd_pcm_close(pcm_handle);
 }
 
 struct jni_callback_data {
@@ -174,6 +152,36 @@ void periodic_update_callback(snd_async_handler_t *pcm_callback)
 	//return G_SOURCE_REMOVE;
 }
 
+/* frames == 0 inhibits automatic start while stopped or paused. ALSA checks
+ * the threshold on writes, so also start a prepared stream that was already
+ * filled before play() or before the app lowered its threshold. */
+static gboolean set_start_threshold(snd_pcm_t *pcm, snd_pcm_uframes_t frames)
+{
+	snd_pcm_sw_params_t *params;
+	snd_pcm_uframes_t threshold = frames;
+	snd_pcm_sw_params_alloca(&params);
+	if (snd_pcm_sw_params_current(pcm, params) < 0 ||
+	    (!frames && snd_pcm_sw_params_get_boundary(params, &threshold) < 0) ||
+	    snd_pcm_sw_params_set_start_threshold(pcm, params, threshold) < 0 ||
+	    snd_pcm_sw_params(pcm, params) < 0)
+		return FALSE;
+	if (frames && snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED) {
+		snd_pcm_uframes_t capacity, period;
+		snd_pcm_sframes_t avail = snd_pcm_avail(pcm);
+		if (avail < 0 || snd_pcm_get_params(pcm, &capacity, &period) < 0)
+			return FALSE;
+		if ((snd_pcm_uframes_t)avail + frames <= capacity && snd_pcm_start(pcm) < 0)
+			return snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING;
+	}
+	return TRUE;
+}
+
+JNIEXPORT jboolean JNICALL Java_android_media_AudioTrack_native_1setStartThreshold(JNIEnv *env, jobject this, jint frames)
+{
+	snd_pcm_t *pcm = _PTR(_GET_LONG_FIELD(this, "pcm_handle"));
+	return pcm && frames > 0 && set_start_threshold(pcm, frames);
+}
+
 JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1play(JNIEnv *env, jobject this)
 {
 	snd_pcm_t *pcm_handle = _PTR(_GET_LONG_FIELD(this, "pcm_handle"));
@@ -202,10 +210,18 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1play(JNIEnv *env, j
 		}
 	}
 
-	/*--↓*/
-	snd_pcm_start(pcm_handle);
-	snd_pcm_pause(pcm_handle, FALSE);
-	/*--↑*/
+	if (snd_pcm_state(pcm_handle) == SND_PCM_STATE_XRUN)
+		snd_pcm_prepare(pcm_handle);
+	if (_GET_INT_FIELD(this, "mode") == 1 /* MODE_STREAM */) {
+		if (!set_start_threshold(pcm_handle, _GET_INT_FIELD(this, "startThresholdInFrames"))) {
+			(*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"), "Cannot start PCM stream");
+			return;
+		}
+	} else if (snd_pcm_state(pcm_handle) == SND_PCM_STATE_PREPARED) {
+		snd_pcm_start(pcm_handle);
+	}
+	if (snd_pcm_state(pcm_handle) == SND_PCM_STATE_PAUSED)
+		snd_pcm_pause(pcm_handle, FALSE);
 }
 
 /* AOSP ClientProxy::interrupt(): wakes a blocking write() (pause(), stop(), release()) */
@@ -441,22 +457,6 @@ static int write_frames(JNIEnv *env, jobject this, snd_pcm_t *pcm_handle, const 
 {
 	if (!pcm_handle)
 		return -1; // uninitialized track (no audio device): report a write error
-	gboolean playing = _GET_INT_FIELD(this, "playbackState") == 3 /* PLAYSTATE_PLAYING */;
-	/* AOSP: what is written before play() (or after flush() while paused) waits for play(). A PCM that was not
-	 * started since it was prepared starts by itself once enough frames are queued (ALSA: start_threshold, the
-	 * pulse plugin: its prebuf, buffer size less one period), so until play() it takes at most two periods less
-	 * than the buffer (a short count, as AOSP's write() returns for a stopped or paused track) */
-	if (!playing && snd_pcm_state(pcm_handle) == SND_PCM_STATE_PREPARED) {
-		snd_pcm_uframes_t buffer_size, period_size;
-		snd_pcm_sframes_t avail = snd_pcm_avail(pcm_handle);
-		if (snd_pcm_get_params(pcm_handle, &buffer_size, &period_size) < 0 || avail < 0)
-			return 0;
-		snd_pcm_sframes_t room = (snd_pcm_sframes_t)(buffer_size - 2 * period_size) - (snd_pcm_sframes_t)(buffer_size - avail);
-		if (room <= 0)
-			return 0;
-		if (frames_to_write > room)
-			frames_to_write = room;
-	}
 	/* the conversion goes into a copy: the app's data stays as it is (after a short write it comes again) */
 	jshort *scaled = NULL;
 	int encoding = _GET_INT_FIELD(this, "encoding");
@@ -487,6 +487,11 @@ static int write_frames(JNIEnv *env, jobject this, snd_pcm_t *pcm_handle, const 
 	if (blocking && interrupt_fd > 0) {
 		eventfd_t value;
 		eventfd_read(interrupt_fd, &value);
+		/* A stop or pause racing the conversion may have sent this event. */
+		if (_GET_INT_FIELD(this, "playbackState") != 3 /* PLAYSTATE_PLAYING */) {
+			free(scaled);
+			return 0;
+		}
 	}
 	int frame_size = _GET_INT_FIELD(this, "channels") * 2; // 2 means PCM16
 	snd_pcm_sframes_t frames_written = 0;
@@ -498,8 +503,9 @@ static int write_frames(JNIEnv *env, jobject this, snd_pcm_t *pcm_handle, const 
 			_SET_INT_FIELD(this, "underrunCount", _GET_INT_FIELD(this, "underrunCount") + 1); // AudioTrack.getUnderrunCount()
 			snd_pcm_recover(pcm_handle, ret, 0);
 			ret = snd_pcm_writei(pcm_handle, (const char *)buffer + frames_written * frame_size, frames_to_write - frames_written);
-			if (playing)
-				snd_pcm_start(pcm_handle); // a paused or stopped track waits for play()
+			/* Streaming writes restart at the configured threshold after an underrun. */
+			if (_GET_INT_FIELD(this, "mode") == 0 && _GET_INT_FIELD(this, "playbackState") == 3)
+				snd_pcm_start(pcm_handle);
 		}
 		if (ret > 0) {
 			frames_written += ret;
@@ -555,15 +561,24 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1pause(JNIEnv *env, 
 	snd_pcm_t *pcm_handle = _PTR(_GET_LONG_FIELD(this, "pcm_handle"));
 	if (!pcm_handle)
 		return; // uninitialized track: nothing to pause
-	snd_pcm_pause(pcm_handle, TRUE);
 	interrupt_write(env, this);
+	if (snd_pcm_state(pcm_handle) == SND_PCM_STATE_RUNNING)
+		snd_pcm_pause(pcm_handle, TRUE);
+	set_start_threshold(pcm_handle, 0);
 }
 
 /* AOSP AudioTrack::stop(): interrupts a blocking write(); what was written still plays out (ATL's stop()) */
-JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1stop(JNIEnv *env, jobject this)
+JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1stop(JNIEnv *env, jobject this, jboolean drain)
 {
-	if (_GET_LONG_FIELD(this, "pcm_handle"))
-		interrupt_write(env, this);
+	snd_pcm_t *pcm = _PTR(_GET_LONG_FIELD(this, "pcm_handle"));
+	if (!pcm)
+		return;
+	interrupt_write(env, this);
+	/* A short stream can end before it fills to the requested threshold.
+	 * Play out its tail on stop(), but never start a stopped track on release. */
+	if (drain && snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED)
+		set_start_threshold(pcm, 1);
+	set_start_threshold(pcm, 0);
 }
 
 JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1flush(JNIEnv *env, jobject this)
@@ -595,14 +610,13 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1release(JNIEnv *env
 	_SET_INT_FIELD(this, "interrupt_fd", -1);
 }
 
-JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1getPlaybackHeadPosition(JNIEnv *env, jobject this)
+JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1getPlaybackDelay(JNIEnv *env, jobject this, jboolean require_running)
 {
 	snd_pcm_t *pcm_handle = _PTR(_GET_LONG_FIELD(this, "pcm_handle"));
-	if (!pcm_handle)
-		return 0; // uninitialized track: no playback position
 	snd_pcm_sframes_t delay;
-	if (snd_pcm_delay(pcm_handle, &delay) < 0)
-		return 0; // e.g. right after flush(): nothing queued
+	if (!pcm_handle || (require_running && snd_pcm_state(pcm_handle) != SND_PCM_STATE_RUNNING) ||
+	    snd_pcm_delay(pcm_handle, &delay) < 0)
+		return require_running ? -1 : 0;
 
-	return delay;
+	return MAX(delay, 0);
 }

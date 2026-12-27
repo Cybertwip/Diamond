@@ -87,11 +87,19 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1constructor
 
 /*
  * Class:     android_media_AudioTrack
- * Method:    native_getPlaybackHeadPosition
- * Signature: ()I
+ * Method:    native_getPlaybackDelay
+ * Signature: (Z)I
  */
-JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1getPlaybackHeadPosition
-  (JNIEnv *, jobject);
+JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1getPlaybackDelay
+  (JNIEnv *, jobject, jboolean);
+
+/*
+ * Class:     android_media_AudioTrack
+ * Method:    native_setStartThreshold
+ * Signature: (I)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_media_AudioTrack_native_1setStartThreshold
+  (JNIEnv *, jobject, jint);
 
 /*
  * Class:     android_media_AudioTrack
@@ -112,10 +120,10 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1pause
 /*
  * Class:     android_media_AudioTrack
  * Method:    native_stop
- * Signature: ()V
+ * Signature: (Z)V
  */
 JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1stop
-  (JNIEnv *, jobject);
+  (JNIEnv *, jobject, jboolean);
 
 /*
  * Class:     android_media_AudioTrack

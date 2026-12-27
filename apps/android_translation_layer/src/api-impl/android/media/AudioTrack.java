@@ -17,7 +17,7 @@ public class AudioTrack implements AudioRouting {
 	public static final int ERROR_INVALID_OPERATION = -3;
 	public static final int ERROR_DEAD_OBJECT = -6;
 
-	/** AOSP: write() returns when all of the data is written; ATL's output blocks, so this is also what WRITE_NON_BLOCKING does */
+	/** A blocking write waits for room while playing. */
 	public static final int WRITE_BLOCKING = 0;
 	public static final int WRITE_NON_BLOCKING = 1;
 
@@ -61,9 +61,12 @@ public class AudioTrack implements AudioRouting {
 	int bufferSizeInBytes;
 	int mode;
 	private int sessionId;
-	private int playbackState = PLAYSTATE_STOPPED;
+	private volatile int playbackState = PLAYSTATE_STOPPED;
 	private final Object musicOutput = new Object();
-	private int playbackHeadPosition = 0;
+	// Writers may block on ALSA. The transport controls must be able to wake
+	// them before flush or release takes this lock and resets the PCM.
+	private final Object writeLock = new Object();
+	private volatile int playbackHeadPosition = 0;
 	private float volume = 1.f;
 	private AudioAttributes mConfiguredAudioAttributes;
 	private android.media.metrics.LogSessionId mLogSessionId = android.media.metrics.LogSessionId.LOG_SESSION_ID_NONE;
@@ -79,8 +82,8 @@ public class AudioTrack implements AudioRouting {
 	int encoding;
 
 	// for native code's use
-	long pcm_handle;
-	long params;
+	volatile long pcm_handle;
+	private int startThresholdInFrames;
 	int channels; // of the ALSA stream: mono, else stereo (the mixer output, see native_constructor)
 	int period_time;
 	int bufferSizeInFrames; // the ALSA buffer
@@ -92,6 +95,8 @@ public class AudioTrack implements AudioRouting {
 
 	native void native_constructor(int streamType, int sampleRateInHz, int channelMask, int channelCount, int encoding, int bufferSizeInBytes, int mode);
 	public AudioTrack(int streamType, int sampleRateInHz, int channelConfig, int audioFormat, int bufferSizeInBytes, int mode) {
+		if (mode != MODE_STATIC && mode != MODE_STREAM)
+			throw new IllegalArgumentException("Invalid transfer mode " + mode);
 		/* AOSP audioParamCheck(): SAMPLE_RATE_UNSPECIFIED plays at the output's rate */
 		if (sampleRateInHz == AudioFormat.SAMPLE_RATE_UNSPECIFIED)
 			sampleRateInHz = getNativeOutputSampleRate(streamType);
@@ -119,13 +124,15 @@ public class AudioTrack implements AudioRouting {
 				channelMask = channelConfig;
 		}
 		encoding = getAudioFormat();
+		if (bufferSizeInBytes <= 0 || (frameSize() > 0 && bufferSizeInBytes % frameSize() != 0))
+			throw new IllegalArgumentException("Invalid audio buffer size " + bufferSizeInBytes);
 		sessionId = AudioManager.newAudioSessionId(); // AOSP: AUDIO_SESSION_ALLOCATE
 
 		/* AOSP AudioTrack(int, ...): the attributes of the legacy stream type */
 		mConfiguredAudioAttributes = new AudioAttributes.Builder().setLegacyStreamType(streamType).build();
 		mPlaybackRate = sampleRateInHz;
-		System.out.println("\n\n\nAudioTrack(" + streamType + ", " + sampleRateInHz + ", " + channelConfig + ", " + audioFormat + ", " + bufferSizeInBytes + ", " + mode + "); called\n\n\n\n");
 		native_constructor(streamType, sampleRateInHz, channelMask, channelCount, encoding, bufferSizeInBytes, mode);
+		startThresholdInFrames = bufferSizeInFrames;
 	}
 
 	public AudioTrack(int streamType, int sampleRateInHz, int channelConfig, int audioFormat, int bufferSizeInBytes, int mode, int sessionId) {
@@ -322,38 +329,51 @@ public class AudioTrack implements AudioRouting {
 		return mPositionNotificationPeriod;
 	}
 
-	public void play() {
-		System.out.println("calling AudioTrack.play()\n");
-		playbackState = PLAYSTATE_PLAYING;
+	private void requireInitialized() {
+		if (getState() != STATE_INITIALIZED)
+			throw new IllegalStateException("AudioTrack is not initialized");
+	}
+
+	public synchronized void play() {
+		requireInitialized();
+		if (playbackState == PLAYSTATE_PLAYING)
+			return;
 		native_play();
+		playbackState = PLAYSTATE_PLAYING;
 		AudioManager.updateMusicOutput(musicOutput, streamType, pcm_handle != 0);
 	}
 
 	/* like AOSP for streaming tracks: what was written before is still played out */
-	public void stop() {
+	public synchronized void stop() {
+		requireInitialized();
+		boolean drain = playbackState == PLAYSTATE_PLAYING && mode == MODE_STREAM;
 		playbackState = PLAYSTATE_STOPPED;
 		AudioManager.updateMusicOutput(musicOutput, streamType, false);
-		native_stop();
+		native_stop(drain);
 	}
 
 	/**
 	 * Discards the data that was written but not played yet. Only when stopped or paused, like
 	 * AOSP; the playback head position starts again at 0.
 	 */
-	public void flush() {
+	public synchronized void flush() {
 		if (playbackState == PLAYSTATE_PLAYING)
 			return;
-		native_flush();
-		playbackHeadPosition = 0;
+		synchronized (writeLock) {
+			native_flush();
+			playbackHeadPosition = 0;
+		}
 	}
 
-	public void release() {
+	public synchronized void release() {
 		AudioManager.updateMusicOutput(musicOutput, streamType, false);
-		System.out.println("calling AudioTrack.release()\n");
-		native_release();
-		pcm_handle = 0; // AOSP release(): the track is STATE_UNINITIALIZED afterwards, a second release does nothing
-		mStateOverride = -1;
 		playbackState = PLAYSTATE_STOPPED;
+		native_stop(false);
+		synchronized (writeLock) {
+			native_release();
+			pcm_handle = 0;
+			mStateOverride = -1;
+		}
 	}
 
 	/* AOSP AudioTrack.finalize(): closes the PCM device if the app did not */
@@ -462,13 +482,16 @@ public class AudioTrack implements AudioRouting {
 			return ERROR_BAD_VALUE;
 		}
 
-		int framesToWrite = sizeInBytes / frameSize();
-		updateEffect();
-		int ret = native_write(audioData, offsetInBytes, framesToWrite, volume, blocking(writeMode));
-		if (ret > 0) {
-			playbackHeadPosition += ret;
+		synchronized (writeLock) {
+			if (pcm_handle == 0)
+				return ERROR_INVALID_OPERATION;
+			int framesToWrite = sizeInBytes / frameSize();
+			updateEffect();
+			int ret = native_write(audioData, offsetInBytes, framesToWrite, volume, blocking(writeMode));
+			if (ret > 0)
+				playbackHeadPosition += ret;
+			return ret < 0 ? ret : ret * frameSize();
 		}
-		return ret < 0 ? ret : ret * frameSize();
 	}
 
 	/* AOSP AudioTrack.write(ByteBuffer, int, int): the bytes from the position, a direct buffer too */
@@ -518,13 +541,16 @@ public class AudioTrack implements AudioRouting {
 		    || offsetInFloats + sizeInFloats < 0 || offsetInFloats + sizeInFloats > audioData.length) {
 			return ERROR_BAD_VALUE;
 		}
-		int framesToWrite = sizeInFloats / channelCount;
-		updateEffect();
-		int ret = native_write(audioData, offsetInFloats, framesToWrite, volume, blocking(writeMode));
-		if (ret > 0) {
-			playbackHeadPosition += ret;
+		synchronized (writeLock) {
+			if (pcm_handle == 0)
+				return ERROR_INVALID_OPERATION;
+			int framesToWrite = sizeInFloats / channelCount;
+			updateEffect();
+			int ret = native_write(audioData, offsetInFloats, framesToWrite, volume, blocking(writeMode));
+			if (ret > 0)
+				playbackHeadPosition += ret;
+			return ret < 0 ? ret : ret * channelCount;
 		}
-		return ret < 0 ? ret : ret * channelCount;
 	}
 
 	/* AOSP: not for a float track or an encoding above ENCODING_LEGACY_SHORT_ARRAY_THRESHOLD; the shorts are the track's
@@ -545,13 +571,16 @@ public class AudioTrack implements AudioRouting {
 			return ERROR_BAD_VALUE;
 		}
 
-		int framesToWrite = sizeInShorts * 2 / frameSize();
-		updateEffect();
-		int ret = native_write(audioData, offsetInShorts, framesToWrite, volume, blocking(writeMode));
-		if (ret > 0) {
-			playbackHeadPosition += ret;
+		synchronized (writeLock) {
+			if (pcm_handle == 0)
+				return ERROR_INVALID_OPERATION;
+			int framesToWrite = sizeInShorts * 2 / frameSize();
+			updateEffect();
+			int ret = native_write(audioData, offsetInShorts, framesToWrite, volume, blocking(writeMode));
+			if (ret > 0)
+				playbackHeadPosition += ret;
+			return ret < 0 ? ret : ret * frameSize() / 2;
 		}
-		return ret < 0 ? ret : ret * frameSize() / 2;
 	}
 
 	public int getAudioSessionId() {
@@ -580,8 +609,8 @@ public class AudioTrack implements AudioRouting {
 		return playbackState;
 	}
 
-	public void pause() {
-		System.out.println("calling AudioTrack.pause()\n");
+	public synchronized void pause() {
+		requireInitialized();
 		playbackState = PLAYSTATE_PAUSED;
 		AudioManager.updateMusicOutput(musicOutput, streamType, false);
 		native_pause();
@@ -589,9 +618,14 @@ public class AudioTrack implements AudioRouting {
 
 	/* the frames written less those still queued (ALSA's delay, which also counts the latency of the output and
 	 * can exceed what was written at first); AOSP's position starts at 0 */
-	public int getPlaybackHeadPosition() {
-		int position = playbackHeadPosition - native_getPlaybackHeadPosition();
-		return (position < 0 && playbackHeadPosition >= 0) ? 0 : position;
+	public synchronized int getPlaybackHeadPosition() {
+		return positionFromDelay(native_getPlaybackDelay(false));
+	}
+
+	private int positionFromDelay(int delay) {
+		int written = playbackHeadPosition;
+		int position = written - delay;
+		return (position < 0 && written >= 0) ? 0 : position;
 	}
 
 	public int setVolume(float volume) {
@@ -602,14 +636,17 @@ public class AudioTrack implements AudioRouting {
 	/* AOSP AudioTrack.getTimestamp(): the frame that was presented at the time (CLOCK_MONOTONIC) of nanoTime; only
 	 * while the track plays. ATL knows the position from the ALSA delay (getPlaybackHeadPosition()) and takes
 	 * the time of the call. */
-	public boolean getTimestamp(AudioTimestamp timestamp) {
+	public synchronized boolean getTimestamp(AudioTimestamp timestamp) {
 		if (timestamp == null) {
 			throw new IllegalArgumentException();
 		}
 		if (playbackState != PLAYSTATE_PLAYING || getState() != STATE_INITIALIZED) {
 			return false;
 		}
-		timestamp.framePosition = getPlaybackHeadPosition() & 0xFFFFFFFFL;
+		int delay = native_getPlaybackDelay(true);
+		if (delay < 0)
+			return false; // play() can precede actual playback while the PCM fills.
+		timestamp.framePosition = positionFromDelay(delay) & 0xFFFFFFFFL;
 		timestamp.nanoTime = System.nanoTime();
 		return true;
 	}
@@ -668,10 +705,34 @@ public class AudioTrack implements AudioRouting {
 		return bufferSizeInFrames;
 	}
 
+	private void requireStream() {
+		requireInitialized();
+		if (mode != MODE_STREAM)
+			throw new IllegalStateException("Start thresholds require streaming playback");
+	}
+
+	public synchronized int getStartThresholdInFrames() {
+		requireStream();
+		return startThresholdInFrames;
+	}
+
+	/* While stopped the PCM has auto-start disabled. play() applies the saved
+	 * threshold to any prefilled data as well as subsequent writes. */
+	public synchronized int setStartThresholdInFrames(int frames) {
+		requireStream();
+		if (frames <= 0)
+			throw new IllegalArgumentException("Start threshold must be positive");
+		int threshold = Math.min(frames, bufferSizeInFrames);
+		if (playbackState == PLAYSTATE_PLAYING && !native_setStartThreshold(threshold))
+			throw new IllegalStateException("Cannot change the PCM start threshold");
+		startThresholdInFrames = threshold;
+		return threshold;
+	}
+
 	/* AOSP AudioTrack.setBufferSizeInFrames(): AudioTrack::setBufferSizeInFrames() answers with the size
 	 * actually in use; ATL cannot resize the opened ALSA buffer, so that stays the ALSA buffer's */
 	public int setBufferSizeInFrames(int bufferSizeInFrames) {
-		if (mode == /*MODE_STATIC*/ 0 || getState() == STATE_UNINITIALIZED)
+		if (mode == MODE_STATIC || getState() == STATE_UNINITIALIZED)
 			return ERROR_INVALID_OPERATION;
 		if (bufferSizeInFrames < 0)
 			return ERROR_BAD_VALUE;
@@ -916,10 +977,11 @@ public class AudioTrack implements AudioRouting {
 		removeOnRoutingChangedListener((AudioRouting.OnRoutingChangedListener) listener);
 	}
 
-	private native int native_getPlaybackHeadPosition();
+	private native int native_getPlaybackDelay(boolean requireRunning);
+	private native boolean native_setStartThreshold(int frames);
 	public native void native_play();
 	public native void native_pause();
-	private native void native_stop();
+	private native void native_stop(boolean drain);
 	private native void native_flush();
 	private native int native_write(byte[] audioData, int offsetInBytes, int framesToWrite, float volume, boolean blocking);
 	private native int native_write(short[] audioData, int offsetInShorts, int framesToWrite, float volume, boolean blocking);
@@ -937,7 +999,8 @@ public class AudioTrack implements AudioRouting {
 		private AudioAttributes mAttributes;
 		private AudioFormat mFormat;
 		private int mBufferSizeInBytes;
-		private int mTransferMode;
+		private int mTransferMode = MODE_STREAM;
+		private int mPerformanceMode = PERFORMANCE_MODE_NONE;
 		private int mSessionId;
 		private boolean mOffload;
 		private int mEncapsulationMode = ENCAPSULATION_MODE_NONE;
@@ -953,10 +1016,30 @@ public class AudioTrack implements AudioRouting {
 			if (mEncapsulationMode != ENCAPSULATION_MODE_NONE) {
 				throw new UnsupportedOperationException("Cannot create AudioTrack"); // AOSP: native_setup() rejects it
 			}
-			if (mAttributes == null) {
-				mAttributes = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build();
+			AudioAttributes attributes = mAttributes;
+			if (attributes == null)
+				attributes = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build();
+			if (mPerformanceMode != PERFORMANCE_MODE_NONE) {
+				int flags = attributes.getAllFlags() & ~(AudioAttributes.FLAG_LOW_LATENCY | AudioAttributes.FLAG_DEEP_BUFFER);
+				flags |= mPerformanceMode == PERFORMANCE_MODE_LOW_LATENCY
+				    ? AudioAttributes.FLAG_LOW_LATENCY : AudioAttributes.FLAG_DEEP_BUFFER;
+				attributes = new AudioAttributes.Builder(attributes).replaceFlags(flags).build();
 			}
-			final AudioTrack track = new AudioTrack(mAttributes, mFormat, mBufferSizeInBytes, mTransferMode, mSessionId);
+			AudioFormat.Builder defaults = mFormat == null ? new AudioFormat.Builder() : new AudioFormat.Builder(mFormat);
+			if (mFormat == null || mFormat.getChannelCount() == 0)
+				defaults.setChannelMask(AudioFormat.CHANNEL_OUT_STEREO);
+			if (mFormat == null || mFormat.getEncoding() == AudioFormat.ENCODING_INVALID
+			    || mFormat.getEncoding() == AudioFormat.ENCODING_DEFAULT)
+				defaults.setEncoding(AudioFormat.ENCODING_PCM_16BIT);
+			if (mFormat == null || mFormat.getSampleRate() == AudioFormat.SAMPLE_RATE_UNSPECIFIED)
+				defaults.setSampleRate(getNativeOutputSampleRate(AudioAttributes.toLegacyStreamType(attributes)));
+			AudioFormat format = defaults.build();
+			int size = mBufferSizeInBytes;
+			if (size == 0 && mTransferMode == MODE_STREAM)
+				size = getMinBufferSize(format.getSampleRate(), format.getChannelMask(), format.getEncoding());
+			if (size <= 0 || size % format.getFrameSizeInBytes() != 0)
+				throw new UnsupportedOperationException("Cannot create AudioTrack with this buffer size");
+			final AudioTrack track = new AudioTrack(attributes, format, size, mTransferMode, mSessionId);
 			if (track.getState() == STATE_UNINITIALIZED) {
 				// release is not necessary
 				throw new UnsupportedOperationException("Cannot create AudioTrack");
@@ -986,6 +1069,8 @@ public class AudioTrack implements AudioRouting {
 		}
 
 		public Builder setBufferSizeInBytes(int bufferSizeInBytes) {
+			if (bufferSizeInBytes <= 0)
+				throw new IllegalArgumentException("Invalid buffer size " + bufferSizeInBytes);
 			mBufferSizeInBytes = bufferSizeInBytes;
 			return this;
 		}
@@ -1005,11 +1090,18 @@ public class AudioTrack implements AudioRouting {
 		}
 
 		public Builder setTransferMode(int mode) {
+			if (mode != MODE_STREAM && mode != MODE_STATIC)
+				throw new IllegalArgumentException("Invalid transfer mode " + mode);
 			mTransferMode = mode;
 			return this;
 		}
 
 		public Builder setPerformanceMode(int performanceMode) {
+			// The ALSA output may decline either performance hint.
+			if (performanceMode != PERFORMANCE_MODE_NONE && performanceMode != PERFORMANCE_MODE_LOW_LATENCY
+			    && performanceMode != PERFORMANCE_MODE_POWER_SAVING)
+				throw new IllegalArgumentException("Invalid performance mode " + performanceMode);
+			mPerformanceMode = performanceMode;
 			return this;
 		}
 
@@ -1053,9 +1145,25 @@ public class AudioTrack implements AudioRouting {
 		public void onDataRequest(AudioTrack track, int sizeInFrames) {}
 	}
 
-	public void registerStreamEventCallback(java.util.concurrent.Executor executor, StreamEventCallback eventCallback) {}
+	/* Like setOffloadEndOfStream(), these require an offloaded track. */
+	public void registerStreamEventCallback(java.util.concurrent.Executor executor, StreamEventCallback eventCallback) {
+		if (eventCallback == null)
+			throw new IllegalArgumentException("Missing stream event callback");
+		throw new IllegalStateException("Stream events require offloaded playback");
+	}
 
-	public void unregisterStreamEventCallback(StreamEventCallback eventCallback) {}
+	public void unregisterStreamEventCallback(StreamEventCallback eventCallback) {
+		if (eventCallback == null)
+			throw new IllegalArgumentException("Missing stream event callback");
+		throw new IllegalStateException("Stream events require offloaded playback");
+	}
+
+	public int setPresentation(AudioPresentation presentation) {
+		if (presentation == null)
+			throw new IllegalArgumentException("Missing audio presentation");
+		requireInitialized();
+		return ERROR_INVALID_OPERATION; // The PCM mixer has no multi-stream decoder.
+	}
 
 	/* AOSP AudioTrack.getAudioFormat(): mAudioFormat, where audioParamCheck() turned ENCODING_DEFAULT into
 	 * ENCODING_PCM_16BIT */
@@ -1067,13 +1175,7 @@ public class AudioTrack implements AudioRouting {
     /* AOSP 16 API; no backing hardware/service in ATL */
     public android.media.VolumeShaper createVolumeShaper(android.media.VolumeShaper.Configuration arg0) { return null; }
     /* AOSP 16 API; no backing hardware/service in ATL */
-    public int getStartThresholdInFrames() { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
     public int reloadStaticData() { return 0; }
     /* AOSP 16 API; no backing hardware/service in ATL */
     public int setPlaybackHeadPosition(int arg0) { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int setPresentation(android.media.AudioPresentation arg0) { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int setStartThresholdInFrames(int arg0) { return 0; }
 }
