@@ -30,7 +30,6 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -278,7 +277,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         destination.setAlpha(1f);
         enable(send, output.live());
         send.setText(output.showing() ? "Stop display" :
-                output.destination() == getDisplay() ? "Full screen" : "Send to display");
+                output.destination().getDisplayId() == getDisplay().getDisplayId() ? "Full screen" : "Send to display");
         placeholder.setVisibility(output.live() ? View.GONE : View.VISIBLE);
         status.setText(stopping ? "Stopping" : output.live() ? "●  Live" :
                 session != null ? "Connecting" : pending != null ? "Permission" : "Ready");
@@ -399,30 +398,22 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         add(header, status, 29, 2, 0);
         add(root, header, 56, 0, 0);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
         LinearLayout body = box(true);
         body.setGravity(Gravity.TOP);
-        scroll.addView(body, -1, -2);
-        add(root, scroll, 0, 0, 1);
+        add(root, body, 0, 0, 1);
         LinearLayout preview = card();
         LinearLayout caption = box(false);
         add(caption, text("Preview", 16, INK), 24, 0, 1);
         add(caption, text("640 × 480    /    4:3", 12, MUTED), 24, 0, 0);
         add(preview, caption, 24, 0, 0);
-        FrameLayout picture = new FrameLayout(this) {
-            @Override protected void onMeasure(int width, int height) {
-                int h = Math.min(MeasureSpec.getSize(width) * 3 / 4, dp(510));
-                super.onMeasure(width, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
-            }
-        };
+        FrameLayout picture = new FrameLayout(this);
         picture.setBackground(shape(0xff04080d, 8));
         picture.setClipToOutline(true);
         picture.addView(output.preview, -1, -1);
         placeholder = text("Waiting for video", 14, MUTED);
         placeholder.setGravity(Gravity.CENTER);
         picture.addView(placeholder, -1, -1);
-        add(preview, picture, -2, 8, 0);
+        add(preview, picture, 0, 8, 1);
 
         LinearLayout controls = box(true);
         LinearLayout connect = card();
@@ -438,8 +429,10 @@ public final class StreamActivity extends Activity implements Session.Viewer {
             add(line, button, 40, 0, 0);
         }
         add(connect, line, 40, 0, 0);
+        LinearLayout sourceLine = box(false);
         sourceButton = button("", this::chooseSource);
-        add(connect, sourceButton, 44, 4, 0);
+        add(sourceLine, sourceButton, 44, 0, 1);
+        add(connect, sourceLine, 44, 4, 0);
         LinearLayout rates = box(false);
         for (int i = 0; i < RATES.length; i++) {
             int fps = RATES[i];
@@ -458,7 +451,8 @@ public final class StreamActivity extends Activity implements Session.Viewer {
 
         LinearLayout displays = card();
         LinearLayout screen = box(false);
-        add(screen, text("Display output", 16, INK), 44, 0, 1);
+        TextView displayHeading = text("Display output", 16, INK);
+        add(screen, displayHeading, 44, 0, 1);
         destination = button("", this::chooseDisplay);
         add(screen, destination, 44, 6, 1);
         add(displays, screen, 44, 0, 0);
@@ -470,18 +464,40 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         add(displays, send, 46, 6, 0);
         add(controls, displays, -2, 10, 0);
 
-        body.addView(preview);
-        body.addView(controls);
-        scroll.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+        // Keep the whole preview visible if the controls have to scroll, including
+        // when the system keyboard or a pairing message reduces the available space.
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(controls, -1, -2);
+        body.addView(preview, -1, dp(200));
+        body.addView(scroll);
+        body.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
             if (r - l == oldR - oldL && b - t == oldB - oldT) return;
-            boolean wide = r - l >= dp(645);
+            int width = r - l, height = b - t;
+            boolean wide = width >= dp(620);
+            boolean compact = wide && height < dp(344);
             body.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-            LinearLayout.LayoutParams frame = new LinearLayout.LayoutParams(wide ? 0 : -1, -2, wide ? 1 : 0);
-            LinearLayout.LayoutParams panel = new LinearLayout.LayoutParams(wide ? dp(312) : -1, -2);
+            int portrait = Math.min((width - dp(26)) * 3 / 4 + dp(54), Math.max(dp(150), height - dp(354)));
+            preview.setLayoutParams(new LinearLayout.LayoutParams(wide ? 0 : -1, wide ? -1 : portrait, wide ? 1 : 0));
+            LinearLayout.LayoutParams panel = new LinearLayout.LayoutParams(wide ? dp(312) : -1,
+                    wide ? -1 : 0, wide ? 0 : 1);
             panel.setMarginStart(wide ? dp(12) : 0);
             panel.topMargin = wide ? 0 : dp(10);
-            preview.setLayoutParams(frame);
-            controls.setLayoutParams(panel);
+            scroll.setLayoutParams(panel);
+            if (compact != (start.getParent() == sourceLine)) {
+                ((LinearLayout) start.getParent()).removeView(start);
+                ((LinearLayout) send.getParent()).removeView(send);
+                displayHeading.setVisibility(compact ? View.GONE : View.VISIBLE);
+                displays.setPadding(dp(13), dp(compact ? 4 : 10), dp(13), dp(compact ? 4 : 12));
+                if (compact) {
+                    add(sourceLine, start, 44, 6, 1);
+                    add(screen, send, 44, 6, 1);
+                } else {
+                    connect.removeView(note);
+                    add(connect, start, 46, 8, 0);
+                    add(connect, note, -2, 10, 0);
+                    add(displays, send, 46, 6, 0);
+                }
+            }
         });
         measured = text("— FPS", 13, MUTED);
         add(root, measured, 34, 0, 0);
