@@ -29,6 +29,33 @@ SEED_CODE = 76
 SEED_SHA256 = "fd9c75d90d0f4a7c132b9b4a5a2cf1992a45e03b8d8ff988b7dcfbc0db2c4d11"
 FLAG = "DIAMOND_APK_ENVIRONMENT"
 
+
+def prefetch_runtime(paths: Paths) -> None:
+    """Warm shared ART pages from the read-only image while browsing Android."""
+    if not hasattr(os, "posix_fadvise"):
+        return
+    # A single WILLNEED request can be capped at the backing device's
+    # readahead window. Bound both the individual hints and total cache use.
+    budget = 24 << 20
+    for name in ("art/libart.so", "art/libdexfile.so", "art/libandroidfw.so",
+                 "java/dex/android_translation_layer/natives/libtranslation_layer_main.so",
+                 "java/dex/art/core-oj-hostdex.jar", "java/dex/android_translation_layer/api-impl.jar",
+                 "java/dex/art/core-libart-hostdex.jar"):
+        try:
+            with (paths.prefix / "lib" / name).open("rb") as stream:
+                fd = stream.fileno()
+                length = min(os.fstat(fd).st_size, budget)
+                step = 256 << 10
+                for offset in range(0, length, step):
+                    chunk = min(step, length - offset)
+                    os.posix_fadvise(fd, offset, chunk, os.POSIX_FADV_WILLNEED)
+                    budget -= chunk
+                if not budget:
+                    break
+        except OSError:
+            continue  # Optional hint. Loading the app remains independent of it.
+
+
 # Only these fixed tokens go to the device diagnostics channel.
 AURORA_ERRORS = {
     "profile": "The private Android profile cannot be opened or locked. Check the SD card.",
@@ -164,13 +191,16 @@ def check_selection(files, env):
             raise StarterError("The Android package changed. Select it again.")
 
 
-def catalog(env) -> list[list[Path]]:
+def catalog(env, watch=lambda p: None) -> list[list[Path]]:
     """Group split APKs only with siblings from the same app directory."""
     groups = []
     remaining = 10000
+    watch(USB_APKS)
+    watch(SD_APKS)
     for root in apk_folders(env):
         for directory, dirs, files in os.walk(root, followlinks=False):
             base = Path(directory)
+            watch(base)
             dirs[:] = sorted(d for d in dirs if visible(d) and not (base / d).is_symlink())
             if len(base.relative_to(root).parts) >= 8:
                 dirs.clear()
@@ -183,7 +213,10 @@ def catalog(env) -> list[list[Path]]:
                 if not path.is_symlink() and path.is_file():
                     candidates.append(path)
             if candidates:
-                groups.extend(packages(candidates))
+                for parts in packages(candidates):
+                    for path in parts:
+                        watch(path)
+                    groups.append(parts)
             if remaining <= 0 or len(groups) >= 512:
                 return groups[:512]
     return groups

@@ -68,6 +68,7 @@ static pid_t outer_pid;
 static const char *app_id;
 static unsigned app_slot;
 static char guest_entry[PATH_MAX];
+static bool unified;
 static bool catalog_app(void) {
     return app_id && (!strcmp(app_id,"android") || !strcmp(app_id,"box86") || !strcmp(app_id,"virtua"));
 }
@@ -447,6 +448,8 @@ static void app_graphics(void) {
             setenv("LD_PRELOAD","/usr/lib/arm-linux-gnueabihf/libdlfaker.so:/usr/lib/arm-linux-gnueabihf/libvglfaker.so",1);
             if (gl_probe("--present",reply,sizeof reply)) {
                 setenv("GDK_DISABLE","vulkan,egl",1);
+                if (!strcmp(app_id,"android") || (debug_id && debug_kind==DEBUG_APP_APK))
+                    setenv("GSK_RENDERER","gl",1);
                 if (!strcmp(app_id,"box86")) {
                     setenv("DIAMOND_WINDOWS_EGL","1",1);
                     fprintf(stderr,"diamond-windows: gpu-egl\n");
@@ -500,6 +503,23 @@ static int native_profile_card(void) {
     close(card);
     errno=ENODEV;
     return -1;
+}
+static int managed_collection(bool native) {
+    const struct diamond_sd_profile profiles[]=DIAMOND_COLLECTION_PROFILES(RUNTIME);
+    const struct diamond_sd_profile sd[]=DIAMOND_COLLECTION_INBOXES(RUNTIME,"SD");
+    const struct diamond_sd_profile fat[]=DIAMOND_COLLECTION_INBOXES(RUNTIME,"DIAMOND");
+    int card=native ? native_profile_card() : j13_card_root();
+    if (card<0) return -1;
+    int result=0;
+    for (size_t i=0; !result && i<3; ++i) {
+        result=diamond_bind_sd_profile(card,profiles[i].target,APP_UID,profiles[i].name);
+        if (!result && native) result=diamond_bind_inbox(card,sd[i].target,sd[i].name,true);
+    }
+    if (!result && native)
+        result=new_directory(fat[0].target,0755,0) || new_directory(fat[2].target,0755,0);
+    if (!result) result=diamond_bind_fat_inboxes(card,SESSION "/fat",native ? fat : sd,3,native,false);
+    close(card);
+    return result;
 }
 static int managed_profile(const struct diamond_sd_profile *profile,
                            const struct diamond_sd_profile *inbox,bool native) {
@@ -588,7 +608,7 @@ static int bind_public_library(const char *inbox) {
             diamond_bind_directory(root,"books",RUNTIME "/tmp/books-share",false,false);
         } else if (inbox) {
             const char *target = !strcmp(inbox,"windows") ? RUNTIME DIAMOND_WIN_PUBLIC : RUNTIME "/tmp/DIAMOND";
-            if (new_directory(target,0755,0)) result=-1;
+            if (new_directory(target,0755,0) && !(unified && errno==EEXIST)) result=-1;
             else result=diamond_bind_inbox(root,target,inbox,false);
         }
     }
@@ -711,6 +731,7 @@ static int shared_runtime(bool service) {
     bool windows = !service && !strcmp(app_id,"box86");
     bool virtua = !service && !strcmp(app_id,"virtua");
     bool launcher = android || windows || virtua;
+    unified=virtua && catalog_only() && !access(RUNTIME DIAMOND_COLLECTION_MODULE,R_OK);
     if (windows && access(RUNTIME "/usr/bin/diamond-windows",X_OK)) return -1;
     bool j13_profiles = j13 && launcher;
     if (unshare(CLONE_NEWNS | CLONE_NEWIPC) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) return -1;
@@ -721,9 +742,12 @@ static int shared_runtime(bool service) {
     };
     if (!service) {
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false)) return -1;
-        if (windows && diamond_windows_volumes(RUNTIME DIAMOND_WIN_VOLUMES)) return -1;
-        if (windows) bind_windows_view(RUNTIME WINDOWS_MOUNT);
+        if ((windows || unified) && diamond_windows_volumes(RUNTIME DIAMOND_WIN_VOLUMES)) return -1;
+        if (windows || unified) bind_app_views(RUNTIME WINDOWS_MOUNT,unified ? RUNTIME VIRTUA_MOUNT : NULL);
         if (launcher && new_directory(inbox.target, 0755, 0)) return -1;
+        if (unified && new_directory(RUNTIME DIAMOND_WIN_SD,0755,0)) return -1;
+        if (unified && card_access && !managed_profiles && !j13 &&
+            (bind_public_library("android") || bind_public_library("windows"))) return -1;
         if (card_access && !managed_profiles && (launcher || books_app()) && bind_public_library(launcher ? inbox.name : NULL)) return -1;
     }
     // Do not pin an SD mount in a service or device-only app namespace.
@@ -766,7 +790,15 @@ static int shared_runtime(bool service) {
             (void)diamond_camera_nodes(RUNTIME,APP_UID);
             camera_sd_ready=card_access && !j13 && diamond_camera_sd(RUNTIME,APP_UID);
         }
-        if (launcher) {
+        if (unified) {
+            const struct diamond_sd_profile profiles[]=DIAMOND_COLLECTION_PROFILES(RUNTIME);
+            const struct diamond_sd_profile sd[]=DIAMOND_COLLECTION_INBOXES(RUNTIME,"SD");
+            if ((j13_profiles || managed_profiles) ? managed_collection(managed_profiles) :
+                    diamond_bind_sd_library(RUNTIME "/tmp/diamond-sd-mount",APP_UID,profiles,3,sd,3)) {
+                guest_storage_failed=true;
+                return -1;
+            }
+        } else if (launcher) {
             const struct diamond_sd_profile profile = android
                 ? (struct diamond_sd_profile){RUNTIME "/tmp/diamond-android", ".diamond-android"}
                 : windows ? (struct diamond_sd_profile){RUNTIME DIAMOND_WIN_HOME, ".diamond-windows"}
@@ -1005,7 +1037,8 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
     if (app && neogeo_app() && neogeo_sd_ready) setenv("DIAMOND_NEOGEO_SD","1",1);
     if (app && camera_app() && camera_sd_ready)
         (void)setenv("DIAMOND_CAMERA_OUTPUT","/tmp/diamond-camera",1);
-    if (app && !strcmp(app_id,"android")) setenv("DIAMOND_APK_ENVIRONMENT","1",1);
+    if (app && (unified || !strcmp(app_id,"android"))) setenv("DIAMOND_APK_ENVIRONMENT","1",1);
+    if (app && unified) setenv("DIAMOND_UNIFIED_LAUNCHER","1",1);
     if (app && app_slot && catalog_app()) {
         if (!*guest_entry) {
             setenv("DIAMOND_TASKS","1",1);
@@ -1362,7 +1395,7 @@ static int launch(void) {
     char *box86[] = {"/opt/diamond-apk/bin/diamond-box86", NULL};
     char *neogeo[] = {"/usr/bin/neogeo", neogeo_game ? "--play" : NULL, (char *)neogeo_game, NULL};
     char *books[] = {"/usr/bin/python3", "-B", "/opt/diamond/books/reader.py", NULL};
-    char **command = books_app() ? books : neogeo_app() ? neogeo : camera_app() ? camera : !strcmp(app_id,"virtua") ? virtua : !strcmp(app_id,"box86") ? box86 : !strcmp(app_id,"android") ? android : native_app() ? native :
+    char **command = books_app() ? books : neogeo_app() ? neogeo : camera_app() ? camera : unified ? android : !strcmp(app_id,"virtua") ? virtua : !strcmp(app_id,"box86") ? box86 : !strcmp(app_id,"android") ? android : native_app() ? native :
                      !strcmp(app_id, "xbox") ? xbox : !strcmp(app_id, "media") ? media : games;
     uint64_t launching=now_ms();
     application = child(command, native_app() ? NATIVE_UID : APP_UID, true, app_id, NULL, -1);
@@ -1578,7 +1611,16 @@ int main(int argc, char **argv) {
         fprintf(stderr, "diamond-app: application storage is not prepared or shutdown is in progress; inspect /run/diagnostics/storage.log\n");
         return 1;
     }
+    if (!strcmp(app_id,"virtua") && !strncmp(guest_entry,VIRTUA_MOUNT "/",sizeof(VIRTUA_MOUNT))) {
+        static char *no_args[]={NULL};
+        debug_id=guest_entry+sizeof(VIRTUA_MOUNT);
+        if (!app_name(debug_id)) return 2;
+        debug_args=no_args;
+        app_id="usb-debug";
+        gamepad=true;
+    }
     if (debug_id && debug_prepare()) {perror("Open installed USB Debug application");return 1;}
+    if (debug_id && app_slot && debug_kind!=DEBUG_APP_LINUX) return 1;
     // Only private SD profiles and selected SD files require a local mount.
     // Books, Camera and the game menu can run with just device storage.
     bool needs_card = neogeo_game || !strcmp(app_id,"android") || !strcmp(app_id,"box86") || !strcmp(app_id,"virtua") ||

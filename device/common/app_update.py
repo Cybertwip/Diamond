@@ -139,6 +139,12 @@ def catalog(args):
             raise ValueError(f"{slug} is not an app. Use --list to see app names.")
     if not apps:
         apps = [name for name in components.APPS if (args.source / name).is_dir()]
+    # One public launcher, independently signed guest components. Preserve
+    # component IDs so an existing dashboard can stage the complete set.
+    if "virtua" in apps:
+        for name in ("windows", "android-runtime", "aurora-store"):
+            if name not in apps:
+                apps.append(name)
     deps = list(dict.fromkeys(dep for app in apps for dep in components.dependencies(app)))
     if not apps or any(not (args.source / name / components.MANIFEST).is_file() for name in deps + apps):
         raise ValueError(f"missing signed apps or bundled dependencies in {args.source}. "
@@ -444,7 +450,8 @@ def session(channel, args, manifests, *, lan=False):
         response(channel, "DONE")
     except (OSError, KeyboardInterrupt) as exc:
         raise ValueError("lost final acknowledgment. Check the device before retrying") from exc
-    print("Update verified and staged. Leave the update drive inserted and restart Diamond to install.")
+    print("Update verified and staged. Keep the drive attached while Diamond restarts. "
+          "On older dashboards, choose Restart now.")
 
 
 def transfer(args, manifests):

@@ -27,6 +27,7 @@ class AppRow:
     started: float | None
     prepared: bool              # compiled for this computer (Spec 11)
     offloaded: bool = False
+    version_code: int | None = None
 
 
 def _mtime(path: Path) -> float | None:
@@ -49,7 +50,7 @@ def load_rows(paths: Paths, *, details: bool = True) -> list[AppRow]:
                            sdk if isinstance(sdk, int) and not isinstance(sdk, bool) else None,
                            _mtime(paths.apk(pkg)), _mtime(paths.started(pkg)),
                            details and not is_offloaded and dexopt.app_filter(paths, str(paths.apk(pkg))) == dexopt.FULL,
-                           is_offloaded))
+                           is_offloaded, d.get('version_code')))
     return sort_rows(rows, "name")
 
 

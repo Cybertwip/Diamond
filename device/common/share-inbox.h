@@ -96,13 +96,16 @@ static bool diamond_local_writer(int request,int writer,bool managed) {
 }
 
 static int diamond_mount_inbox(int image,const char *scratch,
-                           const struct diamond_sd_profile *inbox,bool writable,bool managed) {
+                           const struct diamond_sd_profile *inbox,size_t count,bool writable,bool managed) {
     if (diamond_inbox_loop(image,scratch,writable,managed)) {
         rmdir(scratch);
         return -1;
     }
     int root=open(scratch,O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-    int result=root<0 ? -1 : diamond_bind_inbox(root,inbox->target,inbox->name,false);
+    int result=root<0 ? -1 : 0;
+    // All collection binds must move together under one writer lease.
+    for (size_t i=0; !result && i<count; ++i)
+        result=diamond_bind_inbox(root,inbox[i].target,inbox[i].name,false);
     if (root>=0) close(root);
     if (result || strcmp(inbox->name,"windows")) {
         if (umount2(scratch,MNT_DETACH)) return -1;
@@ -125,18 +128,21 @@ static bool diamond_yield_inbox(const char *scratch,int image,int writer) {
     return safe && !flock(writer,LOCK_UN);
 }
 
-static void diamond_drop_inbox(const char *scratch,const struct diamond_sd_profile *inbox) {
-    const char *names[]={inbox->name,!strcmp(inbox->name,"virtua")?"games":NULL};
-    for (unsigned i=0;i<2 && names[i];i++) {
-        char target[PATH_MAX];
-        if (snprintf(target,sizeof target,"%s/%s",inbox->target,names[i])>=(int)sizeof target) continue;
-        if (!umount2(target,MNT_DETACH) || errno==EINVAL) rmdir(target);
+static void diamond_drop_inbox(const char *scratch,const struct diamond_sd_profile *inboxes,size_t count) {
+    for (size_t n=0; n<count; ++n) {
+        const struct diamond_sd_profile *inbox=&inboxes[n];
+        const char *names[]={inbox->name,!strcmp(inbox->name,"virtua")?"games":NULL};
+        for (unsigned i=0;i<2 && names[i];i++) {
+            char target[PATH_MAX];
+            if (snprintf(target,sizeof target,"%s/%s",inbox->target,names[i])>=(int)sizeof target) continue;
+            if (!umount2(target,MNT_DETACH) || errno==EINVAL) rmdir(target);
+        }
     }
     if (!umount2(scratch,MNT_DETACH) || errno==EINVAL) rmdir(scratch);
 }
 
 static void diamond_watch_inbox(int image,int request,int writer,const char *scratch,
-                               const struct diamond_sd_profile *inbox,bool local,bool managed) {
+                               const struct diamond_sd_profile *inbox,size_t count,bool local,bool managed) {
     for (;;) {
         usleep(150000);
         if (local) {
@@ -146,7 +152,7 @@ static void diamond_watch_inbox(int image,int request,int writer,const char *scr
                 if (managed) {
                     // The service owns the base mount and waits for
                     // AUTOCLEAR before writing the LUN. Release our binds.
-                    diamond_drop_inbox(scratch,inbox);
+                    diamond_drop_inbox(scratch,inbox,count);
                     if (!flock(writer,LOCK_UN)) local=false;
                 } else if (diamond_yield_inbox(scratch,image,writer)) {
                     local=false;
@@ -154,14 +160,14 @@ static void diamond_watch_inbox(int image,int request,int writer,const char *scr
             }
         } else if (diamond_local_writer(request,writer,managed)) {
             // Discard old FAT metadata before making host edits writable.
-            diamond_drop_inbox(scratch,inbox);
-            if (!diamond_mount_inbox(image,scratch,inbox,true,managed)) local=true;
+            diamond_drop_inbox(scratch,inbox,count);
+            if (!diamond_mount_inbox(image,scratch,inbox,count,true,managed)) local=true;
             else flock(writer,LOCK_UN);
         }
     }
 }
 
-static int diamond_bind_fat_inbox(int card,const char *scratch,const struct diamond_sd_profile *inbox,
+static inline int diamond_bind_fat_inboxes(int card,const char *scratch,const struct diamond_sd_profile *inbox,size_t count,
                                   bool managed,bool program) {
     int dir=openat(card,"storage",O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     if (dir<0) return 0;
@@ -179,7 +185,7 @@ static int diamond_bind_fat_inbox(int card,const char *scratch,const struct diam
         if (request<0 || writer<0) goto done;
     }
     bool local=writer>=0 && diamond_local_writer(request,writer,managed);
-    if ((!managed || local) && diamond_mount_inbox(image,scratch,inbox,local,managed)) {
+    if ((!managed || local) && diamond_mount_inbox(image,scratch,inbox,count,local,managed)) {
         if (!managed) goto done;
         flock(writer,LOCK_UN);
         local=false;
@@ -191,7 +197,7 @@ static int diamond_bind_fat_inbox(int card,const char *scratch,const struct diam
     diamond_inbox_worker=fork();
     if (!diamond_inbox_worker) {
         if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=parent || setpgid(0,0)) _exit(1);
-        diamond_watch_inbox(image,request,writer,scratch,inbox,local,managed);
+        diamond_watch_inbox(image,request,writer,scratch,inbox,count,local,managed);
         _exit(1);
     }
     // Keep the same lock description alive in the supervisor as a guard
@@ -203,6 +209,11 @@ done:
     if (writer>=0) close(writer);
     close(image);
     return result;
+}
+
+static inline int diamond_bind_fat_inbox(int card,const char *scratch,const struct diamond_sd_profile *inbox,
+                                         bool managed,bool program) {
+    return diamond_bind_fat_inboxes(card,scratch,inbox,1,managed,program);
 }
 
 #endif

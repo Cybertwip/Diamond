@@ -13,6 +13,8 @@ use std::{
 };
 
 const CLIENT: &str = "/opt/diamond/runtime/usr/bin/diamond-ota";
+// Give the host time to receive DONE on USB or LAN before stopping services.
+const RESTART_DELAY: Duration = Duration::from_secs(4);
 const MAX_OFFER_BYTES: usize = 32 << 10; // Matches diamond-ota, including 128 component offers.
 #[cfg(feature = "touch-dashboard")]
 const BOARD: &str = match super::touch_dashboard::OTA_BOARD { Some(board) => board, None => "" };
@@ -24,7 +26,7 @@ enum State {
     Idle,
     Offer,
     Download,
-    Ready,
+    Ready(Instant),
     Failed,
 }
 
@@ -190,6 +192,20 @@ impl Updates {
         self.press = None;
     }
 
+    fn staged(&mut self, now: Instant) {
+        self.show(State::Ready(now + RESTART_DELAY), "Keep the update drive attached.".into());
+    }
+
+    /// Consume once, only when the dashboard can start its normal shutdown.
+    pub fn take_restart(&mut self, now: Instant) -> bool {
+        if matches!(self.state, State::Ready(deadline) if now >= deadline) {
+            self.next = now + Duration::from_secs(300);
+            self.show(State::Idle, String::new());
+            return true;
+        }
+        false
+    }
+
     pub fn poll(&mut self, connected: bool, now: Instant) -> bool {
         let mut changed = false;
         // Keep local discovery independent of the Internet feed and its
@@ -197,7 +213,7 @@ impl Updates {
         if !BOARD.is_empty() && now >= self.receiver_check {
             self.receiver_check = now + Duration::from_secs(5);
             if self.worker.is_none() && fs::remove_dir("/run/diamond-local-update-ready").is_ok() {
-                self.show(State::Ready, "Keep the update drive attached.".into());
+                self.staged(now);
                 changed = true;
             }
             if let Some(child) = self.receiver.as_mut() {
@@ -249,7 +265,7 @@ impl Updates {
                 Event::Finished(ok) => {
                     self.worker = None;
                     if ok {
-                        self.show(State::Ready, "Keep the update drive attached.".into());
+                        self.staged(now);
                     } else {
                         self.show(
                             State::Failed,
@@ -281,20 +297,17 @@ impl Updates {
         changed
     }
 
-    fn choose(&mut self, yes: bool) -> bool {
-        if self.state == State::Download {
-            return false;
+    fn choose(&mut self, yes: bool) {
+        if matches!(self.state, State::Download | State::Ready(_)) {
+            return;
         }
         if !yes {
             self.next = Instant::now() + Duration::from_secs(6 * 3600);
             self.show(State::Idle, String::new());
-            return false;
-        }
-        if self.state == State::Ready {
-            return true;
+            return;
         }
         if !matches!(self.state, State::Offer | State::Failed) {
-            return false;
+            return;
         }
         let Some(path) = fs::read_to_string("/proc/mounts")
             .ok()
@@ -304,7 +317,7 @@ impl Updates {
                 State::Failed,
                 "Insert a writable SD card or USB drive.".into(),
             );
-            return false;
+            return;
         };
         let (tx, rx) = mpsc::channel();
         self.worker = Some(rx);
@@ -325,21 +338,19 @@ impl Updates {
             });
             let _ = tx.send(Event::Finished(success));
         });
-        false
     }
 
-    pub fn key(&mut self, key: u16) -> bool {
+    pub fn key(&mut self, key: u16) {
         match key {
             103 | 105 => self.confirm = false,
             106 | 108 => self.confirm = true,
-            28 | 0x130 | 0x13b => return self.choose(self.confirm),
-            1 | 158 | 0x131 => return self.choose(false),
+            28 | 0x130 | 0x13b => self.choose(self.confirm),
+            1 | 158 | 0x131 => self.choose(false),
             _ => {}
         }
-        false
     }
     #[cfg(feature = "touch-dashboard")]
-    pub fn touch(&mut self, phase: u8, x: i32, y: i32, w: i32, h: i32) -> bool {
+    pub fn touch(&mut self, phase: u8, x: i32, y: i32, w: i32, h: i32) {
         let (left, top, width) = bounds(w, h);
         let hit = (x >= left + 14 && x < left + width - 14 && y >= top + 98 && y < top + 150)
             .then_some(x >= w / 2);
@@ -351,23 +362,22 @@ impl Updates {
             1 if self.press == hit => {}
             2 => {
                 if let Some(yes) = self.press.take().filter(|v| Some(*v) == hit) {
-                    return self.choose(yes);
+                    self.choose(yes);
                 }
             }
             _ => self.press = None,
         }
-        false
     }
     pub fn draw(&self, screen: &mut Screen) {
         let (title, action) = match self.state {
             State::Idle => return,
             State::Offer => ("An update is available", "Download"),
             State::Download => ("Downloading update", ""),
-            State::Ready => ("Update ready", "Restart now"),
+            State::Ready(_) => ("Restarting to install", ""),
             State::Failed => ("Update paused", "Try again"),
         };
         let (x, y, w) = bounds(screen.width as i32, screen.height as i32);
-        screen.rounded_gradient(x, y, w, 166, 16, 0x243950, 0x122030);
+        screen.rounded_gradient(x, y, w, if action.is_empty() { 110 } else { 166 }, 16, 0x243950, 0x122030);
         screen.rounded(x + 18, y + 18, 5, 24, 2, 0x63e0c1);
         screen.text_case(x + 34, y + 20, title, 2, 0xf0f6ff);
         screen.text_case(
@@ -379,11 +389,11 @@ impl Updates {
         );
         let hint = match self.state {
             State::Download => "Keep Wi-Fi and storage connected.",
-            State::Ready => "The update installs before the dashboard starts.",
+            State::Ready(_) => "The update installs before the dashboard starts.",
             _ => "Download to SD or USB. Install on next start.",
         };
         screen.text_case(x + 20, y + 75, hint, 1, 0xa8bed2);
-        if self.state == State::Download {
+        if action.is_empty() {
             return;
         }
         for (index, label) in ["Later", action].iter().enumerate() {
@@ -435,18 +445,28 @@ mod tests {
         assert!(destination("/dev/mmcblk0p25 /run/diamond-apps ext4 ro 0 0").is_none());
     }
     #[test]
-    fn no_implicit_download_or_restart() {
+    fn only_a_verified_update_schedules_one_restart() {
         assert!(offer_text(r#"{"apps":null,"boot":null}"#).is_none());
         assert!(offer_text(r#"{"apps":{"bytes":42},"boot":null}"#)
             .unwrap()
             .starts_with("Apps"));
         let mut u = Updates::new();
         u.show(State::Offer, String::new());
-        assert!(!u.key(28));
+        u.key(28);
         assert!(!u.visible() && u.worker.is_none());
-        u.show(State::Ready, String::new());
-        assert!(!u.key(106));
-        assert!(u.key(28));
+        let now = Instant::now();
+        for state in [State::Idle, State::Offer, State::Download, State::Failed] {
+            u.show(state, String::new());
+            assert!(!u.take_restart(now + RESTART_DELAY));
+        }
+        u.staged(now);
+        u.key(1);
+        u.key(28);
+        assert!(u.visible());
+        assert!(!u.take_restart(now));
+        assert!(u.take_restart(now + RESTART_DELAY));
+        assert!(!u.take_restart(now + RESTART_DELAY));
+        assert!(!u.visible());
     }
     #[test]
     fn component_offers_show_selected_names_and_combined_size() {

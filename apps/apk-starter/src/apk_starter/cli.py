@@ -13,11 +13,11 @@ from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from datetime import datetime
 from pathlib import Path
 
-from .apkinfo import PACKAGE_RE, ApkInfo, read_apk_info, read_icon
+from .apkinfo import MAX_PACKAGE, PACKAGE_RE, ApkInfo, read_apk_info, read_icon, read_manifest
 from .errors import ApkError, NoMenuEntry, SignatureConflict, StarterError, UsageError, describe_error
 from .i18n import _
-from . import apksig, dexopt, diag, i18n, isolation, offload, splits
-from .launch import (build_command, build_env, cached_apk_info, default_size, parse_size, prepare_apk,
+from . import apksig, available_cpus, dexopt, diag, i18n, isolation, offload, splits
+from .launch import (DEFAULT_SIZE, build_command, build_env, cached_apk_info, panel_size, parse_size, prepare_apk,
                      remember_size, remembered_size, sdk_for)
 from .paths import PROFILE_RE, Paths, apply_profile
 from .settings import load_settings
@@ -209,7 +209,7 @@ def prepare_installed(paths: Paths, env: Mapping[str, str], info: ApkInfo, repor
         if offload.enabled(env):
             # The SD runtime can execute DEX directly. Keep installation
             # independent of the boot image and any other app's compiler lock.
-            _unpack_natives(paths, info.package, paths.apk(info.package))
+            dexopt.prepare_natives(paths, info.package, [paths.apk(info.package), *paths.installed_splits(info.package)])
             return
         dexopt.ensure_runtime(paths, env, report)
         report(_("Preparing {app} for this computer…").format(app=info.label))
@@ -650,6 +650,26 @@ def _main(argv: list[str], env: Mapping[str, str]) -> int:
     return _start(paths, args, level, target, tail, env)
 
 
+def _installed_info(paths: Paths, apk: Path, lang: str | None) -> ApkInfo:
+    """Old cards and locale changes can miss the install-time cache.
+
+    A launch only needs the manifest and installed display name. Avoid
+    decoding the resource table and adaptive icon again on a handheld.
+    """
+    pkg = apk.stem
+    if len(pkg) <= MAX_PACKAGE and PACKAGE_RE.fullmatch(pkg) and apk == paths.apk(pkg):
+        meta = offload.metadata(paths, pkg)
+        label, version = meta.get("label"), meta.get("version_name")
+        if isinstance(label, str) and label and (version is None or isinstance(version, str)):
+            manifest = read_manifest(apk)
+            if manifest.package == pkg and manifest.version_code == meta.get("version_code"):
+                return ApkInfo(path=apk, package=pkg, label=label, version_name=version,
+                               version_code=manifest.version_code, min_sdk=manifest.min_sdk,
+                               target_sdk=manifest.target_sdk, icon=None, permissions=manifest.permissions,
+                               uses_gms=manifest.uses_gms, gecko_gpu=manifest.gecko_gpu)
+    return read_apk_info(apk, lang)
+
+
 def _start(paths: Paths, args, level: str | None, into: Path | None, tail: list[str],
            env: Mapping[str, str], *, mixed_debug: bool = False) -> int:
     target, atl_args = tail[0], tail[1:]
@@ -658,7 +678,9 @@ def _start(paths: Paths, args, level: str | None, into: Path | None, tail: list[
     if args.uri:                                    # empty: the menu entry started without a link
         atl_args = [f"--uri={args.uri}", *atl_args]
     apk = resolve_target(paths, target)
-    info = cached_apk_info(paths, apk, lang_from_env(env), read_apk_info)
+    def read(path, lang):
+        return _installed_info(paths, path, lang) if offload.enabled(env) else read_apk_info(path, lang)
+    info = cached_apk_info(paths, apk, lang_from_env(env), read)
     if apk != paths.apk(info.package):
         # no start without an install: an APK file (a double click) is installed the first time and again when it
         # is another version than the installed one; otherwise the installed app starts
@@ -688,7 +710,7 @@ def _run_installed(paths: Paths, args, level: str | None, into: Path | None, inf
     if args.size:
         size = parse_size(args.size)
     else:
-        size = remembered_size(paths, info.package) or default_size(env)
+        size = panel_size(env) or remembered_size(paths, info.package) or DEFAULT_SIZE
     started = datetime.now().astimezone()
     mine = load_settings(paths.settings()).app(info.package)
     if level is None and not mixed_debug:           # «Debug» / «Debug full» ticked for this app in the window: every start
@@ -700,16 +722,18 @@ def _run_installed(paths: Paths, args, level: str | None, into: Path | None, inf
     parts = paths.installed_splits(info.package) if apk_path == paths.apk(info.package) else []
     app_id = f"{ENTRY_PREFIX}.{info.package}"
     if offload.enabled(env):
-        # Use a valid existing image when available. A fresh SD profile
-        # must be able to start an APK without compiling the entire OS.
-        # The standalone ARM32 JIT can fault both in its unaligned ELF
-        # debug-data reader and in generated code. Use the interpreter for
-        # uncached methods there. Diamond also ships a 64-bit runtime.
-        jit = "-Xusejit:false" if sys.maxsize <= 2**32 else "-Xusejit:true"
-        atl_args = ["-X", "-Xnoimage-dex2oat", "-X", jit, *atl_args]
+        # ARM32 cannot safely execute the old store's generated code. Avoid
+        # on-demand dex2oat for both architectures. The launcher and ART's
+        # GC share the supervisor's allowed CPUs, including its main thread.
+        options = ["-Xnoimage-dex2oat", "-Xms16m"]
+        options.append("-Xusejit:false" if sys.maxsize <= 2**32 else "-Xusejit:true")
+        workers = available_cpus() - 1
+        if workers > 0:
+            options += [f"-XX:ParallelGCThreads={workers}", f"-XX:ConcGCThreads={workers}"]
+        atl_args = [arg for option in options for arg in ("-X", option)] + atl_args
     cmd = build_command(paths, apk_path, size=size, sdk=sdk_for(info, args.sdk if args.sdk is not None else mine.sdk), atl_args=atl_args,
                         app_id=app_id, splits=parts)
-    child_env = build_env(paths, info.package, env)
+    child_env = build_env(paths, info.package, env, app=mine)
     if info.gecko_gpu:                              # Firefox & Co.: pages only without Gecko's GPU process
         from . import gecko
         try:
@@ -718,7 +742,16 @@ def _run_installed(paths: Paths, args, level: str | None, into: Path | None, inf
             _stderr(_("cannot write {file}: {reason}").format(file=e.filename, reason=e.strerror or e))
     if args.size:
         remember_size(paths, info.package, size)
-    later = _prepare_start(paths, env, info.package, apk_path)
+    if offload.enabled(env):
+        # The USB installer and bundled store can defer unpacking. Never
+        # scan the ZIP again in Java if the launcher already handled it.
+        child_env.pop("ATL_SKIP_NATIVES_EXTRACTION", None)
+        with contextlib.suppress(StarterError, OSError):
+            dexopt.prepare_natives(paths, info.package, [apk_path, *parts])
+            child_env["ATL_SKIP_NATIVES_EXTRACTION"] = "1"
+        later = []
+    else:
+        later = _prepare_start(paths, env, info.package, apk_path)
     if paths.meta(info.package).is_file():         # «last started» in the window
         with contextlib.suppress(OSError):
             paths.started(info.package).touch()
@@ -758,12 +791,6 @@ def _prepare_start(paths: Paths, env: Mapping[str, str], pkg: str, apk: Path) ->
     code (direct start, F180), its native libraries meanwhile. Returns the APKs to compile with FULL in the
     background while the app runs. The app being started comes first: every other compile is paused until
     this is done (dexopt.urgent), and what the start needs is only the runtime and this app."""
-    if offload.enabled(env):
-        # USB installs and the bundled store skip install-time extraction.
-        # ATL can still unpack any missing libraries itself on an I/O error.
-        with contextlib.suppress(StarterError, OSError):
-            _unpack_natives(paths, pkg, apk)
-        return []
     location = str(apk)
     with dexopt.urgent(paths, location):
         return _prepare_start_urgent(paths, env, pkg, apk, location)

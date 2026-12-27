@@ -2,6 +2,7 @@
 APK_STARTER_SIGNED_APK; skipped without it) and against changed copies of it."""
 import os
 import shutil
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,21 @@ SIGNED = os.environ.get("APK_STARTER_SIGNED_APK", "")
 AURORA_SIGNER = "5c83c7672b929955dc0a1db89a5e6ae4389e2eae7ec939956041694e5815f532"
 
 needs_apk = pytest.mark.skipif(not os.path.isfile(SIGNED), reason="no signed APK to check against")
+
+
+@pytest.mark.parametrize("algorithm", ["sha256", "sha512"])
+def test_parallel_content_verification_preserves_order_and_short_reads(monkeypatch, algorithm):
+    # Exercise every worker, a partial final chunk and separate ZIP sections.
+    data = b"".join(bytes([i]) * apksig.CHUNK for i in range(5)) + b"file" * 37
+    split = 5 * apksig.CHUNK - 217
+    sections = [(0, split), (split + 15, len(data) - 22), (len(data) - 22, len(data))]
+    fix = (len(data) - 22, split)
+    monkeypatch.setattr(apksig, "available_cpus", lambda: 1)
+    expected = apksig._content_digest(data, sections, fix, algorithm)
+    monkeypatch.setattr(apksig, "available_cpus", lambda: 4)
+    assert apksig._content_digest(BytesIO(data), sections, fix, algorithm) == expected
+    with pytest.raises(ApkError, match="truncated"):
+        apksig._content_digest(BytesIO(data[:-1]), sections, fix, algorithm)
 
 
 @needs_apk

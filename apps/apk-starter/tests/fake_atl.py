@@ -15,6 +15,8 @@ if rec:
     with open(rec, "w") as f:
         check = os.environ.get("FAKE_ATL_CHECK")
         json.dump({"argv": sys.argv[1:], "data_dir": os.environ.get("ANDROID_APP_DATA_DIR"),
+                   "skip_extraction": os.environ.get("ATL_SKIP_NATIVES_EXTRACTION"),
+                   "cache_home": os.environ.get("XDG_CACHE_HOME"),
                    "check": bool(check) and os.path.exists(check),
                    "log_tags": os.environ.get("ANDROID_LOG_TAGS"),
                    "installed_apks": os.environ.get("ATL_INSTALLED_APKS_DIR"),

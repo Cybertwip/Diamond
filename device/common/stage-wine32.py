@@ -250,12 +250,17 @@ def install_zlib(raw, directory, machine):
     dll = raw / "usr" / f"{machine}-w64-mingw32/lib/zlib1.dll"
     if target.is_symlink():
         raise ValueError(f"Unexpected Wine zlib link: {target}")
+    # The supervisor refuses writable guest DLLs. Do not inherit the VM's
+    # group-writable umask, including on reuse of a staged runtime.
     if target.is_file():
+        check_pe(target, {"i686": 0x14c, "x86_64": 0x8664}[machine])
+        target.chmod(0o644)
         return 0, 0
     if dll.is_symlink() or not dll.is_file() or not dll.resolve().is_relative_to(raw.resolve()):
         raise ValueError(f"Missing Debian {machine} zlib1.dll")
     check_pe(dll, {"i686": 0x14c, "x86_64": 0x8664}[machine])
     shutil.copyfile(dll, target)
+    target.chmod(0o644)
     return 1, target.stat().st_size
 
 

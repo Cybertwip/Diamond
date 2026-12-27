@@ -85,13 +85,14 @@ def test_runtime_key_without_flatpak_uses_build_info(art, tmp_path, monkeypatch)
     assert dexopt.runtime_key(p) != k1
 
 
-def test_runtime_is_prepared_once_by_art_itself(art):
+def test_runtime_is_prepared_once_by_art_itself(art, monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0, 1, 3}, raising=False)
     msgs = []
     dexopt.ensure_runtime(art.paths, art.env, msgs.append)
     vm, ghax = art.calls()
     assert vm["prog"] == "dalvikvm"
     assert vm["args"][0] == "-Ximage:/app/lib/art/../java/dex/art/oat/boot.art"
-    jobs = f"-j{len(os.sched_getaffinity(0))}"      # ART's own dex2oat runs get the usable CPUs too
+    jobs = "-j3"      # ART's own dex2oat runs get the usable CPUs too
     assert vm["args"][1:] == ["-Ximage-compiler-option", jobs, "-Xcompiler-option", jobs,
                               "-cp", "/app/lib/art/../java/dex/android_translation_layer/api-impl.jar:"
                                      "/app/lib/art/../java/dex/android_translation_layer/framework-res.apk"]
@@ -125,7 +126,8 @@ def test_runtime_failure_is_reported_and_not_marked(art):
     assert not dexopt.runtime_ready(art.paths)
 
 
-def test_app_compile_replaces_files_and_remembers_the_filter(art, tmp_path):
+def test_app_compile_replaces_files_and_remembers_the_filter(art, tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {2, 4}, raising=False)
     apk = make_apk(tmp_path / "demo.apk", manifest=axml_manifest())
     loc = str(apk)
     dexopt.ensure_runtime(art.paths, art.env, lambda m: None)
@@ -137,7 +139,7 @@ def test_app_compile_replaces_files_and_remembers_the_filter(art, tmp_path):
     assert arg(call, "--boot-image=") == "/app/lib/art/../java/dex/art/oat/boot.art"
     assert "--host" in call["args"] and arg(call, "--instruction-set=") == "x86_64"
     # as many threads as the process may use CPUs (taskset, cgroups), not as many as the computer has
-    assert arg(call, "-j") == str(len(os.sched_getaffinity(0)))
+    assert arg(call, "-j") == "2"
     odex = dexopt.cache_file(art.paths, loc)
     assert odex.is_file() and odex.with_suffix(".vdex").is_file()
     assert sorted(p.name for p in odex.parent.iterdir() if p.is_dir()) == []      # no temp dir left
@@ -215,6 +217,39 @@ def test_native_libraries_are_extracted_where_atl_looks(art, tmp_path):
     os.utime(lib / "libfoo.so", ns=(0, os.stat(apk).st_mtime_ns + 10**9))
     dexopt.extract_natives(art.paths, PKG, apk)
     assert (lib / "libfoo.so").read_bytes() == b"kept"
+
+
+def test_native_library_cache_rechecks_base_splits_and_outputs(art, tmp_path, monkeypatch):
+    monkeypatch.setattr(dexopt.platform, "machine", lambda: "armv7l")
+    base = make_apk(tmp_path / "demo.apk", manifest=axml_manifest())
+    split = make_apk(tmp_path / "libs.apk", manifest=axml_manifest(),
+                     files={"lib/armeabi-v7a/libfoo.so": b"arm"})
+    lib = art.paths.data(PKG) / f"{PKG}.apk_" / "lib/libfoo.so"
+    calls = []
+    original = dexopt.extract_natives
+
+    def track(paths, pkg, apk):
+        calls.append(apk)
+        return original(paths, pkg, apk)
+
+    monkeypatch.setattr(dexopt, "extract_natives", track)
+    dexopt.prepare_natives(art.paths, PKG, [base, split])
+    assert lib.read_bytes() == b"arm"
+    assert calls == [base, split]
+    calls.clear()
+    dexopt.prepare_natives(art.paths, PKG, [base, split])
+    assert calls == []
+    lib.unlink()
+    dexopt.prepare_natives(art.paths, PKG, [base, split])
+    assert calls == [base, split] and lib.read_bytes() == b"arm"
+    calls.clear()
+    os.utime(base, ns=(0, base.stat().st_mtime_ns + 10**9))
+    dexopt.prepare_natives(art.paths, PKG, [base, split])
+    assert calls == [base, split]
+    make_apk(split, manifest=axml_manifest(), files={"lib/armeabi-v7a/libfoo.so": b"updated"})
+    os.utime(split, ns=(0, lib.stat().st_mtime_ns + 10**9))
+    dexopt.prepare_natives(art.paths, PKG, [base, split])
+    assert lib.read_bytes() == b"updated"
 
 
 def test_stale_installed_apps(art):

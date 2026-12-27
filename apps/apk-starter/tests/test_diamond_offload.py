@@ -4,10 +4,11 @@ import zipfile
 
 import pytest
 
-from apk_starter import dexopt, install_request, offload
+from apk_starter import cli, dexopt, install_request, offload
 from apk_starter.cli import install_files, main
 from apk_starter.errors import UsageError
 from apk_starter.gui_model import load_rows
+from apk_starter.launch import remember_size
 from apk_starter.paths import Paths
 from apkgen import axml_manifest, make_apk
 from test_cli import PKG, box  # noqa: F401, fixture
@@ -54,13 +55,59 @@ def test_offload_releases_code_and_restores_exact_split_set(box, capsys):
 @pytest.mark.parametrize("bits, jit", [(32, "false"), (64, "true")])
 def test_diamond_install_and_launch_do_not_wait_for_a_compiler(box, monkeypatch, bits, jit):
     monkeypatch.setattr("apk_starter.cli.sys.maxsize", 2 ** (bits - 1) - 1)
+    monkeypatch.setattr("os.sched_getaffinity", lambda _: {0, 1, 2, 3}, raising=False)
     env, paths, _, _ = setup(box)
+    remember_size(paths, PKG, (1200, 840))
+    env.update(DIAMOND_APP_WIDTH="640", DIAMOND_APP_HEIGHT="448")
     assert main([PKG], env=env) == 0
     assert box.art() == []
-    args = json.loads(box.record.read_text())["argv"]
+    record = json.loads(box.record.read_text())
+    args = record["argv"]
+    assert args[args.index("-w") : args.index("-w") + 4] == ["-w", "640", "-h", "448"]
+    assert record["cache_home"] == str(paths.cache_home / "atl-arm32" if bits == 32 else paths.cache_home)
+    assert env["XDG_CACHE_HOME"] == str(paths.cache_home)
+    assert record["skip_extraction"] == "1"
+    assert "-XX:ParallelGCThreads=3" in args and "-XX:ConcGCThreads=3" in args
     assert "-Xnoimage-dex2oat" in args and f"-Xusejit:{jit}" in args
+    assert "-Xint" not in args
     assert str(paths.apk(PKG)) in args
     assert all(str(p) in args for p in paths.installed_splits(PKG))
+    assert main(["--size", "512x400", PKG], env=env) == 0
+    args = json.loads(box.record.read_text())["argv"]
+    assert args[args.index("-w") : args.index("-w") + 4] == ["-w", "512", "-h", "400"]
+
+
+def test_failed_native_preparation_leaves_extraction_to_atl(box, monkeypatch):
+    env, _, _, _ = setup(box)
+
+    def fail(*args):
+        raise OSError("cannot extract")
+
+    monkeypatch.setattr(dexopt, "prepare_natives", fail)
+    env["ATL_SKIP_NATIVES_EXTRACTION"] = "1"
+    assert main([PKG], env=env) == 0
+    assert json.loads(box.record.read_text())["skip_extraction"] is None
+
+
+def test_uncached_installed_launch_reads_manifest_without_icon_and_resources(box, monkeypatch):
+    env, paths, _, _ = setup(box)
+    for entry in (paths.cache_home / "apk-starter/apkinfo").glob("*.json"):
+        entry.unlink()
+    original = cli.read_apk_info
+    calls = []
+
+    def track(path, lang):
+        calls.append(path)
+        return original(path, lang)
+
+    monkeypatch.setattr(cli, "read_apk_info", track)
+    assert main([PKG], env=env) == 0
+    assert not calls
+    metadata = offload.metadata(paths, PKG)
+    metadata["version_code"] = -1
+    paths.meta(PKG).write_text(json.dumps(metadata))
+    assert cli._installed_info(paths, paths.apk(PKG), None).version_code != -1
+    assert calls == [paths.apk(PKG)]
 
 
 def test_modified_restore_is_conflict_for_store_and_never_binds_retained_data(box, monkeypatch):

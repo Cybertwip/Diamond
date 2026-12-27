@@ -9,6 +9,48 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// Resolve a private collection request into a fixed supervisor. The
+/// supervisor independently reopens and validates the item in its own mounts.
+pub fn guest_runtime(item: &str) -> Option<&'static str> {
+    if item.is_empty() || item.len() >= 4096 || item.chars().any(char::is_control) {
+        return None;
+    }
+    if !item.starts_with('/') {
+        return (item.len() <= 255 && item.contains('.') && item.split('.').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_alphabetic())
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })).then_some("android");
+    }
+    if item[1..].split('/').any(|s| s.is_empty() || matches!(s, "." | "..")) {
+        return None;
+    }
+    if let Some(id) = item.strip_prefix("/volumes/Virtua/") {
+        return crate::game_install::valid_app_id(id).then_some("virtua");
+    }
+    if ["/volumes/SD/windows/", "/volumes/DIAMOND/windows/", "/volumes/Installed/",
+        "/home/diamond-app/"].iter().any(|dir| item.starts_with(dir)) {
+        let suffix = Path::new(item).extension()?.to_str()?;
+        return (suffix.eq_ignore_ascii_case("exe") || suffix.eq_ignore_ascii_case("msi"))
+            .then_some("box86");
+    }
+    ["/tmp/SD/virtua/", "/tmp/SD/games/", "/tmp/DIAMOND/virtua/", "/tmp/DIAMOND/games/",
+     "/tmp/diamond-box86/apps/"].iter().any(|dir| item.starts_with(dir)).then_some("virtua")
+}
+
+#[test]
+fn guest_selection_is_bounded_to_the_published_libraries() {
+    for (item, engine) in [("org.fdroid.fdroid","android"), ("com.aurora.store","android"),
+        ("/volumes/Installed/HALO/HALO-CE.exe","box86"), ("/volumes/SD/windows/Game.MSI","box86"),
+        ("/home/diamond-app/wine/prefix/drive_c/Program Files/Play.exe","box86"),
+        ("/tmp/SD/virtua/Game","virtua"), ("/volumes/Virtua/ReganX","virtua")] {
+        assert_eq!(guest_runtime(item), Some(engine));
+    }
+    for item in ["", "--debug", "bad..package", "/tmp/SD/games/../file", "/usr/bin/box86",
+                 "/volumes/Installed/HALO/secret", "/volumes/Virtua/bad/name", "com.test\nrun"] {
+        assert_eq!(guest_runtime(item), None);
+    }
+}
+
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,

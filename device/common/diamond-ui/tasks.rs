@@ -166,8 +166,11 @@ impl App {
             return;
         };
         if let Some(item) = self.session.as_ref().and_then(|s| s.take_launch(id)) {
+            let Some(runtime) = item.to_str().and_then(diamond_j36::virtua::guest_runtime) else {
+                return;
+            };
             self.park_current(width as i32, height as i32);
-            self.launch(id, Some(item), width, height);
+            self.launch(runtime, Some(item), width, height);
             // A rejected entry or a full task list must leave the launcher
             // interactive instead of stranding it on the dashboard.
             if self.page == Page::Home && self.parked_app.is_some() {

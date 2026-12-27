@@ -25,6 +25,10 @@ class Watch:
         if path not in self.paths:
             self.paths[path] = _stamp(path)
 
+    def stamp(self, path):
+        self(path)
+        return self.paths[path]
+
     def changed(self):
         return any(_stamp(path) != stamp for path, stamp in self.paths.items())
 
@@ -73,7 +77,7 @@ class ProgramFile:
 
 
 class RemovedPrograms:
-    """Loose SD programs have no installed copy. Keep the originals in Add apps."""
+    """Loose SD programs have no installed copy. Leave originals intact and hide only this file revision."""
 
     def __init__(self, file):
         self.file = file
@@ -97,6 +101,10 @@ class RemovedPrograms:
     def remove(self, item):
         item.validate()
         self._save({**self.entries, item.path: f"{item.stamp[2]}:{item.stamp[3]}"})
+
+    def restore_all(self):
+        if self.entries:
+            self._save({})
 
     def restore(self, program):
         if program in self.entries:

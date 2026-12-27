@@ -22,13 +22,14 @@ import os
 import platform
 import shutil
 import signal
+import stat
 import subprocess
 import time
 import zipfile
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 
-from . import splits
+from . import available_cpus, splits
 from .errors import StarterError
 from .i18n import _
 from .paths import Paths
@@ -209,7 +210,7 @@ def _dex2oat(paths: Paths, env: Mapping[str, str], location: str, context: str, 
     try:
         # Idle CPU priority alone still lets dex2oat allocate one compiler per
         # core and compete with the running app for memory and SD bandwidth.
-        jobs = 1 if idle and env.get("DIAMOND_APK_ENVIRONMENT") == "1" else len(os.sched_getaffinity(0))
+        jobs = 1 if idle and env.get("DIAMOND_APK_ENVIRONMENT") == "1" else available_cpus()
         proc = _run(["dex2oat", f"--dex-file={location}", f"--oat-file={tmp / out.name}",
                      f"--instruction-set={isa}", f"--instruction-set-features={features}", "--host",
                      f"--boot-image={boot_image(paths)}", f"--class-loader-context={context}",
@@ -256,7 +257,7 @@ def ensure_runtime(paths: Paths, env: Mapping[str, str], report: Callable[[str],
         _clean_tmp(dalvik_cache(paths, env))
         # ART checks what is there (checksums against the jars of this build) and generates what is missing
         # or invalid; dalvikvm then stops with "Class name required", so success is judged by the files.
-        jobs = f"-j{len(os.sched_getaffinity(0))}"   # ART's dex2oat would take every CPU of the computer
+        jobs = f"-j{available_cpus()}"   # ART's dex2oat would take every CPU of the computer
         proc = _run(["dalvikvm", f"-Ximage:{boot_image(paths)}", "-Ximage-compiler-option", jobs,
                      "-Xcompiler-option", jobs,
                      "-cp", f"{jar(paths, 'api-impl.jar')}:{jar(paths, 'framework-res.apk')}"], env)
@@ -313,24 +314,57 @@ def discard_app_code(paths: Paths, env: Mapping[str, str], location: str) -> Non
             target.unlink(missing_ok=True)
 
 
-def extract_natives(paths: Paths, pkg: str, apk: Path) -> None:
+def _file_stamp(path: Path) -> list[int]:
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError("Expected a regular file")
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def prepare_natives(paths: Paths, pkg: str, apks: list[Path]) -> None:
+    """Cache only extraction work. Recheck every base, split and output on reuse."""
+    lib = paths.data(pkg) / f"{pkg}.apk_" / "lib"
+    marker = paths.cache_home / "apk-starter" / "natives" / f"{pkg}.json"
+    inputs = [list(splits.supported_abis()), *[[p.name, _file_stamp(p)] for p in apks]]
+    try:
+        with marker.open("rb") as stream:
+            state = json.loads(stream.read(128 << 10))
+        if state["inputs"] == inputs and isinstance(state["outputs"], dict):
+            for name, stamp in state["outputs"].items():
+                path = PurePosixPath(name)
+                if not path.parts or path.is_absolute() or ".." in path.parts or _file_stamp(lib / path) != stamp:
+                    break
+            else:
+                return
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    files = [p for apk in apks for p in extract_natives(paths, pkg, apk)]
+    outputs = {str(p.relative_to(lib)): _file_stamp(p) for p in files}
+    with contextlib.suppress(OSError):
+        _write(marker, json.dumps({"inputs": inputs, "outputs": outputs}))
+
+
+def extract_natives(paths: Paths, pkg: str, apk: Path) -> list[Path]:
     """ATL's extractFromAPK("lib/<abi>/", "lib/") for the ABI ATL picks (splits.primary_abi): same target, and a
     file newer than the APK is kept."""
     lib = paths.data(pkg) / f"{pkg}.apk_" / "lib"
     apk_mtime = os.stat(apk).st_mtime_ns
+    files = []
     try:
         with zipfile.ZipFile(apk) as z:
             native = {n.split("/")[1] for n in z.namelist() if n.startswith("lib/") and n.endswith(".so") and n.count("/") == 2}
             abi = splits.primary_abi(native)
             if abi is None:
-                return
+                return files
             prefix = f"lib/{abi}/"
             for entry in z.infolist():
+                if not entry.filename.startswith(prefix) or entry.is_dir():
+                    continue
                 rel = PurePosixPath(entry.filename[len(prefix):])
-                if (not entry.filename.startswith(prefix) or entry.is_dir() or not rel.parts
-                        or rel.is_absolute() or ".." in rel.parts):
+                if not rel.parts or rel.is_absolute() or ".." in rel.parts:
                     continue
                 dest = lib.joinpath(*rel.parts)
+                files.append(dest)
                 with contextlib.suppress(OSError):
                     if dest.stat().st_mtime_ns >= apk_mtime:
                         continue
@@ -339,6 +373,7 @@ def extract_natives(paths: Paths, pkg: str, apk: Path) -> None:
                 with z.open(entry) as src, open(tmp, "wb") as dst:
                     shutil.copyfileobj(src, dst, 1 << 20)
                 os.replace(tmp, dest)
+        return files
     except (zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, EOFError, ValueError) as e:
         raise DexoptError(str(e)) from None
 

@@ -2439,6 +2439,7 @@ struct AppControl {
     ready: bool,
     app_pid: Option<u32>,
     keyboard_request: Option<bool>,
+    guest_request: Option<AppIdentity>,
     suspended: bool,
     stopped_during_launch: bool,
 }
@@ -2452,7 +2453,11 @@ impl AppControl {
             b"L\n" => self.record_progress(),
             b"H\n" => { self.ready=true; self.record_progress(); }
             b"KT\n" | b"KP\n" => self.keyboard_request=Some(response[1]==b'P'),
-            _ => if let Some(value)=response.strip_prefix(b"N").and_then(|v|v.strip_suffix(b"\n")) {
+            _ => if let Some(value)=response.strip_prefix(b"G").and_then(|v|v.strip_suffix(b"\n")) {
+                if self.guest_request.is_none() {
+                    self.guest_request=std::str::from_utf8(value).ok().and_then(collection_guest);
+                }
+            } else if let Some(value)=response.strip_prefix(b"N").and_then(|v|v.strip_suffix(b"\n")) {
                 self.notification.runner=std::str::from_utf8(value).ok().and_then(|v|v.parse::<u32>().ok()).filter(|pid|*pid>1);
             } else if let Some(value)=response.strip_prefix(b"A").and_then(|v|v.strip_suffix(b"\n")) {
                 if let Some(sequence)=std::str::from_utf8(value).ok().and_then(|v|u32::from_str_radix(v,16).ok()) {
@@ -2571,7 +2576,7 @@ fn application_control_matches_acknowledgement_sequence() {
         assert_eq!(&command, b"R00000002\n");
         peer.write_all(&command).unwrap();
     });
-    let mut control = AppControl { notification:NotificationControl::default(), channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false };
+    let mut control = AppControl { notification:NotificationControl::default(), channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, guest_request: None, suspended: false, stopped_during_launch:false };
     control.request(true).unwrap();
     control.request(false).unwrap();
     assert!(!control.ready, "a pause ACK is not a rendered frame");
@@ -2727,6 +2732,18 @@ fn watch_native_display() -> Option<File> {
 }
 
 type AppIdentity = (PathBuf, Vec<PathBuf>);
+fn collection_guest(item: &str) -> Option<AppIdentity> {
+    let runtime = diamond_j36::virtua::guest_runtime(item)?;
+    if let Some(id) = item.strip_prefix("/volumes/Virtua/") {
+        return managed_app(id);
+    }
+    Some((PathBuf::from(layout::app_runner()), vec![PathBuf::from(runtime), PathBuf::from(item)]))
+}
+
+fn collection_identity() -> AppIdentity {
+    (PathBuf::from(layout::app_runner()), vec![PathBuf::from("virtua")])
+}
+
 fn managed_app(id: &str) -> Option<AppIdentity> {
     game_install::valid_app_id(id).then(|| (PathBuf::from(layout::app_runner()),
         vec![PathBuf::from("debug-app"), PathBuf::from(id)]))
@@ -2916,6 +2933,8 @@ fn parked_index(background: &[BackgroundApp], identity: &AppIdentity) -> Option<
 fn app_label((path,args): &AppIdentity) -> String {
         match args.first().and_then(|arg| arg.to_str()) {
             Some("xbox") => "Xbox".to_owned(),
+            Some("android" | "box86" | "virtua") if args.len()==2 =>
+                args[1].file_name().unwrap_or_default().to_string_lossy().into_owned(),
             Some("android") => "Android".to_owned(),
             Some("box86") => "Windows".to_owned(),
             Some("virtua") => "Virtua".to_owned(),
@@ -3551,6 +3570,8 @@ fn main() -> io::Result<()> {
     let mut active_identity: Option<AppIdentity> = None;
     let mut background: Vec<BackgroundApp> = Vec::new();
     let mut recent_selection: Option<usize> = None;
+    let collection = collection_identity();
+    let mut collection_child: Option<AppIdentity> = None;
     let mut native_volume_snapshot: Option<Vec<u8>> = None;
     let mut overlay_until = Instant::now();
     let gpu_requested = std::env::var("DIAMOND_GPU").as_deref() == Ok("1");
@@ -3578,6 +3599,10 @@ fn main() -> io::Result<()> {
         let frame = Instant::now();
         input_discovery.poll(&mut devices, frame);
         if exit_pending.is_none() {
+            if power_requested.is_none() && !storage_status.switching && notifications.sd_erase_percent.is_none()
+                && updates.take_restart(frame) {
+                power_requested = Some(73);
+            }
             if let Some(code) = power_requested.take() {
                 if committed < generation {
                     generation += 1;
@@ -3992,6 +4017,29 @@ fn main() -> io::Result<()> {
                 std::process::exit(code);
             }
         }
+        // Only the foreground collection can issue guest requests. Hand
+        // off the framebuffer and controllers before starting another runner.
+        if active_identity.as_ref()==Some(&collection) && child.is_some() &&
+            launch_pending.is_none() && exit_pending.is_none() && app_exiting.is_none() &&
+            !standby && !power_menu && paused.is_none() && pairing.is_none() && !attachment_open {
+            if let Some(guest)=app_control.as_mut().filter(|c|c.ready).and_then(|c|c.guest_request.take()) {
+                if signal_game(&child,&mut app_control,19) {
+                    if background.len()>=BACKGROUND_LIMIT { background.remove(0); }
+                    background.push(BackgroundApp {
+                        snapshot:None, output:active_output.take(), identity:collection.clone(),
+                        child:child.take(), control:app_control.take()
+                    });
+                    active_identity=None;
+                    collection_child=Some(guest.clone());
+                    launch_pending=Some(guest);
+                    launch_splash=None;
+                    browser_retry_at=frame;
+                    screen.retire_gpu();
+                } else {
+                    notice="COULD NOT PAUSE VIRTUA".into();
+                }
+            }
+        }
         // Native and managed J36 applications own fb0 while foreground.
         // Even the managed runner must wait for the previous worker to be
         // reaped; a pending startup must never race a new app's first frame.
@@ -4074,7 +4122,7 @@ fn main() -> io::Result<()> {
                         let (channel, peer) = UnixStream::pair()?;
                         channel.set_write_timeout(Some(Duration::from_millis(150)))?;
                         command.stdin(Stdio::from(OwnedFd::from(peer)));
-                        Ok(AppControl { notification:NotificationControl::default(), channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, suspended: false, stopped_during_launch:false })
+                        Ok(AppControl { notification:NotificationControl::default(), channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, guest_request: None, suspended: false, stopped_during_launch:false })
                     })();
                     match channel {
                         Ok(channel) => app_control = Some(channel),
@@ -4094,7 +4142,13 @@ fn main() -> io::Result<()> {
                         command.stderr(Stdio::from(file));
                     }
                 }
-                command.args(args).process_group(0);
+                if managed && args.len()==2 &&
+                    matches!(args[0].to_str(),Some("virtua" | "android" | "box86")) {
+                    command.arg(&args[0]).env("DIAMOND_LAUNCH_ENTRY",&args[1]);
+                } else {
+                    command.args(args);
+                }
+                command.process_group(0);
                 if game.exists() { command.current_dir(game.parent().unwrap_or(Path::new("/"))); }
                 #[cfg(target_os = "linux")]
                 {
@@ -4277,7 +4331,7 @@ fn main() -> io::Result<()> {
                     else { eprintln!("Diamond: application exited: {status}"); "APPLICATION EXITED".into() };
                     if status.code()==Some(42) && app_exiting.is_none() && !power_menu &&
                         active_identity.as_ref().is_some_and(|(path,args)|path==Path::new(layout::app_runner()) &&
-                            args.first().is_some_and(|a|a==Path::new("virtua"))) {
+                            args.len()==1 && args.first().is_some_and(|a|a==Path::new("virtua"))) {
                         home=false;
                         games.neogeo=diamond_j36::neogeo::library(layout::app_runner());
                         games.refresh();
@@ -4303,6 +4357,15 @@ fn main() -> io::Result<()> {
                         browser_retry_at = Instant::now() + Duration::from_secs(2);
                         notice.clear();
                         eprintln!("Diamond: retrying browser after abnormal exit: {status}");
+                    }
+                    if collection_child.is_some() && active_identity==collection_child {
+                        collection_child=None;
+                        if launch_pending.is_none() && exit_pending.is_none() && !standby && !power_menu &&
+                            paused.is_none() && app_exiting.is_none() && parked_index(&background,&collection).is_some() {
+                            launch_pending=Some(collection.clone());
+                            launch_splash=None;
+                            browser_retry_at=frame;
+                        }
                     }
                     child = None;
                     active_identity = None;
@@ -4524,7 +4587,7 @@ fn main() -> io::Result<()> {
                 continue;
             }
             if update_open && !matches!(key,114|115|116) {
-                if updates.key(key) {power_requested=Some(73);}
+                updates.key(key);
                 continue;
             }
             if alert_keys&&!matches!(key,114|115) {

@@ -322,7 +322,7 @@ media_status_t AMediaExtractor_getSampleFormat(AMediaExtractor *ex, AMediaFormat
 }
 
 /* NdkDataSource::readAt(): -1 without a callback or userdata, else the callback's result (-1 at the end) */
-static jint data_source_read_at(JNIEnv *env, jclass class, jlong ptr, jlong position, jbyteArray buffer, jint offset, jint size)
+static jint JNICALL data_source_read_at(JNIEnv *env, jclass class, jlong ptr, jlong position, jbyteArray buffer, jint offset, jint size)
 {
 	AMediaDataSource *src = (AMediaDataSource *)(intptr_t)ptr;
 	if (!src->readAt || !src->userdata)
@@ -334,7 +334,7 @@ static jint data_source_read_at(JNIEnv *env, jclass class, jlong ptr, jlong posi
 }
 
 /* NdkDataSource::getSize(): -1 (unknown) without a callback or userdata */
-static jlong data_source_get_size(JNIEnv *env, jclass class, jlong ptr)
+static jlong JNICALL data_source_get_size(JNIEnv *env, jclass class, jlong ptr)
 {
 	AMediaDataSource *src = (AMediaDataSource *)(intptr_t)ptr;
 	return src->getSize && src->userdata ? src->getSize(src->userdata) : -1;

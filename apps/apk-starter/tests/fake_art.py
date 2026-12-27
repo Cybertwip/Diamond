@@ -31,7 +31,8 @@ if rec:
     check = os.environ.get("FAKE_ART_CHECK")
     with open(rec, "a") as f:
         f.write(json.dumps({"prog": prog, "args": args, "check": check and os.path.exists(check),
-                            "sched_idle": os.sched_getscheduler(0) == getattr(os, "SCHED_IDLE", -1)}) + "\n")
+                            "sched_idle": hasattr(os, "sched_getscheduler") and
+                                          os.sched_getscheduler(0) == getattr(os, "SCHED_IDLE", -1)}) + "\n")
 if os.environ.get("FAKE_ART_FAIL") == prog:
     sys.stderr.write(f"{prog}: something went wrong\n")
     sys.exit(1)

@@ -130,6 +130,13 @@ upcalls_header = declare_dependency(sources: upcalls_header_tgt)
 # TODO: switch everything over from relative paths and move this to src/shared_includes
 shared_includes_dir = include_directories('src/api-impl-jni/')
 
+# The JDK include path can precede our -I paths. Make the calling convention
+# an explicit compile input for both Java native methods and RegisterNatives.
+arm_jni_args = []
+if host_machine.cpu_family() == 'arm'
+  arm_jni_args = ['-include', dir_base / 'src/api-impl-jni/atl_jni_arm.h']
+endif
+
 # libandroid
 libandroid_so = shared_library('android', [
                                           	'src/libandroid/amidi.c',
@@ -183,7 +190,7 @@ libandroid_so = shared_library('android', [
                                           	declare_dependency(link_args: ['-L' + libart_dep.get_variable(pkgconfig: 'libdir') / 'art', '-lcutils']), # ashmem
                                           ],
                                           install_rpath: get_option('prefix') / get_option('libdir') / 'art',
-                                          c_args: [
+                                          c_args: arm_jni_args + [
                                           	'-D_LARGEFILE64_SOURCE',
                                           ],
                                           link_args : [
@@ -373,7 +380,7 @@ libtranslationlayer_so = shared_library('translation_layer_main', [
                                                                   link_args: [
                                                                   	'-lasound'
                                                                   ],
-                                                                  c_args: [
+                                                                  c_args: arm_jni_args + [
                                                                   	'-D_LARGEFILE64_SOURCE',
                                                                   	'-DATL_WEBEXT_DIR="' + webext_rel + '"',
                                                                   	'-DATL_DATADIR="' + datadir_rel + '"',

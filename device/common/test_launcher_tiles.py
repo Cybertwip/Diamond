@@ -292,7 +292,7 @@ class LauncherTiles(unittest.TestCase):
         window.present()
         start, remove = Mock(), Mock()
         panel.populate([Tile("Notes", "", "app", start, uninstall=lambda: panel.confirm_removal(
-            "app", "Keep saves.", remove)), Tile("Game library", "", "library", start)], 1, start)
+            "app", "Keep saves.", remove)), Tile("Game library", "", "library", start)], 1)
         self.until(lambda: window.get_focus() == panel.tiles["app"][1] and panel.get_mapped())
         with patch.object(window, "is_active", return_value=True):
             send.send(b"S")
@@ -306,7 +306,8 @@ class LauncherTiles(unittest.TestCase):
         panel._key(None, Gdk.KEY_x, 0, 0)
         panel.confirmation.response(Gtk.ResponseType.ACCEPT)
         remove.assert_called_once_with()
-        for key in ("library", "inbox"):
+        self.assertNotIn("inbox", panel.tiles)
+        for key in ("library",):
             panel.tiles[key][1].grab_focus()
             panel._key(None, Gdk.KEY_x, 0, 0)
             self.assertIsNone(panel.confirmation)
@@ -338,7 +339,7 @@ class LauncherTiles(unittest.TestCase):
         window.present()
         panel = window.collection
         self.until(lambda: panel.get_mapped() and panel.discovery.watch and not window.jobs)
-        self.assertEqual([b.get_label() for b in panel.commands], ["Manage"])
+        self.assertEqual([b.get_label() for b in panel.commands], ["Manage Android apps"])
         pkg = "org.example.reader"
         paths.apk(pkg).touch()
         paths.icon(pkg).write_bytes(png_bytes(192, 192))
@@ -386,7 +387,7 @@ class LauncherTiles(unittest.TestCase):
         window.set_child(stack)
         window.present()
         tiles = [Tile(str(i), "Games", str(i), lambda i=i: opened.append(i)) for i in range(10)]
-        panel.populate(tiles, len(tiles), Mock())
+        panel.populate(tiles, len(tiles))
 
         def focused(index):
             return window.get_focus() == panel.tiles[str(index)][1]
@@ -440,7 +441,7 @@ class LauncherTiles(unittest.TestCase):
         panel.tiles["1"][1].grab_focus()
         press(Gdk.KEY_Return)
         self.assertEqual(opened, [1])
-        panel.populate(tiles[::-1], len(tiles), Mock())
+        panel.populate(tiles[::-1], len(tiles))
         self.assertTrue(focused(1))
         panel.width = 300
         panel._layout()
@@ -566,7 +567,8 @@ class LauncherTiles(unittest.TestCase):
         self.assertTrue(window.showing_collection())
 
         window.show_rows([])
-        self.assertEqual(len(panel.buttons), 2)
+        self.assertEqual(len(panel.buttons), 1)
+        self.assertNotIn("inbox", panel.tiles)
         inbox = self.home / "android"
         app_dir = inbox / "Reader"
         app_dir.mkdir(parents=True)
@@ -575,18 +577,14 @@ class LauncherTiles(unittest.TestCase):
             part.touch()
         with patch.multiple(diamond, USB_APKS=inbox, SD_APKS=self.home / "absent",
                             packages=lambda files: [files] if files else []), patch.object(window, "install") as install:
-            panel.buttons[-1][0].emit("clicked")
-            self.assertEqual(window.stack.get_visible_child_name(), "folders")
-            folders = window.stack.get_visible_child().get_last_child()
-            self.until(lambda: folders.keys == [str(app_dir)])
-            folders.buttons[0][0].emit("clicked")
-            self.until(lambda: folders.keys == [str(parts[0])])
+            panel.reload()
+            self.until(lambda: str(parts[0]) in panel.tiles)
             install.assert_not_called()
-            window.show_rows(rows)
-            self.assertEqual(window.stack.get_visible_child_name(), "folders")
-            folders.buttons[0][0].emit("clicked")
+            panel.tiles[str(parts[0])][1].emit("clicked")
+            install.assert_not_called()
+            window.dialog.respond("ok")
             self.assertTrue(window.showing_collection())
-            install.assert_called_once_with(parts, expected_package=None)
+            install.assert_called_once_with(parts)
 
     def test_windows_binary_icon_replaces_placeholder(self):
         from apk_starter.diamond_icons import windows_icon
@@ -625,7 +623,7 @@ class LauncherTiles(unittest.TestCase):
             window.set_default_size(1024, 600)
             stack = window.get_child()
             panel = stack.get_visible_child()
-            self.until(lambda: panel.width >= 900 and len(panel.buttons) == 3)
+            self.until(lambda: panel.width >= 900 and len(panel.buttons) == 2)
             self.assertEqual(panel.commands, [])
             panel._open_menu(panel.keys[1])
             self.assertTrue(panel.menu.get_visible())
@@ -635,7 +633,7 @@ class LauncherTiles(unittest.TestCase):
             start.assert_not_called()
             apps.append((self.home / "HALO-CE.exe", "HALO CE   ·   Installed"))
             (self.home / "HALO-CE.exe").touch()
-            self.until(lambda: len(panel.buttons) == 4)
+            self.until(lambda: len(panel.buttons) == 3)
             self.assertEqual(panel.keys[0], str(apps[1][0]))
             panel.arrange.emit("clicked")
             panel.reset.emit("clicked")
@@ -651,26 +649,14 @@ class LauncherTiles(unittest.TestCase):
             start.assert_called_with(apps[1][0], {}, ANY)
             apps.clear()
             (self.home / "HALO-CE.exe").unlink()
-            self.until(lambda: panel.keys == ["inbox"])
-            panel._open_menu("inbox")
-            self.assertFalse(panel.menu.get_visible())
-            root = self.home / "windows"
-            nested = root / "More"
-            nested.mkdir(parents=True)
-            setup = nested / "Game.exe"
+            self.until(lambda: not panel.keys)
+            self.assertNotIn("inbox", panel.tiles)
+            setup = self.home / "Another.exe"
+            apps.append((setup, "Another"))
             setup.touch()
-            panel.buttons[0][0].emit("clicked")
-            page = stack.get_visible_child()
-            folders = page.get_last_child()
-            self.until(lambda: folders.keys == [str(nested)])
-            folders.buttons[0][0].emit("clicked")
-            self.until(lambda: folders.keys == [str(setup)])
-            page.get_first_child().get_first_child().emit("clicked")
-            self.until(lambda: folders.keys == [str(nested)])
+            self.until(lambda: panel.keys == [str(setup)])
             self.assertEqual(start.call_count, 2)
-            folders.buttons[0][0].emit("clicked")
-            self.until(lambda: folders.keys == [str(setup)])
-            folders.buttons[0][0].emit("clicked")
+            panel.buttons[0][0].emit("clicked")
             self.until(lambda: start.call_count == 3 and panel.is_sensitive() and window.get_visible())
             start.assert_called_with(setup, {}, ANY)
             self.assertEqual(stack.get_visible_child(), panel)

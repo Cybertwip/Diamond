@@ -19,6 +19,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Graphene, Gtk, Pango
 
 from . import diamond_layout
+from .diamond_catalog import LauncherInput
 from .diamond_library import Watch, read_folder
 from .i18n import _
 
@@ -30,6 +31,19 @@ CSS = """
 .diamond-collection label { color: white; text-shadow: none; }
 .diamond-collection .platform { font-size: 19px; font-weight: 600; }
 .diamond-collection .caption { font-size: 13px; opacity: 0.85; }
+.diamond-collection .library-bar {
+    background: linear-gradient(105deg, #163a63, #112440 45%, #101a2b);
+    border-radius: 7px;
+    box-shadow: inset 0 1px rgba(145,216,255,0.23), inset 0 -1px rgba(74,157,255,0.28);
+    padding: 0 12px;
+    min-height: 40px;
+}
+.diamond-collection .library-bar .platform { color: #f5fbff; font-size: 20px; }
+.diamond-collection .library-bar .caption {
+    color: #b9e6ff; opacity: 1; font-weight: 600;
+    background: #0a1526; border: 1px solid #294c6a; border-radius: 14px;
+    padding: 3px 10px;
+}
 .diamond-collection button {
     background: transparent; border: 0; border-radius: 0; box-shadow: none;
     transition: none;
@@ -145,6 +159,22 @@ def _platform_icon(platform):
     return Gdk.MemoryTexture.new(64, 64, Gdk.MemoryFormat.R8G8B8A8, GLib.Bytes.new(pixels), 256)
 
 
+class DiamondMark(Gtk.Widget):
+    """Small vector mark for the software renderer, independent of icon themes."""
+
+    def do_snapshot(self, snapshot):
+        snapshot.save()
+        snapshot.translate(Graphene.Point().init(self.get_width() / 2, self.get_height() / 2))
+        snapshot.rotate(45)
+        rect, color = Graphene.Rect(), Gdk.RGBA()
+        for x, y, size, tint in ((-9, -9, 9, "#bceeff"), (0, -9, 9, "#4fbaff"),
+                                 (-9, 0, 9, "#239bff"), (0, 0, 9, "#3064ef"),
+                                 (-5, -5, 10, "#113567"), (-3, -3, 6, "#e2faff")):
+            color.parse(tint)
+            snapshot.append_color(color, rect.init(x, y, size, size))
+        snapshot.restore()
+
+
 class TileButton(Gtk.Button):
     """Animate the focus ring on the frame clock without rebuilding the grid."""
 
@@ -207,7 +237,7 @@ class Tile:
     symbol: str = ""
     blank: bool = False
     platform: str = ""
-    revision: int | float | None = None
+    revision: int | float | tuple | None = None
     load_icon: Callable[[], bytes | None] | None = None
     uninstall: Callable[[], None] | None = None
 
@@ -249,7 +279,7 @@ class Tile:
 class Collection(Gtk.Box):
     """Relayout on actual viewport changes. Keep tiles and focus while resizing."""
 
-    def __init__(self, title: str, commands, *, selection_only=False):
+    def __init__(self, title: str, commands, *, selection_only=False, title_bar=False):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         global _style
         if _style is None:
@@ -280,8 +310,20 @@ class Collection(Gtk.Box):
         self.title.add_css_class("platform")
         self.summary = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.summary.add_css_class("caption")
-        self.menu.append(self.title)
-        self.menu.append(self.summary)
+        if title_bar:
+            bar = Gtk.Box(spacing=10, can_target=False)
+            bar.add_css_class("library-bar")
+            bar.append(DiamondMark(width_request=26, height_request=26))
+            self.title.set_hexpand(True)
+            self.summary.set_valign(Gtk.Align.CENTER)
+            self.summary.set_visible(False)
+            self.summary.connect("notify::label", lambda label, _: label.set_visible(bool(label.get_text())))
+            bar.append(self.title)
+            bar.append(self.summary)
+            self.prepend(bar)
+        else:
+            self.menu.append(self.title)
+            self.menu.append(self.summary)
         self.edit_bar = Gtk.Box(spacing=6, visible=False)
         self.hint = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         self.edit_bar.append(self.hint)
@@ -387,6 +429,11 @@ class Collection(Gtk.Box):
         self.tiles = {}
         for tile in tiles:
             old = previous.get(tile.key)
+            # A metadata refresh need not discard art fetched by the last
+            # worker. Reuse it only for exactly the same watched files.
+            if (old and tile.load_icon and tile.revision is not None and tile.revision == old[0].revision
+                    and isinstance(old[0].icon, bytes)):
+                tile = replace(tile, icon=old[0].icon)
             if old and tile.same_face(old[0]):
                 button = old[1]
                 if tile.action != old[0].action:
@@ -407,7 +454,8 @@ class Collection(Gtk.Box):
         # Folder labels and actions work as soon as discovery finishes.
         # Read compressed package artwork in order and stop on navigation.
         self.icon_pass = object()
-        pending = [(tile.key, tile.load_icon) for tile in tiles if tile.load_icon]
+        pending = [(tile.key, tile.load_icon) for tile, _button in self.tiles.values()
+                   if tile.load_icon and tile.icon is None]
         if pending:
             threading.Thread(target=self._read_icons, args=(self.icon_pass, pending), daemon=True).start()
 
@@ -698,8 +746,11 @@ class Launcher(Collection):
 
     def __init__(self, window, stack, title, order, refresh=None, commands=(), *, guest_input=None):
         self.reload = refresh
-        self.guest_input = guest_input
-        super().__init__(title, commands, selection_only=guest_input is not None)
+        self.control = LauncherInput.take() if guest_input is None else None
+        if self.control:
+            self.control(False)
+        self.guest_input = guest_input or self.control
+        super().__init__(title, commands, selection_only=self.guest_input is not None, title_bar=True)
         self.window, self.layout_file = window, order
         window.set_decorated(False)
         self.discovery = None
@@ -731,10 +782,10 @@ class Launcher(Collection):
             self.reload("" if event == b"K" else _("Could not uninstall this app. Check if it is open or has changed."))
         return GLib.SOURCE_CONTINUE
 
-    def uninstall_package(self, package, generation):
+    def uninstall_package(self, package, generation, *, native=False):
         # Only the supervisor can modify the read-only deployment. It
         # verifies both the physical button press and the package generation.
-        os.write(self.button_fd, f"U{generation} {package}".encode("ascii"))
+        os.write(self.button_fd, (b"V" if native else b"U") + f"{generation} {package}".encode("ascii"))
         self.removing_package = True
         self.set_sensitive(False)
         self.message(_("Uninstalling…"))
@@ -827,10 +878,9 @@ class Launcher(Collection):
             return True
         return super()._key(controller, key, code, state)
 
-    def populate(self, tiles, count, add, notice="", detail="", source=None):
+    def populate(self, tiles, count, notice="", detail=""):
         summary = _("1 app") if count == 1 else _("{count} apps").format(count=count)
-        inbox = Tile(_("Add apps"), source or _("SD card"), "inbox", add, symbol="+")
-        self.show_tiles([*tiles, inbox], summary + detail, notice, order_path=self.layout_file)
+        self.show_tiles(tiles, summary + detail, notice, order_path=self.layout_file)
 
     def discover(self, read, show):
         self.discovery = Discovery(self, read, show)
@@ -854,6 +904,9 @@ class Launcher(Collection):
             value = str(item).encode("utf-8")
             if not value or len(value) >= 4096 or any(b < 32 for b in value):
                 raise ValueError(_("Invalid application entry"))
+            if self.button_watch is not None and os.environ.get("DIAMOND_UNIFIED_LAUNCHER") == "1":
+                os.write(self.button_fd, b"G" + value)
+                return True
             with tempfile.NamedTemporaryFile(dir="/tmp", prefix=".diamond-open-") as request:
                 request.write(value)
                 request.flush()
@@ -895,10 +948,7 @@ class Launcher(Collection):
                 self._restore_selection()
             else:
                 self.child = process
-                self.window.set_visible(False)
-                self.window.unrealize()
-                if self.guest_input:
-                    self.guest_input(True)
+                self.show_guest()
                 threading.Thread(target=watch, args=(process,), daemon=True).start()
 
         def launch():
@@ -911,19 +961,32 @@ class Launcher(Collection):
 
         threading.Thread(target=launch, daemon=True).start()
 
+    def show_guest(self):
+        # The J36 X11 supervisor fits a single main window to the panel.
+        self.window.set_visible(False)
+        self.window.unrealize()
+        if self.guest_input:
+            self.guest_input(True)
+
+    def show_launcher(self):
+        if self.guest_input:
+            self.guest_input(False)
+        self.window.present()
+        self._restore_selection()
+
     def _returned(self, process, notice):
         if self.closed.is_set() or self.child is not process:
             return
         self.child = None
-        if self.guest_input:
-            self.guest_input(False)
         self.set_sensitive(True)
         self.message(notice or "")
-        self.window.present()
+        self.show_launcher()
         self.reload(notice or "")
 
     def _shutdown(self, *_):
         self.closed.set()
+        if self.control:
+            self.control.close()
         if self.button_watch is not None:
             GLib.source_remove(self.button_watch)
             self.button_watch = None

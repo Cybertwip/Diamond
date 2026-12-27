@@ -11,6 +11,21 @@ from apk_starter.errors import StarterError
 from apk_starter.paths import Paths
 
 
+def test_prefetch_skips_missing_libraries_and_bounds_cache_hints(tmp_path, monkeypatch):
+    paths = Paths(tmp_path / "data", tmp_path / "cache", tmp_path / "prefix")
+    lib = paths.prefix / "lib/art"
+    lib.mkdir(parents=True)
+    for name in ("libdexfile.so", "libandroidfw.so"):
+        with (lib / name).open("wb") as out:
+            out.truncate(15 << 20)
+    calls = []
+    monkeypatch.setattr(os, "POSIX_FADV_WILLNEED", 3, raising=False)
+    monkeypatch.setattr(os, "posix_fadvise", lambda *args: calls.append(args), raising=False)
+    diamond.prefetch_runtime(paths)
+    assert sum(length for _, _, length, _ in calls) == 24 << 20
+    assert all(0 < length <= 256 << 10 and hint == 3 for _, _, length, hint in calls)
+
+
 def test_apk_picker_uses_public_folders_only_on_diamond(tmp_path, monkeypatch):
     usb, sd = (tmp_path / drive / "android" for drive in ("DIAMOND", "SD"))
     monkeypatch.setattr(diamond, "USB_APKS", usb)

@@ -1,4 +1,4 @@
-"""Exercise the J36 event translator with evdev and Virtua control pipes."""
+"""Exercise the J36 event translator with evdev and launcher control pipes."""
 
 from pathlib import Path
 import subprocess
@@ -94,7 +94,10 @@ int main(void) {
     assert(fcntl(mode[0], F_SETFL, O_NONBLOCK) == 0);
     assert(fcntl(events[0], F_SETFL, O_NONBLOCK) == 0);
     pad.fd = events[0];
-    assert(!virtua_mode(&mode[0], &selecting) && selecting);
+    assert(!launcher_mode(&mode[0], &selecting) && selecting);
+    // New Android and Windows launchers opt in before their first frame.
+    selecting = false;
+    assert(write(mode[1], "S", 1) == 1 && launcher_mode(&mode[0], &selecting) && selecting);
     queue(EV_REL,REL_X,12);
     queue(EV_KEY,BTN_LEFT,1);
     queue(EV_KEY,BTN_DPAD_DOWN,1);
@@ -122,7 +125,7 @@ int main(void) {
     frame(500);
     assert(ntaps == 10 && taps[8] == XK_Right && taps[9] == XK_Down);
 
-    assert(write(mode[1], "P", 1) == 1 && virtua_mode(&mode[0], &selecting) && !selecting);
+    assert(write(mode[1], "P", 1) == 1 && launcher_mode(&mode[0], &selecting) && !selecting);
     capture_held_input(&pad, 1);
     queue(EV_ABS,ABS_X,90);
     queue(EV_KEY,BTN_SOUTH,0);
@@ -153,7 +156,7 @@ int main(void) {
     assert(!pointer_changed(false,false,99,50,99,50));
     assert(pointer_changed(true,false,99,50,99,50));
 
-    assert(write(mode[1], "S", 1) == 1 && virtua_mode(&mode[0], &selecting) && selecting);
+    assert(write(mode[1], "S", 1) == 1 && launcher_mode(&mode[0], &selecting) && selecting);
     capture_held_input(&pad, 1);
     queue(EV_ABS,ABS_HAT0X,-1);
     queue(EV_ABS,ABS_HAT0X,0);
@@ -166,12 +169,12 @@ int main(void) {
     queue(EV_KEY,BTN_NORTH,1);
     frame(4080);
     assert(ntaps == 12 && forwarded == 1);
-    assert(write(mode[1], "?S", 2) == 2 && !virtua_mode(&mode[0], &selecting));
-    assert(write(mode[1], "PS", 2) == 2 && virtua_mode(&mode[0], &selecting) && selecting);
-    assert(write(mode[1], "P", 1) == 1 && virtua_mode(&mode[0], &selecting));
+    assert(write(mode[1], "?S", 2) == 2 && !launcher_mode(&mode[0], &selecting));
+    assert(write(mode[1], "PS", 2) == 2 && launcher_mode(&mode[0], &selecting) && selecting);
+    assert(write(mode[1], "P", 1) == 1 && launcher_mode(&mode[0], &selecting));
     close(mode[1]);
-    assert(virtua_mode(&mode[0], &selecting) && selecting && mode[0] == -1);
-    assert(!virtua_mode(&mode[0], &selecting));
+    assert(launcher_mode(&mode[0], &selecting) && selecting && mode[0] == -1);
+    assert(!launcher_mode(&mode[0], &selecting));
     int buttons_fd[2];
     assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, buttons_fd)==0);
     launcher_buttons=buttons_fd[1];

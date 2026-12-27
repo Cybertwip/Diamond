@@ -88,6 +88,15 @@ def test_diamond_software_display_avoids_gtk_shader_startup(tmp_path):
     assert "GSK_RENDERER" not in build_env(p, "org.a", {"LIBGL_ALWAYS_SOFTWARE": "1"})
 
 
+def test_diamond_uses_probed_gpu_and_preserves_driver_settings(tmp_path):
+    p = Paths(tmp_path / "d", tmp_path / "c", Path("/app"))
+    base = {"DIAMOND_APK_ENVIRONMENT": "1", "DIAMOND_LIMA_GLX": "1"}
+    env = build_env(p, "org.a", base)
+    assert env["GSK_RENDERER"] == "gl" and env["GDK_DISABLE"] == "vulkan"
+    assert build_env(p, "org.a", dict(base, GDK_DISABLE="vulkan,egl"))["GDK_DISABLE"] == "vulkan,egl"
+    assert build_env(p, "org.a", dict(base, LIBGL_ALWAYS_SOFTWARE="1"))["GSK_RENDERER"] == "cairo"
+
+
 def test_titlebar_of_the_app_reaches_atl(tmp_path):
     p = Paths(tmp_path / "d", tmp_path / "c", Path("/app"))
     save_settings(p.settings(), Settings().with_app("org.a", titlebar="system").with_app("org.b", titlebar="system-navigation"))

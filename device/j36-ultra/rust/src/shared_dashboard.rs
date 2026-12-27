@@ -381,7 +381,7 @@ pub fn app_card(screen: &mut Screen, rect: Rect, frame: Option<&std::sync::Arc<V
 
 /// Carousel positions are contiguous. Keep model, hit and launch IDs stable.
 pub fn home_tiles(has_modem: bool) -> &'static [usize] {
-    if has_modem { &[0,10,1,11,12,2,3,4,5,6,7,8,9] } else { &[0,10,1,11,12,2,3,4,7,8,9] }
+    if has_modem { &[0,10,1,11,12,2,3,4,5,6,9] } else { &[0,10,1,11,12,2,3,4,9] }
 }
 
 pub struct Home<'a> {

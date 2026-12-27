@@ -281,7 +281,14 @@ static int publish_app(int parent, const char *staged, const char *id, const cha
     int old=view_directory(view,id), result=-1;
     if (old<0 || !flock(old,LOCK_EX|LOCK_NB)) {
         result=publish_generation(parent,staged,id,launcher);
-        if (!result && (windows || old>=0)) result=windows_view_update(parent,view,id);
+        if (!result) {
+            if (windows || old>=0) result=windows_view_update(parent,view,id);
+            int art=view_directory(parent,VIRTUA_VIEW);
+            if (art>=0) {
+                (void)virtua_view_update(parent,art,id);
+                close(art);
+            }
+        }
     }
     int error=errno;
     if (old>=0) close(old);

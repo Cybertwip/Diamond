@@ -269,7 +269,7 @@ static void load_native_bridge(void)
 	NativeBridgeGetTrampoline = dlsym(handle, "NativeBridgeGetTrampoline");
 }
 
-jlong Java_android_app_NativeActivity_loadNativeCode(JNIEnv *env, jobject clazz, jstring path, jstring funcName,
+JNIEXPORT jlong JNICALL Java_android_app_NativeActivity_loadNativeCode(JNIEnv *env, jobject clazz, jstring path, jstring funcName,
                                                      jobject messageQueue, jstring internalDataDir, jstring obbDir,
                                                      jstring externalDataDir, int sdkVersion,
                                                      jobject jAssetMgr, jbyteArray savedState)
@@ -388,7 +388,7 @@ jlong Java_android_app_NativeActivity_loadNativeCode(JNIEnv *env, jobject clazz,
 	return _INTPTR(code);
 }
 
-void Java_android_app_NativeActivity_unloadNativeCode(JNIEnv *env, jobject clazz, jlong handle)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_unloadNativeCode(JNIEnv *env, jobject clazz, jlong handle)
 {
 	printf("STUB - unloadNativeCode_native\n");
 	/*if (handle != 0) {
@@ -397,7 +397,7 @@ void Java_android_app_NativeActivity_unloadNativeCode(JNIEnv *env, jobject clazz
 	}*/
 }
 
-void Java_android_app_NativeActivity_onStartNative(JNIEnv *env, jobject clazz, jlong handle)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onStartNative(JNIEnv *env, jobject clazz, jlong handle)
 {
 	if (handle != 0) {
 		struct NativeCode *code = (struct NativeCode *)_PTR(handle);
@@ -407,7 +407,7 @@ void Java_android_app_NativeActivity_onStartNative(JNIEnv *env, jobject clazz, j
 	}
 }
 
-void Java_android_app_NativeActivity_onResumeNative(JNIEnv *env, jobject clazz, jlong handle)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onResumeNative(JNIEnv *env, jobject clazz, jlong handle)
 {
 	if (handle != 0) {
 		struct NativeCode *code = (struct NativeCode *)_PTR(handle);
@@ -417,7 +417,7 @@ void Java_android_app_NativeActivity_onResumeNative(JNIEnv *env, jobject clazz, 
 	}
 }
 
-jbyteArray Java_android_app_NativeActivity_onSaveInstanceStateNative(JNIEnv *env, jobject clazz, jlong handle)
+JNIEXPORT jbyteArray JNICALL Java_android_app_NativeActivity_onSaveInstanceStateNative(JNIEnv *env, jobject clazz, jlong handle)
 {
 	printf("STUB - onSaveInstanceState_native\n");
 	/*
@@ -444,7 +444,7 @@ jbyteArray Java_android_app_NativeActivity_onSaveInstanceStateNative(JNIEnv *env
 	return NULL;
 }
 
-void Java_android_app_NativeActivity_onPauseNative(JNIEnv *env, jobject clazz, jlong handle)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onPauseNative(JNIEnv *env, jobject clazz, jlong handle)
 {
 	if (handle != 0) {
 		struct NativeCode *code = (struct NativeCode *)_PTR(handle);
@@ -454,7 +454,7 @@ void Java_android_app_NativeActivity_onPauseNative(JNIEnv *env, jobject clazz, j
 	}
 }
 
-void Java_android_app_NativeActivity_onStopNative(JNIEnv *env, jobject clazz, jlong handle)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onStopNative(JNIEnv *env, jobject clazz, jlong handle)
 {
 	if (handle != 0) {
 		struct NativeCode *code = (struct NativeCode *)_PTR(handle);
@@ -464,7 +464,7 @@ void Java_android_app_NativeActivity_onStopNative(JNIEnv *env, jobject clazz, jl
 	}
 }
 
-void Java_android_app_NativeActivity_onConfigurationChangedNative(JNIEnv *env, jobject clazz, jlong handle)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onConfigurationChangedNative(JNIEnv *env, jobject clazz, jlong handle)
 {
 	printf("STUB - onConfigurationChanged_native\n");
 	/*if (handle != 0) {
@@ -475,7 +475,7 @@ void Java_android_app_NativeActivity_onConfigurationChangedNative(JNIEnv *env, j
 	}*/
 }
 
-void Java_android_app_NativeActivity_onLowMemoryNative(JNIEnv *env, jobject clazz, jlong handle)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onLowMemoryNative(JNIEnv *env, jobject clazz, jlong handle)
 {
 	printf("STUB - onLowMemory_native\n");
 	/*if (handle != 0) {
@@ -486,7 +486,7 @@ void Java_android_app_NativeActivity_onLowMemoryNative(JNIEnv *env, jobject claz
 	}*/
 }
 
-void Java_android_app_NativeActivity_onWindowFocusChangedNative(JNIEnv *env, jobject clazz, jlong handle, jboolean focused)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onWindowFocusChangedNative(JNIEnv *env, jobject clazz, jlong handle, jboolean focused)
 {
 	if (handle != 0) {
 		struct NativeCode *code = (struct NativeCode *)_PTR(handle);
@@ -496,7 +496,7 @@ void Java_android_app_NativeActivity_onWindowFocusChangedNative(JNIEnv *env, job
 	}
 }
 
-void Java_android_app_NativeActivity_onSurfaceCreatedNative(JNIEnv *env, jobject clazz, jlong handle, jobject surface)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onSurfaceCreatedNative(JNIEnv *env, jobject clazz, jlong handle, jobject surface)
 {
 	printf("STUB - onSurfaceCreated_native\n");
 	/*	if (handle != 0) {
@@ -508,7 +508,7 @@ void Java_android_app_NativeActivity_onSurfaceCreatedNative(JNIEnv *env, jobject
 	}*/
 }
 
-void Java_android_app_NativeActivity_onSurfaceChangedNative(JNIEnv *env, jobject clazz, jlong handle, jobject surface,
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onSurfaceChangedNative(JNIEnv *env, jobject clazz, jlong handle, jobject surface,
                                                             jint format, jint width, jint height)
 {
 	if (handle != 0) {
@@ -539,7 +539,7 @@ void Java_android_app_NativeActivity_onSurfaceChangedNative(JNIEnv *env, jobject
 	}
 }
 
-void Java_android_app_NativeActivity_onSurfaceRedrawNeededNative(JNIEnv *env, jobject clazz, jlong handle, jobject surface /*?*/)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onSurfaceRedrawNeededNative(JNIEnv *env, jobject clazz, jlong handle, jobject surface /*?*/)
 {
 	printf("STUB - onSurfaceRedrawNeeded_native\n");
 	/*if (handle != 0) {
@@ -550,7 +550,7 @@ void Java_android_app_NativeActivity_onSurfaceRedrawNeededNative(JNIEnv *env, jo
 	}*/
 }
 
-void Java_android_app_NativeActivity_onSurfaceDestroyedNative(JNIEnv *env, jobject clazz, jlong handle)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onSurfaceDestroyedNative(JNIEnv *env, jobject clazz, jlong handle)
 {
 	printf("STUB - onSurfaceDestroyed_native\n");
 	/*if (handle != 0) {
@@ -563,7 +563,7 @@ void Java_android_app_NativeActivity_onSurfaceDestroyedNative(JNIEnv *env, jobje
 	}*/
 }
 
-void Java_android_app_NativeActivity_onInputQueueCreatedNative(JNIEnv *env, jobject clazz, jlong handle, jlong queue)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onInputQueueCreatedNative(JNIEnv *env, jobject clazz, jlong handle, jlong queue)
 {
 	printf("STUB - onInputChannelCreated_native\n");
 	if (handle != 0) {
@@ -574,7 +574,7 @@ void Java_android_app_NativeActivity_onInputQueueCreatedNative(JNIEnv *env, jobj
 	}
 }
 
-void Java_android_app_NativeActivity_onInputQueueDestroyedNative(JNIEnv *env, jobject clazz, jlong handle, jlong queuePtr)
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onInputQueueDestroyedNative(JNIEnv *env, jobject clazz, jlong handle, jlong queuePtr)
 {
 	printf("STUB - onInputChannelDestroyed_native\n");
 	/*if (handle != 0) {
@@ -586,7 +586,7 @@ void Java_android_app_NativeActivity_onInputQueueDestroyedNative(JNIEnv *env, jo
 	}*/
 }
 
-void Java_android_app_NativeActivity_onContentRectChangedNative(JNIEnv *env, jobject clazz, jlong handle,
+JNIEXPORT void JNICALL Java_android_app_NativeActivity_onContentRectChangedNative(JNIEnv *env, jobject clazz, jlong handle,
                                                                 jint x, jint y, jint w, jint h)
 {
 	printf("STUB - onContentRectChanged_native\n");

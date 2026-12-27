@@ -108,7 +108,7 @@ invalid:
 static inline int diamond_win_trusted_file(const char *path, unsigned machine, int executable)
 {
     int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
-    if (fd<0) return -1;
+    if (fd<0) { perror(path); return -1; }
     struct stat st;
     int rc=fstat(fd,&st), error=errno;
     if (!rc && (!S_ISREG(st.st_mode) || st.st_uid==65534 ||
@@ -125,7 +125,7 @@ static inline int diamond_win_trusted_file(const char *path, unsigned machine, i
         }
     }
     close(fd);
-    if (rc) errno=error;
+    if (rc) { errno=error; perror(path); errno=error; }
     return rc;
 }
 

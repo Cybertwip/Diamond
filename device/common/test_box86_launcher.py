@@ -457,7 +457,7 @@ class Box86Environment(unittest.TestCase):
                     patch.object(launcher, "is_windows_package", return_value=True), \
                     patch.object(launcher.subprocess, "Popen") as spawn:
                 expected = [(app, "haloce   ·   Installed"), (new, "Play   ·   Installed")]
-                self.assertCountEqual(launcher.windows_catalog(), expected)
+                self.assertCountEqual(launcher.windows_catalog(), [*expected, (setup, "HALO-CE")])
                 setup.unlink()
                 self.assertCountEqual(launcher.windows_catalog(), expected)
                 launcher.start_program(app, {})

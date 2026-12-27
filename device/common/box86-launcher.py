@@ -356,6 +356,9 @@ def windows_sources(watch=lambda p: None):
     watch(DEPLOYMENTS)
     if real_directory(DEPLOYMENTS):
         for folder in sorted(DEPLOYMENTS.iterdir()):
+            if real_directory(folder):
+                watch(folder)
+                watch(folder / ".mixdbg-entry")
             if deployed_entry(folder):
                 yield folder, None
     for root in WINDOWS_FOLDERS:
@@ -374,13 +377,13 @@ def display_title(path, fallback):
 
 
 def windows_catalog(watch=lambda p: None):
-    installed = set()
     for root, installed_id in windows_sources(watch):
         deployed = root.parent == DEPLOYMENTS
         if deployed:
             entry = deployed_entry(root)
             if not entry or not is_windows_package(entry):
                 continue
+            watch(entry)
             programs = [entry]
         else:
             programs = catalog(root, installed=bool(installed_id), watch=watch)
@@ -388,15 +391,11 @@ def windows_catalog(watch=lambda p: None):
             title = path.stem.replace("_", " ")
             if title.casefold() in ("start", "launcher", "game", "setup") and path.parent != root:
                 title = path.parent.name
-            # A matching installer remains accessible in Add apps. The
-            # installed tile always points directly at its actual EXE.
-            key = "".join(c for c in title.casefold() if c.isalnum())
+            # A loose installer is a separate file even when a program in
+            # the Wine prefix has the same display name.
             title = display_title(path, title)
             if installed_id or deployed:
-                installed.add(key)
                 title += "   ·   Installed"
-            elif key and key in installed:
-                continue
             elif path.suffix.lower() == ".msi":
                 title += "   ·   Installer"
             yield path, title
@@ -703,6 +702,44 @@ def finish_graphics(channel, env):
             env.update(VGL_DISPLAY=display.decode("ascii"), DIAMOND_WINDOWS_EGL="1", DIAMOND_LIMA_GLX="1")
 
 
+def uninstall(program, collection, removed, start):
+    item, profile, helper = removal_target(program)
+    relative = program.relative_to(item.root)
+    generation = None
+    if (item.root.parent == DEPLOYMENTS and collection.button_watch is not None
+            and os.environ.get("DIAMOND_WINDOWS_MANAGEMENT") == "1"):
+        generation = (item.root / ".mixdbg-entry").lstat().st_ino
+        detail = "Remove this Windows package and its companion files. Keep Wine and saved data."
+    elif item.root.parent == DEPLOYMENTS:
+        detail = "Keep the USB package and saves. Use Restore hidden apps to show it again."
+    elif helper:
+        detail = f"Run {helper.path.name} in this program's Wine profile to uninstall it."
+    elif profile:
+        detail = "No dedicated uninstaller found. Remove only this executable and keep other files and saves."
+    else:
+        detail = "Keep the original files on the SD card. Use Restore hidden apps to show it again."
+
+    def remove():
+        check_mount(WINDOWS_CARD, Path("/proc/self/mountinfo").read_text())
+        if profile:
+            item.unlink()
+        else:
+            removed.remove(item)
+
+    def accept():
+        if generation is not None:
+            item.validate()
+            collection.uninstall_package(item.root.name, generation)
+        elif helper:
+            item.validate()
+            helper.validate()
+            start(helper.path)
+        else:
+            collection.remove_program(remove)
+
+    collection.confirm_removal(str(program), f"{item.root.name}/{relative}\n{detail}",
+                               accept, installed=bool(profile) or generation is not None)
+
 def main():
     if not os.access(WINDOWS_LAUNCHER, os.X_OK):
         raise RuntimeError("The Windows runtime is missing from this apps image.")
@@ -710,6 +747,7 @@ def main():
     graphics = graphics_channel()
     env = configure()
     env.pop("DIAMOND_LAUNCHER_BUTTON_FD", None)
+    env.pop("DIAMOND_LAUNCHER_CONTROL_FD", None)
     if entry:
         # A supervised guest never imports GTK, scans icons, or owns the
         # launcher's event loop. The existing mount and PE checks still run.
@@ -728,7 +766,7 @@ def main():
     from gi.repository import Gio, Gtk
 
     from apk_starter.diamond_icons import windows_icon
-    from apk_starter.diamond_tiles import Launcher, Tile, browse
+    from apk_starter.diamond_tiles import Launcher, Tile
 
     app = Gtk.Application(application_id="org.diamond." + NAME,
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
@@ -741,27 +779,6 @@ def main():
             return sorted((pair for pair in windows_catalog(watch) if not removed.contains(pair[0])),
                           key=lambda item: item[1].casefold())
 
-        def packages(folder, files, watch, select):
-            for path in files:
-                if path.suffix.lower() not in (".exe", ".msi"):
-                    continue
-                if path.is_relative_to(DEPLOYMENTS):
-                    package = DEPLOYMENTS / path.relative_to(DEPLOYMENTS).parts[0]
-                    if path != deployed_entry(package):
-                        continue
-                watch(path)
-                installer = path.suffix.lower() == ".msi"
-                yield Tile(display_title(path, path.name), "Install MSI" if installer else "Run EXE", str(path),
-                           lambda path=path: select(path), load_icon=lambda path=path: windows_icon(path),
-                           platform="installer" if installer else "windows")
-
-        def add_apps():
-            roots = WINDOWS_FOLDERS
-            if any(p.is_relative_to(DEPLOYMENTS) for p in removed.entries):
-                roots = (*roots, DEPLOYMENTS)
-            browse(stack, roots, packages, choose,
-                   "Copy an EXE or MSI with its companion files to windows/ on the SD card.")
-
         def show_catalog(entries, notice):
             tiles = []
             for path, text in entries or ():
@@ -769,11 +786,11 @@ def main():
                 verb = "Install MSI" if kind == "Installer" else kind
                 tiles.append(Tile(label, verb, str(path), lambda path=path: choose(path),
                                   load_icon=lambda path=path: windows_icon(path),
-                                  uninstall=lambda path=path: uninstall(path),
+                                  uninstall=lambda path=path: uninstall(path, collection, removed, start),
                                   platform="installer" if kind == "Installer" else "windows"))
             bits = "32/64-bit" if BOX64 else "32-bit"
             count = len(tiles)
-            collection.populate(tiles, count, add_apps, notice, f" · {bits}")
+            collection.populate(tiles, count, notice, f" · {bits}")
 
         def start(program):
             def failed(error):
@@ -787,44 +804,6 @@ def main():
                 return start_program(item, env, progress)
 
             collection.start(program, spawn, lambda process: wait_for_program(process, installer), failed)
-
-        def uninstall(program):
-            item, profile, helper = removal_target(program)
-            relative = program.relative_to(item.root)
-            generation = None
-            if (item.root.parent == DEPLOYMENTS and collection.button_watch is not None
-                    and os.environ.get("DIAMOND_WINDOWS_MANAGEMENT") == "1"):
-                generation = (item.root / ".mixdbg-entry").lstat().st_ino
-                detail = "Remove this Windows package and its companion files. Keep Wine and saved data."
-            elif item.root.parent == DEPLOYMENTS:
-                detail = "Keep the USB package and saves. Choose Add apps to restore the tile."
-            elif helper:
-                detail = f"Run {helper.path.name} in this program's Wine profile to uninstall it."
-            elif profile:
-                detail = "No dedicated uninstaller found. Remove only this executable and keep other files and saves."
-            else:
-                detail = "Keep the original files on the SD card. Choose Add apps to restore the tile."
-
-            def remove():
-                check_mount(WINDOWS_CARD, Path("/proc/self/mountinfo").read_text())
-                if profile:
-                    item.unlink()
-                else:
-                    removed.remove(item)
-
-            def accept():
-                if generation is not None:
-                    item.validate()
-                    collection.uninstall_package(item.root.name, generation)
-                elif helper:
-                    item.validate()
-                    helper.validate()
-                    start(helper.path)
-                else:
-                    collection.remove_program(remove)
-
-            collection.confirm_removal(str(program), f"{item.root.name}/{relative}\n{detail}",
-                                       accept, installed=bool(profile) or generation is not None)
 
         def choose(program):
             if program in removed.entries:

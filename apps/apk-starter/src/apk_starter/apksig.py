@@ -11,6 +11,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import available_cpus
 from .errors import ApkError
 from .i18n import _
 
@@ -159,11 +160,8 @@ def _verify_dsa(public_key: bytes, message: bytes, signature: bytes) -> None:
             raise _bad("DSA signature verification failed") from error
 
 
-def _content_digest(data, sections: list[tuple[int, int]], cd_offset_fix: tuple[int, int],
-                    hash_name: str) -> bytes:
-    """The v2 top-level digest: each section in 1 MiB chunks (0xa5, length, data), then 0x5a, count, chunk digests.
-    The offset of the central directory in the EOCD counts as the start of the signing block."""
-    digests = []
+def _content_chunks(data, sections: list[tuple[int, int]], cd_offset_fix: tuple[int, int]):
+    """The offset of the central directory in the EOCD counts as the start of the signing block."""
     eocd_start, sig_block_start = cd_offset_fix
     stream = hasattr(data, "read")
     for start, end in sections:
@@ -176,9 +174,34 @@ def _content_digest(data, sections: list[tuple[int, int]], cd_offset_fix: tuple[
                 raise _bad("truncated content")
             if start == eocd_start:
                 chunk = bytes(chunk[:16]) + struct.pack("<I", sig_block_start) + bytes(chunk[20:])
-            digest = hashlib.new(hash_name, b"\xa5" + struct.pack("<I", length))
-            digest.update(chunk)
-            digests.append(digest.digest())
+            yield chunk
+
+
+def _content_digest(data, sections: list[tuple[int, int]], cd_offset_fix: tuple[int, int],
+                    hash_name: str) -> bytes:
+    """The v2 top-level digest: each section in 1 MiB chunks (0xa5, length, data), then 0x5a, count, chunk digests."""
+    def digest_chunk(chunk):
+        digest = hashlib.new(hash_name, b"\xa5" + struct.pack("<I", len(chunk)))
+        digest.update(chunk)
+        return digest.digest()
+
+    workers = min(4, available_cpus())
+    chunks = _content_chunks(data, sections, cd_offset_fix)
+    if workers > 1 and sum(end - start for start, end in sections) >= 4 * CHUNK:
+        from collections import deque
+        from concurrent.futures import ThreadPoolExecutor
+        # Hash independent chunks while the caller reads the APK sequentially.
+        # Bound queued bytes on ARM32 and consume results in signing order.
+        pending = deque()
+        digests = []
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for chunk in chunks:
+                pending.append(pool.submit(digest_chunk, chunk))
+                if len(pending) == workers:
+                    digests.append(pending.popleft().result())
+            digests.extend(job.result() for job in pending)
+    else:
+        digests = [digest_chunk(chunk) for chunk in chunks]
     return hashlib.new(hash_name, b"\x5a" + struct.pack("<I", len(digests)) + b"".join(digests)).digest()
 
 

@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"))
-from apk_starter.diamond_catalog import catalog_renderer
+from apk_starter.diamond_catalog import catalog_renderer, LauncherInput
 from apk_starter.diamond_library import ProgramFile, RemovedPrograms
 from apk_starter.diamond_mount import private_mount
 
@@ -29,7 +29,7 @@ def check_card():
         raise RuntimeError("Virtua requires the private Linux app profile on this SD card.")
 
 
-def configure():
+def prepare_profile():
     check_card()
     for name in ("apps", "lib", "home", "config", "data", "cache", "tmp"):
         path = CARD / name
@@ -37,6 +37,10 @@ def configure():
         info = path.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise RuntimeError("Invalid Virtua profile folder")
+
+
+def configure():
+    prepare_profile()
     for key, folder in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
                         ("XDG_CACHE_HOME", "cache"), ("TMPDIR", "tmp")):
         os.environ[key] = str(CARD / folder)
@@ -218,7 +222,10 @@ def catalog(watch=lambda p: None):
                 if not name:
                     name = directory.name if directory != root and path.stem.lower() in (
                         "launch", "launcher", "start", "game", "main", "run") else path.stem
-                yield Entry(path, name.replace("_", " ")[:128], origin, artwork(path, directory, icon))
+                image = artwork(path, directory, icon)
+                if image:
+                    watch(image)
+                yield Entry(path, name.replace("_", " ")[:128], origin, image)
 
 
 def removal_target(program):
@@ -248,33 +255,31 @@ def start_program(program, guest_env=None):
     return subprocess.Popen(command, cwd=program.parent, env=env)
 
 
+def uninstall(program, panel, removed):
+    item = removal_target(program)
+    installed = item.root == CARD / "apps"
+    relative = program.relative_to(item.root)
+    detail = ("Remove the executable and keep other files and saves." if installed else
+              "Keep the original files on the SD card. Use Restore hidden apps to show it again.")
+
+    def remove():
+        removal_target(program)
+        if installed:
+            item.unlink()
+        else:
+            removed.remove(item)
+
+    panel.confirm_removal(str(program), f"{item.root.name}/{relative}\n{detail}",
+                          lambda: panel.remove_program(remove), installed=installed)
+
 def main():
-    # The J36 launcher and its guest share one X server. The runner starts in
-    # selection mode and switches to pointer input only while the guest owns it.
-    fd_text = os.environ.pop("DIAMOND_VIRTUA_CONTROL_FD", None)
-    if fd_text is None:
+    control = LauncherInput.take("DIAMOND_VIRTUA_CONTROL_FD")
+    if control is None:
         return run()
     try:
-        fd = int(fd_text)
-        if fd < 3:
-            raise ValueError
-        mode = os.fstat(fd).st_mode
-        if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
-            raise ValueError
-        os.set_inheritable(fd, False)
-    except (ValueError, OverflowError, OSError) as exc:
-        raise RuntimeError("Invalid Virtua input channel") from exc
-
-    def guest_input(active):
-        try:
-            os.write(fd, b"P" if active else b"S")
-        except OSError:
-            pass  # The supervising runner may already be shutting down.
-
-    try:
-        return run(guest_input)
+        return run(control)
     finally:
-        os.close(fd)
+        control.close()
 
 
 def run(guest_input=None):
@@ -297,7 +302,7 @@ def run(guest_input=None):
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gio, Gtk
-    from apk_starter.diamond_tiles import Launcher, Tile, browse
+    from apk_starter.diamond_tiles import Launcher, Tile
 
     app = Gtk.Application(application_id="org.diamond.Virtua", flags=Gio.ApplicationFlags.NON_UNIQUE)
     result = 0
@@ -310,19 +315,6 @@ def run(guest_input=None):
             return sorted((e for e in catalog(watch) if not removed.contains(e.program)),
                           key=lambda e: e.label.casefold())
 
-        def packages(folder, files, watch, select):
-            # Reuse entry-point and desktop metadata rules. In particular,
-            # never promote an installed package's helper binary to an app.
-            for item in sorted(catalog(watch), key=lambda e: e.label.casefold()):
-                if item.program.parent == folder:
-                    yield Tile(item.label, item.source, item.key, lambda path=item.program: select(path),
-                               icon=item.icon, blank=True)
-
-        def add():
-            roots = tuple(base / name for base in BASES for name in ("virtua", "games"))
-            browse(stack, roots, packages, launch,
-                   "Copy Linux apps with their companion files to virtua/ on the SD card.")
-
         def library():
             nonlocal result
             result = LIBRARY_EXIT
@@ -331,27 +323,10 @@ def run(guest_input=None):
         def display(entries, notice):
             entries = entries or []
             tiles = [Tile(item.label, item.source, item.key, lambda path=item.program: launch(path),
-                          icon=item.icon, blank=True, uninstall=lambda path=item.program: uninstall(path))
+                          icon=item.icon, blank=True, uninstall=lambda path=item.program: uninstall(path, panel, removed))
                      for item in entries]
             tiles.append(Tile("Game library", "Games and NeoGeo", "library", library, symbol="▦"))
-            panel.populate(tiles, len(entries), add, notice)
-
-        def uninstall(program):
-            item = removal_target(program)
-            installed = item.root == CARD / "apps"
-            relative = program.relative_to(item.root)
-            detail = ("Remove the executable and keep other files and saves." if installed else
-                      "Keep the original files on the SD card. Choose Add apps to restore the tile.")
-
-            def remove():
-                removal_target(program)
-                if installed:
-                    item.unlink()
-                else:
-                    removed.remove(item)
-
-            panel.confirm_removal(str(program), f"{item.root.name}/{relative}\n{detail}",
-                                  lambda: panel.remove_program(remove), installed=installed)
+            panel.populate(tiles, len(entries), notice)
 
         def launch(program):
             if managed_game(program):

@@ -103,7 +103,7 @@ class Dialog(Gtk.Window):
         self.set_child(box)
         self.set_default_widget(row.get_first_child())          # Enter = the first, harmless button
         self.set_focus(row.get_first_child())                   # not the text (it would show as selected)
-        if destructive and getattr(parent, "collection", None) is not None:
+        if len(buttons) == 2 and getattr(parent, "collection", None) is not None:
             def navigate(_controller, key, *_):
                 if key == Gdk.KEY_Escape:
                     self.respond(buttons[0][0])
@@ -176,16 +176,21 @@ class Window(Gtk.ApplicationWindow):
         if self.env.get(diamond.FLAG) == "1":
             from .diamond_tiles import Discovery, Launcher
 
-            self.set_title(_("Android"))
+            from .diamond_virtua import Library
+            self.library = Library(self)
+            name = "Virtua" if self.library.unified else _("Android")
+            self.set_title(name)
             self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
             self.stack.set_hhomogeneous(False)
             self.stack.set_vhomogeneous(False)
-            self.collection = Launcher(self, self.stack, _("Android"), self.paths.data_home / "tiles.json",
-                                       self.refresh, [(_("Manage"), self.manage_apps)])
-            # USB installers can reach this directory through another mount.
-            # Watch the directory stamp too, even if Gio registered successfully.
-            self.collection.discovery = Discovery(self.collection, lambda watch: watch(paths.apps_dir()),
-                                                   lambda *_: self.refresh())
+            commands = [(_("Manage Android apps"), self.manage_apps)]
+            order = self.paths.data_home / "tiles.json"
+            if self.library.unified:
+                order = self.library.linux.CARD / "config/virtua-tiles.json"
+                commands.append((_("Restore hidden apps"), self.library.restore))
+            self.collection = Launcher(self, self.stack, name, order, commands=commands)
+            self.collection.discovery = Discovery(self.collection, self.library.scan, self.library.loaded)
+            self.collection.reload = self.collection.discovery.refresh
         else:
             self.build_manager()
 
@@ -259,7 +264,9 @@ class Window(Gtk.ApplicationWindow):
             self.jobs[aurora.PACKAGE] = _("Checking…")
             self.open_collection()
             GLib.idle_add(self.check_store, priority=GLib.PRIORITY_DEFAULT)
-            self.collection.discovery.refresh()
+            self.collection.reload()
+            self.refresh()
+            self.background(lambda: diamond.prefetch_runtime(self.paths), None, None, job=False)
         else:
             self.refresh()
         # updates Aurora Store knows, as a notification: now and daily while the window is open (Spec 18 Phase 3)
@@ -765,13 +772,24 @@ class Window(Gtk.ApplicationWindow):
                               icon=row.icon or self.artwork.get(pkg), platform="android", revision=row.installed,
                               uninstall=None if busy or pkg in offload.PROTECTED else
                               lambda pkg=pkg: self.ask_uninstall(pkg)))
-        if not tiles:
+        if aurora.PACKAGE not in self.rows:
             checking = self.jobs.get(aurora.PACKAGE)
             tiles.append(Tile(_("Aurora Store"), checking or _("Get apps"), "store",
                               None if checking else self.get_apps, symbol="↓"))
         message = next((f"{title} · {status}" for title, status in self.pending.values()), "")
-        self.collection.populate(tiles, len(self.all_rows), None if self.pending else self.choose_apk,
-                                 message, source=_("SD app library"))
+        tiles.extend(self.library.tiles())
+        count = len(tiles)
+        if self.library.unified:
+            if self.sort == "name":
+                tiles.sort(key=lambda item: item.name.casefold())
+            tiles.append(Tile(_("Game library"), _("Games and NeoGeo"), "library", self.library.library, symbol="▦"))
+        self.collection.populate(tiles, count, message or self.library.notice)
+
+    def confirm_install(self, name, install):
+        if not self.dialog and not self.pending:
+            Dialog(self, _("Install this package?"), name,
+                   [("cancel", _("Cancel")), ("ok", _("Install"))],
+                   lambda choice: install() if choice == "ok" else None).present()
 
     def show_list(self) -> None:
         if self.showing_collection():
@@ -1153,6 +1171,11 @@ class Window(Gtk.ApplicationWindow):
             return
         if self.collection is not None and level is None and self.collection.request(pkg):
             return
+        # On the handheld, the app and the collection share one X display.
+        # Keep the controls on the tiles until ATL maps the guest window.
+        handheld = self.collection if self.collection and self.collection.selection_only else None
+        if handheld and handheld.starting:
+            return
         before = {rec.path for rec in diag.recordings(self.paths, pkg)}
         ready = self.paths.data(pkg) / READY_FILE
         ready.unlink(missing_ok=True)
@@ -1173,15 +1196,22 @@ class Window(Gtk.ApplicationWindow):
         except GLib.Error as e:
             self.alert(_("Cannot start {app}").format(app=label_), e.message)
             return
+        if handheld:
+            handheld.starting = True
+        mapped = False
         self.set_starting(pkg, True)
         waited = [0]
 
         def poll() -> bool:                         # the first window; the end of the process stops it too
+            nonlocal mapped
             waited[0] += 1
             if pkg not in self.starting:
                 return False
-            if ready.exists() or waited[0] * READY_POLL_MS >= START_TIMEOUT_S * 1000:
+            if ready.exists() or (not handheld and waited[0] * READY_POLL_MS >= START_TIMEOUT_S * 1000):
                 ready.unlink(missing_ok=True)
+                if handheld and not handheld.closed.is_set():
+                    handheld.show_guest()
+                    mapped = True
                 self.set_starting(pkg, False)
                 return False
             return True
@@ -1190,6 +1220,13 @@ class Window(Gtk.ApplicationWindow):
         def ended(p: Gio.Subprocess, res) -> None:
             p.wait_finish(res)
             ready.unlink(missing_ok=True)
+            if handheld:
+                handheld.starting = False
+                if handheld.closed.is_set():
+                    return
+                handheld.selection = pkg
+                if mapped:
+                    handheld.show_launcher()
             self.set_starting(pkg, False)
             exited = p.get_if_exited()
             meaning = crash_meaning(exited, p.get_exit_status() if exited else p.get_term_sig())
@@ -1614,4 +1651,5 @@ def run(paths: Paths, env: Mapping[str, str], launcher: list[str] | None = None,
             app.activate_action("setup-microg", None)
         if app.get_is_remote():
             return 0
-    return app.run([sys.argv[0]])
+    status = app.run([sys.argv[0]])
+    return getattr(app, "library_exit", status)

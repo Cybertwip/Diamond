@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from .apkinfo import ApkInfo
 from .errors import UsageError
 from .i18n import _
 from .paths import Paths
-from .settings import load_settings
+from .settings import AppSettings, load_settings
 
 ATL_BIN = "android-translation-layer"
 ATL_MAX_SDK = 36
@@ -31,8 +32,8 @@ def parse_size(s: str) -> tuple[int, int]:
     raise UsageError(_("invalid --size, expected WxH: {value}").format(value=s))
 
 
-def default_size(env: Mapping[str, str]) -> tuple[int, int]:
-    """Allocate the first Android surface at the supervisor's usable X11 size."""
+def panel_size(env: Mapping[str, str]) -> tuple[int, int] | None:
+    """The current supervisor's usable X11 area takes priority over old window sizes."""
     if env.get("DIAMOND_APK_ENVIRONMENT") == "1":
         width, height = env.get("DIAMOND_APP_WIDTH", ""), env.get("DIAMOND_APP_HEIGHT", "")
         if len(width) <= 5 and len(height) <= 5:
@@ -40,7 +41,11 @@ def default_size(env: Mapping[str, str]) -> tuple[int, int]:
                 return parse_size(f"{width}x{height}")
             except UsageError:
                 pass
-    return DEFAULT_SIZE
+    return None
+
+
+def default_size(env: Mapping[str, str]) -> tuple[int, int]:
+    return panel_size(env) or DEFAULT_SIZE
 
 
 def sdk_for(info: ApkInfo, override: int | None) -> int:
@@ -101,19 +106,31 @@ def build_command(paths: Paths, apk_path: Path, *, size: tuple[int, int], sdk: i
     return cmd + atl_args
 
 
-def build_env(paths: Paths, pkg: str, base: Mapping[str, str]) -> dict[str, str]:
+def build_env(paths: Paths, pkg: str, base: Mapping[str, str], *, app: AppSettings | None = None) -> dict[str, str]:
     env = dict(base)
-    # The J36 software display otherwise compiles Mesa shaders just to
-    # composite GTK. Leave explicit renderer choices and app GL contexts alone.
-    if base.get("DIAMOND_APK_ENVIRONMENT") == "1" and base.get("LIBGL_ALWAYS_SOFTWARE") == "1":
-        env.setdefault("GSK_RENDERER", "cairo")
+    if base.get("DIAMOND_APK_ENVIRONMENT") == "1":
+        env.setdefault("GTK_A11Y", "none")  # The private X11 session has no accessibility bus.
+        if base.get("LIBGL_ALWAYS_SOFTWARE") == "1":
+            env.setdefault("GSK_RENDERER", "cairo")
+        elif base.get("DIAMOND_LIMA_GLX") == "1":
+            env.setdefault("GSK_RENDERER", "gl")
+            env.setdefault("GDK_DISABLE", "vulkan")
+        if sys.maxsize <= 2**32 and paths.cache_home.name != "atl-arm32":
+            # Old cards can contain compiled ARM JNI stubs from a previous
+            # runtime. Disabling JIT still leaves these in use. Keep a
+            # separate cache, including for apps started from a store.
+            from .diamond import private_dir
+            cache = paths.cache_home / "atl-arm32"
+            paths.cache_home.mkdir(parents=True, exist_ok=True)
+            private_dir(cache)
+            env["XDG_CACHE_HOME"] = str(cache)
     data = paths.data(pkg)
     data.mkdir(parents=True, exist_ok=True)
     env["ANDROID_APP_DATA_DIR"] = str(data)
     microg.link_into(paths, pkg)                    # microG: Play Services for every app
     env["ATL_UGLY_ENABLE_WEBVIEW"] = "1"
     env.pop("ATL_SYSTEM_TITLEBAR", None)
-    app = load_settings(paths.settings()).app(pkg)
+    app = app or load_settings(paths.settings()).app(pkg)
     env["ATL_TITLEBAR"] = app.titlebar                 # chosen in the window, per app
     env.pop("ATL_DENIED_PERMISSIONS", None)
     if app.denied:                                  # switched off in the window: ATL answers «denied»

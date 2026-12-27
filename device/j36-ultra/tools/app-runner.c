@@ -64,7 +64,7 @@ static bool notification_captured;
 static bool notification_changed;
 #include "media-controls.h"
 static int media_focus=PLAY_PAUSE;
-static bool books;
+static bool books, unified;
 static bool dashboard_controls;
 static bool music_controls, media_paused;
 static uint64_t controls_until;
@@ -357,7 +357,7 @@ static int bind_app_inbox(const char *name) {
     int result = 0;
     if (!fstat(root,&st) && major(st.st_dev)==7 && !fstatfs(root,&fs) && fs.f_type==MSDOS_SUPER_MAGIC) {
         const char *target = !strcmp(name,"windows") ? ROOT DIAMOND_WIN_PUBLIC : ROOT "/tmp/DIAMOND";
-        if (mkdir(target,0755)) result = -1;
+        if (mkdir(target,0755) && errno!=EEXIST) result = -1;
         else result=diamond_bind_inbox(root,target,name,false);
     }
     close(root);
@@ -385,7 +385,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         return -1;
     }
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
-    bool graphics_app = browser || xbox || android || box86 || virtua || neogeo || debug_app;
+    bool graphics_app = !unified && (browser || xbox || android || box86 || virtua || neogeo || debug_app);
     if (books) {
         books_card(ROOT "/tmp/books-sd", ROOT "/tmp/diamond-sd-mount");
         books_volume("/share", ROOT "/tmp/books-share", false, false);
@@ -399,7 +399,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         if (diamond_camera_sd(ROOT,65534))
             (void)setenv("DIAMOND_CAMERA_OUTPUT","/tmp/diamond-camera",1);
     }
-    if (graphics_app || !access("/dev/dri/renderD128",F_OK)) {
+    if (!unified && (graphics_app || !access("/dev/dri/renderD128",F_OK))) {
         for (int retry=0;graphics_app && retry<20 && access("/app-gpu-request",F_OK)==0 &&
              access("/dev/dri/renderD128",F_OK)!=0;++retry) usleep(50000);
         for (int i=128; i<144; ++i) {
@@ -451,23 +451,29 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     if (mkdir(ROOT "/dev/shm",01777)<0 ||
         mount("tmpfs",ROOT "/dev/shm","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=32m")<0) return -1;
     if (mkdir(ROOT "/tmp/home",0700)<0 || chown(ROOT "/tmp/home",65534,65534)<0) return -1;
-    if (android && diamond_bind_android_sd(ROOT "/tmp/diamond-android",ROOT "/tmp/diamond-sd-mount",65534)) {
-        fprintf(stderr,"Android requires a writable ext4 SD card: %s\n",strerror(errno));return -1;
+    if (box86 && !windows) { errno=ENOENT; return -1; }
+    if (windows || unified) {
+        if (diamond_windows_volumes(ROOT DIAMOND_WIN_VOLUMES)) return -1;
+        bind_app_views(ROOT WINDOWS_MOUNT,unified ? ROOT VIRTUA_MOUNT : NULL);
+    }
+    if (unified || windows || android || virtua) {
+        const struct diamond_sd_profile profiles[]=DIAMOND_COLLECTION_PROFILES(ROOT);
+        const struct diamond_sd_profile inboxes[]=DIAMOND_COLLECTION_INBOXES(ROOT,"SD");
+        size_t first=windows ? 2 : android ? 1 : 0, count=unified ? 3 : 1;
+        size_t public_count=apk_fd>=0 ? 0 : count;
+        if ((public_count && !windows && mkdir(ROOT "/tmp/SD",0755)) ||
+            ((windows || unified) && mkdir(ROOT DIAMOND_WIN_SD,0755)) ||
+            diamond_bind_sd_library(ROOT "/tmp/diamond-sd-mount",65534,profiles+first,count,
+                                    inboxes+first,public_count)) {
+            fprintf(stderr,"Cannot open %s SD profile: %s\n",inboxes[first].name,strerror(errno));
+            return -1;
+        }
+        for (size_t i=first; i<first+public_count; ++i)
+            if (bind_app_inbox(inboxes[i].name)) return -1;
     }
     if (apk_fd >= 0 && diamond_debug_apk_mount(apk_fd, guest_source, ROOT)) return -1;
-    if (box86 && !windows) { errno=ENOENT; return -1; }
-    if (windows && diamond_windows_volumes(ROOT DIAMOND_WIN_VOLUMES)) return -1;
-    if (windows) bind_windows_view(ROOT WINDOWS_MOUNT);
-    if ((windows_fd >= 0 || windows) &&
-        diamond_bind_sd_environment(ROOT DIAMOND_WIN_HOME,
-            windows ? ROOT DIAMOND_WIN_SCRATCH : ROOT "/tmp/diamond-sd-mount", 65534, ".diamond-windows")) {
-        fprintf(stderr,"Windows apps require a writable ext4 SD card: %s\n",strerror(errno)); return -1;
-    }
-    if (virtua && diamond_bind_box86_sd(ROOT "/tmp/diamond-box86",ROOT "/tmp/diamond-sd-mount",65534)) {
-        fprintf(stderr,"Virtua requires a writable SD profile: %s\n",strerror(errno)); return -1;
-    }
-    if (((android && apk_fd < 0) || windows || virtua) &&
-        bind_app_inbox(virtua ? "virtua" : windows ? "windows" : "android")) return -1;
+    if (windows_fd >= 0 && diamond_bind_sd_environment(ROOT DIAMOND_WIN_HOME,
+            ROOT "/tmp/diamond-sd-mount",65534,".diamond-windows")) return -1;
     if (xbox) {
         bind_xbox_profile();
         if (mkdir(ROOT "/tmp/xbox-credentials",0700)<0) return -1;
@@ -1022,10 +1028,10 @@ static void capture_held_input(struct InputDevice *inputs,unsigned count)
     }
 }
 
-// The Virtua frontend owns the write end. A child that needs pointer input
+// The launcher owns the write end. A child that needs pointer input
 // temporarily takes over the display. Ignore unknown bytes; EOF returns to
 // selection mode. Bound per-frame reads even if a guest writes continuously.
-static bool virtua_mode(int *fd, bool *selecting) {
+static bool launcher_mode(int *fd, bool *selecting) {
     if (*fd < 0) return false;
     char commands[64];
     ssize_t n = read(*fd, commands, sizeof commands);
@@ -1475,6 +1481,20 @@ static bool configure_app_gl(void) {
     (void)probe_app_gl("");
     return false;
 }
+static bool configure_android_gl(void) {
+    // Keep the lightweight collection renderer out of guest processes.
+    unsetenv("SDL_RENDER_DRIVER");
+    unsetenv("LIBGL_ALWAYS_SOFTWARE");
+    setenv("DIAMOND_REQUIRE_GPU","1",1);
+    setenv("DIAMOND_LIMA_GLX","1",1);
+    setenv("GDK_DISABLE","vulkan,egl",1);
+    const char *vendor="/usr/share/glvnd/egl_vendor.d/50_diamond.json";
+    if (!access(vendor,R_OK)) setenv("__EGL_VENDOR_LIBRARY_FILENAMES",vendor,1);
+    setenv("GTK_A11Y","none",1);
+    if (*render_node && probe_app_gl(render_node)) return true;
+    fprintf(stderr,"Android requires a working Mali X11 presentation path. Check the GPU driver.\n");
+    return false;
+}
 static int prepare_browser(void) {
     const char *home="/tmp/home";
     setenv("LD_LIBRARY_PATH","/opt/firefox:/lib/arm-linux-gnueabihf",1);
@@ -1554,6 +1574,10 @@ int main(int argc,char **argv) {
     books = argc == 2 && !strcmp(argv[1], "books");
     dashboard_controls = camera || neogeo || books;
     bool compat=android||box86||virtua;
+    const char *guest=compat ? getenv("DIAMOND_LAUNCH_ENTRY") : NULL;
+    if (guest && (!*guest || strlen(guest)>=PATH_MAX || strpbrk(guest,"\r\n") ||
+        (android && (guest[0]=='-' || strchr(guest,'/'))))) return 2;
+    unified=virtua && !guest && !access(ROOT DIAMOND_COLLECTION_MODULE,R_OK);
     bool debug_app = argc >= 3 && argc <= 35 && !strcmp(argv[1], "debug-app") && app_name(argv[2]);
     bool library_game = argc==4 && !strcmp(argv[1],"library-game");
     int library_fd = -1;
@@ -1685,7 +1709,7 @@ int main(int argc,char **argv) {
     int input_directory = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     int input_watch = input_directory >= 0 ? watch_inputs("/dev/input") : -1;
     int resolver_directory = (browser || xbox || compat) ? open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC) : -1;
-    int windows_apps = box86 && !debug_app ? view_directory(AT_FDCWD,DEBUG_APPS) : -1;
+    int windows_apps = (box86 || unified) && !debug_app && !guest ? view_directory(AT_FDCWD,DEBUG_APPS) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
     diamond_prefetch_display(ROOT, android || box86 || virtua || camera || books, android || box86 || virtua);
@@ -1738,6 +1762,12 @@ int main(int argc,char **argv) {
     }
     char resolution[64], display_name[32];
     snprintf(resolution,sizeof resolution,"%ux%ux24",var.xres,var.yres);
+    if (android) {
+        char width[16], height[16];
+        snprintf(width, sizeof width, "%u", var.xres);
+        snprintf(height, sizeof height, "%u", var.yres);
+        if (setenv("DIAMOND_APP_WIDTH", width, 1) || setenv("DIAMOND_APP_HEIGHT", height, 1)) return 1;
+    }
     // The X11 abstract socket namespace is shared across mount namespaces.
     // Give each runner its own display so a stale server cannot be reused.
     pid_t runner=getpid();
@@ -1749,8 +1779,8 @@ int main(int argc,char **argv) {
     if(server==0) { stop_with_parent(runner);
         const char *ext = argc > 2 ? strrchr(argv[2],'.') : NULL;
         // The compatibility launchers share their server with 3D guests.
-        bool glx = compat || xbox || debug_app ||
-            (!camera && !books && *render_node && (browser || !ext || strcasecmp(ext,".mp3")));
+        bool glx = !unified && (compat || xbox || debug_app ||
+            (!camera && !books && *render_node && (browser || !ext || strcasecmp(ext,".mp3"))));
         // The shared XWD otherwise contains a persistent server-side cursor,
         // even in gamepad-only apps. Composite one arrow on active input.
         execl("/usr/bin/Xvfb","Xvfb",display_name,"-screen","0",resolution,"-fbdir","/tmp/scanout","-nocursor","-nolisten","tcp","-ac","-noreset",glx ? "+extension" : "-extension","GLX",(char*)NULL);
@@ -1829,14 +1859,15 @@ int main(int argc,char **argv) {
             close(marker);
         }
     }
-    int virtua_control[2] = {-1, -1};
-    if (virtua && pipe2(virtua_control, O_NONBLOCK | O_CLOEXEC) < 0) {
-        perror("Virtua input control");
+    const bool launcher = compat && !debug_app && !guest;
+    int input_control[2] = {-1, -1};
+    if (launcher && pipe2(input_control, O_NONBLOCK | O_CLOEXEC) < 0) {
+        perror("Launcher input control");
         terminate_child(server, SIGTERM);
         return 1;
     }
     int buttons[2]={-1,-1};
-    if (compat && !debug_app && socketpair(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0,buttons)<0)
+    if (launcher && socketpair(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0,buttons)<0)
         perror("Launcher buttons");
     const uint64_t app_at=monotonic_ms();
     bool reported=false;
@@ -1855,6 +1886,14 @@ int main(int argc,char **argv) {
         if (windows_apps>=0) close(windows_apps);
         for (unsigned i = 0; i < count; i++) close(inputs[i].fd);
         if(setgroups(0,NULL)<0 || setgid(65534)<0 || setuid(65534)<0) { perror("Application credentials"); _exit(126); }
+        if (launcher) {
+            char fd[24];
+            close(input_control[0]);
+            snprintf(fd, sizeof fd, "%d", input_control[1]);
+            // Older Virtua images already speak this protocol.
+            const char *channel = virtua && !unified ? "DIAMOND_VIRTUA_CONTROL_FD" : "DIAMOND_LAUNCHER_CONTROL_FD";
+            if (fcntl(input_control[1], F_SETFD, 0) < 0 || setenv(channel, fd, 1) < 0) _exit(126);
+        }
         if (buttons[1]>=0) {
             char fd[24];
             close(buttons[0]);
@@ -1866,7 +1905,7 @@ int main(int argc,char **argv) {
         stop_with_parent(runner);
         if (debug_apk) {
             if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) { perror("Android launch restrictions"); _exit(126); }
-            if (*render_node) (void)configure_app_gl();
+            if (!configure_android_gl()) _exit(126);
             diamond_debug_apk_exec(false, true);
         } else if (debug_windows) {
             if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || fchdir(package) ||
@@ -1938,16 +1977,12 @@ int main(int argc,char **argv) {
             if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) _exit(126);
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
             execl("/usr/bin/python3","python3","/opt/diamond/bin/diamond-camera.py",(char*)NULL);
-        } else if(box86 || virtua) {
+        } else if(box86 || (virtua && !unified)) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0) _exit(126);
-            if (virtua) {
-                char fd[24];
-                close(virtua_control[0]);
-                snprintf(fd, sizeof fd, "%d", virtua_control[1]);
-                if (fcntl(virtua_control[1], F_SETFD, 0) < 0 ||
-                    setenv("DIAMOND_VIRTUA_CONTROL_FD", fd, 1) < 0) _exit(126);
-            }
-            if (box86 && *render_node) {
+            if (guest && *render_node) {
+                unsetenv("SDL_RENDER_DRIVER");
+                if (configure_app_gl() && box86) setenv("DIAMOND_WINDOWS_EGL","1",1);
+            } else if (box86 && *render_node) {
                 unsetenv("LIBGL_ALWAYS_SOFTWARE");
                 setenv("DIAMOND_REQUIRE_GPU","1",1);
                 if (!start_windows_probe()) {
@@ -1959,10 +1994,17 @@ int main(int argc,char **argv) {
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
             execl("/usr/bin/dbus-run-session","dbus-run-session","--",
                   virtua ? "/opt/diamond-apk/bin/diamond-virtua" : "/opt/diamond-apk/bin/diamond-box86",(char*)NULL);
-        } else if(android) {
+        } else if(android || unified) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0 || setenv("DIAMOND_APK_ENVIRONMENT","1",1)) _exit(126);
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
-            execl("/usr/bin/dbus-run-session","dbus-run-session","--","/opt/diamond-apk/bin/apk-starter",(char*)NULL);
+            if (unified) {
+                if (setenv("DIAMOND_UNIFIED_LAUNCHER","1",1) || setenv("DIAMOND_TASKS","1",1)) _exit(126);
+            } else if (guest) {
+                unsetenv("DIAMOND_LAUNCH_ENTRY");
+                setenv("APK_STARTER_FROM_WINDOW","1",1);
+                if (!configure_android_gl()) _exit(126);
+            }
+            execl("/usr/bin/dbus-run-session","dbus-run-session","--","/opt/diamond-apk/bin/apk-starter",guest,(char*)NULL);
         } else if(browser) {
             if(prepare_browser()<0) { perror("Browser environment/profile"); _exit(126); }
             char width[16], height[16];
@@ -1998,7 +2040,7 @@ int main(int argc,char **argv) {
         }
         perror("Diamond launch"); _exit(127);
     }
-    if (virtua) close(virtua_control[1]);
+    if (launcher) close(input_control[1]);
     if (buttons[1]>=0) close(buttons[1]);
     launcher_buttons=buttons[0];
     if (debug_app && app>0) {
@@ -2006,7 +2048,9 @@ int main(int argc,char **argv) {
         int length=snprintf(message,sizeof message,"I%ld\n",(long)app);
         send(STDIN_FILENO,message,length,MSG_NOSIGNAL);
     }
-    bool selecting = virtua, last_cursor = false;
+    // Android and Windows opt in with S before mapping the grid. This keeps
+    // pointer control working for guests on older apps images during OTA.
+    bool selecting = virtua && launcher, last_cursor = false;
     struct AppPointer pointer = {.x = var.xres/2, .y = var.yres/2};
     struct sigaction resume_action={0};
     resume_action.sa_handler=on_resume;
@@ -2080,7 +2124,7 @@ int main(int argc,char **argv) {
             continue;
         }
         if (was_paused) redraw=true;
-        if (virtua_mode(&virtua_control[0], &selecting) || (virtua && was_paused)) {
+        if (launcher_mode(&input_control[0], &selecting) || (launcher && was_paused)) {
             // A held launcher action cannot click into a new window. Do the
             // same in reverse so a child's final input cannot open a tile.
             discard_input(display, inputs, count);
@@ -2115,7 +2159,7 @@ int main(int argc,char **argv) {
             }
             if(browser || compat) for (unsigned button = 1; button <= 3; button++)
                 XTestFakeButtonEvent(display,button,False,CurrentTime);
-            if (virtua) capture_held_input(inputs, count);
+            if (launcher) capture_held_input(inputs, count);
             pointer.until = 0;
         }
         if (video!=MAP_FAILED && video_acquire(video,&video_front)) {
@@ -2147,16 +2191,21 @@ int main(int argc,char **argv) {
         if (!pointer_mode || notification_captured) pointer.until = 0;
         send_input(display,inputs,count,notification_captured,pointer_mode ? &pointer : NULL,
                    selecting,(debug_app && !debug_apk) || xbox || keyboard_open,var.xres,var.yres,dt,input_time);
-        if (windows_apps>=0 && launcher_buttons>=0) {
-            char request[96], id[65], extra;
+        if ((windows_apps>=0 || unified) && launcher_buttons>=0) {
+            char request[PATH_MAX+2], id[65], extra;
             unsigned long long generation;
             ssize_t n=recv(launcher_buttons,request,sizeof request-1,MSG_DONTWAIT|MSG_TRUNC);
-            if (n>0 && n<(ssize_t)sizeof request && request[0]=='U') {
+            if (unified && n>1 && n<=PATH_MAX && request[0]=='G' &&
+                !memchr(request,'\n',n) && !memchr(request,'\r',n) && !memchr(request,0,n)) {
+                request[n]='\n';
+                if (send(STDIN_FILENO,request,n+1,MSG_NOSIGNAL)!=n+1) break;
+            } else if (windows_apps>=0 && n>0 && n<96 && (request[0]=='U' || (unified && request[0]=='V'))) {
                 request[n]=0;
                 bool valid=input_time<launcher_removal_until && !memchr(request,0,n) &&
-                    sscanf(request,"U%llu %64s%c",&generation,id,&extra)==2;
+                    sscanf(request+1,"%llu %64s%c",&generation,id,&extra)==2;
                 launcher_removal_until=0;
-                bool ok=valid && !windows_uninstall(windows_apps,id,generation);
+                bool ok=valid && !deployment_uninstall(windows_apps,id,generation,
+                    request[0]=='V' ? DEBUG_APP_LINUX : DEBUG_APP_WINDOWS);
                 (void)send(launcher_buttons,ok ? "K" : "E",1,MSG_NOSIGNAL);
             }
         }
@@ -2246,7 +2295,7 @@ int main(int argc,char **argv) {
     }
     /* Every exit path reaps its application before releasing the X server. */
     if(app>0) terminate_child(app,SIGTERM);
-    if(virtua_control[0]>=0) close(virtua_control[0]);
+    if(input_control[0]>=0) close(input_control[0]);
     if(launcher_buttons>=0) close(launcher_buttons);
     if(windows_apps>=0) close(windows_apps);
     for (unsigned i = 0; i < count; i++) close_input(&inputs[i], gamepads);

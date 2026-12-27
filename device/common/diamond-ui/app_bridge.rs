@@ -537,12 +537,8 @@ fn launch_item(id:&str, item:&str)->Option<PathBuf> {
     if item.is_empty() || item.len()>=4096 || item.chars().any(char::is_control) {return None;}
     let path=Path::new(item);
     if path.components().any(|p|p==std::path::Component::ParentDir){return None;}
-    match id {
-        "android" if item.len()<=255 && item.contains('.') && item.split('.').all(|part|
-            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()||b==b'_'))=>{},
-        "box86"|"virtua" if path.is_absolute()=>{},
-        _=>return None,
-    }
+    let engine=diamond_j36::virtua::guest_runtime(item)?;
+    if id!="virtua" && id!=engine {return None;}
     Some(path.to_owned())
 }
 

@@ -292,6 +292,7 @@ def bootstrap_chroot(root, spec, keyring, archives, sudo):
 def validate_prefix(prefix):
     for name in ("bin/android-translation-layer", "bin/dalvikvm", "bin/dex2oat",
                  "lib/art/libart.so", "lib/art/libart-compiler.so",
+                 "lib/java/dex/android_translation_layer/natives/libtranslation_layer_main.so",
                  "bin/apk-starter", "share/apk-starter/aurora.apk"):
         if not (prefix / name).is_file():
             raise RuntimeError("Missing built Android component: " + name)

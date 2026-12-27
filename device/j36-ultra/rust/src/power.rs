@@ -105,11 +105,12 @@ pub struct Policy {
     available: Option<CpuMask>,
     game: bool,
     standby: bool,
+    group: Option<u32>,
 }
 
 impl Policy {
     pub fn new() -> Self {
-        Self { available: None, game: false, standby: false }
+        Self { available: None, game: false, standby: false, group: None }
     }
     pub fn update(&mut self, game: bool, standby: bool, app_group: Option<u32>) {
         let online = CpuMask::from_sysfs("online").ok().or(self.available).or_else(|| CpuMask::available().ok());
@@ -117,6 +118,9 @@ impl Policy {
         let cores_changed = self.available != online;
         if cores_changed || game != self.game {
             governor(game);
+        }
+        if cores_changed || game != self.game || app_group != self.group {
+            self.group = app_group;
             if let Some(group) = app_group { mask.apply_group(group); }
         }
         if cores_changed || standby != self.standby {

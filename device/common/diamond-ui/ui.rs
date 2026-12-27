@@ -2716,6 +2716,12 @@ fn run_live(options: Options) -> io::Result<()> {
             app.cancel_gestures();
             frame_clock.invalidate();
         }
+        if !app.busy && app.power_transition.is_none() && !app.sd_prompt.busy() &&
+            !app.screen_lock.captures_input() && updates.take_restart(polled) {
+            app.page=Page::Power;
+            dispatch(&mut app,Action::Reboot,screen.width,screen.height,&work)?;
+            frame_clock.invalidate();
+        }
         if app.phone_capable&&alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
         if wifi_client.poll(&mut app.wifi,polled,app.page==Page::Wifi && !app.screen_lock.captures_input()){
             frame_clock.invalidate();
@@ -3088,17 +3094,13 @@ fn run_live(options: Options) -> io::Result<()> {
                 continue;
             }
             if updates.visible() && show_update(&app) {
-                let restart=match event {
+                match event {
                     Event::Key(key)=>updates.key(key),
                     Event::Touch(touch)=>{
                         let (phase,x,y)=match touch{Touch::Down(x,y)=>(0,x,y),Touch::Move(x,y)=>(1,x,y),Touch::Up(x,y)=>(2,x,y),Touch::Cancel=>(3,0,0)};
                         updates.touch(phase,x,y,screen.width as i32,screen.height as i32)
                     }
-                    _=>false,
-                };
-                if restart {
-                    app.page=Page::Power;
-                    dispatch(&mut app,Action::Reboot,screen.width,screen.height,&work)?;
+                    _=>{},
                 }
                 continue;
             }
@@ -3966,7 +3968,7 @@ mod tests {
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
         app.phone_capable=false;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(!app.hits.iter().any(|hit|hit.action==Action::Launch("phone")));
-        assert_eq!(app.tiles(), &[0,10,1,11,12,2,3,4,7,8,9]);
+        assert_eq!(app.tiles(), &[0,10,1,11,12,2,3,4,9]);
         app.selected=7;app.carousel=app.selected_slot() as f32;render(&mut screen,&mut app,&assets,0.,0.);
         assert!(app.hits.iter().any(|hit|hit.action==Action::Activate(7)&&hit.rect.contains(320,220)));
         let(tx,_rx)=mpsc::channel();
@@ -4051,7 +4053,7 @@ mod tests {
         screen.text(24,49,page_title(page),2,0xb7c4d9);
         match page {
             Page::Home=>{
-                for (slot,&i) in [0,10,1,11,12,2,3,4,7,8,9].iter().enumerate() {
+                for (slot,&i) in [0,10,1,11,12,2,3,4,9].iter().enumerate() {
                     let(x,y,width,height)=home_scene::bounds(w,h,slot,app.carousel,11);
                     home_scene::tile(screen,&assets.models[i],(x,y,width,height),
                         app.angles[i],app.focus[i],ICONS[i],view::HOME_LABELS[i],if matches!(ICONS[i],Icon::Storage){"STANDARD MODE"}else{""});
