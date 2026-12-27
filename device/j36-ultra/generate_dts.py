@@ -1435,6 +1435,7 @@ def generate(sources: dict[str, str]) -> str:
 \t\tclock-names = \"main\", \"mcu\", \"univpll\";
 \t\tphys = <&usb_phy>;
 \t\tusb-phy = <&usb_xceiv>;
+\t\tmaximum-speed = \"high-speed\";
 \t\tdr_mode = \"host\";
 \t\tstatus = \"okay\";
 \t}};

@@ -83,7 +83,7 @@
 /* Bounded because the drain holds w->lock, which .connect and .scan want. */
 #define J36_WLAN_MAX_TX_PER_POLL	16
 #define J36_WLAN_IDLE_POLL_MS		50
-#define J36_WLAN_BULK_RX_MS		8
+#define J36_WLAN_BULK_MS		12
 
 /*
  * How many polls in a row the frame at the head of the queue may be refused a
@@ -169,7 +169,7 @@ struct j36_wlan {
 	struct workqueue_struct *wq;
 	struct delayed_work poll;
 	struct sk_buff_head tx_queue;
-	ktime_t bulk_rx_until;
+	ktime_t bulk_until;
 
 	bool running;
 	enum j36_wlan_state state;
@@ -1146,7 +1146,7 @@ void j36_wlan_on_ethernet(struct j36_wifi *w, const u8 *frame, u32 frame_len)
 	wlan->ndev->stats.rx_packets++;
 	wlan->ndev->stats.rx_bytes += frame_len;
 	if (frame_len >= 1024)
-		wlan->bulk_rx_until = ktime_add_ms(ktime_get(), J36_WLAN_BULK_RX_MS);
+		wlan->bulk_until = ktime_add_ms(ktime_get(), J36_WLAN_BULK_MS);
 	netif_rx(skb);
 }
 
@@ -1233,6 +1233,8 @@ static unsigned int j36_wlan_drain_tx(struct j36_wlan *wlan, bool may_wait)
 		} else {
 			wlan->ndev->stats.tx_packets++;
 			wlan->ndev->stats.tx_bytes += len;
+			if (len >= 1024)
+				wlan->bulk_until = ktime_add_ms(ktime_get(), J36_WLAN_BULK_MS);
 			sent++;
 		}
 		dev_kfree_skb_any(skb);
@@ -1442,14 +1444,15 @@ static void j36_wlan_poll_work(struct work_struct *work)
 			goto out;
 	}
 	/* The firmware has a small receive FIFO and no wired RX interrupt.
-	 * Waiting a whole tick between TCP bursts stalls the sender waiting
-	 * for ACKs. Sleep off-lock for a fraction of a millisecond while full
-	 * size data frames are arriving. Beacons and ACKs never extend this.
+	 * Avoid a whole tick of latency on TCP ACKs and returned TX credits
+	 * during bulk traffic in either direction. Idle time and small control
+	 * frames alone never extend the window. Keep the credit and stall
+	 * limits in j36_wlan_drain_tx even when polling more frequently.
 	 */
 	if (!handled && wlan->state == J36_WLAN_CONNECTED &&
-	    ktime_before(ktime_get(), wlan->bulk_rx_until)) {
+	    (wlan->tx_stalls || ktime_before(ktime_get(), wlan->bulk_until))) {
 		mutex_unlock(&w->lock);
-		usleep_range(300, 500);
+		usleep_range(150, 300);
 		mutex_lock(&w->lock);
 		if (wlan->running)
 			queue_delayed_work(wlan->wq, &wlan->poll, 0);

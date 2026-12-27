@@ -136,6 +136,7 @@ fn removable_storage(
     let mut mirror = None::<std::process::Child>;
     let mut mirror_retry_at = retry_at;
     let mut camera_retry_at = retry_at;
+    let mut ethernet_loaded = false;
     let mut announced_update = None;
     let mut mounted = BTreeMap::<String, RemovableDisk>::new();
     let mut missing = BTreeSet::new();
@@ -228,6 +229,17 @@ fn removable_storage(
                         let _ = fs::write("/usb-host-error", &message);
                         host_error = Some(message);
                     }
+                }
+            }
+        }
+        if !ethernet_loaded && host_ready && attached && !recovery && !stopping {
+            let modules = "/usb/system/ethernet-modules";
+            if Path::new(modules).join("load.order").is_file() {
+                // The network drivers stay registered across OTG role changes.
+                // No adapter may switch the PHY out of a live PC session.
+                ethernet_loaded = true;
+                if let Err(error) = load_modules_for_role(modules, true, false) {
+                    eprintln!("Diamond: USB Ethernet modules: {error}");
                 }
             }
         }
@@ -1051,7 +1063,7 @@ fn stop_gadget() -> io::Result<()> {
 
 const MUSB_ROLE: &str = "/sys/module/mediatek/parameters/diamond_peripheral";
 const USB_PHY_PARAMS: &str = "/sys/module/j36_mt6592_usb_phy/parameters";
-const USB_HOST_ID: &str = "/sys/bus/platform/devices/11210800.usb-phy/otg_host";
+const USB_HOST_ID: &str = diamond_j36::usb::HOST_ID;
 const USB_EXTERNAL_VBUS: &str = "/sys/bus/platform/devices/11210800.usb-phy/external_vbus";
 static USB_ROLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -1309,7 +1321,8 @@ impl PoweredCable {
             // This is an attachment ID in tmpfs. Reading random/uuid here can
             // block the runtime supervisor until the boot RNG is initialized.
             let Ok(uptime) = fs::read_to_string("/proc/uptime") else { self.attached=false; return None; };
-            let token=format!("otg-{}-{}", std::process::id(), uptime.split_whitespace().next()?);
+            let token = diamond_j36::usb::attachment_id(self.boot_cable, std::process::id(),
+                uptime.split_whitespace().next()?);
             let tmp="/run/diamond-otg-attachment.new";
             // Publish the acknowledgement first. The dashboard may already
             // be drawing while the new storage worker switches functions.

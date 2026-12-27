@@ -190,7 +190,7 @@ impl Overlay {
                 (Kind::Call,false)=>("Phone",sender,"Incoming call"),
             });
         }
-        update.map(|text| ("Diamond","Software update",text))
+        update.map(|text| ("Diamond",diamond_j36::localization::translate("Software update"),text))
     }
 
     pub fn draw_locked(&self, screen:&mut Screen, clock:&str, battery:&str, touch:bool,
@@ -237,9 +237,12 @@ impl Overlay {
             }
             screen.text_case(bx+badge+10,by+(badge-7*scale)/2,source,scale,0xc3e3ff);
             let header=top+if large {51}else{37};
-            screen.text_case(x+16,header,fit_text(title,scale,width-32),scale,0xffffff);
+            let title_scale=if text_width(title,scale)>width-32 {1}else{scale};
+            screen.text_case(x+16,header,fit_text(title,title_scale,width-32),title_scale,0xffffff);
             let text=body.split_whitespace().collect::<Vec<_>>().join(" ");
-            wrap(screen,x+16,header+scale*11,&text,width-32,scale,0xd5e4f6,if large {2}else{1});
+            let lines=if large {2}else{1};
+            let body_scale=if source=="Diamond" && text_width(&text,scale)>(width-32)*lines {1}else{scale};
+            wrap(screen,x+16,header+scale*11,&text,width-32,body_scale,0xd5e4f6,lines as usize);
         }
         let hint=if unavailable {"Passcode unavailable. Try again."}
             else if touch {"Swipe up or press power to unlock"} else {"Press power to unlock"};
@@ -581,8 +584,16 @@ fn update_operation(active:&mut Active,op:&Operation,now:Instant) {
 }
 fn inside(r:Rect,x:i32,y:i32)->bool{x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h}
 fn wrap(s:&mut Screen,x:i32,y:i32,text:&str,width:i32,scale:i32,color:u32,lines:usize) {
-    let columns=(width/(6*scale)).max(1) as usize;let clean=text.replace(['\r','\n']," ");let chars:Vec<_>=clean.chars().collect();
-    for (row,line) in chars.chunks(columns).take(lines).enumerate(){s.text_case(x,y+row as i32*(9*scale),&line.iter().collect::<String>(),scale,color);}
+    let clean=text.replace(['\r','\n']," ");
+    let mut rest=clean.as_str();
+    let mut top=y;
+    for _ in 0..lines {
+        let line=fit_text(rest,scale,width);
+        if line.is_empty() {break;}
+        s.text_case(x,top,line,scale,color);
+        top+=9*line.chars().map(|c|super::glyph_scale(c,scale)).max().unwrap_or(scale);
+        rest=rest[line.len()..].trim_start();
+    }
 }
 fn physical_character(key:u16)->Option<char> {
     const ROWS:&[(u16,&str)]=&[(2,"1234567890-="),(16,"qwertyuiop[]"),(30,"asdfghjkl;'"),(44,"zxcvbnm,./")];

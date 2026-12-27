@@ -33,6 +33,7 @@ stage_modules gpu/modules lima
 stage_modules gamepad-modules libcomposite usb_f_hid usb_f_fs
 stage_modules display-modules udl
 stage_modules camera-modules uvcvideo
+stage_modules ethernet-modules r8152 asix ax88179_178a cdc_ether cdc_ncm
 cp -a "$root/firmware" "$system/firmware"
 python3 "$root/generate-ui-sounds.py" "$system/assets/audio"
 

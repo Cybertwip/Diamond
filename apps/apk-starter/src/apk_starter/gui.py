@@ -186,7 +186,7 @@ class Window(Gtk.ApplicationWindow):
             order = self.paths.data_home / "tiles.json"
             if self.library.unified:
                 order = self.library.linux.CARD / "config/virtua-tiles.json"
-            self.collection = Launcher(self, self.stack, name, order, manage=self.manage_apps)
+            self.collection = Launcher(self, self.stack, name, order, hints=True)
             self.collection.discovery = Discovery(self.collection, self.library.scan, self.library.loaded)
             self.collection.reload = self.collection.discovery.refresh
         else:
@@ -780,10 +780,6 @@ class Window(Gtk.ApplicationWindow):
         from .diamond_tiles import Tile
 
         store = self.rows.get(aurora.PACKAGE)
-        self.collection.set_store(aurora.PACKAGE,
-                                  (store.icon if store else None) or self.artwork.get(aurora.PACKAGE),
-                                  None if self.status_of(aurora.PACKAGE) or aurora.PACKAGE in self.starting
-                                  else self.get_apps)
         tiles = []
         for row in sort_rows(self.all_rows, self.sort):
             pkg = row.package
@@ -796,6 +792,15 @@ class Window(Gtk.ApplicationWindow):
                               icon=row.icon or self.artwork.get(pkg), platform="android", revision=row.installed,
                               uninstall=None if busy or pkg in offload.PROTECTED else
                               lambda pkg=pkg: self.ask_uninstall(pkg)))
+        # Keep a single stable slot while the bundled APK is being checked.
+        # Its catalog entry supplies the artwork and revision once available.
+        pkg = aurora.PACKAGE
+        busy = self.status_of(pkg) or (_("Starting…") if pkg in self.starting else None)
+        tiles.append(Tile(_("Aurora Store"), busy or _("Get apps"), pkg,
+                          None if busy else self.get_apps,
+                          icon=(store.icon if store else None) or self.artwork.get(pkg),
+                          platform="android", revision=store.installed if store else None,
+                          settings=self.manage_apps))
         message = next((f"{title} · {status}" for title, status in self.pending.values()), "")
         tiles.extend(self.library.tiles())
         if self.library.unified and self.sort == "name":

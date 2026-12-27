@@ -509,6 +509,12 @@ pub fn serve(session: Option<StorageSession>) {
             let current = current_card(Path::new("/sys/class/block"))?;
             let changed = current != inserted;
             if changed {
+                if let Some(card) = &current {
+                    // The eMMC boot path mounts the physical SD independently
+                    // of legacy removable boot. Tune the whole disk once per
+                    // insertion, before scanning apps or exporting VIRTUA.
+                    let _ = fs::write(card.disk.join("queue/read_ahead_kb"), "1024");
+                }
                 clear_offer();
                 let _ = fs::remove_file(layout::SD_INITIALIZE);
             }

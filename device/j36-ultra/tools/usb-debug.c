@@ -202,6 +202,11 @@ static int snapshot(const char *command, int app_storage)
         field(out, "Storage error", "/storage-error");
         field(out, "USB debug error", "/run/diamond-debug-error");
         field(out, "Last USB display sample", "/run/j36/mirror.last");
+        field(out, "Ethernet carrier", "/sys/class/net/eth0/carrier");
+        field(out, "Ethernet link (Mbit/s)", "/sys/class/net/eth0/speed");
+        field(out, "Ethernet duplex", "/sys/class/net/eth0/duplex");
+        field(out, "Wi-Fi RX bytes", "/sys/class/net/wlan0/statistics/rx_bytes");
+        field(out, "Wi-Fi TX bytes", "/sys/class/net/wlan0/statistics/tx_bytes");
         fprintf(out, "VIRTUA exported: %s\n", access("/storage-exported", F_OK) ? "no" : "yes");
 #endif
         DIR *udcs = opendir("/sys/class/udc");
@@ -209,7 +214,7 @@ static int snapshot(const char *command, int app_storage)
             struct dirent *ent;
             while ((ent = readdir(udcs))) {
                 if (ent->d_name[0] == '.') continue;
-                const char *attrs[] = {"state", "current_speed", "function"};
+                const char *attrs[] = {"state", "current_speed", "maximum_speed", "function"};
                 for (unsigned i = 0; i < sizeof attrs / sizeof attrs[0]; ++i) {
                     char path[512];
                     snprintf(path, sizeof path, "/sys/class/udc/%s/%s", ent->d_name, attrs[i]);

@@ -1,0 +1,52 @@
+usb: j36: re-arm high speed on attach and batch serial IN transfers
+
+A role switch may have reset POWER since musb_start. Advertise HS on a
+fresh pull-up. Leave an enumerated link and the negotiated packet sizes
+alone. Multiple full IN packets can use J36 Inventra DMA. OUT requests
+must still complete after a single maxpacket write without a trailing ZLP.
+
+diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
+--- a/drivers/usb/musb/musb_gadget.c
++++ b/drivers/usb/musb/musb_gadget.c
+@@ -1693,7 +1693,11 @@ static void musb_j36_pullup(struct musb *musb, bool enable)
+ 	 * Keep the analog monitor clocked when the upstream bus goes idle so
+ 	 * a suspended host cannot look like three consecutive VBUS losses. */
+-	if (enable)
++	if (enable) {
++		if (!(power & MUSB_POWER_SOFTCONN) &&
++		    musb->g.max_speed >= USB_SPEED_HIGH)
++			next |= MUSB_POWER_HSENAB;
+ 		next |= MUSB_POWER_SOFTCONN;
++	}
+ 	if (next != power)
+ 		musb_writeb(musb->mregs, MUSB_POWER, next);
+ }
+diff --git a/drivers/usb/gadget/function/u_serial.c b/drivers/usb/gadget/function/u_serial.c
+--- a/drivers/usb/gadget/function/u_serial.c
++++ b/drivers/usb/gadget/function/u_serial.c
+@@ -100,4 +100,10 @@
+  */
+ #define QUEUE_SIZE		16
+-#define WRITE_BUF_SIZE		8192		/* TX only */
++#define WRITE_BUF_SIZE		32768		/* TX only */
++
++/* Batch eight high-speed bulk packets. Keep short replies immediate. */
++static unsigned int gs_tx_size(struct usb_ep *ep)
++{
++	return ep->maxpacket == 512 ? 4096 : ep->maxpacket;
++}
+ #define GS_CONSOLE_BUF_SIZE	8192
+@@ -276,4 +282,4 @@ static int gs_start_tx(struct gs_port *port)
+ 		req = list_entry(pool->next, struct usb_request, list);
+-		len = gs_send_packet(port, req->buf, in->maxpacket);
++		len = gs_send_packet(port, req->buf, gs_tx_size(in));
+ 		if (len == 0) {
+ 			wake_up_interruptible(&port->drain_wait);
+@@ -542,5 +548,6 @@
+ 	 */
+ 	for (i = 0; i < n; i++) {
+-		req = gs_alloc_req(ep, ep->maxpacket, GFP_ATOMIC);
++		req = gs_alloc_req(ep, fn == gs_write_complete ?
++				   gs_tx_size(ep) : ep->maxpacket, GFP_ATOMIC);
+ 		if (!req)
+ 			return list_empty(head) ? -ENOMEM : 0;

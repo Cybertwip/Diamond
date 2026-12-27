@@ -62,7 +62,14 @@ mod tests {
         let mut keys = std::collections::HashSet::new();
         for line in TABLE.lines() {
             assert_eq!(line.split('\t').count(), CODES.len(), "{line}");
-            assert!(line.split('\t').all(|field| !field.is_empty()), "{line}");
+            let placeholders = line.split('\t').next().unwrap().matches("{}").count();
+            for field in line.split('\t') {
+                assert!(!field.is_empty(), "{line}");
+                assert_eq!(field.matches("{}").count(), placeholders, "{field}");
+                for c in field.chars().filter(|c| !c.is_ascii()) {
+                    assert!(crate::font::glyph_index(c).is_some(), "missing {c} in {field}");
+                }
+            }
             assert!(keys.insert(line.split('\t').next().unwrap().to_ascii_uppercase()), "{line}");
         }
         for index in 0..CODES.len() {

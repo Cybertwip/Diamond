@@ -2,6 +2,67 @@
 use std::{fs, io, path::{Path, PathBuf}};
 use std::time::{Duration, Instant};
 
+pub const HOST_ID: &str = "/sys/bus/platform/devices/11210800.usb-phy/otg_host";
+const BOOT_ATTACHMENT: &str = "otg-boot-";
+
+// Include the origin in the existing atomic attachment record. The mode
+// chooser consumes USB_SEEN, but a mode switch can enumerate the same cable
+// several times and must not turn an acknowledgement into a new connection.
+pub fn attachment_id(boot: bool, pid: u32, uptime: &str) -> String {
+    let prefix = if boot { BOOT_ATTACHMENT } else { "otg-" };
+    format!("{prefix}{pid}-{uptime}")
+}
+
+#[derive(Default)]
+pub struct ConnectionNotices {
+    last_pc: String,
+    host_ready: bool,
+}
+
+impl ConnectionNotices {
+    // Run on the storage monitor, independently of the link text used by
+    // Home and Files. A USB reset can briefly clear that text.
+    pub fn announce(&mut self, pc: bool, token: &str, status: &str, port_open: impl FnOnce() -> bool) -> bool {
+        if !self.host_ready && (pc || status == "USB DISCONNECTED" || port_open()) {
+            self.host_ready = true;
+        }
+        if pc {
+            if status != "USB CONNECTED" || token.is_empty() || token.starts_with(BOOT_ATTACHMENT)
+                || token == self.last_pc {
+                return false;
+            }
+            self.last_pc = token.to_owned();
+            true
+        } else {
+            self.host_ready
+        }
+    }
+}
+
+#[test]
+fn only_new_usb_attachments_announce_connection() {
+    let mut events = ConnectionNotices::default();
+    let boot = attachment_id(true, 1, "1.55");
+    let first = attachment_id(false, 1, "12.45");
+    let second = attachment_id(false, 1, "15.20");
+    let mut pc = |token: &str, status: &str| events.announce(true, token, status, || false);
+    assert!(!pc("", "USB CONNECTED")); // status before attachment
+    assert!(!pc(&boot, "USB CONNECTED"));
+    assert!(!pc(&boot, ""));
+    assert!(!pc(&boot, "USB CONNECTED")); // restored debug reader
+    assert!(pc(&first, "USB CONNECTED"));
+    assert!(!pc(&first, ""));
+    assert!(!pc(&first, "USB CONNECTED")); // same cable after a bus reset
+    assert!(pc(&second, "USB CONNECTED")); // rapid unplug and reconnect
+    let mut host = ConnectionNotices::default();
+    assert!(!host.announce(false, "", "USB STORAGE READY", || false));
+    host.announce(false, "", "USB DISCONNECTED", || false);
+    assert!(host.announce(false, "", "USB STORAGE READY", || false));
+    let mut empty = ConnectionNotices::default();
+    empty.announce(false, "", "", || true);
+    assert!(empty.announce(false, "", "USB CONNECTED", || false));
+}
+
 /// Only the idle discovery function may yield to a powered cable. The
 /// controller owner must recheck the link before actually unbinding it.
 /// Wait past the adapter detector (10 s on Actions) and normal enumeration.

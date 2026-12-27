@@ -274,6 +274,7 @@ class Tile:
     revision: int | float | tuple | None = None
     load_icon: Callable[[], bytes | None] | None = None
     uninstall: Callable[[], None] | None = None
+    settings: Callable[[], None] | None = None
 
     def same_face(self, other):
         return (self.name == other.name and self.icon == other.icon and self.symbol == other.symbol
@@ -387,7 +388,7 @@ class RemovalPrompt(Gtk.Box):
 class Collection(Gtk.Box):
     """Relayout on actual viewport changes. Keep tiles and focus while resizing."""
 
-    def __init__(self, title: str, *, selection_only=False, title_bar=False, manage=None):
+    def __init__(self, title: str, *, selection_only=False, title_bar=False, hints=False):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         global _style
         if _style is None:
@@ -410,11 +411,7 @@ class Collection(Gtk.Box):
         self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         self.content.add_css_class("library-content")
         self.overlay.set_child(self.content)
-        self.store = None
-        self.store_action = None
-        self.store_key = None
-        self.store_icon = None
-        self.management = manage
+        self.controls = None
         self.title = Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.title.add_css_class("platform")
         self.summary = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
@@ -462,21 +459,13 @@ class Collection(Gtk.Box):
         self.notice = Gtk.Label(wrap=True, xalign=0, visible=False, wrap_mode=Pango.WrapMode.WORD_CHAR)
         self.notice.add_css_class("caption")
         self.content.append(self.notice)
-        if manage:
-            dock = Gtk.Box(spacing=12)
+        if hints:
+            dock = Gtk.Box(spacing=8)
             dock.add_css_class("dock")
-            self.store = Gtk.Button(tooltip_text=_("Aurora Store"))
-            self.store_image = Gtk.Image(icon_name="system-software-install-symbolic", pixel_size=34)
-            self.store.set_child(self.store_image)
-            self.store.connect("clicked", lambda _: self._open_store())
-            self.store.connect("notify::has-focus", self._store_focus)
-            hold = Gtk.GestureLongPress()
-            hold.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-            hold.connect("pressed", self._manage_store)
-            self.store.add_controller(hold)
-            self.controls = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
-            dock.append(self.store)
+            self.controls = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+            self.settings_icon = Gtk.Image(icon_name="preferences-system-symbolic", visible=False)
             dock.append(self.controls)
+            dock.append(self.settings_icon)
             self.content.append(dock)
         self.order_path = None
         self.order = []
@@ -498,29 +487,16 @@ class Collection(Gtk.Box):
         self.notice.set_text(text)
         self.notice.set_visible(bool(text))
 
-    def set_store(self, key, icon, action):
-        self.store_key, self.store_action = key, action
-        if icon and icon != self.store_icon:
-            if texture := _texture(icon):
-                self.store_image.set_from_paintable(texture)
-                self.store_icon = icon
-
-    def _open_store(self):
-        if self.store_action and self.draft is None and not self.confirmation:
-            self.store_action()
-
-    def _manage_store(self, gesture, *_args):
-        if self.draft is None and not self.confirmation:
-            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-            self.management()
-
-    def _store_focus(self, *_args):
-        if self.store is None:
+    def _hints(self):
+        if self.controls is None:
             return
+        key = self.selection if self.selection_only else None
+        settings = key in self.tiles and self.tiles[key][0].settings is not None
+        self.settings_icon.set_visible(settings and self.draft is None)
         if self.draft is not None:
             hint = _("Move with the D-pad     X  Place") if self.selection_only else _("Drag to a new position")
-        elif self.store.has_focus() or not self.keys:
-            hint = _("A  Open store     Y  Settings") if self.selection_only else _("Hold for settings")
+        elif settings:
+            hint = "Y"
         elif self.selection_only:
             hint = _("A  Open     X  Move     Y  Uninstall")
         else:
@@ -531,8 +507,6 @@ class Collection(Gtk.Box):
         # Icons that need APK parsing arrive after the initial list. Do not
         # replace buttons while the user has a tile focused or held.
         for key, data in artwork.items():
-            if key == self.store_key and data:
-                self.set_store(key, data, self.store_action)
             if data and key in self.tiles:
                 tile, button = self.tiles[key]
                 image = button.get_child().get_first_child()
@@ -609,9 +583,6 @@ class Collection(Gtk.Box):
             self.remove_css_class("editing")
         self.summary.set_text((_("Release to place") if self.dragging else _("X to place"))
                               if editing else self.summary_text)
-        if self.store is not None:
-            self.store.set_sensitive(not editing)
-            self._store_focus()
         # The first position is always wide. Moving a tile there promotes it
         # and every remaining tile flows into the next free cell.
         self.buttons = [(self.tiles[key][1], i == 0) for i, key in enumerate(self.keys)]
@@ -624,34 +595,23 @@ class Collection(Gtk.Box):
         self._layout()
         if not self.confirmation and focus in self.tiles:
             self.tiles[focus][1].grab_focus()
-        elif self.store is not None and not self.keys and not self.confirmation:
-            self.store.grab_focus()
+        self._hints()
 
     def _focused(self, button, _prop, key):
         if button.has_focus():
             self.selection = key
+            self._hints()
 
     def _restore_selection(self):
         if not self.selection_only or not self.get_mapped() or self.confirmation or not self.is_sensitive():
-            return
-        if self.store is not None and self.store.has_focus() and self.keys and self.selection in self.tiles:
             return
         if self.selection not in self.tiles or not self.tiles[self.selection][1].is_sensitive():
             self.selection = next((key for key in self.keys if self.tiles[key][1].is_sensitive()), None)
         if self.selection is not None:
             self.tiles[self.selection][1].grab_focus()
-        elif self.store is not None:
-            self.store.grab_focus()
 
-    def _navigate(self, key, focus, target):
+    def _navigate(self, key, target):
         step = 1 if key in (Gdk.KEY_Right, Gdk.KEY_Down) else -1
-        if self.store is not None and focus == self.store:
-            if self.keys:
-                preferred = self.selection if self.selection in self.tiles else self.keys[0]
-                for candidate in [preferred, *self.keys]:
-                    if self.tiles[candidate][1].grab_focus():
-                        break
-            return
         if target is None:
             self._restore_selection()
             return
@@ -665,9 +625,6 @@ class Collection(Gtk.Box):
         elif key == Gdk.KEY_Down:
             if row < len(self.keys) // columns:
                 index = min(len(self.keys) - 1, index + columns)
-            elif self.store is not None and self.draft is None:
-                self.store.grab_focus()
-                return
         else:
             index = (index + step) % len(self.keys)
         if self.draft is not None:
@@ -717,7 +674,14 @@ class Collection(Gtk.Box):
     def _pressed(self, gesture, x, y):
         if self.draft is not None:
             return
-        self._edit(self._tile_at(x, y), drag=True)
+        key = self._tile_at(x, y)
+        if key in self.tiles and len(self.keys) == 1:
+            tile, button = self.tiles[key]
+            if tile.settings and button.is_sensitive() and not self.confirmation:
+                gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+                tile.settings()
+            return
+        self._edit(key, drag=True)
         if self.dragging is not None:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
 
@@ -732,7 +696,13 @@ class Collection(Gtk.Box):
         if self.dragging is not None:
             # The last motion already moved the tile. Picking again before
             # GTK allocates the new grid could undo that move on release.
+            # A stationary hold is the touch equivalent of Y on a managed
+            # tile. Once the finger moves, release only places the tile.
+            tile, button = self.tiles[self.dragging]
+            settings = tile.settings if max(abs(dx), abs(dy)) < 8 and self.keys == diamond_layout.compact(self.tiles, self.order) else None
             self._finish(True)
+            if settings and button.is_sensitive():
+                settings()
 
     def _drag_cancel(self, *_args):
         if self.dragging is not None:
@@ -747,22 +717,17 @@ class Collection(Gtk.Box):
         if self.held and key == self.held[0]:
             target = self.held[1]
             self._cancel_hold()
-            if self.store is not None and target == self.store:
-                self._open_store()
-            else:
-                self._click(target)
+            self._click(target)
 
     def _key(self, _controller, key, _code, state):
         if self.held and key == self.held[0]:
             return True
         focus = self.get_root().get_focus()
         target = next((k for k, (_, b) in self.tiles.items() if b == focus), None)
-        if (self.selection_only or self.draft is not None or self.store is not None) and key in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
+        if (self.selection_only or self.draft is not None or self.controls is not None) and key in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
             if self.dragging is None:
-                self._navigate(key, focus, self.picked or target)
+                self._navigate(key, self.picked or target)
             return True
-        if self.store is not None and focus == self.store:
-            target = self.store
         if key in (Gdk.KEY_space, Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_Select) and target is not None:
             if self.draft is None:
                 self.held = key, target
@@ -845,13 +810,13 @@ class Collection(Gtk.Box):
 class Launcher(Collection):
     """Shared launcher and tile editing for all guest platforms."""
 
-    def __init__(self, window, stack, title, order, refresh=None, *, manage=None, guest_input=None):
+    def __init__(self, window, stack, title, order, refresh=None, *, hints=False, guest_input=None):
         self.reload = refresh
         self.control = LauncherInput.take() if guest_input is None else None
         if self.control:
             self.control(False)
         self.guest_input = guest_input or self.control
-        super().__init__(title, selection_only=self.guest_input is not None, title_bar=True, manage=manage)
+        super().__init__(title, selection_only=self.guest_input is not None, title_bar=True, hints=hints)
         self.window, self.layout_file = window, order
         window.set_decorated(False)
         self.discovery = None
@@ -903,18 +868,13 @@ class Launcher(Collection):
                 self._finish(True)
             return
         focus = self.window.get_focus()
-        if self.store is not None and (self.store.get_state_flags() & Gtk.StateFlags.PRELIGHT
-                                       if pointer else focus == self.store):
-            if not arrange:
-                self.management()
-            return
         for tile, button in self.tiles.values():
             if (button.get_state_flags() & Gtk.StateFlags.PRELIGHT if pointer else button == focus):
                 if arrange:
                     self._edit(tile.key)
-                elif tile.uninstall and tile.activate and button.is_sensitive():
+                elif tile.activate and button.is_sensitive() and (tile.settings or tile.uninstall):
                     try:
-                        tile.uninstall()
+                        (tile.settings or tile.uninstall)()
                     except (OSError, RuntimeError, ValueError) as error:
                         self.message(str(error))
                 return

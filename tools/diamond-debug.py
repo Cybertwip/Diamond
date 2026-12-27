@@ -35,6 +35,7 @@ BRIDGE_NAMESPACES = {
 }
 APP_KINDS = ("linux", "apk", "windows")
 APK_INSTALL_TIMEOUT = 240
+SERIAL_BURST = 64 * 1024
 
 def is_debug_device(vid, pid, product, allow_missing=False):
     accepted=USB_PRODUCTS.get((vid,pid), ())
@@ -89,13 +90,15 @@ def serial_write(fd, data, timeout, early_reply=None):
     deadline = time.monotonic() + timeout
     while True:
         try:
-            return os.write(fd, data[:16384])
+            return os.write(fd, data[:SERIAL_BURST])
         except BlockingIOError:
             pass
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Bridge write timed out")
-        readable, _, _ = select.select([fd] if early_reply else [], [fd], [], min(remaining, .05))
+        # At high speed a missed wakeup can otherwise stall each 64 KiB
+        # window for 50 ms. Keep polling bounded by the original deadline.
+        readable, _, _ = select.select([fd] if early_reply else [], [fd], [], min(remaining, .002))
         if readable:
             early_reply()
 
@@ -106,7 +109,7 @@ def serial_transport(port, io_timeout=3, early_reply=None):
         import serial
         with serial.Serial(port, 115200, timeout=io_timeout, write_timeout=io_timeout) as channel:
             channel.reset_input_buffer()
-            yield channel.read, lambda data: channel.write(data[:16384])
+            yield channel.read, lambda data: channel.write(data[:SERIAL_BURST])
         return
     import select
     import termios
@@ -469,7 +472,7 @@ def upload(channel, command, source, remote, advance=None):
             raise OSError("Unexpected upload handshake")
         crc=0
         while remaining:
-            data=file.read(min(65536,remaining))
+            data=file.read(min(SERIAL_BURST,remaining))
             if not data:
                 raise OSError("Local file changed during upload")
             write_all(channel,data)

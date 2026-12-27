@@ -367,6 +367,15 @@ class LauncherTiles(unittest.TestCase):
         panel._drag_end(drag, dx, dy)
         self.assertIsNone(panel.draft)
         self.assertEqual(panel.order, ["b", "a"])
+        settings = Mock()
+        panel.populate([Tile("Notes", "", "a", start, settings=settings), Tile("Other", "", "b", start)], 2)
+        with patch.object(panel, "_tile_at", return_value="a"):
+            panel._pressed(gesture, 20, 20)
+            panel._drag_end(drag, 0, 0)
+            settings.assert_called_once_with()
+            panel._pressed(gesture, 20, 20)
+            panel._drag_end(drag, 30, 0)
+            settings.assert_called_once_with()
         start.assert_not_called()
         panel.confirm_removal("a", "Remove Notes.", remove)
         panel.populate([Tile("New notes", "", "a", start, revision=2)], 1)
@@ -392,7 +401,8 @@ class LauncherTiles(unittest.TestCase):
         window.present()
         panel = window.collection
         self.until(lambda: panel.get_mapped() and panel.discovery.watch and not window.jobs)
-        self.assertIsNotNone(panel.store)
+        self.assertIn(gui.aurora.PACKAGE, panel.tiles)
+        self.assertFalse(hasattr(panel, "store"))
         self.assertFalse(hasattr(panel, "manage"))
         pkg = "org.example.reader"
         paths.apk(pkg).touch()
@@ -451,6 +461,10 @@ class LauncherTiles(unittest.TestCase):
         paths.apk(apk).touch()
         paths.icon(apk).write_bytes(icon)
         paths.meta(apk).write_text(json.dumps({"package": apk, "label": "Reader"}))
+        store = gui.aurora.PACKAGE
+        paths.apk(store).touch()
+        paths.icon(store).write_bytes(icon)
+        paths.meta(store).write_text(json.dumps({"package": store, "label": "Aurora Store"}))
         window = gui.Window(app, paths, None, [], env=env)
         self.addCleanup(window.close)
         window.present()
@@ -462,7 +476,8 @@ class LauncherTiles(unittest.TestCase):
         self.assertNotIn("inbox", panel.tiles)
         self.assertNotIn("library", panel.tiles)
         self.assertNotIn("store", panel.tiles)
-        self.assertIsNotNone(panel.store)
+        self.assertIn(gui.aurora.PACKAGE, panel.tiles)
+        self.assertFalse(hasattr(panel, "store"))
         native = art / "power-ReganX-123456789abc"
         native.mkdir()
         (native / ".mixdbg-entry").write_text("Power Game")
@@ -505,6 +520,24 @@ class LauncherTiles(unittest.TestCase):
         (folder / ".mixdbg-entry").unlink()
         self.until(lambda: str(program) not in panel.tiles and str(game) not in panel.tiles)
         self.assertIn(apk, panel.tiles)
+        # Use the same button channel as the J36 while a different app is
+        # selected in the manager. Y must target the focused store card.
+        self.until(lambda: panel.tiles[store][0].icon == paths.icon(store) and not window.jobs)
+        self.assertEqual(panel.keys.count(store), 1)
+        window.selected = apk
+        store_button = panel.tiles[store][1]
+        artwork = store_button.get_child().get_first_child().get_paintable()
+        self.assertIsNotNone(artwork)
+        self.assertNotEqual(artwork, _platform_icon("android"))
+        store_button.grab_focus()
+        self.assertTrue(panel.settings_icon.get_visible())
+        self.assertEqual(panel.controls.get_text(), "Y")
+        with patch.object(window, "is_active", return_value=True):
+            send.send(b"Y")
+            self.until(lambda: not window.showing_collection())
+        self.assertEqual(window.selected, store)
+        self.assertEqual(window.page, "details")
+        self.assertIsNone(panel.confirmation)
 
     def test_guest_requests_are_atomic_and_do_not_own_the_collection(self):
         from apk_starter.diamond_tiles import Launcher
@@ -653,7 +686,7 @@ class LauncherTiles(unittest.TestCase):
         window.present()
         panel = window.collection
         self.until(lambda: window.showing_collection() and panel.width >= 500 and
-                   len(panel.buttons) == len(rows) and panel.buttons[1][0].get_width() >= 90)
+                   len(panel.buttons) == len(rows) + 1 and panel.buttons[1][0].get_width() >= 90)
         self.assertGreater(panel.buttons[0][0].get_width(), panel.buttons[1][0].get_width())
         self.assertIsNone(window.search)
         original_button = panel.buttons[1][0]
@@ -683,13 +716,13 @@ class LauncherTiles(unittest.TestCase):
             panel._released(None, Gdk.KEY_x, 0, 0)
             for _ in range(5):
                 panel._key(None, Gdk.KEY_Left, 0, 0)
-            self.assertEqual(panel.keys, [original[5], *original[:5]])
+            self.assertEqual(panel.keys, [original[5], *original[:5], original[6]])
             start.assert_not_called()
             panel._key(None, Gdk.KEY_x, 0, 0)
             panel._released(None, Gdk.KEY_x, 0, 0)
             self.assertTrue((paths.data_home / "tiles.json").is_file())
             window.show_rows(rows[1:])
-            self.assertEqual(panel.keys, [original[5], *original[1:5]])
+            self.assertEqual(panel.keys, [original[5], *original[1:5], original[6]])
             panel._edit(original[5])
             panel._move(original[4])
             panel._finish(False)
@@ -705,10 +738,22 @@ class LauncherTiles(unittest.TestCase):
             start.assert_called_once_with(rows[1].package, None)
         store = AppRow(gui.aurora.PACKAGE, "Aurora Store", "1", 1, None, None, None, None, True)
         window.show_rows(rows + [store])
-        self.assertNotIn(store.package, panel.tiles)
-        panel.buttons[-1][0].grab_focus()
-        panel._key(None, Gdk.KEY_Down, 0, 0)
-        self.assertEqual(window.get_focus(), panel.store)
+        self.assertEqual(panel.keys.count(store.package), 1)
+        tile, button = panel.tiles[store.package]
+        self.assertEqual(tile.name, "Aurora Store")
+        self.assertIsNone(tile.uninstall)
+        self.assertIsNotNone(tile.settings)
+        panel.tiles[panel.keys[-2]][1].grab_focus()
+        panel._key(None, Gdk.KEY_Right, 0, 0)
+        self.assertEqual(window.get_focus(), button)
+        panel._key(None, Gdk.KEY_x, 0, 0)
+        panel._released(None, Gdk.KEY_x, 0, 0)
+        self.assertEqual(panel.picked, store.package)
+        panel._key(None, Gdk.KEY_Left, 0, 0)
+        panel._key(None, Gdk.KEY_x, 0, 0)
+        panel._released(None, Gdk.KEY_x, 0, 0)
+        self.assertEqual(panel.keys[-2], store.package)
+        self.assertEqual(window.get_focus(), button)
         with patch.object(window, "start") as start:
             panel._key(None, Gdk.KEY_Return, 0, 0)
             panel._released(None, Gdk.KEY_Return, 0, 0)
@@ -750,8 +795,8 @@ class LauncherTiles(unittest.TestCase):
         self.assertTrue(window.showing_collection())
 
         window.show_rows([])
-        self.assertEqual(len(panel.buttons), 0)
-        self.assertEqual(window.get_focus(), panel.store)
+        self.assertEqual(panel.keys, [store.package])
+        self.assertIs(panel.buttons[0][0], panel.tiles[store.package][1])
         self.assertNotIn("inbox", panel.tiles)
         inbox = self.home / "android"
         app_dir = inbox / "Reader"

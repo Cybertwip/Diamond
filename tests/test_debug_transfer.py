@@ -24,8 +24,21 @@ class DebugTransferTests(unittest.TestCase):
              patch("select.select", return_value=([], [], [])) as wait:
             self.assertEqual(host.serial_write(42, bytes(1 << 20), 10), 4096)
             self.assertEqual(write.call_count, 2)
-            self.assertEqual(len(write.call_args.args[1]), 16384)
-            self.assertLess(wait.call_args.args[-1], 1)
+            self.assertEqual(len(write.call_args.args[1]), 65536)
+            self.assertLessEqual(wait.call_args.args[-1], .002)
+
+    def test_partial_bulk_writes_retain_every_byte(self):
+        payload = bytes(range(251)) * 1025
+        received = bytearray()
+        def short_write(fd, view):
+            self.assertEqual(fd, 42)
+            self.assertLessEqual(len(view), 65536)
+            count = min(len(view), 3583)
+            received.extend(view[:count])
+            return count
+        with patch.object(host.os, "write", side_effect=short_write):
+            host.write_all((None, lambda view: host.serial_write(42, view, 3)), payload)
+        self.assertEqual(received, payload)
 
     def test_blocked_write_checks_early_device_error_and_keeps_deadline(self):
         with patch.object(host.os, "write", side_effect=BlockingIOError()), \

@@ -37,11 +37,22 @@ static int receive_exact(int fd, void *data, size_t size)
     struct timespec start, now;
     if (clock_gettime(CLOCK_MONOTONIC, &start)) return -1;
     char *p = data;
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0) return -1;
     while (size) {
         if (clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
         int64_t remaining = (10 - (int64_t)(now.tv_sec - start.tv_sec)) * 1000000000
                             + start.tv_nsec - now.tv_nsec;
         if (remaining <= 0) { errno = ETIMEDOUT; return -1; }
+        /* Drain immediately available CDC data in one syscall per read.
+         * The tablet bridge can supply a blocking descriptor, which must
+         * still wait for poll before reading. */
+        if (flags & O_NONBLOCK) {
+            ssize_t n = read(fd, p, size);
+            if (n > 0) { p += n; size -= n; continue; }
+            if (n < 0 && errno == EINTR) continue;
+            if (!n || errno != EAGAIN) return -1;
+        }
         struct pollfd f = { .fd = fd, .events = POLLIN };
         int ready = poll(&f, 1, (int)((remaining + 999999) / 1000000));
         if (ready < 0 && errno == EINTR) continue;
@@ -51,6 +62,7 @@ static int receive_exact(int fd, void *data, size_t size)
             errno = EIO;
             return -1;
         }
+        if (flags & O_NONBLOCK) continue;
         ssize_t n = read(fd, p, size);
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (n <= 0) return -1;

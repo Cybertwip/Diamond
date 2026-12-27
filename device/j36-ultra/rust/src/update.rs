@@ -167,7 +167,7 @@ pub fn removable(splash: Option<&Splash>) -> io::Result<()> {
     if !fs::read_dir("/sys/class/block")?.flatten().any(|e| media_kind(&e.path()).is_some()) {
         return Ok(());
     }
-    if let Some(s) = splash { s.update(7, "CHECKING UPDATES"); }
+    if let Some(s) = splash { s.update(7, "UPDATING SYSTEM"); }
     let slots = userdata::update_slots()?;
     let status = Command::new(VERIFIER).arg("--ctw-scan").arg(&slots[0].0).arg(&slots[1].0).status()?;
     drop(slots);

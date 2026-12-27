@@ -266,3 +266,39 @@ OPENING	ABRIENDO	OUVERTURE	APERTURA	ABRINDO	WIRD GEÖFFNET	起動中	여는 중	
 USB DEBUG	DEPURACIÓN USB	DÉBOGAGE USB	DEBUG USB	DEPURAÇÃO USB	USB-DIAGNOSE	USB デバッグ	USB 디버그	USB 调试
 EJECT AND RECONNECT	EXPULSA Y RECONECTA	ÉJECTER ET RECONNECTER	ESPELLI E RICOLLEGA	EJETE E RECONECTE	AUSWERFEN UND NEU VERBINDEN	取り出して再接続	꺼낸 후 다시 연결	弹出并重新连接
 CHECK USB ADAPTER	REVISA EL ADAPTADOR USB	VÉRIFIEZ L’ADAPTATEUR USB	CONTROLLA L’ADATTATORE USB	VERIFIQUE O ADAPTADOR USB	USB-ADAPTER PRÜFEN	USBアダプターを確認	USB 어댑터 확인	请检查USB转接头
+UPDATING SYSTEM	ACTUALIZANDO EL SISTEMA	MISE À JOUR DU SYSTÈME	AGGIORNAMENTO DEL SISTEMA	ATUALIZANDO O SISTEMA	SYSTEM WIRD AKTUALISIERT	システムを更新中	시스템 업데이트 중	正在更新系统
+Software update	Actualización de software	Mise à jour logicielle	Aggiornamento software	Atualização de software	Softwareupdate	ソフトウェア更新	소프트웨어 업데이트	软件更新
+An update is available	Actualización disponible	Mise à jour disponible	Aggiornamento disponibile	Atualização disponível	Update verfügbar	更新があります	업데이트 가능	有可用更新
+Downloading update	Descargando actualización	Téléchargement en cours	Download in corso	Baixando atualização	Update wird geladen	更新をダウンロード中	업데이트 다운로드 중	正在下载更新
+Restarting to install	Reinicio para instalar	Redémarrage pour installer	Riavvio per installare	Reinício para instalar	Neustart zur Installation	再起動してインストール	설치를 위해 다시 시작	即将重启并安装
+Restart Later	Reiniciar después	Redémarrer plus tard	Riavvia più tardi	Reiniciar depois	Später neu starten	後で再起動	나중에 다시 시작	稍后重启
+{}s	{} s	{} s	{} s	{} s	{} s	{}秒	{}초	{}秒
+Keep the update drive attached.	No desconectes la unidad.	Laissez le support connecté.	Lascia l'unità collegata.	Mantenha a unidade conectada.	Datenträger angeschlossen lassen.	更新メディアを抜かないでください	저장 장치를 분리하지 마세요	请勿拔出更新介质
+Update ready. Unlock for restart options.	Actualización lista. Desbloquea para elegir cuándo reiniciar.	Mise à jour prête. Déverrouillez pour choisir le redémarrage.	Aggiornamento pronto. Sblocca per scegliere quando riavviare.	Atualização pronta. Desbloqueie para escolher quando reiniciar.	Update bereit. Für Neustartoptionen entsperren.	更新準備完了。ロックを解除して再起動を選択	업데이트 준비 완료. 잠금을 해제해 다시 시작할 시간을 선택하세요	更新已就绪。请解锁以选择重启时间
+Update paused	Actualización en pausa	Mise à jour en pause	Aggiornamento in pausa	Atualização pausada	Update pausiert	更新を一時停止中	업데이트 일시 중지	更新已暂停
+Download	Descargar	Télécharger	Scarica	Baixar	Herunterladen	ダウンロード	다운로드	下载
+Later	Más tarde	Plus tard	Più tardi	Mais tarde	Später	後で	나중에	稍后
+Try again	Reintentar	Réessayer	Riprova	Tentar de novo	Erneut versuchen	再試行	다시 시도	重试
+Download interrupted	Descarga interrumpida	Téléchargement interrompu	Download interrotto	Download interrompido	Download unterbrochen	ダウンロード中断	다운로드 중단	下载已中断
+Check the network and free space.	Revisa la red y el espacio libre.	Vérifiez le réseau et l'espace libre.	Controlla la rete e lo spazio libero.	Verifique a rede e o espaço livre.	Netzwerk und freien Speicher prüfen.	ネットワークと空き容量を確認	네트워크와 여유 공간을 확인하세요	请检查网络和可用空间
+Insert a writable SD card or USB drive.	Inserta una SD o USB con escritura.	Insérez une SD ou clé USB inscriptible.	Inserisci una SD o USB scrivibile.	Insira um SD ou USB gravável.	Beschreibbare SD oder USB einlegen.	書き込み可能なSDかUSBを接続	쓰기 가능한 SD 카드나 USB를 연결하세요	请插入可写的SD卡或U盘
+Preparing the update drive…	Preparando la unidad…	Préparation du support…	Preparazione dell'unità…	Preparando a unidade…	Datenträger wird vorbereitet…	更新メディアを準備中…	저장 장치 준비 중…	正在准备更新介质…
+Keep the network and storage connected.	Mantén la red y la unidad conectadas.	Gardez réseau et support connectés.	Mantieni rete e unità connesse.	Mantenha a rede e a unidade conectadas.	Netzwerk und Speicher verbunden lassen.	ネットワークとメディアの接続を維持	네트워크와 저장 장치 연결을 유지하세요	请保持网络和存储设备连接
+Save to SD or USB. Install on restart.	SD o USB. Se instala al reiniciar.	SD ou USB. Installation au redémarrage.	SD o USB. Installa al prossimo avvio.	SD ou USB. Instala ao reiniciar.	SD oder USB. Installation beim Neustart.	SDかUSBに保存し再起動時にインストール	SD나 USB에 저장 후 다음 시작 시 설치	下载到SD卡或U盘，下次启动时安装
+Verifying update files	Verificando archivos	Vérification des fichiers	Verifica dei file	Verificando arquivos	Dateien werden geprüft	更新ファイルを確認中	업데이트 파일 확인 중	正在验证更新文件
+Update ready for restart	Todo listo para reiniciar	Redémarrage possible	Pronto per il riavvio	Pronto para reiniciar	Bereit zum Neustart	再起動の準備完了	다시 시작할 준비 완료	已准备好重启
+Checking stock boot	Verificando arranque original	Vérification du démarrage d'origine	Verifica avvio originale	Verificando inicialização original	Originalstart wird geprüft	元の起動イメージを確認中	기본 부팅 이미지 확인 중	正在检查原始启动镜像
+Apps already up to date	Apps actualizadas	Applications à jour	App aggiornate	Apps atualizados	Apps sind aktuell	アプリは最新です	앱이 최신 상태입니다	应用已是最新版本
+Apps	Apps	Applications	App	Apps	Apps	アプリ	앱	应用
+Boot	Arranque	Démarrage	Avvio	Inicialização	Systemstart	起動	부팅	启动
+Apps and dashboard	Apps y panel	Applications et tableau de bord	App e pannello	Apps e painel	Apps und Dashboard	アプリとダッシュボード	앱 및 대시보드	应用和主界面
+Diamond dashboard and kernel	Panel y núcleo de Diamond	Interface et noyau Diamond	Pannello e kernel Diamond	Painel e kernel do Diamond	Diamond-Dashboard und Kernel	Diamondの画面とカーネル	Diamond 대시보드 및 커널	Diamond主界面和内核
+App dependencies	Dependencias de apps	Dépendances des applications	Dipendenze app	Dependências de apps	App-Abhängigkeiten	アプリの依存関係	앱 종속 항목	应用依赖项
+{} app updates	{} actualizaciones de apps	{} mises à jour d'apps	{} aggiornamenti app	{} atualizações de apps	{} App-Updates	アプリ更新{}件	앱 업데이트 {}개	{}项应用更新
+{} and dashboard	{} y panel	{} et interface	{} e pannello	{} e painel	{} und Dashboard	{}とダッシュボード	{} 및 대시보드	{}和主界面
+Music	Música	Musique	Musica	Música	Musik	音楽	음악	音乐
+Video	Vídeo	Vidéo	Video	Vídeo	Video	ビデオ	동영상	视频
+Camera	Cámara	Appareil photo	Fotocamera	Câmera	Kamera	カメラ	카메라	相机
+Books	Libros	Livres	Libri	Livros	Bücher	ブック	도서	图书
+Phone	Teléfono	Téléphone	Telefono	Telefone	Telefon	電話	전화	电话
+UPDATE INTERRUPTED - REINSERT MEDIA AND RESTART	ACTUALIZACIÓN INTERRUMPIDA - RECONECTA Y REINICIA	MISE À JOUR INTERROMPUE - RÉINSÉREZ ET REDÉMARREZ	AGGIORNAMENTO INTERROTTO - REINSERISCI E RIAVVIA	ATUALIZAÇÃO INTERROMPIDA - RECONECTE E REINICIE	UPDATE UNTERBROCHEN - ERNEUT EINLEGEN UND NEU STARTEN	更新中断 - メディアを挿し直して再起動	업데이트 중단 - 다시 연결하고 재시작	更新中断 - 请重新插入介质并重启

@@ -201,7 +201,8 @@ fi
 # A conflict can also contain developer changes. Preserve the tree and stop;
 # refreshing a patch or selecting a new board source container is explicit.
 apply_kernel_patch() {
-    local patch="$ROOT/device/j36-ultra/linux/$1" what="$2" dependent="${3:-}"
+    local patch="$ROOT/device/j36-ultra/linux/$1" what="$2" dependent
+    local -a chain=(--patch "$patch")
     [[ -f "$patch" ]] || die "missing kernel patch: $patch"
 
     if git -C "$KERNEL_SRC" apply --reverse --check "$patch" 2>/dev/null; then
@@ -210,12 +211,16 @@ apply_kernel_patch() {
     fi
 
     if ! git -C "$KERNEL_SRC" apply --check "$patch" 2>/dev/null; then
-        if [[ -n "$dependent" ]] && python3 "$ROOT/device/j36-ultra/kernel_patch_state.py" \
-            --source "$KERNEL_SRC" --patch "$patch" \
-            --patch "$ROOT/device/j36-ultra/linux/$dependent"; then
-            log "The $what patch is already applied beneath $dependent (read-only chain check)"
-            return
-        fi
+        # Accept any complete, verified prefix of the installed stack.
+        # An incremental checkout can predate the last dependent patch.
+        for dependent in "${@:3}"; do
+            chain+=(--patch "$ROOT/device/j36-ultra/linux/$dependent")
+            if python3 "$ROOT/device/j36-ultra/kernel_patch_state.py" \
+                --source "$KERNEL_SRC" "${chain[@]}" 2>/dev/null; then
+                log "The $what patch is already applied beneath ${*:3} (read-only chain check)"
+                return
+            fi
+        done
         die "$1 neither applies to nor is applied in $KERNEL_SRC; existing changes were preserved. Refresh the patch against $KERNEL_BRANCH or select a new board work directory."
     fi
 
@@ -240,8 +245,9 @@ apply_kernel_patch 0004-usb-phy-generic-no-node-no-vbus.patch "usb_phy_generic V
 apply_kernel_patch 0005-arm-mediatek-mt6592-smp.patch "MT6592 SMP"
 apply_kernel_patch 0011-mt6592-cross-cluster-tlb.patch "MT6592 cross-cluster TLB shootdown"
 install_kernel_input "$ROOT/device/j36-ultra/linux/mt6592-secondary.S" "$KERNEL_SRC/arch/arm/mach-mediatek/mt6592-secondary.S"
-apply_kernel_patch 0006-musb-mt6592-charger-detection.patch "MT6592 runtime USB charger detection" 0013-musb-j36-idle.patch
+apply_kernel_patch 0006-musb-mt6592-charger-detection.patch "MT6592 runtime USB charger detection" 0013-musb-j36-idle.patch 0014-j36-usb-high-speed.patch
 apply_kernel_patch 0013-musb-j36-idle.patch "J36 USB suspend handling"
+apply_kernel_patch 0014-j36-usb-high-speed.patch "J36 USB high-speed reconnect and serial batching"
 apply_kernel_patch 0007-watchdog-mt6592-preloader-handshake.patch "MT6592 watchdog boot status" 0012-watchdog-mt6592-brom.patch
 install_kernel_input "$ROOT/device/j36-ultra/linux/j36_boot_intent.h" "$KERNEL_SRC/drivers/watchdog/j36_boot_intent.h"
 apply_kernel_patch 0012-watchdog-mt6592-brom.patch "J36 verified BROM restart"
@@ -849,7 +855,18 @@ while IFS='=' read -r option _value; do
     esac
 done < <(grep -E '^CONFIG_HID[A-Z0-9_]*=(y|m)$' "$CONFIG")
 config_y HID_SUPPORT
+# The J36 has no onboard PCI or platform Ethernet MAC. multi_v7_defconfig
+# otherwise spends part of BOOTIMG on those drivers. USB NICs have their
+# own menu and select the MII/PHY helpers they actually use.
+config_n ETHERNET
 config_m USB
+config_m USB_NET_DRIVERS
+config_m USB_RTL8152
+config_m USB_USBNET
+config_m USB_NET_CDCETHER
+config_m USB_NET_CDC_NCM
+config_m USB_NET_AX8817X
+config_m USB_NET_AX88179_178A
 config_y USB_ANNOUNCE_NEW_DEVICES
 config_y USB_DEFAULT_PERSIST
 config_y USB_PHY
@@ -1364,6 +1381,7 @@ done
 # can exist is USB=m. If USB ever goes back to =y this assertion still passes; if
 # USB goes away, this is the line that says the external display went with it.
 for wanted_module in USB USB_COMMON USB_GADGET USB_MASS_STORAGE USB_G_ACM_MS USB_MUSB_HDRC USB_MUSB_MEDIATEK \
+                     USB_NET_DRIVERS USB_RTL8152 USB_USBNET USB_NET_CDCETHER USB_NET_CDC_NCM USB_NET_AX8817X USB_NET_AX88179_178A \
                      NOP_USB_XCEIV USB_ROLE_SWITCH HID USB_HID HID_GENERIC \
                      DRM_UDL; do
     grep -q "^CONFIG_${wanted_module}=m$" "$CONFIG" || \

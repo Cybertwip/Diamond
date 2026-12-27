@@ -14,6 +14,8 @@ const SERVER: &str = "/run/diamond-wifi/wlan0";
 const CLIENT: &str = "/run/diamond-wifi/client";
 const EVENTS: &str = "/run/diamond-wifi/events";
 const LEASE: &str = "/run/diamond-wifi/lease";
+const WIRED_LEASE: &str = "/run/diamond-wifi/ethernet";
+const DHCP_HOOK: &str = "/usb/system/network/dhcp-hook";
 const DHCP_CONFIG: &str = "/run/diamond-wifi/dhcpcd.conf";
 
 #[derive(Clone)]
@@ -270,25 +272,36 @@ fn psk_hex(password: &[u8], ssid: &[u8]) -> io::Result<String> {
 fn stop_child(child: &mut Option<Child>) {
     if let Some(mut child) = child.take() { let _ = child.kill(); let _ = child.wait(); }
 }
-fn clear_lease() {
-    let _ = fs::remove_file(LEASE);
-    let _ = fs::remove_file("/etc/resolv.conf");
-}
-fn stop_dhcp(child: &mut Option<Child>) {
-    if let Some(mut process) = child.take() {
-        if matches!(process.try_wait(), Ok(Some(_))) { clear_lease(); return; }
-        // SIGTERM gives dhcpcd time to remove its addresses and routes.
-        unsafe { super::kill(process.id() as i32, 15); }
-        for _ in 0..20 {
-            if matches!(process.try_wait(), Ok(Some(_))) { clear_lease(); return; }
-            thread::sleep(Duration::from_millis(50));
-        }
-        let _ = process.kill();
-        let _ = process.wait();
+fn clear_lease(interface: &str) {
+    let lease = if interface == "eth0" { WIRED_LEASE } else { LEASE };
+    if !Path::new(lease).exists() && !Path::new(&format!("{RUN}/{interface}.dns")).exists() { return; }
+    // Route forced shutdown through the same locked resolver update as an
+    // ordinary loss of carrier. The other interface may still have a lease.
+    if !Command::new(DHCP_HOOK).env("interface", interface).env("reason", "STOP")
+        .status().is_ok_and(|s| s.success()) {
+        let _ = fs::remove_file(lease);
+        let _ = fs::remove_file(format!("{RUN}/{interface}.dns"));
     }
-    clear_lease();
+}
+fn stop_dhcp(child: &mut Option<Child>, interface: &str) {
+    if let Some(mut process) = child.take() {
+        if !matches!(process.try_wait(), Ok(Some(_))) {
+            // SIGTERM gives dhcpcd time to remove its addresses and routes.
+            unsafe { super::kill(process.id() as i32, 15); }
+            for _ in 0..20 {
+                if matches!(process.try_wait(), Ok(Some(_))) { break; }
+                thread::sleep(Duration::from_millis(50));
+            }
+            let _ = process.kill();
+            let _ = process.wait();
+        }
+    }
+    clear_lease(interface);
 }
 fn prepare_runtime() -> io::Result<()> {
+    static READY: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    let mut ready = READY.lock().unwrap();
+    if *ready { return Ok(()); }
     for path in [RUN, "/etc", "/run/dhcpcd", "/var/lib/dhcpcd"] {
         fs::create_dir_all(path)?;
     }
@@ -296,8 +309,40 @@ fn prepare_runtime() -> io::Result<()> {
     fs::write("/etc/hosts", "127.0.0.1 localhost\n")?;
     // No distribution configuration or shell is present in the initramfs.
     fs::write(DHCP_CONFIG, "clientid\nnoipv6\nnoipv4ll\noption routers\noption domain_name_servers\noption classless_static_routes\nrequire dhcp_server_identifier\n")?;
-    clear_lease();
+    *ready = true;
     Ok(())
+}
+fn start_dhcp(interface: &str) -> io::Result<Child> {
+    prepare_runtime()?;
+    clear_lease(interface);
+    let metric = if interface == "eth0" { "100" } else { "600" };
+    command("dhcpcd").args(["-B", "-4", "-t", "0", "-m", metric, "-f", DHCP_CONFIG,
+        "-c", DHCP_HOOK, interface]).stderr(Stdio::inherit()).spawn()
+}
+
+// A USB adapter can arrive while the supplicant is starting, disabled or
+// waiting on a scan. Let dhcpcd bring the link up and follow carrier changes.
+fn ethernet(stopping: Arc<AtomicBool>, online: Arc<AtomicBool>) {
+    let mut dhcp: Option<Child> = None;
+    let mut next_start = Instant::now();
+    clear_lease("eth0");
+    while !stopping.load(Ordering::Acquire) {
+        let attached = fs::canonicalize("/sys/class/net/eth0/device")
+            .is_ok_and(|path| diamond_j36::usb::is_otg_controller_path(&path))
+            && !Path::new("/power-transition").exists();
+        if dhcp.is_some() && (!attached || dhcp.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))) {
+            online.store(false, Ordering::Release);
+            stop_dhcp(&mut dhcp, "eth0");
+            if !attached { next_start = Instant::now(); }
+        }
+        if attached && dhcp.is_none() && Instant::now() >= next_start {
+            next_start = Instant::now() + Duration::from_secs(3);
+            dhcp = start_dhcp("eth0").map_err(|e| eprintln!("Diamond: Ethernet DHCP: {e}")).ok();
+        }
+        online.store(dhcp.is_some() && Path::new(WIRED_LEASE).is_file(), Ordering::Release);
+        thread::park_timeout(Duration::from_millis(500));
+    }
+    stop_dhcp(&mut dhcp, "eth0");
 }
 fn write_runtime_config(cfg: &[u8]) -> io::Result<()> {
     let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(format!("{RUN}/wpa.conf"))?;
@@ -397,7 +442,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                 });
                 if !reload {
                     socket = None;
-                    stop_dhcp(&mut dhcp);
+                    stop_dhcp(&mut dhcp, "wlan0");
                     stop_child(&mut supplicant);
                     associated_network = None;
                     state.connected = false;
@@ -410,7 +455,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
         if preferences_ready || Path::new(super::layout::PREFS_ERROR).exists() {
             if let Some((sock, scanner)) = &mut socket {
                 if let Some((net, pass)) = requested_network.take() {
-                    stop_dhcp(&mut dhcp);
+                    stop_dhcp(&mut dhcp, "wlan0");
                     associated_network = None;
                     scanner.deadline = None;
                     next_status = Instant::now();
@@ -431,6 +476,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
             next_start = Instant::now() + Duration::from_secs(2);
             let result = (|| -> io::Result<()> {
                 prepare_runtime()?;
+                clear_lease("wlan0");
                 let _ = fs::remove_file(EVENTS);
                 let _ = fs::remove_file(SERVER);
                 awaiting_preferences = !preferences_ready;
@@ -484,22 +530,20 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                         }
                         let network = reply.lines().find_map(|line| line.strip_prefix("id=")).filter(|_| connected).map(str::to_owned);
                         if network != associated_network {
-                            stop_dhcp(&mut dhcp);
+                            stop_dhcp(&mut dhcp, "wlan0");
                             associated_network = network;
                             next_dhcp = Instant::now();
                         }
                         if connected {
                             if dhcp.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
                                 dhcp = None;
-                                clear_lease();
+                                clear_lease("wlan0");
                             }
                             if dhcp.is_none() && Instant::now() >= next_dhcp {
                                 next_dhcp = Instant::now() + Duration::from_secs(5);
-                                clear_lease();
-                                dhcp = command("dhcpcd").args(["-B", "-4", "-t", "0", "-f", DHCP_CONFIG, "-c", "/usb/system/network/dhcp-hook", "wlan0"])
-                                    .stderr(Stdio::inherit()).spawn().map_err(|e| eprintln!("Diamond: DHCP: {e}")).ok();
+                                dhcp = start_dhcp("wlan0").map_err(|e| eprintln!("Diamond: Wi-Fi DHCP: {e}")).ok();
                             }
-                        } else if dhcp.is_some() { stop_dhcp(&mut dhcp); }
+                        } else if dhcp.is_some() { stop_dhcp(&mut dhcp, "wlan0"); }
                         let ip = dhcp.is_some() && fs::read_to_string(LEASE).ok().is_some_and(|lease| {
                             let ip = lease.trim();
                             ip.parse::<std::net::Ipv4Addr>().is_ok() && reply.lines().any(|line| line.strip_prefix("ip_address=") == Some(ip))
@@ -556,7 +600,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                             }
                             let _ = fs::remove_file(path);
                         }
-                        socket = None; stop_dhcp(&mut dhcp); stop_child(&mut supplicant); associated_network = None;
+                        socket = None; stop_dhcp(&mut dhcp, "wlan0"); stop_child(&mut supplicant); associated_network = None;
                         pending = None; state.networks.clear();
                         state.connected = false; state.signal = None; state.bssid = None; state.message = "WI-FI RECONNECTING".into();
                     }
@@ -574,7 +618,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
             }
         }
     }
-    stop_dhcp(&mut dhcp);
+    stop_dhcp(&mut dhcp, "wlan0");
     if let Some((sock, _)) = &socket { let _ = control(sock, "TERMINATE"); }
     stop_child(&mut supplicant);
     let _ = fs::remove_file(endpoint);
@@ -582,6 +626,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
 }
 
 pub struct Wifi {
+    wired: Option<thread::JoinHandle<()>>, wired_online: Arc<AtomicBool>,
     active: bool, selection: usize, keyboard: Option<(Network, super::keyboard::Keyboard)>,
     tx: SyncSender<Request>, rx: Receiver<Snapshot>, state: Snapshot, worker: Option<thread::JoinHandle<()>>, stopping: Arc<AtomicBool>, panel_open: Arc<AtomicBool>,
 }
@@ -596,7 +641,14 @@ impl Wifi {
         let enabled = std::env::var("DIAMOND_WIFI_ENABLED").as_deref() != Ok("0");
         let worker = enabled.then(|| thread::spawn(move || worker(requests, updates, stop, scan)));
         let state = Snapshot { message: if enabled { "WAITING FOR WI-FI" } else { "WI-FI DISABLED FOR THIS BOOT" }.into(), ..Default::default() };
-        Self { active: false, selection: 0, keyboard: None, tx, rx, state, worker, stopping, panel_open }
+        let wired_online = Arc::new(AtomicBool::new(false));
+        let wired = Path::new("/usb/system/ethernet-modules/load.order").is_file().then(|| {
+            let stop = Arc::clone(&stopping);
+            let online = Arc::clone(&wired_online);
+            thread::spawn(move || ethernet(stop, online))
+        });
+        Self { active: false, selection: 0, keyboard: None, tx, rx, state, worker, stopping, panel_open,
+            wired, wired_online }
     }
     pub fn active(&self) -> bool { self.active }
     pub fn editing_password(&self) -> bool { self.keyboard.is_some() }
@@ -611,14 +663,20 @@ impl Wifi {
         self.selection = 0;
         self.panel_open.store(true, Ordering::Release);
     }
-    pub fn connected(&self) -> bool { self.state.connected }
+    pub fn network_online(&self) -> bool { self.state.connected || self.wired_online.load(Ordering::Acquire) }
     pub fn label(&self) -> String { if self.state.connected { "CONNECTED" } else { "CONFIGURE" }.into() }
-    pub fn stop(&mut self) { self.stopping.store(true, Ordering::Release); }
+    pub fn stop(&mut self) {
+        self.stopping.store(true, Ordering::Release);
+        if let Some(wired) = &self.wired { wired.thread().unpark(); }
+    }
     pub fn stopped(&mut self) -> bool {
         if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
             let _ = self.worker.take().unwrap().join();
         }
-        self.worker.is_none()
+        if self.wired.as_ref().is_some_and(|w| w.is_finished()) {
+            let _ = self.wired.take().unwrap().join();
+        }
+        self.worker.is_none() && self.wired.is_none()
     }
     pub fn key(&mut self, key: u16) {
         if let Some((network, keyboard)) = &mut self.keyboard {

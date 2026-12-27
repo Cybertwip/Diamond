@@ -225,7 +225,7 @@ class RealJ36PatchStackTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_complete_patch_stack_second_pass_is_unchanged(self):
-        self.assertEqual(len(self.patch_paths), 13)
+        self.assertEqual(len(self.patch_paths), 14)
         self.apply_complete()
         before = snapshot(self.tree)
         second = self.worker()

@@ -3428,7 +3428,7 @@ fn run_live(options: Options) -> io::Result<()> {
         };
         service_peak.record(&mut checkpoint,"overlays",Instant::now());
         max_service=max_service.max(polled.elapsed());
-        let animated=framebuffer.turning()||app_visible&&app.animating(now)||stream;
+        let animated=framebuffer.turning()||app_visible&&app.animating(now)||stream||updates.counting_down();
         if frame_clock.due_if_visible(now,animated,can_present) {
             let delta=now.duration_since(previous).as_secs_f32().min(0.2);previous=now;
             let render_started=Instant::now();

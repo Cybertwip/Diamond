@@ -43,8 +43,9 @@ runtime version and transfer features. On compact images, install the current
 dashboard first so the boot installer can reuse large unchanged libraries.
 
 Keep power and the update drive connected. After verification, Diamond
-shows **Restarting to install**, even while an app is open. Once the prompt
-has been visible for four seconds, Diamond restarts when storage is ready.
+shows **Restarting to install**, even while an app is open. A blue bar fills
+inside the popup over ten seconds. If the popup is hidden, the countdown
+starts over when it returns. Diamond restarts when the bar fills and storage is ready.
 To keep working, press **Y** on the J36 Ultra or tap **Restart Later** on a
 touchscreen. The verified update stays on the drive and installs on the next
 restart with the drive attached. On older builds, choose **Restart now** if prompted.

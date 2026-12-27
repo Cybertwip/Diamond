@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 //! A signed offer can be discovered in the background. Only the explicit
 //! Download action starts staging, and only the early installer writes slots.
+use diamond_j36::localization::translate as tr;
 use super::{fit_text, shared_dashboard::Rect, text_width, Screen};
 use std::{
     fs,
@@ -13,8 +14,8 @@ use std::{
 };
 
 const CLIENT: &str = "/opt/diamond/runtime/usr/bin/diamond-ota";
-// Give the host time to receive DONE on USB or LAN before stopping services.
-const RESTART_DELAY: Duration = Duration::from_secs(4);
+// Count only time with the verified prompt visible and able to accept input.
+const RESTART_DELAY: Duration = Duration::from_secs(10);
 const MAX_OFFER_BYTES: usize = 32 << 10; // Matches diamond-ota, including 128 component offers.
 #[cfg(feature = "touch-dashboard")]
 const BOARD: &str = match super::touch_dashboard::OTA_BOARD { Some(board) => board, None => "" };
@@ -79,14 +80,14 @@ fn offer_text(data: &str) -> Option<String> {
                 }
             }
             let mut label = if names.is_empty() {
-                "App dependencies".to_owned()
+                tr("App dependencies").to_owned()
             } else if names.len() > 3 || (names.len() > 1 && names.join(", ").len() > 32) {
-                format!("{} app updates", names.len())
+                tr("{} app updates").replace("{}", &names.len().to_string())
             } else {
                 names.join(", ")
             };
             if boot > 0 {
-                label.push_str(" and dashboard");
+                label = tr("{} and dashboard").replace("{}", &label);
             }
             let size = if bytes < 1 << 20 {
                 format!("{} KiB", bytes.div_ceil(1 << 10))
@@ -103,8 +104,8 @@ fn offer_text(data: &str) -> Option<String> {
         _ => return None,
     };
     Some(format!(
-        "{}  ·  {} MiB image",
-        label,
+        "{}  ·  {} MiB",
+        tr(label),
         apps.checked_add(boot)?.div_ceil(1 << 20)
     ))
 }
@@ -120,9 +121,25 @@ fn component_name(slug: &str) -> String {
             if let Some(first) = name.get_mut(..1) {
                 first.make_ascii_uppercase();
             }
-            name
+            tr(&name).to_owned()
         }
     }
+}
+
+fn progress_label(text: String) -> String {
+    // The updater emits either a status or a component and a block count.
+    if let Some((component, count)) = text.rsplit_once(' ') {
+        if count.split_once('/').is_some_and(|(n, total)| n.parse::<u64>().is_ok() && total.parse::<u64>().is_ok()) {
+            let label = match component {
+                "Apps" | "Boot" => tr(component).to_owned(),
+                "system-runtime" | "launcher-runtime" => tr("App dependencies").to_owned(),
+                "aurora-store" => "Aurora Store".to_owned(),
+                _ => component_name(component),
+            };
+            return format!("{label} {count}");
+        }
+    }
+    tr(&text).to_owned()
 }
 
 // Restrict candidates to mounted physical SD and USB volumes. The client
@@ -219,11 +236,28 @@ impl Updates {
             State::Download => Some("Downloading update"),
             State::Ready => Some("Update ready. Unlock for restart options."),
             State::Failed => Some("Update paused"),
-        }
+        }.map(tr)
     }
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn restart_prompt(&self) -> bool {
+        self.state == State::Ready
+    }
+
+    #[cfg(any(test, feature = "touch-dashboard"))]
+    pub fn counting_down(&self) -> bool {
+        self.restart_deadline.is_some()
+    }
+
+    fn countdown(&self, now: Instant, width: i32) -> (i32, u128) {
+        let remaining = self.restart_deadline
+            .map_or(RESTART_DELAY, |end| end.saturating_duration_since(now).min(RESTART_DELAY));
+        let elapsed = (RESTART_DELAY - remaining).as_millis();
+        let fill = width.max(0) as u128 * elapsed / RESTART_DELAY.as_millis();
+        (fill as i32, remaining.as_nanos().div_ceil(1_000_000_000))
     }
 
     fn show(&mut self, state: State, detail: String) {
@@ -323,7 +357,7 @@ impl Updates {
                     }
                 }
                 Event::Progress(text) => {
-                    self.detail = text;
+                    self.detail = progress_label(text);
                     self.revision = self.revision.wrapping_add(1);
                     changed = true;
                 }
@@ -334,7 +368,7 @@ impl Updates {
                     } else {
                         self.show(
                             State::Failed,
-                            "Check Wi-Fi and free space on the drive.".into(),
+                            "Check the network and free space.".into(),
                         );
                     }
                     changed = true;
@@ -461,35 +495,46 @@ impl Updates {
             State::Ready => ("Restarting to install", "Restart Later"),
             State::Failed => ("Update paused", "Try again"),
         };
+        let (title, action) = (tr(title), tr(action));
         let Some(Rect { x, y, w, h }) = self.bounds(screen.width as i32, screen.height as i32) else { return };
-        screen.rounded_gradient(x, y, w, h, 16, 0x243950, 0x122030);
-        screen.rounded(x + 18, y + 18, 5, 24, 2, 0x63e0c1);
+        let (top, bottom) = if screen.light { (0xf5f9ff, 0xe0ecfb) } else { (0x243950, 0x122030) };
+        screen.rounded_colors(x, y, w, h, 16, top, bottom);
+        screen.rounded_colors(x + 18, y + 18, 5, 24, 2, 0x53b9ff, 0x297df8);
         let scale = if text_width(title, 2) <= w - 44 { 2 } else { 1 };
         screen.text_case(x + 34, y + 20, title, scale, 0xf0f6ff);
         screen.text_case(
             x + 20,
             y + 54,
-            fit_text(&self.detail, 1, w - 40),
+            fit_text(tr(&self.detail), 1, w - if self.state == State::Ready { 76 } else { 40 }),
             1,
             0xc6d7e6,
         );
-        let hint = match self.state {
-            State::Download => "Keep Wi-Fi and storage connected.",
-            State::Ready => "Automatic restart after 4 seconds.",
-            _ => "Download to SD or USB. Install on next start.",
-        };
-        screen.text_case(x + 20, y + 75, fit_text(hint, 1, w - 40), 1, 0xa8bed2);
         if self.state == State::Ready {
-            let label = if cfg!(feature = "touch-dashboard") { action } else { "Y   Restart Later" };
-            screen.rounded(x + 14, y + 98, w - 28, 52, 10,
-                if self.press.is_some() { 0x43bca3 } else { 0x67e0c2 });
-            screen.text_case(x + (w - text_width(label, 2)) / 2, y + 116, label, 2, 0x0d2730);
+            let (fill, seconds) = self.countdown(Instant::now(), w - 40);
+            let timer = tr("{}s").replace("{}", &seconds.to_string());
+            screen.text_case(x + w - 20 - text_width(&timer, 1), y + 54, &timer, 1, 0x90cfff);
+            // Keep the blue fill in both themes. Ordinary dashboard surfaces
+            // are converted to grayscale in the dark theme.
+            let track = if screen.light { 0xbecfe5 } else { 0x0c1d31 };
+            screen.rounded_colors(x + 20, y + 76, w - 40, 8, 4, track, track);
+            screen.rounded_colors(x + 20, y + 76, fill, 8, 4, 0x54bdff, 0x2076f5);
+            let prefix = if cfg!(feature = "touch-dashboard") { "" } else { "Y   " };
+            let label = format!("{prefix}{action}");
+            let scale = if text_width(&label, 2) <= w - 44 { 2 } else { 1 };
+            let button = if self.press.is_some() { 0x5da8ef } else { 0x93caff };
+            screen.rounded_colors(x + 14, y + 98, w - 28, 52, 10, button, button);
+            screen.text_case(x + (w - text_width(&label, scale)) / 2, y + 124 - 4 * scale, &label, scale, 0x0d2730);
             return;
         }
+        let hint = match self.state {
+            State::Download => "Keep the network and storage connected.",
+            _ => "Save to SD or USB. Install on restart.",
+        };
+        screen.text_case(x + 20, y + 75, fit_text(tr(hint), 1, w - 40), 1, 0xa8bed2);
         if action.is_empty() {
             return;
         }
-        for (index, label) in ["Later", action].iter().enumerate() {
+        for (index, label) in [tr("Later"), action].iter().enumerate() {
             let left = x + 14 + index as i32 * (w / 2 - 8);
             let active = self.confirm == (index == 1);
             screen.rounded(
@@ -500,11 +545,12 @@ impl Updates {
                 10,
                 if active { 0x67e0c2 } else { 0x33475f },
             );
+            let scale = if text_width(label, 2) <= w / 2 - 36 { 2 } else { 1 };
             screen.text_case(
-                left + 14,
-                y + 116,
+                left + (w / 2 - 20 - text_width(label, scale)) / 2,
+                y + 124 - 4 * scale,
                 label,
-                2,
+                scale,
                 if active { 0x0d2730 } else { 0xe8f2ff },
             );
         }
@@ -559,6 +605,76 @@ mod tests {
         assert!(!u.take_restart(now, true));
         assert!(u.take_restart(now + RESTART_DELAY, true));
         assert!(!u.take_restart(now + RESTART_DELAY, true));
+        assert!(!u.visible());
+    }
+    #[test]
+    fn localized_update_labels_fit_the_compact_popup() {
+        let (_, _, width) = bounds(320, 480);
+        for (key, available) in [
+            ("Restarting to install", width-44), ("Restart Later", width-44),
+            ("Keep the update drive attached.", width-76), ("{}s", 36),
+            ("An update is available", width-44), ("Downloading update", width-44),
+            ("Update paused", width-44), ("Download", width/2-36),
+            ("Later", width/2-36), ("Try again", width/2-36),
+            ("Check the network and free space.", width-40),
+            ("Insert a writable SD card or USB drive.", width-40),
+            ("Keep the network and storage connected.", width-40),
+            ("Save to SD or USB. Install on restart.", width-40),
+            ("UPDATING SYSTEM", 640),
+        ] {
+            let row = include_str!("localization.tsv").lines()
+                .find(|line| line.split('\t').next() == Some(key)).expect(key);
+            for value in row.split('\t') {
+                let label = value.replace("{}", "10");
+                assert!(text_width(&label, 1) <= available, "{key}: {value}");
+            }
+        }
+        assert_eq!(progress_label("aurora-store 1/2".into()), "Aurora Store 1/2");
+        assert_eq!(progress_label("android-runtime 4/8".into()), "Android 4/8");
+    }
+
+    #[cfg(feature = "touch-dashboard")]
+    #[test]
+    fn progress_is_blue_and_inside_the_restart_card() {
+        let mut u = Updates::new();
+        u.staged();
+        let mut screen = super::super::touch_dashboard::new_screen(
+            fs::File::open("/dev/null").unwrap(), 320, 480);
+        let rect = u.bounds(320, 480).unwrap();
+        u.take_restart(Instant::now() - Duration::from_secs(5), true);
+        for (light, track) in [(false, 0x0c1d31), (true, 0xbecfe5)] {
+            screen.light = light;
+            u.draw(&mut screen);
+            let pixel = |offset: i32| {
+                let i = ((rect.y + 80) * 320 + rect.x + offset) as usize * 4;
+                u32::from_le_bytes(screen.pixels[i..i+4].try_into().unwrap()) & 0xffffff
+            };
+            let blue = pixel(60);
+            assert!((blue & 255) > 230 && (blue >> 16) < 100, "{blue:x}");
+            assert_eq!(pixel(rect.w-60), track);
+            assert_eq!(pixel(-1), 0);
+            assert_eq!(pixel(rect.w), 0);
+        }
+    }
+
+    #[test]
+    fn blue_bar_and_restart_share_ten_visible_seconds() {
+        let mut u = Updates::new();
+        u.staged();
+        let now = Instant::now();
+        assert_eq!(u.countdown(now, 256), (0, 10));
+        assert!(!u.take_restart(now, true));
+        assert!(u.counting_down());
+        assert_eq!(u.countdown(now + Duration::from_secs(5), 256), (128, 5));
+        assert!(!u.take_restart(now + Duration::from_secs(6), false));
+        assert!(!u.counting_down());
+        let resumed = now + Duration::from_secs(12);
+        assert!(!u.take_restart(resumed, true));
+        assert_eq!(u.countdown(resumed, 256), (0, 10));
+        assert!(!u.take_restart(resumed + Duration::from_millis(9999), true));
+        assert_eq!(u.countdown(resumed + Duration::from_secs(10), 256), (256, 0));
+        u.key(0x134);
+        assert!(!u.take_restart(resumed + Duration::from_secs(10), true));
         assert!(!u.visible());
     }
     #[test]

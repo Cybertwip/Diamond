@@ -145,22 +145,19 @@ static void j36_hif_configure_transfer(struct j36_wifi *w, u32 target, u32 size)
 static void j36_hif_write_port(struct j36_wifi *w, u32 port, u32 target,
 			       const u8 *data, u32 size)
 {
-	const u32 words = ALIGN(size, 4) / 4;
+	/* Keep the ordered FIFO accesses. The complete words have no per-byte
+	 * bounds checks, and only the final short word needs padding. */
+	const u32 words = size / 4;
 	u32 i;
 
 	j36_hif_configure_transfer(w, target, size);
-	for (i = 0; i < words; i++) {
-		const u32 offset = i * 4;
-		u32 value = 0;
-		u32 byte;
+	for (i = 0; i < words; i++)
+		j36_hif_write(w, port, j36_get_le32(data + i * 4));
+	if (size % 4) {
+		u8 tail[4] = {};
 
-		/* Assembled a byte at a time rather than with a 32-bit load: the
-		 * tail word of an unaligned length has to be zero-filled, and the
-		 * source is a firmware image at whatever offset its own section
-		 * table put it at. */
-		for (byte = 0; byte < 4 && offset + byte < size; byte++)
-			value |= (u32)data[offset + byte] << (byte * 8);
-		j36_hif_write(w, port, value);
+		memcpy(tail, data + words * 4, size % 4);
+		j36_hif_write(w, port, j36_get_le32(tail));
 	}
 }
 
@@ -173,17 +170,22 @@ static int j36_hif_read_port(struct j36_wifi *w, u32 port, u32 target,
 			     u8 *data, u32 size, u32 capacity)
 {
 	const u32 words = ALIGN(size, 4) / 4;
+	const u32 bytes = min(size, capacity);
+	const u32 complete = bytes / 4;
 	u32 i;
 
 	j36_hif_configure_transfer(w, target, size);
-	for (i = 0; i < words; i++) {
-		const u32 value = j36_hif_read(w, port);
-		const u32 offset = i * 4;
-		u32 byte;
+	for (i = 0; i < complete; i++)
+		j36_put_le32(data + i * 4, j36_hif_read(w, port));
+	if (bytes % 4) {
+		u8 tail[4];
 
-		for (byte = 0; byte < 4 && offset + byte < capacity; byte++)
-			data[offset + byte] = (u8)(value >> (byte * 8));
+		j36_put_le32(tail, j36_hif_read(w, port));
+		memcpy(data + i * 4, tail, bytes % 4);
+		i++;
 	}
+	for (; i < words; i++)
+		j36_hif_read(w, port);
 	return size <= capacity ? 0 : -EMSGSIZE;
 }
 

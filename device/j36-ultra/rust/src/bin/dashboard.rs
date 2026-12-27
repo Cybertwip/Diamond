@@ -2721,10 +2721,18 @@ enum OverlayRevision { Clear, Alert(u64), Update(u64) }
 struct NotificationControl {
     runner:Option<u32>,revision:Option<OverlayRevision>,captured:bool,
     pending:Option<(u32,OverlayRevision,bool,Instant)>,
+    acknowledged_at:Option<Instant>,
 }
 impl NotificationControl {
     fn displayed(&self,revision:OverlayRevision)->bool {
         self.revision==Some(revision) && self.pending.is_none()
+    }
+    // A progress repaint leaves the same prompt visible while the runner
+    // composites it. A new prompt or a stalled runner needs a fresh receipt.
+    fn update_visible(&self, revision:OverlayRevision)->bool {
+        self.revision==Some(revision)
+            && self.pending.is_none_or(|(_,next,_,_)|next==revision)
+            && self.acknowledged_at.is_some_and(|at|at.elapsed()<Duration::from_secs(1))
     }
 }
 struct AppControl {
@@ -2771,7 +2779,12 @@ impl AppControl {
             } else if let Some(value)=response.strip_prefix(b"A").and_then(|v|v.strip_suffix(b"\n")) {
                 if let Some(sequence)=std::str::from_utf8(value).ok().and_then(|v|u32::from_str_radix(v,16).ok()) {
                     if let Some((pending,revision,captured,_))=self.notification.pending {
-                        if sequence==pending {self.notification.revision=Some(revision);self.notification.captured=captured;self.notification.pending=None;}
+                        if sequence==pending {
+                            self.notification.revision=Some(revision);
+                            self.notification.captured=captured;
+                            self.notification.pending=None;
+                            self.notification.acknowledged_at=Some(Instant::now());
+                        }
                     }
                 }
             } else if let Some(value)=response.strip_prefix(b"I").and_then(|v| v.strip_suffix(b"\n")) {
@@ -2811,7 +2824,11 @@ impl AppControl {
         if self.suspended||screen.gpu.is_some()||screen.retiring.is_some(){return Ok(());}
         let revision=if let Some(update)=update {OverlayRevision::Update(update.revision())}
             else if alerts.visible() {OverlayRevision::Alert(alerts.revision())} else {OverlayRevision::Clear};
-        if self.notification.displayed(revision){return Ok(());}
+        // Only refresh the animated popup. Keep a single transfer in flight.
+        if self.notification.displayed(revision) && (!update.is_some_and(updates::Updates::restart_prompt)
+            || self.notification.acknowledged_at.is_some_and(|at|at.elapsed()<Duration::from_millis(60))) {
+            return Ok(());
+        }
         if self.notification.pending.is_some_and(|(_,sent,_,at)|sent==revision && at.elapsed()<Duration::from_millis(400)){return Ok(());}
         let path=format!("/run/j36/notifications-{runner}");
         let nofollow=if cfg!(any(target_arch="arm",target_arch="aarch64")){0x8000}else{0x20000};
@@ -2891,7 +2908,12 @@ fn update_needs_its_own_runner_presentation_receipt() {
     assert!(!control.notification.displayed(update));
     control.observe(b"A00000009\n");
     assert!(control.notification.displayed(update));
+    control.notification.pending=Some((10,update,true,Instant::now()));
+    assert!(control.notification.update_visible(update));
+    control.notification.acknowledged_at=Some(Instant::now()-Duration::from_secs(2));
+    assert!(!control.notification.update_visible(update));
     control.notification.pending=Some((10,OverlayRevision::Clear,false,Instant::now()));
+    assert!(!control.notification.update_visible(update));
     control.observe(b"A00000009\n");
     assert!(!control.notification.displayed(update));
     control.observe(b"A0000000a\n");
@@ -3211,6 +3233,7 @@ struct StorageStatus {
     local: bool,
     notice: String,
     usb: String,
+    announce_connection: bool,
     attachment: String,
     update: String,
     sd: String,
@@ -3218,6 +3241,22 @@ struct StorageStatus {
 }
 
 impl StorageStatus {
+    fn usb_event(&self) -> &'static str {
+        match self.usb.trim() {
+            "USB HUB CONNECTED" => "USB HUB CONNECTED",
+            "DISPLAYLINK ACTIVE" => "DISPLAYLINK ACTIVE",
+            "UNSUPPORTED DISPLAYLINK" => "UNSUPPORTED DISPLAYLINK",
+            "CONNECT MONITOR" => "CONNECT MONITOR",
+            "NO DISPLAY MODE" => "NO DISPLAY MODE",
+            "DISPLAYLINK UNAVAILABLE" => "DISPLAYLINK UNAVAILABLE",
+            "USB CONNECTED" | "USB STORAGE READY" | "USB STORAGE UNAVAILABLE" => "USB CONNECTED",
+            "USB DISCONNECTED" => "USB DISCONNECTED",
+            "CHECK USB ADAPTER" => "CHECK USB ADAPTER",
+            "VIRTUA EXPORT FAILED" => "VIRTUA EXPORT FAILED",
+            _ => "",
+        }
+    }
+
     fn read_mode(value: &str, fallback: &'static str) -> &'static str {
         match value {
             "pc" => "pc", "gip" => "gip", "hid" => "hid", "charge" => "charge",
@@ -3225,7 +3264,7 @@ impl StorageStatus {
         }
     }
 
-    fn read(previous_mode: &'static str) -> Self {
+    fn read(previous_mode: &'static str, connections: &mut diamond_j36::usb::ConnectionNotices) -> Self {
         let read = |path| fs::read_to_string(path).unwrap_or_default();
         let mode = Self::read_mode(read("/storage-mode").trim(), previous_mode);
         let switching = Path::new("/storage-cancel").exists();
@@ -3237,9 +3276,11 @@ impl StorageStatus {
             read(if mode == "pc" { diamond_j36::USB_PC_STATUS } else { diamond_j36::USB_HOST_STATUS })
         };
         let mut attachment = read(layout::USB_ATTACHMENT);
+        let announce_connection = connections.announce(mode == "pc", &attachment, usb.trim(),
+            || read(diamond_j36::usb::HOST_ID).trim() == "0");
         if !attachment.is_empty() && attachment == read(layout::USB_SEEN) { attachment.clear(); }
         Self {
-            mode, switching, ready, local: ready && Path::new("/storage-local").exists(), notice, usb,
+            mode, switching, ready, local: ready && Path::new("/storage-local").exists(), notice, usb, announce_connection,
             attachment, update: read(layout::UPDATE_OFFER), sd: read(layout::SD_OFFER),
             erase_percent: read(layout::SD_ERASE_PERCENT).trim().parse().ok().filter(|&n| n <= 100),
         }
@@ -3248,8 +3289,9 @@ impl StorageStatus {
     fn monitor(&self) -> mpsc::Receiver<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
         let mut mode = self.mode;
+        let mut connections = diamond_j36::usb::ConnectionNotices::default();
         thread::spawn(move || loop {
-            let snapshot = Self::read(mode);
+            let snapshot = Self::read(mode, &mut connections);
             mode = snapshot.mode;
             if tx.send(snapshot).is_err() { break; }
             thread::sleep(Duration::from_millis(100));
@@ -3581,13 +3623,19 @@ impl Notifications {
             self.active = self.pending.pop_front().map(|(message, action)| Notification { message, action, started: None, copy_complete: false });
         }
     }
-    fn update_usb(&mut self, message: &'static str) {
-        if message == self.previous_usb { return; }
+    fn update_usb(&mut self, snapshot: &StorageStatus) {
+        let message = snapshot.usb_event();
+        // A rapid PC replug can change the attachment ID without an
+        // intervening disconnected snapshot. Host events use status edges.
+        let new_pc = snapshot.mode == "pc" && snapshot.announce_connection;
+        if message == self.previous_usb && !new_pc { return; }
         let old = self.previous_usb;
         self.previous_usb = message;
         self.pending.retain(|(pending, _)| pending != old);
         if self.active.as_ref().is_some_and(|active| active.message == old) { self.active = None; }
-        self.enqueue(message);
+        if message != "USB CONNECTED" || snapshot.announce_connection {
+            self.enqueue(message);
+        }
     }
     fn start_file_operation(&mut self, progress: Option<Arc<storage::CopyProgress>>,
         run: impl FnOnce() -> io::Result<storage::Transfer> + Send + 'static) {
@@ -4083,6 +4131,7 @@ fn main() -> io::Result<()> {
             }
         }
         if let Ok(snapshot) = storage_updates.try_recv() {
+            notifications.update_usb(&snapshot);
             notifications.sd_erase_percent = snapshot.erase_percent;
             for (kind, token, seen) in [(AttachmentDialog::Usb, &snapshot.attachment, &mut usb_ack),
                 (AttachmentDialog::Update, &snapshot.update, &mut update_seen),
@@ -4194,7 +4243,7 @@ fn main() -> io::Result<()> {
             info_rx = Some(rx);
         }
         status.update_wifi(&wifi);
-        lock_dirty |= updates.poll(wifi.connected() && !status.reduced_background,frame);
+        lock_dirty |= updates.poll(wifi.network_online() && !status.reduced_background,frame);
         let arrival=alerts.take_arrival() || (updates.visible() && updates.lock_preview()!=previous_update);
         previous_update=updates.lock_preview();
         status.update_clock();
@@ -4336,20 +4385,7 @@ fn main() -> io::Result<()> {
             Err(_)=>Path::new(layout::debug_marker()).exists() || Path::new(layout::DEBUG_SELECTED).exists(),
         };
         let usb_status = storage_status.usb.trim();
-        let usb_event = match usb_status {
-            "USB HUB CONNECTED" => "USB HUB CONNECTED",
-            "DISPLAYLINK ACTIVE" => "DISPLAYLINK ACTIVE",
-            "UNSUPPORTED DISPLAYLINK" => "UNSUPPORTED DISPLAYLINK",
-            "CONNECT MONITOR" => "CONNECT MONITOR",
-            "NO DISPLAY MODE" => "NO DISPLAY MODE",
-            "DISPLAYLINK UNAVAILABLE" => "DISPLAYLINK UNAVAILABLE",
-            "USB CONNECTED" | "USB STORAGE READY" | "USB STORAGE UNAVAILABLE" => "USB CONNECTED",
-            "USB DISCONNECTED" => "USB DISCONNECTED",
-            "CHECK USB ADAPTER" => "CHECK USB ADAPTER",
-            "VIRTUA EXPORT FAILED" => "VIRTUA EXPORT FAILED",
-            _ => "",
-        };
-        notifications.update_usb(usb_event);
+        let usb_event = storage_status.usb_event();
         background.retain_mut(BackgroundApp::running);
         if exit_pending.is_some() { background.clear(); recent_selection = None; }
         else if mode_pending.is_some_and(|request| !matches!(request,"debug-on"|"debug-off")) {
@@ -5740,7 +5776,7 @@ fn main() -> io::Result<()> {
             false
         } else if runner {
             update_frame.set(None);
-            app_control.as_ref().is_some_and(|c| c.notification.displayed(OverlayRevision::Update(updates.revision())))
+            app_control.as_ref().is_some_and(|c| c.notification.update_visible(OverlayRevision::Update(updates.revision())))
         } else {
             update_frame.get().is_some_and(|(rev,at)| rev==updates.revision() && at.elapsed()<Duration::from_secs(1))
         };
