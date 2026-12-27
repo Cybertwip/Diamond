@@ -36,6 +36,11 @@ pub struct Panel {
     pub message: Option<String>,
     pub fps: Option<f32>,
     pub rate: FrameRate,
+    pub controls:crate::controls::Controls,
+    pub supports_pad:bool,
+    pub supports_audio:bool,
+    pub muted:bool,
+    pub audio_failed:bool,
 }
 
 #[derive(Clone, Copy)]
@@ -436,6 +441,7 @@ impl Panel {
                 };
                 let badge =
                     Rect::from_center_size(outer.right_top() + vec2(-65., 23.), vec2(130., 30.));
+                self.stream_buttons(ui, badge);
                 p.rect_filled(badge, 15, CARD);
                 p.circle_filled(badge.left_center() + vec2(16., 0.), 4., color);
                 text(
@@ -518,6 +524,7 @@ impl Panel {
                     );
                 }
             });
+        if self.controls.open {self.control_panel(ctx);}
         action
     }
 }
