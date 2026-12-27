@@ -3,6 +3,11 @@
 This project uses the `32#_GSV1201S_3in1_PD_V1.6` adapter as the **last stage**
 of a display. It leaves the converter's embedded firmware intact.
 
+Start with `./flash gsv1201s probe --compare` on a DP-capable computer.
+Follow the two prompts to isolate the adapter and HDMI monitor from
+devices already present. The [flash guide](../../docs/build-and-flash.md#gsv1201s-usb-c-to-hdmi-adapter)
+explains which checks are available and why hardware writes are disabled.
+
 ## Video and data paths
 
 On the March 2024 board, the back traces near `A6` and `A7` appear to run

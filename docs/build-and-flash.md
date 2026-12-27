@@ -71,6 +71,32 @@ The cross builder downloads a hash-pinned libusb source archive and bundles the 
 Linux requires the libusb runtime. J13 recovery writes also need ADB and the local stock backup.
 On Windows install pyserial for `diamond-debug.py`.
 
+### GSV1201S USB-C to HDMI adapter
+
+Use the adapter probe on a computer with USB-C DisplayPort Alt Mode.
+The adapter can pass HDMI video without exposing a USB programming interface.
+Run these commands from the project root.
+
+```sh
+./flash gsv1201s
+./flash gsv1201s probe --compare
+```
+
+Follow the prompts to disconnect the adapter and then reconnect it with
+only an HDMI monitor attached. The comparison lists new USB devices and
+displays. A monitor alone indicates a display path. A Billboard or DFU
+entry needs independent identification before it can be linked to the chip.
+Use `./flash list gsv1201s --json` for a read-only USB report or
+`--device VID:PID` to filter it.
+
+`./flash gsv1201s --dry-run` works offline. Adding `--image FILE` reports
+the local file size and SHA-256, which cannot establish compatibility.
+Diamond has no verified GSV1201S programming protocol, recovery procedure
+or MCU image. Live flash, backup, verification and reboot requests fail
+without changing hardware, including when `--yes` is supplied. Keep the
+adapter firmware intact. The [receiver guide](../device/gsv1201s/README.md)
+covers the external receiver and board wiring.
+
 ### Optional flash verification
 
 The `diamond`, `apps` and `splash` commands check the local image and device
