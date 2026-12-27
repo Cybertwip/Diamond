@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod audio;
 mod controls;
+mod gip;
 mod lan;
 #[cfg(feature = "display-test")]
 mod smoke;
