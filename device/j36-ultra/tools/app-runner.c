@@ -1221,7 +1221,7 @@ static int report_x_io_error(Display *display) {
 }
 
 // GTK waits for the window manager to acknowledge its EWMH fullscreen request.
-struct browser_wm { Atom state, fullscreen; };
+struct browser_wm { Atom state, fullscreen, change_state; };
 static struct browser_wm start_browser_wm(Display *d, Window root) {
     Atom check=XInternAtom(d,"_NET_SUPPORTING_WM_CHECK",False);
     Window owner=XCreateSimpleWindow(d,root,0,0,1,1,0,0,0);
@@ -1229,7 +1229,8 @@ static struct browser_wm start_browser_wm(Display *d, Window root) {
     XChangeProperty(d,owner,check,XA_WINDOW,32,PropModeReplace,(unsigned char*)&owner,1);
     XChangeProperty(d,owner,XInternAtom(d,"_NET_WM_NAME",False),XInternAtom(d,"UTF8_STRING",False),
                     8,PropModeReplace,(const unsigned char*)"Diamond",sizeof "Diamond" - 1);
-    struct browser_wm wm={XInternAtom(d,"_NET_WM_STATE",False),XInternAtom(d,"_NET_WM_STATE_FULLSCREEN",False)};
+    struct browser_wm wm={.state=XInternAtom(d,"_NET_WM_STATE",False),
+                          .fullscreen=XInternAtom(d,"_NET_WM_STATE_FULLSCREEN",False)};
     Atom supported[]={check,wm.state,wm.fullscreen};
     XChangeProperty(d,root,XInternAtom(d,"_NET_SUPPORTED",False),XA_ATOM,32,PropModeReplace,
                     (unsigned char*)supported,3);
@@ -1244,8 +1245,17 @@ static bool display_events(Display *d, const struct browser_wm *wm, int damage_e
         XNextEvent(d,&e);
         if (e.type == damage_event) changed = true;
         if (e.type == MapNotify || e.type == UnmapNotify) *next_check = 0;
-        if (!wm || e.type!=ClientMessage || e.xclient.message_type!=wm->state || e.xclient.format!=32)
+        if (!wm || e.type!=ClientMessage || e.xclient.format!=32)
             continue;
+        // GTK sends WM_CHANGE_STATE when Android moves its root task to the
+        // background. Leave the window mapped for resume. The dashboard owns
+        // the pause handshake, framebuffer and Recent Apps entry.
+        if (wm->change_state && e.xclient.message_type == wm->change_state &&
+            browser_window && e.xclient.window == browser_window && e.xclient.data.l[0] == IconicState) {
+            (void)send(STDIN_FILENO, "B\n", 2, MSG_NOSIGNAL | MSG_DONTWAIT);
+            continue;
+        }
+        if (e.xclient.message_type!=wm->state) continue;
         long *arg=e.xclient.data.l;
         if ((Atom)arg[1]!=wm->fullscreen && (Atom)arg[2]!=wm->fullscreen) continue;
         if (arg[0]<0 || arg[0]>2) continue;
@@ -1841,6 +1851,7 @@ int main(int argc,char **argv) {
     Window root=DefaultRootWindow(display);
     struct browser_wm wm={0};
     if (browser || xbox || compat || camera || neogeo || books) wm=start_browser_wm(display,root);
+    if (android && (guest || debug_apk)) wm.change_state=XInternAtom(display,"WM_CHANGE_STATE",False);
     int event_base, damage_error;
     Damage damage = None;
     if (XDamageQueryExtension(display,&event_base,&damage_error)) {

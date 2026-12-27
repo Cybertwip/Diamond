@@ -2568,10 +2568,20 @@ struct AppControl {
     app_pid: Option<u32>,
     keyboard_request: Option<bool>,
     guest_request: Option<(AppIdentity, Option<String>)>,
+    background_request: bool,
     suspended: bool,
     stopped_during_launch: bool,
 }
 impl AppControl {
+    fn new(channel: UnixStream) -> Self {
+        Self {
+            notification: NotificationControl::default(), channel, sequence: 0,
+            incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None,
+            keyboard_request: None, guest_request: None, background_request: false,
+            suspended: false, stopped_during_launch: false,
+        }
+    }
+
     fn record_progress(&mut self) {
         self.last_progress = Instant::now();
     }
@@ -2579,8 +2589,9 @@ impl AppControl {
     fn observe(&mut self, response: &[u8]) {
         match response {
             b"L\n" => self.record_progress(),
-            b"R\n" if self.ready => { self.ready=false; self.record_progress(); }
+            b"R\n" if self.ready => { self.ready=false; self.background_request=false; self.record_progress(); }
             b"H\n" => { self.ready=true; self.record_progress(); }
+            b"B\n" if self.ready && !self.suspended => self.background_request = true,
             b"KT\n" | b"KP\n" => self.keyboard_request=Some(response[1]==b'P'),
             _ => if let Some(value)=response.strip_prefix(b"G").and_then(|v|v.strip_suffix(b"\n")) {
                 if self.guest_request.is_none() {
@@ -2705,11 +2716,30 @@ fn application_control_matches_acknowledgement_sequence() {
         assert_eq!(&command, b"R00000002\n");
         peer.write_all(&command).unwrap();
     });
-    let mut control = AppControl { notification:NotificationControl::default(), channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, guest_request: None, suspended: false, stopped_during_launch:false };
+    let mut control = AppControl::new(channel);
     control.request(true).unwrap();
     control.request(false).unwrap();
     assert!(!control.ready, "a pause ACK is not a rendered frame");
     worker.join().unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn activity_background_request_requires_a_foreground_frame() {
+    let (channel, mut peer) = UnixStream::pair().unwrap();
+    let mut control = AppControl::new(channel);
+    peer.write_all(b"B\nH\nB").unwrap();
+    control.poll().unwrap();
+    assert!(control.ready && !control.background_request);
+    peer.write_all(b"\nB\n").unwrap();
+    control.poll().unwrap();
+    assert!(control.background_request);
+    control.observe(b"R\n");
+    assert!(!control.background_request);
+    control.observe(b"H\n");
+    control.suspended = true;
+    control.observe(b"B\n");
+    assert!(!control.background_request);
 }
 
 // The managed renderer releases scanout before the entire application group
@@ -4201,6 +4231,37 @@ fn main() -> io::Result<()> {
                 std::process::exit(code);
             }
         }
+        // A root Activity's moveTaskToBack() is a normal task switch. Keep
+        // its process and preview so opening it from Recents resumes it.
+        let background_requested = app_control.as_mut()
+            .is_some_and(|c| std::mem::take(&mut c.background_request));
+        if background_requested && child.is_some() && active_identity.is_some() &&
+            launch_pending.is_none() && exit_pending.is_none() && app_exiting.is_none() &&
+            !standby && !power_menu && paused.is_none() && pairing.is_none() && !attachment_open &&
+            signal_game(&child, &mut app_control, 19) {
+            let identity = active_identity.take().unwrap();
+            let return_to_collection = collection_child.as_ref() == Some(&identity) &&
+                parked_index(&background, &collection).is_some();
+            if !return_to_collection && background.len() >= BACKGROUND_LIMIT { background.remove(0); }
+            let preview = AppPreview::new(&screen);
+            background.push(BackgroundApp {
+                library: None, label: Default::default(), identity,
+                snapshot: Some(diamond_j36::hyper64::Frame::park(preview.snapshot, screen.gpu.is_some())),
+                output: active_output.take(), child: child.take(), control: app_control.take(),
+            });
+            if return_to_collection {
+                launch_pending = Some(collection.clone());
+                browser_retry_at = frame;
+            }
+            launch_splash = None;
+            native_volume_snapshot = None;
+            recent_selection = None;
+            home = true;
+            home_selected = 0;
+            browsing = None;
+            settings_open = false;
+            let _ = keys(&mut devices);
+        }
         // Only the foreground collection can issue guest requests. Hand
         // off the framebuffer and controllers before starting another runner.
         if active_identity.as_ref()==Some(&collection) && child.is_some() &&
@@ -4323,7 +4384,7 @@ fn main() -> io::Result<()> {
                         let (channel, peer) = UnixStream::pair()?;
                         channel.set_write_timeout(Some(Duration::from_millis(150)))?;
                         command.stdin(Stdio::from(OwnedFd::from(peer)));
-                        Ok(AppControl { notification:NotificationControl::default(), channel, sequence: 0, incoming: Vec::new(), last_progress: Instant::now(), ready: false, app_pid: None, keyboard_request: None, guest_request: None, suspended: false, stopped_during_launch:false })
+                        Ok(AppControl::new(channel))
                     })();
                     match channel {
                         Ok(channel) => app_control = Some(channel),
