@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="steel" x1="0%" y1="0%" x2="15%" y2="100%">
+      <stop offset="0%" stop-color="#61c8fc"/><stop offset="100%" stop-color="#222b58"/>
+    </linearGradient>
+    <linearGradient id="night" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#193568"/><stop offset="100%" stop-color="#080f28"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0%" y1="0%" x2="15%" y2="100%">
+      <stop offset="0%" stop-color="#046fff"/><stop offset="100%" stop-color="#39dbff"/>
+    </linearGradient>
+  </defs>
+  <rect x="45" y="45" rx="220" width="934" height="934" fill="url(#steel)"/>
+  <rect x="54" y="55" rx="211" width="916" height="914" fill="url(#night)"/>
+  <path fill="#101d4b" d="M130 436 295 245H729L894 436 512 868Z"/>
+  <path fill="#279bff" d="M130 414 295 215H729L894 414 512 842Z"/>
+  <path fill="#a4f5ff" d="M130 414 295 215 378 414Z"/>
+  <path fill="#48c5ff" d="M295 215H512L378 414Z"/>
+  <path fill="#e1fcff" d="M378 414 512 215 646 414Z"/>
+  <path fill="#68e4f6" d="M512 215H729L646 414Z"/>
+  <path fill="#36afff" d="M646 414 729 215 894 414Z"/>
+  <path fill="#1a7dff" d="M130 414H378L512 842Z"/>
+  <path fill="#4347e4" d="M646 414H894L512 842Z"/>
+  <path fill="url(#core)" d="M378 414H646L512 842Z"/>
+  <path fill="#0644b9" d="M426 365 Q426 338 449 352L653 474 Q675 488 653 502L449 624 Q426 638 426 611Z"/>
+  <path fill="#ffffff" d="M426 349 Q426 322 449 336L653 458 Q675 472 653 486L449 608 Q426 622 426 595Z"/>
+</svg>
