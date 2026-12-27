@@ -95,6 +95,14 @@ int main(void)
 
 
 class Notifications(unittest.TestCase):
+    def test_stream_player_one(self):
+        source = Path(__file__).with_name("stream_player.c")
+        with tempfile.TemporaryDirectory(prefix="diamond-player-") as directory:
+            binary = Path(directory) / "player"
+            subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                            str(source), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=5)
+
     def test_production_pixel_protocol_and_input_gate(self):
         tools = Path(__file__).resolve().parents[1] / "tools"
         with tempfile.TemporaryDirectory(prefix="diamond-notifications-") as directory:

@@ -34,7 +34,7 @@ enum { REL_X, REL_Y, REL_WHEEL, REL_HWHEEL };
 enum { ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y, ABS_CNT };
 enum { KEY_1=2, KEY_0=11, KEY_Q=16, KEY_P=25, KEY_A=30, KEY_L=38, KEY_Z=44, KEY_M=50,
        KEY_SPACE, KEY_SLASH, KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_DOT, KEY_LEFTMETA, KEY_RIGHTMETA,
-       KEY_BACKSPACE, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_ENTER, KEY_ESC,
+       KEY_BACK, KEY_BACKSPACE, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_ENTER, KEY_ESC,
        KEY_F12, KEY_MENU, KEY_HOMEPAGE, KEY_VOLUMEUP, KEY_VOLUMEDOWN, KEY_POWER,
        BTN_MISC=256, BTN_MODE, BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT,
        BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_START, BTN_TL, BTN_TR,
@@ -45,7 +45,7 @@ enum { NoSymbol, XK_Up, XK_Down, XK_Left, XK_Right, XK_Return, XK_Escape, XK_Men
        XK_k, XK_l, XK_m, XK_n, XK_o, XK_p, XK_q, XK_r, XK_s, XK_t, XK_u, XK_v,
        XK_w, XK_x, XK_y, XK_z };
 enum { PLAY_PAUSE, BACKWARD, FORWARD, CLOSE, MEDIA_ACTIONS };
-static bool dashboard_controls, books, music_controls, media_paused;
+static bool dashboard_controls, books, music_controls, media_paused, keyboard_open;
 static int media_focus;
 static uint64_t controls_until;
 static KeySym taps[32];
@@ -56,8 +56,7 @@ static int ntaps, motions, buttons, forwarded;
 #define input_bit(bits, code) ((bits)[code])
 #define proxy_bit(bits, code, value) ((bits)[code] = (value))
 #define proxy_capture(...) ((void)0)
-#define proxy_event_allowed(proxy, event, captured) (!(captured))
-#define proxy_write(...) (++forwarded)
+#define player_event(devices,count,index,event,captured) do { if(!(captured)) ++forwarded; } while(0)
 #define sync_keyboard(...) ((void)0)
 #define XTestFakeMotionEvent(display, ...) ((void)(display), ++motions)
 #define XTestFakeButtonEvent(display, button, pressed, when) ((void)(button), ++buttons)
@@ -86,7 +85,7 @@ static void queue(unsigned type, unsigned code, int value) {
     assert(write(events[1], &event, sizeof event) == sizeof event);
 }
 static void frame(uint64_t now) {
-    send_input(NULL,&pad,1,false,selecting ? NULL : &pointer,selecting,false,100,100,.02f,now);
+    send_input(NULL,&pad,1,false,selecting ? NULL : &pointer,selecting,false,true,100,100,.02f,now);
 }
 int main(void) {
     int mode[2];
@@ -165,10 +164,16 @@ int main(void) {
     queue(EV_ABS,ABS_HAT0X,-1);
     frame(4070);
     assert(ntaps == 12 && taps[11] == XK_Left);
+    selecting=false;
+    queue(EV_KEY,BTN_EAST,1);
+    frame(4071);
+    assert(ntaps == 13 && taps[12] == XK_Escape);
     pad.published = true;
+    pad.pad=false;
     queue(EV_KEY,BTN_NORTH,1);
     frame(4080);
-    assert(ntaps == 12 && forwarded == 1);
+    assert(ntaps == 13 && forwarded == 1);
+    selecting=true;
     assert(write(mode[1], "?S", 2) == 2 && !launcher_mode(&mode[0], &selecting));
     assert(write(mode[1], "PS", 2) == 2 && launcher_mode(&mode[0], &selecting) && selecting);
     assert(write(mode[1], "P", 1) == 1 && launcher_mode(&mode[0], &selecting));
@@ -179,6 +184,7 @@ int main(void) {
     assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, buttons_fd)==0);
     launcher_buttons=buttons_fd[1];
     pad.published=false;
+    pad.pad=true;
     queue(EV_KEY,BTN_NORTH,1);
     queue(EV_KEY,BTN_NORTH,2);
     queue(EV_KEY,BTN_NORTH,0);
@@ -186,7 +192,7 @@ int main(void) {
     frame(4090);
     char action;
     assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)==1 && action=='S');
-    assert(ntaps==13 && taps[12]==XK_Menu);
+    assert(ntaps==14 && taps[13]==XK_Menu);
     assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)<0);
     selecting=false;
     queue(EV_REL,REL_X,10);
@@ -196,7 +202,7 @@ int main(void) {
     frame(4100);
     assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)==1 && action=='P');
     assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)==1 && action=='S');
-    assert(ntaps==14 && taps[13]==XK_Left);
+    assert(ntaps==15 && taps[14]==XK_Left);
     close(buttons_fd[0]);
     close(buttons_fd[1]);
     return 0;

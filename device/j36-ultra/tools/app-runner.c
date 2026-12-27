@@ -57,7 +57,7 @@ static volatile sig_atomic_t resumed;
 static int volume_level = -1;
 static uint64_t volume_until;
 static int keyboard_fd = -1;
-static int notification_fd=-1, host_devices=-1;
+static int notification_fd=-1, host_devices=-1, virtual_devices=-1;
 static struct notification_header notification_frame;
 static char *notification_pixels;
 static bool notification_captured;
@@ -502,7 +502,7 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         }
     }
     if (mkdir(ROOT "/tmp/runtime",0700)<0 || chown(ROOT "/tmp/runtime",65534,65534)<0) return -1;
-    if (debug_app || xbox) {
+    if (virtual_devices>=0) {
         if (mkdir(ROOT "/dev/input",0755)<0 || setenv("SDL_JOYSTICK_DISABLE_UDEV","1",1)<0) return -1;
     }
     if (xbox) {
@@ -617,7 +617,7 @@ struct InputDevice {
     char name[64];
     ino_t host_inode;
     dev_t host_rdev;
-    bool pad, published, keyboard, management_key;
+    bool pad, published, keyboard, management_key, primary, stream;
     unsigned meta;
     float x, y;
     KeySym direction;
@@ -647,6 +647,8 @@ static void close_input(struct InputDevice *input, int gamepads) {
     }
     close(input->fd);
 }
+
+#include "app-player.h"
 
 static void sync_keyboard(struct InputDevice *input) {
     unsigned long keys[INPUT_WORDS(KEY_CNT)] = {0};
@@ -699,6 +701,7 @@ static unsigned refresh_inputs(int directory, int gamepads, struct InputDevice *
         struct stat current;
         if (fstatat(directory, inputs[i].name, &current, AT_SYMLINK_NOFOLLOW) < 0 ||
             current.st_ino != inputs[i].host_inode || current.st_rdev != inputs[i].host_rdev) {
+            if (inputs[i].stream) player_release(inputs,count,i);
             close_input(&inputs[i], gamepads);
             inputs[i] = inputs[--count];
         } else ++i;
@@ -738,19 +741,25 @@ static unsigned refresh_inputs(int directory, int gamepads, struct InputDevice *
             inputs[count++] = device;
             continue;
         }
-        if (gamepads >= 0) {
-            if (!app_gamepad(fd)) { close(fd); continue; }
-            if(proxy_open(&device.proxy,fd,host_devices,gamepads,name)<0) {
-                *retry = true;
-                perror("Managed game controller unavailable (uinput required)");close(fd);continue;
-            }
-            device.published=true;
-            inputs[count++] = device;
-            continue;
-        }
         char hardware[128] = {0};
-        if (ioctl(fd, EVIOCGNAME(sizeof hardware), hardware) >= 0 &&
-            (!strcmp(hardware, "J36 Ultra built-in gamepad") || !strcmp(hardware, "Diamond Stream gamepad")) &&
+        (void)ioctl(fd, EVIOCGNAME(sizeof hardware-1), hardware);
+        bool builtin = id.bustype == BUS_HOST && id.vendor == 0x2454 && id.product == 0x6500;
+        bool remote = id.bustype == BUS_USB && !id.vendor && !id.product &&
+                      id.version == 1 && !strcmp(hardware, "Diamond Stream gamepad");
+        if (gamepads >= 0 && app_gamepad(fd)) {
+            if (remote) {
+                if (!player_stream_source(&device.proxy,fd)) { close(fd); continue; }
+                device.stream=true;
+            } else {
+                if(proxy_open(&device.proxy,fd,host_devices,virtual_devices,gamepads,name)<0) {
+                    *retry = true;
+                    perror("Managed game controller unavailable (uinput required)");close(fd);continue;
+                }
+                device.published=true;
+                device.primary=builtin;
+            }
+        }
+        if ((builtin || remote) &&
             ioctl(fd, EVIOCGABS(ABS_X), &device.axes[0]) >= 0 &&
             ioctl(fd, EVIOCGABS(ABS_Y), &device.axes[1]) >= 0) {
             device.pad = true;
@@ -835,11 +844,11 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
                        int width, int height, float dt, uint64_t now) {
     struct input_event event;
     for(unsigned i=0;i<count;i++) for(unsigned n=0;n<256 && read(inputs[i].fd,&event,sizeof event)==sizeof event;n++) {
-        if(inputs[i].published) {
-            if(event.type==EV_SYN&&event.code==SYN_DROPPED)proxy_capture(&inputs[i].proxy,inputs[i].fd);
-            if(proxy_event_allowed(&inputs[i].proxy,&event,captured))
-                (void)proxy_write(&inputs[i].proxy,event.type,event.code,event.value);
-            continue;
+        if(inputs[i].published || inputs[i].stream) {
+            player_event(inputs,count,i,&event,captured || selecting || keyboard_open);
+            /* Launchers use selection and pointer input. Native games only
+             * consume the private controller. Keep Android touch available. */
+            if(keyboards_only || !inputs[i].pad)continue;
         }
         if(event.type==EV_KEY&&event.code<KEY_CNT) {
             if(captured){proxy_bit(inputs[i].blocked_keys,event.code,event.value!=0);continue;}
@@ -1015,7 +1024,7 @@ static void type_text(Display *display,const char *line) {
 static void capture_held_input(struct InputDevice *inputs,unsigned count)
 {
     for(unsigned i=0;i<count;i++) {
-        if(inputs[i].published)proxy_capture(&inputs[i].proxy,inputs[i].fd);
+        if(inputs[i].published || inputs[i].stream)proxy_capture(&inputs[i].proxy,inputs[i].fd);
         (void)ioctl(inputs[i].fd,EVIOCGKEY(sizeof inputs[i].blocked_keys),inputs[i].blocked_keys);
         for(unsigned code=ABS_HAT0X; code<=ABS_HAT0Y; ++code) {
             struct input_absinfo hat;
@@ -1059,7 +1068,7 @@ static void discard_input(Display *display, struct InputDevice *inputs, unsigned
     struct input_event event;
     for (unsigned i=0; i<count; i++) {
         for (unsigned n=0; n<512 && read(inputs[i].fd,&event,sizeof event)==sizeof event; n++) {}
-        if (inputs[i].published) proxy_capture(&inputs[i].proxy,inputs[i].fd);
+        if (inputs[i].published || inputs[i].stream) proxy_capture(&inputs[i].proxy,inputs[i].fd);
         if (inputs[i].keyboard) sync_keyboard(&inputs[i]);
         if (inputs[i].pad) {
             for (unsigned axis=0; axis<2; axis++) {
@@ -1696,10 +1705,17 @@ int main(int argc,char **argv) {
     notification_fd=open(notification_path,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
     if(notification_fd<0){perror("Notification overlay");return 1;}
     host_devices=open("/dev",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-    if ((debug_app && !debug_apk) || xbox) {
+    bool gamepad_only=(debug_app && !debug_apk) || xbox;
+    if (gamepad_only || (compat && !unified)) {
         int check=host_devices<0?-1:openat(host_devices,"uinput",O_RDWR|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
-        if(check<0){fprintf(stderr,"Managed game controllers require /dev/uinput in the matching Diamond kernel.\n");return 1;}
-        close(check);
+        if(check>=0) {
+            close(check);
+            virtual_devices=open("/sys/devices/virtual",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+        }
+        if(virtual_devices<0 && gamepad_only){
+            fprintf(stderr,"Managed game controllers require uinput and sysfs in the matching Diamond kernel.\n");
+            return 1;
+        }
     }
     char notification_ready[48];int ready_length=snprintf(notification_ready,sizeof notification_ready,"N%ld\n",(long)getpid());
     (void)send(STDIN_FILENO,notification_ready,(size_t)ready_length,MSG_NOSIGNAL);
@@ -1734,7 +1750,7 @@ int main(int argc,char **argv) {
     if(enter_runtime(browser, xbox, android, box86, virtua, camera, neogeo, debug_app && !debug_apk, library_fd, debug_windows ? package : -1, &media_fd, snapshot, argc > 2 ? argv[2] : NULL, stream!=NULL, debug_apk ? program : -1, debug_apk || debug_windows ? guest_source : NULL)<0) { perror("Diamond app environment"); return 1; }
     if (*snapshot) argv[2] = snapshot;
     int gamepads = -1;
-    if ((debug_app && !debug_apk) || xbox) {
+    if (virtual_devices>=0) {
         gamepads = open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (gamepads < 0) { perror("Game controller directory"); return 1; }
     }
@@ -1895,6 +1911,7 @@ int main(int argc,char **argv) {
         if (keyboard_fd >= 0) close(keyboard_fd);
         if(notification_fd>=0)close(notification_fd);
         if(host_devices>=0)close(host_devices);
+        if(virtual_devices>=0)close(virtual_devices);
         if (input_watch >= 0) close(input_watch);
         for(unsigned i=0;i<count;i++)if(inputs[i].proxy.fd>=0)close(inputs[i].proxy.fd);
         if (input_directory >= 0) close(input_directory);
@@ -2112,7 +2129,8 @@ int main(int argc,char **argv) {
             refresh_resolver(resolver_directory,"/tmp/resolv.conf");
             next_resolver_check = monotonic_ms() + 1000;
         }
-        if (input_frames++ % 15 == 0 && (inputs_changed(&input_watch) || retry_inputs)) {
+        if ((input_watch >= 0 && inputs_changed(&input_watch)) ||
+            ((input_watch < 0 || retry_inputs) && input_frames++ % 15 == 0)) {
             uint64_t start = measure_frames ? monotonic_ms() : 0;
             count = refresh_inputs(input_directory, gamepads, inputs, count, &retry_inputs);
             if (measure_frames)
@@ -2232,7 +2250,7 @@ int main(int argc,char **argv) {
         uint64_t input_time = monotonic_ms();
         if (!pointer_mode || notification_captured) pointer.until = 0;
         send_input(display,inputs,count,notification_captured,pointer_mode ? &pointer : NULL,
-                   selecting,(debug_app && !debug_apk) || xbox || keyboard_open,android || debug_apk,
+                   selecting,gamepad_only || keyboard_open,android || debug_apk,
                    var.xres,var.yres,dt,input_time);
         if ((windows_apps>=0 || unified) && launcher_buttons>=0) {
             char request[PATH_MAX+2], id[65], extra;
@@ -2353,6 +2371,7 @@ int main(int argc,char **argv) {
     free(notification_pixels);
     if(notification_fd>=0)close(notification_fd);
     if(host_devices>=0)close(host_devices);
+    if(virtual_devices>=0)close(virtual_devices);
     if(mapped) munmap(mapped,(size_t)visible_end);
     if(scan.pixels) munmap(scan.mapping,scan.length);
     if(server>0) { XCloseDisplay(display); terminate_child(server,SIGTERM); }
