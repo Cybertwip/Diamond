@@ -85,7 +85,7 @@ class NativeHostToolTests(unittest.TestCase):
                 self.check_updater(root.parent)
                 for relative in ("common/flash_gui.py", "common/flash_panel.py",
                                  "alcatel-9006w/device.json", "alcatel-9006w/firehose/prog_firehose.mbn",
-                                 "joinet-j13/flash.py", "vizio-m260va-mx/flash.py", "vizio-m260va-mx/vga.py",
+                                 "joinet-j13/flash.py", "gsv1201s/flash.py", "vizio-m260va-mx/flash.py", "vizio-m260va-mx/vga.py",
                                  "vizio-m260va-mx/vga_gui.py"):
                     self.assertEqual((root / relative).read_text(), Path(relative).name)
                 self.assertEqual((root.parent / helper.VIZIO_SKETCH).read_text(), "Mega sketch")

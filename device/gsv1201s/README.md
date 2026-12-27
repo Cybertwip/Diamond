@@ -66,12 +66,15 @@ J36 USB Debug ──USB 2.0──► Linux host ──DP Alt Mode──► GSV12
    port while running. Close it before using OTA or deployment tools.
 
 On the host, build the viewer from the repository root with a C compiler,
-Make and the SDL2 development package. The USB client needs Python 3.
+Make and the SDL2 development package. The USB client needs Python 3,
+OpenSSH's `ssh-keygen` and read/write access to the J36 serial device.
+Pair once on each new host and accept the prompt on the J36.
 
 ```sh
 make gsv1201s-viewer
 ./build/gsv1201s/receiver-sdl --list
 ./build/gsv1201s/receiver-sdl --bars
+./diamond-debug pair
 ./diamond-debug video --follow | ./build/gsv1201s/receiver-sdl
 ```
 
@@ -85,6 +88,18 @@ single frame, run `./diamond-debug video > frame.dvf`. On the handheld,
 `diamond-mirror -w` can also produce a stream without the debug transport.
 
 ## Porting the receiver
+
+For a Linux companion with a cross toolchain, specify a separate output
+directory and use the SDL2 headers and libraries from the target sysroot.
+For example, with `SYSROOT` pointing to an armhf Debian SDK, run from the
+repository root.
+
+```sh
+lib="$SYSROOT/usr/lib/arm-linux-gnueabihf"
+make -C device/gsv1201s viewer OUT=../../build/gsv1201s/armhf \
+  CC="arm-linux-gnueabihf-gcc --sysroot=$SYSROOT" \
+  SDL2_FLAGS="-I$SYSROOT/usr/include/SDL2 -I$SYSROOT/usr/include/arm-linux-gnueabihf -L$lib -Wl,-rpath-link,$lib -lSDL2"
+```
 
 The freestanding decoder in [receive.c](../common/usb-video/receive.c) takes
 an ordered byte reader. The [wire format](../common/usb-video/stream.h) uses

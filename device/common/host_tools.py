@@ -35,6 +35,7 @@ APP_UPDATE_SUPPORT = (
 VIZIO_SKETCH = Path("firmware/vizio-m260va-mx/M260VA/M260VA.ino")
 VIZIO_SPI_SKETCH = Path("firmware/vizio-m260va-mx/M260VASPI/M260VASPI.ino")
 BOARD_SUPPORT = {
+    "gsv1201s": ("flash.py",),
     "vizio-m260va-mx": ("flash.py", "vga.py", "vga_gui.py", "direct_spi.py", "stock.py", "lzhs.py", "tpv.py"),
     "joinet-j13": ("flash.py", "package.py", "recovery.py", "misc_volume.py",
                    "build-boot.py", "device.json", "kernel/stock.json"),

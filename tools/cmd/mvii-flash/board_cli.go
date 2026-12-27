@@ -169,6 +169,9 @@ Usage:
   flash alcatel-pixi7 diamond|apps|splash [--verify] [--image FILE] [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
   flash joinet-j13 diamond|apps|splash [--verify] [--package DIR] [--yes] [--dry-run]
   flash joinet-j13 verify|recovery [--package DIR]
+  flash gsv1201s [probe] [--compare] [--device VID:PID] [--json]
+  flash gsv1201s --dry-run [--image FILE] [--verify] [--yes] [--reboot]
+        Adapter inspection only. No verified GSV1201S programmer is available.
   flash vizio-m260va-mx gui|ports|check
   flash vizio-m260va-mx upload|probe|listen|identify --port PORT
   flash vizio-m260va-mx backup --port PORT --backup NEW.bin
@@ -180,7 +183,7 @@ Usage:
   flash vizio-m260va-mx verify --spi --port PORT --chip NAME --image STOCK.bin
   flash vizio-m260va-mx flash --spi --image STOCK.bin (--dry-run | --port PORT --chip NAME --backup NEW.bin)
   flash alcatel-pixi7 diagnostic [--yes] [--reboot] [--device ID] [--package DIR] [--dry-run]
-  flash list [j36-ultra|alcatel-pixi7|vizio-m260va-mx]
+  flash list [j36-ultra|alcatel-pixi7|vizio-m260va-mx|gsv1201s]
 
 M260VA upload replaces the Mega 2560 sketch. TV flash uses its VGA UART and
 checks an 8 MiB NOR image. Direct SPI uses a separate sketch, flashrom and a
@@ -366,6 +369,13 @@ func parseBoardOptions(args []string) (boardOptions, error) {
 }
 
 func runBoardFlash(args []string, in io.Reader, out, stderr io.Writer) error {
+	// Never pass a display converter to a storage or handheld updater.
+	if len(args) > 0 && args[0] == "gsv1201s" {
+		return runBoardPython("gsv1201s", args[1:], in, out, stderr)
+	}
+	if len(args) >= 2 && args[0] == "list" && args[1] == "gsv1201s" {
+		return runBoardPython("gsv1201s", append([]string{"probe"}, args[2:]...), in, out, stderr)
+	}
 	// Route updates before board-specific commands, including the J13 flasher.
 	// A missing helper or invalid selection must never enter the image path.
 	if len(args) >= 2 && args[1] == "--update" {
