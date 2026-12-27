@@ -14,24 +14,32 @@ public final class DisplayManager {
 		void onDisplayChanged(int displayId);
 	}
 
-	public Display getDisplay(int dummy) {
-		return new Display();
+	public Display getDisplay(int displayId) {
+		return displayId == Display.DEFAULT_DISPLAY ? new Display() : null;
 	}
 
 	/* AOSP DisplayManagerGlobal.mDisplayListeners: the listeners of all DisplayManagers with the looper or
 	 * executor their events go to (DisplayListenerDelegate); ATL has one display that is never added or
-	 * removed, it only changes when the compositor rotates it */
+	 * removed. Its rotation and refresh rate can change. */
 	private static final class Delegate {
 		final DisplayListener listener;
 		final Handler handler;
 		final java.util.concurrent.Executor executor;
-		final long eventFilter;
+		volatile long eventFilter;
+		volatile boolean implicit;
+		volatile boolean removed;
 
-		Delegate(DisplayListener listener, Handler handler, java.util.concurrent.Executor executor, long eventFilter) {
+		Delegate(DisplayListener listener, Handler handler, java.util.concurrent.Executor executor, long eventFilter, boolean implicit) {
 			this.listener = listener;
 			this.handler = handler;
 			this.executor = executor;
 			this.eventFilter = eventFilter;
+			this.implicit = implicit;
+		}
+
+		boolean accepts(long event) {
+			return !removed && ((eventFilter & event) != 0 ||
+					(event == EVENT_TYPE_DISPLAY_REFRESH_RATE && implicit && sRefreshRateRequested));
 		}
 	}
 
@@ -44,6 +52,13 @@ public final class DisplayManager {
 	public static final long EVENT_TYPE_DISPLAY_BRIGHTNESS = 1L << 5;
 
 	private static final java.util.ArrayList<Delegate> sDisplayListeners = new java.util.ArrayList<>();
+	private static volatile boolean sRefreshRateRequested;
+
+	/** @hide Legacy listeners follow refresh changes once the app queries the rate. */
+	public static void registerForRefreshRateChanges() {
+		if (!sRefreshRateRequested)
+			sRefreshRateRequested = true;
+	}
 
 	private static int findDisplayListenerLocked(DisplayListener listener) {
 		for (int i = 0; i < sDisplayListeners.size(); i++) {
@@ -56,15 +71,32 @@ public final class DisplayManager {
 	/* AOSP DisplayManager.registerDisplayListener(DisplayListener, Handler): the events go to the handler's
 	 * looper, without one to the looper of the calling thread (DisplayManagerGlobal.getLooperForHandler()) */
 	public void registerDisplayListener(DisplayListener listener, Handler handler) {
+		register(listener, handler, null, EVENT_TYPE_DISPLAY_ADDED | EVENT_TYPE_DISPLAY_CHANGED | EVENT_TYPE_DISPLAY_REMOVED, true);
+	}
+
+	public void registerDisplayListener(DisplayListener listener, Handler handler, long eventFilter) {
+		register(listener, handler, null, eventFilter, false);
+	}
+
+	private void register(DisplayListener listener, Handler handler, java.util.concurrent.Executor executor, long eventFilter, boolean implicit) {
 		if (listener == null) {
 			throw new IllegalArgumentException("listener must not be null");
 		}
-		Looper looper = handler != null ? handler.getLooper() : Looper.myLooper();
-		if (looper == null)
-			looper = Looper.getMainLooper();
+		if (eventFilter == 0)
+			throw new IllegalArgumentException("The set of events to listen to must not be empty.");
 		synchronized (sDisplayListeners) {
-			if (findDisplayListenerLocked(listener) < 0)
-				sDisplayListeners.add(new Delegate(listener, new Handler(looper), null, EVENT_TYPE_DISPLAY_ADDED | EVENT_TYPE_DISPLAY_CHANGED | EVENT_TYPE_DISPLAY_REMOVED));
+			int index = findDisplayListenerLocked(listener);
+			if (index >= 0) {
+				Delegate delegate = sDisplayListeners.get(index);
+				delegate.eventFilter = eventFilter;
+				delegate.implicit = implicit;
+				return;
+			}
+			if (executor == null) {
+				Looper looper = handler != null ? handler.getLooper() : Looper.myLooper();
+				handler = new Handler(looper != null ? looper : Looper.getMainLooper());
+			}
+			sDisplayListeners.add(new Delegate(listener, handler, executor, eventFilter, implicit));
 		}
 	}
 
@@ -76,7 +108,7 @@ public final class DisplayManager {
 		synchronized (sDisplayListeners) {
 			int index = findDisplayListenerLocked(listener);
 			if (index >= 0)
-				sDisplayListeners.remove(index);
+				sDisplayListeners.remove(index).removed = true;
 		}
 	}
 
@@ -89,26 +121,30 @@ public final class DisplayManager {
 		if (executor == null) {
 			throw new IllegalArgumentException("executor must not be null");
 		}
-		synchronized (sDisplayListeners) {
-			if (findDisplayListenerLocked(listener) < 0)
-				sDisplayListeners.add(new Delegate(listener, null, executor, eventFilter));
-		}
+		register(listener, null, executor, eventFilter, false);
 	}
 
 	/** @hide DisplayManagerGlobal.handleDisplayEvent(displayId, EVENT_DISPLAY_CHANGED) */
 	public static void notifyDisplayChanged(final int displayId) {
+		dispatch(displayId, EVENT_TYPE_DISPLAY_CHANGED);
+	}
+
+	/** @hide GDK refresh rate change without a rotation or layout change. */
+	public static void notifyRefreshRateChanged(int displayId) {
+		dispatch(displayId, EVENT_TYPE_DISPLAY_REFRESH_RATE);
+	}
+
+	private static void dispatch(int displayId, long event) {
 		Delegate[] delegates;
 		synchronized (sDisplayListeners) {
 			delegates = sDisplayListeners.toArray(new Delegate[0]);
 		}
 		for (final Delegate d : delegates) {
-			if ((d.eventFilter & EVENT_TYPE_DISPLAY_CHANGED) == 0)
+			if (!d.accepts(event))
 				continue;
-			Runnable r = new Runnable() {
-				@Override
-				public void run() {
+			Runnable r = () -> {
+				if (d.accepts(event))
 					d.listener.onDisplayChanged(displayId);
-				}
 			};
 			if (d.executor != null)
 				d.executor.execute(r);

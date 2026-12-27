@@ -23,8 +23,35 @@
 #include "../app/android_app_Activity.h"
 #include "../views/android_view_Display.h"
 
+/* GDK reports millihertz, including fractional rates. Some X servers return
+ * zero when the monitor timing is unknown. Track changes on the active output
+ * even when a mode switch leaves the size of the window unchanged. */
+static GdkMonitor *refresh_monitor;
+static gulong refresh_handler;
+
+static void refresh_changed_cb(GdkMonitor *monitor, GParamSpec *spec, gpointer data)
+{
+	JNIEnv *env = get_jni_env();
+	jclass display = _CACHED_CLASS(Display);
+	(*env)->CallStaticVoidMethod(env, display, _STATIC_METHOD(display, "setRefreshRate", "(I)V"),
+	                             gdk_monitor_get_refresh_rate(monitor));
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
+}
+
 static void monitor_changed_cb(GdkSurface *surface, GdkMonitor *monitor, jobject configuration)
 {
+	if (!monitor)
+		return;
+	if (monitor != refresh_monitor) {
+		if (refresh_monitor)
+			g_signal_handler_disconnect(refresh_monitor, refresh_handler);
+		g_set_object(&refresh_monitor, monitor);
+		refresh_handler = g_signal_connect(monitor, "notify::refresh-rate", G_CALLBACK(refresh_changed_cb), NULL);
+		refresh_changed_cb(monitor, NULL, NULL);
+	}
 	JNIEnv *env = get_jni_env();
 	GdkRectangle geometry;
 	gdk_monitor_get_geometry(monitor, &geometry);
@@ -211,7 +238,7 @@ JNIEXPORT void JNICALL Java_android_content_Context_native_1updateConfigFromWind
 	else
 		g_object_ref(monitor);
 	monitor_changed_cb(NULL, monitor, config);
-	g_object_unref(monitor);
+	g_clear_object(&monitor);
 }
 
 /* the highest scale of the monitors, since the window can be moved to any of them */
@@ -232,6 +259,7 @@ JNIEXPORT void JNICALL Java_android_content_Context_native_1updateConfig(JNIEnv 
 	GdkDisplay *display = gdk_display_get_default();
 	GdkMonitor *monitor = g_list_model_get_item(gdk_display_get_monitors(display), 0);
 	monitor_changed_cb(NULL, monitor, config);
+	g_clear_object(&monitor);
 
 	/* DisplayContent.computeScreenConfiguration() and PhoneWindowManager.adjustConfigurationLw(): a keyboard
 	 * makes the configuration QWERTY with the hard keyboard not hidden, without one it is NOKEYS with the hard

@@ -12,19 +12,21 @@ public final class Display {
 	public static final int DEFAULT_DISPLAY = 0;
 	/* AOSP Display.INVALID_DISPLAY */
 	public static final int INVALID_DISPLAY = -1;
+	public static final int INVALID_DISPLAY_WIDTH = -1;
+	public static final int INVALID_DISPLAY_HEIGHT = -1;
+	public static final float INVALID_DISPLAY_REFRESH_RATE = 0f;
 
-	public static int window_width = 960;
-	public static int window_height = 540;
+	public static volatile int window_width = 960;
+	public static volatile int window_height = 540;
 
-	// FIXME: what do we return here?
-	// we don't want to hardcode this stuff, but at the same time the apps can cache it
 	public void getMetrics(DisplayMetrics outMetrics) {
-		outMetrics.widthPixels = Display.window_width;
-		outMetrics.heightPixels = Display.window_height;
+		// ATL's logical display is the GTK window. Refill density and the
+		// non-compatibility fields too when the caller reuses a metrics object.
+		outMetrics.setToDefaults();
 	}
 
 	public void getRealMetrics(DisplayMetrics outMetrics) {
-		getMetrics(outMetrics); // probably?
+		getMetrics(outMetrics);
 	}
 
 	/* ATL has no display flags (no secure/private/presentation displays) */
@@ -73,7 +75,7 @@ public final class Display {
 
 	/* AOSP Display.getRotation(): the rotation of the display from its natural orientation, here the
 	 * transform the compositor gives the monitor of the window (android_view_Display.c) */
-	private static int sRotation = 0 /*ROTATION_0*/;
+	private static volatile int sRotation = 0 /*ROTATION_0*/;
 
 	public int getRotation() {
 		return sRotation;
@@ -90,8 +92,25 @@ public final class Display {
 		android.hardware.display.DisplayManager.notifyDisplayChanged(DEFAULT_DISPLAY);
 	}
 
+	private static final int DEFAULT_MILLIHZ = 60000;
+	private static volatile int sRefreshMilliHz = DEFAULT_MILLIHZ;
+
+	/* Called by the GDK monitor tracker on initial configuration and changes. */
+	static void setRefreshRate(int milliHz) {
+		int rate = milliHz > 0 ? milliHz : DEFAULT_MILLIHZ;
+		if (sRefreshMilliHz == rate)
+			return;
+		sRefreshMilliHz = rate;
+		android.hardware.display.DisplayManager.notifyRefreshRateChanged(DEFAULT_DISPLAY);
+	}
+
+	static long frameIntervalNanos() {
+		return 1_000_000_000_000L / sRefreshMilliHz;
+	}
+
 	public float getRefreshRate() {
-		return 60; // FIXME
+		android.hardware.display.DisplayManager.registerForRefreshRateChanges();
+		return sRefreshMilliHz / 1000f;
 	}
 
 	/* AOSP Display.getDeviceProductInfo(): DisplayInfo.deviceProductInfo, set only for a display whose EDID the
@@ -303,7 +322,8 @@ public final class Display {
 	}
 
 	public long getPresentationDeadlineNanos() {
-		return 0; // what else...
+		// ATL presents through GTK with no separate composition offset.
+		return frameIntervalNanos();
 	}
 
 	public void getSize(Point size) {
@@ -323,28 +343,43 @@ public final class Display {
 	}
 
 	public Display.Mode getMode() {
-		return new Display.Mode();
+		return new Mode(1, window_width, window_height, sRefreshMilliHz / 1000f);
 	}
 
 	public static final class Mode implements android.os.Parcelable {
 
-		/* AOSP keeps these as fields; ATL's own mode reads the window live, a mode un-parceled from AOSP's format is a snapshot */
-		private boolean mFixed;
-		private int mModeId;
-		private int mParentModeId = -1; // AOSP INVALID_MODE_ID
-		private int mFlags;
-		private int mWidth;
-		private int mHeight;
-		private float mPeakRefreshRate;
-		private float mVsyncRate;
-		private float[] mAlternativeRefreshRates = new float[0];
-		private int[] mSupportedHdrTypes = new int[0];
+		/* Retained modes, including ones sent through a Parcel, are snapshots. */
+		public static final int INVALID_MODE_ID = -1;
+		private final int mModeId;
+		private final int mParentModeId;
+		private final int mFlags;
+		private final int mWidth;
+		private final int mHeight;
+		private final float mPeakRefreshRate;
+		private final float mVsyncRate;
+		private final float[] mAlternativeRefreshRates;
+		private final int[] mSupportedHdrTypes;
 
-		Mode() {}
+		public Mode(int width, int height, float refreshRate) {
+			this(INVALID_MODE_ID, width, height, refreshRate);
+		}
+
+		public Mode(int modeId, int width, int height, float refreshRate) {
+			this(modeId, width, height, refreshRate, new float[0], new int[0]);
+		}
+
+		public Mode(int modeId, int width, int height, float refreshRate,
+		            float[] alternativeRefreshRates, int[] supportedHdrTypes) {
+			this(modeId, width, height, refreshRate, refreshRate, alternativeRefreshRates, supportedHdrTypes);
+		}
+
+		public Mode(int modeId, int width, int height, float refreshRate, float vsyncRate,
+		            float[] alternativeRefreshRates, int[] supportedHdrTypes) {
+			this(modeId, INVALID_MODE_ID, 0, width, height, refreshRate, vsyncRate, alternativeRefreshRates, supportedHdrTypes);
+		}
 
 		private Mode(int modeId, int parentModeId, int flags, int width, int height, float refreshRate, float vsyncRate,
 		             float[] alternativeRefreshRates, int[] supportedHdrTypes) {
-			mFixed = true;
 			mModeId = modeId;
 			mParentModeId = parentModeId;
 			mFlags = flags;
@@ -377,9 +412,9 @@ public final class Display {
 			out.writeInt(getPhysicalWidth());
 			out.writeInt(getPhysicalHeight());
 			out.writeFloat(getRefreshRate());
-			out.writeFloat(mFixed ? mVsyncRate : getRefreshRate());
-			out.writeFloatArray(getAlternativeRefreshRates());
-			out.writeIntArray(getSupportedHdrTypes());
+			out.writeFloat(mVsyncRate);
+			out.writeFloatArray(mAlternativeRefreshRates);
+			out.writeIntArray(mSupportedHdrTypes);
 		}
 
 		public static final android.os.Parcelable.Creator<Mode> CREATOR = new android.os.Parcelable.Creator<Mode>() {
@@ -396,37 +431,67 @@ public final class Display {
 
 		/* AOSP Display.Mode.getModeId(); ATL has a single valid mode (AOSP INVALID_MODE_ID is -1) */
 		public int getModeId() {
-			if (mFixed) return mModeId;
-			return 1;
+			return mModeId;
 		}
 
 		/* AOSP Display.Mode.getRefreshRate(); the same rate Display.getRefreshRate() reports */
 		public float getRefreshRate() {
-			if (mFixed) return mPeakRefreshRate;
-			return 60;
+			return mPeakRefreshRate;
+		}
+
+		public float getVsyncRate() {
+			return mVsyncRate;
 		}
 
 		public int getPhysicalWidth() {
-			if (mFixed) return mWidth;
-			return window_width;
+			return mWidth;
 		}
 
 		public int getPhysicalHeight() {
-			if (mFixed) return mHeight;
-			return window_height;
+			return mHeight;
 		}
 
 		/* AOSP Display.Mode.getAlternativeRefreshRates(): the other rates of the same resolution; ATL has one mode */
 		public float[] getAlternativeRefreshRates() {
-			if (mFixed) return java.util.Arrays.copyOf(mAlternativeRefreshRates, mAlternativeRefreshRates.length);
-			return new float[0];
+			return mAlternativeRefreshRates.clone();
 		}
 
 		/* AOSP 16 Display.Mode.getSupportedHdrTypes(): a copy of mSupportedHdrTypes; ATL's display has no
 		 * HDR (getHdrCapabilities() is null, isHdr() false), so the mode supports none */
 		public int[] getSupportedHdrTypes() {
-			if (mFixed) return java.util.Arrays.copyOf(mSupportedHdrTypes, mSupportedHdrTypes.length);
-			return new int[0];
+			return mSupportedHdrTypes.clone();
+		}
+
+		public boolean matches(int width, int height, float refreshRate) {
+			return mWidth == width && mHeight == height && Float.compare(mPeakRefreshRate, refreshRate) == 0;
+		}
+
+		public boolean isResolutionSet() {
+			return mWidth != INVALID_DISPLAY_WIDTH && mHeight != INVALID_DISPLAY_HEIGHT;
+		}
+
+		public boolean isRefreshRateSet() {
+			return mPeakRefreshRate != INVALID_DISPLAY_REFRESH_RATE;
+		}
+
+		@Override
+		public boolean equals(Object obj) {
+			if (this == obj) return true;
+			if (!(obj instanceof Mode)) return false;
+			Mode other = (Mode) obj;
+			return mModeId == other.mModeId && matches(other.mWidth, other.mHeight, other.mPeakRefreshRate)
+					&& java.util.Arrays.equals(mAlternativeRefreshRates, other.mAlternativeRefreshRates)
+					&& java.util.Arrays.equals(mSupportedHdrTypes, other.mSupportedHdrTypes);
+		}
+
+		@Override
+		public int hashCode() {
+			int hash = 17 + mModeId;
+			hash = 17 * hash + mWidth;
+			hash = 17 * hash + mHeight;
+			hash = 17 * hash + Float.floatToIntBits(mPeakRefreshRate);
+			hash = 17 * hash + java.util.Arrays.hashCode(mAlternativeRefreshRates);
+			return 17 * hash + java.util.Arrays.hashCode(mSupportedHdrTypes);
 		}
 	}
 

@@ -141,15 +141,17 @@ public final class Choreographer {
 		mLooper = looper;
 		mHandler = new FrameHandler(looper);
 		mLastFrameTimeNanos = Long.MIN_VALUE;
-		mFrameIntervalNanos = (long)(1000000000 / getRefreshRate());
+		mFrameIntervalNanos = Display.frameIntervalNanos();
 		mCallbackQueues = new CallbackQueue[CALLBACK_LAST + 1];
 		for (int i = 0; i <= CALLBACK_LAST; i++) {
 			mCallbackQueues[i] = new CallbackQueue();
 		}
 	}
-	private static float getRefreshRate() {
-		/*DisplayInfo di = DisplayManagerGlobal.getInstance().getDisplayInfo(Display.DEFAULT_DISPLAY);*/
-		return 60 /*di.refreshRate*/; // FIXME
+	/** @hide The interval most recently used to dispatch a frame. */
+	public long getFrameIntervalNanos() {
+		synchronized (mLock) {
+			return mFrameIntervalNanos;
+		}
 	}
 	/**
 	 * Gets the choreographer for the calling thread.  Must be called from
@@ -438,6 +440,9 @@ public final class Choreographer {
 			if (!mFrameScheduled) {
 				return; // no work to do
 			}
+			// Use one coherent interval for jitter correction and every callback
+			// in this frame, even when a monitor changes during dispatch.
+			mFrameIntervalNanos = Display.frameIntervalNanos();
 			startNanos = System.nanoTime();
 			final long jitterNanos = startNanos - frameTimeNanos;
 			if (jitterNanos >= mFrameIntervalNanos) {
