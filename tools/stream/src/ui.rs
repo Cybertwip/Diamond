@@ -782,9 +782,10 @@ impl Panel {
                     } else {
                         rect.center()
                     };
-                    if idx>=17 {
-                        let dir=[vec2(0.,-1.),vec2(0.,1.),vec2(-1.,0.),vec2(1.,0.)][idx-17];
-                        p.arrow(key_pos-dir*7.,dir*14.,Stroke::new(1.8_f32,INK));
+                    if idx >= 17 {
+                        let dir =
+                            [vec2(0., -1.), vec2(0., 1.), vec2(-1., 0.), vec2(1., 0.)][idx - 17];
+                        p.arrow(key_pos - dir * 7., dir * 14., Stroke::new(1.8_f32, INK));
                     } else {
                         text(p, key_pos, Align2::CENTER_CENTER, key, 16., INK);
                     }

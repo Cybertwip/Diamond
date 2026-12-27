@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 //! Playback-only stereo PCM. The network and system audio callbacks never wait
 //! for one another. A stalled display cannot grow the playback delay forever.
+#[cfg(not(target_os = "linux"))]
+use std::time::Duration;
 use std::{
     collections::VecDeque,
     sync::{
@@ -9,8 +11,6 @@ use std::{
     },
     thread,
 };
-#[cfg(not(target_os="linux"))]
-use std::time::Duration;
 type Stereo = [i16; 2];
 
 pub const MAX_BYTES: usize = 32768;
@@ -82,8 +82,13 @@ impl Queue {
         // Buffer at most one 24 Hz interval at startup. Short UI effects
         // must also play when no more audio arrives.
         let threshold = self.rate as usize * 42 / 1000;
-        if !self.playing && self.frames.len() < threshold && self.waiting < output as usize * 42 / 1000 {
-            if !self.frames.is_empty() { self.waiting+=frames.len(); }
+        if !self.playing
+            && self.frames.len() < threshold
+            && self.waiting < output as usize * 42 / 1000
+        {
+            if !self.frames.is_empty() {
+                self.waiting += frames.len();
+            }
             frames.fill([0; 2]);
             return;
         }
@@ -264,10 +269,10 @@ mod tests {
         assert_eq!(q.frames.len(), 1);
         q.render(&mut samples, 48000);
         assert!(samples.iter().all(|p| p == &[0, 0]));
-        let mut heard=false;
+        let mut heard = false;
         for _ in 0..20 {
-            q.render(&mut samples,48000);
-            heard |= samples[0]==[1,0];
+            q.render(&mut samples, 48000);
+            heard |= samples[0] == [1, 0];
         }
         assert!(heard && q.frames.is_empty());
     }

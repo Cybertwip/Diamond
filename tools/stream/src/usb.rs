@@ -380,15 +380,12 @@ struct Link<'a, S> {
 }
 
 impl<S: Read + Write> Link<'_, S> {
-    fn read(&mut self, mut buf: &mut [u8]) -> Result<()> {
-        let mut last = Instant::now();
-        while !buf.is_empty() {
+    fn read_some(&mut self, buf: &mut [u8]) -> Result<usize> {
+        let last = Instant::now();
+        loop {
             match self.serial.read(buf) {
                 Ok(0) => return Err("USB disconnected".into()),
-                Ok(n) => {
-                    buf = &mut buf[n..];
-                    last = Instant::now();
-                }
+                Ok(n) => return Ok(n),
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -402,7 +399,6 @@ impl<S: Read + Write> Link<'_, S> {
                 Err(e) => return Err(e.into()),
             }
         }
-        Ok(())
     }
 
     fn command(&mut self, cmd: &str) -> Result<String> {
@@ -429,23 +425,7 @@ impl<S: Read + Write> Link<'_, S> {
                 if used == header.len() {
                     break;
                 }
-                let last = Instant::now();
-                let n = loop {
-                    match self.serial.read(&mut header[used..]) {
-                        Ok(0) => return Err("USB disconnected".into()),
-                        Ok(n) => break n,
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
-                            ) && !self.session.cancelled()
-                                && last.elapsed() < Duration::from_secs(3) =>
-                        {
-                            continue
-                        }
-                        Err(error) => return Err(error.into()),
-                    }
-                };
+                let n = self.read_some(&mut header[used..])?;
                 used += n;
             }
             let Some(i) = header[..used].iter().position(|&b| b == b'\n') else {
@@ -472,7 +452,10 @@ impl<S: Read + Write> Link<'_, S> {
             self.pending.extend_from_slice(&header[tail..used]);
             body.resize(len, 0);
             body[..payload.len()].copy_from_slice(payload);
-            self.read(&mut body[payload.len()..])?;
+            let mut offset = payload.len();
+            while offset < len {
+                offset += self.read_some(&mut body[offset..])?;
+            }
             if status == Some("ERR") {
                 return Err(String::from_utf8_lossy(body).trim().to_string().into());
             }

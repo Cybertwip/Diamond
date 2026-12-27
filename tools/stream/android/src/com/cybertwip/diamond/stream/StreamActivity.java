@@ -435,6 +435,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         mapping(panel, "Left stick", "Arrow keys");
         mapping(panel, "A   B   X   Y", "J   K   U   I");
         mapping(panel, "L   R   L2   R2", "Q   E   1   3");
+        mapping(panel, "L3   /   R3", "Z   /   X");
         mapping(panel, "Start   /   Select", "Enter   /   Backspace");
         mapping(panel, "Menu", "Tab");
         mapping(panel, "Exit full screen", "Esc");

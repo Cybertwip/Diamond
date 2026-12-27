@@ -272,3 +272,111 @@ fn linux_usb_service() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn usb_av_with_controls_and_audio_only_packets() -> Result<()> {
+    let Ok(fixture) = env::var("DIAMOND_STREAM_FIXTURE") else {
+        return Ok(());
+    };
+    let data = fs::read(fixture)?;
+    let first = 16 + u32::from_le_bytes(data[8..12].try_into()?) as usize;
+    let mut bridge = Bridge {
+        input: Cursor::new(Vec::new()),
+        sent: Vec::new(),
+    };
+    for text in [
+        "Diamond J36 debug 1\n",
+        "pair-v1 video-dvf1 video-av1 video-pad1\n",
+        &"ab".repeat(32),
+        "trusted\n",
+    ] {
+        bridge.reply(1, text.as_bytes());
+    }
+    for video in [&data[..first], &[][..], &data[first..]] {
+        let mut av = (video.len() as u32).to_le_bytes().to_vec();
+        av.extend_from_slice(&48000u32.to_le_bytes());
+        av.extend_from_slice(video);
+        av.extend_from_slice(&[0, 128, 255, 127]);
+        bridge.reply(2, &av);
+    }
+    let session = Session::default();
+    session.latest.lock().unwrap().muted = true;
+    let dir = tempfile::tempdir()?;
+    session.stream(&mut bridge, dir.path(), &|| {
+        let mut update = session.latest.lock().unwrap();
+        assert!(update.supports_pad && update.supports_audio);
+        if update
+            .image
+            .as_ref()
+            .is_some_and(|im| im[(639, 479)] == Color32::WHITE)
+        {
+            session.stop();
+        } else {
+            update.input.set(Some([16, 0, 0, 0, 129, 0, 0, 0]));
+        }
+    })?;
+    let sent = String::from_utf8(bridge.sent)?;
+    assert!(sent.ends_with("MIXDBG/2 VIDEO-AV\nMIXDBG/2 VIDEO-AV-NEXT 1000000081000000\nMIXDBG/2 VIDEO-AV-NEXT 1000000081000000\n"));
+    Ok(())
+}
+
+// Use the real ARM wire format, decoder, mailbox and pacing loop. This
+// exercises the host side without treating a repeated image as new video.
+#[test]
+fn paced_delivery_with_live_rate_changes() -> Result<()> {
+    let Ok(fixture) = env::var("DIAMOND_STREAM_FIXTURE") else {
+        return Ok(());
+    };
+    let data = fs::read(fixture)?;
+    let key_size = 16 + u32::from_le_bytes(data[8..12].try_into()?) as usize;
+    let session = Session::default();
+    session.set_rate(FrameRate::Fps60);
+    let rates = [FrameRate::Fps60, FrameRate::Fps30, FrameRate::Fps24];
+    let mut index = 0;
+    let mut count = 0;
+    let mut start = Instant::now();
+    let mut sequence = 0u16;
+    let mut delta = data[key_size..].to_vec();
+    session.frames(
+        &|| {
+            session.latest.lock().unwrap().image.take();
+        },
+        false,
+        false,
+        |first, _, buf| {
+            buf.clear();
+            if first {
+                buf.extend_from_slice(&data[..key_size]);
+                start = Instant::now();
+            } else {
+                sequence += 1;
+                delta[4..6].copy_from_slice(&sequence.to_le_bytes());
+                *delta.last_mut().unwrap() ^= 1;
+                let mut hash = adler2::Adler32::new();
+                hash.write_slice(&delta[..12]);
+                hash.write_slice(&delta[16..]);
+                delta[12..16].copy_from_slice(&hash.checksum().to_le_bytes());
+                buf.extend_from_slice(&delta);
+                count += 1;
+                if count == rates[index] as usize {
+                    let actual = count as f64 / start.elapsed().as_secs_f64();
+                    eprintln!(
+                        "Host delivery target {} FPS, measured {actual:.1} FPS",
+                        rates[index] as usize
+                    );
+                    assert!(actual < rates[index] as usize as f64 * 1.15);
+                    index += 1;
+                    if index == rates.len() {
+                        session.stop();
+                    } else {
+                        session.set_rate(rates[index]);
+                        count = 0;
+                        start = Instant::now();
+                    }
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}

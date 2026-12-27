@@ -101,6 +101,8 @@ final class AndroidInput implements InputManager.InputDeviceListener {
             case KEYCODE_E: return Pad.R;
             case KEYCODE_1: return Pad.L2;
             case KEYCODE_3: return Pad.R2;
+            case KEYCODE_Z: return Pad.L3;
+            case KEYCODE_X: return Pad.R3;
             case KEYCODE_ENTER: return Pad.START;
             case KEYCODE_DEL: return Pad.SELECT;
             case KEYCODE_TAB: return Pad.MENU;

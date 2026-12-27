@@ -91,6 +91,23 @@ static void mirror_fixture(int pull)
     for (unsigned x = 0; x < DV_WIDTH; ++x) row[x] = bars[x / 128];
     for (unsigned i = 0; i < DV_HEIGHT; ++i)
         assert(write(panel, row, sizeof row) == sizeof row);
+    /* Exercise the actual capture envelope with signed stereo samples,
+     * including the audio-only case after a static video frame. */
+    struct dv_capture *av=dv_capture_open(path);
+    assert(av);
+    int pcm[2];
+    assert(pipe(pcm)==0);
+    av->playback=pcm[0];
+    uint8_t sample[]={0x80,0xbb,0,0,0,0x80,0xff,0x7f}, *data=NULL;
+    for (int i=0;i<2;++i) {
+        assert(write(pcm[1],sample,sizeof sample)==sizeof sample);
+        size_t n=dv_capture_pull(av,1,&data);
+        assert((i ? n==12 : n>12) && n==12+dv_get32(data));
+        assert(dv_get32(data+4)==48000 && !memcmp(data+n-4,sample+4,4));
+    }
+    close(pcm[1]);
+    assert(dv_capture_pull(av,1,&data)==8 && !dv_get32(data+4));
+    dv_capture_close(av);
     char *args[] = {"mirror", pull ? "-p" : "-w", "-v", "-f", path, NULL};
     assert(!mirror_main(5, args));
     if (!pull) assert(ticks == 3);

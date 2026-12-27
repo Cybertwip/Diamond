@@ -27,6 +27,7 @@ Only a focused, live viewer sends input. Opening the controls, leaving the app o
 | Left stick | Arrow keys |
 | A, B, X, Y | J, K, U, I |
 | L, R, L2, R2 | Q, E, 1, 3 |
+| L3, R3 | Z, X |
 | Start, Select, Menu | Enter, Backspace, Tab |
 | Exit full screen | Esc |
 
