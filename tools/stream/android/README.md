@@ -17,7 +17,11 @@ Update the dashboard and shared apps for audio on USB and Wi-Fi. Older senders c
 
 ## Gamepad and keyboard
 
-Tap the gamepad icon beside the title. Turn on **GIP / HID gamepads** or **External keyboard**, then tap **Done**. Both are off on first launch. Android must recognize the controller as a gamepad or joystick. Wired GIP support depends on the phone's drivers. USB and Bluetooth HID devices can share the session.
+Tap the gamepad icon beside the title. Turn on **GIP / HID gamepads** or **External keyboard**, then tap **Done**. Both are off on first launch. Android handles Bluetooth and USB HID controllers and gamepads supported by its system drivers.
+
+If Android has no gamepad driver for a supported wired Xbox One, Xbox Series, PDP, PowerA or Virtua J36 GIP controller, Stream can read it directly using USB Host. Approve the separate controller USB prompt while streaming. Toggle gamepads off and on to retry a denied request. Stream leaves controllers claimed by system drivers alone.
+
+Use a USB host hub to connect both a wired controller and the J36 over USB, or stream over Wi-Fi and connect the controller directly to the phone. Guide sends Menu, View sends Select and the Xbox Menu button sends Start.
 
 Only a focused, live viewer sends input. Opening the controls, leaving the app or disconnecting a controller releases its inputs. Older J36 firmware can continue receiving video without input. Install the current dashboard and apps OTA for controls on both links.
 

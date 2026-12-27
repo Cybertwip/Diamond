@@ -41,10 +41,10 @@ def jdk_tool(name):
 def test(folder):
     classes = folder / "checks"
     classes.mkdir()
-    java = ["Discovery", "Frames", "Identity", "MixDebug", "StreamLink", "Pad", "AndroidInput"]
+    java = ["Discovery", "Frames", "Identity", "MixDebug", "StreamLink", "Pad", "AndroidInput", "Gip"]
     api = sdk_path() / "platforms/android-36/android.jar"
     run(jdk_tool("javac"), "--release", "17", "-classpath", api, "-d", classes, *(SOURCES / (name + ".java") for name in java),
-        HERE / "tests/StreamTest.java")
+        HERE / "tests/StreamTest.java", HERE / "tests/GipTest.java")
     args = []
     if os.name == "posix":
         fixture = folder / "encoder"

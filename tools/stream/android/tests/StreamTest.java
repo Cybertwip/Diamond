@@ -209,6 +209,7 @@ public final class StreamTest {
         frames();
         invalidReply();
         controls();
+        GipTest.run();
         audio();
         usb(keyframe(), delta(), false, false, false);
         usb(keyframe(), delta(), false, true, false);
