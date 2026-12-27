@@ -161,35 +161,62 @@ static inline void virtua_view_title(int source,int stage)
     }
 }
 
+/* Older INSTALL and current single-file deployments have no directory
+ * marker. Publish an identity record instead of linking the binary. */
+static inline int single_file_marker(int tile,const struct stat *st,int create)
+{
+    char expected[128], actual[128];
+    int len=snprintf(expected,sizeof expected,"single %llu %llu %lld %ld",
+        (unsigned long long)st->st_dev,(unsigned long long)st->st_ino,
+        (long long)st->st_ctim.tv_sec,(long)st->st_ctim.tv_nsec);
+    if (len<0 || (size_t)len>=sizeof expected) return -1;
+    int fd=openat(tile,DEBUG_ENTRY,O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK|
+                  (create ? O_WRONLY|O_CREAT|O_EXCL : O_RDONLY),0444);
+    if (fd<0) return -1;
+    int failed=create ? write(fd,expected,(size_t)len)!=len :
+        (read(fd,actual,sizeof actual)!=len || memcmp(actual,expected,(size_t)len));
+    close(fd);
+    return failed ? -1 : 0;
+}
+
+static inline int same_deployment(int tile,const struct stat *source,int single,unsigned long long *generation)
+{
+    struct stat visible;
+    if (fstatat(tile,DEBUG_ENTRY,&visible,AT_SYMLINK_NOFOLLOW) || !S_ISREG(visible.st_mode)) return 0;
+    if (generation) *generation=visible.st_ino;
+    return single ? !single_file_marker(tile,source,0) :
+        visible.st_dev==source->st_dev && visible.st_ino==source->st_ino;
+}
+
 /* A native deployment is always started by ID through the existing package
  * verifier. Publish just the generation marker, title and optional art, never
  * expose game data or executable files to the collection. Serialized by
  * the same view lock as a platform change during a USB deployment. */
 static inline int virtua_view_update(int apps,int view,const char *id)
 {
-    int source=view_directory(apps,id);
-    struct stat stamp,previous;
+    int source=openat(apps,id,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    struct stat stamp;
+    int single=source>=0 && !fstat(source,&stamp) && S_ISREG(stamp.st_mode);
     if (source<0 || debug_package_kind(source)!=DEBUG_APP_LINUX ||
-        fstatat(source,DEBUG_ENTRY,&stamp,AT_SYMLINK_NOFOLLOW) || !S_ISREG(stamp.st_mode)) {
+        (!single && (fstatat(source,DEBUG_ENTRY,&stamp,AT_SYMLINK_NOFOLLOW) || !S_ISREG(stamp.st_mode)))) {
         if (source>=0) close(source);
         remove_app_at(view,id);
         return 0;
     }
     int old=view_directory(view,id), result=0;
-    if (old>=0 && !fstatat(old,DEBUG_ENTRY,&previous,AT_SYMLINK_NOFOLLOW) &&
-        previous.st_dev==stamp.st_dev && previous.st_ino==stamp.st_ino) {
+    if (old>=0 && same_deployment(old,&stamp,single,NULL)) {
         /* Upgrade previously published tiles without requiring a redeploy. */
-        if (faccessat(old,VIRTUA_TITLE,F_OK,AT_SYMLINK_NOFOLLOW) && errno==ENOENT)
+        if (!single && faccessat(old,VIRTUA_TITLE,F_OK,AT_SYMLINK_NOFOLLOW) && errno==ENOENT)
             virtua_view_title(source,old);
         goto done;
     }
     remove_app_at(view,".new");
     if (mkdirat(view,".new",0755)) {result=-1;goto done;}
     int stage=view_directory(view,".new");
-    result=stage<0 || linkat(source,DEBUG_ENTRY,stage,DEBUG_ENTRY,0);
-    if (!result) virtua_view_title(source,stage);
+    result=stage<0 || (single ? single_file_marker(stage,&stamp,1) : linkat(source,DEBUG_ENTRY,stage,DEBUG_ENTRY,0));
+    if (!result && !single) virtua_view_title(source,stage);
     struct stat image;
-    if (!result && !fstatat(source,"icon.png",&image,AT_SYMLINK_NOFOLLOW) &&
+    if (!result && !single && !fstatat(source,"icon.png",&image,AT_SYMLINK_NOFOLLOW) &&
         S_ISREG(image.st_mode) && image.st_size>0 && image.st_size<=2*1024*1024)
         if (linkat(source,"icon.png",stage,"icon.png",0)) perror("Virtua app icon");
     if (stage>=0) close(stage);
@@ -258,16 +285,16 @@ static inline int deployment_uninstall(int apps, const char *id, unsigned long l
     int view=kind==DEBUG_APP_WINDOWS ? lock : app_view_open(apps,VIRTUA_VIEW);
     if (view<0) {close(lock);return -1;}
     int source=-1, tile=-1, result=-1;
-    struct stat marker, visible;
+    struct stat marker;
+    unsigned long long current;
     if (flock(lock,LOCK_EX|LOCK_NB)) goto done;
-    source=view_directory(apps,id);
+    source=openat(apps,id,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     tile=view_directory(view,id);
     if (source<0 || tile<0 || flock(source,LOCK_EX|LOCK_NB) || flock(tile,LOCK_EX|LOCK_NB) ||
-        debug_package_kind(source)!=kind ||
-        fstatat(source,DEBUG_ENTRY,&marker,AT_SYMLINK_NOFOLLOW) || !S_ISREG(marker.st_mode) ||
-        fstatat(tile,DEBUG_ENTRY,&visible,AT_SYMLINK_NOFOLLOW) ||
-        marker.st_dev!=visible.st_dev || marker.st_ino!=visible.st_ino || marker.st_ino!=generation)
-        goto done;
+        debug_package_kind(source)!=kind || fstat(source,&marker)) goto done;
+    int single=S_ISREG(marker.st_mode);
+    if ((!single && (fstatat(source,DEBUG_ENTRY,&marker,AT_SYMLINK_NOFOLLOW) || !S_ISREG(marker.st_mode))) ||
+        !same_deployment(tile,&marker,single,&current) || current!=generation) goto done;
     /* Withdraw both names before releasing any files. A failed second
      * rename can be rolled back without exposing a partially deleted app. */
     if (renameat(apps,id,apps,".removing")) goto done;

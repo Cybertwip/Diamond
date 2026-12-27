@@ -486,6 +486,24 @@ int main(int argc, char **argv) {
         index()
         self.assertFalse(label.exists())
 
+    def test_native_single_binary_uses_a_private_generation_marker(self):
+        (self.apps/".windows").mkdir(mode=0o755)
+        (self.apps/".virtua").mkdir(mode=0o755)
+        elf = self.base / "single"
+        elf.write_bytes(self.elf())
+        marker = self.apps / ".virtua/tool/.mixdbg-entry"
+        def remove(generation):
+            return subprocess.run([self.gadget, "remove-native", self.apps, "tool", str(generation)]).returncode
+        self.cli("deploy", elf, "tool")
+        self.assertTrue(marker.read_bytes().startswith(b"single "))
+        self.assertFalse(marker.samefile(self.apps / "tool"))
+        generation = marker.stat().st_ino
+        self.cli("deploy", elf, "tool")
+        self.assertNotEqual(remove(generation), 0)
+        self.assertEqual(remove(marker.stat().st_ino), 0)
+        self.assertFalse((self.apps / "tool").exists())
+        self.assertFalse(marker.parent.exists())
+
     def test_native_tile_exposes_only_current_artwork_and_generation(self):
         # The launcher creates its read-only views on first open.
         (self.apps/".windows").mkdir(mode=0o755)
