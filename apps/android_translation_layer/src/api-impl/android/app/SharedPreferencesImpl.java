@@ -19,7 +19,8 @@ package android.app;
 import android.content.SharedPreferences;
 import android.system.ErrnoException;
 // import android.os.FileUtils;
-// import android.os.Looper;
+import android.os.Handler;
+import android.os.Looper;
 import android.system.Os;
 import android.system.StructStat;
 import android.util.Log;
@@ -42,6 +43,7 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import libcore.io.IoUtils;
 import org.xmlpull.v1.XmlPullParserException;
 
@@ -51,7 +53,6 @@ public final class SharedPreferencesImpl implements SharedPreferences {
 
 	// Lock ordering rules:
 	//  - acquire SharedPreferencesImpl.this before EditorImpl.this
-	//  - acquire mWritingToDiskLock before EditorImpl.this
 
 	private final File mFile;
 	private final File mBackupFile;
@@ -63,12 +64,41 @@ public final class SharedPreferencesImpl implements SharedPreferences {
 	private long mStatTimestamp;         // guarded by 'this'
 	private long mStatSize;              // guarded by 'this'
 
-	private final Object mWritingToDiskLock = new Object();
+	private final boolean notifyOnClear;
+	// Publish a barrier after scheduling each edit. Activity stop waits only
+	// for work that was already queued, even if another thread keeps editing.
+	private static final ExecutorService writer = Executors.newSingleThreadExecutor(task -> {
+		Thread thread = new Thread(task, "SharedPreferences-write");
+		thread.setDaemon(true);
+		return thread;
+	});
+	private static volatile CountDownLatch lastWrite;
+
+	static void awaitPendingWrites() {
+		CountDownLatch pending = lastWrite;
+		if (pending == null) return;
+		boolean interrupted = false;
+		for (;;) {
+			try {
+				pending.await();
+				break;
+			} catch (InterruptedException e) {
+				interrupted = true;
+			}
+		}
+		if (interrupted) Thread.currentThread().interrupt();
+	}
+
 	private static final Object mContent = new Object();
 	private final WeakHashMap<OnSharedPreferenceChangeListener, Object> mListeners =
 	    new WeakHashMap<OnSharedPreferenceChangeListener, Object>();
 
 	public SharedPreferencesImpl(File file, int mode) {
+		this(file, mode, android.graphics.Compatibility.getTargetSdkVersion());
+	}
+
+	SharedPreferencesImpl(File file, int mode, int targetSdk) {
+		notifyOnClear = targetSdk >= 30;
 		mFile = file;
 		mBackupFile = makeBackupFile(file);
 		mMode = mode;
@@ -284,6 +314,7 @@ public final class SharedPreferencesImpl implements SharedPreferences {
 
 	// Return value from EditorImpl#commitToMemory()
 	private static class MemoryCommitResult {
+		public boolean cleared;
 		public boolean changesMade;                             // any keys different?
 		public List<String> keysModified;                       // may be null
 		public Set<OnSharedPreferenceChangeListener> listeners; // may be null
@@ -354,37 +385,9 @@ public final class SharedPreferencesImpl implements SharedPreferences {
 		}
 
 		public void apply() {
-			final MemoryCommitResult mcr = commitToMemory();
-			final Runnable awaitCommit = new Runnable() {
-				public void run() {
-					try {
-						mcr.writtenToDiskLatch.await();
-					} catch (InterruptedException ignored) {
-					}
-				}
-			};
-
-			//            QueuedWork.add(awaitCommit);
-			// since we've made this synchronous, we can't exactly start "waiting" for the commit before we made the commit
-			//			awaitCommit.run();
-
-			Runnable postWriteRunnable = new Runnable() {
-				public void run() {
-					awaitCommit.run();
-					//                        QueuedWork.remove(awaitCommit);
-				}
-			};
-
-			SharedPreferencesImpl.this.enqueueDiskWrite(mcr, postWriteRunnable);
-
-			// Okay to notify the listeners before it's hit disk
-			// because the listeners should always get the same
-			// SharedPreferences instance back, which has the
-			// changes reflected in memory.
-			notifyListeners(mcr);
+			notifyListeners(commitToMemory());
 		}
 
-		// Returns true if any changes were made
 		private MemoryCommitResult commitToMemory() {
 			MemoryCommitResult mcr = new MemoryCommitResult();
 			synchronized (SharedPreferencesImpl.this) {
@@ -410,6 +413,7 @@ public final class SharedPreferencesImpl implements SharedPreferences {
 
 				synchronized (this) {
 					if (mClear) {
+						mcr.cleared = notifyOnClear;
 						if (!mMap.isEmpty()) {
 							mcr.changesMade = true;
 							mMap.clear();
@@ -420,13 +424,12 @@ public final class SharedPreferencesImpl implements SharedPreferences {
 					for (Map.Entry<String, Object> e : mModified.entrySet()) {
 						String k = e.getKey();
 						Object v = e.getValue();
-						if (v == this) { // magic value for a removal mutation
+						if (v == this || v == null) {
 							if (!mMap.containsKey(k)) {
 								continue;
 							}
 							mMap.remove(k);
 						} else {
-							boolean isSame = false;
 							if (mMap.containsKey(k)) {
 								Object existingValue = mMap.get(k);
 								if (existingValue != null && existingValue.equals(v)) {
@@ -444,14 +447,15 @@ public final class SharedPreferencesImpl implements SharedPreferences {
 
 					mModified.clear();
 				}
+				// Enqueue under the memory lock so two racing edits cannot
+				// persist in the opposite order to their in-memory updates.
+				enqueueDiskWrite(mcr);
 			}
 			return mcr;
 		}
 
 		public boolean commit() {
 			MemoryCommitResult mcr = commitToMemory();
-			SharedPreferencesImpl.this.enqueueDiskWrite(
-			    mcr, null /* sync write on this thread okay */);
 			try {
 				mcr.writtenToDiskLatch.await();
 			} catch (InterruptedException e) {
@@ -461,81 +465,41 @@ public final class SharedPreferencesImpl implements SharedPreferences {
 			return mcr.writeToDiskResult;
 		}
 
-		private void notifyListeners(final MemoryCommitResult mcr) { /*
-		     if (mcr.listeners == null || mcr.keysModified == null
-|| mcr.keysModified.size() == 0) {
-			 return;
-		     }
-		     if (Looper.myLooper() == Looper.getMainLooper()) {
-			 for (int i = mcr.keysModified.size() - 1; i >= 0; i--) {
-			     final String key = mcr.keysModified.get(i);
-			     for (OnSharedPreferenceChangeListener listener : mcr.listeners) {
-				 if (listener != null) {
-				     listener.onSharedPreferenceChanged(SharedPreferencesImpl.this, key);
-				 }
-			     }
-			 }
-		     } else {
-			 // Run this function on the main thread.
-			 ActivityThread.sMainThreadHandler.post(new Runnable() {
-				 public void run() {
-				     notifyListeners(mcr);
-				 }
-			     });
-		     }
-		 */
+		private void notifyListeners(final MemoryCommitResult result) {
+			if (result.listeners == null || (!result.cleared && result.keysModified.isEmpty()))
+				return;
+			Looper main = Looper.getMainLooper();
+			if (main != null && Looper.myLooper() != main) {
+				new Handler(main).post(() -> notifyListeners(result));
+				return;
+			}
+			// Listeners may unregister or edit again during a callback.
+			if (result.cleared) notifyKey(result, null);
+			for (int i = result.keysModified.size() - 1; i >= 0; i--)
+				notifyKey(result, result.keysModified.get(i));
+		}
+
+		private void notifyKey(MemoryCommitResult result, String key) {
+			for (OnSharedPreferenceChangeListener listener : result.listeners)
+				if (listener != null) listener.onSharedPreferenceChanged(SharedPreferencesImpl.this, key);
 		}
 	}
 
-	/**
-	 * Enqueue an already-committed-to-memory result to be written
-	 * to disk.
-	 *
-	 * They will be written to disk one-at-a-time in the order
-	 * that they're enqueued.
-	 *
-	 * @param postWriteRunnable if non-null, we're being called
-	 *   from apply() and this is the runnable to run after
-	 *   the write proceeds.  if null (from a regular commit()),
-	 *   then we're allowed to do this disk write on the main
-	 *   thread (which in addition to reducing allocations and
-	 *   creating a background thread, this has the advantage that
-	 *   we catch them in userdebug StrictMode reports to convert
-	 *   them where possible to apply() ...)
-	 */
-	private void enqueueDiskWrite(final MemoryCommitResult mcr,
-	                              final Runnable postWriteRunnable) {
-		final Runnable writeToDiskRunnable = new Runnable() {
-			public void run() {
-				synchronized (mWritingToDiskLock) {
-					writeToFile(mcr);
+	private void enqueueDiskWrite(MemoryCommitResult result) {
+		synchronized (writer) {
+			writer.execute(() -> {
+				try {
+					writeToFile(result);
+				} finally {
+					// An unexpected serializer failure must not strand commit().
+					if (result.writtenToDiskLatch.getCount() != 0) result.setDiskWriteResult(false);
+					synchronized (SharedPreferencesImpl.this) {
+						mDiskWritesInFlight--;
+					}
 				}
-				synchronized (SharedPreferencesImpl.this) {
-					mDiskWritesInFlight--;
-				}
-				if (postWriteRunnable != null) {
-					postWriteRunnable.run();
-				}
-			}
-		};
-
-		final boolean isFromSyncCommit = (postWriteRunnable == null);
-
-		// Typical #commit() path with fewer allocations, doing a write on
-		// the current thread.
-		if (isFromSyncCommit) {
-			boolean wasEmpty = false;
-			synchronized (SharedPreferencesImpl.this) {
-				wasEmpty = mDiskWritesInFlight == 1;
-			}
-			if (wasEmpty) {
-				writeToDiskRunnable.run();
-				return;
-			}
+			});
+			lastWrite = result.writtenToDiskLatch;
 		}
-
-		// QueuedWork.singleThreadExecutor().execute(writeToDiskRunnable);
-		writeToDiskRunnable.run();
 	}
 
 	private static FileOutputStream createFileOutputStream(File file) {
@@ -592,10 +556,10 @@ public final class SharedPreferencesImpl implements SharedPreferences {
 				mcr.setDiskWriteResult(false);
 				return;
 			}
-			XmlUtils.writeMapXml(mcr.mapToWriteToDisk, str);
-
-			//FileUtils.sync(str);
-			str.close();
+			try (FileOutputStream output = str) {
+				XmlUtils.writeMapXml(mcr.mapToWriteToDisk, output);
+				output.getFD().sync();
+			}
 			//ContextImpl.setFilePermissionsFromMode(mFile.getPath(), mMode, 0);
 			try {
 				final StructStat stat = Os.stat(mFile.getPath());

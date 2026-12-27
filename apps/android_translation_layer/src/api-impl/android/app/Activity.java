@@ -2470,6 +2470,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		stopped = true;
 		if (saveState && !preP)
 			savedState = performSaveInstanceState();
+		SharedPreferencesImpl.awaitPendingWrites();
 	}
 
 	/* like AOSP: when another activity is started by the user, the one it covers is told before it is paused */
