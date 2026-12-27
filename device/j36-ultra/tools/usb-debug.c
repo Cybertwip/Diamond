@@ -25,6 +25,7 @@
 #define DEBUG_SERIAL "/run/diamond-usb-debug/serial"
 #define DEBUG_OFFLINE "Verified Pixi 7 internal ext4 app storage is unavailable."
 #else
+#include "panel-capture.h"
 #define DEBUG_HELLO "Diamond J36 debug 1\n"
 #define DEBUG_NAME "Virtua J36 Ultra"
 #define DEBUG_RUNTIME "/usb/system/apps"
@@ -92,7 +93,11 @@ static int snapshot(const char *command, int app_storage)
     if (!strcmp(command, "capabilities")) {
         if (!app_storage) return snprintf(reply,sizeof reply,"pair-v1 identity-v1 flash-diagnostics\n");
         return snprintf(reply,sizeof reply,
-            "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1 typed-apps-v1 apkm-v1%s%s%s\n",
+            "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1 typed-apps-v1 apkm-v1"
+#ifndef DIAMOND_DEBUG_PIXI7
+            " video-dvf1"
+#endif
+            "%s%s%s\n",
             !access(UPDATE_CLIENT,X_OK) ? " app-update-v1" : "",
             debug_guest_ready(DEBUG_APP_APK) ? " apk-install-v1 apkm-install-v1" : "",
             debug_guest_ready(DEBUG_APP_WINDOWS) ? " windows-runtime-v1" : "");
@@ -283,10 +288,24 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
     size_t used = 0;
     struct pairing pair = { .consent.fd = -1 };
     struct package_upload package = {0};
+#ifndef DIAMOND_DEBUG_PIXI7
+    struct dv_capture *video = NULL;
+#endif
     for (;;) {
         struct pollfd pfd = { .fd = fd, .events = POLLIN };
-        int ready = poll(&pfd, 1, used ? 3000 : *package.path ? 120000 : -1);
+        int timeout = used ? 3000 : *package.path ? 120000 : -1;
+#ifndef DIAMOND_DEBUG_PIXI7
+        if (video && !used) timeout = 2000;
+#endif
+        int ready = poll(&pfd, 1, timeout);
         if (ready < 0 && errno == EINTR) continue;
+#ifndef DIAMOND_DEBUG_PIXI7
+        if (!ready && video && !used) {
+            dv_capture_close(video);
+            video = NULL;
+            continue;
+        }
+#endif
         if (ready <= 0 || (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) || !(pfd.revents & POLLIN)) break;
         char ch;
         if (read(fd, &ch, 1) != 1) break;
@@ -304,9 +323,29 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
             pairing_reset(&pair);
             discard_package(&package);
         }
+#ifndef DIAMOND_DEBUG_PIXI7
+        /* Pull exactly one frame per authenticated command. A new greeting,
+         * revocation, other operation or idle host drops the previous image. */
+        int next_frame = !strcmp(cmd, "MIXDBG/2 VIDEO-NEXT");
+        if (video && (!pair.authorized || !next_frame)) {
+            dv_capture_close(video);
+            video = NULL;
+        }
+#endif
         if (!strncmp(cmd, "MIXDBG/2 ", 9)) {
             if (!pair.authorized) {
                 if (v2_reply(fd,"ERR","Pair this computer with the handheld first")) break;
+#ifndef DIAMOND_DEBUG_PIXI7
+            } else if (paths && (next_frame || !strcmp(cmd+9, "VIDEO"))) {
+                discard_package(&package);
+                if (!video) video = dv_capture_open("/dev/fb0");
+                if (!video) {
+                    if (v2_reply(fd, "ERR", "640x480 panel unavailable")) break;
+                    continue;
+                }
+                size_t n = dv_capture_next(video);
+                if (v2_header(fd, "OK", n) || send_all(fd, (const char *)video->packet, (int)n)) break;
+#endif
             } else if (paths && !strcmp(cmd+9,"CTW")) {
                 discard_package(&package);
                 if (receive_update(fd)) break;
@@ -330,6 +369,9 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
             if (send_all(fd, header, size) || send_all(fd, reply, n)) break;
         }
     }
+#ifndef DIAMOND_DEBUG_PIXI7
+    dv_capture_close(video);
+#endif
     discard_package(&package);
     pairing_reset(&pair);
 }

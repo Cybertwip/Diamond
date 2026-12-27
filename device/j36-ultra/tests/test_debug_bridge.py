@@ -18,6 +18,7 @@ import zipfile
 import threading
 import time
 import unittest
+import zlib
 
 BOARD = Path(__file__).resolve().parents[1]
 CLIENT = BOARD.parents[1] / "tools" / "diamond-debug.py"
@@ -27,6 +28,35 @@ spec.loader.exec_module(bridge)
 
 
 class HostAppInstall(unittest.TestCase):
+    def test_video_requires_capability_and_bounds_each_reply(self):
+        import io
+        with self.assertRaisesRegex(bridge.CommandError, "DVF1"):
+            bridge.video_stream(None, [], io.BytesIO(), False)
+        def mock_reply(data):
+            incoming = io.BytesIO(data)
+            outgoing = io.BytesIO()
+            with self.assertRaises((OSError, bridge.CommandError)):
+                bridge.video_stream((incoming.read, outgoing.write), ["video-dvf1"], io.BytesIO(), False)
+            self.assertEqual(outgoing.getvalue(), b"MIXDBG/2 VIDEO\n")
+        mock_reply(b"MIXDBG/2 OK 616817\n")
+        mock_reply(b"MIXDBG/2 OK 0\n")
+        mock_reply(b"MIXDBG/2 OK 16\n" + bytes(16))
+
+    @unittest.skipUnless(os.name == "posix", "poll requires POSIX")
+    def test_video_releases_port_when_idle_viewer_closes(self):
+        read_fd, write_fd = os.pipe()
+        screen = struct.pack("<4sHHII", b"DVF1", 0, 600, 4800, 0) + bytes(4800)
+        commands = []
+        def request(ch, cmd, limit):
+            commands.append(cmd)
+            if cmd == "VIDEO":
+                return screen
+            os.close(read_fd)
+            return b""
+        with os.fdopen(write_fd, "wb") as out, patch.object(bridge, "reply_command", request):
+            bridge.video_stream(None, ["video-dvf1"], out, True)
+        self.assertEqual(commands, ["VIDEO", "VIDEO-NEXT"])
+
     def test_discovery_and_hello_are_board_specific(self):
         self.assertTrue(bridge.is_debug_device(0x1209,0x0004,"Diamond Pixi 7 USB Debug"))
         self.assertFalse(bridge.is_debug_device(0x1209,0x0004,"Diamond diag"))
@@ -99,7 +129,36 @@ class BridgeTest(unittest.TestCase):
     def setUpClass(cls):
         cls.build = tempfile.TemporaryDirectory()
         src = Path(cls.build.name) / "gadget.c"
-        src.write_text('''#define main production_main
+        src.write_text('''#define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64
+#include <sys/ioctl.h>
+static int test_panel_info(int fd, unsigned long request, void *arg);
+#define ioctl test_panel_info
+#include "panel-capture.h"
+#undef ioctl
+static int test_panel_info(int fd, unsigned long request, void *arg) {
+    (void)fd;
+    if (request == FBIOGET_VSCREENINFO) {
+        struct fb_var_screeninfo *v = arg;
+        v->xres = DV_WIDTH;
+        v->yres = DV_HEIGHT;
+        v->bits_per_pixel = 16;
+        v->red = (struct fb_bitfield){11,5,0};
+        v->green = (struct fb_bitfield){5,6,0};
+        v->blue = (struct fb_bitfield){0,5,0};
+    } else if (request == FBIOGET_FSCREENINFO) {
+        struct fb_fix_screeninfo *f = arg;
+        f->line_length = DV_WIDTH * 2;
+        f->smem_len = DV_PIXELS * 2;
+    } else return -1;
+    return 0;
+}
+static struct dv_capture *test_panel_open(const char *path) {
+    if (strcmp(path,"/dev/fb0")) return NULL;
+    return dv_capture_open(getenv("TEST_PANEL"));
+}
+#define dv_capture_open test_panel_open
+#define main production_main
 #include "usb-debug.c"
 #undef main
 int main(int argc, char **argv) {
@@ -161,6 +220,7 @@ int main(int argc, char **argv) {
         self.addCleanup(self.slave.close)
         os.set_blocking(master, False)
         self.proc = subprocess.Popen([self.gadget, str(master), files, self.apps, self.launch, self.trust, self.base/"temporary", self.ready],
+                                     env=dict(os.environ, TEST_PANEL=str(self.base / "panel")),
                                      pass_fds=[master])
         os.close(master)
         self.addCleanup(self.stop)
@@ -240,6 +300,35 @@ int main(int argc, char **argv) {
             expected = b"receiver receive j36-ultra arm\n"
             self.assertEqual(bridge.exact(ch, len(expected)), expected)
             self.assertIn("VIRTUA", bridge.request(ch, "status"))
+
+    def test_video_over_paired_usb(self):
+        panel = self.base / "panel"
+        panel.write_bytes(bytes(640 * 480 * 2))
+        frame = self.cli("video").stdout
+        self.assertEqual(len(frame), 4816)
+        self.assertEqual(struct.unpack_from("<4sHHI", frame), (b"DVF1", 0, 600, 4800))
+        with bridge.connection(self.port) as ch:
+            caps, namespace = bridge.greet(ch)
+            self.assertIn("video-dvf1", caps)
+            with self.assertRaisesRegex(bridge.CommandError, "Pair"):
+                bridge.reply_command(ch, "VIDEO")
+            bridge.authenticate(ch, caps, namespace=namespace)
+            self.assertEqual(bridge.reply_command(ch, "VIDEO"), frame)
+            self.assertEqual(bridge.reply_command(ch, "VIDEO-NEXT"), b"")
+            with panel.open("r+b") as fp:
+                fp.seek(-2, os.SEEK_END)
+                fp.write(b"\xff\xff")
+            delta = bridge.reply_command(ch, "VIDEO-NEXT")
+            self.assertEqual(struct.unpack_from("<4sHHI", delta), (b"DVF1", 1, 1, 12))
+            self.assertEqual(struct.unpack_from("<6H", delta, 16), (599, 2, 511, 0, 1, 65535))
+            self.assertEqual(zlib.adler32(delta[:12]+delta[16:]), struct.unpack_from("<I", delta, 12)[0])
+            with panel.open("r+b") as fp:
+                fp.write(b"\x00\x00\xff\xff" * (640 * 480 // 2))
+            raw = bridge.reply_command(ch, "VIDEO-NEXT", 616816)
+            self.assertEqual(len(raw), 616816)
+            next(self.trust.iterdir()).unlink()
+            with self.assertRaisesRegex(bridge.CommandError, "Pair"):
+                bridge.reply_command(ch, "VIDEO-NEXT")
 
     def test_engine_discovery_and_control(self):
         device=json.loads(self.cli("devices","--json").stdout)[0]

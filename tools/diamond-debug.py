@@ -417,6 +417,50 @@ def reply_command(channel, command, limit=8192):
     return exact(channel,count)
 
 
+def video_stream(channel, capabilities, out, follow):
+    """Pull one frame at a time so that a slow receiver never queues stale frames."""
+    if "video-dvf1" not in capabilities:
+        raise CommandError("This device firmware does not advertise DVF1 video")
+    reader = None
+    if follow and os.name == "posix":
+        # The viewer can go away during a long stretch of unchanged frames.
+        # A write would never notice in that case and we'd hold the debug port.
+        import select
+        reader = select.poll()
+        reader.register(out, select.POLLERR | select.POLLHUP | select.POLLNVAL)
+    first = True
+    fps, slow, fast = 30, 0, 0
+    while True:
+        if reader is not None and reader.poll(0):
+            return
+        start = time.monotonic()
+        data = reply_command(channel, "VIDEO" if first else "VIDEO-NEXT", 16 + 600 * 1028)
+        if data or first:
+            if (len(data) < 16 or data[:4] != b"DVF1" or
+                    struct.unpack_from("<I", data, 8)[0] != len(data) - 16):
+                raise CommandError("Invalid DVF1 frame")
+            try:
+                out.write(data)
+                out.flush()
+            except BrokenPipeError:
+                if out is sys.stdout.buffer:
+                    with open(os.devnull, "wb") as null:
+                        os.dup2(null.fileno(), out.fileno())
+                return
+            first = False
+        if not follow:
+            return
+        elapsed = time.monotonic() - start
+        if data:
+            slow = slow + 1 if elapsed > 1/30 else 0
+            fast = fast + 1 if elapsed < .028 else 0
+            if slow >= 4:
+                fps = 24
+            elif fast >= 48:
+                fps = 30
+        time.sleep(max(0, 1/fps - elapsed))
+
+
 def upload(channel, command, source, remote, advance=None):
     with source.open("rb") as file:
         remaining=os.fstat(file.fileno()).st_size
@@ -685,7 +729,7 @@ def main():
         argv.remove("--stock-j13")
         raise SystemExit(subprocess.call([sys.executable,str(helper),*argv]))
     parser = argparse.ArgumentParser(description=__doc__,epilog="For stock Joinet J13, use --stock-j13 with authorized ADB.")
-    parser.add_argument("command", choices=COMMANDS + ("pair","unpair","push","pull","deploy","install","run","logs","app-status","stop"), nargs="?", default="status")
+    parser.add_argument("command", choices=COMMANDS + ("pair","unpair","push","pull","deploy","install","run","logs","app-status","stop","video"), nargs="?", default="status")
     parser.add_argument("paths", nargs="*", help="deploy SOURCE APP_ID, install FILE.apk|FILE.apkm [APP_ID], install FOLDER [APP_ID] --exec GAME.exe [--run], run/logs APP_ID")
     parser.add_argument("--port", help="Use a specific serial port")
     parser.add_argument("--json", action="store_true", help="Machine-readable discovery or application status")
@@ -694,8 +738,10 @@ def main():
     parser.add_argument("--kind", choices=APP_KINDS, help="Deployment type; .apk and .exe are inferred")
     parser.add_argument("--arg", action="append", default=[], metavar="VALUE", help="Literal app argument; repeat for each launcher argument")
     parser.add_argument("--run", action="store_true", help="Launch the app after deployment")
-    parser.add_argument("-f","--follow", action="store_true", help="Follow diagnostics or a launch's stdout and stderr")
+    parser.add_argument("-f","--follow", action="store_true", help="Follow diagnostics, launch logs or paired USB video (DVF1 on stdout)")
     args=parser.parse_intermixed_args()
+    if args.command == "video" and sys.stdout.isatty():
+        parser.error("video produces binary DVF1 frames. Pipe to receiver-sdl or redirect to a file.")
     counts={"push":2,"pull":2,"deploy":2,"install":2,"run":1,"logs":1,"app-status":1,"stop":1}
     if args.command in ("install","deploy") and args.paths and re.fullmatch(r"split_config\..+\.apk",Path(args.paths[0]).name,re.I):
         parser.error("This is a configuration split. Select the complete .apkm archive containing base.apk.")
@@ -761,7 +807,11 @@ def main():
             transferring = args.command in ("push","pull","deploy","install") and not deployed
             with connection(candidates[0], io_timeout=120 if transferring else 3, transferring=transferring) as channel:
                 caps, namespace=greet(channel)
-                authenticate(channel,caps,args.command=="pair",args.name,namespace=namespace)
+                authenticated = authenticate(channel,caps,args.command=="pair",args.name,namespace=namespace)
+                if args.command == "video":
+                    if not authenticated:
+                        raise CommandError("USB video requires a paired device")
+                    return video_stream(channel, caps, sys.stdout.buffer, args.follow)
                 if args.command=="pair":
                     return
                 if args.command=="unpair":
@@ -847,7 +897,7 @@ def main():
                 last_error=None
             time.sleep(.2 if app else 1)
         except (OSError, CommandError, subprocess.SubprocessError) as error:
-            if not args.follow or isinstance(error, CommandError):
+            if args.command == "video" or not args.follow or isinstance(error, CommandError):
                 raise SystemExit(str(error)) from None
             if str(error) != last_error:
                 print(error, file=sys.stderr, flush=True)

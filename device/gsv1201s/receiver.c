@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later */
 /* Reference output for the 32#_GSV1201S_3in1_PD_V1.6 dock. The machine
  * running this program supplies native DP Alt Mode on its display port.
- * DVF1 comes in on a SEPARATE data connection or a recorded file. */
-#include "stream.h"
+ * DVF1 comes over USB data (possibly through the dock's USB-A port)
+ * or a recorded file. Only the host feeds the dock's DP lanes. */
+#include "encode.h"
 #include <SDL.h>
 #include <errno.h>
 #include <poll.h>
@@ -16,21 +17,38 @@ static int quit;
 
 struct input {
     uint8_t buffer[16384];
+    uint8_t *pattern;
     size_t pos, end;
 };
+
+static void make_bars(struct input *in)
+{
+    const uint16_t colors[] = {0xffff, 0xffe0, 0x07ff, 0x07e0, 0xf81f, 0xf800, 0x001f, 0};
+    for (unsigned i = 0; i < DV_PIXELS; ++i)
+        rx.pixels[i] = colors[(i % DV_WIDTH) / (DV_WIDTH / 8)];
+    in->end = dv_encode(in->pattern, 0, rx.pixels, NULL);
+    memset(rx.pixels, 0, sizeof rx.pixels);
+}
+
+static int closing(void)
+{
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE))
+            return 1;
+    }
+    return 0;
+}
 
 /* Keep the display responsive while the sender suppresses static frames. */
 static int input_read(void *ctx, uint8_t *dst, size_t capacity)
 {
     struct input *in = ctx;
     while (in->pos == in->end) {
-        SDL_Event e;
-        while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_QUIT ||
-                (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) {
-                quit = 1;
-                return -1;
-            }
+        if (in->pattern) return 0;
+        if (closing()) {
+            quit = 1;
+            return -1;
         }
         struct pollfd p = { .fd = STDIN_FILENO, .events = POLLIN };
         int ready = poll(&p, 1, 50);
@@ -44,12 +62,12 @@ static int input_read(void *ctx, uint8_t *dst, size_t capacity)
     }
     size_t n = in->end - in->pos;
     if (n > capacity) n = capacity;
-    memcpy(dst, in->buffer + in->pos, n);
+    memcpy(dst, (in->pattern ? in->pattern : in->buffer) + in->pos, n);
     in->pos += n;
     return (int)n;
 }
 
-static int run(int display, int fullscreen)
+static int run(int display, int fullscreen, int bars)
 {
     int location = SDL_WINDOWPOS_CENTERED_DISPLAY(display);
     SDL_Window *window = SDL_CreateWindow("Diamond USB video", location, location,
@@ -61,6 +79,14 @@ static int run(int display, int fullscreen)
     struct input in = {0};
     unsigned frames = 0;
     if (!texture || SDL_RenderSetLogicalSize(renderer, DV_WIDTH, DV_HEIGHT)) goto failure;
+    if (bars) {
+        in.pattern = malloc(DV_MAX_PACKET);
+        if (!in.pattern) {
+            fprintf(stderr, "Cannot allocate test pattern\n");
+            goto done;
+        }
+        make_bars(&in);
+    }
     for (;;) {
         int result = dv_receive(&rx, input_read, &in);
         if (result != DV_FRAME) {
@@ -73,12 +99,24 @@ static int run(int display, int fullscreen)
             goto failure;
         SDL_RenderPresent(renderer);
         ++frames;
+        if (bars) {
+            Uint32 start = SDL_GetTicks();
+            while (SDL_GetTicks() - start < 5000 && !closing()) {
+                SDL_Delay(50);
+                if (SDL_RenderClear(renderer) || SDL_RenderCopy(renderer, texture, NULL, NULL))
+                    goto failure;
+                SDL_RenderPresent(renderer);
+            }
+            rc = 0;
+            break;
+        }
     }
     fprintf(stderr, "%u DVF1 frames displayed\n", frames);
     goto done;
 failure:
     fprintf(stderr, "Display error: %s\n", SDL_GetError());
 done:
+    free(in.pattern);
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
@@ -88,9 +126,11 @@ done:
 int main(int argc, char **argv)
 {
     int list = argc == 2 && !strcmp(argv[1], "--list");
-    int fullscreen = argc == 3 && !strcmp(argv[1], "--display");
-    if (argc != 1 && !list && !fullscreen) {
-        fprintf(stderr, "usage: %s [--list | --display INDEX] < input.dvf\n", argv[0]);
+    int bars = argc > 1 && !strcmp(argv[1], "--bars");
+    int opt = 1 + bars;
+    int fullscreen = argc == opt + 2 && !strcmp(argv[opt], "--display");
+    if (argc != opt && !list && !fullscreen) {
+        fprintf(stderr, "usage: %s --list | [--bars] [--display INDEX]\n", argv[0]);
         return 2;
     }
     if (SDL_Init(SDL_INIT_VIDEO)) {
@@ -103,12 +143,12 @@ int main(int argc, char **argv)
             printf("%d  %s\n", i, SDL_GetDisplayName(i));
     } else {
         char *end = NULL;
-        long index = fullscreen ? strtol(argv[2], &end, 10) : 0;
-        if ((fullscreen && (!*argv[2] || *end)) || index < 0 || index >= count) {
+        long index = fullscreen ? strtol(argv[opt + 1], &end, 10) : 0;
+        if ((fullscreen && (!*argv[opt + 1] || *end)) || index < 0 || index >= count) {
             fprintf(stderr, "Choose a connected display from --list\n");
             rc = 2;
         } else {
-            rc = run((int)index, fullscreen);
+            rc = run((int)index, fullscreen, bars);
         }
     }
     SDL_Quit();
