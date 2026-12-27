@@ -1192,13 +1192,19 @@ public final class Debug {
 
 	/** @hide */
 	public static boolean getMemoryInfo(int pid, MemoryInfo memoryInfo) {
-		try (BufferedReader reader = new BufferedReader(new FileReader("/proc/" + pid + "/smaps"))) {
-			memoryInfo.set(MemoryInfo.parseSmaps(reader));
-			return true;
-		} catch (IOException unavailable) {
-			memoryInfo.set(new MemoryInfo());
-			return false;
+		// Emulated procfs can expose mapping names while zeroing all per-map
+		// counters. Keep the kernel totals in the unclassified bucket in that case.
+		for (String name : new String[]{"smaps", "smaps_rollup"}) {
+			try (BufferedReader reader = new BufferedReader(new FileReader("/proc/" + pid + "/" + name))) {
+				MemoryInfo sample = MemoryInfo.parseSmaps(reader);
+				if (sample.getTotalRss() != 0 || sample.getTotalPss() != 0 || sample.getTotalSwappedOut() != 0) {
+					memoryInfo.set(sample);
+					return true;
+				}
+			} catch (IOException ignored) {}
 		}
+		memoryInfo.set(new MemoryInfo());
+		return false;
 	}
 
 	public static void stopAllocCounting() {
