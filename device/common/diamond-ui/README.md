@@ -14,10 +14,15 @@ you can rearrange tiles. The launcher ignores mouse input. In apps that
 accept pointer input the arrow appears on pointer activity and disappears
 after 3.5 seconds of inactivity. Touch launchers keep their touch controls.
 
-The J36 app runner passes a private pipe to Virtua. The launcher switches
-input to pointer mode while its guest is running and restores selection
-on return. Ship the runner in `boot.img` and the launcher in `apps.img`
-together. Selecting **Game library** returns control to the dashboard.
+A single Virtua grid shows installed APK artwork, Windows EXE or ICO
+artwork and Linux icons. A Linux deployment can include `icon.png` at
+the package root. The supervisor publishes the icon and package marker
+in a read-only directory and opens the actual game by its deployment ID.
+
+The J36 app runner passes selections to the dashboard over a private
+socket. The dashboard parks Virtua and opens the guest with its own
+input and display. Install the dashboard and apps from the same build.
+Selecting **Game library** opens the dashboard's game browser.
 
 Use Recent Apps to leave a launcher. Swipe up from the bottom edge on
 touchscreens or press Menu on J36 Ultra. The first Menu press shows the
@@ -36,19 +41,18 @@ storage are ready and no app is starting or running, J36 Ultra calls
 `app-runner --warm-launchers` once to request read-ahead for shared
 launcher files. This leaves programs on the SD card untouched.
 
-Virtua, Android and Windows use GTK's Cairo renderer for their menus.
-Apps keep their own graphics settings. On software-only displays, Android
-defaults to Cairo for GTK compositing. Android checks Aurora Store in the
-background. Android uses existing compiled code when compatible and starts
-without waiting for a new boot image. Uncached methods use the interpreter
-on ARM32 and the JIT on ARM64. On J36 Ultra, Windows can check
-graphics support while you browse. Only the focused tile animates its
+Virtua uses GTK's Cairo renderer for the collection. The guest receives a
+separate graphics environment. J36 Ultra checks the Mali presentation
+path before starting an Android app. While browsing, Virtua checks
+Aurora Store in the background and requests Android runtime pages.
+Launching a package does not wait for a new ART boot image.
+Only the focused tile animates its
 blue border, capped at 24 updates per second. The sparkles stop when the
 tile loses focus or the menu is hidden. Disabling GTK animations keeps
 the highlight static.
 
-Open collections check directory and file metadata once per second and
-rescan changed sources. The Windows launcher sees a read-only view of USB
+Virtua checks directory and file metadata once per second and
+rescans changed sources. The launcher sees a read-only view of Windows USB
 installs. Each package supplies one tile from its declared EXE. The runner
 holds the selected directory open while Wine uses it.
 

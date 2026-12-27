@@ -162,6 +162,10 @@ static struct dv_capture *test_panel_open(const char *path) {
 #include "usb-debug.c"
 #undef main
 int main(int argc, char **argv) {
+    if (argc==5 && !strcmp(argv[1],"remove-native")) {
+        int apps=view_directory(AT_FDCWD,argv[2]);
+        return apps<0 || deployment_uninstall(apps,argv[3],strtoull(argv[4],NULL,10),DEBUG_APP_LINUX);
+    }
     if (argc==5 && !strcmp(argv[1],"remove")) {
         int apps=view_directory(AT_FDCWD,argv[2]);
         return apps<0 || windows_uninstall(apps,argv[3],strtoull(argv[4],NULL,10));
@@ -447,6 +451,30 @@ int main(int argc, char **argv) {
         self.assertNotEqual(self.cli("push", src, "alias/outside", check=False).returncode, 0)
         self.assertFalse((self.base / "outside").exists())
         self.assertIn(b"VIRTUA", self.cli("status").stdout)
+
+    def test_native_tile_exposes_only_current_artwork_and_generation(self):
+        # The launcher creates its read-only views on first open.
+        (self.apps/".windows").mkdir()
+        (self.apps/".virtua").mkdir()
+        game = self.base / "project"
+        game.mkdir()
+        (game / "run").write_bytes(self.elf())
+        (game / "private").write_bytes(b"payload")
+        (game / "icon.png").write_bytes(b"cover")
+        self.cli("deploy", game, "demo", "--exec", "run")
+        tile = self.apps / ".virtua/demo"
+        self.assertEqual(set(p.name for p in tile.iterdir()), {".mixdbg-entry", "icon.png"})
+        self.assertTrue((tile / "icon.png").samefile(self.apps / "demo/icon.png"))
+        original = (tile / ".mixdbg-entry").stat().st_ino
+        (game / "icon.png").unlink()
+        self.cli("deploy", game, "demo", "--exec", "run")
+        self.assertFalse((tile / "icon.png").exists())
+        def remove(inode):
+            return subprocess.run([self.gadget, "remove-native", self.apps, "demo", str(inode)]).returncode
+        self.assertNotEqual(remove(original), 0)
+        self.assertEqual(remove((tile / ".mixdbg-entry").stat().st_ino), 0)
+        self.assertFalse((self.apps / "demo").exists())
+        self.assertFalse(tile.exists())
 
     def test_manifest_deploy_reuses_and_removes(self):
         project=self.base/"project"

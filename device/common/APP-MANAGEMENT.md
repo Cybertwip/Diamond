@@ -26,14 +26,15 @@ On **J36 Ultra**, press **Menu** twice to leave an app open and return to Home.
 - You can also reopen the same tile on Home. In either case, the saved
   preview expands to fill the screen without showing the Diamond spinner.
 
-Touch devices keep one session open. J36 Ultra keeps up to three apps in
+Touch devices keep separate app sessions. J36 Ultra keeps up to three apps in
 the background and closes the oldest when you put a fourth there. Low
 memory can close a background app sooner. A closed app starts fresh the
 next time you open it. Leaving Camera ends capture. Closing an app keeps
 its installation, documents and saves.
 
-## Android, Windows and Virtua collections
+## Virtua
 
+Open **Virtua** on Home to find Linux, Android and Windows apps together.
 Copy trusted apps to the public SD volume in PC Mode. Keep each split APK
 set or Windows program with its companion files in a separate folder. After
 transfers finish, eject the drive on the computer and return to Standard
@@ -50,25 +51,23 @@ whether to keep it open or close it in [Recent Apps](#recent-apps).
   hold the selection button for options. A secondary click or the keyboard
   Menu key opens the same menu.
 - Installs and removals update the open collection automatically, including
-  installs from the command line. Use **Add apps** to browse the
-  SD card, open nested folders or select a package directly. The path at
-  the top tracks your location. **Back** returns to the previous folder
-  and then to the collection.
+  installs from the command line. Select an installer tile to start setup.
+  You can restore hidden files from **Restore hidden apps** in the tile menu.
 - Choose **Arrange**, then tap the new position for the selected tile.
   You can also drag tiles while arranging. Other tiles shift to fill the
   space. The first slot is double width. Choose **Done** to save to this
   card, **Cancel** to discard edits, or **Reset** followed by **Done** to
   restore catalog order.
-- In **Android**, use **Add apps** to install APK, APKS or XAPK packages
-  from `android/`. Keep all parts of a split APK in the same folder.
-  You can browse while the launcher checks Aurora Store.
-  Hold a tile and choose **Manage** to search, sort or
-  change an app, then **Back to apps** to return.
-- In **Windows**, select an EXE in `windows/` to run it normally.
+- Put APK, APKS and XAPK files in `android/`. Keep split APKs together.
+  Select the **Install APK** tile and confirm **Install**. The installed app
+  uses its own artwork. **Aurora Store** also opens directly in Virtua.
+  Choose **Manage Android apps** to search, sort or change a package, then
+  **Back to apps** to return.
+- Select an EXE in `windows/` to run it normally.
   The first launch can take longer while Wine sets up the program's profile.
   Keep its companion files beside it. If it opens an installer or extracts
-  files, follow the program's own prompts. Choose **Add apps** to browse
-  for an installer whose installed program already has a tile.
+  files, follow the program's own prompts. Installers remain selectable
+  alongside installed programs.
   Choose **Install MSI** and confirm **Install** to run an installer.
   For a USB installation, run `./diamond-debug install /path/to/folder`.
   If the folder contains multiple EXEs, add `--exec bin/program.exe` to
@@ -81,7 +80,7 @@ whether to keep it open or close it in [Recent Apps](#recent-apps).
   public volume. Create the folder when adding apps to an older card.
   The collection also reads the existing `games/` library and installed
   Linux apps in the private profile. **Game library** opens the original
-  game browser. Media, Windows and Android have their own Home tiles.
+  game browser. Media keeps its own Home tile.
 - Keep each Linux executable with its libraries and data. A local
   `.desktop` file can declare a name, relative executable path and icon.
   Virtua also looks for artwork beside the program, including `icon.png`.
@@ -91,7 +90,7 @@ whether to keep it open or close it in [Recent Apps](#recent-apps).
 
 ## Android Apps storage
 
-Hold an Android tile and choose **Manage** for these actions.
+Hold an Android tile and choose **Manage Android apps** for these actions.
 
 - **Offload App** removes the installed APK/splits and that app's generated ART code. The app stays listed with the same icon and saved data. Close the app first.
 - **Restore…** chooses the exact original APK or bundle. For split apps, include the original matching base and each installed split. There is no automatic re-download, and a different version or package cannot inherit the retained data. Keep your original APK files before offloading.

@@ -35,8 +35,10 @@ On LAN and USB, `flash` reuses verified blocks and compresses data when useful.
 Older receivers need one full transfer of changed components to upgrade.
 If you cancel before verification, repeat the command.
 
-Keep the drive attached and use **Restart now** after staging. Finish one
-installation before staging another. The updater preserves a pending or
+Keep power and the update drive connected. After verification, Diamond
+shows **Restarting to install** for four seconds and restarts automatically
+when storage is ready. On older builds, choose **Restart now** if prompted.
+Wait for Home before staging another update. The updater preserves a pending or
 unrecognized `update/` folder. If the last acknowledgment is lost, check
 the dashboard and drive before retrying.
 
@@ -77,8 +79,8 @@ different USB device.
 2. When **An update is available** appears, choose **Download** or **Later**.
    The dashboard checks cybertwip.com while connected. It does not download
    the payload until you approve it.
-3. Keep the drive attached. Choose **Restart now** or leave installation
-   until the next startup. Keep power connected while installing.
+3. Keep the drive and power connected. The device restarts automatically
+   after it verifies and stages the download.
 
 The client checks the signed versions again after confirmation. It can skip
 app blocks that already match the installed image. Leave an existing manual
@@ -100,6 +102,10 @@ checks until a verified update records the content.
 | Windows | `system-runtime`, `launcher-runtime`, `windows-runtime` |
 | Virtua and Android | `system-runtime`, `launcher-runtime` |
 | All other apps, including Xbox (`openxcloud`) | `system-runtime` |
+
+Selecting Virtua with `./flash BOARD --ota virtua` also selects the
+Windows, Android runtime and Aurora Store components. They retain separate
+signed manifests so the updater can skip unchanged files.
 
 Shared system libraries, glibc and command-line tools travel in the system
 bundle. The device installs dependencies first. For manual removable media,

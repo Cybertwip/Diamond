@@ -51,12 +51,15 @@ class AppUpdate(unittest.TestCase):
 
     def test_aliases_and_dependency_closure(self):
         self.args.apps = ["xbox", "android", "windows", "virtua", "android-runtime"]
-        expected = [*app.components.RUNTIMES, "openxcloud", "android-runtime", "windows", "virtua"]
+        expected = [*app.components.RUNTIMES, "openxcloud", "android-runtime", "windows", "virtua", "aurora-store"]
         for slug in expected:
             (self.source / slug).mkdir()
             (self.source / slug / "component.ctw").touch()
         with patch.object(app.components, "read_manifest", side_effect=lambda p, _: manifest(p.name, 20)):
             self.assertEqual(list(app.catalog(self.args)), expected)
+            self.args.apps = ["virtua"]
+            self.assertEqual(list(app.catalog(self.args)), [
+                *app.components.RUNTIMES, "virtua", "windows", "android-runtime", "aurora-store"])
         with patch.object(app.components, "read_manifest",
                           side_effect=lambda p, _: manifest(p.name, 19 if p.name == "launcher-runtime" else 20)):
             with self.assertRaisesRegex(ValueError, "outdated"):

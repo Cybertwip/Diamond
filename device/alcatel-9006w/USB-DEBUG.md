@@ -47,9 +47,8 @@ DIAMOND/
 Let transfers finish before restarting or shutting down. Diamond disconnects
 the share automatically during shutdown and restart. Eject the volume on
 the computer before unplugging or choosing **Settings → USB Mode → Exit PC Mode**.
-Once the tablet remounts it, open **Android → Add apps** and select a
-package in the SD app library. In **Windows**, select an **Install MSI**
-tile and confirm **Install**, or tap an EXE tile to run it.
+Once the tablet remounts it, open **Virtua**. Select **Install APK** or
+**Install MSI** and confirm **Install**, or tap an EXE tile to run it.
 Use only packages you trust.
 
 Android and Windows need a writable ext4 SD card for installed apps and

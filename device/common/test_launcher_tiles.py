@@ -355,6 +355,84 @@ class LauncherTiles(unittest.TestCase):
         meta.unlink()
         self.until(lambda: pkg not in panel.tiles)
 
+    def test_unified_collection_live_artwork_and_guest_dispatch(self):
+        import json
+        from apk_starter import diamond, diamond_virtua, gui
+        from apk_starter.diamond_tiles import _platform_icon
+        from apk_starter.paths import Paths
+        self.enterContext(patch.object(sys, "path", [str(SOURCE.parent / "tests"), *sys.path]))
+        from apkgen import png_bytes
+        runtimes = {}
+        for name in ("virtua", "box86"):
+            spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + "-launcher.py"))
+            module = importlib.util.module_from_spec(spec)
+            self.enterContext(patch.dict(sys.modules, {name: module}))
+            spec.loader.exec_module(module)
+            runtimes[name] = module
+        art = self.home / "Virtua"
+        win = self.home / "Installed"
+        linux = self.home / "linux"
+        windows = self.home / "windows"
+        for path in (art, win, linux, windows):
+            path.mkdir(mode=0o700)
+        self.enterContext(patch.multiple(diamond_virtua, _runtime=runtimes.get, DEPLOYMENTS=art))
+        self.enterContext(patch.multiple(runtimes["virtua"], CARD=linux, BASES=(), check_card=Mock()))
+        self.enterContext(patch.multiple(runtimes["box86"], WINDOWS_CARD=windows, DEPLOYMENTS=win,
+                                         WINDOWS_FOLDERS=(), is_windows_package=lambda _: True))
+        self.enterContext(patch.object(diamond, "ensure_aurora"))
+        send, listener = socket.socketpair(type=socket.SOCK_DGRAM)
+        send.settimeout(1)
+        self.addCleanup(send.close)
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        env = {diamond.FLAG: "1", diamond_virtua.FLAG: "1", "DIAMOND_TASKS": "1",
+               "DIAMOND_LAUNCHER_CONTROL_FD": str(write), "DIAMOND_LAUNCHER_BUTTON_FD": str(listener.detach())}
+        self.enterContext(patch.dict(os.environ, env))
+        app = Gtk.Application(application_id="org.diamond.TestVirtua", flags=Gio.ApplicationFlags.NON_UNIQUE)
+        app.register(None)
+        paths = Paths(self.home / "data", self.home / "cache", self.home / "prefix")
+        paths.apps_dir().mkdir(parents=True)
+        apk = "org.example.reader"
+        icon = png_bytes(64, 64)
+        paths.apk(apk).touch()
+        paths.icon(apk).write_bytes(icon)
+        paths.meta(apk).write_text(json.dumps({"package": apk, "label": "Reader"}))
+        window = gui.Window(app, paths, None, [], env=env)
+        self.addCleanup(window.close)
+        window.present()
+        panel = window.collection
+        self.until(lambda: panel.discovery.watch and apk in panel.tiles and panel.get_mapped())
+        self.assertEqual(panel.title.get_text(), "Virtua")
+        self.assertTrue(panel.selection_only)
+        self.assertEqual(os.read(read, 1), b"S")
+        self.assertNotIn("inbox", panel.tiles)
+        self.assertIn("store", panel.tiles)
+        native = art / "Game"
+        native.mkdir()
+        (native / ".mixdbg-entry").write_text("bin/run")
+        (native / "icon.png").write_bytes(icon)
+        folder = win / "HALO"
+        folder.mkdir()
+        program = folder / "HALO-CE.exe"
+        program.write_bytes(b"MZ")
+        program.with_suffix(".ico").write_bytes(
+            struct.pack("<HHHBBBBHHII", 0, 1, 1, 64, 64, 0, 0, 1, 32, len(icon), 22) + icon)
+        (folder / ".mixdbg-kind").write_bytes(b"windows\n")
+        (folder / ".mixdbg-entry").write_text(program.name)
+        self.until(lambda: str(native) in panel.tiles and str(program) in panel.tiles and
+                   panel.tiles[str(program)][0].icon == icon)
+        for key, platform in [(apk, "android"), (str(program), "windows"), (str(native), "")]:
+            tile, button = panel.tiles[key]
+            image = button.get_child().get_first_child().get_paintable()
+            self.assertIsNotNone(image)
+            if platform:
+                self.assertNotEqual(image, _platform_icon(platform))
+            tile.activate()
+            self.assertEqual(send.recv(4096), b"G" + key.encode())
+        (folder / ".mixdbg-entry").unlink()
+        self.until(lambda: str(program) not in panel.tiles)
+        self.assertIn(apk, panel.tiles)
+
     def test_guest_requests_are_atomic_and_do_not_own_the_collection(self):
         from apk_starter.diamond_tiles import Launcher
         panel = Mock()

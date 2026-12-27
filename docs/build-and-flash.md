@@ -133,18 +133,20 @@ make -j16 j36-ultra WITH_APPS=1
 ./flash j36-ultra --ota dashboard
 ```
 
-Choose **Restart now** on the device and wait for Home. Pair again if
-you approved the computer for one boot only. Then stage all newer changed
-apps and their dependencies with the following command.
+After verification, the dashboard schedules a restart. Older dashboards
+may prompt you to choose **Restart now** once. Wait for Home before
+starting the apps update. Pair again if you approved the computer for
+one boot only.
 
 ```sh
 ./flash j36-ultra --ota
 ```
 
-To update just the three launchers and their dependencies, use
-`./flash j36-ultra --ota virtua android windows` in place of the last
-command. Choose **Restart now** after staging. The dashboard always needs
-its own command and restart. An app update alone leaves it unchanged.
+To update only Virtua and its required components, use
+`./flash j36-ultra --ota virtua` in place of the last command. This
+includes Windows, Android and Aurora Store. Wait for the automatic
+restart and installation to finish. The dashboard still needs a separate
+command and restart.
 
 Use `./flash j36-ultra --ota --list` for app names. Add `--dry-run` to
 verify local packages offline or `--check` to compare with the device

@@ -11,7 +11,7 @@ Video is 640 × 480 at 4:3. The bridge targets 30 or 24 fps depending on the lin
 
 ## Firmware and build
 
-Wi-Fi requires both the J36 dashboard with the pull-mode capture helper and the apps runtime with the streaming service. From a configured Diamond checkout, run `make -j16 j36-ultra WITH_APPS=1`, then `./flash j36-ultra --ota dashboard`. Restart to Home before running `./flash j36-ultra --ota` and restart again after staging. Keep power and update media attached. USB alone requires the dashboard's DVF1 support.
+Wi-Fi requires both the J36 dashboard with the pull-mode capture helper and the apps runtime with the streaming service. From a configured Diamond checkout, run `make -j16 j36-ultra WITH_APPS=1`, then `./flash j36-ultra --ota dashboard`. Wait for Home after the restart, then run `./flash j36-ultra --ota`. The new dashboard restarts automatically after staging. Older dashboards may prompt for **Restart now**. Keep power and update media attached. USB alone requires the dashboard's DVF1 support.
 
 Run `make stream -j16` to produce `build/package/stream/<platform>/`. On macOS the default builds all three platforms. Install Xcode command line tools, Rust, the Linux x86-64 GNU cross compiler and x86-64 MinGW-w64 including windres. Add the Rust standard libraries with `rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-gnu`. The macOS app is universal when both Apple targets are installed. The local signature is ad hoc.
 
