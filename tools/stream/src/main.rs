@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod lan;
+#[cfg(feature = "display-test")]
+mod smoke;
 mod ui;
 mod usb;
 mod video;
@@ -70,7 +72,7 @@ impl Drop for Desktop {
 }
 
 impl Desktop {
-    fn new(el: &ActiveEventLoop, proxy: EventLoopProxy<Event>, demo: bool) -> Result<Self> {
+    fn new(el: &ActiveEventLoop, proxy: EventLoopProxy<Event>) -> Result<Self> {
         let (app_icon, image) = icon()?;
         let attrs = Window::default_attributes()
             .with_title("Diamond Stream")
@@ -114,17 +116,13 @@ impl Desktop {
             scanning: false,
         };
         desktop.refresh_monitors(el);
-        if demo {
-            desktop.panel.demo = true;
-            desktop.upload(video::bars());
-        }
         desktop.main.set_visible(true);
         desktop.main.request_redraw();
         Ok(desktop)
     }
 
     fn scan(&mut self) {
-        if self.session.is_some() || self.scanning {
+        if self.session.is_some() || self.scanning || self.panel.manual {
             return;
         }
         self.scanning = true;
@@ -148,17 +146,20 @@ impl Desktop {
 
     fn refresh_monitors(&mut self, el: &ActiveEventLoop) {
         let monitors: Vec<_> = el.available_monitors().collect();
+        let current = self.main.current_monitor();
         let labels: Vec<_> = monitors
             .iter()
             .enumerate()
             .map(|(i, m)| {
                 let size = m.size();
-                format!(
-                    "{}   ·   {} × {}",
-                    m.name().unwrap_or_else(|| format!("Display {}", i + 1)),
-                    size.width,
-                    size.height
-                )
+                let name = if Some(m) == current.as_ref() {
+                    "This screen".into()
+                } else {
+                    m.name()
+                        .filter(|s| !s.starts_with("Monitor #"))
+                        .unwrap_or_else(|| format!("Display {}", i + 1))
+                };
+                format!("{name}   ·   {} × {}", size.width, size.height)
             })
             .collect();
         if monitors == self.monitors && labels == self.panel.displays {
@@ -172,8 +173,10 @@ impl Desktop {
             self.end_output();
             self.panel.message = Some("Display disconnected. Preview is still available.".into());
         }
-        let current = self.main.current_monitor();
+        // If the TV arrives after launch, offer it as the initial target.
+        let new_tv = self.monitors.len() == 1 && monitors.len() > 1 && !self.panel.sending;
         self.panel.display = selected
+            .filter(|_| !new_tv)
             .or_else(|| monitors.iter().position(|m| Some(m) != current.as_ref()))
             .unwrap_or(0);
         self.monitors = monitors;
@@ -199,14 +202,25 @@ impl Desktop {
         let attrs = attrs
             .with_position(monitor.position())
             .with_inner_size(monitor.size());
+        self.attach_output(el, attrs, true)
+    }
+
+    fn attach_output(
+        &mut self,
+        el: &ActiveEventLoop,
+        attrs: winit::window::WindowAttributes,
+        fullscreen: bool,
+    ) -> Result<()> {
         let window = Arc::new(el.create_window(attrs)?);
         pollster::block_on(self.painter.set_window(output_id(), Some(window.clone())))?;
-        window.set_cursor_visible(false);
+        window.set_cursor_visible(!fullscreen);
         window.set_visible(true);
         #[cfg(target_os = "macos")]
         {
             use winit::platform::macos::WindowExtMacOS;
-            window.set_simple_fullscreen(true);
+            if fullscreen {
+                window.set_simple_fullscreen(true);
+            }
         }
         window.request_redraw();
         self.output = Some(window);
@@ -236,7 +250,6 @@ impl Desktop {
         self.end_output();
         self.panel.connecting = false;
         self.panel.live = false;
-        self.panel.demo = false;
         self.panel.pairing = None;
         self.panel.stats.clear();
         self.next_scan = Instant::now();
@@ -247,14 +260,13 @@ impl Desktop {
         self.panel.message = None;
         match action {
             Action::Stop => self.stop(),
-            Action::Pattern if self.panel.demo => self.stop(),
-            Action::Pattern => {
-                self.panel.demo = true;
-                self.upload(video::bars());
-            }
             Action::Connect => {
-                if let Some(source) = self.sources.get(self.panel.port).cloned() {
-                    // Keep the TV on color bars until the first real frame.
+                let selected = if self.panel.manual {
+                    self.panel.ip().map(Source::Lan)
+                } else {
+                    self.sources.get(self.panel.port).cloned()
+                };
+                if let Some(source) = selected {
                     self.panel.connecting = true;
                     let proxy = self.proxy.clone();
                     self.session = Some(Session::start(source, move || {
@@ -307,7 +319,6 @@ impl Desktop {
                 if let Some(image) = frame {
                     self.panel.live = true;
                     self.panel.connecting = false;
-                    self.panel.demo = false;
                     self.upload(image);
                 }
             }
@@ -335,7 +346,7 @@ impl Desktop {
         self.main.request_redraw();
     }
 
-    fn draw_output(&mut self) {
+    fn draw_output(&mut self, capture: Vec<egui::UserData>) {
         let Some(output) = &self.output else {
             return;
         };
@@ -363,14 +374,15 @@ impl Desktop {
             [0., 0., 0., 1.],
             &[frame],
             &Default::default(),
-            vec![],
+            capture,
         );
     }
 
-    fn draw(&mut self, el: &ActiveEventLoop) {
+    fn draw(&mut self, el: &ActiveEventLoop, capture: Vec<egui::UserData>) {
         let input = self.input.take_egui_input(&self.main);
         let mut action = None;
-        self.panel.wireless = matches!(self.sources.get(self.panel.port), Some(Source::Lan(_)));
+        self.panel.wireless =
+            self.panel.manual || matches!(self.sources.get(self.panel.port), Some(Source::Lan(_)));
         let output = self.ctx.run(input, |ctx| {
             if let Some(a) = self.panel.show(ctx, self.gem.id()) {
                 action = Some(a);
@@ -385,7 +397,7 @@ impl Desktop {
             [0., 0., 0., 1.],
             &shapes,
             &output.textures_delta,
-            vec![],
+            capture,
         );
         if let Some(a) = action {
             self.action(el, a);
@@ -399,7 +411,8 @@ impl Desktop {
 struct App {
     desktop: Option<Desktop>,
     proxy: EventLoopProxy<Event>,
-    demo: bool,
+    #[cfg(feature = "display-test")]
+    smoke: Option<std::path::PathBuf>,
     error: Option<String>,
 }
 
@@ -408,7 +421,7 @@ impl ApplicationHandler<Event> for App {
         if self.desktop.is_some() {
             return;
         }
-        match Desktop::new(el, self.proxy.clone(), self.demo) {
+        match Desktop::new(el, self.proxy.clone()) {
             Ok(d) => self.desktop = Some(d),
             Err(error) => {
                 self.error = Some(error.to_string());
@@ -457,14 +470,20 @@ impl ApplicationHandler<Event> for App {
                     }
                 }
             }
-            WindowEvent::RedrawRequested if main => d.draw(el),
-            WindowEvent::RedrawRequested => d.draw_output(),
+            WindowEvent::RedrawRequested if main => d.draw(el, vec![]),
+            WindowEvent::RedrawRequested => d.draw_output(vec![]),
             _ => (),
         }
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         if let Some(d) = &mut self.desktop {
+            #[cfg(feature = "display-test")]
+            if let Some(dir) = self.smoke.take() {
+                self.error = smoke::check(d, el, &dir).err().map(|e| e.to_string());
+                el.exit();
+                return;
+            }
             let now = Instant::now();
             if now >= d.next_scan {
                 d.refresh_monitors(el);
@@ -477,20 +496,26 @@ impl ApplicationHandler<Event> for App {
 }
 
 fn main() -> Result<()> {
-    let demo = match std::env::args().nth(1).as_deref() {
+    #[cfg(not(feature = "display-test"))]
+    match std::env::args().nth(1).as_deref() {
         Some("--help" | "-h") => {
-            println!("Diamond Stream [--test-pattern]\nPreview a J36 over USB Debug or Wi-Fi and send video to a connected display.");
+            println!("Diamond Stream\nPreview a J36 over USB Debug or Wi-Fi and send video to a connected display.");
             return Ok(());
         }
-        Some("--test-pattern") => true,
         Some(_) => return Err("Use --help for available options".into()),
-        None => false,
-    };
+        None => (),
+    }
     let el = EventLoop::<Event>::with_user_event().build()?;
     let mut app = App {
         desktop: None,
         proxy: el.create_proxy(),
-        demo,
+        #[cfg(feature = "display-test")]
+        smoke: Some(
+            std::env::args_os()
+                .nth(1)
+                .ok_or("Choose a test output folder")?
+                .into(),
+        ),
         error: None,
     };
     el.run_app(&mut app)?;

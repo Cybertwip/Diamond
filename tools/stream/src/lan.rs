@@ -27,7 +27,9 @@ fn local(net: &Ifv4Addr, ip: Ipv4Addr) -> bool {
 
 pub fn discover() -> Result<Vec<Ipv4Addr>> {
     let mut nonce = [0; 16];
-    OsRng.try_fill_bytes(&mut nonce).map_err(|e|e.to_string())?;
+    OsRng
+        .try_fill_bytes(&mut nonce)
+        .map_err(|e| e.to_string())?;
     let nonce = hex::encode(nonce);
     let find = format!("{PROTOCOL} FIND {nonce}");
     let reply = format!("{PROTOCOL} HERE {nonce}");
@@ -99,10 +101,11 @@ pub fn connect(address: SocketAddr, key: &PrivateKey) -> Result<Stream> {
     socket.read_exact(&mut der)?;
     let mut roots = RootCertStore::empty();
     roots.add(der.into())?;
-    let config = ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
-        .with_protocol_versions(&[&rustls::version::TLS13])?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config =
+        ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     let mut conn = ClientConnection::new(config.into(), "diamond-stream.local".try_into()?)?;
     conn.complete_io(&mut socket)?;
     let nonce = conn.export_keying_material([0u8; 32], b"EXPORTER-Diamond-Stream", None)?;

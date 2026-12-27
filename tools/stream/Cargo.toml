@@ -5,6 +5,9 @@ edition = "2021"
 license = "MPL-2.0 OR GPL-2.0-or-later"
 description = "Diamond USB preview and external display bridge"
 
+[features]
+display-test = []
+
 [dependencies]
 egui = "0.31.1"
 egui-winit = { version = "0.31.1", default-features = false, features = ["x11", "wayland"] }

@@ -2,9 +2,9 @@
 
 Preview a J36 Ultra on your computer and send the same picture to a TV. The computer drives the HDMI output. Plug the HDMI cable or USB-C video adapter into the computer and choose **Extend desktop** in its display settings.
 
-1. Open **Diamond Stream** on macOS, `diamond-stream.exe` on Windows or `./diamond-stream` on Linux. Select **Show test pattern** to check the displays without a handheld.
+1. Open **Diamond Stream** on macOS, `diamond-stream.exe` on Windows or `./diamond-stream` on Linux.
 2. Connect the J36 OTG port to the computer using a USB data cable. Choose **PC Mode → USB Debug** on the J36. Select the USB handheld in the app, then **Start stream**. For a new computer, match the key and approve **Diamond Stream** on the J36. The app shares the host key with `diamond-debug`.
-3. For wireless viewing, pair once over USB and connect both devices to the same private IPv4 LAN. Stop the USB stream, select the **Wi-Fi** entry with the handheld's address and start again. You can unplug USB. Allow local network access when prompted. Discovery uses UDP 47785 and video uses TCP 47785 with TLS 1.3. Guest network isolation and blocked broadcasts can prevent discovery. Only paired hosts can request frames. Discovery names and IP addresses do not authenticate the handheld.
+3. For wireless viewing, pair once over USB and connect both devices to the same private IPv4 LAN. Stop the USB stream, select the **Wi-Fi** entry with the handheld's address and start again. You can unplug USB. Allow local network access when prompted. Use **Enter IP** if your network blocks discovery broadcasts. Discovery uses UDP 47785 and video uses TCP 47785 with TLS 1.3. Both devices must be able to reach each other. Only paired hosts can request frames. Use a trusted network because discovery names and IP addresses do not authenticate the handheld.
 4. Under **Display output**, select the TV and **Send to display**. Press **Esc** to close the full-screen output while keeping the preview. With only one display the full-screen picture covers the controls until you press **Esc**.
 
 Video is 640 × 480 at 4:3. The bridge targets 30 or 24 fps depending on the link. Still images need no new frames. Audio stays on the J36. Stop the USB stream before running other USB Debug or flash commands. Removing a computer from the handheld's paired list ends its stream.
@@ -17,4 +17,6 @@ Run `make stream -j16` to produce `build/package/stream/<platform>/`. On macOS t
 
 For a single platform use `make stream -j16 PLATFORM=macos`, `PLATFORM=linux` or `PLATFORM=windows`. Linux builds the native version and also Windows if MinGW is present. Windows builds natively with the Visual Studio build tools and Windows SDK. A Mac is required to package the macOS application.
 
-Run `make test-stream -j16` for the host tests. Launch the app with `--test-pattern` for a display check. On Linux, allow access to the USB serial device and use a graphical session with a Vulkan or OpenGL driver. For optional desktop integration, install the executable on PATH, the desktop entry under `~/.local/share/applications/` and the supplied icons under `~/.local/share/icons/`.
+Run `make test-stream -j16` for the host tests. Linux and macOS use a C compiler and Go for the encoder and local network integration tests.
+
+On Linux, allow access to the USB serial device and use a graphical session with a Vulkan or OpenGL driver. For optional desktop integration, install the executable on PATH, the desktop entry under `~/.local/share/applications/` and the supplied icons under `~/.local/share/icons/`.

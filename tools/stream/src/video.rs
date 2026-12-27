@@ -105,21 +105,6 @@ impl Decoder {
     }
 }
 
-pub fn bars() -> ColorImage {
-    let colors = [0xffff, 0xffe0, 0x07ff, 0x07e0, 0xf81f, 0xf800, 0x001f, 0].map(rgb);
-    let mut image = ColorImage::new([WIDTH, HEIGHT], Color32::BLACK);
-    for (row, line) in image.pixels.chunks_exact_mut(WIDTH).enumerate() {
-        for (x, pixel) in line.iter_mut().enumerate() {
-            *pixel = match row {
-                0..360 => colors[x / 80],
-                360..400 => colors[7 - x / 80],
-                _ => Color32::from_gray((x * 255 / (WIDTH - 1)) as u8),
-            };
-        }
-    }
-    image
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

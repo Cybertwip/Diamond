@@ -28,8 +28,9 @@ pub struct Panel {
     pub sending: bool,
     pub live: bool,
     pub connecting: bool,
-    pub demo: bool,
     pub wireless: bool,
+    pub manual: bool,
+    pub address: String,
     pub pairing: Option<String>,
     pub message: Option<String>,
     pub stats: String,
@@ -39,7 +40,6 @@ pub struct Panel {
 pub enum Action {
     Connect,
     Stop,
-    Pattern,
     Output,
 }
 
@@ -110,9 +110,12 @@ fn button(ui: &mut Ui, title: &str, enabled: bool, primary: bool) -> bool {
     };
     let button = egui::Button::new(RichText::new(title).size(15.).color(INK).strong())
         .fill(fill)
-        .corner_radius(8)
-        .min_size(vec2(ui.available_width(), 38.));
-    ui.add_enabled(enabled, button).clicked()
+        .corner_radius(8);
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.add_sized([ui.available_width(), 38.], button)
+    })
+    .inner
+    .clicked()
 }
 
 fn picker(
@@ -137,8 +140,12 @@ fn picker(
 }
 
 impl Panel {
-    pub fn video(&self) -> bool {
-        self.live || self.demo
+    pub fn ip(&self) -> Option<std::net::Ipv4Addr> {
+        self.address
+            .trim()
+            .parse::<std::net::Ipv4Addr>()
+            .ok()
+            .filter(|ip| ip.is_private())
     }
 
     fn idle(&self, p: &Painter, area: Rect, gem: TextureId) {
@@ -151,13 +158,14 @@ impl Panel {
             p.hline(area.x_range(), c.y + d, Stroke::new(1_f32, color));
         }
         let center = c - vec2(0., 44.);
-        for r in (1..=40).rev() {
-            p.circle_filled(
-                center,
-                r as f32 * 4.,
-                C::from_rgba_unmultiplied(29, 104, 243, 3),
-            );
+        let mut glow = egui::Mesh::default();
+        glow.colored_vertex(center, C::from_rgb(14, 61, 131));
+        for i in 0..64 {
+            let angle = i as f32 * std::f32::consts::TAU / 64.;
+            glow.colored_vertex(center + Vec2::angled(angle) * 132., C::TRANSPARENT);
+            glow.add_triangle(0, i + 1, (i + 1) % 64 + 1);
         }
+        p.add(glow);
         for (x, y, s) in [
             (-69., -18., 4.),
             (70., -37., 6.),
@@ -181,10 +189,15 @@ impl Panel {
             )
         } else if self.connecting {
             ("Connecting to J36 Ultra", "Waiting for the first frame…")
+        } else if self.manual {
+            (
+                "Connect over Wi-Fi",
+                "Enter the J36 address on your private network.",
+            )
         } else if self.ports.is_empty() {
             (
                 "Connect your J36 Ultra",
-                "Choose PC Mode → USB Debug or join the same Wi-Fi.",
+                "Choose PC Mode / USB Debug or join the same Wi-Fi.",
             )
         } else if self.wireless {
             (
@@ -211,6 +224,7 @@ impl Panel {
     }
 
     fn controls(&mut self, ui: &mut Ui, rect: Rect, output: bool) -> Option<Action> {
+        let busy = self.connecting || self.live;
         let p = ui.painter();
         panel(p, rect);
         let at = rect.left_top() + vec2(20., 20.);
@@ -225,12 +239,35 @@ impl Panel {
         );
         let body = Rect::from_min_max(at + vec2(0., 36.), rect.right_bottom() - vec2(20., 12.));
         let mut action = None;
+        if !output && !busy {
+            let link = Rect::from_min_size(rect.right_top() + vec2(-104., 14.), vec2(84., 30.));
+            let response = ui.interact(link, ui.id().with("manual"), egui::Sense::click());
+            text(
+                p,
+                link.right_center(),
+                Align2::RIGHT_CENTER,
+                if self.manual {
+                    "Find devices"
+                } else {
+                    "Enter IP"
+                },
+                14.,
+                if response.hovered() { INK } else { BLUE },
+            );
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.manual = !self.manual;
+                self.message = None;
+            }
+        }
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
             ui.set_width(body.width());
-            let busy = self.connecting || self.live;
             if output {
-                picker(ui,"display",&self.displays,&mut self.display,"No display found",!self.sending);
-                if button(ui,if self.sending {"Stop output"} else {"Send to display"},self.video() && !self.displays.is_empty(),!self.sending) {
+                picker(ui, "display", &self.displays, &mut self.display, "No display found", !self.sending);
+                let title = if self.sending { "Stop output" } else { "Send to display" };
+                if button(ui, title, self.live && !self.displays.is_empty(), !self.sending) {
                     action = Some(Action::Output);
                 }
                 ui.add_space(4.);
@@ -242,13 +279,33 @@ impl Panel {
                     "Choose the TV connected to this computer. Only the video goes full screen."
                 };
                 ui.label(RichText::new(hint).size(14.).color(SOFT));
-            } else {
-                picker(ui,"port",&self.ports,&mut self.port,"Looking for USB and Wi-Fi…",!busy);
-                if button(ui,if self.live {"Stop stream"} else if busy {"Cancel connection"} else {"Start stream"},busy || !self.ports.is_empty(),!busy) {
-                    action = Some(if busy {Action::Stop} else {Action::Connect});
+                if ui.available_height() >= 62. {
+                    let p = ui.painter();
+                    let y = body.bottom() - 24.;
+                    p.hline(body.x_range(),y-27.,Stroke::new(1_f32, EDGE));
+                    let mid = body.center().x;
+                    for (x,label) in [(body.left(),"Preview"),(body.right()-51.,"Display")] {
+                        text(p,pos2(x,y),Align2::LEFT_CENTER,label,14.,if self.sending {MINT} else {SOFT});
+                    }
+                    let color = if self.sending {MINT} else {EDGE};
+                    p.hline(mid-36. ..=mid+36.,y,Stroke::new(1.5_f32,color));
+                    for x in [mid-36.,mid+36.] {p.circle_filled(pos2(x,y),3.,color);}
                 }
-                if button(ui,if self.demo {"Hide test pattern"} else {"Show test pattern"},!busy,false) {
-                    action = Some(Action::Pattern);
+            } else {
+                let ready = if self.manual {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        let field = egui::TextEdit::singleline(&mut self.address)
+                            .hint_text("J36 IPv4 address").char_limit(15);
+                        ui.add_sized([ui.available_width(),32.],field);
+                    });
+                    self.ip().is_some()
+                } else {
+                    picker(ui, "port", &self.ports, &mut self.port, "Looking for USB and Wi-Fi…", !busy);
+                    !self.ports.is_empty()
+                };
+                let title = if self.live { "Stop stream" } else if busy { "Cancel connection" } else { "Start stream" };
+                if button(ui, title, busy || ready, !busy) {
+                    action = Some(if busy { Action::Stop } else { Action::Connect });
                 }
             }
         });
@@ -281,9 +338,9 @@ impl Panel {
                     ("Live", MINT)
                 } else if self.connecting {
                     ("Connecting", BLUE)
-                } else if self.demo {
-                    ("Test pattern", BLUE)
-                } else if self.ports.is_empty() {
+                } else if (self.manual && self.ip().is_none())
+                    || (!self.manual && self.ports.is_empty())
+                {
                     ("Disconnected", SOFT)
                 } else {
                     ("Ready", MINT)
@@ -327,12 +384,12 @@ impl Panel {
                     card.right_bottom() - Vec2::splat(10.),
                 );
                 p.rect_filled(screen, 8, BLACK);
-                if self.video() {
+                if self.live {
                     p.image(VIDEO, fit(screen), UV, C::WHITE);
                 } else {
                     self.idle(&p, screen, gem);
                 }
-                let first = Rect::from_min_size(pos2(outer.right() - side, y), vec2(side, 206.));
+                let first = Rect::from_min_size(pos2(outer.right() - side, y), vec2(side, 160.));
                 let second = Rect::from_min_max(
                     first.left_bottom() + vec2(0., 16.),
                     pos2(outer.right(), bottom),
@@ -346,8 +403,6 @@ impl Panel {
                 let footer = outer.left_bottom() - vec2(0., 7.);
                 let (s, col) = if let Some(msg) = &self.message {
                     (msg.as_str(), WARN)
-                } else if self.demo {
-                    ("Color bars   /   Local display test", BLUE)
                 } else if self.live {
                     (self.stats.as_str(), SOFT)
                 } else {

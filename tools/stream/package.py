@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -22,8 +23,12 @@ WINDOWS = "x86_64-pc-windows-gnu"
 
 def copy(source, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, dest)
-    dest.chmod(0o644)
+    # Replace the inode instead of truncating a program that may still be open.
+    with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
+        staged = Path(scratch) / dest.name
+        shutil.copyfile(source, staged)
+        staged.chmod(0o644)
+        os.replace(staged, dest)
 
 
 def bundle(platform, targets):
@@ -32,13 +37,21 @@ def bundle(platform, targets):
     copy(HERE / "README.md", dest / "README.md")
     binary = "diamond-stream.exe" if platform == "windows" else "diamond-stream"
     inputs = [CARGO / triple / "release" / binary for triple in targets]
+    for executable in inputs:
+        data = executable.read_bytes()
+        if any(label in data for label in (b"Show test pattern", b"--test-pattern",
+                                           b"Missing color bars", b"Diamond Stream display test")):
+            raise ValueError(f"Refusing to package a display test binary: {executable}")
     if platform == "macos":
         app = dest / "Diamond Stream.app"
         contents = app / "Contents"
         output = contents / "MacOS" / binary
         output.parent.mkdir(parents=True, exist_ok=True)
         if len(inputs) == 2:
-            subprocess.run(["lipo", "-create", *inputs, "-output", output], check=True)
+            with tempfile.TemporaryDirectory(dir=STAGE) as scratch:
+                staged = Path(scratch) / binary
+                subprocess.run(["lipo", "-create", *inputs, "-output", staged], check=True)
+                os.replace(staged, output)
         else:
             copy(inputs[0], output)
         output.chmod(0o755)
@@ -69,17 +82,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", choices=("linux", "macos", "windows"))
     parser.add_argument("--test", action="store_true")
+    parser.add_argument("--display-test", action="store_true")
     args = parser.parse_args()
-    host = next(line.split()[1] for line in subprocess.check_output(
-        ["rustc", "-vV"], text=True).splitlines() if line.startswith("host:"))
     env = dict(os.environ, CARGO_TARGET_DIR=str(CARGO))
     flags = env.pop("MAKEFLAGS", "")
     env.pop("MFLAGS", None)
+    host = next(line.split()[1] for line in subprocess.check_output(
+        ["rustc", "-vV"], text=True, env=env).splitlines() if line.startswith("host:"))
     match = re.search(r"(?:^|\s)(?:-j\s*|--jobs=)([0-9]+)", flags)
     jobs = env.get("CARGO_BUILD_JOBS") or (match[1] if match else str(min(os.cpu_count() or 1, 16)))
-    cargo = ["cargo", "test" if args.test else "build", "--release", "--locked",
+    command = "run" if args.display_test else "test" if args.test else "build"
+    cargo = ["cargo", command, "--release", "--locked", "--no-default-features",
              "--jobs", jobs, "--manifest-path", str(HERE / "Cargo.toml")]
     STAGE.mkdir(parents=True, exist_ok=True)
+    if args.display_test:
+        subprocess.run([*cargo, "--target", host, "--features", "display-test", "--", STAGE / "screens"],
+                       cwd=HERE, env=env, check=True)
+        return
     if args.test:
         # These frames come from the actual J36 capture code with a padded framebuffer.
         if os.name == "posix":
@@ -104,7 +123,7 @@ def main():
     if "macos" in platforms:
         if sys.platform != "darwin":
             parser.error("The macOS bundle requires Xcode on macOS")
-        installed = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+        installed = subprocess.check_output(["rustc", "--print", "sysroot"], text=True, env=env).strip()
         universal = all((Path(installed) / "lib/rustlib" / triple / "lib").is_dir() for triple in MAC)
         targets["macos"] = MAC if universal else (host,)
     if "linux" in platforms:

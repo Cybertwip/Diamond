@@ -145,7 +145,7 @@ jobs:
           case "$PLATFORM" in
             macos) brew install libusb pkg-config llvm lld ;;
             windows) sudo apt-get update -qq && sudo apt-get install -y gcc-mingw-w64-x86-64 pkg-config clang llvm lld ;;
-            linux) sudo apt-get update -qq && sudo apt-get install -y libusb-1.0-0-dev pkg-config clang llvm lld ;;
+            linux) sudo apt-get update -qq && sudo apt-get install -y libusb-1.0-0-dev pkg-config clang llvm lld xvfb xauth mesa-vulkan-drivers libxkbcommon-x11-0 ;;
           esac
           make tools PLATFORM="$PLATFORM"
           cd "build/package/tools/$PLATFORM"
@@ -170,10 +170,11 @@ jobs:
             linux)
               make test-stream -j16
               build/package/stream/linux/diamond-stream --help
+              xvfb-run -a make test-stream-display -j16
               ;;
             macos)
               app="build/package/stream/macos/Diamond Stream.app"
-              lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/diamond-stream"
+              lipo "$app/Contents/MacOS/diamond-stream" -verify_arch arm64 x86_64
               codesign --verify --strict "$app"
               ;;
             windows)

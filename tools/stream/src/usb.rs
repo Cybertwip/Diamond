@@ -395,3 +395,7 @@ impl<S: Read + Write> Link<'_, S> {
         Err("Invalid USB Debug response".into())
     }
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
