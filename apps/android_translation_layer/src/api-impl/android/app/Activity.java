@@ -88,18 +88,20 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 	private static final class ResultRequest {
 		Activity caller;
+		final String who;
 		final int code;
 		Runnable cancel;
 
-		ResultRequest(Activity caller, int code) {
+		ResultRequest(Activity caller, String who, int code) {
 			this.caller = caller;
+			this.who = who;
 			this.code = code;
 			caller.requests.add(this);
 		}
 
 		void complete(int resultCode, Intent data) {
 			if (caller != null && caller.requests.remove(this))
-				caller.addPendingResult(code, resultCode, data);
+				caller.addPendingResult(new ResultInfo(who, code, resultCode, data));
 			cancel = null;
 		}
 	}
@@ -116,14 +118,44 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	 * (AOSP: ActivityResultItem, ActivityThread.handleSendResult()) */
 	private ArrayList<ResultInfo> mPendingResults;
 
-	private static final class ResultInfo {
+	private static class ResultInfo {
+		final String who;
 		final int requestCode;
 		final int resultCode;
 		final Intent data;
-		ResultInfo(int requestCode, int resultCode, Intent data) {
+		ResultInfo(String who, int requestCode, int resultCode, Intent data) {
+			this.who = who;
 			this.requestCode = requestCode;
 			this.resultCode = resultCode;
 			this.data = data;
+		}
+
+		void deliver(Activity owner) {
+			owner.dispatchActivityResult(who, requestCode, resultCode, data, "ACTIVITY_RESULT");
+		}
+	}
+
+	private static final class PermissionResult extends ResultInfo {
+		final String[] permissions;
+		final int[] grants;
+		final int deviceId;
+
+		PermissionResult(String who, int code, String[] permissions, int[] grants, int deviceId) {
+			super(who, code, RESULT_OK, null);
+			this.permissions = permissions;
+			this.grants = grants;
+			this.deviceId = deviceId;
+		}
+
+		@Override void deliver(Activity owner) {
+			owner.mFragments.noteStateNotSaved();
+			if (who == null) {
+				owner.onRequestPermissionsResult(requestCode, permissions, grants, deviceId);
+			} else {
+				Fragment fragment = owner.mFragments.findFragmentByWho(who);
+				if (fragment != null)
+					fragment.onRequestPermissionsResult(requestCode, permissions, grants);
+			}
 		}
 	}
 	private boolean paused = false;
@@ -135,7 +167,6 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	final Handler mHandler = new Handler(Looper.getMainLooper());
 	final FragmentController mFragments = FragmentController.createController(new HostCallbacks());
 	static final String FRAGMENTS_TAG = "android:fragments";
-	private final HashMap<Integer, String> mFragmentResultWho = new HashMap<>();
 	boolean destroyed = false;
 	private boolean finishing = false;
 	private SizeConfigurationBuckets mSizeConfigurations;
@@ -571,37 +602,38 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		onActivityResult(requestCode, resultCode, data);
 	}
 
-	/* Activity.dispatchActivityResult(). ATL: only the results of activities (who == null); there are no
-	 * results for fragments, permission requests, views or autofill */
+	/* A request code is local to its recipient. An activity and any number of
+	 * fragments may have the same code outstanding at the same time. */
 	void dispatchActivityResult(String who, int requestCode, int resultCode, Intent data, String reason) {
 		mFragments.noteStateNotSaved();
-		if (who == null)
-			who = mFragmentResultWho.remove(requestCode);
-		Fragment frag = who != null ? mFragments.findFragmentByWho(who) : null;
-		if (frag != null)
-			frag.onActivityResult(requestCode, resultCode, data);
-		else
-			deliverActivityResult(requestCode, resultCode, data);
+		if (who != null) {
+			Fragment frag = mFragments.findFragmentByWho(who);
+			if (frag != null)
+				frag.onActivityResult(requestCode, resultCode, data);
+			return;
+		}
+		deliverActivityResult(requestCode, resultCode, data);
 	}
 
 	/* onActivityResult() with the ComponentCaller of Android 15: the result comes from an activity of this app */
 	private void deliverActivityResult(int requestCode, int resultCode, Intent data) {
 		ComponentCaller caller = new ComponentCaller(null, null, getPackageName(), android.system.Os.getuid());
+		ComponentCaller previous = mCurrentCaller;
 		mCurrentCaller = caller;
 		try {
 			onActivityResult(requestCode, resultCode, data, caller);
 		} finally {
-			mCurrentCaller = null;
+			mCurrentCaller = previous;
 		}
 	}
 
 	/* what finish() of the started activity does in ActivityRecord.finishIfPossible(): queue the result for
 	 * the activity that started it */
-	private void addPendingResult(int requestCode, int resultCode, Intent data) {
+	private void addPendingResult(ResultInfo result) {
 		synchronized (this) {
 			if (mPendingResults == null)
 				mPendingResults = new ArrayList<ResultInfo>();
-			mPendingResults.add(new ResultInfo(requestCode, resultCode, data));
+			mPendingResults.add(result);
 		}
 	}
 
@@ -618,7 +650,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 			return;
 		for (ResultInfo ri : results) {
 			try {
-				dispatchActivityResult(null, ri.requestCode, ri.resultCode, ri.data, "ACTIVITY_RESULT");
+				ri.deliver(this);
 			} catch (Exception e) {
 				throw new RuntimeException("Failure delivering result " + ri.resultCode + " (request " + ri.requestCode
 				                           + ") to activity " + getComponentName().toShortString() + ": " + e.toString(), e);
@@ -626,34 +658,99 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		}
 	}
 
-	/* the requests the file dialog answers for DocumentsUI (DocumentsPicker), by request code */
-	private final android.util.SparseArray<Intent> fileChooserRequests = new android.util.SparseArray<>();
+	/* A GTK dialog retains the Java instance it was opened from. Keep its
+	 * callback token and recipient across activity recreation. Only the main
+	 * thread changes the owner or consumes a dialog token. */
+	private static final class PickerRequest {
+		final String who;
+		final int code;
+		final Intent intent;
+
+		PickerRequest(String who, int code, Intent intent) {
+			this.who = who;
+			this.code = code;
+			this.intent = new Intent(intent);
+		}
+	}
+
+	private static final class ResultHost {
+		Activity owner;
+		final android.util.SparseArray<PickerRequest> pickers = new android.util.SparseArray<>();
+		int nextToken;
+
+		ResultHost(Activity owner) {
+			this.owner = owner;
+		}
+
+		int register(String who, int code, Intent intent) {
+			if (code < 0)
+				return -1;
+			int token;
+			do {
+				token = nextToken++ & Integer.MAX_VALUE;
+			} while (pickers.indexOfKey(token) >= 0);
+			pickers.put(token, new PickerRequest(who, code, intent));
+			return token;
+		}
+
+		PickerRequest take(int token) {
+			PickerRequest request = pickers.get(token);
+			pickers.remove(token);
+			return request;
+		}
+	}
+
+	private ResultHost resultHost = new ResultHost(this);
+
+	/* Inline system actions and pickers behave like a returning activity.
+	 * Check lifecycle at delivery time, after the initiating call returns. */
+	private void postResult(String who, int code, int resultCode, Intent data) {
+		if (code >= 0)
+			postResult(new ResultInfo(who, code, resultCode, data));
+	}
+
+	private void postResult(ResultInfo result) {
+		ResultHost host = resultHost;
+		mHandler.post(() -> {
+			Activity owner = host.owner;
+			if (owner == null || owner.finishing || owner.destroyed)
+				return;
+			if (owner.paused || owner.stopped)
+				owner.addPendingResult(result);
+			else
+				result.deliver(owner);
+		});
+	}
 
 	// callback from native code; no uris: the user cancelled (DocumentsUI: RESULT_CANCELED without data)
 	@Export
-	protected void fileChooserResultCallback(int requestCode, String[] uris) {
-		Intent request = fileChooserRequests.get(requestCode);
-		fileChooserRequests.remove(requestCode);
-		Intent data = (request == null || uris == null || uris.length == 0) ? null : DocumentsPicker.getPickResult(request, uris);
-		dispatchActivityResult(null, requestCode, data != null ? RESULT_OK : RESULT_CANCELED, data, "fileChooserResult");
+	protected void fileChooserResultCallback(int token, String[] uris) {
+		PickerRequest request = resultHost.take(token);
+		if (request == null)
+			return;
+		Intent data = (uris == null || uris.length == 0) ? null : DocumentsPicker.getPickResult(request.intent, uris);
+		postResult(request.who, request.code, data != null ? RESULT_OK : RESULT_CANCELED, data);
 	}
 
 	// callback from native code; no uris: the user cancelled
 	@Export
-	protected void pickImagesResultCallback(int requestCode, int maxItems, String[] uris) {
+	protected void pickImagesResultCallback(int token, int maxItems, String[] uris) {
+		PickerRequest request = resultHost.take(token);
+		if (request == null)
+			return;
 		if (uris == null || uris.length == 0) {
-			dispatchActivityResult(null, requestCode, RESULT_CANCELED, null, "pickImagesResult");
+			postResult(request.who, request.code, RESULT_CANCELED, null);
 			return;
 		}
 		/* the picker's content URIs: here the documents of the chosen files (ATLRawDocumentsProvider) */
 		for (int i = 0; i < uris.length; i++)
 			uris[i] = android.content.ContentResolver.atlUriForFile(Uri.parse(uris[i]).getPath()).toString();
-		dispatchActivityResult(null, requestCode, RESULT_OK, PhotoPicker.getPickerResponseIntent(maxItems, uris), "pickImagesResult");
+		postResult(request.who, request.code, RESULT_OK, PhotoPicker.getPickerResponseIntent(maxItems, uris));
 	}
 
 	/* MediaStore.ACTION_PICK_IMAGES and ACTION_GET_CONTENT for images and videos: MediaProvider's photo picker
 	 * (PhotoPickerActivity); ATL shows the file dialog */
-	private void startPhotoPicker(Intent intent, int requestCode) {
+	private void startPhotoPicker(String who, Intent intent, int requestCode) {
 		String[] mimeTypes;
 		int maxItems;
 		try {
@@ -662,19 +759,23 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		} catch (IllegalArgumentException e) {
 			// PhotoPickerActivity.onCreate(): finish with RESULT_CANCELED
 			Slog.e(TAG, "Finish activity due to an exception while parsing extras: " + e);
-			dispatchActivityResult(null, requestCode, RESULT_CANCELED, null, "pickImagesResult");
+			postResult(who, requestCode, RESULT_CANCELED, null);
 			return;
 		}
-		nativePickImages(mimeTypes, maxItems, requestCode);
+		nativePickImages(mimeTypes, maxItems, resultHost.register(who, requestCode, intent));
 	}
 
 	public void startActivityForResult(Intent intent, int requestCode, Bundle options) {
+		startActivityForResultInner(null, intent, requestCode, options);
+	}
+
+	private void startActivityForResultInner(String who, Intent intent, int requestCode, Bundle options) {
 		Slog.i(TAG, "startActivityForResult(" + intent + ", " + requestCode + "," + options + ") called");
 		/* AOSP: ACTION_CHOOSER starts the ChooserActivity, which starts the chosen target with
 		 * FLAG_ACTIVITY_FORWARD_RESULT, so its result reaches this activity. ATL has no chooser list: the target is
 		 * the wrapped EXTRA_INTENT (EXTRA_INITIAL_INTENTS, further targets such as a camera, are not offered) */
 		if (Intent.ACTION_CHOOSER.equals(intent.getAction()) && intent.getParcelableExtra(Intent.EXTRA_INTENT) instanceof Intent) {
-			startActivityForResult((Intent)intent.getParcelableExtra(Intent.EXTRA_INTENT), requestCode, options);
+			startActivityForResultInner(who, (Intent)intent.getParcelableExtra(Intent.EXTRA_INTENT), requestCode, options);
 			return;
 		}
 		/* AOSP: the system's PackageInstallerActivity confirms a PackageInstaller session */
@@ -684,7 +785,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		if (android.content.pm.PackageInstaller.handlePackageIntent(this, intent, requestCode < 0 ? null : new java.util.function.IntConsumer() {
 			    @Override
 			    public void accept(int resultCode) {
-				    deliverActivityResult(requestCode, resultCode, new Intent());
+				    postResult(who, requestCode, resultCode, null);
 			    }
 		    }))
 			return;
@@ -692,7 +793,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		if (android.bluetooth.BluetoothAdapter.handleRequestIntent(intent, new java.util.function.IntConsumer() {
 			    @Override
 			    public void accept(int resultCode) {
-				    deliverActivityResult(requestCode, resultCode, new Intent());
+				    postResult(who, requestCode, resultCode, null);
 			    }
 		    }))
 			return;
@@ -700,7 +801,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		if (intent.getComponent() != null && android.atl.ATLLoadedAppManager.startInstalledApp(getPackageName(), intent.getComponent().getPackageName())) {
 			return;
 		} else if (intent.getComponent() != null && (process = android.atl.ATLProcess.activityProcess(intent.getComponent().getClassName())) != null) {
-			startInOtherProcess(this, intent, requestCode, process);
+			startInOtherProcess(this, who, intent, requestCode, process);
 		} else if (intent.getComponent() != null) {
 			/* like on Android (and like Context.startActivity), the new activity starts after the
 			 * caller has returned: started from onCreate(), it must come up after the caller's
@@ -715,13 +816,13 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 						activity = internalCreateActivity(intent.getComponent().getClassName(), getWindow().native_window, intent);
 					} catch (ReflectiveOperationException e) {
 						nativeResumeCurrentActivity();
-						deliverActivityResult(requestCode, 0 /*RESULT_CANCELED*/, new Intent());
+						postResult(who, requestCode, RESULT_CANCELED, null);
 						return;
 					}
 					activity.mLaunchedFromPackage = getPackageName();
 					/* like AOSP, a negative request code asks for no result */
 					if (requestCode >= 0) {
-						activity.resultRequest = new ResultRequest(Activity.this, requestCode);
+						activity.resultRequest = new ResultRequest(Activity.this, who, requestCode);
 						activity.resultRequest.cancel = activity::finishCanceled;
 					}
 					nativeStartActivity(activity);
@@ -729,12 +830,11 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 			});
 		} else if (MediaStore.ACTION_PICK_IMAGES.equals(intent.getAction())
 		           || (Intent.ACTION_GET_CONTENT.equals(intent.getAction()) && PhotoPicker.handlesGetContent(intent))) {
-			startPhotoPicker(intent, requestCode);
+			startPhotoPicker(who, intent, requestCode);
 		} else if (DocumentsPicker.ACTIONS.contains(intent.getAction())) {
 			/* on Android, DocumentsUI answers them; ATL shows the file dialog */
-			fileChooserRequests.put(requestCode, intent);
 			nativeFileChooser(DocumentsPicker.dialogAction(intent), DocumentsPicker.dialogMimeTypes(intent), DocumentsPicker.initialName(intent),
-			                  DocumentsPicker.initialFolder(intent), DocumentsPicker.allowMultiple(intent), requestCode);
+			                  DocumentsPicker.initialFolder(intent), DocumentsPicker.allowMultiple(intent), resultHost.register(who, requestCode, intent));
 		} else if (android.app.role.RoleManager.ACTION_REQUEST_ROLE.equals(intent.getAction())
 		           || android.provider.Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT.equals(intent.getAction())) {
 			/* PermissionController's RequestRoleActivity (and SmsDefaultDialog of the old ACTION_CHANGE_DEFAULT): RESULT_OK
@@ -749,23 +849,19 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 				held = false;
 			}
 			Slog.i(TAG, "startActivityForResult: role " + role + (held ? " is held" : " is not available"));
-			deliverActivityResult(requestCode, held ? -1 /*RESULT_OK*/ : 0 /*RESULT_CANCELED*/, new Intent());
+			postResult(who, requestCode, held ? RESULT_OK : RESULT_CANCELED, null);
 		} else if ("android.intent.action.INSTALL_PACKAGE".equals(intent.getAction())) {
 			try {
 				Process p = new ProcessBuilder("/usr/bin/env", "android-translation-layer", "--install", intent.getData().getPath()).start();
 				int exitValue = p.waitFor();
-				if (exitValue == 0) {
-					deliverActivityResult(requestCode, -1 /*RESULT_OK*/, new Intent());
-				} else {
-					deliverActivityResult(requestCode, 0 /*RESULT_CANCELED*/, new Intent());
-				}
+				postResult(who, requestCode, exitValue == 0 ? RESULT_OK : RESULT_CANCELED, null);
 			} catch (IOException | InterruptedException e) {
 				e.printStackTrace();
-				deliverActivityResult(requestCode, 0 /*RESULT_CANCELED*/, new Intent());
+				postResult(who, requestCode, RESULT_CANCELED, null);
 			}
 		} else {
 			Slog.i(TAG, "startActivityForResult: intent was not handled. Calling onActivityResult(RESULT_CANCELED).");
-			deliverActivityResult(requestCode, 0 /*RESULT_CANCELED*/, new Intent());
+			postResult(who, requestCode, RESULT_CANCELED, null);
 		}
 	}
 	public void startActivityForResult(Intent intent, int requestCode) {
@@ -776,10 +872,14 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	 * this one (ATLProcess.startActivity()). Like the activity below it in the task on Android, the shown one is
 	 * paused meanwhile and gets the result (`caller` with a request code >= 0) before it is resumed. */
 	public static void startInOtherProcess(final Activity caller, final Intent intent, final int requestCode, final String process) {
+		startInOtherProcess(caller, null, intent, requestCode, process);
+	}
+
+	private static void startInOtherProcess(Activity caller, String who, Intent intent, int requestCode, String process) {
 		new Handler(Looper.getMainLooper()).post(new Runnable() {
 			@Override
 			public void run() {
-				ResultRequest request = caller != null && requestCode >= 0 ? new ResultRequest(caller, requestCode) : null;
+				ResultRequest request = caller != null && requestCode >= 0 ? new ResultRequest(caller, who, requestCode) : null;
 				Runnable cancel = android.atl.ATLProcess.startActivity(intent, process, request != null, new android.atl.ATLProcess.ActivityFinished() {
 					/* the activity of this process the started one is on top of, while it is */
 					private Activity covered = cover(intent);
@@ -1004,19 +1104,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	private Activity createRelaunched(Object lastNonConfigurationInstances) {
 		try {
 			Activity activity = internalCreateActivity(this.getClass().getName(), getWindow().native_window, intent);
-			activity.resultRequest = resultRequest;
-			if (resultRequest != null)
-				resultRequest.cancel = activity::finishCanceled;
-			activity.remoteCaller = remoteCaller;
-			if (remoteCaller != null)
-				remoteCaller.setFinishAction(activity::finishCanceled);
-			for (ResultRequest request : requests)
-				request.caller = activity;
-			activity.requests.addAll(requests);
-			requests.clear();
-			activity.mPendingResults = mPendingResults;
-			mPendingResults = null;
-			activity.mFragmentResultWho.putAll(mFragmentResultWho);
+			transferResultsTo(activity);
 			activity.mLastNonConfigurationInstances = (NonConfigurationInstances)lastNonConfigurationInstances;
 			return activity;
 		} catch (ReflectiveOperationException e) {
@@ -1038,10 +1126,26 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		startActivityFromFragment(fragment, intent, requestCode, null);
 	}
 
-	void startActivityFromFragment(Fragment fragment, Intent intent, int requestCode, Bundle options) {
-		if (requestCode >= 0)
-			mFragmentResultWho.put(requestCode, fragment.mWho);
-		startActivityForResult(intent, requestCode, options);
+	public void startActivityFromFragment(Fragment fragment, Intent intent, int requestCode, Bundle options) {
+		startActivityForResultInner(fragment.mWho, intent, requestCode, options);
+	}
+
+	/* Dialogs and remote activities may still hold callbacks into the old instance. */
+	void transferResultsTo(Activity activity) {
+		activity.resultRequest = resultRequest;
+		if (resultRequest != null)
+			resultRequest.cancel = activity::finishCanceled;
+		activity.remoteCaller = remoteCaller;
+		if (remoteCaller != null)
+			remoteCaller.setFinishAction(activity::finishCanceled);
+		for (ResultRequest request : requests)
+			request.caller = activity;
+		activity.requests.addAll(requests);
+		requests.clear();
+		activity.mPendingResults = mPendingResults;
+		mPendingResults = null;
+		activity.resultHost = resultHost;
+		resultHost.owner = activity;
 	}
 
 	/* AOSP Activity.HostCallbacks */
@@ -1090,7 +1194,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 		@Override
 		public void onRequestPermissionsFromFragment(Fragment fragment, String[] permissions, int requestCode) {
-			Activity.this.requestPermissions(permissions, requestCode);
+			Activity.this.requestPermissionsInner(fragment.mWho, permissions, requestCode, getDeviceId());
 		}
 
 		@Override
@@ -2491,6 +2595,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	@Export
 	private void performDestroy() {
 		if (!mChangingConfigurations) {
+			resultHost.owner = null;
+			resultHost.pickers.clear();
 			if (!finishing) {
 				if (remoteCaller != null)
 					remoteCaller.finished(RESULT_CANCELED, null);
@@ -2616,7 +2722,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		mHandler.post(() -> {
 			for (int i = requests.size() - 1; i >= 0; i--) {
 				ResultRequest request = requests.get(i);
-				if (request.code == requestCode && request.cancel != null) {
+				if (request.who == null && request.code == requestCode && request.cancel != null) {
 					Runnable cancel = request.cancel;
 					request.cancel = null;
 					cancel.run();
@@ -2930,6 +3036,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 	/* AOSP Activity.requestPermissions(String[], int, int): the result goes to the variant with the device id */
 	public void requestPermissions(String[] permissions, final int requestCode, final int deviceId) {
+		requestPermissionsInner(null, permissions, requestCode, deviceId);
+	}
+
+	private void requestPermissionsInner(String who, String[] permissions, int requestCode, int deviceId) {
 		if (requestCode < 0)
 			throw new IllegalArgumentException("requestCode should be >= 0");
 		// ATL has no permission dialog: like AOSP, the answer always arrives later on the main thread,
@@ -2938,11 +3048,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		final int[] results = new int[requested.length];
 		for (int i = 0; i < requested.length; i++)
 			results[i] = checkSelfPermission(requested[i]);
-		new Handler(Looper.getMainLooper()).post(new Runnable() {
-			public void run() {
-				onRequestPermissionsResult(requestCode, requested, results, deviceId);
-			}
-		});
+		postResult(new PermissionResult(who, requestCode, requested, results, deviceId));
 	}
 
 	public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {}
@@ -3070,17 +3176,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	void deliverPendingResult(int requestCode, int resultCode, Intent data) throws PendingIntent.CanceledException {
 		if (finishing || destroyed)
 			throw new PendingIntent.CanceledException();
-		if (paused || stopped) {
-			addPendingResult(requestCode, resultCode, data);
-			return;
-		}
-		mHandler.post(new Runnable() {
-			@Override
-			public void run() {
-				if (!finishing && !destroyed)
-					dispatchActivityResult(null, requestCode, resultCode, data, "ACTIVITY_RESULT");
-			}
-		});
+		postResult(new ResultInfo(null, requestCode, resultCode, data));
 	}
 
 	/* AOSP: activities are in no bubble; ATL has no bubbles */
