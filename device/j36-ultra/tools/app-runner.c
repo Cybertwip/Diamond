@@ -48,6 +48,8 @@
 #include "../../common/neogeo.h"
 #include "../../common/books.h"
 #include "../../common/x11-window.h"
+#include "../../common/app-keyboard.h"
+static struct diamond_ime ime;
 #include "../../common/camera-device.h"
 #include "../../common/debug-apk.h"
 #include "../../common/debug-windows.h"
@@ -371,6 +373,13 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         if (umount2("/share", MNT_DETACH)<0 && errno!=EINVAL && errno!=ENOENT) return -1;
     }
     if (mount("tmpfs",ROOT "/tmp","tmpfs",MS_NOSUID|MS_NODEV,"mode=1777,size=128m")<0) return -1;
+    // Expose just the dashboard's reply socket to the Android runtime.
+    if ((android || unified || apk_fd >= 0) && !access("/run/diamond-alerts/android", F_OK)) {
+        const char *dir = ROOT "/tmp/diamond-alerts";
+        if (mkdir(dir,0755) || bind_path("/run/diamond-alerts",dir,0) ||
+            mount(NULL,dir,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL))
+            return -1;
+    }
     bool windows = box86 && !access(ROOT "/usr/bin/diamond-windows",X_OK);
     if ((windows_fd >= 0 || windows) && wine32_prepare_runtime() < 0) {
         int error = errno;
@@ -945,6 +954,7 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
                 if (event.value == 2) continue;
                 pointer_activity(pointer, now);
                 XTestFakeButtonEvent(display, button, event.value != 0, CurrentTime);
+                if (button == 1 && !event.value) diamond_ime_click(&ime);
             } else if (event.code==BTN_START && event.value!=2) key(display,XK_Return,event.value!=0);
             else if (event.value==1 && (event.code==KEY_LEFT || event.code==KEY_RIGHT ||
                                       event.code==KEY_UP || event.code==KEY_DOWN)) {
@@ -1150,11 +1160,12 @@ static enum control_status control_input(Display *display, pid_t app, struct Inp
                     line[length]='\n';
                     (void)send(STDIN_FILENO,line,length+1,MSG_NOSIGNAL);
                 }
-            } else if(length==9&&line[0]=='A'&&strspn(line+1,"0123456789abcdef")==8) {
+            } else if(length==9&&(line[0]=='A'||line[0]=='I')&&strspn(line+1,"0123456789abcdef")==8) {
                 unsigned sequence=(unsigned)strtoul(line+1,NULL,16);
                 bool previous=notification_captured;
                 if(update_notification(sequence)) {
-                    notification_captured=notification_frame.bytes!=0;
+                    // Informational cards composite without releasing held controls.
+                    notification_captured=line[0]=='A' && notification_frame.bytes!=0;
                     if(notification_captured!=previous) {
                         discard_input(display,inputs,count);
                         capture_held_input(inputs,count);
@@ -1164,7 +1175,7 @@ static enum control_status control_input(Display *display, pid_t app, struct Inp
             } else if (length == 2 && line[0] == 'V' && line[1] >= '0' && line[1] <= '6') {
                 volume_level = line[1] - '0';
                 volume_until = monotonic_ms() + 2000;
-            } else if (length && !*paused && !notification_captured && display && app > 0) {
+            } else if (length && !*paused && !notification_captured && display && (app > 0 || ime.windows)) {
                 if (length == 1 && line[0] == 'K' && keyboard_fd >= 0) {
                     if (!keyboard_open) discard_input(display,inputs,count);
                     keyboard_pending=true;
@@ -1776,7 +1787,7 @@ int main(int argc,char **argv) {
     notification_fd=open(notification_path,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
     if(notification_fd<0){perror("Notification overlay");return 1;}
     host_devices=open("/dev",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-    bool gamepad_only=(debug_app && !debug_apk) || xbox;
+    bool gamepad_only=(debug_app && !debug_apk && !debug_windows) || xbox;
     if (gamepad_only || (compat && !unified)) {
         int check=host_devices<0?-1:openat(host_devices,"uinput",O_RDWR|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
         if(check>=0) {
@@ -1790,8 +1801,9 @@ int main(int argc,char **argv) {
     }
     char notification_ready[48];int ready_length=snprintf(notification_ready,sizeof notification_ready,"N%ld\n",(long)getpid());
     (void)send(STDIN_FILENO,notification_ready,(size_t)ready_length,MSG_NOSIGNAL);
-    if (browser) {
-        // The browser may be the first service to use this volatile directory.
+    ime.android = android || debug_apk || unified;
+    ime.windows = (box86 && guest) || debug_windows;
+    if (browser || ime.android || ime.windows) {
         if ((mkdir("/run",0755)<0 && errno!=EEXIST) ||
             (mkdir("/run/j36",0755)<0 && errno!=EEXIST)) {
             perror("Browser runtime directory"); return 1;
@@ -1959,6 +1971,7 @@ int main(int argc,char **argv) {
         }
     }
     const bool launcher = compat && !debug_app && !guest;
+    const bool task_launcher = launcher && (unified || android || box86);
     int input_control[2] = {-1, -1};
     if (launcher && pipe2(input_control, O_NONBLOCK | O_CLOEXEC) < 0) {
         perror("Launcher input control");
@@ -1994,6 +2007,8 @@ int main(int argc,char **argv) {
             const char *channel = virtua && !unified ? "DIAMOND_VIRTUA_CONTROL_FD" : "DIAMOND_LAUNCHER_CONTROL_FD";
             if (fcntl(input_control[1], F_SETFD, 0) < 0 || setenv(channel, fd, 1) < 0) _exit(126);
         }
+        if (task_launcher && (buttons[1] < 0 || setenv("DIAMOND_TASKS","1",1) ||
+                              setenv("DIAMOND_LAUNCH_LABELS","1",1))) _exit(126);
         if (buttons[1]>=0) {
             char fd[24];
             close(buttons[0]);
@@ -2114,8 +2129,7 @@ int main(int argc,char **argv) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0 || setenv("DIAMOND_APK_ENVIRONMENT","1",1)) _exit(126);
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
             if (unified) {
-                if (setenv("DIAMOND_UNIFIED_LAUNCHER","1",1) || setenv("DIAMOND_TASKS","1",1) ||
-                    setenv("DIAMOND_LAUNCH_LABELS","1",1)) _exit(126);
+                if (setenv("DIAMOND_UNIFIED_LAUNCHER","1",1)) _exit(126);
             } else if (guest) {
                 unsetenv("DIAMOND_LAUNCH_ENTRY");
                 setenv("APK_STARTER_FROM_WINDOW","1",1);
@@ -2261,7 +2275,15 @@ int main(int argc,char **argv) {
             XDamageSubtract(display,damage,None,None);
             redraw=true;
         }
-        if (browser) update_keyboard(display);
+        if (keyboard_fd >= 0) update_keyboard(display);
+        if (fitted && (ime.android || ime.windows)) {
+            diamond_ime_poll(&ime, display);
+            if (ime.pending) {
+                char message[] = {'K', ime.pending, '\n'};
+                if (send(STDIN_FILENO, message, sizeof message, MSG_NOSIGNAL | MSG_DONTWAIT) == sizeof message)
+                    ime.pending = 0;
+            }
+        }
         if (browser && !keyboard_open && fitted) browser_keyboard_request();
         else if (keyboard_open) unlink("/tmp/home/keyboard-request");
         if ((browser || xbox || compat || windows_session) && monotonic_ms() >= next_window_check) {
@@ -2334,17 +2356,17 @@ int main(int argc,char **argv) {
             }
             has_frame=true;
         }
-        bool pointer_mode = (browser || compat) && !selecting && !keyboard_open;
+        bool pointer_mode = (browser || compat || debug_windows) && !selecting && !keyboard_open;
         uint64_t input_time = monotonic_ms();
         if (!pointer_mode || notification_captured) pointer.until = 0;
         send_input(display,inputs,count,notification_captured,pointer_mode ? &pointer : NULL,
                    selecting,gamepad_only || keyboard_open,android || debug_apk,
                    var.xres,var.yres,dt,input_time);
-        if ((windows_apps>=0 || unified) && launcher_buttons>=0) {
+        if ((windows_apps>=0 || task_launcher) && launcher_buttons>=0) {
             char request[PATH_MAX+2], id[65], extra;
             unsigned long long generation;
             ssize_t n=recv(launcher_buttons,request,sizeof request-1,MSG_DONTWAIT|MSG_TRUNC);
-            if (unified && n>1 && n<=PATH_MAX && request[0]=='G' &&
+            if (task_launcher && n>1 && n<=PATH_MAX && request[0]=='G' &&
                 !memchr(request,'\n',n) && !memchr(request,'\r',n) && !memchr(request,0,n)) {
                 request[n]='\n';
                 if (send(STDIN_FILENO,request,n+1,MSG_NOSIGNAL)!=n+1) break;

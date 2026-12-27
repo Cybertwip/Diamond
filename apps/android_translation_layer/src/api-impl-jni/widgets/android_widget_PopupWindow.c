@@ -104,6 +104,16 @@ static void set_content_size(GtkWidget *popover, const char *key, int bit, int s
 	apply_content_size(popover);
 }
 
+/* WindowManager.addView() and subsequent layout changes use the same
+ * MATCH_PARENT and WRAP_CONTENT rules as Android PopupWindow. */
+void atl_popover_set_window_size(GtkPopover *popover, int width, int height)
+{
+	g_object_set_data(G_OBJECT(popover), "content-width", GINT_TO_POINTER(width >= 0 && width < G_MAXINT ? width + 1 : 0));
+	g_object_set_data(G_OBJECT(popover), "content-height", GINT_TO_POINTER(height >= 0 && height < G_MAXINT ? height + 1 : 0));
+	g_object_set_data(G_OBJECT(popover), "match-parent", GINT_TO_POINTER((width == -1) | ((height == -1) << 1)));
+	apply_content_size(GTK_WIDGET(popover));
+}
+
 JNIEXPORT void JNICALL Java_android_widget_PopupWindow_native_1setContentView(JNIEnv *env, jobject this, jlong popover_ptr, jlong content_ptr)
 {
 	GtkWidget *old_child = gtk_popover_get_child(GTK_POPOVER(_PTR(popover_ptr)));

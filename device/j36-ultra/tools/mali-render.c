@@ -44,7 +44,7 @@ static int ack(void)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) return 1;
+    if (argc != 3 && argc != 4) return 1;
     int w = atoi(argv[1]), h = atoi(argv[2]);
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return 1;
     int fb = open("/dev/fb0", O_RDWR | O_CLOEXEC);
@@ -57,8 +57,8 @@ int main(int argc, char **argv)
     enum { ATLAS_SIDE = 1024 };
     uint8_t *atlas = malloc(ATLAS_SIDE * ATLAS_SIDE);
     if (!atlas || fread(atlas, 1, ATLAS_SIDE * ATLAS_SIDE, stdin) != ATLAS_SIDE * ATLAS_SIDE) return 1;
-    int fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
-    if (fd < 0) fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+    int fd = open(argc == 4 ? argv[3] : "/dev/dri/renderD128", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (argc == 3 && fd < 0) fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) { perror("Diamond Mali DRM open"); return 1; }
     struct gbm_device *gbm = gbm_create_device(fd);
     if (!gbm) { perror("Diamond Mali GBM device"); return 1; }

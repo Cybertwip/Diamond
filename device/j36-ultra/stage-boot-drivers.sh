@@ -53,6 +53,6 @@ helper wifi-psk "$system/network/bin/diamond-psk" -lcrypto
 helper dhcp-hook "$system/network/dhcp-hook"
 helper mfgpower "$system/gpu/mfgpower"
 helper mali-render "$system/gpu/render" -lEGL -lGLESv2 -lgbm
-helper app-runner "$init/opt/diamond/bin/app-runner" -lX11 -lXtst -lXdamage
+helper app-runner "$init/opt/diamond/bin/app-runner" -lX11 -lXtst -lXdamage -lXfixes
 helper volume-label "$init/opt/diamond/bin/volume-label" -lblkid
 "${cc[@]}" -I"$sdk/usr/include/SDL2" "$root/examples/usb-debug/hello.c" -o "$artifacts/debug-hello" -lSDL2 -lX11

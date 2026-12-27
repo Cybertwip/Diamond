@@ -236,17 +236,14 @@ process::{Command,Child,Stdio},sync::mpsc,thread,time::{Duration,Instant}};
 type Point=[f32;3];
 const FONT_ATLAS:&[u8]=&[0;1024*1024];
 struct Screen{width:usize,height:usize,stride:usize,pixels:Vec<u8>,gpu:Option<Gpu>}
-struct GpuPacket{vertices:Vec<u8>,surface:Vec<u8>}
-impl GpuPacket{fn header(&self)->u32{(self.vertices.len()/40) as u32 | if self.surface.is_empty(){0}else{0x8000_0000}}}
-struct Gpu{child:Option<Child>,frames:mpsc::SyncSender<GpuPacket>,results:mpsc::Receiver<(io::Result<()>,GpuPacket)>,
-in_flight:bool,vertices:Vec<u8>}
 '''
+        harness += source[source.index('const PVR_PROTOCOL:'):source.index('\n}', source.index('struct Gpu {'))+2] + '\n'
         harness += function(source, "blend") + "\n"
         harness += f'#[path={json.dumps(str(mesh.with_name("artwork.rs")))}] mod artwork;\n'
         harness += f'#[path={json.dumps(str(mesh))}] mod alice_mesh;\n'
         depth = home[home.index("pub(super) struct MeshDepth"):home.index("impl Model {")]
         harness += 'mod home_scene {pub(crate) use super::artwork;\n' + depth + '}\n'
-        gpu_methods = "\n".join(function(source, n) for n in ("spawn", "vertex", "model_vertex", "clip_vertex"))
+        gpu_methods = "\n".join(function(source, n) for n in ("spawn", "vertex", "model_vertex", "pack_model_vertex", "pack_vertex"))
         harness += "impl Screen {" + methods + "}\nimpl Gpu {" + gpu_methods + "}\n"
         harness += '''
 mod translucent_seam {use super::*;use super::artwork::ALICE;

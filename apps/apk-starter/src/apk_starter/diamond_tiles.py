@@ -972,7 +972,8 @@ class Launcher(Collection):
             value = str(item).encode("utf-8")
             if not value or len(value) >= 4096 or any(b < 32 for b in value):
                 raise ValueError(_("Invalid application entry"))
-            if self.button_watch is not None and os.environ.get("DIAMOND_UNIFIED_LAUNCHER") == "1":
+            if self.button_watch is not None and (os.environ.get("DIAMOND_UNIFIED_LAUNCHER") == "1"
+                                                  or os.environ.get("DIAMOND_LAUNCH_LABELS") == "1"):
                 if os.environ.get("DIAMOND_LAUNCH_LABELS") == "1" and str(item) in self.tiles:
                     title = self.tiles[str(item)][0].name
                     label = " ".join("".join(c if c.isprintable() else " " for c in title).split())[:80].encode()

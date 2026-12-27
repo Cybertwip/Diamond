@@ -296,6 +296,7 @@ srcs = [
 	'android/app/NotificationChannel.java',
 	'android/app/NotificationChannelGroup.java',
 	'android/app/NotificationManager.java',
+	'android/app/DiamondNotifications.java',
 	'android/app/PendingIntent.java',
 	'android/app/Person.java',
 	'android/app/PhotoPicker.java',

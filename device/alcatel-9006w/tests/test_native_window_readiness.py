@@ -25,7 +25,8 @@ class NativeWindowReadiness(unittest.TestCase):
         cc = shutil.which('gcc')
         xtst = ctypes.util.find_library('Xtst')
         damage = ctypes.util.find_library('Xdamage')
-        if not cc or not xtst or not damage or not shutil.which('Xvfb') or not importlib.util.find_spec('tkinter'):
+        fixes = ctypes.util.find_library('Xfixes')
+        if not cc or not xtst or not damage or not fixes or not shutil.which('Xvfb') or not importlib.util.find_spec('tkinter'):
             raise unittest.SkipTest('GCC, Xvfb, Tk, XDamage and XTest are required')
         header = subprocess.run([cc, '-E', '-x', 'c', '-'], input='#include <X11/extensions/XTest.h>\n#include <X11/extensions/Xdamage.h>\n',
                                 text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -122,7 +123,7 @@ int main(int argc, char **argv) {
 }
 ''')
         subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', str(source),
-                        '-lX11', '-l:' + xtst, '-l:' + damage, '-o', str(cls.runner)], check=True)
+                        '-lX11', '-l:' + xtst, '-l:' + damage, '-l:' + fixes, '-o', str(cls.runner)], check=True)
 
     def check_window(self, body, native=True, expected=True, borderless=False, mode="damage"):
         with tempfile.TemporaryDirectory(dir=self.work.name) as tmp:

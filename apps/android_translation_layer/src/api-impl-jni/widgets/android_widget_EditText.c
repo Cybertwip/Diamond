@@ -1,11 +1,27 @@
 #include <gtk/gtk.h>
 
 #include "../defines.h"
+#include "../diamond_ime.h"
 #include "../util.h"
 
 #include "WrapperWidget.h"
 
 #include "../generated_headers/android_widget_EditText.h"
+
+/* Native EditText owns a GtkText directly, bypassing the Compose
+ * InputConnection. Focus covers tab navigation. Re-tapping a focused
+ * field must reopen a keyboard dismissed from the controller. */
+static void editor_focus(GtkText *text, GParamSpec *property, gpointer data)
+{
+	gboolean active = gtk_widget_has_focus(GTK_WIDGET(text)) && gtk_editable_get_editable(GTK_EDITABLE(text));
+	diamond_keyboard_request(active ? (gtk_text_get_visibility(text) ? 'T' : 'P') : 'H');
+}
+
+static void editor_press(GtkGestureClick *click, int count, double x, double y, gpointer data)
+{
+	if (gtk_widget_has_focus(GTK_WIDGET(data)))
+		editor_focus(GTK_TEXT(data), NULL, NULL);
+}
 
 static void changed_cb(GtkEditable *self, gpointer user_data);
 static void selection_changed_cb(GObject *self, GParamSpec *pspec, gpointer user_data);
@@ -15,6 +31,13 @@ JNIEXPORT jlong JNICALL Java_android_widget_EditText_native_1constructor(JNIEnv 
 {
 	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
 	GtkWidget *gtk_text = gtk_text_new();
+	if (diamond_keyboard()) {
+		g_signal_connect(gtk_text, "notify::has-focus", G_CALLBACK(editor_focus), NULL);
+		GtkGesture *press = gtk_gesture_click_new();
+		gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(press), GTK_PHASE_CAPTURE);
+		g_signal_connect(press, "pressed", G_CALLBACK(editor_press), gtk_text);
+		gtk_widget_add_controller(gtk_text, GTK_EVENT_CONTROLLER(press));
+	}
 	/* GTK selects the whole text when the keyboard focuses a GtkText; AOSP's Editor keeps the selection (only
 	 * setSelectAllOnFocus() selects all, ArrowKeyMovementMethod.onTakeFocus() leaves it for Tab and Down) */
 	g_object_set(gtk_widget_get_settings(gtk_text), "gtk-entry-select-on-focus", FALSE, NULL);

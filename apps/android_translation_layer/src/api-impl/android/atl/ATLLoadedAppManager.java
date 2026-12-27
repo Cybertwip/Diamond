@@ -129,7 +129,7 @@ public final class ATLLoadedAppManager {
 			String apk_path = installed_apk_location.getPath();
 			String lib_path = installed_lib_location.isDirectory() ? installed_lib_location.getPath() : null;
 			try {
-				app = ATLLoadedApp.loadFromPath(apk_path, lib_path, apk_path);
+				app = ATLLoadedApp.loadFromPath(apk_path, lib_path, installedClassPath(installed_apk_location));
 				setInstalledPaths(app.pkg);
 				app.pkg.applicationInfo.nativeLibraryDir = lib_path;
 				/* like the linker namespace AOSP creates for the class loader (LoadedApk), so that
@@ -196,6 +196,21 @@ public final class ATLLoadedAppManager {
 			Slog.e(TAG, "cannot start " + packageName, e);
 			return false;
 		}
+	}
+
+	/* PackageInstaller stores selected ABI, locale and density APKs next to the
+	 * base. Package queries in the store need the same assets as a direct launch. */
+	static String installedClassPath(File base) {
+		StringBuilder paths = new StringBuilder(base.getPath());
+		File dir = new File(base.getParentFile(), base.getName().replaceFirst("\\.apk$", ".splits"));
+		File[] splits = dir.listFiles();
+		if (splits != null) {
+			Arrays.sort(splits);
+			for (File split : splits)
+				if (split.isFile() && split.getName().endsWith(".apk") && split.getName().indexOf(File.pathSeparatorChar) < 0)
+					paths.append(File.pathSeparator).append(split.getPath());
+		}
+		return paths.toString();
 	}
 
 	private static void setInstalledPaths(PackageParser.Package pkg) {

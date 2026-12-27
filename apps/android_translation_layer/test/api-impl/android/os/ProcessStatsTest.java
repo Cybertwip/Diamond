@@ -17,6 +17,13 @@ public class ProcessStatsTest extends TestCase {
 			Process.setThreadPriority(priority);
 			assertEquals(priority, Process.getThreadPriority(Process.myTid()));
 			Process.setThreadPriority(Process.myTid(), 19);
+			if ("1".equals(System.getenv("DIAMOND_APK_ENVIRONMENT"))) {
+				// A background worker trying to restore its priority with a zero nice limit.
+				Process.setThreadPriority(0);
+				Process.setThreadPriority(Process.myTid(), -1);
+				assertTrue(Process.getThreadPriority(0) >= -1);
+				Process.setThreadPriority(19);
+			}
 			return Process.getThreadPriority(0);
 		});
 		new Thread(task).start();

@@ -163,6 +163,9 @@ def configure(env, prefix: Path, card: Path = CARD, mountinfo: str | None = None
     env["PATH"] = f"{prefix}/bin:/usr/bin:/bin"
     env["LD_LIBRARY_PATH"] = f"{prefix}/lib:{prefix}/lib/art"
     env["GDK_BACKEND"] = "x11"
+    # The compact runtime ships one PEM bundle. Its OpenSSL default
+    # cert.pem symlink and hashed certificate directory are not installed.
+    env["SSL_CERT_FILE"] = "/etc/ssl/certs/ca-certificates.crt"
 
 
 def apk_folders(env) -> list[Path]:

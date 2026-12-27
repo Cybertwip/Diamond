@@ -14,7 +14,7 @@ from .apkinfo import ApkInfo
 from .errors import ApkError, NoMenuEntry, SignatureConflict, StarterError, describe_error
 from .i18n import _
 from .paths import Paths
-from . import splits
+from . import diamond_notifications as alerts, splits
 
 STATUS_SUCCESS, STATUS_FAILURE, STATUS_ABORTED, STATUS_INVALID, STATUS_CONFLICT, STATUS_INCOMPATIBLE = 0, 1, 3, 4, 5, 7
 
@@ -33,6 +33,11 @@ def question(info: ApkInfo, installer: str, update: bool) -> tuple[str, str, str
 def ask(info: ApkInfo, installer: str, update: bool, env: Mapping[str, str]) -> bool:
     """The question in a small window of its own (not the management window: that may be closed, or open in
     another instance). True: install."""
+    reply = alerts.question(env, "Update {}?" if update else "Install {}?", "From {}",
+                            [("cancel", "Cancel"), ("install", "Update" if update else "Install")],
+                            app=info.label[:200], detail=f"{installer[:150]} · {(info.version_name or '–')[:72]}")
+    if reply is not None:
+        return reply[0] == "install"
     if not any(env.get(v) for v in ("WAYLAND_DISPLAY", "DISPLAY")):
         raise StarterError(_("no display to ask whether to install {app}").format(app=info.label))
     import gi
@@ -58,6 +63,9 @@ def ask(info: ApkInfo, installer: str, update: bool, env: Mapping[str, str]) -> 
 
 def _dialog(env: Mapping[str, str], heading: str, body: str, buttons: list[tuple[str, str]]) -> str | None:
     """A message or question in a small window of its own, like ask(); the button chosen, None without a display."""
+    reply = alerts.question(env, heading, body, buttons)
+    if reply is not None:
+        return reply[0]
     if not any(env.get(v) for v in ("WAYLAND_DISPLAY", "DISPLAY")):
         return None
     import gi
@@ -86,6 +94,9 @@ def tell(text: str, env: Mapping[str, str]) -> None:
 
 def offer_microg(env: Mapping[str, str]) -> bool:
     """Asked once, after a new app built with Google Play Services was installed and microG is missing."""
+    if alerts.available(env):
+        return _dialog(env, "Set up microG?", "Google services for apps, including push messages and sign-in.",
+                       [("cancel", "Not now"), ("ok", "Set up")]) == "ok"
     return _dialog(env, _("This app uses Google services. Set up microG?"),
                    _("Google services for apps (push messages, sign-in). Downloaded from the official microG "
                      "repository and checked."), [("cancel", _("Not now")), ("ok", _("Set up"))]) == "ok"
@@ -114,10 +125,14 @@ def run(paths: Paths, env: Mapping[str, str], files: list[Path]) -> int:
             if not ask(info, installer, update, env):
                 _say(_("Installation of {app} cancelled").format(app=info.label))
                 return STATUS_ABORTED
+            progress = alerts.Progress(env, info.label, "Installing…")
             try:
                 install_parts(paths, info, parts.splits, lang, env, installer=store_package(env))
             except NoMenuEntry as e:
                 _say(describe_error(e))         # installed, only the menu entry is missing: the store may open it
+            finally:
+                progress.close()
+            alerts.notify(env, info.label, "Updated" if update else "Installed")
         if not update and wants_microg(paths, info) and offer_microg(env):
             setup_microg_in_window()
         return STATUS_SUCCESS
@@ -151,6 +166,10 @@ def uninstall_question(label: str) -> tuple[str, str, str, str]:
 
 def ask_uninstall(label: str, env: Mapping[str, str]) -> tuple[bool, bool]:
     """(uninstall, also the data), asked in a small window of its own like ask()."""
+    reply = alerts.question(env, "Uninstall {}?", "", [("cancel", "Cancel"), ("ok", "Uninstall")],
+                            app=label[:200], check="Also delete app data", danger=True)
+    if reply is not None:
+        return reply[0] == "ok", reply[0] == "ok" and reply[1]
     if not any(env.get(v) for v in ("WAYLAND_DISPLAY", "DISPLAY")):
         raise StarterError(_("no display to ask whether to uninstall {app}").format(app=label))
     import gi
@@ -191,6 +210,7 @@ def run_uninstall(paths: Paths, env: Mapping[str, str], pkg: str) -> int:
             return STATUS_ABORTED
         for warning in remove_app(paths, pkg, purge, env=env):
             _say(warning)                       # removed; only the menu entry may be left
+        alerts.notify(env, label, "Uninstalled")
         return STATUS_SUCCESS
     except (StarterError, OSError) as e:
         _say(describe_error(e))

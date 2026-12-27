@@ -638,6 +638,26 @@ def _main(argv: list[str], env: Mapping[str, str]) -> int:
         from . import gui
         return gui.run(paths, env, show=args.details)
     if args.setup_microg_window:
+        if offload.enabled(env):
+            # This helper was started after consent in another process. A
+            # second GUI here would create another Virtua behind the guest.
+            from . import diamond_notifications as alerts
+            progress = alerts.Progress(env, "microG", "Downloading microG…")
+            try:
+                try:
+                    setup_microg(paths, lang_from_env(env), env, progress.update)
+                except NoMenuEntry as warning:
+                    _stderr(describe_error(warning))
+                progress.close()
+                alerts.notify(env, "microG is set up", "Open microG settings to enable Cloud Messaging.")
+                return 0
+            except (StarterError, OSError) as error:
+                progress.close()
+                alerts.notify(env, "Cannot set up microG", describe_error(error), error=True)
+                _stderr(describe_error(error))
+                return 1
+            finally:
+                progress.close()
         from . import gui
         return gui.run(paths, env, setup_microg=True)
     if not tail and level is None and args.sdk is None and not args.size:

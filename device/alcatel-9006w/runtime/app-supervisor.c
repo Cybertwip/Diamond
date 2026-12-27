@@ -747,6 +747,10 @@ static int shared_runtime(bool service) {
     };
     if (!service) {
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false)) return -1;
+        if ((android || unified || (debug_id && debug_kind==DEBUG_APP_APK)) &&
+            !access("/run/diamond-alerts/android",F_OK) &&
+            (new_directory(RUNTIME "/tmp/diamond-alerts",0755,0) ||
+             bind_mount("/run/diamond-alerts", RUNTIME "/tmp/diamond-alerts",true))) return -1;
         if ((windows || unified) && diamond_windows_volumes(RUNTIME DIAMOND_WIN_VOLUMES)) return -1;
         if (windows && *guest_entry) {
             if (bind_windows_entry(RUNTIME WINDOWS_MOUNT,guest_entry,&windows_lease)) return -1;
@@ -1043,6 +1047,12 @@ static pid_t child(char *const command[], uid_t uid, bool app, const char *role,
     if (chroot(RUNTIME)) child_error(role, "chroot");
     if (chdir(app && !strcmp(app_id, "games") ? "/tmp/game" : "/tmp")) child_error(role, "working-directory setup");
     environment(uid);
+    if (!app && uid == 0) {
+        if (unified || !strcmp(app_id,"android") || (debug_id && debug_kind == DEBUG_APP_APK))
+            setenv("DIAMOND_ANDROID_INPUT","1",1);
+        if (!strcmp(app_id,"box86") || (debug_id && debug_kind == DEBUG_APP_WINDOWS))
+            setenv("DIAMOND_WINDOWS_INPUT","1",1);
+    }
     if (app && neogeo_app() && neogeo_sd_ready) setenv("DIAMOND_NEOGEO_SD","1",1);
     if (app && camera_app() && camera_sd_ready)
         (void)setenv("DIAMOND_CAMERA_OUTPUT","/tmp/diamond-camera",1);

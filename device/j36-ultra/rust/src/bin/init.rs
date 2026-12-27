@@ -3214,18 +3214,23 @@ fn normal_boot_requests_mali_without_an_opt_in() {
 }
 
 fn optional_hardware(gpu_requested: bool) {
+    use std::time::Instant;
     let mut gpu_pending = gpu_requested && !Path::new("/sys/module/lima").is_dir();
+    let mut retry_at = Instant::now();
     let app_gpu_allowed = !boot_option("diamond.gpu=off") && Path::new("/usb/system/gpu/mfgpower").is_file();
     while !shutting_down() && (gpu_pending || app_gpu_allowed) {
         let app_gpu = app_gpu_allowed && Path::new("/app-gpu-request").exists();
-        if (gpu_pending || app_gpu) && power_telemetry_ready() && check_storage_transition().is_ok() {
+        if (app_gpu || (gpu_pending && Instant::now() >= retry_at)) && power_telemetry_ready() && check_storage_transition().is_ok() {
             let loaded=Path::new("/sys/module/lima").is_dir();
             if !loaded && Command::new(layout::path("/usb/system/gpu/mfgpower", "/usb/gpu/mfgpower")).status().is_ok_and(|s| s.success()) {
                 if let Err(error) = load_modules(layout::path("/usb/system/gpu/modules","/usb/gpu/modules"),false) {
                     eprintln!("Diamond: GPU modules: {error}");
                 }
             }
-            gpu_pending=false;
+            // A cold apps mount can temporarily leave the power helper's
+            // dynamic loader unavailable. Keep requesting hardware on boot.
+            gpu_pending=gpu_requested && !Path::new("/sys/module/lima").is_dir();
+            retry_at=Instant::now()+Duration::from_secs(2);
             if app_gpu { let _=fs::remove_file("/app-gpu-request"); }
         }
         thread::sleep(Duration::from_millis(250));
@@ -3730,8 +3735,7 @@ fn main() {
             fs::File::open(Path::new(boot_pending).parent().unwrap())?.sync_all()
         })().map_err(|error| eprintln!("Diamond: boot recovery marker: {error}")).is_ok();
         if recovery { eprintln!("Diamond: interrupted boot; recovery mode enabled"); }
-        // Keep the default dashboard on the framebuffer, including on media
-        // with the old, automatically installed GPU enable file.
+        // Normal boots request Lima, including the first boot after an update.
         let gpu_requested = dashboard_gpu_allowed(recovery, &fs::read_to_string("/proc/cmdline").unwrap_or_default());
         let wifi_enabled = !recovery && !boot_option("diamond.wifi=off");
         for marker in ["/dashboard-ready", "/setup-complete", "/audio-ready", "/usb-hardware-ready", "/storage-notice", "/storage-notice-seen", "/storage-error", "/storage-done", "/storage-prepared", "/storage-local", "/storage-exported", "/storage-cancel", layout::MODE_REQUEST, layout::DEBUG_SELECTED, "/storage-mode", "/power-transition", "/app-cpu-request", diamond_j36::USB_HOST_STATUS, diamond_j36::USB_PC_STATUS] {

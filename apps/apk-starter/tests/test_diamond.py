@@ -50,6 +50,7 @@ def test_pixi_uses_standalone_art_cache(tmp_path, monkeypatch, machine):
     env = {"ANDROID_DATA": "/data", "DIAMOND_APK_ENVIRONMENT": "1"}
     diamond.configure(env, Path("/opt/diamond-apk"), card, info)
     paths = Paths.from_env(env)
+    assert env["SSL_CERT_FILE"] == "/etc/ssl/certs/ca-certificates.crt"
     assert "ANDROID_DATA" not in env
     assert dexopt.dalvik_cache(paths, env) == card / "cache/art/arm"
     assert dexopt.cache_file(paths, dexopt.boot_image(paths), env).parent == card / "cache/art/arm"

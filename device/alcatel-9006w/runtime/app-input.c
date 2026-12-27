@@ -29,6 +29,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include "../../common/x11-window.h"
+#include "../../common/app-keyboard.h"
+static struct diamond_ime ime;
 #include <dirent.h>
 
 static volatile sig_atomic_t stopping;
@@ -275,7 +277,10 @@ static bool apply_command(struct state *state, const struct command *command) {
         // A pointer move without application drawing need not damage the root.
         if (state->damage) state->redraw = true;
         break;
-    case 'B': XTestFakeButtonEvent(state->display, a, b, CurrentTime); state->buttons[a] = b; break;
+    case 'B':
+        XTestFakeButtonEvent(state->display, a, b, CurrentTime);
+        if (a == 1 && !b) diamond_ime_click(&ime);
+        state->buttons[a] = b; break;
     case 'K': XTestFakeKeyEvent(state->display, a, b, CurrentTime); state->keys[a] = b; break;
     case 'S': if (!tap_symbol(state->display, (KeySym)a)) return false; break;
     case 'T':
@@ -416,9 +421,16 @@ int main(int argc, char **argv) {
     bool written = write(ready, marker, (size_t)length) == length;
     close(ready); if (!written) goto cleanup;
     result = 0;
+    ime.android = getenv("DIAMOND_ANDROID_INPUT") != NULL;
+    ime.windows = getenv("DIAMOND_WINDOWS_INPUT") != NULL;
     char buffer[512]; size_t used = 0;
     while (!stopping) {
         window_events(&state);
+        if (client >= 0) {
+            diamond_ime_poll(&ime, state.display);
+            if (ime.pending && send(client, &ime.pending, 1, MSG_DONTWAIT | MSG_NOSIGNAL) == 1)
+                ime.pending = 0;
+        }
         if (client >= 0 && state.redraw) {
             // A full socket already has a pending redraw for the dashboard.
             (void)send(client, "D", 1, MSG_DONTWAIT | MSG_NOSIGNAL);
@@ -428,7 +440,7 @@ int main(int argc, char **argv) {
             {.fd = client >= 0 ? client : server, .events = POLLIN},
             {.fd = ConnectionNumber(state.display), .events = POLLIN},
         };
-        int polled = poll(watch, 2, XPending(state.display) ? 0 : 100);
+        int polled = poll(watch, 2, XPending(state.display) ? 0 : ime.check_at ? 40 : 100);
         if (polled < 0) { if (errno == EINTR) continue; result = 1; break; }
         if (watch[1].revents & (POLLERR | POLLHUP | POLLNVAL)) { result = 1; break; }
         if (!watch[0].revents) continue;

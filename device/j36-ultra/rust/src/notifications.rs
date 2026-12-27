@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// Shared, non-blocking phone alerts. The service owns message storage and modem
+// Shared, non-blocking phone and application alerts. The service owns message storage and modem
 // actions; this module owns only transient presentation and explicit user input.
 use super::{fit_text, keyboard, shared_dashboard::Rect, text_width, Screen};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, VecDeque}, io::{self, Read, Write},
     os::unix::net::UnixStream, sync::{mpsc, Arc, Mutex}, thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+
+#[path = "app_notifications.rs"]
+mod apps;
 
 const SOCKET: &str = "/run/diamond-services/notifications.sock";
 const MAX_REPLY: usize = 65536;
@@ -75,7 +78,7 @@ struct Command {method:&'static str,args:Value,operation:Option<String>}
 enum Reply {ActionUnknown(String),Operation(Operation),ModeFailed,Inbox(Vec<Item>),InboxFailed}
 #[derive(Default)]
 struct Mailbox {snapshot:Option<(Snapshot,Instant)>,replies:VecDeque<Reply>}
-pub struct Client {send:mpsc::SyncSender<Command>,mailbox:Arc<Mutex<Mailbox>>}
+pub struct Client {apps:Option<apps::Bridge>,send:mpsc::SyncSender<Command>,mailbox:Arc<Mutex<Mailbox>>}
 fn request(path:&str,method:&str,args:Value)->io::Result<Value> {
     exchange(UnixStream::connect(path)?,method,args)
 }
@@ -93,7 +96,11 @@ fn exchange(mut socket:UnixStream,method:&str,args:Value)->io::Result<Value> {
     envelope.get("result").cloned().ok_or_else(invalid)
 }
 impl Client {
-    pub fn new()->Self {Self::at(SOCKET.into())}
+    pub fn new()->Self {
+        let mut client=Self::at(SOCKET.into());
+        client.apps=apps::Bridge::open().map_err(|e|eprintln!("Diamond app notifications: {e}")).ok();
+        client
+    }
     fn at(path:String)->Self {
         let(send,receive)=mpsc::sync_channel::<Command>(16);
         let mailbox=Arc::new(Mutex::new(Mailbox::default()));let worker=mailbox.clone();
@@ -132,7 +139,7 @@ impl Client {
                 }
             }
         });
-        Self{send,mailbox}
+        Self{apps:None,send,mailbox}
     }
     // Called from the event loop; never waits for a socket, modem, or filesystem.
     pub fn poll(&self,overlay:&mut Overlay,now:Instant)->bool {
@@ -142,6 +149,8 @@ impl Client {
             while let Some(reply)=mail.replies.pop_front(){overlay.reply(reply);}
         }
         overlay.tick(now);
+        if overlay.apps.poll(self.apps.as_ref(),overlay.mode,now) {overlay.generation+=1;}
+        if !overlay.show_app() {overlay.apps.cancel_touch();}
         while let Some(command)=overlay.outbox.pop_front(){
             match self.send.try_send(command) {
                 Ok(())=>{},
@@ -161,6 +170,7 @@ enum Button { Reply,Answer,Decline,Dismiss,Send,Cancel,Back,Inbox(usize) }
 struct Active {item:Item,until:Instant,presented:bool,started:Instant,editor:Option<keyboard::Keyboard>,buttons:bool,focus:usize,
     operation:Option<String>,status:String,uncertain:bool}
 pub struct Overlay {
+    apps:apps::Alerts,
     mode:Mode,pending_mode:bool,latest:Option<Snapshot>,received:Option<Instant>,
     active:Option<Active>,interrupted:Option<Active>,parked:Vec<Active>,waiting:VecDeque<Item>,seen:BTreeSet<String>,seen_order:VecDeque<String>,
     suppressed_calls:BTreeSet<String>,outbox:VecDeque<Command>,arrival:bool,generation:u64,sequence:u64,prefix:String,
@@ -170,12 +180,13 @@ pub struct Overlay {
 impl Overlay {
     pub fn new(mode:Mode)->Self {
         let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        Self{mode,pending_mode:false,latest:None,received:None,active:None,interrupted:None,parked:Vec::new(),waiting:VecDeque::new(),seen:BTreeSet::new(),seen_order:VecDeque::new(),
+        Self{apps:apps::Alerts::default(),mode,pending_mode:false,latest:None,received:None,active:None,interrupted:None,parked:Vec::new(),waiting:VecDeque::new(),seen:BTreeSet::new(),seen_order:VecDeque::new(),
             suppressed_calls:BTreeSet::new(),outbox:VecDeque::new(),arrival:false,generation:1,sequence:0,prefix:format!("ui-{}-{stamp:x}",std::process::id()),
             hits:Vec::new(),touch:None,phone_open:false,inbox_open:false,inbox:Vec::new(),inbox_selected:0,inbox_status:String::new(),next_operation_check:Instant::now(),next_mode_retry:Instant::now()+Duration::from_secs(5),controller:!cfg!(feature="touch-dashboard")}
     }
     pub fn take_arrival(&mut self)->bool {
-        std::mem::take(&mut self.arrival) && self.active.is_some() && self.mode==Mode::Alert
+        let arrival=self.apps.take_arrival();
+        (std::mem::take(&mut self.arrival) && self.active.is_some() && self.mode==Mode::Alert) || (arrival&&self.show_app())
     }
 
     // Lock cards never mark the banner as presented, install hit targets,
@@ -190,6 +201,7 @@ impl Overlay {
                 (Kind::Call,false)=>("Phone",sender,"Incoming call"),
             });
         }
+        if self.show_app() { if let Some(card)=self.apps.lock_card(private) {return Some(card);} }
         update.map(|text| ("Diamond",diamond_j36::localization::translate("Software update"),text))
     }
 
@@ -233,7 +245,8 @@ impl Overlay {
                     ((bx+pad+2) as f32,(by+badge-pad) as f32),
                     ((bx+badge/2) as f32,(by+badge/2) as f32),0xe2f5ff);
             } else {
-                screen.text_case(bx+(badge-6*scale)/2,by+(badge-7*scale)/2,&source[..1],scale,0xffffff);
+                let initial=source.chars().next().unwrap_or('A').to_string();
+                screen.text_case(bx+(badge-text_width(&initial,scale))/2,by+(badge-7*scale)/2,&initial,scale,0xffffff);
             }
             screen.text_case(bx+badge+10,by+(badge-7*scale)/2,source,scale,0xc3e3ff);
             let header=top+if large {51}else{37};
@@ -254,12 +267,14 @@ impl Overlay {
     pub fn revision(&self)->u64 {self.generation}
     #[cfg(feature="touch-dashboard")]
     pub fn set_controller(&mut self,available:bool){if self.controller!=available{self.controller=available;self.generation+=1;}}
-    pub fn visible(&self)->bool {self.active.is_some()||self.inbox_open||self.phone_open}
+    fn show_app(&self)->bool {self.active.is_none()&&!self.inbox_open&&!self.phone_open&&self.apps.visible()}
+    pub fn visible(&self)->bool {self.active.is_some()||self.inbox_open||self.phone_open||self.apps.visible()}
+    pub fn captures(&self)->bool {self.active.is_some()||self.inbox_open||self.phone_open||self.apps.captures()}
     pub fn editing(&self)->bool {self.active.as_ref().is_some_and(|v|v.editor.is_some())}
     #[cfg(feature="touch-dashboard")]
-    pub fn modal(&self)->bool {self.editing()||self.inbox_open||self.phone_open||self.controller&&self.active.is_some()}
+    pub fn modal(&self)->bool {self.editing()||self.inbox_open||self.phone_open||self.controller&&self.captures()||self.show_app()&&self.apps.prompt()}
     #[cfg(feature="touch-dashboard")]
-    pub fn cancel_touch(&mut self) {self.touch=None;self.hits.clear();}
+    pub fn cancel_touch(&mut self) {self.apps.cancel_touch();self.touch=None;self.hits.clear();}
     #[cfg(feature="touch-dashboard")]
     pub fn animating(&self,now:Instant)->bool {
         self.active.as_ref().is_some_and(|a|a.editor.is_none()&&
@@ -440,6 +455,11 @@ impl Overlay {
     // starts outside its buttons or is released after the overlay disappears.
     #[cfg_attr(not(feature="touch-dashboard"),allow(dead_code))]
     pub fn touch(&mut self,phase:u8,x:i32,y:i32,width:i32,height:i32,now:Instant)->bool {
+        if self.show_app(){
+            let handled=self.apps.touch(phase,x,y,width,height);
+            if handled {self.generation+=1;}
+            return handled;
+        }
         if !self.visible()&&self.touch.is_none(){return false;}
         #[cfg(feature="touch-dashboard")]
         if !self.modal()&&self.touch.is_none()&&(phase!=0||!self.bounds(width,height).is_some_and(|r|inside(r,x,y))){return false;}
@@ -462,6 +482,7 @@ impl Overlay {
     pub fn key(&mut self,key:u16,now:Instant)->bool {
         if !self.visible(){return false;}
         self.generation+=1;
+        if self.show_app(){return self.apps.key(key);}
         if self.active.is_none()&&self.phone_open {
             if matches!(key,1|0x131|28|0x130){self.phone_open=false;}
             return true;
@@ -493,6 +514,7 @@ impl Overlay {
         true
     }
     pub fn bounds(&self,width:i32,height:i32)->Option<Rect> {
+        if self.show_app(){return self.apps.bounds(width,height);}
         if self.editing(){let y=(height-380).max(40);Some(Rect{x:0,y,w:width,h:height-y})}
         else if let Some(active)=&self.active{
             let w=(width-32).min(540);let h=146.min(height-24);
@@ -508,6 +530,7 @@ impl Overlay {
         }else if self.inbox_open||self.phone_open{Some(Rect{x:0,y:40,w:width,h:height-40})}else{None}
     }
     pub fn draw(&mut self,screen:&mut Screen) {
+        if self.show_app(){self.apps.draw(screen,self.controller);return;}
         self.hits.clear();let(w,h)=(screen.width as i32,screen.height as i32);
         if let Some(active)=self.active.as_mut().filter(|v|!v.presented){active.presented=true;active.until=Instant::now()+Duration::from_secs(12);}
         let Some(rect)=self.bounds(w,h)else{return;};

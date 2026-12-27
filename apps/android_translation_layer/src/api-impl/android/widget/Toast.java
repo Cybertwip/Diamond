@@ -35,15 +35,16 @@ public class Toast {
 	}
 
 	public void show() {
-		System.out.println("showing toast: " + text);
-		Notification notification = new Notification.Builder(mContext).setContentText(text).build();
+		if (mHide != null) mHandler.removeCallbacks(mHide);
 		NotificationManager manager = (NotificationManager)mContext.getSystemService("notification");
 		int id = hashCode();
-		manager.notify(id, notification);
+		boolean diamond = text != null && NotificationManager.diamondToast(id, text, mDuration == LENGTH_LONG);
+		if (!diamond) manager.notify(id, new Notification.Builder(mContext).setContentText(text).build());
 		mShownManager = manager;
 		mHide = new Runnable() {
 			public void run() {
-				manager.cancel(id);
+				if (diamond) NotificationManager.diamondToast(id, null, false);
+				else manager.cancel(id);
 				mShownManager = null;
 				for (Callback callback : new ArrayList<Callback>(mCallbacks)) {
 					callback.onToastHidden();
@@ -51,7 +52,7 @@ public class Toast {
 			}
 		};
 		mHandler = new Handler();
-		mHandler.postDelayed(mHide, 2000);
+		mHandler.postDelayed(mHide, mDuration == LENGTH_LONG ? 3500 : 2000);
 		for (Callback callback : new ArrayList<Callback>(mCallbacks)) {
 			callback.onToastShown();
 		}

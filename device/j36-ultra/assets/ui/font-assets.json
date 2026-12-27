@@ -21,18 +21,18 @@
       "sha256": "82438f08a9640c542c6734a09e947f004d8a02a2e0acdb6be606b6906af250df"
     },
     "rust/src/localization.tsv": {
-      "bytes": 50493,
-      "sha256": "ad6405aefa619375a828fd6c126b604a3ee08d79a6a147ec42295dfbf3e329b6"
+      "bytes": 56010,
+      "sha256": "1e2f34ca28693d74bff9ba9862fbb3650906c1eb2227d589bd71bb7bf53329cf"
     }
   },
   "outputs": {
     "font.a8": {
       "bytes": 1048576,
-      "sha256": "f8cb009a79fb0a084e3b19be40d12e3e3c10af465b131c04ce328f40bc41dff5"
+      "sha256": "759ca36d9d363c808ec2050747080c9e60757a6263d44cffa4bb6d287db23faf"
     },
     "localized-glyphs.bin": {
-      "bytes": 31896,
-      "sha256": "1b5d79386098aa16189b6626afa270745a5f66e88dc44822839ffa7675316a77"
+      "bytes": 32616,
+      "sha256": "e8e12665c1ed29e2a68bb8e27ee21d9b8572e646199262983fcda5b611ce4bc7"
     }
   },
   "policy": "Normal builds consume and hash-check committed outputs; no host rasterization.",

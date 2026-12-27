@@ -302,3 +302,29 @@ Camera	Cámara	Appareil photo	Fotocamera	Câmera	Kamera	カメラ	카메라	相�
 Books	Libros	Livres	Libri	Livros	Bücher	ブック	도서	图书
 Phone	Teléfono	Téléphone	Telefono	Telefone	Telefon	電話	전화	电话
 UPDATE INTERRUPTED - REINSERT MEDIA AND RESTART	ACTUALIZACIÓN INTERRUMPIDA - RECONECTA Y REINICIA	MISE À JOUR INTERROMPUE - RÉINSÉREZ ET REDÉMARREZ	AGGIORNAMENTO INTERROTTO - REINSERISCI E RIAVVIA	ATUALIZAÇÃO INTERROMPIDA - RECONECTE E REINICIE	UPDATE UNTERBROCHEN - ERNEUT EINLEGEN UND NEU STARTEN	更新中断 - メディアを挿し直して再起動	업데이트 중단 - 다시 연결하고 재시작	更新中断 - 请重新插入介质并重启
+New notification	Nueva notificación	Nouvelle notification	Nuova notifica	Nova notificação	Neue Mitteilung	新しい通知	새 알림	新通知
+Unlock to view	Desbloquea para ver	Déverrouillez pour voir	Sblocca per vedere	Desbloqueie para ver	Zum Anzeigen entsperren	ロック解除で表示	잠금 해제 후 보기	解锁后查看
+Update {}?	¿Actualizar {}?	Mettre à jour {} ?	Aggiornare {}?	Atualizar {}?	{} aktualisieren?	{} を更新しますか？	{} 업데이트할까요?	更新 {}？
+Install {}?	¿Instalar {}?	Installer {} ?	Installare {}?	Instalar {}?	{} installieren?	{} をインストールしますか？	{} 설치할까요?	安装 {}？
+Uninstall {}?	¿Desinstalar {}?	Désinstaller {} ?	Disinstallare {}?	Desinstalar {}?	{} deinstallieren?	{} をアンインストールしますか？	{} 삭제할까요?	卸载 {}？
+Delete {}?	¿Eliminar {}?	Supprimer {} ?	Eliminare {}?	Excluir {}?	{} löschen?	{} を削除しますか？	{} 삭제할까요?	删除 {}？
+From {}	De {}	Source : {}	Da {}	De {}	Von {}	提供元 {}	출처 {}	来源 {}
+Update	Actualizar	Mettre à jour	Aggiorna	Atualizar	Aktualisieren	更新	업데이트	更新
+Install	Instalar	Installer	Installa	Instalar	Installieren	インストール	설치	安装
+Uninstall	Desinstalar	Désinstaller	Disinstalla	Desinstalar	Deinstallieren	アンインストール	삭제	卸载
+Set up microG?	¿Configurar microG?	Configurer microG ?	Configurare microG?	Configurar o microG?	microG einrichten?	microG を設定しますか？	microG를 설정할까요?	设置 microG？
+This app uses Google services. Set up microG?	Esta app usa servicios de Google. ¿Configurar microG?	Cette appli utilise les services Google. Configurer microG ?	Questa app usa i servizi Google. Configurare microG?	Este app usa serviços do Google. Configurar o microG?	Diese App nutzt Google-Dienste. microG einrichten?	このアプリは Google サービスを使用します。microG を設定しますか？	Google 서비스가 필요한 앱입니다. microG를 설정할까요?	此应用使用 Google 服务。设置 microG？
+Google services for apps, including push messages and sign-in.	Servicios de Google para apps, como notificaciones e inicio de sesión.	Services Google pour les applis, dont les notifications et la connexion.	Servizi Google per le app, tra cui notifiche e accesso.	Serviços do Google para apps, como notificações e login.	Google-Dienste für Apps, etwa Benachrichtigungen und Anmeldung.	アプリの通知やログイン用の Google サービス。	앱 알림 및 로그인용 Google 서비스입니다.	为应用提供通知和登录等 Google 服务。
+Not now	Ahora no	Plus tard	Non ora	Agora não	Später	今はしない	나중에	暂不
+Set up	Configurar	Configurer	Configura	Configurar	Einrichten	設定	설정	设置
+Also delete app data	Eliminar también los datos de la app	Supprimer aussi les données de l’appli	Elimina anche i dati dell’app	Excluir também os dados do app	Auch App-Daten löschen	アプリデータも削除	앱 데이터도 삭제	同时删除应用数据
+Installing…	Instalando…	Installation…	Installazione…	Instalando…	Wird installiert…	インストール中…	설치 중…	正在安装…
+Updated	Actualizada	Mise à jour terminée	Aggiornata	Atualizado	Aktualisiert	更新しました	업데이트 완료	已更新
+Installed	Instalada	Installée	Installata	Instalado	Installiert	インストールしました	설치 완료	已安装
+Uninstalled	Desinstalada	Désinstallée	Disinstallata	Desinstalado	Deinstalliert	アンインストールしました	삭제 완료	已卸载
+Downloading microG…	Descargando microG…	Téléchargement de microG…	Download di microG…	Baixando o microG…	microG wird geladen…	microG をダウンロード中…	microG 다운로드 중…	正在下载 microG…
+microG is set up	microG configurado	microG configuré	microG configurato	microG configurado	microG eingerichtet	microG 設定完了	microG 설정 완료	microG 已设置
+Open microG settings to enable Cloud Messaging.	Abre los ajustes de microG para activar Cloud Messaging.	Ouvrez les réglages de microG pour activer Cloud Messaging.	Apri le impostazioni di microG per attivare Cloud Messaging.	Abra as configurações do microG para ativar o Cloud Messaging.	Cloud Messaging in den microG-Einstellungen aktivieren.	microG の設定で Cloud Messaging を有効にしてください。	microG 설정에서 Cloud Messaging을 켜세요.	在 microG 设置中启用 Cloud Messaging。
+Cannot set up microG	No se pudo configurar microG	Configuration de microG impossible	Impossibile configurare microG	Não foi possível configurar o microG	microG-Einrichtung fehlgeschlagen	microG を設定できません	microG를 설정할 수 없습니다	无法设置 microG
+Delete App	Eliminar app	Supprimer l’appli	Elimina app	Excluir app	App löschen	アプリを削除	앱 삭제	删除应用
+The app and its menu entry are removed. Close the app first.	Se eliminarán la app y su acceso. Cierra la app primero.	L’appli et son raccourci seront supprimés. Fermez d’abord l’appli.	L’app e il collegamento verranno rimossi. Chiudi prima l’app.	O app e o atalho serão removidos. Feche o app primeiro.	App und Menüeintrag werden gelöscht. App zuerst schließen.	アプリとメニュー項目を削除します。先にアプリを閉じてください。	앱과 메뉴 항목을 삭제합니다. 먼저 앱을 닫으세요.	将删除应用和菜单项。请先关闭应用。

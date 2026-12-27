@@ -165,7 +165,8 @@ public class WindowManagerImpl implements WindowManager, ViewManager {
 		WindowManagerGlobal.getInstance().viewAdded(view);
 		Rect displayFrame = new Rect();
 		view.getWindowVisibleDisplayFrame(displayFrame);
-		view.internalSetDefaultMeasureSpec(View.MeasureSpec.AT_MOST | displayFrame.width(), View.MeasureSpec.AT_MOST | displayFrame.height());
+		view.internalSetDefaultMeasureSpec(Window.rootMeasureSpec(displayFrame.width(), params.width),
+		                                   Window.rootMeasureSpec(displayFrame.height(), params.height));
 		WindowManager.LayoutParams windowParams = (WindowManager.LayoutParams)params;
 		/* as on AOSP, a focusable window that is not FLAG_NOT_TOUCH_MODAL takes all touches, also
 		 * those outside of it (Compose's popups dismiss themselves on these) */
@@ -214,8 +215,9 @@ public class WindowManagerImpl implements WindowManager, ViewManager {
 	private static void performUpdateViewLayout(View view) {
 		Rect displayFrame = new Rect();
 		view.getWindowVisibleDisplayFrame(displayFrame);
-		view.internalSetDefaultMeasureSpec(View.MeasureSpec.AT_MOST | displayFrame.width(), View.MeasureSpec.AT_MOST | displayFrame.height());
 		WindowManager.LayoutParams windowParams = (WindowManager.LayoutParams)view.getLayoutParams();
+		view.internalSetDefaultMeasureSpec(Window.rootMeasureSpec(displayFrame.width(), windowParams.width),
+		                                   Window.rootMeasureSpec(displayFrame.height(), windowParams.height));
 		native_updateViewLayout(view.gtkWidget(), absoluteGravity(view, windowParams), windowParams.x, windowParams.y, windowParams.width, windowParams.height);
 	}
 

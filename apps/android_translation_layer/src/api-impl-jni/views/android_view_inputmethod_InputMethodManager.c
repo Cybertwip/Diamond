@@ -1,6 +1,7 @@
 #include <gtk/gtk.h>
 
 #include "../defines.h"
+#include "../diamond_ime.h"
 #include "../util.h"
 #include "jni.h"
 
@@ -103,7 +104,8 @@ static void osk_proxy_ready_cb(GObject *source, GAsyncResult *res, gpointer user
 
 JNIEXPORT jlong JNICALL Java_android_view_inputmethod_InputMethodManager_nativeInit(JNIEnv *env, jclass class)
 {
-	g_dbus_proxy_new_for_bus(G_BUS_TYPE_SESSION, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL, "sm.puri.OSK0", "/sm/puri/OSK0", "sm.puri.OSK0",
+	if (!diamond_keyboard())
+		g_dbus_proxy_new_for_bus(G_BUS_TYPE_SESSION, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL, "sm.puri.OSK0", "/sm/puri/OSK0", "sm.puri.OSK0",
 	                         NULL, osk_proxy_ready_cb, NULL);
 	GtkIMContext *context = gtk_im_multicontext_new();
 	g_signal_connect(context, "commit", G_CALLBACK(commit_cb), NULL);
@@ -208,11 +210,20 @@ JNIEXPORT jboolean JNICALL Java_android_view_inputmethod_InputMethodManager_nati
 			/* a new connection (restartInput) starts without the old one's preedit */
 			gtk_im_context_reset(context);
 			_UNREF(connection);
-		} else // GtkIMContext needs a few Wayland cycles to become functional after setting the initial client widget, so schedule a retry after 10ms.
+		} else if (!diamond_keyboard()) // GtkIMContext needs a few Wayland cycles to become functional after setting the initial client widget, so schedule a retry after 10ms.
 			g_timeout_add(10, activate_osk, context);
 		connection = _REF(new_connection);
 	}
 	gtk_im_context_focus_in(context);
+	if (diamond_keyboard()) {
+		GtkInputPurpose purpose;
+		g_object_get(context, "input-purpose", &purpose, NULL);
+		gboolean password = purpose == GTK_INPUT_PURPOSE_PASSWORD || purpose == GTK_INPUT_PURPOSE_PIN;
+		if (!diamond_keyboard_request(password ? 'P' : 'T'))
+			return FALSE;
+		J__InputMethodManager__oskVisibleChanged(env, TRUE);
+		return TRUE;
+	}
 	return gtk_im_context_activate_osk(context, NULL);
 }
 
@@ -220,4 +231,6 @@ JNIEXPORT void JNICALL Java_android_view_inputmethod_InputMethodManager_nativeHi
 {
 	GtkIMContext *context = GTK_IM_CONTEXT(_PTR(context_ptr));
 	gtk_im_context_focus_out(context);
+	if (diamond_keyboard() && diamond_keyboard_request('H'))
+		J__InputMethodManager__oskVisibleChanged(env, FALSE);
 }

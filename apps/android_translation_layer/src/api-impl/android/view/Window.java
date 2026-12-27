@@ -779,25 +779,32 @@ public class Window {
 	 * for gravity 0). frame = {x, y, width, height}; see doc/activity-windows.md */
 	@Export
 	public void layoutFloating(int width, int height, int[] frame) {
+		// An edge-attached editor (e.g. expanded search) owns the available
+		// width on a handheld. Keep centred dialogs and fixed windows intact.
+		final boolean edgeEditor = (params.gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.TOP
+		    && params.width == WindowManager.LayoutParams.WRAP_CONTENT && params.x == 0
+		    && "1".equals(System.getenv("DIAMOND_APK_ENVIRONMENT"))
+		    && android.view.inputmethod.InputMethodManager.isOskVisible() && decorView.hasFocus();
+		final int layoutWidth = edgeEditor ? WindowManager.LayoutParams.MATCH_PARENT : params.width;
 		final int heightMeasureSpec = rootMeasureSpec(height, params.height);
 		boolean goodMeasure = false;
-		if (params.width == WindowManager.LayoutParams.WRAP_CONTENT) {
+		if (layoutWidth == WindowManager.LayoutParams.WRAP_CONTENT) {
 			final TypedValue tv = new TypedValue();
 			context.getResources().getValue(com.android.internal.R.dimen.config_prefDialogWidth, tv, true);
 			int baseSize = tv.type == TypedValue.TYPE_DIMENSION ? (int)tv.getDimension(context.getResources().getDisplayMetrics()) : 0;
 			if (baseSize != 0 && width > baseSize) {
-				decorView.measure(rootMeasureSpec(baseSize, params.width), heightMeasureSpec);
+				decorView.measure(rootMeasureSpec(baseSize, layoutWidth), heightMeasureSpec);
 				if ((decorView.getMeasuredWidthAndState() & View.MEASURED_STATE_TOO_SMALL) == 0) {
 					goodMeasure = true;
 				} else {
 					baseSize = (baseSize + width) / 2;
-					decorView.measure(rootMeasureSpec(baseSize, params.width), heightMeasureSpec);
+					decorView.measure(rootMeasureSpec(baseSize, layoutWidth), heightMeasureSpec);
 					goodMeasure = (decorView.getMeasuredWidthAndState() & View.MEASURED_STATE_TOO_SMALL) == 0;
 				}
 			}
 		}
 		if (!goodMeasure)
-			decorView.measure(rootMeasureSpec(width, params.width), heightMeasureSpec);
+			decorView.measure(rootMeasureSpec(width, layoutWidth), heightMeasureSpec);
 		final int w = Math.min(decorView.getMeasuredWidth(), width);
 		final int h = Math.min(decorView.getMeasuredHeight(), height);
 		final Rect container = new Rect(0, 0, width, height);
@@ -812,7 +819,7 @@ public class Window {
 	}
 
 	/* ViewRootImpl.getRootMeasureSpec() */
-	private static int rootMeasureSpec(int windowSize, int measurement) {
+	static int rootMeasureSpec(int windowSize, int measurement) {
 		if (measurement == ViewGroup.LayoutParams.MATCH_PARENT)
 			return View.MeasureSpec.makeMeasureSpec(windowSize, View.MeasureSpec.EXACTLY);
 		if (measurement == ViewGroup.LayoutParams.WRAP_CONTENT)

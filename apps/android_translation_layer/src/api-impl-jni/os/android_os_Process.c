@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <time.h>
 
 #include "../generated_headers/android_os_Process.h"
@@ -31,6 +33,25 @@ JNIEXPORT void JNICALL Java_android_os_Process_nativeSetThreadPriority(JNIEnv *e
 	// Linux applies PRIO_PROCESS to the individual task. Zero selects the caller.
 	if (setpriority(PRIO_PROCESS, tid, priority) != 0) {
 		int error = errno;
+#ifdef __linux__
+		/* Unprivileged handheld workers can lower their priority but cannot
+		 * always restore it. Honour a self boost up to the real nice limit.
+		 * Keep the existing priority if that is already the best permitted.
+		 * Other threads, invalid requests and desktop ATL retain their errors. */
+		if ((error == EACCES || error == EPERM) && priority >= -20 && priority <= 19 &&
+		    (tid == 0 || tid == syscall(SYS_gettid))) {
+			const char *diamond = getenv("DIAMOND_APK_ENVIRONMENT");
+			struct rlimit limit;
+			if (diamond && !strcmp(diamond, "1") && !getrlimit(RLIMIT_NICE, &limit)) {
+				int floor = limit.rlim_cur >= 40 ? -20 : 20 - (int)limit.rlim_cur;
+				errno = 0;
+				int current = getpriority(PRIO_PROCESS, 0);
+				if (!errno && priority < current && priority < floor &&
+				    (current <= floor || !setpriority(PRIO_PROCESS, 0, floor)))
+					return;
+			}
+		}
+#endif
 		const char *type = error == EACCES || error == EPERM
 			? "java/lang/SecurityException" : "java/lang/IllegalArgumentException";
 		(*env)->ThrowNew(env, (*env)->FindClass(env, type), strerror(error));

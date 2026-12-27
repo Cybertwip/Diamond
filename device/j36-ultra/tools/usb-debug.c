@@ -173,6 +173,7 @@ static int snapshot(const char *command, int app_storage)
         field(out, "Settings storage error", "/run/diamond-preferences-error");
         field(out, "First dashboard frame (s)", "/first-dashboard-frame");
         field(out, "Dashboard renderer", "/run/diamond-dashboard-renderer");
+        field(out, "Last GPU error", "/run/diamond-gpu-last-error");
         field(out, "Backlight brightness", "/sys/class/backlight/j36-backlight/brightness");
         field(out, "Backlight maximum", "/sys/class/backlight/j36-backlight/max_brightness");
         field(out, "CPU frequency (kHz)", "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");

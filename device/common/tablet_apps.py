@@ -45,7 +45,7 @@ def source_key(bits, compiler, box_compiler):
     files.extend(HERE / name for name in (
         "ctw_components.py", "ctw_contents.py", "split_ctw.py",
         "android-sd.h", "share-inbox.h", "app-startup.h", "camera-device.h", "neogeo.h", "books.h", "debug-apk.h", "debug-guest-mount.h",
-        "debug-windows.h", "x11-window.h", "launcher-restrictions.h", "xbox-credentials.h", "win32_config.py", "openxcloud-profile.sh",
+        "debug-windows.h", "x11-window.h", "app-keyboard.h", "launcher-restrictions.h", "xbox-credentials.h", "win32_config.py", "openxcloud-profile.sh",
         "openxcloud-session-lifecycle.patch", "android-runtime-packages.txt", "stage-wine32.py",
         "diamond-camera.py", "debian_cache.py", "box_runtime.py", "prepare-sevenzip.py",
         "box86-launcher.py", "virtua-launcher.py", "windows-launch.c"))

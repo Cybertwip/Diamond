@@ -186,11 +186,54 @@ struct Gpu {
     #[cfg(feature = "touch-dashboard")]
     app_pixels: Option<std::sync::Arc<Vec<u8>>>,
 }
+// USB displays also create DRM cards. Match the actual driver before
+// opening GBM, even when the GPU registered after the display adapter.
+fn lima_node(sys: &Path, dev: &Path) -> Option<PathBuf> {
+    let driver = |node: &str| {
+        let device = dev.join(node);
+        (device.exists() && fs::read_link(sys.join(node).join("device/driver"))
+            .is_ok_and(|link| link.file_name().is_some_and(|name| name == "lima"))).then_some(device)
+    };
+    (128..144).find_map(|n|driver(&format!("renderD{n}")))
+        .or_else(||(0..16).find_map(|n|driver(&format!("card{n}"))))
+}
+
+const GPU_WARNING: &str = "GRAPHICS FALLBACK ACTIVE";
+fn gpu_backoff(attempt: u32) -> Duration {
+    Duration::from_millis(match attempt { 0 | 1 => 150, 2 => 400, 3 => 1000, 4 => 2000, _ => 5000 })
+}
+
+#[test]
+fn prefer_lima_over_a_usb_display_and_retry_transient_failures() {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("diamond-drm-{}", std::process::id()));
+    let sys = root.join("sys");
+    let dev = root.join("dev");
+    fs::create_dir_all(&dev).unwrap();
+    let add = |name: &str, driver: &str| {
+        let dir = sys.join(name).join("device");
+        fs::create_dir_all(&dir).unwrap();
+        symlink(Path::new("/drivers").join(driver),dir.join("driver")).unwrap();
+        fs::write(dev.join(name), "").unwrap();
+    };
+    add("card0", "udl");
+    assert_eq!(lima_node(&sys,&dev), None);
+    add("card1", "lima");
+    assert_eq!(lima_node(&sys,&dev), Some(dev.join("card1")));
+    add("renderD129", "lima");
+    assert_eq!(lima_node(&sys,&dev), Some(dev.join("renderD129")));
+    fs::remove_dir_all(root).unwrap();
+    assert!(gpu_backoff(1) < Duration::from_millis(200));
+    assert_eq!(gpu_backoff(100), Duration::from_secs(5));
+}
+
 impl Gpu {
-    fn open(width: usize, height: usize) -> io::Result<Self> {
+    fn open(width: usize, height: usize, node: &Path) -> io::Result<Self> {
         let mut command = Command::new(layout::path("/usb/system/gpu/lib/ld-linux-armhf.so.3", "/usb/gpu/lib/ld-linux-armhf.so.3"));
         command.args(["--library-path", layout::path("/usb/system/gpu/lib", "/usb/gpu/lib"), layout::path("/usb/system/gpu/render", "/usb/gpu/render")])
-            .arg(width.to_string()).arg(height.to_string())
+            .arg(width.to_string()).arg(height.to_string()).arg(node)
+            .env_remove("LIBGL_ALWAYS_SOFTWARE").env_remove("LD_PRELOAD")
+            .env("GALLIUM_DRIVER","lima").env("EGL_PLATFORM","gbm")
             .env("GBM_BACKENDS_PATH", layout::path("/usb/system/gpu/gbm", "/usb/gpu/gbm"))
             .env("MESA_LOADER_DRIVER_OVERRIDE", "lima")
             .env("MESA_SHADER_CACHE_DISABLE", "true");
@@ -233,9 +276,10 @@ impl Gpu {
         let (channel, worker) = UnixStream::pair()?;
         // The Alcatel starts this handshake on a background worker. A cold
         // GPU may take longer to initialize than the socket's old 3s write budget.
-        let startup_timeout=if protocol==10{Duration::from_secs(15)}else{Duration::from_secs(10)};
+        let startup_timeout=if matches!(protocol,10|11){Duration::from_secs(15)}else{Duration::from_secs(10)};
         channel.set_read_timeout(Some(startup_timeout))?;
-        channel.set_write_timeout(Some(if protocol==10{startup_timeout}else{Duration::from_secs(3)}))?;
+        // Cold library paging after an OTA also affects the initial 1 MiB upload.
+        channel.set_write_timeout(Some(startup_timeout))?;
         let input = OwnedFd::from(worker.try_clone()?);
         let output = OwnedFd::from(worker);
         let child = command.stdin(Stdio::from(input)).stdout(Stdio::from(output)).spawn()?;
@@ -1047,6 +1091,25 @@ mod fullscreen_splash_tests {
         assert_eq!(games.selected, 0);
         assert!(games.parents.is_empty());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn guests_stay_separate_from_a_single_parked_launcher() {
+        let collection = collection_identity();
+        let android = (collection.0.clone(), vec![PathBuf::from("android")]);
+        let guest = collection_guest("org.example.app").unwrap().0;
+        assert!(accepts_guest(&collection,&guest));
+        assert!(accepts_guest(&android,&guest));
+        assert!(!accepts_guest(&guest,&guest));
+        assert!(!accepts_guest(&android,&collection));
+        let mut recents = Vec::new();
+        for identity in [collection.clone(), guest.clone(), collection.clone()] {
+            park_task(&mut recents,BackgroundApp { library:None, label:Default::default(),
+                identity,snapshot:None,child:None,control:None,output:None });
+        }
+        assert_eq!(recents.len(),2);
+        assert_eq!(parked_index(&recents,&guest),Some(0));
+        assert_eq!(parked_index(&recents,&collection),Some(1));
     }
 
     #[test]
@@ -2743,7 +2806,7 @@ struct AppControl {
     last_progress: Instant,
     ready: bool,
     app_pid: Option<u32>,
-    keyboard_request: Option<bool>,
+    keyboard_request: Option<u8>,
     guest_request: Option<(AppIdentity, Option<String>)>,
     background_request: bool,
     suspended: bool,
@@ -2769,7 +2832,7 @@ impl AppControl {
             b"R\n" if self.ready => { self.ready=false; self.background_request=false; self.record_progress(); }
             b"H\n" => { self.ready=true; self.record_progress(); }
             b"B\n" if self.ready && !self.suspended => self.background_request = true,
-            b"KT\n" | b"KP\n" => self.keyboard_request=Some(response[1]==b'P'),
+            b"KT\n" | b"KP\n" | b"KH\n" => self.keyboard_request=Some(response[1]),
             _ => if let Some(value)=response.strip_prefix(b"G").and_then(|v|v.strip_suffix(b"\n")) {
                 if self.guest_request.is_none() {
                     self.guest_request=std::str::from_utf8(value).ok().and_then(collection_guest);
@@ -2836,6 +2899,7 @@ impl AppControl {
         let info=file.metadata()?;
         if !info.is_file()||info.uid()!=0||info.mode()&0o077!=0 {return Err(io::ErrorKind::PermissionDenied.into());}
         if unsafe {flock(file.as_raw_fd(),2|4)}!=0{return Ok(());}
+        let capture=update.is_some()||alerts.captures();
         let result:io::Result<()>=(||{
             let (width,height)=(screen.width as i32,screen.height as i32);
             let rect=if let Some(update)=update {
@@ -2857,12 +2921,13 @@ impl AppControl {
                 data.extend_from_slice(&screen.pixels[start..start+w as usize*4]);
             }
             file.write_all_at(&data,0)?;file.set_len(data.len() as u64)?;
-            self.notification.pending=Some((self.sequence,revision,rect.is_some(),Instant::now()));
+            self.notification.pending=Some((self.sequence,revision,capture,Instant::now()));
             Ok(())
         })();
         unsafe {flock(file.as_raw_fd(),8);}
         result?;
-        self.channel.write_all(format!("A{:08x}\n",self.sequence).as_bytes())
+        let opcode=if capture || revision==OverlayRevision::Clear {'A'}else{'I'};
+        self.channel.write_all(format!("{opcode}{:08x}\n",self.sequence).as_bytes())
     }
 
     fn request(&mut self, pause: bool) -> io::Result<()> {
@@ -3398,6 +3463,23 @@ fn dashboard_shortcut(key: u16, home: bool, parked: usize) -> Option<DashboardSh
         0x13c | 88 | 0x134 => Some(DashboardShortcut::Settings),
         _ => None,
     }
+}
+
+fn park_task(background: &mut Vec<BackgroundApp>, app: BackgroundApp) {
+    // One task per launch identity. A failed guest must never leave a
+    // second launcher in Recents when the original task resumes.
+    background.retain(|old|old.identity != app.identity);
+    background.push(app);
+}
+
+fn accepts_guest(launcher:&AppIdentity, guest:&AppIdentity)->bool {
+    launcher.0==Path::new(layout::app_runner()) && launcher.1.len()==1 &&
+        match launcher.1[0].to_str() {
+            Some("virtua")=>true,
+            Some("android"|"box86")=>guest.0==launcher.0 && guest.1.len()==2 &&
+                guest.1.first()==launcher.1.first(),
+            _=>false,
+        }
 }
 
 fn parked_index(background: &[BackgroundApp], identity: &AppIdentity) -> Option<usize> {
@@ -4064,13 +4146,14 @@ fn main() -> io::Result<()> {
     let mut active_identity: Option<AppIdentity> = None;
     let mut background: Vec<BackgroundApp> = Vec::new();
     let mut recent_selection: Option<usize> = None;
-    let collection = collection_identity();
+    let mut collection = collection_identity();
     let mut collection_child: Option<AppIdentity> = None;
     let mut collection_label: Option<String> = None;
     let mut native_volume_snapshot: Option<Vec<u8>> = None;
     let mut overlay_until = Instant::now();
     let gpu_requested = std::env::var("DIAMOND_GPU").as_deref() == Ok("1");
     let mut gpu_retry = Instant::now();
+    let mut gpu_failures = 0u32;
     let mut last_renderer = "";
     let mut gpu_pending: Option<mpsc::Receiver<io::Result<Gpu>>> = None;
     let mut power_button = PowerButton::new();
@@ -4493,7 +4576,7 @@ fn main() -> io::Result<()> {
                                 }
                                 if let Some(identity) = active_identity.take() {
                                     if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                                    background.push(BackgroundApp { library: None, label: Default::default(), snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity,
+                                    park_task(&mut background, BackgroundApp { library: None, label: Default::default(), snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity,
                                         child: child.take(), control: app_control.take() });
                                 }
                             }
@@ -4546,7 +4629,7 @@ fn main() -> io::Result<()> {
                 parked_index(&background, &collection).is_some();
             if !return_to_collection && background.len() >= BACKGROUND_LIMIT { background.remove(0); }
             let preview = AppPreview::new(&screen);
-            background.push(BackgroundApp {
+            park_task(&mut background, BackgroundApp {
                 library: None, label: Default::default(), identity,
                 snapshot: Some(diamond_j36::hyper64::Frame::park(preview.snapshot, screen.gpu.is_some())),
                 output: active_output.take(), child: child.take(), control: app_control.take(),
@@ -4566,15 +4649,18 @@ fn main() -> io::Result<()> {
         }
         // Only the foreground collection can issue guest requests. Hand
         // off the framebuffer and controllers before starting another runner.
-        if active_identity.as_ref()==Some(&collection) && child.is_some() &&
+        if active_identity.is_some() && child.is_some() &&
             launch_pending.is_none() && exit_pending.is_none() && app_exiting.is_none() &&
             !standby && !power_menu && paused.is_none() && pairing.is_none() && !attachment_open {
             if let Some((guest,label))=app_control.as_mut().filter(|c|c.ready).and_then(|c|c.guest_request.take()) {
+                let parent=active_identity.as_ref().unwrap();
+                if !accepts_guest(parent,&guest) { continue; }
                 if requires_sd(&guest) && !sd_apps_ready() {
                     notice = "SD CARD NOT READY".into();
                 } else if signal_game(&child,&mut app_control,19) {
-                    if background.len()>=BACKGROUND_LIMIT { background.remove(0); }
-                    background.push(BackgroundApp {
+                    collection=parent.clone();
+                    if background.len()>=BACKGROUND_LIMIT && parked_index(&background,&guest).is_none() { background.remove(0); }
+                    park_task(&mut background, BackgroundApp {
                         library: None, label: Default::default(), snapshot:None, output:active_output.take(), identity:collection.clone(),
                         child:child.take(), control:app_control.take()
                     });
@@ -4814,7 +4900,7 @@ fn main() -> io::Result<()> {
                 if app_exiting.is_none() { app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control)); }
             } else if let Some(identity) = active_identity.take().filter(|_| child.is_some()) {
                 if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                background.push(BackgroundApp { library: None, label: Default::default(), snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity, child: child.take(), control: app_control.take() });
+                park_task(&mut background, BackgroundApp { library: None, label: Default::default(), snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity, child: child.take(), control: app_control.take() });
             }
             paused = None;
             browser_running = false;
@@ -4893,12 +4979,13 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_millis(40));
             continue;
         }
-        // A failed frame or handshake is not a permanent software mode.
-        // Retire first, then allow a rate-limited hardware retry. Successful
-        // exclusive app handoffs do not consume the failure cooldown.
+        // Retry the first faults quickly. A valid handshake alone is
+        // insufficient: wait for an actual completed GPU frame to recover.
         if screen.gpu_failed {
             screen.gpu_failed=false;
-            gpu_retry=frame+Duration::from_secs(10);
+            gpu_failures=gpu_failures.saturating_add(1);
+            gpu_retry=frame+gpu_backoff(gpu_failures);
+            if gpu_failures == 4 { notifications.enqueue(GPU_WARNING); }
         }
         // The renderer lives on the system volume, independent of VIRTUA
         // being exported to a PC. Wait for readiness, not a fixed boot delay.
@@ -4906,23 +4993,32 @@ fn main() -> io::Result<()> {
             && recent_selection.is_none() && paused.is_none() && usb_prompt.is_none()
             && !setup_required && !language_picker && child.is_none()
             && exit_pending.is_none() && launch_pending.is_none();
-        if can_render && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && frame >= gpu_retry
-            && (Path::new("/dev/dri/renderD128").exists() || Path::new("/dev/dri/card0").exists()) {
-            let (tx,rx) = mpsc::channel();
-            let (w,h) = (screen.width,screen.height);
-            thread::spawn(move || { let _ = tx.send(Gpu::open(w,h)); });
-            gpu_pending = Some(rx);
+        if can_render && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && frame >= gpu_retry {
+            if let Some(node)=lima_node(Path::new("/sys/class/drm"),Path::new("/dev/dri")) {
+                let (tx,rx) = mpsc::channel();
+                let (w,h) = (screen.width,screen.height);
+                thread::spawn(move || { let _ = tx.send(Gpu::open(w,h,&node)); });
+                gpu_pending = Some(rx);
+            } else {
+                // Driver registration is asynchronous during boot.
+                gpu_retry=frame+Duration::from_millis(150);
+            }
         }
         if let Some(rx) = &gpu_pending {
             match rx.try_recv() {
                 Ok(Ok(gpu)) => {
                     if can_render {
-                        screen.gpu = Some(gpu); gpu_retry=frame;
+                        screen.gpu = Some(gpu); gpu_retry=frame; screen.presented=false;
                         eprintln!("Diamond: Mali dashboard renderer active");
                     } else { screen.retiring = gpu.retire(); }
                     gpu_pending = None;
                 }
-                Ok(Err(error)) => { eprintln!("Diamond: Mali startup: {error}"); notice = "GRAPHICS FALLBACK ACTIVE".into(); gpu_pending = None; screen.gpu_failed = true; }
+                Ok(Err(error)) => {
+                    eprintln!("Diamond: Mali startup: {error}");
+                    let _=fs::write("/run/diamond-gpu-last-error",format!("Mali startup: {error}"));
+                    gpu_pending = None;
+                    screen.gpu_failed = true;
+                }
                 Err(mpsc::TryRecvError::Disconnected) => { gpu_pending = None; screen.gpu_failed = true; }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -5020,14 +5116,20 @@ fn main() -> io::Result<()> {
                 Err(error) => { eprintln!("Diamond: application: {error}"); notice = "APPLICATION ERROR".into(); unsafe { kill(-(game.id() as c_int), 9); } child = None; active_identity = None; native_volume_snapshot = None; app_control = None; app_exiting = None; paused = None; browser_keyboard = None; browser_running = false; let _ = keys(&mut devices); }
             }
         }
-        if browser_running && app_exiting.is_none() && !standby && !power_menu && paused.is_none() && browser_keyboard.is_none() {
-            let request = app_control.as_mut().and_then(|control| control.keyboard_request.take());
-            if let Some(secret) = request {
-                if let Some(control) = &mut app_control {
-                    let editor = keyboard::Keyboard::new(256, secret);
-                    if publish_keyboard(&mut screen, &editor, control).is_ok() {
-                        browser_keyboard = Some((editor, false));
-                        let _ = keys(&mut devices);
+        if app_exiting.is_none() && !standby && !power_menu && paused.is_none() && !alerts.captures() {
+            if let Some(control) = &mut app_control {
+                if let Some(request) = control.keyboard_request.take() {
+                    if request == b'H' {
+                        if browser_keyboard.take().is_some() {
+                            let _ = control.channel.write_all(b"O\n");
+                            let _ = keys(&mut devices);
+                        }
+                    } else if browser_keyboard.is_none() {
+                        let editor = keyboard::Keyboard::new(256, request == b'P');
+                        if publish_keyboard(&mut screen, &editor, control).is_ok() {
+                            browser_keyboard = Some((editor, !browser_running));
+                            let _ = keys(&mut devices);
+                        }
                     }
                 }
             }
@@ -5067,7 +5169,7 @@ fn main() -> io::Result<()> {
         }
         if let Some(prompt)=usb_prompt.as_mut().filter(|_|!other_modal && exit_pending.is_none() && !updates.visible()) {
             let mut dismiss=false;
-            let alert_keys=alerts.visible();
+            let alert_keys=alerts.captures();
             for key in keys(&mut devices) {
                 if alert_keys {alerts.key(key,Instant::now());continue;}
                 match key {
@@ -5111,7 +5213,7 @@ fn main() -> io::Result<()> {
             }
             if let Some((_,update_offer)) = next.filter(|(kind,_)| *kind == Update) {
                 let signed=update_offer.split_once(' ').filter(|(id,_)| id.len()==64 && id.bytes().all(|b|b.is_ascii_hexdigit()));
-                let alert_keys=alerts.visible();
+                let alert_keys=alerts.captures();
                 for key in keys(&mut devices) {
                     if alert_keys {alerts.key(key,Instant::now());continue;}
                     match key {
@@ -5149,7 +5251,7 @@ fn main() -> io::Result<()> {
             }
             if let Some((id, confirm)) = &mut sd_prompt {
                 let mut dismissed = false;
-                let alert_keys=alerts.visible();
+                let alert_keys=alerts.captures();
                 for key in keys(&mut devices) {
                     if alert_keys {alerts.key(key,Instant::now());continue;}
                     match key {
@@ -5219,24 +5321,24 @@ fn main() -> io::Result<()> {
         if gip { gip_view.discover(frame,&devices); }
         let app_owns_keyboard = child.is_some() && app_control.as_ref().is_none_or(|c|c.ready) && paused.is_none()
             && !power_menu && pairing.is_none() && !standby
-            && !alerts.visible() && !update_open;
+            && !alerts.captures() && !update_open;
         let mut pressed=read_keys(&mut devices,gip.then_some(&mut gip_view),app_owns_keyboard,vault_visible || pairing.is_some());
         let selecting_games=games_visible && !power_menu && !standby && !pad_controls && !vault_visible
-            && recent_selection.is_none() && pairing.is_none() && !alerts.visible() && !wifi.active();
+            && recent_selection.is_none() && pairing.is_none() && !alerts.captures() && !wifi.active();
         let selecting_apps = (recent_selection.is_some() || paused.as_ref().is_some_and(|c|c.expanding.is_none()))
-            && !power_menu && !standby && pairing.is_none() && !alerts.visible();
+            && !power_menu && !standby && pairing.is_none() && !alerts.captures();
         pressed.extend(devices.iter_mut().filter_map(|d|d.navigation.step(selecting_games || selecting_apps,frame)));
         if gip && !storage_switching && gip_view.update(Instant::now(),&devices) {
             mode_pending=Some("pc");
         }
-        let alert_keys=!power_menu && !vault.checking() && alerts.visible();
+        let alert_keys=!power_menu && !vault.checking() && alerts.captures();
         for key in pressed {
             if update_open && !matches!(key,114|115|116) {
                 updates.key(key);
                 continue;
             }
             if alert_keys&&!matches!(key,114|115) {
-                if child.is_none()||paused.is_some()||native_volume_snapshot.is_some()||app_control.as_ref().is_some_and(|control|control.notification.captured) {alerts.key(key,Instant::now());}
+                if child.is_none()||paused.is_some()||native_volume_snapshot.is_some()||app_control.as_ref().is_some_and(|control|control.notification.captured && control.notification.revision==Some(OverlayRevision::Alert(alerts.revision()))) {alerts.key(key,Instant::now());}
                 continue;
             }
             if vault_visible && !matches!(key,114|115|116) {
@@ -5341,6 +5443,7 @@ fn main() -> io::Result<()> {
                     if card.expanding.is_some() { continue; }
                     let index = card.focus(&background);
                     let switching = matches!(key,28|0x130|0x13b) && index < background.len();
+                    let resume = switching.then(||background[index].identity.clone());
                     if switching && requires_sd(&background[index].identity) && !sd_apps_ready() {
                         notice = "SD CARD NOT READY".into();
                         continue;
@@ -5361,7 +5464,7 @@ fn main() -> io::Result<()> {
                                     games = FileBrowser::at(library::GAMES);
                                 } else {
                                     if !switching && background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                                    background.push(BackgroundApp::park_library(&mut games, card));
+                                    park_task(&mut background, BackgroundApp::park_library(&mut games, card));
                                 }
                                 paused = None;
                             } else if child.is_none() {
@@ -5373,7 +5476,7 @@ fn main() -> io::Result<()> {
                                 if let Some(identity)=active_identity.take() {
                                     // The pending resume takes its slot back on the next pass.
                                     if !switching && background.len()>=BACKGROUND_LIMIT {background.remove(0);}
-                                    background.push(BackgroundApp { library: None, label: Default::default(), snapshot:Some(diamond_j36::hyper64::Frame::park(card.snapshot.clone(), screen.gpu.is_some())),
+                                    park_task(&mut background, BackgroundApp { library: None, label: Default::default(), snapshot:Some(diamond_j36::hyper64::Frame::park(card.snapshot.clone(), screen.gpu.is_some())),
                                         output:active_output.take(),identity,child:child.take(),control:app_control.take() });
                                     paused=None;
                                     browser_running=false;
@@ -5385,9 +5488,9 @@ fn main() -> io::Result<()> {
                             } else {
                                 app_exiting=child.as_ref().map(|child|request_foreground_exit(child,&mut app_control));
                             }
-                            if switching {
-                                recent_selection=Some(index);
-                                launch_pending=Some(background[index].identity.clone());
+                            if let Some(resume)=resume {
+                                recent_selection=parked_index(&background,&resume);
+                                launch_pending=Some(resume);
                                 browser_start_retried=false;
                                 browser_retry_at=Instant::now();
                             }
@@ -5399,12 +5502,15 @@ fn main() -> io::Result<()> {
                         }
                         _=>{}
                     }
-                } else if browser_running && matches!(key,0x133|0x134) {
+                } else if (browser_running && matches!(key,0x133|0x134)) ||
+                    (key == keyboard::HELD_SHIFT && active_identity.as_ref().is_some_and(|(path, args)|
+                        path == Path::new(layout::app_runner()) && args.len() == 2 &&
+                        matches!(args[0].to_str(),Some("android" | "box86")))) {
                     if let Some(control) = &mut app_control {
                         let editor = keyboard::Keyboard::new(256,false);
                         if publish_keyboard(&mut screen, &editor, control).is_ok() {
                             if key == 0x134 { let _ = control.channel.write_all(b"F\n"); }
-                            browser_keyboard = Some((editor,key==0x134));
+                            browser_keyboard = Some((editor,!browser_running || key==0x134));
                         }
                     }
                     break;
@@ -5910,7 +6016,15 @@ fn main() -> io::Result<()> {
             if gpu.in_flight {
                 match gpu.poll_touch() {
                     Ok(false) => { thread::sleep(Duration::from_millis(2)); continue; },
-                    Ok(true) => {},
+                    Ok(true) => {
+                        if gpu_failures > 0 {
+                            gpu_failures=0;
+                            notifications.pending.retain(|(message,_)|message!=GPU_WARNING);
+                            if notifications.active.as_ref().is_some_and(|n|n.message==GPU_WARNING) {
+                                notifications.active=None;
+                            }
+                        }
+                    }
                     Err(error) => {
                         eprintln!("Diamond: dashboard GPU completion: {error}");
                         screen.gpu_failed = true;

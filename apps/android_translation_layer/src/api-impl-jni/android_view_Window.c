@@ -1,6 +1,7 @@
 #include <gtk/gtk.h>
 
 #include "defines.h"
+#include "diamond_ime.h"
 #include "util.h"
 
 #include "generated_headers/android_view_Window.h"
@@ -48,6 +49,11 @@ JNIEXPORT void JNICALL Java_android_view_Window_set_1layout(JNIEnv *env, jobject
 		return;
 	}
 	GtkWindow *gtk_window = GTK_WINDOW(_PTR(window));
+	GtkWindow *parent = gtk_window_get_transient_for(gtk_window);
+	if (parent && diamond_keyboard()) {
+		if (width == -1) width = gtk_widget_get_width(GTK_WIDGET(parent));
+		if (height == -1) height = gtk_widget_get_height(GTK_WIDGET(parent));
+	}
 	if (width > 0 && height > 0)
 		gtk_window_set_default_size(gtk_window, width, height);
 }
@@ -59,7 +65,7 @@ JNIEXPORT void JNICALL Java_android_view_Window_set_1jobject(JNIEnv *env, jclass
 
 JNIEXPORT void JNICALL Java_android_view_Window_remove_1gtk_1background(JNIEnv *env, jobject this, jlong window)
 {
-	if (GTK_IS_WINDOW(_PTR(window)))
+	if (GTK_IS_WINDOW(_PTR(window)) && !diamond_keyboard())
 		gtk_widget_add_css_class(GTK_WIDGET(_PTR(window)), "ATL-no-background");
 }
 

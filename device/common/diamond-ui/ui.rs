@@ -3426,6 +3426,14 @@ fn run_live(options: Options) -> io::Result<()> {
             }
             stream
         };
+        if app_visible && matches!(app.page,Page::Application(_)) && app.power_transition.is_none() {
+            if let Some(show)=app.session.as_mut().and_then(|session| session.take_keyboard_request()) {
+                if show != app.keyboard.visible {
+                    dispatch(&mut app,Action::Keyboard,screen.width,screen.height,&work)?;
+                    frame_clock.invalidate();
+                }
+            }
+        }
         service_peak.record(&mut checkpoint,"overlays",Instant::now());
         max_service=max_service.max(polled.elapsed());
         let animated=framebuffer.turning()||app_visible&&app.animating(now)||stream||updates.counting_down();

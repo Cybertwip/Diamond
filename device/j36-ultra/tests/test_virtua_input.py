@@ -58,6 +58,7 @@ static int ntaps, motions, buttons, forwarded;
 #define proxy_capture(...) ((void)0)
 #define player_event(devices,count,index,event,captured) do { if(!(captured)) ++forwarded; } while(0)
 #define sync_keyboard(...) ((void)0)
+#define diamond_ime_click(...) ((void)0)
 #define XTestFakeMotionEvent(display, ...) ((void)(display), ++motions)
 #define XTestFakeButtonEvent(display, button, pressed, when) ((void)(button), ++buttons)
 #define XTestFakeKeyEvent(display, ...) ((void)(display))

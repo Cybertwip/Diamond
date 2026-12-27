@@ -1,6 +1,7 @@
 #include <gtk/gtk.h>
 
 #include "../defines.h"
+#include "../diamond_ime.h"
 #include "../util.h"
 #include "../generated_headers/android_view_WindowManagerImpl.h"
 #include "../widgets/android_widget_PopupWindow.h"
@@ -117,7 +118,11 @@ static void add_window_style(GtkPopover *popover)
 	static gboolean provider_added = FALSE;
 	if (!provider_added) {
 		GtkCssProvider *css_provider = gtk_css_provider_new();
-		gtk_css_provider_load_from_string(css_provider, "popover.atl-window > contents { background: none; border: none; box-shadow: none; padding: 0; }");
+		/* Xvfb has no alpha compositor. Paint the window surface under
+		 * rounded Compose content instead of exposing black corners. */
+		gtk_css_provider_load_from_string(css_provider, diamond_keyboard()
+		    ? "popover.atl-window, popover.atl-window > contents { background: @theme_bg_color; border: none; border-radius: 0; box-shadow: none; padding: 0; margin: 0; }"
+		    : "popover.atl-window > contents { background: none; border: none; box-shadow: none; padding: 0; }");
 		gtk_style_context_add_provider_for_display(gtk_widget_get_display(GTK_WIDGET(popover)), GTK_STYLE_PROVIDER(css_provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 		g_object_unref(css_provider);
 		provider_added = TRUE;
@@ -155,6 +160,7 @@ JNIEXPORT void JNICALL Java_android_view_WindowManagerImpl_native_1addView(JNIEn
 	g_signal_connect(key_controller, "key-released", G_CALLBACK(on_window_key_released), NULL);
 	gtk_widget_add_controller(gtk_widget_get_parent(widget), key_controller);
 	gtk_widget_insert_before(GTK_WIDGET(popover), activity_pages_stack(), NULL);
+	atl_popover_set_window_size(popover, width, height);
 	atl_popover_place_at_location(popover, gravity, x, y);
 	gtk_popover_present(popover);
 	gtk_popover_popup(popover);
@@ -163,6 +169,7 @@ JNIEXPORT void JNICALL Java_android_view_WindowManagerImpl_native_1addView(JNIEn
 JNIEXPORT void JNICALL Java_android_view_WindowManagerImpl_native_1updateViewLayout(JNIEnv *env, jclass clazz, jlong widget_ptr, jint gravity, jint x, jint y, jint width, jint height)
 {
 	GtkPopover *popover = GTK_POPOVER(gtk_widget_get_parent(gtk_widget_get_parent(gtk_widget_get_parent(GTK_WIDGET(_PTR(widget_ptr))))));
+	atl_popover_set_window_size(popover, width, height);
 	atl_popover_place_at_location(popover, gravity, x, y);
 	gtk_popover_present(popover);
 }
@@ -175,6 +182,7 @@ JNIEXPORT void JNICALL Java_android_view_WindowManagerImpl_native_1removeView(JN
 	g_signal_handlers_disconnect_matched(popover, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_closed, NULL);
 	gtk_popover_popdown(popover);
 	gtk_widget_unparent(GTK_WIDGET(popover));
+	gtk_widget_set_size_request(gtk_popover_get_child(popover), -1, -1);
 	gtk_popover_set_child(popover, NULL);
 	g_object_unref(popover);
 }

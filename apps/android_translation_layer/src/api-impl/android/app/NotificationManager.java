@@ -111,9 +111,16 @@ public class NotificationManager {
 			                   + ", channelId=" + notification.channelId + ", id=" + id + ", tag=" + tag);
 			return;
 		}
-		if (desktopPriority(notification) >= 0 || notification.style instanceof MediaStyle)
+		int priority = desktopPriority(notification);
+		if (priority < 0 && DiamondNotifications.ENABLED)
+			return;
+		if (priority >= 0 || notification.style instanceof MediaStyle)
 			post(tag, id, notification);
 		scheduleTimeout(tag, id, notification);
+		if (DiamondNotifications.ENABLED) {
+			DiamondNotifications.post(postedKey(tag, id), notification, priority);
+			return;
+		}
 		if (notification.style instanceof MediaStyle) { // MPRIS content is handled by MediaSession implementation
 			if (mpris_notification_id == -1) {
 				Application application = ATLLoadedApp.getPrimaryApplication().getApplication();
@@ -124,7 +131,6 @@ public class NotificationManager {
 		}
 
 		android.util.Log.d("NotificationManager", "notify(" + tag + ", " + id + ", " + notification + ") called");
-		int priority = desktopPriority(notification);
 		if (priority < 0)
 			return;
 		String key = postedKey(tag, id);
@@ -219,7 +225,30 @@ public class NotificationManager {
 	private static final LinkedHashMap<String, StatusBarNotification> posted = new LinkedHashMap<>();
 
 	private static String postedKey(String tag, int id) {
-		return id + "|" + tag;
+		return id + (tag == null ? "|" : "|:" + tag);
+	}
+
+	static void dismiss(String key, Notification expected) {
+		StatusBarNotification item;
+		synchronized (posted) {
+			item = posted.get(key);
+			if (item == null || item.getNotification() != expected ||
+			    (expected.flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_FOREGROUND_SERVICE | Notification.FLAG_NO_CLEAR)) != 0)
+				return;
+		}
+		new NotificationManager().cancel(item.getTag(), item.getId());
+		if (expected.deleteIntent != null) {
+			try { expected.deleteIntent.send(); } catch (PendingIntent.CanceledException ignored) {}
+		}
+	}
+
+	/** Toasts are transient and have no notification channel. @hide */
+	public static boolean diamondToast(int id, String message, boolean longer) {
+		if (!DiamondNotifications.ENABLED) return false;
+		String key = "toast:" + id;
+		if (message == null) DiamondNotifications.cancel(key);
+		else DiamondNotifications.toast(key, ATLLoadedApp.getPrimaryApplication().getApplication().get_app_label(), message, longer);
+		return true;
 	}
 
 	private static void post(String tag, int id, Notification notification) {
@@ -245,6 +274,10 @@ public class NotificationManager {
 			Runnable old = timeouts.remove(key);
 			if (old != null)
 				new Handler(Looper.getMainLooper()).removeCallbacks(old);
+		}
+		if (DiamondNotifications.ENABLED) {
+			DiamondNotifications.cancel(key);
+			return;
 		}
 		// remove_notification doesn't work reliably when sent directly after add_notification in GNOME session.
 		// So we give some extra delay here.

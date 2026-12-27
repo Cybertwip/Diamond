@@ -16,6 +16,7 @@ from .apkinfo import read_apk_info
 from .launch import cached_apk_info
 from .run import read_build_info
 from .install_request import wants_microg
+from . import diamond_notifications as alerts
 from .errors import NoMenuEntry, StarterError, describe_error
 from .i18n import _
 from .gui_model import (AppRow, WindowState, crash_meaning, details_layout, filter_rows, group_parts, is_narrow,
@@ -85,6 +86,7 @@ class Dialog(Gtk.Window):
         super().__init__(transient_for=parent, modal=True, resizable=False, title="APK Starter",
                          default_width=420)
         self.heading, self.body, self.extra, self.then = heading, body, extra, then
+        self.choices, self.destructive = buttons, destructive
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=24, margin_bottom=20,
                       margin_start=24, margin_end=24)
         box.append(label(heading, "section-title", wrap=True, max_width_chars=48))
@@ -122,6 +124,11 @@ class Dialog(Gtk.Window):
         self.connect("close-request", lambda _w: self.respond(buttons[0][0]) or True)
         parent.dialog = self
 
+    def present(self):
+        parent = self.get_transient_for()
+        if not alerts.present(self, getattr(parent, "env", {}), self.choices, self.destructive):
+            super().present()
+
     def respond(self, rid: str) -> None:
         then, self.then = self.then, None
         parent = self.get_transient_for()
@@ -140,7 +147,7 @@ START_TIMEOUT_S = 60                    # no first window by then: the button is
 
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application, paths: Paths, lang: str | None, launcher: list[str],
-                 env: Mapping[str, str] | None = None):
+                 env: Mapping[str, str] | None = None, *, manager_only: bool = False):
         self.state = load_state(paths.window_state())
         super().__init__(application=app, title="APK Starter", default_width=self.state.width,
                          default_height=self.state.height, icon_name=APP_ID)
@@ -173,7 +180,7 @@ class Window(Gtk.ApplicationWindow):
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
         self.stack.add_named(Gtk.Box(), "loading")
         self.collection = None
-        if self.env.get(diamond.FLAG) == "1":
+        if self.env.get(diamond.FLAG) == "1" and not manager_only:
             from .diamond_tiles import Discovery, Launcher
 
             from .diamond_virtua import Library
@@ -406,6 +413,8 @@ class Window(Gtk.ApplicationWindow):
     def tell_updates(self, note: tuple[str, str] | None) -> None:
         if note is None:
             return
+        if alerts.notify(self.env, *note, source="Aurora Store"):
+            return
         n = Gio.Notification.new(note[0])
         n.set_body(note[1])
         n.set_default_action("app.aurora-updates")
@@ -478,6 +487,8 @@ class Window(Gtk.ApplicationWindow):
 
     def note(self, text: str) -> None:
         """A short message at the bottom of the window that goes by itself."""
+        if alerts.notify(self.env, text):
+            return
         self.toast_label.set_text(text)
         self.toast.set_reveal_child(True)
         if self.toast_timer:
@@ -538,16 +549,19 @@ class Window(Gtk.ApplicationWindow):
         self.next_key += 1
         key = self.next_key
         self.pending[key] = [title, text]
+        card = alerts.Progress(self.env, title, text)
 
         def progress(t: str) -> None:
             def show() -> bool:
                 if key in self.pending:
                     self.pending[key][1] = t
+                    card.update(t)
                     self.show_list()
                 return False
             GLib.idle_add(show)
 
         def end() -> None:
+            card.close()
             self.pending.pop(key, None)
             self.update_stack()
             self.show_list()
@@ -1543,7 +1557,7 @@ class Window(Gtk.ApplicationWindow):
                 self.page = "list"
             if warnings:
                 self.alert(_("{app} uninstalled").format(app=label_), "\n".join(warnings))
-        if self.showing_collection():
+        if self.showing_collection() and not alerts.available(self.env):
             self.collection.confirm_removal(pkg, _("Remove this app from the library."), uninstall,
                                             extra=purge, verb=_("Delete") if diamond_mode else _("Uninstall"))
             return
@@ -1698,7 +1712,10 @@ def run(paths: Paths, env: Mapping[str, str], launcher: list[str] | None = None,
 
     def window(a: Gtk.Application) -> "Window":
         win = a.get_active_window() or next((w for w in a.get_windows() if isinstance(w, Window)), None)
-        return win or Window(a, paths, lang, launcher or default_launcher(), env)
+        # A task launched by Android App Info has its own session bus.
+        # Its root must be the settings page, never another copy of Virtua.
+        return win or Window(a, paths, lang, launcher or default_launcher(), env,
+                             manager_only=bool(show or setup_microg))
 
     def activate(a: Gtk.Application) -> None:
         win = window(a)

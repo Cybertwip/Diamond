@@ -167,6 +167,7 @@ struct AppReader {
     result: mpsc::Receiver<io::Result<Sample>>,
     pending: bool,
     idle: IdleSamples,
+    keyboard_request: Option<bool>,
     damage_enabled: bool,
     redraw: bool,
     next_probe: Option<Instant>,
@@ -187,7 +188,7 @@ impl AppReader {
             }
         })?;
         Ok(Self { request, result, pending: false, idle: IdleSamples::default(),
-            damage_enabled: false, redraw: false, next_probe: None, current: None })
+            keyboard_request: None, damage_enabled: false, redraw: false, next_probe: None, current: None })
     }
 
     // Probe only the reverse direction of the private command socket.
@@ -202,8 +203,18 @@ impl AppReader {
         if n == 0 {
             // A disconnected stream is permanently readable.
             self.damage_enabled = false;
-        } else if n > 0 && bytes[..n as usize].iter().all(|&b| b == b'D') {
-            timing.damage_events = timing.damage_events.saturating_add(n as u32);
+        } else if n > 0 {
+            let mut damage = 0;
+            for &byte in &bytes[..n as usize] {
+                match byte {
+                    b'D' => damage += 1,
+                    b'T' | b'P' => self.keyboard_request = Some(true),
+                    b'H' => self.keyboard_request = Some(false),
+                    _ => {}
+                }
+            }
+            if damage == 0 { return; }
+            timing.damage_events = timing.damage_events.saturating_add(damage);
             self.damage_enabled = true;
             // Don't lose a change that arrived during an earlier frame read.
             self.redraw = true;
@@ -316,6 +327,10 @@ pub struct Session {
 pub fn valid_app(id: &str) -> bool { matches!(id, "xbox" | "media" | "virtua" | "games" | "phone" | "network" | "alice" | "android" | "box86" | "camera" | "neogeo" | "books") }
 
 impl Session {
+    pub fn take_keyboard_request(&mut self) -> Option<bool> {
+        self.frame.as_mut()?.reader.as_mut()?.keyboard_request.take()
+    }
+
     pub fn spawn(id: &str, path: Option<&Path>, width: usize, height: usize, slot:u8) -> io::Result<Self> {
         if !valid_app(id) || !(160..=4096).contains(&width) || !(120..=4096).contains(&height)
             || width.checked_mul(height).is_none_or(|pixels| pixels > 4 * 1024 * 1024) {
@@ -585,9 +600,13 @@ mod tests {
         assert!(!reader.damage_enabled); // earlier helper
         let now = Instant::now();
         reader.poll(now, &mut timing).unwrap();
-        bridge.write_all(b"DD").unwrap();
+        bridge.write_all(b"DTDH").unwrap();
         reader.update_damage(&input, &mut timing);
         assert!(reader.pending && reader.redraw && reader.damage_enabled);
+        assert_eq!(reader.keyboard_request.take(), Some(false));
+        bridge.write_all(b"P").unwrap();
+        reader.update_damage(&input, &mut timing);
+        assert_eq!(reader.keyboard_request.take(), Some(true));
         let idle = |reader: &mut AppReader, timing: &mut SamplingTiming| {
             let deadline = Instant::now() + Duration::from_secs(2);
             while reader.pending {
