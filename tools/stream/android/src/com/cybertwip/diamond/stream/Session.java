@@ -75,7 +75,7 @@ final class Session extends Thread {
         String error = null;
         try (StreamLink stream = connector.open(code -> main.post(() -> {
             if (!stopped) viewer.pairing(code);
-        }))) {
+        })); InputSender input = new InputSender(stream, pad)) {
             Frames decoder = new Frames();
             byte[] report = new byte[Pad.SIZE];
             boolean supported = stream.controls();
@@ -89,9 +89,15 @@ final class Session extends Thread {
             if (av) audio.start();
             long since = System.nanoTime(), deadline = since;
             int count = 0;
+            boolean started = false;
             while (!stopped) {
-                byte[] controls = supported && pad.snapshot(report) ? report : null;
+                input.check();
+                byte[] controls = supported && !stream.duplex() && pad.snapshot(report) ? report : null;
                 boolean changed = decoder.decode(stream.pull(decoder.packet, controls), av);
+                if (stream.duplex() && !started && !stopped) {
+                    input.start();
+                    started = true;
+                }
                 if (decoder.pcmBytes > 0) audio.offer(decoder);
                 if (changed) {
                     publish(decoder.pixels);

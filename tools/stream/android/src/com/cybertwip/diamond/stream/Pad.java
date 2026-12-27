@@ -4,7 +4,7 @@ package com.cybertwip.diamond.stream;
 import java.util.HashMap;
 import java.util.Map;
 
-/** diamond-pad/1. The UI owns device events, and the stream thread takes one snapshot per pull. */
+/** Input changes wake an independent sender on receivers with duplex support. */
 final class Pad {
     static final int UP = 1, DOWN = 2, LEFT = 4, RIGHT = 8;
     static final int A = 16, B = 32, X = 64, Y = 128;
@@ -28,9 +28,10 @@ final class Pad {
     synchronized void enable(boolean on) {
         enabled = on;
         if (!on) devices.clear();
+        notifyAll();
     }
 
-    synchronized void remove(int id) { devices.remove(id); }
+    synchronized void remove(int id) { devices.remove(id); notifyAll(); }
 
     synchronized boolean button(int id, int bit, boolean down) {
         if (!enabled || bit == 0) return false;
@@ -39,6 +40,7 @@ final class Pad {
             state.pressed |= bit & ~state.keys; // Keep taps shorter than one frame.
             state.keys |= bit;
         } else state.keys &= ~bit;
+        notifyAll();
         return true;
     }
 
@@ -51,6 +53,7 @@ final class Pad {
         state.axes[1] = ly;
         state.axes[2] = rx;
         state.axes[3] = ry;
+        notifyAll();
         return true;
     }
 

@@ -174,6 +174,36 @@ static inline void virtua_view_title(int source,int stage)
     }
 }
 
+#define VIRTUA_ICON_MAX (4 * 1024 * 1024)
+
+/* Power Engine stages the selected project image in Content, and its
+ * Virtua player places icon.png beside the executable. Publish one image
+ * under a fixed name. Never follow a directory or file link into game data. */
+static inline int virtua_link_icon(int dir,const char *name,int stage)
+{
+    struct stat image;
+    if (dir<0 || fstatat(dir,name,&image,AT_SYMLINK_NOFOLLOW) ||
+        !S_ISREG(image.st_mode) || image.st_size<=0 || image.st_size>VIRTUA_ICON_MAX) return 0;
+    return !linkat(dir,name,stage,"icon.png",0);
+}
+
+static inline void virtua_view_icon(int source,int stage)
+{
+    if (virtua_link_icon(source,"icon.png",stage)) return;
+    int bin=view_directory(source,"bin");
+    if (bin>=0) {
+        int found=virtua_link_icon(bin,"icon.png",stage);
+        close(bin);
+        if (found) return;
+    }
+    int content=view_directory(source,"Content");
+    if (content>=0) {
+        if (!virtua_link_icon(content,"PowerGameIcon.png",stage))
+            (void)virtua_link_icon(content,"icon.png",stage);
+        close(content);
+    }
+}
+
 /* Older INSTALL and current single-file deployments have no directory
  * marker. Publish an identity record instead of linking the binary. */
 static inline int single_file_marker(int tile,const struct stat *st,int create)
@@ -221,6 +251,8 @@ static inline int virtua_view_update(int apps,int view,const char *id)
         /* Upgrade previously published tiles without requiring a redeploy. */
         if (!single && faccessat(old,VIRTUA_TITLE,F_OK,AT_SYMLINK_NOFOLLOW) && errno==ENOENT)
             virtua_view_title(source,old);
+        if (!single && faccessat(old,"icon.png",F_OK,AT_SYMLINK_NOFOLLOW) && errno==ENOENT)
+            virtua_view_icon(source,old);
         goto done;
     }
     remove_app_at(view,".new");
@@ -228,10 +260,7 @@ static inline int virtua_view_update(int apps,int view,const char *id)
     int stage=view_directory(view,".new");
     result=stage<0 || (single ? single_file_marker(stage,&stamp,1) : linkat(source,DEBUG_ENTRY,stage,DEBUG_ENTRY,0));
     if (!result && !single) virtua_view_title(source,stage);
-    struct stat image;
-    if (!result && !single && !fstatat(source,"icon.png",&image,AT_SYMLINK_NOFOLLOW) &&
-        S_ISREG(image.st_mode) && image.st_size>0 && image.st_size<=2*1024*1024)
-        if (linkat(source,"icon.png",stage,"icon.png",0)) perror("Virtua app icon");
+    if (!result && !single) virtua_view_icon(source,stage);
     if (stage>=0) close(stage);
     if (!result) {
         if (old<0) result=renameat(view,".new",view,id);

@@ -148,9 +148,9 @@ fn usb_pairing_and_fragmented_capture() -> Result<()> {
     bridge.reply(2, &data[first..]);
     let dir = tempfile::tempdir()?;
     let session = Session::default();
-    session.stream(&mut bridge, dir.path(), &|| {
-        let state = session.latest.lock().unwrap();
-        if let Some(image) = &state.image {
+    session.stream(&mut bridge, None, dir.path(), &|| {
+        let mut state = session.latest.lock().unwrap();
+        if let Some(image) = state.image.take() {
             assert_eq!(image[(0, 0)], Color32::RED);
             if image[(639, 479)] == Color32::WHITE {
                 assert_eq!(image[(33, 17)], Color32::from_rgb(0, 255, 255));
@@ -180,7 +180,7 @@ fn bad_greeting_cannot_trigger_enrollment() {
     bridge.reply(1, b"other device\n");
     let tmp = tempfile::tempdir().unwrap();
     assert!(Session::default()
-        .stream(&mut bridge, tmp.path(), &|| {})
+        .stream(&mut bridge, None, tmp.path(), &|| {})
         .is_err());
     assert_eq!(bridge.sent, b"MIXDBG/1 hello\n");
     assert!(!tmp.path().join("id_ed25519").exists());
@@ -302,12 +302,12 @@ fn usb_av_with_controls_and_audio_only_packets() -> Result<()> {
     let session = Session::default();
     session.latest.lock().unwrap().muted = true;
     let dir = tempfile::tempdir()?;
-    session.stream(&mut bridge, dir.path(), &|| {
+    session.stream(&mut bridge, None, dir.path(), &|| {
         let mut update = session.latest.lock().unwrap();
         assert!(update.supports_pad && update.supports_audio);
         if update
             .image
-            .as_ref()
+            .take()
             .is_some_and(|im| im[(639, 479)] == Color32::WHITE)
         {
             session.stop();

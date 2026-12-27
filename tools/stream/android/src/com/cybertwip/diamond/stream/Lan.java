@@ -22,10 +22,11 @@ final class Lan implements StreamLink {
     private static final String NAME = "diamond-stream.local";
     private static final String PAD = "diamond-pad/1";
     private static final String AV = "diamond-av/1";
+    private static final String DUPLEX = "diamond-av/2";
     private final SSLSocket tls;
     private final DataInputStream input;
     private final OutputStream output;
-    private final boolean controls, audio;
+    private final boolean controls, audio, duplex;
     private final byte[] request = new byte[1 + Pad.SIZE];
 
     static Lan connect(InetSocketAddress peer, Identity host) throws IOException, GeneralSecurityException {
@@ -62,11 +63,12 @@ final class Lan implements StreamLink {
         tls = (SSLSocket) context.getSocketFactory().createSocket(socket, NAME, socket.getPort(), true);
         tls.setEnabledProtocols(new String[]{"TLSv1.3"});
         SSLParameters parameters = tls.getSSLParameters();
-        parameters.setApplicationProtocols(new String[]{AV, PAD});
+        parameters.setApplicationProtocols(new String[]{DUPLEX, AV, PAD});
         parameters.setEndpointIdentificationAlgorithm("HTTPS");
         tls.setSSLParameters(parameters);
         tls.startHandshake();
-        audio = AV.equals(tls.getApplicationProtocol());
+        duplex = DUPLEX.equals(tls.getApplicationProtocol());
+        audio = duplex || AV.equals(tls.getApplicationProtocol());
         controls = audio || PAD.equals(tls.getApplicationProtocol());
         if (!Arrays.equals(tls.getSession().getPeerCertificates()[0].getEncoded(), der))
             throw new IOException("Stream certificate changed during connection.");
@@ -86,16 +88,28 @@ final class Lan implements StreamLink {
 
     @Override public boolean controls() { return controls; }
     @Override public boolean audio() { return audio; }
+    @Override public boolean duplex() { return duplex; }
 
-    @Override public int pull(byte[] packet, byte[] pad) throws IOException {
-        if (controls && pad != null) {
-            request[0] = (byte) (audio ? 'B' : 'P');
+    private synchronized void send(int command, byte[] pad) throws IOException {
+        if (pad != null) {
+            request[0] = (byte) command;
             System.arraycopy(pad, 0, request, 1, Pad.SIZE);
             output.write(request);
         } else {
-            output.write(audio ? 'A' : 'F');
+            output.write(command);
         }
         output.flush();
+    }
+
+    @Override public void sendInput(byte[] report) throws IOException {
+        if (!duplex) throw new IOException("Controller input unavailable.");
+        send(report == null ? 'R' : 'I', report);
+    }
+
+    @Override public int pull(byte[] packet, byte[] pad) throws IOException {
+        if (duplex) send('V', null);
+        else if (controls && pad != null) send(audio ? 'B' : 'P', pad);
+        else send(audio ? 'A' : 'F', null);
         int length = Integer.reverseBytes(input.readInt());
         if (length < 0 || length > packet.length) throw new IOException("Invalid Wi-Fi frame length.");
         input.readFully(packet, 0, length);

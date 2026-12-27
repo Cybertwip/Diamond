@@ -102,6 +102,14 @@ pub struct Pending {
     pressed: [u8; 3],
 }
 impl Pending {
+    pub fn changed_since(&self, sent: Option<Report>) -> bool {
+        self.current != sent || self.pressed != [0; 3]
+    }
+
+    pub fn current(&self) -> Option<Report> {
+        self.current
+    }
+
     pub fn set(&mut self, report: Option<Report>) {
         if let Some(next) = report {
             let old = self.current.unwrap_or_default();

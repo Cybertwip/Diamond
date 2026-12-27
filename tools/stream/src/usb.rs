@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -110,7 +110,9 @@ pub struct Update {
     pub supports_audio: bool,
     pub audio_failed: bool,
     pub muted: bool,
-    pub input: controls::Pending,
+    input: controls::Pending,
+    duplex: bool,
+    pull: bool,
     rate: FrameRate,
 }
 
@@ -118,6 +120,13 @@ pub struct Update {
 pub struct Session {
     pub latest: Mutex<Update>,
     stop: AtomicBool,
+    outgoing: Condvar,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Request {
+    Frame { first: bool },
+    Input(Option<controls::Report>),
 }
 
 impl Session {
@@ -136,6 +145,16 @@ impl Session {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.outgoing.notify_one();
+    }
+
+    pub fn share(&self, input: Option<controls::Report>, muted: bool) {
+        let mut status = self.latest.lock().unwrap();
+        status.muted = muted;
+        if input != status.input.current() {
+            status.input.set(input);
+            self.outgoing.notify_one();
+        }
     }
 
     pub fn set_rate(&self, rate: FrameRate) {
@@ -155,6 +174,9 @@ impl Session {
                 }
                 let mut stream =
                     crate::lan::connect((*ip, crate::lan::PORT).into(), &identity(&root)?)?;
+                if crate::lan::duplex(&stream) {
+                    return crate::lan::live(stream, self, wake);
+                }
                 let (audio, pad) = crate::lan::capabilities(&stream);
                 return self.frames(wake, audio, pad, |_, state, packet| {
                     crate::lan::next(&mut stream, state, packet)
@@ -192,12 +214,14 @@ impl Session {
             .timeout(Duration::from_millis(200))
             .open()?;
         serial.clear(ClearBuffer::Input)?;
-        self.stream(&mut serial, &root, wake)
+        let writer = serial.try_clone().ok();
+        self.stream(&mut serial, writer.map(|w| w as Box<dyn Write + Send>), &root, wake)
     }
 
     fn stream(
         &self,
         serial: &mut (impl Read + Write),
+        writer: Option<Box<dyn Write + Send>>,
         root: &Path,
         wake: &impl Fn(),
     ) -> Result<()> {
@@ -270,6 +294,29 @@ impl Session {
 
         let audio = caps.split_whitespace().any(|s| s == "video-av1");
         let pad = caps.split_whitespace().any(|s| s == "video-pad1");
+        if audio && pad && caps.split_whitespace().any(|s| s == "video-pad2") {
+            if let Some(mut writer) = writer {
+                return self.duplex(
+                    wake,
+                    |request| {
+                        let command: &[u8] = match request {
+                            Request::Frame { first: true } => b"MIXDBG/2 VIDEO-AV\n",
+                            Request::Frame { first: false } => b"MIXDBG/2 VIDEO-AV-PULL\n",
+                            Request::Input(None) => b"MIXDBG/2 VIDEO-INPUT\n",
+                            Request::Input(Some(state)) => {
+                                let mut line = *b"MIXDBG/2 VIDEO-INPUT 0000000000000000\n";
+                                hex::encode_to_slice(state, &mut line[21..37])?;
+                                writer.write_all(&line)?;
+                                return Ok(());
+                            }
+                        };
+                        writer.write_all(command)?;
+                        Ok(())
+                    },
+                    |packet| link.receive("MIXDBG/2", AV_LIMIT, packet),
+                );
+            }
+        }
         let (open, next, limit) = if audio {
             ("VIDEO-AV", "VIDEO-AV-NEXT", AV_LIMIT)
         } else {
@@ -283,6 +330,79 @@ impl Session {
             } else {
                 link.exchange(2, next, limit, packet)
             }
+        })
+    }
+
+    // One writer owns the wire. A slow read, decode, GPU upload or frame
+    // deadline cannot hold up keyboard/gamepad changes. Coalesce motion to
+    // 250 Hz and retain short button taps until their release can follow.
+    fn requests(&self, mut send: impl FnMut(Request) -> Result<()>) -> Result<()> {
+        let mut sent = None;
+        let mut first = true;
+        let mut next = Instant::now();
+        loop {
+            let mut status = self.latest.lock().unwrap();
+            let mut input = None;
+            loop {
+                if self.cancelled() || !status.duplex {
+                    drop(status);
+                    if sent.is_some() {
+                        send(Request::Input(None))?;
+                    }
+                    return Ok(());
+                }
+                let changed = !first && status.input.changed_since(sent);
+                if changed && (Instant::now() >= next || status.input.current().is_none()) {
+                    input = Some(status.input.take());
+                    break;
+                }
+                if status.pull {
+                    break;
+                }
+                status = if changed {
+                    self.outgoing.wait_timeout(status, next.saturating_duration_since(Instant::now())).unwrap().0
+                } else {
+                    self.outgoing.wait(status).unwrap()
+                };
+            }
+            let pull = std::mem::take(&mut status.pull);
+            drop(status);
+            if let Some(report) = input.filter(|report| *report != sent) {
+                send(Request::Input(report))?;
+                sent = report;
+                next = Instant::now() + Duration::from_millis(4);
+            }
+            if pull {
+                send(Request::Frame { first })?;
+                first = false;
+            }
+        }
+    }
+
+    pub fn duplex(
+        &self,
+        wake: &impl Fn(),
+        send: impl FnMut(Request) -> Result<()> + Send,
+        mut receive: impl FnMut(&mut Vec<u8>) -> Result<()>,
+    ) -> Result<()> {
+        self.latest.lock().unwrap().duplex = true;
+        thread::scope(|scope| {
+            let writer = scope.spawn(move || {
+                let result = self.requests(send);
+                if result.is_err() {
+                    self.stop();
+                }
+                result
+            });
+            let read = self.frames(wake, true, true, |_, _, packet| {
+                self.latest.lock().unwrap().pull = true;
+                self.outgoing.notify_one();
+                receive(packet)
+            });
+            self.latest.lock().unwrap().duplex = false;
+            self.outgoing.notify_one();
+            writer.join().unwrap()?;
+            read
         })
     }
 
@@ -308,7 +428,7 @@ impl Session {
             let (state, muted) = {
                 let mut status = self.latest.lock().unwrap();
                 (
-                    if pad && !first {
+                    if pad && !first && !status.duplex {
                         status.input.take()
                     } else {
                         None
@@ -343,9 +463,11 @@ impl Session {
             status.audio_failed = audio.failed();
             // Decode every delta but keep one pending frame. A replacement
             // coalesced before the UI reads it is not another preview frame.
+            let mut published = false;
             if let Some(image) = image {
                 if status.image.replace(image).is_none() {
                     frames += 1;
+                    published = true;
                 }
             }
             let dt = since.elapsed().as_secs_f32();
@@ -356,7 +478,7 @@ impl Session {
             }
             let period = status.rate.period();
             drop(status);
-            if changed || dt >= 1.0 {
+            if published || dt >= 1.0 {
                 wake();
             }
             // Anchor to an absolute clock. A delayed wake shouldn't cost the
@@ -414,6 +536,10 @@ impl<S: Read + Write> Link<'_, S> {
         let prefix = format!("MIXDBG/{version}");
         self.serial
             .write_all(format!("{prefix} {cmd}\n").as_bytes())?;
+        self.receive(&prefix, limit, body)
+    }
+
+    fn receive(&mut self, prefix: &str, limit: usize, body: &mut Vec<u8>) -> Result<()> {
         let mut header = [0u8; 64];
         // Read the short line and first payload bytes in a single USB read.
         // The peer sends exactly one reply per command, with no pipelining.
@@ -432,7 +558,7 @@ impl<S: Read + Write> Link<'_, S> {
                 continue;
             };
             let mut fields = std::str::from_utf8(&header[..i])?.split(' ');
-            if fields.next() != Some(&prefix) {
+            if fields.next() != Some(prefix) {
                 break;
             }
             let status = fields.next();

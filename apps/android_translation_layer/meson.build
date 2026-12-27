@@ -447,3 +447,4 @@ executable('android-translation-layer', [
 # PackageManager's ABI choice (src/main-executable/apk_abi.c) on APKs made by the test
 apk_abi_test = executable('apk_abi_test', ['tests/apk_abi_test.c', 'src/main-executable/apk_abi.c'])
 test('apk_abi', find_program('python3'), args: [meson.current_source_dir() / 'tests/apk_abi_test.py', apk_abi_test])
+test('main_queue', executable('main_queue_test', 'tests/main_queue_test.c', dependencies: dependency('glib-2.0')))

@@ -27,6 +27,7 @@ const (
 	streamProtocol = "DIAMOND-STREAM/1"
 	padProtocol    = "diamond-pad/1"
 	avProtocol     = "diamond-av/1"
+	duplexProtocol = "diamond-av/2"
 	mirrorTool     = "/usb/system/bin/diamond-mirror"
 	maxPacket      = 16 + 600*1028
 	maxAVPacket    = 8 + maxPacket + 32768
@@ -143,6 +144,9 @@ func (v videoService) session(ctx context.Context, raw net.Conn) error {
 		return err
 	}
 
+	if state.NegotiatedProtocol == duplexProtocol {
+		return v.duplex(ctx, cancel, key, conn, request, response)
+	}
 	frame := make([]byte, 4+maxAVPacket)
 	var next time.Time
 	idle := 5 * time.Second
@@ -163,7 +167,7 @@ func (v videoService) session(ctx context.Context, raw net.Conn) error {
 			if _, err = io.ReadFull(conn, frame[1:9]); err != nil {
 				return err
 			}
-			if frame[3] > 1 || frame[4] != 0 || frame[5] == 128 || frame[6] == 128 || frame[7] == 128 || frame[8] == 128 {
+			if !validPad(frame[:9]) {
 				return errors.New("invalid controller report")
 			}
 			requestSize = 9
@@ -179,20 +183,110 @@ func (v videoService) session(ctx context.Context, raw net.Conn) error {
 		if _, err = request.Write(frame[:requestSize]); err != nil {
 			return err
 		}
-		if _, err = io.ReadFull(response, frame[:4]); err != nil {
+		if err = relayFrame(conn, response, frame, av); err != nil {
 			return err
 		}
-		n := binary.LittleEndian.Uint32(frame)
-		if av && (n < 8 || n > maxAVPacket) || !av && (n > maxPacket || (n > 0 && n < 16)) {
-			return errors.New("invalid panel frame")
-		}
-		if _, err = io.ReadFull(response, frame[4:4+n]); err != nil {
+	}
+}
+
+func validPad(msg []byte) bool {
+	return len(msg) == 9 && msg[3] <= 1 && msg[4] == 0 &&
+		msg[5] != 128 && msg[6] != 128 && msg[7] != 128 && msg[8] != 128
+}
+
+func relayFrame(conn io.Writer, response io.Reader, frame []byte, av bool) error {
+	if _, err := io.ReadFull(response, frame[:4]); err != nil {
+		return err
+	}
+	n := binary.LittleEndian.Uint32(frame)
+	if av && (n < 8 || n > maxAVPacket) || !av && (n > maxPacket || (n > 0 && n < 16)) {
+		return errors.New("invalid panel frame")
+	}
+	if _, err := io.ReadFull(response, frame[4:4+n]); err != nil {
+		return err
+	}
+	if av && !validAV(frame[4:4+n]) {
+		return errors.New("invalid audio/video frame")
+	}
+	_, err := conn.Write(frame[:4+n])
+	return err
+}
+
+// AV/2 multiplexes one-way controller changes with paced video pulls.
+// The paired session still owns exactly one helper and one virtual pad.
+// Each command is one small, atomic pipe write. Never sleep on the input path.
+func (v videoService) readControls(ctx context.Context, key string, conn net.Conn, pipe io.Writer, pulls chan<- struct{}) error {
+	var msg [9]byte
+	idle := 5 * time.Second
+	for {
+		if err := conn.SetReadDeadline(time.Now().Add(idle)); err != nil {
 			return err
 		}
-		if av && !validAV(frame[4:4+n]) {
-			return errors.New("invalid audio/video frame")
+		if _, err := io.ReadFull(conn, msg[:1]); err != nil {
+			return err
 		}
-		if _, err = conn.Write(frame[:4+n]); err != nil {
+		if !v.paired(key) {
+			return errors.New("stream stopped")
+		}
+		switch msg[0] {
+		case 'V':
+			select {
+			case pulls <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		case 'I':
+			if _, err := io.ReadFull(conn, msg[1:]); err != nil {
+				return err
+			}
+			if !validPad(msg[:]) {
+				return errors.New("invalid controller report")
+			}
+			if _, err := pipe.Write(msg[:]); err != nil {
+				return err
+			}
+			idle = time.Second
+		case 'R':
+			if _, err := pipe.Write(msg[:1]); err != nil {
+				return err
+			}
+			idle = 5 * time.Second
+		default:
+			return errors.New("invalid stream command")
+		}
+	}
+}
+
+func (v videoService) duplex(ctx context.Context, cancel context.CancelFunc, key string, conn net.Conn, pipe io.Writer, response io.Reader) error {
+	pulls := make(chan struct{})
+	done := make(chan struct{})
+	var readErr error
+	go func() {
+		readErr = v.readControls(ctx, key, conn, pipe, pulls)
+		cancel() // A disconnect also unblocks helper reads and socket writes.
+		close(done)
+	}()
+	defer func() { cancel(); <-done }()
+	frame := make([]byte, 4+maxAVPacket)
+	var next time.Time
+	for {
+		select {
+		case <-done:
+			return readErr
+		case <-pulls:
+		}
+		time.Sleep(time.Until(next))
+		next = next.Add(minFrameInterval)
+		if now := time.Now(); next.Before(now) {
+			next = now.Add(minFrameInterval)
+		}
+		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return err
+		}
+		if _, err := pipe.Write([]byte{'V'}); err != nil {
+			return err
+		}
+		if err := relayFrame(conn, response, frame, true); err != nil {
 			return err
 		}
 	}
@@ -218,6 +312,11 @@ func (c *client) serveVideo(ctx context.Context) {
 	config, err := videoCertificate()
 	if err != nil {
 		return
+	}
+	// Apps OTA and dashboard OTA can be installed in either order.
+	// Only offer duplex input with a helper that can consume it.
+	if out, err := exec.CommandContext(ctx, mirrorTool, "-q").Output(); err == nil && strings.TrimSpace(string(out)) == duplexProtocol {
+		config.NextProtos = append([]string{duplexProtocol}, config.NextProtos...)
 	}
 	tcp, err := net.Listen("tcp4", streamPort)
 	if err != nil {

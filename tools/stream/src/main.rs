@@ -284,9 +284,7 @@ impl Desktop {
         } else {
             None
         };
-        let mut status = session.latest.lock().unwrap();
-        status.input.set(input);
-        status.muted = self.panel.muted;
+        session.share(input, self.panel.muted);
     }
 
     fn poll_pad(&mut self, now: Instant) {
@@ -311,7 +309,7 @@ impl Desktop {
             }
             c.name = name;
             c.physical = report;
-            self.next_pad = now + Duration::from_millis(if c.name.is_some() { 8 } else { 400 });
+            self.next_pad = now + Duration::from_millis(if c.name.is_some() { 4 } else { 400 });
         }
     }
 
@@ -524,7 +522,7 @@ impl ApplicationHandler<Event> for App {
                 d.next_pad = Instant::now();
                 if !focus {
                     if let Some(session) = &d.session {
-                        session.latest.lock().unwrap().input.set(None);
+                        session.share(None, d.panel.muted);
                     }
                 }
             }
@@ -532,6 +530,7 @@ impl ApplicationHandler<Event> for App {
                 d.modifiers = m.state();
                 if d.modifiers.control_key() || d.modifiers.super_key() || d.modifiers.alt_key() {
                     d.panel.controls.keys = 0;
+                    d.share();
                 }
             }
             WindowEvent::KeyboardInput {

@@ -19,7 +19,7 @@ final class MixDebug implements StreamLink {
     private final byte[] header = new byte[64];
     private final byte[] response = new byte[65536];
     private boolean first = true;
-    private boolean controls, audio;
+    private boolean controls, audio, duplex;
 
     MixDebug(InputStream input, OutputStream output) {
         this.input = new DataInputStream(input);
@@ -33,6 +33,7 @@ final class MixDebug implements StreamLink {
         List<String> caps = Arrays.asList(command("capabilities").split("\\s+"));
         controls = caps.contains("video-pad1");
         audio = caps.contains("video-av1");
+        duplex = controls && audio && caps.contains("video-pad2");
         if (!caps.contains("pair-v1") || (!audio && !caps.contains("video-dvf1")))
             throw new IOException("USB video is unavailable. Update the J36 dashboard.");
         String nonce = command("challenge");
@@ -63,10 +64,14 @@ final class MixDebug implements StreamLink {
         return new String(response, 0, length, StandardCharsets.UTF_8).trim();
     }
 
-    private int exchange(int version, String command, byte[] body) throws IOException {
-        String prefix = "MIXDBG/" + version;
+    private synchronized void send(String prefix, String command) throws IOException {
         output.write((prefix + " " + command + "\n").getBytes(StandardCharsets.US_ASCII));
         output.flush();
+    }
+
+    private int exchange(int version, String command, byte[] body) throws IOException {
+        String prefix = "MIXDBG/" + version;
+        send(prefix, command);
         int end = 0;
         while (end < header.length) {
             byte b = input.readByte();
@@ -87,10 +92,17 @@ final class MixDebug implements StreamLink {
 
     @Override public boolean controls() { return controls; }
     @Override public boolean audio() { return audio; }
+    @Override public boolean duplex() { return duplex; }
+
+    @Override public void sendInput(byte[] report) throws IOException {
+        if (!duplex || first) throw new IOException("Controller input unavailable.");
+        send("MIXDBG/2", report == null ? "VIDEO-INPUT" : "VIDEO-INPUT " + Identity.hex(report));
+    }
 
     @Override public int pull(byte[] packet, byte[] pad) throws IOException {
         String command = audio ? "VIDEO-AV" : "VIDEO";
-        if (!first) {
+        if (duplex && !first) command += "-PULL";
+        else if (!first) {
             command += "-NEXT";
             if (controls && pad != null) command += " " + Identity.hex(pad);
         }

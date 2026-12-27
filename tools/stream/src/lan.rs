@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-use crate::{usb::Result, video::LIMIT};
+use crate::{usb::{Request, Result, Session}, video::LIMIT};
 use if_addrs::{IfAddr, Ifv4Addr};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use ssh_key::{
@@ -10,6 +10,7 @@ use std::{
     collections::BTreeSet,
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -17,6 +18,7 @@ pub const PORT: u16 = 47785;
 const PROTOCOL: &str = "DIAMOND-STREAM/1";
 type Stream = StreamOwned<ClientConnection, TcpStream>;
 const AV: &[u8] = b"diamond-av/1";
+const DUPLEX: &[u8] = b"diamond-av/2";
 const PAD: &[u8] = b"diamond-pad/1";
 
 fn local(net: &Ifv4Addr, ip: Ipv4Addr) -> bool {
@@ -108,7 +110,7 @@ pub fn connect(address: SocketAddr, key: &PrivateKey) -> Result<Stream> {
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_root_certificates(roots)
             .with_no_client_auth();
-    config.alpn_protocols = vec![AV.to_vec(), PAD.to_vec()];
+    config.alpn_protocols = vec![DUPLEX.to_vec(), AV.to_vec(), PAD.to_vec()];
     let mut conn = ClientConnection::new(config.into(), "diamond-stream.local".try_into()?)?;
     conn.complete_io(&mut socket)?;
     let nonce = conn.export_keying_material([0u8; 32], b"EXPORTER-Diamond-Stream", None)?;
@@ -133,10 +135,73 @@ pub fn connect(address: SocketAddr, key: &PrivateKey) -> Result<Stream> {
 
 pub fn capabilities(stream: &Stream) -> (bool, bool) {
     let protocol = stream.conn.alpn_protocol();
-    (
-        protocol == Some(AV),
-        protocol == Some(AV) || protocol == Some(PAD),
-    )
+    let av = protocol == Some(AV) || duplex(stream);
+    (av, av || protocol == Some(PAD))
+}
+
+pub fn duplex(stream: &Stream) -> bool {
+    stream.conn.alpn_protocol() == Some(DUPLEX)
+}
+
+// StreamOwned holds &mut ClientConnection through blocking reads. Read
+// ciphertext outside the lock so the input writer can use the same paired
+// TLS session even when the peer is still producing the next video packet.
+struct Duplex {
+    conn: Mutex<ClientConnection>,
+    socket: TcpStream,
+}
+
+impl Duplex {
+    fn send(&self, request: Request) -> Result<()> {
+        let mut msg = [0u8; 9];
+        let bytes: &[u8] = match request {
+            Request::Frame { .. } => b"V",
+            Request::Input(None) => b"R",
+            Request::Input(Some(report)) => {
+                msg[0] = b'I';
+                msg[1..].copy_from_slice(&report);
+                &msg
+            }
+        };
+        let mut conn = self.conn.lock().unwrap();
+        let mut socket = &self.socket;
+        let mut tls = rustls::Stream::new(&mut *conn, &mut socket);
+        tls.write_all(bytes)?;
+        tls.flush()?;
+        Ok(())
+    }
+}
+
+impl Read for &Duplex {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.conn.lock().unwrap().reader().read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
+                result => return result,
+            }
+            let mut ciphertext = [0u8; 16384];
+            let n = (&self.socket).read(&mut ciphertext)?;
+            if n == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let mut bytes = &ciphertext[..n];
+            let mut conn = self.conn.lock().unwrap();
+            while !bytes.is_empty() {
+                if conn.read_tls(&mut bytes)? == 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                conn.process_new_packets().map_err(io::Error::other)?;
+            }
+        }
+    }
+}
+
+pub fn live(stream: Stream, session: &Session, wake: &impl Fn()) -> Result<()> {
+    let link = Duplex {
+        conn: Mutex::new(stream.conn),
+        socket: stream.sock,
+    };
+    session.duplex(wake, |request| link.send(request), |packet| receive(&mut &link,true,packet))
 }
 
 pub fn next(
@@ -155,6 +220,10 @@ pub fn next(
         1
     };
     stream.write_all(&request[..n])?;
+    receive(stream, audio, packet)
+}
+
+fn receive(stream: &mut impl Read, audio: bool, packet: &mut Vec<u8>) -> Result<()> {
     let mut size = [0; 4];
     stream.read_exact(&mut size)?;
     let length = u32::from_le_bytes(size) as usize;
