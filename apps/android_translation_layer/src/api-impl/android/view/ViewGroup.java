@@ -2094,7 +2094,12 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	}
 
 	@Override
-	public void onDescendantInvalidated(View child, View target) {}
+	public void onDescendantInvalidated(View child, View target) {
+		// Let each parent handle its coordinate space and decide whether to
+		// propagate. Walking all parents in View bypassed overrides.
+		if (parent != null)
+			parent.onDescendantInvalidated(this, target);
+	}
 
 	public boolean getTouchscreenBlocksFocus() { return touchscreenBlocksFocus; }
 

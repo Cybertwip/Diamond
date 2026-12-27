@@ -1107,6 +1107,10 @@ public final class SQLiteConnection implements CancellationSignal.OnCancelListen
 	}
 
 	private void applyBlockGuardPolicy(PreparedStatement statement) {
+		if (mConfiguration.isInMemoryDb()) return;
+		dalvik.system.BlockGuard.Policy policy = dalvik.system.BlockGuard.getThreadPolicy();
+		if (statement.mReadOnly) policy.onReadFromDisk();
+		else policy.onWriteToDisk();
 	}
 
 	/**
