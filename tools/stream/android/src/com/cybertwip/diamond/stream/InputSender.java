@@ -29,6 +29,9 @@ final class InputSender extends Thread implements AutoCloseable {
                 boolean active;
                 synchronized (pad) {
                     active = pad.snapshot(report);
+                    // The first snapshot may contain a latched tap on a
+                    // button already down. Consume the release before idle.
+                    if (active && sent && Arrays.equals(report, last)) pad.snapshot(report);
                     if (active == sent && (!active || Arrays.equals(report, last))) {
                         if (!stopping) pad.wait();
                         continue;

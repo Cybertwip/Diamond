@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/ioctl.h>
 #include <time.h>
 #include "../j36-ultra/tools/stream-pad.h"
@@ -11,7 +12,12 @@
 static int fixture_pad(struct stream_pad *pad, const uint8_t *state)
 {
     (void)pad;
-    return stream_pad_valid(state) ? 0 : -1;
+    if (!stream_pad_valid(state)) return -1;
+    if (getenv("DIAMOND_STREAM_TEST_DIR")) {
+        FILE *trace = fopen("pad.bin", "ab");
+        assert(trace && fwrite(state,1,8,trace)==8 && !fclose(trace));
+    }
+    return 0;
 }
 #define stream_pad_apply fixture_pad
 static int fb_ioctl(int fd, unsigned long request, ...);
@@ -76,8 +82,10 @@ static int pull_frame(void)
 {
     static int first = 1;
     int c = getchar();
-    if ((c == 'F' || c=='P' || c=='A' || c=='B') && !first) advance(NULL, NULL);
-    first = 0;
+    if (c == 'F' || c=='P' || c=='A' || c=='B' || c=='V') {
+        if (!first) advance(NULL, NULL);
+        first = 0;
+    }
     return c;
 }
 

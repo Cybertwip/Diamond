@@ -168,6 +168,43 @@ public final class StreamTest {
         }
     }
 
+    private static void awaitCommand(ByteArrayOutputStream sent, String command) throws Exception {
+        long deadline = System.nanoTime() + 1000000000L;
+        while (!sent.toString(StandardCharsets.US_ASCII).contains(command)) {
+            if (System.nanoTime() >= deadline) throw new AssertionError("Missing " + command);
+            Thread.sleep(1);
+        }
+    }
+
+    private static void separateInput() throws Exception {
+        Identity host = new Identity(KeyPairGenerator.getInstance("Ed25519").generateKeyPair());
+        ByteArrayOutputStream script = new ByteArrayOutputStream(), sent = new ByteArrayOutputStream();
+        for (String line : new String[]{"Diamond J36 debug 1\n", "pair-v1 video-dvf1 video-pad1 video-av1 video-pad2\n",
+                "ab".repeat(32), "trusted"}) reply(script, 1, line.getBytes(StandardCharsets.US_ASCII));
+        reply(script, 2, av(keyframe(), 0, EMPTY));
+        reply(script, 2, av(delta(), 0, EMPTY));
+        Pad pad = new Pad();
+        try (MixDebug link = new MixDebug(new ByteArrayInputStream(script.toByteArray()), sent);
+                InputSender input = new InputSender(link, pad)) {
+            link.pair(host, ignored -> {});
+            assert link.duplex();
+            Frames decoder = new Frames();
+            assert decoder.decode(link.pull(decoder.packet, null), true);
+            pad.enable(true);
+            pad.button(1, Pad.A, true);
+            pad.button(1, Pad.A, false);
+            input.start();
+            // No second frame is requested until a press, release and focus
+            // loss have all reached the wire.
+            awaitCommand(sent, "VIDEO-INPUT 1000000000000000\nMIXDBG/2 VIDEO-INPUT 0000000000000000\n");
+            pad.enable(false);
+            awaitCommand(sent, "VIDEO-INPUT\n");
+            assert decoder.decode(link.pull(decoder.packet, null), true);
+            assert sent.toString(StandardCharsets.US_ASCII).endsWith("MIXDBG/2 VIDEO-AV-PULL\n");
+            input.check();
+        }
+    }
+
     private static void controls() {
         int[] buttons = {KEYCODE_DPAD_UP, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT,
                 KEYCODE_BUTTON_A, KEYCODE_BUTTON_B, KEYCODE_BUTTON_X, KEYCODE_BUTTON_Y, KEYCODE_BUTTON_L1,
@@ -219,6 +256,7 @@ public final class StreamTest {
         usb(keyframe(), delta(), false, false, false);
         usb(keyframe(), delta(), false, true, false);
         usb(keyframe(), delta(), false, true, true);
+        separateInput();
         if (args.length > 0) {
             byte[] data = Files.readAllBytes(Path.of(args[0]));
             int cut = 16 + ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).getInt(8);

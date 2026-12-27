@@ -242,6 +242,35 @@ fn tls_video_with_real_service_and_revocation() -> Result<()> {
         Color32::from_rgb(0, 255, 255)
     );
     assert!(lan::next(&mut stream, Some([0; 8]), &mut buf).is_err());
+    let stream = lan::connect(addr, &key)?;
+    assert!(lan::duplex(&stream));
+    let session = Session::default();
+    session.set_rate(FrameRate::Fps24);
+    let trace = dir.path().join("pad.bin");
+    let before = fs::read(&trace)?;
+    assert_eq!(before.len(), 8); // one legacy controller report
+    let live = lan::live(stream, &session, &|| {
+        let image = session.latest.lock().unwrap().image.take().unwrap();
+        if image[(639, 479)] == Color32::WHITE {
+            fs::write(dir.path().join("revoked"), b"").unwrap();
+            return;
+        }
+        // Stall the video consumer deliberately. Each report must reach
+        // the actual C helper before we let the next pull happen.
+        let mut expected = before.clone();
+        for report in [[32, 0, 0, 0, 0, 127, 0, 0], [0; 8]] {
+            let start = Instant::now();
+            session.share(Some(report), false);
+            expected.extend_from_slice(&report);
+            while fs::read(&trace).unwrap() != expected {
+                assert!(start.elapsed() < Duration::from_secs(1));
+                thread::sleep(Duration::from_micros(200));
+            }
+            eprintln!("Control reached the loopback helper in {:?}", start.elapsed());
+        }
+        session.share(None, false);
+    });
+    assert!(live.is_err(), "a revoked controller continued streaming");
     assert!(fixture.wait()?.success());
     Ok(())
 }

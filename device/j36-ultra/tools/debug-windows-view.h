@@ -5,6 +5,7 @@
 #include "debug-app.h"
 #include <dirent.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <sys/mount.h>
 #include <sys/syscall.h>
@@ -187,8 +188,50 @@ static inline int virtua_link_icon(int dir,const char *name,int stage)
     return !linkat(dir,name,stage,"icon.png",0);
 }
 
-static inline void virtua_view_icon(int source,int stage)
+/* The exported self-contained ELF ends with a ZIP. Power Engine stores
+ * icon.png as the first entry, uncompressed. Inspect just that record and
+ * its local header, never unpack the player or trust an archive path. */
+static inline uint32_t virtua_u32(const unsigned char *p)
 {
+    return p[0] | ((uint32_t)p[1]<<8) | ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
+}
+
+static inline void virtua_player_icon(int fd,int stage)
+{
+    struct stat st;
+    unsigned char tail[22], entry[46+8], local[30+8];
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<128 || st.st_size>512*1024*1024 ||
+        pread(fd,tail,sizeof tail,st.st_size-22)!=sizeof tail || memcmp(tail,"PK\005\006",4) ||
+        virtua_u32(tail+4) || tail[20] || tail[21]) return;
+    off_t index=virtua_u32(tail+16);
+    if (index<64 || index>st.st_size-22-(off_t)sizeof entry ||
+        virtua_u32(tail+12)!=(uint32_t)(st.st_size-22-index) ||
+        pread(fd,entry,sizeof entry,index)!=sizeof entry || memcmp(entry,"PK\001\002",4) ||
+        (entry[8]&1) || entry[10] || entry[11] || entry[28]!=8 || entry[29] ||
+        memcmp(entry+46,"icon.png",8)) return;
+    uint32_t size=virtua_u32(entry+24);
+    off_t pos=virtua_u32(entry+42);
+    if (size<24 || size>VIRTUA_ICON_MAX || virtua_u32(entry+20)!=size ||
+        pos<64 || pos>index-(off_t)sizeof local ||
+        pread(fd,local,sizeof local,pos)!=sizeof local || memcmp(local,"PK\003\004",4) ||
+        memcmp(local+6,entry+8,4) || local[26]!=8 || local[27] || memcmp(local+30,"icon.png",8)) return;
+    pos+=sizeof local+local[28]+256u*local[29];
+    if (pos>index-(off_t)size) return;
+    unsigned char *data=malloc(size);
+    if (!data) return;
+    if (pread(fd,data,size,pos)==(ssize_t)size && !memcmp(data,"\211PNG\r\n\032\n\0\0\0\rIHDR",16)) {
+        int out=openat(stage,"icon.png",O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC|O_NOFOLLOW,0444);
+        if (out>=0) {
+            if (write(out,data,size)!=(ssize_t)size || fchmod(out,0444)) unlinkat(stage,"icon.png",0);
+            close(out);
+        }
+    }
+    free(data);
+}
+
+static inline void virtua_view_icon(int source,int stage,int single)
+{
+    if (single) {virtua_player_icon(source,stage); return;}
     if (virtua_link_icon(source,"icon.png",stage)) return;
     int bin=view_directory(source,"bin");
     if (bin>=0) {
@@ -197,9 +240,12 @@ static inline void virtua_view_icon(int source,int stage)
         if (found) return;
     }
     int content=view_directory(source,"Content");
+    if (virtua_link_icon(content,"PowerGameIcon.png",stage)) {close(content);return;}
+    char name[1024];
+    int exe=installed_executable(source,name,sizeof name);
+    if (exe>=0) {virtua_player_icon(exe,stage);close(exe);}
     if (content>=0) {
-        if (!virtua_link_icon(content,"PowerGameIcon.png",stage))
-            (void)virtua_link_icon(content,"icon.png",stage);
+        (void)virtua_link_icon(content,"icon.png",stage);
         close(content);
     }
 }
@@ -251,8 +297,8 @@ static inline int virtua_view_update(int apps,int view,const char *id)
         /* Upgrade previously published tiles without requiring a redeploy. */
         if (!single && faccessat(old,VIRTUA_TITLE,F_OK,AT_SYMLINK_NOFOLLOW) && errno==ENOENT)
             virtua_view_title(source,old);
-        if (!single && faccessat(old,"icon.png",F_OK,AT_SYMLINK_NOFOLLOW) && errno==ENOENT)
-            virtua_view_icon(source,old);
+        if (faccessat(old,"icon.png",F_OK,AT_SYMLINK_NOFOLLOW) && errno==ENOENT)
+            virtua_view_icon(source,old,single);
         goto done;
     }
     remove_app_at(view,".new");
@@ -260,7 +306,7 @@ static inline int virtua_view_update(int apps,int view,const char *id)
     int stage=view_directory(view,".new");
     result=stage<0 || (single ? single_file_marker(stage,&stamp,1) : linkat(source,DEBUG_ENTRY,stage,DEBUG_ENTRY,0));
     if (!result && !single) virtua_view_title(source,stage);
-    if (!result && !single) virtua_view_icon(source,stage);
+    if (!result) virtua_view_icon(source,stage,single);
     if (stage>=0) close(stage);
     if (!result) {
         if (old<0) result=renameat(view,".new",view,id);

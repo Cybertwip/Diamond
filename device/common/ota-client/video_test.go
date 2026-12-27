@@ -59,7 +59,7 @@ func TestVideoDiscovery(t *testing.T) {
 }
 
 // make test-stream launches this fixture with a throwaway key and the real C
-// encoder. It serves exactly two sessions on an ephemeral loopback socket.
+// encoder. It serves an unpaired, a legacy and a duplex session on loopback.
 func TestRustStream(t *testing.T) {
 	dir := os.Getenv("DIAMOND_STREAM_TEST_DIR")
 	if dir == "" {
@@ -110,5 +110,19 @@ func TestRustStream(t *testing.T) {
 	}
 	if checks != 5 || captures != 1 {
 		t.Fatal(checks, captures)
+	}
+	config.NextProtos = append([]string{duplexProtocol}, config.NextProtos...)
+	v.paired = func(key string) bool {
+		_, err := os.Stat(filepath.Join(dir, "revoked"))
+		return key == os.Getenv("DIAMOND_STREAM_TEST_KEY") && os.IsNotExist(err)
+	}
+	conn, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = v.session(ctx, conn)
+	conn.Close()
+	if fmt.Sprint(err) != "stream stopped" || captures != 2 {
+		t.Fatalf("duplex revocation: %v after %d captures", err, captures)
 	}
 }
