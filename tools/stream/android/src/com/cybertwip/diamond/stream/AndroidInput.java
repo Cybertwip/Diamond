@@ -14,7 +14,7 @@ final class AndroidInput implements InputManager.InputDeviceListener {
     final Pad pad = new Pad();
     private final InputManager manager;
     private final Runnable refresh;
-    boolean gamepad, keyboard;
+    boolean gamepad = true, keyboard = true;
     String padName, wiredName, keyboardName;
     private boolean focused;
 
@@ -100,10 +100,14 @@ final class AndroidInput implements InputManager.InputDeviceListener {
 
     static int keyboard(int key) {
         switch (key) {
-            case KEYCODE_W: return Pad.UP;
-            case KEYCODE_S: return Pad.DOWN;
-            case KEYCODE_A: return Pad.LEFT;
-            case KEYCODE_D: return Pad.RIGHT;
+            case KEYCODE_T: return Pad.UP;
+            case KEYCODE_W: return Pad.STICK_UP;
+            case KEYCODE_G: return Pad.DOWN;
+            case KEYCODE_S: return Pad.STICK_DOWN;
+            case KEYCODE_F: return Pad.LEFT;
+            case KEYCODE_A: return Pad.STICK_LEFT;
+            case KEYCODE_H: return Pad.RIGHT;
+            case KEYCODE_D: return Pad.STICK_RIGHT;
             case KEYCODE_J: return Pad.A;
             case KEYCODE_K: return Pad.B;
             case KEYCODE_U: return Pad.X;
@@ -117,10 +121,10 @@ final class AndroidInput implements InputManager.InputDeviceListener {
             case KEYCODE_ENTER: return Pad.START;
             case KEYCODE_DEL: return Pad.SELECT;
             case KEYCODE_TAB: return Pad.MENU;
-            case KEYCODE_DPAD_UP: return Pad.STICK_UP;
-            case KEYCODE_DPAD_DOWN: return Pad.STICK_DOWN;
-            case KEYCODE_DPAD_LEFT: return Pad.STICK_LEFT;
-            case KEYCODE_DPAD_RIGHT: return Pad.STICK_RIGHT;
+            case KEYCODE_DPAD_UP: return Pad.RIGHT_STICK_UP;
+            case KEYCODE_DPAD_DOWN: return Pad.RIGHT_STICK_DOWN;
+            case KEYCODE_DPAD_LEFT: return Pad.RIGHT_STICK_LEFT;
+            case KEYCODE_DPAD_RIGHT: return Pad.RIGHT_STICK_RIGHT;
             default: return 0;
         }
     }

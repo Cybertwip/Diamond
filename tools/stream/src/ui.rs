@@ -749,7 +749,12 @@ impl Panel {
                 let at = bounds.min;
                 let p = ui.painter();
                 p.rect_filled(bounds, 12, BG);
-                for (x, title) in [(20., "D-pad"), (214., "Buttons"), (376., "Left stick")] {
+                for (x, title) in [
+                    (13., "Left stick"),
+                    (150., "D-pad"),
+                    (287., "Buttons"),
+                    (411., "Right stick"),
+                ] {
                     text(p, at + vec2(x, 22.), Align2::LEFT_CENTER, title, 15., BLUE);
                 }
                 let cap = |idx: usize, x: f32, y: f32, w: f32, h: f32, label: bool| {
@@ -760,6 +765,10 @@ impl Panel {
                             18 => (c.physical[5] as i8) > 0,
                             19 => (c.physical[4] as i8) < 0,
                             20 => (c.physical[4] as i8) > 0,
+                            21 => (c.physical[7] as i8) < 0,
+                            22 => (c.physical[7] as i8) > 0,
+                            23 => (c.physical[6] as i8) < 0,
+                            24 => (c.physical[6] as i8) > 0,
                             _ => c.physical[idx / 8] & (1 << (idx % 8)) != 0,
                         };
                     let rect = Rect::from_min_size(at + vec2(x, y), vec2(w, h));
@@ -788,9 +797,9 @@ impl Panel {
                     } else {
                         rect.center()
                     };
-                    if idx >= 17 {
+                    if idx >= 21 {
                         let dir =
-                            [vec2(0., -1.), vec2(0., 1.), vec2(-1., 0.), vec2(1., 0.)][idx - 17];
+                            [vec2(0., -1.), vec2(0., 1.), vec2(-1., 0.), vec2(1., 0.)][idx - 21];
                         p.arrow(key_pos - dir * 7., dir * 14., Stroke::new(1.8_f32, INK));
                     } else {
                         text(p, key_pos, Align2::CENTER_CENTER, key, 16., INK);
@@ -806,13 +815,13 @@ impl Panel {
                         );
                     }
                 };
-                for (base, x) in [(0, 20.), (17, 376.)] {
+                for (base, x) in [(17, 13.), (0, 150.), (21, 411.)] {
                     for (i, col, row) in [(0, 1., 0.), (2, 0., 1.), (1, 1., 1.), (3, 2., 1.)] {
-                        cap(base + i, x + col * 50., 40. + row * 43., 44., 36., false);
+                        cap(base + i, x + col * 41., 40. + row * 43., 36., 36., false);
                     }
                 }
                 for (i, col, row) in [(6, 0., 0.), (7, 1., 0.), (4, 0., 1.), (5, 1., 1.)] {
-                    cap(i, 214. + col * 56., 37. + row * 46., 49., 41., true);
+                    cap(i, 287. + col * 56., 37. + row * 46., 49., 41., true);
                 }
                 p.hline(
                     (at.x + 18.)..=(bounds.max.x - 18.),

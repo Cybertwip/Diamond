@@ -292,7 +292,7 @@ impl Desktop {
     fn poll_pad(&mut self, now: Instant) {
         let active = self.focused()
             && (self.panel.controls.open
-                || (self.panel.live && self.panel.supports_pad && self.panel.controls.gamepad));
+                || (self.panel.controls.gamepad && (!self.panel.live || self.panel.supports_pad)));
         if !active {
             let c = &mut self.panel.controls;
             self.wired.pause(c.open || c.gamepad);

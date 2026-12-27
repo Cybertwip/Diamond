@@ -173,10 +173,14 @@ public final class StreamTest {
                 KEYCODE_BUTTON_A, KEYCODE_BUTTON_B, KEYCODE_BUTTON_X, KEYCODE_BUTTON_Y, KEYCODE_BUTTON_L1,
                 KEYCODE_BUTTON_R1, KEYCODE_BUTTON_L2, KEYCODE_BUTTON_R2, KEYCODE_BUTTON_SELECT,
                 KEYCODE_BUTTON_START, KEYCODE_BUTTON_MODE, KEYCODE_BUTTON_THUMBL, KEYCODE_BUTTON_THUMBR};
-        int[] keys = {KEYCODE_W, KEYCODE_S, KEYCODE_A, KEYCODE_D, KEYCODE_J, KEYCODE_K, KEYCODE_U,
-                KEYCODE_I, KEYCODE_Q, KEYCODE_E, KEYCODE_1, KEYCODE_3, KEYCODE_DEL, KEYCODE_ENTER, KEYCODE_TAB};
+        int[] keys = {KEYCODE_T, KEYCODE_G, KEYCODE_F, KEYCODE_H, KEYCODE_J, KEYCODE_K, KEYCODE_U,
+                KEYCODE_I, KEYCODE_Q, KEYCODE_E, KEYCODE_1, KEYCODE_3, KEYCODE_DEL, KEYCODE_ENTER, KEYCODE_TAB,
+                KEYCODE_Z, KEYCODE_X, KEYCODE_W, KEYCODE_S, KEYCODE_A, KEYCODE_D,
+                KEYCODE_DPAD_UP, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT};
         for (int i = 0; i < buttons.length; ++i) assert AndroidInput.controller(buttons[i]) == 1 << i;
         for (int i = 0; i < keys.length; ++i) assert AndroidInput.keyboard(keys[i]) == 1 << i;
+        AndroidInput input = new AndroidInput(null, () -> {});
+        assert input.gamepad && input.keyboard;
         assert AndroidInput.keyboard(KEYCODE_ESCAPE) == 0;
         assert AndroidInput.controller(KEYCODE_VOLUME_UP) == 0;
         assert Pad.axis(.05f, .02f) == 0;
@@ -191,9 +195,10 @@ public final class StreamTest {
         assert pad.button(1, Pad.A, false);
         assert pad.button(2, Pad.R3, true);
         assert pad.motion(2, Pad.LEFT | Pad.L2, (byte) -64, (byte) 20, (byte) 99, (byte) -127);
+        assert pad.button(1, AndroidInput.keyboard(KEYCODE_D), true);
         assert pad.button(1, AndroidInput.keyboard(KEYCODE_DPAD_RIGHT), true);
-        assert pad.snapshot(report) && Identity.hex(report).equals("140401007f146381");
-        assert pad.snapshot(report) && Identity.hex(report).equals("040401007f146381");
+        assert pad.snapshot(report) && Identity.hex(report).equals("140401007f147f81");
+        assert pad.snapshot(report) && Identity.hex(report).equals("040401007f147f81");
         pad.remove(1);
         assert pad.snapshot(report) && Identity.hex(report).equals("04040100c0146381");
         pad.enable(false);

@@ -441,8 +441,9 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         padInfo = inputSwitch(panel, "GIP / HID gamepads", true);
         keyboardInfo = inputSwitch(panel, "External keyboard", false);
         add(panel, text("Keyboard map", 15, ACCENT), 25, 18, 0);
-        mapping(panel, "D-pad", "W   A   S   D");
-        mapping(panel, "Left stick", "Arrow keys");
+        mapping(panel, "Left stick", "W   A   S   D");
+        mapping(panel, "Right stick", "Arrow keys");
+        mapping(panel, "D-pad", "T   F   G   H");
         mapping(panel, "A   B   X   Y", "J   K   U   I");
         mapping(panel, "L   R   L2   R2", "Q   E   1   3");
         mapping(panel, "L3   /   R3", "Z   /   X");

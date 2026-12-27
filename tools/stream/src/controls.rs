@@ -3,12 +3,12 @@ use winit::keyboard::KeyCode;
 use KeyCode::*;
 
 pub type Report = [u8; 8];
-// First 17 bits match the J36 PAD1 layout. Arrow keys feed the analog stick.
-pub const BINDINGS: [(KeyCode, &str, &str); 21] = [
-    (KeyW, "W", "Up"),
-    (KeyS, "S", "Down"),
-    (KeyA, "A", "Left"),
-    (KeyD, "D", "Right"),
+// First 17 bits match the J36 PAD1 layout. The last two groups drive the left and right sticks.
+pub const BINDINGS: [(KeyCode, &str, &str); 25] = [
+    (KeyT, "T", "Up"),
+    (KeyG, "G", "Down"),
+    (KeyF, "F", "Left"),
+    (KeyH, "H", "Right"),
     (KeyJ, "J", "A"),
     (KeyK, "K", "B"),
     (KeyU, "U", "X"),
@@ -22,13 +22,16 @@ pub const BINDINGS: [(KeyCode, &str, &str); 21] = [
     (Tab, "Tab", "Menu"),
     (KeyZ, "Z", "L3"),
     (KeyX, "X", "R3"),
+    (KeyW, "W", "Up"),
+    (KeyS, "S", "Down"),
+    (KeyA, "A", "Left"),
+    (KeyD, "D", "Right"),
     (ArrowUp, "↑", "Up"),
     (ArrowDown, "↓", "Down"),
     (ArrowLeft, "←", "Left"),
     (ArrowRight, "→", "Right"),
 ];
 
-#[derive(Default)]
 pub struct Controls {
     pub keyboard: bool,
     pub gamepad: bool,
@@ -36,6 +39,19 @@ pub struct Controls {
     pub name: Option<String>,
     pub keys: u32,
     pub physical: Report,
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            keyboard: true,
+            gamepad: true,
+            open: false,
+            name: None,
+            keys: 0,
+            physical: [0; 8],
+        }
+    }
 }
 
 impl Controls {
@@ -68,11 +84,10 @@ impl Controls {
                     0
                 }
             };
-            if self.keys & (3 << 17) != 0 {
-                bytes[5] = (axis(18) - axis(17)) as u8;
-            }
-            if self.keys & (3 << 19) != 0 {
-                bytes[4] = (axis(20) - axis(19)) as u8;
+            for (bit, index) in [(17, 5), (19, 4), (21, 7), (23, 6)] {
+                if self.keys & (3 << bit) != 0 {
+                    bytes[index] = (axis(bit + 1) - axis(bit)) as u8;
+                }
             }
         }
         Some(bytes)
@@ -192,6 +207,37 @@ impl Gamepads {
 mod tests {
     use super::*;
     #[test]
+    fn default_keyboard_controls_both_sticks_and_dpad() {
+        let mut c = Controls::default();
+        assert!(c.gamepad && c.keyboard);
+        for &(key, code, value) in &[
+            (KeyW, 5, 129),
+            (KeyS, 5, 127),
+            (KeyA, 4, 129),
+            (KeyD, 4, 127),
+            (ArrowUp, 7, 129),
+            (ArrowDown, 7, 127),
+            (ArrowLeft, 6, 129),
+            (ArrowRight, 6, 127),
+            (KeyT, 0, 1),
+            (KeyG, 0, 2),
+            (KeyF, 0, 4),
+            (KeyH, 0, 8),
+        ] {
+            let mut expected = [0; 8];
+            expected[code] = value;
+            assert!(c.key(key, true));
+            assert_eq!(c.report(), Some(expected));
+            c.key(key, false);
+            assert_eq!(c.report(), Some([0; 8]));
+        }
+        for key in [KeyW, KeyA, KeyD, KeyF, ArrowRight, ArrowDown] {
+            c.key(key, true);
+        }
+        assert_eq!(c.report(), Some([4, 0, 0, 0, 0, 129, 127, 127]));
+    }
+
+    #[test]
     fn combine_and_release() {
         let mut c = Controls {
             keyboard: true,
@@ -201,8 +247,8 @@ mod tests {
         };
         c.physical[0] = 32;
         c.key(KeyJ, true);
-        c.key(ArrowLeft, true);
-        c.key(KeyW, true);
+        c.key(KeyA, true);
+        c.key(KeyT, true);
         assert_eq!(c.report(), Some([49, 0, 0, 0, 129, 0, 0, 0]));
         let mut p = Pending::default();
         p.set(c.report());

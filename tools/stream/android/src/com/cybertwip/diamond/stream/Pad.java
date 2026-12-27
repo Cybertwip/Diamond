@@ -10,8 +10,10 @@ final class Pad {
     static final int A = 16, B = 32, X = 64, Y = 128;
     static final int L = 256, R = 512, L2 = 1024, R2 = 2048;
     static final int SELECT = 4096, START = 8192, MENU = 16384, L3 = 32768, R3 = 65536;
-    // Keyboard arrows are converted to the left analog stick at the snapshot boundary.
+    // Keyboard directions are converted to analog sticks at the snapshot boundary.
     static final int STICK_UP = 1 << 17, STICK_DOWN = 1 << 18, STICK_LEFT = 1 << 19, STICK_RIGHT = 1 << 20;
+    static final int RIGHT_STICK_UP = 1 << 21, RIGHT_STICK_DOWN = 1 << 22,
+            RIGHT_STICK_LEFT = 1 << 23, RIGHT_STICK_RIGHT = 1 << 24;
     static final int SIZE = 8;
     private static final int BUTTONS = (1 << 17) - 1;
 
@@ -75,6 +77,8 @@ final class Pad {
         }
         report[4] = direction(bits, STICK_LEFT, STICK_RIGHT, report[4]);
         report[5] = direction(bits, STICK_UP, STICK_DOWN, report[5]);
+        report[6] = direction(bits, RIGHT_STICK_LEFT, RIGHT_STICK_RIGHT, report[6]);
+        report[7] = direction(bits, RIGHT_STICK_UP, RIGHT_STICK_DOWN, report[7]);
         bits &= BUTTONS;
         for (int i = 0; i < 4; i++) report[i] = (byte) (bits >>> (i * 8));
         return true;
