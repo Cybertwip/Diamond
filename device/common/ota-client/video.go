@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+// J36 LAN display service. There is no network enrollment or debug console.
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"io"
+	"math/big"
+	"net"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+const (
+	streamPort     = ":47785"
+	streamProtocol = "DIAMOND-STREAM/1"
+	mirrorTool     = "/usb/system/bin/diamond-mirror"
+	maxPacket      = 16 + 600*1028
+)
+
+func videoDiscovery(conn net.PacketConn, allowed func(net.IP) bool) {
+	var buf [96]byte
+	for {
+		n, peer, err := conn.ReadFrom(buf[:])
+		if err != nil {
+			return
+		}
+		nonce, ok := strings.CutPrefix(string(buf[:n]), streamProtocol+" FIND ")
+		if !ok || len(nonce) != 32 {
+			continue
+		}
+		if _, err := hex.DecodeString(nonce); err == nil && allowed(peer.(*net.UDPAddr).IP) {
+			conn.WriteTo([]byte(streamProtocol+" HERE "+nonce), peer)
+		}
+	}
+}
+
+// The short-lived service key is scoped to one daemon. Handheld clocks may
+// be unset, so avoid depending on their wall time for certificate validity.
+func videoCertificate() (*tls.Config, error) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(1), DNSNames: []string{"diamond-stream.local"},
+		NotBefore: time.Unix(0, 0), NotAfter: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, key)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+	}, nil
+}
+
+type videoService struct {
+	config   *tls.Config
+	paired   func(string) bool
+	occupied chan struct{}
+	capture  func(context.Context) *exec.Cmd
+}
+
+func (v videoService) session(ctx context.Context, raw net.Conn) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stop()
+	if err := raw.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	// The first two bytes frame the public TLS certificate. This is
+	// opportunistic device identity. The host's signature covers the TLS
+	// exporter so an intermediary cannot replay it on another connection.
+	der := v.config.Certificates[0].Certificate[0]
+	if _, err := raw.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(der))), der...)); err != nil {
+		return err
+	}
+	conn := tls.Server(raw, v.config)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		return err
+	}
+	state := conn.ConnectionState()
+	nonce, err := state.ExportKeyingMaterial("EXPORTER-Diamond-Stream", nil, 32)
+	if err != nil {
+		return err
+	}
+	var auth [ed25519.PublicKeySize + ed25519.SignatureSize]byte
+	if _, err = io.ReadFull(conn, auth[:]); err != nil {
+		return err
+	}
+	key := hex.EncodeToString(auth[:32])
+	if !hostProof("diamond-stream", auth[:32], auth[32:], nonce) || !v.paired(key) {
+		conn.Write([]byte{1})
+		return errors.New("stream host not paired")
+	}
+	select {
+	case v.occupied <- struct{}{}:
+		defer func() { <-v.occupied }()
+	default:
+		conn.Write([]byte{2})
+		return errors.New("stream busy")
+	}
+
+	cmd := v.capture(ctx)
+	request, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	response, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	defer func() { cancel(); cmd.Wait() }()
+	if _, err = conn.Write([]byte{0}); err != nil {
+		return err
+	}
+
+	frame := make([]byte, 4+maxPacket)
+	var next time.Time
+	for {
+		if err = raw.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return err
+		}
+		if _, err = io.ReadFull(conn, frame[:1]); err != nil {
+			return err
+		}
+		if frame[0] != 'F' || !v.paired(key) {
+			return errors.New("stream stopped")
+		}
+		time.Sleep(time.Until(next))
+		next = time.Now().Add(time.Second / 30)
+		if _, err = request.Write(frame[:1]); err != nil {
+			return err
+		}
+		if _, err = io.ReadFull(response, frame[:4]); err != nil {
+			return err
+		}
+		n := binary.LittleEndian.Uint32(frame)
+		if n > maxPacket || (n > 0 && n < 16) {
+			return errors.New("invalid panel frame")
+		}
+		if _, err = io.ReadFull(response, frame[4:4+n]); err != nil {
+			return err
+		}
+		if _, err = conn.Write(frame[:4+n]); err != nil {
+			return err
+		}
+	}
+}
+
+func (c *client) serveVideo(ctx context.Context) {
+	if _, err := os.Stat(mirrorTool); err != nil {
+		return
+	}
+	config, err := videoCertificate()
+	if err != nil {
+		return
+	}
+	tcp, err := net.Listen("tcp4", streamPort)
+	if err != nil {
+		return
+	}
+	defer tcp.Close()
+	udp, err := net.ListenPacket("udp4", streamPort)
+	if err != nil {
+		return
+	}
+	defer udp.Close()
+	go videoDiscovery(udp, localPeer)
+	stop := context.AfterFunc(ctx, func() { tcp.Close() })
+	defer stop()
+	v := videoService{config, c.paired, make(chan struct{}, 1), func(ctx context.Context) *exec.Cmd {
+		return exec.CommandContext(ctx, mirrorTool, "-p")
+	}}
+	// Keep one active capture, with room for a bounded number of handshakes.
+	slots := make(chan struct{}, 3)
+	for {
+		conn, err := tcp.Accept()
+		if err != nil {
+			return
+		}
+		if !localPeer(conn.RemoteAddr().(*net.TCPAddr).IP) {
+			conn.Close()
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+			go func() {
+				defer func() { conn.Close(); <-slots }()
+				v.session(ctx, conn)
+			}()
+		default:
+			conn.Close()
+		}
+	}
+}

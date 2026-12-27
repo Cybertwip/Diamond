@@ -12,7 +12,22 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Source {
+    Usb(String),
+    Lan(std::net::Ipv4Addr),
+}
+
+impl Source {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Usb(port) => format!("USB    {}",port.trim_start_matches("/dev/")),
+            Self::Lan(ip) => format!("Wi-Fi    J36 Ultra   ·   {ip}"),
+        }
+    }
+}
 
 pub fn ports() -> Result<Vec<String>> {
     let mut ports = Vec::new();
@@ -84,11 +99,11 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(port: String, wake: impl Fn() + Send + 'static) -> Arc<Self> {
+    pub fn start(source: Source, wake: impl Fn() + Send + 'static) -> Arc<Self> {
         let session = Arc::new(Self::default());
         let worker = session.clone();
         thread::spawn(move || {
-            if let Err(error) = worker.run(&port, &wake) {
+            if let Err(error) = worker.run(source, &wake) {
                 worker.latest.lock().unwrap().error = Some(error.to_string());
                 wake();
             }
@@ -100,8 +115,18 @@ impl Session {
 
     fn cancelled(&self) -> bool { self.stop.load(Ordering::Relaxed) }
 
-    fn run(&self, port: &str, wake: &impl Fn()) -> Result<()> {
+    fn run(&self, source: Source, wake: &impl Fn()) -> Result<()> {
         let root = config()?;
+        let port = match &source {
+            Source::Lan(ip) => {
+                if !root.join("id_ed25519").is_file() {
+                    return Err("Pair once over USB Debug before connecting over Wi-Fi.".into());
+                }
+                let mut stream = crate::lan::connect((*ip, crate::lan::PORT).into(), &identity(&root)?)?;
+                return self.frames(wake, |_,packet| crate::lan::next(&mut stream,packet));
+            }
+            Source::Usb(port) => port,
+        };
         let device = fs::canonicalize(port).unwrap_or_else(|_| PathBuf::from(port));
         let hash = hex::encode(Sha256::digest(device.to_string_lossy().as_bytes()));
         let record = root.join("ports").join(&hash[..24]);
@@ -166,6 +191,12 @@ impl Session {
             _ => return Err("Handheld authentication failed".into()),
         }
 
+        self.frames(wake, |first,packet| {
+            link.exchange(2, if first { "VIDEO" } else { "VIDEO-NEXT" }, LIMIT, packet)
+        })
+    }
+
+    fn frames(&self,wake:&impl Fn(),mut pull:impl FnMut(bool,&mut Vec<u8>) -> Result<()>) -> Result<()> {
         let mut decoder = Decoder::new();
         let mut first = true;
         let mut packet = Vec::with_capacity(LIMIT);
@@ -173,7 +204,7 @@ impl Session {
         let (mut since, mut frames, mut bytes) = (Instant::now(), 0u64, 0u64);
         while !self.cancelled() {
             let start = Instant::now();
-            link.exchange(2, if first { "VIDEO" } else { "VIDEO-NEXT" }, LIMIT, &mut packet)?;
+            pull(first,&mut packet)?;
             let changed = first || !packet.is_empty();
             if changed {
                 let image = decoder.decode(&packet).ok_or("Damaged or missing video frame. Start the stream again.")?;

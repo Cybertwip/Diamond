@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-// Local updates expose only signed CTW staging, never the USB debug commands.
+// The update endpoint exposes only signed CTW staging. The J36 video
+// listener has its own protocol, authorization namespace and connection.
 package main
 
 import (
@@ -10,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -79,11 +81,17 @@ func (c *client) paired(key string) bool {
 // namespace from USB debug so a challenge on one link cannot authorize the other.
 func updateProof(public []byte, signature string, message []byte) bool {
 	sig, err := hex.DecodeString(signature)
-	if err != nil || len(public) != ed25519.PublicKeySize {
+	return err == nil && hostProof("diamond-ota", public, sig, message)
+}
+
+func hostProof(namespace string, public, sig, message []byte) bool {
+	if len(public) != ed25519.PublicKeySize {
 		return false
 	}
 	digest := sha512.Sum512(message)
-	prefix := []byte("SSHSIG\x00\x00\x00\x0bdiamond-ota\x00\x00\x00\x00\x00\x00\x00\x06sha512\x00\x00\x00\x40")
+	prefix := binary.BigEndian.AppendUint32([]byte("SSHSIG"), uint32(len(namespace)))
+	prefix = append(prefix, namespace...)
+	prefix = append(prefix, "\x00\x00\x00\x00\x00\x00\x00\x06sha512\x00\x00\x00\x40"...)
 	return ed25519.Verify(public, append(prefix, digest[:]...), sig)
 }
 
@@ -463,6 +471,11 @@ func localUpdate(ctx context.Context, mode string, c *client, current installed)
 	}
 	defer udp.Close()
 	go c.discovery(udp, localPeer)
+	if c.board == "j36-ultra" {
+		streamCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go c.serveVideo(streamCtx)
+	}
 	stop := context.AfterFunc(ctx, func() { tcp.Close() })
 	defer stop()
 	slots := make(chan struct{}, 3)
