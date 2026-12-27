@@ -5,10 +5,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/klog.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
@@ -249,10 +251,14 @@ static int receive_update(int fd)
     const char *arch = "arm";
 #endif
     if (access(UPDATE_CLIENT,X_OK)) return v2_reply(fd,"ERR","App updater unavailable");
+    pid_t bridge = getpid();
     pid_t pid = fork();
     if (pid < 0) return v2_reply(fd,"ERR","Cannot start app updater");
     if (!pid) {
-        if (dup2(fd,STDIN_FILENO) < 0 || dup2(fd,STDOUT_FILENO) < 0 ||
+        /* A mode change kills this bridge. Do not leave its update reader
+         * on ttyGS0 competing with the next connection's greeting. */
+        if (prctl(PR_SET_PDEATHSIG,SIGTERM) || getppid()!=bridge ||
+            dup2(fd,STDIN_FILENO) < 0 || dup2(fd,STDOUT_FILENO) < 0 ||
             v2_reply(fd,"OK","")) _exit(1);
         execl(UPDATE_CLIENT,"diamond-ota","receive",board,arch,(char *)NULL);
         _exit(1);

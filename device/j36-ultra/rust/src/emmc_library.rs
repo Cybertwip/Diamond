@@ -22,12 +22,18 @@ struct Card {
 
 // The storage worker is replaced when USB changes mode. Linux's diskseq
 // belongs to the physical insertion and survives local/PC ownership changes.
-static ANNOUNCED_CARD: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+// The first observation establishes the baseline, including an empty slot.
+// Keep it across storage handoffs, but take a new baseline after hibernation.
+static ANNOUNCED_CARD: std::sync::Mutex<Option<Option<u64>>> = std::sync::Mutex::new(None);
 
-fn card_notice(previous: &mut Option<u64>, current: Option<&Card>) -> Option<&'static str> {
+pub fn reset_card_baseline() {
+    *ANNOUNCED_CARD.lock().unwrap() = None;
+}
+
+fn card_notice(previous: &mut Option<Option<u64>>, current: Option<&Card>, dashboard: bool) -> Option<&'static str> {
     let sequence = current.map(|card| card.sequence);
-    if *previous == sequence { return None; }
-    *previous = sequence;
+    let old = previous.replace(sequence)?;
+    if !dashboard || old == sequence { return None; }
     Some(if current.is_some() { "SD CARD INSERTED" } else { "SD CARD REMOVED" })
 }
 
@@ -505,7 +511,8 @@ pub fn serve(session: Option<StorageSession>) {
                 clear_offer();
                 let _ = fs::remove_file(layout::SD_INITIALIZE);
             }
-            let notice = card_notice(&mut ANNOUNCED_CARD.lock().unwrap(), current.as_ref());
+            let notice = card_notice(&mut ANNOUNCED_CARD.lock().unwrap(), current.as_ref(),
+                                     Path::new("/dashboard-ready").exists());
             if let Some(notice) = notice {
                 let _ = fs::write("/storage-notice", notice);
             }
@@ -590,15 +597,23 @@ mod tests {
     fn usb_handoffs_do_not_announce_the_same_card_again() {
         let mut previous = None;
         let mut card = Card { disk: "/sys/devices/11240000.mmc/mmcblk1".into(), sequence: 31 };
-        assert_eq!(card_notice(&mut previous, None), None);
-        assert_eq!(card_notice(&mut previous, Some(&card)), Some("SD CARD INSERTED"));
+        assert_eq!(card_notice(&mut previous, Some(&card), true), None);
         for _ in 0..3 {
-            assert_eq!(card_notice(&mut previous, Some(&card)), None);
+            assert_eq!(card_notice(&mut previous, Some(&card), true), None);
         }
+        assert_eq!(card_notice(&mut previous, None, true), Some("SD CARD REMOVED"));
+        assert_eq!(card_notice(&mut previous, None, true), None);
+        assert_eq!(card_notice(&mut previous, Some(&card), true), Some("SD CARD INSERTED"));
         card.sequence += 1;
-        assert_eq!(card_notice(&mut previous, Some(&card)), Some("SD CARD INSERTED"));
-        assert_eq!(card_notice(&mut previous, None), Some("SD CARD REMOVED"));
-        assert_eq!(card_notice(&mut previous, None), None);
+        assert_eq!(card_notice(&mut previous, Some(&card), true), Some("SD CARD INSERTED"));
+        // A card that enumerates while the boot splash is still up is silent.
+        previous = None;
+        assert_eq!(card_notice(&mut previous, None, false), None);
+        assert_eq!(card_notice(&mut previous, Some(&card), false), None);
+        assert_eq!(card_notice(&mut previous, Some(&card), true), None);
+        previous = None;
+        assert_eq!(card_notice(&mut previous, None, true), None);
+        assert_eq!(card_notice(&mut previous, Some(&card), true), Some("SD CARD INSERTED"));
     }
 
     #[test]

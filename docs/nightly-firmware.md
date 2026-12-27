@@ -57,7 +57,7 @@ stops publication of that artifact.
 
 Apps and boot carry independent increasing versions. The workflow checks each
 signed target and version against its build receipt. For a tablet with the
-local updater installed, use `./flash j36-ultra --update books` with the
+local updater installed, use `./flash j36-ultra --ota books` with the
 appropriate board name. For manual updates, copy the selected folders
 and [required runtimes](updates.md#app-dependencies-and-installed-versions)
 to the same paths on the SD card or USB drive. For a complete replacement

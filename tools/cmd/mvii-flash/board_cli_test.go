@@ -17,6 +17,24 @@ import (
 	"testing"
 )
 
+func TestBoardOTAFlag(t *testing.T) {
+	var help bytes.Buffer
+	printBoardHelp(&help)
+	if !strings.Contains(help.String(), "--ota [APP ...]") || strings.Contains(help.String(), "--update") {
+		t.Fatalf("incorrect OTA usage: %s", help.String())
+	}
+	for _, board := range []string{"j36-ultra", "alcatel-pixi7", "joinet-j13"} {
+		err := runBoardFlash([]string{board, "--update", "--list"}, nil, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), board+" --ota") {
+			t.Fatalf("%s should redirect users to --ota, got %v", board, err)
+		}
+	}
+	err := runBoardFlash([]string{"unknown", "--ota", "--list"}, nil, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "app updates are unavailable") {
+		t.Fatalf("expected unsupported OTA board, got %v", err)
+	}
+}
+
 func boardTestHash(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
 func boardTestBoot() []byte {
 	data := make([]byte, 6144)

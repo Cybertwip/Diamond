@@ -1968,6 +1968,9 @@ impl SoundCue {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SetupStep { Waiting, Language, Clock, Complete }
+
 #[derive(Clone)]
 struct Settings {
     volume: u8,
@@ -1984,6 +1987,18 @@ struct Settings {
     language: Option<usize>,
 }
 impl Settings {
+    // The bootloader passes a locale only for a tagged choice in the RTC.
+    // A dashboard on flash can appear before userdata is mounted, then be
+    // replaced by the apps dashboard. Neither should ask a second time.
+    fn setup_step(&mut self, retained: Option<usize>, clock_valid: bool, ready: bool) -> SetupStep {
+        self.language = self.language.or(retained);
+        self.clock_configured |= clock_valid;
+        if self.language.is_some() && self.clock_configured { SetupStep::Complete }
+        else if !ready { SetupStep::Waiting }
+        else if self.language.is_none() { SetupStep::Language }
+        else { SetupStep::Clock }
+    }
+
     fn from_fields(fields: &Fields) -> Self {
         let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: true, notification_mode: phone_notifications::Mode::Alert, gamepad_protocol: Default::default(), language: None };
         for (key, value) in fields {
@@ -2034,6 +2049,29 @@ impl Settings {
         fs::write(format!("{BACKLIGHT}/brightness"), (max * u32::from(self.brightness) / 100).max(1).to_string())
     }
 }
+#[test]
+fn first_setup_uses_confirmed_steps_and_waits_for_userdata() {
+    use SetupStep::*;
+    let mut s = Settings::from_fields(&Fields::new());
+    assert_eq!(s.setup_step(None, false, false), Waiting);
+    assert_eq!(s.setup_step(None, false, true), Language);
+    s.language = Some(2);
+    assert_eq!(s.setup_step(None, false, true), Clock);
+    s.clock_configured = true;
+    let mut reboot = Settings::from_fields(&s.fields());
+    assert_eq!(reboot.setup_step(Some(0), false, true), Complete);
+    assert_eq!(reboot.language, Some(2));
+    let mut flash = Settings::from_fields(&Fields::new());
+    assert_eq!(flash.setup_step(Some(0), true, false), Complete);
+    let mut only_language = Settings::from_fields(&Fields::new());
+    assert_eq!(only_language.setup_step(Some(4), false, false), Waiting);
+    assert_eq!(only_language.setup_step(Some(4), false, true), Clock);
+    let mut only_clock = Settings::from_fields(&Fields::new());
+    assert_eq!(only_clock.setup_step(None, true, true), Language);
+    only_clock.language = Some(0);
+    assert_eq!(only_clock.setup_step(None, true, true), Complete);
+}
+
 #[test]
 fn gamepad_protocol_persists_independently_of_usb_mode() {
     use shared_dashboard::GamepadProtocol;
@@ -2790,9 +2828,11 @@ impl StorageStatus {
         let usb = if switching { String::new() } else {
             read(if mode == "pc" { diamond_j36::USB_PC_STATUS } else { diamond_j36::USB_HOST_STATUS })
         };
+        let mut attachment = read(layout::USB_ATTACHMENT);
+        if !attachment.is_empty() && attachment == read(layout::USB_SEEN) { attachment.clear(); }
         Self {
             mode, switching, ready, local: ready && Path::new("/storage-local").exists(), notice, usb,
-            attachment: read(layout::USB_ATTACHMENT), update: read(layout::UPDATE_OFFER), sd: read(layout::SD_OFFER),
+            attachment, update: read(layout::UPDATE_OFFER), sd: read(layout::SD_OFFER),
             erase_percent: read(layout::SD_ERASE_PERCENT).trim().parse().ok().filter(|&n| n <= 100),
         }
     }
@@ -3368,6 +3408,10 @@ fn main() -> io::Result<()> {
     let pending = preferences::read(Path::new(layout::SETTINGS_PENDING)).unwrap_or_default();
     fields.extend(pending.clone());
     let mut settings = Settings::from_fields(&fields);
+    let retained_language = localization::device_language().ok().flatten().or_else(localization::boot_language);
+    let setup = settings.setup_step(retained_language, clock::now().is_some(), loaded_preferences);
+    // Keep first boot usable if the internal volume cannot be read.
+    let mut setup_wait = (setup == SetupStep::Waiting).then(|| Instant::now() + Duration::from_secs(3));
     let mut alerts=phone_notifications::Overlay::new(settings.notification_mode);
     let alert_client=phone_notifications::Client::new();
     let (save_tx, save_rx) = mpsc::channel();
@@ -3457,13 +3501,9 @@ fn main() -> io::Result<()> {
 
     let mut mode_pending: Option<&str> = None;
     screen.light = settings.light;
-    // A retained RTC locale preselects the flag on fresh media, but only a
-    // saved installation preference completes its first-run language setup.
-    let mut language_selected = settings.language
-        .or_else(|| localization::device_language().ok().flatten())
-        .or_else(localization::boot_language).unwrap_or(0);
+    let mut language_selected = settings.language.unwrap_or(0);
     localization::set(language_selected);
-    let mut language_picker = settings.language.is_none();
+    let mut language_picker = setup == SetupStep::Language;
     let mut initial_settings = false;
     let mut wifi = wifi::Wifi::new();
     let mut status = wifi::Status::default();
@@ -3486,7 +3526,7 @@ fn main() -> io::Result<()> {
     let mut cue: Option<SoundCue> = None;
     let mut last_cue = Instant::now();
     let mut vault = native_panel::Panel::default();
-    let mut setup_required = !settings.clock_configured || language_picker;
+    let mut setup_required = setup != SetupStep::Complete;
     let mut clock_busy = false;
     let mut jack = None;
     let (jack_tx, jack_rx) = mpsc::sync_channel(1);
@@ -3501,7 +3541,7 @@ fn main() -> io::Result<()> {
     let mut info_rx: Option<mpsc::Receiver<Vec<(String,String)>>> = None;
     let mut next_info = Instant::now();
     let mut calibration = false;
-    let mut clock_editor: Option<([u64; 5], usize)> = if !language_picker && !settings.clock_configured {
+    let mut clock_editor: Option<([u64; 5], usize)> = if setup == SetupStep::Clock {
         Some((clock::now().unwrap_or([2020,1,1,0,0]),0))
     } else { None };
     let mut child: Option<Child> = None;
@@ -3696,6 +3736,7 @@ fn main() -> io::Result<()> {
                         loaded_preferences = true;
                         read_on_mount = false;
                         settings = restored;
+                        settings.setup_step(retained_language, clock::now().is_some(), true);
                         save.changes.previous = settings.fields();
                         screen.light = settings.light;
                         if !standby { display.submit(Some(settings.clone())); }
@@ -3704,16 +3745,8 @@ fn main() -> io::Result<()> {
                             language_selected = language;
                             localization::set(language);
                             splash_locale.submit(language);
-                            if setup_required {
-                                language_picker = false;
-                                if settings.clock_configured && !clock_busy {
-                                    clock_editor = None;
-                                    setup_required = false;
-                                } else if !settings.clock_configured && clock_editor.is_none() {
-                                    clock_editor = Some((clock::now().unwrap_or([2020,1,1,0,0]),0));
-                                }
-                            }
                         }
+                        if setup_required { setup_wait = Some(frame); }
                     }
                 }
                 Err(error) => {
@@ -3727,8 +3760,19 @@ fn main() -> io::Result<()> {
                 }
             }
         }
+        if setup_wait.is_some_and(|until| frame >= until) && !clock_busy {
+            setup_wait = None;
+            let step = settings.setup_step(retained_language, clock::now().is_some(), true);
+            setup_required = step != SetupStep::Complete;
+            language_picker = step == SetupStep::Language;
+            if step == SetupStep::Clock {
+                clock_editor.get_or_insert(([2020,1,1,0,0],0));
+            } else {
+                clock_editor = None;
+            }
+        }
         if exit_pending.is_none() && frame >= next_preferences_check {
-            next_preferences_check = frame + Duration::from_secs(1);
+            next_preferences_check = frame + if setup_wait.is_some() { Duration::from_millis(100) } else { Duration::from_secs(1) };
             let mounted = read_on_mount && layout::preferences_ready();
             if mounted || next_save_attempt.is_some_and(|when| frame >= when) {
                 if mounted { read_on_mount = false; }
@@ -4322,9 +4366,9 @@ fn main() -> io::Result<()> {
                 match key {
                     103|105=>prompt.selected=(prompt.selected+shared_dashboard::USB_MODES.len()-1)%shared_dashboard::USB_MODES.len(),
                     106|108=>prompt.selected=(prompt.selected+1)%shared_dashboard::USB_MODES.len(),
-                    1|0x131=>dismiss=true,
-                    28|0x130|0x13b=>{
-                        let mode=shared_dashboard::USB_MODES[prompt.selected];
+                    1|0x131|28|0x130|0x13b=>{
+                        let mode=if matches!(key, 1|0x131) { shared_dashboard::UsbMode::Standard }
+                                 else { shared_dashboard::USB_MODES[prompt.selected] };
                         if mode==shared_dashboard::UsbMode::Gamepad && !Path::new("/usb/system/bin/gamepad-usb").is_file() {continue;}
                         let request=format!("{} {}",prompt.token.trim(),mode.request(settings.gamepad_protocol));
                         if fs::write("/storage-mode-request.tmp",request).and_then(|_|fs::rename("/storage-mode-request.tmp",layout::MODE_REQUEST)).is_ok() { dismiss=true; }
@@ -4451,7 +4495,7 @@ fn main() -> io::Result<()> {
                 }
             }
         }
-        let gip = pad_controls && pad_mode==Some("gip") && !power_menu && exit_pending.is_none();
+        let gip = pad_controls && !setup_required && pad_mode==Some("gip") && !power_menu && exit_pending.is_none();
         if gip { gip_view.discover(frame,&devices); }
         let app_owns_keyboard = child.is_some() && app_control.as_ref().is_none_or(|c|c.ready) && paused.is_none()
             && !power_menu && pairing.is_none() && !standby
@@ -4507,7 +4551,7 @@ fn main() -> io::Result<()> {
                 }
                 continue;
             }
-            if pad_controls && !standby && !power_menu && exit_pending.is_none() {
+            if pad_controls && !setup_required && !standby && !power_menu && exit_pending.is_none() {
                 if !gip && matches!(key,0x13c|88) {
                     pad_controls = false;
                     settings_open = true;
@@ -4654,6 +4698,7 @@ fn main() -> io::Result<()> {
                         settings.language = Some(language_selected);
                         localization::set(language_selected);
                         splash_locale.submit(language_selected);
+                        settings.clock_configured |= clock::now().is_some();
                         generation += 1;
                         save.submit(generation, &settings);
                         language_picker = false;
@@ -5109,7 +5154,7 @@ fn main() -> io::Result<()> {
         }
         status.draw(&mut screen);
         shared_dashboard::divider(&mut screen);
-        if pad_controls {
+        if pad_controls && !setup_required {
             screen.text(24,49,usb_label(pad_mode.unwrap_or("hid")),2,0xb7c4d9);
             if pad_mode==Some("gip") {
                 gip_view.draw(&mut screen,&home_meshes[0],Instant::now());
@@ -5130,7 +5175,7 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
-        if !wifi.active() && recent_selection.is_none() { shared_dashboard::title(&mut screen,if setup_required { "FIRST TIME SETUP" } else if device_info_open { "DEVICE INFO" } else if settings_open { "SETTINGS" } else if let Some(b) = &browsing { if b.media { "MEDIA" } else { "STORAGE" } } else if home { "HOME" } else { "GAME LIBRARY" }); }
+        if !wifi.active() && recent_selection.is_none() { shared_dashboard::title(&mut screen,if setup_required && setup_wait.is_none() { "FIRST TIME SETUP" } else if device_info_open { "DEVICE INFO" } else if settings_open { "SETTINGS" } else if let Some(b) = &browsing { if b.media { "MEDIA" } else { "STORAGE" } } else if home { "HOME" } else { "GAME LIBRARY" }); }
         if language_picker {
             draw_language_picker(&mut screen,language_selected);
             notifications.draw(&mut screen, true);
@@ -5139,7 +5184,7 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
         }
-        if setup_required {
+        if setup_required && setup_wait.is_none() {
             if let Some((value,field)) = &clock_editor {
                 draw_clock_editor(&mut screen,value,*field,true,clock_busy);
             } else {

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -27,6 +28,57 @@ func TestUpdatePaths(t *testing.T) {
 	if !updateFile("virtua/component.ctw", 200) || updateFile("virtua/component.ctw", 1<<30) ||
 		!updateFile("system-runtime/"+strings.Repeat("a", 64)+".ctw", blockSize+17) {
 		t.Fatal("invalid transfer boundaries")
+	}
+}
+
+func TestPayloadWindowsAndLegacyFile(t *testing.T) {
+	body := bytes.Repeat([]byte("x"), blockSize+17)
+	for _, stream := range []bool{false, true} {
+		var out, replies bytes.Buffer
+		deadlines := 0
+		l := updateLink{
+			reader: bufio.NewReader(io.MultiReader(bytes.NewReader(body), strings.NewReader("COMMIT\n"))),
+			writer: &replies, idle: 10 * time.Second,
+			deadline: func(time.Time) error { deadlines++; return nil },
+		}
+		if err := l.payload(context.Background(), &out, uint64(len(body)), stream); err != nil {
+			t.Fatal(err)
+		}
+		windows := (len(body) + transferWindow - 1) / transferWindow
+		line, err := l.reader.ReadString('\n')
+		if deadlines < windows || !bytes.Equal(body, out.Bytes()) || err != nil || line != "COMMIT\n" {
+			t.Fatal("incomplete payload or command overread")
+		}
+		if !stream {
+			windows = 0
+		}
+		if replies.String() != strings.Repeat("READY\n", windows) {
+			t.Fatal("wrong flow control for sender")
+		}
+	}
+}
+
+func TestInterruptedWindowAndFailedSyncStopImport(t *testing.T) {
+	var out, replies bytes.Buffer
+	l := updateLink{
+		reader:   bufio.NewReader(strings.NewReader("incomplete")),
+		writer:   &replies,
+		deadline: func(time.Time) error { return nil },
+		idle:     time.Second,
+	}
+	if err := l.payload(context.Background(), &out, transferWindow, true); err == nil ||
+		out.Len() != 0 || replies.String() != "READY\n" {
+		t.Fatal("accepted a partial window")
+	}
+	failure := fmt.Errorf("card sync failed")
+	pending := make(chan error, 1)
+	pending <- failure
+	syncer := importSync{pending}
+	if err := saveWithSync(filepath.Join(t.TempDir(), "part"), func(*os.File) error { return nil }, &syncer); err != failure {
+		t.Fatalf("previous sync error lost: %v", err)
+	}
+	if err := syncer.finish(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -62,7 +114,11 @@ func TestPairedLocalUpdater(t *testing.T) {
 	bootPath := f.sign(boot, 12, []byte("ANDROID!dashboard"))
 	write(filepath.Join(src, "update.ctw"), f.files[bootPath])
 	for _, slug := range []string{systemRuntime, launcherRuntime, "virtua", "openxcloud"} {
-		item := f.signComponent(slug, 11, bytes.Repeat([]byte(slug), 7000))
+		payload := bytes.Repeat([]byte(slug), 7000)
+		if slug == launcherRuntime {
+			payload = bytes.Repeat([]byte("payload"), blockSize/7+155)
+		}
+		item := f.signComponent(slug, 11, payload)
 		for path, data := range f.files {
 			if strings.HasPrefix(path, item.path("")) {
 				write(filepath.Join(src, slug, filepath.Base(path)), data)
@@ -120,7 +176,7 @@ app.main()
 			checks, staged := 0, false
 			link := updateLink{bufio.NewReader(conn), conn, conn.SetReadDeadline,
 				func(string) bool { checks++; return mode != "unpaired" && (mode != "revoked" || checks == 1) },
-				func() (*os.File, error) { return openDir(media) }, func() { staged = true }}
+				func() (*os.File, error) { return openDir(media) }, func() { staged = true }, 10 * time.Second}
 			err = f.receiveUpdate(ctx, installed{10, 9}, link)
 			if err != nil {
 				fmt.Fprintln(conn, "ERR", err)

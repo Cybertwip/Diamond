@@ -160,7 +160,7 @@ func printBoardHelp(out io.Writer) {
 Usage:
   flash [gui]
   flash j36-ultra|alcatel-pixi7|joinet-j13|vizio-m260va-mx gui
-  flash j36-ultra|alcatel-pixi7|joinet-j13 --update [APP ...] [--list | --dry-run | --check]
+  flash j36-ultra|alcatel-pixi7|joinet-j13 --ota [APP ...] [--list | --dry-run | --check]
         [--source DIR] [--arch arm|arm64] [--host IP | --usb | --port PORT]
   flash j36-ultra --reboot [--device ID] [--dry-run]
   flash alcatel-pixi7 --reboot [--device ID] [--dry-run]
@@ -186,11 +186,11 @@ M260VA upload replaces the Mega 2560 sketch. TV flash uses its VGA UART and
 checks an 8 MiB NOR image. Direct SPI uses a separate sketch, flashrom and a
 detached chip in a voltage-matched fixture. See docs/vizio/m260va before wiring.
 
-Use --update on a running Diamond device to stage signed apps and their shared
+Use --ota on a running Diamond device to stage signed apps and their shared
 dependencies over LAN or paired USB Debug. Use --list for names, or --help for
 all update options. A standalone package can use --source DIR to select the
-signed app update directory. For example, run flash j36-ultra --update xbox virtua.
-Run flash j36-ultra --update dashboard separately for the signed dashboard
+signed app update directory. For example, run flash j36-ultra --ota xbox virtua.
+Run flash j36-ultra --ota dashboard separately for the signed dashboard
 and kernel update. LK remains a separate host operation.
 
 Apps use build/package/arm/apps.img with apps.img.sha256 or the signed
@@ -369,6 +369,9 @@ func runBoardFlash(args []string, in io.Reader, out, stderr io.Writer) error {
 	// Route updates before board-specific commands, including the J13 flasher.
 	// A missing helper or invalid selection must never enter the image path.
 	if len(args) >= 2 && args[1] == "--update" {
+		return fmt.Errorf("use flash %s --ota for signed updates", args[0])
+	}
+	if len(args) >= 2 && args[1] == "--ota" {
 		board := canonicalBoard(args[0])
 		switch board {
 		case "j36-ultra", "alcatel-pixi7", "joinet-j13":

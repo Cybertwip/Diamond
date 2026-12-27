@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-"""Exercise flash --update selection and transport fallback without any board."""
+"""Exercise flash --ota selection and transport fallback without any board."""
 import contextlib
 import io
 from pathlib import Path
@@ -30,10 +30,14 @@ class AppUpdate(unittest.TestCase):
 
     def test_wrapper_and_private_targets(self):
         for board in app.BOARDS:
-            cmd = [str(ROOT / "flash"), board, "--update"]
+            cmd = [str(ROOT / "flash"), board, "--ota"]
             names = subprocess.check_output([*cmd, "--list"], text=True)
             self.assertIn("dashboard", names)
             self.assertNotIn("system-runtime", names)
+            self.assertIn("./flash BOARD --ota", subprocess.check_output([*cmd, "--help"], text=True))
+            old = subprocess.run([*cmd[:2], "--update", "--list"], text=True, capture_output=True)
+            self.assertEqual(old.returncode, 2)
+            self.assertIn(f"./flash {board} --ota", old.stderr)
         for slug in ("lk", "usr-bin", "libc", "system-runtime", "windows-runtime", "full", "../"):
             self.args.apps = [slug]
             with self.assertRaises(ValueError):
@@ -100,6 +104,64 @@ class AppUpdate(unittest.TestCase):
              patch.object(app.debug, "ports") as ports, self.assertRaisesRegex(ValueError, "multiple boards"):
             app.transfer(self.args, {})
         ports.assert_not_called()
+
+    def test_delayed_usb_enumeration(self):
+        self.args.usb = True
+        with patch.object(app.debug, "ports", side_effect=[[], [], ["j36"]]), \
+             patch.object(app.time, "sleep"), \
+             patch.object(app.debug, "connection", side_effect=app.debug.PortBusy("busy")) as opened, \
+             self.assertRaises(app.debug.PortBusy):
+            app.transfer(self.args, {})
+        self.assertEqual(opened.call_args.args, ("j36",))
+
+    def test_invalid_inventory_releases_the_connection(self):
+        self.args.check = True
+        hello = f"{app.PROTOCOL} j36-ultra arm {'0' * 64}\n".encode()
+        for inventory in (b"{", b"[]"):
+            replies = io.BytesIO(hello + inventory + b"\nDONE\n")
+            sent = io.BytesIO()
+            with patch.object(app.debug, "host_identity", return_value=(None, b"key")), \
+                 patch.object(app.debug, "sign_challenge", return_value=b"proof"), \
+                 self.assertRaises(ValueError):
+                app.session((replies.read, sent.write), self.args, {})
+            self.assertEqual(sent.getvalue().splitlines()[1:], [b"QUIT"])
+            self.assertFalse(replies.read())
+
+    def test_dashboard_progress_is_throttled_and_cumulative(self):
+        log = io.StringIO()
+        with patch.object(app.time, "monotonic", side_effect=[10, 11, 12, 13, 14]), \
+             contextlib.redirect_stdout(log):
+            progress = app.upload_progress("update.ctw")
+            for _ in range(4):
+                progress(1 << 20)
+        self.assertEqual(log.getvalue().splitlines(), [
+            "  update.ctw  2.0 MiB sent  1.00 MiB/s",
+            "  update.ctw  4.0 MiB sent  1.00 MiB/s",
+        ])
+
+    def test_transfer_framing_and_short_writes(self):
+        data = bytes(range(256)) * 16384 + b"end"
+        for windowed in (False, True):
+            with self.subTest(windowed=windowed):
+                out = io.BytesIO()
+                def short_write(buf):
+                    return out.write(buf[:3071])
+                count = (len(data) + app.TRANSFER_WINDOW - 1) // app.TRANSFER_WINDOW
+                responses = io.BytesIO(b"READY\n" * (count if windowed else 0) + b"OK\n")
+                progress = []
+                app.send_file((responses.read, short_write), "test", data, windowed, progress.append)
+                header = f"{'STREAM' if windowed else 'FILE'} test {len(data)}\n".encode()
+                self.assertEqual(out.getvalue(), header + data)
+                self.assertEqual(sum(progress), len(data))
+                self.assertLessEqual(max(progress), app.TRANSFER_WINDOW)
+                self.assertFalse(responses.read())
+
+    def test_device_storage_error_stops_next_window(self):
+        out = io.BytesIO()
+        replies = io.BytesIO(b"READY\nERR no space left on device\n")
+        with self.assertRaisesRegex(app.debug.CommandError, "no space"):
+            app.send_file((replies.read, out.write), "test", bytes(app.TRANSFER_WINDOW + 1), True)
+        self.assertEqual(len(out.getvalue().split(b"\n", 1)[1]), app.TRANSFER_WINDOW)
 
 
 if __name__ == "__main__":

@@ -81,13 +81,32 @@ def ports():
                   if is_debug_device(p.vid,p.pid,p.product,allow_missing=True))
 
 
+def serial_write(fd, data, timeout, early_reply=None):
+    # A CDC driver can accept a short write before it reaches the write
+    # low-water mark used by select(). Retry the actual nonblocking write
+    # even if the driver misses a writable notification.
+    import select
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return os.write(fd, data[:16384])
+        except BlockingIOError:
+            pass
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Bridge write timed out")
+        readable, _, _ = select.select([fd] if early_reply else [], [fd], [], min(remaining, .05))
+        if readable:
+            early_reply()
+
+
 @contextmanager
-def serial_transport(port, io_timeout=3):
+def serial_transport(port, io_timeout=3, early_reply=None):
     if os.name == "nt":
         import serial
         with serial.Serial(port, 115200, timeout=io_timeout, write_timeout=io_timeout) as channel:
             channel.reset_input_buffer()
-            yield channel.read, channel.write
+            yield channel.read, lambda data: channel.write(data[:16384])
         return
     import select
     import termios
@@ -97,13 +116,18 @@ def serial_transport(port, io_timeout=3):
         saved = termios.tcgetattr(fd)
         tty.setraw(fd)
         def read(count):
-            if not select.select([fd], [], [], io_timeout)[0]:
-                raise TimeoutError("Bridge response timed out")
-            return os.read(fd, count)
+            deadline = time.monotonic() + io_timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+                    raise TimeoutError("Bridge response timed out")
+                try:
+                    return os.read(fd, count)
+                except BlockingIOError:
+                    continue
         def write(data):
-            if not select.select([], [fd], [], io_timeout)[1]:
-                raise TimeoutError("Bridge write timed out")
-            return os.write(fd, data)
+            return serial_write(fd, data, io_timeout, on_reply)
+        on_reply = (lambda: early_reply((read, write))) if early_reply else None
         try:
             yield read, write
         finally:
@@ -132,7 +156,7 @@ class PortBusy(OSError):
 
 
 @contextmanager
-def connection(port, timeout=5, io_timeout=3, transferring=False):
+def connection(port, timeout=5, io_timeout=3, transferring=False, early_reply=None):
     # Every process sharing a CDC stream must finish its frame before another
     # can begin authentication or a transfer. Followers release each poll.
     with port_record(port).with_suffix(".lock").open("a+b") as lock:
@@ -164,7 +188,8 @@ def connection(port, timeout=5, io_timeout=3, transferring=False):
         if interrupted.exists():
             time.sleep(11)
             interrupted.unlink(missing_ok=True)
-        with serial_transport(port, io_timeout) as channel:
+        options = {"early_reply": early_reply} if early_reply else {}
+        with serial_transport(port, io_timeout, **options) as channel:
             if transferring:
                 interrupted.touch()
             try:

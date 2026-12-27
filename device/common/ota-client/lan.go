@@ -25,6 +25,7 @@ import (
 
 const updatePort = ":47784"
 const updateProtocol = "DIAMOND-OTA/1"
+const transferWindow = 256 << 10
 
 type localInventory struct {
 	*componentInventory
@@ -124,6 +125,21 @@ type updateLink struct {
 	paired   func(string) bool
 	media    func() (*os.File, error)
 	staged   func()
+	idle     time.Duration
+}
+
+// A long transfer on slow storage can exceed a fixed session deadline
+// even while blocks keep arriving. Bound individual replies instead.
+type updateOutput struct {
+	io.Writer
+	setDeadline func(time.Time) error
+}
+
+func (out updateOutput) Write(data []byte) (int, error) {
+	if err := out.setDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return 0, err
+	}
+	return out.Writer.Write(data)
 }
 
 func (l updateLink) command(timeout time.Duration) ([]string, error) {
@@ -135,6 +151,47 @@ func (l updateLink) command(timeout time.Duration) ([]string, error) {
 		return nil, err
 	}
 	return strings.Split(string(line[:len(line)-1]), " "), nil
+}
+
+// A slow SD write or USB bus reset must not consume the time budget for
+// the rest of a file. Keep legacy FILE transfers readable and let newer
+// senders wait for the receiver before queuing each bounded window.
+func (l updateLink) payload(ctx context.Context, out io.Writer, size uint64, stream bool) error {
+	buf := make([]byte, min(size, transferWindow))
+	for size > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if stream {
+			if _, err := fmt.Fprintln(l.writer, "READY"); err != nil {
+				return err
+			}
+		}
+		part := buf[:min(size, transferWindow)]
+		for remaining := part; len(remaining) > 0; {
+			// Only time spent waiting for input counts, never media writes.
+			if err := l.deadline(time.Now().Add(l.idle)); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			n, err := l.reader.Read(remaining)
+			remaining = remaining[n:]
+			if err != nil && (err != io.EOF || len(remaining) != 0) {
+				return err
+			}
+		}
+		n, err := out.Write(part)
+		if err != nil {
+			return err
+		}
+		if n != len(part) {
+			return io.ErrShortWrite
+		}
+		size -= uint64(n)
+	}
+	return nil
 }
 
 func (c client) receiveUpdate(ctx context.Context, current installed, l updateLink) error {
@@ -162,7 +219,11 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 	if err != nil {
 		return err
 	}
-	if err = json.NewEncoder(l.writer).Encode(localInventory{inventory, current.boot}); err != nil {
+	reply := struct {
+		localInventory
+		Window int `json:"window_bytes"`
+	}{localInventory{inventory, current.boot}, transferWindow}
+	if err = json.NewEncoder(l.writer).Encode(reply); err != nil {
 		return err
 	}
 	fields, err = l.command(2 * time.Minute)
@@ -197,13 +258,15 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 	}()
 	// The second proof binds approval to exactly the signed indexes sent
 	// over this connection. Those indexes in turn authenticate all blocks.
+	var syncer importSync
+	defer syncer.finish()
 	indexes := sha256.New()
 	var total uint64
 	for n := 0; ; n++ {
 		if _, err = fmt.Fprintln(l.writer, "OK"); err != nil {
 			return err
 		}
-		fields, err = l.command(30 * time.Second)
+		fields, err = l.command(l.idle)
 		if err != nil {
 			return err
 		}
@@ -211,6 +274,9 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 			return ctx.Err()
 		}
 		if len(fields) == 2 && fields[0] == "COMMIT" {
+			if err := syncer.finish(); err != nil {
+				return err
+			}
 			message := append([]byte(hello+" COMMIT "), indexes.Sum(nil)...)
 			if n == 0 || !updateProof(public, fields[1], message) || !l.paired(key) || !sameDir(dir) {
 				return errors.New("update authorization failed or expired")
@@ -225,7 +291,7 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 			}
 			return err
 		}
-		if len(fields) != 3 || fields[0] != "FILE" || n >= 1024 {
+		if len(fields) != 3 || (fields[0] != "FILE" && fields[0] != "STREAM") || n >= 1024 {
 			return errors.New("invalid app transfer")
 		}
 		name := fields[1]
@@ -237,12 +303,8 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 				n == 1 && c.id == 3 && name == "stock-boot.img" && size == stockSize) {
 				return errors.New("invalid dashboard update file")
 			}
-			if err = l.deadline(time.Now().Add(2 * time.Minute)); err != nil {
-				return err
-			}
 			if err = save(filepath.Join(anchor(dir), name), func(out *os.File) error {
-				_, err := io.CopyN(io.MultiWriter(out, indexes), l.reader, int64(size))
-				return err
+				return l.payload(ctx, io.MultiWriter(out, indexes), size, fields[0] == "STREAM")
 			}); err != nil {
 				return err
 			}
@@ -263,14 +325,13 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 		if err != nil {
 			return err
 		}
-		err = save(filepath.Join(anchor(component), file), func(out *os.File) error {
+		err = saveWithSync(filepath.Join(anchor(component), file), func(out *os.File) error {
 			var dest io.Writer = out
 			if file == componentIndex {
 				dest = io.MultiWriter(out, indexes)
 			}
-			_, err := io.CopyN(dest, l.reader, int64(size))
-			return err
-		})
+			return l.payload(ctx, dest, size, fields[0] == "STREAM")
+		}, &syncer)
 		component.Close()
 		if err != nil {
 			return err
@@ -278,9 +339,9 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 	}
 }
 
-func (c client) updateSession(ctx context.Context, current installed, in io.Reader, out io.Writer, deadline func(time.Time) error) {
+func (c client) updateSession(ctx context.Context, current installed, in io.Reader, out updateOutput, deadline func(time.Time) error, idle time.Duration) {
 	l := updateLink{
-		reader: bufio.NewReaderSize(in, 4096), writer: out, deadline: deadline,
+		reader: bufio.NewReaderSize(in, 4096), writer: out, deadline: deadline, idle: idle,
 		paired: c.paired, media: updateMedia,
 		// A one-shot notification for the dashboard, independent of
 		// Internet reachability. Only the boot verifier installs updates.
@@ -338,10 +399,17 @@ func localUpdate(ctx context.Context, mode string, c *client, current installed)
 		return errors.New("this installation lacks component update support")
 	}
 	if mode == "receive" {
-		if err := os.Stdout.SetWriteDeadline(time.Now().Add(30 * time.Minute)); err != nil {
-			return err
-		}
-		c.updateSession(ctx, current, os.Stdin, os.Stdout, os.Stdin.SetReadDeadline)
+		// A USB mode change can end the parent bridge while this receiver
+		// is blocked in a read. Release the serial stream and clean up the
+		// private import directory before another bridge starts.
+		stop := context.AfterFunc(ctx, func() {
+			_ = os.Stdin.SetReadDeadline(time.Now())
+			_ = os.Stdout.SetWriteDeadline(time.Now())
+		})
+		defer stop()
+		// The USB host waits eleven seconds after abandoning a binary frame.
+		c.updateSession(ctx, current, os.Stdin, updateOutput{os.Stdout, os.Stdout.SetWriteDeadline},
+			os.Stdin.SetReadDeadline, 10*time.Second)
 		return nil
 	}
 	tcp, err := net.Listen("tcp4", updatePort)
@@ -371,8 +439,8 @@ func localUpdate(ctx context.Context, mode string, c *client, current installed)
 		case slots <- struct{}{}:
 			go func() {
 				defer func() { conn.Close(); <-slots }()
-				conn.SetWriteDeadline(time.Now().Add(30 * time.Minute))
-				c.updateSession(ctx, current, conn, conn, conn.SetReadDeadline)
+				c.updateSession(ctx, current, conn, updateOutput{conn, conn.SetWriteDeadline},
+					conn.SetReadDeadline, 2*time.Minute)
 			}()
 		default:
 			conn.Close()

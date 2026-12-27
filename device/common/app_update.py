@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PUBLIC_KEY = ctw.PUBLIC_KEY
 PORT = 47784
 PROTOCOL = "DIAMOND-OTA/1"
+TRANSFER_WINDOW = 256 << 10
 ALIASES = {"xbox": "openxcloud", "android": "android-runtime", "wifi": "wi-fi"}
 BOARDS = ("j36-ultra", "joinet-j13", "alcatel-pixi7")
 BOOT_LIMIT = {"j36-ultra": 9 << 20, "alcatel-pixi7": 30 << 20, "joinet-j13": 8962048 + (16 << 20)}
@@ -214,6 +215,45 @@ def send(channel, line):
     debug.write_all(channel, line.encode("ascii") + b"\n")
 
 
+def early_reply(channel):
+    # Older receivers can reject an upload (e.g. an SD write failure)
+    # while the host is still sending the body. Report that error now.
+    response(channel)
+    raise ValueError("unexpected response during USB write")
+
+
+def send_file(channel, name, data, windowed, progress=None):
+    # Only use receiver-paced transfers when advertised by the device.
+    # Releases which only implement FILE still receive exactly the old bytes.
+    stream = windowed and len(data) > TRANSFER_WINDOW
+    send(channel, f"{'STREAM' if stream else 'FILE'} {name} {len(data)}")
+    view = memoryview(data)
+    for offset in range(0, len(view), TRANSFER_WINDOW):
+        if stream:
+            response(channel, "READY")
+        chunk = view[offset:offset + TRANSFER_WINDOW]
+        debug.write_all(channel, chunk)
+        if progress:
+            progress(len(chunk))
+    response(channel, "OK")
+
+
+def upload_progress(name):
+    started = last_report = time.monotonic()
+    sent = 0
+
+    def report(count, detail=""):
+        nonlocal sent, last_report
+        sent += count
+        now = time.monotonic()
+        if now - last_report >= 2:
+            mib = sent / 2**20
+            print(f"  {name}  {mib:.1f} MiB sent  {mib / (now - started):.2f} MiB/s{detail}", flush=True)
+            last_report = now
+
+    return report
+
+
 def session(channel, args, manifests):
     hello = response(channel)
     prefix = f"{PROTOCOL} {args.board} {args.arch} "
@@ -222,10 +262,14 @@ def session(channel, args, manifests):
     key, public = debug.host_identity(False)
     proof = debug.sign_challenge(key, hello.encode(), "diamond-ota")
     send(channel, f"AUTH {public.hex()} {proof.hex()}")
-    inventory = response(channel)
+    inventory_line = response(channel)
     changed = set()
     try:
-        changed = plan(args, manifests, json.loads(inventory))
+        inventory = json.loads(inventory_line)
+        if not isinstance(inventory, dict):
+            raise ValueError("invalid device inventory")
+        windowed = inventory.get("window_bytes") == TRANSFER_WINDOW
+        changed = plan(args, manifests, inventory)
     finally:
         if args.check or not changed:
             send(channel, "QUIT")
@@ -237,19 +281,19 @@ def session(channel, args, manifests):
     indexes = hashlib.sha256()
     for name, meta in manifests.items():
         if name == "dashboard":
+            print("Sending dashboard…", flush=True)
             for filename, data in dashboard_files(args, meta):
                 indexes.update(data)
-                send(channel, f"FILE {filename} {len(data)}")
-                debug.write_all(channel, data)
-                response(channel, "OK")
+                send_file(channel, filename, data, windowed, upload_progress(filename))
             continue
         indexes.update(meta.signed)
-        send(channel, f"FILE {name}/{components.MANIFEST} {len(meta.signed)}")
-        debug.write_all(channel, meta.signed)
-        response(channel, "OK")
+        send_file(channel, f"{name}/{components.MANIFEST}", meta.signed, windowed)
         if name in changed:
-            print(f"Sending {name}…", flush=True)
-            for digest in dict.fromkeys(meta.hashes):
+            blocks = dict.fromkeys(meta.hashes)
+            block_count = f"{len(blocks)} block" + ("s" if len(blocks) != 1 else "")
+            print(f"Sending {name} ({block_count})…", flush=True)
+            progress = upload_progress(name)
+            for index, digest in enumerate(blocks, 1):
                 filename = digest.hex() + ".ctw"
                 with (args.source / name / filename).open("rb") as part:
                     data = part.read(ctw.BLOCK + ctw.PART.size + 1)
@@ -257,14 +301,19 @@ def session(channel, args, manifests):
                         or data[:ctw.PART.size] != ctw.PART.pack(ctw.PART_MAGIC, meta.arch, meta.version)
                         or hashlib.sha256(data[ctw.PART.size:]).digest() != digest):
                     raise ValueError(f"changed block in {name}")
-                send(channel, f"FILE {name}/{filename} {len(data)}")
-                debug.write_all(channel, data)
-                response(channel, "OK")
+                try:
+                    send_file(channel, f"{name}/{filename}", data, windowed,
+                              lambda n: progress(n, f"  block {index}/{len(blocks)}"))
+                except OSError as exc:
+                    raise OSError(f"{name} block {index}/{len(blocks)}: {exc}. "
+                                  "Transfer interrupted before commit.") from exc
+            print(f"  {name}  {block_count} received", flush=True)
     proof = debug.sign_challenge(key, (hello + " COMMIT ").encode() + indexes.digest(), "diamond-ota")
+    print("Verifying update on the device…", flush=True)
     try:
         send(channel, f"COMMIT {proof.hex()}")
         response(channel, "DONE")
-    except OSError as exc:
+    except (OSError, KeyboardInterrupt) as exc:
         raise ValueError("lost final acknowledgment. Check the device before retrying") from exc
     print("Update verified and staged. Leave the update drive inserted and restart Diamond to install.")
 
@@ -290,10 +339,17 @@ def transfer(args, manifests):
         print("Trying USB Debug…", flush=True)
     ports = [args.port] if args.port else debug.ports()
     if not ports:
+        # The serial interface appears after the PC storage function on macOS.
+        print("Waiting for USB Debug…", flush=True)
+        deadline = time.monotonic() + 8
+        while not ports and time.monotonic() < deadline:
+            time.sleep(.4)
+            ports = debug.ports()
+    if not ports:
         raise ValueError("no USB Debug device. Connect in PC Mode / USB Debug and pair with ./diamond-debug pair")
     if len(ports) > 1:
         raise ValueError("multiple USB devices, select --port")
-    with debug.connection(ports[0], io_timeout=180, transferring=True) as channel:
+    with debug.connection(ports[0], io_timeout=180, transferring=True, early_reply=early_reply) as channel:
         caps, namespace = debug.greet(channel)
         if "app-update-v1" not in caps:
             raise ValueError("this firmware lacks the app updater. Install an updated board and apps build first")
@@ -303,7 +359,7 @@ def transfer(args, manifests):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="./flash BOARD --update", description=__doc__)
+    parser = argparse.ArgumentParser(prog="./flash BOARD --ota", description=__doc__)
     parser.add_argument("board", choices=BOARDS, help=argparse.SUPPRESS)
     parser.add_argument("apps", nargs="*", type=str.lower, help="app names (default all built apps), or dashboard alone")
     parser.add_argument("--list", action="store_true", help="print supported app names")
@@ -340,5 +396,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        print("\nUpdate cancelled before commit.", file=sys.stderr)
+        sys.exit(130)
     except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError, debug.CommandError) as exc:
         sys.exit(f"Diamond update failed: {exc}")

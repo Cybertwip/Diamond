@@ -25,10 +25,14 @@ have nothing to send.
    is available. No browser, cloud upload or download mode is involved.
 
 ```sh
-./flash j36-ultra --update --list
-./flash j36-ultra --update --check
-./flash j36-ultra --update virtua xbox
+./flash j36-ultra --ota --list
+./flash j36-ultra --ota --check
+./flash j36-ultra --ota virtua xbox
 ```
+
+For large app and runtime transfers, `flash` shows the current block,
+MiB sent and average speed. If you cancel before verification, run the same
+command again to restart the transfer.
 
 Keep the drive attached and use **Restart now** after staging. Finish one
 installation before staging another. The updater preserves a pending or
@@ -37,12 +41,12 @@ the dashboard and drive before retrying.
 
 | Command | Operation |
 | --- | --- |
-| `./flash j36-ultra --update` | All newer changed apps and required dependencies |
-| `./flash j36-ultra --update android --dry-run` | Verify local packages offline without contacting a device |
-| `./flash j36-ultra --update windows --check` | Compare with a live device without writing to the drive |
-| `./flash j36-ultra --update virtua --host 192.168.1.42` | Select a device when broadcasts are blocked or multiple devices respond |
-| `./flash j36-ultra --update xbox --usb` | Force the paired USB Debug transport |
-| `./flash j36-ultra --update dashboard` | Stage the signed dashboard and kernel from `build/package/arm/j36-ultra/update.ctw` |
+| `./flash j36-ultra --ota` | All newer changed apps and required dependencies |
+| `./flash j36-ultra --ota android --dry-run` | Verify local packages offline without contacting a device |
+| `./flash j36-ultra --ota windows --check` | Compare with a live device without writing to the drive |
+| `./flash j36-ultra --ota virtua --host 192.168.1.42` | Select a device when broadcasts are blocked or multiple devices respond |
+| `./flash j36-ultra --ota xbox --usb` | Force the paired USB Debug transport |
+| `./flash j36-ultra --ota dashboard` | Stage the signed dashboard and kernel from `build/package/arm/j36-ultra/update.ctw` |
 
 The dashboard is an explicit, separate board update and requires a newer
 signed boot version. J13 also needs the matching `stock-boot.img`. LK is

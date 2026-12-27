@@ -139,19 +139,52 @@ func anchor(dir *os.File) string {
 }
 
 func save(path string, write func(*os.File) error) error {
+	return saveWithSync(path, write, nil)
+}
+
+// Network imports are private until commit. Overlap a single file's
+// sync with receipt of the next file, and drain before verification.
+type importSync struct {
+	pending <-chan error
+}
+
+func (s *importSync) finish() error {
+	if s.pending == nil {
+		return nil
+	}
+	err := <-s.pending
+	s.pending = nil
+	return err
+}
+
+func saveWithSync(path string, write func(*os.File) error, syncer *importSync) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
 	}
-	err = write(f)
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
+	if err = write(f); err != nil {
+		f.Close()
 		return err
 	}
-	return closeErr
+	flush := func() error {
+		err := f.Sync()
+		closeErr := f.Close()
+		if err != nil {
+			return err
+		}
+		return closeErr
+	}
+	if syncer == nil {
+		return flush()
+	}
+	if err = syncer.finish(); err != nil {
+		f.Close()
+		return err
+	}
+	done := make(chan error, 1)
+	syncer.pending = done
+	go func() { done <- flush() }()
+	return nil
 }
 
 func sameDir(f *os.File) bool {

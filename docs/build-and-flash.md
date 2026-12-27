@@ -87,7 +87,7 @@ before writing.
 
 ## Signed updates
 
-Use `./flash BOARD --update [APP ...]` while Diamond is running. This
+Use `./flash BOARD --ota [APP ...]` while Diamond is running. This
 requires an installed boot and apps release with the updater, plus a mounted
 writable SD card or supported USB drive with enough free space. Keep the
 drive attached and power connected through each restart.
@@ -102,7 +102,7 @@ This updates the boot image, including the kernel, and leaves LK in place.
 
 ```sh
 make -j16 j36-ultra WITH_APPS=1
-./flash j36-ultra --update dashboard
+./flash j36-ultra --ota dashboard
 ```
 
 Choose **Restart now** on the device and wait for Home. Pair again if
@@ -110,15 +110,15 @@ you approved the computer for one boot only. Then stage all newer changed
 apps and their dependencies with the following command.
 
 ```sh
-./flash j36-ultra --update
+./flash j36-ultra --ota
 ```
 
 To update just the three launchers and their dependencies, use
-`./flash j36-ultra --update virtua android windows` in place of the last
+`./flash j36-ultra --ota virtua android windows` in place of the last
 command. Choose **Restart now** after staging. The dashboard always needs
 its own command and restart. An app update alone leaves it unchanged.
 
-Use `./flash j36-ultra --update --list` for app names. Add `--dry-run` to
+Use `./flash j36-ultra --ota --list` for app names. Add `--dry-run` to
 verify local packages offline or `--check` to compare with the device
 without staging. See [Diamond updates](updates.md#send-an-update-from-a-computer)
 for package paths, other boards and connection options.

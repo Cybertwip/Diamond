@@ -19,6 +19,25 @@ spec.loader.exec_module(host)
 
 
 class DebugTransferTests(unittest.TestCase):
+    def test_write_retries_driver_after_missed_wakeup(self):
+        with patch.object(host.os, "write", side_effect=[BlockingIOError(), 4096]) as write, \
+             patch("select.select", return_value=([], [], [])) as wait:
+            self.assertEqual(host.serial_write(42, bytes(1 << 20), 10), 4096)
+            self.assertEqual(write.call_count, 2)
+            self.assertEqual(len(write.call_args.args[1]), 16384)
+            self.assertLess(wait.call_args.args[-1], 1)
+
+    def test_blocked_write_checks_early_device_error_and_keeps_deadline(self):
+        with patch.object(host.os, "write", side_effect=BlockingIOError()), \
+             patch("select.select", return_value=([42], [], [])), \
+             patch.object(host.time, "monotonic", side_effect=[0, 1, 0, 11]):
+            def rejected():
+                raise host.CommandError("rejected")
+            with self.assertRaisesRegex(host.CommandError, "rejected"):
+                host.serial_write(42, b"data", 10, rejected)
+            with self.assertRaises(TimeoutError):
+                host.serial_write(42, b"data", 10)
+
     def test_interrupted_upload_waits_before_next_greeting(self):
         for board in ("J36", "Pixi7", "J13"):
             with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp, \
