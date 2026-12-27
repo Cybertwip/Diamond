@@ -122,13 +122,13 @@ int main(int argc, char **argv) {
 #define DIAMOND_WINDOWS_CATALOG 1
 #include "debug-windows.h"
 static void capture(int fd, const char *leaf, char *const *args) {
-    if (fd < 0) exit(90);
+    if (fd < 0 || diamond_debug_windows_pe32(fd)) exit(90);
     puts(diamond_win_dll_overrides(leaf));
     puts(leaf);
     if (args) while (*args) puts(*args++);
     exit(0);
 }
-#define diamond_debug_windows_preflight diamond_debug_windows_pe32
+#define diamond_win_runtime_preflight() 0
 #define diamond_debug_windows_exec capture
 #include "windows-launch.c"
 ''')

@@ -25,6 +25,8 @@ Use a USB host hub to connect both a wired controller and the J36 over USB, or s
 
 On the updated J36, Stream shares player one with the built-in controller, including in games that were already running when Stream connected. Use the left stick and A for pointer navigation.
 
+Update the viewer and J36 dashboard to send input independently of video over USB. Wi-Fi also needs the current shared apps. Stream automatically uses the older per-frame input mode if the receiver requires it.
+
 Only a focused, live viewer sends input. Opening the controls, leaving the app or disconnecting a controller releases its inputs. Older J36 firmware can continue receiving video without input. Install the current dashboard and apps OTA for controls on both links.
 
 | J36 control | External keyboard |

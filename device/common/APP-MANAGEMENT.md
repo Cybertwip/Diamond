@@ -72,7 +72,9 @@ whether to keep it open or close it in [Recent Apps](#recent-apps).
   For a USB installation, run `./diamond-debug install /path/to/folder`.
   If the folder contains multiple EXEs, add `--exec bin/program.exe` to
   choose the entry point. The tile runs that file with its companion
-  files beside it. Any setup or unpacking is up to you. Programs installed
+  files beside it. Installers can create and update files in their package
+  folder. Replacing or removing the USB package also removes those files.
+  Keep persistent saves on Wine's C drive. Programs installed
   inside Wine open in their original profiles. The launcher reads
   embedded EXE icons. A matching `.ico` or `.png` beside an EXE or MSI
   can supply artwork when the file has none.
@@ -90,7 +92,10 @@ whether to keep it open or close it in [Recent Apps](#recent-apps).
   Virtua also looks for artwork beside the program, including `icon.png`.
   A Linux app without artwork keeps its label and a blank icon area.
 - Games deployed from Power Engine appear directly in **Virtua**. The
-  card shows the exported game name. After changing the game name, deploy
+  card shows the exported game name and icon. Virtua reads `icon.png`
+  beside the player, the selected `Content/PowerGameIcon.png` export, or
+  artwork embedded in a self-contained player. The PNG can be up to 4 MiB
+  and 2048 pixels per side. After changing the game name or icon, deploy
   again to update the existing card. Package titles can include spaces and
   differ from the slug or folder name. The launcher uses the deployment ID
   when no display name is available.

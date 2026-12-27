@@ -180,9 +180,9 @@ def desktop_ready(prefix):
 
 
 def restore_desktop(prefix, system):
+    """Finish an interrupted Wine file copy without resetting the SD registry."""
     import secrets
     import shutil
-    """Finish an interrupted Wine file copy without resetting the SD registry."""
     # Wine can return success from -u and still leave a missing/empty PE.
     # These three files are verbatim copies of the runtime's Windows modules.
     # Pin each parent on the private filesystem. Never follow a program's

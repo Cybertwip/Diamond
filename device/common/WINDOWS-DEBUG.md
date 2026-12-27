@@ -41,8 +41,12 @@ or prefix is unavailable at boot, normal on-demand startup still works.
 Opening the Windows catalog leaves Wine's server alone. First-time setup,
 repairs and guest processes wait for a user to open a Windows program.
 
-The supervisor rejects a missing or unsuitable card. The Windows package
-is exposed read-only. Programs using the same Wine prefix can modify its
+The supervisor rejects a missing or unsuitable card. A USB deployment can
+write beside its executable under `Z:\volumes\Installed\<id>` and change
+its own output on later launches. The original uploaded files stay protected.
+Replacing or removing the deployment removes files created beside it, so
+keep persistent saves on the shared C drive or back them up first.
+Programs using the same Wine prefix can modify its
 registry and files, so use only trusted programs. The runner does not elevate the
 application or download a Windows runtime when it starts. If the required
 Wine or SD storage is missing, the runner reports an unavailable runtime
@@ -67,11 +71,11 @@ exit 53 before the application's entry point.
 
 The same launcher runs selected executables on all boards. An installer
 controls its own extraction. The catalog never executes nearby scripts.
-It prefers an installed program with the same
-normalized filename as the source EXE. Tiles read the executable's PE
+It runs the selected EXE even if an installed game has a similar name.
+An installer can start a child program itself. Tiles read the executable's PE
 version resource and prefer FileDescription, then ProductName, then the
-existing filename label. Display names never change the launch path, the
-installed-program match or the saved tile order. Existing completed programs from older
+existing filename label. Display names never change the launch path or
+the saved tile order. Existing completed programs from older
 SD layouts remain discoverable without the original installer. The ARM32
 Wine build disables Quartz's incompatible optional DirectShow probe for
 `haloce.exe`. For the installed game in the private SD profile the ARM32
