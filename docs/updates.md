@@ -30,9 +30,10 @@ have nothing to send.
 ./flash j36-ultra --ota virtua xbox
 ```
 
-For large app and runtime transfers, `flash` shows the current block,
-MiB sent and average speed. If you cancel before verification, run the same
-command again to restart the transfer.
+On LAN and USB, `flash` reuses verified blocks and compresses data when useful.
+**MiB sent** measures traffic. **Effective speed** includes reused blocks.
+Older receivers need one full transfer of changed components to upgrade.
+If you cancel before verification, repeat the command.
 
 Keep the drive attached and use **Restart now** after staging. Finish one
 installation before staging another. The updater preserves a pending or

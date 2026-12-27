@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -94,7 +95,15 @@ func TestPairedLocalUpdater(t *testing.T) {
 	if _, err := os.Stat("../app_update.py"); err != nil {
 		t.Skip("host tool absent")
 	}
-	f := newFixture(t, "j36-ultra", "arm")
+	for _, pair := range [][2]string{{"j36-ultra", "arm"}, {"joinet-j13", "arm"}, {"alcatel-pixi7", "arm"}, {"alcatel-pixi7", "arm64"}} {
+		t.Run(pair[0]+"/"+pair[1], func(t *testing.T) {
+			testBoardTransfer(t, pair[0], pair[1])
+		})
+	}
+}
+
+func testBoardTransfer(t *testing.T, board, arch string) {
+	f := newFixture(t, board, arch)
 	base, src := t.TempDir(), t.TempDir()
 	f.componentDir = filepath.Join(base, ".diamond-ctw")
 	public, err := x509.MarshalPKIXPublicKey(f.key)
@@ -116,8 +125,24 @@ func TestPairedLocalUpdater(t *testing.T) {
 	for _, slug := range []string{systemRuntime, launcherRuntime, "virtua", "openxcloud"} {
 		payload := bytes.Repeat([]byte(slug), 7000)
 		if slug == launcherRuntime {
-			payload = bytes.Repeat([]byte("payload"), blockSize/7+155)
+			// Reconstruct the first block from installed data. Force the
+			// sender to supply a compressed replacement for the second.
+			payload = bytes.Repeat([]byte("payload"), blockSize/7+8192)
 		}
+		path := "opt/diamond/runtime/usr/bin/" + slug
+		header := make([]byte, 16)
+		binary.LittleEndian.PutUint16(header, 1)
+		binary.LittleEndian.PutUint16(header[2:], uint16(len(path)))
+		binary.LittleEndian.PutUint32(header[4:], 0755)
+		binary.LittleEndian.PutUint64(header[8:], uint64(len(payload)))
+		if slug == launcherRuntime || slug == "virtua" {
+			installed := bytes.Clone(payload)
+			if slug == launcherRuntime {
+				installed[len(installed)-1] ^= 1
+			}
+			write(filepath.Join(base, path), installed)
+		}
+		payload = append(append(header, path...), payload...)
 		item := f.signComponent(slug, 11, payload)
 		for path, data := range f.files {
 			if strings.HasPrefix(path, item.path("")) {
@@ -130,7 +155,11 @@ func TestPairedLocalUpdater(t *testing.T) {
 			write(filepath.Join(base, "etc", "diamond-component-content"), []byte(fmt.Sprintf("%s %x\n", slug, digest)))
 		}
 	}
-	for _, mode := range []string{"check", "unpaired", "revoked", "install", "dashboard"} {
+	modes := []string{"install"}
+	if board == "j36-ultra" {
+		modes = append(modes, "check", "unpaired", "revoked", "dashboard")
+	}
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			media := t.TempDir()
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -157,10 +186,10 @@ app.broadcasts = lambda: {'127.0.0.1'}
 app.NETWORKS = (app.ipaddress.ip_network('127.0.0.0/8'),)
 app.debug.host_identity(True)
 targets = ['dashboard'] if sys.argv[3]=='dashboard' else ['virtua', 'xbox']
-sys.argv = ['app_update.py', 'j36-ultra', *targets, '--source', sys.argv[1]] + (['--check'] if sys.argv[3]=='check' else [])
+sys.argv = ['app_update.py', sys.argv[4], '--arch', sys.argv[5], *targets, '--source', sys.argv[1]] + (['--check'] if sys.argv[3]=='check' else [])
 app.main()
 `
-			cmd := exec.CommandContext(ctx, "python3", "-B", "-c", script, src, fmt.Sprint(listener.Addr().(*net.TCPAddr).Port), mode)
+			cmd := exec.CommandContext(ctx, "python3", "-B", "-c", script, src, fmt.Sprint(listener.Addr().(*net.TCPAddr).Port), mode, board, arch)
 			cmd.Env = append(os.Environ(), "XDG_CONFIG_HOME="+base)
 			var output bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &output, &output
@@ -210,6 +239,12 @@ app.main()
 			}
 			if len(files) != 1 || files[0].Name() != "update" {
 				t.Fatal("unexpected staged data", files)
+			}
+			for _, expected := range []string{"launcher-runtime  2 blocks received  1 reused",
+				"virtua  1 block received  1 reused", "openxcloud  1 block received  0 reused"} {
+				if !strings.Contains(output.String(), expected) {
+					t.Fatalf("missing %q in %s", expected, &output)
+				}
 			}
 			for _, name := range []string{"virtua", "openxcloud", launcherRuntime, receipt} {
 				if _, err := os.Stat(filepath.Join(media, "update", name)); err != nil {

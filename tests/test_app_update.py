@@ -2,6 +2,8 @@
 """Exercise flash --ota selection and transport fallback without any board."""
 import contextlib
 import io
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +11,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "device/common"))
@@ -162,6 +165,54 @@ class AppUpdate(unittest.TestCase):
         with self.assertRaisesRegex(app.debug.CommandError, "no space"):
             app.send_file((replies.read, out.write), "test", bytes(app.TRANSFER_WINDOW + 1), True)
         self.assertEqual(len(out.getvalue().split(b"\n", 1)[1]), app.TRANSFER_WINDOW)
+
+    def test_recipe_keeps_split_headers_names_links_and_offsets(self):
+        path = b"opt/diamond/runtime/usr/bin/foo"
+        file = app.components.RECORD.pack(1, len(path), 0o755, 8192) + path
+        link = app.components.RECORD.pack(2, len(path), 0o777, 3) + path + b"foo"
+        for cut in (1, 16, 24, len(file)):
+            cursor = app.ComponentCursor()
+            self.assertIsNone(cursor.recipe(file[:cut]))
+            first = zlib.decompress(cursor.recipe(file[cut:] + bytes(4096)))
+            self.assertEqual(first, b"\x01\x00" + app.COPY_RANGE.pack(len(file)-cut, 4096, 0, len(path))
+                             + path + file[cut:])
+            second = zlib.decompress(cursor.recipe(bytes(4096) + link))
+            self.assertEqual(second, b"\x01\x00" + app.COPY_RANGE.pack(0, 4096, 4096, len(path))
+                             + path + link)
+        self.assertIsNone(app.ComponentCursor().recipe(bytes(10000)))
+
+    def test_compressed_retry_and_usb_flow_control(self):
+        # Compressible data large enough to cross a second CDC window.
+        data = os.urandom(app.TRANSFER_WINDOW + 1) + bytes(app.TRANSFER_WINDOW)
+        for usb in (False, True):
+            out = io.BytesIO()
+            replies = io.BytesIO(b"MISS\n" + b"READY\n" * (2 if usb else 0) + b"OK\n")
+            sent, reused = app.send_file((replies.read, out.write), "part", data, usb,
+                                         packed=True, recipe=b"hint")
+            self.assertFalse(reused)
+            header, body = out.getvalue().split(b"\n", 1)
+            self.assertEqual(header, f"REUSE part {len(data)} 4".encode())
+            header, raw = body.split(b"\n", 1)
+            verb = "ZSTREAM" if usb else "ZFILE"
+            self.assertEqual(header, f"hint{verb} part {len(data)} {len(raw)}".encode())
+            self.assertEqual(sent, len(raw) + 4)
+            self.assertEqual(zlib.decompress(raw), data)
+            self.assertEqual(replies.read(), b"")
+
+    def test_tcp_uses_file_on_older_windowed_receiver(self):
+        self.args.check = False
+        data = os.urandom(app.TRANSFER_WINDOW + 17)
+        hello = f"{app.PROTOCOL} j36-ultra arm {'0' * 64}\n".encode()
+        inventory = json.dumps({"window_bytes": app.TRANSFER_WINDOW}).encode() + b"\n"
+        replies = io.BytesIO(hello + inventory + b"OK\nOK\nDONE\n")
+        out = io.BytesIO()
+        with patch.object(app.debug, "host_identity", return_value=(None, b"key")), \
+             patch.object(app.debug, "sign_challenge", return_value=b"proof"), \
+             patch.object(app, "plan", return_value={"dashboard"}), \
+             patch.object(app, "dashboard_files", return_value=[("update.ctw", data)]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            app.session((replies.read, out.write), self.args, {"dashboard": None}, lan=True)
+        self.assertIn(f"FILE update.ctw {len(data)}\n".encode() + data + b"COMMIT ", out.getvalue())
 
 
 if __name__ == "__main__":

@@ -3834,6 +3834,11 @@ fn main() -> io::Result<()> {
         let usb_status = storage_status.usb.trim();
         let usb_event = match usb_status {
             "USB HUB CONNECTED" => "USB HUB CONNECTED",
+            "DISPLAYLINK ACTIVE" => "DISPLAYLINK ACTIVE",
+            "UNSUPPORTED DISPLAYLINK" => "UNSUPPORTED DISPLAYLINK",
+            "CONNECT MONITOR" => "CONNECT MONITOR",
+            "NO DISPLAY MODE" => "NO DISPLAY MODE",
+            "DISPLAYLINK UNAVAILABLE" => "DISPLAYLINK UNAVAILABLE",
             "USB CONNECTED" | "USB STORAGE READY" | "USB STORAGE UNAVAILABLE" => "USB CONNECTED",
             "USB DISCONNECTED" => "USB DISCONNECTED",
             "CHECK USB ADAPTER" => "CHECK USB ADAPTER",
@@ -5280,6 +5285,7 @@ fn main() -> io::Result<()> {
             let mode = usb_label(pad_mode.unwrap_or(if pc_mode {"pc"} else if charge_only {"charge"} else {"standard"}));
             let link = match usb_event {
                 "CHECK USB ADAPTER" => "CHECK USB ADAPTER",
+                "DISPLAYLINK ACTIVE" => "DISPLAYLINK",
                 "USB CONNECTED" => "CONNECTED",
                 "USB DISCONNECTED" => "DISCONNECTED",
                 "VIRTUA EXPORT FAILED" => "VIRTUA EXPORT FAILED",

@@ -78,6 +78,86 @@ pub fn is_otg_controller_path(path: &Path) -> bool {
     path.ancestors().any(|parent| parent.file_name().is_some_and(|name| name == MUSB_DEVICE))
 }
 
+#[derive(Default)]
+pub struct Attachments {
+    pub device: bool,
+    pub hub: bool,
+    pub displaylink: bool,
+    pub udl: bool,
+}
+
+// Match Linux 6.12 udl's USB ID table on a single interface. A composite
+// dock can present a hub, Ethernet, audio and graphics in any probe order.
+fn udl_interface(device: &Path) -> bool {
+    fs::read_dir(device).into_iter().flatten().flatten().any(|entry| {
+        if !entry.file_name().as_encoded_bytes().contains(&b':') { return false; }
+        let interface = entry.path();
+        [("bInterfaceClass", "ff"), ("bInterfaceSubClass", "00"), ("bInterfaceProtocol", "00")]
+            .iter().all(|(field, expected)| {
+                fs::read_to_string(interface.join(field)).is_ok_and(|v| v.trim().eq_ignore_ascii_case(expected))
+            })
+    })
+}
+
+pub fn attachments(bus: &Path) -> Attachments {
+    let mut found = Attachments::default();
+    for entry in fs::read_dir(bus).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.as_encoded_bytes();
+        if name.starts_with(b"usb") || name.contains(&b':') { continue; }
+        let Ok(device) = entry.path().canonicalize() else { continue; };
+        if !is_otg_controller_path(&device) { continue; }
+        let Ok(vendor) = fs::read_to_string(device.join("idVendor")) else { continue; };
+        found.device = true;
+        found.hub |= fs::read_to_string(device.join("bDeviceClass")).is_ok_and(|v| v.trim() == "09");
+        if vendor.trim().eq_ignore_ascii_case("17e9") {
+            found.displaylink = true;
+            found.udl |= udl_interface(&device);
+        }
+    }
+    found
+}
+
+#[test]
+fn displaylink_requires_otg_and_the_graphics_interface_even_behind_a_hub() {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("diamond-usb-display-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let bus = root.join("bus");
+    fs::create_dir(&bus).unwrap();
+    let add = |parent: &Path, name: &str, vendor: &str, class: &str| {
+        let dev = parent.join(name);
+        fs::create_dir_all(&dev).unwrap();
+        fs::write(dev.join("idVendor"), vendor).unwrap();
+        fs::write(dev.join("bDeviceClass"), class).unwrap();
+        symlink(&dev, bus.join(name)).unwrap();
+        dev
+    };
+    let otg = root.join(MUSB_DEVICE);
+    add(&otg, "usb1", "1d6b", "09");
+    assert!(!attachments(&bus).device);
+    let hub = add(&otg, "1-1", "1a40", "09\n");
+    add(&hub, "1-1.4", "0bda", "00");
+    add(&root, "2-1", "17e9", "00");
+    let seen = attachments(&bus);
+    assert!(seen.device && seen.hub && !seen.displaylink && !seen.udl);
+    let adapter = add(&hub, "1-1.2", "17E9\n", "00");
+    let interface = adapter.join("1-1.2:1.0");
+    fs::create_dir(&interface).unwrap();
+    fs::write(interface.join("bInterfaceClass"), "ff\n").unwrap();
+    fs::write(interface.join("bInterfaceSubClass"), "00").unwrap();
+    fs::write(interface.join("bInterfaceProtocol"), "01").unwrap();
+    let seen = attachments(&bus);
+    assert!(seen.displaylink && !seen.udl);
+    fs::write(interface.join("bInterfaceProtocol"), "00\n").unwrap();
+    let seen = attachments(&bus);
+    assert!(seen.hub && seen.udl);
+    fs::remove_dir_all(adapter).unwrap();
+    let seen = attachments(&bus);
+    assert!(seen.hub && !seen.udl);
+    fs::remove_dir_all(root).unwrap();
+}
+
 pub fn otg_udc() -> io::Result<PathBuf> {
     fs::read_dir("/sys/class/udc")?.flatten().map(|entry| entry.path())
         .find(|path| path.canonicalize().is_ok_and(|path| is_otg_controller_path(&path)))

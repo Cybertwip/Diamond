@@ -160,7 +160,8 @@ fn removable_storage(
             }
         } else if !host_ready { grounded = false; open_id_since = None; }
         let adapter_removed = open_id_since.is_some_and(|since| since.elapsed() >= Duration::from_millis(500));
-        let (attached, hub_attached) = if stopping || adapter_removed { (false,false) } else { usb_attachments() };
+        let usb = if stopping || adapter_removed { Default::default() } else { usb_attachments() };
+        let attached = usb.device;
         let gadget = active_gadget();
         let unbound_reader = gadget.is_some() && unbound_otg_gadget().is_some();
         if !stopping && Path::new("/usb-hardware-ready").exists()
@@ -242,18 +243,32 @@ fn removable_storage(
                 }
             }
         }
-        if !stopping && usb_host_ready() && !recovery && std::time::Instant::now() >= mirror_retry_at {
-            mirror_retry_at = std::time::Instant::now() + Duration::from_secs(10);
-            if mirror.as_mut().is_some_and(|child| child.try_wait().ok().flatten().is_some()) { mirror = None; }
-            if mirror.is_none() && usb_display_attached() && Path::new("/usb/system/bin/diamond-mirror").exists() {
-                let _ = fs::create_dir_all("/run/j36");
-                match load_modules("/usb/system/display-modules", true) {
-                    Ok(()) if !stop.load(Ordering::Acquire) && !shutting_down() => {
-                        mirror = Command::new("/usb/system/bin/diamond-mirror").args(["-n", "udl"]).spawn().ok();
-                    }
-                    Ok(()) => {},
-                    Err(error) => eprintln!("Diamond: USB graphics: {error}"),
-                }
+        // Use the same hotplug snapshot as storage. A missing monitor stays
+        // with the mirror, removal of the USB adapter releases the worker.
+        let now = std::time::Instant::now();
+        let want_display = host_ready && usb.udl && !recovery && !stopping;
+        if let Some(child) = mirror.as_mut() {
+            if child.try_wait().ok().flatten().is_some() {
+                mirror = None;
+                let _ = fs::remove_file(MIRROR_STATUS);
+            } else if !want_display {
+                let _ = child.kill();
+            }
+        }
+        if !want_display {
+            mirror_retry_at = now;
+        } else if mirror.is_none() && now >= mirror_retry_at {
+            mirror_retry_at = now + Duration::from_secs(3);
+            let _ = fs::remove_file(MIRROR_STATUS);
+            let start = load_modules_for_role("/usb/system/display-modules", false, false)
+                .and_then(|_| check_power_transition())
+                .and_then(|_| {
+                    if stop.load(Ordering::Acquire) { return Err(io::ErrorKind::Interrupted.into()); }
+                    Command::new("/usb/system/bin/diamond-mirror").args(["-n", "udl", "-1"]).spawn()
+                });
+            match start {
+                Ok(child) => mirror = Some(child),
+                Err(error) => eprintln!("Diamond: USB graphics: {error}"),
             }
         }
         let stopping = stopping || stop.load(Ordering::Acquire) || shutting_down();
@@ -392,7 +407,12 @@ fn removable_storage(
         saw_attachment |= connected;
         let status = if cable_conflict && !connected { "CHECK USB ADAPTER" } else if storage_attached { "USB STORAGE READY" }
             else if attached && rejected.values().any(|(disk, _)| disk.on_otg()) { "USB STORAGE UNAVAILABLE" }
-            else if hub_attached { "USB HUB CONNECTED" }
+            else if want_display && mirror.is_some() {
+                mirror_label(&fs::read_to_string(MIRROR_STATUS).unwrap_or_default())
+            }
+            else if want_display { "DISPLAYLINK UNAVAILABLE" }
+            else if usb.displaylink && !usb.udl { "UNSUPPORTED DISPLAYLINK" }
+            else if usb.hub { "USB HUB CONNECTED" }
             else if connected { "USB CONNECTED" }
             else if saw_attachment { "USB DISCONNECTED" }
             else if host_error.is_some() { "USB HOST UNAVAILABLE" }
@@ -413,6 +433,7 @@ fn removable_storage(
     if let Some(child) = mirror.as_mut() {
         let _ = child.kill();
         let _ = child.wait();
+        let _ = fs::remove_file(MIRROR_STATUS);
     }
     // The role switch or shutdown releases the controller after the mounts close.
 }
@@ -1768,29 +1789,22 @@ fn usb_host_ready() -> bool {
         }))
 }
 
-fn usb_attachments() -> (bool, bool) {
-    let mut attached = false;
-    for entry in fs::read_dir("/sys/bus/usb/devices").into_iter().flatten().flatten() {
-        let path = entry.path();
-        if entry.file_name().to_string_lossy().starts_with("usb") || !path.join("idVendor").exists()
-            || !path.canonicalize().is_ok_and(|p| is_otg_controller_path(&p)) { continue; }
-        attached = true;
-        if fs::read_to_string(path.join("bDeviceClass")).is_ok_and(|v| v.trim()=="09") {
-            return (true, true);
-        }
-    }
-    (attached, false)
+fn usb_attachments() -> diamond_j36::usb::Attachments {
+    diamond_j36::usb::attachments(Path::new("/sys/bus/usb/devices"))
 }
 
-fn usb_device_attached() -> bool { usb_attachments().0 }
+fn usb_device_attached() -> bool { usb_attachments().device }
 
-// Start USB graphics only for an attached DisplayLink device. A root hub
-// alone is not a display and must not start another framebuffer owner.
-fn usb_display_attached() -> bool {
-    fs::read_dir("/sys/bus/usb/devices").into_iter().flatten().flatten().any(|entry| {
-        fs::read_to_string(entry.path().join("idVendor")).is_ok_and(|v| v.trim().eq_ignore_ascii_case("17e9")) &&
-            entry.path().canonicalize().is_ok_and(|path| is_otg_controller_path(&path))
-    })
+const MIRROR_STATUS: &str = "/run/j36/mirror.status";
+
+fn mirror_label(status: &str) -> &'static str {
+    match status.lines().next() {
+        Some("mirroring") => "DISPLAYLINK ACTIVE",
+        Some("no-screen") => "CONNECT MONITOR",
+        Some("no-mode") => "NO DISPLAY MODE",
+        Some("no-drm" | "no-adapter" | "failed") => "DISPLAYLINK UNAVAILABLE",
+        _ => "DISPLAYLINK CONNECTED",
+    }
 }
 
 fn uvc_control_interface(class: &str, subclass: &str) -> bool {

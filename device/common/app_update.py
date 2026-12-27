@@ -11,9 +11,11 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import struct
 import subprocess
 import sys
 import time
+import zlib
 
 import ctw_components as components
 import split_ctw as ctw
@@ -23,6 +25,9 @@ PUBLIC_KEY = ctw.PUBLIC_KEY
 PORT = 47784
 PROTOCOL = "DIAMOND-OTA/1"
 TRANSFER_WINDOW = 256 << 10
+COPY_RANGE = struct.Struct("<IIIH")
+MIN_COPY = 1024
+MAX_RECIPE = 512 << 10
 ALIASES = {"xbox": "openxcloud", "android": "android-runtime", "wifi": "wi-fi"}
 BOARDS = ("j36-ultra", "joinet-j13", "alcatel-pixi7")
 BOOT_LIMIT = {"j36-ultra": 9 << 20, "alcatel-pixi7": 30 << 20, "joinet-j13": 8962048 + (16 << 20)}
@@ -222,11 +227,96 @@ def early_reply(channel):
     raise ValueError("unexpected response during USB write")
 
 
-def send_file(channel, name, data, windowed, progress=None):
+class ComponentCursor:
+    """Find regular-file ranges in a signed CTW stream, including split records."""
+
+    def __init__(self):
+        self.header = bytearray()
+        self.need = components.RECORD.size
+        self.remaining = self.offset = 0
+        self.path = None
+
+    def recipe(self, payload):
+        # Ranges describe the target stream, so an earlier file growing or
+        # shrinking never invalidates later copies. Keep headers, symlinks and
+        # small files literal. The device verifies the complete signed block.
+        if not self.need:
+            return None
+        spans = []
+        pos = 0
+        while pos < len(payload):
+            if self.remaining:
+                n = min(self.remaining, len(payload) - pos)
+                if self.path and n >= MIN_COPY:
+                    spans.append((pos, n, self.offset, self.path))
+                self.remaining -= n
+                self.offset += n
+                pos += n
+                continue
+            n = min(self.need - len(self.header), len(payload) - pos)
+            self.header.extend(payload[pos:pos+n])
+            pos += n
+            if len(self.header) < self.need:
+                break
+            kind, length, mode, size = components.RECORD.unpack_from(self.header)
+            if self.need == components.RECORD.size:
+                if (kind not in (components.FILE, components.LINK) or not 0 < length < 4096
+                        or mode > 0o777 or size > 2 << 30):
+                    self.need = 0  # Unrecognized record layout. Send normal blocks.
+                    return None
+                self.need += length
+                continue
+            self.path = bytes(self.header[components.RECORD.size:]) if kind == components.FILE else None
+            self.offset, self.remaining = 0, size
+            self.header.clear()
+            self.need = components.RECORD.size
+
+        if not spans or len(payload) - sum(n for _, n, _, _ in spans) > MAX_RECIPE:
+            return None
+        # Little-endian range count, then (output position, length, file
+        # offset, path length, path) records, then literal bytes in gap order.
+        raw = bytearray(struct.pack("<H", len(spans)))
+        for start, n, offset, path in spans:
+            raw.extend(COPY_RANGE.pack(start, n, offset, len(path)))
+            raw.extend(path)
+        end = 0
+        for start, n, _, _ in spans:
+            raw.extend(payload[end:start])
+            end = start + n
+        raw.extend(payload[end:])
+        if len(raw) <= MAX_RECIPE:
+            packed = zlib.compress(raw, 1)
+            if len(packed) <= TRANSFER_WINDOW and len(packed) < len(payload) // 2:
+                return packed
+        return None
+
+
+def send_file(channel, name, data, windowed, progress=None, *, packed=False, recipe=None):
+    sent = 0
+    if recipe:
+        debug.write_all(channel, f"REUSE {name} {len(data)} {len(recipe)}\n".encode("ascii") + recipe)
+        sent += len(recipe)
+        if progress:
+            progress(sent)
+        reply = response(channel)
+        if reply == "OK":
+            return sent, True
+        if reply != "MISS":
+            raise ValueError("unexpected block reuse response")
+        # A missing or changed installed file invalidates only this block.
+    original = len(data)
+    if packed and original >= 4096:
+        compressed = zlib.compress(data, 1)
+        if len(compressed) < original * 0.97:
+            data = compressed
     # Only use receiver-paced transfers when advertised by the device.
     # Releases which only implement FILE still receive exactly the old bytes.
     stream = windowed and len(data) > TRANSFER_WINDOW
-    send(channel, f"{'STREAM' if stream else 'FILE'} {name} {len(data)}")
+    op = "STREAM" if stream else "FILE"
+    if len(data) < original:
+        send(channel, f"Z{op} {name} {original} {len(data)}")
+    else:
+        send(channel, f"{op} {name} {original}")
     view = memoryview(data)
     for offset in range(0, len(view), TRANSFER_WINDOW):
         if stream:
@@ -236,25 +326,32 @@ def send_file(channel, name, data, windowed, progress=None):
         if progress:
             progress(len(chunk))
     response(channel, "OK")
+    return sent + len(data), False
 
 
 def upload_progress(name):
     started = last_report = time.monotonic()
     sent = 0
 
-    def report(count, detail=""):
+    def report(count, detail="", received=None):
         nonlocal sent, last_report
         sent += count
         now = time.monotonic()
         if now - last_report >= 2:
             mib = sent / 2**20
-            print(f"  {name}  {mib:.1f} MiB sent  {mib / (now - started):.2f} MiB/s{detail}", flush=True)
+            elapsed = now - started
+            if received:
+                done = received / 2**20
+                status = f"{done:.1f} MiB received  {done / elapsed:.2f} MiB/s effective  {mib:.2f} MiB sent"
+            else:
+                status = f"{mib:.1f} MiB sent  {mib / elapsed:.2f} MiB/s"
+            print(f"  {name}  {status}{detail}", flush=True)
             last_report = now
 
     return report
 
 
-def session(channel, args, manifests):
+def session(channel, args, manifests, *, lan=False):
     hello = response(channel)
     prefix = f"{PROTOCOL} {args.board} {args.arch} "
     if not hello.startswith(prefix) or not re.fullmatch("[0-9a-f]{64}", hello[len(prefix):]):
@@ -268,7 +365,10 @@ def session(channel, args, manifests):
         inventory = json.loads(inventory_line)
         if not isinstance(inventory, dict):
             raise ValueError("invalid device inventory")
-        windowed = inventory.get("window_bytes") == TRANSFER_WINDOW
+        # TCP already applies backpressure. Stop-and-wait pacing is for CDC.
+        windowed = not lan and inventory.get("window_bytes") == TRANSFER_WINDOW
+        packed = inventory.get("zlib") == 1
+        reuse = inventory.get("reuse") == 1
         changed = plan(args, manifests, inventory)
     finally:
         if args.check or not changed:
@@ -276,6 +376,11 @@ def session(channel, args, manifests):
             response(channel, "DONE")
     if args.check or not changed:
         return
+    if "dashboard" not in changed:
+        if reuse:
+            print("Reusing matching files on the device. Package sizes above are uncompressed.", flush=True)
+        elif not packed:
+            print("This device has an older updater. Sending complete changed components.", flush=True)
     send(channel, "BEGIN DASHBOARD" if "dashboard" in changed else "BEGIN")
     response(channel, "OK")
     indexes = hashlib.sha256()
@@ -284,30 +389,54 @@ def session(channel, args, manifests):
             print("Sending dashboard…", flush=True)
             for filename, data in dashboard_files(args, meta):
                 indexes.update(data)
-                send_file(channel, filename, data, windowed, upload_progress(filename))
+                send_file(channel, filename, data, windowed, upload_progress(filename), packed=packed)
             continue
         indexes.update(meta.signed)
         send_file(channel, f"{name}/{components.MANIFEST}", meta.signed, windowed)
         if name in changed:
-            blocks = dict.fromkeys(meta.hashes)
-            block_count = f"{len(blocks)} block" + ("s" if len(blocks) != 1 else "")
+            # Parse every occurrence in stream order, even when two blocks
+            # share a digest. Only their first occurrence travels on the wire.
+            blocks = set(meta.hashes)
+            total = len(blocks)
+            block_count = f"{total} block" + ("s" if total != 1 else "")
             print(f"Sending {name} ({block_count})…", flush=True)
             progress = upload_progress(name)
-            for index, digest in enumerate(blocks, 1):
+            cursor = ComponentCursor() if reuse else None
+            sent = reused = received = index = 0
+            started = time.monotonic()
+            for digest in meta.hashes:
+                if digest not in blocks and not cursor:
+                    continue
                 filename = digest.hex() + ".ctw"
                 with (args.source / name / filename).open("rb") as part:
                     data = part.read(ctw.BLOCK + ctw.PART.size + 1)
                 if (len(data) > ctw.BLOCK + ctw.PART.size
                         or data[:ctw.PART.size] != ctw.PART.pack(ctw.PART_MAGIC, meta.arch, meta.version)
-                        or hashlib.sha256(data[ctw.PART.size:]).digest() != digest):
+                        or hashlib.sha256(memoryview(data)[ctw.PART.size:]).digest() != digest):
                     raise ValueError(f"changed block in {name}")
+                recipe = cursor.recipe(memoryview(data)[ctw.PART.size:]) if cursor else None
+                if digest not in blocks:
+                    continue
+                blocks.remove(digest)
+                index += 1
+                detail = f"  block {index}/{total}"
+                if reuse:
+                    detail += f"  {reused} reused"
                 try:
-                    send_file(channel, f"{name}/{filename}", data, windowed,
-                              lambda n: progress(n, f"  block {index}/{len(blocks)}"))
+                    wire, copied = send_file(channel, f"{name}/{filename}", data, windowed,
+                                             lambda n: progress(n, detail, received if packed or reuse else None),
+                                             packed=packed, recipe=recipe)
                 except OSError as exc:
-                    raise OSError(f"{name} block {index}/{len(blocks)}: {exc}. "
+                    raise OSError(f"{name} {detail.strip()}: {exc}. "
                                   "Transfer interrupted before commit.") from exc
-            print(f"  {name}  {block_count} received", flush=True)
+                sent += wire
+                reused += copied
+                received += len(data) - ctw.PART.size
+            summary = f"  {name}  {block_count} received"
+            if packed or reuse:
+                summary += (f"  {reused} reused  {sent / 2**20:.2f} MiB transferred"
+                            f"  {time.monotonic() - started:.1f}s")
+            print(summary, flush=True)
     proof = debug.sign_challenge(key, (hello + " COMMIT ").encode() + indexes.digest(), "diamond-ota")
     print("Verifying update on the device…", flush=True)
     try:
@@ -335,7 +464,8 @@ def transfer(args, manifests):
             # handheld on USB after an identity error or a lost acknowledgment.
             with sock, sock.makefile("rb") as reader:
                 sock.settimeout(180)
-                return session((reader.read, sock.send), args, manifests)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                return session((reader.read, sock.send), args, manifests, lan=True)
         print("Trying USB Debug…", flush=True)
     ports = [args.port] if args.port else debug.ports()
     if not ports:

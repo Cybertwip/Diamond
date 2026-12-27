@@ -178,6 +178,7 @@ static int snapshot(const char *command, int app_storage)
         field(out, "Storage mode", "/storage-mode");
         field(out, "Storage error", "/storage-error");
         field(out, "USB debug error", "/run/diamond-debug-error");
+        field(out, "Last USB display sample", "/run/j36/mirror.last");
         fprintf(out, "VIRTUA exported: %s\n", access("/storage-exported", F_OK) ? "no" : "yes");
 #endif
         DIR *udcs = opendir("/sys/class/udc");

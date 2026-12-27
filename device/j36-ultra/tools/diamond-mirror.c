@@ -5,130 +5,20 @@
  *
  * diamond-mirror.c -- put whatever is on the panel onto a USB-HDMI adapter too.
  *
- * WHY THIS EXISTS, which is the same as saying why the obvious thing does not work.
+ * The J36 keeps its own fb0. PID 1 loads Linux udl for a compatible USB
+ * interface and runs this helper with -n udl -1. DRM fbdev emulation is
+ * disabled so that simplefb continues to own the built-in panel.
  *
- * Plug a USB-C hub or a DisplayLink dongle into this board and the kernel does bind
- * it: DRM_UDL is =m, j36/usb/load.order carries udl.ko, and run_usb insmods it, so a
- * /dev/dri/cardN appears with a connected connector and a mode list read off the
- * monitor's EDID.  And nothing shows up on the screen.  The reason is one Kconfig
- * symbol:
+ * The mirror uses a DRM dumb buffer on the adapter. SETCRTC sends its first
+ * frame and DIRTYFB sends subsequent damage. At 640x480 and 30 fps the 16-bit
+ * pixel data is 18.43 MB/s before DisplayLink encoding. Doubling each axis
+ * would quadruple that, so let the monitor scale the native mode instead.
  *
- *     CONFIG_DRM_FBDEV_EMULATION=n
- *
- * which is deliberate and has to stay that way.  It is a GLOBAL bool, not a per-driver
- * one: turning it on for udl's sake would also make mtk_drm register an fbdev, and
- * /dev/fb0 -- the one the Diamond dashboard draws into, the one simplefb owns because the LK already
- * left a working framebuffer there -- would stop being the thing this board boots with.
- * The note at the DRM prune in build-in-vm.sh says the same in more detail.
- *
- * So udl gives a card node with no /dev/fb beside it, and the Diamond dashboard is Qt Widgets on the
- * linuxfb platform plugin, which knows how to open /dev/fb0 and nothing else.  The two
- * halves cannot see each other.  Neither one is broken.
- *
- * THE THREE WAYS OUT, and why this is the one.
- *
- *   1. Turn on fbdev emulation.  Costs the panel, per the above.  No.
- *   2. Run the dashboard on EGLFS-KMS against the udl node.  That is a real answer and
- *      it is also a much bigger one: it needs GBM, a working EGL on a device that has
- *      no GPU behind it (so llvmpipe, on a Cortex-A7), and it MOVES the dashboard --
- *      the handheld's own screen goes dark, which is exactly wrong for a device you
- *      dock and undock.
- *   3. Copy the pixels.  /dev/fb0 is memory; a dumb buffer on the udl node is memory;
- *      a loop between them is about two hundred lines and costs the panel nothing.
- *
- * This is 3.  The board keeps its screen, the dock gets the same picture, and unplug
- * is a process that goes back to sleep rather than a display server that loses its
- * output.  It is a MIRROR and it is not a compositor: there is no second desktop here,
- * no extended mode, no input routing.  One picture, two screens.
- *
- * ── the safety property, which is the whole reason to read this file ─────────────
- *
- * This program modesets.  On a board whose panel is brought up by the LK and held by
- * simplefb, a modeset aimed at the wrong node is not a bug you find in a log -- it is
- * a black screen with no way back.  So the node is never guessed and never taken from
- * the command line by default:
- *
- *     DRM_IOCTL_VERSION is asked for the driver's NAME, and unless that name is one
- *     this board did NOT bring up itself -- never "lima", never "mediatek"; see the
- *     deny-list at board_drivers[] and the paragraph over it -- the node is closed
- *     again without another ioctl being sent to it.
- *
- * That is a stronger test than "card1 and not card0".  Minor numbers here are assigned
- * in probe order and this board has up to three DRM drivers in play (lima, mediatek,
- * udl), so the numbering moves between boots and between builds.  The name does not.
- * lima is refused, mediatek is refused, and a node that answers no version ioctl at
- * all is refused.
- *
- * ── hotplug, without udev ────────────────────────────────────────────────────────
- *
- * There is no udev rule and no netlink socket.  This process polls: every couple of
- * seconds it reads /dev/dri, and when a udl node turns up it starts mirroring; when
- * the ioctls start answering ENODEV it stops and goes back to reading /dev/dri.  A
- * readdir of a five-entry directory every two seconds is not a measurable cost on this
- * SoC, and what it buys is that the feature works identically from the initramfs, from
- * a rescue shell and under systemd, with no rule file to get wrong.
- *
- * The connector is re-read on the same tick for the same reason: a hub is very often
- * plugged in before the TV at the other end of it, and "adapter present, nothing
- * connected" has to become "connected" without the user unplugging anything.
- *
- * ── SAYING WHY, WHICH IS MOST OF WHAT THIS PROGRAM TURNED OUT TO BE FOR ──────────
- *
- * This started life silent by design -- a mirror with nothing to mirror onto should
- * not fill a journal -- and silent by design is exactly what "the HDMI mirror never
- * runs" is a report of.  Every "not yet" branch was a chat(), which is -v only, so a
- * board with a dock plugged into it and a black television wrote NOT ONE LINE for its
- * whole uptime.  From the outside that is indistinguishable from a unit systemd never
- * started, and there was no way to tell the two apart without a serial console.
- *
- * So it is a state machine now, and it says every transition at note() level while
- * still saying nothing at all when nothing has changed.  The states are the questions
- * somebody would ask in order:
- *
- *   no /dev/dri          no DRM driver registered anything.  The boot did not get as
- *                        far as loading modules.
- *   no "udl" node        the interesting one, and the one with three different
- *                        answers underneath it -- see explain_no_node().
- *   nothing connected    a DisplayLink adapter is bound and its HDMI socket is empty,
- *                        or the television at the far end is switched off.
- *   no mode              connected, and the EDID has not been read yet.
- *   mirroring            with the mode, the scale and the offsets.
- *
- * The same line goes into /run/j36/mirror.status, overwritten whole on every change,
- * because the dashboard's Diagnostics page reads it: the person this matters to is
- * holding the handheld and has no journal in front of them.  Two lines -- a keyword
- * for the dashboard to take a colour from, then the sentence for the person to read
- * -- so that rewording the sentence, which will happen, never breaks the colour.  It
- * is a tmpfs the initramfs already makes and NOTHING here writes to the shared
- * rootfs.  -s and -o deliberately do not publish, so running this by hand to look at
- * something cannot overwrite what the running service is reporting.
- *
- * ── what it costs on the wire ────────────────────────────────────────────────────
- *
- * USB 2.0 bulk is about 30 MB/s in practice and 1280x960 at 32bpp is 4.7 MB, so a full
- * frame every time would be six or seven frames a second and a bus with no room left
- * for the mouse.  It does not send full frames.  The source is diffed against a shadow
- * copy in 64x64 tiles and only the tiles that changed are copied and handed to
- * DRM_IOCTL_MODE_DIRTYFB, which is the ioctl udl actually pushes on -- a dumb buffer
- * written to and never marked dirty produces nothing on the monitor at all.  A
- * dashboard sitting still therefore costs one diff pass and no USB traffic whatsoever.
- *
- * Scaling is integer and centred, never fractional.  640x480 doubled into 1280x960 in
- * the middle of a 1280x1024 mode is sharp; 640x480 stretched to 1920x1080 by a
- * nearest-neighbour loop is a mess of uneven pixel widths, and this board has no
- * cycles to spare for a filtered one.  The mode is chosen to maximise that integer
- * factor and, among modes that tie, to be the smallest -- biggest picture, fewest
- * bytes.
- *
- * Build: it is C99 with no libraries beyond libc.  DRM is spoken to with raw ioctls
- * rather than libdrm, for the reason j36-eglprobe.c gives at its own DRM section --
- * the uapi structures are ABI, drm_ioctl() tolerates a caller whose struct is shorter
- * than the kernel's, and a fourth shared library that can be absent from the rootfs is
- * a fourth way for this to fail on the board rather than in the build.
- *
- *     arm-linux-gnueabihf-gcc -O2 -std=gnu11 -static -o diamond-mirror diamond-mirror.c
+ * Screen and adapter hotplug are independent. Retry missing screens while
+ * attached and publish state in /run/j36 for the storage worker. The -s and
+ * -o diagnostics leave that state alone.
  */
-
+#define _FILE_OFFSET_BITS 64
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -143,6 +33,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "panel-capture.h"
 
 /* ── uapi, by hand ──────────────────────────────────────────────────────────────
  *
@@ -252,102 +143,24 @@ struct drm_version {
 
 #define DRM_MODE_CONNECTED 1
 
-/* fourcc('X','R','2','4') -- 32 bits, no alpha.  udl advertises this and RGB565, and
- * this board's simplefb is x8r8g8b8, so XRGB8888 makes the common case a memcpy. */
+#define DRM_MODE_FLAG_INTERLACE (1u << 4)
+#define DRM_MODE_FLAG_DBLSCAN   (1u << 5)
 #define DRM_FORMAT_XRGB8888 0x34325258u
+#define DRM_FORMAT_RGB565   0x36314752u
 
-#define FBIOGET_VSCREENINFO 0x4600u
-#define FBIOGET_FSCREENINFO 0x4602u
-
-struct fb_bitfield {
-    uint32_t offset, length, msb_right;
-};
-
-struct fb_var_screeninfo {
-    uint32_t xres, yres, xres_virtual, yres_virtual, xoffset, yoffset;
-    uint32_t bits_per_pixel, grayscale;
-    struct fb_bitfield red, green, blue, transp;
-    uint32_t nonstd, activate, height, width, accel_flags;
-    uint32_t pixclock, left_margin, right_margin, upper_margin, lower_margin;
-    uint32_t hsync_len, vsync_len, sync, vmode, rotate, colorspace;
-    uint32_t reserved[4];
-};
-
-struct fb_fix_screeninfo {
-    char          id[16];
-    unsigned long smem_start;
-    uint32_t      smem_len, type, type_aux, visual;
-    uint16_t      xpanstep, ypanstep, ywrapstep;
-    uint32_t      line_length;
-    unsigned long mmio_start;
-    uint32_t      mmio_len, accel;
-    uint16_t      capabilities, reserved[2];
-};
-
-/* ── tunables ───────────────────────────────────────────────────────────────────
- *
- * TILE is the diff granularity in SOURCE pixels.  64 gives 10x8 = 80 tiles over a
- * 640x480 panel: small enough that a clock ticking in the status bar sends one tile
- * and not one screen, large enough that the per-tile bookkeeping and the per-clip
- * URB setup in udl do not dominate.
- *
- * MAX_CLIPS is where "send the changed tiles" stops paying.  Past it the setup cost
- * of each rectangle beats the bytes saved and one rectangle over the whole visible
- * area is cheaper -- which is also exactly what a page transition looks like.
- */
-#define TILE       64
-#define MAX_CLIPS  24
-
-/* Frame pacing.  20 Hz is chosen against the bus and not against the eye: a busy
- * frame at 1280x960 is a few hundred KB after tiling, and twenty of those is most of
- * what USB 2.0 will carry while a mouse and a disk are on the same controller.  The
- * idle path is much slower because a dashboard that is not moving should not be
- * costing anything at all. */
-#define BUSY_INTERVAL_MS  50
-#define IDLE_INTERVAL_MS  120
-
-/* How often the connector is re-read while mirroring: a hub plugged in before the TV
- * has to become a picture without anything being unplugged. */
-#define RECHECK_MS 2000
-
-/* Between scans when there is no adapter.  Two seconds of nothing, forever, is the
- * steady state of this program on a board nobody has docked. */
-#define SCAN_INTERVAL_MS 2000
-
-/* Where the current state goes for the dashboard to read.  A tmpfs path: /init makes
- * /run/j36 on every boot and the rootfs on the card is never written to. */
-#define STATUS_PATH "/run/j36/mirror.status"
-
-/* DisplayLink's USB vendor ID, and the single most useful fact this program can
- * report.  Mainline udl matches on it and on nothing else, so a bus with no 17e9 on
- * it is a bus no version of this software will ever draw to. */
+#define TILE_WIDTH 32
+#define TILE_HEIGHT 16
+#define MAX_CLIPS 64
+#define RECHECK_MS 3000
+#define SCAN_INTERVAL_MS 500
+#ifndef MIRROR_DIR
+#define MIRROR_DIR "/run/j36"
+#endif
+#define STATUS_PATH MIRROR_DIR "/mirror.status"
+#define LAST_PATH MIRROR_DIR "/mirror.last"
 #define DISPLAYLINK_VENDOR "17e9"
 
-/*
- * ── THE TARGET IS "NOT THIS BOARD'S OWN", NOT "udl" ────────────────────────────
- *
- * The allow-list used to be the single string "udl", and the paragraph at the top of
- * this file argued for it: a name is stabler than a minor number.  That half is still
- * true.  What was wrong was making the name a WHITELIST OF ONE, because it asks the
- * question backwards.  This program does not care which chip is on the far end of the
- * cable -- it cares that the node has a CRTC it can modeset and that the node is not
- * the panel it is copying FROM.  Written as a whitelist, every USB display part that
- * is not DisplayLink -- Fresco Logic FL2000, Silicon Motion SM76x, MCT/Trigger, and
- * whatever binds next -- is refused by this program even when the kernel has already
- * bound it and put a working card node in /dev/dri.  That is a rebuild standing
- * between the user and a screen that is already lit.
- *
- * So it is a DENY-list of the two drivers this board brings up itself:
- *
- *   lima        the GPU.  It has no CRTC and no connector at all -- render-only --
- *               so modesetting it would fail anyway, but it is named here because it
- *               is card0 on this board and the loop must not stop at it.
- *   mediatek    the panel.  It IS the source; mirroring it onto itself is a loop.
- *
- * Anything else in /dev/dri got there because a device was plugged in, and a plugged
- * in device with a DRM node is what this program exists to draw on.  -n still forces
- * one exact name for when that judgement is wrong.
- */
+/* Even an explicit -n must never modeset the panel or the render GPU. */
 static const char *const board_drivers[] = {
     "lima", "mediatek", "mediatek-drm", "mtk-drm", NULL
 };
@@ -355,7 +168,8 @@ static const char *const board_drivers[] = {
 static volatile sig_atomic_t stop_requested;
 static int verbose;
 static int publishing = 1;
-static const char *allow_name;      /* -n: exact match, and nothing else */
+static int stream_output;
+static const char *allow_name = "udl";
 
 static int is_board_driver(const char *name)
 {
@@ -375,24 +189,26 @@ static void on_signal(int sig)
 
 static void note(const char *fmt, ...)
 {
+    FILE *log = stream_output ? stderr : stdout;
     va_list ap;
     va_start(ap, fmt);
-    vprintf(fmt, ap);
+    vfprintf(log, fmt, ap);
     va_end(ap);
-    putchar('\n');
-    fflush(stdout);
+    fputc('\n', log);
+    fflush(log);
 }
 
 static void chat(const char *fmt, ...)
 {
+    FILE *log = stream_output ? stderr : stdout;
     va_list ap;
     if (!verbose)
         return;
     va_start(ap, fmt);
-    vprintf(fmt, ap);
+    vfprintf(log, fmt, ap);
     va_end(ap);
-    putchar('\n');
-    fflush(stdout);
+    fputc('\n', log);
+    fflush(log);
 }
 
 static void nap(int ms)
@@ -403,11 +219,33 @@ static void nap(int ms)
     nanosleep(&ts, NULL);
 }
 
-static uint64_t now_ms(void)
+static uint64_t now_us(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+struct pacing {
+    unsigned fps, slow, fast;
+    uint64_t last_motion;
+};
+
+/* Credit the time spent copying, encoding and waiting for USB buffers.
+ * A missed deadline never queues a stale frame. Require sustained headroom
+ * before going back up to 30. Keep sampling between animation frames. */
+static unsigned frame_delay(struct pacing *p, uint64_t start, uint64_t end, int changed)
+{
+    uint64_t busy = end - start;
+    if (changed) {
+        p->last_motion = end;
+        p->slow = busy > 1000000 / 30 ? p->slow + 1 : 0;
+        p->fast = busy < 28000 ? p->fast + 1 : 0;
+        if (p->slow >= 4) p->fps = 24;
+        if (p->fast >= 48) p->fps = 30;
+    }
+    unsigned period = end - p->last_motion >= 300000 ? 80000 : 1000000 / p->fps;
+    return busy < period ? period - (unsigned)busy : 0;
 }
 
 /* ── where the program has got to, said once ────────────────────────────────────
@@ -425,21 +263,12 @@ enum stage {
     STAGE_NO_OUTPUT,
     STAGE_NO_MODE,
     STAGE_MIRRORING,
+    STAGE_FAILED,
     STAGE_STOPPED,
 };
 
 static enum stage stage_now = STAGE_START;
 
-/*
- * 512 was too small and it failed silently, which is the worst way for a diagnostic
- * to fail: the no-adapter explanation came out of a board cut at 511 bytes, mid-word,
- * one sentence short of the sentence that carried the verdict.  Every line here is a
- * whole explanation by design -- the tool is usually read once, from a log, by
- * somebody who cannot ask it a follow-up question -- so the buffer is sized for the
- * longest of them with room to grow rather than for a typical one.  The verdict also
- * goes FIRST in each message now, so that a future overrun costs detail and not the
- * answer.
- */
 static char stage_line[2048];
 
 /* The first line of the status file, and the only part of it any other program is
@@ -455,40 +284,33 @@ static const char *stage_word(enum stage s)
     case STAGE_NO_OUTPUT:   return "no-screen";
     case STAGE_NO_MODE:     return "no-mode";
     case STAGE_MIRRORING:   return "mirroring";
+    case STAGE_FAILED:     return "failed";
     case STAGE_STOPPED:     return "stopped";
     case STAGE_START:       break;
     }
     return "starting";
 }
 
-/*
- * Two lines, always: the keyword, then the sentence.  A reader that wants a colour
- * takes the first; a reader that wants to know what happened takes the rest.  The
- * file is truncated and rewritten whole on every change, so a torn read is a short
- * read of the previous state rather than a mixture of two -- and every state here is
- * re-asserted within SCAN_INTERVAL_MS anyway.
- */
+/* A mode change must never look like an unplug to the dashboard. */
+static void publish_record(const char *path, const char *buf)
+{
+    if (!publishing)
+        return;
+    mkdir(MIRROR_DIR, 0755);
+    int fd = open(STATUS_PATH ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+    if (fd < 0)
+        return;
+    size_t size = strlen(buf);
+    int ok = write(fd, buf, size) == (ssize_t)size;
+    if (close(fd) || !ok || rename(STATUS_PATH ".tmp", path))
+        unlink(STATUS_PATH ".tmp");
+}
+
 static void publish(enum stage s, const char *line)
 {
     char buf[sizeof(stage_line) + 64];
-    int n, fd;
-
-    if (!publishing)
-        return;
-    /* Best effort from here down.  /run/j36 exists on every boot that got as far as
-     * a dashboard, but this also runs from a rescue shell, and a mirror that refused
-     * to start because it could not write a status file would be the tail wagging
-     * the dog.  mkdir's failure is EEXIST in the normal case and is not read. */
-    mkdir("/run/j36", 0755);
-    fd = open(STATUS_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0)
-        return;
-    n = snprintf(buf, sizeof(buf), "%s\n%s\n", stage_word(s), line);
-    if (n > 0 && write(fd, buf, (size_t)n) < 0) {
-        /* Nothing useful to do: this is the reporting path, so failing to report
-         * that reporting failed is where it has to stop. */
-    }
-    close(fd);
+    snprintf(buf, sizeof(buf), "%s\n%s\n", stage_word(s), line);
+    publish_record(STATUS_PATH, buf);
 }
 
 static void report(enum stage s, const char *fmt, ...)
@@ -513,8 +335,7 @@ static void report(enum stage s, const char *fmt, ...)
  * sysfs only, and every one of these is a read of a file the kernel generates on
  * demand: no ioctl, nothing opened that could be modeset, nothing that can disturb a
  * screen.  They are run only when the mirror has just decided it has nothing to draw
- * on, which is a handful of opens every two seconds on a board with a dock plugged
- * into it and none at all on one that is mirroring.
+ * on. During a session the USB speed is read once from the bound adapter.
  */
 static int read_line_file(const char *path, char *buf, size_t bufsz)
 {
@@ -531,14 +352,6 @@ static int read_line_file(const char *path, char *buf, size_t bufsz)
     while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == ' '))
         buf[--n] = '\0';
     return 0;
-}
-
-/* /sys/module/udl is the cheapest question in this file and it halves the search
- * space: no directory means the module was never insmodded -- an old j36/usb payload
- * on the card, or a boot without j36.usb -- and nothing plugged in will ever bind. */
-static int udl_loaded(void)
-{
-    return access("/sys/module/udl", F_OK) == 0;
 }
 
 /*
@@ -672,90 +485,16 @@ static int usb_inventory(char *out, size_t outsz)
     return displaylink;
 }
 
-/*
- * ── THE LINE THIS WHOLE EXERCISE WAS ABOUT ──────────────────────────────────────
- *
- * Called when /dev/dri holds no node named "udl".  Three quite different things can
- * be true underneath that and they want three different answers, so all three are
- * measured rather than guessed at:
- *
- *   udl.ko not loaded         the j36/usb payload on the card is older than this
- *                             feature, or the boot had j36.usb=0.  Nothing will ever
- *                             bind, and it is fixed by unpacking sd-root.tar.gz.
- *
- *   loaded, nothing with      the common case, and it is NOT a software fault.  A
- *   vendor 17e9 on the bus    USB-C hub whose HDMI socket is DisplayPort Alt Mode
- *                             carries video on wires MT6592 does not have, and no
- *                             driver can conjure a DisplayPort transmitter onto a
- *                             2013 SoC.  Only a DisplayLink adapter has a chance.
- *
- *   loaded, 17e9 present,     a DL-3xxx or later part: USB 3.0, a different protocol,
- *   still no card node        no in-tree driver.  Mainline udl is DL-1x0/DL-1x5 only.
- *
- * `seen' is what /dev/dri did hold, as "card0=mediatek card1=lima", because the first
- * thing anybody wants confirmed is that the directory is not empty and that what is
- * in it is the board's own two drivers.
- */
 static void explain_no_node(const char *seen)
 {
-    char bus[768];      /* each entry now names itself; three devices is ~200 bytes */
+    char bus[768];
     int dl = usb_inventory(bus, sizeof(bus));
-
-    if (!udl_loaded()) {
-        report(STAGE_NO_UDL,
-               "mirror: no DisplayLink display and udl.ko is not loaded -- "
-               "/dev/dri holds %s.  Nothing plugged into the port can bind.  "
-               "Unpack sd-root.tar.gz onto the OS partition and boot with j36.usb=1.",
-               seen[0] ? seen : "no cards at all");
-        return;
-    }
-    if (dl < 0) {
-        report(STAGE_NO_UDL,
-               "mirror: udl.ko is loaded but there is no /sys/bus/usb/devices -- "
-               "usbcore did not register, so the port is not enumerating anything.  "
-               "/dev/dri holds %s.", seen[0] ? seen : "no cards at all");
-        return;
-    }
-    if (dl == 0) {
-        /*
-         * This program will mirror onto ANY card node that is not the board's own,
-         * so the message must not claim otherwise -- what it can say is that no
-         * device on the bus produced one, and what a device has to BE to produce one.
-         *
-         * An HDMI socket on a hub is not one thing.  It is a USB GRAPHICS CHIP that
-         * enumerates as a device of its own alongside the hub -- DisplayLink 17e9,
-         * Fresco Logic FL2000 1d5c, Silicon Motion SM76x 090c, MCT/Trigger 0711 --
-         * and only the first of those has an in-tree driver.  Or it is a USB-C
-         * DisplayPort Alt Mode passthrough, which enumerates NOTHING for the video
-         * because the video never travels over USB at all: it is DisplayPort lanes
-         * on the connector's side pins, and MT6592 has no DisplayPort transmitter to
-         * put on them.  A bus listing that shows a hub and nothing else is the second
-         * kind, and no driver can change that.  Compare the vendor IDs below against
-         * the list and the answer is in one line.
-         */
-        report(STAGE_NO_UDL,
-               "mirror: there is no display device on the USB bus to mirror ONTO -- "
-               "not one that failed to bind, one that is not there.  Bus: %s.  "
-               "/dev/dri holds %s.  This program takes ANY card that is not lima or "
-               "mediatek, so an adapter of any make that had bound would already be "
-               "mirroring, and no enumeration failed on the way here.  An HDMI socket "
-               "reaches a screen only via a USB graphics chip that enumerates as its "
-               "own device ALONGSIDE the hub -- DisplayLink %s (and only DL-1x0/DL-1x5 "
-               "has an in-tree driver), FL2000 1d5c, SM76x 090c, Trigger 0711.  A "
-               "listing of a hub with empty ports and no such chip means the socket is "
-               "DisplayPort Alt Mode: the video never travels over USB at all, it is "
-               "DisplayPort lanes on the connector's side pins, and MT6592 has neither "
-               "a DisplayPort transmitter nor any other external video output.",
-               bus[0] ? bus : "nothing on it",
-               seen[0] ? seen : "no cards at all", DISPLAYLINK_VENDOR);
-        return;
-    }
-    report(STAGE_NO_UDL,
-           "mirror: a DisplayLink device is on the bus (%s) and udl.ko did not claim "
-           "it -- /dev/dri holds %s.  Mainline udl speaks the USB 2.0 DL-1x0/DL-1x5 "
-           "protocol only; a DL-3xxx or later part needs the out-of-tree evdi driver "
-           "and is USB 3.0 besides.  dmesg has udl's own refusal.",
-           bus, seen[0] ? seen : "no cards at all");
+    const char *reason = dl < 0 ? "USB host bus unavailable" :
+        !dl ? "No USB DisplayLink adapter detected. HDMI via USB-C DP Alt Mode requires a video source" :
+        access("/sys/module/udl", F_OK) ? "DisplayLink detected, waiting for udl.ko" :
+        "No udl card yet. Check the adapter for USB interface ff/00/00 and monitor power";
+    report(STAGE_NO_UDL, "mirror: %s. USB: %s. DRM: %s.", reason,
+           bus[0] ? bus : "none", seen[0] ? seen : "none");
 }
 
 /* EINTR and EAGAIN retried, because a SIGTERM arriving in the middle of a modeset
@@ -843,11 +582,8 @@ static int open_mirror_node(char *path, size_t pathsz, char *seen, size_t seensz
         if (used >= seensz)
             used = seensz;      /* full; snprintf has already stopped writing */
 
-        if (!versioned ||
-            (allow_name ? strcmp(name, allow_name) != 0 : is_board_driver(name))) {
-            chat("mirror: %s is \"%s\" -- %s, left alone", candidate, name,
-                 allow_name ? "not the driver -n asked for"
-                            : "one of this board's own displays");
+        if (!versioned || is_board_driver(name) || strcmp(name, allow_name)) {
+            chat("mirror: leaving %s (%s) alone", candidate, name);
             close(fd);
             continue;
         }
@@ -891,7 +627,31 @@ static int mode_scale(const struct drm_mode_modeinfo *m, uint32_t sw, uint32_t s
     return fx < fy ? fx : fy;
 }
 
-static int pick_target(int fd, uint32_t src_w, uint32_t src_h, struct target *out)
+static int select_mode(const struct drm_mode_modeinfo *modes, uint32_t count,
+                       uint32_t w, uint32_t h, int native)
+{
+    int best = -1, best_scale = 0;
+    uint32_t area = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const struct drm_mode_modeinfo *m = &modes[i];
+        int scale = mode_scale(m, w, h);
+        if (!scale || (m->flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN)) ||
+            (m->vrefresh && m->vrefresh < 24))
+            continue;
+        if (native)
+            scale = 1;
+        uint32_t pixels = (uint32_t)m->hdisplay * m->vdisplay;
+        if (scale > best_scale || (scale == best_scale && (pixels < area ||
+            (pixels == area && m->vrefresh == 60 && modes[best].vrefresh != 60)))) {
+            best = (int)i;
+            best_scale = scale;
+            area = pixels;
+        }
+    }
+    return best;
+}
+
+static int pick_target(int fd, uint32_t src_w, uint32_t src_h, int native, struct target *out)
 {
     struct drm_mode_card_res res;
     uint32_t *conns = NULL, *crtcs = NULL;
@@ -911,8 +671,9 @@ static int pick_target(int fd, uint32_t src_w, uint32_t src_h, struct target *ou
         return -1;
     }
 
-    conns = calloc(res.count_connectors, sizeof(*conns));
-    crtcs = calloc(res.count_crtcs, sizeof(*crtcs));
+    uint32_t nconns = res.count_connectors, ncrtcs = res.count_crtcs;
+    conns = calloc(nconns, sizeof(*conns));
+    crtcs = calloc(ncrtcs, sizeof(*crtcs));
     if (!conns || !crtcs)
         goto out;
 
@@ -927,12 +688,12 @@ static int pick_target(int fd, uint32_t src_w, uint32_t src_h, struct target *ou
         goto out;
     }
 
+    if (res.count_connectors != nconns || res.count_crtcs != ncrtcs)
+        goto out;
     for (i = 0; i < res.count_connectors; i++) {
         struct drm_mode_get_connector conn;
         struct drm_mode_modeinfo *modes = NULL;
         uint32_t *encs = NULL;
-        uint32_t j;
-        int best = -1, best_scale = -1;
 
         memset(&conn, 0, sizeof(conn));
         conn.connector_id = conns[i];
@@ -949,7 +710,8 @@ static int pick_target(int fd, uint32_t src_w, uint32_t src_h, struct target *ou
             continue;
         }
 
-        modes = calloc(conn.count_modes, sizeof(*modes));
+        uint32_t nmodes = conn.count_modes, nencs = conn.count_encoders;
+        modes = calloc(nmodes, sizeof(*modes));
         encs = conn.count_encoders ? calloc(conn.count_encoders, sizeof(*encs)) : NULL;
         if (!modes) {
             free(encs);
@@ -960,34 +722,15 @@ static int pick_target(int fd, uint32_t src_w, uint32_t src_h, struct target *ou
         conn.props_ptr = 0;
         conn.prop_values_ptr = 0;
         conn.count_props = 0;
-        if (!encs)
-            conn.count_encoders = 0;
-        if (drm_call(fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn) < 0) {
+        if ((nencs && !encs) || drm_call(fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn) < 0 ||
+            conn.count_modes != nmodes || conn.count_encoders != nencs ||
+            conn.connection != DRM_MODE_CONNECTED) {
             free(modes);
             free(encs);
             continue;
         }
 
-        for (j = 0; j < conn.count_modes; j++) {
-            int s = mode_scale(&modes[j], src_w, src_h);
-            int better;
-
-            if (best < 0) {
-                better = 1;
-            } else if (s != best_scale) {
-                better = s > best_scale;
-            } else {
-                /* Same integer factor: take the smaller mode, and among equal sizes
-                 * the one the monitor marked preferred by listing it first. */
-                uint32_t a = (uint32_t)modes[j].hdisplay * modes[j].vdisplay;
-                uint32_t b = (uint32_t)modes[best].hdisplay * modes[best].vdisplay;
-                better = a < b;
-            }
-            if (better) {
-                best = (int)j;
-                best_scale = s;
-            }
-        }
+        int best = select_mode(modes, nmodes, src_w, src_h, native);
         if (best < 0) {
             free(modes);
             free(encs);
@@ -1014,7 +757,7 @@ static int pick_target(int fd, uint32_t src_w, uint32_t src_h, struct target *ou
                     out->crtc_id = enc.crtc_id;
                 } else {
                     uint32_t k;
-                    for (k = 0; k < res.count_crtcs; k++) {
+                    for (k = 0; k < res.count_crtcs && k < 32; k++) {
                         if (enc.possible_crtcs & (1u << k)) {
                             out->crtc_id = crtcs[k];
                             break;
@@ -1041,94 +784,6 @@ out:
     return rc;
 }
 
-/* ── the source ─────────────────────────────────────────────────────────────────
- *
- * /dev/fb0, mapped read-only.  Read-only is not politeness: this program has no
- * business writing to the panel, and a bug that scribbled there would be one that
- * takes the handheld's own screen down while trying to add a second one.
- */
-struct source {
-    int fd;
-    const uint8_t *pix;
-    size_t map_len;
-    uint32_t w, h, stride, bytespp;
-    /* RGB565 has to be widened on the way out.  Anything else is refused, because a
-     * guess about a pixel format is a mirror full of noise. */
-    int rgb565;
-};
-
-static int source_open(struct source *s, const char *path)
-{
-    struct fb_var_screeninfo var;
-    struct fb_fix_screeninfo fix;
-    void *m;
-
-    memset(s, 0, sizeof(*s));
-    s->fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (s->fd < 0) {
-        chat("mirror: %s: %s", path, strerror(errno));
-        return -1;
-    }
-
-    memset(&var, 0, sizeof(var));
-    memset(&fix, 0, sizeof(fix));
-    if (ioctl(s->fd, FBIOGET_VSCREENINFO, &var) < 0 ||
-        ioctl(s->fd, FBIOGET_FSCREENINFO, &fix) < 0) {
-        note("mirror: %s: FBIOGET_?SCREENINFO: %s", path, strerror(errno));
-        close(s->fd);
-        s->fd = -1;
-        return -1;
-    }
-
-    s->w = var.xres;
-    s->h = var.yres;
-    s->stride = fix.line_length;
-    s->bytespp = var.bits_per_pixel / 8;
-
-    if (var.bits_per_pixel == 16) {
-        s->rgb565 = 1;
-    } else if (var.bits_per_pixel != 32) {
-        note("mirror: %s is %u bpp and this only understands 16 and 32",
-             path, var.bits_per_pixel);
-        close(s->fd);
-        s->fd = -1;
-        return -1;
-    }
-    if (!s->w || !s->h || s->stride < s->w * s->bytespp) {
-        note("mirror: %s reports %ux%u with a %u byte line -- refusing it",
-             path, s->w, s->h, s->stride);
-        close(s->fd);
-        s->fd = -1;
-        return -1;
-    }
-
-    /* yres and not yres_virtual: a panned framebuffer would need the offset applied
-     * per frame and simplefb never pans.  Mapping only what is displayed also means
-     * a driver that lies about the virtual size cannot walk this off the end. */
-    s->map_len = (size_t)s->stride * s->h;
-    m = mmap(NULL, s->map_len, PROT_READ, MAP_SHARED, s->fd, 0);
-    if (m == MAP_FAILED) {
-        note("mirror: %s: mmap: %s", path, strerror(errno));
-        close(s->fd);
-        s->fd = -1;
-        return -1;
-    }
-    s->pix = m;
-    return 0;
-}
-
-static void source_close(struct source *s)
-{
-    if (s->pix) {
-        munmap((void *)s->pix, s->map_len);
-        s->pix = NULL;
-    }
-    if (s->fd >= 0) {
-        close(s->fd);
-        s->fd = -1;
-    }
-}
-
 /* ── the destination ────────────────────────────────────────────────────────────
  *
  * One dumb buffer, one framebuffer object, one SETCRTC.  There is deliberately no
@@ -1139,7 +794,7 @@ static void source_close(struct source *s)
 struct sink {
     int fd;
     uint32_t handle, fb_id, pitch;
-    uint32_t w, h;
+    uint32_t w, h, bytespp;
     uint64_t size;
     uint8_t *pix;
 };
@@ -1175,11 +830,12 @@ static int sink_open(struct sink *k, int fd, const struct drm_mode_modeinfo *mod
     k->fd = fd;
     k->w = mode->hdisplay;
     k->h = mode->vdisplay;
+    k->bytespp = !strcmp(allow_name, "udl") ? 2 : 4;
 
     memset(&create, 0, sizeof(create));
     create.width = k->w;
     create.height = k->h;
-    create.bpp = 32;
+    create.bpp = k->bytespp * 8;
     if (drm_call(fd, DRM_IOCTL_MODE_CREATE_DUMB, &create) < 0) {
         note("mirror: CREATE_DUMB %ux%u: %s", k->w, k->h, strerror(errno));
         return -1;
@@ -1187,11 +843,16 @@ static int sink_open(struct sink *k, int fd, const struct drm_mode_modeinfo *mod
     k->handle = create.handle;
     k->pitch = create.pitch;
     k->size = create.size;
+    if (k->pitch < k->w * k->bytespp || k->pitch % k->bytespp ||
+        k->size < (uint64_t)k->pitch * k->h || k->size > SIZE_MAX) {
+        sink_close(k);
+        return -1;
+    }
 
     memset(&fb, 0, sizeof(fb));
     fb.width = k->w;
     fb.height = k->h;
-    fb.pixel_format = DRM_FORMAT_XRGB8888;
+    fb.pixel_format = k->bytespp == 2 ? DRM_FORMAT_RGB565 : DRM_FORMAT_XRGB8888;
     fb.handles[0] = k->handle;
     fb.pitches[0] = k->pitch;
     if (drm_call(fd, DRM_IOCTL_MODE_ADDFB2, &fb) < 0) {
@@ -1270,52 +931,124 @@ static inline uint32_t widen565(uint16_t p)
     return (r << 16) | (g << 8) | b;
 }
 
-/* One tile, from the shadow (which the caller has just refreshed) into the sink.
- * The shadow and not the framebuffer, because the framebuffer is very likely
- * write-combining memory: reads off it are slow and this reads every pixel again to
- * expand it. */
-static void blit_tile(const struct source *s, const struct sink *k,
-                      const struct layout *l, const uint8_t *shadow,
-                      uint32_t sx0, uint32_t sy0, uint32_t sx1, uint32_t sy1)
+static void prepare_row(uint8_t *row, const uint8_t *src, uint32_t src_bytes,
+                        uint32_t dst_bytes, uint32_t width, unsigned scale)
 {
-    uint32_t sy;
+    if (src_bytes == dst_bytes)
+        memcpy(row, src, (size_t)width * src_bytes);
+    else if (dst_bytes == 2)
+        pack565((uint16_t *)row, (const uint32_t *)src, width);
+    else
+        for (uint32_t x = 0; x < width; ++x)
+            ((uint32_t *)row)[x] = widen565(((const uint16_t *)src)[x]);
 
-    for (sy = sy0; sy < sy1; sy++) {
-        const uint8_t *srow = shadow + (size_t)sy * s->stride + (size_t)sx0 * s->bytespp;
-        uint32_t dy0 = l->off_y + sy * (uint32_t)l->scale;
-        int ky;
-
-        for (ky = 0; ky < l->scale; ky++) {
-            uint8_t *drow = k->pix + (size_t)(dy0 + (uint32_t)ky) * k->pitch +
-                            (size_t)(l->off_x + sx0 * (uint32_t)l->scale) * 4;
-
-            if (l->scale == 1 && !s->rgb565) {
-                memcpy(drow, srow, (size_t)(sx1 - sx0) * 4);
-                continue;
-            }
-            if (ky > 0) {
-                /* The row above is already the answer: copy it sideways rather than
-                 * expanding the source a second time.  At scale 2 that halves the
-                 * per-pixel work and at scale 3 it cuts it to a third. */
-                memcpy(drow, drow - k->pitch, (size_t)(sx1 - sx0) * (size_t)l->scale * 4);
-                continue;
-            }
-            {
-                uint32_t *d = (uint32_t *)drow;
-                uint32_t sx;
-                for (sx = 0; sx < sx1 - sx0; sx++) {
-                    uint32_t px;
-                    int kx;
-                    if (s->rgb565)
-                        px = widen565(((const uint16_t *)srow)[sx]);
-                    else
-                        px = ((const uint32_t *)srow)[sx];
-                    for (kx = 0; kx < l->scale; kx++)
-                        *d++ = px;
-                }
+    /* Optional integer zoom for manual sessions. Expand backwards in place. */
+    if (scale > 1) {
+        for (uint32_t x = width; x-- > 0;) {
+            for (uint32_t i = 0; i < scale; i++) {
+                if (dst_bytes == 2)
+                    ((uint16_t *)row)[x * scale + i] = ((uint16_t *)row)[x];
+                else
+                    ((uint32_t *)row)[x * scale + i] = ((uint32_t *)row)[x];
             }
         }
     }
+}
+
+static unsigned copy_frame(const struct source *s, const struct sink *k,
+                           const struct layout *l, uint8_t *row, struct drm_clip_rect *clips)
+{
+    const unsigned tiles = (l->src_w + TILE_WIDTH - 1) / TILE_WIDTH;
+    const uint32_t step = l->scale * k->bytespp;
+    const size_t width = (size_t)l->src_w * step;
+    unsigned n = 0;
+    for (uint32_t top = 0; top < l->src_h; top += TILE_HEIGHT) {
+        /* HDMI modes have 16-bit dimensions. Only clear the visible tiles. */
+        uint8_t changed[(UINT16_MAX + TILE_WIDTH - 1) / TILE_WIDTH];
+        memset(changed, 0, tiles);
+        uint32_t bottom = top + TILE_HEIGHT;
+        if (bottom > l->src_h) bottom = l->src_h;
+        for (uint32_t y = top; y < bottom; y++) {
+            const uint8_t *src = s->pix + (size_t)y * s->stride;
+            uint8_t *dst = k->pix + (size_t)(l->off_y + y * l->scale) * k->pitch +
+                           (size_t)l->off_x * k->bytespp;
+            prepare_row(row, src, s->bytespp, k->bytespp, l->src_w, l->scale);
+            if (!memcmp(row, dst, width)) continue;
+            for (unsigned t = 0; t < tiles; t++) {
+                size_t off = (size_t)t * TILE_WIDTH * step;
+                size_t len = (size_t)TILE_WIDTH * step;
+                if (len > width - off) len = width - off;
+                if (!changed[t] && !memcmp(row + off, dst + off, len)) continue;
+                changed[t] = 1;
+                for (int i = 0; i < l->scale; i++)
+                    memcpy(dst + (size_t)i * k->pitch + off, row + off, len);
+            }
+        }
+
+        /* Merge horizontal runs and identical runs on adjoining bands.
+         * Once clips overflow, still copy every row before the full refresh. */
+        for (unsigned t = 0; t < tiles && n <= MAX_CLIPS;) {
+            if (!changed[t]) { ++t; continue; }
+            unsigned left = t++;
+            while (t < tiles && changed[t]) ++t;
+            unsigned right = t == tiles ? l->src_w : t * TILE_WIDTH;
+            struct drm_clip_rect rect = {
+                l->off_x + left * TILE_WIDTH * l->scale, l->off_y + top * l->scale,
+                l->off_x + right * l->scale, l->off_y + bottom * l->scale
+            };
+            unsigned i = 0;
+            for (; i < n; i++) {
+                if (clips[i].x1 == rect.x1 && clips[i].x2 == rect.x2 && clips[i].y2 == rect.y1) {
+                    clips[i].y2 = rect.y2;
+                    break;
+                }
+            }
+            if (i == n) {
+                if (n < MAX_CLIPS) clips[n] = rect;
+                n++;
+            }
+        }
+    }
+    if (n <= MAX_CLIPS) return n;
+    clips[0] = (struct drm_clip_rect){ l->off_x, l->off_y,
+        l->off_x + l->src_w * l->scale, l->off_y + l->src_h * l->scale };
+    return 1;
+}
+
+/* Standalone DVF1 capture for recording or piping to a receiver. */
+static int stream_session(const char *fbpath, int once)
+{
+    if (isatty(STDOUT_FILENO)) {
+        note("mirror: redirect -w to a binary stream or a file");
+        return 2;
+    }
+    struct dv_capture *capture = dv_capture_open(fbpath);
+    if (!capture) {
+        note("mirror: cannot open %s as a %dx%d panel", fbpath, DV_WIDTH, DV_HEIGHT);
+        return 1;
+    }
+    struct pacing pace = { .fps = 30 };
+    int result = 0;
+    while (!stop_requested) {
+        uint64_t start = now_us();
+        size_t bytes = dv_capture_next(capture);
+        if (bytes) {
+            if (fwrite(capture->packet, 1, bytes, stdout) != bytes || fflush(stdout)) {
+                note("mirror: stream interrupted: %s", strerror(errno));
+                result = 1;
+                break;
+            }
+            chat("mirror: DVF1 frame %u, %zu bytes", dv_get16(capture->packet + 4), bytes);
+        }
+        if (once) break;
+        unsigned delay = frame_delay(&pace, start, now_us(), bytes != 0);
+        if (delay && !stop_requested) {
+            struct timespec wait = { .tv_nsec = (long)delay * 1000 };
+            nanosleep(&wait, NULL);
+        }
+    }
+    dv_capture_close(capture);
+    return result;
 }
 
 /* ── one session ────────────────────────────────────────────────────────────────
@@ -1323,6 +1056,22 @@ static void blit_tile(const struct source *s, const struct sink *k,
  * Runs until the adapter goes away, the connector changes under us, or a signal
  * arrives.  Everything it allocates it frees; the caller loops.
  */
+static void display_sample(const struct sink *snk, const char *speed, unsigned target,
+                           unsigned sampled, unsigned sent, uint64_t elapsed)
+{
+    /* The port cannot run USB Debug and a display simultaneously. Keep the
+     * last non-idle interval in tmpfs for inspection after undocking. */
+    if (!sent || !elapsed) return;
+    unsigned tenths = (unsigned)((sent * 10000000ULL + elapsed / 2) / elapsed);
+    char stats[192];
+    snprintf(stats, sizeof(stats), "%ux%u %u bpp, USB %.12s Mb/s, target %u fps, "
+             "%u.%u updates/s (%u updates, %u samples in %llu ms)",
+             snk->w, snk->h, snk->bytespp * 8, speed, target, tenths / 10, tenths % 10,
+             sent, sampled, (unsigned long long)(elapsed / 1000));
+    publish_record(LAST_PATH, stats);
+    chat("mirror: %s", stats);
+}
+
 static int mirror_session(int fd, const char *node, const char *fbpath, int force_one,
                           int once)
 {
@@ -1332,204 +1081,125 @@ static int mirror_session(int fd, const char *node, const char *fbpath, int forc
     struct layout lay;
     struct drm_mode_crtc crtc;
     struct drm_clip_rect clips[MAX_CLIPS];
-    uint8_t *shadow = NULL;
-    uint64_t last_check;
-    uint32_t conn_array[1];
+    uint8_t *row = NULL;
     int rc = -1;
-    int first = 1;
 
-    if (source_open(&src, fbpath) < 0)
+    if (source_open(&src, fbpath, note, chat) < 0) {
+        report(STAGE_FAILED, "mirror: cannot read the panel at %s", fbpath);
         return -1;
-
-    if (pick_target(fd, src.w, src.h, &tgt) < 0) {
-        /* Both of these used to be chat(), which is -v only, and between them they
-         * cover every dock that IS bound and shows nothing.  A DisplayLink adapter
-         * with an empty HDMI socket, or one behind a television that is switched
-         * off, produced total silence and looked exactly like a service that was
-         * never started. */
+    }
+    if (pick_target(fd, src.w, src.h, force_one, &tgt) < 0) {
         if (tgt.connected)
-            report(STAGE_NO_MODE,
-                   "mirror: %s is a DisplayLink display with something connected to "
-                   "it that has offered no mode list yet -- its EDID has not been "
-                   "read.  Retrying every %d ms.", node, SCAN_INTERVAL_MS);
+            report(STAGE_NO_MODE, "mirror: %s has no progressive mode fitting %ux%u",
+                   node, src.w, src.h);
         else
-            report(STAGE_NO_OUTPUT,
-                   "mirror: %s is bound and ready and nothing is connected to its "
-                   "HDMI socket -- plug a screen in, or switch on the one that is "
-                   "there.  Retrying every %d ms.", node, SCAN_INTERVAL_MS);
+            report(STAGE_NO_OUTPUT, "mirror: %s is waiting for a monitor", node);
         source_close(&src);
         return -1;
     }
-
-    /* Best effort.  The first process to open a card with no master becomes master on
-     * open, so this normally succeeds trivially; it fails when something else -- an X
-     * server on a card this program was pointed at by hand -- already holds it, and
-     * saying so is more useful than a SETCRTC that fails with EACCES further down. */
     if (drm_call(fd, DRM_IOCTL_SET_MASTER, NULL) < 0)
-        chat("mirror: SET_MASTER: %s (continuing -- open() usually grants it)",
-             strerror(errno));
-
+        chat("mirror: SET_MASTER: %s", strerror(errno));
     if (sink_open(&snk, fd, &tgt.mode) < 0) {
+        report(STAGE_FAILED, "mirror: cannot create a display buffer on %s", node);
         source_close(&src);
         return -1;
     }
 
     layout_compute(&lay, &src, &snk, force_one);
-
+    row = malloc((size_t)snk.w * snk.bytespp);
+    if (!row) {
+        report(STAGE_FAILED, "mirror: no memory for a scanline");
+        goto out;
+    }
+    /* udl processes the entire plane on enable. Give it a real frame
+     * immediately, including black margins in a larger output mode. */
+    copy_frame(&src, &snk, &lay, row, clips);
     memset(&crtc, 0, sizeof(crtc));
-    conn_array[0] = tgt.conn_id;
-    crtc.set_connectors_ptr = (uint64_t)(uintptr_t)conn_array;
+    crtc.set_connectors_ptr = (uint64_t)(uintptr_t)&tgt.conn_id;
     crtc.count_connectors = 1;
     crtc.crtc_id = tgt.crtc_id;
     crtc.fb_id = snk.fb_id;
-    crtc.x = 0;
-    crtc.y = 0;
     crtc.mode_valid = 1;
     crtc.mode = tgt.mode;
     if (drm_call(fd, DRM_IOCTL_MODE_SETCRTC, &crtc) < 0) {
-        note("mirror: SETCRTC on %s crtc %u: %s", node, tgt.crtc_id, strerror(errno));
+        report(STAGE_FAILED, "mirror: SETCRTC on %s: %s", node, strerror(errno));
         goto out;
     }
+    report(STAGE_MIRRORING, "mirror: %s %ux%u %u bpp from %ux%u at %dx, target 30 fps",
+           node, snk.w, snk.h, snk.bytespp * 8, src.w, src.h, lay.scale);
 
-    shadow = malloc(src.map_len);
-    if (!shadow) {
-        note("mirror: no memory for a %zu byte shadow of the panel", src.map_len);
-        goto out;
+    char speed[16] = "?", path[128];
+    const char *card = strrchr(node, '/');
+    if (card && !strcmp(allow_name, "udl")) {
+        /* DRM's parent is the bound USB interface, one level below the device. */
+        snprintf(path, sizeof(path), "/sys/class/drm/%.32s/device/../speed", card + 1);
+        read_line_file(path, speed, sizeof(speed));
     }
-    /* Deliberately NOT a copy of the panel.  Seeding it with something the source
-     * cannot match forces every tile dirty on the first pass, which is what paints
-     * the initial picture; seeding it from the source would show black until
-     * something on the dashboard happened to change. */
-    memset(shadow, 0xa5, src.map_len);
-
-    report(STAGE_MIRRORING,
-           "mirror: %s %ux%u \"%s\" <- %s %ux%u, %dx integer scale at +%u+%u",
-           node, tgt.mode.hdisplay, tgt.mode.vdisplay, tgt.mode.name, fbpath,
-           src.w, src.h, lay.scale, lay.off_x, lay.off_y);
-
-    last_check = now_ms();
-
-    while (!stop_requested) {
-        uint32_t tx, ty, tiles_x, tiles_y;
-        int nclips = 0, overflow = 0;
-        struct drm_mode_fb_dirty_cmd dirty;
-
-        tiles_x = (lay.src_w + TILE - 1) / TILE;
-        tiles_y = (lay.src_h + TILE - 1) / TILE;
-
-        for (ty = 0; ty < tiles_y; ty++) {
-            uint32_t sy0 = ty * TILE;
-            uint32_t sy1 = sy0 + TILE;
-            if (sy1 > lay.src_h)
-                sy1 = lay.src_h;
-
-            for (tx = 0; tx < tiles_x; tx++) {
-                uint32_t sx0 = tx * TILE;
-                uint32_t sx1 = sx0 + TILE;
-                size_t span;
-                uint32_t sy;
-                int changed = 0;
-
-                if (sx1 > lay.src_w)
-                    sx1 = lay.src_w;
-                span = (size_t)(sx1 - sx0) * src.bytespp;
-
-                for (sy = sy0; sy < sy1; sy++) {
-                    size_t off = (size_t)sy * src.stride + (size_t)sx0 * src.bytespp;
-                    if (memcmp(src.pix + off, shadow + off, span) != 0) {
-                        changed = 1;
-                        break;
-                    }
-                }
-                if (!changed)
-                    continue;
-
-                for (sy = sy0; sy < sy1; sy++) {
-                    size_t off = (size_t)sy * src.stride + (size_t)sx0 * src.bytespp;
-                    memcpy(shadow + off, src.pix + off, span);
-                }
-                blit_tile(&src, &snk, &lay, shadow, sx0, sy0, sx1, sy1);
-
-                if (nclips < MAX_CLIPS) {
-                    clips[nclips].x1 = (unsigned short)(lay.off_x + sx0 * (uint32_t)lay.scale);
-                    clips[nclips].y1 = (unsigned short)(lay.off_y + sy0 * (uint32_t)lay.scale);
-                    clips[nclips].x2 = (unsigned short)(lay.off_x + sx1 * (uint32_t)lay.scale);
-                    clips[nclips].y2 = (unsigned short)(lay.off_y + sy1 * (uint32_t)lay.scale);
-                    nclips++;
-                } else {
-                    overflow = 1;
-                }
-            }
-        }
-
-        if (overflow || first) {
-            /* One rectangle over the whole picture.  `first' is in here because the
-             * seeded shadow makes every tile dirty and that is exactly the case the
-             * cap exists for. */
-            clips[0].x1 = (unsigned short)lay.off_x;
-            clips[0].y1 = (unsigned short)lay.off_y;
-            clips[0].x2 = (unsigned short)(lay.off_x + lay.src_w * (uint32_t)lay.scale);
-            clips[0].y2 = (unsigned short)(lay.off_y + lay.src_h * (uint32_t)lay.scale);
-            nclips = 1;
-        }
-
-        if (nclips) {
-            memset(&dirty, 0, sizeof(dirty));
-            dirty.fb_id = snk.fb_id;
-            dirty.num_clips = (uint32_t)nclips;
-            dirty.clips_ptr = (uint64_t)(uintptr_t)clips;
-            if (drm_call(fd, DRM_IOCTL_MODE_DIRTYFB, &dirty) < 0) {
-                if (errno == ENODEV || errno == ENOENT || errno == EIO) {
-                    note("mirror: %s went away", node);
-                    rc = 0;
-                    goto out;
-                }
-                note("mirror: DIRTYFB: %s", strerror(errno));
-                goto out;
-            }
-        }
-        first = 0;
-
-        if (once) {
-            rc = 0;
-            goto out;
-        }
-
-        /* Has the far end changed?  A monitor switched on behind an adapter that was
-         * already plugged in, or switched off, or swapped for one with a different
-         * EDID -- all of them mean this session's mode is wrong and the cheapest fix
-         * is to tear down and let the caller build a new one. */
-        if (now_ms() - last_check >= RECHECK_MS) {
-            struct target again;
-            last_check = now_ms();
-            if (pick_target(fd, src.w, src.h, &again) < 0) {
-                /* No note here on purpose: the caller comes straight back round,
-                 * pick_target fails the same way at the top of the next session and
-                 * the state machine says which of "unplugged" and "switched off" it
-                 * was.  One line, not two, and the useful one. */
-                rc = 0;
-                goto out;
-            }
-            if (again.conn_id != tgt.conn_id ||
-                again.mode.hdisplay != tgt.mode.hdisplay ||
-                again.mode.vdisplay != tgt.mode.vdisplay) {
-                note("mirror: %s changed mode -- restarting the session", node);
-                rc = 0;
-                goto out;
-            }
-        }
-
-        nap(nclips ? BUSY_INTERVAL_MS : IDLE_INTERVAL_MS);
-    }
+    uint64_t sample = now_us(), last_check = sample;
+    struct pacing pace = { .fps = 30, .last_motion = sample };
+    unsigned sent = 0, sampled = 0;
     rc = 0;
+    while (!once && !stop_requested) {
+        uint64_t start = now_us();
+        unsigned nclips = copy_frame(&src, &snk, &lay, row, clips);
+        if (nclips) {
+            struct drm_mode_fb_dirty_cmd dirty = {
+                .fb_id = snk.fb_id, .num_clips = nclips,
+                .clips_ptr = (uint64_t)(uintptr_t)clips
+            };
+            if (drm_call(fd, DRM_IOCTL_MODE_DIRTYFB, &dirty) < 0) {
+                if (errno == ENODEV || errno == ENOENT || errno == EIO)
+                    report(STAGE_NO_UDL, "mirror: %s disconnected", node);
+                else {
+                    report(STAGE_FAILED, "mirror: DIRTYFB on %s: %s", node, strerror(errno));
+                    rc = -1;
+                }
+                break;
+            }
+            sent++;
+        }
+        sampled++;
+        uint64_t end = now_us();
+        unsigned delay = frame_delay(&pace, start, end, nclips != 0);
+        if (end - sample >= 5000000) {
+            display_sample(&snk, speed, pace.fps, sampled, sent, end - sample);
+            sample = end;
+            sampled = sent = 0;
+        }
+        if (end - last_check >= RECHECK_MS * 1000u) {
+            /* count_modes=0 forces a synchronous EDID read over USB. During
+             * motion use the kernel's connector polling, then refresh the
+             * mode list at idle to detect a monitor swap. */
+            if (end - pace.last_motion < 300000) {
+                struct drm_mode_modeinfo dummy;
+                struct drm_mode_get_connector conn = {
+                    .connector_id = tgt.conn_id, .count_modes = 1,
+                    .modes_ptr = (uint64_t)(uintptr_t)&dummy
+                };
+                if (drm_call(fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn) < 0 ||
+                    conn.connection != DRM_MODE_CONNECTED)
+                    break;
+            } else {
+                struct target again;
+                if (pick_target(fd, src.w, src.h, force_one, &again) < 0 ||
+                    again.conn_id != tgt.conn_id ||
+                    memcmp(&again.mode, &tgt.mode, sizeof(tgt.mode)))
+                    break;
+            }
+            last_check = end;
+            uint64_t elapsed = now_us() - end;
+            delay = elapsed < delay ? delay - (unsigned)elapsed : 0;
+        }
+        if (delay && !stop_requested) {
+            struct timespec wait = { .tv_nsec = (long)delay * 1000 };
+            nanosleep(&wait, NULL);
+        }
+    }
 
 out:
-    free(shadow);
+    free(row);
     sink_close(&snk);
     source_close(&src);
-    /* Not DROP_MASTER on the way out of a session that ended in an error: the node is
-     * closed immediately after, which drops it anyway, and asking a device that has
-     * just been unplugged for one more ioctl is one more thing to hang on. */
     return rc;
 }
 
@@ -1539,23 +1209,16 @@ static void usage(void)
 "diamond-mirror -- mirror /dev/fb0 onto a USB-attached display adapter.\n"
 "\n"
 "  -f PATH   source framebuffer (default /dev/fb0)\n"
-"  -n NAME   accept ONLY this DRM driver name.  Without it, any card that is\n"
-"            not one of the board's own (lima, mediatek) is accepted -- the\n"
-"            interlock is that the panel and the GPU are never modeset.\n"
-"  -1        do not scale; centre the panel at 1:1 whatever the mode allows\n"
+"  -n NAME   require a specific external DRM driver (default udl)\n"
+"  -1        prefer the smallest fitting mode, centred at native size\n"
 "  -o        mirror one frame and exit, for testing\n"
-"  -s        scan, report what was found, and exit without touching anything\n"
-"  -v        say what is being looked at and why it was skipped\n"
-"  -h        this\n"
+"  -w        send a 640x480 RGB565 DVF1 byte stream on stdout instead of DRM\n"
+"  -s        scan without changing the display\n"
+"  -v        print device selection and frame statistics\n"
+"  -h        show this help\n"
 "\n"
-"With no options it runs forever: it polls /dev/dri, mirrors while an adapter is\n"
-"there, and goes back to polling when it is unplugged.  Started that way by\n"
-"diamond-mirror.service.  In that mode it writes its current state to\n"
-STATUS_PATH ", which is where the dashboard's Diagnostics page reads it\n"
-"from: one keyword on the first line -- starting, no-drm, no-adapter, no-screen,\n"
-"no-mode, mirroring, stopped -- and then the same sentence it put in the\n"
-"journal.  -s and -o do not write it, so running this by hand cannot overwrite\n"
-"what the service is reporting.\n");
+"PID 1 runs diamond-mirror -n udl -1 while a compatible USB adapter is present.\n"
+"Status and update counts appear in " STATUS_PATH ".\n");
 }
 
 int main(int argc, char **argv)
@@ -1565,7 +1228,7 @@ int main(int argc, char **argv)
     int opt;
     struct sigaction sa;
 
-    while ((opt = getopt(argc, argv, "f:n:1osvh")) != -1) {
+    while ((opt = getopt(argc, argv, "f:n:1oswvh")) != -1) {
         switch (opt) {
         case 'f': fbpath = optarg; break;
         case 'n': allow_name = optarg; break;
@@ -1574,6 +1237,7 @@ int main(int argc, char **argv)
          * shell must not overwrite the status the running service is showing on the
          * dashboard. */
         case 'o': once = 1; publishing = 0; break;
+        case 'w': stream_output = 1; publishing = 0; break;
         case 's': scan_only = 1; verbose = 1; publishing = 0; break;
         case 'v': verbose = 1; break;
         case 'h': usage(); return 0;
@@ -1589,6 +1253,15 @@ int main(int argc, char **argv)
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGHUP, &sa, NULL);
+
+    if (stream_output) {
+        if (scan_only) {
+            note("mirror: select either -s or -w");
+            return 2;
+        }
+        signal(SIGPIPE, SIG_IGN);
+        return stream_session(fbpath, once);
+    }
 
     if (scan_only) {
         char node[288], seen[256];
@@ -1609,10 +1282,10 @@ int main(int argc, char **argv)
             struct source src;
             struct target tgt;
             int ok = 0;
-            if (source_open(&src, fbpath) == 0) {
+            if (source_open(&src, fbpath, note, chat) == 0) {
                 note("mirror: source %s is %ux%u, %u bpp, %u byte line",
                      fbpath, src.w, src.h, src.bytespp * 8, src.stride);
-                if (pick_target(fd, src.w, src.h, &tgt) == 0) {
+                if (pick_target(fd, src.w, src.h, force_one, &tgt) == 0) {
                     struct sink fake;
                     struct layout lay;
                     memset(&fake, 0, sizeof(fake));
@@ -1650,17 +1323,13 @@ int main(int argc, char **argv)
         if (fd == -2) {
             report(STAGE_NO_DRI,
                    "mirror: there is no /dev/dri at all -- no DRM driver has "
-                   "registered a card, so a dock has nothing to appear as.  "
-                   "j36.usb=1 on the kernel command line is what loads udl.ko.");
+                   "registered a card yet.");
             if (once)
                 return 1;
             nap(SCAN_INTERVAL_MS);
             continue;
         }
         if (fd < 0) {
-            /* THE LINE THIS TASK EXISTED FOR.  What used to be here was `nap and
-             * continue', silently, forever -- so a board with a dock plugged into it
-             * and a black television said nothing at all for its whole uptime. */
             explain_no_node(seen);
             if (once)
                 return 1;
@@ -1681,9 +1350,6 @@ int main(int argc, char **argv)
         nap(SCAN_INTERVAL_MS);
     }
 
-    /* Said through report() rather than note() so the status file stops claiming a
-     * state that is no longer true: a stale `mirroring' left behind by a systemctl
-     * stop would put a green row on the Diagnostics page with nothing behind it. */
-    report(STAGE_STOPPED, "mirror: stopped on a signal -- nothing is being mirrored");
+    report(STAGE_STOPPED, "mirror: stopped");
     return 0;
 }

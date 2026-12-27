@@ -21,8 +21,8 @@
       "sha256": "82438f08a9640c542c6734a09e947f004d8a02a2e0acdb6be606b6906af250df"
     },
     "rust/src/localization.tsv": {
-      "bytes": 42033,
-      "sha256": "f4c53584db2a5cb9072e06a5a383c8d2280f79b692034de771b031b99a742b06"
+      "bytes": 43197,
+      "sha256": "89bfc9c59710f3cbceafe9e68b61e1b0a9c76d8c63a3cbf8c76131ff4fd10600"
     }
   },
   "outputs": {

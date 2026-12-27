@@ -56,9 +56,10 @@ int exercise(int media, int root, const char *slug, unsigned arch, uint64_t inst
 /* Run the real slot state machine on a tag file and a separate temporary
  * directory. Stub only the privileged loop/mount operations. */
 static int mounted_root;
+static char *fixture_mountpoint(char *point) { return mounted_root < 0 ? NULL : point; }
 #undef open
 #define open(path,flags) dup(mounted_root)
-#define mkdtemp(point) (mounted_root < 0 ? NULL : (point))
+#define mkdtemp(point) fixture_mountpoint(point)
 #define rmdir(point) ((void)(point))
 #define mount(dev,point,kind,flags,options) ((void)(flags), 0)
 #define umount(point) 0
@@ -301,6 +302,35 @@ class ComponentEngine(unittest.TestCase):
         self.assertEqual((self.state / "system-runtime").read_text(), "20\n")
         self.assertFalse((self.state / "windows-runtime").exists())
         self.assertEqual((self.root / "sectors").read_bytes()[512:1024], bytes(512))
+
+    def test_install_preserves_exact_matches_and_rewinds_on_late_mismatch(self):
+        root = self.slot / BOOKS
+        root.mkdir(parents=True)
+        large = b"z" * (ctw.BLOCK + 8192)
+        (root / "a").write_bytes(large)
+        (root / "a").chmod(0o644)
+        (root / "b").symlink_to("a")
+        (root / "c").write_bytes(large[:-1] + b"x")
+        (root / "c").chmod(0o644)
+        (root / "d").write_bytes(b"executable")
+        (root / "d").chmod(0o644)
+        os.link(root / "d", root / "e")
+        (root / "f").write_bytes(b"mode")
+        (root / "f").chmod(0o644)
+        before = {p.name: p.lstat().st_ino for p in root.iterdir()}
+        self.install(self.signed([
+            record(BOOKS + "a", large), record(BOOKS + "b", b"a", component.LINK),
+            record(BOOKS + "c", large), record(BOOKS + "d", b"executable"),
+            record(BOOKS + "f", b"mode", mode=0o755),
+        ], "system-runtime"))
+        for name in ("a", "b", "e"):
+            self.assertEqual((root / name).lstat().st_ino, before[name])
+        for name in ("c", "d", "f"):
+            self.assertNotEqual((root / name).lstat().st_ino, before[name])
+        self.assertEqual((root / "c").read_bytes(), large)
+        self.assertEqual((root / "d").stat().st_nlink, 1)
+        self.assertEqual(stat.S_IMODE((root / "f").stat().st_mode), 0o755)
+        self.assertEqual((self.state / "system-runtime").read_text(), "20\n")
 
     def test_independent_floors_and_corrupt_state(self):
         def books(v):

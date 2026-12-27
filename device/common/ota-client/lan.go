@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -153,34 +154,50 @@ func (l updateLink) command(timeout time.Duration) ([]string, error) {
 	return strings.Split(string(line[:len(line)-1]), " "), nil
 }
 
-// A slow SD write or USB bus reset must not consume the time budget for
-// the rest of a file. Keep legacy FILE transfers readable and let newer
-// senders wait for the receiver before queuing each bounded window.
+// Limit both compressed and raw reads to this frame. USB senders wait for
+// credit per window. TCP streams continuously under socket backpressure.
+type frameReader struct {
+	link         updateLink
+	ctx          context.Context
+	left, credit uint64
+	stream       bool
+}
+
+func (r *frameReader) Read(p []byte) (int, error) {
+	if r.left == 0 {
+		return 0, io.EOF
+	}
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if r.credit == 0 {
+		if r.stream {
+			if _, err := fmt.Fprintln(r.link.writer, "READY"); err != nil {
+				return 0, err
+			}
+		}
+		r.credit = min(r.left, transferWindow)
+	}
+	// Only time spent waiting for input counts, never media writes.
+	if err := r.link.deadline(time.Now().Add(r.link.idle)); err != nil {
+		return 0, err
+	}
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := r.link.reader.Read(p[:min(len(p), int(r.credit))])
+	r.credit -= uint64(n)
+	r.left -= uint64(n)
+	return n, err
+}
+
 func (l updateLink) payload(ctx context.Context, out io.Writer, size uint64, stream bool) error {
+	r := frameReader{link: l, ctx: ctx, left: size, stream: stream}
 	buf := make([]byte, min(size, transferWindow))
-	for size > 0 {
-		if err := ctx.Err(); err != nil {
+	for r.left > 0 {
+		part := buf[:min(r.left, transferWindow)]
+		if _, err := io.ReadFull(&r, part); err != nil {
 			return err
-		}
-		if stream {
-			if _, err := fmt.Fprintln(l.writer, "READY"); err != nil {
-				return err
-			}
-		}
-		part := buf[:min(size, transferWindow)]
-		for remaining := part; len(remaining) > 0; {
-			// Only time spent waiting for input counts, never media writes.
-			if err := l.deadline(time.Now().Add(l.idle)); err != nil {
-				return err
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			n, err := l.reader.Read(remaining)
-			remaining = remaining[n:]
-			if err != nil && (err != io.EOF || len(remaining) != 0) {
-				return err
-			}
 		}
 		n, err := out.Write(part)
 		if err != nil {
@@ -189,7 +206,6 @@ func (l updateLink) payload(ctx context.Context, out io.Writer, size uint64, str
 		if n != len(part) {
 			return io.ErrShortWrite
 		}
-		size -= uint64(n)
 	}
 	return nil
 }
@@ -219,10 +235,21 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 	if err != nil {
 		return err
 	}
+	// Degrade to compressed transfers when the installed volume is absent.
+	reuse := blockReuse{indexes: make(map[string]*manifest)}
 	reply := struct {
 		localInventory
 		Window int `json:"window_bytes"`
-	}{localInventory{inventory, current.boot}, transferWindow}
+		Zlib   int `json:"zlib"`
+		Reuse  int `json:"reuse,omitempty"`
+	}{localInventory: localInventory{inventory, current.boot}, Window: transferWindow, Zlib: 1}
+	if c.componentDir != "" {
+		if root, err := openDir(filepath.Dir(c.componentDir)); err == nil {
+			defer root.Close()
+			reuse.root = root
+			reply.Reuse = 1
+		}
+	}
 	if err = json.NewEncoder(l.writer).Encode(reply); err != nil {
 		return err
 	}
@@ -291,26 +318,26 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 			}
 			return err
 		}
-		if len(fields) != 3 || (fields[0] != "FILE" && fields[0] != "STREAM") || n >= 1024 {
+		frame, err := parseTransfer(fields)
+		if err != nil || n >= 1024 {
 			return errors.New("invalid app transfer")
 		}
-		name := fields[1]
-		size, err := decimal(fields[2])
+		name, size := frame.name, frame.size
 		if dashboard {
 			// Authorize a boot transfer independently of app updates. Only
 			// the exact board file and J13 fallback can reach the importer.
-			if err != nil || !(n == 0 && name == "update.ctw" && size > 0 && size <= (30<<20)+384 ||
+			if frame.reuse || !(n == 0 && name == "update.ctw" && size <= (30<<20)+384 ||
 				n == 1 && c.id == 3 && name == "stock-boot.img" && size == stockSize) {
 				return errors.New("invalid dashboard update file")
 			}
 			if err = save(filepath.Join(anchor(dir), name), func(out *os.File) error {
-				return l.payload(ctx, io.MultiWriter(out, indexes), size, fields[0] == "STREAM")
+				return l.receiveFile(ctx, io.MultiWriter(out, indexes), frame)
 			}); err != nil {
 				return err
 			}
 			continue
 		}
-		if err != nil || !updateFile(name, size) || total+size > 3<<30 {
+		if !updateFile(name, size) || total+size > 3<<30 {
 			return errors.New("invalid app file or length")
 		}
 		total += size
@@ -326,11 +353,24 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 			return err
 		}
 		err = saveWithSync(filepath.Join(anchor(component), file), func(out *os.File) error {
-			var dest io.Writer = out
 			if file == componentIndex {
-				dest = io.MultiWriter(out, indexes)
+				var raw bytes.Buffer
+				if err := l.receiveFile(ctx, io.MultiWriter(out, indexes, &raw), frame); err != nil {
+					return err
+				}
+				// Authorize local copies against the signed index before touching
+				// installed files. Import verifies everything again at commit.
+				m, err := c.localIndex(slug, &raw)
+				if err != nil {
+					return err
+				}
+				reuse.indexes[slug] = m
+				return nil
 			}
-			return l.payload(ctx, dest, size, fields[0] == "STREAM")
+			if frame.reuse {
+				return reuse.receive(ctx, l, out, frame)
+			}
+			return l.receiveFile(ctx, out, frame)
 		}, &syncer)
 		component.Close()
 		if err != nil {

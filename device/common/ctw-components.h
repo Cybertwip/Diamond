@@ -228,6 +228,32 @@ static int cmp_save_content(int state, const char *slug, const struct cmp_stream
 
 struct cmp_space { int64_t bytes; uint64_t inodes; };
 
+/* The slot is exclusively mounted during installation. A shared runtime can
+ * contain thousands of unchanged files. Compare against authenticated bytes
+ * to avoid replacing and syncing each of their inodes on every release. */
+static int cmp_same_bytes(struct cmp_stream *s, int fd, uint64_t size) {
+    unsigned char old[16384];
+    uint64_t start = s->pos;
+    for (uint64_t used = 0; used < size;) {
+        size_t at = s->pos % CTW3_BLOCK;
+        size_t n = CTW3_BLOCK - at;
+        if (n > sizeof old) n = sizeof old;
+        if (n > size - used) n = size - used;
+        if (cmp_read(s,NULL,-1,n)) return -1;
+        if (ctw3_io(fd,old,n,used,0) || memcmp(s->buf+at,old,n)) {
+            /* A mismatch can appear several blocks into a file. Restore
+             * the first partial block before the normal atomic rewrite.
+             * At a block boundary cmp_read reloads it automatically. */
+            if (start % CTW3_BLOCK && start / CTW3_BLOCK != (s->pos-1) / CTW3_BLOCK &&
+                ctw3_source(&s->image,start / CTW3_BLOCK,s->buf)) return -1;
+            s->pos = start;
+            return 0;
+        }
+        used += n;
+    }
+    return 1;
+}
+
 static int cmp_record(struct cmp_stream *s, int root, int state, char *path, int link,
                       unsigned mode, uint64_t size, struct cmp_space *space) {
     char target[CMP_PATH];
@@ -254,6 +280,24 @@ static int cmp_record(struct cmp_stream *s, int root, int state, char *path, int
         else space->bytes += (int64_t)st.st_blocks * 512;
         rc = link ? 0 : cmp_read(s,NULL,-1,size);
         goto out;
+    }
+    if (exists && st.st_nlink == 1 && st.st_uid == geteuid() && st.st_gid == getegid() &&
+        (uint64_t)st.st_size == size) {
+        if (link && S_ISLNK(st.st_mode)) {
+            char old[CMP_PATH];
+            if (readlinkat(dir,name,old,sizeof old) == (ssize_t)size && !memcmp(old,target,size)) {
+                rc = 0;
+                goto out;
+            }
+        } else if (!link && S_ISREG(st.st_mode) && (st.st_mode & 07777) == mode) {
+            int fd = ctw3_file(dir,name,&st);
+            if (fd >= 0) {
+                int same = cmp_same_bytes(s,fd,size);
+                close(fd);
+                if (same < 0) goto out;
+                if (same) { rc = 0; goto out; }
+            }
+        }
     }
     if (link) {
         if ((unlinkat(state,".stage",0) && errno != ENOENT) ||

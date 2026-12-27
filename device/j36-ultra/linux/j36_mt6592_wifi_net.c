@@ -35,8 +35,8 @@
  * bring-up polls for the same reason.  So there is one work item that reads the
  * receive port, drains the transmit queue and checks the join's deadlines, and it
  * reschedules itself at a delay that depends on what is going on: immediately
- * after a productive poll, one jiffy while anything is in flight, and fiftyish
- * milliseconds when the interface is up and idle.
+ * after a productive poll, a short sleep between packets of a bulk receive,
+ * one jiffy while associated, and fiftyish milliseconds when idle.
  *
  * Which makes the transmit queue below load-bearing rather than decoration.
  * ndo_start_xmit is called with a spinlock held and may not sleep; w->lock is a
@@ -55,6 +55,7 @@
  * transmit status -- see j36_wlan_cmd_install_key().
  */
 
+#include <linux/delay.h>
 #include <linux/etherdevice.h>
 #include <linux/ieee80211.h>
 #include <linux/if_ether.h>
@@ -82,6 +83,7 @@
 /* Bounded because the drain holds w->lock, which .connect and .scan want. */
 #define J36_WLAN_MAX_TX_PER_POLL	16
 #define J36_WLAN_IDLE_POLL_MS		50
+#define J36_WLAN_BULK_RX_MS		8
 
 /*
  * How many polls in a row the frame at the head of the queue may be refused a
@@ -167,6 +169,7 @@ struct j36_wlan {
 	struct workqueue_struct *wq;
 	struct delayed_work poll;
 	struct sk_buff_head tx_queue;
+	ktime_t bulk_rx_until;
 
 	bool running;
 	enum j36_wlan_state state;
@@ -1142,6 +1145,8 @@ void j36_wlan_on_ethernet(struct j36_wifi *w, const u8 *frame, u32 frame_len)
 	skb->protocol = eth_type_trans(skb, wlan->ndev);
 	wlan->ndev->stats.rx_packets++;
 	wlan->ndev->stats.rx_bytes += frame_len;
+	if (frame_len >= 1024)
+		wlan->bulk_rx_until = ktime_add_ms(ktime_get(), J36_WLAN_BULK_RX_MS);
 	netif_rx(skb);
 }
 
@@ -1309,9 +1314,8 @@ static void j36_wlan_check_deadlines(struct j36_wlan *wlan)
 
 /*
  * Zero after a productive poll, because a packet that arrived is evidence there
- * is another behind it; one jiffy whenever anything is in flight, which is the
- * whole of the data path's added latency; and fifty milliseconds when the
- * interface is up with nothing to do, which is the price of having no interrupt.
+ * is another behind it. The worker handles brief gaps during bulk RX before
+ * falling back to this schedule.
  */
 static unsigned long j36_wlan_poll_delay(struct j36_wlan *wlan,
 					 unsigned int handled)
@@ -1437,8 +1441,22 @@ static void j36_wlan_poll_work(struct work_struct *work)
 		if (!wlan->running)
 			goto out;
 	}
-	queue_delayed_work(wlan->wq, &wlan->poll,
-			   j36_wlan_poll_delay(wlan, handled));
+	/* The firmware has a small receive FIFO and no wired RX interrupt.
+	 * Waiting a whole tick between TCP bursts stalls the sender waiting
+	 * for ACKs. Sleep off-lock for a fraction of a millisecond while full
+	 * size data frames are arriving. Beacons and ACKs never extend this.
+	 */
+	if (!handled && wlan->state == J36_WLAN_CONNECTED &&
+	    ktime_before(ktime_get(), wlan->bulk_rx_until)) {
+		mutex_unlock(&w->lock);
+		usleep_range(300, 500);
+		mutex_lock(&w->lock);
+		if (wlan->running)
+			queue_delayed_work(wlan->wq, &wlan->poll, 0);
+	} else {
+		queue_delayed_work(wlan->wq, &wlan->poll,
+				   j36_wlan_poll_delay(wlan, handled));
+	}
 out:
 	mutex_unlock(&w->lock);
 }
