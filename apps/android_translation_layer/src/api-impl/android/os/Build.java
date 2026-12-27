@@ -163,9 +163,9 @@ public class Build {
 
 	public static final String[] SUPPORTED_64_BIT_ABIS = getStringList("ro.product.cpu.abilist64", ",");
 
-	/* AOSP Build: CPU_ABI and CPU_ABI2 are the first two ABIs of the process (ATL runs 64 bit) */
+	/* AOSP Build: CPU_ABI and CPU_ABI2 are the first two ABIs of the process. */
 	static {
-		final String[] abiList = SUPPORTED_64_BIT_ABIS.length > 0 ? SUPPORTED_64_BIT_ABIS : SUPPORTED_ABIS;
+		final String[] abiList = dalvik.system.VMRuntime.getRuntime().is64Bit() ? SUPPORTED_64_BIT_ABIS : SUPPORTED_32_BIT_ABIS;
 		CPU_ABI = abiList.length > 0 ? abiList[0] : UNKNOWN;
 		CPU_ABI2 = abiList.length > 1 ? abiList[1] : "";
 	}
@@ -277,6 +277,7 @@ public class Build {
 			SystemProperties.publishToNative("ro.build.version.codename", CODENAME);
 			SystemProperties.publishToNative("ro.build.version.release_or_codename", "REL".equals(CODENAME) ? RELEASE : CODENAME);
 			SystemProperties.publishToNative("ro.build.version.preview_sdk", String.valueOf(PREVIEW_SDK_INT));
+			SystemProperties.publishRuntimeProperties();
 		}
 
 		static String computeIncremental() {

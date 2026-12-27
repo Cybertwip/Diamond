@@ -2,6 +2,7 @@ package android.os;
 
 import android.system.ErrnoException;
 import android.system.Os;
+import dalvik.system.VMRuntime;
 import java.io.File;
 import java.io.IOException;
 import java.util.Properties;
@@ -24,27 +25,33 @@ public class SystemProperties {
 		properties.put("ro.product.brand", "google");
 		properties.put("ro.build.tags", "release-keys");
 		properties.put("ro.build.type", "user");
-		// AOSP sets the ABI lists from the zygotes the device runs. ATL runs the app in one process of the
-		// host architecture (os.arch of this VM) and can load native code only of that ABI, so it lists that
-		// one alone, like a 64-bit-only device (no ro.product.cpu.abilist32, no ro.product.cpu.abi2)
-		String abi = null;
-		if (System.getProperty("os.arch").equals("x86_64"))
-			abi = "x86_64";
-		else if (System.getProperty("os.arch").equals("aarch64"))
-			abi = "arm64-v8a";
-		if (abi != null) {
-			properties.put("ro.product.cpu.abi", abi);
-			properties.put("ro.product.cpu.abilist", abi);
-			properties.put("ro.product.cpu.abilist64", abi);
-		}
-		// with a native bridge (ATL passes ro.dalvik.vm.native.bridge and the ABI list it makes possible),
-		// the list goes on with the ABIs the bridge translates, as on an Android device with a bridge
+		// A 32-bit ART process can run on a 64-bit kernel. Match the namespace that
+		// actually loads the APK's native libraries, including any configured bridge.
+		String abi = abiForInstructionSet(VMRuntime.getRuntime().vmInstructionSet());
 		String nativeBridge = System.getProperty("ro.dalvik.vm.native.bridge");
-		String abiList = System.getProperty("ro.product.cpu.abilist");
-		if (nativeBridge != null && abiList != null) {
+		if (nativeBridge != null)
 			properties.put("ro.dalvik.vm.native.bridge", nativeBridge);
+		String abiList = nativeBridge == null ? abi : System.getProperty("ro.product.cpu.abilist", abi);
+		if (abiList != null && !abiList.isEmpty()) {
 			properties.put("ro.product.cpu.abilist", abiList);
-			properties.put("ro.product.cpu.abilist64", abiList);
+			StringBuilder abi32 = new StringBuilder(), abi64 = new StringBuilder();
+			for (String item : abiList.split(",")) {
+				StringBuilder list = VMRuntime.is64BitAbi(item) ? abi64 : abi32;
+				if (list.length() != 0)
+					list.append(',');
+				list.append(item);
+			}
+			if (abi != null)
+				properties.put("ro.product.cpu.abi", abi);
+			if (abi32.length() != 0)
+				properties.put("ro.product.cpu.abilist32", abi32.toString());
+			if (abi64.length() != 0)
+				properties.put("ro.product.cpu.abilist64", abi64.toString());
+		}
+		for (String key : new String[]{"dalvik.vm.heapgrowthlimit", "dalvik.vm.heapsize", "ro.config.low_ram"}) {
+			String value = System.getProperty(key);
+			if (value != null)
+				properties.put(key, value);
 		}
 		// a phone names itself (ro.product.manufacturer/model, set by the vendor); the device ATL runs on is
 		// this computer: its firmware names it (DMI, else the device tree); unnamed stays "unknown" as in AOSP
@@ -59,6 +66,24 @@ public class SystemProperties {
 
 	/** Publishes a property to native code (libc_bio's __system_property_get() and android_get_device_api_level()). */
 	static native void publishToNative(String name, String value);
+
+	static void publishRuntimeProperties() {
+		for (String key : new String[]{"ro.product.cpu.abi", "ro.product.cpu.abilist", "ro.product.cpu.abilist32",
+				"ro.product.cpu.abilist64", "dalvik.vm.heapgrowthlimit", "dalvik.vm.heapsize", "ro.config.low_ram"}) {
+			String value = properties.getProperty(key);
+			if (value != null)
+				publishToNative(key, value);
+		}
+	}
+
+	static String abiForInstructionSet(String isa) {
+		switch (isa) {
+			case "arm": case "thumb2": return "armeabi-v7a";
+			case "arm64": return "arm64-v8a";
+			case "x86": case "x86_64": return isa;
+			default: return null;
+		}
+	}
 
 	private static void putIfNamed(String property, String... files) {
 		for (String file : files) {
@@ -121,30 +146,51 @@ public class SystemProperties {
 	}
 
 	public static String get(String prop) {
-		android.util.Log.i("SystemProperties", "Grabbing String prop " + prop);
-		return properties.getProperty(prop);
+		return get(prop, "");
 	}
 
 	public static String get(String prop, String def) {
-		android.util.Log.i("SystemProperties", "Grabbing String prop " + prop + ", default " + def);
-		return properties.getProperty(prop, def);
+		String value = properties.getProperty(prop);
+		return value == null || value.isEmpty() ? (def == null ? "" : def) : value;
 	}
 
 	public static boolean getBoolean(String prop, boolean def) {
-		android.util.Log.i("SystemProperties", "Grabbing boolean prop " + prop + ", default " + def);
-		String val = properties.getProperty(prop);
-		return val == null ? def : Boolean.parseBoolean(val);
+		return parseBoolean(get(prop), def);
+	}
+
+	static boolean parseBoolean(String value, boolean def) {
+		switch (value) {
+			case "1": case "y": case "yes": case "on": case "true": return true;
+			case "0": case "n": case "no": case "off": case "false": return false;
+			default: return def;
+		}
 	}
 
 	public static int getInt(String prop, int def) {
-		android.util.Log.i("SystemProperties", "Grabbing int prop " + prop + ", default " + def);
-		String val = properties.getProperty(prop);
-		return val == null ? def : Integer.parseInt(val);
+		long value = getLong(prop, def);
+		return value < Integer.MIN_VALUE || value > Integer.MAX_VALUE ? def : (int)value;
 	}
 
 	public static long getLong(String prop, long def) {
-		android.util.Log.i("SystemProperties", "Grabbing long prop " + prop + ", default " + def);
-		String val = properties.getProperty(prop);
-		return val == null ? def : Long.parseLong(val);
+		return parseLong(get(prop), def);
+	}
+
+	static long parseLong(String value, long def) {
+		int start = 0;
+		while (start < value.length() && " \t\n\r\f\013".indexOf(value.charAt(start)) >= 0)
+			start++;
+		if (start == value.length())
+			return def;
+		boolean hex = value.startsWith("0x", start) || value.startsWith("0X", start);
+		if (hex) {
+			start += 2;
+			if (start == value.length() || value.charAt(start) == '-' || value.charAt(start) == '+')
+				return def;
+		}
+		try {
+			return Long.parseLong(value.substring(start), hex ? 16 : 10);
+		} catch (NumberFormatException ignored) {
+			return def;
+		}
 	}
 }

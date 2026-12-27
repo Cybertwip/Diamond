@@ -11,6 +11,7 @@ import android.os.Debug;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.Process;
+import android.os.SystemProperties;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -196,11 +197,12 @@ public class ActivityManager {
 		return ret;
 	}
 
-	public boolean isLowRamDevice() { return false; }
+	public boolean isLowRamDevice() {
+		return isLowRamDeviceStatic();
+	}
 
-	/* AOSP ActivityManager.isLowRamDeviceStatic(): ro.config.low_ram, not set on a desktop */
 	public static boolean isLowRamDeviceStatic() {
-		return false;
+		return SystemProperties.getBoolean("ro.config.low_ram", false);
 	}
 	/* AOSP ActivityManager.LOCK_TASK_MODE_* and getLockTaskModeState(): no task is ever locked */
 	public static final int LOCK_TASK_MODE_NONE = 0;
@@ -352,8 +354,34 @@ public class ActivityManager {
 		return new ConfigurationInfo();
 	}
 
-	public int getMemoryClass() { return 20; }      // suggested heap size in MB
-	public int getLargeMemoryClass() { return 60; } // value chosen arbitrarily
+	public int getMemoryClass() {
+		return staticGetMemoryClass();
+	}
+
+	public int getLargeMemoryClass() {
+		return staticGetLargeMemoryClass();
+	}
+
+	public static int staticGetMemoryClass() {
+		int limit = heapMegabytes("dalvik.vm.heapgrowthlimit");
+		return limit > 0 ? limit : staticGetLargeMemoryClass();
+	}
+
+	public static int staticGetLargeMemoryClass() {
+		int size = heapMegabytes("dalvik.vm.heapsize");
+		return size > 0 ? size : (int)(Runtime.getRuntime().maxMemory() >> 20);
+	}
+
+	private static int heapMegabytes(String key) {
+		String value = SystemProperties.get(key);
+		if (!value.endsWith("m") && !value.endsWith("M"))
+			return 0;
+		try {
+			return Integer.parseInt(value.substring(0, value.length() - 1));
+		} catch (NumberFormatException ignored) {
+			return 0;
+		}
+	}
 
 	/* AOSP ActivityManagerService.fillInProcMemInfoLocked(): the process's own ids and its importance; ATL
 	 * does not track whether the app is visible, it counts as the top app (IMPORTANCE_FOREGROUND, state TOP) */

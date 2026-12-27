@@ -983,7 +983,7 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	}
 
 	protected boolean checkLayoutParams(LayoutParams params) {
-		return true;
+		return params != null;
 	}
 
 	public LayoutTransition getLayoutTransition() {
