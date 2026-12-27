@@ -50,6 +50,7 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	private WebViewClient webViewClient;
 	private WebChromeClient webChromeClient;
 	private boolean destroyed;
+	private boolean paused;
 	// the page's scroll offset in View pixels as last reported or set, AwScrollOffsetManager's mNativeScroll*
 	private int nativeScrollX;
 	private int nativeScrollY;
@@ -201,8 +202,6 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		this.downloadListener = downloadListener;
 	}
 
-	public void setScrollBarStyle(int scrollBarStyle) {}
-
 	public void setWebViewClient(WebViewClient webViewClient) {
 		this.webViewClient = webViewClient;
 	}
@@ -247,13 +246,19 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	private static final String SESSION_KEY = "android.webkit.WebView.ATL.session.v1";
 
 	public WebBackForwardList saveState(android.os.Bundle outState) {
-		if (outState == null || isDestroyed())
+		if (outState == null)
+			return null;
+		// A failed save into a reused bundle must not resurrect a page that
+		// the application already discarded with clearHistory().
+		outState.remove(SESSION_KEY);
+		outState.remove(SESSION_KEY + ".scale");
+		if (isDestroyed())
 			return null;
 		WebBackForwardList history = copyBackForwardList();
 		if (history.getCurrentItem() == null)
 			return null;
 		byte[] session = native_saveSession(webkitWidget(), history.getSize());
-		if (session == null)
+		if (session == null || session.length == 0)
 			return null;
 		outState.putByteArray(SESSION_KEY, session);
 		outState.putFloat(SESSION_KEY + ".scale", pageZoom);
@@ -266,9 +271,11 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		byte[] session = inState.getByteArray(SESSION_KEY);
 		if (session == null || session.length == 0 || !native_restoreSession(webkitWidget(), session))
 			return null;
-		setPageZoom(inState.getFloat(SESSION_KEY + ".scale", 1.f));
 		WebBackForwardList history = copyBackForwardList();
-		return history.getCurrentItem() == null ? null : history;
+		if (history.getCurrentItem() == null)
+			return null;
+		setPageZoom(inState.getFloat(SESSION_KEY + ".scale", 1.f));
+		return history;
 	}
 
 	/* AOSP WebView.copyBackForwardList() as Chromium's WebBackForwardListChromium: never null, a copy of this
@@ -276,11 +283,21 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	 * original URL of the entry, its title, no favicon (ATL receives none, see getFavicon()) */
 	public WebBackForwardList copyBackForwardList() {
 		int[] currentIndex = {-1};
-		String[] entries = isDestroyed() ? new String[0] : native_getHistory(webkitWidget(), currentIndex);
-		List<WebHistoryItem> items = new ArrayList<>();
-		for (int i = 0; i + 2 < entries.length; i += 3)
-			items.add(new HistoryItem(internalToAppUrl(entries[i]), internalToAppUrl(entries[i + 1]), entries[i + 2]));
-		return new BackForwardList(items, items.isEmpty() ? -1 : currentIndex[0]);
+		String[] entries = isDestroyed() ? null : native_getHistory(webkitWidget(), currentIndex);
+		return historySnapshot(entries, currentIndex[0]);
+	}
+
+	// JNI supplies triples (final URL, original URL, title) in navigation order.
+	static WebBackForwardList historySnapshot(String[] entries, int currentIndex) {
+		if (entries == null || entries.length % 3 != 0 || currentIndex < 0 || currentIndex >= entries.length / 3)
+			return new BackForwardList(java.util.Collections.emptyList(), -1);
+		List<WebHistoryItem> items = new ArrayList<>(entries.length / 3);
+		for (int i = 0; i < entries.length; i += 3) {
+			String url = internalToAppUrl(entries[i]);
+			String original = internalToAppUrl(entries[i + 1]);
+			items.add(new HistoryItem(url, original != null ? original : url, entries[i + 2]));
+		}
+		return new BackForwardList(items, currentIndex);
 	}
 
 	private static class BackForwardList extends WebBackForwardList {
@@ -832,9 +849,16 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		}
 	}
 
-	// undo the android-asset:// rewrite (see loadUrl()), apps expect the URL they loaded
+	private static final String ASSET_URL = "file:///android_asset/";
+	private static final String WEBKIT_ASSET_URL = "android-asset:///assets/";
+
+	// Only translate the URL itself. A query parameter may contain another URL.
+	private static String appToInternalUrl(String url) {
+		return url.startsWith(ASSET_URL) ? WEBKIT_ASSET_URL + url.substring(ASSET_URL.length()) : url;
+	}
+
 	private static String internalToAppUrl(String url) {
-		return url != null ? url.replace("android-asset:///assets/", "file:///android_asset/") : null;
+		return url != null && url.startsWith(WEBKIT_ASSET_URL) ? ASSET_URL + url.substring(WEBKIT_ASSET_URL.length()) : url;
 	}
 
 	/* to be used by native code, on a thread of its own (as on Android): asked by the web process before each
@@ -887,21 +911,36 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	// to be used by native code
 	@Export
 	void internalLoadChanged(int loadState, String url) {
+		if (destroyed)
+			return;
 		url = internalToAppUrl(url);
 		if (loadState == /*WEBKIT_LOAD_STARTED*/ 0) {
+			progress = 10;
 			if (webViewClient != null)
 				webViewClient.onPageStarted(this, url, null);
-			progress = 10;
-			if (webChromeClient != null)
+			if (!destroyed && webChromeClient != null)
 				webChromeClient.onProgressChanged(this, 10);
 		} else if (loadState == /*WEBKIT_LOAD_FINISHED*/ 3) {
 			progress = 100;
 			if (webChromeClient != null)
 				webChromeClient.onProgressChanged(this, 100);
-			if (webViewClient != null)
+			if (!destroyed && webViewClient != null)
 				webViewClient.onPageFinished(this, url);
-			newPicture();
+			if (!destroyed)
+				newPicture();
 		}
+	}
+
+	@Export
+	void internalUpdateVisitedHistory(String url, boolean reload) {
+		if (!destroyed && webViewClient != null && !TextUtils.isEmpty(url))
+			webViewClient.doUpdateVisitedHistory(this, internalToAppUrl(url), reload);
+	}
+
+	@Export
+	void internalTitleChanged(String title) {
+		if (!destroyed && webChromeClient != null && title != null)
+			webChromeClient.onReceivedTitle(this, title);
 	}
 
 	/* as Chromium's AwContentsClientBridge.newDownload(): url, the user agent, Content-Disposition, MIME type and
@@ -913,9 +952,9 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	}
 
 	@Export
-	boolean internalShouldOverrideUrlLoading(String url) {
+	boolean internalShouldOverrideUrlLoading(String url, boolean redirect, boolean gesture) {
 		url = internalToAppUrl(url);
-		if (webViewClient == null)
+		if (destroyed || webViewClient == null || url == null)
 			return false;
 		/* as WebViewContentsClientAdapter.shouldOverrideUrlLoading(): the client gets the WebResourceRequest
 		 * form, whose default calls the String form; asked for navigations of the main frame only */
@@ -923,8 +962,8 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		return webViewClient.shouldOverrideUrlLoading(this, new WebResourceRequest() {
 			public android.net.Uri getUrl() { return uri; }
 			public boolean isForMainFrame() { return true; }
-			public boolean isRedirect() { return false; }
-			public boolean hasGesture() { return false; }
+			public boolean isRedirect() { return redirect; }
+			public boolean hasGesture() { return gesture; }
 			public String getMethod() { return "GET"; }
 			public Map<String, String> getRequestHeaders() { return new HashMap<>(); }
 		});
@@ -1761,14 +1800,13 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 
 
 
-	public void removeAllViews() {}
-
 	/* Like Android: frees the page and the web content's resources, the WebView must not be used
 	 * afterwards; calls to it are logged and ignored. */
 	public void destroy() {
 		if (destroyed)
 			return;
 		destroyed = true;
+		paused = false;
 		customView = null;
 		exitFullScreen();
 		javascriptInterfaces.clear();
@@ -1804,9 +1842,9 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 			mimeType = mimeType.substring(0, mimeType.indexOf(";"));
 		}
 		// webkit doesn't allow overwriting the file:// uri scheme. So we replace it with the android-asset:// scheme
-		data = data.replace("file:///android_asset/", "android-asset:///assets/");
+		data = data.replace(ASSET_URL, WEBKIT_ASSET_URL);
 		// relative URLs in the document are resolved against the base URL, so it needs the same treatment
-		baseUrl = baseUrl.replace("file:///android_asset/", "android-asset:///assets/");
+		baseUrl = appToInternalUrl(baseUrl);
 		/* Chromium shows the data under any base URL. WebKit refuses a document whose URL is an about: URL other than
 		 * about:blank and about:srcdoc ("The URL can't be shown") and leaves the page empty, so its scripts never run
 		 * (Google UMP passes "about:blank/"). Such a page gets about:blank, which resolves no relative URL either. */
@@ -1855,8 +1893,7 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 			return;
 		}
 		// webkit doesn't allow overwriting the file:// uri scheme. So we replace it with the android-asset:// scheme
-		url = url.replace("file:///android_asset/", "android-asset:///assets/");
-		native_loadUrl(webkitWidget(), url);
+		native_loadUrl(webkitWidget(), appToInternalUrl(url));
 	}
 
 	/* AOSP WebView.postUrl(): a network URL is loaded with a POST of postData, any other URL with loadUrl().
@@ -1914,7 +1951,7 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		}
 		if (isDestroyed())
 			return;
-		url = url.replace("file:///android_asset/", "android-asset:///assets/");
+		url = appToInternalUrl(url);
 		String[] headers = new String[additionalHttpHeaders.size() * 2];
 		int i = 0;
 		for (Map.Entry<String, String> header : additionalHttpHeaders.entrySet()) {
@@ -2017,12 +2054,24 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		return getContext().getResources().getAssets();
 	}
 
-	public void onPause() {}
+	/* A per-view pause suspends the page's CSS animations, including in
+	 * subframes and pages loaded while paused. JavaScript timers are separate. */
+	public void onPause() {
+		if (destroyed || paused)
+			return;
+		native_setPaused(webkitWidget(), true);
+		paused = true;
+	}
 
-	public void onResume() {}
+	public void onResume() {
+		if (destroyed || !paused)
+			return;
+		native_setPaused(webkitWidget(), false);
+		paused = false;
+	}
 
 	public boolean isPaused() {
-		return false;
+		return paused;
 	}
 
 	/* AOSP WebView.pauseTimers()/resumeTimers(): pause JavaScript timers of all WebViews; WebKitGTK has no
@@ -2167,6 +2216,7 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	static native void native_releaseRequest(long request);
 	private native void native_postToFrame(long widget, long frame, long document, String name, String data);
 	private native void native_setAudioMuted(long widget, boolean muted);
+	private native void native_setPaused(long widget, boolean paused);
 	private native boolean native_isAudioMuted(long widget);
 	private static native void native_setDataDirectory(String directory);
 	static native void native_setGeolocationProvider(Object provider);

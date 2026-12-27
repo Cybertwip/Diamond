@@ -470,21 +470,46 @@ static void history_set_ceiling(WebKitWebView *web_view, WebKitBackForwardListIt
 	g_object_set_data_full(G_OBJECT(web_view), "atl-history-ceiling", item ? g_object_ref(item) : NULL, item ? g_object_unref : NULL);
 }
 
-static gboolean history_can_go(WebKitWebView *web_view, gint steps)
+static WebKitBackForwardListItem *history_current(WebKitWebView *web_view)
 {
 	WebKitBackForwardList *list = webkit_web_view_get_back_forward_list(web_view);
-	WebKitBackForwardListItem *target = webkit_back_forward_list_get_nth_item(list, steps);
-	if (!target)
-		return FALSE;
-	WebKitBackForwardListItem *limit = g_object_get_data(G_OBJECT(web_view), steps < 0 ? "atl-history-floor" : "atl-history-ceiling");
-	if (!limit)
-		return TRUE;
-	// the limit must not lie on the way to the target, the target itself may be it
-	for (gint i = 0; i != steps; i += steps < 0 ? -1 : 1) {
-		if (webkit_back_forward_list_get_nth_item(list, i) == limit)
-			return FALSE;
+	WebKitBackForwardListItem *current = webkit_back_forward_list_get_current_item(list);
+	if (current == g_object_get_data(G_OBJECT(web_view), "atl-history-floor") &&
+	    g_object_get_data(G_OBJECT(web_view), "atl-history-floor-excl"))
+		return NULL;
+	return current;
+}
+
+/* Scan once in each direction for a snapshot. A single-step query only
+ * examines the requested distance. Never negate a caller's INT_MIN. */
+static gint history_extent(WebKitWebView *view, gint direction, gint maximum)
+{
+	WebKitBackForwardList *list = webkit_web_view_get_back_forward_list(view);
+	WebKitBackForwardListItem *limit = g_object_get_data(G_OBJECT(view), direction < 0 ? "atl-history-floor" : "atl-history-ceiling");
+	gboolean exclusive = direction < 0 && g_object_get_data(G_OBJECT(view), "atl-history-floor-excl");
+	WebKitBackForwardListItem *item = history_current(view);
+	gint count = 0;
+	while (item && item != limit && count < maximum) {
+		item = webkit_back_forward_list_get_nth_item(list, direction * (count + 1));
+		if (!item || (item == limit && exclusive))
+			break;
+		count++;
 	}
-	return !(steps < 0 && target == limit && g_object_get_data(G_OBJECT(web_view), "atl-history-floor-excl"));
+	return count;
+}
+
+static WebKitBackForwardListItem *history_target(WebKitWebView *view, gint steps)
+{
+	WebKitBackForwardListItem *current = history_current(view);
+	if (!current || steps == 0)
+		return current;
+	WebKitBackForwardList *list = webkit_web_view_get_back_forward_list(view);
+	if (steps == G_MININT || (guint)ABS(steps) >= webkit_back_forward_list_get_length(list))
+		return NULL;
+	if (g_object_get_data(G_OBJECT(view), steps < 0 ? "atl-history-floor" : "atl-history-ceiling") &&
+	    history_extent(view, steps < 0 ? -1 : 1, ABS(steps)) != ABS(steps))
+		return NULL;
+	return webkit_back_forward_list_get_nth_item(list, steps);
 }
 
 /* WebView.postUrl(): "atl-post" is how far the POST got, "atl-post-script" the script that submits the form */
@@ -506,6 +531,8 @@ static void post_set_stage(WebKitWebView *web_view, int stage)
  * until its own policy decision (or its start, if WebKit asks none) */
 static void app_load_begin(WebKitWebView *web_view)
 {
+	g_object_set_data(G_OBJECT(web_view), "atl-main-frame-load", NULL);
+	g_object_set_data(G_OBJECT(web_view), "atl-reload", NULL);
 	g_object_set_data(G_OBJECT(web_view), "atl-app-load", GINT_TO_POINTER(1));
 	g_object_set_data(G_OBJECT(web_view), "atl-data-pending", NULL);
 }
@@ -515,6 +542,15 @@ static gboolean app_load_take(WebKitWebView *web_view)
 	gboolean app_load = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(web_view), "atl-app-load"));
 	g_object_set_data(G_OBJECT(web_view), "atl-app-load", NULL);
 	return app_load;
+}
+
+static void cancel_pending_load(WebKitWebView *view)
+{
+	g_object_set_data(G_OBJECT(view), "atl-main-frame-load", NULL);
+	g_object_set_data(G_OBJECT(view), "atl-reload", NULL);
+	g_object_set_data(G_OBJECT(view), "atl-data-pending", NULL);
+	post_set_stage(view, POST_NONE);
+	app_load_take(view);
 }
 
 /* The app's load of a main frame document: as Chromium does for any request, the app's WebViewClient is asked first
@@ -529,7 +565,6 @@ struct main_frame_load {
 	char *method;
 	char *headers;
 	GBytes *response;
-	guint serial;
 };
 
 static void main_frame_load_free(struct main_frame_load *load)
@@ -571,8 +606,9 @@ static void main_frame_ask(GTask *task, gpointer source, gpointer task_data, GCa
 static void main_frame_answered(GObject *source, GAsyncResult *result, gpointer user_data)
 {
 	struct main_frame_load *load = g_task_get_task_data(G_TASK(result));
-	// a later load of the app replaced this one
-	if (GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(load->web_view), "atl-main-frame-load")) != load->serial)
+	// The task owns load until this callback returns. A stop, replacement
+	// navigation or recycled widget invalidates the borrowed pointer.
+	if (g_object_get_data(G_OBJECT(load->web_view), "atl-main-frame-load") != load)
 		return;
 	app_load_begin(load->web_view);
 	if (!load->response) {
@@ -597,6 +633,7 @@ static void main_frame_answered(GObject *source, GAsyncResult *result, gpointer 
 
 static void load_request(JNIEnv *env, jobject this, WebKitWebView *web_view, WebKitURIRequest *request)
 {
+	cancel_pending_load(web_view);
 	const char *uri = webkit_uri_request_get_uri(request);
 	if (!intercept_pages || !(g_str_has_prefix(uri, "http:") || g_str_has_prefix(uri, "https:"))) {
 		app_load_begin(web_view);
@@ -612,8 +649,7 @@ static void load_request(JNIEnv *env, jobject this, WebKitWebView *web_view, Web
 	if (webkit_uri_request_get_http_headers(request))
 		soup_message_headers_foreach(webkit_uri_request_get_http_headers(request), append_request_header, headers);
 	load->headers = g_string_free(headers, FALSE);
-	load->serial = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(web_view), "atl-main-frame-load")) + 1;
-	g_object_set_data(G_OBJECT(web_view), "atl-main-frame-load", GUINT_TO_POINTER(load->serial));
+	g_object_set_data(G_OBJECT(web_view), "atl-main-frame-load", load);
 	GTask *task = g_task_new(NULL, NULL, main_frame_answered, NULL);
 	g_task_set_task_data(task, load, (GDestroyNotify)main_frame_load_free);
 	g_task_run_in_thread(task, main_frame_ask);
@@ -667,9 +703,11 @@ static void data_load_start(WebKitWebView *web_view, struct data_load *load)
 		webkit_web_view_load_bytes(web_view, load->data, load->mime_type, "utf-8", load->base_url);
 }
 
-static void web_view_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event, gpointer user_data)
+static void dispatch_load_event(WebKitWebView *web_view, WebKitLoadEvent load_event, gboolean same_document)
 {
 	WrapperWidget *wrapper = WRAPPER_WIDGET(web_view_wrapper(GTK_WIDGET(web_view)));
+	if (!wrapper)
+		return;
 	// the app's load started without a policy decision (e.g. loadData*()): later navigations are the page's
 	if (load_event == WEBKIT_LOAD_STARTED)
 		app_load_take(web_view);
@@ -697,16 +735,49 @@ static void web_view_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_
 	// the form page may still finish after the submission was decided; the POST's own load starts after that
 	if (post == POST_SUBMITTED && load_event == WEBKIT_LOAD_STARTED)
 		post_set_stage(web_view, POST_NONE);
-	if (!hidden)
-		J__WebView__internalLoadChanged(env, this, load_event, _JSTRING(webkit_web_view_get_uri(web_view)));
+	if (!hidden) {
+		const char *uri = webkit_web_view_get_uri(web_view);
+		struct data_load *load = data_load_shown(web_view);
+		if (load && !g_strcmp0(uri, load->uri))
+			uri = load->history_url;
+		jstring url = uri ? _JSTRING(uri) : NULL;
+		if (load_event == WEBKIT_LOAD_COMMITTED || same_document) {
+			gboolean reload = !same_document && g_object_steal_data(G_OBJECT(web_view), "atl-reload") != NULL;
+			J__WebView__internalUpdateVisitedHistory(env, this, url, reload);
+		}
+		if (!(*env)->ExceptionCheck(env) && load_event != WEBKIT_LOAD_COMMITTED)
+			J__WebView__internalLoadChanged(env, this, load_event, url);
+		if (url)
+			(*env)->DeleteLocalRef(env, url);
+	}
 	(*env)->DeleteLocalRef(env, this);
+}
+
+static void web_view_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event, gpointer user_data)
+{
+	dispatch_load_event(web_view, load_event, FALSE);
 }
 
 /* same-document navigations (e.g. only the fragment changed) don't emit load-changed, but Android still calls onPageFinished */
 static void web_view_uri_changed(WebKitWebView *web_view, GParamSpec *pspec, gpointer user_data)
 {
-	if (!webkit_web_view_is_loading(web_view))
-		web_view_load_changed(web_view, WEBKIT_LOAD_FINISHED, user_data);
+	if (!webkit_web_view_is_loading(web_view) && history_current(web_view))
+		dispatch_load_event(web_view, WEBKIT_LOAD_FINISHED, TRUE);
+}
+
+static void web_view_title_changed(WebKitWebView *view, GParamSpec *pspec, WrapperWidget *wrapper)
+{
+	const char *title = webkit_web_view_get_title(view);
+	if (!title || g_object_get_data(G_OBJECT(view), "atl-post"))
+		return;
+	JNIEnv *env = get_jni_env();
+	jobject this = webview_jobject(env, wrapper);
+	if (!this)
+		return;
+	jstring value = _JSTRING(title);
+	J__WebView__internalTitleChanged(env, this, value);
+	(*env)->DeleteLocalRef(env, value);
+	(*env)->DeleteLocalRef(env, this);
 }
 
 /* Android's WebView has no context menu of its own: a right click only reaches the page (contextmenu
@@ -776,9 +847,17 @@ static gboolean decide_policy(WebKitWebView *web_view, WebKitPolicyDecision *dec
 		WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(nav);
 		WebKitURIRequest *request = webkit_navigation_action_get_request(action);
 		const gchar *uri = webkit_uri_request_get_uri(request);
+		WebKitNavigationType navigation = webkit_navigation_action_get_navigation_type(action);
+		if (navigation == WEBKIT_NAVIGATION_TYPE_RELOAD)
+			g_object_set_data(G_OBJECT(web_view), "atl-reload", GINT_TO_POINTER(1));
+		gboolean gesture = webkit_navigation_action_is_user_gesture(action);
+		if (gesture)
+			g_object_set_data(G_OBJECT(web_view), "atl-main-frame-load", NULL);
 		/* goBack()/goForward() of the app: Chromium does not ask shouldOverrideUrlLoading() for history
 		 * navigations (PAGE_TRANSITION_FORWARD_BACK) */
-		if (webkit_navigation_action_get_navigation_type(action) == WEBKIT_NAVIGATION_TYPE_BACK_FORWARD) {
+		if (navigation == WEBKIT_NAVIGATION_TYPE_BACK_FORWARD) {
+			g_object_set_data(G_OBJECT(web_view), "atl-main-frame-load", NULL);
+			g_object_set_data(G_OBJECT(web_view), "atl-reload", NULL);
 			webkit_policy_decision_use(decision);
 			return TRUE;
 		}
@@ -805,10 +884,14 @@ static gboolean decide_policy(WebKitWebView *web_view, WebKitPolicyDecision *dec
 		JNIEnv *env = get_jni_env();
 		jobject this = webview_jobject(env, wrapper);
 		// a page without its WebView doesn't navigate anywhere
-		jboolean result = this ? J__WebView__internalShouldOverrideUrlLoading(env, this, _JSTRING(uri)) : JNI_TRUE;
+		jstring url = uri ? _JSTRING(uri) : NULL;
+		jboolean result = this ? J__WebView__internalShouldOverrideUrlLoading(env, this, url, redirect, gesture) : JNI_TRUE;
+		if (url)
+			(*env)->DeleteLocalRef(env, url);
 		if (this)
 			(*env)->DeleteLocalRef(env, this);
 		if (result) {
+			g_object_set_data(G_OBJECT(web_view), "atl-reload", NULL);
 			post_set_stage(web_view, POST_NONE);
 			webkit_policy_decision_ignore(decision);
 		} else
@@ -902,15 +985,16 @@ static void park_web_view(WebKitWebView *webview, gpointer wrapper)
 	if (g_object_get_data(G_OBJECT(webview), "atl-parked"))
 		return;
 	g_object_set_data(G_OBJECT(webview), "atl-parked", GINT_TO_POINTER(1));
+	cancel_pending_load(webview);
 	webkit_web_view_stop_loading(webview);
 	WebKitUserContentManager *content_manager = webkit_web_view_get_user_content_manager(webview);
 	g_signal_handlers_disconnect_by_data(content_manager, wrapper);
 	webkit_user_content_manager_unregister_script_message_handler(content_manager, "atlbridge", NULL);
 	webkit_user_content_manager_remove_all_scripts(content_manager);
 	webkit_user_content_manager_remove_all_style_sheets(content_manager);
+	g_object_set_data(G_OBJECT(webview), "atl-paused-style", NULL);
+	g_object_set_data(G_OBJECT(webview), "atl-scrollbar-style", NULL);
 	g_signal_handlers_disconnect_by_func(webview, web_view_load_changed, NULL);
-	app_load_take(webview);
-	g_object_set_data(G_OBJECT(webview), "atl-data-pending", NULL);
 	g_object_set_data(G_OBJECT(webview), "atl-data", NULL);
 	g_signal_handlers_disconnect_by_func(webview, web_view_uri_changed, NULL);
 	g_signal_handlers_disconnect_by_func(webview, context_menu_cb, NULL);
@@ -1327,6 +1411,30 @@ JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1postToFrame(JNIEnv *e
 	g_main_context_invoke(NULL, frame_reply_cb, reply);
 }
 
+/* The pause and scrollbar sheets are independent. Removing all sheets on
+ * a scrollbar change would also restart a paused page's animations. */
+static void set_user_style(WebKitWebView *view, const char *key, gboolean enabled, const char *css, WebKitUserContentInjectedFrames frames)
+{
+	if (!WEBKIT_IS_WEB_VIEW(view))
+		return;
+	WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(view);
+	WebKitUserStyleSheet *style = g_object_get_data(G_OBJECT(view), key);
+	if (enabled && !style) {
+		style = webkit_user_style_sheet_new(css, frames, WEBKIT_USER_STYLE_LEVEL_USER, NULL, NULL);
+		webkit_user_content_manager_add_style_sheet(manager, style);
+		g_object_set_data_full(G_OBJECT(view), key, style, (GDestroyNotify)webkit_user_style_sheet_unref);
+	} else if (!enabled && style) {
+		webkit_user_content_manager_remove_style_sheet(manager, style);
+		g_object_set_data(G_OBJECT(view), key, NULL);
+	}
+}
+
+JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1setPaused(JNIEnv *env, jobject this, jlong widget_ptr, jboolean paused)
+{
+	set_user_style(_PTR(widget_ptr), "atl-paused-style", paused, "*, *::before, *::after { animation-play-state: paused !important; }",
+	               WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
+}
+
 // androidx WebViewCompat.setAudioMuted() (Chromium AwContents.setAudioMuted())
 JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1setAudioMuted(JNIEnv *env, jobject this, jlong widget_ptr, jboolean muted)
 {
@@ -1582,6 +1690,7 @@ JNIEXPORT jlong JNICALL Java_android_webkit_WebView_native_1constructor(JNIEnv *
 	webkit_user_script_unref(wheel_script);
 	g_signal_connect(G_OBJECT(webview), "load-changed", G_CALLBACK(web_view_load_changed), NULL);
 	g_signal_connect(G_OBJECT(webview), "notify::uri", G_CALLBACK(web_view_uri_changed), NULL);
+	g_signal_connect(webview, "notify::title", G_CALLBACK(web_view_title_changed), wrapper);
 	g_signal_connect(webview, "decide-policy", G_CALLBACK(decide_policy), wrapper);
 	g_signal_connect(webview, "context-menu", G_CALLBACK(context_menu_cb), NULL);
 	g_signal_connect(webview, "mouse-target-changed", G_CALLBACK(mouse_target_changed_cb), wrapper);
@@ -1642,6 +1751,7 @@ JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1reload(JNIEnv *env, j
 		return;
 	WebKitWebView *webview = _PTR(widget_ptr);
 	app_load_begin(webview);
+	g_object_set_data(G_OBJECT(webview), "atl-reload", GINT_TO_POINTER(1));
 	// Chromium reloads the entry, for a data load its data: the same load again (see struct data_load)
 	struct data_load *load = data_load_shown(webview);
 	if (load)
@@ -1683,23 +1793,29 @@ JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1loadUrlWithHeaders(JN
 JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1stopLoading(JNIEnv *env, jobject this, jlong widget_ptr)
 {
 	GtkWidget *webview = _PTR(widget_ptr);
-	if (WEBKIT_IS_WEB_VIEW(webview))
+	if (WEBKIT_IS_WEB_VIEW(webview)) {
+		cancel_pending_load(WEBKIT_WEB_VIEW(webview));
 		webkit_web_view_stop_loading(WEBKIT_WEB_VIEW(webview));
+	}
 }
 
 JNIEXPORT jboolean JNICALL Java_android_webkit_WebView_native_1canGoBackOrForward(JNIEnv *env, jobject this, jlong widget_ptr, jint steps)
 {
 	GtkWidget *webview = _PTR(widget_ptr);
-	return WEBKIT_IS_WEB_VIEW(webview) && history_can_go(WEBKIT_WEB_VIEW(webview), steps);
+	return WEBKIT_IS_WEB_VIEW(webview) && history_target(WEBKIT_WEB_VIEW(webview), steps) != NULL;
 }
 
 JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1goBackOrForward(JNIEnv *env, jobject this, jlong widget_ptr, jint steps)
 {
 	GtkWidget *webview = _PTR(widget_ptr);
-	if (!WEBKIT_IS_WEB_VIEW(webview) || !history_can_go(WEBKIT_WEB_VIEW(webview), steps))
+	if (!WEBKIT_IS_WEB_VIEW(webview))
 		return;
-	WebKitBackForwardList *list = webkit_web_view_get_back_forward_list(WEBKIT_WEB_VIEW(webview));
-	webkit_web_view_go_to_back_forward_list_item(WEBKIT_WEB_VIEW(webview), webkit_back_forward_list_get_nth_item(list, steps));
+	WebKitWebView *view = WEBKIT_WEB_VIEW(webview);
+	WebKitBackForwardListItem *target = history_target(view, steps);
+	if (!target)
+		return;
+	cancel_pending_load(view);
+	webkit_web_view_go_to_back_forward_list_item(view, target);
 }
 
 /* AwContents.clearHistory() keeps only the current entry (NavigationController PruneAllButLastCommitted()) */
@@ -1708,11 +1824,19 @@ JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1clearHistory(JNIEnv *
 	GtkWidget *webview = _PTR(widget_ptr);
 	if (!WEBKIT_IS_WEB_VIEW(webview))
 		return;
-	WebKitBackForwardListItem *current = webkit_back_forward_list_get_current_item(webkit_web_view_get_back_forward_list(WEBKIT_WEB_VIEW(webview)));
+	WebKitBackForwardListItem *current = history_current(WEBKIT_WEB_VIEW(webview));
 	if (!current)
 		return;
 	history_set_floor(WEBKIT_WEB_VIEW(webview), current, FALSE);
 	history_set_ceiling(WEBKIT_WEB_VIEW(webview), current);
+}
+
+/* A parked view's blank document belongs to the previous widget. A new
+ * load may already have a visible URI before its history entry commits. */
+static gboolean showing_parked_page(WebKitWebView *view)
+{
+	return g_object_get_data(G_OBJECT(view), "atl-history-floor-excl") && !history_current(view) &&
+	       !data_load_shown(view) && !g_strcmp0(webkit_web_view_get_uri(view), "about:blank");
 }
 
 /* Chromium (AwContents.getTitle() -> WebContentsImpl::GetTitle(), NavigationEntryImpl::GetTitleForDisplay()): the
@@ -1722,13 +1846,13 @@ JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1clearHistory(JNIEnv *
 JNIEXPORT jstring JNICALL Java_android_webkit_WebView_native_1getTitle(JNIEnv *env, jobject this, jlong widget_ptr)
 {
 	GtkWidget *webview = _PTR(widget_ptr);
-	if (!WEBKIT_IS_WEB_VIEW(webview))
+	if (!WEBKIT_IS_WEB_VIEW(webview) || showing_parked_page(WEBKIT_WEB_VIEW(webview)))
 		return _JSTRING("");
 	const char *title = webkit_web_view_get_title(WEBKIT_WEB_VIEW(webview));
 	if (title && *title)
 		return _JSTRING(title);
-	WebKitBackForwardListItem *current = webkit_back_forward_list_get_current_item(webkit_web_view_get_back_forward_list(WEBKIT_WEB_VIEW(webview)));
-	struct data_load *load = data_load_shown(WEBKIT_WEB_VIEW(webview)); // its virtual URL
+	WebKitBackForwardListItem *current = history_current(WEBKIT_WEB_VIEW(webview));
+	struct data_load *load = data_load_shown(WEBKIT_WEB_VIEW(webview));
 	const char *uri = load ? load->history_url : current ? webkit_back_forward_list_item_get_uri(current) : NULL;
 	return _JSTRING(uri ? uri : "");
 }
@@ -1739,7 +1863,10 @@ JNIEXPORT jstring JNICALL Java_android_webkit_WebView_native_1getUrl(JNIEnv *env
 	GtkWidget *webview = _PTR(widget_ptr);
 	if (!WEBKIT_IS_WEB_VIEW(webview))
 		return NULL;
-	const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(webview));
+	WebKitWebView *view = WEBKIT_WEB_VIEW(webview);
+	if (showing_parked_page(view))
+		return NULL;
+	const char *uri = webkit_web_view_get_uri(view);
 	return uri ? _JSTRING(uri) : NULL;
 }
 
@@ -1749,7 +1876,7 @@ JNIEXPORT jstring JNICALL Java_android_webkit_WebView_native_1getOriginalUrl(JNI
 	GtkWidget *webview = _PTR(widget_ptr);
 	if (!WEBKIT_IS_WEB_VIEW(webview))
 		return NULL;
-	WebKitBackForwardListItem *current = webkit_back_forward_list_get_current_item(webkit_web_view_get_back_forward_list(WEBKIT_WEB_VIEW(webview)));
+	WebKitBackForwardListItem *current = history_current(WEBKIT_WEB_VIEW(webview));
 	struct data_load *load = data_load_shown(WEBKIT_WEB_VIEW(webview));
 	const char *uri = load ? load->entry_url : current ? webkit_back_forward_list_item_get_original_uri(current) : NULL;
 	return uri ? _JSTRING(uri) : NULL;
@@ -1912,8 +2039,7 @@ JNIEXPORT jboolean JNICALL Java_android_webkit_WebView_native_1restoreSession(JN
 		return JNI_FALSE;
 	WebKitBackForwardList *list = webkit_web_view_get_back_forward_list(view);
 	WebKitBackForwardListItem *current = webkit_back_forward_list_get_current_item(list);
-	if (current && !(current == g_object_get_data(G_OBJECT(view), "atl-history-floor") &&
-	                 g_object_get_data(G_OBJECT(view), "atl-history-floor-excl")))
+	if (history_current(view) || data_load_shown(view))
 		return JNI_FALSE;
 	jsize size = (*env)->GetArrayLength(env, session);
 	jbyte *data = (*env)->GetByteArrayElements(env, session, NULL);
@@ -1924,6 +2050,7 @@ JNIEXPORT jboolean JNICALL Java_android_webkit_WebView_native_1restoreSession(JN
 	WebKitWebViewSessionState *state = webkit_web_view_session_state_new(bytes);
 	if (!state)
 		return JNI_FALSE;
+	cancel_pending_load(view);
 	webkit_web_view_restore_session_state(view, state);
 	webkit_web_view_session_state_unref(state);
 	WebKitBackForwardListItem *restored = webkit_back_forward_list_get_current_item(list);
@@ -1937,28 +2064,19 @@ JNIEXPORT jboolean JNICALL Java_android_webkit_WebView_native_1restoreSession(JN
 }
 
 /* WebView.copyBackForwardList(): URL, original URL and title of each entry of this WebView's history
- * (history_can_go(), so the list agrees with canGoBack()/canGoForward()), the index of the current one in
+ * (history_extent(), so the list agrees with canGoBack()/canGoForward()), the index of the current one in
  * current_index[0]; none before the first page. A page of loadDataWithBaseURL() has no entry (see struct data_load) */
 JNIEXPORT jobjectArray JNICALL Java_android_webkit_WebView_native_1getHistory(JNIEnv *env, jobject this, jlong widget_ptr, jintArray current_index)
 {
 	GtkWidget *webview = _PTR(widget_ptr);
 	GPtrArray *entries = g_ptr_array_new();
 	jint index = -1;
-	if (WEBKIT_IS_WEB_VIEW(webview)) {
+	if (WEBKIT_IS_WEB_VIEW(webview) && history_current(WEBKIT_WEB_VIEW(webview))) {
 		WebKitWebView *web_view = WEBKIT_WEB_VIEW(webview);
 		WebKitBackForwardList *list = webkit_web_view_get_back_forward_list(web_view);
-		WebKitBackForwardListItem *current = webkit_back_forward_list_get_current_item(list);
-		// the entry before the floor (exclusive) is not this WebView's: a parked view's about:blank
-		gboolean own = current && !(current == g_object_get_data(G_OBJECT(web_view), "atl-history-floor") && g_object_get_data(G_OBJECT(web_view), "atl-history-floor-excl"));
-		g_autoptr(GList) back_list = own ? webkit_back_forward_list_get_back_list(list) : NULL;
-		g_autoptr(GList) forward_list = own ? webkit_back_forward_list_get_forward_list(list) : NULL;
-		int32_t back = g_list_length(back_list);
-		int32_t forward = g_list_length(forward_list);
-		for (int32_t i = -back; own && i <= forward; i++) {
-			if (i != 0 && !history_can_go(web_view, i))
-				continue;
-			if (i == 0)
-				index = entries->len / 3;
+		index = history_extent(web_view, -1, G_MAXINT);
+		gint forward = history_extent(web_view, 1, G_MAXINT);
+		for (gint i = -index; i <= forward; i++) {
 			WebKitBackForwardListItem *item = webkit_back_forward_list_get_nth_item(list, i);
 			const char *title = webkit_back_forward_list_item_get_title(item);
 			g_ptr_array_add(entries, (gpointer)webkit_back_forward_list_item_get_uri(item));
@@ -1967,13 +2085,21 @@ JNIEXPORT jobjectArray JNICALL Java_android_webkit_WebView_native_1getHistory(JN
 		}
 	}
 	jobjectArray array = (*env)->NewObjectArray(env, entries->len, (*env)->FindClass(env, "java/lang/String"), NULL);
-	for (uint32_t i = 0; i < entries->len; i++) {
-		jstring string = _JSTRING(g_ptr_array_index(entries, i));
+	for (uint32_t i = 0; array && i < entries->len; i++) {
+		const char *value = g_ptr_array_index(entries, i);
+		if (!value)
+			continue;
+		jstring string = _JSTRING(value);
+		if (!string)
+			break;
 		(*env)->SetObjectArrayElement(env, array, i, string);
 		(*env)->DeleteLocalRef(env, string);
+		if ((*env)->ExceptionCheck(env))
+			break;
 	}
 	g_ptr_array_free(entries, TRUE);
-	(*env)->SetIntArrayRegion(env, current_index, 0, 1, &index);
+	if (!(*env)->ExceptionCheck(env))
+		(*env)->SetIntArrayRegion(env, current_index, 0, 1, &index);
 	return array;
 }
 
@@ -2270,18 +2396,8 @@ JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1scrollTo(JNIEnv *env,
  * load the page. */
 JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1setVerticalScrollBarEnabled(JNIEnv *env, jobject this, jlong widget_ptr, jboolean enabled)
 {
-	GtkWidget *webview = _PTR(widget_ptr);
-	if (!WEBKIT_IS_WEB_VIEW(webview)) // destroyed, or WebViews are disabled
-		return;
-
-	WebKitUserContentManager *content_manager = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(webview));
-	webkit_user_content_manager_remove_all_style_sheets(content_manager);
-	if (enabled)
-		return;
-	WebKitUserStyleSheet *style_sheet = webkit_user_style_sheet_new("html{scrollbar-width:none!important}",
-	    WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_STYLE_LEVEL_USER, NULL, NULL);
-	webkit_user_content_manager_add_style_sheet(content_manager, style_sheet);
-	webkit_user_style_sheet_unref(style_sheet);
+	set_user_style(_PTR(widget_ptr), "atl-scrollbar-style", !enabled, "html{scrollbar-width:none!important}",
+	               WEBKIT_USER_CONTENT_INJECT_TOP_FRAME);
 }
 
 /* WebView.destroy(): release the page in the (shared) web process (see park_web_view()). Until then every page an

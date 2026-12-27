@@ -585,6 +585,14 @@ JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1setAudioMuted
 
 /*
  * Class:     android_webkit_WebView
+ * Method:    native_setPaused
+ * Signature: (JZ)V
+ */
+JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1setPaused
+  (JNIEnv *, jobject, jlong, jboolean);
+
+/*
+ * Class:     android_webkit_WebView
  * Method:    native_isAudioMuted
  * Signature: (J)Z
  */

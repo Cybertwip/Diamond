@@ -6,28 +6,28 @@ its class, name and JVM descriptor. IDs describe one build only.
 
 ## Coverage checkpoint
 
-The Java and DEX rebuild lists 5,346 candidates, down 107 from the original.
-110 signatures left the inventory and three entered it, including compiler
+The Java and DEX rebuild lists 5,339 candidates, down 114 from the original.
+117 signatures left the inventory and three entered it, including compiler
 renumbering of anonymous classes. Intermediate builds listed 5,393, 5,381,
-5,376, 5,350 and 5,347 candidates. The detector flags correct framework
+5,376, 5,350, 5,347 and 5,346 candidates. The detector flags correct framework
 defaults and misses some partial implementations. The exact number of
 missing behaviors is unknown.
 
 | Detector label | Methods |
 | --- | ---: |
-| `empty` | 2,211 |
-| `empty0` | 2,183 |
+| `empty` | 2,207 |
+| `empty0` | 2,180 |
 | `const` | 594 |
 | `throws` | 192 |
 | `emptythis` | 112 |
 | `returnsarg` | 53 |
 | `logs` | 1 |
 
-All 77 behavior tests passed with the rebuilt DEX on the emulated ARM
-runtime. The suite includes 16 activity result and installer tests and 14
-notification and photo picker tests. The original 47 cover display timing,
-mode snapshots, filtered listener
-events, process and memory reporting, ART debugging, system properties,
+All 83 behavior tests passed with the rebuilt DEX on the emulated ARM
+runtime. The suite includes six WebView tests, 16 activity result and
+installer tests and 14 notification and photo picker tests. The original
+47 cover display timing, mode snapshots, filtered listener events,
+process and memory reporting, ART debugging, system properties,
 pointer history, multitouch, joystick axes, preferences, scheduling,
 instrumentation, traffic accounting and media. The display uses the active
 GDK monitor's refresh rate and falls back to 60 Hz when timing is unavailable.
@@ -36,8 +36,8 @@ The presentation deadline is estimated at one refresh interval.
 Activity, fragment, permission and picker results now track their recipient
 through recreation. Pending intents honor cancellation, one-shot delivery
 and immutable data when starting activities or sending installation status.
-Only `PendingIntent.isForegroundService()` left the detector inventory in
-the latest change. The other fixes cover behavior that the detector missed.
+The installer checkpoint removed `PendingIntent.isForegroundService()`
+from the detector inventory. The other fixes covered behavior it missed.
 The tests exercised status delivery to both activity results and broadcast
 receivers, duplicate confirmation, abandonment, a canceled receiver and
 invalid or missing APKs. They did not install software.
@@ -47,6 +47,27 @@ cancel at the confirmation dialog and retry on the J36. Confirm the store
 receives one final status per session and the UI remains responsive during
 the installer prompt. Cross-process delivery and recovery after process
 death remain unverified.
+
+## WebView navigation
+
+WebView now forwards visited URLs, reloads, title changes, redirects and
+user gestures. Stopping or replacing a load invalidates outstanding
+interception results. History queries and snapshots share the same limits
+after clearing history or reusing a widget. A failed save clears the old
+session in a reused bundle. Per-view pause and resume suspend CSS animations
+independently of scrollbar settings. JavaScript timers keep running.
+
+Seven signatures left the inventory at this checkpoint. Three implement
+pause state, two expose navigation request flags, and two now inherit
+scrollbar styling and child removal from the Android view classes.
+
+The Java tests deliver events directly. The ARM native tests use controlled
+history entries. WebKit's page process could not create its sandbox namespace
+in the validation VM. On the J36, check links, redirects, Back, Forward,
+reload and activity recreation with a live page. Restoring filtered sessions
+and pages loaded through `loadDataWithBaseURL()` remains unsupported.
+
+## App replays
 
 Offline ARM replays on a virtual display used the 5,350-candidate runtime.
 F-Droid reached Search and My apps and returned to Discover with Back.
