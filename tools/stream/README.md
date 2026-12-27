@@ -17,6 +17,6 @@ Run `make stream -j16` to produce `build/package/stream/<platform>/`. On macOS t
 
 For a single platform use `make stream -j16 PLATFORM=macos`, `PLATFORM=linux` or `PLATFORM=windows`. Linux builds the native version and also Windows if MinGW is present. Windows builds natively with the Visual Studio build tools and Windows SDK. A Mac is required to package the macOS application.
 
-Run `make test-stream -j16` for the host tests. Linux and macOS use a C compiler and Go for the encoder and local network integration tests.
+Run `make test-stream -j16` for the host tests. Linux and macOS use a C compiler and Go for the encoder and local network integration tests. The Linux USB fixture also uses OpenSSH and `libsodium.so.23`.
 
 On Linux, allow access to the USB serial device and use a graphical session with a Vulkan or OpenGL driver. For optional desktop integration, install the executable on PATH, the desktop entry under `~/.local/share/applications/` and the supplied icons under `~/.local/share/icons/`.

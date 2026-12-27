@@ -165,3 +165,30 @@ fn tls_video_with_real_service_and_revocation() -> Result<()> {
     assert!(fixture.wait()?.success());
     Ok(())
 }
+
+// Use the real Linux gadget with a virtual tty and a throwaway OpenSSH key.
+// The Python fixture enrolls it through diamond-debug before starting us.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_usb_service() -> Result<()> {
+    if let Ok(port) = env::var("DIAMOND_STREAM_TEST_PTY") {
+        assert!(port.starts_with("/dev/pts/"));
+        let session = Session::default();
+        session.run(Source::Usb(port), &|| {
+            let state = session.latest.lock().unwrap();
+            assert!(state.pairing.is_none(), "already paired by diamond-debug");
+            if let Some(image) = &state.image {
+                assert!(image.pixels.iter().all(|p| *p == Color32::GREEN));
+                session.stop();
+            }
+        })?;
+        assert!(session.cancelled());
+    } else {
+        let result = Command::new("python3")
+            .args(["-B", "usb_fixture.py"])
+            .arg(env::current_exe()?)
+            .status()?;
+        assert!(result.success());
+    }
+    Ok(())
+}
