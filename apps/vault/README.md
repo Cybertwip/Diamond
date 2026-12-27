@@ -20,6 +20,20 @@ On tablets, tap the keypad. Open the green lock tile to return to Vault.
 Swipe right from the left edge or up from the bottom to leave the status
 screen. During a site request, the same gesture cancels the request.
 
+## Passcode Lock
+
+**Settings → Passcode Lock** defaults to **Yes**. Once you set a Vault PIN,
+use it to unlock the screen or to change this setting to **No**. Disabling
+the screen prompt keeps the PIN and Vault's own approval checks in place.
+On a dark, locked screen, press Power once to see the clock and notification
+preview. Press Power again while the screen is lit to start unlocking.
+When a PIN protects the screen, the preview hides the sender and message.
+
+Install matching dashboard and apps releases together so Vault can answer
+screen unlock requests.
+
+## USB key
+
 Connect a data cable. On J36 and Pixi, leave USB in Standard mode to offer
 Vault automatically after PIN enrollment. Other USB modes take priority.
 On J13, open Vault after enrollment. Diamond automatically releases any

@@ -48,6 +48,7 @@ type panel struct {
 	accounts                []account
 	expires                 time.Time
 	hintUntil               time.Time
+	screenTitle             string
 }
 
 func (p *panel) show(next page) {
@@ -297,7 +298,11 @@ func (p *panel) press(i int, now time.Time) []byte {
 			p.show(confirm)
 			p.armed = now.Add(300 * time.Millisecond)
 		case managePIN:
-			reply := append([]byte("LIST "), p.digits[:p.used]...)
+			command := "LIST "
+			if p.screenTitle != "" {
+				command = "SCREEN "
+			}
+			reply := append([]byte(command), p.digits[:p.used]...)
 			p.show(waiting)
 			return reply
 		}
@@ -500,6 +505,9 @@ func (p *panel) frame() string {
 		title = "Confirm your Vault PIN"
 	case managePIN:
 		title = "Manage passkeys"
+		if p.screenTitle != "" {
+			title = p.screenTitle
+		}
 	case choose:
 		title = "Choose account"
 	case browse:
@@ -606,6 +614,8 @@ func (p *panel) frame() string {
 	case create, repeat, verify, confirm, managePIN:
 		if p.site != "" {
 			showSite(p.site)
+		} else if p.screenTitle != "" {
+			center(56, 1, "add1c8", "Enter your Diamond Vault PIN.")
 		} else if p.page == managePIN {
 			center(56, 1, "add1c8", "Unlock to review saved passkeys.")
 		} else if p.session {
@@ -724,6 +734,8 @@ func runPanel(args []string, in io.Reader, out io.Writer) error {
 	var pending []byte
 	defer func() { clear(pending); clear(p.digits[:]); clear(p.first[:]) }()
 	var last string
+	var screen screenCheck
+	defer screen.clear()
 	for {
 		var respond chan []byte
 		if pending != nil {
@@ -738,6 +750,15 @@ func runPanel(args []string, in io.Reader, out io.Writer) error {
 			pending = nil
 			p.notify(event)
 		case input := <-keys:
+			if cmd, ok := strings.CutPrefix(input, "SCREEN "); ok {
+				if err := screen.command(cmd, &p, s, out, time.Now()); err != nil {
+					return err
+				}
+				continue
+			}
+			if screen.pad != nil && !strings.HasPrefix(input, "SIZE ") {
+				continue
+			}
 			if msg := p.input(input, time.Now()); msg != nil {
 				if bytes.HasPrefix(msg, []byte("LIST ")) || bytes.Equal(msg, []byte("DELETE")) {
 					if p.page == waiting {
@@ -755,6 +776,11 @@ func runPanel(args []string, in io.Reader, out io.Writer) error {
 			pending = nil
 			continue
 		case now := <-tick.C:
+			if screen.pad != nil && screen.pad.expire(now) {
+				if err := screen.finish(out, "CANCEL"); err != nil {
+					return err
+				}
+			}
 			p.expire(now)
 			if p.page != status {
 				continue

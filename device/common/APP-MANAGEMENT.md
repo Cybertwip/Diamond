@@ -43,25 +43,26 @@ mode before importing.
 The selected tile has a blue highlight. When animations are enabled,
 sparkles travel around its border. On J36 Ultra, use the D-pad or left
 stick in **Virtua** and press **A** or **Start** to open the tile.
-Press **Y** for Virtua tile options. To leave a collection, use **Menu**
+Press **X** to rearrange the selected tile or **Y** to review removal. To leave a collection, use **Menu**
 on J36 Ultra or swipe up from the bottom edge on a touchscreen. Choose
 whether to keep it open or close it in [Recent Apps](#recent-apps).
 
-- Tap a tile or press the selection button to launch it. Hold a tile or
-  hold the selection button for options. A secondary click or the keyboard
-  Menu key opens the same menu.
+- Tap a tile or press the selection button to launch it. On a touchscreen,
+  press and hold the tile to start rearranging it. A secondary click also
+  starts rearranging. On a keyboard, use **X** to rearrange and **Delete**
+  to review removal. The confirmation starts on **Cancel**.
 - Installs and removals update the open collection automatically, including
   installs from the command line. Select an installer tile to start setup.
-  You can restore hidden files from **Restore hidden apps** in the tile menu.
-- Choose **Arrange**, then tap the new position for the selected tile.
-  You can also drag tiles while arranging. Other tiles shift to fill the
+  To show hidden files again, choose **Manage**, then **Restore hidden apps**.
+- Tap the new position or select it with the D-pad and press **A**.
+  You can also drag tiles while arranging. **B** cancels the changes. Other tiles shift to fill the
   space. The first slot is double width. Choose **Done** to save to this
   card, **Cancel** to discard edits, or **Reset** followed by **Done** to
   restore catalog order.
 - Put APK, APKS and XAPK files in `android/`. Keep split APKs together.
   Select the **Install APK** tile and confirm **Install**. The installed app
   uses its own artwork. **Aurora Store** also opens directly in Virtua.
-  Choose **Manage Android apps** to search, sort or change a package, then
+  Choose **Manage** in the header to search, sort or change a package, then
   **Back to apps** to return.
 - Select an EXE in `windows/` to run it normally.
   The first launch can take longer while Wine sets up the program's profile.
@@ -104,7 +105,7 @@ whether to keep it open or close it in [Recent Apps](#recent-apps).
 
 ## Android Apps storage
 
-Hold an Android tile and choose **Manage Android apps** for these actions.
+Open **Manage** in the library header. On the J36, press Up from the first row to reach it.
 
 - **Offload App** removes the installed APK/splits and that app's generated ART code. The app stays listed with the same icon and saved data. Close the app first.
 - **Restore…** chooses the exact original APK or bundle. For split apps, include the original matching base and each installed split. There is no automatic re-download, and a different version or package cannot inherit the retained data. Keep your original APK files before offloading.

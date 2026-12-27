@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 //! A signed offer can be discovered in the background. Only the explicit
 //! Download action starts staging, and only the early installer writes slots.
-use super::{fit_text, Screen};
+use super::{fit_text, shared_dashboard::Rect, text_width, Screen};
 use std::{
     fs,
     io::{BufRead, BufReader},
@@ -26,7 +26,7 @@ enum State {
     Idle,
     Offer,
     Download,
-    Ready(Instant),
+    Ready,
     Failed,
 }
 
@@ -38,6 +38,8 @@ enum Event {
 
 pub struct Updates {
     state: State,
+    revision: u64,
+    restart_deadline: Option<Instant>,
     next: Instant,
     worker: Option<Receiver<Event>>,
     offer: String,
@@ -170,6 +172,8 @@ impl Updates {
         };
         Self {
             state: State::Idle,
+            revision: 0,
+            restart_deadline: None,
             next: Instant::now(),
             worker: None,
             offer: String::new(),
@@ -185,25 +189,55 @@ impl Updates {
         self.state != State::Idle
     }
 
+    pub fn lock_preview(&self) -> Option<&'static str> {
+        match self.state {
+            State::Idle => None,
+            State::Offer => Some("An update is available"),
+            State::Download => Some("Downloading update"),
+            State::Ready => Some("Update ready. Unlock for restart options."),
+            State::Failed => Some("Update paused"),
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     fn show(&mut self, state: State, detail: String) {
+        self.revision = self.revision.wrapping_add(1);
+        self.restart_deadline = None;
         self.state = state;
         self.detail = detail;
         self.confirm = false;
         self.press = None;
     }
 
-    fn staged(&mut self, now: Instant) {
-        self.show(State::Ready(now + RESTART_DELAY), "Keep the update drive attached.".into());
+    fn staged(&mut self) {
+        self.show(State::Ready, "Keep the update drive attached.".into());
     }
 
-    /// Consume once, only when the dashboard can start its normal shutdown.
-    pub fn take_restart(&mut self, now: Instant) -> bool {
-        if matches!(self.state, State::Ready(deadline) if now >= deadline) {
-            self.next = now + Duration::from_secs(300);
-            self.show(State::Idle, String::new());
-            return true;
+    /// Start timing only once the current prompt has reached the display. An
+    /// intervening modal, lock or display handoff must leave time to respond.
+    pub fn take_restart(&mut self, now: Instant, presented: bool) -> bool {
+        if !presented { self.press = None; }
+        if !presented || self.state != State::Ready || self.press.is_some() {
+            self.restart_deadline = None;
+            return false;
         }
-        false
+        let deadline = self.restart_deadline.get_or_insert(now + RESTART_DELAY);
+        if now < *deadline {
+            return false;
+        }
+        self.next = now + Duration::from_secs(300);
+        self.show(State::Idle, String::new());
+        true
+    }
+
+    fn restart_later(&mut self) {
+        // The verified update and the installer's receipt stay on the drive.
+        // A new local transfer can still supersede it and post a fresh prompt.
+        self.next = Instant::now() + Duration::from_secs(6 * 3600);
+        self.show(State::Idle, String::new());
     }
 
     pub fn poll(&mut self, connected: bool, now: Instant) -> bool {
@@ -213,7 +247,7 @@ impl Updates {
         if !BOARD.is_empty() && now >= self.receiver_check {
             self.receiver_check = now + Duration::from_secs(5);
             if self.worker.is_none() && fs::remove_dir("/run/diamond-local-update-ready").is_ok() {
-                self.staged(now);
+                self.staged();
                 changed = true;
             }
             if let Some(child) = self.receiver.as_mut() {
@@ -260,12 +294,13 @@ impl Updates {
                 }
                 Event::Progress(text) => {
                     self.detail = text;
+                    self.revision = self.revision.wrapping_add(1);
                     changed = true;
                 }
                 Event::Finished(ok) => {
                     self.worker = None;
                     if ok {
-                        self.staged(now);
+                        self.staged();
                     } else {
                         self.show(
                             State::Failed,
@@ -298,7 +333,7 @@ impl Updates {
     }
 
     fn choose(&mut self, yes: bool) {
-        if matches!(self.state, State::Download | State::Ready(_)) {
+        if matches!(self.state, State::Download | State::Ready) {
             return;
         }
         if !yes {
@@ -341,6 +376,14 @@ impl Updates {
     }
 
     pub fn key(&mut self, key: u16) {
+        if self.state == State::Ready {
+            // BTN_WEST is labelled Y on the J36. KEY_Y also works on USB keyboards.
+            if matches!(key, 0x134 | 21) {
+                self.restart_later();
+            }
+            return;
+        }
+        let previous = self.confirm;
         match key {
             103 | 105 => self.confirm = false,
             106 | 108 => self.confirm = true,
@@ -348,38 +391,51 @@ impl Updates {
             1 | 158 | 0x131 => self.choose(false),
             _ => {}
         }
+        if self.confirm != previous {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
     #[cfg(feature = "touch-dashboard")]
     pub fn touch(&mut self, phase: u8, x: i32, y: i32, w: i32, h: i32) {
         let (left, top, width) = bounds(w, h);
+        let ready = self.state == State::Ready;
         let hit = (x >= left + 14 && x < left + width - 14 && y >= top + 98 && y < top + 150)
-            .then_some(x >= w / 2);
+            .then_some(ready || x >= w / 2);
         match phase {
             0 => {
                 self.press = hit;
-                self.confirm = hit == Some(true);
+                if !ready { self.confirm = hit == Some(true); }
             }
             1 if self.press == hit => {}
             2 => {
                 if let Some(yes) = self.press.take().filter(|v| Some(*v) == hit) {
-                    self.choose(yes);
+                    if ready { self.restart_later(); } else { self.choose(yes); }
                 }
             }
             _ => self.press = None,
         }
     }
+
+    pub fn bounds(&self, w: i32, h: i32) -> Option<Rect> {
+        let (x, y, width) = bounds(w, h);
+        self.visible().then_some(Rect {
+            x, y, w: width, h: if self.state == State::Download { 110 } else { 166 },
+        })
+    }
+
     pub fn draw(&self, screen: &mut Screen) {
         let (title, action) = match self.state {
             State::Idle => return,
             State::Offer => ("An update is available", "Download"),
             State::Download => ("Downloading update", ""),
-            State::Ready(_) => ("Restarting to install", ""),
+            State::Ready => ("Restarting to install", "Restart Later"),
             State::Failed => ("Update paused", "Try again"),
         };
-        let (x, y, w) = bounds(screen.width as i32, screen.height as i32);
-        screen.rounded_gradient(x, y, w, if action.is_empty() { 110 } else { 166 }, 16, 0x243950, 0x122030);
+        let Some(Rect { x, y, w, h }) = self.bounds(screen.width as i32, screen.height as i32) else { return };
+        screen.rounded_gradient(x, y, w, h, 16, 0x243950, 0x122030);
         screen.rounded(x + 18, y + 18, 5, 24, 2, 0x63e0c1);
-        screen.text_case(x + 34, y + 20, title, 2, 0xf0f6ff);
+        let scale = if text_width(title, 2) <= w - 44 { 2 } else { 1 };
+        screen.text_case(x + 34, y + 20, title, scale, 0xf0f6ff);
         screen.text_case(
             x + 20,
             y + 54,
@@ -389,10 +445,17 @@ impl Updates {
         );
         let hint = match self.state {
             State::Download => "Keep Wi-Fi and storage connected.",
-            State::Ready(_) => "The update installs before the dashboard starts.",
+            State::Ready => "Automatic restart after 4 seconds.",
             _ => "Download to SD or USB. Install on next start.",
         };
-        screen.text_case(x + 20, y + 75, hint, 1, 0xa8bed2);
+        screen.text_case(x + 20, y + 75, fit_text(hint, 1, w - 40), 1, 0xa8bed2);
+        if self.state == State::Ready {
+            let label = if cfg!(feature = "touch-dashboard") { action } else { "Y   Restart Later" };
+            screen.rounded(x + 14, y + 98, w - 28, 52, 10,
+                if self.press.is_some() { 0x43bca3 } else { 0x67e0c2 });
+            screen.text_case(x + (w - text_width(label, 2)) / 2, y + 116, label, 2, 0x0d2730);
+            return;
+        }
         if action.is_empty() {
             return;
         }
@@ -457,17 +520,57 @@ mod tests {
         let now = Instant::now();
         for state in [State::Idle, State::Offer, State::Download, State::Failed] {
             u.show(state, String::new());
-            assert!(!u.take_restart(now + RESTART_DELAY));
+            assert!(!u.take_restart(now + RESTART_DELAY, true));
         }
-        u.staged(now);
+        u.staged();
         u.key(1);
         u.key(28);
         assert!(u.visible());
-        assert!(!u.take_restart(now));
-        assert!(u.take_restart(now + RESTART_DELAY));
-        assert!(!u.take_restart(now + RESTART_DELAY));
+        assert!(!u.take_restart(now, true));
+        assert!(u.take_restart(now + RESTART_DELAY, true));
+        assert!(!u.take_restart(now + RESTART_DELAY, true));
         assert!(!u.visible());
     }
+    #[test]
+    fn restart_requires_continuous_visibility_and_y_defers_only_this_transfer() {
+        let mut u = Updates::new();
+        let now = Instant::now();
+        u.staged();
+        let first = u.revision();
+        assert!(!u.take_restart(now, true));
+        assert!(!u.take_restart(now + RESTART_DELAY, false));
+        assert!(!u.take_restart(now + RESTART_DELAY * 3, true));
+        u.key(0x134);
+        assert!(!u.visible());
+        assert!(!u.take_restart(now + RESTART_DELAY * 4, true));
+        u.staged();
+        assert_ne!(u.revision(), first);
+        assert!(!u.take_restart(now, true));
+        assert!(u.take_restart(now + RESTART_DELAY, true));
+    }
+
+    #[cfg(feature = "touch-dashboard")]
+    #[test]
+    fn restart_later_requires_one_complete_tap() {
+        let mut u = Updates::new();
+        let now = Instant::now();
+        u.staged();
+        let (_, top, _) = bounds(320, 480);
+        let y = top + 120;
+        u.touch(2, 160, y, 320, 480);
+        assert!(u.visible());
+        u.touch(0, 160, y, 320, 480);
+        u.touch(1, 0, 0, 320, 480);
+        u.touch(2, 160, y, 320, 480);
+        assert!(u.visible());
+        assert!(!u.take_restart(now, true));
+        u.touch(0, 160, y, 320, 480);
+        assert!(!u.take_restart(now + RESTART_DELAY, true));
+        u.touch(2, 160, y, 320, 480);
+        assert!(!u.visible());
+        assert!(!u.take_restart(now + RESTART_DELAY * 3, true));
+    }
+
     #[test]
     fn component_offers_show_selected_names_and_combined_size() {
         assert_eq!(

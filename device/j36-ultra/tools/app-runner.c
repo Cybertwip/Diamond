@@ -63,6 +63,7 @@ static struct notification_header notification_frame;
 static char *notification_pixels;
 static bool notification_captured;
 static bool notification_changed;
+static bool notification_ack_pending;
 #include "media-controls.h"
 static int media_focus=PLAY_PAUSE;
 static bool books, unified;
@@ -109,11 +110,23 @@ static bool update_notification(unsigned sequence)
     free(notification_pixels);notification_pixels=next;notification_frame=header;
     notification_changed=true;return true;
 }
-static void draw_notification(XImage *image)
+static bool draw_notification(XImage *image)
 {
-    if(notification_pixels&&image->bits_per_pixel==32)
-        (void)notification_copy(image->data,(size_t)image->bytes_per_line*image->height,
+    if(!notification_pixels)return true;
+    return image->bits_per_pixel==32 &&
+        notification_copy(image->data,(size_t)image->bytes_per_line*image->height,
             image->bytes_per_line,image->width,image->height,&notification_frame,notification_pixels,notification_frame.bytes);
+}
+
+/* The restart timer depends on this receipt. Loading the card into RAM
+ * does not imply the user has seen it, especially during app startup. */
+static void acknowledge_notification(void)
+{
+    if(!notification_ack_pending)return;
+    char line[16];
+    int len=snprintf(line,sizeof line,"A%08x\n",notification_frame.sequence);
+    if(send(STDIN_FILENO,line,(size_t)len,MSG_NOSIGNAL)==len)
+        notification_ack_pending=false;
 }
 
 static void update_keyboard(Display *display)
@@ -890,10 +903,14 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
         if(event.code==BTN_DPAD_DOWN) event.code=KEY_DOWN;
         if(event.code==BTN_DPAD_LEFT) event.code=KEY_LEFT;
         if(event.code==BTN_DPAD_RIGHT) event.code=KEY_RIGHT;
-        if (event.code==BTN_NORTH && launcher_buttons>=0) {
-            if (event.value==1 && (selecting || pointer) &&
-                send(launcher_buttons, pointer && pointer->until>now ? "P" : "S", 1, MSG_NOSIGNAL)==1)
-                launcher_removal_until=now+60000;
+        if ((event.code==BTN_NORTH || event.code==BTN_WEST) && launcher_buttons>=0) {
+            if (event.value==1 && (selecting || pointer)) {
+                bool hovered=pointer && pointer->until>now;
+                bool remove=event.code==BTN_WEST; /* Y confirms removal, X only arranges. */
+                const char *action=remove ? (hovered ? "y" : "Y") : (hovered ? "P" : "S");
+                if (send(launcher_buttons,action,1,MSG_NOSIGNAL)==1 && remove)
+                    launcher_removal_until=now+60000;
+            }
             continue;
         }
         if (dashboard_controls || selecting) {
@@ -904,8 +921,8 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
               case BTN_SOUTH:case BTN_START:case KEY_ENTER:ks=XK_Return;break;
               case BTN_EAST:case KEY_ESC:ks=XK_Escape;break;
               case KEY_SPACE:ks=XK_space;break;
-              case BTN_WEST:if (selecting) ks=XK_Menu;else if (books) ks=XK_m;break;
-              case BTN_NORTH:if (selecting) ks=XK_Menu;else if (books) ks=XK_n;break;
+              case BTN_WEST:if (selecting) ks=XK_y;else if (books) ks=XK_m;break;
+              case BTN_NORTH:if (selecting) ks=XK_x;else if (books) ks=XK_n;break;
               case BTN_TL:if (books) ks=XK_minus;break;
               case BTN_TR:if (books) ks=XK_plus;break;
             }
@@ -1137,7 +1154,7 @@ static enum control_status control_input(Display *display, pid_t app, struct Inp
                         discard_input(display,inputs,count);
                         capture_held_input(inputs,count);
                     }
-                    line[length]='\n';(void)send(STDIN_FILENO,line,length+1,MSG_NOSIGNAL);
+                    notification_ack_pending=true;
                 }
             } else if (length == 2 && line[0] == 'V' && line[1] >= '0' && line[1] <= '6') {
                 volume_level = line[1] - '0';
@@ -1305,6 +1322,46 @@ static void record_frame(struct frame_timing *t, uint64_t begin, uint64_t end) {
             t->intervals, (unsigned long long)((end - t->start) / 1000),
             (unsigned long long)t->longest, (unsigned long long)t->copy_max, t->over50, t->over100);
     *t = (struct frame_timing){.start = end, .previous = end};
+}
+
+// The X server is private to one launch. An extractor can destroy its main
+// window and show only a small, transient progress dialog. Wine owns the
+// geometry and focus, including any windows opened by a child executable.
+static bool windows_surface(const XWindowAttributes *a, int width, int height) {
+    return a->map_state == IsViewable && a->class == InputOutput &&
+           a->width >= 24 && a->height >= 12 && a->x < width && a->y < height &&
+           a->x + a->width > 0 && a->y + a->height > 0;
+}
+
+static bool windows_window_visible(Display *display, Window root) {
+    Window parent, returned, *children = NULL;
+    unsigned count = 0;
+    bool visible = false;
+    if (XQueryTree(display, root, &returned, &parent, &children, &count)) {
+        while (count) {
+            XWindowAttributes a;
+            if (XGetWindowAttributes(display, children[--count], &a) &&
+                windows_surface(&a, browser_width, browser_height)) {
+                visible = true;
+                break;
+            }
+        }
+    }
+    if (children) XFree(children);
+    return visible;
+}
+
+// A successfully exiting bootstrapper may have transferred control to
+// another process. Keep its display while a child is visible, with a short
+// grace period for the final unmap/map race. Do not wait on Wine services.
+static bool windows_session_finished(bool primary_running, bool visible,
+                                     uint64_t now, uint64_t *empty_since) {
+    if (primary_running || visible) {
+        *empty_since = 0;
+        return false;
+    }
+    if (!*empty_since) *empty_since = now;
+    return now - *empty_since >= 3000;
 }
 
 static bool fit_browser_window(Display *display, Window root) {
@@ -1832,7 +1889,8 @@ int main(int argc,char **argv) {
     XSetIOErrorHandler(report_x_io_error);
     Window root=DefaultRootWindow(display);
     struct browser_wm wm={0};
-    if (browser || xbox || compat || camera || neogeo || books) wm=start_browser_wm(display,root);
+    const bool windows_session = (box86 && guest) || debug_windows;
+    if (browser || xbox || compat || debug_windows || camera || neogeo || books) wm=start_browser_wm(display,root);
     if (android && (guest || debug_apk)) wm.change_state=XInternAtom(display,"WM_CHANGE_STATE",False);
     int event_base, damage_error;
     Damage damage = None;
@@ -2110,8 +2168,9 @@ int main(int argc,char **argv) {
     }
     uint64_t next_window_check = 0;
     uint64_t next_startup_sample = 0;
-    const bool restartable = (guest && (android || box86)) || debug_apk || debug_windows;
-    const unsigned startup_limit = box86 && guest ? 180000 : restartable ? 105000 : 75000;
+    const bool restartable = (guest && android) || debug_apk;
+    uint64_t empty_since = 0;
+    const unsigned startup_limit = windows_session ? 180000 : restartable ? 105000 : 75000;
     uint64_t startup_deadline = monotonic_ms() + startup_limit, missing_since = 0;
     unsigned long resident_high_water = 0;
     uint64_t next_resolver_check = 0;
@@ -2144,12 +2203,13 @@ int main(int argc,char **argv) {
                    (float)(now.tv_nsec - previous_time.tv_nsec) / 1000000000.f;
         previous_time = now;
         if (dt > 0.05f) dt = 0.05f;
-        if(waitpid(app,&status,WNOHANG)==app) {
+        if(app > 0 && waitpid(app,&status,WNOHANG)==app) {
             app=-1; /* reaped: do not signal a recycled PID during cleanup */
             result=WIFEXITED(status)?WEXITSTATUS(status):WIFSIGNALED(status)?128+WTERMSIG(status):1;
             if (WIFSIGNALED(status)) fprintf(stderr,"Application terminated by signal %d\n",WTERMSIG(status));
             else fprintf(stderr,"Application exit code %d\n",result);
-            break;
+            if (!windows_session || result != 0) break;
+            next_window_check = 0;
         }
         if(terminated(server)) { fprintf(stderr,"Xvfb exited while application was running\n"); server=-1; break; }
         bool was_paused = paused;
@@ -2163,7 +2223,7 @@ int main(int argc,char **argv) {
             pointer.until = 0;
             timing = (struct frame_timing){0};
             if (!presented) startup_deadline=monotonic_ms()+startup_limit;
-            missing_since=0;
+            missing_since=empty_since=0;
             struct input_event ignored;
             for (unsigned i=0; i<count; i++)
                 for (unsigned n=0; n<512 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; n++) {}
@@ -2186,10 +2246,13 @@ int main(int argc,char **argv) {
         if (browser) update_keyboard(display);
         if (browser && !keyboard_open && fitted) browser_keyboard_request();
         else if (keyboard_open) unlink("/tmp/home/keyboard-request");
-        if ((browser || xbox || compat) && monotonic_ms() >= next_window_check) {
-            fitted = fit_browser_window(display, root);
+        if ((browser || xbox || compat || windows_session) && monotonic_ms() >= next_window_check) {
+            bool visible = windows_session ? windows_window_visible(display, root) : fit_browser_window(display, root);
+            if (visible && !fitted) redraw = true;
+            fitted = visible;
             next_window_check = monotonic_ms() + (fitted ? 250 : 100);
         }
+        if (windows_session && windows_session_finished(app > 0, fitted, monotonic_ms(), &empty_since)) break;
         if(resumed) {
             resumed=0;
             redraw=true;
@@ -2213,8 +2276,11 @@ int main(int argc,char **argv) {
             video_active=true;
             redraw=true;
         }
-        if (!browser && !xbox && !compat && !fitted) fitted=media_window_ready(display,root);
-        if (!fitted && !video_active) {
+        if (!browser && !xbox && !compat && !windows_session && !fitted) fitted=media_window_ready(display,root);
+        // Once the installer has drawn, a window gap is not a cold start.
+        // Keep ownership, controls, overlays, and the dashboard heartbeat.
+        bool windows_gap = windows_session && presented && !fitted;
+        if (!fitted && !video_active && !windows_gap) {
             // Android can replace its process and X window during setup. Hand
             // scanout back for the splash until the new window really draws.
             if (restartable && presented) {
@@ -2228,7 +2294,7 @@ int main(int argc,char **argv) {
                     startup_deadline=now+startup_limit;
                 }
             }
-            if (!presented && (browser || xbox || compat) && monotonic_ms() >= next_startup_sample) {
+            if (app > 0 && !presented && (browser || xbox || compat) && monotonic_ms() >= next_startup_sample) {
                 next_startup_sample = monotonic_ms() + 1000;
                 unsigned long pages = startup_resident_pages(app);
                 if (pages > resident_high_water) {
@@ -2273,11 +2339,12 @@ int main(int argc,char **argv) {
         }
         bool show_buttons = !debug_app && !xbox && !compat && !browser && !camera && !neogeo && !books && !music_controls && (media_paused || monotonic_ms() < controls_until);
         bool active_overlay=show_buttons || keyboard_open || notification_pixels || monotonic_ms()<volume_until;
-        if(notification_changed){redraw=true;notification_changed=false;}
+        if(notification_changed || notification_ack_pending){redraw=true;notification_changed=false;}
         bool cursor_visible = input_time < pointer.until;
         bool cursor_moved = pointer_changed(cursor_visible, last_cursor, pointer.x, pointer.y, last_x, last_y);
         bool game_damage = debug_app && !debug_apk && !debug_windows && damage && !video_active;
-        if (presented && (damage || video_active) && !redraw && !active_overlay && !last_overlay && !cursor_moved) {
+        if (!active_overlay && !last_overlay && !notification_ack_pending &&
+            (windows_gap || (presented && (damage || video_active) && !redraw && !cursor_moved))) {
             heartbeat(&last_heartbeat);
             if (game_damage)
                 wait_for_game_damage(display);
@@ -2290,6 +2357,7 @@ int main(int argc,char **argv) {
         XImage *image=overlay;
         if (video_active && !active_overlay) {
             if (present_frame(fb,mapped,(const char *)video_slot(video,video_front,video_bytes),var.xres*4,&var,&fix)) {
+                acknowledge_notification();
                 presented=true;
                 heartbeat(&last_heartbeat);
                 last_overlay=false;
@@ -2318,8 +2386,9 @@ int main(int argc,char **argv) {
                 if (show_buttons) draw_media_controls(image,x11_button_span,image->width,image->height,media_focus,media_paused,true);
                 draw_keyboard(image);
                 draw_volume(image);
-                draw_notification(image);
+                bool notification_drawn=draw_notification(image);
                 if (present_frame(fb, mapped, image->data, (size_t)image->bytes_per_line, &var, &fix)) {
+                    if(notification_drawn)acknowledge_notification();
                     if (measure_frames) {
                         struct timespec complete;
                         clock_gettime(CLOCK_MONOTONIC, &complete);

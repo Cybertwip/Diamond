@@ -163,7 +163,7 @@ struct Active {item:Item,until:Instant,presented:bool,started:Instant,editor:Opt
 pub struct Overlay {
     mode:Mode,pending_mode:bool,latest:Option<Snapshot>,received:Option<Instant>,
     active:Option<Active>,interrupted:Option<Active>,parked:Vec<Active>,waiting:VecDeque<Item>,seen:BTreeSet<String>,seen_order:VecDeque<String>,
-    suppressed_calls:BTreeSet<String>,outbox:VecDeque<Command>,generation:u64,sequence:u64,prefix:String,
+    suppressed_calls:BTreeSet<String>,outbox:VecDeque<Command>,arrival:bool,generation:u64,sequence:u64,prefix:String,
     hits:Vec<(Rect,Button)>,touch:Option<(i32,i32,Option<Button>)>,
     phone_open:bool,inbox_open:bool,inbox:Vec<Item>,inbox_selected:usize,inbox_status:String,next_operation_check:Instant,next_mode_retry:Instant,controller:bool,
 }
@@ -171,9 +171,82 @@ impl Overlay {
     pub fn new(mode:Mode)->Self {
         let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         Self{mode,pending_mode:false,latest:None,received:None,active:None,interrupted:None,parked:Vec::new(),waiting:VecDeque::new(),seen:BTreeSet::new(),seen_order:VecDeque::new(),
-            suppressed_calls:BTreeSet::new(),outbox:VecDeque::new(),generation:1,sequence:0,prefix:format!("ui-{}-{stamp:x}",std::process::id()),
+            suppressed_calls:BTreeSet::new(),outbox:VecDeque::new(),arrival:false,generation:1,sequence:0,prefix:format!("ui-{}-{stamp:x}",std::process::id()),
             hits:Vec::new(),touch:None,phone_open:false,inbox_open:false,inbox:Vec::new(),inbox_selected:0,inbox_status:String::new(),next_operation_check:Instant::now(),next_mode_retry:Instant::now()+Duration::from_secs(5),controller:!cfg!(feature="touch-dashboard")}
     }
+    pub fn take_arrival(&mut self)->bool {
+        std::mem::take(&mut self.arrival) && self.active.is_some() && self.mode==Mode::Alert
+    }
+
+    // Lock cards never mark the banner as presented, install hit targets,
+    // or expose a partially typed reply.
+    fn lock_card<'a>(&'a self, private:bool, update:Option<&'a str>)->Option<(&'a str,&'a str,&'a str)> {
+        if let Some(item)=self.active.as_ref().filter(|_| self.mode==Mode::Alert).map(|a| &a.item) {
+            let sender=if item.display_name.is_empty(){&item.number}else{&item.display_name};
+            return Some(match (&item.kind,private) {
+                (Kind::Sms,true)=>("Messages","New message","Unlock to view"),
+                (Kind::Call,true)=>("Phone","Incoming call","Unlock to view"),
+                (Kind::Sms,false)=>("Messages",sender,&item.text),
+                (Kind::Call,false)=>("Phone",sender,"Incoming call"),
+            });
+        }
+        update.map(|text| ("Diamond","Software update",text))
+    }
+
+    pub fn draw_locked(&self, screen:&mut Screen, clock:&str, battery:&str, touch:bool,
+                       private:bool, update:Option<&str>, unavailable:bool) {
+        let (w,h)=(screen.width as i32,screen.height as i32);
+        let cx=w/2;
+        screen.light=false;
+        screen.rounded_colors(0,0,w,h,0,0x162f53,0x070f20);
+        let center=|s:&mut Screen,y,text:&str,scale,color| {
+            let text=fit_text(text,scale,w-36);
+            s.text_case(cx-text_width(&text,scale)/2,y,&text,scale,color);
+        };
+        let y=(h/10).min(90);
+        screen.rounded(cx-9,y,18,21,8,0xcfe6ff);
+        screen.rounded(cx-6,y+3,12,16,6,0x172e53);
+        screen.rounded(cx-13,y+10,26,20,5,0xe2f2ff);
+        screen.rounded(cx-2,y+17,4,7,2,0x264364);
+        let time=clock.split_whitespace().find(|s|s.contains(':')).unwrap_or("--:--");
+        let scale=(w/66).min(h/62).clamp(3,6);
+        center(screen,y+46,time,scale,0xf3f8ff);
+        let date=clock.split_whitespace().next().filter(|s|s.contains('-')).unwrap_or("");
+        let info=if date.is_empty(){battery.to_owned()}else{format!("{date}    {battery}")};
+        center(screen,y+52+8*scale,&info,if w>=420 && h>=350 {2}else{1},0xb9d2f1);
+        if let Some((source,title,body))=self.lock_card(private,update) {
+            let width=(w-32).min(530);
+            let x=cx-width/2;
+            let large=h>=350;
+            let height=if large {116}else{74};
+            let top=(h/2).min(h-height-44);
+            screen.rounded_colors(x,top,width,height,18,0x436084,0x2d496c);
+            screen.rounded_colors(x+1,top+1,width-2,height-2,17,0x243f61,0x192d49);
+            let scale=if large {2}else{1};
+            let badge=if large {30}else{20};
+            let (bx,by)=(x+16,top+12);
+            screen.rounded_colors(bx,by,badge,badge,badge/3,0x5bceff,0x1461df);
+            if source=="Messages" {
+                let pad=badge/5;
+                screen.rounded_colors(bx+pad,by+pad,badge-2*pad,badge/2,pad,0xffffff,0xe2f5ff);
+                screen.triangle(((bx+pad+2) as f32,(by+badge/2) as f32),
+                    ((bx+pad+2) as f32,(by+badge-pad) as f32),
+                    ((bx+badge/2) as f32,(by+badge/2) as f32),0xe2f5ff);
+            } else {
+                screen.text_case(bx+(badge-6*scale)/2,by+(badge-7*scale)/2,&source[..1],scale,0xffffff);
+            }
+            screen.text_case(bx+badge+10,by+(badge-7*scale)/2,source,scale,0xc3e3ff);
+            let header=top+if large {51}else{37};
+            screen.text_case(x+16,header,fit_text(title,scale,width-32),scale,0xffffff);
+            let text=body.split_whitespace().collect::<Vec<_>>().join(" ");
+            wrap(screen,x+16,header+scale*11,&text,width-32,scale,0xd5e4f6,if large {2}else{1});
+        }
+        let hint=if unavailable {"Passcode unavailable. Try again."}
+            else if touch {"Swipe up or press power to unlock"} else {"Press power to unlock"};
+        center(screen,h-if h>=350 {55}else{31},hint,if w>=530 {2}else{1},0xcfe3fa);
+        if touch {screen.rounded(cx-38,h-15,76,4,2,0xe3efff);}
+    }
+
     pub fn mode(&self)->Mode {self.mode}
     pub fn revision(&self)->u64 {self.generation}
     #[cfg(feature="touch-dashboard")]
@@ -225,6 +298,7 @@ impl Overlay {
         true
     }
     fn activate(&mut self,item:Item,now:Instant) {
+        self.arrival=true;
         self.active=if let Some(index)=self.parked.iter().position(|v|v.item.id==item.id){Some(self.parked.remove(index))}
             else {Some(Active{item,until:now+Duration::from_secs(12),presented:false,started:now,editor:None,buttons:true,focus:0,operation:None,status:String::new(),uncertain:false})};
         self.touch=None;self.generation+=1;
@@ -521,6 +595,18 @@ mod tests {
     use super::*;
     fn sms(id:&str)->Item {Item{id:id.into(),kind:Kind::Sms,number:"123".into(),display_name:String::new(),text:"hello".into(),state:"received".into(),can_reply:true,can_answer:false,can_decline:false}}
     fn state(items:Vec<Item>)->Snapshot {Snapshot{epoch:"one".into(),revision:1,mode:Mode::Alert,available:true,unread:1,items,operations:Vec::new()}}
+    #[test]fn lock_card_is_read_only_redacted_and_wakes_once() {
+        let now=Instant::now();
+        let mut o=Overlay::new(Mode::Alert);
+        o.activate(sms("a"),now);
+        assert!(o.take_arrival());
+        assert!(!o.take_arrival());
+        assert_eq!(o.lock_card(false,None),Some(("Messages","123","hello")));
+        assert_eq!(o.lock_card(true,None),Some(("Messages","New message","Unlock to view")));
+        assert!(!o.active.as_ref().unwrap().presented);
+        o.toggle_mode();
+        assert_eq!(o.lock_card(false,Some("Ready")),Some(("Diamond","Software update","Ready")));
+    }
     #[test]fn repeated_snapshots_do_not_repeat_and_none_does_not_replay() {
         let now=Instant::now();let mut o=Overlay::new(Mode::Alert);o.apply(state(vec![sms("1")]),now);
         o.button(Button::Dismiss,now);o.apply(state(vec![sms("1")]),now);assert!(!o.visible());
@@ -593,7 +679,7 @@ mod tests {
             let mut screen=Screen{file:std::fs::OpenOptions::new().read(true).write(true).open("/dev/null").unwrap(),
                 mapped:None,width,height,stride:width*4,pixels:vec![0;width*height*4],gpu:None,retiring:None,
                 #[cfg(feature="touch-dashboard")] gpu_scanout_unconfirmed:false,
-                gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,splash_valid:false,light:false};
+                gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,splash_valid:false,presented:false,light:false};
             let now=Instant::now();let mut o=Overlay::new(Mode::Alert);o.apply(state(vec![sms("1")]),now);o.button(Button::Reply,now);o.draw(&mut screen);
             let keyboard_top=height as i32-((height as i32-155)/4).clamp(26,48)*4-38;
             assert_eq!(o.hits.len(),2);

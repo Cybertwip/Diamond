@@ -110,7 +110,7 @@ int main(void) {
     frame(0);
     assert(!buttons && !motions && !pointer.until);
     assert(ntaps == 6 && taps[0] == XK_Down && taps[1] == XK_Left && taps[2] == XK_Return);
-    assert(taps[3] == XK_Escape && taps[4] == XK_Menu && taps[5] == XK_Return);
+    assert(taps[3] == XK_Escape && taps[4] == XK_x && taps[5] == XK_Return);
     queue(EV_ABS,ABS_X,100);
     frame(10);
     queue(EV_ABS,ABS_Y,96);
@@ -188,11 +188,16 @@ int main(void) {
     queue(EV_KEY,BTN_NORTH,1);
     queue(EV_KEY,BTN_NORTH,2);
     queue(EV_KEY,BTN_NORTH,0);
-    queue(EV_KEY,BTN_WEST,1);
     frame(4090);
+    assert(!launcher_removal_until);
+    queue(EV_KEY,BTN_WEST,1);
+    queue(EV_KEY,BTN_WEST,2);
+    queue(EV_KEY,BTN_WEST,0);
+    frame(4091);
     char action;
     assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)==1 && action=='S');
-    assert(ntaps==14 && taps[13]==XK_Menu);
+    assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)==1 && action=='Y');
+    assert(ntaps==13 && launcher_removal_until>4091);
     assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)<0);
     selecting=false;
     queue(EV_REL,REL_X,10);
@@ -202,7 +207,7 @@ int main(void) {
     frame(4100);
     assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)==1 && action=='P');
     assert(recv(buttons_fd[0], &action, 1, MSG_DONTWAIT)==1 && action=='S');
-    assert(ntaps==15 && taps[14]==XK_Left);
+    assert(ntaps==14 && taps[13]==XK_Left);
     close(buttons_fd[0]);
     close(buttons_fd[1]);
     return 0;

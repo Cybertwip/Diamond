@@ -29,6 +29,9 @@ fn command(name: &str) -> Command {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
+        // Foreground applications can be stopped and resumed as a group.
+        // Keep both network daemons outside any interactive job.
+        cmd.process_group(0);
         let parent = std::process::id() as i32;
         unsafe { cmd.pre_exec(move || {
             if super::prctl(1, 9, 0, 0, 0) != 0 { return Err(io::Error::last_os_error()); }
@@ -75,6 +78,7 @@ fn scan_results(socket: &UnixDatagram) -> io::Result<Vec<Network>> {
 
 struct Scanner {
     events: UnixDatagram,
+    link_changed: bool,
     last_scan: Option<Instant>,
     deadline: Option<Instant>,
     retry_at: Instant,
@@ -88,7 +92,7 @@ impl Scanner {
         events.connect(SERVER)?;
         ok(&events, "ATTACH")?;
         events.set_nonblocking(true)?;
-        Ok(Self { events, last_scan: None, deadline: None, retry_at: Instant::now() })
+        Ok(Self { events, link_changed: false, last_scan: None, deadline: None, retry_at: Instant::now() })
     }
 
     fn poll(&mut self, socket: &UnixDatagram, state: &mut Snapshot, can_scan: bool, panel_open: bool) -> bool {
@@ -103,6 +107,7 @@ impl Scanner {
             };
             let event = String::from_utf8_lossy(&buffer[..size]);
             match event.split_once('>').and_then(|(_, event)| event.split_whitespace().next()) {
+                Some("CTRL-EVENT-CONNECTED" | "CTRL-EVENT-DISCONNECTED") => self.link_changed = true,
                 Some("CTRL-EVENT-SCAN-RESULTS") => {
                     self.deadline = None;
                     self.last_scan = Some(now);
@@ -130,9 +135,10 @@ impl Scanner {
                 }
             }
         }
-        // Continue after the panel closes, with longer gaps between off-channel sweeps.
+        // Continue discovery on unconfigured devices after the panel closes.
         let interval = Duration::from_secs(if panel_open { 8 } else { 24 });
-        if !can_scan || self.deadline.is_some() || now < self.retry_at ||
+        if !can_scan || self.link_changed || (!panel_open && (state.connected || state.bssid.is_some())) ||
+            self.deadline.is_some() || now < self.retry_at ||
             self.last_scan.is_some_and(|last| now.duration_since(last) < interval) {
             return refresh;
         }
@@ -161,7 +167,7 @@ impl Scanner {
 
 #[cfg(test)]
 #[test]
-fn scan_results_refresh_in_place_and_continue_in_background() {
+fn scan_results_refresh_in_place_and_use_passive_probes_when_associated() {
     let (commands, supplicant) = UnixDatagram::pair().unwrap();
     commands.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     let (events, monitor) = UnixDatagram::pair().unwrap();
@@ -181,10 +187,11 @@ fn scan_results_refresh_in_place_and_continue_in_background() {
             supplicant.send(result.as_bytes()).unwrap();
         }
     });
-    let mut scanner = Scanner { events, last_scan: None, deadline: None, retry_at: Instant::now() };
+    let mut scanner = Scanner { events, link_changed: false, last_scan: None, deadline: None, retry_at: Instant::now() };
     let mut state = Snapshot::default();
-    for panel_open in [true, false] {
-        state.bssid = (!panel_open).then(|| "00:11:22:33:44:55".into());
+    for associated in [false, true] {
+        let panel_open = true;
+        state.bssid = associated.then(|| "00:11:22:33:44:55".into());
         // Advance the completed scan past its refresh interval without waiting.
         scanner.last_scan = Some(Instant::now() - Duration::from_secs(25));
         scanner.poll(&commands, &mut state, true, panel_open);
@@ -195,7 +202,7 @@ fn scan_results_refresh_in_place_and_continue_in_background() {
             scanner.poll(&commands, &mut state, true, panel_open);
             thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(state.networks.first().map(|n| n.ssid.as_str()), panel_open.then_some("Nearby"));
+        assert_eq!(state.networks.first().map(|n| n.ssid.as_str()), (!associated).then_some("Nearby"));
     }
     worker.join().unwrap();
 }
@@ -292,6 +299,64 @@ fn prepare_runtime() -> io::Result<()> {
     clear_lease();
     Ok(())
 }
+fn write_runtime_config(cfg: &[u8]) -> io::Result<()> {
+    let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(format!("{RUN}/wpa.conf"))?;
+    f.write_all(cfg)
+}
+
+fn has_saved_networks(sock: &UnixDatagram) -> io::Result<bool> {
+    let profiles = control(sock, "LIST_NETWORKS")?;
+    Ok(profiles.lines().skip(1).any(|row|
+        row.split('\t').next().is_some_and(|id| id.parse::<u32>().is_ok()) && !row.ends_with("[DISABLED]")))
+}
+
+fn client_socket(path: &str) -> io::Result<UnixDatagram> {
+    let _ = fs::remove_file(path);
+    let sock = UnixDatagram::bind(path)?;
+    sock.set_read_timeout(Some(Duration::from_secs(2)))?;
+    sock.set_write_timeout(Some(Duration::from_millis(600)))?;
+    Ok(sock)
+}
+
+fn link_status(sock: &UnixDatagram) -> io::Result<String> {
+    let reply = control(sock, "STATUS")?;
+    if reply.lines().any(|line| line.starts_with("wpa_state=")) {
+        Ok(reply)
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected Wi-Fi status"))
+    }
+}
+
+fn retry_status(error: &io::Error, misses: u8) -> bool {
+    misses < 2 && matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut |
+        io::ErrorKind::Interrupted | io::ErrorKind::InvalidData)
+}
+
+#[test]
+fn background_link_change_prompts_status_without_disruptive_scans() {
+    let (commands, supplicant) = UnixDatagram::pair().unwrap();
+    commands.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    let (events, monitor) = UnixDatagram::pair().unwrap();
+    events.set_nonblocking(true).unwrap();
+    let mut scanner = Scanner { events, link_changed: false, last_scan: None, deadline: None, retry_at: Instant::now() };
+    let mut state = Snapshot { connected: true, ..Default::default() };
+    assert!(!scanner.poll(&commands, &mut state, true, false));
+    monitor.send(b"<3>CTRL-EVENT-DISCONNECTED").unwrap();
+    assert!(!scanner.poll(&commands, &mut state, false, false));
+    assert!(std::mem::take(&mut scanner.link_changed));
+    monitor.send(b"<3>CTRL-EVENT-CONNECTED").unwrap();
+    assert!(!scanner.poll(&commands, &mut state, false, false));
+    assert!(scanner.link_changed);
+    let err = link_status(&commands).unwrap_err();
+    assert!(retry_status(&err, 0) && retry_status(&err, 1));
+    assert!(!retry_status(&err, 2));
+    assert!(!retry_status(&io::ErrorKind::ConnectionRefused.into(), 0));
+    supplicant.send(b"OK").unwrap();
+    assert!(retry_status(&link_status(&commands).unwrap_err(), 0));
+    supplicant.send(b"wpa_state=COMPLETED\n").unwrap();
+    assert_eq!(link_status(&commands).unwrap(), "wpa_state=COMPLETED");
+}
+
 fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicBool>, panel_open: Arc<AtomicBool>) {
     let mut state = Snapshot { message: "WAITING FOR WI-FI".into(), ..Default::default() };
     let mut supplicant = None;
@@ -307,20 +372,39 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
     let mut associated_network = None::<String>;
     let mut awaiting_preferences = false;
     let mut requested_network = None;
+    let mut status_misses = 0;
+    let mut generation = 0u64;
+    let mut endpoint = CLIENT.to_owned();
+    let mut delay = Duration::ZERO;
     while !stopping.load(Ordering::Acquire) {
-        match rx.recv_timeout(Duration::from_millis(150)) {
+        match rx.recv_timeout(delay) {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Request::Connect(net, pass)) => requested_network = Some((net, pass)),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
+        delay = Duration::from_millis(if state.connected { 150 } else { 80 });
         let preferences_ready = super::layout::preferences_ready();
         if awaiting_preferences && preferences_ready {
             awaiting_preferences = false;
             if Path::new(conf_path()).is_file() {
-                // Reload the saved networks before processing a new selection.
-                socket = None;
-                stop_child(&mut supplicant);
-                next_start = Instant::now();
+                // Userdata can mount after the radio. Reuse the running driver
+                // and control sockets instead of repeating firmware startup.
+                let reload = socket.as_ref().is_some_and(|(sock, _)| {
+                    fs::read(conf_path()).and_then(|cfg| write_runtime_config(&cfg))
+                        .and_then(|_| ok(sock, "RECONFIGURE"))
+                        .and_then(|_| has_saved_networks(sock))
+                        .map(|saved| saved_networks = saved).is_ok()
+                });
+                if !reload {
+                    socket = None;
+                    stop_dhcp(&mut dhcp);
+                    stop_child(&mut supplicant);
+                    associated_network = None;
+                    state.connected = false;
+                    next_start = Instant::now();
+                }
+                next_status = Instant::now();
+                next_reconnect = Instant::now();
             }
         }
         if preferences_ready || Path::new(super::layout::PREFS_ERROR).exists() {
@@ -329,6 +413,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                     stop_dhcp(&mut dhcp);
                     associated_network = None;
                     scanner.deadline = None;
+                    next_status = Instant::now();
                     state.connected = false;
                     state.bssid = None;
                     state.signal = None;
@@ -343,22 +428,18 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
         let ready = Path::new("/sys/class/net/wlan0").exists()
             && Path::new(ROOT).is_dir() && !Path::new("/power-transition").exists();
         if socket.is_none() && ready && Instant::now() >= next_start {
-            next_start = Instant::now() + Duration::from_secs(5);
+            next_start = Instant::now() + Duration::from_secs(2);
             let result = (|| -> io::Result<()> {
                 prepare_runtime()?;
-                let _ = fs::remove_file(CLIENT);
                 let _ = fs::remove_file(EVENTS);
                 let _ = fs::remove_file(SERVER);
                 awaiting_preferences = !preferences_ready;
                 let cfg = preferences_ready.then(|| fs::read(conf_path()).ok()).flatten()
                     .or_else(|| fs::read("/opt/diamond/etc/wifi.conf").ok())
                     .unwrap_or_else(|| b"ctrl_interface=/run/diamond-wifi\nupdate_config=1\n".to_vec());
-                let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(format!("{RUN}/wpa.conf"))?;
-                f.write_all(&cfg)?;
+                write_runtime_config(&cfg)?;
                 supplicant = Some(command("wpa_supplicant").args(["-i", "wlan0", "-D", "nl80211", "-c", &format!("{RUN}/wpa.conf")]).stderr(Stdio::inherit()).spawn()?);
-                let sock = UnixDatagram::bind(CLIENT)?;
-                sock.set_read_timeout(Some(Duration::from_secs(2)))?;
-                sock.set_write_timeout(Some(Duration::from_millis(600)))?;
+                let sock = client_socket(&endpoint)?;
                 let deadline = Instant::now()+Duration::from_secs(20);
                 while Instant::now()<deadline {
                     if let Some(status) = supplicant.as_mut().unwrap().try_wait()? {
@@ -366,9 +447,8 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                     }
                     if stopping.load(Ordering::Acquire) { return Err(io::Error::other("Wi-Fi stopping")); }
                     if sock.connect(SERVER).is_ok() && matches!(control(&sock, "PING").as_deref(), Ok("PONG")) {
-                        let profiles = control(&sock, "LIST_NETWORKS")?;
-                        saved_networks = profiles.lines().skip(1).any(|row|
-                            row.split('\t').next().is_some_and(|id| id.parse::<u32>().is_ok()) && !row.ends_with("[DISABLED]"));
+                        saved_networks = has_saved_networks(&sock)?;
+                        status_misses = 0;
                         next_reconnect = Instant::now();
                         next_status = Instant::now();
                         joining = false;
@@ -389,9 +469,9 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
         }
         if let Some((sock, _)) = &mut socket {
             if Instant::now() >= next_status {
-                next_status = Instant::now() + Duration::from_secs(2);
-                match control(sock, "STATUS") {
+                match link_status(sock) {
                     Ok(reply) => {
+                        status_misses = 0;
                         let phase = reply.lines().find_map(|line| line.strip_prefix("wpa_state=")).unwrap_or("");
                         let connected = phase == "COMPLETED";
                         joining = matches!(phase, "SCANNING" | "AUTHENTICATING" | "ASSOCIATING" |
@@ -408,7 +488,6 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                             associated_network = network;
                             next_dhcp = Instant::now();
                         }
-                        state.signal = if connected { control(sock, "SIGNAL_POLL").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("RSSI=")?.parse().ok())) } else { None };
                         if connected {
                             if dhcp.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
                                 dhcp = None;
@@ -426,6 +505,12 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                             ip.parse::<std::net::Ipv4Addr>().is_ok() && reply.lines().any(|line| line.strip_prefix("ip_address=") == Some(ip))
                         });
                         state.connected = connected && ip;
+                        // Start DHCP before asking the radio for signal statistics.
+                        state.signal = if state.connected {
+                            control(sock, "SIGNAL_POLL").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("RSSI=")?.parse().ok()))
+                        } else { None };
+                        let acquiring = (connected && !ip) || joining || pending.is_some();
+                        next_status = Instant::now() + Duration::from_millis(if acquiring { 250 } else { 2000 });
                         state.bssid = reply.lines().find_map(|line| line.strip_prefix("bssid=")).filter(|_| connected).map(str::to_owned);
                         if let Some((id, since)) = &pending {
                             if connected && reply.lines().any(|line| line == format!("id={id}")) {
@@ -455,7 +540,22 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                         if connected { state.message = if ip { "CONNECTED" } else { "GETTING IP" }.into(); }
                         else if pending.is_none() && matches!(state.message.as_str(), "CONNECTED" | "GETTING IP") { state.message = "DISCONNECTED".into(); }
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        // A slow control reply during app startup must not drop a
+                        // working DHCP lease. A fresh endpoint fences late replies.
+                        if retry_status(&error, status_misses) && ready {
+                            status_misses += 1;
+                            generation += 1;
+                            let path = format!("{CLIENT}-{generation}");
+                            if let Ok(replacement) = client_socket(&path).and_then(|s| { s.connect(SERVER)?; Ok(s) }) {
+                                let _ = fs::remove_file(&endpoint);
+                                endpoint = path;
+                                *sock = replacement;
+                                next_status = Instant::now() + Duration::from_millis(100);
+                                continue;
+                            }
+                            let _ = fs::remove_file(path);
+                        }
                         socket = None; stop_dhcp(&mut dhcp); stop_child(&mut supplicant); associated_network = None;
                         pending = None; state.networks.clear();
                         state.connected = false; state.signal = None; state.bssid = None; state.message = "WI-FI RECONNECTING".into();
@@ -466,14 +566,18 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
         }
         if let Some((sock, scanner)) = &mut socket {
             let open = panel_open.load(Ordering::Acquire);
-            let can_scan = ready && pending.is_none() && !joining && (open || !saved_networks || state.connected);
+            let can_scan = ready && pending.is_none() && !joining && (open || !saved_networks);
             if scanner.poll(sock, &mut state, can_scan, open) { let _ = tx.try_send(state.clone()); }
+            if std::mem::take(&mut scanner.link_changed) {
+                next_status = Instant::now();
+                delay = Duration::ZERO;
+            }
         }
     }
     stop_dhcp(&mut dhcp);
     if let Some((sock, _)) = &socket { let _ = control(sock, "TERMINATE"); }
     stop_child(&mut supplicant);
-    let _ = fs::remove_file(CLIENT);
+    let _ = fs::remove_file(endpoint);
     let _ = fs::remove_file(EVENTS);
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 //! Runtime screen standby. This blocks input, not access to device data; it
 //! does not suspend Linux or start/stop the foreground application.
-use super::{backlight_directory, brightness_at, fit_text, text_width, touch_policy, Screen, Touch};
+use super::{backlight_directory, brightness_at, touch_policy, Touch};
 use std::{fs, io, path::{Path, PathBuf}, time::{Duration, Instant}};
 
 const PEEK_TIME: Duration = Duration::from_secs(15);
@@ -19,6 +19,7 @@ pub enum View {
 #[derive(Default)]
 pub struct Lock {
     view: View,
+    requested: bool,
     until: Option<Instant>,
     touch: Option<((i32, i32), Instant)>,
     changed_at: Option<Instant>,
@@ -35,6 +36,7 @@ impl Lock {
     }
     fn enter(&mut self, view: View, now: Instant) {
         self.view = view;
+        self.requested = false;
         self.until = (view == View::Peek).then(|| now + PEEK_TIME);
         self.touch = None;
         self.changed_at = Some(now);
@@ -42,7 +44,17 @@ impl Lock {
     }
     pub fn lock(&mut self, now: Instant) { self.enter(View::Dark, now); }
     pub fn power(&mut self, now: Instant) {
-        if self.view != View::Awake { self.enter(View::Awake, now); }
+        if self.view == View::Peek && self.changed_at.is_none() {
+            self.requested = true;
+            self.touch = None;
+        }
+        self.activity(now);
+    }
+    pub fn take_request(&mut self) -> bool { std::mem::take(&mut self.requested) }
+    pub fn unlock(&mut self, now: Instant) {
+        if self.view == View::Peek && self.changed_at.is_none() {
+            self.enter(View::Awake, now);
+        }
     }
     pub fn activity(&mut self, now: Instant) {
         match self.view {
@@ -67,7 +79,7 @@ impl Lock {
                 if let Some((start, at)) = self.touch.take() {
                     if display_accepts_touch && now.saturating_duration_since(at) <= GESTURE_TIME
                         && touch_policy::swipe_up(start, (x, y), height) {
-                        self.enter(View::Awake, now);
+                        self.power(now);
                     }
                 }
             },
@@ -153,33 +165,6 @@ impl Drop for Backlight {
     fn drop(&mut self) { let _ = self.restore(); }
 }
 
-pub fn draw(screen: &mut Screen, view: View, clock: &str, battery: &str, touch: bool) {
-    let (w, h) = (screen.width as i32, screen.height as i32);
-    screen.light = false;
-    if view == View::Dark {
-        screen.rect(0, 0, w, h, 0x000000);
-        return;
-    }
-    screen.rounded_gradient(0, 0, w, h, 0, 0x1b2431, 0x090c12);
-    let cx = w / 2;
-    let icon_y = h / 4 - 12;
-    screen.rounded(cx - 11, icon_y, 22, 24, 8, 0xacc5e4);
-    screen.rounded(cx - 7, icon_y + 4, 14, 17, 5, 0x202b3d);
-    screen.rounded(cx - 17, icon_y + 12, 34, 26, 5, 0xd8e8f9);
-    screen.rounded(cx - 2, icon_y + 21, 4, 9, 2, 0x24334a);
-    centered(screen, h / 2 - 48, clock, 4, 0xecf5ff);
-    let percent = super::view::battery_percent(battery).map(|level| format!("{level}%"));
-    centered(screen, h / 2, percent.as_deref().unwrap_or(battery), 2, 0xa9bdd8);
-    centered(screen, h - 96, "SCREEN LOCKED", 2, 0xebf0f6);
-    centered(screen, h - 63, if touch { "SWIPE UP OR PRESS POWER" } else { "PRESS POWER TO RESUME" }, 1, 0xa9bdd8);
-    if touch { screen.rounded(cx - 36, h - 29, 72, 4, 2, 0x9eacc0); }
-}
-fn centered(screen: &mut Screen, y: i32, text: &str, scale: i32, color: u32) {
-    let text = fit_text(text, scale, screen.width as i32 - 48);
-    let x = (screen.width as i32 - text_width(&text, scale)) / 2;
-    screen.text_case(x, y, &text, scale, color);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_times_out_and_power_wakes_from_either_locked_state() {
+    fn preview_times_out_and_power_requires_a_second_visible_press() {
         let now = Instant::now();
         let mut lock = Lock::default();
         lock.lock(now);
@@ -219,6 +204,16 @@ mod tests {
         assert!(lock.tick(now + PEEK_TIME));
         assert_eq!(lock.view(), View::Dark);
         lock.power(now + PEEK_TIME);
+        assert_eq!(lock.view(), View::Peek);
+        lock.power(now + PEEK_TIME);
+        assert!(!lock.take_request());
+        lock.submitted(7);
+        assert!(lock.acknowledge(8));
+        lock.power(now + PEEK_TIME);
+        assert!(lock.take_request());
+        assert!(!lock.take_request());
+        assert_eq!(lock.view(), View::Peek);
+        lock.unlock(now + PEEK_TIME);
         assert_eq!(lock.view(), View::Awake);
         assert!(lock.captures_input(), "require a fresh displayed frame before app input");
         lock.submitted(8);
@@ -243,6 +238,8 @@ mod tests {
         assert_eq!(lock.view(), View::Peek);
         lock.touch(Touch::Down(160, 430), 480, true, now);
         lock.touch(Touch::Up(163, 250), 480, true, now + Duration::from_millis(100));
+        assert!(lock.take_request());
+        lock.unlock(now);
         assert_eq!(lock.view(), View::Awake);
         assert!(lock.captures_input());
     }
@@ -260,6 +257,10 @@ mod tests {
         assert!(lock.may_restore_light(now));
         lock.lock(now);
         lock.power(now);
+        assert!(!lock.may_restore_light(now + WAKE_FALLBACK));
+        lock.submitted(16);
+        assert!(lock.acknowledge(17));
+        lock.unlock(now);
         assert!(!lock.may_restore_light(now));
         assert!(lock.may_restore_light(now + WAKE_FALLBACK));
         assert!(lock.captures_input(), "fallback illumination does not bypass the input gate");

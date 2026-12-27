@@ -43,8 +43,11 @@ runtime version and transfer features. On compact images, install the current
 dashboard first so the boot installer can reuse large unchanged libraries.
 
 Keep power and the update drive connected. After verification, Diamond
-shows **Restarting to install** for four seconds and restarts automatically
-when storage is ready. On older builds, choose **Restart now** if prompted.
+shows **Restarting to install**, even while an app is open. Once the prompt
+has been visible for four seconds, Diamond restarts when storage is ready.
+To keep working, press **Y** on the J36 Ultra or tap **Restart Later** on a
+touchscreen. The verified update stays on the drive and installs on the next
+restart with the drive attached. On older builds, choose **Restart now** if prompted.
 Wait for Home before staging another update. A cumulative release supersedes
 an older managed download, including an apps download followed by a newer
 dashboard. Only the selected update installs. All incoming versions must be
@@ -95,8 +98,8 @@ different USB device.
 2. When **An update is available** appears, choose **Download** or **Later**.
    The dashboard checks cybertwip.com while connected. It does not download
    the payload until you approve it.
-3. Keep the drive and power connected. The device restarts automatically
-   after it verifies and stages the download.
+3. Keep the drive and power connected. After verification, let Diamond
+   restart automatically or choose **Restart Later** to defer installation.
 
 The client checks the signed versions again after confirmation. It can skip
 app blocks that already match the installed image. Leave an existing manual

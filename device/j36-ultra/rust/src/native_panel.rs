@@ -13,6 +13,32 @@ use std::{
 
 const APP: &str = "/opt/diamond/runtime/usr/bin/diamond-vault";
 
+/// The dashboard only checks for enrollment. Vault owns PIN entry and verification.
+pub(super) fn enrolled() -> bool {
+    let roots: &[&str] = if cfg!(feature = "joinet-j13") {
+        &["/mnt/private"]
+    } else {
+        &["/run/diamond-userdata", "/run/diamond-data/system", "/run"]
+    };
+    roots.iter().any(|root| match std::fs::symlink_metadata(Path::new(root).join(".diamond-vault/vault.bin")) {
+        Ok(_) => true,
+        Err(err) => err.kind() != io::ErrorKind::NotFound,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Purpose { Resume, Disable }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Reply { Frame, Ok, Cancel, Unavailable }
+
+struct Check {
+    id: u64,
+    purpose: Purpose,
+    frame: Frame,
+    started: Instant,
+}
+
 enum Draw {
     Button(i32, i32, i32, i32, i32, u32),
     Text(i32, i32, i32, u32, String),
@@ -22,6 +48,7 @@ enum Draw {
 struct Frame {
     id: u64,
     items: Vec<Draw>,
+    screen: Option<(u64, Reply)>,
 }
 
 impl Frame {
@@ -63,6 +90,18 @@ impl Frame {
             }
             let s = line.trim_end();
             match s {
+                _ if s.starts_with("SCREEN ") && frame.id == 0 && frame.screen.is_none() => {
+                    let (id, result) = s[7..].split_once(' ')?;
+                    let reply = match result {
+                        "FRAME" => Reply::Frame,
+                        "OK" => Reply::Ok,
+                        "CANCEL" => Reply::Cancel,
+                        "UNAVAILABLE" => Reply::Unavailable,
+                        _ => return None,
+                    };
+                    frame.screen = Some((id.parse().ok()?, reply));
+                    if reply != Reply::Frame { return Some(frame); }
+                }
                 "H" if frame.id == 0 => return Some(frame),
                 "E" if frame.id > 0 && !frame.items.is_empty() => return Some(frame),
                 _ if frame.id == 0 => {
@@ -116,11 +155,74 @@ pub(super) struct Panel {
     process: Option<Process>,
     frame: Frame,
     probe: Option<Instant>,
+    next: u64,
+    check: Option<Check>,
+    result: Option<(Purpose, Reply)>,
 }
 
 impl Panel {
     pub(super) fn active(&self) -> bool {
-        self.frame.id != 0
+        self.frame.id != 0 || self.checking()
+    }
+
+    pub(super) fn checking(&self) -> bool {
+        self.check.is_some()
+    }
+
+    pub(super) fn verify(&mut self, purpose: Purpose, w: usize, h: usize) {
+        self.cancel_check();
+        self.probe = None;
+        self.poll(w, h);
+        self.next += 1;
+        let id = self.next;
+        let command = match purpose { Purpose::Resume => "RESUME", Purpose::Disable => "DISABLE" };
+        if self.send(format!("SCREEN {id} {command}")) {
+            self.check = Some(Check { id, purpose, frame: Frame::default(), started: Instant::now() });
+        } else {
+            self.result = Some((purpose, Reply::Unavailable));
+        }
+    }
+
+    pub(super) fn cancel_check(&mut self) {
+        self.result = None;
+        if let Some(check) = self.check.take() {
+            self.send(format!("SCREEN {} CANCEL", check.id));
+        }
+    }
+
+    pub(super) fn take_result(&mut self) -> Option<(Purpose, Reply)> {
+        self.result.take()
+    }
+
+    fn receive(&mut self, frame: Frame) {
+        if let Some((id, reply)) = frame.screen {
+            if let Some(check) = self.check.as_mut().filter(|c| c.id == id) {
+                if reply == Reply::Frame {
+                    check.frame = frame;
+                } else {
+                    self.result = Some((check.purpose, reply));
+                    self.check = None;
+                }
+            }
+        } else {
+            self.frame = frame;
+        }
+    }
+
+    fn current(&self) -> &Frame {
+        self.check.as_ref().map_or(&self.frame, |c| &c.frame)
+    }
+
+    fn control(&self, command: String) {
+        if let Some(check) = &self.check {
+            if check.frame.id != 0 {
+                let prefix = format!("SCREEN {} ", check.id);
+                let commands = command.lines().map(|line| format!("{prefix}{line}")).collect::<Vec<_>>();
+                self.send(commands.join("\n"));
+            }
+        } else {
+            self.send(command);
+        }
     }
 
     fn launch(&mut self, w: usize, h: usize) -> io::Result<()> {
@@ -169,10 +271,19 @@ impl Panel {
 
     #[cfg(feature = "touch-dashboard")]
     pub(super) fn interaction(&self) -> u64 {
-        self.frame.id
+        self.current().id
     }
 
     pub(super) fn poll(&mut self, w: usize, h: usize) -> bool {
+        if let Some(check) = self.check.as_ref().filter(|c| {
+            c.frame.id == 0 && c.started.elapsed() >= Duration::from_secs(5)
+                || c.started.elapsed() >= Duration::from_secs(65)
+        }) {
+            let purpose = check.purpose;
+            self.cancel_check();
+            self.result = Some((purpose, Reply::Unavailable));
+            return true;
+        }
         if self.process.is_none() {
             if self.probe.is_some_and(|t| Instant::now() < t) {
                 return false;
@@ -188,13 +299,16 @@ impl Panel {
         }
         let p = self.process.as_mut().unwrap();
         if p.size != (w, h) && p.input.try_send(format!("SIZE {w} {h}")).is_ok() {
+            if let Some(c) = &self.check {
+                let _ = p.input.try_send(format!("SCREEN {} SIZE {w} {h}", c.id));
+            }
             p.size = (w, h)
         }
         let mut changed = false;
         loop {
-            match p.frames.try_recv() {
+            match self.process.as_ref().unwrap().frames.try_recv() {
                 Ok(frame) => {
-                    self.frame = frame;
+                    self.receive(frame);
                     changed = true;
                 }
                 Err(TryRecvError::Empty) => break,
@@ -222,13 +336,13 @@ impl Panel {
 
     #[cfg(not(feature = "touch-dashboard"))]
     pub(super) fn key(&self, key: u16) {
-        self.send(format!("KEY {} {key}", self.frame.id));
+        self.control(format!("KEY {} {key}", self.current().id));
     }
 
     #[cfg(feature = "touch-dashboard")]
     pub(super) fn back(&self) {
         if let Some(p) = &self.process {
-            self.send(self.frame.back_command(p.size.0 as i32, p.size.1 as i32));
+            self.control(self.current().back_command(p.size.0 as i32, p.size.1 as i32));
         }
     }
 
@@ -236,18 +350,18 @@ impl Panel {
     pub(super) fn touch(&self, down: bool, x: i32, y: i32) {
         if let Some(p) = &self.process {
             let (w, h) = (p.size.0 as i32, p.size.1 as i32);
-            if self.frame.footer(w, h) == Some("Back")
+            if self.current().footer(w, h) == Some("Back")
                 && (w / 2 - 96..w / 2 + 96).contains(&x)
                 && (h - 54..h - 12).contains(&y)
             {
-                self.send(format!("DOWN {} -1 -1", self.frame.id));
+                self.control(format!("DOWN {} -1 -1", self.current().id));
                 return;
             }
         }
-        self.send(format!(
+        self.control(format!(
             "{} {} {x} {y}",
             if down { "DOWN" } else { "UP" },
-            self.frame.id
+            self.current().id
         ));
     }
 
@@ -258,9 +372,13 @@ impl Panel {
 
     pub(super) fn draw_with_usb_status(&self, s: &mut Screen, status: Option<&str>) {
         s.rect(0, 0, s.width as i32, s.height as i32, 0x0c1918);
-        let items = &self.frame.items[..];
+        let items = &self.current().items[..];
+        if self.checking() && items.is_empty() {
+            s.text_case(28, 42, "Opening keypad...", 2, 0xeffbf8);
+            return;
+        }
         #[cfg(feature = "touch-dashboard")]
-        let items = if self.frame.footer(s.width as i32, s.height as i32) == Some("Back") {
+        let items = if self.current().footer(s.width as i32, s.height as i32) == Some("Back") {
             &items[..items.len() - 2]
         } else {
             items
@@ -293,6 +411,9 @@ impl Panel {
     }
 
     fn stop(&mut self) {
+        if let Some(check) = self.check.take() {
+            self.result = Some((check.purpose, Reply::Unavailable));
+        }
         self.frame = Frame::default();
         if let Some(mut process) = self.process.take() {
             thread::spawn(move || {
@@ -334,6 +455,26 @@ mod tests {
             assert_eq!(frame.back_command(640, 480), "BACK 12");
         }
     }
+    #[test]
+    fn screen_responses_cannot_authorize_a_different_request() {
+        let mut panel = Panel::default();
+        panel.check = Some(Check { id: 12, purpose: Purpose::Resume, frame: Frame::default(), started: Instant::now() });
+        let mut bytes = &b"SCREEN 12 FRAME\nF 1\nT 1 2 1 ffffff Unlock\nE\nF 7\nT 1 2 1 ffffff Site request\nE\nSCREEN 11 OK\nSCREEN 12 OK\n"[..];
+        for _ in 0..3 {
+            panel.receive(Frame::read(&mut bytes).unwrap());
+            assert_eq!(panel.current().id,1);
+            assert!(panel.take_result().is_none());
+        }
+        panel.receive(Frame::read(&mut bytes).unwrap());
+        assert_eq!(panel.take_result(), Some((Purpose::Resume,Reply::Ok)));
+        assert_eq!(panel.current().id,7);
+        assert!(!panel.checking());
+        panel.check = Some(Check { id: 13, purpose: Purpose::Disable, frame: Frame::default(), started: Instant::now() });
+        panel.cancel_check();
+        panel.receive(Frame::read(&mut &b"SCREEN 13 OK\n"[..]).unwrap());
+        assert!(panel.take_result().is_none());
+    }
+
     #[test]
     fn native_frame_is_atomic_and_bounded() {
         let mut bytes =

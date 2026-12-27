@@ -32,6 +32,7 @@ use volumes::Category;
 mod debug_usb;
 mod xbox_touch;
 mod screen_lock;
+use super::native_panel::{self, Purpose, Reply};
 #[cfg(feature = "joinet-j13")]
 #[path = "../../joinet-j13/tablet.rs"]
 mod joinet;
@@ -117,7 +118,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
                 dashboard --render-carousel-loop FRAMES.ppm [--width 640 --height 360] [--preview-controller on]\n\
                 dashboard --render-tile-loop FRAMES.ppm --preview-select 0..{last_tile} [--width 1920 --height 1080]\n\
                           [--boot-splash]\n\
-                          [--preview-page home|recents|settings|device|defaults|revoke|{recovery}|power|charge-park|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..{last_tile}]\n\
+                          [--preview-page home|recents|settings|device|defaults|revoke|{recovery}|power|lock|charge-park|calibration|touch|language|wifi|xbox|archive] [--preview-select 0..{last_tile}]\n\
                           [--preview-theme dark|light] [--preview-phone on|off] [--preview-controller on|off]\n\
                           [--preview-status \"YYYY-MM-DD HH:MM UTC\"] [--preview-notification call|sms|reply|alice]\n\n\
                 --preview-status shows a fixed clock, connected radios and a charging battery.\n\
@@ -189,7 +190,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
 pub(super) fn new_screen(file: File, width: usize, height: usize) -> Screen {
     Screen { file, mapped: None, width, height, stride: width * 4,
         pixels: vec![0; width * height * 4], gpu: None, retiring: None, gpu_scanout_unconfirmed:false, gpu_failed: false,
-        framebuffer_retry: Instant::now(), dashboard_ready: true, splash_valid: false, light: false }
+        framebuffer_retry: Instant::now(), dashboard_ready: true, splash_valid: false, presented: false, light: false }
 }
 
 fn bounded_text(path: impl AsRef<Path>, maximum: usize) -> io::Result<String> {
@@ -480,7 +481,7 @@ impl Assets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action { Select(usize), Activate(usize), Open, Back, Home, Settings, Device, Wifi, DateTime, ClockDigit(u8), ClockErase, ClockSave,
     Brightness(i32), SetBrightness(u32), SetVolume(u32), AudioTest, Theme, Rotate, Defaults, RevokeDebug, ConfirmRevoke, Edl, ConfirmEdl, Power, PowerOff, Reboot, LockScreen,
-    MediaFilter(Category), File(usize), Extract(usize), Launch(&'static str), Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppSwitcher,ResumeApp,CloseApp,GestureBack }
+    MediaFilter(Category), File(usize), Extract(usize), Launch(&'static str), Keyboard, Key(Key), Pad, AutoRotate, Volume(&'static str),Calibrate,CancelCalibration,Setting(usize),AdjustSetting(i32),MoveSetting(view::SettingDirection),Navigate(i32),TouchSettings,ToggleHidden,ToggleNotifications,TogglePasscode,Language,ChooseLanguage(usize),Info(&'static str),UsbMode,GamepadProtocol,AppSwitcher,ResumeApp,CloseApp,GestureBack }
 
 #[derive(Clone, Copy)]
 struct Hit { rect: Rect, action: Action }
@@ -648,6 +649,9 @@ struct App {
     holding_select:bool,
     power_down:Option<Instant>,
     screen_lock:screen_lock::Lock,
+    passcode_lock:bool,
+    lock_private:bool,
+    lock_error:bool,
     auto_rotate:bool,
     orientation_stability:orientation::Stability,
     calibration:Calibration,
@@ -672,7 +676,7 @@ impl App {
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,flow:app_flow::Flow::default(),home_slide:0., hits: Vec::new(),
             busy: false, preview, files: Vec::new(),volumes:Default::default(),media_scan:None,media_catalog:Vec::new(),media_filter:Category::All,neogeo:Default::default(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
             archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,parked_library:None,last_active:0,recent_from_app:false,cards:Vec::new(),retiring_apps:Vec::new(),app_return:Page::Home,app_path:None,closing_to:None,
-            power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),holding_select:false,power_down:None,screen_lock:screen_lock::Lock::default(),
+            power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),holding_select:false,power_down:None,screen_lock:screen_lock::Lock::default(),passcode_lock:true,lock_private:false,lock_error:false,
             auto_rotate:true,orientation_stability:orientation::Stability::new(),
             calibration:Calibration::default(),calibrated:false,calibration_guide:None,calibration_return:Page::Home,
             animation_until:Instant::now()+Duration::from_millis(600) }
@@ -1373,7 +1377,19 @@ impl App {
         self.gamepad.visible=controls.1;
         if self.usb.active(){self.usb.contacts(&[],w,h);}
         self.power_down=None;
+        self.vault.cancel_check();
+        self.lock_error=false;
+        self.lock_private=self.passcode_lock && native_panel::enrolled();
         self.screen_lock.lock(Instant::now());
+    }
+
+    fn set_passcode_lock(&mut self, enabled:bool) {
+        self.passcode_lock=enabled;
+        if !self.preview {
+            if let Err(error)=save_preferences(self) {
+                self.notice(format!("Passcode Lock kept in memory: {error}"));
+            }
+        }
     }
 
     fn power_tick(&mut self,now:Instant)->Option<Action> {
@@ -1422,6 +1438,7 @@ fn load_preferences(app: &mut App) {
 
 fn preferences_text(app:&App)->String {
     let mut text=format!("theme={}\nrotation={}\nauto_rotate={}\nshow_hidden={}\nlanguage={}\n",if app.light{"light"}else{"dark"},app.rotation.degrees(),if app.auto_rotate{"on"}else{"off"},app.show_hidden,super::localization::current());
+    text.push_str(&format!("passcode_lock={}\n",app.passcode_lock as u8));
     text.push_str(&format!("notifications={}\ngamepad_protocol={}\n",app.alerts.mode().value(),app.usb.protocol.wire()));
     if app.calibrated{text.push_str(&format!("touch_calibration={}\n",app.calibration.encode()));}
     if let Some(gain)=app.saved_gain {text.push_str(&format!("volume={gain}\n"));}
@@ -1438,6 +1455,7 @@ fn apply_preferences(app:&mut App,text:&str) {
             app.saved_brightness=value.parse().ok().filter(|n|(5..=100).contains(n));
         }
         if let Some(value)=line.strip_prefix("gamepad_protocol="){if !ACTIONS_USB {app.usb.protocol=view::GamepadProtocol::parse(value);}}
+        if let Some(value)=line.strip_prefix("passcode_lock="){app.passcode_lock=value!="0";}
         if let Some(mode)=line.strip_prefix("notifications=").and_then(phone_notifications::Mode::parse){app.alerts=phone_notifications::Overlay::new(mode);}
         if line == "theme=light" { app.light = true; }
         if line == "show_hidden=true"{app.show_hidden=true;}
@@ -1520,6 +1538,7 @@ fn setting_rows(app:&App)->[(Icon,&'static str,String);view::SETTINGS_COUNT] {
         S::Theme => if app.light{"LIGHT"}else{"DARK"}.into(),
         S::Power => "POWER OPTIONS".into(),
         S::Recovery => match BOARD.recovery { Recovery::Unavailable=>"UNAVAILABLE", Recovery::AdfuInfo=>"ADFU / USB DEBUG", Recovery::Edl=>"EDL / USB DEBUG" }.into(),
+        S::PasscodeLock => if app.passcode_lock {"YES"}else{"NO"}.into(),
         S::Notifications => app.alerts.mode().title().into(),
     })
 }
@@ -1546,6 +1565,7 @@ fn setting_action(setting:view::Setting,change:i32)->Option<Action> {
         S::Power=>Action::Power,
         S::Recovery if BOARD.recovery==Recovery::Unavailable=>Action::Info("Recovery is unavailable on this target."),
         S::Recovery=>Action::Defaults,
+        S::PasscodeLock=>Action::TogglePasscode,
         S::Notifications=>Action::ToggleNotifications,
     })
 }
@@ -1566,7 +1586,16 @@ fn render_frame(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f
     }
     if app.screen_lock.view()!=screen_lock::View::Awake {
         if let Some(gpu)=&mut screen.gpu {gpu.begin_touch_frame();}
-        screen_lock::draw(screen,app.screen_lock.view(),&app.status.clock,&app.status.battery_meter,app.touch_available);
+        screen.light=false;
+        if app.screen_lock.view()==screen_lock::View::Dark {
+            screen.rect(0,0,screen.width as i32,screen.height as i32,0);
+        } else if app.vault.checking() {
+            app.vault.draw_with_usb_status(screen,None);
+        } else {
+            let battery=view::battery_percent(&app.status.battery_meter).map(|level|format!("{level}%"));
+            app.alerts.draw_locked(screen,&app.status.clock,battery.as_deref().unwrap_or(&app.status.battery_meter),
+                app.touch_available,app.lock_private,update.and_then(|u|u.lock_preview()),app.lock_error);
+        }
         return; // lock owns the entire framebuffer, including banners and app overlays
     }
     // Native panels own their background, but all awake frames finish
@@ -1578,7 +1607,6 @@ fn render_frame(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f
     } else {
         render_page(screen,app,assets,phase,delta);
         if app.page==Page::Calibration {return;}
-        if let Some(update)=update {update.draw(screen);}
     }
     let (w,h)=(screen.width as i32,screen.height as i32);
     if app.page==Page::Power {
@@ -1601,6 +1629,10 @@ fn render_frame(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f
         screen.rounded(x+12,y+36,176,12,6,0x39334e);
         if let Some(level)=level {let fill=176*level.percent() as i32/100;
             if fill>0{screen.rounded(x+12,y+36,fill,12,6,0x8d79ff);}}
+    }
+    if app.page!=Page::Power && !app.vault.checking() {
+        if let Some(update)=update {update.draw(screen);}
+        app.alerts.draw(screen);
     }
 }
 
@@ -1997,7 +2029,6 @@ fn render_page(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f3
         app.hits.clear();
         app.usb.draw(screen,phase);
     }
-    app.alerts.draw(screen);
     if app.debug_usb.active() {app.hits.clear();app.debug_usb.draw(screen);}
 }
 
@@ -2193,6 +2224,11 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             }
             return dispatch(app,Action::Back,width,height,work);
         },
+        Action::TogglePasscode=>{
+            if app.passcode_lock && native_panel::enrolled() {
+                app.vault.verify(Purpose::Disable,width,height);
+            } else {app.set_passcode_lock(!app.passcode_lock);}
+        }
         Action::ToggleNotifications=>{app.alerts.toggle_mode();if !app.preview{if let Err(error)=save_preferences(app){app.notice(format!("Notifications kept in memory: {error}"));}}},
         Action::Select(index)=>{if app.page==Page::Home&&app.tiles().contains(&index){app.selected=index;}},
         Action::Activate(index)=>{if app.page==Page::Home&&app.tiles().contains(&index){app.selected=index;app.activate(width,height);}},
@@ -2570,8 +2606,11 @@ fn run_live(options: Options) -> io::Result<()> {
     startup_stage("loading-preferences");
     let display_lock=boot_animation::DisplayLock::open()?;
     let mut updates=super::updates::Updates::new();
-    let show_update=|app:&App| app.page==Page::Home && !app.show_sd_prompt() && !app.alerts.visible() && !app.screen_lock.captures_input()
-        && !app.usb.active() && !app.debug_usb.active() && !app.busy;
+    let show_update=|app:&App| !matches!(app.page,Page::Power|Page::Calibration) && !app.show_sd_prompt()
+        && !app.alerts.visible() && !app.screen_lock.captures_input() && !app.vault.checking()
+        && app.power_transition.is_none() && !app.busy;
+    let mut previous_update=None;
+    let mut update_frame:Option<(u64,u64)>=None;
     let mut app=App::new(false,DEFAULT_ROTATION);load_preferences(&mut app);
     // The J13 mount check finishes before the dashboard starts. A missing
     // mount must not send the background Vault service into PIN setup.
@@ -2771,23 +2810,23 @@ fn run_live(options: Options) -> io::Result<()> {
         if app.screen_lock.acknowledge(frame_clock.completed_frames())&&app.screen_lock.view()==screen_lock::View::Awake {
             inputs.discard_pending_contacts();
         }
-        if app.screen_lock.tick(polled){frame_clock.invalidate();}
+        if app.screen_lock.tick(polled){app.vault.cancel_check();frame_clock.invalidate();}
         if updates.poll(app.status.radio.wifi_connected && !app.status.reduced_background,polled){
             app.cancel_gestures();
             frame_clock.invalidate();
         }
-        if !app.busy && app.power_transition.is_none() && !app.sd_prompt.busy() &&
-            !app.screen_lock.captures_input() && updates.take_restart(polled) {
-            app.page=Page::Power;
-            dispatch(&mut app,Action::Reboot,screen.width,screen.height,&work)?;
+        if alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
+        let arrival=app.alerts.take_arrival() || (updates.visible() && updates.lock_preview()!=previous_update);
+        previous_update=updates.lock_preview();
+        if arrival && app.screen_lock.captures_input() {
+            app.screen_lock.activity(polled);
             frame_clock.invalidate();
         }
-        if app.phone_capable&&alert_client.poll(&mut app.alerts,polled){frame_clock.invalidate();}
         if wifi_client.poll(&mut app.wifi,polled,app.page==Page::Wifi && !app.screen_lock.captures_input()){
             frame_clock.invalidate();
         }
         if app.phone_capable&&app.device_identity.poll(app.page==Page::Device,polled){frame_clock.invalidate();}
-        if app.alerts.modal()&&!alert_input_blocked {
+        if (app.alerts.modal() || updates.visible() && show_update(&app))&&!alert_input_blocked {
             app.gesture=None;app.edge_gesture=None;app.notice_touch=None;
             let commands=app.pointer.touch(Touch::Cancel,polled);app.send(commands);
             let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
@@ -2875,14 +2914,25 @@ fn run_live(options: Options) -> io::Result<()> {
         let use_vault=BOARD.usb!=Usb::None && app.page!=Page::Calibration && app.session.is_none() && app.power_transition.is_none()
             && (!J13 || vault_storage);
         let before=app.vault.interaction();
-        if use_vault && app.vault.poll(screen.width,screen.height) {
+        if (use_vault || app.vault.checking()) && app.vault.poll(screen.width,screen.height) {
             if before!=app.vault.interaction() {
                 app.cancel_gestures();
                 inputs.discard_pending_contacts();
             }
             frame_clock.invalidate();
         }
-        let vault_visible=use_vault && app.vault.active();
+        if let Some((purpose,result))=app.vault.take_result() {
+            match (purpose,result) {
+                (Purpose::Resume,Reply::Ok)=>app.screen_lock.unlock(polled),
+                (Purpose::Disable,Reply::Ok) if !app.screen_lock.captures_input()=>app.set_passcode_lock(false),
+                (Purpose::Resume,Reply::Unavailable)=>app.lock_error=true,
+                (Purpose::Disable,Reply::Unavailable)=>app.notice("Passcode unavailable. Try again."),
+                _=>{}
+            }
+            inputs.discard_pending_contacts();
+            frame_clock.invalidate();
+        }
+        let vault_visible=app.vault.checking() || use_vault && app.vault.active();
         let can_open=!vault_visible && !matches!(app.page,Page::Power|Page::Calibration)&&app.power_transition.is_none()&&!app.busy&&!app.screen_lock.captures_input()&&!app.debug_usb.active();
         let usb_change=app.usb.poll(polled,can_open,&app.status.usb);
         if usb_change.changed {
@@ -3076,8 +3126,21 @@ fn run_live(options: Options) -> io::Result<()> {
                 let now=Instant::now();
                 let previous=app.screen_lock.view();
                 match event {
-                    Event::Power(true)=>app.screen_lock.power(now),
-                    Event::Touch(touch)=>app.screen_lock.touch(touch,screen.height as i32,accept_actions,now),
+                    Event::Power(true) if app.vault.checking()=>{
+                        app.vault.cancel_check();
+                        app.screen_lock.lock(now);
+                    }
+                    Event::Power(true) if !dim_attempted || previous==screen_lock::View::Dark=>app.screen_lock.power(now),
+                    Event::Touch(touch) if app.vault.checking()=>{
+                        app.screen_lock.activity(now);
+                        match touch {
+                            Touch::Down(x,y) if accept_actions && !dim_attempted=>app.vault.touch(true,x,y),
+                            Touch::Up(x,y) if accept_actions && !dim_attempted=>app.vault.touch(false,x,y),
+                            Touch::Move(..)=>{},
+                            _=>app.vault.touch(true,-1,-1),
+                        }
+                    }
+                    Event::Touch(touch)=>app.screen_lock.touch(touch,screen.height as i32,accept_actions&&!dim_attempted,now),
                     Event::Key(_)=>app.screen_lock.activity(now),
                     Event::Controller(report)=>{
                         let keys=app.physical.report(report);
@@ -3088,6 +3151,13 @@ fn run_live(options: Options) -> io::Result<()> {
                     _=>{},
                 }
                 inputs.take_contact_frames();
+                if app.screen_lock.take_request() {
+                    app.lock_error=false;
+                    app.lock_private |= app.passcode_lock && native_panel::enrolled();
+                    if app.lock_private {
+                        app.vault.verify(Purpose::Resume,screen.width,screen.height);
+                    } else {app.screen_lock.unlock(now);}
+                }
                 if previous!=screen_lock::View::Awake&&app.screen_lock.view()==screen_lock::View::Awake {
                     inputs.discard_pending_contacts();
                     for remaining in events.drain(..) {
@@ -3125,6 +3195,37 @@ fn run_live(options: Options) -> io::Result<()> {
                 continue;
             }
             if !accept_actions || app.busy {continue;}
+            if updates.visible() && show_update(&app) {
+                match event {
+                    Event::Key(key)=>updates.key(key),
+                    Event::Touch(touch)=>{
+                        let (phase,x,y)=match touch{Touch::Down(x,y)=>(0,x,y),Touch::Move(x,y)=>(1,x,y),Touch::Up(x,y)=>(2,x,y),Touch::Cancel=>(3,0,0)};
+                        updates.touch(phase,x,y,screen.width as i32,screen.height as i32)
+                    }
+                    _=>{},
+                }
+                continue;
+            }
+            if !app.vault.checking()&&app.page!=Page::Calibration&&!alert_input_blocked {
+                if let Event::Touch(Touch::Down(x,y))=event {
+                    if app.alerts.touch(0,x,y,screen.width as i32,screen.height as i32,Instant::now()) {
+                        app.cancel_gestures();
+                        let commands=app.pointer.touch(Touch::Cancel,Instant::now());app.send(commands);
+                        let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
+                        alert_input_blocked=true;continue;
+                    }
+                }
+            }
+            if !app.vault.checking()&&app.page!=Page::Calibration&&alert_input_blocked {
+                match event {
+                    Event::Touch(touch)=>{
+                        let(phase,x,y)=match touch{Touch::Down(x,y)=>(0,x,y),Touch::Move(x,y)=>(1,x,y),Touch::Up(x,y)=>(2,x,y),Touch::Cancel=>(3,0,0)};
+                        app.alerts.touch(phase,x,y,screen.width as i32,screen.height as i32,Instant::now());continue;
+                    },
+                    Event::Key(key) if !matches!(key,114|115)=>{app.alerts.key(key,Instant::now());continue;},
+                    _=>{},
+                }
+            }
             if vault_visible {
                 if let Event::Touch(touch)=event {
                     app.screen_lock.activity(Instant::now());
@@ -3153,40 +3254,9 @@ fn run_live(options: Options) -> io::Result<()> {
                 frame_clock.invalidate();
                 continue;
             }
-            if updates.visible() && show_update(&app) {
-                match event {
-                    Event::Key(key)=>updates.key(key),
-                    Event::Touch(touch)=>{
-                        let (phase,x,y)=match touch{Touch::Down(x,y)=>(0,x,y),Touch::Move(x,y)=>(1,x,y),Touch::Up(x,y)=>(2,x,y),Touch::Cancel=>(3,0,0)};
-                        updates.touch(phase,x,y,screen.width as i32,screen.height as i32)
-                    }
-                    _=>{},
-                }
-                continue;
-            }
             if app.debug_usb.active()&&!matches!(event,Event::Power(_)|Event::Key(116)) {
                 app.debug_usb.event(&event,screen.width as i32,screen.height as i32);
                 continue;
-            }
-            if app.page!=Page::Calibration&&!alert_input_blocked {
-                if let Event::Touch(Touch::Down(x,y))=event {
-                    if app.alerts.touch(0,x,y,screen.width as i32,screen.height as i32,Instant::now()) {
-                        app.cancel_gestures();
-                        let commands=app.pointer.touch(Touch::Cancel,Instant::now());app.send(commands);
-                        let commands=app.gamepad.update(&[],screen.width as i32,screen.height as i32);app.send(commands);
-                        alert_input_blocked=true;continue;
-                    }
-                }
-            }
-            if app.page!=Page::Calibration&&alert_input_blocked {
-                match event {
-                    Event::Touch(touch)=>{
-                        let(phase,x,y)=match touch{Touch::Down(x,y)=>(0,x,y),Touch::Move(x,y)=>(1,x,y),Touch::Up(x,y)=>(2,x,y),Touch::Cancel=>(3,0,0)};
-                        app.alerts.touch(phase,x,y,screen.width as i32,screen.height as i32,Instant::now());continue;
-                    },
-                    Event::Key(key) if !matches!(key,114|115)=>{app.alerts.key(key,Instant::now());continue;},
-                    _=>{},
-                }
             }
             if app.usb.active()&&app.page!=Page::Calibration{
                 if let Err(error)=app.usb.event(&event,screen.width as i32,screen.height as i32){
@@ -3278,7 +3348,16 @@ fn run_live(options: Options) -> io::Result<()> {
         if inputs.contacts().is_empty(){app.notice_touch=None;}
         if alert_input_blocked {
             inputs.take_contact_frames();
-            if !app.alerts.modal()&&inputs.contacts().is_empty(){alert_input_blocked=false;}
+            if !app.alerts.modal()&&!(updates.visible()&&show_update(&app))&&inputs.contacts().is_empty(){alert_input_blocked=false;}
+        }
+        if !updates.visible() || !show_update(&app) || app.sd_prompt.busy() || !accept_actions {
+            update_frame=None;
+        }
+        let presented=update_frame.is_some_and(|(revision,prior)|revision==updates.revision() && frame_clock.completed_frames()>prior);
+        if updates.take_restart(Instant::now(),presented) {
+            app.page=Page::Power;
+            dispatch(&mut app,Action::Reboot,screen.width,screen.height,&work)?;
+            frame_clock.invalidate();
         }
         service_peak.record(&mut checkpoint,"events",Instant::now());
         if app.touch!=inputs.description{app.touch=inputs.description.clone();frame_clock.invalidate();}
@@ -3361,7 +3440,8 @@ fn run_live(options: Options) -> io::Result<()> {
                     transition.submitted_after=Some(frame_clock.completed_frames().saturating_add(earlier));
                 }
             }
-            let update=(updates.visible() && show_update(&app)).then_some(&updates);
+            let showing=updates.visible() && show_update(&app);
+            let update=(showing || app.screen_lock.view()==screen_lock::View::Peek).then_some(&updates);
             render_frame(&mut screen,&mut app,&assets,started.elapsed().as_secs_f32(),delta,vault_visible,update);
             perf_samples+=1;
             let rendered=render_started.elapsed();
@@ -3376,6 +3456,9 @@ fn run_live(options: Options) -> io::Result<()> {
             max_submit=max_submit.max(submitting.elapsed());
             if gpu_pending.is_none()&&frame_clock.submitted_frames()!=submitted {
                 app.screen_lock.submitted(before);
+                if showing && update_frame.is_none_or(|(rev,_)|rev!=updates.revision()) {
+                    update_frame=Some((updates.revision(),before));
+                }
             }
         }
         // Input and application lifecycle checks continue while a static page
@@ -4324,6 +4407,19 @@ mod tests {
         assert_eq!(battery_read(&SysfsFixture::new().0).err().unwrap().kind(),io::ErrorKind::NotFound);
     }
     #[test]
+    fn passcode_lock_defaults_to_yes_and_round_trips() {
+        let mut app=App::new(true,Rotation::R90);
+        assert!(app.passcode_lock);
+        apply_preferences(&mut app,"passcode_lock=nope");
+        assert!(app.passcode_lock);
+        app.set_passcode_lock(false);
+        let mut restored=App::new(true,Rotation::R90);
+        apply_preferences(&mut restored,&preferences_text(&app));
+        assert!(!restored.passcode_lock);
+        assert_eq!(setting_action(view::Setting::PasscodeLock,1),Some(Action::TogglePasscode));
+    }
+
+    #[test]
     fn power_menu_screen_lock_is_not_a_target_power_transition() {
         let mut app=App::new(true,Rotation::R90);
         let(tx,rx)=mpsc::channel();
@@ -4339,6 +4435,11 @@ mod tests {
         assert_eq!(app.page,Page::Home,"unseen app actions must not cross the lock");
         app.screen_lock.power(Instant::now());
         app.screen_lock.submitted(1);assert!(app.screen_lock.acknowledge(2));
+        assert_eq!(app.screen_lock.view(),screen_lock::View::Peek);
+        app.screen_lock.power(Instant::now());
+        assert!(app.screen_lock.take_request());
+        app.screen_lock.unlock(Instant::now());
+        app.screen_lock.submitted(2);assert!(app.screen_lock.acknowledge(3));
         dispatch(&mut app,Action::Settings,640,480,&tx).unwrap();
         assert_eq!(app.page,Page::Settings);
         dispatch(&mut app,Action::Navigate(3),640,480,&tx).unwrap();assert_eq!(app.setting_selected,3);
@@ -4358,6 +4459,11 @@ mod tests {
         assert!(app.keyboard.visible);
         assert!(app.pending_system.is_none()&&app.pending_launch.is_none());
         app.screen_lock.power(now);app.screen_lock.submitted(7);assert!(app.screen_lock.acknowledge(8));
+        assert_eq!(app.screen_lock.view(),screen_lock::View::Peek);
+        app.screen_lock.power(now);
+        assert!(app.screen_lock.take_request());
+        app.screen_lock.unlock(now);
+        app.screen_lock.submitted(8);assert!(app.screen_lock.acknowledge(9));
         assert_eq!(app.power_event(false,now),None);
         assert_eq!(app.power_event(true,now),None);
         assert_eq!(app.power_tick(now+Duration::from_millis(1200)),Some(Action::Power));

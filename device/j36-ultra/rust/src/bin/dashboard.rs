@@ -534,6 +534,7 @@ struct Screen {
     framebuffer_retry: Instant,
     dashboard_ready: bool,
     splash_valid: bool,
+    presented: bool,
     light: bool,
 }
 impl Screen {
@@ -554,7 +555,7 @@ impl Screen {
         let mapped = diamond_j36::framebuffer::Scanout::map(&file, len, fix[5] as usize);
         Ok(Self { file, mapped, width, height, stride, pixels: vec![0; len], gpu: None, retiring: None,
             #[cfg(feature = "touch-dashboard")] gpu_scanout_unconfirmed:false,
-            gpu_failed: false, framebuffer_retry: Instant::now(), dashboard_ready: false, splash_valid:false, light: false })
+            gpu_failed: false, framebuffer_retry: Instant::now(), dashboard_ready: false, splash_valid:false,presented:false, light: false })
     }
     fn retire_gpu(&mut self) {
         if let Some(gpu) = self.gpu.take() { self.retiring = gpu.retire(); }
@@ -800,6 +801,10 @@ impl Screen {
         self.present_splash_frame(pixels, false)
     }
     fn present_splash_frame(&mut self, pixels:&[u32], animation:bool) -> io::Result<()> {
+        let partial=self.prepare_splash(pixels,animation)?;
+        self.present_frame(animation,partial)
+    }
+    fn prepare_splash(&mut self, pixels:&[u32], animation:bool) -> io::Result<bool> {
         let viewport = boot_splash::Viewport::new(self.width, self.height)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid splash dimensions"))?;
         if pixels.len() < boot_splash::WIDTH * boot_splash::HEIGHT {
@@ -820,7 +825,7 @@ impl Screen {
                     self.pixels[y*self.stride+left*4..y*self.stride+right*4].copy_from_slice(bytes);
                 }
             }
-            return self.present_frame(true, true);
+            return Ok(true);
         }
         for (y,row) in self.pixels.chunks_exact_mut(self.stride).take(self.height).enumerate() {
             if self.width == boot_splash::WIDTH && self.height == boot_splash::HEIGHT {
@@ -834,19 +839,20 @@ impl Screen {
                 }
             }
         }
-        self.present_frame(animation,false)
+        Ok(false)
     }
     fn present(&mut self) -> io::Result<()> {
         self.present_frame(false,false)
     }
     fn present_frame(&mut self, animation:bool, partial:bool) -> io::Result<()> {
         self.splash_valid=false;
+        self.presented=false;
         if let Some(gpu) = &mut self.gpu {
             if let Err(error) = gpu.present() {
                 eprintln!("Diamond: Mali frame failed: {error}; switching to CPU");
                 self.gpu_failed = true;
                 self.retire_gpu();
-            }
+            } else {self.presented=true;}
             return Ok(());
         }
         // A retiring GPU may be stalled inside EGL. The scanout lock is
@@ -889,6 +895,7 @@ impl Screen {
             }
         })();
         let first_frame = result.is_ok() && !self.dashboard_ready;
+        self.presented = result.is_ok();
         self.splash_valid = result.is_ok() && animation;
         if first_frame {
             // Publish ownership before unlocking, otherwise the spinner can
@@ -961,7 +968,7 @@ mod fullscreen_splash_tests {
         (Screen { file,mapped:scanout,width,height,stride,pixels:vec![0x33;stride*height],
             gpu:None,retiring:None,
             #[cfg(feature = "touch-dashboard")] gpu_scanout_unconfirmed:false,
-            gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,splash_valid:false,light:false },path,before)
+            gpu_failed:false,framebuffer_retry:Instant::now(),dashboard_ready:true,splash_valid:false,presented:false,light:false },path,before)
     }
 
     #[test]
@@ -1809,7 +1816,7 @@ impl AppPreview {
         shared_dashboard::Rect{x,y,w:w-2*x,h:h-2*y}
     }
     fn draw(&self, screen: &mut Screen, status: &wifi::Status, alerts:&mut phone_notifications::Overlay,
-            apps:&mut [BackgroundApp]) -> io::Result<()> {
+            apps:&mut [BackgroundApp]) {
         let rect=self.current_bounds(screen.width as i32,screen.height as i32,apps);
         shared_dashboard::background(screen,0.);
         let focus=self.focus(apps);
@@ -1817,10 +1824,69 @@ impl AppPreview {
         shared_dashboard::app_card(screen,rect,Some(&self.snapshot),screen.height,screen.stride,focus==apps.len());
         if rect.y>=36 {status.draw(screen);}
         alerts.draw(screen);
-        screen.present()
     }
 }
+// Stream and many USB gamepads only report transitions. Synthesize one
+// keyboard hold per press, independently for each pad and button. Leave
+// normal game input and devices with native EV_KEY repeats unchanged.
+#[derive(Default)]
+struct ButtonHolds {
+    select: Option<Instant>,
+    shift: Option<Instant>,
+}
+impl ButtonHolds {
+    fn event(&mut self, code: u16, value: i32, now: Instant) {
+        let slot = match code {
+            0x130 => &mut self.select,
+            0x13a => &mut self.shift,
+            _ => return,
+        };
+        if value == 1 {
+            slot.get_or_insert(now + Duration::from_millis(450));
+        } else {
+            *slot = None;
+        }
+    }
+
+    fn poll(&mut self, now: Instant, keys: &mut Vec<u16>) {
+        for (slot, key) in [(&mut self.select, keyboard::HELD_SELECT), (&mut self.shift, keyboard::HELD_SHIFT)] {
+            if slot.is_some_and(|deadline| now >= deadline) {
+                *slot = None;
+                keys.push(key);
+            }
+        }
+    }
+}
+
+#[test]
+fn stream_holds_latch_shift_once_and_cancel_on_release_or_native_repeat() {
+    let now = Instant::now();
+    let mut holds = ButtonHolds::default();
+    let mut pressed = Vec::new();
+    let mut k = keyboard::Keyboard::new(32, false);
+    for key in [108,108,0x130] { k.key(key); }
+    holds.event(0x130, 1, now);
+    holds.poll(now + Duration::from_millis(449), &mut pressed);
+    assert!(pressed.is_empty());
+    holds.poll(now + Duration::from_millis(450), &mut pressed);
+    holds.poll(now + Duration::from_secs(2), &mut pressed);
+    assert_eq!(pressed, [keyboard::HELD_SELECT]);
+    for key in [pressed.pop().unwrap(),103,103] { k.key(key); }
+    for _ in 0..2 { assert_eq!(k.inline_key(28).1.as_deref(), Some("TQ\n")); }
+
+    holds.event(0x130, 1, now);
+    holds.event(0x13a, 1, now);
+    holds.event(0x130, 0, now);
+    holds.poll(now + Duration::from_secs(1), &mut pressed);
+    assert_eq!(pressed, [keyboard::HELD_SHIFT]);
+    holds.event(0x13a, 1, now);
+    holds.event(0x13a, 2, now);
+    holds.poll(now + Duration::from_secs(1), &mut pressed);
+    assert_eq!(pressed.len(), 1);
+}
+
 struct InputDevice {
+    holds: ButtonHolds,
     path: PathBuf,
     file: File,
     usb: bool,
@@ -1888,7 +1954,7 @@ fn library_navigation_uses_left_stick_and_hat_without_replaying_held_input() {
 
 #[test]
 fn usb_keyboard_uses_dashboard_bindings_only_while_dashboard_owns_input() {
-    let mut dev=InputDevice { path: "/dev/null".into(), file: File::open("/dev/null").unwrap(), usb: true, meta: 0,
+    let mut dev=InputDevice { holds: Default::default(), path: "/dev/null".into(), file: File::open("/dev/null").unwrap(), usb: true, meta: 0,
         pad:None, navigation:Default::default() };
     for (raw, mapped) in [(1,0x131),(15,15),(28,0x130),(96,0x130)] {
         assert_eq!(dev.key(raw,1,false),Some(mapped));
@@ -1913,6 +1979,7 @@ impl InputDevice {
     fn sync_meta(&mut self) {
         let mut held = [0u8; 96];
         self.meta = 0;
+        self.holds = ButtonHolds::default();
         if self.usb && unsafe { ioctl(self.file.as_raw_fd(), 0x8060_4518, held.as_mut_ptr()) } >= 0 {
             for (bit, code) in [125usize, 126].into_iter().enumerate() {
                 self.meta |= ((held[code / 8] >> (code % 8)) & 1) << bit;
@@ -1921,6 +1988,9 @@ impl InputDevice {
     }
 
     fn key(&mut self, code: u16, value: i32, app_owns_keyboard: bool) -> Option<u16> {
+        if self.usb && matches!(code, 0x130 | 0x13a) {
+            self.holds.event(code, value, Instant::now());
+        }
         if self.usb && matches!(code, 125 | 126) {
             let bit = 1 << (code - 125);
             if value == 0 { self.meta &= !bit; } else { self.meta |= bit; }
@@ -1956,7 +2026,7 @@ fn discover_inputs(known: Vec<PathBuf>, found: mpsc::Sender<InputDevice>) {
             if identified && id[0] == 6 { continue; } // BUS_VIRTUAL managed application controller
             let usb = identified && id[0] == 3;
             let pad=physical_gamepad::Decoder::open(&file);
-            let mut device = InputDevice { path, file, usb, meta: 0, pad, navigation:Default::default() };
+            let mut device = InputDevice { holds: Default::default(), path, file, usb, meta: 0, pad, navigation:Default::default() };
             device.sync_meta();
             if found.send(device).is_err() { break; }
         }
@@ -2030,6 +2100,10 @@ fn read_keys(devices:&mut Vec<InputDevice>, mut view:Option<&mut gamepad_view::V
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(_) => return false,
             }
+        }
+        if device.usb {
+            if local_only { device.holds = ButtonHolds::default(); }
+            else { device.holds.poll(Instant::now(), &mut keys); }
         }
         true
     });
@@ -2114,6 +2188,7 @@ struct Settings {
     clock_configured: bool,
     warm_boot: bool,
     notification_mode: phone_notifications::Mode,
+    passcode_lock: bool,
     gamepad_protocol: shared_dashboard::GamepadProtocol,
     language: Option<usize>,
 }
@@ -2131,7 +2206,7 @@ impl Settings {
     }
 
     fn from_fields(fields: &Fields) -> Self {
-        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: true, notification_mode: phone_notifications::Mode::Alert, gamepad_protocol: Default::default(), language: None };
+        let mut settings = Self { volume: 4, muted: false, light: false, brightness: DEFAULT_BRIGHTNESS, speaker: true, auto_audio: true, show_hidden: false, clock_configured: false, warm_boot: true, passcode_lock: true, notification_mode: phone_notifications::Mode::Alert, gamepad_protocol: Default::default(), language: None };
         for (key, value) in fields {
             match key.as_str() {
                 "volume" => settings.volume = value.parse::<u8>().unwrap_or(4).min(6),
@@ -2143,6 +2218,7 @@ impl Settings {
                 "auto_audio" => settings.auto_audio = value == "1",
                 "clock_configured" => settings.clock_configured = value == "1",
                 "warm_boot" => settings.warm_boot = value == "1",
+                "passcode_lock" => settings.passcode_lock = value != "0",
                 "notifications" => settings.notification_mode = phone_notifications::Mode::parse(value).unwrap_or_default(),
                 "gamepad_protocol" => settings.gamepad_protocol = shared_dashboard::GamepadProtocol::parse(value),
                 "language" => settings.language = localization::parse(value),
@@ -2161,6 +2237,7 @@ impl Settings {
             ("show_hidden", (self.show_hidden as u8).to_string()),
             ("auto_audio", (self.auto_audio as u8).to_string()), ("warm_boot", (self.warm_boot as u8).to_string()),
             ("clock_configured", (self.clock_configured as u8).to_string()),
+            ("passcode_lock",(self.passcode_lock as u8).to_string()),
             ("notifications",self.notification_mode.value().into()),
             ("gamepad_protocol",self.gamepad_protocol.wire().into()),
         ].into_iter().map(|(key, value)| (key.into(), value)).collect();
@@ -2180,6 +2257,17 @@ impl Settings {
         fs::write(format!("{BACKLIGHT}/brightness"), (max * u32::from(self.brightness) / 100).max(1).to_string())
     }
 }
+#[test]
+fn passcode_lock_is_opt_out_and_saved() {
+    let mut fields=Fields::new();
+    assert!(Settings::from_fields(&fields).passcode_lock);
+    fields.insert("passcode_lock".into(),"invalid".into());
+    let mut settings=Settings::from_fields(&fields);
+    assert!(settings.passcode_lock);
+    settings.passcode_lock=false;
+    assert!(!Settings::from_fields(&settings.fields()).passcode_lock);
+}
+
 #[test]
 fn first_setup_uses_confirmed_steps_and_waits_for_userdata() {
     use SetupStep::*;
@@ -2440,6 +2528,24 @@ struct PowerButton {
     consumed: bool,
 }
 
+// A wake sample must be newer than both the lock frame and its backlight
+// write. Queued samples from a dark screen never count as unlock presses.
+fn preview_lit(frame:Option<Instant>,light:Option<Instant>,until:Option<Instant>,at:Instant)->bool {
+    matches!((frame,light,until),(Some(f),Some(l),Some(u)) if f<=l && l<=at && at<u)
+}
+
+#[test]
+fn power_requires_a_lit_lock_preview() {
+    let frame=Instant::now();
+    let lit=frame+Duration::from_millis(30);
+    let end=frame+Duration::from_secs(15);
+    assert!(!preview_lit(None,Some(frame),Some(end),frame));
+    assert!(!preview_lit(Some(frame),None,Some(end),lit));
+    assert!(!preview_lit(Some(frame),Some(lit),Some(end),frame));
+    assert!(preview_lit(Some(frame),Some(lit),Some(end),lit));
+    assert!(!preview_lit(Some(frame),Some(lit),Some(end),end));
+}
+
 impl PowerButton {
     fn new() -> Self {
         // The power-on press may still be held when the first frame appears.
@@ -2556,10 +2662,18 @@ mod power_button_tests {
     }
 }
 
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum OverlayRevision { Clear, Alert(u64), Update(u64) }
+
 #[derive(Default)]
 struct NotificationControl {
-    runner:Option<u32>,revision:Option<u64>,captured:bool,
-    pending:Option<(u32,u64,bool,Instant)>,
+    runner:Option<u32>,revision:Option<OverlayRevision>,captured:bool,
+    pending:Option<(u32,OverlayRevision,bool,Instant)>,
+}
+impl NotificationControl {
+    fn displayed(&self,revision:OverlayRevision)->bool {
+        self.revision==Some(revision) && self.pending.is_none()
+    }
 }
 struct AppControl {
     notification:NotificationControl,
@@ -2640,12 +2754,13 @@ impl AppControl {
         result
     }
 
-    fn notification(&mut self,screen:&mut Screen,alerts:&mut phone_notifications::Overlay)->io::Result<()> {
+    fn notification(&mut self,screen:&mut Screen,alerts:&mut phone_notifications::Overlay, update:Option<&updates::Updates>)->io::Result<()> {
         let Some(runner)=self.notification.runner else{return Ok(());};
         if self.suspended||screen.gpu.is_some()||screen.retiring.is_some(){return Ok(());}
-        let revision=alerts.revision();
-        if self.notification.revision==Some(revision){return Ok(());}
-        if self.notification.pending.is_some_and(|(_,_,_,at)|at.elapsed()<Duration::from_millis(400)){return Ok(());}
+        let revision=if let Some(update)=update {OverlayRevision::Update(update.revision())}
+            else if alerts.visible() {OverlayRevision::Alert(alerts.revision())} else {OverlayRevision::Clear};
+        if self.notification.displayed(revision){return Ok(());}
+        if self.notification.pending.is_some_and(|(_,sent,_,at)|sent==revision && at.elapsed()<Duration::from_millis(400)){return Ok(());}
         let path=format!("/run/j36/notifications-{runner}");
         let nofollow=if cfg!(any(target_arch="arm",target_arch="aarch64")){0x8000}else{0x20000};
         let file=OpenOptions::new().write(true).custom_flags(nofollow|0x800).open(path)?;
@@ -2653,8 +2768,15 @@ impl AppControl {
         if !info.is_file()||info.uid()!=0||info.mode()&0o077!=0 {return Err(io::ErrorKind::PermissionDenied.into());}
         if unsafe {flock(file.as_raw_fd(),2|4)}!=0{return Ok(());}
         let result:io::Result<()>=(||{
-            let rect=alerts.bounds(screen.width as i32,screen.height as i32);
-            alerts.draw(screen);
+            let (width,height)=(screen.width as i32,screen.height as i32);
+            let rect=if let Some(update)=update {
+                update.draw(screen);
+                update.bounds(width,height)
+            } else {
+                let rect=alerts.bounds(width,height);
+                alerts.draw(screen);
+                rect
+            };
             let(x,y,w,h)=rect.map(|r|(r.x as u32,r.y as u32,r.w as u32,r.h as u32)).unwrap_or((0,0,0,0));
             self.sequence=self.sequence.wrapping_add(1);
             let bytes=w.checked_mul(h).and_then(|v|v.checked_mul(4)).filter(|v|*v<=16*1024*1024).ok_or(io::ErrorKind::InvalidData)?;
@@ -2703,6 +2825,26 @@ impl Drop for AppControl {
     fn drop(&mut self) {
         if let Some(pid)=self.notification.runner {let _=fs::remove_file(format!("/run/j36/notifications-{pid}"));}
     }
+}
+
+#[cfg(test)]
+#[test]
+fn update_needs_its_own_runner_presentation_receipt() {
+    let (channel,_peer)=UnixStream::pair().unwrap();
+    let mut control=AppControl::new(channel);
+    let update=OverlayRevision::Update(7);
+    control.notification.revision=Some(OverlayRevision::Alert(7));
+    control.notification.pending=Some((9,update,true,Instant::now()));
+    control.observe(b"A00000008\n");
+    assert!(!control.notification.displayed(update));
+    control.observe(b"A00000009\n");
+    assert!(control.notification.displayed(update));
+    control.notification.pending=Some((10,OverlayRevision::Clear,false,Instant::now()));
+    control.observe(b"A00000009\n");
+    assert!(!control.notification.displayed(update));
+    control.observe(b"A0000000a\n");
+    assert!(control.notification.displayed(OverlayRevision::Clear));
+    assert!(!control.notification.captured);
 }
 
 #[cfg(test)]
@@ -3583,6 +3725,8 @@ fn main() -> io::Result<()> {
         eprintln!("Diamond dashboard panic: {info}");
         let _ = fs::write(layout::path("/usb/config/dashboard-panic.log", "/usb/dashboard-panic.log"), info.to_string());
     }));
+    // Association and DHCP run independently of display and application activity.
+    let mut wifi = wifi::Wifi::new();
     // The scanout may still be coming up after the kernel splash handoff.
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut waiting = false;
@@ -3631,8 +3775,16 @@ fn main() -> io::Result<()> {
     let audio_tx = notice_tx.clone();
     let audio = Service::new(move |(s, jack): (Settings, Option<bool>)| reporter("AUDIO", s.audio(jack), &audio_tx));
     let display_tx = notice_tx.clone();
-    let display = Service::new(move |s: Option<Settings>| reporter("DISPLAY",
-        match s { Some(s) => s.display(), None => fs::write(format!("{BACKLIGHT}/brightness"), "0") }, &display_tx));
+    let illuminated=Arc::new(Mutex::new(None));
+    let light=Arc::clone(&illuminated);
+    let display = Service::new(move |s: Option<Settings>| {
+        let result=match s.as_ref() {
+            Some(s) => s.display(),
+            None => fs::write(format!("{BACKLIGHT}/brightness"), "0"),
+        };
+        *light.lock().unwrap()=(s.is_some() && result.is_ok()).then(Instant::now);
+        reporter("DISPLAY",result,&display_tx);
+    });
     let factory = preferences::read(Path::new("/opt/diamond/etc/settings")).unwrap_or_default();
     let path = Path::new(layout::settings());
     let internal = layout::preferences_ready().then(|| preferences::read(path));
@@ -3739,7 +3891,6 @@ fn main() -> io::Result<()> {
     localization::set(language_selected);
     let mut language_picker = setup == SetupStep::Language;
     let mut initial_settings = false;
-    let mut wifi = wifi::Wifi::new();
     let mut status = wifi::Status::default();
     let mut settings_open = false;
     let mut home = true;
@@ -3798,7 +3949,13 @@ fn main() -> io::Result<()> {
     let mut power_row = 0usize;
     let mut standby = false;
     let mut preview_until = None;
-    let mut preview_capacity = None;
+    let mut preview_frame: Option<Instant> = None;
+    let mut lock_private=false;
+    let mut lock_error=false;
+    let mut lock_dirty=true;
+    let mut preview_refresh=Instant::now();
+    let update_frame=std::cell::Cell::new(None::<(u64,Instant)>);
+    let mut previous_update=None;
     let mut boot_pending = std::env::var("DIAMOND_BOOT_PENDING").ok().filter(|p| !p.is_empty());
     let mut clear_retry = Instant::now();
     let (boot_clear_tx, boot_clear_rx) = mpsc::channel();
@@ -3811,14 +3968,10 @@ fn main() -> io::Result<()> {
     let mut warm_launchers = std::env::var("DIAMOND_MEDIA").as_deref() != Ok("FLASH");
     let mut last_storage_refresh = Instant::now();
     loop {
-        alert_client.poll(&mut alerts,Instant::now());
+        lock_dirty |= alert_client.poll(&mut alerts,Instant::now());
         let frame = Instant::now();
         input_discovery.poll(&mut devices, frame);
         if exit_pending.is_none() {
-            if power_requested.is_none() && !storage_status.switching && notifications.sd_erase_percent.is_none()
-                && updates.take_restart(frame) {
-                power_requested = Some(73);
-            }
             if let Some(code) = power_requested.take() {
                 if committed < generation {
                     generation += 1;
@@ -3951,7 +4104,9 @@ fn main() -> io::Result<()> {
             info_rx = Some(rx);
         }
         status.update_wifi(&wifi);
-        updates.poll(wifi.connected() && !status.reduced_background,frame);
+        lock_dirty |= updates.poll(wifi.connected() && !status.reduced_background,frame);
+        let arrival=alerts.take_arrival() || (updates.visible() && updates.lock_preview()!=previous_update);
+        previous_update=updates.lock_preview();
         status.update_clock();
 
         if let Ok(message) = notice_rx.try_recv() { notice = message; }
@@ -4028,7 +4183,24 @@ fn main() -> io::Result<()> {
         }
         notifications.update(&notice, &storage_status.notice);
         let vault_allowed = !setup_required && !language_picker && clock_editor.is_none() && !calibration && child.is_none();
-        if vault_allowed { vault.poll(screen.width, screen.height); }
+        if vault_allowed || vault.checking() { lock_dirty |= vault.poll(screen.width, screen.height); }
+        let mut resume_standby=false;
+        if let Some((purpose,result))=vault.take_result() {
+            use native_panel::{Purpose,Reply};
+            match (purpose,result) {
+                (Purpose::Resume,Reply::Ok) if standby && preview_until.is_some_and(|until| frame < until) => resume_standby=true,
+                (Purpose::Disable,Reply::Ok) if !standby => {
+                    settings.passcode_lock=false;
+                    settings_dirty=true;
+                    generation+=1;
+                    save.submit(generation,&settings);
+                }
+                (Purpose::Resume,Reply::Unavailable)=>lock_error=true,
+                (Purpose::Disable,Reply::Unavailable)=>notice="PASSCODE UNAVAILABLE / RETRY".into(),
+                _=>{}
+            }
+            lock_dirty=true;
+        }
         let vault_visible = vault_allowed && vault.active() && !standby && !power_menu;
         if !setup_required && !vault.active() && !Path::new("/setup-complete").exists() {
             let _ = fs::write("/setup-complete", "1");
@@ -4453,26 +4625,24 @@ fn main() -> io::Result<()> {
                     break;
                 }
                 Some(PowerAction::Wake) => {
-                    standby = false;
-                    preview_until = None;
-                    preview_capacity = None;
-                    if active_identity.as_ref().is_some_and(camera_identity) {
-                        if app_exiting.is_none() { app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control)); }
-                    } else if let Some(identity) = active_identity.take().filter(|_| child.is_some()) {
-                        if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                        background.push(BackgroundApp { library: None, label: Default::default(), snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity, child: child.take(), control: app_control.take() });
+                    let lit=preview_lit(preview_frame,*illuminated.lock().unwrap(),preview_until,sample_at);
+                    if !lit {
+                        preview_until=Some(frame+Duration::from_secs(15));
+                        lock_dirty=true;
+                    } else if vault.checking() {
+                        vault.cancel_check();
+                        preview_until=None;
+                        preview_frame=None;
+                        display.submit(None);
+                    } else {
+                        lock_private |= settings.passcode_lock && native_panel::enrolled();
+                        if lock_private {
+                            lock_error=false;
+                            vault.verify(native_panel::Purpose::Resume,screen.width,screen.height);
+                            preview_until=Some(frame+Duration::from_secs(60));
+                            lock_dirty=true;
+                        } else {resume_standby=true;}
                     }
-                    paused = None;
-                    browser_running = false;
-                    browser_keyboard = None;
-                    native_volume_snapshot = None;
-                    browsing = None;
-                    settings_open = false;
-                    device_info_open = false;
-                    recent_selection = None;
-                    home = true;
-                    let _ = keys(&mut devices);
-                    display.submit(Some(settings.clone()));
                 }
                 Some(PowerAction::Menu) => waiting_power_menu = true,
                 Some(PowerAction::Sleep) => {
@@ -4484,6 +4654,9 @@ fn main() -> io::Result<()> {
                     if camera_open || signal_game(&child,&mut app_control,19) {
                         native_volume_snapshot = None;
                         standby = true;
+                        vault.cancel_check();
+                        lock_private=settings.passcode_lock && native_panel::enrolled();
+                        lock_error=false;
                         screen.retire_gpu();
                         power_menu = false;
                         display.submit(None);
@@ -4491,6 +4664,28 @@ fn main() -> io::Result<()> {
                 }
                 None => {}
             }
+        }
+        if resume_standby && standby {
+            standby = false;
+            preview_until = None;
+            preview_frame = None;
+            if active_identity.as_ref().is_some_and(camera_identity) {
+                if app_exiting.is_none() { app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control)); }
+            } else if let Some(identity) = active_identity.take().filter(|_| child.is_some()) {
+                if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
+                background.push(BackgroundApp { library: None, label: Default::default(), snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity, child: child.take(), control: app_control.take() });
+            }
+            paused = None;
+            browser_running = false;
+            browser_keyboard = None;
+            native_volume_snapshot = None;
+            browsing = None;
+            settings_open = false;
+            device_info_open = false;
+            recent_selection = None;
+            home = true;
+            let _ = keys(&mut devices);
+            display.submit(Some(settings.clone()));
         }
         if waiting_power_menu && !attachment_open && !settings_modal && pairing.is_none() && !standby && exit_pending.is_none() {
             waiting_power_menu = false;
@@ -4502,7 +4697,7 @@ fn main() -> io::Result<()> {
                 power_row = 0;
             }
         }
-        if native_volume_snapshot.is_some() && frame >= overlay_until && !standby && !power_menu && paused.is_none() {
+        if native_volume_snapshot.is_some() && !updates.visible() && !alerts.visible() && frame >= overlay_until && !standby && !power_menu && paused.is_none() {
             if let Some(snapshot) = native_volume_snapshot.take() {
                 screen.pixels.copy_from_slice(&snapshot);
                 let _ = screen.present();
@@ -4519,20 +4714,39 @@ fn main() -> io::Result<()> {
         }
         if standby || power_menu { gip_view.cancel_hold(); }
         if standby {
-            let show = keys(&mut devices).into_iter().any(|key| key != 116);
-            if show { preview_until = Some(frame + Duration::from_secs(15)); }
-            if let Some(until) = preview_until {
+            update_frame.set(None);
+            updates.take_restart(frame,false);
+            let lit=preview_lit(preview_frame,*illuminated.lock().unwrap(),preview_until,frame);
+            let keys=read_keys(&mut devices,None,false,true);
+            if arrival || keys.iter().any(|&key| key!=116) {
+                preview_until=Some(frame+Duration::from_secs(if vault.checking(){60}else{15}));
+                lock_dirty=true;
+                if lit && vault.checking() {
+                    for key in keys.into_iter().filter(|&key|key!=116) {vault.key(key);}
+                }
+            }
+            if let Some(until)=preview_until {
                 if frame >= until {
+                    vault.cancel_check();
                     display.submit(None);
-                    preview_until = None;
-                    preview_capacity = None;
-                } else if screen.gpu_released() && preview_capacity != Some(status.capacity) {
-                    power_pixels.resize(boot_splash::WIDTH * boot_splash::HEIGHT,0);
-                    boot_splash::render_charge_park(&mut power_pixels, status.capacity.map_or(-1,i32::from),
-                                                    "PRESS POWER TO RESUME");
-                    screen.present_splash(&power_pixels)?;
-                    display.submit(Some(settings.clone()));
-                    preview_capacity = Some(status.capacity);
+                    preview_until=None;
+                    preview_frame=None;
+                } else if screen.gpu_released() && (preview_frame.is_none() || lock_dirty || frame>=preview_refresh) {
+                    if vault.checking() {
+                        vault.draw(&mut screen);
+                    } else {
+                        let battery=status.capacity.map(|n|format!("{n}%")).unwrap_or_default();
+                        alerts.draw_locked(&mut screen,&clock::label(),&battery,false,lock_private,updates.lock_preview(),lock_error);
+                    }
+                    screen.present()?;
+                    if screen.presented {
+                        if preview_frame.is_none() || !lit {
+                            preview_frame=Some(Instant::now());
+                            display.submit(Some(settings.clone()));
+                        }
+                        preview_refresh=frame+Duration::from_secs(1);
+                        lock_dirty=false;
+                    }
                 }
             }
             thread::sleep(Duration::from_millis(40));
@@ -4672,7 +4886,7 @@ fn main() -> io::Result<()> {
         }
         use AttachmentDialog::{Usb, Update, Sd};
         let other_modal = settings_modal || power_menu || standby || pairing.is_some() || paused.is_some() || browser_keyboard.is_some();
-        let allow_dialog = !other_modal && !modal_was_open && exit_pending.is_none();
+        let allow_dialog = !other_modal && !modal_was_open && exit_pending.is_none() && !updates.visible();
         modal_was_open = other_modal;
         let media_allowed = child.is_none() && (launch_pending.is_none() || dialog_backdrop.is_some()) && !storage_switching && !pad_controls;
         // A queued dialog can outlive the data link while VBUS stays high.
@@ -4703,7 +4917,7 @@ fn main() -> io::Result<()> {
                 }
             }
         }
-        if let Some(prompt)=usb_prompt.as_mut().filter(|_|!other_modal && exit_pending.is_none()) {
+        if let Some(prompt)=usb_prompt.as_mut().filter(|_|!other_modal && exit_pending.is_none() && !updates.visible()) {
             let mut dismiss=false;
             let alert_keys=alerts.visible();
             for key in keys(&mut devices) {
@@ -4832,19 +5046,32 @@ fn main() -> io::Result<()> {
                 continue;
             }
         }
-        if child.is_some()&&paused.is_none()&&!power_menu&&!standby {
+        let update_open=updates.visible() && !power_menu && !standby && exit_pending.is_none()
+            && !alerts.visible() && !setup_required && !calibration && !vault.checking()
+            && !storage_status.switching && notifications.sd_erase_percent.is_none();
+        let foreground=child.is_some() && paused.is_none() && !power_menu && !standby && exit_pending.is_none();
+        if foreground {
             if let Some(control)=&mut app_control {
                 let _=control.poll();
-                if let Err(error)=control.notification(&mut screen,&mut alerts) {
+                if let Err(error)=control.notification(&mut screen,&mut alerts,update_open.then_some(&updates)) {
                     if error.kind()!=io::ErrorKind::NotFound {eprintln!("Diamond notification presentation unavailable: {error}");}
                 }
             }
+        }
+        // Direct framebuffer clients have no runner to composite the card.
+        // Use the same pause/snapshot handoff as the native volume overlay.
+        if foreground && (update_open || alerts.visible()) && native_volume_snapshot.is_none()
+            && app_control.as_ref().is_none_or(|c|c.ready && c.notification.runner.is_none())
+            && signal_game(&child,&mut app_control,19) {
+            let mut snapshot=vec![0;screen.pixels.len()];
+            let _=screen.file.read_exact_at(&mut snapshot,0);
+            native_volume_snapshot=Some(snapshot);
         }
         let gip = pad_controls && !setup_required && pad_mode==Some("gip") && !power_menu && exit_pending.is_none();
         if gip { gip_view.discover(frame,&devices); }
         let app_owns_keyboard = child.is_some() && app_control.as_ref().is_none_or(|c|c.ready) && paused.is_none()
             && !power_menu && pairing.is_none() && !standby
-            && !(alerts.visible() && (child.is_none() || app_control.as_ref().is_some_and(|control|control.notification.runner.is_some())));
+            && !alerts.visible() && !update_open;
         let mut pressed=read_keys(&mut devices,gip.then_some(&mut gip_view),app_owns_keyboard,vault_visible || pairing.is_some());
         let selecting_games=games_visible && !power_menu && !standby && !pad_controls && !vault_visible
             && recent_selection.is_none() && pairing.is_none() && !alerts.visible() && !wifi.active();
@@ -4854,21 +5081,18 @@ fn main() -> io::Result<()> {
         if gip && !storage_switching && gip_view.update(Instant::now(),&devices) {
             mode_pending=Some("pc");
         }
-        let update_open=updates.visible() && home && child.is_none() && !settings_open && browsing.is_none()
-            && !power_menu && !wifi.active() && !alerts.visible() && !setup_required && !calibration
-            && recent_selection.is_none() && mode_pending.is_none() && clock_editor.is_none() && !standby;
-        let alert_keys=!power_menu&&alerts.visible()&&(child.is_none()||paused.is_some()||app_control.as_ref().is_some_and(|control|control.notification.runner.is_some()));
+        let alert_keys=!power_menu && !vault.checking() && alerts.visible();
         for key in pressed {
-            if vault_visible && !matches!(key,114|115|116) {
-                vault.key(key);
-                continue;
-            }
             if update_open && !matches!(key,114|115|116) {
                 updates.key(key);
                 continue;
             }
             if alert_keys&&!matches!(key,114|115) {
-                if child.is_none()||paused.is_some()||app_control.as_ref().is_some_and(|control|control.notification.captured) {alerts.key(key,Instant::now());}
+                if child.is_none()||paused.is_some()||native_volume_snapshot.is_some()||app_control.as_ref().is_some_and(|control|control.notification.captured) {alerts.key(key,Instant::now());}
+                continue;
+            }
+            if vault_visible && !matches!(key,114|115|116) {
+                vault.key(key);
                 continue;
             }
             if key == KEY_MANAGE_APP && browser_keyboard.take().is_some() {
@@ -4941,6 +5165,9 @@ fn main() -> io::Result<()> {
                             // Without a verified PMIC wake IRQ, suspend-to-RAM can
                             // strand the board. Keep PWRKEY polling in screen-off standby.
                             standby = true;
+                        vault.cancel_check();
+                        lock_private=settings.passcode_lock && native_panel::enrolled();
+                        lock_error=false;
                         screen.retire_gpu();
                             display.submit(None);
                         }
@@ -5228,6 +5455,14 @@ fn main() -> io::Result<()> {
                             S::WarmBoot => { settings.warm_boot = !settings.warm_boot; changed = true; },
                             S::Power => { power_menu = true; power_row = 0; },
                             S::Recovery => restore_menu = Some(RestoreMenu::new()),
+                            S::PasscodeLock => {
+                                if settings.passcode_lock && native_panel::enrolled() {
+                                    vault.verify(native_panel::Purpose::Disable,screen.width,screen.height);
+                                } else {
+                                    settings.passcode_lock = !settings.passcode_lock;
+                                    changed = true;
+                                }
+                            }
                             S::Notifications => { alerts.toggle_mode();settings.notification_mode=alerts.mode();changed=true; },
                         }
                     }
@@ -5373,6 +5608,19 @@ fn main() -> io::Result<()> {
                 _=>{},
             }
         }
+        // Drain the current input batch before committing to restart. Neither
+        // a stale runner ACK nor an obscured dashboard prompt counts as visible.
+        let runner=foreground && app_control.as_ref().is_some_and(|c|c.notification.runner.is_some() && c.ready);
+        let presented=if !update_open || standby || power_menu || power_requested.is_some() {
+            update_frame.set(None);
+            false
+        } else if runner {
+            update_frame.set(None);
+            app_control.as_ref().is_some_and(|c| c.notification.displayed(OverlayRevision::Update(updates.revision())))
+        } else {
+            update_frame.get().is_some_and(|(rev,at)| rev==updates.revision() && at.elapsed()<Duration::from_secs(1))
+        };
+        if updates.take_restart(Instant::now(),presented) {power_requested=Some(73);}
         // The next iteration takes ownership of shutdown. Do not present
         // the underlying dashboard or app after dismissing the power menu.
         if power_requested.is_some() && exit_pending.is_none() { continue; }
@@ -5395,7 +5643,12 @@ fn main() -> io::Result<()> {
         let present_ui=|screen:&mut Screen| -> io::Result<()> {
             if power_menu {power_overlay(screen,power_row,false)?;}
             if Instant::now()<overlay_until {volume_overlay(screen,&settings,false)?;}
-            screen.present()
+            if update_open {updates.draw(screen);}
+            screen.present()?;
+            if update_open && screen.presented {
+                update_frame.set(Some((updates.revision(),Instant::now())));
+            }
+            Ok(())
         };
         // Input queues a selection one frame before the launch loop runs.
         // Keep the selected card on screen through the GPU handoff. If its
@@ -5422,8 +5675,14 @@ fn main() -> io::Result<()> {
             }
             if let Some((_, start, pixels)) = &mut launch_splash {
                 boot_splash::animate(pixels, 6, boot_splash::spin_phase(start.elapsed().as_micros()));
-                screen.present_splash_frame(pixels,true)?;
-                if Instant::now()<overlay_until {volume_overlay(&mut screen,&settings,true)?;}
+                if update_open || alerts.visible() {
+                    screen.prepare_splash(pixels,false)?;
+                    alerts.draw(&mut screen);
+                    present_ui(&mut screen)?;
+                } else {
+                    screen.present_splash_frame(pixels,true)?;
+                    if Instant::now()<overlay_until {volume_overlay(&mut screen,&settings,true)?;}
+                }
             }
             thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
             continue;
@@ -5463,8 +5722,8 @@ fn main() -> io::Result<()> {
                     if !signal_game(&child,&mut app_control,18) { app_exiting=Some(Instant::now()); }
                     continue;
                 }
-                if let Err(error) = menu.draw(&mut screen, &status, &mut alerts, &mut background) { eprintln!("Diamond: application preview: {error}"); }
-                if Instant::now() < overlay_until { let _ = volume_overlay(&mut screen,&settings,true); }
+                menu.draw(&mut screen, &status, &mut alerts, &mut background);
+                present_ui(&mut screen)?;
                 if menu.expanding.is_some() || menu.started.elapsed()<Duration::from_millis(250) {
                     thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
                     continue;
@@ -5541,6 +5800,7 @@ fn main() -> io::Result<()> {
         }
         if vault_allowed && vault.active() && !standby {
             vault.draw(&mut screen);
+            if !vault.checking() {alerts.draw(&mut screen);}
             present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;
@@ -5604,6 +5864,7 @@ fn main() -> io::Result<()> {
                 S::Theme => if settings.light {"LIGHT"} else {"DARK"}.into(),
                 S::Power => "POWER OPTIONS".into(),
                 S::Recovery => "RESET OPTIONS".into(),
+                S::PasscodeLock => if settings.passcode_lock { "YES" } else { "NO" }.into(),
                 S::Notifications => alerts.mode().title().into(),
             });
             let start=shared_dashboard::settings_start(setting_row,screen.height as i32);
@@ -5667,7 +5928,6 @@ fn main() -> io::Result<()> {
             button_hints(&mut screen,24,h-45,w-48,if background.is_empty() { &[("PAD","SELECT"),("A","OPEN")] } else { &[("A","OPEN"),("MENU","RECENT APPS")] });
             if !wifi.active() && mode_pending.is_none() && !setup_required && clock_editor.is_none() && !calibration { notifications.draw(&mut screen, true); }
             if !power_menu {alerts.draw(&mut screen);}
-            if update_open {updates.draw(&mut screen);}
             present_ui(&mut screen)?;
             thread::sleep(Duration::from_nanos(16_666_667).saturating_sub(frame.elapsed()));
             continue;

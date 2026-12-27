@@ -183,12 +183,10 @@ class Window(Gtk.ApplicationWindow):
             self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
             self.stack.set_hhomogeneous(False)
             self.stack.set_vhomogeneous(False)
-            commands = [(_("Manage Android apps"), self.manage_apps)]
             order = self.paths.data_home / "tiles.json"
             if self.library.unified:
                 order = self.library.linux.CARD / "config/virtua-tiles.json"
-                commands.append((_("Restore hidden apps"), self.library.restore))
-            self.collection = Launcher(self, self.stack, name, order, commands=commands)
+            self.collection = Launcher(self, self.stack, name, order, manage=self.manage_apps)
             self.collection.discovery = Discovery(self.collection, self.library.scan, self.library.loaded)
             self.collection.reload = self.collection.discovery.refresh
         else:
@@ -355,7 +353,13 @@ class Window(Gtk.ApplicationWindow):
             back = Gtk.Button(label=_("Back to apps"), halign=Gtk.Align.START, margin_start=10,
                               margin_top=8, height_request=40)
             back.connect("clicked", lambda _: self.open_collection())
-            manager.append(back)
+            actions = Gtk.Box(spacing=10)
+            actions.append(back)
+            if self.library.unified:
+                restore = Gtk.Button(label=_("Restore hidden apps"), margin_top=8, height_request=40)
+                restore.connect("clicked", lambda _: self.library.restore())
+                actions.append(restore)
+            manager.append(actions)
             apps.set_vexpand(True)
             manager.append(apps)
             self.stack.add_named(manager, "list")
@@ -1467,6 +1471,10 @@ class Window(Gtk.ApplicationWindow):
                 self.page = "list"
             if warnings:
                 self.alert(_("{app} uninstalled").format(app=label_), "\n".join(warnings))
+        if self.showing_collection():
+            self.collection.confirm_removal(pkg, _("Remove this app from the library."), uninstall,
+                                            extra=purge, verb=_("Delete") if diamond_mode else _("Uninstall"))
+            return
         self._confirm((_("Delete {app}?") if diamond_mode else _("Uninstall {app}?")).format(app=label_),
                       _("The app and its menu entry are removed. Close the app first."),
                       _("Delete App") if diamond_mode else _("Uninstall"),

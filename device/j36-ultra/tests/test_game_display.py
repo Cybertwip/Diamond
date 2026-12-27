@@ -8,6 +8,57 @@ import sys
 
 
 class GameDisplay(unittest.TestCase):
+    def test_windows_extraction_and_progress_dialog_handoff(self):
+        source = (Path(__file__).resolve().parents[1] / "tools/app-runner.c").read_text()
+        start = source.index("static bool windows_surface(")
+        end = source.index("static bool fit_browser_window(", start)
+        test = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+enum { InputOutput=1, IsViewable=2 };
+typedef int Display;
+typedef unsigned long Window;
+typedef struct { int map_state, class, width, height, x, y; } XWindowAttributes;
+static const int browser_width = 640, browser_height = 480;
+static Window windows[] = {0, 1, 2};
+static XWindowAttributes attrs[] = {
+    {IsViewable, InputOutput, 1, 1, 0, 0},
+    {IsViewable, InputOutput, 320, 40, 20, 20},
+    {IsViewable, InputOutput, 480, 320, 640, 0}
+};
+static int XQueryTree(Display *d, Window root, Window *r, Window *p, Window **w, unsigned *n) {
+    (void)d; (void)root; *r=0; *p=0; *w=windows; *n=3; return 1;
+}
+static int XGetWindowAttributes(Display *d, Window w, XWindowAttributes *a) {
+    (void)d; *a=attrs[w]; return 1;
+}
+static void XFree(Window *w) { assert(w==windows); }
+""" + source[start:end] + r"""
+int main(void) {
+    uint64_t gap=0;
+    assert(windows_window_visible(NULL, 0));
+    attrs[1].map_state=0;
+    assert(!windows_window_visible(NULL, 0));
+    // No visible window for longer than the original startup deadline.
+    assert(!windows_session_finished(true, false, 100, &gap));
+    assert(!windows_session_finished(true, false, 200000, &gap));
+    // Bootstrapper exits, its child maps a small progress dialog.
+    assert(!windows_session_finished(false, false, 200001, &gap));
+    attrs[1].map_state=IsViewable;
+    assert(!windows_session_finished(false, windows_window_visible(NULL,0), 202000, &gap));
+    assert(!windows_session_finished(false, true, 400000, &gap));
+    assert(!windows_session_finished(false, false, 400010, &gap));
+    assert(windows_session_finished(false, false, 403010, &gap));
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / "handoff"
+            subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                            "-x", "c", "-", "-o", exe], input=test, text=True, check=True)
+            subprocess.run([exe], check=True, timeout=5)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux evdev directory notifications")
     def test_discovery_tracks_hotplug_without_probing_unchanged_devices(self):
         source = (Path(__file__).resolve().parents[1] / "tools/app-runner.c").read_text()

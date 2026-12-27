@@ -487,8 +487,9 @@ def session(channel, args, manifests, *, lan=False):
         response(channel, "DONE")
     except (OSError, KeyboardInterrupt) as exc:
         raise ValueError("lost final acknowledgment. Check the device before retrying") from exc
-    print("Update verified and staged. Keep the drive attached while Diamond restarts. "
-          "On older dashboards, choose Restart now.")
+    print("Update verified and staged. Keep the drive attached through restart. "
+          "To defer, press Y on J36 or tap Restart Later if available. "
+          "On older dashboards, choose Restart now if prompted.")
 
 
 def transfer(args, manifests):

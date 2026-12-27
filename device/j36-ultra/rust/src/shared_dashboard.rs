@@ -24,13 +24,13 @@ pub const HOME_COUNT: usize = home_scene::COUNT;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
     Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, GamepadProtocol, Wifi, DateTime,
-    DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications,
+    DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications, PasscodeLock,
 }
 
-const SETTINGS: [Setting; 16] = {
+const SETTINGS: [Setting; 17] = {
     use Setting::*;
     [Volume, HiddenItems, AudioOutput, Brightness, Input, Usb, GamepadProtocol, Wifi, DateTime,
-     DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications]
+     DeviceInfo, Language, WarmBoot, Theme, Power, Recovery, Notifications, PasscodeLock]
 };
 pub const SETTINGS_COUNT: usize = SETTINGS.len();
 
@@ -58,6 +58,7 @@ impl Setting {
             Self::Power => (Icon::Settings, "POWER"),
             Self::Recovery => (Icon::Settings, "RESTORE / RECOVERY"),
             Self::Notifications => (Icon::Notifications, "NOTIFICATIONS"),
+            Self::PasscodeLock => (Icon::Settings, "PASSCODE LOCK"),
         }
     }
     pub fn adjustable(self) -> bool { matches!(self, Self::Volume | Self::Brightness) }
@@ -927,7 +928,9 @@ mod settings_contract_tests {
         assert_eq!(settings_move(1, Up), 1);
         assert_eq!(settings_move(12, Down), 14);
         assert_eq!(settings_move(13, Down), 15);
-        assert_eq!(settings_move(14, Down), 14);
+        assert_eq!(settings_move(14, Down), 16);
+        assert_eq!(settings_move(15, Down), 16);
+        assert_eq!(settings_move(16, Up), 14);
         assert_eq!(settings_move(14, Right), 15);
         assert_eq!(settings_move(14, Up), 12);
     }
@@ -952,8 +955,8 @@ mod settings_contract_tests {
         for width in [639, 640, 1024] {
             let left = settings_card(width, 82, 44, 0, SETTINGS_COUNT);
             let right = settings_card(width, 82, 44, 1, SETTINGS_COUNT);
-            let final_card = settings_card(width, 90, 44, SETTINGS_COUNT - 1, SETTINGS_COUNT);
-            let odd_final = settings_card(width, 90, 44, SETTINGS_COUNT - 2, SETTINGS_COUNT - 1);
+            let final_card = settings_card(width, 90, 44, SETTINGS_COUNT - 2, SETTINGS_COUNT - 1);
+            let odd_final = settings_card(width, 90, 44, SETTINGS_COUNT - 1, SETTINGS_COUNT);
             assert_eq!(left.x, 24);
             assert_eq!(right.x - left.x - left.w, 8);
             assert_eq!(right.x + right.w + 24, width);

@@ -3173,11 +3173,26 @@ fn activate_boot_cpus(recovery: bool) -> bool {
     defer_mp1
 }
 
-fn optional_hardware(gpu_requested: bool, wifi_enabled: bool) {
+// Bring up the radio alongside scanout. Neither a missing WLAN module nor a
+// slow firmware load should delay the dashboard, sound, or the GPU.
+fn wifi_hardware() {
+    let mut retry = std::time::Instant::now();
+    while !shutting_down() {
+        if std::time::Instant::now() >= retry && !Path::new("/sys/class/net/wlan0").exists()
+            && Path::new("/usb/system/wifi-modules").is_dir() {
+            if let Err(error) = load_modules("/usb/system/wifi-modules", false) {
+                eprintln!("Diamond: Wi-Fi modules: {error}");
+            }
+            retry = std::time::Instant::now() + Duration::from_secs(2);
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn optional_hardware(gpu_requested: bool) {
     let mut gpu_pending = gpu_requested && !Path::new("/sys/module/lima").is_dir();
-    let mut wifi_retry = std::time::Instant::now();
     let app_gpu_allowed = !boot_option("diamond.gpu=off") && Path::new("/usb/system/gpu/mfgpower").is_file();
-    while !shutting_down() && (gpu_pending || wifi_enabled || app_gpu_allowed) {
+    while !shutting_down() && (gpu_pending || app_gpu_allowed) {
         let app_gpu = app_gpu_allowed && Path::new("/app-gpu-request").exists();
         if (gpu_pending || app_gpu) && power_telemetry_ready() && check_storage_transition().is_ok() {
             let loaded=Path::new("/sys/module/lima").is_dir();
@@ -3188,13 +3203,6 @@ fn optional_hardware(gpu_requested: bool, wifi_enabled: bool) {
             }
             gpu_pending=false;
             if app_gpu { let _=fs::remove_file("/app-gpu-request"); }
-        }
-        if wifi_enabled && std::time::Instant::now()>=wifi_retry &&
-            Path::new("/usb/system/wifi-modules").is_dir() && !Path::new("/sys/class/net/wlan0").exists() {
-            wifi_retry=std::time::Instant::now()+Duration::from_secs(5);
-            if let Err(error)=load_modules("/usb/system/wifi-modules",false) {
-                eprintln!("Diamond: Wi-Fi modules: {error}");
-            }
         }
         thread::sleep(Duration::from_millis(250));
     }
@@ -3718,9 +3726,10 @@ fn main() {
         peripheral=session!=StorageSession::Standard;
         #[cfg(target_os = "linux")]
         let disk_swap = matches!(media, "SD" | "eMMC") && !warm_recovery;
-        let mut peripherals = Some(thread::spawn(move || {
+        let mut peripherals = Some(thread::spawn(move || thread::scope(|scope| {
+            if wifi_enabled { scope.spawn(wifi_hardware); }
             let _ = fs::write("/usb-hardware-ready", "1");
-            // Let the Dashboard draw before loading optional peripherals.
+            // Leave audio, backlight, and GPU initialization after first paint.
             while !Path::new("/dashboard-ready").exists() {
                 if shutting_down() { return; }
                 thread::sleep(Duration::from_millis(100));
@@ -3733,24 +3742,20 @@ fn main() {
                 let _ = fs::write("/audio-ready", "1");
             }
             eprintln!("Diamond: dashboard audio and backlight stage after {:?}", started.elapsed());
-            thread::scope(|scope| {
-                #[cfg(target_os = "linux")]
-                if disk_swap {
-                    scope.spawn(move || {
-                        while !Path::new(layout::PREFS_READY).exists() {
-                            if shutting_down() { return; }
-                            thread::sleep(Duration::from_millis(200));
-                        }
-                        if let Err(error) = start_runtime_swap() {
-                            eprintln!("Diamond: internal userdata swap unavailable: {error}");
-                        }
-                    });
-                }
-                #[cfg(not(target_os = "linux"))]
-                let _ = scope;
-                optional_hardware(gpu_requested, wifi_enabled);
-            });
-        }));
+            #[cfg(target_os = "linux")]
+            if disk_swap {
+                scope.spawn(move || {
+                    while !Path::new(layout::PREFS_READY).exists() {
+                        if shutting_down() { return; }
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                    if let Err(error) = start_runtime_swap() {
+                        eprintln!("Diamond: internal userdata swap unavailable: {error}");
+                    }
+                });
+            }
+            optional_hardware(gpu_requested);
+        })));
         if !all_boot_cpus {
             thread::spawn(move || {
                 while !shutting_down() {
