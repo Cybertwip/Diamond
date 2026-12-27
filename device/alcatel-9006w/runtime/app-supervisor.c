@@ -782,6 +782,8 @@ static int shared_runtime(bool service) {
             return -1;
         }
 #endif
+        if ((windows && *guest_entry) || (debug_id && debug_kind==DEBUG_APP_WINDOWS))
+            diamond_prefetch_windows(RUNTIME);
         if (debug_id&&debug_mount()) return -1;
         if (books_app()) {
             if (card_access && !j13) books_card(RUNTIME "/tmp/books-sd", RUNTIME "/tmp/diamond-sd-mount");

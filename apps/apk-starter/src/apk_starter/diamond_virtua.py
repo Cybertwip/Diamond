@@ -9,7 +9,7 @@ import sys
 
 from . import diamond
 from .apkinfo import read_manifest
-from .diamond_icons import android_icon, windows_icon
+from .diamond_icons import VIRTUA_ICON_BYTES, android_icon, player_icon, windows_icon
 from .diamond_library import RemovedPrograms
 from .diamond_tiles import Tile
 from .errors import ApkError
@@ -111,7 +111,7 @@ class Library:
             if not stamp:
                 continue
             icon = app / "icon.png"
-            image = icon if self.linux.regular(icon, 2 * 1024 * 1024) else None
+            image = icon if self.linux.regular(icon, VIRTUA_ICON_BYTES) else None
             uninstall = None
             if panel.button_watch is not None:
                 remove = partial(panel.uninstall_package, app.name, stamp[1], native=True)
@@ -127,7 +127,8 @@ class Library:
             if self.hidden[0].contains(app.program):
                 continue
             yield Tile(app.label, "Linux", app.key, partial(panel.request, app.program),
-                       icon=app.icon, blank=True, revision=watch.stamp(app.icon) if app.icon else None,
+                       icon=app.icon, blank=True, revision=app.revision,
+                       load_icon=None if app.icon else partial(player_icon, app.program),
                        uninstall=partial(self.linux.uninstall, app.program, panel, self.hidden[0]))
 
     def windows_tiles(self, watch):

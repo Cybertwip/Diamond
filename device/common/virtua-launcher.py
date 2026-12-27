@@ -13,6 +13,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"))
 from apk_starter.diamond_catalog import catalog_renderer, LauncherInput
+from apk_starter.diamond_icons import VIRTUA_ICON_BYTES, player_icon
 from apk_starter.diamond_library import ProgramFile, RemovedPrograms
 from apk_starter.diamond_mount import private_mount
 
@@ -178,8 +179,10 @@ def artwork(program, directory, icon_name):
     for stem in (declared, program, program.with_suffix(""), directory / "icon", directory / directory.name):
         if stem:
             candidates.extend(Path(str(stem) + suffix) for suffix in (".png", ".jpg", ".svg", ".ico"))
-    candidates.append(directory / ".DirIcon")
-    return next((path for path in candidates if regular(path, 2 * 1024 * 1024)), None)
+    candidates.extend((program.parent / "icon.png", directory / "Content/PowerGameIcon.png",
+                       directory / "Content/icon.png", directory / ".DirIcon"))
+    return next((path for path in dict.fromkeys(candidates)
+                 if regular(path, VIRTUA_ICON_BYTES if path.suffix.lower() == ".png" else 2 * 1024 * 1024)), None)
 
 
 @dataclass(frozen=True)
@@ -188,6 +191,7 @@ class Entry:
     label: str
     source: str
     icon: Path | None
+    revision: tuple | None = None
 
     @property
     def key(self):
@@ -255,7 +259,8 @@ def catalog(watch=lambda p: None):
                 image = artwork(path, directory, icon)
                 if image:
                     watch(image)
-                yield Entry(path, title or name.replace("_", " ")[:128], origin, image)
+                revision = watch.stamp(image or path) if hasattr(watch, "stamp") else None
+                yield Entry(path, title or name.replace("_", " ")[:128], origin, image, revision)
 
 
 def removal_target(program):
@@ -353,7 +358,9 @@ def run(guest_input=None):
         def display(entries, notice):
             entries = entries or []
             tiles = [Tile(item.label, item.source, item.key, lambda path=item.program: launch(path),
-                          icon=item.icon, blank=True, uninstall=lambda path=item.program: uninstall(path, panel, removed))
+                          icon=item.icon, blank=True, revision=item.revision,
+                          load_icon=None if item.icon else lambda path=item.program: player_icon(path),
+                          uninstall=lambda path=item.program: uninstall(path, panel, removed))
                      for item in entries]
             tiles.append(Tile("Game library", "Games and NeoGeo", "library", library, symbol="▦"))
             panel.populate(tiles, len(entries), notice)

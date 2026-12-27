@@ -158,6 +158,17 @@ static struct dv_capture *test_panel_open(const char *path) {
     return dv_capture_open(getenv("TEST_PANEL"));
 }
 #define dv_capture_open test_panel_open
+#include "stream-pad.h"
+static int test_pad_apply(struct stream_pad *pad, const uint8_t *state) {
+    (void)pad;
+    if (!stream_pad_valid(state)) return -1;
+    int fd=open(getenv("TEST_PAD"),O_WRONLY|O_CREAT|O_APPEND,0600);
+    if (fd<0) return -1;
+    int ok = write(fd,state,8)==8;
+    close(fd);
+    return ok ? 0 : -1;
+}
+#define stream_pad_apply test_pad_apply
 #define main production_main
 #include "usb-debug.c"
 #undef main
@@ -229,7 +240,8 @@ int main(int argc, char **argv) {
         self.addCleanup(self.slave.close)
         os.set_blocking(master, False)
         self.proc = subprocess.Popen([self.gadget, str(master), files, self.apps, self.launch, self.trust, self.base/"temporary", self.ready],
-                                     env=dict(os.environ, TEST_PANEL=str(self.base / "panel")),
+                                     env=dict(os.environ, TEST_PANEL=str(self.base / "panel"),
+                                              TEST_PAD=str(self.base / "pad.bin")),
                                      pass_fds=[master])
         os.close(master)
         self.addCleanup(self.stop)
@@ -348,6 +360,41 @@ int main(int argc, char **argv) {
             next(self.trust.iterdir()).unlink()
             with self.assertRaisesRegex(bridge.CommandError, "Pair"):
                 bridge.reply_command(ch, "VIDEO-NEXT")
+
+    def test_usb_input_during_blocked_frame(self):
+        panel = self.base / "panel"
+        panel.write_bytes(bytes(640 * 480 * 2))
+        trace = self.base / "pad.bin"
+        with bridge.connection(self.port) as ch:
+            caps, namespace = bridge.greet(ch)
+            self.assertIn("video-pad2", caps)
+            with self.assertRaisesRegex(bridge.CommandError, "Pair"):
+                bridge.reply_command(ch, "VIDEO-INPUT 1000000000000000")
+            bridge.authenticate(ch, caps, namespace=namespace)
+            bridge.reply_command(ch, "VIDEO-AV")
+            with panel.open("r+b") as out:
+                out.write(b"\0\0\xff\xff" * (640 * 480 // 2))
+            bridge.send_command(ch, "VIDEO-AV-PULL")
+            size = bridge.transfer_header(ch,b"OK")
+            self.assertEqual(size, 616824)
+            # The data will not fit in a PTY. The writer must be blocked on
+            # the unread reply while both controller reports are applied.
+            bridge.send_command(ch, "VIDEO-INPUT 1000000081000000")
+            bridge.send_command(ch, "VIDEO-INPUT 0000000000000000")
+            started = time.monotonic()
+            while not trace.exists() or trace.stat().st_size < 16:
+                self.assertLess(time.monotonic() - started, 1)
+                time.sleep(.001)
+            self.assertEqual(trace.read_bytes(), bytes.fromhex("1000000081000000") + bytes(8))
+            bridge.send_command(ch,"VIDEO-INPUT")
+            self.assertEqual(bridge.exact(ch,size)[8:12], b"DVF1")
+            self.assertEqual(bridge.reply_command(ch,"VIDEO-AV-PULL"), bytes(8))
+            with self.assertRaisesRegex(bridge.CommandError, "controller"):
+                bridge.reply_command(ch,"VIDEO-INPUT 0000000080000000")
+            next(self.trust.iterdir()).unlink()
+            with self.assertRaisesRegex(bridge.CommandError, "Pair"):
+                bridge.reply_command(ch,"VIDEO-INPUT 2000000000000000")
+            self.assertEqual(trace.stat().st_size,16)
 
     def test_engine_discovery_and_control(self):
         device=json.loads(self.cli("devices","--json").stdout)[0]
@@ -495,6 +542,33 @@ int main(int argc, char **argv) {
         (content / "game.settings").symlink_to(game / "secret")
         index()
         self.assertFalse(label.exists())
+        # A Power Engine Play export may already be installed when the
+        # dashboard gains support for its Content artwork.
+        art = tile / "icon.png"
+        icon = content / "PowerGameIcon.png"
+        icon.symlink_to(game / "secret")
+        index()
+        self.assertFalse(art.exists())
+        icon.unlink()
+        icon.write_bytes(b"x" * (2 * 1024 * 1024 + 1))
+        index()
+        self.assertTrue(art.samefile(icon))
+        self.assertFalse((tile / "Content").exists())
+        self.assertEqual((tile / ".mixdbg-entry").stat().st_ino, (game / ".mixdbg-entry").stat().st_ino)
+
+    def test_embedded_virtua_player_publishes_only_its_icon(self):
+        player = self.apps / "power-demo"
+        player.write_bytes(self.elf())
+        image = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 64, 64)
+        with zipfile.ZipFile(player, "a") as archive:
+            archive.writestr("icon.png", image)
+            archive.writestr("Content/icon.png", b"project asset")
+            archive.writestr("PowerGame", b"private")
+        subprocess.run([self.gadget, "index-native", self.apps, player.name], check=True)
+        tile = self.apps / ".virtua" / player.name
+        self.assertEqual({p.name for p in tile.iterdir()}, {".mixdbg-entry", "icon.png"})
+        self.assertEqual((tile / "icon.png").read_bytes(), image)
+        self.assertFalse(player.samefile(tile / "icon.png"))
 
     def test_native_single_binary_uses_a_private_generation_marker(self):
         (self.apps/".windows").mkdir(mode=0o755)

@@ -11,6 +11,39 @@ import zlib
 
 from .icons import MAX_ICON, MAX_ICON_EDGE, png_size
 
+# Power Engine uses the same PNG limits for the cover and the Linux player.
+VIRTUA_ICON_BYTES = 4 * 1024 * 1024
+VIRTUA_ICON_EDGE = 2048
+
+
+def player_icon(program: Path) -> bytes | None:
+    """Read only the first, stored icon of a self-contained Power Engine ELF."""
+    try:
+        fd = os.open(program, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as file:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not 128 <= info.st_size <= 512 << 20:
+                return None
+            # Most programs have no archive. Avoid a ZIP scan or an unbounded
+            # central directory allocation on every catalog refresh.
+            file.seek(-22, os.SEEK_END)
+            end = file.read(22)
+            if (len(end) != 22 or end[:4] != b"PK\x05\x06" or end[20:] != b"\0\0"
+                    or int.from_bytes(end[12:16], "little") > 4 << 20):
+                return None
+            with zipfile.ZipFile(file) as archive:
+                first = next(iter(archive.infolist()), None)
+                if (not first or first.filename != "icon.png" or first.compress_type != zipfile.ZIP_STORED
+                        or first.file_size != first.compress_size or not 0 < first.file_size <= VIRTUA_ICON_BYTES):
+                    return None
+                data = archive.read(first)
+                size = png_size(data)
+                if size and all(0 < n <= VIRTUA_ICON_EDGE for n in size):
+                    return data
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile):
+        pass
+    return None
+
 
 def _png(data):
     size = png_size(data)

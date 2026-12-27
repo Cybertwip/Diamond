@@ -23,7 +23,7 @@ $(OUT)/receiver-versatilepb.elf: start.S versatilepb.c $(DEPS) $(LCD_LD) | $(OUT
 $(OUT)/receiver-sdl: receiver.c $(DEPS) $(CORE)/encode.h | $(OUT)
 	$(CC) $(FLAGS) -O2 receiver.c $(CORE)/receive.c $(SDL2_FLAGS) -o $@
 
-$(OUT)/test-stream: test_stream.c $(DEPS) $(CORE)/encode.h ../j36-ultra/tools/diamond-mirror.c ../j36-ultra/tools/panel-capture.h | $(OUT)
+$(OUT)/test-stream: test_stream.c $(DEPS) $(CORE)/encode.h ../j36-ultra/tools/diamond-mirror.c ../j36-ultra/tools/panel-capture.h ../j36-ultra/tools/stream-output.h ../j36-ultra/tools/stream-pad.h | $(OUT)
 	$(CC) $(FLAGS) -O2 test_stream.c $(CORE)/receive.c -o $@
 
 test: all $(OUT)/test-stream

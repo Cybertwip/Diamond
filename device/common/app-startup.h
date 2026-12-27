@@ -23,6 +23,25 @@ static inline void prefetch_startup(const char *path, off_t limit) {
     }
 }
 
+#ifdef DIAMOND_DEBUG_WINDOWS_H
+// The Wine trees may be separate squashfs mounts. Hint only after they
+// exist in this process's namespace, while X and graphics probes start.
+static inline void diamond_prefetch_windows(const char *root) {
+    const char *files[]={DIAMOND_WIN_BOX, DIAMOND_WIN_LOADER, DIAMOND_WIN_SERVER,
+        DIAMOND_WIN_NTDLL, DIAMOND_WIN_KERNEL32,
+#ifdef DIAMOND_BOX64
+        DIAMOND_WIN_LIB "/x86_64-windows/kernel32.dll",
+        DIAMOND_WIN_LIB "/x86_64-windows/wow64.dll",
+#endif
+    };
+    char path[PATH_MAX];
+    for (unsigned i=0;i<sizeof files/sizeof *files;++i) {
+        if (snprintf(path,sizeof path,"%s%s",root,files[i])<(int)sizeof path)
+            prefetch_startup(path,i==0 ? 2<<20 : 512<<10);
+    }
+}
+#endif
+
 // Only advise the kernel about trusted image files. Never read packages
 // from the card here or keep a second copy of the libraries in memory.
 static inline void diamond_prefetch_display(const char *root, int python, int gtk) {

@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
         char *update[] = {"-u", NULL};
         if (strcmp(argv[2], "wineboot.exe") || !getcwd(directory, sizeof directory) ||
             strcmp(directory, SYSTEM_PE) || diamond_win_trusted_file(SYSTEM_PE "/wineboot.exe", 0, 0) ||
-            diamond_debug_windows_preflight(fd)) return 1;
+            diamond_win_runtime_preflight()) return 1;
         diamond_debug_windows_exec(fd, argv[2], update);
     } else if (msi && !strcmp(argv[1], "--install")) {
         install_msi(fd, argv[2]);
@@ -111,12 +111,14 @@ int main(int argc, char **argv) {
         char *window[] = {"-window", "-width640", "-novideo", NULL};
         if (!strcasecmp(argv[2], "haloce.exe") && getcwd(cwd,sizeof cwd) &&
             !strncmp(cwd,DIAMOND_WIN_HOME "/",sizeof(DIAMOND_WIN_HOME))) {
-            if (!diamond_debug_windows_preflight(fd))
+            if (!diamond_win_runtime_preflight())
                 diamond_debug_windows_exec(fd, argv[2], window);
             return 1;
         }
 #endif
-        if (!diamond_debug_windows_preflight(fd))
+        // diamond_debug_windows_exec validates this pinned PE immediately
+        // before dispatch. Only the trusted runtime needs a separate check.
+        if (!diamond_win_runtime_preflight())
             diamond_debug_windows_exec(fd, argv[2], NULL);
     } else {
         return 2;

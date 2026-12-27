@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
-use crate::{usb::{Request, Result, Session}, video::LIMIT};
+use crate::{
+    usb::{Request, Result, Session},
+    video::LIMIT,
+};
 use if_addrs::{IfAddr, Ifv4Addr};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use ssh_key::{
@@ -201,7 +204,11 @@ pub fn live(stream: Stream, session: &Session, wake: &impl Fn()) -> Result<()> {
         conn: Mutex::new(stream.conn),
         socket: stream.sock,
     };
-    session.duplex(wake, |request| link.send(request), |packet| receive(&mut &link,true,packet))
+    session.duplex(
+        wake,
+        |request| link.send(request),
+        |packet| receive(&mut &link, true, packet),
+    )
 }
 
 pub fn next(

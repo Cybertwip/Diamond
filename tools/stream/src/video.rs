@@ -29,6 +29,7 @@ impl FrameRate {
 pub struct Decoder {
     image: ColorImage,
     last: Option<u16>,
+    damage: [usize; 4],
 }
 
 fn rgb(value: u16) -> Color32 {
@@ -56,6 +57,39 @@ impl Decoder {
         Self {
             image: ColorImage::new([WIDTH, HEIGHT], Color32::BLACK),
             last: None,
+            damage: [0, 0, WIDTH, HEIGHT],
+        }
+    }
+
+    // A small animation can touch just one 32x16 tile. Feed the GPU only
+    // the enclosing changed rectangle, including every unpresented delta.
+    // For near-full updates one contiguous copy costs less than row packing.
+    pub fn upload(&self, origin: &mut [usize; 2], pending: Option<ColorImage>) -> ColorImage {
+        let [mut x, mut y, mut right, mut bottom] = self.damage;
+        if let Some(image) = &pending {
+            x = x.min(origin[0]);
+            y = y.min(origin[1]);
+            right = right.max(origin[0] + image.size[0]);
+            bottom = bottom.max(origin[1] + image.size[1]);
+        }
+        let mut pixels = pending.map(|image| image.pixels).unwrap_or_default();
+        pixels.clear();
+        if (right - x) * (bottom - y) >= WIDTH * HEIGHT * 3 / 4 {
+            *origin = [0, 0];
+            pixels.extend_from_slice(&self.image.pixels);
+            return ColorImage {
+                size: [WIDTH, HEIGHT],
+                pixels,
+            };
+        }
+        *origin = [x, y];
+        pixels.reserve((right - x) * (bottom - y));
+        for row in y..bottom {
+            pixels.extend_from_slice(&self.image.pixels[row * WIDTH + x..row * WIDTH + right]);
+        }
+        ColorImage {
+            size: [right - x, bottom - y],
+            pixels,
         }
     }
 
@@ -81,6 +115,7 @@ impl Decoder {
         }
         data = &packet[16..];
         let mut next = 0;
+        let mut damage = [WIDTH, HEIGHT, 0, 0];
         let mut tile = [Color32::BLACK; TILE];
         for _ in 0..count {
             let index = word(&mut data)? as usize;
@@ -107,7 +142,13 @@ impl Decoder {
                     return None;
                 }
             }
-            let start = index / (WIDTH / TW) * TH * WIDTH + index % (WIDTH / TW) * TW;
+            let x = index % (WIDTH / TW) * TW;
+            let y = index / (WIDTH / TW) * TH;
+            damage[0] = damage[0].min(x);
+            damage[1] = damage[1].min(y);
+            damage[2] = damage[2].max(x + TW);
+            damage[3] = damage[3].max(y + TH);
+            let start = y * WIDTH + x;
             for (y, line) in tile.chunks_exact(TW).enumerate() {
                 let offset = start + y * WIDTH;
                 self.image.pixels[offset..offset + TW].copy_from_slice(line);
@@ -116,6 +157,7 @@ impl Decoder {
         if !data.is_empty() {
             return None;
         }
+        self.damage = damage;
         self.last = Some(seq);
         Some(&self.image)
     }
@@ -135,6 +177,44 @@ mod tests {
         let sum = checksum(&packet);
         packet[12..16].copy_from_slice(&sum.to_le_bytes());
         packet
+    }
+
+    #[test]
+    fn pending_upload_includes_all_dirty_tiles_and_their_background() {
+        let mut rx = Decoder::new();
+        let key = (0..COUNT as u16)
+            .flat_map(|i| [i, 1, 512, 0xf800])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        rx.decode(&frame(0, 600, key)).unwrap();
+        let mut origin = [0; 2];
+        let full = rx.upload(&mut origin, None);
+        assert_eq!(full.size, [WIDTH, HEIGHT]);
+        let update = |seq, index, color| {
+            frame(
+                seq,
+                1,
+                [index, 1, 512, color]
+                    .into_iter()
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            )
+        };
+        rx.decode(&update(1, 21, 0x07e0)).unwrap();
+        let patch = rx.upload(&mut origin, None);
+        assert_eq!(origin, [32, 16]);
+        assert_eq!(patch.size, [32, 16]);
+        assert!(patch.pixels.iter().all(|p| *p == Color32::GREEN));
+        rx.decode(&update(2, 63, 0xffff)).unwrap();
+        let both = rx.upload(&mut origin, Some(patch));
+        assert_eq!(origin, [32, 16]);
+        assert_eq!(both.size, [96, 48]);
+        assert_eq!(both[(0, 0)], Color32::GREEN);
+        assert_eq!(both[(32, 16)], Color32::RED);
+        assert_eq!(both[(95, 47)], Color32::WHITE);
+        let last = rx.upload(&mut origin, None);
+        assert_eq!(origin, [96, 48]);
+        assert_eq!(last.size, [32, 16]);
     }
 
     #[test]

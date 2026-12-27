@@ -97,22 +97,32 @@ _style = None
 
 
 def _texture(icon):
+    from .diamond_icons import VIRTUA_ICON_BYTES, VIRTUA_ICON_EDGE
+    from .icons import MAX_ICON, png_size
     if isinstance(icon, Path):
         # The minimal image can decode a PNG with an explicit loader even
         # when Pixbuf's file type discovery fails for a cached app icon.
-        from .icons import MAX_ICON
+        limit = VIRTUA_ICON_BYTES if icon.suffix.lower() == ".png" else MAX_ICON
         try:
             fd = os.open(icon, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
             with os.fdopen(fd, "rb") as source:
                 info = os.fstat(fd)
-                if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_ICON:
+                if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
                     return None
-                icon = source.read(MAX_ICON + 1)
+                icon = source.read(limit + 1)
+                if len(icon) > limit:
+                    return None
         except OSError:
             return None
     if icon:
         # Keep the decoded texture small even in large collections.
         png = icon.startswith(b"\x89PNG\r\n\x1a\n")
+        if png:
+            size = png_size(icon)
+            if not size or not all(0 < n <= VIRTUA_ICON_EDGE for n in size):
+                return None
+        elif len(icon) > MAX_ICON:
+            return None
         try:
             loader = GdkPixbuf.PixbufLoader.new_with_type("png") if png else GdkPixbuf.PixbufLoader()
             loader.connect("size-prepared", lambda ld, w, h: ld.set_size(64, 64))
@@ -121,13 +131,10 @@ def _texture(icon):
             image = loader.get_pixbuf()
         except GLib.Error:
             if png and hasattr(Gdk.Texture, "new_from_bytes"):
-                from .icons import MAX_ICON_EDGE, png_size
-                size = png_size(icon)
-                if size and all(0 < n <= MAX_ICON_EDGE for n in size):
-                    try:
-                        return Gdk.Texture.new_from_bytes(GLib.Bytes.new(icon))
-                    except GLib.Error:
-                        pass
+                try:
+                    return Gdk.Texture.new_from_bytes(GLib.Bytes.new(icon))
+                except GLib.Error:
+                    pass
             return None
         return Gdk.Texture.new_for_pixbuf(image) if image else None
     return None
@@ -257,6 +264,8 @@ class Tile:
         if texture:
             icon = Gtk.Image.new_from_paintable(texture)
             icon.set_pixel_size(58)
+        elif self.blank and self.load_icon:
+            icon = Gtk.Image(pixel_size=58)
         elif self.blank:
             icon = Gtk.Box()
         else:

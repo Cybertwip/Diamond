@@ -40,6 +40,7 @@
 #include "debug-app.h"
 #include "debug-windows-view.h"
 #include "app-gamepads.h"
+#include "app-resolver.h"
 #include "app-input-proxy.h"
 #include "notification-overlay.h"
 #include "video-scanout.h"
@@ -292,32 +293,6 @@ static int copy_file(const char *source, const char *target) {
     errno = error;
     return result;
 }
-// dhcpcd atomically replaces /etc/resolv.conf on each lease. Keep the host
-// directory open in the parent so a browser started before DHCP sees renewals.
-static void refresh_resolver(int directory, const char *target) {
-    if (directory < 0) return;
-    int source = openat(directory,"resolv.conf",O_RDONLY|O_CLOEXEC);
-    if (source < 0) {
-        if (errno == ENOENT) unlink(target);
-        return;
-    }
-    char data[4096], previous[sizeof data];
-    ssize_t size = read(source,data,sizeof data);
-    close(source);
-    if (size <= 0 || size == (ssize_t)sizeof data) return;
-    int old = open(target,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-    if (old >= 0) {
-        ssize_t n = read(old,previous,sizeof previous);
-        close(old);
-        if (n == size && !memcmp(previous,data,(size_t)size)) return;
-    }
-    const char *next = "/tmp/.resolv.conf.new";
-    int fd = open(next,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0644);
-    if (fd < 0) return;
-    bool complete = write(fd,data,(size_t)size) == size;
-    close(fd);
-    if (!complete || rename(next,target) < 0) unlink(next);
-}
 /* The preferences service has already verified the internal userdata layout.
  * Settings/history and credentials are separate private mounts. */
 static void bind_xbox_profile(void) {
@@ -385,6 +360,8 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         errno = error;
         return -1;
     }
+    if (windows_fd>=0 || (windows && getenv("DIAMOND_LAUNCH_ENTRY")))
+        diamond_prefetch_windows(ROOT);
     if (mount("tmpfs",ROOT "/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m")<0) return -1;
     bool graphics_app = !unified && (browser || xbox || android || box86 || virtua || neogeo || debug_app);
     if (books) {
@@ -591,10 +568,10 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
         }
     }
     if (mount("proc",ROOT "/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,"hidepid=2")<0) return -1;
-    // The distribution's resolver points to volatile network configuration.
-    if (copy_file("/etc/resolv.conf",ROOT "/tmp/resolv.conf")<0) {
-        FILE *f=fopen(ROOT "/tmp/resolv.conf","w"); if(f) fclose(f);
-    }
+    int etc = open("/etc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int dns = prepare_resolver(etc, ROOT "/tmp/resolv.conf", ROOT "/etc/resolv.conf");
+    if (etc >= 0) close(etc);
+    if (dns < 0) { perror("App resolver"); return -1; }
     if (chroot(ROOT)<0 || chdir(browser ? browser_dir : (debug_app || xbox || android || box86 || virtua || camera || neogeo || books) ? "/tmp/home" : "/share")<0) return -1;
     setenv("HOME","/tmp/home",1); setenv("TMPDIR","/tmp",1);
     setenv("LANG","C",1); setenv("LC_ALL","C",1);
@@ -1756,11 +1733,7 @@ int main(int argc,char **argv) {
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
     diamond_prefetch_display(ROOT, android || box86 || virtua || camera || books, android || (box86 && !guest) || virtua);
-    if (box86 && guest) {
-        prefetch_startup(ROOT "/usr/bin/box86", 2 << 20);
-        prefetch_startup(ROOT "/usr/lib/i386-linux-gnu/wine/i386-unix/ntdll.so", 1 << 20);
-        prefetch_startup(ROOT "/usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll", 1 << 20);
-    } else if ((android && guest) || debug_apk) {
+    if ((android && guest) || debug_apk) {
         prefetch_startup(ROOT "/opt/diamond-apk/lib/art/libart.so", 4 << 20);
         prefetch_startup(ROOT "/opt/diamond-apk/lib/java/dex/android_translation_layer/api-impl.jar", 2 << 20);
     }
@@ -2033,12 +2006,20 @@ int main(int argc,char **argv) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0) _exit(126);
             if (box86 && guest) {
                 unsetenv("SDL_RENDER_DRIVER");
+                unsetenv("LIBGL_ALWAYS_SOFTWARE");
                 setenv("DIAMOND_REQUIRE_GPU","1",1);
-                if (!*render_node || !configure_app_gl()) {
+                const char *vendor="/usr/share/glvnd/egl_vendor.d/50_diamond.json";
+                if (!access(vendor,R_OK)) setenv("__EGL_VENDOR_LIBRARY_FILENAMES",vendor,1);
+                // Probe in parallel with Python and private profile setup.
+                // Keep synchronous GPU validation for older apps images.
+                if (*render_node && start_windows_probe()) {
+                    unsetenv("DIAMOND_WINDOWS_EGL");
+                } else if (*render_node && configure_app_gl()) {
+                    setenv("DIAMOND_WINDOWS_EGL","1",1);
+                } else {
                     fprintf(stderr,"Windows requires GPU presentation on the J36. Check the Mali driver.\n");
                     _exit(126);
                 }
-                setenv("DIAMOND_WINDOWS_EGL","1",1);
             } else if (guest && *render_node) {
                 unsetenv("SDL_RENDER_DRIVER");
                 (void)configure_app_gl();

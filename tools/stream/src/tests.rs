@@ -266,7 +266,10 @@ fn tls_video_with_real_service_and_revocation() -> Result<()> {
                 assert!(start.elapsed() < Duration::from_secs(1));
                 thread::sleep(Duration::from_micros(200));
             }
-            eprintln!("Control reached the loopback helper in {:?}", start.elapsed());
+            eprintln!(
+                "Control reached the loopback helper in {:?}",
+                start.elapsed()
+            );
         }
         session.share(None, false);
     });
@@ -346,6 +349,64 @@ fn usb_av_with_controls_and_audio_only_packets() -> Result<()> {
     })?;
     let sent = String::from_utf8(bridge.sent)?;
     assert!(sent.ends_with("MIXDBG/2 VIDEO-AV\nMIXDBG/2 VIDEO-AV-NEXT 1000000081000000\nMIXDBG/2 VIDEO-AV-NEXT 1000000081000000\n"));
+    Ok(())
+}
+
+#[test]
+fn usb_duplex_reports_during_video_stalls() -> Result<()> {
+    let Ok(fixture) = env::var("DIAMOND_STREAM_FIXTURE") else {
+        return Ok(());
+    };
+    let data = fs::read(fixture)?;
+    let first = 16 + u32::from_le_bytes(data[8..12].try_into()?) as usize;
+    let mut bridge = Bridge {
+        input: Cursor::new(Vec::new()),
+        sent: Vec::new(),
+    };
+    for text in [
+        "Diamond J36 debug 1\n",
+        "pair-v1 video-dvf1 video-av1 video-pad1 video-pad2\n",
+        &"ab".repeat(32),
+        "trusted\n",
+    ] {
+        bridge.reply(1, text.as_bytes());
+    }
+    for video in [&data[..first], &data[first..]] {
+        let mut packet = (video.len() as u32).to_le_bytes().to_vec();
+        packet.extend([0; 4]);
+        packet.extend_from_slice(video);
+        bridge.reply(2, &packet);
+    }
+    struct Writer(std::sync::mpsc::Sender<Vec<u8>>);
+    impl Write for Writer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.send(bytes.to_vec()).unwrap();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let session = Session::default();
+    session.set_rate(FrameRate::Fps24);
+    let dir = tempfile::tempdir()?;
+    let command = || rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    session.stream(&mut bridge, Some(Box::new(Writer(tx))), dir.path(), &|| {
+        let image = session.latest.lock().unwrap().image.take().unwrap();
+        if image[(639, 479)] == Color32::WHITE {
+            assert_eq!(command(), b"MIXDBG/2 VIDEO-AV-PULL\n");
+            session.stop();
+            return;
+        }
+        assert_eq!(command(), b"MIXDBG/2 VIDEO-AV\n");
+        session.share(Some([16, 0, 0, 0, 129, 0, 0, 0]), false);
+        assert_eq!(command(), b"MIXDBG/2 VIDEO-INPUT 1000000081000000\n");
+        session.share(Some([0; 8]), false);
+        assert_eq!(command(), b"MIXDBG/2 VIDEO-INPUT 0000000000000000\n");
+        session.share(None, false);
+        assert_eq!(command(), b"MIXDBG/2 VIDEO-INPUT\n");
+    })?;
     Ok(())
 }
 

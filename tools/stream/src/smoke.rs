@@ -54,7 +54,7 @@ pub fn check(d: &mut Desktop, el: &ActiveEventLoop, dir: &Path) -> Result<()> {
     d.panel.supports_pad = true;
     d.panel.supports_audio = true;
     d.panel.fps = Some(29.6);
-    d.upload(bars());
+    d.upload([0, 0], bars());
     d.draw(el, vec![egui::UserData::default()]);
     let preview = capture(d, &dir.join("preview.png"))?;
     d.panel.controls.open = true;
@@ -70,7 +70,7 @@ pub fn check(d: &mut Desktop, el: &ActiveEventLoop, dir: &Path) -> Result<()> {
         .with_title("Diamond Stream display test")
         .with_inner_size(LogicalSize::new(800, 450));
     d.attach_output(el, attrs, false)?;
-    d.upload(bars()); // exercise texture reuse
+    d.upload([300, 120], ColorImage::new([32, 16], Color32::RED)); // exercise texture reuse
     d.draw_output(vec![egui::UserData::default()]);
     let output = capture(d, &dir.join("output.png"))?;
     d.end_output();

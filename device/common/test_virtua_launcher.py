@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 
@@ -131,6 +132,34 @@ class VirtuaTests(unittest.TestCase):
         (folder / "manifest.json").write_text('{"title":"Regan_X Deluxe","slug":"regan-x"}')
         item, = launcher.catalog()
         self.assertEqual((item.label, item.key), ("Regan_X Deluxe", str(program)))
+
+    def test_power_game_icon_and_embedded_player(self):
+        root = self.installed / "demo"
+        player = executable(root / "bin/arm")
+        (root / ".mixdbg-entry").write_text("bin/arm")
+        content = root / "Content"
+        content.mkdir()
+        icon = content / "PowerGameIcon.png"
+        icon.write_bytes(b"cover")
+        watch = Watch()
+        entry, = launcher.catalog(watch)
+        self.assertEqual(entry.icon, icon)
+        icon.write_bytes(b"updated cover")
+        self.assertTrue(watch.changed())
+        self.assertNotEqual(next(launcher.catalog(Watch())).revision, entry.revision)
+        (player.parent / "icon.png").write_bytes(b"player cover")
+        self.assertEqual(next(launcher.catalog()).icon, player.parent / "icon.png")
+        (player.parent / "icon.png").unlink()
+        icon.unlink()
+        icon.symlink_to(player)
+        self.assertIsNone(next(launcher.catalog()).icon)
+        image = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + b"\0\0\4\0" * 2
+        with zipfile.ZipFile(player, "a") as archive:
+            archive.writestr("icon.png", image)
+            archive.writestr("Content/icon.png", b"unrelated")
+        self.assertEqual(launcher.player_icon(player), image)
+        self.assertIsNone(launcher.player_icon(icon))
+        self.assertFalse((player.parent / "icon.png").exists())
 
     def test_title_handles_bad_or_missing_metadata(self):
         folder = self.installed / "demo"

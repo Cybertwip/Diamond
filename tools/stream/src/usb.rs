@@ -103,6 +103,7 @@ fn identity(root: &Path) -> Result<PrivateKey> {
 #[derive(Default)]
 pub struct Update {
     pub image: Option<egui::ColorImage>,
+    pub origin: [usize; 2],
     pub pairing: Option<String>,
     pub error: Option<String>,
     pub fps: Option<f32>,
@@ -112,7 +113,6 @@ pub struct Update {
     pub muted: bool,
     input: controls::Pending,
     duplex: bool,
-    pull: bool,
     rate: FrameRate,
 }
 
@@ -215,7 +215,12 @@ impl Session {
             .open()?;
         serial.clear(ClearBuffer::Input)?;
         let writer = serial.try_clone().ok();
-        self.stream(&mut serial, writer.map(|w| w as Box<dyn Write + Send>), &root, wake)
+        self.stream(
+            &mut serial,
+            writer.map(|w| w as Box<dyn Write + Send>),
+            &root,
+            wake,
+        )
     }
 
     fn stream(
@@ -333,16 +338,14 @@ impl Session {
         })
     }
 
-    // One writer owns the wire. A slow read, decode, GPU upload or frame
+    // Only the short command writes serialize. A slow read, decode, GPU upload or frame
     // deadline cannot hold up keyboard/gamepad changes. Coalesce motion to
     // 250 Hz and retain short button taps until their release can follow.
     fn requests(&self, mut send: impl FnMut(Request) -> Result<()>) -> Result<()> {
         let mut sent = None;
-        let mut first = true;
         let mut next = Instant::now();
         loop {
             let mut status = self.latest.lock().unwrap();
-            let mut input = None;
             loop {
                 if self.cancelled() || !status.duplex {
                     drop(status);
@@ -351,30 +354,25 @@ impl Session {
                     }
                     return Ok(());
                 }
-                let changed = !first && status.input.changed_since(sent);
+                let changed = status.input.changed_since(sent);
                 if changed && (Instant::now() >= next || status.input.current().is_none()) {
-                    input = Some(status.input.take());
-                    break;
-                }
-                if status.pull {
                     break;
                 }
                 status = if changed {
-                    self.outgoing.wait_timeout(status, next.saturating_duration_since(Instant::now())).unwrap().0
+                    self.outgoing
+                        .wait_timeout(status, next.saturating_duration_since(Instant::now()))
+                        .unwrap()
+                        .0
                 } else {
                     self.outgoing.wait(status).unwrap()
                 };
             }
-            let pull = std::mem::take(&mut status.pull);
+            let report = status.input.take();
             drop(status);
-            if let Some(report) = input.filter(|report| *report != sent) {
+            if report != sent {
                 send(Request::Input(report))?;
                 sent = report;
                 next = Instant::now() + Duration::from_millis(4);
-            }
-            if pull {
-                send(Request::Frame { first })?;
-                first = false;
             }
         }
     }
@@ -382,21 +380,25 @@ impl Session {
     pub fn duplex(
         &self,
         wake: &impl Fn(),
-        send: impl FnMut(Request) -> Result<()> + Send,
+        mut send: impl FnMut(Request) -> Result<()> + Send,
         mut receive: impl FnMut(&mut Vec<u8>) -> Result<()>,
     ) -> Result<()> {
+        send(Request::Frame { first: true })?;
+        let output = Mutex::new(send);
         self.latest.lock().unwrap().duplex = true;
         thread::scope(|scope| {
-            let writer = scope.spawn(move || {
-                let result = self.requests(send);
+            let writer = scope.spawn(|| {
+                let result = self.requests(|request| output.lock().unwrap()(request));
                 if result.is_err() {
                     self.stop();
                 }
                 result
             });
-            let read = self.frames(wake, true, true, |_, _, packet| {
-                self.latest.lock().unwrap().pull = true;
-                self.outgoing.notify_one();
+            let read = self.frames(wake, true, true, |first, _, packet| {
+                // Write the request before entering a blocking COM-port read.
+                if !first {
+                    output.lock().unwrap()(Request::Frame { first })?;
+                }
                 receive(packet)
             });
             self.latest.lock().unwrap().duplex = false;
@@ -450,25 +452,24 @@ impl Session {
                 packet.as_slice()
             };
             let changed = first || !video.is_empty();
-            let image = if changed {
-                let image = decoder
+            if changed {
+                decoder
                     .decode(video)
                     .ok_or("Damaged or missing video frame. Start the stream again.")?;
                 first = false;
-                Some(image.clone())
-            } else {
-                None
-            };
+            }
             let mut status = self.latest.lock().unwrap();
             status.audio_failed = audio.failed();
             // Decode every delta but keep one pending frame. A replacement
             // coalesced before the UI reads it is not another preview frame.
             let mut published = false;
-            if let Some(image) = image {
-                if status.image.replace(image).is_none() {
+            if changed {
+                let pending = status.image.take();
+                if pending.is_none() {
                     frames += 1;
                     published = true;
                 }
+                status.image = Some(decoder.upload(&mut status.origin, pending));
             }
             let dt = since.elapsed().as_secs_f32();
             if dt >= 1.0 {

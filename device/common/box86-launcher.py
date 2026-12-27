@@ -6,9 +6,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
-import secrets
 import select
-import shutil
 import stat
 import subprocess
 import sys
@@ -21,7 +19,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/apk-starter"
 from apk_starter.diamond_catalog import catalog_renderer
 from apk_starter.diamond_mount import private_mount
 from apk_starter.diamond_library import ProgramFile, RemovedPrograms, visible
-from apk_starter.diamond_icons import windows_title
 
 # The supervisor binds the SD directory /.diamond-windows here in the
 # app namespace. Never create this mount point or fall back to local tmpfs.
@@ -42,8 +39,11 @@ def check_mount(card, mountinfo):
 
 
 def private_dir(path):
-    path.mkdir(mode=0o700, exist_ok=True)
-    info = path.lstat()
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        path.mkdir(mode=0o700, exist_ok=True)
+        info = path.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
             or stat.S_IMODE(info.st_mode) & 0o077):
         raise RuntimeError(f"Unsafe Windows profile directory: {path}")
@@ -144,9 +144,13 @@ def prefix_dir(home):
 def prefix_ready(home):
     prefix = prefix_dir(home)
     try:
-        return (real_directory(prefix / "drive_c") and
-                all(stat.S_ISREG((prefix / name).lstat().st_mode) and (prefix / name).stat().st_size
-                    for name in ("system.reg", "user.reg")))
+        if not real_directory(prefix / "drive_c"):
+            return False
+        for name in ("system.reg", "user.reg"):
+            info = (prefix / name).lstat()
+            if not stat.S_ISREG(info.st_mode) or not info.st_size:
+                return False
+        return True
     except FileNotFoundError:
         return False
 
@@ -176,6 +180,8 @@ def desktop_ready(prefix):
 
 
 def restore_desktop(prefix, system):
+    import secrets
+    import shutil
     """Finish an interrupted Wine file copy without resetting the SD registry."""
     # Wine can return success from -u and still leave a missing/empty PE.
     # These three files are verbatim copies of the runtime's Windows modules.
@@ -365,6 +371,13 @@ def windows_sources(watch=lambda p: None):
         watch(root)
         if real_directory(root):
             yield root, None
+
+
+def windows_title(path):
+    # Parsing desktop metadata pulls in APK, ZIP and image support. A
+    # supervised guest already has a title and doesn't need any of it.
+    from apk_starter.diamond_icons import windows_title as read_title
+    return read_title(path)
 
 
 def display_title(path, fallback):
@@ -705,7 +718,7 @@ def uninstall(program, collection, removed, start):
     if (item.root.parent == DEPLOYMENTS and collection.button_watch is not None
             and os.environ.get("DIAMOND_WINDOWS_MANAGEMENT") == "1"):
         generation = (item.root / ".mixdbg-entry").lstat().st_ino
-        detail = "Remove this Windows package and its companion files. Keep Wine and saved data."
+        detail = "Remove this package and all files created beside it. Keep the shared Windows C: drive."
     elif item.root.parent == DEPLOYMENTS:
         detail = "Keep the USB package and saves. Use Restore hidden apps to show it again."
     elif helper:
@@ -750,6 +763,8 @@ def main():
         print("diamond-windows: preparing", file=sys.stderr, flush=True)
         try:
             finish_graphics(graphics, env)
+            if graphics is not None and env.get("DIAMOND_REQUIRE_GPU") == "1" and not env.get("DIAMOND_WINDOWS_EGL"):
+                raise RuntimeError("Windows requires GPU presentation on the J36. Check the Mali driver.")
             process = start_program(Path(entry), env)
         except (OSError, RuntimeError, ValueError) as error:
             print("diamond-windows: " + preparation_error(error)[0], file=sys.stderr, flush=True)

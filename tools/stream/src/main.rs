@@ -378,12 +378,13 @@ impl Desktop {
                 self.panel.supports_pad = update.supports_pad;
                 self.panel.audio_failed = update.audio_failed;
                 let frame = update.image.take();
+                let origin = update.origin;
                 self.panel.fps = update.fps;
                 drop(update);
                 if let Some(image) = frame {
                     self.panel.live = true;
                     self.panel.connecting = false;
-                    self.upload(image);
+                    self.upload(origin, image);
                 }
             }
         }
@@ -392,10 +393,10 @@ impl Desktop {
 
     // The two surfaces sample one GPU texture. Upload independently of the
     // main window's redraws so minimizing it does not freeze the TV.
-    fn upload(&mut self, image: ColorImage) {
+    fn upload(&mut self, origin: [usize; 2], image: ColorImage) {
         let render = self.painter.render_state().unwrap();
         let delta = if self.allocated {
-            epaint::ImageDelta::partial([0, 0], image, TextureOptions::LINEAR)
+            epaint::ImageDelta::partial(origin, image, TextureOptions::LINEAR)
         } else {
             self.allocated = true;
             epaint::ImageDelta::full(image, TextureOptions::LINEAR)
