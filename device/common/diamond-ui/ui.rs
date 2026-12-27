@@ -189,7 +189,7 @@ fn options(args: &[String]) -> io::Result<Option<Options>> {
 pub(super) fn new_screen(file: File, width: usize, height: usize) -> Screen {
     Screen { file, mapped: None, width, height, stride: width * 4,
         pixels: vec![0; width * height * 4], gpu: None, retiring: None, gpu_scanout_unconfirmed:false, gpu_failed: false,
-        framebuffer_retry: Instant::now(), dashboard_ready: true, light: false }
+        framebuffer_retry: Instant::now(), dashboard_ready: true, splash_valid: false, light: false }
 }
 
 fn bounded_text(path: impl AsRef<Path>, maximum: usize) -> io::Result<String> {
@@ -4577,9 +4577,10 @@ mod volume_overlay_regression {
                 let label=if action==Action::PowerOff {"SHUTTING DOWN"} else {"RESTARTING DIAMOND"};
                 native_splash::draw_system_spinner(&mut expected,0.,label);
                 // Compare everything around the animated facets, including the title.
-                let (top,bottom,left,right)=diamond_j36::boot_splash::Viewport::new(640,480).unwrap().animation_bounds();
                 for y in 0..480 {
-                    let (a,b)=if (top..bottom).contains(&y){(left,right)}else{(640,640)};
+                    let (a,b)=diamond_j36::boot_splash::ANIMATION_RECTS.iter()
+                        .find(|&&(top,bottom,_,_)| (top..bottom).contains(&y))
+                        .map_or((640,640),|&(_,_,left,right)| (left,right));
                     let row=y*640*4;
                     for span in [row..row+4*a,row+4*b..row+4*640] {
                         assert!(screen.pixels[span.clone()]==expected.pixels[span]);

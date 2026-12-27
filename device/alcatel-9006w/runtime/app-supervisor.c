@@ -69,6 +69,7 @@ static const char *app_id;
 static unsigned app_slot;
 static char guest_entry[PATH_MAX];
 static bool unified;
+static int windows_lease = -1; /* Held until this supervisor exits. */
 static bool catalog_app(void) {
     return app_id && (!strcmp(app_id,"android") || !strcmp(app_id,"box86") || !strcmp(app_id,"virtua"));
 }
@@ -118,6 +119,10 @@ static int debug_prepare(void) {
             diamond_debug_apk_available(RUNTIME)) {errno=ENOEXEC;return -1;}
     } else if (debug_kind==DEBUG_APP_WINDOWS) {
         if (!dir || !strchr(debug_entry,'.') || diamond_debug_windows_pe32(debug_program)) return -1;
+        int tile=windows_lease_for_id(debug_id,debug_package);
+        if (tile<0) return -1;
+        close(debug_package);
+        debug_package=tile;
     } else {
 #ifdef DIAMOND_BOX64
         if (debug_native_arm64(debug_program))
@@ -718,10 +723,10 @@ static int debug_mount(void) {
     }
     const char *target=RUNTIME DEBUG_TARGET;
     if (*debug_entry ? new_directory(target,0755,0) : regular(target,0755)) return -1;
-    // Native ELF execution and Wine PE mappings need executable pages.
-    // Only this pinned, read-only private bind permits them; APK uses the
-    // separate noexec file binding above.
-    return diamond_debug_guest_bind(debug_package,debug_source,target,false);
+    if (diamond_debug_guest_bind(debug_package,debug_source,target,false)) return -1;
+    if (debug_kind==DEBUG_APP_WINDOWS)
+        return mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV,NULL);
+    return 0;
 }
 static int shared_runtime(bool service) {
     struct stat st;
@@ -743,7 +748,9 @@ static int shared_runtime(bool service) {
     if (!service) {
         if (bind_mount(SESSION "/tmp", RUNTIME "/tmp", false)) return -1;
         if ((windows || unified) && diamond_windows_volumes(RUNTIME DIAMOND_WIN_VOLUMES)) return -1;
-        if (windows || unified) bind_app_views(RUNTIME WINDOWS_MOUNT,unified ? RUNTIME VIRTUA_MOUNT : NULL);
+        if (windows && *guest_entry) {
+            if (bind_windows_entry(RUNTIME WINDOWS_MOUNT,guest_entry,&windows_lease)) return -1;
+        } else if (windows || unified) bind_app_views(RUNTIME WINDOWS_MOUNT,unified ? RUNTIME VIRTUA_MOUNT : NULL);
         if (launcher && new_directory(inbox.target, 0755, 0)) return -1;
         if (unified && new_directory(RUNTIME DIAMOND_WIN_SD,0755,0)) return -1;
         if (unified && card_access && !managed_profiles && !j13 &&

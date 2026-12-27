@@ -166,6 +166,7 @@ struct dv_capture {
     uint16_t sequence;
     int first;
     uint8_t dirty[DV_TILES];
+    struct dv_band bands[DV_HELPERS + 1];
     struct dv_worker workers[DV_HELPERS];
     unsigned helpers, generation, pending;
     int closing;
@@ -173,8 +174,8 @@ struct dv_capture {
     pthread_cond_t start, done;
 };
 
-/* Split on tile-row boundaries. Each scanline, previous pixel and dirty
- * byte has exactly one writer, with one ordered encoder after the join. */
+/* Split on tile-row boundaries. The same worker packs, compares and
+ * encodes its own rows while they're still in the local cache. */
 static void dv_scan_band(struct dv_capture *c, unsigned index)
 {
     const unsigned bands=c->helpers+1, rows=DV_HEIGHT/DV_TH;
@@ -197,6 +198,8 @@ static void dv_scan_band(struct dv_capture *c, unsigned index)
         }
         memcpy(dst,row,sizeof row);
     }
+    c->bands[index]=dv_encode_band(c->packet,c->pixels,c->first ? NULL : c->dirty,
+                                    first/DV_TH*DV_COLS,end/DV_TH*DV_COLS);
 }
 
 static void *dv_worker_loop(void *opaque)
@@ -296,7 +299,7 @@ static size_t dv_capture_next(struct dv_capture *c)
         while (c->pending) pthread_cond_wait(&c->done,&c->lock);
         pthread_mutex_unlock(&c->lock);
     }
-    size_t size = dv_encode(c->packet, c->sequence, c->pixels, c->first ? NULL : c->dirty);
+    size_t size = dv_finish_frame(c->packet, c->sequence, c->bands, c->helpers+1);
     if (size) ++c->sequence;
     c->first = 0;
     return size;

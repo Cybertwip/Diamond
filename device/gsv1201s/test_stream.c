@@ -182,6 +182,29 @@ static void roundtrip(void)
         pixels[i] = (uint16_t)((i % DV_WIDTH < 320) ? i : i / 111);
     n = dv_encode(packet, 5, pixels, NULL);
     assert(n < DV_MAX_PACKET && decode(n, 47) == DV_FRAME);
+
+    /* Parallel encoding must match the ordered stream byte for byte,
+     * including uneven splits, empty bands and overlapping compaction. */
+    static uint8_t split[DV_MAX_PACKET];
+    for (unsigned count = 1; count <= DV_HELPERS + 1; ++count) {
+        for (unsigned mode = 0; mode < 4; ++mode) {
+            struct dv_band bands[DV_HELPERS + 1];
+            for (unsigned i = 0; i < DV_TILES; ++i)
+                dirty[i] = mode == 0 || (mode == 1 && i >= DV_TILES/2) ||
+                           (mode == 2 && i % 113 == 0);
+            n = dv_encode(packet, 65535, pixels, dirty);
+            memset(split, 0xa5, sizeof split);
+            for (unsigned i = count; i-- > 0;) {
+                unsigned rows = DV_HEIGHT / DV_TH;
+                bands[i] = dv_encode_band(split, pixels, dirty,
+                    (i * rows / count) * DV_COLS, ((i+1) * rows / count) * DV_COLS);
+            }
+            assert(dv_finish_frame(split, 65535, bands, count) == n);
+            assert(!memcmp(packet, split, n));
+            if (n) assert(dv_get32(split+12) ==
+                dv_adler(dv_adler(1, split, 12), split + DV_HEADER, n - DV_HEADER));
+        }
+    }
 }
 
 int main(int argc, char **argv)

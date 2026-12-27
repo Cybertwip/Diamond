@@ -50,26 +50,68 @@ static unsigned dv_pack_tile(uint8_t *out, const uint16_t *src)
     return runs + 1;
 }
 
-/* dirty is one byte per tile, or NULL to send the whole surface. */
-static size_t dv_encode(uint8_t packet[DV_MAX_PACKET], uint16_t sequence,
-                        const uint16_t pixels[DV_PIXELS], const uint8_t *dirty)
+/* Reserve each band its worst-case space inside the output packet. Workers
+ * can compress and checksum disjoint tile rows without temporary frames. */
+struct dv_band {
+    uint8_t *start;
+    size_t size;
+    unsigned count;
+    uint32_t sum;
+};
+
+static inline struct dv_band dv_encode_band(uint8_t *packet, const uint16_t *pixels,
+                                            const uint8_t *dirty, unsigned first, unsigned end)
 {
-    size_t pos = DV_HEADER;
+    uint8_t *start = packet + DV_HEADER + first * (DV_TILE_BYTES + 4);
+    size_t pos = 0;
     unsigned count = 0;
-    for (unsigned i = 0; i < DV_TILES; ++i) {
+    for (unsigned i = first; i < end; ++i) {
         if (dirty && !dirty[i]) continue;
-        unsigned runs = dv_pack_tile(packet + pos + 4, pixels + dv_offset(i));
-        dv_put16(packet + pos, i);
-        dv_put16(packet + pos + 2, runs);
+        unsigned runs = dv_pack_tile(start + pos + 4, pixels + dv_offset(i));
+        dv_put16(start + pos, i);
+        dv_put16(start + pos + 2, runs);
         pos += 4 + (runs ? runs * 4 : DV_TILE_BYTES);
         ++count;
+    }
+    return (struct dv_band){start, pos, count, dv_adler(0, start, pos)};
+}
+
+static inline size_t dv_finish_frame(uint8_t *packet, uint16_t sequence,
+                                     const struct dv_band *bands, unsigned n)
+{
+    size_t size = 0;
+    unsigned count = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        count += bands[i].count;
+        size += bands[i].size;
     }
     if (!count) return 0;
     packet[0] = 'D'; packet[1] = 'V'; packet[2] = 'F'; packet[3] = '1';
     dv_put16(packet + 4, sequence);
     dv_put16(packet + 6, count);
-    dv_put32(packet + 8, pos - DV_HEADER);
-    dv_put32(packet + 12, dv_adler(dv_adler(1, packet, 12), packet + DV_HEADER, pos - DV_HEADER));
-    return pos;
+    dv_put32(packet + 8, size);
+    uint32_t sum = dv_adler(1, packet, 12);
+    uint32_t a = sum & 65535, b = sum >> 16;
+    uint8_t *out = packet + DV_HEADER;
+    for (unsigned i = 0; i < n; ++i) {
+        const struct dv_band *part = &bands[i];
+        if (!part->size) continue;
+        /* A zero-seeded band's second sum needs the preceding first sum
+         * once per byte. Reduce the length first to stay within uint32_t. */
+        b = (b + (part->sum >> 16) + (uint32_t)(part->size % 65521) * a) % 65521;
+        a = (a + (part->sum & 65535)) % 65521;
+        if (out != part->start) memmove(out, part->start, part->size);
+        out += part->size;
+    }
+    dv_put32(packet + 12, (b << 16) | a);
+    return DV_HEADER + size;
+}
+
+/* dirty is one byte per tile, or NULL to send the whole surface. */
+static inline size_t dv_encode(uint8_t packet[DV_MAX_PACKET], uint16_t sequence,
+                               const uint16_t pixels[DV_PIXELS], const uint8_t *dirty)
+{
+    struct dv_band band = dv_encode_band(packet, pixels, dirty, 0, DV_TILES);
+    return dv_finish_frame(packet, sequence, &band, 1);
 }
 #endif

@@ -35,6 +35,7 @@
 #include <unistd.h>
 #include "panel-capture.h"
 #include "stream-pad.h"
+#include "stream-output.h"
 
 /* ── uapi, by hand ──────────────────────────────────────────────────────────────
  *
@@ -1016,6 +1017,13 @@ static unsigned copy_frame(const struct source *s, const struct sink *k,
     return 1;
 }
 
+static int send_panel(int fd, uint8_t *data, size_t bytes)
+{
+    (void)fd;
+    dv_put32(data-4, (uint32_t)bytes);
+    return fwrite(data-4, 1, bytes+4, stdout) != bytes+4 || fflush(stdout);
+}
+
 /* Standalone DVF1 capture for recording or piping to a receiver. */
 static int stream_session(const char *fbpath, int once, int pull)
 {
@@ -1030,6 +1038,7 @@ static int stream_session(const char *fbpath, int once, int pull)
     }
     struct pacing pace = { .fps = 30 };
     struct stream_pad pad = {.fd=-1};
+    struct stream_output_worker output = {0};
     int result = 0;
     while (!stop_requested) {
         /* The LAN service owns pacing. Never sample or queue another
@@ -1037,6 +1046,18 @@ static int stream_session(const char *fbpath, int once, int pull)
         int audio=0;
         if (pull) {
             int cmd=getchar();
+            if (cmd=='V') {
+                if (stream_request(&output,capture,STDOUT_FILENO,send_panel)) { result=1; break; }
+                if (once) break;
+                continue;
+            }
+            if (cmd=='R') { stream_pad_close(&pad); continue; }
+            if (cmd=='I') {
+                uint8_t state[8];
+                if (fread(state,1,8,stdin)!=8 || stream_pad_apply(&pad,state)) { result=1; break; }
+                continue;
+            }
+            if (stream_drain(&output)) { result=1; break; }
             audio=cmd=='A' || cmd=='B';
             if (cmd=='P' || cmd=='B') {
                 uint8_t state[8];
@@ -1048,8 +1069,7 @@ static int stream_session(const char *fbpath, int once, int pull)
         uint8_t *data;
         size_t bytes = dv_capture_pull(capture,audio,&data);
         if (pull) {
-            dv_put32(data-4, (uint32_t)bytes);
-            if (fwrite(data-4, 1, bytes+4, stdout) != bytes+4 || fflush(stdout)) {
+            if (send_panel(STDOUT_FILENO,data,bytes)) {
                 result = 1;
                 break;
             }
@@ -1072,6 +1092,7 @@ static int stream_session(const char *fbpath, int once, int pull)
         }
     }
     stream_pad_close(&pad);
+    if (stream_drain(&output)) result=1;
     dv_capture_close(capture);
     return result;
 }
@@ -1239,6 +1260,7 @@ static void usage(void)
 "  -o        mirror one frame and exit, for testing\n"
 "  -w        send a 640x480 RGB565 DVF1 byte stream on stdout instead of DRM\n"
 "  -p        reply to each F on stdin with a little-endian length and DVF1 frame\n"
+"  -q        report streaming protocol support without opening the panel\n"
 "  -s        scan without changing the display\n"
 "  -v        print device selection and frame statistics\n"
 "  -h        show this help\n"
@@ -1254,7 +1276,7 @@ int main(int argc, char **argv)
     int opt;
     struct sigaction sa;
 
-    while ((opt = getopt(argc, argv, "f:n:1oswpvh")) != -1) {
+    while ((opt = getopt(argc, argv, "f:n:1oswpqvh")) != -1) {
         switch (opt) {
         case 'f': fbpath = optarg; break;
         case 'n': allow_name = optarg; break;
@@ -1265,6 +1287,7 @@ int main(int argc, char **argv)
         case 'o': once = 1; publishing = 0; break;
         case 'w': stream_output = 1; publishing = 0; break;
         case 'p': stream_output = 1; publishing = 0; pull = 1; break;
+        case 'q': puts("diamond-av/2"); return 0;
         case 's': scan_only = 1; verbose = 1; publishing = 0; break;
         case 'v': verbose = 1; break;
         case 'h': usage(); return 0;

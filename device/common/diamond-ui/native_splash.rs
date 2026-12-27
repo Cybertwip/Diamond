@@ -4,10 +4,19 @@
 use super::super::Screen;
 use diamond_j36::boot_splash::{self,Viewport,Facet,Spinner,Style};
 
+fn viewport(screen:&Screen) -> Viewport {
+    let view=Viewport::new(screen.width,screen.height).expect("validated display dimensions");
+    // The J13 renderer retains everything outside its centered 384px tile.
+    // Keep both the gem and the ring's outer glow inside that tile.
+    if cfg!(feature="joinet-j13") && (screen.width,screen.height)==(1024,600) {
+        view.limit_artwork_height(456)
+    } else {view}
+}
+
 pub struct Scene {viewport:Viewport,base:Vec<u8>,width:usize,height:usize,first:bool}
 impl Scene {
     pub fn new(screen:&mut Screen)->Self {
-        let viewport=Viewport::new(screen.width,screen.height).expect("validated display dimensions");
+        let viewport=viewport(screen);
         let gpu=screen.gpu.take();
         background(screen,viewport);caption(screen,viewport,boot_splash::message(8,false));
         for pixel in screen.pixels.chunks_exact_mut(4){pixel[3]=255;}
@@ -47,7 +56,7 @@ pub fn draw_application_spinner(screen:&mut Screen,elapsed_seconds:f32) {
 
 /// The same Diamond geometry and spin cadence for application and power transitions.
 pub fn draw_system_spinner(screen:&mut Screen,elapsed_seconds:f32,label:&str) {
-    let viewport=Viewport::new(screen.width,screen.height).expect("validated dimensions");
+    let viewport=viewport(screen);
     let phase=boot_splash::spin_phase((elapsed_seconds.max(0.)*1_000_000.) as u128);
     background(screen,viewport);caption(screen,viewport,label);
     for facet in boot_splash::facets(6,phase,Style {zoom:85,tint:[248,255,255]}) {draw_facet(screen,viewport,facet);}
@@ -115,21 +124,29 @@ fn draw_spinner(screen: &mut Screen, viewport: Viewport, phase: usize) {
     };
     // Interpolate the shading between concentric strips on the GPU. Keep
     // samples close together on the bright rim and wider apart in the glow.
+    // The J13 sends the entire mesh through a socket on every update.
+    // At its 15px radius a 20-sided rim differs by less than 0.2px.
+    const SPOKES: usize = if cfg!(feature="joinet-j13") {20} else {64};
+    #[cfg(feature="joinet-j13")]
+    const OFFSETS: [f32;7] = [-10., -2.5, -1.25, 0., 1.25, 2.5, 10.];
+    #[cfg(not(feature="joinet-j13"))]
+    const OFFSETS: [f32;9] = [-10., -4., -2.25, -1., 0., 1., 2.25, 4., 10.];
     let spoke = |i: usize| {
-        let (sin, cos) = (i as f32 * core::f32::consts::TAU / 64.).sin_cos();
-        [-10., -5., -2.5, -1.5, -0.75, 0., 0.75, 1.5, 2.5, 5., 10.].map(|offset| {
+        let (sin, cos) = (i as f32 * core::f32::consts::TAU / SPOKES as f32).sin_cos();
+        OFFSETS.map(|offset| {
             let radius = Spinner::RADIUS + offset;
             let (x, y) = (cos*radius, sin*radius);
             ((ring.center.0 + x*ring.scale, ring.center.1 + y*ring.scale), ring.color(x, y))
         })
     };
     let mut prev = spoke(0);
-    for i in 1..=64 {
-        let next = spoke(i % 64);
+    for i in 1..=SPOKES {
+        let next = spoke(i % SPOKES);
         for j in 1..next.len() {
             let (a, b, c, d) = (prev[j-1], prev[j], next[j], next[j-1]);
             for (point, color) in [a, b, c, a, c, d] {
-                gpu.vertex(point, color, (-1., -1.), 1., screen.width, screen.height);
+                // Keep the glowing arc in the same translucent batch as the facets.
+                gpu.vertex(point, color, (-1., -1.), 255./256., screen.width, screen.height);
             }
         }
         prev = next;

@@ -56,6 +56,17 @@ impl Viewport {
             top: (height-artwork_height)/2, artwork_width, artwork_height })
     }
 
+    /// Keep all animation inside a centered scanout crop on retained displays.
+    pub fn limit_artwork_height(mut self, height: usize) -> Self {
+        if height > 0 && height < self.artwork_height {
+            self.artwork_height = height;
+            self.artwork_width = (height * WIDTH / HEIGHT).max(1);
+            self.top = (self.height - height) / 2;
+            self.left = (self.width - self.artwork_width) / 2;
+        }
+        self
+    }
+
     /// Exclusive bottom/right bounds, in destination pixels.
     pub fn artwork_bounds(&self) -> (usize, usize, usize, usize) {
         (self.top, self.top+self.artwork_height, self.left, self.left+self.artwork_width)

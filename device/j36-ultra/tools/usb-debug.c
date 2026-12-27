@@ -27,6 +27,7 @@
 #else
 #include "panel-capture.h"
 #include "stream-pad.h"
+#include "stream-output.h"
 #define DEBUG_HELLO "Diamond J36 debug 1\n"
 #define DEBUG_NAME "Virtua J36 Ultra"
 #define DEBUG_RUNTIME "/usb/system/apps"
@@ -96,7 +97,7 @@ static int snapshot(const char *command, int app_storage)
         return snprintf(reply,sizeof reply,
             "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1 typed-apps-v1 apkm-v1"
 #ifndef DIAMOND_DEBUG_PIXI7
-            " video-dvf1 video-pad1 video-av1"
+            " video-dvf1 video-pad1 video-av1 video-pad2"
 #endif
             "%s%s%s\n",
             !access(UPDATE_CLIENT,X_OK) ? " app-update-v1" : "",
@@ -243,6 +244,17 @@ static int send_all(int fd, const char *p, int n)
 #include "debug-files.h"
 #include "debug-pair.h"
 
+#ifndef DIAMOND_DEBUG_PIXI7
+static int send_video(int fd, uint8_t *data, size_t n)
+{
+    char header[DV_PREFIX];
+    int len = snprintf(header,sizeof header,"MIXDBG/2 OK %zu\n",n);
+    if (len <= 0 || len >= DV_PREFIX) return -1;
+    memcpy(data-len,header,len);
+    return send_all(fd,(const char *)data-len,(int)n+len);
+}
+#endif
+
 /* Give one authenticated session to the same receiver used for Wi-Fi.
  * No command arguments or filesystem paths come from the host. */
 static int receive_update(int fd)
@@ -292,6 +304,7 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
 #ifndef DIAMOND_DEBUG_PIXI7
     struct dv_capture *video = NULL;
     struct stream_pad pad = {.fd=-1};
+    struct stream_output_worker output = {0};
 #endif
     for (;;) {
         struct pollfd pfd = { .fd = fd, .events = POLLIN };
@@ -305,6 +318,7 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
 #ifndef DIAMOND_DEBUG_PIXI7
         if (!ready && video && !used) {
             stream_pad_close(&pad);
+            if (stream_drain(&output)) break;
             dv_capture_close(video);
             video = NULL;
             continue;
@@ -328,6 +342,29 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
             discard_package(&package);
         }
 #ifndef DIAMOND_DEBUG_PIXI7
+        /* PAD2 begins after the first authenticated VIDEO-AV reply. Input
+         * changes are one-way and may arrive while the previous frame is
+         * still being encoded or waiting for space on the USB endpoint. */
+        if (video && pair.authorized) {
+            if (!strcmp(cmd,"MIXDBG/2 VIDEO-AV-PULL")) {
+                if (stream_request(&output,video,fd,send_video)) break;
+                continue;
+            }
+            if (!strcmp(cmd,"MIXDBG/2 VIDEO-INPUT")) {
+                stream_pad_close(&pad);
+                continue;
+            }
+            const char input[] = "MIXDBG/2 VIDEO-INPUT ";
+            if (!strncmp(cmd,input,sizeof input-1)) {
+                uint8_t state[8];
+                if (!stream_pad_decode(cmd+sizeof input-1,state) &&
+                    !stream_pad_apply(&pad,state)) continue;
+                stream_pad_close(&pad);
+                if (stream_drain(&output) || v2_reply(fd,"ERR","Stream controller unavailable")) break;
+                continue;
+            }
+        }
+        if (stream_drain(&output)) break;
         /* Pull exactly one frame per authenticated command. A new greeting,
          * revocation, other operation or idle host drops the previous image. */
         int audio=!strncmp(cmd,"MIXDBG/2 VIDEO-AV",17);
@@ -361,11 +398,7 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
                 }
                 uint8_t *data;
                 size_t n=dv_capture_pull(video,audio,&data);
-                char header[DV_PREFIX];
-                int len=snprintf(header,sizeof header,"MIXDBG/2 OK %zu\n",n);
-                if (len<=0 || len>=DV_PREFIX) break;
-                memcpy(data-len,header,len);
-                if (send_all(fd,(const char *)data-len,(int)n+len)) break;
+                if (send_video(fd,data,n)) break;
 #endif
             } else if (paths && !strcmp(cmd+9,"CTW")) {
                 discard_package(&package);
@@ -392,6 +425,7 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
     }
 #ifndef DIAMOND_DEBUG_PIXI7
     stream_pad_close(&pad);
+    stream_drain(&output);
     dv_capture_close(video);
 #endif
     discard_package(&package);

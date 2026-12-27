@@ -372,6 +372,17 @@ done: ;
     return rc;
 }
 
+static inline int windows_lease_for_id(const char *id,int package)
+{
+    int apps=view_directory(AT_FDCWD,DEBUG_APPS);
+    if (apps<0) return -1;
+    int tile=windows_launch_view(apps,id,package);
+    int error=errno;
+    close(apps);
+    errno=error;
+    return tile;
+}
+
 static inline int mount_deployment(int view,const char *target,unsigned long flags)
 {
     char source[64];
@@ -398,10 +409,7 @@ static inline int bind_windows_entry(const char *target,const char *entry,int *l
     if (!app_name(id) || snprintf(dest,sizeof dest,"%s/%s",target,id)>=(int)sizeof dest) {
         errno=EINVAL; return -1;
     }
-    int apps=view_directory(AT_FDCWD,DEBUG_APPS);
-    if (apps<0) return -1;
-    int tile=windows_launch_view(apps,id,-1);
-    close(apps);
+    int tile=windows_lease_for_id(id,-1);
     if (tile<0) return -1;
     if (mkdir(target,0755) || mount_deployment(tile,dest,0)) {
         int error=errno; close(tile); errno=error; return -1;

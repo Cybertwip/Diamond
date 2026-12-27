@@ -65,6 +65,7 @@ static bool notification_changed;
 #include "media-controls.h"
 static int media_focus=PLAY_PAUSE;
 static bool books, unified;
+static int windows_lease = -1; /* Held until this supervisor exits. */
 static bool dashboard_controls;
 static bool music_controls, media_paused;
 static uint64_t controls_until;
@@ -454,7 +455,10 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     if (box86 && !windows) { errno=ENOENT; return -1; }
     if (windows || unified) {
         if (diamond_windows_volumes(ROOT DIAMOND_WIN_VOLUMES)) return -1;
-        bind_app_views(ROOT WINDOWS_MOUNT,unified ? ROOT VIRTUA_MOUNT : NULL);
+        const char *entry=windows ? getenv("DIAMOND_LAUNCH_ENTRY") : NULL;
+        if (entry) {
+            if (bind_windows_entry(ROOT WINDOWS_MOUNT,entry,&windows_lease)) return -1;
+        } else bind_app_views(ROOT WINDOWS_MOUNT,unified ? ROOT VIRTUA_MOUNT : NULL);
     }
     if (unified || windows || android || virtua) {
         const struct diamond_sd_profile profiles[]=DIAMOND_COLLECTION_PROFILES(ROOT);
@@ -512,9 +516,9 @@ static int enter_runtime(bool browser, bool xbox, bool android, bool box86, bool
     if (debug_app && apk_fd < 0) {
         if (windows_fd >= 0) {
             const char *game = ROOT "/tmp/game";
-            /* Wine maps PE image sections executable; keep this selected
-             * package read-only and never host-exec its entry. */
-            if (mkdir(game, 0755) || diamond_debug_guest_bind(windows_fd, guest_source, game, false)) return -1;
+            /* Only the pinned Windows view can accept installer output. */
+            if (mkdir(game,0755) || diamond_debug_guest_bind(windows_fd,guest_source,game,false) ||
+                mount(NULL,game,NULL,MS_BIND|MS_REMOUNT|MS_NODEV|MS_NOSUID,NULL)) return -1;
         } else if (library_fd >= 0) {
             char source[64], path[PATH_MAX];
             struct stat before, after;
@@ -1631,6 +1635,12 @@ int main(int argc,char **argv) {
         if (!debug_apk && !debug_windows && kind != DEBUG_APP_LINUX) {
             fprintf(stderr, "Deployed guest kind is not available in this runtime.\n"); return 1;
         }
+        if (debug_windows) {
+            int tile=windows_lease_for_id(argv[2],package);
+            if (tile<0) { perror("Windows deployment"); return 1; }
+            close(package);
+            package=tile;
+        }
         if ((debug_apk || debug_windows) &&
             diamond_debug_guest_source(debug_apk ? program : package, guest_source)) {
             perror("Locate deployed guest package"); return 1;
@@ -1789,11 +1799,10 @@ int main(int argc,char **argv) {
             close(program);
             program = entry;
         }
-        close(package); package = local;
-        /* Keep a lease in the supervisor while the app is active. A Windows
-         * mount uses the package directory itself rather than the full store. */
-        if (debug_windows && (flock(package, LOCK_SH | LOCK_NB) ||
+        /* Acquire the in-guest lease before dropping the original one. */
+        if (debug_windows && (flock(local, LOCK_SH | LOCK_NB) ||
             diamond_debug_windows_preflight(program))) return 1;
+        close(package); package = local;
     }
     if (library_game) {
         package=open("/tmp/game",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
