@@ -57,6 +57,9 @@ def source_key(bits, compiler, box_compiler):
         return not {".git", "__pycache__", ".pytest_cache", "target"}.intersection(path.parts)
     return identity({
         "architecture": ARCH[bits], "compiler": compiler, "box_compiler": box_compiler,
+        # The Mac worker supplies the executable separately from the Go
+        # sources. Include the exact binary the runtime will actually ship.
+        "ota_client": digest_file(Path(ota)) if (ota := os.environ.get("DIAMOND_OTA_CLIENT")) else None,
         "windows": win32_setting(), "xcloud_fast": runtime.openxcloud_fast_dev(),
         "refresh": runtime.debian_cache.refresh_label(), "android": android["source_id"](),
         "files": {p.relative_to(ROOT).as_posix(): digest_file(p) for p in files},

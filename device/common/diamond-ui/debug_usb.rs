@@ -50,6 +50,9 @@ fn launch(app:&mut App,logs:&mut Launches,id:&str,args:&[String],w:usize,h:usize
     let (token,out)=logs.begin(id)?;
     let session=super::app_bridge::Session::spawn_debug(id,args,w,h-APP_TOP as usize,out.clone())
         .inspect_err(|error|out.failed(error))?;
+    // A parked game grid has no external session. Retain its card when the
+    // debug runner takes the foreground slot.
+    app.save_card();
     app.flow=Default::default();
     app.session=Some(session);app.debug_run=Some(id.into());
     app.app_return=app.page;

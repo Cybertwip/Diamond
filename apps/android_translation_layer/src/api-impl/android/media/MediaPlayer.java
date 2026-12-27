@@ -92,12 +92,14 @@ public class MediaPlayer implements AudioRouting {
 	private int videoHeight;
 	private volatile Surface surface;
 	private volatile int position;
-	private int generation; // a reset/release makes pending events and asynchronous prepares stale
+	private volatile int generation; // a stop/reset/release makes pending events and asynchronous prepares stale
 
 	private final Object lock = new Object();
 	/* guarded by lock */
 	private Thread thread;
 	private boolean playing;
+	private final Object musicOutput = new Object();
+	private PlaybackMetrics metrics = new PlaybackMetrics();
 	private boolean completed;
 	private boolean looping;
 	private int seekRequest = -1;
@@ -120,6 +122,15 @@ public class MediaPlayer implements AudioRouting {
 	private OnSeekCompleteListener onSeekCompleteListener;
 	private OnVideoSizeChangedListener onVideoSizeChangedListener;
 	private OnInfoListener onInfoListener;
+	private volatile OnBufferingUpdateListener bufferingListener;
+	private volatile int lastBufferPercent = -1;
+	private boolean progressive;
+	private SurfaceHolder holder;
+	private boolean screenOnWhilePlaying;
+	private android.os.PowerManager.WakeLock wakeLock;
+	private boolean hasOutput;
+	private final Map<AudioRouting.OnRoutingChangedListener, Handler> routingListeners = new java.util.HashMap<>();
+	private AudioAttributes audioAttributes = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build();
 
 	public MediaPlayer() {
 		Looper looper = Looper.myLooper();
@@ -292,28 +303,48 @@ public class MediaPlayer implements AudioRouting {
 
 	public void prepareAsync() {
 		int gen = generation;
+		// Keep the source stable if reset() closes the descriptor while open is pending.
+		String sourcePath = path;
+		MediaDataSource source = dataSource;
+		long offset = fdOffset, length = fdLength;
+		final FileDescriptor sourceFd;
+		try {
+			sourceFd = fd == null ? null : Os.dup(fd);
+		} catch (ErrnoException e) {
+			postEvent(() -> error(MEDIA_ERROR_UNKNOWN, MEDIA_ERROR_IO));
+			return;
+		}
 		new Thread(() -> {
-			long player = open();
-			eventHandler.post(() -> {
-				if (gen != generation) {
+			long player = native_open(sourcePath, sourceFd == null ? -1 : sourceFd.getInt$(), offset, length, source);
+			if (!eventHandler.post(() -> {
+				if (gen != generation || player == 0) {
 					if (player != 0)
 						native_release(player);
+					closeDescriptor(sourceFd);
+					if (gen == generation)
+						error(MEDIA_ERROR_UNKNOWN, MEDIA_ERROR_UNSUPPORTED);
 					return;
 				}
-				if (player == 0) {
-					error(MEDIA_ERROR_UNKNOWN, MEDIA_ERROR_UNSUPPORTED);
-					return;
-				}
+				closeDescriptor(fd);
+				fd = sourceFd;
 				prepared(player);
 				videoSizeChanged();
-				if (onPreparedListener != null)
+				if (gen == generation && onPreparedListener != null)
 					onPreparedListener.onPrepared(this);
-			});
+			})) {
+				if (player != 0)
+					native_release(player);
+				closeDescriptor(sourceFd);
+			}
 		}, "MediaPlayer prepare").start();
 	}
 
 	private void prepared(long player) {
 		nativePlayer = player;
+		hasOutput = native_hasOutput(player);
+		progressive = path != null && (path.regionMatches(true, 0, "http://", 0, 7)
+		                              || path.regionMatches(true, 0, "https://", 0, 8));
+		lastBufferPercent = -1;
 		native_setPlaybackRate(player, speed, pitch);
 		duration = native_getDuration(player);
 		int size = native_getVideoSize(player);
@@ -336,6 +367,10 @@ public class MediaPlayer implements AudioRouting {
 
 	/* AOSP: an error not handled by the OnErrorListener completes the playback */
 	private void error(int what, int extra) {
+		synchronized (lock) {
+			metrics.errors++;
+			metrics.errorCode = what;
+		}
 		System.out.println("MediaPlayer error (" + what + ", " + extra + ")");
 		boolean handled = onErrorListener != null && onErrorListener.onError(this, what, extra);
 		if (!handled && onCompletionListener != null)
@@ -425,8 +460,13 @@ public class MediaPlayer implements AudioRouting {
 				}
 				continue;
 			}
-			if (wait >= -VIDEO_MAX_LATE_MS)
+			if (wait >= -VIDEO_MAX_LATE_MS) {
 				render(player, pts);
+			} else {
+				synchronized (lock) {
+					metrics.dropped++;
+				}
+			}
 			pts = -1;
 		}
 	}
@@ -444,6 +484,7 @@ public class MediaPlayer implements AudioRouting {
 			return;
 		/* NuPlayer's renderer: once, with the first frame shown while playing */
 		synchronized (lock) {
+			metrics.frames++;
 			if (videoRenderingStarted || !playing)
 				return;
 			videoRenderingStarted = true;
@@ -500,6 +541,11 @@ public class MediaPlayer implements AudioRouting {
 				running = true;
 			}
 			int ret = native_step(player, left, right, loop);
+			if (progressive && bufferingListener != null && (ret >= 0 || ret == STEP_END)) {
+				int percent = native_bufferedPercent(player, surface != null);
+				if (percent >= 0)
+					reportBuffering(ret == STEP_END ? 100 : percent);
+			}
 			if (ret >= 0) {
 				position = ret;
 				continue;
@@ -507,10 +553,11 @@ public class MediaPlayer implements AudioRouting {
 			if (ret == STEP_END)
 				native_drain(player); /* still playing: the video shows its last frames meanwhile */
 			synchronized (lock) {
-				playing = false;
+				setPlayingLocked(false);
 				completed = true;
 			}
 			running = false;
+			postEvent(this::updatePlaybackState);
 			if (ret == STEP_END) {
 				/* AOSP: the next player starts when this one has played everything */
 				MediaPlayer next = nextPlayer;
@@ -544,20 +591,22 @@ public class MediaPlayer implements AudioRouting {
 				seekRequest = 0;
 				seekVideo(0);
 			}
-			playing = true;
+			setPlayingLocked(true);
 			paused = false;
 			ensureThread();
 			lock.notifyAll();
 		}
+		updatePlaybackState();
 	}
 
 	public void pause() {
 		synchronized (lock) {
 			if (playing)
 				paused = true;
-			playing = false;
+			setPlayingLocked(false);
 			lock.notifyAll();
 		}
+		updatePlaybackState();
 	}
 
 	/* AOSP: before prepare only kept; once prepared speed 0 pauses (keeping the previous speed for start()), another
@@ -669,10 +718,11 @@ public class MediaPlayer implements AudioRouting {
 			thread = null;
 			v = videoThread;
 			videoThread = null;
-			playing = false;
+			setPlayingLocked(false);
 			seekRequest = -1;
 			lock.notifyAll();
 		}
+		updatePlaybackState();
 		for (Thread join : new Thread[] {t, v}) {
 			if (join == null)
 				continue;
@@ -681,9 +731,11 @@ public class MediaPlayer implements AudioRouting {
 			} catch (InterruptedException e) {
 			}
 		}
+		generation++;
 		if (nativePlayer != 0)
 			native_release(nativePlayer);
 		nativePlayer = 0;
+		hasOutput = false;
 		position = 0;
 		synchronized (lock) {
 			paused = false;
@@ -693,11 +745,13 @@ public class MediaPlayer implements AudioRouting {
 
 	public void reset() {
 		stop();
-		generation++;
-		eventHandler.removeCallbacksAndMessages(null);
+		// Stale prepare callbacks must run to free any decoder and descriptor they own.
 		closeSource();
 		synchronized (lock) {
 			looping = false;
+			metrics = new PlaybackMetrics();
+			duration = -1;
+			videoWidth = videoHeight = 0;
 		}
 		speed = pitch = 1.f;
 		nextPlayer = null;
@@ -711,16 +765,26 @@ public class MediaPlayer implements AudioRouting {
 		onSeekCompleteListener = null;
 		onVideoSizeChangedListener = null;
 		onInfoListener = null;
+		bufferingListener = null;
+		synchronized (routingListeners) {
+			routingListeners.clear();
+		}
+		wakeLock = null;
+		holder = null;
 		surface = null;
 	}
 
-	private void closeSource() {
+	private static void closeDescriptor(FileDescriptor fd) {
 		if (fd != null) {
 			try {
 				Os.close(fd);
 			} catch (ErrnoException e) {
 			}
 		}
+	}
+
+	private void closeSource() {
+		closeDescriptor(fd);
 		fd = null;
 		path = null;
 		if (dataSource != null) {
@@ -755,9 +819,14 @@ public class MediaPlayer implements AudioRouting {
 	/* AOSP: the video goes to the holder's Surface (null: no video output) */
 	public void setDisplay(SurfaceHolder sh) {
 		setSurface(sh != null ? sh.getSurface() : null);
+		holder = sh;
+		updatePlaybackState();
 	}
 
 	public void setSurface(Surface surface) {
+		if (holder != null)
+			holder.setKeepScreenOn(false);
+		holder = null;
 		this.surface = surface;
 		synchronized (lock) {
 			if (thread != null && nativePlayer != 0)
@@ -782,17 +851,76 @@ public class MediaPlayer implements AudioRouting {
 		videoScalingMode = mode;
 	}
 
-	public void setScreenOnWhilePlaying(boolean screenOn) {}
+	public void setScreenOnWhilePlaying(boolean screenOn) {
+		screenOnWhilePlaying = screenOn;
+		updatePlaybackState();
+	}
 
-	/* AOSP's NuPlayer reports buffering for streamed sources (its cache); there is no cache here, so there is no
-	 * buffering to report, as for local files in AOSP */
-	public void setOnBufferingUpdateListener(OnBufferingUpdateListener listener) {}
+	private boolean routed;
+
+	private void setPlayingLocked(boolean active) {
+		if (playing == active)
+			return;
+		metrics.setPlaying(active, System.nanoTime());
+		playing = active;
+		AudioManager.updateMusicOutput(musicOutput, AudioAttributes.toLegacyStreamType(audioAttributes), active && hasOutput);
+	}
+
+	private void updatePlaybackState() {
+		boolean active = isPlaying();
+		if (wakeLock != null && wakeLock.isHeld() != active) {
+			if (active)
+				wakeLock.acquire();
+			else
+				wakeLock.release();
+		}
+		if (holder != null)
+			holder.setKeepScreenOn(active && screenOnWhilePlaying);
+		synchronized (routingListeners) {
+			if (routed == (active && hasOutput))
+				return;
+			routed = active && hasOutput;
+			routingListeners.forEach((listener, handler) -> handler.post(() -> {
+				synchronized (routingListeners) {
+					if (routingListeners.get(listener) != handler)
+						return;
+				}
+				listener.onRoutingChanged(this);
+			}));
+		}
+	}
+
+	public void setOnBufferingUpdateListener(OnBufferingUpdateListener listener) {
+		bufferingListener = listener;
+		lastBufferPercent = -1;
+	}
+
+	private void reportBuffering(int percent) {
+		if (lastBufferPercent == percent)
+			return;
+		lastBufferPercent = percent;
+		OnBufferingUpdateListener listener = bufferingListener;
+		postEvent(() -> {
+			if (listener != null && listener == bufferingListener)
+				listener.onBufferingUpdate(this, percent);
+		});
+	}
 
 	public void setOnInfoListener(OnInfoListener listener) {
 		onInfoListener = listener;
 	}
-	public void setAudioAttributes(AudioAttributes attributes) {}
-	public void setAudioStreamType(int dummy) {}
+	public void setAudioAttributes(AudioAttributes attributes) {
+		if (attributes == null)
+			throw new IllegalArgumentException("Cannot set audio attributes to null");
+		synchronized (lock) {
+			audioAttributes = attributes;
+			AudioManager.updateMusicOutput(musicOutput, AudioAttributes.toLegacyStreamType(attributes), playing && hasOutput);
+		}
+	}
+
+	public void setAudioStreamType(int streamType) {
+		setAudioAttributes(new AudioAttributes.Builder().setLegacyStreamType(streamType).build());
+	}
 
 	/* AOSP MediaPlayer.setAudioSessionId(): the session the player's audio is attached to (native, set before
 	 * setDataSource()); ATL keeps it for getAudioSessionId(), 0 until set */
@@ -804,7 +932,14 @@ public class MediaPlayer implements AudioRouting {
 
 	public int getAudioSessionId() { return mAudioSessionId; }
 
-	public void setWakeMode(Context context, int mode) {}
+	public void setWakeMode(Context context, int mode) {
+		android.os.PowerManager power = (android.os.PowerManager)context.getSystemService(Context.POWER_SERVICE);
+		if (wakeLock != null && wakeLock.isHeld())
+			wakeLock.release();
+		wakeLock = power.newWakeLock(mode | android.os.PowerManager.ON_AFTER_RELEASE, MediaPlayer.class.getName());
+		wakeLock.setReferenceCounted(false);
+		updatePlaybackState();
+	}
 
 	/* AOSP MediaPlayer.TrackInfo: ATL lists the tracks of the data source with MediaExtractor (the inband tracks) */
 	public static class TrackInfo implements Parcelable {
@@ -1176,16 +1311,14 @@ public class MediaPlayer implements AudioRouting {
 		}
 	}
 
-	/* AOSP MediaPlayer explicit routing: ATL has no AudioService, so there is no device list; with no device
-	 * the native setOutputDevice(0) (default routing) succeeds, any other id fails, nothing is ever routed and no
-	 * routing change is ever reported */
+	/* The ALSA player uses the same default output as AudioTrack. */
 	private AudioDeviceInfo mPreferredDevice;
 
 	@Override
 	public boolean setPreferredDevice(AudioDeviceInfo deviceInfo) {
-		if (deviceInfo != null)
+		if (deviceInfo != null && (!deviceInfo.isSink() || deviceInfo.getId() != 1))
 			return false;
-		mPreferredDevice = null;
+		mPreferredDevice = deviceInfo;
 		return true;
 	}
 
@@ -1196,19 +1329,36 @@ public class MediaPlayer implements AudioRouting {
 
 	@Override
 	public AudioDeviceInfo getRoutedDevice() {
-		return null;
+		if (!isPlaying() || !hasOutput)
+			return null;
+		return new AudioDeviceInfo(1, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "default", true);
 	}
 
 	public List<AudioDeviceInfo> getRoutedDevices() {
-		return new ArrayList<AudioDeviceInfo>();
+		AudioDeviceInfo device = getRoutedDevice();
+		List<AudioDeviceInfo> devices = new ArrayList<>();
+		if (device != null)
+			devices.add(device);
+		return devices;
 	}
 
 	@Override
-	public void addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener, Handler handler) {}
+	public void addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener, Handler handler) {
+		synchronized (routingListeners) {
+			if (listener != null)
+				routingListeners.putIfAbsent(listener, handler != null ? handler : eventHandler);
+		}
+	}
 
 	@Override
-	public void removeOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener) {}
+	public void removeOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener) {
+		synchronized (routingListeners) {
+			routingListeners.remove(listener);
+		}
+	}
 
+	private static native int native_bufferedPercent(long player, boolean video);
+	private static native boolean native_hasOutput(long player);
 	private static native long native_open(String path, int fd, long offset, long length, MediaDataSource dataSource);
 	private static native int native_getDuration(long player);
 	private static native int native_step(long player, float left, float right, boolean looping);
@@ -1237,8 +1387,44 @@ public class MediaPlayer implements AudioRouting {
     public void attachAuxEffect(int arg0) {  }
     /* AOSP 16 API; no backing hardware/service in ATL */
     public void deselectTrack(int arg0) throws java.lang.IllegalStateException {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.os.PersistableBundle getMetrics() { return null; }
+	static final class PlaybackMetrics {
+		int frames, dropped, errors, errorCode;
+		private boolean active;
+		private long started, elapsed;
+
+		void setPlaying(boolean playing, long now) {
+			if (active == playing)
+				return;
+			if (playing)
+				started = now;
+			else
+				elapsed += now - started;
+			active = playing;
+		}
+
+		PersistableBundle snapshot(long now, int duration, int width, int height) {
+			PersistableBundle values = new PersistableBundle();
+			values.putLong(MetricsConstants.PLAYING, (elapsed + (active ? now - started : 0)) / 1000000L);
+			if (duration >= 0)
+				values.putLong(MetricsConstants.DURATION, duration);
+			if (width > 0 && height > 0) {
+				values.putInt(MetricsConstants.WIDTH, width);
+				values.putInt(MetricsConstants.HEIGHT, height);
+				values.putInt(MetricsConstants.FRAMES, frames);
+				values.putInt(MetricsConstants.FRAMES_DROPPED, dropped);
+			}
+			values.putInt(MetricsConstants.ERRORS, errors);
+			if (errors > 0)
+				values.putInt(MetricsConstants.ERROR_CODE, errorCode);
+			return values;
+		}
+	}
+
+	public PersistableBundle getMetrics() {
+		synchronized (lock) {
+			return metrics.snapshot(System.nanoTime(), duration, videoWidth, videoHeight);
+		}
+	}
     /* AOSP 16 API; no backing hardware/service in ATL */
     public android.media.SyncParams getSyncParams() { return null; }
     /* AOSP 16 API; no backing hardware/service in ATL */

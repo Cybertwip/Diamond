@@ -5,9 +5,12 @@ Preview a J36 Ultra on your computer and send the same picture to a TV. The comp
 1. Open **Diamond Stream** on macOS, `diamond-stream.exe` on Windows or `./diamond-stream` on Linux.
 2. Connect the J36 OTG port to the computer using a USB data cable. Choose **PC Mode → USB Debug** on the J36. Select the USB handheld in the app, then **Start stream**. For a new computer, match the key and approve **Diamond Stream** on the J36. The app shares the host key with `diamond-debug`.
 3. For wireless viewing, pair once over USB and connect both devices to the same private IPv4 LAN. Stop the USB stream, select the **Wi-Fi** entry with the handheld's address and start again. You can unplug USB. Allow local network access when prompted. Use **Enter IP** if your network blocks discovery broadcasts. Discovery uses UDP 47785 and video uses TCP 47785 with TLS 1.3. Both devices must be able to reach each other. Only paired hosts can request frames. Use a trusted network because discovery names and IP addresses do not authenticate the handheld.
-4. Under **Display output**, select the TV and **Send to display**. Press **Esc** to close the full-screen output while keeping the preview. With only one display the full-screen picture covers the controls until you press **Esc**.
+4. Choose **24 FPS**, **30 FPS** or **60 FPS** before or during playback. The default is 30. The footer measures new preview frames per second. It can fall to zero on a still image.
+5. Under **Display output**, select the TV and **Send to display**. With one display, its name appears without a menu. Press **Esc** to exit full screen and return to the controls.
 
-Video is 640 × 480 at 4:3. The bridge targets 30 or 24 fps depending on the link. Still images need no new frames. Audio stays on the J36. Stop the USB stream before running other USB Debug or flash commands. Removing a computer from the handheld's paired list ends its stream.
+Video is 640 × 480 at 4:3. The source and connection may limit the measured frame rate. Older J36 Wi-Fi receivers limit playback to 30 FPS. The updated receiver ships in the apps OTA. Audio stays on the J36. Stop the USB stream before running other USB Debug or flash commands. Removing a computer from the handheld's paired list ends its stream.
+
+For the Android viewer, see the [Android setup and build instructions](android/README.md). Build its APK with `make stream -j16 PLATFORM=android`. Android Wi-Fi needs the updated receiver.
 
 ## Firmware and build
 

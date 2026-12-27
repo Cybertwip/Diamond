@@ -1,0 +1,19 @@
+<!-- SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.cybertwip.diamond.stream"
+    android:versionCode="1" android:versionName="0.1.0">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36"/>
+    <uses-feature android:name="android.hardware.usb.host" android:required="true"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application android:label="Diamond Stream" android:icon="@drawable/diamond"
+        android:theme="@style/StreamTheme" android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true" android:supportsRtl="true">
+        <activity android:name=".StreamActivity" android:exported="true"
+            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

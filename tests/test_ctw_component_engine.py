@@ -379,6 +379,35 @@ class ComponentEngine(unittest.TestCase):
         self.assertEqual((self.slot / prefix).read_bytes(), data)
         self.assertEqual((self.slot / BOOKS / "b").read_bytes(), b"tail")
 
+    def test_updater_installs_when_unchanged_runtime_library_exceeds_free_space(self):
+        updater = component.RUNTIME + "usr/bin/diamond-ota"
+        library = component.RUNTIME + "usr/lib/libLLVM.so"
+        for path in (updater, library):
+            (self.slot / path).parent.mkdir(parents=True)
+        data = b"l" * (ctw.BLOCK + 8129)
+        old = self.slot / updater
+        old.write_bytes(b"old client")
+        large = self.slot / library
+        large.write_bytes(data)
+        large.chmod(0o644)
+        inode = large.stat().st_ino
+        folder = self.signed([record(updater, b"new client", mode=0o755),
+                              record(library, data)], "system-runtime")
+        free = 64 << 10
+        # Do not trust a matching size, or modify the updater on a failed pass.
+        large.write_bytes(data[:-1] + b"x")
+        self.assertEqual(self.process(folder, available=free), -1)
+        self.assertEqual(old.read_bytes(), b"old client")
+        large.write_bytes(data)
+        os.link(large, self.root / "also-linked")
+        self.assertEqual(self.process(folder, available=free), -1)
+        (self.root / "also-linked").unlink()
+        self.install(folder, available=free)
+        self.assertEqual(large.stat().st_ino, inode)
+        self.assertEqual(old.read_bytes(), b"new client")
+        self.assertEqual(old.stat().st_mode & 0o777, 0o755)
+        self.assertEqual((self.state / "system-runtime").read_text(), "20\n")
+
     def test_nearly_full_slot_only_credits_its_own_interrupted_stage(self):
         data = os.urandom(512 << 10)
         folder = self.signed([record(BOOKS + "reader", data)])

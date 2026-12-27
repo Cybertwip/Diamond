@@ -996,7 +996,18 @@ static void undo_font_dpi_zoom(GtkSettings *settings, GParamSpec *pspec, WebKitW
 	int xft_dpi;
 	g_object_get(settings, "gtk-xft-dpi", &xft_dpi, NULL);
 	double page_scale = xft_dpi > 0 ? xft_dpi / (96 * 1024.0) : 1;
-	webkit_web_view_set_zoom_level(webview, fabs(page_scale - 1) > 0.02 ? 1 / page_scale : 1);
+	const float *zoom = g_object_get_data(G_OBJECT(webview), "atl-page-zoom");
+	webkit_web_view_set_zoom_level(webview, (zoom ? *zoom : 1) / (fabs(page_scale - 1) > 0.02 ? page_scale : 1));
+}
+
+JNIEXPORT jboolean JNICALL Java_android_webkit_WebView_native_1setPageZoom(JNIEnv *env, jobject this, jlong widget_ptr, jfloat zoom)
+{
+	WebKitWebView *webview = _PTR(widget_ptr);
+	if (!WEBKIT_IS_WEB_VIEW(webview))
+		return JNI_FALSE;
+	g_object_set_data_full(G_OBJECT(webview), "atl-page-zoom", g_memdup2(&zoom, sizeof(zoom)), g_free);
+	undo_font_dpi_zoom(gtk_settings_get_default(), NULL, webview);
+	return JNI_TRUE;
 }
 
 /* While gtk-xft-dpi is unset (-1), GTK draws text at 96 dpi (gtkcssinitialvalue.c), but WebKitGTK zooms pages by
@@ -1474,6 +1485,7 @@ JNIEXPORT jlong JNICALL Java_android_webkit_WebView_native_1constructor(JNIEnv *
 	 * after it grew; the wrapper allocates the view at least its minimum, the View keeps the size from the layout */
 	gtk_widget_set_size_request(webview, 1, 1);
 	g_object_weak_ref(G_OBJECT(wrapper), wrapper_finalized, webview);
+	g_object_set_data(G_OBJECT(webview), "atl-page-zoom", NULL);
 	undo_font_dpi_zoom(gtk_settings_get_default(), NULL, WEBKIT_WEB_VIEW(webview));
 	g_signal_connect_object(gtk_settings_get_default(), "notify::gtk-xft-dpi", G_CALLBACK(undo_font_dpi_zoom), webview, 0);
 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), webview);
@@ -1867,6 +1879,61 @@ JNIEXPORT jstring JNICALL Java_android_webkit_WebView_native_1getDataHistoryUrl(
 	if (!load || g_strcmp0(webkit_web_view_get_uri(WEBKIT_WEB_VIEW(webview)), load->uri))
 		return NULL;
 	return _JSTRING(load->history_url);
+}
+
+/* WebKit serializes the entire list. Never export a parked widget's old entries
+ * or entries the app discarded with clearHistory(). */
+JNIEXPORT jbyteArray JNICALL Java_android_webkit_WebView_native_1saveSession(JNIEnv *env, jobject this, jlong widget_ptr, jint visible_count)
+{
+	WebKitWebView *view = _PTR(widget_ptr);
+	if (!WEBKIT_IS_WEB_VIEW(view) || data_load_shown(view) || visible_count <= 0)
+		return NULL;
+	WebKitBackForwardList *list = webkit_web_view_get_back_forward_list(view);
+	if (webkit_back_forward_list_get_length(list) != (guint)visible_count)
+		return NULL;
+	WebKitWebViewSessionState *state = webkit_web_view_get_session_state(view);
+	if (!state)
+		return NULL;
+	g_autoptr(GBytes) bytes = webkit_web_view_session_state_serialize(state);
+	webkit_web_view_session_state_unref(state);
+	if (!bytes || !g_bytes_get_size(bytes) || g_bytes_get_size(bytes) > G_MAXINT)
+		return NULL;
+	jsize size = g_bytes_get_size(bytes);
+	jbyteArray result = (*env)->NewByteArray(env, size);
+	if (result)
+		(*env)->SetByteArrayRegion(env, result, 0, size, g_bytes_get_data(bytes, NULL));
+	return result;
+}
+
+JNIEXPORT jboolean JNICALL Java_android_webkit_WebView_native_1restoreSession(JNIEnv *env, jobject this, jlong widget_ptr, jbyteArray session)
+{
+	WebKitWebView *view = _PTR(widget_ptr);
+	if (!WEBKIT_IS_WEB_VIEW(view))
+		return JNI_FALSE;
+	WebKitBackForwardList *list = webkit_web_view_get_back_forward_list(view);
+	WebKitBackForwardListItem *current = webkit_back_forward_list_get_current_item(list);
+	if (current && !(current == g_object_get_data(G_OBJECT(view), "atl-history-floor") &&
+	                 g_object_get_data(G_OBJECT(view), "atl-history-floor-excl")))
+		return JNI_FALSE;
+	jsize size = (*env)->GetArrayLength(env, session);
+	jbyte *data = (*env)->GetByteArrayElements(env, session, NULL);
+	if (!data)
+		return JNI_FALSE;
+	g_autoptr(GBytes) bytes = g_bytes_new(data, size);
+	(*env)->ReleaseByteArrayElements(env, session, data, JNI_ABORT);
+	WebKitWebViewSessionState *state = webkit_web_view_session_state_new(bytes);
+	if (!state)
+		return JNI_FALSE;
+	webkit_web_view_restore_session_state(view, state);
+	webkit_web_view_session_state_unref(state);
+	WebKitBackForwardListItem *restored = webkit_back_forward_list_get_current_item(list);
+	if (!restored || restored == current)
+		return JNI_FALSE;
+	history_set_floor(view, NULL, FALSE);
+	history_set_ceiling(view, NULL);
+	/* Restoring the list alone does not navigate to its current entry. */
+	webkit_web_view_go_to_back_forward_list_item(view, restored);
+	return JNI_TRUE;
 }
 
 /* WebView.copyBackForwardList(): URL, original URL and title of each entry of this WebView's history

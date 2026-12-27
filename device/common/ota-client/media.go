@@ -205,7 +205,9 @@ func (c *client) stageFiles(ctx context.Context, root *os.File, o offer, local i
 	}
 	defer syscall.Flock(int(root.Fd()), syscall.LOCK_UN)
 	dest := filepath.Join(anchor(root), "update")
-	old, err := c.prior(ctx, dest, local)
+	// The current update stays active until prepare has authenticated the
+	// complete replacement, including all of its advertised versions.
+	old, err := c.inspectPrevious(ctx, dest, local, true, o.oldestVersion())
 	if err != nil {
 		return err
 	}

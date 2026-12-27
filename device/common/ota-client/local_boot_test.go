@@ -48,7 +48,7 @@ func TestImportBootUsesNormalMediaReceipt(t *testing.T) {
 			if to, err := os.Stat(dest); err != nil || !os.SameFile(from, to) {
 				t.Fatal("failed to move the signed boot in place", err)
 			}
-			next := f.files[f.sign(boot, 9, []byte("ANDROID!next"))]
+			next := f.files[f.sign(boot, 8, []byte("ANDROID!conflict"))]
 			source = f.incomingBoot(root, next)
 			if err := f.importBoot(ctx, root, source, local); err == nil {
 				t.Fatal("replaced a pending board update")
@@ -56,6 +56,8 @@ func TestImportBootUsesNormalMediaReceipt(t *testing.T) {
 			if data, err := os.ReadFile(dest); err != nil || !bytes.Equal(data, first) {
 				t.Fatal("pending board update changed", err)
 			}
+			next = f.files[f.sign(boot, 9, []byte("ANDROID!next"))]
+			source = f.incomingBoot(root, next)
 			local.boot = 8
 			if err := f.importBoot(ctx, root, source, local); err != nil {
 				t.Fatal("failed to retire applied board update", err)

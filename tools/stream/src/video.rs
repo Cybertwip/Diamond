@@ -10,6 +10,22 @@ const TILE: usize = TW * TH;
 const COUNT: usize = WIDTH * HEIGHT / TILE;
 pub const LIMIT: usize = 16 + COUNT * (4 + 2 * TILE);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameRate {
+    Fps24 = 24,
+    #[default]
+    Fps30 = 30,
+    Fps60 = 60,
+}
+
+impl FrameRate {
+    pub const ALL: [Self; 3] = [Self::Fps24, Self::Fps30, Self::Fps60];
+
+    pub fn period(self) -> std::time::Duration {
+        std::time::Duration::from_secs_f64(1.0 / self as u32 as f64)
+    }
+}
+
 pub struct Decoder {
     image: ColorImage,
     last: Option<u16>,

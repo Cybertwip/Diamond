@@ -80,10 +80,16 @@ def bundle(platform, targets):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--platform", choices=("linux", "macos", "windows"))
+    parser.add_argument("--platform", choices=("linux", "macos", "windows", "android"))
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--display-test", action="store_true")
     args = parser.parse_args()
+    if args.platform == "android":
+        if args.display_test:
+            parser.error("The display test requires a desktop window")
+        subprocess.run([sys.executable, "-B", HERE / "android/package.py",
+                        *(["--test"] if args.test else [])], check=True)
+        return
     env = dict(os.environ, CARGO_TARGET_DIR=str(CARGO))
     flags = env.pop("MAKEFLAGS", "")
     env.pop("MFLAGS", None)

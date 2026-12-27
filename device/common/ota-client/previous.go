@@ -19,7 +19,11 @@ import (
 
 const receipt = ".diamond-ota"
 
-var errKeep = errors.New("the drive contains an unrecognized or pending update, keep or move it before downloading")
+var errKeep = errors.New("cannot verify the existing update/ folder on the SD or USB drive, keep it intact and use another drive")
+
+func pending(name string, offered, installed uint64) error {
+	return fmt.Errorf("update/ contains a pending %s version %d (installed %d), restart with the drive attached before retrying", name, offered, installed)
+}
 
 type inventory map[string]os.FileInfo
 
@@ -167,9 +171,32 @@ func (c *client) verifyStoredParts(ctx context.Context, p *previous, slug string
 	return nil
 }
 
-// Only retire our own already-installed update. Check the signed versions,
-// every file's contents and the exact whitelist, even on writable media.
-func (c *client) verifyPrevious(ctx context.Context, p *previous, local installed) error {
+// Use the oldest incoming version so a mixed catalog cannot use one newer
+// component to displace a newer pending release. The final decision is based
+// on the selected signed payloads, never the host's preflight hint.
+func (o offer) oldestVersion() uint64 {
+	var oldest uint64
+	include := func(img *image) {
+		v, _ := decimal(img.Version)
+		if oldest == 0 || v < oldest {
+			oldest = v
+		}
+	}
+	if o.Boot != nil {
+		include(o.Boot)
+	}
+	if o.Apps != nil {
+		include(o.Apps)
+	}
+	for _, item := range o.Components {
+		include(&item.image)
+	}
+	return oldest
+}
+
+// Preflight checks the inventory, signed indexes, versions and lengths before
+// upload. Only the full check under the drive lock authorizes a rename.
+func (c *client) checkPrevious(ctx context.Context, p *previous, local installed, full bool, incoming uint64) error {
 	var o offer
 	err := p.read(receipt, func(r io.Reader) error {
 		data, err := io.ReadAll(io.LimitReader(r, maxJSON+1))
@@ -186,7 +213,10 @@ func (c *client) verifyPrevious(ctx context.Context, p *previous, local installe
 	}
 	expected := 1 // receipt
 	if len(o.Components) > 0 {
-		buf := make([]byte, blockSize)
+		var buf []byte
+		if full {
+			buf = make([]byte, blockSize)
+		}
 		for _, item := range o.Components {
 			floor, err := c.componentFloor(item.Slug, local.apps)
 			if err != nil {
@@ -198,10 +228,22 @@ func (c *client) verifyPrevious(ctx context.Context, p *previous, local installe
 				m, err = c.verifyComponent(item, r)
 				return err
 			})
-			if err != nil || m.version > floor {
+			if err != nil {
 				return errKeep
 			}
+			if m.version > floor && m.version >= incoming {
+				return pending(item.Slug, m.version, floor)
+			}
 			expected += 2 + len(m.parts) // directory, manifest and unique payloads
+			if !full {
+				for _, part := range m.parts {
+					fi := p.files[fmt.Sprintf("%s/%x.ctw", item.Slug, part.hash)]
+					if fi == nil || !fi.Mode().IsRegular() || fi.Size() != int64(17+part.size) {
+						return errKeep
+					}
+				}
+				continue
+			}
 			if err := c.verifyStoredParts(ctx, p, item.Slug, m, buf); err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -231,28 +273,41 @@ func (c *client) verifyPrevious(ctx context.Context, p *previous, local installe
 				return err
 			}
 			m, err = c.verifyManifest(kind, img, raw)
-			if err != nil || m.version > installedVersion {
+			if err != nil {
 				return errKeep
 			}
+			if m.version > installedVersion && m.version >= incoming {
+				return pending(name, m.version, installedVersion)
+			}
 			if kind == boot {
+				if !full {
+					if p.files[name].Size() != int64(len(raw))+img.Bytes {
+						return errKeep
+					}
+					return nil
+				}
 				return checkImage(r, img.Bytes, img.SHA256)
 			}
 			return requireEOF(r)
 		})
 		if err != nil {
-			return errKeep
+			return err
 		}
 		expected++
 		if kind == boot {
 			if c.board == "joinet-j13" {
-				if p.read("stock-boot.img", func(r io.Reader) error { return checkImage(r, stockSize, stockHash) }) != nil {
+				if st := p.files["stock-boot.img"]; st == nil || !st.Mode().IsRegular() || st.Size() != stockSize ||
+					full && p.read("stock-boot.img", func(r io.Reader) error { return checkImage(r, stockSize, stockHash) }) != nil {
 					return errKeep
 				}
 				expected++
 			}
 			continue
 		}
-		buf := make([]byte, blockSize)
+		var buf []byte
+		if full {
+			buf = make([]byte, blockSize)
+		}
 		seen := map[string]bool{}
 		for i := int64(0); i < blocks; i++ {
 			if err := ctx.Err(); err != nil {
@@ -264,12 +319,18 @@ func (c *client) verifyPrevious(ctx context.Context, p *previous, local installe
 			if seen[part] || i != 0 && p.files[part] == nil {
 				continue
 			}
-			err = p.read(part, func(r io.Reader) error {
-				var tag [17]byte
-				return c.readPart(r, m, hash, tag[:], buf[:min(blockSize, img.Bytes-i*blockSize)])
-			})
-			if err != nil {
+			n := min(blockSize, img.Bytes-i*blockSize)
+			if fi := p.files[part]; fi == nil || !fi.Mode().IsRegular() || fi.Size() != 17+n {
 				return errKeep
+			}
+			if full {
+				err = p.read(part, func(r io.Reader) error {
+					var tag [17]byte
+					return c.readPart(r, m, hash, tag[:], buf[:n])
+				})
+				if err != nil {
+					return errKeep
+				}
 			}
 			seen[part] = true
 			expected++
@@ -281,7 +342,7 @@ func (c *client) verifyPrevious(ctx context.Context, p *previous, local installe
 	return nil
 }
 
-func (c *client) prior(ctx context.Context, path string, local installed) (*previous, error) {
+func (c *client) inspectPrevious(ctx context.Context, path string, local installed, full bool, incoming uint64) (*previous, error) {
 	dir, err := openDir(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -295,7 +356,7 @@ func (c *client) prior(ctx context.Context, path string, local installed) (*prev
 		return nil, err
 	}
 	p := &previous{dir, files}
-	if err := c.verifyPrevious(ctx, p, local); err != nil {
+	if err := c.checkPrevious(ctx, p, local, full, incoming); err != nil {
 		dir.Close()
 		return nil, err
 	}
@@ -329,30 +390,78 @@ func (p *previous) matchesDir(dir *os.File) bool {
 	return true
 }
 
-// Older tablet kernels lack renameat2. Move only a verified, already consumed
-// directory aside, then publish the new directory with a single rename.
+func (p *previous) archive(root *os.File, dest string) (string, error) {
+	if !sameDir(root) || !p.matches(dest) {
+		return "", errKeep
+	}
+	backup, err := os.MkdirTemp(anchor(root), ".diamond-installed-")
+	if err != nil {
+		return "", err
+	}
+	if err := syscall.Rename(dest, backup); err != nil {
+		_ = syscall.Rmdir(backup)
+		return "", err
+	}
+	if !p.matches(backup) {
+		return "", errors.Join(errKeep, syscall.Rename(backup, dest))
+	}
+	return backup, nil
+}
+
+// A paired operator can move a consumed download aside without installing
+// anything. Never take a path from the host or touch pending downloads.
+func (c *client) checkMedia(ctx context.Context, root *os.File, local installed, incoming uint64, recover bool, authorized func() bool) (string, error) {
+	lock := syscall.LOCK_SH
+	if recover {
+		lock = syscall.LOCK_EX
+	}
+	if err := syscall.Flock(int(root.Fd()), lock|syscall.LOCK_NB); err != nil {
+		return "", fmt.Errorf("lock update drive: %w", err)
+	}
+	defer syscall.Flock(int(root.Fd()), syscall.LOCK_UN)
+	dest := filepath.Join(anchor(root), "update")
+	if recover {
+		incoming = 0 // No new release was supplied. Only installed files qualify.
+	}
+	old, err := c.inspectPrevious(ctx, dest, local, recover, incoming)
+	if err != nil {
+		return "", err
+	}
+	if old == nil {
+		return "Update drive ready. No files in update/.", nil
+	}
+	defer old.dir.Close()
+	if !recover {
+		return "Existing managed update can be replaced. Payloads will be verified at commit.", nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !authorized() {
+		return "", errors.New("update authorization expired")
+	}
+	backup, err := old.archive(root, dest)
+	if err != nil {
+		return "", err
+	}
+	if err := root.Sync(); err != nil {
+		return "", err
+	}
+	return "Verified installed update preserved in " + filepath.Base(backup) + "/", nil
+}
+
+// Older tablet kernels lack renameat2. Move a verified, installed or superseded
+// download aside, then publish the new directory with a single rename.
 // If publication fails, restore the old one without overwriting user files.
 func publish(root *os.File, temp, dest string, old *previous) error {
 	if old == nil {
 		return syscall.Rename(temp, dest)
 	}
-	if !old.matches(dest) {
-		return errKeep
-	}
-	backup, err := os.MkdirTemp(anchor(root), ".diamond-installed-")
+	backup, err := old.archive(root, dest)
 	if err != nil {
 		return err
 	}
-	if err := syscall.Rename(dest, backup); err != nil {
-		_ = syscall.Rmdir(backup)
-		return err
-	}
-	if !old.matches(backup) {
-		err = errKeep
-	} else {
-		err = syscall.Rename(temp, dest)
-	}
-	if err != nil {
+	if err := syscall.Rename(temp, dest); err != nil {
 		return errors.Join(err, syscall.Rename(backup, dest))
 	}
 	if err := root.Sync(); err != nil {

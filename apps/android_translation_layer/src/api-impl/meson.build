@@ -411,6 +411,8 @@ srcs = [
 	'android/content/ContentProviderResult.java',
 	'android/content/ContentResolver.java',
 	'android/content/SyncRequest.java',
+	'android/content/SyncSchedule.java',
+	'android/content/ATLSyncManager.java',
 	'android/content/ContentUris.java',
 	'android/content/ContentValues.java',
 	'android/content/ContextParams.java',

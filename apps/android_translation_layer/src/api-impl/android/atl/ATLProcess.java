@@ -459,7 +459,7 @@ public final class ATLProcess {
 				return true;
 			}
 			if (code == START_ACTIVITY) {
-				startHere(data);
+				startHere(data, reply);
 				return true;
 			}
 			if (code == RESTART_MAIN) {
@@ -521,6 +521,37 @@ public final class ATLProcess {
 	private static final class ResultTarget extends Binder {
 		private ActivityFinished callback;
 		private final ProcessRecord record;
+		private IBinder remoteActivity;
+		private boolean finishRequested;
+
+		/* START_ACTIVITY runs on a worker. finishActivity() can arrive before its reply. */
+		void attach(IBinder activity) {
+			synchronized (this) {
+				remoteActivity = activity;
+				if (!finishRequested)
+					return;
+			}
+			requestFinish();
+		}
+
+		void requestFinish() {
+			final IBinder activity;
+			synchronized (this) {
+				finishRequested = true;
+				if (callback == null || remoteActivity == null)
+					return;
+				activity = remoteActivity;
+				remoteActivity = null;
+			}
+			Parcel data = Parcel.obtain();
+			try {
+				activity.transact(IBinder.FIRST_CALL_TRANSACTION, data, null, IBinder.FLAG_ONEWAY);
+			} catch (RemoteException e) {
+				finished(Activity.RESULT_CANCELED, null);
+			} finally {
+				data.recycle();
+			}
+		}
 
 		ResultTarget(ActivityFinished callback, ProcessRecord record) {
 			this.callback = callback;
@@ -583,7 +614,7 @@ public final class ATLProcess {
 
 	/** ActivityStarter for an activity of the app in another process: it comes up in that process's window,
 	 * which opens over the window of this one (transient for it); `wantsResult` like a request code >= 0 */
-	public static void startActivity(final Intent intent, String processName, final boolean wantsResult, ActivityFinished finished) {
+	public static Runnable startActivity(final Intent intent, String processName, final boolean wantsResult, ActivityFinished finished) {
 		/* the handle of this process's window for the other one; it comes from the compositor */
 		Activity.nativeExportWindow();
 		if (isSecondary()) {
@@ -591,7 +622,7 @@ public final class ATLProcess {
 			if (!processName.equals(mainProcessName())) {
 				Slog.w(TAG, "startActivity: " + intent.getComponent() + " runs in process " + processName + ", not supported from process " + process_name);
 				target.finished(Activity.RESULT_CANCELED, null);
-				return;
+				return target::requestFinish;
 			}
 			worker_here.execute(new Runnable() {
 				@Override
@@ -603,7 +634,7 @@ public final class ATLProcess {
 					}
 				}
 			});
-			return;
+			return target::requestFinish;
 		}
 		final ProcessRecord r;
 		final ResultTarget target;
@@ -624,6 +655,7 @@ public final class ATLProcess {
 				}
 			}
 		});
+		return target::requestFinish;
 	}
 
 	private static void sendStart(IBinder to, Intent intent, boolean wantsResult, ResultTarget target) throws RemoteException {
@@ -632,11 +664,36 @@ public final class ATLProcess {
 		data.writeInt(wantsResult ? 1 : 0);
 		data.writeStrongBinder(target);
 		data.writeString(Activity.nativeWaitWindowHandle(2000));
-		to.transact(START_ACTIVITY, data, Parcel.obtain(), 0);
+		Parcel reply = Parcel.obtain();
+		try {
+			to.transact(START_ACTIVITY, data, reply, 0);
+			if (wantsResult)
+				target.attach(reply.readStrongBinder());
+		} finally {
+			data.recycle();
+			reply.recycle();
+		}
 	}
 
 	/** the end of an activity that another process started here: its result goes back there */
-	public static final class RemoteCaller {
+	public static final class RemoteCaller extends Binder {
+		private Runnable finishAction;
+
+		public void setFinishAction(Runnable action) {
+			finishAction = action;
+		}
+
+		@Override
+		protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+			if (code != IBinder.FIRST_CALL_TRANSACTION || !wantsResult)
+				return super.onTransact(code, data, reply, flags);
+			new Handler(Looper.getMainLooper()).post(() -> {
+				if (finishAction != null)
+					finishAction.run();
+			});
+			return true;
+		}
+
 		private IBinder resultTo;
 		public final boolean wantsResult;
 
@@ -669,6 +726,7 @@ public final class ATLProcess {
 			synchronized (this) {
 				to = resultTo;
 				resultTo = null;
+				finishAction = null;
 			}
 			if (to == null)
 				return;
@@ -691,10 +749,12 @@ public final class ATLProcess {
 
 	/* ActivityThread.handleLaunchActivity() for an activity another process started: it comes up in the window
 	 * of this process, which opens over the starter's */
-	private static void startHere(Parcel data) {
+	private static void startHere(Parcel data, Parcel reply) {
 		final Intent intent = Intent.CREATOR.createFromParcel(data);
 		boolean wantsResult = data.readInt() != 0;
 		final RemoteCaller caller = new RemoteCaller(data.readStrongBinder(), wantsResult);
+		if (wantsResult)
+			reply.writeStrongBinder(caller);
 		final String parent = data.readString();
 		new Handler(Looper.getMainLooper()).post(new Runnable() {
 			@Override
@@ -809,7 +869,7 @@ public final class ATLProcess {
 					unbindHere(Intent.CREATOR.createFromParcel(data), bound_here);
 					return true;
 				case START_ACTIVITY:
-					startHere(data);
+					startHere(data, reply);
 					return true;
 				case START_SERVICE:
 					ATLLoadedApp.getPrimaryApplication().startOrBindService(Intent.CREATOR.createFromParcel(data), null);

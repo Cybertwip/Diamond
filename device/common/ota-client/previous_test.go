@@ -156,7 +156,11 @@ func TestProtectedPrevious(t *testing.T) {
 			}
 			before := snapshot()
 			f.o = offer{}
-			idx := f.sign(boot, 6, []byte("ANDROID!next"))
+			next := uint64(6)
+			if what == "pending boot" {
+				next = 5 // A same-version replacement cannot supersede a pending boot.
+			}
+			idx := f.sign(boot, next, []byte("ANDROID!next"))
 			if what == "download fails" {
 				delete(f.files, idx)
 			}
@@ -177,7 +181,7 @@ func TestPreviousChangedAndRollback(t *testing.T) {
 	f := newFixture(t, "alcatel-pixi7", "arm")
 	root := testDir(t)
 	dir := f.initialStage(root)
-	old, err := f.prior(context.Background(), dir, installed{9, 5})
+	old, err := f.inspectPrevious(context.Background(), dir, installed{9, 5}, true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,5 +202,75 @@ func TestPreviousChangedAndRollback(t *testing.T) {
 	}
 	if data, err := os.ReadFile(foreign); err != nil || string(data) != "keep" {
 		t.Fatal("lost other content", err)
+	}
+}
+
+// Regression for a pending app set blocking a newer cumulative J36 dashboard.
+// The previous update must survive every failure up to successful publication.
+func TestDashboardSupersedesPendingApps(t *testing.T) {
+	const base, pendingVersion, next = 1798277512635102751, 1798336305723342583, 1798355176025333335
+	ctx := context.Background()
+	f := newFixture(t, "j36-ultra", "arm")
+	f.componentDir = filepath.Join(t.TempDir(), ".diamond-ctw")
+	root := testDir(t)
+	local := installed{base, 1798342740049261368}
+	for _, slug := range []string{"android-runtime", "books", launcherRuntime, systemRuntime, "virtua", "windows"} {
+		f.signComponent(slug, pendingVersion, bytes.Repeat([]byte(slug), 10))
+	}
+	if err := f.stage(ctx, root, f.o, nil, local); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root.Name(), "update")
+	blocked := func() {
+		t.Helper()
+		if _, err := f.checkMedia(ctx, root, local, next, true, func() bool { return true }); err == nil {
+			t.Fatal("recovery moved a pending update without a replacement")
+		}
+		if _, err := f.checkMedia(ctx, root, local, pendingVersion, false, nil); err == nil {
+			t.Fatal("same-version replacement passed preflight")
+		}
+		if _, err := f.checkMedia(ctx, root, local, next, false, nil); err != nil {
+			t.Fatal("newer dashboard blocked by pending apps", err)
+		}
+	}
+	blocked()
+	old, err := f.inspectPrevious(ctx, path, local, true, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.dir.Close()
+	// A version hint on the wire cannot authorize a lower signed replacement.
+	for _, v := range []uint64{pendingVersion - 1, pendingVersion, next} {
+		f.o = offer{}
+		name := f.sign(apps, v, appData(1024, 32, v))
+		if v == next {
+			delete(f.files, name)
+		}
+		if err := f.stage(ctx, root, f.o, nil, local); err == nil || !old.matches(path) {
+			t.Fatal("older, conflicting, or failed transfer changed the pending update")
+		}
+	}
+	f.o = offer{}
+	image := f.files[f.sign(boot, next, []byte("ANDROID!next"))]
+	broken := bytes.Clone(image)
+	broken[len(broken)-1] ^= 1
+	if err := f.importBoot(ctx, root, f.incomingBoot(root, broken), local); err == nil || !old.matches(path) {
+		t.Fatal("invalid payload displaced the pending app update")
+	}
+	if err := f.importBoot(ctx, root, f.incomingBoot(root, image), local); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(path, "update.ctw"))
+	files, listErr := os.ReadDir(path)
+	retired, _ := filepath.Glob(filepath.Join(root.Name(), ".diamond-installed-*"))
+	if err != nil || listErr != nil || !bytes.Equal(got, image) || len(files) != 2 || len(retired) > 0 {
+		t.Fatal("incomplete replacement or leftover app files", err, listErr, files, retired)
+	}
+}
+
+func TestCumulativeVersionUsesAllSelectedImages(t *testing.T) {
+	o := offer{Boot: &image{Version: "16"}, Components: []component{{"books", image{Version: "10"}}, {"music", image{Version: "15"}}}}
+	if o.oldestVersion() != 10 || (offer{}).oldestVersion() != 0 {
+		t.Fatal("a newer component must not hide an older one")
 	}
 }

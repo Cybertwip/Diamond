@@ -4,7 +4,9 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -25,6 +27,9 @@ const (
 	streamProtocol = "DIAMOND-STREAM/1"
 	mirrorTool     = "/usb/system/bin/diamond-mirror"
 	maxPacket      = 16 + 600*1028
+	// Viewers pace their pulls at 24, 30 or 60 FPS. Limit faster clients
+	// to one panel refresh without delaying a slower viewer.
+	minFrameInterval = time.Second / 60
 )
 
 func videoDiscovery(conn net.PacketConn, allowed func(net.IP) bool) {
@@ -47,7 +52,9 @@ func videoDiscovery(conn net.PacketConn, allowed func(net.IP) bool) {
 // The short-lived service key is scoped to one daemon. Handheld clocks may
 // be unset, so avoid depending on their wall time for certificate validity.
 func videoCertificate() (*tls.Config, error) {
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	// Android's platform TLS stack supports P-256 server signatures.
+	// The paired host still signs the session proof with its Ed25519 key.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +64,7 @@ func videoCertificate() (*tls.Config, error) {
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, key)
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +152,7 @@ func (v videoService) session(ctx context.Context, raw net.Conn) error {
 			return errors.New("stream stopped")
 		}
 		time.Sleep(time.Until(next))
-		next = time.Now().Add(time.Second / 30)
+		next = time.Now().Add(minFrameInterval)
 		if _, err = request.Write(frame[:1]); err != nil {
 			return err
 		}

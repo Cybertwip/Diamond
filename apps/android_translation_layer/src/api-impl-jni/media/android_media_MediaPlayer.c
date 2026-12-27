@@ -66,6 +66,8 @@ struct player {
 	AVFrame *frame;
 	int stream_index;
 	int rate;
+	int64_t http_size;
+	gint video_buffered; /* the video demuxer's progress, published by its own thread */
 	snd_pcm_t *pcm; /* NULL without an audio device: then the step only waits for the samples' time */
 	int16_t *buffer;
 	int buffer_frames;
@@ -208,8 +210,12 @@ JNIEXPORT jlong JNICALL Java_android_media_MediaPlayer_native_1open(JNIEnv *env,
 		p->region = (struct fd_region){.fd = fd, .offset = offset, .length = (length <= 0 || length > size) ? size : length};
 	}
 	p->format = open_input(path, &p->region, &p->io);
-	if (p->format)
+	if (p->format) {
 		video_open(p, path);
+		if (path && p->format->pb && (!g_ascii_strncasecmp(path, "http://", 7) ||
+		                              !g_ascii_strncasecmp(path, "https://", 8)))
+			p->http_size = avio_size(p->format->pb);
+	}
 	if (path)
 		(*env)->ReleaseStringUTFChars(env, path_jstr, path);
 	if (!p->format)
@@ -256,6 +262,35 @@ JNIEXPORT jlong JNICALL Java_android_media_MediaPlayer_native_1open(JNIEnv *env,
 fail:
 	player_free(p);
 	return 0;
+}
+
+/* AVIOContext.pos is the end of read-ahead, including the bytes still in
+ * the input buffer. Never inspect the other playback thread's AVIOContext. */
+static int buffered_percent(AVFormatContext *format, int64_t size)
+{
+	if (!format->pb || size <= 0)
+		return -1;
+	int64_t percent = av_rescale_rnd(format->pb->pos, 100, size, AV_ROUND_DOWN);
+	return CLAMP(percent, 0, 100);
+}
+
+JNIEXPORT jint JNICALL Java_android_media_MediaPlayer_native_1bufferedPercent(JNIEnv *env, jclass class, jlong ptr, jboolean video)
+{
+	struct player *p = _PTR(ptr);
+	if (p->http_size <= 0)
+		return -1;
+	int percent = buffered_percent(p->format, p->http_size);
+	if (video && p->video.format) {
+		int frame_percent = g_atomic_int_get(&p->video_buffered);
+		return p->stream_index < 0 ? frame_percent : MIN(percent, frame_percent);
+	}
+	return percent;
+}
+
+JNIEXPORT jboolean JNICALL Java_android_media_MediaPlayer_native_1hasOutput(JNIEnv *env, jclass class, jlong ptr)
+{
+	struct player *p = _PTR(ptr);
+	return p->pcm != NULL;
 }
 
 /* in milliseconds, -1 if unknown */
@@ -621,7 +656,8 @@ JNIEXPORT jint JNICALL Java_android_media_MediaPlayer_native_1getVideoSize(JNIEn
 /* decodes the next video frame: its time in ms, VIDEO_END after the last one, VIDEO_ERROR */
 JNIEXPORT jint JNICALL Java_android_media_MediaPlayer_native_1videoDecode(JNIEnv *env, jclass class, jlong ptr)
 {
-	struct video *v = &((struct player *)_PTR(ptr))->video;
+	struct player *p = _PTR(ptr);
+	struct video *v = &p->video;
 	AVStream *stream = v->format->streams[v->stream_index];
 	while (TRUE) {
 		int ret = avcodec_receive_frame(v->codec, v->frame);
@@ -649,6 +685,8 @@ JNIEXPORT jint JNICALL Java_android_media_MediaPlayer_native_1videoDecode(JNIEnv
 		if (v->skip_until > 0 && end <= v->skip_until)
 			continue;
 		v->skip_until = 0;
+		if (p->http_size > 0)
+			g_atomic_int_set(&p->video_buffered, buffered_percent(v->format, p->http_size));
 		return MAX(ms, 0);
 	}
 }

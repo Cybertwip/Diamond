@@ -1,0 +1,490 @@
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+package com.cybertwip.diamond.stream;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.res.ColorStateList;
+import android.graphics.Insets;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbManager;
+import android.os.Bundle;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+public final class StreamActivity extends Activity implements Session.Viewer {
+    private static final int INK = 0xffe5edf8, MUTED = 0xff98afc9, ACCENT = 0xff62caff;
+    private static final int CARD = 0xff131f30, FIELD = 0xff1d2d43, BLUE = 0xff2369e8;
+    private static final int[] RATES = {24, 30, 60};
+    private static final String PERMISSION = "com.cybertwip.diamond.stream.USB_PERMISSION";
+
+    private UsbManager usb;
+    private Output output;
+    private Session session;
+    private Thread discovery;
+    private final TreeMap<String, UsbDevice> devices = new TreeMap<>();
+    private final Set<String> peers = new TreeSet<>();
+    private String manual, source, pending;
+    private boolean stopping, started;
+    private int target;
+
+    private TextView status, sourceButton, scan, enter, start, destination, send, measured, note, placeholder;
+    private final TextView[] choices = new TextView[RATES.length];
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        usb = getSystemService(UsbManager.class);
+        target = getPreferences(MODE_PRIVATE).getInt("target", 30);
+        if (target != 24 && target != 60) target = 30;
+        manual = getPreferences(MODE_PRIVATE).getString("ip", null);
+        if (manual != null && Discovery.address(manual) == null) manual = null;
+        output = new Output(this, this::refreshOutput);
+        build();
+        IntentFilter filter = new IntentFilter(PERMISSION);
+        filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+        filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        started = true;
+        output.start();
+        findSources();
+    }
+
+    @Override protected void onStop() {
+        started = false;
+        if (discovery != null) discovery.interrupt();
+        discovery = null;
+        stopStream();
+        output.stop();
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        unregisterReceiver(receiver);
+        super.onDestroy();
+    }
+
+    private final BroadcastReceiver receiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (PERMISSION.equals(intent.getAction())) {
+                if (pending == null) return;
+                UsbDevice device = usb.getDeviceList().get(pending);
+                pending = null;
+                if (device == null || !usb.hasPermission(device)) {
+                    message("Allow USB access on this phone to start the stream.");
+                    refresh();
+                } else if (started) {
+                    begin(device);
+                }
+            } else {
+                if (session != null && devices.containsKey(source) && !usb.getDeviceList().containsKey(source))
+                    stopStream();
+                if (started) findSources();
+            }
+        }
+    };
+
+    private void findSources() {
+        if (session != null || pending != null) return;
+        devices.clear();
+        for (UsbDevice device : usb.getDeviceList().values())
+            if (Usb.matches(device)) devices.put(device.getDeviceName(), device);
+        if (discovery != null) {
+            refresh();
+            return;
+        }
+        discovery = new Thread(() -> {
+            Thread self = Thread.currentThread();
+            Set<String> result = new TreeSet<>();
+            try { result.addAll(Discovery.find()); }
+            catch (IOException | SecurityException ignored) { /* Manual IP remains available. */ }
+            runOnUiThread(() -> {
+                if (self != discovery) return;
+                discovery = null;
+                if (session == null && pending == null) {
+                    peers.clear();
+                    peers.addAll(result);
+                }
+                refresh();
+            });
+        }, "Stream discovery");
+        discovery.start();
+        refresh();
+    }
+
+    private List<String> sources() {
+        List<String> choices = new ArrayList<>(devices.keySet());
+        choices.addAll(peers);
+        if (manual != null && !choices.contains(manual)) choices.add(manual);
+        return choices;
+    }
+
+    private String sourceLabel(String id) {
+        if (id == null) return discovery == null ? "No handheld found" : "Looking for handhelds…";
+        UsbDevice device = devices.get(id);
+        if (device != null) return "USB    J36 Ultra" + (devices.size() > 1 ? "  ·  " + device.getDeviceId() : "");
+        return "Wi-Fi    " + id;
+    }
+
+    private void chooseSource() {
+        List<String> list = sources();
+        String[] names = new String[list.size()];
+        for (int i = 0; i < names.length; i++) names[i] = sourceLabel(list.get(i));
+        new AlertDialog.Builder(this).setTitle("Handheld").setItems(names, (dialog, which) -> {
+            source = list.get(which);
+            message(null);
+            refresh();
+        }).show();
+    }
+
+    private void enterIp() {
+        EditText entry = new EditText(this);
+        entry.setHint("192.168.0.22");
+        entry.setInputType(InputType.TYPE_CLASS_PHONE);
+        entry.setText(manual);
+        entry.setSingleLine();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Handheld IP address")
+                .setView(entry).setNegativeButton("Cancel", null).setPositiveButton("Select", null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            InetAddress address = Discovery.address(entry.getText().toString());
+            if (address == null) {
+                entry.setError("Enter a private IPv4 address.");
+                return;
+            }
+            source = manual = address.getHostAddress();
+            getPreferences(MODE_PRIVATE).edit().putString("ip", manual).apply();
+            message(null);
+            refresh();
+            dialog.dismiss();
+        });
+    }
+
+    private void startStream() {
+        if (session != null) {
+            stopStream();
+            return;
+        }
+        UsbDevice device = devices.get(source);
+        message(null);
+        if (device != null && !usb.hasPermission(device)) {
+            pending = source;
+            refresh();
+            Intent request = new Intent(PERMISSION).setPackage(getPackageName());
+            usb.requestPermission(device, PendingIntent.getBroadcast(this, 0, request, PendingIntent.FLAG_IMMUTABLE));
+        } else {
+            begin(device);
+        }
+    }
+
+    private void begin(UsbDevice device) {
+        final String id = source;
+        session = new Session(prompt -> {
+            if (device != null) return new Usb().connect(usb, device, HostKey.load(true), prompt);
+            InetAddress ip = Discovery.address(id);
+            if (ip == null) throw new IOException("Select a handheld first.");
+            return Lan.connect(new InetSocketAddress(ip, Discovery.PORT), HostKey.load(false));
+        }, this, target);
+        session.start();
+        getWindow().getDecorView().setKeepScreenOn(true);
+        refresh();
+    }
+
+    private void stopStream() {
+        if (session == null) return;
+        stopping = true;
+        session.stopStreaming();
+        output.clear();
+        refresh();
+    }
+
+    private void message(String text) {
+        note.setText(text);
+        note.setVisibility(text == null ? View.GONE : View.VISIBLE);
+    }
+
+    @Override public void pairing(String code) {
+        status.setText(code == null ? "Connecting" : "Pairing");
+        message(code == null ? null : "Match this key on the J36 and approve Diamond Stream.\n" + code);
+    }
+
+    @Override public void frame(int[] pixels) { output.frame(pixels); }
+
+    @Override public void fps(float fps) {
+        measured.setText(String.format(Locale.ROOT, "%.1f FPS", fps));
+    }
+
+    @Override public void ended(Session ended, String error) {
+        if (session != ended) return;
+        session = null;
+        stopping = false;
+        getWindow().getDecorView().setKeepScreenOn(false);
+        output.clear();
+        measured.setText("— FPS");
+        message(error);
+        if (started) findSources();
+    }
+
+    private void refresh() {
+        List<String> list = sources();
+        boolean ready = session == null && pending == null;
+        if (ready && !list.contains(source)) source = list.isEmpty() ? null : list.get(0);
+        boolean selectable = list.size() > 1 && ready;
+        sourceButton.setText(sourceLabel(source) + (selectable ? "    ▾" : ""));
+        enable(sourceButton, selectable);
+        sourceButton.setAlpha(1f);
+        scan.setText(discovery == null ? "Refresh" : "Searching…");
+        enable(scan, ready && discovery == null);
+        enable(enter, ready);
+        start.setText(stopping ? "Stopping…" : session != null ? "Stop stream" : "Start stream");
+        enable(start, pending == null && !stopping && source != null);
+        start.setBackground(pill(session == null ? BLUE : FIELD, 9));
+        refreshOutput();
+    }
+
+    private void refreshOutput() {
+        boolean multiple = output.displays.size() > 1;
+        boolean choose = multiple && !output.showing();
+        destination.setText(output.label(output.destination()) + (choose ? "    ▾" : ""));
+        destination.setBackground(choose ? pill(FIELD, 8) : null);
+        enable(destination, choose);
+        destination.setAlpha(1f);
+        enable(send, output.live());
+        send.setText(output.showing() ? "Stop display" :
+                output.destination() == getDisplay() ? "Full screen" : "Send to display");
+        placeholder.setVisibility(output.live() ? View.GONE : View.VISIBLE);
+        status.setText(stopping ? "Stopping" : output.live() ? "●  Live" :
+                session != null ? "Connecting" : pending != null ? "Permission" : "Ready");
+        status.setTextColor(output.live() ? 0xff55e3c0 : MUTED);
+    }
+
+    private void chooseDisplay() {
+        if (output.displays.size() < 2) return;
+        String[] names = new String[output.displays.size()];
+        int[] ids = new int[names.length];
+        for (int i = 0; i < names.length; ++i) {
+            names[i] = output.label(output.displays.get(i));
+            ids[i] = output.displays.get(i).getDisplayId();
+        }
+        new AlertDialog.Builder(this).setTitle("Display output").setItems(names, (dialog, which) -> {
+            output.selected = ids[which];
+            refreshOutput();
+        }).show();
+    }
+
+    private void rate(int fps) {
+        target = fps;
+        if (session != null) session.setTarget(fps);
+        getPreferences(MODE_PRIVATE).edit().putInt("target", fps).apply();
+        for (int i = 0; i < choices.length; i++) {
+            boolean selected = RATES[i] == fps;
+            choices[i].setBackground(pill(selected ? BLUE : FIELD, 8));
+            choices[i].setSelected(selected);
+        }
+    }
+
+    private static void enable(TextView button, boolean enabled) {
+        button.setEnabled(enabled);
+        button.setFocusable(enabled);
+        button.setClickable(enabled);
+        button.setAlpha(enabled ? 1f : .5f);
+    }
+
+    private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+
+    private GradientDrawable shape(int color, int radius) {
+        GradientDrawable result = new GradientDrawable();
+        result.setColor(color);
+        result.setCornerRadius(dp(radius));
+        return result;
+    }
+
+    private RippleDrawable pill(int color, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(0x40ffffff), shape(color, radius), null);
+    }
+
+    private LinearLayout box(boolean vertical) {
+        LinearLayout group = new LinearLayout(this);
+        group.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        group.setGravity(Gravity.CENTER_VERTICAL);
+        return group;
+    }
+
+    private LinearLayout card() {
+        LinearLayout card = box(true);
+        GradientDrawable fill = shape(CARD, 15);
+        fill.setStroke(dp(1), 0xff263e59);
+        card.setBackground(fill);
+        card.setPadding(dp(13), dp(10), dp(13), dp(12));
+        return card;
+    }
+
+    private TextView text(String label, int sp, int color) {
+        TextView value = new TextView(this);
+        value.setGravity(Gravity.CENTER_VERTICAL);
+        value.setTextSize(sp);
+        value.setTextColor(color);
+        value.setText(label);
+        return value;
+    }
+
+    private TextView button(String label, Runnable click) {
+        TextView button = text(label, 14, INK);
+        button.setGravity(Gravity.CENTER);
+        button.setSingleLine(true);
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        button.setBackground(pill(FIELD, 8));
+        button.setFocusable(true);
+        button.setOnClickListener(view -> click.run());
+        button.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo node) {
+                super.onInitializeAccessibilityNodeInfo(host, node);
+                if (host.isClickable()) node.setClassName("android.widget.Button");
+            }
+        });
+        return button;
+    }
+
+    private void add(LinearLayout parent, View child, int height, int gap, float weight) {
+        boolean row = parent.getOrientation() == LinearLayout.HORIZONTAL;
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(row ? (weight > 0 ? 0 : -2) : -1,
+                height < 0 ? height : dp(height), weight);
+        if (row) params.setMarginStart(dp(gap));
+        else params.topMargin = dp(gap);
+        parent.addView(child, params);
+    }
+
+    private void build() {
+        LinearLayout root = box(true);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            v.setPadding(bars.left + dp(14), bars.top, bars.right + dp(14), bars.bottom);
+            return insets;
+        });
+        LinearLayout header = box(false);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.diamond);
+        header.addView(icon, dp(32), dp(32));
+        add(header, text("Diamond Stream", 20, INK), 54, 10, 1);
+        status = text("Ready", 13, MUTED);
+        status.setPadding(dp(12), 0, dp(12), 0);
+        status.setBackground(shape(CARD, 16));
+        add(header, status, 29, 2, 0);
+        add(root, header, 56, 0, 0);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout body = box(true);
+        body.setGravity(Gravity.TOP);
+        scroll.addView(body, -1, -2);
+        add(root, scroll, 0, 0, 1);
+        LinearLayout preview = card();
+        LinearLayout caption = box(false);
+        add(caption, text("Preview", 16, INK), 24, 0, 1);
+        add(caption, text("640 × 480    /    4:3", 12, MUTED), 24, 0, 0);
+        add(preview, caption, 24, 0, 0);
+        FrameLayout picture = new FrameLayout(this) {
+            @Override protected void onMeasure(int width, int height) {
+                int h = Math.min(MeasureSpec.getSize(width) * 3 / 4, dp(510));
+                super.onMeasure(width, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+            }
+        };
+        picture.setBackground(shape(0xff04080d, 8));
+        picture.setClipToOutline(true);
+        picture.addView(output.preview, -1, -1);
+        placeholder = text("Waiting for video", 14, MUTED);
+        placeholder.setGravity(Gravity.CENTER);
+        picture.addView(placeholder, -1, -1);
+        add(preview, picture, -2, 8, 0);
+
+        LinearLayout controls = box(true);
+        LinearLayout connect = card();
+        LinearLayout line = box(false);
+        add(line, text("Handheld", 16, INK), 40, 0, 1);
+        scan = button("Refresh", this::findSources);
+        enter = button("Enter IP", this::enterIp);
+        for (TextView button : new TextView[]{scan, enter}) {
+            button.setTextColor(ACCENT);
+            button.setTextSize(13);
+            button.setPadding(dp(7), 0, dp(7), 0);
+            button.setBackground(pill(CARD, 7));
+            add(line, button, 40, 0, 0);
+        }
+        add(connect, line, 40, 0, 0);
+        sourceButton = button("", this::chooseSource);
+        add(connect, sourceButton, 44, 4, 0);
+        LinearLayout rates = box(false);
+        for (int i = 0; i < RATES.length; i++) {
+            int fps = RATES[i];
+            choices[i] = button(fps + " FPS", () -> rate(fps));
+            add(rates, choices[i], 44, i == 0 ? 0 : 6, 1);
+        }
+        add(connect, rates, 44, 8, 0);
+        rate(target);
+        start = button("Start stream", this::startStream);
+        add(connect, start, 46, 8, 0);
+        note = text("", 14, 0xffffcd8a);
+        note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(connect, note, -2, 10, 0);
+        message(null);
+        add(controls, connect, -2, 0, 0);
+
+        LinearLayout displays = card();
+        LinearLayout screen = box(false);
+        add(screen, text("Display output", 16, INK), 44, 0, 1);
+        destination = button("", this::chooseDisplay);
+        add(screen, destination, 44, 6, 1);
+        add(displays, screen, 44, 0, 0);
+        send = button("Full screen", () -> {
+            if (output.showing()) output.close();
+            else output.present();
+        });
+        send.setBackground(pill(BLUE, 9));
+        add(displays, send, 46, 6, 0);
+        add(controls, displays, -2, 10, 0);
+
+        body.addView(preview);
+        body.addView(controls);
+        scroll.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l == oldR - oldL && b - t == oldB - oldT) return;
+            boolean wide = r - l >= dp(645);
+            body.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams frame = new LinearLayout.LayoutParams(wide ? 0 : -1, -2, wide ? 1 : 0);
+            LinearLayout.LayoutParams panel = new LinearLayout.LayoutParams(wide ? dp(312) : -1, -2);
+            panel.setMarginStart(wide ? dp(12) : 0);
+            panel.topMargin = wide ? 0 : dp(10);
+            preview.setLayoutParams(frame);
+            controls.setLayoutParams(panel);
+        });
+        measured = text("— FPS", 13, MUTED);
+        add(root, measured, 34, 0, 0);
+        setContentView(root);
+    }
+}

@@ -467,6 +467,8 @@ public final class ATLLoadedApp {
 			    applicationClassName != null ? applicationClassName : "android.app.Application");
 			application.atl_attach_base_context(new ContextImpl(
 			    this.createDefaultResources(), this, pkg.applicationInfo.theme));
+			if (this == primary_application)
+				android.content.ContentResolver.atlResumeSyncs(application);
 			// HACK: Set WhatsApp's custom logging mechanism to verbose for easier debugging.
 			// Should be removed again once WhatsApp is fully supported
 			try {

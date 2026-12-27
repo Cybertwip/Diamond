@@ -13,8 +13,11 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.MessageQueue;
 import android.os.PersistableBundle;
+import android.os.SystemClock;
 import android.util.Slog;
+import android.view.InputDevice;
 import android.view.KeyEvent;
+import com.android.server.input.InputDispatcher;
 import dalvik.system.DexClassLoader;
 /* for hacky classloader patching */
 import dalvik.system.DexFile;
@@ -105,31 +108,34 @@ public class Instrumentation {
 	}
 
 	public void setInTouchMode(boolean inTouch) {
-		Slog.w(TAG, "FIXME: Instrumentation.setInTouchMode: " + inTouch);
+		if (Looper.myLooper() == Looper.getMainLooper())
+			Activity.nativeSetInTouchMode(inTouch);
+		else
+			runOnMainSync(() -> Activity.nativeSetInTouchMode(inTouch));
 	}
 
 	public void sendKeySync(KeyEvent event) {
 		validateNotAppThread();
-		/*long downTime = event.getDownTime();
+		KeyEvent copy = injectionEvent(event, SystemClock.uptimeMillis());
+		runOnMainSync(() -> InputDispatcher.injectKey(copy));
+	}
+
+	static KeyEvent injectionEvent(KeyEvent event, long now) {
+		long downTime = event.getDownTime();
 		long eventTime = event.getEventTime();
 		int source = event.getSource();
 		if (source == InputDevice.SOURCE_UNKNOWN) {
 			source = InputDevice.SOURCE_KEYBOARD;
 		}
 		if (eventTime == 0) {
-			eventTime = SystemClock.uptimeMillis();
+			eventTime = now;
 		}
 		if (downTime == 0) {
 			downTime = eventTime;
 		}
-		KeyEvent newEvent = new KeyEvent(event);
-		newEvent.setTime(downTime, eventTime);
-		newEvent.setSource(source);
-		newEvent.setFlags(event.getFlags() | KeyEvent.FLAG_FROM_SYSTEM);
-		setDisplayIfNeeded(newEvent);
-		InputManagerGlobal.getInstance().injectInputEvent(newEvent,
-		InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH);*/
-		Slog.w(TAG, "FIXME: Instrumentation.sendKeySync: " + event);
+		return KeyEvent.obtain(downTime, eventTime, event.getAction(), event.getKeyCode(), event.getRepeatCount(),
+				event.getMetaState(), event.getDeviceId(), event.getScanCode(), event.getFlags() | KeyEvent.FLAG_FROM_SYSTEM,
+				source, event.getCharacters());
 	}
 
 	public void sendKeyDownUpSync(int keyCode) {
@@ -220,7 +226,8 @@ public class Instrumentation {
 	public void runOnMainSync(Runnable runner) {
 		validateNotAppThread();
 		SyncRunnable sr = new SyncRunnable(runner);
-		new Handler(Looper.getMainLooper()).post(sr);
+		if (!new Handler(Looper.getMainLooper()).post(sr))
+			throw new IllegalStateException("Main looper has quit");
 		sr.waitForComplete();
 	}
 
@@ -267,10 +274,13 @@ public class Instrumentation {
 			mTarget = target;
 		}
 		public void run() {
-			mTarget.run();
-			synchronized (this) {
-				mComplete = true;
-				notifyAll();
+			try {
+				mTarget.run();
+			} finally {
+				synchronized (this) {
+					mComplete = true;
+					notifyAll();
+				}
 			}
 		}
 		public void waitForComplete() {
@@ -322,11 +332,23 @@ public class Instrumentation {
 
 	/* Copyright (C) 2006 The Android Open Source Project */
 	public void waitForIdleSync() {
-		/*validateNotAppThread();
-		Idler idler = new Idler(null);
-		Looper.myLooper().myQueue().addIdleHandler(idler);
-		new Handler(Looper.myLooper()).post(new EmptyRunnable());
-		idler.waitForIdle();*/
+		validateNotAppThread();
+		awaitIdle(null).waitForIdle();
+	}
+
+	public void waitForIdle(Runnable recipient) {
+		awaitIdle(recipient);
+	}
+
+	private Idler awaitIdle(Runnable callback) {
+		Looper main = Looper.getMainLooper();
+		Idler idler = new Idler(callback);
+		main.getQueue().addIdleHandler(idler);
+		if (!new Handler(main).post(new EmptyRunnable())) {
+			main.getQueue().removeIdleHandler(idler);
+			throw new IllegalStateException("Main looper has quit");
+		}
+		return idler;
 	}
 
 	/* Copyright (C) 2006 The Android Open Source Project */

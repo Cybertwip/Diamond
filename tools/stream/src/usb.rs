@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 //! The same MIXDBG connection, port lock and host identity as diamond-debug.
-use crate::video::{Decoder, LIMIT};
+use crate::video::{Decoder, FrameRate, LIMIT};
 use serialport::{ClearBuffer, SerialPortType};
 use sha2::{Digest, Sha256};
 use ssh_key::{rand_core::OsRng, Algorithm, HashAlg, LineEnding, PrivateKey};
@@ -103,9 +103,8 @@ pub struct Update {
     pub image: Option<egui::ColorImage>,
     pub pairing: Option<String>,
     pub error: Option<String>,
-    pub fps: f32,
-    pub mib: f32,
-    pub target: u32,
+    pub fps: Option<f32>,
+    rate: FrameRate,
 }
 
 #[derive(Default)]
@@ -115,8 +114,9 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(source: Source, wake: impl Fn() + Send + 'static) -> Arc<Self> {
+    pub fn start(source: Source, rate: FrameRate, wake: impl Fn() + Send + 'static) -> Arc<Self> {
         let session = Arc::new(Self::default());
+        session.set_rate(rate);
         let worker = session.clone();
         thread::spawn(move || {
             if let Err(error) = worker.run(source, &wake) {
@@ -129,6 +129,10 @@ impl Session {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub fn set_rate(&self, rate: FrameRate) {
+        self.latest.lock().unwrap().rate = rate;
     }
 
     fn cancelled(&self) -> bool {
@@ -266,54 +270,40 @@ impl Session {
         let mut decoder = Decoder::new();
         let mut first = true;
         let mut packet = Vec::with_capacity(LIMIT);
-        let (mut fps, mut slow, mut fast) = (30, 0, 0);
-        let (mut since, mut frames, mut bytes) = (Instant::now(), 0u64, 0u64);
+        let (mut since, mut frames) = (Instant::now(), 0u32);
         while !self.cancelled() {
             let start = Instant::now();
             pull(first, &mut packet)?;
             let changed = first || !packet.is_empty();
-            if changed {
+            let image = if changed {
                 let image = decoder
                     .decode(&packet)
                     .ok_or("Damaged or missing video frame. Start the stream again.")?;
-                // Retain exactly one pending frame. Slow displays never queue
-                // a backlog, while every USB delta still reaches the decoder.
-                self.latest.lock().unwrap().image = Some(image.clone());
                 first = false;
-                frames += 1;
-                bytes += packet.len() as u64;
-                slow = if start.elapsed().as_secs_f32() > 1.0 / 30.0 {
-                    slow + 1
-                } else {
-                    0
-                };
-                fast = if start.elapsed().as_millis() < 28 {
-                    fast + 1
-                } else {
-                    0
-                };
-                if slow >= 4 {
-                    fps = 24;
-                } else if fast >= 48 {
-                    fps = 30;
+                Some(image.clone())
+            } else {
+                None
+            };
+            let mut status = self.latest.lock().unwrap();
+            // Decode every delta but keep one pending frame. A replacement
+            // coalesced before the UI reads it is not another preview frame.
+            if let Some(image) = image {
+                if status.image.replace(image).is_none() {
+                    frames += 1;
                 }
             }
             let dt = since.elapsed().as_secs_f32();
             if dt >= 1.0 {
-                let mut status = self.latest.lock().unwrap();
-                status.fps = frames as f32 / dt;
-                status.mib = bytes as f32 / dt / 1048576.0;
-                status.target = fps;
+                status.fps = Some(frames as f32 / dt);
                 since = Instant::now();
                 frames = 0;
-                bytes = 0;
             }
+            let period = status.rate.period();
+            drop(status);
             if changed || dt >= 1.0 {
                 wake();
             }
-            thread::sleep(
-                Duration::from_secs_f64(1.0 / fps as f64).saturating_sub(start.elapsed()),
-            );
+            thread::sleep(period.saturating_sub(start.elapsed()));
         }
         Ok(())
     }

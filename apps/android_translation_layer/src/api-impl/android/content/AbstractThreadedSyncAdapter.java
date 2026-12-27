@@ -7,6 +7,9 @@ import android.os.IBinder;
 
 public abstract class AbstractThreadedSyncAdapter {
 	private final Context context;
+	final boolean autoInitialize;
+	private final boolean parallel;
+	private Thread cancelling;
 	private final SyncAdapterBinder binder = new SyncAdapterBinder();
 
 	public AbstractThreadedSyncAdapter(Context context, boolean autoInitialize) {
@@ -15,6 +18,8 @@ public abstract class AbstractThreadedSyncAdapter {
 
 	public AbstractThreadedSyncAdapter(Context context, boolean autoInitialize, boolean allowParallelSyncs) {
 		this.context = context;
+		this.autoInitialize = autoInitialize;
+		this.parallel = allowParallelSyncs;
 	}
 
 	public Context getContext() {
@@ -27,7 +32,23 @@ public abstract class AbstractThreadedSyncAdapter {
 
 	public abstract void onPerformSync(Account account, Bundle extras, String authority, ContentProviderClient provider, SyncResult syncResult);
 
-	public void onSyncCanceled() {}
+	final void cancel(Thread thread) {
+		if (parallel) {
+			onSyncCanceled(thread);
+		} else {
+			cancelling = thread;
+			try {
+				onSyncCanceled();
+			} finally {
+				cancelling = null;
+			}
+		}
+	}
+
+	public void onSyncCanceled() {
+		if (cancelling != null)
+			cancelling.interrupt();
+	}
 
 	/* AOSP AbstractThreadedSyncAdapter */
 	public void onSyncCanceled(Thread thread) {

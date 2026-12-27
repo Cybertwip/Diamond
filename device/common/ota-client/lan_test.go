@@ -122,7 +122,8 @@ func testBoardTransfer(t *testing.T, board, arch string) {
 	write(filepath.Join(src, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: public}))
 	bootPath := f.sign(boot, 12, []byte("ANDROID!dashboard"))
 	write(filepath.Join(src, "update.ctw"), f.files[bootPath])
-	for _, slug := range []string{systemRuntime, launcherRuntime, "virtua", "openxcloud"} {
+	for _, slug := range []string{systemRuntime, launcherRuntime, windowsRuntime, "virtua", "openxcloud",
+		"android-runtime", "windows", "aurora-store"} {
 		payload := bytes.Repeat([]byte(slug), 7000)
 		if slug == launcherRuntime {
 			// Reconstruct the first block from installed data. Force the
@@ -157,11 +158,27 @@ func testBoardTransfer(t *testing.T, board, arch string) {
 	}
 	modes := []string{"install"}
 	if board == "j36-ultra" {
-		modes = append(modes, "check", "unpaired", "revoked", "dashboard")
+		modes = append(modes, "check", "unpaired", "revoked", "dashboard", "pending", "recover", "revoked-recovery")
 	}
 	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			media := t.TempDir()
+			if mode == "pending" || mode == "recover" || mode == "revoked-recovery" {
+				version := uint64(9)
+				if mode == "pending" {
+					version = 13
+				}
+				path := f.sign(boot, version, []byte("ANDROID!previous"))
+				write(filepath.Join(media, "update", "update.ctw"), f.files[path])
+				dir, err := openDir(filepath.Join(media, "update"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.mark(dir, offer{Boot: f.o.Boot}); err != nil {
+					t.Fatal(err)
+				}
+				dir.Close()
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -185,8 +202,10 @@ app.PORT = int(sys.argv[2])
 app.broadcasts = lambda: {'127.0.0.1'}
 app.NETWORKS = (app.ipaddress.ip_network('127.0.0.0/8'),)
 app.debug.host_identity(True)
-targets = ['dashboard'] if sys.argv[3]=='dashboard' else ['virtua', 'xbox']
-sys.argv = ['app_update.py', sys.argv[4], '--arch', sys.argv[5], *targets, '--source', sys.argv[1]] + (['--check'] if sys.argv[3]=='check' else [])
+mode = sys.argv[3]
+targets = ['dashboard'] if mode in ('dashboard', 'pending') else ['virtua', 'xbox']
+options = ['--recover'] if mode in ('recover', 'revoked-recovery') else [*targets, '--source', sys.argv[1]]
+sys.argv = ['app_update.py', sys.argv[4], '--arch', sys.argv[5], *options] + (['--check'] if mode=='check' else [])
 app.main()
 `
 			cmd := exec.CommandContext(ctx, "python3", "-B", "-c", script, src, fmt.Sprint(listener.Addr().(*net.TCPAddr).Port), mode, board, arch)
@@ -204,7 +223,10 @@ app.main()
 			defer conn.Close()
 			checks, staged := 0, false
 			link := updateLink{bufio.NewReader(conn), conn, conn.SetReadDeadline,
-				func(string) bool { checks++; return mode != "unpaired" && (mode != "revoked" || checks == 1) },
+				func(string) bool {
+					checks++
+					return mode != "unpaired" && (!strings.HasPrefix(mode, "revoked") || checks == 1)
+				},
 				func() (*os.File, error) { return openDir(media) }, func() { staged = true }, 10 * time.Second}
 			err = f.receiveUpdate(ctx, installed{10, 9}, link)
 			if err != nil {
@@ -213,7 +235,7 @@ app.main()
 				fmt.Fprintln(conn, "DONE")
 			}
 			cmdErr := cmd.Wait()
-			reject := mode == "unpaired" || mode == "revoked"
+			reject := mode == "unpaired" || strings.HasPrefix(mode, "revoked") || mode == "pending"
 			if staged != (mode == "install" || mode == "dashboard") {
 				t.Fatalf("unexpected restart notification: %t, result: %v", staged, err)
 			}
@@ -223,6 +245,17 @@ app.main()
 			files, err := os.ReadDir(media)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if mode == "check" && !strings.Contains(output.String(), "Update drive ready") {
+				t.Fatal(output.String())
+			}
+			if mode == "recover" || mode == "revoked-recovery" || mode == "pending" {
+				if len(files) != 1 || (mode == "recover" && !strings.HasPrefix(files[0].Name(), ".diamond-installed-")) ||
+					(mode != "recover" && files[0].Name() != "update") || strings.Contains(output.String(), "Sending dashboard") ||
+					(mode == "pending" && !strings.Contains(output.String(), "pending update.ctw version 13")) {
+					t.Fatal(files, output.String())
+				}
+				return
 			}
 			if mode == "dashboard" {
 				got, err := os.ReadFile(filepath.Join(media, "update", "update.ctw"))

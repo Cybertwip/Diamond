@@ -51,6 +51,7 @@ pub fn check(d: &mut Desktop, el: &ActiveEventLoop, dir: &Path) -> Result<()> {
     d.draw(el, vec![egui::UserData::default()]);
     capture(d, &dir.join("idle.png"))?;
     d.panel.live = true;
+    d.panel.fps = Some(29.6);
     d.upload(bars());
     d.draw(el, vec![egui::UserData::default()]);
     let preview = capture(d, &dir.join("preview.png"))?;

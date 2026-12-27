@@ -21,7 +21,7 @@ import android.view.ViewConfiguration;
  *   policy keeps for itself on Android, goes nowhere (ATL has no home screen)
  * - ViewRootImpl.SyntheticJoystickHandler: joystick motion the window did not handle moves the focus as DPAD keys
  * Without a focused window of the app nothing is delivered (the user works in another window). */
-final class InputDispatcher {
+public final class InputDispatcher {
 	private static final int RESULT_NO_FOCUSED_WINDOW = -1;
 	private static final int RESULT_HANDLED = 1;
 
@@ -36,6 +36,14 @@ final class InputDispatcher {
 	private static final SyntheticJoystickHandler sJoystick = new SyntheticJoystickHandler();
 
 	private InputDispatcher() {}
+
+	/** @hide Instrumentation supplies its own repeats. Keep hardware repeat state independent. */
+	public static void injectKey(KeyEvent event) {
+		if (event.getKeyCode() == KeyEvent.KEYCODE_HOME)
+			notifyKey(event);
+		else
+			dispatchKey(event);
+	}
 
 	private static Handler getHandler() {
 		if (sHandler == null)

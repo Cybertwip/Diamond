@@ -79,8 +79,12 @@ whether to keep it open or close it in [Recent Apps](#recent-apps).
 - **Virtua** replaces Games on Home. Put Linux apps in `virtua/` on the
   public volume. Create the folder when adding apps to an older card.
   The collection also reads the existing `games/` library and installed
-  Linux apps in the private profile. **Game library** opens the original
-  game browser. Media keeps its own Home tile.
+  Linux apps in the private profile. Media keeps its own Home tile.
+- In **Game library**, press **Menu** on J36 Ultra or swipe up from the
+  bottom edge on a touchscreen to open [Recent Apps](#recent-apps).
+  Resume the library to return to the same folder and selected game.
+  Closing the library clears that selection. On J36 Ultra, press **Y**
+  on Home to open Settings while apps are in the background.
 - Keep each Linux executable with its libraries and data. A local
   `.desktop` file can declare a name, relative executable path and icon.
   Virtua also looks for artwork beside the program, including `icon.png`.

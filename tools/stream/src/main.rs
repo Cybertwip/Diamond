@@ -251,7 +251,7 @@ impl Desktop {
         self.panel.connecting = false;
         self.panel.live = false;
         self.panel.pairing = None;
-        self.panel.stats.clear();
+        self.panel.fps = None;
         self.next_scan = Instant::now();
         self.main.request_redraw();
     }
@@ -260,6 +260,12 @@ impl Desktop {
         self.panel.message = None;
         match action {
             Action::Stop => self.stop(),
+            Action::Rate(rate) => {
+                self.panel.rate = rate;
+                if let Some(session) = &self.session {
+                    session.set_rate(rate);
+                }
+            }
             Action::Connect => {
                 let selected = if self.panel.manual {
                     self.panel.ip().map(Source::Lan)
@@ -269,7 +275,7 @@ impl Desktop {
                 if let Some(source) = selected {
                     self.panel.connecting = true;
                     let proxy = self.proxy.clone();
-                    self.session = Some(Session::start(source, move || {
+                    self.session = Some(Session::start(source, self.panel.rate, move || {
                         let _ = proxy.send_event(Event::Frame);
                     }));
                 }
@@ -312,9 +318,7 @@ impl Desktop {
                 }
                 self.panel.pairing.clone_from(&update.pairing);
                 let frame = update.image.take();
-                let connection = if self.panel.wireless { "Wi-Fi" } else { "USB" };
-                self.panel.stats = format!("{connection}    /    {:.1} updates/s    /    {:.2} MiB/s    /    {} fps target",
-                       update.fps,update.mib,if update.target == 0 {30} else {update.target});
+                self.panel.fps = update.fps;
                 drop(update);
                 if let Some(image) = frame {
                     self.panel.live = true;

@@ -1081,6 +1081,15 @@ static void activity_back_invoked(void)
 	}
 }
 
+/* View.isInTouchMode() reads the focus visibility of its GTK root. */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeSetInTouchMode(JNIEnv *env, jclass class, jboolean in_touch)
+{
+	if (!window)
+		return;
+	GtkWindow *target = g_object_get_data(G_OBJECT(window), "key-window");
+	gtk_window_set_focus_visible(target ? target : window, !in_touch);
+}
+
 /* Activity.moveTaskToBack(): the app's window is minimized; the shown activity stops when the window is
  * hidden (window_set_hidden()) and resumes when the user brings the window back */
 JNIEXPORT void JNICALL Java_android_app_Activity_nativeMoveTaskToBack(JNIEnv *env, jclass class)

@@ -184,9 +184,7 @@ public class SurfaceView extends View {
 
 		@Override
 		public void setKeepScreenOn(boolean screenOn) {
-			//		Message msg = mHandler.obtainMessage(KEEP_SCREEN_ON_MSG);
-			//		msg.arg1 = screenOn ? 1 : 0;
-			//		mHandler.sendMessage(msg);
+			SurfaceView.this.post(() -> SurfaceView.this.setKeepScreenOn(screenOn));
 		}
 
 		/**

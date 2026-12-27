@@ -190,6 +190,8 @@ def plan(args, manifests, state):
     if "dashboard" in manifests:
         meta = manifests["dashboard"]
         print(f"Diamond dashboard and kernel ({args.board})  {meta.version}  {meta.size / 2**20:.2f} MiB")
+        if state is not None and getattr(args, "check", False):
+            print(f"Installed dashboard version  {int(state['boot'])}")
         if state is not None and meta.version <= int(state["boot"]):
             print("Installed boot version is current or newer.")
             return set()
@@ -214,6 +216,11 @@ def response(channel, expected=None):
         if byte == b"\n":
             value = buf.decode()
             if value.startswith("ERR "):
+                if value.startswith("ERR the drive contains an unrecognized or pending update"):
+                    raise debug.CommandError(
+                        "The device protected an existing update/ folder on the physical SD or USB drive. "
+                        "The VIRTUA share is separate. Check for a pending restart or use a different "
+                        "writable drive. Switching between Wi-Fi and USB uses the same folder.")
                 raise debug.CommandError(ascii(value[4:])[1:-1])
             if expected is not None and value != expected:
                 raise ValueError("unexpected updater response")
@@ -367,6 +374,8 @@ def session(channel, args, manifests, *, lan=False):
     send(channel, f"AUTH {public.hex()} {proof.hex()}")
     inventory_line = response(channel)
     changed = set()
+    command = None
+    hint = ""
     try:
         inventory = json.loads(inventory_line)
         if not isinstance(inventory, dict):
@@ -375,19 +384,47 @@ def session(channel, args, manifests, *, lan=False):
         windowed = not lan and inventory.get("window_bytes") == TRANSFER_WINDOW
         packed = inventory.get("zlib") == 1
         reuse = inventory.get("reuse") == 1
-        changed = plan(args, manifests, inventory)
+        if args.check and "system-runtime" in inventory.get("components", {}):
+            version = int(inventory["components"]["system-runtime"]["version"])
+            features = "block reuse and compression" if reuse and packed else "compression" if packed else "full transfers"
+            print(f"Installed updater in system-runtime {version}  ·  {features}")
+        if getattr(args, "recover", False):
+            if (inventory.get("board"), inventory.get("arch")) != (args.board, args.arch):
+                raise ValueError("inventory belongs to another board or architecture")
+            if inventory.get("staging") != 1:
+                raise ValueError("this installed updater cannot inspect or move update/. "
+                                 "Use a different writable drive or connect the physical card to a reader.")
+            proof = debug.sign_challenge(key, (hello + " RECOVER").encode(), "diamond-ota")
+            command = f"RECOVER {proof.hex()}"
+        else:
+            changed = plan(args, manifests, inventory)
+            if changed and inventory.get("staging") == 1:
+                hint = " " + str(min(manifests[name].version for name in changed))
+            if args.check:
+                if inventory.get("staging") == 1:
+                    command = "CHECK" + hint
+                else:
+                    print("This installed updater reports versions only. The update drive is unchecked.")
     finally:
-        if args.check or not changed:
+        if command is None and (args.check or not changed):
             send(channel, "QUIT")
             response(channel, "DONE")
+    if command:
+        send(channel, command)
+        message = response(channel)
+        response(channel, "DONE")
+        print(ascii(message)[1:-1])
+        return
     if args.check or not changed:
         return
     if "dashboard" not in changed:
+        if "system-runtime" in changed:
+            print("Includes the Diamond updater. New transfer features take effect after restart.", flush=True)
         if reuse:
             print("Reusing matching files on the device. Package sizes above are uncompressed.", flush=True)
         elif not packed:
             print("This device has an older updater. Sending complete changed components.", flush=True)
-    send(channel, "BEGIN DASHBOARD" if "dashboard" in changed else "BEGIN")
+    send(channel, ("BEGIN DASHBOARD" if "dashboard" in changed else "BEGIN") + hint)
     response(channel, "OK")
     indexes = hashlib.sha256()
     for name, meta in manifests.items():
@@ -505,6 +542,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="verify the local release offline")
     mode.add_argument("--check", action="store_true", help="compare with a live device without staging")
+    mode.add_argument("--recover", action="store_true",
+                      help="move a verified, already-installed update/ aside on the paired device without staging or restarting")
     parser.add_argument("--inventory", type=Path, help="compare with a saved device inventory offline")
     link = parser.add_mutually_exclusive_group()
     link.add_argument("--host", type=lan_ip, help="only use this LAN IPv4 address")
@@ -518,6 +557,10 @@ def main():
         return
     if args.arch == "arm64" and args.board != "alcatel-pixi7":
         parser.error("ARM64 app updates are supported only on alcatel-pixi7")
+    if args.recover:
+        if args.inventory or args.apps or args.source:
+            parser.error("--recover operates on the device only. Omit app names, --source and --inventory.")
+        return transfer(args, {})
     if args.inventory and args.check:
         parser.error("use --inventory for offline comparison or --check for a connected device")
     root = Path(os.environ.get("DIAMOND_FLASH_ROOT", ROOT))

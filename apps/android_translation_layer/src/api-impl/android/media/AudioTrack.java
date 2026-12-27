@@ -62,6 +62,7 @@ public class AudioTrack implements AudioRouting {
 	int mode;
 	private int sessionId;
 	private int playbackState = PLAYSTATE_STOPPED;
+	private final Object musicOutput = new Object();
 	private int playbackHeadPosition = 0;
 	private float volume = 1.f;
 	private AudioAttributes mConfiguredAudioAttributes;
@@ -325,11 +326,13 @@ public class AudioTrack implements AudioRouting {
 		System.out.println("calling AudioTrack.play()\n");
 		playbackState = PLAYSTATE_PLAYING;
 		native_play();
+		AudioManager.updateMusicOutput(musicOutput, streamType, pcm_handle != 0);
 	}
 
 	/* like AOSP for streaming tracks: what was written before is still played out */
 	public void stop() {
 		playbackState = PLAYSTATE_STOPPED;
+		AudioManager.updateMusicOutput(musicOutput, streamType, false);
 		native_stop();
 	}
 
@@ -345,6 +348,7 @@ public class AudioTrack implements AudioRouting {
 	}
 
 	public void release() {
+		AudioManager.updateMusicOutput(musicOutput, streamType, false);
 		System.out.println("calling AudioTrack.release()\n");
 		native_release();
 		pcm_handle = 0; // AOSP release(): the track is STATE_UNINITIALIZED afterwards, a second release does nothing
@@ -355,6 +359,7 @@ public class AudioTrack implements AudioRouting {
 	/* AOSP AudioTrack.finalize(): closes the PCM device if the app did not */
 	@Override
 	protected void finalize() {
+		AudioManager.updateMusicOutput(musicOutput, streamType, false);
 		if (pcm_handle != 0) {
 			native_release();
 			pcm_handle = 0;
@@ -578,6 +583,7 @@ public class AudioTrack implements AudioRouting {
 	public void pause() {
 		System.out.println("calling AudioTrack.pause()\n");
 		playbackState = PLAYSTATE_PAUSED;
+		AudioManager.updateMusicOutput(musicOutput, streamType, false);
 		native_pause();
 	}
 

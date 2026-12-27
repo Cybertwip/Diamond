@@ -172,7 +172,7 @@ tools:
 stream:
 	$(PYTHON) -B tools/stream/package.py $(if $(PLATFORM),--platform "$(PLATFORM)")
 test-stream:
-	$(PYTHON) -B tools/stream/package.py --test
+	$(PYTHON) -B tools/stream/package.py --test $(if $(PLATFORM),--platform "$(PLATFORM)")
 test-stream-display:
 	$(PYTHON) -B tools/stream/package.py --display-test
 tools-qualcomm: tools

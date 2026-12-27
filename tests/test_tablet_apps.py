@@ -15,6 +15,16 @@ sys.path.pop(0)
 
 
 class SharedImageTests(unittest.TestCase):
+    def test_changed_ota_receiver_invalidates_apps_cache(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(apps, "fingerprint_tree", return_value="tree"), \
+             patch.object(apps.runpy, "run_path", return_value={"source_id": lambda: "android"}):
+            client = Path(tmp) / "diamond-ota"
+            with patch.dict(os.environ, DIAMOND_OTA_CLIENT=str(client)):
+                client.write_bytes(b"previous receiver")
+                key = apps.source_key(32, "arm-linux-gnueabihf-", "gcc")
+                client.write_bytes(b"next receiver")
+                self.assertNotEqual(key, apps.source_key(32, "arm-linux-gnueabihf-", "gcc"))
+
     def test_j36_worker_matches_standalone_apps_source_key(self):
         worker = COMMON.parent / "j36-ultra/../common/tablet_apps.py"
         args = (32, "arm-linux-gnueabihf-", "arm-linux-gnueabihf-gcc")

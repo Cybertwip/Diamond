@@ -242,15 +242,33 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		return webViewRenderProcessClient;
 	}
 
-	/* AOSP WebView.saveState(): null when the state cannot be saved, restoreState(): null when nothing is
-	 * restored. ATL's WebKit session state is not reachable from Java, so both report "failed" and leave the
-	 * Bundle untouched (as for a WebView without history). */
+	/* WebKit's opaque session contains the navigation entries and the current index.
+	 * Keep the bundle independent of the widget's lifetime and of the owning Activity. */
+	private static final String SESSION_KEY = "android.webkit.WebView.ATL.session.v1";
+
 	public WebBackForwardList saveState(android.os.Bundle outState) {
-		return null;
+		if (outState == null || isDestroyed())
+			return null;
+		WebBackForwardList history = copyBackForwardList();
+		if (history.getCurrentItem() == null)
+			return null;
+		byte[] session = native_saveSession(webkitWidget(), history.getSize());
+		if (session == null)
+			return null;
+		outState.putByteArray(SESSION_KEY, session);
+		outState.putFloat(SESSION_KEY + ".scale", pageZoom);
+		return history;
 	}
 
 	public WebBackForwardList restoreState(android.os.Bundle inState) {
-		return null;
+		if (inState == null || isDestroyed())
+			return null;
+		byte[] session = inState.getByteArray(SESSION_KEY);
+		if (session == null || session.length == 0 || !native_restoreSession(webkitWidget(), session))
+			return null;
+		setPageZoom(inState.getFloat(SESSION_KEY + ".scale", 1.f));
+		WebBackForwardList history = copyBackForwardList();
+		return history.getCurrentItem() == null ? null : history;
 	}
 
 	/* AOSP WebView.copyBackForwardList() as Chromium's WebBackForwardListChromium: never null, a copy of this
@@ -351,13 +369,30 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		return null;
 	}
 
-	/* AOSP WebView.zoomBy(): range check, then the provider zooms the page. ATL's WebKit page zoom is not
-	 * driven from here: checked, not applied. */
+	/* WebKitGTK has no Android viewport limits. Use the default mobile page scale range. */
+	private static final float MIN_ZOOM = 0.25f, MAX_ZOOM = 5.f;
+	private float pageZoom = 1.f;
+
+	private boolean setPageZoom(float value) {
+		float zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
+		if (!Float.isFinite(zoom) || zoom == pageZoom || isDestroyed())
+			return false;
+		float old = getScale();
+		if (!native_setPageZoom(webkitWidget(), zoom))
+			return false;
+		pageZoom = zoom;
+		requestLayout();
+		if (webViewClient != null)
+			webViewClient.onScaleChanged(this, old, getScale());
+		return true;
+	}
+
 	public void zoomBy(float zoomFactor) {
 		if (zoomFactor < 0.01)
 			throw new IllegalArgumentException("zoomFactor must be greater than 0.01.");
 		if (zoomFactor > 100.0)
 			throw new IllegalArgumentException("zoomFactor must be less than 100.");
+		setPageZoom(pageZoom * zoomFactor);
 	}
 
 	/* AOSP: sets the page's online state (navigator.onLine); WebKit follows the host's network state, so nothing
@@ -374,30 +409,25 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> callback.onComplete(requestId));
 	}
 
-	/* AOSP WebView.zoomIn()/zoomOut(): the provider returns whether the page could be zoomed (AwContents.canZoomIn/
-	 * canZoomOut). ATL's WebKit page zoom is not driven from here (see zoomBy()), so no zoom is possible. */
 	public boolean zoomIn() {
-		return false;
+		return setPageZoom(pageZoom * 1.25f);
 	}
 
 	public boolean zoomOut() {
-		return false;
+		return setPageZoom(pageZoom / 1.25f);
 	}
 
-	/* AOSP WebView.canZoomIn()/canZoomOut() (deprecated): AwContents compares the page scale with its minimum and
-	 * maximum; ATL's page scale stays at its only value (see zoomIn()), so neither way is open */
 	@Deprecated
 	public boolean canZoomIn() {
-		return false;
+		return !isDestroyed() && pageZoom < MAX_ZOOM;
 	}
 
 	@Deprecated
 	public boolean canZoomOut() {
-		return false;
+		return !isDestroyed() && pageZoom > MIN_ZOOM;
 	}
 
-	/* AOSP WebView.invokeZoomPicker(): AwZoomControls shows the zoom buttons; ATL has no page zoom to offer
-	 * (see zoomIn()) and no zoom buttons, so nothing is shown */
+	/* WebKitGTK has no floating Android zoom controls. */
 	public void invokeZoomPicker() {}
 
 	/* AOSP WebView.getFavicon() is the provider's page icon, null until one was received; ATL does not deliver
@@ -1166,7 +1196,9 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		if (pictureListener != null)
 			pictureListener.onNewPicture(this, pictureListenerInvalidateOnly ? null : capturePicture());
 	}
-	public void setInitialScale(int scaleInPercent) {}
+	public void setInitialScale(int scaleInPercent) {
+		setPageZoom(scaleInPercent <= 0 ? 1.f : scaleInPercent / (100.f * getResources().getDisplayMetrics().density));
+	}
 
 	private final Map<String, Object> javascriptInterfaces = new HashMap<>();
 	// like on Android, interface methods are called on a background thread
@@ -2114,9 +2146,9 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	}
 
 	/* AwContents.getScale(): page scale times the display density; a CSS pixel is a dp (see
-	 * undo_font_dpi_zoom() in android_webkit_WebView.c), and the page is not zoomed */
+	 * undo_font_dpi_zoom() in android_webkit_WebView.c) */
 	public float getScale() {
-		return getContext().getResources().getDisplayMetrics().density;
+		return pageZoom * getContext().getResources().getDisplayMetrics().density;
 	}
 
 	@Override
@@ -2124,6 +2156,9 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	private native void native_loadDataWithBaseURL(long widget, String baseUrl, byte[] data, String mimeType, String historyUrl, String entryUrl);
 	private native String native_getDataHistoryUrl(long widget);
 	private native String[] native_getHistory(long widget, int[] currentIndex);
+	private native byte[] native_saveSession(long widget, int visibleCount);
+	private native boolean native_restoreSession(long widget, byte[] session);
+	private native boolean native_setPageZoom(long widget, float zoom);
 	private native void native_loadUrl(long widget, String url);
 	private native long native_enterFullscreen(long widget, long fullScreenWidget);
 	private native long native_exitFullscreen(long widget, long placeholder);

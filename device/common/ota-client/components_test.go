@@ -118,7 +118,7 @@ func TestConfirmedComponentUpdates(t *testing.T) {
 	}
 	// High-water mark is already 13, but these two downloads are still pending.
 	f.o = offer{}
-	f.signComponent("neogeo", 15, make([]byte, 20))
+	f.signComponent("neogeo", 10, make([]byte, 20))
 	local.boot = 6
 	if err := f.stage(ctx, root, f.o, nil, local); err == nil {
 		t.Fatal("lost pending components")

@@ -60,6 +60,7 @@ const STATE_DIR: &str = if J13 { "/mnt/private/.diamond-settings" } else { "/run
 const SETTINGS: &str = BOARD.settings;
 pub(super) const OTA_BOARD: Option<&str> = BOARD.ota;
 const FILE_ROOT: &str = "/storage/Device";
+const LIBRARY_ID: &str = "game-library";
 
 // The tablet supervisor opens loose games from Device with execute permission.
 // A package or NeoGeo shortcut uses its own launcher and never enters this path.
@@ -568,6 +569,15 @@ impl PowerTransition {
     }
 }
 
+// The built-in grid has no bridge session. Keep its state with its card so
+// opening Storage or Media in the meantime cannot overwrite its selection.
+struct LibraryState {
+    directory: PathBuf,
+    selected: usize,
+    files: Vec<FileEntry>,
+    neogeo: diamond_j36::neogeo::Library,
+}
+
 struct App {
     vault:super::native_panel::Panel,
     usb:usb_ui::UsbUi,
@@ -619,6 +629,7 @@ struct App {
     debug_run: Option<String>,
     debug_usb: debug_usb::DebugUsb,
     parked_app:Option<ParkedApp>,
+    parked_library:Option<LibraryState>,
     last_active:u64,
     recent_from_app:bool,
     cards:Vec<tasks::Card>,
@@ -660,7 +671,7 @@ impl App {
             touch: if preview { "Not probed in preview".into() } else { TOUCH_WAIT.into() },
             volume:volume_control::Control::default(),notice: String::new(), notice_until: Instant::now(),notice_started:Instant::now(),notice_pending:std::collections::VecDeque::new(),notice_touch:None, gesture: None, edge_gesture:None,flow:app_flow::Flow::default(),home_slide:0., hits: Vec::new(),
             busy: false, preview, files: Vec::new(),volumes:Default::default(),media_scan:None,media_catalog:Vec::new(),media_filter:Category::All,neogeo:Default::default(),file_directory:PathBuf::from(FILE_ROOT),files_scroll:0,
-            archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,last_active:0,recent_from_app:false,cards:Vec::new(),retiring_apps:Vec::new(),app_return:Page::Home,app_path:None,closing_to:None,
+            archives:archive_ui::ArchiveUi::default(),session:None,debug_run:None,debug_usb:debug_usb::DebugUsb::default(),parked_app:None,parked_library:None,last_active:0,recent_from_app:false,cards:Vec::new(),retiring_apps:Vec::new(),app_return:Page::Home,app_path:None,closing_to:None,
             power_return:Page::Home,power_controls:(false,false),pending_system:None,power_transition:None,pending_launch:None,keyboard:Keyboard::new(),gamepad:Gamepad::new(),pointer:Pointer::new(),holding_select:false,power_down:None,screen_lock:screen_lock::Lock::default(),
             auto_rotate:true,orientation_stability:orientation::Stability::new(),
             calibration:Calibration::default(),calibrated:false,calibration_guide:None,calibration_return:Page::Home,
@@ -747,6 +758,10 @@ impl App {
             && matches!(self.page,Page::Home|Page::Files(FileKind::Storage|FileKind::Media))
     }
     fn open_files(&mut self,kind:FileKind) {
+        if kind == FileKind::Games && self.select_card(LIBRARY_ID, &None) {
+            self.resume_parked();
+            return;
+        }
         if kind==FileKind::Storage {self.sd_prompt.reopen();}
         self.neogeo.clear();
         if kind==FileKind::Games && !self.preview {
@@ -905,8 +920,33 @@ impl App {
             self.close_to(Page::Home,width,height);
             return;
         }
-        let Page::Application(id)=self.page else{return;};
-        if !self.preview&&self.session.as_ref().is_none_or(|s|s.closing()) {
+        let id = match self.page {
+            Page::Files(FileKind::Games) => {
+                self.save_card();
+                self.flow = app_flow::Flow::default();
+                // Render the same grid without system overlays, even with GPU scanout.
+                if let Ok(file) = File::open("/dev/null") {
+                    let mut frame = new_screen(file, width as usize, height as usize);
+                    frame.light = self.light;
+                    view::background(&mut frame, 0.);
+                    view::title(&mut frame, page_title(self.page));
+                    file_rows(&mut frame, self, FileKind::Games, None);
+                    frame.pixels.drain(..APP_TOP as usize * frame.stride);
+                    self.flow.freeze(Some(std::sync::Arc::new(frame.pixels)));
+                }
+                self.parked_library = Some(LibraryState {
+                    directory: std::mem::replace(&mut self.file_directory, FILE_ROOT.into()),
+                    selected: std::mem::take(&mut self.files_scroll),
+                    files: std::mem::take(&mut self.files),
+                    neogeo: std::mem::take(&mut self.neogeo),
+                });
+                self.app_return = Page::Home;
+                LIBRARY_ID
+            }
+            Page::Application(id) => id,
+            _ => return,
+        };
+        if id != LIBRARY_ID && !self.preview && self.session.as_ref().is_none_or(|s|s.closing()) {
             // A failed or already closing application cannot be retained.
             self.close_to(Page::Home,width,height);return;
         }
@@ -923,6 +963,21 @@ impl App {
     }
     fn resume_parked(&mut self) {
         let Some(parked)=self.parked_app else{return;};
+        if let Some(library) = self.parked_library.take() {
+            self.parked_app = None;
+            self.flow = app_flow::Flow::default();
+            self.cancel_gestures();
+            self.recent_from_app = false;
+            self.page = Page::Files(FileKind::Games);
+            self.media_scan = None;
+            self.file_directory = library.directory;
+            self.files_scroll = library.selected;
+            self.files = library.files;
+            self.neogeo = library.neogeo;
+            self.previous_card(false);
+            self.animate();
+            return;
+        }
         if !self.preview&&self.session.as_ref().is_none_or(|s|s.closing()) {
             self.notice("Application is no longer available.");return;
         }
@@ -1058,7 +1113,7 @@ impl App {
                 let action=match edge {
                     Edge::Bottom if self.vault.active() && touch_policy::swipe_up(start,(x,y),height)=>Some(Action::GestureBack),
                     Edge::Bottom if touch_policy::swipe_up(start,(x,y),height)=>Some(match self.page {
-                        Page::Application(_)=>Action::AppSwitcher,
+                        Page::Application(_)|Page::Files(FileKind::Games)=>Action::AppSwitcher,
                         Page::Home if self.parked_app.is_some() && self.selected_slot()==0=>Action::AppSwitcher,
                         _=>Action::Home,
                     }),
@@ -1177,7 +1232,7 @@ impl App {
                 114=>Some(Action::Volume("down")),115=>Some(Action::Volume("up")),
                 28|0x130|0x13b => Some(Action::Open),
                 1 | 158|0x131|0x13a => Some(Action::Back),116=>Some(Action::Power),
-                139|0x13c if matches!(self.page,Page::Application(_))=>Some(Action::AppSwitcher),
+                139|0x13c if matches!(self.page,Page::Application(_)|Page::Files(FileKind::Games))=>Some(Action::AppSwitcher),
                 139|0x13c if self.page==Page::Recent || (self.page==Page::Home&&self.parked_app.is_some())=>Some(Action::AppSwitcher),
                 139|0x13c => Some(Action::Settings),
                 0x133 if self.page==Page::Recent=>Some(Action::CloseApp),
@@ -1549,6 +1604,46 @@ fn render_frame(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f
     }
 }
 
+fn file_rows(screen:&mut Screen, app:&App, kind:FileKind, pressed:Option<Action>)->Vec<(usize,view::Rect)> {
+    let (w,h)=(screen.width as i32,screen.height as i32);
+    let location=app.file_directory.strip_prefix(FILE_ROOT).unwrap_or(Path::new(""));
+    let volume_root=kind==FileKind::Storage&&app.file_directory==Path::new(FILE_ROOT);
+    let label=if volume_root {String::new()}
+        else if kind==FileKind::Media {
+            if w>=660 {format!("DIAMOND   /   {} items",app.files.len())}else{String::new()}
+        }
+        else if let Ok(path)=app.file_directory.strip_prefix(SD_CARD){format!("DIAMOND / {}",path.display())}
+        else if kind==FileKind::Storage {app.file_directory.strip_prefix("/storage").unwrap_or(&app.file_directory).display().to_string()}
+        else if location.as_os_str().is_empty(){"Game library".into()}else{format!("Games / {}",location.display())};
+    let empty=match kind {
+        FileKind::Storage|FileKind::Media if app.sd_prompt.pending()=>"SD CARD NEEDS EXT4 SETUP IN STORAGE",
+        FileKind::Storage|FileKind::Media if app.volumes.unavailable.is_some()=>app.volumes.unavailable.unwrap(),
+        FileKind::Media if app.media_scan.is_some()=>"SCANNING DIAMOND",
+        FileKind::Media if app.volumes.card.is_none()=>"INSERT SD CARD TO VIEW MEDIA",
+        FileKind::Media if app.media_filter==Category::Music=>"NO MUSIC ON DIAMOND",
+        FileKind::Media if app.media_filter==Category::Videos=>"NO VIDEOS ON DIAMOND",
+        FileKind::Media=>"NO MUSIC OR VIDEOS ON DIAMOND",
+        FileKind::Storage if volume_root && app.usb.mode=="pc"=>"DIAMOND IS CONNECTED TO PC",
+        FileKind::Storage if volume_root=>"INSERT AN SD CARD OR USB DRIVE",
+        FileKind::Storage=>"EMPTY FOLDER",
+        _=>"NO GAMES",
+    };
+    let (offset,limit)=if kind==FileKind::Games {
+        let grid=view::GameGrid::new(w,h);
+        (grid.start(app.files_scroll),grid.capacity())
+    } else { (0,app.files.len()) };
+    let entries:Vec<_>=app.files.iter().skip(offset).take(limit).map(|entry|view::FileEntry{
+        name:&entry.name,directory:entry.directory,origin:if entry.path==Path::new(SD_CARD){"Removable storage"}else{"USB storage"},archive:entry.archive_row(kind),
+        cover:app.neogeo.get(&entry.path).map(|item|item.cover.as_slice()),
+        installed:kind==FileKind::Games && debug_usb::installed_id(&entry.path).is_some(),
+    }).collect();
+    view::files_pressed(screen,view::Files{
+        kind:match kind{FileKind::Games=>view::FileKind::Games{offset,total:app.files.len()},FileKind::Media=>view::FileKind::Media,FileKind::Storage=>view::FileKind::Storage},
+        location:&label,volume_root,pc_mode:app.usb.mode=="pc",entries:&entries,start:app.files_scroll-offset,selected:if app.controller_available{app.files_scroll}else{usize::MAX},
+        empty_message:app.files.is_empty().then_some(empty),usb_status:"",
+    },match pressed{Some(Action::File(i)|Action::Extract(i))=>Some(i),_=>None})
+}
+
 fn render_page(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f32) {
     let (w,h)=(screen.width as i32,screen.height as i32);
     if let Some(gpu)=&mut screen.gpu {
@@ -1771,42 +1866,7 @@ fn render_page(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f3
         },
         Page::Power=>{}, // The shared overlay is drawn after the underlying page.
         Page::Files(kind)=>{
-            let location=app.file_directory.strip_prefix(FILE_ROOT).unwrap_or(Path::new(""));
-            let volume_root=kind==FileKind::Storage&&app.file_directory==Path::new(FILE_ROOT);
-            let label=if volume_root {String::new()}
-                else if kind==FileKind::Media {
-                    if w>=660 {format!("DIAMOND   /   {} items",app.files.len())}else{String::new()}
-                }
-                else if let Ok(path)=app.file_directory.strip_prefix(SD_CARD){format!("DIAMOND / {}",path.display())}
-                else if kind==FileKind::Storage {app.file_directory.strip_prefix("/storage").unwrap_or(&app.file_directory).display().to_string()}
-                else if location.as_os_str().is_empty(){"Game library".into()}else{format!("Games / {}",location.display())};
-            let empty=match kind {
-                FileKind::Storage|FileKind::Media if app.sd_prompt.pending()=>"SD CARD NEEDS EXT4 SETUP IN STORAGE",
-                FileKind::Storage|FileKind::Media if app.volumes.unavailable.is_some()=>app.volumes.unavailable.unwrap(),
-                FileKind::Media if app.media_scan.is_some()=>"SCANNING DIAMOND",
-                FileKind::Media if app.volumes.card.is_none()=>"INSERT SD CARD TO VIEW MEDIA",
-                FileKind::Media if app.media_filter==Category::Music=>"NO MUSIC ON DIAMOND",
-                FileKind::Media if app.media_filter==Category::Videos=>"NO VIDEOS ON DIAMOND",
-                FileKind::Media=>"NO MUSIC OR VIDEOS ON DIAMOND",
-                FileKind::Storage if volume_root && app.usb.mode=="pc"=>"DIAMOND IS CONNECTED TO PC",
-                FileKind::Storage if volume_root=>"INSERT AN SD CARD OR USB DRIVE",
-                FileKind::Storage=>"EMPTY FOLDER",
-                _=>"NO GAMES",
-            };
-            let (offset,limit)=if kind==FileKind::Games {
-                let grid=view::GameGrid::new(w,h);
-                (grid.start(app.files_scroll),grid.capacity())
-            } else { (0,app.files.len()) };
-            let entries:Vec<_>=app.files.iter().skip(offset).take(limit).map(|entry|view::FileEntry{
-                name:&entry.name,directory:entry.directory,origin:if entry.path==Path::new(SD_CARD){"Removable storage"}else{"USB storage"},archive:entry.archive_row(kind),
-                cover:app.neogeo.get(&entry.path).map(|item|item.cover.as_slice()),
-                installed:kind==FileKind::Games && debug_usb::installed_id(&entry.path).is_some(),
-            }).collect();
-            let areas=view::files_pressed(screen,view::Files{
-                kind:match kind{FileKind::Games=>view::FileKind::Games{offset,total:app.files.len()},FileKind::Media=>view::FileKind::Media,FileKind::Storage=>view::FileKind::Storage},
-                location:&label,volume_root,pc_mode:app.usb.mode=="pc",entries:&entries,start:app.files_scroll-offset,selected:if app.controller_available{app.files_scroll}else{usize::MAX},
-                empty_message:app.files.is_empty().then_some(empty),usb_status:"",
-            },match pressed{Some(Action::File(i)|Action::Extract(i))=>Some(i),_=>None});
+            let areas=file_rows(screen,app,kind,pressed);
             if kind==FileKind::Media {
                 let span=112.min((w-48)/3);
                 for (i,(category,title)) in [(Category::All,"ALL"),(Category::Music,"MUSIC"),(Category::Videos,"VIDEOS")].into_iter().enumerate() {
@@ -1919,7 +1979,7 @@ fn render_page(screen:&mut Screen,app:&mut App,assets:&Assets,phase:f32,delta:f3
         if app.controller_available {if let Some(rect)=phone {app.hit(touch_rect(rect),Action::Launch("phone"));}}
         view::divider(screen);
         if !matches!(page,Page::Application(_)|Page::Recent) {view::title(screen,page_title(page));}
-        if matches!(page,Page::Recent|Page::Application(_)) && app.touch_available && !app.keyboard.visible {
+        if matches!(page,Page::Recent|Page::Application(_)|Page::Files(FileKind::Games)) && app.touch_available && !app.keyboard.visible {
             screen.rounded(w/2-46,h-10,92,5,2,0xd6d9e2);
         }
     }
@@ -2109,7 +2169,7 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
     let(w,h)=(width as i32,height as i32);
     match action {
         Action::AppSwitcher=>match app.page {
-            Page::Application(_)=>{
+            Page::Application(_)|Page::Files(FileKind::Games)=>{
                 app.park_current(w,h);
                 if app.parked_app.is_some(){app.recent_from_app=true;app.flow.overview();app.page=Page::Recent;}
             },
@@ -2249,12 +2309,12 @@ fn dispatch(app:&mut App,action:Action,width:usize,height:usize,work:&mpsc::Send
             },_=>app.page=Page::Home,
         },
         Action::Home=>{
-            let leaving_app=matches!(app.page,Page::Application(_)|Page::Recent)
-                || (app.page==Page::Power && matches!(app.power_return,Page::Application(_)|Page::Recent));
+            let leaving_app=matches!(app.page,Page::Application(_)|Page::Files(FileKind::Games)|Page::Recent)
+                || (app.page==Page::Power && matches!(app.power_return,Page::Application(_)|Page::Files(FileKind::Games)|Page::Recent));
             if !leaving_app {app.reset_dashboard();}
             if app.page==Page::Recent || app.page==Page::Power && app.power_return==Page::Recent {app.flow.dismiss();}
-            if matches!(app.page,Page::Application(_)){app.park_current(w,h);}
-            else if app.page==Page::Power&&matches!(app.power_return,Page::Application(_)) {
+            if matches!(app.page,Page::Application(_)|Page::Files(FileKind::Games)){app.park_current(w,h);}
+            else if app.page==Page::Power&&matches!(app.power_return,Page::Application(_)|Page::Files(FileKind::Games)) {
                 app.page=app.power_return;
                 app.keyboard.visible=app.power_controls.0;app.gamepad.visible=app.power_controls.1;
                 app.park_current(w,h);
@@ -4557,6 +4617,57 @@ mod volume_overlay_regression {
 #[cfg(test)]
 mod retained_app_regression {
     use super::*;
+
+    #[test]
+    fn game_library_menu_and_edge_swipe_keep_the_grid_in_recent_apps() {
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::new(true, Rotation::R90);
+        let (w, h) = (640, 480);
+        let mut screen = new_screen(File::open("/dev/null").unwrap(), w, h);
+        let assets = Assets::new();
+        app.launch("xbox", None, w, h);
+        dispatch(&mut app, Action::Home, w, h, &tx).unwrap();
+        app.page = Page::Files(FileKind::Games);
+        app.file_directory = Path::new(FILE_ROOT).join("favorites");
+        app.files = (0..20).map(|i| FileEntry {
+            name: format!("Game {i}"), path: app.file_directory.join(i.to_string()), directory: false,
+        }).collect();
+        app.files_scroll = 16;
+        for key in [139, 0x13c] {
+            assert_eq!(app.input(Event::Key(key), 640, 480), Some(Action::AppSwitcher));
+        }
+        dispatch(&mut app, Action::AppSwitcher, w, h, &tx).unwrap();
+        assert_eq!(app.page, Page::Recent);
+        assert_eq!(app.parked_app.unwrap().id, LIBRARY_ID);
+        assert_eq!(app.cards.len(), 1);
+        render(&mut screen, &mut app, &assets, 0., 0.016);
+        assert!(app.hits.iter().any(|hit| hit.action == Action::ResumeApp));
+        app.step_card(-1);
+        assert_eq!(app.parked_app.unwrap().id, "xbox");
+        app.step_card(1);
+        assert_eq!(app.parked_app.unwrap().id, LIBRARY_ID);
+        dispatch(&mut app, Action::Home, w, h, &tx).unwrap();
+        app.open_files(FileKind::Storage);
+        dispatch(&mut app, Action::Home, w, h, &tx).unwrap();
+        dispatch(&mut app, Action::AppSwitcher, w, h, &tx).unwrap();
+        dispatch(&mut app, Action::Open, w, h, &tx).unwrap();
+        assert_eq!(app.page, Page::Files(FileKind::Games));
+        assert_eq!(app.file_directory, Path::new(FILE_ROOT).join("favorites"));
+        assert_eq!(app.files[app.files_scroll].name, "Game 16");
+        assert_eq!(app.parked_app.unwrap().id, "xbox");
+        app.edge_touch(Touch::Down(300, 478), 640, 480);
+        let action = app.edge_touch(Touch::Up(300, 319), 640, 480).flatten().unwrap();
+        assert_eq!(action, Action::AppSwitcher);
+        dispatch(&mut app, action, w, h, &tx).unwrap();
+        dispatch(&mut app, Action::Home, w, h, &tx).unwrap();
+        app.open_files(FileKind::Games);
+        assert_eq!(app.files_scroll, 16);
+        dispatch(&mut app, Action::AppSwitcher, w, h, &tx).unwrap();
+        dispatch(&mut app, Action::CloseApp, w, h, &tx).unwrap();
+        assert!(app.parked_library.is_none());
+        assert_eq!(app.page, Page::Application("xbox"));
+        assert!(!app.select_card(LIBRARY_ID, &None));
+    }
 
     #[test]
     fn dashboard_and_resume_preserve_application_identity_and_controls() {

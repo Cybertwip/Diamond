@@ -133,6 +133,41 @@ class AppUpdate(unittest.TestCase):
             self.assertEqual(sent.getvalue().splitlines()[1:], [b"QUIT"])
             self.assertFalse(replies.read())
 
+    def test_updater_only_change_works_with_old_and_new_receivers(self):
+        incoming = {s: manifest(s, 20) for s in ("system-runtime", "launcher-runtime", "books")}
+        state = {"board": self.args.board, "arch": self.args.arch,
+                 "components": {s: {"version": "10", "content": app.components.content_id(m)}
+                                for s, m in incoming.items()}}
+        state["components"]["system-runtime"]["content"] = "4" * 64
+        hello = f"{app.PROTOCOL} j36-ultra arm {'0' * 64}\n".encode()
+        for staging in (False, True):
+            if staging:
+                state["staging"] = 1
+            for check in (True, False):
+                self.args.check = check
+                sent = io.BytesIO()
+                output = io.StringIO()
+                responses = (b"Available\n" if staging else b"") if check else b"OK\n"
+                replies = io.BytesIO(hello + json.dumps(state).encode() + b"\n" + responses + b"DONE\n")
+                with self.subTest(staging=staging, check=check), contextlib.redirect_stdout(output), \
+                     patch.object(app.debug, "host_identity", return_value=(None, b"key")), \
+                     patch.object(app.debug, "sign_challenge", return_value=b"proof"), \
+                     patch.object(app.components, "validate_previous", return_value=incoming["system-runtime"]) as verify, \
+                     patch.object(app, "send_file") as send_file:
+                    app.session((replies.read, sent.write), self.args, incoming)
+                    verify.assert_called_once_with(self.source / "system-runtime", app.PUBLIC_KEY, 32, 20)
+                    commands = sent.getvalue().splitlines()[1:]
+                    if check:
+                        self.assertEqual(commands, [b"CHECK 20" if staging else b"QUIT"])
+                        self.assertIn("Installed updater in system-runtime 10", output.getvalue())
+                        send_file.assert_not_called()
+                    else:
+                        self.assertEqual(commands[0], b"BEGIN 20" if staging else b"BEGIN")
+                        self.assertTrue(commands[1].startswith(b"COMMIT "))
+                        self.assertIn("after restart", output.getvalue())
+                        self.assertEqual(send_file.call_count, len(incoming))
+                    self.assertFalse(replies.read())
+
     def test_dashboard_progress_is_throttled_and_cumulative(self):
         log = io.StringIO()
         with patch.object(app.time, "monotonic", side_effect=[10, 11, 12, 13, 14]), \

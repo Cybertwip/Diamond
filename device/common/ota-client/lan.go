@@ -247,10 +247,11 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 	reuse := blockReuse{indexes: make(map[string]*manifest)}
 	reply := struct {
 		localInventory
-		Window int `json:"window_bytes"`
-		Zlib   int `json:"zlib"`
-		Reuse  int `json:"reuse,omitempty"`
-	}{localInventory: localInventory{inventory, current.boot}, Window: transferWindow, Zlib: 1}
+		Window  int `json:"window_bytes"`
+		Zlib    int `json:"zlib"`
+		Reuse   int `json:"reuse,omitempty"`
+		Staging int `json:"staging"`
+	}{localInventory: localInventory{inventory, current.boot}, Window: transferWindow, Zlib: 1, Staging: 1}
 	if c.componentDir != "" {
 		if root, err := openDir(filepath.Dir(c.componentDir)); err == nil {
 			defer root.Close()
@@ -268,8 +269,24 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 	if slices.Equal(fields, []string{"QUIT"}) {
 		return nil
 	}
+	// A sender can declare a candidate version to avoid transmitting a stale
+	// package. This value is discarded before import. Older senders give no
+	// hint, so defer their pending-version decision to commit.
+	var incoming uint64
+	if len(fields) >= 2 && (fields[0] == "CHECK" || fields[0] == "BEGIN") && fields[len(fields)-1] != "DASHBOARD" {
+		incoming, err = decimal(fields[len(fields)-1])
+		if err != nil || incoming == 0 {
+			return errors.New("invalid candidate update version")
+		}
+		fields = fields[:len(fields)-1]
+	}
 	dashboard := slices.Equal(fields, []string{"BEGIN", "DASHBOARD"})
-	if !dashboard && !slices.Equal(fields, []string{"BEGIN"}) {
+	check := slices.Equal(fields, []string{"CHECK"})
+	recover := len(fields) == 2 && fields[0] == "RECOVER"
+	if recover && !updateProof(public, fields[1], []byte(hello+" RECOVER")) {
+		return errors.New("update recovery authorization failed")
+	}
+	if !check && !recover && !dashboard && !slices.Equal(fields, []string{"BEGIN"}) {
 		return errors.New("expected BEGIN")
 	}
 	media, err := l.media()
@@ -277,6 +294,19 @@ func (c client) receiveUpdate(ctx context.Context, current installed, l updateLi
 		return err
 	}
 	defer media.Close()
+	// Reject blocked drives before the first OK. The commit path still
+	// reopens and verifies the entire previous download under an exclusive lock.
+	if !recover && !check && incoming == 0 {
+		incoming = ^uint64(0)
+	}
+	status, err := c.checkMedia(ctx, media, current, incoming, recover, func() bool { return l.paired(key) })
+	if err != nil {
+		return err
+	}
+	if check || recover {
+		_, err = fmt.Fprintln(l.writer, status)
+		return err
+	}
 	source, err := os.MkdirTemp(anchor(media), ".diamond-import-")
 	if err != nil {
 		return err

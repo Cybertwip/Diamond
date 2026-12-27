@@ -270,20 +270,15 @@ static int cmp_record(struct cmp_stream *s, int root, int state, char *path, int
     int exists = dir >= 0 && !fstatat(dir,name,&st,AT_SYMLINK_NOFOLLOW);
     int rc = -1;
     if (exists ? !S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode) : errno != ENOENT) goto out;
-    if (space) {
-        /* Replace one inode at a time. Peak space includes both the old and
-         * the new file, not a second copy of the entire runtime. */
-        int64_t need = (int64_t)((size + 4095) / 4096) * 4096;
-        if (space->bytes < need || !space->inodes) goto out;
-        space->bytes -= need;
-        if (!exists || st.st_nlink > 1) --space->inodes;
-        else space->bytes += (int64_t)st.st_blocks * 512;
-        rc = link ? 0 : cmp_read(s,NULL,-1,size);
-        goto out;
-    }
-    if (exists && st.st_nlink == 1 && st.st_uid == geteuid() && st.st_gid == getegid() &&
-        (uint64_t)st.st_size == size) {
-        if (link && S_ISLNK(st.st_mode)) {
+    /* A compact apps slot can have less free space than a single unchanged
+     * library. In that case preflight must prove the same match as the writer.
+     * Also check sparse files before charging for their expanded size. On the
+     * normal path avoid an extra read of the entire installed runtime. */
+    int64_t need = (int64_t)((size + 4095) / 4096) * 4096;
+    int64_t old_bytes = exists && st.st_nlink == 1 ? (int64_t)st.st_blocks * 512 : 0;
+    if (exists && st.st_nlink == 1 && (uint64_t)st.st_size == size &&
+        (!space || space->bytes < need || !space->inodes || old_bytes != need)) {
+        if (link && S_ISLNK(st.st_mode) && st.st_uid == geteuid() && st.st_gid == getegid()) {
             char old[CMP_PATH];
             if (readlinkat(dir,name,old,sizeof old) == (ssize_t)size && !memcmp(old,target,size)) {
                 rc = 0;
@@ -293,11 +288,25 @@ static int cmp_record(struct cmp_stream *s, int root, int state, char *path, int
             int fd = ctw3_file(dir,name,&st);
             if (fd >= 0) {
                 int same = cmp_same_bytes(s,fd,size);
+                /* mke2fs -d preserves the build user's uid/gid. Restore the
+                 * installer's ownership on the verified, single-link inode
+                 * without allocating a second copy of its contents. */
+                if (same == 1 && !space && (st.st_uid != geteuid() || st.st_gid != getegid()) &&
+                    (fchown(fd,geteuid(),getegid()) || fsync(fd))) same = -1;
                 close(fd);
                 if (same < 0) goto out;
                 if (same) { rc = 0; goto out; }
             }
         }
+    }
+    if (space) {
+        /* Changed files still need space for an atomic replacement. */
+        if (space->bytes < need || !space->inodes) goto out;
+        space->bytes -= need;
+        if (!exists || st.st_nlink > 1) --space->inodes;
+        else space->bytes += old_bytes;
+        rc = link ? 0 : cmp_read(s,NULL,-1,size);
+        goto out;
     }
     if (link) {
         if ((unlinkat(state,".stage",0) && errno != ENOENT) ||

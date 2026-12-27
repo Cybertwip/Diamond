@@ -925,7 +925,7 @@ mod fullscreen_splash_tests {
         let (mut screen,path,_) = fixture(640,480,0,false);
         let pixels=|value| Arc::new(vec![value;640*480*4]);
         let mut apps:Vec<_>=(0..BACKGROUND_LIMIT).map(|i| BackgroundApp {
-            label: Default::default(), identity:(PathBuf::from(i.to_string()),vec![]), child:None,control:None,output:None,
+            library: None, label: Default::default(), identity:(PathBuf::from(i.to_string()),vec![]), child:None,control:None,output:None,
             snapshot:Some(diamond_j36::hyper64::Frame::park(pixels(10+i as u8),false)),
         }).collect();
         let mut card=AppPreview::from_pixels(pixels(13));
@@ -953,9 +953,55 @@ mod fullscreen_splash_tests {
     }
 
     #[test]
+    fn menu_in_the_game_grid_previews_the_library_even_with_no_background_apps() {
+        use DashboardShortcut::*;
+        for key in [0x13c, 88] {
+            assert_eq!(dashboard_shortcut(key, false, 0), Some(PreviewLibrary));
+            assert_eq!(dashboard_shortcut(key, false, 3), Some(PreviewLibrary));
+            assert_eq!(dashboard_shortcut(key, true, 0), Some(Settings));
+            assert_eq!(dashboard_shortcut(key, true, 3), Some(Recent(2)));
+        }
+        for home in [false, true] {
+            assert_eq!(dashboard_shortcut(0x134, home, 3), Some(Settings));
+            assert_eq!(dashboard_shortcut(0x130, home, 0), None);
+        }
+    }
+
+    #[test]
+    fn library_card_preserves_the_directory_cursor_and_frame_until_closed() {
+        let (mut screen, path, _) = fixture(640, 480, 0, false);
+        let mut games = FileBrowser::at(library::GAMES);
+        games.parents.push(games.root.clone());
+        games.directory = games.root.join("favorites");
+        games.entries = (0..20).map(|i| (games.directory.join(format!("Game {i}")), false)).collect();
+        games.selected = 16;
+        let preview = AppPreview::library(&mut screen, &games, &wifi::Status::default());
+        assert!(preview.snapshot.iter().any(|b| *b != 0x33));
+        let mut apps = vec![BackgroundApp::park_library(&mut games, &preview)];
+        apps.retain_mut(BackgroundApp::running);
+        assert_eq!(apps.len(), 1);
+        assert_eq!(games.selected, 0);
+        assert_eq!(games.directory, games.root);
+        let (index, mut card) = take_library(&mut apps, &mut games).unwrap();
+        assert_eq!(index, 0);
+        assert_eq!(card.snapshot.as_mut().unwrap().pixels().unwrap(), &preview.snapshot);
+        assert_eq!(games.selected, 16);
+        assert_eq!(games.directory, games.root.join("favorites"));
+        assert_eq!(games.parents, [games.root.clone()]);
+        assert!(apps.is_empty());
+        assert!(take_library(&mut apps, &mut games).is_none());
+        apps.push(BackgroundApp::park_library(&mut games, &preview));
+        apps.remove(0); // Close in Recent Apps.
+        assert!(take_library(&mut apps, &mut games).is_none());
+        assert_eq!(games.selected, 0);
+        assert!(games.parents.is_empty());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn recents_expands_the_selected_frame_without_a_launch_splash() {
         let identity = (PathBuf::from(layout::app_runner()), vec![PathBuf::from("virtua")]);
-        let parked = [BackgroundApp { label: Default::default(), identity: identity.clone(), snapshot: None,
+        let parked = [BackgroundApp { library: None, label: Default::default(), identity: identity.clone(), snapshot: None,
             child: None, control: None, output: None }];
         assert_eq!(parked_index(&parked, &identity), Some(0));
         assert_eq!(parked_index(&parked, &(identity.0, vec![PathBuf::from("android")])), None);
@@ -1587,8 +1633,10 @@ impl FileBrowser {
         let hints: &[(&str,&str)] = match &self.menu {
             Some(FileMenu::ConfirmDelete(_)) => &[("A","DELETE"),("B","CANCEL")],
             Some(FileMenu::Commands(_)) => &[("A","SELECT"),("B","CANCEL")],
-            None if (self.media || games) && !self.entries.is_empty() => &[("A","OPEN/PLAY"),("B","BACK")],
-            None if self.media || games => &[("B","BACK")],
+            None if games && !self.entries.is_empty() => &[("A","OPEN/PLAY"),("B","BACK"),("MENU","RECENT APPS")],
+            None if games => &[("B","BACK"),("MENU","RECENT APPS")],
+            None if self.media && !self.entries.is_empty() => &[("A","OPEN/PLAY"),("B","BACK")],
+            None if self.media => &[("B","BACK")],
             None if selected_archive==Some(shared_dashboard::ArchiveRow::Extract) && !operation_busy && !self.commands().is_empty()
                 => &[("A","EXTRACT"),("Y","COMMANDS"),("B","BACK")],
             None if selected_archive==Some(shared_dashboard::ArchiveRow::Extract) => &[("A","EXTRACT"),("B","BACK")],
@@ -1656,6 +1704,17 @@ impl AppPreview {
         let mut snapshot=vec![0;screen.pixels.len()];
         let _=screen.file.read_exact_at(&mut snapshot,0);
         Self::from_pixels(Arc::new(snapshot))
+    }
+    fn library(screen: &mut Screen, games: &FileBrowser, status: &wifi::Status) -> Self {
+        // The Mali worker can own scanout. Draw a complete CPU snapshot rather
+        // than reading back an unrelated frame from fb0.
+        screen.retire_gpu();
+        shared_dashboard::background(screen, 0.);
+        status.draw(screen);
+        shared_dashboard::divider(screen);
+        shared_dashboard::title(screen, "GAME LIBRARY");
+        games.draw(screen, false, true, "", false);
+        Self::from_pixels(Arc::new(screen.pixels.clone()))
     }
     fn expand(&mut self, origin:shared_dashboard::Rect) {
         self.started=Instant::now();
@@ -2931,6 +2990,8 @@ impl UsbPrompt {
     }
 }
 struct BackgroundApp {
+    // The game grid is owned by the dashboard and has no child process.
+    library: Option<Box<FileBrowser>>,
     label: std::cell::OnceCell<String>,
     snapshot: Option<diamond_j36::hyper64::Frame>,
     output: Option<debug_bridge::Output>,
@@ -2938,10 +2999,48 @@ struct BackgroundApp {
     child: Option<Child>,
     control: Option<AppControl>,
 }
+impl BackgroundApp {
+    fn running(&mut self) -> bool {
+        self.library.is_some() || self.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+
+    fn park_library(games: &mut FileBrowser, preview: &AppPreview) -> Self {
+        let library = std::mem::replace(games, FileBrowser::at(library::GAMES));
+        Self {
+            identity: (library.root.clone(), Vec::new()),
+            library: Some(Box::new(library)),
+            snapshot: Some(diamond_j36::hyper64::Frame::park(preview.snapshot.clone(), false)),
+            label: Default::default(), child: None, control: None, output: None,
+        }
+    }
+}
+
+// All entry points (Virtua, standalone Home tile and Recent Apps) take the
+// same card back. Dropping a parked card also drops its directory and cursor.
+fn take_library(background: &mut Vec<BackgroundApp>, games: &mut FileBrowser) -> Option<(usize, BackgroundApp)> {
+    let index = background.iter().position(|app| app.library.is_some())?;
+    let mut app = background.remove(index);
+    *games = *app.library.take()?;
+    Some((index, app))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DashboardShortcut { Settings, Recent(usize), PreviewLibrary }
+
+fn dashboard_shortcut(key: u16, home: bool, parked: usize) -> Option<DashboardShortcut> {
+    match key {
+        0x13c | 88 if !home => Some(DashboardShortcut::PreviewLibrary),
+        0x13c | 88 if parked > 0 => Some(DashboardShortcut::Recent(parked - 1)),
+        0x13c | 88 | 0x134 => Some(DashboardShortcut::Settings),
+        _ => None,
+    }
+}
+
 fn parked_index(background: &[BackgroundApp], identity: &AppIdentity) -> Option<usize> {
     background.iter().position(|app| &app.identity == identity)
 }
 fn app_label((path,args): &AppIdentity) -> String {
+        if path == Path::new(library::GAMES) { return localization::translate("GAME LIBRARY").to_owned(); }
         match args.first().and_then(|arg| arg.to_str()) {
             Some("xbox") => "Xbox".to_owned(),
             Some("android" | "box86" | "virtua") if args.len()==2 =>
@@ -3703,7 +3802,8 @@ fn main() -> io::Result<()> {
         }
         let extracted = notifications.archives.poll(frame).refresh_directory;
         let files_finished = notifications.poll_file_operation();
-        let games_visible = !home && !settings_open && browsing.is_none() && child.is_none() && !storage_switching;
+        let games_visible = !home && !settings_open && browsing.is_none() && child.is_none()
+            && paused.is_none() && launch_pending.is_none() && !storage_switching;
         if games_visible { games.set_visibility(settings.show_hidden); }
         if let Some(browser) = &mut browsing { browser.set_visibility(settings.show_hidden); }
         if let Some(browser) = &mut browsing {
@@ -3886,7 +3986,7 @@ fn main() -> io::Result<()> {
             _ => "",
         };
         notifications.update_usb(usb_event);
-        background.retain_mut(|app| app.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None))));
+        background.retain_mut(BackgroundApp::running);
         if exit_pending.is_some() { background.clear(); recent_selection = None; }
         else if mode_pending.is_some_and(|request| !matches!(request,"debug-on"|"debug-off")) {
             background.retain(|app| app.identity.0 == Path::new(layout::app_runner()) &&
@@ -3992,7 +4092,7 @@ fn main() -> io::Result<()> {
                                 }
                                 if let Some(identity) = active_identity.take() {
                                     if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                                    background.push(BackgroundApp { label: Default::default(), snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity,
+                                    background.push(BackgroundApp { library: None, label: Default::default(), snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity,
                                         child: child.take(), control: app_control.take() });
                                 }
                             }
@@ -4041,7 +4141,7 @@ fn main() -> io::Result<()> {
                 if signal_game(&child,&mut app_control,19) {
                     if background.len()>=BACKGROUND_LIMIT { background.remove(0); }
                     background.push(BackgroundApp {
-                        label: Default::default(), snapshot:None, output:active_output.take(), identity:collection.clone(),
+                        library: None, label: Default::default(), snapshot:None, output:active_output.take(), identity:collection.clone(),
                         child:child.take(), control:app_control.take()
                     });
                     active_identity=None;
@@ -4064,6 +4164,22 @@ fn main() -> io::Result<()> {
             && (runner_pending || cue.is_none())
             && exit_pending.is_none() && frame >= browser_retry_at {
             if let Some((game,args)) = launch_pending.take() {
+                // The grid's directory identifies a built-in task. Never pass it
+                // to Command, even if a storage transition discarded its card.
+                if game == Path::new(library::GAMES) {
+                    recent_selection = None;
+                    if let Some((index, mut card)) = take_library(&mut background, &mut games) {
+                        home = false;
+                        let origin = recent_bounds(screen.width as i32, screen.height as i32, background.len()+1, index, true);
+                        let mut preview = card.snapshot.as_mut().and_then(diamond_j36::hyper64::Frame::pixels)
+                            .cloned().map(AppPreview::from_pixels)
+                            .unwrap_or_else(|| AppPreview::library(&mut screen, &games, &status));
+                        preview.expand(origin);
+                        paused = Some(preview);
+                        games.refresh();
+                    }
+                    continue;
+                }
                 let managed = game == Path::new(layout::app_runner());
                 let launches_browser = managed && args.first().is_some_and(|arg| arg == Path::new("browser"));
                 let launches_debug = managed && args.first().is_some_and(|arg| arg == Path::new("debug-app"));
@@ -4210,7 +4326,7 @@ fn main() -> io::Result<()> {
                         if app_exiting.is_none() { app_exiting=child.as_ref().map(|c|request_foreground_exit(c,&mut app_control)); }
                     } else if let Some(identity) = active_identity.take().filter(|_| child.is_some()) {
                         if background.len() >= BACKGROUND_LIMIT { background.remove(0); }
-                        background.push(BackgroundApp { label: Default::default(), snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity, child: child.take(), control: app_control.take() });
+                        background.push(BackgroundApp { library: None, label: Default::default(), snapshot:paused.as_ref().map(|p| diamond_j36::hyper64::Frame::park(p.snapshot.clone(), screen.gpu.is_some())),output: active_output.take(), identity, child: child.take(), control: app_control.take() });
                     }
                     paused = None;
                     browser_running = false;
@@ -4295,7 +4411,7 @@ fn main() -> io::Result<()> {
             screen.gpu_failed=false;
             gpu_retry=frame+Duration::from_secs(10);
         }
-        if recent_selection.is_none() && usb_prompt.is_none() && gpu_requested && !pc_mode && !setup_required && !language_picker && storage_idle_since.is_some_and(|since| frame.duration_since(since) >= Duration::from_secs(10)) && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && exit_pending.is_none() && launch_pending.is_none() && frame >= gpu_retry && child.is_none() && (Path::new("/dev/dri/renderD128").exists() || Path::new("/dev/dri/card0").exists()) {
+        if recent_selection.is_none() && paused.is_none() && usb_prompt.is_none() && gpu_requested && !pc_mode && !setup_required && !language_picker && storage_idle_since.is_some_and(|since| frame.duration_since(since) >= Duration::from_secs(10)) && screen.gpu.is_none() && gpu_pending.is_none() && gpu_released && exit_pending.is_none() && launch_pending.is_none() && frame >= gpu_retry && child.is_none() && (Path::new("/dev/dri/renderD128").exists() || Path::new("/dev/dri/card0").exists()) {
             let (tx,rx) = mpsc::channel();
             let (w,h) = (screen.width,screen.height);
             thread::spawn(move || { let _ = tx.send(Gpu::open(w,h)); });
@@ -4304,7 +4420,7 @@ fn main() -> io::Result<()> {
         if let Some(rx) = &gpu_pending {
             match rx.try_recv() {
                 Ok(Ok(gpu)) => {
-                    if recent_selection.is_none() && usb_prompt.is_none() && child.is_none() && exit_pending.is_none() && launch_pending.is_none() && !setup_required && !language_picker && !pc_mode {
+                    if recent_selection.is_none() && paused.is_none() && usb_prompt.is_none() && child.is_none() && exit_pending.is_none() && launch_pending.is_none() && !setup_required && !language_picker && !pc_mode {
                         screen.gpu = Some(gpu); gpu_retry=frame;
                         eprintln!("Diamond: Mali dashboard renderer active");
                     } else { screen.retiring = gpu.retire(); }
@@ -4348,6 +4464,7 @@ fn main() -> io::Result<()> {
                         active_identity.as_ref().is_some_and(|(path,args)|path==Path::new(layout::app_runner()) &&
                             args.len()==1 && args.first().is_some_and(|a|a==Path::new("virtua"))) {
                         home=false;
+                        take_library(&mut background, &mut games);
                         games.neogeo=diamond_j36::neogeo::library(layout::app_runner());
                         games.refresh();
                         notice.clear();
@@ -4613,7 +4730,7 @@ fn main() -> io::Result<()> {
                 if let Some(control) = &mut app_control { let _ = control.channel.write_all(b"O\n"); }
             }
             let key = if key == KEY_MANAGE_APP { 0x13c } else if key == 15 {
-                if child.is_some() || launch_pending.is_some() || recent_selection.is_some() ||
+                if child.is_some() || launch_pending.is_some() || recent_selection.is_some() || games_visible || paused.is_some() ||
                     (home && !settings_open && browsing.is_none() && !background.is_empty()) { 0x13c } else { 0x134 }
             } else { key };
             if matches!(key,114|115) && !standby && exit_pending.is_none() && app_exiting.is_none() {
@@ -4687,7 +4804,7 @@ fn main() -> io::Result<()> {
                 }
                 continue;
             }
-            if child.is_some() || launch_pending.is_some() {
+            if child.is_some() || launch_pending.is_some() || paused.is_some() {
                 if let Some((editor,url)) = &mut browser_keyboard {
                     let (outcome, input) = if matches!(key,0x13c|88) { (keyboard::Outcome::Cancel, None) } else { editor.inline_key(key) };
                     if let Some(control) = &mut app_control {
@@ -4715,7 +4832,15 @@ fn main() -> io::Result<()> {
                             break;
                         }
                         0x13c|88|1|0x131|0x133|28|0x130|0x13b => {
-                            if child.is_none() {
+                            if child.is_none() && launch_pending.is_none() {
+                                if key == 0x133 {
+                                    games = FileBrowser::at(library::GAMES);
+                                } else {
+                                    if !switching && background.len() >= BACKGROUND_LIMIT { background.remove(0); }
+                                    background.push(BackgroundApp::park_library(&mut games, card));
+                                }
+                                paused = None;
+                            } else if child.is_none() {
                                 launch_pending=None;
                                 if let Some(log)=pending_output.take() { log.failed(&io::Error::new(io::ErrorKind::Interrupted,"Launch cancelled")); }
                                 active_identity=None;
@@ -4724,7 +4849,7 @@ fn main() -> io::Result<()> {
                                 if let Some(identity)=active_identity.take() {
                                     // The pending resume takes its slot back on the next pass.
                                     if !switching && background.len()>=BACKGROUND_LIMIT {background.remove(0);}
-                                    background.push(BackgroundApp { label: Default::default(), snapshot:Some(diamond_j36::hyper64::Frame::park(card.snapshot.clone(), screen.gpu.is_some())),
+                                    background.push(BackgroundApp { library: None, label: Default::default(), snapshot:Some(diamond_j36::hyper64::Frame::park(card.snapshot.clone(), screen.gpu.is_some())),
                                         output:active_output.take(),identity,child:child.take(),control:app_control.take() });
                                     paused=None;
                                     browser_running=false;
@@ -5010,6 +5135,23 @@ fn main() -> io::Result<()> {
                 }
                 continue;
             }
+            if let Some(shortcut) = dashboard_shortcut(key, home, background.len()) {
+                match shortcut {
+                    DashboardShortcut::Settings => {
+                        settings_open = true;
+                        if home { setting_row = 0; } else { notice.clear(); }
+                    }
+                    DashboardShortcut::Recent(index) => recent_selection = Some(index),
+                    DashboardShortcut::PreviewLibrary => {
+                        paused = Some(AppPreview::library(&mut screen, &games, &status));
+                        notice.clear();
+                        if !settings.muted && settings.volume > 0 && cue.is_none() {
+                            cue = Some(SoundCue::play("pause"));
+                        }
+                    }
+                }
+                break;
+            }
             if home {
                 match key {
                     105|103 => home_selected = (home_selected+home_tiles.len()-1)%home_tiles.len(),
@@ -5017,6 +5159,7 @@ fn main() -> io::Result<()> {
                     28|0x130|0x13b => match home_tiles[home_selected] {
                         0 if std::env::var("DIAMOND_MEDIA").as_deref()==Ok("FLASH") => {
                             home = false;
+                            take_library(&mut background, &mut games);
                             games.neogeo = diamond_j36::neogeo::library(layout::app_runner());
                             games.refresh();
                         },
@@ -5057,14 +5200,11 @@ fn main() -> io::Result<()> {
                         },
                         _ => { settings_open = true; setting_row = 0; },
                     },
-                    0x13c|88 if !background.is_empty() => recent_selection = Some(background.len()-1),
-                    0x13c|88|0x134 => { settings_open = true; setting_row = 0; },
                     _ => {}
                 }
                 continue;
             }
             match key {
-                0x13c|88|0x134 => { settings_open = true; notice.clear(); },
                 103|105|106|108 => games.selected=shared_dashboard::GameGrid::new(screen.width as i32,screen.height as i32)
                     .navigate(games.selected,games.entries.len(),key),
                 28|0x130|0x13b => if let Some((path,dir))=games.entries.get(games.selected).cloned() {
@@ -5161,7 +5301,7 @@ fn main() -> io::Result<()> {
             thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
             continue;
         }
-        if child.is_some() || (launch_pending.is_some() && paused.is_some()) {
+        if child.is_some() || paused.is_some() {
             if power_menu {
                 let _ = power_overlay(&mut screen,power_row,true);
                 if Instant::now()<overlay_until {let _ = volume_overlay(&mut screen,&settings,true);}

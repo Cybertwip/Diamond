@@ -286,8 +286,20 @@ public class AudioManager {
 		mStreamMuted = state;
 	}
 
+	/* ALSA has no Android stream types. Track the music outputs started by this
+	 * process. Weak identity tokens avoid keeping abandoned players alive. */
+	private static final java.util.Map<Object, Boolean> musicOutputs =
+			java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+	static void updateMusicOutput(Object token, int streamType, boolean active) {
+		if (active && streamType == STREAM_MUSIC)
+			musicOutputs.put(token, Boolean.TRUE);
+		else
+			musicOutputs.remove(token);
+	}
+
 	public boolean isMusicActive() {
-		return false;
+		return !musicOutputs.isEmpty();
 	}
 
 	/* AOSP AudioService.setSpeakerphoneOn() -> AudioDeviceBroker.setSpeakerphoneOn(): the speaker is requested as

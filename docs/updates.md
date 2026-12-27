@@ -35,18 +35,34 @@ On LAN and USB, `flash` reuses verified blocks and compresses data when useful.
 Older receivers need one full transfer of changed components to upgrade.
 If you cancel before verification, repeat the command.
 
+Every app depends on `system-runtime`, which includes the Diamond updater.
+An apps OTA can update that dependency even when the selected app has identical
+content. The running receiver handles the first transfer at its existing speed.
+After restart, use `./flash j36-ultra --ota --check` to see the installed
+runtime version and transfer features. On compact images, install the current
+dashboard first so the boot installer can reuse large unchanged libraries.
+
 Keep power and the update drive connected. After verification, Diamond
 shows **Restarting to install** for four seconds and restarts automatically
 when storage is ready. On older builds, choose **Restart now** if prompted.
-Wait for Home before staging another update. The updater preserves a pending or
-unrecognized `update/` folder. If the last acknowledgment is lost, check
-the dashboard and drive before retrying.
+Wait for Home before staging another update. A cumulative release supersedes
+an older managed download, including an apps download followed by a newer
+dashboard. Only the selected update installs. All incoming versions must be
+newer than every still-pending version they replace. The receiver checks signed
+indexes before upload and verifies the contents of both downloads before
+switching folders. An interrupted transfer leaves the previous download active.
+Equal or newer pending releases and unrecognized folders remain protected.
+
+On older receivers, a check can compare versions only. If a pending folder
+blocks the first upgrade, restart with the drive attached to complete it or
+use a different writable drive. The exported VIRTUA volume is separate.
 
 | Command | Operation |
 | --- | --- |
 | `./flash j36-ultra --ota` | All newer changed apps and required dependencies |
 | `./flash j36-ultra --ota android --dry-run` | Verify local packages offline without contacting a device |
 | `./flash j36-ultra --ota windows --check` | Compare with a live device without writing to the drive |
+| `./flash j36-ultra --ota --recover --usb` | Preserve a verified, already-installed download under `.diamond-installed-*` without starting an installation |
 | `./flash j36-ultra --ota virtua --host 192.168.1.42` | Select a device when broadcasts are blocked or multiple devices respond |
 | `./flash j36-ultra --ota xbox --usb` | Force the paired USB Debug transport |
 | `./flash j36-ultra --ota dashboard` | Stage the signed dashboard and kernel from `build/package/arm/j36-ultra/update.ctw` |

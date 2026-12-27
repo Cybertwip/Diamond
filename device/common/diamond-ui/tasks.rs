@@ -5,6 +5,8 @@ use super::{app_bridge, app_flow, App, Page, ParkedApp, PathBuf};
 
 pub(super) struct Card {
     info: ParkedApp,
+    library: Option<super::LibraryState>,
+    return_page: Page,
     last_active: u64,
     session: Option<app_bridge::Session>,
     path: Option<PathBuf>,
@@ -45,6 +47,8 @@ impl App {
         self.flow.park();
         self.cards.push(Card {
             info,
+            library: self.parked_library.take(),
+            return_page: self.app_return,
             last_active: self.last_active,
             session: self.session.take(),
             path: self.app_path.take(),
@@ -55,6 +59,8 @@ impl App {
     pub(super) fn restore_card(&mut self, index: usize) {
         let card = self.cards.remove(index);
         self.parked_app = Some(card.info);
+        self.parked_library = card.library;
+        self.app_return = card.return_page;
         self.last_active = card.last_active;
         self.session = card.session;
         self.app_path = card.path;
@@ -118,6 +124,7 @@ impl App {
     pub(super) fn dismiss_task(&mut self, resume: bool) {
         self.flow.dismiss();
         self.parked_app = None;
+        self.parked_library = None;
         if let Some(mut session) = self.session.take() {
             session.stop();
             self.retiring_apps.push(session);

@@ -433,6 +433,10 @@ extern "C" {
 #define android_webkit_WebView_RENDERER_PRIORITY_BOUND 1L
 #undef android_webkit_WebView_RENDERER_PRIORITY_IMPORTANT
 #define android_webkit_WebView_RENDERER_PRIORITY_IMPORTANT 2L
+#undef android_webkit_WebView_MIN_ZOOM
+#define android_webkit_WebView_MIN_ZOOM 0.25f
+#undef android_webkit_WebView_MAX_ZOOM
+#define android_webkit_WebView_MAX_ZOOM 5.0f
 #undef android_webkit_WebView_PAGE_SCROLL_OVERLAP
 #define android_webkit_WebView_PAGE_SCROLL_OVERLAP 24L
 /*
@@ -490,6 +494,30 @@ JNIEXPORT jstring JNICALL Java_android_webkit_WebView_native_1getDataHistoryUrl
  */
 JNIEXPORT jobjectArray JNICALL Java_android_webkit_WebView_native_1getHistory
   (JNIEnv *, jobject, jlong, jintArray);
+
+/*
+ * Class:     android_webkit_WebView
+ * Method:    native_saveSession
+ * Signature: (JI)[B
+ */
+JNIEXPORT jbyteArray JNICALL Java_android_webkit_WebView_native_1saveSession
+  (JNIEnv *, jobject, jlong, jint);
+
+/*
+ * Class:     android_webkit_WebView
+ * Method:    native_restoreSession
+ * Signature: (J[B)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_webkit_WebView_native_1restoreSession
+  (JNIEnv *, jobject, jlong, jbyteArray);
+
+/*
+ * Class:     android_webkit_WebView
+ * Method:    native_setPageZoom
+ * Signature: (JF)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_webkit_WebView_native_1setPageZoom
+  (JNIEnv *, jobject, jlong, jfloat);
 
 /*
  * Class:     android_webkit_WebView

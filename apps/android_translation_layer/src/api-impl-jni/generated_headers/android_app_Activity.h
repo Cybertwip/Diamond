@@ -231,6 +231,14 @@ JNIEXPORT void JNICALL Java_android_app_Activity_nativeMoveTaskToBack
 
 /*
  * Class:     android_app_Activity
+ * Method:    nativeSetInTouchMode
+ * Signature: (Z)V
+ */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeSetInTouchMode
+  (JNIEnv *, jclass, jboolean);
+
+/*
+ * Class:     android_app_Activity
  * Method:    nativeBackInvoked
  * Signature: ()V
  */

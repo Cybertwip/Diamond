@@ -71,7 +71,8 @@ import android.os.Parcelable;
 import java.util.List;
 import java.util.Map;
 
-public class Activity extends ContextThemeWrapper implements Window.Callback, KeyEvent.Callback, LayoutInflater.Factory2, android.content.ComponentCallbacks2 {
+public class Activity extends ContextThemeWrapper implements Window.Callback, KeyEvent.Callback, LayoutInflater.Factory2,
+		View.OnCreateContextMenuListener, android.content.ComponentCallbacks2 {
 	private final static String TAG = "Activity";
 
 	public static final int RESULT_CANCELED = 0;
@@ -81,10 +82,33 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	int requested_orientation = -1 /*ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED*/; // dummy
 	public Intent intent;
 	public ComponentName component;
-	private Activity resultActivity; // the activity that started this one with startActivityForResult()
+	/* One record per launch. Both ends may be recreated before the result arrives. */
+	private final ArrayList<ResultRequest> requests = new ArrayList<>();
+	private ResultRequest resultRequest;
+
+	private static final class ResultRequest {
+		Activity caller;
+		final int code;
+		Runnable cancel;
+
+		ResultRequest(Activity caller, int code) {
+			this.caller = caller;
+			this.code = code;
+			caller.requests.add(this);
+		}
+
+		void complete(int resultCode, Intent data) {
+			if (caller != null && caller.requests.remove(this))
+				caller.addPendingResult(code, resultCode, data);
+			cancel = null;
+		}
+	}
+
+	private Activity resultActivity() {
+		return resultRequest == null ? null : resultRequest.caller;
+	}
 	private android.atl.ATLProcess.RemoteCaller remoteCaller; // the starter in another process (android:process)
 	private int coveringOtherProcesses; // the activities of other processes on top of this one (startInOtherProcess())
-	private int resultRequestCode;
 	/* like AOSP: what setResult() set, handed over by finish() */
 	private int mResultCode = RESULT_CANCELED;
 	private Intent mResultData;
@@ -300,7 +324,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	public String getCallingPackage() {
 		if (remoteCaller != null && remoteCaller.wantsResult)
 			return getPackageName();
-		return resultActivity == null ? null : resultActivity.getPackageName();
+		Activity caller = resultActivity();
+		return caller == null ? null : caller.getPackageName();
 	}
 
 	public ComponentName getComponentName() {
@@ -696,8 +721,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 					activity.mLaunchedFromPackage = getPackageName();
 					/* like AOSP, a negative request code asks for no result */
 					if (requestCode >= 0) {
-						activity.resultRequestCode = requestCode;
-						activity.resultActivity = Activity.this;
+						activity.resultRequest = new ResultRequest(Activity.this, requestCode);
+						activity.resultRequest.cancel = activity::finishCanceled;
 					}
 					nativeStartActivity(activity);
 				}
@@ -754,7 +779,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		new Handler(Looper.getMainLooper()).post(new Runnable() {
 			@Override
 			public void run() {
-				android.atl.ATLProcess.startActivity(intent, process, caller != null && requestCode >= 0, new android.atl.ATLProcess.ActivityFinished() {
+				ResultRequest request = caller != null && requestCode >= 0 ? new ResultRequest(caller, requestCode) : null;
+				Runnable cancel = android.atl.ATLProcess.startActivity(intent, process, request != null, new android.atl.ATLProcess.ActivityFinished() {
 					/* the activity of this process the started one is on top of, while it is */
 					private Activity covered = cover(intent);
 
@@ -774,8 +800,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 					@Override
 					public void onActivityFinished(int resultCode, Intent data) {
-						if (caller != null && requestCode >= 0)
-							caller.addPendingResult(requestCode, resultCode, data);
+						if (request != null)
+							request.complete(resultCode, data);
 						uncover();
 					}
 
@@ -789,6 +815,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 							covered = cover(null);
 					}
 				});
+				if (request != null)
+					request.cancel = cancel;
 			}
 		});
 	}
@@ -798,6 +826,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		Activity activity = internalCreateActivity(intent.getComponent().getClassName(),
 		                                           android.atl.ATLLoadedApp.getPrimaryApplication().getNativeWindow(), intent);
 		activity.remoteCaller = caller;
+		caller.setFinishAction(activity::finishCanceled);
 		nativeStartActivity(activity);
 	}
 
@@ -879,25 +908,38 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	 * nothing */
 	@Export
 	public void finish() {
-		int resultCode;
-		Intent resultData;
+		finishInternal(false);
+	}
+
+	private void finishCanceled() {
+		finishInternal(true);
+	}
+
+	private void finishInternal(boolean canceled) {
+		final int resultCode;
+		final Intent resultData;
 		synchronized (this) {
-			resultCode = mResultCode;
-			resultData = mResultData;
+			if (finishing)
+				return;
+			finishing = true;
+			resultCode = canceled ? RESULT_CANCELED : mResultCode;
+			resultData = canceled ? null : mResultData;
 		}
-		final boolean wasFinishing = finishing;
-		finishing = true;
-		if (!wasFinishing && resultActivity != null)
-			resultActivity.addPendingResult(resultRequestCode, resultCode, resultData);
-		if (!wasFinishing && remoteCaller != null)
-			remoteCaller.finished(resultCode, resultData);
-		new Handler(Looper.getMainLooper()).post(new Runnable() {
-			@Override
-			public void run() {
-				if (window != null && window.native_window != 0) {
-					nativeFinish(getWindow().native_window);
-					window.native_window = 0;
-				}
+		/* Confine the request list to the main thread, including finish() from a worker. */
+		Runnable deliver = () -> {
+			if (resultRequest != null)
+				resultRequest.complete(resultCode, resultData);
+			if (remoteCaller != null)
+				remoteCaller.finished(resultCode, resultData);
+		};
+		if (Looper.myLooper() == mHandler.getLooper())
+			deliver.run();
+		else
+			mHandler.post(deliver);
+		mHandler.post(() -> {
+			if (window != null && window.native_window != 0) {
+				nativeFinish(getWindow().native_window);
+				window.native_window = 0;
 			}
 		});
 	}
@@ -962,8 +1004,19 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	private Activity createRelaunched(Object lastNonConfigurationInstances) {
 		try {
 			Activity activity = internalCreateActivity(this.getClass().getName(), getWindow().native_window, intent);
-			activity.resultRequestCode = resultRequestCode;
-			activity.resultActivity = resultActivity;
+			activity.resultRequest = resultRequest;
+			if (resultRequest != null)
+				resultRequest.cancel = activity::finishCanceled;
+			activity.remoteCaller = remoteCaller;
+			if (remoteCaller != null)
+				remoteCaller.setFinishAction(activity::finishCanceled);
+			for (ResultRequest request : requests)
+				request.caller = activity;
+			activity.requests.addAll(requests);
+			requests.clear();
+			activity.mPendingResults = mPendingResults;
+			mPendingResults = null;
+			activity.mFragmentResultWho.putAll(mFragmentResultWho);
 			activity.mLastNonConfigurationInstances = (NonConfigurationInstances)lastNonConfigurationInstances;
 			return activity;
 		} catch (ReflectiveOperationException e) {
@@ -1265,7 +1318,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	private boolean mCallerSet;
 
 	private ComponentCaller callerOfStarter() {
-		Activity starter = resultActivity;
+		Activity starter = resultActivity();
 		return new ComponentCaller(null, null, starter != null ? starter.getPackageName() : null,
 		                           starter != null ? android.system.Os.getuid() : -1);
 	}
@@ -1509,7 +1562,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	}
 
 	public boolean hasWindowFocus() {
-		return true; // FIXME?
+		View decor = window == null ? null : window.peekDecorView();
+		return decor != null && decor.hasWindowFocus();
 	}
 
 	/* AOSP Activity.isResumed() (@hide, final there): mResumed, here as in dump(). Not final here, so an app
@@ -1721,7 +1775,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	public final void setDefaultKeyMode(int mode) {
 		mDefaultKeyMode = mode;
 	}
-	public void registerForContextMenu(View view) {}
+	public void registerForContextMenu(View view) {
+		view.setOnCreateContextMenuListener(this);
+	}
 
 	/* AOSP Activity.unregisterForContextMenu(): view.setOnCreateContextMenuListener(null) */
 	public void unregisterForContextMenu(View view) {
@@ -2433,9 +2489,17 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 	@Export
 	private void performDestroy() {
-		/* destroyed without finish() (its window closed): the starter in another process gets RESULT_CANCELED */
-		if (remoteCaller != null && !finishing)
-			remoteCaller.finished(RESULT_CANCELED, null);
+		if (!mChangingConfigurations) {
+			if (!finishing) {
+				if (remoteCaller != null)
+					remoteCaller.finished(RESULT_CANCELED, null);
+				if (resultRequest != null)
+					resultRequest.complete(RESULT_CANCELED, null);
+			}
+			for (ResultRequest request : requests)
+				request.caller = null;
+			requests.clear();
+		}
 		dispatchActivityPreDestroyed();
 		mFragments.dispatchDestroy();
 		onDestroy();
@@ -2531,8 +2595,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	}
 
 	private static native void nativeMoveTaskToBack();
+	static native void nativeSetInTouchMode(boolean inTouch);
 
 	public void setFinishOnTouchOutside(boolean finish) {
+		window.setCloseOnTouchOutside(finish);
 	}
 
 	/* AOSP Activity.closeOptionsMenu() */
@@ -2542,8 +2608,20 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	}
 
 	public void finishActivity(int requestCode) {
-		/* TODO: track started activities so we can finish the right one here */
-		Slog.w(TAG, "finishActivity: stub");
+		if (requestCode < 0)
+			return;
+		/* Queue after any launches already posted by startActivityForResult(). Finish
+		 * newest first. A shared request code can identify several activities. */
+		mHandler.post(() -> {
+			for (int i = requests.size() - 1; i >= 0; i--) {
+				ResultRequest request = requests.get(i);
+				if (request.code == requestCode && request.cancel != null) {
+					Runnable cancel = request.cancel;
+					request.cancel = null;
+					cancel.run();
+				}
+			}
+		});
 	}
 
 	public void finishAfterTransition() {
@@ -3388,10 +3466,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		this.title = title;
 	}
 
-	public void applyOverrideConfiguration(Configuration overrideConfiguration) {}
-
 	public ComponentName getCallingActivity() {
-		return resultActivity == null ? null : resultActivity.getComponentName();
+		Activity caller = resultActivity();
+		return caller == null ? null : caller.getComponentName();
 	}
 
 	/* Activity.onNavigateUp(), without the task stack that shouldUpRecreateTask() would need */

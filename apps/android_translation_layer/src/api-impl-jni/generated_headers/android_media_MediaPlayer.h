@@ -51,6 +51,22 @@ extern "C" {
 #define android_media_MediaPlayer_PREPARE_DRM_STATUS_PREPARATION_ERROR 3L
 /*
  * Class:     android_media_MediaPlayer
+ * Method:    native_bufferedPercent
+ * Signature: (JZ)I
+ */
+JNIEXPORT jint JNICALL Java_android_media_MediaPlayer_native_1bufferedPercent
+  (JNIEnv *, jclass, jlong, jboolean);
+
+/*
+ * Class:     android_media_MediaPlayer
+ * Method:    native_hasOutput
+ * Signature: (J)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_media_MediaPlayer_native_1hasOutput
+  (JNIEnv *, jclass, jlong);
+
+/*
+ * Class:     android_media_MediaPlayer
  * Method:    native_open
  * Signature: (Ljava/lang/String;IJJLandroid/media/MediaDataSource;)J
  */

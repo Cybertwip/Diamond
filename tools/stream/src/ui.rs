@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+use crate::video::FrameRate;
 use egui::{
     pos2, vec2, Align2, Color32 as C, Context, FontId, Painter, Pos2, Rect, RichText, Stroke,
     TextureId, Ui, Vec2,
@@ -33,7 +34,8 @@ pub struct Panel {
     pub address: String,
     pub pairing: Option<String>,
     pub message: Option<String>,
-    pub stats: String,
+    pub fps: Option<f32>,
+    pub rate: FrameRate,
 }
 
 #[derive(Clone, Copy)]
@@ -41,6 +43,7 @@ pub enum Action {
     Connect,
     Stop,
     Output,
+    Rate(FrameRate),
 }
 
 pub fn fit(area: Rect) -> Rect {
@@ -137,6 +140,35 @@ fn picker(
                 }
             });
     });
+}
+
+fn rate_selector(ui: &mut Ui, selected: FrameRate) -> Option<Action> {
+    let mut action = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.;
+        let width = (ui.available_width() - 12.) / 3.;
+        for rate in FrameRate::ALL {
+            let active = selected == rate;
+            let label = format!("{} FPS", rate as u32);
+            let button = egui::Button::new(RichText::new(label).size(14.).color(if active {
+                INK
+            } else {
+                SOFT
+            }))
+            .selected(active)
+            .fill(if active {
+                C::from_rgb(24, 79, 146)
+            } else {
+                C::from_rgb(27, 44, 67)
+            })
+            .stroke(Stroke::new(1_f32, if active { BLUE } else { EDGE }))
+            .corner_radius(6);
+            if ui.add_sized([width, 32.], button).clicked() && !active {
+                action = Some(Action::Rate(rate));
+            }
+        }
+    });
+    action
 }
 
 impl Panel {
@@ -265,16 +297,49 @@ impl Panel {
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
             ui.set_width(body.width());
             if output {
-                picker(ui, "display", &self.displays, &mut self.display, "No display found", !self.sending);
-                let title = if self.sending { "Stop output" } else { "Send to display" };
-                if button(ui, title, self.live && !self.displays.is_empty(), !self.sending) {
+                if self.displays.len() > 1 {
+                    picker(
+                        ui,
+                        "display",
+                        &self.displays,
+                        &mut self.display,
+                        "",
+                        !self.sending,
+                    );
+                } else {
+                    self.display = 0;
+                    let name = self
+                        .displays
+                        .first()
+                        .map_or("No display found", String::as_str);
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 32.),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(egui::Label::new(RichText::new(name).size(14.)).truncate());
+                        },
+                    );
+                }
+                let title = if self.sending {
+                    "Stop output"
+                } else {
+                    "Send to display"
+                };
+                if button(
+                    ui,
+                    title,
+                    self.live && !self.displays.is_empty(),
+                    !self.sending,
+                ) {
                     action = Some(Action::Output);
                 }
                 ui.add_space(4.);
                 let hint = if self.sending {
                     "Press Esc to close the full-screen picture and keep the preview."
-                } else if self.displays.len() < 2 {
-                    "Only one display detected. Extend your desktop to the TV for a separate preview."
+                } else if self.displays.is_empty() {
+                    "Connect a display to use full screen."
+                } else if self.displays.len() == 1 {
+                    "Full screen uses this display. Press Esc to return to the preview."
                 } else {
                     "Choose the TV connected to this computer. Only the video goes full screen."
                 };
@@ -282,28 +347,52 @@ impl Panel {
                 if ui.available_height() >= 62. {
                     let p = ui.painter();
                     let y = body.bottom() - 24.;
-                    p.hline(body.x_range(),y-27.,Stroke::new(1_f32, EDGE));
+                    p.hline(body.x_range(), y - 27., Stroke::new(1_f32, EDGE));
                     let mid = body.center().x;
-                    for (x,label) in [(body.left(),"Preview"),(body.right()-51.,"Display")] {
-                        text(p,pos2(x,y),Align2::LEFT_CENTER,label,14.,if self.sending {MINT} else {SOFT});
+                    for (x, label) in [(body.left(), "Preview"), (body.right() - 51., "Display")] {
+                        text(
+                            p,
+                            pos2(x, y),
+                            Align2::LEFT_CENTER,
+                            label,
+                            14.,
+                            if self.sending { MINT } else { SOFT },
+                        );
                     }
-                    let color = if self.sending {MINT} else {EDGE};
-                    p.hline(mid-36. ..=mid+36.,y,Stroke::new(1.5_f32,color));
-                    for x in [mid-36.,mid+36.] {p.circle_filled(pos2(x,y),3.,color);}
+                    let color = if self.sending { MINT } else { EDGE };
+                    p.hline(mid - 36. ..=mid + 36., y, Stroke::new(1.5_f32, color));
+                    for x in [mid - 36., mid + 36.] {
+                        p.circle_filled(pos2(x, y), 3., color);
+                    }
                 }
             } else {
                 let ready = if self.manual {
                     ui.add_enabled_ui(!busy, |ui| {
                         let field = egui::TextEdit::singleline(&mut self.address)
-                            .hint_text("J36 IPv4 address").char_limit(15);
-                        ui.add_sized([ui.available_width(),32.],field);
+                            .hint_text("J36 IPv4 address")
+                            .char_limit(15);
+                        ui.add_sized([ui.available_width(), 32.], field);
                     });
                     self.ip().is_some()
                 } else {
-                    picker(ui, "port", &self.ports, &mut self.port, "Looking for USB and Wi-Fi…", !busy);
+                    picker(
+                        ui,
+                        "port",
+                        &self.ports,
+                        &mut self.port,
+                        "Looking for USB and Wi-Fi…",
+                        !busy,
+                    );
                     !self.ports.is_empty()
                 };
-                let title = if self.live { "Stop stream" } else if busy { "Cancel connection" } else { "Start stream" };
+                action = rate_selector(ui, self.rate);
+                let title = if self.live {
+                    "Stop stream"
+                } else if busy {
+                    "Cancel connection"
+                } else {
+                    "Start stream"
+                };
                 if button(ui, title, busy || ready, !busy) {
                     action = Some(if busy { Action::Stop } else { Action::Connect });
                 }
@@ -389,7 +478,7 @@ impl Panel {
                 } else {
                     self.idle(&p, screen, gem);
                 }
-                let first = Rect::from_min_size(pos2(outer.right() - side, y), vec2(side, 160.));
+                let first = Rect::from_min_size(pos2(outer.right() - side, y), vec2(side, 200.));
                 let second = Rect::from_min_max(
                     first.left_bottom() + vec2(0., 16.),
                     pos2(outer.right(), bottom),
@@ -400,23 +489,32 @@ impl Panel {
                 if let Some(a) = self.controls(ui, second, true) {
                     action = Some(a);
                 }
-                let footer = outer.left_bottom() - vec2(0., 7.);
-                let (s, col) = if let Some(msg) = &self.message {
-                    (msg.as_str(), WARN)
-                } else if self.live {
-                    (self.stats.as_str(), SOFT)
-                } else {
-                    ("J36 Ultra    /    USB Debug  +  Wi-Fi", SOFT)
-                };
-                text(&p, footer, Align2::LEFT_CENTER, s, 14., col);
-                if self.sending {
+                if let Some(message) = &self.message {
+                    let note = p.layout(
+                        message.clone(),
+                        FontId::proportional(14.),
+                        WARN,
+                        screen.width() - 32.,
+                    );
+                    let area = Rect::from_min_size(
+                        screen.left_bottom() - vec2(0., note.size().y + 20.),
+                        vec2(screen.width(), note.size().y + 20.),
+                    );
+                    let p = p.with_clip_rect(screen);
+                    p.rect_filled(area, 8, BLACK);
+                    p.galley(area.left_top() + vec2(16., 10.), note, WARN);
+                }
+                if self.live {
+                    let fps = self
+                        .fps
+                        .map_or_else(|| "— FPS".to_owned(), |fps| format!("{fps:.1} FPS"));
                     text(
                         &p,
-                        outer.right_bottom() - vec2(0., 7.),
-                        Align2::RIGHT_CENTER,
-                        "Output active",
+                        outer.left_bottom() - vec2(0., 7.),
+                        Align2::LEFT_CENTER,
+                        &fps,
                         14.,
-                        MINT,
+                        SOFT,
                     );
                 }
             });

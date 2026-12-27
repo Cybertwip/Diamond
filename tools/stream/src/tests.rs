@@ -5,6 +5,82 @@ use egui::Color32;
 use std::{io::Cursor, process::Command};
 
 #[test]
+fn frame_rates_can_change_in_place() {
+    let session = Session::default();
+    assert_eq!(session.latest.lock().unwrap().rate, FrameRate::Fps30);
+    for (rate, fps) in FrameRate::ALL.into_iter().zip([24, 30, 60]) {
+        session.set_rate(rate);
+        let period = session.latest.lock().unwrap().rate.period();
+        assert!((period.as_secs_f64() * fps as f64 - 1.).abs() < 0.000001);
+        assert!(!session.cancelled());
+    }
+}
+
+#[test]
+fn live_panel_has_only_fps_in_footer_and_a_fixed_single_display() {
+    let ctx = egui::Context::default();
+    ui::theme(&ctx);
+    let mut panel = ui::Panel {
+        displays: vec!["This screen".into()],
+        display: 1, // a previously selected monitor was unplugged
+        live: true,
+        sending: true,
+        fps: Some(29.6),
+        ..Default::default()
+    };
+    let render = |panel: &mut ui::Panel, events| {
+        let mut action = None;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(816., 580.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                action = panel.show(ctx, egui::TextureId::User(1));
+            },
+        );
+        let mut text = Vec::new();
+        for s in output.shapes {
+            if let egui::Shape::Text(t) = s.shape {
+                text.push((
+                    t.galley.text().to_string(),
+                    t.visual_bounding_rect().center(),
+                ));
+            }
+        }
+        (action, text)
+    };
+    let (_, text) = render(&mut panel, vec![]);
+    assert_eq!(panel.display, 0);
+    let footer: Vec<_> = text
+        .iter()
+        .filter(|(_, p)| p.y > 529.)
+        .map(|(s, _)| s.as_str())
+        .collect();
+    assert_eq!(footer, ["29.6 FPS"]);
+    for label in ["This screen", "24 FPS", "30 FPS", "60 FPS"] {
+        assert!(text.iter().any(|(s, _)| s == label), "{text:?}");
+    }
+    let pos = text.iter().find(|(s, _)| s == "60 FPS").unwrap().1;
+    let pointer = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    render(
+        &mut panel,
+        vec![egui::Event::PointerMoved(pos), pointer(true)],
+    );
+    let (action, _) = render(&mut panel, vec![pointer(false)]);
+    assert!(matches!(action, Some(ui::Action::Rate(FrameRate::Fps60))));
+}
+
+#[test]
 fn display_preserves_aspect_and_center() {
     for size in [(1920., 1080.), (640., 480.), (480., 800.)] {
         let bounds = egui::Rect::from_min_size(egui::pos2(42., 7.), egui::vec2(size.0, size.1));
