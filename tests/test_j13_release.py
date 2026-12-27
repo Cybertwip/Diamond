@@ -315,6 +315,31 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match"):
             package.verify(self.directory, board_only=True)
 
+    def test_full_install_order_preview_and_reboot(self):
+        path = self.directory / "diamond-apps.img"
+        sealed_apps_image(path)
+        self.image(f"{package.release_package.sha256(path)}\n{path.stat().st_size}\n".encode())
+        self.release(True)
+        args = ["--package", str(self.directory), "--verify", "--yes", "--reboot"]
+        with patch.object(recovery, "Recovery") as device, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli["main"]([*args, "--dry-run"]), 0)
+            device.assert_not_called()
+            self.assertEqual(cli["main"](args), 0)
+            device.assert_called_once_with(None)
+            call = device.return_value.install_many.call_args
+            self.assertEqual([name for name, _, _ in call.args[0]], ["splash", "apps", "diamond"])
+            self.assertEqual(call.kwargs, dict(backup_dir=recovery.STOCK, yes=True, verify=True))
+            device.return_value.adb.assert_called_once_with("reboot")
+            device.reset_mock()
+            device.return_value.install_many.side_effect = RuntimeError("lost connection")
+            self.assertEqual(cli["main"](["all", *args]), 1)
+            device.return_value.adb.assert_not_called()
+            device.reset_mock()
+            path.unlink()
+            self.assertEqual(cli["main"](args), 1)
+            device.assert_not_called()
+
     def test_pinned_apps_and_offline_commands(self):
         path = self.directory / "diamond-apps.img"
         sealed_apps_image(path)

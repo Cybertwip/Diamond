@@ -98,7 +98,7 @@ use `make alcatel-pixi7 ARCHITECTURE=64 -j12`. Bootloader support is unverified.
 Firmware builds skip test suites and test-only binaries. Run `make test-build-pipeline` separately for build and packaging tests.
 The ARM32 Android runtime uses [vendored app sources](apps/VENDORED-ANDROID.md), with no Git fetches or submodules for app dependencies.
 
-**Installing Diamond?** Read the [build and flash guide](docs/build-and-flash.md) first. Back up your data and confirm the exact board before writing firmware.
+**Installing Diamond?** Read the [build and flash guide](docs/build-and-flash.md) first. Back up your data and confirm the exact board before writing firmware. Preview a [full install](docs/build-and-flash.md#full-install) with `./flash <board> --dry-run`. Run `./flash <board>` for a prompted install of all supported components.
 
 - [Deploy and debug apps](device/common/APP-DEPLOYMENT.md)
 - [Legacy host-side component updates](device/common/COMPONENT-OTA.md)

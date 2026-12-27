@@ -179,6 +179,21 @@ class FileUpdateTests(unittest.TestCase):
                                 restore=restore, yes=yes, verify=verify)
         return output.getvalue()
 
+    def test_full_install_preflights_all_destinations_and_prompts_once(self):
+        updates = [(name, self.source, digest(self.source.read_bytes())) for name in ("splash", "apps", "diamond")]
+        with redirect_stdout(io.StringIO()), patch("builtins.input", return_value="yes") as prompt:
+            self.boot.unlink()
+            with self.assertRaisesRegex(ValueError, "missing boot"):
+                self.device.install_many(updates, backup_dir=self.root)
+            self.assertFalse(any(write for _, write in self.device.mounts))
+            prompt.assert_not_called()
+            self.boot.write_bytes(b"factory boot")
+            self.device.install_many(updates, backup_dir=self.root, verify=True)
+            prompt.assert_called_once()
+        self.assertEqual([vol for vol, write in self.device.mounts if write], ["actb", "actd", "actb"])
+        for vol, name in recovery.TARGETS.values():
+            self.assertEqual((self.root / vol / name).read_bytes(), self.source.read_bytes())
+
     def test_default_skips_upload_hash_and_post_write_remount(self):
         for component, (vol, name) in recovery.TARGETS.items():
             with self.subTest(component), patch.object(self.device, "matches", wraps=self.device.matches) as check:

@@ -17,11 +17,11 @@ import (
 // DMAPP003 images are independent of the board release. Only the host tools
 // supply the programmer and the destination. Nothing in the apps archive can
 // redirect the write to another partition or select a different loader.
-func prepareSharedApps(root string, o boardOptions) (*boardFlashPlan, error) {
+func prepareSharedApps(root string, o boardOptions, board *boardFlashPlan) (*boardFlashPlan, error) {
 	dir := o.packageDir
 	if dir == "" {
 		dir = filepath.Join(root, "build/package/arm")
-	} else if regularBoardMarker(filepath.Join(dir, "release.json")) {
+	} else if board == nil && regularBoardMarker(filepath.Join(dir, "release.json")) {
 		// An explicitly selected board package retains its boot pins.
 		return nil, nil
 	}
@@ -67,8 +67,16 @@ func prepareSharedApps(root string, o boardOptions) (*boardFlashPlan, error) {
 		if p.bytes > j36AppsSize {
 			p.selected.Partition, p.selected.PartitionSectors = "DIAMOND_APPS", j36DiamondAppsSize/512
 		}
-		p.release.Loader.Filename, p.release.Loader.Kind = "MVIIFlash.bin", "mvii-feed"
-		loader = filepath.Join(boardSupportDir(root, o.board, p.release.Loader.Filename), p.release.Loader.Filename)
+		if board != nil {
+			// Full installs use one loader pinned by the board release.
+			p.release.Loader, loader = board.release.Loader, board.payload
+		} else {
+			p.release.Loader.Filename, p.release.Loader.Kind = "MVIIFlash.bin", "mvii-feed"
+			loader = filepath.Join(boardSupportDir(root, o.board, p.release.Loader.Filename), p.release.Loader.Filename)
+			if p.release.Loader.SHA256, err = readSidecar(loader); err != nil {
+				return nil, fmt.Errorf("J36 loader unavailable, run make tools: %w", err)
+			}
+		}
 	default:
 		return nil, errors.New("unsupported shared apps board")
 	}
@@ -86,8 +94,6 @@ func prepareSharedApps(root string, o boardOptions) (*boardFlashPlan, error) {
 		if err := validateBoardDeviceModel(p.release); err != nil {
 			return nil, err
 		}
-	} else if p.release.Loader.SHA256, err = readSidecar(loader); err != nil {
-		return nil, fmt.Errorf("J36 loader unavailable, run make tools: %w", err)
 	}
 	if err := p.validateApps(nil); err != nil {
 		return nil, err

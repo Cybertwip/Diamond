@@ -110,9 +110,52 @@ without changing hardware, including when `--yes` is supplied. Keep the
 adapter firmware intact. The [receiver guide](../device/gsv1201s/README.md)
 covers the external receiver and board wiring.
 
+## Full install
+
+Run `./flash <board>` to install all supported components for one handheld.
+Use a matching ARM32 board and apps build. Add `WITH_APPS=1` to the board
+build command above to produce both together. A full install needs the
+board directory and its apps image. Keep the default release layout when
+using `--package DIR`, where DIR is the board directory.
+
+**Back up stock data first.** On J36 Ultra an apps image over 1,200 MiB
+uses stock CACHE and can overwrite USERDATA. The automatic LK backup
+covers only the bootloader.
+
+| Board | Offline preview | Install order |
+| --- | --- | --- |
+| J36 Ultra | `./flash j36-ultra --dry-run` | LK with splash in UBOOT, Diamond in BOOTIMG, apps |
+| Pixi 7 | `./flash alcatel-pixi7 --dry-run` | Splash, apps, Diamond. Keeps the OEM aboot. Requires `WITH_APPS=1`. |
+| Joinet J13 | `./flash joinet-j13 --dry-run` | Splash, apps, Diamond files. Keeps the OEM bootloader. Requires [stock recovery and factory backups](#joinet-j13). |
+
+A dry run checks the local release without opening USB. The live command
+asks once, uses one device session and stops at the first failure. Earlier
+writes remain in place. Do not boot a partially installed release. Correct
+the error and repeat the full install with `--verify`.
+
+For example, use these commands for J36 Ultra from the project root.
+
+```sh
+make j36-ultra WITH_APPS=1 -j16
+./flash j36-ultra --dry-run
+./flash j36-ultra --yes --verify --reboot
+```
+
+Omit `--yes` to confirm interactively. Omit `--reboot` to stay in download
+mode or recovery. Use `./flash <board> all --reboot` for a prompted full
+install followed by reboot. **On J36 and Pixi, `--reboot` alone still
+requests a reboot only. Adding `--yes` to `--reboot` now installs the full
+release without a prompt.** Use `--device ID` where supported or
+`--serial ID` for J13. On macOS connect only one J36.
+
+To change just one component, name it explicitly, for example
+`./flash j36-ultra diamond --verify --reboot`. Use `--image FILE` only
+with a supported single component. For updates on running devices see
+[Signed updates](#signed-updates).
+
 ### Optional flash verification
 
-The `diamond`, `apps` and `splash` commands check the local image and device
+Full installs and individual commands check local images and the device
 before writing. By default they finish without reading the installed image back.
 Add `--verify` to check the complete result, including any skipped blocks.
 `--verify --reboot` requests a reboot only after verification succeeds.
@@ -166,12 +209,10 @@ for package paths, other boards and connection options.
 
 ## Pixi 7 and J36 Ultra
 
-Run each command separately. A dry run checks local files only. For each live
-command, connect one powered-off device in download mode when prompted. Keep
-the battery connected and wait for verification to finish. If the connection
-drops, re-enter download mode and repeat the failed command with `--verify`.
-Skip the apps commands for the embedded dashboard alone. For later updates
-on a running device, see [Signed updates](#signed-updates).
+Use the [full install](#full-install) for a new device. For each live command,
+connect one powered-off device in download mode when prompted. Keep the
+battery connected and wait for verification to finish. If the connection
+drops, re-enter download mode and repeat the command with `--verify`.
 
 ### J36 Ultra
 
@@ -181,20 +222,14 @@ Diamond boot and LK before booting with expanded apps. The `diamond` command
 writes BOOTIMG only. Both `lk` and its alias `splash` replace the bootloader
 in UBOOT. Keep the original firmware available for recovery.
 
-For a first install with expanded apps, use the ARM32 boot and apps packages
-from the same run. Hold **Power + L1** and connect the data cable to **OTG**
-when prompted. Release the buttons before normal startup. Check that the
-dashboard starts before installing apps.
+Hold **Power + L1** and connect the data cable to **OTG** when prompted.
+Release the buttons before normal startup. Leave the cable connected
+through all three images. For individual updates, run only the commands
+you need. Request a reboot on the last write.
 
 ```sh
-./flash j36-ultra diamond --dry-run
-./flash j36-ultra lk --dry-run
-./flash j36-ultra apps --dry-run
-
+./flash j36-ultra lk --verify
 ./flash j36-ultra diamond --verify
-./flash j36-ultra lk --verify --reboot
-
-# After the dashboard starts, power off and re-enter download mode for apps.
 ./flash j36-ultra apps --verify --reboot
 ```
 
@@ -293,15 +328,16 @@ splash appears, the last visible message or LED color and any serial boot log.
 ### Pixi 7
 
 Use the [EDL cable](#pixi-7-edl-cable). If Diamond's early boot handler is
-already installed, holding both volume buttons can also enter EDL. The Pixi
-splash is optional. Run `./flash alcatel-pixi7 splash` before the final reboot
-to install it.
+already installed, holding both volume buttons can also enter EDL.
+A full install checks the live partition layout and OEM bootloader,
+backs up splash and installs the three images. To leave splash unchanged,
+run `./flash alcatel-pixi7 apps --verify` and
+`./flash alcatel-pixi7 diamond --verify --reboot` separately.
 
 ```sh
-./flash alcatel-pixi7 apps --dry-run
-./flash alcatel-pixi7 diamond --dry-run
-./flash alcatel-pixi7 apps
-./flash alcatel-pixi7 diamond --reboot
+make alcatel-pixi7 WITH_APPS=1 -j16
+./flash alcatel-pixi7 --dry-run
+./flash alcatel-pixi7 --verify --reboot
 ```
 
 ## Pixi 7 EDL cable
@@ -329,16 +365,14 @@ Use a **normal data cable**. Dashboard boot, landscape rotation and custom splas
 
 1. Check the package with `./flash joinet-j13 verify`. From Android, `adb reboot recovery` also enters stock recovery. Wait for `adb devices` to show **recovery**.
 2. Run `adb root`, wait for USB to reconnect, then run `./flash joinet-j13 recovery`. Save the [factory backup](../device/joinet-j13/KERNEL_PORT.md#stock-recovery) once before installing.
-3. Run one command at a time. If a versioned ARM32 apps image is already installed,
-   update just the boot file with `./flash joinet-j13 diamond`. Apps and splash are optional.
+3. For a full install, preview all three files and then install them through the same stock recovery connection. Use `--stock-dir DIR` if you stored the verified backups elsewhere.
 
    ```sh
-   ./flash joinet-j13 apps
-   ./flash joinet-j13 splash
-   ./flash joinet-j13 diamond
+   ./flash joinet-j13 --dry-run
+   ./flash joinet-j13 --verify --reboot
    ```
 
-4. Wait for the final install to complete before selecting **Reboot system now**. If space is tight the updater installs stock boot first, then Diamond. With `--verify`, it checks the staged file and checks the installed file again after remounting read-only.
+4. For a single file, select `apps`, `splash` or `diamond` explicitly, for example `./flash joinet-j13 diamond --verify`. Without `--reboot`, wait for completion before selecting **Reboot system now**. If space is tight the updater installs stock boot first, then Diamond. With `--verify`, it checks the staged file and checks the installed file again after remounting read-only.
 
 To roll back, return with **Volume Down**, run `adb root`, then `./flash joinet-j13 diamond --stock`. To restore the original picture, use `./flash joinet-j13 splash --stock`.
 

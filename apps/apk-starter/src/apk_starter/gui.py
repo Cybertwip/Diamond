@@ -222,6 +222,10 @@ class Window(Gtk.ApplicationWindow):
         drop.connect("leave", lambda *_a: self.drop_zone.set_reveal_child(False))
         self.add_controller(drop)
         keys = Gtk.EventControllerKey()
+        if self.collection is not None:
+            # Handle pad navigation before GTK consumes arrows inside a
+            # single row, flow box or scroller and strands the focus there.
+            keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self.on_key)
         self.add_controller(keys)
 
@@ -289,7 +293,6 @@ class Window(Gtk.ApplicationWindow):
         self.search = Gtk.SearchEntry(placeholder_text=_("Search apps"), hexpand=True)
         self.search.connect("search-changed", lambda _e: self.show_list())
         self.search.connect("activate", lambda _e: self.focus_list())
-        self.search.set_key_capture_widget(self)
         sort_menu = Gio.Menu()
         for key, text in (("name", _("Name")), ("started", _("Last started")), ("installed", _("Last installed")),
                           ("size", _("Data size"))):
@@ -370,6 +373,7 @@ class Window(Gtk.ApplicationWindow):
             self.stack.add_named(manager, "list")
         else:
             self.stack.add_named(apps, "list")
+        self.search.set_key_capture_widget(self.stack.get_child_by_name("list") if self.collection is not None else self)
 
         if self.collection is not None:
             self.update_add_menu()
@@ -917,26 +921,56 @@ class Window(Gtk.ApplicationWindow):
         self.sort = key
         self.show_list()
 
+    def manager_controls(self, widget):
+        """Walk visible controls, treating compound widgets as single pad targets."""
+        if not widget.get_visible() or not widget.is_sensitive():
+            return
+        if widget is self.listbox:
+            # Up and Down select individual apps. Left and Right can leave
+            # even a long list in a single press.
+            selected = widget.get_selected_row()
+            if selected is not None:
+                yield selected
+        elif isinstance(widget, (Gtk.Button, Gtk.CheckButton, Gtk.Switch, Gtk.SearchEntry, Gtk.MenuButton)):
+            yield widget
+        else:
+            for child in widget:
+                yield from self.manager_controls(child)
+
+    def move_manager_focus(self, focus, key: int) -> None:
+        step = -1 if key in (Gdk.KEY_Left, Gdk.KEY_Up) else 1
+        if isinstance(focus, Gtk.ListBoxRow) and key in (Gdk.KEY_Up, Gdk.KEY_Down):
+            index = focus.get_index() + step
+            while index >= 0 and (row := self.listbox.get_row_at_index(index)) is not None:
+                if row.get_selectable() and row.grab_focus():
+                    self.listbox.select_row(row)
+                    return
+                index += step
+        controls = list(self.manager_controls(self.stack.get_visible_child()))
+        index = next((i for i, w in enumerate(controls) if focus is not None and
+                      (focus == w or focus.is_ancestor(w))), -1 if step > 0 else 0)
+        for _ in controls:
+            index = (index + step) % len(controls)
+            if controls[index].grab_focus():
+                return
+
     def on_key(self, _ctl, keyval: int, _code: int, state: Gdk.ModifierType) -> bool:
         if self.showing_collection() or self.stack.get_visible_child_name() == "folders":
+            return False
+        focus = self.get_focus()
+        if self.collection is not None and focus is not None and focus.get_ancestor(Gtk.Popover):
             return False
         if self.collection is not None and keyval == Gdk.KEY_Escape and (self.page == "list" or not self.narrow):
             self.open_collection()
             return True
-        focus = self.get_focus()
         in_search = focus is not None and (focus is self.search or focus.is_ancestor(self.search))
-        if self.collection is not None and focus is not None and not focus.get_ancestor(Gtk.Popover):
+        if self.collection is not None and self.stack.get_visible_child_name() == "list":
             if keyval in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right):
-                # The pad has no Tab key. Traverse across nested panes and
-                # reach the bottom actions even from a short list.
-                reverse = keyval in (Gdk.KEY_Left, Gdk.KEY_Up)
-                direction = Gtk.DirectionType.TAB_BACKWARD if reverse else Gtk.DirectionType.TAB_FORWARD
-                pane = self.stack.get_visible_child()
-                if not pane.child_focus(direction):
-                    self.set_focus(None)
-                    pane.child_focus(direction)
+                self.set_focus_visible(True)
+                self.move_manager_focus(focus, keyval)
                 return True
-            if keyval in (Gdk.KEY_Select, Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not in_search:
+            if focus is not None and keyval in (Gdk.KEY_Select, Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not in_search:
+                focus = focus.get_ancestor(Gtk.MenuButton) or focus
                 if isinstance(focus, Gtk.ListBoxRow):
                     self.on_row_activated(self.listbox, focus)
                 elif isinstance(focus, Gtk.Switch):

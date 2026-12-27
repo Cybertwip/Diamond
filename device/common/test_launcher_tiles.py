@@ -718,7 +718,35 @@ class LauncherTiles(unittest.TestCase):
         self.assertIsNotNone(window.search)
         self.assertEqual(window.selected, store.package)
         self.assertEqual(window.stack.get_child_by_name("list").get_last_child(), window.manager_dock)
-        window.manager_dock.get_first_child().emit("clicked")
+        # The J36 sends arrows and Return. Check that a pad can move
+        # through the list, settings and every action in the bottom dock.
+        def press(key):
+            self.assertTrue(window.on_key(None, key, 0, 0))
+
+        window.listbox.get_row_at_index(0).grab_focus()
+        press(Gdk.KEY_Down)
+        self.assertEqual(window.get_focus(), window.listbox.get_row_at_index(1))
+        self.assertEqual(window.selected, window.get_focus().package)
+        window.start_button.grab_focus()
+        remaining = {w for w in window.manager_dock if isinstance(w, (Gtk.Button, Gtk.MenuButton))}
+        self.assertIn(window.add_button, remaining)
+        self.assertIn(window.main_button, remaining)
+        for _ in range(48):
+            press(Gdk.KEY_Right)
+            focus = window.get_focus()
+            self.assertIsNotNone(focus)
+            remaining.discard(focus.get_ancestor(Gtk.MenuButton) or focus)
+            if not remaining:
+                break
+        self.assertFalse(remaining)
+        back = window.manager_dock.get_first_child()
+        for _ in range(8):
+            if window.get_focus() == back:
+                break
+            press(Gdk.KEY_Left)
+        self.assertEqual(window.get_focus(), back)
+        press(Gdk.KEY_Return)
+        self.until(window.showing_collection)
         self.assertTrue(window.showing_collection())
 
         window.show_rows([])

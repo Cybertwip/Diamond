@@ -416,11 +416,16 @@ func (c *client) cleanupInstalled(ctx context.Context, root *os.File, local inst
 	}
 	defer syscall.Flock(int(root.Fd()), syscall.LOCK_UN)
 	dest := filepath.Join(anchor(root), "update")
-	old, err := c.inspectPrevious(ctx, dest, local, true, 0)
+	// This check repeats while the card is mounted. Check every version
+	// before reading large payloads when even one component is pending.
+	old, err := c.inspectPrevious(ctx, dest, local, false, 0)
 	if err != nil || old == nil {
 		return err
 	}
 	defer old.dir.Close()
+	if err := c.checkPrevious(ctx, old, local, true, 0); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

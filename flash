@@ -43,7 +43,7 @@ fi
 if [ "${1:-}" = joinet-j13 ] && [ "${2:-}" != gui ] && [ "${2:-}" != --gui ]; then
     shift
     case "${1:-}" in
-        diamond|apps|splash|verify|recovery)
+        ''|all|diamond|apps|splash|verify|recovery|-*)
             exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/flash.py" "$@" ;;
     esac
     exec "${PYTHON:-python3}" "$diamond_flash_root/device/joinet-j13/deploy-diagnostic.py" "$@"

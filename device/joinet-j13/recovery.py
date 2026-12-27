@@ -267,9 +267,28 @@ class Recovery:
                 self.shell(f"busybox rm -f {staging}")
 
     def install(self, component, source, digest, *, backup_dir=STOCK, restore=False, yes=False, verify=False):
+        self.install_many([(component, source, digest)], backup_dir=backup_dir, restore=restore,
+                          yes=yes, verify=verify)
+
+    def install_many(self, updates, *, backup_dir=STOCK, restore=False, yes=False, verify=False):
         check_backups(backup_dir)
+        info = self.inspect(apps=any(name == "apps" for name, _, _ in updates))
+        # Preflight every destination on this pinned recovery transport before
+        # asking for confirmation or remounting any volume read-write.
+        pending = []
+        for component, source, digest in updates:
+            plan = self.plan_file(component, source, digest, backup_dir, restore, info)
+            if plan:
+                pending.append(plan)
+        if not pending:
+            return
+        if not yes and input("Proceed with this file update? [y/N] ").strip().lower() not in ("y", "yes"):
+            raise ValueError("cancelled before writing")
+        for component, current, steps in pending:
+            self.install_file(component, current, steps, verify)
+
+    def plan_file(self, component, source, digest, backup_dir, restore, info):
         vol, name = TARGETS[component]
-        info = self.inspect(apps=component == "apps")
         if component == "apps":
             with self.mount(vol) as point:
                 path = self.validate_path(point, component)
@@ -302,10 +321,15 @@ class Recovery:
         if steps:
             print("Limited boot space. Installing the smaller stock boot first.")
         steps.append((source, digest))
-        print(f"Stock recovery verified. Replacing only {vol}/{name}. Keep USB connected.")
-        if not yes and input("Proceed with this file update? [y/N] ").strip().lower() not in ("y", "yes"):
-            raise ValueError("cancelled before writing")
+        print(f"Stock recovery verified. Will replace {vol}/{name}. Keep USB connected.")
+        return component, current, steps
+
+    def install_file(self, component, current, steps, verify):
+        vol, name = TARGETS[component]
+        digest = steps[-1][1]
         for path, expected in steps:
+            if package.release_package.sha256(path) != expected:
+                raise ValueError(f"source changed before uploading {name}")
             with self.mount(vol, writable=True) as point:
                 self.replace(point, component, path, expected, current, verify=verify)
             if verify:

@@ -197,6 +197,7 @@ func TestBoardVerifyOption(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"j36-ultra", "lk", "--verify"},
+		{"j36-ultra", "--reboot", "--verify"},
 		{"alcatel-pixi7", "apps", "--device-digest"},
 		{"alcatel-pixi7", "diagnostic"},
 	} {
@@ -206,7 +207,7 @@ func TestBoardVerifyOption(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"j36-ultra", "apps", "--verify=false"}, {"j36-ultra", "diamond", "--verify", "--verify"},
-		{"alcatel-pixi7", "diagnostic", "--verify"}, {"list", "--verify"}, {"j36-ultra", "--reboot", "--verify"},
+		{"alcatel-pixi7", "diagnostic", "--verify"}, {"list", "--verify"},
 	} {
 		if _, err := parseBoardOptions(args); err == nil {
 			t.Fatal("accepted", args)

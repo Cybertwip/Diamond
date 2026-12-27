@@ -2738,6 +2738,11 @@ func feedPayloadMTKSerialSegmented(cfg config, payload mtkFeedPayloadImage, imag
 		}
 	}
 
+	if shared != nil {
+		// The full board install retains this connection for the next
+		// partition. Only its last FINISH may request a normal reboot.
+		return nil
+	}
 	closeSession()
 	followDevice, err := bootPreloaderAfterMTKFeed(cfg)
 	if err != nil {

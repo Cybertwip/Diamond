@@ -43,6 +43,36 @@ func TestCleanupOnlyAfterBothSlotsAreInstalled(t *testing.T) {
 	}
 }
 
+func TestCleanupWaitsForEveryComponent(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, "j36-ultra", "arm")
+	f.componentDir = filepath.Join(t.TempDir(), ".diamond-ctw")
+	root := testDir(t)
+	slugs := []string{"android-runtime", "books", launcherRuntime, systemRuntime, "virtua", "windows"}
+	for _, slug := range slugs {
+		f.signComponent(slug, 9, bytes.Repeat([]byte(slug), 10))
+	}
+	if err := f.stage(ctx, root, f.o, nil, installed{5, 5}); err != nil {
+		t.Fatal(err)
+	}
+	f.recordVersion("base", 5)
+	for _, slug := range slugs[:len(slugs)-1] {
+		f.recordVersion(slug, 10)
+	}
+	// The global apps version already exceeds the downloaded release.
+	local := installed{10, 5}
+	if err := f.cleanupInstalled(ctx, root, local); err == nil {
+		t.Fatal("deleted a partially installed component set")
+	}
+	f.recordVersion("windows", 9)
+	if err := f.cleanupInstalled(ctx, root, local); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(root.Name()); err != nil || len(entries) != 0 {
+		t.Fatal("installed content left on the update drive", entries, err)
+	}
+}
+
 func TestCleanupProtectsUnknownAndDamagedFiles(t *testing.T) {
 	for _, file := range []string{"notes.txt", "update.ctw", receipt} {
 		f := newFixture(t, "j36-ultra", "arm")

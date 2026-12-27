@@ -191,7 +191,8 @@ A board name alone installs the full ARM32 release. Preview it offline with
 flash j36-ultra --dry-run. Use flash j36-ultra --yes --verify --reboot for
 one install without a prompt. Use all --reboot for a prompted full install.
   J36 Ultra     LK (UBOOT), Diamond (BOOTIMG), apps
-  Pixi 7        splash, apps, Diamond (boot). OEM aboot stays in place.
+  Pixi 7        splash, apps, Diamond (boot). Requires WITH_APPS=1.
+                OEM aboot stays in place.
   Joinet J13    splash, apps, Diamond files via rooted stock recovery.
                 Requires verified stock backups. Keeps the OEM bootloader.
 Full installs take a board --package directory and require its matching
@@ -568,15 +569,23 @@ func prepareBoardInstall(root string, o boardOptions) ([]*boardFlashPlan, error)
 		if action == "splash" {
 			step.verify, step.deviceDigest, step.noPreRead = o.verifyWrite(), false, false
 		}
+		var p *boardFlashPlan
+		var err error
 		if i != 0 {
 			// Respect boot pins on combined releases. Only split releases
 			// obtain their independent shared image from the parent directory.
 			step.packageDir = plans[0].directory
 			if action == "apps" && plans[0].release.Role == "board-only" {
+				if o.board == "alcatel-pixi7" {
+					return nil, errors.New("the Pixi 7 board-only package lacks the apps runtime; run make alcatel-pixi7 WITH_APPS=1 -j16")
+				}
 				step.packageDir = filepath.Dir(step.packageDir)
+				p, err = prepareSharedApps(root, step, plans[0])
 			}
 		}
-		p, err := prepareBoardFlash(root, step)
+		if p == nil && err == nil {
+			p, err = prepareBoardFlash(root, step)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("full install, %s: %w", action, err)
 		}
@@ -642,7 +651,11 @@ func executeBoardCommand(ctx context.Context, root string, o boardOptions, in io
 		return err
 	}
 	if o.action == "all" {
-		fmt.Fprintln(out, "Full install. All images use one device. A failure stops the install without rollback.")
+		order := "LK (UBOOT), Diamond, apps"
+		if o.board == "alcatel-pixi7" {
+			order = "splash, apps, Diamond"
+		}
+		fmt.Fprintf(out, "Full install on %s: %s. A failure stops the install without rollback.\n", o.board, order)
 	}
 	for _, plan := range plans {
 		printBoardPlan(out, plan, o.action == "all")
@@ -964,7 +977,7 @@ func prepareBoardFlash(root string, o boardOptions) (*boardFlashPlan, error) {
 		return prepareRAM64(root, o)
 	}
 	if o.action == "apps" {
-		if p, err := prepareSharedApps(root, o); err != nil || p != nil {
+		if p, err := prepareSharedApps(root, o, nil); err != nil || p != nil {
 			return p, err
 		}
 	}
