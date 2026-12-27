@@ -3,6 +3,7 @@
 OUT := ../../build/gsv1201s
 CORE := ../common/usb-video
 ARM_CC ?= arm-none-eabi-gcc
+SDL2_FLAGS ?= $$(sdl2-config --cflags --libs)
 PYTHON ?= python3
 FLAGS := -std=gnu11 -Wall -Wextra -Werror -I$(CORE)
 LCD_LD := ../vizio-m260va-mx/virtual.ld
@@ -20,7 +21,7 @@ $(OUT)/receiver-versatilepb.elf: start.S versatilepb.c $(DEPS) $(LCD_LD) | $(OUT
 	$(ARM_CC) $(FLAGS) $(ARM_FLAGS) -T $(LCD_LD) start.S versatilepb.c $(CORE)/receive.c -lgcc -o $@
 
 $(OUT)/receiver-sdl: receiver.c $(DEPS) $(CORE)/encode.h | $(OUT)
-	$(CC) $(FLAGS) -O2 receiver.c $(CORE)/receive.c $$(sdl2-config --cflags --libs) -o $@
+	$(CC) $(FLAGS) -O2 receiver.c $(CORE)/receive.c $(SDL2_FLAGS) -o $@
 
 $(OUT)/test-stream: test_stream.c $(DEPS) $(CORE)/encode.h ../j36-ultra/tools/diamond-mirror.c ../j36-ultra/tools/panel-capture.h | $(OUT)
 	$(CC) $(FLAGS) -O2 test_stream.c $(CORE)/receive.c -o $@
