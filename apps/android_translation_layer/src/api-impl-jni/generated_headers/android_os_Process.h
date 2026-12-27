@@ -115,6 +115,8 @@ extern "C" {
 #define android_os_Process_PROC_OUT_LONG 8192L
 #undef android_os_Process_PROC_OUT_FLOAT
 #define android_os_Process_PROC_OUT_FLOAT 16384L
+#undef android_os_Process_PROC_CHAR
+#define android_os_Process_PROC_CHAR 2048L
 #undef android_os_Process_FIRST_SDK_SANDBOX_UID
 #define android_os_Process_FIRST_SDK_SANDBOX_UID 20000L
 #undef android_os_Process_LAST_SDK_SANDBOX_UID
@@ -250,62 +252,6 @@ JNIEXPORT void JNICALL Java_android_os_Process_sendSignal
  */
 JNIEXPORT void JNICALL Java_android_os_Process_sendSignalQuiet
   (JNIEnv *, jclass, jint, jint);
-
-/*
- * Class:     android_os_Process
- * Method:    getFreeMemory
- * Signature: ()J
- */
-JNIEXPORT jlong JNICALL Java_android_os_Process_getFreeMemory
-  (JNIEnv *, jclass);
-
-/*
- * Class:     android_os_Process
- * Method:    getTotalMemory
- * Signature: ()J
- */
-JNIEXPORT jlong JNICALL Java_android_os_Process_getTotalMemory
-  (JNIEnv *, jclass);
-
-/*
- * Class:     android_os_Process
- * Method:    readProcLines
- * Signature: (Ljava/lang/String;[Ljava/lang/String;[J)V
- */
-JNIEXPORT void JNICALL Java_android_os_Process_readProcLines
-  (JNIEnv *, jclass, jstring, jobjectArray, jlongArray);
-
-/*
- * Class:     android_os_Process
- * Method:    getPids
- * Signature: (Ljava/lang/String;[I)[I
- */
-JNIEXPORT jintArray JNICALL Java_android_os_Process_getPids
-  (JNIEnv *, jclass, jstring, jintArray);
-
-/*
- * Class:     android_os_Process
- * Method:    parseProcLine
- * Signature: ([BII[I[Ljava/lang/String;[J[F)Z
- */
-JNIEXPORT jboolean JNICALL Java_android_os_Process_parseProcLine
-  (JNIEnv *, jclass, jbyteArray, jint, jint, jintArray, jobjectArray, jlongArray, jfloatArray);
-
-/*
- * Class:     android_os_Process
- * Method:    getPidsForCommands
- * Signature: ([Ljava/lang/String;)[I
- */
-JNIEXPORT jintArray JNICALL Java_android_os_Process_getPidsForCommands
-  (JNIEnv *, jclass, jobjectArray);
-
-/*
- * Class:     android_os_Process
- * Method:    getPss
- * Signature: (I)J
- */
-JNIEXPORT jlong JNICALL Java_android_os_Process_getPss
-  (JNIEnv *, jclass, jint);
 
 /*
  * Class:     android_os_Process

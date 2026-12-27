@@ -1,12 +1,14 @@
 package android.os;
 
 import dalvik.system.VMDebug;
+import java.io.BufferedReader;
+import java.io.FileReader;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
 public final class Debug {
-	/* AOSP fills it from /proc/<pid>/smaps; ATL fills nothing (getMemoryInfo()), so all values are 0 */
+	/** Per-process memory in KiB from Linux smaps. */
 	public static class MemoryInfo implements Parcelable {
 		/** The proportional set size for dalvik heap.  (Doesn't include other Dalvik overhead.) */
 		public int dalvikPss;
@@ -237,6 +239,119 @@ public final class Debug {
 
 		//@UnsupportedAppUsage
 		private int[] otherStats = new int[(NUM_OTHER_STATS+NUM_DVK_STATS)*NUM_CATEGORIES];
+
+		private static final int UNKNOWN_MAPPING = -1, NATIVE_MAPPING = -2;
+
+		private static int mappingKind(String name) {
+			if (name.endsWith(" (deleted)"))
+				name = name.substring(0, name.length() - 10);
+			if (name.equals("[heap]") || name.startsWith("[anon:libc_malloc") || name.startsWith("[anon:scudo:"))
+				return NATIVE_MAPPING;
+			if (name.startsWith("[stack") || name.startsWith("[anon:stack_and_tls"))
+				return OTHER_STACK;
+			if (name.startsWith("[anon:dalvik-") || name.startsWith("/dev/ashmem/dalvik-") || name.startsWith("/memfd:dalvik-")) {
+				if (name.contains("large object")) return OTHER_DALVIK_LARGE;
+				if (name.contains("non moving")) return OTHER_DALVIK_NON_MOVING;
+				if (name.contains("zygote space")) return OTHER_DALVIK_ZYGOTE;
+				if (name.contains("alloc space") || name.contains("main space") || name.contains("region space"))
+					return OTHER_DALVIK_NORMAL;
+				return OTHER_DALVIK_OTHER;
+			}
+			if (name.endsWith(".so") || name.contains(".so.")) return OTHER_SO;
+			if (name.endsWith(".jar")) return OTHER_JAR;
+			if (name.endsWith(".apk")) return OTHER_APK;
+			if (name.endsWith(".ttf")) return OTHER_TTF;
+			if (name.endsWith(".dex") || name.endsWith(".odex") || name.endsWith(".vdex")) return OTHER_DEX;
+			if (name.endsWith(".oat")) return OTHER_OAT;
+			if (name.endsWith(".art")) return OTHER_ART;
+			if (name.startsWith("/dev/ashmem/CursorWindow")) return OTHER_CURSOR;
+			if (name.startsWith("/dev/ashmem")) return OTHER_ASHMEM;
+			if (name.startsWith("/dev/dri/") || name.startsWith("/dev/mali")) return OTHER_GL_DEV;
+			if (name.startsWith("/dev/")) return OTHER_UNKNOWN_DEV;
+			return name.startsWith("/") ? OTHER_UNKNOWN_MAP : UNKNOWN_MAPPING;
+		}
+
+		private static int field(String line) {
+			if (line.startsWith("Pss:")) return OFFSET_PSS;
+			if (line.startsWith("Rss:")) return OFFSET_RSS;
+			if (line.startsWith("Private_Dirty:")) return OFFSET_PRIVATE_DIRTY;
+			if (line.startsWith("Private_Clean:")) return OFFSET_PRIVATE_CLEAN;
+			if (line.startsWith("Shared_Dirty:")) return OFFSET_SHARED_DIRTY;
+			if (line.startsWith("Shared_Clean:")) return OFFSET_SHARED_CLEAN;
+			if (line.startsWith("Swap:")) return OFFSET_SWAPPED_OUT;
+			if (line.startsWith("SwapPss:")) return OFFSET_SWAPPED_OUT_PSS;
+			return -1;
+		}
+
+		private void addMapping(int kind, int[] stats, int[][] heaps) {
+			if (kind >= OTHER_SO && kind <= OTHER_ART) {
+				int shared = stats[OFFSET_SHARED_CLEAN] + stats[OFFSET_SHARED_DIRTY];
+				int share = Math.max(0, stats[OFFSET_PSS] - stats[OFFSET_PRIVATE_CLEAN] - stats[OFFSET_PRIVATE_DIRTY]);
+				stats[OFFSET_SWAPPABLE_PSS] = stats[OFFSET_PRIVATE_CLEAN] + (shared == 0 ? 0 :
+						(int)((long)stats[OFFSET_SHARED_CLEAN] * share / shared));
+			}
+			int heap = kind == NATIVE_MAPPING ? HEAP_NATIVE :
+					kind >= OTHER_DALVIK_NORMAL && kind <= OTHER_DALVIK_NON_MOVING ? HEAP_DALVIK : HEAP_UNKNOWN;
+			for (int i = 0; i < NUM_CATEGORIES; i++) {
+				heaps[heap][i] += stats[i];
+				if (kind >= 0)
+					otherStats[kind * NUM_CATEGORIES + i] += stats[i];
+			}
+		}
+
+		static MemoryInfo parseSmaps(BufferedReader reader) throws IOException {
+			MemoryInfo info = new MemoryInfo();
+			int[][] heaps = new int[3][NUM_CATEGORIES];
+			int[] stats = new int[NUM_CATEGORIES];
+			int kind = UNKNOWN_MAPPING;
+			String line;
+			while ((line = reader.readLine()) != null) {
+				int value = field(line);
+				if (value >= 0) {
+					stats[value] = kilobytes(line);
+					if (value == OFFSET_SWAPPED_OUT_PSS)
+						info.hasSwappedOutPss = true;
+					continue;
+				}
+				// Each mapping begins with <start>-<end> perms offset dev inode [name].
+				int dash = line.indexOf('-');
+				if (dash < 1 || dash > 16 || line.indexOf(' ') < dash)
+					continue;
+				info.addMapping(kind, stats, heaps);
+				java.util.Arrays.fill(stats, 0);
+				String[] header = line.split(" +", 6);
+				kind = mappingKind(header.length == 6 ? header[5] : "");
+			}
+			info.addMapping(kind, stats, heaps);
+			info.dalvikPss = heaps[HEAP_DALVIK][OFFSET_PSS];
+			info.dalvikRss = heaps[HEAP_DALVIK][OFFSET_RSS];
+			info.dalvikSwappablePss = heaps[HEAP_DALVIK][OFFSET_SWAPPABLE_PSS];
+			info.dalvikPrivateClean = heaps[HEAP_DALVIK][OFFSET_PRIVATE_CLEAN];
+			info.dalvikPrivateDirty = heaps[HEAP_DALVIK][OFFSET_PRIVATE_DIRTY];
+			info.dalvikSharedClean = heaps[HEAP_DALVIK][OFFSET_SHARED_CLEAN];
+			info.dalvikSharedDirty = heaps[HEAP_DALVIK][OFFSET_SHARED_DIRTY];
+			info.dalvikSwappedOut = heaps[HEAP_DALVIK][OFFSET_SWAPPED_OUT];
+			info.dalvikSwappedOutPss = heaps[HEAP_DALVIK][OFFSET_SWAPPED_OUT_PSS];
+			info.nativePss = heaps[HEAP_NATIVE][OFFSET_PSS];
+			info.nativeRss = heaps[HEAP_NATIVE][OFFSET_RSS];
+			info.nativeSwappablePss = heaps[HEAP_NATIVE][OFFSET_SWAPPABLE_PSS];
+			info.nativePrivateClean = heaps[HEAP_NATIVE][OFFSET_PRIVATE_CLEAN];
+			info.nativePrivateDirty = heaps[HEAP_NATIVE][OFFSET_PRIVATE_DIRTY];
+			info.nativeSharedClean = heaps[HEAP_NATIVE][OFFSET_SHARED_CLEAN];
+			info.nativeSharedDirty = heaps[HEAP_NATIVE][OFFSET_SHARED_DIRTY];
+			info.nativeSwappedOut = heaps[HEAP_NATIVE][OFFSET_SWAPPED_OUT];
+			info.nativeSwappedOutPss = heaps[HEAP_NATIVE][OFFSET_SWAPPED_OUT_PSS];
+			info.otherPss = heaps[HEAP_UNKNOWN][OFFSET_PSS];
+			info.otherRss = heaps[HEAP_UNKNOWN][OFFSET_RSS];
+			info.otherSwappablePss = heaps[HEAP_UNKNOWN][OFFSET_SWAPPABLE_PSS];
+			info.otherPrivateClean = heaps[HEAP_UNKNOWN][OFFSET_PRIVATE_CLEAN];
+			info.otherPrivateDirty = heaps[HEAP_UNKNOWN][OFFSET_PRIVATE_DIRTY];
+			info.otherSharedClean = heaps[HEAP_UNKNOWN][OFFSET_SHARED_CLEAN];
+			info.otherSharedDirty = heaps[HEAP_UNKNOWN][OFFSET_SHARED_DIRTY];
+			info.otherSwappedOut = heaps[HEAP_UNKNOWN][OFFSET_SWAPPED_OUT];
+			info.otherSwappedOutPss = heaps[HEAP_UNKNOWN][OFFSET_SWAPPED_OUT_PSS];
+			return info;
+		}
 
 		public MemoryInfo() {
 		}
@@ -995,28 +1110,52 @@ public final class Debug {
 		throw new IOException("JVMTI agents cannot be attached");
 	}
 
-	/* AOSP Debug.getPss()/getRss() (native): proportional / resident set size of this process in kB, here from
-	 * /proc/self/smaps_rollup */
+	private static int kilobytes(String line) {
+		int i = line.indexOf(':') + 1;
+		while (i < line.length() && Character.isWhitespace(line.charAt(i)))
+			i++;
+		int value = 0;
+		while (i < line.length()) {
+			char ch = line.charAt(i++);
+			if (ch < '0' || ch > '9')
+				break;
+			value = value * 10 + (ch - '0');
+		}
+		return value;
+	}
+
 	public static long getPss() {
-		return readSmapsRollup("Pss:");
+		return Math.max(0, readPss(Process.myPid()));
+	}
+
+	static long readPss(int pid) {
+		return readMemoryTotal(pid, true);
 	}
 
 	public static long getRss() {
-		return readSmapsRollup("Rss:");
+		return Math.max(0, readMemoryTotal(Process.myPid(), false));
 	}
 
-	private static long readSmapsRollup(String key) {
-		try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/self/smaps_rollup"))) {
-			String line;
-			while ((line = r.readLine()) != null) {
-				if (line.startsWith(key)) {
-					String[] f = line.trim().split("\\s+");
-					return Long.parseLong(f[1]);
+	private static long readMemoryTotal(int pid, boolean pss) {
+		if (pid <= 0)
+			return -1;
+		String key = pss ? "Pss:" : "Rss:";
+		for (String file : new String[]{"smaps_rollup", "smaps"}) {
+			try (BufferedReader r = new BufferedReader(new FileReader("/proc/" + pid + "/" + file))) {
+				String line;
+				long total = 0;
+				boolean found = false;
+				while ((line = r.readLine()) != null) {
+					if (line.startsWith(key) || (pss && line.startsWith("SwapPss:"))) {
+						total += kilobytes(line);
+						found = true;
+					}
 				}
-			}
-		} catch (IOException | RuntimeException e) {
+				if (found)
+					return total;
+			} catch (IOException ignored) {}
 		}
-		return 0;
+		return -1;
 	}
 
 	public static boolean isDebuggerConnected() {
@@ -1047,7 +1186,20 @@ public final class Debug {
 		VMDebug.dumpReferenceTables();
 	}
 
-	public static void getMemoryInfo(MemoryInfo memoryInfo) {}
+	public static void getMemoryInfo(MemoryInfo memoryInfo) {
+		getMemoryInfo(Process.myPid(), memoryInfo);
+	}
+
+	/** @hide */
+	public static boolean getMemoryInfo(int pid, MemoryInfo memoryInfo) {
+		try (BufferedReader reader = new BufferedReader(new FileReader("/proc/" + pid + "/smaps"))) {
+			memoryInfo.set(MemoryInfo.parseSmaps(reader));
+			return true;
+		} catch (IOException unavailable) {
+			memoryInfo.set(new MemoryInfo());
+			return false;
+		}
+	}
 
 	public static void stopAllocCounting() {
 		VMDebug.stopAllocCounting();
