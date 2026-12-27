@@ -5,6 +5,8 @@ import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.os.AsyncTask;
 import android.os.Bundle;
@@ -17,8 +19,11 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -95,10 +100,37 @@ public class AccountManager {
 	/* the caller's context, as AOSP's (SystemServiceRegistry makes one AccountManager per context): its package
 	 * is the caller (KEY_ANDROID_PACKAGE_NAME) */
 	private final Context mContext;
+	private final ATLAccountStore store;
+	private final Map<OnAccountsUpdateListener, Registration> listeners = new HashMap<>();
+
+	private static final ATLAccountStore KEYRING = new ATLAccountStore() {
+		@Override String read(Account account, String key) throws IOException {
+			return ATLSecrets.mayHoldSecrets() ? nativeGet(account.type, account.name, key) : null;
+		}
+
+		@Override boolean write(Account account, String key, String value) {
+			if (value == null && !ATLSecrets.mayHoldSecrets())
+				return true;
+			return nativeSet(account.type, account.name, key, value);
+		}
+
+		@Override boolean delete(Account account) {
+			return ATLSecrets.mayHoldSecrets() && nativeRemove(account.type, account.name);
+		}
+
+		@Override String[] records() {
+			return ATLSecrets.mayHoldSecrets() ? nativeListAccountRecords() : new String[0];
+		}
+	};
 
 	/** @hide */
 	public AccountManager(Context context) {
+		this(context, KEYRING);
+	}
+
+	AccountManager(Context context, ATLAccountStore store) {
 		mContext = context;
+		this.store = store;
 	}
 
 	public static AccountManager get(Context context) {
@@ -111,9 +143,9 @@ public class AccountManager {
 		return AccountManagerService.get(mContext);
 	}
 
-	/** @hide AOSP getAccountsForPackage(): the accounts the package may see, all of them here (visibility is not kept) */
+	/** @hide ATL apps share a Linux UID. Use the package to resolve the visible accounts. */
 	public Account[] getAccountsForPackage(String packageName, int uid) {
-		return getAccounts();
+		return getAccountsByTypeForPackage(null, packageName);
 	}
 
 	public Account[] getAccounts() {
@@ -121,13 +153,7 @@ public class AccountManager {
 	}
 
 	public Account[] getAccountsByType(String type) {
-		ArrayList<Account> accounts = new ArrayList<>();
-		String[] list = (ATLSecrets.mayHoldSecrets() ? nativeListAccounts() : "").split("\n");
-		for (int i = 0; i + 1 < list.length; i += 2) {
-			if (type == null || type.equals(list[i]))
-				accounts.add(new Account(list[i + 1], list[i]));
-		}
-		return accounts.toArray(new Account[0]);
+		return getAccountsByTypeForPackage(type, mContext.getPackageName());
 	}
 
 	/* AOSP getAccountsByTypeAndFeatures(): the accounts of the type whose authenticator says it has all the
@@ -139,7 +165,7 @@ public class AccountManager {
 		return new Future2Task<Account[]>(handler, callback) {
 			@Override
 			public void doWork() throws RemoteException {
-				service().getAccountsByFeatures(mResponse, type, features);
+				service().getAccountsByFeatures(mResponse, type, features, getAccountsByType(type));
 			}
 
 			@Override
@@ -156,37 +182,51 @@ public class AccountManager {
 	}
 
 	public Account[] getAccountsByTypeForPackage(String type, String packageName) {
-		return getAccountsByType(type);
+		synchronized (store) {
+			return visibleAccounts(store.accounts(type), packageName);
+		}
 	}
 
-	public int getAccountVisibility(Account account, String packageName) {
-		return VISIBILITY_VISIBLE;
+	private Account[] visibleAccounts(Map<Account, ATLAccountStore.Entry> entries, String packageName) {
+		List<Account> result = new ArrayList<>();
+		if (!entries.isEmpty()) {
+			int fallback = defaultVisibility(packageName);
+			boolean own = mContext.getPackageName().equals(packageName);
+			for (Map.Entry<Account, ATLAccountStore.Entry> item : entries.entrySet()) {
+				Account account = item.getKey();
+				ATLAccountStore.Entry entry = item.getValue();
+				if ((own || manages(account, entry)) && visible(resolve(account, entry, packageName, fallback)))
+					result.add(account);
+			}
+		}
+		return result.toArray(new Account[0]);
 	}
 
 	public boolean addAccountExplicitly(Account account, String password, Bundle extras) {
-		if (keyringGet(account.type, account.name, "account") != null)
-			return false;
-		if (!nativeSet(account.type, account.name, "account", ""))
-			return false;
-		setPassword(account, password);
-		if (extras != null) {
-			for (String key : extras.keySet())
-				setUserData(account, key, extras.getString(key));
-		}
-		return true;
+		return addAccountExplicitly(account, password, extras, null);
 	}
 
-	/* AOSP: adds the account, then sets the visibility of every entry of the map */
 	public boolean addAccountExplicitly(Account account, String password, Bundle extras, Map<String, Integer> visibility) {
 		if (account == null)
 			throw new IllegalArgumentException("account is null");
-		if (!addAccountExplicitly(account, password, extras))
-			return false;
+		String caller = mContext.getPackageName();
+		String authenticator = authenticatorPackage(account.type);
+		if (authenticator != null && !caller.equals(authenticator))
+			throw new SecurityException("Caller does not manage account type " + account.type);
+		ATLAccountStore.Entry entry = new ATLAccountStore.Entry(caller);
 		if (visibility != null) {
-			for (Map.Entry<String, Integer> entry : visibility.entrySet())
-				setAccountVisibility(account, entry.getKey(), entry.getValue());
+			for (Map.Entry<String, Integer> grant : visibility.entrySet()) {
+				checkVisibility(grant.getKey(), grant.getValue());
+				if (grant.getValue() != VISIBILITY_UNDEFINED && defaultVisibility(grant.getKey()) != VISIBILITY_NOT_VISIBLE)
+					entry.overrides.put(grant.getKey(), grant.getValue());
+			}
 		}
-		return true;
+		synchronized (store) {
+			if (!store.add(account, entry, password, extras))
+				return false;
+			accountsChanged(account, null, entry);
+			return true;
+		}
 	}
 
 	/* AOSP addAccount(): AccountManagerService binds the authenticator of the account type, which adds the account
@@ -208,6 +248,28 @@ public class AccountManager {
 		}.start();
 	}
 
+	private final AccountManagerService.TokenAccess tokens = new AccountManagerService.TokenAccess() {
+		@Override public boolean canAccess(Account account) {
+			synchronized (store) {
+				String name = mContext.getPackageName();
+				return visible(resolve(account, store.entry(account), name, defaultVisibility(name)));
+			}
+		}
+
+		@Override public String peek(Account account, String type) {
+			synchronized (store) {
+				return canAccess(account) ? store.get(account, "authtoken:" + type) : null;
+			}
+		}
+
+		@Override public void cache(Account account, String type, String token) {
+			synchronized (store) {
+				if (canAccess(account))
+					store.setIndexed(account, "authtokentypes", "authtoken:", type, token);
+			}
+		}
+	};
+
 	/* AOSP getAuthToken(): AccountManagerService asks the authenticator of the account type for the token */
 	public AccountManagerFuture<Bundle> getAuthToken(final Account account, final String authTokenType, final Bundle options,
 	                                                 final Activity activity, AccountManagerCallback<Bundle> callback, Handler handler) {
@@ -222,7 +284,7 @@ public class AccountManager {
 		return new AmsTask(activity, handler, callback) {
 			@Override
 			public void doWork() throws RemoteException {
-				service().getAuthToken(mResponse, account, authTokenType, false /* notifyOnAuthFailure */, true /* expectActivityLaunch */, optionsIn);
+				service().getAuthToken(mResponse, account, authTokenType, false /* notifyOnAuthFailure */, true /* expectActivityLaunch */, optionsIn, tokens);
 			}
 		}.start();
 	}
@@ -245,7 +307,7 @@ public class AccountManager {
 		return new AmsTask(null, handler, callback) {
 			@Override
 			public void doWork() throws RemoteException {
-				service().getAuthToken(mResponse, account, authTokenType, notifyAuthFailure, false /* expectActivityLaunch */, optionsIn);
+				service().getAuthToken(mResponse, account, authTokenType, notifyAuthFailure, false /* expectActivityLaunch */, optionsIn, tokens);
 			}
 		}.start();
 	}
@@ -307,7 +369,7 @@ public class AccountManager {
 	public boolean notifyAccountAuthenticated(Account account) {
 		if (account == null)
 			throw new IllegalArgumentException("account is null");
-		return keyringGet(account.type, account.name, "account") != null;
+		return managedEntry(account) != null;
 	}
 
 	/* AOSP renameAccount(): AccountManagerService moves the account (password, user data, auth tokens) to the new name
@@ -322,26 +384,15 @@ public class AccountManager {
 		return runAsync(new Callable<Account>() {
 			@Override
 			public Account call() {
-				if (!ATLSecrets.mayHoldSecrets() || keyringGet(account.type, account.name, "account") == null)
-					return account;
-				Account renamed = new Account(newName, account.type);
-				if (newName.equals(account.name) || keyringGet(renamed.type, renamed.name, "account") != null)
-					return account;
-				if (!nativeSet(renamed.type, renamed.name, "account", ""))
-					return account;
-				setPassword(renamed, getPassword(account));
-				/* AOSP keeps the old name for getPreviousName() */
-				nativeSet(renamed.type, renamed.name, "previousname", account.name);
-				String keys = keyringGet(account.type, account.name, "userdatakeys");
-				if (keys != null && !keys.isEmpty())
-					for (String key : keys.split("\n"))
-						setUserData(renamed, key, getUserData(account, key));
-				String types = keyringGet(account.type, account.name, "authtokentypes");
-				if (types != null && !types.isEmpty())
-					for (String type : types.split("\n"))
-						setAuthToken(renamed, type, peekAuthToken(account, type));
-				nativeRemove(account.type, account.name);
-				return renamed;
+				synchronized (store) {
+					ATLAccountStore.Entry entry = managedEntry(account);
+					Account renamed = new Account(newName, account.type);
+					if (entry == null || account.equals(renamed) || !store.rename(account, renamed, entry))
+						return account;
+					AccountManagerService.forgetCachedTokens(account);
+					accountsChanged(renamed, null, entry);
+					return renamed;
+				}
 			}
 		}, callback, handler);
 	}
@@ -350,7 +401,7 @@ public class AccountManager {
 	public String getPreviousName(final Account account) {
 		if (account == null)
 			throw new IllegalArgumentException("account is null");
-		return keyringGet(account.type, account.name, "previousname");
+		return readManaged(account, "previousname");
 	}
 
 	/* AOSP blockingGetAuthToken() */
@@ -388,11 +439,12 @@ public class AccountManager {
 	 *     true if the account has been successfully removed
 	 */
 	public AccountManagerFuture<Boolean> removeAccount(Account account, AccountManagerCallback<Boolean> callback, Handler handler) {
-		// no lambda here, dx can't handle invokedynamic for our min sdk version
+		if (account == null)
+			throw new IllegalArgumentException("account is null");
 		return runAsync(new Callable<Boolean>() {
 			@Override
 			public Boolean call() {
-				return ATLSecrets.mayHoldSecrets() && nativeRemove(account.type, account.name);
+				return removeAccountExplicitly(account);
 			}
 		}, callback, handler);
 	}
@@ -726,18 +778,18 @@ public class AccountManager {
 
 	/* AOSP removeAccountExplicitly(): the service removes the account without asking its authenticator */
 	public boolean removeAccountExplicitly(Account account) {
-		if (account == null)
-			throw new IllegalArgumentException("account is null");
-		return ATLSecrets.mayHoldSecrets() && nativeRemove(account.type, account.name);
+		synchronized (store) {
+			ATLAccountStore.Entry entry = managedEntry(account);
+			if (entry == null || !store.delete(account))
+				return false;
+			AccountManagerService.forgetCachedTokens(account);
+			accountsChanged(account, entry, null);
+			return true;
+		}
 	}
 
-	/* AOSP clearPassword(): the service sets the password to null (nativeSet clears the entry for null);
-	 * without a keyring there is nothing to clear */
 	public void clearPassword(Account account) {
-		if (account == null)
-			throw new IllegalArgumentException("account is null");
-		if (ATLSecrets.mayHoldSecrets())
-			setPassword(account, null);
+		setPassword(account, null);
 	}
 
 	/* AOSP getAuthenticatorTypes(): the authenticators the AccountManagerService knows (AccountAuthenticatorCache) */
@@ -751,10 +803,13 @@ public class AccountManager {
 	                                                  AccountManagerCallback<Bundle> callback, Handler handler) {
 		if (account == null)
 			throw new IllegalArgumentException("account is null");
+		synchronized (store) {
+			managedEntry(account);
+		}
 		return new AmsTask(activity, handler, callback) {
 			@Override
 			public void doWork() throws RemoteException {
-				service().removeAccount(mResponse, account, activity != null);
+				service().removeAccount(mResponse, account, activity != null, AccountManager.this);
 			}
 		}.start();
 	}
@@ -848,37 +903,43 @@ public class AccountManager {
 		}.start();
 	}
 
+	private String readManaged(Account account, String key) {
+		synchronized (store) {
+			return managedEntry(account) != null ? store.get(account, key) : null;
+		}
+	}
+
 	public String getPassword(Account account) {
-		return keyringGet(account.type, account.name, "password");
+		return readManaged(account, "password");
 	}
 
 	public void setPassword(Account account, String password) {
-		nativeSet(account.type, account.name, "password", password);
+		synchronized (store) {
+			if (managedEntry(account) != null)
+				store.write(account, "password", password);
+		}
 	}
 
 	public String getUserData(Account account, String key) {
-		return keyringGet(account.type, account.name, "userdata:" + key);
+		return readManaged(account, "userdata:" + key);
 	}
 
 	public void setUserData(Account account, String key, String value) {
-		nativeSet(account.type, account.name, "userdata:" + key, value);
-		/* index of the user data keys, for renameAccount() */
-		String keys = keyringGet(account.type, account.name, "userdatakeys");
-		if (value != null && (keys == null || !("\n" + keys + "\n").contains("\n" + key + "\n")))
-			nativeSet(account.type, account.name, "userdatakeys", keys == null || keys.isEmpty() ? key : keys + "\n" + key);
+		synchronized (store) {
+			if (managedEntry(account) != null)
+				store.setIndexed(account, "userdatakeys", "userdata:", key, value);
+		}
 	}
 
 	public String peekAuthToken(Account account, String authTokenType) {
-		return keyringGet(account.type, account.name, "authtoken:" + authTokenType);
+		return readManaged(account, "authtoken:" + authTokenType);
 	}
 
 	public void setAuthToken(Account account, String authTokenType, String authToken) {
-		nativeSet(account.type, account.name, "authtoken:" + authTokenType, authToken);
-		/* index of the token types set for the account: the keyring cannot be enumerated by key, but
-		 * invalidateAuthToken() has to find the entries by token value */
-		String types = keyringGet(account.type, account.name, "authtokentypes");
-		if (authToken != null && (types == null || !("\n" + types + "\n").contains("\n" + authTokenType + "\n")))
-			nativeSet(account.type, account.name, "authtokentypes", types == null || types.isEmpty() ? authTokenType : types + "\n" + authTokenType);
+		synchronized (store) {
+			if (managedEntry(account) != null)
+				store.setIndexed(account, "authtokentypes", "authtoken:", authTokenType, authToken);
+		}
 	}
 
 	/* AOSP AccountManager.invalidateAuthToken(): the argument checks; the cache removal happens in
@@ -889,13 +950,16 @@ public class AccountManager {
 		if (authToken == null)
 			return;
 		service().invalidateCachedToken(accountType, authToken);
-		for (Account account : getAccountsByType(accountType)) {
-			String types = keyringGet(account.type, account.name, "authtokentypes");
-			if (types == null)
-				continue;
-			for (String authTokenType : types.split("\n")) {
-				if (authToken.equals(keyringGet(account.type, account.name, "authtoken:" + authTokenType)))
-					nativeSet(account.type, account.name, "authtoken:" + authTokenType, null);
+		synchronized (store) {
+			for (Account account : getAccountsByType(accountType)) {
+				String types = store.get(account, "authtokentypes");
+				if (types == null)
+					continue;
+				for (String authTokenType : types.split("\n")) {
+					String key = "authtoken:" + authTokenType;
+					if (authToken.equals(store.get(account, key)))
+						store.write(account, key, null);
+				}
 			}
 		}
 	}
@@ -919,8 +983,7 @@ public class AccountManager {
 		                              addAccountAuthTokenType, addAccountRequiredFeatures, addAccountOptions);
 	}
 
-	/* AOSP: only builds the Intent for the system activity named by config_chooseTypeAndAccountActivity; ATL has no
-	 * such activity, so starting it fails like on a device without it */
+	/* Route the choice through the system activity named by config_chooseTypeAndAccountActivity. */
 	public static Intent newChooseAccountIntent(Account selectedAccount, List<Account> allowableAccounts,
 	                                            String[] allowableAccountTypes, String descriptionOverrideText,
 	                                            String addAccountAuthTokenType, String[] addAccountRequiredFeatures,
@@ -940,55 +1003,244 @@ public class AccountManager {
 		return intent;
 	}
 
-	public boolean setAccountVisibility(Account account, String packageName, int visibility) {
+	/* ATL runs authenticators and their clients under one Linux UID. A new marker records its
+	 * creator. For pre-visibility markers, only the registered authenticator can manage the account. */
+	private String authenticatorPackage(String type) {
+		for (AuthenticatorDescription auth : getAuthenticatorTypes())
+			if (type.equals(auth.type))
+				return auth.packageName;
+		return null;
+	}
+
+	private String owner(Account account, ATLAccountStore.Entry entry) {
+		return entry.owner.isEmpty() ? authenticatorPackage(account.type) : entry.owner;
+	}
+
+	private boolean manages(Account account, ATLAccountStore.Entry entry) {
+		return mContext.getPackageName().equals(owner(account, entry));
+	}
+
+	private ATLAccountStore.Entry managedEntry(Account account) {
+		ATLAccountStore.Entry entry = store.entry(account);
+		if (entry != null && !manages(account, entry))
+			throw new SecurityException("Caller does not manage account type " + account.type);
+		return entry;
+	}
+
+	PackageInfo packageInfo(String name) throws PackageManager.NameNotFoundException {
+		return mContext.getPackageManager().getPackageInfo(name, PackageManager.GET_PERMISSIONS);
+	}
+
+	boolean hasAccountsPermission(String name) {
+		return mContext.getPackageManager().checkPermission(android.Manifest.permission.GET_ACCOUNTS, name)
+		        == PackageManager.PERMISSION_GRANTED;
+	}
+
+	private int defaultVisibility(String name) {
+		if (TextUtils.isEmpty(name))
+			throw new IllegalArgumentException("packageName is empty");
+		if (PACKAGE_NAME_KEY_LEGACY_VISIBLE.equals(name))
+			return VISIBILITY_USER_MANAGED_VISIBLE;
+		if (PACKAGE_NAME_KEY_LEGACY_NOT_VISIBLE.equals(name))
+			return VISIBILITY_USER_MANAGED_NOT_VISIBLE;
+		try {
+			PackageInfo info = packageInfo(name);
+			// ATL grants GET_ACCOUNTS broadly. Also require a declaration in the legacy client's manifest.
+			if (info.applicationInfo != null && info.applicationInfo.targetSdkVersion < android.os.Build.VERSION_CODES.O
+			        && info.requestedPermissions != null
+			        && Arrays.asList(info.requestedPermissions).contains(android.Manifest.permission.GET_ACCOUNTS)
+			        && hasAccountsPermission(name))
+				return VISIBILITY_USER_MANAGED_VISIBLE;
+			return VISIBILITY_USER_MANAGED_NOT_VISIBLE;
+		} catch (PackageManager.NameNotFoundException unknown) {
+			return VISIBILITY_NOT_VISIBLE;
+		}
+	}
+
+	private static void checkVisibility(String name, Integer value) {
+		if (TextUtils.isEmpty(name) || value == null || value < VISIBILITY_UNDEFINED || value > VISIBILITY_USER_MANAGED_NOT_VISIBLE)
+			throw new IllegalArgumentException("Invalid package or visibility");
+	}
+
+	private static boolean visible(int visibility) {
+		return visibility == VISIBILITY_VISIBLE || visibility == VISIBILITY_USER_MANAGED_VISIBLE;
+	}
+
+	private int resolve(Account account, ATLAccountStore.Entry entry, String name, int fallback) {
+		if (entry == null || fallback == VISIBILITY_NOT_VISIBLE)
+			return VISIBILITY_NOT_VISIBLE;
+		if (name.equals(owner(account, entry)))
+			return VISIBILITY_VISIBLE;
+		Integer explicit = entry.overrides.get(name);
+		if (explicit != null)
+			return explicit;
+		String key = fallback == VISIBILITY_USER_MANAGED_VISIBLE ? PACKAGE_NAME_KEY_LEGACY_VISIBLE : PACKAGE_NAME_KEY_LEGACY_NOT_VISIBLE;
+		return entry.overrides.getOrDefault(key, fallback);
+	}
+
+	public int getAccountVisibility(Account account, String packageName) {
+		synchronized (store) {
+			return resolve(account, managedEntry(account), packageName, defaultVisibility(packageName));
+		}
+	}
+
+	private boolean updateVisibility(Account account, ATLAccountStore.Entry entry, String name, int value) {
+		if (entry.overrides.getOrDefault(name, VISIBILITY_UNDEFINED) == value)
+			return true;
+		ATLAccountStore.Entry updated = new ATLAccountStore.Entry(entry.owner);
+		updated.overrides.putAll(entry.overrides);
+		if (value == VISIBILITY_UNDEFINED)
+			updated.overrides.remove(name);
+		else
+			updated.overrides.put(name, value);
+		if (!store.write(account, "account", updated.encode()))
+			return false;
+		accountsChanged(account, entry, updated);
 		return true;
+	}
+
+	public boolean setAccountVisibility(Account account, String packageName, int visibility) {
+		checkVisibility(packageName, visibility);
+		synchronized (store) {
+			ATLAccountStore.Entry entry = managedEntry(account);
+			return entry != null && defaultVisibility(packageName) != VISIBILITY_NOT_VISIBLE
+			        && updateVisibility(account, entry, packageName, visibility);
+		}
+	}
+
+	public Map<String, Integer> getPackagesAndVisibilityForAccount(Account account) {
+		synchronized (store) {
+			ATLAccountStore.Entry entry = managedEntry(account);
+			return entry == null ? new HashMap<String, Integer>() : entry.overrides;
+		}
+	}
+
+	public Map<Account, Integer> getAccountsAndVisibilityForPackage(String packageName, String accountType) {
+		if (accountType == null)
+			throw new SecurityException("Only the system chooser can query all account types");
+		synchronized (store) {
+			String auth = authenticatorPackage(accountType);
+			if (auth != null && !auth.equals(mContext.getPackageName()))
+				throw new SecurityException("Caller does not manage account type " + accountType);
+			return accountsWithVisibility(packageName, accountType, false);
+		}
+	}
+
+	private Map<Account, Integer> accountsWithVisibility(String name, String type, boolean chooser) {
+		Map<Account, Integer> result = new LinkedHashMap<>();
+		int fallback = defaultVisibility(name);
+		if (fallback == VISIBILITY_NOT_VISIBLE)
+			return result;
+		for (Map.Entry<Account, ATLAccountStore.Entry> item : store.accounts(type).entrySet()) {
+			Account account = item.getKey();
+			if (!chooser && !manages(account, item.getValue()))
+				throw new SecurityException("Caller does not manage account type " + account.type);
+			int visibility = resolve(account, item.getValue(), name, fallback);
+			if (!chooser || visibility != VISIBILITY_NOT_VISIBLE)
+				result.put(account, visibility);
+		}
+		return result;
+	}
+
+	/* Only the framework picker may offer a user-managed hidden account. Recheck the current
+	 * policy on selection, including after activity recreation, before returning an account name. */
+	Map<Account, Integer> accountChoices(String name) {
+		synchronized (store) {
+			return accountsWithVisibility(name, null, true);
+		}
+	}
+
+	boolean confirmChoice(Account account, String name) {
+		synchronized (store) {
+			ATLAccountStore.Entry entry = store.entry(account);
+			int visibility = resolve(account, entry, name, defaultVisibility(name));
+			return visible(visibility) || (visibility == VISIBILITY_USER_MANAGED_NOT_VISIBLE
+			        && updateVisibility(account, entry, name, VISIBILITY_USER_MANAGED_VISIBLE));
+		}
+	}
+
+	private final class Registration {
+		final OnAccountsUpdateListener listener;
+		final Handler handler;
+		final Set<String> types;
+
+		Registration(OnAccountsUpdateListener listener, Handler handler, String[] types) {
+			this.listener = listener;
+			this.handler = handler != null ? handler : new Handler(Looper.getMainLooper());
+			this.types = types == null ? null : new HashSet<>(Arrays.asList(types));
+		}
+
+		boolean accepts(String type) {
+			return types == null || types.contains(type);
+		}
+
+		void post(Account[] accounts) {
+			List<Account> filtered = new ArrayList<>();
+			for (Account account : accounts)
+				if (accepts(account.type))
+					filtered.add(account);
+			final Account[] snapshot = filtered.toArray(new Account[0]);
+			handler.post(new Runnable() {
+				@Override public void run() {
+					synchronized (store) {
+						if (listeners.get(listener) != Registration.this)
+							return;
+					}
+					listener.onAccountsUpdated(snapshot);
+				}
+			});
+		}
+	}
+
+	/* The changing manager holds the shared store lock. Only read the new list when a listener
+	 * can see the change, and only once even if several contexts are listening. */
+	private void accountsChanged(Account account, ATLAccountStore.Entry before, ATLAccountStore.Entry after) {
+		Map<Account, ATLAccountStore.Entry> entries = null;
+		for (AccountManager observer : store.observers.keySet()) {
+			String name = observer.mContext.getPackageName();
+			int fallback = observer.defaultVisibility(name);
+			if (visible(observer.resolve(account, before, name, fallback)) == visible(observer.resolve(account, after, name, fallback)))
+				continue;
+			Account[] accounts = null;
+			for (Registration registration : observer.listeners.values()) {
+				if (!registration.accepts(account.type))
+					continue;
+				if (entries == null)
+					entries = store.accounts(null);
+				if (accounts == null)
+					accounts = observer.visibleAccounts(entries, name);
+				registration.post(accounts);
+			}
+		}
 	}
 
 	public void addOnAccountsUpdatedListener(OnAccountsUpdateListener listener, Handler handler, boolean updateImmediately) {
 		addOnAccountsUpdatedListener(listener, handler, updateImmediately, null);
 	}
 
-	/* changes are not reported yet; as AOSP, updateImmediately posts the current accounts to the handler */
-	public void addOnAccountsUpdatedListener(final OnAccountsUpdateListener listener,
+	public void addOnAccountsUpdatedListener(OnAccountsUpdateListener listener,
 	                                         Handler handler, boolean updateImmediately, String[] accountTypes) {
 		if (listener == null)
 			throw new IllegalArgumentException("the listener is null");
-		if (!updateImmediately)
-			return;
-		Account[] all = getAccounts();
-		ArrayList<Account> wanted = new ArrayList<Account>();
-		for (Account account : all) {
-			if (accountTypes == null || java.util.Arrays.asList(accountTypes).contains(account.type))
-				wanted.add(account);
+		synchronized (store) {
+			if (listeners.containsKey(listener))
+				throw new IllegalStateException("this listener is already added");
+			Registration registration = new Registration(listener, handler, accountTypes);
+			listeners.put(listener, registration);
+			store.observers.put(this, Boolean.TRUE);
+			if (updateImmediately)
+				registration.post(getAccounts());
 		}
-		final Account[] accounts = wanted.toArray(new Account[0]);
-		(handler != null ? handler : new Handler(Looper.getMainLooper())).post(new Runnable() {
-			@Override
-			public void run() {
-				listener.onAccountsUpdated(accounts);
-			}
-		});
 	}
 
 	public void removeOnAccountsUpdatedListener(OnAccountsUpdateListener listener) {
-	}
-
-	/* AOSP getPackagesAndVisibilityForAccount(): the packages whose visibility was set explicitly for the account;
-	 * setAccountVisibility() keeps none (one desktop user, every app sees every account), so the map is empty */
-	public Map<String, Integer> getPackagesAndVisibilityForAccount(Account account) {
-		if (account == null)
-			throw new IllegalArgumentException("account is null");
-		return new HashMap<String, Integer>();
-	}
-
-	public Map<Account, Integer> getAccountsAndVisibilityForPackage(String packageName,
-	                                                                String accountType) {
-		HashMap<Account, Integer> result = new HashMap<Account, Integer>();
-		Account[] accounts = getAccounts();
-		for (Account acc : accounts) {
-			result.put(acc, VISIBILITY_VISIBLE);
+		if (listener == null)
+			throw new IllegalArgumentException("the listener is null");
+		synchronized (store) {
+			listeners.remove(listener);
+			if (listeners.isEmpty())
+				store.observers.remove(this);
 		}
-		return result;
 	}
 
 	/* AOSP hasFeatures(): asks the authenticator of the account type */
@@ -1013,16 +1265,11 @@ public class AccountManager {
 		}.start();
 	}
 
-	/* nothing to read before the keyring file exists (ATLSecrets), and asking would show the desktop's dialog */
-	private static String keyringGet(String type, String name, String key) {
-		return ATLSecrets.mayHoldSecrets() ? nativeGet(type, name, key) : null;
-	}
-
-	private static native String nativeGet(String type, String name, String key);
+	private static native String nativeGet(String type, String name, String key) throws IOException;
 	// value == null removes the entry, returns false on keyring errors
 	private static native boolean nativeSet(String type, String name, String key, String value);
 	// returns false if the account didn't exist or on keyring errors
 	private static native boolean nativeRemove(String type, String name);
-	// returns "type\nname\n" for every account
-	private static native String nativeListAccounts();
+	// Triples of type, name and account marker. No passwords, user data or tokens.
+	private static native String[] nativeListAccountRecords();
 }

@@ -33,9 +33,8 @@ import java.util.List;
  * bindToAuthenticator()), calls it and hands its answer to the caller's IAccountManagerResponse. ATL runs it in
  * the app's process; the services of other packages (microG's com.google authenticator) run there too, as all of
  * Play Services does. Accounts, passwords, user data and auth tokens stay in AccountManager's keyring.
- * Left out, as ATL has no other users or apps running beside the app: users, account visibility per package,
- * notifications, the session timeout and the permission grant dialog (GrantCredentialsPermissionActivity) - the
- * calling app counts as granted.
+ * The requesting AccountManager resolves package visibility. Multiple users, notifications, the session
+ * timeout and the separate credentials permission dialog are still missing.
  * @hide
  */
 public final class AccountManagerService {
@@ -56,10 +55,6 @@ public final class AccountManagerService {
 		if (sInstance == null)
 			sInstance = new AccountManagerService(context.getApplicationContext() != null ? context.getApplicationContext() : context);
 		return sInstance;
-	}
-
-	private AccountManager accounts() {
-		return AccountManager.get(mContext);
 	}
 
 	public AuthenticatorDescription[] getAuthenticatorTypes() {
@@ -114,8 +109,7 @@ public final class AccountManagerService {
 	}
 
 	/* GetAccountsByTypeAndFeatureSession: asks the authenticator account by account */
-	public void getAccountsByFeatures(IAccountManagerResponse response, String type, final String[] features) {
-		final Account[] candidates = accounts().getAccountsByType(type);
+	public void getAccountsByFeatures(IAccountManagerResponse response, String type, final String[] features, final Account[] candidates) {
 		if (features == null || features.length == 0 || candidates.length == 0) {
 			Bundle result = new Bundle();
 			result.putParcelableArray(AccountManager.KEY_ACCOUNTS, features == null || features.length == 0 ? candidates : new Account[0]);
@@ -170,7 +164,8 @@ public final class AccountManagerService {
 	}
 
 	/* removeAccountAsUser(): the authenticator decides with getAccountRemovalAllowed() */
-	public void removeAccount(IAccountManagerResponse response, final Account account, boolean expectActivityLaunch) {
+	public void removeAccount(IAccountManagerResponse response, final Account account, boolean expectActivityLaunch,
+	                          final AccountManager caller) {
 		if (account == null) {
 			onError(response, AccountManager.ERROR_CODE_BAD_ARGUMENTS, "account is null");
 			return;
@@ -184,13 +179,12 @@ public final class AccountManagerService {
 			@Override
 			public void onResult(Bundle result) {
 				if (result != null && result.containsKey(AccountManager.KEY_BOOLEAN_RESULT) && !result.containsKey(AccountManager.KEY_INTENT)) {
-					final boolean removalAllowed = result.getBoolean(AccountManager.KEY_BOOLEAN_RESULT);
-					if (removalAllowed)
-						accounts().removeAccountExplicitly(account);
+					final boolean removed = result.getBoolean(AccountManager.KEY_BOOLEAN_RESULT)
+					        && caller.removeAccountExplicitly(account);
 					IAccountManagerResponse response = getResponseAndClose();
 					if (response != null) {
 						Bundle result2 = new Bundle();
-						result2.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, removalAllowed);
+						result2.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, removed);
 						AccountManagerService.onResult(response, result2);
 					}
 				}
@@ -199,14 +193,27 @@ public final class AccountManagerService {
 		}.bind();
 	}
 
+	/* The service is a process singleton. Resolve both cached and asynchronous results against
+	 * the requesting manager without granting its app direct peekAuthToken() access. */
+	public interface TokenAccess {
+		boolean canAccess(Account account);
+		String peek(Account account, String type);
+		void cache(Account account, String type, String token);
+	}
+
 	public void getAuthToken(IAccountManagerResponse response, final Account account, final String authTokenType,
-	                         final boolean notifyOnAuthFailure, boolean expectActivityLaunch, final Bundle loginOptions) {
+	                         final boolean notifyOnAuthFailure, boolean expectActivityLaunch, final Bundle loginOptions,
+	                         final TokenAccess tokens) {
 		if (account == null) {
 			onError(response, AccountManager.ERROR_CODE_BAD_ARGUMENTS, "account is null");
 			return;
 		}
 		if (authTokenType == null) {
 			onError(response, AccountManager.ERROR_CODE_BAD_ARGUMENTS, "authTokenType is null");
+			return;
+		}
+		if (!tokens.canAccess(account)) {
+			onError(response, AccountManager.ERROR_CODE_BAD_ARGUMENTS, "account is not visible");
 			return;
 		}
 		AccountAuthenticatorCache.ServiceInfo authenticatorInfo = mAuthenticatorCache.getServiceInfo(account.type);
@@ -217,7 +224,7 @@ public final class AccountManagerService {
 		if (notifyOnAuthFailure)
 			loginOptions.putBoolean(AccountManager.KEY_NOTIFY_ON_FAILURE, true);
 		if (!customTokens) {
-			String authToken = accounts().peekAuthToken(account, authTokenType);
+			String authToken = tokens.peek(account, authTokenType);
 			if (authToken != null) {
 				Bundle result = new Bundle();
 				result.putString(AccountManager.KEY_AUTHTOKEN, authToken);
@@ -260,8 +267,12 @@ public final class AccountManagerService {
 							return;
 						}
 						Account resultAccount = new Account(name, type);
+						if (!tokens.canAccess(resultAccount)) {
+							onError(AccountManager.ERROR_CODE_BAD_ARGUMENTS, "account is not visible");
+							return;
+						}
 						if (!customTokens) {
-							accounts().setAuthToken(resultAccount, authTokenType, authToken);
+							tokens.cache(resultAccount, authTokenType, authToken);
 						}
 						long expiryMillis = result.getLong(AbstractAccountAuthenticator.KEY_CUSTOM_TOKEN_EXPIRY, 0L);
 						if (customTokens && expiryMillis > System.currentTimeMillis())
@@ -287,13 +298,28 @@ public final class AccountManagerService {
 		mTokenCache.put(java.util.Arrays.asList(account.type, account.name, tokenType, callerPkg), new Object[] {token, expiryMillis});
 	}
 
+	/** @hide A deleted or renamed account must not leave a token for the next user of the name. */
+	public static synchronized void forgetCachedTokens(Account account) {
+		if (sInstance == null)
+			return;
+		synchronized (sInstance) {
+			for (java.util.Iterator<List<String>> it = sInstance.mTokenCache.keySet().iterator(); it.hasNext();) {
+				List<String> key = it.next();
+				if (account.type.equals(key.get(0)) && account.name.equals(key.get(1)))
+					it.remove();
+			}
+		}
+	}
+
 	/* invalidateAuthToken() removes the token from the TokenCache too */
 	public synchronized void invalidateCachedToken(String accountType, String authToken) {
 		if (authToken == null)
 			return;
-		for (java.util.Iterator<Object[]> it = mTokenCache.values().iterator(); it.hasNext();)
-			if (authToken.equals(it.next()[0]))
+		for (java.util.Iterator<List<String>> it = mTokenCache.keySet().iterator(); it.hasNext();) {
+			List<String> key = it.next();
+			if (accountType.equals(key.get(0)) && authToken.equals(mTokenCache.get(key)[0]))
 				it.remove();
+		}
 	}
 
 	public void addAccount(IAccountManagerResponse response, final String accountType, final String authTokenType,

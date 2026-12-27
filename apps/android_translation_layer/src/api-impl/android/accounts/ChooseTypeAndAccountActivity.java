@@ -37,8 +37,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -107,8 +105,7 @@ public class ChooseTypeAndAccountActivity extends Activity
     private static final String KEY_INSTANCE_STATE_EXISTING_ACCOUNTS = "existingAccounts";
     private static final String KEY_INSTANCE_STATE_SELECTED_ACCOUNT_NAME = "selectedAccountName";
     private static final String KEY_INSTANCE_STATE_SELECTED_ADD_ACCOUNT = "selectedAddAccount";
-    private static final String KEY_INSTANCE_STATE_ACCOUNTS_LIST = "accountsList";
-    private static final String KEY_INSTANCE_STATE_VISIBILITY_LIST = "visibilityList";
+    private static final String KEY_INSTANCE_STATE_PENDING_TYPE = "pendingAccountType";
 
     private static final int SELECTED_ITEM_NONE = -1;
 
@@ -118,14 +115,11 @@ public class ChooseTypeAndAccountActivity extends Activity
     private boolean mSelectedAddNewAccount = false;
     private String mDescriptionOverride;
 
-    private LinkedHashMap<Account, Integer> mAccounts;
-    // TODO Redesign flow to show NOT_VISIBLE accounts
-    // and display a warning if they are selected.
-    // Currently NOT_VISBILE accounts are not shown at all.
+    private String mPendingAccountType;
     private ArrayList<Account> mPossiblyVisibleAccounts;
     private int mPendingRequest = REQUEST_NULL;
     private Parcelable[] mExistingAccounts = null;
-    private int mSelectedItemIndex;
+    private int mSelectedItemIndex = SELECTED_ITEM_NONE;
     private Button mOkButton;
     private int mCallingUid;
     private String mCallingPackage;
@@ -142,7 +136,14 @@ public class ChooseTypeAndAccountActivity extends Activity
 
         mCallingUid = getLaunchedFromUid();
         mCallingPackage = getLaunchedFromPackage();
-        if (mCallingUid != 0 && mCallingPackage != null) {
+        if (mCallingPackage == null) mCallingPackage = getCallingPackage();
+        if (mCallingPackage == null) {
+            super.onCreate(savedInstanceState);
+            setResult(Activity.RESULT_CANCELED);
+            finish();
+            return;
+        }
+        if (mCallingUid != 0) {
             Bundle restrictions = UserManager.get(this)
                     .getUserRestrictions(new UserHandle(UserHandle.getUserId(mCallingUid)));
             mDisallowAddAccounts =
@@ -166,15 +167,7 @@ public class ChooseTypeAndAccountActivity extends Activity
                     savedInstanceState.getString(KEY_INSTANCE_STATE_SELECTED_ACCOUNT_NAME);
             mSelectedAddNewAccount =
                     savedInstanceState.getBoolean(KEY_INSTANCE_STATE_SELECTED_ADD_ACCOUNT, false);
-            // restore mAccounts
-            Parcelable[] accounts =
-                savedInstanceState.getParcelableArray(KEY_INSTANCE_STATE_ACCOUNTS_LIST);
-            ArrayList<Integer> visibility =
-                savedInstanceState.getIntegerArrayList(KEY_INSTANCE_STATE_VISIBILITY_LIST);
-            mAccounts = new LinkedHashMap<>();
-            for (int i = 0; i < accounts.length; i++) {
-                mAccounts.put((Account) accounts[i], visibility.get(i));
-            }
+            mPendingAccountType = savedInstanceState.getString(KEY_INSTANCE_STATE_PENDING_TYPE);
         } else {
             mPendingRequest = REQUEST_NULL;
             mExistingAccounts = null;
@@ -184,15 +177,10 @@ public class ChooseTypeAndAccountActivity extends Activity
             if (selectedAccount != null) {
                 mSelectedAccountName = selectedAccount.name;
             }
-            mAccounts = getAcceptableAccountChoices(AccountManager.get(this));
         }
 
-        mPossiblyVisibleAccounts = new ArrayList<>(mAccounts.size());
-        for (Map.Entry<Account, Integer> entry : mAccounts.entrySet()) {
-            if (AccountManager.VISIBILITY_NOT_VISIBLE != entry.getValue()) {
-                mPossiblyVisibleAccounts.add(entry.getKey());
-            }
-        }
+        // Re-resolve grants on recreation. A saved list can contain accounts hidden since the last frame.
+        mPossiblyVisibleAccounts = getAcceptableAccountChoices(AccountManager.get(this));
 
         if (mPossiblyVisibleAccounts.isEmpty() && mDisallowAddAccounts) {
             requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -258,6 +246,7 @@ public class ChooseTypeAndAccountActivity extends Activity
         outState.putInt(KEY_INSTANCE_STATE_PENDING_REQUEST, mPendingRequest);
         if (mPendingRequest == REQUEST_ADD_ACCOUNT) {
             outState.putParcelableArray(KEY_INSTANCE_STATE_EXISTING_ACCOUNTS, mExistingAccounts);
+            outState.putString(KEY_INSTANCE_STATE_PENDING_TYPE, mPendingAccountType);
         }
         if (mSelectedItemIndex != SELECTED_ITEM_NONE) {
             if (mSelectedItemIndex == mPossiblyVisibleAccounts.size()) {
@@ -268,16 +257,6 @@ public class ChooseTypeAndAccountActivity extends Activity
                         mPossiblyVisibleAccounts.get(mSelectedItemIndex).name);
             }
         }
-        // save mAccounts
-        Parcelable[] accounts = new Parcelable[mAccounts.size()];
-        ArrayList<Integer> visibility = new ArrayList<>(mAccounts.size());
-        int i = 0;
-        for (Map.Entry<Account, Integer> e : mAccounts.entrySet()) {
-            accounts[i++] = e.getKey();
-            visibility.add(e.getValue());
-        }
-        outState.putParcelableArray(KEY_INSTANCE_STATE_ACCOUNTS_LIST, accounts);
-        outState.putIntegerArrayList(KEY_INSTANCE_STATE_VISIBILITY_LIST, visibility);
     }
 
     public void onCancelButtonClicked(View view) {
@@ -339,25 +318,20 @@ public class ChooseTypeAndAccountActivity extends Activity
                     accountType = data.getStringExtra(AccountManager.KEY_ACCOUNT_TYPE);
                 }
 
-                if (accountName == null || accountType == null) {
-                    // new account was added.
-                    Account[] currentAccounts = AccountManager.get(this).getAccountsForPackage(
-                            mCallingPackage, mCallingUid);
-                    Set<Account> preExistingAccounts = new HashSet<Account>();
-                    for (Parcelable accountParcel : mExistingAccounts) {
-                        preExistingAccounts.add((Account) accountParcel);
-                    }
-                    for (Account account : currentAccounts) {
-                        // New account is visible to the app - return it.
-                        if (!preExistingAccounts.contains(account)) {
-                            accountName = account.name;
-                            accountType = account.type;
+                if (accountName == null && accountType == null && mExistingAccounts != null) {
+                    // Only infer a result when exactly one eligible account of the requested type appeared.
+                    for (Account account : AccountManager.get(this).accountChoices(mCallingPackage).keySet()) {
+                        if (!account.type.equals(mPendingAccountType)
+                                || Arrays.asList(mExistingAccounts).contains(account)) continue;
+                        if (accountName != null) {
+                            accountName = null;
                             break;
                         }
+                        accountName = account.name;
+                        accountType = account.type;
                     }
                 }
-
-                if (accountName != null || accountType != null) {
+                if (!TextUtils.isEmpty(accountName) && accountType != null && accountType.equals(mPendingAccountType)) {
                     setResultAndFinish(accountName, accountType);
                     return;
                 }
@@ -376,6 +350,12 @@ public class ChooseTypeAndAccountActivity extends Activity
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
             Log.v(TAG, "runAddAccountForAuthenticator: " + type);
         }
+        if (type == null || !mSetOfRelevantAccountTypes.contains(type)) {
+            setResult(Activity.RESULT_CANCELED);
+            finish();
+            return;
+        }
+        mPendingAccountType = type;
         final Bundle options = getIntent().getBundleExtra(
                 ChooseTypeAndAccountActivity.EXTRA_ADD_ACCOUNT_OPTIONS_BUNDLE);
         final String[] requiredFeatures = getIntent().getStringArrayExtra(
@@ -394,10 +374,17 @@ public class ChooseTypeAndAccountActivity extends Activity
                     AccountManager.KEY_INTENT, android.content.Intent.class);
             if (intent != null) {
                 mPendingRequest = REQUEST_ADD_ACCOUNT;
-                mExistingAccounts = AccountManager.get(this).getAccountsForPackage(mCallingPackage,
-                        mCallingUid);
+                mExistingAccounts = AccountManager.get(this).accountChoices(mCallingPackage)
+                        .keySet().toArray(new Account[0]);
                 intent.setFlags(intent.getFlags() & ~Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivityForResult(new Intent(intent), REQUEST_ADD_ACCOUNT);
+                return;
+            }
+            // An authenticator can finish immediately without launching another activity.
+            String name = accountManagerResult.getString(AccountManager.KEY_ACCOUNT_NAME);
+            String type = accountManagerResult.getString(AccountManager.KEY_ACCOUNT_TYPE);
+            if (!TextUtils.isEmpty(name) && type != null && type.equals(mPendingAccountType)) {
+                setResultAndFinish(name, type);
                 return;
             }
         } catch (OperationCanceledException e) {
@@ -432,16 +419,7 @@ public class ChooseTypeAndAccountActivity extends Activity
     private void setResultAndFinish(final String accountName, final String accountType) {
         // Mark account as visible since user chose it.
         Account account = new Account(accountName, accountType);
-        Integer oldVisibility =
-            AccountManager.get(this).getAccountVisibility(account, mCallingPackage);
-        if (oldVisibility != null
-                && oldVisibility == AccountManager.VISIBILITY_USER_MANAGED_NOT_VISIBLE) {
-            AccountManager.get(this).setAccountVisibility(account, mCallingPackage,
-                    AccountManager.VISIBILITY_USER_MANAGED_VISIBLE);
-        }
-
-        if (oldVisibility != null && oldVisibility == AccountManager.VISIBILITY_NOT_VISIBLE) {
-            // Added account is not visible to caller.
+        if (!AccountManager.get(this).confirmChoice(account, mCallingPackage)) {
             setResult(Activity.RESULT_CANCELED);
             finish();
             return;
@@ -515,13 +493,9 @@ public class ChooseTypeAndAccountActivity extends Activity
      * that don't match the allowable types, if provided, or that don't match the allowable
      * accounts, if provided.
      */
-    private LinkedHashMap<Account, Integer> getAcceptableAccountChoices(AccountManager accountManager) {
-        Map<Account, Integer> accountsAndVisibilityForCaller =
-                accountManager.getAccountsAndVisibilityForPackage(mCallingPackage, null);
-        Account[] allAccounts = accountManager.getAccounts();
-        LinkedHashMap<Account, Integer> accountsToPopulate =
-                new LinkedHashMap<>(accountsAndVisibilityForCaller.size());
-        for (Account account : allAccounts) {
+    private ArrayList<Account> getAcceptableAccountChoices(AccountManager accountManager) {
+        ArrayList<Account> accountsToPopulate = new ArrayList<>();
+        for (Account account : accountManager.accountChoices(mCallingPackage).keySet()) {
             if (mSetOfAllowableAccounts != null
                     && !mSetOfAllowableAccounts.contains(account)) {
                 continue;
@@ -530,9 +504,7 @@ public class ChooseTypeAndAccountActivity extends Activity
                     && !mSetOfRelevantAccountTypes.contains(account.type)) {
                 continue;
             }
-            if (accountsAndVisibilityForCaller.get(account) != null) {
-                accountsToPopulate.put(account, accountsAndVisibilityForCaller.get(account));
-            }
+            accountsToPopulate.add(account);
         }
         return accountsToPopulate;
     }

@@ -138,6 +138,7 @@ srcs = [
 	'android/accounts/AccountManagerCallback.java',
 	'android/accounts/AccountManagerFuture.java',
 	'android/accounts/AccountsException.java',
+	'android/accounts/ATLAccountStore.java',
 	'android/accounts/AuthenticatorDescription.java',
 	'android/accounts/AuthenticatorException.java',
 	'android/accounts/ChooseAccountTypeActivity.java',

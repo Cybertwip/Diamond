@@ -63,10 +63,10 @@ JNIEXPORT jboolean JNICALL Java_android_accounts_AccountManager_nativeRemove
 
 /*
  * Class:     android_accounts_AccountManager
- * Method:    nativeListAccounts
- * Signature: ()Ljava/lang/String;
+ * Method:    nativeListAccountRecords
+ * Signature: ()[Ljava/lang/String;
  */
-JNIEXPORT jstring JNICALL Java_android_accounts_AccountManager_nativeListAccounts
+JNIEXPORT jobjectArray JNICALL Java_android_accounts_AccountManager_nativeListAccountRecords
   (JNIEnv *, jclass);
 
 #ifdef __cplusplus

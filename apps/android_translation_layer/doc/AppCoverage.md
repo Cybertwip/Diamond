@@ -6,25 +6,25 @@ its class, name and JVM descriptor. IDs describe one build only.
 
 ## Coverage checkpoint
 
-The Java and DEX rebuild lists 5,329 candidates, down 124 from the original.
-127 signatures left the inventory and three entered it, including compiler
+The Java and DEX rebuild lists 5,326 candidates, down 127 from the original.
+130 signatures left the inventory and three entered it, including compiler
 renumbering of anonymous classes. Intermediate builds listed 5,393, 5,381,
-5,376, 5,350, 5,347, 5,346, 5,339, 5,333 and 5,330 candidates. The detector flags
+5,376, 5,350, 5,347, 5,346, 5,339, 5,333, 5,330 and 5,329 candidates. The detector flags
 correct framework defaults and misses some partial implementations. The
 exact number of missing behaviors is unknown.
 
 | Detector label | Methods |
 | --- | ---: |
-| `empty` | 2,205 |
+| `empty` | 2,204 |
 | `empty0` | 2,173 |
-| `const` | 594 |
+| `const` | 592 |
 | `throws` | 192 |
 | `emptythis` | 111 |
 | `returnsarg` | 53 |
 | `logs` | 1 |
 
-All 116 behavior tests passed with the rebuilt DEX on the emulated ARM
-runtime. The suite includes 13 new sync tests, 20 AudioTrack tests, six
+All 135 behavior tests passed with the rebuilt DEX on the emulated ARM
+runtime. The suite includes 19 account tests, 13 sync tests, 20 AudioTrack tests, six
 WebView tests, 16 activity result and installer tests and 14 notification
 and photo picker tests. The original 47 cover display timing, mode snapshots,
 filtered listener events, process and memory reporting, ART debugging, system properties,
@@ -160,6 +160,39 @@ pending edit deadlines and retry timing survive restart. In-flight operations
 and one-off retry payloads remain in memory. Cross-process delivery, live
 account services and repository updates on the J36 still need device tests.
 
+## AccountManager
+
+The [Android AccountManager API](https://developer.android.com/reference/android/accounts/AccountManager)
+and [framework visibility rules](https://android.googlesource.com/platform/frameworks/base/+/master/services/core/java/com/android/server/accounts/AccountManagerService.java)
+guide account filtering and chooser grants. The rebuilt DEX removed
+`getAccountVisibility`, `setAccountVisibility` and
+`removeOnAccountsUpdatedListener` from the detector inventory.
+
+The keyring stores the creator package and visibility overrides in each
+account marker. Enumeration reads these markers together. Old empty markers
+use the registered authenticator for ownership. Account queries, feature
+lookups and listener snapshots use the requesting package. Pre-26 clients
+must declare and hold `GET_ACCOUNTS` to qualify for the legacy visible
+default. An explicit package override takes precedence over the legacy
+defaults. The chooser can grant access to a user-managed hidden account.
+It rechecks the grant before returning a name, including when an authenticator
+returns directly or a single new account must be inferred.
+
+Account changes reach registered handlers in the same process. Removing
+a listener cancels queued deliveries for that registration. The tests cover
+type filters, changes across contexts, duplicate registrations, failed writes,
+renames, removals, chooser results and cached tokens after revocation.
+Run `AccountKeyringTest` only in the isolated ARM test process. Give each run
+a new temporary directory and an unused file in `SECRET_FILE_TEST_PATH`.
+Set `SECRET_BACKEND=file`, a synthetic `SECRET_FILE_TEST_PASSWORD` and
+`DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent`. Keep the test keyring
+separate from user data.
+
+ATL uses package identity because apps share a Linux UID. Android signing
+relationships, device policy, the credentials permission dialog and
+cross-process change notifications remain incomplete. A live authenticator,
+the installed J36 keyring and store sign-in still need device verification.
+
 ## App replays
 
 Offline ARM replays on a virtual display used the 5,350-candidate runtime.
@@ -179,9 +212,9 @@ separate Android UID. Full platform compatibility remains unverified.
 
 ## Implementation order
 
-1. Check account changes and listener delivery during add, remove and rename
-   operations. Verify account visibility, permissions and cancellation before
-   retesting background updates with installed apps.
+1. Replay Aurora Store session creation and F-Droid repository updates with the
+   rebuilt apps image. Check account and network errors, retries and Back
+   handling during a request. Record whether a session or update completes.
 2. Exercise the target APKs on Android and ATL with the same inputs. Record
    `ATL_STUB_HITS` to a new file per run and use atl-doctor to compare the
    flows. Prioritize reproducible launch, navigation, rendering, storage and
