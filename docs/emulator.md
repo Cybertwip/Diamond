@@ -65,6 +65,35 @@ The guest supplies BusyBox sh when a minimal runtime lacks `/system/bin/sh`.
 This mode tests ARM32 ELF programs and Bionic. Use the dashboard with its
 matching apps image for APK Starter and ART.
 
+### Preparing a minimal ARM32 runtime
+
+Choose a linker that supports the program's target Android version. For example,
+Android's packed `DT_ANDROID_RELR` relocations require API 28 or newer. The
+Android 7 linker can start older programs but cannot load those relocations.
+
+Use Python 3.10+ and `debugfs` from e2fsprogs to prepare a new system directory
+from a local [AOSP Runtime APEX](https://android.googlesource.com/platform/prebuilts/runtime/+/refs/heads/main/mainline/runtime/apex/).
+Supply the `.apex` archive directly. Its `apex_payload.img` must contain an
+ext2, ext3 or ext4 filesystem.
+If your program depends on `liblog.so`, supply the 32-bit library from an
+Android system tree. Otherwise omit `--liblog`.
+
+```sh
+python3 device/diamond-virtual/android32-runtime.py \
+    /path/to/com.android.runtime-arm.apex build/emulator/arm/bionic \
+    --liblog /path/to/system/lib/liblog.so
+./emulate --android32 build/emulator/arm/bionic --android-data /tmp/android-example --timeout 300
+```
+
+The helper reads only local inputs, checks the ARM32 ELF headers and copies
+the linker and libraries without changing their contents. It leaves an existing
+output directory untouched. Verify the source of your inputs before use.
+The tested `com.android.runtime-arm.apex` had SHA-256
+`241c75aad360db80b64ac820bd309ec501d916d9299f44c16b3dfff936b9d359`.
+The optional `liblog.so` came from the Android SDK system image
+`system-images;android-24;default;armeabi-v7a`, revision 7, with library SHA-256
+`b523f127b429530ef141a19c735b9be09b19303009dc0212277b76866dd6112a`.
+
 ## Galaxy A series
 
 ```sh
