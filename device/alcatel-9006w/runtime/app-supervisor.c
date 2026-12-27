@@ -1303,6 +1303,8 @@ static int launch(void) {
         return 1;
     }
     if (!debug_install_only) diamond_prefetch_display(RUNTIME, catalog || native_app() || camera_app() || books_app(), catalog && !*guest_entry);
+    if (!debug_install_only && ((!strcmp(app_id, "android") && *guest_entry) || (debug_id && debug_kind == DEBUG_APP_APK)))
+        diamond_prefetch_android(RUNTIME);
     int lock = prepare_session();
     if (lock < 0) { fail_message("Prepare application session failed: %s", strerror(errno)); save_failure(false, false); return 1; }
     session_owned = true;

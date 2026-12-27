@@ -37,14 +37,18 @@ def prefetch_runtime(paths: Paths) -> None:
     # A single WILLNEED request can be capped at the backing device's
     # readahead window. Bound both the individual hints and total cache use.
     budget = 24 << 20
-    for name in ("art/libart.so", "art/libdexfile.so", "art/libandroidfw.so",
-                 "java/dex/android_translation_layer/natives/libtranslation_layer_main.so",
-                 "java/dex/art/core-oj-hostdex.jar", "java/dex/android_translation_layer/api-impl.jar",
-                 "java/dex/art/core-libart-hostdex.jar"):
+    # Runtime JARs have DEX first. Read the core class tables before ATL
+    # and leave the large ICU dictionaries in core-libart demand-paged.
+    for name, limit in (("art/libart.so", budget), ("art/libdexfile.so", budget),
+                        ("art/libandroidfw.so", budget),
+                        ("java/dex/android_translation_layer/natives/libtranslation_layer_main.so", budget),
+                        ("java/dex/art/core-oj-hostdex.jar", 6 << 20),
+                        ("java/dex/art/core-libart-hostdex.jar", 4 << 20),
+                        ("java/dex/android_translation_layer/api-impl.jar", budget)):
         try:
             with (paths.prefix / "lib" / name).open("rb") as stream:
                 fd = stream.fileno()
-                length = min(os.fstat(fd).st_size, budget)
+                length = min(os.fstat(fd).st_size, limit, budget)
                 step = 256 << 10
                 for offset in range(0, length, step):
                     chunk = min(step, length - offset)

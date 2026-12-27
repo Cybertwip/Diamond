@@ -211,6 +211,9 @@ func (c *client) confirm(ctx context.Context, local installed, raw string) (offe
 }
 
 func run(ctx context.Context, args []string) error {
+	if len(args) == 1 && args[0] == "deploy-data" {
+		return deployData(ctx, os.Stdout)
+	}
 	argc := map[string]int{"check": 3, "inventory": 3, "serve": 3, "receive": 3, "cleanup": 4, "stage": 5, "import": 5}
 	if len(args) == 0 || len(args) != argc[args[0]] {
 		return errors.New("usage: diamond-ota check|inventory|serve|receive BOARD ARCH | diamond-ota cleanup BOARD ARCH MEDIA | diamond-ota stage BOARD ARCH MEDIA OFFER | diamond-ota import BOARD ARCH MEDIA SOURCE")

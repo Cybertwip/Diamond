@@ -309,10 +309,76 @@ static int publish_app(int parent, const char *staged, const char *id, const cha
     return result;
 }
 
-struct package_upload { char path[PATH_MAX], id[65]; enum debug_app_kind kind; };
+struct package_upload {
+    char path[PATH_MAX], id[65];
+    enum debug_app_kind kind;
+#ifdef DIAMOND_DEPLOY_LAN
+    pid_t data_pid;
+    int data_fd;
+    char owner[65], signature[65], digest[65];
+    void *hash;
+    int part, has_progress;
+    uint64_t offset, length;
+#endif
+};
+
+#ifdef DIAMOND_DEPLOY_LAN
+static void close_data_pipe(struct package_upload *pkg)
+{
+    if (pkg->data_pid <= 0) return;
+    close(pkg->data_fd);
+    /* This child only relays authenticated bytes and owns no staging files. */
+    kill(pkg->data_pid, SIGKILL);
+    while (waitpid(pkg->data_pid, NULL, 0) < 0 && errno == EINTR) {}
+    pkg->data_pid=0;
+    pkg->data_fd=-1;
+}
+
+static int open_data_pipe(int fd, struct package_upload *pkg, const char *id)
+{
+    if (!*pkg->path || strcmp(pkg->id,id))
+        return v2_reply(fd,"ERR","No matching package upload");
+    close_data_pipe(pkg);
+    int fds[2];
+    if (pipe2(fds,O_CLOEXEC)) return v2_reply(fd,"ERR","LAN data unavailable");
+    pid_t parent=getpid(), child=fork();
+    if (!child) {
+        if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=parent ||
+            dup2(fds[1],STDOUT_FILENO)<0) _exit(1);
+        execl(UPDATE_CLIENT,"diamond-ota","deploy-data",(char *)NULL);
+        _exit(1);
+    }
+    close(fds[1]);
+    if (child < 0) {
+        close(fds[0]);
+        return v2_reply(fd,"ERR","LAN data unavailable");
+    }
+    pkg->data_pid=child;
+    pkg->data_fd=fds[0];
+    uint16_t length;
+    char offer[2048];
+    if (receive_exact(pkg->data_fd,&length,sizeof length) || !length ||
+        ntohs(length) > sizeof offer || receive_exact(pkg->data_fd,offer,ntohs(length))) {
+        close_data_pipe(pkg);
+        return v2_reply(fd,"ERR","LAN data unavailable");
+    }
+    return v2_header(fd,"OK",ntohs(length)) || send_all(fd,offer,ntohs(length));
+}
+#endif
 
 static void discard_package(struct package_upload *pkg)
 {
+#ifdef DIAMOND_DEPLOY_LAN
+    close_data_pipe(pkg);
+    if (pkg->hash) {
+        close(pkg->part);
+        free(pkg->hash);
+        pkg->hash=NULL;
+    }
+    pkg->signature[0]=0;
+    pkg->offset=0;
+    pkg->has_progress=0;
+#endif
     if (*pkg->path) remove_app_at(AT_FDCWD,pkg->path);
     pkg->path[0]=pkg->id[0]=0;
     pkg->kind=DEBUG_APP_LINUX;
@@ -333,6 +399,9 @@ static int begin_package(struct package_upload *pkg, const char *apps, const cha
 
 static int commit_package(struct package_upload *pkg, const struct debug_paths *paths, const char *entry)
 {
+#ifdef DIAMOND_DEPLOY_LAN
+    if (pkg->hash) { errno=EBUSY; return -1; }
+#endif
     int dir=directory_at(AT_FDCWD,pkg->path,0);
     if (dir<0) return -1;
     int exe=package_file(dir,entry);
@@ -368,7 +437,7 @@ static int commit_package(struct package_upload *pkg, const struct debug_paths *
     return error ? -1 : 0;
 }
 
-static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int app, int staged, const char *launcher)
+static int receive_file(int fd, int data_fd, int parent, const char *leaf, uint64_t size, int app, int staged, const char *launcher)
 {
     struct statvfs space;
     if (fstatvfs(parent,&space)==0 && space.f_frsize && size/space.f_frsize+(size%space.f_frsize!=0)>space.f_bavail)
@@ -387,11 +456,12 @@ static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int
         out=openat(parent,tmp,O_CREAT|O_EXCL|O_NOFOLLOW|O_RDWR|O_CLOEXEC,0600);
     }
     if (out < 0) return v2_reply(fd, "ERR", strerror(errno));
-    int disconnected = v2_header(fd, "READY", 0), error = 0;
+    int ready_error = v2_header(fd, "READY", 0);
+    int disconnected = ready_error, error = 0;
     uint32_t crc = ~0u, received = 0;
     while (size && !disconnected) {
         size_t n = size < sizeof buf ? (size_t)size : sizeof buf;
-        if (receive_exact(fd, buf, n)) { disconnected = 1; break; }
+        if (receive_exact(data_fd, buf, n)) { disconnected = 1; break; }
         if (!error) {
             size_t pos = 0;
             while (pos < n) {
@@ -404,7 +474,7 @@ static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int
         crc = checksum(crc, (unsigned char *)buf, n);
         size -= n;
     }
-    if (!disconnected && receive_exact(fd, &received, sizeof received)) disconnected = 1;
+    if (!disconnected && receive_exact(data_fd, &received, sizeof received)) disconnected = 1;
     if (!disconnected && !error && ntohl(received) != ~crc) error = EBADMSG;
     if (!disconnected && !error && app && arm_application(out)) error = errno;
     if (!disconnected && !error) {
@@ -421,6 +491,9 @@ static int receive_file(int fd, int parent, const char *leaf, uint64_t size, int
     }
     close(out);
     if (named && (error || disconnected)) unlinkat(parent,tmp,0);
+    /* Only a broken data pipe is retryable. A failed USB header has no
+     * confirmed command boundary and must terminate this session. */
+    if (disconnected && !ready_error && data_fd!=fd) return -2;
     return disconnected ? -1 : v2_reply(fd, error ? "ERR" : "OK", error ? strerror(error) : "");
 }
 
@@ -503,6 +576,20 @@ static int reuse_entry(int fd,const struct debug_paths *paths,struct package_upl
     *path++=0;
     const char *id=current ? path : pkg->id;
     if (!app_name(id)) return v2_reply(fd,"ERR","Invalid application ID");
+#ifdef DIAMOND_DEPLOY_LAN
+    if (!current && *pkg->signature) {
+        /* An acknowledged file from this private generation survived a
+         * reconnect. Verify it just as we do a previously installed file. */
+        int dir=directory_at(AT_FDCWD,pkg->path,0);
+        int file=dir<0 ? -1 : package_file(dir,path);
+        if (dir>=0) close(dir);
+        if (file>=0) {
+            int match=matches_digest(file,args);
+            close(file);
+            if (match) return v2_reply(fd,"OK","yes");
+        }
+    }
+#endif
     int apps=directory_at(AT_FDCWD,paths->apps,0);
     int previous=apps<0 ? -1 : directory_at(apps,id,0);
     if (apps>=0) close(apps);
@@ -522,17 +609,38 @@ static int reuse_entry(int fd,const struct debug_paths *paths,struct package_upl
     return v2_reply(fd,"OK",match ? "yes" : "no");
 }
 
+#ifdef DIAMOND_DEPLOY_LAN
+#include "debug-resume.h"
+#endif
+
 static int transfer(int fd, char *command, const struct debug_paths *paths, struct package_upload *pkg)
 {
     char *args = strchr(command,' ');
     if (!args) return v2_reply(fd,"ERR","Missing argument");
     *args++=0;
+#ifdef DIAMOND_DEPLOY_LAN
+    if (!strcmp(command,"RABORT")) {
+        if (!*pkg->signature || strcmp(args,pkg->id)) return v2_reply(fd,"ERR","No matching package upload");
+        discard_package(pkg);
+        return v2_reply(fd,"OK","");
+    }
+    if (!strcmp(command,"PBLOB")) return begin_blob(fd,pkg,args);
+    if (!strcmp(command,"PEND")) return finish_blob(fd,pkg,args);
+    if (!strcmp(command,"CHUNK") || !strcmp(command,"LCHUNK"))
+        return receive_chunk(fd,pkg,args,*command=='L');
+    if (!strcmp(command,"BEGIN") || !strcmp(command,"BEGINKIND")) discard_package(&paused);
+#endif
     if (!strcmp(command,"SPACE")) {
         if (!*pkg->path || strcmp(args,pkg->id)) return v2_reply(fd,"ERR","No matching package upload");
         struct statvfs space;
         if (statvfs(pkg->path,&space) || !space.f_frsize) return v2_reply(fd,"ERR","Cannot read SD capacity");
         char info[64];
-        snprintf(info,sizeof info,"%llu %lu",(unsigned long long)space.f_bavail,(unsigned long)space.f_frsize);
+        unsigned long long blocks=space.f_bavail;
+#ifdef DIAMOND_DEPLOY_LAN
+        /* SPACE checks the complete pending file, including its accepted prefix. */
+        if (pkg->hash) blocks+=pkg->offset/space.f_frsize;
+#endif
+        snprintf(info,sizeof info,"%llu %lu",blocks,(unsigned long)space.f_frsize);
         return v2_reply(fd,"OK",info);
     }
     if (!strcmp(command,"CURRENT") || !strcmp(command,"REUSE"))
@@ -545,7 +653,7 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
             return v2_reply(fd,"ERR","Invalid package manifest");
         int parent=directory_at(AT_FDCWD,pkg->path,0);
         if (parent<0) return v2_reply(fd,"ERR",strerror(errno));
-        int rc=receive_file(fd,parent,".mixdbg-manifest",size,0,1,paths->launch);
+        int rc=receive_file(fd,fd,parent,".mixdbg-manifest",size,0,1,paths->launch);
         close(parent);
         return rc;
     }
@@ -602,6 +710,15 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
     if (!strcmp(command,"LOG") || !strcmp(command,"RUNSTATUS")) { args[-1]=' '; return dashboard_query(fd,paths->launch,command,0); }
     int app=!strcmp(command,"INSTALL"), get=!strcmp(command,"GET");
     int package=!strcmp(command,"PPUT") || !strcmp(command,"PDIR");
+    int data_fd=fd;
+#ifdef DIAMOND_DEPLOY_LAN
+    if (!strcmp(command,"LAN-DATA")) return open_data_pipe(fd,pkg,args);
+    if (!strcmp(command,"LPUT")) {
+        if (!*pkg->path || pkg->data_pid<=0) return v2_reply(fd,"ERR","LAN data interrupted");
+        package=1;
+        data_fd=pkg->data_fd;
+    }
+#endif
     int mkdir_cmd=!strcmp(command,"MKDIR") || !strcmp(command,"PDIR");
     if (!app && !get && !mkdir_cmd && !package && strcmp(command,"PUT"))
         return v2_reply(fd,"ERR","Unknown transfer command");
@@ -633,8 +750,14 @@ static int transfer(int fd, char *command, const struct debug_paths *paths, stru
         int error=dir<0 || fchmod(dir,mode) || (!package && fsync(parent)) ? errno : 0;
         if (dir>=0) close(dir);
         rc=v2_reply(fd,error ? "ERR" : "OK",error ? strerror(error) : "");
-    } else rc=get ? send_file(fd,parent,leaf) : receive_file(fd,parent,leaf,size,app,package,paths->launch);
+    } else rc=get ? send_file(fd,parent,leaf) : receive_file(fd,data_fd,parent,leaf,size,app,package,paths->launch);
     close(parent);
+#ifdef DIAMOND_DEPLOY_LAN
+    if (rc == -2 && data_fd!=fd) {
+        close_data_pipe(pkg);
+        return v2_reply(fd,"ERR","LAN data interrupted");
+    }
+#endif
     return rc;
 }
 #endif

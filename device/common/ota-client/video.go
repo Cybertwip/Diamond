@@ -56,6 +56,15 @@ func videoDiscovery(conn net.PacketConn, allowed func(net.IP) bool) {
 // The short-lived service key is scoped to one daemon. Handheld clocks may
 // be unset, so avoid depending on their wall time for certificate validity.
 func videoCertificate() (*tls.Config, error) {
+	config, err := localCertificate("diamond-stream.local")
+	if err != nil {
+		return nil, err
+	}
+	config.NextProtos = []string{avProtocol, padProtocol}
+	return config, nil
+}
+
+func localCertificate(name string) (*tls.Config, error) {
 	// Android's platform TLS stack supports P-256 server signatures.
 	// The paired host still signs the session proof with its Ed25519 key.
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -63,7 +72,7 @@ func videoCertificate() (*tls.Config, error) {
 		return nil, err
 	}
 	cert := &x509.Certificate{
-		SerialNumber: big.NewInt(1), DNSNames: []string{"diamond-stream.local"},
+		SerialNumber: big.NewInt(1), DNSNames: []string{name},
 		NotBefore: time.Unix(0, 0), NotAfter: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC),
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
@@ -74,7 +83,6 @@ func videoCertificate() (*tls.Config, error) {
 	}
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true,
-		NextProtos:   []string{avProtocol, padProtocol},
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
 	}, nil
 }

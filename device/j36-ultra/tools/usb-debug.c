@@ -25,6 +25,7 @@
 #define DEBUG_SERIAL "/run/diamond-usb-debug/serial"
 #define DEBUG_OFFLINE "Verified Pixi 7 internal ext4 app storage is unavailable."
 #else
+#define DIAMOND_DEPLOY_LAN
 #include "panel-capture.h"
 #include "stream-pad.h"
 #include "stream-output.h"
@@ -89,6 +90,34 @@ static int debug_guest_ready(enum debug_app_kind kind)
     return kind==DEBUG_APP_LINUX;
 }
 
+#ifdef DIAMOND_DEPLOY_LAN
+#ifndef DEBUG_UDC_DIR
+#define DEBUG_UDC_DIR "/sys/class/udc"
+#endif
+static int slow_debug_link(void)
+{
+    DIR *dir=opendir(DEBUG_UDC_DIR);
+    if (!dir) return 0;
+    struct dirent *entry;
+    int slow=0;
+    while (!slow && (entry=readdir(dir))) {
+        if (entry->d_name[0]=='.') continue;
+        char path[512], speed[32];
+        snprintf(path,sizeof path,"%s/current_speed",entry->d_name);
+        int fd=openat(dirfd(dir),path,O_RDONLY|O_CLOEXEC);
+        if (fd<0) continue;
+        ssize_t n=read(fd,speed,sizeof speed-1);
+        close(fd);
+        if (n<=0) continue;
+        speed[n]=0;
+        speed[strcspn(speed,"\r\n")]=0;
+        slow=!strcmp(speed,"full-speed");
+    }
+    closedir(dir);
+    return slow;
+}
+#endif
+
 static int snapshot(const char *command, int app_storage)
 {
     if (!strcmp(command, "hello")) return snprintf(reply, sizeof reply, DEBUG_HELLO);
@@ -97,9 +126,12 @@ static int snapshot(const char *command, int app_storage)
         return snprintf(reply,sizeof reply,
             "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1 typed-apps-v1 apkm-v1"
 #ifndef DIAMOND_DEBUG_PIXI7
-            " video-dvf1 video-pad1 video-av1 video-pad2"
+            " video-dvf1 video-pad1 video-av1 video-pad2 resume-v1%s"
 #endif
             "%s%s%s\n",
+#ifdef DIAMOND_DEPLOY_LAN
+            access(UPDATE_CLIENT,X_OK) ? "" : slow_debug_link() ? " lan-data-v1" : " lan-chunks-v1",
+#endif
             !access(UPDATE_CLIENT,X_OK) ? " app-update-v1" : "",
             debug_guest_ready(DEBUG_APP_APK) ? " apk-install-v1 apkm-install-v1" : "",
             debug_guest_ready(DEBUG_APP_WINDOWS) ? " windows-runtime-v1" : "");
@@ -316,8 +348,9 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
     cfmakeraw(&tty);
 #ifdef DIAMOND_DEBUG_PIXI7
     tty.c_cflag |= CLOCAL;
-    tty.c_cflag &= ~CRTSCTS;
 #endif
+    tty.c_cflag &= ~CRTSCTS;
+    tty.c_iflag &= ~(IXOFF | IXANY);
     if (tcsetattr(fd, TCSANOW, &tty) < 0) return;
     char cmd[1024];
     size_t used = 0;
@@ -332,12 +365,19 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
         struct pollfd pfd = { .fd = fd, .events = POLLIN };
         int timeout = used ? 3000 : *package.path ? 120000 : -1;
 #ifndef DIAMOND_DEBUG_PIXI7
+        if (*paused.path) {
+            time_t left=pause_until-resume_time();
+            if (left<=0) discard_package(&paused);
+            else if (timeout<0) timeout=(int)left*1000;
+        }
         if (video && !used) timeout = 2000;
         if (pad.fd>=0) timeout = 500;
 #endif
         int ready = poll(&pfd, 1, timeout);
         if (ready < 0 && errno == EINTR) continue;
 #ifndef DIAMOND_DEBUG_PIXI7
+        if (!ready && *paused.path && !used && !*package.path && !video)
+            continue; /* Expire the idle generation at the top of the loop. */
         if (!ready && video && !used) {
             stream_pad_close(&pad);
             if (stream_drain(&output)) break;
@@ -360,6 +400,9 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
         // A local revoke takes effect on the very next command, including
         // an already-open v2 transfer. Never keep a cached grant after it.
         if (pair.authorized && !still_paired(trust, pair.identity)) {
+#ifdef DIAMOND_DEPLOY_LAN
+            if (!strcmp(paused.owner,pair.identity)) discard_package(&paused);
+#endif
             pairing_reset(&pair);
             discard_package(&package);
         }
@@ -404,6 +447,8 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
             if (!pair.authorized) {
                 if (v2_reply(fd,"ERR","Pair this computer with the handheld first")) break;
 #ifndef DIAMOND_DEBUG_PIXI7
+            } else if (paths && !strncmp(cmd+9,"RBEGIN ",7)) {
+                if (resume_package(fd,&package,paths->apps,pair.identity,cmd+16)) break;
             } else if (paths && (next_frame || !strcmp(cmd+9, "VIDEO") || !strcmp(cmd+9, "VIDEO-AV"))) {
                 discard_package(&package);
                 uint8_t state[8];
@@ -428,9 +473,19 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
             } else if (paths ? transfer(fd, cmd+9, paths, &package) : v2_reply(fd,"ERR",DEBUG_OFFLINE)) break;
         } else if (!strncmp(cmd, "MIXDBG/1 ", 9)) {
             char *command = cmd+9;
-            if (!strcmp(command,"hello") || !strcmp(command,"challenge")) {
-                pairing_reset(&pair);
+#ifdef DIAMOND_DEPLOY_LAN
+            if (pair.authorized && !strcmp(command,"unpair")) {
+                if (!strcmp(paused.owner,pair.identity)) discard_package(&paused);
                 discard_package(&package);
+            }
+#endif
+            if (!strcmp(command,"hello") || !strcmp(command,"challenge")) {
+#ifdef DIAMOND_DEPLOY_LAN
+                suspend_package(&package);
+#else
+                discard_package(&package);
+#endif
+                pairing_reset(&pair);
             }
             int n = pairing_command(&pair,command,trust);
             if (n == -2) {
@@ -449,8 +504,10 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
     stream_pad_close(&pad);
     stream_drain(&output);
     dv_capture_close(video);
-#endif
+    suspend_package(&package);
+#else
     discard_package(&package);
+#endif
     pairing_reset(&pair);
 }
 
@@ -557,6 +614,9 @@ int main(int argc, char **argv)
         }
     }
     for (;;) {
+#ifdef DIAMOND_DEPLOY_LAN
+        if (*paused.path && resume_time()>=pause_until) discard_package(&paused);
+#endif
         int fd = open(tty_path, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
         if (fd >= 0) {
 #ifdef DIAMOND_DEBUG_PIXI7

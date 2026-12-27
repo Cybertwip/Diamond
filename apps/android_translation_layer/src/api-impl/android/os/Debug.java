@@ -1163,11 +1163,11 @@ public final class Debug {
 	}
 
 	public static long getNativeHeapFreeSize() {
-		return 0;
+		return Process.nativeHeapBytes(false, true);
 	}
 
 	public static long getNativeHeapAllocatedSize() {
-		return 0;
+		return Process.nativeHeapBytes(true, false);
 	}
 
 	public static boolean waitingForDebugger() {
@@ -1216,7 +1216,7 @@ public final class Debug {
 	}
 
 	public static long getNativeHeapSize() {
-		return 0;
+		return Process.nativeHeapBytes(true, true);
 	}
 
 	public static void resetAllCounts() {

@@ -2,7 +2,6 @@ package android.graphics;
 
 import android.atl.GskCanvas;
 import android.atl.annotation.Export;
-import android.content.res.Resources;
 import android.util.Log;
 
 public class Canvas {
@@ -32,13 +31,21 @@ public class Canvas {
 		density = bmp.getDensity();
 	}
 
-	/* Draws into the bitmap's surface with cairo (in any thread, like Skia's software canvas); called with the
-	 * bitmap's lock held before each operation, it marks the pixels changed. The surface only changes when the
-	 * bitmap is reconfigured or recycled; the canvas then starts afresh on the new one, as AOSP's setBitmap(). */
+	/* Matrix and clip operations leave the pixels intact. In particular, a
+	 * bounds query must not force a new texture upload on the next frame. */
 	private void bind() {
-		long surface = bitmap.getSurfaceForWrite();
+		bind(bitmap.getSurface());
+	}
+
+	private void bindForWrite() {
+		bind(bitmap.getSurfaceForWrite());
+	}
+
+	private void bind(long surface) {
 		if (surface != this.surface) {
 			gsk_canvas = new android.atl.CairoCanvas(surface);
+			gsk_canvas.width = bitmap.getWidth();
+			gsk_canvas.height = bitmap.getHeight();
 			this.surface = surface;
 		}
 	}
@@ -65,6 +72,7 @@ public class Canvas {
 	public void restore() {
 		synchronized (bitmap) {
 			bind();
+			if (gsk_canvas.restoresLayer()) bindForWrite();
 			gsk_canvas.restore();
 		}
 	}
@@ -112,7 +120,7 @@ public class Canvas {
 	 */
 	public void drawRect(float left, float top, float right, float bottom, Paint paint) {
 		synchronized (bitmap) {
-			bind();
+			bindForWrite();
 			gsk_canvas.drawRect(left, top, right, bottom, paint);
 		}
 	}
@@ -154,7 +162,7 @@ public class Canvas {
 	 */
 	public void drawText(String text, float x, float y, Paint paint) {
 		synchronized (bitmap) {
-			bind();
+			bindForWrite();
 			gsk_canvas.drawText(text, x, y, paint);
 		}
 	}
@@ -250,7 +258,7 @@ public class Canvas {
 	public void drawGlyphs(int[] glyphIds, int glyphIdOffset, float[] positions, int positionOffset, int glyphCount, android.graphics.fonts.Font font, Paint paint) {
 		checkGlyphs(glyphIds, glyphIdOffset, positions, positionOffset, glyphCount, font, paint);
 		synchronized (bitmap) {
-			bind();
+			bindForWrite();
 			gsk_canvas.drawGlyphs(glyphIds, glyphIdOffset, positions, positionOffset, glyphCount, font, paint);
 		}
 	}
@@ -472,7 +480,7 @@ public class Canvas {
 	 */
 	public void drawBitmap(Bitmap bitmap, Rect src, Rect dst, Paint paint) {
 		synchronized (this.bitmap) {
-			bind();
+			bindForWrite();
 			gsk_canvas.drawBitmap(bitmap, src, dst, paint);
 		}
 	}
@@ -572,7 +580,7 @@ public class Canvas {
 	 */
 	public void drawLine(float startX, float startY, float stopX, float stopY, Paint paint) {
 		synchronized (bitmap) {
-			bind();
+			bindForWrite();
 			gsk_canvas.drawLine(startX, startY, stopX, stopY, paint);
 		}
 	}
@@ -583,7 +591,7 @@ public class Canvas {
 
 	public void drawLines(float[] points, int offset, int count, Paint paint) {
 		synchronized (bitmap) {
-			bind();
+			bindForWrite();
 			gsk_canvas.drawLines(points, offset, count, paint);
 		}
 	}
@@ -593,13 +601,14 @@ public class Canvas {
 			throw new IllegalStateException("Bitmap must be mutable");
 		}
 		this.bitmap = bitmap;
-		if (bitmap != null)
-			bind();
+		surface = 0;
+		gsk_canvas = null;
+		if (bitmap != null) bind();
 	}
 
 	public void drawPath(Path path, Paint paint) {
 		synchronized (bitmap) {
-			bind();
+			bindForWrite();
 			gsk_canvas.drawPath(path, paint);
 		}
 	}
@@ -614,7 +623,7 @@ public class Canvas {
 	public void drawRoundRect(float left, float top, float right, float bottom, float rx, float ry, Paint paint) {
 		synchronized (bitmap) {
 			/* a shader fills the rounded rectangle (GskCanvas.drawRoundRect()), as in hwui */
-			bind();
+			bindForWrite();
 			gsk_canvas.drawRoundRect(left, top, right, bottom, rx, ry, paint);
 		}
 	}
@@ -645,14 +654,14 @@ public class Canvas {
 
 	public void drawCircle(float cx, float cy, float radius, Paint paint) {
 		synchronized (bitmap) {
-			bind();
+			bindForWrite();
 			gsk_canvas.drawCircle(cx, cy, radius, paint);
 		}
 	}
 
 	public void drawOval(float left, float top, float right, float bottom, Paint paint) {
 		synchronized (bitmap) {
-			bind();
+			bindForWrite();
 			gsk_canvas.drawOval(left, top, right, bottom, paint);
 		}
 	}
@@ -831,8 +840,7 @@ public class Canvas {
 			path.setFillType(Path.FillType.EVEN_ODD);
 			path.addRect(-CLIP_OUT_EXTENT, -CLIP_OUT_EXTENT, CLIP_OUT_EXTENT, CLIP_OUT_EXTENT, Path.Direction.CW);
 			path.addRect(left, top, right, bottom, Path.Direction.CW);
-			clipPath(path);
-			return true;
+			return clipPath(path);
 		}
 		return clipRect(left, top, right, bottom);
 	}
@@ -876,9 +884,14 @@ public class Canvas {
 	}
 
 	public boolean getClipBounds(Rect outRect) {
-		/* UGLY HACK */
-		outRect.set(0, 0, Resources.getSystem().getDisplayMetrics().widthPixels, Resources.getSystem().getDisplayMetrics().heightPixels);
-		return true;
+		if (bitmap == null) {
+			if (outRect != null) outRect.setEmpty();
+			return false;
+		}
+		synchronized (bitmap) {
+			bind();
+			return gsk_canvas.getClipBounds(outRect);
+		}
 	}
 
 	public void drawPaint(Paint paint) {
@@ -926,7 +939,7 @@ public class Canvas {
 	}
 
 	public boolean quickReject(float left, float top, float right, float bottom, EdgeType edgeType) {
-		return false;
+		return quickReject(left, top, right, bottom);
 	}
 
 	/* API 29/30 */
@@ -978,25 +991,31 @@ public class Canvas {
 		drawPath(path, paint);
 	}
 
-	/* never rejecting is always correct, it only skips an optimization */
 	public boolean quickReject(float left, float top, float right, float bottom) {
-		return false;
+		if (bitmap == null) return true;
+		synchronized (bitmap) {
+			bind();
+			return gsk_canvas.quickReject(left, top, right, bottom);
+		}
 	}
 
 	public boolean quickReject(RectF rect) {
-		return false;
+		return quickReject(rect.left, rect.top, rect.right, rect.bottom);
 	}
 
 	public boolean quickReject(RectF rect, EdgeType type) {
-		return false;
+		return quickReject(rect);
 	}
 
 	public boolean quickReject(Path path, EdgeType type) {
-		return false;
+		return quickReject(path);
 	}
 
 	public boolean quickReject(Path path) {
-		return false;
+		if (path.isInverseFillType()) return !getClipBounds(null);
+		RectF bounds = new RectF();
+		path.computeBounds(bounds, true);
+		return quickReject(bounds);
 	}
 
 	public void drawRGB(int r, int g, int b) {

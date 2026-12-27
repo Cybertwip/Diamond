@@ -1658,10 +1658,6 @@ unsigned int apkenv_unload_library(soinfo *si)
 	return si->refcount;
 }
 
-#ifndef MIN
-#define MIN(a, b) (((a) < (b)) ? (a) : (b))
-#endif
-
 /* --- TODO: move this into wrapper.c and use it to get rid of that file's dependency on magic assembly */
 
 #ifndef __PIC__
@@ -1921,6 +1917,33 @@ void *apkenv_global_dlsym(const char *name)
 
 static bool die_because_of_missing_symbols = false;
 
+static void *lookup_bionic_wrapper(const char *name)
+{
+	char wrapped[1024];
+	size_t len = strlen(name);
+	if (len >= sizeof(wrapped) - 7)
+		return NULL;
+	memcpy(wrapped, "bionic_", 7);
+	memcpy(wrapped + 7, name, len + 1);
+	return apkenv_global_dlsym(wrapped);
+}
+
+/* REL stores the addend in the image, including the Thumb bit of an
+ * .init_array entry. Replacing it with zero calls the ELF header. APS2
+ * compresses the records but uses the same addend convention. */
+static inline void apply_relative(soinfo *si, const REL_TYPE *rel)
+{
+	ElfW(Addr) *slot = (ElfW(Addr) *)(si->base + rel->r_offset);
+	COUNT_RELOC(RELOC_RELATIVE);
+	MARK(rel->r_offset);
+	TRACE_TYPE(RELO, "RELO RELATIVE %p <- +%p\n", (void *)slot, (void *)si->base);
+#if defined(USE_RELA)
+	*slot = si->base + rel->r_addend;
+#else
+	*slot += si->base;
+#endif
+}
+
 static int apkenv_reloc_library(soinfo *si, REL_TYPE *rel, size_t count)
 {
 	ElfW(Sym) *s;
@@ -1931,22 +1954,25 @@ static int apkenv_reloc_library(soinfo *si, REL_TYPE *rel, size_t count)
 		uint32_t type = ELF_R_TYPE(rel->r_info);
 		ElfW(Addr) sym = ELF_R_SYM(rel->r_info);
 
-		ElfW(Addr) reloc = (ElfW(Addr))(rel->r_offset + si->base);
-		ElfW(Addr) sym_addr = 0;
-		const char *sym_name = NULL;
-		char wrap_sym_name[1024] = {'b', 'i', 'o', 'n', 'i', 'c', '_'};
-
-		DEBUG("Processing '%s' relocation at index %zd", si->name, idx);
-
 		if (type == R_GENERIC_NONE) {
 			continue;
 		}
+		if (type == R_GENERIC_RELATIVE) {
+			if (unlikely(sym != 0)) {
+				DL_ERR("odd RELATIVE form...");
+				return -1;
+			}
+			apply_relative(si, rel);
+			continue;
+		}
+
+		ElfW(Addr) reloc = (ElfW(Addr))(rel->r_offset + si->base);
+		ElfW(Addr) sym_addr = 0;
+		const char *sym_name = NULL;
+		DEBUG("Processing '%s' relocation at index %zd", si->name, idx);
 
 		if (sym != 0) {
 			sym_name = (const char *)(si->strtab + si->symtab[sym].st_name);
-
-			memcpy(wrap_sym_name + 7, sym_name, MIN(sizeof(wrap_sym_name) - 7, strlen(sym_name)));
-			sym_addr = 0;
 			struct symbol_name own_name = { .name = sym_name };
 
 			/* The library's own definition comes first, as with the bionic linker, where the
@@ -1957,8 +1983,8 @@ static int apkenv_reloc_library(soinfo *si, REL_TYPE *rel, size_t count)
 			if ((s = apkenv__elf_lookup(si, &own_name))) {
 				base = si->base;
 				apkenv_last_library_used = si->name;
-			} else if ((sym_addr = (uintptr_t)apkenv_global_dlsym(wrap_sym_name))) {
-				LINKER_DEBUG_PRINTF("%s hooked symbol %s to %p\n", si->name, wrap_sym_name, (void *)sym_addr);
+			} else if ((sym_addr = (uintptr_t)lookup_bionic_wrapper(sym_name))) {
+				LINKER_DEBUG_PRINTF("%s hooked symbol bionic_%s to %p\n", si->name, sym_name, (void *)sym_addr);
 			} else if ((s = apkenv__do_lookup(si, sym_name, &base))) {
 				// normal symbol
 			} else if ((sym_addr = (uintptr_t)apkenv_global_dlsym(sym_name))) {
@@ -2027,7 +2053,6 @@ static int apkenv_reloc_library(soinfo *si, REL_TYPE *rel, size_t count)
 				switch (type) {
 				case R_GENERIC_JUMP_SLOT:
 				case R_GENERIC_GLOB_DAT:
-				case R_GENERIC_RELATIVE:
 				//case R_GENERIC_IRELATIVE:
 				/* TODO: handle non-0 symbol for TLS relocs */
 #if defined(__aarch64__)
@@ -2048,7 +2073,11 @@ static int apkenv_reloc_library(soinfo *si, REL_TYPE *rel, size_t count)
 					 */
 #endif
 					break;
-#if defined(__x86_64__)
+#if defined(__arm__)
+				case R_ARM_REL32:
+					sym_addr = reloc;
+					break;
+#elif defined(__x86_64__)
 				case R_X86_64_PC32:
 					sym_addr = reloc;
 					break;
@@ -2091,17 +2120,6 @@ static int apkenv_reloc_library(soinfo *si, REL_TYPE *rel, size_t count)
 			TRACE_TYPE(RELO, "RELO GLOB_DAT %p <- %p %s\n", (void *)reloc,
 				   (void *)(sym_addr + get_addend(rel)), sym_name);
 			*((ElfW(Addr) *)reloc) = sym_addr + get_addend(rel);
-			break;
-		case R_GENERIC_RELATIVE:
-			COUNT_RELOC(RELOC_RELATIVE);
-			MARK(rel->r_offset);
-			if (sym) {
-				DL_ERR("odd RELATIVE form...");
-				return -1;
-			}
-			TRACE_TYPE(RELO, "RELO RELATIVE %p <- +%p\n", (void *)reloc,
-				   (void *)si->base);
-			*((ElfW(Addr) *)reloc) = si->base + get_addend(rel);
 			break;
 		case R_GENERIC_TLS_DTPMOD:
 			*((ElfW(Addr) *)reloc) = si->tls_slot_id;
@@ -2255,8 +2273,8 @@ static int apkenv_reloc_library(soinfo *si, REL_TYPE *rel, size_t count)
 			COUNT_RELOC(RELOC_RELATIVE);
 			MARK(rel->r_offset);
 			TRACE_TYPE(RELO, "%5d RELO REL32 %p <- %p - %p %s\n", apkenv_pid,
-				   (void *)reloc, (void *)sym_addr, (void *)rel->r_offset, sym_name);
-			*((ElfW(Addr) *)reloc) += sym_addr - rel->r_offset;
+				   (void *)reloc, (void *)sym_addr, (void *)reloc, sym_name);
+			*((ElfW(Addr) *)reloc) += sym_addr - reloc;
 			break;
 		case R_ARM_COPY:
 			COUNT_RELOC(RELOC_COPY);
@@ -2357,6 +2375,10 @@ static inline bool apkenv_apply_packed_relocs(soinfo *si, const uint8_t* packed_
 	for (size_t idx = 0; idx < num_relocs; ) {
 		const size_t group_size = sleb128_decoder_pop_front(&current, end);
 		const size_t group_flags = sleb128_decoder_pop_front(&current, end);
+		if (unlikely(group_size == 0 || group_size > num_relocs - idx)) {
+			DL_ERR("invalid android relocation group size");
+			return false;
+		}
 
 		size_t group_r_offset_delta = 0;
 
@@ -2387,8 +2409,6 @@ static inline bool apkenv_apply_packed_relocs(soinfo *si, const uint8_t* packed_
 #endif
 
 		for (size_t i = 0; i < group_size; ++i) {
-			int ret;
-
 			if (group_flags & RELOCATION_GROUPED_BY_OFFSET_DELTA_FLAG) {
 				reloc.r_offset += group_r_offset_delta;
 			} else {
@@ -2402,15 +2422,10 @@ static inline bool apkenv_apply_packed_relocs(soinfo *si, const uint8_t* packed_
 				reloc.r_addend += sleb128_decoder_pop_front(&current, end);
 			}
 #endif
-			// FIXME: clean up apkenv_reloc_library so we don't need to do this
-			// (this function expects an array, and will probably be extra slow like this)
-#if defined(USE_RELA)
-			fprintf(stderr, "calling apkenv_reloc_library with packed reloc: {.offset = 0x%lx, .r_info = 0x%lx, .r_addend = 0x%lx}\n", (unsigned long)reloc.r_offset, (unsigned long)reloc.r_info, (unsigned long)reloc.r_addend);
-#else
-			fprintf(stderr, "calling apkenv_reloc_library with packed reloc: {.offset = 0x%lx, .r_info = 0x%lx}\n", (unsigned long)reloc.r_offset, (unsigned long)reloc.r_info);
-#endif
-			ret = apkenv_reloc_library(si, &reloc, 1);
-			if (unlikely(ret))
+			/* A relative record with symbol index zero needs no lookup. */
+			if (reloc.r_info == R_GENERIC_RELATIVE)
+				apply_relative(si, &reloc);
+			else if (unlikely(apkenv_reloc_library(si, &reloc, 1)))
 				return false;
 		}
 

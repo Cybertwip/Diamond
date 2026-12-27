@@ -8,6 +8,18 @@ import java.nio.charset.StandardCharsets;
 import junit.framework.TestCase;
 
 public class ProcessStatsTest extends TestCase {
+	public void testNativeHeap() {
+		String library = System.getProperty("atl.test.process");
+		if (library != null) System.load(library);
+		long live = Debug.getNativeHeapAllocatedSize();
+		long free = Debug.getNativeHeapFreeSize();
+		long total = Debug.getNativeHeapSize();
+		assertTrue(live > 0);
+		assertTrue(free >= 0);
+		// Background threads may allocate between samples.
+		assertTrue(total > 0 && total >= Math.min(live, free));
+	}
+
 	public void testThreadPriorityIsLocalToWorker() throws Exception {
 		String library = System.getProperty("atl.test.process");
 		if (library != null) System.load(library);

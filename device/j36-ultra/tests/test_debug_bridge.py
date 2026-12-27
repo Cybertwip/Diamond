@@ -4,6 +4,7 @@ import errno
 import importlib.util
 import json
 import fcntl
+import hashlib
 import shutil
 from unittest.mock import patch
 import os
@@ -169,6 +170,14 @@ static int test_pad_apply(struct stream_pad *pad, const uint8_t *state) {
     return ok ? 0 : -1;
 }
 #define stream_pad_apply test_pad_apply
+static ssize_t test_write(int fd, const void *data, size_t size, off_t offset) {
+    if (offset && !access(getenv("TEST_NO_SPACE"),F_OK)) {
+        errno=ENOSPC;
+        return -1;
+    }
+    return pwrite(fd,data,size,offset);
+}
+#define pwrite test_write
 #define main production_main
 #include "usb-debug.c"
 #undef main
@@ -198,9 +207,18 @@ int main(int argc, char **argv) {
         subprocess.run([sys.executable, BOARD / "update-key-header.py", src.with_name("update-key.h")], check=True)
         cls.gadget = src.with_name("gadget")
         receiver = src.with_name("diamond-ota")
-        receiver.write_text('#!/bin/sh\nprintf "receiver %s %s %s\\n" "$1" "$2" "$3"\n')
+        receiver.write_text('''#!/bin/sh
+if [ "$1" = deploy-data ]; then
+    cat "$TEST_LAN" || exit 1
+    exec sleep 8
+fi
+printf "receiver %s %s %s\\n" "$1" "$2" "$3"
+''')
         receiver.chmod(0o700)
+        cls.udc = src.with_name("udc")
+        (cls.udc/"musb").mkdir(parents=True)
         subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-O2", "-I", cls.build.name, "-I", str(BOARD / "tools"),
+                        f'-DDEBUG_UDC_DIR="{cls.udc}"', "-DDEBUG_RESUME_SECONDS=5",
                         f'-DUPDATE_CLIENT="{receiver}"', str(src), "-l:libsodium.so.23", "-o", str(cls.gadget)], check=True)
 
     @classmethod
@@ -241,6 +259,8 @@ int main(int argc, char **argv) {
         os.set_blocking(master, False)
         self.proc = subprocess.Popen([self.gadget, str(master), files, self.apps, self.launch, self.trust, self.base/"temporary", self.ready],
                                      env=dict(os.environ, TEST_PANEL=str(self.base / "panel"),
+                                              TEST_LAN=str(self.base / "lan.bin"),
+                                              TEST_NO_SPACE=str(self.base / "no-space"),
                                               TEST_PAD=str(self.base / "pad.bin")),
                                      pass_fds=[master])
         os.close(master)
@@ -321,6 +341,150 @@ int main(int argc, char **argv) {
             expected = b"receiver receive j36-ultra arm\n"
             self.assertEqual(bridge.exact(ch, len(expected)), expected)
             self.assertIn("VIRTUA", bridge.request(ch, "status"))
+
+    def test_resume_only_accepted_chunks_for_same_authenticated_package(self):
+        data=self.elf()+bytes(range(256))*8192
+        sig=hashlib.sha256(data).hexdigest()
+        start=f"RBEGIN linux {sig} big"
+        blob=f"PBLOB {len(data)} {sig}"
+        first=data[:1<<20]
+        def chunk(part, offset, bad_crc=False):
+            bridge.send_command(ch,f"CHUNK {len(part)} {offset}")
+            self.assertEqual(bridge.transfer_header(ch,b"READY"),0)
+            bridge.write_all(ch,part+struct.pack("!I",zlib.crc32(part)^int(bad_crc)))
+            self.assertEqual(bridge.transfer_header(ch,b"OK"),0)
+        with bridge.connection(self.port,io_timeout=10) as ch:
+            self.assertIn("resume-v1",bridge.greet(ch)[0])
+            with self.assertRaisesRegex(bridge.CommandError, "Pair"):
+                bridge.reply_command(ch,start)
+            self.login(ch)
+            bridge.reply_command(ch,start)
+            self.assertEqual(bridge.reply_command(ch,blob),b"0")
+            chunk(first,0)
+            for command in ("CHUNK 4 1","CHUNK 1048577 1048576","PEND player","COMMIT player"):
+                with self.assertRaises(bridge.CommandError):
+                    bridge.reply_command(ch,command)
+            with self.assertRaises(bridge.CommandError):
+                chunk(b"bad!",len(first),bad_crc=True)
+            self.assertFalse((self.apps/"big").exists())
+            self.login(ch)
+            bridge.reply_command(ch,start)
+            self.assertEqual(bridge.reply_command(ch,blob),b"1048576")
+            chunk(data[1<<20:2<<20],1<<20)
+            chunk(data[2<<20:],2<<20)
+            bridge.reply_command(ch,"PEND player")
+            self.login(ch)
+            bridge.reply_command(ch,start)
+            self.assertEqual(bridge.reply_command(ch,f"REUSE {sig} player"),b"yes")
+            bridge.reply_command(ch,"COMMIT player")
+            self.assertEqual((self.apps/"big/player").read_bytes(),data)
+            self.assertEqual(list(self.apps.glob(".mixdbg-pkg-*")),[])
+
+            bridge.reply_command(ch,start)
+            self.assertEqual(bridge.reply_command(ch,blob),b"0")
+            chunk(first,0)
+            self.login(ch)
+            bridge.reply_command(ch,"RBEGIN linux "+"0"*64+" big")
+            self.assertEqual(bridge.reply_command(ch,f"PBLOB 4 {sig}"),b"0")
+            chunk(b"junk",0)
+            with self.assertRaises(bridge.CommandError):
+                bridge.reply_command(ch,"PEND player")
+            self.assertEqual((self.apps/"big/player").read_bytes(),data)
+            self.assertEqual(list(self.apps.glob(".mixdbg-pkg-*")),[])
+
+    def test_host_recovers_mid_chunk_without_resending_prefix(self):
+        src=self.base/"bundle"
+        (src/"Content").mkdir(parents=True)
+        data=bytes(range(251))*18000
+        (src/"Content/romfs.bin").write_bytes(data)
+        (src/"game").write_bytes(self.elf())
+        offsets=[]
+        send=bridge.send_chunk
+        def interrupt(ch,offset,block,lan):
+            offsets.append(offset)
+            if len(offsets)==3:
+                bridge.send_command(ch,f"CHUNK {len(block)} {offset}")
+                bridge.transfer_header(ch,b"READY")
+                bridge.write_all(ch,block[:12345])
+                raise TimeoutError("injected write stall")
+            send(ch,offset,block,lan)
+        args=["diamond-debug","--port",self.port,"deploy",str(src),"game","--exec","game"]
+        with patch.object(bridge,"send_chunk",interrupt), patch.object(bridge,"output"), patch.object(sys,"argv",args):
+            bridge.main()
+        self.assertEqual(offsets,[i<<20 for i in [0,1,2,2,3,4]])
+        self.assertEqual((self.apps/"game/Content/romfs.bin").read_bytes(),data)
+        self.assertEqual(list(self.apps.glob(".mixdbg-pkg-*")),[])
+
+    def test_failed_chunk_or_space_check_discards_only_staging(self):
+        original=self.apps/"app"
+        original.write_bytes(b"original")
+        with bridge.connection(self.port) as ch:
+            self.login(ch)
+            for fail_write in (False,True):
+                bridge.reply_command(ch,"RBEGIN linux "+"a"*64+" app")
+                bridge.reply_command(ch,"PBLOB 32 "+"b"*64)
+                bridge.send_chunk(ch,0,b"prefix",None)
+                if fail_write:
+                    (self.base/"no-space").touch()
+                    with self.assertRaisesRegex(bridge.CommandError,os.strerror(errno.ENOSPC)):
+                        bridge.send_chunk(ch,6,b"overflow",None)
+                else:
+                    with self.assertRaises(bridge.CommandError):
+                        bridge.reply_command(ch,"RABORT other")
+                    bridge.reply_command(ch,"RABORT app")
+                self.assertEqual(original.read_bytes(),b"original")
+                self.assertEqual(list(self.apps.glob(".mixdbg-pkg-*")),[])
+
+    def test_unclaimed_prefix_expires_while_idle(self):
+        with bridge.connection(self.port) as ch:
+            self.login(ch)
+            bridge.reply_command(ch,"RBEGIN linux "+"a"*64+" app")
+            bridge.reply_command(ch,"PBLOB 32 "+"b"*64)
+            bridge.send_chunk(ch,0,b"prefix",None)
+            bridge.request(ch,"hello")
+            self.assertTrue(list(self.apps.glob(".mixdbg-pkg-*")))
+            deadline=time.monotonic()+8
+            while list(self.apps.glob(".mixdbg-pkg-*")):
+                self.assertLess(time.monotonic(),deadline)
+                time.sleep(.1)
+            self.login(ch)
+            self.assertIn("VIRTUA",bridge.request(ch,"status"))
+
+    def test_lan_data_is_bound_to_paired_usb_package(self):
+        speed = self.udc/"musb/current_speed"
+        self.addCleanup(speed.unlink, missing_ok=True)
+        data = self.elf() + bytes(range(256)) * 2048
+        with bridge.connection(self.port) as ch:
+            speed.write_text("high-speed\n")
+            self.assertNotIn("lan-data-v1", bridge.greet(ch)[0])
+            speed.write_text("full-speed\n")
+            self.assertIn("lan-data-v1", bridge.greet(ch)[0])
+            with self.assertRaisesRegex(bridge.CommandError, "Pair"):
+                bridge.reply_command(ch, "LAN-DATA app")
+            self.login(ch)
+            bridge.reply_command(ch, "BEGIN app")
+            with self.assertRaisesRegex(bridge.CommandError, "matching package"):
+                bridge.reply_command(ch, "LAN-DATA other")
+            offer = b"\x00\x05offer"
+            (self.base/"lan.bin").write_bytes(offer + data + struct.pack("!I", zlib.crc32(data)))
+            self.assertEqual(bridge.reply_command(ch, "LAN-DATA app"), b"offer")
+            bridge.send_command(ch, f"LPUT {len(data)} player")
+            self.assertEqual(bridge.transfer_header(ch, b"READY"), 0)
+            self.assertEqual(bridge.transfer_header(ch, b"OK"), 0)
+            bridge.reply_command(ch, "COMMIT player")
+            self.assertEqual((self.apps/"app/player").read_bytes(), data)
+            # An offer is scoped to one package. Neither the old data pipe nor
+            # an incomplete payload can replace the committed application.
+            bridge.reply_command(ch, "BEGIN app")
+            with self.assertRaisesRegex(bridge.CommandError, "LAN data interrupted"):
+                bridge.reply_command(ch, "LPUT 4 player")
+            (self.base/"lan.bin").write_bytes(offer + b"oops" + bytes(4))
+            bridge.reply_command(ch, "LAN-DATA app")
+            bridge.send_command(ch, "LPUT 4 player")
+            bridge.transfer_header(ch, b"READY")
+            with self.assertRaises(bridge.CommandError):
+                bridge.transfer_header(ch, b"OK")
+            self.assertEqual((self.apps/"app/player").read_bytes(), data)
 
     def test_video_over_paired_usb(self):
         panel = self.base / "panel"

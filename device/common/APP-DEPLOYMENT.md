@@ -51,9 +51,32 @@ checks the owner marker before merging the mirror with a package card.
 Unmanaged games remain available through the file browser. On tablets the
 board must have verified its private app volume before the cards appear.
 
-After a cable interruption, allow the previous transfer to time out before
-retrying. The host serializes requests on each port. An interrupted upload
-does not replace the installed package before a successful commit.
+The host serializes requests on each port. An interrupted upload leaves the
+installed package in place until the new package passes verification and
+commits.
+
+### Resuming large packages on J36 Ultra
+
+Update the dashboard and use the matching host tool or rebuilt PowerEngine
+editor. For package files of 4 MiB or more, the J36 acknowledges each
+1 MiB chunk after checking its CRC and writing the bytes to private storage.
+It checks the SHA-256 digest of the whole file before accepting it.
+Smaller files and older firmware use the original transfer protocol.
+
+After a stalled chunk, the host reconnects on the same port, authenticates
+again and asks the receiver where to resume. It retries twice without
+progress. If the cable was unplugged, reconnect and repeat the same deploy
+command promptly. The bridge holds one interrupted upload for up to five
+minutes while the service stays running. Resume requires the same paired
+computer, application ID, package type and manifest. A different package,
+a service restart or a reboot can require starting over.
+
+Keep USB connected throughout the deployment. With the matching apps update,
+large payloads can use encrypted local Wi-Fi or Ethernet while USB carries
+commands and acknowledgements. A 12 Mbit/s USB link can use this route
+immediately. On high-speed USB, the host measures actual throughput first.
+It tries the network if throughput falls below 3 MiB/s and at least 16 MiB
+remain. It returns to USB if the network is slower or unavailable.
 
 ## APK / ATL
 

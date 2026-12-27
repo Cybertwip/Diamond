@@ -26,6 +26,28 @@ def test_prefetch_skips_missing_libraries_and_bounds_cache_hints(tmp_path, monke
     assert all(0 < length <= 256 << 10 and hint == 3 for _, _, length, hint in calls)
 
 
+def test_prefetch_reserves_space_for_each_runtime_dex(tmp_path, monkeypatch):
+    paths = Paths(tmp_path / "data", tmp_path / "cache", tmp_path / "prefix")
+    root = paths.prefix / "lib/java/dex"
+    hints = {}
+    for name in ("art/core-oj-hostdex.jar", "art/core-libart-hostdex.jar", "android_translation_layer/api-impl.jar"):
+        jar = root / name
+        jar.parent.mkdir(parents=True, exist_ok=True)
+        with jar.open("wb") as out:
+            out.truncate(16 << 20)
+        hints[jar.stat().st_ino] = 0
+
+    def record(fd, offset, length, hint):
+        ino = os.fstat(fd).st_ino
+        assert hints[ino] == offset
+        hints[ino] += length
+
+    monkeypatch.setattr(os, "POSIX_FADV_WILLNEED", 3, raising=False)
+    monkeypatch.setattr(os, "posix_fadvise", record, raising=False)
+    diamond.prefetch_runtime(paths)
+    assert list(hints.values()) == [6 << 20, 4 << 20, 14 << 20]
+
+
 def test_apk_picker_uses_public_folders_only_on_diamond(tmp_path, monkeypatch):
     usb, sd = (tmp_path / drive / "android" for drive in ("DIAMOND", "SD"))
     monkeypatch.setattr(diamond, "USB_APKS", usb)

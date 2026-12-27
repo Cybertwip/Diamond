@@ -23,6 +23,21 @@ static inline void prefetch_startup(const char *path, off_t limit) {
     }
 }
 
+// Direct launches can bypass the launcher's background read-ahead. The
+// runtime packer places DEX before resource data in these read-only JARs.
+static inline void diamond_prefetch_android(const char *root) {
+    static const struct { const char *name; off_t bytes; } files[] = {
+        {"art/libart.so", 4 << 20},
+        {"java/dex/art/core-oj-hostdex.jar", 2 << 20},
+        {"java/dex/art/core-libart-hostdex.jar", 2 << 20},
+        {"java/dex/android_translation_layer/api-impl.jar", 2 << 20},
+    };
+    char path[PATH_MAX];
+    for (unsigned i = 0; i < sizeof files / sizeof *files; ++i)
+        if (snprintf(path, sizeof path, "%s/opt/diamond-apk/lib/%s", root, files[i].name) < (int)sizeof path)
+            prefetch_startup(path, files[i].bytes);
+}
+
 #ifdef DIAMOND_DEBUG_WINDOWS_H
 // The Wine trees may be separate squashfs mounts. Hint only after they
 // exist in this process's namespace, while X and graphics probes start.

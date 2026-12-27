@@ -1819,10 +1819,7 @@ int main(int argc,char **argv) {
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
     diamond_prefetch_display(ROOT, android || box86 || virtua || camera || books, android || (box86 && !guest) || virtua);
-    if ((android && guest) || debug_apk) {
-        prefetch_startup(ROOT "/opt/diamond-apk/lib/art/libart.so", 4 << 20);
-        prefetch_startup(ROOT "/opt/diamond-apk/lib/java/dex/android_translation_layer/api-impl.jar", 2 << 20);
-    }
+    if ((android && guest) || debug_apk) diamond_prefetch_android(ROOT);
     if (browser || xbox) {
         prefetch_startup(browser ? ROOT "/opt/firefox/libxul.so" : ROOT "/usr/bin/openxcloud", 4 << 20);
     }

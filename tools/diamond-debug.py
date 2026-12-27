@@ -36,6 +36,10 @@ BRIDGE_NAMESPACES = {
 APP_KINDS = ("linux", "apk", "windows")
 APK_INSTALL_TIMEOUT = 240
 SERIAL_BURST = 64 * 1024
+LAN_PENDING = 1024 * 1024
+LAN_FILE = 256 * 1024
+CHUNK_BYTES = 1024 * 1024
+RESUME_MIN = 4 * CHUNK_BYTES
 
 def is_debug_device(vid, pid, product, allow_missing=False):
     accepted=USB_PRODUCTS.get((vid,pid), ())
@@ -96,6 +100,8 @@ def serial_write(fd, data, timeout, early_reply=None):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Bridge write timed out")
+        if timeout - remaining > .1:
+            data = data[:512]  # A single CDC packet can fit a nearly full queue.
         # At high speed a missed wakeup can otherwise stall each 64 KiB
         # window for 50 ms. Keep polling bounded by the original deadline.
         readable, _, _ = select.select([fd] if early_reply else [], [fd], [], min(remaining, .002))
@@ -113,11 +119,19 @@ def serial_transport(port, io_timeout=3, early_reply=None):
         return
     import select
     import termios
-    import tty
     fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
         saved = termios.tcgetattr(fd)
-        tty.setraw(fd)
+        # Disable inherited software and modem flow control on the binary
+        # CDC stream. The line coding does not set the negotiated USB speed.
+        raw = saved[:]
+        raw[0] = raw[1] = raw[3] = 0
+        raw[2] = (saved[2] & termios.HUPCL) | termios.CS8 | termios.CREAD | termios.CLOCAL
+        raw[4] = raw[5] = termios.B115200
+        raw[6] = saved[6][:]
+        raw[6][termios.VMIN] = 1
+        raw[6][termios.VTIME] = 0
+        termios.tcsetattr(fd, termios.TCSAFLUSH, raw)
         def read(count):
             deadline = time.monotonic() + io_timeout
             while True:
@@ -464,7 +478,115 @@ def video_stream(channel, capabilities, out, follow):
         time.sleep(max(0, 1/fps - elapsed))
 
 
-def upload(channel, command, source, remote, advance=None):
+def connect_lan(offer):
+    """Use the certificate received over the paired USB connection as the only trust anchor."""
+    import ipaddress
+    import ssl
+
+    address, port, token, encoded = offer.split()
+    ip = ipaddress.IPv4Address(address.decode("ascii"))
+    if not any(ip in ipaddress.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise ValueError("Invalid LAN address")
+    if not port.isdigit() or not (1 <= int(port) <= 65535) or not re.fullmatch(rb"[0-9a-fA-F]{64}", token):
+        raise ValueError("Invalid LAN offer")
+    certificate = base64.b64decode(encoded, validate=True)
+    if not getattr(ssl, "HAS_TLSv1_3", False):
+        raise OSError("TLS 1.3 unavailable")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_verify_locations(cadata=certificate)
+
+    deadline = time.monotonic() + 3
+    def remaining():
+        delay = deadline - time.monotonic()
+        if delay <= 0:
+            raise TimeoutError("LAN handshake timed out")
+        return delay
+
+    with socket.create_connection((str(ip), int(port)), timeout=remaining()) as tcp:
+        tcp.settimeout(remaining())
+        stream = context.wrap_socket(tcp, server_hostname="diamond-deploy.local")
+    try:
+        if stream.getpeercert(binary_form=True) != certificate:
+            raise ValueError("Unexpected LAN certificate")
+        stream.settimeout(remaining())
+        stream.sendall(bytes.fromhex(token.decode("ascii")))
+        for expected in (b"O", b"K"):
+            stream.settimeout(remaining())
+            if stream.recv(1) != expected:
+                raise OSError("LAN session rejected")
+        stream.settimeout(15)
+        return stream
+    except BaseException:
+        stream.close()
+        raise
+
+
+def negotiate_lan(channel, remote):
+    try:
+        offer = reply_command(channel, "LAN-DATA " + remote)
+    except CommandError:
+        return None
+    # Only a complete USB reply permits fallback. A short or corrupt frame
+    # leaves the USB stream in an unknown state and must abort deployment.
+    try:
+        return connect_lan(offer)
+    except (ImportError, OSError, ValueError):
+        return None
+
+
+class ChunkInterrupted(Exception):
+    """Reconnect and query the receiver before resending any bytes."""
+    def __init__(self, target, offset, error):
+        super().__init__(f"Transferring {target}: {error}")
+        self.target = target
+        self.offset = offset
+
+
+def send_chunk(channel, offset, block, lan):
+    verb = "LCHUNK" if lan is not None else "CHUNK"
+    send_command(channel, f"{verb} {len(block)} {offset}")
+    if transfer_header(channel, b"READY") != 0:
+        raise OSError("Unexpected upload handshake")
+    crc = struct.pack("!I", zlib.crc32(block))
+    if lan is None:
+        write_all(channel, block)
+        write_all(channel, crc)
+    else:
+        try:
+            lan.sendall(block)
+            lan.sendall(crc)
+        except OSError:
+            # Only a complete USB reply tells us whether the chunk landed.
+            lan.close()
+    if transfer_header(channel, b"OK") != 0:
+        raise OSError("Unexpected upload acknowledgement")
+
+
+def blob_offset(channel, size, digest, target):
+    try:
+        answer = reply_command(channel, f"PBLOB {size} {digest}", limit=20)
+    except OSError as error:
+        raise ChunkInterrupted(target, 0, error) from error
+    if not answer.isdigit() or int(answer) > size:
+        raise OSError("Invalid upload offset")
+    return int(answer)
+
+
+def upload(channel, command, source, remote, advance=None, *, lan=None):
+    def send(data):
+        if lan is None:
+            write_all(channel, data)
+            return
+        try:
+            lan.sendall(data)
+        except OSError:
+            # Unblock the receiver, then consume its final USB reply. Only
+            # an explicit interruption permits a replay on the same channel.
+            lan.close()
+            transfer_header(channel, b"OK")
+            raise
+
     with source.open("rb") as file:
         remaining=os.fstat(file.fileno()).st_size
         send_command(channel,f"{command} {remaining} {remote}")
@@ -472,15 +594,15 @@ def upload(channel, command, source, remote, advance=None):
             raise OSError("Unexpected upload handshake")
         crc=0
         while remaining:
-            data=file.read(min(SERIAL_BURST,remaining))
+            data=file.read(min(LAN_FILE if lan is not None else SERIAL_BURST,remaining))
             if not data:
                 raise OSError("Local file changed during upload")
-            write_all(channel,data)
+            send(data)
             crc=zlib.crc32(data,crc)
             remaining-=len(data)
             if advance:
                 advance(len(data))
-        write_all(channel,struct.pack("!I",crc))
+        send(struct.pack("!I",crc))
         if transfer_header(channel,b"OK")!=0:
             raise OSError("Unexpected upload acknowledgement")
 
@@ -505,15 +627,25 @@ def directory_tree(source):
     return tree
 
 
-def package_manifest(source, tree, entry, kind="linux"):
+def package_manifest(source, tree, entry, kind="linux", cache=None):
     hashes = {}
     for path, directory in tree:
         if not directory:
-            digest = hashlib.sha256()
             with (source/path).open("rb") as stream:
+                # A reconnect should not hash a multi-gigabyte input again.
+                # Keep this only for the current invocation. PBLOB also checks
+                # the received file against the whole digest before publication.
+                st = os.fstat(stream.fileno())
+                key = (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                if cache is not None and key in cache:
+                    hashes[path] = cache[key]
+                    continue
+                digest = hashlib.sha256()
                 for block in iter(lambda: stream.read(1024*1024), b""):
                     digest.update(block)
             hashes[path] = digest.hexdigest()
+            if cache is not None:
+                cache[key] = hashes[path]
     files=[(path,hashes.get(path)) for path,_ in tree]
     record=[1,entry,files] if kind=="linux" else [2,kind,entry,files]
     manifest = json.dumps(record, ensure_ascii=True,separators=(",",":")).encode("ascii")
@@ -539,7 +671,7 @@ def check_apkm(path):
         raise CommandError("Select a valid, unencrypted .apkm archive") from None
 
 
-def operation(channel, name, args, capabilities, entry=None, kind=None):
+def operation(channel, name, args, capabilities, entry=None, kind=None, *, manifest_cache=None):
     required = "apps-v2" if name in ("deploy","run") else "files-v2"
     if "flash-diagnostics" in capabilities:
         raise CommandError("Diamond app storage is offline. Connect the board’s writable deployment volume. USB diagnostics are available.")
@@ -583,17 +715,108 @@ def operation(channel, name, args, capabilities, entry=None, kind=None):
         if package and (entry,False) not in tree:
             raise CommandError("--exec must name a regular file relative to the package root")
         total=sum((source/path).stat().st_size for path,directory in tree if not directory)
-        transferred=0
-        last_report=time.monotonic()
+        transferred = reported = 0
+        last_report = None
+        lan = None
+        lan_tried = False
         def advance(count):
-            nonlocal transferred,last_report
-            transferred+=count
-            if time.monotonic()-last_report>=4:
-                output(f"Transferred {transferred//1048576} / {total//1048576} MiB\n")
-                last_report=time.monotonic()
+            nonlocal transferred, reported, last_report
+            transferred += count
+            now = time.monotonic()
+            elapsed = now - last_report
+            if elapsed >= 4:
+                rate = (transferred - reported) / 1048576 / elapsed
+                output(f"Transferred {transferred/1048576:.2f} / {total/1048576:.2f} MiB  {rate:.2f} MiB/s\n")
+                reported, last_report = transferred, now
+
+        def send_blob(relative, target, size):
+            nonlocal last_report, lan, transferred, reported, lan_tried
+            offset = blob_offset(channel, size, hashes[relative], target)
+            # Count resumed bytes towards completion, but never towards speed.
+            transferred += offset
+            reported = transferred
+            if offset:
+                output(f"Resuming {target} at {offset/1048576:.2f} MiB.\n")
+            with (source / relative).open("rb") as file:
+                if os.fstat(file.fileno()).st_size != size:
+                    raise OSError("Local file changed during upload")
+                file.seek(offset)
+                last_report = sample_start = time.monotonic()
+                sample_offset = offset
+                usb_rate = None
+                while offset < size:
+                    block = file.read(min(CHUNK_BYTES, size - offset))
+                    if not block:
+                        raise OSError("Local file changed during upload")
+                    try:
+                        try:
+                            send_chunk(channel, offset, block, lan)
+                        except CommandError as error:
+                            if lan is None or str(error) != "LAN data interrupted":
+                                raise
+                            lan.close()
+                            lan = None
+                            output("LAN transfer interrupted. Retrying this chunk over USB.\n")
+                            send_chunk(channel, offset, block, None)
+                    except OSError as error:
+                        raise ChunkInterrupted(target, offset, error) from error
+                    offset += len(block)
+                    advance(len(block))
+                    # USB negotiation describes the bus, not sustained CDC
+                    # throughput. Switch only at a confirmed offset, and keep
+                    # the direct link when it outperforms the LAN.
+                    elapsed = time.monotonic() - sample_start
+                    if elapsed > 0 and offset - sample_offset >= 4 * CHUNK_BYTES:
+                        rate = (offset - sample_offset) / elapsed
+                        if (not lan_tried and size - offset >= 16 * CHUNK_BYTES
+                                and "lan-chunks-v1" in capabilities and rate < 3 * CHUNK_BYTES):
+                            lan_tried = True
+                            try:
+                                lan = negotiate_lan(channel, remote)
+                            except OSError as error:
+                                raise ChunkInterrupted(target, offset, error) from error
+                            if lan is not None:
+                                usb_rate = rate
+                                output("Using TLS over LAN for large files. USB remains connected.\n")
+                        elif lan is not None and usb_rate is not None and rate < usb_rate * .85:
+                            lan.close()
+                            lan = None
+                            output("Continuing over USB.\n")
+                        sample_offset = offset
+                        sample_start = time.monotonic()
+            try:
+                reply_command(channel, "PEND " + target)
+            except OSError as error:
+                raise ChunkInterrupted(target, offset, error) from error
+
+        def send_file(relative, target, size=0):
+            nonlocal last_report, lan, transferred, reported
+            # Exclude manifest hashing, reuse negotiation and SD capacity checks.
+            if last_report is None:
+                last_report = time.monotonic()
+            if resumable and size >= RESUME_MIN:
+                return send_blob(relative, target, size)
+            if lan is not None and size >= LAN_FILE:
+                before = transferred
+                try:
+                    upload(channel, "LPUT", source/relative, target, advance, lan=lan)
+                    return
+                except CommandError as error:
+                    if str(error) != "LAN data interrupted":
+                        raise
+                    lan.close()
+                    lan = None
+                    output("LAN transfer interrupted. Retrying this file over USB.\n")
+                    transferred = reported = before
+                    last_report = time.monotonic()
+            upload(channel, "PPUT" if package else "PUT", source/relative, target, advance)
+
         incremental = package and "manifest-v1" in capabilities
+        resumable = (incremental and "space-v1" in capabilities and "resume-v1" in capabilities
+                     and total >= RESUME_MIN and any(not directory and (source / path).stat().st_size >= RESUME_MIN
+                                                      for path, directory in tree))
         if incremental:
-            hashes,manifest = package_manifest(source,tree,entry,kind)
+            hashes,manifest = package_manifest(source,tree,entry,kind,cache=manifest_cache)
             signature = hashlib.sha256(manifest).hexdigest()
             if reply_command(channel,f"CURRENT {signature} {remote}")==b"yes":
                 output(f"{remote} is up to date (0 bytes transferred)\n")
@@ -603,6 +826,8 @@ def operation(channel, name, args, capabilities, entry=None, kind=None):
         try:
             output(f"{phase} ({total/1048576:.1f} MiB)\n")
             begin="MKDIR " if not package else "BEGIN " if kind=="linux" else f"BEGINKIND {kind} "
+            if resumable:
+                begin = f"RBEGIN {kind} {signature} "
             reply_command(channel,begin+remote)
             check_space = incremental and "space-v1" in capabilities
             pending = []
@@ -616,19 +841,30 @@ def operation(channel, name, args, capabilities, entry=None, kind=None):
                 elif check_space:
                     pending.append(relative)
                 else:
-                    upload(channel,"PPUT" if package else "PUT",source/relative,target,advance)
+                    send_file(relative, target)
             if check_space:
                 phase = "Checking SD deployment space"
                 blocks, unit = map(int,reply_command(channel,"SPACE "+remote).split())
                 if unit <= 0 or blocks < 0:
                     raise CommandError("Invalid SD capacity from the handheld")
-                sizes = [(source/path).stat().st_size for path in pending] + [len(manifest)]
-                required = sum((size+unit-1)//unit for size in sizes)
+                sizes = [(source/path).stat().st_size for path in pending]
+                total = sum(sizes)
+                required = sum((size+unit-1)//unit for size in sizes) + (len(manifest)+unit-1)//unit
                 if required > blocks:
+                    if resumable:
+                        # Confirm release of the private partial file immediately.
+                        reply_command(channel, "RABORT " + remote)
                     raise CommandError(f"Package needs {required*unit/1048576:.1f} MiB, {blocks*unit/1048576:.1f} MiB available for SD deployments")
-                for relative in pending:
+                if ("lan-data-v1" in capabilities and total >= LAN_PENDING
+                        and any(size >= LAN_FILE for size in sizes)):
+                    phase = "Connecting over LAN"
+                    lan_tried = True
+                    lan = negotiate_lan(channel, remote)
+                    output("Using TLS over LAN for large files. USB remains connected.\n" if lan is not None
+                           else "LAN unavailable. Continuing over USB.\n")
+                for relative, size in zip(pending, sizes):
                     phase = f"Transferring {relative}"
-                    upload(channel,"PPUT",source/relative,relative,advance)
+                    send_file(relative, relative, size)
             if incremental:
                 with tempfile.TemporaryDirectory() as temp:
                     path=Path(temp)/"manifest"
@@ -643,6 +879,9 @@ def operation(channel, name, args, capabilities, entry=None, kind=None):
             raise CommandError(f"{phase}: {error}") from error
         except OSError as error:
             raise OSError(f"{phase}: {error}") from error
+        finally:
+            if lan is not None:
+                lan.close()
         return
     if name=="run":
         output(reply_command(channel,"RUN "+args[0]).decode()+"\n")
@@ -794,6 +1033,8 @@ def main():
     if app is not None and not re.fullmatch(r"(?!\.)[a-zA-Z0-9._-]{1,64}",app):
         parser.error("Invalid application ID")
     deployed=False
+    retry_file, retry_offset, retry_count = None, -1, 0
+    manifest_cache = {}
     started=False
     installing_since=None
     previous = ""
@@ -811,6 +1052,8 @@ def main():
             with connection(candidates[0], io_timeout=120 if transferring else 3, transferring=transferring) as channel:
                 caps, namespace=greet(channel)
                 authenticated = authenticate(channel,caps,args.command=="pair",args.name,namespace=namespace)
+                if not authenticated:
+                    caps = [c for c in caps if c not in ("lan-data-v1", "lan-chunks-v1", "resume-v1")]
                 if args.command == "video":
                     if not authenticated:
                         raise CommandError("USB video requires a paired device")
@@ -836,7 +1079,8 @@ def main():
                     if args.command=="install" and Path(args.paths[0]).suffix.lower()==".apkm" and "apkm-install-v1" not in caps:
                         raise CommandError("Update the device’s Diamond boot and apps images for APKM installation")
                     if args.command in ("deploy","install") and not deployed:
-                        operation(channel,"deploy",args.paths,caps,args.entry,"apk" if args.command=="install" else args.kind)
+                        operation(channel,"deploy",args.paths,caps,args.entry,"apk" if args.command=="install" else args.kind,
+                                  manifest_cache=manifest_cache)
                         deployed=True
                         if args.command=="deploy" and not args.run:
                             return
@@ -899,6 +1143,17 @@ def main():
                     previous=current
                 last_error=None
             time.sleep(.2 if app else 1)
+        except ChunkInterrupted as error:
+            # Only a pre-publication chunk may reconnect here. The device
+            # authenticates again and checks the entire manifest before reuse.
+            if error.target != retry_file or error.offset > retry_offset:
+                retry_file, retry_offset, retry_count = error.target, error.offset, 0
+            if retry_count >= 2:
+                raise SystemExit(str(error)) from None
+            retry_count += 1
+            args.port = candidates[0]
+            output(f"{error}. Reconnecting to resume deployment.\n")
+            continue
         except (OSError, CommandError, subprocess.SubprocessError) as error:
             if args.command == "video" or not args.follow or isinstance(error, CommandError):
                 raise SystemExit(str(error)) from None

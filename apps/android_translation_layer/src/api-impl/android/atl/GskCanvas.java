@@ -15,7 +15,22 @@ import java.util.Stack;
 public class GskCanvas extends DisplayListCanvas {
 	public long snapshot;
 	private int[] push_history = null;
-	private Stack<Matrix> state_stack = new Stack<>();
+	/* The clip stays in device coordinates when the matrix changes. Share
+	 * its bounds across saves until the next intersection replaces them. */
+	private static final class State extends Matrix {
+		RectF clip;
+		boolean transformed, checkPerspective;
+		State(State source) {
+			super(source);
+			if (source != null) {
+				clip = source.clip;
+				transformed = source.transformed;
+				checkPerspective = source.checkPerspective;
+			}
+		}
+	}
+	private final Stack<State> state_stack = new Stack<>();
+	private RectF query;
 	/* the save levels that saveLayer() opened as an isolated GSK layer, and how many are open */
 	private BitSet layer_levels = new BitSet();
 	private int layers = 0;
@@ -39,7 +54,7 @@ public class GskCanvas extends DisplayListCanvas {
 	@Export
 	public GskCanvas(long snapshot) {
 		this.snapshot = snapshot;
-		state_stack.push(new Matrix());
+		state_stack.push(new State(null));
 		/* the unit of a GTK snapshot is a logical pixel, which ATL gives the device density */
 		setDensity(android.util.DisplayMetrics.DENSITY_DEVICE);
 	}
@@ -73,6 +88,7 @@ public class GskCanvas extends DisplayListCanvas {
 		if (clips > 0) {
 			native_pop(snapshot, clips);
 			push_history[1] = 0;
+			state_stack.peek().clip = null;
 		}
 	}
 
@@ -89,8 +105,13 @@ public class GskCanvas extends DisplayListCanvas {
 	@Override
 	public int save() {
 		native_save(snapshot);
-		state_stack.push(new Matrix(state_stack.peek()));
+		state_stack.push(new State(state_stack.peek()));
 		return getSaveCount() - 1;
+	}
+
+	/** @hide Restoring a layer composites pixels into the destination bitmap. */
+	public boolean restoresLayer() {
+		return layers != 0 && layer_levels.get(getSaveCount());
 	}
 
 	@Override
@@ -215,32 +236,107 @@ public class GskCanvas extends DisplayListCanvas {
 	@Override
 	public void translate(float dx, float dy) {
 		native_translate(snapshot, dx, dy);
-		state_stack.peek().preTranslate(dx, dy);
+		State state = state_stack.peek();
+		state.preTranslate(dx, dy);
+		state.transformed = true;
 	}
 
 	@Override
 	public void rotate(float degrees) {
 		native_rotate(snapshot, degrees);
-		state_stack.peek().preRotate(degrees);
+		State state = state_stack.peek();
+		state.preRotate(degrees);
+		state.transformed = true;
 	}
 
 	@Override
 	public void scale(float sx, float sy) {
 		native_scale(snapshot, sx, sy);
-		state_stack.peek().preScale(sx, sy);
+		State state = state_stack.peek();
+		state.preScale(sx, sy);
+		state.transformed = true;
 	}
 
 	@Override
 	public void concat(Matrix matrix) {
 		if (matrix != null) {
 			native_concat(snapshot, matrix.native_instance);
-			state_stack.peek().preConcat(matrix);
+			State state = state_stack.peek();
+			state.preConcat(matrix);
+			state.transformed = state.checkPerspective = true;
 		}
 	}
 
 	@Override
 	public void getMatrix(Matrix matrix) {
 		matrix.set(state_stack.peek());
+	}
+
+	private static boolean mapBounds(State state, RectF bounds) {
+		if (state.transformed) {
+			// Only concat can introduce perspective. Avoid querying the native
+			// matrix on every draw, and never cull across a possible w = 0.
+			if (state.checkPerspective) {
+				if (!state.isAffine()) return false;
+				state.checkPerspective = false;
+			}
+			state.mapRect(bounds);
+		}
+		return Float.isFinite(bounds.left) && Float.isFinite(bounds.top)
+				&& Float.isFinite(bounds.right) && Float.isFinite(bounds.bottom);
+	}
+
+	private boolean intersectClip(RectF bounds) {
+		State state = state_stack.peek();
+		if (state.clip != null && state.clip.isEmpty()) return false;
+		if (!bounds.isEmpty()) {
+			if (!mapBounds(state, bounds)) return true;
+			// Include partially covered edge pixels of antialiased paths.
+			bounds.set((float)Math.floor(bounds.left), (float)Math.floor(bounds.top),
+					(float)Math.ceil(bounds.right), (float)Math.ceil(bounds.bottom));
+			if ((width > 0 && height > 0 && !bounds.intersect(0, 0, width, height))
+					|| (state.clip != null && !bounds.intersect(state.clip)))
+				bounds.setEmpty();
+		}
+		state.clip = bounds;
+		return !bounds.isEmpty();
+	}
+
+	@Override
+	public boolean quickReject(float left, float top, float right, float bottom) {
+		State state = state_stack.peek();
+		if (right <= left || bottom <= top || (state.clip != null && state.clip.isEmpty())) return true;
+		// Some snapshots have no known viewport until a clip is applied.
+		if (state.clip == null && (width <= 0 || height <= 0)) return false;
+		if (query == null) query = new RectF();
+		query.set(left, top, right, bottom);
+		if (!mapBounds(state, query)) return false;
+		return state.clip != null ? !RectF.intersects(state.clip, query)
+				: !query.intersects(0, 0, width, height);
+	}
+
+	@Override
+	public boolean getClipBounds(Rect outRect) {
+		State state = state_stack.peek();
+		RectF bounds;
+		if (state.clip != null) {
+			bounds = new RectF(state.clip);
+		} else if (width > 0 && height > 0) {
+			bounds = new RectF(0, 0, width, height);
+		} else {
+			android.util.DisplayMetrics display = android.content.res.Resources.getSystem().getDisplayMetrics();
+			bounds = new RectF(0, 0, display.widthPixels, display.heightPixels);
+		}
+		if (!bounds.isEmpty() && state.transformed) {
+			Matrix inverse = new Matrix();
+			if (state.invert(inverse)) inverse.mapRect(bounds);
+			else bounds.setEmpty();
+		}
+		if (outRect != null) {
+			if (bounds.isEmpty()) outRect.setEmpty();
+			else bounds.roundOut(outRect);
+		}
+		return !bounds.isEmpty();
 	}
 
 	@Override
@@ -252,7 +348,7 @@ public class GskCanvas extends DisplayListCanvas {
 		else if (push_history.length <= save_count)
 			push_history = Arrays.copyOf(push_history, save_count + 1);
 		push_history[save_count]++;
-		return right > left && bottom > top;
+		return intersectClip(new RectF(left, top, right, bottom));
 	}
 
 	@Override
@@ -264,9 +360,13 @@ public class GskCanvas extends DisplayListCanvas {
 		else if (push_history.length <= save_count)
 			push_history = Arrays.copyOf(push_history, save_count + 1);
 		push_history[save_count]++;
+		if (path.isInverseFillType()) {
+			RectF clip = state_stack.peek().clip;
+			return clip == null || !clip.isEmpty();
+		}
 		RectF bounds = new RectF();
 		path.computeBounds(bounds, true);
-		return path.isInverseFillType() || !bounds.isEmpty();
+		return intersectClip(bounds);
 	}
 
 	@Override

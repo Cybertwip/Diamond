@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <grp.h>
+#include <malloc.h>
 #include <pwd.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +10,22 @@
 #include <time.h>
 
 #include "../generated_headers/android_os_Process.h"
+
+JNIEXPORT jlong JNICALL Java_android_os_Process_nativeHeapBytes(JNIEnv *env, jclass cls, jboolean allocated, jboolean free_bytes)
+{
+	/* glibc tracks allocations backed by dedicated mmap regions separately
+	 * from live arena blocks. Neither counter includes the managed ART heap. */
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+	struct mallinfo2 info = mallinfo2();
+	jlong live = (jlong)info.uordblks + info.hblkhd;
+	jlong available = info.fordblks;
+#else
+	struct mallinfo info = mallinfo();
+	jlong live = (jlong)(unsigned int)info.uordblks + (unsigned int)info.hblkhd;
+	jlong available = (unsigned int)info.fordblks;
+#endif
+	return (allocated ? live : 0) + (free_bytes ? available : 0);
+}
 
 JNIEXPORT jboolean JNICALL Java_android_os_Process_is64Bit(JNIEnv *env, jclass this)
 {

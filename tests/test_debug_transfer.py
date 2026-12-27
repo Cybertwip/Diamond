@@ -18,7 +18,153 @@ host = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host)
 
 
+class ResumeTests(unittest.TestCase):
+    caps = ["apps-v2", "packages-v3", "manifest-v1", "space-v1", "resume-v1", "lan-chunks-v1"]
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.data = bytes(range(256)) * 12
+        (self.root / "game").write_bytes(self.data)
+        self.commands = []
+        self.connections = []
+        self.received = bytearray()
+        self.now = 0
+        self.log = []
+        self.lan = unittest.mock.Mock()
+        self.routes = []
+        self.capacity = b"2048 4096"
+
+    def deploy(self, transfer):
+        @contextmanager
+        def connection(port, **options):
+            self.connections.append(port)
+            yield None
+
+        def reply(channel, text, **kw):
+            self.commands.append(text)
+            if text.startswith("SPACE "):
+                return self.capacity
+            if text.startswith("PBLOB "):
+                return str(len(self.received)).encode()
+            return b""
+
+        def send(channel, offset, data, lan):
+            self.routes.append((offset, lan is self.lan))
+            self.assertEqual(offset, len(self.received))
+            transfer(offset, data, lan)
+
+        argv = ["diamond-debug", "--port", "fixture", "deploy", str(self.root), "app", "--exec", "game"]
+        with patch.object(sys, "argv", argv), patch.object(host, "connection", connection), \
+             patch.object(host, "greet", return_value=(self.caps, "diamond-usb")), \
+             patch.object(host, "authenticate", return_value=True), patch.object(host, "reply_command", reply), \
+             patch.object(host, "upload"), patch.object(host, "send_chunk", send), \
+             patch.object(host, "time", unittest.mock.Mock(monotonic=lambda: self.now)), \
+             patch.object(host, "negotiate_lan", return_value=self.lan), patch.object(host, "output", self.log.append), \
+             patch.object(host, "CHUNK_BYTES", 128), patch.object(host, "RESUME_MIN", 256):
+            host.main()
+
+    def test_reconnect_queries_progress_even_if_ack_was_lost(self):
+        def send(offset, data, lan):
+            self.received.extend(data)
+            if offset in (128, 512, 1024):
+                raise TimeoutError("ack lost")
+        self.deploy(send)
+        self.assertEqual(self.connections, ["fixture"] * 4)
+        self.assertEqual(self.received, self.data)
+        self.assertEqual(self.commands.count("COMMIT game"), 1)
+        self.assertEqual(len({c for c in self.commands if c.startswith("RBEGIN linux ")}), 1)
+
+    def test_bounded_retries_without_progress(self):
+        def stalled(offset, data, lan):
+            raise TimeoutError("host stalled")
+        with self.assertRaisesRegex(SystemExit, "host stalled"):
+            self.deploy(stalled)
+        self.assertEqual(self.connections, ["fixture"] * 3)
+        self.assertNotIn("COMMIT game", self.commands)
+
+    def test_slow_high_speed_link_switches_at_confirmed_offset(self):
+        def transfer(offset, data, lan):
+            self.now += .1 if lan else .8
+            if offset == 6 * 128 and lan is not None:
+                raise host.CommandError("LAN data interrupted")
+            self.received.extend(data)
+        self.deploy(transfer)
+        self.assertEqual(self.received, self.data)
+        self.assertEqual(self.routes[:4], [(i * 128, False) for i in range(4)])
+        self.assertEqual(self.routes[4:8], [(512, True), (640, True), (768, True), (768, False)])
+        self.assertTrue(all(not lan for _, lan in self.routes[8:]))
+        self.lan.close.assert_called_once()
+
+    def test_transfer_reverts_to_usb_when_lan_is_slower(self):
+        def transfer(offset, data, lan):
+            self.now += 1.2 if lan else .5
+            self.received.extend(data)
+        self.deploy(transfer)
+        self.assertEqual(self.received, self.data)
+        self.assertEqual([lan for _, lan in self.routes], [False]*4 + [True]*4 + [False]*16)
+
+    def test_insufficient_space_releases_staging_without_retries(self):
+        self.capacity = b"0 4096"
+        with self.assertRaisesRegex(SystemExit, "Package needs"):
+            self.deploy(None)
+        self.assertEqual(self.commands[-1], "RABORT app")
+        self.assertEqual(self.connections, ["fixture"])
+        self.assertFalse(self.routes)
+
+    def test_small_packages_keep_legacy_framing(self):
+        (self.root / "game").write_bytes(b"tiny")
+        self.deploy(None)
+        self.assertIn("BEGIN app", self.commands)
+        self.assertEqual(self.commands[-1], "COMMIT game")
+        self.assertFalse(self.routes)
+
+    def test_resume_cache_detects_same_length_replacement(self):
+        cache = {}
+        def manifest():
+            return host.package_manifest(self.root, [("game", False)], "game", cache=cache)
+        first = manifest()
+        with patch.object(host.hashlib, "sha256", side_effect=AssertionError("rehash")):
+            self.assertEqual(first, manifest())
+        tmp = self.root / "replacement"
+        tmp.write_bytes(self.data[::-1])
+        tmp.replace(self.root / "game")
+        self.assertNotEqual(first, manifest())
+
+    def test_shrink_unsent_data_to_fit_congested_queues(self):
+        def congested(fd, data):
+            if len(data) > 512:
+                raise BlockingIOError()
+            return len(data)
+        with patch.object(host.os, "write", side_effect=congested), \
+             patch("select.select", return_value=([], [], [])), \
+             patch.object(host.time, "monotonic", side_effect=[1, 1.2]):
+            self.assertEqual(host.serial_write(42, self.data, 120), 512)
+
+
 class DebugTransferTests(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, "openpty"), "POSIX tty")
+    def test_serial_transport_is_binary_and_restores_flow_control(self):
+        import termios
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        mode = termios.tcgetattr(slave)
+        flow = termios.IXON | termios.IXOFF | termios.IXANY
+        mode[0] |= flow
+        termios.tcsetattr(slave, termios.TCSANOW, mode)
+        original = termios.tcgetattr(slave)
+        with host.serial_transport(os.ttyname(slave), 1) as channel:
+            self.assertEqual(termios.tcgetattr(slave)[0] & flow, 0)
+            data = bytes(range(256))
+            host.write_all(channel, data)
+            self.assertEqual(os.read(master, len(data)), data)
+        restored = termios.tcgetattr(slave)
+        for state in (original, restored):
+            state[3] &= ~getattr(termios, "PENDIN", 0)
+        self.assertEqual(restored, original)
+
     def test_write_retries_driver_after_missed_wakeup(self):
         with patch.object(host.os, "write", side_effect=[BlockingIOError(), 4096]) as write, \
              patch("select.select", return_value=([], [], [])) as wait:

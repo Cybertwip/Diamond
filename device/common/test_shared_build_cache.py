@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -37,6 +38,42 @@ class SharedToolchainTests(unittest.TestCase):
         self.keyring.write_text("public test keyring")
         self.packages = ["ccache", "pkg-config"]
         self.spec = android.bootstrap_spec(self.packages, self.keyring, "default")
+
+    def test_arm_dex_is_mappable_without_changing_shared_inputs_or_signed_apks(self):
+        base = self.root / "lib/java/dex"
+        jars = [base / "art/core-oj-hostdex.jar", base / "android_translation_layer/api-impl.jar",
+                base / "android_translation_layer/ghax.jar"]
+        payloads = {"META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\n", "resources/other": b"x" * 321,
+                    "classes.dex": b"A" * 61,
+                    "classes2.dex": b"B" * 71, "classes10.dex": b"C" * 78}
+        for jar in jars:
+            jar.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(jar, "w", zipfile.ZIP_DEFLATED) as z:
+                for name, data in payloads.items():
+                    z.writestr(name, data)
+            jar.chmod(0o644)
+        cached = self.root / "previous.jar"
+        os.link(jars[0], cached)
+        apk = jars[1].with_name("framework-res.apk")
+        apk.write_bytes(b"keep signed input intact")
+        android.align_runtime_dex(self.root)
+        with zipfile.ZipFile(cached) as z:
+            self.assertEqual(z.getinfo("classes.dex").compress_type, zipfile.ZIP_DEFLATED)
+        self.assertEqual(apk.read_bytes(), b"keep signed input intact")
+        for jar in jars:
+            self.assertEqual(jar.stat().st_mode & 0o777, 0o644)
+            with jar.open("rb") as raw, zipfile.ZipFile(raw) as z:
+                self.assertEqual(z.namelist(), ["META-INF/MANIFEST.MF", "classes.dex", "classes2.dex",
+                                                "classes10.dex", "resources/other"])
+                for name, data in payloads.items():
+                    info = z.getinfo(name)
+                    with z.open(info) as stream:
+                        if name.endswith(".dex"):
+                            self.assertEqual(info.compress_type, zipfile.ZIP_STORED)
+                            self.assertEqual(raw.tell() % 4, 0)
+                        else:
+                            self.assertEqual(info.compress_type, zipfile.ZIP_DEFLATED)
+                        self.assertEqual(stream.read(), data)
 
     def test_source_changes_keep_guest_but_not_build_output(self):
         guest, workspace = android.toolchain_paths(self.root, self.spec)

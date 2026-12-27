@@ -8,6 +8,7 @@ JDK, source checkouts and build cache are not included in the firmware.
 from __future__ import annotations
 import argparse
 import configparser
+import copy
 import fcntl
 import importlib.util
 import json
@@ -18,8 +19,10 @@ import re
 import shlex
 import shutil
 import stat
+import struct
 import subprocess
 import tempfile
+import zipfile
 
 from build_cache import digest_file, fingerprint_tree, identity, lock, write_marker
 
@@ -313,6 +316,43 @@ def validate_prefix(prefix):
          prefix / "share/apk-starter/aurora.apk"], env=env)
 
 
+def align_runtime_dex(prefix):
+    """Allow ART to map the framework's DEX directly from the read-only image."""
+    dex = prefix / "lib/java/dex"
+    classes = re.compile(r"classes(?:[2-9]|[1-9][0-9]+)?\.dex")
+
+    def order(item):
+        # Preserve manifest-first JARs and keep executable bytes inside the
+        # launcher's read-ahead window, ahead of large ICU resource tables.
+        if item.filename in ("META-INF/", "META-INF/MANIFEST.MF"):
+            return 0
+        return 1 if classes.fullmatch(item.filename) else 2
+
+    jars = sorted((dex / "art").glob("*-hostdex.jar"))
+    jars.extend(dex / "android_translation_layer" / name for name in ("api-impl.jar", "ghax.jar"))
+    for jar in jars:
+        # Keep install-time caches untouched, even if an installer used hard links.
+        if jar.is_symlink() or not jar.is_file():
+            raise RuntimeError(f"Missing Android runtime JAR: {jar}")
+        with tempfile.TemporaryDirectory(dir=jar.parent) as work:
+            dest = Path(work) / jar.name
+            with zipfile.ZipFile(jar) as src, dest.open("w+b") as out, zipfile.ZipFile(out, "w") as archive:
+                archive.comment = src.comment
+                for item in sorted(src.infolist(), key=order):
+                    entry = copy.copy(item)
+                    if classes.fullmatch(entry.filename):
+                        entry.compress_type = zipfile.ZIP_STORED
+                        # The local header, including any extra fields, precedes
+                        # the data. Use Android's alignment field (id, size, alignment).
+                        start = out.tell() + len(entry.FileHeader())
+                        if start % 4:
+                            padding = -(start + 6) % 4
+                            entry.extra += struct.pack("<HHH", 0xd935, 2 + padding, 4) + bytes(padding)
+                    archive.writestr(entry, src.read(item))
+            shutil.copymode(jar, dest)
+            os.replace(dest, jar)
+
+
 def compile_runtime(work, jobs):
     if platform.system() != "Linux":
         raise RuntimeError("Android builds must run inside the Linux worker")
@@ -362,6 +402,7 @@ def compile_runtime(work, jobs):
     # source-specific writable /build. A private mount namespace dies on exit.
     run([*sudo, "unshare", "--mount", "--propagation", "private", "/bin/sh", "-c",
          BUILD_COMMAND, "diamond-android-build", root, workspace, cache, f"{uid}:{gid}", str(jobs), base_key, art_key])
+    align_runtime_dex(prefix)
     validate_prefix(prefix)
     write_marker(marker, source_key + "\n")
     return prefix

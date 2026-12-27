@@ -151,6 +151,14 @@ JNIEXPORT jint JNICALL Java_android_os_Process_getGidForName
 
 /*
  * Class:     android_os_Process
+ * Method:    nativeSetThreadPriority
+ * Signature: (II)V
+ */
+JNIEXPORT void JNICALL Java_android_os_Process_nativeSetThreadPriority
+  (JNIEnv *, jclass, jint, jint);
+
+/*
+ * Class:     android_os_Process
  * Method:    setCanSelfBackground
  * Signature: (Z)V
  */
@@ -260,6 +268,14 @@ JNIEXPORT void JNICALL Java_android_os_Process_sendSignalQuiet
  */
 JNIEXPORT jboolean JNICALL Java_android_os_Process_is64Bit
   (JNIEnv *, jclass);
+
+/*
+ * Class:     android_os_Process
+ * Method:    nativeHeapBytes
+ * Signature: (ZZ)J
+ */
+JNIEXPORT jlong JNICALL Java_android_os_Process_nativeHeapBytes
+  (JNIEnv *, jclass, jboolean, jboolean);
 
 #ifdef __cplusplus
 }

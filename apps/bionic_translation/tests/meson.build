@@ -1,6 +1,15 @@
 test_runner = executable('test_runner', 'test_runner.c', '../main_executable/bionic_compat.c',
                          link_with: dl_bio, export_dynamic: true)
 
+relative_library = shared_library('relative_guest', 'relative_library.c',
+                                  link_args: ['-nostdlib', '-Wl,--hash-style=both'])
+relative_loader = executable('relative_loader', 'relative_loader.c', '../main_executable/bionic_compat.c',
+                             link_with: dl_bio, export_dynamic: true)
+test('relative_relocations', relative_loader,
+     args: [relative_library.full_path()],
+     depends: [relative_library],
+     env: ['BIONIC_LD_LIBRARY_PATH=' + meson.current_build_dir()])
+
 sh  = find_program('sh')
 
 _run_in_bwrap = meson.current_source_dir() / '_run_in_bwrap.sh'

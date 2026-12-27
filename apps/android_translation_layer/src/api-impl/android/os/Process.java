@@ -1023,6 +1023,9 @@ public class Process {
 
 	public static final native boolean is64Bit();
 
+	// Allocator counters for Debug, sampled together when both are requested.
+	static native long nativeHeapBytes(boolean allocated, boolean free);
+
 	public static long getStartUptimeMillis() {
 		return startTimes().uptime;
 	}
