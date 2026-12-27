@@ -40,6 +40,31 @@ Use `--offline` to disconnect the network. Battery and charging are simulated.
   the framebuffer and a simulated press. Look under `build/reports/<arch>/<profile>/`
   for `serial.log` and `dashboard.ppm`.
 
+## Native Android ARM32 tests
+
+After building the 32-bit virtual board, use a local Android ARMv7 system directory
+or raw ext4 system image. It must have a conventional `bin/linker` and
+`lib/libc.so` for little-endian ARM32, plus the libraries your programs use.
+For example, use the unpacked system from an Android 7 ARMv7 emulator image.
+The default probe checks the runtime and starts a shell. Add a directory with
+a readable `run.sh` to run your own native program.
+
+```sh
+./emulate --android32 /path/to/system
+mkdir -p /tmp/android-example
+cp /path/to/armv7/probe /tmp/android-example/probe
+chmod 755 /tmp/android-example/probe
+printf '%s\n' 'exec /data/probe' > /tmp/android-example/run.sh
+./emulate --android32 /path/to/system --android-data /tmp/android-example --timeout 300
+```
+
+Both inputs are mounted read-only. The guest starts in `/tmp` with UID 10123,
+disposable writable storage, 2 GiB of memory and no network or dashboard disks.
+Use `/data` to read the test files. A nonzero script status fails the run.
+The guest supplies BusyBox sh when a minimal runtime lacks `/system/bin/sh`.
+This mode tests ARM32 ELF programs and Bionic. Use the dashboard with its
+matching apps image for APK Starter and ART.
+
 ## Galaxy A series
 
 ```sh

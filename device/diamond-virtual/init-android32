@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
+# Offline native Android process tests. No dashboard or persistent storage.
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+exec </dev/ttyAMA0 >/dev/ttyAMA0 2>&1
+finish() {
+    echo "DIAMOND ANDROID32 shutdown"
+    poweroff -f
+    while :; do sleep 1; done
+}
+trap finish EXIT
+set -e
+mkdir -p /system /runtime /data /dev/shm
+for mod in virtio_mmio virtio_rng virtio_blk crc32c_generic crc16 mbcache jbd2 ext4; do
+    insmod "/lib/modules/$mod.ko"
+done
+for delay in $(seq 1 80); do
+    [ -b /dev/vdb ] && break
+    sleep 0.1
+done
+for device in /sys/block/vd*; do
+    case "$(cat "$device/serial")" in
+        diamond-system) dir=/runtime ;;
+        diamond-test) dir=/data ;;
+        *) exit 1 ;;
+    esac
+    mount -t ext4 -o ro,nodev,nosuid,noload "/dev/${device##*/}" "$dir"
+done
+root=/runtime
+[ ! -d /runtime/system/bin ] || root=/runtime/system
+# Accept traditional Android system trees with a real ARM32 linker.
+for binary in "$root/bin/linker" "$root/lib/libc.so"; do
+    set -- $(od -An -tu1 -N20 "$binary")
+    if [ "$#" != 20 ] || [ "$1 $2 $3 $4 $5 $6" != "127 69 76 70 1 1" ] || [ "${19} ${20}" != "40 0" ]; then
+        echo "Expected ARM32 ELF in $binary"
+        exit 1
+    fi
+done
+if [ -x "$root/bin/sh" ]; then
+    mount --bind "$root" /system
+else
+    # Minimal sysroots only contain the linker and libraries.
+    mkdir /system/bin
+    ln -s "$root/lib" /system/lib
+    ln -s "$root/bin/linker" /system/bin/linker
+    ln -s /bin/sh /system/bin/sh
+fi
+test -x /system/bin/linker
+test -f /data/run.sh
+echo 'app:x:10123:10123:Android:/tmp:/bin/sh' >>/etc/passwd
+echo 'app:x:10123:' >>/etc/group
+mount -t tmpfs -o size=768m,nodev,nosuid tmpfs /tmp
+chown 10123:10123 /tmp /dev/shm
+chmod 700 /tmp /dev/shm
+export ANDROID_ROOT=/system ANDROID_DATA=/data HOME=/tmp TMPDIR=/tmp
+cd /tmp
+echo "DIAMOND ANDROID32 $(uname -m)"
+su -s /bin/sh app -c 'PATH=/system/bin:/bin; export PATH; exec /system/bin/sh /data/run.sh'
+echo "DIAMOND ANDROID32 PASS"

@@ -8,6 +8,20 @@ USB picker and pairing revocation code.
 
 ## Virtua and Game library
 
+[Watch the Home carousel and Virtua in motion (MP4)](../../../docs/images/dashboard-carousel.mp4)
+
+![Virtua moving the selection across sample Linux, Windows and Android apps](../../../docs/images/virtua-launcher.webp)
+
+The sample library shows an APK icon, an embedded Windows icon, a Linux
+app with its own artwork and a ReganX deployment with a text-only card.
+
+<details>
+<summary>Home tiles on a device with a modem</summary>
+
+![The eleven Home tiles in carousel order](../../../docs/images/dashboard-mesh-collection.webp)
+
+</details>
+
 On J36 Ultra, use the D-pad or left stick to move the highlight, A or
 Start to open a tile, and B to go back. Y opens the Virtua menu, where
 you can rearrange tiles. The launcher ignores mouse input. In apps that

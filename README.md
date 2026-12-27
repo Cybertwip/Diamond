@@ -2,28 +2,32 @@
 
 Diamond is a lightweight Linux OS for handhelds and tablets, with one dashboard for controllers and touchscreens.
 
-| Dashboard with controller controls | Settings with touch controls |
+| Diamond Home | Virtua |
 | :---: | :---: |
-| ![Looping navigation through the Diamond home carousel](docs/images/dashboard-carousel.webp) | ![Diamond touch settings with large two-column controls](docs/images/settings-touch.png) |
+| ![Diamond Home cycling through the eleven tiles available on a device with a modem](docs/images/dashboard-carousel.webp) | ![The blue selection moves across Android, Windows and Linux cards in Virtua](docs/images/virtua-launcher.webp) |
 
-*These 720p loops show all 12 apps on a device with a modem. The dashboard previews use a simulated clock, Wi-Fi and cellular signals, and a charging battery.*
+[Watch the 720p Home and Virtua tour (MP4)](docs/images/dashboard-carousel.mp4) · [Using the launcher](device/common/APP-MANAGEMENT.md) · [Stream to a computer or TV](tools/stream/README.md)
+
+Open **Virtua** to find Android apps, Windows programs and Linux games together. Install an app or deploy a game from Power Engine and its card appears while you browse. Select **Game library** for the game browser and NeoGeo titles.
+
+*The previews use the dashboard and Virtua renderers with simulated status indicators and sample installations. The ReganX card illustrates a deployment with a game name and no icon.*
 
 <details>
-<summary>See each dashboard tile in motion</summary>
+<summary>Explore the Home tiles and touch controls</summary>
 
-| Games | NeoGeo |
+| Virtua | NeoGeo |
 | :---: | :---: |
-| ![Games controller turning in the carousel](docs/images/dashboard-loops/games.webp) | ![NeoGeo logo turning in the carousel](docs/images/dashboard-loops/neogeo.webp) |
+| ![Virtua controller](docs/images/dashboard-loops/virtua.webp) | ![NeoGeo logo](docs/images/dashboard-loops/neogeo.webp) |
 | **Media** | **Books** |
-| ![Media headset turning in the carousel](docs/images/dashboard-loops/media.webp) | ![Leather-bound book turning in the carousel](docs/images/dashboard-loops/books.webp) |
-| **Storage** | **Settings** |
-| ![Storage USB drive turning in the carousel](docs/images/dashboard-loops/storage.webp) | ![Settings dial turning in the carousel](docs/images/dashboard-loops/settings.webp) |
-| **Xbox** | **Alice** |
-| ![Xbox sphere pulsing in the carousel](docs/images/dashboard-loops/xbox.webp) | ![Alice envelope and wax seal turning in the carousel](docs/images/dashboard-loops/alice.webp) |
-| **Phone** | **Android** |
-| ![Diamond smartphone turning in the carousel](docs/images/dashboard-loops/phone.webp) | ![Android robot turning in the carousel](docs/images/dashboard-loops/android.webp) |
-| **Windows** | **Camera** |
-| ![Blue Windows panes turning in the carousel](docs/images/dashboard-loops/windows.webp) | ![Camera model turning in the carousel](docs/images/dashboard-loops/camera.webp) |
+| ![Media headset](docs/images/dashboard-loops/media.webp) | ![Leather-bound book](docs/images/dashboard-loops/books.webp) |
+| **Vault** | **Storage** |
+| ![Vault model](docs/images/dashboard-loops/vault.webp) | ![Storage USB drive](docs/images/dashboard-loops/storage.webp) |
+| **Settings** | **Xbox** |
+| ![Settings dial](docs/images/dashboard-loops/settings.webp) | ![Xbox sphere](docs/images/dashboard-loops/xbox.webp) |
+| **Alice** | **Phone** |
+| ![Alice envelope and seal](docs/images/dashboard-loops/alice.webp) | ![Diamond phone](docs/images/dashboard-loops/phone.webp) |
+| **Camera** | **Touch settings** |
+| ![Camera model](docs/images/dashboard-loops/camera.webp) | ![Two-column Settings controls on a tablet](docs/images/settings-touch.png) |
 
 </details>
 

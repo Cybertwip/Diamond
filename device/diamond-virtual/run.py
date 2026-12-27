@@ -80,6 +80,55 @@ def qemu_args(bits, package, width, height, args):
               ["-netdev", "user,id=net", "-device", "virtio-net-device,netdev=net"])]
 
 
+def android32(cmd, package, tmp, args):
+    """Run 32-bit Android native programs on the virtual board's ARM kernel."""
+    runtime = args.android32
+    data = args.android_data
+    if not data:
+        data = tmp / "probe"
+        data.mkdir()
+        (data / "run.sh").write_text("echo 'ARM32 Android shell started'\n")
+    if data.is_dir() and not (data / "run.sh").is_file():
+        raise ValueError("The Android data directory must contain run.sh")
+    if runtime.is_dir():
+        system = runtime / "system" if (runtime / "system/bin/linker").is_file() else runtime
+        for rel in ("bin/linker", "lib/libc.so"):
+            path = system / rel
+            if not path.is_file() or path.is_symlink():
+                raise ValueError(f"Missing Android ARM32 runtime file: {path}")
+            with path.open("rb") as stream:
+                header = stream.read(20)
+            if header[:6] != b"\x7fELF\x01\x01" or header[18:20] != b"\x28\x00":
+                raise ValueError(f"Expected ARM32 little-endian ELF: {path}")
+        runtime = system
+    for tag, source in (("system", runtime), ("test", data)):
+        if source.is_dir():
+            # Seed disposable disks using the same path as --sd. Budget for
+            # metadata and the many small files in compiler SDKs.
+            size = sum(p.lstat().st_size + 8192 for p in source.rglob("*"))
+            image = tmp / (tag + ".raw")
+            ext4(image, 64 + (size * 5 // 4 >> 20), source)
+            source = image
+        cmd += disk(tag, source, readonly=True)
+
+    # The Android system, the test payload and the kernel stay read-only.
+    # Append a different PID 1 without changing the dashboard package.
+    initrd = tmp / "android32.cpio.gz"
+    with initrd.open("xb") as out, (package / "initramfs.cpio.gz").open("rb") as original:
+        shutil.copyfileobj(original, out)
+        out.write(CPIO["pack_initramfs"]([
+            ("init-android32", (HERE / "init-android32").read_bytes(), stat.S_IFREG | 0o755),
+        ]))
+    cmd[cmd.index("-initrd") + 1] = str(initrd)
+    cmd[cmd.index("-append") + 1] = "console=ttyAMA0 rdinit=/init-android32 panic=1 loglevel=4"
+    cmd[cmd.index("-m") + 1] = "2048"
+    result = subprocess.run(cmd + ["-display", "none", "-serial", "stdio"], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=args.timeout, check=True)
+    sys.stdout.buffer.write(result.stdout)
+    if b"DIAMOND ANDROID32 PASS" not in result.stdout.splitlines():
+        raise ValueError("ARM32 Android guest failed. Check the serial output.")
+
+
 def diagnostic_boot(cmd, board, package, tmp):
     # Linux unpacks concatenated initramfs archives in order. Keep the virt
     # modules, replace PID 1 and dashboard with the actual phone build, and
@@ -302,6 +351,10 @@ def main():
                         help="Test a Galaxy hardware ramdisk headlessly with a synthetic identity and virt display")
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--android32", type=Path, metavar="SYSTEM",
+                        help="Run a headless ARM32 Android native test with a local Bionic system directory or raw ext4 image")
+    parser.add_argument("--android-data", type=Path, metavar="DATA",
+                        help="Read-only directory or raw ext4 with run.sh for --android32")
     parser.add_argument("--linux", action="store_true", help="Test the ARM926 TV Linux handoff in RAM")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--no-apps", action="store_true")
@@ -314,6 +367,14 @@ def main():
         bits = args.architecture or int(os.getenv("ARCHITECTURE", os.getenv("DIAMOND_ARCHITECTURE", default)))
         if bits not in ARCH:
             raise ValueError("Select ARCHITECTURE=32 or 64")
+        if args.android_data and not args.android32:
+            raise ValueError("--android-data requires --android32")
+        if args.android32:
+            if bits != 32 or args.board != "diamond-virtual":
+                raise ValueError("--android32 requires the 32-bit diamond-virtual board")
+            if args.apps or args.sd or args.usb or args.diagnostic or args.smoke or args.linux:
+                raise ValueError("--android32 is an isolated test without dashboard disks or other test modes")
+            args.offline = args.no_apps = True
         if args.board in TV_PROFILES:
             args.board = TV
             return run_tv(bits, args)
@@ -344,6 +405,9 @@ def main():
         cmd = qemu_args(bits, package, width, height, args)
         if not shutil.which(cmd[0]):
             raise ValueError(f"Missing {cmd[0]}. Install QEMU system emulation.")
+        if args.android32:
+            with tempfile.TemporaryDirectory(prefix="diamond-android32-") as tmp:
+                return android32(cmd, package, Path(tmp), args)
         apps = args.apps or (base / "apps.img" if not args.no_apps and (base / "apps.img").exists() else None)
         print(f"Diamond Emulator · {args.board} · ARM{bits} · {apps or 'standalone dashboard'}", flush=True)
         with tempfile.TemporaryDirectory(prefix="diamond-", dir="/tmp") as scratch:
