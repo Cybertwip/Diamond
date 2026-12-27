@@ -13,6 +13,8 @@ import java.util.concurrent.TimeUnit;
  * missed interval. The caller supplies the time for deterministic tests. */
 final class SyncSchedule {
 	static final long MIN_PERIOD = 15 * 60;
+	private static final long FIRST_RETRY_MS = 30000;
+	private static final long MAX_RETRY_MS = 60 * 60 * 1000;
 	boolean master = true;
 	final List<Settings> settings = new ArrayList<>();
 	final List<Entry> entries = new ArrayList<>();
@@ -22,11 +24,35 @@ final class SyncSchedule {
 		final String authority;
 		boolean automatic;
 		int syncable = -1;
+		long uploadAt;
+		long delayUntil;
+		long retryAt;
+		long retryDelay;
 
 		Settings(Account account, String authority) {
 			this.account = account;
 			this.authority = authority;
 		}
+
+		long readyAt() {
+			return Math.max(delayUntil, retryAt);
+		}
+
+		void completed(SyncResult result, boolean retry, long now) {
+			delayUntil = Math.max(0, TimeUnit.SECONDS.toMillis(result.delayUntil));
+			if (delayUntil <= now)
+				delayUntil = 0;
+			if (retry) {
+				retryDelay = retryDelay == 0 ? FIRST_RETRY_MS : Math.min(MAX_RETRY_MS, retryDelay * 2);
+				retryAt = after(now, retryDelay);
+			} else {
+				retryAt = retryDelay = 0;
+			}
+		}
+	}
+
+	static long after(long now, long delay) {
+		return now > Long.MAX_VALUE - delay ? Long.MAX_VALUE : now + delay;
 	}
 
 	static final class Entry {
@@ -39,8 +65,7 @@ final class SyncSchedule {
 		}
 
 		void advance(long now) {
-			long delay = TimeUnit.SECONDS.toMillis(sync.period);
-			next = delay > Long.MAX_VALUE - now ? Long.MAX_VALUE : now + delay;
+			next = after(now, TimeUnit.SECONDS.toMillis(sync.period));
 		}
 	}
 
@@ -102,7 +127,7 @@ final class SyncSchedule {
 	byte[] save() {
 		Parcel out = Parcel.obtain();
 		try {
-			out.writeInt(1);
+			out.writeInt(2);
 			out.writeInt(master ? 1 : 0);
 			out.writeInt(settings.size());
 			for (Settings s : settings) {
@@ -111,6 +136,10 @@ final class SyncSchedule {
 				out.writeString(s.authority);
 				out.writeInt(s.automatic ? 1 : 0);
 				out.writeInt(s.syncable);
+				out.writeLong(s.uploadAt);
+				out.writeLong(s.delayUntil);
+				out.writeLong(s.retryAt);
+				out.writeLong(s.retryDelay);
 			}
 			out.writeInt(entries.size());
 			for (Entry e : entries) {
@@ -129,7 +158,8 @@ final class SyncSchedule {
 		try {
 			in.unmarshall(bytes, 0, bytes.length);
 			in.setDataPosition(0);
-			if (in.readInt() != 1)
+			int version = in.readInt();
+			if (version != 1 && version != 2)
 				throw new IllegalArgumentException("Unknown sync schedule version");
 			schedule.master = in.readInt() != 0;
 			for (int i = in.readInt(); i > 0; i--) {
@@ -137,6 +167,15 @@ final class SyncSchedule {
 				Settings s = schedule.settings(account, in.readString(), true);
 				s.automatic = in.readInt() != 0;
 				s.syncable = in.readInt();
+				if (version >= 2) {
+					s.uploadAt = in.readLong();
+					s.delayUntil = in.readLong();
+					s.retryAt = in.readLong();
+					s.retryDelay = in.readLong();
+					if (s.uploadAt < 0 || s.delayUntil < 0 || s.retryAt < 0
+					    || s.retryDelay < 0 || s.retryDelay > MAX_RETRY_MS)
+						throw new IllegalArgumentException("Invalid saved sync deadline");
+				}
 			}
 			for (int i = in.readInt(); i > 0; i--) {
 				PeriodicSync sync = PeriodicSync.CREATOR.createFromParcel(in);

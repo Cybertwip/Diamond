@@ -1,12 +1,18 @@
 package android.content;
 
 public final class SyncResult implements android.os.Parcelable {
+	public static final SyncResult ALREADY_IN_PROGRESS = new SyncResult(true);
 	public final SyncStats stats;
 
 	public SyncResult() {
+		this(false);
+	}
+
+	private SyncResult(boolean busy) {
+		syncAlreadyInProgress = busy;
 		stats = new SyncStats();
 	}
-	public boolean syncAlreadyInProgress;
+	public final boolean syncAlreadyInProgress;
 	public boolean tooManyDeletions;
 	public boolean tooManyRetries;
 	public boolean databaseError;
@@ -26,6 +32,36 @@ public final class SyncResult implements android.os.Parcelable {
 
 	public boolean hasError() {
 		return hasSoftError() || hasHardError();
+	}
+
+	public boolean madeSomeProgress() {
+		return stats.numInserts > 0 || stats.numUpdates > 0 || (stats.numDeletes > 0 && !tooManyDeletions);
+	}
+
+	public void clear() {
+		if (syncAlreadyInProgress)
+			throw new UnsupportedOperationException("Cannot reset an in-progress sync result");
+		stats.clear();
+		tooManyDeletions = tooManyRetries = databaseError = false;
+		fullSyncRequested = partialSyncUnavailable = moreRecordsToGet = false;
+		delayUntil = 0;
+	}
+
+	public String toDebugString() {
+		StringBuilder status = new StringBuilder();
+		if (fullSyncRequested) status.append("f1");
+		if (partialSyncUnavailable) status.append("r1");
+		if (hasHardError()) status.append("X1");
+		if (stats.numParseExceptions > 0) status.append('e').append(stats.numParseExceptions);
+		if (stats.numConflictDetectedExceptions > 0) status.append('c').append(stats.numConflictDetectedExceptions);
+		if (stats.numAuthExceptions > 0) status.append('a').append(stats.numAuthExceptions);
+		if (tooManyDeletions) status.append("D1");
+		if (tooManyRetries) status.append("R1");
+		if (databaseError) status.append("b1");
+		if (hasSoftError()) status.append("x1");
+		if (syncAlreadyInProgress) status.append("l1");
+		if (stats.numIoExceptions > 0) status.append('I').append(stats.numIoExceptions);
+		return status.toString();
 	}
 
 	@Override

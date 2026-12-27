@@ -6,28 +6,28 @@ its class, name and JVM descriptor. IDs describe one build only.
 
 ## Coverage checkpoint
 
-The Java and DEX rebuild lists 5,330 candidates, down 123 from the original.
-126 signatures left the inventory and three entered it, including compiler
+The Java and DEX rebuild lists 5,329 candidates, down 124 from the original.
+127 signatures left the inventory and three entered it, including compiler
 renumbering of anonymous classes. Intermediate builds listed 5,393, 5,381,
-5,376, 5,350, 5,347, 5,346, 5,339 and 5,333 candidates. The detector flags
+5,376, 5,350, 5,347, 5,346, 5,339, 5,333 and 5,330 candidates. The detector flags
 correct framework defaults and misses some partial implementations. The
 exact number of missing behaviors is unknown.
 
 | Detector label | Methods |
 | --- | ---: |
 | `empty` | 2,205 |
-| `empty0` | 2,174 |
+| `empty0` | 2,173 |
 | `const` | 594 |
 | `throws` | 192 |
 | `emptythis` | 111 |
 | `returnsarg` | 53 |
 | `logs` | 1 |
 
-All 103 behavior tests passed with the rebuilt DEX on the emulated ARM
-runtime. The suite includes 20 AudioTrack tests, six WebView tests,
-16 activity result and installer tests and 14 notification and photo
-picker tests. The original 47 cover display timing, mode snapshots, filtered listener events,
-process and memory reporting, ART debugging, system properties,
+All 116 behavior tests passed with the rebuilt DEX on the emulated ARM
+runtime. The suite includes 13 new sync tests, 20 AudioTrack tests, six
+WebView tests, 16 activity result and installer tests and 14 notification
+and photo picker tests. The original 47 cover display timing, mode snapshots,
+filtered listener events, process and memory reporting, ART debugging, system properties,
 pointer history, multitouch, joystick axes, preferences, scheduling,
 instrumentation, traffic accounting and media. The display uses the active
 GDK monitor's refresh rate and falls back to 60 Hz when timing is unavailable.
@@ -134,6 +134,32 @@ short streams, recovery after an underrun and playback while switching apps.
 Listen for gaps when looping and confirm that pausing a loop resumes at the
 right sample. The virtual clock cannot measure real output latency.
 
+## ContentResolver sync
+
+The resolver now forwards [changes marked for network sync](https://developer.android.com/reference/android/content/ContentResolver#NOTIFY_SYNC_TO_NETWORK)
+to upload-capable adapters in the package. With automatic sync enabled,
+edits to the same account and authority share a 30-second delay starting at
+the first edit. Observers receive their normal notifications immediately.
+The worker checks for removed accounts before delivering uploads.
+
+The manager handles account initialization, cancellation, and
+[adapter results](https://developer.android.com/reference/android/content/SyncResult).
+It retries temporary failures with increasing delays, respects server
+deadlines and can request a full refresh. A failed upload can retry as a
+two-way sync. A canceled worker cannot queue a retry when it exits.
+Only `ContentResolver.getUserId()` left the detector inventory. The detector
+missed gaps in scheduling and completion because those methods already
+contained queue code.
+
+The ARM tests used a local provider, simulated accounts, a controlled clock
+and real worker threads. They verified version 1 schedule migration,
+delivery of a saved edit once after recreating the manager, independent
+cancellation of periodic and local requests, permission checks and account
+redaction. The primary app process owns the timers. Settings, periodic jobs,
+pending edit deadlines and retry timing survive restart. In-flight operations
+and one-off retry payloads remain in memory. Cross-process delivery, live
+account services and repository updates on the J36 still need device tests.
+
 ## App replays
 
 Offline ARM replays on a virtual display used the 5,350-candidate runtime.
@@ -153,9 +179,9 @@ separate Android UID. Full platform compatibility remains unverified.
 
 ## Implementation order
 
-1. Reproduce and address concrete gaps in activity results, WebView navigation
-   state, streaming media and ContentResolver sync. Check lifecycle, errors,
-   cancellation and cleanup alongside successful calls.
+1. Check account changes and listener delivery during add, remove and rename
+   operations. Verify account visibility, permissions and cancellation before
+   retesting background updates with installed apps.
 2. Exercise the target APKs on Android and ATL with the same inputs. Record
    `ATL_STUB_HITS` to a new file per run and use atl-doctor to compare the
    flows. Prioritize reproducible launch, navigation, rendering, storage and

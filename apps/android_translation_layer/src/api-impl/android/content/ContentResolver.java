@@ -1,7 +1,6 @@
 package android.content;
 
 import android.accounts.Account;
-import android.atl.ATLLoadedApp;
 import android.content.pm.PackageManager.NameNotFoundException;
 import android.content.res.AssetFileDescriptor;
 import android.content.res.Resources;
@@ -17,6 +16,7 @@ import android.os.Bundle;
 import java.util.Objects;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
@@ -260,19 +260,25 @@ public class ContentResolver {
 		notifyChange(uri, observer, syncToNetwork);
 	}
 	public void notifyChange(Uri uri, ContentObserver observer, int flags) {
-		Objects.requireNonNull(uri, "uri");
-		for (ContentObserver o : matchingObservers(uri, observer, flags))
-			o.dispatchChange(o == observer, uri, flags);
+		notifyChange(Collections.singletonList(Objects.requireNonNull(uri, "uri")), observer, flags);
 	}
 	public void notifyChange(Collection<Uri> uris, ContentObserver observer, int flags) {
 		Objects.requireNonNull(uris, "uris");
 		// one notification per observer, carrying all the URIs it matched (as AOSP delivers them)
 		LinkedHashMap<ContentObserver, ArrayList<Uri>> byObserver = new LinkedHashMap<>();
-		for (Uri uri : uris)
+		LinkedHashSet<String> uploads = new LinkedHashSet<>();
+		for (Uri uri : uris) {
+			Objects.requireNonNull(uri, "uri");
+			if ((flags & NOTIFY_SYNC_TO_NETWORK) != 0 && SCHEME_CONTENT.equals(uri.getScheme())
+			    && !TextUtils.isEmpty(uri.getAuthority()))
+				uploads.add(uri.getAuthority());
 			for (ContentObserver o : matchingObservers(uri, observer, flags))
 				byObserver.computeIfAbsent(o, k -> new ArrayList<>()).add(uri);
+		}
 		for (Map.Entry<ContentObserver, ArrayList<Uri>> e : byObserver.entrySet())
-			e.getKey().dispatchChange(e.getKey() == observer, e.getValue(), flags);
+			e.getKey().dispatchChange(e.getKey() == observer, e.getValue(), flags, getUserId());
+		if (!uploads.isEmpty())
+			ATLSyncManager.localChanges(uploads);
 	}
 	private List<ContentObserver> matchingObservers(Uri uri, ContentObserver observer, int flags) {
 		List<String> changed = observedPath(uri);
@@ -297,7 +303,7 @@ public class ContentResolver {
 		return notify;
 	}
 	public int getUserId() {
-		return 0;
+		return android.os.UserHandle.myUserId();
 	}
 	public final void registerContentObserver(Uri uri, boolean notifyForDescendants, ContentObserver observer, int userHandle) {
 		registerContentObserver(uri, notifyForDescendants, observer);
@@ -657,8 +663,7 @@ public class ContentResolver {
 	}
 
 	private static ATLSyncManager syncService(String permission) {
-		ATLLoadedApp.getPrimaryApplication().getApplication().enforceCallingOrSelfPermission(permission, null);
-		return ATLSyncManager.get();
+		return ATLSyncManager.get().withPermission(permission);
 	}
 
 	/* AOSP ContentResolver.startSync() (deprecated) */

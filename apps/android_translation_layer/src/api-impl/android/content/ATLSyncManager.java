@@ -19,9 +19,13 @@ import android.util.Log;
 import android.util.Xml;
 import com.android.internal.R;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import org.xmlpull.v1.XmlPullParser;
 
 /* ATL hosts a package's adapters in its own process. Only the primary
@@ -31,13 +35,16 @@ final class ATLSyncManager {
 	private static final String ACTION = "android.content.SyncAdapter";
 	private static final String PREFS = "atl_sync";
 	private static final long BIND_TIMEOUT = 60000;
-	private static ATLSyncManager instance;
+	private static final long LOCAL_SYNC_DELAY = 30000;
+	private static volatile ATLSyncManager instance;
 
-	private final ATLLoadedApp app;
 	private final Context context;
+	private final LongSupplier clock;
+	private final BiFunction<Intent, ServiceConnection, ComponentName> bindService;
+	private final Consumer<ServiceConnection> unbindService;
 	private final Handler main = new Handler(Looper.getMainLooper());
 	private final SharedPreferences preferences;
-	private final Map<SyncAdapterType, ComponentName> adapters = new LinkedHashMap<>();
+	private final Map<SyncAdapterType, ComponentName> adapters;
 	private final List<Observer> observers = new ArrayList<>();
 	private final List<Operation> work = new ArrayList<>();
 	private final Runnable tick = this::runDue;
@@ -45,8 +52,14 @@ final class ATLSyncManager {
 	private int nextId;
 
 	static synchronized ATLSyncManager get() {
-		if (instance == null)
-			instance = new ATLSyncManager(ATLLoadedApp.getPrimaryApplication());
+		if (instance == null) {
+			ATLLoadedApp app = ATLLoadedApp.getPrimaryApplication();
+			Context context = app.getApplication();
+			// Attaching the application can already have restored the schedule.
+			if (instance == null)
+				instance = new ATLSyncManager(context, discover(context), System::currentTimeMillis,
+				    app::startOrBindService, app::unbindService);
+		}
 		return instance;
 	}
 
@@ -55,9 +68,27 @@ final class ATLSyncManager {
 			get();
 	}
 
-	private ATLSyncManager(ATLLoadedApp app) {
-		this.app = app;
-		context = app.getApplication();
+	ATLSyncManager withPermission(String permission) {
+		context.enforceCallingOrSelfPermission(permission, null);
+		return this;
+	}
+
+	/* resume() restores existing settings. Don't load an application or query
+	 * its account store on the caller's thread for ordinary provider changes. */
+	static void localChanges(Collection<String> authorities) {
+		ATLSyncManager manager = instance;
+		if (manager != null && !android.atl.ATLProcess.isSecondary())
+			manager.scheduleUploads(authorities);
+	}
+
+	ATLSyncManager(Context context, Map<SyncAdapterType, ComponentName> adapters, LongSupplier clock,
+	               BiFunction<Intent, ServiceConnection, ComponentName> bindService,
+	               Consumer<ServiceConnection> unbindService) {
+		this.context = context;
+		this.adapters = new LinkedHashMap<>(adapters);
+		this.clock = clock;
+		this.bindService = bindService;
+		this.unbindService = unbindService;
 		preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
 		SyncSchedule restored = null;
 		try {
@@ -68,16 +99,22 @@ final class ATLSyncManager {
 			Log.w(TAG, "Cannot read saved sync settings", e);
 		}
 		schedule = restored == null ? new SyncSchedule() : restored;
-		PackageManager pm = context.getPackageManager();
-		Intent query = new Intent(ACTION).setPackage(context.getPackageName());
-		for (ResolveInfo match : pm.queryIntentServices(query, PackageManager.GET_META_DATA))
-			register(pm, match.serviceInfo);
 		arm();
 	}
 
-	private void register(PackageManager pm, ServiceInfo service) {
-		if (service == null || !service.enabled || !context.getPackageName().equals(service.packageName))
-			return;
+	private static Map<SyncAdapterType, ComponentName> discover(Context context) {
+		Map<SyncAdapterType, ComponentName> adapters = new LinkedHashMap<>();
+		PackageManager pm = context.getPackageManager();
+		Intent query = new Intent(ACTION).setPackage(context.getPackageName());
+		for (ResolveInfo match : pm.queryIntentServices(query, PackageManager.GET_META_DATA)) {
+			ServiceInfo service = match.serviceInfo;
+			if (service != null && service.enabled && context.getPackageName().equals(service.packageName))
+				register(adapters, pm, service);
+		}
+		return adapters;
+	}
+
+	private static void register(Map<SyncAdapterType, ComponentName> adapters, PackageManager pm, ServiceInfo service) {
 		try (XmlResourceParser xml = service.loadXmlMetaData(pm, ACTION)) {
 			if (xml == null)
 				return;
@@ -116,21 +153,58 @@ final class ATLSyncManager {
 		arm();
 	}
 
+	private synchronized void scheduleUploads(Collection<String> authorities) {
+		if (!schedule.master || adapters.isEmpty())
+			return;
+		boolean changed = false;
+		long deadline = SyncSchedule.after(clock.getAsLong(), LOCAL_SYNC_DELAY);
+		for (SyncSchedule.Settings s : schedule.settings) {
+			if (s.uploadAt != 0 || !s.automatic || s.syncable == 0 || !authorities.contains(s.authority))
+				continue;
+			for (SyncAdapterType type : adapters.keySet()) {
+				if (type.authority.equals(s.authority) && type.accountType.equals(s.account.type) && type.supportsUploading()) {
+					// Keep the first deadline even if the provider is continuously updated.
+					s.uploadAt = deadline;
+					changed = true;
+					break;
+				}
+			}
+		}
+		if (changed) {
+			save();
+			notifyObservers(ContentResolver.SYNC_OBSERVER_TYPE_PENDING);
+		}
+	}
+
 	private void arm() {
 		main.removeCallbacks(tick);
+		long now = clock.getAsLong();
+		long next = dispatch(now);
 		if (android.atl.ATLProcess.isSecondary())
 			return;
-		long next = Long.MAX_VALUE;
 		for (SyncSchedule.Entry e : schedule.entries)
 			if (schedule.enabled(e.sync.account, e.sync.authority))
 				next = Math.min(next, e.next);
+		for (SyncSchedule.Settings s : schedule.settings)
+			if (s.uploadAt != 0 && schedule.master && s.automatic && s.syncable != 0)
+				next = Math.min(next, Math.max(s.uploadAt, s.readyAt()));
 		if (next != Long.MAX_VALUE)
-			main.postDelayed(tick, Math.max(0, next - System.currentTimeMillis()));
+			main.postDelayed(tick, Math.max(0, next - now));
 	}
 
-	private synchronized void runDue() {
-		long now = System.currentTimeMillis();
+	synchronized void runDue() {
+		long now = clock.getAsLong();
 		boolean changed = false;
+		for (SyncSchedule.Settings s : schedule.settings) {
+			if (s.uploadAt == 0 || s.uploadAt > now || s.readyAt() > now
+			    || !schedule.master || !s.automatic || s.syncable == 0)
+				continue;
+			s.uploadAt = 0;
+			changed = true;
+			Bundle extras = new Bundle();
+			extras.putBoolean(ContentResolver.SYNC_EXTRAS_UPLOAD, true);
+			request(s.account, s.authority, extras, false, true);
+		}
 		for (SyncSchedule.Entry e : schedule.entries) {
 			PeriodicSync s = e.sync;
 			if (e.next <= now && schedule.enabled(s.account, s.authority)) {
@@ -146,7 +220,7 @@ final class ATLSyncManager {
 	}
 
 	synchronized void periodic(Account account, String authority, Bundle extras, long period, long flex) {
-		schedule.put(account, authority, extras, period, flex, System.currentTimeMillis());
+		schedule.put(account, authority, extras, period, flex, clock.getAsLong());
 		settingsChanged();
 	}
 
@@ -169,6 +243,10 @@ final class ATLSyncManager {
 		if (enabled != schedule.master) {
 			schedule.master = enabled;
 			settingsChanged();
+			if (enabled)
+				for (SyncSchedule.Settings s : schedule.settings)
+					if (s.automatic && s.syncable != 0)
+						request(s.account, s.authority, new Bundle(), false);
 		}
 	}
 
@@ -205,10 +283,24 @@ final class ATLSyncManager {
 		if (s.syncable != normalized) {
 			s.syncable = normalized;
 			settingsChanged();
+			if (normalized > 0 && schedule.enabled(account, authority))
+				request(account, authority, new Bundle(), false);
 		}
 	}
 
 	private void settingsChanged() {
+		boolean removed = false;
+		for (SyncSchedule.Settings s : schedule.settings) {
+			if (s.uploadAt != 0 && (!schedule.master || !s.automatic || s.syncable == 0)) {
+				s.uploadAt = 0;
+				removed = true;
+			}
+		}
+		for (Operation op : new ArrayList<>(work))
+			if (op.worker == null && !op.allowed())
+				op.done();
+		if (removed)
+			notifyObservers(ContentResolver.SYNC_OBSERVER_TYPE_PENDING);
 		save();
 		notifyObservers(ContentResolver.SYNC_OBSERVER_TYPE_SETTINGS);
 	}
@@ -249,42 +341,52 @@ final class ATLSyncManager {
 	}
 
 	void request(Account account, String authority, Bundle extras, boolean periodic) {
+		request(account, authority, extras, periodic, false);
+	}
+
+	private void request(Account account, String authority, Bundle extras, boolean periodic, boolean localChange) {
 		Bundle copy = extras == null ? new Bundle() : new Bundle(extras);
 		ContentResolver.validateSyncExtrasBundle(copy);
+		if (copy.getBoolean(ContentResolver.SYNC_EXTRAS_MANUAL)) {
+			copy.putBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_SETTINGS, true);
+			copy.putBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_BACKOFF, true);
+		}
 		for (Map.Entry<SyncAdapterType, ComponentName> entry : adapters.entrySet()) {
 			SyncAdapterType type = entry.getKey();
 			if ((authority != null && !type.authority.equals(authority))
-			    || (account != null && !type.accountType.equals(account.type)))
+			    || (account != null && !type.accountType.equals(account.type))
+			    || (copy.getBoolean(ContentResolver.SYNC_EXTRAS_UPLOAD) && !type.supportsUploading()))
 				continue;
 			Account[] accounts = account == null ? AccountManager.get(context).getAccountsByType(type.accountType)
 			                                     : new Account[] {account};
 			for (Account target : accounts)
-				enqueue(new Operation(target, type, entry.getValue(), new Bundle(copy), periodic));
+				enqueue(new Operation(target, type, entry.getValue(), new Bundle(copy), periodic ? copy : null, localChange));
 		}
 	}
 
 	private synchronized void enqueue(Operation op) {
-		if (syncable(op.account, op.type.authority) == 0)
-			return;
-		if (!op.extras.getBoolean(ContentResolver.SYNC_EXTRAS_MANUAL)
-		    && !op.extras.getBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_SETTINGS)
-		    && !op.extras.getBoolean(ContentResolver.SYNC_EXTRAS_INITIALIZE)
-		    && !schedule.enabled(op.account, op.type.authority))
+		if (!op.allowed())
 			return;
 		for (Operation other : work)
 			if (other.info == null && op.sameRequest(other))
 				return;
 		work.add(op);
 		notifyObservers(ContentResolver.SYNC_OBSERVER_TYPE_PENDING);
-		dispatch();
+		arm();
 	}
 
 	/* Preserve ordering for a serial adapter, allow parallel accounts only
 	 * for a service that opted into it. These callbacks all run on main. */
-	private void dispatch() {
+	private long dispatch(long now) {
+		long next = Long.MAX_VALUE;
 		for (Operation op : work) {
 			if (op.binding || op.cancelled)
 				continue;
+			long readyAt = op.readyAt();
+			if (readyAt > now) {
+				next = Math.min(next, readyAt);
+				continue;
+			}
 			boolean busy = false;
 			for (Operation running : work) {
 				if (running.binding && running.component.equals(op.component)
@@ -298,9 +400,14 @@ final class ATLSyncManager {
 				main.post(op::bind);
 			}
 		}
+		return next;
 	}
 
 	synchronized boolean has(Account account, String authority, boolean active) {
+		if (!active)
+			for (SyncSchedule.Settings s : schedule.settings)
+				if (s.uploadAt != 0 && SyncSchedule.matches(account, authority, s.account, s.authority))
+					return true;
 		for (Operation op : work)
 			if (SyncSchedule.matches(account, authority, op.account, op.type.authority) && (op.info != null) == active)
 				return true;
@@ -321,15 +428,29 @@ final class ATLSyncManager {
 	}
 
 	synchronized void cancel(Account account, String authority, Bundle periodicExtras) {
+		boolean removed = false;
+		if (periodicExtras == null) {
+			for (SyncSchedule.Settings s : schedule.settings) {
+				if (s.uploadAt != 0 && SyncSchedule.matches(account, authority, s.account, s.authority)) {
+					s.uploadAt = 0;
+					removed = true;
+				}
+			}
+		}
 		for (Operation op : new ArrayList<>(work)) {
-			if (!SyncSchedule.matches(account, authority, op.account, op.type.authority)
-			    || (periodicExtras != null && (!op.periodic || !PeriodicSync.syncExtrasEquals(periodicExtras, op.extras))))
+			if (op.cancelled || !SyncSchedule.matches(account, authority, op.account, op.type.authority)
+			    || (periodicExtras != null && (op.periodicExtras == null
+			        || !PeriodicSync.syncExtrasEquals(periodicExtras, op.periodicExtras))))
 				continue;
 			op.cancelled = true;
 			if (op.worker == null)
 				op.done();
 			else
 				main.post(op::interrupt);
+		}
+		if (removed) {
+			save();
+			notifyObservers(ContentResolver.SYNC_OBSERVER_TYPE_PENDING);
 		}
 	}
 
@@ -338,7 +459,8 @@ final class ATLSyncManager {
 		final SyncAdapterType type;
 		final ComponentName component;
 		final Bundle extras;
-		final boolean periodic;
+		final Bundle periodicExtras;
+		final boolean localChange;
 		final Runnable timeout = this::done;
 		boolean binding;
 		boolean bound;
@@ -346,17 +468,35 @@ final class ATLSyncManager {
 		SyncInfo info;
 		AbstractThreadedSyncAdapter adapter;
 		Thread worker;
+		boolean initialize;
+		boolean fullRefresh;
 
-		Operation(Account account, SyncAdapterType type, ComponentName component, Bundle extras, boolean periodic) {
+		Operation(Account account, SyncAdapterType type, ComponentName component, Bundle extras,
+		          Bundle periodicExtras, boolean localChange) {
 			this.account = account;
 			this.type = type;
 			this.component = component;
 			this.extras = extras;
-			this.periodic = periodic;
+			this.periodicExtras = periodicExtras;
+			this.localChange = localChange;
+		}
+
+		boolean allowed() {
+			int state = syncable(account, type.authority);
+			return state != 0 && (state < 0 || extras.getBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_SETTINGS)
+			    || extras.getBoolean(ContentResolver.SYNC_EXTRAS_INITIALIZE) || schedule.enabled(account, type.authority));
+		}
+
+		long readyAt() {
+			if (extras.getBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_BACKOFF))
+				return 0;
+			SyncSchedule.Settings settings = schedule.settings(account, type.authority, false);
+			return settings == null ? 0 : settings.readyAt();
 		}
 
 		boolean sameRequest(Operation other) {
-			return periodic == other.periodic && type.equals(other.type) && account.equals(other.account)
+			return (periodicExtras == null) == (other.periodicExtras == null)
+			    && type.equals(other.type) && account.equals(other.account)
 			    && PeriodicSync.syncExtrasEquals(extras, other.extras);
 		}
 
@@ -365,13 +505,15 @@ final class ATLSyncManager {
 				if (!work.contains(this))
 					return;
 				try {
-					bound = app.startOrBindService(new Intent(ACTION).setComponent(component), this) != null;
+					bound = bindService.apply(new Intent(ACTION).setComponent(component), this) != null;
 				} catch (SecurityException e) {
 					Log.w(TAG, "Cannot bind sync adapter " + component, e);
 				}
-				if (bound)
+				if (bound && !work.contains(this))
+					unbindService.accept(this);
+				else if (bound && worker == null)
 					main.postDelayed(timeout, BIND_TIMEOUT);
-				else
+				else if (!bound)
 					done();
 			}
 		}
@@ -385,12 +527,29 @@ final class ATLSyncManager {
 		public void onServiceConnected(ComponentName name, IBinder service) {
 			synchronized (ATLSyncManager.this) {
 				main.removeCallbacks(timeout);
-				if (!work.contains(this) || !(service instanceof AbstractThreadedSyncAdapter.SyncAdapterBinder)
-				    || (periodic && !schedule.enabled(account, type.authority))) {
+				if (worker != null || !work.contains(this))
+					return;
+				if (!(service instanceof AbstractThreadedSyncAdapter.SyncAdapterBinder) || !allowed()) {
 					done();
 					return;
 				}
 				adapter = ((AbstractThreadedSyncAdapter.SyncAdapterBinder)service).getSyncAdapter();
+				initialize = extras.getBoolean(ContentResolver.SYNC_EXTRAS_INITIALIZE);
+				if (!initialize && syncable(account, type.authority) < 0) {
+					try {
+						if (!adapter.onUnsyncableAccount()) {
+							done();
+							return;
+						}
+					} catch (RuntimeException e) {
+						Log.w(TAG, "Cannot check account readiness for " + type.authority, e);
+						done();
+						return;
+					}
+					if (!work.contains(this))
+						return;
+					initialize = syncable(account, type.authority) < 0;
+				}
 				info = new SyncInfo(++nextId, account, type.authority, SystemClock.elapsedRealtime());
 				worker = new Thread(this::perform, "SyncAdapterThread-" + nextId);
 				notifyObservers(ContentResolver.SYNC_OBSERVER_TYPE_PENDING | ContentResolver.SYNC_OBSERVER_TYPE_ACTIVE);
@@ -400,24 +559,38 @@ final class ATLSyncManager {
 
 		void perform() {
 			SyncResult result = new SyncResult();
+			Bundle arguments = initialize ? new Bundle() : new Bundle(extras);
+			if (initialize)
+				arguments.putBoolean(ContentResolver.SYNC_EXTRAS_INITIALIZE, true);
+			boolean delivered = false;
 			try {
 				if (cancelled)
 					return;
-				if (adapter.autoInitialize && extras.getBoolean(ContentResolver.SYNC_EXTRAS_INITIALIZE)) {
-					if (syncable(account, type.authority) < 0)
-						syncable(account, type.authority, 1);
+				// A delayed edit may outlive its account. Consult the account
+				// service on the worker, never in the provider's notifyChange().
+				if (localChange && !java.util.Arrays.asList(AccountManager.get(context)
+				    .getAccountsByType(type.accountType)).contains(account))
+					return;
+				if (adapter.autoInitialize && initialize) {
+					synchronized (ATLSyncManager.this) {
+						if (!cancelled && syncable(account, type.authority) < 0)
+							syncable(account, type.authority, 1);
+					}
 					return;
 				}
 				try (ContentProviderClient provider = context.getContentResolver().acquireContentProviderClient(type.authority)) {
-					if (provider != null && !cancelled)
-						adapter.onPerformSync(account, new Bundle(extras), type.authority, provider, result);
+					if (provider != null && !cancelled) {
+						adapter.onPerformSync(account, arguments, type.authority, provider, result);
+						delivered = true;
+					}
 				}
 			} catch (SecurityException e) {
-				adapter.onSecurityException(account, extras, type.authority, result);
+				adapter.onSecurityException(account, arguments, type.authority, result);
 			} catch (RuntimeException e) {
 				Log.e(TAG, "Sync failed for " + type.authority, e);
 			} finally {
-				main.post(this::done);
+				SyncResult completed = delivered ? result : null;
+				main.post(() -> finish(completed));
 			}
 		}
 
@@ -427,15 +600,57 @@ final class ATLSyncManager {
 		}
 
 		void done() {
+			finish(null);
+		}
+
+		void finish(SyncResult result) {
 			synchronized (ATLSyncManager.this) {
 				if (!work.remove(this))
 					return;
 				main.removeCallbacks(timeout);
 				if (bound)
-					app.unbindService(this);
+					unbindService.accept(this);
 				notifyObservers(info == null ? ContentResolver.SYNC_OBSERVER_TYPE_PENDING : ContentResolver.SYNC_OBSERVER_TYPE_ACTIVE);
-				dispatch();
+				if (!cancelled && result != null)
+					handleResult(result);
+				arm();
 			}
 		}
+
+		void handleResult(SyncResult result) {
+			boolean retry = shouldRetry(result, extras);
+			SyncSchedule.Settings s = schedule.settings(account, type.authority, false);
+			if (retry || result.delayUntil > 0 || (s != null && s.readyAt() != 0)) {
+				if (s == null)
+					s = schedule.settings(account, type.authority, true);
+				s.completed(result, retry, clock.getAsLong());
+				save();
+			}
+			if (retry) {
+				Bundle again = new Bundle(extras);
+				again.remove(ContentResolver.SYNC_EXTRAS_IGNORE_BACKOFF);
+				again.remove(ContentResolver.SYNC_EXTRAS_SCHEDULE_AS_EXPEDITED_JOB);
+				if (!result.syncAlreadyInProgress)
+					again.remove(ContentResolver.SYNC_EXTRAS_UPLOAD);
+				Operation op = new Operation(account, type, component, again, periodicExtras, localChange);
+				op.fullRefresh = fullRefresh;
+				enqueue(op);
+			}
+			if (result.fullSyncRequested && !fullRefresh) {
+				Operation op = new Operation(account, type, component, new Bundle(), null, localChange);
+				op.fullRefresh = true;
+				enqueue(op);
+			}
+		}
+	}
+
+	static boolean shouldRetry(SyncResult result, Bundle extras) {
+		if (result.syncAlreadyInProgress)
+			return true;
+		if (!result.hasError() || extras.getBoolean(ContentResolver.SYNC_EXTRAS_DO_NOT_RETRY))
+			return false;
+		if (extras.getBoolean(ContentResolver.SYNC_EXTRAS_UPLOAD))
+			return true; // Retry an upload as a two-way sync.
+		return !result.tooManyRetries && (result.hasSoftError() || result.madeSomeProgress());
 	}
 }
