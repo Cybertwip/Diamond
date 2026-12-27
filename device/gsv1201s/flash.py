@@ -123,14 +123,19 @@ def connected_displays():
 
 
 def snapshot(compare, result):
-    if not compare:
-        return inventory()
     def outputs():
         try:
-            return Counter(connected_displays())
+            return Counter("".join(c for c in " ".join(name.split())[:120] if c.isprintable())
+                           or "Display" for name in connected_displays())
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-            result["display_error"] = "Display inventory unavailable. Only USB was compared."
+            result["display_error"] = "Display inventory unavailable. Only USB was checked."
             return Counter()
+
+    if not compare:
+        displays = outputs()
+        if "display_error" not in result:
+            result["displays_now"] = sorted(displays.elements())
+        return inventory()
 
     def pause(message):
         print(message, end=" ", file=sys.stderr, flush=True)
@@ -141,9 +146,12 @@ def snapshot(compare, result):
     previous = outputs()
     pause("Connect the adapter and HDMI monitor only. Wait for detection, then press Enter.")
     added = Counter(inventory()) - before
-    displays = outputs() - previous
+    current = outputs()
     if "display_error" not in result:
-        result["displays_added"] = sorted(" ".join(name.split())[:120] or "Display" for name in displays.elements())
+        result["displays_before"] = sorted(previous.elements())
+        result["displays_now"] = sorted(current.elements())
+        result["displays_added"] = sorted((current - previous).elements())
+        result["displays_removed"] = sorted((previous - current).elements())
     return list(added.elements())
 
 
@@ -220,15 +228,19 @@ def main(argv=None):
             print(f"{device['id']}  {device['name']}  ({evidence}, identity unverified)")
         if "display_error" in result:
             print(result["display_error"])
-        if "displays_added" in result:
-            if result["displays_added"]:
-                print("New displays detected through the host video output")
-                for name in result["displays_added"]:
-                    print("  " + "".join(ch for ch in name if ch.isprintable()))
-            else:
-                print("No new display detected.")
+        if "displays_before" in result:
+            print("Displays before plug-in    " + (", ".join(result["displays_before"]) or "none"))
+        if "displays_now" in result:
+            print("Displays connected now     " + (", ".join(result["displays_now"]) or "none"))
+        if result.get("displays_added"):
+            print("New displays              " + ", ".join(result["displays_added"]))
+        elif result.get("displays_removed"):
+            print("Displays disconnected     " + ", ".join(result["displays_removed"]))
+        elif result.get("displays_now") and args.compare:
+            print("The same displays were present in both readings.")
         if not offline and not result["devices"] and "error" not in result:
-            print("No matching USB entries. A working DP-to-HDMI bridge can be invisible on USB.")
+            print(("No new matching USB entries." if args.compare else "No matching USB entries.")
+                  + " A working DP-to-HDMI bridge can be invisible on USB.")
             if not args.compare:
                 print("To compare before and after plug-in, run ./flash gsv1201s probe --compare")
         print(BLOCKER)

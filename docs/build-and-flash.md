@@ -82,9 +82,11 @@ Run these commands from the project root.
 ./flash gsv1201s probe --compare
 ```
 
-Follow the prompts to disconnect the adapter and then reconnect it with
-only an HDMI monitor attached. The comparison lists new USB devices and
-displays. A monitor alone indicates a display path. A Billboard or DFU
+The first command shows currently detected displays. Follow the prompts
+of the second command to disconnect the adapter and then reconnect it with
+only an HDMI monitor attached. It shows both display readings and any new
+USB devices. A monitor present in both readings is still connected.
+A monitor alone indicates a display path. A Billboard or DFU
 entry needs independent identification before it can be linked to the chip.
 Use `./flash list gsv1201s --json` for a read-only USB report or
 `--device VID:PID` to filter it.

@@ -21,6 +21,11 @@ DFU = ("1234:abcd", "GSV1201S", ("matching name", "DFU mode"))
 
 
 class AdapterProbe(unittest.TestCase):
+    def setUp(self):
+        displays = patch.object(probe, "connected_displays", return_value=[])
+        self.displays = displays.start()
+        self.addCleanup(displays.stop)
+
     def invoke(self, *args, status=0):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -40,6 +45,17 @@ class AdapterProbe(unittest.TestCase):
             found = self.invoke("--device", "1234:ABCD")
             self.assertEqual([d["id"] for d in found["devices"]], ["1234:abcd"])
             self.assertEqual(self.invoke("--device", "ffff:ffff")["devices"], [])
+
+    def test_unchanged_monitor_is_still_connected(self):
+        self.displays.return_value = ["M260VA-MX"]
+        with patch.object(probe, "inventory", return_value=[HUB]), \
+             patch.object(sys, "stdin", io.StringIO("\n\n")), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.invoke()["displays_now"], ["M260VA-MX"])
+            report = self.invoke("--compare")
+            self.assertEqual(report["displays_before"], ["M260VA-MX"])
+            self.assertEqual(report["displays_now"], ["M260VA-MX"])
+            self.assertEqual(report["displays_added"], [])
+            self.assertEqual(report["displays_removed"], [])
 
     def test_linux_descriptors(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -104,6 +120,7 @@ class AdapterProbe(unittest.TestCase):
             candidate = Path(tmp) / "input"
             candidate.write_bytes(b"unknown")
             info = self.invoke("--dry-run", "--image", str(candidate), "--yes", "--reboot")
+            self.displays.assert_not_called()
             self.assertEqual(info["chip_programming_reference"]["socket"], "QFN48(6x6)-AG145")
             self.assertEqual(info["image"]["sha256"], hashlib.sha256(b"unknown").hexdigest())
             self.assertIsNone(info["image"]["compatible"])
