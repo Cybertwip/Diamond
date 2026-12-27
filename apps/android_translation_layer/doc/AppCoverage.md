@@ -6,28 +6,27 @@ its class, name and JVM descriptor. IDs describe one build only.
 
 ## Coverage checkpoint
 
-The Java and DEX rebuild lists 5,333 candidates, down 120 from the original.
-123 signatures left the inventory and three entered it, including compiler
+The Java and DEX rebuild lists 5,330 candidates, down 123 from the original.
+126 signatures left the inventory and three entered it, including compiler
 renumbering of anonymous classes. Intermediate builds listed 5,393, 5,381,
-5,376, 5,350, 5,347, 5,346 and 5,339 candidates. The detector flags correct framework
-defaults and misses some partial implementations. The exact number of
-missing behaviors is unknown.
+5,376, 5,350, 5,347, 5,346, 5,339 and 5,333 candidates. The detector flags
+correct framework defaults and misses some partial implementations. The
+exact number of missing behaviors is unknown.
 
 | Detector label | Methods |
 | --- | ---: |
 | `empty` | 2,205 |
-| `empty0` | 2,177 |
+| `empty0` | 2,174 |
 | `const` | 594 |
 | `throws` | 192 |
 | `emptythis` | 111 |
 | `returnsarg` | 53 |
 | `logs` | 1 |
 
-All 95 behavior tests passed with the rebuilt DEX on the emulated ARM
-runtime. The suite includes 12 AudioTrack tests, six WebView tests,
+All 103 behavior tests passed with the rebuilt DEX on the emulated ARM
+runtime. The suite includes 20 AudioTrack tests, six WebView tests,
 16 activity result and installer tests and 14 notification and photo
-picker tests. The original
-47 cover display timing, mode snapshots, filtered listener events,
+picker tests. The original 47 cover display timing, mode snapshots, filtered listener events,
 process and memory reporting, ART debugging, system properties,
 pointer history, multitouch, joystick axes, preferences, scheduling,
 instrumentation, traffic accounting and media. The display uses the active
@@ -85,6 +84,26 @@ unavailable operations on PCM tracks according to the
 The ALSA mixer offers neither hardware offload nor multi-stream presentation
 selection. It reports the normal performance mode for both hints.
 
+## Static audio
+
+Three more signatures left the inventory. Static tracks keep their samples
+across playback and use a separate ALSA queue. Each write replaces the
+beginning of the sample buffer. Playback waits for the first complete frame.
+
+- [Loop points](https://developer.android.com/reference/android/media/AudioTrack#setLoopPoints(int,int,int))
+  support finite repeats and continuous playback. A finite loop finishes by
+  playing the rest of the buffer. The
+  [minimum loop length](https://android.googlesource.com/platform/frameworks/av/+/ad3af33/include/private/media/AudioTrackShared.h)
+  is 16 frames.
+- [Seeking](https://developer.android.com/reference/android/media/AudioTrack#setPlaybackHeadPosition(int))
+  changes the source position and preserves the cumulative frame counter.
+  A seek to or beyond the loop end disables looping.
+- [Reloading](https://developer.android.com/reference/android/media/AudioTrack#reloadStaticData())
+  rewinds the sample and resets the counter. Stopping also clears the loop.
+  Pause uses the ALSA delay to keep unplayed frames available for resume.
+
+## Audio validation
+
 `AudioTrackTest` uses the ALSA plugin in `test/alsa/track_output.c`. For an
 isolated ARMhf build of the JNI code, keep Meson's forced include of
 `src/api-impl-jni/atl_jni_arm.h`. The write methods pass a float before
@@ -99,14 +118,21 @@ pcm_type.atlfixture { lib "/build/audio-check/libasound_module_pcm_atlfixture.so
 pcm.!default { type atlfixture }
 ```
 
-The plugin keeps the playback clock still to make queue boundaries and blocked
-writes reproducible. The ARM run started at 64 frames after writes of 63 and
-one frame. Releasing a full 1,024-frame track interrupted a 2,048-frame
-write and returned the accepted 1,024 frames.
+Set `ATL_TEST_PCM` in the test process to a dedicated, writable scratch file
+such as `/build/test-home/atl-test.pcm`. Opening each virtual output truncates
+this file. The first four bytes hold the test clock in frames, followed by
+the PCM16 samples. Run these tests serially.
+
+The ARM run started a stream at 64 frames after writes of 63 and one frame.
+Releasing a full 1,024-frame track interrupted a 2,048-frame write and
+returned the accepted 1,024 frames. The static tests compared captured
+samples across output blocks, repeated loops, a pause inside a loop, seeks,
+reloads and float conversion. All 20 audio tests passed three more times.
 
 On the J36, check audible output, pause and resume,
 short streams, recovery after an underrun and playback while switching apps.
-Static track looping, rewinding and reloading still need implementation.
+Listen for gaps when looping and confirm that pausing a loop resumes at the
+right sample. The virtual clock cannot measure real output latency.
 
 ## App replays
 

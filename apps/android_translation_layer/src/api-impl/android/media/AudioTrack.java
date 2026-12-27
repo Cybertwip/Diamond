@@ -67,7 +67,9 @@ public class AudioTrack implements AudioRouting {
 	// them before flush or release takes this lock and resets the PCM.
 	private final Object writeLock = new Object();
 	private volatile int playbackHeadPosition = 0;
-	private float volume = 1.f;
+	private volatile float volume = 1.f;
+	private volatile StaticBuffer staticBuffer;
+	private volatile Thread staticWriter;
 	private AudioAttributes mConfiguredAudioAttributes;
 	private android.media.metrics.LogSessionId mLogSessionId = android.media.metrics.LogSessionId.LOG_SESSION_ID_NONE;
 	private int mMarkerPosition;
@@ -133,6 +135,8 @@ public class AudioTrack implements AudioRouting {
 		mPlaybackRate = sampleRateInHz;
 		native_constructor(streamType, sampleRateInHz, channelMask, channelCount, encoding, bufferSizeInBytes, mode);
 		startThresholdInFrames = bufferSizeInFrames;
+		if (pcm_handle != 0 && mode == MODE_STATIC)
+			staticBuffer = new StaticBuffer(bufferSizeInBytes, frameSize(), encoding);
 	}
 
 	public AudioTrack(int streamType, int sampleRateInHz, int channelConfig, int audioFormat, int bufferSizeInBytes, int mode, int sessionId) {
@@ -334,6 +338,126 @@ public class AudioTrack implements AudioRouting {
 			throw new IllegalStateException("AudioTrack is not initialized");
 	}
 
+	/* A static track owns one sample buffer. Its cursor is the source frame at
+	 * the last seek or pause. The playback counter also includes repetitions. */
+	private static final class StaticBuffer {
+		final byte[] data;
+		final int frameBytes;
+		final int capacity;
+		volatile boolean loaded;
+		int position, loopStart, loopEnd, loops;
+		volatile long queued;
+
+		StaticBuffer(int bytes, int frameBytes, int encoding) {
+			this.frameBytes = frameBytes;
+			capacity = bytes / frameBytes;
+			data = new byte[bytes];
+			if (encoding == AudioFormat.ENCODING_PCM_8BIT)
+				java.util.Arrays.fill(data, (byte)128);
+		}
+
+		// Static writes replace the prefix, even when playback is in progress.
+		// Only lock the copy, never hold the sample buffer while waiting on ALSA.
+		synchronized int write(Object source, int offset, int size) {
+			int unit = source instanceof float[] ? 4 : source instanceof short[] ? 2 : 1;
+			int bytes = Math.min(size, data.length / unit) * unit;
+			bytes -= bytes % frameBytes;
+			if (bytes == 0)
+				return 0;
+			if (source instanceof byte[]) {
+				System.arraycopy(source, offset, data, 0, bytes);
+			} else if (source instanceof ByteBuffer) {
+				((ByteBuffer)source).get(data, 0, bytes);
+			} else {
+				ByteBuffer dest = ByteBuffer.wrap(data).order(java.nio.ByteOrder.nativeOrder());
+				if (source instanceof short[])
+					dest.asShortBuffer().put((short[])source, offset, bytes / 2);
+				else
+					dest.asFloatBuffer().put((float[])source, offset, bytes / 4);
+			}
+			loaded = true;
+			return bytes / unit;
+		}
+
+		// Translate a linear frame count into a position in [loopStart, loopEnd).
+		// Once the final repetition finishes, playback continues through the tail.
+		private long wraps(long frame) {
+			if (loops == 0 || frame < loopEnd)
+				return 0;
+			long count = (frame - loopStart) / (loopEnd - loopStart);
+			return loops < 0 ? count : Math.min(count, loops);
+		}
+
+		synchronized int fill(byte[] block) {
+			int frames = block.length / frameBytes;
+			int copied = 0;
+			while (copied < frames) {
+				long frame = position + queued + copied;
+				long repeated = wraps(frame);
+				int source = (int)(frame - repeated * (loopEnd - loopStart));
+				int end = loops == repeated ? capacity : loopEnd;
+				int count = Math.min(end - source, frames - copied);
+				if (count <= 0)
+					break;
+				System.arraycopy(data, source * frameBytes, block, copied * frameBytes, count * frameBytes);
+				copied += count;
+			}
+			return copied;
+		}
+
+		// Drop unplayed queued frames on pause. Resume at the audible cursor,
+		// with only the repetitions already heard deducted from the loop count.
+		int pause(int delay) {
+			long played = Math.max(0L, queued - delay);
+			long frame = position + played;
+			long repeated = wraps(frame);
+			position = (int)(frame - repeated * (loopEnd - loopStart));
+			if (loops > 0)
+				loops -= (int)repeated;
+			queued = 0;
+			return (int)played;
+		}
+	}
+
+	private synchronized int writeStatic(Object source, int offset, int size) {
+		if (staticBuffer == null)
+			return ERROR_INVALID_OPERATION;
+		return staticBuffer.write(source, offset, size);
+	}
+
+	private void playStatic(StaticBuffer buffer) {
+		// Reuse one small block, including when a short loop repeats indefinitely.
+		int frames = Math.max(1, Math.min(1024, bufferSizeInFrames / 4));
+		byte[] block = new byte[frames * buffer.frameBytes];
+		for (;;) {
+			int delay;
+			synchronized (writeLock) {
+				if (Thread.currentThread() != staticWriter)
+					return;
+				int count = buffer.fill(block);
+				if (count > 0) {
+					updateEffect();
+					int written = native_write(block, 0, count, volume, true);
+					if (written > 0) {
+						buffer.queued += written;
+						continue;
+					}
+				}
+				delay = native_getPlaybackDelay(false);
+				if (delay == 0 || count > 0) {
+					AudioManager.updateMusicOutput(musicOutput, streamType, false);
+					return;
+				}
+			}
+			// Let the last queued frames drain without holding up pause or release.
+			try {
+				Thread.sleep(Math.max(1, Math.min(25, 1000L * delay / sampleRateInHz)));
+			} catch (InterruptedException e) {
+				return;
+			}
+		}
+	}
+
 	public synchronized void play() {
 		requireInitialized();
 		if (playbackState == PLAYSTATE_PLAYING)
@@ -341,15 +465,32 @@ public class AudioTrack implements AudioRouting {
 		native_play();
 		playbackState = PLAYSTATE_PLAYING;
 		AudioManager.updateMusicOutput(musicOutput, streamType, pcm_handle != 0);
+		if (mode == MODE_STATIC) {
+			StaticBuffer buffer = staticBuffer;
+			staticWriter = new Thread(() -> playStatic(buffer), "AudioTrack-static");
+			staticWriter.setDaemon(true);
+			staticWriter.start();
+		}
 	}
 
 	/* like AOSP for streaming tracks: what was written before is still played out */
 	public synchronized void stop() {
 		requireInitialized();
+		if (playbackState == PLAYSTATE_STOPPED)
+			return;
 		boolean drain = playbackState == PLAYSTATE_PLAYING && mode == MODE_STREAM;
 		playbackState = PLAYSTATE_STOPPED;
+		staticWriter = null;
 		AudioManager.updateMusicOutput(musicOutput, streamType, false);
 		native_stop(drain);
+		if (mode == MODE_STATIC) {
+			synchronized (writeLock) {
+				native_flush();
+				staticBuffer.position = staticBuffer.loops = 0;
+				staticBuffer.queued = 0;
+				playbackHeadPosition = 0;
+			}
+		}
 	}
 
 	/**
@@ -357,7 +498,7 @@ public class AudioTrack implements AudioRouting {
 	 * AOSP; the playback head position starts again at 0.
 	 */
 	public synchronized void flush() {
-		if (playbackState == PLAYSTATE_PLAYING)
+		if (mode == MODE_STATIC || playbackState == PLAYSTATE_PLAYING)
 			return;
 		synchronized (writeLock) {
 			native_flush();
@@ -368,10 +509,12 @@ public class AudioTrack implements AudioRouting {
 	public synchronized void release() {
 		AudioManager.updateMusicOutput(musicOutput, streamType, false);
 		playbackState = PLAYSTATE_STOPPED;
+		staticWriter = null;
 		native_stop(false);
 		synchronized (writeLock) {
 			native_release();
 			pcm_handle = 0;
+			staticBuffer = null;
 			mStateOverride = -1;
 		}
 	}
@@ -390,7 +533,10 @@ public class AudioTrack implements AudioRouting {
 		if (mStateOverride >= 0)
 			return mStateOverride; // AOSP setState()
 		// the native constructor leaves pcm_handle at 0 when no PCM device could be opened
-		return pcm_handle != 0 ? STATE_INITIALIZED : STATE_UNINITIALIZED;
+		if (pcm_handle == 0)
+			return STATE_UNINITIALIZED;
+		StaticBuffer buffer = staticBuffer;
+		return buffer != null && !buffer.loaded ? STATE_NO_STATIC_DATA : STATE_INITIALIZED;
 	}
 
 	/* AOSP AudioTrack.setState(): deprecated, sets the state as is */
@@ -482,6 +628,8 @@ public class AudioTrack implements AudioRouting {
 			return ERROR_BAD_VALUE;
 		}
 
+		if (mode == MODE_STATIC)
+			return writeStatic(audioData, offsetInBytes, sizeInBytes);
 		synchronized (writeLock) {
 			if (pcm_handle == 0)
 				return ERROR_INVALID_OPERATION;
@@ -505,6 +653,8 @@ public class AudioTrack implements AudioRouting {
 		if (getState() == STATE_UNINITIALIZED) {
 			return ERROR_INVALID_OPERATION;
 		}
+		if (mode == MODE_STATIC)
+			return writeStatic(audioData, 0, sizeInBytes);
 		int ret;
 		if (audioData.hasArray()) {
 			ret = writeBytes(audioData.array(), audioData.arrayOffset() + audioData.position(), sizeInBytes, writeMode);
@@ -522,6 +672,8 @@ public class AudioTrack implements AudioRouting {
 	/* AOSP AudioTrack.write(ByteBuffer, int, int, long): the timestamp is for tunneled A/V sync playback (HW_AV_SYNC), which
 	 * ATL does not have */
 	public int write(ByteBuffer audioData, int sizeInBytes, int writeMode, long timestamp) {
+		if (mode != MODE_STREAM)
+			return ERROR_INVALID_OPERATION;
 		return write(audioData, sizeInBytes, writeMode);
 	}
 
@@ -541,6 +693,8 @@ public class AudioTrack implements AudioRouting {
 		    || offsetInFloats + sizeInFloats < 0 || offsetInFloats + sizeInFloats > audioData.length) {
 			return ERROR_BAD_VALUE;
 		}
+		if (mode == MODE_STATIC)
+			return writeStatic(audioData, offsetInFloats, sizeInFloats);
 		synchronized (writeLock) {
 			if (pcm_handle == 0)
 				return ERROR_INVALID_OPERATION;
@@ -571,6 +725,8 @@ public class AudioTrack implements AudioRouting {
 			return ERROR_BAD_VALUE;
 		}
 
+		if (mode == MODE_STATIC)
+			return writeStatic(audioData, offsetInShorts, sizeInShorts);
 		synchronized (writeLock) {
 			if (pcm_handle == 0)
 				return ERROR_INVALID_OPERATION;
@@ -612,8 +768,53 @@ public class AudioTrack implements AudioRouting {
 	public synchronized void pause() {
 		requireInitialized();
 		playbackState = PLAYSTATE_PAUSED;
+		staticWriter = null;
 		AudioManager.updateMusicOutput(musicOutput, streamType, false);
 		native_pause();
+		if (mode == MODE_STATIC) {
+			synchronized (writeLock) {
+				playbackHeadPosition += staticBuffer.pause(native_getPlaybackDelay(false));
+				native_flush();
+			}
+		}
+	}
+
+	public synchronized int setLoopPoints(int startInFrames, int endInFrames, int loopCount) {
+		if (staticBuffer == null || getState() == STATE_UNINITIALIZED || playbackState == PLAYSTATE_PLAYING)
+			return ERROR_INVALID_OPERATION;
+		if (loopCount == 0) {
+			staticBuffer.loops = 0;
+			return SUCCESS;
+		}
+		// AudioTrackShared.h MIN_LOOP is 16 frames.
+		if (loopCount < -1 || startInFrames < 0 || endInFrames <= startInFrames
+		    || endInFrames > staticBuffer.capacity || endInFrames - startInFrames < 16)
+			return ERROR_BAD_VALUE;
+		staticBuffer.loopStart = startInFrames;
+		staticBuffer.loopEnd = endInFrames;
+		staticBuffer.loops = loopCount;
+		if (staticBuffer.position >= endInFrames)
+			staticBuffer.position = startInFrames;
+		return SUCCESS;
+	}
+
+	public synchronized int setPlaybackHeadPosition(int positionInFrames) {
+		if (staticBuffer == null || getState() == STATE_UNINITIALIZED || playbackState == PLAYSTATE_PLAYING)
+			return ERROR_INVALID_OPERATION;
+		if (positionInFrames < 0 || positionInFrames > staticBuffer.capacity)
+			return ERROR_BAD_VALUE;
+		if (positionInFrames >= staticBuffer.loopEnd)
+			staticBuffer.loops = 0;
+		staticBuffer.position = positionInFrames;
+		return SUCCESS;
+	}
+
+	public synchronized int reloadStaticData() {
+		if (staticBuffer == null || getState() != STATE_INITIALIZED || playbackState == PLAYSTATE_PLAYING)
+			return ERROR_INVALID_OPERATION;
+		staticBuffer.position = 0;
+		playbackHeadPosition = 0;
+		return SUCCESS;
 	}
 
 	/* the frames written less those still queued (ALSA's delay, which also counts the latency of the output and
@@ -623,6 +824,8 @@ public class AudioTrack implements AudioRouting {
 	}
 
 	private int positionFromDelay(int delay) {
+		if (staticBuffer != null)
+			return playbackHeadPosition + (int)Math.max(0L, staticBuffer.queued - delay);
 		int written = playbackHeadPosition;
 		int position = written - delay;
 		return (position < 0 && written >= 0) ? 0 : position;
@@ -700,9 +903,9 @@ public class AudioTrack implements AudioRouting {
 		return mPreferredDevice;
 	}
 
-	/* AOSP AudioTrack.getBufferSizeInFrames(): the frames the buffer holds, here the ALSA buffer's */
+	/* Static capacity is the sample buffer's size, independent of the ALSA queue. */
 	public int getBufferSizeInFrames() {
-		return bufferSizeInFrames;
+		return getBufferCapacityInFrames();
 	}
 
 	private void requireStream() {
@@ -796,10 +999,10 @@ public class AudioTrack implements AudioRouting {
 		return builder.build();
 	}
 
-	/* AOSP AudioTrack.getNativeFrameCount() (deprecated): the buffer capacity, the ALSA buffer */
+	/* AOSP AudioTrack.getNativeFrameCount() (deprecated): the buffer capacity */
 	@Deprecated
 	protected int getNativeFrameCount() {
-		return bufferSizeInFrames;
+		return getBufferCapacityInFrames();
 	}
 
 	/* AOSP AudioTrack.getMinVolume(): GAIN_MIN */
@@ -920,9 +1123,8 @@ public class AudioTrack implements AudioRouting {
 		public static final String ATTRIBUTES = MM_PREFIX + "attributes";
 	}
 
-	/* AOSP AudioTrack.getBufferCapacityInFrames(): the largest buffer the track can use, the ALSA buffer */
 	public int getBufferCapacityInFrames() {
-		return bufferSizeInFrames;
+		return mode == MODE_STATIC && frameSize() > 0 ? bufferSizeInBytes / frameSize() : bufferSizeInFrames;
 	}
 
 	/* AOSP AudioTrack.getChannelCount() */
@@ -1171,11 +1373,5 @@ public class AudioTrack implements AudioRouting {
 		return audioFormat == AudioFormat.ENCODING_DEFAULT ? AudioFormat.ENCODING_PCM_16BIT : audioFormat;
 	}
     /* AOSP 16 API; no backing hardware/service in ATL */
-    public int setLoopPoints(int arg0, int arg1, int arg2) { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
     public android.media.VolumeShaper createVolumeShaper(android.media.VolumeShaper.Configuration arg0) { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int reloadStaticData() { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int setPlaybackHeadPosition(int arg0) { return 0; }
 }

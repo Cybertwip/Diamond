@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package android.media;
 
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Arrays;
 import junit.framework.TestCase;
 
 /** Playback tests use a virtual ALSA default output with a controllable playback clock. */
@@ -87,6 +90,196 @@ public class AudioTrackTest extends TestCase {
 		track = new AudioTrack.Builder().setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(4096).build();
 		expect(IllegalStateException.class, () -> track.getStartThresholdInFrames());
 		expect(IllegalStateException.class, () -> track.setStartThresholdInFrames(1));
+	}
+
+	private void staticTrack(int encoding, int frames) {
+		AudioFormat format = new AudioFormat.Builder().setEncoding(encoding).setSampleRate(48000)
+		    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build();
+		track = new AudioTrack.Builder().setTransferMode(AudioTrack.MODE_STATIC).setAudioFormat(format)
+		    .setBufferSizeInBytes(frames * format.getFrameSizeInBytes()).build();
+		assertEquals(AudioTrack.STATE_NO_STATIC_DATA, track.getState());
+		assertEquals(frames, track.getBufferSizeInFrames());
+		assertEquals(frames, track.getBufferCapacityInFrames());
+	}
+
+	// The test PCM captures S16_LE samples after a four-byte playback clock.
+	private static RandomAccessFile capture() throws Exception {
+		String path = System.getenv("ATL_TEST_PCM");
+		assertNotNull("Set ATL_TEST_PCM for the virtual output", path);
+		return new RandomAccessFile(path, "rw");
+	}
+
+	private static void checkSamples(int offset, short... expected) throws Exception {
+		try (RandomAccessFile pcm = capture()) {
+			long end = 4L + 2L * (offset + expected.length);
+			long deadline = System.nanoTime() + 5000000000L;
+			while (pcm.length() < end && System.nanoTime() < deadline)
+				Thread.sleep(5);
+			assertEquals("Captured byte count", end, pcm.length());
+			pcm.seek(4L + offset * 2L);
+			byte[] data = new byte[2 * expected.length];
+			pcm.readFully(data);
+			ByteBuffer samples = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+			for (int i = 0; i < expected.length; i++)
+				assertEquals("PCM sample " + (offset + i), expected[i], samples.getShort());
+		}
+	}
+
+	private void advanceClock(int frames, int expectedHead) throws Exception {
+		try (RandomAccessFile pcm = capture()) {
+			pcm.writeInt(frames);
+		}
+		long deadline = System.nanoTime() + 5000000000L;
+		while (track.getPlaybackHeadPosition() != expectedHead && System.nanoTime() < deadline)
+			Thread.sleep(5);
+		assertEquals(expectedHead, track.getPlaybackHeadPosition());
+	}
+
+	private static short[] indices(int count) {
+		short[] data = new short[count];
+		for (int i = 0; i < count; i++)
+			data[i] = (short)(100 + i);
+		return data;
+	}
+
+	public void testStaticStateAndBounds() throws Exception {
+		staticTrack(AudioFormat.ENCODING_PCM_16BIT, 32);
+		expect(IllegalStateException.class, () -> track.play());
+		assertEquals(AudioTrack.ERROR_INVALID_OPERATION, track.reloadStaticData());
+		assertEquals(AudioTrack.ERROR_BAD_VALUE, track.setPlaybackHeadPosition(-1));
+		assertEquals(AudioTrack.ERROR_BAD_VALUE, track.setPlaybackHeadPosition(33));
+		assertEquals(AudioTrack.SUCCESS, track.setPlaybackHeadPosition(32));
+		assertEquals(AudioTrack.ERROR_BAD_VALUE, track.setLoopPoints(-1, 32, 1));
+		assertEquals(AudioTrack.ERROR_BAD_VALUE, track.setLoopPoints(8, 23, 1));
+		assertEquals(AudioTrack.ERROR_BAD_VALUE, track.setLoopPoints(8, 33, 1));
+		assertEquals(AudioTrack.ERROR_BAD_VALUE, track.setLoopPoints(0, 32, -2));
+		assertEquals(AudioTrack.SUCCESS, track.setLoopPoints(0, 32, 1));
+		assertEquals(AudioTrack.SUCCESS, track.setLoopPoints(0, 0, 0));
+		assertEquals(0, track.write(new byte[1], 0, 1));
+		assertEquals(AudioTrack.STATE_NO_STATIC_DATA, track.getState());
+		assertEquals(32, track.write(indices(32), 0, 32));
+		assertEquals(AudioTrack.STATE_INITIALIZED, track.getState());
+		checkSamples(0);
+		track.play();
+		assertEquals(AudioTrack.ERROR_INVALID_OPERATION, track.setLoopPoints(0, 32, -1));
+		assertEquals(AudioTrack.ERROR_INVALID_OPERATION, track.setPlaybackHeadPosition(0));
+		assertEquals(AudioTrack.ERROR_INVALID_OPERATION, track.reloadStaticData());
+		checkSamples(0, indices(32));
+		track.release();
+		assertEquals(AudioTrack.ERROR_INVALID_OPERATION, track.setPlaybackHeadPosition(0));
+		assertEquals(AudioTrack.ERROR_INVALID_OPERATION, track.setLoopPoints(0, 32, 1));
+		assertEquals(AudioTrack.ERROR_INVALID_OPERATION, track.reloadStaticData());
+	}
+
+	public void testStreamRejectsStaticControls() {
+		track = new AudioTrack.Builder().build();
+		assertEquals(AudioTrack.ERROR_INVALID_OPERATION, track.setLoopPoints(0, 32, -1));
+		assertEquals(AudioTrack.ERROR_INVALID_OPERATION, track.setPlaybackHeadPosition(0));
+		assertEquals(AudioTrack.ERROR_INVALID_OPERATION, track.reloadStaticData());
+	}
+
+	public void testFiniteLoopCrossesOutputBlocksThenPlaysTail() throws Exception {
+		staticTrack(AudioFormat.ENCODING_PCM_16BIT, 32);
+		short[] source = indices(35);
+		assertEquals(32, track.write(source, 1, 34, AudioTrack.WRITE_NON_BLOCKING));
+		short[] expected = new short[32 + 15 * 16];
+		System.arraycopy(source, 1, expected, 0, 20);
+		for (int i = 0; i < 15; i++)
+			System.arraycopy(source, 5, expected, 20 + 16 * i, 16);
+		System.arraycopy(source, 21, expected, expected.length - 12, 12);
+		Arrays.fill(source, (short)0);
+		assertEquals(AudioTrack.SUCCESS, track.setLoopPoints(4, 20, 15));
+		track.play();
+		checkSamples(0, expected);
+		advanceClock(expected.length, expected.length);
+		track.stop();
+		assertEquals(0, track.getPlaybackHeadPosition());
+		track.play();
+		checkSamples(expected.length, Arrays.copyOfRange(indices(33), 1, 33));
+	}
+
+	public void testPauseInsideLoopPreservesRemainingRepetitions() throws Exception {
+		staticTrack(AudioFormat.ENCODING_PCM_16BIT, 32);
+		short[] data = indices(32);
+		track.write(data, 0, data.length);
+		assertEquals(AudioTrack.SUCCESS, track.setLoopPoints(4, 20, 2));
+		track.play();
+		short[] expected = new short[64];
+		System.arraycopy(data, 0, expected, 0, 20);
+		System.arraycopy(data, 4, expected, 20, 16);
+		System.arraycopy(data, 4, expected, 36, 28);
+		checkSamples(0, expected);
+		advanceClock(25, 25);
+		track.pause();
+		track.flush();
+		assertEquals(25, track.getPlaybackHeadPosition());
+		track.play();
+		checkSamples(64, Arrays.copyOfRange(expected, 25, 64));
+		advanceClock(39, 64);
+		track.pause();
+		assertEquals(AudioTrack.SUCCESS, track.setPlaybackHeadPosition(20));
+		assertEquals(64, track.getPlaybackHeadPosition());
+		track.play();
+		checkSamples(103, Arrays.copyOfRange(data, 20, 32));
+		track.pause();
+		assertEquals(AudioTrack.SUCCESS, track.reloadStaticData());
+		assertEquals(0, track.getPlaybackHeadPosition());
+		track.play();
+		checkSamples(115, data);
+	}
+
+	public void testInfiniteLoopSeekAndRelease() throws Exception {
+		staticTrack(AudioFormat.ENCODING_PCM_16BIT, 32);
+		short[] data = indices(32);
+		track.write(data, 0, data.length);
+		assertEquals(AudioTrack.SUCCESS, track.setPlaybackHeadPosition(31));
+		assertEquals(AudioTrack.SUCCESS, track.setLoopPoints(3, 19, -1));
+		track.play();
+		short[] expected = new short[track.bufferSizeInFrames];
+		for (int i = 0; i < expected.length; i++)
+			expected[i] = data[3 + i % 16];
+		checkSamples(0, expected);
+		track.pause();
+		assertEquals(AudioTrack.SUCCESS, track.setPlaybackHeadPosition(19));
+		track.play();
+		checkSamples(expected.length, Arrays.copyOfRange(data, 19, 32));
+		track.pause();
+		assertEquals(AudioTrack.SUCCESS, track.setLoopPoints(3, 19, -1));
+		track.play();
+		checkSamples(expected.length + 13, expected);
+		track.release();
+		assertEquals(AudioTrack.STATE_UNINITIALIZED, track.getState());
+	}
+
+	public void testStaticDirectBufferAndPrefixReplacement() throws Exception {
+		staticTrack(AudioFormat.ENCODING_PCM_16BIT, 4);
+		ByteBuffer input = ByteBuffer.allocateDirect(12).order(ByteOrder.LITTLE_ENDIAN);
+		input.asShortBuffer().put(indices(6));
+		input.position(2);
+		ByteBuffer readOnly = input.asReadOnlyBuffer();
+		assertEquals(8, track.write(readOnly, 10, AudioTrack.WRITE_BLOCKING));
+		assertEquals(10, readOnly.position());
+		assertEquals(2, track.write(new byte[] { 0, 42, 0 }, 1, 2));
+		track.play();
+		checkSamples(0, (short)42, (short)102, (short)103, (short)104);
+	}
+
+	public void testStaticFloatMix() throws Exception {
+		staticTrack(AudioFormat.ENCODING_PCM_FLOAT, 4);
+		assertEquals(4, track.write(new float[] { 0f, 1f, -1f, .25f, -.25f }, 1, 4, AudioTrack.WRITE_BLOCKING));
+		track.setVolume(.5f);
+		track.play();
+		checkSamples(0, (short)16384, (short)-16384, (short)4096, (short)-4096);
+	}
+
+	public void testLongSampleSeeksBeyondHardwareQueue() throws Exception {
+		staticTrack(AudioFormat.ENCODING_PCM_16BIT, 24000);
+		assertTrue(track.getBufferCapacityInFrames() > track.bufferSizeInFrames);
+		short[] data = indices(24000);
+		assertEquals(data.length, track.write(data, 0, data.length));
+		assertEquals(AudioTrack.SUCCESS, track.setPlaybackHeadPosition(23984));
+		track.play();
+		checkSamples(0, Arrays.copyOfRange(data, 23984, 24000));
 	}
 
 	public void testPrefillWaitsForPlayAndEnoughFrames() {

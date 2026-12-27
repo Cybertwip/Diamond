@@ -67,7 +67,10 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1constructor(JNIEnv 
 	snd_pcm_hw_params_alloca(&params);
 	helper_hw_params_init(pcm_handle, params, rate, channel_count == 1 ? 4 /* CHANNEL_OUT_MONO */ : 12 /* CHANNEL_OUT_STEREO */, SND_PCM_FORMAT_S16_LE, &channels);
 
-	snd_pcm_uframes_t buffer_size_as_uframes_t = buffer_size / (channel_count * bytes_per_sample(encoding)); // the track's frames
+	/* A static sample can be several seconds long or just a few frames.
+	 * Give it a separate output queue of about 20 ms at the track rate. */
+	snd_pcm_uframes_t buffer_size_as_uframes_t = mode == 0 /* MODE_STATIC */
+	    ? MAX(64, rate / 50) : buffer_size / (channel_count * bytes_per_sample(encoding));
 	if (snd_pcm_hw_params_set_buffer_size_near(pcm_handle, params, &buffer_size_as_uframes_t) < 0)
 		goto fail;
 
@@ -212,13 +215,12 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1play(JNIEnv *env, j
 
 	if (snd_pcm_state(pcm_handle) == SND_PCM_STATE_XRUN)
 		snd_pcm_prepare(pcm_handle);
-	if (_GET_INT_FIELD(this, "mode") == 1 /* MODE_STREAM */) {
-		if (!set_start_threshold(pcm_handle, _GET_INT_FIELD(this, "startThresholdInFrames"))) {
-			(*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"), "Cannot start PCM stream");
-			return;
-		}
-	} else if (snd_pcm_state(pcm_handle) == SND_PCM_STATE_PREPARED) {
-		snd_pcm_start(pcm_handle);
+	/* The static worker feeds its first block after play(). Starting an empty
+	 * PCM here would underrun before that worker gets scheduled. */
+	int threshold = _GET_INT_FIELD(this, "mode") == 0 ? 1 : _GET_INT_FIELD(this, "startThresholdInFrames");
+	if (!set_start_threshold(pcm_handle, threshold)) {
+		(*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"), "Cannot start PCM stream");
+		return;
 	}
 	if (snd_pcm_state(pcm_handle) == SND_PCM_STATE_PAUSED)
 		snd_pcm_pause(pcm_handle, FALSE);
@@ -503,9 +505,7 @@ static int write_frames(JNIEnv *env, jobject this, snd_pcm_t *pcm_handle, const 
 			_SET_INT_FIELD(this, "underrunCount", _GET_INT_FIELD(this, "underrunCount") + 1); // AudioTrack.getUnderrunCount()
 			snd_pcm_recover(pcm_handle, ret, 0);
 			ret = snd_pcm_writei(pcm_handle, (const char *)buffer + frames_written * frame_size, frames_to_write - frames_written);
-			/* Streaming writes restart at the configured threshold after an underrun. */
-			if (_GET_INT_FIELD(this, "mode") == 0 && _GET_INT_FIELD(this, "playbackState") == 3)
-				snd_pcm_start(pcm_handle);
+			/* Both transfer modes restart at their configured threshold. */
 		}
 		if (ret > 0) {
 			frames_written += ret;

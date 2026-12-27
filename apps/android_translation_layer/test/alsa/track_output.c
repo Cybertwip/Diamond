@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /* Test-only PCM for AudioTrackTest. ALSA owns the queue and start threshold.
- * Keep the hardware pointer stationary so a full queue reliably blocks a writer. */
+ * The optional capture file starts with a big-endian frame index controlled
+ * by the test, followed by the interleaved S16_LE samples sent to ALSA. */
 #include <alsa/asoundlib.h>
 #include <alsa/pcm_external.h>
+#include <arpa/inet.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
 
@@ -25,24 +27,49 @@ static int pause_track(snd_pcm_ioplug_t *io, int enable)
 
 static snd_pcm_sframes_t pointer(snd_pcm_ioplug_t *io)
 {
+	FILE *capture = io->private_data;
+	uint32_t frame;
+	if (capture && pread(fileno(capture), &frame, sizeof(frame), 0) == sizeof(frame))
+		return ntohl(frame) % io->buffer_size;
+	return 0;
+}
+
+static int prepare(snd_pcm_ioplug_t *io)
+{
+	FILE *capture = io->private_data;
+	if (capture) {
+		uint32_t frame = 0;
+		if (pwrite(fileno(capture), &frame, sizeof(frame), 0) != sizeof(frame) ||
+		    fseek(capture, 0, SEEK_END) != 0)
+			return -EIO;
+	}
 	return 0;
 }
 
 static snd_pcm_sframes_t transfer(snd_pcm_ioplug_t *io, const snd_pcm_channel_area_t *areas,
                                  snd_pcm_uframes_t offset, snd_pcm_uframes_t size)
 {
+	FILE *capture = io->private_data;
+	if (capture) {
+		const uint8_t *src = (const uint8_t *)areas[0].addr + (areas[0].first + offset * areas[0].step) / 8;
+		if (fwrite(src, io->channels * sizeof(int16_t), size, capture) != size || fflush(capture) != 0)
+			return -EIO;
+	}
 	fprintf(stderr, "PCM write frames=%lu state=%s\n", (unsigned long)size, snd_pcm_state_name(io->state));
 	return size;
 }
 
 static int finish(snd_pcm_ioplug_t *io)
 {
+	if (io->private_data)
+		fclose(io->private_data);
 	close(io->poll_fd);
 	free(io);
 	return 0;
 }
 
 static const snd_pcm_ioplug_callback_t callbacks = {
+	.prepare = prepare,
 	.start = start, .stop = stop, .pointer = pointer, .transfer = transfer, .pause = pause_track, .close = finish,
 };
 
@@ -61,6 +88,12 @@ SND_PCM_PLUGIN_DEFINE_FUNC(atlfixture)
 	}
 	io->poll_events = POLLIN;
 	io->callback = &callbacks;
+	const char *path = getenv("ATL_TEST_PCM");
+	if (path && !(io->private_data = fopen(path, "w+b"))) {
+		int error = -errno;
+		finish(io);
+		return error;
+	}
 	int rc = snd_pcm_ioplug_create(io, name, stream, mode);
 	if (rc < 0) {
 		finish(io);
