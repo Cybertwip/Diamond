@@ -60,8 +60,11 @@ static int update_pad(struct pad *pad, int *search)
 {
     int changed=0;
     SDL_Event event;
-    while (SDL_PollEvent(&event))
+    while (SDL_PollEvent(&event)) {
+        // SDL translates the supervisor's SIGTERM into a quit event.
+        if (event.type==SDL_QUIT) return -1;
         if (event.type==SDL_CONTROLLERDEVICEADDED || event.type==SDL_CONTROLLERDEVICEREMOVED) *search=1;
+    }
     if (pad->controller && !SDL_GameControllerGetAttached(pad->controller)) {
         SDL_GameControllerClose(pad->controller);
         memset(pad,0,sizeof *pad);
@@ -130,7 +133,11 @@ int main(void)
             }
             if (event.type==Expose && !event.xexpose.count) repaint=1;
         }
-        if (reported && input_ready) repaint |= update_pad(&pad,&search);
+        if (reported && input_ready) {
+            int changed=update_pad(&pad,&search);
+            if (changed<0) break;
+            repaint |= changed;
+        }
         if (repaint) {
             draw(display,win,gc,message,&pad);
             XSync(display,False);
