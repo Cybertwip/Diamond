@@ -285,13 +285,28 @@ static void init_locale_options(void)
 	}
 }
 
+/* ActivityManager must report the same heap sizes that ART enforces. */
+#define ATL_HEAP_SIZE "512m"
+#define ATL_HEAP_GROWTH_LIMIT "256m"
+
+static gboolean low_ram_device(void)
+{
+	/* Use the small-cache profile on 1 GiB handhelds, including the J36.
+	 * Check the physical RAM once at startup, independent of free memory and swap. */
+	if (!getenv("DIAMOND_APK_ENVIRONMENT"))
+		return FALSE;
+	long pages = sysconf(_SC_PHYS_PAGES);
+	long page_size = sysconf(_SC_PAGESIZE);
+	return pages > 0 && page_size > 0 && pages <= (1024L * 1024 * 1024) / page_size;
+}
+
 JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_apk, char *test_runner_jar, char *api_impl_natives_dir, char *app_lib_dir, char *sdk_int, char **extra_jvm_options, gboolean zygote)
 {
 	JavaVM *jvm;
 	JNIEnv *env;
 	JavaVMInitArgs args = {
 		.version = JNI_VERSION_1_6,
-		.nOptions = 6,
+		.nOptions = 9,
 	};
 	JavaVMOption *options;
 
@@ -338,8 +353,11 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
 	options[3].optionString = construct_classpath("-Datl.app.library.path=", (char *[]){api_impl_natives_dir, app_lib_dir}, 2);
 	// like the zygote's dalvik.vm.heapsize / dalvik.vm.heapgrowthlimit: apps get 256 MB as before,
 	// apps with android:largeHeap lift the growth limit (Context) and get up to 512 MB
-	options[4].optionString = "-Xmx512m";
-	options[5].optionString = "-XX:HeapGrowthLimit=256m";
+	options[4].optionString = "-Xmx" ATL_HEAP_SIZE;
+	options[5].optionString = "-XX:HeapGrowthLimit=" ATL_HEAP_GROWTH_LIMIT;
+	options[6].optionString = "-Ddalvik.vm.heapsize=" ATL_HEAP_SIZE;
+	options[7].optionString = "-Ddalvik.vm.heapgrowthlimit=" ATL_HEAP_GROWTH_LIMIT;
+	options[8].optionString = low_ram_device() ? "-Dro.config.low_ram=true" : "-Dro.config.low_ram=false";
 	if (check_jni)
 		options[option_counter++].optionString = "-Xcheck:jni";
 	if (jdwp_port) {
