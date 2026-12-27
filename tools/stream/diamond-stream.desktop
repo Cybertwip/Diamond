@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Diamond Stream
+Comment=Preview a J36 Ultra and send the picture to a TV
+Exec=diamond-stream
+Icon=diamond-stream
+Terminal=false
+Categories=AudioVideo;Video;
+StartupWMClass=diamond-stream

@@ -160,6 +160,10 @@ class MonthlyArtifacts(unittest.TestCase):
                 "flash", "diamond-debug")
             for name in names:
                 (bundle / name).write_bytes(b"tool")
+            for name in (*monthly.STREAM_FILES[platform], "README.md"):
+                path = self.artifacts / f"stream-{platform}" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"stream")
 
     def sign_checksums(self):
         subprocess.run(["bash", ROOT / ".github/scripts/sign-firmware-update.sh", "checksums", self.output],
@@ -210,7 +214,7 @@ class MonthlyArtifacts(unittest.TestCase):
             monthly.package(self.artifacts, self.output)
         self.sign_checksums()
         listed = (self.output / "SHA256SUMS").read_text().splitlines()
-        self.assertEqual(len(listed), 15 + len(expected))
+        self.assertEqual(len(listed), 18 + len(expected))
         for name, content in expected.items():
             self.assertEqual((self.output / name).read_bytes(), content)
             self.assertIn(f"{hashlib.sha256(content).hexdigest()}  {name}", listed)
@@ -286,7 +290,7 @@ class MonthlyArtifacts(unittest.TestCase):
         with patch.object(monthly, "COMMON", self.common):
             monthly.package(self.artifacts, self.output)
         self.sign_checksums()
-        self.assertEqual(len(list(monthly.files(self.output))), 15)
+        self.assertEqual(len(list(monthly.files(self.output))), 18)
         packs = {p.name for p in self.output.glob("*.ctwpack")}
         self.assertEqual(packs, {"diamond-arm-apps.ctwpack", "diamond-arm64-apps.ctwpack",
                                  "diamond-arm-alcatel-pixi7.ctwpack", "diamond-arm64-alcatel-pixi7.ctwpack",
@@ -300,8 +304,21 @@ class MonthlyArtifacts(unittest.TestCase):
             self.assertIn("arm/joinet-j13/splash.img", archive.namelist())
         with zipfile.ZipFile(self.output / "diamond-tools-linux.zip") as archive:
             self.assertTrue((archive.getinfo("tools/linux/flash").external_attr >> 16) & 0o111)
+        for platform in monthly.PLATFORMS:
+            with zipfile.ZipFile(self.output / f"diamond-stream-{platform}.zip") as archive:
+                for name in monthly.STREAM_FILES[platform]:
+                    info = archive.getinfo(f"stream/{platform}/{name}")
+                    if name.endswith("diamond-stream"):
+                        self.assertTrue((info.external_attr >> 16) & 0o111)
         with patch.object(monthly, "LIMIT", 10), self.assertRaisesRegex(ValueError, "2 GiB"):
             list(monthly.files(self.output))
+
+    def test_missing_stream_icon_prevents_packaging(self):
+        self.fixtures()
+        (self.artifacts / "stream-macos/Diamond Stream.app/Contents/Resources/Diamond.icns").unlink()
+        with patch.object(monthly, "COMMON", self.common), self.assertRaisesRegex(ValueError, "macos stream"):
+            monthly.package(self.artifacts, self.output)
+        self.assertFalse((self.output / "SHA256SUMS").exists())
 
     def test_unsigned_input_prevents_packaging(self):
         self.fixtures()

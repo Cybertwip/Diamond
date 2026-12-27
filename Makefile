@@ -168,6 +168,11 @@ dtb:
 	bash build-j36-ultra-dtb.sh
 tools:
 	$(PYTHON) device/common/host_tools.py --go "$(GO)" $(if $(PLATFORM),--platform "$(PLATFORM)")
+.PHONY: stream test-stream
+stream:
+	$(PYTHON) -B tools/stream/package.py $(if $(PLATFORM),--platform "$(PLATFORM)")
+test-stream:
+	$(PYTHON) -B tools/stream/package.py --test
 tools-qualcomm: tools
 tools-gui:
 	pkg-config --exists libusb-1.0

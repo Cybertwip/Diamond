@@ -32,6 +32,12 @@ BOARD_FILES = {"alcatel-pixi7": ("splash.img", "prog_firehose.mbn"),
                "j36-ultra": ("diamond-lk.img", "MVIIFlash.bin"),
                "joinet-j13": ("splash.img", "stock-boot.img")}
 PLATFORMS = ("linux", "windows", "macos")
+STREAM_FILES = {
+    "linux": ("diamond-stream", "diamond-stream.desktop", "icons/hicolor/256x256/apps/diamond-stream.png"),
+    "windows": ("diamond-stream.exe",),
+    "macos": ("Diamond Stream.app/Contents/MacOS/diamond-stream", "Diamond Stream.app/Contents/Info.plist",
+              "Diamond Stream.app/Contents/Resources/Diamond.icns", "Diamond Stream.app/Contents/_CodeSignature/CodeResources"),
+}
 LIMIT = 2 << 30
 MAX_ASSETS = 1000
 APP_ASSET = re.compile(r"diamond-(arm|arm64)-app-([a-z0-9-]{1,63})\.ctwpack")
@@ -129,7 +135,7 @@ def archive(source, prefix, output, *, apps_digest=None):
                 continue
             info = zipfile.ZipInfo.from_file(path, prefix / path.relative_to(source))
             # Artifact downloads lose executable bits on Linux and macOS.
-            if path.name in ("flash", "diamond-debug"):
+            if path.name in ("flash", "diamond-debug", "diamond-stream"):
                 info.external_attr |= 0o755 << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             with package.open(info, "w") as dest, path.open("rb") as src:
@@ -150,7 +156,7 @@ def check_dependencies(slugs):
 
 
 def files(directory):
-    names = {f"diamond-tools-{platform}.zip" for platform in PLATFORMS}
+    names = {f"diamond-{bundle}-{platform}.zip" for bundle in ("tools", "stream") for platform in PLATFORMS}
     catalogs = {"arm": set(), "arm64": set()}
     for bits, components in COMPONENTS.items():
         arch = "arm" if bits == 32 else "arm64"
@@ -249,6 +255,11 @@ def package(artifacts, output):
         if not all((source / name).is_file() and (source / name).stat().st_size for name in needed):
             raise ValueError(f"Incomplete {platform} tool bundle")
         archive(source, Path("tools") / platform, output / f"diamond-tools-{platform}.zip")
+        source = artifacts / f"stream-{platform}"
+        if not all((source / name).is_file() and (source / name).stat().st_size
+                   for name in (*STREAM_FILES[platform], "README.md")):
+            raise ValueError(f"Incomplete {platform} stream bundle")
+        archive(source, Path("stream") / platform, output / f"diamond-stream-{platform}.zip")
     with (output / "SHA256SUMS").open("x") as stream:
         for path in files(output):
             print(f"{release_package.sha256(path)}  {path.name}", file=stream)
@@ -274,7 +285,8 @@ def publish(output, tag, sha):
             raise ValueError("Monthly tag already points to another revision")
     title = f"Diamond {tag.removeprefix('diamond-')}"
     notes = (f"Firmware through {tag[8:12]}-{tag[-2:]}-25 UTC at {sha}.\n\n"
-             "Choose the tools ZIP for your host. Extract the apps ZIP and any "
+             "Choose the tools ZIP for your host. For J36 USB or Wi-Fi preview and TV output, "
+             "download the Diamond Stream ZIP for your computer. Extract the apps ZIP and any "
              "board ZIP into the same package directory. Apps can also be flashed separately. "
              "Select an app in Diamond to download it with any required runtime updates. "
              "Use the apps image for a full replacement.\n\n"

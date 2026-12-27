@@ -158,6 +158,34 @@ jobs:
           else
             ./flash --help
           fi
+      - name: Build Diamond Stream
+        run: |
+          set -euo pipefail
+          case "$PLATFORM" in
+            macos) rustup target add x86_64-apple-darwin aarch64-apple-darwin ;;
+            windows) rustup target add x86_64-pc-windows-gnu ;;
+          esac
+          make stream -j16 PLATFORM="$PLATFORM"
+          case "$PLATFORM" in
+            linux)
+              make test-stream -j16
+              build/package/stream/linux/diamond-stream --help
+              ;;
+            macos)
+              app="build/package/stream/macos/Diamond Stream.app"
+              lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/diamond-stream"
+              codesign --verify --strict "$app"
+              ;;
+            windows)
+              x86_64-w64-mingw32-objdump -h build/package/stream/windows/diamond-stream.exe | grep -F .rsrc
+              ;;
+          esac
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: stream-${{ matrix.platform }}
+          path: build/package/stream/${{ matrix.platform }}/
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: tools-${{ matrix.platform }}

@@ -37,7 +37,10 @@ fn checksum(packet: &[u8]) -> u32 {
 
 impl Decoder {
     pub fn new() -> Self {
-        Self { image: ColorImage::new([WIDTH, HEIGHT], Color32::BLACK), last: None }
+        Self {
+            image: ColorImage::new([WIDTH, HEIGHT], Color32::BLACK),
+            last: None,
+        }
     }
 
     // On failure, even a partially unpacked frame is never published or reused
@@ -52,9 +55,12 @@ impl Decoder {
         let count = word(&mut data)? as usize;
         let length = u32::from_le_bytes(packet[8..12].try_into().ok()?) as usize;
         let expected = u32::from_le_bytes(packet[12..16].try_into().ok()?);
-        if count == 0 || count > COUNT || length != packet.len() - 16
+        if count == 0
+            || count > COUNT
+            || length != packet.len() - 16
             || (count != COUNT && previous != Some(seq.wrapping_sub(1)))
-            || checksum(packet) != expected {
+            || checksum(packet) != expected
+        {
             return None;
         }
         data = &packet[16..];
@@ -75,11 +81,15 @@ impl Decoder {
                 let mut pos = 0;
                 for _ in 0..runs {
                     let n = word(&mut data)? as usize;
-                    if n == 0 || n > TILE - pos { return None; }
+                    if n == 0 || n > TILE - pos {
+                        return None;
+                    }
                     tile[pos..pos + n].fill(rgb(word(&mut data)?));
                     pos += n;
                 }
-                if pos != TILE { return None; }
+                if pos != TILE {
+                    return None;
+                }
             }
             let start = index / (WIDTH / TW) * TH * WIDTH + index % (WIDTH / TW) * TW;
             for (y, line) in tile.chunks_exact(TW).enumerate() {
@@ -87,7 +97,9 @@ impl Decoder {
                 self.image.pixels[offset..offset + TW].copy_from_slice(line);
             }
         }
-        if !data.is_empty() { return None; }
+        if !data.is_empty() {
+            return None;
+        }
         self.last = Some(seq);
         Some(&self.image)
     }
@@ -127,25 +139,35 @@ mod tests {
     #[test]
     fn wraps_raw_and_compressed_and_requires_a_valid_base() {
         let mut rx = Decoder::new();
-        let keys = (0..COUNT as u16).flat_map(|i| [i, 1, 512, 0xf800]).flat_map(u16::to_le_bytes).collect();
+        let keys = (0..COUNT as u16)
+            .flat_map(|i| [i, 1, 512, 0xf800])
+            .flat_map(u16::to_le_bytes)
+            .collect();
         let key = frame(65535, 600, keys);
         let mut raw = vec![0x57, 2, 0, 0]; // tile 599
         raw.extend([0xff; 1024]);
         let delta = frame(0, 1, raw);
         assert!(rx.decode(&delta).is_none());
-        assert_eq!(rx.decode(&key).unwrap()[(639,479)], Color32::RED);
+        assert_eq!(rx.decode(&key).unwrap()[(639, 479)], Color32::RED);
         let image = rx.decode(&delta).unwrap();
-        assert_eq!(image[(607,479)], Color32::RED);
-        assert_eq!(image[(639,479)], Color32::WHITE);
+        assert_eq!(image[(607, 479)], Color32::RED);
+        assert_eq!(image[(639, 479)], Color32::WHITE);
         assert!(rx.decode(&delta).is_none());
-        for bad in [vec![0,0,1,0,0,0,0,0], vec![0,0,1,0,0,2,0,0,0], vec![0,0,1,0,1,2,0,0],vec![0,0,1,0,255,1,0,0]] {
+        for bad in [
+            vec![0, 0, 1, 0, 0, 0, 0, 0],
+            vec![0, 0, 1, 0, 0, 2, 0, 0, 0],
+            vec![0, 0, 1, 0, 1, 2, 0, 0],
+            vec![0, 0, 1, 0, 255, 1, 0, 0],
+        ] {
             assert!(rx.decode(&key).is_some());
-            assert!(rx.decode(&frame(0,1,bad)).is_none());
+            assert!(rx.decode(&frame(0, 1, bad)).is_none());
             assert!(rx.decode(&delta).is_none());
         }
         let mut corrupt = key;
         corrupt[22] ^= 1;
         assert!(rx.decode(&corrupt).is_none());
-        for n in 0..16 { assert!(rx.decode(&corrupt[..n]).is_none()); }
+        for n in 0..16 {
+            assert!(rx.decode(&corrupt[..n]).is_none());
+        }
     }
 }

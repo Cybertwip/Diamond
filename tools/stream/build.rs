@@ -40,5 +40,8 @@ fn main() {
         .status()
         .unwrap_or_else(|e| panic!("Cannot run {compiler:?}: {e}"));
     assert!(status.success(), "Compiling Windows resources failed");
-    println!("cargo:rustc-link-arg-bin=diamond-stream={}", resource.display());
+    println!(
+        "cargo:rustc-link-arg-bin=diamond-stream={}",
+        resource.display()
+    );
 }

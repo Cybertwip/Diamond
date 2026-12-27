@@ -18,6 +18,15 @@ and fail if their import differs.
 | `tools-linux` | `build/package/tools/linux/` | `flash`, `diamond-debug`, board support |
 | `tools-macos` | `build/package/tools/macos/` | `Diamond Flash.app`, `flash`, `diamond-debug`, board support |
 | `tools-windows` | `build/package/tools/windows/` | `flash.exe`, libusb DLL, `diamond-debug.py`, board support |
+| `stream-linux` | `build/package/stream/linux/` | `diamond-stream`, desktop entry and icons |
+| `stream-macos` | `build/package/stream/macos/` | Universal `Diamond Stream.app` for Intel and Apple Silicon |
+| `stream-windows` | `build/package/stream/windows/` | `diamond-stream.exe` with embedded icons |
+
+Use [Diamond Stream](../tools/stream/README.md) for a J36 Ultra preview over
+USB Debug or a paired Wi-Fi connection. The TV connects to the computer.
+Monthly releases include `diamond-stream-<platform>.zip` in the signed checksum list.
+After extracting a nightly artifact on Linux or macOS, restore execute
+permission on `diamond-stream` if necessary. The monthly ZIPs preserve it.
 
 Extract the entire board folder including its release manifest and checksums.
 For apps, keep `apps.img` and its `apps.img.sha256`, `SHA256SUMS` or signed

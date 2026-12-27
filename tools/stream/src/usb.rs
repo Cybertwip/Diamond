@@ -8,7 +8,10 @@ use std::{
     env, fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -23,7 +26,7 @@ pub enum Source {
 impl Source {
     pub fn label(&self) -> String {
         match self {
-            Self::Usb(port) => format!("USB    {}",port.trim_start_matches("/dev/")),
+            Self::Usb(port) => format!("USB    {}", port.trim_start_matches("/dev/")),
             Self::Lan(ip) => format!("Wi-Fi    J36 Ultra   ·   {ip}"),
         }
     }
@@ -37,7 +40,12 @@ pub fn ports() -> Result<Vec<String>> {
         }
         if let SerialPortType::UsbPort(info) = port.port_type {
             if (info.vid, info.pid) == (0x1d6b, 0x0106)
-                && (cfg!(windows) || matches!(info.product.as_deref(), Some("Diamond-Debug" | "Diamond_Debug"))) {
+                && (cfg!(windows)
+                    || matches!(
+                        info.product.as_deref(),
+                        Some("Diamond-Debug" | "Diamond_Debug")
+                    ))
+            {
                 ports.push(port.port_name);
             }
         }
@@ -48,10 +56,16 @@ pub fn ports() -> Result<Vec<String>> {
 }
 
 fn config() -> Result<PathBuf> {
-    let base = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| {
-        if cfg!(windows) { env::var_os("APPDATA").map(PathBuf::from) }
-        else { env::var_os("HOME").map(|s| PathBuf::from(s).join(".config")) }
-    }).ok_or("Cannot locate the Diamond debug configuration folder")?;
+    let base = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            if cfg!(windows) {
+                env::var_os("APPDATA").map(PathBuf::from)
+            } else {
+                env::var_os("HOME").map(|s| PathBuf::from(s).join(".config"))
+            }
+        })
+        .ok_or("Cannot locate the Diamond debug configuration folder")?;
     let root = base.join("diamond-debug");
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -72,7 +86,9 @@ fn identity(root: &Path) -> Result<PrivateKey> {
         tmp.write_all(key.to_openssh(LineEnding::LF)?.as_bytes())?;
         tmp.flush()?;
         if let Err(e) = tmp.persist_noclobber(&path) {
-            if e.error.kind() != io::ErrorKind::AlreadyExists { return Err(e.error.into()); }
+            if e.error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(e.error.into());
+            }
         }
     }
     let key = PrivateKey::read_openssh_file(&path)?;
@@ -111,9 +127,13 @@ impl Session {
         session
     }
 
-    pub fn stop(&self) { self.stop.store(true, Ordering::Relaxed); }
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 
-    fn cancelled(&self) -> bool { self.stop.load(Ordering::Relaxed) }
+    fn cancelled(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
 
     fn run(&self, source: Source, wake: &impl Fn()) -> Result<()> {
         let root = config()?;
@@ -122,50 +142,84 @@ impl Session {
                 if !root.join("id_ed25519").is_file() {
                     return Err("Pair once over USB Debug before connecting over Wi-Fi.".into());
                 }
-                let mut stream = crate::lan::connect((*ip, crate::lan::PORT).into(), &identity(&root)?)?;
-                return self.frames(wake, |_,packet| crate::lan::next(&mut stream,packet));
+                let mut stream =
+                    crate::lan::connect((*ip, crate::lan::PORT).into(), &identity(&root)?)?;
+                return self.frames(wake, |_, packet| crate::lan::next(&mut stream, packet));
             }
             Source::Usb(port) => port,
         };
         let device = fs::canonicalize(port).unwrap_or_else(|_| PathBuf::from(port));
         let hash = hex::encode(Sha256::digest(device.to_string_lossy().as_bytes()));
         let record = root.join("ports").join(&hash[..24]);
-        let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
             .open(record.with_extension("lock"))?;
-        lock.try_lock().map_err(|_| "USB Debug is busy. Stop any transfer or other viewer first.")?;
+        lock.try_lock()
+            .map_err(|_| "USB Debug is busy. Stop any transfer or other viewer first.")?;
         let interrupted = record.with_extension("transfer");
         if interrupted.try_exists()? {
             // A half-finished upload can interpret even a greeting as binary
             // data until the device's ten-second receive timeout expires.
             for _ in 0..110 {
-                if self.cancelled() { return Ok(()); }
+                if self.cancelled() {
+                    return Ok(());
+                }
                 thread::sleep(Duration::from_millis(100));
             }
             fs::remove_file(interrupted)?;
         }
-        if self.cancelled() { return Ok(()); }
-        let mut serial = serialport::new(port, 115200).timeout(Duration::from_millis(200)).open()?;
+        if self.cancelled() {
+            return Ok(());
+        }
+        let mut serial = serialport::new(port, 115200)
+            .timeout(Duration::from_millis(200))
+            .open()?;
         serial.clear(ClearBuffer::Input)?;
         self.stream(&mut serial, &root, wake)
     }
 
-    fn stream(&self, serial: &mut (impl Read + Write), root: &Path, wake: &impl Fn()) -> Result<()> {
-        let mut link = Link { serial, session: self };
+    fn stream(
+        &self,
+        serial: &mut (impl Read + Write),
+        root: &Path,
+        wake: &impl Fn(),
+    ) -> Result<()> {
+        let mut link = Link {
+            serial,
+            session: self,
+        };
         if link.command("hello")? != "Diamond J36 debug 1\n" {
             return Err("Select a J36 Ultra running Diamond".into());
         }
         let caps = link.command("capabilities")?;
-        if !["pair-v1", "video-dvf1"].iter().all(|c| caps.split_whitespace().any(|s| s == *c)) {
-            return Err("USB video unavailable. Check the apps drive and update the J36 dashboard.".into());
+        if !["pair-v1", "video-dvf1"]
+            .iter()
+            .all(|c| caps.split_whitespace().any(|s| s == *c))
+        {
+            return Err(
+                "USB video unavailable. Check the apps drive and update the J36 dashboard.".into(),
+            );
         }
         let key = identity(root)?;
         let nonce = link.command("challenge")?;
         let mut challenge = [0u8; 32];
         hex::decode_to_slice(nonce, &mut challenge).map_err(|_| "Invalid pairing challenge")?;
-        let public = key.public_key().key_data().ed25519().ok_or("Invalid debug key")?.0;
+        let public = key
+            .public_key()
+            .key_data()
+            .ed25519()
+            .ok_or("Invalid debug key")?
+            .0;
         let proof = key.sign("diamond-usb", HashAlg::Sha512, &challenge)?;
         drop(key);
-        let prove = format!("prove {} {}", hex::encode(public), hex::encode(proof.signature_bytes()));
+        let prove = format!(
+            "prove {} {}",
+            hex::encode(public),
+            hex::encode(proof.signature_bytes())
+        );
         match link.command(&prove)?.trim() {
             "trusted" => (),
             "unpaired" => {
@@ -173,15 +227,23 @@ impl Session {
                     return Err("The handheld could not open the pairing request".into());
                 }
                 let digest = Sha256::digest(public);
-                let fingerprint = digest[..12].chunks_exact(2).map(hex::encode_upper).collect::<Vec<_>>().join(" ");
+                let fingerprint = digest[..12]
+                    .chunks_exact(2)
+                    .map(hex::encode_upper)
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 self.latest.lock().unwrap().pairing = Some(fingerprint);
                 wake();
                 let deadline = Instant::now() + Duration::from_secs(70);
                 loop {
-                    if self.cancelled() { return Ok(()); }
+                    if self.cancelled() {
+                        return Ok(());
+                    }
                     match link.command("pair-result")?.trim() {
                         "paired" | "paired for this boot" => break,
-                        "pending" if Instant::now() < deadline => thread::sleep(Duration::from_millis(250)),
+                        "pending" if Instant::now() < deadline => {
+                            thread::sleep(Duration::from_millis(250))
+                        }
                         _ => return Err("Pairing expired or was declined".into()),
                     }
                 }
@@ -191,12 +253,16 @@ impl Session {
             _ => return Err("Handheld authentication failed".into()),
         }
 
-        self.frames(wake, |first,packet| {
+        self.frames(wake, |first, packet| {
             link.exchange(2, if first { "VIDEO" } else { "VIDEO-NEXT" }, LIMIT, packet)
         })
     }
 
-    fn frames(&self,wake:&impl Fn(),mut pull:impl FnMut(bool,&mut Vec<u8>) -> Result<()>) -> Result<()> {
+    fn frames(
+        &self,
+        wake: &impl Fn(),
+        mut pull: impl FnMut(bool, &mut Vec<u8>) -> Result<()>,
+    ) -> Result<()> {
         let mut decoder = Decoder::new();
         let mut first = true;
         let mut packet = Vec::with_capacity(LIMIT);
@@ -204,19 +270,33 @@ impl Session {
         let (mut since, mut frames, mut bytes) = (Instant::now(), 0u64, 0u64);
         while !self.cancelled() {
             let start = Instant::now();
-            pull(first,&mut packet)?;
+            pull(first, &mut packet)?;
             let changed = first || !packet.is_empty();
             if changed {
-                let image = decoder.decode(&packet).ok_or("Damaged or missing video frame. Start the stream again.")?;
+                let image = decoder
+                    .decode(&packet)
+                    .ok_or("Damaged or missing video frame. Start the stream again.")?;
                 // Retain exactly one pending frame. Slow displays never queue
                 // a backlog, while every USB delta still reaches the decoder.
                 self.latest.lock().unwrap().image = Some(image.clone());
                 first = false;
                 frames += 1;
                 bytes += packet.len() as u64;
-                slow = if start.elapsed().as_secs_f32() > 1.0 / 30.0 { slow + 1 } else { 0 };
-                fast = if start.elapsed().as_millis() < 28 { fast + 1 } else { 0 };
-                if slow >= 4 { fps = 24; } else if fast >= 48 { fps = 30; }
+                slow = if start.elapsed().as_secs_f32() > 1.0 / 30.0 {
+                    slow + 1
+                } else {
+                    0
+                };
+                fast = if start.elapsed().as_millis() < 28 {
+                    fast + 1
+                } else {
+                    0
+                };
+                if slow >= 4 {
+                    fps = 24;
+                } else if fast >= 48 {
+                    fps = 30;
+                }
             }
             let dt = since.elapsed().as_secs_f32();
             if dt >= 1.0 {
@@ -228,8 +308,12 @@ impl Session {
                 frames = 0;
                 bytes = 0;
             }
-            if changed || dt >= 1.0 { wake(); }
-            thread::sleep(Duration::from_secs_f64(1.0 / fps as f64).saturating_sub(start.elapsed()));
+            if changed || dt >= 1.0 {
+                wake();
+            }
+            thread::sleep(
+                Duration::from_secs_f64(1.0 / fps as f64).saturating_sub(start.elapsed()),
+            );
         }
         Ok(())
     }
@@ -246,8 +330,16 @@ impl<S: Read + Write> Link<'_, S> {
         while !buf.is_empty() {
             match self.serial.read(buf) {
                 Ok(0) => return Err("USB disconnected".into()),
-                Ok(n) => { buf = &mut buf[n..]; last = Instant::now(); }
-                Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {
+                Ok(n) => {
+                    buf = &mut buf[n..];
+                    last = Instant::now();
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                    ) =>
+                {
                     if self.session.cancelled() || last.elapsed() >= Duration::from_secs(3) {
                         return Err("USB timed out. Check the cable and USB Debug mode.".into());
                     }
@@ -265,22 +357,39 @@ impl<S: Read + Write> Link<'_, S> {
     }
 
     fn exchange(&mut self, version: u8, cmd: &str, limit: usize, body: &mut Vec<u8>) -> Result<()> {
-        if self.session.cancelled() { return Err("Stopped".into()); }
+        if self.session.cancelled() {
+            return Err("Stopped".into());
+        }
         let prefix = format!("MIXDBG/{version}");
-        self.serial.write_all(format!("{prefix} {cmd}\n").as_bytes())?;
+        self.serial
+            .write_all(format!("{prefix} {cmd}\n").as_bytes())?;
         let mut header = [0u8; 64];
         for i in 0..header.len() {
             self.read(&mut header[i..=i])?;
-            if header[i] != b'\n' { continue; }
+            if header[i] != b'\n' {
+                continue;
+            }
             let mut fields = std::str::from_utf8(&header[..i])?.split(' ');
-            if fields.next() != Some(&prefix) { break; }
+            if fields.next() != Some(&prefix) {
+                break;
+            }
             let status = fields.next();
-            let len = fields.next().ok_or("Missing USB reply length")?.parse::<usize>()?;
-            if fields.next().is_some() || !matches!(status, Some("OK" | "ERR"))
-                || len > limit || (status == Some("ERR") && len > 4096) { break; }
+            let len = fields
+                .next()
+                .ok_or("Missing USB reply length")?
+                .parse::<usize>()?;
+            if fields.next().is_some()
+                || !matches!(status, Some("OK" | "ERR"))
+                || len > limit
+                || (status == Some("ERR") && len > 4096)
+            {
+                break;
+            }
             body.resize(len, 0);
             self.read(body)?;
-            if status == Some("ERR") { return Err(String::from_utf8_lossy(body).trim().to_string().into()); }
+            if status == Some("ERR") {
+                return Err(String::from_utf8_lossy(body).trim().to_string().into());
+            }
             return Ok(());
         }
         Err("Invalid USB Debug response".into())

@@ -3,15 +3,19 @@
 #define _FILE_OFFSET_BITS 64
 #include <assert.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <sys/ioctl.h>
 #include <time.h>
 static int fb_ioctl(int fd, unsigned long request, ...);
 static int advance(const struct timespec *delay, struct timespec *left);
+static int pull_frame(void);
 #define main mirror_main
 #define ioctl fb_ioctl
 #define nanosleep advance
+#define getchar pull_frame
 #include "../j36-ultra/tools/diamond-mirror.c"
 #undef nanosleep
+#undef getchar
 #undef ioctl
 #undef main
 
@@ -59,7 +63,16 @@ static int advance(const struct timespec *delay, struct timespec *left)
     return 0;
 }
 
-static void mirror_fixture(void)
+static int pull_frame(void)
+{
+    static int first = 1;
+    int c = getchar();
+    if (c == 'F' && !first) advance(NULL, NULL);
+    first = 0;
+    return c;
+}
+
+static void mirror_fixture(int pull)
 {
     char path[] = "panel-XXXXXX";
     panel = mkstemp(path);
@@ -69,9 +82,9 @@ static void mirror_fixture(void)
     for (unsigned x = 0; x < DV_WIDTH; ++x) row[x] = bars[x / 128];
     for (unsigned i = 0; i < DV_HEIGHT; ++i)
         assert(write(panel, row, sizeof row) == sizeof row);
-    char *args[] = {"mirror", "-w", "-v", "-f", path, NULL};
+    char *args[] = {"mirror", pull ? "-p" : "-w", "-v", "-f", path, NULL};
     assert(!mirror_main(5, args));
-    assert(ticks == 3);
+    if (!pull) assert(ticks == 3);
     close(panel);
     assert(!unlink(path));
 }
@@ -145,9 +158,9 @@ static void roundtrip(void)
     assert(n < DV_MAX_PACKET && decode(n, 47) == DV_FRAME);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     roundtrip();
-    mirror_fixture();
+    mirror_fixture(argc == 2 && !strcmp(argv[1], "--pull"));
     return 0;
 }
