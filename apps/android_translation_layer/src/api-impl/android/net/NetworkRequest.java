@@ -57,15 +57,31 @@ public class NetworkRequest implements android.os.Parcelable {
 			return this;
 		}
 
+		public Builder setSubscriptionIds(java.util.Set<Integer> ids) {
+			mNetworkCapabilities.setSubscriptionIds(ids);
+			return this;
+		}
+
+		public Builder setSignalStrength(int strength) {
+			mNetworkCapabilities.setSignalStrength(strength);
+			return this;
+		}
+
 		public Builder setIncludeOtherUidNetworks(boolean include) {
 			return this;
 		}
-	
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.net.NetworkRequest.Builder setNetworkSpecifier(String arg0) { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.net.NetworkRequest.Builder setSubscriptionIds(java.util.Set<java.lang.Integer> arg0) { return null; }
-}
+
+		@Deprecated
+		public Builder setNetworkSpecifier(String value) {
+			if (value == null || value.isEmpty()) return setNetworkSpecifier((NetworkSpecifier)null);
+			try {
+				int subId = Integer.parseInt(value);
+				return setNetworkSpecifier(new TelephonyNetworkSpecifier.Builder().setSubscriptionId(subId).build());
+			} catch (NumberFormatException ignored) {
+				return setNetworkSpecifier(new EthernetNetworkSpecifier(value));
+			}
+		}
+	}
 
 	public NetworkSpecifier getNetworkSpecifier() {
 		return networkCapabilities.getNetworkSpecifier();

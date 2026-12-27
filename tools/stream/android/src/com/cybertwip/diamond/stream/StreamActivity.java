@@ -35,7 +35,6 @@ import android.widget.TextView;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -63,6 +62,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
     private final TreeMap<String, UsbDevice> devices = new TreeMap<>();
     private final Set<String> peers = new TreeSet<>();
     private String manual, source, pending;
+    private boolean identityPresent, sourceSelected;
     private boolean stopping, started;
     private int target;
 
@@ -160,6 +160,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         }
         discovery = new Thread(() -> {
             Thread self = Thread.currentThread();
+            boolean hasKey = HostKey.present();
             Set<String> result = new TreeSet<>();
             try { result.addAll(Discovery.find()); }
             catch (IOException | SecurityException ignored) { /* Manual IP remains available. */ }
@@ -167,6 +168,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
                 if (self != discovery) return;
                 discovery = null;
                 if (session == null && pending == null) {
+                    identityPresent = hasKey;
                     peers.clear();
                     peers.addAll(result);
                 }
@@ -178,10 +180,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
     }
 
     private List<String> sources() {
-        List<String> choices = new ArrayList<>(devices.keySet());
-        choices.addAll(peers);
-        if (manual != null && !choices.contains(manual)) choices.add(manual);
-        return choices;
+        return Discovery.choices(devices.keySet(), peers, manual, identityPresent);
     }
 
     private String sourceLabel(String id) {
@@ -197,6 +196,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         for (int i = 0; i < names.length; i++) names[i] = sourceLabel(list.get(i));
         new AlertDialog.Builder(this).setTitle("Handheld").setItems(names, (dialog, which) -> {
             source = list.get(which);
+            sourceSelected = true;
             message(null);
             refresh();
         }).show();
@@ -217,6 +217,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
                 return;
             }
             source = manual = address.getHostAddress();
+            sourceSelected = true;
             getPreferences(MODE_PRIVATE).edit().putString("ip", manual).apply();
             message(null);
             refresh();
@@ -296,7 +297,11 @@ public final class StreamActivity extends Activity implements Session.Viewer {
     private void refresh() {
         List<String> list = sources();
         boolean ready = session == null && pending == null;
-        if (ready && !list.contains(source)) source = list.isEmpty() ? null : list.get(0);
+        if (ready) {
+            sourceSelected &= list.contains(source);
+            // USB enumeration completes first. Wait for Wi-Fi before picking automatically.
+            if (!sourceSelected) source = discovery != null || list.isEmpty() ? null : list.get(0);
+        }
         boolean selectable = list.size() > 1 && ready;
         sourceButton.setText(sourceLabel(source) + (selectable ? "    ▾" : ""));
         enable(sourceButton, selectable);

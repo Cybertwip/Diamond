@@ -44,9 +44,12 @@ public class ConnectivityManager {
 	 * Built on the app's main thread at registerReceiver() time, so it reads the last known state without
 	 * waiting for the initial async network probe; a later network-changed re-sends the sticky (onNetworkChanged). */
 	static Intent connectivityIntent() {
-		boolean available = nativeGetNetworkAvailableCached();
+		return connectivityIntent(nativeGetNetworkAvailableCached());
+	}
+
+	private static Intent connectivityIntent(boolean available) {
 		Intent intent = new Intent(CONNECTIVITY_ACTION);
-		intent.putExtra(EXTRA_NETWORK_TYPE, available ? TYPE_WIFI : TYPE_MOBILE);
+		intent.putExtra(EXTRA_NETWORK_TYPE, TYPE_WIFI);
 		intent.putExtra(EXTRA_NO_CONNECTIVITY, !available);
 		intent.putExtra(EXTRA_IS_FAILOVER, false);
 		intent.putExtra(EXTRA_NETWORK_INFO, new NetworkInfo(available));
@@ -68,7 +71,10 @@ public class ConnectivityManager {
 			this(FLAG_NONE);
 		}
 
-		public NetworkCallback(int flags) {}
+		public NetworkCallback(int flags) {
+			if ((flags & ~FLAG_INCLUDE_LOCATION_INFO) != 0)
+				throw new IllegalArgumentException("Unknown network callback flags " + flags);
+		}
 
 		public void onAvailable(Network network) {}
 
@@ -101,20 +107,20 @@ public class ConnectivityManager {
 		final NetworkCallback callback;
 		final PendingIntent operation;
 		final Handler handler;
+		volatile boolean cancelled;
 		boolean reported;
 		boolean everReported; // for the timeout of requestNetwork(..., int)
 
 		Registration(NetworkRequest request, NetworkCallback callback, PendingIntent operation, Handler handler) {
-			this.request = request;
+			this.request = request == null ? null : new NetworkRequest.Builder(request).build();
 			this.callback = callback;
 			this.operation = operation;
 			this.handler = handler;
 		}
 	}
 
-	private static final ArrayList<Registration> registrations = new ArrayList<>();
 	private static Handler connectivityThreadHandler;
-	private static boolean lastAvailable;
+	private static final Tracker tracker = new Tracker(new Host());
 
 	/* AOSP ConnectivityManager.getRestrictBackgroundStatus() (API 24): the user's Data Saver; a desktop has none */
 	public static final int RESTRICT_BACKGROUND_STATUS_DISABLED = 1;
@@ -126,12 +132,12 @@ public class ConnectivityManager {
 	}
 
 	public NetworkInfo getNetworkInfo(int networkType) {
-		return new NetworkInfo(nativeGetNetworkAvailable());
+		return networkType == TYPE_WIFI ? new NetworkInfo(nativeGetNetworkAvailable()) : null;
 	}
 
 	public NetworkInfo getNetworkInfo(Network network) {
 		// like AOSP: no network, no info
-		return network != null ? getActiveNetworkInfo() : null;
+		return NETWORK.equals(network) ? getActiveNetworkInfo() : null;
 	}
 
 	public NetworkInfo getActiveNetworkInfo() {
@@ -166,14 +172,17 @@ public class ConnectivityManager {
 
 	public NetworkCapabilities getNetworkCapabilities(Network network) {
 		// as in getActiveNetworkInfo, a null network means there is none to report on
-		if (network == null || !nativeGetNetworkAvailable())
-			return null;
+		return NETWORK.equals(network) && nativeGetNetworkAvailable() ? wifiCapabilities(isActiveNetworkMetered()) : null;
+	}
 
+	static NetworkCapabilities wifiCapabilities(boolean metered) {
 		NetworkCapabilities capabilities = new NetworkCapabilities();
 		capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
 		capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
 
-		if (!isActiveNetworkMetered())
+		capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED);
+		capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING);
+		if (!metered)
 			capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
 
 		capabilities.addTransportType(NetworkCapabilities.TRANSPORT_WIFI);
@@ -226,16 +235,7 @@ public class ConnectivityManager {
 		if (timeoutMs <= 0) {
 			throw new IllegalArgumentException("timeoutMs must be strictly positive.");
 		}
-		final Registration r = register(request, callback, null, handler);
-		r.handler.postDelayed(new Runnable() {
-			public void run() {
-				synchronized (registrations) {
-					if (r.everReported || !registrations.remove(r))
-						return;
-				}
-				r.callback.onUnavailable();
-			}
-		}, timeoutMs);
+		tracker.register(request, callback, null, handler, timeoutMs);
 	}
 
 	/* AOSP reserveNetwork() (RESERVATION request): only an Ethernet provider can reserve a network, and ATL has
@@ -259,102 +259,167 @@ public class ConnectivityManager {
 	}
 
 	public void unregisterNetworkCallback(NetworkCallback callback) {
-		synchronized (registrations) {
-			for (int i = registrations.size() - 1; i >= 0; i--)
-				if (registrations.get(i).callback == callback)
-					registrations.remove(i);
-		}
+		if (callback == null) throw new NullPointerException("callback");
+		tracker.unregister(callback, null);
 	}
 
 	public void unregisterNetworkCallback(PendingIntent operation) {
-		synchronized (registrations) {
-			for (int i = registrations.size() - 1; i >= 0; i--)
-				if (registrations.get(i).operation != null && registrations.get(i).operation.equals(operation))
-					registrations.remove(i);
+		if (operation == null) throw new NullPointerException("operation");
+		tracker.unregister(null, operation);
+	}
+
+	private void register(NetworkRequest request, NetworkCallback callback, PendingIntent operation, Handler handler) {
+		tracker.register(request, callback, operation, handler, 0);
+	}
+
+	static synchronized Handler getConnectivityThreadHandler() {
+		if (connectivityThreadHandler == null) {
+			HandlerThread thread = new HandlerThread("ConnectivityThread");
+			thread.setDaemon(true);
+			thread.start();
+			connectivityThreadHandler = new Handler(thread.getLooper());
+		}
+		return connectivityThreadHandler;
+	}
+
+	// All probes, including the portal's first potentially blocking reply, run
+	// outside both the registration lock and the app's callback handler.
+	static class Host {
+		boolean available() {
+			nativeStartMonitoring();
+			return nativeGetNetworkAvailable();
+		}
+		NetworkCapabilities capabilities() {
+			return wifiCapabilities(new ConnectivityManager().isActiveNetworkMetered());
+		}
+		LinkProperties properties() { return LinkProperties.forHost(); }
+		void broadcast(boolean available) {
+			Context.sendBroadcastToReceivers(connectivityIntent(available));
 		}
 	}
 
-	/* request null: the default network, which is the one network ATL knows */
-	private Registration register(NetworkRequest request, NetworkCallback callback, PendingIntent operation, Handler handler) {
-		if (callback == null && operation == null)
-			throw new IllegalArgumentException("null NetworkCallback");
-		nativeStartMonitoring();
-		Registration r = new Registration(request, callback, operation, handler != null ? handler : getConnectivityThreadHandler());
-		synchronized (registrations) {
-			registrations.add(r);
-			lastAvailable = nativeGetNetworkAvailable();
-			// like AOSP: a matching network that is already up is reported right away
-			if (lastAvailable)
-				notify(r, true);
-		}
-		return r;
-	}
+	static final class Tracker {
+		private final ArrayList<Registration> registrations = new ArrayList<>();
+		private final Host host;
+		// Accessed only on ConnectivityThread. A network update replaces both
+		// snapshots. The mutable copies sent to applications never flow back.
+		private boolean started;
+		private Boolean broadcastState;
+		private NetworkCapabilities current;
+		private LinkProperties link;
 
-	private static Handler getConnectivityThreadHandler() {
-		synchronized (registrations) {
-			if (connectivityThreadHandler == null) {
-				HandlerThread thread = new HandlerThread("ConnectivityThread");
-				thread.start();
-				connectivityThreadHandler = new Handler(thread.getLooper());
+		Tracker(Host host) { this.host = host; }
+
+		void register(NetworkRequest request, NetworkCallback callback, PendingIntent operation, Handler handler, int timeout) {
+			if (callback == null && operation == null)
+				throw new IllegalArgumentException("null NetworkCallback");
+			Handler worker = getConnectivityThreadHandler();
+			Registration r = new Registration(request, callback, operation, handler != null ? handler : worker);
+			synchronized (registrations) {
+				registrations.add(r);
 			}
-			return connectivityThreadHandler;
+			worker.post(() -> {
+				if (r.cancelled) return;
+				if (!started) {
+					update(host.available(), false);
+				} else {
+					deliver(r, false, false);
+				}
+			});
+			if (timeout > 0) {
+				r.handler.postDelayed(() -> {
+					synchronized (registrations) {
+						if (r.everReported || !registrations.remove(r)) return;
+						r.cancelled = true;
+					}
+					r.callback.onUnavailable();
+				}, timeout);
+			}
 		}
-	}
 
-	private static void notify(final Registration r, final boolean available) {
-		// like AOSP: only a network that satisfies the request is reported, and lost only after that
-		if (available) {
-			if (r.request != null && !r.request.canBeSatisfiedBy(new ConnectivityManager().getNetworkCapabilities(NETWORK)))
-				return;
-		} else if (!r.reported) {
-			return;
+		void unregister(NetworkCallback callback, PendingIntent operation) {
+			synchronized (registrations) {
+				for (int i = registrations.size() - 1; i >= 0; --i) {
+					Registration r = registrations.get(i);
+					if (callback != null ? callback == r.callback : operation.equals(r.operation)) {
+						r.cancelled = true;
+						registrations.remove(i);
+					}
+				}
+			}
 		}
-		r.reported = available;
-		r.everReported |= available;
-		if (r.operation != null) {
-			if (available) {
-				r.handler.post(new Runnable() {
-					public void run() {
-						try {
-							r.operation.send();
-						} catch (PendingIntent.CanceledException e) {
-							synchronized (registrations) {
-								registrations.remove(r);
-							}
-						}
+
+		void changed(boolean available) {
+			getConnectivityThreadHandler().post(() -> update(available, true));
+		}
+
+		private void update(boolean available, boolean event) {
+			started = true;
+			NetworkCapabilities next = available ? host.capabilities() : null;
+			boolean capsChanged = !java.util.Objects.equals(current, next);
+			current = next;
+			Registration[] targets;
+			synchronized (registrations) {
+				targets = registrations.toArray(new Registration[registrations.size()]);
+			}
+			LinkProperties previous = link;
+			link = null;
+			if (available && previous != null && targets.length != 0) link = host.properties();
+			boolean linkChanged = link != null && (!java.util.Objects.equals(link.getInterfaceName(), previous.getInterfaceName())
+					|| link.getMtu() != previous.getMtu() || !link.getLinkAddresses().equals(previous.getLinkAddresses()));
+			for (Registration r : targets) deliver(r, capsChanged, linkChanged);
+			// A monitor event can arrive while the initial query waits. The
+			// query must not consume a transition owed to sticky receivers.
+			if (event && (broadcastState == null || broadcastState != available)) {
+				broadcastState = available;
+				host.broadcast(available);
+			}
+		}
+
+		private void deliver(Registration r, boolean capsChanged, boolean linkChanged) {
+			if (r.cancelled) return;
+			final NetworkCapabilities caps = current;
+			boolean matches = caps != null && (r.request == null || r.request.canBeSatisfiedBy(caps));
+			boolean first = !r.reported;
+			if ((!matches && first) || (matches && !first && !capsChanged && !linkChanged)) return;
+			synchronized (registrations) {
+				if (r.cancelled) return;
+				r.reported = matches;
+				r.everReported |= matches;
+			}
+			if (r.operation != null) {
+				if (matches && first) r.handler.post(() -> {
+					if (r.cancelled) return;
+					try {
+						r.operation.send();
+					} catch (PendingIntent.CanceledException e) {
+						unregister(null, r.operation);
 					}
 				});
+				return;
 			}
-			return;
-		}
-		final NetworkCallback cb = r.callback;
-		r.handler.post(new Runnable() {
-			public void run() {
-				if (!available) {
+			if (matches && link == null) link = host.properties();
+			final LinkProperties properties = link;
+			NetworkCallback cb = r.callback;
+			r.handler.post(() -> {
+				if (r.cancelled) return;
+				if (!matches) {
 					cb.onLost(NETWORK);
 					return;
 				}
-				// same order as AOSP's CallbackHandler for a new network
-				cb.onAvailable(NETWORK);
-				NetworkCapabilities caps = new ConnectivityManager().getNetworkCapabilities(NETWORK);
-				if (caps != null)
-					cb.onCapabilitiesChanged(NETWORK, caps);
-				cb.onLinkPropertiesChanged(NETWORK, LinkProperties.forHost());
-				cb.onBlockedStatusChanged(NETWORK, false);
-			}
-		});
+				if (first) cb.onAvailable(NETWORK);
+				if (!r.cancelled && (first || capsChanged))
+					cb.onCapabilitiesChanged(NETWORK, new NetworkCapabilities(caps));
+				if (!r.cancelled && (first || linkChanged))
+					cb.onLinkPropertiesChanged(NETWORK, new LinkProperties(properties));
+				if (!r.cancelled && first) cb.onBlockedStatusChanged(NETWORK, false);
+			});
+		}
 	}
 
 	@Export
 	private static void onNetworkChanged(boolean available) {
-		synchronized (registrations) {
-			if (available == lastAvailable)
-				return;
-			lastAvailable = available;
-			for (Registration r : registrations)
-				notify(r, available);
-		}
-		Context.sendBroadcastToReceivers(connectivityIntent());
+		tracker.changed(available);
 	}
 
 	/* AOSP releaseNetworkRequest(PendingIntent): the same as unregisterNetworkCallback(PendingIntent), null refused */
@@ -368,7 +433,7 @@ public class ConnectivityManager {
 
 	/* AOSP: the link of the given network; ATL has one, the computer's */
 	public LinkProperties getLinkProperties(Network network) {
-		return network != null ? LinkProperties.forHost() : null;
+		return NETWORK.equals(network) && nativeGetNetworkAvailable() ? LinkProperties.forHost() : null;
 	}
 
 	/* AOSP: the network the process is bound to, null when none is; ATL has one network, so binding changes
@@ -436,13 +501,13 @@ public class ConnectivityManager {
 	/* ConnectivityService.requestBandwidthUpdate(): true when the network is up (the service polls its
 	 * bandwidth), false for a network that is no longer valid */
 	public boolean requestBandwidthUpdate(Network network) {
-		return network != null && nativeGetNetworkAvailable();
+		return NETWORK.equals(network) && nativeGetNetworkAvailable();
 	}
 
 	/* ConnectivityService.getMultipathPreference(): an unmetered network gets all bits; for a metered one
 	 * NetworkPolicyManager has no preference and config_networkMeteredMultipathPreference is 0 */
 	public int getMultipathPreference(Network network) {
-		if (network != null && nativeGetNetworkAvailable() && !isActiveNetworkMetered())
+		if (NETWORK.equals(network) && nativeGetNetworkAvailable() && !isActiveNetworkMetered())
 			return MULTIPATH_PREFERENCE_UNMETERED;
 		return 0;
 	}

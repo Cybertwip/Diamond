@@ -6,25 +6,25 @@ its class, name and JVM descriptor. IDs describe one build only.
 
 ## Coverage checkpoint
 
-The Java and DEX rebuild lists 5,326 candidates, down 127 from the original.
-130 signatures left the inventory and three entered it, including compiler
+The Java and DEX rebuild lists 5,313 candidates, down 140 from the original.
+143 signatures left the inventory and three entered it, including compiler
 renumbering of anonymous classes. Intermediate builds listed 5,393, 5,381,
-5,376, 5,350, 5,347, 5,346, 5,339, 5,333, 5,330 and 5,329 candidates. The detector flags
+5,376, 5,350, 5,347, 5,346, 5,339, 5,333, 5,330, 5,329 and 5,326 candidates. The detector flags
 correct framework defaults and misses some partial implementations. The
 exact number of missing behaviors is unknown.
 
 | Detector label | Methods |
 | --- | ---: |
-| `empty` | 2,204 |
-| `empty0` | 2,173 |
-| `const` | 592 |
+| `empty` | 2,203 |
+| `empty0` | 2,163 |
+| `const` | 590 |
 | `throws` | 192 |
 | `emptythis` | 111 |
 | `returnsarg` | 53 |
 | `logs` | 1 |
 
-All 135 behavior tests passed with the rebuilt DEX on the emulated ARM
-runtime. The suite includes 19 account tests, 13 sync tests, 20 AudioTrack tests, six
+All 145 behavior tests passed with the rebuilt DEX on the emulated ARM
+runtime. The suite includes 10 connectivity tests, 19 account tests, 13 sync tests, 20 AudioTrack tests, six
 WebView tests, 16 activity result and installer tests and 14 notification
 and photo picker tests. The original 47 cover display timing, mode snapshots,
 filtered listener events, process and memory reporting, ART debugging, system properties,
@@ -192,6 +192,28 @@ ATL uses package identity because apps share a Linux UID. Android signing
 relationships, device policy, the credentials permission dialog and
 cross-process change notifications remain incomplete. A live authenticator,
 the installed J36 keyring and store sign-in still need device verification.
+
+## Connectivity
+
+Registering a [network callback](https://developer.android.com/reference/android/net/ConnectivityManager.NetworkCallback)
+now schedules the initial host probe on the connectivity thread. Listeners
+share one interface scan per update and receive independent snapshots on
+their handlers. The tests use a controlled host to check slow startup,
+metering changes, loss, cancellation, timeouts and callback order.
+
+The rebuilt inventory dropped 13 methods in this checkpoint.
+
+| Class | Methods |
+| --- | --- |
+| [NetworkInfo](https://developer.android.com/reference/android/net/NetworkInfo) | `getExtraInfo`, `getReason`, `getSubtype`, `getSubtypeName`, `isFailover`, `isRoaming`, `setDetailedState` |
+| [NetworkCapabilities](https://android.googlesource.com/platform/packages/modules/Connectivity/+/refs/heads/main/framework/src/android/net/NetworkCapabilities.java) | `getEnterpriseIds`, `getOwnerUid`, `getTransportInfo`, `hasEnterpriseId` |
+| NetworkRequest.Builder | `setNetworkSpecifier(String)`, `setSubscriptionIds` |
+
+ATL still models a single host connection as Wi-Fi. Legacy clients now
+see the same transport as modern clients. Request filtering can handle
+subscription and enterprise IDs, but the host does not provide cellular
+service. Live F-Droid sync and Aurora session creation still need a J36
+with working Internet access.
 
 ## App replays
 

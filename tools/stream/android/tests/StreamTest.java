@@ -16,6 +16,7 @@ import java.security.Signature;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.zip.Adler32;
 import static android.view.KeyEvent.*;
 
@@ -248,6 +249,12 @@ public final class StreamTest {
         for (String s : new String[]{"127.0.0.1", "8.8.8.8", "localhost", "10.2", "192.168.0.300", "10.1.0.02"})
             assert Discovery.address(s) == null;
         assert Discovery.address("192.168.0.22").getHostAddress().equals("192.168.0.22");
+        Set<String> usb = Set.of("/dev/bus/usb/001/002"), peers = Set.of("192.168.0.22");
+        assert Discovery.choices(usb, peers, "192.168.0.22", true).equals(
+                List.of("192.168.0.22", "/dev/bus/usb/001/002"));
+        assert Discovery.choices(usb, peers, null, false).get(0).startsWith("/dev/");
+        assert Discovery.choices(usb, Set.of(), "192.168.0.25", true).get(0).startsWith("/dev/");
+        assert Discovery.choices(Set.of(), peers, null, false).get(0).equals("192.168.0.22");
         frames();
         invalidReply();
         controls();

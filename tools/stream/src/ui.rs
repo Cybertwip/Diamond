@@ -24,6 +24,7 @@ const UV: Rect = Rect {
 pub struct Panel {
     pub ports: Vec<String>,
     pub port: usize,
+    pub port_selected: bool,
     pub displays: Vec<String>,
     pub display: usize,
     pub sending: bool,
@@ -133,7 +134,8 @@ fn picker(
     selected: &mut usize,
     empty: &str,
     enabled: bool,
-) {
+) -> bool {
+    let mut chosen = false;
     ui.add_enabled_ui(enabled && !options.is_empty(), |ui| {
         egui::ComboBox::from_id_salt(id)
             .width(ui.available_width())
@@ -141,10 +143,11 @@ fn picker(
             .selected_text(options.get(*selected).map_or(empty, String::as_str))
             .show_ui(ui, |ui| {
                 for (i, label) in options.iter().enumerate() {
-                    ui.selectable_value(selected, i, label);
+                    chosen |= ui.selectable_value(selected, i, label).clicked();
                 }
             });
     });
+    chosen
 }
 
 fn rate_selector(ui: &mut Ui, selected: FrameRate) -> Option<Action> {
@@ -296,6 +299,7 @@ impl Panel {
                 .clicked()
             {
                 self.manual = !self.manual;
+                self.port_selected = false;
                 self.message = None;
             }
         }
@@ -380,7 +384,7 @@ impl Panel {
                     });
                     self.ip().is_some()
                 } else {
-                    picker(
+                    self.port_selected |= picker(
                         ui,
                         "port",
                         &self.ports,

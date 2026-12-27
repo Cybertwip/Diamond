@@ -21,6 +21,13 @@ final class Discovery {
     static final int PORT = 47785;
     private static final String NAME = "DIAMOND-STREAM/1";
 
+    static List<String> choices(Set<String> usb, Set<String> peers, String manual, boolean hasKey) {
+        List<String> result = new ArrayList<>(hasKey ? peers : usb);
+        result.addAll(hasKey ? usb : peers);
+        if (manual != null && !result.contains(manual)) result.add(manual);
+        return result;
+    }
+
     static InetAddress address(String text) {
         String[] fields = text.trim().split("\\.", -1);
         if (fields.length != 4) return null;

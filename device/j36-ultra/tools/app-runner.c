@@ -256,6 +256,11 @@ static bool open_scanout(struct scanout *out, unsigned width, unsigned height) {
     return valid;
 }
 
+static bool direct_guest_frame(bool guest, bool video, const char *mapped, const char *pixels,
+                               bool overlay, bool cursor) {
+    return guest && !video && mapped && pixels && !overlay && !cursor;
+}
+
 static bool present_frame(int fb, char *mapped, const char *pixels, size_t stride,
                           const struct fb_var_screeninfo *var, const struct fb_fix_screeninfo *fix) {
     size_t row = (size_t)var->xres * 4;
@@ -1242,7 +1247,8 @@ static bool display_events(Display *d, const struct browser_wm *wm, int damage_e
         XEvent e;
         XNextEvent(d,&e);
         if (e.type == damage_event) changed = true;
-        if (e.type == MapNotify || e.type == UnmapNotify) *next_check = 0;
+        if (e.type == MapNotify || e.type == UnmapNotify || e.type == DestroyNotify || e.type == ReparentNotify)
+            *next_check = 0;
         if (!wm || e.type!=ClientMessage || e.xclient.format!=32)
             continue;
         // GTK sends WM_CHANGE_STATE when Android moves its root task to the
@@ -1284,13 +1290,17 @@ static bool display_events(Display *d, const struct browser_wm *wm, int damage_e
 // eight milliseconds. Xlib may already have read the event into its queue.
 // Leave both queues for display_events and control_input. The timeout keeps
 // evdev, child status and heartbeat processing live when the image is still.
-static void wait_for_game_damage(Display *display) {
+static void wait_for_game_damage(Display *display, const struct InputDevice *inputs, unsigned count) {
     if (XPending(display)) return;
-    struct pollfd fds[] = {
+    struct pollfd fds[2 + 32] = {
         { .fd = ConnectionNumber(display), .events = POLLIN },
         { .fd = STDIN_FILENO, .events = POLLIN },
     };
-    if (poll(fds, 2, 8) < 0 && errno != EINTR)
+    // Input should wake the runner even when an app has stopped drawing.
+    if (count > 32) count = 32;
+    for (unsigned i = 0; i < count; ++i)
+        fds[i+2] = (struct pollfd){ .fd = inputs[i].fd, .events = POLLIN };
+    if (poll(fds, count + 2, 8) < 0 && errno != EINTR)
         usleep(8000);
 }
 
@@ -2169,6 +2179,7 @@ int main(int argc,char **argv) {
     uint64_t next_window_check = 0;
     uint64_t next_startup_sample = 0;
     const bool restartable = (guest && android) || debug_apk;
+    const bool guest_display = windows_session || restartable;
     uint64_t empty_since = 0;
     const unsigned startup_limit = windows_session ? 180000 : restartable ? 105000 : 75000;
     uint64_t startup_deadline = monotonic_ms() + startup_limit, missing_since = 0;
@@ -2250,7 +2261,9 @@ int main(int argc,char **argv) {
             bool visible = windows_session ? windows_window_visible(display, root) : fit_browser_window(display, root);
             if (visible && !fitted) redraw = true;
             fitted = visible;
-            next_window_check = monotonic_ms() + (fitted ? 250 : 100);
+            // Map/unmap events schedule an immediate check on the private
+            // display. A slow fallback avoids polling every Wine helper.
+            next_window_check = monotonic_ms() + (!fitted ? 100 : windows_session ? 2000 : 250);
         }
         if (windows_session && windows_session_finished(app > 0, fitted, monotonic_ms(), &empty_since)) break;
         if(resumed) {
@@ -2302,7 +2315,8 @@ int main(int argc,char **argv) {
                     (void)send(STDIN_FILENO,"L\n",2,MSG_NOSIGNAL|MSG_DONTWAIT);
                 }
             }
-            usleep(16000);
+            if (guest_display && damage) wait_for_game_damage(display, NULL, 0);
+            else usleep(16000);
             continue;
         }
         missing_since=0;
@@ -2342,12 +2356,12 @@ int main(int argc,char **argv) {
         if(notification_changed || notification_ack_pending){redraw=true;notification_changed=false;}
         bool cursor_visible = input_time < pointer.until;
         bool cursor_moved = pointer_changed(cursor_visible, last_cursor, pointer.x, pointer.y, last_x, last_y);
-        bool game_damage = debug_app && !debug_apk && !debug_windows && damage && !video_active;
+        bool game_damage = (debug_app || guest_display) && damage && !video_active;
         if (!active_overlay && !last_overlay && !notification_ack_pending &&
             (windows_gap || (presented && (damage || video_active) && !redraw && !cursor_moved))) {
             heartbeat(&last_heartbeat);
             if (game_damage)
-                wait_for_game_damage(display);
+                wait_for_game_damage(display, inputs, count);
             else
                 usleep(8000);
             continue;
@@ -2355,8 +2369,25 @@ int main(int argc,char **argv) {
         struct timespec copy_start;
         if (measure_frames) clock_gettime(CLOCK_MONOTONIC, &copy_start);
         XImage *image=overlay;
-        if (video_active && !active_overlay) {
-            if (present_frame(fb,mapped,(const char *)video_slot(video,video_front,video_bytes),var.xres*4,&var,&fix)) {
+        // A plain guest frame already has the verified XWD pixel format.
+        // Copy once to mapped scanout. Never hold the X server over blocking
+        // framebuffer I/O. Composited frames still use the scratch image.
+        bool direct = direct_guest_frame(guest_display, video_active, mapped, scan.pixels,
+                                         active_overlay, cursor_visible);
+        if (direct || (video_active && !active_overlay)) {
+            if (direct) {
+                XGrabServer(display);
+                XSync(display,False);
+            }
+            bool copied = direct
+                ? present_frame(fb,mapped,scan.pixels,scan.stride,&var,&fix)
+                : present_frame(fb,mapped,(const char *)video_slot(video,video_front,video_bytes),var.xres*4,&var,&fix);
+            if (direct) {
+                XUngrabServer(display);
+                XFlush(display);
+            }
+            if (copied) {
+                last_cursor=false;
                 acknowledge_notification();
                 presented=true;
                 heartbeat(&last_heartbeat);
@@ -2415,7 +2446,7 @@ int main(int argc,char **argv) {
         // A game already paces its X11 submissions. Wait for the next one
         // without imposing a second, drifting 60 Hz clock after each copy.
         if (game_damage && presented && !redraw && !active_overlay) {
-            wait_for_game_damage(display);
+            wait_for_game_damage(display, inputs, count);
             continue;
         }
         // Budget the whole frame, including the X11 round trip and scanout.

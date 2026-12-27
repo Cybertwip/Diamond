@@ -14,6 +14,7 @@ use egui::{epaint, Color32, ColorImage, Rect, TextureHandle, TextureOptions, Vie
 use egui_wgpu::winit::Painter;
 use std::{
     io::Cursor,
+    net::Ipv4Addr,
     num::NonZeroU32,
     sync::Arc,
     thread,
@@ -34,6 +35,29 @@ use winit::{
 enum Event {
     Frame,
     Sources(Vec<Source>, Option<String>),
+}
+
+fn ordered_sources(ports: Vec<String>, peers: Vec<Ipv4Addr>, has_key: bool) -> Vec<Source> {
+    let usb = ports.into_iter().map(Source::Usb);
+    let wifi = peers.into_iter().map(Source::Lan);
+    if has_key {
+        wifi.chain(usb).collect()
+    } else {
+        usb.chain(wifi).collect()
+    }
+}
+
+// Preserve a manual choice or the same handheld within the preferred transport.
+fn source_index(sources: &[Source], previous: Option<&Source>, explicit: &mut bool) -> usize {
+    if let Some(index) = sources.iter().position(|s| Some(s) == previous) {
+        if *explicit
+            || std::mem::discriminant(&sources[index]) == std::mem::discriminant(&sources[0])
+        {
+            return index;
+        }
+    }
+    *explicit = false;
+    0
 }
 
 fn output_id() -> ViewportId {
@@ -140,17 +164,24 @@ impl Desktop {
         let proxy = self.proxy.clone();
         thread::spawn(move || {
             let mut error = None;
-            let mut found = match usb::ports() {
-                Ok(ports) => ports.into_iter().map(Source::Usb).collect::<Vec<_>>(),
-                Err(e) => {
-                    error = Some(format!("USB discovery failed. {e}"));
-                    vec![]
-                }
-            };
-            match lan::discover() {
-                Ok(ips) => found.extend(ips.into_iter().map(Source::Lan)),
-                Err(e) => error = Some(format!("Wi-Fi discovery failed. {e}")),
-            }
+            let (wireless, ports) = thread::scope(|scope| {
+                let wifi = scope.spawn(lan::discover);
+                let ports = usb::ports();
+                (
+                    wifi.join()
+                        .unwrap_or_else(|_| Err("discovery stopped".into())),
+                    ports,
+                )
+            });
+            let ports = ports.unwrap_or_else(|e| {
+                error = Some(format!("USB discovery failed. {e}"));
+                vec![]
+            });
+            let peers = wireless.unwrap_or_else(|e| {
+                error = Some(format!("Wi-Fi discovery failed. {e}"));
+                vec![]
+            });
+            let found = ordered_sources(ports, peers, usb::has_identity());
             let _ = proxy.send_event(Event::Sources(found, error));
         });
     }
@@ -358,7 +389,7 @@ impl Desktop {
                     self.panel.message = error;
                 }
                 let prev = self.sources.get(self.panel.port);
-                self.panel.port = sources.iter().position(|s| Some(s) == prev).unwrap_or(0);
+                self.panel.port = source_index(&sources, prev, &mut self.panel.port_selected);
                 self.panel.ports = sources.iter().map(Source::label).collect();
                 self.sources = sources;
             }

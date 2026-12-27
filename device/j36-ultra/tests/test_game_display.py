@@ -8,6 +8,51 @@ import sys
 
 
 class GameDisplay(unittest.TestCase):
+    def test_plain_guest_frames_respect_both_strides_and_composition(self):
+        source = (Path(__file__).resolve().parents[1] / "tools/app-runner.c").read_text()
+        start = source.index("static bool direct_guest_frame(")
+        end = source.index("static void draw_cursor(", start)
+        test = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+#include <sys/types.h>
+struct fb_var_screeninfo { unsigned xres, yres, xoffset, yoffset; };
+struct fb_fix_screeninfo { unsigned line_length; };
+static bool write_pixels(int fd, const char *data, size_t size, off_t offset) {
+    (void)fd; (void)data; (void)size; (void)offset;
+    assert(0 && "direct presentation must never block on a file write");
+    return false;
+}
+""" + source[start:end] + r"""
+int main(void) {
+    char out[64] = {0}, expected[64] = {0};
+    const char src[] = "abcdefghPAD1ijklmnopPAD2";
+    struct fb_var_screeninfo var = {2,2,1,1};
+    struct fb_fix_screeninfo fix = {16};
+    assert(direct_guest_frame(true,false,out,src,false,false));
+    assert(!direct_guest_frame(false,false,out,src,false,false));
+    assert(!direct_guest_frame(true,true,out,src,false,false));
+    assert(!direct_guest_frame(true,false,NULL,src,false,false));
+    assert(!direct_guest_frame(true,false,out,NULL,false,false));
+    assert(!direct_guest_frame(true,false,out,src,true,false));
+    assert(!direct_guest_frame(true,false,out,src,false,true));
+    memcpy(expected+20, "abcdefgh", 8);
+    memcpy(expected+36, "ijklmnop", 8);
+    assert(present_frame(-1,out,src,12,&var,&fix));
+    assert(!memcmp(out,expected,sizeof out));
+    var.xoffset=var.yoffset=0;
+    fix.line_length=8;
+    assert(present_frame(-1,out,"abcdefghijklmnop",8,&var,&fix));
+    assert(!memcmp(out,"abcdefghijklmnop",16));
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / "presentation"
+            subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                            "-x", "c", "-", "-o", exe], input=test, text=True, check=True)
+            subprocess.run([exe], check=True, timeout=5)
+
     def test_windows_extraction_and_progress_dialog_handoff(self):
         source = (Path(__file__).resolve().parents[1] / "tools/app-runner.c").read_text()
         start = source.index("static bool windows_surface(")
@@ -148,11 +193,12 @@ int main(void) {
 #include <sys/socket.h>
 #include <unistd.h>
 typedef struct { int fd, queued; } Display;
+struct InputDevice { int fd; };
 #define XPending(d) ((d)->queued)
 #define ConnectionNumber(d) ((d)->fd)
 static int calls, ready;
 static int checked_poll(struct pollfd *fds, nfds_t count, int ms) {
-    assert(ms == 8 && count == 2);
+    assert(ms == 8 && (count == 2 || count == 3));
     assert(fds[0].events == POLLIN && fds[1].events == POLLIN);
     ++calls;
     ready = poll(fds, count, ms);
@@ -167,23 +213,33 @@ int main(void) {
     assert(dup2(control[0], STDIN_FILENO) == STDIN_FILENO);
     close(control[0]);
     Display display = {x[0], 1};
-    wait_for_game_damage(&display);
+    wait_for_game_damage(&display, NULL, 0);
     assert(!calls);
     display.queued = 0;
-    wait_for_game_damage(&display);
+    wait_for_game_damage(&display, NULL, 0);
     assert(calls == 1 && ready == 0);
     int writers[] = {x[1], control[1]};
     int readers[] = {x[0], STDIN_FILENO};
     for (int i = 0; i < 2; ++i) {
         char ch = 0;
         assert(write(writers[i], "x", 1) == 1);
-        wait_for_game_damage(&display);
+        wait_for_game_damage(&display, NULL, 0);
         assert(calls == i + 2 && ready == 1);
         assert(read(readers[i], &ch, 1) == 1 && ch == 'x');
     }
-    close(control[1]);
-    wait_for_game_damage(&display);
+    int pad[2];
+    assert(pipe(pad) == 0);
+    struct InputDevice input = {pad[0]};
+    assert(write(pad[1],"A",1) == 1);
+    wait_for_game_damage(&display, &input, 1);
     assert(calls == 4 && ready == 1);
+    char held;
+    assert(read(pad[0], &held, 1) == 1 && held == 'A');
+    close(pad[0]);
+    close(pad[1]);
+    close(control[1]);
+    wait_for_game_damage(&display, NULL, 0);
+    assert(calls == 5 && ready == 1);
     close(x[0]);
     close(x[1]);
     return 0;

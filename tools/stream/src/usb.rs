@@ -57,7 +57,7 @@ pub fn ports() -> Result<Vec<String>> {
     Ok(ports)
 }
 
-fn config() -> Result<PathBuf> {
+fn config_path() -> Result<PathBuf> {
     let base = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| {
@@ -68,7 +68,16 @@ fn config() -> Result<PathBuf> {
             }
         })
         .ok_or("Cannot locate the Diamond debug configuration folder")?;
-    let root = base.join("diamond-debug");
+    Ok(base.join("diamond-debug"))
+}
+
+// Discovery must not create a key, probe an ACM device or take a port lease.
+pub fn has_identity() -> bool {
+    config_path().is_ok_and(|root| root.join("id_ed25519").is_file())
+}
+
+fn config() -> Result<PathBuf> {
+    let root = config_path()?;
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -165,25 +174,28 @@ impl Session {
         self.stop.load(Ordering::Relaxed)
     }
 
+    fn run_lan(&self, root: &Path, addr: std::net::SocketAddr, wake: &impl Fn()) -> Result<()> {
+        if !root.join("id_ed25519").is_file() {
+            return Err("Pair once over USB Debug before connecting over Wi-Fi.".into());
+        }
+        let mut stream = crate::lan::connect(addr, &identity(root)?)?;
+        if crate::lan::duplex(&stream) {
+            return crate::lan::live(stream, self, wake);
+        }
+        let (audio, pad) = crate::lan::capabilities(&stream);
+        self.frames(wake, audio, pad, |_, state, packet| {
+            crate::lan::next(&mut stream, state, packet)
+        })
+    }
+
     fn run(&self, source: Source, wake: &impl Fn()) -> Result<()> {
-        let root = config()?;
         let port = match &source {
             Source::Lan(ip) => {
-                if !root.join("id_ed25519").is_file() {
-                    return Err("Pair once over USB Debug before connecting over Wi-Fi.".into());
-                }
-                let mut stream =
-                    crate::lan::connect((*ip, crate::lan::PORT).into(), &identity(&root)?)?;
-                if crate::lan::duplex(&stream) {
-                    return crate::lan::live(stream, self, wake);
-                }
-                let (audio, pad) = crate::lan::capabilities(&stream);
-                return self.frames(wake, audio, pad, |_, state, packet| {
-                    crate::lan::next(&mut stream, state, packet)
-                });
+                return self.run_lan(&config_path()?, (*ip, crate::lan::PORT).into(), wake);
             }
             Source::Usb(port) => port,
         };
+        let root = config()?;
         let device = fs::canonicalize(port).unwrap_or_else(|_| PathBuf::from(port));
         let hash = hex::encode(Sha256::digest(device.to_string_lossy().as_bytes()));
         let record = root.join("ports").join(&hash[..24]);
@@ -194,7 +206,7 @@ impl Session {
             .truncate(false)
             .open(record.with_extension("lock"))?;
         lock.try_lock()
-            .map_err(|_| "USB Debug is busy. Stop any transfer or other viewer first.")?;
+            .map_err(|_| "USB Debug is busy. Choose Wi-Fi or wait for USB to become available.")?;
         let interrupted = record.with_extension("transfer");
         if interrupted.try_exists()? {
             // A half-finished upload can interpret even a greeting as binary

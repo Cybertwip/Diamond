@@ -25,6 +25,8 @@ from apk_starter.diamond_library import ProgramFile, RemovedPrograms, visible
 WINDOWS_CARD = Path("/home/diamond-app")
 SHARED_HOME = "wine"
 LEGACY_HOME = re.compile(r"(?:msi|sd)-[0-9a-f]{32}")
+PORTABLE = re.compile(r"portable-[0-9a-f]{32}")
+SYSTEM_DIRS = {"windows", "users", "programdata", "recovery", "system volume information", "temp"}
 WINDOWS_FOLDERS = (Path("/volumes/SD/windows"), Path("/volumes/DIAMOND/windows"))
 DEPLOYMENTS = Path("/volumes/Installed")
 WINDOWS_LAUNCHER = "/usr/bin/diamond-windows"
@@ -253,8 +255,9 @@ def shared_home(card):
     return SHARED_HOME
 
 
-def prepare_prefix(card, guest, installed, progress):
-    check_mount(card, Path("/proc/self/mountinfo").read_text())
+def prepare_prefix(card, guest, installed, progress, *, before_setup=None):
+    if before_setup is None:
+        check_mount(card, Path("/proc/self/mountinfo").read_text())
     # Serialize the initial wineboot across simultaneous launch requests.
     fd = os.open(card, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
@@ -262,7 +265,8 @@ def prepare_prefix(card, guest, installed, progress):
         profile = installed or shared_home(card)
         home = card / profile
         prefix = prefix_dir(home)
-        if profile != SHARED_HOME and not prefix_ready(home):
+        existing = prefix_ready(home)
+        if profile != SHARED_HOME and not existing:
             raise RuntimeError("The installed program's Wine prefix is incomplete.")
         private_dir(home)
         private_dir(prefix)
@@ -271,9 +275,10 @@ def prepare_prefix(card, guest, installed, progress):
         # Older native launchers also use this field to select the SD home.
         guest["DIAMOND_DEBUG_APP_ID"] = profile
         guest["WINEPREFIX"] = str(prefix)
-        existing = prefix_ready(home)
         if existing and desktop_ready(prefix):
             return
+        if before_setup is not None:
+            before_setup()
         progress("Restoring Windows desktop files on the SD card…" if existing else
                  "Setting up Windows on the SD card…")
         system = wine_modules()
@@ -338,7 +343,7 @@ def windows_sources(watch=lambda p: None):
         if profile.name == "packages" or legacy:
             watch(profile)
             for folder in sorted(profile.iterdir()):
-                if re.fullmatch(r"portable-[0-9a-f]{32}", folder.name) and real_directory(folder):
+                if PORTABLE.fullmatch(folder.name) and real_directory(folder):
                     yield folder, profile.name if legacy and prefix_ready(profile) else shared_home(WINDOWS_CARD)
         if profile.name == "packages":
             continue
@@ -349,8 +354,7 @@ def windows_sources(watch=lambda p: None):
         # Some installers default to C:\Games or a product directory at C:\.
         # Keep Wine's system executables and user documents out of the list.
         roots = [item for item in sorted(drive.iterdir()) if visible(item.name)
-                 and item.name.casefold() not in {"windows", "users", "programdata", "recovery",
-                                                  "system volume information", "temp"}]
+                 and item.name.casefold() not in SYSTEM_DIRS]
         users = drive / "users"
         watch(users)
         if real_directory(users) and os.access(users, os.R_OK | os.X_OK):
@@ -437,9 +441,30 @@ def removal_target(program):
     return item, profile, helper
 
 
-def start_program(program, env, progress=lambda _: None):
+def installed_profile(program):
+    """Match a canonical selection to the same roots as windows_sources in O(path depth)."""
+    if program.is_relative_to(WINDOWS_CARD):
+        parts = program.relative_to(WINDOWS_CARD).parts
+        if len(parts) >= 3 and all(visible(part) for part in parts):
+            profile, folder = parts[:2]
+            legacy = LEGACY_HOME.fullmatch(profile)
+            if (legacy or profile == "packages") and PORTABLE.fullmatch(folder):
+                if legacy and prefix_ready(WINDOWS_CARD / profile):
+                    return profile
+                return shared_home(WINDOWS_CARD)
+            if ((profile == SHARED_HOME or legacy) and len(parts) >= 5
+                    and folder == prefix_dir(WINDOWS_CARD / profile).name and parts[2] == "drive_c"):
+                if parts[3].casefold() not in SYSTEM_DIRS:
+                    return profile
+                if (len(parts) >= 9 and parts[3] == "users" and parts[5:8] == ("AppData", "Local", "Programs")
+                        and os.access(WINDOWS_CARD.joinpath(*parts[:4]), os.R_OK | os.X_OK)):
+                    return profile
+    raise RuntimeError("The Windows folder is no longer available.")
+
+
+def start_program(program, env, progress=lambda _: None, *, supervised=False, graphics=None):
     if not program.is_relative_to(DEPLOYMENTS):
-        return _start_program(program, env, progress)
+        return _start_program(program, env, progress, supervised, graphics)
     # Hold a lease through Wine's exit. The transfer service may publish
     # a replacement only when no one needs this generation's assets.
     relative = program.relative_to(DEPLOYMENTS)
@@ -451,7 +476,7 @@ def start_program(program, env, progress=lambda _: None):
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         if not os.path.samestat(os.fstat(fd), folder.lstat()) or deployed_entry(folder) != program:
             raise RuntimeError("The installed program has changed.")
-        process = _start_program(program, env, progress)
+        process = _start_program(program, env, progress, supervised, graphics)
         process.diamond_package_fd = fd
         return process
     except BaseException:
@@ -459,26 +484,53 @@ def start_program(program, env, progress=lambda _: None):
         raise
 
 
-def _start_program(program, env, progress):
+def _start_program(program, env, progress, supervised, graphics):
     card = WINDOWS_CARD
-    check_mount(card, Path("/proc/self/mountinfo").read_text())
+    # The supervised entry has just verified the mount in configure().
+    # A catalog can remain open across a card change and needs a fresh check.
+    if not supervised:
+        check_mount(card, Path("/proc/self/mountinfo").read_text())
     guest = dict(env)
-    if ".." in program.parts or program.resolve(strict=True) != program:
+    # deployed_entry already resolved the exact file under its live lease.
+    deployed = program.is_relative_to(DEPLOYMENTS)
+    if not deployed and (".." in program.parts or program.resolve(strict=True) != program):
         raise RuntimeError("The selected executable is no longer available.")
-    if program.is_relative_to(DEPLOYMENTS) or any(program.is_relative_to(root) and real_directory(root) for root in WINDOWS_FOLDERS):
+    if deployed or any(program.is_relative_to(root) and program != root for root in WINDOWS_FOLDERS):
         profile = None
     else:
-        for root, profile in windows_sources():
-            if program.is_relative_to(root):
-                break
-        else:
-            raise RuntimeError("The Windows folder is no longer available.")
+        profile = installed_profile(program)
     installer = program.suffix.lower() == ".msi"
-    if (installer and profile) or not is_windows_package(program):
+
+    def incompatible():
         bits = "32-bit or 64-bit" if BOX64 else "32-bit"
         raise RuntimeError(f"Cannot open {program.name}. Choose a compatible {bits} Windows EXE or MSI.")
+
+    def await_gpu():
+        finish_graphics(graphics, guest)
+        if graphics is not None and guest.get("DIAMOND_REQUIRE_GPU") == "1" and not guest.get("DIAMOND_WINDOWS_EGL"):
+            raise RuntimeError("Windows requires GPU presentation on the J36. Check the Mali driver.")
+
+    def before_setup():
+        # First boot and repair write to the SD profile. Check the selection
+        # before running any setup even on the supervised path.
+        if not is_windows_package(program):
+            incompatible()
+        await_gpu()
+
+    if ((installer and profile) or (not installer and program.suffix.lower() != ".exe")
+            or not visible(program.name) or not stat.S_ISREG(program.lstat().st_mode)):
+        incompatible()
     action = "--install" if installer else "--run"
-    prepare_prefix(card, guest, profile, progress)
+    if supervised:
+        # Overlap the GPU probe with profile I/O. On an initialized card
+        # --run/--install validates the pinned file itself, so no separate
+        # --check process or second PE/MSI header read is needed.
+        prepare_prefix(card, guest, profile, progress, before_setup=before_setup)
+        await_gpu()
+    else:
+        if not is_windows_package(program):
+            incompatible()
+        prepare_prefix(card, guest, profile, progress)
     check_mount(card, Path("/proc/self/mountinfo").read_text())
     progress("Opening Windows app…")
     command = [WINDOWS_LAUNCHER, action, program.name]
@@ -762,10 +814,7 @@ def main():
         # launcher's event loop. The existing mount and PE checks still run.
         print("diamond-windows: preparing", file=sys.stderr, flush=True)
         try:
-            finish_graphics(graphics, env)
-            if graphics is not None and env.get("DIAMOND_REQUIRE_GPU") == "1" and not env.get("DIAMOND_WINDOWS_EGL"):
-                raise RuntimeError("Windows requires GPU presentation on the J36. Check the Mali driver.")
-            process = start_program(Path(entry), env)
+            process = start_program(Path(entry), env, supervised=True, graphics=graphics)
         except (OSError, RuntimeError, ValueError) as error:
             print("diamond-windows: " + preparation_error(error)[0], file=sys.stderr, flush=True)
             return 1

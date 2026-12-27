@@ -77,6 +77,17 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 	private int mLinkDownBandwidthKbps;
 	private int mSignalStrength = SIGNAL_STRENGTH_UNSPECIFIED;
 	private NetworkSpecifier mNetworkSpecifier;
+	private TransportInfo mTransportInfo;
+	private int mOwnerUid = -1;
+	private int mEnterpriseId;
+	private java.util.Set<Integer> mSubscriptionIds = java.util.Collections.emptySet();
+
+	public static final int NET_ENTERPRISE_ID_1 = 1;
+	public static final int NET_ENTERPRISE_ID_2 = 2;
+	public static final int NET_ENTERPRISE_ID_3 = 3;
+	public static final int NET_ENTERPRISE_ID_4 = 4;
+	public static final int NET_ENTERPRISE_ID_5 = 5;
+	private static final int ENTERPRISE_MASK = (1 << (NET_ENTERPRISE_ID_5 + 1)) - 2;
 
 	public static final int SIGNAL_STRENGTH_UNSPECIFIED = Integer.MIN_VALUE;
 
@@ -91,6 +102,10 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 			mLinkDownBandwidthKbps = nc.mLinkDownBandwidthKbps;
 			mSignalStrength = nc.mSignalStrength;
 			mNetworkSpecifier = nc.mNetworkSpecifier;
+			mTransportInfo = nc.mTransportInfo == null ? null : nc.mTransportInfo.makeCopy(REDACT_NONE);
+			mOwnerUid = nc.mOwnerUid;
+			mEnterpriseId = nc.mEnterpriseId;
+			mSubscriptionIds = nc.mSubscriptionIds;
 		}
 	}
 
@@ -102,6 +117,10 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 		mLinkDownBandwidthKbps = 0;
 		mSignalStrength = SIGNAL_STRENGTH_UNSPECIFIED;
 		mNetworkSpecifier = null;
+		mTransportInfo = null;
+		mOwnerUid = -1;
+		mEnterpriseId = 0;
+		mSubscriptionIds = java.util.Collections.emptySet();
 	}
 
 	/** @hide AOSP NetworkCapabilities.setNetworkSpecifier(): a specifier needs a single non-test transport */
@@ -148,6 +167,11 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 		return nc != null
 		    && (nc.mNetworkCapabilities & mNetworkCapabilities) == mNetworkCapabilities
 		    && (mTransportTypes == 0 || (mTransportTypes & nc.mTransportTypes) != 0)
+		    && mLinkUpBandwidthKbps <= nc.mLinkUpBandwidthKbps
+		    && mLinkDownBandwidthKbps <= nc.mLinkDownBandwidthKbps
+		    && mSignalStrength <= nc.mSignalStrength
+		    && (mEnterpriseId & nc.effectiveEnterpriseIds()) == mEnterpriseId
+		    && (mSubscriptionIds.isEmpty() || !java.util.Collections.disjoint(mSubscriptionIds, nc.mSubscriptionIds))
 		    && (mNetworkSpecifier == null || mNetworkSpecifier.canBeSatisfiedBy(nc.mNetworkSpecifier));
 	}
 
@@ -158,12 +182,17 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 		NetworkCapabilities that = (NetworkCapabilities)obj;
 		return mNetworkCapabilities == that.mNetworkCapabilities && mTransportTypes == that.mTransportTypes
 		    && mLinkUpBandwidthKbps == that.mLinkUpBandwidthKbps && mLinkDownBandwidthKbps == that.mLinkDownBandwidthKbps
-		    && mSignalStrength == that.mSignalStrength && java.util.Objects.equals(mNetworkSpecifier, that.mNetworkSpecifier);
+		    && mSignalStrength == that.mSignalStrength && java.util.Objects.equals(mNetworkSpecifier, that.mNetworkSpecifier)
+		    && mOwnerUid == that.mOwnerUid && mEnterpriseId == that.mEnterpriseId
+		    && mSubscriptionIds.equals(that.mSubscriptionIds) && java.util.Objects.equals(mTransportInfo, that.mTransportInfo);
 	}
 
 	@Override
 	public int hashCode() {
-		return (int)(mNetworkCapabilities ^ (mNetworkCapabilities >>> 32)) * 31 + (int)mTransportTypes;
+		int hash = (int)(mNetworkCapabilities ^ (mNetworkCapabilities >>> 32)) * 31 + (int)mTransportTypes;
+		hash = 31 * hash + mOwnerUid;
+		hash = 31 * hash + mEnterpriseId;
+		return 31 * hash + mSubscriptionIds.hashCode();
 	}
 
 	@Override
@@ -246,23 +275,58 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 			throw new IllegalArgumentException("Invalid TransportType " + transportType);
 	}
 
-	/* mTransportInfo / mOwnerUid at their AOSP defaults: ATL's networks carry no transport info and no owner
-	 * (Process.INVALID_UID is -1) */
-	public TransportInfo getTransportInfo() {
-		return null;
+	/** @hide */
+	public NetworkCapabilities setTransportInfo(TransportInfo info) {
+		mTransportInfo = info;
+		return this;
 	}
 
-	public int getOwnerUid() {
-		return -1;
+	public TransportInfo getTransportInfo() { return mTransportInfo; }
+
+	/** @hide */
+	public NetworkCapabilities setOwnerUid(int uid) {
+		mOwnerUid = uid;
+		return this;
 	}
 
-	/* AOSP NetworkCapabilities.describeContents()/writeToParcel()/CREATOR (Connectivity framework), layout of
-	 * Android 16. ATL keeps capabilities, transports, bandwidths, signal strength and the specifier; the
-	 * rest is written as on an AOSP NetworkCapabilities that has none of it (no forbidden capabilities,
-	 * transport info, uids, SSID, admin uids, subscription ids or underlying networks, owner/requestor
-	 * INVALID_UID, enterprise id 0, RES_ID_UNSET) and skipped when read. AOSP masks with
-	 * ALL_VALID_CAPABILITIES/ALL_VALID_TRANSPORTS; ATL keeps the values as they are. A specifier that
-	 * is not Parcelable is written as null. */
+	public int getOwnerUid() { return mOwnerUid; }
+
+	/** @hide */
+	public NetworkCapabilities setSignalStrength(int strength) {
+		mSignalStrength = strength;
+		return this;
+	}
+
+	/** @hide */
+	public NetworkCapabilities setSubscriptionIds(java.util.Set<Integer> ids) {
+		mSubscriptionIds = ids.isEmpty() ? java.util.Collections.emptySet()
+				: java.util.Collections.unmodifiableSet(new java.util.HashSet<>(ids));
+		return this;
+	}
+
+	public java.util.Set<Integer> getSubscriptionIds() { return mSubscriptionIds; }
+
+	private int effectiveEnterpriseIds() {
+		return mEnterpriseId == 0 && hasCapability(NET_CAPABILITY_ENTERPRISE)
+				? 1 << NET_ENTERPRISE_ID_1 : mEnterpriseId;
+	}
+
+	/** @hide */
+	public NetworkCapabilities addEnterpriseId(int id) {
+		if (id < NET_ENTERPRISE_ID_1 || id > NET_ENTERPRISE_ID_5)
+			throw new IllegalArgumentException("Invalid enterprise id " + id);
+		mEnterpriseId |= 1 << id;
+		return this;
+	}
+
+	public int[] getEnterpriseIds() { return unpackBits(effectiveEnterpriseIds()); }
+
+	public boolean hasEnterpriseId(int id) {
+		return id >= NET_ENTERPRISE_ID_1 && id <= NET_ENTERPRISE_ID_5
+				&& (effectiveEnterpriseIds() & (1 << id)) != 0;
+	}
+
+	// Keep the Android 16 field order, including defaults for unmodeled fields.
 	@Override
 	public int describeContents() {
 		return 0;
@@ -276,19 +340,22 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 		dest.writeInt(mLinkUpBandwidthKbps);
 		dest.writeInt(mLinkDownBandwidthKbps);
 		dest.writeParcelable(mNetworkSpecifier instanceof android.os.Parcelable ? (android.os.Parcelable)mNetworkSpecifier : null, flags);
-		dest.writeParcelable(null, flags); // mTransportInfo
+		dest.writeParcelable(mTransportInfo instanceof android.os.Parcelable ? (android.os.Parcelable)mTransportInfo : null, flags);
 		dest.writeInt(mSignalStrength);
 		dest.writeInt(-1); // mUids: null
 		dest.writeIntArray(new int[0]); // mAllowedUids
 		dest.writeString(null); // mSSID
 		dest.writeBoolean(false); // mPrivateDnsBroken
 		dest.writeIntArray(new int[0]); // administrator uids
-		dest.writeInt(-1); // mOwnerUid: Process.INVALID_UID
+		dest.writeInt(mOwnerUid);
 		dest.writeInt(-1); // mRequestorUid: Process.INVALID_UID
 		dest.writeString(null); // mRequestorPackageName
-		dest.writeIntArray(new int[0]); // mSubIds
+		int[] ids = new int[mSubscriptionIds.size()];
+		int pos = 0;
+		for (int id : mSubscriptionIds) ids[pos++] = id;
+		dest.writeIntArray(ids);
 		dest.writeTypedList((java.util.List<Network>)null); // mUnderlyingNetworks
-		dest.writeInt(0); // mEnterpriseId
+		dest.writeInt(mEnterpriseId);
 		dest.writeInt(0); // mReservationId: RES_ID_UNSET
 		dest.writeBoolean(false); // mMatchNonThreadLocalNetworks
 	}
@@ -304,7 +371,8 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 			netCap.mLinkDownBandwidthKbps = in.readInt();
 			android.os.Parcelable specifier = in.readParcelable(null);
 			netCap.mNetworkSpecifier = specifier instanceof NetworkSpecifier ? (NetworkSpecifier)specifier : null;
-			in.readParcelable(null); // transport info
+			android.os.Parcelable transport = in.readParcelable(null);
+			if (transport instanceof TransportInfo) netCap.mTransportInfo = (TransportInfo)transport;
 			netCap.mSignalStrength = in.readInt();
 			final int uidCount = in.readInt(); // uid ranges
 			for (int i = 0; i < uidCount; i++) {
@@ -314,12 +382,17 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 			in.readString(); // SSID
 			in.readBoolean(); // private DNS broken
 			in.createIntArray(); // administrator uids
-			in.readInt(); // owner uid
+			netCap.mOwnerUid = in.readInt();
 			in.readInt(); // requestor uid
 			in.readString(); // requestor package name
-			in.createIntArray(); // subscription ids
+			int[] ids = in.createIntArray();
+			if (ids != null && ids.length > 0) {
+				java.util.Set<Integer> set = new java.util.HashSet<>();
+				for (int id : ids) set.add(id);
+				netCap.mSubscriptionIds = java.util.Collections.unmodifiableSet(set);
+			}
 			in.createTypedArrayList(Network.CREATOR); // underlying networks
-			in.readInt(); // enterprise id
+			netCap.mEnterpriseId = in.readInt() & ENTERPRISE_MASK;
 			in.readInt(); // reservation id
 			in.readBoolean(); // match non-thread-local networks
 			return netCap;
@@ -330,10 +403,4 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 			return new NetworkCapabilities[size];
 		}
 	};
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int[] getEnterpriseIds() { return new int[0]; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public java.util.Set<java.lang.Integer> getSubscriptionIds() { return new java.util.HashSet<>(); }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean hasEnterpriseId(int arg0) { return false; }
 }

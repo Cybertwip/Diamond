@@ -4,8 +4,6 @@ import os
 from pathlib import Path
 import stat
 
-from .diamond_layout import load_order, save_order
-
 
 def _stamp(path):
     try:
@@ -80,6 +78,9 @@ class RemovedPrograms:
     """Loose SD programs have no installed copy. Leave originals intact and hide only this file revision."""
 
     def __init__(self, file):
+        # Direct guest launches use the file checks without reading a catalog.
+        from .diamond_layout import load_order
+
         self.file = file
         self.entries = {}
         for entry in load_order(file):
@@ -95,6 +96,8 @@ class RemovedPrograms:
         return stamp is not None and self.entries[program] == f"{stamp[2]}:{stamp[3]}"
 
     def _save(self, entries):
+        from .diamond_layout import save_order
+
         save_order(self.file, [f"{path}\0{version}" for path, version in entries.items()])
         self.entries = entries
 

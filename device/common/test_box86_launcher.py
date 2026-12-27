@@ -23,6 +23,8 @@ class Box86Environment(unittest.TestCase):
             card, view = base / "profile", base / "Installed"
             card.mkdir()
             view.mkdir()
+            # A fast staging and rename can otherwise share the same filesystem tick.
+            os.utime(view, ns=(1_000_000_000, 1_000_000_000))
             with patch.multiple(launcher, DEPLOYMENTS=view, WINDOWS_FOLDERS=(), WINDOWS_CARD=card), \
                     patch.object(launcher, "is_windows_package", return_value=True):
                 watch = Watch()
@@ -185,6 +187,74 @@ class Box86Environment(unittest.TestCase):
                         launcher.prepare_prefix(card, guest, None, lambda _: None)
                         self.assertEqual(guest["DIAMOND_DEBUG_APP_ID"], "wine")
                     boot.assert_called_once()
+
+    def test_supervised_ready_launch_uses_one_native_process_and_no_catalog_scan(self):
+        for box64 in (False, True):
+            with tempfile.TemporaryDirectory() as tmp, patch.object(launcher, "BOX64", box64):
+                card = Path(tmp).resolve()
+                home = card / "wine"
+                home.mkdir(mode=0o700)
+                prefix = launcher.prefix_dir(home)
+                prefix.mkdir(mode=0o700)
+                self.populate(prefix)
+                game = prefix / "drive_c" / "Games" / "Test" / "Play.exe"
+                game.parent.mkdir(parents=True)
+                game.touch()
+                mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+                with patch.object(launcher, "WINDOWS_CARD", card), patch.object(Path, "read_text", return_value=mount), \
+                        patch.object(Path, "iterdir", side_effect=AssertionError("catalog scan")), \
+                        patch.object(launcher.subprocess, "run", side_effect=AssertionError("duplicate preflight")), \
+                        patch.object(launcher.subprocess, "Popen") as spawn:
+                    read, write = os.pipe()
+                    with os.fdopen(write, "wb") as out:
+                        out.write(b"egl3")
+                    env = {"DIAMOND_REQUIRE_GPU": "1"}
+                    with os.fdopen(read, "rb") as gpu:
+                        launcher.start_program(game, env, supervised=True, graphics=gpu)
+                    spawn.assert_called_once()
+                    args, kwargs = spawn.call_args
+                    self.assertEqual(args[0], [launcher.WINDOWS_LAUNCHER, "--run", "Play.exe"])
+                    self.assertEqual(kwargs["cwd"], game.parent)
+                    self.assertEqual(kwargs["env"]["WINEPREFIX"], str(prefix))
+                    self.assertEqual(kwargs["env"]["VGL_DISPLAY"], "egl3")
+                    self.assertEqual(kwargs["env"]["DIAMOND_WINDOWS_EGL"], "1")
+                    self.assertNotIn("VGL_DISPLAY", env)
+                    read, write = os.pipe()
+                    os.close(write)
+                    with os.fdopen(read, "rb") as gpu, self.assertRaisesRegex(RuntimeError, "GPU"):
+                        launcher.start_program(game, env, supervised=True, graphics=gpu)
+                    spawn.assert_called_once()
+
+    def test_warm_selection_stays_within_catalog_roots(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher, "WINDOWS_CARD", Path(tmp).resolve()):
+            card = launcher.WINDOWS_CARD
+            drive = launcher.prefix_dir(card / "wine") / "drive_c"
+            (drive / "users").mkdir(parents=True)
+            for path in ("Games/Game/play.exe", "Program Files/App/run.exe",
+                         "users/player/AppData/Local/Programs/Tool/run.exe"):
+                self.assertEqual(launcher.installed_profile(drive / path), "wine")
+            for path in ("file.exe", "WiNdOwS/Sys/use.exe", "users/player/Documents/a.exe",
+                         "users/player/AppData/Local/Temp/setup.exe", "Temp/prog.exe",
+                         ".hidden/f.exe", "Games/../Windows/f.exe", "ProgramData/a.exe"):
+                with self.subTest(path=path), self.assertRaises(RuntimeError):
+                    launcher.installed_profile(drive / path)
+            with self.assertRaises(RuntimeError):
+                launcher.installed_profile(card / "other/prefix/drive_c/Games/run.exe")
+
+    def test_cold_selection_checked_before_wineboot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            card = Path(tmp).resolve()
+            inbox = card / "inbox"
+            inbox.mkdir()
+            game = inbox / "Setup.exe"
+            game.write_bytes(b"not an executable")
+            with patch.multiple(launcher, WINDOWS_CARD=card, WINDOWS_FOLDERS=(inbox,)), \
+                    patch.object(launcher.subprocess, "run") as check, patch.object(launcher.subprocess, "Popen") as spawn:
+                check.return_value.returncode = 1
+                with self.assertRaisesRegex(RuntimeError, "Cannot open"):
+                    launcher.start_program(game, {}, supervised=True)
+                check.assert_called_once_with([launcher.WINDOWS_LAUNCHER, "--check", game.name], cwd=inbox)
+                spawn.assert_not_called()
 
     def test_incomplete_desktop_updates_the_same_prefix_once(self):
         with tempfile.TemporaryDirectory() as tmp:

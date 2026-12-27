@@ -14,6 +14,16 @@ import java.security.spec.ECGenParameterSpec;
 final class HostKey {
     private static final String ALIAS = "diamond-stream";
 
+    static boolean present() {
+        try {
+            KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+            store.load(null);
+            return store.containsAlias(ALIAS);
+        } catch (IOException | GeneralSecurityException | SecurityException ignored) {
+            return false;
+        }
+    }
+
     static Identity load(boolean create) throws IOException, GeneralSecurityException {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);

@@ -5,6 +5,32 @@ use egui::Color32;
 use std::{io::Cursor, process::Command};
 
 #[test]
+fn wifi_takes_priority_after_pairing_unless_usb_was_chosen() {
+    let ip = "192.168.0.22".parse().unwrap();
+    let usb = Source::Usb("ACM0".into());
+    let wifi = Source::Lan(ip);
+    let scan = |has_key| crate::ordered_sources(vec!["ACM0".into()], vec![ip], has_key);
+    assert_eq!(scan(false), [usb.clone(), wifi.clone()]);
+    let sources = scan(true);
+    assert_eq!(sources, [wifi.clone(), usb.clone()]);
+    let mut chosen = false;
+    assert_eq!(crate::source_index(&sources, Some(&usb), &mut chosen), 0);
+    chosen = true;
+    assert_eq!(crate::source_index(&sources, Some(&usb), &mut chosen), 1);
+    assert!(chosen);
+    assert_eq!(
+        crate::source_index(&sources[..1], Some(&usb), &mut chosen),
+        0
+    );
+    assert!(!chosen);
+    assert_eq!(crate::source_index(&[], Some(&wifi), &mut chosen), 0);
+    assert_eq!(
+        crate::ordered_sources(vec!["ACM0".into()], vec![], true),
+        [usb]
+    );
+}
+
+#[test]
 fn frame_rates_can_change_in_place() {
     let session = Session::default();
     assert_eq!(session.latest.lock().unwrap().rate, FrameRate::Fps30);
@@ -186,13 +212,32 @@ fn bad_greeting_cannot_trigger_enrollment() {
     assert!(!tmp.path().join("id_ed25519").exists());
 }
 
+// Keep a real diamond-debug transfer lease on a virtual serial port across
+// Wi-Fi startup. The first video frame triggers a concurrent USB request.
+#[cfg(unix)]
+fn busy_bridge(base: &Path) -> Result<Mutex<std::process::Child>> {
+    use std::process::Stdio;
+    let mut child = Command::new("python3")
+        .args(["-B", "-u", "bridge_fixture.py"])
+        .env("XDG_CONFIG_HOME", base)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut ready = [0];
+    child.stdout.take().unwrap().read_exact(&mut ready)?;
+    assert_eq!(ready, [b'1']);
+    Ok(Mutex::new(child))
+}
+
 #[test]
 fn tls_video_with_real_service_and_revocation() -> Result<()> {
     if env::var_os("DIAMOND_STREAM_ENCODER").is_none() {
         return Ok(());
     }
     let dir = tempfile::tempdir()?;
-    let key = identity(dir.path())?;
+    let root = dir.path().join("diamond-debug");
+    fs::create_dir(&root)?;
+    let key = identity(&root)?;
     let public = key.public_key().key_data().ed25519().unwrap();
     let mut fixture = Command::new("go")
         .current_dir("../../device/common/ota-client")
@@ -242,18 +287,24 @@ fn tls_video_with_real_service_and_revocation() -> Result<()> {
         Color32::from_rgb(0, 255, 255)
     );
     assert!(lan::next(&mut stream, Some([0; 8]), &mut buf).is_err());
-    let stream = lan::connect(addr, &key)?;
-    assert!(lan::duplex(&stream));
+    #[cfg(unix)]
+    let bridge = busy_bridge(dir.path())?;
     let session = Session::default();
     session.set_rate(FrameRate::Fps24);
     let trace = dir.path().join("pad.bin");
     let before = fs::read(&trace)?;
     assert_eq!(before.len(), 8); // one legacy controller report
-    let live = lan::live(stream, &session, &|| {
+    let live = session.run_lan(&root, addr, &|| {
         let image = session.latest.lock().unwrap().image.take().unwrap();
         if image[(639, 479)] == Color32::WHITE {
             fs::write(dir.path().join("revoked"), b"").unwrap();
             return;
+        }
+        #[cfg(unix)]
+        {
+            let mut usb = bridge.lock().unwrap();
+            usb.stdin.take().unwrap().write_all(b"1").unwrap();
+            assert!(usb.wait().unwrap().success());
         }
         // Stall the video consumer deliberately. Each report must reach
         // the actual C helper before we let the next pull happen.
