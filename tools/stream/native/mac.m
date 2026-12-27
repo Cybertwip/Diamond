@@ -13,9 +13,6 @@ int stream_pad_sample(uint8_t *report, char *name, size_t capacity) {
         for (GCController *controller in GCController.controllers) {
             GCExtendedGamepad *pad = controller.extendedGamepad;
             if (!pad) continue;
-            if (@available(macOS 12.0, *)) {
-                if (!controller.attachedToDevice && !controller.vendorName.length) continue;
-            }
             BOOL keys[] = {
                 pad.dpad.up.pressed, pad.dpad.down.pressed, pad.dpad.left.pressed, pad.dpad.right.pressed,
                 pad.buttonA.pressed, pad.buttonB.pressed, pad.buttonX.pressed, pad.buttonY.pressed,

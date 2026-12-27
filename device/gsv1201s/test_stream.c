@@ -6,6 +6,14 @@
 #include <stdio.h>
 #include <sys/ioctl.h>
 #include <time.h>
+#include "../j36-ultra/tools/stream-pad.h"
+/* Test the negotiated reports without ever opening a real controller. */
+static int fixture_pad(struct stream_pad *pad, const uint8_t *state)
+{
+    (void)pad;
+    return stream_pad_valid(state) ? 0 : -1;
+}
+#define stream_pad_apply fixture_pad
 static int fb_ioctl(int fd, unsigned long request, ...);
 static int advance(const struct timespec *delay, struct timespec *left);
 static int pull_frame(void);
@@ -18,6 +26,7 @@ static int pull_frame(void);
 #undef getchar
 #undef ioctl
 #undef main
+#undef stream_pad_apply
 
 enum { STRIDE = DV_WIDTH * 4 + 64 };
 static int panel, ticks;
@@ -67,7 +76,7 @@ static int pull_frame(void)
 {
     static int first = 1;
     int c = getchar();
-    if (c == 'F' && !first) advance(NULL, NULL);
+    if ((c == 'F' || c=='P' || c=='A' || c=='B') && !first) advance(NULL, NULL);
     first = 0;
     return c;
 }

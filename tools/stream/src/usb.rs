@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 //! The same MIXDBG connection, port lock and host identity as diamond-debug.
 use crate::video::{Decoder, FrameRate, LIMIT};
+use crate::{audio,controls};
+pub const AV_LIMIT:usize=LIMIT+8+audio::MAX_BYTES;
 use serialport::{ClearBuffer, SerialPortType};
 use sha2::{Digest, Sha256};
 use ssh_key::{rand_core::OsRng, Algorithm, HashAlg, LineEnding, PrivateKey};
@@ -104,6 +106,11 @@ pub struct Update {
     pub pairing: Option<String>,
     pub error: Option<String>,
     pub fps: Option<f32>,
+    pub supports_pad:bool,
+    pub supports_audio:bool,
+    pub audio_failed:bool,
+    pub muted:bool,
+    pub input:controls::Pending,
     rate: FrameRate,
 }
 
@@ -148,7 +155,8 @@ impl Session {
                 }
                 let mut stream =
                     crate::lan::connect((*ip, crate::lan::PORT).into(), &identity(&root)?)?;
-                return self.frames(wake, |_, packet| crate::lan::next(&mut stream, packet));
+                let (audio,pad)=crate::lan::capabilities(&stream);
+                return self.frames(wake,audio,pad,|_,state,packet| crate::lan::next(&mut stream,state,packet));
             }
             Source::Usb(port) => port,
         };
@@ -194,6 +202,7 @@ impl Session {
         let mut link = Link {
             serial,
             session: self,
+            pending:Vec::new(),
         };
         if link.command("hello")? != "Diamond J36 debug 1\n" {
             return Err("Select a J36 Ultra running Diamond".into());
@@ -257,27 +266,49 @@ impl Session {
             _ => return Err("Handheld authentication failed".into()),
         }
 
-        self.frames(wake, |first, packet| {
-            link.exchange(2, if first { "VIDEO" } else { "VIDEO-NEXT" }, LIMIT, packet)
+        let audio=caps.split_whitespace().any(|s|s=="video-av1");
+        let pad=caps.split_whitespace().any(|s|s=="video-pad1");
+        let (open, next, limit)=if audio {("VIDEO-AV","VIDEO-AV-NEXT",AV_LIMIT)} else {("VIDEO","VIDEO-NEXT",LIMIT)};
+        self.frames(wake,audio,pad,|first,state,packet| {
+            if first {link.exchange(2,open,limit,packet)}
+            else if let Some(report)=state {link.exchange(2,&format!("{next} {}",hex::encode(report)),limit,packet)}
+            else {link.exchange(2,next,limit,packet)}
         })
     }
 
     fn frames(
         &self,
         wake: &impl Fn(),
-        mut pull: impl FnMut(bool, &mut Vec<u8>) -> Result<()>,
+        av: bool,
+        pad: bool,
+        mut pull: impl FnMut(bool,Option<controls::Report>, &mut Vec<u8>) -> Result<()>,
     ) -> Result<()> {
         let mut decoder = Decoder::new();
         let mut first = true;
-        let mut packet = Vec::with_capacity(LIMIT);
+        let mut packet = Vec::with_capacity(AV_LIMIT);
+        let mut audio=audio::Player::default();
+        let mut deadline=Instant::now();
+        {
+            let mut status=self.latest.lock().unwrap();
+            status.supports_audio=av;
+            status.supports_pad=pad;
+        }
         let (mut since, mut frames) = (Instant::now(), 0u32);
         while !self.cancelled() {
-            let start = Instant::now();
-            pull(first, &mut packet)?;
-            let changed = first || !packet.is_empty();
+            let (state,muted)={
+                let mut status=self.latest.lock().unwrap();
+                (if pad && !first {status.input.take()} else {None},status.muted)
+            };
+            pull(first,state, &mut packet)?;
+            let video=if av {
+                let (video,rate,pcm)=audio::split(&packet).ok_or("Invalid handheld audio/video packet")?;
+                if muted {audio.stop()} else {audio.push(rate,pcm)}
+                video
+            } else {packet.as_slice()};
+            let changed = first || !video.is_empty();
             let image = if changed {
                 let image = decoder
-                    .decode(&packet)
+                    .decode(video)
                     .ok_or("Damaged or missing video frame. Start the stream again.")?;
                 first = false;
                 Some(image.clone())
@@ -285,6 +316,7 @@ impl Session {
                 None
             };
             let mut status = self.latest.lock().unwrap();
+            status.audio_failed=audio.failed();
             // Decode every delta but keep one pending frame. A replacement
             // coalesced before the UI reads it is not another preview frame.
             if let Some(image) = image {
@@ -303,7 +335,12 @@ impl Session {
             if changed || dt >= 1.0 {
                 wake();
             }
-            thread::sleep(period.saturating_sub(start.elapsed()));
+            // Anchor to an absolute clock. A delayed wake shouldn't cost the
+            // same scheduler overhead on every subsequent frame.
+            deadline+=period;
+            let now=Instant::now();
+            if deadline<now {deadline=now;}
+            else {thread::sleep(deadline-now);}
         }
         Ok(())
     }
@@ -312,6 +349,7 @@ impl Session {
 struct Link<'a, S> {
     serial: &'a mut S,
     session: &'a Session,
+    pending: Vec<u8>,
 }
 
 impl<S: Read + Write> Link<'_, S> {
@@ -354,11 +392,29 @@ impl<S: Read + Write> Link<'_, S> {
         self.serial
             .write_all(format!("{prefix} {cmd}\n").as_bytes())?;
         let mut header = [0u8; 64];
-        for i in 0..header.len() {
-            self.read(&mut header[i..=i])?;
-            if header[i] != b'\n' {
-                continue;
+        // Read the short line and first payload bytes in a single USB read.
+        // The peer sends exactly one reply per command, with no pipelining.
+        let mut used=self.pending.len();
+        header[..used].copy_from_slice(&self.pending);
+        self.pending.clear();
+        loop {
+            if !header[..used].contains(&b'\n') {
+            if used==header.len(){break;}
+            let last=Instant::now();
+            let n=loop {
+                match self.serial.read(&mut header[used..]) {
+                    Ok(0)=>return Err("USB disconnected".into()),
+                    Ok(n)=>break n,
+                    Err(error) if matches!(error.kind(),io::ErrorKind::TimedOut|io::ErrorKind::Interrupted)
+                        && !self.session.cancelled() && last.elapsed()<Duration::from_secs(3)=>continue,
+                    Err(error)=>return Err(error.into()),
+                }
+            };
+            used+=n;
             }
+            let Some(i)=header[..used].iter().position(|&b|b==b'\n') else {
+                continue;
+            };
             let mut fields = std::str::from_utf8(&header[..i])?.split(' ');
             if fields.next() != Some(&prefix) {
                 break;
@@ -375,8 +431,12 @@ impl<S: Read + Write> Link<'_, S> {
             {
                 break;
             }
+            let tail=used.min(i+1+len);
+            let payload=&header[i+1..tail];
+            self.pending.extend_from_slice(&header[tail..used]);
             body.resize(len, 0);
-            self.read(body)?;
+            body[..payload.len()].copy_from_slice(payload);
+            self.read(&mut body[payload.len()..])?;
             if status == Some("ERR") {
                 return Err(String::from_utf8_lossy(body).trim().to_string().into());
             }

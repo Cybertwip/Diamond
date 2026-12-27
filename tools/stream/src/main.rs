@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-or-later
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+mod audio;
+mod controls;
 mod lan;
 #[cfg(feature = "display-test")]
 mod smoke;
