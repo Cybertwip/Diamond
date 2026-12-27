@@ -521,13 +521,13 @@ class Box86Environment(unittest.TestCase):
                 patch.object(sys, "stderr", new_callable=StringIO) as events:
             process.wait.return_value = -11
             process.stderr = os.fdopen(read, "rb")
-            self.assertEqual(launcher.wait_for_program(process, False), "")
+            self.assertIn("crashed", launcher.wait_for_program(process, False))
             process.wait.assert_called_once_with()
             self.assertEqual(events.getvalue().split(), ["diamond-windows:", "running",
                                                         "diamond-windows:", "live-library",
                                                         "diamond-windows:", "crash", "-11"])
         for code, output in [(-11, b""), (-6, b""), (139, b""), (1, b"SIGSEGV")]:
-            self.assertEqual(launcher.windows_failure(code, output), "")
+            self.assertTrue(launcher.windows_failure(code, output))
         self.assertIn("crashed", launcher.windows_failure(-11, b"", True))
 
     def test_waiter_keeps_the_same_child_and_reports_its_last_error(self):

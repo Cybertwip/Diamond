@@ -26,6 +26,7 @@
 #define DEBUG_OFFLINE "Verified Pixi 7 internal ext4 app storage is unavailable."
 #else
 #include "panel-capture.h"
+#include "stream-pad.h"
 #define DEBUG_HELLO "Diamond J36 debug 1\n"
 #define DEBUG_NAME "Virtua J36 Ultra"
 #define DEBUG_RUNTIME "/usb/system/apps"
@@ -95,7 +96,7 @@ static int snapshot(const char *command, int app_storage)
         return snprintf(reply,sizeof reply,
             "pair-v1 files-v2 apps-v2 dirs-v3 packages-v3 manifest-v1 space-v1 logs-v3 control-v1 argv-v1 identity-v1 typed-apps-v1 apkm-v1"
 #ifndef DIAMOND_DEBUG_PIXI7
-            " video-dvf1"
+            " video-dvf1 video-pad1"
 #endif
             "%s%s%s\n",
             !access(UPDATE_CLIENT,X_OK) ? " app-update-v1" : "",
@@ -290,17 +291,20 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
     struct package_upload package = {0};
 #ifndef DIAMOND_DEBUG_PIXI7
     struct dv_capture *video = NULL;
+    struct stream_pad pad = {.fd=-1};
 #endif
     for (;;) {
         struct pollfd pfd = { .fd = fd, .events = POLLIN };
         int timeout = used ? 3000 : *package.path ? 120000 : -1;
 #ifndef DIAMOND_DEBUG_PIXI7
         if (video && !used) timeout = 2000;
+        if (pad.fd>=0) timeout = 500;
 #endif
         int ready = poll(&pfd, 1, timeout);
         if (ready < 0 && errno == EINTR) continue;
 #ifndef DIAMOND_DEBUG_PIXI7
         if (!ready && video && !used) {
+            stream_pad_close(&pad);
             dv_capture_close(video);
             video = NULL;
             continue;
@@ -326,7 +330,10 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
 #ifndef DIAMOND_DEBUG_PIXI7
         /* Pull exactly one frame per authenticated command. A new greeting,
          * revocation, other operation or idle host drops the previous image. */
-        int next_frame = !strcmp(cmd, "MIXDBG/2 VIDEO-NEXT");
+        static const char controls[]="MIXDBG/2 VIDEO-NEXT ";
+        int with_pad = !strncmp(cmd,controls,sizeof controls-1);
+        int next_frame = with_pad || !strcmp(cmd, "MIXDBG/2 VIDEO-NEXT");
+        if (!with_pad || !pair.authorized) stream_pad_close(&pad);
         if (video && (!pair.authorized || !next_frame)) {
             dv_capture_close(video);
             video = NULL;
@@ -338,6 +345,13 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
 #ifndef DIAMOND_DEBUG_PIXI7
             } else if (paths && (next_frame || !strcmp(cmd+9, "VIDEO"))) {
                 discard_package(&package);
+                uint8_t state[8];
+                if (with_pad && (!video || stream_pad_decode(cmd+sizeof controls-1,state) ||
+                                 stream_pad_apply(&pad,state))) {
+                    stream_pad_close(&pad);
+                    if (v2_reply(fd,"ERR","Stream controller unavailable")) break;
+                    continue;
+                }
                 if (!video) video = dv_capture_open("/dev/fb0");
                 if (!video) {
                     if (v2_reply(fd, "ERR", "640x480 panel unavailable")) break;
@@ -370,6 +384,7 @@ static void serve(int fd, const struct debug_paths *paths, const struct trust_pa
         }
     }
 #ifndef DIAMOND_DEBUG_PIXI7
+    stream_pad_close(&pad);
     dv_capture_close(video);
 #endif
     discard_package(&package);

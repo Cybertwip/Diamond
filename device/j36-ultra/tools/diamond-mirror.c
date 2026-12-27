@@ -34,6 +34,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "panel-capture.h"
+#include "stream-pad.h"
 
 /* ── uapi, by hand ──────────────────────────────────────────────────────────────
  *
@@ -1028,11 +1029,19 @@ static int stream_session(const char *fbpath, int once, int pull)
         return 1;
     }
     struct pacing pace = { .fps = 30 };
+    struct stream_pad pad = {.fd=-1};
     int result = 0;
     while (!stop_requested) {
         /* The LAN service owns pacing. Never sample or queue another
          * frame until the authenticated viewer asks for it. */
-        if (pull && getchar() != 'F') break;
+        if (pull) {
+            int cmd=getchar();
+            if (cmd=='P') {
+                uint8_t state[8];
+                if (fread(state,1,8,stdin)!=8 || stream_pad_apply(&pad,state)) { result=1; break; }
+            } else if (cmd=='F') stream_pad_close(&pad);
+            else break;
+        }
         uint64_t start = now_us();
         size_t bytes = dv_capture_next(capture);
         if (pull) {
@@ -1061,6 +1070,7 @@ static int stream_session(const char *fbpath, int once, int pull)
             nanosleep(&wait, NULL);
         }
     }
+    stream_pad_close(&pad);
     dv_capture_close(capture);
     return result;
 }

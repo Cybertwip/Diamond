@@ -9,7 +9,7 @@
         android:theme="@style/StreamTheme" android:allowBackup="false"
         android:enableOnBackInvokedCallback="true" android:supportsRtl="true">
         <activity android:name=".StreamActivity" android:exported="true"
-            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboardHidden">
+            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

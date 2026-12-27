@@ -20,9 +20,12 @@ import javax.net.ssl.TrustManagerFactory;
 
 final class Lan implements StreamLink {
     private static final String NAME = "diamond-stream.local";
+    private static final String PAD = "diamond-pad/1";
     private final SSLSocket tls;
     private final DataInputStream input;
     private final OutputStream output;
+    private final boolean controls;
+    private final byte[] request = new byte[1 + Pad.SIZE];
 
     static Lan connect(InetSocketAddress peer, Identity host) throws IOException, GeneralSecurityException {
         Socket socket = new Socket();
@@ -58,9 +61,11 @@ final class Lan implements StreamLink {
         tls = (SSLSocket) context.getSocketFactory().createSocket(socket, NAME, socket.getPort(), true);
         tls.setEnabledProtocols(new String[]{"TLSv1.3"});
         SSLParameters parameters = tls.getSSLParameters();
+        parameters.setApplicationProtocols(new String[]{PAD});
         parameters.setEndpointIdentificationAlgorithm("HTTPS");
         tls.setSSLParameters(parameters);
         tls.startHandshake();
+        controls = PAD.equals(tls.getApplicationProtocol());
         if (!Arrays.equals(tls.getSession().getPeerCertificates()[0].getEncoded(), der))
             throw new IOException("Stream certificate changed during connection.");
         byte[] challenge = SSLSockets.exportKeyingMaterial(tls, "EXPORTER-Diamond-Stream", null, 32);
@@ -77,8 +82,16 @@ final class Lan implements StreamLink {
         }
     }
 
-    @Override public int pull(byte[] packet) throws IOException {
-        output.write('F');
+    @Override public boolean controls() { return controls; }
+
+    @Override public int pull(byte[] packet, byte[] pad) throws IOException {
+        if (controls && pad != null) {
+            request[0] = 'P';
+            System.arraycopy(pad, 0, request, 1, Pad.SIZE);
+            output.write(request);
+        } else {
+            output.write('F');
+        }
         output.flush();
         int length = Integer.reverseBytes(input.readInt());
         if (length < 0 || length > packet.length) throw new IOException("Invalid Wi-Fi frame length.");

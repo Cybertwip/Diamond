@@ -2,6 +2,7 @@
 package com.cybertwip.diamond.stream;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
@@ -12,17 +13,22 @@ import android.content.res.ColorStateList;
 import android.graphics.Insets;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.hardware.input.InputManager;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.Bundle;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.ImageButton;
+import android.widget.Switch;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -45,6 +51,11 @@ public final class StreamActivity extends Activity implements Session.Viewer {
     private UsbManager usb;
     private Output output;
     private Session session;
+    private AndroidInput input;
+    private boolean resumed, controlsAvailable;
+    private ImageButton controls;
+    private TextView padInfo, keyboardInfo, sharingInfo;
+    private Dialog controlsDialog;
     private Thread discovery;
     private final TreeMap<String, UsbDevice> devices = new TreeMap<>();
     private final Set<String> peers = new TreeSet<>();
@@ -62,6 +73,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         if (target != 24 && target != 60) target = 30;
         manual = getPreferences(MODE_PRIVATE).getString("ip", null);
         if (manual != null && Discovery.address(manual) == null) manual = null;
+        input = new AndroidInput(getSystemService(InputManager.class), this::refreshControls);
         output = new Output(this, this::refreshOutput);
         build();
         IntentFilter filter = new IntentFilter(PERMISSION);
@@ -73,8 +85,21 @@ public final class StreamActivity extends Activity implements Session.Viewer {
     @Override protected void onStart() {
         super.onStart();
         started = true;
+        input.start();
         output.start();
         findSources();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        refreshControls();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        input.focus(false);
+        super.onPause();
     }
 
     @Override protected void onStop() {
@@ -82,11 +107,13 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         if (discovery != null) discovery.interrupt();
         discovery = null;
         stopStream();
+        input.stop();
         output.stop();
         super.onStop();
     }
 
     @Override protected void onDestroy() {
+        if (controlsDialog != null) controlsDialog.dismiss();
         unregisterReceiver(receiver);
         super.onDestroy();
     }
@@ -210,7 +237,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
             InetAddress ip = Discovery.address(id);
             if (ip == null) throw new IOException("Select a handheld first.");
             return Lan.connect(new InetSocketAddress(ip, Discovery.PORT), HostKey.load(false));
-        }, this, target);
+        }, this, target, input.pad);
         session.start();
         getWindow().getDecorView().setKeepScreenOn(true);
         refresh();
@@ -219,6 +246,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
     private void stopStream() {
         if (session == null) return;
         stopping = true;
+        input.focus(false);
         session.stopStreaming();
         output.clear();
         refresh();
@@ -244,6 +272,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         if (session != ended) return;
         session = null;
         stopping = false;
+        controlsAvailable = false;
         getWindow().getDecorView().setKeepScreenOn(false);
         output.clear();
         measured.setText("— FPS");
@@ -282,6 +311,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         status.setText(stopping ? "Stopping" : output.live() ? "●  Live" :
                 session != null ? "Connecting" : pending != null ? "Permission" : "Ready");
         status.setTextColor(output.live() ? 0xff55e3c0 : MUTED);
+        refreshControls();
     }
 
     private void chooseDisplay() {
@@ -296,6 +326,116 @@ public final class StreamActivity extends Activity implements Session.Viewer {
             output.selected = ids[which];
             refreshOutput();
         }).show();
+    }
+
+    @Override public void controlsAvailable(boolean available) {
+        controlsAvailable = available;
+        if (!available && (input.gamepad || input.keyboard))
+            message("Video only. Install the latest dashboard and apps OTA to use controls.");
+        refreshControls();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (input != null) {
+            if (focused) refreshControls();
+            else input.focus(false);
+        }
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && output.showing()) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) output.close();
+            return true;
+        }
+        return input.key(event) || super.dispatchKeyEvent(event);
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        return input.motion(event) || super.dispatchGenericMotionEvent(event);
+    }
+
+    private void refreshControls() {
+        input.focus(resumed && hasWindowFocus() && output.live() && !stopping && controlsAvailable
+                && (controlsDialog == null || !controlsDialog.isShowing()));
+        boolean selected = input.gamepad || input.keyboard;
+        boolean unavailable = output.live() && !controlsAvailable;
+        controls.setSelected(selected);
+        controls.setBackground(pill(selected && !unavailable ? BLUE : CARD, 12));
+        controls.setColorFilter(unavailable && selected ? 0xffffcd8a : selected ? INK : ACCENT);
+        if (controlsDialog != null) {
+            padInfo.setText(input.padName == null ? "Connect a USB or Bluetooth controller" : input.padName);
+            keyboardInfo.setText(input.keyboardName == null ? "No external keyboard connected" : input.keyboardName);
+            sharingInfo.setText(unavailable ? "Update the J36 to share controls on this connection."
+                    : "Input goes to the J36 only while the live viewer has focus.");
+            sharingInfo.setTextColor(unavailable ? 0xffffcd8a : MUTED);
+        }
+    }
+
+    private TextView inputSwitch(LinearLayout panel, String title, boolean controller) {
+        Switch toggle = new Switch(this);
+        toggle.setText(title);
+        toggle.setTextColor(INK);
+        toggle.setTextSize(16);
+        toggle.setChecked(controller ? input.gamepad : input.keyboard);
+        toggle.setOnCheckedChangeListener((button, checked) -> {
+            if (controller) input.gamepad = checked;
+            else input.keyboard = checked;
+            refreshControls();
+        });
+        add(panel, toggle, 43, 6, 0);
+        TextView info = text("", 13, MUTED);
+        info.setSingleLine();
+        info.setEllipsize(TextUtils.TruncateAt.END);
+        add(panel, info, 22, 0, 0);
+        return info;
+    }
+
+    private void mapping(LinearLayout panel, String name, String keys) {
+        LinearLayout row = box(false);
+        add(row, text(name, 14, INK), 31, 0, 1);
+        TextView key = text(keys, 13, 0xffbcdffd);
+        key.setBackground(shape(FIELD, 6));
+        key.setPadding(dp(10), 0, dp(10), 0);
+        add(row, key, 27, 4, 0);
+        add(panel, row, 31, 4, 0);
+    }
+
+    private void showControls() {
+        Dialog dialog = new Dialog(this);
+        controlsDialog = dialog;
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        dialog.getWindow().setBackgroundDrawable(shape(CARD, 18));
+        LinearLayout panel = box(true);
+        panel.setPadding(dp(18), dp(14), dp(18), dp(15));
+        add(panel, text("Controls", 21, INK), 32, 0, 0);
+        sharingInfo = text("", 14, MUTED);
+        add(panel, sharingInfo, -2, 5, 0);
+        padInfo = inputSwitch(panel, "GIP / HID gamepads", true);
+        keyboardInfo = inputSwitch(panel, "External keyboard", false);
+        add(panel, text("Keyboard map", 15, ACCENT), 25, 18, 0);
+        mapping(panel, "D-pad", "W   A   S   D");
+        mapping(panel, "Left stick", "Arrow keys");
+        mapping(panel, "A   B   X   Y", "J   K   U   I");
+        mapping(panel, "L   R   L2   R2", "Q   E   1   3");
+        mapping(panel, "Start   /   Select", "Enter   /   Backspace");
+        mapping(panel, "Menu", "Tab");
+        mapping(panel, "Exit full screen", "Esc");
+        TextView done = button("Done", dialog::dismiss);
+        done.setBackground(pill(BLUE, 9));
+        add(panel, done, 46, 18, 0);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel, -1, -2);
+        dialog.setContentView(scroll);
+        dialog.setOnDismissListener(ignored -> {
+            controlsDialog = null;
+            sharingInfo = padInfo = keyboardInfo = null;
+            refreshControls();
+        });
+        dialog.show();
+        int width = getWindowManager().getCurrentWindowMetrics().getBounds().width();
+        dialog.getWindow().setLayout(Math.min(dp(400), width - dp(24)), -2);
+        refreshControls();
     }
 
     private void rate(int fps) {
@@ -391,11 +531,20 @@ public final class StreamActivity extends Activity implements Session.Viewer {
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.drawable.diamond);
         header.addView(icon, dp(32), dp(32));
-        add(header, text("Diamond Stream", 20, INK), 54, 10, 1);
+        TextView title = text("Diamond Stream", 20, INK);
+        title.setSingleLine(true);
+        title.setAutoSizeTextTypeUniformWithConfiguration(13, 20, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        add(header, title, 54, 10, 1);
+        controls = new ImageButton(this);
+        controls.setImageResource(R.drawable.gamepad);
+        controls.setContentDescription("Controls");
+        controls.setTooltipText("Controls");
+        controls.setOnClickListener(view -> showControls());
+        header.addView(controls, dp(44), dp(42));
         status = text("Ready", 13, MUTED);
         status.setPadding(dp(12), 0, dp(12), 0);
         status.setBackground(shape(CARD, 16));
-        add(header, status, 29, 2, 0);
+        add(header, status, 29, 7, 0);
         add(root, header, 56, 0, 0);
 
         LinearLayout body = box(true);
@@ -487,7 +636,7 @@ public final class StreamActivity extends Activity implements Session.Viewer {
                 ((LinearLayout) start.getParent()).removeView(start);
                 ((LinearLayout) send.getParent()).removeView(send);
                 displayHeading.setVisibility(compact ? View.GONE : View.VISIBLE);
-                displays.setPadding(dp(13), dp(compact ? 4 : 10), dp(13), dp(compact ? 4 : 12));
+                displays.setPadding(dp(13), dp(compact ? 2 : 10), dp(13), dp(compact ? 2 : 12));
                 if (compact) {
                     add(sourceLine, start, 44, 6, 1);
                     add(screen, send, 44, 6, 1);

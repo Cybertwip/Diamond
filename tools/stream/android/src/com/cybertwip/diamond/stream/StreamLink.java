@@ -5,5 +5,6 @@ import java.io.Closeable;
 import java.io.IOException;
 
 interface StreamLink extends Closeable {
-    int pull(byte[] packet) throws IOException;
+    boolean controls();
+    int pull(byte[] packet, byte[] pad) throws IOException;
 }

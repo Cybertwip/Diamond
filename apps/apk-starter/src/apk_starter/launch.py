@@ -113,7 +113,8 @@ def build_env(paths: Paths, pkg: str, base: Mapping[str, str], *, app: AppSettin
         if base.get("LIBGL_ALWAYS_SOFTWARE") == "1":
             env.setdefault("GSK_RENDERER", "cairo")
         elif base.get("DIAMOND_LIMA_GLX") == "1":
-            env.setdefault("GSK_RENDERER", "gl")
+            # GTK renamed its accelerated renderer between runtime versions.
+            # Let it select the GL implementation on the probed X11 display.
             env.setdefault("GDK_DISABLE", "vulkan")
         if sys.maxsize <= 2**32 and paths.cache_home.name != "atl-arm32":
             # Old cards can contain compiled ARM JNI stubs from a previous
@@ -136,7 +137,7 @@ def build_env(paths: Paths, pkg: str, base: Mapping[str, str], *, app: AppSettin
     if app.denied:                                  # switched off in the window: ATL answers «denied»
         env["ATL_DENIED_PERMISSIONS"] = ",".join(permissions.denied_permissions(app.denied))
     env.pop("ATL_MOUSE_AS_TOUCH", None)
-    if app.mouse_as_touch:                          # switched on in the window: the left mouse button is a finger
+    if app.mouse_as_touch or base.get("DIAMOND_HANDHELD_POINTER") == "1":
         env["ATL_MOUSE_AS_TOUCH"] = "1"
     # the tooltips of ATL's navigation bar ◁ ○ □ in the desktop's language (ATL has no translations)
     env["ATL_NAVIGATION_TOOLTIPS"] = "\n".join((_("Back"), _("Start page of the app"), _("Open pages of the app")))

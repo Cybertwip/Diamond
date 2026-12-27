@@ -19,6 +19,7 @@ final class MixDebug implements StreamLink {
     private final byte[] header = new byte[64];
     private final byte[] response = new byte[65536];
     private boolean first = true;
+    private boolean controls;
 
     MixDebug(InputStream input, OutputStream output) {
         this.input = new DataInputStream(input);
@@ -30,6 +31,7 @@ final class MixDebug implements StreamLink {
         if (!"Diamond J36 debug 1".equals(command("hello")))
             throw new IOException("Select a J36 Ultra running Diamond.");
         List<String> caps = Arrays.asList(command("capabilities").split("\\s+"));
+        controls = caps.contains("video-pad1");
         if (!caps.contains("pair-v1") || !caps.contains("video-dvf1"))
             throw new IOException("USB video is unavailable. Update the J36 dashboard.");
         String nonce = command("challenge");
@@ -82,8 +84,12 @@ final class MixDebug implements StreamLink {
         return length;
     }
 
-    @Override public int pull(byte[] packet) throws IOException {
-        int size = exchange(2, first ? "VIDEO" : "VIDEO-NEXT", packet);
+    @Override public boolean controls() { return controls; }
+
+    @Override public int pull(byte[] packet, byte[] pad) throws IOException {
+        String command = first ? "VIDEO" : controls && pad != null
+                ? "VIDEO-NEXT " + Identity.hex(pad) : "VIDEO-NEXT";
+        int size = exchange(2, command, packet);
         first = false;
         return size;
     }

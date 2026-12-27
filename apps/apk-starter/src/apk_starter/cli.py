@@ -734,6 +734,8 @@ def _run_installed(paths: Paths, args, level: str | None, into: Path | None, inf
     cmd = build_command(paths, apk_path, size=size, sdk=sdk_for(info, args.sdk if args.sdk is not None else mine.sdk), atl_args=atl_args,
                         app_id=app_id, splits=parts)
     child_env = build_env(paths, info.package, env, app=mine)
+    if debug_dir or mixed_debug:
+        child_env["ATL_CHECK_JNI"] = "1"
     if info.gecko_gpu:                              # Firefox & Co.: pages only without Gecko's GPU process
         from . import gecko
         try:

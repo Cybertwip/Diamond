@@ -566,10 +566,6 @@ def failure_reason(code, output):
 def windows_failure(code, output, installer=False):
     """Translate known runtime failures without showing guest output or paths."""
     reason = failure_reason(code, output)
-    # Both the lightweight waiter and the GTK fallback already recorded the
-    # exit on USB Debug. Return straight to the tiles after an app crash.
-    if not installer and (code < 0 or reason == "crash"):
-        return ""
     messages = {
         "storage-full": "Storage is full. Check free space on the SD card and the app's temporary storage.",
         "server": "Windows lost its connection to the Wine server. Wait a few seconds and open the app again.",
@@ -753,6 +749,7 @@ def main():
         # launcher's event loop. The existing mount and PE checks still run.
         print("diamond-windows: preparing", file=sys.stderr, flush=True)
         try:
+            finish_graphics(graphics, env)
             process = start_program(Path(entry), env)
         except (OSError, RuntimeError, ValueError) as error:
             print("diamond-windows: " + preparation_error(error)[0], file=sys.stderr, flush=True)

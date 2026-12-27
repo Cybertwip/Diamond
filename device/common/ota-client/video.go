@@ -25,6 +25,7 @@ import (
 const (
 	streamPort     = ":47785"
 	streamProtocol = "DIAMOND-STREAM/1"
+	padProtocol    = "diamond-pad/1"
 	mirrorTool     = "/usb/system/bin/diamond-mirror"
 	maxPacket      = 16 + 600*1028
 	// Viewers pace their pulls at 24, 30 or 60 FPS. Limit faster clients
@@ -70,6 +71,7 @@ func videoCertificate() (*tls.Config, error) {
 	}
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true,
+		NextProtos:   []string{padProtocol},
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
 	}, nil
 }
@@ -141,19 +143,37 @@ func (v videoService) session(ctx context.Context, raw net.Conn) error {
 
 	frame := make([]byte, 4+maxPacket)
 	var next time.Time
+	idle := 5 * time.Second
 	for {
-		if err = raw.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		if err = raw.SetDeadline(time.Now().Add(idle)); err != nil {
 			return err
 		}
 		if _, err = io.ReadFull(conn, frame[:1]); err != nil {
 			return err
 		}
-		if frame[0] != 'F' || !v.paired(key) {
+		if !v.paired(key) {
+			return errors.New("stream stopped")
+		}
+		requestSize := 1
+		idle = 5 * time.Second
+		if frame[0] == 'P' && state.NegotiatedProtocol == padProtocol {
+			if _, err = io.ReadFull(conn, frame[1:9]); err != nil {
+				return err
+			}
+			if frame[3] > 1 || frame[4] != 0 || frame[5] == 128 || frame[6] == 128 || frame[7] == 128 || frame[8] == 128 {
+				return errors.New("invalid controller report")
+			}
+			requestSize = 9
+			idle = time.Second
+		} else if frame[0] != 'F' {
 			return errors.New("stream stopped")
 		}
 		time.Sleep(time.Until(next))
-		next = time.Now().Add(minFrameInterval)
-		if _, err = request.Write(frame[:1]); err != nil {
+		next = next.Add(minFrameInterval)
+		if now := time.Now(); next.Before(now) {
+			next = now.Add(minFrameInterval)
+		}
+		if _, err = request.Write(frame[:requestSize]); err != nil {
 			return err
 		}
 		if _, err = io.ReadFull(response, frame[:4]); err != nil {

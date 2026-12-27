@@ -108,6 +108,8 @@ final class Output implements DisplayManager.DisplayListener {
             Presentation external = new Presentation(activity, display);
             screen = image(external.getContext());
             external.setContentView(screen);
+            // Keep input on the viewer even when Android would focus the presentation.
+            external.getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
             external.setOnDismissListener(dialog -> {
                 if (presentation == external) {
                     presentation = null;

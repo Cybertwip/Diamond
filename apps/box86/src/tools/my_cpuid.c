@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <sched.h>
+#include <unistd.h>
+#include <sys/utsname.h>
 
 #include "my_cpuid.h"
 #include "../emu/x86emu_private.h"
@@ -27,7 +29,7 @@ int get_cpuMhz()
 			MHz = r/1000;
 		fclose(f);
 	}
-    if(!MHz) {
+    if(!MHz && !access("/usr/bin/lscpu", X_OK)) {
         // try with lscpu, grabbing the max frequency
         FILE* f = popen("lscpu | grep \"CPU max MHz:\" | sed -r 's/CPU max MHz:\\s{1,}//g'", "r");
         if(f) {
@@ -115,6 +117,13 @@ const char* getCpuName()
     #ifdef PANDORA
     strcpy(name, "Cortex-A8");
     #else
+    // Minimal Wine images have no lscpu. Avoid launching two shell pipelines
+    // on every helper process and use the kernel's architecture directly.
+    if(access("/usr/bin/lscpu", X_OK)) {
+        struct utsname host;
+        if(!uname(&host)) snprintf(name, sizeof(name), "%.190s", host.machine);
+        return name;
+    }
     FILE* f = popen("lscpu | grep \"Model name:\" | sed -r 's/Model name:\\s{1,}//g'", "r");
     if(f) {
         char tmp[200] = "";

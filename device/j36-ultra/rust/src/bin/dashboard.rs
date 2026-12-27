@@ -903,6 +903,19 @@ impl Screen {
 mod fullscreen_splash_tests {
     use super::*;
 
+    #[test]
+    fn launcher_titles_are_only_for_display() {
+        let (legacy, none) = collection_guest("com.aurora.store").unwrap();
+        assert!(none.is_none());
+        assert_eq!(app_label(&legacy), "Aurora Store");
+        let (guest, title) = collection_guest("com.aurora.store\tAurora Test").unwrap();
+        assert_eq!(legacy, guest);
+        assert_eq!(title.as_deref(), Some("Aurora Test"));
+        assert!(collection_guest("bad/item\tReader").is_none());
+        assert!(collection_guest("org.example.app\tReader\nGbad.id").is_none());
+        assert!(collection_guest("org.example.app\ta\tb").is_none());
+    }
+
     fn fixture(width: usize,height: usize,padding: usize,mapped: bool)
         -> (Screen,PathBuf,Vec<u8>) {
         static SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -2508,7 +2521,7 @@ struct AppControl {
     ready: bool,
     app_pid: Option<u32>,
     keyboard_request: Option<bool>,
-    guest_request: Option<AppIdentity>,
+    guest_request: Option<(AppIdentity, Option<String>)>,
     suspended: bool,
     stopped_during_launch: bool,
 }
@@ -2520,6 +2533,7 @@ impl AppControl {
     fn observe(&mut self, response: &[u8]) {
         match response {
             b"L\n" => self.record_progress(),
+            b"R\n" if self.ready => { self.ready=false; self.record_progress(); }
             b"H\n" => { self.ready=true; self.record_progress(); }
             b"KT\n" | b"KP\n" => self.keyboard_request=Some(response[1]==b'P'),
             _ => if let Some(value)=response.strip_prefix(b"G").and_then(|v|v.strip_suffix(b"\n")) {
@@ -2801,12 +2815,18 @@ fn watch_native_display() -> Option<File> {
 }
 
 type AppIdentity = (PathBuf, Vec<PathBuf>);
-fn collection_guest(item: &str) -> Option<AppIdentity> {
+fn collection_guest(request: &str) -> Option<(AppIdentity, Option<String>)> {
+    let (item, title) = match request.split_once('\t') {
+        None => (request, None),
+        Some((item, name)) if !name.trim().is_empty() && name.chars().count() <= 80 &&
+            !name.chars().any(char::is_control) => (item, Some(name.to_owned())),
+        _ => return None,
+    };
     let runtime = diamond_j36::virtua::guest_runtime(item)?;
     if let Some(id) = item.strip_prefix("/volumes/Virtua/") {
-        return managed_app(id);
+        return Some((managed_app(id)?, title));
     }
-    Some((PathBuf::from(layout::app_runner()), vec![PathBuf::from(runtime), PathBuf::from(item)]))
+    Some(((PathBuf::from(layout::app_runner()), vec![PathBuf::from(runtime), PathBuf::from(item)]), title))
 }
 
 fn collection_identity() -> AppIdentity {
@@ -3043,6 +3063,8 @@ fn app_label((path,args): &AppIdentity) -> String {
         if path == Path::new(library::GAMES) { return localization::translate("GAME LIBRARY").to_owned(); }
         match args.first().and_then(|arg| arg.to_str()) {
             Some("xbox") => "Xbox".to_owned(),
+            Some("android") if args.get(1).is_some_and(|v| v == Path::new("com.aurora.store")) => "Aurora Store".to_owned(),
+            Some("android") if args.get(1).is_some_and(|v| v == Path::new("org.fdroid.fdroid")) => "F-Droid".to_owned(),
             Some("android" | "box86" | "virtua") if args.len()==2 =>
                 args[1].file_name().unwrap_or_default().to_string_lossy().into_owned(),
             Some("android") => "Android".to_owned(),
@@ -3686,6 +3708,7 @@ fn main() -> io::Result<()> {
     let mut recent_selection: Option<usize> = None;
     let collection = collection_identity();
     let mut collection_child: Option<AppIdentity> = None;
+    let mut collection_label: Option<String> = None;
     let mut native_volume_snapshot: Option<Vec<u8>> = None;
     let mut overlay_until = Instant::now();
     let gpu_requested = std::env::var("DIAMOND_GPU").as_deref() == Ok("1");
@@ -4137,7 +4160,7 @@ fn main() -> io::Result<()> {
         if active_identity.as_ref()==Some(&collection) && child.is_some() &&
             launch_pending.is_none() && exit_pending.is_none() && app_exiting.is_none() &&
             !standby && !power_menu && paused.is_none() && pairing.is_none() && !attachment_open {
-            if let Some(guest)=app_control.as_mut().filter(|c|c.ready).and_then(|c|c.guest_request.take()) {
+            if let Some((guest,label))=app_control.as_mut().filter(|c|c.ready).and_then(|c|c.guest_request.take()) {
                 if signal_game(&child,&mut app_control,19) {
                     if background.len()>=BACKGROUND_LIMIT { background.remove(0); }
                     background.push(BackgroundApp {
@@ -4146,6 +4169,7 @@ fn main() -> io::Result<()> {
                     });
                     active_identity=None;
                     collection_child=Some(guest.clone());
+                    collection_label=label;
                     launch_pending=Some(guest);
                     launch_splash=None;
                     browser_retry_at=frame;
@@ -4438,13 +4462,15 @@ fn main() -> io::Result<()> {
                     unsafe { kill(-(game.id() as c_int), 9); }
                 }
             } else if let Some(control) = &mut app_control {
-                let timeout = Duration::from_secs(if control.ready { 30 } else { 90 });
                 if let Err(error) = control.poll() {
                     eprintln!("Diamond: application control polling: {error}");
                     unsafe { kill(-(game.id() as c_int), 9); }
                 }
+                let windows = active_identity.as_ref().is_some_and(|(_,args)| args.len()==2 && args[0]==Path::new("box86"));
+                let startup = Duration::from_secs(if windows { 195 } else { 120 });
+                let timeout = if control.ready { Duration::from_secs(30) } else { startup };
                 if !control.suspended && (control.last_progress.elapsed() >= timeout ||
-                    (!control.ready&&launch_splash.as_ref().is_some_and(|(_,start,_)|start.elapsed()>=Duration::from_secs(90)))) {
+                    (!control.ready&&launch_splash.as_ref().is_some_and(|(_,start,_)|start.elapsed()>=startup))) {
                     eprintln!("Diamond: application renderer stalled; stopping process group");
                     launch_timed_out=!control.ready;
                     unsafe { kill(-(game.id() as c_int), 9); }
@@ -4492,6 +4518,7 @@ fn main() -> io::Result<()> {
                     }
                     if collection_child.is_some() && active_identity==collection_child {
                         collection_child=None;
+                        collection_label=None;
                         if launch_pending.is_none() && exit_pending.is_none() && !standby && !power_menu &&
                             paused.is_none() && app_exiting.is_none() && parked_index(&background,&collection).is_some() {
                             launch_pending=Some(collection.clone());
@@ -4700,7 +4727,7 @@ fn main() -> io::Result<()> {
         let app_owns_keyboard = child.is_some() && app_control.as_ref().is_none_or(|c|c.ready) && paused.is_none()
             && !power_menu && pairing.is_none() && !standby
             && !(alerts.visible() && (child.is_none() || app_control.as_ref().is_some_and(|control|control.notification.runner.is_some())));
-        let mut pressed=read_keys(&mut devices,gip.then_some(&mut gip_view),app_owns_keyboard,vault_visible);
+        let mut pressed=read_keys(&mut devices,gip.then_some(&mut gip_view),app_owns_keyboard,vault_visible || pairing.is_some());
         let selecting_games=games_visible && !power_menu && !standby && !pad_controls && !vault_visible
             && recent_selection.is_none() && pairing.is_none() && !alerts.visible() && !wifi.active();
         let selecting_apps = (recent_selection.is_some() || paused.as_ref().is_some_and(|c|c.expanding.is_none()))
@@ -5268,7 +5295,8 @@ fn main() -> io::Result<()> {
         if let Some(identity) = opening.filter(|_| !power_menu && paused.is_none() && exit_pending.is_none()) {
             screen.retire_gpu();
             if launch_splash.as_ref().is_none_or(|(app, _, _)| app != identity) {
-                let label = app_label(identity);
+                let label = collection_label.as_ref().filter(|_| collection_child.as_ref()==Some(identity))
+                    .cloned().unwrap_or_else(||app_label(identity));
                 let mut pixels = vec![0; boot_splash::WIDTH * boot_splash::HEIGHT];
                 boot_splash::render_frame(&mut pixels, 6, false, &label, 0);
                 launch_splash = Some((identity.clone(), frame, pixels));

@@ -435,6 +435,9 @@ class LauncherTiles(unittest.TestCase):
                 self.assertNotEqual(image, _platform_icon(platform))
             tile.activate()
             self.assertEqual(send.recv(4096), b"G" + key.encode())
+            with patch.dict(os.environ, DIAMOND_LAUNCH_LABELS="1"):
+                panel.request(key)
+                self.assertEqual(send.recv(4096), b"G" + key.encode() + b"\t" + tile.name.encode())
         (folder / ".mixdbg-entry").unlink()
         self.until(lambda: str(program) not in panel.tiles)
         self.assertIn(apk, panel.tiles)

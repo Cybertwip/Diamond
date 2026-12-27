@@ -291,7 +291,7 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
 	JNIEnv *env;
 	JavaVMInitArgs args = {
 		.version = JNI_VERSION_1_6,
-		.nOptions = 7,
+		.nOptions = 6,
 	};
 	JavaVMOption *options;
 
@@ -301,6 +301,11 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
 	char sdk_int_option_string[sizeof(SDK_INT_ARG) + 2] = SDK_INT_ARG; // 2 chars for SDK_INT, NULL byte is counted by sizeof
 
 	const char *jdwp_port = getenv("JDWP_LISTEN");
+	// The development JNI checker validates every transition, including
+	// per-frame drawing. Keep it for diagnostics and standalone ATL.
+	gboolean check_jni = !getenv("DIAMOND_APK_ENVIRONMENT") || jdwp_port || getenv("ATL_CHECK_JNI");
+	if (check_jni)
+		args.nOptions++;
 
 	if (jdwp_port)
 		args.nOptions += 2;
@@ -331,11 +336,12 @@ JNIEnv *create_vm(char *api_impl_jar, char *apk_classpath, char *framework_res_a
 	// ATLLoadedApp relies on the first element in atl.app.class.path being the main apk
 	options[2].optionString = construct_classpath("-Datl.app.class.path=", (char *[]){apk_classpath}, 1);
 	options[3].optionString = construct_classpath("-Datl.app.library.path=", (char *[]){api_impl_natives_dir, app_lib_dir}, 2);
-	options[4].optionString = "-Xcheck:jni";
 	// like the zygote's dalvik.vm.heapsize / dalvik.vm.heapgrowthlimit: apps get 256 MB as before,
 	// apps with android:largeHeap lift the growth limit (Context) and get up to 512 MB
-	options[5].optionString = "-Xmx512m";
-	options[6].optionString = "-XX:HeapGrowthLimit=256m";
+	options[4].optionString = "-Xmx512m";
+	options[5].optionString = "-XX:HeapGrowthLimit=256m";
+	if (check_jni)
+		options[option_counter++].optionString = "-Xcheck:jni";
 	if (jdwp_port) {
 		strncat(jdwp_option_string, jdwp_port, 5); // 5 chars is enough for a port number, and won't overflow our array
 		options[option_counter++].optionString = "-XjdwpProvider:internal";

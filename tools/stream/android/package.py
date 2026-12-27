@@ -41,8 +41,9 @@ def jdk_tool(name):
 def test(folder):
     classes = folder / "checks"
     classes.mkdir()
-    java = ["Discovery", "Frames", "Identity", "MixDebug", "StreamLink"]
-    run(jdk_tool("javac"), "--release", "17", "-d", classes, *(SOURCES / (name + ".java") for name in java),
+    java = ["Discovery", "Frames", "Identity", "MixDebug", "StreamLink", "Pad", "AndroidInput"]
+    api = sdk_path() / "platforms/android-36/android.jar"
+    run(jdk_tool("javac"), "--release", "17", "-classpath", api, "-d", classes, *(SOURCES / (name + ".java") for name in java),
         HERE / "tests/StreamTest.java")
     args = []
     if os.name == "posix":
@@ -53,7 +54,7 @@ def test(folder):
         with panel.open("wb") as f:
             subprocess.run([fixture], stdout=f, cwd=folder, check=True)
         args.append(panel)
-    run(jdk_tool("java"), "-ea", "-cp", classes, "com.cybertwip.diamond.stream.StreamTest", *args)
+    run(jdk_tool("java"), "-ea", "-cp", os.pathsep.join(map(str, [classes, api])), "com.cybertwip.diamond.stream.StreamTest", *args)
 
 
 def package(folder):

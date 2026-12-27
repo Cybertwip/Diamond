@@ -750,7 +750,7 @@ static unsigned refresh_inputs(int directory, int gamepads, struct InputDevice *
         }
         char hardware[128] = {0};
         if (ioctl(fd, EVIOCGNAME(sizeof hardware), hardware) >= 0 &&
-            !strcmp(hardware, "J36 Ultra built-in gamepad") &&
+            (!strcmp(hardware, "J36 Ultra built-in gamepad") || !strcmp(hardware, "Diamond Stream gamepad")) &&
             ioctl(fd, EVIOCGABS(ABS_X), &device.axes[0]) >= 0 &&
             ioctl(fd, EVIOCGABS(ABS_Y), &device.axes[1]) >= 0) {
             device.pad = true;
@@ -831,7 +831,7 @@ static int launcher_buttons = -1;
 static uint64_t launcher_removal_until;
 
 static void send_input(Display *display, struct InputDevice *inputs, unsigned count, bool captured,
-                       struct AppPointer *pointer, bool selecting, bool keyboards_only,
+                       struct AppPointer *pointer, bool selecting, bool keyboards_only, bool android_pointer,
                        int width, int height, float dt, uint64_t now) {
     struct input_event event;
     for(unsigned i=0;i<count;i++) for(unsigned n=0;n<256 && read(inputs[i].fd,&event,sizeof event)==sizeof event;n++) {
@@ -922,6 +922,10 @@ static void send_input(Display *display, struct InputDevice *inputs, unsigned co
             bool repeat = selecting && event.value == 2 && (ks==XK_Up || ks==XK_Down || ks==XK_Left || ks==XK_Right);
             if (ks!=NoSymbol && (event.value==1 || repeat)) tap(display,ks);
         } else if(pointer) {
+            if (android_pointer && (event.code == BTN_EAST || event.code == KEY_BACK || event.code == KEY_ESC)) {
+                if (event.value == 1) tap(display, XK_Escape);
+                continue;
+            }
             unsigned button = event.code == BTN_SOUTH || event.code == BTN_LEFT ? 1 :
                               event.code == BTN_EAST || event.code == BTN_RIGHT ? 3 :
                               event.code == BTN_MIDDLE ? 2 : 0;
@@ -1482,6 +1486,7 @@ static bool configure_app_gl(void) {
     return false;
 }
 static bool configure_android_gl(void) {
+    setenv("DIAMOND_HANDHELD_POINTER","1",1);
     // Keep the lightweight collection renderer out of guest processes.
     unsetenv("SDL_RENDER_DRIVER");
     unsetenv("LIBGL_ALWAYS_SOFTWARE");
@@ -1712,7 +1717,15 @@ int main(int argc,char **argv) {
     int windows_apps = (box86 || unified) && !debug_app && !guest ? view_directory(AT_FDCWD,DEBUG_APPS) : -1;
     fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK);
     fcntl(STDIN_FILENO,F_SETFD,FD_CLOEXEC);
-    diamond_prefetch_display(ROOT, android || box86 || virtua || camera || books, android || box86 || virtua);
+    diamond_prefetch_display(ROOT, android || box86 || virtua || camera || books, android || (box86 && !guest) || virtua);
+    if (box86 && guest) {
+        prefetch_startup(ROOT "/usr/bin/box86", 2 << 20);
+        prefetch_startup(ROOT "/usr/lib/i386-linux-gnu/wine/i386-unix/ntdll.so", 1 << 20);
+        prefetch_startup(ROOT "/usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll", 1 << 20);
+    } else if ((android && guest) || debug_apk) {
+        prefetch_startup(ROOT "/opt/diamond-apk/lib/art/libart.so", 4 << 20);
+        prefetch_startup(ROOT "/opt/diamond-apk/lib/java/dex/android_translation_layer/api-impl.jar", 2 << 20);
+    }
     if (browser || xbox) {
         prefetch_startup(browser ? ROOT "/opt/firefox/libxul.so" : ROOT "/usr/bin/openxcloud", 4 << 20);
     }
@@ -1979,9 +1992,17 @@ int main(int argc,char **argv) {
             execl("/usr/bin/python3","python3","/opt/diamond/bin/diamond-camera.py",(char*)NULL);
         } else if(box86 || (virtua && !unified)) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0) _exit(126);
-            if (guest && *render_node) {
+            if (box86 && guest) {
                 unsetenv("SDL_RENDER_DRIVER");
-                if (configure_app_gl() && box86) setenv("DIAMOND_WINDOWS_EGL","1",1);
+                setenv("DIAMOND_REQUIRE_GPU","1",1);
+                if (!*render_node || !configure_app_gl()) {
+                    fprintf(stderr,"Windows requires GPU presentation on the J36. Check the Mali driver.\n");
+                    _exit(126);
+                }
+                setenv("DIAMOND_WINDOWS_EGL","1",1);
+            } else if (guest && *render_node) {
+                unsetenv("SDL_RENDER_DRIVER");
+                (void)configure_app_gl();
             } else if (box86 && *render_node) {
                 unsetenv("LIBGL_ALWAYS_SOFTWARE");
                 setenv("DIAMOND_REQUIRE_GPU","1",1);
@@ -1998,7 +2019,8 @@ int main(int argc,char **argv) {
             if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0 || setenv("DIAMOND_APK_ENVIRONMENT","1",1)) _exit(126);
             setenv("LANG","C.UTF-8",1);setenv("LC_ALL","C.UTF-8",1);
             if (unified) {
-                if (setenv("DIAMOND_UNIFIED_LAUNCHER","1",1) || setenv("DIAMOND_TASKS","1",1)) _exit(126);
+                if (setenv("DIAMOND_UNIFIED_LAUNCHER","1",1) || setenv("DIAMOND_TASKS","1",1) ||
+                    setenv("DIAMOND_LAUNCH_LABELS","1",1)) _exit(126);
             } else if (guest) {
                 unsetenv("DIAMOND_LAUNCH_ENTRY");
                 setenv("APK_STARTER_FROM_WINDOW","1",1);
@@ -2068,7 +2090,9 @@ int main(int argc,char **argv) {
     }
     uint64_t next_window_check = 0;
     uint64_t next_startup_sample = 0;
-    uint64_t startup_deadline = monotonic_ms() + 75000;
+    const bool restartable = (guest && (android || box86)) || debug_apk || debug_windows;
+    const unsigned startup_limit = box86 && guest ? 180000 : restartable ? 105000 : 75000;
+    uint64_t startup_deadline = monotonic_ms() + startup_limit, missing_since = 0;
     unsigned long resident_high_water = 0;
     uint64_t next_resolver_check = 0;
     int result=1,status;
@@ -2079,6 +2103,7 @@ int main(int argc,char **argv) {
     if(app>0) for(;;) {
         if (!presented && !paused && monotonic_ms() >= startup_deadline) {
             fprintf(stderr,"Application startup timed out before its first presented frame\n");
+            result=124;
             break;
         }
         if (resolver_directory >= 0 && monotonic_ms() >= next_resolver_check) {
@@ -2116,7 +2141,8 @@ int main(int argc,char **argv) {
         if (paused) {
             pointer.until = 0;
             timing = (struct frame_timing){0};
-            if (!presented) startup_deadline=monotonic_ms()+75000;
+            if (!presented) startup_deadline=monotonic_ms()+startup_limit;
+            missing_since=0;
             struct input_event ignored;
             for (unsigned i=0; i<count; i++)
                 for (unsigned n=0; n<512 && read(inputs[i].fd,&ignored,sizeof ignored)==sizeof ignored; n++) {}
@@ -2168,7 +2194,20 @@ int main(int argc,char **argv) {
         }
         if (!browser && !xbox && !compat && !fitted) fitted=media_window_ready(display,root);
         if (!fitted && !video_active) {
-            if (!has_frame && (browser || xbox || compat) && monotonic_ms() >= next_startup_sample) {
+            // Android can replace its process and X window during setup. Hand
+            // scanout back for the splash until the new window really draws.
+            if (restartable && presented) {
+                uint64_t now=monotonic_ms();
+                if (!missing_since) missing_since=now;
+                if (now-missing_since>=350 && send(STDIN_FILENO,"R\n",2,MSG_NOSIGNAL|MSG_DONTWAIT)==2) {
+                    flock(fb,LOCK_UN);
+                    presented=reported=has_frame=false;
+                    redraw=true;
+                    resident_high_water=last_heartbeat=0;
+                    startup_deadline=now+startup_limit;
+                }
+            }
+            if (!presented && (browser || xbox || compat) && monotonic_ms() >= next_startup_sample) {
                 next_startup_sample = monotonic_ms() + 1000;
                 unsigned long pages = startup_resident_pages(app);
                 if (pages > resident_high_water) {
@@ -2179,6 +2218,7 @@ int main(int argc,char **argv) {
             usleep(16000);
             continue;
         }
+        missing_since=0;
         if (!has_frame) {
             if (flock(fb,LOCK_EX|LOCK_NB)<0) {
                 if (errno==EWOULDBLOCK || errno==EINTR) { usleep(5000); continue; }
@@ -2190,7 +2230,8 @@ int main(int argc,char **argv) {
         uint64_t input_time = monotonic_ms();
         if (!pointer_mode || notification_captured) pointer.until = 0;
         send_input(display,inputs,count,notification_captured,pointer_mode ? &pointer : NULL,
-                   selecting,(debug_app && !debug_apk) || xbox || keyboard_open,var.xres,var.yres,dt,input_time);
+                   selecting,(debug_app && !debug_apk) || xbox || keyboard_open,android || debug_apk,
+                   var.xres,var.yres,dt,input_time);
         if ((windows_apps>=0 || unified) && launcher_buttons>=0) {
             char request[PATH_MAX+2], id[65], extra;
             unsigned long long generation;

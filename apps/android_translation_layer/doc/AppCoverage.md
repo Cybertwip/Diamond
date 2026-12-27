@@ -4,6 +4,21 @@ Use the J36 Ultra ARM build with 5,453 instrumented Java methods as the initial
 inventory. Preserve its `stub-hits.tsv` before rebuilding. A method's identity is
 its class, name and JVM descriptor. IDs describe one build only.
 
+## Paused checkpoint
+
+The rebuilt Java inventory has 5,393 candidates. Sixty signatures left the
+inventory after accounting for three renumbered anonymous class methods.
+Work so far covers parts of activity results and cancellation, WebView history,
+media, sync scheduling, instrumentation, touch handling and traffic accounting.
+Eleven ARM behavioral tests passed. One offline ARM F-Droid run on the original
+runtime reached 103 distinct candidates. These figures do not establish parity.
+
+Resume with matched on-device navigation, playback and sync traces. Verify the
+new JNI and Java code together on a rebuilt card. Cross-process sync, per-UID
+network accounting, other apps' playback state, missing services and the rest
+of the method inventory still need contract checks. Keep the per-signature
+comparison and observed hit counts separate from the behavior test results.
+
 ## Implementation order
 
 1. Reproduce and address concrete gaps in activity results, WebView navigation
