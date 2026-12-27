@@ -3,8 +3,8 @@ from pathlib import Path
 
 from atl_doctor.findings import Klass, Occurrence
 from atl_doctor.sources.log import parse_logs
-from atl_doctor.sources.stubs import (build_stub_list, load_stub_tsv, match_log_stubs, save_stub_tsv, stub_finding,
-                                      stub_index)
+from atl_doctor.sources.stubs import (build_stub_list, load_stub_tsv, mask, match_log_stubs, save_stub_tsv, stub_finding,
+                                      stub_index, walk_methods)
 from dexgen import make_dex, make_jar
 
 DATA = Path(__file__).parent / "data"
@@ -74,8 +74,36 @@ def test_stub_finding_result_used_class():
     assert h.klass is Klass.OTHER      # logs does not return a placeholder value
 
 
-def test_match_log_stubs():
-    fs = parse_logs([DATA / "logs/plain.log"]).findings
+def test_nested_members_retain_positions_and_skip_local_classes():
+    src = '''package demo;
+class Outer {
+    /* } */
+    void first() {
+        class Local { void skip() {} }
+        if (true) { String s = "};"; }
+    }
+    Object field = new Object() { void skip() {} };
+    class Inner { native void second(); }
+    void third() { String s = """
+        }; // {
+        """; }
+}
+'''
+    masked, comments = mask(src)
+    assert len(masked) == len(src) and masked.count("\n") == src.count("\n")
+    assert comments == [(src.index("/*"), "/* } */")]
+    spans = list(walk_methods(masked))
+    assert [(s.cls, s.name) for s in spans] == [
+        ("demo.Outer", "first"), ("demo.Outer$Inner", "second"), ("demo.Outer", "third")]
+    assert src[spans[0].head:spans[0].open].strip() == "void first()"
+    assert spans[1].native and src[spans[1].close] == ";"
+    assert src[spans[2].close:] == "}\n}\n"
+
+
+def test_match_log_stubs(tmp_path):
+    log = tmp_path / "plain.log"
+    log.write_text("W/AssetManager(123): AssetManager.destroy(): STUB\nW/Bar(123): Method foo is unimplemented\n")
+    fs = parse_logs([log]).findings
     out = match_log_stubs(fs, entries())
     ids = {f.id for f in out}
     assert "stub:android.content.res.AssetManager#destroy" in ids

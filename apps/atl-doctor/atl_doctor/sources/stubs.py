@@ -60,6 +60,10 @@ _NATIVE_RE = re.compile(r"\bnative\b[^;{}=]*?\b(\w+)\s*\(((?:[^()]|\([^()]*\))*)
 _ZERO = (r"(?:null|false|0|0[lLfFdD]|0\.0[fFdD]?|\(\w+\)\s*0|\'x+\'|new\s+[\w.<>]+\s*\[\s*0\s*\]|"
          r"new\s+[\w.<>]+\s*\[\s*\]\s*\{\s*\}|Collections\.empty\w*\(\s*\)|\"\"|JNI_FALSE|NULL)")
 _CONST = r"(?:true|-?\d[\w.]*|\"x*\"|[A-Z][\w]*(?:\.[A-Z_][A-Z0-9_]*)+|[A-Z_][A-Z0-9_]{2,})"
+_LITERAL_OR_COMMENT = re.compile(r"""//|/\*|["']""")
+_BRACE = re.compile(r"[{}]")
+_MEMBER_BOUNDARY = re.compile(r"[;{}]")
+_NON_NEWLINE = re.compile(r"[^\n]+")
 
 
 def mask(src: str) -> tuple[str, list[tuple[int, str]]]:
@@ -67,7 +71,8 @@ def mask(src: str) -> tuple[str, list[tuple[int, str]]]:
     out = list(src)
     i, n = 0, len(src)
     comments: list[tuple[int, str]] = []
-    while i < n:
+    while (token := _LITERAL_OR_COMMENT.search(src, i)) is not None:
+        i = token.start()
         c = src[i]
         if src.startswith("//", i):
             j = src.find("\n", i)
@@ -79,33 +84,31 @@ def mask(src: str) -> tuple[str, list[tuple[int, str]]]:
             j = src.find("*/", i + 2)
             j = n if j < 0 else j + 2
             comments.append((i, src[i:j]))
-            out[i:j] = [ch if ch == "\n" else " " for ch in src[i:j]]
+            out[i:j] = _NON_NEWLINE.sub(lambda m: " " * len(m[0]), src[i:j])
             i = j
         elif src.startswith('"""', i):
             j = src.find('"""', i + 3)
             j = n if j < 0 else j + 3
-            out[i + 3:j - 3] = [ch if ch == "\n" else "x" for ch in src[i + 3:j - 3]]
+            out[i + 3:j - 3] = _NON_NEWLINE.sub(lambda m: "x" * len(m[0]), src[i + 3:j - 3])
             i = j
-        elif c in "\"'":
+        else:
             j = i + 1
             while j < n and src[j] != c and src[j] != "\n":
                 j += 2 if src[j] == "\\" else 1
             out[i + 1:j] = "x" * (j - i - 1)
             i = j + 1
-        else:
-            i += 1
     return "".join(out), comments
 
 
 def match_brace(m: str, o: int) -> int:
     d = 0
-    for k in range(o, len(m)):
-        if m[k] == "{":
+    for brace in _BRACE.finditer(m, o):
+        if brace[0] == "{":
             d += 1
-        elif m[k] == "}":
+        else:
             d -= 1
             if d == 0:
-                return k
+                return brace.start()
     return len(m) - 1
 
 
@@ -204,48 +207,45 @@ def walk_methods(m: str) -> Iterator[MethodSpan]:
     """Every method with a body and every native method of one masked Java source (see `mask`)."""
     pkg_m = re.search(r"^\s*package\s+([\w.]+)\s*;", m, re.M)
     pkg = pkg_m.group(1) + "." if pkg_m else ""
-    stack: list[tuple[str, str, int]] = []  # (type|anon|block, name, close)
+    stack: list[str] = []  # only named classes can have members we index
     last = 0
-    k = 0
-    while k < len(m):
-        while stack and k > stack[-1][2]:
-            stack.pop()
-        ch = m[k]
+    while (token := _MEMBER_BOUNDARY.search(m, last)) is not None:
+        k = token.start()
+        ch = token[0]
         if ch in ";}":
-            if ch == ";" and stack and stack[-1][0] == "type":
+            if ch == "}" and stack:
+                stack.pop()
+            elif ch == ";" and stack:
                 hd = m[last:k].strip()
                 nm = _NATIVE_RE.search(hd)
                 if nm:
-                    cls = pkg + "$".join(s[1] for s in stack)
+                    cls = pkg + "$".join(stack)
                     yield MethodSpan(cls, nm.group(1), nm.group(2), last + len(m[last:k]) - len(m[last:k].lstrip()),
                                      -1, k, last, False, True)
             last = k + 1
         elif ch == "{":
             hd = m[last:k]
             hds = hd.strip()
-            close = match_brace(m, k)
-            in_type = stack and stack[-1][0] == "type" or not stack
             tm = _TYPE_RE.search(hds)
             mm = _METH_RE.search(hds)
-            if in_type and tm and not mm:
-                stack.append(("type", tm.group(2), close))
-            elif (in_type and stack and mm and mm.group(1) not in _KW
-                  and not re.search(r"\bnew\s+[\w.<>]+\s*\($", hds[:mm.end(1) + 1] + "(")
-                  and not re.search(r"[=(,]\s*$", hds[:mm.start()])):
+            if tm and not mm:
+                stack.append(tm.group(2))
+                last = k + 1
+                continue
+            # Skip the entire body, including local classes, anonymous classes and
+            # initializers. Their nested statements cannot declare indexed members.
+            close = match_brace(m, k)
+            if (stack and mm and mm.group(1) not in _KW
+                    and not re.search(r"\bnew\s+[\w.<>]+$", hds[:mm.end(1)])
+                    and not re.search(r"[=(,]\s*$", hds[:mm.start()])):
                 name = mm.group(1)
-                cls = pkg + "$".join(s[1] for s in stack)
+                cls = pkg + "$".join(stack)
                 head_wo = hds[:mm.start()]
-                ctor = name == stack[-1][1] and not re.search(
+                ctor = name == stack[-1] and not re.search(
                     r"\w", re.sub(r"\b(public|protected|private|static|final|synchronized|@\w+(\([^)]*\))?)\b", "", head_wo))
                 yield MethodSpan(cls, "<init>" if ctor else name, mm.group(2), last + len(hd) - len(hd.lstrip()),
                                  k, close, last, ctor, False)
-                stack.append(("block", name, close))
-            elif re.search(r"\bnew\s+[\w.<>]+\s*\((?:[^()]|\([^()]*\))*\)\s*$", hds) or (tm and not in_type):
-                stack.append(("anon", "?", close))
-            else:
-                stack.append(("block", "", close))
-            last = k + 1
-        k += 1
+            last = close + 1
 
 
 def java_methods(root: Path, rel: str) -> Iterator[tuple[str, str, str, list[str], int, str, str]]:
@@ -253,7 +253,7 @@ def java_methods(root: Path, rel: str) -> Iterator[tuple[str, str, str, list[str
     stub-like methods of one file"""
     src = (root / rel).read_text(encoding="utf-8", errors="replace")
     m, comments = mask(src)
-    lines = [0] + [k + 1 for k, ch in enumerate(src) if ch == "\n"]
+    lines = [0] + [nl.end() for nl in re.finditer("\n", src)]
     for s in walk_methods(m):
         line = bisect.bisect_right(lines, s.head)
         if s.native:
@@ -261,7 +261,9 @@ def java_methods(root: Path, rel: str) -> Iterator[tuple[str, str, str, list[str
             continue
         kd = kind_of(m[s.open + 1:s.close], src[s.open + 1:s.close], s.ctor, s.params)
         if kd:
-            com = "".join(c for o, c in comments if s.open < o < s.close)
+            start = bisect.bisect_left(comments, (s.open + 1,))
+            end = bisect.bisect_left(comments, (s.close,), start)
+            com = "".join(c for _, c in comments[start:end])
             note = re.sub(r"\s+", " ", com).strip()[:120] if STUBTEXT.search(com) else ""
             pat = trivial_pattern(m[s.open + 1:s.close], s.params)
             yield (kd, s.cls, s.name, _params(s.params), line, note, pat[1] if pat and pat[0] == kd else "")
