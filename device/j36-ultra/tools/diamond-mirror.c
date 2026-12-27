@@ -1016,7 +1016,7 @@ static unsigned copy_frame(const struct source *s, const struct sink *k,
 }
 
 /* Standalone DVF1 capture for recording or piping to a receiver. */
-static int stream_session(const char *fbpath, int once)
+static int stream_session(const char *fbpath, int once, int pull)
 {
     if (isatty(STDOUT_FILENO)) {
         note("mirror: redirect -w to a binary stream or a file");
@@ -1030,8 +1030,22 @@ static int stream_session(const char *fbpath, int once)
     struct pacing pace = { .fps = 30 };
     int result = 0;
     while (!stop_requested) {
+        /* The LAN service owns pacing. Never sample or queue another
+         * frame until the authenticated viewer asks for it. */
+        if (pull && getchar() != 'F') break;
         uint64_t start = now_us();
         size_t bytes = dv_capture_next(capture);
+        if (pull) {
+            uint8_t size[4];
+            dv_put32(size, (uint32_t)bytes);
+            if (fwrite(size, 1, sizeof size, stdout) != sizeof size ||
+                fwrite(capture->packet, 1, bytes, stdout) != bytes || fflush(stdout)) {
+                result = 1;
+                break;
+            }
+            if (once) break;
+            continue;
+        }
         if (bytes) {
             if (fwrite(capture->packet, 1, bytes, stdout) != bytes || fflush(stdout)) {
                 note("mirror: stream interrupted: %s", strerror(errno));
@@ -1213,6 +1227,7 @@ static void usage(void)
 "  -1        prefer the smallest fitting mode, centred at native size\n"
 "  -o        mirror one frame and exit, for testing\n"
 "  -w        send a 640x480 RGB565 DVF1 byte stream on stdout instead of DRM\n"
+"  -p        reply to each F on stdin with a little-endian length and DVF1 frame\n"
 "  -s        scan without changing the display\n"
 "  -v        print device selection and frame statistics\n"
 "  -h        show this help\n"
@@ -1224,11 +1239,11 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     const char *fbpath = "/dev/fb0";
-    int force_one = 0, once = 0, scan_only = 0;
+    int force_one = 0, once = 0, scan_only = 0, pull = 0;
     int opt;
     struct sigaction sa;
 
-    while ((opt = getopt(argc, argv, "f:n:1oswvh")) != -1) {
+    while ((opt = getopt(argc, argv, "f:n:1oswpvh")) != -1) {
         switch (opt) {
         case 'f': fbpath = optarg; break;
         case 'n': allow_name = optarg; break;
@@ -1238,6 +1253,7 @@ int main(int argc, char **argv)
          * dashboard. */
         case 'o': once = 1; publishing = 0; break;
         case 'w': stream_output = 1; publishing = 0; break;
+        case 'p': stream_output = 1; publishing = 0; pull = 1; break;
         case 's': scan_only = 1; verbose = 1; publishing = 0; break;
         case 'v': verbose = 1; break;
         case 'h': usage(); return 0;
@@ -1260,7 +1276,7 @@ int main(int argc, char **argv)
             return 2;
         }
         signal(SIGPIPE, SIG_IGN);
-        return stream_session(fbpath, once);
+        return stream_session(fbpath, once, pull);
     }
 
     if (scan_only) {
