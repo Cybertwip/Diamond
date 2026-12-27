@@ -108,7 +108,7 @@ pub fn connect(address: SocketAddr, key: &PrivateKey) -> Result<Stream> {
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_root_certificates(roots)
             .with_no_client_auth();
-    config.alpn_protocols=vec![AV.to_vec(),PAD.to_vec()];
+    config.alpn_protocols = vec![AV.to_vec(), PAD.to_vec()];
     let mut conn = ClientConnection::new(config.into(), "diamond-stream.local".try_into()?)?;
     conn.complete_io(&mut socket)?;
     let nonce = conn.export_keying_material([0u8; 32], b"EXPORTER-Diamond-Stream", None)?;
@@ -131,24 +131,34 @@ pub fn connect(address: SocketAddr, key: &PrivateKey) -> Result<Stream> {
     }
 }
 
-pub fn capabilities(stream:&Stream)->(bool,bool) {
-    let protocol=stream.conn.alpn_protocol();
-    (protocol==Some(AV),protocol==Some(AV) || protocol==Some(PAD))
+pub fn capabilities(stream: &Stream) -> (bool, bool) {
+    let protocol = stream.conn.alpn_protocol();
+    (
+        protocol == Some(AV),
+        protocol == Some(AV) || protocol == Some(PAD),
+    )
 }
 
-pub fn next(stream: &mut Stream, pad:Option<crate::controls::Report>, packet: &mut Vec<u8>) -> Result<()> {
-    let (audio,controls)=capabilities(stream);
-    let mut request=[0u8;9];
-    let n=if let Some(report)=pad.filter(|_|controls) {
-        request[0]=if audio {b'B'} else {b'P'};
+pub fn next(
+    stream: &mut Stream,
+    pad: Option<crate::controls::Report>,
+    packet: &mut Vec<u8>,
+) -> Result<()> {
+    let (audio, controls) = capabilities(stream);
+    let mut request = [0u8; 9];
+    let n = if let Some(report) = pad.filter(|_| controls) {
+        request[0] = if audio { b'B' } else { b'P' };
         request[1..].copy_from_slice(&report);
         9
-    } else {request[0]=if audio {b'A'} else {b'F'};1};
+    } else {
+        request[0] = if audio { b'A' } else { b'F' };
+        1
+    };
     stream.write_all(&request[..n])?;
     let mut size = [0; 4];
     stream.read_exact(&mut size)?;
     let length = u32::from_le_bytes(size) as usize;
-    if length > if audio {crate::usb::AV_LIMIT} else {LIMIT} {
+    if length > if audio { crate::usb::AV_LIMIT } else { LIMIT } {
         return Err("Invalid Wi-Fi frame length".into());
     }
     packet.resize(length, 0);

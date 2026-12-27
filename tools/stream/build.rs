@@ -5,13 +5,18 @@ fn main() {
     match env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("macos") => {
             println!("cargo:rerun-if-changed=native/mac.m");
-            cc::Build::new().file("native/mac.m").flag("-fobjc-arc").compile("stream_native");
+            cc::Build::new()
+                .file("native/mac.m")
+                .flag("-fobjc-arc")
+                .compile("stream_native");
             println!("cargo:rustc-link-lib=framework=GameController");
             println!("cargo:rustc-link-lib=framework=Foundation");
         }
         Ok("linux") => {
             println!("cargo:rerun-if-changed=native/linux.c");
-            cc::Build::new().file("native/linux.c").compile("stream_native");
+            cc::Build::new()
+                .file("native/linux.c")
+                .compile("stream_native");
             println!("cargo:rustc-link-lib=dl");
         }
         _ => {}

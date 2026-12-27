@@ -228,17 +228,20 @@ fn tls_video_with_real_service_and_revocation() -> Result<()> {
     let mut stream = lan::connect(addr, &key)?;
     let mut rx = Decoder::new();
     let mut buf = Vec::new();
-    assert_eq!(lan::capabilities(&stream),(true,true));
-    lan::next(&mut stream,None,&mut buf)?;
-    assert_eq!(rx.decode(audio::split(&buf).unwrap().0).unwrap()[(33, 17)], Color32::RED);
-    lan::next(&mut stream,Some([16,0,0,0,129,0,0,0]),&mut buf)?;
+    assert_eq!(lan::capabilities(&stream), (true, true));
+    lan::next(&mut stream, None, &mut buf)?;
+    assert_eq!(
+        rx.decode(audio::split(&buf).unwrap().0).unwrap()[(33, 17)],
+        Color32::RED
+    );
+    lan::next(&mut stream, Some([16, 0, 0, 0, 129, 0, 0, 0]), &mut buf)?;
     assert!(audio::split(&buf).unwrap().0.is_empty());
-    lan::next(&mut stream,None,&mut buf)?;
+    lan::next(&mut stream, None, &mut buf)?;
     assert_eq!(
         rx.decode(audio::split(&buf).unwrap().0).unwrap()[(33, 17)],
         Color32::from_rgb(0, 255, 255)
     );
-    assert!(lan::next(&mut stream,Some([0;8]),&mut buf).is_err());
+    assert!(lan::next(&mut stream, Some([0; 8]), &mut buf).is_err());
     assert!(fixture.wait()?.success());
     Ok(())
 }

@@ -51,10 +51,21 @@ pub fn check(d: &mut Desktop, el: &ActiveEventLoop, dir: &Path) -> Result<()> {
     d.draw(el, vec![egui::UserData::default()]);
     capture(d, &dir.join("idle.png"))?;
     d.panel.live = true;
+    d.panel.supports_pad = true;
+    d.panel.supports_audio = true;
     d.panel.fps = Some(29.6);
     d.upload(bars());
     d.draw(el, vec![egui::UserData::default()]);
     let preview = capture(d, &dir.join("preview.png"))?;
+    d.panel.controls.open = true;
+    d.panel.controls.keyboard = true;
+    d.panel.controls.keys = 1 << 4;
+    for _ in 0..3 {
+        d.draw(el, vec![]);
+    }
+    d.draw(el, vec![egui::UserData::default()]);
+    capture(d, &dir.join("controls.png"))?;
+    d.panel.controls = Default::default();
     let attrs = Window::default_attributes()
         .with_title("Diamond Stream display test")
         .with_inner_size(LogicalSize::new(800, 450));

@@ -25,7 +25,7 @@ use winit::{
     dpi::LogicalSize,
     event::{ElementState, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    keyboard::{Key, NamedKey},
+    keyboard::{Key, ModifiersState, NamedKey, PhysicalKey},
     monitor::MonitorHandle,
     window::{Icon, Window, WindowId},
 };
@@ -62,6 +62,9 @@ struct Desktop {
     session: Option<Arc<Session>>,
     proxy: EventLoopProxy<Event>,
     next_scan: Instant,
+    pads: controls::Gamepads,
+    next_pad: Instant,
+    modifiers: ModifiersState,
     scanning: bool,
 }
 
@@ -115,6 +118,9 @@ impl Desktop {
             session: None,
             proxy,
             next_scan: Instant::now(),
+            pads: Default::default(),
+            next_pad: Instant::now(),
+            modifiers: Default::default(),
             scanning: false,
         };
         desktop.refresh_monitors(el);
@@ -254,8 +260,50 @@ impl Desktop {
         self.panel.live = false;
         self.panel.pairing = None;
         self.panel.fps = None;
+        self.panel.controls.keys = 0;
+        self.panel.audio_failed = false;
+        self.panel.supports_audio = false;
+        self.panel.supports_pad = false;
         self.next_scan = Instant::now();
         self.main.request_redraw();
+    }
+
+    fn focused(&self) -> bool {
+        self.main.has_focus() || self.output.as_ref().is_some_and(|w| w.has_focus())
+    }
+
+    fn share(&self) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let input = if self.panel.live && self.panel.supports_pad && self.focused() {
+            self.panel.controls.report()
+        } else {
+            None
+        };
+        let mut status = session.latest.lock().unwrap();
+        status.input.set(input);
+        status.muted = self.panel.muted;
+    }
+
+    fn poll_pad(&mut self, now: Instant) {
+        let active = self.focused()
+            && (self.panel.controls.open
+                || (self.panel.live && self.panel.supports_pad && self.panel.controls.gamepad));
+        if !active {
+            self.next_pad = now;
+            return;
+        }
+        if now >= self.next_pad {
+            let (name, report) = self.pads.sample();
+            let c = &mut self.panel.controls;
+            if c.open && (c.name != name || c.physical != report) {
+                self.main.request_redraw();
+            }
+            c.name = name;
+            c.physical = report;
+            self.next_pad = now + Duration::from_millis(if c.name.is_some() { 8 } else { 400 });
+        }
     }
 
     fn action(&mut self, el: &ActiveEventLoop, action: Action) {
@@ -319,6 +367,9 @@ impl Desktop {
                     return;
                 }
                 self.panel.pairing.clone_from(&update.pairing);
+                self.panel.supports_audio = update.supports_audio;
+                self.panel.supports_pad = update.supports_pad;
+                self.panel.audio_failed = update.audio_failed;
                 let frame = update.image.take();
                 self.panel.fps = update.fps;
                 drop(update);
@@ -450,6 +501,54 @@ impl ApplicationHandler<Event> for App {
         if !main && d.output.as_ref().map(|w| w.id()) != Some(id) {
             return;
         }
+        match &event {
+            WindowEvent::Focused(focus) => {
+                d.panel.controls.keys = 0;
+                d.panel.controls.physical = [0; 8];
+                d.modifiers = ModifiersState::default();
+                d.next_pad = Instant::now();
+                if !focus {
+                    if let Some(session) = &d.session {
+                        session.latest.lock().unwrap().input.set(None);
+                    }
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                d.modifiers = m.state();
+                if d.modifiers.control_key() || d.modifiers.super_key() || d.modifiers.alt_key() {
+                    d.panel.controls.keys = 0;
+                }
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if d.focused()
+                && (d.panel.controls.open
+                    || (d.panel.live && d.panel.supports_pad && d.panel.controls.keyboard))
+                && !d.modifiers.control_key()
+                && !d.modifiers.super_key()
+                && !d.modifiers.alt_key() =>
+            {
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    if !event.repeat
+                        && d.panel
+                            .controls
+                            .key(key, event.state == ElementState::Pressed)
+                    {
+                        if d.panel.controls.open {
+                            d.main.request_redraw();
+                        }
+                        d.share();
+                        return;
+                    }
+                    if event.repeat && controls::BINDINGS.iter().any(|&(k, _, _)| k == key) {
+                        return;
+                    }
+                }
+            }
+            _ => {}
+        }
         if main && d.input.on_window_event(&d.main, &event).repaint {
             d.main.request_redraw();
         }
@@ -460,7 +559,8 @@ impl ApplicationHandler<Event> for App {
             }
             WindowEvent::CloseRequested => d.end_output(),
             WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed
+                if !d.panel.controls.open
+                    && event.state == ElementState::Pressed
                     && event.logical_key == Key::Named(NamedKey::Escape) =>
             {
                 d.end_output()
@@ -491,12 +591,18 @@ impl ApplicationHandler<Event> for App {
                 return;
             }
             let now = Instant::now();
+            d.poll_pad(now);
+            d.share();
             if now >= d.next_scan {
                 d.refresh_monitors(el);
                 d.scan();
                 d.next_scan = now + Duration::from_secs(3);
             }
-            el.set_control_flow(ControlFlow::WaitUntil(d.next_scan));
+            el.set_control_flow(ControlFlow::WaitUntil(if d.next_pad > now {
+                d.next_pad.min(d.next_scan)
+            } else {
+                d.next_scan
+            }));
         }
     }
 }

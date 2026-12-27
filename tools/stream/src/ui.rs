@@ -36,11 +36,11 @@ pub struct Panel {
     pub message: Option<String>,
     pub fps: Option<f32>,
     pub rate: FrameRate,
-    pub controls:crate::controls::Controls,
-    pub supports_pad:bool,
-    pub supports_audio:bool,
-    pub muted:bool,
-    pub audio_failed:bool,
+    pub controls: crate::controls::Controls,
+    pub supports_pad: bool,
+    pub supports_audio: bool,
+    pub muted: bool,
+    pub audio_failed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -524,111 +524,313 @@ impl Panel {
                     );
                 }
             });
-        if self.controls.open {self.control_panel(ctx);}
+        if self.controls.open {
+            self.control_panel(ctx);
+        }
         action
     }
 }
 
-fn gamepad_icon(p:&Painter,at:Pos2,color:C) {
-    let points=[(-11.,4.),(-9.,-4.),(-6.,-7.),(6.,-7.),(9.,-4.),(11.,4.),(10.,7.),(7.,7.),(4.,4.),(-4.,4.),(-7.,7.),(-10.,7.)];
-    p.add(egui::Shape::closed_line(points.map(|(x,y)|at+vec2(x,y)).to_vec(),Stroke::new(1.7,color)));
-    for (x,y) in [(2.,0.),(0.,2.)] {
-        let center=at-vec2(5.,1.);
-        p.line_segment([center-vec2(x,y),center+vec2(x,y)],Stroke::new(1.6,color));
+fn gamepad_icon(p: &Painter, at: Pos2, color: C) {
+    let points = [
+        (-11., 4.),
+        (-9., -4.),
+        (-6., -7.),
+        (6., -7.),
+        (9., -4.),
+        (11., 4.),
+        (10., 7.),
+        (7., 7.),
+        (4., 4.),
+        (-4., 4.),
+        (-7., 7.),
+        (-10., 7.),
+    ];
+    p.add(egui::Shape::closed_line(
+        points.map(|(x, y)| at + vec2(x, y)).to_vec(),
+        Stroke::new(1.7, color),
+    ));
+    for (x, y) in [(2., 0.), (0., 2.)] {
+        let center = at - vec2(5., 1.);
+        p.line_segment(
+            [center - vec2(x, y), center + vec2(x, y)],
+            Stroke::new(1.6, color),
+        );
     }
-    for offset in [vec2(3.,0.),vec2(6.,-2.)] {p.circle_filled(at+offset,1.3,color);}
+    for offset in [vec2(3., 0.), vec2(6., -2.)] {
+        p.circle_filled(at + offset, 1.3, color);
+    }
 }
-fn speaker_icon(p:&Painter,at:Pos2,color:C,muted:bool) {
-    let points=[(-9.,-3.),(-5.,-3.),(0.,-7.),(0.,7.),(-5.,3.),(-9.,3.)];
-    p.add(egui::Shape::closed_line(points.map(|(x,y)|at+vec2(x,y)).to_vec(),Stroke::new(1.6,color)));
+fn speaker_icon(p: &Painter, at: Pos2, color: C, muted: bool) {
+    let points = [
+        (-9., -3.),
+        (-5., -3.),
+        (0., -7.),
+        (0., 7.),
+        (-5., 3.),
+        (-9., 3.),
+    ];
+    p.add(egui::Shape::closed_line(
+        points.map(|(x, y)| at + vec2(x, y)).to_vec(),
+        Stroke::new(1.6, color),
+    ));
     if muted {
-        for h in [-3.,3.] {p.line_segment([at+vec2(4.,h),at+vec2(10.,-h)],Stroke::new(1.7,color));}
+        for h in [-3., 3.] {
+            p.line_segment(
+                [at + vec2(4., h), at + vec2(10., -h)],
+                Stroke::new(1.7, color),
+            );
+        }
     } else {
-        for r in [5.,9.] {
-            p.add(egui::Shape::line((0..=12).map(|i|{let angle=i as f32*0.12-0.72;
-                at+vec2(angle.cos(),angle.sin())*r}).collect(),Stroke::new(1.6,color)));
+        for r in [5., 9.] {
+            p.add(egui::Shape::line(
+                (0..=12)
+                    .map(|i| {
+                        let angle = i as f32 * 0.12 - 0.72;
+                        at + vec2(angle.cos(), angle.sin()) * r
+                    })
+                    .collect(),
+                Stroke::new(1.6, color),
+            ));
         }
     }
 }
 
 impl Panel {
-    fn stream_buttons(&mut self, ui:&mut Ui,badge:Rect) {
-        let sound=Rect::from_center_size(badge.left_center()-vec2(34.,0.),vec2(40.,34.));
-        let pad=Rect::from_center_size(sound.left_center()-vec2(72.,0.),vec2(128.,34.));
-        let controls=ui.interact(pad,ui.id().with("controls"),egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let enabled=self.controls.keyboard || self.controls.gamepad;
-        let color=if enabled {MINT} else {INK};
-        let p=ui.painter();
-        p.rect_filled(pad,10,if controls.hovered(){EDGE}else{CARD});
-        gamepad_icon(p,pad.left_center()+vec2(23.,0.),if enabled {MINT} else {BLUE});
-        text(p,pad.center()+vec2(15.,0.),Align2::CENTER_CENTER,"Controls",15.,color);
-        if controls.clicked(){self.controls.open=true; self.controls.keys=0;}
-        let available=!self.live || self.supports_audio;
-        let button=ui.interact(sound,ui.id().with("speaker"),if available {egui::Sense::click()}else{egui::Sense::hover()});
-        let color=if self.audio_failed{WARN}else if !available || self.muted{SOFT}else{BLUE};
-        p.rect_filled(sound,10,if button.hovered() && available {EDGE}else{CARD});
-        speaker_icon(p,sound.center(),color,self.muted || !available || self.audio_failed);
-        let tip=if !available {"Update the dashboard and apps for sound"} else if self.audio_failed {"Audio output unavailable. Click to mute, then unmute to retry."} else if self.muted {"Unmute audio"} else {"Mute audio"};
-        if button.on_hover_text(tip).clicked() && available {self.muted=!self.muted;}
+    fn stream_buttons(&mut self, ui: &mut Ui, badge: Rect) {
+        let sound = Rect::from_center_size(badge.left_center() - vec2(34., 0.), vec2(40., 34.));
+        let pad = Rect::from_center_size(sound.left_center() - vec2(72., 0.), vec2(128., 34.));
+        let controls = ui
+            .interact(pad, ui.id().with("controls"), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let enabled = self.controls.keyboard || self.controls.gamepad;
+        let color = if enabled { MINT } else { INK };
+        let p = ui.painter();
+        p.rect_filled(pad, 10, if controls.hovered() { EDGE } else { CARD });
+        gamepad_icon(
+            p,
+            pad.left_center() + vec2(23., 0.),
+            if enabled { MINT } else { BLUE },
+        );
+        text(
+            p,
+            pad.center() + vec2(15., 0.),
+            Align2::CENTER_CENTER,
+            "Controls",
+            15.,
+            color,
+        );
+        if controls.clicked() {
+            self.controls.open = true;
+            self.controls.keys = 0;
+        }
+        let available = !self.live || self.supports_audio;
+        let button = ui.interact(
+            sound,
+            ui.id().with("speaker"),
+            if available {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        let color = if self.audio_failed {
+            WARN
+        } else if !available || self.muted {
+            SOFT
+        } else {
+            BLUE
+        };
+        p.rect_filled(
+            sound,
+            10,
+            if button.hovered() && available {
+                EDGE
+            } else {
+                CARD
+            },
+        );
+        speaker_icon(
+            p,
+            sound.center(),
+            color,
+            self.muted || !available || self.audio_failed,
+        );
+        let tip = if !available {
+            "Update the dashboard and apps for sound"
+        } else if self.audio_failed {
+            "Audio output unavailable. Click to mute, then unmute to retry."
+        } else if self.muted {
+            "Unmute audio"
+        } else {
+            "Mute audio"
+        };
+        if button.on_hover_text(tip).clicked() && available {
+            self.muted = !self.muted;
+        }
     }
 
-    fn control_panel(&mut self,ctx:&Context) {
-        let c=&mut self.controls;
-        let available=!self.live||self.supports_pad;
-        let frame=egui::Frame::new().fill(CARD).corner_radius(18).stroke(Stroke::new(1.,EDGE)).inner_margin(22);
-        let modal=egui::Modal::new("controls-panel".into()).frame(frame).show(ctx,|ui| {
-            ui.set_width(542.);
-            ui.spacing_mut().item_spacing.y=10.;
-            ui.label(RichText::new("Remote controls").size(22.).strong().color(INK));
-            ui.horizontal(|ui| {
-                for (on,title,device) in [
-                    (&mut c.gamepad,"Gamepad",c.name.as_deref().unwrap_or("Connect a GIP or HID controller")),
-                    (&mut c.keyboard,"Keyboard","Use physical key positions"),
-                ]{
-                    let (r,response)=ui.allocate_exact_size(vec2(266.,66.),egui::Sense::click());
-                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && available {*on=!*on;}
-                    let p=ui.painter();
-                    p.rect_filled(r,11,if *on {C::from_rgb(24,56,85)}else{BG});
-                    p.rect_stroke(r,11,Stroke::new(1.,if *on {BLUE}else{EDGE}),egui::StrokeKind::Inside);
-                    text(p,r.left_top()+vec2(14.,20.),Align2::LEFT_CENTER,title,16.,INK);
-                    let track=Rect::from_center_size(r.right_top()+vec2(-32.,20.),vec2(36.,20.));
-                    p.rect_filled(track,10,if *on {BLUE}else{EDGE});
-                    p.circle_filled(track.center()+vec2(if *on {8.}else{-8.},0.),7.,INK);
-                    let clipped=p.with_clip_rect(r.shrink(10.));
-                    text(&clipped,r.left_top()+vec2(14.,47.),Align2::LEFT_CENTER,device,13.,SOFT);
+    fn control_panel(&mut self, ctx: &Context) {
+        let c = &mut self.controls;
+        let available = !self.live || self.supports_pad;
+        let frame = egui::Frame::new()
+            .fill(CARD)
+            .corner_radius(18)
+            .stroke(Stroke::new(1., EDGE))
+            .inner_margin(22);
+        let modal = egui::Modal::new("controls-panel".into())
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(542.);
+                ui.spacing_mut().item_spacing.y = 10.;
+                ui.label(
+                    RichText::new("Remote controls")
+                        .size(22.)
+                        .strong()
+                        .color(INK),
+                );
+                ui.horizontal(|ui| {
+                    for (on, title, device) in [
+                        (
+                            &mut c.gamepad,
+                            "Gamepad",
+                            c.name
+                                .as_deref()
+                                .unwrap_or("Connect a GIP or HID controller"),
+                        ),
+                        (&mut c.keyboard, "Keyboard", "Use physical key positions"),
+                    ] {
+                        let (r, response) =
+                            ui.allocate_exact_size(vec2(266., 66.), egui::Sense::click());
+                        if response
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                            && available
+                        {
+                            *on = !*on;
+                        }
+                        let p = ui.painter();
+                        p.rect_filled(r, 11, if *on { C::from_rgb(24, 56, 85) } else { BG });
+                        p.rect_stroke(
+                            r,
+                            11,
+                            Stroke::new(1., if *on { BLUE } else { EDGE }),
+                            egui::StrokeKind::Inside,
+                        );
+                        text(
+                            p,
+                            r.left_top() + vec2(14., 20.),
+                            Align2::LEFT_CENTER,
+                            title,
+                            16.,
+                            INK,
+                        );
+                        let track =
+                            Rect::from_center_size(r.right_top() + vec2(-32., 20.), vec2(36., 20.));
+                        p.rect_filled(track, 10, if *on { BLUE } else { EDGE });
+                        p.circle_filled(
+                            track.center() + vec2(if *on { 8. } else { -8. }, 0.),
+                            7.,
+                            INK,
+                        );
+                        let clipped = p.with_clip_rect(r.shrink(10.));
+                        text(
+                            &clipped,
+                            r.left_top() + vec2(14., 47.),
+                            Align2::LEFT_CENTER,
+                            device,
+                            13.,
+                            SOFT,
+                        );
+                    }
+                });
+                let (bounds, _) = ui.allocate_exact_size(vec2(542., 238.), egui::Sense::hover());
+                let at = bounds.min;
+                let p = ui.painter();
+                p.rect_filled(bounds, 12, BG);
+                for (x, title) in [(20., "D-pad"), (214., "Buttons"), (376., "Left stick")] {
+                    text(p, at + vec2(x, 22.), Align2::LEFT_CENTER, title, 15., BLUE);
                 }
+                let cap = |idx: usize, x: f32, y: f32, w: f32, h: f32, label: bool| {
+                    let (_, key, meaning) = crate::controls::BINDINGS[idx];
+                    let active = c.keys & (1 << idx) != 0
+                        || (idx < 17 && c.physical[idx / 8] & (1 << (idx % 8)) != 0);
+                    let rect = Rect::from_min_size(at + vec2(x, y), vec2(w, h));
+                    let tint = if active { MINT } else { EDGE };
+                    p.rect_filled(
+                        rect.translate(vec2(0., 3.)),
+                        7,
+                        if active {
+                            C::from_rgb(30, 119, 112)
+                        } else {
+                            C::from_rgb(17, 33, 55)
+                        },
+                    );
+                    p.rect_filled(
+                        rect,
+                        7,
+                        if active {
+                            C::from_rgb(26, 70, 78)
+                        } else {
+                            C::from_rgb(30, 48, 73)
+                        },
+                    );
+                    p.rect_stroke(rect, 7, Stroke::new(1., tint), egui::StrokeKind::Inside);
+                    let key_pos = if label {
+                        rect.center() - vec2(0., 9.)
+                    } else {
+                        rect.center()
+                    };
+                    text(p, key_pos, Align2::CENTER_CENTER, key, 16., INK);
+                    if label {
+                        text(
+                            p,
+                            rect.center() + vec2(0., 10.),
+                            Align2::CENTER_CENTER,
+                            meaning,
+                            13.,
+                            if active { MINT } else { BLUE },
+                        );
+                    }
+                };
+                for (base, x) in [(0, 20.), (17, 376.)] {
+                    for (i, col, row) in [(0, 1., 0.), (2, 0., 1.), (1, 1., 1.), (3, 2., 1.)] {
+                        cap(base + i, x + col * 50., 40. + row * 43., 44., 36., false);
+                    }
+                }
+                for (i, col, row) in [(6, 0., 0.), (7, 1., 0.), (4, 0., 1.), (5, 1., 1.)] {
+                    cap(i, 214. + col * 56., 37. + row * 46., 49., 41., true);
+                }
+                p.hline(
+                    (at.x + 18.)..=(bounds.max.x - 18.),
+                    at.y + 138.,
+                    Stroke::new(1., EDGE),
+                );
+                for (i, idx) in [8, 9, 10, 11, 15, 16, 14, 13, 12].into_iter().enumerate() {
+                    cap(
+                        idx,
+                        16. + i as f32 * 53.,
+                        156.,
+                        if i == 8 { 86. } else { 47. },
+                        56.,
+                        true,
+                    );
+                }
+                let msg = if available {
+                    "Input is shared only while the stream has focus and this panel is closed."
+                } else {
+                    "Update the dashboard and apps to enable controls."
+                };
+                ui.label(
+                    RichText::new(msg)
+                        .color(if available { SOFT } else { WARN })
+                        .size(14.),
+                );
+                button(ui, "Done", true, true)
             });
-            let (bounds,_)=ui.allocate_exact_size(vec2(542.,238.),egui::Sense::hover());
-            let at=bounds.min;
-            let p=ui.painter();
-            p.rect_filled(bounds,12,BG);
-            for (x,title) in [(20.,"D-pad"),(214.,"Buttons"),(376.,"Left stick")] {
-                text(p,at+vec2(x,22.),Align2::LEFT_CENTER,title,15.,BLUE);
-            }
-            let cap=|idx:usize,x:f32,y:f32,w:f32,h:f32,label:bool| {
-                let (_,key,meaning)=crate::controls::BINDINGS[idx];
-                let active=c.keys & (1<<idx)!=0 || (idx<17 && c.physical[idx/8]&(1<<(idx%8))!=0);
-                let rect=Rect::from_min_size(at+vec2(x,y),vec2(w,h));
-                let tint=if active {MINT}else{EDGE};
-                p.rect_filled(rect.translate(vec2(0.,3.)),7,if active {C::from_rgb(30,119,112)}else{C::from_rgb(17,33,55)});
-                p.rect_filled(rect,7,if active {C::from_rgb(26,70,78)}else{C::from_rgb(30,48,73)});
-                p.rect_stroke(rect,7,Stroke::new(1.,tint),egui::StrokeKind::Inside);
-                let key_pos=if label {rect.center()-vec2(0.,9.)}else{rect.center()};
-                text(p,key_pos,Align2::CENTER_CENTER,key,16.,INK);
-                if label {text(p,rect.center()+vec2(0.,10.),Align2::CENTER_CENTER,meaning,13.,if active {MINT}else{BLUE});}
-            };
-            for (base,x) in [(0,20.),(17,376.)] {
-                for (i,col,row) in [(0,1.,0.),(2,0.,1.),(1,1.,1.),(3,2.,1.)] {cap(base+i,x+col*50.,40.+row*43.,44.,36.,false);}
-            }
-            for (i,col,row) in [(6,0.,0.),(7,1.,0.),(4,0.,1.),(5,1.,1.)] {cap(i,214.+col*56.,37.+row*46.,49.,41.,true);}
-            p.hline((at.x+18.)..=(bounds.max.x-18.),at.y+138.,Stroke::new(1.,EDGE));
-            for (i,idx) in [8,9,10,11,15,16,14,13,12].into_iter().enumerate() {
-                cap(idx,16.+i as f32*53.,156.,if i==8 {86.}else{47.},56.,true);
-            }
-            let msg=if available {"Input is shared only while the stream has focus and this panel is closed."}else{"Update the dashboard and apps to enable controls."};
-            ui.label(RichText::new(msg).color(if available {SOFT}else{WARN}).size(14.));
-            button(ui,"Done",true,true)
-        });
-        if modal.inner || modal.should_close() {c.open=false;c.keys=0;}
+        if modal.inner || modal.should_close() {
+            c.open = false;
+            c.keys = 0;
+        }
     }
 }
