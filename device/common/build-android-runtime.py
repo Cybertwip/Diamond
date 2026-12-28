@@ -41,9 +41,13 @@ PREFIX = "/opt/diamond-apk"
 MIRRORS = ["deb https://deb.debian.org/debian trixie main",
            "deb https://deb.debian.org/debian-security trixie-security main"]
 
-BUILD_COMMAND = r'''
+# Keep the boot class path in art/runtime/parsed_options.cc order.
+BOOT_JARS = ("core-oj", "apachehttp", "apache-xml", "bouncycastle", "core-junit",
+             "core-libart", "hamcrest", "junit-runner", "okhttp", "wolfssljni")
+
+GUEST_MOUNTS = r'''
 set -eu
-root="$1"; work="$2"; cache="$3"; user="$4"; jobs="$5"; base_key="$6"; art_key="$7"
+root="$1"; work="$2"; cache="$3"; user="$4"; jobs="$5"
 mount --make-rprivate /
 mount --bind "$root" "$root"
 mount -o remount,bind,ro "$root"
@@ -51,6 +55,10 @@ mount -t proc -o nosuid,nodev,noexec proc "$root/proc"
 mount --bind /dev "$root/dev"
 mount --bind "$work" "$root/build"
 mount --bind "$work/tmp" "$root/tmp"
+'''
+
+BUILD_COMMAND = GUEST_MOUNTS + r'''
+base_key="$6"; art_key="$7"
 mount --bind "$cache" "$root/diamond-cache"
 # Do not inherit runner JAVA_HOME, Java tool options, or host build flags.
 chroot --userspec="$user" "$root" /usr/bin/env -i HOME=/build PATH=/usr/lib/ccache:/usr/bin:/bin \
@@ -76,6 +84,37 @@ chroot --userspec="$user" "$root" /usr/bin/env -i HOME=/build PATH=/usr/lib/ccac
         meson compile -C /build/native -j "$DIAMOND_JOBS"
         DESTDIR=/build/output meson install -C /build/native --no-rebuild
     ' diamond-guest
+'''
+
+# ART records the installed paths and DEX checksums. Run after alignment,
+# with the finished JARs visible at their on-device paths. The verify filter
+# avoids generating ARM32 compiled methods or JNI stubs.
+PREPARE_ART = GUEST_MOUNTS + r'''
+shift 5
+mount --bind "$work/output/opt" "$root/opt"
+prefix=/opt/diamond-apk
+exec chroot --userspec="$user" "$root" /usr/bin/env -i HOME=/build XDG_CACHE_HOME=/build/cache \
+    PATH="$prefix/bin:/usr/bin:/bin" LD_LIBRARY_PATH="$prefix/lib/art:$prefix/lib" LANG=C.UTF-8 \
+    /bin/sh -eu -c '
+        art=/opt/diamond-apk/lib/java/dex/art
+        # ATL constructs the class path relative to libart.so.
+        atl=/opt/diamond-apk/lib/art/../java/dex/android_translation_layer
+        boot="$art/oat/arm/boot"
+        mkdir -p "$art/oat/arm" "$atl/oat/arm"
+        compile() {
+            dex2oat --host --instruction-set=arm --instruction-set-features=default \
+                --compiler-filter=verify "-j$jobs" "$@"
+        }
+        jobs=$1
+        shift
+        compile --base=0x70000000 --image="$boot.art" --oat-file="$boot.oat" "$@"
+        for name in api-impl ghax; do
+            context="PCL[]"
+            if [ "$name" = ghax ]; then context="PCL[];PCL[$atl/api-impl.jar]"; fi
+            compile --boot-image="$art/oat/boot.art" --class-loader-context="$context" \
+                --dex-file="$atl/$name.jar" --oat-file="$atl/oat/arm/$name.odex"
+        done
+    ' diamond-art "$jobs" "$@"
 '''
 
 
@@ -293,6 +332,16 @@ def bootstrap_chroot(root, spec, keyring, archives, sudo):
 
 
 def validate_prefix(prefix):
+    dex = prefix / "lib/java/dex"
+    boot = dex / "art/oat/arm"
+    atl = dex / "android_translation_layer/oat/arm"
+    images = [boot / ("boot" if i == 0 else f"boot-{name}-hostdex")
+              for i, name in enumerate(BOOT_JARS)]
+    oat_files = {image.with_suffix(".oat") for image in images}
+    oat_files.update(atl / name for name in ("api-impl.odex", "ghax.odex"))
+    for path in oat_files | {p.with_suffix(".vdex") for p in oat_files} | {p.with_suffix(".art") for p in images}:
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise RuntimeError(f"Missing Android runtime image: {path}")
     for name in ("bin/android-translation-layer", "bin/dalvikvm", "bin/dex2oat",
                  "lib/art/libart.so", "lib/art/libart-compiler.so",
                  "lib/java/dex/android_translation_layer/natives/libtranslation_layer_main.so",
@@ -304,6 +353,14 @@ def validate_prefix(prefix):
             continue
         with path.open("rb") as fp:
             header = fp.read(52)
+        # ART writes EABI5 containers without a C floating-point ABI.
+        # Only the generated verification files use this format.
+        if path in oat_files:
+            if (len(header) != 52 or header[:6] != b"\x7fELF\x01\x01"
+                    or struct.unpack_from("<HH", header, 16) != (3, 40)
+                    or struct.unpack_from("<I", header, 36)[0] != 0x05000000):
+                raise RuntimeError(f"Invalid ARM ART container: {path}")
+            continue
         if header[:4] == b"\x7fELF":
             if (header[4:6] != b"\x01\x01" or header[18:20] != b"\x28\x00"
                     or (int.from_bytes(header[16:18], "little") in (2, 3)
@@ -403,6 +460,9 @@ def compile_runtime(work, jobs):
     run([*sudo, "unshare", "--mount", "--propagation", "private", "/bin/sh", "-c",
          BUILD_COMMAND, "diamond-android-build", root, workspace, cache, f"{uid}:{gid}", str(jobs), base_key, art_key])
     align_runtime_dex(prefix)
+    run([*sudo, "unshare", "--mount", "--net", "--propagation", "private", "/bin/sh", "-c",
+         PREPARE_ART, "diamond-android-images", root, workspace, cache, f"{uid}:{gid}", str(min(jobs, 8)),
+         *(f"--dex-file={PREFIX}/lib/java/dex/art/{name}-hostdex.jar" for name in BOOT_JARS)])
     validate_prefix(prefix)
     write_marker(marker, source_key + "\n")
     return prefix
