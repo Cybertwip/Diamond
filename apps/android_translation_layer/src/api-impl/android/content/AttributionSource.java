@@ -2,19 +2,27 @@ package android.content;
 
 import android.os.Parcel;
 import android.os.Parcelable;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
-/* AOSP android.content.AttributionSource: who accesses data (uid, package, attribution tag). ATL has no permission
- * attribution chain, so only the identity of one source is kept; the parcel holds these three values in place of
- * AOSP's AttributionSourceState (ATL parcels stay in the process). */
+/* Process-local attribution chain. Carrying an identity here never grants
+ * permissions or registers that identity with an external system. */
 public final class AttributionSource implements Parcelable {
 	private final int mUid;
 	private final String mPackageName;
 	private final String mAttributionTag;
+	private final ContextParams mParams;
 
 	AttributionSource(int uid, String packageName, String attributionTag) {
+		this(uid, packageName, attributionTag, null);
+	}
+
+	AttributionSource(int uid, String packageName, String attributionTag, ContextParams params) {
 		mUid = uid;
 		mPackageName = packageName;
 		mAttributionTag = attributionTag;
+		mParams = params == null ? ContextParams.EMPTY : params;
 	}
 
 	public int getUid() {
@@ -29,6 +37,14 @@ public final class AttributionSource implements Parcelable {
 		return mAttributionTag;
 	}
 
+	public Set<String> getRenouncedPermissions() {
+		return mParams.getRenouncedPermissions();
+	}
+
+	public AttributionSource getNext() {
+		return mParams.getNextAttributionSource();
+	}
+
 	@Override
 	public int describeContents() {
 		return 0;
@@ -39,12 +55,21 @@ public final class AttributionSource implements Parcelable {
 		dest.writeInt(mUid);
 		dest.writeString(mPackageName);
 		dest.writeString(mAttributionTag);
+		dest.writeStringArray(getRenouncedPermissions().toArray(new String[0]));
+		dest.writeTypedObject(getNext(), flags);
 	}
 
 	public static final Parcelable.Creator<AttributionSource> CREATOR = new Parcelable.Creator<AttributionSource>() {
 		@Override
 		public AttributionSource createFromParcel(Parcel in) {
-			return new AttributionSource(in.readInt(), in.readString(), in.readString());
+			int uid = in.readInt();
+			String pkg = in.readString();
+			String tag = in.readString();
+			String[] permissions = in.createStringArray();
+			ContextParams params = new ContextParams.Builder()
+			    .setRenouncedPermissions(permissions == null ? null : new HashSet<>(Arrays.asList(permissions)))
+			    .setNextAttributionSource(in.readTypedObject(this)).build();
+			return new AttributionSource(uid, pkg, tag, params);
 		}
 
 		@Override
@@ -59,11 +84,13 @@ public final class AttributionSource implements Parcelable {
 			return false;
 		AttributionSource that = (AttributionSource)o;
 		return mUid == that.mUid && java.util.Objects.equals(mPackageName, that.mPackageName)
-		    && java.util.Objects.equals(mAttributionTag, that.mAttributionTag);
+		    && java.util.Objects.equals(mAttributionTag, that.mAttributionTag)
+		    && getRenouncedPermissions().equals(that.getRenouncedPermissions())
+		    && java.util.Objects.equals(getNext(), that.getNext());
 	}
 
 	@Override
 	public int hashCode() {
-		return java.util.Objects.hash(mUid, mPackageName, mAttributionTag);
+		return java.util.Objects.hash(mUid, mPackageName, mAttributionTag, getRenouncedPermissions(), getNext());
 	}
 }

@@ -365,8 +365,7 @@ public class ConnectivityManager {
 			LinkProperties previous = link;
 			link = null;
 			if (available && previous != null && targets.length != 0) link = host.properties();
-			boolean linkChanged = link != null && (!java.util.Objects.equals(link.getInterfaceName(), previous.getInterfaceName())
-					|| link.getMtu() != previous.getMtu() || !link.getLinkAddresses().equals(previous.getLinkAddresses()));
+			boolean linkChanged = link != null && !link.equals(previous);
 			for (Registration r : targets) deliver(r, capsChanged, linkChanged);
 			// A monitor event can arrive while the initial query waits. The
 			// query must not consume a transition owed to sticky receivers.
@@ -429,7 +428,7 @@ public class ConnectivityManager {
 		unregisterNetworkCallback(operation);
 	}
 
-	public ProxyInfo getDefaultProxy() { return null; }
+	public ProxyInfo getDefaultProxy() { return Proxy.getDefaultProxy(); }
 
 	/* AOSP: the link of the given network; ATL has one, the computer's */
 	public LinkProperties getLinkProperties(Network network) {
@@ -441,12 +440,12 @@ public class ConnectivityManager {
 	private static volatile Network boundNetwork;
 
 	public boolean bindProcessToNetwork(Network network) {
-		boundNetwork = network;
-		return true;
+		return setProcessDefaultNetwork(network);
 	}
 
 	@Deprecated
 	public static boolean setProcessDefaultNetwork(Network network) {
+		if (network != null && !network.isHostNetwork()) return false;
 		boundNetwork = network;
 		return true;
 	}
@@ -460,8 +459,12 @@ public class ConnectivityManager {
 		return boundNetwork;
 	}
 
-	/* the connectivity service evaluates the report; nothing to do without one */
-	public void reportNetworkConnectivity(Network network, boolean hasConnectivity) {}
+	public void reportNetworkConnectivity(Network network, boolean hasConnectivity) {
+		if (network != null && !NETWORK.equals(network)) return;
+		if (!ConnectivityDiagnosticsManager.hasCallbacks()) return;
+		getConnectivityThreadHandler().post(() -> ConnectivityDiagnosticsManager.report(
+		    NETWORK, getNetworkCapabilities(NETWORK), hasConnectivity));
+	}
 
 	/* AOSP reportBadNetwork(): reportNetworkConnectivity(network, true) and then (network, false) */
 	@Deprecated
@@ -479,9 +482,13 @@ public class ConnectivityManager {
 	@Deprecated
 	public void setBackgroundDataSetting(boolean allowBackgroundData) {}
 
-	/* ConnectivityService looks the socket up in the kernel; no owner found is Process.INVALID_UID */
+	/* Only an active VPN can inspect ownership. ATL has no VPN consent service. */
 	public int getConnectionOwnerUid(int protocol, java.net.InetSocketAddress local, java.net.InetSocketAddress remote) {
-		return -1;
+		java.util.Objects.requireNonNull(local);
+		java.util.Objects.requireNonNull(remote);
+		if (protocol != android.system.OsConstants.IPPROTO_TCP && protocol != android.system.OsConstants.IPPROTO_UDP)
+			throw new IllegalArgumentException(Integer.toString(protocol));
+		throw new SecurityException(VpnService.SERVICE_INTERFACE);
 	}
 
 	/* AOSP ConnectivityManager: removed functionality, TYPE_NONE and a no-op setter */
@@ -537,6 +544,10 @@ public class ConnectivityManager {
 	public boolean isDefaultNetworkActive() {
 		return true;
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.net.SocketKeepalive createSocketKeepalive(android.net.Network arg0, android.net.IpSecManager.UdpEncapsulationSocket arg1, java.net.InetAddress arg2, java.net.InetAddress arg3, java.util.concurrent.Executor arg4, android.net.SocketKeepalive.Callback arg5) { return null; }
+
+	public SocketKeepalive createSocketKeepalive(Network network, IpSecManager.UdpEncapsulationSocket socket,
+			java.net.InetAddress source, java.net.InetAddress destination, java.util.concurrent.Executor executor,
+			SocketKeepalive.Callback callback) {
+		return new SocketKeepalive(network, socket, source, destination, executor, callback) {};
+	}
 }

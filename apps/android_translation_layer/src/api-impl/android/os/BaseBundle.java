@@ -27,7 +27,7 @@ public class BaseBundle {
 		this(b, false);
 	}
 
-	/** As in AOSP: with deep, nested bundles and lists are copied too. */
+	/** With deep, copy nested bundles, lists and array storage. */
 	BaseBundle(BaseBundle from, boolean deep) {
 		ArrayMap<String, Object> fromMap = from.mMap;
 		if (!deep) {
@@ -58,6 +58,19 @@ public class BaseBundle {
 				out.add(deepCopyValue(from.get(i)));
 			}
 			return out;
+		}
+		// Keep the runtime array type. Object array elements (including
+		// Parcelable instances) retain their identities.
+		if (value.getClass().isArray()) {
+			if (value instanceof Object[]) return ((Object[])value).clone();
+			if (value instanceof int[]) return ((int[])value).clone();
+			if (value instanceof long[]) return ((long[])value).clone();
+			if (value instanceof byte[]) return ((byte[])value).clone();
+			if (value instanceof short[]) return ((short[])value).clone();
+			if (value instanceof float[]) return ((float[])value).clone();
+			if (value instanceof double[]) return ((double[])value).clone();
+			if (value instanceof char[]) return ((char[])value).clone();
+			if (value instanceof boolean[]) return ((boolean[])value).clone();
 		}
 		return value;
 	}

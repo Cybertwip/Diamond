@@ -2135,7 +2135,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 				if (mPendingCheckForKeyLongPress == null) {
 					mPendingCheckForKeyLongPress = new CheckForKeyLongPress();
 				}
-				// mPendingCheckForKeyLongPress.rememberWindowAttachCount();
+				mPendingCheckForKeyLongPress.rememberWindowAttachCount();
 				postDelayed(mPendingCheckForKeyLongPress, ViewConfiguration.getLongPressTimeout());
 			}
 		}
@@ -2253,6 +2253,8 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 
 		if (mClearScrollingCache != null) {
 			removeCallbacks(mClearScrollingCache);
+			if (mCachingStarted)
+				mClearScrollingCache.run();
 		}
 
 		if (mPerformClick != null) {
@@ -2288,14 +2290,14 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	 *
 	 */
 	private class WindowRunnnable {
-		// private int mOriginalAttachCount;
+		private int mOriginalAttachCount;
 
-		// public void rememberWindowAttachCount() {
-		// 	mOriginalAttachCount = getWindowAttachCount();
-		// }
+		public void rememberWindowAttachCount() {
+			mOriginalAttachCount = getWindowAttachCount();
+		}
 
 		public boolean sameWindow() {
-			return true; // getWindowAttachCount() == mOriginalAttachCount;
+			return getWindowAttachCount() == mOriginalAttachCount;
 		}
 	}
 
@@ -2516,7 +2518,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 							if (mPendingCheckForLongPress == null) {
 								mPendingCheckForLongPress = new CheckForLongPress();
 							}
-							// mPendingCheckForLongPress.rememberWindowAttachCount();
+							mPendingCheckForLongPress.rememberWindowAttachCount();
 							postDelayed(mPendingCheckForLongPress, longPressTimeout);
 						} else {
 							mTouchMode = TOUCH_MODE_DONE_WAITING;
@@ -3024,7 +3026,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 
 						final AbsListView.PerformClick performClick = mPerformClick;
 						performClick.mClickMotionPosition = motionPosition;
-						// performClick.rememberWindowAttachCount();
+						performClick.rememberWindowAttachCount();
 
 						mResurrectToPosition = motionPosition;
 
@@ -3948,34 +3950,28 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	}
 
 	private void createScrollingCache() {
-		// if (mScrollingCacheEnabled && !mCachingStarted && !isHardwareAccelerated()) {
-		// 	setChildrenDrawnWithCacheEnabled(true);
-		// 	setChildrenDrawingCacheEnabled(true);
-		// 	mCachingStarted = mCachingActive = true;
-		// }
+		if (!mScrollingCacheEnabled || isHardwareAccelerated())
+			return;
+		if (mClearScrollingCache != null)
+			removeCallbacks(mClearScrollingCache);
+		if (!mCachingStarted) {
+			setChildrenDrawingCacheEnabled(true);
+			mCachingStarted = mCachingActive = true;
+		}
 	}
 
 	private void clearScrollingCache() {
-		// if (!isHardwareAccelerated()) {
-		// 	if (mClearScrollingCache == null) {
-		// 		mClearScrollingCache = new Runnable() {
-		// 			@Override
-		// 			public void run() {
-		// 				if (mCachingStarted) {
-		// 					mCachingStarted = mCachingActive = false;
-		// 					setChildrenDrawnWithCacheEnabled(false);
-		// 					if ((mPersistentDrawingCache & PERSISTENT_SCROLLING_CACHE) == 0) {
-		// 						setChildrenDrawingCacheEnabled(false);
-		// 					}
-		// 					if (!isAlwaysDrawnWithCacheEnabled()) {
-		// 						invalidate();
-		// 					}
-		// 				}
-		// 			}
-		// 		};
-		// 	}
-		// 	post(mClearScrollingCache);
-		// }
+		if (!mCachingStarted)
+			return;
+		if (mClearScrollingCache == null) {
+			mClearScrollingCache = () -> {
+				mCachingStarted = mCachingActive = false;
+				setChildrenDrawingCacheEnabled(false);
+				invalidate();
+			};
+		}
+		removeCallbacks(mClearScrollingCache);
+		post(mClearScrollingCache);
 	}
 
 	/**

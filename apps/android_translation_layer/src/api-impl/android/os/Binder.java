@@ -37,9 +37,11 @@ public class Binder implements IBinder {
 
 	public static void flushPendingCommands() {}
 
-	public static long clearCallingIdentity() { return 0; }
+	public static long clearCallingIdentity() { return android.atl.ATLBinderConnection.clearIdentity(); }
 
-	public static void restoreCallingIdentity(long identityToken) {}
+	public static void restoreCallingIdentity(long identityToken) {
+		android.atl.ATLBinderConnection.restoreIdentity(identityToken);
+	}
 
 	/* AOSP Binder.queryLocalInterface(): in the process that implements the interface, Stub.asInterface()
 	 * gets the implementation itself instead of a proxy */
@@ -184,11 +186,6 @@ public class Binder implements IBinder {
 	@Override
 	public boolean unlinkToDeath(DeathRecipient recipient, int flags) {
 		return true;
-	}
-
-	@Override
-	public boolean equals(Object obj) {
-		return obj instanceof Binder;
 	}
 
     /**

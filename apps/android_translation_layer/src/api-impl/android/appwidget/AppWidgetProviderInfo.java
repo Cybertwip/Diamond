@@ -8,9 +8,8 @@ import android.os.Parcelable;
 import android.os.Process;
 import android.os.UserHandle;
 
-/* AOSP core/java/android/appwidget/AppWidgetProviderInfo.java (android-16). The system's widget service fills it
- * from the provider's <appwidget-provider> metadata; ATL has no widget host, so AppWidgetManager hands none out.
- * providerInfo is not parcelled (ATL's ActivityInfo has no CREATOR). */
+/* AOSP core/java/android/appwidget/AppWidgetProviderInfo.java (android-16).
+ * AppWidgetManager populates this from the provider receiver's XML metadata. */
 public class AppWidgetProviderInfo implements Parcelable {
 	public static final int RESIZE_NONE = 0;
 	public static final int RESIZE_HORIZONTAL = 1;
@@ -49,6 +48,7 @@ public class AppWidgetProviderInfo implements Parcelable {
 	public int previewLayout;
 	public int resizeMode;
 	public int widgetCategory;
+	public int generatedPreviewCategories;
 	public int descriptionRes;
 	public int widgetFeatures;
 	public ActivityInfo providerInfo;
@@ -78,9 +78,11 @@ public class AppWidgetProviderInfo implements Parcelable {
 		this.autoAdvanceViewId = in.readInt();
 		this.resizeMode = in.readInt();
 		this.widgetCategory = in.readInt();
+		this.providerInfo = in.readTypedObject(ActivityInfo.CREATOR);
 		this.widgetFeatures = in.readInt();
 		this.descriptionRes = in.readInt();
 		this.isExtendedFromAppWidgetProvider = in.readBoolean();
+		this.generatedPreviewCategories = in.readInt();
 	}
 
 	public final String loadLabel(PackageManager packageManager) {
@@ -122,9 +124,11 @@ public class AppWidgetProviderInfo implements Parcelable {
 		out.writeInt(this.autoAdvanceViewId);
 		out.writeInt(this.resizeMode);
 		out.writeInt(this.widgetCategory);
+		out.writeTypedObject(this.providerInfo, flags);
 		out.writeInt(this.widgetFeatures);
 		out.writeInt(this.descriptionRes);
 		out.writeBoolean(this.isExtendedFromAppWidgetProvider);
+		out.writeInt(this.generatedPreviewCategories);
 	}
 
 	@Override
@@ -150,7 +154,8 @@ public class AppWidgetProviderInfo implements Parcelable {
 		that.autoAdvanceViewId = this.autoAdvanceViewId;
 		that.resizeMode = this.resizeMode;
 		that.widgetCategory = this.widgetCategory;
-		that.providerInfo = this.providerInfo;
+		that.providerInfo = this.providerInfo == null ? null : new ActivityInfo(this.providerInfo);
+		that.generatedPreviewCategories = this.generatedPreviewCategories;
 		that.widgetFeatures = this.widgetFeatures;
 		that.descriptionRes = this.descriptionRes;
 		that.isExtendedFromAppWidgetProvider = this.isExtendedFromAppWidgetProvider;

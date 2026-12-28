@@ -17,11 +17,53 @@
 
 package android.os;
 
-import android.os.Message;
-
 /**
  * @hide
  */
-interface IMessenger {
+interface IMessenger extends IInterface {
+	String DESCRIPTOR = "android.os.IMessenger";
 	void send(Message msg) throws RemoteException;
+
+	abstract class Stub extends Binder implements IMessenger {
+		Stub() {
+			attachInterface(this, DESCRIPTOR);
+		}
+
+		@Override public IBinder asBinder() {
+			return this;
+		}
+
+		@Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+			if (code != FIRST_CALL_TRANSACTION) return super.onTransact(code, data, reply, flags);
+			data.enforceInterface(DESCRIPTOR);
+			Message msg = data.readTypedObject(Message.CREATOR);
+			data.enforceNoDataAvail();
+			send(msg);
+			return true;
+		}
+
+		static IMessenger asInterface(IBinder binder) {
+			if (binder == null) return null;
+			IInterface local = binder.queryLocalInterface(DESCRIPTOR);
+			if (local instanceof IMessenger) return (IMessenger)local;
+			return new IMessenger() {
+				@Override public IBinder asBinder() {
+					return binder;
+				}
+
+				@Override public void send(Message msg) throws RemoteException {
+					Parcel data = Parcel.obtain(binder);
+					try {
+						data.writeInterfaceToken(DESCRIPTOR);
+						data.writeTypedObject(msg, 0);
+						data.setDataPosition(0);
+						if (!binder.transact(FIRST_CALL_TRANSACTION, data, null, FLAG_ONEWAY))
+							throw new RemoteException(DESCRIPTOR);
+					} finally {
+						data.recycle();
+					}
+				}
+			};
+		}
+	}
 }

@@ -1,9 +1,41 @@
 package android.app;
 
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Process;
+import android.os.SystemClock;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.Executor;
+
 public class AppOpsManager {
 
-	/* AOSP's AppOpsManager modes. ATL has no AppOpsService and grants what an app asks for, as it
-	 * grants the permissions: every op is in mode MODE_ALLOWED. */
+	private final Context context;
+
+	public AppOpsManager() {
+		this(null);
+	}
+
+	AppOpsManager(Context context) {
+		this.context = context;
+	}
+
+	private Context caller() {
+		return context != null ? context : ActivityThread.currentApplication();
+	}
+
+	public static final int OP_FLAG_SELF = 1;
+	public static final int OP_FLAG_TRUSTED_PROXY = 2;
+	public static final int OP_FLAG_UNTRUSTED_PROXY = 4;
+	public static final int OP_FLAG_TRUSTED_PROXIED = 8;
+	public static final int OP_FLAG_UNTRUSTED_PROXIED = 16;
+	public static final int OP_FLAGS_ALL = 31;
+	public static final int OP_FLAGS_ALL_TRUSTED = OP_FLAG_SELF | OP_FLAG_UNTRUSTED_PROXY | OP_FLAG_TRUSTED_PROXIED;
+	public static final int WATCH_FOREGROUND_CHANGES = 1;
 	/* AOSP @hide: the process states that decide an op's mode (App Manager reads the fields) */
 	public static final int UID_STATE_PERSISTENT = 100;
 	public static final int UID_STATE_TOP = 200;
@@ -39,21 +71,17 @@ public class AppOpsManager {
 		return noteProxyOpNoThrow(op, proxiedPackageName, proxiedUid, null, null);
 	}
 
-	/* the op is noted and the mode answered: ATL has no AppOpsService to note it with, every op is allowed */
 	public int noteProxyOpNoThrow(String op, String proxiedPackageName, int proxiedUid, String proxiedAttributionTag, String message) {
-		return MODE_ALLOWED;
+		return record(op, proxiedUid, proxiedPackageName, proxiedAttributionTag, true, false);
 	}
 
-	/* AOSP AppOpsManager.noteOp/noteOpNoThrow/noteProxyOp (string forms): the op is noted with the AppOpsService and
-	 * its mode answered, noteOp/noteProxyOp throw SecurityException on MODE_ERRORED. Every op is MODE_ALLOWED in ATL,
-	 * so they answer that and never throw. */
 	@Deprecated
 	public int noteOp(String op, int uid, String packageName) {
 		return noteOp(op, uid, packageName, null, null);
 	}
 
 	public int noteOp(String op, int uid, String packageName, String attributionTag, String message) {
-		return MODE_ALLOWED;
+		return enforce(noteOpNoThrow(op, uid, packageName, attributionTag, message), packageName);
 	}
 
 	@Deprecated
@@ -62,7 +90,7 @@ public class AppOpsManager {
 	}
 
 	public int noteOpNoThrow(String op, int uid, String packageName, String attributionTag, String message) {
-		return MODE_ALLOWED;
+		return record(op, uid, packageName, attributionTag, false, false);
 	}
 
 	@Deprecated
@@ -71,7 +99,7 @@ public class AppOpsManager {
 	}
 
 	public int noteProxyOp(String op, String proxiedPackageName, int proxiedUid, String proxiedAttributionTag, String message) {
-		return MODE_ALLOWED;
+		return enforce(noteProxyOpNoThrow(op, proxiedPackageName, proxiedUid, proxiedAttributionTag, message), proxiedPackageName);
 	}
 
 	@Deprecated
@@ -80,7 +108,7 @@ public class AppOpsManager {
 	}
 
 	public int unsafeCheckOpNoThrow(String op, int uid, String packageName) {
-		return MODE_ALLOWED;
+		return checkOpNoThrow(op, uid, packageName, null);
 	}
 
 	@Deprecated
@@ -88,19 +116,17 @@ public class AppOpsManager {
 		return unsafeCheckOp(op, uid, packageName);
 	}
 
-	/* AOSP checkOp(String, int, String, String): the service answers MODE_ALLOWED for ATL's one package (as checkOp()) */
 	public int checkOp(String op, int uid, String packageName, String attributionTag) {
-		strOpToOp(op);
-		return MODE_ALLOWED;
+		return enforce(checkOpNoThrow(op, uid, packageName, attributionTag), packageName);
 	}
 
 	public int checkOpNoThrow(String op, int uid, String packageName, String attributionTag) {
-		strOpToOp(op);
-		return MODE_ALLOWED;
+		int raw = checkOpRawNoThrow(op, uid, packageName, attributionTag);
+		return raw == MODE_FOREGROUND ? MODE_ALLOWED : raw;
 	}
 
 	public int unsafeCheckOp(String op, int uid, String packageName) {
-		return MODE_ALLOWED;
+		return checkOp(op, uid, packageName, null);
 	}
 
 	/* AOSP AppOpsManager: op codes, names and the static lookups. Op code = row in AOSP's sAppOpInfos
@@ -967,12 +993,22 @@ public class AppOpsManager {
 
 	public static final String[] MODE_NAMES = {"allow", "ignore", "deny", "default", "foreground"};
 
-	public static int strOpToOp(String op) {
-		for (int i = 0; i < _NUM_OP; i++) {
-			if (sOpNames[i] != null && sOpNames[i].equals(op)) {
-				return i;
+	// Keep the first op for shared permissions. Do not rebuild these indexes
+	// for each permission check during activity startup.
+	private static final class Index {
+		static final Map<String, Integer> names = new HashMap<>();
+		static final Map<String, Integer> permissions = new HashMap<>();
+		static {
+			for (int i = 0; i < _NUM_OP; i++) {
+				if (sOpNames[i] != null) names.putIfAbsent(sOpNames[i], i);
+				if (sOpPerms[i] != null) permissions.putIfAbsent(sOpPerms[i], i);
 			}
 		}
+	}
+
+	public static int strOpToOp(String op) {
+		Integer code = Index.names.get(op);
+		if (code != null) return code;
 		throw new IllegalArgumentException("Unknown operation string: " + op);
 	}
 
@@ -1003,12 +1039,8 @@ public class AppOpsManager {
 
 	/* AOSP also maps health permissions to OP_READ_WRITE_HEALTH_DATA (HealthConnectManager); not ported */
 	public static int permissionToOpCode(String permission) {
-		for (int op = 0; op < _NUM_OP; op++) {
-			if (sOpPerms[op] != null && sOpPerms[op].equals(permission)) {
-				return op;
-			}
-		}
-		return OP_NONE;
+		Integer code = Index.permissions.get(permission);
+		return code == null ? OP_NONE : code;
 	}
 
 	public static int opToDefaultMode(int op) {
@@ -1026,14 +1058,63 @@ public class AppOpsManager {
 		return "mode=" + mode;
 	}
 
-	/* AOSP checkOpRawNoThrow/unsafeCheckOpRawNoThrow: the mode set for the app, without resolving MODE_DEFAULT.
-	 * ATL has no AppOpsService; as in the other check calls every op is MODE_ALLOWED. */
+	// The launcher can load multiple package contexts into a single process.
+	// Attribute operations only to a package whose UID we can verify.
+	private static boolean owns(Context ctx, int uid, String pkg) {
+		if (pkg == null || uid < 0 || ctx == null) return false;
+		if (pkg.equals(ctx.getPackageName()))
+			return uid == ctx.getApplicationInfo().uid;
+		try {
+			return ctx.getPackageManager().getPackageUid(pkg, 0) == uid && uid == Process.myUid();
+		} catch (PackageManager.NameNotFoundException e) {
+			return false;
+		}
+	}
+
+	public void checkPackage(int uid, String packageName) {
+		if (!owns(caller(), uid, packageName))
+			throw new SecurityException(packageName);
+	}
+
+	private static int enforce(int mode, String pkg) {
+		if (mode == MODE_ERRORED) throw new SecurityException(pkg);
+		return mode;
+	}
+
+	private static int rawMode(Context ctx, int op, String pkg) {
+		String permission = opToPermission(op);
+		if (permission == null) return opToDefaultMode(op);
+		int grant = pkg.equals(ctx.getPackageName()) ? ctx.checkSelfPermission(permission)
+		    : ctx.getPackageManager().checkPermission(permission, pkg);
+		return grant == PackageManager.PERMISSION_GRANTED ? MODE_ALLOWED : MODE_IGNORED;
+	}
+
 	public int checkOpRawNoThrow(String op, int uid, String packageName, String attributionTag) {
-		return MODE_ALLOWED;
+		return checkMode(caller(), strOpToOp(op), uid, packageName);
 	}
 
 	public int unsafeCheckOpRawNoThrow(String op, int uid, String packageName) {
-		return MODE_ALLOWED;
+		return checkOpRawNoThrow(op, uid, packageName, null);
+	}
+
+	private static int checkMode(Context ctx, int code, int uid, String pkg) {
+		if (!owns(ctx, uid, pkg)) return MODE_ERRORED;
+		int mode = rawMode(ctx, code, pkg);
+		List<Watch> callbacks = null;
+		synchronized (history) {
+			for (Watch watch : modeWatchers) {
+				if (watch.op == code && watch.pkg.equals(pkg) && watch.mode != mode) {
+					watch.mode = mode;
+					if (callbacks == null) callbacks = new ArrayList<>();
+					callbacks.add(watch);
+				}
+			}
+		}
+		if (callbacks != null) {
+			for (Watch watch : callbacks)
+				if (watch.live) watch.callback.onOpChanged(sOpNames[code], pkg);
+		}
+		return mode;
 	}
 
 	public interface OnOpChangedListener {
@@ -1053,31 +1134,73 @@ public class AppOpsManager {
 		}
 	}
 
-	/* AOSP registers the listener with AppOpsService, which calls it when the mode changes; ATL has none, the
-	 * modes never change and the listener is never called. The op string is checked like in AOSP. */
+	private static final class Watch {
+		final int op;
+		final String pkg;
+		final OnOpChangedListener callback;
+		int mode;
+		volatile boolean live = true;
+
+		Watch(int op, String pkg, OnOpChangedListener callback, int mode) {
+			this.op = op;
+			this.pkg = pkg;
+			this.callback = callback;
+			this.mode = mode;
+		}
+	}
+
+	// ATL has no independent system policy service. Observe permission changes
+	// on the next check or note instead of polling hardware on the UI thread.
 	public void startWatchingMode(String op, String packageName, OnOpChangedListener callback) {
-		strOpToOp(op);
+		startWatchingMode(op, packageName, 0, callback);
 	}
 
-	/* AOSP: the flags (WATCH_FOREGROUND_CHANGES) only select which changes the service reports; there are none */
 	public void startWatchingMode(String op, String packageName, int flags, OnOpChangedListener callback) {
-		startWatchingMode(op, packageName, callback);
+		int code = strOpToOp(op);
+		Objects.requireNonNull(callback);
+		Context ctx = caller();
+		String pkg = packageName != null ? packageName : ctx.getPackageName();
+		if (!owns(ctx, ctx.getApplicationInfo().uid, pkg)) return;
+		int initial = rawMode(ctx, code, pkg);
+		synchronized (history) {
+			for (Watch watch : modeWatchers)
+				if (watch.callback == callback && watch.op == code && watch.pkg.equals(pkg)) return;
+			modeWatchers.add(new Watch(code, pkg, callback, initial));
+		}
 	}
 
-	public void stopWatchingMode(OnOpChangedListener callback) {}
+	public void stopWatchingMode(OnOpChangedListener callback) {
+		synchronized (history) {
+			for (int i = modeWatchers.size() - 1; i >= 0; --i)
+				if (modeWatchers.get(i).callback == callback) modeWatchers.remove(i).live = false;
+		}
+	}
 
-	/* AOSP: the service lists the packages with a mode set for the ops; ATL has none */
-	public java.util.List<PackageOps> getPackagesForOps(String[] ops) {
-		if (ops != null) {
-			for (String op : ops) {
-				strOpToOp(op);
+	private static boolean[] filter(String[] names) {
+		if (names == null) return null;
+		boolean[] selected = new boolean[_NUM_OP];
+		for (String name : names) selected[strOpToOp(name)] = true;
+		return selected;
+	}
+
+	public List<PackageOps> getPackagesForOps(String[] ops) {
+		boolean[] selected = filter(ops);
+		List<PackageOps> result = new ArrayList<>();
+		int uid = caller().getApplicationInfo().uid;
+		synchronized (history) {
+			for (Map.Entry<String, Map<Integer, History>> pkg : history.entrySet()) {
+				List<OpEntry> entries = new ArrayList<>();
+				for (History h : pkg.getValue().values()) {
+					if (h.uid == uid && (selected == null || selected[h.op]))
+						entries.add(new OpEntry(h));
+				}
+				if (!entries.isEmpty())
+					result.add(new PackageOps(pkg.getKey(), uid, entries));
 			}
 		}
-		return new java.util.ArrayList<>();
+		return result;
 	}
 
-	/* AOSP AppOpsManager.OnOpNotedCallback: told about ops noted for the app. ATL has no AppOpsService noting them,
-	 * so none of the callbacks is ever called. */
 	public abstract static class OnOpNotedCallback {
 		private java.util.concurrent.Executor mAsyncExecutor;
 
@@ -1092,7 +1215,7 @@ public class AppOpsManager {
 		public abstract void onAsyncNoted(AsyncNotedAppOp asyncOp);
 	}
 
-	private static OnOpNotedCallback sOnOpNotedCallback;
+	private static volatile OnOpNotedCallback sOnOpNotedCallback;
 
 	/* AOSP AppOpsManager.setOnOpNotedCallback(): the state checks; the registration with the service is left out */
 	public void setOnOpNotedCallback(java.util.concurrent.Executor asyncExecutor, OnOpNotedCallback callback) {
@@ -1150,16 +1273,218 @@ public class AppOpsManager {
 		}
 	}
 
-	/* AOSP OpEntry: op, mode and per-attribution access events. ATL has no AppOpsService that records events, so
-	 * an entry has none: AOSP's getters over zero events answer -1 (times, durations, proxy uid), null (proxy
-	 * package) and false (isRunning). */
+	// Events are process-local. Keep one latest access and rejection per
+	// attribution type, plus a counter for each currently running tag.
+	private static final Map<String, Map<Integer, History>> history = new LinkedHashMap<>();
+	private static final List<Watch> modeWatchers = new ArrayList<>();
+	private static final List<ActiveWatch> activeWatchers = new ArrayList<>();
+	private static final ThreadLocal<Boolean> noting = new ThreadLocal<>();
+
+	private static final class Event {
+		final long time, duration;
+		final int flag;
+		final String proxy;
+		final int proxyUid;
+
+		Event(long time, long duration, String proxy, int uid) {
+			this.time = time;
+			this.duration = duration;
+			this.proxy = proxy;
+			this.proxyUid = proxy == null ? -1 : uid;
+			this.flag = proxy == null ? OP_FLAG_SELF : OP_FLAG_TRUSTED_PROXIED;
+		}
+	}
+
+	private static final class Running {
+		final long time = System.currentTimeMillis();
+		final long start = SystemClock.elapsedRealtime();
+		final String proxy;
+		int depth = 1;
+
+		Running(String proxy) {
+			this.proxy = proxy;
+		}
+
+		Event snapshot(int uid) {
+			return new Event(time, SystemClock.elapsedRealtime() - start, proxy, uid);
+		}
+	}
+
+	private static final class History {
+		final int op, uid;
+		final Map<String, Running> direct = new HashMap<>(), proxies = new HashMap<>();
+		final Event[] access = new Event[2], reject = new Event[2];
+		int mode;
+
+		History(int op, int uid) {
+			this.op = op;
+			this.uid = uid;
+		}
+
+		boolean active() {
+			return !direct.isEmpty() || !proxies.isEmpty();
+		}
+
+		void add(int mode, String tag, String proxy, boolean start) {
+			this.mode = mode;
+			boolean allowed = mode == MODE_ALLOWED;
+			if (start && allowed) {
+				Map<String, Running> running = proxy == null ? direct : proxies;
+				Running event = running.get(tag);
+				if (event == null)
+					running.put(tag, new Running(proxy));
+				else
+					event.depth++;
+			} else {
+				Event[] list = allowed ? access : reject;
+				list[proxy == null ? 0 : 1] = new Event(System.currentTimeMillis(), -1, proxy, uid);
+			}
+		}
+
+		void finish(String tag, boolean proxy) {
+			Map<String, Running> running = proxy ? proxies : direct;
+			Running event = running.get(tag);
+			if (event != null && --event.depth == 0) {
+				running.remove(tag);
+				int index = proxy ? 1 : 0;
+				if (access[index] == null || access[index].time <= event.time)
+					access[index] = event.snapshot(uid);
+			}
+		}
+	}
+
+	private int record(String op, int uid, String pkg, String tag, boolean proxy, boolean start) {
+		int code = strOpToOp(op);
+		Context ctx = caller();
+		int mode = checkMode(ctx, code, uid, pkg);
+		if (mode == MODE_ERRORED) return mode;
+		if (mode == MODE_FOREGROUND) mode = MODE_ALLOWED;
+		String source = proxy ? ctx.getPackageName() : null;
+		List<ActiveWatch> changed = null;
+		synchronized (history) {
+			History h = history.computeIfAbsent(pkg, key -> new LinkedHashMap<>())
+			    .computeIfAbsent(code, key -> new History(key, uid));
+			boolean wasActive = h.active();
+			h.add(mode, tag, source, start);
+			if (!wasActive && h.active()) changed = new ArrayList<>(activeWatchers);
+		}
+		dispatch(changed, code, uid, pkg, tag, true);
+		OnOpNotedCallback callback = sOnOpNotedCallback;
+		if (callback != null && noting.get() == null) {
+			noting.set(true);
+			try {
+				SyncNotedAppOp note = new SyncNotedAppOp(mode, code, tag, pkg);
+				if (proxy) callback.onNoted(note);
+				else callback.onSelfNoted(note);
+			} finally {
+				noting.remove();
+			}
+		}
+		return mode;
+	}
+
+	private void finish(String op, int uid, String pkg, String tag, boolean proxy) {
+		int code = strOpToOp(op);
+		checkPackage(uid, pkg);
+		List<ActiveWatch> changed = null;
+		synchronized (history) {
+			Map<Integer, History> ops = history.get(pkg);
+			History h = ops == null ? null : ops.get(code);
+			if (h == null || !h.active()) return;
+			h.finish(tag, proxy);
+			if (!h.active()) changed = new ArrayList<>(activeWatchers);
+		}
+		dispatch(changed, code, uid, pkg, tag, false);
+	}
+
+	public boolean isOpActive(String op, int uid, String packageName) {
+		int code = strOpToOp(op);
+		if (!owns(caller(), uid, packageName)) return false;
+		synchronized (history) {
+			Map<Integer, History> ops = history.get(packageName);
+			History h = ops == null ? null : ops.get(code);
+			return h != null && h.uid == uid && h.active();
+		}
+	}
+
+	private static final class ActiveWatch {
+		final boolean[] selected;
+		final Executor executor;
+		final OnOpActiveChangedListener callback;
+		volatile boolean live = true;
+
+		ActiveWatch(String[] ops, Executor executor, OnOpActiveChangedListener callback) {
+			this.selected = filter(ops);
+			this.executor = Objects.requireNonNull(executor);
+			this.callback = Objects.requireNonNull(callback);
+		}
+	}
+
+	private static void dispatch(List<ActiveWatch> changed, int op, int uid, String pkg, String tag, boolean active) {
+		if (changed == null) return;
+		for (ActiveWatch watch : changed) {
+			if (watch.selected == null || watch.selected[op])
+				watch.executor.execute(() -> {
+					if (watch.live) watch.callback.onOpActiveChanged(sOpNames[op], uid, pkg, tag, 0, active, 0, -1);
+				});
+		}
+	}
+
+	public void startWatchingActive(String[] ops, Executor executor, OnOpActiveChangedListener callback) {
+		ActiveWatch next = new ActiveWatch(ops, executor, callback);
+		synchronized (history) {
+			for (ActiveWatch watch : activeWatchers)
+				if (watch.callback == callback) return;
+			activeWatchers.add(next);
+		}
+	}
+
+	public void stopWatchingActive(OnOpActiveChangedListener callback) {
+		synchronized (history) {
+			for (int i = activeWatchers.size() - 1; i >= 0; --i)
+				if (activeWatchers.get(i).callback == callback) activeWatchers.remove(i).live = false;
+		}
+	}
+
 	public static final class OpEntry {
 		private final int mOp;
 		private final int mMode;
 
+		private final Event[] accesses, rejections;
+		private final boolean running;
+
 		public OpEntry(int op, int mode) {
 			mOp = op;
 			mMode = mode;
+			accesses = rejections = new Event[0];
+			running = false;
+		}
+
+		private OpEntry(History h) {
+			mOp = h.op;
+			mMode = h.mode;
+			running = h.active();
+			rejections = h.reject.clone();
+			accesses = h.access.clone();
+			snapshot(0, h.direct.values(), h.uid);
+			snapshot(1, h.proxies.values(), h.uid);
+		}
+
+		private void snapshot(int index, Iterable<Running> events, int uid) {
+			for (Running r : events) {
+				if (accesses[index] == null || accesses[index].time <= r.time)
+					accesses[index] = r.snapshot(uid);
+			}
+		}
+
+		// The single ATL process has the same TOP state as getMyMemoryState().
+		private static Event latest(Event[] list, int from, int to, int flags) {
+			if (from > UID_STATE_TOP || to < UID_STATE_TOP) return null;
+			Event last = null;
+			for (Event e : list) {
+				if (e != null && (e.flag & flags) != 0 && (last == null || last.time <= e.time)) last = e;
+			}
+			return last;
 		}
 
 		public int getOp() {
@@ -1176,138 +1501,139 @@ public class AppOpsManager {
 
 		@Deprecated
 		public long getTime() {
-			return -1;
+			return getLastAccessTime(OP_FLAGS_ALL);
 		}
 
 		@Deprecated
 		public long getRejectTime() {
-			return -1;
+			return getLastRejectTime(OP_FLAGS_ALL);
 		}
 
 		@Deprecated
 		public long getLastAccessTime(int flags) {
-			return -1;
+			return getLastAccessTime(MAX_PRIORITY_UID_STATE, MIN_PRIORITY_UID_STATE, flags);
 		}
 
 		@Deprecated
 		public long getLastAccessForegroundTime(int flags) {
-			return -1;
+			return getLastAccessTime(MAX_PRIORITY_UID_STATE, UID_STATE_MAX_LAST_NON_RESTRICTED, flags);
 		}
 
 		@Deprecated
 		public long getLastAccessBackgroundTime(int flags) {
-			return -1;
+			return getLastAccessTime(UID_STATE_BACKGROUND, MIN_PRIORITY_UID_STATE, flags);
 		}
 
 		@Deprecated
 		public long getLastAccessTime(int fromUidState, int toUidState, int flags) {
-			return -1;
+			Event event = latest(accesses, fromUidState, toUidState, flags);
+			return event == null ? -1 : event.time;
 		}
 
 		@Deprecated
 		public long getLastRejectTime(int flags) {
-			return -1;
+			return getLastRejectTime(MAX_PRIORITY_UID_STATE, MIN_PRIORITY_UID_STATE, flags);
 		}
 
 		@Deprecated
 		public long getLastRejectForegroundTime(int flags) {
-			return -1;
+			return getLastRejectTime(MAX_PRIORITY_UID_STATE, UID_STATE_MAX_LAST_NON_RESTRICTED, flags);
 		}
 
 		@Deprecated
 		public long getLastRejectBackgroundTime(int flags) {
-			return -1;
+			return getLastRejectTime(UID_STATE_BACKGROUND, MIN_PRIORITY_UID_STATE, flags);
 		}
 
 		@Deprecated
 		public long getLastRejectTime(int fromUidState, int toUidState, int flags) {
-			return -1;
+			Event event = latest(rejections, fromUidState, toUidState, flags);
+			return event == null ? -1 : event.time;
 		}
 
 		@Deprecated
 		public long getLastAccessTime() {
-			return -1;
+			return getLastAccessTime(OP_FLAGS_ALL);
 		}
 
 		@Deprecated
 		public long getLastAccessForegroundTime() {
-			return -1;
+			return getLastAccessForegroundTime(OP_FLAGS_ALL);
 		}
 
 		@Deprecated
 		public long getLastAccessBackgroundTime() {
-			return -1;
+			return getLastAccessBackgroundTime(OP_FLAGS_ALL);
 		}
 
 		@Deprecated
 		public long getLastRejectTime() {
-			return -1;
+			return getLastRejectTime(OP_FLAGS_ALL);
 		}
 
 		@Deprecated
 		public long getLastRejectForegroundTime() {
-			return -1;
+			return getLastRejectForegroundTime(OP_FLAGS_ALL);
 		}
 
 		@Deprecated
 		public long getLastRejectBackgroundTime() {
-			return -1;
+			return getLastRejectBackgroundTime(OP_FLAGS_ALL);
 		}
 
 		public boolean isRunning() {
-			return false;
+			return running;
 		}
 
 		@Deprecated
 		public long getDuration() {
-			return -1;
+			return getLastDuration(OP_FLAGS_ALL);
 		}
 
 		@Deprecated
 		public long getLastDuration(int flags) {
-			return -1;
+			return getLastDuration(MAX_PRIORITY_UID_STATE, MIN_PRIORITY_UID_STATE, flags);
 		}
 
 		@Deprecated
 		public long getLastForegroundDuration(int flags) {
-			return -1;
+			return getLastDuration(MAX_PRIORITY_UID_STATE, UID_STATE_MAX_LAST_NON_RESTRICTED, flags);
 		}
 
 		@Deprecated
 		public long getLastBackgroundDuration(int flags) {
-			return -1;
+			return getLastDuration(UID_STATE_BACKGROUND, MIN_PRIORITY_UID_STATE, flags);
 		}
 
 		@Deprecated
 		public long getLastDuration(int fromUidState, int toUidState, int flags) {
-			return -1;
+			Event event = latest(accesses, fromUidState, toUidState, flags);
+			return event == null ? -1 : event.duration;
 		}
 
 		@Deprecated
 		public int getProxyUid() {
-			return -1;
+			Event event = latest(accesses, MAX_PRIORITY_UID_STATE, MIN_PRIORITY_UID_STATE, OP_FLAGS_ALL);
+			return event == null ? -1 : event.proxyUid;
 		}
 
 		@Deprecated
 		public String getProxyPackageName() {
-			return null;
+			Event event = latest(accesses, MAX_PRIORITY_UID_STATE, MIN_PRIORITY_UID_STATE, OP_FLAGS_ALL);
+			return event == null ? null : event.proxy;
 		}
 
 		public int getProxyUid(int uidState, int flags) {
-			return -1;
+			Event event = latest(accesses, uidState, uidState, flags);
+			return event == null ? -1 : event.proxyUid;
 		}
 
 		public String getProxyPackageName(int uidState, int flags) {
-			return null;
+			Event event = latest(accesses, uidState, uidState, flags);
+			return event == null ? null : event.proxy;
 		}
 	}
 
-	/* AOSP AppOpsManager.checkPackage(): the service answers MODE_ALLOWED for ATL's one package (as checkOp()) */
-	public void checkPackage(int uid, String packageName) {
-	}
-
-	/* AOSP AppOpsManager startOp/finishOp/startProxyOp/finishProxyOp/isOpActive/startWatchingActive: ATL keeps no op
-	 * state (noteOp() is MODE_ALLOWED), so starting an op is allowed, nothing is ever active, nothing to watch */
 	public interface OnOpActiveChangedListener {
 		void onOpActiveChanged(String op, int uid, String packageName, boolean active);
 		default void onOpActiveChanged(String op, int uid, String packageName, String attributionTag, int virtualDeviceId, boolean active, int attributionFlags, int attributionChainId) {
@@ -1316,18 +1642,29 @@ public class AppOpsManager {
 	}
 	@Deprecated
 	public int startOp(String op, int uid, String packageName) { return startOp(op, uid, packageName, null, null); }
-	public int startOp(String op, int uid, String packageName, String attributionTag, String message) { return MODE_ALLOWED; }
+	public int startOp(String op, int uid, String packageName, String attributionTag, String message) {
+		return enforce(startOpNoThrow(op, uid, packageName, attributionTag, message), packageName);
+	}
 	@Deprecated
 	public int startOpNoThrow(String op, int uid, String packageName) { return startOpNoThrow(op, uid, packageName, null, null); }
-	public int startOpNoThrow(String op, int uid, String packageName, String attributionTag, String message) { return MODE_ALLOWED; }
+	public int startOpNoThrow(String op, int uid, String packageName, String attributionTag, String message) {
+		return record(op, uid, packageName, attributionTag, false, true);
+	}
 	@Deprecated
 	public void finishOp(String op, int uid, String packageName) { finishOp(op, uid, packageName, null); }
-	public void finishOp(String op, int uid, String packageName, String attributionTag) {}
-	public int startProxyOp(String op, int proxiedUid, String proxiedPackageName, String proxiedAttributionTag, String message) { return MODE_ALLOWED; }
-	public int startProxyOpNoThrow(String op, int proxiedUid, String proxiedPackageName, String proxiedAttributionTag, String message) { return MODE_ALLOWED; }
-	public void finishProxyOp(String op, int proxiedUid, String proxiedPackageName, String proxiedAttributionTag) {}
-	public boolean isOpActive(String op, int uid, String packageName) { return false; }
-	public void startWatchingActive(String[] ops, java.util.concurrent.Executor executor, OnOpActiveChangedListener callback) {}
-	public void stopWatchingActive(OnOpActiveChangedListener callback) {}
-	public int unsafeCheckOpRaw(String op, int uid, String packageName) { return MODE_ALLOWED; }
+	public void finishOp(String op, int uid, String packageName, String attributionTag) {
+		finish(op, uid, packageName, attributionTag, false);
+	}
+	public int startProxyOp(String op, int proxiedUid, String proxiedPackageName, String proxiedAttributionTag, String message) {
+		return enforce(startProxyOpNoThrow(op, proxiedUid, proxiedPackageName, proxiedAttributionTag, message), proxiedPackageName);
+	}
+	public int startProxyOpNoThrow(String op, int proxiedUid, String proxiedPackageName, String proxiedAttributionTag, String message) {
+		return record(op, proxiedUid, proxiedPackageName, proxiedAttributionTag, true, true);
+	}
+	public void finishProxyOp(String op, int proxiedUid, String proxiedPackageName, String proxiedAttributionTag) {
+		finish(op, proxiedUid, proxiedPackageName, proxiedAttributionTag, true);
+	}
+	public int unsafeCheckOpRaw(String op, int uid, String packageName) {
+		return enforce(unsafeCheckOpRawNoThrow(op, uid, packageName), packageName);
+	}
 }

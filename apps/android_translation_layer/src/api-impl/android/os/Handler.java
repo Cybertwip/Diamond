@@ -713,7 +713,7 @@ public class Handler {
 		}
 	}
 
-	private final class MessengerImpl implements IMessenger {
+	private final class MessengerImpl extends IMessenger.Stub {
 		public void send(Message msg) {
 			msg.sendingUid = Binder.getCallingUid(); /* AOSP Handler.MessengerImpl.send() */
 			Handler.this.sendMessage(msg);

@@ -3,12 +3,12 @@ package android.net;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.os.RemoteException;
 
 /**
  * AOSP modules_Connectivity framework/src/android/net/CaptivePortal.java: a handle on the captive portal
- * check of the connectivity service. ATL has no captive portal sign-in, so the responses
- * (ICaptivePortal.appResponse() of the system service) have nowhere to go; AOSP ignores RemoteException the
- * same way.
+ * check of the connectivity service. The parcelable carries the service's
+ * Binder endpoint even when delivered to a different activity.
  */
 public class CaptivePortal implements Parcelable {
 	private final IBinder mBinder;
@@ -35,9 +35,30 @@ public class CaptivePortal implements Parcelable {
 		}
 	};
 
-	/* AOSP: appResponse(APP_RETURN_DISMISSED) to the service */
-	public void reportCaptivePortalDismissed() {}
+	/** @hide */
+	public static final int APP_RETURN_DISMISSED = 0;
+	/** @hide */
+	public static final int APP_RETURN_UNWANTED = 1;
 
-	/* AOSP: appResponse(APP_RETURN_UNWANTED) to the service */
-	public void ignoreNetwork() {}
+	// ICaptivePortal.appResponse(int) is the first AIDL transaction.
+	private void appResponse(int response) {
+		if (mBinder == null) return;
+		Parcel data = Parcel.obtain();
+		Parcel reply = Parcel.obtain();
+		try {
+			data.writeInterfaceToken("android.net.ICaptivePortal");
+			data.writeInt(response);
+			if (mBinder.transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0) && reply.dataAvail() > 0)
+				reply.readException();
+		} catch (RemoteException ignored) {
+			// The network and its captive portal check may already be gone.
+		} finally {
+			reply.recycle();
+			data.recycle();
+		}
+	}
+
+	public void reportCaptivePortalDismissed() { appResponse(APP_RETURN_DISMISSED); }
+
+	public void ignoreNetwork() { appResponse(APP_RETURN_UNWANTED); }
 }

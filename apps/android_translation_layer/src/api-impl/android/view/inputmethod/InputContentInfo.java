@@ -22,6 +22,7 @@ import android.annotation.UserIdInt;
 import android.content.ClipDescription;
 import android.content.ContentProvider;
 import android.net.Uri;
+import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.RemoteException;
@@ -55,6 +56,7 @@ public final class InputContentInfo implements Parcelable {
 	private final ClipDescription mDescription;
 	@Nullable
 	private final Uri mLinkUri;
+	private IBinder mUriToken;
 	/**
 	 * Constructs {@link InputContentInfo} object only with mandatory data.
 	 *
@@ -171,19 +173,37 @@ public final class InputContentInfo implements Parcelable {
 	@Nullable
 	public Uri getLinkUri() { return mLinkUri; }
 
-	/**
-	 * Requests a temporary read-only access permission for the content URI. The permission is granted by the
-	 * input method framework's token (AOSP: IInputContentUriToken), which an InputContentInfo only has when the
-	 * system passed it from an IME; ATL has no IME service that does, and AOSP does nothing for an
-	 * InputContentInfo without a token, too.
-	 */
-	public void requestPermission() {
+	/** @hide The IME framework supplies a single permission token when forwarding content. */
+	public void setUriToken(IBinder token) {
+		if (mUriToken != null)
+			throw new IllegalStateException("URI token already set");
+		mUriToken = token;
 	}
 
-	/**
-	 * Releases the permission; nothing to release without a token, see requestPermission().
-	 */
+	public void requestPermission() {
+		callToken(IBinder.FIRST_CALL_TRANSACTION);
+	}
+
 	public void releasePermission() {
+		callToken(IBinder.FIRST_CALL_TRANSACTION + 1);
+	}
+
+	// Android's IInputContentUriToken.take() and release() are synchronous Binder calls.
+	private void callToken(int transaction) {
+		if (mUriToken == null)
+			return;
+		Parcel data = Parcel.obtain();
+		Parcel reply = Parcel.obtain();
+		try {
+			data.writeInterfaceToken("com.android.internal.inputmethod.IInputContentUriToken");
+			if (mUriToken.transact(transaction, data, reply, 0))
+				reply.readException();
+		} catch (RemoteException e) {
+			throw e.rethrowFromSystemServer();
+		} finally {
+			reply.recycle();
+			data.recycle();
+		}
 	}
 
 	/**
@@ -198,8 +218,9 @@ public final class InputContentInfo implements Parcelable {
 		dest.writeInt(mContentUriOwnerUserId);
 		mDescription.writeToParcel(dest, flags);
 		Uri.writeToParcel(dest, mLinkUri);
-		dest.writeInt(0); // no token
-
+		dest.writeInt(mUriToken != null ? 1 : 0);
+		if (mUriToken != null)
+			dest.writeStrongBinder(mUriToken);
 	}
 
 	private InputContentInfo(@NonNull Parcel source) {
@@ -207,7 +228,8 @@ public final class InputContentInfo implements Parcelable {
 		mContentUriOwnerUserId = source.readInt();
 		mDescription = ClipDescription.CREATOR.createFromParcel(source);
 		mLinkUri = Uri.CREATOR.createFromParcel(source);
-		source.readInt(); // flag for a token, ATL has none
+		if (source.readInt() != 0)
+			mUriToken = source.readStrongBinder();
 	}
 
 	/**

@@ -33,6 +33,12 @@ import java.util.Collections;
 
 public class Instrumentation {
 	private static final String TAG = "Instrumentation";
+	private ComponentName component;
+	private boolean automaticSnapshots;
+	private android.os.PerformanceCollector collector;
+	private Bundle metrics;
+	private String profileFile;
+	private boolean tracing;
 	public static final String REPORT_KEY_IDENTIFIER = "id";
 	public static final String REPORT_KEY_STREAMRESULT = "stream";
 
@@ -63,6 +69,8 @@ public class Instrumentation {
 			                                           .asSubclass(Instrumentation.class);
 			Constructor<? extends Instrumentation> constructor = cls.getConstructor();
 			Instrumentation i = constructor.newInstance();
+			i.component = new ComponentName(ATLLoadedApp.getPrimaryApplication().pkg.packageName, className);
+			i.profileFile = System.getProperty("atl.instrumentation.profile");
 			i.onCreate(arguments != null ? arguments.getExtras() : null);
 
 			return i;
@@ -79,7 +87,7 @@ public class Instrumentation {
 	public void start() {
 		Thread t = new Thread(new Runnable() {
 			public void run() {
-				//Looper.prepare();
+				if (automaticSnapshots) startPerformanceSnapshot();
 				onStart();
 			}
 		});
@@ -105,6 +113,7 @@ public class Instrumentation {
 	}
 
 	public void setAutomaticPerformanceSnapshots() {
+		automaticSnapshots = true;
 	}
 
 	public void setInTouchMode(boolean inTouch) {
@@ -240,13 +249,22 @@ public class Instrumentation {
 		System.out.println("INSTRUMENTATION_STATUS_CODE: " + resultCode);
 	}
 
+	Bundle snapshotResults(Bundle results) {
+		if (automaticSnapshots) endPerformanceSnapshot();
+		if (metrics == null) return results;
+		Bundle merged = results == null ? new Bundle() : new Bundle(results);
+		merged.putAll(metrics);
+		return merged;
+	}
+
 	public void finish(int resultCode, Bundle results) {
+		results = snapshotResults(results);
 		boolean need_hack = false;
 		if (results != null) {
 			for (String key : sorted(results.keySet())) {
 				System.out.println("INSTRUMENTATION_RESULT: " + key + "=" + results.get(key));
 				/* HACK: no idea why this isn't recognized as an error otherwise */
-				if (((String)results.get(key)).contains("Test run aborted due to unexpected exception"))
+				if (String.valueOf(results.get(key)).contains("Test run aborted due to unexpected exception"))
 					need_hack = true;
 			}
 		}
@@ -460,14 +478,50 @@ public class Instrumentation {
 	public void callActivityOnUserLeaving(Activity activity) { activity.onUserLeaveHint(); }
 	public void callApplicationOnCreate(Application app) { app.onCreate(); }
 
-	/* AOSP Instrumentation without a profiler or allocation counting (mThread.isProfiling() is false, Debug counts are 0) */
-	public boolean isProfiling() { return false; }
-	public void startProfiling() {}
-	public void stopProfiling() {}
-	public void startAllocCounting() {}
-	public void stopAllocCounting() {}
-	public void startPerformanceSnapshot() {}
-	public void endPerformanceSnapshot() {}
+	// The host can request a trace for the instrumentation process only.
+	public boolean isProfiling() { return profileFile != null && !profileFile.isEmpty(); }
+
+	public synchronized void startProfiling() {
+		if (!isProfiling() || tracing) return;
+		File target = new File(profileFile);
+		File parent = target.getParentFile();
+		if (parent != null) parent.mkdirs();
+		android.os.Debug.startMethodTracing(target.toString(), 8 * 1024 * 1024);
+		tracing = true;
+	}
+
+	public synchronized void stopProfiling() {
+		if (!tracing) return;
+		try { android.os.Debug.stopMethodTracing(); }
+		finally { tracing = false; }
+	}
+
+	private static void collectPending() {
+		Runtime.getRuntime().gc();
+		Runtime.getRuntime().runFinalization();
+		Runtime.getRuntime().gc();
+	}
+
+	public void startAllocCounting() {
+		collectPending();
+		android.os.Debug.resetAllCounts();
+		android.os.Debug.startAllocCounting();
+	}
+	public void stopAllocCounting() {
+		collectPending();
+		android.os.Debug.stopAllocCounting();
+	}
+	public synchronized void startPerformanceSnapshot() {
+		if (isProfiling() || collector != null) return;
+		collector = new android.os.PerformanceCollector();
+		collector.beginSnapshot(null);
+	}
+	public synchronized void endPerformanceSnapshot() {
+		if (collector == null) return;
+		metrics = collector.endSnapshot();
+		collector = null;
+	}
+
 	public Bundle getAllocCounts() {
 		Bundle results = new Bundle();
 		results.putLong("global_alloc_count", android.os.Debug.getGlobalAllocCount());
@@ -496,5 +550,5 @@ public class Instrumentation {
 	}
 	public void resetInTouchMode() { setInTouchMode(true); }
 	public void onDestroy() {}
-	public ComponentName getComponentName() { return null; }
+	public ComponentName getComponentName() { return component; }
 }

@@ -17,15 +17,12 @@
 package android.os;
 
 import android.content.Context;
-// import android.text.TextUtils;
+import android.content.pm.PackageManager;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.util.Log;
-// import com.android.internal.annotations.GuardedBy;
-// import com.google.android.collect.Lists;
 import java.io.File;
 import java.io.IOException;
-import java.util.ArrayList;
-
-class StorageVolume {}
 
 /**
  * Provides access to environment variables.
@@ -76,12 +73,9 @@ public class Environment {
 	private static UserEnvironment sCurrentUser;
 	private static boolean sUserRequired;
 
-	private static final Object sLock = new Object();
-
-	private static volatile StorageVolume sPrimaryVolume;
-
+	// StorageVolume is a snapshot. Refresh it across unmounts and read-only remounts.
 	private static StorageVolume getPrimaryVolume() {
-		return null;
+		return StorageManager.getVolumeList(UserHandle.myUserId(), 0)[0];
 	}
 
 	static {
@@ -94,21 +88,19 @@ public class Environment {
 	public static void initForCurrentUser() {
 		final int userId = UserHandle.myUserId();
 		sCurrentUser = new UserEnvironment(userId);
-
-		synchronized (sLock) {
-			sPrimaryVolume = null;
-		}
 	}
 
 	/* AOSP Environment.isExternalStorageRemovable(File): the volume's isRemovable, an exception when no
 	 * volume holds the path */
 	public static boolean isExternalStorageRemovable(File path) {
-		final android.os.storage.StorageVolume volume = new android.os.storage.StorageManager().getStorageVolume(path);
-		if (volume != null) {
-			return volume.isRemovable();
-		} else {
+		return requireVolume(path).isRemovable();
+	}
+
+	private static StorageVolume requireVolume(File path) {
+		StorageVolume volume = StorageManager.getStorageVolume(path, UserHandle.myUserId());
+		if (volume == null)
 			throw new IllegalArgumentException("Failed to find storage device at " + path);
-		}
+		return volume;
 	}
 
 	/**
@@ -364,7 +356,7 @@ public class Environment {
 	 * {@hide}
 	 */
 	public static File getLegacyExternalStorageDirectory() {
-		return new File(System.getenv(ENV_EXTERNAL_STORAGE));
+		return getDirectory(ENV_EXTERNAL_STORAGE, getExternalStorageDirectory().getPath());
 	}
 
 	/**
@@ -584,6 +576,8 @@ public class Environment {
 	 * Return the download/cache content directory.
 	 */
 	public static File getDownloadCacheDirectory() {
+		if ("1".equals(System.getenv("DIAMOND_APK_ENVIRONMENT")))
+			return new File(getDataDirectory(), DIR_CACHE);
 		return DOWNLOAD_CACHE_DIRECTORY;
 	}
 
@@ -674,8 +668,7 @@ public class Environment {
 	 *		 {@link #MEDIA_BAD_REMOVAL}, or {@link #MEDIA_UNMOUNTABLE}.
 	 */
 	public static String getExternalStorageState() {
-		// we don't do stupid stuff like having this on a separate partition, so it should always be "mounted"
-		return MEDIA_MOUNTED;
+		return getPrimaryVolume().getState();
 	}
 
 	/**
@@ -689,15 +682,7 @@ public class Environment {
 	 *		 {@link #MEDIA_BAD_REMOVAL}, or {@link #MEDIA_UNMOUNTABLE}.
 	 */
 	public static String getStorageState(File path) {
-		final String rawPath;
-		try {
-			rawPath = path.getCanonicalPath();
-		} catch (IOException e) {
-			Log.w(TAG, "Failed to resolve target path: " + e);
-			return Environment.MEDIA_UNKNOWN;
-		}
-
-		return Environment.MEDIA_UNKNOWN;
+		return getExternalStorageState(path);
 	}
 
 	/**
@@ -710,7 +695,7 @@ public class Environment {
 	 */
 	/* AOSP: the primary external directory's volume */
 	public static boolean isExternalStorageRemovable() {
-		return isExternalStorageRemovable(getExternalStorageDirectory());
+		return getPrimaryVolume().isRemovable();
 	}
 
 	/**
@@ -727,7 +712,7 @@ public class Environment {
 	 * android.content.ComponentName, boolean)} for additional details.
 	 */
 	public static boolean isExternalStorageEmulated() {
-		return false;
+		return getPrimaryVolume().isEmulated();
 	}
 
 	static File getDirectory(String variableName, String defaultPath) {
@@ -806,13 +791,13 @@ public class Environment {
 	 */
 	public static File maybeTranslateEmulatedPathToInternal(File path) {
 		// Fast return if not emulated, or missing variables
-		if (!Environment.isExternalStorageEmulated() || CANONCIAL_EMULATED_STORAGE_TARGET == null) {
+		if (CANONCIAL_EMULATED_STORAGE_TARGET == null || !Environment.isExternalStorageEmulated()) {
 			return path;
 		}
 
 		try {
 			final String rawPath = path.getCanonicalPath();
-			if (rawPath.startsWith(CANONCIAL_EMULATED_STORAGE_TARGET)) {
+			if (FileUtils.contains(CANONCIAL_EMULATED_STORAGE_TARGET, rawPath)) {
 				final File internalPath = new File(DIR_MEDIA_STORAGE,
 				                                   rawPath.substring(CANONCIAL_EMULATED_STORAGE_TARGET.length()));
 				if (internalPath.exists()) {
@@ -839,24 +824,23 @@ public class Environment {
 	/* AOSP: the state of the storage volume that holds path (StorageManager.getStorageVolume()),
 	 * MEDIA_UNKNOWN if none does; the only volume here is the external storage directory */
 	public static String getExternalStorageState(File path) {
-		try {
-			final String volume = getExternalStorageDirectory().getCanonicalPath();
-			final String file = path.getCanonicalPath();
-			if (file.equals(volume) || file.startsWith(volume + "/"))
-				return getExternalStorageState();
-		} catch (IOException e) {
-			Log.w(TAG, "Failed to resolve target path: " + e);
-		}
-		return Environment.MEDIA_UNKNOWN;
+		StorageVolume volume = StorageManager.getStorageVolume(path, UserHandle.myUserId());
+		return volume == null ? MEDIA_UNKNOWN : volume.getState();
 	}
 
-	/*
-	 * Some applications (i.e. file managers) want to be sure they have a
-	 * permission to access external storage. ATL doesn't really restrict
-	 * file access of the apps at this time so we always report true here.
-	 */
-	public static boolean isExternalStorageManager() { return true; }
-	public static boolean isExternalStorageManager(File path) { return true; }
+	// ATL allows broad access by default. Honor the launcher's Files and media
+	// override, including profiles saved before MANAGE_EXTERNAL_STORAGE was added.
+	public static boolean isExternalStorageManager() {
+		return !PackageManager.deniedByUser(android.Manifest.permission.MANAGE_EXTERNAL_STORAGE)
+		    && !PackageManager.deniedByUser(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+		    && !PackageManager.deniedByUser(android.Manifest.permission.WRITE_EXTERNAL_STORAGE);
+	}
 
-	public static boolean isExternalStorageEmulated(File path) { return false; }
+	public static boolean isExternalStorageManager(File path) {
+		return isExternalStorageManager();
+	}
+
+	public static boolean isExternalStorageEmulated(File path) {
+		return requireVolume(path).isEmulated();
+	}
 }

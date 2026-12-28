@@ -19,19 +19,35 @@ class ReceiverRegistry implements Iterable<ReceiverRegistry.Registration> {
 		final BroadcastReceiver receiver;
 		final IntentFilter filter;
 		final Handler scheduler;
+		final String permission;
+		final int flags;
 
-		Registration(Object owner, BroadcastReceiver receiver, IntentFilter filter, Handler scheduler) {
+		Registration(Object owner, BroadcastReceiver receiver, IntentFilter filter, Handler scheduler,
+				String permission, int flags) {
 			this.owner = owner;
 			this.receiver = receiver;
 			this.filter = filter;
 			this.scheduler = scheduler;
+			this.permission = permission;
+			this.flags = flags;
 		}
 	}
 
 	private final List<Registration> registrations = new CopyOnWriteArrayList<>();
 
 	void add(Object owner, BroadcastReceiver receiver, IntentFilter filter, Handler scheduler) {
-		registrations.add(new Registration(owner, receiver, filter, scheduler));
+		add(owner, receiver, filter, scheduler, null, 0);
+	}
+
+	Registration add(Object owner, BroadcastReceiver receiver, IntentFilter filter, Handler scheduler,
+			String permission, int flags) {
+		Registration registration = new Registration(owner, receiver, filter, scheduler, permission, flags);
+		registrations.add(registration);
+		return registration;
+	}
+
+	boolean contains(Registration registration) {
+		return registrations.contains(registration);
 	}
 
 	/* true when the receiver was registered with this owner (identity, null never is) */

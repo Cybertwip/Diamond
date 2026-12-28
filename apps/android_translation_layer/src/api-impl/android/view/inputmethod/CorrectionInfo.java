@@ -41,9 +41,9 @@ public final class CorrectionInfo implements Parcelable {
 	}
 
 	private CorrectionInfo(Parcel source) {
-		mOffset = 0 /*source.readInt()*/;
-		mOldText = null /*TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(source)*/;
-		mNewText = null /*TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(source)*/;
+		mOffset = source.readInt();
+		mOldText = TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(source);
+		mNewText = TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(source);
 	}
 
 	/**
@@ -80,9 +80,9 @@ public final class CorrectionInfo implements Parcelable {
 	 * @param flags The flags used for parceling.
 	 */
 	public void writeToParcel(Parcel dest, int flags) {
-		/*dest.writeInt(mOffset);
+		dest.writeInt(mOffset);
 		TextUtils.writeToParcel(mOldText, dest, flags);
-		TextUtils.writeToParcel(mNewText, dest, flags);*/
+		TextUtils.writeToParcel(mNewText, dest, flags);
 	}
 
 	/**

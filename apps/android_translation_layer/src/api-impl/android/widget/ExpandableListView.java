@@ -331,17 +331,15 @@ public class ExpandableListView extends ListView {
 	 * RTL not supported)
 	 */
 	private boolean isRtlCompatibilityMode() {
-		//final int targetSdkVersion = mContext.getApplicationInfo().targetSdkVersion;
-		//return targetSdkVersion < JELLY_BEAN_MR1 || !hasRtlSupport();
-		return true;
+		return getContext().getApplicationInfo().targetSdkVersion < android.os.Build.VERSION_CODES.JELLY_BEAN_MR1
+		    || !hasRtlSupport();
 	}
 
 	/**
 	 * Return true if the application tag in the AndroidManifest has set "supportRtl" to true
 	 */
 	private boolean hasRtlSupport() {
-		//return mContext.getApplicationInfo().hasRtlSupport();
-		return false;
+		return getContext().getApplicationInfo().hasRtlSupport();
 	}
 
 	public void onRtlPropertiesChanged(int layoutDirection) {

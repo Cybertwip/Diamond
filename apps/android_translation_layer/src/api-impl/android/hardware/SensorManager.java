@@ -195,32 +195,192 @@ public class SensorManager {
 		return list;
 	}
 
-	/* AOSP legacy registerListener(SensorListener, int[, int]) (LegacySensorManager): the legacy
-	 * sensors are not delivered, so there is nothing to register and the result is false (as for a
-	 * device without the requested sensors) */
+	// The deprecated API uses a bitmask and screen-relative axes. Both
+	// orientation variants share one physical subscription.
+	private static final int[] LEGACY_TYPES = {Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_MAGNETIC_FIELD,
+	    Sensor.TYPE_ORIENTATION, Sensor.TYPE_TEMPERATURE};
+	private final java.util.IdentityHashMap<SensorListener, LegacyListener> legacy = new java.util.IdentityHashMap<>();
+
+	private static int legacyMask(int type) {
+		switch (type) {
+			case Sensor.TYPE_ACCELEROMETER: return SENSOR_ACCELEROMETER;
+			case Sensor.TYPE_MAGNETIC_FIELD: return SENSOR_MAGNETIC_FIELD;
+			case Sensor.TYPE_TEMPERATURE: return SENSOR_TEMPERATURE;
+			case Sensor.TYPE_ORIENTATION: return SENSOR_ORIENTATION | SENSOR_ORIENTATION_RAW;
+			default: return 0;
+		}
+	}
+
 	@Deprecated
 	public boolean registerListener(SensorListener listener, int sensors) {
-		return false;
+		return registerListener(listener, sensors, SENSOR_DELAY_NORMAL);
 	}
 
 	@Deprecated
 	public boolean registerListener(SensorListener listener, int sensors, int rate) {
-		return false;
+		if (listener == null || rate < 0)
+			return false;
+		synchronized (legacy) {
+			LegacyListener bridge = legacy.get(listener);
+			if (bridge == null)
+				bridge = new LegacyListener(listener);
+			boolean registered = false;
+			for (int type : LEGACY_TYPES) {
+				int requested = sensors & legacyMask(type);
+				if (requested == 0)
+					continue;
+				if (bridge.active.get(type) == null) {
+					Sensor sensor = getDefaultSensor(type);
+					if (sensor == null || !registerListener(bridge, sensor, rate))
+						continue;
+					bridge.active.put(type, sensor);
+				}
+				bridge.mask |= requested;
+				registered = true;
+			}
+			if (registered)
+				legacy.put(listener, bridge);
+			return registered;
+		}
 	}
 
 	@Deprecated
 	public void unregisterListener(SensorListener listener) {
+		unregisterListener(listener, SENSOR_ALL | SENSOR_ORIENTATION_RAW);
 	}
 
 	@Deprecated
 	public void unregisterListener(SensorListener listener, int sensors) {
+		synchronized (legacy) {
+			LegacyListener bridge = legacy.get(listener);
+			if (bridge == null)
+				return;
+			bridge.mask &= ~sensors;
+			for (int i = bridge.active.size() - 1; i >= 0; --i) {
+				if ((bridge.mask & legacyMask(bridge.active.keyAt(i))) == 0) {
+					unregisterListener(bridge, bridge.active.valueAt(i));
+					bridge.active.removeAt(i);
+				}
+			}
+			if (bridge.mask == 0)
+				legacy.remove(listener);
+		}
+	}
+
+	private static final class LegacyListener implements SensorEventListener {
+		final SensorListener target;
+		final SparseArray<Sensor> active = new SparseArray<>();
+		final android.view.Display display = new android.view.Display();
+		final float[] values = new float[6];
+		volatile int mask;
+		private YawFilter filter;
+
+		LegacyListener(SensorListener target) {
+			this.target = target;
+		}
+
+		@Override public void onAccuracyChanged(Sensor sensor, int accuracy) {
+			int id = legacyMask(sensor.getType());
+			if ((mask & id) != 0)
+				target.onAccuracyChanged(sensor.getType() == Sensor.TYPE_ORIENTATION ? SENSOR_ORIENTATION_RAW : id, accuracy);
+		}
+
+		@Override public void onSensorChanged(SensorEvent event) {
+			int type = event.sensor.getType();
+			int id = mask & legacyMask(type);
+			if (id == 0)
+				return;
+			Arrays.fill(values, 0f);
+			System.arraycopy(event.values, 0, values, 0, Math.min(3, event.values.length));
+			if (type == Sensor.TYPE_ACCELEROMETER || type == Sensor.TYPE_MAGNETIC_FIELD) {
+				values[0] = -values[0];
+				values[1] = -values[1];
+			}
+			if (type == Sensor.TYPE_ACCELEROMETER || type == Sensor.TYPE_ORIENTATION)
+				values[2] = -values[2];
+			System.arraycopy(values, 0, values, RAW_DATA_INDEX, 3);
+			int rotation = display.getRotation();
+			if (type != Sensor.TYPE_TEMPERATURE) {
+				if ((rotation & 1) != 0) {
+					if (type == Sensor.TYPE_ORIENTATION) {
+						values[0] = (values[0] + 90f) % 360f;
+						values[1] = values[RAW_DATA_Z];
+						values[2] = values[RAW_DATA_Y];
+					} else {
+						values[0] = -values[RAW_DATA_Y];
+						values[1] = values[RAW_DATA_X];
+					}
+				}
+				if ((rotation & 2) != 0) {
+					values[1] = -values[1];
+					if (type == Sensor.TYPE_ORIENTATION) {
+						values[0] = (values[0] + 180f) % 360f;
+						values[2] = -values[2];
+					} else {
+						values[0] = -values[0];
+					}
+				}
+			}
+			if (type != Sensor.TYPE_ORIENTATION) {
+				target.onSensorChanged(id, values);
+				return;
+			}
+			if ((id & SENSOR_ORIENTATION_RAW) != 0)
+				target.onSensorChanged(SENSOR_ORIENTATION_RAW, values);
+			if ((mask & SENSOR_ORIENTATION) != 0) {
+				if (filter == null)
+					filter = new YawFilter();
+				values[0] = filter.predict(event.timestamp, values[0]);
+				target.onSensorChanged(SENSOR_ORIENTATION, values);
+			}
+		}
+	}
+
+	/* Legacy orientation predicts 80 ms ahead from a weighted fit over the
+	 * latest twelve readings. Unwrap north before fitting across 359 -> 0. */
+	private static final class YawFilter {
+		private final long[] times = new long[12];
+		private final float[] angles = new float[12];
+		private int size, next;
+
+		float predict(long now, float yaw) {
+			int prev = (next + times.length - 1) % times.length;
+			if (size != 0 && now > times[prev])
+				yaw += 360f * Math.round((angles[prev] - yaw) / 360f);
+			else
+				size = 0;
+			times[next] = now;
+			angles[next] = yaw;
+			next = (next + 1) % times.length;
+			size = Math.min(size + 1, times.length);
+			double w = 0, x = 0, y = 0, xx = 0, xy = 0;
+			long newer = now;
+			for (int i = 1; i < size; ++i) {
+				int p = (next + times.length - 1 - i) % times.length;
+				double dt = (newer - times[p]) * 1e-9;
+				double time = (newer - now) * 1e-9 - dt / 2;
+				double weight = dt * dt;
+				w += weight;
+				x += time * weight;
+				y += angles[p] * weight;
+				xx += time * time * weight;
+				xy += time * angles[p] * weight;
+				newer = times[p];
+			}
+			double denominator = w * xx - x * x;
+			if (size >= 3 && denominator > 0) {
+				double slope = (w * xy - x * y) / denominator;
+				yaw = (float)((y - slope * x) / w + slope * 0.08);
+			}
+			return (yaw % 360 + 360) % 360;
+		}
 	}
 
 	/* AOSP SensorManager.getSensors() -> LegacySensorManager.getSensors(): the legacy sensors of the full list */
 	@Deprecated
 	public int getSensors() {
 		int result = 0;
-		for (Sensor i : getFullSensorList()) {
+		for (Sensor i : getSensorList(Sensor.TYPE_ALL)) {
 			switch (i.getType()) {
 				case Sensor.TYPE_ACCELEROMETER:
 					result |= SENSOR_ACCELEROMETER;

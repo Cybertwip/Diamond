@@ -10,8 +10,7 @@ import android.widget.TabWidget;
 /**
  * AOSP TabActivity (android16 core/java/android/app/TabActivity.java): the content must hold a TabHost with id
  * android.R.id.tabhost, which is set up in onContentChanged(); without content of its own the activity gets
- * AOSP's R.layout.tab_content. Not ported: onChildTitleChanged() (needs the LocalActivityManager of ActivityGroup,
- * which ATL's ActivityGroup does not have).
+ * AOSP's R.layout.tab_content. ATL's LocalActivityManager cannot launch embedded child windows.
  */
 public class TabActivity extends ActivityGroup {
 	private TabHost mTabHost;
@@ -94,8 +93,7 @@ public class TabActivity extends ActivityGroup {
 			    "Your content must have a TabHost whose id attribute is " +
 			    "'android.R.id.tabhost'");
 		}
-		/* AOSP: mTabHost.setup(getLocalActivityManager()); ATL's ActivityGroup has no LocalActivityManager */
-		mTabHost.setup();
+		mTabHost.setup(getLocalActivityManager());
 	}
 
 	private void ensureTabHost() {

@@ -3,7 +3,11 @@ package android.media.projection;
 import static android.view.Display.DEFAULT_DISPLAY;
 
 
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ResolveInfo;
 import android.os.Parcelable;
+import java.util.Objects;
 
 import com.android.internal.util.AnnotationValidations;
 import com.android.internal.util.DataClass;
@@ -27,25 +31,36 @@ public final class MediaProjectionConfig implements Parcelable {
 	public static final int CAPTURE_REGION_USER_CHOICE = 0;
 
 	public static final int CAPTURE_REGION_FIXED_DISPLAY = 1;
-	private int mDisplayToCapture;
+	public static final int PROJECTION_SOURCE_DISPLAY = 2;
+	public static final int PROJECTION_SOURCE_DISPLAY_REGION = 4;
+	public static final int PROJECTION_SOURCE_APP = 8;
+	public static final int PROJECTION_SOURCE_APP_CONTENT = 16;
+	public static final int DEFAULT_PROJECTION_SOURCES = PROJECTION_SOURCE_DISPLAY | PROJECTION_SOURCE_APP;
+	private static final int VALID_SOURCES = DEFAULT_PROJECTION_SOURCES | PROJECTION_SOURCE_DISPLAY_REGION
+	    | PROJECTION_SOURCE_APP_CONTENT;
 
-	private int mRegionToCapture = CAPTURE_REGION_USER_CHOICE;
+	private final int mDisplayToCapture;
+	private final int mRegionToCapture;
+	private final int sources;
+	private final int initial;
+	private final String hint;
+	private final boolean ownContent;
 
-	private MediaProjectionConfig() {
-	}
-
-	private MediaProjectionConfig(int captureRegion) {
-		mRegionToCapture = captureRegion;
+	private MediaProjectionConfig(Builder builder) {
+		mDisplayToCapture = DEFAULT_DISPLAY;
+		sources = builder.sources == 0 ? DEFAULT_PROJECTION_SOURCES : builder.sources;
+		mRegionToCapture = sources == PROJECTION_SOURCE_DISPLAY ? CAPTURE_REGION_FIXED_DISPLAY : CAPTURE_REGION_USER_CHOICE;
+		initial = builder.initial;
+		hint = builder.hint;
+		ownContent = builder.ownContent;
 	}
 
 	public static MediaProjectionConfig createConfigForDefaultDisplay() {
-		MediaProjectionConfig config = new MediaProjectionConfig(CAPTURE_REGION_FIXED_DISPLAY);
-		config.mDisplayToCapture = DEFAULT_DISPLAY;
-		return config;
+		return new Builder().setSourceEnabled(PROJECTION_SOURCE_DISPLAY, true).build();
 	}
 
 	public static MediaProjectionConfig createConfigForUserChoice() {
-		return new MediaProjectionConfig(CAPTURE_REGION_USER_CHOICE);
+		return new Builder().build();
 	}
 
 	private static String captureRegionToString(int value) {
@@ -87,17 +102,15 @@ public final class MediaProjectionConfig implements Parcelable {
 		MediaProjectionConfig that = (MediaProjectionConfig) o;
 		return true
 				&& mDisplayToCapture == that.mDisplayToCapture
-				&& mRegionToCapture == that.mRegionToCapture;
+				&& sources == that.sources && initial == that.initial
+				&& Objects.equals(hint, that.hint) && ownContent == that.ownContent;
 	}
 
 	@Override
 	@DataClass.Generated.Member
 	public int hashCode() {
 
-		int _hash = 1;
-		_hash = 31 * _hash + mDisplayToCapture;
-		_hash = 31 * _hash + mRegionToCapture;
-		return _hash;
+		return Objects.hash(mDisplayToCapture, sources, initial, hint, ownContent);
 	}
 
 	@Override
@@ -105,7 +118,10 @@ public final class MediaProjectionConfig implements Parcelable {
 	public void writeToParcel(android.os.Parcel dest, int flags) {
 
 		dest.writeInt(mDisplayToCapture);
-		dest.writeInt(mRegionToCapture);
+		dest.writeInt(sources);
+		dest.writeString(hint);
+		dest.writeInt(initial);
+		dest.writeBoolean(ownContent);
 	}
 
 	@Override
@@ -117,14 +133,26 @@ public final class MediaProjectionConfig implements Parcelable {
 	 MediaProjectionConfig(android.os.Parcel in) {
 
 		int displayToCapture = in.readInt();
-		int regionToCapture = in.readInt();
+		int options = in.readInt();
 
 		this.mDisplayToCapture = displayToCapture;
 		AnnotationValidations.validate(
 				android.annotation.IntRange.class, null, mDisplayToCapture,
 				"from", DEFAULT_DISPLAY,
 				"to", DEFAULT_DISPLAY);
-		this.mRegionToCapture = regionToCapture;
+		// Older ATL builds wrote only the display and capture region.
+		if (options == CAPTURE_REGION_USER_CHOICE || options == CAPTURE_REGION_FIXED_DISPLAY) {
+			sources = options == CAPTURE_REGION_USER_CHOICE ? DEFAULT_PROJECTION_SOURCES : PROJECTION_SOURCE_DISPLAY;
+			initial = 0;
+			hint = null;
+			ownContent = false;
+		} else {
+			sources = options;
+			hint = in.readString();
+			initial = in.readInt();
+			ownContent = in.readBoolean();
+		}
+		mRegionToCapture = sources == PROJECTION_SOURCE_DISPLAY ? CAPTURE_REGION_FIXED_DISPLAY : CAPTURE_REGION_USER_CHOICE;
 	}
 
 	@DataClass.Generated.Member
@@ -140,24 +168,67 @@ public final class MediaProjectionConfig implements Parcelable {
 			return new MediaProjectionConfig(in);
 		}
 	};
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int getInitiallySelectedSource() { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int getProjectionSources() { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public CharSequence getRequesterHint() { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean isOwnAppContentProvided() { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean isSourceEnabled(int arg0) { return false; }
 
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static final class Builder {
-        public Builder()  {}
-        public android.media.projection.MediaProjectionConfig build() { return null; }
-        public android.media.projection.MediaProjectionConfig.Builder setInitiallySelectedSource(int arg0) { return null; }
-        public android.media.projection.MediaProjectionConfig.Builder setOwnAppContentProvided(android.content.Context arg0, boolean arg1) { return null; }
-        public android.media.projection.MediaProjectionConfig.Builder setRequesterHint(String arg0) { return null; }
-        public android.media.projection.MediaProjectionConfig.Builder setSourceEnabled(int arg0, boolean arg1) { return null; }
-    }
+	public int getInitiallySelectedSource() {
+		return initial;
+	}
+
+	public int getProjectionSources() {
+		return sources;
+	}
+
+	public CharSequence getRequesterHint() {
+		return hint;
+	}
+
+	public boolean isOwnAppContentProvided() {
+		return ownContent;
+	}
+
+	public boolean isSourceEnabled(int source) {
+		return (sources & source) != 0;
+	}
+
+	public static final class Builder {
+		private int initial;
+		private int sources;
+		private String hint;
+		private boolean ownContent;
+
+		public MediaProjectionConfig build() {
+			return new MediaProjectionConfig(this);
+		}
+
+		public Builder setInitiallySelectedSource(int source) {
+			if (Integer.bitCount(source) != 1 || (source & VALID_SOURCES) == 0)
+				throw new IllegalArgumentException(Integer.toString(source));
+			initial = source;
+			return this;
+		}
+
+		public Builder setOwnAppContentProvided(Context context, boolean enabled) {
+			Objects.requireNonNull(context);
+			if (enabled) {
+				Intent request = new Intent(AppContentProjectionService.SERVICE_INTERFACE).setPackage(context.getPackageName());
+				ResolveInfo service = context.getPackageManager().resolveService(request, 0);
+				if (service == null || service.serviceInfo == null || !service.serviceInfo.exported
+				    || !"android.permission.MANAGE_MEDIA_PROJECTION".equals(service.serviceInfo.permission))
+					throw new IllegalArgumentException(AppContentProjectionService.SERVICE_INTERFACE);
+			}
+			ownContent = enabled;
+			return this;
+		}
+
+		public Builder setRequesterHint(String hint) {
+			this.hint = hint;
+			return this;
+		}
+
+		public Builder setSourceEnabled(int source, boolean enabled) {
+			if ((source & VALID_SOURCES) == 0)
+				throw new IllegalArgumentException(Integer.toString(source));
+			sources = enabled ? sources | source : sources & ~source;
+			return this;
+		}
+	}
 }

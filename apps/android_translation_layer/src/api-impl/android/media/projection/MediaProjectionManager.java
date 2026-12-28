@@ -18,11 +18,10 @@ public class MediaProjectionManager {
 
 	public static final String EXTRA_MEDIA_PROJECTION_CONFIG = "android.media.projection.extra.EXTRA_MEDIA_PROJECTION_CONFIG";
 
-	/* AOSP createScreenCaptureIntent(MediaProjectionConfig): the plain intent with the config as an extra (the
-	 * own-app-content check behind Flags.appContentSharing() is left out) */
+	/* The builder validates the declared own-app content service before requesting consent. */
 	public Intent createScreenCaptureIntent(MediaProjectionConfig config) {
 		Intent i = createScreenCaptureIntent();
-		i.putExtra(EXTRA_MEDIA_PROJECTION_CONFIG, config);
+		i.putExtra(EXTRA_MEDIA_PROJECTION_CONFIG, java.util.Objects.requireNonNull(config));
 		return i;
 	}
 

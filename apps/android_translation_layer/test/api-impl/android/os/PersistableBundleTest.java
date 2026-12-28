@@ -13,6 +13,43 @@ import java.util.Arrays;
 import junit.framework.TestCase;
 
 public class PersistableBundleTest extends TestCase {
+	public void testDeepCopyOwnsArrayStorage() {
+		PersistableBundle source = new PersistableBundle();
+		source.putIntArray("ints", new int[]{42});
+		source.putLongArray("longs", new long[]{17});
+		source.putDoubleArray("doubles", new double[]{1.25});
+		source.putBooleanArray("booleans", new boolean[]{true});
+		source.putStringArray("strings", new String[]{"item"});
+		PersistableBundle parent = new PersistableBundle();
+		parent.putPersistableBundle("child", source);
+		PersistableBundle copy = parent.deepCopy().getPersistableBundle("child");
+		source.getIntArray("ints")[0] = 0;
+		source.getLongArray("longs")[0] = 0;
+		source.getDoubleArray("doubles")[0] = 0;
+		source.getBooleanArray("booleans")[0] = false;
+		source.getStringArray("strings")[0] = null;
+		assertEquals(42, copy.getIntArray("ints")[0]);
+		assertEquals(17L, copy.getLongArray("longs")[0]);
+		assertEquals(1.25, copy.getDoubleArray("doubles")[0], 0.0);
+		assertTrue(copy.getBooleanArray("booleans")[0]);
+		assertEquals("item", copy.getStringArray("strings")[0]);
+		assertSame(source.getIntArray("ints"), new PersistableBundle(source).getIntArray("ints"));
+
+		Bundle bundle = new Bundle();
+		bundle.putByteArray("bytes", new byte[]{7});
+		bundle.putShortArray("shorts", new short[]{8});
+		bundle.putCharArray("chars", new char[]{'a'});
+		bundle.putFloatArray("floats", new float[]{0.5f});
+		bundle.putParcelableArray("objects", new Parcelable[]{parent});
+		Bundle deep = bundle.deepCopy();
+		assertNotSame(bundle.getByteArray("bytes"), deep.getByteArray("bytes"));
+		assertNotSame(bundle.getShortArray("shorts"), deep.getShortArray("shorts"));
+		assertNotSame(bundle.getCharArray("chars"), deep.getCharArray("chars"));
+		assertNotSame(bundle.getFloatArray("floats"), deep.getFloatArray("floats"));
+		assertNotSame(bundle.getParcelableArray("objects"), deep.getParcelableArray("objects"));
+		assertSame(parent, deep.getParcelableArray("objects")[0]);
+	}
+
 
 	private static void check(boolean b, String m) {
 		assertTrue(m, b);

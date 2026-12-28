@@ -146,6 +146,16 @@ public class ContextWrapper extends Context {
 	}
 
 	@Override
+	public ContextParams getParams() {
+		return baseContext == null ? null : baseContext.getParams();
+	}
+
+	@Override
+	public Context createContext(ContextParams params) {
+		return baseContext.createContext(params);
+	}
+
+	@Override
 	public Context createDisplayContext(Display display) {
 		return this.baseContext.createDisplayContext(display);
 	}

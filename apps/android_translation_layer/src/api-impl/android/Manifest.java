@@ -845,6 +845,7 @@ public final class Manifest {
 		 targetSdkVersion}</a> is 4 or higher.
 		 */
 		public static final String READ_EXTERNAL_STORAGE = "android.permission.READ_EXTERNAL_STORAGE";
+		public static final String MANAGE_EXTERNAL_STORAGE = "android.permission.MANAGE_EXTERNAL_STORAGE";
 		/**
 		 Allows an application to take screen shots and more generally
 		 get access to the frame buffer data.

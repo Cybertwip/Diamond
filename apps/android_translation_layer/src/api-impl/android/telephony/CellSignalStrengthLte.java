@@ -96,6 +96,11 @@ public final class CellSignalStrengthLte extends CellSignalStrength implements P
     private int mTimingAdvance;
     private int mLevel;
 
+    // ModemManager can supply normalized quality without exposing physical measurements.
+    void setModemLevel(int level) {
+        mLevel = level;
+    }
+
     /**
      * Bit-field integer to determine whether to use Reference Signal Received Power (RSRP),
      * Reference Signal Received Quality (RSRQ), and/or Reference Signal Signal to Noise Ratio

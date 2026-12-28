@@ -82,6 +82,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	int requested_orientation = -1 /*ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED*/; // dummy
 	public Intent intent;
 	public ComponentName component;
+	/** @hide */ public int atlLaunchMode;
 	/* One record per launch. Both ends may be recreated before the result arrives. */
 	private final ArrayList<ResultRequest> requests = new ArrayList<>();
 	private ResultRequest resultRequest;
@@ -1678,7 +1679,13 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	}
 
 	public void finishAffinity() {
+		if (hasActivityResult())
+			throw new IllegalStateException("Can not be called to deliver a result");
 		finish();
+	}
+
+	private synchronized boolean hasActivityResult() {
+		return mResultCode != RESULT_CANCELED || mResultData != null;
 	}
 
 	/* AOSP Activity.finishAndRemoveTask(): finish(FINISH_TASK_WITH_ACTIVITY), the task is removed with all its
@@ -1815,14 +1822,23 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		return getParent() != null;
 	}
 
-	public void setTaskDescription(ActivityManager.TaskDescription description) {}
+	volatile ActivityManager.TaskDescription atlTaskDescription;
+	private volatile boolean clientVisible = true;
+	private volatile boolean resumedForTask;
+	private boolean allowRecents = true;
+
+	final boolean atlWindowVisible() { return clientVisible && resumedForTask; }
+
+	public void setTaskDescription(ActivityManager.TaskDescription description) {
+		atlTaskDescription = description == null ? null : new ActivityManager.TaskDescription(description);
+	}
 
 	/**
 	 * If set to false, this indicates to the system that it should never take a
 	 * screenshot of the activity to be used as a representation in recents screen.
 	 * ATL shows no recents screen.
 	 */
-	public void setRecentsScreenshotEnabled(boolean enabled) {}
+	public void setRecentsScreenshotEnabled(boolean enabled) { allowRecents = enabled; }
 
 	private native void nativeFinish(long native_window);
 	public static native void nativeStartActivity(Activity activity);
@@ -1845,8 +1861,20 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	public static native void nativeOpenURI(String uri);
 	public native void nativeFileChooser(int action, String[] mimeTypes, String initialName, String initialFolder, boolean multiple, int requestCode);
 	public native void nativePickImages(String[] mimeTypes, int maxItems, int requestCode);
-	public void reportFullyDrawn() {}
-	public void setVisible(boolean visible) {}
+	public void reportFullyDrawn() { ActivityManager.records.fullyDrawn(); }
+
+	@Export
+	private static void firstWindowFrame() {
+		long time = System.nanoTime();
+		// Never invoke a guest executor inside GTK snapshot traversal.
+		new Handler(Looper.getMainLooper()).post(() -> ActivityManager.records.firstFrame(time));
+	}
+
+	public void setVisible(boolean visible) {
+		clientVisible = visible;
+		View decor = window == null ? null : window.peekDecorView();
+		if (decor != null) decor.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
+	}
 	/* AOSP Activity.getReferrer(): EXTRA_REFERRER or EXTRA_REFERRER_NAME of the intent, else the
 	 * package of the caller as android-app:// URI. ATL does not track the caller of a start, so
 	 * without the extras it is null (as AOSP for a start with no known caller). */
@@ -2374,6 +2402,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	/* called from native code instead of onCreate() etc., with the pre and post callbacks around them */
 	@Export
 	private void performCreate(Bundle savedInstanceState) {
+		ActivityManager.records.created(this, getTaskId(), atlLaunchMode, Application.getProcessName());
 		mFragments.attachHost(null /*parent*/);
 		mCanEnterPictureInPicture = true;
 		mCurrentConfig = new Configuration(getResources().getConfiguration());
@@ -2510,6 +2539,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 	@Export
 	private void performResume() {
+		ActivityManager.records.resumed(this);
+		resumedForTask = true;
+		if (!clientVisible) setVisible(false);
 		/* the activities of an app share one GtkWindow, which knows only the Window of the activity that
 		 * registered last (weakly, and that one is gone once its activity has finished): the lookup of a
 		 * view's Window (View.getRootWindowInsets(), requestApplyInsets()) must find the one of the
@@ -2530,6 +2562,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 	@Export
 	private void performPause() {
+		resumedForTask = false;
 		dispatchActivityPrePaused();
 		mFragments.dispatchPause();
 		onPause();
@@ -2591,6 +2624,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 	@Export
 	private void performDestroy() {
+		ActivityManager.records.destroyed(this);
 		if (!mChangingConfigurations) {
 			resultHost.owner = null;
 			resultHost.pickers.clear();
@@ -2620,7 +2654,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 			window.killViewTreeObserver();
 	}
 
-	public void setDisablePreviewScreenshots(boolean disable) {}
+	public void setDisablePreviewScreenshots(boolean disable) { setRecentsScreenshotEnabled(!disable); }
 	public final View requireViewById(int id) {
 		View view = findViewById(id);
 		if (view == null)
@@ -2699,6 +2733,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	}
 
 	private static native void nativeMoveTaskToBack();
+	static native void nativeMoveTaskToFront();
 	static native void nativeSetInTouchMode(boolean inTouch);
 
 	public void setFinishOnTouchOutside(boolean finish) {
@@ -2812,9 +2847,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		return false;
 	}
 
-	/* AOSP Activity.onKeyShortcut(): ATL has no action bar to give the shortcut to */
+	/* The action bar gets shortcuts left unhandled by the focused view. */
 	public boolean onKeyShortcut(int keyCode, KeyEvent event) {
-		return false;
+		return mActionBar != null && mActionBar.onKeyShortcut(keyCode, event);
 	}
 
 	private native void nativeBackInvoked();
@@ -2919,8 +2954,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	/**
 	 * Activity.navigateUpTo(). If the activity of upIntent is in the back stack, the activities above it
 	 * are finished and it receives upIntent in onNewIntent(); if not, this activity is finished and the
-	 * activity is started from upIntent (ActivityTaskManager's navigateUpTo(), which is not available
-	 * here: there is only one task, so shouldUpRecreateTask() is always false).
+	 * activity is started from upIntent. A change of task affinity is handled separately by onNavigateUp().
 	 */
 	public boolean navigateUpTo(Intent upIntent) {
 		ComponentName destInfo = upIntent.getComponent();
@@ -3001,6 +3035,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 			ComponentName cn = targetIntent.getComponent();
 			if (cn == null) {
 				cn = targetIntent.resolveActivity(pm);
+				if (cn == null)
+					return false;
 			}
 			ActivityInfo info = pm.getActivityInfo(cn, 0);
 			if (info.taskAffinity == null) {
@@ -3468,6 +3504,13 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 	public boolean startActivityIfNeeded(@NonNull Intent intent, int requestCode, @Nullable Bundle options) {
 		ComponentName target = intent.getComponent();
+		if (target == null) {
+			target = intent.resolveActivity(getPackageManager());
+			// ATL's startActivityForResult needs a component for an in-app launch.
+			// Leave system intents to its picker, settings and other special handlers.
+			if (target != null && getPackageName().equals(target.getPackageName()))
+				intent = new Intent(intent).setComponent(target);
+		}
 		if (target != null && target.equals(getComponentName())) {
 			boolean singleTop = (intent.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0;
 			ActivityInfo info = getActivityInfo();
@@ -3567,7 +3610,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		return caller == null ? null : caller.getComponentName();
 	}
 
-	/* Activity.onNavigateUp(), without the task stack that shouldUpRecreateTask() would need */
+	/* AOSP Activity.onNavigateUp(): recreate a different-affinity parent stack through
+	 * the app's callbacks. TaskStackBuilder clears ATL's existing task on launch. */
 	public boolean onNavigateUp() {
 		// Automatically handle hierarchical Up navigation if the proper
 		// metadata is available.
@@ -3579,6 +3623,15 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 				// specify a parent activity intent in the first place. Just finish
 				// the current activity and call it a day.
 				finish();
+			} else if (shouldUpRecreateTask(upIntent)) {
+				TaskStackBuilder parentStack = TaskStackBuilder.create(this);
+				onCreateNavigateUpTaskStack(parentStack);
+				onPrepareNavigateUpTaskStack(parentStack);
+				parentStack.startActivities();
+				if (hasActivityResult())
+					finish();
+				else
+					finishAffinity();
 			} else {
 				navigateUpTo(upIntent);
 			}
@@ -3623,7 +3676,11 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	public void startLockTask() {}
 	public void stopLockTask() {}
 	public boolean releaseInstance() { return false; }
-	public boolean isActivityTransitionRunning() { return false; }
+	public boolean isActivityTransitionRunning() {
+		View decor = window == null ? null : window.peekDecorView();
+		Animation animation = decor == null ? null : decor.getAnimation();
+		return animation != null && !animation.hasEnded();
+	}
 	public void onStateNotSaved() {}
 	public void onProvideAssistData(Bundle data) {}
 	public Uri onProvideReferrer() { return null; }

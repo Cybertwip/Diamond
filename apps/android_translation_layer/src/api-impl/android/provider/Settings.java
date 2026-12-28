@@ -11,18 +11,25 @@ public class Settings {
 
 	public static final class Secure extends NameValueTable {
 
-		/* AOSP getLong(): the value as long, SettingNotFoundException when the setting does not exist */
-		public static long getLong(ContentResolver cr, String key) throws SettingNotFoundException {
-			Integer output = getIntOrNull(cr, key);
-			if (output == null)
-				throw new SettingNotFoundException(key);
-			return output.longValue();
-		}
-
-		public static long getLong(ContentResolver cr, String key, long def) {
-			Integer output = getIntOrNull(cr, key);
-			return output != null ? output.longValue() : def;
-		}
+		public static final String LONG_PRESS_TIMEOUT = "long_press_timeout";
+		public static final String MULTI_PRESS_TIMEOUT = "multi_press_timeout";
+		public static final String KEY_REPEAT_TIMEOUT_MS = "key_repeat_timeout";
+		public static final String KEY_REPEAT_DELAY_MS = "key_repeat_delay";
+		public static final String SHOW_IME_WITH_HARD_KEYBOARD = "show_ime_with_hard_keyboard";
+		public static final String ACCESSIBILITY_INTERACTIVE_UI_TIMEOUT_MS = "accessibility_interactive_ui_timeout_ms";
+		public static final String ACCESSIBILITY_NON_INTERACTIVE_UI_TIMEOUT_MS = "accessibility_non_interactive_ui_timeout_ms";
+		public static final String ODI_CAPTIONS_ENABLED = "odi_captions_enabled";
+		public static final String ODI_CAPTIONS_VOLUME_UI_ENABLED = "odi_captions_volume_ui_enabled";
+		public static final String ACCESSIBILITY_CAPTIONING_ENABLED = "accessibility_captioning_enabled";
+		public static final String ACCESSIBILITY_CAPTIONING_LOCALE = "accessibility_captioning_locale";
+		public static final String ACCESSIBILITY_CAPTIONING_PRESET = "accessibility_captioning_preset";
+		public static final String ACCESSIBILITY_CAPTIONING_FONT_SCALE = "accessibility_captioning_font_scale";
+		public static final String ACCESSIBILITY_CAPTIONING_FOREGROUND_COLOR = "accessibility_captioning_foreground_color";
+		public static final String ACCESSIBILITY_CAPTIONING_BACKGROUND_COLOR = "accessibility_captioning_background_color";
+		public static final String ACCESSIBILITY_CAPTIONING_EDGE_TYPE = "accessibility_captioning_edge_type";
+		public static final String ACCESSIBILITY_CAPTIONING_EDGE_COLOR = "accessibility_captioning_edge_color";
+		public static final String ACCESSIBILITY_CAPTIONING_WINDOW_COLOR = "accessibility_captioning_window_color";
+		public static final String ACCESSIBILITY_CAPTIONING_TYPEFACE = "accessibility_captioning_typeface";
 
 		/* AOSP putInt() -> putString(): the write needs android.permission.WRITE_SECURE_SETTINGS, which an app does not hold here (ATL has no
 		 * settings provider to write to): SecurityException as for an app without it. The message text is not from
@@ -34,79 +41,112 @@ public class Settings {
 		public static boolean putString(ContentResolver cr, String key, String value) {
 			throw new SecurityException("Permission denial: writing to settings requires " + "android.permission.WRITE_SECURE_SETTINGS");
 		}
-		private final static String TAG = "Settings$Secure";
 		public static final Uri CONTENT_URI = Uri.parse("content://settings/secure");
 
 		public static Uri getUriFor(String name) {
 			return Uri.withAppendedPath(CONTENT_URI, name);
 		}
 
-		public static String getString(ContentResolver content_resolver, String key) {
+		// ATL has no settings provider. A launcher can pass UI preferences as
+		// -Datl.settings.secure.<android key>=<value>. Never interpret these as permissions.
+		public static String getString(ContentResolver cr, String key) {
 			switch (key) {
 				case "android_id":
-					return "_totally_an_androidID"; // TODO: is this a good ID? :P
+					return "_totally_an_androidID";
 				case "advertising_id":
 					return "";
-				default:
-					Slog.w(TAG, "!!!! getString: unknown key: >" + key + "<");
-					return "NOTICEME";
-			}
-		}
-
-		protected static Integer getIntOrNull(ContentResolver content_resolver, String key) {
-			switch (key) {
 				case "limit_ad_tracking":
-					return 1; // obviously, duh
 				case "user_setup_complete":
-					return 1;
+					return "1";
+				case LONG_PRESS_TIMEOUT:
+				case MULTI_PRESS_TIMEOUT:
+				case KEY_REPEAT_TIMEOUT_MS:
+				case KEY_REPEAT_DELAY_MS:
+				case SHOW_IME_WITH_HARD_KEYBOARD:
+				case ACCESSIBILITY_INTERACTIVE_UI_TIMEOUT_MS:
+				case ACCESSIBILITY_NON_INTERACTIVE_UI_TIMEOUT_MS:
+				case ODI_CAPTIONS_ENABLED:
+				case ODI_CAPTIONS_VOLUME_UI_ENABLED:
+				case ACCESSIBILITY_CAPTIONING_ENABLED:
+				case ACCESSIBILITY_CAPTIONING_LOCALE:
+				case ACCESSIBILITY_CAPTIONING_PRESET:
+				case ACCESSIBILITY_CAPTIONING_FONT_SCALE:
+				case ACCESSIBILITY_CAPTIONING_FOREGROUND_COLOR:
+				case ACCESSIBILITY_CAPTIONING_BACKGROUND_COLOR:
+				case ACCESSIBILITY_CAPTIONING_EDGE_TYPE:
+				case ACCESSIBILITY_CAPTIONING_EDGE_COLOR:
+				case ACCESSIBILITY_CAPTIONING_WINDOW_COLOR:
+				case ACCESSIBILITY_CAPTIONING_TYPEFACE:
+					return java.lang.System.getProperty("atl.settings.secure." + key);
 				default:
-					Slog.w(TAG, "!!!! getInt: unknown key: >" + key + "<");
 					return null;
 			}
 		}
 
-		public static int getInt(ContentResolver content_resolver, String key) {
-			Integer output = getIntOrNull(content_resolver, key);
-			if (output != null) {
-				return output.intValue();
-			} else {
-				return -1; // NOTE: should actually throw a Settings$SettingNotFoundException
+		protected static Integer getIntOrNull(ContentResolver cr, String key) {
+			String value = getString(cr, key);
+			if (value == null)
+				return null;
+			try {
+				return Integer.valueOf(value);
+			} catch (NumberFormatException ignored) {
+				return null;
 			}
 		}
 
-		public static int getInt(ContentResolver content_resolver, String key, int def) {
-			Integer output = getIntOrNull(content_resolver, key);
-			if (output != null) {
-				return output.intValue();
-			} else {
-				return def;
+		public static int getInt(ContentResolver cr, String key) throws SettingNotFoundException {
+			Integer value = getIntOrNull(cr, key);
+			if (value == null)
+				throw new SettingNotFoundException(key);
+			return value;
+		}
+
+		public static int getInt(ContentResolver cr, String key, int def) {
+			Integer value = getIntOrNull(cr, key);
+			return value != null ? value : def;
+		}
+
+		public static long getLong(ContentResolver cr, String key) throws SettingNotFoundException {
+			String value = getString(cr, key);
+			if (value != null) {
+				try {
+					return Long.parseLong(value);
+				} catch (NumberFormatException ignored) {}
 			}
+			throw new SettingNotFoundException(key);
+		}
+
+		public static long getLong(ContentResolver cr, String key, long def) {
+			String value = getString(cr, key);
+			if (value != null) {
+				try {
+					return Long.parseLong(value);
+				} catch (NumberFormatException ignored) {}
+			}
+			return def;
 		}
 
 		protected static Float getFloatOrNull(ContentResolver cr, String key) {
-			switch (key) {
-				default:
-					Slog.w(TAG, "!!!! getFloat: unknown key: >" + key + "<");
-					return null;
+			String value = getString(cr, key);
+			if (value == null)
+				return null;
+			try {
+				return Float.valueOf(value);
+			} catch (NumberFormatException ignored) {
+				return null;
 			}
 		}
 
-		public static float getFloat(ContentResolver cr, String key) {
-			Float output = getFloatOrNull(cr, key);
-			if (output != null) {
-				return output.floatValue();
-			} else {
-				return 0.0f; // NOTE: should actually throw a Settings$SettingNotFoundException
-			}
+		public static float getFloat(ContentResolver cr, String key) throws SettingNotFoundException {
+			Float value = getFloatOrNull(cr, key);
+			if (value == null)
+				throw new SettingNotFoundException(key);
+			return value;
 		}
 
 		public static float getFloat(ContentResolver cr, String key, float def) {
-			Float output = getFloatOrNull(cr, key);
-			if (output != null) {
-				return output.floatValue();
-			} else {
-				return def;
-			}
+			Float value = getFloatOrNull(cr, key);
+			return value != null ? value : def;
 		}
 	}
 
@@ -220,6 +260,7 @@ public class Settings {
 	}
 
 	public static final class Global extends NameValueTable {
+		public static final String DEVICE_DEMO_MODE = "device_demo_mode";
 
 		/* AOSP getLong(): the value as long, SettingNotFoundException when the setting does not exist */
 		public static long getLong(ContentResolver cr, String key) throws SettingNotFoundException {
@@ -262,6 +303,8 @@ public class Settings {
 
 		protected static Integer getIntOrNull(ContentResolver content_resolver, String key) {
 			switch (key) {
+				case DEVICE_DEMO_MODE:
+					return android.os.SystemProperties.getInt("ro.boot.retaildemo", 0);
 				default:
 					Slog.w(TAG, "!!!! getInt: unknown key: >" + key + "<");
 					return null;

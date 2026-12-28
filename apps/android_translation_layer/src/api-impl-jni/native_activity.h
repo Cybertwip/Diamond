@@ -21,13 +21,19 @@
 #include <sys/types.h>
 
 #include <jni.h>
+#include <stdint.h>
 
 //#include <android/asset_manager.h>
 //#include <android/input.h>
 //#include <android/native_window.h>
 typedef void ANativeWindow;
 typedef void AInputQueue;
-typedef void ARect;
+#ifndef ARECT_DEFINED
+#define ARECT_DEFINED
+typedef struct ARect {
+	int32_t left, top, right, bottom;
+} ARect;
+#endif
 
 #ifdef __cplusplus
 extern "C" {

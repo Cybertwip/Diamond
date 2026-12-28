@@ -38,10 +38,13 @@ public class TelecomManager {
 	public static final String EXTRA_INCOMING_CALL_ADDRESS = "android.telecom.extra.INCOMING_CALL_ADDRESS";
 	public static final String EXTRA_UNKNOWN_CALL_HANDLE = "android.telecom.extra.UNKNOWN_CALL_HANDLE";
 
-	/* more methods with getTelecomService() == null (defaults written from knowledge of AOSP TelecomManager: the
-	 * Telecom sources are not in the local AOSP copy): isInCall/endCall false, no accounts, nothing to cancel */
+	// The modem reports call state without granting this process control of the call.
+	public int getCallState() {
+		return android.telephony.TelephonyManager.getDefault().getCallState();
+	}
+
 	public boolean isInCall() {
-		return false;
+		return getCallState() != android.telephony.TelephonyManager.CALL_STATE_IDLE;
 	}
 
 	public boolean endCall() {

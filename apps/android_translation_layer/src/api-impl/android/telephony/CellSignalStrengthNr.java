@@ -142,6 +142,11 @@ public final class CellSignalStrengthNr extends CellSignalStrength implements Pa
     private int mSsSinr;
     private int mLevel;
 
+    // ModemManager can supply normalized quality without exposing physical measurements.
+    void setModemLevel(int level) {
+        mLevel = level;
+    }
+
     /**
      * Bit-field integer to determine whether to use SS reference signal received power (SSRSRP),
      * SS reference signal received quality (SSRSRQ), or/and SS signal-to-noise and interference

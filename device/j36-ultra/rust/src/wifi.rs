@@ -18,6 +18,41 @@ const WIRED_LEASE: &str = "/run/diamond-wifi/ethernet";
 const DHCP_HOOK: &str = "/usb/system/network/dhcp-hook";
 const DHCP_CONFIG: &str = "/run/diamond-wifi/dhcpcd.conf";
 
+// This directory is already mounted read-only for Android. Never expose the
+// supplicant control directory, AP identifiers, saved profiles or raw replies.
+const RADIO: &str = "/run/diamond-alerts/wifi";
+fn radio_snapshot(status: &str, signal: &str) -> String {
+    let field = |key: &str| status.lines().find_map(|line| line.strip_prefix(key)).unwrap_or("");
+    let state = match field("wpa_state=") {
+        "INTERFACE_DISABLED" => 0, "SCANNING" => 2, "AUTHENTICATING" | "ASSOCIATING" => 3,
+        "ASSOCIATED" => 4, "4WAY_HANDSHAKE" => 5, "GROUP_HANDSHAKE" => 6, "COMPLETED" => 7,
+        _ => 1,
+    };
+    if state != 7 { return format!("1 {state} 0 -127 0 0 -1\n"); }
+    let freq = field("freq=").parse::<u32>().unwrap_or(0);
+    let generation = field("wifi_generation=").parse::<u8>().unwrap_or(0);
+    let rssi = signal.lines().find_map(|l| l.strip_prefix("RSSI=")?.parse::<i8>().ok())
+        .filter(|v| (-126..0).contains(v)).unwrap_or(-127);
+    let rate = signal.lines().find_map(|l| l.strip_prefix("LINKSPEED=")?.parse::<u16>().ok()).unwrap_or(0);
+    // WifiInfo.SECURITY_TYPE_* values. Unknown modes must never look open.
+    let security = match field("key_mgmt=") {
+        "NONE" if matches!(field("pairwise_cipher="), "" | "NONE") => 0,
+        "WPA-PSK" | "WPA2-PSK" | "WPA2-PSK-SHA256" | "FT-PSK" => 2,
+        "WPA-EAP" | "WPA2-EAP" => 3, "SAE" | "FT-SAE" => 4, "OWE" => 6,
+        _ => -1,
+    };
+    format!("1 {state} {freq} {rssi} {rate} {generation} {security}\n")
+}
+#[test]
+fn android_radio_only_publishes_numeric_link_state() {
+    let reply = "wpa_state=COMPLETED\nssid=private\nbssid=01:23:45:67:89:ab\nip_address=192.0.2.1\nkey_mgmt=WPA2-PSK\nfreq=2437\nwifi_generation=4\n";
+    let signal = "RSSI=-67\nLINKSPEED=54\n";
+    assert_eq!(radio_snapshot(reply, signal), "1 7 2437 -67 54 4 2\n");
+    assert_eq!(radio_snapshot("wpa_state=SCANNING\nfreq=5220", signal), "1 2 0 -127 0 0 -1\n");
+    assert_eq!(radio_snapshot("wpa_state=COMPLETED\nfreq=oops\nkey_mgmt=NONE\npairwise_cipher=WEP40",
+        "RSSI=255\nLINKSPEED=-1"), "1 7 0 -127 0 0 -1\n");
+}
+
 #[derive(Clone)]
 struct Network { ssid: String, bssid: String, secure: bool, supported: bool, signal: i32 }
 #[derive(Clone, Default)]
@@ -403,6 +438,7 @@ fn background_link_change_prompts_status_without_disruptive_scans() {
 }
 
 fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicBool>, panel_open: Arc<AtomicBool>) {
+    let _ = fs::remove_file(RADIO);
     let mut state = Snapshot { message: "WAITING FOR WI-FI".into(), ..Default::default() };
     let mut supplicant = None;
     let mut dhcp: Option<Child> = None;
@@ -550,9 +586,11 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                         });
                         state.connected = connected && ip;
                         // Start DHCP before asking the radio for signal statistics.
-                        state.signal = if state.connected {
-                            control(sock, "SIGNAL_POLL").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("RSSI=")?.parse().ok()))
-                        } else { None };
+                        let signal = if state.connected { control(sock, "SIGNAL_POLL").ok() } else { None };
+                        state.signal = signal.as_ref().and_then(|s| s.lines().find_map(|l| l.strip_prefix("RSSI=")?.parse().ok()));
+                        // Reuse STATUS and SIGNAL_POLL. Consumers expire this
+                        // tmpfs record if the worker stops responding.
+                        let _ = super::publish_android_state(Path::new(RADIO), radio_snapshot(&reply, signal.as_deref().unwrap_or("")).as_bytes());
                         let acquiring = (connected && !ip) || joining || pending.is_some();
                         next_status = Instant::now() + Duration::from_millis(if acquiring { 250 } else { 2000 });
                         state.bssid = reply.lines().find_map(|line| line.strip_prefix("bssid=")).filter(|_| connected).map(str::to_owned);
@@ -600,6 +638,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
                             }
                             let _ = fs::remove_file(path);
                         }
+                        let _ = fs::remove_file(RADIO);
                         socket = None; stop_dhcp(&mut dhcp, "wlan0"); stop_child(&mut supplicant); associated_network = None;
                         pending = None; state.networks.clear();
                         state.connected = false; state.signal = None; state.bssid = None; state.message = "WI-FI RECONNECTING".into();
@@ -618,6 +657,7 @@ fn worker(rx: Receiver<Request>, tx: SyncSender<Snapshot>, stopping: Arc<AtomicB
             }
         }
     }
+    let _ = fs::remove_file(RADIO);
     stop_dhcp(&mut dhcp, "wlan0");
     if let Some((sock, _)) = &socket { let _ = control(sock, "TERMINATE"); }
     stop_child(&mut supplicant);

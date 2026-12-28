@@ -1284,23 +1284,23 @@ public final class Debug {
 	}
 
 	public static int getBinderDeathObjectCount() {
-		return 0;
+		return android.atl.ATLBinderConnection.proxyCount(true);
 	}
 
 	public static int getBinderLocalObjectCount() {
-		return 0;
+		return android.atl.ATLBinderConnection.localObjectCount();
 	}
 
 	public static int getBinderProxyObjectCount() {
-		return 0;
+		return android.atl.ATLBinderConnection.proxyCount(false);
 	}
 
 	public static int getBinderReceivedTransactions() {
-		return 0;
+		return android.atl.ATLBinderConnection.receivedTransactions();
 	}
 
 	public static int getBinderSentTransactions() {
-		return 0;
+		return android.atl.ATLBinderConnection.sentTransactions();
 	}
 
 	public static void resetGlobalAllocCount() {

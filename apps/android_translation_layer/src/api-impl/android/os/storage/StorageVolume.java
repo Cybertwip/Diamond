@@ -4,31 +4,32 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Environment;
+import android.os.UserHandle;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import java.io.File;
 import java.util.UUID;
 
-/* AOSP StorageVolume with the fields StorageManagerService fills in for the primary emulated volume,
- * the only volume ATL has (external storage, always mounted) */
+/* Immutable snapshots of the primary emulated volume. On Diamond the app profile
+ * and its shared storage are both backed by the removable SD card. */
 public class StorageVolume implements android.os.Parcelable {
-	private File mPath = Environment.getExternalStorageDirectory();
-	private String mDescription = "Internal shared storage"; // AOSP R.string.storage_internal
-	private boolean mPrimary = true;
-	private boolean mRemovable = false;
-	private boolean mEmulated = true;
-	private UUID mUuid = StorageManager.UUID_DEFAULT;
-	private String mFsUuid = null;
-	private String mState = Environment.MEDIA_MOUNTED;
-
-	/* AOSP StorageVolume.mId, mInternalPath, mExternallyManaged, mAllowMassStorage, mMaxFileSize and mOwner as StorageManagerService
-	 * reports them for the primary emulated volume of the one user: id "emulated", the same path inside, no mass storage */
-	private String mId = "emulated";
-	private File mInternalPath = mPath;
-	private boolean mExternallyManaged = false;
-	private boolean mAllowMassStorage = false;
-	private long mMaxFileSize = 0;
-	private android.os.UserHandle mOwner = android.os.Process.myUserHandle();
+	private final File mPath;
+	private final String mDescription;
+	private final boolean mPrimary;
+	private final boolean mRemovable;
+	private final boolean mEmulated;
+	private final UUID mUuid;
+	private final String mFsUuid;
+	private final String mState;
+	private final String mId;
+	private final File mInternalPath;
+	private final boolean mExternallyManaged;
+	private final boolean mAllowMassStorage;
+	private final long mMaxFileSize;
+	private final UserHandle mOwner;
 
 	/* AOSP StorageVolume(String, File, File, String, boolean, boolean, boolean, boolean, boolean, long, UserHandle, UUID,
 	 * String, String) (hidden) */
@@ -51,7 +52,41 @@ public class StorageVolume implements android.os.Parcelable {
 		mState = java.util.Objects.requireNonNull(state);
 	}
 
-	StorageVolume() {}
+	static StorageVolume primary(File root) {
+		String state;
+		try {
+			if (!OsConstants.S_ISDIR(Os.stat(root.getPath()).st_mode))
+				state = Environment.MEDIA_UNMOUNTABLE;
+			else if ((Os.statvfs(root.getPath()).f_flag & OsConstants.ST_RDONLY) != 0)
+				state = Environment.MEDIA_MOUNTED_READ_ONLY;
+			else
+				state = Environment.MEDIA_MOUNTED;
+		} catch (ErrnoException e) {
+			if (e.errno == OsConstants.ENOENT || e.errno == OsConstants.ENOTDIR)
+				state = Environment.MEDIA_UNMOUNTED;
+			else if (e.errno == OsConstants.ENODEV)
+				state = Environment.MEDIA_REMOVED;
+			else
+				state = Environment.MEDIA_UNMOUNTABLE;
+		}
+		return new StorageVolume("emulated", root, root, "Internal shared storage", true,
+		    "1".equals(System.getenv("DIAMOND_APK_ENVIRONMENT")), true, false, false, 0,
+		    android.os.Process.myUserHandle(), StorageManager.UUID_DEFAULT, null, state);
+	}
+
+	public UserHandle getOwner() {
+		return mOwner;
+	}
+
+	@Override
+	public boolean equals(Object other) {
+		return other instanceof StorageVolume && mPath.equals(((StorageVolume) other).mPath);
+	}
+
+	@Override
+	public int hashCode() {
+		return mPath.hashCode();
+	}
 
 	private StorageVolume(android.os.Parcel in) {
 		mId = in.readString8();

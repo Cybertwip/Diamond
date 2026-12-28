@@ -1,9 +1,6 @@
 package android.webkit;
 
-import android.atl.ATLLoadedApp;
-import android.content.Context;
 import android.util.Log;
-import android.webkit.WebView;
 import java.util.Objects;
 
 public class CookieManager {
@@ -14,28 +11,18 @@ public class CookieManager {
 	private static boolean acceptCookie = true;
 	private static final java.util.Map<WebView, Boolean> acceptThirdParty = new java.util.WeakHashMap<>();
 
+	private static final CookieManager INSTANCE = new CookieManager();
 
 	public static CookieManager getInstance() {
-		// HACK: disable NewPipe's WebView based PoToken generator for now
-		if (ATLLoadedApp.getPrimaryApplication().pkg.packageName.equals("org.schabi.newpipe")) {
-			throw new RuntimeException("CookieManager not yet fully implemented");
-		}
-		try { // also handle NewPipe forks which can have a different packagename
-			ATLLoadedApp.getPrimaryApplication().loadClass(
-			    "org.schabi.newpipe.util.potoken.PoTokenWebView");
-			throw new RuntimeException("CookieManager not yet fully implemented");
-		} catch (ClassNotFoundException e) {
-		}
-		// AOSP CookieManager.getInstance() = WebViewFactory.getProvider().getCookieManager(): the provider sets up
-		// the WebView's data directory, where the cookies are kept
 		WebView.getFactory();
-		return new CookieManager();
+		return INSTANCE;
 	}
 
 	public void removeAllCookies(ValueCallback<Boolean> callback) {
+		boolean hadCookies = callback != null && native_hasCookies();
 		native_removeAllCookies();
 		if (callback != null)
-			callback.onReceiveValue(true);
+			callback.onReceiveValue(hadCookies);
 	}
 
 	/* AOSP (Chromium AwCookieManager.removeSessionCookies()): removes the cookies without an expiry date; the
@@ -46,7 +33,7 @@ public class CookieManager {
 			callback.onReceiveValue(removed);
 	}
 
-	public void removeExpiredCookie() {}
+	public void removeExpiredCookie() { native_synchronizeCookies(true); }
 
 	public void removeAllCookie() {
 		native_removeAllCookies();
@@ -57,7 +44,7 @@ public class CookieManager {
 		removeSessionCookies(null);
 	}
 
-	public void flush() {}
+	public void flush() { native_synchronizeCookies(false); }
 
 	public boolean hasCookies() {
 		return native_hasCookies();
@@ -133,6 +120,7 @@ public class CookieManager {
 	private static native void native_removeAllCookies();
 	private static native boolean native_hasCookies();
 	private static native boolean native_removeSessionCookies();
+	private static native void native_synchronizeCookies(boolean removeExpired);
 	private static native void native_setAcceptPolicy(int policy);
 
 	/* AOSP CookieManager.allowFileSchemeCookies(): file scheme cookies are off by default */

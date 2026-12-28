@@ -29,6 +29,7 @@ public class ConnectivityTest extends TestCase {
 		boolean online = true, metered;
 		int probes, scans, broadcasts;
 		String iface = "wlan0";
+		java.net.InetAddress dns;
 		CountDownLatch blocked = new CountDownLatch(1), release = new CountDownLatch(0);
 		Thread probeThread;
 		@Override boolean available() {
@@ -45,6 +46,7 @@ public class ConnectivityTest extends TestCase {
 			scans++;
 			LinkProperties link = new LinkProperties();
 			link.setInterfaceName(iface);
+			if (dns != null) link.setDnsServers(java.util.Collections.singletonList(dns));
 			return link;
 		}
 		@Override void broadcast(boolean online) { broadcasts++; }
@@ -235,6 +237,23 @@ public class ConnectivityTest extends TestCase {
 		a.caps.clearAll();
 		assertEquals("wlan0", b.link.getInterfaceName());
 		assertTrue(b.caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI));
+	}
+
+	public void testDnsOnlyChangeDeliveredOnce() throws Exception {
+		Observer observer = new Observer();
+		tracker.register(null, observer, null, handler, 0);
+		drain();
+		assertEquals("ACLU", observer.events);
+		source.dns = java.net.InetAddress.getByAddress(new byte[] {(byte)192, 0, 2, 1});
+		tracker.changed(true);
+		tracker.changed(true);
+		drain();
+		assertEquals("ACLUL", observer.events);
+		assertEquals(java.util.Collections.singletonList(source.dns), observer.link.getDnsServers());
+		observer.link.setDnsServers(java.util.Collections.emptyList());
+		tracker.changed(true);
+		drain();
+		assertEquals("ACLUL", observer.events);
 	}
 
 	public void testChangedMeteringAndLossAreOrdered() {

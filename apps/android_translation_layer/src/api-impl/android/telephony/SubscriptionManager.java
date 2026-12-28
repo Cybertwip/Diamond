@@ -36,12 +36,37 @@ import android.annotation.IntDef;
 import android.annotation.NonNull;
 import java.util.List;
 
-/* AOSP SubscriptionManager (telephony/java/android/telephony/SubscriptionManager.java) with
- * TelephonyManager.getSubscriptionService() == null (no ISub): the lists are empty, a single subscription is null. */
+/* A single ModemManager SIM backs the subscription service where available.
+ * Without a modem the queries use AOSP's missing-service defaults. */
 public class SubscriptionManager {
 	public static final int INVALID_SUBSCRIPTION_ID = -1;
 	public static final int INVALID_SIM_SLOT_INDEX = -1;
 	public static final int DEFAULT_SUBSCRIPTION_ID = Integer.MAX_VALUE;
+	private final Context mContext;
+	private final boolean mAllProfiles;
+
+	public SubscriptionManager() {
+		this(null);
+	}
+
+	/** @hide */
+	public SubscriptionManager(Context context) {
+		this(context, false);
+	}
+
+	private SubscriptionManager(Context context, boolean allProfiles) {
+		mContext = context;
+		mAllProfiles = allProfiles;
+	}
+
+	private boolean hasPermission(String permission) {
+		Context caller = mContext != null ? mContext : android.app.ActivityThread.currentApplication();
+		return TelephonyManager.hasPermission(caller, permission);
+	}
+
+	private boolean canReadState() {
+		return hasPermission(Manifest.permission.READ_PHONE_STATE) || hasPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+	}
 
 	public static SubscriptionManager from(Context context) {
 		return (SubscriptionManager) context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
@@ -81,14 +106,29 @@ public class SubscriptionManager {
 		return phone != null && phone.hasSubscription() ? ModemManagerPhone.SUB_ID : INVALID_SUBSCRIPTION_ID;
 	}
 
-	private static SubscriptionInfo modemSubscription() {
+	private SubscriptionInfo modemSubscription() {
 		ModemManagerPhone phone = ModemManagerPhone.get();
-		return phone != null ? phone.getSubscriptionInfo() : null;
+		if (phone == null || !phone.hasSubscription() || !canReadState())
+			return null;
+		SubscriptionInfo info = phone.getSubscriptionInfo();
+		boolean privileged = hasPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+		boolean number = privileged || hasPermission(Manifest.permission.READ_PHONE_NUMBERS);
+		boolean identifier = privileged || hasPermission("android.permission.USE_ICC_AUTH_WITH_DEVICE_IDENTIFIER");
+		if (!number && !identifier)
+			return info;
+		SubscriptionInfo.Builder result = new SubscriptionInfo.Builder(info);
+		if (number)
+			result.setNumber(phone.getLine1Number());
+		if (identifier)
+			result.setIccId(phone.getIccId());
+		return result.build();
 	}
 
 	/* AOSP SubscriptionManagerService.getActiveSubscriptionInfoList(): READ_PHONE_STATE (or carrier privileges, else
 	 * an empty list); null-free here like the client wraps it */
 	public List<SubscriptionInfo> getActiveSubscriptionInfoList() {
+		if (mAllProfiles && ModemManagerPhone.get() != null && !hasPermission("android.permission.INTERACT_ACROSS_PROFILES"))
+			throw new SecurityException("android.permission.INTERACT_ACROSS_PROFILES");
 		SubscriptionInfo info = modemSubscription();
 		if (info != null)
 			return new java.util.ArrayList<SubscriptionInfo>(Collections.singletonList(info));
@@ -96,10 +136,11 @@ public class SubscriptionManager {
 	}
 
 	public SubscriptionInfo getActiveSubscriptionInfo(int subId) {
-		SubscriptionInfo info = modemSubscription();
-		if (info != null && (subId == ModemManagerPhone.SUB_ID || subId == DEFAULT_SUBSCRIPTION_ID))
-			return info;
-		return null;
+		if (subId != ModemManagerPhone.SUB_ID && subId != DEFAULT_SUBSCRIPTION_ID)
+			return null;
+		if (ModemManagerPhone.get() != null && !canReadState())
+			throw new SecurityException(Manifest.permission.READ_PHONE_STATE);
+		return modemSubscription();
 	}
 
 	public List<SubscriptionInfo> getAccessibleSubscriptionInfoList() {
@@ -130,7 +171,9 @@ public class SubscriptionManager {
 
 		public void onSubscriptionsChanged() {}
 
-		public void onAddListenerFailed() {}
+		public void onAddListenerFailed() {
+			Rlog.w(LOG_TAG, "onAddListenerFailed not overridden");
+		}
 	}
 
 	/* AOSP: the cache query returns the default INVALID_SUBSCRIPTION_ID when ISub is not available */
@@ -144,17 +187,7 @@ public class SubscriptionManager {
 
 	/* AOSP: throws when getSubscriptionService() is null */
 	public String getPhoneNumber(int subscriptionId) {
-		if (ModemManagerPhone.get() != null) {
-			if (subscriptionId == DEFAULT_SUBSCRIPTION_ID)
-				subscriptionId = getDefaultSubscriptionId();
-			if (subscriptionId != ModemManagerPhone.SUB_ID || modemSubId() != ModemManagerPhone.SUB_ID)
-				return "";
-			/* SubscriptionManagerService: TelephonyPermissions.checkReadPhoneNumber() */
-			android.telephony.TelephonyManager tm = android.telephony.TelephonyManager.getDefault();
-			String number = tm.getLine1Number();
-			return number != null ? number : "";
-		}
-		throw new IllegalStateException("subscription service unavailable.");
+		return getPhoneNumber(subscriptionId, PHONE_NUMBER_SOURCE_UICC);
 	}
 
 	public void addOnSubscriptionsChangedListener(OnSubscriptionsChangedListener listener) {
@@ -170,22 +203,28 @@ public class SubscriptionManager {
 
 	/* AOSP: without TELEPHONY_REGISTRY_SERVICE the caller is told on its listener that registering failed */
 	public void addOnSubscriptionsChangedListener(final Executor executor, final OnSubscriptionsChangedListener listener) {
+		if (executor == null || listener == null)
+			return;
+		removeOnSubscriptionsChangedListener(listener);
 		if (ModemManagerPhone.get() == null) {
 			executor.execute(() -> listener.onAddListenerFailed());
 			return;
 		}
-		removeOnSubscriptionsChangedListener(listener);
 		/* TelephonyRegistry: once right away, then whenever the subscriptions change */
 		Runnable notify = new Runnable() {
-			private String last;
+			private boolean first = true;
+			private SubscriptionInfo last;
 
 			public void run() {
 				SubscriptionInfo info = modemSubscription();
-				String now = String.valueOf(info);
-				if (now.equals(last))
+				if (!first && Objects.equals(info, last))
 					return;
-				last = now;
-				executor.execute(() -> listener.onSubscriptionsChanged());
+				first = false;
+				last = info;
+				executor.execute(() -> {
+					if (sListeners.get(listener) == this)
+						listener.onSubscriptionsChanged();
+				});
 			}
 		};
 		sListeners.put(listener, notify);
@@ -218,7 +257,9 @@ public class SubscriptionManager {
 	public static boolean isValidSlotIndex(int slotIndex) {
 		return slotIndex >= 0 && slotIndex < TelephonyManager.getDefault().getActiveModemCount();
 	}
-	public SubscriptionManager createForAllUserProfiles() { return this; }
+	public SubscriptionManager createForAllUserProfiles() {
+		return new SubscriptionManager(mContext, true);
+	}
 	public void addOnOpportunisticSubscriptionsChangedListener(java.util.concurrent.Executor executor, OnOpportunisticSubscriptionsChangedListener listener) {}
 	public void removeOnOpportunisticSubscriptionsChangedListener(OnOpportunisticSubscriptionsChangedListener listener) {
 		if (listener == null)
@@ -227,22 +268,26 @@ public class SubscriptionManager {
 	/* AOSP SubscriptionManagerService.isSubscriptionAssociatedWithUser(): a subscription without a user association
 	 * belongs to every user (ATL has one); without the modem's SIM no subscription exists */
 	public boolean isSubscriptionAssociatedWithUser(int subscriptionId) {
-		return isActiveSubscriptionId(subscriptionId);
+		return isSubscriptionAssociatedWithUser(subscriptionId, android.os.Process.myUserHandle());
 	}
 	public int getActiveSubscriptionInfoCount() { return getActiveSubscriptionInfoList().size(); }
 	/* AOSP: the number of SIM slots (TelephonyManager.getSimCount()) */
 	public int getActiveSubscriptionInfoCountMax() { return ModemManagerPhone.get() != null ? 1 : 0; }
 	public SubscriptionInfo getActiveSubscriptionInfoForSimSlotIndex(int slotIndex) {
-		return slotIndex == ModemManagerPhone.SLOT_INDEX ? modemSubscription() : null;
+		return slotIndex == ModemManagerPhone.SLOT_INDEX ? getActiveSubscriptionInfo(ModemManagerPhone.SUB_ID) : null;
 	}
 	public java.util.List<SubscriptionInfo> getAllSubscriptionInfoList() { return getActiveSubscriptionInfoList(); }
 	/** @hide AOSP: the subscriptions of the user (ATL has one) */
 	public java.util.List<SubscriptionInfo> getSubscriptionInfoListAssociatedWithUser(android.os.UserHandle userHandle) {
 		/* AOSP builds a new ArrayList the caller may change (ProviderUtil.getSelectionBySubIds() adds to it) */
+		if (!android.os.Process.myUserHandle().equals(userHandle))
+			return new ArrayList<>();
 		return new java.util.ArrayList<SubscriptionInfo>(getActiveSubscriptionInfoList());
 	}
 	/** @hide AOSP: the user a subscription belongs to; null when none is set */
 	public android.os.UserHandle getSubscriptionUserHandle(int subId) {
+		if (!isValidSubscriptionId(subId))
+			throw new IllegalArgumentException("[getSubscriptionUserHandle]: Invalid subscriptionId: " + subId);
 		return null;
 	}
 	public java.util.List<SubscriptionInfo> getOpportunisticSubscriptions() { return new java.util.ArrayList<>(); }
@@ -305,12 +350,23 @@ public class SubscriptionManager {
 	public boolean isSubscriptionAssociatedWithUser(int subscriptionId, android.os.UserHandle userHandle) {
 		if (!isValidSubscriptionId(subscriptionId))
 			throw new IllegalArgumentException("[isSubscriptionAssociatedWithUser]: Invalid subscriptionId: " + subscriptionId);
-		return isActiveSubscriptionId(subscriptionId);
+		return android.os.Process.myUserHandle().equals(userHandle) && isActiveSubscriptionId(subscriptionId);
 	}
 	public String getPhoneNumber(int subscriptionId, int source) {
 		if (source != PHONE_NUMBER_SOURCE_UICC && source != PHONE_NUMBER_SOURCE_CARRIER && source != PHONE_NUMBER_SOURCE_IMS)
 			throw new IllegalArgumentException("invalid source " + source);
-		throw new IllegalStateException("subscription service unavailable.");
+		ModemManagerPhone phone = ModemManagerPhone.get();
+		if (phone == null)
+			throw new IllegalStateException("subscription service unavailable.");
+		if (!hasPermission(Manifest.permission.READ_PHONE_NUMBERS) && !hasPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE))
+			throw new SecurityException(Manifest.permission.READ_PHONE_NUMBERS);
+		// OwnNumbers is the only available source. Never report it as an
+		// explicit carrier override or an IMS registration.
+		if (source != PHONE_NUMBER_SOURCE_UICC || !phone.hasSubscription()
+		    || (subscriptionId != ModemManagerPhone.SUB_ID && subscriptionId != DEFAULT_SUBSCRIPTION_ID))
+			return "";
+		String number = phone.getLine1Number();
+		return number == null ? "" : number;
 	}
 	public void setCarrierPhoneNumber(int subscriptionId, String number) {
 		if (number == null)
@@ -536,6 +592,8 @@ public class SubscriptionManager {
      *             outlined above.
      */
     public @NonNull List<SubscriptionPlan> getSubscriptionPlans(int subId) {
+        if (ModemManagerPhone.get() != null && !hasPermission("android.permission.MANAGE_SUBSCRIPTION_PLANS"))
+            throw new SecurityException("android.permission.MANAGE_SUBSCRIPTION_PLANS");
         // ATL: NetworkPolicyManagerService stores the plans an owner app set with setSubscriptionPlans();
         // nothing sets them in ATL, AOSP then returns no plans
         return Collections.emptyList();
@@ -858,6 +916,8 @@ public class SubscriptionManager {
         if (VDBG) {
             logd("[getDeviceToDeviceStatusSharing] + subId: " + subscriptionId);
         }
+        if (ModemManagerPhone.get() != null && !canReadState())
+            throw new SecurityException(Manifest.permission.READ_PHONE_STATE);
         // the subscription's stored value is the column default
         return D2D_SHARING_DISABLED;
     }

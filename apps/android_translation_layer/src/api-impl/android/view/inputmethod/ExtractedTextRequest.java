@@ -54,10 +54,10 @@ public class ExtractedTextRequest implements Parcelable {
 	 * @param flags The flags used for parceling.
 	 */
 	public void writeToParcel(Parcel dest, int flags) {
-		/*dest.writeInt(token);
+		dest.writeInt(token);
 		dest.writeInt(this.flags);
 		dest.writeInt(hintMaxLines);
-		dest.writeInt(hintMaxChars);*/
+		dest.writeInt(hintMaxChars);
 	}
 
 	/**
@@ -65,13 +65,12 @@ public class ExtractedTextRequest implements Parcelable {
 	 */
 	public static final @android.annotation.NonNull Parcelable.Creator<ExtractedTextRequest> CREATOR = new Parcelable.Creator<ExtractedTextRequest>() {
 		public ExtractedTextRequest createFromParcel(Parcel source) {
-			/*ExtractedTextRequest res = new ExtractedTextRequest();
+			ExtractedTextRequest res = new ExtractedTextRequest();
 			res.token = source.readInt();
 			res.flags = source.readInt();
 			res.hintMaxLines = source.readInt();
 			res.hintMaxChars = source.readInt();
-			return res;*/
-			return null;
+			return res;
 		}
 
 		public ExtractedTextRequest[] newArray(int size) {

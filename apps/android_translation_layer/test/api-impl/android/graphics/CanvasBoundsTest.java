@@ -89,4 +89,29 @@ public class CanvasBoundsTest extends TestCase {
 		assertTrue(before != target.getGenerationId());
 		assertEquals(Color.RED, target.getPixel(3, 3));
 	}
+
+	public void testPlainAndCompositedRectangles() {
+		class CountingPaint extends Paint {
+			int styleReads;
+			@Override public Style getStyle() {
+				styleReads++;
+				return super.getStyle();
+			}
+		}
+		CountingPaint paint = new CountingPaint();
+		paint.setColor(Color.RED);
+		canvas.drawRect(0, 0, 32, 32, paint);
+		assertEquals(1, paint.styleReads);
+
+		paint.setBlendMode(BlendMode.CLEAR);
+		canvas.drawRect(0, 0, 16, 16, paint);
+		paint.setColor(Color.BLUE);
+		paint.setBlendMode(BlendMode.DST);
+		canvas.drawRect(0, 0, 32, 32, paint);
+		paint.setBlendMode(null);
+		canvas.drawRect(0, 0, 8, 8, paint);
+		assertEquals(Color.BLUE, target.getPixel(4, 4));
+		assertEquals(Color.TRANSPARENT, target.getPixel(12, 12));
+		assertEquals(Color.RED, target.getPixel(24, 24));
+	}
 }

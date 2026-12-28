@@ -156,6 +156,7 @@ public abstract class Context {
 	public static final String NFC_SERVICE = "nfc";
 	public static final String MEDIA_SESSION_SERVICE = "media_session";
 	public static final String MEDIA_METRICS_SERVICE = "media_metrics";
+	public static final String MEDIA_QUALITY_SERVICE = "media_quality";
 	public static final String DOMAIN_VERIFICATION_SERVICE = "domain_verification";
 
 
@@ -299,6 +300,8 @@ public abstract class Context {
 	}
 
 	public int checkPermission(String permission, int pid, int uid) {
+		if (uid == android.os.Process.myUid() && getParams() != null && getParams().isRenouncedPermission(permission))
+			return PackageManager.PERMISSION_DENIED;
 		return getPackageManager().checkPermission(permission, getPackageName());
 	}
 
@@ -349,7 +352,7 @@ public abstract class Context {
 				sticky = android.net.ConnectivityManager.stickyIntentFor(filter);
 			if (sticky == null && android.media.AudioManager.ACTION_HDMI_AUDIO_PLUG.equals(action))
 				sticky = android.media.AudioManager.hdmiAudioPlugStickyIntent();
-			if (sticky != null)
+			if (sticky != null && BroadcastDispatcher.matches(filter, sticky))
 				found.add(new Intent(sticky));
 		}
 		return found;
@@ -358,27 +361,24 @@ public abstract class Context {
 	/* AOSP: with a receiver the sticky broadcasts are delivered at once (on the main thread); the first of
 	 * them is returned. Without a receiver (the state query registerReceiver(null, filter)) nothing is
 	 * registered; the result is null when no sticky broadcast matches */
+	public static final int RECEIVER_VISIBLE_TO_INSTANT_APPS = 0x1;
+	public static final int RECEIVER_EXPORTED = 0x2;
+	public static final int RECEIVER_NOT_EXPORTED = 0x4;
+
 	public Intent registerReceiver(final BroadcastReceiver receiver, IntentFilter filter) {
-		return registerReceiverInternal(receiver, filter, null);
+		return registerReceiverInternal(receiver, filter, null, null, 0);
 	}
 
-	private Intent registerReceiverInternal(final BroadcastReceiver receiver, IntentFilter filter, final Handler registeredWith) {
-		final Handler scheduler = registeredWith != null ? registeredWith : receiver != null ? new Handler(Looper.getMainLooper()) : null;
-		/* AOSP ContextImpl.registerReceiverInternal(): the ReceiverDispatcher keeps getOuterContext(), and
-		 * LoadedApk.ReceiverDispatcher.Args.getRunnable() calls onReceive(mContext, intent) with it */
-		final Context context = receiverOwner(this);
-		if (receiver != null)
-			receiverRegistrations.add(context, receiver, filter, registeredWith);
+	private Intent registerReceiverInternal(BroadcastReceiver receiver, IntentFilter filter,
+			String permission, Handler scheduler, int flags) {
+		if ((flags & RECEIVER_NOT_EXPORTED) != 0 && (flags & (RECEIVER_EXPORTED | RECEIVER_VISIBLE_TO_INSTANT_APPS)) != 0)
+			throw new IllegalArgumentException("Conflicting receiver export flags");
+		ReceiverRegistry.Registration registration = receiver == null ? null
+		    : receiverRegistrations.add(receiverOwner(this), receiver, filter, scheduler, permission, flags);
 		java.util.List<Intent> stickies = stickyIntentsFor(filter);
-		if (receiver != null) {
-			for (final Intent sticky : stickies) {
-				scheduler.post(new Runnable() {
-					public void run() {
-						receiver.onReceive(context, new Intent(sticky));
-					}
-				});
-			}
-		}
+		if (registration != null)
+			for (Intent sticky : stickies)
+				BroadcastDispatcher.initialSticky(receiverRegistrations, registration, sticky);
 		return stickies.isEmpty() ? null : stickies.get(0);
 	}
 
@@ -690,6 +690,8 @@ public abstract class Context {
 	}
 
 	public int checkCallingOrSelfPermission(String permission) {
+		if (getParams() != null && getParams().isRenouncedPermission(permission))
+			return PackageManager.PERMISSION_DENIED;
 		return getPackageManager().checkPermission(permission, getPackageName());
 	}
 
@@ -946,42 +948,34 @@ public abstract class Context {
 	/** @hide the broadcast with the result code its receivers see in getResultCode() (AOSP: the initial code of an
 	 * ordered broadcast, e.g. the code of PendingIntent.send() for a broadcast PendingIntent) */
 	public void sendBroadcastWithResultCode(Intent intent, final int resultCode) {
-		if ("org.unifiedpush.android.distributor.REGISTER".equals(intent.getAction())) {
-			nativeRegisterUnifiedPush(intent.getStringExtra("token"), intent.getStringExtra("application"));
-		}
-		for (ReceiverRegistry.Registration registration : receiverRegistrations) {
-			if (registration.filter.matchAction(intent.getAction())) {
-				/* the Context it was registered with (LoadedApk.ReceiverDispatcher.mContext), not the sender's */
-				BroadcastReceiver receiver = registration.receiver;
-				Context context = (Context)registration.owner;
-				Runnable deliver = () -> {
-					receiver.setResultCode(resultCode);
-					receiver.onReceive(context, intent);
-				};
-				if (registration.scheduler != null)
-					registration.scheduler.post(deliver);
-				else
-					deliver.run();
-			}
-		}
-		// a broadcast for another package goes to that package's receivers (loaded into this process)
-		String targetPackage = intent.getComponent() != null ? intent.getComponent().getPackageName() : intent.getPackage();
-		ATLLoadedApp target = targetPackage != null ? ATLLoadedAppManager.getAppFromPackageName(targetPackage) : ATLLoadedApp.getPrimaryApplication();
-		if (target != null)
-			target.receiveBroadcast(this, intent, resultCode);
+		broadcast(intent, null, null).send(resultCode);
 	}
 
-	/* a broadcast of the system: to the receivers registered at run time, on the main thread */
+	private BroadcastDispatcher broadcast(Intent intent, String[] permissions, Bundle options) {
+		if ("org.unifiedpush.android.distributor.REGISTER".equals(intent.getAction()))
+			nativeRegisterUnifiedPush(intent.getStringExtra("token"), intent.getStringExtra("application"));
+		BroadcastDispatcher dispatcher = new BroadcastDispatcher(this, intent, permissions, options);
+		dispatcher.addRegistered(receiverRegistrations);
+		dispatcher.addManifest();
+		return dispatcher;
+	}
+
+	private static String[] receiverPermissions(String permission) {
+		return permission == null ? null : new String[] {permission};
+	}
+
+	/** @hide A manifest-only delivery from ATLLoadedApp. */
+	public static void dispatchManifestBroadcast(ATLLoadedApp target, Context sender, Intent intent, int resultCode) {
+		BroadcastDispatcher dispatcher = new BroadcastDispatcher(sender, intent, null, null);
+		dispatcher.addManifest(target);
+		dispatcher.send(resultCode);
+	}
+
+	/* A broadcast of the system to receivers registered at run time. */
 	public static void sendBroadcastToReceivers(final Intent intent) {
-		for (final ReceiverRegistry.Registration e : receiverRegistrations) {
-			if (e.filter.matchAction(intent.getAction())) {
-				(e.scheduler != null ? e.scheduler : new Handler(Looper.getMainLooper())).post(new Runnable() {
-					public void run() {
-						e.receiver.onReceive((Context)e.owner, intent);
-					}
-				});
-			}
-		}
+		BroadcastDispatcher dispatcher = new BroadcastDispatcher(null, intent, null, null);
+		dispatcher.addRegistered(receiverRegistrations);
+		dispatcher.send(Activity.RESULT_OK);
 	}
 
 	/* a sticky broadcast of the system (AOSP: sendStickyBroadcastAsUser of a service): kept for receivers
@@ -994,13 +988,11 @@ public abstract class Context {
 	}
 
 	public void sendBroadcast(Intent intent, String receiverPermission) {
-		sendBroadcast(intent);
+		sendBroadcast(intent, receiverPermission, null);
 	}
 
-	/* AOSP ContextImpl.sendBroadcast(Intent, String, Bundle): the options (BroadcastOptions) only steer
-	 * the system's delivery, which ATL does not have */
 	public void sendBroadcast(Intent intent, String receiverPermission, Bundle options) {
-		sendBroadcast(intent, receiverPermission);
+		broadcast(intent, receiverPermissions(receiverPermission), options).send(Activity.RESULT_OK);
 	}
 
 	/* AOSP ContextImpl.sendBroadcastAsUser: ATL has the one user only */
@@ -1014,17 +1006,19 @@ public abstract class Context {
 
 	/* AOSP (deprecated): the broadcast stays and goes to every receiver that registers for it later */
 	public void sendStickyBroadcast(Intent intent) {
-		if (intent.getAction() != null)
-			stickyIntents.put(intent.getAction(), new Intent(intent));
-		sendBroadcast(intent);
+		sendStickyBroadcast(intent, null);
 	}
 
 	public void sendStickyBroadcast(Intent intent, Bundle options) {
-		sendStickyBroadcast(intent);
+		if (intent.getAction() != null)
+			stickyIntents.put(intent.getAction(), new Intent(intent));
+		sendBroadcast(intent, null, options);
 	}
 
 	public void sendStickyOrderedBroadcast(Intent intent, BroadcastReceiver resultReceiver, Handler scheduler, int initialCode, String initialData, Bundle initialExtras) {
-		sendStickyBroadcast(intent);
+		if (intent.getAction() != null)
+			stickyIntents.put(intent.getAction(), new Intent(intent));
+		sendOrderedBroadcast(intent, null, resultReceiver, scheduler, initialCode, initialData, initialExtras);
 	}
 
 	public void removeStickyBroadcast(Intent intent) {
@@ -1040,10 +1034,8 @@ public abstract class Context {
 		removeStickyBroadcast(intent);
 	}
 
-	/* the receivers get the broadcast one after the other already, so it is ordered (by registration
-	 * instead of priority, nobody aborts it) */
 	public void sendOrderedBroadcast(Intent intent, String receiverPermission) {
-		sendBroadcast(intent, receiverPermission);
+		sendOrderedBroadcast(intent, receiverPermission, null, null, Activity.RESULT_OK, null, null);
 	}
 
 	public abstract boolean stopService(Intent intent);
@@ -1290,7 +1282,7 @@ public abstract class Context {
 	/* AOSP ContextImpl.peekWallpaper(): WallpaperManager.peekDrawable(), null when no wallpaper is set (ATL has none) */
 	@Deprecated
 	public Drawable peekWallpaper() {
-		return null;
+		return atl_wallpaperManager().peekDrawable();
 	}
 
 	@Deprecated
@@ -1351,9 +1343,8 @@ public abstract class Context {
 		intent.sendIntent(this, 0, fillInIntent, null, null);
 	}
 
-	/* AOSP ContextImpl.sendBroadcastWithMultiplePermissions(): the permissions restrict the receivers, ATL has no other app */
 	public void sendBroadcastWithMultiplePermissions(Intent intent, String[] receiverPermissions) {
-		sendBroadcast(intent);
+		broadcast(intent, receiverPermissions, null).send(Activity.RESULT_OK);
 	}
 
 	/* AOSP ContextImpl.sendOrderedBroadcastAsUser(): ATL has the one user only */
@@ -1365,9 +1356,11 @@ public abstract class Context {
 		sendStickyOrderedBroadcast(intent, resultReceiver, scheduler, initialCode, initialData, initialExtras);
 	}
 
-	/* AOSP Context.getParams(): null unless the context was created by createContext(ContextParams) */
+	/** @hide Copied only to new contexts belonging to this package. */
+	protected ContextParams mContextParams;
+
 	public ContextParams getParams() {
-		return null;
+		return mContextParams;
 	}
 
 	public abstract Context createPackageContext(String packageName, int flags);
@@ -1407,31 +1400,16 @@ public abstract class Context {
 
 	public abstract Context createConfigurationContext(Configuration configuration);
 
-	/* AOSP ContextImpl.sendOrderedBroadcast(Intent, String, BroadcastReceiver, Handler, int, String, Bundle): the
-	 * receivers get the broadcast, then resultReceiver gets it last with the result, on scheduler or, when that is
-	 * null, on the main thread. ATL's receivers do not pass a result on, so the result receiver sees the initial
-	 * code, data and extras. */
 	public void sendOrderedBroadcast(Intent intent, String receiverPermission, BroadcastReceiver resultReceiver, Handler scheduler, int initialCode, String initialData, Bundle initialExtras) {
-		sendOrderedBroadcast(intent, receiverPermission);
-		if (resultReceiver == null)
-			return;
-		Context context = this;
-		(scheduler != null ? scheduler : new Handler(Looper.getMainLooper())).post(() -> {
-			resultReceiver.setResult(initialCode, initialData, initialExtras);
-			resultReceiver.onReceive(context, intent);
-		});
+		sendOrderedBroadcast(intent, initialCode, receiverPermission, null, resultReceiver, scheduler, initialData, initialExtras, null);
 	}
 
-	/* AOSP Context.sendOrderedBroadcast(Intent, String, Bundle) (API 31): the options (BroadcastOptions) only steer
-	 * the system's delivery */
 	public void sendOrderedBroadcast(Intent intent, String receiverPermission, Bundle options) {
-		sendOrderedBroadcast(intent, receiverPermission);
+		sendOrderedBroadcast(intent, Activity.RESULT_OK, receiverPermission, null, null, null, null, null, options);
 	}
 
-	/* AOSP Context.sendOrderedBroadcast(Intent, String, Bundle, BroadcastReceiver, Handler, int, String, Bundle)
-	 * (API 31): as the variant without options */
 	public void sendOrderedBroadcast(Intent intent, String receiverPermission, Bundle options, BroadcastReceiver resultReceiver, Handler scheduler, int initialCode, String initialData, Bundle initialExtras) {
-		sendOrderedBroadcast(intent, receiverPermission, resultReceiver, scheduler, initialCode, initialData, initialExtras);
+		sendOrderedBroadcast(intent, initialCode, receiverPermission, null, resultReceiver, scheduler, initialData, initialExtras, options);
 	}
 
 	/* AOSP Context.sendOrderedBroadcast(Intent, String, String, BroadcastReceiver, Handler, int, String, Bundle)
@@ -1443,7 +1421,8 @@ public abstract class Context {
 	/* AOSP Context.sendOrderedBroadcast(Intent, int, String, String, BroadcastReceiver, Handler, String, Bundle,
 	 * Bundle) (API 30) */
 	public void sendOrderedBroadcast(Intent intent, int initialCode, String receiverPermission, String receiverAppOp, BroadcastReceiver resultReceiver, Handler scheduler, String initialData, Bundle initialExtras, Bundle options) {
-		sendOrderedBroadcast(intent, receiverPermission, resultReceiver, scheduler, initialCode, initialData, initialExtras);
+		broadcast(intent, receiverPermissions(receiverPermission), options)
+		    .sendOrdered(resultReceiver, scheduler, initialCode, initialData, initialExtras);
 	}
 
 	public abstract Context createDisplayContext(Display display);
@@ -1467,32 +1446,44 @@ public abstract class Context {
 		throw new RuntimeException("Not implemented. Must override in a subclass.");
 	}
 
-	/* ATL has a single Context; an attribution tag does not change it */
 	public Context createAttributionContext(String attributionTag) {
-		return this;
+		ContextParams params = getParams();
+		return createContext(new ContextParams.Builder(params == null ? ContextParams.EMPTY : params)
+		    .setAttributionTag(attributionTag).build());
 	}
 
-	/* ATL has a single Context; attribution parameters do not change it (like createAttributionContext) */
+	/** @hide ContextImpl provides a cheaper copy with the same Resources. */
+	protected Context copyForParams() {
+		return createConfigurationContext(new Configuration());
+	}
+
 	public Context createContext(ContextParams contextParams) {
-		return this;
+		java.util.Objects.requireNonNull(contextParams);
+		Context copy = copyForParams();
+		if (copy == this)
+			throw new IllegalStateException("Context copy must have its own service cache");
+		copy.mContextParams = contextParams;
+		return copy;
 	}
 
-	/* ATL has a single (default) device; a device context is the same Context */
+	/* ATL has one physical device and no virtual device service. */
 	public Context createDeviceContext(int deviceId) {
-		return this;
+		if (deviceId != DEVICE_ID_DEFAULT)
+			throw new IllegalArgumentException("Invalid device ID " + deviceId);
+		ContextParams params = getParams();
+		return createContext(params == null ? ContextParams.EMPTY : params);
 	}
 
 	public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, String broadcastPermission, Handler scheduler) {
-		return registerReceiverInternal(receiver, filter, scheduler);
+		return registerReceiverInternal(receiver, filter, broadcastPermission, scheduler, 0);
 	}
 
-	/* there is only one app, so the export flags (RECEIVER_EXPORTED etc.) make no difference */
 	public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) {
-		return registerReceiver(receiver, filter);
+		return registerReceiverInternal(receiver, filter, null, null, flags);
 	}
 
 	public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, String broadcastPermission, Handler scheduler, int flags) {
-		return registerReceiver(receiver, filter, broadcastPermission, scheduler);
+		return registerReceiverInternal(receiver, filter, broadcastPermission, scheduler, flags);
 	}
 
 	public String[] fileList() {
@@ -1519,29 +1510,30 @@ public abstract class Context {
 	public abstract Context createContextForSplit(String splitName) throws android.content.pm.PackageManager.NameNotFoundException;
 
 	public String getAttributionTag() {
-		return null;
+		ContextParams params = getParams();
+		return params == null ? null : params.getAttributionTag();
 	}
 	public abstract boolean isDeviceProtectedStorage();
 
-	/* ATL: AOSP @hide isCredentialProtectedStorage(); ATL storage is never locked, so every context is */
+	/* ATL storage is never locked, but device and credential roots differ. */
 	public boolean isCredentialProtectedStorage() {
-		return true;
+		return !isDeviceProtectedStorage();
 	}
 
 	public Drawable getWallpaper() {
-		return null;
+		return atl_wallpaperManager().getDrawable();
 	}
 
 	/* AOSP ContextImpl: WallpaperManager.getDesiredMinimumWidth() asks the wallpaper service, which ATL does not have;
 	 * "if the returned value is <= 0, the caller should use the width of the default display" */
 	@Deprecated
 	public int getWallpaperDesiredMinimumWidth() {
-		return 0;
+		return atl_wallpaperManager().getDesiredMinimumWidth();
 	}
 
 	@Deprecated
 	public int getWallpaperDesiredMinimumHeight() {
-		return 0;
+		return atl_wallpaperManager().getDesiredMinimumHeight();
 	}
 
 	/* AOSP ContextImpl: PermissionControllerManager.revokeSelfPermissionsOnKill(); nothing is granted by a permission
@@ -1563,7 +1555,7 @@ public abstract class Context {
 	public abstract Context createCredentialProtectedStorageContext();
 
 	public AttributionSource getAttributionSource() {
-		return null;
+		return new AttributionSource(android.os.Process.myUid(), getOpPackageName(), getAttributionTag(), getParams());
 	}
 
 	public boolean moveSharedPreferencesFrom(Context sourceContext, String name) {

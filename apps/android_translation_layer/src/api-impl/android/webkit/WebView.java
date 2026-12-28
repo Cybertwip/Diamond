@@ -65,6 +65,7 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	private final Looper webViewThread = Looper.myLooper();
 	// the progress last reported to WebChromeClient.onProgressChanged(), AwContents.getMostRecentProgress()
 	private int progress = 100;
+	private android.graphics.Bitmap favicon;
 	// whether a WebView was made in this process (WebViewFactory.sProviderInstance != null)
 	private static boolean providerInitialized;
 	// WebViewFactory.sWebViewDisabled, see disableWebView()
@@ -225,15 +226,18 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		return progress;
 	}
 
-	/* AOSP WebView.set/getWebViewRenderProcessClient(): the client is kept per WebView. ATL's WebKit raises no
-	 * unresponsive/terminated events for it (nothing calls it), as for a renderer that never hangs */
-	private WebViewRenderProcessClient webViewRenderProcessClient;
+	private volatile WebViewRenderProcessClient webViewRenderProcessClient;
+	private java.util.concurrent.Executor rendererExecutor;
+	private volatile Renderer renderer;
+	private boolean rendererResponsive = true;
 
 	public void setWebViewRenderProcessClient(java.util.concurrent.Executor executor, WebViewRenderProcessClient client) {
+		rendererExecutor = java.util.Objects.requireNonNull(executor);
 		webViewRenderProcessClient = client;
 	}
 
 	public void setWebViewRenderProcessClient(WebViewRenderProcessClient client) {
+		rendererExecutor = null;
 		webViewRenderProcessClient = client;
 	}
 
@@ -280,7 +284,7 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 
 	/* AOSP WebView.copyBackForwardList() as Chromium's WebBackForwardListChromium: never null, a copy of this
 	 * WebView's history (empty, index -1, before the first page); the items as WebHistoryItemChromium: URL and
-	 * original URL of the entry, its title, no favicon (ATL receives none, see getFavicon()) */
+	 * original URL of the entry, its title and the favicon known at the time of the copy */
 	public WebBackForwardList copyBackForwardList() {
 		int[] currentIndex = {-1};
 		String[] entries = isDestroyed() ? null : native_getHistory(webkitWidget(), currentIndex);
@@ -295,7 +299,7 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		for (int i = 0; i < entries.length; i += 3) {
 			String url = internalToAppUrl(entries[i]);
 			String original = internalToAppUrl(entries[i + 1]);
-			items.add(new HistoryItem(url, original != null ? original : url, entries[i + 2]));
+			items.add(new HistoryItem(url, original != null ? original : url, entries[i + 2], WebIconDatabase.lookup(url)));
 		}
 		return new BackForwardList(items, currentIndex);
 	}
@@ -342,11 +346,13 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		private final String url;
 		private final String originalUrl;
 		private final String title;
+		private final android.graphics.Bitmap icon;
 
-		HistoryItem(String url, String originalUrl, String title) {
+		HistoryItem(String url, String originalUrl, String title, android.graphics.Bitmap icon) {
 			this.url = url;
 			this.originalUrl = originalUrl;
 			this.title = title;
+			this.icon = icon;
 		}
 
 		@Override
@@ -371,19 +377,66 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 
 		@Override
 		public android.graphics.Bitmap getFavicon() {
-			return null;
+			return icon;
 		}
 
 		@Override
 		protected synchronized HistoryItem clone() {
-			return new HistoryItem(url, originalUrl, title);
+			return new HistoryItem(url, originalUrl, title, icon);
 		}
 	}
 
-	/* AOSP WebView.getWebViewRenderProcess(): null when the WebView does not run its renderer in a separate
-	 * process; ATL's WebKit exposes no render process handle. */
+	// A new process after a crash gets a fresh handle. An old handle cannot
+	// terminate the next renderer, or a parked view reused by another page.
+	private final class Renderer extends WebViewRenderProcess {
+		private boolean stopping;
+
+		@Override public synchronized boolean terminate() {
+			if (renderer != this || stopping) return false;
+			stopping = true;
+			if (Looper.myLooper() != webViewThread) {
+				boolean posted = new android.os.Handler(webViewThread).post(() -> {
+					if (renderer == this && !native_terminateRenderer(webkitWidget())) {
+						synchronized (Renderer.this) { stopping = false; }
+					}
+				});
+				if (!posted) stopping = false;
+				return posted;
+			}
+			stopping = native_terminateRenderer(webkitWidget());
+			return stopping;
+		}
+	}
+
 	public WebViewRenderProcess getWebViewRenderProcess() {
-		return null;
+		return renderer;
+	}
+
+	void internalRendererEvent(int event) {
+		if (destroyed) return;
+		if (event == 3 || event == 4) {
+			renderer = null;
+			rendererResponsive = true;
+			final int priority = rendererRequestedPriority;
+			if (webViewClient != null) webViewClient.onRenderProcessGone(this, new RenderProcessGoneDetail() {
+				@Override public boolean didCrash() { return event == 4; }
+				@Override public int rendererPriorityAtExit() { return priority; }
+			});
+			return;
+		}
+		if (renderer == null) renderer = new Renderer();
+		if (event == 0 || rendererResponsive == (event == 1)) return;
+		rendererResponsive = event == 1;
+		WebViewRenderProcessClient client = webViewRenderProcessClient;
+		if (client == null) return;
+		Renderer process = renderer;
+		Runnable callback = () -> {
+			if (process != renderer || client != webViewRenderProcessClient) return;
+			if (event == 1) client.onRenderProcessResponsive(this, process);
+			else client.onRenderProcessUnresponsive(this, process);
+		};
+		if (rendererExecutor == null) callback.run();
+		else rendererExecutor.execute(callback);
 	}
 
 	/* WebKitGTK has no Android viewport limits. Use the default mobile page scale range. */
@@ -412,9 +465,34 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		setPageZoom(pageZoom * zoomFactor);
 	}
 
-	/* AOSP: sets the page's online state (navigator.onLine); WebKit follows the host's network state, so nothing
-	 * to set. enableSlowWholeDocumentDraw(): Chromium-only drawing mode, WebKit always paints the whole page. */
-	public void setNetworkAvailable(boolean networkUp) {}
+	private volatile Boolean networkAvailable;
+
+	/* Like Android this changes navigator.onLine and online/offline events.
+	 * The application's own request policy remains independent. */
+	private static String networkScript(boolean online, boolean notify) {
+		return "(function(){const old=navigator.onLine;Object.defineProperty(navigator,'onLine',"
+				+ "{get:function(){return " + online + ";},configurable:true});"
+				+ (notify ? "if(old!==" + online + ")window.dispatchEvent(new Event('"
+						+ (online ? "online" : "offline") + "'));" : "") + "})();";
+	}
+
+	public void setNetworkAvailable(boolean networkUp) {
+		if (destroyed || Boolean.valueOf(networkUp).equals(networkAvailable)) return;
+		networkAvailable = networkUp;
+		evaluateJavascript(networkScript(networkUp, true), null);
+	}
+
+	@Override public boolean requestFocus(int direction, android.graphics.Rect previouslyFocusedRect) {
+		boolean focused = super.requestFocus(direction, previouslyFocusedRect);
+		if (focused && !destroyed && widget != 0 && webViewThread != null && !isInTouchMode()
+				&& (settings == null || settings.getNeedInitialFocus())) {
+			evaluateJavascript("(function(){if(document.activeElement!==document.body)return;"
+					+ "const target=document.querySelector('a[href],button:enabled,input:enabled:not([type=hidden]),"
+					+ "textarea:enabled,select:enabled,[tabindex=\"0\"]');"
+					+ "if(target)target.focus({preventScroll:true});})();", null);
+		}
+		return focused;
+	}
 
 	public static void enableSlowWholeDocumentDraw() {
 		getFactory();
@@ -447,10 +525,17 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	/* WebKitGTK has no floating Android zoom controls. */
 	public void invokeZoomPicker() {}
 
-	/* AOSP WebView.getFavicon() is the provider's page icon, null until one was received; ATL does not deliver
-	 * page icons. */
 	public android.graphics.Bitmap getFavicon() {
-		return null;
+		return favicon == null || favicon.isRecycled() ? null : favicon;
+	}
+
+	void internalFaviconChanged(String url, byte[] png) {
+		if (destroyed || png == null || png.length == 0) return;
+		android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+		if (bitmap == null) return;
+		favicon = bitmap;
+		WebIconDatabase.received(internalToAppUrl(url), bitmap);
+		if (webChromeClient != null) webChromeClient.onReceivedIcon(this, bitmap);
 	}
 
 	/* AOSP WebView.setRendererPriorityPolicy(): WebViewChromium maps the priority to AwContents' (an unknown one
@@ -631,10 +716,10 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		                   null);
 	}
 
-	/* ViewGroup members (deprecated drawing caches), not present on ATL's ViewGroup: no effect, as on Android 16 */
-	public void setAlwaysDrawnWithCacheEnabled(boolean enabled) {}
+	/* Preserve ViewGroup's cache flags for callers that read them back. */
+	public void setAlwaysDrawnWithCacheEnabled(boolean enabled) { super.setAlwaysDrawnWithCacheEnabled(enabled); }
 
-	public void setAnimationCacheEnabled(boolean enabled) {}
+	public void setAnimationCacheEnabled(boolean enabled) { super.setAnimationCacheEnabled(enabled); }
 
 	/* AOSP WebViewFactory.setDataDirectorySuffix() */
 	public static void setDataDirectorySuffix(String suffix) {
@@ -868,23 +953,32 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	@Export
 	byte[] internalShouldInterceptRequest(String url, String method, String headers, boolean forMainFrame) throws java.io.IOException {
 		WebViewClient client = webViewClient;
-		if (client == null)
-			return null;
+		if (client == null && (forMainFrame || headers.isEmpty())) return null;
 		final Map<String, String> requestHeaders = new HashMap<>();
 		for (String header : headers.split("\u001f")) {
 			int colon = header.indexOf(": ");
 			if (colon > 0)
 				requestHeaders.put(header.substring(0, colon), header.substring(colon + 2));
 		}
-		final android.net.Uri uri = android.net.Uri.parse(url);
-		WebResourceResponse response = client.shouldInterceptRequest(this, new WebResourceRequest() {
+		boolean worker = !forMainFrame && ServiceWorkerController.isWorkerRequest(requestHeaders);
+		if (!worker && client == null) return null;
+		final android.net.Uri uri = android.net.Uri.parse(internalToAppUrl(url));
+		WebResourceRequest request = new WebResourceRequest() {
 			public android.net.Uri getUrl() { return uri; }
 			public boolean isForMainFrame() { return forMainFrame; }
+			// The web process filters out redirects before sending this event.
 			public boolean isRedirect() { return false; }
-			public boolean hasGesture() { return false; }
+			public boolean hasGesture() {
+				for (Map.Entry<String, String> entry : requestHeaders.entrySet()) {
+					if ("Sec-Fetch-User".equalsIgnoreCase(entry.getKey())) return "?1".equals(entry.getValue());
+				}
+				return false;
+			}
 			public String getMethod() { return method; }
 			public Map<String, String> getRequestHeaders() { return requestHeaders; }
-		});
+		};
+		WebResourceResponse response = worker ? ServiceWorkerController.getInstance().intercept(request)
+				: client.shouldInterceptRequest(this, request);
 		if (response == null)
 			return null;
 		StringBuilder head = new StringBuilder();
@@ -898,12 +992,12 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		head.append('\n');
 		java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
 		out.write(head.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-		InputStream data = response.getData();
-		if (data != null) {
-			byte[] buffer = new byte[16384];
-			for (int n; (n = data.read(buffer)) > 0;)
-				out.write(buffer, 0, n);
-			data.close();
+		try (InputStream data = response.getData()) {
+			if (data != null) {
+				byte[] buffer = new byte[16384];
+				for (int n; (n = data.read(buffer)) > 0;)
+					out.write(buffer, 0, n);
+			}
 		}
 		return out.toByteArray();
 	}
@@ -916,8 +1010,9 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		url = internalToAppUrl(url);
 		if (loadState == /*WEBKIT_LOAD_STARTED*/ 0) {
 			progress = 10;
+			favicon = WebIconDatabase.lookup(url);
 			if (webViewClient != null)
-				webViewClient.onPageStarted(this, url, null);
+				webViewClient.onPageStarted(this, url, getFavicon());
 			if (!destroyed && webChromeClient != null)
 				webChromeClient.onProgressChanged(this, 10);
 		} else if (loadState == /*WEBKIT_LOAD_FINISHED*/ 3) {
@@ -933,6 +1028,7 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 
 	@Export
 	void internalUpdateVisitedHistory(String url, boolean reload) {
+		if (!destroyed && renderer == null) internalRendererEvent(0);
 		if (!destroyed && webViewClient != null && !TextUtils.isEmpty(url))
 			webViewClient.doUpdateVisitedHistory(this, internalToAppUrl(url), reload);
 	}
@@ -941,6 +1037,44 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	void internalTitleChanged(String title) {
 		if (!destroyed && webChromeClient != null && title != null)
 			webChromeClient.onReceivedTitle(this, title);
+	}
+
+	// script-dialog is synchronous in WebKit unless we retain the dialog.
+	// Finish after the signal returns, including when an app calls confirm()
+	// from inside its WebChromeClient callback.
+	private final Set<JsResult> dialogs = new java.util.HashSet<>();
+
+	boolean internalScriptDialog(long handle, int kind, String url, String message, String initial) {
+		WebChromeClient client = webChromeClient;
+		if (destroyed || client == null) return false;
+		android.os.Handler handler = new android.os.Handler(webViewThread);
+		JsResult.ResultReceiver receiver = response -> handler.post(() -> {
+			dialogs.remove(response);
+			String value = response instanceof JsPromptResult ? ((JsPromptResult)response).getStringResult() : null;
+			native_finishScriptDialog(handle, response.getResult(), value);
+		});
+		JsResult result = kind == 2 ? new JsPromptResult(receiver) : new JsResult(receiver);
+		dialogs.add(result);
+		boolean handled;
+		url = internalToAppUrl(url);
+		try {
+			switch (kind) {
+				case 0: handled = client.onJsAlert(this, url, message, result); break;
+				case 1: handled = client.onJsConfirm(this, url, message, result); break;
+				case 2: handled = client.onJsPrompt(this, url, message, initial, (JsPromptResult)result); break;
+				case 3: handled = client.onJsBeforeUnload(this, url, message, result); break;
+				default: handled = false;
+			}
+		} catch (RuntimeException e) {
+			Log.e(TAG, "WebChromeClient script dialog failed", e);
+			result.cancel();
+			return true;
+		}
+		if (!handled && result.releaseToWebKit()) {
+			dialogs.remove(result);
+			return false;
+		}
+		return true;
 	}
 
 	/* as Chromium's AwContentsClientBridge.newDownload(): url, the user agent, Content-Disposition, MIME type and
@@ -1143,14 +1277,19 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		return true;
 	}
 
-	/* AOSP WebView.clearView() (deprecated): AwContents shows only the background until the next page draws.
-	 * WebKitGTK has no call to blank its drawing, so the page stays visible. */
+	/* Hide this document until the next load without adding an about:blank
+	 * history entry or discarding the current URL. */
 	@Deprecated
-	public void clearView() {}
+	public void clearView() {
+		if (!destroyed)
+			evaluateJavascript("if(document.documentElement)document.documentElement.style.setProperty('visibility','hidden','important');", null);
+	}
 
-	/* AOSP WebView.freeMemory() (deprecated): WebViewChromium does nothing, the engine manages its memory */
+	/* Ask WebKit to drop the memory cache only. */
 	@Deprecated
-	public void freeMemory() {}
+	public void freeMemory() {
+		if (!destroyed) clearCache(false);
+	}
 
 	/* AOSP WebView.setCertificate() and setMapTrackballToArrowKeys() (deprecated): WebViewChromium does nothing */
 	@Deprecated
@@ -1670,6 +1809,8 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		    + "ls.slice().forEach(function(f){f(e);});};"
 		    + "Object.defineProperty(window,name,{value:o,writable:true,configurable:true});});"
 		    + "return function(name,data){if(d[name])d[name](data);};})");
+		Boolean online = networkAvailable;
+		if (online != null) scripts.add(networkScript(online, false));
 		for (DocumentStartScript entry : documentStartScripts) {
 			if (entry.matcher.matches(origin))
 				scripts.add(entry.script);
@@ -1806,6 +1947,10 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 		if (destroyed)
 			return;
 		destroyed = true;
+		favicon = null;
+		renderer = null;
+		for (JsResult result : dialogs) result.cancel();
+		dialogs.clear();
 		paused = false;
 		customView = null;
 		exitFullScreen();
@@ -2212,6 +2357,8 @@ public class WebView extends android.widget.AbsoluteLayout implements ViewGroup.
 	private native long native_enterFullscreen(long widget, long fullScreenWidget);
 	private native long native_exitFullscreen(long widget, long placeholder);
 	private static native void native_finishFileChooser(long request, String[] paths);
+	private static native void native_finishScriptDialog(long handle, boolean confirmed, String value);
+	private static native boolean native_terminateRenderer(long widget);
 	private static native void native_finishPermission(long request, boolean allow);
 	static native void native_releaseRequest(long request);
 	private native void native_postToFrame(long widget, long frame, long document, String name, String data);

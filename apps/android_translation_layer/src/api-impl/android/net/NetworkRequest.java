@@ -87,6 +87,10 @@ public class NetworkRequest implements android.os.Parcelable {
 		return networkCapabilities.getNetworkSpecifier();
 	}
 
+	public java.util.Set<Integer> getSubscriptionIds() {
+		return networkCapabilities.getSubscriptionIds();
+	}
+
 	public boolean hasCapability(int capability) {
 		return networkCapabilities.hasCapability(capability);
 	}
@@ -151,6 +155,4 @@ public class NetworkRequest implements android.os.Parcelable {
 			return new NetworkRequest[size];
 		}
 	};
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public java.util.Set<java.lang.Integer> getSubscriptionIds() { return new java.util.HashSet<>(); }
 }

@@ -324,37 +324,45 @@ public class ContentResolver {
 	}
 
 	public ParcelFileDescriptor openFileDescriptor(Uri uri, String mode) throws FileNotFoundException {
+		return openFileDescriptor(uri, mode, null);
+	}
+
+	public ParcelFileDescriptor openFileDescriptor(Uri uri, String mode, CancellationSignal signal) throws FileNotFoundException {
+		Objects.requireNonNull(uri, "uri");
+		Objects.requireNonNull(mode, "mode");
+		if (signal != null)
+			signal.throwIfCanceled();
 		String path = mWrapped != null ? null : filePath(uri);
 		if (path != null) {
 			return ParcelFileDescriptor.open(new File(path), ParcelFileDescriptor.parseMode(mode));
 		} else {
 			ContentProvider provider = providerFor(uri.getAuthority());
 			if (provider != null)
-				return provider.openFile(uri, mode);
+				return provider.openFile(uri, mode, signal);
 			else
 				throw new FileNotFoundException("No content provider: " + uri);
 		}
 	}
 
-	public ParcelFileDescriptor openFileDescriptor(Uri uri, String mode, CancellationSignal signal) throws FileNotFoundException {
-		return openFileDescriptor(uri, mode);
+	public AssetFileDescriptor openAssetFileDescriptor(Uri uri, String mode) throws FileNotFoundException {
+		return openAssetFileDescriptor(uri, mode, null);
 	}
 
-	public AssetFileDescriptor openAssetFileDescriptor(Uri uri, String mode) throws FileNotFoundException {
+	public AssetFileDescriptor openAssetFileDescriptor(Uri uri, String mode, CancellationSignal signal) throws FileNotFoundException {
+		Objects.requireNonNull(uri, "uri");
+		Objects.requireNonNull(mode, "mode");
+		if (signal != null)
+			signal.throwIfCanceled();
 		String path = mWrapped != null ? null : filePath(uri);
 		if (path != null) {
 			return new AssetFileDescriptor(ParcelFileDescriptor.open(new File(path), ParcelFileDescriptor.parseMode(mode)), 0, AssetFileDescriptor.UNKNOWN_LENGTH);
 		} else {
 			ContentProvider provider = providerFor(uri.getAuthority());
 			if (provider != null)
-				return provider.openAssetFile(uri, mode);
+				return provider.openAssetFile(uri, mode, signal);
 			else
 				throw new FileNotFoundException("No content provider: " + uri);
 		}
-	}
-
-	public AssetFileDescriptor openAssetFileDescriptor(Uri uri, String mode, CancellationSignal signal) throws FileNotFoundException {
-		return openAssetFileDescriptor(uri, mode);
 	}
 
 	/** @hide AOSP ContentResolver.openTypedAssetFile(): the same as openTypedAssetFileDescriptor() */
@@ -363,12 +371,20 @@ public class ContentResolver {
 	}
 
 	public final AssetFileDescriptor openTypedAssetFileDescriptor(Uri uri, String mimeType, Bundle opts) throws FileNotFoundException {
-		/* FIXME */
-		return openAssetFileDescriptor(uri, "r");
+		return openTypedAssetFileDescriptor(uri, mimeType, opts, null);
 	}
 
 	public final AssetFileDescriptor openTypedAssetFileDescriptor(Uri uri, String mimeType, Bundle opts, CancellationSignal cancellationSignal) throws FileNotFoundException {
-		return openTypedAssetFileDescriptor(uri, mimeType, opts);
+		Objects.requireNonNull(uri, "uri");
+		Objects.requireNonNull(mimeType, "mimeType");
+		if (cancellationSignal != null)
+			cancellationSignal.throwIfCanceled();
+		if (mWrapped == null && SCHEME_FILE.equals(uri.getScheme()))
+			return openAssetFileDescriptor(uri, "r", cancellationSignal);
+		ContentProvider provider = providerFor(uri.getAuthority());
+		if (provider == null)
+			throw new FileNotFoundException("No content provider: " + uri);
+		return provider.openTypedAssetFile(uri, mimeType, opts, cancellationSignal);
 	}
 
 	public InputStream openInputStream(Uri uri) throws FileNotFoundException {
@@ -386,6 +402,9 @@ public class ContentResolver {
 	}
 
 	public Cursor query(Uri uri, String[] projection, Bundle queryArgs, CancellationSignal cancellationSignal) {
+		Objects.requireNonNull(uri, "uri");
+		if (cancellationSignal != null)
+			cancellationSignal.throwIfCanceled();
 		String path = mWrapped != null ? null : filePath(uri);
 		ContentProvider provider = path == null ? providerFor(uri.getAuthority()) : null;
 		if (provider != null) {

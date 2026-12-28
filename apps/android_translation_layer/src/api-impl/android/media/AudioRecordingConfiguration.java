@@ -6,7 +6,7 @@ import java.util.Arrays;
 import java.util.List;
 
 /* AOSP media/java/android/media/AudioRecordingConfiguration.java. ATL has no AudioService; the
- * configurations describe the app's own active AudioRecords (AudioRecord.activeRecordingConfigurations()),
+ * configurations describe the app's own active AudioRecords and MediaRecorders,
  * which is what AudioService reports to an unprivileged app (anonymized, uid -1, no package name). The
  * device is ATL's one input (AudioManager.getDevices()). */
 public final class AudioRecordingConfiguration implements android.os.Parcelable {

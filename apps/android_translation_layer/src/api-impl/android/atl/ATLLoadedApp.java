@@ -2,6 +2,7 @@ package android.atl;
 
 import android.annotation.NonNull;
 import android.app.Activity;
+import android.app.ActivityManager.RunningServiceInfo;
 import android.app.AppComponentFactory;
 import android.app.Application;
 import android.app.ContextImpl;
@@ -520,6 +521,7 @@ public final class ATLLoadedApp {
 		ClassLoader cl = getActivityClassLoader(info);
 		Activity activity = app_component_factory.instantiateActivity(cl, activityClass, intent);
 		activity.component = new ComponentName(pkg.packageName, className);
+		if (info != null) activity.atlLaunchMode = info.launchMode;
 		intent.setComponent(activity.component);
 		activity.intent = intent;
 		Resources r = this.createDefaultResources();
@@ -547,6 +549,8 @@ public final class ATLLoadedApp {
 	/* ActiveServices' ServiceRecord: a running service of the app and what keeps it running */
 	private static final class ServiceRecord {
 		final Service service;
+		final long created = android.os.SystemClock.elapsedRealtime();
+		long lastActivity = android.os.SystemClock.uptimeMillis();
 		final int flags; // ServiceInfo.flags
 		boolean startRequested;
 		int lastStartId;
@@ -558,6 +562,32 @@ public final class ATLLoadedApp {
 			this.service = service;
 			this.flags = flags;
 		}
+	}
+
+	/** @hide Snapshot only this app's services. Do not call application code under the record lock. */
+	public java.util.List<RunningServiceInfo> runningServices(int limit) {
+		java.util.List<RunningServiceInfo> result = new java.util.ArrayList<>();
+		String process = ATLProcess.myProcessName();
+		synchronized (running_services) {
+			for (Map.Entry<String, ServiceRecord> item : running_services.entrySet()) {
+				if (result.size() >= limit) break;
+				ServiceRecord record = item.getValue();
+				RunningServiceInfo info = new RunningServiceInfo();
+				info.service = new android.content.ComponentName(pkg.packageName, item.getKey());
+				info.process = process;
+				info.pid = android.os.Process.myPid();
+				info.uid = android.os.Process.myUid();
+				info.foreground = record.service.atlIsForeground();
+				info.started = record.startRequested;
+				info.activeSince = record.created;
+				info.lastActivityTime = record.lastActivity;
+				info.clientCount = record.connections.size();
+				info.flags = (info.foreground ? RunningServiceInfo.FLAG_FOREGROUND : 0)
+				    | (info.started ? RunningServiceInfo.FLAG_STARTED : 0);
+				result.add(info);
+			}
+		}
+		return result;
 	}
 
 	private ServiceRecord getServiceRecord(String className) {
@@ -714,6 +744,7 @@ public final class ATLLoadedApp {
 
 					if (serviceConnection != null) {
 						synchronized (running_services) {
+							r.lastActivity = android.os.SystemClock.uptimeMillis();
 							r.connections.put(serviceConnection, flags);
 						}
 						if (r.bindIntent == null)
@@ -729,6 +760,7 @@ public final class ATLLoadedApp {
 					} else {
 						int startId;
 						synchronized (running_services) {
+							r.lastActivity = android.os.SystemClock.uptimeMillis();
 							r.startRequested = true;
 							startId = ++r.lastStartId;
 						}
@@ -882,39 +914,7 @@ public final class ATLLoadedApp {
 
 	/* resultCode: what the receivers' getResultCode() gives (Context.sendBroadcastWithResultCode()) */
 	public void receiveBroadcast(Context context, Intent intent, int resultCode) {
-		ComponentName component = intent.getComponent();
-		for (PackageParser.Activity receiver : pkg.receivers) {
-			// an explicit broadcast goes only to its receiver, whatever its intent filters
-			if (component != null) {
-				if (component.getPackageName().equals(pkg.packageName) && component.getClassName().equals(receiver.className))
-					deliverBroadcast(receiver, context, intent, resultCode);
-				continue;
-			}
-			if (receiver.intents == null)
-				continue;
-			for (PackageParser.IntentInfo intentInfo : receiver.intents) {
-				if (intentInfo.matchAction(intent.getAction())) {
-					deliverBroadcast(receiver, context, intent, resultCode);
-				}
-			}
-		}
-	}
-
-	private void deliverBroadcast(PackageParser.Activity receiver, Context context, Intent intent, int resultCode) {
-		try {
-			/* ActivityThread.handleReceiver(): with the class loader of the application's base context, or of its
-			 * split's context */
-			Context receiverContext = getApplication().getBaseContext();
-			if (receiver.info.splitName != null)
-				receiverContext = receiverContext.createContextForSplit(receiver.info.splitName);
-			ClassLoader cl = receiverContext.getClassLoader();
-			BroadcastReceiver receiverInstance = app_component_factory.instantiateReceiver(cl, receiver.className, intent);
-			receiverInstance.setResultCode(resultCode);
-			// a receiver of another package runs with that package's context, as in its own process
-			receiverInstance.onReceive(pkg.packageName.equals(context.getPackageName()) ? context : getApplication(), intent);
-		} catch (ReflectiveOperationException | PackageManager.NameNotFoundException e) {
-			Slog.e(TAG, "startService: failed to receive broadcast " + receiver.className, e);
-		}
+		Context.dispatchManifestBroadcast(this, context, intent, resultCode);
 	}
 
 	/* the window of the process: there is one, and the activities of every package that runs here (Play

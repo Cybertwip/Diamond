@@ -137,8 +137,7 @@ public class AbsoluteLayout extends ViewGroup {
 
 	@Override
 	protected ViewGroup.LayoutParams generateLayoutParams(ViewGroup.LayoutParams p) {
-		//return new LayoutParams(p);
-		return p;
+		return new LayoutParams(p);
 	}
 
 	@Override

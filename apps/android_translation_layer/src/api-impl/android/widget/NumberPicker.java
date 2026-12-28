@@ -42,6 +42,7 @@ public class NumberPicker extends LinearLayout {
 	private int mMinValue;
 	private int mMaxValue;
 	private int mValue;
+	private int mSelectionDividerHeight;
 	private OnValueChangeListener mOnValueChangeListener;
 	private OnScrollListener mOnScrollListener;
 	private Formatter mFormatter;
@@ -64,6 +65,12 @@ public class NumberPicker extends LinearLayout {
 	public NumberPicker(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
 		super(context, attrs, defStyleAttr, defStyleRes);
 		setOrientation(VERTICAL);
+		android.content.res.TypedArray a = context.obtainStyledAttributes(attrs,
+		    com.android.internal.R.styleable.NumberPicker, defStyleAttr, defStyleRes);
+		mSelectionDividerHeight = a.getDimensionPixelSize(
+		    com.android.internal.R.styleable.NumberPicker_selectionDividerHeight,
+		    (int)(2 * getResources().getDisplayMetrics().density));
+		a.recycle();
 		mIncrementButton = new Button(context);
 		mIncrementButton.setText("+");
 		mIncrementButton.setOnClickListener(v -> changeValueByOne(true));
@@ -178,10 +185,13 @@ public class NumberPicker extends LinearLayout {
 		mInputText.setEnabled(enabled);
 	}
 
-	public void setSelectionDividerHeight(int height) {}
+	public void setSelectionDividerHeight(int height) {
+		mSelectionDividerHeight = height;
+		invalidate();
+	}
 
 	public int getSelectionDividerHeight() {
-		return 0;
+		return mSelectionDividerHeight;
 	}
 
 	public void setTextColor(int color) {

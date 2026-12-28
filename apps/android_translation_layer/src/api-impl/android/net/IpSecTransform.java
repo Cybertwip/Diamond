@@ -1,16 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-only
 package android.net;
 
-/* AOSP frameworks/base/net/IpSecTransform.java (public API surface; no backing network service in ATL, bodies follow the AOSP no-service path) */
-public final class IpSecTransform implements java.lang.AutoCloseable {
-    public void close() {  }
-    public void requestIpSecTransformState(java.util.concurrent.Executor arg0, android.os.OutcomeReceiver<android.net.IpSecTransformState,java.lang.RuntimeException> arg1) {  }
+import android.content.Context;
+import android.os.OutcomeReceiver;
+import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.util.Objects;
+import java.util.concurrent.Executor;
 
-    public static class Builder {
-        public Builder(android.content.Context arg0)  {}
-        public android.net.IpSecTransform buildTransportModeTransform(java.net.InetAddress arg0, android.net.IpSecManager.SecurityParameterIndex arg1) throws java.io.IOException, android.net.IpSecManager.ResourceUnavailableException, android.net.IpSecManager.SpiUnavailableException { return null; }
-        public android.net.IpSecTransform.Builder setAuthenticatedEncryption(android.net.IpSecAlgorithm arg0) { return this; }
-        public android.net.IpSecTransform.Builder setAuthentication(android.net.IpSecAlgorithm arg0) { return this; }
-        public android.net.IpSecTransform.Builder setEncryption(android.net.IpSecAlgorithm arg0) { return this; }
-        public android.net.IpSecTransform.Builder setIpv4Encapsulation(android.net.IpSecManager.UdpEncapsulationSocket arg0, int arg1) { return null; }
-    }
+public final class IpSecTransform implements AutoCloseable {
+	private volatile boolean closed;
+
+	private IpSecTransform() {}
+
+	@Override public void close() { closed = true; }
+
+	void checkOpen() {
+		if (closed) throw new IllegalStateException("IpSecTransform");
+	}
+
+	public void requestIpSecTransformState(Executor executor, OutcomeReceiver<IpSecTransformState, RuntimeException> receiver) {
+		Objects.requireNonNull(receiver);
+		checkOpen();
+		Objects.requireNonNull(executor).execute(() -> receiver.onError(new UnsupportedOperationException("IpSecService")));
+	}
+
+	public static class Builder {
+		private IpSecAlgorithm encryption, authentication, authenticatedEncryption;
+		private IpSecManager.UdpEncapsulationSocket localSocket;
+		private int remotePort;
+
+		public Builder(Context context) {
+			Objects.requireNonNull(context);
+		}
+
+		public Builder setEncryption(IpSecAlgorithm algorithm) {
+			encryption = Objects.requireNonNull(algorithm);
+			return this;
+		}
+
+		public Builder setAuthentication(IpSecAlgorithm algorithm) {
+			authentication = Objects.requireNonNull(algorithm);
+			return this;
+		}
+
+		public Builder setAuthenticatedEncryption(IpSecAlgorithm algorithm) {
+			authenticatedEncryption = Objects.requireNonNull(algorithm);
+			return this;
+		}
+
+		public Builder setIpv4Encapsulation(IpSecManager.UdpEncapsulationSocket socket, int remotePort) {
+			if (Objects.requireNonNull(socket).getFileDescriptor() == null)
+				throw new IllegalArgumentException("Invalid UdpEncapsulationSocket");
+			localSocket = socket;
+			this.remotePort = remotePort;
+			return this;
+		}
+
+		public IpSecTransform buildTransportModeTransform(InetAddress source, IpSecManager.SecurityParameterIndex spi)
+				throws IOException, IpSecManager.ResourceUnavailableException, IpSecManager.SpiUnavailableException {
+			Objects.requireNonNull(source);
+			Objects.requireNonNull(spi).checkOpen();
+			if (source.isAnyLocalAddress()) throw new IllegalArgumentException();
+			if (localSocket != null && (!(source instanceof Inet4Address) || localSocket.getFileDescriptor() == null
+			    || remotePort < 1 || remotePort > 65535)) throw new IllegalArgumentException();
+			if (authenticatedEncryption != null) {
+				if (authentication != null || encryption != null || !authenticatedEncryption.isAead())
+					throw new IllegalArgumentException();
+			} else if ((authentication == null && encryption == null)
+			    || (authentication != null && !authentication.isAuthentication())
+			    || (encryption != null && !encryption.isEncryption())) {
+				throw new IllegalArgumentException();
+			}
+			throw new IpSecManager.ResourceUnavailableException("IpSecService");
+		}
+	}
 }

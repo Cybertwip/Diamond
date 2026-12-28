@@ -133,7 +133,20 @@ public final class CardEmulation {
 	}
 
 	public boolean registerAidsForService(ComponentName service, String category, List<String> aids) {
+		// AidGroup validates the entire group before contacting the NFC service.
+		if (aids == null || aids.isEmpty() || aids.size() > 256)
+			throw new IllegalArgumentException("Invalid AID group size");
+		for (String aid : aids) {
+			if (!isValidAid(aid)) throw new IllegalArgumentException("Invalid AID");
+		}
 		return false;
+	}
+
+	private static final Pattern AID_PATTERN = Pattern.compile("(?:[0-9A-Fa-f]{2}){5,16}[*#]?");
+
+	/** @hide */
+	public static boolean isValidAid(String aid) {
+		return aid != null && AID_PATTERN.matcher(aid).matches();
 	}
 
 	public boolean unsetOffHostForService(ComponentName service) {

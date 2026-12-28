@@ -445,19 +445,40 @@ public class ActivityManager {
 		};
 	}
 
+	static final ActivityRecords records = new ActivityRecords();
+	public static final int RECENT_WITH_EXCLUDED = 1;
+
 	public static class AppTask {
+		private final int taskId;
+
+		public AppTask() { this(-1); }
+		private AppTask(int id) { taskId = id; }
+
 		public RecentTaskInfo getTaskInfo() {
-			return new RecentTaskInfo();
+			RecentTaskInfo result = new RecentTaskInfo();
+			if (!records.describe(result, taskId, true)) return null;
+			result.id = result.persistentId = taskId;
+			return result;
 		}
 
-		/* AOSP AppTask.finishAndRemoveTask()/setExcludeFromRecents(): calls into the task of the
-		 * ActivityTaskManager. getAppTasks() here is always empty, so no AppTask exists to receive it. */
-		public void finishAndRemoveTask() {}
+		public void finishAndRemoveTask() {
+			Activity current = records.top(taskId);
+			if (current != null) current.runOnUiThread(() -> {
+				Activity top = records.top(taskId);
+				if (top != null) top.finishAndRemoveTask();
+			});
+		}
 
-		public void setExcludeFromRecents(boolean exclude) {}
+		public void moveToFront() { bringToFront(taskId); }
+
+		public void setExcludeFromRecents(boolean exclude) { records.exclude(taskId, exclude); }
 	}
+
 	public List<ActivityManager.AppTask> getAppTasks() {
-		return new ArrayList<>();
+		Integer task = records.currentId();
+		List<AppTask> result = new ArrayList<>(1);
+		if (task != null) result.add(new AppTask(task));
+		return result;
 	}
 
 	/* AOSP ActivityManager.RecentTaskInfo/RunningTaskInfo (Android 16): extend TaskInfo, which holds
@@ -560,11 +581,30 @@ public class ActivityManager {
 	}
 
 	public List<RecentTaskInfo> getRecentTasks(int maxNum, int flags) {
-		return new ArrayList<>();
+		List<RecentTaskInfo> result = new ArrayList<>(1);
+		Integer task = records.currentId();
+		if (maxNum > 0 && task != null) {
+			RecentTaskInfo recent = new RecentTaskInfo();
+			if (records.describe(recent, task, (flags & RECENT_WITH_EXCLUDED) != 0)) {
+				recent.id = recent.persistentId = task;
+				result.add(recent);
+			}
+		}
+		return result;
 	}
 
 	public List<RunningTaskInfo> getRunningTasks(int maxNum) {
-		return new ArrayList<>();
+		List<RunningTaskInfo> result = new ArrayList<>(1);
+		Integer task = records.currentId();
+		if (maxNum > 0 && task != null) {
+			RunningTaskInfo running = new RunningTaskInfo();
+			if (records.describe(running, task, true)) {
+				running.id = task;
+				running.numRunning = running.numActivities;
+				result.add(running);
+			}
+		}
+		return result;
 	}
 
 	public List<ActivityManager.ProcessErrorStateInfo> getProcessesInErrorState() {
@@ -582,9 +622,15 @@ public class ActivityManager {
 		public int clientCount;
 		public int clientPackageCount;
 		public int crashCount;
+		public long lastActivityTime;
 		public long restarting;
 		public int flags;
 		public String clientPackage;
+		public int clientLabel;
+		public static final int FLAG_STARTED = 1;
+		public static final int FLAG_FOREGROUND = 2;
+		public static final int FLAG_SYSTEM_PROCESS = 4;
+		public static final int FLAG_PERSISTENT_PROCESS = 8;
 
 		public RunningServiceInfo() {
 		}
@@ -593,28 +639,63 @@ public class ActivityManager {
 			return 0;
 		}
 
-		public void writeToParcel(Parcel dest, int flags) {
-			return;
+		public void writeToParcel(Parcel dest, int parcelFlags) {
+			ComponentName.writeToParcel(service, dest);
+			dest.writeInt(pid);
+			dest.writeInt(uid);
+			dest.writeString(process);
+			dest.writeInt(foreground ? 1 : 0);
+			dest.writeLong(activeSince);
+			dest.writeInt(started ? 1 : 0);
+			dest.writeInt(clientCount);
+			dest.writeInt(crashCount);
+			dest.writeLong(lastActivityTime);
+			dest.writeLong(restarting);
+			dest.writeInt(flags);
+			dest.writeString(clientPackage);
+			dest.writeInt(clientLabel);
 		}
 
 		public void readFromParcel(Parcel source) {
-			return;
+			service = ComponentName.readFromParcel(source);
+			pid = source.readInt();
+			uid = source.readInt();
+			process = source.readString();
+			foreground = source.readInt() != 0;
+			activeSince = source.readLong();
+			started = source.readInt() != 0;
+			clientCount = source.readInt();
+			crashCount = source.readInt();
+			lastActivityTime = source.readLong();
+			restarting = source.readLong();
+			flags = source.readInt();
+			clientPackage = source.readString();
+			clientLabel = source.readInt();
 		}
+
+		public static final Parcelable.Creator<RunningServiceInfo> CREATOR = new Parcelable.Creator<RunningServiceInfo>() {
+			public RunningServiceInfo createFromParcel(Parcel in) {
+				RunningServiceInfo result = new RunningServiceInfo();
+				result.readFromParcel(in);
+				return result;
+			}
+			public RunningServiceInfo[] newArray(int count) { return new RunningServiceInfo[count]; }
+		};
 	}
 
-	public List<RunningServiceInfo> getRunningServices(int maxNum)
-	    throws SecurityException {
-		return new ArrayList<>();
+	public List<RunningServiceInfo> getRunningServices(int maxNum) throws SecurityException {
+		return ATLLoadedApp.getPrimaryApplication().runningServices(maxNum);
 	}
 
 	public List<ApplicationExitInfo> getHistoricalProcessExitReasons(String pkgname, int pid, int maxNum) {
 		return Collections.emptyList();
 	}
 
-	/* AOSP (API 35) returns the records of the app's last starts; ATL keeps no start records, so the list is
-	 * always empty */
+	/** The current process launch is retained until the process exits. */
 	public List<ApplicationStartInfo> getHistoricalProcessStartReasons(int maxNum) {
-		return Collections.emptyList();
+		if (maxNum < 0) throw new IllegalArgumentException("maxNum");
+		ApplicationStartInfo startup = records.snapshot();
+		return startup == null ? Collections.emptyList() : Collections.singletonList(startup);
 	}
 
 	/**
@@ -630,21 +711,23 @@ public class ActivityManager {
 
 	public static boolean isUserAMonkey() { return false; }
 
-	/* AOSP ActivityManager.isRunningInTestHarness()/isRunningInUserTestHarness(): never a test harness */
-	public static boolean isRunningInTestHarness() { return false; }
-	public static boolean isRunningInUserTestHarness() { return false; }
+	/* These properties are set by the host when running a harness. */
+	public static boolean isRunningInTestHarness() { return SystemProperties.getBoolean("ro.test_harness", false); }
+	public static boolean isRunningInUserTestHarness() { return SystemProperties.getBoolean("persist.sys.test_harness", false); }
 
-	/* AOSP hands the listener the ApplicationStartInfo of this process; ATL has no start records, so it is never called */
+	/* Completion is delivered once, even if the first frame preceded registration. */
 	public void addApplicationStartInfoCompletionListener(java.util.concurrent.Executor executor, java.util.function.Consumer<ApplicationStartInfo> listener) {
 		if (executor == null || listener == null) {
 			throw new NullPointerException("executor and listener must not be null");
 		}
+		records.listen(executor, listener);
 	}
 
 	public void removeApplicationStartInfoCompletionListener(java.util.function.Consumer<ApplicationStartInfo> listener) {
 		if (listener == null) {
 			throw new NullPointerException("listener must not be null");
 		}
+		records.remove(listener);
 	}
 
 	/* AOSP ActivityManager.moveTaskToFront(int, int): moveTaskToFront(taskId, flags, null) */
@@ -653,6 +736,14 @@ public class ActivityManager {
 	}
 
 	public void moveTaskToFront(int taskId, int flags, Bundle options) {
+		bringToFront(taskId);
+	}
+
+	private static void bringToFront(int taskId) {
+		Activity current = records.top(taskId);
+		if (current != null) current.runOnUiThread(() -> {
+			if (records.top(taskId) != null) Activity.nativeMoveTaskToFront();
+		});
 	}
 
 	/* AOSP ActivityManager members that call ActivityManagerService/ActivityTaskManagerService: without them there is no

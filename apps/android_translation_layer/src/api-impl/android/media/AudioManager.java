@@ -1,6 +1,12 @@
 package android.media;
 
 import android.os.Handler;
+import android.os.Looper;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class AudioManager {
 	public static final String ACTION_AUDIO_BECOMING_NOISY = "android.media.AUDIO_BECOMING_NOISY";
@@ -172,10 +178,9 @@ public class AudioManager {
 	public static final int GET_DEVICES_OUTPUTS = 0x0002;
 	public static final int GET_DEVICES_ALL = GET_DEVICES_OUTPUTS | GET_DEVICES_INPUTS;
 
-	/* AOSP AudioService: the ringer mode persisted in Settings.Global.MODE_RINGER, RINGER_MODE_NORMAL unless
-	 * set; ATL has no ringer (setRingerMode()), so it is RINGER_MODE_NORMAL */
+	// ATL's single app process shares the ringer setting across contexts.
 	public int getRingerMode() {
-		return RINGER_MODE_NORMAL;
+		return currentRingerMode;
 	}
 
 	/* AOSP AudioManager.getStreamVolume(): the volume index of the stream. ATL has the one volume of the
@@ -240,7 +245,7 @@ public class AudioManager {
 
 	public void setStreamVolume(int streamType, int index, int flags) {
 		mLastStreamVolume = Math.max(0, Math.min(index, getStreamMaxVolume(streamType)));
-		nativeSetStreamVolume(index);
+		nativeSetStreamVolume(mLastStreamVolume);
 	}
 
 	/* AOSP: AudioService.isVolumeFixed() is config_useFixedVolume, false; ATL sets the volume (nativeSetStreamVolume) */
@@ -251,7 +256,8 @@ public class AudioManager {
 	/* AOSP AudioManager.isStreamMute(): whether the stream is muted. ATL has the mute switch of the ALSA
 	 * «Master» control for every stream; false without it */
 	public boolean isStreamMute(int streamType) {
-		return mStreamMuted || nativeIsStreamMute();
+		return mStreamMuted || ((streamType == STREAM_RING || streamType == STREAM_NOTIFICATION)
+		    && currentRingerMode != RINGER_MODE_NORMAL) || nativeIsStreamMute();
 	}
 
 	private boolean mStreamMuted;
@@ -286,20 +292,48 @@ public class AudioManager {
 		mStreamMuted = state;
 	}
 
-	/* ALSA has no Android stream types. Track the music outputs started by this
-	 * process. Weak identity tokens avoid keeping abandoned players alive. */
-	private static final java.util.Map<Object, Boolean> musicOutputs =
-			java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+	/* ALSA has no Android stream types. Keep one weak key per player, with a
+	 * stable id across pause/resume and immutable snapshots for listeners. */
+	private static final Map<PlaybackOutput, AudioPlaybackConfiguration> playbackOutputs = new WeakHashMap<>();
+	private static final List<PlaybackRegistration> playbackCallbacks = new ArrayList<>();
 
-	static void updateMusicOutput(Object token, int streamType, boolean active) {
-		if (active && streamType == STREAM_MUSIC)
-			musicOutputs.put(token, Boolean.TRUE);
-		else
-			musicOutputs.remove(token);
+	static final class PlaybackOutput {
+		private static final AtomicInteger nextId = new AtomicInteger(1);
+		private final int id = nextId.getAndIncrement();
+
+		void update(AudioAttributes attributes, boolean active) {
+			synchronized (playbackOutputs) {
+				if (active) {
+					AudioPlaybackConfiguration old = playbackOutputs.get(this);
+					if (old != null && old.getAudioAttributes().equals(attributes))
+						return;
+					playbackOutputs.put(this, new AudioPlaybackConfiguration(id, attributes));
+				} else if (playbackOutputs.remove(this) == null) {
+					return;
+				}
+				// Queue changes in order even when two players run on different threads.
+				for (PlaybackRegistration registration : playbackCallbacks) {
+					List<AudioPlaybackConfiguration> snapshot = new ArrayList<>(playbackOutputs.values());
+					registration.handler.post(() -> registration.callback.onPlaybackConfigChanged(snapshot));
+				}
+			}
+		}
+	}
+
+	public List<AudioPlaybackConfiguration> getActivePlaybackConfigurations() {
+		synchronized (playbackOutputs) {
+			return new ArrayList<>(playbackOutputs.values());
+		}
 	}
 
 	public boolean isMusicActive() {
-		return !musicOutputs.isEmpty();
+		synchronized (playbackOutputs) {
+			for (AudioPlaybackConfiguration config : playbackOutputs.values()) {
+				if (AudioAttributes.toLegacyStreamType(config.getAudioAttributes()) == STREAM_MUSIC)
+					return true;
+			}
+			return false;
+		}
 	}
 
 	/* AOSP AudioService.setSpeakerphoneOn() -> AudioDeviceBroker.setSpeakerphoneOn(): the speaker is requested as
@@ -322,17 +356,31 @@ public class AudioManager {
 		return mCommunicationDevice != null && mCommunicationDevice.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
 	}
 
-	public void setBluetoothScoOn(boolean on) {}
-
-	public boolean isBluetoothScoOn() {
-		return false;
+	public void setBluetoothScoOn(boolean on) {
+		if (on) {
+			for (AudioDeviceInfo device : getAvailableCommunicationDevices()) {
+				if (device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+					setCommunicationDevice(device);
+					return;
+				}
+			}
+		} else if (isBluetoothScoOn()) {
+			clearCommunicationDevice();
+		}
 	}
 
-	/* AOSP AudioManager.startBluetoothSco(): ATL has no Bluetooth, the audio service finds no SCO device and the
-	 * connection is not made (isBluetoothScoOn() stays false) */
-	public void startBluetoothSco() {}
+	public synchronized boolean isBluetoothScoOn() {
+		return mCommunicationDevice != null && mCommunicationDevice.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO;
+	}
 
-	public void stopBluetoothSco() {}
+	// SCO is usable only for headsets already connected through BlueZ.
+	public void startBluetoothSco() {
+		setBluetoothScoOn(true);
+	}
+
+	public void stopBluetoothSco() {
+		setBluetoothScoOn(false);
+	}
 
 	/* AOSP AudioManager.isBluetoothScoAvailableOffCall(): the resource config_bluetooth_sco_off_call, true in AOSP's
 	 * core/res/res/values/config.xml */
@@ -487,10 +535,156 @@ public class AudioManager {
 		public void onRecordingConfigChanged(java.util.List<AudioRecordingConfiguration> configs) {}
 	}
 
-	/* AOSP AudioManager.getActiveRecordingConfigurations(): AudioService's list of active recordings as an
-	 * unprivileged app sees it; ATL knows the app's own AudioRecords */
-	public java.util.List<AudioRecordingConfiguration> getActiveRecordingConfigurations() {
-		return AudioRecord.activeRecordingConfigurations();
+	// A recording appears in the manager's process-wide list and in the
+	// individual stream's callback. Never call app executors under the lock.
+	private static final Map<RecordingMonitor, AudioRecordingConfiguration> recordings = new WeakHashMap<>();
+	private static final List<AudioManager> recordingObservers = new ArrayList<>();
+	private final Map<AudioRecordingCallback, Handler> recordingCallbacks = new java.util.IdentityHashMap<>();
+
+	static final class RecordingMonitor {
+		private final Map<AudioRecordingCallback, java.util.concurrent.Executor> clients = new java.util.IdentityHashMap<>();
+
+		void register(java.util.concurrent.Executor executor, AudioRecordingCallback listener) {
+			if (executor == null || listener == null)
+				throw new IllegalArgumentException("Missing recording callback or executor");
+			synchronized (recordings) {
+				if (clients.containsKey(listener))
+					throw new IllegalArgumentException("Recording callback already registered");
+				clients.put(listener, executor);
+			}
+		}
+
+		void unregister(AudioRecordingCallback listener) {
+			synchronized (recordings) {
+				if (clients.remove(listener) == null)
+					throw new IllegalArgumentException("Recording callback not registered");
+			}
+		}
+
+		AudioRecordingConfiguration current() {
+			synchronized (recordings) {
+				return recordings.get(this);
+			}
+		}
+
+		void started(int session, int source, AudioFormat format) {
+			AudioRecordingConfiguration config = new AudioRecordingConfiguration(-1, session, source,
+			    format, format, 0, "", 0, false, source, new android.media.audiofx.AudioEffect.Descriptor[0],
+			    new android.media.audiofx.AudioEffect.Descriptor[0]);
+			Map<AudioRecordingCallback, java.util.concurrent.Executor> callbacks;
+			synchronized (recordings) {
+				if (recordings.containsKey(this))
+					return;
+				recordings.put(this, config);
+				notifyRecordingObservers();
+				if (clients.isEmpty())
+					return;
+				callbacks = new java.util.IdentityHashMap<>(clients);
+			}
+			for (Map.Entry<AudioRecordingCallback, java.util.concurrent.Executor> entry : callbacks.entrySet()) {
+				entry.getValue().execute(() -> {
+					synchronized (recordings) {
+						if (clients.get(entry.getKey()) != entry.getValue() || recordings.get(this) != config)
+							return;
+					}
+					entry.getKey().onRecordingConfigChanged(java.util.Collections.singletonList(config));
+				});
+			}
+		}
+
+		void stopped() {
+			synchronized (recordings) {
+				if (recordings.remove(this) != null)
+					notifyRecordingObservers();
+			}
+		}
+
+		void release() {
+			synchronized (recordings) {
+				clients.clear();
+				stopped();
+			}
+		}
+	}
+
+	private static void notifyRecordingObservers() {
+		for (AudioManager manager : recordingObservers) {
+			for (Map.Entry<AudioRecordingCallback, Handler> entry : manager.recordingCallbacks.entrySet()) {
+				AudioRecordingCallback observer = entry.getKey();
+				List<AudioRecordingConfiguration> snapshot = new ArrayList<>(recordings.values());
+				entry.getValue().post(() -> observer.onRecordingConfigChanged(snapshot));
+			}
+		}
+	}
+
+	public List<AudioRecordingConfiguration> getActiveRecordingConfigurations() {
+		synchronized (recordings) {
+			return new ArrayList<>(recordings.values());
+		}
+	}
+
+	public void registerAudioRecordingCallback(AudioRecordingCallback cb, Handler handler) {
+		if (cb == null)
+			throw new IllegalArgumentException("Illegal null AudioRecordingCallback argument");
+		synchronized (recordings) {
+			if (recordingCallbacks.containsKey(cb))
+				return;
+			Looper looper = handler != null ? handler.getLooper() : Looper.myLooper();
+			Handler delivery = new Handler(looper != null ? looper : Looper.getMainLooper());
+			if (recordingCallbacks.isEmpty())
+				recordingObservers.add(this);
+			recordingCallbacks.put(cb, delivery);
+		}
+	}
+
+	public void unregisterAudioRecordingCallback(AudioRecordingCallback cb) {
+		if (cb == null)
+			throw new IllegalArgumentException("Illegal null AudioRecordingCallback argument");
+		synchronized (recordings) {
+			Handler handler = recordingCallbacks.remove(cb);
+			if (handler != null)
+				handler.removeCallbacksAndMessages(null);
+			if (recordingCallbacks.isEmpty())
+				recordingObservers.remove(this);
+		}
+	}
+
+	// A routing change is delivered only while the registration is live.
+	static final class Routes {
+		private Map<AudioRouting.OnRoutingChangedListener, Handler> listeners;
+
+		synchronized void add(AudioRouting.OnRoutingChangedListener listener, Handler handler) {
+			if (listener == null)
+				return;
+			if (listeners == null)
+				listeners = new java.util.IdentityHashMap<>();
+			if (!listeners.containsKey(listener)) {
+				Looper looper = handler != null ? handler.getLooper() : Looper.myLooper();
+				listeners.put(listener, new Handler(looper != null ? looper : Looper.getMainLooper()));
+			}
+		}
+
+		synchronized void remove(AudioRouting.OnRoutingChangedListener listener) {
+			if (listeners == null)
+				return;
+			Handler handler = listeners.remove(listener);
+			if (handler != null)
+				handler.removeCallbacksAndMessages(null);
+		}
+
+		synchronized void changed(AudioRouting route) {
+			if (listeners != null)
+				for (AudioRouting.OnRoutingChangedListener listener : listeners.keySet())
+					listeners.get(listener).post(() -> listener.onRoutingChanged(route));
+		}
+
+		synchronized void release() {
+			if (listeners != null) {
+				for (Handler handler : listeners.values())
+					handler.removeCallbacksAndMessages(null);
+				listeners = null;
+			}
+		}
 	}
 
 	/* AOSP AudioManager.getAvailableCommunicationDevices()/getCommunicationDevice()/setCommunicationDevice():
@@ -541,8 +735,20 @@ public class AudioManager {
 	}
 
 	public void clearCommunicationDevice() {
+		AudioDeviceInfo previous;
+		java.util.Map<OnCommunicationDeviceChangedListener, java.util.concurrent.Executor> listeners;
 		synchronized (this) {
+			previous = mCommunicationDevice;
+			if (previous == null)
+				return;
 			mCommunicationDevice = null;
+			listeners = new java.util.LinkedHashMap<>(mCommunicationListeners);
+		}
+		if (!listeners.isEmpty()) {
+			AudioDeviceInfo current = getCommunicationDevice();
+			if (current.getId() != previous.getId())
+				for (Map.Entry<OnCommunicationDeviceChangedListener, java.util.concurrent.Executor> entry : listeners.entrySet())
+					entry.getValue().execute(() -> entry.getKey().onCommunicationDeviceChanged(current));
 		}
 	}
 
@@ -560,16 +766,34 @@ public class AudioManager {
 		mCommunicationListeners.remove(listener);
 	}
 
-	/* AOSP AudioManager.AudioPlaybackCallback/AudioRecordingCallback and their (un)registration: the callbacks hear
-	 * of changes in the audio service's playback/recording configurations, ATL has no such service and never
-	 * calls them (a registration alone triggers nothing in AOSP either) */
 	public static abstract class AudioPlaybackCallback {
-		public void onPlaybackConfigChanged(java.util.List<?> configs) {}
+		public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {}
+	}
+
+	private static final class PlaybackRegistration {
+		final AudioManager owner;
+		final AudioPlaybackCallback callback;
+		final Handler handler;
+
+		PlaybackRegistration(AudioManager owner, AudioPlaybackCallback callback, Handler handler) {
+			this.owner = owner;
+			this.callback = callback;
+			// A private handler lets unregister cancel only this registration's queued events.
+			Looper looper = handler != null ? handler.getLooper() : Looper.myLooper();
+			this.handler = new Handler(looper != null ? looper : Looper.getMainLooper());
+		}
 	}
 
 	public void registerAudioPlaybackCallback(AudioPlaybackCallback cb, Handler handler) {
 		if (cb == null) {
 			throw new IllegalArgumentException("Illegal null AudioPlaybackCallback argument");
+		}
+		synchronized (playbackOutputs) {
+			for (PlaybackRegistration registration : playbackCallbacks) {
+				if (registration.owner == this && registration.callback == cb)
+					return;
+			}
+			playbackCallbacks.add(new PlaybackRegistration(this, cb, handler));
 		}
 	}
 
@@ -577,17 +801,15 @@ public class AudioManager {
 		if (cb == null) {
 			throw new IllegalArgumentException("Illegal null AudioPlaybackCallback argument");
 		}
-	}
-
-	public void registerAudioRecordingCallback(AudioRecordingCallback cb, Handler handler) {
-		if (cb == null) {
-			throw new IllegalArgumentException("Illegal null AudioRecordingCallback argument");
-		}
-	}
-
-	public void unregisterAudioRecordingCallback(AudioRecordingCallback cb) {
-		if (cb == null) {
-			throw new IllegalArgumentException("Illegal null AudioRecordingCallback argument");
+		synchronized (playbackOutputs) {
+			for (int i = 0; i < playbackCallbacks.size(); i++) {
+				PlaybackRegistration registration = playbackCallbacks.get(i);
+				if (registration.owner == this && registration.callback == cb) {
+					playbackCallbacks.remove(i);
+					registration.handler.removeCallbacksAndMessages(null);
+					return;
+				}
+			}
 		}
 	}
 
@@ -602,18 +824,23 @@ public class AudioManager {
 	}
 
 	/* API 32 */
-	public Spatializer getSpatializer() {
-		return new Spatializer();
+	private Spatializer spatializer;
+	public synchronized Spatializer getSpatializer() {
+		if (spatializer == null)
+			spatializer = new Spatializer();
+		return spatializer;
 	}
 
 	/* API 29/31: no compressed offload, all playback is decoded */
 	public static boolean isOffloadedPlaybackSupported(AudioFormat format, AudioAttributes attributes) {
-		return false;
+		return getPlaybackOffloadSupport(format, attributes) != PLAYBACK_OFFLOAD_NOT_SUPPORTED;
 	}
 
 	public static final int PLAYBACK_OFFLOAD_NOT_SUPPORTED = 0;
 
 	public static int getPlaybackOffloadSupport(AudioFormat format, AudioAttributes attributes) {
+		java.util.Objects.requireNonNull(format);
+		java.util.Objects.requireNonNull(attributes);
 		return PLAYBACK_OFFLOAD_NOT_SUPPORTED;
 	}
 
@@ -644,12 +871,11 @@ public class AudioManager {
 	public static final int RINGER_MODE_NORMAL = 2;
 	private static final int RINGER_MODE_MAX = RINGER_MODE_NORMAL;
 
-	/* AOSP AudioManager.setRingerMode(): ignores invalid modes (isValidRingerMode(): range check, then
-	 * AudioService), else AudioService.setRingerModeExternal(). ATL has no ringer, getRingerMode() stays */
-	public void setRingerMode(int ringerMode) {
-		if (ringerMode < 0 || ringerMode > RINGER_MODE_MAX) {
+	public void setRingerMode(int mode) {
+		if (mode < 0 || mode > RINGER_MODE_MAX || mode == currentRingerMode)
 			return;
-		}
+		currentRingerMode = mode;
+		broadcast(new android.content.Intent(RINGER_MODE_CHANGED_ACTION).putExtra(EXTRA_RINGER_MODE, mode));
 	}
 
 	/* AOSP AudioManager.adjustVolume()/adjustSuggestedStreamVolume(): MediaSessionLegacyHelper.sendAdjustVolumeBy()
@@ -814,36 +1040,146 @@ public class AudioManager {
 		    android.media.session.MediaSessionLegacyHelper.getHelper(android.app.ActivityThread.currentApplication());
 		helper.removeMediaButtonListener(pi);
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void registerRemoteControlClient(android.media.RemoteControlClient arg0) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void unregisterRemoteControlClient(android.media.RemoteControlClient arg0) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public java.util.List<android.media.AudioPlaybackConfiguration> getActivePlaybackConfigurations() { return new java.util.ArrayList<>(); }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public float getStreamVolumeDb(int arg0, int arg1, int arg2) { return 0f; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void addOnPreferredMixerAttributesChangedListener(java.util.concurrent.Executor arg0, android.media.AudioManager.OnPreferredMixerAttributesChangedListener arg1) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void adjustVolumeGroupVolume(int arg0, int arg1, int arg2) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean clearPreferredMixerAttributes(android.media.AudioAttributes arg0, android.media.AudioDeviceInfo arg1) { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int getAudioHwSyncForSession(int arg0) { return 0; }
+
+	@Deprecated public void registerRemoteControlClient(RemoteControlClient client) {
+		if (client != null && client.getRcMediaIntent() != null)
+			client.registerWithSession(android.media.session.MediaSessionLegacyHelper.getHelper(android.app.ActivityThread.currentApplication()));
+	}
+
+	@Deprecated public void unregisterRemoteControlClient(RemoteControlClient client) {
+		if (client != null && client.getRcMediaIntent() != null)
+			client.unregisterWithSession(android.media.session.MediaSessionLegacyHelper.getHelper(android.app.ActivityThread.currentApplication()));
+	}
+
+	// The host master volume is indexed linearly from 0 to 100. Report
+	// relative gain, with negative infinity at the silent endpoint.
+	public float getStreamVolumeDb(int stream, int index, int device) {
+		if (!publicStream(stream) || index < getStreamMinVolume(stream) || index > getStreamMaxVolume(stream))
+			throw new IllegalArgumentException("Invalid stream or index");
+		if (device <= AudioDeviceInfo.TYPE_UNKNOWN || device > AudioDeviceInfo.TYPE_MULTICHANNEL_GROUP
+		    || device == AudioDeviceInfo.TYPE_BUILTIN_MIC || device == AudioDeviceInfo.TYPE_FM_TUNER
+		    || device == AudioDeviceInfo.TYPE_TV_TUNER || device == AudioDeviceInfo.TYPE_ECHO_REFERENCE)
+			throw new IllegalArgumentException("Invalid output device");
+		return (float)(20 * Math.log10((double)index / getStreamMaxVolume(stream)));
+	}
+
+	private static boolean publicStream(int stream) {
+		return (stream >= STREAM_VOICE_CALL && stream <= STREAM_NOTIFICATION)
+		    || stream == STREAM_DTMF || stream == STREAM_ACCESSIBILITY;
+	}
+
+	// Expose groups by the equivalent legacy stream. All map to the same
+	// ALSA master control, with separate ring and notification mute policy.
+	public int getVolumeGroupIdForAttributes(AudioAttributes attributes) {
+		return AudioAttributes.toLegacyStreamType(java.util.Objects.requireNonNull(attributes));
+	}
+
+	public void adjustVolumeGroupVolume(int group, int direction, int flags) {
+		if (group < 0 || group > STREAM_ACCESSIBILITY)
+			throw new IllegalArgumentException(Integer.toString(group));
+		adjustStreamVolume(group, direction, flags);
+	}
+
+	public boolean isVolumeGroupMuted(int group) {
+		if (group < 0 || group > STREAM_ACCESSIBILITY)
+			throw new IllegalArgumentException(Integer.toString(group));
+		return isStreamMute(group);
+	}
+
+	public java.util.Set<Integer> getSupportedDeviceTypes(int direction) {
+		if (direction != GET_DEVICES_INPUTS && direction != GET_DEVICES_OUTPUTS)
+			throw new IllegalArgumentException(Integer.toString(direction));
+		java.util.Set<Integer> types = new java.util.HashSet<>();
+		for (AudioDeviceInfo device : getDevices(direction))
+			types.add(device.getType());
+		return types;
+	}
+
+	public int getAudioHwSyncForSession(int sessionId) {
+		throw new UnsupportedOperationException("No hardware A/V sync on ALSA");
+	}
+
+	// Android's preferred mixers require a selectable hardware profile.
+	// The host PCM sink has only its fixed, mixed output.
+	private final Map<OnPreferredMixerAttributesChangedListener, java.util.concurrent.Executor> mixerListeners =
+	    new java.util.IdentityHashMap<>();
+
+	public synchronized void addOnPreferredMixerAttributesChangedListener(java.util.concurrent.Executor executor,
+	    OnPreferredMixerAttributesChangedListener listener) {
+		java.util.Objects.requireNonNull(executor);
+		java.util.Objects.requireNonNull(listener);
+		if (mixerListeners.containsKey(listener))
+			throw new IllegalArgumentException("Listener already registered");
+		mixerListeners.put(listener, executor);
+	}
+
+	public synchronized void removeOnPreferredMixerAttributesChangedListener(OnPreferredMixerAttributesChangedListener listener) {
+		if (mixerListeners.remove(java.util.Objects.requireNonNull(listener)) == null)
+			throw new IllegalArgumentException("Listener not registered");
+	}
+
+	public List<AudioMixerAttributes> getSupportedMixerAttributes(AudioDeviceInfo device) {
+		java.util.Objects.requireNonNull(device);
+		return java.util.Collections.emptyList();
+	}
+
+	public AudioMixerAttributes getPreferredMixerAttributes(AudioAttributes attributes, AudioDeviceInfo device) {
+		java.util.Objects.requireNonNull(attributes);
+		java.util.Objects.requireNonNull(device);
+		return null;
+	}
+
+	public boolean setPreferredMixerAttributes(AudioAttributes attributes, AudioDeviceInfo device, AudioMixerAttributes mixer) {
+		java.util.Objects.requireNonNull(attributes);
+		java.util.Objects.requireNonNull(device);
+		java.util.Objects.requireNonNull(mixer);
+		return false;
+	}
+
+	public boolean clearPreferredMixerAttributes(AudioAttributes attributes, AudioDeviceInfo device) {
+		java.util.Objects.requireNonNull(attributes);
+		java.util.Objects.requireNonNull(device);
+		return false;
+	}
+
+	private static volatile int currentRingerMode = RINGER_MODE_NORMAL;
+	private static final int[] vibrateSettings = { VIBRATE_SETTING_ONLY_SILENT, VIBRATE_SETTING_ONLY_SILENT };
+
+	@Deprecated public int getVibrateSetting(int type) {
+		synchronized (vibrateSettings) {
+			return type < 0 || type >= vibrateSettings.length ? VIBRATE_SETTING_OFF : vibrateSettings[type];
+		}
+	}
+
+	@Deprecated public void setVibrateSetting(int type, int setting) {
+		synchronized (vibrateSettings) {
+			if (type < 0 || type >= vibrateSettings.length || setting < VIBRATE_SETTING_OFF
+			    || setting > VIBRATE_SETTING_ONLY_SILENT || vibrateSettings[type] == setting)
+				return;
+			vibrateSettings[type] = setting;
+		}
+		broadcast(new android.content.Intent(VIBRATE_SETTING_CHANGED_ACTION)
+		    .putExtra(EXTRA_VIBRATE_TYPE, type).putExtra(EXTRA_VIBRATE_SETTING, setting));
+	}
+
+	@Deprecated public boolean shouldVibrate(int type) {
+		switch (getVibrateSetting(type)) {
+			case VIBRATE_SETTING_ON: return getRingerMode() != RINGER_MODE_SILENT;
+			case VIBRATE_SETTING_ONLY_SILENT: return getRingerMode() == RINGER_MODE_VIBRATE;
+			default: return false;
+		}
+	}
+
+	private static void broadcast(android.content.Intent intent) {
+		android.content.Context app = android.app.ActivityThread.currentApplication();
+		if (app != null)
+			app.sendBroadcast(intent);
+	}
+
     /* AOSP 16 API; no backing hardware/service in ATL */
     public int getEncodedSurroundMode() { return 0; }
     /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.media.AudioMixerAttributes getPreferredMixerAttributes(android.media.AudioAttributes arg0, android.media.AudioDeviceInfo arg1) { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int getRouting(int arg0) { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public java.util.Set<java.lang.Integer> getSupportedDeviceTypes(int arg0) { return new java.util.HashSet<>(); }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public java.util.List<android.media.AudioMixerAttributes> getSupportedMixerAttributes(android.media.AudioDeviceInfo arg0) { return new java.util.ArrayList<>(); }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int getVibrateSetting(int arg0) { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int getVolumeGroupIdForAttributes(android.media.AudioAttributes arg0) { return 0; }
+    public int getRouting(int arg0) { return -1; }
     /* AOSP 16 API; no backing hardware/service in ATL */
     public boolean isCallScreeningModeSupported() { return false; }
     /* AOSP 16 API; no backing hardware/service in ATL */
@@ -851,27 +1187,17 @@ public class AudioManager {
     /* AOSP 16 API; no backing hardware/service in ATL */
     public boolean isSurroundFormatEnabled(int arg0) { return false; }
     /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean isVolumeGroupMuted(int arg0) { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
     public boolean registerRemoteController(android.media.RemoteController arg0) { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void removeOnPreferredMixerAttributesChangedListener(android.media.AudioManager.OnPreferredMixerAttributesChangedListener arg0) {  }
     /* AOSP 16 API; no backing hardware/service in ATL */
     public void setBluetoothA2dpOn(boolean arg0) {  }
     /* AOSP 16 API; no backing hardware/service in ATL */
     public boolean setEncodedSurroundMode(int arg0) { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean setPreferredMixerAttributes(android.media.AudioAttributes arg0, android.media.AudioDeviceInfo arg1, android.media.AudioMixerAttributes arg2) { return false; }
     /* AOSP 16 API; no backing hardware/service in ATL */
     public void setRouting(int arg0, int arg1, int arg2) {  }
     /* AOSP 16 API; no backing hardware/service in ATL */
     public void setStreamSolo(int arg0, boolean arg1) {  }
     /* AOSP 16 API; no backing hardware/service in ATL */
     public boolean setSurroundFormatEnabled(int arg0, boolean arg1) { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void setVibrateSetting(int arg0, int arg1) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean shouldVibrate(int arg0) { return false; }
     /* AOSP 16 API; no backing hardware/service in ATL */
     public void unregisterRemoteController(android.media.RemoteController arg0) {  }
 

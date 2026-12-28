@@ -8,6 +8,8 @@ import android.os.Looper;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.WorkSource;
+import com.android.server.wifi.NetworkManagerWifi;
+import com.android.server.wifi.WifiServiceImpl;
 import java.net.InetAddress;
 import java.util.Collections;
 import java.util.List;
@@ -124,6 +126,7 @@ public class WifiManager {
 		private int mRefCount;
 		private boolean mRefCounted = true;
 		private boolean mHeld;
+		private WorkSource mWorkSource;
 
 		public void setReferenceCounted(boolean refCounted) {
 			mRefCounted = refCounted;
@@ -151,9 +154,9 @@ public class WifiManager {
 			}
 		}
 
-		/* AOSP WifiLock.setWorkSource(): only attributes the lock for battery statistics, no observable effect
-		 * without a power-saving Wi-Fi to hold */
-		public void setWorkSource(WorkSource ws) {}
+		public synchronized void setWorkSource(WorkSource ws) {
+			mWorkSource = ws == null || ws.isEmpty() ? null : ws.withoutNames();
+		}
 	}
 
 	/* AOSP WifiManager.MulticastLock: the same reference counting as WifiLock; ATL does not filter multicast */
@@ -381,10 +384,12 @@ public class WifiManager {
 		return mService.getConnectionInfo(mContext);
 	}
 
-	/* like WifiServiceImpl without a DHCP lease: all fields 0 */
+	/* Neither backend exposes the lease itself. Only report the active Wi-Fi address. */
 	@Deprecated
 	public DhcpInfo getDhcpInfo() {
-		return new DhcpInfo();
+		DhcpInfo info = new DhcpInfo();
+		info.ipAddress = getConnectionInfo().getIpAddress();
+		return info;
 	}
 
 	public int getWifiState() {
@@ -481,16 +486,19 @@ public class WifiManager {
 	/* no Wi-Fi network control from inside the sandbox: the request is not carried out */
 	@Deprecated
 	public boolean enableNetwork(int netId, boolean attemptConnect) {
+		WifiServiceImpl.enforceChangePermission(mContext);
 		return false;
 	}
 
 	@Deprecated
 	public boolean disconnect() {
+		WifiServiceImpl.enforceChangePermission(mContext);
 		return false;
 	}
 
 	@Deprecated
 	public boolean reconnect() {
+		WifiServiceImpl.enforceChangePermission(mContext);
 		return false;
 	}
 
@@ -498,12 +506,17 @@ public class WifiManager {
 	 * (and, in WifiManager.addNetwork(), for a null config) */
 	@Deprecated
 	public int addNetwork(WifiConfiguration config) {
+		if (config == null)
+			return -1;
+		config.networkId = WifiConfiguration.INVALID_NETWORK_ID;
+		WifiServiceImpl.enforceChangePermission(mContext);
 		return -1;
 	}
 
 	/* AOSP WifiServiceImpl.removeNetwork(): false for apps targeting Android 10 or later without privileges */
 	@Deprecated
 	public boolean removeNetwork(int netId) {
+		WifiServiceImpl.enforceChangePermission(mContext);
 		return false;
 	}
 
@@ -515,19 +528,18 @@ public class WifiManager {
 
 	/* AOSP: needs FEATURE_WIFI_DIRECT, which a device without Wi-Fi hardware does not declare */
 	public boolean isP2pSupported() {
-		return false;
+		return mContext.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_WIFI_DIRECT);
 	}
 
-	/* Capability queries. AOSP answers them from WifiServiceImpl.isFeatureSupported() (the feature bitset of the
-	 * Wi-Fi chip) and from the band/standard queries of the chip: a device without Wi-Fi hardware has no feature set
-	 * and no band, so everything is false (as is5GHzBandSupported() above). */
+	/* Only report driver-advertised capabilities or capabilities established by
+	 * the current link. Seeing another AP use a mode says nothing about our radio. */
 
 	public boolean is24GHzBandSupported() {
 		return mService.isBandSupported(com.android.server.wifi.NetworkManagerWifi.NM_WIFI_DEVICE_CAP_FREQ_2GHZ);
 	}
 
 	public boolean is60GHzBandSupported() {
-		return false;
+		return ScanResult.is60GHz(NetworkManagerWifi.getConnectionInfo(NetworkManagerWifi.getDevice()).getFrequency());
 	}
 
 	public boolean isAggressiveRoamingModeSupported() {
@@ -556,7 +568,7 @@ public class WifiManager {
 	}
 
 	public boolean isEasyConnectDppAkmSupported() {
-		return false;
+		return activeSecurityType() == WifiInfo.SECURITY_TYPE_DPP;
 	}
 
 	public boolean isEasyConnectEnrolleeResponderModeSupported() {
@@ -568,7 +580,7 @@ public class WifiManager {
 	}
 
 	public boolean isEnhancedOpenSupported() {
-		return false;
+		return activeSecurityType() == WifiInfo.SECURITY_TYPE_OWE;
 	}
 
 	public boolean isEnhancedPowerReportingSupported() {
@@ -624,11 +636,14 @@ public class WifiManager {
 	}
 
 	public boolean isWapiSupported() {
-		return false;
+		int security = activeSecurityType();
+		return security == WifiInfo.SECURITY_TYPE_WAPI_PSK || security == WifiInfo.SECURITY_TYPE_WAPI_CERT;
 	}
 
 	public boolean isWepSupported() {
-		return false;
+		int caps = NetworkManagerWifi.getDevice()[NetworkManagerWifi.DEVICE_CAPABILITIES];
+		return (caps & (NetworkManagerWifi.NM_WIFI_DEVICE_CAP_CIPHER_WEP40
+				| NetworkManagerWifi.NM_WIFI_DEVICE_CAP_CIPHER_WEP104)) != 0;
 	}
 
 	public boolean isWifiDisplayR2Supported() {
@@ -636,7 +651,9 @@ public class WifiManager {
 	}
 
 	public boolean isWifiStandardSupported(int standard) {
-		return false;
+		if (standard == ScanResult.WIFI_STANDARD_UNKNOWN)
+			return false;
+		return NetworkManagerWifi.getConnectionInfo(NetworkManagerWifi.getDevice()).getWifiStandard() == standard;
 	}
 
 	public boolean isWpa3SaeH2eSupported() {
@@ -649,15 +666,20 @@ public class WifiManager {
 	}
 
 	public boolean isWpa3SaeSupported() {
-		return false;
+		return activeSecurityType() == WifiInfo.SECURITY_TYPE_SAE;
 	}
 
 	public boolean isWpa3SuiteBSupported() {
-		return false;
+		return activeSecurityType() == WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE_192_BIT;
+	}
+
+	private static int activeSecurityType() {
+		return NetworkManagerWifi.getConnectionInfo(NetworkManagerWifi.getDevice()).getCurrentSecurityType();
 	}
 
 	public boolean isWpaPersonalSupported() {
-		return false;
+		int caps = NetworkManagerWifi.getDevice()[NetworkManagerWifi.DEVICE_CAPABILITIES];
+		return (caps & NetworkManagerWifi.NM_WIFI_DEVICE_CAP_WPA) != 0;
 	}
 
 	/* AOSP WifiServiceImpl: settings of the Wi-Fi service. No scan-only mode: NetworkManager does not scan with the
@@ -695,11 +717,13 @@ public class WifiManager {
 	 * privileges (as removeNetwork() above) */
 	@Deprecated
 	public boolean reassociate() {
+		WifiServiceImpl.enforceChangePermission(mContext);
 		return false;
 	}
 
 	@Deprecated
 	public boolean disableNetwork(int netId) {
+		WifiServiceImpl.enforceChangePermission(mContext);
 		return false;
 	}
 
@@ -707,6 +731,9 @@ public class WifiManager {
 	 * for apps targeting Android 10 or later without privileges (see addNetwork()) */
 	@Deprecated
 	public int updateNetwork(WifiConfiguration config) {
+		if (config == null || config.networkId < 0)
+			return -1;
+		WifiServiceImpl.enforceChangePermission(mContext);
 		return -1;
 	}
 
@@ -722,6 +749,7 @@ public class WifiManager {
 	 * privileges */
 	@Deprecated
 	public List<WifiConfiguration> getConfiguredNetworks() {
+		WifiServiceImpl.enforceAccessPermission(mContext);
 		return Collections.emptyList();
 	}
 
@@ -739,6 +767,8 @@ public class WifiManager {
 	 * STATUS_NETWORK_SUGGESTIONS_ERROR_APP_DISALLOWED when the app may not change Wi-Fi state; without any Wi-Fi
 	 * the request is not carried out in the same way. (AOSP has no "service not there" case here: not unambiguous.) */
 	public int addNetworkSuggestions(List<WifiNetworkSuggestion> networkSuggestions) {
+		Objects.requireNonNull(networkSuggestions);
+		WifiServiceImpl.enforceChangePermission(mContext);
 		return STATUS_NETWORK_SUGGESTIONS_ERROR_APP_DISALLOWED;
 	}
 
@@ -747,17 +777,22 @@ public class WifiManager {
 	}
 
 	public int removeNetworkSuggestions(List<WifiNetworkSuggestion> networkSuggestions, int action) {
+		Objects.requireNonNull(networkSuggestions);
+		WifiServiceImpl.enforceChangePermission(mContext);
+		if (action != ACTION_REMOVE_SUGGESTION_DISCONNECT && action != ACTION_REMOVE_SUGGESTION_LINGER)
+			throw new IllegalArgumentException("Invalid network suggestion removal action " + action);
 		return STATUS_NETWORK_SUGGESTIONS_ERROR_APP_DISALLOWED;
 	}
 
 	/* AOSP WifiNetworkSuggestionsManager.get(): the suggestions of the calling app, none were added */
 	public List<WifiNetworkSuggestion> getNetworkSuggestions() {
+		WifiServiceImpl.enforceAccessPermission(mContext);
 		return Collections.emptyList();
 	}
 
-	/* AOSP WifiManager.getMaxNumberOfNetworkSuggestionsPerApp(): the high-RAM value (a desktop is no low-RAM device) */
 	public int getMaxNumberOfNetworkSuggestionsPerApp() {
-		return getMaxNumberOfNetworkSuggestionsPerApp(false);
+		android.app.ActivityManager activity = mContext.getSystemService(android.app.ActivityManager.class);
+		return getMaxNumberOfNetworkSuggestionsPerApp(activity != null && activity.isLowRamDevice());
 	}
 
 	/* AOSP WifiManager.getMaxNumberOfNetworkSuggestionsPerApp(boolean) */
@@ -786,6 +821,7 @@ public class WifiManager {
 
 	@Deprecated
 	public List<PasspointConfiguration> getPasspointConfigurations() {
+		WifiServiceImpl.enforceAccessPermission(mContext);
 		return Collections.emptyList();
 	}
 
@@ -958,23 +994,39 @@ public class WifiManager {
 		return false;
 	}
 
-	/* AOSP WifiServiceImpl.getUsableChannels() throws UnsupportedOperationException when the driver (WifiNative)
-	 * has no channel list. The permission checks before that (SecurityException for apps without
-	 * NEARBY_WIFI_DEVICES) are not reproduced. (Not unambiguous in AOSP.) */
+	/* Neither backend exposes the regulatory channel table. An observed
+	 * frequency must not be treated as permission to transmit on it. */
 	public List<WifiAvailableChannel> getAllowedChannels(int band, int mode) {
+		WifiServiceImpl.enforceNearbyPermission(mContext);
 		throw new UnsupportedOperationException();
 	}
 
 	public List<WifiAvailableChannel> getUsableChannels(int band, int mode) {
+		WifiServiceImpl.enforceNearbyPermission(mContext);
 		throw new UnsupportedOperationException();
 	}
 
-	/* AOSP WifiServiceImpl.getChannelDataInternal(): one bundle per channel with scan results, none here. The
-	 * NEARBY_WIFI_DEVICES check (SecurityException) is not reproduced. (Not unambiguous in AOSP.) */
 	public void getChannelData(Executor executor, Consumer<List<android.os.Bundle>> resultsCallback) {
 		Objects.requireNonNull(executor, "executor cannot be null");
 		Objects.requireNonNull(resultsCallback, "resultsCallback cannot be null");
-		executor.execute(() -> resultsCallback.accept(Collections.<android.os.Bundle>emptyList()));
+		WifiServiceImpl.enforceNearbyPermission(mContext);
+		List<android.os.Bundle> channelData = channelData(NetworkManagerWifi.getScanResults());
+		executor.execute(() -> resultsCallback.accept(channelData));
+	}
+
+	static List<android.os.Bundle> channelData(List<ScanResult> results) {
+		java.util.Map<Integer, Integer> counts = new java.util.TreeMap<>();
+		for (ScanResult result : results)
+			if (result.frequency > 0)
+				counts.merge(result.frequency, 1, Integer::sum);
+		List<android.os.Bundle> channels = new java.util.ArrayList<>(counts.size());
+		counts.forEach((frequency, count) -> {
+			android.os.Bundle channel = new android.os.Bundle();
+			channel.putInt(CHANNEL_DATA_KEY_FREQUENCY_MHZ, frequency);
+			channel.putInt(CHANNEL_DATA_KEY_NUM_AP, count);
+			channels.add(channel);
+		});
+		return channels;
 	}
 
 	/* Roaming mode per SSID. AOSP WifiManager checks the mode range and null arguments (IllegalArgumentException,

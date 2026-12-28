@@ -23,13 +23,13 @@ import android.view.ViewOutlineProvider;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Map;
 
 /**
  * Port of the client side of android-14 frameworks/base core/java/android/widget/RemoteViews.java:
  * the setters record actions (as in AOSP addAction()) and apply()/reapply() inflate the layout and run them
- * on the views (AOSP performApply()). ATL has no app widget host or notification renderer that would call
- * apply() from another process; an app that applies its own RemoteViews gets AOSP behaviour.
+ * on the views (AOSP performApply()). AppWidgetHostView applies in-process widget updates.
  * The parcel format is ATL's own (only read back by this class), not AOSP's wire format.
  * Not ported: RemoteViewsAdapter binding for setRemoteAdapter(int, Intent) (needs the app widget service),
  * view recycling/async apply, @RemotableViewMethod checks, shared element transitions.
@@ -47,7 +47,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 	public static final int MARGIN_START = 4;
 	public static final int MARGIN_END = 5;
 
-	private static final int MODE_NORMAL = 0;
+	private static final int MODE_LEGACY = 0;
+	// Use Android 36 action tags and include the retained child id on remove.
+	private static final int MODE_NORMAL = 3;
+	private static final int MODE_DRAW_INSTRUCTIONS = 4;
 	private static final int MODE_HAS_LANDSCAPE_AND_PORTRAIT = 1;
 	private static final int MODE_HAS_SIZED_REMOTEVIEWS = 2;
 	/* AOSP MAX_INIT_VIEW_COUNT */
@@ -202,6 +205,13 @@ public class RemoteViews implements Parcelable, Cloneable {
 			mPackage = mPortrait.mPackage;
 			mLayoutId = mPortrait.mLayoutId;
 			mViewId = mPortrait.mViewId;
+		} else if (mode == MODE_DRAW_INSTRUCTIONS) {
+			ArrayList<byte[]> instructions = new ArrayList<>();
+			int count = parcel.readInt();
+			for (int i = 0; i < count; i++)
+				instructions.add(parcel.createByteArray());
+			mDrawInstructions = new DrawInstructions(instructions);
+			mHasDrawInstructions = true;
 		} else {
 			mPackage = parcel.readString();
 			mLayoutId = parcel.readInt();
@@ -210,7 +220,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 				mIdealSize = new SizeF(parcel.readFloat(), parcel.readFloat());
 			int n = parcel.readInt();
 			for (int i = 0; i < n; i++)
-				mActions.add(readAction(parcel));
+				mActions.add(readAction(parcel, mode == MODE_LEGACY));
 		}
 	}
 
@@ -219,6 +229,8 @@ public class RemoteViews implements Parcelable, Cloneable {
 		mLayoutId = src.mLayoutId;
 		mViewId = src.mViewId;
 		mIdealSize = src.mIdealSize;
+		mHasDrawInstructions = src.mHasDrawInstructions;
+		mDrawInstructions = src.mDrawInstructions;
 		mActions = new ArrayList<>(src.mActions);
 		mLandscape = src.mLandscape == null ? null : new RemoteViews(src.mLandscape);
 		mPortrait = src.mPortrait == null ? null : new RemoteViews(src.mPortrait);
@@ -253,6 +265,25 @@ public class RemoteViews implements Parcelable, Cloneable {
 			throw new RuntimeException("RemoteViews specifying separate layouts for orientation or size cannot be modified. Instead, fully configure each layouts individually before constructing the combined layout.");
 		}
 		mActions.add(a);
+	}
+
+	/** @hide Merge a partial update into the full layout cached by the host. */
+	public void mergeRemoteViews(RemoteViews update) {
+		if (update == null)
+			return;
+		HashMap<String, Action> previous = new HashMap<>();
+		for (Action action : mActions)
+			previous.put(action.getUniqueKey(), action);
+		for (Action action : new ArrayList<>(update.mActions)) {
+			int behavior = action.mergeBehavior();
+			if (behavior == Action.MERGE_REPLACE) {
+				Action old = previous.remove(action.getUniqueKey());
+				if (old != null)
+					mActions.remove(old);
+			}
+			if (behavior != Action.MERGE_IGNORE)
+				mActions.add(action);
+		}
 	}
 
 	public String getPackage() {
@@ -334,6 +365,11 @@ public class RemoteViews implements Parcelable, Cloneable {
 
 	public void removeAllViews(int viewId) {
 		addAction(new ViewGroupActionRemove(viewId));
+	}
+
+	/** @hide */
+	public void removeAllViewsExceptId(int viewId, int viewIdToKeep) {
+		addAction(new ViewGroupActionRemove(viewId, viewIdToKeep));
 	}
 
 	public void setDisplayedChild(int viewId, int childIndex) {
@@ -667,6 +703,11 @@ public class RemoteViews implements Parcelable, Cloneable {
 			dest.writeInt(MODE_HAS_LANDSCAPE_AND_PORTRAIT);
 			mLandscape.writeToParcel(dest, flags);
 			mPortrait.writeToParcel(dest, flags);
+		} else if (mHasDrawInstructions) {
+			dest.writeInt(MODE_DRAW_INSTRUCTIONS);
+			dest.writeInt(mDrawInstructions.mInstructions.size());
+			for (byte[] instruction : mDrawInstructions.mInstructions)
+				dest.writeByteArray(instruction);
 		} else {
 			dest.writeInt(MODE_NORMAL);
 			dest.writeString(mPackage);
@@ -679,7 +720,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			}
 			dest.writeInt(mActions.size());
 			for (Action a : mActions) {
-				dest.writeInt(a.tag());
+				dest.writeInt(a.getActionTag());
 				dest.writeInt(a.viewId);
 				a.write(dest, flags);
 			}
@@ -698,9 +739,18 @@ public class RemoteViews implements Parcelable, Cloneable {
 		}
 	};
 
-	private static Action readAction(Parcel p) {
+	private static Action readAction(Parcel p, boolean legacy) {
 		int tag = p.readInt();
 		int viewId = p.readInt();
+		if (legacy) {
+			switch (tag) {
+				case 31: tag = SetOnCheckedChangeResponse.TAG; break;
+				case 32: tag = ResourceReflectionAction.TAG; break;
+				case 33: tag = ComplexUnitDimensionReflectionAction.TAG; break;
+				case 35: tag = SetViewOutlinePreferredRadiusAction.TAG; break;
+				case 37: tag = SetRemoteCollectionItemListAdapterAction.TAG; break;
+			}
+		}
 		switch (tag) {
 			case ReflectionAction.TAG:
 				return new ReflectionAction(viewId, p);
@@ -729,7 +779,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			case ViewGroupActionAdd.TAG:
 				return new ViewGroupActionAdd(viewId, new RemoteViews(p), p.readInt(), p.readInt());
 			case ViewGroupActionRemove.TAG:
-				return new ViewGroupActionRemove(viewId);
+				return legacy ? new ViewGroupActionRemove(viewId) : new ViewGroupActionRemove(viewId, p.readInt());
 			case SetEmptyView.TAG:
 				return new SetEmptyView(viewId, p.readInt());
 			case SetOnClickResponse.TAG:
@@ -752,7 +802,19 @@ public class RemoteViews implements Parcelable, Cloneable {
 
 		abstract void apply(View root, ViewGroup rootParent);
 
-		abstract int tag();
+		abstract int getActionTag();
+
+		String getUniqueKey() {
+			return getActionTag() + "_" + viewId;
+		}
+
+		static final int MERGE_REPLACE = 0;
+		static final int MERGE_APPEND = 1;
+		static final int MERGE_IGNORE = 2;
+
+		int mergeBehavior() {
+			return MERGE_REPLACE;
+		}
 
 		abstract void write(Parcel dest, int flags);
 	}
@@ -854,23 +916,38 @@ public class RemoteViews implements Parcelable, Cloneable {
 		}
 	}
 
-	private static final class ReflectionAction extends Action {
-		static final int TAG = 2;
+	private abstract static class BaseReflectionAction extends Action {
 		final String methodName;
 		final int type;
-		final Object value;
 
-		ReflectionAction(int viewId, String methodName, int type, Object value) {
+		BaseReflectionAction(int viewId, String methodName, int type) {
 			this.viewId = viewId;
 			this.methodName = methodName;
 			this.type = type;
+		}
+
+		@Override
+		final String getUniqueKey() {
+			return super.getUniqueKey() + methodName + type;
+		}
+
+		@Override
+		final int mergeBehavior() {
+			return "smoothScrollBy".equals(methodName) ? MERGE_APPEND : MERGE_REPLACE;
+		}
+	}
+
+	private static final class ReflectionAction extends BaseReflectionAction {
+		static final int TAG = 2;
+		final Object value;
+
+		ReflectionAction(int viewId, String methodName, int type, Object value) {
+			super(viewId, methodName, type);
 			this.value = value;
 		}
 
 		ReflectionAction(int viewId, Parcel p) {
-			this.viewId = viewId;
-			methodName = p.readString();
-			type = p.readInt();
+			super(viewId, p.readString(), p.readInt());
 			value = readValue(p, type);
 		}
 
@@ -878,7 +955,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			invoke(root, viewId, methodName, type, value);
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeString(methodName);
@@ -888,25 +965,19 @@ public class RemoteViews implements Parcelable, Cloneable {
 	}
 
 	/* AOSP NightModeReflectionAction: value chosen by the night bit of the view's configuration */
-	private static final class NightModeReflectionAction extends Action {
+	private static final class NightModeReflectionAction extends BaseReflectionAction {
 		static final int TAG = 30;
-		final String methodName;
-		final int type;
 		final Object lightValue;
 		final Object darkValue;
 
 		NightModeReflectionAction(int viewId, String methodName, int type, Object lightValue, Object darkValue) {
-			this.viewId = viewId;
-			this.methodName = methodName;
-			this.type = type;
+			super(viewId, methodName, type);
 			this.lightValue = lightValue;
 			this.darkValue = darkValue;
 		}
 
 		NightModeReflectionAction(int viewId, Parcel p) {
-			this.viewId = viewId;
-			methodName = p.readString();
-			type = p.readInt();
+			super(viewId, p.readString(), p.readInt());
 			lightValue = readValue(p, type);
 			darkValue = readValue(p, type);
 		}
@@ -920,7 +991,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			invoke(root, viewId, methodName, type, night ? darkValue : lightValue);
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeString(methodName);
@@ -935,18 +1006,14 @@ public class RemoteViews implements Parcelable, Cloneable {
 	private static final int RES_STRING = 3;
 
 	/* AOSP ResourceReflectionAction and AttributeReflectionAction (attr = true): resolved at apply time */
-	private static final class ResourceReflectionAction extends Action {
-		static final int TAG = 32;
-		final String methodName;
-		final int type;
+	private static final class ResourceReflectionAction extends BaseReflectionAction {
+		static final int TAG = 24;
 		final int resourceType;
 		final int resId;
 		final boolean attr;
 
 		ResourceReflectionAction(int viewId, String methodName, int type, int resourceType, int resId, boolean attr) {
-			this.viewId = viewId;
-			this.methodName = methodName;
-			this.type = type;
+			super(viewId, methodName, type);
 			this.resourceType = resourceType;
 			this.resId = resId;
 			this.attr = attr;
@@ -1005,7 +1072,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			}
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeString(methodName);
@@ -1030,19 +1097,15 @@ public class RemoteViews implements Parcelable, Cloneable {
 	}
 
 	/* AOSP ComplexUnitDimensionReflectionAction */
-	private static final class ComplexUnitDimensionReflectionAction extends Action {
-		static final int TAG = 33;
-		final String methodName;
-		final int type;
+	private static final class ComplexUnitDimensionReflectionAction extends BaseReflectionAction {
+		static final int TAG = 25;
 		final float value;
 		final int unit;
 
 		ComplexUnitDimensionReflectionAction(int viewId, String methodName, int type, float value, int unit) {
+			super(viewId, methodName, type);
 			if (unit < TypedValue.COMPLEX_UNIT_PX || unit > TypedValue.COMPLEX_UNIT_MM)
 				throw new IllegalArgumentException("Must be a valid COMPLEX_UNIT_*: " + unit);
-			this.viewId = viewId;
-			this.methodName = methodName;
-			this.type = type;
 			this.value = value;
 			this.unit = unit;
 		}
@@ -1060,7 +1123,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			invoke(root, viewId, methodName, type, v);
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeString(methodName);
@@ -1088,7 +1151,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 				((TextView)target).setTextSize(units, size);
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeInt(units);
@@ -1122,7 +1185,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			}
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeInt(isRelative ? 1 : 0);
@@ -1158,7 +1221,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 			}
 		}
 
-		int tag() { return TAG; }
+		@Override
+		int mergeBehavior() { return MERGE_IGNORE; }
+
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeInt(mNext ? 1 : 0);
@@ -1185,7 +1251,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			target.setPadding(left, top, right, bottom);
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeInt(left);
@@ -1276,7 +1342,12 @@ public class RemoteViews implements Parcelable, Cloneable {
 			target.setLayoutParams(lp);
 		}
 
-		int tag() { return TAG; }
+		@Override
+		String getUniqueKey() {
+			return super.getUniqueKey() + property;
+		}
+
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeInt(property);
@@ -1288,7 +1359,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 
 	/* AOSP SetViewOutlinePreferredRadiusAction */
 	private static final class SetViewOutlinePreferredRadiusAction extends Action {
-		static final int TAG = 35;
+		static final int TAG = 28;
 		final int valueType;
 		final float value;
 		final int units;
@@ -1307,7 +1378,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			target.setOutlineProvider(new RemoteViewOutlineProvider(resolveDimension(target, valueType, value, units, false)));
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeInt(valueType);
@@ -1360,7 +1431,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 				group.addView(child);
 		}
 
-		int tag() { return TAG; }
+		@Override
+		int mergeBehavior() { return MERGE_APPEND; }
+
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			nestedViews.writeToParcel(dest, flags);
@@ -1373,19 +1447,41 @@ public class RemoteViews implements Parcelable, Cloneable {
 	private static final class ViewGroupActionRemove extends Action {
 		static final int TAG = 7;
 
+		private static final int REMOVE_ALL_VIEWS_ID = -2;
+		final int viewIdToKeep;
+
 		ViewGroupActionRemove(int viewId) {
+			this(viewId, REMOVE_ALL_VIEWS_ID);
+		}
+
+		ViewGroupActionRemove(int viewId, int viewIdToKeep) {
 			this.viewId = viewId;
+			this.viewIdToKeep = viewIdToKeep;
 		}
 
 		void apply(View root, ViewGroup rootParent) {
 			final View target = root.findViewById(viewId);
-			if (target instanceof ViewGroup)
-				((ViewGroup)target).removeAllViews();
+			if (!(target instanceof ViewGroup))
+				return;
+			ViewGroup group = (ViewGroup)target;
+			if (viewIdToKeep == REMOVE_ALL_VIEWS_ID) {
+				group.removeAllViews();
+			} else {
+				for (int i = group.getChildCount() - 1; i >= 0; i--) {
+					if (group.getChildAt(i).getId() != viewIdToKeep)
+						group.removeViewAt(i);
+				}
+			}
 		}
 
-		int tag() { return TAG; }
+		@Override
+		int mergeBehavior() { return MERGE_APPEND; }
 
-		void write(Parcel dest, int flags) {}
+		int getActionTag() { return TAG; }
+
+		void write(Parcel dest, int flags) {
+			dest.writeInt(viewIdToKeep);
+		}
 	}
 
 	/* AOSP SetEmptyView */
@@ -1408,7 +1504,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			((AdapterView<?>)view).setEmptyView(emptyView);
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeInt(emptyViewId);
@@ -1437,7 +1533,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			}
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			response.write(dest, flags);
@@ -1446,7 +1542,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 
 	/* AOSP SetOnCheckedChangeResponse: EXTRA_CHECKED is added to the sent intent */
 	private static final class SetOnCheckedChangeResponse extends Action {
-		static final int TAG = 31;
+		static final int TAG = 29;
 		final RemoteResponse response;
 
 		SetOnCheckedChangeResponse(int viewId, RemoteResponse response) {
@@ -1465,7 +1561,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			}
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			response.write(dest, flags);
@@ -1514,7 +1610,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			return null;
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			dest.writeParcelable(pendingIntentTemplate, flags);
@@ -1523,7 +1619,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 
 	/* AOSP SetRemoteCollectionItemListAdapterAction (adapter: AOSP RemoteCollectionItemsAdapter) */
 	private static final class SetRemoteCollectionItemListAdapterAction extends Action {
-		static final int TAG = 37;
+		static final int TAG = 31;
 		final RemoteCollectionItems items;
 
 		SetRemoteCollectionItemListAdapterAction(int viewId, RemoteCollectionItems items) {
@@ -1543,7 +1639,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			((AdapterView<Adapter>)target).setAdapter(new CollectionAdapter(items));
 		}
 
-		int tag() { return TAG; }
+		int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
 			items.writeToParcel(dest, flags);

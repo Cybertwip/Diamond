@@ -1434,7 +1434,44 @@ public final class ScanResult implements Parcelable {
      */
     @NonNull
     public int[] getSecurityTypes() {
-        return new int[0]; // TODO ScanResultUtil
+        // The same preference order as ScanResultUtil. Capabilities can contain
+        // both a WPA2 compatibility block and the RSN block for one BSSID.
+        String c = capabilities;
+        if (c == null) return new int[0];
+        if (c.contains("OWE_TRANSITION"))
+            return new int[] {WifiInfo.SECURITY_TYPE_OPEN, WifiInfo.SECURITY_TYPE_OWE};
+        if (c.contains("OWE")) return new int[] {WifiInfo.SECURITY_TYPE_OWE};
+        if (c.contains("WEP")) return new int[] {WifiInfo.SECURITY_TYPE_WEP};
+        if (c.contains("WAPI-PSK")) return new int[] {WifiInfo.SECURITY_TYPE_WAPI_PSK};
+        if (c.contains("WAPI-CERT")) return new int[] {WifiInfo.SECURITY_TYPE_WAPI_CERT};
+        if (c.contains("PSK")) {
+            if (c.contains("SAE"))
+                return new int[] {WifiInfo.SECURITY_TYPE_PSK, WifiInfo.SECURITY_TYPE_SAE};
+            return new int[] {WifiInfo.SECURITY_TYPE_PSK};
+        }
+        if (c.contains("SAE")) return new int[] {WifiInfo.SECURITY_TYPE_SAE};
+        if (c.contains("DPP")) return new int[] {WifiInfo.SECURITY_TYPE_DPP};
+        if (c.contains("OSEN")) return new int[] {WifiInfo.SECURITY_TYPE_OSEN};
+        if (c.contains("RSN") && c.contains("SUITE_B_192") && !c.contains("TKIP"))
+            return new int[] {WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE_192_BIT};
+        if (c.contains("EAP")) {
+            boolean required = c.contains("MFPR");
+            boolean sha256 = c.contains("RSN") && c.contains("EAP/SHA256")
+                    && c.contains("MFPC") && !c.contains("TKIP");
+            boolean sha1 = c.contains("EAP/SHA1");
+            int[] types = new int[4];
+            int n = 0;
+            if (!(sha256 && !sha1 && required)) types[n++] = WifiInfo.SECURITY_TYPE_EAP;
+            if (sha256 && (sha1 != required))
+                types[n++] = WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE;
+            if (isPasspointNetwork()) {
+                types[n++] = WifiInfo.SECURITY_TYPE_PASSPOINT_R1_R2;
+                if (required) types[n++] = WifiInfo.SECURITY_TYPE_PASSPOINT_R3;
+            }
+            return java.util.Arrays.copyOf(types, n);
+        }
+        if (c.contains("?") || c.contains("WPA") || c.contains("RSN")) return new int[0];
+        return new int[] {WifiInfo.SECURITY_TYPE_OPEN};
     }
 
     /** ANQP response elements.

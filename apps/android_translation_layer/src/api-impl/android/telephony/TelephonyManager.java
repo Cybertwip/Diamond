@@ -46,7 +46,9 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Executor;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import com.android.internal.telephony.ModemManagerPhone;
@@ -171,6 +173,16 @@ public class TelephonyManager {
 		return SubscriptionManager.getDefaultSubscriptionId();
 	}
 
+	/* A default manager can still observe radio state before the SIM is loaded.
+	 * A manager bound to a subscription must only see that subscription's modem. */
+	private ModemManagerPhone subscriptionPhone() {
+		ModemManagerPhone phone = ModemManagerPhone.get();
+		if (SubscriptionManager.isUsableSubIdValue(mSubId)
+		    && (mSubId != ModemManagerPhone.SUB_ID || phone == null || !phone.hasSubscription()))
+			return null;
+		return phone;
+	}
+
 	public static final int DATA_ACTIVITY_NONE = 0x00000000;
 	public static final int DATA_ACTIVITY_IN = 0x00000001;
 	public static final int DATA_ACTIVITY_OUT = 0x00000002;
@@ -182,31 +194,92 @@ public class TelephonyManager {
 		return DATA_ACTIVITY_NONE;
 	}
 
-	/* getITelephony() == null: returns without doing anything */
-	public void sendDialerSpecialCode(String inputCode) {}
+	public void sendDialerSpecialCode(String inputCode) {
+		if (subscriptionPhone() != null)
+			throw new SecurityException("Requires default dialer or carrier privileges");
+	}
 
-	/* getImei(getSlotIndex()): no ITelephony, null */
 	public String getImei() {
-		return null;
+		return getImei(getSlotIndex());
+	}
+
+	private Context caller() {
+		return mContext != null ? mContext : android.app.ActivityThread.currentApplication();
+	}
+
+	private boolean hasPermission(String permission) {
+		return hasPermission(caller(), permission);
+	}
+
+	static boolean hasPermission(Context context, String permission) {
+		return context != null
+		    && (context.getParams() == null || !context.getParams().isRenouncedPermission(permission))
+		    && context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+	}
+
+	private void enforcePermission(String permission) {
+		if (!hasPermission(permission))
+			throw new SecurityException(permission);
+	}
+
+	private boolean canReadPhoneState() {
+		return hasPermission(Manifest.permission.READ_PHONE_STATE)
+		    || hasPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+	}
+
+	private void enforceReadPhoneState() {
+		if (!canReadPhoneState())
+			throw new SecurityException(Manifest.permission.READ_PHONE_STATE);
+	}
+
+	private void enforcePrecisePhoneState() {
+		if (subscriptionPhone() != null && !hasPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE))
+			enforcePermission(Manifest.permission.READ_PRECISE_PHONE_STATE);
+	}
+
+	// ModemManager exposes observations, but no Android carrier, dialer
+	// role, or raw SIM channel. Check the caller before reporting the
+	// unavailable operation on machines with a modem.
+	private void enforceModemControl() {
+		if (subscriptionPhone() != null)
+			enforcePermission(Manifest.permission.MODIFY_PHONE_STATE);
+	}
+
+	private void requireCarrierPrivileges() {
+		if (subscriptionPhone() != null && !hasCarrierPrivileges())
+			throw new SecurityException("Requires carrier privileges");
+	}
+
+	private int callState(ModemManagerPhone phone) {
+		if (phone == null || !phone.hasVoice())
+			return CALL_STATE_IDLE;
+		enforceReadPhoneState();
+		return phone.getCallState();
 	}
 
 	public int getCallStateForSubscription() {
-		return 0; // getCallState(subId): CALL_STATE_IDLE
+		return callState(subscriptionPhone());
 	}
 
 	public int getDataState() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		if (phone != null)
 			return phone.getDataState();
 		return 0; // DATA_DISCONNECTED
 	}
 
-	/* AOSP with getITelephony() == null */
+	private static SignalStrength signalStrength(ModemManagerPhone phone) {
+		return phone == null ? null : SignalStrength.fromModem(phone.getNetworkType(), phone.getSignalQuality());
+	}
+
 	public SignalStrength getSignalStrength() {
-		return null;
+		return signalStrength(subscriptionPhone());
 	}
 
 	public List<CellInfo> getAllCellInfo() {
+		if (subscriptionPhone() != null)
+			enforcePermission(Manifest.permission.ACCESS_FINE_LOCATION);
+		// SignalQuality alone cannot identify a cell or provide a power measurement.
 		return null;
 	}
 
@@ -216,7 +289,9 @@ public class TelephonyManager {
 
 		public abstract void onCellInfo(List<CellInfo> cellInfo);
 
-		public void onError(int errorCode, Throwable detail) {}
+		public void onError(int errorCode, Throwable detail) {
+			onCellInfo(new ArrayList<>());
+		}
 	}
 
 	/* AOSP: with telephony null (getITelephony()), IllegalStateException for a caller targeting after R
@@ -228,14 +303,22 @@ public class TelephonyManager {
 	}
 
 	public void requestCellInfoUpdate(java.util.concurrent.Executor executor, CellInfoCallback callback) {
-		if (nullTelephonyThrowNoCb())
-			throw new IllegalStateException("Telephony is null");
+		Objects.requireNonNull(executor);
+		Objects.requireNonNull(callback);
+		if (subscriptionPhone() == null) {
+			if (nullTelephonyThrowNoCb())
+				throw new IllegalStateException("Telephony is null");
+			return;
+		}
+		enforcePermission(Manifest.permission.ACCESS_FINE_LOCATION);
+		executor.execute(() -> callback.onError(CellInfoCallback.ERROR_MODEM_ERROR, null));
 	}
 
 	/* @SystemApi variant, the same check */
 	public void requestCellInfoUpdate(android.os.WorkSource workSource, java.util.concurrent.Executor executor, CellInfoCallback callback) {
-		if (nullTelephonyThrowNoCb())
-			throw new IllegalStateException("Telephony is null");
+		if (subscriptionPhone() != null)
+			enforcePermission("android.permission.UPDATE_DEVICE_STATS");
+		requestCellInfoUpdate(executor, callback);
 	}
 
 	public String getMmsUserAgent() {
@@ -246,16 +329,15 @@ public class TelephonyManager {
 		return null;
 	}
 
-	// FIXME: can we return null instead of ""?
 	public String getNetworkOperator() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		if (phone != null)
 			return phone.getNetworkOperatorNumeric(); /* the operator_numeric property ServiceStateTracker sets */
 		return "";
 	}
 
 	public String getNetworkOperatorName() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		if (phone != null)
 			return phone.getNetworkOperatorName(); /* operator_alpha */
 		return "";
@@ -267,14 +349,14 @@ public class TelephonyManager {
 
 	/* AOSP getSimOperatorNumeric(): the property icc_operator_numeric of the phone, "" without a SIM */
 	public String getSimOperatorNumeric() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		if (phone != null)
 			return phone.getSimOperatorNumeric();
 		return "";
 	}
 
 	public String getSubscriberId() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		if (phone != null)
 			return checkReadDeviceIdentifiers("getSubscriberId") ? phone.getImsi() : null;
 		return "";
@@ -306,12 +388,12 @@ public class TelephonyManager {
 	}
 
 	public String getNetworkCountryIso() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		return phone != null ? phone.getNetworkCountryIso() : "";
 	}
 	/* AOSP: icc_operator_iso_country, from the SIM's MCC (MccTable) */
 	public String getSimCountryIso() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		return phone != null ? phone.getSimCountryIso() : "";
 	}
 
@@ -320,122 +402,172 @@ public class TelephonyManager {
 	}
 
 	public CellLocation getCellLocation() {
-		return null; // getITelephony() == null: AOSP returns null
+		if (subscriptionPhone() != null)
+			enforcePermission(Manifest.permission.ACCESS_FINE_LOCATION);
+		return null;
 	}
 
 	public boolean isNetworkRoaming() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		if (phone != null)
 			return phone.isRoaming();
 		return false;
 	}
 
-	/* AOSP listen() -> TelephonyRegistry: the current state right away, then each change, on the listener's
-	 * executor; ATL reports service state, call state (always idle: calls go to the desktop's dialer) and data
-	 * connection state of ModemManager's modem */
-	public void listen(final PhoneStateListener listener, final int events) {
-		if (listener == null)
-			return;
-		Runnable old = sPhoneStateListeners.remove(listener);
-		if (old != null)
-			ModemManagerPhone.removeListener(old);
-		if (events == PhoneStateListener.LISTEN_NONE || ModemManagerPhone.get() == null || listener.mExecutor == null)
-			return;
-		Runnable notify = new Runnable() {
-			private ServiceState lastService;
-			private int lastData = -1;
-			private int lastType = -1;
-			private boolean first = true;
-
-			public void run() {
-				ModemManagerPhone phone = ModemManagerPhone.get();
-				final ServiceState ss = phone != null ? phone.getServiceState() : new ServiceState();
-				final int data = phone != null ? phone.getDataState() : DATA_DISCONNECTED;
-				final int type = phone != null ? phone.getNetworkType() : NETWORK_TYPE_UNKNOWN;
-				if ((events & PhoneStateListener.LISTEN_SERVICE_STATE) != 0 && (first || !ss.equals(lastService)))
-					listener.mExecutor.execute(() -> listener.onServiceStateChanged(ss));
-				if ((events & PhoneStateListener.LISTEN_DATA_CONNECTION_STATE) != 0 && (first || data != lastData || type != lastType))
-					listener.mExecutor.execute(() -> {
-						listener.onDataConnectionStateChanged(data);
-						listener.onDataConnectionStateChanged(data, type);
-					});
-				if ((events & PhoneStateListener.LISTEN_CALL_STATE) != 0 && first)
-					listener.mExecutor.execute(() -> listener.onCallStateChanged(CALL_STATE_IDLE, ""));
-				lastService = ss;
-				lastData = data;
-				lastType = type;
-				first = false;
-			}
-		};
-		sPhoneStateListeners.put(listener, notify);
-		ModemManagerPhone.addListener(notify);
-		notify.run();
-	}
-
 	private static final java.util.Map<Object, Runnable> sPhoneStateListeners = new java.util.concurrent.ConcurrentHashMap<>();
 
-	/* AOSP TelephonyManager.registerTelephonyCallback(): ATL has no modem, so as on a device without telephony
-	 * the callback never hears of a change */
-	public void registerTelephonyCallback(final java.util.concurrent.Executor executor, final TelephonyCallback callback) {
-		if (executor == null || callback == null) {
-			throw new IllegalArgumentException("TelephonyCallback and executor must be non-null");
-		}
-		Runnable old = sPhoneStateListeners.remove(callback);
-		if (old != null)
-			ModemManagerPhone.removeListener(old);
-		if (ModemManagerPhone.get() == null)
-			return;
-		/* AOSP TelephonyRegistry: the current state right away, then each change */
-		Runnable notify = new Runnable() {
-			private ServiceState lastService;
-			private int lastData = -1;
-			private int lastType = -1;
-			private boolean first = true;
+	// Both listener APIs observe the same per-subscription snapshots. The last
+	// value is private to each registration so apps may mutate their copies.
+	private final class PhoneRegistration implements Runnable {
+		final Object listener;
+		final Executor executor;
+		final int location;
+		Consumer<ServiceState> service;
+		BiConsumer<Integer, Integer> data;
+		IntConsumer calls;
+		Consumer<SignalStrength> signal;
+		private ServiceState lastService;
+		private SignalStrength lastSignal;
+		private int lastData = -1, lastType = -1, lastCall = -1;
 
-			public void run() {
-				ModemManagerPhone phone = ModemManagerPhone.get();
-				final ServiceState ss = phone != null ? phone.getServiceState() : new ServiceState();
-				final int data = phone != null ? phone.getDataState() : DATA_DISCONNECTED;
-				final int type = phone != null ? phone.getNetworkType() : NETWORK_TYPE_UNKNOWN;
-				if (callback instanceof TelephonyCallback.ServiceStateListener && (first || !ss.equals(lastService)))
-					executor.execute(() -> ((TelephonyCallback.ServiceStateListener)callback).onServiceStateChanged(ss));
-				if (callback instanceof TelephonyCallback.DataConnectionStateListener && (first || data != lastData || type != lastType))
-					executor.execute(() -> ((TelephonyCallback.DataConnectionStateListener)callback).onDataConnectionStateChanged(data, type));
-				if (callback instanceof TelephonyCallback.CallStateListener && first)
-					executor.execute(() -> ((TelephonyCallback.CallStateListener)callback).onCallStateChanged(CALL_STATE_IDLE));
-				lastService = ss;
-				lastData = data;
-				lastType = type;
-				first = false;
+		PhoneRegistration(Object listener, Executor executor, int location) {
+			this.listener = listener;
+			this.executor = executor;
+			this.location = location;
+		}
+
+		void start() {
+			ModemManagerPhone phone = subscriptionPhone();
+			if (phone == null || (service == null && data == null && calls == null && signal == null)) {
+				unregister(listener);
+				return;
 			}
-		};
-		sPhoneStateListeners.put(callback, notify);
-		ModemManagerPhone.addListener(notify);
-		notify.run();
+			if (calls != null && phone.hasVoice())
+				enforceReadPhoneState();
+			Runnable old = sPhoneStateListeners.put(listener, this);
+			if (old != null)
+				ModemManagerPhone.removeListener(old);
+			ModemManagerPhone.addListener(this);
+			if (sPhoneStateListeners.get(listener) != this) {
+				ModemManagerPhone.removeListener(this);
+				return;
+			}
+			try {
+				run();
+			} catch (RuntimeException failure) {
+				sPhoneStateListeners.remove(listener, this);
+				ModemManagerPhone.removeListener(this);
+				throw failure;
+			}
+		}
+
+		private void dispatch(Runnable deliver) {
+			executor.execute(() -> {
+				if (sPhoneStateListeners.get(listener) == this)
+					deliver.run();
+			});
+		}
+
+		@Override public synchronized void run() {
+			if (sPhoneStateListeners.get(listener) != this)
+				return;
+			ModemManagerPhone phone = subscriptionPhone();
+			if (service != null) {
+				ServiceState state = serviceState(phone, location);
+				if (!state.equals(lastService)) {
+					lastService = new ServiceState(state);
+					dispatch(() -> service.accept(state));
+				}
+			}
+			if (data != null) {
+				int state = phone != null ? phone.getDataState() : DATA_DISCONNECTED;
+				int type = phone != null ? phone.getNetworkType() : NETWORK_TYPE_UNKNOWN;
+				if (state != lastData || type != lastType) {
+					lastData = state;
+					lastType = type;
+					dispatch(() -> data.accept(state, type));
+				}
+			}
+			if (calls != null) {
+				boolean voice = phone != null && phone.hasVoice();
+				int state = voice ? phone.getCallState() : CALL_STATE_IDLE;
+				if (state != lastCall && (!voice || canReadPhoneState())) {
+					lastCall = state;
+					dispatch(() -> {
+						if (!voice || canReadPhoneState())
+							calls.accept(state);
+					});
+				}
+			}
+			if (signal != null) {
+				SignalStrength current = signalStrength(phone);
+				SignalStrength state = current != null ? current : new SignalStrength();
+				if (!state.equals(lastSignal)) {
+					lastSignal = new SignalStrength(state);
+					dispatch(() -> signal.accept(state));
+				}
+			}
+		}
 	}
 
-	/* AOSP TelephonyManager.registerTelephonyCallback(int, Executor, TelephonyCallback) (API 33): same as above,
-	 * includeLocationData only selects which location fields a modem would report */
-	public void registerTelephonyCallback(int includeLocationData, java.util.concurrent.Executor executor, TelephonyCallback callback) {
-		registerTelephonyCallback(executor, callback);
+	private static void unregister(Object listener) {
+		Runnable old = listener != null ? sPhoneStateListeners.remove(listener) : null;
+		if (old != null)
+			ModemManagerPhone.removeListener(old);
+	}
+
+	public void listen(PhoneStateListener listener, int events) {
+		if (listener == null)
+			return;
+		if (events == PhoneStateListener.LISTEN_NONE || listener.mExecutor == null) {
+			unregister(listener);
+			return;
+		}
+		PhoneRegistration registration = new PhoneRegistration(listener, listener.mExecutor, INCLUDE_LOCATION_DATA_FINE);
+		if ((events & PhoneStateListener.LISTEN_SERVICE_STATE) != 0)
+			registration.service = listener::onServiceStateChanged;
+		if ((events & PhoneStateListener.LISTEN_DATA_CONNECTION_STATE) != 0)
+			registration.data = (state, type) -> {
+				listener.onDataConnectionStateChanged(state);
+				listener.onDataConnectionStateChanged(state, type);
+			};
+		if ((events & PhoneStateListener.LISTEN_CALL_STATE) != 0)
+			registration.calls = state -> listener.onCallStateChanged(state, "");
+		if ((events & PhoneStateListener.LISTEN_SIGNAL_STRENGTHS) != 0)
+			registration.signal = listener::onSignalStrengthsChanged;
+		registration.start();
+	}
+
+	public void registerTelephonyCallback(Executor executor, TelephonyCallback callback) {
+		registerTelephonyCallback(INCLUDE_LOCATION_DATA_FINE, executor, callback);
+	}
+
+	public void registerTelephonyCallback(int includeLocationData, Executor executor, TelephonyCallback callback) {
+		if (executor == null || callback == null)
+			throw new IllegalArgumentException("TelephonyCallback and executor must be non-null");
+		PhoneRegistration registration = new PhoneRegistration(callback, executor, includeLocationData);
+		if (callback instanceof TelephonyCallback.ServiceStateListener)
+			registration.service = ((TelephonyCallback.ServiceStateListener) callback)::onServiceStateChanged;
+		if (callback instanceof TelephonyCallback.DataConnectionStateListener)
+			registration.data = ((TelephonyCallback.DataConnectionStateListener) callback)::onDataConnectionStateChanged;
+		if (callback instanceof TelephonyCallback.CallStateListener)
+			registration.calls = ((TelephonyCallback.CallStateListener) callback)::onCallStateChanged;
+		if (callback instanceof TelephonyCallback.SignalStrengthsListener)
+			registration.signal = ((TelephonyCallback.SignalStrengthsListener) callback)::onSignalStrengthsChanged;
+		registration.start();
 	}
 
 	public void unregisterTelephonyCallback(TelephonyCallback callback) {
-		Runnable old = callback != null ? sPhoneStateListeners.remove(callback) : null;
-		if (old != null)
-			ModemManagerPhone.removeListener(old);
+		unregister(callback);
 	}
 
 	public int getNetworkType() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
-		if (phone != null)
-			return phone.getNetworkType();
-		return 0; // NETWORK_TYPE_UNKNOWN
+		return getDataNetworkType();
 	}
 
 	/* AOSP TelephonyManager.getDataNetworkType(): no mobile data network */
 	public int getDataNetworkType() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		if (phone != null)
 			return phone.getNetworkType();
 		return 0; // NETWORK_TYPE_UNKNOWN
@@ -446,17 +578,17 @@ public class TelephonyManager {
 	/* AOSP getLine1Number(int subId) (@hide): the number of the given subscription, null for a subscription that does not exist;
 	 * ATL has the one ModemManager subscription */
 	public String getLine1Number(int subId) {
-		return SubscriptionManager.isValidSubscriptionId(subId) ? getLine1Number() : null;
+		return SubscriptionManager.isValidSubscriptionId(subId) ? createForSubscriptionId(subId).getLine1Number() : null;
 	}
 
 	public String getLine1Number() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		if (phone != null) {
-			android.content.Context context = android.app.ActivityThread.currentApplication();
+			android.content.Context context = caller();
 			boolean legacy = context.getApplicationInfo().targetSdkVersion < android.os.Build.VERSION_CODES.R
-			    && context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED;
-			if (!legacy && context.checkSelfPermission(android.Manifest.permission.READ_PHONE_NUMBERS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-			    && context.checkSelfPermission(android.Manifest.permission.READ_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+			    && hasPermission(Manifest.permission.READ_PHONE_STATE);
+			if (!legacy && !hasPermission(Manifest.permission.READ_PHONE_NUMBERS)
+			    && !hasPermission(Manifest.permission.READ_SMS) && !hasPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE))
 				throw new SecurityException("getLine1NumberForDisplay: Neither user " + android.os.Process.myUid()
 				                            + " nor current process has android.permission.READ_PHONE_STATE, android.permission.READ_SMS, or android.permission.READ_PHONE_NUMBERS");
 			return phone.getLine1Number();
@@ -496,14 +628,14 @@ public class TelephonyManager {
 
 	/* AOSP getSimOperatorNameForPhone(): the property icc_operator_alpha, "" when not set (no SIM) */
 	public String getSimOperatorName() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		if (phone != null)
 			return phone.getSimOperatorName();
 		return "";
 	}
 
 	public int getCallState() {
-		return 0; // CALL_STATE_IDLE
+		return callState(ModemManagerPhone.get());
 	}
 
 	/* AOSP TelephonyManager.getDeviceId(): null when there is no ITelephony service */
@@ -516,10 +648,49 @@ public class TelephonyManager {
 
 	/* AOSP getServiceStateForSlot(): null when getITelephony() is null */
 	public ServiceState getServiceState() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
-		if (phone != null)
-			return phone.getServiceState();
-		return null;
+		return getServiceState(INCLUDE_LOCATION_DATA_FINE);
+	}
+
+	public ServiceState getServiceState(int includeLocationData) {
+		ModemManagerPhone phone = subscriptionPhone();
+		return phone == null ? null : serviceState(phone, includeLocationData);
+	}
+
+	private ServiceState serviceState(ModemManagerPhone phone, int includeLocationData) {
+		if (phone == null)
+			return new ServiceState(); // radio disappeared after listener registration
+
+		ServiceState state = phone.getServiceState();
+		int type = phone.getNetworkType();
+		int registration = phone.isRoaming() ? NetworkRegistrationInfo.REGISTRATION_STATE_ROAMING
+		                                     : NetworkRegistrationInfo.REGISTRATION_STATE_HOME;
+		if (state.getDataRegState() == ServiceState.STATE_IN_SERVICE)
+			addRegistration(state, NetworkRegistrationInfo.DOMAIN_PS, registration, type);
+		if (state.getVoiceRegState() == ServiceState.STATE_IN_SERVICE) {
+			addRegistration(state, NetworkRegistrationInfo.DOMAIN_CS, registration, type);
+		} else if (state.getVoiceRegState() == ServiceState.STATE_EMERGENCY_ONLY) {
+			state.setEmergencyOnly(true);
+			addRegistration(state, NetworkRegistrationInfo.DOMAIN_CS,
+			                NetworkRegistrationInfo.REGISTRATION_STATE_EMERGENCY, NETWORK_TYPE_UNKNOWN);
+		}
+
+		/* ModemManager supplies no cell identity. Its only location fields are the
+		 * operator names and MCC/MNC in this fresh ServiceState. */
+		if ((includeLocationData != INCLUDE_LOCATION_DATA_FINE && includeLocationData != INCLUDE_LOCATION_DATA_COARSE)
+		    || !(hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+		         || hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)))
+			state.setOperatorName(null, null, null);
+		return state;
+	}
+
+	private static void addRegistration(ServiceState state, int domain, int registration, int type) {
+		state.addNetworkRegistrationInfo(new NetworkRegistrationInfo.Builder()
+		    .setDomain(domain)
+		    .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+		    .setRegistrationState(registration)
+		    .setEmergencyOnly(registration == NetworkRegistrationInfo.REGISTRATION_STATE_EMERGENCY)
+		    .setAccessNetworkTechnology(type)
+		    .build());
 	}
 
 	/* AOSP getSimCarrierIdName(): null without ITelephony */
@@ -529,7 +700,7 @@ public class TelephonyManager {
 
 	/* AOSP getSimSerialNumber(): null without IPhoneSubInfo */
 	public String getSimSerialNumber() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		if (phone != null)
 			return checkReadDeviceIdentifiers("getSimSerialNumber") ? phone.getIccId() : null;
 		return null;
@@ -587,10 +758,12 @@ public class TelephonyManager {
 
 	/* AOSP TelephonyPermissions.checkCallingOrSelfReadDeviceIdentifiers(): only privileged apps (READ_PRIVILEGED_PHONE_STATE,
 	 * carrier privileges); a normal app gets a SecurityException from Q on, before Q null with READ_PHONE_STATE */
-	private static boolean checkReadDeviceIdentifiers(String message) {
-		android.content.Context context = android.app.ActivityThread.currentApplication();
+	private boolean checkReadDeviceIdentifiers(String message) {
+		android.content.Context context = caller();
+		if (hasPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE))
+			return true;
 		if (context.getApplicationInfo().targetSdkVersion < android.os.Build.VERSION_CODES.Q
-		    && context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+		    && hasPermission(Manifest.permission.READ_PHONE_STATE))
 			return false;
 		throw new SecurityException(message + ": The uid " + android.os.Process.myUid() + " does not meet the requirements to access device identifiers.");
 	}
@@ -599,25 +772,49 @@ public class TelephonyManager {
 	public String getManufacturerCode() { return null; }
 	public String getManufacturerCode(int slotIndex) { return null; }
 	public String getTypeAllocationCode() { return getTypeAllocationCode(getSlotIndex()); }
-	public String getTypeAllocationCode(int slotIndex) { return null; }
+	public String getTypeAllocationCode(int slotIndex) {
+		ModemManagerPhone phone = ModemManagerPhone.get();
+		return phone != null && slotIndex == ModemManagerPhone.SLOT_INDEX ? phone.getTypeAllocationCode() : null;
+	}
 	public String getDeviceSoftwareVersion() { return getDeviceSoftwareVersion(getSlotIndex()); }
-	public String getDeviceSoftwareVersion(int slotIndex) { return null; }
-	public String getPrimaryImei() { throw new IllegalStateException("Telephony service not available."); }
+	public String getDeviceSoftwareVersion(int slotIndex) {
+		ModemManagerPhone phone = ModemManagerPhone.get();
+		if (phone == null || slotIndex != ModemManagerPhone.SLOT_INDEX)
+			return null;
+		if (!hasPermission(Manifest.permission.READ_BASIC_PHONE_STATE))
+			enforceReadPhoneState();
+		String version = phone.getRevision();
+		return version.isEmpty() ? null : version;
+	}
+	public String getPrimaryImei() {
+		if (ModemManagerPhone.get() == null)
+			throw new IllegalStateException("Telephony service not available.");
+		return getImei(ModemManagerPhone.SLOT_INDEX);
+	}
 	public String getNai() { return null; }
-	public String getGroupIdLevel1() { return null; }
+	public String getGroupIdLevel1() {
+		if (subscriptionPhone() != null)
+			enforceReadPhoneState();
+		return null; // ModemManager does not expose EF_GID1.
+	}
 	public String getNetworkSpecifier() { return String.valueOf(getSubId()); }
 	public int getSubscriptionId(android.telecom.PhoneAccountHandle phoneAccountHandle) {
-		/* AOSP: ITelephony null -> INVALID_SUBSCRIPTION_ID */
+		if (ModemManagerPhone.get() != null)
+			enforceReadPhoneState();
+		// Desktop dialers do not register Telecom phone accounts.
 		return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
 	}
-	public android.telecom.PhoneAccountHandle getPhoneAccountHandle() { return null; }
+	public android.telecom.PhoneAccountHandle getPhoneAccountHandle() {
+		if (subscriptionPhone() != null)
+			enforcePermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+		return null;
+	}
 	public TelephonyManager createForPhoneAccountHandle(android.telecom.PhoneAccountHandle phoneAccountHandle) {
 		int subId = getSubscriptionId(phoneAccountHandle);
 		if (!SubscriptionManager.isValidSubscriptionId(subId))
 			return null;
 		return createForSubscriptionId(subId);
 	}
-	public ServiceState getServiceState(int includeLocationData) { return null; }
 	public boolean canChangeDtmfToneLength() { return false; }
 	public void clearSignalStrengthUpdateRequest(SignalStrengthUpdateRequest request) {
 		java.util.Objects.requireNonNull(request, "request must not be null");
@@ -625,8 +822,18 @@ public class TelephonyManager {
 	public void setSignalStrengthUpdateRequest(SignalStrengthUpdateRequest request) {
 		java.util.Objects.requireNonNull(request, "request must not be null");
 	}
-	public boolean doesSwitchMultiSimConfigTriggerReboot() { return false; }
-	public void switchMultiSimConfig(int numOfSims) {}
+	public boolean doesSwitchMultiSimConfigTriggerReboot() {
+		if (ModemManagerPhone.get() != null)
+			enforceReadPhoneState();
+		return false;
+	}
+	public void switchMultiSimConfig(int numOfSims) {
+		if (ModemManagerPhone.get() == null)
+			return;
+		enforcePermission(Manifest.permission.MODIFY_PHONE_STATE);
+		if (numOfSims != getSupportedModemCount())
+			throw new UnsupportedOperationException("Only a single modem is available");
+	}
 	public int getActiveModemCount() { return getPhoneCount(); }
 	public int getSupportedModemCount() { return getActiveModemCount(); }
 	public int isMultiSimSupported() { return MULTISIM_NOT_SUPPORTED_BY_HARDWARE; }
@@ -648,11 +855,22 @@ public class TelephonyManager {
 			throw new IllegalArgumentException("invalid AllowedNetworkTypesReason.");
 		throw new IllegalStateException("telephony service is null.");
 	}
-	public long getSupportedRadioAccessFamily() { return NETWORK_TYPE_BITMASK_UNKNOWN; }
-	public int getCallComposerStatus() { return CALL_COMPOSER_STATUS_OFF; }
+	public long getSupportedRadioAccessFamily() {
+		ModemManagerPhone phone = subscriptionPhone();
+		if (phone == null)
+			return NETWORK_TYPE_BITMASK_UNKNOWN;
+		enforcePermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+		return phone.getSupportedRadioAccessFamily();
+	}
+	public int getCallComposerStatus() {
+		if (subscriptionPhone() != null)
+			enforcePermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+		return CALL_COMPOSER_STATUS_OFF;
+	}
 	public void setCallComposerStatus(int status) {
 		if (status > 2 || status < CALL_COMPOSER_STATUS_OFF)
 			throw new IllegalArgumentException("requested status is invalid");
+		enforceModemControl();
 	}
 	public static long getMaximumCallComposerPictureSize() { return 80000; }
 	public int getCardIdForDefaultEuicc() { return UNINITIALIZED_CARD_ID; }
@@ -664,11 +882,22 @@ public class TelephonyManager {
 	public void getCarrierRestrictionStatus(java.util.concurrent.Executor executor, java.util.function.Consumer<Integer> resultListener) {
 		java.util.Objects.requireNonNull(executor);
 		java.util.Objects.requireNonNull(resultListener);
+		ModemManagerPhone phone = subscriptionPhone();
+		if (phone == null)
+			return;
+		if (!hasPermission(Manifest.permission.READ_BASIC_PHONE_STATE))
+			enforceReadPhoneState();
+		// A SIM PIN or network-personalization prompt does not establish
+		// a device carrier lock. ATL has no pre-registered carrier callers.
+		if (!hasPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE))
+			throw new SecurityException("Caller is not registered for carrier restrictions");
+		executor.execute(() -> resultListener.accept(CARRIER_RESTRICTION_STATUS_UNKNOWN));
 	}
 	/* AOSP: READ_PHONE_STATE; the numbers of each phone's subscription (EmergencyNumberTracker) */
 	public java.util.Map<Integer, java.util.List<android.telephony.emergency.EmergencyNumber>> getEmergencyNumberList() {
 		ModemManagerPhone phone = ModemManagerPhone.get();
 		if (phone != null) {
+			enforceReadPhoneState();
 			java.util.Map<Integer, java.util.List<android.telephony.emergency.EmergencyNumber>> map = new java.util.HashMap<>();
 			int subId = SubscriptionManager.getSubscriptionId(ModemManagerPhone.SLOT_INDEX);
 			map.put(SubscriptionManager.isValidSubscriptionId(subId) ? subId : SubscriptionManager.INVALID_SUBSCRIPTION_ID, phone.getEmergencyNumbers());
@@ -700,56 +929,231 @@ public class TelephonyManager {
 				return true;
 		return false;
 	}
-	public java.util.List<String> getEquivalentHomePlmns() { return java.util.Collections.emptyList(); }
-	public String[] getForbiddenPlmns() { return null; }
-	public int setForbiddenPlmns(java.util.List<String> fplmns) { return -1; }
-	public String getIccAuthentication(int appType, int authType, String data) { return null; }
-	public String getManualNetworkSelectionPlmn() { return ""; }
-	public int getNetworkSelectionMode() { return NETWORK_SELECTION_MODE_UNKNOWN; }
-	public boolean isManualNetworkSelectionAllowed() { return true; }
-	public void setNetworkSelectionModeAutomatic() {}
-	public boolean setNetworkSelectionModeManual(String operatorNumeric, boolean persistSelection) { return false; }
-	public boolean setNetworkSelectionModeManual(String operatorAlphaLong, boolean persistSelection, int ran) { return false; }
-	public int getPreferredOpportunisticDataSubscription() { return SubscriptionManager.INVALID_SUBSCRIPTION_ID; }
-	public String getVisualVoicemailPackageName() { return null; }
-	public String getVoiceMailAlphaTag() { return null; }
-	public String getVoiceMailNumber() { return null; }
-	/* AOSP asks ITelephony for the subscription's voicemail number (SIM EF_MBDN); ATL has no voicemail number source, like getVoiceMailNumber() */
-	public String getVoiceMailNumber(int subId) { return null; }
-	public boolean setVoiceMailNumber(String alphaTag, String number) { return false; }
+	// The SIM's preferred networks do not identify the equivalent-home or
+	// forbidden PLMN lists. Never infer either from the serving operator.
+	public List<String> getEquivalentHomePlmns() {
+		if (subscriptionPhone() == null)
+			throw new IllegalStateException("telephony service is null.");
+		enforceReadPhoneState();
+		return java.util.Collections.emptyList();
+	}
+
+	public String[] getForbiddenPlmns() {
+		if (subscriptionPhone() != null)
+			enforceReadPhoneState();
+		return null;
+	}
+
+	public int setForbiddenPlmns(List<String> fplmns) {
+		enforceModemControl();
+		return -1;
+	}
+
+	public String getIccAuthentication(int appType, int authType, String data) {
+		if (subscriptionPhone() == null)
+			return null;
+		enforcePermission("android.permission.USE_ICC_AUTH_WITH_DEVICE_IDENTIFIER");
+		throw new UnsupportedOperationException("SIM authentication is unavailable");
+	}
+
+	public String getManualNetworkSelectionPlmn() {
+		enforcePrecisePhoneState();
+		return "";
+	}
+
+	public int getNetworkSelectionMode() {
+		enforcePrecisePhoneState();
+		return NETWORK_SELECTION_MODE_UNKNOWN;
+	}
+
+	public boolean isManualNetworkSelectionAllowed() {
+		if (subscriptionPhone() == null)
+			return true; // AOSP's missing-service default.
+		enforcePrecisePhoneState();
+		return false; // Network registration belongs to the host.
+	}
+
+	public void setNetworkSelectionModeAutomatic() {
+		if (subscriptionPhone() != null) {
+			enforcePermission(Manifest.permission.MODIFY_PHONE_STATE);
+			throw new UnsupportedOperationException("Network selection belongs to the host");
+		}
+	}
+
+	public boolean setNetworkSelectionModeManual(String operatorNumeric, boolean persistSelection) {
+		return setNetworkSelectionModeManual(operatorNumeric, persistSelection, AccessNetworkConstants.AccessNetworkType.UNKNOWN);
+	}
+
+	public boolean setNetworkSelectionModeManual(String operatorNumeric, boolean persistSelection, int ran) {
+		enforceModemControl();
+		return false;
+	}
+
+	public int getPreferredOpportunisticDataSubscription() {
+		if (ModemManagerPhone.get() != null)
+			enforceReadPhoneState();
+		return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+	}
+
+	// There is no visual voicemail service or SIM EF_MBDN provider on ATL.
+	public String getVisualVoicemailPackageName() {
+		if (subscriptionPhone() != null)
+			enforceReadPhoneState();
+		return null;
+	}
+
+	public String getVoiceMailAlphaTag() {
+		if (subscriptionPhone() != null)
+			enforceReadPhoneState();
+		return null;
+	}
+
+	public String getVoiceMailNumber() {
+		return getVoiceMailNumber(getSubId());
+	}
+
+	public String getVoiceMailNumber(int subId) {
+		if (SubscriptionManager.isValidSubscriptionId(subId) && createForSubscriptionId(subId).subscriptionPhone() != null)
+			enforceReadPhoneState();
+		return null;
+	}
+
+	public boolean setVoiceMailNumber(String alphaTag, String number) {
+		requireCarrierPrivileges();
+		return false;
+	}
 	public int getVoiceNetworkType() {
-		ModemManagerPhone phone = ModemManagerPhone.get();
+		ModemManagerPhone phone = subscriptionPhone();
 		if (phone != null && phone.getVoiceRegState() == ServiceState.STATE_IN_SERVICE)
 			return phone.getNetworkType();
 		return NETWORK_TYPE_UNKNOWN;
 	}
 	public android.net.Uri getVoicemailRingtoneUri(android.telecom.PhoneAccountHandle accountHandle) { return null; }
-	public void setVoicemailRingtoneUri(android.telecom.PhoneAccountHandle phoneAccountHandle, android.net.Uri uri) {}
+	public void setVoicemailRingtoneUri(PhoneAccountHandle phoneAccountHandle, Uri uri) {
+		enforceModemControl();
+	}
 	public boolean isVoicemailVibrationEnabled(android.telecom.PhoneAccountHandle accountHandle) { return false; }
-	public void setVoicemailVibrationEnabled(android.telecom.PhoneAccountHandle phoneAccountHandle, boolean enabled) {}
+	public void setVoicemailVibrationEnabled(PhoneAccountHandle phoneAccountHandle, boolean enabled) {
+		enforceModemControl();
+	}
 	public boolean hasCarrierPrivileges() { return false; }
 	public boolean hasIccCard() {
 		ModemManagerPhone phone = ModemManagerPhone.get();
 		return phone != null && phone.hasSim();
 	}
-	public IccOpenLogicalChannelResponse iccOpenLogicalChannel(String AID) { return null; }
-	public IccOpenLogicalChannelResponse iccOpenLogicalChannel(String AID, int p2) { return null; }
-	public boolean iccCloseLogicalChannel(int channel) { return false; }
-	public String iccTransmitApduLogicalChannel(int channel, int cla, int instruction, int p1, int p2, int p3, String data) { return ""; }
-	public String iccTransmitApduBasicChannel(int cla, int instruction, int p1, int p2, int p3, String data) { return ""; }
-	public byte[] iccExchangeSimIO(int fileID, int command, int p1, int p2, int p3, String filePath) { return null; }
-	public String sendEnvelopeWithStatus(String content) { return ""; }
+	// ATL exposes no secure-element transport. Even a privileged caller
+	// receives the documented failure result, never a synthetic channel.
+	public IccOpenLogicalChannelResponse iccOpenLogicalChannel(String AID) {
+		return iccOpenLogicalChannel(AID, -1);
+	}
+
+	public IccOpenLogicalChannelResponse iccOpenLogicalChannel(String AID, int p2) {
+		enforceModemControl();
+		return null;
+	}
+
+	public boolean iccCloseLogicalChannel(int channel) {
+		enforceModemControl();
+		return false;
+	}
+
+	public String iccTransmitApduLogicalChannel(int channel, int cla, int instruction, int p1, int p2, int p3, String data) {
+		enforceModemControl();
+		return "";
+	}
+
+	public String iccTransmitApduBasicChannel(int cla, int instruction, int p1, int p2, int p3, String data) {
+		enforceModemControl();
+		return "";
+	}
+
+	public byte[] iccExchangeSimIO(int fileID, int command, int p1, int p2, int p3, String filePath) {
+		enforceModemControl();
+		return null;
+	}
+
+	public String sendEnvelopeWithStatus(String content) {
+		enforceModemControl();
+		return "";
+	}
 	public boolean isConcurrentVoiceAndDataSupported() { return false; }
 	public boolean isDataCapable() {
 		ModemManagerPhone phone = ModemManagerPhone.get();
 		return phone != null && phone.isDataCapable();
 	}
-	public boolean isDataConnectionAllowed() { return false; }
-	public boolean isDataEnabled() { return isDataEnabledForReason(DATA_ENABLED_REASON_USER); }
-	public boolean isDataEnabledForReason(int reason) { return false; }
-	public void setDataEnabled(boolean enable) {}
-	public void setDataEnabledForReason(int reason, boolean enable) {}
-	public boolean isDataRoamingEnabled() { return false; }
+	private void enforceDataAccess() {
+		if (!hasPermission(Manifest.permission.ACCESS_NETWORK_STATE)
+		    && !hasPermission(Manifest.permission.READ_BASIC_PHONE_STATE))
+			enforceReadPhoneState();
+	}
+
+	// The desktop owns the network profile. A connecting or connected
+	// bearer is positive evidence of effective data access. A registered
+	// SIM alone does not establish that data (or roaming) is allowed.
+	private static boolean hasDataSession(ModemManagerPhone phone) {
+		int state = phone.getDataState();
+		return phone.isDataCapable() && (state == DATA_CONNECTED || state == DATA_CONNECTING);
+	}
+
+	public boolean isDataConnectionAllowed() {
+		ModemManagerPhone phone = subscriptionPhone();
+		if (phone == null)
+			return false;
+		enforceDataAccess();
+		return hasDataSession(phone);
+	}
+
+	public boolean isDataEnabled() {
+		ModemManagerPhone phone = subscriptionPhone();
+		if (phone == null)
+			return false;
+		if (!hasPermission(Manifest.permission.MODIFY_PHONE_STATE))
+			enforceDataAccess();
+		return hasDataSession(phone);
+	}
+
+	private static void checkDataReason(int reason) {
+		if (reason < DATA_ENABLED_REASON_USER || reason > DATA_ENABLED_REASON_THERMAL)
+			throw new IllegalArgumentException("Invalid data enabled reason " + reason);
+	}
+
+	public boolean isDataEnabledForReason(int reason) {
+		ModemManagerPhone phone = subscriptionPhone();
+		if (phone == null)
+			throw new IllegalStateException("telephony service is null.");
+		if (!hasPermission(Manifest.permission.MODIFY_PHONE_STATE))
+			enforceDataAccess();
+		checkDataReason(reason);
+		return hasDataSession(phone);
+	}
+
+	public void setDataEnabled(boolean enable) {
+		// The legacy setter absorbs service failures, including access
+		// denials. The reason-specific API reports them to the caller.
+		if (subscriptionPhone() == null)
+			return;
+		try {
+			setDataEnabledForReason(DATA_ENABLED_REASON_USER, enable);
+		} catch (IllegalStateException | UnsupportedOperationException | SecurityException unavailable) {
+			Log.w("TelephonyManager", "setDataEnabled", unavailable);
+		}
+	}
+
+	public void setDataEnabledForReason(int reason, boolean enable) {
+		if (subscriptionPhone() == null)
+			throw new IllegalStateException("telephony service is null.");
+		enforcePermission(Manifest.permission.MODIFY_PHONE_STATE);
+		checkDataReason(reason);
+		throw new UnsupportedOperationException("Data settings belong to the host");
+	}
+
+	public boolean isDataRoamingEnabled() {
+		ModemManagerPhone phone = subscriptionPhone();
+		if (phone == null)
+			return false;
+		enforceDataAccess();
+		return phone.isRoaming() && hasDataSession(phone);
+	}
 	public boolean isDeviceSmsCapable() { return isSmsCapable(); }
 	/* AOSP: FEATURE_TELEPHONY_CALLING (ModemManager's Voice interface) */
 	public boolean isDeviceVoiceCapable() {
@@ -774,9 +1178,18 @@ public class TelephonyManager {
 		java.util.Objects.requireNonNull(callback);
 		callback.accept(11 /* PURCHASE_PREMIUM_CAPABILITY_RESULT_REQUEST_FAILED */);
 	}
-	public boolean setLine1NumberForDisplay(String alphaTag, String number) { return false; }
-	public boolean setOperatorBrandOverride(String brand) { return false; }
-	public boolean setPreferredNetworkTypeToGlobal() { return false; }
+	public boolean setLine1NumberForDisplay(String alphaTag, String number) {
+		requireCarrierPrivileges();
+		return false;
+	}
+	public boolean setOperatorBrandOverride(String brand) {
+		requireCarrierPrivileges();
+		return false;
+	}
+	public boolean setPreferredNetworkTypeToGlobal() {
+		enforceModemControl();
+		return false;
+	}
 	public void setVisualVoicemailSmsFilterSettings(VisualVoicemailSmsFilterSettings settings) {}
 	public void sendVisualVoicemailSms(String number, int port, String text, android.app.PendingIntent sentIntent) {}
 	public NetworkScan requestNetworkScan(NetworkScanRequest request, java.util.concurrent.Executor executor, TelephonyScanManager.NetworkScanCallback callback) {

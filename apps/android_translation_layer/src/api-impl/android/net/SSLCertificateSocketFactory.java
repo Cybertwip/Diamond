@@ -188,11 +188,23 @@ public class SSLCertificateSocketFactory extends SSLSocketFactory {
 	}
 
 	public void setUseSessionTickets(Socket socket, boolean useSessionTickets) {
-		castToOpenSSLSocket(socket).setUseSessionTickets(useSessionTickets);
+		if (!(socket instanceof SSLSocket))
+			throw new IllegalArgumentException("Socket not created by this factory: " + socket);
+		android.net.ssl.SSLSockets.setUseSessionTickets((SSLSocket)socket, useSessionTickets);
 	}
 
 	public void setHostname(Socket socket, String hostName) {
-		castToOpenSSLSocket(socket).setHostname(hostName);
+		if (socket instanceof OpenSSLSocketImpl) {
+			((OpenSSLSocketImpl)socket).setHostname(hostName);
+		} else if (socket instanceof SSLSocket && android.net.ssl.SSLSockets.isSupportedSocket((SSLSocket)socket)) {
+			try {
+				socket.getClass().getMethod("setHostname", String.class).invoke(socket, hostName);
+			} catch (ReflectiveOperationException e) {
+				throw new IllegalStateException("Cannot set TLS peer name", e);
+			}
+		} else {
+			throw new IllegalArgumentException("Socket not created by this factory: " + socket);
+		}
 	}
 
 	/** @hide */

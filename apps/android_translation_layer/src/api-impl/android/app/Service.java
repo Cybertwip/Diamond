@@ -53,7 +53,10 @@ public abstract class Service extends ContextWrapper implements android.content.
 	/* the foreground services of the app (ActiveServices); while there are any, the app keeps running when
 	 * its window is closed, as an Android app's process keeps running for its foreground service */
 	private static int foreground_services = 0;
-	private boolean foreground = false;
+	private volatile boolean foreground;
+
+	/** @hide ActiveServices reports foreground state separately from the service type. */
+	public final boolean atlIsForeground() { return foreground; }
 
 	/* AOSP Service.startForeground(): ActiveServices.setServiceForegroundInnerLocked() posts the notification
 	 * (ServiceRecord.postNotification()); a new id replaces the notification of the old one */

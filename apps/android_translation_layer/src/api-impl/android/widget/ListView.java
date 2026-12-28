@@ -25,6 +25,7 @@ import android.graphics.drawable.Drawable;
 import android.os.Trace;
 import android.util.AttributeSet;
 import android.util.SparseBooleanArray;
+import android.view.FocusFinder;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -121,6 +122,7 @@ public class ListView extends AbsListView {
 
 	// used for temporary calculations.
 	private final Rect mTempRect = new Rect();
+	private final ArrowScrollFocusResult mArrowScrollFocusResult = new ArrowScrollFocusResult();
 	private Paint mDividerPaint;
 
 	// Keeps focused children visible through resizes
@@ -1950,9 +1952,9 @@ public class ListView extends AbsListView {
 			child.offsetTopAndBottom(childTop - child.getTop());
 		}
 
-		// if (mCachingStarted && !child.isDrawingCacheEnabled()) {
-		// 	child.setDrawingCacheEnabled(true);
-		// }
+		if (mCachingStarted && !child.isDrawingCacheEnabled()) {
+			child.setDrawingCacheEnabled(true);
+		}
 
 		if (recycled && (((AbsListView.LayoutParams)child.getLayoutParams()).scrappedFromPosition) != position) {
 			child.jumpDrawablesToCurrentState();
@@ -2789,6 +2791,14 @@ public class ListView extends AbsListView {
 		private int mSelectedPosition;
 		private int mAmountToScroll;
 
+		/**
+		 * How {@link android.widget.ListView#arrowScrollFocused} returns its values.
+		 */
+		void populate(int selectedPosition, int amountToScroll) {
+			mSelectedPosition = selectedPosition;
+			mAmountToScroll = amountToScroll;
+		}
+
 		public int getSelectedPosition() {
 			return mSelectedPosition;
 		}
@@ -2796,6 +2806,58 @@ public class ListView extends AbsListView {
 		public int getAmountToScroll() {
 			return mAmountToScroll;
 		}
+	}
+
+	/**
+	 * @param direction either {@link android.view.View#FOCUS_UP} or
+	 *        {@link android.view.View#FOCUS_DOWN}.
+	 * @return The position of the next selectable position of the views that
+	 *         are currently visible, taking into account the fact that there might
+	 *         be no selection.  Returns {@link #INVALID_POSITION} if there is no
+	 *         selectable view on screen in the given direction.
+	 */
+	private int lookForSelectablePositionOnScreen(int direction) {
+		final int firstPosition = mFirstPosition;
+		if (direction == View.FOCUS_DOWN) {
+			int startPos = (mSelectedPosition != INVALID_POSITION) ?
+					mSelectedPosition + 1 :
+					firstPosition;
+			if (startPos >= mAdapter.getCount()) {
+				return INVALID_POSITION;
+			}
+			if (startPos < firstPosition) {
+				startPos = firstPosition;
+			}
+
+			final int lastVisiblePos = getLastVisiblePosition();
+			final ListAdapter adapter = getAdapter();
+			for (int pos = startPos; pos <= lastVisiblePos; pos++) {
+				if (adapter.isEnabled(pos)
+						&& getChildAt(pos - firstPosition).getVisibility() == View.VISIBLE) {
+					return pos;
+				}
+			}
+		} else {
+			int last = firstPosition + getChildCount() - 1;
+			int startPos = (mSelectedPosition != INVALID_POSITION) ?
+					mSelectedPosition - 1 :
+					firstPosition + getChildCount() - 1;
+			if (startPos < 0 || startPos >= mAdapter.getCount()) {
+				return INVALID_POSITION;
+			}
+			if (startPos > last) {
+				startPos = last;
+			}
+
+			final ListAdapter adapter = getAdapter();
+			for (int pos = startPos; pos >= firstPosition; pos--) {
+				if (adapter.isEnabled(pos)
+						&& getChildAt(pos - firstPosition).getVisibility() == View.VISIBLE) {
+					return pos;
+				}
+			}
+		}
+		return INVALID_POSITION;
 	}
 
 	/**
@@ -2808,68 +2870,84 @@ public class ListView extends AbsListView {
 	 * @return The result if focus has changed, or <code>null</code>.
 	 */
 	private ArrowScrollFocusResult arrowScrollFocused(final int direction) {
-		// final View selectedView = getSelectedView();
-		// View newFocus;
-		// if (selectedView != null && selectedView.hasFocus()) {
-		// 	View oldFocus = selectedView.findFocus();
-		// 	newFocus = FocusFinder.getInstance().findNextFocus(this, oldFocus, direction);
-		// } else {
-		// 	if (direction == View.FOCUS_DOWN) {
-		// 		final boolean topFadingEdgeShowing = (mFirstPosition > 0);
-		// 		final int listTop = mListPadding.top +
-		// 				(topFadingEdgeShowing ? getArrowScrollPreviewLength() : 0);
-		// 		final int ySearchPoint =
-		// 				(selectedView != null && selectedView.getTop() > listTop) ?
-		// 						selectedView.getTop() :
-		// 						listTop;
-		// 		mTempRect.set(0, ySearchPoint, 0, ySearchPoint);
-		// 	} else {
-		// 		final boolean bottomFadingEdgeShowing =
-		// 				(mFirstPosition + getChildCount() - 1) < mItemCount;
-		// 		final int listBottom = getHeight() - mListPadding.bottom -
-		// 				(bottomFadingEdgeShowing ? getArrowScrollPreviewLength() : 0);
-		// 		final int ySearchPoint =
-		// 				(selectedView != null && selectedView.getBottom() < listBottom) ?
-		// 						selectedView.getBottom() :
-		// 						listBottom;
-		// 		mTempRect.set(0, ySearchPoint, 0, ySearchPoint);
-		// 	}
-		// 	newFocus = FocusFinder.getInstance().findNextFocusFromRect(this, mTempRect, direction);
-		// }
+		final View selectedView = getSelectedView();
+		View newFocus;
+		if (selectedView != null && selectedView.hasFocus()) {
+			View oldFocus = selectedView.findFocus();
+			newFocus = FocusFinder.getInstance().findNextFocus(this, oldFocus, direction);
+		} else {
+			if (direction == View.FOCUS_DOWN) {
+				final boolean topFadingEdgeShowing = (mFirstPosition > 0);
+				final int listTop = mListPadding.top +
+						(topFadingEdgeShowing ? getArrowScrollPreviewLength() : 0);
+				final int ySearchPoint =
+						(selectedView != null && selectedView.getTop() > listTop) ?
+								selectedView.getTop() :
+								listTop;
+				mTempRect.set(0, ySearchPoint, 0, ySearchPoint);
+			} else {
+				final boolean bottomFadingEdgeShowing =
+						(mFirstPosition + getChildCount() - 1) < mItemCount;
+				final int listBottom = getHeight() - mListPadding.bottom -
+						(bottomFadingEdgeShowing ? getArrowScrollPreviewLength() : 0);
+				final int ySearchPoint =
+						(selectedView != null && selectedView.getBottom() < listBottom) ?
+								selectedView.getBottom() :
+								listBottom;
+				mTempRect.set(0, ySearchPoint, 0, ySearchPoint);
+			}
+			newFocus = FocusFinder.getInstance().findNextFocusFromRect(this, mTempRect, direction);
+		}
 
-		// if (newFocus != null) {
-		// 	final int positionOfNewFocus = positionOfNewFocus(newFocus);
+		if (newFocus != null) {
+			final int positionOfNewFocus = positionOfNewFocus(newFocus);
 
-		// 	// if the focus change is in a different new position, make sure
-		// 	// we aren't jumping over another selectable position
-		// 	if (mSelectedPosition != INVALID_POSITION && positionOfNewFocus != mSelectedPosition) {
-		// 		final int selectablePosition = lookForSelectablePositionOnScreen(direction);
-		// 		if (selectablePosition != INVALID_POSITION
-		// 				&& ((direction == View.FOCUS_DOWN && selectablePosition < positionOfNewFocus)
-		// 				|| (direction == View.FOCUS_UP && selectablePosition > positionOfNewFocus))) {
-		// 			return null;
-		// 		}
-		// 	}
+			// if the focus change is in a different new position, make sure
+			// we aren't jumping over another selectable position
+			if (mSelectedPosition != INVALID_POSITION && positionOfNewFocus != mSelectedPosition) {
+				final int selectablePosition = lookForSelectablePositionOnScreen(direction);
+				if (selectablePosition != INVALID_POSITION &&
+						((direction == View.FOCUS_DOWN && selectablePosition < positionOfNewFocus) ||
+						(direction == View.FOCUS_UP && selectablePosition > positionOfNewFocus))) {
+					return null;
+				}
+			}
 
-		// 	int focusScroll = amountToScrollToNewFocus(direction, newFocus, positionOfNewFocus);
+			int focusScroll = amountToScrollToNewFocus(direction, newFocus, positionOfNewFocus);
 
-		// 	final int maxScrollAmount = getMaxScrollAmount();
-		// 	if (focusScroll < maxScrollAmount) {
-		// 		// not moving too far, safe to give next view focus
-		// 		newFocus.requestFocus(direction);
-		// 		mArrowScrollFocusResult.populate(positionOfNewFocus, focusScroll);
-		// 		return mArrowScrollFocusResult;
-		// 	} else if (distanceToView(newFocus) < maxScrollAmount){
-		// 		// Case to consider:
-		// 		// too far to get entire next focusable on screen, but by going
-		// 		// max scroll amount, we are getting it at least partially in view,
-		// 		// so give it focus and scroll the max ammount.
-		// 		newFocus.requestFocus(direction);
-		// 		mArrowScrollFocusResult.populate(positionOfNewFocus, maxScrollAmount);
-		// 		return mArrowScrollFocusResult;
-		// 	}
-		// }
+			final int maxScrollAmount = getMaxScrollAmount();
+			if (focusScroll < maxScrollAmount) {
+				// not moving too far, safe to give next view focus
+				newFocus.requestFocus(direction);
+				mArrowScrollFocusResult.populate(positionOfNewFocus, focusScroll);
+				return mArrowScrollFocusResult;
+			} else if (distanceToView(newFocus) < maxScrollAmount){
+				// Case to consider:
+				// too far to get entire next focusable on screen, but by going
+				// max scroll amount, we are getting it at least partially in view,
+				// so give it focus and scroll the max ammount.
+				newFocus.requestFocus(direction);
+				mArrowScrollFocusResult.populate(positionOfNewFocus, maxScrollAmount);
+				return mArrowScrollFocusResult;
+			}
+		}
 		return null;
+	}
+
+	/**
+	 * @param newFocus The view that would have focus.
+	 * @return the position that contains newFocus
+	 */
+	private int positionOfNewFocus(View newFocus) {
+		final int numChildren = getChildCount();
+		for (int i = 0; i < numChildren; i++) {
+			final View child = getChildAt(i);
+			if (isViewAncestorOf(newFocus, child)) {
+				return mFirstPosition + i;
+			}
+		}
+		throw new IllegalArgumentException("newFocus is not a child of any of the"
+				+ " children of the list!");
 	}
 
 	/**
@@ -2881,7 +2959,7 @@ public class ListView extends AbsListView {
 		}
 
 		final ViewParent theParent = child.getParent();
-		return (theParent instanceof ViewGroup) && isViewAncestorOf((View)theParent, parent);
+		return (theParent instanceof ViewGroup) && isViewAncestorOf((View) theParent, parent);
 	}
 
 	/**
@@ -2893,28 +2971,28 @@ public class ListView extends AbsListView {
 	 * @return The amount to scroll.  Note: this is always positive!  Direction
 	 *   needs to be taken into account when actually scrolling.
 	 */
-	// private int amountToScrollToNewFocus(int direction, View newFocus, int positionOfNewFocus) {
-	// 	int amountToScroll = 0;
-	// 	newFocus.getDrawingRect(mTempRect);
-	// 	offsetDescendantRectToMyCoords(newFocus, mTempRect);
-	// 	if (direction == View.FOCUS_UP) {
-	// 		if (mTempRect.top < mListPadding.top) {
-	// 			amountToScroll = mListPadding.top - mTempRect.top;
-	// 			if (positionOfNewFocus > 0) {
-	// 				amountToScroll += getArrowScrollPreviewLength();
-	// 			}
-	// 		}
-	// 	} else {
-	// 		final int listBottom = getHeight() - mListPadding.bottom;
-	// 		if (mTempRect.bottom > listBottom) {
-	// 			amountToScroll = mTempRect.bottom - listBottom;
-	// 			if (positionOfNewFocus < mItemCount - 1) {
-	// 				amountToScroll += getArrowScrollPreviewLength();
-	// 			}
-	// 		}
-	// 	}
-	// 	return amountToScroll;
-	// }
+	private int amountToScrollToNewFocus(int direction, View newFocus, int positionOfNewFocus) {
+		int amountToScroll = 0;
+		newFocus.getDrawingRect(mTempRect);
+		offsetDescendantRectToMyCoords(newFocus, mTempRect);
+		if (direction == View.FOCUS_UP) {
+			if (mTempRect.top < mListPadding.top) {
+				amountToScroll = mListPadding.top - mTempRect.top;
+				if (positionOfNewFocus > 0) {
+					amountToScroll += getArrowScrollPreviewLength();
+				}
+			}
+		} else {
+			final int listBottom = getHeight() - mListPadding.bottom;
+			if (mTempRect.bottom > listBottom) {
+				amountToScroll = mTempRect.bottom - listBottom;
+				if (positionOfNewFocus < mItemCount - 1) {
+					amountToScroll += getArrowScrollPreviewLength();
+				}
+			}
+		}
+		return amountToScroll;
+	}
 
 	/**
 	 * Determine the distance to the nearest edge of a view in a particular
@@ -2926,8 +3004,7 @@ public class ListView extends AbsListView {
 	private int distanceToView(View descendant) {
 		int distance = 0;
 		descendant.getDrawingRect(mTempRect);
-		// offsetDescendantRectToMyCoords(descendant, mTempRect);
-		mTempRect.offset(descendant.getLeft() - descendant.getScrollX(), descendant.getTop() - descendant.getScrollY());
+		offsetDescendantRectToMyCoords(descendant, mTempRect);
 		final int listBottom = getBottom() - getTop() - mListPadding.bottom;
 		if (mTempRect.bottom < mListPadding.top) {
 			distance = mListPadding.top - mTempRect.bottom;

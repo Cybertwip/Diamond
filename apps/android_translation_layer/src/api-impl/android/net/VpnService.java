@@ -26,7 +26,7 @@ import java.util.List;
  * state the AOSP client code has without a VPN: prepare() returns VpnConfig.getIntentForConfirmation() (the
  * com.android.vpndialogs ConfirmDialog, config_customVpnConfirmDialogComponent), Builder.establish() returns null
  * ("null if the application is not prepared"); the calls that only act on an established VPN return false.
- * The Builder's checks and its route/address lists are AOSP's, the VpnConfig fields it fills are dropped. */
+ * The Builder's checks and its route/address lists are AOSP's, configuration stays local to its builder. */
 public class VpnService extends Service {
 
 	public static final String SERVICE_INTERFACE = "android.net.VpnService";
@@ -40,15 +40,30 @@ public class VpnService extends Service {
 
 	/* No VPN of ours to protect a socket from: nothing routes into a tunnel. */
 	public boolean protect(int socket) {
-		return true;
+		if (socket < 0) return false;
+		try (ParcelFileDescriptor copy = ParcelFileDescriptor.fromFd(socket)) {
+			return android.system.Os.getsockname(copy.getFileDescriptor()) instanceof java.net.InetSocketAddress;
+		} catch (java.io.IOException | android.system.ErrnoException e) {
+			return false;
+		}
 	}
 
 	public boolean protect(Socket socket) {
-		return true;
+		try {
+			socket.getReuseAddress();
+			return protect(socket.getFileDescriptor$().getInt$());
+		} catch (java.net.SocketException e) {
+			return false;
+		}
 	}
 
 	public boolean protect(DatagramSocket socket) {
-		return true;
+		try {
+			socket.getReuseAddress();
+			return protect(socket.getFileDescriptor$().getInt$());
+		} catch (java.net.SocketException e) {
+			return false;
+		}
 	}
 
 	public boolean addAddress(InetAddress address, int prefixLength) {
@@ -123,16 +138,27 @@ public class VpnService extends Service {
 	public class Builder {
 		private final List<LinkAddress> mAddresses = new ArrayList<>();
 		private final List<RouteInfo> mRoutes = new ArrayList<>();
-		private boolean mHasDisallowed;
-		private boolean mHasAllowed;
+		private final List<InetAddress> mDnsServers = new ArrayList<>();
+		private final List<String> mSearchDomains = new ArrayList<>();
+		private final List<String> mAllowed = new ArrayList<>();
+		private final List<String> mDisallowed = new ArrayList<>();
+		private String mSession;
+		private PendingIntent mConfigureIntent;
+		private ProxyInfo mHttpProxy;
+		private int mMtu;
+		private boolean mAllowIPv4, mAllowIPv6, mAllowBypass, mBlocking;
+		private boolean mMetered = true;
+		private Network[] mUnderlyingNetworks;
 
 		public Builder() {}
 
 		public Builder setSession(String session) {
+			mSession = session;
 			return this;
 		}
 
 		public Builder setConfigureIntent(PendingIntent intent) {
+			mConfigureIntent = intent;
 			return this;
 		}
 
@@ -140,10 +166,12 @@ public class VpnService extends Service {
 			if (mtu <= 0) {
 				throw new IllegalArgumentException("Bad mtu");
 			}
+			mMtu = mtu;
 			return this;
 		}
 
 		public Builder setHttpProxy(ProxyInfo proxyInfo) {
+			mHttpProxy = proxyInfo;
 			return this;
 		}
 
@@ -193,6 +221,7 @@ public class VpnService extends Service {
 			if (address.isLoopbackAddress() || address.isAnyLocalAddress()) {
 				throw new IllegalArgumentException("Bad address");
 			}
+			mDnsServers.add(address);
 			return this;
 		}
 
@@ -201,6 +230,7 @@ public class VpnService extends Service {
 		}
 
 		public Builder addSearchDomain(String domain) {
+			mSearchDomains.add(domain);
 			return this;
 		}
 
@@ -208,6 +238,8 @@ public class VpnService extends Service {
 			if (family != AF_INET && family != AF_INET6) {
 				throw new IllegalArgumentException(family + " is neither " + AF_INET + " nor " + AF_INET6);
 			}
+			if (family == AF_INET) mAllowIPv4 = true;
+			else mAllowIPv6 = true;
 			return this;
 		}
 
@@ -216,36 +248,40 @@ public class VpnService extends Service {
 		}
 
 		public Builder addAllowedApplication(String packageName) throws PackageManager.NameNotFoundException {
-			if (mHasDisallowed) {
+			if (!mDisallowed.isEmpty()) {
 				throw new UnsupportedOperationException("addDisallowedApplication already called");
 			}
 			verifyApp(packageName);
-			mHasAllowed = true;
+			mAllowed.add(packageName);
 			return this;
 		}
 
 		public Builder addDisallowedApplication(String packageName) throws PackageManager.NameNotFoundException {
-			if (mHasAllowed) {
+			if (!mAllowed.isEmpty()) {
 				throw new UnsupportedOperationException("addAllowedApplication already called");
 			}
 			verifyApp(packageName);
-			mHasDisallowed = true;
+			mDisallowed.add(packageName);
 			return this;
 		}
 
 		public Builder allowBypass() {
+			mAllowBypass = true;
 			return this;
 		}
 
 		public Builder setBlocking(boolean blocking) {
+			mBlocking = blocking;
 			return this;
 		}
 
 		public Builder setUnderlyingNetworks(Network[] networks) {
+			mUnderlyingNetworks = networks == null ? null : networks.clone();
 			return this;
 		}
 
 		public Builder setMetered(boolean isMetered) {
+			mMetered = isMetered;
 			return this;
 		}
 

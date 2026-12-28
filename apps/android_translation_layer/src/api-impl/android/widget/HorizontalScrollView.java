@@ -32,7 +32,10 @@ public class HorizontalScrollView extends FrameLayout {
 		a.recycle();
 	}
 
-	public void setHorizontalScrollBarEnabled(boolean enabled) {}
+	@Override
+	public void setHorizontalScrollBarEnabled(boolean enabled) {
+		super.setHorizontalScrollBarEnabled(enabled);
+	}
 
 	/** AOSP HorizontalScrollView.smoothScrollBy(): dx is clamped to 0..child width - viewport width; ATL scrolls
 	 * at once (AOSP does so too within ANIMATED_SCROLL_GAP), without the OverScroller animation */
@@ -53,7 +56,13 @@ public class HorizontalScrollView extends FrameLayout {
 	}
 
 	public boolean fullScroll(int direction) {
-		return true;
+		if (getChildCount() == 0)
+			return false;
+		int oldX = getScrollX();
+		int width = getWidth() - getPaddingLeft() - getPaddingRight();
+		int target = direction == View.FOCUS_RIGHT ? Math.max(0, getChildAt(0).getWidth() - width) : 0;
+		smoothScrollTo(target, getScrollY());
+		return oldX != getScrollX();
 	}
 
 	/** AOSP pageScroll(): one page (the view width) to the left or right, limited to the child; no focus change */

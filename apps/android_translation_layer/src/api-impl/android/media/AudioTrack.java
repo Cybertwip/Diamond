@@ -62,7 +62,7 @@ public class AudioTrack implements AudioRouting {
 	int mode;
 	private int sessionId;
 	private volatile int playbackState = PLAYSTATE_STOPPED;
-	private final Object musicOutput = new Object();
+	private final AudioManager.PlaybackOutput playbackOutput = new AudioManager.PlaybackOutput();
 	// Writers may block on ALSA. The transport controls must be able to wake
 	// them before flush or release takes this lock and resets the PCM.
 	private final Object writeLock = new Object();
@@ -445,7 +445,7 @@ public class AudioTrack implements AudioRouting {
 				}
 				delay = native_getPlaybackDelay(false);
 				if (delay == 0 || count > 0) {
-					AudioManager.updateMusicOutput(musicOutput, streamType, false);
+					playbackOutput.update(mConfiguredAudioAttributes, false);
 					return;
 				}
 			}
@@ -464,7 +464,8 @@ public class AudioTrack implements AudioRouting {
 			return;
 		native_play();
 		playbackState = PLAYSTATE_PLAYING;
-		AudioManager.updateMusicOutput(musicOutput, streamType, pcm_handle != 0);
+		routes.changed(this);
+		playbackOutput.update(mConfiguredAudioAttributes, pcm_handle != 0);
 		if (mode == MODE_STATIC) {
 			StaticBuffer buffer = staticBuffer;
 			staticWriter = new Thread(() -> playStatic(buffer), "AudioTrack-static");
@@ -478,10 +479,13 @@ public class AudioTrack implements AudioRouting {
 		requireInitialized();
 		if (playbackState == PLAYSTATE_STOPPED)
 			return;
-		boolean drain = playbackState == PLAYSTATE_PLAYING && mode == MODE_STREAM;
+		boolean wasPlaying = playbackState == PLAYSTATE_PLAYING;
+		boolean drain = wasPlaying && mode == MODE_STREAM;
 		playbackState = PLAYSTATE_STOPPED;
+		if (wasPlaying)
+			routes.changed(this);
 		staticWriter = null;
-		AudioManager.updateMusicOutput(musicOutput, streamType, false);
+		playbackOutput.update(mConfiguredAudioAttributes, false);
 		native_stop(drain);
 		if (mode == MODE_STATIC) {
 			synchronized (writeLock) {
@@ -507,7 +511,8 @@ public class AudioTrack implements AudioRouting {
 	}
 
 	public synchronized void release() {
-		AudioManager.updateMusicOutput(musicOutput, streamType, false);
+		routes.release();
+		playbackOutput.update(mConfiguredAudioAttributes, false);
 		playbackState = PLAYSTATE_STOPPED;
 		staticWriter = null;
 		native_stop(false);
@@ -522,7 +527,7 @@ public class AudioTrack implements AudioRouting {
 	/* AOSP AudioTrack.finalize(): closes the PCM device if the app did not */
 	@Override
 	protected void finalize() {
-		AudioManager.updateMusicOutput(musicOutput, streamType, false);
+		playbackOutput.update(mConfiguredAudioAttributes, false);
 		if (pcm_handle != 0) {
 			native_release();
 			pcm_handle = 0;
@@ -767,9 +772,12 @@ public class AudioTrack implements AudioRouting {
 
 	public synchronized void pause() {
 		requireInitialized();
+		boolean wasPlaying = playbackState == PLAYSTATE_PLAYING;
 		playbackState = PLAYSTATE_PAUSED;
+		if (wasPlaying)
+			routes.changed(this);
 		staticWriter = null;
-		AudioManager.updateMusicOutput(musicOutput, streamType, false);
+		playbackOutput.update(mConfiguredAudioAttributes, false);
 		native_pause();
 		if (mode == MODE_STATIC) {
 			synchronized (writeLock) {
@@ -1020,7 +1028,9 @@ public class AudioTrack implements AudioRouting {
 	@Override
 	public java.util.List<AudioDeviceInfo> getRoutedDevices() {
 		java.util.List<AudioDeviceInfo> audioDeviceInfos = new java.util.ArrayList<AudioDeviceInfo>();
-		audioDeviceInfos.add(getRoutedDevice());
+		AudioDeviceInfo device = getRoutedDevice();
+		if (device != null)
+			audioDeviceInfos.add(device);
 		return audioDeviceInfos;
 	}
 
@@ -1071,10 +1081,18 @@ public class AudioTrack implements AudioRouting {
 		throw new IllegalStateException("Illegal query of padding on non-offloaded track");
 	}
 
-	/* AOSP AudioTrack.getMetrics(): native_getMetrics() reads the track's item from the mediametrics service,
-	 * which ATL does not have: an empty bundle */
 	public android.os.PersistableBundle getMetrics() {
-		return new android.os.PersistableBundle();
+		android.os.PersistableBundle values = android.media.metrics.MediaMetricsManager.atlSnapshot(mLogSessionId.getStringId());
+		values.putInt(MetricsConstants.SAMPLE_RATE, sampleRateInHz);
+		values.putInt(MetricsConstants.CHANNEL_MASK, channelMask);
+		values.putInt(MetricsConstants.FRAME_COUNT, getBufferCapacityInFrames());
+		values.putString(MetricsConstants.ENCODING, AudioFormat.toLogFriendlyEncoding(encoding));
+		if (mConfiguredAudioAttributes != null) {
+			values.putString(MetricsConstants.USAGE, mConfiguredAudioAttributes.usageToString());
+			values.putString(MetricsConstants.CONTENTTYPE, mConfiguredAudioAttributes.contentTypeToString());
+			values.putString(MetricsConstants.ATTRIBUTES, mConfiguredAudioAttributes.toString());
+		}
+		return values;
 	}
 
 	/* AOSP AudioTrack.setLogSessionId()/getLogSessionId() */
@@ -1142,19 +1160,22 @@ public class AudioTrack implements AudioRouting {
 		return underrunCount;
 	}
 
-	/* AOSP AudioTrack.getRoutedDevice(): the device the track plays on, the one output */
+	// The ALSA track has an active route only while it is playing.
 	@Override
 	public AudioDeviceInfo getRoutedDevice() {
-		return new AudioDeviceInfo(1, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "default", true);
+		return playbackState == PLAYSTATE_PLAYING && pcm_handle != 0
+		    ? new AudioDeviceInfo(1, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "default", true) : null;
 	}
 
-	/* AOSP AudioTrack.addOnRoutingChangedListener(): ATL never reroutes a track (one output), so the
-	 * listeners are never called */
-	@Override
-	public void addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener, android.os.Handler handler) {}
+	private final AudioManager.Routes routes = new AudioManager.Routes();
 
-	@Override
-	public void removeOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener) {}
+	@Override public void addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener, android.os.Handler handler) {
+		routes.add(listener, handler);
+	}
+
+	@Override public void removeOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener) {
+		routes.remove(listener);
+	}
 
 	/* AOSP AudioTrack.OnRoutingChangedListener (deprecated) and its add/remove variants */
 	@Deprecated
@@ -1316,7 +1337,7 @@ public class AudioTrack implements AudioRouting {
 
 	/* API 29/31 */
 	public static boolean isDirectPlaybackSupported(AudioFormat format, AudioAttributes attributes) {
-		return false;
+		return AudioManager.getDirectPlaybackSupport(format, attributes) != AudioManager.DIRECT_PLAYBACK_NOT_SUPPORTED;
 	}
 
 	public boolean isOffloadedPlayback() {

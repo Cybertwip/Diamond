@@ -10,7 +10,12 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.Process;
+import android.os.storage.StorageManager;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import android.util.Slog;
 import android.util.SparseArray;
 import java.io.BufferedReader;
@@ -96,6 +101,7 @@ public class PackageInstaller {
 		final SessionParams params;
 		final File stageDir;
 		final String installer;
+		final List<SessionOutput> writers = new ArrayList<>();
 		float progress;
 		volatile boolean sealed;
 		boolean installing;
@@ -270,7 +276,7 @@ public class PackageInstaller {
 	}
 
 	private static void deleteRecursively(File f) {
-		File[] children = f.listFiles();
+		File[] children = java.nio.file.Files.isSymbolicLink(f.toPath()) ? null : f.listFiles();
 		if (children != null)
 			for (File c : children)
 				deleteRecursively(c);
@@ -298,6 +304,12 @@ public class PackageInstaller {
 	}
 
 	private static void destroy(SessionState state, final boolean success) {
+		List<SessionOutput> writers;
+		synchronized (sSessions) {
+			writers = new ArrayList<>(state.writers);
+		}
+		for (SessionOutput writer : writers)
+			libcore.io.IoUtils.closeQuietly(writer);
 		deleteRecursively(state.stageDir);
 		final int sessionId = state.sessionId;
 		notifyCallbacks(new CallbackCall() {
@@ -636,6 +648,49 @@ public class PackageInstaller {
 		throw new java.io.IOException("Package " + packageName + " is not archived");
 	}
 
+	// All handles for the same session share the set of outstanding writes.
+	private static final class SessionOutput extends ParcelFileDescriptor.AutoCloseOutputStream {
+		private final SessionState state;
+
+		SessionOutput(SessionState state, File file) throws ErrnoException {
+			super(new ParcelFileDescriptor(Os.open(file.getPath(), OsConstants.O_CREAT
+			    | OsConstants.O_WRONLY | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0600)));
+			this.state = state;
+		}
+
+		void reserve(long size) throws IOException {
+			StorageManager storage = new StorageManager();
+			if (!storage.isAllocationSupported(getFD()))
+				return;
+			try {
+				storage.allocateBytes(getFD(), size);
+			} catch (IOException e) {
+				// Some FUSE mounts support ordinary writes but cannot reserve
+				// blocks. Keep the requested length and propagate real I/O errors.
+				if (!(e.getCause() instanceof ErrnoException))
+					throw e;
+				int errno = ((ErrnoException)e.getCause()).errno;
+				if (errno != OsConstants.EOPNOTSUPP && errno != OsConstants.ENOSYS)
+					throw e;
+				try {
+					Os.ftruncate(getFD(), size);
+				} catch (ErrnoException failure) {
+					throw failure.rethrowAsIOException();
+				}
+			}
+		}
+
+		@Override public void close() throws IOException {
+			try {
+				super.close();
+			} finally {
+				synchronized (sSessions) {
+					state.writers.remove(this);
+				}
+			}
+		}
+	}
+
 	public static class Session implements java.io.Closeable {
 		private final SessionState mState;
 
@@ -653,7 +708,7 @@ public class PackageInstaller {
 		private void assertOpen() {
 			if (mState.sealed)
 				throw new SecurityException("Session " + mState.sessionId + " is sealed");
-			if (session(mState.sessionId) == null)
+			if (session(mState.sessionId) != mState)
 				throw new SecurityException("Session " + mState.sessionId + " was abandoned");
 		}
 
@@ -667,11 +722,29 @@ public class PackageInstaller {
 		}
 
 		public OutputStream openWrite(String name, long offsetBytes, long lengthBytes) throws IOException {
-			assertOpen();
-			FileOutputStream out = new FileOutputStream(file(name), offsetBytes > 0);
-			if (offsetBytes > 0)
+			if (offsetBytes < 0 || lengthBytes < -1)
+				throw new IllegalArgumentException();
+			SessionOutput out;
+			synchronized (sSessions) {
+				assertOpen();
+				try {
+					out = new SessionOutput(mState, file(name));
+				} catch (ErrnoException e) {
+					throw e.rethrowAsIOException();
+				}
+				mState.writers.add(out);
+			}
+			try {
+				// lengthBytes is the complete APK size, even for a resumed write.
+				// Never hold the session registry lock while reserving space.
+				if (lengthBytes > 0)
+					out.reserve(lengthBytes);
 				out.getChannel().position(offsetBytes);
-			return out;
+				return out;
+			} catch (IOException | RuntimeException e) {
+				libcore.io.IoUtils.closeQuietly(out);
+				throw e;
+			}
 		}
 
 		public void fsync(OutputStream out) throws IOException {
@@ -707,6 +780,8 @@ public class PackageInstaller {
 			final SessionState state = mState;
 			synchronized (sSessions) {
 				assertOpen();
+				if (!state.writers.isEmpty())
+					throw new SecurityException();
 				state.statusReceiver = statusReceiver;
 				state.sealed = true;
 			}

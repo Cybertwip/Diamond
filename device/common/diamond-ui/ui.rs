@@ -2609,6 +2609,7 @@ fn run_live(options: Options) -> io::Result<()> {
     let show_update=|app:&App| !matches!(app.page,Page::Power|Page::Calibration) && !app.show_sd_prompt()
         && !app.alerts.visible() && !app.screen_lock.captures_input() && !app.vault.checking()
         && app.power_transition.is_none() && !app.busy;
+    let mut android_session=super::AndroidSessionPublisher::new();
     let mut previous_update=None;
     let mut update_frame:Option<(u64,u64)>=None;
     let mut app=App::new(false,DEFAULT_ROTATION);load_preferences(&mut app);
@@ -2810,6 +2811,11 @@ fn run_live(options: Options) -> io::Result<()> {
         if app.screen_lock.acknowledge(frame_clock.completed_frames())&&app.screen_lock.view()==screen_lock::View::Awake {
             inputs.discard_pending_contacts();
         }
+        android_session.update(polled,super::AndroidSession {
+            interactive:app.screen_lock.view()!=screen_lock::View::Dark,
+            locked:app.screen_lock.view()!=screen_lock::View::Awake,
+            passcode:app.passcode_lock, alerts:app.alerts.mode()==super::phone_notifications::Mode::Alert,
+        });
         if app.screen_lock.tick(polled){app.vault.cancel_check();frame_clock.invalidate();}
         if updates.poll(app.status.radio.wifi_connected && !app.status.reduced_background,polled){
             app.cancel_gestures();

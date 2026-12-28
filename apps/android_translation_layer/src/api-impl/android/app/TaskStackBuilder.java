@@ -27,6 +27,8 @@ import android.os.Bundle;
 import android.util.Log;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 
 /**
  * Utility class for constructing synthetic back stacks for cross-task navigation
@@ -161,24 +163,32 @@ public class TaskStackBuilder {
 	 * @return This TaskStackBuilder for method chaining
 	 */
 	public TaskStackBuilder addParentStack(ComponentName sourceActivityName) {
-		final int insertAt = mIntents.size();
 		PackageManager pm = mSourceContext.getPackageManager();
+		// Resolve the whole chain before appending. A cycle or missing ancestor
+		// must not leave a partial stack in a builder that the app can reuse.
+		HashSet<ComponentName> visited = new HashSet<>();
+		visited.add(sourceActivityName);
+		ArrayList<Intent> parents = new ArrayList<>();
 		try {
 			ActivityInfo info = pm.getActivityInfo(sourceActivityName, 0);
 			String parentActivity = info.parentActivityName;
 			while (parentActivity != null) {
 				final ComponentName target = new ComponentName(info.packageName, parentActivity);
+				if (!visited.add(target))
+					throw new IllegalArgumentException("Cycle in activity parents at " + target);
 				info = pm.getActivityInfo(target, 0);
 				parentActivity = info.parentActivityName;
-				final Intent parent = parentActivity == null && insertAt == 0
+				final Intent parent = parentActivity == null && mIntents.isEmpty()
 						? Intent.makeMainActivity(target)
 						: new Intent().setComponent(target);
-				mIntents.add(insertAt, parent);
+				parents.add(parent);
 			}
 		} catch (NameNotFoundException e) {
 			Log.e(TAG, "Bad ComponentName while traversing activity parent metadata");
 			throw new IllegalArgumentException(e);
 		}
+		Collections.reverse(parents);
+		mIntents.addAll(parents);
 		return this;
 	}
 

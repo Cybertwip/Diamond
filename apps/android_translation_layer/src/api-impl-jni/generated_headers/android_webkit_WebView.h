@@ -553,6 +553,22 @@ JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1finishFileChooser
 
 /*
  * Class:     android_webkit_WebView
+ * Method:    native_finishScriptDialog
+ * Signature: (JZLjava/lang/String;)V
+ */
+JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1finishScriptDialog
+  (JNIEnv *, jclass, jlong, jboolean, jstring);
+
+/*
+ * Class:     android_webkit_WebView
+ * Method:    native_terminateRenderer
+ * Signature: (J)Z
+ */
+JNIEXPORT jboolean JNICALL Java_android_webkit_WebView_native_1terminateRenderer
+  (JNIEnv *, jclass, jlong);
+
+/*
+ * Class:     android_webkit_WebView
  * Method:    native_finishPermission
  * Signature: (JZ)V
  */

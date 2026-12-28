@@ -1,16 +1,37 @@
 package android.os.storage;
 
 import android.os.Environment;
-import android.os.StatFs;
+import android.os.UserHandle;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
+import android.system.StructStatVfs;
 import java.io.File;
+import java.io.FileDescriptor;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 public class StorageManager {
+	private final File root;
+
+	public StorageManager() {
+		this(Environment.getExternalStorageDirectory());
+	}
+
+	StorageManager(File root) {
+		this.root = root;
+	}
+
 	/* ATL: AOSP isFileEncrypted() (@hide) reads ro.crypto.type; ATL has no file-based encryption */
 	public static boolean isFileEncrypted() {
 		return false;
@@ -71,14 +92,13 @@ public class StorageManager {
 		return uuidString;
 	}
 
-	/* AOSP StorageManager.getPrimaryStorageVolume(): the first volume of the list is the primary one */
 	public StorageVolume getPrimaryStorageVolume() {
-		return getVolumeList()[0];
+		return StorageVolume.primary(root);
 	}
 
 	/* AOSP static getVolumeList(int, int): the volumes StorageManagerService reports to the app; ATL has one */
 	public static StorageVolume[] getVolumeList(int userId, int flags) {
-		return new StorageVolume[] {new StorageVolume()};
+		return new StorageVolume[] {StorageVolume.primary(Environment.getExternalStorageDirectory())};
 	}
 
 	/* AOSP isObbMounted(): ATL never mounts an OBB image, so none is mounted */
@@ -89,8 +109,14 @@ public class StorageManager {
 	}
 
 	public StorageVolume[] getVolumeList() {
-		StorageVolume[] sVolumes = {new StorageVolume()};
-		return sVolumes;
+		return new StorageVolume[] {getPrimaryStorageVolume()};
+	}
+
+	/** @hide */
+	public static StorageVolume getStorageVolume(File path, int userId) {
+		if (userId != UserHandle.myUserId())
+			return null;
+		return getStorageVolume(getVolumeList(userId, 0), path);
 	}
 
 	/* AOSP StorageManager.getStorageVolume(File) -> getStorageVolume(StorageVolume[], File): the volume whose
@@ -147,36 +173,90 @@ public class StorageManager {
 		return res;
 	}
 
-	// there is a single storage volume, so every path is hosted by internal storage
+	// ATL has one profile and keeps the primary volume in the list even while unmounted.
+	public List<StorageVolume> getRecentStorageVolumes() {
+		return getStorageVolumes();
+	}
+
+	public List<StorageVolume> getStorageVolumesIncludingSharedProfiles() {
+		return getStorageVolumes();
+	}
+
 	public UUID getUuidForPath(File path) throws IOException {
-		return UUID_DEFAULT;
+		Objects.requireNonNull(path);
+		StorageVolume volume = getStorageVolume("/data".equals(path.getPath()) ? root : path);
+		if (volume == null || volume.getDirectory() == null)
+			throw new FileNotFoundException(path.toString());
+		return volume.getStorageUuid();
 	}
 
-	// AOSP gets the quota from installd, which shares free space between apps; no installd here
+	private static long available(StructStatVfs fs) {
+		if ((fs.f_flag & OsConstants.ST_RDONLY) != 0)
+			return 0;
+		return fs.f_bavail * fs.f_frsize;
+	}
+
+	// ATL does not evict another app's cache. Only count blocks available to this UID.
 	public long getCacheQuotaBytes(UUID storageUuid) throws IOException {
-		return new StatFs(Environment.getDataDirectory().getPath()).getAvailableBytes();
+		return getAllocatableBytes(storageUuid);
 	}
 
-	/* AOSP StorageManager.getAllocatableBytes(UUID): free space plus the cache the system could clear. ATL
-	 * clears no caches of other apps, so it is the free space of the single volume */
+	public long getCacheSizeBytes(UUID storageUuid) throws IOException {
+		android.app.usage.StorageStatsManager stats =
+		    new android.app.usage.StorageStatsManager(android.app.ActivityThread.currentApplication());
+		return stats.getCacheSizeBytes(storageUuid);
+	}
+
 	public long getAllocatableBytes(UUID storageUuid) throws IOException {
-		return new StatFs(Environment.getDataDirectory().getPath()).getAvailableBytes();
+		if (!UUID_DEFAULT.equals(Objects.requireNonNull(storageUuid)) || !root.isDirectory())
+			throw new FileNotFoundException(storageUuid.toString());
+		try {
+			return available(Os.statvfs(root.getPath()));
+		} catch (ErrnoException e) {
+			throw e.rethrowAsIOException();
+		}
 	}
 
-	/* AOSP allocateBytes(FileDescriptor, long): AOSP asks for the missing space, then posix_fallocate()s and falls back
-	 * to ftruncate(); ATL has no libcore Os, so the file is only grown to the size (the ftruncate() fallback) */
-	public void allocateBytes(java.io.FileDescriptor fd, long bytes) throws IOException {
-		java.nio.channels.FileChannel channel = new java.io.FileOutputStream(fd).getChannel();
-		long have = channel.size();
-		long need = bytes - have;
-		if (need > 0) {
-			allocateBytes(UUID_DEFAULT, need);
-			channel.write(java.nio.ByteBuffer.allocate(1), bytes - 1);
+	private StructStat allocationTarget(FileDescriptor fd) throws ErrnoException {
+		StructStat file = Os.fstat(Objects.requireNonNull(fd));
+		if (!OsConstants.S_ISREG(file.st_mode) || file.st_dev != Os.stat(root.getPath()).st_dev
+		    || (Os.fcntlInt(fd, OsConstants.F_GETFL, 0) & OsConstants.O_ACCMODE) == OsConstants.O_RDONLY)
+			throw new ErrnoException("posix_fallocate", OsConstants.EBADF);
+		return file;
+	}
+
+	public boolean isAllocationSupported(FileDescriptor fd) {
+		try {
+			allocationTarget(fd);
+			return (Os.fstatvfs(fd).f_flag & OsConstants.ST_RDONLY) == 0;
+		} catch (ErrnoException e) {
+			return false;
+		}
+	}
+
+	// The requested size is absolute. Reserve holes as well as any extension.
+	// Both syscalls leave ownership and the caller's file offset unchanged.
+	public void allocateBytes(FileDescriptor fd, long bytes) throws IOException {
+		if (bytes < 0)
+			throw new IllegalArgumentException(Long.toString(bytes));
+		try {
+			StructStat file = allocationTarget(fd);
+			if (bytes > 0) {
+				if (bytes - file.st_blocks * 512L > available(Os.fstatvfs(fd)))
+					throw new ErrnoException("posix_fallocate", OsConstants.ENOSPC);
+				Os.posix_fallocate(fd, 0, bytes);
+			}
+			if (bytes < file.st_size)
+				Os.ftruncate(fd, bytes);
+		} catch (ErrnoException e) {
+			throw e.rethrowAsIOException();
 		}
 	}
 
 	/* AOSP StorageManager.allocateBytes(UUID, long): makes room by clearing caches, or throws IOException */
 	public void allocateBytes(UUID storageUuid, long bytes) throws IOException {
+		if (bytes < 0)
+			throw new IllegalArgumentException(Long.toString(bytes));
 		long allocatable = getAllocatableBytes(storageUuid);
 		if (bytes > allocatable)
 			throw new IOException("Failed to allocate " + bytes + " because only " + allocatable + " allocatable");
@@ -187,8 +267,69 @@ public class StorageManager {
 		public void onStateChanged(StorageVolume volume) {}
 	}
 
-	/* AOSP registers the callback with the storage service; ATL has no volume state changes to report */
-	public void registerStorageVolumeCallback(Executor executor, StorageVolumeCallback callback) {}
+	private static final class Listener {
+		final Executor executor;
+		final StorageVolumeCallback callback;
+		volatile boolean active = true;
 
-	public void unregisterStorageVolumeCallback(StorageVolumeCallback callback) {}
+		Listener(Executor executor, StorageVolumeCallback callback) {
+			this.executor = Objects.requireNonNull(executor);
+			this.callback = Objects.requireNonNull(callback);
+		}
+	}
+
+	private final ArrayList<Listener> listeners = new ArrayList<>();
+	private ScheduledExecutorService monitor;
+	private String lastState;
+
+	// The profile is mounted in a private namespace. Sample it once for all
+	// listeners and only while subscribed. No callbacks run under the lock.
+	public synchronized void registerStorageVolumeCallback(Executor executor, StorageVolumeCallback callback) {
+		Listener listener = new Listener(executor, callback);
+		if (monitor == null) {
+			lastState = getPrimaryStorageVolume().getState();
+			ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(task -> {
+				Thread thread = new Thread(task, "StorageVolume");
+				thread.setDaemon(true);
+				return thread;
+			});
+			monitor = worker;
+			worker.scheduleWithFixedDelay(() -> pollVolume(worker), 1, 1, TimeUnit.SECONDS);
+		}
+		listeners.add(listener);
+	}
+
+	private void pollVolume(ScheduledExecutorService worker) {
+		StorageVolume volume = getPrimaryStorageVolume();
+		ArrayList<Listener> changed;
+		synchronized (this) {
+			if (monitor != worker || lastState.equals(volume.getState()))
+				return;
+			lastState = volume.getState();
+			changed = new ArrayList<>(listeners);
+		}
+		for (Listener listener : changed) {
+			try {
+				listener.executor.execute(() -> {
+					if (listener.active)
+						listener.callback.onStateChanged(volume);
+				});
+			} catch (RuntimeException e) {
+				// A rejected task or a failing inline callback must not stop the monitor.
+				android.util.Log.w("StorageManager", e);
+			}
+		}
+	}
+
+	public synchronized void unregisterStorageVolumeCallback(StorageVolumeCallback callback) {
+		Objects.requireNonNull(callback);
+		for (int i = listeners.size() - 1; i >= 0; --i) {
+			if (listeners.get(i).callback == callback)
+				listeners.remove(i).active = false;
+		}
+		if (listeners.isEmpty() && monitor != null) {
+			monitor.shutdown();
+			monitor = null;
+		}
+	}
 }

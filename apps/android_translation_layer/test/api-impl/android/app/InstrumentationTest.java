@@ -35,4 +35,25 @@ public class InstrumentationTest extends TestCase {
 		assertEquals(KeyEvent.KEYCODE_BUTTON_A, copy.getKeyCode());
 		assertEquals(KeyEvent.META_SHIFT_ON, copy.getMetaState());
 	}
+
+	public void testPerformanceSnapshotsMergeWithTypedResults() {
+		Instrumentation test = new Instrumentation();
+		assertFalse(test.isProfiling());
+		test.startProfiling();
+		test.stopProfiling();
+		test.setAutomaticPerformanceSnapshots();
+		test.startPerformanceSnapshot();
+		android.os.Bundle input = new android.os.Bundle();
+		input.putInt("value", 42);
+		android.os.Bundle result = test.snapshotResults(input);
+		assertEquals(42, result.getInt("value"));
+		assertFalse(input.containsKey("execution_time"));
+		assertTrue(result.containsKey("cpu_time"));
+		assertTrue(result.containsKey("execution_time"));
+		assertTrue(result.containsKey("pre_sent_transactions"));
+		assertTrue(result.containsKey("sent_transactions"));
+		assertTrue(result.getLong("java_size") > 0);
+		assertTrue(result.containsKey("global_alloc_count"));
+		assertEquals(result.getLong("java_size"), test.snapshotResults(null).getLong("java_size"));
+	}
 }

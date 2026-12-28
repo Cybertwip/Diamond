@@ -15,6 +15,8 @@ import android.util.Slog;
 import com.android.internal.telephony.uicc.IccUtils;
 
 import android.atl.annotation.Export;
+import android.os.Handler;
+import android.os.Looper;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -26,7 +28,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @hide ATL's phone process: the first modem of ModemManager (org.freedesktop.ModemManager1 on the system bus),
@@ -43,6 +48,7 @@ public final class ModemManagerPhone {
 	public static final String IFACE_3GPP = MM + ".Modem.Modem3gpp";
 	public static final String IFACE_MESSAGING = MM + ".Modem.Messaging";
 	public static final String IFACE_VOICE = MM + ".Modem.Voice";
+	private static final String IFACE_CALL = MM + ".Call";
 	public static final String IFACE_SIM = MM + ".Sim";
 	public static final String IFACE_SMS = MM + ".Sms";
 
@@ -69,7 +75,7 @@ public final class ModemManagerPhone {
 	private static native String nativeCreateSms(String modem, String number, String text, byte[] data, boolean deliveryReport);
 	private static native void nativeSendSms(String path, int token);
 
-	private static boolean sConnected;
+	private static volatile boolean sConnected;
 	private static volatile ModemManagerPhone sPhone;
 	private static final CopyOnWriteArrayList<Runnable> sListeners = new CopyOnWriteArrayList<>();
 
@@ -77,20 +83,27 @@ public final class ModemManagerPhone {
 	public final String modemPath;
 	private final Map<String, Map<String, String>> mProps;
 	private final Map<String, String> mSim;
+	private final int mCallState;
 
-	private ModemManagerPhone(String modemPath, Map<String, Map<String, String>> props, Map<String, String> sim) {
+	private ModemManagerPhone(String modemPath, Map<String, Map<String, String>> props,
+			Map<String, String> sim, Map<String, Map<String, Map<String, String>>> objects) {
 		this.modemPath = modemPath;
 		mProps = props;
 		mSim = sim;
+		mCallState = callState(props.get(IFACE_VOICE), objects);
 	}
 
 	/** the phone of the first modem, null when ModemManager has none (a device without telephony) */
 	public static ModemManagerPhone get() {
+		// Once connected, readers can use the last complete snapshot while the
+		// system bus is preparing a new one.
+		if (sConnected)
+			return sPhone;
 		synchronized (ModemManagerPhone.class) {
 			if (!sConnected) {
-				sConnected = true;
 				if (nativeConnect())
 					refresh();
+				sConnected = true;
 			}
 		}
 		return sPhone;
@@ -124,10 +137,39 @@ public final class ModemManagerPhone {
 		return object != null && object.get(iface) != null ? object.get(iface) : new HashMap<String, String>();
 	}
 
+	// MMCallState. A waiting or ringing call takes precedence over an active
+	// call, including when the modem lists the waiting call first.
+	private static int callState(Map<String, String> voice,
+			Map<String, Map<String, Map<String, String>>> objects) {
+		int state = TelephonyManager.CALL_STATE_IDLE;
+		if (voice == null || voice.getOrDefault("Calls", "").isEmpty())
+			return state;
+		for (String path : voice.get("Calls").split("\n")) {
+			if (!path.startsWith("/org/freedesktop/ModemManager1/Call/"))
+				continue;
+			Map<String, Map<String, String>> object = objects.get(path);
+			Map<String, String> call = object == null ? null : object.get(IFACE_CALL);
+			if (call == null)
+				call = getAll(path, IFACE_CALL);
+			switch (call.getOrDefault("State", "")) {
+				case "3": // ringing in
+				case "6": // waiting
+					return TelephonyManager.CALL_STATE_RINGING;
+				case "1": // dialing
+				case "2": // ringing out
+				case "4": // active
+				case "5": // held
+					state = TelephonyManager.CALL_STATE_OFFHOOK;
+			}
+		}
+		return state;
+	}
+
 	private static synchronized void refresh() {
 		String modemPath = null;
 		Map<String, Map<String, String>> props = null;
-		for (Map.Entry<String, Map<String, Map<String, String>>> e : rows(nativeGetModems()).entrySet()) {
+		Map<String, Map<String, Map<String, String>>> objects = rows(nativeGetModems());
+		for (Map.Entry<String, Map<String, Map<String, String>>> e : objects.entrySet()) {
 			if (e.getValue().containsKey(IFACE_MODEM) && (modemPath == null || e.getKey().compareTo(modemPath) < 0)) {
 				modemPath = e.getKey();
 				props = e.getValue();
@@ -143,13 +185,33 @@ public final class ModemManagerPhone {
 		Map<String, String> sim = simPath == null || simPath.equals("/") ? new HashMap<String, String>() : getAll(simPath, IFACE_SIM);
 		if (sPhone == null)
 			Slog.i(TAG, "modem " + modemPath + ": " + props.get(IFACE_MODEM).get("Manufacturer") + " " + props.get(IFACE_MODEM).get("Model"));
-		sPhone = new ModemManagerPhone(modemPath, props, sim);
+		sPhone = new ModemManagerPhone(modemPath, props, sim, objects);
 	}
 
-	/* ModemManager reports a change: read the state again, tell the listeners, deliver SMS that arrived in full */
+	// GetManagedObjects and GetAll are synchronous D-Bus calls. Native change
+	// signals arrive in the UI context, so read the next snapshot off-thread.
+	// The one queued read always sees the current state when it starts. Any
+	// further changes before that point can share it. No thread or handler is
+	// created on hosts that never send a modem event.
+	private static final class RefreshWorker {
+		static final Handler main = new Handler(Looper.getMainLooper());
+		static final ThreadPoolExecutor reads = new ThreadPoolExecutor(0, 1, 15L, TimeUnit.SECONDS,
+		    new ArrayBlockingQueue<Runnable>(1), task -> {
+			    Thread thread = new Thread(task, "ModemManager");
+			    thread.setDaemon(true);
+			    return thread;
+		    }, new ThreadPoolExecutor.DiscardPolicy());
+	}
+
 	@Export
 	static void changed() {
-		refresh();
+		RefreshWorker.reads.execute(() -> {
+			refresh();
+			RefreshWorker.main.post(ModemManagerPhone::notifyListeners);
+		});
+	}
+
+	private static void notifyListeners() {
 		for (Runnable listener : sListeners)
 			listener.run();
 		InboundSms.checkPending();
@@ -196,6 +258,34 @@ public final class ModemManagerPhone {
 
 	public boolean hasVoice() {
 		return mProps.containsKey(IFACE_VOICE);
+	}
+
+	public int getCallState() {
+		return mCallState;
+	}
+
+	/** Only expose the eight-digit device model prefix of an actual 3GPP IMEI. */
+	public String getTypeAllocationCode() {
+		String value = prop(IFACE_3GPP, "Imei");
+		if (value.length() != 15)
+			return null;
+		for (int i = 0; i < value.length(); i++)
+			if (value.charAt(i) < '0' || value.charAt(i) > '9')
+				return null;
+		return value.substring(0, 8);
+	}
+
+	/** Only advertise radio families supplied by the modem hardware. */
+	public long getSupportedRadioAccessFamily() {
+		long capabilities = uintProp(IFACE_MODEM, "CurrentCapabilities");
+		long mask = 0;
+		if ((capabilities & MM_MODEM_CAPABILITY_GSM_UMTS) != 0)
+			mask |= TelephonyManager.NETWORK_TYPE_BITMASK_GSM | TelephonyManager.NETWORK_TYPE_BITMASK_UMTS;
+		if ((capabilities & MM_MODEM_CAPABILITY_LTE) != 0)
+			mask |= TelephonyManager.NETWORK_TYPE_BITMASK_LTE;
+		if ((capabilities & MM_MODEM_CAPABILITY_5GNR) != 0)
+			mask |= TelephonyManager.NETWORK_TYPE_BITMASK_NR;
+		return mask | TelephonyManager.getBitMaskForNetworkType(getNetworkType());
 	}
 
 	/** 3GPP (GSM/UMTS/LTE/NR): ModemManager's capabilities */
@@ -272,7 +362,8 @@ public final class ModemManagerPhone {
 		return numeric.length() >= 3 ? MccTable.countryCodeForMcc(numeric.substring(0, 3)) : "";
 	}
 
-	/** the SubscriptionInfo of the SIM (SubscriptionManagerService builds it from the SIM records), null without one */
+	/** Public fields only. SubscriptionManager applies the caller's independent
+	 * phone-number and SIM-identifier permissions before adding either field. */
 	public android.telephony.SubscriptionInfo getSubscriptionInfo() {
 		if (!hasSubscription())
 			return null;
@@ -280,15 +371,12 @@ public final class ModemManagerPhone {
 		String name = getSimOperatorName();
 		if (name.isEmpty())
 			name = getNetworkOperatorName();
-		String number = getLine1Number();
 		return new android.telephony.SubscriptionInfo.Builder()
 		    .setId(SUB_ID)
-		    .setIccId(getIccId())
 		    .setSimSlotIndex(SLOT_INDEX)
 		    .setDisplayName(name)
 		    .setCarrierName(name)
 		    .setDisplayNameSource(SubscriptionManager.NAME_SOURCE_SIM_SPN)
-		    .setNumber(number != null ? number : "")
 		    .setMcc(numeric.length() >= 5 ? numeric.substring(0, 3) : null)
 		    .setMnc(numeric.length() >= 5 ? numeric.substring(3) : null)
 		    .setCountryIso(getSimCountryIso())

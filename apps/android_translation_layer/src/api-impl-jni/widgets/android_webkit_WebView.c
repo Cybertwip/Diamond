@@ -780,6 +780,164 @@ static void web_view_title_changed(WebKitWebView *view, GParamSpec *pspec, Wrapp
 	(*env)->DeleteLocalRef(env, this);
 }
 
+static void notify_renderer(WrapperWidget *wrapper, jint event)
+{
+	JNIEnv *env = get_jni_env();
+	if ((*env)->PushLocalFrame(env, 4) != JNI_OK)
+		return;
+	jobject this = webview_jobject(env, wrapper);
+	if (this) {
+		jclass cls = (*env)->GetObjectClass(env, this);
+		jmethodID method = (*env)->GetMethodID(env, cls, "internalRendererEvent", "(I)V");
+		if (method)
+			(*env)->CallVoidMethod(env, this, method, event);
+	}
+	(*env)->PopLocalFrame(env, NULL);
+}
+
+static void renderer_responsiveness_changed(WebKitWebView *view, GParamSpec *pspec, WrapperWidget *wrapper)
+{
+	notify_renderer(wrapper, webkit_web_view_get_is_web_process_responsive(view) ? 1 : 2);
+}
+
+static void renderer_terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason, WrapperWidget *wrapper)
+{
+	notify_renderer(wrapper, reason == WEBKIT_WEB_PROCESS_CRASHED ? 4 : 3);
+}
+
+JNIEXPORT jboolean JNICALL Java_android_webkit_WebView_native_1terminateRenderer(JNIEnv *env, jclass cls, jlong widget)
+{
+	WebKitWebView *view = _PTR(widget);
+	if (!WEBKIT_IS_WEB_VIEW(view) || g_object_get_data(G_OBJECT(view), "atl-parked"))
+		return JNI_FALSE;
+	webkit_web_view_terminate_web_process(view);
+	return JNI_TRUE;
+}
+
+static void web_view_favicon_changed(WebKitWebView *view, GParamSpec *pspec, WrapperWidget *wrapper)
+{
+	GdkTexture *texture = webkit_web_view_get_favicon(view);
+	const char *uri = webkit_web_view_get_uri(view);
+	if (!texture || !uri || g_object_get_data(G_OBJECT(view), "atl-post"))
+		return;
+	// Page-controlled icons must not cause an unbounded encode/decode on the UI thread.
+	if (gdk_texture_get_width(texture) > 512 || gdk_texture_get_height(texture) > 512)
+		return;
+	JNIEnv *env = get_jni_env();
+	if ((*env)->PushLocalFrame(env, 4) != JNI_OK)
+		return;
+	jobject this = webview_jobject(env, wrapper);
+	if (this) {
+		jclass cls = (*env)->GetObjectClass(env, this);
+		jmethodID deliver = (*env)->GetMethodID(env, cls, "internalFaviconChanged", "(Ljava/lang/String;[B)V");
+		g_autoptr(GBytes) png = gdk_texture_save_to_png_bytes(texture);
+		if (deliver && png) {
+			gsize len = 0;
+			const jbyte *bytes = g_bytes_get_data(png, &len);
+			jbyteArray data = (*env)->NewByteArray(env, len);
+			if (data) {
+				(*env)->SetByteArrayRegion(env, data, 0, len, bytes);
+				(*env)->CallVoidMethod(env, this, deliver, _JSTRING(uri), data);
+			}
+		}
+	}
+	(*env)->PopLocalFrame(env, NULL);
+}
+
+// A WebChromeClient may retain its result and complete it asynchronously.
+// Give Java an opaque id, never a WebKit pointer. The table is GTK-thread only.
+struct pending_dialog {
+	WebKitWebView *view;
+	WebKitScriptDialog *dialog;
+};
+static GHashTable *dialogs;
+static guint next_dialog;
+
+static void dialog_view_gone(gpointer key, GObject *view)
+{
+	struct pending_dialog *pending = g_hash_table_lookup(dialogs, key);
+	if (pending) {
+		g_hash_table_remove(dialogs, key);
+		webkit_script_dialog_unref(pending->dialog);
+		g_free(pending);
+	}
+}
+
+static jstring webview_utf8_string(JNIEnv *env, const char *value)
+{
+	if (!value)
+		return NULL;
+	glong length;
+	g_autofree gunichar2 *chars = g_utf8_to_utf16(value, -1, NULL, &length, NULL);
+	return chars ? (*env)->NewString(env, chars, length) : NULL;
+}
+
+static gboolean script_dialog_cb(WebKitWebView *view, WebKitScriptDialog *dialog, WrapperWidget *wrapper)
+{
+	JNIEnv *env = get_jni_env();
+	if ((*env)->PushLocalFrame(env, 8) != JNI_OK)
+		return FALSE;
+	jobject this = webview_jobject(env, wrapper);
+	gboolean handled = FALSE;
+	if (this) {
+		jclass cls = (*env)->GetObjectClass(env, this);
+		jmethodID deliver = (*env)->GetMethodID(env, cls, "internalScriptDialog",
+		                                       "(JILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z");
+		if (deliver) {
+			if (!dialogs)
+				dialogs = g_hash_table_new(g_direct_hash, g_direct_equal);
+			do { next_dialog++; } while (!next_dialog || g_hash_table_contains(dialogs, GUINT_TO_POINTER(next_dialog)));
+			guint id = next_dialog;
+			WebKitScriptDialogType kind = webkit_script_dialog_get_dialog_type(dialog);
+			jstring url = webview_utf8_string(env, webkit_web_view_get_uri(view));
+			jstring message = webview_utf8_string(env, webkit_script_dialog_get_message(dialog));
+			jstring initial = kind == WEBKIT_SCRIPT_DIALOG_PROMPT ?
+			                  webview_utf8_string(env, webkit_script_dialog_prompt_get_default_text(dialog)) : NULL;
+			handled = (*env)->CallBooleanMethod(env, this, deliver, (jlong)id, (jint)kind, url, message, initial);
+			if (handled && !(*env)->ExceptionCheck(env) && !g_object_get_data(G_OBJECT(view), "atl-parked")) {
+				struct pending_dialog *pending = g_new(struct pending_dialog, 1);
+				pending->view = view;
+				pending->dialog = webkit_script_dialog_ref(dialog);
+				g_hash_table_insert(dialogs, GUINT_TO_POINTER(id), pending);
+				g_object_weak_ref(G_OBJECT(view), dialog_view_gone, GUINT_TO_POINTER(id));
+			}
+		}
+	}
+	(*env)->PopLocalFrame(env, NULL);
+	return handled;
+}
+
+static void finish_script_dialog(JNIEnv *env, jlong id, jboolean confirmed, jstring value)
+{
+	gpointer key = GUINT_TO_POINTER((guint)id);
+	struct pending_dialog *pending = dialogs ? g_hash_table_lookup(dialogs, key) : NULL;
+	if (!pending)
+		return;
+	g_hash_table_remove(dialogs, key);
+	g_object_weak_unref(G_OBJECT(pending->view), dialog_view_gone, key);
+	WebKitScriptDialog *dialog = pending->dialog;
+	WebKitScriptDialogType kind = webkit_script_dialog_get_dialog_type(dialog);
+	if (kind == WEBKIT_SCRIPT_DIALOG_CONFIRM || kind == WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM)
+		webkit_script_dialog_confirm_set_confirmed(dialog, confirmed);
+	else if (kind == WEBKIT_SCRIPT_DIALOG_PROMPT && confirmed && value) {
+		const jchar *chars = (*env)->GetStringChars(env, value, NULL);
+		if (chars) {
+			g_autofree gchar *utf8 = g_utf16_to_utf8(chars, (*env)->GetStringLength(env, value), NULL, NULL, NULL);
+			(*env)->ReleaseStringChars(env, value, chars);
+			if (utf8)
+				webkit_script_dialog_prompt_set_text(dialog, utf8);
+		}
+	}
+	webkit_script_dialog_close(dialog);
+	webkit_script_dialog_unref(dialog);
+	g_free(pending);
+}
+
+JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1finishScriptDialog(JNIEnv *env, jclass cls, jlong id, jboolean confirmed, jstring value)
+{
+	finish_script_dialog(env, id, confirmed, value);
+}
+
 /* Android's WebView has no context menu of its own: a right click only reaches the page (contextmenu
  * event). Keep WebKit's menu where Android shows its text actions instead (editable text, a selection). */
 static gboolean context_menu_cb(WebKitWebView *web_view, WebKitContextMenu *context_menu, WebKitHitTestResult *hit_test_result, gpointer user_data)
@@ -959,7 +1117,11 @@ static void evaluate_js_cb(GObject *source, GAsyncResult *result, gpointer user_
 		// the WebView was destroyed meanwhile: like on Android, the callback is dropped
 		jobject this = webview_jobject(env, data->wrapper);
 		if (this && web_view_wrapper(GTK_WIDGET(source)) == GTK_WIDGET(data->wrapper)) {
-			J__WebView__internalJsResult(env, this, data->callback, _JSTRING(json ? json : "null"));
+			jstring result = webview_utf8_string(env, json ? json : "null");
+			if (result) {
+				J__WebView__internalJsResult(env, this, data->callback, result);
+				(*env)->DeleteLocalRef(env, result);
+			}
 			if ((*env)->ExceptionCheck(env)) {
 				(*env)->ExceptionDescribe(env);
 				(*env)->ExceptionClear(env);
@@ -985,6 +1147,16 @@ static void park_web_view(WebKitWebView *webview, gpointer wrapper)
 	if (g_object_get_data(G_OBJECT(webview), "atl-parked"))
 		return;
 	g_object_set_data(G_OBJECT(webview), "atl-parked", GINT_TO_POINTER(1));
+	// A parked WebView stays alive and therefore never triggers the weak
+	// notification for an unanswered dialog. Cancel before reusing its page.
+	if (dialogs) {
+		g_autoptr(GList) keys = g_hash_table_get_keys(dialogs);
+		for (GList *key = keys; key; key = key->next) {
+			struct pending_dialog *pending = g_hash_table_lookup(dialogs, key->data);
+			if (pending && pending->view == webview)
+				finish_script_dialog(NULL, GPOINTER_TO_UINT(key->data), FALSE, NULL);
+		}
+	}
 	cancel_pending_load(webview);
 	webkit_web_view_stop_loading(webview);
 	WebKitUserContentManager *content_manager = webkit_web_view_get_user_content_manager(webview);
@@ -1603,6 +1775,8 @@ JNIEXPORT jlong JNICALL Java_android_webkit_WebView_native_1constructor(JNIEnv *
 	// all WebViews share the default web context, and registering a scheme twice is an error
 	static gboolean asset_scheme_registered = FALSE;
 	if (!asset_scheme_registered) {
+		WebKitNetworkSession *session = webkit_web_view_get_network_session(WEBKIT_WEB_VIEW(webview));
+		webkit_website_data_manager_set_favicons_enabled(webkit_network_session_get_website_data_manager(session), TRUE);
 		webkit_web_context_register_uri_scheme(webkit_web_view_get_context(WEBKIT_WEB_VIEW(webview)), "android-asset", asset_uri_scheme_request_cb, NULL, NULL);
 		webkit_security_manager_register_uri_scheme_as_local(webkit_web_context_get_security_manager(webkit_web_view_get_context(WEBKIT_WEB_VIEW(webview))), "android-asset");
 		WebKitWebContext *web_context = webkit_web_view_get_context(WEBKIT_WEB_VIEW(webview));
@@ -1691,6 +1865,10 @@ JNIEXPORT jlong JNICALL Java_android_webkit_WebView_native_1constructor(JNIEnv *
 	g_signal_connect(G_OBJECT(webview), "load-changed", G_CALLBACK(web_view_load_changed), NULL);
 	g_signal_connect(G_OBJECT(webview), "notify::uri", G_CALLBACK(web_view_uri_changed), NULL);
 	g_signal_connect(webview, "notify::title", G_CALLBACK(web_view_title_changed), wrapper);
+	g_signal_connect(webview, "notify::favicon", G_CALLBACK(web_view_favicon_changed), wrapper);
+	g_signal_connect(webview, "script-dialog", G_CALLBACK(script_dialog_cb), wrapper);
+	g_signal_connect(webview, "notify::is-web-process-responsive", G_CALLBACK(renderer_responsiveness_changed), wrapper);
+	g_signal_connect(webview, "web-process-terminated", G_CALLBACK(renderer_terminated), wrapper);
 	g_signal_connect(webview, "decide-policy", G_CALLBACK(decide_policy), wrapper);
 	g_signal_connect(webview, "context-menu", G_CALLBACK(context_menu_cb), NULL);
 	g_signal_connect(webview, "mouse-target-changed", G_CALLBACK(mouse_target_changed_cb), wrapper);
@@ -2103,81 +2281,93 @@ JNIEXPORT jobjectArray JNICALL Java_android_webkit_WebView_native_1getHistory(JN
 	return array;
 }
 
-struct get_cookies_data {
-	gboolean done;
+// WebKit must be called on the GTK thread, while CookieManager reads
+// are synchronous and are also issued by worker threads. Never leave
+// callbacks pointing into the caller's stack after a delayed reply.
+struct cookie_read {
+	GAsyncQueue *queue;
+	char *url;
 	GList *cookies;
 };
 
-static void get_cookies_cb(GObject *cookie_manager, GAsyncResult *res, gpointer user_data)
+static void cookie_read_free(gpointer value)
 {
-	struct get_cookies_data *data = user_data;
-	data->cookies = webkit_cookie_manager_get_cookies_finish(WEBKIT_COOKIE_MANAGER(cookie_manager), res, NULL);
-	data->done = TRUE;
+	struct cookie_read *read = value;
+	g_list_free_full(read->cookies, (GDestroyNotify)soup_cookie_free);
+	g_free(read->url);
+	g_free(read);
+}
+
+static void cookies_read_cb(GObject *manager, GAsyncResult *res, gpointer user_data)
+{
+	struct cookie_read *read = user_data;
+	GAsyncQueue *queue = read->queue;
+	read->cookies = read->url ? webkit_cookie_manager_get_cookies_finish(WEBKIT_COOKIE_MANAGER(manager), res, NULL)
+	                          : webkit_cookie_manager_get_all_cookies_finish(WEBKIT_COOKIE_MANAGER(manager), res, NULL);
+	g_async_queue_push(queue, read);
+	g_async_queue_unref(queue);
+}
+
+static gboolean cookie_read_on_main(gpointer data)
+{
+	struct cookie_read *read = data;
+	WebKitCookieManager *manager = webkit_network_session_get_cookie_manager(webkit_network_session_get_default());
+	if (read->url)
+		webkit_cookie_manager_get_cookies(manager, read->url, NULL, cookies_read_cb, read);
+	else
+		webkit_cookie_manager_get_all_cookies(manager, NULL, cookies_read_cb, read);
+	return G_SOURCE_REMOVE;
+}
+
+static GList *read_cookies(const char *url)
+{
+	GAsyncQueue *queue = g_async_queue_new_full(cookie_read_free);
+	struct cookie_read *read = g_new0(struct cookie_read, 1);
+	read->queue = g_async_queue_ref(queue);
+	read->url = g_strdup(url);
+	if (g_thread_self() == main_thread_id) {
+		cookie_read_on_main(read);
+		while (!(read = g_async_queue_try_pop(queue)))
+			g_main_context_iteration(g_main_context_default(), TRUE);
+	} else {
+		g_idle_add_full(G_PRIORITY_DEFAULT, cookie_read_on_main, read, NULL);
+		read = g_async_queue_timeout_pop(queue, 5 * G_TIME_SPAN_SECOND);
+	}
+	g_async_queue_unref(queue);
+	if (!read) return NULL;
+	GList *cookies = g_steal_pointer(&read->cookies);
+	cookie_read_free(read);
+	return cookies;
 }
 
 JNIEXPORT jstring JNICALL Java_android_webkit_CookieManager_native_1getCookie(JNIEnv *env, jobject this, jstring url)
 {
-	if (!url)
+	if (!url || !getenv("ATL_UGLY_ENABLE_WEBVIEW"))
 		return NULL;
-	if (!getenv("ATL_UGLY_ENABLE_WEBVIEW"))
-		return _JSTRING("");
-
-	// Android's getCookie is synchronous, so we need to iterate the main loop until WebKit replies
-	if (g_thread_self() != main_thread_id) {
-		fprintf(stderr, "CookieManager.getCookie: not supported off the main thread\n");
-		return _JSTRING("");
-	}
-
-	struct get_cookies_data data = {0};
 	const char *uri = _CSTRING(url);
-	WebKitCookieManager *cookie_manager = webkit_network_session_get_cookie_manager(webkit_network_session_get_default());
-	webkit_cookie_manager_get_cookies(cookie_manager, uri, NULL, get_cookies_cb, &data);
+	if (!uri) return NULL;
+	GList *cookies = read_cookies(uri);
 	(*env)->ReleaseStringUTFChars(env, url, uri);
-	while (!data.done)
-		g_main_context_iteration(g_main_context_default(), TRUE);
-
-	if (!data.cookies)
-		return NULL;
+	if (!cookies) return NULL;
 
 	GString *cookie_string = g_string_new(NULL);
-	for (GList *l = data.cookies; l; l = l->next) {
+	for (GList *l = cookies; l; l = l->next) {
 		SoupCookie *cookie = l->data;
-		g_string_append_printf(cookie_string, "%s%s=%s", l == data.cookies ? "" : "; ", soup_cookie_get_name(cookie), soup_cookie_get_value(cookie));
+		g_string_append_printf(cookie_string, "%s%s=%s", l == cookies ? "" : "; ", soup_cookie_get_name(cookie), soup_cookie_get_value(cookie));
 	}
-	g_list_free_full(data.cookies, (GDestroyNotify)soup_cookie_free);
-
+	g_list_free_full(cookies, (GDestroyNotify)soup_cookie_free);
 	jstring ret = _JSTRING(cookie_string->str);
 	g_string_free(cookie_string, TRUE);
 	return ret;
 }
 
-static void get_all_cookies_cb(GObject *cookie_manager, GAsyncResult *res, gpointer user_data)
-{
-	struct get_cookies_data *data = user_data;
-	data->cookies = webkit_cookie_manager_get_all_cookies_finish(WEBKIT_COOKIE_MANAGER(cookie_manager), res, NULL);
-	data->done = TRUE;
-}
-
-/* CookieManager.hasCookies(): whether the cookie store holds any cookie; synchronous like getCookie() */
 JNIEXPORT jboolean JNICALL Java_android_webkit_CookieManager_native_1hasCookies(JNIEnv *env, jclass class)
 {
-	if (!getenv("ATL_UGLY_ENABLE_WEBVIEW"))
-		return JNI_FALSE;
-
-	if (g_thread_self() != main_thread_id) {
-		fprintf(stderr, "CookieManager.hasCookies: not supported off the main thread\n");
-		return JNI_FALSE;
-	}
-
-	struct get_cookies_data data = {0};
-	WebKitCookieManager *cookie_manager = webkit_network_session_get_cookie_manager(webkit_network_session_get_default());
-	webkit_cookie_manager_get_all_cookies(cookie_manager, NULL, get_all_cookies_cb, &data);
-	while (!data.done)
-		g_main_context_iteration(g_main_context_default(), TRUE);
-
-	jboolean ret = data.cookies != NULL;
-	g_list_free_full(data.cookies, (GDestroyNotify)soup_cookie_free);
-	return ret;
+	if (!getenv("ATL_UGLY_ENABLE_WEBVIEW")) return JNI_FALSE;
+	GList *cookies = read_cookies(NULL);
+	gboolean present = cookies != NULL;
+	g_list_free_full(cookies, (GDestroyNotify)soup_cookie_free);
+	return present;
 }
 
 /* WebKit's cookie store belongs to the main thread; CookieManager may be used from any thread, so the change
@@ -2227,75 +2417,83 @@ JNIEXPORT void JNICALL Java_android_webkit_CookieManager_native_1removeAllCookie
 
 /* CookieManager.removeSessionCookies(): the cookies without an expiry date go, on the main thread; the calling
  * thread waits for the result */
-struct remove_session_cookies {
-	GMutex lock;
-	GCond cond;
-	guint pending; // cookie list + deletions not yet answered
+enum cookie_update { REMOVE_SESSION, REMOVE_EXPIRED, SYNC_STORAGE };
+struct cookie_update_request {
+	enum cookie_update mode;
+	GAsyncQueue *done;
+	guint pending;
 	gboolean removed;
 };
 
-static void remove_session_cookies_step(struct remove_session_cookies *data)
+static void cookie_update_step(struct cookie_update_request *data)
 {
-	g_mutex_lock(&data->lock);
-	data->pending--;
-	g_cond_signal(&data->cond);
-	g_mutex_unlock(&data->lock);
+	if (--data->pending) return;
+	g_async_queue_push(data->done, GINT_TO_POINTER(data->removed ? 1 : 2));
+	g_async_queue_unref(data->done);
+	g_free(data);
 }
 
-static void session_cookie_deleted_cb(GObject *cookie_manager, GAsyncResult *res, gpointer user_data)
+static void cookie_deleted_cb(GObject *cookie_manager, GAsyncResult *res, gpointer user_data)
 {
-	webkit_cookie_manager_delete_cookie_finish(WEBKIT_COOKIE_MANAGER(cookie_manager), res, NULL);
-	remove_session_cookies_step(user_data);
-}
-
-static void session_cookies_listed_cb(GObject *cookie_manager, GAsyncResult *res, gpointer user_data)
-{
-	struct remove_session_cookies *data = user_data;
-	GList *cookies = webkit_cookie_manager_get_all_cookies_finish(WEBKIT_COOKIE_MANAGER(cookie_manager), res, NULL);
-	for (GList *l = cookies; l; l = l->next) {
-		if (soup_cookie_get_expires(l->data))
-			continue;
-		g_mutex_lock(&data->lock);
-		data->pending++;
+	struct cookie_update_request *data = user_data;
+	if (webkit_cookie_manager_delete_cookie_finish(WEBKIT_COOKIE_MANAGER(cookie_manager), res, NULL))
 		data->removed = TRUE;
-		g_mutex_unlock(&data->lock);
-		webkit_cookie_manager_delete_cookie(WEBKIT_COOKIE_MANAGER(cookie_manager), l->data, NULL, session_cookie_deleted_cb, data);
+	cookie_update_step(data);
+}
+
+static void cookies_listed_cb(GObject *cookie_manager, GAsyncResult *res, gpointer user_data)
+{
+	struct cookie_update_request *data = user_data;
+	GList *cookies = webkit_cookie_manager_get_all_cookies_finish(WEBKIT_COOKIE_MANAGER(cookie_manager), res, NULL);
+	g_autoptr(GDateTime) now = g_date_time_new_now_utc();
+	for (GList *l = cookies; l && data->mode != SYNC_STORAGE; l = l->next) {
+		GDateTime *expires = soup_cookie_get_expires(l->data);
+		if (data->mode == REMOVE_SESSION ? expires != NULL : (!expires || g_date_time_compare(expires, now) > 0))
+			continue;
+		data->pending++;
+		webkit_cookie_manager_delete_cookie(WEBKIT_COOKIE_MANAGER(cookie_manager), l->data, NULL, cookie_deleted_cb, data);
 	}
 	g_list_free_full(cookies, (GDestroyNotify)soup_cookie_free);
-	remove_session_cookies_step(data);
+	cookie_update_step(data);
 }
 
-static gboolean remove_session_cookies_on_main(gpointer data)
+static gboolean cookie_update_on_main(gpointer data)
 {
-	webkit_cookie_manager_get_all_cookies(webkit_network_session_get_cookie_manager(webkit_network_session_get_default()), NULL, session_cookies_listed_cb, data);
+	webkit_cookie_manager_get_all_cookies(webkit_network_session_get_cookie_manager(webkit_network_session_get_default()), NULL, cookies_listed_cb, data);
 	return G_SOURCE_REMOVE;
+}
+
+static jboolean synchronize_cookies(enum cookie_update mode)
+{
+	if (!getenv("ATL_UGLY_ENABLE_WEBVIEW")) return JNI_FALSE;
+	GAsyncQueue *done = g_async_queue_new();
+	struct cookie_update_request *data = g_new0(struct cookie_update_request, 1);
+	data->mode = mode;
+	data->pending = 1;
+	data->done = g_async_queue_ref(done);
+	gpointer answer;
+	if (g_thread_self() == main_thread_id) {
+		cookie_update_on_main(data);
+		while (!(answer = g_async_queue_try_pop(done)))
+			g_main_context_iteration(g_main_context_default(), TRUE);
+	} else {
+		g_idle_add_full(G_PRIORITY_DEFAULT, cookie_update_on_main, data, NULL);
+		answer = g_async_queue_timeout_pop(done, 5 * G_TIME_SPAN_SECOND);
+	}
+	g_async_queue_unref(done);
+	return GPOINTER_TO_INT(answer) == 1;
 }
 
 JNIEXPORT jboolean JNICALL Java_android_webkit_CookieManager_native_1removeSessionCookies(JNIEnv *env, jclass class)
 {
-	if (!getenv("ATL_UGLY_ENABLE_WEBVIEW"))
-		return JNI_FALSE;
-	struct remove_session_cookies data = {.pending = 1};
-	g_mutex_init(&data.lock);
-	g_cond_init(&data.cond);
-	gboolean main_thread = g_thread_self() == main_thread_id;
-	if (main_thread)
-		remove_session_cookies_on_main(&data);
-	else
-		g_main_context_invoke(NULL, remove_session_cookies_on_main, &data);
-	g_mutex_lock(&data.lock);
-	while (data.pending) {
-		if (main_thread) {
-			g_mutex_unlock(&data.lock);
-			g_main_context_iteration(g_main_context_default(), TRUE);
-			g_mutex_lock(&data.lock);
-		} else
-			g_cond_wait(&data.cond, &data.lock);
-	}
-	g_mutex_unlock(&data.lock);
-	g_mutex_clear(&data.lock);
-	g_cond_clear(&data.cond);
-	return data.removed;
+	return synchronize_cookies(REMOVE_SESSION);
+}
+
+JNIEXPORT void JNICALL Java_android_webkit_CookieManager_native_1synchronizeCookies(JNIEnv *env, jclass class, jboolean remove_expired)
+{
+	// WebKit persists cookies itself. A read round trip through its cookie
+	// manager waits for earlier operations without opening its database.
+	synchronize_cookies(remove_expired ? REMOVE_EXPIRED : SYNC_STORAGE);
 }
 
 static gboolean set_accept_policy_on_main(gpointer policy)
@@ -2340,14 +2538,22 @@ JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1addJavascriptInterfac
 
 JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1evaluateJavascript(JNIEnv *env, jobject this, jlong widget_ptr, jstring script, jobject callback)
 {
-	if (!getenv("ATL_UGLY_ENABLE_WEBVIEW"))
+	if (!getenv("ATL_UGLY_ENABLE_WEBVIEW") || !script)
 		return;
 
 	WebKitWebView *webview = _PTR(widget_ptr);
+	const jchar *chars = (*env)->GetStringChars(env, script, NULL);
+	if (!chars)
+		return;
+	glong length;
+	g_autofree gchar *source = g_utf16_to_utf8(chars, (*env)->GetStringLength(env, script), NULL, &length, NULL);
+	(*env)->ReleaseStringChars(env, script, chars);
+	if (!source)
+		return;
 	struct evaluate_js_data *data = g_new(struct evaluate_js_data, 1);
 	data->wrapper = g_object_ref(WRAPPER_WIDGET(web_view_wrapper(GTK_WIDGET(webview))));
 	data->callback = callback ? (*env)->NewGlobalRef(env, callback) : NULL;
-	webkit_web_view_evaluate_javascript(webview, _CSTRING(script), -1, NULL, NULL, NULL, evaluate_js_cb, data);
+	webkit_web_view_evaluate_javascript(webview, source, length, NULL, NULL, NULL, evaluate_js_cb, data);
 }
 
 JNIEXPORT void JNICALL Java_android_webkit_WebView_native_1setBackgroundColor(JNIEnv *env, jobject this, jlong widget_ptr, jint color)

@@ -7,6 +7,8 @@
 #include <libavformat/avformat.h>
 #include <libavutil/display.h>
 #include <unistd.h>
+#include <errno.h>
+#include <math.h>
 
 #include "../defines.h"
 #include "../audio/audio.h"
@@ -35,6 +37,10 @@ struct recorder {
 	int64_t start_us;
 	int64_t pause_us; /* when the pause began, else 0 */
 	int64_t paused_us; /* all pauses so far */
+	double capture_rate;
+	int playback_rate;
+	int64_t last_slot;
+	int mux_error;
 };
 
 static const char *muxer_name(int output_format)
@@ -100,8 +106,10 @@ static int fd_write(void *opaque, const uint8_t *buf, int size)
 	int done = 0;
 	while (done < size) {
 		ssize_t n = write(r->fd, buf + done, size - done);
-		if (n < 0)
-			return AVERROR(errno);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			return AVERROR(n == 0 ? EIO : errno);
 		done += n;
 	}
 	return done;
@@ -122,7 +130,9 @@ static void write_packets(struct recorder *r)
 	while (avcodec_receive_packet(r->enc, pkt) == 0) {
 		av_packet_rescale_ts(pkt, r->enc->time_base, r->st->time_base);
 		pkt->stream_index = r->st->index;
-		av_interleaved_write_frame(r->oc, pkt);
+		int error = av_interleaved_write_frame(r->oc, pkt);
+		if (error < 0 && !r->mux_error)
+			r->mux_error = error;
 	}
 	g_mutex_unlock(&r->write_lock);
 	av_packet_free(&pkt);
@@ -136,7 +146,9 @@ static void write_video_packets(struct recorder *r)
 	while (atl_venc_receive(r->venc, pkt) == 0) {
 		av_packet_rescale_ts(pkt, ctx->time_base, r->video_st->time_base);
 		pkt->stream_index = r->video_st->index;
-		av_interleaved_write_frame(r->oc, pkt);
+		int error = av_interleaved_write_frame(r->oc, pkt);
+		if (error < 0 && !r->mux_error)
+			r->mux_error = error;
 	}
 	g_mutex_unlock(&r->write_lock);
 	av_packet_free(&pkt);
@@ -249,8 +261,10 @@ static bool add_video(struct recorder *r, const char *mime, int width, int heigh
 	return true;
 }
 
-JNIEXPORT jlong JNICALL Java_android_media_MediaRecorder_nativePrepare(JNIEnv *env, jclass clazz, jstring path_jstr, jint fd, jint output_format, jboolean audio, jint audio_encoder, jint sample_rate, jint channels, jint bit_rate,
-                                                                       jstring video_mime, jint width, jint height, jint frame_rate, jint video_bit_rate, jint orientation)
+JNIEXPORT jlong JNICALL Java_android_media_MediaRecorder_nativePrepareConfigured(
+    JNIEnv *env, jclass clazz, jstring path_jstr, jint fd, jint output_format, jboolean audio, jint audio_encoder,
+    jint sample_rate, jint channels, jint bit_rate, jstring video_mime, jint width, jint height, jint frame_rate,
+    jint video_bit_rate, jint orientation, jstring location, jdouble capture_rate)
 {
 	const AVCodec *codec = audio ? find_encoder(audio_encoder) : NULL;
 	if (audio && !codec) {
@@ -263,7 +277,19 @@ JNIEXPORT jlong JNICALL Java_android_media_MediaRecorder_nativePrepare(JNIEnv *e
 	int ret;
 	if (avformat_alloc_output_context2(&r->oc, NULL, muxer_name(output_format), NULL) < 0)
 		goto fail;
+	if (location && (output_format == 0 || output_format == 1 || output_format == 2)) {
+		const char *coords = (*env)->GetStringUTFChars(env, location, NULL);
+		if (!coords)
+			goto fail;
+		int status = av_dict_set(&r->oc->metadata, "location", coords, 0);
+		(*env)->ReleaseStringUTFChars(env, location, coords);
+		if (status < 0)
+			goto fail;
+	}
 	if (video_mime) {
+		r->capture_rate = capture_rate;
+		r->playback_rate = frame_rate;
+		r->last_slot = -1;
 		const char *mime = (*env)->GetStringUTFChars(env, video_mime, NULL);
 		bool ok = add_video(r, mime, width, height, frame_rate, video_bit_rate, orientation);
 		(*env)->ReleaseStringUTFChars(env, video_mime, mime);
@@ -352,7 +378,7 @@ output:
 			goto fail;
 		r->oc->pb = avio_alloc_context(av_malloc(32768), 32768, 1, r, NULL, fd_write, fd_seek);
 	}
-	if (avformat_write_header(r->oc, NULL) < 0)
+	if (!r->oc->pb || avformat_write_header(r->oc, NULL) < 0)
 		goto fail;
 	return _INTPTR(r);
 
@@ -360,6 +386,38 @@ fail:
 	printf("MediaRecorder: prepare failed\n");
 	recorder_free(r);
 	return 0;
+}
+
+JNIEXPORT jlong JNICALL Java_android_media_MediaRecorder_nativePrepare(JNIEnv *env, jclass clazz, jstring path_jstr, jint fd, jint output_format, jboolean audio, jint audio_encoder, jint sample_rate, jint channels, jint bit_rate,
+                                                                       jstring video_mime, jint width, jint height, jint frame_rate, jint video_bit_rate, jint orientation)
+{
+	return Java_android_media_MediaRecorder_nativePrepareConfigured(env, clazz, path_jstr, fd, output_format, audio, audio_encoder,
+	    sample_rate, channels, bit_rate, video_mime, width, height, frame_rate, video_bit_rate, orientation, NULL, 0);
+}
+
+JNIEXPORT jlong JNICALL Java_android_media_MediaRecorder_nativeOutputSize(JNIEnv *env, jclass clazz, jlong ptr)
+{
+	struct recorder *r = _PTR(ptr);
+	g_mutex_lock(&r->write_lock);
+	int64_t size = r->mux_error ? r->mux_error : r->oc->pb->error ? r->oc->pb->error : avio_tell(r->oc->pb);
+	g_mutex_unlock(&r->write_lock);
+	return size;
+}
+
+/* Capture one frame per capture interval and place it on the playback clock.
+ * Input time already excludes pauses, so the interval sequence remains continuous. */
+static int64_t capture_pts(struct recorder *r, int64_t elapsed_us)
+{
+	if (r->capture_rate == 0 || elapsed_us < 0)
+		return elapsed_us;
+	double index = (double)elapsed_us * r->capture_rate / AV_TIME_BASE;
+	if (!isfinite(index) || index >= (double)INT64_MAX || r->playback_rate <= 0)
+		return -1;
+	int64_t slot = (int64_t)index;
+	if (slot <= r->last_slot)
+		return -1;
+	r->last_slot = slot;
+	return av_rescale(slot, AV_TIME_BASE, r->playback_rate);
 }
 
 JNIEXPORT void JNICALL Java_android_media_MediaRecorder_nativeStart(JNIEnv *env, jclass clazz, jlong ptr)
@@ -378,7 +436,7 @@ JNIEXPORT jint JNICALL Java_android_media_MediaRecorder_nativeWriteVideo(JNIEnv 
 	struct recorder *r = _PTR(ptr);
 	if (!r->venc || g_atomic_int_get(&r->paused))
 		return 0;
-	int64_t pts = timestamp_ns / 1000 - r->start_us - r->paused_us;
+	int64_t pts = capture_pts(r, timestamp_ns / 1000 - r->start_us - r->paused_us);
 	if (pts < 0)
 		return 0;
 	if (!atl_venc_frames(r->venc))
@@ -444,9 +502,11 @@ JNIEXPORT jboolean JNICALL Java_android_media_MediaRecorder_nativeStop(JNIEnv *e
 	bool ok = !r->venc || atl_venc_frames(r->venc) > 0;
 	if (r->venc && r->start_us && atl_venc_send(r->venc, AV_PIX_FMT_NONE, NULL, NULL, 0, 0, 0) == 0)
 		write_video_packets(r);
-	if (ok)
-		av_write_trailer(r->oc);
-	else
+	if (ok) {
+		int trailer = av_write_trailer(r->oc);
+		avio_flush(r->oc->pb);
+		ok = !r->mux_error && trailer >= 0 && !r->oc->pb->error;
+	} else
 		fprintf(stderr, "MediaRecorder: no video frame recorded\n");
 	ok = ok || !r->start_us;
 	recorder_free(r);

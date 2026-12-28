@@ -10,7 +10,15 @@ import android.os.ParcelFileDescriptor;
 import android.util.Slog;
 import java.io.File;
 import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
+import android.os.BatteryManager;
+import android.os.PowerManager;
+import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -24,10 +32,9 @@ import java.util.List;
 import java.util.Map;
 
 /* AOSP DownloadManager. AOSP hands the request to DownloadProvider (a system service with its own database and
- * notifications); ATL has no such service, so the downloads are made here: one thread per request, the rows kept in
+ * notifications); ATL has no such service, so the downloads are made here: a bounded worker pool, the rows kept in
  * memory for this run, HTTP(S) with the request's headers. Left out: resuming, the retry/backoff of
- * DownloadThread, the Downloads UI and the download notification (setNotificationVisibility is kept only),
- * network type and roaming restrictions (the desktop has one link) */
+ * DownloadThread, the Downloads UI and the download notification (setNotificationVisibility is kept only). */
 public class DownloadManager {
 	private static final String TAG = "DownloadManager";
 
@@ -83,6 +90,11 @@ public class DownloadManager {
 	public static final int VISIBILITY_VISIBLE_NOTIFY_ONLY_COMPLETION = 3;
 
 	public static class Request {
+		public static final int NETWORK_MOBILE = DownloadManager.NETWORK_MOBILE;
+		public static final int NETWORK_WIFI = DownloadManager.NETWORK_WIFI;
+		public static final int NETWORK_BLUETOOTH = DownloadManager.NETWORK_BLUETOOTH;
+		private int networks = ~0;
+		private boolean roaming = true, metered = true, charging, idle;
 		private final Uri mUri;
 		private Uri mDestinationUri;
 		private final List<Map.Entry<String, String>> mRequestHeaders = new ArrayList<>();
@@ -174,15 +186,15 @@ public class DownloadManager {
 			return this;
 		}
 
-		public Request setAllowedNetworkTypes(int flags) { return this; }
+		public Request setAllowedNetworkTypes(int flags) { networks = flags; return this; }
 
-		public Request setAllowedOverRoaming(boolean allowed) { return this; }
+		public Request setAllowedOverRoaming(boolean allowed) { roaming = allowed; return this; }
 
-		public Request setAllowedOverMetered(boolean allow) { return this; }
+		public Request setAllowedOverMetered(boolean allow) { metered = allow; return this; }
 
-		public Request setRequiresCharging(boolean requiresCharging) { return this; }
+		public Request setRequiresCharging(boolean requiresCharging) { charging = requiresCharging; return this; }
 
-		public Request setRequiresDeviceIdle(boolean requiresDeviceIdle) { return this; }
+		public Request setRequiresDeviceIdle(boolean requiresDeviceIdle) { idle = requiresDeviceIdle; return this; }
 
 		public Request setVisibleInDownloadsUi(boolean isVisible) {
 			mIsVisibleInDownloadsUi = isVisible;
@@ -192,6 +204,60 @@ public class DownloadManager {
 		public Request setNotificationVisibility(int visibility) {
 			mNotificationVisibility = visibility;
 			return this;
+		}
+	}
+
+	// Snapshot the constraints before returning from enqueue. Callers can reuse a Request.
+	static final class Constraints {
+		final int networks;
+		final boolean roaming, metered, charging, idle;
+
+		Constraints(Request request) {
+			networks = request.networks;
+			roaming = request.roaming;
+			metered = request.metered;
+			charging = request.charging;
+			idle = request.idle;
+		}
+
+		int reason(NetworkInfo link, boolean isMetered, boolean onCharger, boolean deviceIdle) {
+			if ((charging && !onCharger) || (idle && !deviceIdle)) return PAUSED_UNKNOWN;
+			if (link == null || !link.isConnected()) return PAUSED_WAITING_FOR_NETWORK;
+			if (link.isRoaming() && !roaming) return PAUSED_WAITING_FOR_NETWORK;
+			if (!metered && isMetered) return PAUSED_QUEUED_FOR_WIFI;
+			if (networks == ~0) return 0;
+			if (networks == NETWORK_WIFI && isMetered) return PAUSED_QUEUED_FOR_WIFI;
+			int type;
+			switch (link.getType()) {
+			case ConnectivityManager.TYPE_MOBILE: type = NETWORK_MOBILE; break;
+			case ConnectivityManager.TYPE_WIFI: type = NETWORK_WIFI; break;
+			case ConnectivityManager.TYPE_BLUETOOTH: type = NETWORK_BLUETOOTH; break;
+			default: type = 0;
+			}
+			if ((type & networks) != 0) return 0;
+			return networks == NETWORK_WIFI ? PAUSED_QUEUED_FOR_WIFI : PAUSED_WAITING_FOR_NETWORK;
+		}
+
+		int currentReason(ConnectivityManager connectivity) {
+			boolean onCharger = !charging || new BatteryManager().isCharging();
+			// The dashboard leaves background tasks running while its display is off.
+			boolean inactive = !idle || !new PowerManager().isInteractive();
+			NetworkInfo info = connectivity.getActiveNetworkInfo();
+			return reason(info, info != null && (!metered || networks == NETWORK_WIFI)
+			    && connectivity.isActiveNetworkMetered(), onCharger, inactive);
+		}
+	}
+
+	private static final class Workers {
+		static final ScheduledThreadPoolExecutor pool = new ScheduledThreadPoolExecutor(3, task -> {
+			Thread thread = new Thread(task, "DownloadManager");
+			thread.setDaemon(true);
+			return thread;
+		});
+		static {
+			pool.setRemoveOnCancelPolicy(true);
+			pool.setKeepAliveTime(30, TimeUnit.SECONDS);
+			pool.allowCoreThreadTimeOut(true);
 		}
 	}
 
@@ -248,6 +314,7 @@ public class DownloadManager {
 		File file;
 		boolean visibleInUi;
 		volatile boolean canceled;
+		ScheduledFuture<?> task;
 	}
 
 	private static final Map<Long, Row> sRows = new LinkedHashMap<>();
@@ -273,32 +340,54 @@ public class DownloadManager {
 		row.mimeType = request.mMimeType;
 		row.visibleInUi = request.mIsVisibleInDownloadsUi;
 		final Uri destination = request.mDestinationUri;
-		synchronized (sRows) {
-			row.id = sNextId++;
-			sRows.put(row.id, row);
-		}
 		if (destination != null && "file".equals(destination.getScheme()))
 			row.file = new File(destination.getPath());
 		final List<Map.Entry<String, String>> headers = new ArrayList<>(request.mRequestHeaders);
-		Thread t = new Thread(new Runnable() {
-			@Override
+		final Constraints conditions = new Constraints(request);
+		Runnable start = new Runnable() {
+			private int retrySeconds = 1;
+
 			public void run() {
+				if (row.canceled) return;
+				int reason;
+				try {
+					ConnectivityManager link = mContext == null ? new ConnectivityManager()
+					    : (ConnectivityManager)mContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+					reason = conditions.currentReason(link);
+				} catch (RuntimeException e) {
+					fail(row, ERROR_UNKNOWN);
+					return;
+				}
+				synchronized (sRows) {
+					if (row.canceled) return;
+					row.reason = reason;
+					row.lastModified = System.currentTimeMillis();
+					if (reason != 0) {
+						row.status = STATUS_PAUSED;
+						row.task = Workers.pool.schedule(this, retrySeconds, TimeUnit.SECONDS);
+						retrySeconds = Math.min(30, retrySeconds * 2);
+						return;
+					}
+					row.status = STATUS_RUNNING;
+				}
 				download(row, headers);
 			}
-		}, "DownloadManager-" + row.id);
-		t.setDaemon(true);
-		t.start();
+		};
+		synchronized (sRows) {
+			row.id = sNextId++;
+			sRows.put(row.id, row);
+			row.task = Workers.pool.schedule(start, 0, TimeUnit.MILLISECONDS);
+		}
 		return row.id;
 	}
 
 	private void download(Row row, List<Map.Entry<String, String>> headers) {
 		File partial = null;
+		HttpURLConnection conn = null;
 		try {
-			synchronized (sRows) {
-				row.status = STATUS_RUNNING;
-				row.lastModified = System.currentTimeMillis();
-			}
-			HttpURLConnection conn = (HttpURLConnection)new URL(row.uri.toString()).openConnection();
+			conn = (HttpURLConnection)new URL(row.uri.toString()).openConnection();
+			conn.setConnectTimeout(30000);
+			conn.setReadTimeout(60000);
 			conn.setInstanceFollowRedirects(true);
 			for (Map.Entry<String, String> h : headers)
 				conn.addRequestProperty(h.getKey(), h.getValue());
@@ -322,6 +411,7 @@ public class DownloadManager {
 				File dir = new File(mContext != null ? mContext.getCacheDir() : new File(System.getProperty("java.io.tmpdir")), "DownloadManager");
 				dir.mkdirs();
 				String name = row.uri.getLastPathSegment();
+				if (name != null) name = new File(name).getName();
 				dest = new File(dir, (name != null && !name.isEmpty() ? name : "downloadfile") + "-" + row.id);
 			} else if (dest.exists()) {
 				fail(row, ERROR_FILE_ALREADY_EXISTS);
@@ -329,9 +419,10 @@ public class DownloadManager {
 			} else if (dest.getParentFile() != null) {
 				dest.getParentFile().mkdirs();
 			}
-			partial = dest;
-			try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(dest)) {
-				byte[] buf = new byte[16384];
+			try (InputStream in = conn.getInputStream();
+			     OutputStream out = Files.newOutputStream(dest.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+				partial = dest;
+				byte[] buf = new byte[65536];
 				int n;
 				while ((n = in.read(buf)) != -1) {
 					if (row.canceled)
@@ -344,6 +435,9 @@ public class DownloadManager {
 				}
 			}
 			synchronized (sRows) {
+				if (row.canceled) return;
+				if (row.totalBytes >= 0 && row.totalBytes != row.bytesSoFar)
+					throw new IOException("Incomplete download");
 				row.file = dest;
 				if (row.totalBytes < 0)
 					row.totalBytes = row.bytesSoFar;
@@ -352,6 +446,8 @@ public class DownloadManager {
 			}
 			partial = null;
 			complete(row);
+		} catch (java.nio.file.FileAlreadyExistsException e) {
+			fail(row, ERROR_FILE_ALREADY_EXISTS);
 		} catch (java.io.FileNotFoundException e) {
 			Slog.w(TAG, "download " + row.id + " failed", e);
 			fail(row, ERROR_FILE_ERROR);
@@ -362,7 +458,8 @@ public class DownloadManager {
 			Slog.w(TAG, "download " + row.id + " failed", e);
 			fail(row, ERROR_UNKNOWN);
 		} finally {
-			if (partial != null && !row.canceled)
+			if (conn != null) conn.disconnect();
+			if (partial != null)
 				partial.delete();
 		}
 	}
@@ -433,7 +530,8 @@ public class DownloadManager {
 				if (r == null)
 					continue;
 				r.canceled = true;
-				if (r.file != null)
+				if (r.task != null) r.task.cancel(false);
+				if (r.status == STATUS_SUCCESSFUL && r.file != null)
 					r.file.delete();
 				count++;
 			}
@@ -516,6 +614,8 @@ public class DownloadManager {
 	}
 
 	public static Long getMaxBytesOverMobile(Context context) {
-		return null;
+		long limit = android.provider.Settings.Global.getLong(context.getContentResolver(),
+		    "download_manager_max_bytes_over_mobile", -1L);
+		return limit < 0 ? null : limit;
 	}
 }

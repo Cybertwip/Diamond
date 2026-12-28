@@ -143,7 +143,12 @@ public class ScrollView extends FrameLayout {
 		}
 	}
 
+	/* GTK owns the adjustment and clamps the absolute target to its scroll range. */
 	public boolean fullScroll(int direction) {
+		int range = getScrollRange();
+		if (range == 0)
+			return false;
+		smoothScrollTo(getScrollX(), direction == View.FOCUS_DOWN ? range : 0);
 		return true;
 	}
 

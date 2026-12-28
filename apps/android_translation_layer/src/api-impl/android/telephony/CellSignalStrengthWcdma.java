@@ -78,6 +78,11 @@ public final class CellSignalStrengthWcdma extends CellSignalStrength implements
     private int mEcNo; // range -24, 1, CellInfo.UNAVAILABLE if unknown
     private int mLevel;
 
+    // ModemManager can supply normalized quality without exposing physical measurements.
+    void setModemLevel(int level) {
+        mLevel = level;
+    }
+
     /** @hide */
     public CellSignalStrengthWcdma() {
         setDefaultValues();

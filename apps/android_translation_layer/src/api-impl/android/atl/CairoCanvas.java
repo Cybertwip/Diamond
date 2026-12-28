@@ -51,10 +51,10 @@ public class CairoCanvas extends GskCanvas {
 	 * composite the drawing is plain SRC_OVER), antialiasing and bitmap filtering (hwui Paint::sampling(); a null
 	 * paint is Skia's default SkPaint: neither) */
 	@Override
-	protected boolean drawComposited(Paint paint, Drawing coverage, Drawing drawing) {
+	protected boolean prepareDraw(Paint paint) {
 		BlendMode mode = paint != null && !compositing ? paint.getBlendMode() : null;
 		native_setPaint(snapshot, mode != null ? mode.ordinal() : -1, paint != null && paint.isAntiAlias(), paint != null && paint.isFilterBitmap());
-		return super.drawComposited(paint, coverage, drawing);
+		return mode != null && super.prepareDraw(paint);
 	}
 
 	@SuppressWarnings("deprecation")

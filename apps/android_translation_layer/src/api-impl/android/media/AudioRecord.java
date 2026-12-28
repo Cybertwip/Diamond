@@ -37,12 +37,9 @@ public class AudioRecord implements AudioRouting, MicrophoneDirection, AudioReco
 	private android.media.metrics.LogSessionId mLogSessionId = android.media.metrics.LogSessionId.LOG_SESSION_ID_NONE;
 	private final android.os.Looper mInitializationLooper = android.os.Looper.myLooper() != null ? android.os.Looper.myLooper()
 	                                                                                              : android.os.Looper.getMainLooper();
-	private final java.util.HashMap<AudioRouting.OnRoutingChangedListener, android.os.Handler> mRoutingChangeListeners = new java.util.HashMap<>();
+	private final AudioManager.Routes routes = new AudioManager.Routes();
+	private final AudioManager.RecordingMonitor monitor = new AudioManager.RecordingMonitor();
 	private AudioDeviceInfo mPreferredDevice;
-	private final java.util.LinkedList<RecordingCallbackInfo> mRecordCallbackList = new java.util.LinkedList<>();
-
-	/* AudioRecords that are recording: ATL's stand-in for AudioService's recording monitor */
-	private static final java.util.ArrayList<AudioRecord> sActiveRecords = new java.util.ArrayList<>();
 
 	public AudioRecord(int streamType, int sampleRateInHz, int channelConfig, int audioFormat, int bufferSizeInBytes) {
 		this.sampleRateInHz = sampleRateInHz;
@@ -118,16 +115,17 @@ public class AudioRecord implements AudioRouting, MicrophoneDirection, AudioReco
 		return recordingState;
 	}
 
-	public void startRecording() {
+	public synchronized void startRecording() {
 		if (pcm_handle == 0)
 			throw new IllegalStateException("startRecording() called on an uninitialized AudioRecord.");
+		if (recordingState == RECORDSTATE_RECORDING)
+			return;
 		native_record(pcm_handle);
+		startedAtMs = android.os.SystemClock.elapsedRealtime();
+		recordingCount++;
 		recordingState = RECORDSTATE_RECORDING;
-		synchronized (sActiveRecords) {
-			if (!sActiveRecords.contains(this))
-				sActiveRecords.add(this);
-		}
-		dispatchRecordingConfigChange();
+		routes.changed(this);
+		monitor.started(mSessionId, mRecordSource, getFormat());
 	}
 
 	/* AOSP AudioRecord.startRecording(MediaSyncEvent): the state check and syncEvent.getType() as in AOSP, then the
@@ -140,91 +138,16 @@ public class AudioRecord implements AudioRouting, MicrophoneDirection, AudioReco
 		startRecording();
 	}
 
-	/* AOSP AudioRecordingMonitorImpl, MSG_RECORDING_CONFIG_CHANGE: the callbacks hear of this record's
-	 * configuration when AudioService reports one for its session, i.e. once the recording is active */
-	private void dispatchRecordingConfigChange() {
-		final AudioRecordingConfiguration config = getActiveRecordingConfiguration();
-		if (config == null)
-			return;
-		final java.util.List<AudioRecordingConfiguration> configList = new java.util.ArrayList<>(1);
-		configList.add(config);
-		synchronized (mRecordCallbackList) {
-			for (final RecordingCallbackInfo arci : mRecordCallbackList) {
-				arci.mExecutor.execute(new Runnable() {
-					@Override
-					public void run() {
-						arci.mCb.onRecordingConfigChanged(configList);
-					}
-				});
-			}
-		}
-	}
-
-	private static class RecordingCallbackInfo {
-		final java.util.concurrent.Executor mExecutor;
-		final AudioManager.AudioRecordingCallback mCb;
-
-		RecordingCallbackInfo(java.util.concurrent.Executor e, AudioManager.AudioRecordingCallback cb) {
-			mExecutor = e;
-			mCb = cb;
-		}
-	}
-
-	/* AOSP AudioRecord.registerAudioRecordingCallback() -> AudioRecordingMonitorImpl */
 	public void registerAudioRecordingCallback(java.util.concurrent.Executor executor, AudioManager.AudioRecordingCallback cb) {
-		if (cb == null)
-			throw new IllegalArgumentException("Illegal null AudioRecordingCallback");
-		if (executor == null)
-			throw new IllegalArgumentException("Illegal null Executor");
-		synchronized (mRecordCallbackList) {
-			for (RecordingCallbackInfo arci : mRecordCallbackList) {
-				if (arci.mCb == cb)
-					throw new IllegalArgumentException("AudioRecordingCallback already registered");
-			}
-			mRecordCallbackList.add(new RecordingCallbackInfo(executor, cb));
-		}
+		monitor.register(executor, cb);
 	}
 
 	public void unregisterAudioRecordingCallback(AudioManager.AudioRecordingCallback cb) {
-		if (cb == null)
-			throw new IllegalArgumentException("Illegal null AudioRecordingCallback argument");
-		synchronized (mRecordCallbackList) {
-			for (RecordingCallbackInfo arci : mRecordCallbackList) {
-				if (arci.mCb == cb) {
-					mRecordCallbackList.remove(arci);
-					return;
-				}
-			}
-			throw new IllegalArgumentException("AudioRecordingCallback was not registered");
-		}
+		monitor.unregister(cb);
 	}
 
-	/* AOSP AudioRecordingMonitorImpl.getActiveRecordingConfiguration(): the configuration AudioService
-	 * reports for this record's session (anonymized as for an unprivileged app), null when not recording */
 	public AudioRecordingConfiguration getActiveRecordingConfiguration() {
-		synchronized (sActiveRecords) {
-			if (!sActiveRecords.contains(this))
-				return null;
-		}
-		AudioFormat format = getFormat();
-		return new AudioRecordingConfiguration(-1, mSessionId, mRecordSource, format, format, 0, "", 0, false,
-		                                       mRecordSource, new android.media.audiofx.AudioEffect.Descriptor[0],
-		                                       new android.media.audiofx.AudioEffect.Descriptor[0]);
-	}
-
-	/* AudioManager.getActiveRecordingConfigurations(): those of all active records of the app */
-	static java.util.List<AudioRecordingConfiguration> activeRecordingConfigurations() {
-		java.util.ArrayList<AudioRecord> records;
-		synchronized (sActiveRecords) {
-			records = new java.util.ArrayList<>(sActiveRecords);
-		}
-		java.util.ArrayList<AudioRecordingConfiguration> configs = new java.util.ArrayList<>();
-		for (AudioRecord record : records) {
-			AudioRecordingConfiguration config = record.getActiveRecordingConfiguration();
-			if (config != null)
-				configs.add(config);
-		}
-		return configs;
+		return monitor.current();
 	}
 
 	/* AOSP setPreferredDevice(): an input device or null; native_setInputDevice() succeeds, ATL records
@@ -263,22 +186,12 @@ public class AudioRecord implements AudioRouting, MicrophoneDirection, AudioReco
 		return audioDeviceInfos;
 	}
 
-	/* AOSP AudioRecord.addOnRoutingChangedListener(): ATL never reroutes a record (one input), so the listeners
-	 * are kept and never called */
-	@Override
-	public void addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener, android.os.Handler handler) {
-		synchronized (mRoutingChangeListeners) {
-			if (listener != null && !mRoutingChangeListeners.containsKey(listener)) {
-				mRoutingChangeListeners.put(listener, handler != null ? handler : new android.os.Handler(mInitializationLooper));
-			}
-		}
+	@Override public void addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener, android.os.Handler handler) {
+		routes.add(listener, handler);
 	}
 
-	@Override
-	public void removeOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener) {
-		synchronized (mRoutingChangeListeners) {
-			mRoutingChangeListeners.remove(listener);
-		}
+	@Override public void removeOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener) {
+		routes.remove(listener);
 	}
 
 	/* AOSP AudioRecord.OnRoutingChangedListener (deprecated) and its add/remove variants */
@@ -359,10 +272,25 @@ public class AudioRecord implements AudioRouting, MicrophoneDirection, AudioReco
 		return mLogSessionId;
 	}
 
-	/* AOSP AudioRecord.getMetrics(): native_getMetrics() reads the record's item from the mediametrics service,
-	 * which ATL does not have: an empty bundle */
-	public android.os.PersistableBundle getMetrics() {
-		return new android.os.PersistableBundle();
+	private int recordingCount;
+	private long startedAtMs, durationMs;
+
+	private void endDuration() {
+		if (recordingState == RECORDSTATE_RECORDING)
+			durationMs += android.os.SystemClock.elapsedRealtime() - startedAtMs;
+	}
+
+	public synchronized android.os.PersistableBundle getMetrics() {
+		android.os.PersistableBundle values = android.media.metrics.MediaMetricsManager.atlSnapshot(mLogSessionId.getStringId());
+		values.putInt(MetricsConstants.SAMPLERATE, sampleRateInHz);
+		values.putInt(MetricsConstants.CHANNEL_MASK, mChannelMask);
+		values.putInt(MetricsConstants.CHANNELS, getChannelCount());
+		values.putInt(MetricsConstants.FRAME_COUNT, getBufferSizeInFrames());
+		values.putString(MetricsConstants.ENCODING, AudioFormat.toLogFriendlyEncoding(mAudioFormat));
+		values.putInt(MetricsConstants.START_COUNT, recordingCount);
+		long active = recordingState == RECORDSTATE_RECORDING ? android.os.SystemClock.elapsedRealtime() - startedAtMs : 0;
+		values.putLong(MetricsConstants.DURATION_MS, durationMs + active);
+		return values;
 	}
 
 	/* AOSP AudioRecord.MetricsConstants */
@@ -657,12 +585,14 @@ public class AudioRecord implements AudioRouting, MicrophoneDirection, AudioReco
 	public static final int SUCCESS = 0;
 	public static final int ERROR = -1;
 
-	public void stop() {
+	public synchronized void stop() {
+		endDuration();
 		if (pcm_handle != 0)
 			native_stop(pcm_handle);
-		recordingState = RECORDSTATE_STOPPED;
-		synchronized (sActiveRecords) {
-			sActiveRecords.remove(this);
+		if (recordingState == RECORDSTATE_RECORDING) {
+			recordingState = RECORDSTATE_STOPPED;
+			monitor.stopped();
+			routes.changed(this);
 		}
 	}
 
@@ -672,13 +602,14 @@ public class AudioRecord implements AudioRouting, MicrophoneDirection, AudioReco
 		release();
 	}
 
-	public void release() {
+	public synchronized void release() {
+		endDuration();
 		if (pcm_handle != 0)
 			native_release(pcm_handle);
 		pcm_handle = 0;
-		synchronized (sActiveRecords) {
-			sActiveRecords.remove(this);
-		}
+		recordingState = RECORDSTATE_STOPPED;
+		monitor.release();
+		routes.release();
 	}
 
 	public static class Builder {

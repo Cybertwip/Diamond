@@ -61,6 +61,11 @@ static int inited = 0;
 static rbtree*  mapallmem = NULL;
 static rbtree*  mmapmem = NULL;
 
+// Wine frequently maps small regions at 64 KiB boundaries. Keep the first
+// possible aligned hole, not the end of the last (possibly large) request.
+#define WINE_MAP_BASE 0x50000000u
+static uintptr_t wine_map_hint = WINE_MAP_BASE; // guarded by mutex_prot
+
 typedef struct blocklist_s {
     void*               block;
     size_t              maxfree;
@@ -1037,6 +1042,8 @@ void freeProtection(uintptr_t addr, uintptr_t size)
     dynarec_log(LOG_DEBUG, "freeProtection %p:%p\n", (void*)addr, (void*)(addr+size-1));
     mutex_lock(&mutex_prot);
     rb_unset(mapallmem, addr, addr+size);
+    if(addr < wine_map_hint && addr+size > WINE_MAP_BASE)
+        wine_map_hint = addr < WINE_MAP_BASE ? WINE_MAP_BASE : addr & ~(uintptr_t)0xffff;
     rb_unset(mmapmem, addr, addr+size);
     rb_unset(memprot, addr, addr+size);
     mutex_unlock(&mutex_prot);
@@ -1065,23 +1072,35 @@ static void* findBlockHinted(void* hint, size_t size, uintptr_t mask)
         old_brk = *cur_brk;
         setProtection(pbrk, old_brk-pbrk, PROT_READ|PROT_WRITE);
     }
-    int prot;
+    uint32_t prot;
     if(hint<LOWEST) hint = LOWEST;
     uintptr_t bend = 0;
-    uintptr_t cur = (uintptr_t)hint;
     if(!mask) mask = 0xffff;
     uintptr_t end_mem = 0xffffffffLL - mask;
+    int remember = box86_wine && (uintptr_t)hint == WINE_MAP_BASE && mask == 0xffff;
+    void* result = NULL;
+    mutex_lock(&mutex_prot);
+    uintptr_t cur = remember ? wine_map_hint : (uintptr_t)hint;
     while(bend<end_mem) {
         if(!rb_get_end(mapallmem, cur, &prot, &bend)) {
-            if(bend-cur>=size)
-                return (void*)cur;
+            // Even an undersized gap can satisfy the next call. Subsequent
+            // searches always consult the map again at the saved position.
+            if(remember) {
+                wine_map_hint = cur;
+                remember = 0;
+            }
+            if(bend-cur>=size) {
+                result = (void*)cur;
+                break;
+            }
             if(bend>=0xc0000000 && (uintptr_t)hint<0xc0000000)
-                return NULL;
+                break;
         }
         // granularity 0x10000
         cur = (bend+mask)&~mask;
     }
-    return NULL;
+    mutex_unlock(&mutex_prot);
+    return result;
 }
 void* findBlockNearHint(void* hint, size_t size, uintptr_t mask)
 {   void* ret = findBlockHinted(hint, size, mask);
@@ -1092,7 +1111,7 @@ void* find32bitBlock(size_t size)
     // Keep the 1 GiB boundary available for legacy Win32 programs that
     // reserve a fixed arena there. This only changes the first search for
     // unhinted mappings. A fragmented process still gets the full fallback.
-    void* ret = findBlockHinted(box86_wine ? (void*)0x50000000 : MEDIAN, size, 0);
+    void* ret = findBlockHinted(box86_wine ? (void*)WINE_MAP_BASE : MEDIAN, size, 0);
     if(!ret) ret = findBlockHinted(LOWEST, size, 0);
     return ret;
 }
@@ -1200,6 +1219,7 @@ void init_custommem_helper(box86context_t* ctx)
     pthread_atfork(NULL, NULL, atfork_child_custommem);
     // init mapallmem list
     mapallmem = init_rbtree();
+    wine_map_hint = WINE_MAP_BASE;
     // init mmapmem list
     mmapmem = init_rbtree();
     loadProtectionFromMap();

@@ -195,4 +195,43 @@ public final class IpSecAlgorithm implements Parcelable {
 	public String toString() {
 		return new StringBuilder().append("{mName=").append(mName).append(", mTruncLenBits=").append(mTruncLenBits).append("}").toString();
 	}
+
+	/** @hide */
+	public boolean isEncryption() {
+		switch (getName()) {
+			case CRYPT_AES_CBC: // fallthrough
+			case CRYPT_AES_CTR:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/** @hide */
+	public boolean isAuthentication() {
+		switch (getName()) {
+			// Fallthrough
+			case AUTH_HMAC_MD5:
+			case AUTH_HMAC_SHA1:
+			case AUTH_HMAC_SHA256:
+			case AUTH_HMAC_SHA384:
+			case AUTH_HMAC_SHA512:
+			case AUTH_AES_XCBC:
+			case AUTH_AES_CMAC:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/** @hide */
+	public boolean isAead() {
+		switch (getName()) {
+			case AUTH_CRYPT_AES_GCM: // fallthrough
+			case AUTH_CRYPT_CHACHA20_POLY1305:
+				return true;
+			default:
+				return false;
+		}
+	}
 }

@@ -135,9 +135,16 @@ public class NfcAdapter {
 		throw noService();
 	}
 
-	/* getNfcAntennaInfo(): UnsupportedOperationException without FEATURE_NFC and FEATURE_NFC_HOST_CARD_EMULATION */
+	private static void requireNfc() {
+		if (!com.android.server.nfc.NeardAdapter.isPresent())
+			throw new UnsupportedOperationException();
+	}
+
+	/* A reader may be present even if the hardware does not advertise
+	 * antenna geometry or optional NfcService policies. */
 	public NfcAntennaInfo getNfcAntennaInfo() {
-		throw new UnsupportedOperationException();
+		requireNfc();
+		return null;
 	}
 
 	/* getWlcListenerDeviceInfo()/isWlcEnabled(): UnsupportedOperationException without FEATURE_NFC_CHARGING */
@@ -186,37 +193,43 @@ public class NfcAdapter {
 	}
 
 	public boolean isReaderOptionEnabled() {
-		throw new UnsupportedOperationException();
+		requireNfc();
+		return false;
 	}
 
 	public boolean isReaderOptionSupported() {
-		throw new UnsupportedOperationException();
+		requireNfc();
+		return false;
 	}
 
 	public boolean isSecureNfcEnabled() {
-		throw new UnsupportedOperationException();
+		requireNfc();
+		return false;
 	}
 
 	public boolean isSecureNfcSupported() {
-		throw new UnsupportedOperationException();
+		requireNfc();
+		return false;
 	}
 
 	public boolean isTagIntentAllowed() {
-		throw new UnsupportedOperationException();
+		return !isTagIntentAppPreferenceSupported();
 	}
 
 	public boolean isTagIntentAppPreferenceSupported() {
-		throw new UnsupportedOperationException();
+		requireNfc();
+		return false;
 	}
 
-	/* resetDiscoveryTechnology(): activity == null or a resumed activity reach callService() */
 	public void resetDiscoveryTechnology(android.app.Activity activity) {
-		throw noService();
+		requireNfc();
+		com.android.server.nfc.NeardAdapter.resetDiscoveryTechnology(activity);
 	}
 
 	/* setDiscoveryTechnology(): UnsupportedOperationException without FEATURE_NFC and FEATURE_NFC_HOST_CARD_EMULATION */
 	public void setDiscoveryTechnology(android.app.Activity activity, int pollTechnology, int listenTechnology) {
-		throw new UnsupportedOperationException();
+		requireNfc();
+		com.android.server.nfc.NeardAdapter.setDiscoveryTechnology(activity, pollTechnology, listenTechnology);
 	}
 
 	/* NfcAdapter.java: nested callback interfaces */

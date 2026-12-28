@@ -52,9 +52,8 @@ import java.util.List;
  * with its appropriate permission.
  */
 /*
- * ATL: this proxy has no binder service behind it (ATL has no Bluetooth service), so it is never
- * attached. Each method keeps the code path AOSP takes while getService() is null; the service branches,
- * the AIDL types and the binder callback plumbing are left out.
+ * ATL uses an in-process BlueZ profile for connection queries. Only
+ * expose devices while the local service is attached.
  */
 public final class BluetoothA2dp implements BluetoothProfile {
     private static final String TAG = BluetoothA2dp.class.getSimpleName();
@@ -276,6 +275,7 @@ public final class BluetoothA2dp implements BluetoothProfile {
             "android.bluetooth.a2dp.extra.DISCONNECTED_REASON";
 
     private final BluetoothAdapter mAdapter;
+    private volatile boolean mAttached;
     /**
      * Create a BluetoothA2dp proxy object for interacting with the local Bluetooth A2DP service.
      */
@@ -293,14 +293,14 @@ public final class BluetoothA2dp implements BluetoothProfile {
     @Override
     @RequiresNoPermission
     public void onServiceConnected(IBinder service) {
-        // no service binder in ATL
+        mAttached = true;
     }
 
     /** @hide */
     @Override
     @RequiresNoPermission
     public void onServiceDisconnected() {
-        // no service binder in ATL
+        mAttached = false;
     }
 
     /** @hide */
@@ -372,7 +372,7 @@ public final class BluetoothA2dp implements BluetoothProfile {
     @RequiresPermission("android.permission.BLUETOOTH_CONNECT")
     public List<BluetoothDevice> getConnectedDevices() {
         /* ATL: the devices BlueZ has connected that have the profile's role (AdapterService.profileDevices) */
-        if (!BluetoothDevice.isBluetoothEnabled()) return Collections.emptyList();
+        if (!mAttached || !BluetoothDevice.isBluetoothEnabled()) return Collections.emptyList();
         return com.android.bluetooth.btservice.AdapterService.get()
                 .profileDevices(BluetoothProfile.A2DP, new int[] {STATE_CONNECTED});
     }
@@ -381,7 +381,7 @@ public final class BluetoothA2dp implements BluetoothProfile {
     @Override
     @RequiresPermission("android.permission.BLUETOOTH_CONNECT")
     public List<BluetoothDevice> getDevicesMatchingConnectionStates(int[] states) {
-        if (!BluetoothDevice.isBluetoothEnabled()) return Collections.emptyList();
+        if (!mAttached || !BluetoothDevice.isBluetoothEnabled()) return Collections.emptyList();
         return com.android.bluetooth.btservice.AdapterService.get()
                 .profileDevices(BluetoothProfile.A2DP, states);
     }
@@ -390,7 +390,7 @@ public final class BluetoothA2dp implements BluetoothProfile {
     @Override
     @RequiresPermission("android.permission.BLUETOOTH_CONNECT")
     public @BtProfileState int getConnectionState(BluetoothDevice device) {
-        if (!BluetoothDevice.isBluetoothEnabled() || device == null
+        if (!mAttached || !BluetoothDevice.isBluetoothEnabled() || device == null
                 || !BluetoothAdapter.checkBluetoothAddress(device.getAddress())) {
             return STATE_DISCONNECTED;
         }
@@ -516,7 +516,7 @@ public final class BluetoothA2dp implements BluetoothProfile {
     public boolean isA2dpPlaying(BluetoothDevice device) {
         log("isA2dpPlaying(" + device + ")");
         /* ATL: BlueZ's A2DP transport of the device is streaming (AdapterService) */
-        if (!BluetoothDevice.isBluetoothEnabled() || device == null
+        if (!mAttached || !BluetoothDevice.isBluetoothEnabled() || device == null
                 || !BluetoothAdapter.checkBluetoothAddress(device.getAddress())) {
             return false;
         }

@@ -31,7 +31,7 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.ViewTreeObserver.OnGlobalLayoutListener;
-// import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.InputMethodManager;
 import java.io.File;
 
 /**
@@ -71,7 +71,7 @@ public class NativeActivity extends Activity implements SurfaceHolder.Callback,
 	private static final String KEY_NATIVE_SAVED_STATE = "android:native_state";
 
 	private NativeContentView mNativeContentView;
-	//private InputMethodManager mIMM;
+	private InputMethodManager mIMM;
 
 	private long mNativeHandle;
 
@@ -128,7 +128,7 @@ public class NativeActivity extends Activity implements SurfaceHolder.Callback,
 		String funcname = "ANativeActivity_onCreate";
 		ActivityInfo ai;
 
-		//mIMM = (InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE);
+		mIMM = (InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE);
 
 		//getWindow().takeSurface(this);
 		getWindow().takeInputQueue(this);
@@ -204,6 +204,8 @@ public class NativeActivity extends Activity implements SurfaceHolder.Callback,
 	@Override
 	protected void onDestroy() {
 		mDestroyed = true;
+		if (mNativeContentView != null)
+			mNativeContentView.getViewTreeObserver().removeOnGlobalLayoutListener(this);
 		if (mCurSurfaceHolder != null) {
 			onSurfaceDestroyedNative(mNativeHandle);
 			mCurSurfaceHolder = null;
@@ -213,6 +215,7 @@ public class NativeActivity extends Activity implements SurfaceHolder.Callback,
 			mCurInputQueue = null;
 		}
 		unloadNativeCode(mNativeHandle);
+		mNativeHandle = 0;
 		super.onDestroy();
 	}
 
@@ -311,12 +314,13 @@ public class NativeActivity extends Activity implements SurfaceHolder.Callback,
 	public void onInputQueueDestroyed(InputQueue queue) {
 		if (!mDestroyed) {
 			onInputQueueDestroyedNative(mNativeHandle, queue.getNativePtr());
-			mCurInputQueue = null;
+			if (mCurInputQueue == queue) mCurInputQueue = null;
 		}
 	}
 
 	public void onGlobalLayout() {
-		/*mNativeContentView.getLocationInWindow(mLocation);
+		if (mDestroyed || mNativeHandle == 0 || mNativeContentView == null) return;
+		mNativeContentView.getLocationInWindow(mLocation);
 		int w = mNativeContentView.getWidth();
 		int h = mNativeContentView.getHeight();
 		if (mLocation[0] != mLastContentX || mLocation[1] != mLastContentY
@@ -325,26 +329,26 @@ public class NativeActivity extends Activity implements SurfaceHolder.Callback,
 			mLastContentY = mLocation[1];
 			mLastContentWidth = w;
 			mLastContentHeight = h;
-			if (!mDestroyed) {
-				onContentRectChangedNative(mNativeHandle, mLastContentX,
-						mLastContentY, mLastContentWidth, mLastContentHeight);
-			}
-		}*/
+			onContentRectChangedNative(mNativeHandle, mLastContentX,
+					mLastContentY, mLastContentWidth, mLastContentHeight);
+		}
 	}
 
 	void setWindowFlags(int flags, int mask) {
-		//getWindow().setFlags(flags, mask);
+		if (!mDestroyed) getWindow().setFlags(flags, mask);
 	}
 
 	void setWindowFormat(int format) {
-		//getWindow().setFormat(format);
+		if (!mDestroyed) getWindow().setFormat(format);
 	}
 
 	void showIme(int mode) {
-		//mIMM.showSoftInput(mNativeContentView, mode);
+		if (!mDestroyed && mIMM != null && mNativeContentView != null)
+			mIMM.showSoftInput(mNativeContentView, mode);
 	}
 
 	void hideIme(int mode) {
-		//mIMM.hideSoftInputFromWindow(mNativeContentView.getWindowToken(), mode);
+		if (!mDestroyed && mIMM != null && mNativeContentView != null)
+			mIMM.hideSoftInputFromWindow(mNativeContentView.getWindowToken(), mode);
 	}
 }

@@ -98,7 +98,7 @@ public class MediaPlayer implements AudioRouting {
 	/* guarded by lock */
 	private Thread thread;
 	private boolean playing;
-	private final Object musicOutput = new Object();
+	private final AudioManager.PlaybackOutput playbackOutput = new AudioManager.PlaybackOutput();
 	private PlaybackMetrics metrics = new PlaybackMetrics();
 	private boolean completed;
 	private boolean looping;
@@ -863,7 +863,7 @@ public class MediaPlayer implements AudioRouting {
 			return;
 		metrics.setPlaying(active, System.nanoTime());
 		playing = active;
-		AudioManager.updateMusicOutput(musicOutput, AudioAttributes.toLegacyStreamType(audioAttributes), active && hasOutput);
+		playbackOutput.update(audioAttributes, active && hasOutput);
 	}
 
 	private void updatePlaybackState() {
@@ -914,7 +914,7 @@ public class MediaPlayer implements AudioRouting {
 			throw new IllegalArgumentException("Cannot set audio attributes to null");
 		synchronized (lock) {
 			audioAttributes = attributes;
-			AudioManager.updateMusicOutput(musicOutput, AudioAttributes.toLegacyStreamType(attributes), playing && hasOutput);
+			playbackOutput.update(attributes, playing && hasOutput);
 		}
 	}
 

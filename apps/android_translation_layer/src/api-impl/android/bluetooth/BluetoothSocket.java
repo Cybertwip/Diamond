@@ -53,7 +53,12 @@ public final class BluetoothSocket implements Closeable {
 	private final OutputStream mOutputStream;
 
 	/*package*/ BluetoothSocket(BluetoothDevice device, int type, boolean auth, boolean encrypt, int port, ParcelUuid uuid) {
-		if (type == TYPE_RFCOMM && uuid == null && (port < 1 || port > MAX_RFCOMM_CHANNEL)) {
+		this(device, type, auth, encrypt, port, uuid, null);
+	}
+
+	private BluetoothSocket(BluetoothDevice device, int type, boolean auth, boolean encrypt, int port, ParcelUuid uuid,
+			BluetoothSocketManager.Connection accepted) {
+		if (accepted == null && type == TYPE_RFCOMM && uuid == null && (port < 1 || port > MAX_RFCOMM_CHANNEL)) {
 			throw new IllegalArgumentException("Invalid RFCOMM channel: " + port);
 		}
 		mDevice = device;
@@ -114,14 +119,19 @@ public final class BluetoothSocket implements Closeable {
 			}
 
 			@Override
-			public void flush() throws IOException {}
+			public void flush() throws IOException {
+				if (!isConnected()) throw new IOException("bt socket is not connected");
+				mSocketOS.flush();
+			}
 		};
+		if (accepted != null) attach(accepted);
 	}
 
 	/* an accepted socket (BluetoothServerSocket) */
 	/*package*/ BluetoothSocket(BluetoothDevice device, int type, BluetoothSocketManager.Connection connection) {
-		this(device, type, true, true, -1, null);
-		attach(connection);
+		// BlueZ already selected the service and channel before handing over
+		// this descriptor. A channel number is required only on outgoing dials.
+		this(device, type, true, true, -1, null, java.util.Objects.requireNonNull(connection));
 	}
 
 	private void attach(BluetoothSocketManager.Connection connection) {

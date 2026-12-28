@@ -1,6 +1,9 @@
 package android.view.inputmethod;
 
+import android.inputmethodservice.InputMethodService;
 import android.os.IBinder;
+import java.util.Collections;
+import java.util.Objects;
 import android.os.ResultReceiver;
 import android.view.KeyEvent;
 import android.view.View;
@@ -37,7 +40,87 @@ public class InputMethodManager {
 	private static View activeView = null;
 	private static InputConnection activeConnection = null;
 
-	private ArrayList<InputMethodInfo> input_method_list = new ArrayList<InputMethodInfo>();
+	// The normal desktop IME is a GtkIMContext. Only explicitly attached in-process
+	// input methods have a token and a session to which Android callbacks can go.
+	private static final class LocalMethod {
+		final IBinder token;
+		final InputMethodInfo info;
+		final InputMethod method;
+		final InputMethodService service;
+		InputMethodSession session;
+		int subtypeIndex;
+
+		LocalMethod(IBinder token, InputMethodInfo info, InputMethod method, InputMethodService service) {
+			this.token = token;
+			this.info = info;
+			this.method = method;
+			this.service = service;
+		}
+
+		InputMethodSubtype subtype() {
+			return info.getSubtypeCount() == 0 ? null : info.getSubtypeAt(subtypeIndex);
+		}
+	}
+
+	// Bound on the view thread just like the GtkIMContext and served editor.
+	private static final ArrayList<LocalMethod> methods = new ArrayList<>();
+	private static LocalMethod current, previous;
+	private static InputMethodSubtype previousSubtype;
+	private static EditorInfo editor;
+	private static int selectionStart, selectionEnd, composingStart, composingEnd;
+	private static CursorAnchorInfo lastAnchor;
+
+	/** @hide Local counterpart of attaching an IME to the window token from the framework. */
+	public void attachLocalInputMethod(IBinder token, InputMethodInfo info, InputMethod method, InputMethodService service) {
+		Objects.requireNonNull(token);
+		Objects.requireNonNull(info);
+		for (LocalMethod item : methods)
+			if (item.token == token || item.info.equals(info)) return;
+		LocalMethod item = new LocalMethod(token, info, method, service);
+		method.createSession(session -> {
+			item.session = session;
+			methods.add(item);
+			if (current == null && activeView == null) current = item;
+			else method.setSessionEnabled(session, false);
+		});
+	}
+
+	/** @hide */
+	public void detachLocalInputMethod(IBinder token) {
+		if (token == null) return;
+		for (int i = 0; i < methods.size(); i++) {
+			LocalMethod item = methods.get(i);
+			if (item.token != token) continue;
+			methods.remove(i);
+			if (previous == item) {
+				previous = null;
+				previousSubtype = null;
+			}
+			if (current == item) {
+				current = null;
+				if (activeView != null) finishEditor();
+				if (!methods.isEmpty()) {
+					current = methods.get(0);
+					current.method.setSessionEnabled(current.session, true);
+				}
+			}
+			item.method.revokeSession(item.session);
+			return;
+		}
+	}
+
+	private static void finishEditor() {
+		InputConnection connection = activeConnection;
+		activeView = null;
+		activeConnection = null;
+		editor = null;
+		lastAnchor = null;
+		if (connection != null) connection.closeConnection();
+	}
+
+	private static InputMethodSession sessionFor(View view) {
+		return current != null && view != null && activeView == view ? current.session : null;
+	}
 
 	/* AOSP InputMethodManager.RESULT_*: what the ResultReceiver of show/hide hears */
 	public static final int RESULT_UNCHANGED_SHOWN = 0;
@@ -51,8 +134,16 @@ public class InputMethodManager {
 
 	public boolean hideSoftInputFromWindow(IBinder windowToken, int flags, ResultReceiver resultReceiver) {
 		boolean wasShown = activeView != null;
-		nativeHideSoftInput(imContext());
-		activeView = null;
+		if (wasShown && windowToken != null && windowToken != activeView.getWindowToken()) return false;
+		if (current != null) {
+			if (wasShown) {
+				current.service.requestHideSelf(flags);
+				current.method.unbindInput();
+			}
+		} else if (wasShown || im_context != 0 || sOskVisible) {
+			nativeHideSoftInput(imContext());
+		}
+		finishEditor();
 		if (resultReceiver != null)
 			resultReceiver.send(wasShown ? RESULT_HIDDEN : RESULT_UNCHANGED_HIDDEN, null);
 		return wasShown;
@@ -63,8 +154,14 @@ public class InputMethodManager {
 	}
 
 	public boolean showSoftInput(View view, int flags, ResultReceiver resultReceiver) {
+		Objects.requireNonNull(view);
 		boolean alreadyShown = view == activeView;
-		boolean shown = alreadyShown ? nativeShowSoftInput(imContext(), view.gtkWidget(), null, 0) : startInput(view);
+		boolean shown;
+		if (!alreadyShown) shown = startInput(view);
+		else if (current != null) {
+			current.service.showWindow(true);
+			shown = current.session != null;
+		} else shown = nativeShowSoftInput(imContext(), view.gtkWidget(), null, 0);
 		if (resultReceiver != null)
 			resultReceiver.send(shown ? (alreadyShown ? RESULT_UNCHANGED_SHOWN : RESULT_SHOWN) : RESULT_UNCHANGED_HIDDEN, null);
 		return shown;
@@ -86,31 +183,77 @@ public class InputMethodManager {
 		toggleSoftInput(showFlags, hideFlags);
 	}
 
-	/* AOSP: the IME-only calls go through InputMethodPrivilegedOperationsRegistry.get(imeToken); an app is no
-	 * input method, so its token is unknown and the registry's empty operations do nothing / answer false */
+	private static boolean ownsToken(IBinder token) {
+		return current != null && current.token == token;
+	}
+
+	private static boolean select(LocalMethod next, int subtype) {
+		if (current == next && current.subtypeIndex == subtype) return false;
+		LocalMethod old = current;
+		previous = old;
+		previousSubtype = old == null ? null : old.subtype();
+		if (old != null && old != next) {
+			if (activeView != null) {
+				old.service.hideWindow();
+				old.method.unbindInput();
+			}
+			old.method.setSessionEnabled(old.session, false);
+		}
+		current = next;
+		next.subtypeIndex = subtype;
+		next.method.setSessionEnabled(next.session, true);
+		next.method.changeInputMethodSubtype(next.subtype());
+		if (activeView != null && old != next) bindEditor(false);
+		return true;
+	}
+
 	public boolean switchToLastInputMethod(IBinder imeToken) {
-		return false;
+		if (!ownsToken(imeToken) || previous == null) return false;
+		return select(previous, indexOf(previous.info, previousSubtype));
 	}
 
 	public boolean switchToNextInputMethod(IBinder imeToken, boolean onlyCurrentIme) {
-		return false;
+		if (!ownsToken(imeToken)) return false;
+		if (current.subtypeIndex + 1 < current.info.getSubtypeCount())
+			return select(current, current.subtypeIndex + 1);
+		if (onlyCurrentIme || methods.size() == 1) return select(current, 0);
+		return select(methods.get((methods.indexOf(current) + 1) % methods.size()), 0);
 	}
 
 	public boolean shouldOfferSwitchingToNextInputMethod(IBinder imeToken) {
-		return false;
+		return ownsToken(imeToken) && (methods.size() > 1 || current.info.getSubtypeCount() > 1);
 	}
 
-	public void setInputMethodAndSubtype(IBinder token, String id, InputMethodSubtype subtype) {}
+	private static int indexOf(InputMethodInfo info, InputMethodSubtype subtype) {
+		if (subtype == null) return 0;
+		for (int i = 0; i < info.getSubtypeCount(); i++)
+			if (subtype.equals(info.getSubtypeAt(i))) return i;
+		return -1;
+	}
 
-	/* AOSP InputMethodManager.getLastInputMethodSubtype(): none was used before (no Android IMEs) */
+	public void setInputMethodAndSubtype(IBinder token, String id, InputMethodSubtype subtype) {
+		if (!ownsToken(token)) return;
+		for (LocalMethod item : methods) {
+			if (!item.info.getId().equals(id)) continue;
+			int index = indexOf(item.info, subtype);
+			if (index >= 0) select(item, index);
+			return;
+		}
+	}
+
 	public InputMethodSubtype getLastInputMethodSubtype() {
-		return null;
+		return previousSubtype;
 	}
 
-	/* AOSP InputMethodManager.getShortcutInputMethodsAndSubtypes(): the first voice subtype of the enabled
-	 * input methods; the list of enabled input methods is empty here */
 	public java.util.Map<InputMethodInfo, List<InputMethodSubtype>> getShortcutInputMethodsAndSubtypes() {
-		return java.util.Collections.emptyMap();
+		for (LocalMethod item : methods) {
+			for (int i = 0; i < item.info.getSubtypeCount(); i++) {
+				InputMethodSubtype subtype = item.info.getSubtypeAt(i);
+				if ("voice".equals(subtype.getMode()))
+					return Collections.singletonMap(item.info, Collections.singletonList(subtype));
+			}
+		}
+		return Collections.emptyMap();
 	}
 
 	/* AOSP InputMethodManager.isActive(): some view has an input connection with the input method */
@@ -123,19 +266,49 @@ public class InputMethodManager {
 		return activeView != null && activeConnection != null;
 	}
 
-	/* AOSP displayCompletions(): shows the completions in the input method's candidate view; GTK's input method
-	 * has none (ATL shows the drop-down of an AutoCompleteTextView itself), so there is nothing to show them in */
 	@Deprecated
 	public void displayCompletions(View view, CompletionInfo[] completions) {
+		InputMethodSession session = sessionFor(view);
+		if (session != null) session.displayCompletions(completions);
 	}
 
-	/* AOSP showInputMethodPicker(): the system's switcher of input methods; the desktop's input method is GTK's
-	 * (its own context menu), there is no picker to show */
 	public void showInputMethodPicker() {
+		if (current == null || activeView == null || !shouldOfferSwitchingToNextInputMethod(current.token)) return;
+		android.content.Context context = activeView.getContext();
+		ArrayList<CharSequence> labels = new ArrayList<>();
+		ArrayList<LocalMethod> items = new ArrayList<>();
+		ArrayList<Integer> indices = new ArrayList<>();
+		int checked = -1;
+		for (LocalMethod item : methods) {
+			InputMethodInfo info = item.info;
+			for (int i = 0; i < Math.max(1, info.getSubtypeCount()); i++) {
+				if (item == current && i == current.subtypeIndex) checked = items.size();
+				CharSequence label = info.loadLabel(context.getPackageManager());
+				if (info.getSubtypeCount() > 0)
+					label = android.text.TextUtils.concat(label, "  ", info.getSubtypeAt(i).getDisplayName(
+							context, info.getPackageName(), info.getServiceInfo().applicationInfo));
+				labels.add(label);
+				items.add(item);
+				indices.add(i);
+			}
+		}
+		new android.app.AlertDialog.Builder(context)
+				.setSingleChoiceItems(labels.toArray(new CharSequence[0]), checked, (dialog, which) -> {
+					if (methods.contains(items.get(which))) select(items.get(which), indices.get(which));
+					dialog.dismiss();
+				}).show();
 	}
 
 	public List<InputMethodSubtype> getEnabledInputMethodSubtypeList(InputMethodInfo imi, boolean allowsImplicitlySelectedSubtypes) {
-		return new ArrayList<InputMethodSubtype>();
+		if (imi == null && current != null) imi = current.info;
+		List<InputMethodSubtype> enabled = new ArrayList<>();
+		for (LocalMethod item : methods) {
+			if (!item.info.equals(imi)) continue;
+			for (int i = 0; i < item.info.getSubtypeCount(); i++)
+				enabled.add(item.info.getSubtypeAt(i));
+			break;
+		}
+		return enabled;
 	}
 
 	/* AOSP stylus handwriting delegation: handwriting is not available here, no delegation can be accepted */
@@ -181,18 +354,37 @@ public class InputMethodManager {
 		outAttrs.fieldId = view.getId();
 		InputConnection ic = view.onCreateInputConnection(outAttrs);
 		if (ic != null) {
-			if (activeConnection != null)
-				activeConnection.closeConnection();
+			boolean restart = activeView == view;
+			if (current != null && activeView != null && !restart) current.method.unbindInput();
+			if (activeConnection != null && activeConnection != ic) activeConnection.closeConnection();
 			activeView = view;
 			activeConnection = ic;
+			editor = outAttrs;
+			selectionStart = editor.initialSelStart;
+			selectionEnd = editor.initialSelEnd;
+			composingStart = composingEnd = -1;
+			lastAnchor = null;
+			if (current != null) {
+				bindEditor(restart);
+				return true;
+			}
 			return nativeShowSoftInput(imContext(), view.gtkWidget(), ic, outAttrs.inputType);
 		}
 		return false;
 	}
 
-	/* AOSP: the input method uses the whole screen for itself; GTK's input method never does */
+	private static void bindEditor(boolean restart) {
+		if (restart) current.method.restartInput(activeConnection, editor);
+		else {
+			current.method.bindInput(new InputBinding(activeConnection, activeView.getWindowToken(),
+					android.os.Process.myUid(), android.os.Process.myPid()));
+			current.method.startInput(activeConnection, editor);
+		}
+		current.service.showWindow(true);
+	}
+
 	public boolean isFullscreenMode() {
-		return false;
+		return current != null && current.service.isFullscreenMode();
 	}
 
 	public boolean isActive(View view) {
@@ -205,11 +397,13 @@ public class InputMethodManager {
 	}
 
 	public List<InputMethodInfo> getEnabledInputMethodList() {
-		return input_method_list;
+		ArrayList<InputMethodInfo> enabled = new ArrayList<>(methods.size());
+		for (LocalMethod item : methods) enabled.add(item.info);
+		return enabled;
 	}
 
 	public List<InputMethodInfo> getInputMethodList() {
-		return input_method_list;
+		return getEnabledInputMethodList();
 	}
 
 	public void restartInput(View view) {
@@ -217,31 +411,51 @@ public class InputMethodManager {
 			startInput(view);
 	}
 
-	public void updateSelection(View view, int selStart, int selEnd, int candidatesStart, int candidatesEnd) {}
+	public void updateSelection(View view, int start, int end, int candidatesStart, int candidatesEnd) {
+		InputMethodSession session = sessionFor(view);
+		if (session == null || (start == selectionStart && end == selectionEnd
+				&& candidatesStart == composingStart && candidatesEnd == composingEnd)) return;
+		int oldStart = selectionStart, oldEnd = selectionEnd;
+		selectionStart = start;
+		selectionEnd = end;
+		composingStart = candidatesStart;
+		composingEnd = candidatesEnd;
+		session.updateSelection(oldStart, oldEnd, start, end, candidatesStart, candidatesEnd);
+	}
 
-	/* AOSP tells the IME session about the click; without an IME session (ATL has none) it returns */
 	@Deprecated
-	public void viewClicked(View view) {}
+	public void viewClicked(View view) {
+		InputMethodSession session = sessionFor(view);
+		if (session != null) session.viewClicked(false);
+	}
 
 	public InputMethodSubtype getCurrentInputMethodSubtype() {
-		return new InputMethodSubtype();
+		return current == null ? new InputMethodSubtype() : current.subtype();
 	}
 
-	public void updateCursorAnchorInfo(View view, CursorAnchorInfo cursorAnchorInfo) {}
+	public void updateCursorAnchorInfo(View view, CursorAnchorInfo info) {
+		InputMethodSession session = sessionFor(view);
+		if (session == null || info == null || info.equals(lastAnchor)) return;
+		lastAnchor = info;
+		session.updateCursorAnchorInfo(info);
+	}
 
-	public void updateExtractedText(View view, int token, ExtractedText text) {}
+	public void updateExtractedText(View view, int token, ExtractedText text) {
+		InputMethodSession session = sessionFor(view);
+		if (session != null) session.updateExtractedText(token, text);
+	}
 
-	public void startStylusHandwriting(View view) {}
+	public void startStylusHandwriting(View view) {
+		if (sessionFor(view) != null && isStylusHandwritingAvailable()) current.service.onStartStylusHandwriting();
+	}
 
-	/* AOSP InputMethodManager.isStylusHandwritingAvailable(): true only if the current IME
-	 * supports stylus handwriting; ATL has no Android IME, so none does */
 	public boolean isStylusHandwritingAvailable() {
-		return false;
+		return current != null && current.info.supportsStylusHandwriting();
 	}
 
-	/* AOSP InputMethodManager.sendAppPrivateCommand(): forwarded to the IME session and
-	 * dropped when there is none (!isImeSessionAvailableLocked()); ATL never has one */
 	public void sendAppPrivateCommand(View view, String action, android.os.Bundle data) {
+		InputMethodSession session = sessionFor(view);
+		if (session != null) session.appPrivateCommand(action, data);
 	}
 
 	public void dispatchKeyEventFromInputMethod(View targetView, KeyEvent event) {

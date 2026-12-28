@@ -25,6 +25,15 @@ def test_denied_groups_become_the_permissions_atl_denies():
         "android.permission.ACCESS_FINE_LOCATION"]
 
 
+def test_files_switch_covers_all_files_access(tmp_path):
+    permission = "android.permission.MANAGE_EXTERNAL_STORAGE"
+    assert permissions.groups([permission]) == ["storage"]
+    paths = Paths(tmp_path / "d", tmp_path / "c", Path("/app"))
+    save_settings(paths.settings(), Settings().with_app("org.a", denied=("storage",)))
+    denied = build_env(paths, "org.a", {})["ATL_DENIED_PERMISSIONS"].split(",")
+    assert permission in denied and "android.permission.WRITE_EXTERNAL_STORAGE" in denied
+
+
 def test_switch_is_remembered_per_app_and_reaches_atl(tmp_path):
     p = Paths(tmp_path / "d", tmp_path / "c", Path("/app"))
     assert load_settings(p.settings()).app("org.a").denied == ()           # default: as before, all allowed

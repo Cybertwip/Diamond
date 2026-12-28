@@ -3,44 +3,58 @@ package android.view.accessibility;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.text.TextUtils;
+import android.provider.Settings.Secure;
 import java.util.ArrayList;
 import java.util.Locale;
 
 /**
  * Contains methods for accessing and monitoring preferred video captioning state and visual properties (AOSP
- * CaptioningManager). ATL has no system caption settings: captioning is off, the font scale 1, no preferred locale, and
- * the style is the one AOSP uses without a user setting (white on black).
+ * CaptioningManager).
  */
 public class CaptioningManager {
 	private final ArrayList<CaptioningChangeListener> mListeners = new ArrayList<CaptioningChangeListener>();
 
 	public boolean isEnabled() {
-		return false;
+		return Secure.getInt(null, Secure.ACCESSIBILITY_CAPTIONING_ENABLED, 0) == 1;
 	}
 
 	public float getFontScale() {
-		return 1.0f;
+		return Secure.getFloat(null, Secure.ACCESSIBILITY_CAPTIONING_FONT_SCALE, 1f);
 	}
 
-	/** AOSP: the preferred caption locale, null if the user chose none */
 	public Locale getLocale() {
-		return null;
+		String locale = Secure.getString(null, Secure.ACCESSIBILITY_CAPTIONING_LOCALE);
+		if (locale == null || locale.isEmpty())
+			return null;
+		String[] parts = locale.split("_");
+		switch (parts.length) {
+			case 3: return new Locale(parts[0], parts[1], parts[2]);
+			case 2: return new Locale(parts[0], parts[1]);
+			case 1: return new Locale(parts[0]);
+			default: return null;
+		}
 	}
 
 	public CaptionStyle getUserStyle() {
-		return CaptionStyle.DEFAULT;
+		int preset = Secure.getInt(null, Secure.ACCESSIBILITY_CAPTIONING_PRESET, 0);
+		if (preset == CaptionStyle.PRESET_CUSTOM)
+			return CaptionStyle.getCustomStyle(null);
+		return preset >= 0 && preset < CaptionStyle.PRESETS.length
+				? CaptionStyle.PRESETS[preset] : CaptionStyle.DEFAULT;
 	}
 
 	public boolean isCallCaptioningEnabled() {
-		return false;
+		android.content.res.Resources res = android.content.res.Resources.getSystem();
+		int id = res.getIdentifier("config_systemCaptionsServiceCallsEnabled", "bool", "android");
+		return id != 0 && res.getBoolean(id);
 	}
 
 	public boolean isSystemAudioCaptioningEnabled() {
-		return false;
+		return Secure.getInt(null, Secure.ODI_CAPTIONS_ENABLED, 0) == 1;
 	}
 
 	public boolean isSystemAudioCaptioningUiEnabled() {
-		return false;
+		return Secure.getInt(null, Secure.ODI_CAPTIONS_VOLUME_UI_ENABLED, 0) == 1;
 	}
 
 	public static final class CaptionStyle {
@@ -88,6 +102,16 @@ public class CaptioningManager {
 			this.edgeColor = mHasEdgeColor ? edgeColor : Color.BLACK;
 			this.windowColor = mHasWindowColor ? windowColor : COLOR_NONE_OPAQUE;
 			mRawTypeface = rawTypeface;
+		}
+
+		public static CaptionStyle getCustomStyle(android.content.ContentResolver cr) {
+			return new CaptionStyle(
+					Secure.getInt(cr, Secure.ACCESSIBILITY_CAPTIONING_FOREGROUND_COLOR, DEFAULT.foregroundColor),
+					Secure.getInt(cr, Secure.ACCESSIBILITY_CAPTIONING_BACKGROUND_COLOR, DEFAULT.backgroundColor),
+					Secure.getInt(cr, Secure.ACCESSIBILITY_CAPTIONING_EDGE_TYPE, DEFAULT.edgeType),
+					Secure.getInt(cr, Secure.ACCESSIBILITY_CAPTIONING_EDGE_COLOR, DEFAULT.edgeColor),
+					Secure.getInt(cr, Secure.ACCESSIBILITY_CAPTIONING_WINDOW_COLOR, DEFAULT.windowColor),
+					Secure.getString(cr, Secure.ACCESSIBILITY_CAPTIONING_TYPEFACE));
 		}
 
 		public static boolean hasColor(int packedColor) {

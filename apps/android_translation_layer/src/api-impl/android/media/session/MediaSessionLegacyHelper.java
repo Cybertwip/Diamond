@@ -30,7 +30,7 @@ import android.view.KeyEvent;
 /* AOSP media/java/android/media/session/MediaSessionLegacyHelper.java, the part behind
  * AudioManager.registerMediaButtonEventReceiver()/unregisterMediaButtonEventReceiver(): one active MediaSession
  * per PendingIntent whose callback sends the media button intents to that PendingIntent. The
- * RemoteControlClient part (addRccListener() and the metadata/playback state forwarding) is not taken over. */
+ * RemoteControlClient shares this session and handles seek and rating commands. */
 public class MediaSessionLegacyHelper {
 	private static final String TAG = "MediaSessionHelper";
 
@@ -53,7 +53,7 @@ public class MediaSessionLegacyHelper {
 		return sInstance;
 	}
 
-	public void addMediaButtonListener(PendingIntent pi, ComponentName mbrComponent, Context context) {
+	public synchronized void addMediaButtonListener(PendingIntent pi, ComponentName mbrComponent, Context context) {
 		if (pi == null) {
 			Log.w(TAG, "Pending intent was null, can't addMediaButtonListener.");
 			return;
@@ -69,7 +69,7 @@ public class MediaSessionLegacyHelper {
 		holder.update();
 	}
 
-	public void removeMediaButtonListener(PendingIntent pi) {
+	public synchronized void removeMediaButtonListener(PendingIntent pi) {
 		if (pi == null) {
 			return;
 		}
@@ -78,6 +78,25 @@ public class MediaSessionLegacyHelper {
 			holder.mFlags &= ~MediaSession.FLAG_HANDLES_MEDIA_BUTTONS;
 			holder.mSession.setFlags(holder.mFlags);
 			holder.mMediaButtonListener = null;
+			holder.update();
+		}
+	}
+
+	public synchronized MediaSession addRccListener(PendingIntent pi, MediaSession.Callback listener) {
+		SessionHolder holder = getHolder(pi, true);
+		holder.mRccListener = listener;
+		holder.mFlags |= MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS;
+		holder.mSession.setFlags(holder.mFlags);
+		holder.update();
+		return holder.mSession;
+	}
+
+	public synchronized void removeRccListener(PendingIntent pi, MediaSession.Callback listener) {
+		SessionHolder holder = getHolder(pi, false);
+		if (holder != null && holder.mRccListener == listener) {
+			holder.mRccListener = null;
+			holder.mFlags &= ~MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS;
+			holder.mSession.setFlags(holder.mFlags);
 			holder.update();
 		}
 	}
@@ -171,6 +190,7 @@ public class MediaSessionLegacyHelper {
 		public final MediaSession mSession;
 		public final PendingIntent mPi;
 		public MediaButtonListener mMediaButtonListener;
+		public volatile MediaSession.Callback mRccListener;
 		public int mFlags;
 
 		public SessionCallback mCb;
@@ -181,7 +201,7 @@ public class MediaSessionLegacyHelper {
 		}
 
 		public void update() {
-			if (mMediaButtonListener == null) {
+			if (mMediaButtonListener == null && mRccListener == null) {
 				mSession.setCallback(null);
 				mSession.release();
 				mCb = null;
@@ -194,6 +214,18 @@ public class MediaSessionLegacyHelper {
 		}
 
 		private class SessionCallback extends MediaSession.Callback {
+			@Override public void onSeekTo(long position) {
+				MediaSession.Callback listener = mRccListener;
+				if (listener != null)
+					listener.onSeekTo(position);
+			}
+
+			@Override public void onSetRating(android.media.Rating rating) {
+				MediaSession.Callback listener = mRccListener;
+				if (listener != null)
+					listener.onSetRating(rating);
+			}
+
 
 			@Override
 			public boolean onMediaButtonEvent(Intent mediaButtonIntent) {

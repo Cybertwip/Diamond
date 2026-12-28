@@ -17,20 +17,21 @@
 package android.telecom;
 
 import android.annotation.IntDef;
+import android.bluetooth.BluetoothDevice;
 import android.os.Parcel;
 import android.os.Parcelable;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
  *  Encapsulates the telecom audio state, including the current audio routing, supported audio
  *  routing and mute.
- *
- *  ATL: the BluetoothDevice constructor and parcel fields and the hidden AudioState constructor
- *  are left out; getActiveBluetoothDevice()/getSupportedBluetoothDevices() answer as for the
- *  public constructor, which sets no device (ATL has no Bluetooth adapter).
  */
 public final class CallAudioState implements Parcelable {
 	/** @hide */
@@ -71,6 +72,8 @@ public final class CallAudioState implements Parcelable {
 	private final boolean isMuted;
 	private final int route;
 	private final int supportedRouteMask;
+	private final BluetoothDevice activeBluetoothDevice;
+	private final Collection<BluetoothDevice> supportedBluetoothDevices;
 
 	/**
 	 * Constructor for a {@link CallAudioState} object.
@@ -91,39 +94,51 @@ public final class CallAudioState implements Parcelable {
 	 */
 	public CallAudioState(boolean muted, @CallAudioRoute int route,
 			@CallAudioRoute int supportedRouteMask) {
+		this(muted, route, supportedRouteMask, null, Collections.emptyList());
+	}
+
+	/** @hide Bluetooth routes are supplied by the connection, independent of the local adapter. */
+	public CallAudioState(boolean muted, int route, int supportedRouteMask,
+			BluetoothDevice activeDevice, Collection<BluetoothDevice> devices) {
 		this.isMuted = muted;
 		this.route = route;
 		this.supportedRouteMask = supportedRouteMask;
+		activeBluetoothDevice = activeDevice;
+		supportedBluetoothDevices = Collections.unmodifiableList(new ArrayList<>(devices));
 	}
 
 	/** @hide */
 	public CallAudioState(CallAudioState state) {
-		isMuted = state.isMuted();
-		route = state.getRoute();
-		supportedRouteMask = state.getSupportedRouteMask();
+		this(state.isMuted, state.route, state.supportedRouteMask,
+			state.activeBluetoothDevice, state.supportedBluetoothDevices);
 	}
 
-	/* AOSP CallAudioState(boolean, int, int) -> this(muted, route, supportedRouteMask, null,
-	 * Collections.emptyList()) */
-	public android.bluetooth.BluetoothDevice getActiveBluetoothDevice() {
-		return null;
+	public BluetoothDevice getActiveBluetoothDevice() {
+		return activeBluetoothDevice;
 	}
 
-	public java.util.Collection<android.bluetooth.BluetoothDevice> getSupportedBluetoothDevices() {
-		return java.util.Collections.emptyList();
+	public Collection<BluetoothDevice> getSupportedBluetoothDevices() {
+		return supportedBluetoothDevices;
 	}
 
 	@Override
 	public boolean equals(Object obj) {
-		if (obj == null) {
-			return false;
-		}
 		if (!(obj instanceof CallAudioState)) {
 			return false;
 		}
 		CallAudioState state = (CallAudioState) obj;
-		return isMuted() == state.isMuted() && getRoute() == state.getRoute() && getSupportedRouteMask() ==
-				state.getSupportedRouteMask();
+		return isMuted == state.isMuted && route == state.route
+				&& getSupportedRouteMask() == state.getSupportedRouteMask()
+				&& Objects.equals(activeBluetoothDevice, state.activeBluetoothDevice)
+				&& supportedBluetoothDevices.size() == state.supportedBluetoothDevices.size()
+				&& supportedBluetoothDevices.containsAll(state.supportedBluetoothDevices)
+				&& state.supportedBluetoothDevices.containsAll(supportedBluetoothDevices);
+	}
+
+	@Override
+	public int hashCode() {
+		return Objects.hash(isMuted, route, getSupportedRouteMask(), activeBluetoothDevice,
+				supportedBluetoothDevices.size());
 	}
 
 	@Override
@@ -215,7 +230,11 @@ public final class CallAudioState implements Parcelable {
 			boolean isMuted = source.readByte() == 0 ? false : true;
 			int route = source.readInt();
 			int supportedRouteMask = source.readInt();
-			return new CallAudioState(isMuted, route, supportedRouteMask);
+			ClassLoader loader = BluetoothDevice.class.getClassLoader();
+			BluetoothDevice active = source.readParcelable(loader, BluetoothDevice.class);
+			ArrayList<BluetoothDevice> devices = new ArrayList<>();
+			source.readParcelableList(devices, loader, BluetoothDevice.class);
+			return new CallAudioState(isMuted, route, supportedRouteMask, active, devices);
 		}
 
 		@Override
@@ -240,6 +259,8 @@ public final class CallAudioState implements Parcelable {
 		destination.writeByte((byte) (isMuted ? 1 : 0));
 		destination.writeInt(route);
 		destination.writeInt(supportedRouteMask);
+		destination.writeParcelable(activeBluetoothDevice, flags);
+		destination.writeParcelableList(new ArrayList<>(supportedBluetoothDevices), flags);
 	}
 
 	private static void listAppend(StringBuffer buffer, String str) {

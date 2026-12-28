@@ -49,6 +49,7 @@ def private_dir(path):
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
             or stat.S_IMODE(info.st_mode) & 0o077):
         raise RuntimeError(f"Unsafe Windows profile directory: {path}")
+    return info
 
 
 def configure():
@@ -59,7 +60,7 @@ def configure():
     private_dir(card)
     for name in ("home", "config", "data", "cache", "tmp"):
         private_dir(card / name)
-    env = dict(os.environ)
+    env = {}
     for key, folder in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"),
                         ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache"),
                         ("TMPDIR", "tmp")):
@@ -67,7 +68,7 @@ def configure():
     env["GDK_BACKEND"] = "x11"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     os.environ.update(env)
-    return env
+    return dict(os.environ)
 
 
 def is_windows_package(path):
@@ -154,9 +155,11 @@ def prefix_dir(home):
 
 def prefix_ready(home):
     prefix = prefix_dir(home)
+    return real_directory(prefix / "drive_c") and registry_ready(prefix)
+
+
+def registry_ready(prefix):
     try:
-        if not real_directory(prefix / "drive_c"):
-            return False
         for name in ("system.reg", "user.reg"):
             info = (prefix / name).lstat()
             if not stat.S_ISREG(info.st_mode) or not info.st_size:
@@ -274,17 +277,20 @@ def prepare_prefix(card, guest, installed, progress, *, before_setup=None):
         profile = installed or shared_home(card)
         home = card / profile
         prefix = prefix_dir(home)
-        existing = prefix_ready(home)
+        # A valid desktop already resolves every component through drive_c.
+        # Avoid walking those ancestors twice on the SD card. Recheck both
+        # registry files on every launch, including after interrupted setup.
+        desktop = desktop_ready(prefix)
+        existing = registry_ready(prefix) if desktop else prefix_ready(home)
         if profile != SHARED_HOME and not existing:
             raise RuntimeError("The installed program's Wine prefix is incomplete.")
         private_dir(home)
-        private_dir(prefix)
-        if prefix.stat().st_dev != os.fstat(fd).st_dev:
+        if private_dir(prefix).st_dev != os.fstat(fd).st_dev:
             raise RuntimeError("The Wine prefix must be on the SD card.")
         # Older native launchers also use this field to select the SD home.
         guest["DIAMOND_DEBUG_APP_ID"] = profile
         guest["WINEPREFIX"] = str(prefix)
-        if existing and desktop_ready(prefix):
+        if existing and desktop:
             return
         if before_setup is not None:
             before_setup()

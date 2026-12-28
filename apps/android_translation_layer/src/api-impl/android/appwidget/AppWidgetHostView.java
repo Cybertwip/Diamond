@@ -3,6 +3,9 @@ package android.appwidget;
 import android.content.Context;
 import android.util.Log;
 import android.view.View;
+import android.widget.Adapter;
+import android.widget.AdapterView;
+import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
 import android.widget.RemoteViews;
 
@@ -28,6 +31,7 @@ public class AppWidgetHostView extends FrameLayout {
 	public void setAppWidget(int appWidgetId, AppWidgetProviderInfo info) {
 		mAppWidgetId = appWidgetId;
 		mInfo = info;
+		AppWidgetManager.registerHost(this, appWidgetId, info);
 	}
 
 	public int getAppWidgetId() {
@@ -38,14 +42,26 @@ public class AppWidgetHostView extends FrameLayout {
 		return mInfo;
 	}
 
-	/* AOSP updateAppWidget(): null means the default view, which the host shows by inflating nothing new */
-	public void updateAppWidget(RemoteViews remoteViews) {
-		if (remoteViews == null) {
-			return;
+	void viewDataChanged(int viewId) {
+		View target = findViewById(viewId);
+		if (target instanceof AdapterView<?>) {
+			Adapter adapter = ((AdapterView<?>)target).getAdapter();
+			if (adapter instanceof BaseAdapter)
+				((BaseAdapter)adapter).notifyDataSetChanged();
 		}
+	}
+
+	public void updateAppWidgetOptions(android.os.Bundle options) {
+		AppWidgetManager.getInstance(getContext()).updateAppWidgetOptions(mAppWidgetId, options);
+	}
+
+	public void updateAppWidget(RemoteViews remoteViews) {
 		View content = null;
 		try {
-			content = remoteViews.apply(getContext(), this);
+			if (remoteViews == null && mInfo != null && mInfo.provider != null && mInfo.initialLayout != 0)
+				remoteViews = new RemoteViews(mInfo.provider.getPackageName(), mInfo.initialLayout);
+			if (remoteViews != null)
+				content = remoteViews.apply(getContext(), this);
 		} catch (RuntimeException e) {
 			Log.w(TAG, "Error inflating RemoteViews", e);
 		}

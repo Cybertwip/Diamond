@@ -1457,7 +1457,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 			rawLayoutDirection = a.getInt(com.android.internal.R.styleable.View_layoutDirection, LAYOUT_DIRECTION_INHERIT);
 		}
 
-		/* AOSP View(): the overScrollMode and soundEffectsEnabled attributes */
+		if (a.hasValue(com.android.internal.R.styleable.View_nestedScrollingEnabled))
+			setNestedScrollingEnabled(a.getBoolean(com.android.internal.R.styleable.View_nestedScrollingEnabled, false));
 		if (a.hasValue(com.android.internal.R.styleable.View_overScrollMode))
 			setOverScrollMode(a.getInt(com.android.internal.R.styleable.View_overScrollMode, OVER_SCROLL_IF_CONTENT_SCROLLS));
 		if (a.hasValue(com.android.internal.R.styleable.View_soundEffectsEnabled))
@@ -1810,6 +1811,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	@Export
 	public boolean onTouchEventInternal(MotionEvent event, boolean handle_gestures) {
+		// Both GTK and Java touch dispatch bound nested scrolling to the gesture.
+		final int action = event.getActionMasked();
+		if (action == MotionEvent.ACTION_DOWN)
+			stopNestedScroll();
+
 		boolean handled = false;
 		if (on_touch_listener != null && isEnabled())
 			handled = on_touch_listener.onTouch(this, event);
@@ -1822,6 +1828,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 			handled = performClick();
 		}
 
+		// A rejected down will never be followed by an up or cancel for this view.
+		if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+				|| (action == MotionEvent.ACTION_DOWN && !handled))
+			stopNestedScroll();
 		return handled;
 	}
 
@@ -3262,11 +3272,27 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 	}
 
 	public void offsetTopAndBottom(int offset) {
-		layout(left, top + offset, right, bottom + offset);
+		offsetFrame(0, offset);
 	}
 
 	public void offsetLeftAndRight(int offset) {
-		layout(left + offset, top, right + offset, bottom);
+		offsetFrame(offset, 0);
+	}
+
+	/* Scrolling moves an existing frame without another layout pass or layout change callbacks. */
+	final void offsetFrame(int dx, int dy) {
+		if (dx == 0 && dy == 0)
+			return;
+		left += dx;
+		right += dx;
+		top += dy;
+		bottom += dy;
+		if (gtkReady()) {
+			if (in_layout)
+				native_queueAllocate(widget);
+			else
+				native_layout(widget, left, top, right, bottom);
+		}
 	}
 
 	public void setBackgroundDrawable(Drawable backgroundDrawable) {
@@ -4798,6 +4824,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 		removeUnsetPressCallback();
 		removeLongPressCallback();
 		removePerformClickCallback();
+		stopNestedScroll();
 
 		ListenerInfo li = mListenerInfo;
 		final CopyOnWriteArrayList<OnAttachStateChangeListener> listeners = li != null ? li.mOnAttachStateChangeListeners : null;
@@ -5022,9 +5049,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	@Export
 	public boolean dispatchTouchEvent(MotionEvent event) {
-		if (on_touch_listener != null && isEnabled() && on_touch_listener.onTouch(this, event))
-			return true;
-		return onTouchEvent(event);
+		return onTouchEventInternal(event, false);
 	}
 
 	public boolean canScrollHorizontally(int direction) {

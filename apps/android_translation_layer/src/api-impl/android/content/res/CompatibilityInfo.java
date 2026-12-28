@@ -17,19 +17,14 @@
 package android.content.res;
 
 import android.content.pm.ApplicationInfo;
-// import android.graphics.Canvas;
-// import android.graphics.PointF;
-// import android.graphics.Rect;
-// import android.graphics.Region;
+import android.graphics.Canvas;
+import android.graphics.PointF;
+import android.graphics.Rect;
+import android.graphics.Region;
 import android.util.DisplayMetrics;
+import android.view.MotionEvent;
 import android.view.WindowManager;
 import android.view.WindowManager.LayoutParams;
-
-class Canvas {}
-class PointF {}
-class Rect {}
-class Region {}
-class MotionEvent {}
 
 /**
  * CompatibilityInfo class keeps the information about compatibility mode that the application is
@@ -311,137 +306,112 @@ public class CompatibilityInfo {
 		/**
 		 * Translate the screen rect to the application frame.
 		 */
-		public void translateRectInScreenToAppWinFrame(Rect rect) { /*
-		     rect.scale(applicationInvertedScale);
-		 */
+		public void translateRectInScreenToAppWinFrame(Rect rect) {
+			translateRectInScreenToAppWindow(rect);
 		}
 
 		/**
 		 * Translate the region in window to screen.
 		 */
-		public void translateRegionInWindowToScreen(Region transparentRegion) { /*
-		     transparentRegion.scale(applicationScale);
-		 */
+		public void translateRegionInWindowToScreen(Region transparentRegion) {
+			transparentRegion.scale(applicationScale);
 		}
 
 		/**
 		 * Apply translation to the canvas that is necessary to draw the content.
 		 */
-		public void translateCanvas(Canvas canvas) { /*
-		     if (applicationScale == 1.5f) {
-			 /*  When we scale for compatibility, we can put our stretched
-			     bitmaps and ninepatches on exacty 1/2 pixel boundaries,
-			     which can give us inconsistent drawing due to imperfect
-			     float precision in the graphics engine's inverse matrix.
-
-			     As a work-around, we translate by a tiny amount to avoid
-			     landing on exact pixel centers and boundaries, giving us
-			     the slop we need to draw consistently.
-
-			     This constant is meant to resolve to 1/255 after it is
-			     scaled by 1.5 (applicationScale). Note, this is just a guess
-			     as to what is small enough not to create its own artifacts,
-			     and big enough to avoid the precision problems. Feel free
-			     to experiment with smaller values as you choose.
-			  * /
-			 final float tinyOffset = 2.0f / (3 * 255);
-			 canvas.translate(tinyOffset, tinyOffset);
-		     }
-		     canvas.scale(applicationScale, applicationScale);
-		 */
+		public void translateCanvas(Canvas canvas) {
+			if (applicationScale == 1.5f) {
+				// Avoid exact half-pixel boundaries after scaling.
+				final float tinyOffset = 2.0f / (3 * 255);
+				canvas.translate(tinyOffset, tinyOffset);
+			}
+			canvas.scale(applicationScale, applicationScale);
 		}
 
 		/**
 		 * Translate the motion event captured on screen to the application's window.
 		 */
-		public void translateEventInScreenToAppWindow(MotionEvent event) { /*
-		     event.scale(applicationInvertedScale);
-		 */
+		public void translateEventInScreenToAppWindow(MotionEvent event) {
+			event.scale(applicationInvertedScale);
 		}
 
 		/**
 		 * Translate the window's layout parameter, from application's view to
 		 * Screen's view.
 		 */
-		public void translateWindowLayout(WindowManager.LayoutParams params) { /*
-		     params.scale(applicationScale);
-		 */
+		public void translateWindowLayout(WindowManager.LayoutParams params) {
+			params.scale(applicationScale);
+		}
+
+		public float translateLengthInAppWindowToScreen(float length) {
+			return applicationScale * length;
 		}
 
 		/**
 		 * Translate a Rect in application's window to screen.
 		 */
-		public void translateRectInAppWindowToScreen(Rect rect) { /*
-		     rect.scale(applicationScale);
-		 */
+		public void translateRectInAppWindowToScreen(Rect rect) {
+			rect.scale(applicationScale);
 		}
 
 		/**
 		 * Translate a Rect in screen coordinates into the app window's coordinates.
 		 */
-		public void translateRectInScreenToAppWindow(Rect rect) { /*
-		     rect.scale(applicationInvertedScale);
-		 */
+		public void translateRectInScreenToAppWindow(Rect rect) {
+			if (rect != null) rect.scale(applicationInvertedScale);
 		}
 
 		/**
 		 * Translate a Point in screen coordinates into the app window's coordinates.
 		 */
-		public void translatePointInScreenToAppWindow(PointF point) { /*
-		     final float scale = applicationInvertedScale;
-		     if (scale != 1.0f) {
-			 point.x *= scale;
-			 point.y *= scale;
-		     }
-		 */
+		public void translatePointInScreenToAppWindow(PointF point) {
+			final float scale = applicationInvertedScale;
+			if (scale != 1.0f) {
+				point.x *= scale;
+				point.y *= scale;
+			}
 		}
 
 		/**
 		 * Translate the location of the sub window.
 		 * @param params
 		 */
-		public void translateLayoutParamsInAppWindowToScreen(LayoutParams params) { /*
-		     params.scale(applicationScale);
-		 */
+		public void translateLayoutParamsInAppWindowToScreen(LayoutParams params) {
+			translateWindowLayout(params);
 		}
 
 		/**
 		 * Translate the content insets in application window to Screen. This uses
 		 * the internal buffer for content insets to avoid extra object allocation.
 		 */
-		public Rect getTranslatedContentInsets(Rect contentInsets) { /*
-		     if (mContentInsetsBuffer == null) mContentInsetsBuffer = new Rect();
-		     mContentInsetsBuffer.set(contentInsets);
-		     translateRectInAppWindowToScreen(mContentInsetsBuffer);
-		     return mContentInsetsBuffer;
-		 */
-			return null;
+		public Rect getTranslatedContentInsets(Rect contentInsets) {
+			if (mContentInsetsBuffer == null) mContentInsetsBuffer = new Rect();
+			mContentInsetsBuffer.set(contentInsets);
+			translateRectInAppWindowToScreen(mContentInsetsBuffer);
+			return mContentInsetsBuffer;
 		}
 
 		/**
 		 * Translate the visible insets in application window to Screen. This uses
 		 * the internal buffer for visible insets to avoid extra object allocation.
 		 */
-		public Rect getTranslatedVisibleInsets(Rect visibleInsets) { /*
-		     if (mVisibleInsetsBuffer == null) mVisibleInsetsBuffer = new Rect();
-		     mVisibleInsetsBuffer.set(visibleInsets);
-		     translateRectInAppWindowToScreen(mVisibleInsetsBuffer);
-		     return mVisibleInsetsBuffer;
-		 */
-			return null;
+		public Rect getTranslatedVisibleInsets(Rect visibleInsets) {
+			if (mVisibleInsetsBuffer == null) mVisibleInsetsBuffer = new Rect();
+			mVisibleInsetsBuffer.set(visibleInsets);
+			translateRectInAppWindowToScreen(mVisibleInsetsBuffer);
+			return mVisibleInsetsBuffer;
 		}
 
 		/**
 		 * Translate the touchable area in application window to Screen. This uses
 		 * the internal buffer for touchable area to avoid extra object allocation.
 		 */
-		public Region getTranslatedTouchableArea(Region touchableArea) { /*
-		     if (mTouchableAreaBuffer == null) mTouchableAreaBuffer = new Region();
-		     mTouchableAreaBuffer.set(touchableArea);
-		     mTouchableAreaBuffer.scale(applicationScale);
-		     return mTouchableAreaBuffer;
-		 */
-			return null;
+		public Region getTranslatedTouchableArea(Region touchableArea) {
+			if (mTouchableAreaBuffer == null) mTouchableAreaBuffer = new Region();
+			mTouchableAreaBuffer.set(touchableArea);
+			mTouchableAreaBuffer.scale(applicationScale);
+			return mTouchableAreaBuffer;
 		}
 	}
 

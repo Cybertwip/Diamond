@@ -1,6 +1,7 @@
 package android.content;
 
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 
@@ -17,7 +18,8 @@ public final class ContextParams {
 	private ContextParams(String attributionTag, AttributionSource next, Set<String> renouncedPermissions, boolean shouldRegister) {
 		mAttributionTag = attributionTag;
 		mNext = next;
-		mRenouncedPermissions = (renouncedPermissions != null) ? renouncedPermissions : Collections.emptySet();
+		mRenouncedPermissions = renouncedPermissions == null || renouncedPermissions.isEmpty()
+		    ? Collections.emptySet() : Collections.unmodifiableSet(new HashSet<>(renouncedPermissions));
 		mShouldRegisterAttributionSource = shouldRegister;
 	}
 
@@ -54,6 +56,7 @@ public final class ContextParams {
 			mAttributionTag = params.mAttributionTag;
 			mRenouncedPermissions = params.mRenouncedPermissions;
 			mNext = params.mNext;
+			mShouldRegisterAttributionSource = params.mShouldRegisterAttributionSource;
 		}
 
 		public Builder setAttributionTag(String attributionTag) {

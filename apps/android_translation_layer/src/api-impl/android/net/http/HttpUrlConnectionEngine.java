@@ -40,6 +40,7 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 
 	private final String mUserAgent;
 	private final boolean mUseCaches;
+	private volatile android.net.Network mNetwork;
 	private final ExecutorService mIo;
 	private int mRunningRequests;
 
@@ -70,22 +71,53 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 	/* CronetUrlRequestContext.openConnection(URL) */
 	@Override
 	public URLConnection openConnection(URL url) throws IOException {
+		return openConnection(url, mNetwork, Proxy.NO_PROXY);
+	}
+
+	@Override public void bindToNetwork(android.net.Network network) {
+		if (mIo.isShutdown()) throw new IllegalStateException();
+		mNetwork = network;
+	}
+
+	private URLConnection openConnection(URL url, android.net.Network network, Proxy proxy) throws IOException {
+		if (mIo.isShutdown()) throw new IllegalStateException();
 		String protocol = url.getProtocol();
 		if ("http".equals(protocol) || "https".equals(protocol)) {
-			return url.openConnection(Proxy.NO_PROXY);
+			URLConnection connection = network != null ? network.openConnection(url, proxy) : url.openConnection(proxy);
+			connection.setUseCaches(mUseCaches);
+			if (mUserAgent != null) connection.setRequestProperty("User-Agent", mUserAgent);
+			return connection;
 		}
 		throw new UnsupportedOperationException("Unexpected protocol:" + protocol);
 	}
 
-	/* AOSP hands out handlers that run on the engine; this engine is the platform's own stack, so a factory that
-	 * creates no handler (URL then uses the platform's) is the same thing */
+	// When this factory is installed globally, asking URL for its default
+	// handler again would recurse. Use ART's own OkHttp handler explicitly.
 	@Override
 	public URLStreamHandlerFactory createUrlStreamHandlerFactory() {
-		return new URLStreamHandlerFactory() {
-			@Override
-			public URLStreamHandler createURLStreamHandler(String protocol) {
+		return protocol -> {
+			String handler;
+			if ("http".equals(protocol)) handler = "com.android.okhttp.HttpHandler";
+			else if ("https".equals(protocol)) handler = "com.android.okhttp.HttpsHandler";
+			else return null;
+			final URLStreamHandler platform;
+			try {
+				platform = (URLStreamHandler)Class.forName(handler, true, null).getConstructor().newInstance();
+			} catch (ReflectiveOperationException e) {
 				return null;
 			}
+			return new URLStreamHandler() {
+				@Override protected URLConnection openConnection(URL url) throws IOException {
+					return openConnection(url, Proxy.NO_PROXY);
+				}
+				@Override protected URLConnection openConnection(URL url, Proxy proxy) throws IOException {
+					URL target = new URL(null, url.toExternalForm(), platform);
+					return HttpUrlConnectionEngine.this.openConnection(target, mNetwork, proxy);
+				}
+				@Override protected int getDefaultPort() {
+					return "https".equals(protocol) ? 443 : 80;
+				}
+			};
 		};
 	}
 
@@ -140,13 +172,30 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 		private final String mStatusText;
 		private final HeaderBlock mHeaders;
 		private final long mReceivedByteCount;
+		private final boolean mCached;
+		private final String mProtocol;
 
-		ResponseInfo(List<String> urlChain, int statusCode, String statusText, HeaderBlock headers, long received) {
+		ResponseInfo(List<String> urlChain, int statusCode, String statusText, HeaderBlock headers,
+		             long received, boolean cached, String protocol) {
 			mUrlChain = Collections.unmodifiableList(new ArrayList<String>(urlChain));
 			mStatusCode = statusCode;
 			mStatusText = statusText;
 			mHeaders = headers;
 			mReceivedByteCount = received;
+			mCached = cached;
+			mProtocol = protocol;
+		}
+
+		// The URL chain and headers are immutable for the duration of a
+		// response. Share them across chunks rather than copying every read.
+		ResponseInfo(ResponseInfo previous, long received) {
+			mUrlChain = previous.mUrlChain;
+			mStatusCode = previous.mStatusCode;
+			mStatusText = previous.mStatusText;
+			mHeaders = previous.mHeaders;
+			mReceivedByteCount = received;
+			mCached = previous.mCached;
+			mProtocol = previous.mProtocol;
 		}
 
 		@Override
@@ -176,13 +225,12 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 
 		@Override
 		public boolean wasCached() {
-			return false;
+			return mCached;
 		}
 
-		/* HttpURLConnection does not say which protocol it spoke; it speaks HTTP/1.1 itself */
 		@Override
 		public String getNegotiatedProtocol() {
-			return "http/1.1";
+			return mProtocol;
 		}
 
 		/* bytes of body read; Cronet counts the bytes received on the wire */
@@ -200,6 +248,8 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 		private String mMethod;
 		private final ArrayList<Map.Entry<String, String>> mHeaders = new ArrayList<Map.Entry<String, String>>();
 		private boolean mDisableCache;
+		private android.net.Network mNetwork;
+		private boolean mNetworkSet;
 		private int mPriority = UrlRequest.REQUEST_PRIORITY_MEDIUM;
 		private UploadDataProvider mUploadDataProvider;
 		private Executor mUploadDataProviderExecutor;
@@ -263,9 +313,10 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 			return this;
 		}
 
-		/* ATL has one network */
 		@Override
 		public UrlRequest.Builder bindToNetwork(android.net.Network network) {
+			mNetwork = network;
+			mNetworkSet = true;
 			return this;
 		}
 
@@ -293,6 +344,7 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 	private static final class Request extends UrlRequest {
 		private final HttpUrlConnectionEngine mEngine;
 		private final String mInitialUrl;
+		private final android.net.Network mNetwork;
 		private final UrlRequest.Callback mCallback;
 		private final Executor mExecutor;
 		private final String mMethod;
@@ -325,6 +377,7 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 		Request(RequestBuilder b, String method) {
 			mEngine = b.mEngine;
 			mInitialUrl = b.mUrl;
+			mNetwork = b.mNetworkSet ? b.mNetwork : b.mEngine.mNetwork;
 			mCallback = b.mCallback;
 			mExecutor = b.mExecutor;
 			mMethod = method;
@@ -667,9 +720,15 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 			}
 		}
 
-		private ResponseInfo newInfo(int code, String text, HeaderBlock headers) {
+		private ResponseInfo newInfo(HttpURLConnection connection, int code) throws IOException {
+			String source = connection.getHeaderField("X-Android-Response-Source");
+			boolean cached = source != null && (source.startsWith("CACHE ") || source.equals("CONDITIONAL_CACHE 304"));
+			String status = connection.getHeaderField(null);
+			String protocol = status != null && status.startsWith("HTTP/1.0") ? "http/1.0" : "http/1.1";
+			String text = String.valueOf(connection.getResponseMessage());
+			HeaderBlock headers = responseHeaders(connection);
 			synchronized (mLock) {
-				mInfo = new ResponseInfo(mUrlChain, code, text, headers, mReceived);
+				mInfo = new ResponseInfo(mUrlChain, code, text, headers, mReceived, cached, protocol);
 				return mInfo;
 			}
 		}
@@ -711,7 +770,9 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 		}
 
 		private HttpURLConnection open(String url, String method, boolean upload) throws IOException {
-			HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(Proxy.NO_PROXY);
+			URL target = new URL(url);
+			HttpURLConnection c = (HttpURLConnection)(mNetwork != null
+			    ? mNetwork.openConnection(target, Proxy.NO_PROXY) : target.openConnection(Proxy.NO_PROXY));
 			c.setInstanceFollowRedirects(false);
 			c.setUseCaches(mEngine.mUseCaches && !mCacheDisabled);
 			c.setRequestMethod(method);
@@ -845,7 +906,7 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 					String next = new URL(new URL(url), location).toString();
 					mUrlChain.add(next);
 					final ResponseInfo redirectInfo =
-					    newInfo(code, String.valueOf(c.getResponseMessage()), responseHeaders(c));
+					    newInfo(c, code);
 					final String nextUrl = next;
 					synchronized (mLock) {
 						mWaitingOnRedirect = true;
@@ -875,7 +936,7 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 					c.disconnect();
 					url = next;
 				}
-				final ResponseInfo info = newInfo(code, String.valueOf(c.getResponseMessage()), responseHeaders(c));
+				final ResponseInfo info = newInfo(c, code);
 				InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
 				synchronized (mLock) {
 					mWaitingOnRead = true;
@@ -928,8 +989,7 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 						mReceived += count;
 						mWaitingOnRead = true;
 						mStatus = Status.WAITING_FOR_DELEGATE;
-						readInfo = mInfo = new ResponseInfo(mUrlChain, info.getHttpStatusCode(),
-						                                    info.getHttpStatusText(), info.getHeaders(), mReceived);
+						readInfo = mInfo = new ResponseInfo(info, mReceived);
 					}
 					postNonFinal(new Action() {
 						@Override
@@ -949,8 +1009,7 @@ final class HttpUrlConnectionEngine extends HttpEngine {
 
 		private ResponseInfo newInfoSnapshot(ResponseInfo base) {
 			synchronized (mLock) {
-				return new ResponseInfo(mUrlChain, base.getHttpStatusCode(), base.getHttpStatusText(),
-				                        base.getHeaders(), mReceived);
+				return new ResponseInfo(base, mReceived);
 			}
 		}
 	}

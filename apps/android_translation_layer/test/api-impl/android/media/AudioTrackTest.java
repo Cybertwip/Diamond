@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package android.media;
 
+import android.os.Handler;
+import android.os.HandlerThread;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import junit.framework.TestCase;
 
 /** Playback tests use a virtual ALSA default output with a controllable playback clock. */
@@ -32,6 +38,40 @@ public class AudioTrackTest extends TestCase {
 		}
 	}
 
+	public void testPlayingRouteNotifications() throws Exception {
+		track = new AudioTrack.Builder().build();
+		assertNull(track.getRoutedDevice());
+		assertTrue(track.getRoutedDevices().isEmpty());
+		HandlerThread thread = new HandlerThread("audio-route");
+		thread.start();
+		try {
+			Handler handler = new Handler(thread.getLooper());
+			List<AudioRouting> targets = new ArrayList<>();
+			AudioRouting.OnRoutingChangedListener listener = targets::add;
+			track.addOnRoutingChangedListener(listener, handler);
+			track.addOnRoutingChangedListener(listener, handler);
+			track.play();
+			track.play();
+			assertEquals(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, track.getRoutedDevice().getType());
+			track.pause();
+			assertNull(track.getRoutedDevice());
+			CountDownLatch drained = new CountDownLatch(1);
+			assertTrue(handler.post(drained::countDown));
+			assertTrue(drained.await(5, TimeUnit.SECONDS));
+			assertEquals(Arrays.asList(track, track), targets);
+			track.removeOnRoutingChangedListener(listener);
+			track.play();
+			track.stop();
+			CountDownLatch last = new CountDownLatch(1);
+			assertTrue(handler.post(last::countDown));
+			assertTrue(last.await(5, TimeUnit.SECONDS));
+			assertEquals(2, targets.size());
+		} finally {
+			thread.quit();
+			thread.join(5000);
+		}
+	}
+
 	public void testDefaultStream() {
 		track = new AudioTrack.Builder().build();
 		assertEquals(AudioTrack.STATE_INITIALIZED, track.getState());
@@ -41,6 +81,57 @@ public class AudioTrackTest extends TestCase {
 		assertEquals(AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC), track.getSampleRate());
 		assertTrue(track.getBufferCapacityInFrames() > 0);
 		assertEquals(track.getBufferCapacityInFrames(), track.getStartThresholdInFrames());
+	}
+
+	public void testPlaybackConfigurationCallbacks() throws Exception {
+		AudioManager manager = new AudioManager();
+		AudioAttributes game = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).build();
+		track = new AudioTrack.Builder().setAudioAttributes(game).build();
+		HandlerThread thread = new HandlerThread("playback-callback");
+		List<List<AudioPlaybackConfiguration>> changes = new ArrayList<>();
+		List<Thread> deliveries = new ArrayList<>();
+		AudioManager.AudioPlaybackCallback callback = new AudioManager.AudioPlaybackCallback() {
+			@Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
+				changes.add(configs);
+				deliveries.add(Thread.currentThread());
+			}
+		};
+		thread.start();
+		try {
+			Handler handler = new Handler(thread.getLooper());
+			manager.registerAudioPlaybackCallback(callback, handler);
+			manager.registerAudioPlaybackCallback(callback, handler);
+			track.play();
+			track.play();
+			track.pause();
+			track.play();
+			track.stop();
+			CountDownLatch drained = new CountDownLatch(1);
+			assertTrue(handler.post(drained::countDown));
+			assertTrue(drained.await(5, TimeUnit.SECONDS));
+			assertEquals(4, changes.size());
+			for (Thread delivery : deliveries)
+				assertSame(thread, delivery);
+			assertEquals(1, changes.get(0).size());
+			assertEquals(game, changes.get(0).get(0).getAudioAttributes());
+			assertTrue(changes.get(1).isEmpty());
+			assertEquals(changes.get(0), changes.get(2));
+			assertTrue(changes.get(3).isEmpty());
+
+			manager.unregisterAudioPlaybackCallback(callback);
+			track.play();
+			assertTrue(manager.isMusicActive());
+			track.release();
+			assertTrue(manager.getActivePlaybackConfigurations().isEmpty());
+			CountDownLatch finished = new CountDownLatch(1);
+			assertTrue(handler.post(finished::countDown));
+			assertTrue(finished.await(5, TimeUnit.SECONDS));
+			assertEquals(4, changes.size());
+		} finally {
+			manager.unregisterAudioPlaybackCallback(callback);
+			thread.quit();
+			thread.join(5000);
+		}
 	}
 
 	public void testBuilderFillsMissingFieldsWithoutMutatingFormat() {

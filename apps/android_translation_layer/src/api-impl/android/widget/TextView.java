@@ -1413,7 +1413,10 @@ public class TextView extends View implements android.view.ViewTreeObserver.OnPr
 		}
 	}
 
-	public void setSaveEnabled(boolean enabled) {}
+	@Override
+	public void setSaveEnabled(boolean enabled) {
+		super.setSaveEnabled(enabled);
+	}
 
 
 	/* AOSP TextView.setEditableFactory()/setSpannableFactory(): the factories setText() makes its buffers with */

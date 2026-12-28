@@ -24,6 +24,7 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.os.Build;
+import android.provider.Settings.Secure;
 import android.util.DisplayMetrics;
 import android.util.SparseArray;
 import android.util.TypedValue;
@@ -326,6 +327,47 @@ public class ViewConfiguration {
      */
     private static final int SMART_SELECTION_INITIALIZING_TIMEOUT_IN_MILLISECOND = 500;
 
+    // The bundled framework-res can predate the Android 16 gesture overlays. Resolve
+    // by framework name once per configuration, then keep gesture handling allocation-free.
+    private static final class GestureSettings {
+        final int pressed, tap, jump, doubleTap, doubleTapMin, hover, hoverSlop, zoom, hide;
+        final float friction;
+        final int longPress, multiPress, repeatDelay, repeatTimeout;
+
+        GestureSettings(Resources res) {
+            pressed = integer(res, "config_pressedStateDurationMillis", PRESSED_STATE_DURATION);
+            tap = integer(res, "config_tapTimeoutMillis", TAP_TIMEOUT);
+            jump = integer(res, "config_jumpTapTimeoutMillis", JUMP_TAP_TIMEOUT);
+            doubleTap = integer(res, "config_doubleTapTimeoutMillis", DOUBLE_TAP_TIMEOUT);
+            doubleTapMin = integer(res, "config_doubleTapMinTimeMillis", DOUBLE_TAP_MIN_TIME);
+            hover = integer(res, "config_hoverTapTimeoutMillis", HOVER_TAP_TIMEOUT);
+            zoom = integer(res, "config_zoomControlsTimeoutMillis", ZOOM_CONTROLS_TIMEOUT);
+            hide = integer(res, "config_defaultActionModeHideDurationMillis",
+                    (int) ACTION_MODE_HIDE_DURATION_DEFAULT);
+            int slopId = id(res, "config_hoverTapSlop", "dimen");
+            hoverSlop = slopId == 0 ? HOVER_TAP_SLOP : res.getDimensionPixelSize(slopId);
+            int frictionId = id(res, "config_scrollFriction", "dimen");
+            friction = frictionId == 0 ? SCROLL_FRICTION : res.getFloat(frictionId);
+            longPress = Secure.getInt(null, Secure.LONG_PRESS_TIMEOUT, DEFAULT_LONG_PRESS_TIMEOUT);
+            multiPress = Secure.getInt(null, Secure.MULTI_PRESS_TIMEOUT, DEFAULT_MULTI_PRESS_TIMEOUT);
+            repeatDelay = Secure.getInt(null, Secure.KEY_REPEAT_DELAY_MS, KEY_REPEAT_DELAY);
+            repeatTimeout = Secure.getInt(null, Secure.KEY_REPEAT_TIMEOUT_MS, DEFAULT_LONG_PRESS_TIMEOUT);
+        }
+
+        private static int id(Resources res, String name, String type) {
+            return res == null ? 0 : res.getIdentifier(name, type, "android");
+        }
+
+        private static int integer(Resources res, String name, int fallback) {
+            int id = id(res, name, "integer");
+            return id == 0 ? fallback : res.getInteger(id);
+        }
+    }
+
+    // Static getters may also run before a context has been created.
+    private static volatile GestureSettings sGestures = new GestureSettings(null);
+    private final GestureSettings mGestures;
+
     private final boolean mConstructedWithContext;
     private final int mEdgeSlop;
     private final int mFadingEdgeLength;
@@ -374,6 +416,10 @@ public class ViewConfiguration {
     @Deprecated
     public ViewConfiguration() {
         mConstructedWithContext = false;
+        mGestures = sGestures;
+        mRotaryEncoderHapticScrollFeedbackEnabled = false;
+        mViewTouchScreenHapticScrollFeedbackEnabled = false;
+        mRotaryEncoderHapticScrollFeedbackTickIntervalPixels = NO_HAPTIC_SCROLL_TICK_INTERVAL;
         mEdgeSlop = EDGE_SLOP;
         mFadingEdgeLength = FADING_EDGE_LENGTH;
         mMinimumFlingVelocity = MINIMUM_FLING_VELOCITY;
@@ -425,6 +471,17 @@ public class ViewConfiguration {
     private ViewConfiguration(@NonNull Context context) {
         mConstructedWithContext = true;
         final Resources res = context.getResources();
+        mGestures = new GestureSettings(res);
+        mRotaryEncoderHapticScrollFeedbackEnabled = res.getBoolean(
+                com.android.internal.R.bool.config_viewRotaryEncoderHapticScrollFedbackEnabled);
+        int interval = res.getDimensionPixelSize(
+                com.android.internal.R.dimen.config_rotaryEncoderAxisScrollTickInterval);
+        mRotaryEncoderHapticScrollFeedbackTickIntervalPixels = interval > 0
+                ? interval : NO_HAPTIC_SCROLL_TICK_INTERVAL;
+        int touchFeedback = res.getIdentifier(
+                "config_viewTouchScreenHapticScrollFeedbackEnabled", "bool", "android");
+        mViewTouchScreenHapticScrollFeedbackEnabled = touchFeedback != 0
+                && res.getBoolean(touchFeedback);
         final DisplayMetrics metrics = res.getDisplayMetrics();
         final Configuration config = res.getConfiguration();
         final float density = metrics.density;
@@ -538,7 +595,8 @@ public class ViewConfiguration {
         mSmartSelectionInitializingTimeout = res.getInteger(
                 com.android.internal.R.integer.config_smartSelectionInitializingTimeoutMillis);
         mPreferKeepClearForFocusEnabled = res.getBoolean(
-                com.android.internal.R.bool.config_preferKeepClearForFocus);    }
+                com.android.internal.R.bool.config_preferKeepClearForFocus);
+    }
 
     /**
      * Returns a configuration for the specified visual {@link Context}. The configuration depends
@@ -561,6 +619,7 @@ public class ViewConfiguration {
             sConfigurations.put(density, configuration);
         }
 
+        if (sGestures != configuration.mGestures) sGestures = configuration.mGestures;
         return configuration;
     }
 
@@ -643,7 +702,7 @@ public class ViewConfiguration {
      * components.
      */
     public static int getPressedStateDuration() {
-        return PRESSED_STATE_DURATION;
+        return sGestures.pressed;
     }
 
     /**
@@ -653,8 +712,7 @@ public class ViewConfiguration {
      * a long press
      */
     public static int getLongPressTimeout() {
-        // ATL: no core settings (Settings.Secure.LONG_PRESS_TIMEOUT), the default applies
-        return DEFAULT_LONG_PRESS_TIMEOUT;
+        return sGestures.longPress;
     }
 
     /**
@@ -662,22 +720,21 @@ public class ViewConfiguration {
      * down event for an interaction to be considered part of the same multi-press.
      */
     public static int getMultiPressTimeout() {
-        // ATL: no core settings (Settings.Secure.MULTI_PRESS_TIMEOUT), the default applies
-        return DEFAULT_MULTI_PRESS_TIMEOUT;
+        return sGestures.multiPress;
     }
 
     /**
      * @return the time before the first key repeat in milliseconds.
      */
     public static int getKeyRepeatTimeout() {
-        return getLongPressTimeout();
+        return sGestures.repeatTimeout;
     }
 
     /**
      * @return the time between successive key repeats in milliseconds.
      */
     public static int getKeyRepeatDelay() {
-        return KEY_REPEAT_DELAY;
+        return sGestures.repeatDelay;
     }
 
     /**
@@ -686,7 +743,7 @@ public class ViewConfiguration {
      * considered to be a tap.
      */
     public static int getTapTimeout() {
-        return TAP_TIMEOUT;
+        return sGestures.tap;
     }
 
     /**
@@ -695,7 +752,7 @@ public class ViewConfiguration {
      * considered to be a tap.
      */
     public static int getJumpTapTimeout() {
-        return JUMP_TAP_TIMEOUT;
+        return sGestures.jump;
     }
 
     /**
@@ -704,7 +761,7 @@ public class ViewConfiguration {
      * double-tap.
      */
     public static int getDoubleTapTimeout() {
-        return DOUBLE_TAP_TIMEOUT;
+        return sGestures.doubleTap;
     }
 
     /**
@@ -716,7 +773,7 @@ public class ViewConfiguration {
      */
     @UnsupportedAppUsage
     public static int getDoubleTapMinTime() {
-        return DOUBLE_TAP_MIN_TIME;
+        return sGestures.doubleTapMin;
     }
 
     /**
@@ -726,7 +783,7 @@ public class ViewConfiguration {
      * @hide
      */
     public static int getHoverTapTimeout() {
-        return HOVER_TAP_TIMEOUT;
+        return sGestures.hover;
     }
 
     /**
@@ -737,7 +794,7 @@ public class ViewConfiguration {
      */
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public static int getHoverTapSlop() {
-        return HOVER_TAP_SLOP;
+        return sGestures.hoverSlop;
     }
 
     /**
@@ -978,7 +1035,7 @@ public class ViewConfiguration {
      * in milliseconds.
      */
     public static long getZoomControlsTimeout() {
-        return ZOOM_CONTROLS_TIMEOUT;
+        return sGestures.zoom;
     }
 
     /**
@@ -1047,14 +1104,14 @@ public class ViewConfiguration {
      *         friction.
      */
     public static float getScrollFriction() {
-        return SCROLL_FRICTION;
+        return sGestures.friction;
     }
 
     /**
      * @return the default duration in milliseconds for {@link ActionMode#hide(long)}.
      */
     public static long getDefaultActionModeHideDuration() {
-        return ACTION_MODE_HIDE_DURATION_DEFAULT;
+        return sGestures.hide;
     }
 
     /**
@@ -1302,10 +1359,9 @@ public class ViewConfiguration {
 	/** AOSP: the tick interval when haptic scroll feedback has no ticks */
 	public static final int NO_HAPTIC_SCROLL_TICK_INTERVAL = Integer.MAX_VALUE;
 
-	/* AOSP core/res config.xml (android-16.0.0_r4): config_viewRotaryEncoderHapticScrollFedbackEnabled and
-	 * config_viewTouchScreenHapticScrollFeedbackEnabled are false; no device overlay in ATL */
-	private final boolean mRotaryEncoderHapticScrollFeedbackEnabled = false;
-	private final boolean mViewTouchScreenHapticScrollFeedbackEnabled = false;
+	private final boolean mRotaryEncoderHapticScrollFeedbackEnabled;
+	private final boolean mViewTouchScreenHapticScrollFeedbackEnabled;
+	private final int mRotaryEncoderHapticScrollFeedbackTickIntervalPixels;
 
 	/** AOSP ViewConfiguration.isHapticScrollFeedbackEnabled() */
 	public boolean isHapticScrollFeedbackEnabled(int inputDeviceId, int axis, int source) {
@@ -1322,7 +1378,10 @@ public class ViewConfiguration {
 
 	/** AOSP ViewConfiguration.getHapticScrollFeedbackTickInterval(): no ticks while rotary feedback is off */
 	public int getHapticScrollFeedbackTickInterval(int inputDeviceId, int axis, int source) {
-		return NO_HAPTIC_SCROLL_TICK_INTERVAL;
+		if (!mRotaryEncoderHapticScrollFeedbackEnabled || source != InputDevice.SOURCE_ROTARY_ENCODER
+				|| axis != MotionEvent.AXIS_SCROLL || !isInputDeviceInfoValid(inputDeviceId, axis, source))
+			return NO_HAPTIC_SCROLL_TICK_INTERVAL;
+		return mRotaryEncoderHapticScrollFeedbackTickIntervalPixels;
 	}
 
 }

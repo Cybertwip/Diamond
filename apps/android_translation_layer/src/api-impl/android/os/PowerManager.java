@@ -1,76 +1,111 @@
 package android.os;
 
+import java.util.ArrayList;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
 public final class PowerManager {
+	// Locks are process-local. Diamond owns suspend and the lock screen, so a guest
+	// never has to create a thread per acquire or write to a system power node.
+	private static final class Timeouts {
+		static final ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1, task -> {
+			Thread t = new Thread(task, "WakeLock");
+			t.setDaemon(true);
+			return t;
+		});
+		static {
+			scheduler.setRemoveOnCancelPolicy(true);
+			scheduler.setKeepAliveTime(30, TimeUnit.SECONDS);
+			scheduler.allowCoreThreadTimeOut(true);
+		}
+	}
+
 	public final class WakeLock {
 		private boolean held;
 		private boolean refCounted = true;
-		private int count;
+		private int internalCount, externalCount;
+		private final ArrayList<Expiry> timeouts = new ArrayList<>();
+		private WakeLockStateListener listener;
+		private Executor executor;
+		private WorkSource workSource;
 
-		public void setReferenceCounted(boolean referenceCounted) {
-			refCounted = referenceCounted;
-		}
-
-		public void acquire() {
-			if (refCounted) {
-				count++;
-			}
-			held = true;
-		}
-
-		public void release() {
-			if (refCounted) {
-				count--;
-				if (count > 0)
-					return;
-			}
-			held = false;
-		}
-
-		public boolean isHeld() {
-			return held;
-		}
-
-		public void acquire(long timeout) {
-			acquire();
-			new Thread(new Runnable() {
-				public void run() {
-					try {
-						Thread.sleep(timeout);
-					} catch (InterruptedException e) {
-					}
-					release();
+		private final class Expiry implements Runnable {
+			ScheduledFuture<?> future;
+			public void run() {
+				Runnable notify;
+				synchronized (WakeLock.this) {
+					if (!timeouts.remove(this)) return;
+					notify = releaseLocked(true);
 				}
-			}).start();
+				if (notify != null) notify.run();
+			}
+		}
+
+		private void cancelTimeouts() {
+			for (Expiry expiry : timeouts) expiry.future.cancel(false);
+			timeouts.clear();
+		}
+
+		private Runnable change(boolean enabled) {
+			if (held == enabled) return null;
+			held = enabled;
+			WakeLockStateListener target = listener;
+			Executor dispatch = executor;
+			return target == null ? null : () -> dispatch.execute(() -> target.onStateChanged(enabled));
+		}
+
+		public synchronized void setReferenceCounted(boolean value) {
+			refCounted = value;
+		}
+
+		public void acquire() { acquireInternal(false, 0); }
+		public void acquire(long timeout) { acquireInternal(true, timeout); }
+
+		private void acquireInternal(boolean timed, long timeout) {
+			Runnable notify;
+			synchronized (this) {
+				if (!refCounted || internalCount == 0) cancelTimeouts();
+				internalCount++;
+				externalCount++;
+				notify = change(true);
+				if (timed) {
+					Expiry expiry = new Expiry();
+					expiry.future = Timeouts.scheduler.schedule(expiry, timeout, TimeUnit.MILLISECONDS);
+					timeouts.add(expiry);
+				}
+			}
+			if (notify != null) notify.run();
+		}
+
+		public void release() { release(0); }
+
+		private Runnable releaseLocked(boolean timedOut) {
+			if (!timedOut && refCounted && externalCount == 0)
+				throw new RuntimeException("WakeLock under-locked");
+			if (!timedOut && externalCount > 0) externalCount--;
+			if (internalCount > 0) internalCount--;
+			if (refCounted && internalCount > 0) return null;
+			cancelTimeouts();
+			return change(false);
 		}
 
 		public void release(int flags) {
-			release();
+			Runnable notify;
+			synchronized (this) { notify = releaseLocked(false); }
+			if (notify != null) notify.run();
 		}
 
-		/* AOSP WakeLock.setWorkSource(): an empty source counts as none; the lock keeps a copy, which a held lock
-		 * reports to the PowerManagerService (updateWakeLockWorkSource). ATL has no such service; whether it
-		 * would check a permission there is not in the local sources (services/) and is not checked. */
-		private WorkSource mWorkSource;
+		public synchronized boolean isHeld() { return held; }
 
-		public void setWorkSource(WorkSource ws) {
-			synchronized (this) {
-				if (ws != null && ws.isEmpty()) {
-					ws = null;
-				}
-				mWorkSource = ws == null ? null : new WorkSource(ws);
-			}
+		public synchronized void setWorkSource(WorkSource ws) {
+			workSource = ws == null || ws.isEmpty() ? null : new WorkSource(ws);
 		}
 
-		/* AOSP WakeLock.setStateListener(): the listener is told when the system disables or enables the
-		 * lock (power allowlist, quota, cached app); ATL has no such service, a lock is never disabled, so the
-		 * listener is kept and never called */
-		private WakeLockStateListener mListener;
-
-		public void setStateListener(java.util.concurrent.Executor executor, WakeLockStateListener listener) {
-			java.util.Objects.requireNonNull(executor, "executor cannot be null");
-			synchronized (this) {
-				mListener = listener;
-			}
+		public synchronized void setStateListener(Executor executor, WakeLockStateListener listener) {
+			this.executor = java.util.Objects.requireNonNull(executor, "executor cannot be null");
+			this.listener = listener;
 		}
 	}
 
@@ -80,6 +115,19 @@ public final class PowerManager {
 	}
 
 	public WakeLock newWakeLock(int levelAndFlags, String tag) {
+		switch (levelAndFlags & 0xffff) {
+		case PARTIAL_WAKE_LOCK:
+		case SCREEN_DIM_WAKE_LOCK:
+		case SCREEN_BRIGHT_WAKE_LOCK:
+		case FULL_WAKE_LOCK:
+		case PROXIMITY_SCREEN_OFF_WAKE_LOCK:
+		case 0x40: // DOZE_WAKE_LOCK
+		case 0x80: // DRAW_WAKE_LOCK
+			break;
+		default:
+			throw new IllegalArgumentException("Must specify a valid wake lock level.");
+		}
+		if (tag == null) throw new IllegalArgumentException("The tag must not be null.");
 		return new WakeLock();
 	}
 
@@ -169,11 +217,11 @@ public final class PowerManager {
 	}
 
 	public boolean isScreenOn() {
-		return true;
+		return isInteractive();
 	}
 
 	public boolean isIgnoringBatteryOptimizations(String packageName) {
-		return true;
+		return !isPowerSaveMode() && !isDeviceIdleMode();
 	}
 
 	public boolean isDeviceIdleMode() {
@@ -192,11 +240,12 @@ public final class PowerManager {
 	}
 
 	public boolean isInteractive() {
-		return true;
+		return DiamondState.read().interactive();
 	}
 
 	public boolean isWakeLockLevelSupported(int level) {
-		return false;
+		// Runtime standby keeps guest CPU work running but has no host display lock control.
+		return level == PARTIAL_WAKE_LOCK;
 	}
 
 	/* AOSP PowerManager.OnThermalHeadroomChangedListener; like the thermal status listeners the listeners are kept
@@ -241,7 +290,8 @@ public final class PowerManager {
 	/* AOSP getBatteryDischargePrediction(): null "if the device is powered, charging, or an error was
 	 * encountered"; a device without battery is powered */
 	public java.time.Duration getBatteryDischargePrediction() {
-		return null;
+		long remaining = BatteryManager.state().timeToEmpty;
+		return remaining > 0 ? java.time.Duration.ofMillis(remaining) : null;
 	}
 
 	public boolean isBatteryDischargePredictionPersonalized() {
@@ -251,15 +301,15 @@ public final class PowerManager {
 	/* AOSP isExemptFromLowPowerStandby()/isAllowedInLowPowerStandby(): true "if Low Power Standby is disabled",
 	 * which is the default (see isLowPowerStandbyEnabled()) */
 	public boolean isExemptFromLowPowerStandby() {
-		return true;
+		return !isLowPowerStandbyEnabled();
 	}
 
 	public boolean isAllowedInLowPowerStandby(int reason) {
-		return true;
+		return !isLowPowerStandbyEnabled();
 	}
 
 	public boolean isAllowedInLowPowerStandby(String feature) {
-		return true;
+		return !isLowPowerStandbyEnabled();
 	}
 
 	/* AOSP PowerManager.isRebootingUserspaceSupportedImpl() is false */

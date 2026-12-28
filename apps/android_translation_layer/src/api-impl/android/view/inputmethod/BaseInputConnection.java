@@ -81,7 +81,7 @@ public class BaseInputConnection implements InputConnection {
 	Editable mEditable;
 	KeyCharacterMap mKeyCharacterMap;
 
-	BaseInputConnection(@NonNull InputMethodManager mgr, boolean fullEditor) {
+	protected BaseInputConnection(@NonNull InputMethodManager mgr, boolean fullEditor) {
 		mIMM = mgr;
 		mTargetView = null;
 		mFallbackMode = !fullEditor;

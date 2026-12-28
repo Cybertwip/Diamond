@@ -12,15 +12,17 @@ import java.util.concurrent.ConcurrentHashMap;
  * AOSP and no virtual display can be created. */
 public final class MediaProjection {
 	private final Map<Callback, Handler> mCallbacks = new ConcurrentHashMap<>();
+	private boolean stopped;
 
 	MediaProjection() {
 	}
 
-	public void registerCallback(Callback callback, Handler handler) {
+	public synchronized void registerCallback(Callback callback, Handler handler) {
 		final Callback c = Objects.requireNonNull(callback);
 		if (handler == null)
 			handler = new Handler();
-		mCallbacks.put(c, handler);
+		if (!stopped)
+			mCallbacks.put(c, handler);
 	}
 
 	public void unregisterCallback(Callback callback) {
@@ -31,10 +33,23 @@ public final class MediaProjection {
 	/* AOSP: DisplayManager.createVirtualDisplay() returns null when the display cannot be created */
 	public VirtualDisplay createVirtualDisplay(String name, int width, int height, int dpi, int flags,
 	                                           Surface surface, VirtualDisplay.Callback callback, Handler handler) {
+		if (name == null || name.isEmpty() || width <= 0 || height <= 0 || dpi <= 0)
+			throw new IllegalArgumentException();
+		synchronized (this) {
+			if (stopped)
+				throw new SecurityException("Projection stopped");
+		}
+		// The host cannot authorize capture or create a display.
 		return null;
 	}
 
-	public void stop() {
+	public synchronized void stop() {
+		if (stopped)
+			return;
+		stopped = true;
+		for (Map.Entry<Callback, Handler> registration : mCallbacks.entrySet())
+			registration.getValue().post(registration.getKey()::onStop);
+		mCallbacks.clear();
 	}
 
 	/* AOSP MediaProjection.Callback */

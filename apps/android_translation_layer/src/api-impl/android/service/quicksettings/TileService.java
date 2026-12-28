@@ -56,20 +56,17 @@ public class TileService extends Service {
 		dialog.show();
 	}
 
-	/* AOSP: the service unlocks the device first and then calls the runnable; there is no lock screen
-	 * (KeyguardManager.isKeyguardLocked() false), so it runs at once */
+	/* Only the dashboard can unlock the device. Avoid executing a tile action behind it. */
 	public final void unlockAndRun(Runnable runnable) {
-		runnable.run();
+		if (!isLocked()) runnable.run();
 	}
 
-	/* AOSP: the QS service answers the keyguard state; without a lock screen the device is neither secure
-	 * (KeyguardManager.isDeviceSecure()) nor locked */
 	public final boolean isSecure() {
-		return false;
+		return android.os.DiamondState.read().secure();
 	}
 
 	public final boolean isLocked() {
-		return false;
+		return android.os.DiamondState.read().locked();
 	}
 
 	@Deprecated

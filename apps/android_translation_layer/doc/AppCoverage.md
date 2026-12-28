@@ -6,31 +6,45 @@ its class, name and JVM descriptor. IDs describe one build only.
 
 ## Coverage checkpoint
 
-The Java and DEX rebuild lists 5,285 candidates, down 168 from the original.
-171 signatures left the inventory and three entered it, including compiler
-renumbering of anonymous classes. Intermediate builds listed 5,393, 5,381,
-5,376, 5,350, 5,347, 5,346, 5,339, 5,333, 5,330, 5,329, 5,326, 5,313 and 5,294 candidates. The detector flags
-correct framework defaults and misses some partial implementations. The
-exact number of missing behaviors is unknown.
+The Java and DEX rebuild lists 5,265 candidates, down 20 from the previous
+checkpoint and 188 from the original. 191 signatures left the inventory
+and three entered it. Some changes reflect compiler renumbering of
+anonymous classes. Intermediate builds listed 5,393, 5,381,
+5,376, 5,350, 5,347, 5,346, 5,339, 5,333, 5,330, 5,329, 5,326, 5,313, 5,294
+and 5,285 candidates. The detector flags correct framework defaults and
+misses some partial implementations. The exact number of missing
+behaviors is unknown.
 
 | Detector label | Methods |
 | --- | ---: |
-| `empty` | 2,201 |
-| `empty0` | 2,138 |
-| `const` | 589 |
+| `empty` | 2,196 |
+| `empty0` | 2,130 |
+| `const` | 583 |
 | `throws` | 192 |
-| `emptythis` | 111 |
+| `emptythis` | 110 |
 | `returnsarg` | 53 |
 | `logs` | 1 |
 
-The suite now includes six canvas tests and a native heap test alongside
-the existing 155 checks. Seven tests exercise package queries and thread priority.
-The suite includes 10 connectivity tests, 19 account tests, 13 sync tests, 20 AudioTrack tests, six
-WebView tests, 16 activity result and installer tests and 14 notification
-and photo picker tests. The original 47 cover display timing, mode snapshots,
-filtered listener events, process and memory reporting, ART debugging, system properties,
-pointer history, multitouch, joystick axes, preferences, scheduling,
-instrumentation, traffic accounting and media. The display uses the active
+| Package prefix | Original | Previous | Current | Behavior covered this checkpoint |
+| --- | ---: | ---: | ---: | --- |
+| `android.media.` | 875 | 856 | 856 | Active playback snapshots and callbacks for AudioTrack and MediaPlayer |
+| `android.app.` | 772 | 758 | 757 | Parent navigation, task reconstruction and ActivityGroup state |
+| `android.view.` | 580 | 565 | 561 | Nested scrolling, fling propagation and child offsets |
+| `android.net.` | 399 | 364 | 361 | Proxy selection, DNS and DHCP changes, subscription filtering |
+| `android.content.` | 272 | 242 | 241 | Provider queries, typed files, cancellation and client release |
+| `android.telephony.` | 262 | 262 | 261 | Subscription and location checks on modem registration data |
+| `android.os.` | 222 | 191 | 181 | Volume state, callbacks, allocation and file permissions |
+
+These rows cover selected packages. For example, the old playback query
+constructed an empty list, so the detector already excluded it. The new
+tests check that simultaneous players produce independent snapshots and
+that handlers receive playback changes in order. Playback tracking stays
+within the process. Telephony tests simulate modem and SIM properties.
+Embedded child windows and cross-process task management
+remain incomplete.
+
+The ARM suite passed all 205 tests across 31 classes with normal permissions
+and again with `MANAGE_EXTERNAL_STORAGE` denied. The display uses the active
 GDK monitor's refresh rate and falls back to 60 Hz when timing is unavailable.
 The presentation deadline is estimated at one refresh interval.
 
@@ -56,6 +70,29 @@ inverse paths the canvas keeps potentially visible drawing. Matrix and clip
 queries preserve the bitmap's generation so repeated queries can reuse its
 cached texture. The three `Debug.getNativeHeap*` methods report the process
 allocator's live, free and total bytes, including directly mapped allocations.
+
+GSK and Cairo defer creating drawing callbacks until compositing requires
+them. A host benchmark with a substitute JNI renderer measured plain
+rectangle drawing at zero bytes allocated per call, down from 64 bytes,
+and one paint style lookup instead of three. Check frame timing and launch
+latency on the J36 separately.
+
+## Storage and APK staging
+
+Volume snapshots, free space, cache queries and download paths follow the
+app profile on the SD card. Registered listeners share a poller per storage
+manager until the last listener unregisters. Cache accounting skips symbolic
+links and counts external cache once. The tests use isolated writable,
+read-only and space-limited filesystems.
+
+[Installer writes](https://developer.android.com/reference/android/content/pm/PackageInstaller.Session#openWrite(java.lang.String,long,long))
+resume at the supplied offset within the complete file. The installer
+[reserves space](https://developer.android.com/reference/android/os/storage/StorageManager#allocateBytes(java.io.FileDescriptor,long))
+before returning a stream. When the filesystem rejects the reservation as
+unsupported, the installer sets the logical length and checks subsequent
+writes for errors. A full filesystem still fails the write. Outstanding
+writers prevent commit across all handles to the same session. Abandoning
+the session closes them.
 
 ## Activity and installer results
 

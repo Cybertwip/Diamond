@@ -210,7 +210,7 @@ public final class PictureProfile implements Parcelable {
      */
     @NonNull
     public PersistableBundle getParameters() {
-        return new PersistableBundle(mParams);
+        return mParams.deepCopy();
     }
 
     
@@ -301,7 +301,7 @@ public final class PictureProfile implements Parcelable {
         this.mName = name;
         this.mInputId = inputId;
         this.mPackageName = packageName;
-        this.mParams = params;
+        this.mParams = params == null ? new PersistableBundle() : params.deepCopy();
         this.mHandle = handle;
     }
 

@@ -161,7 +161,7 @@ public class GskCanvas extends DisplayListCanvas {
 		return count;
 	}
 
-	protected interface Drawing {
+	private interface Drawing {
 		void draw(Paint paint);
 	}
 
@@ -187,15 +187,25 @@ public class GskCanvas extends DisplayListCanvas {
 		}
 	}
 
+	/* Check before creating the capturing callbacks. Most draws go straight to the
+	 * renderer and need neither a coverage pass nor a second copy of the draw. */
+	protected boolean prepareDraw(Paint paint) {
+		if (compositing || (layers == 0 && !offscreen))
+			return false;
+		int op = compositeOp(paint);
+		return op >= 0 && native_pushComposite(snapshot, op);
+	}
+
+	private void drawComposited(Paint paint, Drawing drawing) {
+		drawComposited(paint, drawing, drawing);
+	}
+
 	/* AOSP Paint.setXfermode(): the Porter-Duff mode combines the drawing with what the layer holds, and like
 	 * Skia only where the drawing covers (for a bitmap its destination rectangle). GSK composite node: mask =
 	 * the coverage, drawn opaque, child = the drawing. Only inside saveLayer() or a bitmap; elsewhere the GSK
 	 * background is the whole window, not the surface of the view, and the drawing stays SRC_OVER as before.
 	 * The separable blend modes (MULTIPLY, SCREEN, ...) stay SRC_OVER as well. */
-	protected boolean drawComposited(Paint paint, Drawing coverage, Drawing drawing) {
-		int op;
-		if (compositing || (layers == 0 && !offscreen) || (op = compositeOp(paint)) < 0 || !native_pushComposite(snapshot, op))
-			return false;
+	private void drawComposited(Paint paint, Drawing coverage, Drawing drawing) {
 		Paint coverage_paint = new Paint(paint);
 		coverage_paint.setShader(null);
 		coverage_paint.setColorFilter(null);
@@ -210,7 +220,6 @@ public class GskCanvas extends DisplayListCanvas {
 		} finally {
 			compositing = false;
 		}
-		return true;
 	}
 
 	@Override
@@ -375,8 +384,10 @@ public class GskCanvas extends DisplayListCanvas {
 		 * bitmaps it has recycled internally) */
 		if (!bitmap.isPremultiplied() && bitmap.getConfig() == Bitmap.Config.ARGB_8888 && bitmap.hasAlpha())
 			throw new RuntimeException("Canvas: trying to use a non-premultiplied bitmap " + bitmap);
-		if (drawComposited(paint, p -> native_drawRect(snapshot, dst.left, dst.top, dst.right, dst.bottom, p.paint), p -> drawBitmap(bitmap, src, dst, p)))
+		if (prepareDraw(paint)) {
+			drawComposited(paint, p -> native_drawRect(snapshot, dst.left, dst.top, dst.right, dst.bottom, p.paint), p -> drawBitmap(bitmap, src, dst, p));
 			return;
+		}
 		/* under the bitmap's lock: another thread may change its pixels meanwhile (see Bitmap) */
 		synchronized (bitmap) {
 			if (src == null)
@@ -391,10 +402,13 @@ public class GskCanvas extends DisplayListCanvas {
 	 * has no shader or the shader is not supported.
 	 */
 	private boolean fillWithShader(float left, float top, float right, float bottom, Paint paint) {
-		if (paint != null && paint.getStyle() == Paint.Style.FILL && paint.getShader() instanceof BitmapShader) {
+		Shader fill = paint != null ? paint.getShader() : null;
+		if (fill == null || paint.getStyle() != Paint.Style.FILL)
+			return false;
+		if (fill instanceof BitmapShader) {
 			/* the bitmap, mapped by the shader's local matrix (AOSP SkBitmapProcShader); outside the bitmap
 			 * each axis follows its TileMode. The area is mapped back into the shader's coordinates */
-			BitmapShader shader = (BitmapShader)paint.getShader();
+			BitmapShader shader = (BitmapShader)fill;
 			if (shader.bitmap == null)
 				return false;
 			Matrix local = new Matrix();
@@ -417,9 +431,9 @@ public class GskCanvas extends DisplayListCanvas {
 			restore();
 			return true;
 		}
-		if (paint == null || paint.getStyle() != Paint.Style.FILL || !(paint.getShader() instanceof LinearGradient))
+		if (!(fill instanceof LinearGradient))
 			return false;
-		LinearGradient gradient = (LinearGradient)paint.getShader();
+		LinearGradient gradient = (LinearGradient)fill;
 		/* AOSP Shader.setLocalMatrix(): the gradient is defined in the coordinates the local matrix maps
 		 * to the canvas; the area is mapped back into them. A local matrix that cannot be inverted draws nothing */
 		Matrix local = new Matrix();
@@ -467,8 +481,10 @@ public class GskCanvas extends DisplayListCanvas {
 
 	@Override
 	public void drawPath(Path path, Paint paint) {
-		if (path != null && drawComposited(paint, p -> drawPath(path, p), p -> drawPath(path, p)))
+		if (path != null && prepareDraw(paint)) {
+			drawComposited(paint, p -> drawPath(path, p));
 			return;
+		}
 		if (path != null && paint != null && paint.getShader() != null) {
 			RectF bounds = new RectF();
 			path.computeBounds(bounds, true);
@@ -488,8 +504,10 @@ public class GskCanvas extends DisplayListCanvas {
 
 	@Override
 	public void drawRect(float left, float top, float right, float bottom, Paint paint) {
-		if (drawComposited(paint, p -> drawRect(left, top, right, bottom, p), p -> drawRect(left, top, right, bottom, p)))
+		if (prepareDraw(paint)) {
+			drawComposited(paint, p -> drawRect(left, top, right, bottom, p));
 			return;
+		}
 		/* without a layer (or GTK < 4.22) a Porter-Duff mode is left out, see drawComposited() */
 		if (!compositing && !drawsBlendMode() && paint != null && paint.getXfermode() != null && paint.getBlendMode() != BlendMode.SRC_OVER)
 			return;
@@ -511,23 +529,29 @@ public class GskCanvas extends DisplayListCanvas {
 			new Exception("drawText: text is null; stack trace:").printStackTrace();
 			return;
 		}
-		if (drawComposited(paint, p -> drawText(text, x, y, p), p -> drawText(text, x, y, p)))
+		if (prepareDraw(paint)) {
+			drawComposited(paint, p -> drawText(text, x, y, p));
 			return;
+		}
 		native_drawText(snapshot, text, x, y, paint != null ? paint.paint : default_paint.paint);
 	}
 
 	@Override
 	public void drawGlyphs(int[] glyphIds, int glyphIdOffset, float[] positions, int positionOffset, int glyphCount, android.graphics.fonts.Font font, Paint paint) {
 		checkGlyphs(glyphIds, glyphIdOffset, positions, positionOffset, glyphCount, font, paint);
-		if (drawComposited(paint, p -> drawGlyphs(glyphIds, glyphIdOffset, positions, positionOffset, glyphCount, font, p), p -> drawGlyphs(glyphIds, glyphIdOffset, positions, positionOffset, glyphCount, font, p)))
+		if (prepareDraw(paint)) {
+			drawComposited(paint, p -> drawGlyphs(glyphIds, glyphIdOffset, positions, positionOffset, glyphCount, font, p));
 			return;
+		}
 		native_drawGlyphs(snapshot, glyphIds, glyphIdOffset, positions, positionOffset, glyphCount, font.getFamilyName(), font.getStyle().getWeight(), font.getStyle().getSlant(), paint.paint);
 	}
 
 	@Override
 	public void drawLine(float startX, float startY, float stopX, float stopY, Paint paint) {
-		if (drawComposited(paint, p -> drawLine(startX, startY, stopX, stopY, p), p -> drawLine(startX, startY, stopX, stopY, p)))
+		if (prepareDraw(paint)) {
+			drawComposited(paint, p -> drawLine(startX, startY, stopX, stopY, p));
 			return;
+		}
 		native_drawLine(snapshot, startX, startY, stopX, stopY, paint != null ? paint.paint : default_paint.paint);
 	}
 
@@ -535,15 +559,19 @@ public class GskCanvas extends DisplayListCanvas {
 	public void drawLines(float[] points, int offset, int count, Paint paint) {
 		if (offset + count < 0 /* overflow */ || offset + count > points.length)
 			throw new ArrayIndexOutOfBoundsException();
-		if (drawComposited(paint, p -> drawLines(points, offset, count, p), p -> drawLines(points, offset, count, p)))
+		if (prepareDraw(paint)) {
+			drawComposited(paint, p -> drawLines(points, offset, count, p));
 			return;
+		}
 		native_drawLines(snapshot, points, offset, count, paint != null ? paint.paint : default_paint.paint);
 	}
 
 	@Override
 	public void drawRoundRect(float left, float top, float right, float bottom, float rx, float ry, Paint paint) {
-		if (drawComposited(paint, p -> drawRoundRect(left, top, right, bottom, rx, ry, p), p -> drawRoundRect(left, top, right, bottom, rx, ry, p)))
+		if (prepareDraw(paint)) {
+			drawComposited(paint, p -> drawRoundRect(left, top, right, bottom, rx, ry, p));
 			return;
+		}
 		/* the native rounded rectangle has no dashed outline */
 		if (paint != null && (paint.getShader() != null || (paint.getPathEffect() instanceof DashPathEffect && paint.getStyle() != Paint.Style.FILL))) {
 			Path path = new Path();

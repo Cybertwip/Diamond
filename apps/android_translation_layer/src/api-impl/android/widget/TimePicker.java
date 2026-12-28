@@ -74,11 +74,14 @@ public class TimePicker extends FrameLayout {
 		return mIs24HourView;
 	}
 
+	@Override
 	public boolean isEnabled() {
-		return true;
+		return super.isEnabled();
 	}
 
+	@Override
 	public void setEnabled(boolean enabled) {
+		super.setEnabled(enabled);
 	}
 
 	public void setCurrentHour(Integer currentHour) {

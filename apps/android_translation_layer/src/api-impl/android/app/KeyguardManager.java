@@ -1,16 +1,18 @@
 package android.app;
 
+import android.os.DiamondState;
+
 public class KeyguardManager {
 	public boolean inKeyguardRestrictedInputMode() {
-		return false;
+		return isKeyguardLocked();
 	}
 
 	public boolean isKeyguardLocked() {
-		return false;
+		return DiamondState.read().locked();
 	}
 
 	public boolean isKeyguardSecure() {
-		return true;
+		return isDeviceSecure();
 	}
 
 	public KeyguardLock newKeyguardLock(String tag) {
@@ -18,12 +20,13 @@ public class KeyguardManager {
 	}
 
 	public boolean isDeviceSecure() {
-		return false;
+		return DiamondState.read().secure();
 	}
 
-	/* AOSP isDeviceLocked(): the trust manager's answer for the user; ATL shows no lock screen, as isKeyguardLocked() */
+	/* The preview still requires a credential until the dashboard accepts it. */
 	public boolean isDeviceLocked() {
-		return false;
+		DiamondState state = DiamondState.read();
+		return state.locked() && state.secure();
 	}
 
 	public static final String ACTION_CONFIRM_DEVICE_CREDENTIAL = "android.app.action.CONFIRM_DEVICE_CREDENTIAL";

@@ -233,7 +233,7 @@ public final class ContextImpl extends Context {
 			return this;
 		}
 		final ClassLoader classLoader = this.atl_loaded_app.getSplitClassLoader(splitName);
-		ContextImpl context = new ContextImpl(getResources(), this.atl_loaded_app, getTheme(), this.atl_flags);
+		ContextImpl context = derive(getResources(), atl_flags, mIsUiContext);
 		context.mClassLoader = classLoader;
 		return context;
 	}
@@ -654,15 +654,24 @@ public final class ContextImpl extends Context {
 		return primaryApplication.getApplication();
 	}
 
+	private ContextImpl derive(Resources resources, int flags, boolean ui) {
+		ContextImpl context = new ContextImpl(resources, atl_loaded_app, getTheme(), flags);
+		context.mIsUiContext = ui;
+		context.mClassLoader = mClassLoader;
+		context.mContextParams = mContextParams;
+		return context;
+	}
+
+	@Override
+	protected Context copyForParams() {
+		return derive(getResources(), atl_flags, mIsUiContext);
+	}
+
 	@Override
 	public Context createConfigurationContext(Configuration overrideConfiguration) {
-		if (overrideConfiguration == null) {
+		if (overrideConfiguration == null)
 			throw new IllegalArgumentException("overrideConfiguration must not be null");
-		}
-		ContextImpl context = this.atl_loaded_app.createContext(null, overrideConfiguration, getTheme());
-		context.mIsUiContext = mIsUiContext;
-		context.mClassLoader = mClassLoader;
-		return context;
+		return derive(atl_loaded_app.createResources(null, overrideConfiguration), atl_flags, mIsUiContext);
 	}
 
 	/* AOSP ContextImpl.getDisplay() throws for a context without a display (application or service);
@@ -674,9 +683,7 @@ public final class ContextImpl extends Context {
 
 	@Override
 	public Context createDisplayContext(Display display) {
-		ContextImpl context = new ContextImpl(getResources(), this.atl_loaded_app, getTheme(), this.atl_flags);
-		context.mClassLoader = mClassLoader;
-		return context;
+		return derive(getResources(), atl_flags, false);
 	}
 
 	/* AOSP: a WindowContext, a UI context for windows of the given type (toasts, overlays); ATL has one display */
@@ -687,10 +694,7 @@ public final class ContextImpl extends Context {
 
 	@Override
 	public Context createWindowContext(Display display, int type, Bundle options) {
-		ContextImpl context = new ContextImpl(getResources(), this.atl_loaded_app, getTheme(), this.atl_flags);
-		context.mIsUiContext = true;
-		context.mClassLoader = mClassLoader;
-		return context;
+		return derive(getResources(), atl_flags, true);
 	}
 
 	@Override
@@ -705,19 +709,13 @@ public final class ContextImpl extends Context {
 
 	@Override
 	public Context createDeviceProtectedStorageContext() {
-		ContextImpl context = new ContextImpl(getResources(), this.atl_loaded_app, getTheme(),
-		                                      this.atl_flags | ATL_FLAG_PROTECTED_STORAGE);
-		context.mClassLoader = mClassLoader;
-		return context;
+		return derive(getResources(), atl_flags | ATL_FLAG_PROTECTED_STORAGE, mIsUiContext);
 	}
 
 	/* AOSP ContextImpl.createCredentialProtectedStorageContext(): the device-protected flag is cleared */
 	@Override
 	public Context createCredentialProtectedStorageContext() {
-		ContextImpl context = new ContextImpl(getResources(), this.atl_loaded_app, getTheme(),
-		                                      this.atl_flags & ~ATL_FLAG_PROTECTED_STORAGE);
-		context.mClassLoader = mClassLoader;
-		return context;
+		return derive(getResources(), atl_flags & ~ATL_FLAG_PROTECTED_STORAGE, mIsUiContext);
 	}
 
 	@Override

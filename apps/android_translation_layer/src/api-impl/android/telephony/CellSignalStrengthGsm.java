@@ -49,6 +49,11 @@ public final class CellSignalStrengthGsm extends CellSignalStrength implements P
     private int mTimingAdvance; // range from 0-219 or CellInfo.UNAVAILABLE if unknown
     private int mLevel;
 
+    // ModemManager can supply normalized quality without exposing physical measurements.
+    void setModemLevel(int level) {
+        mLevel = level;
+    }
+
     /** @hide */
     public CellSignalStrengthGsm() {
         setDefaultValues();

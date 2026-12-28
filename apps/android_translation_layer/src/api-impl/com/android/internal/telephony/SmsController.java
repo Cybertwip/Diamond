@@ -305,51 +305,65 @@ public final class SmsController extends ISms.Stub {
 
 	@Override
 	public List<SmsRawData> getAllMessagesFromIccEfForSubscriber(int subId, String callingPkg) {
+		enforce("android.permission.ACCESS_MESSAGES_ON_ICC", "Reading SMS records");
 		return new ArrayList<SmsRawData>();
 	}
 
 	@Override
 	public boolean updateMessageOnIccEfForSubscriber(int subId, String callingPkg, int messageIndex, int newStatus, byte[] pdu) {
+		enforce("android.permission.ACCESS_MESSAGES_ON_ICC", "Updating SMS record");
 		return false;
 	}
 
 	@Override
 	public boolean copyMessageToIccEfForSubscriber(int subId, String callingPkg, int status, byte[] pdu, byte[] smsc) {
+		enforce("android.permission.ACCESS_MESSAGES_ON_ICC", "Copying SMS to SIM");
 		return false;
 	}
 
 	@Override
 	public boolean enableCellBroadcastForSubscriber(int subId, int messageIdentifier, int ranType) {
-		return false;
+		return enableCellBroadcastRangeForSubscriber(subId, messageIdentifier, messageIdentifier, ranType);
 	}
 
 	@Override
 	public boolean disableCellBroadcastForSubscriber(int subId, int messageIdentifier, int ranType) {
-		return false;
+		return disableCellBroadcastRangeForSubscriber(subId, messageIdentifier, messageIdentifier, ranType);
+	}
+
+	private static void checkBroadcastRange(int startMessageId, int endMessageId) {
+		if (endMessageId < startMessageId)
+			throw new IllegalArgumentException("endMessageId < startMessageId");
+		enforce(Manifest.permission.RECEIVE_EMERGENCY_BROADCAST, "Changing cell broadcasts");
 	}
 
 	@Override
 	public boolean enableCellBroadcastRangeForSubscriber(int subId, int startMessageId, int endMessageId, int ranType) {
+		checkBroadcastRange(startMessageId, endMessageId);
 		return false;
 	}
 
 	@Override
 	public boolean disableCellBroadcastRangeForSubscriber(int subId, int startMessageId, int endMessageId, int ranType) {
+		checkBroadcastRange(startMessageId, endMessageId);
 		return false;
 	}
 
 	@Override
 	public boolean resetAllCellBroadcastRanges(int subId) {
+		enforce("android.permission.MODIFY_CELL_BROADCASTS", "Resetting cell broadcasts");
 		return false;
 	}
 
 	@Override
 	public int getPremiumSmsPermission(String packageName) {
-		return SmsManager.PREMIUM_SMS_CONSENT_UNKNOWN;
+		return getPremiumSmsPermissionForSubscriber(getPreferredSmsSubscription(), packageName);
 	}
 
 	@Override
 	public int getPremiumSmsPermissionForSubscriber(int subId, String packageName) {
+		if (!context().getPackageName().equals(packageName))
+			enforce(Manifest.permission.MODIFY_PHONE_STATE, "Reading another package's premium SMS permission");
 		return SmsManager.PREMIUM_SMS_CONSENT_UNKNOWN;
 	}
 
@@ -422,16 +436,22 @@ public final class SmsController extends ISms.Stub {
 
 	@Override
 	public String getSmscAddressFromIccEfForSubscriber(int subId, String callingPackage) {
+		if (!SmsApplication.isDefaultSmsApplication(context(), context().getPackageName()))
+			enforce(Manifest.permission.READ_PRIVILEGED_PHONE_STATE, "Reading SMSC address");
 		return null;
 	}
 
 	@Override
 	public boolean setSmscAddressOnIccEfForSubscriber(String smsc, int subId, String callingPackage) {
+		if (!SmsApplication.isDefaultSmsApplication(context(), context().getPackageName()))
+			enforce(Manifest.permission.MODIFY_PHONE_STATE, "Setting SMSC address");
 		return false;
 	}
 
 	@Override
 	public int getSmsCapacityOnIccForSubscriber(int subId) {
+		if (context().checkCallingOrSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED)
+			enforce(Manifest.permission.READ_PRIVILEGED_PHONE_STATE, "Reading SIM SMS capacity");
 		return 0;
 	}
 

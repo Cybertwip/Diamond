@@ -3,7 +3,12 @@ package android.media.session;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.content.ComponentName;
+import android.media.MediaCommunicationManager;
+import android.media.Session2Token;
 import android.os.Handler;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.concurrent.Executor;
 import android.text.TextUtils;
 import android.view.KeyEvent;
 import java.util.List;
@@ -135,30 +140,79 @@ public class MediaSessionManager {
 			return Objects.hash(mPackageName, mPid, mUid);
 		}
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void addOnMediaKeyEventSessionChangedListener(java.util.concurrent.Executor arg0, android.media.session.MediaSessionManager.OnMediaKeyEventSessionChangedListener arg1) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void addOnSession2TokensChangedListener(android.media.session.MediaSessionManager.OnSession2TokensChangedListener arg0) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void addOnSession2TokensChangedListener(android.media.session.MediaSessionManager.OnSession2TokensChangedListener arg0, android.os.Handler arg1) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public String getMediaKeyEventSessionPackageName() { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public java.util.List<android.media.Session2Token> getSession2Tokens() { return new java.util.ArrayList<>(); }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void notifySession2Created(android.media.Session2Token arg0) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void removeOnMediaKeyEventSessionChangedListener(android.media.session.MediaSessionManager.OnMediaKeyEventSessionChangedListener arg0) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void removeOnSession2TokensChangedListener(android.media.session.MediaSessionManager.OnSession2TokensChangedListener arg0) {  }
+	public interface OnMediaKeyEventSessionChangedListener {
+		void onMediaKeyEventSessionChanged(String packageName, MediaSession.Token sessionToken);
+	}
 
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static interface OnMediaKeyEventSessionChangedListener {
-        void onMediaKeyEventSessionChanged(String arg0, android.media.session.MediaSession.Token arg1);
-    }
+	public void addOnMediaKeyEventSessionChangedListener(Executor executor, OnMediaKeyEventSessionChangedListener listener) {
+		Objects.requireNonNull(executor);
+		Objects.requireNonNull(listener);
+		throw noMediaControl();
+	}
 
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static interface OnSession2TokensChangedListener {
-        void onSession2TokensChanged(java.util.List<android.media.Session2Token> arg0);
-    }
+	public String getMediaKeyEventSessionPackageName() {
+		throw noMediaControl();
+	}
+
+	public void removeOnMediaKeyEventSessionChangedListener(OnMediaKeyEventSessionChangedListener listener) {
+		Objects.requireNonNull(listener);
+	}
+
+	public interface OnSession2TokensChangedListener {
+		void onSession2TokensChanged(List<Session2Token> tokens);
+	}
+
+	private static final IdentityHashMap<OnSession2TokensChangedListener, Handler> listeners = new IdentityHashMap<>();
+	private static List<Session2Token> lastTokens = new ArrayList<>();
+
+	public List<Session2Token> getSession2Tokens() {
+		return new MediaCommunicationManager().getSession2Tokens();
+	}
+
+	public void addOnSession2TokensChangedListener(OnSession2TokensChangedListener listener) {
+		addOnSession2TokensChangedListener(listener, new Handler(android.os.Looper.getMainLooper()));
+	}
+
+	public void addOnSession2TokensChangedListener(OnSession2TokensChangedListener listener, Handler handler) {
+		Objects.requireNonNull(listener);
+		Objects.requireNonNull(handler);
+		synchronized (listeners) {
+			// A private handler lets removal cancel only this listener's pending updates.
+			if (!listeners.containsKey(listener))
+				listeners.put(listener, new Handler(handler.getLooper()));
+		}
+	}
+
+	public void removeOnSession2TokensChangedListener(OnSession2TokensChangedListener listener) {
+		Objects.requireNonNull(listener);
+		synchronized (listeners) {
+			Handler handler = listeners.remove(listener);
+			if (handler != null)
+				handler.removeCallbacksAndMessages(null);
+		}
+	}
+
+	public void notifySession2Created(Session2Token token) {
+		if (Objects.requireNonNull(token).getType() != Session2Token.TYPE_SESSION)
+			throw new IllegalArgumentException("Expected session token");
+		if (token.getUid() != android.os.Process.myUid())
+			throw new SecurityException("Session belongs to another UID");
+		updateTokens();
+	}
+
+	/** @hide The local registry commits this change before queuing callbacks. */
+	public static void atlSession2Closed(Session2Token token) {
+		updateTokens();
+	}
+
+	private static void updateTokens() {
+		List<Session2Token> tokens = new MediaCommunicationManager().getSession2Tokens();
+		synchronized (listeners) {
+			if (lastTokens.equals(tokens))
+				return;
+			lastTokens = tokens;
+			for (OnSession2TokensChangedListener listener : listeners.keySet())
+				listeners.get(listener).post(() -> listener.onSession2TokensChanged(new ArrayList<>(tokens)));
+		}
+	}
 }

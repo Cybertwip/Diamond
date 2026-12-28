@@ -7,14 +7,11 @@ import android.os.Parcelable;
 import java.util.Arrays;
 import java.util.Objects;
 
-/* AOSP media/java/android/media/AudioPlaybackConfiguration.java. ATL has no AudioService, so no instance is ever
- * handed out (AudioManager.getActivePlaybackConfigurations() returns an empty list and AudioPlaybackCallback never
- * fires); the type carries the same fields and parcel layout as AOSP. The IPlayer binder of the parcel (AudioService
- * only, a player proxy) is written as null and ignored on reading, as AOSP does for a configuration without a
- * player shell. */
+/* AOSP media/java/android/media/AudioPlaybackConfiguration.java. ATL tracks the app's active outputs.
+ * The parcel retains the AOSP layout with a null IPlayer binder because ATL has no player proxy. */
 public final class AudioPlaybackConfiguration implements Parcelable {
 	private static final int[] PLAYER_DEVICEIDS_INVALID = new int[0];
-	private static final int PLAYER_STATE_IDLE = 1;
+	private static final int PLAYER_STATE_STARTED = 2;
 
 	private final int mPlayerIId;
 	private int mPlayerType;
@@ -29,16 +26,17 @@ public final class AudioPlaybackConfiguration implements Parcelable {
 	private FormatInfo mFormatInfo;
 	private int mMutedState;
 
-	AudioPlaybackConfiguration(int piid, int playerType, int uid, int pid, AudioAttributes attributes, int sessionId) {
+	/* Public playback snapshots omit the player's process, type, session and routing details. */
+	AudioPlaybackConfiguration(int piid, AudioAttributes attributes) {
 		mPlayerIId = piid;
-		mPlayerType = playerType;
-		mClientUid = uid;
-		mClientPid = pid;
+		mPlayerType = -1;
+		mClientUid = -1;
+		mClientPid = -1;
 		mMutedState = 0;
 		mDeviceIds = PLAYER_DEVICEIDS_INVALID;
-		mPlayerState = PLAYER_STATE_IDLE;
+		mPlayerState = PLAYER_STATE_STARTED;
 		mPlayerAttr = attributes;
-		mSessionId = sessionId;
+		mSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE;
 		mFormatInfo = FormatInfo.DEFAULT;
 	}
 

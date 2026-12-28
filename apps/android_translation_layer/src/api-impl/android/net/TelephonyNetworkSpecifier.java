@@ -23,6 +23,11 @@ public final class TelephonyNetworkSpecifier extends NetworkSpecifier implements
         return mSubId;
     }
 
+    @Override
+    public boolean canBeSatisfiedBy(@Nullable NetworkSpecifier other) {
+        return equals(other);
+    }
+
     
     public static final @NonNull Creator<TelephonyNetworkSpecifier> CREATOR =
             new Creator<TelephonyNetworkSpecifier>() {

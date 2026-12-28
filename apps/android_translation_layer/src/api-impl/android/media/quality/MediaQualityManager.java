@@ -1,32 +1,321 @@
 package android.media.quality;
 
-/* AOSP frameworks/base/media/java/android/media/quality/MediaQualityManager.java (public API surface; no TV service in ATL, bodies follow the AOSP no-service path) */
+import android.content.Context;
+import android.os.Bundle;
+import android.os.PersistableBundle;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.Executor;
+import java.util.function.Consumer;
+
+/**
+ * Package-local picture and sound profiles. ATL has no TV processing HAL, so
+ * profile handles remain NONE and hardware capability queries report unavailable.
+ */
 public final class MediaQualityManager {
-    public void addActiveProcessingPictureListener(java.util.concurrent.Executor arg0, java.util.function.Consumer<java.util.List<android.media.quality.ActiveProcessingPicture>> arg1) {  }
-    public void createPictureProfile(android.media.quality.PictureProfile arg0) {  }
-    public void createSoundProfile(android.media.quality.SoundProfile arg0) {  }
-    public java.util.List<android.media.quality.PictureProfile> getAvailablePictureProfiles(android.media.quality.MediaQualityManager.ProfileQueryParams arg0) { return new java.util.ArrayList<>(); }
-    public java.util.List<android.media.quality.SoundProfile> getAvailableSoundProfiles(android.media.quality.MediaQualityManager.ProfileQueryParams arg0) { return new java.util.ArrayList<>(); }
-    public java.util.List<android.media.quality.ParameterCapability> getParameterCapabilities(java.util.List<java.lang.String> arg0) { return new java.util.ArrayList<>(); }
-    public android.media.quality.PictureProfile getPictureProfile(int arg0, String arg1, android.media.quality.MediaQualityManager.ProfileQueryParams arg2) { return null; }
-    public android.media.quality.SoundProfile getSoundProfile(int arg0, String arg1, android.media.quality.MediaQualityManager.ProfileQueryParams arg2) { return null; }
+    private static final Map<String, Profiles> packages = new LinkedHashMap<>();
+    private final Profiles profiles;
+
+    public MediaQualityManager() {
+        this("");
+    }
+
+    public MediaQualityManager(Context context) {
+        this(Objects.requireNonNull(context.getPackageName()));
+    }
+
+    private MediaQualityManager(String owner) {
+        synchronized (packages) {
+            profiles = packages.computeIfAbsent(owner, Profiles::new);
+        }
+    }
+
+    private static final class Registration<C> {
+        final Executor executor;
+        final C callback;
+        volatile boolean active = true;
+
+        Registration(Executor executor, C callback) {
+            this.executor = Objects.requireNonNull(executor);
+            this.callback = Objects.requireNonNull(callback);
+        }
+    }
+
+    private static final class Callbacks<C> {
+        private final List<Registration<C>> registrations = new ArrayList<>();
+
+        synchronized void add(Executor executor, C callback) {
+            registrations.add(new Registration<>(executor, callback));
+        }
+
+        synchronized void remove(C callback) {
+            Objects.requireNonNull(callback);
+            for (int i = 0; i < registrations.size(); ++i) {
+                if (registrations.get(i).callback == callback) {
+                    registrations.remove(i).active = false;
+                    return;
+                }
+            }
+        }
+
+        void dispatch(Consumer<C> event) {
+            List<Registration<C>> snapshot;
+            synchronized (this) {
+                snapshot = new ArrayList<>(registrations);
+            }
+            for (Registration<C> item : snapshot) {
+                item.executor.execute(() -> {
+                    if (item.active)
+                        event.accept(item.callback);
+                });
+            }
+        }
+    }
+
+    private enum Change { ADD, UPDATE, REMOVE }
+
+    private static final class Entry {
+        final String name;
+        final String inputId;
+        final String owner;
+        final int type;
+        final PersistableBundle parameters;
+
+        Entry(int type, String name, String inputId, String owner, PersistableBundle parameters) {
+            this.type = type;
+            this.name = name;
+            this.inputId = inputId;
+            this.owner = owner;
+            this.parameters = parameters; // getParameters() already returned an isolated copy
+        }
+
+        PersistableBundle parameters(boolean include) {
+            return include ? parameters : PersistableBundle.EMPTY;
+        }
+    }
+
+    private static abstract class Store<P, C> {
+        private final Map<String, Entry> entries = new LinkedHashMap<>();
+        private final String owner;
+        final Callbacks<C> callbacks = new Callbacks<>();
+
+        Store(String owner) {
+            this.owner = owner;
+        }
+
+        abstract P snapshot(String id, String owner, Entry entry, boolean include);
+        abstract void notify(C callback, Change change, String id, P profile);
+        abstract void error(C callback, String id, int code);
+
+        private String find(String name) {
+            for (Map.Entry<String, Entry> item : entries.entrySet()) {
+                if (item.getValue().name.equals(name))
+                    return item.getKey();
+            }
+            return null;
+        }
+
+        synchronized P get(int type, String name, ProfileQueryParams params) {
+            String id = find(name);
+            if (id == null || entries.get(id).type != type)
+                return null;
+            return snapshot(id, owner, entries.get(id), params != null && params.areParametersIncluded());
+        }
+
+        synchronized List<P> list(ProfileQueryParams params) {
+            List<P> result = new ArrayList<>(entries.size());
+            boolean include = params != null && params.areParametersIncluded();
+            for (Map.Entry<String, Entry> item : entries.entrySet())
+                result.add(snapshot(item.getKey(), owner, item.getValue(), include));
+            return result;
+        }
+
+        // Both profile types use the same application type and error codes.
+        private int validate(Change change, String id, Entry value) {
+            if (change != Change.ADD && !entries.containsKey(id))
+                return PictureProfile.ERROR_INVALID_ARGUMENT;
+            if (change == Change.REMOVE)
+                return 0;
+            if (value.type == PictureProfile.TYPE_SYSTEM || (value.owner != null && !value.owner.equals(owner)))
+                return PictureProfile.ERROR_NO_PERMISSION;
+            if (value.type != PictureProfile.TYPE_APPLICATION || value.name == null || value.name.isEmpty())
+                return PictureProfile.ERROR_INVALID_ARGUMENT;
+            String existing = find(value.name);
+            if (existing != null && !existing.equals(id))
+                return PictureProfile.ERROR_DUPLICATE;
+            return 0;
+        }
+
+        void change(Change change, String id, Entry value) {
+            int result;
+            Entry changed;
+            synchronized (this) {
+                result = validate(change, id, value);
+                if (result != 0) {
+                    changed = null;
+                } else if (change == Change.REMOVE) {
+                    changed = entries.remove(id);
+                } else {
+                    entries.put(id, value);
+                    changed = value;
+                }
+            }
+            // Direct executors may reenter through a callback. Never call them under the store lock.
+            if (result != 0) {
+                callbacks.dispatch(callback -> error(callback, change == Change.ADD ? null : id, result));
+            } else {
+                callbacks.dispatch(callback -> notify(callback, change, id, snapshot(id, owner, changed, true)));
+            }
+        }
+    }
+
+    private static final class Profiles {
+        final Store<PictureProfile, PictureProfileCallback> pictures;
+        final Store<SoundProfile, SoundProfileCallback> sounds;
+
+        Profiles(String owner) {
+            pictures = new Store<PictureProfile, PictureProfileCallback>(owner) {
+                @Override PictureProfile snapshot(String id, String owner, Entry value, boolean include) {
+                    return new PictureProfile(id, value.type, value.name, value.inputId, owner,
+                            value.parameters(include), PictureProfileHandle.NONE);
+                }
+
+                @Override void notify(PictureProfileCallback cb, Change change, String id, PictureProfile profile) {
+                    switch (change) {
+                        case ADD: cb.onPictureProfileAdded(id, profile); break;
+                        case UPDATE: cb.onPictureProfileUpdated(id, profile); break;
+                        case REMOVE: cb.onPictureProfileRemoved(id, profile); break;
+                    }
+                }
+
+                @Override void error(PictureProfileCallback cb, String id, int code) {
+                    cb.onError(id, code);
+                }
+            };
+            sounds = new Store<SoundProfile, SoundProfileCallback>(owner) {
+                @Override SoundProfile snapshot(String id, String owner, Entry value, boolean include) {
+                    return new SoundProfile(id, value.type, value.name, value.inputId, owner,
+                            value.parameters(include), SoundProfileHandle.NONE);
+                }
+
+                @Override void notify(SoundProfileCallback cb, Change change, String id, SoundProfile profile) {
+                    switch (change) {
+                        case ADD: cb.onSoundProfileAdded(id, profile); break;
+                        case UPDATE: cb.onSoundProfileUpdated(id, profile); break;
+                        case REMOVE: cb.onSoundProfileRemoved(id, profile); break;
+                    }
+                }
+
+                @Override void error(SoundProfileCallback cb, String id, int code) {
+                    cb.onError(id, code);
+                }
+            };
+        }
+    }
+
+    private static Entry entry(PictureProfile profile) {
+        return new Entry(profile.getProfileType(), profile.getName(), profile.getInputId(),
+                profile.getPackageName(), profile.getParameters());
+    }
+
+    private static Entry entry(SoundProfile profile) {
+        return new Entry(profile.getProfileType(), profile.getName(), profile.getInputId(),
+                profile.getPackageName(), profile.getParameters());
+    }
+
+    public void createPictureProfile(PictureProfile profile) {
+        profiles.pictures.change(Change.ADD, UUID.randomUUID().toString(), entry(profile));
+    }
+
+    public void createSoundProfile(SoundProfile profile) {
+        profiles.sounds.change(Change.ADD, UUID.randomUUID().toString(), entry(profile));
+    }
+
+    public void updatePictureProfile(String id, PictureProfile profile) {
+        profiles.pictures.change(Change.UPDATE, id, entry(profile));
+    }
+
+    public void updateSoundProfile(String id, SoundProfile profile) {
+        profiles.sounds.change(Change.UPDATE, id, entry(profile));
+    }
+
+    public void removePictureProfile(String id) {
+        profiles.pictures.change(Change.REMOVE, id, null);
+    }
+
+    public void removeSoundProfile(String id) {
+        profiles.sounds.change(Change.REMOVE, id, null);
+    }
+
+    public List<PictureProfile> getAvailablePictureProfiles(ProfileQueryParams params) {
+        return profiles.pictures.list(params);
+    }
+
+    public List<SoundProfile> getAvailableSoundProfiles(ProfileQueryParams params) {
+        return profiles.sounds.list(params);
+    }
+
+    public PictureProfile getPictureProfile(int type, String name, ProfileQueryParams params) {
+        return profiles.pictures.get(type, name, params);
+    }
+
+    public SoundProfile getSoundProfile(int type, String name, ProfileQueryParams params) {
+        return profiles.sounds.get(type, name, params);
+    }
+
+    public void registerPictureProfileCallback(Executor executor, PictureProfileCallback callback) {
+        profiles.pictures.callbacks.add(executor, callback);
+    }
+
+    public void unregisterPictureProfileCallback(PictureProfileCallback callback) {
+        profiles.pictures.callbacks.remove(callback);
+    }
+
+    public void registerSoundProfileCallback(Executor executor, SoundProfileCallback callback) {
+        profiles.sounds.callbacks.add(executor, callback);
+    }
+
+    public void unregisterSoundProfileCallback(SoundProfileCallback callback) {
+        profiles.sounds.callbacks.remove(callback);
+    }
+
+    public List<ParameterCapability> getParameterCapabilities(List<String> keys) {
+        List<ParameterCapability> result = new ArrayList<>(keys.size());
+        for (String key : keys)
+            result.add(new ParameterCapability(Objects.requireNonNull(key), false, ParameterCapability.TYPE_NONE, Bundle.EMPTY));
+        return result;
+    }
+
+    private final Callbacks<AmbientBacklightCallback> backlights = new Callbacks<>();
+    private final Callbacks<Consumer<List<ActiveProcessingPicture>>> activePictures = new Callbacks<>();
+
+    public void registerAmbientBacklightCallback(Executor executor, AmbientBacklightCallback callback) {
+        backlights.add(executor, callback);
+    }
+
+    public void unregisterAmbientBacklightCallback(AmbientBacklightCallback callback) {
+        backlights.remove(callback);
+    }
+
+    public void addActiveProcessingPictureListener(Executor executor, Consumer<List<ActiveProcessingPicture>> listener) {
+        activePictures.add(executor, listener);
+    }
+
+    public void removeActiveProcessingPictureListener(Consumer<List<ActiveProcessingPicture>> listener) {
+        activePictures.remove(listener);
+    }
+
+    // No per-zone backlight or automatic TV processing on this device.
     public boolean isAmbientBacklightEnabled() { return false; }
     public boolean isAutoPictureQualityEnabled() { return false; }
     public boolean isAutoSoundQualityEnabled() { return false; }
     public boolean isSuperResolutionEnabled() { return false; }
-    public void registerAmbientBacklightCallback(java.util.concurrent.Executor arg0, android.media.quality.MediaQualityManager.AmbientBacklightCallback arg1) {  }
-    public void registerPictureProfileCallback(java.util.concurrent.Executor arg0, android.media.quality.MediaQualityManager.PictureProfileCallback arg1) {  }
-    public void registerSoundProfileCallback(java.util.concurrent.Executor arg0, android.media.quality.MediaQualityManager.SoundProfileCallback arg1) {  }
-    public void removeActiveProcessingPictureListener(java.util.function.Consumer<java.util.List<android.media.quality.ActiveProcessingPicture>> arg0) {  }
-    public void removePictureProfile(String arg0) {  }
-    public void removeSoundProfile(String arg0) {  }
-    public void setAmbientBacklightEnabled(boolean arg0) {  }
-    public void setAmbientBacklightSettings(android.media.quality.AmbientBacklightSettings arg0) {  }
-    public void unregisterAmbientBacklightCallback(android.media.quality.MediaQualityManager.AmbientBacklightCallback arg0) {  }
-    public void unregisterPictureProfileCallback(android.media.quality.MediaQualityManager.PictureProfileCallback arg0) {  }
-    public void unregisterSoundProfileCallback(android.media.quality.MediaQualityManager.SoundProfileCallback arg0) {  }
-    public void updatePictureProfile(String arg0, android.media.quality.PictureProfile arg1) {  }
-    public void updateSoundProfile(String arg0, android.media.quality.SoundProfile arg1) {  }
+    public void setAmbientBacklightEnabled(boolean enabled) {}
+    public void setAmbientBacklightSettings(AmbientBacklightSettings settings) {}
 
     public static interface AmbientBacklightCallback {
         void onAmbientBacklightEvent(android.media.quality.AmbientBacklightEvent arg0);

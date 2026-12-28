@@ -1,7 +1,17 @@
+// SPDX-License-Identifier: GPL-3.0-only
 package android.media;
 
-/* AOSP frameworks/base/media/java/android/media/MediaCommunicationManager.java (public API surface; no backing service in ATL, bodies follow the AOSP no-service path) */
+import java.util.ArrayList;
+import java.util.List;
+
+@Deprecated
 public class MediaCommunicationManager {
-    @Deprecated public java.util.List<android.media.Session2Token> getSession2Tokens() { return new java.util.ArrayList<>(); }
-    @Deprecated public int getVersion() { return 0; }
+	public List<Session2Token> getSession2Tokens() {
+		synchronized (MediaSession2.LOCK) {
+			return new ArrayList<>(MediaSession2.sessions.keySet());
+		}
+	}
+
+	// Android 16 media communication API version.
+	public int getVersion() { return 1; }
 }

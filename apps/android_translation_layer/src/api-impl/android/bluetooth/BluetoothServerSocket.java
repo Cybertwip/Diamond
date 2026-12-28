@@ -38,8 +38,15 @@ public final class BluetoothServerSocket implements Closeable {
 		if (mClosed)
 			throw new IOException("bt socket is not in listen state");
 		BluetoothSocketManager.Connection c = mProfile.take(timeout);
-		BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-		return new BluetoothSocket(adapter.getRemoteDevice(c.address), mType, c);
+		try {
+			BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+			if (mClosed || adapter == null)
+				throw new IOException("Bluetooth server is no longer listening");
+			return new BluetoothSocket(adapter.getRemoteDevice(c.address), mType, c);
+		} catch (IOException | RuntimeException e) {
+			try { c.fd.close(); } catch (IOException close) { e.addSuppressed(close); }
+			throw e;
+		}
 	}
 
 	public void close() throws IOException {
@@ -54,11 +61,19 @@ public final class BluetoothServerSocket implements Closeable {
 
 	/* RFCOMM servers have no PSM: AOSP returns -1 for them */
 	public int getPsm() {
-		return -1;
+		return getChannel();
 	}
 
 	@Override
 	public String toString() {
-		return "ServerSocket: Type: TYPE_RFCOMM";
+		String type;
+		switch (mType) {
+			case BluetoothSocket.TYPE_RFCOMM: type = "TYPE_RFCOMM"; break;
+			case BluetoothSocket.TYPE_L2CAP: type = "TYPE_L2CAP"; break;
+			case BluetoothSocket.TYPE_L2CAP_LE: type = "TYPE_L2CAP_LE"; break;
+			case BluetoothSocket.TYPE_SCO: type = "TYPE_SCO"; break;
+			default: type = "";
+		}
+		return "ServerSocket: Type: " + type + " Channel: " + getChannel();
 	}
 }

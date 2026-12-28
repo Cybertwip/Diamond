@@ -45,6 +45,7 @@ import android.media.AudioManager;
 import android.media.MediaRouter;
 import android.media.projection.MediaProjectionManager;
 import android.media.metrics.MediaMetricsManager;
+import android.media.quality.MediaQualityManager;
 import android.media.session.MediaSessionManager;
 import android.media.tv.TvInputManager;
 import android.net.ConnectivityManager;
@@ -327,14 +328,14 @@ public final class SystemServiceRegistry {
                 new CachedServiceFetcher<AppOpsManager>() {
             @Override
             public AppOpsManager createService(ContextImpl ctx) {
-                return new AppOpsManager();
+                return new AppOpsManager(ctx);
             }});
 
         registerService(Context.USER_SERVICE, UserManager.class,
                 new CachedServiceFetcher<UserManager>() {
             @Override
             public UserManager createService(ContextImpl ctx) {
-                return new UserManager();
+                return new UserManager(ctx);
             }});
 
         registerService(Context.LAUNCHER_APPS_SERVICE, android.content.pm.LauncherApps.class,
@@ -418,7 +419,7 @@ public final class SystemServiceRegistry {
                 new CachedServiceFetcher<DevicePolicyManager>() {
             @Override
             public DevicePolicyManager createService(ContextImpl ctx) {
-                return new DevicePolicyManager();
+                return new DevicePolicyManager(ctx);
             }});
 
         registerService(Context.DROPBOX_SERVICE, DropBoxManager.class,
@@ -529,7 +530,7 @@ public final class SystemServiceRegistry {
                 new CachedServiceFetcher<ShortcutManager>() {
             @Override
             public ShortcutManager createService(ContextImpl ctx) {
-                return new ShortcutManager();
+                return new ShortcutManager(ctx);
             }});
 
         registerService(Context.DOMAIN_VERIFICATION_SERVICE, DomainVerificationManager.class,
@@ -558,7 +559,7 @@ public final class SystemServiceRegistry {
                 new CachedServiceFetcher<SubscriptionManager>() {
             @Override
             public SubscriptionManager createService(ContextImpl ctx) {
-                return new SubscriptionManager();
+                return new SubscriptionManager(ctx);
             }});
 
         registerService(Context.CARRIER_CONFIG_SERVICE, CarrierConfigManager.class,
@@ -629,6 +630,14 @@ public final class SystemServiceRegistry {
             @Override
             public MediaMetricsManager createService(ContextImpl ctx) {
                 return new MediaMetricsManager();
+            }});
+
+        registerService(Context.MEDIA_QUALITY_SERVICE, MediaQualityManager.class,
+                new CachedServiceFetcher<MediaQualityManager>() {
+            @Override
+            public MediaQualityManager createService(ContextImpl ctx) {
+                return ctx.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEVISION)
+                        ? new MediaQualityManager(ctx) : null;
             }});
     }
 

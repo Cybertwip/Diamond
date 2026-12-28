@@ -7,6 +7,7 @@
 #include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/pixfmt.h>
+#include <limits.h>
 #include <stdio.h>
 
 #include <gdk/gdk.h>
@@ -410,19 +411,24 @@ JNIEXPORT void JNICALL Java_android_media_MediaCodec_native_1configure_1video(JN
 	if (csd1)
 		pps_size = get_nio_buffer_size(env, csd1);
 
-	size_t extradata_size = sps_size + pps_size;
+	/* Each CSD buffer covers only its own remaining bytes. Leave the decoder padding zeroed. */
+	if (sps_size < 0 || pps_size < 0 || sps_size > INT_MAX - pps_size - AV_INPUT_BUFFER_PADDING_SIZE) {
+		(*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalArgumentException"), "Invalid codec data size");
+		return;
+	}
+	size_t extradata_size = (size_t)sps_size + pps_size;
 	uint8_t *extradata = av_mallocz(extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
-	if (csd0) {
-		memcpy(extradata, get_nio_buffer(env, csd0, &array_ref, &array), extradata_size);
+	if (!extradata) {
+		(*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/OutOfMemoryError"), "Codec data");
+		return;
+	}
+	if (sps_size) {
+		memcpy(extradata, get_nio_buffer(env, csd0, &array_ref, &array), sps_size);
 		release_nio_buffer(env, array_ref, array);
 	}
-	if (csd1) {
-		memcpy(extradata + sps_size, get_nio_buffer(env, csd1, &array_ref, &array), extradata_size);
+	if (pps_size) {
+		memcpy(extradata + sps_size, get_nio_buffer(env, csd1, &array_ref, &array), pps_size);
 		release_nio_buffer(env, array_ref, array);
-	}
-
-	for (int i = 0; i < extradata_size; i++) {
-		printf("extradata[%d] = %x\n", i, extradata[i]);
 	}
 
 	/* For some reason, using AVCodecContext.extradata doesn't work with livestreams.

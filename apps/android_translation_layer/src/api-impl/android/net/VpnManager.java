@@ -1,13 +1,44 @@
 package android.net;
 
-/* AOSP frameworks/base/net/VpnManager.java (public API surface; no backing network service in ATL, bodies follow the AOSP no-service path) */
+/**
+ * Keep the unapproved profile state local to this manager. The Android consent
+ * service is absent on ATL. No profile keys or credentials are persisted.
+ */
 public class VpnManager {
-    public void deleteProvisionedVpnProfile() {  }
-    public android.net.VpnProfileState getProvisionedVpnProfileState() { return null; }
-    public android.content.Intent provisionVpnProfile(android.net.PlatformVpnProfile arg0) { return null; }
-    @Deprecated public void startProvisionedVpnProfile() {  }
-    public String startProvisionedVpnProfileSession() { return null; }
-    public void stopProvisionedVpnProfile() {  }
+    private VpnProfileState state;
+
+    public synchronized void deleteProvisionedVpnProfile() {
+        state = null;
+    }
+
+    public synchronized VpnProfileState getProvisionedVpnProfileState() {
+        return state;
+    }
+
+    public synchronized android.content.Intent provisionVpnProfile(PlatformVpnProfile profile) {
+        int type = java.util.Objects.requireNonNull(profile).getType();
+        if (type != PlatformVpnProfile.TYPE_IKEV2_IPSEC_PSK
+                && type != PlatformVpnProfile.TYPE_IKEV2_IPSEC_RSA
+                && type != PlatformVpnProfile.TYPE_IKEV2_IPSEC_USER_PASS)
+            throw new IllegalArgumentException(Integer.toString(type));
+        state = new VpnProfileState(VpnProfileState.STATE_DISCONNECTED, null, false, false);
+        return VpnService.prepare(null);
+    }
+
+    @Deprecated public void startProvisionedVpnProfile() {
+        startProvisionedVpnProfileSession();
+    }
+
+    public synchronized String startProvisionedVpnProfileSession() {
+        if (state == null) throw new IllegalStateException(VpnService.SERVICE_INTERFACE);
+        throw new SecurityException(VpnService.SERVICE_INTERFACE);
+    }
+
+    public synchronized void stopProvisionedVpnProfile() {
+        if (state != null && state.getState() != VpnProfileState.STATE_DISCONNECTED)
+            state = new VpnProfileState(VpnProfileState.STATE_DISCONNECTED, null, false, false);
+    }
+
     public static final String ACTION_VPN_MANAGER_EVENT = "android.net.action.VPN_MANAGER_EVENT";
     public static final String CATEGORY_EVENT_ALWAYS_ON_STATE_CHANGED = "android.net.category.EVENT_ALWAYS_ON_STATE_CHANGED";
     public static final String CATEGORY_EVENT_DEACTIVATED_BY_USER = "android.net.category.EVENT_DEACTIVATED_BY_USER";

@@ -17,42 +17,65 @@
 package android.view;
 
 import android.os.IBinder;
+import android.os.IInterface;
+import android.os.Parcel;
+import android.os.RemoteException;
 
 /**
  * {@link DragAndDropPermissions} controls the access permissions for the content URIs associated
  * with a {@link DragEvent}.
  *
- * ATL: the app reads a dropped file through its path (the desktop gave it to the app), there are no URI
- * grants to take or release; the API is AOSP's.
+ * Desktop drops without a grant have no permission token. For drops carrying one, its owner
+ * decides whether the activity or transient grant can be taken.
  */
 public final class DragAndDropPermissions {
-	private final Object mDragAndDropPermissions;
+	private final IBinder mDragAndDropPermissions;
 
 	/** @hide null if the drag carries no content URIs */
 	public static DragAndDropPermissions obtain(DragEvent dragEvent) {
-		if (dragEvent.getDragAndDropPermissions() == null) {
-			return null;
-		}
-		return new DragAndDropPermissions(dragEvent.getDragAndDropPermissions());
+		Object token = dragEvent.getDragAndDropPermissions();
+		if (token instanceof IInterface)
+			token = ((IInterface) token).asBinder();
+		return token instanceof IBinder ? new DragAndDropPermissions((IBinder) token) : null;
 	}
 
-	private DragAndDropPermissions(Object dragAndDropPermissions) {
+	private DragAndDropPermissions(IBinder dragAndDropPermissions) {
 		mDragAndDropPermissions = dragAndDropPermissions;
 	}
 
 	/** @hide take permissions, binding their lifetime to the activity */
 	public boolean take(IBinder activityToken) {
-		return true;
+		return transact(IBinder.FIRST_CALL_TRANSACTION, activityToken);
 	}
 
 	/** @hide take permissions transiently */
 	public boolean takeTransient() {
-		return true;
+		return transact(IBinder.FIRST_CALL_TRANSACTION + 1, null);
 	}
 
 	/**
 	 * Revoke permissions explicitly.
 	 */
 	public void release() {
+		transact(IBinder.FIRST_CALL_TRANSACTION + 2, null);
+	}
+
+	private boolean transact(int code, IBinder activityToken) {
+		Parcel data = Parcel.obtain();
+		Parcel reply = Parcel.obtain();
+		try {
+			data.writeInterfaceToken("com.android.internal.view.IDragAndDropPermissions");
+			if (code == IBinder.FIRST_CALL_TRANSACTION)
+				data.writeStrongBinder(activityToken);
+			if (!mDragAndDropPermissions.transact(code, data, reply, 0))
+				return false;
+			reply.readException();
+			return true;
+		} catch (RemoteException e) {
+			return false;
+		} finally {
+			reply.recycle();
+			data.recycle();
+		}
 	}
 }

@@ -397,9 +397,9 @@ public class NotificationManager {
 	public static final int INTERRUPTION_FILTER_NONE = 3;
 	public static final int INTERRUPTION_FILTER_ALARMS = 4;
 
-	/* AOSP: zenModeToInterruptionFilter(getZenMode()); ATL has no Do Not Disturb, the zen mode is off */
+	/* Dashboard alert mode controls interruptions independently from app permission. */
 	public final int getCurrentInterruptionFilter() {
-		return INTERRUPTION_FILTER_ALL;
+		return android.os.DiamondState.read().alerts() ? INTERRUPTION_FILTER_ALL : INTERRUPTION_FILTER_NONE;
 	}
 
 	/* AOSP: Do Not Disturb access is granted by the user in the settings, which ATL does not have */

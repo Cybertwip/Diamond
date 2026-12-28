@@ -1,6 +1,7 @@
 package android.view.accessibility;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.provider.Settings.Secure;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -127,8 +128,12 @@ public class AccessibilityManager {
 		}
 	}
 
-	/* there is no accessibility timeout preference, so like AOSP without one keep the app's timeout */
 	public int getRecommendedTimeoutMillis(int originalTimeout, int uiContentFlags) {
-		return originalTimeout;
+		int timeout = originalTimeout;
+		if ((uiContentFlags & FLAG_CONTENT_CONTROLS) != 0)
+			timeout = Math.max(timeout, Secure.getInt(null, Secure.ACCESSIBILITY_INTERACTIVE_UI_TIMEOUT_MS, 0));
+		if ((uiContentFlags & (FLAG_CONTENT_ICONS | FLAG_CONTENT_TEXT)) != 0)
+			timeout = Math.max(timeout, Secure.getInt(null, Secure.ACCESSIBILITY_NON_INTERACTIVE_UI_TIMEOUT_MS, 0));
+		return timeout;
 	}
 }

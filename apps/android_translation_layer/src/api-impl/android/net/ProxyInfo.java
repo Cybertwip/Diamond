@@ -171,7 +171,7 @@ public class ProxyInfo implements Parcelable {
             mPort = source.getPort();
             mPacFileUrl = source.mPacFileUrl;
             mExclusionList = source.getExclusionListAsString();
-            mParsedExclusionList = source.mParsedExclusionList;
+            mParsedExclusionList = source.getExclusionList();
         } else {
             mHost = null;
             mPort = 0;
@@ -221,7 +221,7 @@ public class ProxyInfo implements Parcelable {
      * of hosts for which the proxy is ignored.
      */
     public String[] getExclusionList() {
-        return mParsedExclusionList;
+        return mParsedExclusionList == null ? null : mParsedExclusionList.clone();
     }
 
     /**
@@ -299,7 +299,7 @@ public class ProxyInfo implements Parcelable {
         if (!Uri.EMPTY.equals(p.mPacFileUrl)) {
             return false;
         }
-        if (mExclusionList != null && !mExclusionList.equals(p.getExclusionListAsString())) {
+        if (!java.util.Objects.equals(mExclusionList, p.mExclusionList)) {
             return false;
         }
         if (mHost != null && p.getHost() != null && mHost.equals(p.getHost()) == false) {

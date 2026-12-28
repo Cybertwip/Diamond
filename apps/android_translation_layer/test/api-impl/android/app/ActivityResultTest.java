@@ -12,6 +12,12 @@ import android.net.Uri;
 import android.os.Looper;
 import android.os.Message;
 import android.os.MessageQueue;
+import android.system.ErrnoException;
+import android.system.OsConstants;
+import java.io.FileDescriptor;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -289,6 +295,118 @@ public class ActivityResultTest extends TestCase {
 		assertTrue(foreground.isForegroundService());
 		normal.cancel();
 		foreground.cancel();
+	}
+
+	public void testInstallerResumesInsidePreallocatedApk() throws Exception {
+		PackageInstaller installer = new PackageInstaller("test.host");
+		int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+		try (PackageInstaller.Session session = installer.openSession(id)) {
+			try (OutputStream first = session.openWrite("base.apk", 0, 8)) {
+				first.write(new byte[]{1, 2, 3, 4});
+				session.fsync(first);
+			}
+			try (InputStream in = session.openRead("base.apk")) {
+				assertEquals(8, in.available());
+			}
+			try (OutputStream resumed = session.openWrite("base.apk", 2, 8)) {
+				resumed.write(new byte[]{5, 6, 7, 8, 9, 10});
+			}
+			try (OutputStream split = session.openWrite("split.apk", 0, -1)) {
+				split.write(11);
+			}
+			try (InputStream in = session.openRead("base.apk")) {
+				for (int value : new int[]{1, 2, 5, 6, 7, 8, 9, 10})
+					assertEquals(value, in.read());
+				assertEquals(-1, in.read());
+			}
+			try (InputStream in = session.openRead("split.apk")) {
+				assertEquals(11, in.read());
+				assertEquals(-1, in.read());
+			}
+		} finally {
+			installer.abandonSession(id);
+		}
+	}
+
+	public void testInstallerOnlyFallsBackForUnsupportedReservation() throws Exception {
+		PackageInstaller installer = new PackageInstaller("test.host");
+		int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+		libcore.io.Os original = libcore.io.Libcore.os;
+		try (PackageInstaller.Session session = installer.openSession(id)) {
+			for (int errno : new int[] { OsConstants.EOPNOTSUPP, OsConstants.ENOSYS, OsConstants.ENOSPC, OsConstants.EIO }) {
+				libcore.io.Libcore.os = new libcore.io.ForwardingOs(original) {
+					@Override public void posix_fallocate(FileDescriptor fd, long offset, long length) throws ErrnoException {
+						throw new ErrnoException("posix_fallocate", errno);
+					}
+				};
+				if (errno == OsConstants.ENOSPC || errno == OsConstants.EIO) {
+					try (OutputStream ignored = session.openWrite("base.apk", 0, 8)) {
+						fail();
+					} catch (IOException expected) {
+						assertEquals(errno, ((ErrnoException)expected.getCause()).errno);
+					}
+					continue;
+				}
+				try (OutputStream output = session.openWrite("base.apk", 2, 4)) {
+					output.write(17);
+				}
+				try (InputStream input = session.openRead("base.apk")) {
+					assertEquals(4, input.available());
+					assertEquals(2, input.skip(2));
+					assertEquals(17, input.read());
+				}
+			}
+		} finally {
+			libcore.io.Libcore.os = original;
+			installer.abandonSession(id);
+		}
+	}
+
+	public void testInstallerRejectsOpenWriterAcrossSessionHandles() throws Exception {
+		PackageInstaller installer = new PackageInstaller("test.host");
+		int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+		PendingIntent status = host.createPendingResult(18, new Intent("status"), PendingIntent.FLAG_MUTABLE);
+		try (PackageInstaller.Session first = installer.openSession(id);
+		     PackageInstaller.Session second = installer.openSession(id);
+		     OutputStream writer = first.openWrite("base.apk", 0, -1)) {
+			try {
+				second.commit(status.getIntentSender());
+				fail();
+			} catch (SecurityException expected) {}
+			writer.write(42);
+			second.abandon();
+			try {
+				writer.write(43);
+				fail();
+			} catch (IOException expected) {}
+			assertNull(installer.getSessionInfo(id));
+		} finally {
+			status.cancel();
+			if (installer.getSessionInfo(id) != null)
+				installer.abandonSession(id);
+		}
+	}
+
+	public void testFailedPreallocationDoesNotStrandSession() throws Exception {
+		PackageInstaller installer = new PackageInstaller("test.host");
+		int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+		PendingIntent status = host.createPendingResult(19, new Intent("status"), PendingIntent.FLAG_MUTABLE);
+		try (PackageInstaller.Session session = installer.openSession(id)) {
+			try (OutputStream ignored = session.openWrite("base.apk", 0, Long.MAX_VALUE)) {
+				fail();
+			} catch (IOException expected) {}
+			try (OutputStream out = session.openWrite("base.apk", 0, 1)) {
+				out.write(7);
+			}
+			session.commit(status.getIntentSender());
+			session.abandon();
+			pumpUntil(() -> !host.events.isEmpty());
+			assertEquals(PackageInstaller.STATUS_FAILURE_ABORTED, host.lastData.getIntExtra(PackageInstaller.EXTRA_STATUS, 99));
+		} finally {
+			status.cancel();
+			if (installer.getSessionInfo(id) != null)
+				installer.abandonSession(id);
+		}
 	}
 
 	// No APK is staged. The real session must report the error without invoking an installer.

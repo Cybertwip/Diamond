@@ -89,6 +89,40 @@ public class SignalStrength implements Parcelable {
                 new CellSignalStrengthLte(), new CellSignalStrengthNr());
     }
 
+    // Convert the modem's 0..100 quality to four bars. Keep unavailable dBm,
+    // ASU, and timing fields untouched. The level travels with the radio's
+    // existing parcel and copy fields.
+    static SignalStrength fromModem(int networkType, int quality) {
+        if (quality < 0 || quality > 100)
+            return null;
+        int level = (quality + 24) / 25;
+        SignalStrength value = new SignalStrength();
+        switch (networkType) {
+            case TelephonyManager.NETWORK_TYPE_GSM:
+            case TelephonyManager.NETWORK_TYPE_GPRS:
+            case TelephonyManager.NETWORK_TYPE_EDGE:
+                value.mGsm.setModemLevel(level);
+                break;
+            case TelephonyManager.NETWORK_TYPE_UMTS:
+            case TelephonyManager.NETWORK_TYPE_HSDPA:
+            case TelephonyManager.NETWORK_TYPE_HSUPA:
+            case TelephonyManager.NETWORK_TYPE_HSPA:
+            case TelephonyManager.NETWORK_TYPE_HSPAP:
+                value.mWcdma.setModemLevel(level);
+                break;
+            case TelephonyManager.NETWORK_TYPE_LTE:
+            case TelephonyManager.NETWORK_TYPE_LTE_CA:
+                value.mLte.setModemLevel(level);
+                break;
+            case TelephonyManager.NETWORK_TYPE_NR:
+                value.mNr.setModemLevel(level);
+                break;
+            default:
+                return null;
+        }
+        return value;
+    }
+
     /**
      * Constructor with all fields present
      *

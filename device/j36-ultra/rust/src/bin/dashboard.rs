@@ -3909,6 +3909,71 @@ impl PairPrompt {
 #[path = "../media_stream.rs"]
 mod media_stream;
 
+fn publish_android_state(path: &Path, snapshot: &[u8]) -> io::Result<()> {
+    let temp = path.with_extension("new");
+    let _ = fs::remove_file(&temp);
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o644).open(&temp)?;
+    file.write_all(snapshot)?;
+    fs::rename(temp, path)
+}
+
+// Only public state bits leave the dashboard. Never expose the credential or its metadata.
+// Version, interactive, keyguard visible, passcode enabled, alerts enabled (Android DiamondState).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AndroidSession {
+    interactive: bool,
+    locked: bool,
+    passcode: bool,
+    alerts: bool,
+}
+impl AndroidSession {
+    fn snapshot(self, enrolled: bool) -> [u8; 2] {
+        [1, self.interactive as u8 | (self.locked as u8) << 1
+            | ((self.passcode && enrolled) as u8) << 2 | (self.alerts as u8) << 3]
+    }
+}
+
+struct AndroidSessionPublisher {
+    worker: Service<AndroidSession>,
+    last: Option<AndroidSession>,
+    refresh: Instant,
+}
+impl AndroidSessionPublisher {
+    fn new() -> Self {
+        let mut published = None;
+        let worker = Service::new(move |session: AndroidSession| {
+            let bytes = session.snapshot(session.passcode && native_panel::enrolled());
+            if published != Some(bytes)
+                && publish_android_state(Path::new("/run/diamond-alerts/session"), &bytes).is_ok() {
+                published = Some(bytes);
+            }
+        });
+        Self { worker, last: None, refresh: Instant::now() }
+    }
+    fn update(&mut self, now: Instant, state: AndroidSession) {
+        // Enrollment can change outside the dashboard. Keep filesystem access off the frame thread.
+        if self.last != Some(state) || now >= self.refresh {
+            self.worker.submit(state);
+            self.last = Some(state);
+            self.refresh = now + Duration::from_secs(2);
+        }
+    }
+}
+
+#[test]
+fn android_session_distinguishes_dark_preview_and_unlock() {
+    let mut state = AndroidSession { interactive: false, locked: true, passcode: true, alerts: true };
+    assert_eq!(state.snapshot(true), [1, 14]);
+    state.interactive = true;
+    assert_eq!(state.snapshot(true), [1, 15]);
+    state.locked = false;
+    assert_eq!(state.snapshot(true), [1, 13]);
+    assert_eq!(state.snapshot(false), [1, 9]);
+    state.passcode = false;
+    state.alerts = false;
+    assert_eq!(state.snapshot(true), [1, 1]);
+}
+
 #[cfg(feature = "touch-dashboard")]
 #[path = "../../../../common/diamond-ui/ui.rs"]
 mod touch_dashboard;
@@ -4172,6 +4237,7 @@ fn main() -> io::Result<()> {
     let mut clear_retry = Instant::now();
     let (boot_clear_tx, boot_clear_rx) = mpsc::channel();
     let mut boot_clear_in_flight = false;
+    let mut android_session = AndroidSessionPublisher::new();
     let mut power_policy = power::Policy::new();
     let power_updates = Service::new(move |(foreground, standby, group)| power_policy.update(foreground, standby, group));
     let mut last_power_context = None;
@@ -4933,6 +4999,10 @@ fn main() -> io::Result<()> {
             }
         }
         let foreground = child.is_some() && !standby && !power_menu && paused.is_none();
+        android_session.update(frame, AndroidSession {
+            interactive: !standby || preview_until.is_some(), locked: standby,
+            passcode: settings.passcode_lock, alerts: alerts.mode() == phone_notifications::Mode::Alert,
+        });
         let power_context = (foreground, standby, child.as_ref().map(Child::id));
         if Some(power_context) != last_power_context || frame >= next_power_check {
             power_updates.submit(power_context);

@@ -31,7 +31,9 @@ public class SipManager {
 
 	/* AOSP reads the config_sip_wifi_only resource, false in the framework defaults */
 	public static boolean isSipWifiOnly(Context context) {
-		return false;
+		android.content.res.Resources resources = context.getResources();
+		int id = resources.getIdentifier("config_sip_wifi_only", "bool", "android");
+		return id != 0 && resources.getBoolean(id);
 	}
 
 	private SipManager(Context context) {

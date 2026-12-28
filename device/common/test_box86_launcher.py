@@ -303,6 +303,7 @@ class Box86Environment(unittest.TestCase):
                 game.touch()
                 mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
                 with patch.object(launcher, "WINDOWS_CARD", card), patch.object(Path, "read_text", return_value=mount), \
+                        patch.object(launcher, "real_directory", wraps=launcher.real_directory) as checked, \
                         patch.object(Path, "iterdir", side_effect=AssertionError("catalog scan")), \
                         patch.object(launcher.subprocess, "run", side_effect=AssertionError("duplicate preflight")), \
                         patch.object(launcher.subprocess, "Popen") as spawn:
@@ -312,6 +313,7 @@ class Box86Environment(unittest.TestCase):
                     env = {"DIAMOND_REQUIRE_GPU": "1"}
                     with os.fdopen(read, "rb") as gpu:
                         launcher.start_program(game, env, supervised=True, graphics=gpu)
+                    checked.assert_called_once_with(prefix / "drive_c/windows/system32")
                     spawn.assert_called_once()
                     args, kwargs = spawn.call_args
                     self.assertEqual(args[0], [launcher.WINDOWS_LAUNCHER, "--run", "Play.exe"])
@@ -325,6 +327,28 @@ class Box86Environment(unittest.TestCase):
                     with os.fdopen(read, "rb") as gpu, self.assertRaisesRegex(RuntimeError, "GPU"):
                         launcher.start_program(game, env, supervised=True, graphics=gpu)
                     spawn.assert_called_once()
+
+    def test_ready_desktop_still_checks_registry_and_directory_links(self):
+        for box64 in (False, True):
+            with tempfile.TemporaryDirectory() as tmp, patch.object(launcher, "BOX64", box64), \
+                    patch.object(launcher.subprocess, "run", side_effect=AssertionError("unexpected wineboot")):
+                card = Path(tmp).resolve()
+                home = card / ("sd-" + "b"*32)
+                home.mkdir(mode=0o700)
+                prefix = launcher.prefix_dir(home)
+                prefix.mkdir(mode=0o700)
+                self.populate(prefix)
+                mount = f"23 10 179:1 /.diamond-windows {card} rw,nodev,nosuid - ext4 /dev/mmcblk1p1 rw"
+                with patch.object(Path, "read_text", return_value=mount):
+                    launcher.prepare_prefix(card, {}, home.name, self.fail)
+                    (prefix / "system.reg").write_bytes(b"")
+                    with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                        launcher.prepare_prefix(card, {}, home.name, self.fail)
+                    (prefix / "system.reg").write_bytes(b"WINE REGISTRY Version 2")
+                    (prefix / "drive_c").rename(prefix / "moved")
+                    (prefix / "drive_c").symlink_to(prefix / "moved")
+                    with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                        launcher.prepare_prefix(card, {}, home.name, self.fail)
 
     def test_warm_selection_stays_within_catalog_roots(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(launcher, "WINDOWS_CARD", Path(tmp).resolve()):

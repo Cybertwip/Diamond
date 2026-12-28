@@ -158,13 +158,42 @@ class SharedToolchainTests(unittest.TestCase):
         self.assertEqual((snapshot / "payload/libssl.so").read_bytes(), b"compiled ssl library")
         self.assertFalse(apk_builder.restore_phase(snapshot, restored, stamps, receipt, os.environ.copy()))
 
+    def wolfssl_inputs(self, tree):
+        aux = tree / "build-aux"
+        aux.mkdir(exist_ok=True)
+        for name in ("ltmain.sh", "missing", "install-sh", "config.guess", "config.sub", "compile", "depcomp"):
+            (aux / name).write_text("helper")
+        for name in ("configure", "Makefile.in", "config.in"):
+            (tree / name).write_text("generated")
+        (tree / "configure").chmod(0o755)
+
+    def test_wolfssl_recovers_interrupted_automake_once(self):
+        tree = self.root / "wolfssl"
+        tree.mkdir()
+        self.wolfssl_inputs(tree)
+        for name in ("missing", "install-sh", "config.guess", "config.sub"):
+            (tree / "build-aux" / name).unlink()
+        (tree / "Makefile.in").unlink()
+        env = os.environ.copy()
+        with mock.patch.object(apk_builder, "run", side_effect=lambda *a, **k: self.wolfssl_inputs(tree)) as run:
+            apk_builder.prepare_wolfssl(tree, env)
+            apk_builder.prepare_wolfssl(tree, env)
+            run.assert_called_once_with(["./autogen.sh"], env, cwd=tree)
+        for name in ("build-aux/config.sub", "build-aux/depcomp", "config.in", "configure"):
+            with self.subTest(name=name), mock.patch.object(apk_builder, "run") as run:
+                self.wolfssl_inputs(tree)
+                (tree / name).write_bytes(b"")
+                with self.assertRaisesRegex(RuntimeError, "autoreconf incomplete"):
+                    apk_builder.prepare_wolfssl(tree, env)
+                run.assert_called_once()
+
     @unittest.skipUnless(platform.system() == "Linux", "GNU worker utilities required")
     def test_android_builder_skips_completed_components_after_source_changes(self):
         source = Path(apk_builder.__file__).parent
         projects = {name: self.root / name for name in android.VENDORED}
         for path in projects.values():
             path.mkdir()
-        (projects["wolfssl"] / "configure").touch()
+        self.wolfssl_inputs(projects["wolfssl"])
         calls = []
         jobs = str(min(3, len(os.sched_getaffinity(0))))
         real_run = subprocess.run

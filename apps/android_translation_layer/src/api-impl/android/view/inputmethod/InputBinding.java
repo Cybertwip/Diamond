@@ -80,9 +80,9 @@ public final class InputBinding implements Parcelable {
 
 	InputBinding(Parcel source) {
 		mConnection = null;
-		mConnectionToken = null; //source.readStrongBinder();
-		mUid = 0;                //source.readInt();
-		mPid = 0;                //source.readInt();
+		mConnectionToken = source.readStrongBinder();
+		mUid = source.readInt();
+		mPid = source.readInt();
 	}
 
 	/**
@@ -127,9 +127,9 @@ public final class InputBinding implements Parcelable {
 	 * @param flags The flags used for parceling.
 	 */
 	public void writeToParcel(Parcel dest, int flags) {
-		/*dest.writeStrongBinder(mConnectionToken);
+		dest.writeStrongBinder(mConnectionToken);
 		dest.writeInt(mUid);
-		dest.writeInt(mPid);*/
+		dest.writeInt(mPid);
 	}
 
 	/**

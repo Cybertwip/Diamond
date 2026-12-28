@@ -140,7 +140,10 @@ public final class AudioDeviceInfo {
 	 * supported by the audio device, empty: any
 	 */
 	public @NonNull int[] getChannelMasks() {
-		return new int[0];
+		if (mType == TYPE_BLUETOOTH_SCO)
+			return new int[] { mIsSink ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_IN_MONO };
+		return mIsSink ? new int[] { AudioFormat.CHANNEL_OUT_MONO, AudioFormat.CHANNEL_OUT_STEREO }
+		    : new int[] { AudioFormat.CHANNEL_IN_MONO, AudioFormat.CHANNEL_IN_STEREO };
 	}
 
 	/**
@@ -154,7 +157,7 @@ public final class AudioDeviceInfo {
 	 * @return An array of channel counts (1, 2, 4, ...) supported by the audio device, empty: any
 	 */
 	public @NonNull int[] getChannelCounts() {
-		return new int[0];
+		return mType == TYPE_BLUETOOTH_SCO ? new int[] { 1 } : new int[] { 1, 2 };
 	}
 
 	/**
@@ -162,7 +165,11 @@ public final class AudioDeviceInfo {
 	 * by the audio device, empty: any
 	 */
 	public @NonNull int[] getEncodings() {
-		return new int[0];
+		// Formats accepted by AudioTrack's PCM converter and AudioRecord.read().
+		if (!mIsSink)
+			return new int[] { AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_8BIT, AudioFormat.ENCODING_PCM_FLOAT };
+		return new int[] { AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_8BIT, AudioFormat.ENCODING_PCM_FLOAT,
+		    AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_32BIT };
 	}
 
 	/* AOSP AudioDeviceInfo.getEncapsulationModes(): mPort.encapsulationModes(); ATL's port is an ordinary
@@ -176,10 +183,14 @@ public final class AudioDeviceInfo {
 		return new int[0];
 	}
 
-	/* AOSP AudioDeviceInfo.getAudioProfiles() (API 31): the profiles of the device port; ATL's ports carry none
-	 * (like the empty getSampleRates()/getEncodings(): any) */
+	// ALSA negotiates the sampling rate when opening the port. Compressed
+	// passthrough and encoded surround profiles are not supported.
 	public @NonNull java.util.List<AudioProfile> getAudioProfiles() {
-		return new java.util.ArrayList<>();
+		java.util.List<AudioProfile> profiles = new java.util.ArrayList<>();
+		for (int format : getEncodings())
+			profiles.add(new AudioProfile(format, getSampleRates(), getChannelMasks(), getChannelIndexMasks(),
+			    AudioProfile.AUDIO_ENCAPSULATION_TYPE_NONE));
+		return profiles;
 	}
 
 	/* AOSP AudioDeviceInfo.getAudioDescriptors() (API 31): the port's extra descriptors (EDID blocks), none here */

@@ -348,7 +348,7 @@ public class ListPopupWindow {
 	 * @see #getSoftInputMode()
 	 */
 	public void setSoftInputMode(int mode) {
-		// mPopup.setSoftInputMode(mode);
+		mPopup.setSoftInputMode(mode);
 	}
 
 	/**
@@ -357,9 +357,9 @@ public class ListPopupWindow {
 	 * @see #setSoftInputMode(int)
 	 * @see android.view.WindowManager.LayoutParams#softInputMode
 	 */
-	// public int getSoftInputMode() {
-	// 	return mPopup.getSoftInputMode();
-	// }
+	public int getSoftInputMode() {
+		return mPopup.getSoftInputMode();
+	}
 
 	/**
 	 * Sets a drawable to use as the list item selector.
@@ -402,7 +402,7 @@ public class ListPopupWindow {
 	 * @return Animation style that will be used.
 	 */
 	public int getAnimationStyle() {
-		return 0; // mPopup.getAnimationStyle();
+		return mPopup.getAnimationStyle();
 	}
 
 	/**

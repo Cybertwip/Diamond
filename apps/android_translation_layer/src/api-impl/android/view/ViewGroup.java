@@ -1550,7 +1550,23 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		return false;
 	}
 
-	/* AOSP ViewGroup.onNestedPreFling(): re-dispatch up the tree by default */
+	/* A group accepting a child's scroll can start a nested scroll of its own. Forward
+	 * through that connection, leaving window offset accounting to the original child. */
+	@Override
+	public void onNestedPreScroll(View target, int dx, int dy, int[] consumed) {
+		dispatchNestedPreScroll(dx, dy, consumed, null);
+	}
+
+	@Override
+	public void onNestedScroll(View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed) {
+		dispatchNestedScroll(dxConsumed, dyConsumed, dxUnconsumed, dyUnconsumed, null);
+	}
+
+	@Override
+	public boolean onNestedFling(View target, float velocityX, float velocityY, boolean consumed) {
+		return dispatchNestedFling(velocityX, velocityY, consumed);
+	}
+
 	@Override
 	public boolean onNestedPreFling(View target, float velocityX, float velocityY) {
 		return dispatchNestedPreFling(velocityX, velocityY);
@@ -1565,11 +1581,6 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		final View focused = getFocusedChild();
 		if (focused != null && focused.isLaidOut())
 			return focused.dispatchGenericMotionEvent(event);
-		return false;
-	}
-
-	@Override
-	public boolean onNestedFling(View target, float velocityX, float velocityY, boolean consumed) {
 		return false;
 	}
 
@@ -1749,7 +1760,8 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 	}
 
 	public void offsetChildrenTopAndBottom(int offset) {
-		// FIXME
+		for (View child : children)
+			child.offsetFrame(0, offset);
 	}
 
 	private native void native_offsetRect(long from_widget, long to_widget, Rect rect);
@@ -2020,15 +2032,6 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
 		public void onChildViewAdded(View parent, View child);
 		public void onChildViewRemoved(View parent, View child);
 	}
-
-	/* onStartNestedScroll() never accepts, so like in AOSP there is nothing to do for the
-	 * other NestedScrollingParent callbacks; subclasses that take part override them */
-
-	@Override
-	public void onNestedPreScroll(View target, int dx, int dy, int[] consumed) {}
-
-	@Override
-	public void onNestedScroll(View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed) {}
 
 	/* AOSP ViewGroup.getChildVisibleRect(View, Rect, Point, false): the rectangle of the child mapped into this
 	 * group, clipped like the group draws, and on up to the root */

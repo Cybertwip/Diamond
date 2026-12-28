@@ -57,44 +57,15 @@ public final class Messenger implements Parcelable {
 	 * @return Returns the IBinder backing this Messenger.
 	 */
 	public IBinder getBinder() {
-		// return mTarget.asBinder();
-		return new IBinder() {
-			@Override
-			public String getInterfaceDescriptor() {
-				return "android.os.IMessenger";
-			}
-			@Override
-			public IInterface queryLocalInterface(String descriptor) {
-				return null;
-			}
-			@Override
-			public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-				mTarget.send(Message.CREATOR.createFromParcel(data));
-				reply.writeNoException();
-				reply.setDataPosition(0);
-				return true;
-			}
-		};
+		return mTarget.asBinder();
 	}
 
-	/**
-	 * Comparison operator on two Messenger objects, such that true
-	 * is returned then they both point to the same Handler.
-	 */
-	public boolean equals(Object otherObj) {
-		/*if (otherObj == null) {
-		    return false;
-		}
-		try {
-		    return mTarget.asBinder().equals(((Messenger)otherObj)
-			    .mTarget.asBinder());
-		} catch (ClassCastException e) {
-		}*/
-		return false;
+	@Override public boolean equals(Object other) {
+		return other instanceof Messenger && getBinder().equals(((Messenger)other).getBinder());
 	}
 
-	public int hashCode() {
-		return 0; // mTarget.asBinder().hashCode();
+	@Override public int hashCode() {
+		return getBinder().hashCode();
 	}
 
 	public int describeContents() {
@@ -108,19 +79,7 @@ public final class Messenger implements Parcelable {
 	 * @param target The IBinder this Messenger should communicate with.
 	 */
 	public Messenger(IBinder target) {
-		mTarget = new IMessenger() {
-			@Override
-			public void send(Message msg) throws RemoteException {
-				Parcel data = Parcel.obtain();
-				Parcel reply = Parcel.obtain();
-				msg.writeToParcel(data, 0);
-				data.setDataPosition(0);
-				target.transact(1, data, reply, 0);
-				reply.readException();
-				data.recycle();
-				reply.recycle();
-			}
-		};
+		mTarget = IMessenger.Stub.asInterface(target);
 	}
 
 	/* AOSP Messenger.writeToParcel() / CREATOR */

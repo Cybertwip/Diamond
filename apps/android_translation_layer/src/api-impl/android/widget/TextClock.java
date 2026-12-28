@@ -10,7 +10,7 @@ import java.util.Calendar;
 import java.util.TimeZone;
 
 /* AOSP TextClock: shows the current time in the format for the 12 or 24 hour mode of the system and keeps it
- * current while it is attached (every minute, every second when the format has seconds) */
+ * current while it is visible (every minute, every second when the format has seconds) */
 public class TextClock extends TextView {
 	private CharSequence mFormat12Hour = "h:mm a";
 	private CharSequence mFormat24Hour = "H:mm";
@@ -21,6 +21,9 @@ public class TextClock extends TextView {
 	private final Runnable mTicker = new Runnable() {
 		@Override
 		public void run() {
+			mHandler.removeCallbacks(this);
+			if (!mTicking)
+				return;
 			refreshTime();
 			long now = System.currentTimeMillis();
 			long step = hasSeconds() ? 1000 : 60000;
@@ -60,28 +63,55 @@ public class TextClock extends TextView {
 		return DateFormat.is24HourFormat(getContext());
 	}
 
-	public void onVisibilityAggregated(boolean isVisible) {}
+	@Override
+	public void onVisibilityAggregated(boolean isVisible) {
+		super.onVisibilityAggregated(isVisible);
+		setTicking(isVisible);
+	}
+
+	private void setTicking(boolean ticking) {
+		if (mTicking == ticking)
+			return;
+		mTicking = ticking;
+		if (ticking)
+			mTicker.run();
+		else
+			mHandler.removeCallbacks(mTicker);
+	}
+
+	private CharSequence currentFormat() {
+		boolean use24Hour = is24HourModeEnabled();
+		CharSequence format = use24Hour ? mFormat24Hour : mFormat12Hour;
+		if (format == null)
+			format = use24Hour ? mFormat12Hour : mFormat24Hour;
+		return format != null ? format : DateFormat.getBestDateTimePattern(
+		    getResources().getConfiguration().locale, use24Hour ? "Hm" : "hm");
+	}
 
 	public void refreshTime() {
 		Calendar now = mTimeZone == null || mTimeZone.isEmpty() ? Calendar.getInstance() : Calendar.getInstance(TimeZone.getTimeZone(mTimeZone));
-		CharSequence format = is24HourModeEnabled() ? mFormat24Hour : mFormat12Hour;
-		if (format != null)
-			setText(DateFormat.format(format, now));
+		setText(DateFormat.format(currentFormat(), now));
 	}
 
 	private boolean hasSeconds() {
-		CharSequence format = is24HourModeEnabled() ? mFormat24Hour : mFormat12Hour;
-		return format != null && format.toString().indexOf('s') >= 0;
+		return DateFormat.hasSeconds(currentFormat());
+	}
+
+	private void onFormatChanged() {
+		if (mTicking)
+			mTicker.run();
+		else
+			refreshTime();
 	}
 
 	public void setFormat12Hour(CharSequence format) {
 		mFormat12Hour = format;
-		refreshTime();
+		onFormatChanged();
 	}
 
 	public void setFormat24Hour(CharSequence format) {
 		mFormat24Hour = format;
-		refreshTime();
+		onFormatChanged();
 	}
 
 	public void setTimeZone(String timeZone) {
@@ -92,18 +122,12 @@ public class TextClock extends TextView {
 	@Override
 	protected void onAttachedToWindow() {
 		super.onAttachedToWindow();
-		if (!mTicking) {
-			mTicking = true;
-			mTicker.run();
-		}
+		setTicking(isShown() && getWindowVisibility() == VISIBLE);
 	}
 
 	@Override
 	protected void onDetachedFromWindow() {
 		super.onDetachedFromWindow();
-		if (mTicking) {
-			mTicking = false;
-			mHandler.removeCallbacks(mTicker);
-		}
+		setTicking(false);
 	}
 }

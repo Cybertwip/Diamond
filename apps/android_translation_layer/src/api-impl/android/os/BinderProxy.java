@@ -64,6 +64,13 @@ public final class BinderProxy implements IBinder {
 		return !dead;
 	}
 
+	/** @hide */
+	public int atl_recipientCount() {
+		synchronized (recipients) {
+			return recipients.size();
+		}
+	}
+
 	@Override
 	public void linkToDeath(DeathRecipient recipient, int flags) throws RemoteException {
 		synchronized (recipients) {

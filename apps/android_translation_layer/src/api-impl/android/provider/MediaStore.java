@@ -73,6 +73,9 @@ public class MediaStore {
 	private static final java.util.regex.Pattern PATTERN_VOLUME_NAME = java.util.regex.Pattern.compile("(?i)^/storage/([^/]+)");
 
 	public static String getVolumeName(java.io.File path) {
+		// ATL's shared directory is below the app profile, outside /storage.
+		if (android.os.storage.StorageManager.getStorageVolume(path, android.os.UserHandle.myUserId()) != null)
+			return VOLUME_EXTERNAL_PRIMARY;
 		final java.util.regex.Matcher matcher = PATTERN_VOLUME_NAME.matcher(path.getAbsolutePath());
 		if (matcher.find()) {
 			final String volumeName = matcher.group(1);
@@ -126,7 +129,11 @@ public class MediaStore {
 
 	/* ATL has one external volume, the user's folders (ATLMediaContentProvider) */
 	public static Set<String> getExternalVolumeNames(Context context) {
-		return Collections.singleton(VOLUME_EXTERNAL_PRIMARY);
+		String state = android.os.Environment.getExternalStorageState();
+		if (android.os.Environment.MEDIA_MOUNTED.equals(state)
+		    || android.os.Environment.MEDIA_MOUNTED_READ_ONLY.equals(state))
+			return Collections.singleton(VOLUME_EXTERNAL_PRIMARY);
+		return Collections.emptySet();
 	}
 
 	/** @hide */

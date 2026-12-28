@@ -127,7 +127,7 @@ public final class Session2Token implements Parcelable {
         if (extras == null) {
             Log.w(TAG, "extras shouldn't be null.");
             extras = Bundle.EMPTY;
-        } else if (false /* ATL: MediaSession2.hasCustomParcelable needs the hidden Session2Link transport */) {
+        } else if (!MediaSession2.frameworkOnly(extras)) {
             Log.w(TAG, "extras contain custom parcelable. Ignoring.");
             extras = Bundle.EMPTY;
         }
@@ -212,7 +212,7 @@ public final class Session2Token implements Parcelable {
      */
     @NonNull
     public Bundle getExtras() {
-        return new Bundle(mExtras);
+        return mExtras.deepCopy();
     }
 
     android.os.Parcelable getSessionLink() {

@@ -1,10 +1,18 @@
 package android.net;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.UnknownHostException;
+import javax.net.SocketFactory;
+
 public class Network implements android.os.Parcelable {
 	/* AOSP Network.netId (@hide) and the private DNS bypass flag. ATL has one network; it gets netId 100,
 	 * the first id AOSP's NetIdManager hands out (MIN_NET_ID) */
 	public final int netId;
 	private final boolean mPrivateDnsBypass;
+	private SocketFactory mSocketFactory;
 
 	/** @hide ATL's one network */
 	public Network() {
@@ -100,21 +108,71 @@ public class Network implements android.os.Parcelable {
 	/* AOSP Network.java binds name lookups and sockets to this network's netId. ATL has one network
 	 * (the host's), so each of them is the host's own resolver and socket factory */
 	public java.net.InetAddress[] getAllByName(String host) throws java.net.UnknownHostException {
+		if (!isHostNetwork()) throw new java.net.UnknownHostException(host);
 		return java.net.InetAddress.getAllByName(host);
 	}
 
 	public java.net.InetAddress getByName(String host) throws java.net.UnknownHostException {
+		if (!isHostNetwork()) throw new java.net.UnknownHostException(host);
 		return java.net.InetAddress.getByName(host);
 	}
 
-	public javax.net.SocketFactory getSocketFactory() {
-		return javax.net.SocketFactory.getDefault();
+	public synchronized SocketFactory getSocketFactory() {
+		if (mSocketFactory == null) mSocketFactory = new BoundSocketFactory();
+		return mSocketFactory;
 	}
 
-	/* AOSP Network.openConnection(URL): with the network's proxy (ConnectivityManager.getProxyForNetwork(), none on
-	 * ATL: getDefaultProxy() is null) -> openConnection(url, Proxy.NO_PROXY) */
+	private final class BoundSocketFactory extends SocketFactory {
+		@Override public Socket createSocket() throws IOException {
+			Socket socket = new Socket();
+			try {
+				bindSocket(socket);
+				return socket;
+			} catch (IOException | RuntimeException e) {
+				try { socket.close(); } catch (IOException close) { e.addSuppressed(close); }
+				throw e;
+			}
+		}
+		private Socket connect(InetAddress host, int port, InetSocketAddress local) throws IOException {
+			Socket socket = createSocket();
+			try {
+				if (local != null) socket.bind(local);
+				socket.connect(new InetSocketAddress(host, port));
+				return socket;
+			} catch (IOException | RuntimeException e) {
+				try { socket.close(); } catch (IOException close) { e.addSuppressed(close); }
+				throw e;
+			}
+		}
+		private Socket connect(String host, int port, InetSocketAddress local) throws IOException {
+			IOException failure = null;
+			for (InetAddress address : getAllByName(host)) {
+				try {
+					return connect(address, port, local);
+				} catch (IOException e) {
+					failure = e;
+				}
+			}
+			throw failure != null ? failure : new UnknownHostException(host);
+		}
+		@Override public Socket createSocket(InetAddress host, int port) throws IOException {
+			return connect(host, port, null);
+		}
+		@Override public Socket createSocket(String host, int port) throws IOException {
+			return connect(host, port, null);
+		}
+		@Override public Socket createSocket(InetAddress host, int port, InetAddress local, int localPort) throws IOException {
+			return connect(host, port, new InetSocketAddress(local, localPort));
+		}
+		@Override public Socket createSocket(String host, int port, InetAddress local, int localPort) throws IOException {
+			return connect(host, port, new InetSocketAddress(local, localPort));
+		}
+	}
+
+	/* The host URL handler applies the process ProxySelector and its per-host exclusions. */
 	public java.net.URLConnection openConnection(java.net.URL url) throws java.io.IOException {
-		return openConnection(url, java.net.Proxy.NO_PROXY);
+		checkHttp(url);
+		return url.openConnection();
 	}
 
 	/* AOSP Network.openConnection(URL, Proxy): an HTTP or HTTPS connection whose names and sockets go through this
@@ -122,12 +180,47 @@ public class Network implements android.os.Parcelable {
 	public java.net.URLConnection openConnection(java.net.URL url, java.net.Proxy proxy) throws java.io.IOException {
 		if (proxy == null)
 			throw new IllegalArgumentException("proxy is null");
+		checkHttp(url);
 		return url.openConnection(proxy);
 	}
 
-	public void bindSocket(java.net.Socket socket) throws java.io.IOException {}
+	boolean isHostNetwork() {
+		return netId == 100;
+	}
 
-	public void bindSocket(java.net.DatagramSocket socket) throws java.io.IOException {}
+	private void checkHttp(java.net.URL url) throws java.io.IOException {
+		if (!isHostNetwork()) throw new java.net.NoRouteToHostException(toString());
+		if (!"http".equals(url.getProtocol()) && !"https".equals(url.getProtocol()))
+			throw new java.net.MalformedURLException(url.getProtocol());
+	}
 
-	public void bindSocket(java.io.FileDescriptor fd) throws java.io.IOException {}
+	// A socket on ATL already uses the host's sole network. Validate it
+	// without taking ownership of the application's descriptor.
+	public void bindSocket(java.net.Socket socket) throws java.io.IOException {
+		socket.getReuseAddress();
+		bindSocket(socket.getFileDescriptor$());
+	}
+
+	public void bindSocket(java.net.DatagramSocket socket) throws java.io.IOException {
+		socket.getReuseAddress();
+		bindSocket(socket.getFileDescriptor$());
+	}
+
+	public void bindSocket(java.io.FileDescriptor fd) throws java.io.IOException {
+		if (!java.util.Objects.requireNonNull(fd).valid())
+			throw new java.net.SocketException("Invalid descriptor");
+		try {
+			if (!(android.system.Os.getsockname(fd) instanceof java.net.InetSocketAddress))
+				throw new java.net.SocketException("Only AF_INET/AF_INET6 sockets supported");
+			java.net.SocketAddress peer = android.system.Os.getpeername(fd);
+			if (!(peer instanceof java.net.InetSocketAddress)
+			    || !((java.net.InetSocketAddress)peer).getAddress().isAnyLocalAddress())
+				throw new java.net.SocketException("Socket is connected");
+		} catch (android.system.ErrnoException e) {
+			if (e.errno != android.system.OsConstants.ENOTCONN)
+				throw e.rethrowAsSocketException();
+		}
+		if (!isHostNetwork() && netId != 0)
+			throw new java.net.NoRouteToHostException(toString());
+	}
 }

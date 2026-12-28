@@ -41,6 +41,23 @@ def run(cmd: list, env: dict, cwd: Path | None = None) -> None:
     subprocess.run([str(c) for c in cmd], env=env, cwd=cwd, check=True)
 
 
+def prepare_wolfssl(tree: Path, env: dict) -> None:
+    # autoreconf writes configure before automake installs its helpers. A
+    # stopped ARM build can therefore leave a runnable but incomplete tree.
+    required = ("configure", "Makefile.in", "config.in", "build-aux/ltmain.sh",
+                "build-aux/missing", "build-aux/install-sh", "build-aux/config.guess",
+                "build-aux/config.sub", "build-aux/compile", "build-aux/depcomp")
+
+    def complete():
+        return os.access(tree / "configure", os.X_OK) and all(
+            (tree / name).is_file() and (tree / name).stat().st_size for name in required)
+
+    if not complete():
+        run(["./autogen.sh"], env, cwd=tree)
+        if not complete():
+            raise RuntimeError(f"wolfSSL autoreconf incomplete in {tree}")
+
+
 def wrap(source: Path, name: str) -> tuple[Path, str]:
     """The checkout of subprojects/NAME.wrap and its pinned commit; refuses a checkout at another commit."""
     cp = configparser.ConfigParser(interpolation=None)
@@ -239,8 +256,7 @@ def build(a: argparse.Namespace) -> None:
 
     def do_wolfssl() -> None:
         apply_patch(wolfssl, repo / "build-aux/wolfssl-ticket-decline.patch", "-p1", env)
-        if not (wolfssl / "configure").is_file():
-            run(["./autogen.sh"], env, cwd=wolfssl)
+        prepare_wolfssl(wolfssl, env)
         b = bld / "wolfssl"
         b.mkdir(exist_ok=True)
         run([wolfssl / "configure", f"--prefix={prefix}", f"--libdir={prefix}/lib", *wolfssl_opts], env, cwd=b)
@@ -338,7 +354,7 @@ def build(a: argparse.Namespace) -> None:
         )]
         wolf_patch = repo / "build-aux/wolfssl-ticket-decline.patch"
         base_key = phase_key(base_input, "", base_stamps,
-                             [shared_recipe, inspect.getsource(do_wolfssl), wrap_mode,
+                             [shared_recipe, inspect.getsource(do_wolfssl), inspect.getsource(prepare_wolfssl), wrap_mode,
                               hashlib.sha256(wolf_patch.read_bytes()).hexdigest()])
         art_key = phase_key(art_input, base_key, art_stamps, inspect.getsource(do_art))
         base_snapshot = Path(cache) / f"base-{base_key}"

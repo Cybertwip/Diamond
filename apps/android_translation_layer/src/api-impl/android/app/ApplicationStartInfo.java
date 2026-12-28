@@ -5,7 +5,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /* AOSP ApplicationStartInfo (android-16.0.0_r4, ApplicationStartInfo.java): the record of one start of the process,
- * without Parcelable and the system-side setters. ATL keeps no start records, so it has only what an app can read. */
+ * ATL records the current process launch. Never expose a writable reference to the process record. */
 public final class ApplicationStartInfo {
 	public static final int STARTUP_STATE_STARTED = 0;
 	public static final int STARTUP_STATE_ERROR = 1;
@@ -63,6 +63,44 @@ public final class ApplicationStartInfo {
 	private int mLaunchMode;
 	private boolean mWasForceStopped;
 	private int mStartComponent;
+
+	public ApplicationStartInfo() {}
+
+	ApplicationStartInfo(Intent launch, int launchMode, String processName) {
+		mMonotonicCreationTimeMs = android.os.Process.getStartUptimeMillis();
+		mPid = android.os.Process.myPid();
+		mRealUid = mPackageUid = mDefiningUid = android.os.Process.myUid();
+		mStartIntent = new Intent(launch);
+		mPackageName = launch.getComponent() != null ? launch.getComponent().getPackageName() : launch.getPackage();
+		mProcessName = processName;
+		mReason = Intent.ACTION_MAIN.equals(launch.getAction()) ? START_REASON_LAUNCHER : START_REASON_START_ACTIVITY;
+		mStartType = START_TYPE_COLD;
+		mStartComponent = START_COMPONENT_ACTIVITY;
+		mLaunchMode = launchMode;
+		getStartupTimestamps().put(START_TIMESTAMP_LAUNCH, mMonotonicCreationTimeMs * 1000000L);
+	}
+
+	ApplicationStartInfo(ApplicationStartInfo source) {
+		mMonotonicCreationTimeMs = source.mMonotonicCreationTimeMs;
+		mStartupState = source.mStartupState;
+		mPid = source.mPid;
+		mRealUid = source.mRealUid;
+		mPackageUid = source.mPackageUid;
+		mDefiningUid = source.mDefiningUid;
+		mPackageName = source.mPackageName;
+		mProcessName = source.mProcessName;
+		mReason = source.mReason;
+		mStartType = source.mStartType;
+		mStartComponent = source.mStartComponent;
+		mLaunchMode = source.mLaunchMode;
+		mStartIntent = new Intent(source.mStartIntent);
+		mStartupTimestampsNs = new HashMap<>(source.getStartupTimestamps());
+	}
+
+	void frameDrawn(long time) {
+		mStartupState = STARTUP_STATE_FIRST_FRAME_DRAWN;
+		getStartupTimestamps().put(START_TIMESTAMP_FIRST_FRAME, time);
+	}
 
 	public int getStartupState() {
 		return mStartupState;

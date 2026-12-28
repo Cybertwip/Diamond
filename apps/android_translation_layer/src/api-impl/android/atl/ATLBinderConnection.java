@@ -79,6 +79,43 @@ public final class ATLBinderConnection {
 	private final ExecutorService oneway = Executors.newSingleThreadExecutor(new BinderThreadFactory("oneway"));
 
 	private static final AtomicInteger binderThreads = new AtomicInteger();
+	private static final AtomicInteger sent = new AtomicInteger(), received = new AtomicInteger();
+	private static final java.util.Set<ATLBinderConnection> connections =
+	    java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+
+	public static int sentTransactions() { return sent.get(); }
+	public static int receivedTransactions() { return received.get(); }
+
+	// Count live exports instead of tracking the lifetime of every new Binder.
+	// Several connections may hold the same local object.
+	public static int localObjectCount() {
+		IdentityHashMap<IBinder, Boolean> locals = new IdentityHashMap<>();
+		for (ATLBinderConnection connection : snapshot()) {
+			synchronized (connection) {
+				for (IBinder binder : connection.nodes.values()) locals.put(binder, true);
+			}
+		}
+		return locals.size();
+	}
+
+	public static int proxyCount(boolean countDeathRecipients) {
+		int total = 0;
+		for (ATLBinderConnection connection : snapshot()) {
+			synchronized (connection) {
+				for (java.lang.ref.WeakReference<BinderProxy> weak : connection.proxies.values()) {
+					BinderProxy proxy = weak.get();
+					if (proxy != null) total += countDeathRecipients ? proxy.atl_recipientCount() : 1;
+				}
+			}
+		}
+		return total;
+	}
+
+	private static ArrayList<ATLBinderConnection> snapshot() {
+		synchronized (connections) {
+			return new ArrayList<>(connections);
+		}
+	}
 	/* the binder thread pool, like ProcessState's (at most 15 threads). With an unbounded queue a
 	 * ThreadPoolExecutor never grows past its core size, so the core size is the limit: with one thread, a
 	 * call that waits for another process (bindService() into a process that calls back) blocked every
@@ -133,6 +170,7 @@ public final class ATLBinderConnection {
 		final ATLBinderConnection connection;
 		final int txnId;
 		final int callingPid;
+		boolean cleared;
 
 		Serving(ATLBinderConnection connection, int txnId, int callingPid) {
 			this.connection = connection;
@@ -151,7 +189,23 @@ public final class ATLBinderConnection {
 	/** Binder.getCallingPid(): the process whose transaction this thread executes, else this one */
 	public static int getCallingPid() {
 		Serving s = serving.get().peekLast();
-		return s != null ? s.callingPid : Process.myPid();
+		return s != null && !s.cleared ? s.callingPid : Process.myPid();
+	}
+
+	// A token can only switch between the current transaction's peer and
+	// this process. A nested transaction carries a separate identity.
+	public static long clearIdentity() {
+		Serving s = serving.get().peekLast();
+		if (s == null) return 0;
+		long token = ((long)s.txnId << 1) | (s.cleared ? 1 : 0);
+		s.cleared = true;
+		return token;
+	}
+
+	public static void restoreIdentity(long token) {
+		Serving s = serving.get().peekLast();
+		if (s != null && (token >> 1) == s.txnId)
+			s.cleared = (token & 1) != 0;
 	}
 
 	public ATLBinderConnection(int fd, int peerPid, IBinder contextObject, DeathListener deathListener) {
@@ -169,6 +223,9 @@ public final class ATLBinderConnection {
 			}
 		}, "binder:" + Process.myPid() + "_reader");
 		reader.setDaemon(true);
+		synchronized (connections) {
+			connections.add(this);
+		}
 		reader.start();
 	}
 
@@ -278,6 +335,7 @@ public final class ATLBinderConnection {
 		}
 		try {
 			send(m, data);
+			sent.incrementAndGet();
 			if (oneway)
 				return true;
 			while (true) {
@@ -481,6 +539,7 @@ public final class ATLBinderConnection {
 				Slog.w(TAG, "reply to unknown transaction " + m.txnId);
 			return;
 		}
+		received.incrementAndGet();
 		if (m.nestedIn != 0) {
 			Waiter w;
 			synchronized (waiters) {
@@ -539,17 +598,12 @@ public final class ATLBinderConnection {
 			}
 		} finally {
 			stack.removeLast();
-			/* like Parcel.recycle() of the driver's buffer: the received descriptors nobody took belong to the
-			 * transaction */
-			for (FileDescriptor f : data.atl_untakenFileDescriptors()) {
-				try {
-					Os.close(f);
-				} catch (ErrnoException ignored) {
-				}
-			}
+			data.recycle();
 		}
-		if (oneway)
+		if (oneway) {
+			reply.recycle();
 			return;
+		}
 		Message r = new Message();
 		r.type = target == null || targetDied ? DEAD_REPLY : REPLY;
 		r.txnId = m.txnId;
@@ -557,23 +611,27 @@ public final class ATLBinderConnection {
 			send(r, reply);
 		} catch (RemoteException e) {
 			Slog.w(TAG, "cannot send the reply to transaction " + m.txnId + ": " + e);
+		} finally {
+			reply.recycle();
 		}
 	}
 
 	private void toParcel(Message m, Parcel parcel) {
-		ArrayList<IBinder> binders = new ArrayList<>(m.objIds.length);
+		ArrayList<IBinder> binders = m.objIds.length == 0 ? null : new ArrayList<>(m.objIds.length);
 		for (int i = 0; i < m.objIds.length; i++)
 			binders.add(m.objKinds[i] == RECEIVER_NODE ? node(m.objIds[i]) : proxyFor(m.objIds[i], true));
-		ArrayList<FileDescriptor> fds = new ArrayList<>(m.fds.length);
+		ArrayList<FileDescriptor> fds = m.fds.length == 0 ? null : new ArrayList<>(m.fds.length);
 		for (FileDescriptor f : m.fds)
 			fds.add(f);
-		parcel.unmarshall(m.data, 0, m.data.length);
+		parcel.atl_takeData(m.data);
 		parcel.atl_setObjects(binders, fds);
-		parcel.setDataPosition(0);
 	}
 
 	private void die() {
 		dead = true;
+		synchronized (connections) {
+			connections.remove(this);
+		}
 		try {
 			Os.close(fdObject());
 		} catch (ErrnoException ignored) {

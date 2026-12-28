@@ -1097,8 +1097,7 @@ public class Gallery extends AbsSpinner implements GestureDetector.OnGestureList
 
 	public boolean dispatchKeyEvent(KeyEvent event) {
 		// Gallery steals all key events
-		// return event.dispatch(this, null, null);
-		return false;
+		return event.dispatch(this, null, null);
 	}
 
 	private boolean scrollToChild(int childPosition) {

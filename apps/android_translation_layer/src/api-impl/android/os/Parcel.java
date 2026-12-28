@@ -38,24 +38,54 @@ public class Parcel {
 	/* descriptors to close once the parcel is sent (PARCELABLE_WRITE_RETURN_VALUE) */
 	private ArrayList<FileDescriptor> fdsToClose;
 
+	// Only plain parcels can reuse this storage. The GVariant subclasses
+	// consume and produce bytes through their own native methods.
+	private static final ThreadLocal<Parcel> spare = new ThreadLocal<>();
+	private static final int MAX_SPARE_BYTES = 16384;
+	private static final byte[] EMPTY = new byte[0];
+	private boolean recycled;
+	private boolean transportBuffer;
+
 	protected Parcel() {
-		data = new byte[0];
-		is = new DataInputStream(new InputStream() {
-			@Override
-			public int read() {
-				return readByte() & 0xff;
+		data = EMPTY;
+	}
+
+	private DataInputStream input() {
+		if (is == null) is = new DataInputStream(new InputStream() {
+			@Override public int read() {
+				return readByte() & 255;
+			}
+			@Override public int read(byte[] bytes, int off, int len) throws IOException {
+				if (Parcel.this.getClass() != Parcel.class) return super.read(bytes, off, len);
+				if (len == 0) return 0;
+				int n = Math.min(len, size - pos);
+				if (n <= 0) return -1;
+				System.arraycopy(data, pos, bytes, off, n);
+				pos += n;
+				return n;
 			}
 		});
-		os = new DataOutputStream(new OutputStream() {
-			@Override
-			public void write(int b) {
+		return is;
+	}
+
+	private DataOutputStream output() {
+		if (os == null) os = new DataOutputStream(new OutputStream() {
+			@Override public void write(int b) {
 				writeByte((byte)b);
 			}
+			@Override public void write(byte[] bytes, int off, int len) {
+				writeBytes(bytes, off, len);
+			}
 		});
+		return os;
 	}
 
 	public static Parcel obtain() {
-		return new Parcel();
+		Parcel result = spare.get();
+		if (result == null) return new Parcel();
+		spare.set(null);
+		result.recycled = false;
+		return result;
 	}
 
 	/* AOSP Parcel.obtain(IBinder) marks the parcel as belonging to the binder, for the leak tracking of the
@@ -79,102 +109,158 @@ public class Parcel {
 		writeString(p.getClass().getName());
 	}
 
-	public void recycle() {}
+	public void recycle() {
+		if (recycled) return;
+		recycled = true;
+		dropObjects();
+		pos = size = 0;
+		propagateAllowBlocking = false;
+		// Never hand storage received from another owner to the next caller of obtain().
+		if (transportBuffer) {
+			data = EMPTY;
+			transportBuffer = false;
+		}
+		if (getClass() == Parcel.class && data.length <= MAX_SPARE_BYTES && spare.get() == null)
+			spare.set(this);
+		else
+			data = EMPTY;
+	}
+
+	private void dropObjects() {
+		if (fdTaken != null) {
+			for (int i = 0; i < fdTaken.length; i++)
+				if (!fdTaken[i]) libcore.io.IoUtils.closeQuietly(fds.get(i));
+		}
+		if (fdsToClose != null) {
+			for (FileDescriptor fd : fdsToClose) libcore.io.IoUtils.closeQuietly(fd);
+		}
+		fds = fdsToClose = null;
+		fdTaken = null;
+		binders = null;
+		hasFileDescriptors = false;
+	}
+
+	// Reserve the whole operation before writing. Never expose a previous
+	// message when the caller seeks past the end of a recycled buffer.
+	private int reserve(int count) {
+		int start = pos;
+		if (count < 0 || count > Integer.MAX_VALUE - start)
+			throw new IllegalArgumentException();
+		int end = start + count;
+		if (end > data.length)
+			data = Arrays.copyOf(data, Math.max(end, data.length * 2 + 64));
+		if (start > size)
+			Arrays.fill(data, size, start, (byte)0);
+		if (end > size) size = end;
+		pos = end;
+		return start;
+	}
+
+	private void writeBytes(byte[] bytes, int offset, int length) {
+		if (getClass() != Parcel.class) {
+			for (int i = 0; i < length; i++) writeByte(bytes[offset + i]);
+		} else {
+			int start = reserve(length);
+			System.arraycopy(bytes, offset, data, start, length);
+		}
+	}
+
+	private void readBytes(byte[] bytes) {
+		if (getClass() != Parcel.class) {
+			for (int i = 0; i < bytes.length; i++) bytes[i] = readByte();
+		} else {
+			int n = Math.min(bytes.length, Math.max(0, size - pos));
+			if (n > 0) System.arraycopy(data, pos, bytes, 0, n);
+			pos += n;
+			if (n != bytes.length) Arrays.fill(bytes, n, bytes.length, (byte)0);
+		}
+	}
 
 	public void writeByte(byte value) {
-		if (pos >= data.length)
-			data = Arrays.copyOf(data, data.length * 2 + 8);
-		data[pos++] = value;
-		if (pos > size)
-			size = pos;
+		int start = reserve(1);
+		data[start] = value;
 	}
 
 	public byte readByte() {
-		if (pos < size)
-			return data[pos++];
-		// like AOSP, reading past the end yields zeros. Apps rely on this, e.g. when a newer client
-		// reads trailing fields which an older implementation of the other side doesn't write
-		return 0;
+		return pos < size ? data[pos++] : 0;
+	}
+
+	// ATL's existing IPC and persisted parcels use DataOutputStream byte
+	// order. Preserve partial reads, including zero padding beyond the end.
+	private void putInt(int start, int value) {
+		data[start] = (byte)(value >>> 24);
+		data[start + 1] = (byte)(value >>> 16);
+		data[start + 2] = (byte)(value >>> 8);
+		data[start + 3] = (byte)value;
+	}
+
+	private int takeInt() {
+		if (getClass() != Parcel.class || size - pos < 4)
+			return readByte() << 24 | (readByte() & 255) << 16 | (readByte() & 255) << 8 | (readByte() & 255);
+		int start = pos;
+		pos += 4;
+		return data[start] << 24 | (data[start + 1] & 255) << 16 | (data[start + 2] & 255) << 8 | (data[start + 3] & 255);
 	}
 
 	public void writeInt(int value) {
-		try {
-			os.writeInt(value);
-		} catch (IOException e) {
-			throw new RuntimeException(e);
+		if (getClass() == Parcel.class) {
+			putInt(reserve(4), value);
+		} else {
+			for (int i = 24; i >= 0; i -= 8) writeByte((byte)(value >>> i));
 		}
 	}
 
 	public int readInt() {
-		try {
-			return is.readInt();
-		} catch (IOException e) {
-			throw new RuntimeException(e);
-		}
+		return takeInt();
 	}
 
 	public void writeShort(short value) {
-		try {
-			os.writeShort(value);
-		} catch (IOException e) {
-			throw new RuntimeException(e);
+		if (getClass() == Parcel.class) {
+			int start = reserve(2);
+			data[start] = (byte)(value >>> 8);
+			data[start + 1] = (byte)value;
+		} else {
+			writeByte((byte)(value >>> 8));
+			writeByte((byte)value);
 		}
 	}
 
 	public short readShort() {
-		try {
-			return is.readShort();
-		} catch (IOException e) {
-			throw new RuntimeException(e);
-		}
+		return (short)(readByte() << 8 | (readByte() & 255));
 	}
 
 	public void writeLong(long value) {
-		try {
-			os.writeLong(value);
-		} catch (IOException e) {
-			throw new RuntimeException(e);
+		if (getClass() == Parcel.class) {
+			int start = reserve(8);
+			putInt(start, (int)(value >>> 32));
+			putInt(start + 4, (int)value);
+		} else {
+			for (int i = 56; i >= 0; i -= 8) writeByte((byte)(value >>> i));
 		}
 	}
 
 	public long readLong() {
-		try {
-			return is.readLong();
-		} catch (IOException e) {
-			throw new RuntimeException(e);
-		}
+		return ((long)takeInt() << 32) | (takeInt() & 0xffffffffL);
 	}
 
 	public void writeFloat(float value) {
-		try {
-			os.writeFloat(value);
-		} catch (IOException e) {
-			throw new RuntimeException(e);
-		}
+		int bits = Float.floatToIntBits(value);
+		if (getClass() == Parcel.class)
+			putInt(reserve(4), bits);
+		else
+			for (int i = 24; i >= 0; i -= 8) writeByte((byte)(bits >>> i));
 	}
 
 	public float readFloat() {
-		try {
-			return is.readFloat();
-		} catch (IOException e) {
-			throw new RuntimeException(e);
-		}
+		return Float.intBitsToFloat(takeInt());
 	}
 
 	public void writeDouble(double value) {
-		try {
-			os.writeDouble(value);
-		} catch (IOException e) {
-			throw new RuntimeException(e);
-		}
+		writeLong(Double.doubleToLongBits(value));
 	}
 
 	public double readDouble() {
-		try {
-			return is.readDouble();
-		} catch (IOException e) {
-			throw new RuntimeException(e);
-		}
+		return Double.longBitsToDouble(readLong());
 	}
 
 	/* like AOSP, a boolean is an int: GMS SafeParcelReader reads typed arrays and lists through
@@ -240,8 +326,7 @@ public class Parcel {
 	public void writeByteArray(byte[] value) {
 		int len = value == null ? -1 : value.length;
 		writeInt(len);
-		for (int i = 0; i < len; i++)
-			writeByte(value[i]);
+		if (value != null) writeBytes(value, 0, len);
 	}
 
 	public void writeByteArray(byte[] value, int offset, int length) {
@@ -249,22 +334,20 @@ public class Parcel {
 			writeInt(-1);
 			return;
 		}
-		if (offset < 0 || length < 0 || offset + length > value.length)
+		if (offset < 0 || length < 0 || offset > value.length - length)
 			throw new ArrayIndexOutOfBoundsException();
 		writeInt(length);
 		// Copy AOSP bug to pass CTS test
 		if (ATLLoadedApp.getPrimaryApplication().pkg.applicationInfo.targetSdkVersion < 11)
 			offset = 0;
-		for (int i = 0; i < length; i++)
-			writeByte(value[offset + i]);
+		writeBytes(value, offset, length);
 	}
 
 	public void readByteArray(byte[] value) {
 		int len = readInt();
 		if (value.length != len)
 			throw new RuntimeException("array length mismatch");
-		for (int i = 0; i < len; i++)
-			value[i] = readByte();
+		readBytes(value);
 	}
 
 	public byte[] createByteArray() {
@@ -272,8 +355,7 @@ public class Parcel {
 		if (len == -1)
 			return null;
 		byte[] value = new byte[len];
-		for (int i = 0; i < len; i++)
-			value[i] = readByte();
+		readBytes(value);
 		return value;
 	}
 
@@ -380,23 +462,23 @@ public class Parcel {
 	public void writeString(String value) {
 		try {
 			if (value == null)
-				os.writeShort(-1);
+				writeShort((short)-1);
 			else
-				os.writeUTF(value);
+				output().writeUTF(value);
 		} catch (IOException e) {
 			throw new RuntimeException(e);
 		}
 	}
 
 	public String readString() {
-		if (pos + 2 > size)
+		if (size - pos < 2)
 			return null; // past the end, like AOSP
 		try {
-			int len = is.readShort();
+			int len = readShort();
 			if (len == -1)
 				return null;
 			pos -= 2;
-			return is.readUTF();
+			return input().readUTF();
 		} catch (IOException e) {
 			throw new RuntimeException(e);
 		}
@@ -967,7 +1049,7 @@ public class Parcel {
 
 	public void writeSerializable(Serializable serializable) {
 		try {
-			new ObjectOutputStream(os).writeObject(serializable);
+			new ObjectOutputStream(output()).writeObject(serializable);
 		} catch (IOException e) {
 			throw new RuntimeException(e);
 		}
@@ -975,7 +1057,7 @@ public class Parcel {
 
 	public Serializable readSerializable() throws ReflectiveOperationException {
 		try {
-			return (Serializable) new ObjectInputStream(is).readObject();
+			return (Serializable) new ObjectInputStream(input()).readObject();
 		} catch (IOException e) {
 			throw new RuntimeException(e);
 		}
@@ -989,7 +1071,7 @@ public class Parcel {
 		java.util.Objects.requireNonNull(clazz);
 		Object object;
 		try {
-			object = new ObjectInputStream(is) {
+			object = new ObjectInputStream(input()) {
 				@Override
 				protected Class<?> resolveClass(java.io.ObjectStreamClass desc) throws IOException, ClassNotFoundException {
 					if (loader != null) {
@@ -1121,12 +1203,10 @@ public class Parcel {
 
 	/* AOSP android_os_Parcel_readFileDescriptor(): the reader gets its own duplicate */
 	public ParcelFileDescriptor readFileDescriptor() {
-		if (!hasFileDescriptors)
-			return null;
 		int index = readInt();
 		if (index < 0 || fds == null || index >= fds.size())
 			return null;
-		if (fdTaken != null && !fdTaken[index]) {
+		if (fdTaken != null && index < fdTaken.length && !fdTaken[index]) {
 			fdTaken[index] = true;
 			return new ParcelFileDescriptor(fds.get(index));
 		}
@@ -1209,7 +1289,9 @@ public class Parcel {
 
 	/** @hide */
 	public ArrayList<FileDescriptor> atl_fileDescriptorsToClose() {
-		return fdsToClose;
+		ArrayList<FileDescriptor> owned = fdsToClose;
+		fdsToClose = null;
+		return owned;
 	}
 
 	public void writeBinderArray(IBinder[] array) {
@@ -1397,6 +1479,7 @@ public class Parcel {
 	}
 
 	public void setDataPosition(int pos) {
+		if (pos < 0) throw new IllegalArgumentException();
 		this.pos = pos;
 	}
 
@@ -1405,7 +1488,14 @@ public class Parcel {
 	}
 
 	public void setDataSize(int size) {
+		if (size < 0) throw new IllegalArgumentException();
+		if (size > this.size) {
+			setDataCapacity(size);
+			Arrays.fill(data, this.size, size, (byte)0);
+		}
 		this.size = size;
+		if (pos > size) pos = size;
+		if (size == 0) dropObjects();
 	}
 
 	public int dataSize() {
@@ -1426,11 +1516,9 @@ public class Parcel {
 	}
 
 	public void appendFrom(Parcel source, int start, int size) {
-		try {
-			os.write(source.data, start, size);
-		} catch (IOException e) {
-			throw new RuntimeException(e);
-		}
+		if (start < 0 || size < 0 || start > source.size - size)
+			throw new IndexOutOfBoundsException();
+		writeBytes(source.data, start, size);
 	}
 
 	public byte[] marshall() {
@@ -1443,22 +1531,38 @@ public class Parcel {
 			throw new NullPointerException();
 		if (buffer.isReadOnly())
 			throw new java.nio.ReadOnlyBufferException();
-		buffer.put(marshall());
+		buffer.put(data, 0, size);
 	}
 
 	/* AOSP Parcel.unmarshall(ByteBuffer): the remaining bytes become the parcel, the position moves to the limit */
 	public void unmarshall(java.nio.ByteBuffer buffer) {
 		if (buffer == null)
 			throw new NullPointerException();
-		byte[] bytes = new byte[buffer.remaining()];
-		buffer.get(bytes);
-		unmarshall(bytes, 0, bytes.length);
+		int length = buffer.remaining();
+		setDataCapacity(length);
+		buffer.get(data, 0, length);
+		dropObjects();
+		pos = 0;
+		size = length;
 	}
 
-	public void unmarshall(byte[] data, int offset, int length) {
-		this.data = data;
-		this.pos = offset;
-		this.size = offset + length;
+	public void unmarshall(byte[] bytes, int offset, int length) {
+		if (offset < 0 || length < 0 || offset > bytes.length - length)
+			throw new IndexOutOfBoundsException();
+		setDataCapacity(length);
+		System.arraycopy(bytes, offset, data, 0, length);
+		dropObjects();
+		pos = 0;
+		size = length;
+	}
+
+	/** @hide Transfer the Binder transport's private receive buffer without another copy. */
+	public void atl_takeData(byte[] bytes) {
+		dropObjects();
+		data = bytes;
+		transportBuffer = true;
+		pos = 0;
+		size = bytes.length;
 	}
 
 	/* AOSP Parcel.readValue(ClassLoader, Class) type check: a value of another class is a BadParcelableException */
@@ -1610,8 +1714,7 @@ public class Parcel {
 		if (offset < 0 || len < 0 || offset > b.length - len)
 			throw new ArrayIndexOutOfBoundsException();
 		writeInt(len);
-		for (int i = 0; i < len; i++)
-			writeByte(b[offset + i]);
+		writeBytes(b, offset, len);
 	}
 
 	public final byte[] readBlob() {

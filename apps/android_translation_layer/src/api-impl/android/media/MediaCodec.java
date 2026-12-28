@@ -9,6 +9,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.Queue;
+import java.util.Objects;
 
 public class MediaCodec {
 	public static final int BUFFER_FLAG_SYNC_FRAME = 1;
@@ -58,6 +59,11 @@ public class MediaCodec {
 	private volatile int stateGeneration;
 	private Queue<Integer> queuedInputBuffers;
 	private Queue<Integer> freeInputBuffers;
+	private boolean blockModel;
+	private boolean inputEosQueued;
+	private QueueRequest[] requests;
+	private InputBatch[] batches;
+	private OutputFrame[] frames;
 
 	private final MediaCodecInfo info;
 
@@ -113,11 +119,13 @@ public class MediaCodec {
 
 	public void configure(MediaFormat format, Surface surface, MediaCrypto crypto, int flags) {
 		System.out.println("MediaCodec.configure(" + format + ", " + surface + ", " + crypto + ", " + flags + "): codecName=" + codecName);
+		blockModel = (flags & CONFIGURE_FLAG_USE_BLOCK_MODEL) != 0;
 		this.mediaFormat = format;
 		mHasSurface = surface != null;
 		String mime = info.getSupportedTypes()[0];
 		if (encoder) {
 			configureEncoder(format, mime);
+			initSlots();
 			return;
 		}
 
@@ -144,7 +152,9 @@ public class MediaCodec {
 		freeInputBuffers = new ArrayDeque<>(inputBuffers.length);
 		queuedInputBuffers = new ArrayDeque<>(inputBuffers.length);
 		for (int i = 0; i < inputBuffers.length; i++) {
-			inputBuffers[i] = ByteBuffer.allocateDirect(maxInputSize).order(ByteOrder.LITTLE_ENDIAN);
+			// Block-mode clients supply their own storage and only need slot indexes.
+			if (!blockModel)
+				inputBuffers[i] = ByteBuffer.allocateDirect(maxInputSize).order(ByteOrder.LITTLE_ENDIAN);
 			freeInputBuffers.add(i);
 		}
 		outputBuffers = new ByteBuffer[outputDelay + 4];
@@ -163,6 +173,7 @@ public class MediaCodec {
 			freeOutputBuffers.add(i);
 		}
 
+		initSlots();
 		if (mime.startsWith("audio/")) {
 			native_configure_audio(native_codec, format.getByteBuffer("csd-0"), format.getInteger("sample-rate"), format.getInteger("channel-count"));
 		} else if (mime.startsWith("video/")) {
@@ -212,7 +223,8 @@ public class MediaCodec {
 		freeInputBuffers = new ArrayDeque<>(inputBuffers.length);
 		queuedInputBuffers = new ArrayDeque<>(inputBuffers.length);
 		for (int i = 0; i < inputBuffers.length; i++) {
-			inputBuffers[i] = ByteBuffer.allocateDirect(Math.max(encoderStride, width) * Math.max(encoderSliceHeight, height) * 3 / 2);
+			if (!blockModel)
+				inputBuffers[i] = ByteBuffer.allocateDirect(Math.max(encoderStride, width) * Math.max(encoderSliceHeight, height) * 3 / 2);
 			freeInputBuffers.add(i);
 		}
 		outputBuffers = new ByteBuffer[8];
@@ -287,9 +299,7 @@ public class MediaCodec {
 				progress = inputEosSent;
 			}
 		} else {
-			int queued = queuedInputBuffers.size();
-			tryProcessInputBuffer();
-			progress = queuedInputBuffers.size() != queued;
+			progress = tryProcessInputBuffer();
 		}
 		Integer index = freeOutputBuffers.peek();
 		if (index != null && !outputEos) {
@@ -316,6 +326,8 @@ public class MediaCodec {
 	}
 
 	public void start() {
+		if (blockModel && callback == null)
+			throw new IllegalStateException("Block model requires a callback");
 		System.out.println("MediaCodec.start(): codecName=" + codecName);
 		if (encoder && native_encoder == 0)
 			throw new IllegalStateException("start() before configure()");
@@ -403,9 +415,11 @@ public class MediaCodec {
 
 	private final class Pump implements Runnable {
 		private final int generation;
+		private final int inputSlots;
 
 		Pump(int generation) {
 			this.generation = generation;
+			inputSlots = inputBuffers.length;
 		}
 
 		@Override
@@ -413,7 +427,8 @@ public class MediaCodec {
 			if (!pumping)
 				return;
 			int index;
-			while (pumping && (index = pumpBuffer(generation, null)) >= 0)
+			// A synchronous callback may resubmit an input immediately. Give output a turn.
+			for (int left = inputSlots; pumping && left > 0 && (index = pumpBuffer(generation, null)) >= 0; left--)
 				callback.onInputBufferAvailable(MediaCodec.this, index);
 			while (pumping) {
 				BufferInfo info = new BufferInfo();
@@ -443,11 +458,13 @@ public class MediaCodec {
 	}
 
 	public ByteBuffer[] getInputBuffers() {
+		requireByteBufferMode();
 		return inputBuffers;
 	}
 
 	/* AOSP: the input buffer comes cleared (position 0, limit = capacity) */
 	public ByteBuffer getInputBuffer(int index) {
+		requireByteBufferMode();
 		inputBuffers[index].clear();
 		return inputBuffers[index];
 	}
@@ -455,14 +472,17 @@ public class MediaCodec {
 	/* AOSP getInputImage(): null unless the input buffer holds a raw video frame; the input of ATL's
 	 * decoders is always compressed data */
 	public Image getInputImage(int index) {
+		requireByteBufferMode();
 		return null;
 	}
 
 	public ByteBuffer[] getOutputBuffers() {
+		requireByteBufferMode();
 		return outputBuffers;
 	}
 
 	public ByteBuffer getOutputBuffer(int index) {
+		requireByteBufferMode();
 		return outputBuffers[index];
 	}
 
@@ -515,6 +535,7 @@ public class MediaCodec {
 		synchronized (this) {
 			stateGeneration++;
 			decoding = false;
+			discardSlots();
 			thread = decodeThread;
 			decodeThread = null;
 			notifyAll();
@@ -543,9 +564,7 @@ public class MediaCodec {
 		if (encoder) {
 			progress = encodeStep();
 		} else {
-			int queued = queuedInputBuffers.size();
-			tryProcessInputBuffer();
-			progress = queuedInputBuffers.size() != queued;
+			progress = tryProcessInputBuffer();
 			index = freeOutputBuffers.peek();
 		}
 		if (index != null && !outputEos) {
@@ -570,6 +589,7 @@ public class MediaCodec {
 	}
 
 	public int dequeueOutputBuffer(BufferInfo info, long timeoutUs) {
+		requireByteBufferMode();
 		return waitForBuffer(timeoutUs, () -> tryDequeueOutputBuffer(info));
 	}
 
@@ -594,6 +614,8 @@ public class MediaCodec {
 
 	public synchronized void releaseOutputBuffer(int index, boolean render) {
 		checkHeldOutput(index);
+		if (frames != null)
+			frames[index] = null;
 		notifyAll();
 		if (!encoder)
 			native_releaseOutputBuffer(native_codec, outputBuffers[index], render, 0);
@@ -603,6 +625,8 @@ public class MediaCodec {
 	// AOSP calls the parameter `presentationTimeUs`, but actually it is nanoseconds
 	public synchronized void releaseOutputBuffer(int index, long releaseTimeNs) {
 		checkHeldOutput(index);
+		if (frames != null)
+			frames[index] = null;
 		notifyAll();
 		if (!encoder)
 			native_releaseOutputBuffer(native_codec, outputBuffers[index], true, releaseTimeNs);
@@ -640,6 +664,7 @@ public class MediaCodec {
 		for (int i = 0; i < inputBuffers.length; i++)
 			freeInputBuffers.add(i);
 		queuedInputBuffers.clear();
+		discardSlots();
 		freeOutputBuffers.clear();
 		for (int i = 0; i < outputBuffers.length; i++)
 			freeOutputBuffers.add(i);
@@ -659,36 +684,100 @@ public class MediaCodec {
 
 	private static final int AVERROR_EAGAIN = -11; // AVERROR(EAGAIN) on Linux
 
-	private void tryProcessInputBuffer() {
-		Integer index = queuedInputBuffers.peek();
-		if (index != null) {
-			int ret;
-			if (encoder) {
-				ByteBuffer buffer = index == -1 ? null : inputBuffers[index];
-				ret = native_encoderSendBuffer(native_encoder, buffer, buffer != null ? buffer.position() : 0, buffer != null ? buffer.remaining() : 0,
-				                               encoderColorFormat, encoderStride, encoderSliceHeight, index == -1 ? 0 : inputBufferTimestamps[index]);
-			} else if (index == -1) { // end of stream
-				ret = native_queueInputBuffer(native_codec, null, 0);
-			} else {
-				ret = native_queueInputBuffer(native_codec, inputBuffers[index], inputBufferTimestamps[index]);
-			}
-			/* the codec takes the buffer unless it is full (EAGAIN); like AOSP's decoders it also takes one it cannot
-			 * decode (FFmpeg's H.264 decoder refuses a codec-config buffer with only SPS/PPS as "no frame", but keeps
-			 * the parameter sets), instead of offering it again for ever */
-			if (ret != AVERROR_EAGAIN) {
-				queuedInputBuffers.remove(index);
-				if (index != -1)
-					freeInputBuffers.add(index);
-			}
+	private void initSlots() {
+		inputEosQueued = false;
+		batches = new InputBatch[inputBuffers.length];
+		requests = blockModel ? new QueueRequest[inputBuffers.length] : null;
+		frames = blockModel ? new OutputFrame[outputBuffers.length] : null;
+	}
+
+	private void discardSlots() {
+		inputEosQueued = false;
+		if (batches != null)
+			java.util.Arrays.fill(batches, null);
+		if (requests != null)
+			java.util.Arrays.fill(requests, null);
+		if (frames != null)
+			java.util.Arrays.fill(frames, null);
+	}
+
+	private void requireByteBufferMode() {
+		if (blockModel)
+			throw new IncompatibleWithBlockModelException("Use the block model callback and queue request APIs");
+	}
+
+	private void checkFlags(int flags) {
+		if ((flags & BUFFER_FLAG_END_OF_STREAM) != 0 && (flags & BUFFER_FLAG_DECODE_ONLY) != 0)
+			throw new InvalidBufferFlagsException("Decode-only and end-of-stream flags cannot be combined");
+	}
+
+	private void checkHeldInput(int index) {
+		if (!decoding || native_codec == 0 || inputEosQueued)
+			throw new IllegalStateException("No input is available");
+		if (index < 0 || index >= inputBuffers.length)
+			throw new IndexOutOfBoundsException(Integer.toString(index));
+		if (freeInputBuffers.contains(index) || queuedInputBuffers.contains(index))
+			throw new IllegalArgumentException("Input buffer is unavailable");
+	}
+
+	/* One input slot may contain several compressed access units. Keep the slot until
+	 * FFmpeg accepts the last one. Retry the same range and PTS on EAGAIN. */
+	private static final class InputBatch {
+		final ByteBuffer data;
+		final ArrayDeque<BufferInfo> units = new ArrayDeque<>();
+		Bundle parameters;
+
+		InputBatch(ByteBuffer source, Bundle parameters) {
+			data = source.duplicate();
+			this.parameters = parameters;
 		}
 	}
 
+	private boolean tryProcessInputBuffer() {
+		Integer index = queuedInputBuffers.peek();
+		if (index == null)
+			return false;
+		InputBatch batch = index == -1 ? null : batches[index];
+		ByteBuffer buffer = index == -1 ? null : inputBuffers[index];
+		long pts = index == -1 ? 0 : inputBufferTimestamps[index];
+		if (batch != null) {
+			BufferInfo unit = batch.units.getFirst();
+			buffer = batch.data;
+			buffer.limit(unit.offset + unit.size).position(unit.offset);
+			pts = unit.presentationTimeUs;
+			if (batch.parameters != null) {
+				setParameters(batch.parameters);
+				batch.parameters = null;
+			}
+		}
+		int ret = encoder
+		    ? native_encoderSendBuffer(native_encoder, buffer, buffer != null ? buffer.position() : 0,
+		        buffer != null ? buffer.remaining() : 0, encoderColorFormat, encoderStride, encoderSliceHeight, pts)
+		    : native_queueInputBuffer(native_codec, buffer, pts);
+		// Invalid packets are consumed too. A bare SPS/PPS can update the decoder without a frame.
+		if (ret == AVERROR_EAGAIN)
+			return false;
+		if (batch != null) {
+			batch.units.removeFirst();
+			if (!batch.units.isEmpty())
+				return true;
+			batches[index] = null;
+		}
+		queuedInputBuffers.remove();
+		if (index != -1)
+			freeInputBuffers.add(index);
+		return true;
+	}
+
 	public int dequeueInputBuffer(long timeoutUs) {
+		requireByteBufferMode();
 		return waitForBuffer(timeoutUs, this::tryDequeueInputBuffer);
 	}
 
 	private int tryDequeueInputBuffer() {
 		tryProcessInputBuffer();
+		if (inputEosQueued)
+			return INFO_TRY_AGAIN_LATER;
 		Integer index = freeInputBuffers.poll();
 		if (index == null) {
 			return /*INFO_TRY_AGAIN_LATER*/ -1;
@@ -701,22 +790,67 @@ public class MediaCodec {
 	 * decrypts; AOSP's MediaCodec refuses a secure buffer without crypto or descrambler with BAD_VALUE, which
 	 * the JNI layer throws as IllegalArgumentException */
 	public final void queueSecureInputBuffer(int index, int offset, CryptoInfo info, long presentationTimeUs, int flags) {
-		throw new IllegalArgumentException("queuing secure buffer without mCrypto or mDescrambler!");
+		checkFlags(flags);
+		requireByteBufferMode();
+		throw missingCrypto();
+	}
+
+	private static IllegalArgumentException missingCrypto() {
+		return new IllegalArgumentException("Cannot queue secure data without crypto or a descrambler");
+	}
+
+	private static void checkRange(int capacity, int offset, int size) {
+		if (offset < 0 || size < 0 || offset > capacity - size)
+			throw new IllegalArgumentException("Invalid input range");
 	}
 
 	public synchronized void queueInputBuffer(int index, int offset, int size, long presentationTimeUs, int flags) {
-		notifyAll();
-		if ((flags & BUFFER_FLAG_END_OF_STREAM) != 0) {
-			queuedInputBuffers.add(-1);
-			tryProcessInputBuffer();
-			return;
-		}
+		checkFlags(flags);
+		requireByteBufferMode();
+		checkHeldInput(index);
+		checkRange(inputBuffers[index].capacity(), offset, size);
 		inputBufferTimestamps[index] = presentationTimeUs;
-		/* AOSP: the data is `size` bytes at `offset`, whatever the buffer's position and limit (Gecko writes into
-		 * the buffer natively, leaving both untouched) */
 		inputBuffers[index].limit(offset + size).position(offset);
-		queuedInputBuffers.add(index);
+		enqueue(index, size != 0, (flags & BUFFER_FLAG_END_OF_STREAM) != 0);
+	}
+
+	private void enqueue(int index, boolean data, boolean eos) {
+		if (data)
+			queuedInputBuffers.add(index);
+		else
+			freeInputBuffers.add(index);
+		if (eos) {
+			// EOS may accompany a nonempty final buffer. Drain after its payload.
+			inputEosQueued = true;
+			queuedInputBuffers.add(-1);
+		}
 		tryProcessInputBuffer();
+		notifyAll();
+	}
+
+	private void enqueueBatch(int index, ByteBuffer source, ArrayDeque<BufferInfo> units, Bundle parameters) {
+		checkHeldInput(index);
+		if (units.isEmpty())
+			throw new IllegalArgumentException("No access units");
+		InputBatch batch = new InputBatch(source, parameters);
+		boolean eos = false;
+		for (BufferInfo unit : units) {
+			if (eos)
+				throw new IllegalArgumentException("Data after end of stream");
+			checkFlags(unit.flags);
+			checkRange(source.capacity(), unit.offset, unit.size);
+			eos = (unit.flags & BUFFER_FLAG_END_OF_STREAM) != 0;
+			if (unit.size > 0) {
+				BufferInfo copy = new BufferInfo();
+				copy.set(unit.offset, unit.size, unit.presentationTimeUs, unit.flags);
+				batch.units.add(copy);
+			}
+		}
+		if (requests != null)
+			requests[index] = null;
+		if (!batch.units.isEmpty())
+			batches[index] = batch;
+		enqueue(index, !batch.units.isEmpty(), eos);
 	}
 
 	/* AOSP: SCALE_TO_FIT (the default) stretches the frames over the Surface, SCALE_TO_FIT_WITH_CROPPING covers it
@@ -773,6 +907,10 @@ public class MediaCodec {
 		inputBuffers = null;
 		outputBuffers = null;
 		mediaFormat = null;
+		blockModel = false;
+		requests = null;
+		frames = null;
+		batches = null;
 		outputFormatSet = false;
 		outputFormat = null;
 		native_codec = encoder ? ENCODER : native_constructor(info.getDecoder(), info.isHardwareAccelerated());
@@ -866,9 +1004,23 @@ public class MediaCodec {
 		onFrameRenderedListener = listener;
 	}
 
-	/* No codec metrics are collected; AOSP may likewise return an empty/absent bundle. */
-	public PersistableBundle getMetrics() {
-		return new PersistableBundle();
+	public synchronized PersistableBundle getMetrics() {
+		if (mediaFormat == null)
+			return new PersistableBundle();
+		PersistableBundle metrics = android.media.metrics.MediaMetricsManager.atlSnapshot(mediaFormat.getString(MediaFormat.LOG_SESSION_ID));
+		String mime = info.getSupportedTypes()[0];
+		boolean video = mime.startsWith("video/");
+		metrics.putString(MetricsConstants.CODEC, codecName);
+		metrics.putString(MetricsConstants.MIME_TYPE, mime);
+		metrics.putString(MetricsConstants.MODE, video ? MetricsConstants.MODE_VIDEO : MetricsConstants.MODE_AUDIO);
+		metrics.putInt(MetricsConstants.ENCODER, encoder ? 1 : 0);
+		metrics.putInt(MetricsConstants.SECURE, 0);
+		if (video) {
+			metrics.putInt(MetricsConstants.WIDTH, mediaFormat.getInteger(MediaFormat.KEY_WIDTH, 0));
+			metrics.putInt(MetricsConstants.HEIGHT, mediaFormat.getInteger(MediaFormat.KEY_HEIGHT, 0));
+			metrics.putInt(MetricsConstants.ROTATION, mediaFormat.getInteger(MediaFormat.KEY_ROTATION, 0));
+		}
+		return metrics;
 	}
 
 	/* AOSP createDecoderByType()/createEncoderByType(): new MediaCodec(type, true, encoder) instantiates the
@@ -1157,59 +1309,266 @@ public class MediaCodec {
 	public final String getCanonicalName() {
 		return codecName;
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.media.MediaCodec.OutputFrame getOutputFrame(int arg0) { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.media.Image getOutputImage(int arg0) { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.media.MediaCodec.QueueRequest getQueueRequest(int arg0) {
-        /* AOSP: only a codec configured with CONFIGURE_FLAG_USE_BLOCK_MODEL has queue requests; ATL has none */
-        throw new IllegalStateException("The codec is not configured for block model");
-    }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static android.media.Image mapHardwareBuffer(android.hardware.HardwareBuffer arg0) { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void queueInputBuffers(int arg0, java.util.ArrayDeque<android.media.MediaCodec.BufferInfo> arg1) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void queueSecureInputBuffers(int arg0, java.util.ArrayDeque<android.media.MediaCodec.BufferInfo> arg1, java.util.ArrayDeque<android.media.MediaCodec.CryptoInfo> arg2) {  }
+	public synchronized OutputFrame getOutputFrame(int index) {
+		if (!blockModel || !decoding)
+			throw new IllegalStateException("Block output is unavailable");
+		checkHeldOutput(index);
+		if (frames[index] == null) {
+			// A decoded video slot contains an AVFrame pointer used by releaseOutputBuffer.
+			// Never expose it to a caller as linear data. Render it to the configured Surface.
+			boolean graphic = !encoder && info.getSupportedTypes()[0].startsWith("video/");
+			frames[index] = new OutputFrame(graphic ? null : outputBuffers[index], outputInfos[index], getOutputFormat());
+		}
+		return frames[index];
+	}
+
+	public Image getOutputImage(int index) {
+		requireByteBufferMode();
+		return null;
+	}
+
+	public synchronized QueueRequest getQueueRequest(int index) {
+		if (!blockModel)
+			throw new IllegalStateException("Block input is unavailable");
+		checkHeldInput(index);
+		// A fresh request invalidates an earlier, unsubmitted request for the slot.
+		return requests[index] = new QueueRequest(index);
+	}
+
+	public static Image mapHardwareBuffer(android.hardware.HardwareBuffer buffer) {
+		if (buffer.isClosed())
+			throw new IllegalStateException("Closed hardware buffer");
+		// ATL's HardwareBuffer has no mappable gralloc allocation.
+		return null;
+	}
+
+	public synchronized void queueInputBuffers(int index, ArrayDeque<BufferInfo> units) {
+		requireByteBufferMode();
+		checkHeldInput(index);
+		enqueueBatch(index, inputBuffers[index], units, null);
+	}
+
+	public void queueSecureInputBuffers(int index, ArrayDeque<BufferInfo> units, ArrayDeque<CryptoInfo> crypto) {
+		requireByteBufferMode();
+		throw missingCrypto();
+	}
+
     /* AOSP 16 API; no backing hardware/service in ATL */
     public void setAudioPresentation(android.media.AudioPresentation arg0) {  }
 
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static final class LinearBlock {
-        protected void finalize() {  }
-        public static boolean isCodecCopyFreeCompatible(String[] arg0) { return false; }
-        public boolean isMappable() { return false; }
-        public java.nio.ByteBuffer map() { return null; }
-        public static android.media.MediaCodec.LinearBlock obtain(int arg0, String[] arg1) { return null; }
-        public void recycle() {  }
-    }
+	public static final class LinearBlock {
+		private ByteBuffer data;
 
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static final class OutputFrame {
-        public java.util.ArrayDeque<android.media.MediaCodec.BufferInfo> getBufferInfos() { return null; }
-        public java.util.Set<java.lang.String> getChangedKeys() { return null; }
-        public int getFlags() { return 0; }
-        public android.media.MediaFormat getFormat() { return null; }
-        public android.hardware.HardwareBuffer getHardwareBuffer() { return null; }
-        public android.media.MediaCodec.LinearBlock getLinearBlock() { return null; }
-        public long getPresentationTimeUs() { return 0L; }
-    }
+		private LinearBlock(ByteBuffer data) {
+			this.data = data;
+		}
 
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public final class QueueRequest {
-        public void queue() {  }
-        public android.media.MediaCodec.QueueRequest setByteBufferParameter(String arg0, java.nio.ByteBuffer arg1) { return this; }
-        public android.media.MediaCodec.QueueRequest setEncryptedLinearBlock(android.media.MediaCodec.LinearBlock arg0, int arg1, int arg2, android.media.MediaCodec.CryptoInfo arg3) { return this; }
-        public android.media.MediaCodec.QueueRequest setFlags(int arg0) { return this; }
-        public android.media.MediaCodec.QueueRequest setFloatParameter(String arg0, float arg1) { return this; }
-        public android.media.MediaCodec.QueueRequest setHardwareBuffer(android.hardware.HardwareBuffer arg0) { return this; }
-        public android.media.MediaCodec.QueueRequest setIntegerParameter(String arg0, int arg1) { return this; }
-        public android.media.MediaCodec.QueueRequest setLinearBlock(android.media.MediaCodec.LinearBlock arg0, int arg1, int arg2) { return this; }
-        public android.media.MediaCodec.QueueRequest setLongParameter(String arg0, long arg1) { return this; }
-        public android.media.MediaCodec.QueueRequest setMultiFrameEncryptedLinearBlock(android.media.MediaCodec.LinearBlock arg0, java.util.ArrayDeque<android.media.MediaCodec.BufferInfo> arg1, java.util.ArrayDeque<android.media.MediaCodec.CryptoInfo> arg2) { return this; }
-        public android.media.MediaCodec.QueueRequest setMultiFrameLinearBlock(android.media.MediaCodec.LinearBlock arg0, java.util.ArrayDeque<android.media.MediaCodec.BufferInfo> arg1) { return this; }
-        public android.media.MediaCodec.QueueRequest setPresentationTimeUs(long arg0) { return this; }
-        public android.media.MediaCodec.QueueRequest setStringParameter(String arg0, String arg1) { return this; }
-    }
+		public static boolean isCodecCopyFreeCompatible(String[] codecNames) {
+			Objects.requireNonNull(codecNames);
+			// FFmpeg may still copy direct inputs into a refcounted packet.
+			return false;
+		}
+
+		public synchronized boolean isMappable() {
+			if (data == null)
+				throw new IllegalStateException("Recycled linear block");
+			return data.isDirect();
+		}
+
+		public synchronized ByteBuffer map() {
+			if (!isMappable())
+				throw new IllegalStateException("Unmappable block");
+			return data;
+		}
+
+		public static LinearBlock obtain(int capacity, String[] codecNames) {
+			Objects.requireNonNull(codecNames);
+			// FFmpeg bitstream readers require AV_INPUT_BUFFER_PADDING_SIZE trailing bytes.
+			if (capacity < 0 || capacity > Integer.MAX_VALUE - 64)
+				throw new IllegalArgumentException("Invalid linear block capacity");
+			ByteBuffer storage = ByteBuffer.allocateDirect(capacity + 64);
+			storage.limit(capacity);
+			return new LinearBlock(storage.slice().order(ByteOrder.nativeOrder()));
+		}
+
+		public synchronized void recycle() {
+			map().setAccessible(false);
+			data = null;
+		}
+	}
+
+	public static final class OutputFrame {
+		private final LinearBlock block;
+		private final BufferInfo info = new BufferInfo();
+		private final MediaFormat format;
+
+		private OutputFrame(ByteBuffer buffer, BufferInfo source, MediaFormat format) {
+			this.format = new MediaFormat(format);
+			int bytes = buffer == null ? 0 : source.size;
+			info.set(0, bytes, source.presentationTimeUs, source.flags);
+			if (bytes <= 0) {
+				block = null;
+			} else {
+				// A returned linear block can outlive its codec slot. Copy only valid payload bytes.
+				ByteBuffer view = buffer.duplicate();
+				view.limit(source.offset + bytes).position(source.offset);
+				ByteBuffer storage = ByteBuffer.allocateDirect(bytes);
+				storage.put(view).flip();
+				block = new LinearBlock(storage.asReadOnlyBuffer().order(ByteOrder.nativeOrder()));
+			}
+		}
+
+		public ArrayDeque<BufferInfo> getBufferInfos() {
+			ArrayDeque<BufferInfo> result = new ArrayDeque<>(1);
+			BufferInfo copy = new BufferInfo();
+			copy.set(info.offset, info.size, info.presentationTimeUs, info.flags);
+			result.add(copy);
+			return result;
+		}
+
+		public java.util.Set<String> getChangedKeys() {
+			// This decoder emits format changes through onOutputFormatChanged.
+			return java.util.Collections.emptySet();
+		}
+
+		public int getFlags() { return info.flags; }
+		public MediaFormat getFormat() { return format; }
+		public android.hardware.HardwareBuffer getHardwareBuffer() {
+			if (block != null)
+				throw new IllegalStateException("Linear output has no hardware buffer");
+			return null;
+		}
+		public LinearBlock getLinearBlock() { return block; }
+		public long getPresentationTimeUs() { return info.presentationTimeUs; }
+	}
+
+	public final class QueueRequest {
+		private final int index;
+		private final BufferInfo unit = new BufferInfo();
+		private LinearBlock block;
+		private android.hardware.HardwareBuffer hardware;
+		private ArrayDeque<BufferInfo> units;
+		private boolean encrypted;
+		private Bundle parameters;
+
+		private QueueRequest(int index) {
+			this.index = index;
+		}
+
+		private void checkActive() {
+			synchronized (MediaCodec.this) {
+				if (requests == null || index >= requests.length || requests[index] != this)
+					throw new IllegalStateException("Stale queue request");
+			}
+		}
+
+		private void checkEmpty() {
+			checkActive();
+			if (block != null || hardware != null)
+				throw new IllegalStateException("Input was already attached");
+		}
+
+		public QueueRequest setLinearBlock(LinearBlock block, int offset, int size) {
+			checkEmpty();
+			this.block = Objects.requireNonNull(block);
+			unit.offset = offset;
+			unit.size = size;
+			return this;
+		}
+
+		public QueueRequest setMultiFrameLinearBlock(LinearBlock block, ArrayDeque<BufferInfo> infos) {
+			checkEmpty();
+			this.units = new ArrayDeque<>(infos);
+			this.block = Objects.requireNonNull(block);
+			return this;
+		}
+
+		public QueueRequest setEncryptedLinearBlock(LinearBlock block, int offset, int size, CryptoInfo crypto) {
+			Objects.requireNonNull(crypto);
+			setLinearBlock(block, offset, size);
+			encrypted = true;
+			return this;
+		}
+
+		public QueueRequest setMultiFrameEncryptedLinearBlock(LinearBlock block, ArrayDeque<BufferInfo> infos, ArrayDeque<CryptoInfo> crypto) {
+			if (crypto.size() != infos.size())
+				throw new IllegalArgumentException("Missing crypto metadata");
+			setMultiFrameLinearBlock(block, infos);
+			encrypted = true;
+			return this;
+		}
+
+		public QueueRequest setHardwareBuffer(android.hardware.HardwareBuffer buffer) {
+			checkEmpty();
+			if (buffer.isClosed())
+				throw new IllegalStateException("Closed hardware buffer");
+			hardware = buffer;
+			return this;
+		}
+
+		public QueueRequest setPresentationTimeUs(long value) {
+			checkActive();
+			unit.presentationTimeUs = value;
+			return this;
+		}
+
+		public QueueRequest setFlags(int flags) {
+			checkActive();
+			unit.flags = flags;
+			return this;
+		}
+
+		private Bundle parameters(String key) {
+			checkActive();
+			Objects.requireNonNull(key);
+			if (parameters == null)
+				parameters = new Bundle();
+			return parameters;
+		}
+
+		public QueueRequest setIntegerParameter(String key, int value) {
+			parameters(key).putInt(key, value);
+			return this;
+		}
+
+		public QueueRequest setLongParameter(String key, long value) {
+			parameters(key).putLong(key, value);
+			return this;
+		}
+
+		public QueueRequest setFloatParameter(String key, float value) {
+			parameters(key).putFloat(key, value);
+			return this;
+		}
+
+		public QueueRequest setByteBufferParameter(String key, ByteBuffer value) {
+			Bundle options = parameters(key);
+			byte[] copy = new byte[value.remaining()];
+			value.duplicate().get(copy);
+			options.putByteArray(key, copy);
+			return this;
+		}
+
+		public QueueRequest setStringParameter(String key, String value) {
+			parameters(key).putString(key, value);
+			return this;
+		}
+
+		public void queue() {
+			synchronized (MediaCodec.this) {
+				checkActive();
+				if (encrypted)
+					throw missingCrypto();
+				if (hardware != null)
+					throw new UnsupportedOperationException("No hardware buffer allocator");
+				if (block == null)
+					throw new IllegalStateException("Missing input block");
+				if (units == null) {
+					units = new ArrayDeque<>(1);
+					units.add(unit);
+				}
+				enqueueBatch(index, block.map(), units, parameters);
+			}
+		}
+	}
 }

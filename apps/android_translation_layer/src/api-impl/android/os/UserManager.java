@@ -1,6 +1,9 @@
 package android.os;
 
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.provider.Settings;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -46,51 +49,78 @@ public class UserManager {
 		}
 	}
 
+	private final Context context;
+	private final UserHandle owner;
+
+	public UserManager() {
+		this(null);
+	}
+
+	/** @hide */
+	public UserManager(Context context) {
+		this.context = context;
+		owner = Process.myUserHandle();
+	}
+
+	// The profile is mounted before ART starts. Screen locking does not unmount its data.
 	public boolean isUserUnlocked() {
-		return true;
+		return isUserUnlocked(owner);
 	}
 	public boolean isUserUnlocked(UserHandle user) {
-		return true;
+		return isUserRunning(user);
 	}
 	public boolean isUserRunning(UserHandle user) {
-		return true;
+		return owner.equals(java.util.Objects.requireNonNull(user));
 	}
 	public boolean isUserRunningOrStopping(UserHandle user) {
-		return true;
+		return isUserRunning(user);
 	}
 	public static boolean supportsMultipleUsers() {
 		return false;
 	}
 
 	public long getSerialNumberForUser(UserHandle user) {
-		return user.getIdentifier();
+		return isUserRunning(user) ? 0L : -1L;
 	}
 
 	public UserHandle getUserForSerialNumber(long serialNumber) {
-		return serialNumber == 0 ? Process.myUserHandle() : null;
+		return serialNumber == 0 ? owner : null;
 	}
 
 	public boolean isDemoUser() { return false; }
-	public static boolean isDeviceInDemoMode(android.content.Context context) { return false; }
+	public static boolean isDeviceInDemoMode(Context context) {
+		return Settings.Global.getInt(context.getContentResolver(), Settings.Global.DEVICE_DEMO_MODE, 0) > 0;
+	}
 	public boolean isGuestUser() { return false; }
-	public boolean isSystemUser() { return true; }
-	public boolean isAdminUser() { return true; }
-	public boolean isUserAGoat() { return false; }
-	public boolean isManagedProfile() { return false; }
+	public boolean isSystemUser() { return owner.equals(UserHandle.OWNER); }
+	public boolean isAdminUser() { return isSystemUser() && !isRestrictedProfile(); }
+	public boolean isUserAGoat() {
+		if (context == null || context.getApplicationInfo().targetSdkVersion >= Build.VERSION_CODES.R)
+			return false;
+		try {
+			return context.getPackageManager().getApplicationInfo("com.coffeestainstudios.goatsimulator", 0).enabled;
+		} catch (PackageManager.NameNotFoundException absent) {
+			return false;
+		}
+	}
+	public boolean isManagedProfile() { return isManagedProfile(owner.getIdentifier()); }
 	public boolean isManagedProfile(int userId) { return false; }
-	public boolean isProfile() { return false; }
+	public boolean isProfile() { return isManagedProfile() || isCommunalProfile(); }
 	public boolean isRestrictedProfile() { return false; }
-	public boolean isLinkedUser() { return false; }
+	public boolean isLinkedUser() { return isRestrictedProfile(); }
 	public boolean isQuietModeEnabled(UserHandle userHandle) { return false; }
-	public boolean isUserForeground() { return true; }
-	public boolean hasUserRestriction(String restrictionKey) { return false; }
+	public boolean isUserForeground() { return isUserRunning(owner) && !isHeadlessSystemUserMode(); }
+	public boolean hasUserRestriction(String restrictionKey) { return getUserRestrictions().getBoolean(restrictionKey); }
 	public Bundle getUserRestrictions() { return new Bundle(); }
 	public Bundle getUserRestrictions(UserHandle userHandle) { return getUserRestrictions(); }
-	public String getUserName() { return "Owner"; }
-	public int getUserCount() { return 1; }
+	public String getUserName() {
+		android.content.res.Resources res = context != null ? context.getResources() : android.content.res.Resources.getSystem();
+		return res.getString(com.android.internal.R.string.owner_name);
+	}
+	public int getUserCount() { return getUserProfiles().size(); }
 	public List<UserHandle> getUserProfiles() {
-		List<UserHandle> profiles = new ArrayList<>();
-		profiles.add(Process.myUserHandle());
+		List<UserHandle> profiles = new ArrayList<>(1);
+		profiles.add(owner);
 		return profiles;
 	}
 
@@ -123,6 +153,7 @@ public class UserManager {
 
 	/* ATL does not record when the user was created; 0 as UserInfo.creationTime of a user without a time */
 	public long getUserCreationTime(UserHandle userHandle) {
+		if (!isUserRunning(userHandle)) throw new SecurityException();
 		return 0;
 	}
 
@@ -136,7 +167,7 @@ public class UserManager {
 
 	/* the one user is in the foreground and an admin (isUserForeground(), isAdminUser()) */
 	public boolean isForegroundUserAdmin() {
-		return true;
+		return isUserForeground() && isAdminUser();
 	}
 
 	/* AOSP: an app without MANAGE_USERS/MODIFY_QUIET_MODE that is not the default launcher gets a SecurityException;

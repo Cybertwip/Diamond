@@ -85,6 +85,8 @@ public final class BluetoothAdapter {
 	private BluetoothLeAdvertiser mBluetoothLeAdvertiser;
 	private final Map<LeScanCallback, ScanCallback> mLeScanClients = new HashMap<>();
 	private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+	private final Map<BluetoothProfile, ProfileConnection> mProfiles = new java.util.IdentityHashMap<>();
+	private boolean mObservingProfiles;
 
 	BluetoothAdapter() {
 		/* ATL: Context.getAttributionSource() is null; the in-process services do not read it */
@@ -463,6 +465,53 @@ public final class BluetoothAdapter {
 
 	/* ---- profiles ---- */
 
+	// BlueZ delivers adapter power changes on AdapterService's worker. Keep
+	// the connection alive across a power cycle and notify on the main thread.
+	static final class ProfileConnection {
+		private final int id;
+		private final BluetoothProfile proxy;
+		private BluetoothProfile.ServiceListener listener;
+		private boolean connected;
+
+		ProfileConnection(int id, BluetoothProfile proxy, BluetoothProfile.ServiceListener listener) {
+			this.id = id;
+			this.proxy = proxy;
+			this.listener = listener;
+		}
+
+		void update(int state) {
+			if (state != STATE_ON && state != STATE_OFF) return;
+			boolean enabled = state == STATE_ON;
+			BluetoothProfile.ServiceListener callback;
+			synchronized (this) {
+				if (listener == null || connected == enabled) return;
+				connected = enabled;
+				// The BlueZ proxy is in-process and needs no Binder token.
+				if (connected) proxy.onServiceConnected(null);
+				else proxy.onServiceDisconnected();
+				callback = listener;
+			}
+			if (enabled) callback.onServiceConnected(id, proxy);
+			else callback.onServiceDisconnected(id);
+		}
+
+		synchronized void close() {
+			listener = null;
+			if (connected) proxy.onServiceDisconnected();
+			connected = false;
+		}
+	}
+
+	private void updateProfileConnections(int state) {
+		List<ProfileConnection> connections;
+		synchronized (mProfiles) {
+			connections = new ArrayList<>(mProfiles.values());
+		}
+		mMainHandler.post(() -> {
+			for (ProfileConnection connection : connections) connection.update(state);
+		});
+	}
+
 	/* AOSP: a proxy for every profile in PROFILE_CONSTRUCTORS; it connects when the profile's service binds. With
 	 * BlueZ, HEADSET and A2DP connect (their state comes from BlueZ's devices); the other profiles have no service
 	 * on the desktop, their proxy stays unconnected like a disabled profile in AOSP. */
@@ -512,13 +561,14 @@ public final class BluetoothAdapter {
 				Log.e(TAG, "getProfileProxy(): Unknown profile " + profile);
 				return false;
 		}
-		/* ProfileConnection.connect(): onServiceConnected on the main handler once the service is bound */
-		if (getState() == STATE_ON) {
-			mMainHandler.post(new Runnable() {
-				public void run() {
-					listener.onServiceConnected(profile, proxy);
-				}
-			});
+		ProfileConnection connection = new ProfileConnection(profile, proxy, listener);
+		synchronized (mProfiles) {
+			if (!mObservingProfiles) {
+				service().addStateListener(this::updateProfileConnections);
+				mObservingProfiles = true;
+			}
+			mProfiles.put(proxy, connection);
+			mMainHandler.post(() -> connection.update(getState()));
 		}
 		return true;
 	}
@@ -536,6 +586,12 @@ public final class BluetoothAdapter {
 			((BluetoothGatt)proxy).close();
 		} else if (proxy instanceof BluetoothGattServer) {
 			((BluetoothGattServer)proxy).close();
+		} else {
+			ProfileConnection connection;
+			synchronized (mProfiles) {
+				connection = mProfiles.remove(proxy);
+			}
+			if (connection != null) connection.close();
 		}
 	}
 

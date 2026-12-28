@@ -2,17 +2,25 @@ package com.android.server.wifi;
 
 import android.atl.annotation.Export;
 import android.net.wifi.ScanResult;
+import android.net.wifi.SupplicantState;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiSsid;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Enumeration;
 import java.util.List;
 
 /*
  * ATL's Wi-Fi hardware: the desktop's NetworkManager on the system bus (org.freedesktop.NetworkManager, in a Flatpak
  * it needs --system-talk-name for it). It takes the place of AOSP's wificond/WifiScanner below ScanRequestProxy and of
- * ClientModeImpl's WifiInfo. Without NetworkManager or without a Wi-Fi device ATL has Wi-Fi that is switched off
- * (WIFI_STATE_DISABLED, no scan results).
+ * ClientModeImpl's WifiInfo. On Diamond the dashboard owns wpa_supplicant and shares a read-only radio record.
  *
  * NetworkManager gives what wpa_supplicant reports, a little reduced: the signal only as quality in percent
  * (nm_wifi_utils_level_to_quality(): -100..-40 dBm linearly to 0..100 %, converted back here), the security as flags
@@ -33,6 +41,9 @@ public final class NetworkManagerWifi {
 	private static final int NM_802_11_AP_SEC_KEY_MGMT_EAP_SUITE_B_192 = 0x2000;
 	private static final int NM_802_11_MODE_ADHOC = 1;
 	private static final int NM_802_11_MODE_INFRA = 2;
+	public static final int NM_WIFI_DEVICE_CAP_CIPHER_WEP40 = 1;
+	public static final int NM_WIFI_DEVICE_CAP_CIPHER_WEP104 = 2;
+	public static final int NM_WIFI_DEVICE_CAP_WPA = 0x10;
 	public static final int NM_WIFI_DEVICE_CAP_FREQ_VALID = 0x100;
 	public static final int NM_WIFI_DEVICE_CAP_FREQ_2GHZ = 0x200;
 	public static final int NM_WIFI_DEVICE_CAP_FREQ_5GHZ = 0x400;
@@ -65,20 +76,132 @@ public final class NetworkManagerWifi {
 	private static final int AP_BANDWIDTH = 7;
 
 	private static Boolean present;
+	private static final boolean DIAMOND = "1".equals(System.getenv("DIAMOND_APK_ENVIRONMENT"));
+	private static final String RADIO = "/tmp/diamond-alerts/wifi";
+	private static final int RADIO_STATE = DEVICE_COUNT;
+	private static final int RADIO_FREQUENCY = RADIO_STATE + 1;
+	private static final int RADIO_RSSI = RADIO_STATE + 2;
+	private static final int RADIO_STANDARD = RADIO_STATE + 3;
+	private static final int RADIO_SECURITY = RADIO_STATE + 4;
+	private static final int RADIO_COUNT = RADIO_STATE + 5;
+	private static final SupplicantState[] PHASES = {
+		SupplicantState.INTERFACE_DISABLED, SupplicantState.DISCONNECTED, SupplicantState.SCANNING,
+		SupplicantState.ASSOCIATING, SupplicantState.ASSOCIATED, SupplicantState.FOUR_WAY_HANDSHAKE,
+		SupplicantState.GROUP_HANDSHAKE, SupplicantState.COMPLETED
+	};
+	private static long refreshAt;
+	private static int[] radio;
 
 	private NetworkManagerWifi() {}
 
 	/** whether NetworkManager runs and has a Wi-Fi device (AOSP: FEATURE_WIFI) */
 	public static synchronized boolean isPresent() {
 		if (present == null)
-			present = nativeInit();
+			present = (!DIAMOND || new File("/run/dbus/system_bus_socket").exists()) && nativeInit();
 		return present;
 	}
 
 	/** the device's values (DEVICE_*), all 0 when it went away */
 	public static int[] getDevice() {
+		if (DIAMOND && !isPresent())
+			return getRadio();
 		int[] values = isPresent() ? nativeGetDevice() : null;
 		return values != null && values.length == DEVICE_COUNT ? values : new int[DEVICE_COUNT];
+	}
+
+	// See dashboard wifi.rs. The root-owned, read-only record never contains an
+	// SSID, BSSID, MAC or IP address. Only inspect wlan0 for a local address.
+	private static synchronized int[] getRadio() {
+		long now = android.os.SystemClock.elapsedRealtime();
+		if (radio != null && now < refreshAt)
+			return radio.clone();
+		boolean enabled = false;
+		int ipv4 = 0;
+		try {
+			NetworkInterface wifi = NetworkInterface.getByName("wlan0");
+			if (wifi != null && wifi.isUp()) {
+				enabled = true;
+				Enumeration<InetAddress> addresses = wifi.getInetAddresses();
+				while (addresses.hasMoreElements()) {
+					InetAddress address = addresses.nextElement();
+					if (address instanceof Inet4Address && !address.isLinkLocalAddress() && !address.isLoopbackAddress()) {
+						for (byte b : address.getAddress())
+							ipv4 = (ipv4 << 8) | (b & 255);
+						break;
+					}
+				}
+			}
+		} catch (IOException | SecurityException ignored) {
+		}
+		radio = parseRadio(readRadio(), enabled, ipv4);
+		refreshAt = now + 500;
+		return radio.clone();
+	}
+
+	private static String readRadio() {
+		try {
+			android.system.StructStat stat = android.system.Os.lstat(RADIO);
+			if (stat.st_uid != 0 || !android.system.OsConstants.S_ISREG(stat.st_mode)
+					|| stat.st_size <= 0 || stat.st_size > 64
+					|| Math.abs(System.currentTimeMillis() / 1000 - stat.st_mtime) > 8)
+				return null;
+			try (FileInputStream in = new FileInputStream(RADIO)) {
+				byte[] buf = new byte[65];
+				int count = in.read(buf);
+				if (count > 0 && count <= 64 && buf[count - 1] == '\n')
+					return new String(buf, 0, count - 1, StandardCharsets.US_ASCII);
+			}
+		} catch (android.system.ErrnoException | IOException | SecurityException ignored) {
+		}
+		return null;
+	}
+
+	static int[] parseRadio(String record, boolean enabled, int ipv4) {
+		int[] out = new int[RADIO_COUNT];
+		int state = !enabled ? 0 : ipv4 == 0 ? 1 : 7;
+		out[RADIO_RSSI] = WifiInfo.INVALID_RSSI;
+		out[RADIO_SECURITY] = WifiInfo.SECURITY_TYPE_UNKNOWN;
+		if (record != null) {
+			String[] fields = record.split(" ");
+			if (fields.length == 7 && "1".equals(fields[0])) {
+				try {
+					int phase = Integer.parseInt(fields[1]);
+					int freq = Integer.parseInt(fields[2]);
+					int rssi = Integer.parseInt(fields[3]);
+					int rate = Integer.parseInt(fields[4]);
+					int generation = Integer.parseInt(fields[5]);
+					int security = Integer.parseInt(fields[6]);
+					if (phase >= 0 && phase < PHASES.length)
+						state = phase;
+					if (phase == 7) {
+						int band = ScanResult.is24GHz(freq) ? NM_WIFI_DEVICE_CAP_FREQ_2GHZ
+								: ScanResult.is5GHz(freq) ? NM_WIFI_DEVICE_CAP_FREQ_5GHZ
+								: ScanResult.is6GHz(freq) ? NM_WIFI_DEVICE_CAP_FREQ_6GHZ : 0;
+						if (band != 0)
+							out[DEVICE_CAPABILITIES] = NM_WIFI_DEVICE_CAP_FREQ_VALID | band;
+						if (band != 0 || ScanResult.is60GHz(freq))
+							out[RADIO_FREQUENCY] = freq;
+						if (rssi > -127 && rssi < 0)
+							out[RADIO_RSSI] = rssi;
+						if (rate > 0 && rate <= 65535)
+							out[DEVICE_BITRATE] = rate * 1000;
+						if (generation >= 4 && generation <= 7)
+							out[RADIO_STANDARD] = generation == 7 ? ScanResult.WIFI_STANDARD_11BE : generation;
+						if (security >= WifiInfo.SECURITY_TYPE_OPEN && security <= WifiInfo.SECURITY_TYPE_DPP)
+							out[RADIO_SECURITY] = security;
+					}
+				} catch (NumberFormatException ignored) {
+				}
+			}
+		}
+		out[RADIO_STATE] = state;
+		out[DEVICE_WIRELESS_ENABLED] = state == 0 ? 0 : 1;
+		out[DEVICE_STATE] = state == 0 ? 0 : state < 3 ? NM_DEVICE_STATE_DISCONNECTED :
+				state < 5 ? NM_DEVICE_STATE_PREPARE : state < 7 ? NM_DEVICE_STATE_NEED_AUTH :
+				ipv4 == 0 ? NM_DEVICE_STATE_IP_CONFIG : NM_DEVICE_STATE_ACTIVATED;
+		if (state == 7)
+			out[DEVICE_IPV4] = ipv4;
+		return out;
 	}
 
 	/** switch the radio (NetworkManager's WirelessEnabled); the change comes back through stateChanged() */
@@ -109,6 +232,23 @@ public final class NetworkManagerWifi {
 	/** the connection as ClientModeImpl's WifiInfo (before the redactions for the caller) */
 	public static WifiInfo getConnectionInfo(int[] device) {
 		WifiInfo info = new WifiInfo();
+		if (device.length == RADIO_COUNT) {
+			info.setSupplicantState(PHASES[device[RADIO_STATE]]);
+			if (device[RADIO_FREQUENCY] != 0)
+				info.setFrequency(device[RADIO_FREQUENCY]);
+			info.setRssi(device[RADIO_RSSI]);
+			info.setWifiStandard(device[RADIO_STANDARD]);
+			if (device[RADIO_SECURITY] != WifiInfo.SECURITY_TYPE_UNKNOWN)
+				info.setCurrentSecurityType(device[RADIO_SECURITY]);
+			if (device[DEVICE_BITRATE] > 0) {
+				info.setLinkSpeed(device[DEVICE_BITRATE] / 1000);
+				info.setTxLinkSpeedMbps(device[DEVICE_BITRATE] / 1000);
+			}
+			setAddress(info, device[DEVICE_IPV4]);
+			return info;
+		}
+		if (device[DEVICE_WIRELESS_ENABLED] == 0 || device[DEVICE_STATE] < NM_DEVICE_STATE_DISCONNECTED)
+			return info;
 		String mac = nativeGetMacAddress();
 		if (mac != null)
 			info.setMacAddress(mac.toLowerCase(java.util.Locale.ROOT));
@@ -132,16 +272,19 @@ public final class NetworkManagerWifi {
 			info.setNetworkId(0);
 			int metered = device[DEVICE_METERED];
 			info.setMeteredHint(metered == NM_METERED_YES || metered == NM_METERED_GUESS_YES);
-			int ipv4 = device[DEVICE_IPV4];
-			if (ipv4 != 0) {
-				try {
-					info.setInetAddress(java.net.InetAddress.getByAddress(new byte[] {
-					    (byte)(ipv4 >>> 24), (byte)(ipv4 >>> 16), (byte)(ipv4 >>> 8), (byte)ipv4 }));
-				} catch (java.net.UnknownHostException e) {
-				}
-			}
+			setAddress(info, device[DEVICE_IPV4]);
 		}
 		return info;
+	}
+
+	private static void setAddress(WifiInfo info, int ipv4) {
+		if (ipv4 != 0) {
+			try {
+				info.setInetAddress(InetAddress.getByAddress(new byte[] {
+				    (byte)(ipv4 >>> 24), (byte)(ipv4 >>> 16), (byte)(ipv4 >>> 8), (byte)ipv4 }));
+			} catch (java.net.UnknownHostException ignored) {
+			}
+		}
 	}
 
 	/* NetworkManager's device state -> wpa_supplicant's state as ClientModeImpl reports it */

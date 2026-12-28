@@ -10,8 +10,10 @@ import java.net.NetworkInterface;
 import java.net.SocketException;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Describes the properties of a network link.
@@ -24,6 +26,12 @@ public final class LinkProperties implements android.os.Parcelable {
 	private final ArrayList<LinkAddress> mLinkAddresses = new ArrayList<>();
 	private final ArrayList<RouteInfo> mRoutes = new ArrayList<>();
 	private final ArrayList<InetAddress> mDnses = new ArrayList<>();
+	private final ArrayList<InetAddress> mValidatedPrivateDnsServers = new ArrayList<>();
+	private final ArrayList<InetAddress> mPcscfs = new ArrayList<>();
+	private boolean mUsePrivateDns;
+	private String mPrivateDnsServerName;
+	private Inet4Address mDhcpServerAddress;
+	private String mTcpBufferSizes;
 	private String mDomains;
 	private int mMtu;
 	private ProxyInfo mHttpProxy;
@@ -40,6 +48,12 @@ public final class LinkProperties implements android.os.Parcelable {
 			mLinkAddresses.addAll(source.mLinkAddresses);
 			mRoutes.addAll(source.mRoutes);
 			mDnses.addAll(source.mDnses);
+			mValidatedPrivateDnsServers.addAll(source.mValidatedPrivateDnsServers);
+			mPcscfs.addAll(source.mPcscfs);
+			mUsePrivateDns = source.mUsePrivateDns;
+			mPrivateDnsServerName = source.mPrivateDnsServerName;
+			mDhcpServerAddress = source.mDhcpServerAddress;
+			mTcpBufferSizes = source.mTcpBufferSizes;
 			mDomains = source.mDomains;
 			mMtu = source.mMtu;
 			mHttpProxy = source.mHttpProxy;
@@ -51,13 +65,14 @@ public final class LinkProperties implements android.os.Parcelable {
 	/** ATL: the link of the computer's network (ConnectivityManager.getLinkProperties()) */
 	static LinkProperties forHost() {
 		LinkProperties lp = new LinkProperties();
+		lp.setHttpProxy(Proxy.getDefaultProxy());
 		try {
 			for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
 				if (!ni.isUp() || ni.isLoopback())
 					continue;
 				for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
 					try {
-						lp.mLinkAddresses.add(new LinkAddress(ia.getAddress(), ia.getNetworkPrefixLength()));
+						lp.addLinkAddress(new LinkAddress(ia.getAddress(), ia.getNetworkPrefixLength()));
 					} catch (IllegalArgumentException e) {
 						// not a unicast address
 					}
@@ -146,26 +161,42 @@ public final class LinkProperties implements android.os.Parcelable {
 
 	/* AOSP LinkProperties.setLinkAddresses() */
 	public void setLinkAddresses(java.util.Collection<LinkAddress> addresses) {
+		List<LinkAddress> copy = new ArrayList<>(addresses);
 		mLinkAddresses.clear();
-		for (LinkAddress address : addresses)
+		for (LinkAddress address : copy)
 			addLinkAddress(address);
 	}
 
-	/* AOSP LinkProperties.addDnsServer(): not added twice */
-	boolean addDnsServer(InetAddress dnsServer) {
-		if (dnsServer != null && !mDnses.contains(dnsServer)) {
-			mDnses.add(dnsServer);
-			return true;
-		}
-		return false;
+	private static boolean addServer(List<InetAddress> servers, InetAddress address) {
+		return address != null && !servers.contains(address) && servers.add(address);
 	}
 
-	/* AOSP LinkProperties.setDnsServers() */
-	public void setDnsServers(java.util.Collection<InetAddress> dnsServers) {
-		mDnses.clear();
-		for (InetAddress dnsServer : dnsServers)
-			addDnsServer(dnsServer);
+	private static void setServers(List<InetAddress> servers, Collection<InetAddress> addresses) {
+		List<InetAddress> copy = new ArrayList<>(addresses);
+		servers.clear();
+		for (InetAddress address : copy) addServer(servers, address);
 	}
+
+	public boolean addDnsServer(InetAddress server) { return addServer(mDnses, server); }
+	public boolean removeDnsServer(InetAddress server) { return mDnses.remove(server); }
+	public void setDnsServers(Collection<InetAddress> servers) { setServers(mDnses, servers); }
+
+	public void setUsePrivateDns(boolean active) { mUsePrivateDns = active; }
+	public void setPrivateDnsServerName(String name) { mPrivateDnsServerName = name; }
+	public void setValidatedPrivateDnsServers(Collection<InetAddress> servers) {
+		setServers(mValidatedPrivateDnsServers, servers);
+	}
+	public List<InetAddress> getValidatedPrivateDnsServers() {
+		return Collections.unmodifiableList(mValidatedPrivateDnsServers);
+	}
+
+	public boolean addPcscfServer(InetAddress server) { return addServer(mPcscfs, server); }
+	public boolean removePcscfServer(InetAddress server) { return mPcscfs.remove(server); }
+	public void setPcscfServers(Collection<InetAddress> servers) { setServers(mPcscfs, servers); }
+	public List<InetAddress> getPcscfServers() { return Collections.unmodifiableList(mPcscfs); }
+
+	public void setTcpBufferSizes(String sizes) { mTcpBufferSizes = sizes; }
+	public String getTcpBufferSizes() { return mTcpBufferSizes; }
 
 	public void setDomains(String domains) {
 		mDomains = domains;
@@ -197,6 +228,11 @@ public final class LinkProperties implements android.os.Parcelable {
 		mIfaceName = null;
 		mLinkAddresses.clear();
 		mDnses.clear();
+		mValidatedPrivateDnsServers.clear();
+		mPcscfs.clear();
+		mUsePrivateDns = false;
+		mPrivateDnsServerName = null;
+		mTcpBufferSizes = null;
 		mDomains = null;
 		mRoutes.clear();
 		mHttpProxy = null;
@@ -210,8 +246,7 @@ public final class LinkProperties implements android.os.Parcelable {
 		return 0;
 	}
 
-	/* AOSP LinkProperties.writeToParcel(), field by field in AOSP's order; the fields ATL does not keep (validated
-	 * private DNS servers, P-CSCF, TCP buffer sizes, stacked links, captive portal) are written empty */
+	/* Keep AOSP's field order. Stacked links and captive portal metadata are written empty. */
 	public void writeToParcel(Parcel dest, int flags) {
 		dest.writeString(mIfaceName);
 		dest.writeInt(mLinkAddresses.size());
@@ -219,14 +254,14 @@ public final class LinkProperties implements android.os.Parcelable {
 			dest.writeParcelable(linkAddress, flags);
 
 		writeAddresses(dest, mDnses);
-		dest.writeInt(0);
-		dest.writeBoolean(false);
-		dest.writeString(null);
-		dest.writeInt(0);
+		writeAddresses(dest, mValidatedPrivateDnsServers);
+		dest.writeBoolean(mUsePrivateDns);
+		dest.writeString(mPrivateDnsServerName);
+		writeAddresses(dest, mPcscfs);
 		dest.writeString(mDomains);
 		writeAddress(dest, mDhcpServerAddress);
 		dest.writeInt(mMtu);
-		dest.writeString(null);
+		dest.writeString(mTcpBufferSizes);
 		dest.writeInt(mRoutes.size());
 		for (RouteInfo route : mRoutes)
 			dest.writeParcelable(route, flags);
@@ -278,6 +313,15 @@ public final class LinkProperties implements android.os.Parcelable {
 		return InetAddress.getByAddress(addr);
 	}
 
+	private static void readServers(Parcel in, List<InetAddress> servers) {
+		int count = in.readInt();
+		for (int i = 0; i < count; i++) {
+			try {
+				addServer(servers, readAddress(in));
+			} catch (UnknownHostException ignored) {}
+		}
+	}
+
 	public static final Creator<LinkProperties> CREATOR = new Creator<LinkProperties>() {
 		public LinkProperties createFromParcel(Parcel in) {
 			ClassLoader loader = LinkProperties.class.getClassLoader();
@@ -289,36 +333,19 @@ public final class LinkProperties implements android.os.Parcelable {
 			int addressCount = in.readInt();
 			for (int i = 0; i < addressCount; i++)
 				netProp.addLinkAddress((LinkAddress)in.readParcelable(loader));
-			addressCount = in.readInt();
-			for (int i = 0; i < addressCount; i++) {
-				try {
-					netProp.addDnsServer(readAddress(in));
-				} catch (UnknownHostException e) {
-				}
-			}
-			addressCount = in.readInt();
-			for (int i = 0; i < addressCount; i++) {
-				try {
-					readAddress(in);
-				} catch (UnknownHostException e) {
-				}
-			}
-			in.readBoolean();
-			in.readString();
-			addressCount = in.readInt();
-			for (int i = 0; i < addressCount; i++) {
-				try {
-					readAddress(in);
-				} catch (UnknownHostException e) {
-				}
-			}
+			readServers(in, netProp.mDnses);
+			readServers(in, netProp.mValidatedPrivateDnsServers);
+			netProp.setUsePrivateDns(in.readBoolean());
+			netProp.setPrivateDnsServerName(in.readString());
+			readServers(in, netProp.mPcscfs);
 			netProp.setDomains(in.readString());
 			try {
-				netProp.setDhcpServerAddress((Inet4Address)InetAddress.getByAddress(in.createByteArray()));
+				InetAddress server = readAddress(in);
+				if (server instanceof Inet4Address) netProp.setDhcpServerAddress((Inet4Address)server);
 			} catch (UnknownHostException e) {
 			}
 			netProp.setMtu(in.readInt());
-			in.readString();
+			netProp.setTcpBufferSizes(in.readString());
 			addressCount = in.readInt();
 			for (int i = 0; i < addressCount; i++)
 				netProp.addRoute((RouteInfo)in.readParcelable(loader));
@@ -366,16 +393,13 @@ public final class LinkProperties implements android.os.Parcelable {
 		return mDomains;
 	}
 
-	/**
-	 * Gets any non-default MTU size set for this link; 0 if not set.
-	 */
-	/* AOSP: true only with a private DNS (DNS over TLS) server set up; ATL leaves DNS to the desktop */
+	/* Host links leave private DNS unset unless configuration is supplied. */
 	public boolean isPrivateDnsActive() {
-		return false;
+		return mUsePrivateDns;
 	}
 
 	public String getPrivateDnsServerName() {
-		return null;
+		return mPrivateDnsServerName;
 	}
 
 	public int getMtu() {
@@ -391,14 +415,10 @@ public final class LinkProperties implements android.os.Parcelable {
 
 	/**
 	 * Gets the recommended {@link ProxyInfo} (or {@code null}) set on this link.
-	 * ATL: the host's link has none set; proxies are left to the desktop like DNS.
 	 */
 	public ProxyInfo getHttpProxy() {
 		return mHttpProxy;
 	}
-
-	/* AOSP LinkProperties: a plain field, null until set */
-	private java.net.Inet4Address mDhcpServerAddress;
 
 	public void setDhcpServerAddress(java.net.Inet4Address serverAddress) {
 		mDhcpServerAddress = serverAddress;
@@ -406,6 +426,32 @@ public final class LinkProperties implements android.os.Parcelable {
 
 	public java.net.Inet4Address getDhcpServerAddress() {
 		return mDhcpServerAddress;
+	}
+
+	// These lists reject duplicates. Interface enumeration can change their order between scans.
+	private static boolean sameEntries(List<?> first, List<?> second) {
+		return first.size() == second.size() && first.containsAll(second);
+	}
+
+	@Override public boolean equals(Object obj) {
+		if (this == obj) return true;
+		if (!(obj instanceof LinkProperties)) return false;
+		LinkProperties other = (LinkProperties)obj;
+		return Objects.equals(mIfaceName, other.mIfaceName) && mMtu == other.mMtu
+				&& mUsePrivateDns == other.mUsePrivateDns && mWakeOnLanSupported == other.mWakeOnLanSupported
+				&& Objects.equals(mPrivateDnsServerName, other.mPrivateDnsServerName)
+				&& Objects.equals(mDhcpServerAddress, other.mDhcpServerAddress)
+				&& Objects.equals(mDomains, other.mDomains) && Objects.equals(mHttpProxy, other.mHttpProxy)
+				&& Objects.equals(mNat64Prefix, other.mNat64Prefix) && Objects.equals(mTcpBufferSizes, other.mTcpBufferSizes)
+				&& sameEntries(mLinkAddresses, other.mLinkAddresses) && sameEntries(mRoutes, other.mRoutes)
+				&& sameEntries(mDnses, other.mDnses) && sameEntries(mPcscfs, other.mPcscfs)
+				&& sameEntries(mValidatedPrivateDnsServers, other.mValidatedPrivateDnsServers);
+	}
+
+	@Override public int hashCode() {
+		return Objects.hash(mIfaceName, mMtu, mUsePrivateDns, mWakeOnLanSupported, mPrivateDnsServerName,
+				mDhcpServerAddress, mDomains, mHttpProxy, mNat64Prefix, mTcpBufferSizes, mLinkAddresses.size(),
+				mRoutes.size(), mDnses.size(), mPcscfs.size(), mValidatedPrivateDnsServers.size());
 	}
 
 	@Override

@@ -56,7 +56,14 @@ public class BatteryManager {
 	private static final int LOW_LEVEL = 15; // config_lowBatteryWarningLevel of AOSP
 
 	/* the state of the supply at this moment */
-	private static final class State {
+	static final class State {
+		long charge = Long.MIN_VALUE;
+		long current = Long.MIN_VALUE;
+		long average = Long.MIN_VALUE;
+		long energy = Long.MIN_VALUE;
+		long timeToFull = -1;
+		long timeToEmpty = -1;
+		int cycles = -1;
 		boolean present;
 		int status = BATTERY_STATUS_UNKNOWN;
 		int health = BATTERY_HEALTH_UNKNOWN;
@@ -84,14 +91,38 @@ public class BatteryManager {
 		}
 	}
 
-	private static State state() {
+	private static long readLong(File dir, String name, long factor, long unavailable) {
+		String text = read(dir, name);
+		if (text == null) return unavailable;
+		try {
+			return Math.multiplyExact(Long.parseLong(text), factor);
+		} catch (NumberFormatException | ArithmeticException bad) {
+			return unavailable;
+		}
+	}
+
+	// Apps often query all properties immediately after receiving BATTERY_CHANGED.
+	// Keep those calls coherent and avoid opening all sysfs nodes for each property.
+	private static State last;
+	private static long observed;
+	static synchronized State state() {
+		long now = SystemClock.elapsedRealtime();
+		if (last == null || now - observed >= 1000) {
+			last = sample(POWER_SUPPLY);
+			observed = now;
+		}
+		return last;
+	}
+
+	static State sample(File root) {
 		State s = new State();
-		File[] supplies = POWER_SUPPLY.listFiles();
+		File[] supplies = root.listFiles();
 		boolean mains = false;
 		if (supplies != null) {
 			for (File d : supplies) {
 				String type = read(d, "type");
-				if ("Battery".equals(type) && !"System".equals(read(d, "scope"))) {
+				if ("Device".equals(read(d, "scope"))) continue; // e.g. a wireless gamepad
+				if ("Battery".equals(type)) {
 					if (s.present || readInt(d, "present", 1) == 0)
 						continue;
 					s.present = true;
@@ -102,6 +133,15 @@ public class BatteryManager {
 					s.health = "Good".equals(h) ? BATTERY_HEALTH_GOOD : "Overheat".equals(h) ? BATTERY_HEALTH_OVERHEAT : "Dead".equals(h) ? BATTERY_HEALTH_DEAD : "Over voltage".equals(h) ? BATTERY_HEALTH_OVER_VOLTAGE : "Cold".equals(h) ? BATTERY_HEALTH_COLD : "Unspecified failure".equals(h) ? BATTERY_HEALTH_UNSPECIFIED_FAILURE : BATTERY_HEALTH_UNKNOWN;
 					s.voltage = readInt(d, "voltage_now", 0) / 1000;
 					s.temperature = readInt(d, "temp", 0);
+					s.charge = readLong(d, "charge_now", 1, Long.MIN_VALUE);
+					s.current = readLong(d, "current_now", 1, Long.MIN_VALUE);
+					s.average = readLong(d, "current_avg", 1, Long.MIN_VALUE);
+					s.energy = readLong(d, "energy_now", 1000, Long.MIN_VALUE); // µWh to nWh
+					s.cycles = readInt(d, "cycle_count", -1);
+					if (s.status == BATTERY_STATUS_CHARGING)
+						s.timeToFull = readLong(d, "time_to_full_now", 1000, -1);
+					if (s.status == BATTERY_STATUS_DISCHARGING)
+						s.timeToEmpty = readLong(d, "time_to_empty_now", 1000, -1);
 					String tech = read(d, "technology");
 					s.technology = tech != null && !"Unknown".equals(tech) ? tech : "";
 				} else if ("Mains".equals(type) || "USB".equals(type) || "Wireless".equals(type) || (type != null && type.startsWith("USB"))) {
@@ -132,23 +172,26 @@ public class BatteryManager {
 		intent.putExtra(EXTRA_TEMPERATURE, s.temperature);
 		intent.putExtra(EXTRA_TECHNOLOGY, s.technology);
 		intent.putExtra(EXTRA_INVALID_CHARGER, 0);
+		if (s.cycles >= 0) intent.putExtra(EXTRA_CYCLE_COUNT, s.cycles);
 		return intent;
 	}
 
 	public int getIntProperty(int id) {
-		State s = state();
-		switch (id) {
-			case BATTERY_PROPERTY_CAPACITY:
-				return s.level;
-			case BATTERY_PROPERTY_STATUS:
-				return s.status;
-			default:
-				return Integer.MIN_VALUE; // AOSP: a property the battery does not report
-		}
+		long value = getLongProperty(id);
+		return value == Long.MIN_VALUE ? Integer.MIN_VALUE : (int)value;
 	}
 
 	public long getLongProperty(int id) {
-		return Long.MIN_VALUE;
+		State s = state();
+		switch (id) {
+			case BATTERY_PROPERTY_CHARGE_COUNTER: return s.charge;
+			case BATTERY_PROPERTY_CURRENT_NOW: return s.current;
+			case BATTERY_PROPERTY_CURRENT_AVERAGE: return s.average;
+			case BATTERY_PROPERTY_CAPACITY: return s.level;
+			case BATTERY_PROPERTY_ENERGY_COUNTER: return s.energy;
+			case BATTERY_PROPERTY_STATUS: return s.status;
+			default: return Long.MIN_VALUE;
+		}
 	}
 
 	/* AOSP getStringProperty(): queryStringProperty() yields null for a property the battery does not report; ATL
@@ -157,14 +200,13 @@ public class BatteryManager {
 		return null;
 	}
 
-	/* AOSP computeChargeTimeRemaining(): BatteryStatsImpl returns -1 when no estimate is available (ATL keeps no
-	 * charge history) */
 	public long computeChargeTimeRemaining() {
-		return -1;
+		long millis = state().timeToFull;
+		return millis > 0 ? millis : -1;
 	}
 
 	public boolean isCharging() {
 		State s = state();
-		return s.plugged != 0;
+		return !s.present || s.status == BATTERY_STATUS_CHARGING || s.status == BATTERY_STATUS_FULL;
 	}
 }

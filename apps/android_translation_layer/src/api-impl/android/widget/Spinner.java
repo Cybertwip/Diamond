@@ -122,7 +122,25 @@ public class Spinner extends AbsSpinner implements android.content.DialogInterfa
 	}
 
 	@Override
-	void layout(int delta, boolean animate) {}
+	void layout(int delta, boolean animate) {
+		// The GtkDropDown owns its child views. Keep AbsSpinner's selection in
+		// sync and publish changes after the adapter has settled.
+		if (mDataChanged)
+			handleDataChanged();
+		if (mItemCount == 0) {
+			resetList();
+			return;
+		}
+		if (mNextSelectedPosition >= 0)
+			setSelectedPositionInt(mNextSelectedPosition);
+		mFirstPosition = mSelectedPosition;
+		mRecycler.clear();
+		invalidate();
+		checkSelectionChanged();
+		mDataChanged = false;
+		mNeedSync = false;
+		setNextSelectedPositionInt(mSelectedPosition);
+	}
 
 	/* AOSP Spinner: mDropDownWidth from the dropDownWidth attribute, default WRAP_CONTENT; the GTK drop-down
 	 * sizes its popup itself, so the value is only kept for the getter */

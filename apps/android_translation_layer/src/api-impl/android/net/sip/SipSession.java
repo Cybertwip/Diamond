@@ -1,7 +1,7 @@
 package android.net.sip;
 
-/* android.net.sip.SipSession (framework-current.txt). ATL has no SIP service: like a session whose service call fails
- * with a RemoteException, the getters answer their "unknown" values and the requests do nothing. */
+/* ATL does not advertise a SIP service. A pending operation on a detached
+ * session must fail locally, never report successful registration or dialing. */
 @Deprecated
 public final class SipSession {
 	public static class State {
@@ -15,6 +15,8 @@ public final class SipSession {
 		public static final int OUTGOING_CALL_CANCELING = 7;
 		public static final int IN_CALL = 8;
 		public static final int PINGING = 9;
+		/** @hide */
+		public static final int ENDING_CALL = 10;
 		public static final int NOT_DEFINED = 101;
 
 		public static String toString(int state) {
@@ -29,6 +31,7 @@ public final class SipSession {
 				case OUTGOING_CALL_CANCELING: return "OUTGOING_CALL_CANCELING";
 				case IN_CALL: return "IN_CALL";
 				case PINGING: return "PINGING";
+				case ENDING_CALL: return "ENDING_CALL";
 				default: return "NOT_DEFINED";
 			}
 		}
@@ -77,7 +80,8 @@ public final class SipSession {
 }
 
 	private final SipProfile mLocalProfile;
-	private Listener mListener;
+	private volatile Listener mListener;
+	private static final String UNAVAILABLE = "SIP service is not available";
 
 	SipSession(SipProfile localProfile, Listener listener) {
 		mLocalProfile = localProfile;
@@ -101,7 +105,7 @@ public final class SipSession {
 	}
 
 	public boolean isInCall() {
-		return false;
+		return getState() == State.IN_CALL;
 	}
 
 	public String getCallId() {
@@ -113,20 +117,36 @@ public final class SipSession {
 	}
 
 	public void register(int duration) {
+		Listener listener = mListener;
+		if (listener != null)
+			listener.onRegistrationFailed(this, SipErrorCode.CLIENT_ERROR, UNAVAILABLE);
 	}
 
 	public void unregister() {
+		register(0);
+	}
+
+	private void callFailed() {
+		Listener listener = mListener;
+		if (listener != null)
+			listener.onError(this, SipErrorCode.CLIENT_ERROR, UNAVAILABLE);
 	}
 
 	public void makeCall(SipProfile callee, String sessionDescription, int timeout) {
+		callFailed();
 	}
 
 	public void answerCall(String sessionDescription, int timeout) {
+		callFailed();
 	}
 
 	public void endCall() {
+		callFailed();
 	}
 
 	public void changeCall(String sessionDescription, int timeout) {
+		Listener listener = mListener;
+		if (listener != null)
+			listener.onCallChangeFailed(this, SipErrorCode.CLIENT_ERROR, UNAVAILABLE);
 	}
 }

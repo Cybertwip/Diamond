@@ -387,8 +387,30 @@ public final class MediaMetadata implements Parcelable {
         METADATA_KEYS_TYPE.put(METADATA_KEY_MEDIA_URI, METADATA_TYPE_TEXT);
     }
 
-    // ATL: EDITOR_KEY_MAPPING and getKeyFromMetadataEditorKey() (hidden, for the deprecated
-    // MediaMetadataEditor/RemoteControlClient, which ATL does not have) are left out
+    /** @hide Convert the integer keys accepted by the legacy metadata editor. */
+    public static String getKeyFromMetadataEditorKey(int key) {
+        switch (key) {
+            case MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER: return METADATA_KEY_TRACK_NUMBER;
+            case MediaMetadataRetriever.METADATA_KEY_ALBUM: return METADATA_KEY_ALBUM;
+            case MediaMetadataRetriever.METADATA_KEY_ARTIST: return METADATA_KEY_ARTIST;
+            case MediaMetadataRetriever.METADATA_KEY_AUTHOR: return METADATA_KEY_AUTHOR;
+            case MediaMetadataRetriever.METADATA_KEY_COMPOSER: return METADATA_KEY_COMPOSER;
+            case MediaMetadataRetriever.METADATA_KEY_DATE: return METADATA_KEY_DATE;
+            case MediaMetadataRetriever.METADATA_KEY_GENRE: return METADATA_KEY_GENRE;
+            case MediaMetadataRetriever.METADATA_KEY_TITLE: return METADATA_KEY_TITLE;
+            case MediaMetadataRetriever.METADATA_KEY_YEAR: return METADATA_KEY_YEAR;
+            case MediaMetadataRetriever.METADATA_KEY_DURATION: return METADATA_KEY_DURATION;
+            case MediaMetadataRetriever.METADATA_KEY_NUM_TRACKS: return METADATA_KEY_NUM_TRACKS;
+            case MediaMetadataRetriever.METADATA_KEY_WRITER: return METADATA_KEY_WRITER;
+            case MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST: return METADATA_KEY_ALBUM_ARTIST;
+            case MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER: return METADATA_KEY_DISC_NUMBER;
+            case MediaMetadataRetriever.METADATA_KEY_COMPILATION: return METADATA_KEY_COMPILATION;
+            case MediaMetadataEditor.BITMAP_KEY_ARTWORK: return METADATA_KEY_ART;
+            case MediaMetadataEditor.RATING_KEY_BY_OTHERS: return METADATA_KEY_RATING;
+            case MediaMetadataEditor.RATING_KEY_BY_USER: return METADATA_KEY_USER_RATING;
+            default: return null;
+        }
+    }
 
     private final Bundle mBundle;
     private final int mBitmapDimensionLimit;

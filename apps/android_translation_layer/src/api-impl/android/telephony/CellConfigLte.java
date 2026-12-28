@@ -99,7 +99,7 @@ public class CellConfigLte implements Parcelable {
 
         @Override
         public CellConfigLte[] newArray(int size) {
-            return new CellConfigLte[0];
+            return new CellConfigLte[size];
         }
     };
 }

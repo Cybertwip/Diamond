@@ -49,6 +49,7 @@ public final class NeardAdapter {
 	private static Activity sReaderActivity;
 	private static NfcAdapter.ReaderCallback sReaderCallback;
 	private static int sReaderFlags;
+	private static final java.util.WeakHashMap<Activity, Integer> sPollMasks = new java.util.WeakHashMap<>();
 	private static PendingIntent sDispatchIntent;
 	private static IntentFilter[] sDispatchFilters;
 	private static String[][] sDispatchTechLists;
@@ -108,6 +109,35 @@ public final class NeardAdapter {
 		updatePolling();
 	}
 
+	public static synchronized void setDiscoveryTechnology(Activity activity, int poll, int listen) {
+		java.util.Objects.requireNonNull(activity);
+		// The neard adapter is an initiator only. Do not claim to enable a
+		// card-emulation technology the host cannot listen for.
+		if (listen != NfcAdapter.FLAG_LISTEN_KEEP && listen != NfcAdapter.FLAG_LISTEN_DISABLE)
+			throw new UnsupportedOperationException("NFC listen mode is unavailable");
+		if (poll != NfcAdapter.FLAG_READER_KEEP) sPollMasks.put(activity, poll);
+		if (activity == sResumed) updatePolling();
+	}
+
+	public static synchronized void resetDiscoveryTechnology(Activity activity) {
+		sPollMasks.remove(activity);
+		if (activity == sResumed) updatePolling();
+	}
+
+	private static synchronized int pollMask() {
+		if (sReaderActivity == sResumed && sReaderCallback != null) return sReaderFlags;
+		return sPollMasks.getOrDefault(sResumed, NfcAdapter.FLAG_READER_KEEP);
+	}
+
+	static boolean allowsTag(Tag tag, int flags) {
+		return flags == NfcAdapter.FLAG_READER_KEEP
+				|| ((flags & NfcAdapter.FLAG_READER_NFC_A) != 0 && tag.hasTech(TagTechnology.NFC_A))
+				|| ((flags & NfcAdapter.FLAG_READER_NFC_B) != 0 && tag.hasTech(TagTechnology.NFC_B))
+				|| ((flags & NfcAdapter.FLAG_READER_NFC_F) != 0 && tag.hasTech(TagTechnology.NFC_F))
+				|| ((flags & NfcAdapter.FLAG_READER_NFC_V) != 0 && tag.hasTech(TagTechnology.NFC_V))
+				|| ((flags & NfcAdapter.FLAG_READER_NFC_BARCODE) != 0 && tag.hasTech(TagTechnology.NFC_BARCODE));
+	}
+
 	/* NfcService.setForegroundDispatch(): for the app until it is disabled */
 	public static void setForegroundDispatch(PendingIntent intent, IntentFilter[] filters, String[][] techLists) {
 		sDispatchIntent = intent;
@@ -116,7 +146,7 @@ public final class NeardAdapter {
 	}
 
 	private static synchronized void updatePolling() {
-		boolean poll = sResumed != null && isEnabled();
+		boolean poll = sResumed != null && pollMask() != NfcAdapter.FLAG_READER_DISABLE && isEnabled();
 		if (poll && sPoller == null) {
 			sPoller = new NeardAdapter();
 			sPoller.mHandle = sPoller.nativeStartPoll(0, sAdapter);
@@ -132,7 +162,6 @@ public final class NeardAdapter {
 		if (sPoller != this || !mReported.add(path))
 			return;
 		NdefMessage message = buildMessage(records, payloads);
-		Log.i(TAG, "tag " + path + " " + type + "/" + protocol + " uid " + hex(uid) + " ndef " + message);
 		Tag tag = buildTag(path, uid, type, protocol, readOnly, message);
 		dispatchTag(tag, message);
 	}
@@ -143,13 +172,6 @@ public final class NeardAdapter {
 			return;
 		mReported.remove(path);
 		mHandle = nativeStartPoll(mHandle, sAdapter);
-	}
-
-	private static String hex(byte[] data) {
-		StringBuilder sb = new StringBuilder();
-		for (byte b : data)
-			sb.append(String.format("%02x", b));
-		return sb.toString();
 	}
 
 	/* the NDEF message from neard's record properties (src/ndef.c record_properties) */
@@ -237,7 +259,8 @@ public final class NeardAdapter {
 				break;
 			case "Type 4":
 				ndefType = Ndef.TYPE_4;
-				techs.add(TagTechnology.NFC_A);
+				techs.add("ISO-DEP-B".equals(protocol) || "ISO14443-B".equals(protocol)
+						? TagTechnology.NFC_B : TagTechnology.NFC_A);
 				techs.add(TagTechnology.ISO_DEP);
 				break;
 			case "Type 5":
@@ -276,7 +299,7 @@ public final class NeardAdapter {
 	/* NfcDispatcher.dispatchTag() for the app of this process */
 	private static void dispatchTag(final Tag tag, NdefMessage message) {
 		final Activity resumed = sResumed;
-		if (resumed == null)
+		if (resumed == null || !allowsTag(tag, pollMask()))
 			return;
 		/* reader mode (NfcService.onRemoteEndpointDiscovered -> dispatchTagEndpoint, the callback on a binder thread) */
 		if (sReaderActivity == resumed && sReaderCallback != null) {

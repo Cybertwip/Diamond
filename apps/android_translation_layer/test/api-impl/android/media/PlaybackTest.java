@@ -2,28 +2,43 @@
 package android.media;
 
 import android.os.PersistableBundle;
+import java.util.List;
 import junit.framework.TestCase;
 import static android.media.MediaPlayer.MetricsConstants.*;
 
 public class PlaybackTest extends TestCase {
 	public void testConcurrentMusicOutputs() {
 		AudioManager manager = new AudioManager();
-		Object one = new Object(), two = new Object();
+		AudioManager.PlaybackOutput one = new AudioManager.PlaybackOutput();
+		AudioManager.PlaybackOutput two = new AudioManager.PlaybackOutput();
+		AudioAttributes alarm = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build();
+		AudioAttributes music = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build();
 		try {
 			assertFalse(manager.isMusicActive());
-			AudioManager.updateMusicOutput(one, AudioManager.STREAM_ALARM, true);
+			one.update(alarm, true);
 			assertFalse(manager.isMusicActive());
-			AudioManager.updateMusicOutput(one, AudioManager.STREAM_MUSIC, true);
-			AudioManager.updateMusicOutput(one, AudioManager.STREAM_MUSIC, true);
-			AudioManager.updateMusicOutput(two, AudioManager.STREAM_MUSIC, true);
-			AudioManager.updateMusicOutput(one, AudioManager.STREAM_MUSIC, false);
+			List<AudioPlaybackConfiguration> first = manager.getActivePlaybackConfigurations();
+			assertEquals(1, first.size());
+			one.update(music, true);
+			one.update(music, true);
+			assertEquals(alarm, first.get(0).getAudioAttributes());
+			assertEquals(music, manager.getActivePlaybackConfigurations().get(0).getAudioAttributes());
+			two.update(music, true);
+			List<AudioPlaybackConfiguration> both = manager.getActivePlaybackConfigurations();
+			assertEquals(2, both.size());
+			assertFalse(both.get(0).equals(both.get(1)));
+			both.clear();
+			assertEquals(2, new AudioManager().getActivePlaybackConfigurations().size());
+			one.update(music, false);
 			assertTrue(manager.isMusicActive());
-			AudioManager.updateMusicOutput(two, AudioManager.STREAM_ALARM, true);
+			two.update(alarm, true);
 			assertFalse(manager.isMusicActive());
+			assertEquals(1, manager.getActivePlaybackConfigurations().size());
 		} finally {
-			AudioManager.updateMusicOutput(one, AudioManager.STREAM_MUSIC, false);
-			AudioManager.updateMusicOutput(two, AudioManager.STREAM_MUSIC, false);
+			one.update(music, false);
+			two.update(music, false);
 		}
+		assertTrue(manager.getActivePlaybackConfigurations().isEmpty());
 	}
 
 	public void testMetricsCountOnlyPlayingIntervals() {

@@ -1,29 +1,39 @@
 package android.webkit;
 
+import android.content.Context;
+import android.content.pm.PackageManager;
+
 public class ServiceWorkerWebSettings {
-	ServiceWorkerWebSettings() {}
+	private final Context application;
+	private volatile int cacheMode = WebSettings.LOAD_DEFAULT;
+	private volatile boolean allowContentAccess = true;
+	private volatile boolean allowFileAccess;
+	private volatile boolean blockNetworkLoads;
 
-	public void setCacheMode(int mode) {}
-
-	public int getCacheMode() {
-		return 0;
+	ServiceWorkerWebSettings() {
+		this(android.app.ActivityThread.currentApplication());
 	}
 
-	public void setAllowContentAccess(boolean allow) {}
-
-	public boolean getAllowContentAccess() {
-		return false;
+	ServiceWorkerWebSettings(Context app) {
+		application = app;
+		allowFileAccess = app != null && app.getApplicationInfo().targetSdkVersion < android.os.Build.VERSION_CODES.R;
+		blockNetworkLoads = !canUseNetwork();
 	}
 
-	public void setAllowFileAccess(boolean allow) {}
-
-	public boolean getAllowFileAccess() {
-		return false;
+	private boolean canUseNetwork() {
+		return application != null && application.checkSelfPermission(android.Manifest.permission.INTERNET)
+				== PackageManager.PERMISSION_GRANTED;
 	}
 
-	public void setBlockNetworkLoads(boolean flag) {}
-
-	public boolean getBlockNetworkLoads() {
-		return true;
+	public void setCacheMode(int mode) { cacheMode = mode; }
+	public int getCacheMode() { return cacheMode; }
+	public void setAllowContentAccess(boolean allow) { allowContentAccess = allow; }
+	public boolean getAllowContentAccess() { return allowContentAccess; }
+	public void setAllowFileAccess(boolean allow) { allowFileAccess = allow; }
+	public boolean getAllowFileAccess() { return allowFileAccess; }
+	public void setBlockNetworkLoads(boolean flag) {
+		if (!flag && !canUseNetwork()) throw new SecurityException("Requires android.permission.INTERNET");
+		blockNetworkLoads = flag;
 	}
+	public boolean getBlockNetworkLoads() { return blockNetworkLoads; }
 }

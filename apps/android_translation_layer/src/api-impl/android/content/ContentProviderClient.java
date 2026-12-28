@@ -12,43 +12,72 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class ContentProviderClient implements AutoCloseable {
-	private final ContentProvider contentProvider;
+	private final AtomicReference<ContentProvider> contentProvider;
 	private final String mAuthority;
 
 	ContentProviderClient(ContentProvider contentProvider, String authority) {
-		this.contentProvider = contentProvider;
+		this.contentProvider = new AtomicReference<>(Objects.requireNonNull(contentProvider));
 		this.mAuthority = authority;
 	}
 
 	public ContentProvider getLocalContentProvider() {
-		return contentProvider;
+		return contentProvider.get();
+	}
+
+	private ContentProvider provider() {
+		ContentProvider provider = contentProvider.get();
+		if (provider == null)
+			throw new IllegalStateException("ContentProviderClient is closed");
+		return provider;
 	}
 
 	public Cursor query(Uri url, String[] projection, String selection, String[] selectionArgs, String sortOrder) throws RemoteException {
-		return contentProvider.query(url, projection, selection, selectionArgs, sortOrder);
+		return query(url, projection, selection, selectionArgs, sortOrder, null);
 	}
 
 	public Cursor query(Uri url, String[] projection, String selection, String[] selectionArgs, String sortOrder, CancellationSignal cancellationSignal) throws RemoteException {
-		return contentProvider.query(url, projection, selection, selectionArgs, sortOrder, cancellationSignal);
+		return query(url, projection, ContentResolver.createSqlQueryBundle(selection, selectionArgs, sortOrder), cancellationSignal);
 	}
 
 	public Cursor query(Uri uri, String[] projection, Bundle queryArgs, CancellationSignal cancellationSignal) throws RemoteException {
 		Objects.requireNonNull(uri, "url");
-		return contentProvider.query(uri, projection, queryArgs, cancellationSignal);
+		if (cancellationSignal != null)
+			cancellationSignal.throwIfCanceled();
+		return provider().query(uri, projection, queryArgs, cancellationSignal);
 	}
 
 	public Bundle call(String method, String arg, Bundle extras) throws RemoteException {
-		return contentProvider.call(method, arg, extras);
+		return call(mAuthority, method, arg, extras);
 	}
 
 	public Bundle call(String authority, String method, String arg, Bundle extras) throws RemoteException {
-		return contentProvider.call(authority, method, arg, extras);
+		return provider().call(authority, method, arg, extras);
 	}
 
 	public String getType(Uri url) throws RemoteException {
-		return contentProvider.getType(url);
+		return provider().getType(Objects.requireNonNull(url, "url"));
+	}
+
+	public String[] getStreamTypes(Uri url, String mimeTypeFilter) throws RemoteException {
+		return provider().getStreamTypes(Objects.requireNonNull(url, "url"), Objects.requireNonNull(mimeTypeFilter, "mimeTypeFilter"));
+	}
+
+	public Uri canonicalize(Uri url) throws RemoteException {
+		return provider().canonicalize(Objects.requireNonNull(url, "url"));
+	}
+
+	public Uri uncanonicalize(Uri url) throws RemoteException {
+		return provider().uncanonicalize(Objects.requireNonNull(url, "url"));
+	}
+
+	public boolean refresh(Uri url, Bundle extras, CancellationSignal signal) throws RemoteException {
+		Objects.requireNonNull(url, "url");
+		if (signal != null)
+			signal.throwIfCanceled();
+		return provider().refresh(url, extras, signal);
 	}
 
 	/* AOSP ContentProviderClient: insert/update/delete use the provider's Bundle forms (as
@@ -59,13 +88,13 @@ public class ContentProviderClient implements AutoCloseable {
 
 	public Uri insert(Uri url, ContentValues initialValues, Bundle extras) throws RemoteException {
 		Objects.requireNonNull(url, "url");
-		return contentProvider.insert(url, initialValues, extras);
+		return provider().insert(url, initialValues, extras);
 	}
 
 	public int bulkInsert(Uri url, ContentValues[] initialValues) throws RemoteException {
 		Objects.requireNonNull(url, "url");
 		Objects.requireNonNull(initialValues, "initialValues");
-		return contentProvider.bulkInsert(url, initialValues);
+		return provider().bulkInsert(url, initialValues);
 	}
 
 	public int delete(Uri url, String selection, String[] selectionArgs) throws RemoteException {
@@ -74,7 +103,7 @@ public class ContentProviderClient implements AutoCloseable {
 
 	public int delete(Uri url, Bundle extras) throws RemoteException {
 		Objects.requireNonNull(url, "url");
-		return contentProvider.delete(url, extras);
+		return provider().delete(url, extras);
 	}
 
 	public int update(Uri url, ContentValues values, String selection, String[] selectionArgs) throws RemoteException {
@@ -83,7 +112,7 @@ public class ContentProviderClient implements AutoCloseable {
 
 	public int update(Uri url, ContentValues values, Bundle extras) throws RemoteException {
 		Objects.requireNonNull(url, "url");
-		return contentProvider.update(url, values, extras);
+		return provider().update(url, values, extras);
 	}
 
 	public ContentProviderResult[] applyBatch(ArrayList<ContentProviderOperation> operations) throws RemoteException, OperationApplicationException {
@@ -92,27 +121,43 @@ public class ContentProviderClient implements AutoCloseable {
 
 	public ContentProviderResult[] applyBatch(String authority, ArrayList<ContentProviderOperation> operations) throws RemoteException, OperationApplicationException {
 		Objects.requireNonNull(operations, "operations");
-		return contentProvider.applyBatch(authority, operations);
+		return provider().applyBatch(authority, operations);
 	}
 
 	public ParcelFileDescriptor openFile(Uri url, String mode) throws RemoteException, FileNotFoundException {
-		return contentProvider.openFile(url, mode);
+		return openFile(url, mode, null);
 	}
 
 	public AssetFileDescriptor openAssetFile(Uri url, String mode) throws RemoteException, FileNotFoundException {
-		return contentProvider.openAssetFile(url, mode);
+		return openAssetFile(url, mode, null);
 	}
 
 	public ParcelFileDescriptor openFile(Uri url, String mode, CancellationSignal signal) throws RemoteException, FileNotFoundException {
 		Objects.requireNonNull(url, "url");
 		Objects.requireNonNull(mode, "mode");
-		return contentProvider.openFile(url, mode, signal);
+		if (signal != null)
+			signal.throwIfCanceled();
+		return provider().openFile(url, mode, signal);
 	}
 
 	public AssetFileDescriptor openAssetFile(Uri url, String mode, CancellationSignal signal) throws RemoteException, FileNotFoundException {
 		Objects.requireNonNull(url, "url");
 		Objects.requireNonNull(mode, "mode");
-		return contentProvider.openAssetFile(url, mode, signal);
+		if (signal != null)
+			signal.throwIfCanceled();
+		return provider().openAssetFile(url, mode, signal);
+	}
+
+	public AssetFileDescriptor openTypedAssetFileDescriptor(Uri uri, String mimeType, Bundle opts) throws RemoteException, FileNotFoundException {
+		return openTypedAssetFileDescriptor(uri, mimeType, opts, null);
+	}
+
+	public AssetFileDescriptor openTypedAssetFileDescriptor(Uri uri, String mimeType, Bundle opts, CancellationSignal signal) throws RemoteException, FileNotFoundException {
+		Objects.requireNonNull(uri, "uri");
+		Objects.requireNonNull(mimeType, "mimeType");
+		if (signal != null)
+			signal.throwIfCanceled();
+		return provider().openTypedAssetFile(uri, mimeType, opts, signal);
 	}
 
 	public InputStream openInputStream(Uri url) throws FileNotFoundException, RemoteException {
@@ -126,7 +171,8 @@ public class ContentProviderClient implements AutoCloseable {
 	}
 
 	public boolean release() {
-		return true;
+		// The registry owns the provider. Releasing this handle leaves other clients intact.
+		return contentProvider.getAndSet(null) != null;
 	}
 
 	@Override

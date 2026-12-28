@@ -59,8 +59,40 @@ import java.util.concurrent.Executor;
  * </ul>
  */
 public class ConnectivityDiagnosticsManager {
-    // Callbacks as AOSP registers them; ATL has no ConnectivityService diagnostics, so none is ever called.
-    private static final java.util.Map<ConnectivityDiagnosticsCallback, Object> sCallbacks = new ConcurrentHashMap<>();
+    // The host network monitor and an app reporting connectivity are separate sources.
+    // An app's opinion is not evidence that the host connection has been lost.
+    private static final Map<ConnectivityDiagnosticsCallback, Registration> sCallbacks = new ConcurrentHashMap<>();
+
+    private static final class Registration {
+        final NetworkRequest request;
+        final Executor executor;
+
+        Registration(NetworkRequest request, Executor executor) {
+            this.request = new NetworkRequest.Builder(Objects.requireNonNull(request)).build();
+            this.executor = Objects.requireNonNull(executor);
+        }
+    }
+
+    static boolean hasCallbacks() {
+        return !sCallbacks.isEmpty();
+    }
+
+    static void report(Network network, NetworkCapabilities capabilities, boolean available) {
+        if (network == null || capabilities == null) return;
+        for (Map.Entry<ConnectivityDiagnosticsCallback, Registration> entry : sCallbacks.entrySet()) {
+            ConnectivityDiagnosticsCallback callback = entry.getKey();
+            Registration registration = entry.getValue();
+            if (!registration.request.canBeSatisfiedBy(capabilities)) continue;
+            try {
+                registration.executor.execute(() -> {
+                    if (sCallbacks.get(callback) == registration)
+                        callback.onNetworkConnectivityReported(network, available);
+                });
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                // One stopped executor must not prevent delivery to other listeners.
+            }
+        }
+    }
 
     private final Context mContext;
 
@@ -80,7 +112,7 @@ public class ConnectivityDiagnosticsManager {
     }
 
     /** Class that includes connectivity information for a specific Network at a specific time. */
-    public static final class ConnectivityReport {
+    public static final class ConnectivityReport implements Parcelable {
         /**
          * The overall status of the network is that it is invalid; it neither provides
          * connectivity nor has been exempted from validation.
@@ -246,7 +278,7 @@ public class ConnectivityDiagnosticsManager {
             mReportTimestamp = reportTimestamp;
             mLinkProperties = new LinkProperties(linkProperties);
             mNetworkCapabilities = new NetworkCapabilities(networkCapabilities);
-            mAdditionalInfo = additionalInfo;
+            mAdditionalInfo = new PersistableBundle(additionalInfo);
         }
 
         /**
@@ -321,21 +353,45 @@ public class ConnectivityDiagnosticsManager {
                     mReportTimestamp,
                     mLinkProperties,
                     mNetworkCapabilities,
-                    mAdditionalInfo);
+                    mAdditionalInfo.keySet());
         }
 
         /** {@inheritDoc} */
-        // Parcelable support (describeContents, writeToParcel, CREATOR) is not part of ATL: Network, LinkProperties
-        // and NetworkCapabilities are not Parcelable here.
-    
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int describeContents() { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void writeToParcel(android.os.Parcel arg0, int arg1) {  }
-}
+        @Override
+        public int describeContents() {
+            return 0;
+        }
+
+        /** {@inheritDoc} */
+        @Override
+        public void writeToParcel(@NonNull Parcel dest, int flags) {
+            dest.writeParcelable(mNetwork, flags);
+            dest.writeLong(mReportTimestamp);
+            dest.writeParcelable(mLinkProperties, flags);
+            dest.writeParcelable(mNetworkCapabilities, flags);
+            dest.writeParcelable(mAdditionalInfo, flags);
+        }
+
+        /** Implement the Parcelable interface */
+        public static final @NonNull Creator<ConnectivityReport> CREATOR =
+                new Creator<ConnectivityReport>() {
+                    public ConnectivityReport createFromParcel(Parcel in) {
+                        return new ConnectivityReport(
+                                in.readParcelable(null),
+                                in.readLong(),
+                                in.readParcelable(null),
+                                in.readParcelable(null),
+                                in.readParcelable(null));
+                    }
+
+                    public ConnectivityReport[] newArray(int size) {
+                        return new ConnectivityReport[size];
+                    }
+                };
+    }
 
     /** Class that includes information for a suspected data stall on a specific Network */
-    public static final class DataStallReport {
+    public static final class DataStallReport implements Parcelable {
         /**
          * Indicates that the Data Stall was detected using DNS events.
          */
@@ -444,7 +500,7 @@ public class ConnectivityDiagnosticsManager {
             mDetectionMethod = detectionMethod;
             mLinkProperties = new LinkProperties(linkProperties);
             mNetworkCapabilities = new NetworkCapabilities(networkCapabilities);
-            mStallDetails = stallDetails;
+            mStallDetails = new PersistableBundle(stallDetails);
         }
 
         /**
@@ -534,18 +590,44 @@ public class ConnectivityDiagnosticsManager {
                     mDetectionMethod,
                     mLinkProperties,
                     mNetworkCapabilities,
-                    mStallDetails);
+                    mStallDetails.keySet());
         }
 
         /** {@inheritDoc} */
-        // Parcelable support (describeContents, writeToParcel, CREATOR) is not part of ATL: Network, LinkProperties
-        // and NetworkCapabilities are not Parcelable here.
-    
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int describeContents() { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void writeToParcel(android.os.Parcel arg0, int arg1) {  }
-}
+        @Override
+        public int describeContents() {
+            return 0;
+        }
+
+        /** {@inheritDoc} */
+        @Override
+        public void writeToParcel(@NonNull Parcel dest, int flags) {
+            dest.writeParcelable(mNetwork, flags);
+            dest.writeLong(mReportTimestamp);
+            dest.writeInt(mDetectionMethod);
+            dest.writeParcelable(mLinkProperties, flags);
+            dest.writeParcelable(mNetworkCapabilities, flags);
+            dest.writeParcelable(mStallDetails, flags);
+        }
+
+        /** Implement the Parcelable interface */
+        public static final @NonNull Creator<DataStallReport> CREATOR =
+                new Creator<DataStallReport>() {
+                    public DataStallReport createFromParcel(Parcel in) {
+                        return new DataStallReport(
+                                in.readParcelable(null),
+                                in.readLong(),
+                                in.readInt(),
+                                in.readParcelable(null),
+                                in.readParcelable(null),
+                                in.readParcelable(null));
+                    }
+
+                    public DataStallReport[] newArray(int size) {
+                        return new DataStallReport[size];
+                    }
+                };
+    }
 
     /**
      * Abstract base class for Connectivity Diagnostics callbacks. Used for notifications about
@@ -588,7 +670,7 @@ public class ConnectivityDiagnosticsManager {
             @NonNull NetworkRequest request,
             @NonNull Executor e,
             @NonNull ConnectivityDiagnosticsCallback callback) {
-        if (sCallbacks.putIfAbsent(callback, new Object()) != null) {
+        if (sCallbacks.putIfAbsent(callback, new Registration(request, e)) != null) {
             throw new IllegalArgumentException("Callback is currently registered");
         }
     }

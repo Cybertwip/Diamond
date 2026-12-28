@@ -27,7 +27,7 @@
 #include <unistd.h>
 
 #include "defines.h"
-#include "util.h"
+#include <stdio.h>
 
 //#include "generated_headers/android_util_AssetManager.h"
 //#include "generated_headers/android_view_Surface.h"
@@ -127,8 +127,8 @@ struct NativeCode {
 
 struct NativeCode *NativeCode_new(void *_dlhandle, ANativeActivity_createFunc *_createFunc)
 {
-	struct NativeCode *this = malloc(sizeof(struct NativeCode));
-	memset(&this->callbacks, 0, sizeof(this->callbacks));
+	struct NativeCode *this = calloc(1, sizeof(*this));
+	if (!this) return NULL;
 	this->dlhandle = _dlhandle;
 	this->createActivityFunc = _createFunc;
 	this->nativeWindow = NULL;
@@ -142,39 +142,39 @@ ANativeWindow *ANativeWindow_fromSurface(JNIEnv *env, jobject surface);
 void ANativeWindow_release(ANativeWindow *native_window);
 struct AssetManager *AAssetManager_fromJava(JNIEnv *env, jobject asset_manager);
 
-void NativeCode_setSurface(struct NativeCode *this, jobject _surface)
+static void release_window(struct NativeCode *code)
 {
-	if (_surface != NULL) {
-		this->nativeWindow = ANativeWindow_fromSurface(this->native_activity.env, _surface);
-	} else {
-		if (this->nativeWindow) {
-			ANativeWindow_release(this->nativeWindow);
-			this->nativeWindow = NULL;
-		}
-	}
+	ANativeWindow *window = code->nativeWindow;
+	if (!window) return;
+	code->nativeWindow = NULL;
+	if (code->callbacks.onNativeWindowDestroyed)
+		code->callbacks.onNativeWindowDestroyed(&code->native_activity, window);
+	ANativeWindow_release(window);
 }
 
-void NativeCode_destroy(struct NativeCode *this)
+static char *copy_path(JNIEnv *env, jstring path)
 {
-	if (this->callbacks.onDestroy != NULL) {
-		this->callbacks.onDestroy((struct ANativeActivity *)this);
-	}
-	//if (env != NULL && clazz != NULL) {
-	//	(*env)->DeleteGlobalRef(env, clazz);
-	//}
-	//if (messageQueue != NULL && mainWorkRead >= 0) {
-	//	messageQueue->getLooper()->removeFd(mainWorkRead);
-	//}
-	NativeCode_setSurface(this, NULL);
-	//if (this->mainWorkRead >= 0) close(this->mainWorkRead);
-	//if (this->mainWorkWrite >= 0) close(this->mainWorkWrite);
-	if (this->dlhandle != NULL) {
-		// for now don't unload...  we probably should clean this
-		// up and only keep one open dlhandle per proc, since there
-		// is really no benefit to unloading the code.
-		//dlclose(this->dlhandle);
-	}
-	free(this);
+	if (!path) return NULL;
+	const char *value = (*env)->GetStringUTFChars(env, path, NULL);
+	if (!value) return NULL;
+	char *owned = strdup(value);
+	(*env)->ReleaseStringUTFChars(env, path, value);
+	return owned;
+}
+
+void NativeCode_destroy(struct NativeCode *code)
+{
+	if (!code) return;
+	release_window(code);
+	ANativeActivity *activity = &code->native_activity;
+	if (code->callbacks.onDestroy) code->callbacks.onDestroy(activity);
+	if (activity->clazz)
+		(*activity->env)->DeleteGlobalRef(activity->env, activity->clazz);
+	free((void *)activity->internalDataPath);
+	free((void *)activity->externalDataPath);
+	free((void *)activity->obbPath);
+	// Keep the loaded library mapped for other activity instances.
+	free(code);
 }
 
 // ------------------------------------------------------------------------
@@ -293,6 +293,7 @@ JNIEXPORT jlong JNICALL Java_android_app_NativeActivity_loadNativeCode(JNIEnv *e
 
 	if (handle != NULL) {
 		const char *funcStr = (*env)->GetStringUTFChars(env, funcName, NULL);
+		if (!funcStr) return 0;
 		ANativeActivity_createFunc *create_func;
 		if (use_native_bridge)
 			create_func = NativeBridgeGetTrampoline(handle, funcStr, NULL, 0);
@@ -301,7 +302,7 @@ JNIEXPORT jlong JNICALL Java_android_app_NativeActivity_loadNativeCode(JNIEnv *e
 		code = NativeCode_new(handle, (ANativeActivity_createFunc *)create_func);
 		(*env)->ReleaseStringUTFChars(env, funcName, funcStr);
 
-		if (code->createActivityFunc == NULL) {
+		if (!code || !code->createActivityFunc) {
 			printf("ANativeActivity_onCreate not found\n");
 			NativeCode_destroy(code);
 			return 0;
@@ -349,39 +350,32 @@ JNIEXPORT jlong JNICALL Java_android_app_NativeActivity_loadNativeCode(JNIEnv *e
 		code->native_activity.env = env;
 		code->native_activity.clazz = (*env)->NewGlobalRef(env, clazz);
 
-		char *tmp;
-		code->native_activity.internalDataPath = strdup(tmp = (char *)((*env)->GetStringUTFChars(env, internalDataDir, NULL)));
-		(*env)->ReleaseStringUTFChars(env, internalDataDir, tmp);
-
-		if (externalDataDir != NULL) {
-			code->native_activity.externalDataPath = strdup(tmp = (char *)((*env)->GetStringUTFChars(env, externalDataDir, NULL)));
-			(*env)->ReleaseStringUTFChars(env, externalDataDir, tmp);
-		} else {
-			code->native_activity.externalDataPath = NULL; // TODO: or ""?
+		ANativeActivity *activity = &code->native_activity;
+		if (!activity->clazz ||
+		    (internalDataDir && !(activity->internalDataPath = copy_path(env, internalDataDir))) ||
+		    (externalDataDir && !(activity->externalDataPath = copy_path(env, externalDataDir))) ||
+		    (obbDir && !(activity->obbPath = copy_path(env, obbDir)))) {
+			NativeCode_destroy(code);
+			return 0;
 		}
-
-		code->native_activity.sdkVersion = sdkVersion;
-
-		code->native_activity.assetManager = AAssetManager_fromJava(env, jAssetMgr);
-
-		if (obbDir != NULL) {
-			code->native_activity.obbPath = (*env)->GetStringUTFChars(env, obbDir, NULL);
-			(*env)->ReleaseStringUTFChars(env, obbDir, code->native_activity.obbPath);
-		} else {
-			code->native_activity.obbPath = NULL; // TODO: or ""?
-		}
+		activity->sdkVersion = sdkVersion;
+		activity->assetManager = AAssetManager_fromJava(env, jAssetMgr);
 
 		jbyte *rawSavedState = NULL;
 		jsize rawSavedSize = 0;
 		if (savedState != NULL) {
 			rawSavedState = (*env)->GetByteArrayElements(env, savedState, NULL);
+			if (!rawSavedState) {
+				NativeCode_destroy(code);
+				return 0;
+			}
 			rawSavedSize = (*env)->GetArrayLength(env, savedState);
 		}
 
 		code->createActivityFunc((struct ANativeActivity *)code, rawSavedState, rawSavedSize);
 
 		if (rawSavedState != NULL) {
-			(*env)->ReleaseByteArrayElements(env, savedState, rawSavedState, 0);
+			(*env)->ReleaseByteArrayElements(env, savedState, rawSavedState, JNI_ABORT);
 		}
 	}
 
@@ -390,11 +384,7 @@ JNIEXPORT jlong JNICALL Java_android_app_NativeActivity_loadNativeCode(JNIEnv *e
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_unloadNativeCode(JNIEnv *env, jobject clazz, jlong handle)
 {
-	printf("STUB - unloadNativeCode_native\n");
-	/*if (handle != 0) {
-		struct NativeCode* code = (struct NativeCode*)_PTR(handle);
-		NativeCode_destroy(code);
-	}*/
+	NativeCode_destroy(_PTR(handle));
 }
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_onStartNative(JNIEnv *env, jobject clazz, jlong handle)
@@ -419,29 +409,17 @@ JNIEXPORT void JNICALL Java_android_app_NativeActivity_onResumeNative(JNIEnv *en
 
 JNIEXPORT jbyteArray JNICALL Java_android_app_NativeActivity_onSaveInstanceStateNative(JNIEnv *env, jobject clazz, jlong handle)
 {
-	printf("STUB - onSaveInstanceState_native\n");
-	/*
+	struct NativeCode *code = _PTR(handle);
+	if (!code || !code->callbacks.onSaveInstanceState) return NULL;
+	size_t size = 0;
+	void *state = code->callbacks.onSaveInstanceState(&code->native_activity, &size);
 	jbyteArray array = NULL;
-
-	if (handle != 0) {
-		struct NativeCode* code = (struct NativeCode*)_PTR(handle);
-		if (code->callbacks.onSaveInstanceState != NULL) {
-			size_t len = 0;
-			jbyte* state = (jbyte*)code->callbacks.onSaveInstanceState((ANativeActivity *)code, &len);
-			if (len > 0) {
-				array = (*env)->NewByteArray(env, len);
-				if (array != NULL) {
-					(*env)->SetByteArrayRegion(env, array, 0, len, state);
-				}
-			}
-			if (state != NULL) {
-				free(state);
-			}
-		}
+	if (state && size > 0 && size <= INT32_MAX) {
+		array = (*env)->NewByteArray(env, (jsize)size);
+		if (array) (*env)->SetByteArrayRegion(env, array, 0, (jsize)size, state);
 	}
-
-	return array;*/
-	return NULL;
+	free(state);
+	return array;
 }
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_onPauseNative(JNIEnv *env, jobject clazz, jlong handle)
@@ -466,24 +444,16 @@ JNIEXPORT void JNICALL Java_android_app_NativeActivity_onStopNative(JNIEnv *env,
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_onConfigurationChangedNative(JNIEnv *env, jobject clazz, jlong handle)
 {
-	printf("STUB - onConfigurationChanged_native\n");
-	/*if (handle != 0) {
-		struct NativeCode* code = (struct NativeCode*)_PTR(handle);
-		if (code->callbacks.onConfigurationChanged != NULL) {
-			code->callbacks.onConfigurationChanged((ANativeActivity *)code);
-		}
-	}*/
+	struct NativeCode *code = _PTR(handle);
+	if (code && code->callbacks.onConfigurationChanged)
+		code->callbacks.onConfigurationChanged(&code->native_activity);
 }
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_onLowMemoryNative(JNIEnv *env, jobject clazz, jlong handle)
 {
-	printf("STUB - onLowMemory_native\n");
-	/*if (handle != 0) {
-		struct NativeCode* code = (struct NativeCode*)_PTR(handle);
-		if (code->callbacks.onLowMemory != NULL) {
-			code->callbacks.onLowMemory((ANativeActivity *)code);
-		}
-	}*/
+	struct NativeCode *code = _PTR(handle);
+	if (code && code->callbacks.onLowMemory)
+		code->callbacks.onLowMemory(&code->native_activity);
 }
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_onWindowFocusChangedNative(JNIEnv *env, jobject clazz, jlong handle, jboolean focused)
@@ -498,107 +468,67 @@ JNIEXPORT void JNICALL Java_android_app_NativeActivity_onWindowFocusChangedNativ
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_onSurfaceCreatedNative(JNIEnv *env, jobject clazz, jlong handle, jobject surface)
 {
-	printf("STUB - onSurfaceCreated_native\n");
-	/*	if (handle != 0) {
-		struct NativeCode* code = (struct NativeCode*)_PTR(handle);
-		code->setSurface(surface);
-		if (code->nativeWindow != NULL && code->callbacks.onNativeWindowCreated != NULL) {
-			code->callbacks.onNativeWindowCreated((ANativeActivity *)code, code->nativeWindow.get());
-		}
-	}*/
+	// ATL's window constructor waits for a nonzero GtkWidget allocation.
+	// SurfaceView sends the size in the next surfaceChanged callback.
+	if (handle) release_window(_PTR(handle));
 }
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_onSurfaceChangedNative(JNIEnv *env, jobject clazz, jlong handle, jobject surface,
                                                             jint format, jint width, jint height)
 {
-	if (handle != 0) {
-		struct NativeCode *code = (struct NativeCode *)_PTR(handle);
-		ANativeWindow *oldNativeWindow = code->nativeWindow;
-		NativeCode_setSurface(code, surface);
-		if (oldNativeWindow != code->nativeWindow) {
-			if (oldNativeWindow != NULL && code->callbacks.onNativeWindowDestroyed != NULL) {
-				code->callbacks.onNativeWindowDestroyed((ANativeActivity *)code, oldNativeWindow);
-				ANativeWindow_release(oldNativeWindow); // TODO: can it happen that this will be done by the callback and we will have double free?
-			}
-			if (code->nativeWindow != NULL) {
-				if (code->callbacks.onNativeWindowCreated != NULL) {
-					code->callbacks.onNativeWindowCreated((ANativeActivity *)code, code->nativeWindow);
-				}
-				code->lastWindowWidth = width;
-				code->lastWindowHeight = height;
-			}
-		} else {
-			// Maybe it resized?
-			if (width != code->lastWindowWidth
-			    || height != code->lastWindowHeight) {
-				if (code->callbacks.onNativeWindowResized != NULL) {
-					code->callbacks.onNativeWindowResized((ANativeActivity *)code, code->nativeWindow);
-				}
-			}
-		}
+	struct NativeCode *code = _PTR(handle);
+	if (!code || !surface || width <= 0 || height <= 0) return;
+	// The widget supplies live width and height. Keep its native window
+	// and EGL surface for the entire lifetime of this SurfaceHolder.
+	bool created = !code->nativeWindow;
+	if (created) {
+		code->nativeWindow = ANativeWindow_fromSurface(env, surface);
+		if (!code->nativeWindow) return;
+	} else if (code->lastWindowWidth == width && code->lastWindowHeight == height) {
+		return;
+	}
+	code->lastWindowWidth = width;
+	code->lastWindowHeight = height;
+	if (created) {
+		if (code->callbacks.onNativeWindowCreated)
+			code->callbacks.onNativeWindowCreated(&code->native_activity, code->nativeWindow);
+	} else if (code->callbacks.onNativeWindowResized) {
+		code->callbacks.onNativeWindowResized(&code->native_activity, code->nativeWindow);
 	}
 }
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_onSurfaceRedrawNeededNative(JNIEnv *env, jobject clazz, jlong handle, jobject surface /*?*/)
 {
-	printf("STUB - onSurfaceRedrawNeeded_native\n");
-	/*if (handle != 0) {
-		struct NativeCode* code = (struct NativeCode*)_PTR(handle);
-		if (code->nativeWindow != NULL && code->callbacks.onNativeWindowRedrawNeeded != NULL) {
-			code->callbacks.onNativeWindowRedrawNeeded((ANativeActivity *)code, code->nativeWindow.get());
-		}
-	}*/
+	struct NativeCode *code = _PTR(handle);
+	if (code && code->nativeWindow && code->callbacks.onNativeWindowRedrawNeeded)
+		code->callbacks.onNativeWindowRedrawNeeded(&code->native_activity, code->nativeWindow);
 }
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_onSurfaceDestroyedNative(JNIEnv *env, jobject clazz, jlong handle)
 {
-	printf("STUB - onSurfaceDestroyed_native\n");
-	/*if (handle != 0) {
-		struct NativeCode* code = (struct NativeCode*)_PTR(handle);
-		if (code->nativeWindow != NULL && code->callbacks.onNativeWindowDestroyed != NULL) {
-			code->callbacks.onNativeWindowDestroyed(code,
-					code->nativeWindow.get());
-		}
-		code->setSurface(NULL);
-	}*/
+	if (handle) release_window(_PTR(handle));
 }
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_onInputQueueCreatedNative(JNIEnv *env, jobject clazz, jlong handle, jlong queue)
 {
-	printf("STUB - onInputChannelCreated_native\n");
-	if (handle != 0) {
-		struct NativeCode *code = (struct NativeCode *)_PTR(handle);
-		if (code->callbacks.onInputQueueCreated != NULL) {
-			code->callbacks.onInputQueueCreated((ANativeActivity *)code, (AInputQueue *)_PTR(queue));
-		}
-	}
+	struct NativeCode *code = _PTR(handle);
+	if (code && code->callbacks.onInputQueueCreated)
+		code->callbacks.onInputQueueCreated(&code->native_activity, _PTR(queue));
 }
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_onInputQueueDestroyedNative(JNIEnv *env, jobject clazz, jlong handle, jlong queuePtr)
 {
-	printf("STUB - onInputChannelDestroyed_native\n");
-	/*if (handle != 0) {
-		struct NativeCode* code = (struct NativeCode*)_PTR(handle);
-		if (code->callbacks.onInputQueueDestroyed != NULL) {
-			AInputQueue* queue = reinterpret_cast<AInputQueue*>(queuePtr);
-			code->callbacks.onInputQueueDestroyed((ANativeActivity *)code, queue);
-		}
-	}*/
+	struct NativeCode *code = _PTR(handle);
+	if (code && code->callbacks.onInputQueueDestroyed)
+		code->callbacks.onInputQueueDestroyed(&code->native_activity, _PTR(queuePtr));
 }
 
 JNIEXPORT void JNICALL Java_android_app_NativeActivity_onContentRectChangedNative(JNIEnv *env, jobject clazz, jlong handle,
                                                                 jint x, jint y, jint w, jint h)
 {
-	printf("STUB - onContentRectChanged_native\n");
-	/*if (handle != 0) {
-		struct NativeCode* code = (struct NativeCode*)_PTR(handle);
-		if (code->callbacks.onContentRectChanged != NULL) {
-			ARect rect;
-			rect.left = x;
-			rect.top = y;
-			rect.right = x+w;
-			rect.bottom = y+h;
-			code->callbacks.onContentRectChanged((ANativeActivity *)code, &rect);
-		}
-	}*/
+	struct NativeCode *code = (struct NativeCode *)_PTR(handle);
+	if (code && code->callbacks.onContentRectChanged) {
+		const ARect rect = { x, y, x + w, y + h };
+		code->callbacks.onContentRectChanged(&code->native_activity, &rect);
+	}
 }

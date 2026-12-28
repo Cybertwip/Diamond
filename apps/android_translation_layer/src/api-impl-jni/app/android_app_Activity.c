@@ -253,6 +253,11 @@ static void atl_pages_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
 		if (child == self->dim_page && self->dim > 0)
 			gtk_snapshot_append_color(snapshot, &(GdkRGBA){0, 0, 0, self->dim}, &bounds);
 		gtk_widget_snapshot_child(widget, child, snapshot);
+		static gboolean first_frame = TRUE;
+		if (first_frame && activity_current != NULL && bounds.size.width > 0 && bounds.size.height > 0) {
+			first_frame = FALSE;
+			J__Activity__firstWindowFrame(get_jni_env());
+		}
 	}
 	if (!self->dim_page && self->dim > 0)
 		gtk_snapshot_append_color(snapshot, &(GdkRGBA){0, 0, 0, self->dim}, &bounds);
@@ -1092,6 +1097,12 @@ JNIEXPORT void JNICALL Java_android_app_Activity_nativeSetInTouchMode(JNIEnv *en
 
 /* Activity.moveTaskToBack(): the app's window is minimized; the shown activity stops when the window is
  * hidden (window_set_hidden()) and resumes when the user brings the window back */
+JNIEXPORT void JNICALL Java_android_app_Activity_nativeMoveTaskToFront(JNIEnv *env, jclass class)
+{
+	if (window != NULL)
+		activity_window_present();
+}
+
 JNIEXPORT void JNICALL Java_android_app_Activity_nativeMoveTaskToBack(JNIEnv *env, jclass class)
 {
 	gtk_window_minimize(window);

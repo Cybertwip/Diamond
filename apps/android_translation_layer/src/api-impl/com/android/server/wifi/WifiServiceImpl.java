@@ -66,14 +66,22 @@ public final class WifiServiceImpl {
 		return context.getPackageManager().checkPermission(permission, context.getOpPackageName()) == PackageManager.PERMISSION_GRANTED;
 	}
 
-	private static void enforceAccessPermission(Context context) {
+	public static void enforceAccessPermission(Context context) {
 		if (!granted(context, Manifest.permission.ACCESS_WIFI_STATE))
 			throw new SecurityException(context.getOpPackageName() + " was not granted " + Manifest.permission.ACCESS_WIFI_STATE + ": WifiService");
 	}
 
-	private static void enforceChangePermission(Context context) {
+	public static void enforceChangePermission(Context context) {
 		if (!granted(context, Manifest.permission.CHANGE_WIFI_STATE))
 			throw new SecurityException(context.getOpPackageName() + " was not granted " + Manifest.permission.CHANGE_WIFI_STATE + ": WifiService");
+	}
+
+	public static void enforceNearbyPermission(Context context) {
+		if (context.getApplicationInfo().targetSdkVersion < Build.VERSION_CODES.TIRAMISU) {
+			enforceCanAccessScanResults(context);
+		} else if (!granted(context, "android.permission.NEARBY_WIFI_DEVICES")) {
+			throw new SecurityException("Requires android.permission.NEARBY_WIFI_DEVICES");
+		}
 	}
 
 	/* WifiPermissionsUtil.enforceCanAccessScanResults(): location on, FINE (COARSE before Q) location permission */
@@ -129,8 +137,9 @@ public final class WifiServiceImpl {
 			return false;
 		}
 		Log.i(TAG, "setWifiEnabled package=" + context.getOpPackageName() + " enable=" + enable);
-		if (NetworkManagerWifi.isPresent())
-			NetworkManagerWifi.setWirelessEnabled(enable);
+		if (!NetworkManagerWifi.isPresent())
+			return false;
+		NetworkManagerWifi.setWirelessEnabled(enable);
 		return true;
 	}
 
@@ -139,6 +148,10 @@ public final class WifiServiceImpl {
 	public boolean startScan(Context context) {
 		enforceChangePermission(context);
 		String packageName = context.getOpPackageName();
+		if (!NetworkManagerWifi.isPresent()) {
+			sendScanResultFailureBroadcastToPackage(packageName);
+			return false;
+		}
 		Log.i(TAG, "startScan uid=" + android.os.Process.myUid() + " packageName=" + packageName); // mLog.info("startScan uid=%")
 		try {
 			enforceCanAccessScanResults(context);
@@ -220,6 +233,8 @@ public final class WifiServiceImpl {
 
 	public List<ScanResult> getScanResults(Context context) {
 		enforceAccessPermission(context);
+		if (!NetworkManagerWifi.isPresent())
+			return new ArrayList<>();
 		try {
 			enforceCanAccessScanResults(context);
 		} catch (SecurityException e) {
@@ -274,6 +289,8 @@ public final class WifiServiceImpl {
 			return new WifiInfo();
 		WifiInfo wifiInfo = NetworkManagerWifi.getConnectionInfo(device);
 		long redactions = wifiInfo.getApplicableRedactions();
+		if (!NetworkManagerWifi.isPresent())
+			return wifiInfo.makeCopy(redactions);
 		if (checkLocalMacAddressPermission(context))
 			redactions &= ~NetworkCapabilities.REDACT_FOR_LOCAL_MAC_ADDRESS;
 		try {

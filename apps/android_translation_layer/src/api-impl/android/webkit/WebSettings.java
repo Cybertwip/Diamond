@@ -29,6 +29,8 @@ public class WebSettings {
 	private int cacheMode = LOAD_DEFAULT; // the documented default
 	private boolean useWideViewPort; // documented default false
 	private boolean blockNetworkImage; // documented default false
+	private boolean needInitialFocus = true;
+	private String databasePath = "";
 
 	public static final int FORCE_DARK_OFF = 0;
 	public static final int FORCE_DARK_AUTO = 1;
@@ -208,7 +210,8 @@ public class WebSettings {
 		return loadWithOverviewMode;
 	}
 
-	public void setNeedInitialFocus(boolean flag) {}
+	public void setNeedInitialFocus(boolean flag) { needInitialFocus = flag; }
+	boolean getNeedInitialFocus() { return needInitialFocus; }
 	public void setRenderPriority(RenderPriority priority) {}
 
 	public void setBlockNetworkLoads(boolean block) { mBlockNetworkLoads = block; }
@@ -260,7 +263,9 @@ public class WebSettings {
 
 	public void setDatabaseEnabled(boolean enabled) { mDatabaseEnabled = enabled; }
 
-	public void setDatabasePath(String path) {}
+	// Preserve the deprecated preference for callers reading it back. WebKit
+	// owns the process data directory and cannot be redirected by this API.
+	public void setDatabasePath(String path) { databasePath = path; }
 
 	/* AOSP WebSettings.setAllowUniversalAccessFromFileURLs()/setAllowFileAccessFromFileURLs(): what scripts of
 	 * file: pages may load (WebKit allow-universal-access-from-file-urls/allow-file-access-from-file-urls) */
@@ -457,7 +462,7 @@ public class WebSettings {
 	public boolean getBlockNetworkLoads() { return mBlockNetworkLoads; }
 	public int getMixedContentMode() { return mMixedContentMode; }
 	public boolean getDatabaseEnabled() { return mDatabaseEnabled; }
-	public String getDatabasePath() { return ""; }
+	public String getDatabasePath() { return databasePath; }
 	public int getDefaultFontSize() { return mDefaultFontSize; }
 	public int getDefaultFixedFontSize() { return mDefaultFixedFontSize; }
 	public int getMinimumFontSize() { return mMinimumFontSize; }

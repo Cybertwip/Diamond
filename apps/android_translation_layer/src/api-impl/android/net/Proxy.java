@@ -64,8 +64,6 @@ public final class Proxy {
     @Deprecated
     public static final String EXTRA_PROXY_INFO = "android.intent.extra.PROXY_INFO";
 
-    private static ConnectivityManager sConnectivityManager = null;
-
     static {
         sDefaultProxySelector = ProxySelector.getDefault();
     }
@@ -80,10 +78,10 @@ public final class Proxy {
      * @hide
      */
     public static final java.net.Proxy getProxy(Context ctx, String url) {
-        String host = "";
-        if ((url != null) && !isLocalHost(host)) {
+        if (url != null) {
             URI uri = URI.create(url);
             ProxySelector proxySelector = ProxySelector.getDefault();
+            if (proxySelector == null || isLocalHost(uri.getHost())) return java.net.Proxy.NO_PROXY;
 
             List<java.net.Proxy> proxyList = proxySelector.select(uri);
 
@@ -92,6 +90,22 @@ public final class Proxy {
             }
         }
         return java.net.Proxy.NO_PROXY;
+    }
+
+    // ATL's one network uses the process HTTP settings, including the Java '|' separator.
+    static ProxyInfo getDefaultProxy() {
+        String host = System.getProperty("http.proxyHost");
+        if (TextUtils.isEmpty(host)) return null;
+        int port;
+        try {
+            port = Integer.parseInt(System.getProperty("http.proxyPort", "80"));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        if (port < 1 || port > 65535) return null;
+        String exclusions = System.getProperty("http.nonProxyHosts");
+        if (TextUtils.isEmpty(exclusions)) return ProxyInfo.buildDirectProxy(host, port);
+        return new ProxyInfo(host, port, exclusions.replace('|', ','));
     }
 
 
@@ -106,13 +120,8 @@ public final class Proxy {
      */
     @Deprecated
     public static final String getHost(Context ctx) {
-        java.net.Proxy proxy = getProxy(ctx, null);
-        if (proxy == java.net.Proxy.NO_PROXY) return null;
-        try {
-            return ((InetSocketAddress)(proxy.address())).getHostName();
-        } catch (Exception e) {
-            return null;
-        }
+        ProxyInfo proxy = getDefaultProxy();
+        return proxy == null ? null : proxy.getHost();
     }
 
     /**
@@ -124,13 +133,8 @@ public final class Proxy {
      */
     @Deprecated
     public static final int getPort(Context ctx) {
-        java.net.Proxy proxy = getProxy(ctx, null);
-        if (proxy == java.net.Proxy.NO_PROXY) return -1;
-        try {
-            return ((InetSocketAddress)(proxy.address())).getPort();
-        } catch (Exception e) {
-            return -1;
-        }
+        ProxyInfo proxy = getDefaultProxy();
+        return proxy == null ? -1 : proxy.getPort();
     }
 
     /**

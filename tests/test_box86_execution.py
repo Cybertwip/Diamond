@@ -57,6 +57,30 @@ class Box86ExecutionTests(unittest.TestCase):
         """
         self.run_guest("wine", stubs, program)
 
+    def test_wine_small_maps_reuse_earlier_holes_after_larger_request(self):
+        # Wine issues many sub-64 KiB mappings. An aligned search can skip
+        # occupied slots, but an unmap must expose the old slot immediately.
+        stubs = "void *mmap(void) { return (void *)-1; } int munmap(void) { return -1; }"
+        program = r"""
+        extern void *mmap(void *, unsigned long, int, int, int, int);
+        extern int munmap(void *, unsigned long);
+        void _start(void) {
+            void *second = (void *)-1;
+            int result = 37;
+            for (int i = 0; i < 128; ++i) {
+                void *p = mmap(0, (i % 7 + 1) * 0x1000, 3, 0x22, -1, 0);
+                if (p == (void *)-1 || ((unsigned long)p & 0xffff)) { result = 1; break; }
+                *(volatile int *)p = i;
+                if (i == 1) second = p;
+            }
+            if (result == 37 && munmap(second, 0x2000)) result = 2;
+            if (result == 37 && mmap(0, 0x11000, 3, 0x22, -1, 0) == (void *)-1) result = 3;
+            if (result == 37 && mmap(0, 0x1000, 3, 0x22, -1, 0) != second) result = 4;
+            __asm__ volatile ("int $0x80" : : "a" (1), "b" (result));
+        }
+        """
+        self.run_guest("wine", stubs, program)
+
     def run_guest(self, name, stubs, program):
         runner = shlex.split(os.environ["DIAMOND_TEST_BOX86"])
         cc = ["x86_64-linux-gnu-gcc", "-m32", "-nostdlib", "-fno-stack-protector"]

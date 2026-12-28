@@ -49,6 +49,14 @@ JNIEXPORT jboolean JNICALL Java_android_webkit_CookieManager_native_1removeSessi
 
 /*
  * Class:     android_webkit_CookieManager
+ * Method:    native_synchronizeCookies
+ * Signature: (Z)V
+ */
+JNIEXPORT void JNICALL Java_android_webkit_CookieManager_native_1synchronizeCookies
+  (JNIEnv *, jclass, jboolean);
+
+/*
+ * Class:     android_webkit_CookieManager
  * Method:    native_setAcceptPolicy
  * Signature: (I)V
  */
