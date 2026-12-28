@@ -70,6 +70,7 @@ public class WolfSSLImplementSSLSession implements SSLSession {
     /* peer certificates of the full handshake: a resumed connection gets no
      * Certificate message, and the WolfSSLSession may be freed meanwhile */
     private Certificate[] peerCerts = null;
+    private Certificate[] offeredPeerCerts = null;
     /* protocol of the connection that saved this session for resumption */
     private String savedProtocol = null;
     private String nullCipher = "SSL_NULL_WITH_NULL_NULL";
@@ -315,21 +316,30 @@ public class WolfSSLImplementSSLSession implements SSLSession {
 
         int numCerts;
         try {
+            /* A resumed native session may have retained only the
+             * intermediates. Reuse the full chain only if the server
+             * actually accepted the previous session. */
+            if (offeredPeerCerts != null) {
+                if (!ssl.handshakeDone()) {
+                    throw new SSLPeerUnverifiedException("handshake not complete");
+                }
+                if (ssl.sessionReused() == 1) {
+                    peerCerts = offeredPeerCerts;
+                }
+                offeredPeerCerts = null;
+            }
+            if (peerCerts != null) {
+                return peerCerts.clone();
+            }
             numCerts = this.ssl.getPeerCertificateNum();
         } catch (IllegalStateException | WolfSSLJNIException ex) {
-            if (peerCerts != null) {
-                return peerCerts.clone();       /* connection already freed */
-            }
-            Logger.getLogger(
-                    WolfSSLImplementSSLSession.class.getName()).log(
-                        Level.SEVERE, null, ex);
-            return null;
+            SSLPeerUnverifiedException failure =
+                    new SSLPeerUnverifiedException("No peer certificate");
+            failure.initCause(ex);
+            throw failure;
         }
         /* if no peer cert, throw SSLPeerUnverifiedException */
         if (numCerts == 0) {
-            if (peerCerts != null) {
-                return peerCerts.clone();       /* resumed: no Certificate message */
-            }
             throw new SSLPeerUnverifiedException("No peer certificate");
         }
         Certificate[] certs = new Certificate[numCerts];
@@ -557,6 +567,8 @@ public class WolfSSLImplementSSLSession implements SSLSession {
     protected synchronized void resume(WolfSSLSession in) {
         ssl = in;
         ssl.setSession(this.sesPtr);
+        offeredPeerCerts = peerCerts;
+        peerCerts = null;
     }
 
 
