@@ -26,9 +26,9 @@ public class RingtoneCatalogTest extends TestCase {
 		}
 		@Override public Cursor query(Uri uri, String[] columns, String where, String[] args, String order) {
 			queries++;
-			MatrixCursor result = new MatrixCursor(columns);
 			boolean internal = uri.equals(MediaStore.Audio.Media.INTERNAL_CONTENT_URI);
 			if (deny && internal) throw new SecurityException();
+			MatrixCursor result = new MatrixCursor(columns);
 			if (where == null) {
 				if (uri.getLastPathSegment().equals("7")) result.addRow(new Object[]{7L, "Bell"});
 			} else if (where.contains("is_ringtone")) {
@@ -66,12 +66,16 @@ public class RingtoneCatalogTest extends TestCase {
 		assertEquals(chime, RingtoneManager.getValidRingtoneUri(context));
 		manager.getCursor().close();
 		catalog.deny = true;
-		assertEquals(1, manager.getCursor().getCount());
+		try (Cursor available = manager.getCursor()) {
+			assertEquals(1, available.getCount());
+		}
 		assertEquals(bell, RingtoneManager.getValidRingtoneUri(context));
 		RingtoneManager notifications = new RingtoneManager(context);
 		notifications.setType(RingtoneManager.TYPE_NOTIFICATION);
-		assertEquals(0, notifications.getCursor().getCount());
-		assertFalse(notifications.hasHapticChannels(0));
+		try (Cursor available = notifications.getCursor()) {
+			assertEquals(0, available.getCount());
+			assertFalse(notifications.hasHapticChannels(0));
+		}
 	}
 
 	public void testMediaTitleAndPathFallback() {

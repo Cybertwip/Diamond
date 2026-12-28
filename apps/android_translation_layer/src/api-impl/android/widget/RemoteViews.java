@@ -25,18 +25,23 @@ import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
-import java.lang.reflect.Method;
+import android.view.LayoutInflater;
+import android.view.ViewStub;
+import android.app.RemoteInput;
+import android.graphics.PorterDuff;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.RippleDrawable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Port of the client side of android-14 frameworks/base core/java/android/widget/RemoteViews.java:
+ * Port of the client side of android-16 frameworks/base core/java/android/widget/RemoteViews.java:
  * the setters record actions (as in AOSP addAction()) and apply()/reapply() inflate the layout and run them
  * on the views (AOSP performApply()). AppWidgetHostView applies in-process widget updates.
  * The parcel format is ATL's own (only read back by this class), not AOSP's wire format.
- * Not ported: view recycling/async apply, @RemotableViewMethod checks, shared element transitions.
+ * Not ported: view recycling/async apply, shared element transitions.
  */
 public class RemoteViews implements Parcelable, Cloneable {
 
@@ -159,7 +164,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 		return mHasDrawInstructions;
 	}
 
-	/** AOSP RemoteViews.DrawInstructions (CoreDocument.DOCUMENT_API_LEVEL = 8 in Android 16) */
+	/** AOSP RemoteViews.DrawInstructions, the client-side document carrier. */
 	public static final class DrawInstructions {
 		final java.util.List<byte[]> mInstructions;
 
@@ -174,8 +179,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 			}
 		}
 
+		// CoreDocument.getDocumentApiLevel() in ATL's pinned Android 16 reference
+		// (android-all 16-robolectric-13921718-2). This is a document format version.
 		public static long getSupportedVersion() {
-			return 8L;
+			return 6L;
 		}
 
 		public static final class Builder {
@@ -335,7 +342,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 	public View apply(Context context, ViewGroup parent) {
 		RemoteViews rvToApply = getRemoteViewsToApply(context);
 		Context inflationContext = getContextForResources(context);
-		View result = android.view.LayoutInflater.from(inflationContext).inflate(rvToApply.mLayoutId, parent, false);
+		LayoutInflater inflater = LayoutInflater.from(inflationContext).cloneInContext(inflationContext);
+		LayoutInflater.Filter filter = inflater.getFilter();
+		inflater.setFilter(type -> isRemoteView(type) && (filter == null || filter.onLoadClass(type)));
+		View result = inflater.inflate(rvToApply.mLayoutId, parent, false);
 		if (rvToApply.mViewId != View.NO_ID)
 			result.setId(rvToApply.mViewId);
 		rvToApply.performApply(result, parent);
@@ -449,7 +459,35 @@ public class RemoteViews implements Parcelable, Cloneable {
 	}
 
 	public void setCompoundButtonChecked(int viewId, boolean checked) {
-		setBoolean(viewId, "setChecked", checked);
+		addAction(new SetCompoundButtonCheckedAction(viewId, checked));
+	}
+
+	public void setRadioGroupChecked(int viewId, int checkedId) {
+		addAction(new SetRadioGroupCheckedAction(viewId, checkedId));
+	}
+
+	public void removeFromParent(int viewId) {
+		addAction(new RemoveFromParentAction(viewId));
+	}
+
+	public void setRemoteInputs(int viewId, RemoteInput[] inputs) {
+		addAction(new SetRemoteInputsAction(viewId, inputs == null ? null : inputs.clone()));
+	}
+
+	public void setDrawableTint(int viewId, boolean background, int color, PorterDuff.Mode mode) {
+		addAction(new SetDrawableTint(viewId, background, color, mode));
+	}
+
+	public void setRippleDrawableColor(int viewId, ColorStateList color) {
+		addAction(new SetRippleDrawableColor(viewId, color));
+	}
+
+	public void setTextViewCompoundDrawables(int viewId, Icon left, Icon top, Icon right, Icon bottom) {
+		addAction(new TextViewDrawableAction(viewId, false, left, top, right, bottom));
+	}
+
+	public void setTextViewCompoundDrawablesRelative(int viewId, Icon start, Icon top, Icon end, Icon bottom) {
+		addAction(new TextViewDrawableAction(viewId, true, start, top, end, bottom));
 	}
 
 	public void setOnClickPendingIntent(int viewId, PendingIntent pendingIntent) {
@@ -726,7 +764,6 @@ public class RemoteViews implements Parcelable, Cloneable {
 			dest.writeInt(mActions.size());
 			for (Action a : mActions) {
 				dest.writeInt(a.getActionTag());
-				dest.writeInt(a.viewId);
 				a.write(dest, flags);
 			}
 		}
@@ -757,8 +794,25 @@ public class RemoteViews implements Parcelable, Cloneable {
 			}
 		}
 		switch (tag) {
-			case ReflectionAction.TAG:
-				return new ReflectionAction(viewId, p);
+			case ReflectionAction.TAG: {
+				ReflectionAction action = new ReflectionAction(viewId, p);
+				// Older ATL versions encoded the convenience setter as reflection.
+				if (action.type == T_BOOLEAN && "setChecked".equals(action.methodName))
+					return new SetCompoundButtonCheckedAction(viewId, (Boolean)action.value);
+				return action;
+			}
+			case SetCompoundButtonCheckedAction.TAG:
+				return new SetCompoundButtonCheckedAction(viewId, p.readInt() != 0);
+			case SetRadioGroupCheckedAction.TAG:
+				return new SetRadioGroupCheckedAction(viewId, p.readInt());
+			case RemoveFromParentAction.TAG:
+				return new RemoveFromParentAction(viewId);
+			case SetRemoteInputsAction.TAG:
+				return new SetRemoteInputsAction(viewId, p.createTypedArray(RemoteInput.CREATOR));
+			case SetDrawableTint.TAG:
+				return new SetDrawableTint(viewId, p.readInt() != 0, p.readInt(), SetDrawableTint.readMode(p));
+			case SetRippleDrawableColor.TAG:
+				return new SetRippleDrawableColor(viewId, p.readTypedObject(ColorStateList.CREATOR));
 			case NightModeReflectionAction.TAG:
 				return new NightModeReflectionAction(viewId, p);
 			case ResourceReflectionAction.TAG:
@@ -771,7 +825,8 @@ public class RemoteViews implements Parcelable, Cloneable {
 			case TextViewDrawableAction.TAG: {
 				boolean relative = p.readInt() != 0;
 				if (p.readInt() != 0)
-					throw new ActionException("TextViewDrawableAction with icons is not supported");
+					return new TextViewDrawableAction(viewId, relative, p.readTypedObject(Icon.CREATOR),
+							p.readTypedObject(Icon.CREATOR), p.readTypedObject(Icon.CREATOR), p.readTypedObject(Icon.CREATOR));
 				return new TextViewDrawableAction(viewId, relative, p.readInt(), p.readInt(), p.readInt(), p.readInt());
 			}
 			case ViewContentNavigation.TAG:
@@ -810,7 +865,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 
 		abstract void apply(View root, ViewGroup rootParent);
 
-		abstract int getActionTag();
+		public abstract int getActionTag();
 
 		String getUniqueKey() {
 			return getActionTag() + "_" + viewId;
@@ -820,11 +875,14 @@ public class RemoteViews implements Parcelable, Cloneable {
 		static final int MERGE_APPEND = 1;
 		static final int MERGE_IGNORE = 2;
 
-		int mergeBehavior() {
+		public int mergeBehavior() {
 			return MERGE_REPLACE;
 		}
 
-		abstract void write(Parcel dest, int flags);
+		// Every action starts with its target. RemoveFromParent needs only this field.
+		void write(Parcel dest, int flags) {
+			dest.writeInt(viewId);
+		}
 	}
 
 	/* AOSP BaseReflectionAction value types */
@@ -845,29 +903,6 @@ public class RemoteViews implements Parcelable, Cloneable {
 	private static final int T_COLOR_STATE_LIST = 15;
 	private static final int T_ICON = 16;
 	private static final int T_BLEND_MODE = 17;
-
-	private static Class<?> paramClass(int type) {
-		switch (type) {
-			case T_BOOLEAN: return boolean.class;
-			case T_BYTE: return byte.class;
-			case T_SHORT: return short.class;
-			case T_INT: return int.class;
-			case T_LONG: return long.class;
-			case T_FLOAT: return float.class;
-			case T_DOUBLE: return double.class;
-			case T_CHAR: return char.class;
-			case T_STRING: return String.class;
-			case T_CHAR_SEQUENCE: return CharSequence.class;
-			case T_URI: return Uri.class;
-			case T_BITMAP: return Bitmap.class;
-			case T_BUNDLE: return Bundle.class;
-			case T_INTENT: return Intent.class;
-			case T_COLOR_STATE_LIST: return ColorStateList.class;
-			case T_ICON: return Icon.class;
-			case T_BLEND_MODE: return BlendMode.class;
-			default: return null;
-		}
-	}
 
 	private static void writeValue(Parcel p, int type, Object v, int flags) {
 		switch (type) {
@@ -905,23 +940,324 @@ public class RemoteViews implements Parcelable, Cloneable {
 		}
 	}
 
-	/* AOSP BaseReflectionAction.apply(): look the method up on the target view and call it */
+	// ATL strips hidden framework annotations. Keep the Android 36 @RemoteView
+	// class list explicit so a layout cannot opt a custom class into remote calls.
+	private static boolean isRemoteView(Class<?> type) {
+		return type == ViewStub.class
+				|| type == AbsoluteLayout.class
+				|| type == AnalogClock.class
+				|| type == Button.class
+				|| type == CheckBox.class
+				|| type == Chronometer.class
+				|| type == FrameLayout.class
+				|| type == GridLayout.class
+				|| type == GridView.class
+				|| type == ImageButton.class
+				|| type == ImageView.class
+				|| type == LinearLayout.class
+				|| type == ListView.class
+				|| type == ProgressBar.class
+				|| type == RadioButton.class
+				|| type == RadioGroup.class
+				|| type == RelativeLayout.class
+				|| type == Switch.class
+				|| type == TextClock.class
+				|| type == TextView.class
+				|| type == ViewFlipper.class;
+	}
+
+	// Match @RemotableViewMethod by receiver and parameter type. Direct
+	// dispatch keeps method names and signatures from parcels out of reflection.
 	private static void invoke(View root, int viewId, String methodName, int type, Object value) {
-		final View view = root.findViewById(viewId);
+		View view = root.findViewById(viewId);
 		if (view == null)
 			return;
-		Class<?> param = paramClass(type);
-		Method method;
+		if (methodName == null || (!isRemoteView(view.getClass()) && view.getClass() != View.class
+				&& view.getClass() != ViewAnimator.class))
+			throw new ActionException("Invalid remote target");
 		try {
-			method = view.getClass().getMethod(methodName, param);
-		} catch (NoSuchMethodException e) {
-			throw new ActionException("view: " + view.getClass().getName() + " doesn't have method: " + methodName + "(" + param.getName() + ")");
+			if (type == T_BLEND_MODE && "setForegroundTintBlendMode".equals(methodName)) {
+				view.setForegroundTintBlendMode((BlendMode)value); return;
+			}
+			if (type == T_CHAR_SEQUENCE) {
+				switch (methodName) {
+					case "setContentDescription": view.setContentDescription((CharSequence)value); return;
+					case "setStateDescription": view.setStateDescription((CharSequence)value); return;
+				}
+			}
+			if (type == T_COLOR_STATE_LIST) {
+				switch (methodName) {
+					case "setBackgroundTintList": view.setBackgroundTintList((ColorStateList)value); return;
+					case "setForegroundTintList": view.setForegroundTintList((ColorStateList)value); return;
+				}
+			}
+			if (type == T_BOOLEAN) {
+				switch (methodName) {
+					case "setClipToOutline": view.setClipToOutline((Boolean)value); return;
+					case "setEnabled": view.setEnabled((Boolean)value); return;
+					case "setFocusable": view.setFocusable((Boolean)value); return;
+					case "setFocusableInTouchMode": view.setFocusableInTouchMode((Boolean)value); return;
+					case "setFocusedByDefault": view.setFocusedByDefault((Boolean)value); return;
+				}
+			}
+			if (type == T_FLOAT) {
+				switch (methodName) {
+					case "setElevation": view.setElevation((Float)value); return;
+					case "setPivotX": view.setPivotX((Float)value); return;
+					case "setPivotY": view.setPivotY((Float)value); return;
+					case "setRotation": view.setRotation((Float)value); return;
+					case "setRotationX": view.setRotationX((Float)value); return;
+					case "setRotationY": view.setRotationY((Float)value); return;
+					case "setScaleX": view.setScaleX((Float)value); return;
+					case "setScaleY": view.setScaleY((Float)value); return;
+					case "setTranslationX": view.setTranslationX((Float)value); return;
+					case "setTranslationY": view.setTranslationY((Float)value); return;
+					case "setTranslationZ": view.setTranslationZ((Float)value); return;
+				}
+			}
+			if (type == T_INT) {
+				switch (methodName) {
+					case "setAccessibilityTraversalAfter": view.setAccessibilityTraversalAfter((Integer)value); return;
+					case "setAccessibilityTraversalBefore": view.setAccessibilityTraversalBefore((Integer)value); return;
+					case "setBackgroundColor": view.setBackgroundColor((Integer)value); return;
+					case "setBackgroundResource": view.setBackgroundResource((Integer)value); return;
+					case "setFocusable": view.setFocusable((Integer)value); return;
+					case "setLabelFor": view.setLabelFor((Integer)value); return;
+					case "setLayoutDirection": view.setLayoutDirection((Integer)value); return;
+					case "setMinimumHeight": view.setMinimumHeight((Integer)value); return;
+					case "setMinimumWidth": view.setMinimumWidth((Integer)value); return;
+					case "setScrollIndicators": view.setScrollIndicators((Integer)value); return;
+					case "setVisibility": view.setVisibility((Integer)value); return;
+				}
+			}
+			if (type == T_STRING && view instanceof AnalogClock && "setTimeZone".equals(methodName)) {
+				((AnalogClock)view).setTimeZone((String)value); return;
+			}
+			if (type == T_STRING && view instanceof Chronometer && "setFormat".equals(methodName)) {
+				((Chronometer)view).setFormat((String)value); return;
+			}
+			if (type == T_BOOLEAN && view instanceof Chronometer) {
+				switch (methodName) {
+					case "setCountDown": ((Chronometer)view).setCountDown((Boolean)value); return;
+					case "setStarted": ((Chronometer)view).setStarted((Boolean)value); return;
+				}
+			}
+			if (type == T_LONG && view instanceof Chronometer && "setBase".equals(methodName)) {
+				((Chronometer)view).setBase((Long)value); return;
+			}
+			if (type == T_COLOR_STATE_LIST && view instanceof CompoundButton && "setButtonTintList".equals(methodName)) {
+				((CompoundButton)view).setButtonTintList((ColorStateList)value); return;
+			}
+			if (type == T_INT && view instanceof CompoundButton && "setButtonDrawable".equals(methodName)) {
+				((CompoundButton)view).setButtonDrawable((Integer)value); return;
+			}
+			if (type == T_BOOLEAN && view instanceof FrameLayout && "setMeasureAllChildren".equals(methodName)) {
+				((FrameLayout)view).setMeasureAllChildren((Boolean)value); return;
+			}
+			if (type == T_INT && view instanceof GridLayout) {
+				switch (methodName) {
+					case "setAlignmentMode": ((GridLayout)view).setAlignmentMode((Integer)value); return;
+					case "setColumnCount": ((GridLayout)view).setColumnCount((Integer)value); return;
+					case "setRowCount": ((GridLayout)view).setRowCount((Integer)value); return;
+				}
+			}
+			if (type == T_INT && view instanceof GridView) {
+				switch (methodName) {
+					case "setColumnWidth": ((GridView)view).setColumnWidth((Integer)value); return;
+					case "setGravity": ((GridView)view).setGravity((Integer)value); return;
+					case "setHorizontalSpacing": ((GridView)view).setHorizontalSpacing((Integer)value); return;
+					case "setNumColumns": ((GridView)view).setNumColumns((Integer)value); return;
+					case "setStretchMode": ((GridView)view).setStretchMode((Integer)value); return;
+					case "setVerticalSpacing": ((GridView)view).setVerticalSpacing((Integer)value); return;
+				}
+			}
+			if (type == T_BITMAP && view instanceof ImageView && "setImageBitmap".equals(methodName)) {
+				((ImageView)view).setImageBitmap((Bitmap)value); return;
+			}
+			if (type == T_BLEND_MODE && view instanceof ImageView && "setImageTintBlendMode".equals(methodName)) {
+				((ImageView)view).setImageTintBlendMode((BlendMode)value); return;
+			}
+			if (type == T_COLOR_STATE_LIST && view instanceof ImageView && "setImageTintList".equals(methodName)) {
+				((ImageView)view).setImageTintList((ColorStateList)value); return;
+			}
+			if (type == T_ICON && view instanceof ImageView && "setImageIcon".equals(methodName)) {
+				((ImageView)view).setImageIcon((Icon)value); return;
+			}
+			if (type == T_URI && view instanceof ImageView && "setImageURI".equals(methodName)) {
+				((ImageView)view).setImageURI((Uri)value); return;
+			}
+			if (type == T_BOOLEAN && view instanceof ImageView && "setAdjustViewBounds".equals(methodName)) {
+				((ImageView)view).setAdjustViewBounds((Boolean)value); return;
+			}
+			if (type == T_INT && view instanceof ImageView) {
+				switch (methodName) {
+					case "setAlpha": ((ImageView)view).setAlpha((Integer)value); return;
+					case "setColorFilter": ((ImageView)view).setColorFilter((Integer)value); return;
+					case "setImageAlpha": ((ImageView)view).setImageAlpha((Integer)value); return;
+					case "setImageLevel": ((ImageView)view).setImageLevel((Integer)value); return;
+					case "setImageResource": ((ImageView)view).setImageResource((Integer)value); return;
+					case "setMaxHeight": ((ImageView)view).setMaxHeight((Integer)value); return;
+					case "setMaxWidth": ((ImageView)view).setMaxWidth((Integer)value); return;
+				}
+			}
+			if (type == T_BOOLEAN && view instanceof LinearLayout) {
+				switch (methodName) {
+					case "setBaselineAligned": ((LinearLayout)view).setBaselineAligned((Boolean)value); return;
+					case "setMeasureWithLargestChildEnabled": ((LinearLayout)view).setMeasureWithLargestChildEnabled((Boolean)value); return;
+				}
+			}
+			if (type == T_FLOAT && view instanceof LinearLayout && "setWeightSum".equals(methodName)) {
+				((LinearLayout)view).setWeightSum((Float)value); return;
+			}
+			if (type == T_INT && view instanceof LinearLayout) {
+				switch (methodName) {
+					case "setBaselineAlignedChildIndex": ((LinearLayout)view).setBaselineAlignedChildIndex((Integer)value); return;
+					case "setGravity": ((LinearLayout)view).setGravity((Integer)value); return;
+					case "setHorizontalGravity": ((LinearLayout)view).setHorizontalGravity((Integer)value); return;
+					case "setVerticalGravity": ((LinearLayout)view).setVerticalGravity((Integer)value); return;
+				}
+			}
+			if (type == T_INT && view instanceof ListView) {
+				switch (methodName) {
+					case "smoothScrollByOffset": ((ListView)view).smoothScrollByOffset((Integer)value); return;
+					case "smoothScrollToPosition": ((ListView)view).smoothScrollToPosition((Integer)value); return;
+				}
+			}
+			if (type == T_BLEND_MODE && view instanceof ProgressBar) {
+				switch (methodName) {
+					case "setIndeterminateTintBlendMode": ((ProgressBar)view).setIndeterminateTintBlendMode((BlendMode)value); return;
+					case "setProgressBackgroundTintBlendMode": ((ProgressBar)view).setProgressBackgroundTintBlendMode((BlendMode)value); return;
+					case "setProgressTintBlendMode": ((ProgressBar)view).setProgressTintBlendMode((BlendMode)value); return;
+					case "setSecondaryProgressTintBlendMode": ((ProgressBar)view).setSecondaryProgressTintBlendMode((BlendMode)value); return;
+				}
+			}
+			if (type == T_COLOR_STATE_LIST && view instanceof ProgressBar) {
+				switch (methodName) {
+					case "setIndeterminateTintList": ((ProgressBar)view).setIndeterminateTintList((ColorStateList)value); return;
+					case "setProgressBackgroundTintList": ((ProgressBar)view).setProgressBackgroundTintList((ColorStateList)value); return;
+					case "setProgressTintList": ((ProgressBar)view).setProgressTintList((ColorStateList)value); return;
+					case "setSecondaryProgressTintList": ((ProgressBar)view).setSecondaryProgressTintList((ColorStateList)value); return;
+				}
+			}
+			if (type == T_BOOLEAN && view instanceof ProgressBar && "setIndeterminate".equals(methodName)) {
+				((ProgressBar)view).setIndeterminate((Boolean)value); return;
+			}
+			if (type == T_INT && view instanceof ProgressBar) {
+				switch (methodName) {
+					case "setMax": ((ProgressBar)view).setMax((Integer)value); return;
+					case "setMin": ((ProgressBar)view).setMin((Integer)value); return;
+					case "setProgress": ((ProgressBar)view).setProgress((Integer)value); return;
+					case "setSecondaryProgress": ((ProgressBar)view).setSecondaryProgress((Integer)value); return;
+				}
+			}
+			if (type == T_INT && view instanceof RelativeLayout) {
+				switch (methodName) {
+					case "setGravity": ((RelativeLayout)view).setGravity((Integer)value); return;
+					case "setHorizontalGravity": ((RelativeLayout)view).setHorizontalGravity((Integer)value); return;
+					case "setIgnoreGravity": ((RelativeLayout)view).setIgnoreGravity((Integer)value); return;
+					case "setVerticalGravity": ((RelativeLayout)view).setVerticalGravity((Integer)value); return;
+				}
+			}
+			if (type == T_CHAR_SEQUENCE && view instanceof Switch) {
+				switch (methodName) {
+					case "setTextOff": ((Switch)view).setTextOff((CharSequence)value); return;
+					case "setTextOn": ((Switch)view).setTextOn((CharSequence)value); return;
+				}
+			}
+			if (type == T_BOOLEAN && view instanceof Switch && "setSplitTrack".equals(methodName)) {
+				((Switch)view).setSplitTrack((Boolean)value); return;
+			}
+			if (type == T_INT && view instanceof Switch) {
+				switch (methodName) {
+					case "setSwitchMinWidth": ((Switch)view).setSwitchMinWidth((Integer)value); return;
+					case "setSwitchPadding": ((Switch)view).setSwitchPadding((Integer)value); return;
+					case "setThumbTextPadding": ((Switch)view).setThumbTextPadding((Integer)value); return;
+				}
+			}
+			if (type == T_CHAR_SEQUENCE && view instanceof TextClock) {
+				switch (methodName) {
+					case "setFormat12Hour": ((TextClock)view).setFormat12Hour((CharSequence)value); return;
+					case "setFormat24Hour": ((TextClock)view).setFormat24Hour((CharSequence)value); return;
+				}
+			}
+			if (type == T_STRING && view instanceof TextClock && "setTimeZone".equals(methodName)) {
+				((TextClock)view).setTimeZone((String)value); return;
+			}
+			if (type == T_CHAR_SEQUENCE && view instanceof TextView) {
+				switch (methodName) {
+					case "setError": ((TextView)view).setError((CharSequence)value); return;
+					case "setHint": ((TextView)view).setHint((CharSequence)value); return;
+					case "setText": ((TextView)view).setText((CharSequence)value); return;
+					case "setTextKeepState": ((TextView)view).setTextKeepState((CharSequence)value); return;
+				}
+			}
+			if (type == T_COLOR_STATE_LIST && view instanceof TextView && "setTextColor".equals(methodName)) {
+				((TextView)view).setTextColor((ColorStateList)value); return;
+			}
+			if (type == T_STRING && view instanceof TextView && "setFontFeatureSettings".equals(methodName)) {
+				((TextView)view).setFontFeatureSettings((String)value); return;
+			}
+			if (type == T_BOOLEAN && view instanceof TextView) {
+				switch (methodName) {
+					case "setAllCaps": ((TextView)view).setAllCaps((Boolean)value); return;
+					case "setCursorVisible": ((TextView)view).setCursorVisible((Boolean)value); return;
+					case "setFreezesText": ((TextView)view).setFreezesText((Boolean)value); return;
+					case "setLinksClickable": ((TextView)view).setLinksClickable((Boolean)value); return;
+					case "setSelectAllOnFocus": ((TextView)view).setSelectAllOnFocus((Boolean)value); return;
+					case "setShowSoftInputOnFocus": ((TextView)view).setShowSoftInputOnFocus((Boolean)value); return;
+					case "setSingleLine": ((TextView)view).setSingleLine((Boolean)value); return;
+				}
+			}
+			if (type == T_FLOAT && view instanceof TextView) {
+				switch (methodName) {
+					case "setLetterSpacing": ((TextView)view).setLetterSpacing((Float)value); return;
+					case "setTextScaleX": ((TextView)view).setTextScaleX((Float)value); return;
+					case "setTextSize": ((TextView)view).setTextSize((Float)value); return;
+				}
+			}
+			if (type == T_INT && view instanceof TextView) {
+				switch (methodName) {
+					case "setAutoLinkMask": ((TextView)view).setAutoLinkMask((Integer)value); return;
+					case "setCompoundDrawablePadding": ((TextView)view).setCompoundDrawablePadding((Integer)value); return;
+					case "setEms": ((TextView)view).setEms((Integer)value); return;
+					case "setGravity": ((TextView)view).setGravity((Integer)value); return;
+					case "setHeight": ((TextView)view).setHeight((Integer)value); return;
+					case "setHighlightColor": ((TextView)view).setHighlightColor((Integer)value); return;
+					case "setHint": ((TextView)view).setHint((Integer)value); return;
+					case "setHintTextColor": ((TextView)view).setHintTextColor((Integer)value); return;
+					case "setJustificationMode": ((TextView)view).setJustificationMode((Integer)value); return;
+					case "setLines": ((TextView)view).setLines((Integer)value); return;
+					case "setLinkTextColor": ((TextView)view).setLinkTextColor((Integer)value); return;
+					case "setMaxEms": ((TextView)view).setMaxEms((Integer)value); return;
+					case "setMaxHeight": ((TextView)view).setMaxHeight((Integer)value); return;
+					case "setMaxLines": ((TextView)view).setMaxLines((Integer)value); return;
+					case "setMaxWidth": ((TextView)view).setMaxWidth((Integer)value); return;
+					case "setMinEms": ((TextView)view).setMinEms((Integer)value); return;
+					case "setMinHeight": ((TextView)view).setMinHeight((Integer)value); return;
+					case "setMinLines": ((TextView)view).setMinLines((Integer)value); return;
+					case "setMinWidth": ((TextView)view).setMinWidth((Integer)value); return;
+					case "setPaintFlags": ((TextView)view).setPaintFlags((Integer)value); return;
+					case "setText": ((TextView)view).setText((Integer)value); return;
+					case "setTextColor": ((TextView)view).setTextColor((Integer)value); return;
+					case "setTextSelectHandle": ((TextView)view).setTextSelectHandle((Integer)value); return;
+					case "setTextSelectHandleLeft": ((TextView)view).setTextSelectHandleLeft((Integer)value); return;
+					case "setTextSelectHandleRight": ((TextView)view).setTextSelectHandleRight((Integer)value); return;
+					case "setWidth": ((TextView)view).setWidth((Integer)value); return;
+				}
+			}
+			if (type == T_INT && view instanceof ViewAnimator && "setDisplayedChild".equals(methodName)) {
+				((ViewAnimator)view).setDisplayedChild((Integer)value); return;
+			}
+			if (type == T_INT && view instanceof ViewStub) {
+				switch (methodName) {
+					case "setInflatedId": ((ViewStub)view).setInflatedId((Integer)value); return;
+					case "setLayoutResource": ((ViewStub)view).setLayoutResource((Integer)value); return;
+				}
+			}
+		} catch (RuntimeException ex) {
+			throw new ActionException(ex);
 		}
-		try {
-			method.invoke(view, value);
-		} catch (Throwable t) {
-			throw new ActionException(t);
-		}
+		throw new ActionException("Unsupported remote method " + methodName + " on " + view.getClass().getName());
 	}
 
 	private abstract static class BaseReflectionAction extends Action {
@@ -940,7 +1276,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 		}
 
 		@Override
-		final int mergeBehavior() {
+		public final int mergeBehavior() {
 			return "smoothScrollBy".equals(methodName) ? MERGE_APPEND : MERGE_REPLACE;
 		}
 	}
@@ -963,9 +1299,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 			invoke(root, viewId, methodName, type, value);
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeString(methodName);
 			dest.writeInt(type);
 			writeValue(dest, type, value, flags);
@@ -999,9 +1336,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 			invoke(root, viewId, methodName, type, night ? darkValue : lightValue);
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeString(methodName);
 			dest.writeInt(type);
 			writeValue(dest, type, lightValue, flags);
@@ -1081,9 +1419,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 			}
 		}
 
-		int getActionTag() { return attr ? ATTRIBUTE_TAG : TAG; }
+		public int getActionTag() { return attr ? ATTRIBUTE_TAG : TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeString(methodName);
 			dest.writeInt(type);
 			dest.writeInt(resourceType);
@@ -1132,9 +1471,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 			invoke(root, viewId, methodName, type, v);
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeString(methodName);
 			dest.writeInt(type);
 			dest.writeFloat(value);
@@ -1160,19 +1500,198 @@ public class RemoteViews implements Parcelable, Cloneable {
 				((TextView)target).setTextSize(units, size);
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeInt(units);
 			dest.writeFloat(size);
 		}
 	}
 
-	/* AOSP TextViewDrawableAction (the variant with resource ids) */
+	private static final class RemoveFromParentAction extends Action {
+		static final int TAG = 23;
+
+		RemoveFromParentAction(int viewId) {
+			this.viewId = viewId;
+		}
+
+		@Override void apply(View root, ViewGroup rootParent) {
+			View target = root.findViewById(viewId);
+			if (target != null && target != root && target.getParent() instanceof ViewGroup)
+				((ViewGroup)target.getParent()).removeView(target);
+		}
+
+		@Override public int mergeBehavior() { return MERGE_APPEND; }
+		@Override public int getActionTag() { return TAG; }
+	}
+
+	private static final class SetRemoteInputsAction extends Action {
+		static final int TAG = 18;
+		final RemoteInput[] inputs;
+
+		SetRemoteInputsAction(int viewId, RemoteInput[] inputs) {
+			this.viewId = viewId;
+			this.inputs = inputs;
+		}
+
+		@Override void apply(View root, ViewGroup rootParent) {
+			View target = root.findViewById(viewId);
+			if (target != null)
+				target.setTagInternal(com.android.internal.R.id.remote_input_tag, inputs == null ? null : inputs.clone());
+		}
+
+		@Override public int getActionTag() { return TAG; }
+
+		@Override void write(Parcel dest, int flags) {
+			super.write(dest, flags);
+			dest.writeTypedArray(inputs, flags);
+		}
+	}
+
+	private static final class SetDrawableTint extends Action {
+		static final int TAG = 3;
+		final boolean background;
+		final int color;
+		final PorterDuff.Mode mode;
+
+		SetDrawableTint(int viewId, boolean background, int color, PorterDuff.Mode mode) {
+			this.viewId = viewId;
+			this.background = background;
+			this.color = color;
+			this.mode = java.util.Objects.requireNonNull(mode);
+		}
+
+		static PorterDuff.Mode readMode(Parcel p) {
+			int id = p.readInt();
+			for (PorterDuff.Mode mode : PorterDuff.Mode.values())
+				if (mode.nativeInt == id)
+					return mode;
+			throw new ActionException("Invalid drawable tint mode " + id);
+		}
+
+		@Override void apply(View root, ViewGroup rootParent) {
+			View target = root.findViewById(viewId);
+			if (target == null)
+				return;
+			Drawable drawable = background ? target.getBackground()
+					: target instanceof ImageView ? ((ImageView)target).getDrawable() : null;
+			if (drawable != null)
+				drawable.mutate().setColorFilter(color, mode);
+		}
+
+		@Override public int getActionTag() { return TAG; }
+
+		@Override void write(Parcel dest, int flags) {
+			super.write(dest, flags);
+			dest.writeInt(background ? 1 : 0);
+			dest.writeInt(color);
+			dest.writeInt(mode.nativeInt);
+		}
+	}
+
+	private static final class SetRippleDrawableColor extends Action {
+		static final int TAG = 21;
+		final ColorStateList color;
+
+		SetRippleDrawableColor(int viewId, ColorStateList color) {
+			this.viewId = viewId;
+			this.color = color;
+		}
+
+		@Override void apply(View root, ViewGroup rootParent) {
+			View target = root.findViewById(viewId);
+			Drawable background = target == null ? null : target.getBackground();
+			if (background instanceof RippleDrawable && color != null)
+				((RippleDrawable)background.mutate()).setColor(color);
+		}
+
+		@Override public int getActionTag() { return TAG; }
+
+		@Override void write(Parcel dest, int flags) {
+			super.write(dest, flags);
+			dest.writeTypedObject(color, flags);
+		}
+	}
+
+	// Temporarily suspend only the listener installed by RemoteViews, never
+	// a host listener. The previous and new radio selections can both change.
+	private static void setRemoteListenerEnabled(View target, boolean enabled) {
+		if (!(target instanceof CompoundButton))
+			return;
+		Object listener = target.getTag(com.android.internal.R.id.remote_checked_change_listener_tag);
+		if (listener instanceof CompoundButton.OnCheckedChangeListener)
+			((CompoundButton)target).setOnCheckedChangeListener(enabled ?
+					(CompoundButton.OnCheckedChangeListener)listener : null);
+	}
+
+	private static final class SetCompoundButtonCheckedAction extends Action {
+		static final int TAG = 26;
+		final boolean checked;
+
+		SetCompoundButtonCheckedAction(int viewId, boolean checked) {
+			this.viewId = viewId;
+			this.checked = checked;
+		}
+
+		@Override void apply(View root, ViewGroup rootParent) {
+			View target = root.findViewById(viewId);
+			if (!(target instanceof CompoundButton))
+				return;
+			setRemoteListenerEnabled(target, false);
+			try {
+				((CompoundButton)target).setChecked(checked);
+			} finally {
+				setRemoteListenerEnabled(target, true);
+			}
+		}
+
+		@Override public int getActionTag() { return TAG; }
+
+		@Override void write(Parcel dest, int flags) {
+			super.write(dest, flags);
+			dest.writeInt(checked ? 1 : 0);
+		}
+	}
+
+	private static final class SetRadioGroupCheckedAction extends Action {
+		static final int TAG = 27;
+		final int checkedId;
+
+		SetRadioGroupCheckedAction(int viewId, int checkedId) {
+			this.viewId = viewId;
+			this.checkedId = checkedId;
+		}
+
+		@Override void apply(View root, ViewGroup rootParent) {
+			View target = root.findViewById(viewId);
+			if (!(target instanceof RadioGroup))
+				return;
+			RadioGroup group = (RadioGroup)target;
+			for (int i = 0; i < group.getChildCount(); i++)
+				setRemoteListenerEnabled(group.getChildAt(i), false);
+			try {
+				group.check(checkedId);
+			} finally {
+				for (int i = 0; i < group.getChildCount(); i++)
+					setRemoteListenerEnabled(group.getChildAt(i), true);
+			}
+		}
+
+		@Override public int getActionTag() { return TAG; }
+
+		@Override void write(Parcel dest, int flags) {
+			super.write(dest, flags);
+			dest.writeInt(checkedId);
+		}
+	}
+
+	/* AOSP TextViewDrawableAction */
 	private static final class TextViewDrawableAction extends Action {
 		static final int TAG = 11;
 		final boolean isRelative;
 		final int d1, d2, d3, d4;
+		final Icon[] icons;
 
 		TextViewDrawableAction(int viewId, boolean isRelative, int d1, int d2, int d3, int d4) {
 			this.viewId = viewId;
@@ -1181,24 +1700,49 @@ public class RemoteViews implements Parcelable, Cloneable {
 			this.d2 = d2;
 			this.d3 = d3;
 			this.d4 = d4;
+			icons = null;
+		}
+
+		TextViewDrawableAction(int viewId, boolean isRelative, Icon first, Icon top, Icon third, Icon bottom) {
+			this.viewId = viewId;
+			this.isRelative = isRelative;
+			icons = new Icon[] {first, top, third, bottom};
+			d1 = d2 = d3 = d4 = 0;
 		}
 
 		void apply(View root, ViewGroup rootParent) {
 			final View target = root.findViewById(viewId);
 			if (!(target instanceof TextView))
 				return;
-			if (isRelative) {
+			if (icons != null) {
+				Drawable[] drawables = new Drawable[4];
+				for (int i = 0; i < icons.length; i++)
+					if (icons[i] != null)
+						drawables[i] = icons[i].loadDrawable(target.getContext());
+				if (isRelative)
+					((TextView)target).setCompoundDrawablesRelativeWithIntrinsicBounds(
+							drawables[0], drawables[1], drawables[2], drawables[3]);
+				else
+					((TextView)target).setCompoundDrawablesWithIntrinsicBounds(
+							drawables[0], drawables[1], drawables[2], drawables[3]);
+			} else if (isRelative) {
 				((TextView)target).setCompoundDrawablesRelativeWithIntrinsicBounds(d1, d2, d3, d4);
 			} else {
 				((TextView)target).setCompoundDrawablesWithIntrinsicBounds(d1, d2, d3, d4);
 			}
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeInt(isRelative ? 1 : 0);
-			dest.writeInt(0); // useIcons
+			dest.writeInt(icons == null ? 0 : 1);
+			if (icons != null) {
+				for (Icon icon : icons)
+					dest.writeTypedObject(icon, flags);
+				return;
+			}
 			dest.writeInt(d1);
 			dest.writeInt(d2);
 			dest.writeInt(d3);
@@ -1220,22 +1764,21 @@ public class RemoteViews implements Parcelable, Cloneable {
 			final View view = root.findViewById(viewId);
 			if (view == null)
 				return;
-			String methodName = mNext ? "showNext" : "showPrevious";
-			try {
-				view.getClass().getMethod(methodName).invoke(view);
-			} catch (NoSuchMethodException e) {
-				throw new ActionException("view: " + view.getClass().getName() + " doesn't have method: " + methodName + "()");
-			} catch (Throwable t) {
-				throw new ActionException(t);
-			}
+			if (!(view instanceof ViewAnimator) || (!isRemoteView(view.getClass()) && view.getClass() != ViewAnimator.class))
+				throw new ActionException("Invalid remote animator");
+			if (mNext)
+				((ViewAnimator)view).showNext();
+			else
+				((ViewAnimator)view).showPrevious();
 		}
 
 		@Override
-		int mergeBehavior() { return MERGE_IGNORE; }
+		public int mergeBehavior() { return MERGE_IGNORE; }
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeInt(mNext ? 1 : 0);
 		}
 	}
@@ -1260,9 +1803,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 			target.setPadding(left, top, right, bottom);
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeInt(left);
 			dest.writeInt(top);
 			dest.writeInt(right);
@@ -1356,9 +1900,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 			return super.getUniqueKey() + property;
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeInt(property);
 			dest.writeInt(valueType);
 			dest.writeFloat(value);
@@ -1387,9 +1932,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 			target.setOutlineProvider(new RemoteViewOutlineProvider(resolveDimension(target, valueType, value, units, false)));
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeInt(valueType);
 			dest.writeFloat(value);
 			dest.writeInt(units);
@@ -1441,11 +1987,12 @@ public class RemoteViews implements Parcelable, Cloneable {
 		}
 
 		@Override
-		int mergeBehavior() { return MERGE_APPEND; }
+		public int mergeBehavior() { return MERGE_APPEND; }
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			nestedViews.writeToParcel(dest, flags);
 			dest.writeInt(index);
 			dest.writeInt(stableId);
@@ -1484,11 +2031,12 @@ public class RemoteViews implements Parcelable, Cloneable {
 		}
 
 		@Override
-		int mergeBehavior() { return MERGE_APPEND; }
+		public int mergeBehavior() { return MERGE_APPEND; }
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeInt(viewIdToKeep);
 		}
 	}
@@ -1513,9 +2061,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 			((AdapterView<?>)view).setEmptyView(emptyView);
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeInt(emptyViewId);
 		}
 	}
@@ -1535,16 +2084,15 @@ public class RemoteViews implements Parcelable, Cloneable {
 			final View target = root.findViewById(viewId);
 			if (target == null)
 				return;
-			if (response.mPendingIntent != null) {
-				target.setOnClickListener(v -> response.send(v, null));
-			} else if (response.mFillIntent != null) {
-				target.setTag(com.android.internal.R.id.fillInIntent, response.mFillIntent);
-			}
+			target.setTagInternal(com.android.internal.R.id.pending_intent_tag, response.mPendingIntent);
+			target.setTagInternal(com.android.internal.R.id.fillInIntent, response.mFillIntent);
+			target.setOnClickListener(response.mPendingIntent == null ? null : v -> response.send(v, null));
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			response.write(dest, flags);
 		}
 	}
@@ -1563,16 +2111,21 @@ public class RemoteViews implements Parcelable, Cloneable {
 			final View target = root.findViewById(viewId);
 			if (!(target instanceof CompoundButton))
 				return;
-			if (response.mPendingIntent != null) {
-				((CompoundButton)target).setOnCheckedChangeListener((button, checked) -> response.send(button, new Intent().putExtra(EXTRA_CHECKED, checked)));
-			} else if (response.mFillIntent != null) {
-				target.setTag(com.android.internal.R.id.fillInIntent, response.mFillIntent);
+			CompoundButton.OnCheckedChangeListener listener = null;
+			if (response.mPendingIntent != null || response.mFillIntent != null) {
+				listener = (button, checked) -> {
+					Intent fill = response.mFillIntent == null ? new Intent() : new Intent(response.mFillIntent);
+					response.send(button, fill.putExtra(EXTRA_CHECKED, checked));
+				};
 			}
+			target.setTagInternal(com.android.internal.R.id.remote_checked_change_listener_tag, listener);
+			((CompoundButton)target).setOnCheckedChangeListener(listener);
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			response.write(dest, flags);
 		}
 	}
@@ -1591,6 +2144,7 @@ public class RemoteViews implements Parcelable, Cloneable {
 			final View target = root.findViewById(viewId);
 			if (!(target instanceof AdapterView<?>))
 				return;
+			target.setTagInternal(com.android.internal.R.id.pending_intent_tag, pendingIntentTemplate);
 			((AdapterView<?>)target).setOnItemClickListener((parent, view, position, id) -> {
 				Intent fillIn = findFillInIntent(view);
 				if (fillIn == null || pendingIntentTemplate == null)
@@ -1619,9 +2173,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 			return null;
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeParcelable(pendingIntentTemplate, flags);
 		}
 	}
@@ -1635,11 +2190,12 @@ public class RemoteViews implements Parcelable, Cloneable {
 			this.intent = intent;
 		}
 
-		@Override int getActionTag() { return TAG; }
+		@Override public int getActionTag() { return TAG; }
 
 		@Override String getUniqueKey() { return "33_" + viewId; }
 
 		@Override void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			dest.writeTypedObject(intent, flags);
 		}
 
@@ -1682,9 +2238,10 @@ public class RemoteViews implements Parcelable, Cloneable {
 			((AdapterView<Adapter>)target).setAdapter(new CollectionAdapter(items));
 		}
 
-		int getActionTag() { return TAG; }
+		public int getActionTag() { return TAG; }
 
 		void write(Parcel dest, int flags) {
+			super.write(dest, flags);
 			items.writeToParcel(dest, flags);
 		}
 	}
@@ -1838,8 +2395,21 @@ public class RemoteViews implements Parcelable, Cloneable {
 
 		/* AOSP RemoteViews.startPendingIntent() without activity options */
 		void send(View view, Intent fillInIntent) {
+			PendingIntent intent = mPendingIntent;
+			if (intent == null && mFillIntent != null) {
+				android.view.ViewParent parent = view.getParent();
+				while (parent instanceof View && !(parent instanceof AdapterView<?>))
+					parent = parent.getParent();
+				if (!(parent instanceof AdapterView<?>))
+					return;
+				Object template = ((View)parent).getTag(com.android.internal.R.id.pending_intent_tag);
+				if (template instanceof PendingIntent)
+					intent = (PendingIntent)template;
+			}
+			if (intent == null)
+				return;
 			try {
-				mPendingIntent.send(view.getContext(), 0, fillInIntent);
+				intent.send(view.getContext(), 0, fillInIntent);
 			} catch (PendingIntent.CanceledException e) {
 				android.util.Log.e("RemoteViews", "Cannot send pending intent: ", e);
 			}

@@ -10,8 +10,11 @@ import android.os.Bundle;
 import android.os.Looper;
 import android.os.Parcel;
 import android.os.UserHandle;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.View;
 import android.widget.RemoteViews;
+import android.widget.TextView;
 import java.util.Arrays;
 import junit.framework.TestCase;
 
@@ -44,8 +47,6 @@ public class AppWidgetManagerTest extends TestCase {
 
 	public static class Target extends View {
 		int calls;
-		int value;
-		boolean checked;
 
 		Target(Context context) {
 			super(context);
@@ -53,12 +54,7 @@ public class AppWidgetManagerTest extends TestCase {
 		}
 
 		public void setValue(int value) {
-			this.value = value;
 			calls++;
-		}
-
-		public void setChecked(boolean checked) {
-			this.checked = checked;
 		}
 	}
 
@@ -114,26 +110,46 @@ public class AppWidgetManagerTest extends TestCase {
 		assertTrue(manager.getAppWidgetOptions(81).isEmpty());
 	}
 
+	public void testRejectCustomRemoteSetter() {
+		RemoteViews views = new RemoteViews("test.widget", 1);
+		views.setInt(7, "setValue", 42);
+		Target target = new Target(context);
+		try {
+			roundTrip(views).reapply(context, target);
+			fail("Custom setters must not be callable from a widget");
+		} catch (RemoteViews.ActionException expected) {
+			assertEquals(0, target.calls);
+		}
+	}
+
 	public void testFullAndPartialUpdates() {
 		RemoteViews partial = new RemoteViews("test.widget", 2);
-		partial.setInt(7, "setValue", 42);
+		partial.setTextViewText(7, "42");
 		manager.partiallyUpdateAppWidget(81, partial);
 		assertEquals(0, first.updates);
 		RemoteViews full = new RemoteViews("test.widget", 1);
-		full.setBoolean(7, "setChecked", true);
-		full.setInt(7, "setValue", 12);
+		full.setBoolean(7, "setEnabled", false);
+		full.setTextViewText(7, "12");
 		manager.updateAppWidget(PROVIDER, full);
 		assertEquals(1, first.updates);
 		assertEquals(1, second.updates);
 		manager.partiallyUpdateAppWidget(new int[] {81, 1000}, partial);
 		assertEquals(1, first.current.getLayoutId());
-		Target target = new Target(context);
+		TextView target = new TextView(context);
+		target.setId(7);
+		int[] calls = {0};
+		target.addTextChangedListener(new TextWatcher() {
+			public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+			public void onTextChanged(CharSequence s, int start, int before, int count) { calls[0]++; }
+			public void afterTextChanged(Editable s) {}
+		});
 		roundTrip(first.current).reapply(context, target);
-		assertEquals(1, target.calls);
-		assertEquals(42, target.value);
-		assertTrue(target.checked);
+		assertEquals(1, calls[0]);
+		assertEquals("42", target.getText().toString());
+		assertFalse(target.isEnabled());
 		second.current.reapply(context, target);
-		assertEquals(12, target.value);
+		assertEquals(2, calls[0]);
+		assertEquals("12", target.getText().toString());
 		manager.notifyAppWidgetViewDataChanged(81, 27);
 		assertEquals(27, first.changed);
 		assertEquals(0, second.changed);

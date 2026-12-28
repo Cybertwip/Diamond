@@ -33,6 +33,9 @@ int main(void)
 	SurfaceViewWidget *view = g_object_new(surface_view_widget_get_type(), NULL);
 	GtkWidget *offload = g_object_ref_sink(gtk_graphics_offload_new(GTK_WIDGET(view)));
 	g_object_set_data(G_OBJECT(offload), "atl-surface-view-widget", view);
+	Java_android_view_SurfaceView_nativeSetBufferSize(NULL, NULL, (jlong)(intptr_t)offload, 128, 96);
+	g_assert_cmpint(g_atomic_int_get(&view->buffer_width), ==, 128);
+	g_assert_cmpint(g_atomic_int_get(&view->buffer_height), ==, 96);
 	g_thread_join(g_thread_new("producer", producer, offload));
 	g_assert_true(view->scheduled_canvas);
 	g_assert_null(view->current_node);
@@ -41,6 +44,9 @@ int main(void)
 	g_assert_nonnull(view->current_node);
 	gsk_render_node_get_bounds(view->current_node, &bounds);
 	g_assert_cmpfloat(bounds.size.width, ==, 128);
+	Java_android_view_SurfaceView_nativeSetBufferSize(NULL, NULL, (jlong)(intptr_t)offload, 0, 0);
+	g_assert_cmpint(g_atomic_int_get(&view->buffer_width), ==, 0);
+	g_assert_cmpint(g_atomic_int_get(&view->buffer_height), ==, 0);
 	post(offload, 0);
 	drain(view);
 	g_assert_null(view->current_node);

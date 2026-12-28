@@ -166,8 +166,6 @@ public class SurfaceView extends View {
 	int mRequestedFormat = PixelFormat.RGB_565;
 
 	private final SurfaceHolder mSurfaceHolder = new SurfaceHolder() {
-		private static final String LOG_TAG = "SurfaceHolder";
-
 		@Override
 		public boolean isCreating() {
 			return creating;
@@ -260,8 +258,7 @@ public class SurfaceView extends View {
 
 		private final Canvas internalLockCanvas(Rect dirty) {
 			if (getWidth() <= 0 || getHeight() <= 0 || !mSurface.isValid()) return null;
-			if (dirty != null) dirty.set(0, 0, bufferWidth(), bufferHeight());
-			return beginFrame();
+			return mSurface.lockCanvas(dirty);
 		}
 
 		/**

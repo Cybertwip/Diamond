@@ -29,6 +29,7 @@ public class Surface implements android.os.Parcelable {
 	/* the SurfaceTexture of Surface(SurfaceTexture): its frames go to that consumer (e.g. a TextureView) */
 	public SurfaceTexture surfaceTexture;
 	private android.graphics.Bitmap lockedBitmap;
+	private android.atl.GskCanvas lockedFrame;
 
 	/* a Surface read in another process of the app (Surface.CREATOR there): the endpoint in the process that
 	 * shows it, through which that process gets the buffers drawn here (atl_connect()) */
@@ -177,7 +178,7 @@ public class Surface implements android.os.Parcelable {
 	/* AOSP Surface.lockCanvas()/lockHardwareCanvas()/unlockCanvasAndPost(): the canvas draws into a snapshot, which
 	 * unlockCanvasAndPost() hands to the SurfaceView the surface belongs to (as SurfaceHolder.lockCanvas() does).
 	 * AOSP locks the buffer for software drawing; there is only the one kind of canvas here. */
-	public android.graphics.Canvas lockCanvas(android.graphics.Rect inOutDirty) {
+	public synchronized android.graphics.Canvas lockCanvas(android.graphics.Rect inOutDirty) {
 		if (!isValid())
 			throw new IllegalStateException("Surface has no native object.");
 		if (atl_endpoint != null)
@@ -190,11 +191,12 @@ public class Surface implements android.os.Parcelable {
 			lockedBitmap = android.graphics.Bitmap.createBitmap(surfaceTexture.getDefaultBufferWidth(), surfaceTexture.getDefaultBufferHeight(), android.graphics.Bitmap.Config.ARGB_8888);
 			return new android.graphics.Canvas(lockedBitmap);
 		}
+		if (lockedFrame != null) throw new IllegalStateException("Surface was already locked");
 		if (atlView != null) {
 			if (inOutDirty != null) inOutDirty.set(0, 0, atlView.bufferWidth(), atlView.bufferHeight());
-			return atlView.beginFrame();
+			return lockedFrame = atlView.beginFrame();
 		}
-		return new android.atl.GskCanvas(SurfaceView.native_createSnapshot());
+		return lockedFrame = new android.atl.GskCanvas(SurfaceView.native_createSnapshot());
 	}
 
 	/* the Surface of an ImageReader: a buffer of the reader's size, which unlockCanvasAndPost() queues as an image;
@@ -219,7 +221,7 @@ public class Surface implements android.os.Parcelable {
 		return lockCanvas(null);
 	}
 
-	public void unlockCanvasAndPost(android.graphics.Canvas canvas) {
+	public synchronized void unlockCanvasAndPost(android.graphics.Canvas canvas) {
 		if (canvas == null)
 			throw new IllegalArgumentException("canvas must not be null");
 		if (widget == 0 && lockedBitmap != null) {
@@ -237,13 +239,16 @@ public class Surface implements android.os.Parcelable {
 			lockedBitmap = null;
 			return;
 		}
-		if (!(canvas instanceof android.atl.GskCanvas))
+		if (canvas != lockedFrame)
 			throw new IllegalArgumentException("canvas object must be the same instance that was previously returned by lockCanvas");
-		if (!isValid())
-			throw new IllegalStateException("Surface has no native object.");
-		android.atl.GskCanvas frame = (android.atl.GskCanvas)canvas;
+		android.atl.GskCanvas frame = lockedFrame;
 		frame.finishRecording(this);
-		SurfaceView.native_postSnapshot(widget, frame.snapshot);
+		lockedFrame = null;
+		long snapshot = frame.snapshot;
+		frame.snapshot = 0;
+		// Native posting consumes the snapshot, even if release() detached the view.
+		SurfaceView.native_postSnapshot(widget, snapshot);
+		if (widget == 0) throw new IllegalStateException("Surface has no native object.");
 	}
 
 	/* API 30/31: only a hint for the display's refresh rate, which ATL does not adjust */

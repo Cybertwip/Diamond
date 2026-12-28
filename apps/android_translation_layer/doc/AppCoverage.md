@@ -6,47 +6,99 @@ its class, name and JVM descriptor. IDs describe one build only.
 
 ## Coverage checkpoint
 
-The Java and DEX rebuild lists 5,265 candidates, down 20 from the previous
-checkpoint and 188 from the original. 191 signatures left the inventory
-and three entered it. Some changes reflect compiler renumbering of
-anonymous classes. Intermediate builds listed 5,393, 5,381,
-5,376, 5,350, 5,347, 5,346, 5,339, 5,333, 5,330, 5,329, 5,326, 5,313, 5,294
-and 5,285 candidates. The detector flags correct framework defaults and
-misses some partial implementations. The exact number of missing
-behaviors is unknown.
+The unchanged detector lists **4,014 candidates**, down 1,439 from the
+original inventory. Across those two builds, 1,535 signatures left the
+table and 96 entered it. Anonymous classes can change numbers between
+compiles. The last checkpoint with 5,265 candidates had 2,524 methods
+requiring review under the same comparison.
 
-| Detector label | Methods |
-| --- | ---: |
-| `empty` | 2,196 |
-| `empty0` | 2,130 |
-| `const` | 583 |
-| `throws` | 192 |
-| `emptythis` | 110 |
-| `returnsarg` | 53 |
-| `logs` | 1 |
+Of the current candidates, **2,825 match Android 16** on signature,
+selected access flags and the checked bytecode instructions. The remaining
+**1,189** consist of 895 methods with a reference that need a behavior check
+and 294 without a stable match. All 4,014 retain runtime instrumentation.
+These counts cannot identify missing classes, partial implementations or
+every JNI gap. Matching a small method also says little about the state of
+its callers or whether the underlying service exists.
 
-| Package prefix | Original | Previous | Current | Behavior covered this checkpoint |
-| --- | ---: | ---: | ---: | --- |
-| `android.media.` | 875 | 856 | 856 | Active playback snapshots and callbacks for AudioTrack and MediaPlayer |
-| `android.app.` | 772 | 758 | 757 | Parent navigation, task reconstruction and ActivityGroup state |
-| `android.view.` | 580 | 565 | 561 | Nested scrolling, fling propagation and child offsets |
-| `android.net.` | 399 | 364 | 361 | Proxy selection, DNS and DHCP changes, subscription filtering |
-| `android.content.` | 272 | 242 | 241 | Provider queries, typed files, cancellation and client release |
-| `android.telephony.` | 262 | 262 | 261 | Subscription and location checks on modem registration data |
-| `android.os.` | 222 | 191 | 181 | Volume state, callbacks, allocation and file permissions |
+| Package prefix | Original | Current | Identical | Unresolved | Examples of behavior exercised |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `android.media.` | 875 | 537 | 409 | 128 | Audio routing, ringtone queries, tones and playback |
+| `android.app.` | 772 | 467 | 247 | 220 | Activity lifecycle, task records, instrumentation and backup |
+| `android.view.` | 580 | 412 | 328 | 84 | Window callbacks, input, local accessibility and surface buffers |
+| `android.net.` | 399 | 246 | 162 | 84 | Network state, callbacks, filtering and permissions |
+| `android.content.` | 272 | 179 | 104 | 75 | Providers, package resolution and permissions |
+| `android.telephony.` | 262 | 205 | 169 | 36 | Subscription queries with simulated modem and SIM properties |
+| `android.os.` | 222 | 133 | 62 | 71 | Parcel data, Binder dispatch, power and storage |
+| `android.widget.` | 195 | 149 | 119 | 30 | RemoteViews action tags, merge rules and collection services |
 
-These rows cover selected packages. For example, the old playback query
-constructed an empty list, so the detector already excluded it. The new
-tests check that simultaneous players produce independent snapshots and
-that handlers receive playback changes in order. Playback tracking stays
-within the process. Telephony tests simulate modem and SIM properties.
-Embedded child windows and cross-process task management
-remain incomplete.
+These rows cover selected packages. The full list is in `comparison.tsv`.
+The largest group still requiring review is device policy. Optional
+hardware, cross-process service access and permission checks need
+independent verification. For example, USB transfers need a service that
+supplies authorized host handles. Local accessibility queries do not give
+a process access to another app's views.
 
-The ARM suite passed all 205 tests across 31 classes with normal permissions
-and again with `MANAGE_EXTERNAL_STORAGE` denied. The display uses the active
-GDK monitor's refresh rate and falls back to 60 Hz when timing is unavailable.
-The presentation deadline is estimated at one refresh interval.
+### Reproducing the inventory
+
+Use JDK 21 from the repository root. Set `ATL_BUILD` to the translation
+layer's Meson build directory and `BASELINE` to the original detector table.
+Use the uninstrumented `src/api-impl/hax.jar` and the matching
+`stub-hits.tsv`. Store the
+[Android 16 reference archive](https://repo.maven.apache.org/maven2/org/robolectric/android-all/16-robolectric-13921718-2/android-all-16-robolectric-13921718-2.jar)
+as `android-all-16.jar` under the staging directory below. The comparison
+checks its SHA-512 digest and reads class files with ASM. The archive is
+only for host analysis and stays out of the firmware.
+
+```sh
+a=apps/android_translation_layer
+c=build/stage/j36-ultra/atl-contracts
+libs='apps/apk-starter/native/jars/*'
+reports=build/stage/reports/arm/j36-ultra
+mkdir -p "$c" "$reports"
+javac -cp "$libs" -d "$c" "$a/tools/jni_upcall_gen/src/StubHitsInstrumenter.java" \
+    "$a"/tools/coverage/CompareDefaults*.java
+java -cp "$c:$libs" CompareDefaultsTest
+java -cp "$c:$libs" CompareDefaults "$ATL_BUILD/src/api-impl/hax.jar" \
+    "$c/android-all-16.jar" "$c/current.tsv" "$ATL_BUILD/stub-hits.tsv"
+python3 -B "$a/tools/coverage/inventory_report.py" "$ATL_BUILD/stub-hits.tsv" \
+    "$c/current.tsv" "$reports/android-coverage-$(date +%Y%m%d-%H%M%S)" --baseline "$BASELINE"
+```
+
+The comparison rejects a stale detector table. It leaves anonymous classes,
+field reads, most calls and unsupported instructions for review. Every
+report preserves the original table, lists signatures added and removed,
+and writes a separate `unresolved.tsv` with one entry per overload. A
+default callback or a required exception can legitimately remain in the
+raw count.
+
+### Runtime checks
+
+The 4,014-candidate checkpoint passed 472 tests across 91 classes under
+ARMhf ART in the isolated Linux VM. The harness combined the new framework
+DEX with a test runtime, selected rebuilt JNI objects, a virtual display
+and a PCM test device. A separate GTK test submitted 128 frames from a
+worker thread and checked empty frames, texture replacement, buffer size
+changes and detachment. The native window implementation also compiled
+for ARMhf. A full board build and physical device tests are still pending.
+
+Widget tests exercise full and partial updates with an Android TextView.
+They check that a replacement action calls the text watcher only once,
+that another widget retains its original value, and that a custom setter
+cannot be invoked through a parcel. The runtime can carry RemoteCompose
+drawing instructions but lacks a player for them.
+
+The earlier 5,265-candidate build passed 205 ARM tests with normal
+permissions and again with `MANAGE_EXTERNAL_STORAGE` denied. The display
+uses the active GDK monitor's refresh rate and falls back to 60 Hz when
+timing is unavailable. The presentation deadline is estimated at one
+refresh interval.
+
+SurfaceView now sends completed render nodes to the window renderer.
+When several frames arrive before the UI thread runs, only the latest
+pending canvas is presented. Fixed buffer sizes apply to drawing and
+native window size queries. Returning to layout sizing restores view
+dimensions. A virtual display can check frame ordering and lifecycle,
+but frame rate and latency require measurement on the J36.
 
 ## Native game startup and drawing
 
