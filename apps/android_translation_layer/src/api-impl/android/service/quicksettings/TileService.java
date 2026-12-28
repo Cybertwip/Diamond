@@ -12,10 +12,7 @@ import android.os.IBinder;
 import android.util.Log;
 import java.util.Objects;
 
-/* AOSP core/java/android/service/quicksettings/TileService.java (android-16). On Android the quick settings host
- * (SystemUI) binds the service with its IQSService and the tile token in the intent extras; ATL has no such
- * host, so the service is never bound by the system and stays as AOSP's is before onBind(): no tile
- * (getQsTile() null), no service (mService null). The callbacks are empty in AOSP too. */
+/** Same-process quick settings host. Binding requires a host endpoint and tile token. */
 public class TileService extends Service {
 	private static final String TAG = "TileService";
 
@@ -31,6 +28,50 @@ public class TileService extends Service {
 	public static final long START_ACTIVITY_NEEDS_PENDING_INTENT = 241766793L;
 
 	private Tile mTile;
+	private Host host;
+	private IBinder token;
+	private TileBinder binding;
+
+	/** @hide Local counterpart of IQSService. */
+	public static abstract class Host extends android.os.Binder {
+		public abstract Tile getTile(IBinder token);
+		public abstract void updateTile(IBinder token, Tile tile);
+		public abstract void updateStatusIcon(IBinder token, Icon icon, String description);
+	}
+
+	/** @hide Local counterpart of IQSTileService. */
+	public final class TileBinder extends android.os.Binder {
+		private boolean listening;
+
+		private TileBinder() {}
+
+		public void setListening(boolean enabled) {
+			if (binding == this && listening != enabled) {
+				listening = enabled;
+				if (enabled)
+					onStartListening();
+				else
+					onStopListening();
+			}
+		}
+
+		public void added() {
+			if (binding == this)
+				onTileAdded();
+		}
+
+		public void removed() {
+			if (binding == this) {
+				setListening(false);
+				onTileRemoved();
+			}
+		}
+
+		public void click() {
+			if (binding == this)
+				onClick();
+		}
+	}
 
 	public void onTileAdded() {
 	}
@@ -49,6 +90,8 @@ public class TileService extends Service {
 
 	/* AOSP: reported to the IQSService only when bound (mService != null) */
 	public final void setStatusIcon(Icon icon, String contentDescription) {
+		if (host != null)
+			host.updateStatusIcon(token, icon, contentDescription);
 	}
 
 	/* AOSP shows the dialog as TYPE_QS_DIALOG over the panel and tells the service; here it is just shown */
@@ -90,10 +133,34 @@ public class TileService extends Service {
 		return mTile;
 	}
 
-	/* AOSP returns the IQSTileService stub after asking the IQSService for the tile; there is no host to bind it */
 	@Override
 	public IBinder onBind(Intent intent) {
-		return null;
+		android.os.Bundle extras = intent.getExtras();
+		if (extras == null || !(extras.getBinder(EXTRA_SERVICE) instanceof Host)
+		    || extras.getBinder(EXTRA_TOKEN) == null)
+			return null;
+		if (binding != null)
+			onUnbind(intent);
+		host = (Host) extras.getBinder(EXTRA_SERVICE);
+		token = extras.getBinder(EXTRA_TOKEN);
+		mTile = host.getTile(token);
+		if (mTile != null)
+			mTile.attach(host, token);
+		binding = new TileBinder();
+		return binding;
+	}
+
+	@Override
+	public boolean onUnbind(Intent intent) {
+		if (binding != null)
+			binding.setListening(false);
+		if (mTile != null)
+			mTile.attach(null, null);
+		token = null;
+		host = null;
+		mTile = null;
+		binding = null;
+		return false;
 	}
 
 	/* AOSP: StatusBarManager.requestTileServiceListeningState(component) */

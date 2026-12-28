@@ -174,6 +174,8 @@ public final class MediaQualityManager {
     }
 
     private static final class Profiles {
+        volatile boolean autoPicture, autoSound, superResolution;
+        volatile AmbientBacklightSettings backlightSettings;
         final Store<PictureProfile, PictureProfileCallback> pictures;
         final Store<SoundProfile, SoundProfileCallback> sounds;
 
@@ -309,13 +311,33 @@ public final class MediaQualityManager {
         activePictures.remove(listener);
     }
 
-    // No per-zone backlight or automatic TV processing on this device.
+    // Keep the requested quality settings with their owner's profile store. These
+    // preferences do not add any supported processing parameters or active profiles.
+    public boolean isAutoPictureQualityEnabled() { return profiles.autoPicture; }
+    public boolean isAutoSoundQualityEnabled() { return profiles.autoSound; }
+    public boolean isSuperResolutionEnabled() { return profiles.superResolution; }
+    public void setAutoPictureQualityEnabled(boolean enabled) { profiles.autoPicture = enabled; }
+    public void setAutoSoundQualityEnabled(boolean enabled) { profiles.autoSound = enabled; }
+    public void setSuperResolutionEnabled(boolean enabled) { profiles.superResolution = enabled; }
+
+    // A configuration can be supplied before the backlight hardware is enabled.
+    public void setAmbientBacklightSettings(AmbientBacklightSettings settings) {
+        checkBacklightPermission();
+        profiles.backlightSettings = Objects.requireNonNull(settings);
+    }
+
+    // No per-zone backlight is attached. Never publish an enabled event.
     public boolean isAmbientBacklightEnabled() { return false; }
-    public boolean isAutoPictureQualityEnabled() { return false; }
-    public boolean isAutoSoundQualityEnabled() { return false; }
-    public boolean isSuperResolutionEnabled() { return false; }
-    public void setAmbientBacklightEnabled(boolean enabled) {}
-    public void setAmbientBacklightSettings(AmbientBacklightSettings settings) {}
+    public void setAmbientBacklightEnabled(boolean enabled) {
+        checkBacklightPermission();
+        if (enabled)
+            throw new UnsupportedOperationException();
+    }
+
+    private static void checkBacklightPermission() {
+        if (android.content.pm.PackageManager.deniedByUser("android.permission.READ_COLOR_ZONES"))
+            throw new SecurityException();
+    }
 
     public static interface AmbientBacklightCallback {
         void onAmbientBacklightEvent(android.media.quality.AmbientBacklightEvent arg0);

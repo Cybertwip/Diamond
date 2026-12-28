@@ -40,6 +40,8 @@ public class DynamicLayout extends Layout {
 		mBase = base;
 		mDisplay = display;
 		mIncludePad = includepad;
+		includeFontPadding = includepad;
+		if (textDir != null) paragraphHeuristic = textDir;
 		mEllipsize = ellipsize;
 		mEllipsizedWidth = ellipsize == null ? width : ellipsizedWidth;
 		if (ellipsize != null)

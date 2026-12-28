@@ -26,13 +26,32 @@ static guint signals[LAST_SIGNAL] = {
 	0,
 };
 
+// Java SurfaceControl children are independent producers. Keep their wrapper (and
+// therefore their EGL target) realized even when the layer is temporarily hidden.
+struct child_layer {
+	float x, y;
+	int width, height, z;
+};
+
+static struct child_layer *layer_info(GtkWidget *widget)
+{
+	return g_object_get_data(G_OBJECT(widget), "atl-child-layer");
+}
+
 static void surface_view_widget_size_allocate(GtkWidget *widget, int width, int height, int baseline)
 {
 	g_atomic_int_set(&SURFACE_VIEW_WIDGET(widget)->width, width);
 	g_atomic_int_set(&SURFACE_VIEW_WIDGET(widget)->height, height);
 	g_signal_emit(widget, signals[RESIZE], 0, width, height);
 	for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
-		gtk_widget_size_allocate(child, &(GtkAllocation){.x = 0, .y = 0, .width = width, .height = height}, baseline);
+		struct child_layer *layer = layer_info(child);
+		if (layer) {
+			GskTransform *offset = gsk_transform_translate(NULL, &GRAPHENE_POINT_INIT(layer->x, layer->y));
+			gtk_widget_allocate(child, layer->width ? layer->width : width, layer->height ? layer->height : height,
+			                    -1, offset);
+		} else {
+			gtk_widget_size_allocate(child, &(GtkAllocation){.width = width, .height = height}, baseline);
+		}
 	}
 }
 
@@ -75,9 +94,22 @@ static void snapshot_layer(GdkSnapshot *snapshot, const struct surface_view_laye
 	gtk_snapshot_pop(snapshot);
 }
 
+static void snapshot_children(GtkWidget *parent, GtkSnapshot *snapshot, gboolean above)
+{
+	if (!gtk_widget_get_first_child(parent)) return;
+	gtk_snapshot_push_clip(snapshot, &GRAPHENE_RECT_INIT(0, 0, gtk_widget_get_width(parent), gtk_widget_get_height(parent)));
+	for (GtkWidget *child = gtk_widget_get_first_child(parent); child; child = gtk_widget_get_next_sibling(child)) {
+		struct child_layer *layer = layer_info(child);
+		if (layer && (layer->z >= 0) == above)
+			gtk_widget_snapshot_child(parent, child, snapshot);
+	}
+	gtk_snapshot_pop(snapshot);
+}
+
 static void surface_view_widget_snapshot(GtkWidget *widget, GdkSnapshot *snapshot)
 {
 	SurfaceViewWidget *surface_view_widget = SURFACE_VIEW_WIDGET(widget);
+	snapshot_children(widget, snapshot, FALSE);
 	if (surface_view_widget->layers && surface_view_widget->frame_width > 0 && surface_view_widget->frame_height > 0) {
 		float scale_x = (float)gtk_widget_get_width(widget) / surface_view_widget->frame_width;
 		float scale_y = (float)gtk_widget_get_height(widget) / surface_view_widget->frame_height;
@@ -134,6 +166,7 @@ static void surface_view_widget_snapshot(GtkWidget *widget, GdkSnapshot *snapsho
 		if (surface_view_widget->needs_flip)
 			gtk_snapshot_restore(snapshot);
 	}
+	snapshot_children(widget, snapshot, TRUE);
 	if (surface_view_widget->frame_callback) {
 		surface_view_widget->frame_callback(surface_view_widget);
 		surface_view_widget->frame_callback = NULL;
@@ -143,6 +176,12 @@ static void surface_view_widget_snapshot(GtkWidget *widget, GdkSnapshot *snapsho
 static void surface_view_widget_dispose(GObject *object)
 {
 	SurfaceViewWidget *surface_view_widget = SURFACE_VIEW_WIDGET(object);
+	GtkWidget *child = gtk_widget_get_first_child(GTK_WIDGET(object));
+	while (child) {
+		GtkWidget *next = gtk_widget_get_next_sibling(child);
+		if (layer_info(child)) gtk_widget_unparent(child);
+		child = next;
+	}
 	if (surface_view_widget->texture) {
 		g_object_unref(surface_view_widget->texture);
 		surface_view_widget->texture = NULL;
@@ -197,6 +236,12 @@ void surface_view_widget_set_layers(SurfaceViewWidget *surface_view_widget, GArr
 static void invalidate_frame(SurfaceViewWidget *surface_view_widget)
 {
 	gtk_widget_queue_draw(GTK_WIDGET(surface_view_widget));
+	GtkWidget *container = gtk_widget_get_parent(GTK_WIDGET(surface_view_widget));
+	if (container) container = gtk_widget_get_parent(container);
+	if (container && layer_info(container)) {
+		GtkWidget *parent = gtk_widget_get_parent(container);
+		if (parent) invalidate_frame(SURFACE_VIEW_WIDGET(parent));
+	}
 	/* A parent drawn from Java (Compose's AndroidViewHolder) keeps what it recorded of this widget until
 	 * the view tree tells it otherwise; on Android the surface is composited on its own instead */
 	GtkWidget *offload = gtk_widget_get_parent(GTK_WIDGET(surface_view_widget));
@@ -209,6 +254,42 @@ static void invalidate_frame(SurfaceViewWidget *surface_view_widget)
 			(*env)->DeleteLocalRef(env, view);
 		}
 	}
+}
+
+JNIEXPORT void JNICALL Java_android_view_SurfaceView_nativeUpdateLayer(JNIEnv *env, jclass clazz, jlong widget,
+                                                                      jlong parent, jfloat x, jfloat y,
+                                                                      jint width, jint height, jint z, jfloat opacity)
+{
+	GtkWidget *child = gtk_widget_get_parent(GTK_WIDGET(_PTR(widget)));
+	GtkWidget *target = parent ? GTK_WIDGET(surface_view_widget_of(_PTR(parent))) : NULL;
+	if (!child || (target && gtk_widget_is_ancestor(target, child))) return;
+	GtkWidget *old = gtk_widget_get_parent(child);
+	struct child_layer *info = layer_info(child);
+	if (old && !info) return; // Never take ownership of an application's regular View.
+	if (old && old != target) {
+		gtk_widget_unparent(child);
+		invalidate_frame(SURFACE_VIEW_WIDGET(old));
+	}
+	if (!target) {
+		g_object_set_data(G_OBJECT(child), "atl-child-layer", NULL);
+		return;
+	}
+	if (!info) {
+		info = g_new0(struct child_layer, 1);
+		g_object_set_data_full(G_OBJECT(child), "atl-child-layer", info, g_free);
+		gtk_widget_set_can_target(child, FALSE);
+	}
+	gboolean reorder = old != target || info->z != z;
+	*info = (struct child_layer){x, y, width, height, z};
+	if (reorder) {
+		GtkWidget *next = gtk_widget_get_first_child(target);
+		while (next && (!layer_info(next) || layer_info(next)->z <= z))
+			next = gtk_widget_get_next_sibling(next);
+		gtk_widget_insert_before(child, target, next);
+	}
+	gtk_widget_set_opacity(child, opacity);
+	gtk_widget_queue_allocate(target);
+	invalidate_frame(SURFACE_VIEW_WIDGET(target));
 }
 
 void surface_view_widget_set_texture(SurfaceViewWidget *view, GdkTexture *texture, gboolean needs_flip)

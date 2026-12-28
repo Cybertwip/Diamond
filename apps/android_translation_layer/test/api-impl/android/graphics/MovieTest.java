@@ -23,6 +23,67 @@ public class MovieTest extends TestCase {
 		return (int[])canvas.get(movie);
 	}
 
+	public void testAnimatedPostProcessorRunsOnce() throws Exception {
+		String library = System.getProperty("atl.activity.native");
+		if (library != null) System.load(library);
+		int[] calls = {0};
+		android.graphics.drawable.Drawable drawable = ImageDecoder.decodeDrawable(
+				ImageDecoder.createSource(Base64.getDecoder().decode(GIF)), (decoder, info, source) ->
+					decoder.setPostProcessor(canvas -> {
+						calls[0]++;
+						canvas.drawColor(Color.BLUE);
+						return PixelFormat.OPAQUE;
+					}));
+		drawable.setBounds(0, 0, 4, 4);
+		Bitmap buffer = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+		Canvas canvas = new Canvas(buffer);
+		drawable.draw(canvas);
+		drawable.draw(canvas);
+		assertEquals(1, calls[0]);
+		assertEquals(Color.BLUE, buffer.getPixel(1, 1));
+	}
+
+	public void testAnimatedDrawablePlayback() throws Exception {
+		String library = System.getProperty("atl.activity.native");
+		if (library != null) System.load(library);
+		byte[] bytes = Base64.getDecoder().decode(GIF);
+		ImageDecoder[] used = new ImageDecoder[1];
+		android.graphics.drawable.AnimatedImageDrawable drawable =
+				(android.graphics.drawable.AnimatedImageDrawable)ImageDecoder.decodeDrawable(
+				ImageDecoder.createSource(bytes), (decoder, info, source) -> {
+					assertTrue(info.isAnimated());
+					assertEquals("image/gif", info.getMimeType());
+					decoder.setTargetSize(8, 8);
+					decoder.setCrop(new Rect(2, 2, 6, 6));
+					used[0] = decoder;
+				});
+		assertEquals(4, drawable.getIntrinsicHeight());
+		assertEquals(4, drawable.getIntrinsicWidth());
+		assertEquals(-1, drawable.getRepeatCount());
+		try { used[0].setTargetSize(32, 32); fail(); } catch (IllegalStateException expected) {}
+		drawable.setBounds(0, 0, 4, 4);
+		final Runnable[] tick = {null};
+		android.graphics.drawable.Drawable.Callback clock = new android.graphics.drawable.Drawable.Callback() {
+			public void invalidateDrawable(android.graphics.drawable.Drawable d) {}
+			public void scheduleDrawable(android.graphics.drawable.Drawable d, Runnable job, long when) { tick[0] = job; }
+			public void unscheduleDrawable(android.graphics.drawable.Drawable d, Runnable job) { tick[0] = null; }
+		};
+		drawable.setCallback(clock);
+		drawable.setRepeatCount(0);
+		drawable.start();
+		Bitmap buffer = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+		Canvas canvas = new Canvas(buffer);
+		for (int color : new int[]{Color.RED, Color.BLUE, Color.GREEN}) {
+			assertTrue(drawable.isRunning());
+			drawable.draw(canvas);
+			assertEquals(color, buffer.getPixel(2, 2));
+			assertNotNull(tick[0]);
+			tick[0].run();
+		}
+		assertFalse(drawable.isRunning());
+		assertNull(tick[0]);
+	}
+
 	public void testSizeAndDuration() {
 		Movie m = movie();
 		assertNotNull(m);

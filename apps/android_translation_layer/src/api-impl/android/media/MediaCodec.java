@@ -64,6 +64,7 @@ public class MediaCodec {
 	private QueueRequest[] requests;
 	private InputBatch[] batches;
 	private OutputFrame[] frames;
+	private MediaFormat previousFrameFormat;
 
 	private final MediaCodecInfo info;
 
@@ -368,16 +369,25 @@ public class MediaCodec {
 		public static final int ERROR_RECLAIMED = 1101;
 
 		private final int errorCode;
+		private final int actionCode;
+		private static final int ACTION_TRANSIENT = 1, ACTION_RECOVERABLE = 2;
 
 		public CodecException(int errorCode, String detailMessage) {
+			this(errorCode, 0, detailMessage);
+		}
+
+		CodecException(int errorCode, int actionCode, String detailMessage) {
 			super(detailMessage);
+			this.actionCode = actionCode;
 			this.errorCode = errorCode;
 		}
 
 		public int getErrorCode() { return errorCode; }
-		public boolean isTransient() { return false; }
-		public boolean isRecoverable() { return false; }
-		public String getDiagnosticInfo() { return getMessage(); }
+		public boolean isTransient() { return actionCode == ACTION_TRANSIENT; }
+		public boolean isRecoverable() { return actionCode == ACTION_RECOVERABLE; }
+		public String getDiagnosticInfo() {
+			return "android.media.MediaCodec.error_" + (errorCode < 0 ? "neg_" : "") + Math.abs(errorCode);
+		}
 	}
 
 	private Callback callback;
@@ -689,6 +699,7 @@ public class MediaCodec {
 		batches = new InputBatch[inputBuffers.length];
 		requests = blockModel ? new QueueRequest[inputBuffers.length] : null;
 		frames = blockModel ? new OutputFrame[outputBuffers.length] : null;
+		previousFrameFormat = null;
 	}
 
 	private void discardSlots() {
@@ -1317,7 +1328,9 @@ public class MediaCodec {
 			// A decoded video slot contains an AVFrame pointer used by releaseOutputBuffer.
 			// Never expose it to a caller as linear data. Render it to the configured Surface.
 			boolean graphic = !encoder && info.getSupportedTypes()[0].startsWith("video/");
-			frames[index] = new OutputFrame(graphic ? null : outputBuffers[index], outputInfos[index], getOutputFormat());
+			MediaFormat format = getOutputFormat();
+			frames[index] = new OutputFrame(graphic ? null : outputBuffers[index], outputInfos[index], format, previousFrameFormat);
+			previousFrameFormat = new MediaFormat(format);
 		}
 		return frames[index];
 	}
@@ -1353,8 +1366,12 @@ public class MediaCodec {
 		throw missingCrypto();
 	}
 
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void setAudioPresentation(android.media.AudioPresentation arg0) {  }
+	public synchronized void setAudioPresentation(AudioPresentation presentation) {
+		Objects.requireNonNull(presentation);
+		if (native_codec == 0 || mediaFormat == null) throw new IllegalStateException();
+		// The available decoders expose no selectable audio presentations.
+		throw new IllegalArgumentException();
+	}
 
 	public static final class LinearBlock {
 		private ByteBuffer data;
@@ -1402,7 +1419,15 @@ public class MediaCodec {
 		private final BufferInfo info = new BufferInfo();
 		private final MediaFormat format;
 
-		private OutputFrame(ByteBuffer buffer, BufferInfo source, MediaFormat format) {
+		private final java.util.Set<String> changedKeys;
+
+		private OutputFrame(ByteBuffer buffer, BufferInfo source, MediaFormat format, MediaFormat previous) {
+			java.util.Set<String> changed = new java.util.HashSet<>(format.getKeys());
+			if (previous != null) {
+				changed.addAll(previous.getKeys());
+				changed.removeIf(key -> Objects.equals(format.getMap().get(key), previous.getMap().get(key)));
+			}
+			changedKeys = java.util.Collections.unmodifiableSet(changed);
 			this.format = new MediaFormat(format);
 			int bytes = buffer == null ? 0 : source.size;
 			info.set(0, bytes, source.presentationTimeUs, source.flags);
@@ -1427,8 +1452,7 @@ public class MediaCodec {
 		}
 
 		public java.util.Set<String> getChangedKeys() {
-			// This decoder emits format changes through onOutputFormatChanged.
-			return java.util.Collections.emptySet();
+			return changedKeys;
 		}
 
 		public int getFlags() { return info.flags; }

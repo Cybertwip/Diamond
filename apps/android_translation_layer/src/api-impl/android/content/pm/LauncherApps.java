@@ -24,7 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 /* AOSP android.content.pm.LauncherApps (android-16.0.0_r4). AOSP forwards to LauncherAppsService in system_server;
  * ATL answers from its own PackageManager for its one user (Process.myUserHandle()): the profiles are that user, other
  * users have no activities and are not enabled. The shortcut host API needs the default-launcher role (the shortcut
- * service); ATL's app is never the launcher, so hasShortcutHostPermission() is false. */
+ * service) or ACCESS_SHORTCUTS. ATL has no Android home role holder. */
 public class LauncherApps {
     public static final String ACTION_CONFIRM_PIN_SHORTCUT = "android.content.pm.action.CONFIRM_PIN_SHORTCUT";
     public static final String ACTION_CONFIRM_PIN_APPWIDGET = "android.content.pm.action.CONFIRM_PIN_APPWIDGET";
@@ -138,11 +138,15 @@ public class LauncherApps {
     }
 
     public boolean shouldHideFromSuggestions(@NonNull String packageName, @NonNull UserHandle user) {
+        java.util.Objects.requireNonNull(packageName, "packageName");
+        java.util.Objects.requireNonNull(user, "user");
+        // ATL has neither archived applications nor a distracting-package restriction.
         return false;
     }
 
     public boolean hasShortcutHostPermission() {
-        return false;
+        return mContext.checkSelfPermission("android.permission.ACCESS_SHORTCUTS")
+                == PackageManager.PERMISSION_GRANTED;
     }
 
     @NonNull

@@ -2,30 +2,32 @@ package android.media;
 
 import java.util.UUID;
 
-/* ATL has no DRM backend; MediaCrypto is a parity stub matching AOSP's no-secure-decoder path. */
+/** The guest has no crypto plugin. Never accept a protected session for clear playback. */
 public final class MediaCrypto {
-
-	private byte[] sessionId;
-
 	public MediaCrypto(UUID uuid, byte[] sessionId) throws MediaCryptoException {
-		this.sessionId = sessionId;
+		java.util.Objects.requireNonNull(uuid);
+		java.util.Objects.requireNonNull(sessionId);
+		throw new MediaCryptoException("no DRM scheme is supported");
 	}
 
 	public static boolean isCryptoSchemeSupported(UUID uuid) {
-		return false;
+		return MediaDrm.isCryptoSchemeSupported(uuid);
 	}
 
-	/* No secure decoder exists in ATL: clear decode is always used. */
 	public boolean requiresSecureDecoderComponent(String mime) {
-		return false;
+		java.util.Objects.requireNonNull(mime);
+		throw new IllegalStateException();
 	}
 
 	public void setMediaDrmSession(byte[] sessionId) throws MediaCryptoException {
-		this.sessionId = sessionId;
+		java.util.Objects.requireNonNull(sessionId);
+		throw new MediaCryptoException("no DRM scheme is supported");
 	}
 
-	public void release() {
+	// Construction fails before any native context is obtained.
+	public void release() {}
+
+	@Override protected void finalize() {
+		release();
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    protected void finalize() {  }
 }

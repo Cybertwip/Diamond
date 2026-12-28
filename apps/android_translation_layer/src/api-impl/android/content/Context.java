@@ -20,6 +20,9 @@ import android.atl.annotation.Export;
 import android.bluetooth.BluetoothManager;
 import android.content.pm.ApplicationInfo;
 import android.os.UserHandle;
+import android.os.Binder;
+import android.os.Process;
+import android.content.pm.ProviderInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.PackageParser;
 import android.content.pm.ShortcutManager;
@@ -95,6 +98,8 @@ public abstract class Context {
 	public static final String LOCATION_SERVICE = "location";
 	public static final String MEDIA_ROUTER_SERVICE = "media_router";
 	public static final String POWER_SERVICE = "power";
+	public static final String POWER_WHITELIST_MANAGER = "power_whitelist";
+	public static final String SYSTEM_HEALTH_SERVICE = "systemhealth";
 	public static final String VIBRATOR_SERVICE = "vibrator";
 	public static final String VIBRATOR_MANAGER_SERVICE = "vibrator_manager";
 	public static final String WINDOW_SERVICE = "window";
@@ -302,9 +307,11 @@ public abstract class Context {
 	}
 
 	public int checkPermission(String permission, int pid, int uid) {
-		if (uid == android.os.Process.myUid() && getParams() != null && getParams().isRenouncedPermission(permission))
+		if (permission == null) throw new IllegalArgumentException("permission is null");
+		if (uid != Process.myUid() || (getParams() != null && getParams().isRenouncedPermission(permission)))
 			return PackageManager.PERMISSION_DENIED;
-		return getPackageManager().checkPermission(permission, getPackageName());
+		// Foreign providers run in this process. Check the requesting application, not the provider.
+		return getPackageManager().checkPermission(permission, ATLLoadedApp.getPrimaryApplication().pkg.packageName);
 	}
 
 	public abstract Resources.Theme getTheme();
@@ -692,19 +699,18 @@ public abstract class Context {
 	}
 
 	public int checkCallingOrSelfPermission(String permission) {
-		if (getParams() != null && getParams().isRenouncedPermission(permission))
-			return PackageManager.PERMISSION_DENIED;
-		return getPackageManager().checkPermission(permission, getPackageName());
+		return checkPermission(permission, Binder.getCallingPid(), Binder.getCallingUid());
 	}
 
 	public int checkSelfPermission(String permission) {
-		return checkCallingOrSelfPermission(permission);
+		return checkPermission(permission, Process.myPid(), Process.myUid());
 	}
 
-	/* ATL runs one app and no IPC: like AOSP outside of a binder call, there is no calling process that could
-	 * hold a permission, and the app itself may access its own URIs */
 	public int checkCallingPermission(String permission) {
-		return PackageManager.PERMISSION_DENIED;
+		if (permission == null) throw new IllegalArgumentException("permission is null");
+		int pid = Binder.getCallingPid();
+		return pid == Process.myPid() ? PackageManager.PERMISSION_DENIED
+		    : checkPermission(permission, pid, Binder.getCallingUid());
 	}
 
 	public void enforceCallingPermission(String permission, String message) {
@@ -713,18 +719,51 @@ public abstract class Context {
 	}
 
 	public int checkCallingUriPermission(Uri uri, int modeFlags) {
-		return PackageManager.PERMISSION_DENIED;
+		int pid = Binder.getCallingPid();
+		return pid == Process.myPid() ? PackageManager.PERMISSION_DENIED
+		    : checkUriPermission(uri, pid, Binder.getCallingUid(), modeFlags);
 	}
 
 	public int checkCallingOrSelfUriPermission(Uri uri, int modeFlags) {
-		return PackageManager.PERMISSION_GRANTED;
+		return checkUriPermission(uri, Binder.getCallingPid(), Binder.getCallingUid(), modeFlags);
 	}
 
-	/* AOSP ContextImpl.checkUriPermission asks the ActivityManager for the grants of pid/uid;
-	 * checkCallingOrSelfUriPermission is this call with the own ids outside of a binder call. ATL keeps
-	 * no grants for other uids, so: the own uid like checkCallingOrSelfUriPermission, every other denied */
+	private static final int URI_ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+	private static final java.util.List<UriGrant> uriGrants = new java.util.ArrayList<>();
+
+	private static final class UriGrant {
+		final String owner;
+		final String target;
+		final Uri uri;
+		final boolean prefix;
+		int modes;
+
+		UriGrant(String owner, String target, Uri uri, int flags) {
+			this.owner = owner;
+			this.target = target;
+			this.uri = uri;
+			this.prefix = (flags & Intent.FLAG_GRANT_PREFIX_URI_PERMISSION) != 0;
+			this.modes = flags & URI_ACCESS;
+		}
+	}
+
+	// Only explicit, owner-issued grants belong here. A provider's manifest permissions
+	// and access to the caller's own provider are checked separately by ContentProvider.
 	public int checkUriPermission(Uri uri, int pid, int uid, int modeFlags) {
-		return uid == android.os.Process.myUid() ? checkCallingOrSelfUriPermission(uri, modeFlags) : PackageManager.PERMISSION_DENIED;
+		java.util.Objects.requireNonNull(uri);
+		int needed = modeFlags & URI_ACCESS;
+		if (uid != Process.myUid() || needed == 0) return PackageManager.PERMISSION_DENIED;
+		String target = ATLLoadedApp.getPrimaryApplication().pkg.packageName;
+		synchronized (uriGrants) {
+			for (UriGrant grant : uriGrants) {
+				if (!grant.target.equals(target)) continue;
+				if (grant.prefix ? uri.isPathPrefixMatch(grant.uri) : uri.equals(grant.uri)) {
+					needed &= ~grant.modes;
+					if (needed == 0) return PackageManager.PERMISSION_GRANTED;
+				}
+			}
+		}
+		return PackageManager.PERMISSION_DENIED;
 	}
 
 	/* AOSP ContextImpl.checkUriPermissions(): checkUriPermission() of each Uri, in order */
@@ -815,7 +854,17 @@ public abstract class Context {
 		synchronized (executor_dispatchers) {
 			executor_dispatchers.put(conn, dispatcher);
 		}
-		return atl_bindService(service, dispatcher, flags, instanceName);
+		boolean bound = false;
+		try {
+			bound = atl_bindService(service, dispatcher, flags, instanceName);
+			return bound;
+		} finally {
+			if (!bound) {
+				synchronized (executor_dispatchers) {
+					executor_dispatchers.remove(conn, dispatcher);
+				}
+			}
+		}
 	}
 
 	/* For use from native code */
@@ -913,6 +962,11 @@ public abstract class Context {
 	 */
 	public boolean isUiContext() {
 		throw new RuntimeException("Not implemented. Must override in a subclass.");
+	}
+
+	/** @hide Whether this context has UI or explicitly scoped configuration. */
+	public boolean isConfigurationContext() {
+		return isUiContext();
 	}
 
 	/* ContextImpl.getDatabasePath() */
@@ -1042,11 +1096,26 @@ public abstract class Context {
 
 	public abstract boolean stopService(Intent intent);
 
-	public void unbindService(ServiceConnection serviceConnection) {}
+	public void unbindService(ServiceConnection serviceConnection) {
+		if (serviceConnection == null) throw new IllegalArgumentException("connection is null");
+		ServiceConnection dispatcher = atl_takeExecutorDispatcher(serviceConnection);
+		if (!android.atl.ATLProcess.unbindService(dispatcher == null ? serviceConnection : dispatcher))
+			throw new IllegalArgumentException("Service not registered: " + serviceConnection);
+	}
 
-	/* AOSP Context.updateServiceGroup() (API 29) groups the processes of bound services for the low memory
-	 * killer; ATL has no process importance, so nothing changes */
-	public void updateServiceGroup(ServiceConnection conn, int group, int importance) {}
+	protected boolean hasServiceConnection(ServiceConnection connection) {
+		return android.atl.ATLProcess.isBoundService(connection);
+	}
+
+	public void updateServiceGroup(ServiceConnection conn, int group, int importance) {
+		if (conn == null) throw new IllegalArgumentException("connection is null");
+		synchronized (executor_dispatchers) {
+			conn = executor_dispatchers.getOrDefault(conn, conn);
+		}
+		if (!hasServiceConnection(conn))
+			throw new IllegalArgumentException("ServiceConnection not currently bound: " + conn);
+		// Only isolated processes under the Android low-memory killer use the scheduling group.
+	}
 
 	/* AOSP LoadedApk.forgetReceiverDispatcher(): the receiver object is the key (ArrayMap.get(r), null allowed),
 	 * the dispatcher holds every filter the receiver was registered with and ActivityManagerService
@@ -1209,8 +1278,9 @@ public abstract class Context {
 		return uri != null ? checkUriPermission(uri, pid, uid, modeFlags) : PackageManager.PERMISSION_DENIED;
 	}
 
-	/* AOSP ContextImpl.checkCallingUriPermissions(): outside of a binder call there is no calling process, all denied */
 	public int[] checkCallingUriPermissions(java.util.List<Uri> uris, int modeFlags) {
+		int pid = Binder.getCallingPid();
+		if (pid != Process.myPid()) return checkUriPermissions(uris, pid, Binder.getCallingUid(), modeFlags);
 		int[] res = new int[uris.size()];
 		java.util.Arrays.fill(res, PackageManager.PERMISSION_DENIED);
 		return res;
@@ -1218,7 +1288,7 @@ public abstract class Context {
 
 	/* AOSP ContextImpl.checkCallingOrSelfUriPermissions() */
 	public int[] checkCallingOrSelfUriPermissions(java.util.List<Uri> uris, int modeFlags) {
-		return checkUriPermissions(uris, android.os.Process.myPid(), android.os.Process.myUid(), modeFlags);
+		return checkUriPermissions(uris, Binder.getCallingPid(), Binder.getCallingUid(), modeFlags);
 	}
 
 	/* AOSP ContextImpl.checkContentUriPermissionFull(): the ActivityManager's grants of pid/uid, as checkUriPermission() */
@@ -1331,7 +1401,14 @@ public abstract class Context {
 	/* AOSP ContextImpl.startInstrumentation(): ActivityManager.startInstrumentation() finds no <instrumentation>
 	 * of the class on a device that has none and returns false */
 	public boolean startInstrumentation(ComponentName className, String profileFile, Bundle arguments) {
-		return false;
+		if (arguments != null && arguments.hasFileDescriptors())
+			throw new IllegalArgumentException("File descriptors passed in Bundle");
+		try {
+			getPackageManager().getInstrumentationInfo(className, 0);
+		} catch (PackageManager.NameNotFoundException missing) {
+			return false;
+		}
+		throw new UnsupportedOperationException("Instrumentation requires an ActivityManager process");
 	}
 
 	/* AOSP ContextImpl.startIntentSender(): sends the IntentSender (the activity it stands for is started) */
@@ -1367,8 +1444,46 @@ public abstract class Context {
 
 	public abstract Context createPackageContext(String packageName, int flags);
 
-	public void grantUriPermission(String dummy, Uri dummy2, int dummy3) {
-		System.out.println("grantUriPermission(" + dummy + ", " + dummy2 + ", " + dummy3 + ") called");
+	public void grantUriPermission(String toPackage, Uri uri, int flags) {
+		java.util.Objects.requireNonNull(toPackage);
+		java.util.Objects.requireNonNull(uri);
+		if ((flags & URI_ACCESS) == 0 || !"content".equals(uri.getScheme())) return;
+		String owner = ATLLoadedApp.getPrimaryApplication().pkg.packageName;
+		// A caller-supplied Context or PackageManager must not name itself as the
+		// owner of a different provider. Resolve from the loaded manifest.
+		ProviderInfo provider = null;
+		for (android.content.pm.PackageParser.Provider declaration : ATLLoadedApp.getPrimaryApplication().pkg.providers) {
+			String names = declaration.info.authority;
+			if (names != null && java.util.Arrays.asList(names.split(";")).contains(uri.getAuthority())) {
+				provider = declaration.info;
+				break;
+			}
+		}
+		if (provider == null || !owner.equals(provider.packageName))
+			throw new SecurityException("Caller does not own " + uri);
+		boolean allowed = provider.grantUriPermissions;
+		if (provider.uriPermissionPatterns != null && provider.uriPermissionPatterns.length > 0) {
+			allowed = false;
+			for (android.os.PatternMatcher pattern : provider.uriPermissionPatterns)
+				if (pattern.match(uri.getPath())) allowed = true;
+		}
+		if (!allowed) throw new SecurityException("Provider does not permit grants for " + uri);
+		try {
+			getPackageManager().getApplicationInfo(toPackage, 0);
+		} catch (PackageManager.NameNotFoundException missing) {
+			return;
+		}
+		UriGrant grant = new UriGrant(owner, toPackage, uri, flags);
+		synchronized (uriGrants) {
+			for (UriGrant previous : uriGrants) {
+				if (previous.owner.equals(owner) && previous.target.equals(toPackage)
+				    && previous.uri.equals(uri) && previous.prefix == grant.prefix) {
+					previous.modes |= grant.modes;
+					return;
+				}
+			}
+			uriGrants.add(grant);
+		}
 	}
 
 	public static final int MODE_ENABLE_WRITE_AHEAD_LOGGING = 0x0008;
@@ -1499,13 +1614,20 @@ public abstract class Context {
 	}
 
 	public void revokeUriPermission(Uri uri, int mode) {
-		System.out.println("revokeUriPermission(" + uri + ", " + mode + ") called");
+		revokeUriPermission(null, uri, mode);
 	}
 
-	/* AOSP ContextImpl.revokeUriPermission(String, Uri, int): asks ActivityManager to revoke what the package was
-	 * granted; ATL grants no URI permissions, so like the other overload there is nothing to revoke */
 	public void revokeUriPermission(String toPackage, Uri uri, int modeFlags) {
-		System.out.println("revokeUriPermission(" + toPackage + ", " + uri + ", " + modeFlags + ") called");
+		java.util.Objects.requireNonNull(uri);
+		String owner = ATLLoadedApp.getPrimaryApplication().pkg.packageName;
+		synchronized (uriGrants) {
+			uriGrants.removeIf(grant -> {
+				if (!grant.owner.equals(owner) || (toPackage != null && !toPackage.equals(grant.target))
+				    || !grant.uri.isPathPrefixMatch(uri)) return false;
+				grant.modes &= ~modeFlags;
+				return grant.modes == 0;
+			});
+		}
 	}
 
 	/* AOSP: abstract, ContextImpl implements it */
@@ -1538,9 +1660,21 @@ public abstract class Context {
 		return atl_wallpaperManager().getDesiredMinimumHeight();
 	}
 
-	/* AOSP ContextImpl: PermissionControllerManager.revokeSelfPermissionsOnKill(); nothing is granted by a permission
-	 * controller in ATL ("a permission that is not currently granted is ignored") */
 	public void revokeSelfPermissionsOnKill(java.util.Collection<String> permissions) {
+		boolean granted = false;
+		for (String name : java.util.Objects.requireNonNull(permissions)) {
+			try {
+				if (getPackageManager().getPermissionInfo(java.util.Objects.requireNonNull(name), 0).getProtection()
+				        != android.content.pm.PermissionInfo.PROTECTION_DANGEROUS)
+					throw new IllegalArgumentException("Not a runtime permission: " + name);
+			} catch (PackageManager.NameNotFoundException missing) {
+				throw new IllegalArgumentException("Unknown permission: " + name, missing);
+			}
+			if (checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED) granted = true;
+		}
+		// The host owns the actual permission decisions. Never acknowledge a deferred
+		// revocation of a current grant without a permission controller to perform it.
+		if (granted) throw new UnsupportedOperationException("Permission controller unavailable");
 	}
 
 	public void revokeSelfPermissionOnKill(String permName) {

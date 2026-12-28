@@ -3757,8 +3757,14 @@ public final class SmsManager {
                 return true;
             }
 
-            if (userContext.getSystemService(DevicePolicyManager.class).isDeviceManaged()) {
-                return true;
+            DevicePolicyManager policy = userContext.getSystemService(DevicePolicyManager.class);
+            try {
+                if (policy != null && policy.isDeviceManaged()) {
+                    return true;
+                }
+            } catch (SecurityException denied) {
+                // ATL has no privileged phone process. Continue with the
+                // package-specific checks without a managed-device exemption.
             }
 
             // All system apps have access to OTPs in SMS messages

@@ -3,6 +3,7 @@ package android.nfc.cardemulation;
 import android.app.Activity;
 import android.content.ComponentName;
 import android.nfc.NfcAdapter;
+import android.util.ArrayMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executor;
@@ -225,7 +226,19 @@ public final class CardEmulation {
 		return -1;
 	}
 
-	public void registerNfcEventCallback(Executor executor, NfcEventCallback callback) {}
+	// Registration is local to the client and survives a disconnected NFC
+	// service. Only an attached controller can deliver card events.
+	private final ArrayMap<NfcEventCallback, Executor> mNfcEventCallbacks = new ArrayMap<>();
 
-	public void unregisterNfcEventCallback(NfcEventCallback callback) {}
+	public void registerNfcEventCallback(Executor executor, NfcEventCallback callback) {
+		synchronized (mNfcEventCallbacks) {
+			mNfcEventCallbacks.put(callback, executor);
+		}
+	}
+
+	public void unregisterNfcEventCallback(NfcEventCallback callback) {
+		synchronized (mNfcEventCallbacks) {
+			mNfcEventCallbacks.remove(callback);
+		}
+	}
 }

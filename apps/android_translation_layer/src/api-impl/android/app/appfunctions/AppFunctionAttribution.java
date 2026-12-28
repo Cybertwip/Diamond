@@ -49,7 +49,7 @@ public final class AppFunctionAttribution implements Parcelable {
 
                 @Override
                 public AppFunctionAttribution[] newArray(int size) {
-                    return new AppFunctionAttribution[0];
+                    return new AppFunctionAttribution[size];
                 }
             };
 

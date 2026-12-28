@@ -40,6 +40,7 @@ public class IntentFilter implements android.os.Parcelable {
 	private List<AuthorityEntry> dataAuthorities = new ArrayList<>();
 	/* AOSP: paths, MIME types and android:autoVerify of the filter */
 	private List<PatternMatcher> dataPaths;
+	private List<PatternMatcher> schemeParts;
 	private List<String> dataTypes;
 	private boolean hasPartialTypes;
 	private boolean autoVerify;
@@ -48,10 +49,10 @@ public class IntentFilter implements android.os.Parcelable {
 
 	/* AOSP IntentFilter.writeToParcel()/IntentFilter(Parcel)/CREATOR, in AOSP's order. ATL keeps fewer fields: the
 	 * data types go as static and dynamic types alike (AOSP addDataType() adds them to both), the fields ATL has
-	 * not (MIME groups, scheme specific parts, priority, instant app visibility, order, extras, relative URI
+	 * not (MIME groups, instant app visibility, order, extras, relative URI
 	 * groups) as absent or 0, and are skipped when read. */
 	@Override
-	public int describeContents() {
+	public final int describeContents() {
 		return 0;
 	}
 
@@ -72,7 +73,9 @@ public class IntentFilter implements android.os.Parcelable {
 			dest.writeInt(0);
 		}
 		dest.writeInt(0); // mMimeGroups
-		dest.writeInt(0); // mDataSchemeSpecificParts
+		dest.writeInt(countDataSchemeSpecificParts());
+		if (schemeParts != null)
+			for (PatternMatcher part : schemeParts) part.writeToParcel(dest, flags);
 		dest.writeInt(dataAuthorities.size());
 		for (AuthorityEntry entry : dataAuthorities)
 			entry.writeToParcel(dest);
@@ -121,8 +124,7 @@ public class IntentFilter implements android.os.Parcelable {
 			source.createStringArrayList();
 		}
 		int n = source.readInt();
-		for (int i = 0; i < n; i++) // mDataSchemeSpecificParts
-			new PatternMatcher(source);
+		for (int i = 0; i < n; i++) addDataSchemeSpecificPart(new PatternMatcher(source));
 		n = source.readInt();
 		for (int i = 0; i < n; i++)
 			dataAuthorities.add(new AuthorityEntry(source));
@@ -168,6 +170,7 @@ public class IntentFilter implements android.os.Parcelable {
 		categories = new java.util.LinkedHashSet<>(o.categories);
 		dataSchemes = new ArrayList<>(o.dataSchemes);
 		dataAuthorities = new ArrayList<>(o.dataAuthorities);
+		if (o.schemeParts != null) schemeParts = new ArrayList<>(o.schemeParts);
 		if (o.dataPaths != null)
 			dataPaths = new ArrayList<>(o.dataPaths);
 		if (o.dataTypes != null)
@@ -371,7 +374,40 @@ public class IntentFilter implements android.os.Parcelable {
 	}
 
 	public final void addDataSchemeSpecificPart(String ssp, int type) {
-		/* FIXME */
+		addDataSchemeSpecificPart(new PatternMatcher(ssp, type));
+	}
+
+	/** @hide */
+	public final void addDataSchemeSpecificPart(PatternMatcher part) {
+		if (schemeParts == null) schemeParts = new ArrayList<>();
+		schemeParts.add(part);
+	}
+
+	public final int countDataSchemeSpecificParts() {
+		return schemeParts != null ? schemeParts.size() : 0;
+	}
+
+	public final PatternMatcher getDataSchemeSpecificPart(int index) {
+		return schemeParts.get(index);
+	}
+
+	public final boolean hasDataSchemeSpecificPart(String data) {
+		if (schemeParts != null)
+			for (PatternMatcher part : schemeParts)
+				if (part.match(data)) return true;
+		return false;
+	}
+
+	/** @hide */
+	public final boolean hasDataSchemeSpecificPart(PatternMatcher matcher) {
+		if (schemeParts != null)
+			for (PatternMatcher part : schemeParts)
+				if (part.getType() == matcher.getType() && part.getPath().equals(matcher.getPath())) return true;
+		return false;
+	}
+
+	public final Iterator<PatternMatcher> schemeSpecificPartsIterator() {
+		return schemeParts == null ? null : schemeParts.iterator();
 	}
 
 	public boolean hasDataScheme(String dataScheme) {
@@ -457,7 +493,7 @@ public class IntentFilter implements android.os.Parcelable {
 		return NO_MATCH_DATA;
 	}
 
-	/* AOSP IntentFilter.matchData(String, String, Uri), without scheme specific parts and wildcards */
+	/* AOSP IntentFilter.matchData(String, String, Uri), without wildcard URI queries */
 	public final int matchData(String type, String scheme, Uri data) {
 		final List<String> types = dataTypes;
 		final List<String> schemes = dataSchemes;
@@ -469,7 +505,9 @@ public class IntentFilter implements android.os.Parcelable {
 				match = MATCH_CATEGORY_SCHEME;
 			else
 				return NO_MATCH_DATA;
-			if (!dataAuthorities.isEmpty()) {
+			if (schemeParts != null && data != null)
+				match = hasDataSchemeSpecificPart(data.getSchemeSpecificPart()) ? MATCH_CATEGORY_SCHEME_SPECIFIC_PART : NO_MATCH_DATA;
+			if (match != MATCH_CATEGORY_SCHEME_SPECIFIC_PART && !dataAuthorities.isEmpty()) {
 				int authMatch = matchDataAuthority(data);
 				if (authMatch >= 0) {
 					if (dataPaths == null)
@@ -482,6 +520,7 @@ public class IntentFilter implements android.os.Parcelable {
 					return NO_MATCH_DATA;
 				}
 			}
+			if (match == NO_MATCH_DATA) return NO_MATCH_DATA;
 		} else {
 			// Special case: match either an Intent with no data URI, or with a scheme: URI. This is to give a
 			// convenience for the common case where you want to deal with data in a content provider, which is

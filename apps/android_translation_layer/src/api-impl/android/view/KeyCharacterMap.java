@@ -16,7 +16,6 @@
 
 package android.view;
 
-import android.hardware.input.InputManager;
 //import android.text.method.MetaKeyKeyListener;
 import android.util.AndroidRuntimeException;
 import android.util.SparseIntArray;
@@ -269,20 +268,28 @@ public class KeyCharacterMap {
 		sDeadKeyCache.put(combination, result);
 	}
 
-	private int mPtr;
+	private final int deviceId;
+	private volatile Behaviors map;
 
-	private static native void nativeDispose(int ptr);
+	private KeyCharacterMap(int deviceId) {
+		this.deviceId = deviceId;
+	}
 
-	private static native char nativeGetCharacter(int ptr, int keyCode, int metaState);
-	private static native char nativeGetNumber(int ptr, int keyCode);
-	private static native char nativeGetMatch(int ptr, int keyCode, char[] chars, int metaState);
-	private static native char nativeGetDisplayLabel(int ptr, int keyCode);
-	private static native int nativeGetKeyboardType(int ptr);
-	private static native KeyEvent[] nativeGetEvents(int ptr, char[] chars);
+	private static final KeyCharacterMap VIRTUAL = new KeyCharacterMap(VIRTUAL_KEYBOARD);
+	private static final KeyCharacterMap GENERIC = new KeyCharacterMap(0);
 
-	// Called from native
-	private KeyCharacterMap(int ptr) {
-		mPtr = ptr;
+	private Behaviors keys() {
+		Behaviors result = map;
+		if (result == null) {
+			synchronized (this) {
+				if (map == null) {
+					String file = deviceId == VIRTUAL_KEYBOARD ? "Virtual.kcm" : "Generic.kcm";
+					map = new Behaviors(com.android.server.input.EventHub.getSystemUsrDir() + "keychars/" + file);
+				}
+				result = map;
+			}
+		}
+		return result;
 	}
 
 	/**
@@ -295,17 +302,7 @@ public class KeyCharacterMap {
 	 * is missing from the system.
 	 */
 	public static KeyCharacterMap load(int deviceId) {
-		/*final InputManager im = InputManager.getInstance();
-		InputDevice inputDevice = im.getInputDevice(deviceId);
-		if (inputDevice == null) {
-			inputDevice = im.getInputDevice(VIRTUAL_KEYBOARD);
-			if (inputDevice == null) {
-				throw new UnavailableException(
-				    "Could not load key character map for device " + deviceId);
-			}
-		}
-		return inputDevice.getKeyCharacterMap();*/
-		return new KeyCharacterMap(0);
+		return deviceId == VIRTUAL_KEYBOARD ? VIRTUAL : GENERIC;
 	}
 
 	/**
@@ -330,16 +327,9 @@ public class KeyCharacterMap {
 	 * @return The associated character or combining accent, or 0 if none.
 	 */
 	public int get(int keyCode, int metaState) {
-		return 0;
-		/*metaState = KeyEvent.normalizeMetaState(metaState);
-		char ch = nativeGetCharacter(mPtr, keyCode, metaState);
-
-		int map = sCombiningToAccent.get(ch);
-		if (map != 0) {
-			return map | COMBINING_ACCENT;
-		} else {
-			return ch;
-		}*/
+		char ch = keys().character(keyCode, KeyEvent.normalizeMetaState(metaState));
+		int accent = sCombiningToAccent.get(ch);
+		return accent == 0 ? ch : accent | COMBINING_ACCENT;
 	}
 
 	/**
@@ -362,7 +352,7 @@ public class KeyCharacterMap {
 	public FallbackAction getFallbackAction(int keyCode, int metaState) {
 		FallbackAction action = FallbackAction.obtain();
 		metaState = KeyEvent.normalizeMetaState(metaState);
-		if (Behaviors.getFallbackAction(keyCode, metaState, action)) {
+		if (keys().getFallbackAction(keyCode, metaState, action)) {
 			action.metaState = KeyEvent.normalizeMetaState(action.metaState);
 			return action;
 		}
@@ -370,10 +360,8 @@ public class KeyCharacterMap {
 		return null;
 	}
 
-	/* The key behaviors of AOSP's Generic.kcm, the key character map of every device of ATL, for the fallback
-	 * keys (KeyCharacterMap.cpp: Parser::parseKey()/parseKeyProperty(), getKeyBehavior(), matchesMetaState(),
-	 * getFallbackAction()). The characters are not read from it: ATL takes them from GTK (KeyEvent's
-	 * unicodeValue). Generic.kcm has no "map" and no "replace" lines. */
+	/* The bundled KCM files supply labels, Unicode and fallback actions for
+	 * synthetic events. Physical events keep the character translated by GTK. */
 	private static final class Behaviors {
 		private static final String[] MODIFIER_NAMES = {"shift", "lshift", "rshift", "alt", "lalt", "ralt",
 			"ctrl", "lctrl", "rctrl", "meta", "lmeta", "rmeta", "sym", "fn", "capslock", "numlock", "scrolllock"};
@@ -383,18 +371,28 @@ public class KeyCharacterMap {
 			KeyEvent.META_META_LEFT_ON, KeyEvent.META_META_RIGHT_ON, KeyEvent.META_SYM_ON, KeyEvent.META_FUNCTION_ON,
 			KeyEvent.META_CAPS_LOCK_ON, KeyEvent.META_NUM_LOCK_ON, KeyEvent.META_SCROLL_LOCK_ON};
 
-		/* per key code: {metaState, fallbackKeyCode} pairs, the last parsed first (push_front) */
-		private static android.util.SparseArray<int[]> sKeys;
+		private final android.util.SparseArray<int[]> mappings = new android.util.SparseArray<>();
+		private final SparseIntArray labels = new SparseIntArray();
+		private final SparseIntArray numbers = new SparseIntArray();
+		private int type = FULL;
 
-		static synchronized boolean getFallbackAction(int keyCode, int metaState, FallbackAction outFallbackAction) {
-			if (sKeys == null)
-				sKeys = load(com.android.server.input.EventHub.getSystemUsrDir() + "keychars/Generic.kcm");
+		// Triples of modifiers, fallback key and Unicode character in KCM priority order.
+		char character(int code, int meta) {
+			int[] entries = mappings.get(code);
+			if (entries != null) {
+				for (int i = 0; i < entries.length; i += 3)
+					if (matchesMetaState(meta, entries[i])) return (char)entries[i + 2];
+			}
+			return 0;
+		}
+
+		boolean getFallbackAction(int keyCode, int metaState, FallbackAction outFallbackAction) {
 			outFallbackAction.keyCode = 0;
 			outFallbackAction.metaState = 0;
-			int[] behaviors = sKeys.get(keyCode);
+			int[] behaviors = mappings.get(keyCode);
 			if (behaviors == null)
 				return false;
-			for (int i = 0; i < behaviors.length; i += 2) {
+			for (int i = 0; i < behaviors.length; i += 3) {
 				if (matchesMetaState(metaState, behaviors[i])) {
 					if (behaviors[i + 1] == 0)
 						return false;
@@ -487,8 +485,18 @@ public class KeyCharacterMap {
 			return fallback;
 		}
 
-		private static android.util.SparseArray<int[]> load(String path) {
-			android.util.SparseArray<int[]> keys = new android.util.SparseArray<>();
+		private static char literal(String value) {
+			if (value.length() < 3 || value.charAt(0) != '\'') return 0;
+			if (value.charAt(1) != '\\') return value.charAt(1);
+			switch (value.charAt(2)) {
+				case 't': return '\t';
+				case 'n': return '\n';
+				case 'u': return (char)Integer.parseInt(value.substring(3, 7), 16);
+				default: return value.charAt(2);
+			}
+		}
+
+		Behaviors(String path) {
 			try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(path))) {
 				int keyCode = -1;
 				java.util.ArrayList<int[]> behaviors = null;
@@ -498,39 +506,48 @@ public class KeyCharacterMap {
 					if (trimmed.isEmpty() || trimmed.startsWith("#"))
 						continue;
 					if (keyCode < 0) {
+						if (trimmed.equals("type SPECIAL_FUNCTION")) type = SPECIAL_FUNCTION;
 						if (trimmed.startsWith("key ") && trimmed.endsWith("{")) {
 							String name = trimmed.substring(4, trimmed.length() - 1).trim();
-							keyCode = KeyEvent.keyCodeFromString(name);
+							keyCode = KeyEvent.keyCodeFromString("KEYCODE_" + name);
 							behaviors = new java.util.ArrayList<>();
 						}
 						continue;
 					}
 					if (trimmed.startsWith("}")) {
-						int[] list = new int[behaviors.size() * 2];
+						int[] list = new int[behaviors.size() * 3];
 						for (int i = 0; i < behaviors.size(); i++) {
 							/* push_front: the behavior parsed last comes first */
 							int[] behavior = behaviors.get(behaviors.size() - 1 - i);
-							list[2 * i] = behavior[0];
-							list[2 * i + 1] = behavior[1];
+							System.arraycopy(behavior, 0, list, 3 * i, 3);
 						}
 						if (keyCode != KeyEvent.KEYCODE_UNKNOWN)
-							keys.put(keyCode, list);
+							mappings.put(keyCode, list);
 						keyCode = -1;
 						continue;
 					}
 					int colon = trimmed.indexOf(':');
 					if (colon < 0)
 						continue;
-					int fallback = parseFallback(trimmed.substring(colon + 1));
-					for (int metaState : parseProperties(trimmed.substring(0, colon))) {
-						if (metaState >= 0)
-							behaviors.add(new int[] {metaState, fallback});
+					String property = trimmed.substring(0, colon).trim();
+					String value = trimmed.substring(colon + 1).trim();
+					char ch = literal(value);
+					if (property.equals("label")) {
+						labels.put(keyCode, ch);
+					} else if (property.equals("number")) {
+						numbers.put(keyCode, ch);
+					} else {
+						if ((ch >= '0' && ch <= '9') || ((ch == '#' || ch == '*') && numbers.get(keyCode) == 0))
+							numbers.put(keyCode, ch);
+						int fallback = parseFallback(value);
+						for (int metaState : parseProperties(property)) {
+							if (metaState >= 0) behaviors.add(new int[] {metaState, fallback, ch});
+						}
 					}
 				}
 			} catch (java.io.IOException | RuntimeException e) {
 				android.util.Log.w("KeyCharacterMap", "could not load the key behaviors of " + path, e);
 			}
-			return keys;
 		}
 	}
 
@@ -556,7 +573,7 @@ public class KeyCharacterMap {
 	 * @return The associated numeric or symbolic character, or 0 if none.
 	 */
 	public char getNumber(int keyCode) {
-		return nativeGetNumber(mPtr, keyCode);
+		return (char)keys().numbers.get(keyCode);
 	}
 
 	/**
@@ -591,7 +608,17 @@ public class KeyCharacterMap {
 		}
 
 		metaState = KeyEvent.normalizeMetaState(metaState);
-		return nativeGetMatch(mPtr, keyCode, chars, metaState);
+		Behaviors table = keys();
+		char primary = table.character(keyCode, metaState);
+		for (char candidate : chars)
+			if (candidate == primary && primary != 0) return primary;
+		int[] values = table.mappings.get(keyCode);
+		if (values != null) {
+			for (int i = values.length - 1; i >= 2; i -= 3)
+				for (char candidate : chars)
+					if (candidate != 0 && values[i] == candidate) return candidate;
+		}
+		return 0;
 	}
 
 	/**
@@ -602,7 +629,7 @@ public class KeyCharacterMap {
 	 * @return The display label character, or 0 if none (eg. for non-printing keys).
 	 */
 	public char getDisplayLabel(int keyCode) {
-		return nativeGetDisplayLabel(mPtr, keyCode);
+		return (char)keys().labels.get(keyCode);
 	}
 
 	/**
@@ -696,17 +723,17 @@ public class KeyCharacterMap {
 			    "results.meta.length must be >= " + KeyData.META_LENGTH);
 		}
 
-		char displayLabel = nativeGetDisplayLabel(mPtr, keyCode);
+		char displayLabel = getDisplayLabel(keyCode);
 		if (displayLabel == 0) {
 			return false;
 		}
 
 		results.displayLabel = displayLabel;
-		results.number = nativeGetNumber(mPtr, keyCode);
-		results.meta[0] = nativeGetCharacter(mPtr, keyCode, 0);
-		results.meta[1] = nativeGetCharacter(mPtr, keyCode, KeyEvent.META_SHIFT_ON);
-		results.meta[2] = nativeGetCharacter(mPtr, keyCode, KeyEvent.META_ALT_ON);
-		results.meta[3] = nativeGetCharacter(mPtr, keyCode,
+		results.number = getNumber(keyCode);
+		results.meta[0] = keys().character(keyCode, 0);
+		results.meta[1] = keys().character(keyCode, KeyEvent.META_SHIFT_ON);
+		results.meta[2] = keys().character(keyCode, KeyEvent.META_ALT_ON);
+		results.meta[3] = keys().character(keyCode,
 		                                     KeyEvent.META_ALT_ON | KeyEvent.META_SHIFT_ON);
 		return true;
 	}
@@ -736,7 +763,50 @@ public class KeyCharacterMap {
 		if (chars == null) {
 			throw new IllegalArgumentException("chars must not be null.");
 		}
-		return nativeGetEvents(mPtr, chars);
+		Behaviors table = keys();
+		java.util.ArrayList<KeyEvent> events = new java.util.ArrayList<>();
+		long time = android.os.SystemClock.uptimeMillis();
+		for (char ch : chars) {
+			if (ch == 0) return null;
+			int code = KeyEvent.KEYCODE_UNKNOWN;
+			int mods = -1;
+			for (int k = 0; k < table.mappings.size(); k++) {
+				int[] values = table.mappings.valueAt(k);
+				for (int i = values.length - 3; i >= 0; i -= 3) {
+					int mask = values[i];
+					if (values[i + 2] != ch || (mask & ~(KeyEvent.META_SHIFT_ON | KeyEvent.META_ALT_ON)) != 0)
+						continue;
+					if (Integer.bitCount(mask) < Integer.bitCount(mods)) {
+						code = table.mappings.keyAt(k);
+						mods = mask;
+					}
+				}
+				if (mods == 0) break;
+			}
+			if (code == KeyEvent.KEYCODE_UNKNOWN) return null;
+			int shift = KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
+			int alt = KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;
+			int state = 0;
+			if ((mods & shift) != 0) {
+				state |= shift;
+				events.add(event(time, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, state));
+			}
+			if ((mods & alt) != 0) {
+				state |= alt;
+				events.add(event(time, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, state));
+			}
+			events.add(event(time, KeyEvent.ACTION_DOWN, code, state));
+			events.add(event(time, KeyEvent.ACTION_UP, code, state));
+			if ((state & alt) != 0)
+				events.add(event(time, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ALT_LEFT, state & ~alt));
+			if ((state & shift) != 0)
+				events.add(event(time, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0));
+		}
+		return events.toArray(new KeyEvent[events.size()]);
+	}
+
+	private KeyEvent event(long time, int action, int code, int state) {
+		return new KeyEvent(time, time, action, code, 0, state, deviceId, 0, 0, InputDevice.SOURCE_KEYBOARD);
 	}
 
 	/**
@@ -746,7 +816,7 @@ public class KeyCharacterMap {
 	 * @return True if the key is a printing key.
 	 */
 	public boolean isPrintingKey(int keyCode) {
-		int type = Character.getType(nativeGetDisplayLabel(mPtr, keyCode));
+		int type = Character.getType(getDisplayLabel(keyCode));
 
 		switch (type) {
 			case Character.SPACE_SEPARATOR:
@@ -772,8 +842,7 @@ public class KeyCharacterMap {
 	 * @return The keyboard type.
 	 */
 	public int getKeyboardType() {
-		return FULL;
-		// return nativeGetKeyboardType(mPtr);
+		return keys().type;
 	}
 
 	/**
@@ -826,8 +895,7 @@ public class KeyCharacterMap {
 	 * @return True if at least one attached keyboard supports the specified key code.
 	 */
 	public static boolean deviceHasKey(int keyCode) {
-		//return InputManager.getInstance().deviceHasKeys(new int[] {keyCode})[0];
-		return false;
+		return deviceHasKeys(new int[] {keyCode})[0];
 	}
 
 	/**
@@ -841,8 +909,15 @@ public class KeyCharacterMap {
 	 * at the same index in the key codes array.
 	 */
 	public static boolean[] deviceHasKeys(int[] keyCodes) {
-		/* AOSP: one answer per key code (InputManager.deviceHasKeys()); like deviceHasKey(), none here */
-		return new boolean[keyCodes.length];
+		boolean[] found = new boolean[keyCodes.length];
+		for (int id : InputDevice.getDeviceIds()) {
+			InputDevice device = InputDevice.getDevice(id);
+			if (device == null) continue;
+			boolean[] available = device.hasKeys(keyCodes);
+			for (int i = 0; i < available.length; i++)
+				found[i] |= available[i] && keyCodes[i] > KeyEvent.KEYCODE_UNKNOWN && keyCodes[i] <= KeyEvent.getMaxKeyCode();
+		}
+		return found;
 	}
 
 	/**

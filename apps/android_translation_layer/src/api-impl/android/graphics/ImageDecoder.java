@@ -31,11 +31,8 @@ import java.io.InputStream;
  * A class for converting encoded images (like {@code PNG}, {@code JPEG},
  * {@code WEBP}, {@code GIF}, or {@code HEIF}) into {@link Bitmap} objects.
  *
- * ATL: AOSP's ImageDecoder is a front end for the native SkAndroidCodec. Here the API is the
- * same for the still image sources (File, byte[]) and decodeBitmap(); decoding goes through
- * BitmapFactory, followed by what SkAndroidCodec adds on top: the EXIF orientation and the
- * scaling to the target size. Drawables, animations, crop, post processors and the other
- * sources are not there.
+ * Still images use BitmapFactory followed by EXIF orientation, scaling and cropping.
+ * GIF drawables use Movie for frame timing and disposal.
  */
 public final class ImageDecoder implements AutoCloseable {
 	/**
@@ -124,10 +121,10 @@ public final class ImageDecoder implements AutoCloseable {
 		}
 
 		/**
-		 * Whether the image is animated. Only still images are decoded here.
+		 * Whether the decoder found an animated image.
 		 */
 		public boolean isAnimated() {
-			return false;
+			return mDecoder.mAnimated;
 		}
 
 		/**
@@ -211,6 +208,7 @@ public final class ImageDecoder implements AutoCloseable {
 	private PostProcessor mPostProcessor;
 
 	public void setPostProcessor(PostProcessor postProcessor) {
+		checkOpen();
 		mPostProcessor = postProcessor;
 	}
 
@@ -294,6 +292,7 @@ public final class ImageDecoder implements AutoCloseable {
 	 * Specify the size of the output {@link Bitmap}.
 	 */
 	public void setTargetSize(int width, int height) {
+		checkOpen();
 		if (width <= 0 || height <= 0) {
 			throw new IllegalArgumentException("Dimensions must be positive! "
 			                                   + "provided (" + width + ", " + height + ")");
@@ -308,6 +307,7 @@ public final class ImageDecoder implements AutoCloseable {
 	 * dimension is divided by sampleSize, but never below 1.
 	 */
 	public void setTargetSampleSize(int sampleSize) {
+		checkOpen();
 		if (sampleSize <= 0) {
 			throw new IllegalArgumentException("sampleSize must be positive! "
 			                                   + "provided " + sampleSize);
@@ -319,6 +319,7 @@ public final class ImageDecoder implements AutoCloseable {
 	 * Choose the backing for the pixel memory. All Bitmaps are in software memory here.
 	 */
 	public void setAllocator(int allocator) {
+		checkOpen();
 		if (allocator < ALLOCATOR_DEFAULT || allocator > ALLOCATOR_HARDWARE) {
 			throw new IllegalArgumentException("invalid allocator " + allocator);
 		}
@@ -334,10 +335,12 @@ public final class ImageDecoder implements AutoCloseable {
 	 * decodes an image or fails, so it is never called.
 	 */
 	public void setOnPartialImageListener(OnPartialImageListener listener) {
+		checkOpen();
 		mOnPartialImageListener = listener;
 	}
 
 	public void setMemorySizePolicy(int policy) {
+		checkOpen();
 		mMemoryPolicy = policy;
 	}
 
@@ -347,6 +350,7 @@ public final class ImageDecoder implements AutoCloseable {
 
 	/* AOSP ImageDecoder.setUnpremultipliedRequired(boolean) / isUnpremultipliedRequired() */
 	public void setUnpremultipliedRequired(boolean unpremultipliedRequired) {
+		checkOpen();
 		mUnpremultipliedRequired = unpremultipliedRequired;
 	}
 
@@ -360,6 +364,7 @@ public final class ImageDecoder implements AutoCloseable {
 	 */
 	/* AOSP ImageDecoder.setMutableRequired()/isMutableRequired(): the result is a mutable Bitmap */
 	public void setMutableRequired(boolean mutable) {
+		checkOpen();
 		mMutable = mutable;
 	}
 
@@ -369,6 +374,7 @@ public final class ImageDecoder implements AutoCloseable {
 
 	/* AOSP ImageDecoder.setCrop()/getCrop(): cut out of the (scaled) output, checked against its size by checkSubset() */
 	public void setCrop(Rect subset) {
+		checkOpen();
 		mCropRect = subset;
 	}
 
@@ -396,6 +402,7 @@ public final class ImageDecoder implements AutoCloseable {
 	}
 
 	private boolean mMutable = false;
+	private boolean mAnimated, mClosed;
 	private Rect mCropRect;
 
 	private static void checkSubset(int width, int height, Rect r) {
@@ -409,12 +416,20 @@ public final class ImageDecoder implements AutoCloseable {
 	}
 
 	public void setTargetColorSpace(ColorSpace colorSpace) {
+		checkOpen();
 		mDesiredColorSpace = colorSpace;
 	}
 	private ColorSpace mDesiredColorSpace;
 
 	@Override
 	public void close() {
+		mClosed = true;
+		mPostProcessor = null;
+		mOnPartialImageListener = null;
+	}
+
+	private void checkOpen() {
+		if (mClosed) throw new IllegalStateException("ImageDecoder is closed");
 	}
 
 	/**
@@ -470,11 +485,14 @@ public final class ImageDecoder implements AutoCloseable {
 	}
 
 	private static Bitmap decodeBitmapImpl(Source src, OnHeaderDecodedListener listener) throws IOException {
-		BitmapFactory.Options opts = new BitmapFactory.Options();
-		Bitmap decoded;
-		try (InputStream is = src.open()) {
-			decoded = BitmapFactory.decodeStream(is, null, opts);
+		try (InputStream in = src.open()) {
+			return decodeStill(src, listener, in);
 		}
+	}
+
+	private static Bitmap decodeStill(Source src, OnHeaderDecodedListener listener, InputStream in) throws IOException {
+		BitmapFactory.Options opts = new BitmapFactory.Options();
+		Bitmap decoded = BitmapFactory.decodeStream(in, null, opts);
 		if (decoded == null) {
 			throw new DecodeException(DecodeException.SOURCE_MALFORMED_DATA, null, src);
 		}
@@ -493,7 +511,9 @@ public final class ImageDecoder implements AutoCloseable {
 
 		ImageDecoder decoder = new ImageDecoder(decoded.getWidth(), decoded.getHeight(), opts.outMimeType);
 		if (listener != null) {
+			if ("image/gif".equals(opts.outMimeType)) decoder.mAnimated = animatedGif(src) != null;
 			listener.onHeaderDecoded(decoder, new ImageInfo(decoder), src);
+			decoder.checkOpen();
 		}
 		if (decoder.mDesiredWidth != decoder.mWidth || decoder.mDesiredHeight != decoder.mHeight) {
 			decoded = Bitmap.createScaledBitmap(decoded, decoder.mDesiredWidth, decoder.mDesiredHeight, true);
@@ -536,10 +556,42 @@ public final class ImageDecoder implements AutoCloseable {
 			throw new IllegalArgumentException("listener cannot be null! "
 			                                   + "Use decodeDrawable(Source) to not have a listener");
 		}
-		return new BitmapDrawable(decodeBitmapImpl(src, listener));
+		return decodeDrawableImpl(src, listener);
 	}
 
 	public static Drawable decodeDrawable(Source src) throws IOException {
-		return new BitmapDrawable(decodeBitmapImpl(src, null));
+		return decodeDrawableImpl(src, null);
+	}
+
+	private static Movie animatedGif(Source src) throws IOException {
+		try (java.io.BufferedInputStream in = new java.io.BufferedInputStream(src.open())) {
+			in.mark(6);
+			if (in.read() != 'G' || in.read() != 'I' || in.read() != 'F') return null;
+			in.reset();
+			Movie movie = Movie.decodeStream(in);
+			return movie != null && movie.getFrameCount() > 1 ? movie : null;
+		}
+	}
+
+	private static Drawable decodeDrawableImpl(Source src, OnHeaderDecodedListener listener) throws IOException {
+		Movie movie;
+		try (java.io.BufferedInputStream in = new java.io.BufferedInputStream(src.open())) {
+			in.mark(6);
+			boolean gif = in.read() == 'G' && in.read() == 'I' && in.read() == 'F';
+			in.reset();
+			if (!gif) return new BitmapDrawable(decodeStill(src, listener, in));
+			movie = Movie.decodeStream(in);
+		}
+		if (movie == null || movie.getFrameCount() < 2) return new BitmapDrawable(decodeBitmapImpl(src, listener));
+		try (ImageDecoder decoder = new ImageDecoder(movie.width(), movie.height(), "image/gif")) {
+			decoder.mAnimated = true;
+			if (listener != null) listener.onHeaderDecoded(decoder, new ImageInfo(decoder), src);
+			decoder.checkOpen();
+			if (decoder.mMutable || decoder.mUnpremultipliedRequired)
+				throw new IllegalStateException("Drawable requires premultiplied, immutable pixels");
+			checkSubset(decoder.mDesiredWidth, decoder.mDesiredHeight, decoder.mCropRect);
+			return new android.graphics.drawable.AnimatedImageDrawable(movie, decoder.mDesiredWidth,
+					decoder.mDesiredHeight, decoder.mCropRect, decoder.mPostProcessor);
+		}
 	}
 }

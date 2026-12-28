@@ -1,6 +1,10 @@
 package android.media;
 
-/* AOSP frameworks/base/media/java/android/media/MediaParser.java (public API surface; no backing service in ATL, bodies follow the AOSP no-service path) */
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+/** Android MediaParser with a streaming RIFF/WAVE PCM extractor. */
 public final class MediaParser {
     public static final String PARAMETER_ADTS_ENABLE_CBR_SEEKING = "android.media.mediaparser.adts.enableCbrSeeking";
     public static final String PARAMETER_AMR_ENABLE_CBR_SEEKING = "android.media.mediaparser.amr.enableCbrSeeking";
@@ -84,7 +88,6 @@ public final class MediaParser {
     private boolean mReleased;
     private android.media.metrics.LogSessionId mLogSessionId;
 
-    /* AOSP creates the extractors from the ExoPlayer library bundled in the media module; ATL has none, so no parser can read any stream. */
     private MediaParser(OutputConsumer outputConsumer, boolean createdByName, String... parserNamesPool) {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
             throw new UnsupportedOperationException("Android version must be R or greater.");
@@ -212,20 +215,131 @@ public final class MediaParser {
         return mParserName;
     }
 
-    /* No extractor library: the AOSP outcome when no parser of the pool recognizes the stream (sniffing fails for all). */
-    public boolean advance(android.media.MediaParser.SeekableInputReader seekableInputReader) throws java.io.IOException {
-        mStarted = true;
-        if (mExposeDummySeekMap && !mParserName.equals(PARSER_NAME_UNKNOWN)) {
-            mOutputConsumer.onSeekMapFound(SeekMap.DUMMY);
+    private SeekMap wave;
+    private SeekPoint pendingSeek;
+    private long frame;
+    private int packetFrames;
+
+    private static ByteBuffer readFully(InputReader in, int count) throws IOException {
+        byte[] bytes = new byte[count];
+        int offset = 0;
+        while (offset < count) {
+            int n = in.read(bytes, offset, count - offset);
+            if (n <= 0) throw new java.io.EOFException();
+            offset += n;
         }
-        throw UnrecognizedInputFormatException.createForExtractors(mParserNamesPool);
+        return ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
     }
 
-    public void seek(android.media.MediaParser.SeekPoint seekPoint) {
+    private boolean readWave(SeekableInputReader in) throws IOException {
+        if (!java.util.Arrays.asList(mParserNamesPool).contains(PARSER_NAME_WAV)) return false;
+        ByteBuffer header;
+        try {
+            header = readFully(in, 12);
+        } catch (java.io.EOFException e) {
+            return false;
+        }
+        if (header.getInt(0) != 0x46464952 || header.getInt(8) != 0x45564157) return false;
+        long end = 8 + Integer.toUnsignedLong(header.getInt(4));
+        if (in.getLength() >= 0) end = Math.min(end, in.getLength());
+        int rate = 0, channels = 0, block = 0, encoding = AudioFormat.ENCODING_INVALID;
+        while (in.getPosition() <= end - 8) {
+            ByteBuffer chunk = readFully(in, 8);
+            int id = chunk.getInt();
+            long size = Integer.toUnsignedLong(chunk.getInt());
+            long start = in.getPosition();
+            if (id == 0x61746164 && block > 0) { // data
+                long count = Math.min(size, end - start) / block;
+                if (count == 0) return false;
+                wave = new SeekMap(start, count, block, rate);
+                packetFrames = Math.max(1, Math.min(rate / 10, 65536 / block));
+                MediaFormat format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_RAW, rate, channels);
+                format.setInteger(MediaFormat.KEY_PCM_ENCODING, encoding);
+                format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, block * packetFrames);
+                format.setLong(MediaFormat.KEY_DURATION, wave.getDurationMicros());
+                mParserName = PARSER_NAME_WAV;
+                if (mExposeDummySeekMap) mOutputConsumer.onSeekMapFound(SeekMap.DUMMY);
+                mOutputConsumer.onTrackCountFound(1);
+                mOutputConsumer.onTrackDataFound(0, new TrackData(format, null));
+                mOutputConsumer.onSeekMapFound(wave);
+                return true;
+            }
+            if (size > end - start) return false;
+            if (id == 0x20746d66 && size >= 16) { // fmt
+                ByteBuffer fmt = readFully(in, 16);
+                int type = fmt.getShort(0) & 65535;
+                channels = fmt.getShort(2) & 65535;
+                rate = fmt.getInt(4);
+                block = fmt.getShort(12) & 65535;
+                int bits = fmt.getShort(14) & 65535;
+                if (rate <= 0 || channels == 0 || block == 0 || (long)block * 8 != (long)bits * channels)
+                    return false;
+                if (type == 3 && bits == 32) encoding = AudioFormat.ENCODING_PCM_FLOAT;
+                else if (type == 1 && bits == 8) encoding = AudioFormat.ENCODING_PCM_8BIT;
+                else if (type == 1 && bits == 16) encoding = AudioFormat.ENCODING_PCM_16BIT;
+                else if (type == 1 && bits == 24) encoding = AudioFormat.ENCODING_PCM_24BIT_PACKED;
+                else if (type == 1 && bits == 32) encoding = AudioFormat.ENCODING_PCM_32BIT;
+                else return false;
+            }
+            long next = start + size + (size & 1);
+            if (next != in.getPosition()) {
+                in.seekToPosition(next);
+                if (in.getPosition() != next) throw new IOException();
+            }
+        }
+        return false;
+    }
+
+    public boolean advance(SeekableInputReader input) throws IOException {
+        if (mReleased) throw new IllegalStateException();
+        mStarted = true;
+        if (wave == null) {
+            if (!readWave(input)) throw UnrecognizedInputFormatException.createForExtractors(mParserNamesPool);
+            return true;
+        }
+        if (pendingSeek != null) {
+            frame = Math.max(0, (pendingSeek.position - wave.start) / wave.block);
+            pendingSeek = null;
+        }
+        if (frame >= wave.frames) return false;
+        long position = wave.start + frame * wave.block;
+        if (input.getPosition() != position) {
+            input.seekToPosition(position);
+            return true;
+        }
+        int count = (int)Math.min(packetFrames, wave.frames - frame);
+        ByteBuffer packet = readFully(input, count * wave.block);
+        InputReader sample = new InputReader() {
+            public int read(byte[] bytes, int offset, int length) {
+                if (length == 0) return 0;
+                if (!packet.hasRemaining()) return -1;
+                int size = Math.min(length, packet.remaining());
+                packet.get(bytes, offset, size);
+                return size;
+            }
+            public long getLength() { return packet.capacity(); }
+            public long getPosition() { return packet.position(); }
+        };
+        while (packet.hasRemaining()) {
+            int before = packet.position();
+            mOutputConsumer.onSampleDataFound(0, sample);
+            if (packet.position() == before) throw new IOException();
+        }
+        long time = frame * 1000000L / wave.rate;
+        frame += count;
+        mOutputConsumer.onSampleCompleted(0, time, SAMPLE_FLAG_KEY_FRAME, packet.capacity(), 0, null);
+        return true;
+    }
+
+    public void seek(SeekPoint seekPoint) {
+        if (mReleased) throw new IllegalStateException();
+        pendingSeek = java.util.Objects.requireNonNull(seekPoint);
     }
 
     public void release() {
         mReleased = true;
+        wave = null;
+        pendingSeek = null;
     }
 
     public void setLogSessionId(android.media.metrics.LogSessionId logSessionId) {
@@ -259,18 +373,34 @@ public final class MediaParser {
     public static final class SeekMap {
         public static final int UNKNOWN_DURATION = -2147483648; // 0x80000000;
         /* AOSP @hide: one SeekPoint per request, at the requested time and position 0 */
-        static final SeekMap DUMMY = new SeekMap(true);
-        private final boolean mDummy;
+        static final SeekMap DUMMY = new SeekMap(0, 0, 0, 0);
+        private final long start, frames;
+        private final int block, rate;
 
-        private SeekMap(boolean dummy) {
-            mDummy = dummy;
+        private SeekMap(long start, long frames, int block, int rate) {
+            this.start = start;
+            this.frames = frames;
+            this.block = block;
+            this.rate = rate;
         }
 
-        public boolean isSeekable() { return mDummy; }
-        public long getDurationMicros() { return UNKNOWN_DURATION; }
-        public android.util.Pair<android.media.MediaParser.SeekPoint,android.media.MediaParser.SeekPoint> getSeekPoints(long timeMicros) {
-            SeekPoint seekPoint = new SeekPoint(timeMicros, 0);
-            return new android.util.Pair<>(seekPoint, seekPoint);
+        public boolean isSeekable() { return this == DUMMY || frames > 0; }
+        public long getDurationMicros() { return rate == 0 ? UNKNOWN_DURATION : frames * 1000000L / rate; }
+
+        private SeekPoint point(long frame) {
+            return new SeekPoint(frame * 1000000L / rate, start + frame * block);
+        }
+
+        public android.util.Pair<SeekPoint, SeekPoint> getSeekPoints(long timeMicros) {
+            if (rate == 0) {
+                SeekPoint dummy = new SeekPoint(timeMicros, 0);
+                return new android.util.Pair<>(dummy, dummy);
+            }
+            long time = Math.min(getDurationMicros(), Math.max(0, timeMicros));
+            long frame = Math.min(frames - 1, time * rate / 1000000L);
+            SeekPoint first = point(frame);
+            SeekPoint second = first.timeMicros < time && frame + 1 < frames ? point(frame + 1) : first;
+            return new android.util.Pair<>(first, second);
         }
     }
 

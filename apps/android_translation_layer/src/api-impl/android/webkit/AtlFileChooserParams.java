@@ -1,7 +1,8 @@
 package android.webkit;
 
 import android.content.Intent;
-import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -120,7 +121,7 @@ final class AtlFileChooserParams extends WebChromeClient.FileChooserParams {
 
 	@Override
 	public String[] getAcceptTypes() {
-		if (mAcceptTypes == null) {
+		if (mAcceptTypes == null || mAcceptTypes.trim().isEmpty()) {
 			return new String[0];
 		}
 		return mAcceptTypes.split(",");
@@ -143,43 +144,27 @@ final class AtlFileChooserParams extends WebChromeClient.FileChooserParams {
 
 	@Override
 	public int getPermissionMode() {
-		return PERMISSION_MODE_READ;
+		return mMode == MODE_SAVE ? PERMISSION_MODE_READ_WRITE : PERMISSION_MODE_READ;
 	}
 
-	/* FileChooserParamsImpl.createIntent() for the modes WebKit asks for (open one / several files, readable) */
 	@Override
 	public Intent createIntent() {
-		String mimeType = "*/*";
-		Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-		i.addCategory(Intent.CATEGORY_OPENABLE);
-		if (getMode() == MODE_OPEN_MULTIPLE) {
-			i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+		if (mMode == MODE_OPEN_FOLDER)
+			return new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+		Intent intent = new Intent(mMode == MODE_SAVE ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_GET_CONTENT);
+		intent.addCategory(Intent.CATEGORY_OPENABLE);
+		if (mMode == MODE_OPEN_MULTIPLE)
+			intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+		LinkedHashSet<String> types = new LinkedHashSet<>();
+		for (String raw : getAcceptTypes()) {
+			String type = raw.trim().toLowerCase(Locale.ROOT);
+			String mapped = sAcceptTypesMapping.get(type);
+			if (mapped != null) types.add(mapped);
+			else if (type.matches("[a-z0-9!#$&^_.+-]+/([a-z0-9!#$&^_.+-]+|[*])")) types.add(type);
 		}
-		if (mAcceptTypes != null && !mAcceptTypes.trim().isEmpty()) {
-			String[] acceptTypesArray = getAcceptTypes();
-			if (acceptTypesArray.length > 0) {
-				String[] mimeTypesToAccept = getMimeTypesToAccept(acceptTypesArray);
-				if (mimeTypesToAccept.length > 0) {
-					if (!mimeTypesToAccept[0].trim().isEmpty()) {
-						mimeType = mimeTypesToAccept[0];
-					}
-					i.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypesToAccept);
-				}
-			}
-		}
-		i.setType(mimeType);
-		return i;
-	}
-
-	private String[] getMimeTypesToAccept(String[] acceptTypesList) {
-		ArrayList<String> acceptTypesArray = new ArrayList<String>();
-		for (int i = 0; i < acceptTypesList.length; i++) {
-			if (sAcceptTypesMapping.containsKey(acceptTypesList[i])) {
-				acceptTypesArray.add(sAcceptTypesMapping.get(acceptTypesList[i]));
-			} else if (sAcceptTypesMapping.containsValue(acceptTypesList[i])) {
-				acceptTypesArray.add(acceptTypesList[i]);
-			}
-		}
-		return acceptTypesArray.toArray(new String[acceptTypesArray.size()]);
+		if (!types.isEmpty()) intent.putExtra(Intent.EXTRA_MIME_TYPES, types.toArray(new String[0]));
+		// A single primary type would exclude unrelated accepted MIME types from some pickers.
+		intent.setType(types.size() == 1 ? types.iterator().next() : "*/*");
+		return intent;
 	}
 }

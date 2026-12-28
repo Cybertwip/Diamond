@@ -58,11 +58,8 @@ import java.util.concurrent.Executor;
  * <p>Android only supports one set of connected Bluetooth LeAudio device at a time. Each method is
  * protected with its appropriate permission.
  */
-/*
- * ATL: this proxy has no binder service behind it (ATL has no Bluetooth service), so it is never
- * attached. Each method keeps the code path AOSP takes while getService() is null; the service branches,
- * the AIDL types and the binder callback plumbing are left out.
- */
+/* A local binder may supply common profile queries. Profile-specific
+ * operations require the platform service that BlueZ does not publish. */
 public final class BluetoothLeAudio implements BluetoothProfile, AutoCloseable {
     private static final String TAG = BluetoothLeAudio.class.getSimpleName();
 
@@ -630,6 +627,7 @@ public final class BluetoothLeAudio implements BluetoothProfile, AutoCloseable {
 
     private final Context mContext;
     private final BluetoothAdapter mAdapter;
+    private volatile BluetoothProfile mService;
     /**
      * Indicating that group stream is in IDLE (not streaming)
      *
@@ -663,6 +661,11 @@ public final class BluetoothLeAudio implements BluetoothProfile, AutoCloseable {
     /** @hide */
     @Override
     public void close() {
+        mCloseGuard.close();
+        synchronized (mCallbackExecutorMap) {
+            mCallbackExecutorMap.clear();
+        }
+        onServiceDisconnected();
         mAdapter.closeProfileProxy(this);
     }
 
@@ -671,14 +674,14 @@ public final class BluetoothLeAudio implements BluetoothProfile, AutoCloseable {
     @SuppressLint("AndroidFrameworkRequiresPermission") // Unexposed re-entrant callback
     @RequiresNoPermission
     public void onServiceConnected(IBinder service) {
-        // no service binder in ATL
+        mService = BluetoothAdapter.localProfile(service, "android.bluetooth.IBluetoothLeAudio");
     }
 
     /** @hide */
     @Override
     @RequiresNoPermission
     public void onServiceDisconnected() {
-        // no service binder in ATL
+        mService = null;
     }
 
     /** @hide */
@@ -775,6 +778,9 @@ public final class BluetoothLeAudio implements BluetoothProfile, AutoCloseable {
     @Override
     @RequiresPermission("android.permission.BLUETOOTH_CONNECT")
     public @NonNull List<BluetoothDevice> getConnectedDevices() {
+        BluetoothProfile service = mService;
+        if (service != null)
+            return service.getConnectedDevices();
         if (VDBG) log("getConnectedDevices()");
         Log.w(TAG, "Proxy not attached to service");
         if (DBG) log(Log.getStackTraceString(new Throwable()));
@@ -787,6 +793,9 @@ public final class BluetoothLeAudio implements BluetoothProfile, AutoCloseable {
     @RequiresPermission("android.permission.BLUETOOTH_CONNECT")
     @NonNull
     public List<BluetoothDevice> getDevicesMatchingConnectionStates(@NonNull int[] states) {
+        BluetoothProfile service = mService;
+        if (service != null)
+            return service.getDevicesMatchingConnectionStates(states);
         if (VDBG) log("getDevicesMatchingStates()");
         Log.w(TAG, "Proxy not attached to service");
         if (DBG) log(Log.getStackTraceString(new Throwable()));
@@ -798,6 +807,9 @@ public final class BluetoothLeAudio implements BluetoothProfile, AutoCloseable {
     @Override
     @RequiresPermission("android.permission.BLUETOOTH_CONNECT")
     public @BtProfileState int getConnectionState(@NonNull BluetoothDevice device) {
+        BluetoothProfile service = mService;
+        if (service != null)
+            return service.getConnectionState(device);
         if (VDBG) log("getState(" + device + ")");
         Log.w(TAG, "Proxy not attached to service");
         if (DBG) log(Log.getStackTraceString(new Throwable()));

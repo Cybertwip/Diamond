@@ -3,6 +3,7 @@ package android.media;
 import android.content.res.Resources;
 import android.os.Bundle;
 import android.os.Parcel;
+import android.os.UserHandle;
 import android.os.Parcelable;
 import android.text.TextUtils;
 
@@ -56,6 +57,8 @@ public final class RoutingSessionInfo implements Parcelable {
 	final Bundle mControlHints;
 	final boolean mIsSystemSession;
 	final int mTransferReason;
+	final UserHandle mTransferInitiatorUserHandle;
+	final String mTransferInitiatorPackageName;
 
 	RoutingSessionInfo(Builder builder) {
 		Objects.requireNonNull(builder, "builder must not be null.");
@@ -80,6 +83,8 @@ public final class RoutingSessionInfo implements Parcelable {
 
 		mIsSystemSession = builder.mIsSystemSession;
 		mTransferReason = builder.mTransferReason;
+		mTransferInitiatorUserHandle = builder.mTransferInitiatorUserHandle;
+		mTransferInitiatorPackageName = builder.mTransferInitiatorPackageName;
 
 		boolean volumeAdjustmentForRemoteGroupSessions = Resources.getSystem().getBoolean(
 				com.android.internal.R.bool.config_volumeAdjustmentForRemoteGroupSessions);
@@ -112,6 +117,8 @@ public final class RoutingSessionInfo implements Parcelable {
 		mControlHints = src.readBundle();
 		mIsSystemSession = src.readBoolean();
 		mTransferReason = src.readInt();
+		mTransferInitiatorUserHandle = UserHandle.readFromParcel(src);
+		mTransferInitiatorPackageName = src.readString();
 	}
 
 	private static Bundle updateVolumeHandlingInHints(Bundle controlHints, int volumeHandling) {
@@ -214,6 +221,14 @@ public final class RoutingSessionInfo implements Parcelable {
 		return mIsSystemSession;
 	}
 
+	public UserHandle getTransferInitiatorUserHandle() {
+		return mTransferInitiatorUserHandle;
+	}
+
+	public String getTransferInitiatorPackageName() {
+		return mTransferInitiatorPackageName;
+	}
+
 	public int getTransferReason() {
 		return mTransferReason;
 	}
@@ -240,6 +255,8 @@ public final class RoutingSessionInfo implements Parcelable {
 		dest.writeBundle(mControlHints);
 		dest.writeBoolean(mIsSystemSession);
 		dest.writeInt(mTransferReason);
+		UserHandle.writeToParcel(mTransferInitiatorUserHandle, dest);
+		dest.writeString(mTransferInitiatorPackageName);
 	}
 
 	public void dump(PrintWriter pw, String prefix) {
@@ -286,14 +303,16 @@ public final class RoutingSessionInfo implements Parcelable {
 				&& (mVolumeHandling == other.mVolumeHandling)
 				&& (mVolumeMax == other.mVolumeMax)
 				&& (mVolume == other.mVolume)
-				&& (mTransferReason == other.mTransferReason);
+				&& mTransferReason == other.mTransferReason
+				&& Objects.equals(mTransferInitiatorUserHandle, other.mTransferInitiatorUserHandle)
+				&& Objects.equals(mTransferInitiatorPackageName, other.mTransferInitiatorPackageName);
 	}
 
 	@Override
 	public int hashCode() {
 		return Objects.hash(mId, mName, mOwnerPackageName, mClientPackageName, mProviderId,
 				mSelectedRoutes, mSelectableRoutes, mDeselectableRoutes, mTransferableRoutes,
-				mVolumeMax, mVolumeHandling, mVolume, mTransferReason);
+				mVolumeMax, mVolumeHandling, mVolume, mTransferReason, mTransferInitiatorUserHandle, mTransferInitiatorPackageName);
 	}
 
 	@Override
@@ -351,6 +370,8 @@ public final class RoutingSessionInfo implements Parcelable {
 		Bundle mControlHints;
 		boolean mIsSystemSession;
 		int mTransferReason = TRANSFER_REASON_FALLBACK;
+		private UserHandle mTransferInitiatorUserHandle;
+		private String mTransferInitiatorPackageName;
 
 		public Builder(String id, String clientPackageName) {
 			if (TextUtils.isEmpty(id)) {
@@ -393,6 +414,8 @@ public final class RoutingSessionInfo implements Parcelable {
 			mControlHints = sessionInfo.mControlHints;
 			mIsSystemSession = sessionInfo.mIsSystemSession;
 			mTransferReason = sessionInfo.mTransferReason;
+			mTransferInitiatorUserHandle = sessionInfo.mTransferInitiatorUserHandle;
+			mTransferInitiatorPackageName = sessionInfo.mTransferInitiatorPackageName;
 		}
 
 		public Builder setName(CharSequence name) {
@@ -540,7 +563,10 @@ public final class RoutingSessionInfo implements Parcelable {
 			return new RoutingSessionInfo(this);
 		}
 	
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.media.RoutingSessionInfo.Builder setTransferInitiator(android.os.UserHandle arg0, String arg1) { return null; }
-}
+		public Builder setTransferInitiator(UserHandle user, String packageName) {
+			mTransferInitiatorUserHandle = user;
+			mTransferInitiatorPackageName = packageName;
+			return this;
+		}
+	}
 }

@@ -3306,9 +3306,9 @@ public class KeyEvent extends InputEvent implements Parcelable {
 	 * @return The associated character or combining accent, or 0 if none.
 	 */
 	public int getUnicodeChar(int metaState) {
-		// return getKeyCharacterMap().get(mKeyCode, metaState);
-		/* like KeyCharacterMap.get(): a key behavior must match Ctrl, Alt and Meta exactly, and the keys of
-		 * Generic.kcm type no character with them (Ctrl+A is a shortcut, not an 'a') */
+		if (unicodeValue == 0 || metaState != mMetaState)
+			return getKeyCharacterMap().get(mKeyCode, metaState);
+		// GTK has already applied the keyboard layout to this physical event.
 		if ((metaState & (META_CTRL_MASK | META_ALT_MASK | META_META_MASK)) != 0)
 			return 0;
 		return unicodeValue;

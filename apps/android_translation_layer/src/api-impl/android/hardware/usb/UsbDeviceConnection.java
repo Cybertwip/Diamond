@@ -1,5 +1,6 @@
 package android.hardware.usb;
 
+import java.util.Objects;
 import java.util.concurrent.TimeoutException;
 
 /* AOSP core/java/android/hardware/usb/UsbDeviceConnection.java. UsbManager.openDevice() never returns a connection
@@ -27,18 +28,22 @@ public class UsbDeviceConnection {
 	}
 
 	public boolean claimInterface(UsbInterface intf, boolean force) {
+		Objects.requireNonNull(intf);
 		return false;
 	}
 
 	public boolean releaseInterface(UsbInterface intf) {
+		Objects.requireNonNull(intf);
 		return false;
 	}
 
 	public boolean setInterface(UsbInterface intf) {
+		Objects.requireNonNull(intf);
 		return false;
 	}
 
 	public boolean setConfiguration(UsbConfiguration configuration) {
+		Objects.requireNonNull(configuration);
 		return false;
 	}
 
@@ -58,6 +63,7 @@ public class UsbDeviceConnection {
 
 	public int bulkTransfer(UsbEndpoint endpoint, byte[] buffer, int offset, int length, int timeout) {
 		checkBounds(buffer, offset, length);
+		Objects.requireNonNull(endpoint);
 		return -1;
 	}
 
@@ -82,7 +88,7 @@ public class UsbDeviceConnection {
 
 	private static void checkBounds(byte[] buffer, int start, int length) {
 		final int bufferLength = (buffer != null ? buffer.length : 0);
-		if (length < 0 || start < 0 || start + length > bufferLength) {
+		if (length < 0 || start < 0 || start > bufferLength - length) {
 			throw new IllegalArgumentException("Buffer start or length out of bounds.");
 		}
 	}

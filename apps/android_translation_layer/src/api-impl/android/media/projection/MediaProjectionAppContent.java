@@ -25,6 +25,8 @@ public final class MediaProjectionAppContent implements Parcelable {
     private final CharSequence mTitle;
     private final int mId;
 
+    int contentId() { return mId; }
+
     /**
      * Constructor to pass a thumbnail, title and id.
      *

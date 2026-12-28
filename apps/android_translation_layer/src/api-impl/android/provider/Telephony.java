@@ -460,7 +460,13 @@ public final class Telephony {
                 return false;
             }
             DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
-            return dpm == null || !dpm.isDeviceManaged();
+            try {
+                return dpm == null || !dpm.isDeviceManaged();
+            } catch (SecurityException denied) {
+                // ATL runs this provider under the app's identity. An unavailable
+                // ownership check must leave OTP redaction enabled.
+                return true;
+            }
         }
 
         /**

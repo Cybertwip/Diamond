@@ -12,7 +12,11 @@ import android.view.SurfaceHolder;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.PersistableBundle;
+import java.io.BufferedReader;
 import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.IOException;
 import java.net.CookieHandler;
 import java.net.CookieManager;
@@ -27,7 +31,7 @@ import java.util.UUID;
  * thread, each when the audio clock (what the device has played) reaches its time; a frame that is
  * more than 40 ms late is dropped, like NuPlayer's renderer does. The listeners are called on the
  * looper of the thread that created the player, like AOSP's. */
-public class MediaPlayer implements AudioRouting {
+public class MediaPlayer implements AudioRouting, VolumeAutomation {
 	public static final int MEDIA_ERROR_UNKNOWN = 1;
 	public static final int MEDIA_ERROR_SERVER_DIED = 100;
 	public static final int MEDIA_ERROR_IO = -1004;
@@ -520,13 +524,15 @@ public class MediaPlayer implements AudioRouting {
 				}
 				if (seek < 0 && !playing)
 					continue;
-				left = leftVolume;
-				right = rightVolume;
+				float gain = shapers.gain();
+				left = leftVolume * gain;
+				right = rightVolume * gain;
 				loop = looping;
 			}
 			if (seek >= 0) {
 				native_seek(player, seek, true);
 				position = seek;
+				updateTimedText(seek);
 				resumeAt = -1;
 				postEvent(() -> {
 					if (onSeekCompleteListener != null)
@@ -548,6 +554,7 @@ public class MediaPlayer implements AudioRouting {
 			}
 			if (ret >= 0) {
 				position = ret;
+				updateTimedText(ret);
 				continue;
 			}
 			if (ret == STEP_END)
@@ -557,6 +564,7 @@ public class MediaPlayer implements AudioRouting {
 				completed = true;
 			}
 			running = false;
+			updateTimedText(-1);
 			postEvent(this::updatePlaybackState);
 			if (ret == STEP_END) {
 				/* AOSP: the next player starts when this one has played everything */
@@ -736,6 +744,9 @@ public class MediaPlayer implements AudioRouting {
 			native_release(nativePlayer);
 		nativePlayer = 0;
 		hasOutput = false;
+		synchronized (lock) {
+			visibleCue = null;
+		}
 		position = 0;
 		synchronized (lock) {
 			paused = false;
@@ -749,6 +760,9 @@ public class MediaPlayer implements AudioRouting {
 		closeSource();
 		synchronized (lock) {
 			looping = false;
+			sync = new SyncParams().allowDefaults().setFrameRate(0);
+			textTracks.clear();
+			selectedText = null;
 			metrics = new PlaybackMetrics();
 			duration = -1;
 			videoWidth = videoHeight = 0;
@@ -759,7 +773,9 @@ public class MediaPlayer implements AudioRouting {
 
 	public void release() {
 		reset();
+		shapers.release();
 		onPreparedListener = null;
+		onTimedTextListener = null;
 		onCompletionListener = null;
 		onErrorListener = null;
 		onSeekCompleteListener = null;
@@ -862,6 +878,7 @@ public class MediaPlayer implements AudioRouting {
 		if (playing == active)
 			return;
 		metrics.setPlaying(active, System.nanoTime());
+		shapers.playing(active);
 		playing = active;
 		playbackOutput.update(audioAttributes, active && hasOutput);
 	}
@@ -1085,6 +1102,12 @@ public class MediaPlayer implements AudioRouting {
 				}
 				tracks[i] = new TrackInfo(type, format);
 			}
+			synchronized (lock) {
+				int count = tracks.length;
+				tracks = java.util.Arrays.copyOf(tracks, count + textTracks.size());
+				for (int i = 0; i < textTracks.size(); ++i)
+					tracks[count + i] = textTracks.get(i).info;
+			}
 			return tracks;
 		} catch (IOException e) {
 			throw new IllegalStateException(e);
@@ -1093,20 +1116,23 @@ public class MediaPlayer implements AudioRouting {
 		}
 	}
 
-	/* AOSP getSelectedTrack(): NuPlayer plays the first audio and the first video track; no subtitle or timed text
-	 * track is selected (they cannot be selected, see selectTrack()); -1 for none */
 	public int getSelectedTrack(int trackType) {
 		TrackInfo[] tracks = getTrackInfo();
-		if (trackType != TrackInfo.MEDIA_TRACK_TYPE_VIDEO && trackType != TrackInfo.MEDIA_TRACK_TYPE_AUDIO)
-			return -1;
-		for (int i = 0; i < tracks.length; i++)
-			if (tracks[i].getTrackType() == trackType)
-				return i;
+		if (trackType == TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT) {
+			synchronized (lock) {
+				if (selectedText != null)
+					for (int i = 0; i < tracks.length; i++)
+						if (tracks[i] == selectedText.info)
+							return i;
+			}
+		} else if (trackType == TrackInfo.MEDIA_TRACK_TYPE_VIDEO || trackType == TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
+			for (int i = 0; i < tracks.length; i++)
+				if (tracks[i].getTrackType() == trackType)
+					return i;
+		}
 		return -1;
 	}
 
-	/* AOSP MediaPlayer.OnTimedTextListener etc.: ATL has neither timed text nor subtitle tracks to select, so these
-	 * listeners are kept and never called */
 	public interface OnTimedTextListener {
 		void onTimedText(MediaPlayer mp, TimedText text);
 	}
@@ -1140,7 +1166,7 @@ public class MediaPlayer implements AudioRouting {
 	public static final int PREPARE_DRM_STATUS_PROVISIONING_SERVER_ERROR = 2;
 	public static final int PREPARE_DRM_STATUS_PREPARATION_ERROR = 3;
 
-	private OnTimedTextListener onTimedTextListener;
+	private volatile OnTimedTextListener onTimedTextListener;
 	private OnTimedMetaDataAvailableListener onTimedMetaDataAvailableListener;
 	private OnSubtitleDataListener onSubtitleDataListener;
 	private OnMediaTimeDiscontinuityListener onMediaTimeDiscontinuityListener;
@@ -1373,20 +1399,216 @@ public class MediaPlayer implements AudioRouting {
 	private static native long native_videoTexture(long player);
 	private static native void native_showTexture(long widget, long texture, boolean crop);
 	private static native void native_release(long player);
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.media.VolumeShaper createVolumeShaper(android.media.VolumeShaper.Configuration arg0) { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void addTimedTextSource(android.content.Context arg0, android.net.Uri arg1, String arg2) throws java.io.IOException, java.lang.IllegalArgumentException, java.lang.IllegalStateException {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void addTimedTextSource(java.io.FileDescriptor arg0, long arg1, long arg2, String arg3) throws java.lang.IllegalArgumentException, java.lang.IllegalStateException {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void addTimedTextSource(java.io.FileDescriptor arg0, String arg1) throws java.lang.IllegalArgumentException, java.lang.IllegalStateException {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void addTimedTextSource(String arg0, String arg1) throws java.io.IOException, java.lang.IllegalArgumentException, java.lang.IllegalStateException {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void attachAuxEffect(int arg0) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void deselectTrack(int arg0) throws java.lang.IllegalStateException {  }
+	private final VolumeShaper.Mixer shapers = new VolumeShaper.Mixer();
+
+	@Override public VolumeShaper createVolumeShaper(VolumeShaper.Configuration configuration) {
+		return shapers.create(configuration);
+	}
+	public static final String MEDIA_MIMETYPE_TEXT_SUBRIP = MediaFormat.MIMETYPE_TEXT_SUBRIP;
+	public static final int MEDIA_INFO_METADATA_UPDATE = 802;
+	public static final int MEDIA_INFO_TIMED_TEXT_ERROR = 900;
+
+	private static final class Cue {
+		final long start, end;
+		final TimedText text;
+
+		Cue(long start, long end, String text) {
+			this.start = start;
+			this.end = end;
+			this.text = new TimedText(text, null);
+		}
+	}
+
+	static final class TextTrack {
+		private static final java.util.regex.Pattern TIME = java.util.regex.Pattern.compile(
+		    "(\\d{1,6}):(\\d{2}):(\\d{2})[,.](\\d{3})");
+		final TrackInfo info;
+		private final List<Cue> cues = new ArrayList<>();
+
+		TextTrack() {
+			MediaFormat format = new MediaFormat();
+			format.setString(MediaFormat.KEY_MIME, MEDIA_MIMETYPE_TEXT_SUBRIP);
+			format.setInteger("is-timed-text", 1);
+			info = new TrackInfo(TrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT, format);
+		}
+
+		private static long time(java.util.regex.Matcher m) {
+			return ((Long.parseLong(m.group(1)) * 60 + Integer.parseInt(m.group(2))) * 60
+			    + Integer.parseInt(m.group(3))) * 1000 + Integer.parseInt(m.group(4));
+		}
+
+		void read(BufferedReader in) throws IOException {
+			List<Cue> loaded = new ArrayList<>();
+			String line;
+			while ((line = in.readLine()) != null) {
+				if (!line.contains("-->"))
+					continue;
+				java.util.regex.Matcher m = TIME.matcher(line);
+				if (!m.find()) continue;
+				long start = time(m);
+				if (!m.find()) continue;
+				long end = time(m);
+				StringBuilder text = new StringBuilder();
+				while ((line = in.readLine()) != null && !line.trim().isEmpty()) {
+					if (text.length() > 0) text.append('\n');
+					text.append(line);
+				}
+				if (end > start && text.length() > 0)
+					loaded.add(new Cue(start, end, text.toString()));
+			}
+			if (loaded.isEmpty()) throw new IOException();
+			loaded.sort((a, b) -> Long.compare(a.start, b.start));
+			synchronized (this) {
+				cues.addAll(loaded);
+			}
+		}
+
+		synchronized TimedText at(int millis) {
+			int low = 0, high = cues.size();
+			while (low < high) {
+				int mid = (low + high) >>> 1;
+				if (cues.get(mid).start <= millis) low = mid + 1;
+				else high = mid;
+			}
+			return low > 0 && millis < cues.get(low - 1).end ? cues.get(low - 1).text : null;
+		}
+	}
+
+	private final List<TextTrack> textTracks = new ArrayList<>();
+	private TextTrack selectedText;
+	private TimedText visibleCue;
+
+	private void updateTimedText(int millis) {
+		synchronized (lock) {
+			TimedText cue = selectedText == null ? null : selectedText.at(millis);
+			if (visibleCue == cue) return;
+			visibleCue = cue;
+			postEvent(() -> {
+				OnTimedTextListener listener = onTimedTextListener;
+				if (listener != null) listener.onTimedText(this, cue);
+			});
+		}
+	}
+
+	private static void checkTextType(String mime) {
+		if (!MEDIA_MIMETYPE_TEXT_SUBRIP.equals(mime))
+			throw new IllegalArgumentException();
+	}
+
+	public void addTimedTextSource(Context context, Uri uri, String mime) throws IOException {
+		if (uri.getScheme() == null || "file".equals(uri.getScheme())) {
+			addTimedTextSource(uri.getPath(), mime);
+			return;
+		}
+		checkTextType(mime);
+		try (AssetFileDescriptor afd = context.getContentResolver().openAssetFileDescriptor(uri, "r")) {
+			if (afd != null) addTimedTextSource(afd.getFileDescriptor(), afd.getStartOffset(),
+			    afd.getDeclaredLength() < 0 ? Long.MAX_VALUE : afd.getDeclaredLength(), mime);
+		}
+	}
+
+	public void addTimedTextSource(String path, String mime) throws IOException {
+		checkTextType(mime);
+		try (FileInputStream in = new FileInputStream(path)) {
+			addTimedTextSource(in.getFD(), mime);
+		}
+	}
+
+	public void addTimedTextSource(FileDescriptor fd, String mime) {
+		addTimedTextSource(fd, 0, Long.MAX_VALUE, mime);
+	}
+
+	public void addTimedTextSource(FileDescriptor fd, long offset, long length, String mime) {
+		checkTextType(mime);
+		if (offset < 0 || length < 0) throw new IllegalArgumentException();
+		final FileDescriptor copy;
+		try {
+			copy = Os.dup(fd);
+		} catch (ErrnoException e) {
+			throw new RuntimeException(e);
+		}
+		final int gen = generation;
+		TextTrack track = new TextTrack();
+		synchronized (lock) {
+			textTracks.add(track);
+		}
+		// pread keeps the caller's file position intact even though dup shares it.
+		new Thread(() -> {
+			InputStream source = new InputStream() {
+				long consumed;
+				@Override public int read(byte[] b, int off, int len) throws IOException {
+					if (len == 0) return 0;
+					if (consumed >= length || offset > Long.MAX_VALUE - consumed) return -1;
+					try {
+						int count = Os.pread(copy, b, off, (int)Math.min(len, length - consumed), offset + consumed);
+						consumed += count;
+						return count == 0 ? -1 : count;
+					} catch (ErrnoException e) {
+						throw new IOException(e);
+					}
+				}
+				@Override public int read() throws IOException {
+					byte[] one = new byte[1];
+					return read(one, 0, 1) < 0 ? -1 : one[0] & 255;
+				}
+			};
+			int result;
+			try (BufferedReader in = new BufferedReader(new InputStreamReader(source, "UTF-8"))) {
+				track.read(in);
+				result = MEDIA_INFO_METADATA_UPDATE;
+			} catch (IOException e) {
+				result = MEDIA_INFO_TIMED_TEXT_ERROR;
+			} finally {
+				closeDescriptor(copy);
+			}
+			final int info = result;
+			postEvent(() -> {
+				if (gen != generation) return;
+				if (onInfoListener != null) onInfoListener.onInfo(this, info, 0);
+				synchronized (lock) {
+					if (selectedText == track) updateTimedText(position);
+				}
+			});
+		}, "TimedTextReadThread").start();
+	}
+
+	public void selectTrack(int index) {
+		selectTextTrack(index, true);
+	}
+
+	public void deselectTrack(int index) {
+		selectTextTrack(index, false);
+	}
+
+	private void selectTextTrack(int index, boolean select) {
+		TrackInfo[] tracks = getTrackInfo();
+		if (index < 0 || index >= tracks.length) return;
+		synchronized (lock) {
+			for (TextTrack track : textTracks) {
+				if (track.info == tracks[index] && (select || selectedText == track)) {
+					selectedText = select ? track : null;
+					updateTimedText(position);
+					return;
+				}
+			}
+		}
+	}
+
+	// No auxiliary effect engines are present. Zero detaches an effect.
+	public void attachAuxEffect(int effectId) {
+		if (nativePlayer == 0) throw new IllegalStateException();
+		if (effectId != 0) postEvent(() -> error(MEDIA_ERROR_UNKNOWN, -22));
+	}
+
+	public void setAuxEffectSendLevel(float level) {
+		if (Float.isNaN(level)) throw new IllegalArgumentException();
+		synchronized (lock) {
+			auxEffectSendLevel = Math.max(0f, Math.min(1f, level));
+		}
+	}
+
+	private float auxEffectSendLevel;
+
 	static final class PlaybackMetrics {
 		int frames, dropped, errors, errorCode;
 		private boolean active;
@@ -1425,12 +1647,28 @@ public class MediaPlayer implements AudioRouting {
 			return metrics.snapshot(System.nanoTime(), duration, videoWidth, videoHeight);
 		}
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.media.SyncParams getSyncParams() { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void selectTrack(int arg0) throws java.lang.IllegalStateException {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void setAuxEffectSendLevel(float arg0) {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void setSyncParams(android.media.SyncParams arg0) {  }
+	private SyncParams sync = new SyncParams().allowDefaults().setFrameRate(0);
+
+	public SyncParams getSyncParams() {
+		synchronized (lock) {
+			if (nativePlayer == 0) throw new IllegalStateException();
+			return new SyncParams().merged(sync);
+		}
+	}
+
+	public void setSyncParams(SyncParams params) {
+		synchronized (lock) {
+			if (nativePlayer == 0) throw new IllegalStateException();
+			SyncParams next = sync.merged(params);
+			int source = next.getSyncSource();
+			int mode = next.getAudioAdjustMode();
+			// The renderer follows the audio clock when present and the system clock otherwise.
+			if (source != SyncParams.SYNC_SOURCE_DEFAULT && source !=
+			    (hasOutput ? SyncParams.SYNC_SOURCE_AUDIO : SyncParams.SYNC_SOURCE_SYSTEM_CLOCK)
+			    || mode < SyncParams.AUDIO_ADJUST_MODE_DEFAULT || mode > SyncParams.AUDIO_ADJUST_MODE_RESAMPLE
+			    || !Float.isFinite(next.getFrameRate()) || !Float.isFinite(next.getTolerance()))
+				throw new IllegalArgumentException();
+			sync = next;
+		}
+	}
 }

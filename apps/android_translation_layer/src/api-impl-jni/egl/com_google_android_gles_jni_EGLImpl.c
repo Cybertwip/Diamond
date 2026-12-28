@@ -1,4 +1,5 @@
 #include <EGL/egl.h>
+#include <stdlib.h>
 
 #include "../defines.h"
 #include "../util.h"
@@ -21,17 +22,6 @@ static void release_int_array_crit(JNIEnv *env, jintArray array, jint *base)
 {
 	if (array != NULL) {
 		(*env)->ReleasePrimitiveArrayCritical(env, array, base, JNI_ABORT);
-	}
-}
-
-// ---
-
-static jlong *get_long_array_crit(JNIEnv *env, jlongArray array)
-{
-	if (array != NULL) {
-		return (jlong *)(*env)->GetPrimitiveArrayCritical(env, array, (jboolean *)0);
-	} else {
-		return (jlong *)NULL; // FIXME - do apps expect us to use some default?
 	}
 }
 
@@ -76,30 +66,49 @@ JNIEXPORT jlong JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglCre
 	return _INTPTR(egl_context);
 }
 
-JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglChooseConfig(JNIEnv *env, jobject this, jlong egl_display, jintArray attrib_list, jlongArray egl_configs, jint config_size, jintArray num_config)
+JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglConfigs(JNIEnv *env, jclass cls, jlong display, jboolean choose, jintArray attributes, jlongArray handles, jintArray count)
 {
-	int ret;
-
-	if (num_config && (*env)->GetArrayLength(env, num_config) < 1) {
-		(*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalArgumentException"), "num_config length < 1");
+	jsize size = handles ? (*env)->GetArrayLength(env, handles) : 0;
+	EGLConfig *configs = size ? calloc(size, sizeof(*configs)) : NULL;
+	if (size && !configs) {
+		(*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/OutOfMemoryError"), "EGLConfig");
 		return JNI_FALSE;
 	}
-	jint *attrib_base = get_int_array_crit(env, attrib_list);
-	jlong *configs_base = get_long_array_crit(env, egl_configs);
-	EGLint num = 0;
-
-	ret = bionic_eglChooseConfig(_PTR(egl_display), attrib_base, egl_configs ? _PTR(configs_base) : NULL, config_size, &num);
-	printf(".. eglChooseConfig: egl_display: %w64x, egl_configs: %p, _PTR(configs_base): %p, config_size: %d, num_config: %d\n", egl_display, egl_configs, _PTR(configs_base), config_size, num);
-
-	release_int_array_crit(env, attrib_list, attrib_base);
-	if (egl_configs != NULL)
-		(*env)->ReleasePrimitiveArrayCritical(env, egl_configs, configs_base, ret ? 0 : JNI_ABORT);
-	if (num_config != NULL) { // AOSP: the count also when eglChooseConfig() failed
-		jint out = num;
-		(*env)->SetIntArrayRegion(env, num_config, 0, 1, &out);
+	jint *list = attributes ? (*env)->GetIntArrayElements(env, attributes, NULL) : NULL;
+	if (attributes && !list) {
+		free(configs);
+		return JNI_FALSE;
 	}
+	EGLint num = 0;
+	EGLBoolean ret = choose ? bionic_eglChooseConfig(_PTR(display), list, configs, size, &num)
+	                        : eglGetConfigs(_PTR(display), configs, size, &num);
+	if (list) (*env)->ReleaseIntArrayElements(env, attributes, list, JNI_ABORT);
+	// A jlong is twice as wide as an EGLConfig on ARM32. Convert each handle.
+	if (ret && size) {
+		jlong batch[64];
+		for (int i = 0; i < num && i < size;) {
+			int start = i;
+			while (i < num && i < size && i - start < 64) {
+				batch[i - start] = _INTPTR(configs[i]);
+				i++;
+			}
+			(*env)->SetLongArrayRegion(env, handles, start, i - start, batch);
+		}
+	}
+	free(configs);
+	(*env)->SetIntArrayRegion(env, count, 0, 1, &num);
+	return ret;
+}
 
-	return ret ? JNI_TRUE : JNI_FALSE;
+JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglTerminate(JNIEnv *env, jclass cls, jlong display)
+{
+	// Keep GTK's shared EGL display alive when an app releases its reference.
+	return bionic_eglTerminate(_PTR(display));
+}
+
+JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglReleaseThread(JNIEnv *env, jclass cls)
+{
+	return eglReleaseThread();
 }
 
 JNIEXPORT jlong JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglCreateWindowSurface(JNIEnv *env, jobject this, jlong display, jlong config, jobject surface, jintArray _attrib_list)

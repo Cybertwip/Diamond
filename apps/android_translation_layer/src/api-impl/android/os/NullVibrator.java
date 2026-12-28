@@ -19,10 +19,15 @@ public class NullVibrator extends Vibrator {
 	}
 
 	@Override
-	public void vibrate(long millis) {}
+	public void vibrate(long millis) {
+		// Legacy overloads construct and validate the effect before dispatch.
+		vibrate(millis, (android.media.AudioAttributes) null);
+	}
 
 	@Override
-	public void vibrate(long[] pattern, int repeat) {}
+	public void vibrate(long[] pattern, int repeat) {
+		vibrate(pattern, repeat, (android.media.AudioAttributes) null);
+	}
 
 	@Override
 	public void vibrate(VibrationEffect effect) {}

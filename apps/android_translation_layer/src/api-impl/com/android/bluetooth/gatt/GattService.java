@@ -63,6 +63,7 @@ public final class GattService implements IBluetoothGatt, Bluez.Observer {
 
 	private final class Client {
 		final IBluetoothGattCallback callback;
+		BluetoothDevice device;
 		String address;
 		boolean wantConnected;   /* clientConnect() until clientDisconnect() */
 		boolean direct;
@@ -197,6 +198,7 @@ public final class GattService implements IBluetoothGatt, Bluez.Observer {
 				final Client c = client(callback);
 				if (c == null)
 					return;
+				c.device = device;
 				c.address = device.getAddress();
 				c.wantConnected = true;
 				c.direct = isDirect;
@@ -302,8 +304,9 @@ public final class GattService implements IBluetoothGatt, Bluez.Observer {
 		if (!connected) {
 			c.searchPending = false;
 			c.notifications.clear();
+			c.reliable = false;
 		}
-		final BluetoothDevice device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(c.address);
+		final BluetoothDevice device = c.device;
 		try {
 			c.callback.onClientConnectionState(status, connected, device);
 		} catch (RemoteException e) {
@@ -318,12 +321,19 @@ public final class GattService implements IBluetoothGatt, Bluez.Observer {
 		c.timeout = null;
 		if (c.address == null)
 			return;
-		boolean others = false;
-		for (Client o : clientsFor(c.address))
-			if (o != c && o.wantConnected)
-				others = true;
+		if (!c.weConnected)
+			return;
+		// Hand ownership of an app-opened link to the remaining client. The
+		// last one out may disconnect it, but never disconnect a desktop link.
+		for (Client other : clientsFor(c.address)) {
+			if (other != c && other.wantConnected) {
+				other.weConnected = true;
+				c.weConnected = false;
+				return;
+			}
+		}
 		String path = adapterService.devicePath(c.address);
-		if (c.weConnected && !others && path != null && bluez.has(path, Bluez.DEVICE))
+		if (path != null && bluez.has(path, Bluez.DEVICE))
 			BluezBus.call(path, Bluez.DEVICE, "Disconnect", null, null, null);
 		c.weConnected = false;
 	}
@@ -722,6 +732,13 @@ public final class GattService implements IBluetoothGatt, Bluez.Observer {
 
 	@Override
 	public int subrateModeRequest(IBluetoothGattCallback callback, BluetoothDevice device, int subrateMode, AttributionSource source) {
+		if (!AdapterService.hasPermission(android.Manifest.permission.BLUETOOTH_CONNECT))
+			return BluetoothStatusCodes.ERROR_MISSING_BLUETOOTH_CONNECT_PERMISSION;
+		if (adapterService.getState() != BluetoothAdapter.STATE_ON || client(callback) == null)
+			return BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED;
+		if (adapterService.getBondState(device.getAddress()) != BluetoothDevice.BOND_BONDED)
+			return BluetoothStatusCodes.ERROR_DEVICE_NOT_BONDED;
+		// Device1 does not expose LE subrating.
 		return BluetoothStatusCodes.FEATURE_NOT_SUPPORTED;
 	}
 
@@ -730,47 +747,93 @@ public final class GattService implements IBluetoothGatt, Bluez.Observer {
 	@Override
 	public void registerServer(ParcelUuid appId, final IBluetoothGattServerCallback callback, boolean eattSupport, int transport, AttributionSource source) {
 		AdapterService.checkConnectPermission("GattService", "registerServer");
-		callback(new Call() {
-			public void run() throws RemoteException {
+		java.util.Objects.requireNonNull(callback);
+		handler.postAtTime(() -> {
+			try {
 				callback.onServerRegistered(BluetoothGatt.GATT_FAILURE);
-			}
-		});
+			} catch (RemoteException ignored) {}
+		}, callback, android.os.SystemClock.uptimeMillis());
 	}
 
 	@Override
-	public void unregisterServer(IBluetoothGattServerCallback callback, AttributionSource source) {}
+	public void unregisterServer(IBluetoothGattServerCallback callback, AttributionSource source) {
+		AdapterService.checkConnectPermission("GattService", "unregisterServer");
+		if (callback != null)
+			handler.removeCallbacksAndMessages(callback);
+	}
+
+	// No registration can succeed on this backend. A stale proxy must not
+	// interpret a silently accepted call as a completed server operation.
+	private static RemoteException serverUnavailable(String operation) {
+		AdapterService.checkConnectPermission("GattService", operation);
+		return new RemoteException();
+	}
 
 	@Override
-	public void serverConnect(IBluetoothGattServerCallback callback, BluetoothDevice device, int addressType, boolean isDirect, int transport, AttributionSource source) {}
+	public void serverConnect(IBluetoothGattServerCallback callback, BluetoothDevice device, int addressType, boolean isDirect, int transport, AttributionSource source) throws RemoteException {
+		throw serverUnavailable("serverConnect");
+	}
 
 	@Override
-	public void serverDisconnect(IBluetoothGattServerCallback callback, BluetoothDevice device, AttributionSource source) {}
+	public void serverDisconnect(IBluetoothGattServerCallback callback, BluetoothDevice device, AttributionSource source) throws RemoteException {
+		throw serverUnavailable("serverDisconnect");
+	}
 
 	@Override
-	public void serverSetPreferredPhy(IBluetoothGattServerCallback callback, BluetoothDevice device, int txPhy, int rxPhy, int phyOptions, AttributionSource source) {}
+	public void serverSetPreferredPhy(IBluetoothGattServerCallback callback, BluetoothDevice device, int txPhy, int rxPhy, int phyOptions, AttributionSource source) throws RemoteException {
+		throw serverUnavailable("serverSetPreferredPhy");
+	}
 
 	@Override
-	public void serverReadPhy(IBluetoothGattServerCallback callback, BluetoothDevice device, AttributionSource source) {}
+	public void serverReadPhy(IBluetoothGattServerCallback callback, BluetoothDevice device, AttributionSource source) throws RemoteException {
+		throw serverUnavailable("serverReadPhy");
+	}
 
 	@Override
-	public void addService(IBluetoothGattServerCallback callback, BluetoothGattService service, AttributionSource source) {}
+	public void addService(IBluetoothGattServerCallback callback, BluetoothGattService service, AttributionSource source) throws RemoteException {
+		throw serverUnavailable("addService");
+	}
 
 	@Override
-	public void removeService(IBluetoothGattServerCallback callback, int handle, AttributionSource source) {}
+	public void removeService(IBluetoothGattServerCallback callback, int handle, AttributionSource source) throws RemoteException {
+		throw serverUnavailable("removeService");
+	}
 
 	@Override
-	public void clearServices(IBluetoothGattServerCallback callback, AttributionSource source) {}
+	public void clearServices(IBluetoothGattServerCallback callback, AttributionSource source) throws RemoteException {
+		throw serverUnavailable("clearServices");
+	}
 
 	@Override
-	public void sendResponse(IBluetoothGattServerCallback callback, BluetoothDevice device, int requestId, int status, int offset, byte[] value, AttributionSource source) {}
+	public void sendResponse(IBluetoothGattServerCallback callback, BluetoothDevice device, int requestId, int status, int offset, byte[] value, AttributionSource source) throws RemoteException {
+		throw serverUnavailable("sendResponse");
+	}
 
 	@Override
 	public int sendNotification(IBluetoothGattServerCallback callback, BluetoothDevice device, int handle, boolean confirm, byte[] value, AttributionSource source) {
+		if (!AdapterService.hasPermission(android.Manifest.permission.BLUETOOTH_CONNECT))
+			return BluetoothStatusCodes.ERROR_MISSING_BLUETOOTH_CONNECT_PERMISSION;
 		return BluetoothStatusCodes.ERROR_PROFILE_SERVICE_NOT_BOUND;
 	}
 
 	@Override
-	public void disconnectAll(AttributionSource source) {}
+	public void disconnectAll(AttributionSource source) {
+		AdapterService.checkConnectPermission("GattService", "disconnectAll");
+		post(() -> disconnectClients(BluetoothGatt.GATT_SUCCESS));
+	}
+
+	private void disconnectClients(int status) {
+		Client[] snapshot;
+		synchronized (clients) {
+			snapshot = clients.toArray(new Client[0]);
+		}
+		for (Client c : snapshot) {
+			boolean notify = c.connected || c.wantConnected;
+			dropLink(c);
+			if (notify)
+				reportConnection(c, status, false);
+		}
+	}
 
 	/* ---- Bluez.Observer (main thread) ---- */
 
@@ -823,7 +886,12 @@ public final class GattService implements IBluetoothGatt, Bluez.Observer {
 				for (Client c : clientsFor(address))
 					onLinkUp(c, path);
 			} else if (Boolean.FALSE.equals(changed.get("Connected"))) {
-				linkDown(address, lastDisconnectReason(address));
+				// Device1.Disconnected can accompany the property update. Give
+				// that signal a turn to deliver its reason before falling back.
+				post(() -> {
+					if (bluez.has(path, Bluez.DEVICE) && !bluez.booleanProperty(path, Bluez.DEVICE, "Connected"))
+						linkDown(address, GATT_ERROR);
+				});
 			}
 			if (Boolean.TRUE.equals(changed.get("ServicesResolved"))) {
 				for (Client c : clientsFor(address))
@@ -862,20 +930,26 @@ public final class GattService implements IBluetoothGatt, Bluez.Observer {
 		}
 	}
 
-	/* BlueZ's Device1.Disconnected signal (with the reason) is not read: a lost link is reported as terminated by
-	 * the peer */
-	private int lastDisconnectReason(String address) {
-		return CONN_TERMINATE_PEER_USER;
+	@Override
+	public void onDeviceDisconnected(String path, String reason) {
+		String address = addressOfDevicePath(path);
+		if (address != null)
+			linkDown(address, disconnectStatus(reason));
+	}
+
+	static int disconnectStatus(String reason) {
+		switch (reason) {
+			case "org.bluez.Reason.Timeout": return CONN_TIMEOUT;
+			case "org.bluez.Reason.Local": return CONN_TERMINATE_LOCAL_HOST;
+			case "org.bluez.Reason.Remote": return CONN_TERMINATE_PEER_USER;
+			case "org.bluez.Reason.Authentication": return 0x05; // HCI authentication failure
+			default: return GATT_ERROR;
+		}
 	}
 
 	@Override
 	public void onReset(boolean present) {
-		if (present)
-			return;
-		synchronized (clients) {
-			for (Client c : clients.toArray(new Client[0]))
-				if (c.connected)
-					reportConnection(c, CONN_TERMINATE_LOCAL_HOST, false);
-		}
+		if (!present)
+			disconnectClients(CONN_TERMINATE_LOCAL_HOST);
 	}
 }

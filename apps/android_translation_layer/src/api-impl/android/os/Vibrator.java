@@ -20,16 +20,19 @@ public class Vibrator {
 	}
 
 	public boolean hasVibrator() {
-		return true;
+		return fd >= 0;
 	}
 
 	/**
 	 * Check whether the vibrator supports all of the given primitives.
 	 *
-	 * <p>A vibrator without support for any primitive, like this one, returns false.
+	 * <p>The empty request is satisfied even when no primitive is supported.
 	 */
 	public boolean areAllPrimitivesSupported(int... primitiveIds) {
-		return false;
+		for (boolean supported : arePrimitivesSupported(primitiveIds))
+			if (!supported)
+				return false;
+		return true;
 	}
 
 	/* the vibration motor is only switched on and off (native_vibrate), its strength cannot be set */
@@ -38,10 +41,8 @@ public class Vibrator {
 	}
 
 	public void vibrate(long millis) {
-		if (fd != -1)
+		if (fd >= 0 && millis > 0)
 			native_vibrate(fd, millis);
-		else
-			Slog.v("Vibrator", "vibration motor go burrrr for " + millis + "ms");
 	}
 
 	private Thread vibrateThread;
@@ -49,6 +50,8 @@ public class Vibrator {
 	public void vibrate(final long[] pattern, int repeat) {
 		if (repeat < -1 || repeat >= pattern.length)
 			throw new ArrayIndexOutOfBoundsException();
+		if (fd < 0)
+			return;
 		vibrateThread = new Thread(new Runnable() {
 			public void run() {
 				for (int i = 0; i < pattern.length; i++) {
@@ -135,7 +138,7 @@ public class Vibrator {
 
 	/* AOSP getId(): the id of the vibrator behind this object, as VibratorManager.getVibratorIds() lists it */
 	public int getId() {
-		return 0;
+		return hasVibrator() ? 0 : -1;
 	}
 
 	/* AOSP getResonantFrequency()/getQFactor(): NaN "if it's unknown, not applicable" */

@@ -141,20 +141,26 @@ public static final int EGL_CORE_NATIVE_ENGINE             = 0x305B;
 		return ret;
 	}
 
+	private static boolean configs(EGLDisplay display, boolean choose, int[] attributes, int first,
+	                               EGLConfig[] out, int offset, int size, int[] count, int index) {
+		if (display == null || first < 0 || offset < 0 || size < 0 || count == null || index < 0 || index >= count.length
+				|| (out != null && out.length - offset < size) || (attributes == null ? first != 0 : first >= attributes.length))
+			throw new IllegalArgumentException();
+		if (first != 0) attributes = java.util.Arrays.copyOfRange(attributes, first, attributes.length);
+		javax.microedition.khronos.egl.EGLDisplay raw = new javax.microedition.khronos.egl.EGLDisplay(display.getNativeHandle());
+		javax.microedition.khronos.egl.EGLConfig[] values = out == null ? null : new javax.microedition.khronos.egl.EGLConfig[size];
+		int[] n = new int[1];
+		boolean ok = choose ? impl.eglChooseConfig(raw, attributes, values, size, n)
+		                    : impl.eglGetConfigs(raw, values, size, n);
+		if (ok && out != null)
+			for (int i = 0; i < Math.min(size, n[0]); i++)
+				out[offset + i] = new EGLConfig(values[i].native_egl_config);
+		count[index] = n[0];
+		return ok;
+	}
+
 	public static boolean eglChooseConfig(EGLDisplay display, int[] attrib_list, int attrib_list_offset, EGLConfig[] configs, int config_offset, int config_size, int[] num_config, int num_config_offset) {
-		int[] raw_attrib_list = new int[attrib_list.length - attrib_list_offset];
-		System.arraycopy(attrib_list, attrib_list_offset, raw_attrib_list, 0, attrib_list.length - attrib_list_offset);
-		javax.microedition.khronos.egl.EGLConfig[] raw_configs = new javax.microedition.khronos.egl.EGLConfig[config_size];
-		int raw_num_config[] = new int[1];
-		boolean ret = impl.eglChooseConfig(new javax.microedition.khronos.egl.EGLDisplay(display.getNativeHandle()), raw_attrib_list, raw_configs, config_size, raw_num_config);
-		if (configs != null) {
-			for (int i = 0; i < configs.length; i++) {
-				configs[i + config_offset] = new EGLConfig(raw_configs[i].native_egl_config);
-			}
-		}
-		if (num_config != null)
-			num_config[num_config_offset] = raw_num_config[0];
-		return ret;
+		return configs(display, true, attrib_list, attrib_list_offset, configs, config_offset, config_size, num_config, num_config_offset);
 	}
 
 	public static EGLContext eglCreateContext(EGLDisplay display, EGLConfig config, EGLContext share_context, int[] attrib_list, int attrib_list_offset) {
@@ -298,25 +304,7 @@ public static final int EGL_CORE_NATIVE_ENGINE             = 0x305B;
 	}
 
 	public static boolean eglGetConfigs(EGLDisplay dpy, EGLConfig[] configs, int configsOffset, int config_size, int[] num_config, int num_configOffset) {
-		if (configs == null)
-			throw new IllegalArgumentException("configs == null");
-		if (configsOffset < 0)
-			throw new IllegalArgumentException("configsOffset < 0");
-		if (configs.length - configsOffset < config_size)
-			throw new IllegalArgumentException("length - configsOffset < config_size < needed");
-		if (num_config == null)
-			throw new IllegalArgumentException("num_config == null");
-		if (num_configOffset < 0)
-			throw new IllegalArgumentException("num_configOffset < 0");
-		if (num_config.length - num_configOffset < 1)
-			throw new IllegalArgumentException("length - num_configOffset < 1 < needed");
-		long[] handles = new long[Math.max(config_size, 0)];
-		int[] count = new int[1];
-		boolean ret = native_eglGetConfigs(dpy.getNativeHandle(), handles, count);
-		for (int i = 0; ret && i < count[0]; i++)
-			configs[configsOffset + i] = new EGLConfig(handles[i]);
-		num_config[num_configOffset] = count[0];
-		return ret;
+		return configs(dpy, false, null, 0, configs, configsOffset, config_size, num_config, num_configOffset);
 	}
 
 	public static int eglQueryAPI() {
@@ -377,7 +365,7 @@ public static final int EGL_CORE_NATIVE_ENGINE             = 0x305B;
 	}
 
 	private static native long native_eglGetCurrentDisplay();
-	private static native boolean native_eglGetConfigs(long dpy, long[] configs, int[] num_config);
+
 	private static native int native_eglQueryAPI();
 	private static native boolean native_eglWaitClient();
 	private static native boolean native_eglWaitGL();

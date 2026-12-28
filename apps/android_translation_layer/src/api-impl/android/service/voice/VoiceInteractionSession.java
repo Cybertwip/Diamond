@@ -55,13 +55,7 @@ import java.util.function.Consumer;
 /**
  * An active voice interaction session, providing a facility for the implementation to interact with
  * the user in the voice interaction layer.
- * AOSP core/java/android/service/voice/VoiceInteractionSession.java. mToken is set by doCreate() when the
- * voice interaction manager hands over the session; ATL has no manager, so it stays null and the calls
- * that go to the manager throw as in AOSP before onCreate(). The requests (and their callbacks to the
- * VoiceInteractor binder), the visible activity notifications and the manager's show/hide/assist
- * deliveries only exist when that manager is there, so nothing ever creates a Request or an
- * AssistState here. The window is a Dialog with a content frame (AOSP's voice_interaction_session layout,
- * VoiceInteractionWindow's window type, token and insets listener are left out).
+ * Local sessions deliver activity requests through the session handler.
  */
 public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCallbacks2 {
 	static final String TAG = "VoiceInteractionSession";
@@ -171,6 +165,12 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 		final int mCallingUid;
 		final WeakReference<VoiceInteractionSession> mSession;
 		final Bundle mExtras;
+		VoiceInteractor.Reply reply;
+
+		void deliver(boolean finished, Consumer<VoiceInteractor.Request> result) {
+			if (reply != null)
+				reply.deliver(this, finished, result);
+		}
 
 		Request(String packageName, int uid, VoiceInteractionSession session, Bundle extras) {
 			mCallingPackage = packageName;
@@ -215,6 +215,7 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 		public void cancel() {
 			if (DEBUG) Log.d(TAG, "sendCancelResult: req=" + this);
 			finishRequest();
+			deliver(true, VoiceInteractor.Request::onCancel);
 		}
 
 		@Override
@@ -263,6 +264,7 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 		public void sendConfirmationResult(boolean confirmed, Bundle result) {
 			if (DEBUG) Log.d(TAG, "sendConfirmationResult: req=" + this + " confirmed=" + confirmed + " result=" + result);
 			finishRequest();
+			deliver(true, r -> ((VoiceInteractor.ConfirmationRequest) r).onConfirmationResult(confirmed, result));
 		}
 
 		void dump(String prefix, FileDescriptor fd, PrintWriter writer, String[] args) {
@@ -306,6 +308,7 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 			if (finished) {
 				finishRequest();
 			}
+			deliver(finished, r -> ((VoiceInteractor.PickOptionRequest) r).onPickOptionResult(finished, selections, result));
 		}
 
 		public void sendIntermediatePickOptionResult(VoiceInteractor.PickOptionRequest.Option[] selections,
@@ -369,6 +372,7 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 		public void sendCompleteResult(Bundle result) {
 			if (DEBUG) Log.d(TAG, "sendCompleteVoiceResult: req=" + this + " result=" + result);
 			finishRequest();
+			deliver(true, r -> ((VoiceInteractor.CompleteVoiceRequest) r).onCompleteResult(result));
 		}
 
 		void dump(String prefix, FileDescriptor fd, PrintWriter writer, String[] args) {
@@ -401,6 +405,7 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 		public void sendAbortResult(Bundle result) {
 			if (DEBUG) Log.d(TAG, "sendConfirmResult: req=" + this + " result=" + result);
 			finishRequest();
+			deliver(true, r -> ((VoiceInteractor.AbortVoiceRequest) r).onAbortResult(result));
 		}
 
 		void dump(String prefix, FileDescriptor fd, PrintWriter writer, String[] args) {
@@ -427,6 +432,7 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 			if (finished) {
 				finishRequest();
 			}
+			deliver(finished, r -> ((VoiceInteractor.CommandRequest) r).onCommandResult(finished, result));
 		}
 
 		public void sendIntermediateResult(Bundle result) {
@@ -493,6 +499,79 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 		}
 	}
 
+	private VoiceInteractor interactor;
+	private int disabledContext;
+	VoiceInteractionService owner;
+
+	/** @hide Attach a local activity to this session. */
+	public VoiceInteractor createInteractor(android.app.Activity activity) {
+		if (interactor != null)
+			throw new IllegalStateException();
+		if (mToken == null)
+			doCreate(new android.os.Binder());
+		interactor = new VoiceInteractor(activity == null ? mContext : activity, activity, this);
+		return interactor;
+	}
+
+	/** @hide Local IVoiceInteractor request dispatch. */
+	public Request beginRequest(VoiceInteractor.Reply reply, VoiceInteractor.Request client, String pkg,
+	                            VoiceInteractor.Prompt prompt, VoiceInteractor.PickOptionRequest.Option[] options,
+	                            String command, Bundle extras) {
+		if (mToken == null || interactor == null)
+			return null;
+		int uid = android.os.Process.myUid();
+		Request remote;
+		if (client instanceof VoiceInteractor.ConfirmationRequest)
+			remote = new ConfirmationRequest(pkg, uid, this, prompt, extras);
+		else if (client instanceof VoiceInteractor.PickOptionRequest)
+			remote = new PickOptionRequest(pkg, uid, this, prompt, options, extras);
+		else if (client instanceof VoiceInteractor.CommandRequest)
+			remote = new CommandRequest(pkg, uid, this, command, extras);
+		else if (client instanceof VoiceInteractor.CompleteVoiceRequest)
+			remote = new CompleteVoiceRequest(pkg, uid, this, prompt, extras);
+		else if (client instanceof VoiceInteractor.AbortVoiceRequest)
+			remote = new AbortVoiceRequest(pkg, uid, this, prompt, extras);
+		else
+			throw new IllegalArgumentException();
+		remote.reply = reply;
+		addRequest(remote);
+		if (mHandler.post(() -> dispatch(remote)))
+			return remote;
+		removeRequest(remote);
+		return null;
+	}
+
+	private void dispatch(Request request) {
+		if (!request.isActive())
+			return;
+		if (request instanceof ConfirmationRequest)
+			onRequestConfirmation((ConfirmationRequest) request);
+		else if (request instanceof PickOptionRequest)
+			onRequestPickOption((PickOptionRequest) request);
+		else if (request instanceof CommandRequest)
+			onRequestCommand((CommandRequest) request);
+		else if (request instanceof CompleteVoiceRequest)
+			onRequestCompleteVoice((CompleteVoiceRequest) request);
+		else if (request instanceof AbortVoiceRequest)
+			onRequestAbortVoice((AbortVoiceRequest) request);
+	}
+
+	/** @hide */
+	public void cancelRequest(Request request) {
+		mHandler.post(() -> {
+			if (isRequestActive(request))
+				onCancelRequest(request);
+		});
+	}
+
+	/** @hide */
+	public void invalidateActions(int taskId, IBinder token) {
+		mHandler.post(() -> {
+			if (mToken != null)
+				onDirectActionsInvalidated(new ActivityId(taskId, token));
+		});
+	}
+
 	void doCreate(Object token) {
 		mToken = token;
 		onCreate();
@@ -531,6 +610,19 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 	}
 
 	void doDestroy() {
+		if (mToken == null)
+			return;
+		doHide();
+		mToken = null;
+		VoiceInteractor client = interactor;
+		interactor = null;
+		if (client != null)
+			client.destroy();
+		synchronized (this) {
+			mActiveRequests.clear();
+		}
+		mVisibleActivityCallbacks.clear();
+		mVisibleActivityInfos.clear();
 		onDestroy();
 		if (mInitialized) {
 			if (mWindowAdded) {
@@ -641,17 +733,24 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 		}
 	}
 
-	/* AOSP VoiceInteractionSession.setDisabledShowContext: forwards to the manager, none here */
 	public void setDisabledShowContext(int flags) {
+		if (owner != null)
+			owner.setDisabledShowContext(flags);
+		else
+			disabledContext = flags;
 	}
 
-	/* AOSP: the manager's value, 0 when it cannot be reached */
 	public int getDisabledShowContext() {
-		return 0;
+		return owner != null ? owner.getDisabledShowContext() : disabledContext;
 	}
 
 	public int getUserDisabledShowContext() {
-		return 0;
+		int disabled = 0;
+		if ("0".equals(System.getProperty("atl.settings.secure.assist_structure_enabled")))
+			disabled |= SHOW_WITH_ASSIST;
+		if ("0".equals(System.getProperty("atl.settings.secure.assist_screenshot_enabled")))
+			disabled |= SHOW_WITH_SCREENSHOT;
+		return disabled;
 	}
 
 	/* AOSP VoiceInteractionSession.show */
@@ -659,6 +758,7 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 		if (mToken == null) {
 			throw new IllegalStateException("Can't call before onCreate()");
 		}
+		doShow(args, flags & ~(getDisabledShowContext() | getUserDisabledShowContext()));
 	}
 
 	/* AOSP VoiceInteractionSession.hide */
@@ -666,6 +766,7 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 		if (mToken == null) {
 			throw new IllegalStateException("Can't call before onCreate()");
 		}
+		doHide();
 	}
 
 	public void setUiEnabled(boolean enabled) {
@@ -762,12 +863,12 @@ public class VoiceInteractionSession implements KeyEvent.Callback, ComponentCall
 
 	/* AOSP VoiceInteractionSession.finish */
 	public void finish() {
-		if (mToken == null) {
-			throw new IllegalStateException("Can't call before onCreate()");
-		}
+		doDestroy();
 	}
 
 	public void onCreate() {
+		if (mTheme == 0)
+			mTheme = com.android.internal.R.style.Theme_DeviceDefault_VoiceInteractionSession;
 	}
 
 	public void onPrepareShow(Bundle args, int showFlags) {

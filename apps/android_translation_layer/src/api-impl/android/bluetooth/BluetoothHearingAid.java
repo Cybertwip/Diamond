@@ -52,11 +52,8 @@ import java.util.List;
  * <p>Android only supports one set of connected Bluetooth Hearing Aid device at a time. Each method
  * is protected with its appropriate permission.
  */
-/*
- * ATL: this proxy has no binder service behind it (ATL has no Bluetooth service), so it is never
- * attached. Each method keeps the code path AOSP takes while getService() is null; the service branches,
- * the AIDL types and the binder callback plumbing are left out.
- */
+/* A local binder may supply common profile queries. Profile-specific
+ * operations require the platform service that BlueZ does not publish. */
 public final class BluetoothHearingAid implements BluetoothProfile {
     private static final String TAG = BluetoothHearingAid.class.getSimpleName();
 
@@ -301,6 +298,7 @@ public final class BluetoothHearingAid implements BluetoothProfile {
     @SystemApi public static final long HI_SYNC_ID_INVALID = 0;
 
     private final BluetoothAdapter mAdapter;
+    private volatile BluetoothProfile mService;
     /**
      * Create a BluetoothHearingAid proxy object for interacting with the local Bluetooth Hearing
      * Aid service.
@@ -313,14 +311,14 @@ public final class BluetoothHearingAid implements BluetoothProfile {
     @Override
     @RequiresNoPermission
     public void onServiceConnected(IBinder service) {
-        // no service binder in ATL
+        mService = BluetoothAdapter.localProfile(service, "android.bluetooth.IBluetoothHearingAid");
     }
 
     /** @hide */
     @Override
     @RequiresNoPermission
     public void onServiceDisconnected() {
-        // no service binder in ATL
+        mService = null;
     }
 
     /** @hide */
@@ -382,6 +380,9 @@ public final class BluetoothHearingAid implements BluetoothProfile {
     @Override
     @RequiresPermission("android.permission.BLUETOOTH_CONNECT")
     public @NonNull List<BluetoothDevice> getConnectedDevices() {
+        BluetoothProfile service = mService;
+        if (service != null)
+            return service.getConnectedDevices();
         if (VDBG) Log.v(TAG, "getConnectedDevices()");
         Log.w(TAG, "Proxy not attached to service");
         Log.d(TAG, Log.getStackTraceString(new Throwable()));
@@ -394,6 +395,9 @@ public final class BluetoothHearingAid implements BluetoothProfile {
     @RequiresPermission("android.permission.BLUETOOTH_CONNECT")
     @NonNull
     public List<BluetoothDevice> getDevicesMatchingConnectionStates(@NonNull int[] states) {
+        BluetoothProfile service = mService;
+        if (service != null)
+            return service.getDevicesMatchingConnectionStates(states);
         if (VDBG) Log.v(TAG, "getDevicesMatchingStates()");
         Log.w(TAG, "Proxy not attached to service");
         Log.d(TAG, Log.getStackTraceString(new Throwable()));
@@ -406,6 +410,9 @@ public final class BluetoothHearingAid implements BluetoothProfile {
     @RequiresPermission("android.permission.BLUETOOTH_CONNECT")
     @BluetoothProfile.BtProfileState
     public int getConnectionState(@NonNull BluetoothDevice device) {
+        BluetoothProfile service = mService;
+        if (service != null)
+            return service.getConnectionState(device);
         Log.w(TAG, "Proxy not attached to service");
         Log.d(TAG, Log.getStackTraceString(new Throwable()));
 

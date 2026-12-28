@@ -79,11 +79,10 @@ final class RootSurfaceControl implements AttachedSurfaceControl {
 		return new InputTransferToken(mInputToken);
 	}
 
-	/* AOSP ViewRootImpl.registerOnJankDataListener(): mSurfaceControl.addOnJankDataListener(); SurfaceFlinger has
-	 * no data for a surface that is not valid */
+	final SurfaceControl.FrameObservers frames = new SurfaceControl.FrameObservers();
 	@Override
 	public SurfaceControl.OnJankDataListenerRegistration registerOnJankDataListener(Executor executor,
 			SurfaceControl.OnJankDataListener listener) {
-		return SurfaceControl.OnJankDataListenerRegistration.NONE;
+		return frames.register(executor, listener);
 	}
 }

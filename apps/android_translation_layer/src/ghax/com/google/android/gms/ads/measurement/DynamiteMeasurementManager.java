@@ -1,26 +1,22 @@
 package com.google.android.gms.ads.measurement;
 
-import android.os.IBinder;
-import android.os.IInterface;
+import android.os.Binder;
 import android.os.Parcel;
+import android.os.RemoteException;
 
-public class DynamiteMeasurementManager implements IBinder {
-
-	@Override
-	public String getInterfaceDescriptor() {
-		return "com.google.android.gms.ads.measurement.IMeasurementManager";
+public class DynamiteMeasurementManager extends Binder {
+	public DynamiteMeasurementManager() {
+		super("com.google.android.gms.ads.measurement.IMeasurementManager");
 	}
 
 	public void initialize() {
 	}
 
 	@Override
-	public boolean transact(int code, Parcel data, Parcel reply, int flags) {
-		return true;
-	}
-
-	@Override
-	public IInterface queryLocalInterface(String descriptor) {
-		return null;
+	protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+		// Keep measurement calls local. Binder handles descriptor and dump transactions.
+		if (code >= FIRST_CALL_TRANSACTION && code <= LAST_CALL_TRANSACTION)
+			return true;
+		return super.onTransact(code, data, reply, flags);
 	}
 }

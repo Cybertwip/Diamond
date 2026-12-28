@@ -205,6 +205,72 @@ public class ConnectivityTest extends TestCase {
 		assertTrue(wanted.satisfiedByNetworkCapabilities(actual.setLinkDownstreamBandwidthKbps(2000)));
 	}
 
+	public void testRequestUidScopeAndOwnership() {
+		int uid = android.os.Process.myUid();
+		NetworkCapabilities other = new NetworkCapabilities().setSingleUid(uid + 1);
+		NetworkRequest.Builder builder = new NetworkRequest.Builder();
+		NetworkRequest app = builder.build();
+		NetworkRequest any = builder.setIncludeOtherUidNetworks(true).build();
+		assertFalse(app.canBeSatisfiedBy(other));
+		assertTrue(any.canBeSatisfiedBy(other));
+		assertFalse(any.equals(app));
+		assertEquals(app, builder.setIncludeOtherUidNetworks(false).build());
+		assertTrue(new NetworkRequest.Builder(app).clearCapabilities().build().canBeSatisfiedBy(other));
+		assertTrue(app.canBeSatisfiedBy(other.setOwnerUid(uid)));
+		assertFalse(other.appliesToUid(uid));
+		assertTrue(app.canBeSatisfiedBy(new NetworkCapabilities()));
+
+		Parcel parcel = Parcel.obtain();
+		try {
+			app.writeToParcel(parcel, 0);
+			any.writeToParcel(parcel, 0);
+			parcel.setDataPosition(0);
+			NetworkRequest copy = NetworkRequest.CREATOR.createFromParcel(parcel);
+			assertEquals(app, copy);
+			assertEquals(app.hashCode(), copy.hashCode());
+			assertFalse(copy.canBeSatisfiedBy(other.setOwnerUid(-1)));
+			assertEquals(any, NetworkRequest.CREATOR.createFromParcel(parcel));
+			assertEquals(0, parcel.dataAvail());
+		} finally {
+			parcel.recycle();
+		}
+	}
+
+	public void testUidRangeCoverageAndCopies() {
+		HashSet<android.util.Range<Integer>> ranges = new HashSet<>();
+		ranges.add(new android.util.Range<>(10, 20));
+		NetworkCapabilities network = new NetworkCapabilities().setUids(ranges);
+		NetworkCapabilities copy = new NetworkCapabilities(network);
+		ranges.clear();
+		network.getUids().clear();
+		assertTrue(network.appliesToUid(10));
+		assertTrue(network.appliesToUid(20));
+		assertFalse(network.appliesToUid(21));
+		assertTrue(network.appliesToUidRange(new UidRange(12, 17)));
+		assertFalse(network.appliesToUidRange(new UidRange(9, 17)));
+		network.setUids(ranges);
+		assertFalse(network.appliesToUid(10));
+		assertTrue(copy.appliesToUid(10));
+		assertFalse(copy.satisfiedByNetworkCapabilities(network));
+		assertTrue(copy.satisfiedByNetworkCapabilities(network.setUids(null)));
+	}
+
+	public void testNoBackgroundPolicyOrWatchlist() {
+		ConnectivityManager manager = new ConnectivityManager();
+		assertEquals(ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED, manager.getRestrictBackgroundStatus());
+		assertNull(manager.getNetworkWatchlistConfigHash());
+	}
+
+	public void testUnpreparedVpn() {
+		VpnService service = new VpnService();
+		assertFalse(service.isAlwaysOn());
+		assertFalse(service.isLockdownEnabled());
+		assertFalse(service.setUnderlyingNetworks(null));
+		assertFalse(service.setUnderlyingNetworks(new Network[] {new Network()}));
+		assertNotNull(VpnService.prepare(service));
+		assertNull(service.new Builder().setSession("test").establish());
+	}
+
 	@SuppressWarnings("deprecation")
 	public void testLegacySpecifiers() {
 		NetworkRequest.Builder b = new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET);

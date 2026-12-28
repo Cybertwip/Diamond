@@ -8,16 +8,14 @@ public class TextToSpeech {
 	public static final int ERROR = -1;
 
 	private final Context mContext;
+	private final Handler mHandler = new Handler(Looper.getMainLooper());
+	private volatile UtteranceProgressListener mUtteranceProgressListener;
 	private final java.util.Map<String, android.net.Uri> mEarcons = new java.util.HashMap<>();
 
 	public TextToSpeech(Context context, TextToSpeech.OnInitListener listener) {
 		mContext = context;
-		new Handler(Looper.getMainLooper()).post(new Runnable() {
-			@Override
-			public void run() {
-				listener.onInit(ERROR);
-			}
-		});
+		if (listener != null)
+			mHandler.post(() -> listener.onInit(ERROR));
 	}
 
 	/* AOSP TextToSpeech(Context, OnInitListener, String engine): the engine package is looked up, which fails as
@@ -26,16 +24,19 @@ public class TextToSpeech {
 		this(context, listener);
 	}
 
+	@Deprecated
 	public int setOnUtteranceCompletedListener(TextToSpeech.OnUtteranceCompletedListener listener) {
-		return ERROR;
+		return setOnUtteranceProgressListener(UtteranceProgressListener.from(listener));
 	}
 
 	public int setOnUtteranceProgressListener(UtteranceProgressListener listener) {
-		return ERROR;
+		mUtteranceProgressListener = listener;
+		return SUCCESS;
 	}
 
-	/* AOSP TextToSpeech.shutdown(): without a bound engine there is nothing to disconnect */
 	public void shutdown() {
+		mHandler.removeCallbacksAndMessages(null);
+		mUtteranceProgressListener = null;
 	}
 
 	/* AOSP TextToSpeech results and queue modes */

@@ -121,9 +121,9 @@ public class WorkSource implements Parcelable {
      *
      * @hide
      */
-    /* AOSP reads Settings.Global.CHAINED_BATTERY_ATTRIBUTION_ENABLED (default 0); ATL has no such setting */
     public static boolean isChainedBatteryAttributionEnabled(Context context) {
-        return false;
+        return android.provider.Settings.Global.getInt(context.getContentResolver(),
+                "chained_battery_attribution_enabled", 0) == 1;
     }
 
     /**

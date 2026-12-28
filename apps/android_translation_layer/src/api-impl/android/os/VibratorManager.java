@@ -13,11 +13,13 @@ public class VibratorManager {
 	}
 
 	public int[] getVibratorIds() {
-		return new int[] {0};
+		Vibrator vibrator = getDefaultVibrator();
+		return vibrator.hasVibrator() ? new int[] {vibrator.getId()} : new int[0];
 	}
 
 	public Vibrator getVibrator(int vibratorId) {
-		return vibratorId == 0 ? getDefaultVibrator() : new NullVibrator();
+		Vibrator vibrator = getDefaultVibrator();
+		return vibrator.hasVibrator() && vibratorId == vibrator.getId() ? vibrator : new NullVibrator();
 	}
 
 	public Vibrator getDefaultVibrator() {

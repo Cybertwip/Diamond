@@ -1,6 +1,7 @@
 package android.media;
 
 import android.content.Context;
+import android.media.audiofx.HapticGenerator;
 import android.net.Uri;
 import android.database.Cursor;
 import android.provider.MediaStore;
@@ -114,6 +115,7 @@ public class Ringtone {
 			mLocalPlayer.setLooping(mIsLooping);
 			mLocalPlayer.setVolume(mVolume, mVolume);
 			mLocalPlayer.prepare();
+			applyHapticGenerator();
 		} catch (IOException | RuntimeException e) {
 			/* AOSP catches SecurityException and IOException; ATL's MediaPlayer also fails some URIs it
 			 * cannot resolve with runtime exceptions */
@@ -142,7 +144,11 @@ public class Ringtone {
 		return false;
 	}
 
-	private void destroyLocalPlayer() {
+	private synchronized void destroyLocalPlayer() {
+		if (hapticGenerator != null) {
+			hapticGenerator.release();
+			hapticGenerator = null;
+		}
 		if (mLocalPlayer != null) {
 			MediaPlayer player = mLocalPlayer;
 			mLocalPlayer = null;
@@ -154,8 +160,25 @@ public class Ringtone {
 	@Override protected void finalize() {
 		destroyLocalPlayer();
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean isHapticGeneratorEnabled() { return false; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public boolean setHapticGeneratorEnabled(boolean arg0) { return false; }
+	private HapticGenerator hapticGenerator;
+	private boolean hapticGeneratorEnabled;
+
+	private synchronized void applyHapticGenerator() {
+		if (mLocalPlayer == null) return;
+		if (hapticGenerator == null && hapticGeneratorEnabled)
+			hapticGenerator = HapticGenerator.create(mLocalPlayer.getAudioSessionId());
+		if (hapticGenerator != null)
+			hapticGenerator.setEnabled(hapticGeneratorEnabled);
+	}
+
+	public synchronized boolean isHapticGeneratorEnabled() {
+		return hapticGeneratorEnabled;
+	}
+
+	public synchronized boolean setHapticGeneratorEnabled(boolean enabled) {
+		if (!HapticGenerator.isAvailable()) return false;
+		hapticGeneratorEnabled = enabled;
+		applyHapticGenerator();
+		return true;
+	}
 }

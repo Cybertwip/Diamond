@@ -51,6 +51,12 @@ public class BatteryManager {
 	public static final int BATTERY_PROPERTY_CAPACITY = 4;
 	public static final int BATTERY_PROPERTY_ENERGY_COUNTER = 5;
 	public static final int BATTERY_PROPERTY_STATUS = 6;
+	public static final int BATTERY_PROPERTY_MANUFACTURING_DATE = 7;
+	public static final int BATTERY_PROPERTY_FIRST_USAGE_DATE = 8;
+	public static final int BATTERY_PROPERTY_CHARGING_POLICY = 9;
+	public static final int BATTERY_PROPERTY_STATE_OF_HEALTH = 10;
+	public static final int BATTERY_PROPERTY_SERIAL_NUMBER = 11;
+	public static final int BATTERY_PROPERTY_PART_STATUS = 12;
 
 	private static final File POWER_SUPPLY = new File("/sys/class/power_supply");
 	private static final int LOW_LEVEL = 15; // config_lowBatteryWarningLevel of AOSP
@@ -182,6 +188,7 @@ public class BatteryManager {
 	}
 
 	public long getLongProperty(int id) {
+		checkPropertyAccess(id);
 		State s = state();
 		switch (id) {
 			case BATTERY_PROPERTY_CHARGE_COUNTER: return s.charge;
@@ -194,9 +201,17 @@ public class BatteryManager {
 		}
 	}
 
-	/* AOSP getStringProperty(): queryStringProperty() yields null for a property the battery does not report; ATL
-	 * reports no string properties */
+	// Android 16 BatteryPropertiesRegistrar checks extended properties before
+	// consulting the supply. Never read a device identifier from host sysfs.
+	private static void checkPropertyAccess(int id) {
+		if (id >= BATTERY_PROPERTY_MANUFACTURING_DATE && id <= BATTERY_PROPERTY_PART_STATUS
+				&& android.app.ActivityThread.currentApplication().checkSelfPermission(android.Manifest.permission.BATTERY_STATS)
+						!= android.content.pm.PackageManager.PERMISSION_GRANTED)
+			throw new SecurityException(android.Manifest.permission.BATTERY_STATS);
+	}
+
 	public String getStringProperty(int id) {
+		checkPropertyAccess(id);
 		return null;
 	}
 

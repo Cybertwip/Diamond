@@ -1,6 +1,14 @@
 package android.os;
 
+import android.app.ActivityThread;
+import android.app.AppOpsManager;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.provider.Settings;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayDeque;
+import java.util.Objects;
 import java.io.ByteArrayInputStream;
 import java.io.Closeable;
 import java.io.File;
@@ -124,8 +132,8 @@ public class DropBoxManager {
 		public String getText(int maxBytes) {
 			if ((mFlags & IS_TEXT) == 0)
 				return null;
-			if (mData != null)
-				return new String(mData, 0, Math.min(maxBytes, mData.length));
+			if (mData != null && (mFlags & IS_GZIPPED) == 0)
+				return new String(mData, 0, Math.min(maxBytes, mData.length), StandardCharsets.UTF_8);
 
 			InputStream is = null;
 			try {
@@ -197,33 +205,110 @@ public class DropBoxManager {
 		}
 	}
 
-	/* AOSP: protected; public here because SystemServiceRegistry (android.app) creates it */
-	public DropBoxManager() {}
+	// Bounded, process-local storage. Reading it is guarded even for entries the caller submitted.
+	private static final int MAX_BYTES = 10 * 1024 * 1024;
+	private static final int MAX_ENTRIES = 1000;
+	private static final Store store = new Store();
 
-	/* AOSP DropBoxManager.getNextEntry asks DropBoxManagerService; ATL has none, so there is no entry. */
-	public Entry getNextEntry(String tag, long msec) {
-		return null;
+	static final class Store {
+		private final ArrayDeque<Entry> entries = new ArrayDeque<>();
+		private int bytes;
+		private long timestamp;
+
+		synchronized void add(String tag, byte[] data, int flags) {
+			int length = data == null ? 0 : data.length;
+			while (entries.size() >= MAX_ENTRIES || bytes > MAX_BYTES - length) {
+				Entry old = entries.removeFirst();
+				if (old.mData != null) bytes -= old.mData.length;
+			}
+			timestamp = Math.max(System.currentTimeMillis(), timestamp + 1);
+			entries.addLast(data == null ? new Entry(tag, timestamp)
+			    : new Entry(tag, timestamp, data.clone(), flags));
+			bytes += length;
+		}
+
+		synchronized Entry next(String tag, long after) {
+			for (Entry entry : entries) {
+				if (entry.mTimeMillis > after && (tag == null || tag.equals(entry.mTag))) {
+					return new Entry(entry.mTag, entry.mTimeMillis,
+					    entry.mData == null ? null : entry.mData.clone(), entry.mFlags);
+				}
+			}
+			return null;
+		}
 	}
 
-	/* AOSP addText/addData/addFile/isTagEnabled hand over to DropBoxManagerService; ATL has none, so the
-	 * entry is dropped, like one for a blocked tag, after AOSP's argument checks. */
+	public DropBoxManager() {}
+
+	// Android 16 DropBoxManagerService checks PEEK_DROPBOX_DATA first, then the
+	// target-specific read permission and the usage-stats AppOp.
+	static boolean canRead(Context context) {
+		if (context.checkSelfPermission("android.permission.PEEK_DROPBOX_DATA") == PackageManager.PERMISSION_GRANTED)
+			return true;
+		int target = context.getApplicationInfo().targetSdkVersion;
+		String permission = target >= 35 ? "android.permission.READ_DROPBOX_DATA" : "android.permission.READ_LOGS";
+		if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED)
+			throw new SecurityException("Requires " + permission);
+		AppOpsManager ops = context.getSystemService(AppOpsManager.class);
+		int mode = ops == null ? AppOpsManager.MODE_DEFAULT : ops.noteOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
+		    Process.myUid(), context.getOpPackageName(), context.getAttributionTag(), null);
+		if (mode == AppOpsManager.MODE_DEFAULT) {
+			if (context.checkSelfPermission("android.permission.PACKAGE_USAGE_STATS") != PackageManager.PERMISSION_GRANTED)
+				throw new SecurityException("Requires android.permission.PACKAGE_USAGE_STATS");
+			return true;
+		}
+		return mode == AppOpsManager.MODE_ALLOWED;
+	}
+
+	public Entry getNextEntry(String tag, long msec) {
+		Context context = ActivityThread.currentApplication();
+		try {
+			return canRead(context) ? store.next(tag, msec) : null;
+		} catch (SecurityException denied) {
+			if (context.getApplicationInfo().targetSdkVersion >= 28) throw denied;
+			return null;
+		}
+	}
+
 	public void addText(String tag, String data) {
-		addData(tag, data.getBytes(java.nio.charset.StandardCharsets.UTF_8), IS_TEXT);
+		addData(tag, data.getBytes(StandardCharsets.UTF_8), IS_TEXT);
+	}
+
+	private boolean accept(String tag, int flags) {
+		Objects.requireNonNull(tag);
+		if ((flags & IS_EMPTY) != 0) throw new IllegalArgumentException("Cannot add an empty entry");
+		return isTagEnabled(tag);
 	}
 
 	public void addData(String tag, byte[] data, int flags) {
-		if (data == null)
-			throw new NullPointerException("data == null");
+		Objects.requireNonNull(data, "data == null");
+		if (accept(tag, flags)) store.add(tag, data.length > MAX_BYTES ? null : data, flags);
 	}
 
 	public void addFile(String tag, File file, int flags) throws IOException {
-		if (file == null)
-			throw new NullPointerException("file == null");
-		/* AOSP opens the file read-only first, so a missing file throws here as well */
-		new java.io.FileInputStream(file).close();
+		try (InputStream input = new java.io.FileInputStream(Objects.requireNonNull(file))) {
+			if (!accept(tag, flags)) return;
+			ByteArrayOutputStream output = new ByteArrayOutputStream();
+			byte[] buffer = new byte[8192];
+			for (int n; (n = input.read(buffer)) != -1;) {
+				if (output.size() + n > MAX_BYTES) {
+					store.add(tag, null, flags);
+					return;
+				}
+				output.write(buffer, 0, n);
+			}
+			store.add(tag, output.toByteArray(), flags);
+		}
+	}
+
+	static boolean tagEnabled(String tag, String setting) {
+		if ("data_app_wtf".equals(tag) || "system_app_wtf".equals(tag) || "system_server_wtf".equals(tag))
+			return "enabled".equals(setting);
+		return !"disabled".equals(setting);
 	}
 
 	public boolean isTagEnabled(String tag) {
-		return false;
+		String value = Settings.Global.getString(ActivityThread.currentApplication().getContentResolver(), "dropbox:" + tag);
+		return tagEnabled(tag, value);
 	}
 }

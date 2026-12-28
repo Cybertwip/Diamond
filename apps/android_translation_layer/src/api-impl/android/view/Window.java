@@ -17,6 +17,9 @@ import android.util.DisplayMetrics;
 import android.util.SparseArray;
 import android.util.TypedValue;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.Toolbar;
 import android.window.OnBackInvokedDispatcher;
 import android.window.WindowOnBackInvokedDispatcher;
@@ -853,9 +856,9 @@ public class Window {
 		} else
 			setFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR, flagsToUpdate);
 		/* the features of the theme, as PhoneWindow.generateLayout() asks for them */
-		if (a.getBoolean(com.android.internal.R.styleable.Window_windowNoTitle, false))
+		if (!hasFeature(FEATURE_CUSTOM_TITLE) && a.getBoolean(com.android.internal.R.styleable.Window_windowNoTitle, false))
 			requestFeatureInternal(FEATURE_NO_TITLE);
-		else if (a.getBoolean(com.android.internal.R.styleable.Window_windowActionBar, false))
+		else if (!hasFeature(FEATURE_CUSTOM_TITLE) && a.getBoolean(com.android.internal.R.styleable.Window_windowActionBar, false))
 			requestFeatureInternal(FEATURE_ACTION_BAR);
 		if (a.getBoolean(com.android.internal.R.styleable.Window_windowActionBarOverlay, false))
 			requestFeatureInternal(FEATURE_ACTION_BAR_OVERLAY);
@@ -909,6 +912,7 @@ public class Window {
 			}
 		}
 		a.recycle();
+		installTitleFeatures();
 	}
 
 	/* AOSP PhoneWindow.installDecor(): the decor layout's action bar gets the window's callback, title, features
@@ -1264,18 +1268,135 @@ public class Window {
 		return mFeatures;
 	}
 
-	/* AOSP PhoneWindow.setFeatureInt() -> onIntChanged() and setFeatureDrawableResource() -> onDrawableChanged()
-	 * change the progress bars, custom title container and icons of the title bar layout (screen_title*.xml);
-	 * ATL's decor has no such title bar, so there is no view to update */
-	public void setFeatureInt(int featureId, int value) {}
+	public static final int PROGRESS_VISIBILITY_ON = -1;
+	public static final int PROGRESS_VISIBILITY_OFF = -2;
+	public static final int PROGRESS_INDETERMINATE_ON = -3;
+	public static final int PROGRESS_INDETERMINATE_OFF = -4;
+	public static final int PROGRESS_START = 0;
+	public static final int PROGRESS_END = 10000;
+	public static final int PROGRESS_SECONDARY_START = 20000;
+	public static final int PROGRESS_SECONDARY_END = 30000;
 
-	public void setFeatureDrawableResource(int featureId, int resId) {}
+	private ProgressBar horizontalProgress, circularProgress;
+	private ImageView leftIcon, rightIcon;
+	private FrameLayout customTitle;
 
-	public void setFeatureDrawableUri(int featureId, android.net.Uri uri) {}
+	// Keep title features outside android.R.id.content so replacing content preserves them.
+	private void installTitleFeatures() {
+		boolean icons = hasFeature(FEATURE_LEFT_ICON) || hasFeature(FEATURE_RIGHT_ICON);
+		if (!icons && !hasFeature(FEATURE_CUSTOM_TITLE) && !hasFeature(FEATURE_PROGRESS)
+				&& !hasFeature(FEATURE_INDETERMINATE_PROGRESS)) return;
+		int fill = ViewGroup.LayoutParams.MATCH_PARENT, wrap = ViewGroup.LayoutParams.WRAP_CONTENT;
+		LinearLayout column = new LinearLayout(context);
+		column.setOrientation(LinearLayout.VERTICAL);
+		if (hasFeature(FEATURE_CUSTOM_TITLE)) {
+			customTitle = new FrameLayout(context);
+			customTitle.setId(com.android.internal.R.id.title_container);
+			column.addView(customTitle, fill, wrap);
+		} else if (icons || hasFeature(FEATURE_INDETERMINATE_PROGRESS)) {
+			LinearLayout row = new LinearLayout(context);
+			row.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+			if (hasFeature(FEATURE_LEFT_ICON)) {
+				leftIcon = titleIcon(com.android.internal.R.id.left_icon);
+				row.addView(leftIcon, wrap, wrap);
+			}
+			if (icons) {
+				mTitleView = new android.widget.TextView(context);
+				mTitleView.setId(com.android.internal.R.id.title);
+				mTitleView.setSingleLine();
+				mTitleView.setText(mTitle);
+				row.addView(mTitleView, new LinearLayout.LayoutParams(0, wrap, 1));
+			}
+			if (hasFeature(FEATURE_RIGHT_ICON)) {
+				rightIcon = titleIcon(com.android.internal.R.id.right_icon);
+				row.addView(rightIcon, wrap, wrap);
+			}
+			if (hasFeature(FEATURE_INDETERMINATE_PROGRESS)) {
+				circularProgress = new ProgressBar(context, null, android.R.attr.progressBarStyleSmall);
+				circularProgress.setId(com.android.internal.R.id.progress_circular);
+				circularProgress.setVisibility(View.GONE);
+				row.addView(circularProgress, wrap, wrap);
+			}
+			column.addView(row, fill, wrap);
+		}
+		if (hasFeature(FEATURE_PROGRESS)) {
+			horizontalProgress = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
+			horizontalProgress.setId(com.android.internal.R.id.progress_horizontal);
+			horizontalProgress.setMax(PROGRESS_END);
+			horizontalProgress.setVisibility(View.GONE);
+			column.addView(horizontalProgress, fill, wrap);
+		}
+		if (mContentParent == decorView) {
+			decorView.setId(View.NO_ID);
+			mContentParent = new FrameLayout(context);
+			mContentParent.setId(android.R.id.content);
+			column.addView(mContentParent, new LinearLayout.LayoutParams(fill, 0, 1));
+			decorView.addView(column, fill, fill);
+		} else {
+			// Action-bar layouts supply their own content container.
+			decorView.addView(column, fill, wrap);
+		}
+	}
 
-	public void setFeatureDrawable(int featureId, Drawable drawable) {}
+	private ImageView titleIcon(int id) {
+		ImageView view = new ImageView(context);
+		view.setId(id);
+		view.setVisibility(View.GONE);
+		return view;
+	}
 
-	public void setFeatureDrawableAlpha(int featureId, int alpha) {}
+	public void setFeatureInt(int featureId, int value) {
+		if (!hasFeature(featureId)) return;
+		installDecor();
+		if (featureId == FEATURE_CUSTOM_TITLE && customTitle != null) {
+			customTitle.removeAllViews();
+			LayoutInflater.from(context).inflate(value, customTitle);
+			return;
+		}
+		if (featureId != FEATURE_PROGRESS && featureId != FEATURE_INDETERMINATE_PROGRESS) return;
+		if (value == PROGRESS_VISIBILITY_ON || value == PROGRESS_VISIBILITY_OFF) {
+			int visibility = value == PROGRESS_VISIBILITY_ON ? View.VISIBLE : View.GONE;
+			if (circularProgress != null) circularProgress.setVisibility(visibility);
+			if (horizontalProgress != null) horizontalProgress.setVisibility(visibility);
+		} else if (horizontalProgress != null) {
+			if (value == PROGRESS_INDETERMINATE_ON || value == PROGRESS_INDETERMINATE_OFF)
+				horizontalProgress.setIndeterminate(value == PROGRESS_INDETERMINATE_ON);
+			else if (value >= PROGRESS_START && value <= PROGRESS_END) {
+				horizontalProgress.setProgress(value);
+				horizontalProgress.setVisibility(value == PROGRESS_END ? View.INVISIBLE : View.VISIBLE);
+			} else if (value >= PROGRESS_SECONDARY_START && value <= PROGRESS_SECONDARY_END)
+				horizontalProgress.setSecondaryProgress(value - PROGRESS_SECONDARY_START);
+		}
+	}
+
+	private ImageView featureIcon(int featureId) {
+		if (!hasFeature(featureId)) throw new IllegalStateException("Feature not requested: " + featureId);
+		installDecor();
+		return featureId == FEATURE_LEFT_ICON ? leftIcon : featureId == FEATURE_RIGHT_ICON ? rightIcon : null;
+	}
+
+	public void setFeatureDrawableResource(int featureId, int resId) {
+		setFeatureDrawable(featureId, resId == 0 ? null : context.getDrawable(resId));
+	}
+
+	public void setFeatureDrawableUri(int featureId, android.net.Uri uri) {
+		ImageView icon = featureIcon(featureId);
+		if (icon == null) return;
+		icon.setImageURI(uri);
+		icon.setVisibility(icon.getDrawable() == null ? View.GONE : View.VISIBLE);
+	}
+
+	public void setFeatureDrawable(int featureId, Drawable drawable) {
+		ImageView icon = featureIcon(featureId);
+		if (icon == null) return;
+		icon.setImageDrawable(drawable);
+		icon.setVisibility(drawable == null ? View.GONE : View.VISIBLE);
+	}
+
+	public void setFeatureDrawableAlpha(int featureId, int alpha) {
+		ImageView icon = featureIcon(featureId);
+		if (icon != null) icon.setImageAlpha(alpha);
+	}
 
 	/* AOSP PhoneWindow.takeKeyEvents() */
 	public void takeKeyEvents(boolean get) {
@@ -1354,7 +1475,26 @@ public class Window {
 		dispatchWindowAttributesChanged(params);
 	}
 
-	public void takeSurface(SurfaceHolder.Callback2 callback) {}
+	private SurfaceView takenSurface;
+	private SurfaceHolder.Callback2 surfaceCallback;
+
+	public void takeSurface(SurfaceHolder.Callback2 callback) {
+		if (surfaceCallback == callback) return;
+		// Remove while the old callback is still registered to deliver surfaceDestroyed.
+		if (takenSurface != null) {
+			decorView.removeView(takenSurface);
+			takenSurface.getHolder().removeCallback(surfaceCallback);
+			takenSurface = null;
+		}
+		surfaceCallback = callback;
+		if (callback != null) {
+			installDecor();
+			takenSurface = new SurfaceView(context);
+			takenSurface.getHolder().addCallback(callback);
+			decorView.addView(takenSurface, new FrameLayout.LayoutParams(
+					ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+		}
+	}
 
 	/* AOSP PhoneWindow.setStatusBarColor()/setNavigationBarColor(): ATL's window has no system bars to color, the
 	 * colors are kept for the getters (initially the theme's, as PhoneWindow.generateLayout() reads them) */

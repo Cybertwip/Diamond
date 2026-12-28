@@ -70,7 +70,7 @@ public class DumpHeapProvider extends ContentProvider {
 		synchronized (sLock) {
 			String path = uri.getEncodedPath();
 			final String tag = Uri.decode(path);
-			if (tag.equals("/java")) {
+			if ("/java".equals(tag) && sHeapDumpJavaFile != null && "r".equals(mode)) {
 				return ParcelFileDescriptor.open(sHeapDumpJavaFile,
 				                                 ParcelFileDescriptor.MODE_READ_ONLY);
 			} else {
@@ -81,7 +81,6 @@ public class DumpHeapProvider extends ContentProvider {
 
 	@Override
 	public AssetFileDescriptor openAssetFile(Uri uri, String mode) throws FileNotFoundException {
-		// TODO Auto-generated method stub
-		throw new UnsupportedOperationException("Unimplemented method 'openAssetFile'");
+		return super.openAssetFile(uri, mode);
 	}
 }

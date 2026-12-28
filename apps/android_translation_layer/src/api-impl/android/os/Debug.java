@@ -1428,9 +1428,22 @@ public final class Debug {
 		return VMDebug.getMethodTracingMode();
 	}
 
-	public static void startNativeTracing() {}
+	private static void setEmulatorTracing(boolean enabled) {
+		try (java.io.OutputStream out = new java.io.FileOutputStream("/sys/qemu_trace/state")) {
+			out.write(enabled ? '1' : '0');
+			out.write('\n');
+		} catch (java.io.IOException | SecurityException ignored) {
+			// Debug.startNativeTracing and stopNativeTracing tolerate non-emulator systems.
+		}
+	}
 
-	public static void stopNativeTracing() {}
+	public static void startNativeTracing() {
+		setEmulatorTracing(true);
+	}
+
+	public static void stopNativeTracing() {
+		setEmulatorTracing(false);
+	}
 
 	/* AOSP Debug.getCaller()/getCallers() */
 	private static String getCaller(StackTraceElement callStack[], int depth) {

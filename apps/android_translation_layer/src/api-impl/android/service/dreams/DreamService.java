@@ -34,11 +34,7 @@ import android.view.accessibility.AccessibilityEvent;
 
 /**
  * Extend this class to implement a custom dream (available to the user as a "Daydream").
- * AOSP core/java/android/service/dreams/DreamService.java. In AOSP the dream manager binds the service
- * through IDreamService.attach(), which creates the window and calls onAttachedToWindow() and
- * onDreamingStarted(); ATL has no dream manager, so the service stays unattached, as AOSP's before
- * attach(): no window (getWindow() null), no dream token. Dozing, overlay and activity based parts are
- * not ported. setContentView(int) and setContentView(View, LayoutParams) are done here, ATL Window has no such method.
+ * A local dream host supplies a window or attaches a windowless service.
  */
 public class DreamService extends Service implements Window.Callback {
 
@@ -295,29 +291,79 @@ public class DreamService extends Service implements Window.Callback {
 		finish();
 	}
 
-	@Override
-	public final IBinder onBind(Intent intent) {
-		/* kein IDreamService-Stub, niemand bindet */
-		return null;
+	private final DreamBinder binder = new DreamBinder();
+
+	/** @hide Local dream host. */
+	public final class DreamBinder extends android.os.Binder {
+		private boolean attached;
+		private Runnable redirect;
+		private Window.Callback previous;
+
+		private DreamBinder() {}
+
+		public void attach(Window window, Runnable redirectWake) {
+			if (attached || mFinished)
+				throw new IllegalStateException();
+			if (window == null && !mWindowless)
+				throw new IllegalArgumentException();
+			mWindow = window;
+			redirect = redirectWake;
+			attached = true;
+			if (window != null) {
+				previous = window.getCallback();
+				window.setCallback(DreamService.this);
+				int full = LayoutParams.FLAG_FULLSCREEN;
+				int bright = LayoutParams.FLAG_KEEP_SCREEN_ON;
+				applyWindowFlags((mFullscreen ? full : 0) | (mScreenBright ? bright : 0), full | bright);
+				onAttachedToWindow();
+			}
+			onDreamingStarted();
+		}
+
+		public void detach() {
+			if (!attached)
+				return;
+			attached = false;
+			redirect = null;
+			try {
+				onDreamingStopped();
+				if (mWindow != null)
+					onDetachedFromWindow();
+			} finally {
+				if (mWindow != null && mWindow.getCallback() == DreamService.this)
+					mWindow.setCallback(previous);
+				previous = null;
+				mWindow = null;
+			}
+		}
 	}
 
-	/* AOSP DreamService.finish: with no dream token ("finish() called when not attached") only stopSelf() */
+	@Override public final IBinder onBind(Intent intent) {
+		return binder;
+	}
+
+	@Override public boolean onUnbind(Intent intent) {
+		binder.detach();
+		return false;
+	}
+
 	public final void finish() {
-		if (mFinished) {
+		if (mFinished)
 			return;
-		}
 		mFinished = true;
+		binder.detach();
 		stopSelf();
 	}
 
-	/* AOSP DreamService.wakeUp() -> wakeUp(false); there is no overlay/dream manager to redirect to, so
-	 * it ends in finish() */
 	public final void wakeUp() {
-		finish();
+		if (getRedirectWake())
+			binder.redirect.run();
+		else
+			onWakeUp();
 	}
 
 	public boolean getRedirectWake() {
-		return false;
+		return binder.attached && binder.redirect != null;
 	}
 
 	/* AOSP DreamService.applyWindowFlags: only acts on an existing window */

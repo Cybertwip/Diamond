@@ -233,6 +233,10 @@ extern "C" {
 #define android_view_SurfaceView_TEXT_DIRECTION_LTR 3L
 #undef android_view_SurfaceView_TEXT_DIRECTION_RTL
 #define android_view_SurfaceView_TEXT_DIRECTION_RTL 4L
+#undef android_view_SurfaceView_PFLAG_DIRTY
+#define android_view_SurfaceView_PFLAG_DIRTY 2097152L
+#undef android_view_SurfaceView_PFLAG_ANIMATION_STARTED
+#define android_view_SurfaceView_PFLAG_ANIMATION_STARTED 65536L
 #undef android_view_SurfaceView_PFLAG_FORCE_LAYOUT
 #define android_view_SurfaceView_PFLAG_FORCE_LAYOUT 4096L
 #undef android_view_SurfaceView_PFLAG_LAYOUT_REQUIRED
@@ -391,6 +395,22 @@ extern "C" {
 #define android_view_SurfaceView_APPLICATION_MEDIA_OVERLAY_SUBLAYER -1L
 #undef android_view_SurfaceView_APPLICATION_PANEL_SUBLAYER
 #define android_view_SurfaceView_APPLICATION_PANEL_SUBLAYER 1L
+/*
+ * Class:     android_view_SurfaceView
+ * Method:    nativeUpdateLayer
+ * Signature: (JJFFIIIF)V
+ */
+JNIEXPORT void JNICALL Java_android_view_SurfaceView_nativeUpdateLayer
+  (JNIEnv *, jclass, jlong, jlong, jfloat, jfloat, jint, jint, jint, jfloat);
+
+/*
+ * Class:     android_view_SurfaceView
+ * Method:    nativeSetBufferSize
+ * Signature: (JII)V
+ */
+JNIEXPORT void JNICALL Java_android_view_SurfaceView_nativeSetBufferSize
+  (JNIEnv *, jclass, jlong, jint, jint);
+
 /*
  * Class:     android_view_SurfaceView
  * Method:    native_constructor

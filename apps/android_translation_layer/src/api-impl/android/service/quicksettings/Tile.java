@@ -8,9 +8,7 @@ import android.os.Parcelable;
 import android.text.TextUtils;
 import android.util.Log;
 
-/* AOSP core/java/android/service/quicksettings/Tile.java (android-16). The tile is handed out by the quick
- * settings host (SystemUI) when it binds a TileService; ATL has no such host, so a Tile only exists when the app
- * creates or unparcels one, and updateTile() has no service to report to. */
+/** A quick settings tile. Only a tile attached by its host can report changes. */
 public final class Tile implements Parcelable {
 	private static final String TAG = "Tile";
 
@@ -19,6 +17,12 @@ public final class Tile implements Parcelable {
 	public static final int STATE_ACTIVE = 2;
 
 	private IBinder mToken;
+	private TileService.Host mHost;
+
+	void attach(TileService.Host host, IBinder token) {
+		mHost = host;
+		mToken = token;
+	}
 	private Icon mIcon;
 	private CharSequence mLabel;
 	private CharSequence mSubtitle;
@@ -88,9 +92,11 @@ public final class Tile implements Parcelable {
 		return 0;
 	}
 
-	/* AOSP: mService.updateQsTile(this, mToken); no quick settings host here */
 	public void updateTile() {
-		Log.e(TAG, "Couldn't update tile");
+		if (mHost != null)
+			mHost.updateTile(mToken, this);
+		else
+			Log.e(TAG, "Couldn't update tile");
 	}
 
 	public PendingIntent getActivityLaunchForClick() {

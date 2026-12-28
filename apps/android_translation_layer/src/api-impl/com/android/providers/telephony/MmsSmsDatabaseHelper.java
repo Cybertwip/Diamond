@@ -1854,7 +1854,9 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
 
     private void logException(
             Throwable ex, int oldVersion, int currentVersion, int upgradeVersion) {
-        /* ATL: TelephonyStatsLog.write(MMS_SMS_DATABASE_HELPER_ON_UPGRADE_FAILED, ...) dropped, ATL has no statsd */
+        // ATL has no statsd. Keep migration metadata in the provider log without message data.
+        Log.e(TAG, "Database upgrade from " + oldVersion + " to " + currentVersion
+                + " failed at version " + upgradeVersion + " (" + ex.getClass().getName() + ")");
     }
 
     public SQLiteDatabase wipeDbOnFailedUpgrade(SQLiteDatabase db) {

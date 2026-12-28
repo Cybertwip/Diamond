@@ -1642,6 +1642,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 
 	@Export
 	public void draw(Canvas canvas) {
+		RootSurfaceControl owner = rootSurfaceControl;
+		long start = owner != null && canvas instanceof GskCanvas && !((GskCanvas)canvas).offscreen
+				? owner.frames.begin() : 0;
+		drawFrame(canvas);
+		if (start != 0) owner.frames.finish(start);
+	}
+
+	private void drawFrame(Canvas canvas) {
 		mPrivateFlags &= ~PFLAG_DIRTY;
 		// Only a real on-window display list can establish the renderer for this view.
 		if (canvas instanceof GskCanvas && !((GskCanvas) canvas).offscreen)
@@ -4881,6 +4889,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
 			onVisibilityAggregated(false);
 		}
 		onDetachedFromWindow();
+		if (rootSurfaceControl != null) rootSurfaceControl.frames.clear();
 		mPrivateFlags3 &= ~PFLAG3_IS_LAID_OUT; // AOSP's onDetachedFromWindowInternal()
 		removeUnsetPressCallback();
 		removeLongPressCallback();

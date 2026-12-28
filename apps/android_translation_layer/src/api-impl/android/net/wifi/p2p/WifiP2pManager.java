@@ -9,6 +9,9 @@ import android.net.wifi.p2p.nsd.WifiP2pServiceRequest;
 import android.net.wifi.p2p.nsd.WifiP2pUsdBasedServiceResponse;
 import android.os.Looper;
 import android.os.OutcomeReceiver;
+import com.android.server.wifi.WifiServiceImpl;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -20,8 +23,8 @@ import java.util.function.Consumer;
  * and every other call first runs checkChannel(), which throws for that null channel. A Channel therefore never
  * exists, and no call gets past checkChannel(). Without the service getSupportedFeatures() has no feature bit,
  * so every isXSupported() is false and the calls AOSP gates on it throw UnsupportedOperationException before
- * checkChannel(). registerWifiP2pListener() has nothing to register with and no event ever comes, so it
- * does nothing, unregisterWifiP2pListener() is the AOSP "unknown listener" no-op. */
+ * checkChannel(). Listener registration is independent of a channel. No state-change events
+ * are produced without a P2P service. */
 public class WifiP2pManager {
 	public static final String WIFI_P2P_STATE_CHANGED_ACTION = "STATE_CHANGED";
 	public static final String EXTRA_WIFI_STATE = "wifi_p2p_state";
@@ -71,6 +74,9 @@ public class WifiP2pManager {
 	public static final int GROUP_CREATION_FAILURE_REASON_INVITATION_FAILED = 5;
 
 	private static final int WIFI_P2P_VENDOR_ELEMENTS_MAXIMUM_LENGTH = 512;
+	private static final Map<WifiP2pListener, Executor> sListeners =
+			Collections.synchronizedMap(new IdentityHashMap<>());
+	private volatile Context mContext;
 
 	public interface ChannelListener {
 		public void onChannelDisconnected();
@@ -203,6 +209,7 @@ public class WifiP2pManager {
 	}
 
 	public Channel initialize(Context srcContext, Looper srcLooper, ChannelListener listener) {
+		mContext = Objects.requireNonNull(srcContext);
 		return null;
 	}
 
@@ -308,9 +315,20 @@ public class WifiP2pManager {
 		return WIFI_P2P_VENDOR_ELEMENTS_MAXIMUM_LENGTH;
 	}
 
-	public void registerWifiP2pListener(Executor executor, WifiP2pListener listener) {}
+	public void registerWifiP2pListener(Executor executor, WifiP2pListener listener) {
+		Objects.requireNonNull(executor);
+		Objects.requireNonNull(listener);
+		Context context = mContext;
+		if (context != null) {
+			WifiServiceImpl.enforceAccessPermission(context);
+			WifiServiceImpl.enforceNearbyPermission(context);
+		}
+		sListeners.put(listener, executor);
+	}
 
-	public void unregisterWifiP2pListener(WifiP2pListener listener) {}
+	public void unregisterWifiP2pListener(WifiP2pListener listener) {
+		sListeners.remove(listener);
+	}
 
 	public void discoverPeersOnSocialChannels(Channel channel, ActionListener listener) {
 		if (!isChannelConstrainedDiscoverySupported()) {

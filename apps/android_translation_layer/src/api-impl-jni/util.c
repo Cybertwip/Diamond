@@ -352,7 +352,9 @@ void atl_paintable_invalidate(GdkPaintable *paintable, gboolean size)
  * on the main thread (atl_display_info) */
 PangoContext *atl_pango_context(void)
 {
-	if (!main_thread_id || g_thread_self() == main_thread_id)
+	/* Text can be measured during application startup, before GTK creates
+	 * the first window. Use the thread-local font map until it exists. */
+	if (window && (!main_thread_id || g_thread_self() == main_thread_id))
 		return gtk_widget_get_pango_context(window);
 	PangoContext *context = g_private_get(&thread_pango_context);
 	if (!context) {

@@ -190,32 +190,53 @@ public final class ScanController implements IBluetoothScan, Bluez.Observer {
 		AdapterService.checkScanPermission("ScanController", "flushPendingBatchResults");
 	}
 
-	/* periodic advertising sync: BlueZ has no D-Bus API; AOSP reports a failed sync to the callback */
+	// PeriodicAdvertisingCallback.SYNC_NO_RESOURCES. BlueZ's D-Bus API
+	// does not expose sync handles. Preserve the requested advertiser in
+	// the failure callback, and let unregister cancel undelivered results.
+	private static final int SYNC_NO_RESOURCES = 2;
+
 	@Override
-	public void registerSync(ScanResult scanResult, int skip, int timeout, final IPeriodicAdvertisingCallback callback, AttributionSource source) {
+	public void registerSync(ScanResult scanResult, int skip, int timeout, IPeriodicAdvertisingCallback callback, AttributionSource source) {
 		AdapterService.checkScanPermission("ScanController", "registerSync");
-		handler.post(new Runnable() {
-			public void run() {
-				try {
-					/* PeriodicAdvertisingCallback.SYNC_NO_RESOURCES */
-					callback.onSyncEstablished(0, null, 0, 0, 0, 2);
-				} catch (RemoteException e) {
-				}
-			}
-		});
+		java.util.Objects.requireNonNull(callback);
+		BluetoothDevice device = scanResult.getDevice();
+		int sid = scanResult.getAdvertisingSid();
+		handler.postAtTime(() -> {
+			try {
+				callback.onSyncEstablished(0, device, sid, skip, timeout, SYNC_NO_RESOURCES);
+			} catch (RemoteException ignored) {}
+		}, callback, SystemClock.uptimeMillis());
 	}
 
 	@Override
-	public void unregisterSync(IPeriodicAdvertisingCallback callback, AttributionSource source) {}
+	public void unregisterSync(IPeriodicAdvertisingCallback callback, AttributionSource source) {
+		AdapterService.checkScanPermission("ScanController", "unregisterSync");
+		if (callback != null)
+			handler.removeCallbacksAndMessages(callback);
+	}
 
 	@Override
-	public void transferSync(BluetoothDevice bda, int serviceData, int syncHandle, AttributionSource source) {}
+	public void transferSync(BluetoothDevice bda, int serviceData, int syncHandle, AttributionSource source) throws RemoteException {
+		AdapterService.checkScanPermission("ScanController", "transferSync");
+		// No successful registration, so there is no handle or callback
+		// through which to return a result to the caller.
+		throw new RemoteException();
+	}
 
 	@Override
-	public void transferSetInfo(BluetoothDevice bda, int serviceData, int advertisingHandle, IPeriodicAdvertisingCallback callback, AttributionSource source) {}
+	public void transferSetInfo(BluetoothDevice bda, int serviceData, int advertisingHandle, IPeriodicAdvertisingCallback callback, AttributionSource source) {
+		AdapterService.checkScanPermission("ScanController", "transferSetInfo");
+		java.util.Objects.requireNonNull(callback);
+		handler.postAtTime(() -> {
+			try {
+				callback.onSyncTransferred(bda, SYNC_NO_RESOURCES);
+			} catch (RemoteException ignored) {}
+		}, callback, SystemClock.uptimeMillis());
+	}
 
 	@Override
 	public int numHwTrackFiltersAvailable(AttributionSource source) {
+		AdapterService.checkScanPermission("ScanController", "numHwTrackFiltersAvailable");
 		return 0;
 	}
 
@@ -443,12 +464,18 @@ public final class ScanController implements IBluetoothScan, Bluez.Observer {
 	}
 
 	@Override
-	public void onInterfaceRemoved(String path, String iface, Map<String, Object> lastProperties) {}
+	public void onInterfaceRemoved(String path, String iface, Map<String, Object> lastProperties) {
+		if (Bluez.ADAPTER.equals(iface) && adapterService.getState() != BluetoothAdapter.STATE_ON)
+			onReset(false);
+	}
 
 	@Override
 	public void onPropertiesChanged(String path, String iface, Map<String, Object> changed, String[] invalidated) {
 		if (Bluez.DEVICE.equals(iface))
 			onAdvertisement(path, changed);
+		else if (Bluez.ADAPTER.equals(iface) && Boolean.FALSE.equals(changed.get("Powered"))
+		         && adapterService.getState() != BluetoothAdapter.STATE_ON)
+			onReset(false);
 	}
 
 	/* the adapter went away: AOSP stops all scans when Bluetooth goes off (onScanManagerErrorCallback is for

@@ -6,29 +6,169 @@ import android.os.Parcelable;
 import java.util.Arrays;
 import java.util.Objects;
 
-/* AOSP media/java/android/media/VolumeShaper.java. A VolumeShaper comes from AudioTrack/MediaPlayer
- * createVolumeShaper() (PlayerBase), which ATL's players do not have, so no shaper is ever bound to a player:
- * every operation takes AOSP's path for a shaper without player (IllegalStateException "uninitialized shaper").
- * Configuration, Operation and State are AOSP's. */
+/** A gain envelope sampled by the player's PCM writer before each write. */
 public final class VolumeShaper implements AutoCloseable {
+	// One lock for all curves of a player. Never acquire a player lock from this class.
+	static final class Mixer {
+		private final java.util.ArrayList<VolumeShaper> curves = new java.util.ArrayList<>();
+		private boolean playing;
+		private boolean released;
+		private long started;
+		private long elapsed;
 
-	private VolumeShaper() {}
+		synchronized void playing(boolean active) {
+			if (active == playing)
+				return;
+			long now = System.nanoTime();
+			if (active)
+				started = now;
+			else
+				elapsed += now - started;
+			playing = active;
+		}
+
+		synchronized VolumeShaper create(Configuration config) {
+			if (released)
+				throw new IllegalStateException();
+			VolumeShaper shaper = new VolumeShaper(this, config);
+			curves.add(shaper);
+			return shaper;
+		}
+
+		synchronized float gain() {
+			float gain = 1f;
+			if (!curves.isEmpty()) {
+				long now = System.nanoTime();
+				for (int i = 0; i < curves.size(); i++)
+					gain *= curves.get(i).sample(now);
+			}
+			return gain;
+		}
+
+		synchronized void release() {
+			curves.clear();
+			released = true;
+		}
+	}
+
+	private final Mixer mixer;
+	private Configuration curve;
+	private int direction;
+	private long last;
+	private double offset;
+
+	private VolumeShaper(Mixer mixer, Configuration configuration) {
+		this.mixer = mixer;
+		curve = copy(configuration).build();
+	}
+
+	private static Configuration.Builder copy(Configuration config) {
+		if (config.mType != Configuration.TYPE_SCALE)
+			throw new IllegalArgumentException();
+		return new Configuration.Builder(config);
+	}
+
+	private void checkOpen() {
+		if (curve == null || mixer.released)
+			throw new IllegalStateException("uninitialized shaper");
+	}
+
+	private long clock(long now) {
+		if ((curve.mOptionFlags & Configuration.OPTION_FLAG_CLOCK_TIME) != 0)
+			return now;
+		return mixer.elapsed + (mixer.playing ? now - mixer.started : 0);
+	}
+
+	private void start(Operation operation, long now) {
+		if ((operation.mFlags & Operation.FLAG_TERMINATE) != 0) {
+			close();
+			return;
+		}
+		if (!Float.isNaN(operation.mXOffset))
+			offset = operation.mXOffset;
+		direction = (operation.mFlags & Operation.FLAG_DEFER) != 0 ? 0
+		    : (operation.mFlags & Operation.FLAG_REVERSE) != 0 ? -1 : 1;
+		last = clock(now);
+	}
 
 	public void apply(Operation operation) {
-		throw new IllegalStateException("uninitialized shaper");
+		synchronized (mixer) {
+			checkOpen();
+			long now = System.nanoTime();
+			sample(now);
+			start(operation, now);
+		}
 	}
 
 	public void replace(Configuration configuration, Operation operation, boolean join) {
-		throw new IllegalStateException("uninitialized shaper");
+		synchronized (mixer) {
+			checkOpen();
+			Objects.requireNonNull(operation);
+			long now = System.nanoTime();
+			Configuration.Builder builder = copy(configuration);
+			if (join) {
+				float gain = sample(now);
+				if ((configuration.mOptionFlags & Configuration.OPTION_FLAG_VOLUME_IN_DBFS) != 0)
+					gain = (float)(20 * Math.log10(gain));
+				builder.scaleToStartVolume(gain);
+			}
+			curve = builder.build();
+			offset = 0;
+			start(operation, now);
+		}
 	}
 
 	public float getVolume() {
-		throw new IllegalStateException("uninitialized shaper");
+		synchronized (mixer) {
+			checkOpen();
+			return sample(System.nanoTime());
+		}
 	}
 
-	/* AOSP close(): the terminate operation's IllegalStateException is swallowed */
-	@Override
-	public void close() {}
+	private float sample(long now) {
+		long next = clock(now);
+		offset = Math.max(0, Math.min(1, offset + direction * (next - last) / (curve.mDurationMs * 1e6)));
+		last = next;
+		float value = interpolate((float)offset);
+		if ((curve.mOptionFlags & Configuration.OPTION_FLAG_VOLUME_IN_DBFS) != 0)
+			value = (float)Math.pow(10, value / 20.);
+		return Math.max(0f, Math.min(1f, value));
+	}
+
+	// Piecewise Hermite interpolation with flat ends. For the monotonic variant
+	// adjacent slopes of opposite sign meet at a flat extremum.
+	private float slope(int i) {
+		float[] x = curve.mTimes, y = curve.mVolumes;
+		if (i == 0 || i == x.length - 1)
+			return 0;
+		float left = (y[i] - y[i - 1]) / (x[i] - x[i - 1]);
+		float right = (y[i + 1] - y[i]) / (x[i + 1] - x[i]);
+		if (curve.mInterpolatorType == Configuration.INTERPOLATOR_TYPE_CUBIC_MONOTONIC)
+			return left * right <= 0 ? 0 : 2 * left * right / (left + right);
+		return (left + right) * .5f;
+	}
+
+	private float interpolate(float t) {
+		float[] x = curve.mTimes, y = curve.mVolumes;
+		int i = 0;
+		while (i + 1 < x.length && t >= x[i + 1])
+			i++;
+		if (t <= x[i] || i + 1 == x.length || curve.mInterpolatorType == Configuration.INTERPOLATOR_TYPE_STEP)
+			return y[i];
+		float width = x[i + 1] - x[i], u = (t - x[i]) / width;
+		if (curve.mInterpolatorType == Configuration.INTERPOLATOR_TYPE_LINEAR)
+			return (1 - u) * y[i] + u * y[i + 1];
+		float weight = u * u * (3 - 2 * u);
+		return (1 - weight) * y[i] + weight * y[i + 1]
+		    + width * u * (1 - u) * ((1 - u) * slope(i) - u * slope(i + 1));
+	}
+
+	@Override public void close() {
+		synchronized (mixer) {
+			mixer.curves.remove(this);
+			curve = null;
+		}
+	}
 
 	/* AOSP finalize(): close() */
 	@Override

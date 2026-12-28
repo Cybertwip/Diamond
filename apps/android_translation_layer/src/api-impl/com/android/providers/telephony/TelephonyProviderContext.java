@@ -13,16 +13,21 @@ import java.util.HashMap;
  * com.android.providers.telephony, whose data (databases/mmssms.db, app_parts) all apps share. ATL runs
  * them in the app's process, so this wrapper moves the data directory to that package's, the same for
  * every app: <code>ATLLoadedAppManager.getDataDir("com.android.providers.telephony")</code>.
- * Storage is neither device nor credential protected as far as the providers can tell, so the "encrypted
- * storage" contexts are this context itself.
+ * The provider starts in device storage. Contexts retain their requested storage mode even
+ * on ATL, where file-based encryption is absent and the provider uses one shared database.
  */
 public class TelephonyProviderContext extends ContextWrapper {
 	private static final String PACKAGE = "com.android.providers.telephony";
 
-	private final File dataDir = ATLLoadedAppManager.getDataDir(PACKAGE);
+	private final boolean deviceProtected;
 
 	public TelephonyProviderContext(Context base) {
+		this(base, true);
+	}
+
+	private TelephonyProviderContext(Context base, boolean deviceProtected) {
 		super(base);
+		this.deviceProtected = deviceProtected;
 	}
 
 	private static File dir(File dir) {
@@ -32,12 +37,12 @@ public class TelephonyProviderContext extends ContextWrapper {
 
 	@Override
 	public File getDataDir() {
-		return dir(dataDir);
+		return dir(ATLLoadedAppManager.getDataDir(PACKAGE));
 	}
 
 	@Override
 	public File getFilesDir() {
-		return dir(new File(dataDir, "files"));
+		return dir(new File(getDataDir(), "files"));
 	}
 
 	/* as Context.getDatabasePath(): an absolute name is kept, a relative one is in <data dir>/databases */
@@ -46,13 +51,13 @@ public class TelephonyProviderContext extends ContextWrapper {
 		if (name.charAt(0) == File.separatorChar) {
 			return super.getDatabasePath(name);
 		}
-		return new File(dir(new File(dataDir, "databases")), name);
+		return new File(dir(new File(getDataDir(), "databases")), name);
 	}
 
 	/* as ContextImpl.getDir(): <data dir>/app_<name> */
 	@Override
 	public File getDir(String name, int mode) {
-		return dir(new File(dataDir, "app_" + name));
+		return dir(new File(getDataDir(), "app_" + name));
 	}
 
 	/* the preferences (initial_create_done) belong to the shared database, so they are shared too */
@@ -60,7 +65,7 @@ public class TelephonyProviderContext extends ContextWrapper {
 
 	@Override
 	public SharedPreferences getSharedPreferences(String name, int mode) {
-		File file = new File(dir(new File(dataDir, "shared_prefs")), name + ".xml");
+		File file = new File(dir(new File(getDataDir(), "shared_prefs")), name + ".xml");
 		synchronized (prefs) {
 			SharedPreferences p = prefs.get(file.getPath());
 			if (p == null) {
@@ -78,21 +83,21 @@ public class TelephonyProviderContext extends ContextWrapper {
 
 	@Override
 	public boolean isDeviceProtectedStorage() {
-		return true;
+		return deviceProtected;
 	}
 
 	@Override
 	public boolean isCredentialProtectedStorage() {
-		return false;
+		return !deviceProtected;
 	}
 
 	@Override
 	public Context createDeviceProtectedStorageContext() {
-		return this;
+		return new TelephonyProviderContext(getBaseContext(), true);
 	}
 
 	@Override
 	public Context createCredentialProtectedStorageContext() {
-		return this;
+		return new TelephonyProviderContext(getBaseContext(), false);
 	}
 }

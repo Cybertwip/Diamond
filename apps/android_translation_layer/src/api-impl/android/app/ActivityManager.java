@@ -467,11 +467,21 @@ public class ActivityManager {
 		public void writeToParcel(Parcel dest, int flags) {
 			dest.writeInt(condition);
 			dest.writeString(processName);
+			dest.writeInt(pid);
+			dest.writeInt(uid);
+			dest.writeString(tag);
+			dest.writeString(shortMsg);
+			dest.writeString(longMsg);
 		}
 
 		public void readFromParcel(Parcel source) {
 			condition = source.readInt();
 			processName = source.readString();
+			pid = source.readInt();
+			uid = source.readInt();
+			tag = source.readString();
+			shortMsg = source.readString();
+			longMsg = source.readString();
 		}
 
 		public static final Parcelable.Creator<ProcessErrorStateInfo> CREATOR = new Parcelable.Creator<ProcessErrorStateInfo>() {
@@ -649,8 +659,19 @@ public class ActivityManager {
 		return result;
 	}
 
+	private static volatile ProcessErrorStateInfo unresponsive;
+
 	public List<ActivityManager.ProcessErrorStateInfo> getProcessesInErrorState() {
-		return new ArrayList<>();
+		ProcessErrorStateInfo current = unresponsive;
+		if (current == null) return Collections.emptyList();
+		Parcel parcel = Parcel.obtain();
+		try {
+			current.writeToParcel(parcel, 0);
+			parcel.setDataPosition(0);
+			return Collections.singletonList(ProcessErrorStateInfo.CREATOR.createFromParcel(parcel));
+		} finally {
+			parcel.recycle();
+		}
 	}
 
 	public static class RunningServiceInfo implements Parcelable {
@@ -729,8 +750,52 @@ public class ActivityManager {
 		return ATLLoadedApp.getPrimaryApplication().runningServices(maxNum);
 	}
 
+	// A process can observe exits only for the children it manages. Keep bounded
+	// snapshots for the lifetime of the parent. A zygote may reap a child first.
+	private static final java.util.ArrayDeque<ApplicationExitInfo> exits = new java.util.ArrayDeque<>();
+
+	/** @hide Called when ATL loses its connection to a secondary process. */
+	public static void atlProcessExited(String name, int pid, int waitStatus, byte[] state) {
+		ApplicationExitInfo record = new ApplicationExitInfo();
+		record.setPid(pid);
+		record.setRealUid(Process.myUid());
+		record.setPackageUid(Process.myUid());
+		record.setDefiningUid(Process.myUid());
+		record.setProcessName(name);
+		record.setPackageName(ActivityThread.currentPackageName());
+		record.setTimestamp(System.currentTimeMillis());
+		if (waitStatus >= 0) {
+			int signal = waitStatus & 0x7f;
+			record.setReason(signal == 0 ? ApplicationExitInfo.REASON_EXIT_SELF : ApplicationExitInfo.REASON_SIGNALED);
+			record.setStatus(signal == 0 ? (waitStatus >> 8) & 0xff : signal);
+		}
+		if (state != null) record.setProcessStateSummary(state.clone());
+		synchronized (exits) {
+			if (exits.size() == 32) exits.removeLast();
+			exits.addFirst(record);
+		}
+	}
+
 	public List<ApplicationExitInfo> getHistoricalProcessExitReasons(String pkgname, int pid, int maxNum) {
-		return Collections.emptyList();
+		if (maxNum < 0) throw new IllegalArgumentException("maxNum");
+		if (pkgname != null && !pkgname.equals(ActivityThread.currentPackageName()))
+			return Collections.emptyList();
+		ArrayList<ApplicationExitInfo> result = new ArrayList<>();
+		synchronized (exits) {
+			for (ApplicationExitInfo record : exits) {
+				if (pid != 0 && pid != record.getPid()) continue;
+				Parcel parcel = Parcel.obtain();
+				try {
+					record.writeToParcel(parcel, 0);
+					parcel.setDataPosition(0);
+					result.add(ApplicationExitInfo.CREATOR.createFromParcel(parcel));
+				} finally {
+					parcel.recycle();
+				}
+				if (result.size() == maxNum) break;
+			}
+		}
+		return result;
 	}
 
 	/** The current process launch is retained until the process exits. */
@@ -742,13 +807,13 @@ public class ActivityManager {
 
 	/**
 	 * Set custom state data for this process. It will be included in the record of
-	 * {@link ApplicationExitInfo} on the death of the current calling process; ATL keeps
-	 * no such records (getHistoricalProcessExitReasons() is empty).
+	 * {@link ApplicationExitInfo} when the parent observes this process exiting.
 	 */
 	public void setProcessStateSummary(byte[] state) {
 		if (state != null && state.length > 128) {
 			throw new IllegalArgumentException("Data size is too large");
 		}
+		android.atl.ATLProcess.setProcessStateSummary(state);
 	}
 
 	public static boolean isUserAMonkey() { return false; }
@@ -790,14 +855,49 @@ public class ActivityManager {
 
 	/* AOSP ActivityManager members that call ActivityManagerService/ActivityTaskManagerService: without them there is no
 	 * lock task, no other process to kill (killBackgroundProcesses() only kills background processes of other apps),
-	 * no control panel of a service, no heap watch, no app-not-responding report */
+	 * no control panel of a service, no heap watch */
 	public boolean isInLockTaskMode() { return getLockTaskModeState() != LOCK_TASK_MODE_NONE; }
 	public void killBackgroundProcesses(String packageName) {}
 	public void restartPackage(String packageName) { killBackgroundProcesses(packageName); }
 	public PendingIntent getRunningServiceControlPanel(android.content.ComponentName service) { return null; }
-	public void appNotResponding(String reason) {}
+	public void appNotResponding(String reason) {
+		ProcessErrorStateInfo report = new ProcessErrorStateInfo();
+		report.pid = Process.myPid();
+		report.uid = Process.myUid();
+		report.condition = ProcessErrorStateInfo.NOT_RESPONDING;
+		report.processName = ActivityThread.currentProcessName();
+		report.shortMsg = reason;
+		android.os.Looper main = android.os.Looper.getMainLooper();
+		StringBuilder trace = new StringBuilder("ANR in ").append(report.processName).append(": ").append(reason);
+		if (main != null) {
+			for (StackTraceElement frame : main.getThread().getStackTrace())
+				trace.append("\n    at ").append(frame);
+		}
+		report.longMsg = trace.toString();
+		android.util.Log.e("ActivityManager", report.longMsg);
+		unresponsive = report;
+		if (main != null) new android.os.Handler(main).post(() -> {
+			if (unresponsive == report) unresponsive = null;
+		});
+	}
 	public void clearWatchHeapLimit() {}
 	public void setWatchHeapLimit(long pssSize) {}
 	public static void setVrThread(int tid) {}
-	public void dumpPackageState(java.io.FileDescriptor fd, String packageName) {}
+	public void dumpPackageState(java.io.FileDescriptor fd, String packageName) {
+		if (!ActivityThread.currentPackageName().equals(packageName)) return;
+		try (android.os.ParcelFileDescriptor copy = android.os.ParcelFileDescriptor.dup(fd);
+		     java.io.PrintWriter out = new java.io.PrintWriter(new android.os.ParcelFileDescriptor.AutoCloseOutputStream(copy))) {
+			out.println("Package " + packageName);
+			for (RunningAppProcessInfo process : getRunningAppProcesses())
+				out.println("  Process " + process.pid + " " + process.processName);
+			for (RunningTaskInfo task : getRunningTasks(Integer.MAX_VALUE))
+				out.println("  Task " + task.taskId + " top=" + task.topActivity + " activities=" + task.numActivities);
+			for (ProcessErrorStateInfo report : getProcessesInErrorState())
+				out.println(report.longMsg);
+			for (ApplicationExitInfo exit : getHistoricalProcessExitReasons(packageName, 0, 0))
+				out.println("  Exit " + exit.getPid() + " reason=" + exit.getReason() + " status=" + exit.getStatus());
+		} catch (java.io.IOException e) {
+			android.util.Log.w("ActivityManager", "Could not dump package state", e);
+		}
+	}
 }

@@ -52,6 +52,38 @@ public class TrafficStatsTest extends TestCase {
 		assertEquals(-1, TrafficStats.getThreadStatsTag());
 	}
 
+	public void testUidTotalsDoNotLeakSharedInterfaceTraffic() {
+		int uid = android.os.Process.myUid();
+		for (int user : new int[] {uid, uid + 1}) {
+			assertEquals(-1L, TrafficStats.getUidRxBytes(user));
+			assertEquals(-1L, TrafficStats.getUidTxBytes(user));
+			assertEquals(-1L, TrafficStats.getUidRxPackets(user));
+			assertEquals(-1L, TrafficStats.getUidTxPackets(user));
+		}
+	}
+
+	public void testOperationCountsAcrossThreadsAndTags() throws Exception {
+		int prior = TrafficStats.getAndSetThreadStatsTag(17);
+		try {
+			long a = TrafficStats.getOperationCount(17);
+			long b = TrafficStats.getOperationCount(23);
+			Thread other = new Thread(() -> {
+				TrafficStats.setThreadStatsTag(23);
+				TrafficStats.incrementOperationCount(6);
+				TrafficStats.incrementOperationCount(17, 2);
+			});
+			other.start();
+			TrafficStats.incrementOperationCount(Integer.MAX_VALUE);
+			other.join();
+			try { TrafficStats.incrementOperationCount(-1); fail(); } catch (IllegalArgumentException expected) {}
+			try { TrafficStats.incrementOperationCount(0, 1); fail(); } catch (IllegalArgumentException expected) {}
+			assertEquals(a + Integer.MAX_VALUE + 2L, TrafficStats.getOperationCount(17));
+			assertEquals(b + 6L, TrafficStats.getOperationCount(23));
+		} finally {
+			TrafficStats.setThreadStatsTag(prior);
+		}
+	}
+
 	public void testDescriptorDispatch() throws Exception {
 		SocketTagger saved = SocketTagger.get();
 		FileDescriptor[] calls = new FileDescriptor[2];

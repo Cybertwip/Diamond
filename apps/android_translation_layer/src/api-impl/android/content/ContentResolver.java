@@ -120,7 +120,7 @@ public class ContentResolver {
 	/* AOSP wraps the client as a ContentInterface; ATL's client calls its provider directly, so that provider is wrapped */
 	public static ContentResolver wrap(ContentProviderClient wrapped) {
 		Objects.requireNonNull(wrapped);
-		return wrap(wrapped.getLocalContentProvider());
+		return wrap(wrapped.provider());
 	}
 
 	/* AOSP ContentResolver.canonicalize()/uncanonicalize()/refresh(): the provider's answer, null/false without one */
@@ -129,7 +129,7 @@ public class ContentResolver {
 		ContentProvider provider = providerFor(url.getAuthority());
 		if (provider == null)
 			return null;
-		return provider.canonicalize(url);
+		return provider.canonicalize(provider.checkedUri(url, false));
 	}
 
 	public final Uri uncanonicalize(Uri url) {
@@ -137,7 +137,7 @@ public class ContentResolver {
 		ContentProvider provider = providerFor(url.getAuthority());
 		if (provider == null)
 			return null;
-		return provider.uncanonicalize(url);
+		return provider.uncanonicalize(provider.checkedUri(url, false));
 	}
 
 	public final boolean refresh(Uri url, Bundle extras, CancellationSignal cancellationSignal) {
@@ -147,7 +147,7 @@ public class ContentResolver {
 			return false;
 		if (cancellationSignal != null)
 			cancellationSignal.throwIfCanceled();
-		return provider.refresh(url, extras, cancellationSignal);
+		return provider.refresh(provider.checkedUri(url, false), extras, cancellationSignal);
 	}
 
 	/* AOSP ContentResolver.openFile()/openAssetFile(): the open*Descriptor() forms */
@@ -338,7 +338,7 @@ public class ContentResolver {
 		} else {
 			ContentProvider provider = providerFor(uri.getAuthority());
 			if (provider != null)
-				return provider.openFile(uri, mode, signal);
+				return provider.openFile(provider.checkedUri(uri, mode.indexOf('w') >= 0), mode, signal);
 			else
 				throw new FileNotFoundException("No content provider: " + uri);
 		}
@@ -359,7 +359,7 @@ public class ContentResolver {
 		} else {
 			ContentProvider provider = providerFor(uri.getAuthority());
 			if (provider != null)
-				return provider.openAssetFile(uri, mode, signal);
+				return provider.openAssetFile(provider.checkedUri(uri, mode.indexOf('w') >= 0), mode, signal);
 			else
 				throw new FileNotFoundException("No content provider: " + uri);
 		}
@@ -384,7 +384,7 @@ public class ContentResolver {
 		ContentProvider provider = providerFor(uri.getAuthority());
 		if (provider == null)
 			throw new FileNotFoundException("No content provider: " + uri);
-		return provider.openTypedAssetFile(uri, mimeType, opts, cancellationSignal);
+		return provider.openTypedAssetFile(provider.checkedUri(uri, false), mimeType, opts, cancellationSignal);
 	}
 
 	public InputStream openInputStream(Uri uri) throws FileNotFoundException {
@@ -409,7 +409,7 @@ public class ContentResolver {
 		ContentProvider provider = path == null ? providerFor(uri.getAuthority()) : null;
 		if (provider != null) {
 			// as AOSP: the provider gets the arguments, so one that knows them (MediaStore) honours limits
-			return provider.query(uri, projection, queryArgs, cancellationSignal);
+			return provider.query(provider.checkedUri(uri, false), projection, queryArgs, cancellationSignal);
 		} else if (path != null) {
 			if (projection == null)
 				projection = new String[] {"_display_name", "_size", "mime_type"};
@@ -445,7 +445,7 @@ public class ContentResolver {
 		Objects.requireNonNull(uri, "url");
 		ContentProvider provider = providerFor(uri.getAuthority());
 		if (provider != null)
-			return provider.delete(uri, extras);
+			return provider.delete(provider.checkedUri(uri, true), extras);
 		else
 			return 0;
 	}
@@ -458,7 +458,7 @@ public class ContentResolver {
 		Objects.requireNonNull(uri, "url");
 		ContentProvider provider = providerFor(uri.getAuthority());
 		if (provider != null)
-			return provider.insert(uri, values, extras);
+			return provider.insert(provider.checkedUri(uri, true), values, extras);
 		else
 			return null;
 	}
@@ -468,7 +468,7 @@ public class ContentResolver {
 		Objects.requireNonNull(values, "values");
 		ContentProvider provider = providerFor(uri.getAuthority());
 		if (provider != null)
-			return provider.bulkInsert(uri, values);
+			return provider.bulkInsert(provider.checkedUri(uri, true), values);
 		else
 			return 0;
 	}
@@ -547,13 +547,13 @@ public class ContentResolver {
 		ContentProvider provider = providerFor(url.getAuthority());
 		if (provider == null)
 			return null;
-		return provider.getStreamTypes(url, mimeTypeFilter);
+		return provider.getStreamTypes(provider.checkedUri(url, false), mimeTypeFilter);
 	}
 
 	public String getType(Uri uri) {
 		ContentProvider provider = providerFor(uri.getAuthority());
 		if (provider != null)
-			return provider.getType(uri);
+			return provider.getType(provider.checkedUri(uri, false));
 		else
 			return null;
 	}
@@ -566,7 +566,7 @@ public class ContentResolver {
 		Objects.requireNonNull(uri, "uri");
 		ContentProvider provider = providerFor(uri.getAuthority());
 		if (provider != null)
-			return provider.update(uri, values, extras);
+			return provider.update(provider.checkedUri(uri, true), values, extras);
 		else
 			return 0;
 	}
@@ -579,14 +579,14 @@ public class ContentResolver {
 		ContentProvider provider = providerFor(authority);
 		if (provider == null)
 			throw new IllegalArgumentException("Unknown authority " + authority);
-		return provider.call(authority, method, arg, extras);
+		return provider.call(provider.checkedAuthority(authority), method, arg, extras);
 	}
 
 	public ContentProviderResult[] applyBatch(String authority, ArrayList<ContentProviderOperation> operations) throws OperationApplicationException {
 		ContentProvider provider = providerFor(authority);
 		if (provider == null)
 			throw new IllegalArgumentException("Unknown authority " + authority);
-		return provider.applyBatch(authority, operations);
+		return provider.applyBatch(provider.checkedAuthority(authority), provider.checkedOperations(operations));
 	}
 
 	/* AOSP ContentResolver.take/releasePersistableUriPermission(), getPersistedUriPermissions(): the grants an app keeps

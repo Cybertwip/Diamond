@@ -76,6 +76,10 @@ public class AudioTrackTest extends TestCase {
 		track = new AudioTrack.Builder().build();
 		assertEquals(AudioTrack.STATE_INITIALIZED, track.getState());
 		assertEquals(AudioTrack.PLAYSTATE_STOPPED, track.getPlayState());
+		assertFalse(track.isOffloadedPlayback());
+		assertEquals(AudioTrack.PERFORMANCE_MODE_NONE, track.getPerformanceMode());
+		assertEquals(AudioTrack.DUAL_MONO_MODE_OFF, track.getDualMonoMode());
+		assertEquals(Float.NEGATIVE_INFINITY, track.getAudioDescriptionMixLeveldB(), 0f);
 		assertEquals(AudioFormat.ENCODING_PCM_16BIT, track.getAudioFormat());
 		assertEquals(2, track.getChannelCount());
 		assertEquals(AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC), track.getSampleRate());

@@ -19,6 +19,26 @@ public class ActivityRecordsTest extends TestCase {
 		return a;
 	}
 
+	public void testChildExitsKeepStatusAndIndependentSnapshots() {
+		ActivityManager manager = new ActivityManager();
+		byte[] state = {1, 2};
+		ActivityManager.atlProcessExited("test:worker", 876543, 42 << 8, state);
+		state[0] = 3;
+		ActivityManager.atlProcessExited("test:service", 876544, 9, null);
+		ApplicationExitInfo latest = manager.getHistoricalProcessExitReasons(null, 0, 1).get(0);
+		assertEquals(876544, latest.getPid());
+		assertEquals(9, latest.getStatus());
+		assertEquals(ApplicationExitInfo.REASON_SIGNALED, latest.getReason());
+		ApplicationExitInfo first = manager.getHistoricalProcessExitReasons(null, 876543, 0).get(0);
+		assertEquals(42, first.getStatus());
+		assertEquals(ApplicationExitInfo.REASON_EXIT_SELF, first.getReason());
+		assertEquals(1, first.getProcessStateSummary()[0]);
+		first.getProcessStateSummary()[0] = 9;
+		assertEquals(1, manager.getHistoricalProcessExitReasons(null, 876543, 1).get(0).getProcessStateSummary()[0]);
+		assertTrue(manager.getHistoricalProcessExitReasons("other.package", 876543, 0).isEmpty());
+		try { manager.setProcessStateSummary(new byte[129]); fail(); } catch (IllegalArgumentException expected) {}
+	}
+
 	public void testSnapshotsFollowTheStackAndKeepOriginalIntent() {
 		ActivityRecords records = new ActivityRecords();
 		Activity a = activity("Home"), b = activity("Next");

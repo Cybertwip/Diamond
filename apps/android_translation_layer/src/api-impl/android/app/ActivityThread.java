@@ -40,9 +40,7 @@ public class ActivityThread {
 	@Export
 	static void setNightMode(int uiModeNight, float contrast) {
 		UiModeManager.notifyContrastChanged(contrast);
-		Configuration config = new Configuration(Context.sys_config);
-		config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | uiModeNight;
-		handleConfigurationChanged(config);
+		UiModeManager.desktopNightModeChanged(uiModeNight);
 	}
 
 	/* ActivityThread.handleConfigurationChanged(): the Resources take the new configuration

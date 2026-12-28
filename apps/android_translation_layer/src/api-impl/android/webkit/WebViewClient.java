@@ -22,7 +22,9 @@ import android.graphics.Bitmap;
 import android.net.http.SslError;
 import android.os.Message;
 import android.view.InputEvent;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
+import android.view.Window;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -530,8 +532,40 @@ public class WebViewClient {
     }
 
     private void onUnhandledInputEventInternal(WebView view, InputEvent event) {
-        /* AOSP hands the event to ViewRootImpl.dispatchUnhandledInputEvent(); ATL has no ViewRootImpl, the
-         * WebKit widget's unhandled keys stay with GTK */
+        if (!(event instanceof KeyEvent) || view.isDestroyed()) return;
+        android.os.IBinder token = view.getWindowToken();
+        if (token == null) return;
+        KeyEvent fallback = fallbackKeyEvent((KeyEvent) event);
+        if (fallback == null) return;
+
+        // ViewRootImpl queues the synthesized event. Send it through the same
+        // window dispatch as a GTK key, unless the view moved in the meantime.
+        if (!view.getHandler().post(() -> {
+            try {
+                if (view.isDestroyed() || token != view.getWindowToken()) return;
+                Window window = view.native_get_window(view.gtkWidget());
+                if (window != null) window.dispatchKeyEventFromNative(fallback);
+            } finally {
+                fallback.recycle();
+            }
+        })) fallback.recycle();
+    }
+
+    // ViewRootImpl.SyntheticKeyboardHandler.process. Never synthesize a
+    // second fallback for an unhandled fallback event.
+    static KeyEvent fallbackKeyEvent(KeyEvent event) {
+        if ((event.getFlags() & KeyEvent.FLAG_FALLBACK) != 0) return null;
+        KeyCharacterMap.FallbackAction action = event.getKeyCharacterMap()
+                .getFallbackAction(event.getKeyCode(), event.getMetaState());
+        if (action == null) return null;
+        try {
+            return KeyEvent.obtain(event.getDownTime(), event.getEventTime(), event.getAction(),
+                    action.keyCode, event.getRepeatCount(), action.metaState,
+                    event.getDeviceId(), event.getScanCode(), event.getFlags() | KeyEvent.FLAG_FALLBACK,
+                    event.getSource(), null);
+        } finally {
+            action.recycle();
+        }
     }
 
     /**

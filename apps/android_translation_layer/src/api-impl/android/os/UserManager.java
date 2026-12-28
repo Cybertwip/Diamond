@@ -76,7 +76,12 @@ public class UserManager {
 		return isUserRunning(user);
 	}
 	public static boolean supportsMultipleUsers() {
-		return false;
+		android.content.res.Resources resources = android.content.res.Resources.getSystem();
+		return !Build.ID.startsWith("JVP")
+		    && SystemProperties.getInt("fw.max_users", resources.getInteger(
+		            com.android.internal.R.integer.config_multiuserMaximumUsers)) > 1
+		    && SystemProperties.getBoolean("fw.show_multiuserui", resources.getBoolean(
+		            com.android.internal.R.bool.config_enableMultiUserUI));
 	}
 
 	public long getSerialNumberForUser(UserHandle user) {
@@ -104,11 +109,28 @@ public class UserManager {
 		}
 	}
 	public boolean isManagedProfile() { return isManagedProfile(owner.getIdentifier()); }
-	public boolean isManagedProfile(int userId) { return false; }
+	public boolean isManagedProfile(int userId) {
+		// Every different user is outside the caller's profile group in ATL.
+		if (userId != owner.getIdentifier() && !canQueryUsers())
+			throw new SecurityException(android.Manifest.permission.INTERACT_ACROSS_USERS);
+		return false;
+	}
+
+	private boolean canQueryUsers() {
+		Context caller = context != null ? context : android.app.ActivityThread.currentApplication();
+		return caller.checkSelfPermission(android.Manifest.permission.MANAGE_USERS) == PackageManager.PERMISSION_GRANTED
+		    || caller.checkSelfPermission("android.permission.QUERY_USERS") == PackageManager.PERMISSION_GRANTED
+		    || caller.checkSelfPermission(android.Manifest.permission.INTERACT_ACROSS_USERS) == PackageManager.PERMISSION_GRANTED
+		    || caller.checkSelfPermission(android.Manifest.permission.INTERACT_ACROSS_USERS_FULL) == PackageManager.PERMISSION_GRANTED;
+	}
 	public boolean isProfile() { return isManagedProfile() || isCommunalProfile(); }
 	public boolean isRestrictedProfile() { return false; }
 	public boolean isLinkedUser() { return isRestrictedProfile(); }
-	public boolean isQuietModeEnabled(UserHandle userHandle) { return false; }
+	public boolean isQuietModeEnabled(UserHandle userHandle) {
+		// A null handle is rejected before the service looks for a profile.
+		java.util.Objects.requireNonNull(userHandle);
+		return false;
+	}
 	public boolean isUserForeground() { return isUserRunning(owner) && !isHeadlessSystemUserMode(); }
 	public boolean hasUserRestriction(String restrictionKey) { return getUserRestrictions().getBoolean(restrictionKey); }
 	public Bundle getUserRestrictions() { return new Bundle(); }

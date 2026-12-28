@@ -17,11 +17,27 @@ JNIEXPORT jlong JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglCre
 
 /*
  * Class:     com_google_android_gles_jni_EGLImpl
- * Method:    native_eglChooseConfig
- * Signature: (J[I[JI[I)Z
+ * Method:    native_eglConfigs
+ * Signature: (JZ[I[J[I)Z
  */
-JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglChooseConfig
-  (JNIEnv *, jobject, jlong, jintArray, jlongArray, jint, jintArray);
+JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglConfigs
+  (JNIEnv *, jclass, jlong, jboolean, jintArray, jlongArray, jintArray);
+
+/*
+ * Class:     com_google_android_gles_jni_EGLImpl
+ * Method:    native_eglReleaseThread
+ * Signature: ()Z
+ */
+JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglReleaseThread
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     com_google_android_gles_jni_EGLImpl
+ * Method:    native_eglTerminate
+ * Signature: (J)Z
+ */
+JNIEXPORT jboolean JNICALL Java_com_google_android_gles_1jni_EGLImpl_native_1eglTerminate
+  (JNIEnv *, jclass, jlong);
 
 /*
  * Class:     com_google_android_gles_jni_EGLImpl

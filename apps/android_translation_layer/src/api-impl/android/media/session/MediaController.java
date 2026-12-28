@@ -7,6 +7,8 @@ import android.media.Rating;
 import android.media.session.MediaSessionManager.RemoteUserInfo;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Parcel;
+import android.os.Parcelable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
@@ -302,8 +304,7 @@ public class MediaController {
 		public void onAudioInfoChanged(PlaybackInfo info) {}
 	}
 
-	/* AOSP MediaController.PlaybackInfo, without the Parcelable part */
-	public static final class PlaybackInfo {
+	public static final class PlaybackInfo implements Parcelable {
 		public static final int PLAYBACK_TYPE_LOCAL = 1;
 		public static final int PLAYBACK_TYPE_REMOTE = 2;
 
@@ -346,12 +347,31 @@ public class MediaController {
 		public String getVolumeControlId() {
 			return mVolumeControlId;
 		}
-	
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int describeContents() { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void writeToParcel(android.os.Parcel arg0, int arg1) {  }
-}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public String getTag() { return null; }
+
+		@Override public int describeContents() { return 0; }
+
+		@Override public void writeToParcel(Parcel dest, int flags) {
+			dest.writeInt(mPlaybackType);
+			dest.writeInt(mVolumeControl);
+			dest.writeInt(mMaxVolume);
+			dest.writeInt(mCurrentVolume);
+			dest.writeParcelable(mAudioAttrs, flags);
+			dest.writeString(mVolumeControlId);
+		}
+
+		public static final Parcelable.Creator<PlaybackInfo> CREATOR = new Parcelable.Creator<PlaybackInfo>() {
+			public PlaybackInfo createFromParcel(Parcel in) {
+				return new PlaybackInfo(in.readInt(), in.readInt(), in.readInt(), in.readInt(),
+				    in.readParcelable(null, AudioAttributes.class), in.readString());
+			}
+
+			public PlaybackInfo[] newArray(int size) {
+				return new PlaybackInfo[size];
+			}
+		};
+	}
+
+	public String getTag() {
+		return session == null ? null : session.tag;
+	}
 }

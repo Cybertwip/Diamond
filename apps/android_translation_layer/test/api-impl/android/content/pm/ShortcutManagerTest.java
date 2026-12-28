@@ -2,6 +2,8 @@
 package android.content.pm;
 
 import android.app.ActivityThread;
+import android.app.usage.UsageEvents;
+import android.app.usage.UsageStatsManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -159,5 +161,34 @@ public class ShortcutManagerTest extends TestCase {
 		} finally {
 			parcel.recycle();
 		}
+	}
+
+	public void testShortcutUsageIsPrivateAndTimeBounded() {
+		context = owner(ActivityThread.currentApplication().getPackageName());
+		manager = new ShortcutManager(context);
+		UsageStatsManager usage = new UsageStatsManager(context);
+		long begin = System.currentTimeMillis();
+		String id = "usage-" + System.nanoTime();
+		manager.addDynamicShortcuts(Collections.singletonList(item(id)));
+		manager.reportShortcutUsed("missing");
+		manager.reportShortcutUsed(id);
+		long end = System.currentTimeMillis() + 1;
+		UsageEvents events = usage.queryEventsForSelf(begin, end);
+		UsageEvents.Event event = new UsageEvents.Event();
+		assertTrue(events.getNextEvent(event));
+		assertEquals(id, event.getShortcutId());
+		assertEquals(context.getPackageName(), event.getPackageName());
+		assertEquals(UsageEvents.Event.SHORTCUT_INVOCATION, event.getEventType());
+		assertFalse(events.hasNextEvent());
+		assertFalse(usage.queryEventsForSelf(begin, event.getTimeStamp()).hasNextEvent());
+		assertFalse(new UsageStatsManager(owner("org.example.unrelated")).queryEventsForSelf(begin, end).hasNextEvent());
+		assertFalse(usage.queryEvents(begin, end).hasNextEvent());
+		try {
+			manager.reportShortcutUsed(null);
+			fail();
+		} catch (NullPointerException expected) {}
+		assertEquals(15, manager.getMaxShortcutCountPerActivity());
+		assertFalse(manager.isRateLimitingActive());
+		assertFalse(manager.isRequestPinShortcutSupported());
 	}
 }

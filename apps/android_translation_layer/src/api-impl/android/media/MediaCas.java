@@ -33,12 +33,15 @@ public final class MediaCas implements AutoCloseable {
 		void onEvent(MediaCas mediaCas, int event, int arg, byte[] data);
 
 		default void onSessionEvent(MediaCas mediaCas, Session session, int event, int arg, byte[] data) {
+			android.util.Log.d("MediaCas", "Received MediaCas Session event");
 		}
 
-		default void onPluginStatusUpdate(MediaCas MediaCas, int status, int arg) {
+		default void onPluginStatusUpdate(MediaCas mediaCas, int status, int arg) {
+			android.util.Log.d("MediaCas", "Received MediaCas Plugin Status event");
 		}
 
-		default void onResourceLost(MediaCas MediaCas) {
+		default void onResourceLost(MediaCas mediaCas) {
+			android.util.Log.d("MediaCas", "Received MediaCas Resource Reclaim event");
 		}
 	}
 
@@ -91,6 +94,7 @@ public final class MediaCas implements AutoCloseable {
 
 		@Override
 		public void close() {
+			throw new IllegalStateException("MediaCas is invalid");
 		}
 	}
 
@@ -115,7 +119,12 @@ public final class MediaCas implements AutoCloseable {
 		this(CA_system_id);
 	}
 
-	public void setEventListener(EventListener listener, Handler handler) {
+	private EventListener listener;
+	private Handler eventHandler;
+
+	public synchronized void setEventListener(EventListener listener, Handler handler) {
+		this.listener = listener;
+		eventHandler = listener == null ? null : handler;
 	}
 
 	public void setPrivateData(byte[] data) throws MediaCasException {
@@ -152,6 +161,7 @@ public final class MediaCas implements AutoCloseable {
 
 	@Override
 	public void close() {
+		setEventListener(null, null);
 	}
 
 	@Override

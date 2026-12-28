@@ -27,14 +27,22 @@ import android.service.controls.actions.ControlAction;
 import android.service.controls.templates.ControlTemplate;
 import android.text.TextUtils;
 import com.android.internal.util.Preconditions;
+import android.os.Binder;
+import android.os.Handler;
+import android.os.Looper;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Flow.Publisher;
+import java.util.concurrent.Flow.Subscriber;
+import java.util.concurrent.Flow.Subscription;
+import java.util.function.Supplier;
 import java.util.function.Consumer;
 
 /**
  * Service implementation allowing applications to contribute controls to the System UI.
- * AOSP core/java/android/service/controls/ControlsProviderService.java. AOSP onBind() wraps the four
- * abstract methods in an IControlsProvider.Stub for System UI; ATL has no such client, so nothing
- * binds. requestAddControl() builds the AOSP intent but cannot broadcast it: there is no System UI controls package.
+ * A client in the same process can bind to the provider using its callback token.
  */
 public abstract class ControlsProviderService extends Service {
 
@@ -45,9 +53,7 @@ public abstract class ControlsProviderService extends Service {
 	public static final String EXTRA_LOCKSCREEN_ALLOW_TRIVIAL_CONTROLS =
 			"android.service.controls.extra.LOCKSCREEN_ALLOW_TRIVIAL_CONTROLS";
 
-	/* java.util.concurrent.Flow is not in the ART core library: minimal stand-in so the signatures compile */
-	public interface Publisher<T> {
-	}
+	private ProviderBinder provider;
 
 	public @interface ControlsSurface {
 	}
@@ -80,14 +86,140 @@ public abstract class ControlsProviderService extends Service {
 	public abstract void performControlAction(@NonNull String controlId,
 	                                          @NonNull ControlAction action, @NonNull Consumer<Integer> consumer);
 
+	/** @hide Local implementation of IControlsProvider. */
+	public final class ProviderBinder extends Binder {
+		private final Handler handler = new Handler(Looper.getMainLooper());
+		private final IBinder token;
+		private final CopyOnWriteArrayList<Subscription> subscriptions = new CopyOnWriteArrayList<>();
+		private volatile boolean closed;
+
+		private ProviderBinder(IBinder token) {
+			this.token = Objects.requireNonNull(token);
+		}
+
+		public IBinder getToken() { return token; }
+
+		public void load(Subscriber<? super Control> observer) {
+			publish(ControlsProviderService.this::createPublisherForAllAvailable, observer, true);
+		}
+
+		public void loadSuggested(Subscriber<? super Control> observer) {
+			publish(ControlsProviderService.this::createPublisherForSuggested, observer, true);
+		}
+
+		public void subscribe(List<String> ids, Subscriber<? super Control> observer) {
+			List<String> snapshot = new ArrayList<>(ids);
+			publish(() -> createPublisherFor(snapshot), observer, false);
+		}
+
+		public void action(String id, ControlAction action, Consumer<Integer> reply) {
+			Objects.requireNonNull(id);
+			Objects.requireNonNull(action);
+			Objects.requireNonNull(reply);
+			handler.post(() -> {
+				if (closed)
+					return;
+				performControlAction(id, action, response -> {
+					if (!closed)
+						reply.accept(ControlAction.isValidResponse(response) ? response : ControlAction.RESPONSE_UNKNOWN);
+				});
+			});
+		}
+
+		private void publish(Supplier<Publisher<Control>> source, Subscriber<? super Control> observer, boolean stateless) {
+			Objects.requireNonNull(observer);
+			handler.post(() -> {
+				if (closed)
+					return;
+				Publisher<Control> publisher = source.get();
+				if (publisher == null) {
+					// An optional suggested-controls publisher can be absent.
+					observer.onComplete();
+					return;
+				}
+				publisher.subscribe(new Subscriber<Control>() {
+					private Subscription upstream;
+					private volatile boolean finished;
+
+					@Override public void onSubscribe(Subscription subscription) {
+						if (closed || finished || upstream != null) {
+							subscription.cancel();
+							return;
+						}
+						upstream = subscription;
+						subscriptions.add(subscription);
+						if (closed) {
+							if (subscriptions.remove(subscription))
+								subscription.cancel();
+							return;
+						}
+						observer.onSubscribe(new Subscription() {
+							public void request(long n) {
+								if (!closed && !finished)
+									subscription.request(n);
+							}
+							public void cancel() {
+								finished = true;
+								if (subscriptions.remove(subscription))
+									subscription.cancel();
+							}
+						});
+					}
+
+					@Override public void onNext(Control control) {
+						if (closed || finished)
+							return;
+						if (stateless && !isStatelessControl(control))
+							control = new Control.StatelessBuilder(control).build();
+						if (!stateless)
+							control.getControlTemplate().prepareTemplateForBinder(ControlsProviderService.this);
+						observer.onNext(control);
+					}
+
+					@Override public void onError(Throwable failure) {
+						if (!closed && !finished) {
+							finished = true;
+							subscriptions.remove(upstream);
+							observer.onError(failure);
+						}
+					}
+
+					@Override public void onComplete() {
+						if (!closed && !finished) {
+							finished = true;
+							subscriptions.remove(upstream);
+							observer.onComplete();
+						}
+					}
+				});
+			});
+		}
+
+		private void close() {
+			closed = true;
+			handler.removeCallbacksAndMessages(null);
+			for (Subscription subscription : subscriptions)
+				if (subscriptions.remove(subscription))
+					subscription.cancel();
+		}
+	}
+
 	@Override
 	public final IBinder onBind(@NonNull Intent intent) {
-		/* kein IControlsProvider-Stub, niemand bindet */
-		return null;
+		android.os.Bundle callback = intent.getBundleExtra(CALLBACK_BUNDLE);
+		if (callback == null || callback.getBinder(CALLBACK_TOKEN) == null)
+			return null;
+		if (provider != null)
+			provider.close();
+		provider = new ProviderBinder(callback.getBinder(CALLBACK_TOKEN));
+		return provider;
 	}
 
 	@Override
 	public final boolean onUnbind(@NonNull Intent intent) {
+		if (provider != null)
+			provider.close();
+		provider = null;
 		return true;
 	}
 

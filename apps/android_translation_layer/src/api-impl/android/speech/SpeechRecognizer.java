@@ -4,14 +4,16 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
+import android.content.ServiceConnection;
+import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
+import java.util.ArrayDeque;
+import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import java.util.List;
 
-/* AOSP core/java/android/speech/SpeechRecognizer.java on a device without a speech recognition service.
- * AOSP queues every command (putMessage()) until the connection to the service exists; without the
- * system's SPEECH_RECOGNITION_SERVICE the connection never comes, so the listener change and the commands
- * stay queued and the listener hears nothing (the ERROR_CLIENT of maybeInitializeManagerService() goes
- * to the internal listener, which is still unset). */
+/** Uses an explicit in-process RecognitionService where available. ATL has no system recognizer. */
 public class SpeechRecognizer {
 	public static final String RESULTS_RECOGNITION = "results_recognition";
 	public static final String CONFIDENCE_SCORES = "confidence_scores";
@@ -77,26 +79,128 @@ public class SpeechRecognizer {
 			throw new RuntimeException("SpeechRecognizer should be used only from the application's main thread");
 	}
 
-	/* queued until a service connection exists, i.e. never */
+	private final Handler mMain = new Handler(Looper.getMainLooper());
+	private final ArrayDeque<Consumer<RecognitionService>> mPending = new ArrayDeque<>();
+	private RecognitionListener mListener;
+	private RecognitionService mService;
+	private boolean mBound;
+	private boolean mDestroyed;
+
+	void runOnMain(Runnable action) {
+		if (Looper.myLooper() == mMain.getLooper()) action.run();
+		else mMain.post(action);
+	}
+
+	void deliver(Consumer<RecognitionListener> event) {
+		if (!mDestroyed && mListener != null) event.accept(mListener);
+	}
+
+	void error(int code) {
+		deliver(listener -> listener.onError(code));
+	}
+
+	private final ServiceConnection mConnection = new ServiceConnection() {
+		@Override public void onServiceConnected(ComponentName name, IBinder binder) {
+			if (!mBound || mDestroyed) return;
+			if (binder instanceof RecognitionService.LocalBinder)
+				mService = ((RecognitionService.LocalBinder) binder).service.get();
+			if (mService == null) {
+				failedConnection(ERROR_CLIENT);
+				return;
+			}
+			while (mService != null && !mPending.isEmpty())
+				mPending.removeFirst().accept(mService);
+		}
+
+		@Override public void onNullBinding(ComponentName name) {
+			failedConnection(ERROR_CLIENT);
+		}
+
+		@Override public void onServiceDisconnected(ComponentName name) {
+			failedConnection(ERROR_SERVER_DISCONNECTED);
+		}
+
+		@Override public void onBindingDied(ComponentName name) {
+			failedConnection(ERROR_SERVER_DISCONNECTED);
+		}
+	};
+
+	private void failedConnection(int code) {
+		if (!mBound) return;
+		releaseService();
+		error(code);
+	}
+
+	private void releaseService() {
+		mPending.clear();
+		RecognitionService service = mService;
+		mService = null;
+		boolean bound = mBound;
+		mBound = false;
+		try {
+			if (service != null) service.cancel(this);
+		} finally {
+			if (bound) mContext.unbindService(mConnection);
+		}
+	}
+
+	private void withService(Consumer<RecognitionService> action) {
+		if (mDestroyed) return;
+		if (mService != null) {
+			action.accept(mService);
+			return;
+		}
+		// No system recognition manager mediates cross-package requests on ATL.
+		if (mServiceComponent == null || !mServiceComponent.getPackageName().equals(mContext.getPackageName())) {
+			error(ERROR_CLIENT);
+			return;
+		}
+		mPending.addLast(action);
+		if (mBound) return;
+		mBound = true;
+		Intent bind = new Intent(RecognitionService.SERVICE_INTERFACE).setComponent(mServiceComponent);
+		try {
+			if (mContext.bindService(bind, mConnection, Context.BIND_AUTO_CREATE)) return;
+		} catch (SecurityException denied) {
+			mPending.clear();
+			mBound = false;
+			error(ERROR_INSUFFICIENT_PERMISSIONS);
+			return;
+		}
+		mBound = false;
+		mPending.clear();
+		error(ERROR_CLIENT);
+	}
+
 	public void setRecognitionListener(RecognitionListener listener) {
 		checkIsCalledFromMainThread();
+		if (!mDestroyed) mListener = listener;
 	}
 
 	public void startListening(final Intent recognizerIntent) {
 		if (recognizerIntent == null)
 			throw new IllegalArgumentException("intent must not be null");
 		checkIsCalledFromMainThread();
+		withService(service -> service.start(this, mContext, recognizerIntent));
 	}
 
 	public void stopListening() {
 		checkIsCalledFromMainThread();
+		if (mBound) withService(service -> service.stop(this));
 	}
 
 	public void cancel() {
 		checkIsCalledFromMainThread();
+		if (mService != null) mService.cancel(this);
+		else mPending.clear();
 	}
 
 	public void destroy() {
+		runOnMain(() -> {
+			mDestroyed = true;
+			mListener = null;
+			releaseService();
+		});
 	}
 
 	/* AOSP isOnDeviceRecognitionAvailable(): config_defaultOnDeviceSpeechRecognitionService names a component;
@@ -111,23 +215,35 @@ public class SpeechRecognizer {
 		if (!isOnDeviceRecognitionAvailable(context)) {
 			throw new UnsupportedOperationException("On-device recognition is not available");
 		}
-		return createSpeechRecognizer(context);
+		return createSpeechRecognizer(context, ComponentName.unflattenFromString(
+				context.getString(com.android.internal.R.string.config_defaultOnDeviceSpeechRecognitionService)));
 	}
 
-	/* AOSP SpeechRecognizerImpl.triggerModelDownload(): queued (putMessage()) until the service connection exists,
-	 * i.e. never */
-	public void triggerModelDownload(Intent recognizerIntent) {
-		java.util.Objects.requireNonNull(recognizerIntent, "intent must not be null");
+	public void triggerModelDownload(Intent intent) {
+		java.util.Objects.requireNonNull(intent, "intent must not be null");
+		runOnMain(() -> withService(service -> service.onTriggerModelDownload(intent, mContext.getAttributionSource())));
 	}
 
-	public void triggerModelDownload(Intent recognizerIntent, java.util.concurrent.Executor executor, ModelDownloadListener listener) {
-		java.util.Objects.requireNonNull(recognizerIntent, "intent must not be null");
+	public void triggerModelDownload(Intent intent, Executor executor, ModelDownloadListener listener) {
+		java.util.Objects.requireNonNull(intent, "intent must not be null");
+		runOnMain(() -> withService(service -> service.onTriggerModelDownload(intent, mContext.getAttributionSource(),
+				new ModelDownloadListener() {
+					@Override public void onProgress(int percent) { executor.execute(() -> listener.onProgress(percent)); }
+					@Override public void onSuccess() { executor.execute(listener::onSuccess); }
+					@Override public void onScheduled() { executor.execute(listener::onScheduled); }
+					@Override public void onError(int error) { executor.execute(() -> listener.onError(error)); }
+				})));
 	}
 
-	/* AOSP checkRecognitionSupport(): queued (putMessage()) until the service connection exists, i.e. never */
-	public void checkRecognitionSupport(Intent recognizerIntent, java.util.concurrent.Executor executor,
-	                                    RecognitionSupportCallback supportListener) {
-		java.util.Objects.requireNonNull(recognizerIntent, "intent must not be null");
-		java.util.Objects.requireNonNull(supportListener, "listener must not be null");
+	public void checkRecognitionSupport(Intent intent, Executor executor, RecognitionSupportCallback listener) {
+		java.util.Objects.requireNonNull(intent, "intent must not be null");
+		java.util.Objects.requireNonNull(listener, "listener must not be null");
+		runOnMain(() -> withService(service -> service.onCheckRecognitionSupport(intent, mContext.getAttributionSource(),
+				new RecognitionService.SupportCallback(new RecognitionSupportCallback() {
+					@Override public void onSupportResult(RecognitionSupport result) {
+						executor.execute(() -> listener.onSupportResult(result));
+					}
+					@Override public void onError(int error) { executor.execute(() -> listener.onError(error)); }
+				}))));
 	}
 }

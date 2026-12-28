@@ -723,10 +723,22 @@ public class Layout {
 		draw(canvas);
 	}
 
+	boolean includeFontPadding = true;
+	TextDirectionHeuristic paragraphHeuristic = TextDirectionHeuristics.FIRSTSTRONG_LTR;
+
+	private int paragraphStart(int offset) {
+		return offset == 0 ? 0 : TextUtils.lastIndexOf(text, '\n', offset - 1) + 1;
+	}
+
+	private int paragraphEnd(int start) {
+		int newline = TextUtils.indexOf(text, '\n', start);
+		return newline < 0 ? text.length() : newline;
+	}
+
 	public int getParagraphDirection(int line) {
-		if (line < 0 || line >= getLineCount())
-			throw new ArrayIndexOutOfBoundsException();
-		return DIR_LEFT_TO_RIGHT;
+		int start = paragraphStart(getLineStart(line));
+		return paragraphHeuristic.isRtl(text, start, paragraphEnd(start) - start)
+				? DIR_RIGHT_TO_LEFT : DIR_LEFT_TO_RIGHT;
 	}
 
 	public static final int DIR_LEFT_TO_RIGHT = 1;
@@ -777,11 +789,29 @@ public class Layout {
 		return native_get_line_descent(layout, line);
 	}
 
-	public int getTopPadding() { return -5; }
+	public int getTopPadding() {
+		if (!includeFontPadding) return 0;
+		android.graphics.Paint.FontMetricsInt metrics = getPaint().getFontMetricsInt();
+		return metrics.top - metrics.ascent;
+	}
 
-	public int getBottomPadding() { return 5; }
+	public int getBottomPadding() {
+		if (!includeFontPadding) return 0;
+		android.graphics.Paint.FontMetricsInt metrics = getPaint().getFontMetricsInt();
+		return metrics.bottom - metrics.descent;
+	}
 
-	public boolean isRtlCharAt(int offset) { return false; }
+	public boolean isRtlCharAt(int offset) {
+		if (offset < 0 || offset > text.length()) throw new IndexOutOfBoundsException();
+		int start = paragraphStart(offset);
+		int end = paragraphEnd(start);
+		boolean rtl = paragraphHeuristic.isRtl(text, start, end - start);
+		if (offset >= end) return rtl;
+		if (text instanceof String && ((String)text).length() == 1) return rtl;
+		java.text.Bidi bidi = new java.text.Bidi(text.subSequence(start, end).toString(),
+				rtl ? java.text.Bidi.DIRECTION_RIGHT_TO_LEFT : java.text.Bidi.DIRECTION_LEFT_TO_RIGHT);
+		return (bidi.getLevelAt(offset - start) & 1) != 0;
+	}
 
 	public float getSecondaryHorizontal(int offset) {
 		if (getLineDirections(0) == null)
@@ -1287,12 +1317,18 @@ public class Layout {
 		}
 	}
 
+	private int leadingMargin(int line) {
+		if (paras == null) return 0;
+		Para p = paraOfLine(line);
+		return p.x + (line == p.firstLine ? p.firstIndent : p.restIndent);
+	}
+
 	public int getParagraphRight(int line) {
-		return getWidth();
+		return getWidth() - (getParagraphDirection(line) == DIR_RIGHT_TO_LEFT ? leadingMargin(line) : 0);
 	}
 
 	public int getParagraphLeft(int line) {
-		return 0;
+		return getParagraphDirection(line) == DIR_LEFT_TO_RIGHT ? leadingMargin(line) : 0;
 	}
 
 	public Alignment getParagraphAlignment(int line) {

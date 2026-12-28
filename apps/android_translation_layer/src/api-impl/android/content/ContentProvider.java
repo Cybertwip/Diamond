@@ -21,6 +21,7 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
+import android.os.UserHandle;
 import android.util.Log;
 import java.io.FileDescriptor;
 import com.android.providers.telephony.MmsProvider;
@@ -80,8 +81,9 @@ public abstract class ContentProvider implements ComponentCallbacks2 {
 				continue;
 			}
 			installed_at_start.add(provider_parsed);
-			atl_providers.put(provider_parsed.info.authority,
-			                  new ATLProvider(primary, provider_parsed));
+			ATLProvider registration = new ATLProvider(primary, provider_parsed);
+			for (String name : provider_parsed.info.authority.split(";"))
+				atl_providers.put(name, registration);
 		}
 		// getContentProvider() initializes the content providers,
 		// we also opportunistically remove the ones that failed to load
@@ -127,6 +129,7 @@ public abstract class ContentProvider implements ComponentCallbacks2 {
 	}
 
 	static ContentProvider atl_get_content_provider(String authority) {
+		authority = localAuthority(authority);
 		ATLProvider atlProvider;
 		synchronized (atl_providers) {
 			atlProvider = atl_providers.get(authority);
@@ -170,6 +173,11 @@ public abstract class ContentProvider implements ComponentCallbacks2 {
 	}
 
 	private Context mContext;
+	private String[] mAuthorities;
+	private String mOwnerPackage;
+	private int mOwnerUid;
+	private boolean mExported;
+	private boolean mSingleUser;
 
 	/* as AOSP, the context given to attachInfo(); ATL's own providers are not attached and run as the app */
 	public final Context getContext() {
@@ -248,7 +256,7 @@ public abstract class ContentProvider implements ComponentCallbacks2 {
 		mCallingAttributionSource.set(identity.callingAttributionSource);
 	}
 
-	/* AOSP ContentProvider: the permissions from the manifest, set by attachInfo(); ATL enforces none of them */
+	/* AOSP ContentProvider: the permissions from the manifest, set by attachInfo() */
 	private String mReadPermission;
 	private String mWritePermission;
 	private PathPermission[] mPathPermissions;
@@ -357,7 +365,16 @@ public abstract class ContentProvider implements ComponentCallbacks2 {
 		// only allow it to be set once, as AOSP
 		if (mContext == null) {
 			mContext = context;
+			mOwnerUid = Process.myUid();
 			if (provider != null) {
+				if (provider.authority != null) mAuthorities = provider.authority.split(";");
+				mExported = provider.exported;
+				mSingleUser = (provider.flags & ProviderInfo.FLAG_SINGLE_USER) != 0;
+				mOwnerPackage = provider.packageName;
+				if (provider.applicationInfo != null) {
+					mOwnerUid = provider.applicationInfo.uid;
+					if (mOwnerPackage == null) mOwnerPackage = provider.applicationInfo.packageName;
+				}
 				setReadPermission(provider.readPermission);
 				setWritePermission(provider.writePermission);
 				setPathPermissions(provider.pathPermissions);
@@ -454,26 +471,102 @@ public abstract class ContentProvider implements ComponentCallbacks2 {
 		return url;
 	}
 
-	/**
-	 * ATL: the app is the only caller and has one user, so an incoming URI stays as it is.
-	 * @hide
-	 */
+	static String localAuthority(String authority) {
+		if (authority == null) return null;
+		int at = authority.lastIndexOf('@');
+		if (at < 0) return authority;
+		try {
+			int user = Integer.parseInt(authority.substring(0, at));
+			if (user != UserHandle.USER_CURRENT && user != UserHandle.myUserId())
+				throw new SecurityException("URI for a different user");
+		} catch (NumberFormatException badUser) {
+			throw new SecurityException("Invalid user in authority " + authority);
+		}
+		return authority.substring(at + 1);
+	}
+
+	final String checkedAuthority(String authority) {
+		if (mAuthorities == null) return authority; // A directly wrapped local object has no manifest.
+		String name = mSingleUser && authority != null
+		    ? authority.substring(authority.lastIndexOf('@') + 1) : localAuthority(authority);
+		for (String own : mAuthorities)
+			if (own.equals(name)) return name;
+		throw new SecurityException("Incorrect provider authority " + authority);
+	}
+
+	/** @hide */
 	public Uri validateIncomingUri(Uri uri) throws SecurityException {
+		checkedAuthority(uri.getAuthority());
+		String path = uri.getEncodedPath();
+		if (path != null && path.contains("//"))
+			return uri.buildUpon().encodedPath(path.replaceAll("//+", "/")).build();
 		return uri;
 	}
 
-	/**
-	 * ATL: the permission checks of a call from the app itself, which may use its own provider
-	 * (AOSP passes the AttributionSource of the binder caller).
-	 * @hide
-	 */
+	// The ATL client and resolver dispatch directly instead of going through ContentProvider.Transport.
+	final Uri checkedUri(Uri uri, boolean write) {
+		if (mAuthorities == null) return uri;
+		uri = validateIncomingUri(uri);
+		if (!mSingleUser && uri.getAuthority().indexOf('@') >= 0)
+			uri = uri.buildUpon().authority(localAuthority(uri.getAuthority())).build();
+		int result = write ? enforceWritePermissionInner(uri) : enforceReadPermissionInner(uri);
+		if (result != PackageManager.PERMISSION_GRANTED) throw new SecurityException("Access denied for " + uri);
+		return uri;
+	}
+
+	final ArrayList<ContentProviderOperation> checkedOperations(ArrayList<ContentProviderOperation> operations) {
+		if (mAuthorities == null) return operations;
+		ArrayList<ContentProviderOperation> checked = new ArrayList<>(operations.size());
+		for (ContentProviderOperation operation : operations) {
+			Uri uri = checkedUri(operation.getUri(), !operation.isReadOperation());
+			checked.add(uri.equals(operation.getUri()) ? operation : new ContentProviderOperation(operation, uri));
+		}
+		return checked;
+	}
+
+	final boolean ownedByCaller() {
+		// A foreign APK loaded into this process shares the host UID, but not the app's permissions.
+		return mAuthorities == null || (UserHandle.isSameApp(Binder.getCallingUid(), mOwnerUid)
+		    && (mOwnerPackage == null || mOwnerPackage.equals(ATLLoadedApp.getPrimaryApplication().pkg.packageName)));
+	}
+
+	private int enforceAccess(Uri uri, boolean write) {
+		if (ownedByCaller()) return PackageManager.PERMISSION_GRANTED;
+		Context context = requireContext();
+		int pid = Binder.getCallingPid();
+		int uid = Binder.getCallingUid();
+		if (mExported && (mSingleUser || UserHandle.isSameUser(uid, mOwnerUid)
+		        || context.checkPermission("android.permission.INTERACT_ACROSS_USERS", pid, uid)
+		                == PackageManager.PERMISSION_GRANTED)) {
+			String permission = write ? mWritePermission : mReadPermission;
+			if (permission != null && context.checkPermission(permission, pid, uid) == PackageManager.PERMISSION_GRANTED)
+				return PackageManager.PERMISSION_GRANTED;
+			boolean allowDefault = permission == null;
+			if (mPathPermissions != null) {
+				for (PathPermission path : mPathPermissions) {
+					String needed = write ? path.getWritePermission() : path.getReadPermission();
+					if (needed == null || !path.match(uri.getPath())) continue;
+					if (context.checkPermission(needed, pid, uid) == PackageManager.PERMISSION_GRANTED)
+						return PackageManager.PERMISSION_GRANTED;
+					allowDefault = false;
+				}
+			}
+			if (allowDefault) return PackageManager.PERMISSION_GRANTED;
+		}
+		int mode = write ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : Intent.FLAG_GRANT_READ_URI_PERMISSION;
+		if (context.checkUriPermission(uri, pid, uid, mode) == PackageManager.PERMISSION_GRANTED)
+			return PackageManager.PERMISSION_GRANTED;
+		throw new SecurityException("Permission denied " + (write ? "writing " : "reading ") + uri + " for uid " + uid);
+	}
+
+	/** @hide */
 	protected int enforceReadPermissionInner(Uri uri) throws SecurityException {
-		return 0; // AppOpsManager.MODE_ALLOWED
+		return enforceAccess(uri, false);
 	}
 
 	/** @hide */
 	protected int enforceWritePermissionInner(Uri uri) throws SecurityException {
-		return 0; // AppOpsManager.MODE_ALLOWED
+		return enforceAccess(uri, true);
 	}
 
 	/* AOSP ContentProvider.getCallingPackage() */

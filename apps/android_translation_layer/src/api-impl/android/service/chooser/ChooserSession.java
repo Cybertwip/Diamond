@@ -149,8 +149,9 @@ public final class ChooserSession {
      */
     public void updateIntent(@NonNull Intent intent) {
         Objects.requireNonNull(intent, "intent should not be null");
-        // AOSP forwards the intent to the registered IChooserController; none can register without
-        // the system chooser binder, so there is no controller (AOSP: controller == null, nothing to do).
+        Controller controller = mChooserSession.controller();
+        if (controller != null)
+            controller.updateIntent(new Intent(intent));
     }
 
     /**
@@ -215,7 +216,40 @@ public final class ChooserSession {
         return binder instanceof ChooserSessionImpl;
     }
 
+    /** @hide A chooser running in the app process can attach to the session token from the intent. */
+    public interface Controller {
+        void updateIntent(Intent intent);
+        void setMinimized(boolean minimized);
+        void setTargetsEnabled(boolean enabled);
+        void close();
+    }
+
+    /** @hide */
+    public static boolean attachController(IBinder token, Controller controller) {
+        return token instanceof ChooserSessionImpl
+                && ((ChooserSessionImpl) token).attach(Objects.requireNonNull(controller));
+    }
+
     private static class ChooserSessionImpl extends Binder {
+        @GuardedBy("mStateLock")
+        private Controller host;
+
+        boolean attach(Controller controller) {
+            synchronized (mStateLock) {
+                if (mState != STATE_INITIALIZED)
+                    return false;
+                host = controller;
+                mState = STATE_STARTED;
+            }
+            notifyListeners(listener -> listener.onStateChanged(STATE_STARTED));
+            return true;
+        }
+
+        Controller controller() {
+            synchronized (mStateLock) {
+                return host;
+            }
+        }
         private final Object mListenerLock = new Object();
         @GuardedBy("mListenerLock")
         private Map<StateListener, UpdateListenerWrapper> mListenerMap = new HashMap<>();
@@ -246,12 +280,16 @@ public final class ChooserSession {
             doClose(false);
         }
 
-        // AOSP: forwards to the IChooserController when registered (never, here)
         public void setMinimized(boolean isMinimized) {
+            Controller current = controller();
+            if (current != null)
+                current.setMinimized(isMinimized);
         }
 
-        // AOSP: forwards to the IChooserController when registered (never, here)
         public void setTargetsEnabled(boolean isEnabled) {
+            Controller current = controller();
+            if (current != null)
+                current.setTargetsEnabled(isEnabled);
         }
 
         @State
@@ -307,10 +345,15 @@ public final class ChooserSession {
 
         private void doClose(boolean isClosedByChooser) {
             boolean wasActive;
+            Controller current;
             synchronized (mStateLock) {
                 wasActive = mState != STATE_CLOSED;
                 mState = STATE_CLOSED;
+                current = host;
+                host = null;
             }
+            if (!isClosedByChooser && current != null)
+                current.close();
             if (wasActive && isClosedByChooser) {
                 notifyListeners((listener) -> listener.onStateChanged(STATE_CLOSED));
             }

@@ -32,9 +32,10 @@ public class StorageManager {
 		this.root = root;
 	}
 
-	/* ATL: AOSP isFileEncrypted() (@hide) reads ro.crypto.type; ATL has no file-based encryption */
+	/* AOSP checks the encryption state before consulting the encryption type. */
 	public static boolean isFileEncrypted() {
-		return false;
+		return "encrypted".equals(android.os.SystemProperties.get("ro.crypto.state"))
+		    && "file".equals(android.os.SystemProperties.get("ro.crypto.type"));
 	}
 
 

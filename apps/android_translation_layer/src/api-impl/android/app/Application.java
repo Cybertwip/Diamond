@@ -398,9 +398,20 @@ public class Application extends ContextWrapper implements ComponentCallbacks2 {
 		return callbacks;
 	}
 
+	private final java.util.concurrent.CopyOnWriteArrayList<OnProvideAssistDataListener> assistListeners =
+			new java.util.concurrent.CopyOnWriteArrayList<>();
+
 	public void registerOnProvideAssistDataListener(OnProvideAssistDataListener callback) {
+		assistListeners.add(callback);
 	}
+
 	public void unregisterOnProvideAssistDataListener(OnProvideAssistDataListener callback) {
+		assistListeners.remove(callback);
+	}
+
+	void dispatchOnProvideAssistData(Activity activity, Bundle data) {
+		for (OnProvideAssistDataListener listener : assistListeners)
+			listener.onProvideAssistData(activity, data);
 	}
 	public static String getProcessName() {
 		return android.atl.ATLProcess.myProcessName();

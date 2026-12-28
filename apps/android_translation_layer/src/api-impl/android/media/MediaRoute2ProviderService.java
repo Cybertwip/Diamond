@@ -17,11 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/* AOSP media/java/android/media/MediaRoute2ProviderService.java (public API). Binding the service to the
- * MediaRouterService is done with an AIDL stub (IMediaRoute2ProviderService) that ATL does not have, and
- * ATL has no MediaRouterService that would bind it: onBind() therefore hands out no binder, so AOSP's
- * mRemoteCallback stays null. All methods follow AOSP's path for that case (request ids are only ever
- * issued by the stub, so every request id other than REQUEST_ID_NONE is unknown). */
+/** A route provider with a local client binding. System audio routing needs a platform service. */
 public abstract class MediaRoute2ProviderService extends Service {
 	private static final String TAG = "MR2ProviderService";
 
@@ -42,10 +38,133 @@ public abstract class MediaRoute2ProviderService extends Service {
 
 	public MediaRoute2ProviderService() {}
 
+	private final java.util.ArrayDeque<Long> pending = new java.util.ArrayDeque<>();
+	private volatile Callback callback;
+	private volatile ProviderBinder binding;
+
+	/** @hide Events returned to an in-process route controller. */
+	public interface Callback {
+		void onRoutesChanged(List<MediaRoute2Info> routes);
+		void onSessionCreated(long requestId, RoutingSessionInfo session);
+		void onSessionsUpdated(List<RoutingSessionInfo> sessions);
+		void onSessionReleased(RoutingSessionInfo session);
+		void onRequestFailed(long requestId, int reason);
+	}
+
+	/** @hide A local provider never receives privileged system routing or capture requests. */
+	public final class ProviderBinder extends android.os.Binder {
+		private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+
+		private ProviderBinder() {}
+
+		public void setCallback(Callback client) {
+			synchronized (pending) {
+				if (binding != this)
+					return;
+				handler.removeCallbacksAndMessages(null);
+				pending.clear();
+				callback = client;
+			}
+			if (client != null) {
+				Map<String, MediaRoute2Info> routes = mRoutes;
+				if (routes != null)
+					client.onRoutesChanged(new ArrayList<>(routes.values()));
+				client.onSessionsUpdated(getAllSessionInfo());
+			}
+		}
+
+		private void request(long requestId, String sessionId, String routeId, Runnable operation) {
+			if (requestId == REQUEST_ID_NONE)
+				throw new IllegalArgumentException();
+			Map<String, MediaRoute2Info> routes = mRoutes;
+			if (routeId != null && (routes == null || !routes.containsKey(routeId)))
+				return;
+			if (sessionId != null && getSessionInfo(sessionId) == null)
+				return;
+			synchronized (pending) {
+				if (binding != this || callback == null || pending.contains(requestId))
+					return;
+				if (pending.size() >= 500)
+					pending.removeFirst();
+				pending.addLast(requestId);
+				if (!handler.post(() -> {
+					synchronized (pending) {
+						if (binding != this || !pending.contains(requestId))
+							return;
+					}
+					operation.run();
+				}))
+					pending.remove(requestId);
+			}
+		}
+
+		public void updateDiscoveryPreference(RouteDiscoveryPreference preference) {
+			requireNonNull(preference);
+			handler.post(() -> {
+				if (binding == this)
+					onDiscoveryPreferenceChanged(preference);
+			});
+		}
+
+		public void requestCreateSession(long id, String packageName, String route, Bundle hints) {
+			requireNonNull(packageName);
+			Bundle copy = hints == null ? null : new Bundle(hints);
+			request(id, null, requireNonNull(route), () -> onCreateSession(id, packageName, route, copy));
+		}
+
+		public void setRouteVolume(long id, String route, int volume) {
+			request(id, null, requireNonNull(route), () -> onSetRouteVolume(id, route, volume));
+		}
+
+		public void setSessionVolume(long id, String session, int volume) {
+			request(id, requireNonNull(session), null, () -> onSetSessionVolume(id, session, volume));
+		}
+
+		public void selectRoute(long id, String session, String route) {
+			request(id, requireNonNull(session), requireNonNull(route), () -> onSelectRoute(id, session, route));
+		}
+
+		public void deselectRoute(long id, String session, String route) {
+			request(id, requireNonNull(session), requireNonNull(route), () -> onDeselectRoute(id, session, route));
+		}
+
+		public void transferToRoute(long id, String session, String route) {
+			request(id, requireNonNull(session), requireNonNull(route), () -> onTransferToRoute(id, session, route));
+		}
+
+		public void releaseSession(long id, String session) {
+			request(id, requireNonNull(session), null, () -> onReleaseSession(id, session));
+		}
+	}
+
 	@Override
 	@Nullable
 	public IBinder onBind(@NonNull Intent intent) {
-		return null;
+		if (!SERVICE_INTERFACE.equals(intent.getAction()))
+			return null;
+		synchronized (pending) {
+			if (binding == null)
+				binding = new ProviderBinder();
+			return binding;
+		}
+	}
+
+	@Override
+	public boolean onUnbind(Intent intent) {
+		synchronized (pending) {
+			if (binding != null)
+				binding.handler.removeCallbacksAndMessages(null);
+			callback = null;
+			binding = null;
+			pending.clear();
+		}
+		return false;
+	}
+
+	private boolean finishRequest(long id) {
+		synchronized (pending) {
+			return pending.removeFirstOccurrence(id);
+		}
 	}
 
 	public abstract void onSetRouteVolume(long requestId, @NonNull String routeId, int volume);
@@ -71,7 +190,7 @@ public abstract class MediaRoute2ProviderService extends Service {
 
 	public final void notifySessionCreated(long requestId, @NonNull RoutingSessionInfo sessionInfo) {
 		requireNonNull(sessionInfo, "sessionInfo must not be null");
-		if (requestId != REQUEST_ID_NONE) {
+		if (requestId != REQUEST_ID_NONE && !finishRequest(requestId)) {
 			Log.w(TAG, "notifySessionCreated: The requestId doesn't exist. requestId=" + requestId);
 			return;
 		}
@@ -83,6 +202,9 @@ public abstract class MediaRoute2ProviderService extends Service {
 			}
 			mSessionInfos.put(sessionInfo.getId(), sessionInfo);
 		}
+		Callback client = callback;
+		if (client != null)
+			client.onSessionCreated(requestId, sessionInfo);
 	}
 
 	/* AOSP: the request id comes from mSystemRoutingSessionCreationRequests, filled by the stub only */
@@ -102,8 +224,12 @@ public abstract class MediaRoute2ProviderService extends Service {
 				mSessionInfos.put(sessionId, sessionInfo);
 			} else {
 				Log.w(TAG, "notifySessionUpdated: Ignoring unknown session info.");
+				return;
 			}
 		}
+		Callback client = callback;
+		if (client != null)
+			client.onSessionsUpdated(getAllSessionInfo());
 	}
 
 	public final void notifySessionReleased(@NonNull String sessionId) {
@@ -116,11 +242,19 @@ public abstract class MediaRoute2ProviderService extends Service {
 		}
 		if (sessionInfo == null) {
 			Log.w(TAG, "notifySessionReleased: Ignoring unknown session info.");
+			return;
 		}
+		Callback client = callback;
+		if (client != null)
+			client.onSessionReleased(sessionInfo);
 	}
 
 	/* AOSP: returns right away while mRemoteCallback is null */
-	public final void notifyRequestFailed(long requestId, int reason) {}
+	public final void notifyRequestFailed(long requestId, int reason) {
+		Callback client = callback;
+		if (client != null && finishRequest(requestId))
+			client.onRequestFailed(requestId, reason);
+	}
 
 	public abstract void onCreateSession(long requestId, @NonNull String packageName, @NonNull String routeId, @Nullable Bundle sessionHints);
 
@@ -164,6 +298,9 @@ public abstract class MediaRoute2ProviderService extends Service {
 			sanitized.put(route.getId(), route);
 		}
 		mRoutes = sanitized;
+		Callback client = callback;
+		if (client != null)
+			client.onRoutesChanged(new ArrayList<>(sanitized.values()));
 	}
 
 	/* AOSP MediaRoute2Info.isSystemRouteType() */

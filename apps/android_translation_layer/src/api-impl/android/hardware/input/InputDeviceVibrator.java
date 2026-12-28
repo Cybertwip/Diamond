@@ -23,7 +23,12 @@ final class InputDeviceVibrator extends Vibrator {
 
 	@Override
 	public boolean hasVibrator() {
-		return true;
+		// InputDevice.getVibrator uses -1 to address every rumble channel.
+		// A cached vibrator may outlive a disconnected controller.
+		for (int id : mGlobal.getVibratorIds(mDeviceId))
+			if (mVibratorId == -1 || mVibratorId == id)
+				return true;
+		return false;
 	}
 
 	/* AOSP isVibrating() (@SystemApi) */
@@ -33,7 +38,8 @@ final class InputDeviceVibrator extends Vibrator {
 
 	@Override
 	public boolean hasAmplitudeControl() {
-		return true;
+		// Both of InputReader's FF_RUMBLE channels accept magnitudes.
+		return hasVibrator();
 	}
 
 	@Override

@@ -7,9 +7,7 @@ import android.content.IntentFilter;
 import android.os.IBinder;
 import java.util.List;
 
-/* AOSP ChooserTargetService (deprecated since Q): the system's chooser binds it for direct share targets.
- * ATL has no chooser that asks, so onGetChooserTargets() is never called; AOSP's onBind() hands out the
- * IChooserTargetService binder only to the SERVICE_INTERFACE action, which nobody binds here */
+/** Local chooser target lookup, restricted to the chooser service intent. */
 @Deprecated
 public abstract class ChooserTargetService extends Service {
 	public static final String BIND_PERMISSION = "android.permission.BIND_CHOOSER_TARGET_SERVICE";
@@ -18,8 +16,20 @@ public abstract class ChooserTargetService extends Service {
 
 	public abstract List<ChooserTarget> onGetChooserTargets(ComponentName targetComponent, IntentFilter matchedFilter);
 
+	private final TargetBinder binder = new TargetBinder();
+
+	/** @hide */
+	public final class TargetBinder extends android.os.Binder {
+		private TargetBinder() {}
+
+		public List<ChooserTarget> getChooserTargets(ComponentName target, IntentFilter filter) {
+			List<ChooserTarget> choices = onGetChooserTargets(target, filter);
+			return choices == null ? null : new java.util.ArrayList<>(choices);
+		}
+	}
+
 	@Override
 	public IBinder onBind(Intent intent) {
-		return null;
+		return SERVICE_INTERFACE.equals(intent.getAction()) ? binder : null;
 	}
 }

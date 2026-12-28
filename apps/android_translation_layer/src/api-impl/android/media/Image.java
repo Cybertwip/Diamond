@@ -39,7 +39,9 @@ public abstract class Image implements AutoCloseable {
 		return getPlanes().length;
 	}
 
-	public void setTimestamp(long timestamp) {}
+	public void setTimestamp(long timestamp) {
+		throwISEIfImageIsInvalid();
+	}
 
 	public SyncFence getFence() throws IOException {
 		return SyncFence.createEmpty();

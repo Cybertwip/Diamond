@@ -219,8 +219,15 @@ public class ShortcutManager {
 		}
 	}
 
-	// ATL has no UsageStatsService to record a shortcut invocation.
-	public void reportShortcutUsed(String shortcutId) {}
+	public void reportShortcutUsed(String shortcutId) {
+		Objects.requireNonNull(shortcutId);
+		synchronized (store) {
+			loadManifest();
+			if (!store.dynamic.containsKey(shortcutId) && !store.manifest.containsKey(shortcutId))
+				return;
+		}
+		android.app.usage.UsageStatsManager.atlReportShortcut(context, shortcutId);
+	}
 
 	// A desktop launcher cannot approve an Android pin request.
 	public boolean isRequestPinShortcutSupported() { return false; }

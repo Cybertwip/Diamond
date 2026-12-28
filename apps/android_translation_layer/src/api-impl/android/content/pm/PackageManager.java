@@ -47,7 +47,9 @@ class VerificationParams {}
 class ContainerEncryptionParams {}
 class IPackageDeleteObserver {}
 class IPackageDataObserver {}
-class IPackageStatsObserver {}
+abstract class IPackageStatsObserver {
+	public abstract void onGetStatsCompleted(PackageStats stats, boolean succeeded) throws android.os.RemoteException;
+}
 class VerifierDeviceIdentity {}
 class IPackageMoveObserver {}
 
@@ -1899,7 +1901,7 @@ public class PackageManager {
 	public PermissionInfo getPermissionInfo(String name, int flags)
 	    throws NameNotFoundException {
 		// Resolve common declarations before looking up any optional APKs.
-		PermissionInfo info = declaredPermission(ATLLoadedApp.getPrimaryApplication().pkg, name, flags);
+		PermissionInfo info = declaredPermission(callingPackage(), name, flags);
 		if (info != null) return info;
 		info = declaredPermission(parsedPackage("android"), name, flags);
 		if (info != null) return info;
@@ -1912,8 +1914,13 @@ public class PackageManager {
 
 	private static PermissionInfo declaredPermission(PackageParser.Package pkg, String name, int flags) {
 		if (pkg != null) {
+			synchronized (dynamicPermissions) {
+				Map<String, PermissionInfo> registered = dynamicPermissions.get(pkg);
+				PermissionInfo permission = registered == null ? null : registered.get(name);
+				if (permission != null) return snapshot(new PermissionInfo(permission), flags);
+			}
 			for (PackageParser.Permission permission : pkg.permissions) {
-				if (name.equals(permission.info.name))
+				if (!permission.tree && name.equals(permission.info.name))
 					return snapshot(new PermissionInfo(PackageParser.generatePermissionInfo(permission, flags)), flags);
 			}
 		}
@@ -1957,8 +1964,16 @@ public class PackageManager {
 			if (pkg == null) continue;
 			for (PackageParser.PermissionGroup declaration : pkg.permissionGroups)
 				if (Objects.equals(group, declaration.info.name)) found = true;
+			synchronized (dynamicPermissions) {
+				Map<String, PermissionInfo> registered = dynamicPermissions.get(pkg);
+				if (registered != null) {
+					for (PermissionInfo info : registered.values())
+						if (Objects.equals(group, info.group))
+							result.put(info.name, snapshot(new PermissionInfo(info), flags));
+				}
+			}
 			for (PackageParser.Permission permission : pkg.permissions) {
-				if (Objects.equals(group, permission.info.group) && !result.containsKey(permission.info.name)) {
+				if (!permission.tree && Objects.equals(group, permission.info.group) && !result.containsKey(permission.info.name)) {
 					PermissionInfo info = PackageParser.generatePermissionInfo(permission, flags);
 					result.put(info.name, snapshot(new PermissionInfo(info), flags));
 				}
@@ -2493,6 +2508,56 @@ public class PackageManager {
 		}
 	}
 
+	// The owner is the loaded package, never a package name supplied in PermissionInfo.
+	// All managers for the same loaded package see the same dynamic declarations.
+	private static final Map<PackageParser.Package, Map<String, PermissionInfo>> dynamicPermissions =
+	    new WeakHashMap<>();
+
+	PackageParser.Package callingPackage() {
+		return ATLLoadedApp.getPrimaryApplication().pkg;
+	}
+
+	private static int permissionFootprint(PermissionInfo info) {
+		return info.name.length() + (info.nonLocalizedLabel == null ? 0 : info.nonLocalizedLabel.length());
+	}
+
+	private PackageParser.Package permissionTreeOwner(String name) {
+		Objects.requireNonNull(name);
+		PackageParser.Package owner = callingPackage();
+		boolean owned = false;
+		for (PackageParser.Permission declaration : owner.permissions) {
+			if (declaration.tree && name.startsWith(declaration.info.name + ".")) owned = true;
+			if (name.equals(declaration.info.name))
+				throw new SecurityException("Cannot change a manifest permission " + name);
+		}
+		if (!owned) throw new SecurityException("No permission tree for " + name);
+		// ATL loads separate APKs under one Linux UID. A matching UID is insufficient.
+		for (String source : permissionSources()) {
+			PackageParser.Package pkg = parsedPackage(source);
+			if (pkg == null || pkg == owner) continue;
+			for (PackageParser.Permission other : pkg.permissions)
+				if (name.equals(other.info.name) || (other.tree && name.startsWith(other.info.name + ".")))
+					throw new SecurityException("Permission owned by " + source);
+		}
+		return owner;
+	}
+
+	private boolean callerHas(String permission) {
+		return checkPermission(permission, callingPackage().packageName) == PERMISSION_GRANTED;
+	}
+
+	private void requirePackagePermission(String permission) {
+		if (!callerHas(permission))
+			throw new SecurityException("Requires " + permission);
+	}
+
+	// ATL runs an ordinary application. Its installer is a separate host process,
+	// and there is no system-server binder to execute privileged package operations.
+	private UnsupportedOperationException unavailablePackageOperation(String permission) {
+		requirePackagePermission(permission);
+		return new UnsupportedOperationException("Package service unavailable for " + permission);
+	}
+
 	/**
 	 * Add a new dynamic permission to the system.  For this to work, your
 	 * package must have defined a permission tree through the
@@ -2526,7 +2591,21 @@ public class PackageManager {
 	 * @see #removePermission(String)
 	 */
 	public boolean addPermission(PermissionInfo info) {
-		return false;
+		Objects.requireNonNull(info);
+		if (info.labelRes == 0 && info.nonLocalizedLabel == null)
+			throw new SecurityException("Label must be specified in permission");
+		PackageParser.Package owner = permissionTreeOwner(info.name);
+		PermissionInfo copy = snapshot(new PermissionInfo(info), GET_META_DATA);
+		copy.packageName = owner.packageName;
+		copy.protectionLevel = PermissionInfo.fixProtectionLevel(info.protectionLevel);
+		synchronized (dynamicPermissions) {
+			Map<String, PermissionInfo> registered = dynamicPermissions.computeIfAbsent(owner, key -> new LinkedHashMap<>());
+			int footprint = permissionFootprint(copy);
+			for (PermissionInfo previous : registered.values())
+				if (!previous.name.equals(copy.name)) footprint += permissionFootprint(previous);
+			if (footprint > 32768) throw new SecurityException("Permission tree size cap exceeded");
+			return registered.put(copy.name, copy) == null;
+		}
 	}
 
 	/**
@@ -2537,7 +2616,8 @@ public class PackageManager {
 	 * the device is rebooted before it is written.
 	 */
 	public boolean addPermissionAsync(PermissionInfo info) {
-		return false;
+		// The in-memory registry changes synchronously in both variants.
+		return addPermission(info);
 	}
 
 	/**
@@ -2554,7 +2634,11 @@ public class PackageManager {
 	 * @see #addPermission(PermissionInfo)
 	 */
 	public void removePermission(String name) {
-		return;
+		PackageParser.Package owner = permissionTreeOwner(name);
+		synchronized (dynamicPermissions) {
+			Map<String, PermissionInfo> registered = dynamicPermissions.get(owner);
+			if (registered != null) registered.remove(name);
+		}
 	}
 
 	/**
@@ -2594,7 +2678,7 @@ public class PackageManager {
 	 * @param permissionName The name of the permission.
 	 */
 	public void grantPermission(String packageName, String permissionName) {
-		return;
+		throw unavailablePackageOperation("android.permission.GRANT_RUNTIME_PERMISSIONS");
 	}
 
 	/**
@@ -2606,7 +2690,7 @@ public class PackageManager {
 	 * @param permissionName The name of the permission.
 	 */
 	public void revokePermission(String packageName, String permissionName) {
-		return;
+		throw unavailablePackageOperation("android.permission.REVOKE_RUNTIME_PERMISSIONS");
 	}
 
 	/**
@@ -3378,7 +3462,7 @@ public class PackageManager {
 	 */
 	public ProviderInfo resolveContentProvider(String authority, int flags) {
 		for (PackageParser.Provider p : ATLLoadedApp.getPrimaryApplication().pkg.providers) {
-			if (p.info.authority.equals(authority))
+			if (p.info.authority != null && Arrays.asList(p.info.authority.split(";")).contains(authority))
 				return p.info;
 		}
 
@@ -3882,7 +3966,7 @@ public class PackageManager {
 	public void installPackage(
 	    Uri packageURI, IPackageInstallObserver observer, int flags,
 	    String installerPackageName) {
-		return;
+		installPackageWithVerificationAndEncryption(packageURI, observer, flags, installerPackageName, null, null);
 	}
 
 	/**
@@ -3917,7 +4001,8 @@ public class PackageManager {
 	                                           IPackageInstallObserver observer, int flags, String installerPackageName,
 	                                           Uri verificationURI, ManifestDigest manifestDigest,
 	                                           ContainerEncryptionParams encryptionParams) {
-		return;
+		// This legacy entry point cannot submit a verification to the host installer.
+		throw unavailablePackageOperation("android.permission.INSTALL_PACKAGES");
 	}
 
 	/**
@@ -3950,7 +4035,7 @@ public class PackageManager {
 	                                                        IPackageInstallObserver observer, int flags, String installerPackageName,
 	                                                        VerificationParams verificationParams,
 	                                                        ContainerEncryptionParams encryptionParams) {
-		return;
+		throw unavailablePackageOperation("android.permission.INSTALL_PACKAGES");
 	}
 
 	/**
@@ -3959,7 +4044,11 @@ public class PackageManager {
 	 * @hide
 	 */
 	public int installExistingPackage(String packageName) throws NameNotFoundException {
-		return -1;
+		if (!callerHas("com.android.permission.INSTALL_EXISTING_PACKAGES"))
+			requirePackagePermission("android.permission.INSTALL_PACKAGES");
+		if (parsedPackage(packageName) == null) throw new NameNotFoundException(packageName);
+		// There is no second user or disabled system package to install for this user.
+		throw new UnsupportedOperationException("No system package installer");
 	}
 
 	/**
@@ -3978,7 +4067,8 @@ public class PackageManager {
 	 *            PACKAGE_VERIFICATION_AGENT permission.
 	 */
 	public void verifyPendingInstall(int id, int verificationCode) {
-		return;
+		requirePackagePermission("android.permission.PACKAGE_VERIFICATION_AGENT");
+		// The host installer has no pending Android verification tokens.
 	}
 
 	/**
@@ -4014,7 +4104,8 @@ public class PackageManager {
 	 *            PACKAGE_VERIFICATION_AGENT permission.
 	 */
 	public void extendVerificationTimeout(int id, int verificationCodeAtTimeout, long millisecondsToDelay) {
-		return;
+		requirePackagePermission("android.permission.PACKAGE_VERIFICATION_AGENT");
+		// An unknown verification token cannot be extended.
 	}
 
 	/**
@@ -4033,7 +4124,22 @@ public class PackageManager {
 	 * null to clear the association.
 	 */
 	public void setInstallerPackageName(String targetPackage, String installerPackageName) {
-		return;
+		if (parsedPackage(Objects.requireNonNull(targetPackage)) == null)
+			throw new IllegalArgumentException("Unknown target package: " + targetPackage);
+		if (installerPackageName != null && parsedPackage(installerPackageName) == null)
+			throw new IllegalArgumentException("Unknown installer package: " + installerPackageName);
+		String caller = callingPackage().packageName;
+		if (installerPackageName != null && checkSignatures(caller, installerPackageName) != SIGNATURE_MATCH)
+			throw new SecurityException("Caller does not match the new installer");
+		String current = ATLLoadedAppManager.recordedInstaller(targetPackage);
+		if (current != null && parsedPackage(current) != null) {
+			if (checkSignatures(caller, current) != SIGNATURE_MATCH)
+				throw new SecurityException("Caller does not match the current installer");
+		} else {
+			requirePackagePermission("android.permission.INSTALL_PACKAGES");
+		}
+		if (!Objects.equals(current, installerPackageName))
+			throw new UnsupportedOperationException("Installer metadata is owned by the host installer");
 	}
 
 	/**
@@ -4053,7 +4159,7 @@ public class PackageManager {
 	 * @hide
 	 */
 	public void deletePackage(String packageName, IPackageDeleteObserver observer, int flags) {
-		return;
+		throw unavailablePackageOperation("android.permission.DELETE_PACKAGES");
 	}
 
 	/**
@@ -4063,10 +4169,9 @@ public class PackageManager {
 	 * @param packageName The name of the package to query
 	 */
 	public String getInstallerPackageName(String packageName) {
-		/* the store that installed the app (as on Android, e.g. com.aurora.store, or com.android.vending when
-		 * microG Companion installed it for Aurora); apps the starter installed itself keep ATL's placeholder */
-		String installer = android.atl.ATLLoadedAppManager.recordedInstaller(packageName);
-		return installer != null ? installer : "com.example.installer";
+		if (parsedPackage(Objects.requireNonNull(packageName)) == null)
+			throw new IllegalArgumentException("Unknown package: " + packageName);
+		return ATLLoadedAppManager.recordedInstaller(packageName);
 	}
 
 	/**
@@ -4097,7 +4202,7 @@ public class PackageManager {
 	 * @hide
 	 */
 	public void clearApplicationUserData(String packageName, IPackageDataObserver observer) {
-		return;
+		throw unavailablePackageOperation("android.permission.CLEAR_APP_USER_DATA");
 	}
 
 	/**
@@ -4117,7 +4222,10 @@ public class PackageManager {
 	 * @hide
 	 */
 	public void deleteApplicationCacheFiles(String packageName, IPackageDataObserver observer) {
-		return;
+		if (!callerHas("android.permission.INTERNAL_DELETE_CACHE_FILES")
+		    && callerHas("android.permission.DELETE_CACHE_FILES"))
+			return; // Compatibility permission has no effect on Android 16.
+		throw unavailablePackageOperation("android.permission.INTERNAL_DELETE_CACHE_FILES");
 	}
 
 	/**
@@ -4143,7 +4251,7 @@ public class PackageManager {
 	 * @hide
 	 */
 	public void freeStorageAndNotify(long freeStorageSize, IPackageDataObserver observer) {
-		return;
+		throw unavailablePackageOperation("android.permission.CLEAR_APP_CACHE");
 	}
 
 	/**
@@ -4170,7 +4278,7 @@ public class PackageManager {
 	 * @hide
 	 */
 	public void freeStorage(long freeStorageSize, IntentSender pi) {
-		return;
+		throw unavailablePackageOperation("android.permission.CLEAR_APP_CACHE");
 	}
 
 	/**
@@ -4192,7 +4300,13 @@ public class PackageManager {
 	 * @hide
 	 */
 	public void getPackageSizeInfo(String packageName, int userHandle, IPackageStatsObserver observer) {
-		return;
+		if (callingPackage().applicationInfo.targetSdkVersion >= 26)
+			throw new UnsupportedOperationException("Use StorageStatsManager");
+		if (observer != null) {
+			try {
+				observer.onGetStatsCompleted(null, false);
+			} catch (android.os.RemoteException ignored) {}
+		}
 	}
 
 	/**
@@ -4259,6 +4373,12 @@ public class PackageManager {
 		return Collections.emptyList();
 	}
 
+	private boolean canChangePreferences() {
+		if (callerHas("android.permission.SET_PREFERRED_APPLICATIONS")) return true;
+		if (callingPackage().applicationInfo.targetSdkVersion < 8) return false;
+		throw new SecurityException("Requires android.permission.SET_PREFERRED_APPLICATIONS");
+	}
+
 	/**
 	 * @deprecated This is a protected API that should not have been available
 	 * to third party applications.  It is the platform's responsibility for
@@ -4280,7 +4400,7 @@ public class PackageManager {
 	 */
 	@Deprecated
 	public void addPreferredActivity(IntentFilter filter, int match, ComponentName[] set, ComponentName activity) {
-		return;
+		addPreferredActivity(filter, match, set, activity, UserHandle.myUserId());
 	}
 
 	/**
@@ -4291,7 +4411,9 @@ public class PackageManager {
 	 */
 	public void addPreferredActivity(IntentFilter filter, int match,
 	                                 ComponentName[] set, ComponentName activity, int userId) {
-		throw new RuntimeException("Not implemented. Must override in a subclass.");
+		if (!currentUser(userId)) requirePackagePermission("android.permission.INTERACT_ACROSS_USERS_FULL");
+		if (!canChangePreferences() || filter.countActions() == 0) return;
+		throw new UnsupportedOperationException("No system preferred activity resolver");
 	}
 
 	/**
@@ -4317,7 +4439,11 @@ public class PackageManager {
 	 */
 	@Deprecated
 	public void replacePreferredActivity(IntentFilter filter, int match, ComponentName[] set, ComponentName activity) {
-		return;
+		if (filter.countActions() != 1 || filter.countDataAuthorities() > 0 || filter.countDataPaths() > 0
+		    || filter.countDataSchemes() > 1 || filter.countDataTypes() > 0)
+			throw new IllegalArgumentException("Expected one action and at most one scheme");
+		if (!canChangePreferences()) return;
+		throw new UnsupportedOperationException("No system preferred activity resolver");
 	}
 
 	/**
@@ -4330,7 +4456,8 @@ public class PackageManager {
 	 * mappings are to be removed.
 	 */
 	public void clearPackagePreferredActivities(String packageName) {
-		return;
+		if (!callingPackage().packageName.equals(packageName)) canChangePreferences();
+		// No preferred activities are registered by the desktop resolver.
 	}
 
 	/**
@@ -4351,7 +4478,9 @@ public class PackageManager {
 	 * activity components) that were found.
 	 */
 	public int getPreferredActivities(List<IntentFilter> outFilters, List<ComponentName> outActivities, String packageName) {
-		// There is no user-selected default in ATL's activity resolver.
+		// The binder interface returns empty out lists when there are no preferences.
+		if (outFilters != null) outFilters.clear();
+		if (outActivities != null) outActivities.clear();
 		return 0;
 	}
 
@@ -4681,7 +4810,7 @@ public class PackageManager {
 	 * @hide
 	 */
 	public boolean setApplicationBlockedSettingAsUser(String packageName, boolean blocked, UserHandle userHandle) {
-		return false;
+		throw unavailablePackageOperation("android.permission.MANAGE_USERS");
 	}
 
 	/**
@@ -4709,10 +4838,12 @@ public class PackageManager {
 	/* AOSP ApplicationPackageManager.getUserBadgedIcon(): hasUserBadge() is false for the only (owner) user, so the
 	 * icon comes back as it is; getUserBadgedLabel() = UserManager.getBadgedLabelForUser(): no managed profile, no label change */
 	public Drawable getUserBadgedIcon(Drawable icon, UserHandle user) {
+		Objects.requireNonNull(user);
 		return icon;
 	}
 
 	public CharSequence getUserBadgedLabel(CharSequence label, UserHandle user) {
+		Objects.requireNonNull(user);
 		return label;
 	}
 
@@ -4752,7 +4883,7 @@ public class PackageManager {
 	 * @hide
 	 */
 	public void movePackage(String packageName, IPackageMoveObserver observer, int flags) {
-		return;
+		throw unavailablePackageOperation("android.permission.MOVE_PACKAGE");
 	};
 
 	/**
@@ -4763,7 +4894,7 @@ public class PackageManager {
 	 * @hide
 	 */
 	public VerifierDeviceIdentity getVerifierDeviceIdentity() {
-		return null;
+		throw unavailablePackageOperation("android.permission.PACKAGE_VERIFICATION_AGENT");
 	}
 
 	/**

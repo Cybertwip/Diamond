@@ -25,7 +25,13 @@ import android.os.Parcelable;
 import android.text.TextUtils;
 import android.util.DebugUtils;
 
+import android.service.voice.VoiceInteractionSession;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 
 /**
  * Interface for an {@link Activity} to interact with the user through voice.  Use
@@ -49,22 +55,25 @@ import java.util.ArrayList;
  * request, rather than holding on to the activity instance yourself, either explicitly
  * or implicitly through a non-static inner class.
  */
-/*
- * ATL: AOSP's VoiceInteractor passes the requests to the voice interaction service of the system
- * (IVoiceInteractor, a binder). ATL has no voice interaction service, so Activity.getVoiceInteractor()
- * answers null, as AOSP does for an activity that is not in a voice interaction session, and the
- * requests can only be built. A VoiceInteractor made by hand (for tests) is destroyed from the start:
- * it submits nothing, supports no command and has no active request.
- */
 public final class VoiceInteractor {
 	static final boolean DEBUG = false;
 
 	final Context mContext;
 	final Activity mActivity;
+	private volatile VoiceInteractionSession session;
+	private final LinkedHashMap<Request, VoiceInteractionSession.Request> active = new LinkedHashMap<>();
+	private final Map<Runnable, Executor> callbacks = new LinkedHashMap<>();
+	private final android.os.IBinder assistToken = new android.os.Binder();
 
 	VoiceInteractor(Context context, Activity activity) {
+		this(context, activity, null);
+	}
+
+	/** @hide Same-process voice session. */
+	public VoiceInteractor(Context context, Activity activity, VoiceInteractionSession session) {
 		mContext = context;
 		mActivity = activity;
+		this.session = session;
 	}
 
 	/**
@@ -75,6 +84,7 @@ public final class VoiceInteractor {
 		Context mContext;
 		Activity mActivity;
 		String mName;
+		VoiceInteractor owner;
 
 		Request() {
 		}
@@ -91,7 +101,9 @@ public final class VoiceInteractor {
 		 * Cancel this active request.
 		 */
 		public void cancel() {
-			clear();
+			VoiceInteractor client = owner;
+			if (client != null)
+				client.cancelRequest(this);
 		}
 
 		/**
@@ -140,6 +152,7 @@ public final class VoiceInteractor {
 		}
 
 		void clear() {
+			owner = null;
 			mContext = null;
 			mActivity = null;
 			mName = null;
@@ -646,80 +659,150 @@ public final class VoiceInteractor {
 	}
 
 
-	/**
-	 * Submit a new {@link Request} to the voice interaction service.
-	 *
-	 * @return false: ATL has no voice interaction service, the request is not submitted
-	 */
 	public boolean submitRequest(Request request) {
 		return submitRequest(request, null);
 	}
 
-	/**
-	 * Submit a new {@link Request} to the voice interaction service.
-	 *
-	 * @return false: ATL has no voice interaction service, the request is not submitted
-	 */
-	public boolean submitRequest(Request request, String name) {
-		return false;
-	}
-
-	/**
-	 * Return all currently active requests.
-	 */
-	public Request[] getActiveRequests() {
-		return new Request[0];
-	}
-
-	/**
-	 * Return any currently active request that was submitted with the given name.
-	 */
-	public Request getActiveRequest(String name) {
-		return null;
-	}
-
-	/**
-	 * Queries the supported commands available from the VoiceInteractionService.
-	 *
-	 * @return one boolean for each command, false: ATL has no voice interaction service
-	 */
-	public boolean[] supportsCommands(String[] commands) {
-		return new boolean[commands.length];
-	}
-
-	/**
-	 * @return whether the voice interactor has been destroyed, true: ATL has no voice interaction service
-	 */
-	public boolean isDestroyed() {
+	public synchronized boolean submitRequest(Request request, String name) {
+		if (session == null)
+			return false;
+		if (request.owner != null)
+			throw new IllegalStateException();
+		Prompt prompt = null;
+		PickOptionRequest.Option[] options = null;
+		String command = null;
+		Bundle extras;
+		if (request instanceof ConfirmationRequest) {
+			ConfirmationRequest r = (ConfirmationRequest) request;
+			prompt = r.mPrompt;
+			extras = r.mExtras;
+		} else if (request instanceof PickOptionRequest) {
+			PickOptionRequest r = (PickOptionRequest) request;
+			prompt = r.mPrompt;
+			options = r.mOptions == null ? null : r.mOptions.clone();
+			extras = r.mExtras;
+		} else if (request instanceof CommandRequest) {
+			CommandRequest r = (CommandRequest) request;
+			command = r.mCommand;
+			extras = r.mArgs;
+		} else if (request instanceof CompleteVoiceRequest) {
+			CompleteVoiceRequest r = (CompleteVoiceRequest) request;
+			prompt = r.mPrompt;
+			extras = r.mExtras;
+		} else if (request instanceof AbortVoiceRequest) {
+			AbortVoiceRequest r = (AbortVoiceRequest) request;
+			prompt = r.mPrompt;
+			extras = r.mExtras;
+		} else {
+			throw new IllegalArgumentException();
+		}
+		VoiceInteractionSession.Request remote = session.beginRequest(new Reply(request), request,
+		    mContext.getPackageName(), prompt, options, command, extras == null ? null : new Bundle(extras));
+		if (remote == null)
+			return false;
+		request.owner = this;
+		request.mActivity = mActivity;
+		request.mContext = mContext;
+		request.mName = name;
+		active.put(request, remote);
 		return true;
 	}
 
-	/**
-	 * Registers a callback to be called when the VoiceInteractor is destroyed.
-	 *
-	 * @return false: the VoiceInteractor is destroyed
-	 */
-	public boolean registerOnDestroyedCallback(@NonNull java.util.concurrent.Executor executor, @NonNull Runnable callback) {
-		return false;
+	/** @hide A reply belongs to one submission, even if the application reuses its Request. */
+	public final class Reply {
+		private final Request request;
+		private Reply(Request request) { this.request = request; }
+
+		public void deliver(VoiceInteractionSession.Request source, boolean finished, Consumer<Request> result) {
+			synchronized (VoiceInteractor.this) {
+				if (active.get(request) != source)
+					return;
+				if (finished)
+					active.remove(request);
+			}
+			try {
+				result.accept(request);
+			} finally {
+				if (finished)
+					request.clear();
+			}
+		}
 	}
 
-	/**
-	 * Unregisters a previously registered onDestroy callback
-	 */
-	public boolean unregisterOnDestroyedCallback(@NonNull Runnable callback) {
-		return false;
+	private synchronized void cancelRequest(Request request) {
+		VoiceInteractionSession.Request remote = active.get(request);
+		if (remote != null)
+			session.cancelRequest(remote);
 	}
 
-	/**
-	 * Notifies the assist framework that the direct actions of the activity changed.
-	 */
-	public void notifyDirectActionsChanged() {
+	public synchronized Request[] getActiveRequests() {
+		return active.keySet().toArray(new Request[0]);
 	}
 
-	/**
-	 * Returns the package name of the voice interaction service, null: ATL has none
-	 */
-	public String getPackageName() {
+	public synchronized Request getActiveRequest(String name) {
+		for (Request request : active.keySet())
+			if (Objects.equals(request.getName(), name))
+				return request;
 		return null;
+	}
+
+	public boolean[] supportsCommands(String[] commands) {
+		VoiceInteractionSession current = session;
+		return current == null ? new boolean[commands.length] : current.onGetSupportedCommands(commands.clone());
+	}
+
+	public synchronized boolean isDestroyed() {
+		return session == null;
+	}
+
+	public synchronized boolean registerOnDestroyedCallback(@NonNull Executor executor, @NonNull Runnable callback) {
+		Objects.requireNonNull(executor);
+		Objects.requireNonNull(callback);
+		if (session == null)
+			return false;
+		callbacks.put(callback, executor);
+		return true;
+	}
+
+	public synchronized boolean unregisterOnDestroyedCallback(@NonNull Runnable callback) {
+		return callbacks.remove(Objects.requireNonNull(callback)) != null;
+	}
+
+	public void notifyDirectActionsChanged() {
+		VoiceInteractionSession current = session;
+		if (current != null && mActivity != null)
+			current.invalidateActions(mActivity.getTaskId(), assistToken);
+	}
+
+	public String getPackageName() {
+		VoiceInteractionSession current = session;
+		return current == null ? "" : current.getContext().getPackageName();
+	}
+
+	/** @hide End the activity's local voice interaction. */
+	public void destroy() {
+		VoiceInteractionSession current;
+		Request[] pending;
+		Map<Runnable, Executor> snapshot;
+		synchronized (this) {
+			current = session;
+			if (current == null)
+				return;
+			session = null;
+			pending = getActiveRequests();
+			active.clear();
+			snapshot = new LinkedHashMap<>(callbacks);
+			callbacks.clear();
+		}
+		for (Request request : pending) {
+			try {
+				request.onCancel();
+			} finally {
+				request.clear();
+			}
+		}
+		current.finish();
+		for (Map.Entry<Runnable, Executor> entry : snapshot.entrySet())
+			entry.getValue().execute(entry.getKey());
 	}
 }

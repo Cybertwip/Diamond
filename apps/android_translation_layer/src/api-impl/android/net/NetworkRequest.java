@@ -2,7 +2,7 @@ package android.net;
 
 /* AOSP packages/modules/Connectivity/framework/src/android/net/NetworkRequest.java (android14-release): the
  * capabilities and transports a request asks for (WorkManager builds its network constraint from one).
- * Without legacy type, uid ranges and string specifiers. */
+ * The request has no legacy type. */
 public class NetworkRequest implements android.os.Parcelable {
 	public final NetworkCapabilities networkCapabilities;
 
@@ -15,7 +15,7 @@ public class NetworkRequest implements android.os.Parcelable {
 
 		/* AOSP: a new request asks for NOT_RESTRICTED, TRUSTED and NOT_VPN, like new NetworkCapabilities() */
 		public Builder() {
-			mNetworkCapabilities = new NetworkCapabilities();
+			mNetworkCapabilities = new NetworkCapabilities().setSingleUid(android.os.Process.myUid());
 		}
 
 		public Builder(NetworkRequest request) {
@@ -68,6 +68,10 @@ public class NetworkRequest implements android.os.Parcelable {
 		}
 
 		public Builder setIncludeOtherUidNetworks(boolean include) {
+			if (include)
+				mNetworkCapabilities.setUids(null);
+			else
+				mNetworkCapabilities.setSingleUid(android.os.Process.myUid());
 			return this;
 		}
 

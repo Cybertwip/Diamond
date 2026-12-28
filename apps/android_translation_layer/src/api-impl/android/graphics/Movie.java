@@ -46,6 +46,19 @@ public class Movie {
 	private final int mBackground; /* ARGB of the logical screen's background colour, 0: none */
 	private final Frame[] mFrames;
 	private final int mDuration;
+	private int mRepeatCount;
+
+	/** @hide GIF loop count and timing for AnimatedImageDrawable. */
+	public int getRepeatCount() { return mRepeatCount; }
+	/** @hide */
+	public int getFrameCount() { return mFrames.length; }
+	/** @hide */
+	public int getFrameDelay(int index) { return mFrames[index].delay; }
+	/** @hide */
+	public void setFrameIndex(int index) {
+		if (index < 0 || index >= mFrames.length) throw new IndexOutOfBoundsException();
+		mCurrIndex = index;
+	}
 	private int mCurrTime = 0; /* AOSP: fCurrTime */
 	private int mCurrIndex = -1;
 	private int mLastDrawIndex = -1;
@@ -265,6 +278,12 @@ public class Movie {
 			global = colorTable(d, p, size);
 			p += size * 3;
 		}
+		// The complete canvas is expanded to ARGB. Reject impractical or overflowing
+		// dimensions before allocating the LZW output on 32-bit hosts.
+		long maxPixels = Math.min(Integer.MAX_VALUE, Runtime.getRuntime().maxMemory() / 8L);
+		if (width == 0 || height == 0 || (long)width * height > maxPixels) return null;
+		long remainingPixels = maxPixels;
+		int repeatCount = 0;
 		java.util.ArrayList<Frame> frames = new java.util.ArrayList<>();
 		/* the graphic control extension applies to the next image */
 		int delay = 0, disposal = 0, transparentIndex = -1;
@@ -275,6 +294,13 @@ public class Movie {
 				break;
 			if (block == 0x21) { /* extension */
 				int label = d[p++] & 0xFF;
+				if (label == 0xff && end - p >= 17 && d[p] == 11 && d[p + 12] == 3 && d[p + 13] == 1) {
+					String name = new String(d, p + 1, 11, java.nio.charset.StandardCharsets.US_ASCII);
+					if ("NETSCAPE2.0".equals(name) || "ANIMEXTS1.0".equals(name)) {
+						int loops = u16(d, p + 14);
+						repeatCount = loops == 0 ? -1 : loops;
+					}
+				}
 				if (label == 0xF9 && (d[p] & 0xFF) == 4) { /* graphic control: the delay is in 1/100 s */
 					int packed = d[p + 1] & 0xFF;
 					transparent = (packed & 1) != 0;
@@ -291,6 +317,8 @@ public class Movie {
 				f.top = u16(d, p + 2);
 				f.width = u16(d, p + 4);
 				f.height = u16(d, p + 6);
+				remainingPixels -= (long)f.width * f.height;
+				if (f.width == 0 || f.height == 0 || remainingPixels < 0) return null;
 				int iflags = d[p + 8] & 0xFF;
 				p += 9;
 				f.colors = global;
@@ -328,7 +356,9 @@ public class Movie {
 		int background = 0;
 		if (global != null && backgroundIndex < global.length)
 			background = global[backgroundIndex];
-		return new Movie(width, height, background, frames.toArray(new Frame[0]));
+		Movie movie = new Movie(width, height, background, frames.toArray(new Frame[0]));
+		movie.mRepeatCount = repeatCount;
+		return movie;
 	}
 
 	private static byte[] lzw(byte[] in, int minCode, int count) {

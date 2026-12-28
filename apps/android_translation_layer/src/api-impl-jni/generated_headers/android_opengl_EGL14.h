@@ -239,14 +239,6 @@ JNIEXPORT jlong JNICALL Java_android_opengl_EGL14_native_1eglGetCurrentDisplay
 
 /*
  * Class:     android_opengl_EGL14
- * Method:    native_eglGetConfigs
- * Signature: (J[J[I)Z
- */
-JNIEXPORT jboolean JNICALL Java_android_opengl_EGL14_native_1eglGetConfigs
-  (JNIEnv *, jclass, jlong, jlongArray, jintArray);
-
-/*
- * Class:     android_opengl_EGL14
  * Method:    native_eglQueryAPI
  * Signature: ()I
  */

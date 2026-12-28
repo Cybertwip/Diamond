@@ -20,6 +20,20 @@ package android.util;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.SystemApi;
+import android.app.ActivityThread;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
+import android.os.Process;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Objects;
 
 
 
@@ -35,10 +49,11 @@ import java.lang.annotation.RetentionPolicy;
 //@android.ravenwood.annotation.RavenwoodKeepWholeClass
 public final class StatsLog {
 
-    // AOSP loads stats_jni here; ATL has no statsd, see write()
-
-    private static final String TAG = "StatsLog";
-    private static final boolean DEBUG = false;
+    private static final int APP_BREADCRUMB_REPORTED = 47;
+    private static final int BINARY_PUSH_STATE_CHANGED = 102;
+    private static final int STATS_EVENT_TAG = 1937006964;
+    private static final int MAX_PAYLOAD = 4068;
+    private static final byte LOG_ID_STATS = 5;
 
     /**
      * Annotation ID constant for logging UID field.
@@ -296,37 +311,89 @@ public final class StatsLog {
     private StatsLog() {
     }
 
-    /**
-     * Writes the StatsEvent to statsd.
-     *
-     * ATL has no statsd: AOSP's native writeImpl() writes the buffer to the statsd socket and ignores
-     * a failing write, which is what a device without statsd does. The event is released as in AOSP.
-     */
     public static void write(@NonNull final StatsEvent statsEvent) {
-        statsEvent.release();
+        sendEvent(statsEvent);
     }
 
-    /* AOSP logStart()/logStop()/logEvent()/logBinaryPushStateChanged() write a StatsdStatsLog atom and always
-     * answer true; without statsd the atom goes nowhere (see write()). */
+    private static boolean sendEvent(StatsEvent event) {
+        try {
+            return send(event.getBytes(), event.getNumBytes());
+        } finally {
+            event.release();
+        }
+    }
+
+    static StatsEvent breadcrumb(int label, int state) {
+        return StatsEvent.newBuilder().setAtomId(APP_BREADCRUMB_REPORTED)
+                .writeInt(Process.myUid()).addBooleanAnnotation(ANNOTATION_ID_IS_UID, true)
+                .writeInt(label).writeInt(state).usePooledBuffer().build();
+    }
+
     public static boolean logStart(int label) {
-        return true;
+        return sendEvent(breadcrumb(label, 3));
     }
 
     public static boolean logStop(int label) {
-        return true;
+        return sendEvent(breadcrumb(label, 2));
     }
 
     public static boolean logEvent(int label) {
-        return true;
+        return sendEvent(breadcrumb(label, 1));
+    }
+
+    // The experiment IDs are a repeated int64 field (field number 1) in the nested proto.
+    static byte[] experiments(long[] ids) {
+        ByteArrayOutputStream proto = new ByteArrayOutputStream();
+        for (long id : ids) {
+            proto.write(8);
+            while ((id & ~127L) != 0) {
+                proto.write(((int) id & 127) | 128);
+                id >>>= 7;
+            }
+            proto.write((int) id);
+        }
+        return proto.toByteArray();
     }
 
     public static boolean logBinaryPushStateChanged(@NonNull String trainName, long trainVersionCode, int options,
             int state, @NonNull long[] experimentIds) {
-        return true;
+        Context app = ActivityThread.currentApplication();
+        if (app.checkSelfPermission("android.permission.DUMP") != PackageManager.PERMISSION_GRANTED
+                || app.checkSelfPermission("android.permission.PACKAGE_USAGE_STATS") != PackageManager.PERMISSION_GRANTED)
+            throw new SecurityException("Requires DUMP and PACKAGE_USAGE_STATS");
+        return sendEvent(StatsEvent.newBuilder().setAtomId(BINARY_PUSH_STATE_CHANGED)
+                .writeString(trainName).writeLong(trainVersionCode)
+                .writeBoolean((options & 1) != 0).writeBoolean((options & 2) != 0)
+                .writeBoolean((options & 4) != 0).writeInt(state).writeByteArray(experiments(experimentIds))
+                .writeInt(0).writeInt(0).writeBoolean(false).usePooledBuffer().build());
     }
 
-    /** Deprecated raw write to statsd; nothing is listening (see write()). */
-    @Deprecated
-    @SystemApi
-    public static void writeRaw(@NonNull byte[] buffer, int size) {}
+    public static void writeRaw(@NonNull byte[] buffer, int size) {
+        send(buffer, size);
+    }
+
+    // libstatssocket sends one datagram with a packed android_log_header_t, the
+    // stats event tag and the exact event bytes (without any unused pool capacity).
+    static byte[] packet(byte[] data, int size, int tid, long nowMillis) {
+        int length = Math.min(size, MAX_PAYLOAD - Integer.BYTES);
+        return ByteBuffer.allocate(15 + length).order(ByteOrder.LITTLE_ENDIAN)
+                .put(LOG_ID_STATS).putShort((short) tid)
+                .putInt((int) (nowMillis / 1000)).putInt((int) (nowMillis % 1000) * 1000000)
+                .putInt(STATS_EVENT_TAG).put(data, 0, length).array();
+    }
+
+    private static boolean send(byte[] buffer, int size) {
+        Objects.requireNonNull(buffer);
+        if (size < 0 || size > buffer.length) throw new IllegalArgumentException("Invalid stats event length");
+        if (!new java.io.File("/dev/socket/statsdw").canWrite()) return false;
+        try (LocalSocket socket = new LocalSocket(LocalSocket.SOCKET_DGRAM)) {
+            socket.connect(new LocalSocketAddress("statsdw", LocalSocketAddress.Namespace.RESERVED));
+            Os.fcntlInt(socket.getFileDescriptor(), OsConstants.F_SETFL, OsConstants.O_NONBLOCK);
+            byte[] data = packet(buffer, size, Process.myTid(), System.currentTimeMillis());
+            return Os.write(socket.getFileDescriptor(), data, 0, data.length) == data.length;
+        } catch (ErrnoException | IOException unavailable) {
+            // No local statsd or a full receive queue. Never block the calling app.
+            return false;
+        }
+    }
 }

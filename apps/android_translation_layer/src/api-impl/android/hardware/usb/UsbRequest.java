@@ -15,6 +15,7 @@ public class UsbRequest {
 	public boolean initialize(UsbDeviceConnection connection, UsbEndpoint endpoint) {
 		mEndpoint = endpoint;
 		mConnection = Objects.requireNonNull(connection, "connection");
+		Objects.requireNonNull(endpoint);
 		return false;
 	}
 
@@ -34,14 +35,14 @@ public class UsbRequest {
 
 	@Deprecated
 	public boolean queue(ByteBuffer buffer, int length) {
-		if (mConnection == null || !mConnection.isOpen()) {
+		if (mConnection == null) {
 			throw new NullPointerException("invalid connection");
 		}
 		return false;
 	}
 
 	public boolean queue(ByteBuffer buffer) {
-		if (mConnection == null || !mConnection.isOpen()) {
+		if (mConnection == null) {
 			throw new IllegalStateException("invalid connection");
 		}
 		return false;

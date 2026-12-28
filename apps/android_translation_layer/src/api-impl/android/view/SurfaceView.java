@@ -81,6 +81,9 @@ public class SurfaceView extends View {
 		});
 	}
 
+	static native void nativeUpdateLayer(long widget, long parent, float x, float y, int width, int height,
+			int z, float opacity);
+
 	private static native void nativeSetBufferSize(long widget, int width, int height);
 
 	int bufferWidth() { return fixedWidth > 0 ? fixedWidth : getWidth(); }
@@ -152,7 +155,9 @@ public class SurfaceView extends View {
 		return mSurfaceHolder;
 	}
 
-	private SurfaceControl mSurfaceControl;
+	private volatile SurfaceControl mSurfaceControl;
+
+	SurfaceControl frameControl() { return mSurfaceControl; }
 
 	/* AOSP SurfaceView.getSurfaceControl() (API 29): the layer of this view's surface */
 	public SurfaceControl getSurfaceControl() {

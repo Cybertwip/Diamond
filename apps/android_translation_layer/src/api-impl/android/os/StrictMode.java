@@ -1,13 +1,17 @@
 package android.os;
 
+import android.os.strictmode.CustomViolation;
+import android.os.strictmode.IncorrectContextUseViolation;
+import android.util.Log;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Policy bookkeeping as in AOSP StrictMode: the thread policy mask is kept per thread, the VM policy
  * per process, and getThreadPolicy/getVmPolicy/allowThreadDisk* return them like AOSP does.
  *
- * ATL does not install AOSP's BlockGuard/CloseGuard checkers, so no violation is ever detected and no
- * penalty runs; an app sees what it sees on Android when its code causes no violation.
+ * Explicitly reported violations use these masks and listeners. Automatic
+ * BlockGuard and CloseGuard instrumentation is unavailable in ATL.
  */
 public final class StrictMode {
 
@@ -66,7 +70,32 @@ public final class StrictMode {
 
 	private StrictMode() {}
 
-	public static void assertConfigurationContext(android.content.Context context, String methodName) {}
+	public static void assertConfigurationContext(android.content.Context context, String methodName) {
+		VmPolicy policy = getVmPolicy();
+		if ((policy.mask & DETECT_VM_INCORRECT_CONTEXT_USE) == 0 || context.isConfigurationContext())
+			return;
+		IncorrectContextUseViolation violation = new IncorrectContextUseViolation(methodName,
+				new IllegalAccessException(methodName));
+		if ((policy.mask & PENALTY_LOG) != 0)
+			Log.e("StrictMode", methodName, violation);
+		if ((policy.mask & PENALTY_DEATH) != 0)
+			throw new RuntimeException("StrictMode VmPolicy violation", violation);
+		if (policy.mListener == null || policy.mCallbackExecutor == null)
+			return;
+		try {
+			policy.mCallbackExecutor.execute(() -> {
+				VmPolicy old = getVmPolicy();
+				setVmPolicy(VmPolicy.LAX);
+				try {
+					policy.mListener.onVmViolation(violation);
+				} finally {
+					setVmPolicy(old);
+				}
+			});
+		} catch (RejectedExecutionException rejected) {
+			Log.e("StrictMode", methodName, rejected);
+		}
+	}
 
 	/* AOSP StrictMode.setThreadPolicy */
 	public static void setThreadPolicy(final ThreadPolicy policy) {
@@ -131,9 +160,32 @@ public final class StrictMode {
 		}
 	}
 
-	/* AOSP StrictMode.noteSlowCall reports a custom violation only if DETECT_THREAD_CUSTOM is set; ATL
-	 * reports no violations. */
-	public static void noteSlowCall(String tag) {}
+	public static void noteSlowCall(String tag) {
+		if ((getThreadPolicyMask() & DETECT_THREAD_CUSTOM) == 0)
+			return;
+		ThreadPolicy policy = getThreadPolicy();
+		CustomViolation violation = new CustomViolation(tag);
+		if ((policy.mask & PENALTY_LOG) != 0)
+			Log.d("StrictMode", tag, violation);
+		if ((policy.mask & PENALTY_DEATH) != 0)
+			throw new RuntimeException("StrictMode ThreadPolicy violation", violation);
+		if (policy.listener == null || policy.callbackExecutor == null)
+			return;
+		try {
+			policy.callbackExecutor.execute(() -> {
+				// The executor can run inline. Suppress recursive reports while notifying.
+				ThreadPolicy old = getThreadPolicy();
+				setThreadPolicy(ThreadPolicy.LAX);
+				try {
+					policy.listener.onThreadViolation(violation);
+				} finally {
+					setThreadPolicy(old);
+				}
+			});
+		} catch (RejectedExecutionException rejected) {
+			Log.e("StrictMode", tag, rejected);
+		}
+	}
 
 	/* AOSP StrictMode.OnThreadViolationListener / OnVmViolationListener */
 	public interface OnThreadViolationListener {

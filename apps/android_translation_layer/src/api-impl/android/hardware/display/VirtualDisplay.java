@@ -31,6 +31,10 @@ public final class VirtualDisplay {
 	}
 
 	public void resize(int width, int height, int densityDpi) {
+		if (mToken == null || width <= 0 || height <= 0 || densityDpi <= 0)
+			throw new IllegalArgumentException();
+		// No virtual display service owns this token in ATL.
+		throw new UnsupportedOperationException();
 	}
 
 	public void release() {

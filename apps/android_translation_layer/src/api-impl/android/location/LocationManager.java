@@ -401,13 +401,14 @@ public class LocationManager {
 		return mService.getGnssCapabilities();
 	}
 
-	/* LocationManagerService.getGnssYearOfHardware/getGnssHardwareModelName without GNSS: 0 / null */
+	/* Android 16 LocationManagerService returns zero and an empty model when
+	 * GnssManagerService is absent, even though the API also allows null. */
 	public int getGnssYearOfHardware() {
 		return 0;
 	}
 
 	public String getGnssHardwareModelName() {
-		return null;
+		return "";
 	}
 
 	public List<GnssAntennaInfo> getGnssAntennaInfos() {

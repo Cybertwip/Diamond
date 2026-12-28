@@ -246,7 +246,11 @@ public final class ATLLoadedApp {
 		if (classLoaderPath == null && nativePath == null) {
 			// Allow ATL test runner to not fail when no primary application is present
 			Slog.w(TAG, "No primary application defined, using framework-res.apk as fallback");
-			return primary_application = getSystemApplication();
+			// The framework manifest has no assigned app UID. As in loadFromPath(),
+			// the primary package runs under this process's real identity.
+			primary_application = getSystemApplication();
+			primary_application.pkg.applicationInfo.uid = android.os.Process.myUid();
+			return primary_application;
 		}
 		final int pathsIndex = classLoaderPath.indexOf(':');
 		try {

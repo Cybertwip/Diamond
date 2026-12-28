@@ -9,6 +9,8 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Resources;
+import android.content.res.XmlResourceParser;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
@@ -16,14 +18,20 @@ import android.provider.Telephony.Sms;
 import android.telephony.ServiceState;
 import android.telephony.SmsManager;
 import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyManager;
 import android.text.TextUtils;
 import android.util.Slog;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.regex.PatternSyntaxException;
+import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserException;
 
 /**
  * @hide AOSP SmsController / IccSmsInterfaceManager / SMSDispatcher (frameworks/opt/telephony) for ModemManager: the
@@ -431,6 +439,50 @@ public final class SmsController extends ISms.Stub {
 
 	@Override
 	public int checkSmsShortCodeDestination(int subId, String callingApk, String callingFeatureId, String destAddress, String countryIso) {
+		Context app = context();
+		if (app == null || (app.checkCallingOrSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED
+				&& app.checkCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE) != PackageManager.PERMISSION_GRANTED))
+			return SmsManager.SMS_CATEGORY_NOT_SHORT_CODE;
+
+		ModemManagerPhone phone = ModemManagerPhone.get();
+		if (phone != null && phone.hasVoice() && TelephonyManager.getDefault().isEmergencyNumber(destAddress))
+			return SmsManager.SMS_CATEGORY_NOT_SHORT_CODE;
+
+		Resources resources = Resources.getSystem();
+		int id = resources.getIdentifier("sms_short_codes", "xml", "android");
+		if (id != 0 && countryIso != null) {
+			try (XmlResourceParser rules = resources.getXml(id)) {
+				return shortCodeCategory(rules, destAddress, countryIso);
+			} catch (Resources.NotFoundException | IOException | XmlPullParserException | PatternSyntaxException e) {
+				Slog.w(TAG, "Cannot read SMS short code rules", e);
+			}
+		}
+		return genericShortCodeCategory(destAddress);
+	}
+
+	// SmsUsageMonitor checks specific billing rules before a country's generic pattern.
+	static int shortCodeCategory(XmlPullParser rules, String number, String country)
+			throws IOException, XmlPullParserException {
+		for (int event = rules.next(); event != XmlPullParser.END_DOCUMENT; event = rules.next()) {
+			if (event != XmlPullParser.START_TAG || !"shortcode".equals(rules.getName())
+					|| !country.equals(rules.getAttributeValue(null, "country")))
+				continue;
+			if (matches(rules, "free", number)) return SmsManager.SMS_CATEGORY_FREE_SHORT_CODE;
+			if (matches(rules, "standard", number)) return SmsManager.SMS_CATEGORY_STANDARD_SHORT_CODE;
+			if (matches(rules, "premium", number)) return SmsManager.SMS_CATEGORY_PREMIUM_SHORT_CODE;
+			if (matches(rules, "pattern", number)) return SmsManager.SMS_CATEGORY_POSSIBLE_PREMIUM_SHORT_CODE;
+			return SmsManager.SMS_CATEGORY_NOT_SHORT_CODE;
+		}
+		return genericShortCodeCategory(number);
+	}
+
+	private static boolean matches(XmlPullParser rules, String key, String number) {
+		String pattern = rules.getAttributeValue(null, key);
+		return pattern != null && number.matches(pattern);
+	}
+
+	private static int genericShortCodeCategory(String number) {
+		if (number.length() <= 5) return SmsManager.SMS_CATEGORY_POSSIBLE_PREMIUM_SHORT_CODE;
 		return SmsManager.SMS_CATEGORY_NOT_SHORT_CODE;
 	}
 
@@ -457,6 +509,9 @@ public final class SmsController extends ISms.Stub {
 
 	@Override
 	public long getWapMessageSize(String locationUrl) {
-		return 0;
+		if (locationUrl.isEmpty())
+			throw new IllegalArgumentException("Found empty locationUrl");
+		// ModemManager does not feed a WapPushCache. A cache miss has no size.
+		throw new NoSuchElementException("No cached WAP size");
 	}
 }

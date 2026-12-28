@@ -280,7 +280,8 @@ public final class PowerManager {
 	}
 
 	public boolean isSustainedPerformanceModeSupported() {
-		return false;
+		return android.content.res.Resources.getSystem().getBoolean(
+				com.android.internal.R.bool.config_sustainedPerformanceModeSupported);
 	}
 
 	public static final int LOCATION_MODE_NO_CHANGE = 0;
@@ -303,7 +304,7 @@ public final class PowerManager {
 	}
 
 	public boolean isIgnoringBatteryOptimizations(String packageName) {
-		return !isPowerSaveMode() && !isDeviceIdleMode();
+		return new PowerWhitelistManager().isWhitelisted(packageName, true);
 	}
 
 	public boolean isDeviceIdleMode() {
@@ -316,9 +317,10 @@ public final class PowerManager {
 		return false;
 	}
 
-	/* AOSP PowerManager.isLowPowerStandbyEnabled: low power standby is off by default on Android. */
 	public boolean isLowPowerStandbyEnabled() {
-		return false;
+		android.content.res.Resources resources = android.content.res.Resources.getSystem();
+		return resources.getBoolean(com.android.internal.R.bool.config_lowPowerStandbySupported)
+		    && resources.getBoolean(com.android.internal.R.bool.config_lowPowerStandbyEnabledByDefault);
 	}
 
 	public boolean isInteractive() {

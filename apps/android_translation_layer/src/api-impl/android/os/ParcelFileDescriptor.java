@@ -1019,7 +1019,7 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
 
 	@Override
 	public int describeContents() {
-		return Parcelable.CONTENTS_FILE_DESCRIPTOR;
+		return mWrapped == null ? Parcelable.CONTENTS_FILE_DESCRIPTOR : mWrapped.describeContents();
 	}
 
 	@Override

@@ -126,8 +126,18 @@ public class ContextWrapper extends Context {
 	}
 
 	@Override
+	public boolean isConfigurationContext() {
+		return baseContext != null && baseContext.isConfigurationContext();
+	}
+
+	@Override
 	public boolean stopService(Intent intent) {
 		return this.baseContext.stopService(intent);
+	}
+
+	@Override
+	public void updateServiceGroup(ServiceConnection conn, int group, int importance) {
+		baseContext.updateServiceGroup(conn, group, importance);
 	}
 
 	@Override

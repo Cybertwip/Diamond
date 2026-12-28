@@ -6,37 +6,36 @@ its class, name and JVM descriptor. IDs describe one build only.
 
 ## Coverage checkpoint
 
-The unchanged detector lists **4,014 candidates**, down 1,439 from the
-original inventory. Across those two builds, 1,535 signatures left the
-table and 96 entered it. Anonymous classes can change numbers between
-compiles. The last checkpoint with 5,265 candidates had 2,524 methods
-requiring review under the same comparison.
+The unchanged detector lists **3,489 candidates**, down 1,964 from the
+original inventory. Of the original signatures, 2,072 left the table and
+108 new ones entered it. Anonymous classes can change numbers between
+compiles.
 
-Of the current candidates, **2,825 match Android 16** on signature,
-selected access flags and the checked bytecode instructions. The remaining
-**1,189** consist of 895 methods with a reference that need a behavior check
-and 294 without a stable match. All 4,014 retain runtime instrumentation.
+**2,833 match Android 16** on signature, selected access flags and the
+checked bytecode instructions. **656 remain unresolved**, down from
+1,189 at the 4,014-candidate checkpoint. Of those 656, 424 have a
+reference implementation with different bytecode and 232 lack a stable
+match. All 3,489 candidates retain runtime instrumentation, including
+tested defaults on devices without the corresponding service or hardware.
 These counts cannot identify missing classes, partial implementations or
-every JNI gap. Matching a small method also says little about the state of
-its callers or whether the underlying service exists.
+every JNI gap.
 
 | Package prefix | Original | Current | Identical | Unresolved | Examples of behavior exercised |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `android.media.` | 875 | 537 | 409 | 128 | Audio routing, ringtone queries, tones and playback |
-| `android.app.` | 772 | 467 | 247 | 220 | Activity lifecycle, task records, instrumentation and backup |
-| `android.view.` | 580 | 412 | 328 | 84 | Window callbacks, input, local accessibility and surface buffers |
-| `android.net.` | 399 | 246 | 162 | 84 | Network state, callbacks, filtering and permissions |
-| `android.content.` | 272 | 179 | 104 | 75 | Providers, package resolution and permissions |
-| `android.telephony.` | 262 | 205 | 169 | 36 | Subscription queries with simulated modem and SIM properties |
-| `android.os.` | 222 | 133 | 62 | 71 | Parcel data, Binder dispatch, power and storage |
-| `android.widget.` | 195 | 149 | 119 | 30 | RemoteViews action tags, merge rules and collection services |
+| `android.media.` | 875 | 456 | 409 | 47 | Playback, audio routes, media session parcels and local PCM capture |
+| `android.app.` | 772 | 315 | 247 | 68 | Activity lifecycle, task records, child exits and backup size estimates |
+| `android.view.` | 580 | 371 | 329 | 42 | Keyboard maps, accessibility, surface buffers and frame callbacks |
+| `android.net.` | 399 | 236 | 163 | 73 | Connectivity, routing, network statistics and HTTP options |
+| `android.content.` | 272 | 133 | 105 | 28 | Intent routing, provider access, package resolution and parcels |
+| `android.telephony.` | 262 | 202 | 169 | 33 | Subscription queries with simulated modem and SIM properties |
+| `android.os.` | 222 | 95 | 63 | 32 | Binder dispatch, shared memory, storage and process state |
+| `android.widget.` | 195 | 146 | 119 | 27 | RemoteViews actions, collection services and widget state |
 
-These rows cover selected packages. The full list is in `comparison.tsv`.
-The largest group still requiring review is device policy. Optional
-hardware, cross-process service access and permission checks need
-independent verification. For example, USB transfers need a service that
-supplies authorized host handles. Local accessibility queries do not give
-a process access to another app's views.
+The full list is in `comparison.tsv`. Networking has the largest
+remaining group. Optional hardware, cross-process service access and
+permissions need independent verification. For example, USB transfers
+need a service that supplies authorized host handles. Local accessibility
+queries do not give a process access to another app's views.
 
 ### Reproducing the inventory
 
@@ -73,10 +72,15 @@ raw count.
 
 ### Runtime checks
 
-The 4,014-candidate checkpoint passed 472 tests across 91 classes under
-ARMhf ART in the isolated Linux VM. The harness combined the new framework
-DEX with a test runtime, selected rebuilt JNI objects, a virtual display
-and a PCM test device. A separate GTK test submitted 128 frames from a
+The 3,489-candidate checkpoint passed **652 tests across 134 classes**
+under emulated ARMhf ART in the isolated Linux VM. The harness combined
+the framework DEX with a test runtime, selected rebuilt JNI objects,
+a virtual display and a PCM test device. The suite covers the local
+Binder contract of `DynamiteMeasurementManager`, keyboard maps and
+chooser parcel round trips. Backup tests check size estimates and file
+selection. They do not exercise a backup transport.
+
+At the 4,014-candidate checkpoint a separate GTK test submitted 128 frames from a
 worker thread and checked empty frames, texture replacement, buffer size
 changes and detachment. The native window implementation also compiled
 for ARMhf. A full board build and physical device tests are still pending.
@@ -172,9 +176,11 @@ after clearing history or reusing a widget. A failed save clears the old
 session in a reused bundle. Per-view pause and resume suspend CSS animations
 independently of scrollbar settings. JavaScript timers keep running.
 
-Seven signatures left the inventory at this checkpoint. Three implement
-pause state, two expose navigation request flags, and two now inherit
-scrollbar styling and child removal from the Android view classes.
+The separate `pauseTimers()` call defers JavaScript function callbacks
+and animation frames across live WebViews. It covers the top document
+and accessible same-origin frames. On resume, missed ticks of the same
+interval produce a single callback. WebKit retains control of string
+timers, cross-origin frames and workers.
 
 The Java tests deliver events directly. The ARM native tests use controlled
 history entries. WebKit's page process could not create its sandbox namespace

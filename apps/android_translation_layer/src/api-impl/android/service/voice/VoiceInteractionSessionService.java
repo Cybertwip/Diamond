@@ -25,9 +25,7 @@ import android.os.IBinder;
 /**
  * An active voice interaction session, providing a facility for the implementation to interact with
  * the user in the voice interaction layer.
- * AOSP core/java/android/service/voice/VoiceInteractionSessionService.java. AOSP creates the session in
- * IVoiceInteractionSessionService.newSession() from the voice interaction manager; ATL has no manager, so
- * onNewSession() is never called and mSession stays null.
+ * Sessions are replaced when a new local request is accepted.
  */
 public abstract class VoiceInteractionSessionService extends Service {
 
@@ -35,10 +33,33 @@ public abstract class VoiceInteractionSessionService extends Service {
 
 	public abstract VoiceInteractionSession onNewSession(Bundle args);
 
-	/* AOSP returns mInterface.asBinder(); kein IVoiceInteractionSessionService-Stub, niemand bindet */
+	final class SessionBinder extends android.os.Binder {
+		VoiceInteractionSession open(VoiceInteractionService service, Bundle args) {
+			if (mSession != null)
+				mSession.finish();
+			mSession = onNewSession(args);
+			if (mSession != null) {
+				mSession.owner = service;
+				mSession.doCreate(new android.os.Binder());
+			}
+			return mSession;
+		}
+	}
+
+	private final SessionBinder binder = new SessionBinder();
+
 	@Override
 	public IBinder onBind(Intent intent) {
-		return null;
+		return binder;
+	}
+
+	@Override
+	public void onDestroy() {
+		if (mSession != null) {
+			mSession.finish();
+			mSession = null;
+		}
+		super.onDestroy();
 	}
 
 	@Override

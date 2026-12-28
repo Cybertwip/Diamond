@@ -17,23 +17,6 @@ JNIEXPORT jlong JNICALL Java_android_opengl_EGL14_native_1eglGetCurrentDisplay(J
 	return (jlong)(intptr_t)eglGetCurrentDisplay();
 }
 
-JNIEXPORT jboolean JNICALL Java_android_opengl_EGL14_native_1eglGetConfigs(JNIEnv *env, jclass clazz, jlong dpy, jlongArray configs_ref, jintArray num_config_ref)
-{
-	jsize size = (*env)->GetArrayLength(env, configs_ref);
-	EGLConfig *configs = calloc(size + 1, sizeof(EGLConfig));
-	EGLint num_config = 0;
-	EGLBoolean ret = eglGetConfigs(DPY(dpy), configs, size, &num_config);
-	if (ret) {
-		for (EGLint i = 0; i < num_config && i < size; i++) {
-			jlong handle = (jlong)(intptr_t)configs[i];
-			(*env)->SetLongArrayRegion(env, configs_ref, i, 1, &handle);
-		}
-	}
-	(*env)->SetIntArrayRegion(env, num_config_ref, 0, 1, &num_config);
-	free(configs);
-	return ret;
-}
-
 JNIEXPORT jint JNICALL Java_android_opengl_EGL14_native_1eglQueryAPI(JNIEnv *env, jclass clazz)
 {
 	return eglQueryAPI();

@@ -17,15 +17,16 @@ import java.util.concurrent.Executor;
 public final class MediaDrm implements AutoCloseable {
 
 	public MediaDrm(UUID uuid) throws UnsupportedSchemeException {
+		java.util.Objects.requireNonNull(uuid);
 		throw new UnsupportedSchemeException("no DRM scheme is supported");
 	}
 
 	public static boolean isCryptoSchemeSupported(UUID uuid) {
-		return false;
+		return isCryptoSchemeSupported(uuid, null, SECURITY_LEVEL_UNKNOWN);
 	}
 
 	public static boolean isCryptoSchemeSupported(UUID uuid, String mimeType) {
-		return false;
+		return isCryptoSchemeSupported(uuid, mimeType, SECURITY_LEVEL_UNKNOWN);
 	}
 
 	/* API 30: the schemes of the installed DRM plugins, none */
@@ -38,6 +39,7 @@ public final class MediaDrm implements AutoCloseable {
 	}
 
 	public void closeSession(byte[] sessionId) {
+		throw invalid();
 	}
 
 	/* AOSP MediaDrm security levels and offline licenses (native there). The constructor always fails
@@ -78,14 +80,15 @@ public final class MediaDrm implements AutoCloseable {
 	}
 
 	public void restoreKeys(byte[] sessionId, byte[] keySetId) {
+		throw invalid();
 	}
 
 	public HashMap<String, String> queryKeyStatus(byte[] sessionId) {
-		return new HashMap<String, String>();
+		throw invalid();
 	}
 
 	public ProvisionRequest getProvisionRequest() {
-		return new ProvisionRequest();
+		throw invalid();
 	}
 
 	public void provideProvisionResponse(byte[] response) throws MediaDrmException {
@@ -93,17 +96,19 @@ public final class MediaDrm implements AutoCloseable {
 	}
 
 	public String getPropertyString(String propertyName) {
-		return "";
+		throw invalid();
 	}
 
 	public void setPropertyString(String propertyName, String value) {
+		throw invalid();
 	}
 
 	public byte[] getPropertyByteArray(String propertyName) {
-		return new byte[0];
+		throw invalid();
 	}
 
 	public void setPropertyByteArray(String propertyName, byte[] value) {
+		throw invalid();
 	}
 
 	/* No DRM metrics are collected. */
@@ -124,16 +129,19 @@ public final class MediaDrm implements AutoCloseable {
 	private OnKeyStatusChangeListener onKeyStatusChangeListener;
 
 	public boolean requiresSecureDecoder(String mime) {
-		return false;
+		return requiresSecureDecoder(mime, getMaxSecurityLevel());
 	}
 
 	/* AOSP MediaDrm.requiresSecureDecoder(String, int) (API 31); no MediaDrm instance exists on ATL (no scheme is
 	 * supported), as for the variant without a security level */
 	public boolean requiresSecureDecoder(String mime, int level) {
-		return false;
+		if (level < SECURITY_LEVEL_SW_SECURE_CRYPTO || level > getMaxSecurityLevel())
+			throw new IllegalArgumentException();
+		throw invalid();
 	}
 
 	public PlaybackComponent getPlaybackComponent(byte[] sessionId) {
+		if (sessionId == null) throw new IllegalArgumentException();
 		return null;
 	}
 
@@ -142,6 +150,10 @@ public final class MediaDrm implements AutoCloseable {
 	}
 
 	public void release() {
+		clearOnEventListener();
+		clearOnKeyStatusChangeListener();
+		clearOnExpirationUpdateListener();
+		clearOnSessionLostStateListener();
 	}
 
 	/* AOSP MediaDrm.close() (AutoCloseable): release() */
@@ -237,7 +249,8 @@ public final class MediaDrm implements AutoCloseable {
 	private OnSessionLostStateListener onSessionLostStateListener;
 
 	public static boolean isCryptoSchemeSupported(UUID uuid, String mimeType, int securityLevel) {
-		return false;
+		// A container or security level can only narrow the installed schemes.
+		return getSupportedCryptoSchemes().contains(java.util.Objects.requireNonNull(uuid));
 	}
 
 	public int getConnectedHdcpLevel() {
@@ -542,26 +555,46 @@ public final class MediaDrm implements AutoCloseable {
 	}
 
 	public static final class KeyRequest {
+		public static final int REQUEST_TYPE_INITIAL = 0;
+		public static final int REQUEST_TYPE_RENEWAL = 1;
+		public static final int REQUEST_TYPE_RELEASE = 2;
+		public static final int REQUEST_TYPE_NONE = 3;
+		public static final int REQUEST_TYPE_UPDATE = 4;
+
+		private int mRequestType;
+
+		public int getRequestType() { return mRequestType; }
+
+		private byte[] mData;
+		private String mDefaultUrl;
+
+		KeyRequest() {}
+
 		public byte[] getData() {
-			return new byte[0];
+			if (mData == null) throw new RuntimeException("KeyRequest is not initialized");
+			return mData;
 		}
 
 		public String getDefaultUrl() {
-			return "";
-		}
-
-		public int getRequestType() {
-			return 0;
+			if (mDefaultUrl == null) throw new RuntimeException("KeyRequest is not initialized");
+			return mDefaultUrl;
 		}
 	}
 
 	public static final class ProvisionRequest {
+		private byte[] mData;
+		private String mDefaultUrl;
+
+		ProvisionRequest() {}
+
 		public byte[] getData() {
-			return new byte[0];
+			if (mData == null) throw new RuntimeException("ProvisionRequest is not initialized");
+			return mData;
 		}
 
 		public String getDefaultUrl() {
-			return "";
+			if (mDefaultUrl == null) throw new RuntimeException("ProvisionRequest is not initialized");
+			return mDefaultUrl;
 		}
 	}
 

@@ -4,9 +4,6 @@ import android.content.res.Configuration;
 import java.util.ArrayList;
 import java.util.List;
 
-/* AOSP UsageEvents without the Parcelable part. UsageStatsService, which records the events, is not part
- * of ATL: UsageStatsManager.queryEvents() answers with the empty result AOSP gives when the service has
- * none (no events for the app, or no PACKAGE_USAGE_STATS) */
 public final class UsageEvents {
 	public static final int SHOW_ALL_EVENT_DATA = 0x00000000;
 	public static final int OBFUSCATE_INSTANT_APPS = 0x00000001;
@@ -62,6 +59,7 @@ public final class UsageEvents {
 		public int mEventType;
 		public Configuration mConfiguration;
 		public String mShortcutId;
+		public String mLocusId;
 		public int mBucketAndReason;
 		public String mNotificationChannelId;
 		public int mFlags;
@@ -87,6 +85,7 @@ public final class UsageEvents {
 			mEventType = orig.mEventType;
 			mConfiguration = orig.mConfiguration;
 			mShortcutId = orig.mShortcutId;
+			mLocusId = orig.mLocusId;
 			mBucketAndReason = orig.mBucketAndReason;
 			mNotificationChannelId = orig.mNotificationChannelId;
 			mFlags = orig.mFlags;
@@ -101,6 +100,7 @@ public final class UsageEvents {
 		public long getTimeStamp() { return mTimeStamp; }
 		public int getEventType() { return mEventType; }
 		public Configuration getConfiguration() { return mConfiguration; }
+		public String getLocusId() { return mLocusId; }
 		public String getShortcutId() { return mShortcutId; }
 		public int getAppStandbyBucket() { return (mBucketAndReason & 0xFFFF0000) >>> 16; }
 		public int getStandbyReason() { return mBucketAndReason & 0x0000FFFF; }

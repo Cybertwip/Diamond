@@ -8,6 +8,9 @@ import java.util.Set;
 public class BaseBundle {
 	protected static final String TAG = "Bundle";
 	static final boolean DEBUG = false;
+	static final int FLAG_DEFUSABLE = 1 << 0;
+	/** @hide */
+	public int mFlags;
 
 	// Invariant - exactly one of mMap / mParcelledData will be null
 	// (except inside a call to unparcel)
@@ -29,6 +32,7 @@ public class BaseBundle {
 
 	/** With deep, copy nested bundles, lists and array storage. */
 	BaseBundle(BaseBundle from, boolean deep) {
+		mFlags = from.mFlags;
 		ArrayMap<String, Object> fromMap = from.mMap;
 		if (!deep) {
 			mMap = new ArrayMap<String, Object>(fromMap);

@@ -79,6 +79,7 @@ public final class ContextImpl extends Context {
 	private ClassLoader mClassLoader;
 	/* like AOSP's mContextType: activity contexts (and their configuration contexts) are UI contexts */
 	private boolean mIsUiContext;
+	private boolean mIsConfigurationBasedContext;
 
 	public ContextImpl(Resources resources, ATLLoadedApp loadedApp, Resources.Theme theme) {
 		this(resources, loadedApp, 0, 0);
@@ -329,10 +330,19 @@ public final class ContextImpl extends Context {
 		return true;
 	}
 
+	@Override
+	protected boolean hasServiceConnection(ServiceConnection connection) {
+		synchronized (bound_services) {
+			if (bound_services.containsKey(connection)) return true;
+		}
+		return super.hasServiceConnection(connection);
+	}
+
 	/* LoadedApk.forgetServiceDispatcher(): a connection this context did not bind (or a Cloud Messaging one,
 	 * which has no service behind it) is ignored instead of AOSP's IllegalArgumentException */
 	@Override
 	public void unbindService(ServiceConnection serviceConnection) {
+		if (serviceConnection == null) throw new IllegalArgumentException("connection is null");
 		ServiceConnection dispatcher = Context.atl_takeExecutorDispatcher(serviceConnection);
 		if (dispatcher != null)
 			serviceConnection = dispatcher;
@@ -657,6 +667,7 @@ public final class ContextImpl extends Context {
 	private ContextImpl derive(Resources resources, int flags, boolean ui) {
 		ContextImpl context = new ContextImpl(resources, atl_loaded_app, getTheme(), flags);
 		context.mIsUiContext = ui;
+		context.mIsConfigurationBasedContext = mIsConfigurationBasedContext;
 		context.mClassLoader = mClassLoader;
 		context.mContextParams = mContextParams;
 		return context;
@@ -671,7 +682,9 @@ public final class ContextImpl extends Context {
 	public Context createConfigurationContext(Configuration overrideConfiguration) {
 		if (overrideConfiguration == null)
 			throw new IllegalArgumentException("overrideConfiguration must not be null");
-		return derive(atl_loaded_app.createResources(null, overrideConfiguration), atl_flags, mIsUiContext);
+		ContextImpl context = derive(atl_loaded_app.createResources(null, overrideConfiguration), atl_flags, mIsUiContext);
+		context.mIsConfigurationBasedContext = true;
+		return context;
 	}
 
 	/* AOSP ContextImpl.getDisplay() throws for a context without a display (application or service);
@@ -683,7 +696,9 @@ public final class ContextImpl extends Context {
 
 	@Override
 	public Context createDisplayContext(Display display) {
-		return derive(getResources(), atl_flags, false);
+		ContextImpl context = derive(getResources(), atl_flags, false);
+		context.mIsConfigurationBasedContext = false;
+		return context;
 	}
 
 	/* AOSP: a WindowContext, a UI context for windows of the given type (toasts, overlays); ATL has one display */
@@ -700,6 +715,11 @@ public final class ContextImpl extends Context {
 	@Override
 	public boolean isUiContext() {
 		return mIsUiContext;
+	}
+
+	@Override
+	public boolean isConfigurationContext() {
+		return isUiContext() || mIsConfigurationBasedContext;
 	}
 
 	@Override

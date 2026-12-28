@@ -1340,8 +1340,9 @@ public class SensorManager {
 		}
 	}
 
-	/* AOSP SystemSensorManager.destroyDirectChannelImpl(): there is no SensorService channel to destroy */
+	/* Invalidate the channel locally. ATL has no native direct-report queue to release. */
 	void destroyDirectChannel(SensorDirectChannel channel) {
+		channel.closeForManager(this);
 	}
 
 	/* AOSP SystemSensorManager.configureDirectChannelImpl(); nativeConfigDirectChannel() fails (no sensor

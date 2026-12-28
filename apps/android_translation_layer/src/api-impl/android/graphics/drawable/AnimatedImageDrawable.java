@@ -5,9 +5,8 @@ import android.graphics.ColorFilter;
 import android.graphics.PixelFormat;
 import java.util.ArrayList;
 
-/* AOSP android.graphics.drawable.AnimatedImageDrawable. AOSP's ImageDecoder makes one for an animated GIF, WebP or
- * HEIF; ATL's ImageDecoder decodes every image as a still (ImageInfo.isAnimated() is false), so the only
- * AnimatedImageDrawable is the empty one of the public constructor, which behaves as AOSP's empty one. */
+/* Movie composes GIF frames and implements their disposal rules. Keep the
+ * framework's empty-constructor behavior until a decoder provides frames. */
 public class AnimatedImageDrawable extends Drawable implements Animatable2 {
 
 	public static final int REPEAT_INFINITE = -1;
@@ -20,7 +19,64 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
 	private ColorFilter mColorFilter;
 	private ArrayList<Animatable2.AnimationCallback> mAnimationCallbacks = null;
 
+	private android.graphics.Movie movie;
+	private android.graphics.Bitmap overlay;
+	private int width, height, frame, repeats;
+	private android.graphics.Rect crop;
+	private boolean running;
+	private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+	private final Runnable advance = this::advanceFrame;
+
 	public AnimatedImageDrawable() {}
+
+	/** @hide */
+	public AnimatedImageDrawable(android.graphics.Movie source, int width, int height, android.graphics.Rect crop,
+			android.graphics.PostProcessor postProcessor) {
+		movie = source;
+		mRepeatCount = source.getRepeatCount();
+		this.width = width;
+		this.height = height;
+		this.crop = crop == null ? new android.graphics.Rect(0, 0, width, height) : new android.graphics.Rect(crop);
+		if (postProcessor != null) {
+			// Record once in the decoded coordinate space and replay over each frame.
+			overlay = android.graphics.Bitmap.createBitmap(this.crop.width(), this.crop.height(), android.graphics.Bitmap.Config.ARGB_8888);
+			int format = postProcessor.onPostProcess(new Canvas(overlay));
+			if (format != PixelFormat.UNKNOWN && format != PixelFormat.TRANSLUCENT && format != PixelFormat.OPAQUE)
+				throw new IllegalArgumentException("invalid return from postProcess: " + format);
+		}
+	}
+
+	private void requireMovie() {
+		if (movie == null) throw new IllegalStateException("Empty AnimatedImageDrawable");
+	}
+
+	private void scheduleNext() {
+		int delay = movie.getFrameDelay(frame);
+		scheduleSelf(advance, android.os.SystemClock.uptimeMillis() + (delay < 20 ? 100 : delay));
+	}
+
+	private void advanceFrame() {
+		if (!running) return;
+		if (frame + 1 == movie.getFrameCount()) {
+			if (mRepeatCount != REPEAT_INFINITE && repeats >= mRepeatCount) {
+				stop();
+				return;
+			}
+			repeats++;
+			frame = 0;
+		} else frame++;
+		movie.setFrameIndex(frame);
+		invalidateSelf();
+		scheduleNext();
+	}
+
+	private void dispatch(boolean start) {
+		if (mAnimationCallbacks == null) return;
+		for (Animatable2.AnimationCallback cb : new ArrayList<>(mAnimationCallbacks)) {
+			if (start) cb.onAnimationStart(this);
+			else cb.onAnimationEnd(this);
+		}
+	}
 
 	public void setRepeatCount(int repeatCount) {
 		if (repeatCount < REPEAT_INFINITE) {
@@ -35,7 +91,8 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
 	}
 
 	public int getRepeatCount() {
-		throw new IllegalStateException("called getRepeatCount on empty AnimatedImageDrawable");
+		requireMovie();
+		return mRepeatCount;
 	}
 
 	@Deprecated
@@ -45,17 +102,33 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
 
 	@Override
 	public int getIntrinsicWidth() {
-		return 0;
+		return crop == null ? 0 : crop.width();
 	}
 
 	@Override
 	public int getIntrinsicHeight() {
-		return 0;
+		return crop == null ? 0 : crop.height();
 	}
 
 	@Override
 	public void draw(Canvas canvas) {
-		throw new IllegalStateException("called draw on empty AnimatedImageDrawable");
+		requireMovie();
+		android.graphics.Rect bounds = getBounds();
+		if (bounds.isEmpty()) return;
+		int save = canvas.save();
+		try {
+			canvas.clipRect(bounds);
+			canvas.translate(bounds.left, bounds.top);
+			canvas.scale((float)bounds.width() / crop.width(), (float)bounds.height() / crop.height());
+			int frameSpace = canvas.save();
+			canvas.translate(-crop.left, -crop.top);
+			canvas.scale((float)width / movie.width(), (float)height / movie.height());
+			movie.draw(canvas, 0, 0, paint);
+			canvas.restoreToCount(frameSpace);
+			if (overlay != null) canvas.drawBitmap(overlay, 0, 0, paint);
+		} finally {
+			canvas.restoreToCount(save);
+		}
 	}
 
 	@Override
@@ -64,6 +137,8 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
 			throw new IllegalArgumentException("Alpha must be between 0 and 255! provided " + alpha);
 		}
 		mAlpha = alpha;
+		paint.setAlpha(alpha);
+		invalidateSelf();
 	}
 
 	@Override
@@ -74,6 +149,8 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
 	@Override
 	public void setColorFilter(ColorFilter colorFilter) {
 		mColorFilter = colorFilter;
+		paint.setColorFilter(colorFilter);
+		invalidateSelf();
 	}
 
 	@Override
@@ -88,17 +165,29 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
 
 	@Override
 	public boolean isRunning() {
-		throw new IllegalStateException("called isRunning on empty AnimatedImageDrawable");
+		requireMovie();
+		return running;
 	}
 
 	@Override
 	public void start() {
-		throw new IllegalStateException("called start on empty AnimatedImageDrawable");
+		requireMovie();
+		if (running) return;
+		frame = repeats = 0;
+		movie.setFrameIndex(frame);
+		running = true;
+		dispatch(true);
+		invalidateSelf();
+		if (running) scheduleNext();
 	}
 
 	@Override
 	public void stop() {
-		throw new IllegalStateException("called stop on empty AnimatedImageDrawable");
+		requireMovie();
+		if (!running) return;
+		running = false;
+		unscheduleSelf(advance);
+		dispatch(false);
 	}
 
 	@Override

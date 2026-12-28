@@ -44,9 +44,13 @@ public final class SensorDirectChannel implements Channel {
 
 	@Override
 	public void close() {
-		if (mClosed.compareAndSet(false, true)) {
-			mManager.destroyDirectChannel(this);
-		}
+		mManager.destroyDirectChannel(this);
+	}
+
+	void closeForManager(SensorManager owner) {
+		if (mManager != owner)
+			throw new IllegalArgumentException();
+		mClosed.set(true);
 	}
 
 	public int configure(Sensor sensor, int rateLevel) {

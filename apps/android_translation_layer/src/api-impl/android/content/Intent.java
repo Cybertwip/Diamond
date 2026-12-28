@@ -1392,11 +1392,28 @@ public class Intent implements Parcelable {
 	}
 
 	public static Intent createChooser(Intent target, CharSequence title) {
-		return target;
+		return createChooser(target, title, null);
 	}
 
 	public static Intent createChooser(Intent target, CharSequence title, IntentSender sender) {
-		return target;
+		Intent chooser = new Intent(ACTION_CHOOSER).putExtra(EXTRA_INTENT, target);
+		if (title != null) chooser.putExtra(EXTRA_TITLE, title);
+		if (sender != null) chooser.putExtra(EXTRA_CHOOSER_RESULT_INTENT_SENDER, sender);
+		// The chooser needs the same URI grants, without inheriting the target's launch flags.
+		int grants = target.getFlags() & IMMUTABLE_FLAGS;
+		if (grants != 0) {
+			ClipData clip = target.getClipData();
+			if (clip == null && target.getData() != null) {
+				String mime = target.getType();
+				clip = new ClipData(null, mime == null ? new String[0] : new String[]{mime},
+				                    new ClipData.Item(target.getData()));
+			}
+			if (clip != null) {
+				chooser.setClipData(clip);
+				chooser.addFlags(grants);
+			}
+		}
+		return chooser;
 	}
 
 	public Intent setDataAndType(Uri uri, String type) {

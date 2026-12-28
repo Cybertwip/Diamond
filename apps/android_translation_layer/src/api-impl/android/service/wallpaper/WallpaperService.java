@@ -17,6 +17,11 @@
 package android.service.wallpaper;
 
 import android.app.Service;
+import android.app.WallpaperManager;
+import android.graphics.Rect;
+import android.os.Binder;
+import java.util.IdentityHashMap;
+import java.util.Objects;
 import android.app.WallpaperColors;
 import android.content.Intent;
 import android.os.Bundle;
@@ -31,11 +36,7 @@ import java.io.PrintWriter;
 /**
  * A wallpaper service is responsible for showing a live wallpaper behind applications that would like
  * to sit on top of it.
- * AOSP core/java/android/service/wallpaper/WallpaperService.java. In AOSP the window manager binds the
- * service through IWallpaperService, which creates an IWallpaperEngineWrapper (window, surface, input) per
- * Engine; ATL has no wallpaper host, so nothing binds and every Engine stays unattached, as AOSP's
- * before onCreate(SurfaceHolder). The window related Engine members (surface, offsets, desired size,
- * ambient mode, local colors, ...) are not ported.
+ * A local host supplies its own SurfaceHolder and window token to the service binder.
  */
 public abstract class WallpaperService extends Service {
 
@@ -46,27 +47,51 @@ public abstract class WallpaperService extends Service {
 	public class Engine {
 
 		private boolean mDestroyed;
+		private boolean visible;
+		private boolean preview;
+		private boolean touchEnabled;
+		private int flags;
+		private int width;
+		private int height;
+		private SurfaceHolder holder;
+		private WallpaperManager manager;
+		private IBinder token;
+		private final SurfaceHolder.Callback2 surfaceCallback = new SurfaceHolder.Callback2() {
+			@Override public void surfaceCreated(SurfaceHolder surface) { onSurfaceCreated(surface); }
+			@Override public void surfaceChanged(SurfaceHolder surface, int format, int w, int h) {
+				onSurfaceChanged(surface, format, w, h);
+			}
+			@Override public void surfaceDestroyed(SurfaceHolder surface) { onSurfaceDestroyed(surface); }
+			@Override public void surfaceRedrawNeeded(SurfaceHolder surface) { onSurfaceRedrawNeeded(surface); }
+		};
 
-		public Engine() {
+		public Engine() {}
+
+		public SurfaceHolder getSurfaceHolder() { return holder; }
+
+		public boolean isVisible() { return visible; }
+
+		public boolean isPreview() { return preview; }
+
+		public void setTouchEventsEnabled(boolean enabled) { touchEnabled = enabled; }
+
+		/** @hide */
+		public final void dispatchOffsets(float x, float y, float xStep, float yStep) {
+			if (mDestroyed || !mOffsetNotificationsEnabled || holder == null)
+				return;
+			Rect frame = holder.getSurfaceFrame();
+			int dx = Math.max(0, width - frame.width());
+			int dy = Math.max(0, height - frame.height());
+			onOffsetsChanged(x, y, xStep, yStep, -Math.round(dx * x), -Math.round(dy * y));
 		}
 
-		/* AOSP Engine.getSurfaceHolder: its BaseSurfaceHolder only gets a surface when attached */
-		public SurfaceHolder getSurfaceHolder() {
-			return null;
-		}
-
-		/* AOSP Engine.isVisible: mReportedVisible, set only by the window manager's visibility report */
-		public boolean isVisible() {
-			return false;
-		}
-
-		/* AOSP Engine.isPreview: mIWallpaperEngine.mIsPreview, not attached here, so no preview */
-		public boolean isPreview() {
-			return false;
-		}
-
-		/* AOSP Engine.setTouchEventsEnabled: only changes the window flags, applied once created */
-		public void setTouchEventsEnabled(boolean enabled) {
+		/** @hide */
+		public final void resize(int w, int h) {
+			if (!mDestroyed && (width != w || height != h)) {
+				width = w;
+				height = h;
+				onDesiredSizeChanged(w, h);
+			}
 		}
 
 		public void onCreate(SurfaceHolder surfaceHolder) {
@@ -101,15 +126,12 @@ public abstract class WallpaperService extends Service {
 			return null;
 		}
 
-		/* AOSP Engine.notifyColorsChanged: reports onComputeColors() to the IWallpaperConnection, which
-		 * does not exist here (nothing attached), so there is nobody to tell */
 		public void notifyColorsChanged() {
-			if (mDestroyed) {
-				return;
-			}
+			if (!mDestroyed && manager != null && !preview)
+				manager.reportEngineColors(token, onComputeColors());
 		}
 
-		private boolean mOffsetNotificationsEnabled;
+		private boolean mOffsetNotificationsEnabled = true;
 
 		/* AOSP Engine.setOffsetNotificationsEnabled: sets PRIVATE_FLAG_WANTS_OFFSET_NOTIFICATIONS on the window, which
 		 * is applied once the surface exists */
@@ -119,17 +141,17 @@ public abstract class WallpaperService extends Service {
 
 		/* AOSP Engine.getWallpaperFlags: mIWallpaperEngine.mWhich, set when attached; unattached 0 */
 		public int getWallpaperFlags() {
-			return 0;
+			return flags;
 		}
 
 		/* AOSP Engine.getDesiredMinimumWidth/Height: mIWallpaperEngine.mReqWidth/mReqHeight, the size the wallpaper host
 		 * asked for; unattached 0 */
 		public int getDesiredMinimumWidth() {
-			return 0;
+			return width;
 		}
 
 		public int getDesiredMinimumHeight() {
-			return 0;
+			return height;
 		}
 
 		/* AOSP Engine.getDisplayContext: the context of the display the engine is on; the service's, on the one display */
@@ -163,9 +185,82 @@ public abstract class WallpaperService extends Service {
 		return onCreateEngine();
 	}
 
-	@Override
-	public final IBinder onBind(Intent intent) {
-		/* kein IWallpaperService-Stub, niemand bindet */
-		return null;
+	private final WallpaperBinder binder = new WallpaperBinder();
+
+	/** @hide In-process wallpaper host. Only a host-provided SurfaceHolder can receive drawing calls. */
+	public final class WallpaperBinder extends Binder {
+		private final IdentityHashMap<IBinder, Engine> engines = new IdentityHashMap<>();
+
+		private WallpaperBinder() {}
+
+		public Engine attach(WallpaperManager manager, IBinder token, SurfaceHolder holder,
+		                     boolean preview, int flags, int width, int height) {
+			Objects.requireNonNull(manager);
+			Objects.requireNonNull(token);
+			Objects.requireNonNull(holder);
+			if (flags < 1 || flags > 3 || width <= 0 || height <= 0 || engines.containsKey(token))
+				throw new IllegalArgumentException();
+			Engine engine = Objects.requireNonNull(onCreateEngine());
+			engine.manager = manager;
+			engine.token = token;
+			engine.holder = holder;
+			engine.preview = preview;
+			engine.flags = flags;
+			engine.width = width;
+			engine.height = height;
+			engines.put(token, engine);
+			holder.addCallback(engine.surfaceCallback);
+			try {
+				engine.onCreate(holder);
+				manager.attachEngine(token, engine);
+				if (holder.getSurface() != null && holder.getSurface().isValid())
+					engine.onSurfaceCreated(holder);
+				return engine;
+			} catch (RuntimeException failure) {
+				detach(token);
+				throw failure;
+			}
+		}
+
+		public void setVisible(IBinder token, boolean visible) {
+			Engine engine = engines.get(token);
+			if (engine != null && engine.visible != visible) {
+				engine.visible = visible;
+				engine.onVisibilityChanged(visible);
+			}
+		}
+
+		public void dispatchTouch(IBinder token, MotionEvent event) {
+			Engine engine = engines.get(token);
+			if (engine != null && engine.touchEnabled && engine.visible)
+				engine.onTouchEvent(event);
+		}
+
+		public void detach(IBinder token) {
+			Engine engine = engines.remove(token);
+			if (engine == null)
+				return;
+			engine.mDestroyed = true;
+			engine.manager.detachEngine(token, engine);
+			engine.holder.removeCallback(engine.surfaceCallback);
+			if (engine.visible) {
+				engine.visible = false;
+				engine.onVisibilityChanged(false);
+			}
+			if (engine.holder.getSurface() != null && engine.holder.getSurface().isValid())
+				engine.onSurfaceDestroyed(engine.holder);
+			engine.onDestroy();
+			engine.manager = null;
+			engine.holder = null;
+			engine.token = null;
+		}
+	}
+
+	@Override public final IBinder onBind(Intent intent) { return binder; }
+
+	@Override public void onDestroy() {
+		for (IBinder token : binder.engines.keySet().toArray(new IBinder[0]))
+			binder.detach(token);
+		super.onDestroy();
 	}
 }

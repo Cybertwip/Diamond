@@ -11,7 +11,11 @@ import android.media.MediaDescription;
 import android.media.MediaMetadata;
 import android.media.Rating;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.Parcelable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
@@ -36,6 +40,7 @@ public class MediaSession {
 	private PlaybackState playback_state;
 	private CallbackMessageHandler mCallback;
 	private final Token token = new Token(this);
+	final String tag;
 	private boolean mActive;
 	/* AOSP MediaSession fields; the values MediaSessionRecord keeps for the controllers */
 	private Context mContext;
@@ -60,19 +65,56 @@ public class MediaSession {
 		return sMediaButtonSession;
 	}
 
-	/* only used within the process, so it refers to the session directly */
-	public static final class Token {
+	// The controller for a local session travels through Parcel's binder table.
+	private static final class SessionBinder extends Binder {
 		final MediaSession session;
 
-		Token(MediaSession session) {
+		SessionBinder(MediaSession session) {
 			this.session = session;
 		}
-	
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int describeContents() { return 0; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void writeToParcel(android.os.Parcel arg0, int arg1) {  }
-}
+	}
+
+	public static final class Token implements Parcelable {
+		final MediaSession session;
+		private final int uid;
+		private final IBinder binder;
+
+		Token(MediaSession session) {
+			this(android.os.Process.myUid(), new SessionBinder(session));
+		}
+
+		private Token(int uid, IBinder binder) {
+			this.uid = uid;
+			this.binder = binder;
+			session = binder instanceof SessionBinder ? ((SessionBinder) binder).session : null;
+		}
+
+		@Override public int describeContents() { return 0; }
+
+		@Override public void writeToParcel(Parcel dest, int flags) {
+			dest.writeInt(uid);
+			dest.writeStrongBinder(binder);
+		}
+
+		@Override public boolean equals(Object other) {
+			return other instanceof Token && uid == ((Token) other).uid
+			    && java.util.Objects.equals(binder, ((Token) other).binder);
+		}
+
+		@Override public int hashCode() {
+			return 31 * uid + java.util.Objects.hashCode(binder);
+		}
+
+		public static final Parcelable.Creator<Token> CREATOR = new Parcelable.Creator<Token>() {
+			public Token createFromParcel(Parcel in) {
+				return new Token(in.readInt(), in.readStrongBinder());
+			}
+
+			public Token[] newArray(int size) {
+				return new Token[size];
+			}
+		};
+	}
 
 	public static class QueueItem implements android.os.Parcelable {
 		public static final int UNKNOWN_ID = -1;
@@ -138,6 +180,7 @@ public class MediaSession {
 			throw new IllegalArgumentException("tag cannot be null or empty");
 		}
 		mContext = context;
+		this.tag = tag;
 		mSessionInfo = sessionInfo;
 		mController = new MediaController(context, token);
 	}

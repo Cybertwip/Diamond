@@ -382,24 +382,16 @@ public interface InputConnection {
 	public static final int CURSOR_UPDATE_IMMEDIATE = 1 << 0;
 	public static final int CURSOR_UPDATE_MONITOR = 1 << 1;
 
-	/** AOSP: an editor that takes no content from the keyboard answers false */
-	default boolean commitContent(InputContentInfo inputContentInfo, int flags, Bundle opts) {
-		return false;
-	}
+	/** Editors must explicitly opt in to a content transfer. */
+	boolean commitContent(InputContentInfo inputContentInfo, int flags, Bundle opts);
 
-	/** AOSP: BaseInputConnection deletes by code points; a connection of ATL that does not do that says no */
-	default boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
-		return false;
-	}
+	/** Delete complete Unicode code points around the selection. */
+	boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength);
 
-	/** AOSP: the handler of the thread the connection is called on; null means the main thread's */
-	default android.os.Handler getHandler() {
-		return null;
-	}
+	/** A null handler selects the main thread. */
+	android.os.Handler getHandler();
 
-	default boolean requestCursorUpdates(int cursorUpdateMode) {
-		return false;
-	}
+	boolean requestCursorUpdates(int cursorUpdateMode);
 
 	default boolean requestCursorUpdates(int cursorUpdateMode, int cursorUpdateFilter) {
 		if (cursorUpdateFilter == 0) {

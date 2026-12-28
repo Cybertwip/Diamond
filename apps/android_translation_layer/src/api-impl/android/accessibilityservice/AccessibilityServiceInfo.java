@@ -1543,10 +1543,13 @@ public class AccessibilityServiceInfo implements Parcelable {
 		int capabilities = mCapabilities;
 		List<CapabilityInfo> capabilityInfos = new ArrayList<CapabilityInfo>();
 		SparseArray<CapabilityInfo> capabilityInfoSparseArray =
-		    getCapabilityInfoSparseArray(context);
+		    getCapabilityInfoSparseArray();
 		while (capabilities != 0) {
 			final int capabilityBit = 1 << Integer.numberOfTrailingZeros(capabilities);
 			capabilities &= ~capabilityBit;
+			// Capability labels are process-wide. Availability depends on the current context.
+			if (capabilityBit == CAPABILITY_CAN_REQUEST_FINGERPRINT_GESTURES
+			        && context != null && !fingerprintAvailable(context)) continue;
 			CapabilityInfo capabilityInfo = capabilityInfoSparseArray.get(capabilityBit);
 			if (capabilityInfo != null) {
 				capabilityInfos.add(capabilityInfo);
@@ -1555,7 +1558,7 @@ public class AccessibilityServiceInfo implements Parcelable {
 		return capabilityInfos;
 	}
 
-	private static SparseArray<CapabilityInfo> getCapabilityInfoSparseArray(Context context) {
+	private static synchronized SparseArray<CapabilityInfo> getCapabilityInfoSparseArray() {
 		if (sAvailableCapabilityInfos == null) {
 			sAvailableCapabilityInfos = new SparseArray<CapabilityInfo>();
 			sAvailableCapabilityInfos.put(CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT,
@@ -1582,19 +1585,21 @@ public class AccessibilityServiceInfo implements Parcelable {
 			                              new CapabilityInfo(CAPABILITY_CAN_TAKE_SCREENSHOT,
 			                                                 R.string.capability_title_canTakeScreenshot,
 			                                                 R.string.capability_desc_canTakeScreenshot));
-			if ((context == null) || fingerprintAvailable(context)) {
-				sAvailableCapabilityInfos.put(CAPABILITY_CAN_REQUEST_FINGERPRINT_GESTURES,
-				                              new CapabilityInfo(CAPABILITY_CAN_REQUEST_FINGERPRINT_GESTURES,
-				                                                 R.string.capability_title_canCaptureFingerprintGestures,
-				                                                 R.string.capability_desc_canCaptureFingerprintGestures));
-			}
+			sAvailableCapabilityInfos.put(CAPABILITY_CAN_REQUEST_FINGERPRINT_GESTURES,
+			                              new CapabilityInfo(CAPABILITY_CAN_REQUEST_FINGERPRINT_GESTURES,
+			                                                 R.string.capability_title_canCaptureFingerprintGestures,
+			                                                 R.string.capability_desc_canCaptureFingerprintGestures));
 		}
 		return sAvailableCapabilityInfos;
 	}
 
 	private static boolean fingerprintAvailable(Context context) {
-		/* ATL: no fingerprint hardware */
-		return false;
+		if (!context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)) {
+			return false;
+		}
+		android.hardware.fingerprint.FingerprintManager manager =
+		        context.getSystemService(android.hardware.fingerprint.FingerprintManager.class);
+		return manager != null && manager.isHardwareDetected();
 	}
 	/**
 	 * @hide

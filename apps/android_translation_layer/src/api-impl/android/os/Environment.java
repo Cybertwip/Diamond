@@ -255,7 +255,8 @@ public class Environment {
 	 * @hide
 	 */
 	public static boolean isEncryptedFilesystemEnabled() {
-		return false;
+		// Legacy Encrypted File System switch, independent of file-based encryption.
+		return SystemProperties.getBoolean("persist.security.efs.enabled", false);
 	}
 
 	private static final File DATA_DIRECTORY = getDirectory("ANDROID_DATA", "/data");
@@ -813,7 +814,24 @@ public class Environment {
 	}
 
 	public static boolean isExternalStorageLegacy() {
-		return true;
+		return isLegacyStorageAllowed(android.app.ActivityThread.currentApplication());
+	}
+
+	static boolean isLegacyStorageAllowed(android.content.Context context) {
+		int uid = context.getApplicationInfo().uid;
+		if (Process.isIsolated() || Process.isSdkSandboxUid(uid) || context.getPackageManager().isInstantApp())
+			return false;
+		try {
+			if (context.getPackageManager().getProperty("android.internal.PROPERTY_NO_APP_DATA_STORAGE",
+			        context.getPackageName()).getBoolean()) return false;
+		} catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
+		android.app.AppOpsManager ops = context.getSystemService(android.app.AppOpsManager.class);
+		if (ops == null) return false;
+		String pkg = context.getOpPackageName();
+		return ops.checkOpNoThrow(android.app.AppOpsManager.OPSTR_LEGACY_STORAGE, uid, pkg)
+		        == android.app.AppOpsManager.MODE_ALLOWED
+		    || ops.checkOpNoThrow(android.app.AppOpsManager.OPSTR_NO_ISOLATED_STORAGE, uid, pkg)
+		        == android.app.AppOpsManager.MODE_ALLOWED;
 	}
 
 	/* AOSP isExternalStorageLegacy(File): same answer as the no-argument form, there is one volume */

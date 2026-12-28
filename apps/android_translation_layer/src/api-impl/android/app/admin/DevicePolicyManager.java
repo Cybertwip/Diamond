@@ -5,12 +5,16 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.Resources;
 import android.os.Bundle;
 import android.os.PersistableBundle;
 import android.os.UserHandle;
 import android.util.ArraySet;
+import java.io.ByteArrayInputStream;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -470,6 +474,18 @@ public class DevicePolicyManager {
     public static final int MTE_NOT_CONTROLLED_BY_POLICY = 0;
     public static final int MTE_ENABLED = 1;
     public static final int MTE_DISABLED = 2;
+    public static final int CONTENT_PROTECTION_NOT_CONTROLLED_BY_POLICY = 0;
+    public static final int CONTENT_PROTECTION_DISABLED = 1;
+    public static final int CONTENT_PROTECTION_ENABLED = 2;
+    public static final int APP_FUNCTIONS_NOT_CONTROLLED_BY_POLICY = 0;
+    public static final int APP_FUNCTIONS_DISABLED = 1;
+    public static final int APP_FUNCTIONS_DISABLED_CROSS_PROFILE = 2;
+    public static final int AUTO_TIME_NOT_CONTROLLED_BY_POLICY = 0;
+    public static final int AUTO_TIME_DISABLED = 1;
+    public static final int AUTO_TIME_ENABLED = 2;
+    public static final int AUTO_TIME_ZONE_NOT_CONTROLLED_BY_POLICY = 0;
+    public static final int AUTO_TIME_ZONE_DISABLED = 1;
+    public static final int AUTO_TIME_ZONE_ENABLED = 2;
     public static final int PASSWORD_QUALITY_UNSPECIFIED = 0;
     public static final int PASSWORD_QUALITY_BIOMETRIC_WEAK = 0x8000;
     public static final int PASSWORD_QUALITY_SOMETHING = 0x10000;
@@ -576,6 +592,50 @@ public class DevicePolicyManager {
         return admin != null ? noAdmin(admin) : new SecurityException(scope);
     }
 
+    private static final String QUERY_ADMIN_POLICY = "android.permission.QUERY_ADMIN_POLICY";
+
+    private boolean hasPermission(String permission) {
+        return caller().checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void enforcePermission(String permission) {
+        if (!hasPermission(permission))
+            throw new SecurityException(permission);
+    }
+
+    private boolean hasDeviceAdmin() {
+        return caller().getPackageManager().hasSystemFeature(PackageManager.FEATURE_DEVICE_ADMIN);
+    }
+
+    private boolean hasSecureLockScreen() {
+        return caller().getPackageManager().hasSystemFeature("android.software.secure_lock_screen");
+    }
+
+    private boolean hasTelephonyPolicy() {
+        return hasDeviceAdmin() && caller().getPackageManager().hasSystemFeature(PackageManager.FEATURE_TELEPHONY);
+    }
+
+    // DevicePolicyManagerService.getCallerIdentity(component) requires an active
+    // receiver even for one's own package. A null component queries the aggregate.
+    private void checkAdminQuery(ComponentName admin) {
+        if (admin != null && hasDeviceAdmin())
+            throw noAdmin(admin);
+    }
+
+    // A few legacy queries accept any component in the calling package. An
+    // inactive receiver has no policy. Querying other packages is restricted.
+    private void checkPackageQuery(ComponentName admin) {
+        if (admin != null && hasDeviceAdmin() && !caller().getPackageName().equals(admin.getPackageName()))
+            enforcePermission(QUERY_ADMIN_POLICY);
+    }
+
+    // For owner-only APIs with a feature guard, the service checks the guard
+    // before validating the required component. No ATL caller is enrolled.
+    private void checkOwnerIfSupported(ComponentName admin) {
+        if (hasDeviceAdmin())
+            throw ownerRequired(admin);
+    }
+
     private static void checkUser(int userId) {
         if (userId < 0)
             throw new IllegalArgumentException("Invalid userId");
@@ -621,11 +681,13 @@ public class DevicePolicyManager {
     public boolean hasGrantedPolicy(ComponentName admin, int usesPolicy) { throw noAdmin(admin); }
     public boolean isDeviceOwnerApp(String packageName) { return false; }
     public boolean isProfileOwnerApp(String packageName) { return false; }
-    public boolean isActivePasswordSufficient() { return true; }
+    public boolean isActivePasswordSufficient() {
+        if (hasDeviceAdmin())
+            throw noAdmin(null);
+        return true;
+    }
     public int getPasswordComplexity() {
-        String permission = "android.permission.REQUEST_PASSWORD_COMPLEXITY";
-        if (caller().checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED)
-            throw new SecurityException(permission);
+        enforcePermission("android.permission.REQUEST_PASSWORD_COMPLEXITY");
         // ATL has no Android lock credential. Never inspect the host passcode.
         return PASSWORD_COMPLEXITY_NONE;
     }
@@ -646,7 +708,10 @@ public class DevicePolicyManager {
     public boolean bindDeviceAdminServiceAsUser(ComponentName admin, android.content.Intent serviceIntent, android.content.ServiceConnection conn, int flags, android.os.UserHandle targetUser) { throw noAdmin(admin); }
     public boolean bindDeviceAdminServiceAsUser(ComponentName admin, android.content.Intent serviceIntent, android.content.ServiceConnection conn, android.content.Context.BindServiceFlags flags, android.os.UserHandle targetUser) { throw noAdmin(admin); }
 
-    public boolean getCameraDisabled(ComponentName admin) { return false; }
+    public boolean getCameraDisabled(ComponentName admin) {
+        checkAdminQuery(admin);
+        return false;
+    }
     public void lockNow() { lockNow(0); }
     public void lockNow(int flags) { throw noAdmin(null); }
     public void clearDeviceOwnerApp(String packageName) {
@@ -657,29 +722,63 @@ public class DevicePolicyManager {
     }
     public String[] getAccountTypesWithManagementDisabledAsUser(int userId) {
         checkUser(userId);
-        return null;
+        if (!hasDeviceAdmin())
+            return null;
+        synchronized (disabledAccountTypes) {
+            return disabledAccountTypes.toArray(new String[0]);
+        }
     }
     public void setCameraDisabled(ComponentName admin, boolean disabled) { throw noAdmin(admin); }
-    public int getKeyguardDisabledFeatures(ComponentName admin) { return KEYGUARD_DISABLE_FEATURES_NONE; }
+    public int getKeyguardDisabledFeatures(ComponentName admin) {
+        // The host UID is never evidence of an Android system process.
+        if (admin != null && hasDeviceAdmin() && !caller().getPackageName().equals(admin.getPackageName()))
+            throw noAdmin(admin);
+        return KEYGUARD_DISABLE_FEATURES_NONE;
+    }
     public void setKeyguardDisabledFeatures(ComponentName admin, int which) { throw noAdmin(admin); }
-    public int getMaximumFailedPasswordsForWipe(ComponentName admin) { return 0; }
+    public int getMaximumFailedPasswordsForWipe(ComponentName admin) {
+        if (hasSecureLockScreen())
+            checkPackageQuery(admin);
+        return 0;
+    }
     public void setMaximumFailedPasswordsForWipe(ComponentName admin, int num) { throw noAdmin(admin); }
-    public long getMaximumTimeToLock(ComponentName admin) { return 0L; }
+    public long getMaximumTimeToLock(ComponentName admin) {
+        checkPackageQuery(admin);
+        return 0L;
+    }
     public void setMaximumTimeToLock(ComponentName admin, long timeMs) { throw noAdmin(admin); }
-    public long getPasswordExpiration(ComponentName admin) { return 0L; }
-    public long getPasswordExpirationTimeout(ComponentName admin) { return 0L; }
+    public long getPasswordExpiration(ComponentName admin) {
+        if (hasSecureLockScreen())
+            checkAdminQuery(admin);
+        return 0L;
+    }
+    public long getPasswordExpirationTimeout(ComponentName admin) {
+        if (hasSecureLockScreen())
+            checkAdminQuery(admin);
+        return 0L;
+    }
     public void setPasswordExpirationTimeout(ComponentName admin, long timeout) { throw noAdmin(admin); }
-    public int getPasswordHistoryLength(ComponentName admin) { return 0; }
+    public int getPasswordHistoryLength(ComponentName admin) {
+        return hasSecureLockScreen() ? getStrictestPasswordRequirement(admin) : 0;
+    }
     public void setPasswordHistoryLength(ComponentName admin, int length) { throw noAdmin(admin); }
-    public int getPasswordQuality(ComponentName admin) { return PASSWORD_QUALITY_UNSPECIFIED; }
+    public int getPasswordQuality(ComponentName admin) {
+        checkPackageQuery(admin);
+        return PASSWORD_QUALITY_UNSPECIFIED;
+    }
     public void setPasswordQuality(ComponentName admin, int quality) { throw noAdmin(admin); }
-    public int getPasswordMinimumLength(ComponentName admin) { return 0; }
-    public int getPasswordMinimumLetters(ComponentName admin) { return 0; }
-    public int getPasswordMinimumLowerCase(ComponentName admin) { return 0; }
-    public int getPasswordMinimumNonLetter(ComponentName admin) { return 0; }
-    public int getPasswordMinimumNumeric(ComponentName admin) { return 0; }
-    public int getPasswordMinimumSymbols(ComponentName admin) { return 0; }
-    public int getPasswordMinimumUpperCase(ComponentName admin) { return 0; }
+    private int getStrictestPasswordRequirement(ComponentName admin) {
+        checkAdminQuery(admin);
+        // There are no participating admins to impose a minimum.
+        return 0;
+    }
+    public int getPasswordMinimumLength(ComponentName admin) { return getStrictestPasswordRequirement(admin); }
+    public int getPasswordMinimumLetters(ComponentName admin) { return getStrictestPasswordRequirement(admin); }
+    public int getPasswordMinimumLowerCase(ComponentName admin) { return getStrictestPasswordRequirement(admin); }
+    public int getPasswordMinimumNonLetter(ComponentName admin) { return getStrictestPasswordRequirement(admin); }
+    public int getPasswordMinimumNumeric(ComponentName admin) { return getStrictestPasswordRequirement(admin); }
+    public int getPasswordMinimumSymbols(ComponentName admin) { return getStrictestPasswordRequirement(admin); }
+    public int getPasswordMinimumUpperCase(ComponentName admin) { return getStrictestPasswordRequirement(admin); }
     public void setPasswordMinimumLength(ComponentName admin, int length) { throw noAdmin(admin); }
     public void setPasswordMinimumLetters(ComponentName admin, int length) { throw noAdmin(admin); }
     public void setPasswordMinimumLowerCase(ComponentName admin, int length) { throw noAdmin(admin); }
@@ -715,8 +814,7 @@ public class DevicePolicyManager {
     }
 
     public int getPasswordMaximumLength(int quality) {
-        return caller().getPackageManager().hasSystemFeature("android.software.secure_lock_screen")
-                ? MAX_PASSWORD_LENGTH : 0;
+        return hasSecureLockScreen() ? MAX_PASSWORD_LENGTH : 0;
     }
 
     public boolean isDeviceIdAttestationSupported() {
@@ -1024,11 +1122,13 @@ public class DevicePolicyManager {
     // Network policy. The feature-absent result is a failure code, and policy
     // checks must not issue a DNS request or touch the host network settings.
     public int setGlobalPrivateDnsModeOpportunistic(ComponentName admin) {
+        checkOwnerIfSupported(admin);
         return PRIVATE_DNS_SET_ERROR_FAILURE_SETTING;
     }
 
     public int setGlobalPrivateDnsModeSpecifiedHost(ComponentName admin, String host) {
         Objects.requireNonNull(host);
+        checkOwnerIfSupported(admin);
         return PRIVATE_DNS_SET_ERROR_FAILURE_SETTING;
     }
 
@@ -1137,116 +1237,596 @@ public class DevicePolicyManager {
         throw delegateRequired(null, DELEGATION_CERT_SELECTION);
     }
 
-    // DevicePolicyManagerService returns these defaults before an admin check
-    // when the underlying feature is absent, or has no resolved policy.
-    public boolean canAdminGrantSensorsPermissions() { return false; }
-    public boolean canUsbDataSignalingBeDisabled() { return false; }
-    public void clearProfileOwner(ComponentName admin) { }
-    public boolean clearResetPasswordToken(ComponentName admin) { return false; }
-    public Set<String> getAffiliationIds(ComponentName admin) { return new ArraySet<>(); }
-    public int getAppFunctionsPolicy() { return 0; }
-    public boolean getAutoTimeEnabled(ComponentName admin) { return false; }
-    public int getAutoTimePolicy() { return 0; }
-    public boolean getAutoTimeRequired() { return false; }
-    public boolean getAutoTimeZoneEnabled(ComponentName admin) { return false; }
-    public int getAutoTimeZonePolicy() { return 0; }
-    public List<UserHandle> getBindDeviceAdminTargetUsers(ComponentName admin) { return Collections.emptyList(); }
-    public boolean getBluetoothContactSharingDisabled(ComponentName admin) { return false; }
-    public int getContentProtectionPolicy(ComponentName admin) { return 1; }
-    public Set<String> getCrossProfileCalendarPackages(ComponentName admin) { return new ArraySet<>(); }
-    public boolean getCrossProfileCallerIdDisabled(ComponentName admin) { return false; }
-    public boolean getCrossProfileContactsSearchDisabled(ComponentName admin) { return false; }
-    public Set<String> getCrossProfilePackages(ComponentName admin) { return new ArraySet<>(); }
-    public int getCurrentFailedPasswordAttempts() { return 0; }
-    public CharSequence getEndUserSessionMessage(ComponentName admin) { return null; }
-    public String getEnrollmentSpecificId() { return ""; }
-    public String getGlobalPrivateDnsHost(ComponentName admin) { return null; }
-    public int getGlobalPrivateDnsMode(ComponentName admin) { return PRIVATE_DNS_MODE_UNKNOWN; }
-    public List<String> getKeepUninstalledPackages(ComponentName admin) { return null; }
-    public CharSequence getLongSupportMessage(ComponentName admin) { return null; }
-    public int getMinimumRequiredWifiSecurityLevel() { return WIFI_SECURITY_OPEN; }
-    public int getNearbyAppStreamingPolicy() { return NEARBY_STREAMING_NOT_CONTROLLED_BY_POLICY; }
-    public int getNearbyNotificationStreamingPolicy() { return NEARBY_STREAMING_NOT_CONTROLLED_BY_POLICY; }
-    public int getOrganizationColor(ComponentName admin) { return 0xff00796b; }
-    public CharSequence getOrganizationName(ComponentName admin) { return null; }
-    public int getPermissionPolicy(ComponentName admin) { return PERMISSION_POLICY_PROMPT; }
-    public List<String> getPermittedAccessibilityServices(ComponentName admin) { return null; }
-    public List<String> getPermittedCrossProfileNotificationListeners(ComponentName admin) { return null; }
-    public List<String> getPermittedInputMethods(ComponentName admin) { return null; }
-    public int getRequiredPasswordComplexity() { return PASSWORD_COMPLEXITY_NONE; }
-    public long getRequiredStrongAuthTimeout(ComponentName admin) { return DEFAULT_STRONG_AUTH_TIMEOUT_MS; }
-    public boolean getScreenCaptureDisabled(ComponentName admin) { return false; }
-    public CharSequence getShortSupportMessage(ComponentName admin) { return null; }
-    public CharSequence getStartUserSessionMessage(ComponentName admin) { return null; }
-    public boolean getStorageEncryption(ComponentName admin) { return false; }
-    public List<PersistableBundle> getTrustAgentConfiguration(ComponentName admin, ComponentName agent) { return null; }
-    public boolean hasLockdownAdminConfiguredNetworks(ComponentName admin) { return false; }
-    public boolean installCaCert(ComponentName admin, byte[] p1) { return false; }
-    public boolean isAffiliatedUser() { return false; }
-    // No admin policy disables backup. This does not advertise a backup transport.
-    public boolean isBackupServiceEnabled(ComponentName admin) { return true; }
-    public boolean isLockTaskPermitted(String p0) { return false; }
-    public boolean isLogoutEnabled() { return false; }
-    public static boolean isMtePolicyEnforced() { return false; }
-    public boolean isNetworkLoggingEnabled(ComponentName admin) { return false; }
-    public boolean isOrganizationOwnedDeviceWithManagedProfile() { return false; }
-    public boolean isOverrideApnEnabled(ComponentName admin) { return false; }
-    public boolean isPreferentialNetworkServiceEnabled() { return false; }
-    public boolean isResetPasswordTokenActive(ComponentName admin) { return false; }
-    public boolean isSecurityLoggingEnabled(ComponentName admin) { return false; }
-    public boolean isUninstallBlocked(ComponentName admin, String p1) { return false; }
-    public boolean isUsbDataSignalingEnabled() { return true; }
-    public boolean isUsingUnifiedPassword(ComponentName admin) { return true; }
-    public boolean removeOverrideApn(ComponentName admin, int p1) { return false; }
-    public boolean requestBugreport(ComponentName admin) { return false; }
-    public boolean resetPassword(String p0, int p1) { return false; }
-    public boolean resetPasswordWithToken(ComponentName admin, String p1, byte[] p2, int p3) { return false; }
-    public void setAccountManagementDisabled(ComponentName admin, String p1, boolean p2) { }
-    public void setAppFunctionsPolicy(int p0) { }
-    public void setAutoTimeEnabled(ComponentName admin, boolean p1) { }
-    public void setAutoTimePolicy(int p0) { }
-    public void setAutoTimeRequired(ComponentName admin, boolean p1) { }
-    public void setAutoTimeZoneEnabled(ComponentName admin, boolean p1) { }
-    public void setAutoTimeZonePolicy(int p0) { }
-    public void setBackupServiceEnabled(ComponentName admin, boolean p1) { }
-    public void setBluetoothContactSharingDisabled(ComponentName admin, boolean p1) { }
-    public void setConfiguredNetworksLockdownState(ComponentName admin, boolean p1) { }
-    public void setContentProtectionPolicy(ComponentName admin, int p1) { }
-    public void setCrossProfileCalendarPackages(ComponentName admin, Set<String> p1) { }
-    public void setCrossProfileCallerIdDisabled(ComponentName admin, boolean p1) { }
-    public void setCrossProfileContactsSearchDisabled(ComponentName admin, boolean p1) { }
-    public void setDefaultDialerApplication(String p0) { }
-    public void setDeviceOwnerLockScreenInfo(ComponentName admin, CharSequence p1) { }
-    public void setEndUserSessionMessage(ComponentName admin, CharSequence p1) { }
-    public void setKeepUninstalledPackages(ComponentName admin, List<String> p1) { }
-    public void setLogoutEnabled(ComponentName admin, boolean p1) { }
-    public void setLongSupportMessage(ComponentName admin, CharSequence p1) { }
-    public void setNearbyAppStreamingPolicy(int p0) { }
-    public void setNearbyNotificationStreamingPolicy(int p0) { }
-    public void setNetworkLoggingEnabled(ComponentName admin, boolean p1) { }
-    public void setOrganizationColor(ComponentName admin, int p1) { }
-    public void setOrganizationId(String p0) { }
-    public void setOrganizationName(ComponentName admin, CharSequence p1) { }
-    public void setOverrideApnsEnabled(ComponentName admin, boolean p1) { }
-    public boolean setPermittedAccessibilityServices(ComponentName admin, List<String> p1) { return false; }
-    public boolean setPermittedCrossProfileNotificationListeners(ComponentName admin, List<String> p1) { return false; }
-    public boolean setPermittedInputMethods(ComponentName admin, List<String> p1) { return false; }
-    public void setPreferentialNetworkServiceEnabled(boolean p0) { }
-    public void setProfileEnabled(ComponentName admin) { }
-    public void setRequiredPasswordComplexity(int p0) { }
-    public void setRequiredStrongAuthTimeout(ComponentName admin, long p1) { }
-    public boolean setResetPasswordToken(ComponentName admin, byte[] p1) { return false; }
-    public void setScreenCaptureDisabled(ComponentName admin, boolean p1) { }
-    public void setSecurityLoggingEnabled(ComponentName admin, boolean p1) { }
-    public void setShortSupportMessage(ComponentName admin, CharSequence p1) { }
-    public void setStartUserSessionMessage(ComponentName admin, CharSequence p1) { }
-    public void setTrustAgentConfiguration(ComponentName admin, ComponentName p1, PersistableBundle p2) { }
-    public void transferOwnership(ComponentName admin, ComponentName p1, PersistableBundle p2) { }
-    public void uninstallAllUserCaCerts(ComponentName admin) { }
-    public void uninstallCaCert(ComponentName admin, byte[] p1) { }
-
-    /* ATL: needed by Telephony.Sms.Intents.isOtpRedactionEnabled; ATL has no device owner */
+    // The hidden management query is privileged even without FEATURE_DEVICE_ADMIN.
     public boolean isDeviceManaged() {
+        if (!hasPermission(android.Manifest.permission.MANAGE_USERS))
+            enforcePermission("android.permission.MANAGE_PROFILE_AND_DEVICE_OWNERS");
         return false;
+    }
+
+    public void clearProfileOwner(ComponentName admin) { checkOwnerIfSupported(admin); }
+    public void setProfileEnabled(ComponentName admin) { checkOwnerIfSupported(admin); }
+
+    public void transferOwnership(ComponentName admin, ComponentName target, PersistableBundle bundle) {
+        if (!hasDeviceAdmin())
+            return;
+        Objects.requireNonNull(admin);
+        Objects.requireNonNull(target);
+        if (admin.getPackageName().equals(target.getPackageName()))
+            throw new IllegalArgumentException("target");
+        throw noAdmin(admin);
+    }
+
+    public List<UserHandle> getBindDeviceAdminTargetUsers(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return Collections.emptyList();
+    }
+
+    public Set<String> getAffiliationIds(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return new ArraySet<>();
+    }
+
+    public boolean isAffiliatedUser() { return false; }
+    public boolean isOrganizationOwnedDeviceWithManagedProfile() { return false; }
+    public boolean isLogoutEnabled() { return false; }
+    public void setLogoutEnabled(ComponentName admin, boolean enabled) { checkOwnerIfSupported(admin); }
+
+    public boolean requestBugreport(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return false;
+    }
+
+    public String getEnrollmentSpecificId() {
+        if (hasDeviceAdmin())
+            enforcePermission("android.permission.MANAGE_DEVICE_POLICY_CERTIFICATES");
+        return "";
+    }
+
+    public void setOrganizationId(String enterpriseId) {
+        if (hasDeviceAdmin())
+            throw noAdmin(null);
+    }
+
+    public int getOrganizationColor(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return 0xff00796b;
+    }
+
+    public void setOrganizationColor(ComponentName admin, int color) {
+        checkOwnerIfSupported(admin);
+    }
+
+    public CharSequence getOrganizationName(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return null;
+    }
+
+    public void setOrganizationName(ComponentName admin, CharSequence name) {
+        checkOwnerIfSupported(admin);
+    }
+
+    public void setDeviceOwnerLockScreenInfo(ComponentName admin, CharSequence info) {
+        checkOwnerIfSupported(admin);
+    }
+
+    public CharSequence getShortSupportMessage(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return null;
+    }
+
+    public void setShortSupportMessage(ComponentName admin, CharSequence message) {
+        checkOwnerIfSupported(admin);
+    }
+
+    public CharSequence getLongSupportMessage(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return null;
+    }
+
+    public void setLongSupportMessage(ComponentName admin, CharSequence message) {
+        checkOwnerIfSupported(admin);
+    }
+
+    public CharSequence getStartUserSessionMessage(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return null;
+    }
+
+    public void setStartUserSessionMessage(ComponentName admin, CharSequence message) {
+        checkOwnerIfSupported(admin);
+    }
+
+    public CharSequence getEndUserSessionMessage(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return null;
+    }
+
+    public void setEndUserSessionMessage(ComponentName admin, CharSequence message) {
+        checkOwnerIfSupported(admin);
+    }
+
+    // The lock credential feature is independent of device administration.
+    public int getCurrentFailedPasswordAttempts() {
+        if (hasSecureLockScreen() && !hasPermission(android.Manifest.permission.ACCESS_KEYGUARD_SECURE_STORAGE))
+            throw noAdmin(null);
+        return 0;
+    }
+
+    public boolean resetPassword(String password, int flags) {
+        if (hasSecureLockScreen())
+            enforcePermission("android.permission.RESET_PASSWORD");
+        // No credential backend exists in ATL.
+        return false;
+    }
+
+    public boolean setResetPasswordToken(ComponentName admin, byte[] token) {
+        if (!hasDeviceAdmin() || !hasSecureLockScreen())
+            return false;
+        if (token == null || token.length < 32)
+            throw new IllegalArgumentException("token");
+        throw ownerRequired(admin);
+    }
+
+    public boolean resetPasswordWithToken(ComponentName admin, String password, byte[] token, int flags) {
+        if (!hasDeviceAdmin() || !hasSecureLockScreen())
+            return false;
+        Objects.requireNonNull(token);
+        throw ownerRequired(admin);
+    }
+
+    public boolean clearResetPasswordToken(ComponentName admin) {
+        if (hasSecureLockScreen())
+            checkOwnerIfSupported(admin);
+        return false;
+    }
+
+    public boolean isResetPasswordTokenActive(ComponentName admin) {
+        if (hasSecureLockScreen())
+            checkOwnerIfSupported(admin);
+        return false;
+    }
+
+    public int getRequiredPasswordComplexity() {
+        if (hasDeviceAdmin())
+            throw noAdmin(null);
+        return PASSWORD_COMPLEXITY_NONE;
+    }
+
+    public void setRequiredPasswordComplexity(int complexity) {
+        if (!hasDeviceAdmin())
+            return;
+        if (complexity != PASSWORD_COMPLEXITY_NONE && complexity != PASSWORD_COMPLEXITY_LOW
+                && complexity != PASSWORD_COMPLEXITY_MEDIUM && complexity != PASSWORD_COMPLEXITY_HIGH)
+            throw new IllegalArgumentException("complexity");
+        throw noAdmin(null);
+    }
+
+    public long getRequiredStrongAuthTimeout(ComponentName admin) {
+        if (!hasDeviceAdmin())
+            return DEFAULT_STRONG_AUTH_TIMEOUT_MS;
+        if (admin != null)
+            throw noAdmin(admin);
+        return hasSecureLockScreen() ? DEFAULT_STRONG_AUTH_TIMEOUT_MS : 0;
+    }
+
+    public void setRequiredStrongAuthTimeout(ComponentName admin, long timeoutMs) {
+        if (!hasDeviceAdmin() || !hasSecureLockScreen())
+            return;
+        if (timeoutMs < 0)
+            throw new IllegalArgumentException("timeoutMs");
+        throw ownerRequired(admin);
+    }
+
+    public boolean isUsingUnifiedPassword(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return true;
+    }
+
+    public List<PersistableBundle> getTrustAgentConfiguration(ComponentName admin, ComponentName agent) {
+        if (hasDeviceAdmin() && hasSecureLockScreen()) {
+            Objects.requireNonNull(agent);
+            if (admin != null)
+                throw noAdmin(admin);
+        }
+        return null;
+    }
+
+    public void setTrustAgentConfiguration(ComponentName admin, ComponentName agent,
+                                           PersistableBundle configuration) {
+        if (!hasDeviceAdmin() || !hasSecureLockScreen())
+            return;
+        Objects.requireNonNull(admin);
+        Objects.requireNonNull(agent);
+        throw noAdmin(admin);
+    }
+
+    public boolean getStorageEncryption(ComponentName admin) {
+        checkAdminQuery(admin);
+        return false;
+    }
+
+    // Android checks both framework exemption lists even with no lock-task policy.
+    public boolean isLockTaskPermitted(String packageName) {
+        Resources resources = caller().getResources();
+        return isExempt(resources, com.android.internal.R.array.policy_exempt_apps, packageName)
+                || isExempt(resources, com.android.internal.R.array.vendor_policy_exempt_apps, packageName);
+    }
+
+    private static boolean isExempt(Resources resources, int id, String packageName) {
+        for (String exempt : resources.getStringArray(id))
+            if (exempt.equals(packageName))
+                return true;
+        return false;
+    }
+
+    // Android 16 enables these two policies independently of FEATURE_DEVICE_ADMIN.
+    // Only the cached service for this caller can hold a local policy. A package
+    // that can inspect policy has no implied permission to change it.
+    private static final String MANAGE_APP_FUNCTIONS = "android.permission.MANAGE_DEVICE_POLICY_APP_FUNCTIONS";
+    private static final String MANAGE_CONTENT_PROTECTION =
+            "android.permission.MANAGE_DEVICE_POLICY_CONTENT_PROTECTION";
+    private volatile int appFunctionsPolicy = APP_FUNCTIONS_NOT_CONTROLLED_BY_POLICY;
+    private volatile int contentProtectionPolicy = CONTENT_PROTECTION_DISABLED;
+
+    public int getAppFunctionsPolicy() {
+        if (!hasPermission(QUERY_ADMIN_POLICY))
+            enforcePermission(MANAGE_APP_FUNCTIONS);
+        return appFunctionsPolicy;
+    }
+
+    public void setAppFunctionsPolicy(int policy) {
+        enforcePermission(MANAGE_APP_FUNCTIONS);
+        appFunctionsPolicy = policy;
+    }
+
+    public int getContentProtectionPolicy(ComponentName admin) {
+        if (admin != null)
+            throw noAdmin(admin);
+        if (!hasPermission(QUERY_ADMIN_POLICY))
+            enforcePermission(MANAGE_CONTENT_PROTECTION);
+        return contentProtectionPolicy;
+    }
+
+    public void setContentProtectionPolicy(ComponentName admin, int policy) {
+        if (admin != null)
+            throw noAdmin(admin);
+        enforcePermission(MANAGE_CONTENT_PROTECTION);
+        contentProtectionPolicy = policy;
+    }
+
+    public boolean canAdminGrantSensorsPermissions() { return false; }
+    public int getPermissionPolicy(ComponentName admin) { return PERMISSION_POLICY_PROMPT; }
+    public boolean isUninstallBlocked(ComponentName admin, String packageName) { return false; }
+
+    public List<String> getKeepUninstalledPackages(ComponentName admin) {
+        if (hasDeviceAdmin())
+            throw delegateRequired(admin, DELEGATION_KEEP_UNINSTALLED_PACKAGES);
+        return null;
+    }
+
+    public void setKeepUninstalledPackages(ComponentName admin, List<String> packages) {
+        if (hasDeviceAdmin()) {
+            Objects.requireNonNull(packages);
+            throw delegateRequired(admin, DELEGATION_KEEP_UNINSTALLED_PACKAGES);
+        }
+    }
+
+    public boolean getBluetoothContactSharingDisabled(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return false;
+    }
+
+    public void setBluetoothContactSharingDisabled(ComponentName admin, boolean disabled) {
+        checkOwnerIfSupported(admin);
+    }
+
+    public Set<String> getCrossProfileCalendarPackages(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return new ArraySet<>();
+    }
+
+    public void setCrossProfileCalendarPackages(ComponentName admin, Set<String> packages) {
+        checkOwnerIfSupported(admin);
+    }
+
+    public Set<String> getCrossProfilePackages(ComponentName admin) { return new ArraySet<>(); }
+
+    public boolean getCrossProfileCallerIdDisabled(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return false;
+    }
+
+    public void setCrossProfileCallerIdDisabled(ComponentName admin, boolean disabled) {
+        checkOwnerIfSupported(admin);
+    }
+
+    public boolean getCrossProfileContactsSearchDisabled(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return false;
+    }
+
+    public void setCrossProfileContactsSearchDisabled(ComponentName admin, boolean disabled) {
+        checkOwnerIfSupported(admin);
+    }
+
+    public List<String> getPermittedCrossProfileNotificationListeners(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return null;
+    }
+
+    public boolean setPermittedCrossProfileNotificationListeners(ComponentName admin, List<String> packages) {
+        checkOwnerIfSupported(admin);
+        return false;
+    }
+
+    public List<String> getPermittedAccessibilityServices(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return null;
+    }
+
+    public boolean setPermittedAccessibilityServices(ComponentName admin, List<String> packages) {
+        checkOwnerIfSupported(admin);
+        return false;
+    }
+
+    private volatile Set<String> permittedInputMethods;
+    private final Set<String> disabledAccountTypes = new ArraySet<>();
+
+    public List<String> getPermittedInputMethods(ComponentName admin) {
+        checkAdminQuery(admin);
+        Set<String> packages = permittedInputMethods;
+        return hasDeviceAdmin() && packages != null ? new ArrayList<>(packages) : null;
+    }
+
+    public boolean setPermittedInputMethods(ComponentName admin, List<String> packages) {
+        if (!hasDeviceAdmin())
+            return false;
+        if (admin != null)
+            throw noAdmin(admin);
+        enforcePermission("android.permission.MANAGE_DEVICE_POLICY_INPUT_METHODS");
+        permittedInputMethods = packages == null ? null : new ArraySet<>(packages);
+        return true;
+    }
+
+    public void setAccountManagementDisabled(ComponentName admin, String accountType, boolean disabled) {
+        if (!hasDeviceAdmin())
+            return;
+        if (admin != null)
+            throw noAdmin(admin);
+        enforcePermission("android.permission.MANAGE_DEVICE_POLICY_ACCOUNT_MANAGEMENT");
+        Objects.requireNonNull(accountType);
+        synchronized (disabledAccountTypes) {
+            if (disabled)
+                disabledAccountTypes.add(accountType);
+            else
+                disabledAccountTypes.remove(accountType);
+        }
+    }
+
+    public boolean getScreenCaptureDisabled(ComponentName admin) {
+        checkAdminQuery(admin);
+        return false;
+    }
+
+    public void setScreenCaptureDisabled(ComponentName admin, boolean disabled) {
+        if (!hasDeviceAdmin())
+            return;
+        if (admin != null)
+            throw noAdmin(admin);
+        enforcePermission("android.permission.MANAGE_DEVICE_POLICY_SCREEN_CAPTURE");
+        throw new UnsupportedOperationException("SCREEN_CAPTURE");
+    }
+
+    // These calls inspect settings under separate clock and time-zone permissions.
+    // They never set the host clock.
+    public boolean getAutoTimeRequired() { return false; }
+
+    public void setAutoTimeRequired(ComponentName admin, boolean required) {
+        checkOwnerIfSupported(admin);
+    }
+
+    public boolean getAutoTimeEnabled(ComponentName admin) {
+        if (!hasDeviceAdmin())
+            return false;
+        if (admin != null)
+            throw noAdmin(admin);
+        enforcePermission(android.Manifest.permission.SET_TIME);
+        return android.provider.Settings.Global.getInt(caller().getContentResolver(), "auto_time", 0) > 0;
+    }
+
+    public boolean getAutoTimeZoneEnabled(ComponentName admin) {
+        if (!hasDeviceAdmin())
+            return false;
+        if (admin != null)
+            throw noAdmin(admin);
+        enforcePermission(android.Manifest.permission.SET_TIME_ZONE);
+        return android.provider.Settings.Global.getInt(caller().getContentResolver(), "auto_time_zone", 0) > 0;
+    }
+
+    public void setAutoTimeEnabled(ComponentName admin, boolean enabled) {
+        setAutoTimePolicy(enabled ? AUTO_TIME_ENABLED : AUTO_TIME_DISABLED);
+    }
+
+    public void setAutoTimeZoneEnabled(ComponentName admin, boolean enabled) {
+        setAutoTimeZonePolicy(enabled ? AUTO_TIME_ZONE_ENABLED : AUTO_TIME_ZONE_DISABLED);
+    }
+
+    public int getAutoTimePolicy() {
+        if (hasDeviceAdmin())
+            enforcePermission(android.Manifest.permission.SET_TIME);
+        return AUTO_TIME_NOT_CONTROLLED_BY_POLICY;
+    }
+
+    public int getAutoTimeZonePolicy() {
+        if (hasDeviceAdmin())
+            enforcePermission(android.Manifest.permission.SET_TIME_ZONE);
+        return AUTO_TIME_ZONE_NOT_CONTROLLED_BY_POLICY;
+    }
+
+    public void setAutoTimePolicy(int policy) {
+        if (!hasDeviceAdmin())
+            return;
+        if (policy != AUTO_TIME_NOT_CONTROLLED_BY_POLICY && policy != AUTO_TIME_ENABLED
+                && policy != AUTO_TIME_DISABLED)
+            throw new IllegalArgumentException("policy");
+        enforcePermission(android.Manifest.permission.SET_TIME);
+        throw new UnsupportedOperationException("AUTO_TIME");
+    }
+
+    public void setAutoTimeZonePolicy(int policy) {
+        if (!hasDeviceAdmin())
+            return;
+        enforcePermission(android.Manifest.permission.SET_TIME_ZONE);
+        throw new UnsupportedOperationException("AUTO_TIME_ZONE");
+    }
+
+    // Transport and radio policy.
+    public boolean canUsbDataSignalingBeDisabled() { return false; }
+    public boolean isUsbDataSignalingEnabled() { return true; }
+    public static boolean isMtePolicyEnforced() { return false; }
+    public int getMinimumRequiredWifiSecurityLevel() { return WIFI_SECURITY_OPEN; }
+
+    public boolean hasLockdownAdminConfiguredNetworks(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return false;
+    }
+
+    public void setConfiguredNetworksLockdownState(ComponentName admin, boolean lockdown) {
+        checkOwnerIfSupported(admin);
+    }
+
+    public String getGlobalPrivateDnsHost(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return null;
+    }
+
+    public int getGlobalPrivateDnsMode(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return PRIVATE_DNS_MODE_UNKNOWN;
+    }
+
+    public boolean isPreferentialNetworkServiceEnabled() {
+        if (hasDeviceAdmin())
+            throw noAdmin(null);
+        return false;
+    }
+
+    public void setPreferentialNetworkServiceEnabled(boolean enabled) {
+        if (hasDeviceAdmin())
+            throw noAdmin(null);
+    }
+
+    public boolean isOverrideApnEnabled(ComponentName admin) {
+        if (hasTelephonyPolicy())
+            throw ownerRequired(admin);
+        return false;
+    }
+
+    public boolean removeOverrideApn(ComponentName admin, int apnId) {
+        if (hasTelephonyPolicy())
+            throw ownerRequired(admin);
+        return false;
+    }
+
+    public void setOverrideApnsEnabled(ComponentName admin, boolean enabled) {
+        if (hasTelephonyPolicy())
+            throw ownerRequired(admin);
+    }
+
+    public void setDefaultDialerApplication(String packageName) {
+        if (hasTelephonyPolicy())
+            throw noAdmin(null);
+    }
+
+    public int getNearbyAppStreamingPolicy() {
+        if (hasDeviceAdmin())
+            enforcePermission("android.permission.READ_NEARBY_STREAMING_POLICY");
+        return NEARBY_STREAMING_NOT_CONTROLLED_BY_POLICY;
+    }
+
+    public int getNearbyNotificationStreamingPolicy() {
+        if (hasDeviceAdmin())
+            enforcePermission("android.permission.READ_NEARBY_STREAMING_POLICY");
+        return NEARBY_STREAMING_NOT_CONTROLLED_BY_POLICY;
+    }
+
+    public void setNearbyAppStreamingPolicy(int policy) {
+        if (hasDeviceAdmin())
+            throw noAdmin(null);
+    }
+
+    public void setNearbyNotificationStreamingPolicy(int policy) {
+        if (hasDeviceAdmin())
+            throw noAdmin(null);
+    }
+
+    public boolean isNetworkLoggingEnabled(ComponentName admin) {
+        if (hasDeviceAdmin() && (admin != null || !hasPermission(android.Manifest.permission.MANAGE_USERS)))
+            throw delegateRequired(admin, DELEGATION_NETWORK_LOGGING);
+        return false;
+    }
+
+    public void setNetworkLoggingEnabled(ComponentName admin, boolean enabled) {
+        if (hasDeviceAdmin())
+            throw delegateRequired(admin, DELEGATION_NETWORK_LOGGING);
+    }
+
+    public boolean isSecurityLoggingEnabled(ComponentName admin) {
+        if (hasDeviceAdmin()) {
+            if (admin != null)
+                throw noAdmin(admin);
+            enforcePermission("android.permission.MANAGE_DEVICE_POLICY_SECURITY_LOGGING");
+        }
+        return false;
+    }
+
+    public void setSecurityLoggingEnabled(ComponentName admin, boolean enabled) {
+        if (!hasDeviceAdmin())
+            return;
+        if (admin != null)
+            throw noAdmin(admin);
+        enforcePermission("android.permission.MANAGE_DEVICE_POLICY_SECURITY_LOGGING");
+        throw new UnsupportedOperationException("SECURITY_LOGGING");
+    }
+
+    // No admin policy disables backup. This does not advertise a backup transport.
+    public boolean isBackupServiceEnabled(ComponentName admin) {
+        checkOwnerIfSupported(admin);
+        return true;
+    }
+
+    public void setBackupServiceEnabled(ComponentName admin, boolean enabled) {
+        checkOwnerIfSupported(admin);
+    }
+
+    private void checkCertificateManagement(ComponentName admin) {
+        if (hasDeviceAdmin() && (admin != null || !hasPermission(android.Manifest.permission.MANAGE_CA_CERTIFICATES)))
+            throw delegateRequired(admin, DELEGATION_CERT_INSTALL);
+    }
+
+    public boolean installCaCert(ComponentName admin, byte[] certificate) {
+        checkCertificateManagement(admin);
+        // No user credential store is available for installation.
+        return false;
+    }
+
+    public void uninstallAllUserCaCerts(ComponentName admin) {
+        checkCertificateManagement(admin);
+    }
+
+    public void uninstallCaCert(ComponentName admin, byte[] certificate) {
+        // The framework parses the input before it asks the service to remove
+        // an alias. Malformed certificates never reach the permission check.
+        if (Objects.requireNonNull(certificate).length == 0)
+            return;
+        try {
+            CertificateFactory factory = CertificateFactory.getInstance("X.509");
+            if (factory.generateCertificate(new ByteArrayInputStream(certificate)) == null)
+                return;
+        } catch (CertificateException malformed) {
+            return;
+        }
+        checkCertificateManagement(admin);
     }
 }

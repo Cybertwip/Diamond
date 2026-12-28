@@ -24,6 +24,7 @@ public class HapticGenerator extends AudioEffect implements AutoCloseable {
 	public void close() {
 		release();
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public int setEnabled(boolean arg0) { return 0; }
+	@Override public int setEnabled(boolean enabled) {
+		return super.setEnabled(enabled);
+	}
 }

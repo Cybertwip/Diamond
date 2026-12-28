@@ -560,7 +560,8 @@ public class WifiManager {
 
 	@Deprecated
 	public boolean isDeviceToApRttSupported() {
-		return false;
+		// The public RTT feature is the replacement for this deprecated capability query.
+		return mContext.getPackageManager().hasSystemFeature("android.hardware.wifi.rtt");
 	}
 
 	public boolean isDualBandSimultaneousSupported() {

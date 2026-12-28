@@ -1,5 +1,9 @@
 package android.net;
 
+import android.util.ArraySet;
+import android.util.Range;
+import java.util.Set;
+
 public final class NetworkCapabilities implements android.os.Parcelable {
 	/* ATL: AOSP NetworkCapabilities redaction constants (@hide), values as in modules_Connectivity */
 	public static final long REDACT_NONE = 0;
@@ -79,6 +83,7 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 	private NetworkSpecifier mNetworkSpecifier;
 	private TransportInfo mTransportInfo;
 	private int mOwnerUid = -1;
+	private ArraySet<UidRange> mUids;
 	private int mEnterpriseId;
 	private java.util.Set<Integer> mSubscriptionIds = java.util.Collections.emptySet();
 
@@ -104,6 +109,7 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 			mNetworkSpecifier = nc.mNetworkSpecifier;
 			mTransportInfo = nc.mTransportInfo == null ? null : nc.mTransportInfo.makeCopy(REDACT_NONE);
 			mOwnerUid = nc.mOwnerUid;
+			mUids = nc.mUids == null ? null : new ArraySet<>(nc.mUids);
 			mEnterpriseId = nc.mEnterpriseId;
 			mSubscriptionIds = nc.mSubscriptionIds;
 		}
@@ -119,6 +125,7 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 		mNetworkSpecifier = null;
 		mTransportInfo = null;
 		mOwnerUid = -1;
+		mUids = null;
 		mEnterpriseId = 0;
 		mSubscriptionIds = java.util.Collections.emptySet();
 	}
@@ -162,6 +169,48 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 		return unpackBits(mTransportTypes);
 	}
 
+	/** @hide */
+	public NetworkCapabilities setSingleUid(int uid) {
+		UidRange range = new UidRange(uid, uid);
+		mUids = new ArraySet<>(1);
+		mUids.add(range);
+		return this;
+	}
+
+	/** @hide */
+	public NetworkCapabilities setUids(Set<Range<Integer>> uids) {
+		mUids = UidRange.fromIntRanges(uids);
+		return this;
+	}
+
+	/** @hide */
+	public Set<Range<Integer>> getUids() {
+		return UidRange.toIntRanges(mUids);
+	}
+
+	/** @hide */
+	public boolean appliesToUid(int uid) {
+		return mUids == null || UidRange.containsUid(mUids, uid);
+	}
+
+	/** @hide */
+	public boolean appliesToUidRange(UidRange required) {
+		if (mUids == null) return true;
+		for (UidRange range : mUids)
+			if (range.containsRange(required)) return true;
+		return false;
+	}
+
+	/** @hide A VPN owner can observe its own network even when routed outside it. */
+	public boolean satisfiedByUids(NetworkCapabilities network) {
+		if (network.mUids == null || mUids == null) return true;
+		for (UidRange required : mUids) {
+			if (required.contains(network.mOwnerUid)) return true;
+			if (!network.appliesToUidRange(required)) return false;
+		}
+		return true;
+	}
+
 	/** @hide AOSP satisfiedByNetCapabilities() and satisfiedByTransportTypes(), the parts kept here */
 	public boolean satisfiedByNetworkCapabilities(NetworkCapabilities nc) {
 		return nc != null
@@ -170,6 +219,7 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 		    && mLinkUpBandwidthKbps <= nc.mLinkUpBandwidthKbps
 		    && mLinkDownBandwidthKbps <= nc.mLinkDownBandwidthKbps
 		    && mSignalStrength <= nc.mSignalStrength
+		    && satisfiedByUids(nc)
 		    && (mEnterpriseId & nc.effectiveEnterpriseIds()) == mEnterpriseId
 		    && (mSubscriptionIds.isEmpty() || !java.util.Collections.disjoint(mSubscriptionIds, nc.mSubscriptionIds))
 		    && (mNetworkSpecifier == null || mNetworkSpecifier.canBeSatisfiedBy(nc.mNetworkSpecifier));
@@ -184,6 +234,7 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 		    && mLinkUpBandwidthKbps == that.mLinkUpBandwidthKbps && mLinkDownBandwidthKbps == that.mLinkDownBandwidthKbps
 		    && mSignalStrength == that.mSignalStrength && java.util.Objects.equals(mNetworkSpecifier, that.mNetworkSpecifier)
 		    && mOwnerUid == that.mOwnerUid && mEnterpriseId == that.mEnterpriseId
+		    && java.util.Objects.equals(mUids, that.mUids)
 		    && mSubscriptionIds.equals(that.mSubscriptionIds) && java.util.Objects.equals(mTransportInfo, that.mTransportInfo);
 	}
 
@@ -191,6 +242,7 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 	public int hashCode() {
 		int hash = (int)(mNetworkCapabilities ^ (mNetworkCapabilities >>> 32)) * 31 + (int)mTransportTypes;
 		hash = 31 * hash + mOwnerUid;
+		hash = 31 * hash + java.util.Objects.hashCode(mUids);
 		hash = 31 * hash + mEnterpriseId;
 		return 31 * hash + mSubscriptionIds.hashCode();
 	}
@@ -342,7 +394,9 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 		dest.writeParcelable(mNetworkSpecifier instanceof android.os.Parcelable ? (android.os.Parcelable)mNetworkSpecifier : null, flags);
 		dest.writeParcelable(mTransportInfo instanceof android.os.Parcelable ? (android.os.Parcelable)mTransportInfo : null, flags);
 		dest.writeInt(mSignalStrength);
-		dest.writeInt(-1); // mUids: null
+		dest.writeInt(mUids == null ? -1 : mUids.size());
+		if (mUids != null)
+			for (UidRange range : mUids) dest.writeParcelable(range, flags);
 		dest.writeIntArray(new int[0]); // mAllowedUids
 		dest.writeString(null); // mSSID
 		dest.writeBoolean(false); // mPrivateDnsBroken
@@ -375,8 +429,10 @@ public final class NetworkCapabilities implements android.os.Parcelable {
 			if (transport instanceof TransportInfo) netCap.mTransportInfo = (TransportInfo)transport;
 			netCap.mSignalStrength = in.readInt();
 			final int uidCount = in.readInt(); // uid ranges
-			for (int i = 0; i < uidCount; i++) {
-				in.readParcelable(null);
+			if (uidCount >= 0) {
+				netCap.mUids = new ArraySet<>();
+				for (int i = 0; i < uidCount; i++)
+					netCap.mUids.add(java.util.Objects.requireNonNull(in.readParcelable(null, UidRange.class)));
 			}
 			in.createIntArray(); // allowed uids
 			in.readString(); // SSID

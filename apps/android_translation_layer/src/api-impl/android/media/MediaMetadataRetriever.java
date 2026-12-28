@@ -32,6 +32,7 @@ public class MediaMetadataRetriever implements AutoCloseable {
 
 	public void setDataSource(String path) {
 		this.path = path;
+		this.fd = null;
 		metadata = null;
 	}
 
@@ -42,6 +43,7 @@ public class MediaMetadataRetriever implements AutoCloseable {
 
 	public void setDataSource(FileDescriptor fd, long offset, long length) {
 		this.fd = fd;
+		this.path = null;
 		fdOffset = offset;
 		fdLength = length;
 		metadata = null;
@@ -169,7 +171,7 @@ public class MediaMetadataRetriever implements AutoCloseable {
 	}
 
 	/* AOSP getImageAtIndexInternal(): the checks as in AOSP; _getImageAtIndex() is null as the media backend does
-	 * not read still image tracks (HEIF/AVIF), the same as getThumbnailImageAtIndex() */
+	 * not read still image tracks (HEIF/AVIF) */
 	private Bitmap getImageAtIndexInternal(int imageIndex, BitmapParams params) {
 		if (!"yes".equals(extractMetadata(METADATA_KEY_HAS_IMAGE))) {
 			throw new IllegalStateException("Does not contain still images");
@@ -181,10 +183,31 @@ public class MediaMetadataRetriever implements AutoCloseable {
 		return null;
 	}
 
-	/* null as in AOSP when the source has no still image track (HEIF/AVIF), which the media
-	 * backend does not read */
+	// Exif JPEG thumbnails are available even when the container decoder
+	// cannot expose an HEIF/AVIF still image track.
 	public Bitmap getThumbnailImageAtIndex(int imageIndex, BitmapParams params, int targetSize, int maxPixels) {
-		return null;
+		if (imageIndex > 0 || targetSize <= 0 || maxPixels <= 0 || path == null) return null;
+		byte[] thumbnail;
+		try {
+			thumbnail = new ExifInterface(path).getThumbnail();
+		} catch (IOException unavailable) {
+			return null;
+		}
+		if (thumbnail == null) return null;
+		android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+		if (params != null) options.inPreferredConfig = params.inPreferredConfig;
+		Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(thumbnail, 0, thumbnail.length, options);
+		if (bitmap == null) return null;
+		int width = bitmap.getWidth(), height = bitmap.getHeight();
+		double scale = Math.min((double)targetSize / Math.max(width, height),
+		    Math.sqrt(maxPixels / ((double)width * height)));
+		if (scale < 1) {
+			int w = Math.max(1, (int)(width * scale));
+			int h = Math.max(1, (int)(height * scale));
+			bitmap = Bitmap.createScaledBitmap(bitmap, w, h, true);
+		}
+		if (params != null) params.outActualConfig = bitmap.getConfig();
+		return bitmap;
 	}
 
 	public Bitmap getFrameAtTime(long timeUs) {

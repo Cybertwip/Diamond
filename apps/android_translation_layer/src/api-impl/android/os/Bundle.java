@@ -105,12 +105,7 @@ public final class Bundle extends BaseBundle implements Cloneable, Parcelable {
 	}
 
 	public Bundle(Bundle b) {
-
-		mMap = new ArrayMap<String, Object>(b.mMap);
-
-		mHasFds = b.mHasFds;
-		mFdsKnown = b.mFdsKnown;
-		mClassLoader = b.mClassLoader;
+		this(b, false);
 	}
 
 	public Bundle(PersistableBundle b) {
@@ -205,10 +200,17 @@ public final class Bundle extends BaseBundle implements Cloneable, Parcelable {
 		return other != null && mMap.equals(other.mMap);
 	}
 
-	/**
-	 * AOSP lets such a Bundle drop unknown classes when it is unparcelled; ATL's Bundle is never parcelled.
-	 */
+	/** @hide The flag survives local copies. It is not serialized with application data. */
+	public void setDefusable(boolean defusable) {
+		if (defusable)
+			mFlags |= FLAG_DEFUSABLE;
+		else
+			mFlags &= ~FLAG_DEFUSABLE;
+	}
+
 	public static Bundle setDefusable(Bundle bundle, boolean defusable) {
+		if (bundle != null)
+			bundle.setDefusable(defusable);
 		return bundle;
 	}
 

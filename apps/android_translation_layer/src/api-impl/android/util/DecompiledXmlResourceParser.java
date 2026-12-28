@@ -7,31 +7,40 @@ import org.xmlpull.v1.XmlPullParser;
 
 public class DecompiledXmlResourceParser extends KXmlParser implements AttributeSet, AutoCloseable {
 	public int getAttributeCount() {
-		return this.getAttributeCount();
+		return super.getAttributeCount();
 	}
 
 	public String getAttributeNamespace(int index) {
-		return this.getAttributeNamespace(index);
+		return super.getAttributeNamespace(index);
 	}
 
 	public String getAttributeName(int index) {
-		return this.getAttributeName(index);
+		return super.getAttributeName(index);
 	}
 
 	public String getAttributeValue(int index) {
-		return this.getAttributeValue(index);
+		return super.getAttributeValue(index);
 	}
 
 	public String getAttributeValue(String namespace, String name) {
-		return this.getAttributeValue(namespace, name);
+		return super.getAttributeValue(namespace, name);
 	}
 
 	public String getPositionDescription() {
-		return this.getPositionDescription();
+		return super.getPositionDescription();
 	}
 
 	public int getAttributeNameResource(int index) {
-		return 0;
+		String namespace = getAttributeNamespace(index);
+		String name = getAttributeName(index);
+		final String prefix = "http://schemas.android.com/apk/res/";
+		if ((prefix + "android").equals(namespace))
+			return android.content.res.Resources.getSystem().getIdentifier(name, "attr", "android");
+		if (namespace == null || (!namespace.startsWith(prefix)
+		        && !"http://schemas.android.com/apk/res-auto".equals(namespace))) return 0;
+		android.content.Context app = android.app.ActivityThread.currentApplication();
+		String pkg = namespace.startsWith(prefix) ? namespace.substring(prefix.length()) : app.getPackageName();
+		return app.getResources().getIdentifier(name, "attr", pkg);
 	}
 
 	public int getAttributeListValue(String namespace, String attribute,

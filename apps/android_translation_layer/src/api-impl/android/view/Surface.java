@@ -72,6 +72,8 @@ public class Surface implements android.os.Parcelable {
 		android.os.IBinder binder = source.readStrongBinder();
 		widget = 0;
 		atlView = null;
+		layer = null;
+		frameStart = 0;
 		surfaceTexture = null;
 		atl_endpoint = null;
 		if (binder instanceof Endpoint) {
@@ -153,7 +155,14 @@ public class Surface implements android.os.Parcelable {
 	public Surface() {}
 
 	/* AOSP Surface(SurfaceControl) (API 29): draws into the widget of the SurfaceView the layer belongs to */
+	private SurfaceControl layer;
+	private long frameStart;
+
 	public Surface(SurfaceControl from) {
+		layer = from;
+		if (!from.isValid()) throw new IllegalStateException("SurfaceControl was released");
+		atlView = from.atlView();
+		if (atlView != null) atl_format = atlView.mRequestedFormat;
 		widget = from.atl_widget();
 		atl_endpoint = from.atl_remoteEndpoint();
 	}
@@ -194,6 +203,8 @@ public class Surface implements android.os.Parcelable {
 		if (lockedFrame != null) throw new IllegalStateException("Surface was already locked");
 		if (atlView != null) {
 			if (inOutDirty != null) inOutDirty.set(0, 0, atlView.bufferWidth(), atlView.bufferHeight());
+			if (layer == null) layer = atlView.frameControl();
+			frameStart = layer == null ? 0 : layer.beginFrame();
 			return lockedFrame = atlView.beginFrame();
 		}
 		return lockedFrame = new android.atl.GskCanvas(SurfaceView.native_createSnapshot());
@@ -249,6 +260,9 @@ public class Surface implements android.os.Parcelable {
 		// Native posting consumes the snapshot, even if release() detached the view.
 		SurfaceView.native_postSnapshot(widget, snapshot);
 		if (widget == 0) throw new IllegalStateException("Surface has no native object.");
+		long start = frameStart;
+		frameStart = 0;
+		if (start != 0 && layer != null) layer.finishFrame(start);
 	}
 
 	/* API 30/31: only a hint for the display's refresh rate, which ATL does not adjust */
@@ -257,11 +271,24 @@ public class Surface implements android.os.Parcelable {
 	public static final int CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS = 0;
 	public static final int CHANGE_FRAME_RATE_ALWAYS = 1;
 
-	public void setFrameRate(float frameRate, int compatibility) {}
+	public void setFrameRate(float frameRate, int compatibility) {
+		setFrameRate(frameRate, compatibility, CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+	}
 
-	public void setFrameRate(float frameRate, int compatibility, int changeFrameRateStrategy) {}
+	public void setFrameRate(float rate, int compatibility, int strategy) {
+		if (!isValid()) throw new IllegalStateException("Surface has been released");
+		if (!Float.isFinite(rate) || rate < 0 ||
+				(compatibility != FRAME_RATE_COMPATIBILITY_DEFAULT && compatibility != FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+				|| (strategy != CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS && strategy != CHANGE_FRAME_RATE_ALWAYS))
+			throw new IllegalArgumentException("Invalid surface frame rate");
+		if (atlView != null) atlView.setRequestedFrameRate(rate == 0 ? Float.NaN : rate);
+	}
 
-	/* AOSP Surface.FrameRateParams: the values only; ATL has no display refresh rate control, so setFrameRate does nothing */
+	public void clearFrameRate() {
+		setFrameRate(0, FRAME_RATE_COMPATIBILITY_DEFAULT);
+	}
+
+	/* The request is a hint. GTK still drives presentation from the display clock. */
 	public static class FrameRateParams {
 		private FrameRateParams() {}
 
@@ -327,5 +354,16 @@ public class Surface implements android.os.Parcelable {
 		int mChangeFrameRateStrategy;
 	}
 
-	public void setFrameRate(FrameRateParams frameRateParams) {}
+	public void setFrameRate(FrameRateParams params) {
+		float min = params.getDesiredMinRate(), max = params.getDesiredMaxRate();
+		float rate = params.getFixedSourceRate();
+		if (!Float.isFinite(min) || !Float.isFinite(max) || min < 0 || max < min || rate < 0)
+			throw new IllegalArgumentException("Invalid surface frame rate range");
+		if (rate == 0 && (min > 0 || max > 0 && max < Float.MAX_VALUE)) {
+			float displayRate = atlView == null || atlView.getDisplay() == null ? min : atlView.getDisplay().getRefreshRate();
+			rate = Math.min(max, Math.max(min, displayRate));
+		}
+		setFrameRate(rate, params.getFixedSourceRate() > 0 ? FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+				: FRAME_RATE_COMPATIBILITY_DEFAULT, params.getChangeFrameRateStrategy());
+	}
 }

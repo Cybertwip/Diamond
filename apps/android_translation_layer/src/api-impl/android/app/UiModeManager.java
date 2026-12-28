@@ -12,8 +12,17 @@ public class UiModeManager {
 		return Context.sys_config.uiMode & Configuration.UI_MODE_TYPE_MASK;
 	}
 
+	private static volatile int desktopNight = Configuration.UI_MODE_NIGHT_UNDEFINED;
+	private static volatile int systemMode = UiModeManager.MODE_NIGHT_AUTO;
+	private static volatile int applicationMode = UiModeManager.MODE_NIGHT_AUTO;
+
 	public int getNightMode() {
-		return Context.sys_config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+		if (systemMode != MODE_NIGHT_AUTO) return systemMode;
+		int mode = desktopNight == Configuration.UI_MODE_NIGHT_UNDEFINED
+				? Context.sys_config.uiMode & Configuration.UI_MODE_NIGHT_MASK : desktopNight;
+		if (mode == Configuration.UI_MODE_NIGHT_YES) return MODE_NIGHT_YES;
+		if (mode == Configuration.UI_MODE_NIGHT_NO) return MODE_NIGHT_NO;
+		return MODE_NIGHT_AUTO;
 	}
 
 	public static final int MODE_NIGHT_AUTO = 0;
@@ -31,13 +40,36 @@ public class UiModeManager {
 		return java.time.LocalTime.of(6, 0);
 	}
 
-	/* AOSP asks the system service, which needs MODIFY_DAY_NIGHT_MODE for the whole device; ATL follows
-	 * the night mode of the desktop and has nothing to change */
-	public void setNightMode(int mode) {}
+	// Keep overrides inside this app. A change from the desktop updates the
+	// underlying configuration even while the app is explicitly light or dark.
+	static void desktopNightModeChanged(int night) {
+		desktopNight = night & Configuration.UI_MODE_NIGHT_MASK;
+		applyNightMode();
+	}
 
-	/* AOSP stores a night mode for this app only and restarts its activities with it; ATL keeps following
-	 * the desktop (the app's own theme switch then has no effect, but it does not crash) */
-	public void setApplicationNightMode(int mode) {}
+	private static void applyNightMode() {
+		Configuration config = new Configuration(Context.sys_config);
+		if (desktopNight == Configuration.UI_MODE_NIGHT_UNDEFINED)
+			desktopNight = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+		int requested = applicationMode == MODE_NIGHT_AUTO ? systemMode : applicationMode;
+		int night = desktopNight;
+		if (requested == MODE_NIGHT_YES) night = Configuration.UI_MODE_NIGHT_YES;
+		else if (requested == MODE_NIGHT_NO) night = Configuration.UI_MODE_NIGHT_NO;
+		config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | night;
+		ActivityThread.handleConfigurationChanged(config);
+	}
+
+	public void setNightMode(int mode) {
+		if (mode < MODE_NIGHT_AUTO || mode > MODE_NIGHT_CUSTOM) throw new IllegalArgumentException("mode");
+		systemMode = mode;
+		applyNightMode();
+	}
+
+	public void setApplicationNightMode(int mode) {
+		if (mode < MODE_NIGHT_AUTO || mode > MODE_NIGHT_YES) throw new IllegalArgumentException("mode");
+		applicationMode = mode;
+		applyNightMode();
+	}
 
 	/* the contrast of the desktop (the contrast setting of the XDG settings portal): 0 for the
 	 * default, 1 for high contrast, which on Android is the highest level of the contrast setting */

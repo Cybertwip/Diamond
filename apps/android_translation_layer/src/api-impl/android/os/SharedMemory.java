@@ -37,6 +37,45 @@ public final class SharedMemory implements Parcelable, Closeable {
 	private final FileDescriptor mFileDescriptor;
 	private final int mSize;
 	private final MemoryRegistration mMemoryRegistration;
+	private final Protection mProtection;
+
+	// Linux memfd seals enforce write protection across processes. Track narrower
+	// map permissions across all live ATL wrappers of the same region as well.
+	private static final java.util.WeakHashMap<FileDescriptor, Protection> protections =
+	    new java.util.WeakHashMap<>();
+
+	private static final class Protection {
+		final long device;
+		final long inode;
+		int mask = PROT_MASK;
+
+		Protection(android.system.StructStat stat) {
+			device = stat.st_dev;
+			inode = stat.st_ino;
+		}
+	}
+
+	private static Protection protection(FileDescriptor fd) {
+		final android.system.StructStat stat;
+		try {
+			stat = Os.fstat(fd);
+		} catch (ErrnoException error) {
+			throw new IllegalArgumentException("Invalid shared memory descriptor", error);
+		}
+		synchronized (protections) {
+			Protection result = null;
+			for (java.util.Map.Entry<FileDescriptor, Protection> item : protections.entrySet()) {
+				Protection p = item.getValue();
+				if (item.getKey().valid() && p.device == stat.st_dev && p.inode == stat.st_ino) {
+					result = p;
+					break;
+				}
+			}
+			if (result == null) result = new Protection(stat);
+			protections.put(fd, result);
+			return result;
+		}
+	}
 	private Cleaner mCleaner;
 
 	private SharedMemory(FileDescriptor fd) {
@@ -54,6 +93,7 @@ public final class SharedMemory implements Parcelable, Closeable {
 			throw new IllegalArgumentException("FileDescriptor is not a valid ashmem fd");
 		}
 
+		mProtection = protection(fd);
 		mMemoryRegistration = new MemoryRegistration(mSize);
 		mCleaner = Cleaner.create(mFileDescriptor, new Closer(mFileDescriptor.getInt$(), mMemoryRegistration));
 	}
@@ -88,8 +128,12 @@ public final class SharedMemory implements Parcelable, Closeable {
 	public boolean setProtect(int prot) {
 		checkOpen();
 		validateProt(prot);
-		int errno = nSetProt(mFileDescriptor, prot);
-		return errno == 0;
+		synchronized (mProtection) {
+			if ((prot & ~mProtection.mask) != 0 || nSetProt(mFileDescriptor, prot) != 0)
+				return false;
+			mProtection.mask = prot;
+			return true;
+		}
 	}
 
 	public FileDescriptor getFileDescriptor() {
@@ -122,10 +166,14 @@ public final class SharedMemory implements Parcelable, Closeable {
 		if (length <= 0) {
 			throw new IllegalArgumentException("Length must be > 0");
 		}
-		if (offset + length > mSize) {
+		if (length > mSize - offset) {
 			throw new IllegalArgumentException("offset + length must not exceed getSize()");
 		}
-		long address = Os.mmap(0, length, prot, OsConstants.MAP_SHARED, mFileDescriptor, offset);
+		long address;
+		synchronized (mProtection) {
+			if ((prot & ~mProtection.mask) != 0) throw new ErrnoException("mmap", OsConstants.EACCES);
+			address = Os.mmap(0, length, prot, OsConstants.MAP_SHARED, mFileDescriptor, offset);
+		}
 		boolean readOnly = (prot & OsConstants.PROT_WRITE) == 0;
 		Runnable unmapper = new Unmapper(address, length, mMemoryRegistration.acquire());
 		return new DirectByteBuffer(length, address, mFileDescriptor, unmapper, readOnly);
@@ -253,12 +301,29 @@ public final class SharedMemory implements Parcelable, Closeable {
 		}
 	}
 
-	/* The natives of AOSP (core/jni/android_os_SharedMemory.cpp) call ashmem_create_region,
-	 * ashmem_get_size_region and ashmem_set_prot_region of libcutils. ATL runs on the host variant
-	 * (art_standalone system/core/libcutils/ashmem-host.c), done here in Java with the same steps. */
+	// Linux uapi/linux/{memfd,fcntl}.h. The guest OsConstants omits the sealing constants.
+	private static final int MFD_ALLOW_SEALING = 0x0002;
+	private static final int F_ADD_SEALS = 1033;
+	private static final int F_GET_SEALS = 1034;
+	private static final int F_SEAL_SHRINK = 0x02;
+	private static final int F_SEAL_GROW = 0x04;
+	private static final int F_SEAL_WRITE = 0x08;
+	private static final int F_SEAL_FUTURE_WRITE = 0x10;
 
-	/* ashmem-host.c ashmem_create_region: an unlinked temporary file of the requested size */
 	private static FileDescriptor nCreate(String name, int size) throws ErrnoException {
+		FileDescriptor memory = null;
+		try {
+			memory = Os.memfd_create(name == null ? "SharedMemory" : name,
+			    OsConstants.MFD_CLOEXEC | MFD_ALLOW_SEALING);
+			Os.ftruncate(memory, size);
+			Os.fcntlInt(memory, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK);
+			return memory;
+		} catch (ErrnoException failure) {
+			if (memory != null) Os.close(memory);
+			if (failure.errno != OsConstants.ENOSYS && failure.errno != OsConstants.EINVAL
+			    && failure.errno != OsConstants.EPERM) throw failure;
+		}
+		// Kernels without memfd sealing can still back ordinary shared mappings.
 		String template = "/tmp/android-ashmem-" + Os.getpid() + "-";
 		java.io.File file;
 		try {
@@ -296,8 +361,22 @@ public final class SharedMemory implements Parcelable, Closeable {
 		}
 	}
 
-	/* ashmem-host.c ashmem_set_prot_region: no protection on the host, always succeeds */
 	private static int nSetProt(FileDescriptor fd, int prot) {
-		return 0;
+		try {
+			int seals = Os.fcntlVoid(fd, F_GET_SEALS);
+			boolean sealed = (seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) != 0;
+			if ((prot & OsConstants.PROT_WRITE) != 0) return sealed ? OsConstants.EPERM : 0;
+			if (!sealed) {
+				try {
+					Os.fcntlInt(fd, F_ADD_SEALS, F_SEAL_FUTURE_WRITE);
+				} catch (ErrnoException error) {
+					if (error.errno != OsConstants.EINVAL) throw error;
+					Os.fcntlInt(fd, F_ADD_SEALS, F_SEAL_WRITE);
+				}
+			}
+			return 0;
+		} catch (ErrnoException failure) {
+			return failure.errno;
+		}
 	}
 }

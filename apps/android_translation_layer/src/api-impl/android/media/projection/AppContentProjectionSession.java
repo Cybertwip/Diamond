@@ -1,6 +1,22 @@
 package android.media.projection;
 
-/* AOSP frameworks/base/media/java/android/media/projection/AppContentProjectionSession.java (public API surface; no backing service in ATL, bodies follow the AOSP no-service path) */
+/** A stop notification for one piece of content offered by an application. */
 public class AppContentProjectionSession {
-    public void notifySessionStop() {  }
+	private Runnable stopped;
+
+	public AppContentProjectionSession() {}
+
+	AppContentProjectionSession(Runnable stopped) {
+		this.stopped = stopped;
+	}
+
+	public void notifySessionStop() {
+		Runnable callback;
+		synchronized (this) {
+			callback = stopped;
+			stopped = null;
+		}
+		if (callback != null)
+			callback.run();
+	}
 }

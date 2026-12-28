@@ -59,6 +59,21 @@ public class ContentProviderOperation implements Parcelable {
 		mExceptionAllowed = builder.mExceptionAllowed;
 	}
 
+	// Preserve back references and selections when the transport normalizes a URI.
+	ContentProviderOperation(ContentProviderOperation source, Uri uri) {
+		mType = source.mType;
+		mUri = uri;
+		mMethod = source.mMethod;
+		mArg = source.mArg;
+		mValues = source.mValues;
+		mExtras = source.mExtras;
+		mSelection = source.mSelection;
+		mSelectionArgs = source.mSelectionArgs;
+		mExpectedCount = source.mExpectedCount;
+		mYieldAllowed = source.mYieldAllowed;
+		mExceptionAllowed = source.mExceptionAllowed;
+	}
+
 	private ContentProviderOperation(Parcel source) throws ReflectiveOperationException {
 		mType = source.readInt();
 		mUri = Uri.CREATOR.createFromParcel(source);

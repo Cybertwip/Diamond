@@ -53,6 +53,8 @@ public final class ATLProcess {
 	private static final int UNBIND_MAIN_SERVICE = IBinder.FIRST_CALL_TRANSACTION + 13;
 	/* to the main process: Process.killProcess() of its pid from another process */
 	private static final int RESTART_MAIN = IBinder.FIRST_CALL_TRANSACTION + 14;
+	/* Optional state summary from each secondary process, kept by its parent. */
+	private static final int PROCESS_STATE_SUMMARY = IBinder.FIRST_CALL_TRANSACTION + 15;
 	/* to the caller of START_ACTIVITY: the activity finished, with its result */
 	private static final int ACTIVITY_FINISHED = IBinder.FIRST_CALL_TRANSACTION;
 	/* to the caller of START_ACTIVITY: the activity left its task for the pinned task (picture-in-picture), or
@@ -95,6 +97,7 @@ public final class ATLProcess {
 		final HashMap<String, IBinder> service_binders = new HashMap<>();
 		/* calls queued for the worker; while there are any, the process must not end */
 		int pending;
+		volatile byte[] stateSummary;
 		/* the activities started there that did not finish yet */
 		final ArrayList<ResultTarget> activities = new ArrayList<>();
 		/* the services of the main process it bound, with the connection that binds them here */
@@ -111,6 +114,7 @@ public final class ATLProcess {
 		public void onConnectionDied(ATLBinderConnection connection) {
 			/* a process from the app's zygote is the zygote's child, which reaps it and logs its status */
 			int status = ATLBinderConnection.nativeWaitPid(connection.peerPid);
+			android.app.ActivityManager.atlProcessExited(name, connection.peerPid, status, stateSummary);
 			Slog.i(TAG, "process " + name + " (pid " + connection.peerPid + ") has died" + (status >= 0 ? ", status " + status : ""));
 			final ArrayList<Map.Entry<ServiceConnection, Intent>> lost;
 			final ArrayList<ResultTarget> lost_activities;
@@ -386,6 +390,20 @@ public final class ATLProcess {
 		}
 	}
 
+	/** Look up the original connection without taking it out of the binding table. */
+	public static boolean isBoundService(ServiceConnection conn) {
+		if (isSecondary()) {
+			synchronized (main_bindings) {
+				return main_bindings.containsKey(conn);
+			}
+		}
+		synchronized (processes) {
+			for (ProcessRecord process : processes.values())
+				if (process.bindings.containsKey(conn)) return true;
+			return false;
+		}
+	}
+
 	/** unbindService() of a connection to a service in another process; false if it is none */
 	public static boolean unbindService(ServiceConnection conn) {
 		if (isSecondary())
@@ -442,6 +460,13 @@ public final class ATLProcess {
 
 		@Override
 		protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+			if (code == PROCESS_STATE_SUMMARY) {
+				byte[] summary = data.createByteArray();
+				if (summary != null && summary.length > 128)
+					throw new IllegalArgumentException("Data size is too large");
+				r.stateSummary = summary;
+				return true;
+			}
 			if (code == MAY_EXIT) {
 				/* the process has no components left: it ends unless calls or activities to it are on the way; a later
 				 * call starts a new process */
@@ -773,6 +798,23 @@ public final class ATLProcess {
 	/* ---------------------------------------------------------------- secondary process */
 
 	private static ATLBinderConnection main_connection;
+
+	/** Send crash context to the process that will reap us. */
+	public static void setProcessStateSummary(byte[] state) {
+		ATLBinderConnection parent = main_connection;
+		if (parent == null) return;
+		Parcel data = Parcel.obtain();
+		Parcel reply = Parcel.obtain();
+		try {
+			data.writeByteArray(state);
+			parent.getContextObject().transact(PROCESS_STATE_SUMMARY, data, reply, 0);
+		} catch (RemoteException e) {
+			Slog.w(TAG, "Could not report process state", e);
+		} finally {
+			reply.recycle();
+			data.recycle();
+		}
+	}
 
 	/** Process.killProcess(pid) in this process: true if pid is the main process, which then ends with
 	 * EXIT_RESTART (on Android a restart activity kills it this way and starts the app anew) */

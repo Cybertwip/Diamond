@@ -538,7 +538,8 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	/**
 	 * Helper object that renders and controls the fast scroll thumb.
 	 */
-	// private FastScroller mFastScroll;
+	private FastScroller mFastScroll;
+	private int mFastScrollStyle;
 
 	private boolean mGlobalLayoutListenerAddedFilter;
 
@@ -1239,18 +1240,18 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	}
 
 	private void setFastScrollerEnabledUiThread(boolean enabled) {
-		// if (mFastScroll != null) {
-		// 	mFastScroll.setEnabled(enabled);
-		// } else if (enabled) {
-		// 	mFastScroll = new FastScroller(this, mFastScrollStyle);
-		// 	mFastScroll.setEnabled(true);
-		// }
+		if (mFastScroll != null) {
+			mFastScroll.setEnabled(enabled);
+		} else if (enabled) {
+			mFastScroll = new FastScroller(this, mFastScrollStyle);
+			mFastScroll.setEnabled(true);
+		}
 
-		// resolvePadding();
+		resolvePadding();
 
-		// if (mFastScroll != null) {
-		// 	mFastScroll.updateLayout();
-		// }
+		if (mFastScroll != null) {
+			mFastScroll.updateLayout();
+		}
 	}
 
 	/**
@@ -1260,11 +1261,11 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	 * @see android.R.styleable#FastScroll
 	 */
 	public void setFastScrollStyle(int styleResId) {
-		// if (mFastScroll == null) {
-		// 	mFastScrollStyle = styleResId;
-		// } else {
-		// 	mFastScroll.setStyle(styleResId);
-		// }
+		if (mFastScroll == null) {
+			mFastScrollStyle = styleResId;
+		} else {
+			mFastScroll.setStyle(styleResId);
+		}
 	}
 
 	/**
@@ -1303,9 +1304,9 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	}
 
 	private void setFastScrollerAlwaysVisibleUiThread(boolean alwaysShow) {
-		// if (mFastScroll != null) {
-		// 	mFastScroll.setAlwaysShow(alwaysShow);
-		// }
+		if (mFastScroll != null) {
+			mFastScroll.setAlwaysShow(alwaysShow);
+		}
 	}
 
 	/**
@@ -1322,11 +1323,8 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	 * @see #setFastScrollAlwaysVisible(boolean)
 	 */
 	public boolean isFastScrollAlwaysVisible() {
-		// if (mFastScroll == null) {
-		return mFastScrollEnabled && mFastScrollAlwaysVisible;
-		// } else {
-		// 	return mFastScroll.isEnabled() && mFastScroll.isAlwaysShowEnabled();
-		// }
+		return mFastScroll == null ? mFastScrollEnabled && mFastScrollAlwaysVisible
+				: mFastScroll.isEnabled() && mFastScroll.isAlwaysShowEnabled();
 	}
 
 	/**
@@ -1336,28 +1334,30 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	 * @return true if fast scroll is enabled, false otherwise
 	 */
 	public boolean isFastScrollEnabled() {
-		// if (mFastScroll == null) {
-		return mFastScrollEnabled;
-		// } else {
-		// 	return mFastScroll.isEnabled();
-		// }
+		return mFastScroll == null ? mFastScrollEnabled : mFastScroll.isEnabled();
 	}
 
-	// @Override
-	// public void setVerticalScrollbarPosition(int position) {
-	// 	super.setVerticalScrollbarPosition(position);
-	// 	if (mFastScroll != null) {
-	// 		mFastScroll.setScrollbarPosition(position);
-	// 	}
-	// }
+	@Override
+	public int getVerticalScrollbarWidth() {
+		int width = super.getVerticalScrollbarWidth();
+		return mFastScroll != null && mFastScroll.isEnabled() ? Math.max(width, mFastScroll.getWidth()) : width;
+	}
 
-	// @Override
-	// public void setScrollBarStyle(int style) {
-	// 	super.setScrollBarStyle(style);
-	// 	if (mFastScroll != null) {
-	// 		mFastScroll.setScrollBarStyle(style);
-	// 	}
-	// }
+	@Override
+	public void setVerticalScrollbarPosition(int position) {
+		super.setVerticalScrollbarPosition(position);
+		if (mFastScroll != null) {
+			mFastScroll.setScrollbarPosition(position);
+		}
+	}
+
+	@Override
+	public void setScrollBarStyle(int style) {
+		super.setScrollBarStyle(style);
+		if (mFastScroll != null) {
+			mFastScroll.setScrollBarStyle(style);
+		}
+	}
 
 	/**
 	 * If fast scroll is enabled, then don't draw the vertical scrollbar.
@@ -1414,9 +1414,9 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 	 * Notify our scroll listener (if there is one) of a change in scroll state
 	 */
 	void invokeOnItemScrollListener() {
-		// if (mFastScroll != null) {
-		// 	mFastScroll.onScroll(mFirstPosition, getChildCount(), mItemCount);
-		// }
+		if (mFastScroll != null) {
+			mFastScroll.onScroll(mFirstPosition, getChildCount(), mItemCount);
+		}
 		if (mOnScrollListener != null) {
 			mOnScrollListener.onScroll(this, mFirstPosition, getChildCount(), mItemCount);
 		}
@@ -1723,9 +1723,9 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 		mOverscrollMax = (b - t) / OVERSCROLL_LIMIT_DIVISOR;
 
 		// TODO: Move somewhere sane. This doesn't belong in onLayout().
-		// if (mFastScroll != null) {
-		// 	mFastScroll.onItemCountChanged(getChildCount(), mItemCount);
-		// }
+		if (mFastScroll != null) {
+			mFastScroll.onItemCountChanged(getChildCount(), mItemCount);
+		}
 	}
 
 	/**
@@ -2034,6 +2034,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 		if (drawSelectorOnTop) {
 			drawSelector(canvas);
 		}
+		if (mFastScroll != null) mFastScroll.draw(canvas);
 
 		if (clipToPadding) {
 			canvas.restoreToCount(saveCount);
@@ -2048,9 +2049,9 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 			rememberSyncState();
 		}
 
-		// if (mFastScroll != null) {
-		// 	mFastScroll.onSizeChanged(w, h, oldw, oldh);
-		// }
+		if (mFastScroll != null) {
+			mFastScroll.onSizeChanged(w, h, oldw, oldh);
+		}
 	}
 
 	/**
@@ -2855,9 +2856,9 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 
 		// startNestedScroll(SCROLL_AXIS_VERTICAL);
 
-		// if (mFastScroll != null && mFastScroll.onTouchEvent(ev)) {
-		// 	return true;
-		// }
+		if (mFastScroll != null && mFastScroll.onTouchEvent(ev)) {
+			return true;
+		}
 
 		initVelocityTrackerIfNotExists();
 		final MotionEvent vtev = MotionEvent.obtain(ev);
@@ -3436,14 +3437,23 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 		super.requestDisallowInterceptTouchEvent(disallowIntercept);
 	}
 
-	// @Override
-	// public boolean onInterceptHoverEvent(MotionEvent event) {
-	// 	if (mFastScroll != null && mFastScroll.onInterceptHoverEvent(event)) {
-	// 		return true;
-	// 	}
+	@Override
+	public boolean onInterceptHoverEvent(MotionEvent event) {
+		if (mFastScroll != null && mFastScroll.onInterceptHoverEvent(event)) {
+			return true;
+		}
 
-	// 	return super.onInterceptHoverEvent(event);
-	// }
+		return super.onInterceptHoverEvent(event);
+	}
+
+	@Override
+	public android.view.PointerIcon onResolvePointerIcon(MotionEvent event, int pointerIndex) {
+		if (mFastScroll != null && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+			android.view.PointerIcon icon = mFastScroll.onResolvePointerIcon(event, pointerIndex);
+			if (icon != null) return icon;
+		}
+		return super.onResolvePointerIcon(event, pointerIndex);
+	}
 
 	@Override
 	public boolean onInterceptTouchEvent(MotionEvent ev) {
@@ -3462,9 +3472,9 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 			return false;
 		}
 
-		// if (mFastScroll != null && mFastScroll.onInterceptTouchEvent(ev)) {
-		// 	return true;
-		// }
+		if (mFastScroll != null && mFastScroll.onInterceptTouchEvent(ev)) {
+			return true;
+		}
 
 		switch (actionMasked) {
 			case MotionEvent.ACTION_DOWN: {
@@ -5075,17 +5085,17 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
 		@Override
 		public void onChanged() {
 			super.onChanged();
-			// if (mFastScroll != null) {
-			// 	mFastScroll.onSectionsChanged();
-			// }
+			if (mFastScroll != null) {
+				mFastScroll.onSectionsChanged();
+			}
 		}
 
 		@Override
 		public void onInvalidated() {
 			super.onInvalidated();
-			// if (mFastScroll != null) {
-			// 	mFastScroll.onSectionsChanged();
-			// }
+			if (mFastScroll != null) {
+				mFastScroll.onSectionsChanged();
+			}
 		}
 	}
 

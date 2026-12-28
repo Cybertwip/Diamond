@@ -10,25 +10,18 @@ import android.os.Looper;
 import android.os.Message;
 import android.util.Log;
 
-import java.io.File;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collections;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
-/* API 11. Client of the (deprecated) DRM framework, after AOSP drm/java/android/drm/DrmManagerClient.java.
- * ATL has no drmserver and no DRM engine plugins, so the private native methods (_xxx) are replaced by the
- * answers of a DrmManager that has no plugin loaded (DrmManager.cpp, the "no plugin supports this" branch of
- * each call). The native sources are not part of aosp-src, so these results are from the C++ default values,
- * not re-read: canHandle false, getDrmObjectType UNKNOWN, checkRightsStatus RIGHTS_INVALID, getOriginalMimeType "",
- * openConvertSession INVALID_SESSION, removeRights/saveRights/removeAllRights ERROR_UNKNOWN, null for
- * constraints, metadata, DrmInfo, converted status and process status, no support info. The Java part
- * (argument checks, the event/info handler threads, event types) is AOSP's. CloseGuard is left out (it only
- * logs a leaked client). A content: Uri is not resolved through MediaStore (ATL has no MediaColumns.DATA):
- * with no engine the path cannot change any answer. Most apps only reference release(). */
+/* The retired DRM framework has no registered engines on this host. Validate
+ * requests and deliver the corresponding failure callbacks on the client's
+ * event looper. Never grant rights or create a conversion session locally. */
 @Deprecated
 public class DrmManagerClient implements AutoCloseable {
 	/** Indicates that a request was successful or that no error occurred. */
@@ -64,13 +57,17 @@ public class DrmManagerClient implements AutoCloseable {
 	private static final int ACTION_REMOVE_ALL_RIGHTS = 1001;
 	private static final int ACTION_PROCESS_DRM_INFO = 1002;
 
-	private int mUniqueId;
-	private Context mContext;
-	private InfoHandler mInfoHandler;
-	private EventHandler mEventHandler;
-	private OnInfoListener mOnInfoListener;
-	private OnEventListener mOnEventListener;
-	private OnErrorListener mOnErrorListener;
+	private static final AtomicInteger nextId = new AtomicInteger();
+	private final int mUniqueId = nextId.incrementAndGet();
+
+	private void checkOpen() {
+		if (mClosed.get()) throw new IllegalStateException();
+	}
+	private volatile InfoHandler mInfoHandler;
+	private volatile EventHandler mEventHandler;
+	private volatile OnInfoListener mOnInfoListener;
+	private volatile OnEventListener mOnEventListener;
+	private volatile OnErrorListener mOnErrorListener;
 
 	private class EventHandler extends Handler {
 
@@ -79,44 +76,24 @@ public class DrmManagerClient implements AutoCloseable {
 		}
 
 		public void handleMessage(Message msg) {
-			DrmEvent event = null;
-			DrmErrorEvent error = null;
-			HashMap<String, Object> attributes = new HashMap<String, Object>();
-
+			if (mClosed.get()) return;
+			DrmErrorEvent error;
 			switch (msg.what) {
-				case ACTION_PROCESS_DRM_INFO: {
-					final DrmInfo drmInfo = (DrmInfo) msg.obj;
-					DrmInfoStatus status = _processDrmInfo(mUniqueId, drmInfo);
-
-					attributes.put(DrmEvent.DRM_INFO_STATUS_OBJECT, status);
-					attributes.put(DrmEvent.DRM_INFO_OBJECT, drmInfo);
-
-					if (null != status && DrmInfoStatus.STATUS_OK == status.statusCode) {
-						event = new DrmEvent(mUniqueId, getEventType(status.infoType), null, attributes);
-					} else {
-						int infoType = (null != status) ? status.infoType : drmInfo.getInfoType();
-						error = new DrmErrorEvent(mUniqueId, getErrorType(infoType), null, attributes);
-					}
-					break;
-				}
-				case ACTION_REMOVE_ALL_RIGHTS: {
-					if (ERROR_NONE == _removeAllRights(mUniqueId)) {
-						event = new DrmEvent(mUniqueId, DrmEvent.TYPE_ALL_RIGHTS_REMOVED, null);
-					} else {
-						error = new DrmErrorEvent(mUniqueId, DrmErrorEvent.TYPE_REMOVE_ALL_RIGHTS_FAILED, null);
-					}
-					break;
-				}
-				default:
-					Log.e(TAG, "Unknown message type " + msg.what);
-					return;
+			case ACTION_PROCESS_DRM_INFO:
+				DrmInfo info = (DrmInfo)msg.obj;
+				HashMap<String, Object> attributes = new HashMap<>();
+				attributes.put(DrmEvent.DRM_INFO_STATUS_OBJECT, null);
+				attributes.put(DrmEvent.DRM_INFO_OBJECT, info);
+				error = new DrmErrorEvent(mUniqueId, DrmErrorEvent.TYPE_PROCESS_DRM_INFO_FAILED, null, attributes);
+				break;
+			case ACTION_REMOVE_ALL_RIGHTS:
+				error = new DrmErrorEvent(mUniqueId, DrmErrorEvent.TYPE_REMOVE_ALL_RIGHTS_FAILED, null);
+				break;
+			default:
+				return;
 			}
-			if (null != mOnEventListener && null != event) {
-				mOnEventListener.onEvent(DrmManagerClient.this, event);
-			}
-			if (null != mOnErrorListener && null != error) {
-				mOnErrorListener.onError(DrmManagerClient.this, error);
-			}
+			OnErrorListener listener = mOnErrorListener;
+			if (listener != null && !mClosed.get()) listener.onError(DrmManagerClient.this, error);
 		}
 	}
 
@@ -124,10 +101,10 @@ public class DrmManagerClient implements AutoCloseable {
 	public static void notify(Object thisReference, int uniqueId, int infoType, String message) {
 		DrmManagerClient instance = (DrmManagerClient) ((WeakReference) thisReference).get();
 
-		if (null != instance && null != instance.mInfoHandler) {
-			Message m = instance.mInfoHandler.obtainMessage(InfoHandler.INFO_EVENT_TYPE, uniqueId, infoType, message);
-			instance.mInfoHandler.sendMessage(m);
-		}
+		if (instance == null || instance.mUniqueId != uniqueId || instance.mClosed.get()) return;
+		InfoHandler handler = instance.mInfoHandler;
+		if (handler != null)
+			handler.obtainMessage(InfoHandler.INFO_EVENT_TYPE, uniqueId, infoType, message).sendToTarget();
 	}
 
 	private class InfoHandler extends Handler {
@@ -138,6 +115,7 @@ public class DrmManagerClient implements AutoCloseable {
 		}
 
 		public void handleMessage(Message msg) {
+			if (mClosed.get()) return;
 			DrmInfoEvent info = null;
 			DrmErrorEvent error = null;
 
@@ -170,11 +148,13 @@ public class DrmManagerClient implements AutoCloseable {
 							break;
 					}
 
-					if (null != mOnInfoListener && null != info) {
-						mOnInfoListener.onInfo(DrmManagerClient.this, info);
+					OnInfoListener infoListener = mOnInfoListener;
+					OnErrorListener errorListener = mOnErrorListener;
+					if (null != infoListener && null != info) {
+						infoListener.onInfo(DrmManagerClient.this, info);
 					}
-					if (null != mOnErrorListener && null != error) {
-						mOnErrorListener.onError(DrmManagerClient.this, error);
+					if (null != errorListener && null != error) {
+						errorListener.onError(DrmManagerClient.this, error);
 					}
 					return;
 				default:
@@ -186,11 +166,7 @@ public class DrmManagerClient implements AutoCloseable {
 
 	/** Creates a <code>DrmManagerClient</code>. */
 	public DrmManagerClient(Context context) {
-		mContext = context;
 		createEventThreads();
-
-		// save the unique id
-		mUniqueId = _initialize();
 	}
 
 	@Override
@@ -203,7 +179,7 @@ public class DrmManagerClient implements AutoCloseable {
 	}
 
 	@Override
-	public void close() {
+	public synchronized void close() {
 		if (mClosed.compareAndSet(false, true)) {
 			if (mEventHandler != null) {
 				mEventThread.quit();
@@ -218,7 +194,6 @@ public class DrmManagerClient implements AutoCloseable {
 			mOnEventListener = null;
 			mOnInfoListener = null;
 			mOnErrorListener = null;
-			_release(mUniqueId);
 		}
 	}
 
@@ -228,54 +203,46 @@ public class DrmManagerClient implements AutoCloseable {
 	}
 
 	public synchronized void setOnInfoListener(OnInfoListener infoListener) {
+		checkOpen();
 		mOnInfoListener = infoListener;
-		if (null != infoListener) {
-			createListeners();
-		}
 	}
 
 	public synchronized void setOnEventListener(OnEventListener eventListener) {
+		checkOpen();
 		mOnEventListener = eventListener;
-		if (null != eventListener) {
-			createListeners();
-		}
 	}
 
 	public synchronized void setOnErrorListener(OnErrorListener errorListener) {
+		checkOpen();
 		mOnErrorListener = errorListener;
-		if (null != errorListener) {
-			createListeners();
-		}
 	}
 
 	public String[] getAvailableDrmEngines() {
-		DrmSupportInfo[] supportInfos = _getAllSupportInfo(mUniqueId);
-		ArrayList<String> descriptions = new ArrayList<String>();
-
-		for (int i = 0; i < supportInfos.length; i++) {
-			descriptions.add(supportInfos[i].getDescriprition());
-		}
-
-		String[] drmEngines = new String[descriptions.size()];
-		return descriptions.toArray(drmEngines);
+		ArrayList<String> descriptions = new ArrayList<>();
+		for (DrmSupportInfo info : getAvailableDrmSupportInfo())
+			descriptions.add(info.getDescription());
+		return descriptions.toArray(new String[descriptions.size()]);
 	}
 
 	public @NonNull Collection<DrmSupportInfo> getAvailableDrmSupportInfo() {
-		return Arrays.asList(_getAllSupportInfo(mUniqueId));
+		checkOpen();
+		return Collections.emptyList();
 	}
 
 	public ContentValues getConstraints(String path, int action) {
 		if (null == path || path.equals("") || !DrmStore.Action.isValid(action)) {
 			throw new IllegalArgumentException("Given usage or path is invalid/null");
 		}
-		return _getConstraints(mUniqueId, path, action);
+		checkOpen();
+		return null;
 	}
 
 	public ContentValues getMetadata(String path) {
 		if (null == path || path.equals("")) {
 			throw new IllegalArgumentException("Given path is invalid/null");
 		}
-		return _getMetadata(mUniqueId, path);
+		checkOpen();
+		return null;
 	}
 
 	public ContentValues getConstraints(Uri uri, int action) {
@@ -296,17 +263,23 @@ public class DrmManagerClient implements AutoCloseable {
 		if (null == drmRights || !drmRights.isValid()) {
 			throw new IllegalArgumentException("Given drmRights or contentPath is not valid");
 		}
+		checkOpen();
 		if (null != rightsPath && !rightsPath.equals("")) {
 			DrmUtils.writeToFile(rightsPath, drmRights.getData());
 		}
-		return _saveRights(mUniqueId, drmRights, rightsPath, contentPath);
+		return ERROR_UNKNOWN;
 	}
 
 	public boolean canHandle(String path, String mimeType) {
 		if ((null == path || path.equals("")) && (null == mimeType || mimeType.equals(""))) {
 			throw new IllegalArgumentException("Path or the mimetype should be non null");
 		}
-		return _canHandle(mUniqueId, path, mimeType);
+		int dot = path == null ? -1 : path.lastIndexOf('.');
+		String suffix = dot < 0 || dot < path.lastIndexOf('/') ? null : path.substring(dot);
+		for (DrmSupportInfo info : getAvailableDrmSupportInfo())
+			if (info.isSupportedMimeType(mimeType) || info.isSupportedFileSuffix(suffix))
+				return true;
+		return false;
 	}
 
 	public boolean canHandle(Uri uri, String mimeType) {
@@ -316,7 +289,7 @@ public class DrmManagerClient implements AutoCloseable {
 		return canHandle(convertUriToPath(uri), mimeType);
 	}
 
-	public int processDrmInfo(DrmInfo drmInfo) {
+	public synchronized int processDrmInfo(DrmInfo drmInfo) {
 		if (null == drmInfo || !drmInfo.isValid()) {
 			throw new IllegalArgumentException("Given drmInfo is invalid/null");
 		}
@@ -332,7 +305,8 @@ public class DrmManagerClient implements AutoCloseable {
 		if (null == drmInfoRequest || !drmInfoRequest.isValid()) {
 			throw new IllegalArgumentException("Given drmInfoRequest is invalid/null");
 		}
-		return _acquireDrmInfo(mUniqueId, drmInfoRequest);
+		checkOpen();
+		return null;
 	}
 
 	public int acquireRights(DrmInfoRequest drmInfoRequest) {
@@ -347,7 +321,8 @@ public class DrmManagerClient implements AutoCloseable {
 		if ((null == path || path.equals("")) && (null == mimeType || mimeType.equals(""))) {
 			throw new IllegalArgumentException("Path or the mimetype should be non null");
 		}
-		return _getDrmObjectType(mUniqueId, path, mimeType);
+		checkOpen();
+		return DrmStore.DrmObjectType.UNKNOWN;
 	}
 
 	public int getDrmObjectType(Uri uri, String mimeType) {
@@ -369,9 +344,8 @@ public class DrmManagerClient implements AutoCloseable {
 			throw new IllegalArgumentException("Given path should be non null");
 		}
 
-		/* AOSP opens the file and hands the descriptor to the native call, which ignores it with no engine;
-		 * the open can only fail silently (IOException is swallowed), so it is left out */
-		return _getOriginalMimeType(mUniqueId, path, new File(path).exists());
+		checkOpen();
+		return "";
 	}
 
 	public String getOriginalMimeType(Uri uri) {
@@ -396,7 +370,8 @@ public class DrmManagerClient implements AutoCloseable {
 		if (null == path || path.equals("") || !DrmStore.Action.isValid(action)) {
 			throw new IllegalArgumentException("Given path or action is not valid");
 		}
-		return _checkRightsStatus(mUniqueId, path, action);
+		checkOpen();
+		return DrmStore.RightsStatus.RIGHTS_INVALID;
 	}
 
 	public int checkRightsStatus(Uri uri, int action) {
@@ -410,7 +385,8 @@ public class DrmManagerClient implements AutoCloseable {
 		if (null == path || path.equals("")) {
 			throw new IllegalArgumentException("Given path should be non null");
 		}
-		return _removeRights(mUniqueId, path);
+		checkOpen();
+		return ERROR_UNKNOWN;
 	}
 
 	public int removeRights(Uri uri) {
@@ -420,7 +396,7 @@ public class DrmManagerClient implements AutoCloseable {
 		return removeRights(convertUriToPath(uri));
 	}
 
-	public int removeAllRights() {
+	public synchronized int removeAllRights() {
 		int result = ERROR_UNKNOWN;
 		if (null != mEventHandler) {
 			Message msg = mEventHandler.obtainMessage(ACTION_REMOVE_ALL_RIGHTS);
@@ -433,44 +409,21 @@ public class DrmManagerClient implements AutoCloseable {
 		if (null == mimeType || mimeType.equals("")) {
 			throw new IllegalArgumentException("Path or the mimeType should be non null");
 		}
-		return _openConvertSession(mUniqueId, mimeType);
+		checkOpen();
+		return INVALID_SESSION;
 	}
 
 	public DrmConvertedStatus convertData(int convertId, byte[] inputData) {
 		if (null == inputData || 0 >= inputData.length) {
 			throw new IllegalArgumentException("Given inputData should be non null");
 		}
-		return _convertData(mUniqueId, convertId, inputData);
+		checkOpen();
+		return null;
 	}
 
 	public DrmConvertedStatus closeConvertSession(int convertId) {
-		return _closeConvertSession(mUniqueId, convertId);
-	}
-
-	private int getEventType(int infoType) {
-		int eventType = -1;
-
-		switch (infoType) {
-			case DrmInfoRequest.TYPE_REGISTRATION_INFO:
-			case DrmInfoRequest.TYPE_UNREGISTRATION_INFO:
-			case DrmInfoRequest.TYPE_RIGHTS_ACQUISITION_INFO:
-				eventType = DrmEvent.TYPE_DRM_INFO_PROCESSED;
-				break;
-		}
-		return eventType;
-	}
-
-	private int getErrorType(int infoType) {
-		int error = -1;
-
-		switch (infoType) {
-			case DrmInfoRequest.TYPE_REGISTRATION_INFO:
-			case DrmInfoRequest.TYPE_UNREGISTRATION_INFO:
-			case DrmInfoRequest.TYPE_RIGHTS_ACQUISITION_INFO:
-				error = DrmErrorEvent.TYPE_PROCESS_DRM_INFO_FAILED;
-				break;
-		}
-		return error;
+		checkOpen();
+		return null;
 	}
 
 	/* AOSP convertUriToPath(), except that a content: Uri is not resolved through MediaStore */
@@ -489,75 +442,6 @@ public class DrmManagerClient implements AutoCloseable {
 		return path;
 	}
 
-	/* The native interfaces of AOSP with a DrmManager that has no plugin (see the class comment) */
-	private int _initialize() {
-		return 0;
-	}
-
-	private void _setListeners(int uniqueId, Object weak_this) {}
-
-	private void _release(int uniqueId) {}
-
-	private ContentValues _getConstraints(int uniqueId, String path, int usage) {
-		return null;
-	}
-
-	private ContentValues _getMetadata(int uniqueId, String path) {
-		return null;
-	}
-
-	private boolean _canHandle(int uniqueId, String path, String mimeType) {
-		return false;
-	}
-
-	private DrmInfoStatus _processDrmInfo(int uniqueId, DrmInfo drmInfo) {
-		return null;
-	}
-
-	private DrmInfo _acquireDrmInfo(int uniqueId, DrmInfoRequest drmInfoRequest) {
-		return null;
-	}
-
-	private int _saveRights(int uniqueId, DrmRights drmRights, String rightsPath, String contentPath) {
-		return ERROR_UNKNOWN;
-	}
-
-	private int _getDrmObjectType(int uniqueId, String path, String mimeType) {
-		return DrmStore.DrmObjectType.UNKNOWN;
-	}
-
-	private String _getOriginalMimeType(int uniqueId, String path, boolean fileExists) {
-		return "";
-	}
-
-	private int _checkRightsStatus(int uniqueId, String path, int action) {
-		return DrmStore.RightsStatus.RIGHTS_INVALID;
-	}
-
-	private int _removeRights(int uniqueId, String path) {
-		return ERROR_UNKNOWN;
-	}
-
-	private int _removeAllRights(int uniqueId) {
-		return ERROR_UNKNOWN;
-	}
-
-	private int _openConvertSession(int uniqueId, String mimeType) {
-		return INVALID_SESSION;
-	}
-
-	private DrmConvertedStatus _convertData(int uniqueId, int convertId, byte[] inputData) {
-		return null;
-	}
-
-	private DrmConvertedStatus _closeConvertSession(int uniqueId, int convertId) {
-		return null;
-	}
-
-	private DrmSupportInfo[] _getAllSupportInfo(int uniqueId) {
-		return new DrmSupportInfo[0];
-	}
-
 	private void createEventThreads() {
 		if (mEventHandler == null && mInfoHandler == null) {
 			mInfoThread = new HandlerThread("DrmManagerClient.InfoHandler");
@@ -568,9 +452,5 @@ public class DrmManagerClient implements AutoCloseable {
 			mEventThread.start();
 			mEventHandler = new EventHandler(mEventThread.getLooper());
 		}
-	}
-
-	private void createListeners() {
-		_setListeners(mUniqueId, new WeakReference<DrmManagerClient>(this));
 	}
 }

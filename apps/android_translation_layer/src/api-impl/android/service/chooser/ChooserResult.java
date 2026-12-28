@@ -46,10 +46,10 @@ public final class ChooserResult implements Parcelable {
 			return new ChooserResult(source);
 		}
 
-		/* AOSP returns new ChooserResult[0] here (sic) */
+		/* Parcel.createTypedArray writes each present item into the requested slot. */
 		@Override
 		public ChooserResult[] newArray(int size) {
-			return new ChooserResult[0];
+			return new ChooserResult[size];
 		}
 	};
 

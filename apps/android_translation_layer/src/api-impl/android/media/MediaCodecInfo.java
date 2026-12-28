@@ -1,5 +1,9 @@
 package android.media;
 
+import android.util.Range;
+import java.util.Arrays;
+import java.util.Locale;
+
 public class MediaCodecInfo {
 	public static final int SECURITY_MODEL_SANDBOXED = 0;
 	public static final int SECURITY_MODEL_MEMORY_SAFE = 1;
@@ -54,7 +58,7 @@ public class MediaCodecInfo {
 
 	/* API 29: no codec is listed under a second name */
 	public boolean isAlias() {
-		return false;
+		return !name.equals(getCanonicalName());
 	}
 
 	/* AOSP Codec2InfoBuilder: a software codec of the platform (owner "software") is software only; a vendor codec
@@ -85,7 +89,10 @@ public class MediaCodecInfo {
 		caps.profileLevels = new CodecProfileLevel[profileLevels.length];
 		for (int i = 0; i < profileLevels.length; i++)
 			caps.profileLevels[i] = new CodecProfileLevel(profileLevels[i].profile, profileLevels[i].level);
-		caps.videoCaps = new VideoCapabilities(maxWidth, maxHeight);
+		if (type.startsWith("audio/"))
+			caps.audioCaps = AudioCapabilities.forType(type);
+		else
+			caps.videoCaps = new VideoCapabilities(maxWidth, maxHeight);
 		/* AOSP's video encoders (C2SoftAvcEnc and the vendors'): input from a Surface or a YUV 4:2:0 ByteBuffer,
 		 * with variable and constant bit rate */
 		if (encoder && type.startsWith("video/")) {
@@ -176,7 +183,10 @@ public class MediaCodecInfo {
 		public CodecProfileLevel[] profileLevels = new CodecProfileLevel[0];
 
 		private String mimeType;
-		private VideoCapabilities videoCaps = new VideoCapabilities(VideoCapabilities.MAX_SIZE, VideoCapabilities.MAX_SIZE);
+		private VideoCapabilities videoCaps;
+		private AudioCapabilities audioCaps;
+		// Android 36 defaults to 32 when the codec has no published limit.
+		private static final int DEFAULT_MAX_SUPPORTED_INSTANCES = 32;
 
 		public String getMimeType() {
 			return mimeType;
@@ -196,7 +206,7 @@ public class MediaCodecInfo {
 		}
 
 		public AudioCapabilities getAudioCapabilities() {
-			return new AudioCapabilities();
+			return audioCaps;
 		}
 
 		private EncoderCapabilities encoderCaps;
@@ -211,21 +221,27 @@ public class MediaCodecInfo {
 		}
 
 		public int getMaxSupportedInstances() {
-			return 1;
+			return DEFAULT_MAX_SUPPORTED_INSTANCES;
 		}
 
-		/* AOSP mDefaultFormat: holds the default values of the audio/video capabilities; ATL publishes none,
-		 * so only the mime type is set, as AOSP does before adding the capability defaults */
+		/* Supply defaults for properties constrained to a single value. */
 		public MediaFormat getDefaultFormat() {
 			MediaFormat format = new MediaFormat();
 			format.setString(MediaFormat.KEY_MIME, mimeType);
+			if (audioCaps != null) {
+				if (audioCaps.channels.getUpper() == 1)
+					format.setInteger(MediaFormat.KEY_CHANNEL_COUNT, 1);
+				if (audioCaps.rates != null && audioCaps.rates.length == 1)
+					format.setInteger(MediaFormat.KEY_SAMPLE_RATE, audioCaps.rates[0]);
+				if (audioCaps.bitrate.getLower().equals(audioCaps.bitrate.getUpper()))
+					format.setInteger(MediaFormat.KEY_BIT_RATE, audioCaps.bitrate.getLower());
+			}
 			return format;
 		}
 
 		/* AOSP CodecCapabilities.isFormatSupported(): the mime type must match, requested decoder features
 		 * must be supported (ATL supports and requires none) and a requested profile must be listed at a
-		 * high enough level. ATL's audio/video capabilities accept every size and rate, so their
-		 * supportsFormat() checks always pass. */
+		 * high enough level. */
 		private static final String[] DECODER_FEATURES = {
 			FEATURE_AdaptivePlayback, FEATURE_SecurePlayback, FEATURE_TunneledPlayback, FEATURE_PartialFrame,
 			FEATURE_FrameParsing, FEATURE_MultipleFrames, FEATURE_DynamicTimestamp, FEATURE_LowLatency,
@@ -235,10 +251,9 @@ public class MediaCodecInfo {
 			String mime = format.getString(MediaFormat.KEY_MIME);
 			if (mime != null && !mimeType.equalsIgnoreCase(mime))
 				return false;
-			/* AOSP VideoCapabilities.supportsFormat(): the size must be supported */
-			if (mimeType.startsWith("video/") && format.containsKey(MediaFormat.KEY_WIDTH) && format.containsKey(MediaFormat.KEY_HEIGHT)
-			    && !videoCaps.isSizeSupported(format.getInteger(MediaFormat.KEY_WIDTH), format.getInteger(MediaFormat.KEY_HEIGHT)))
-				return false;
+			int bitrate = Math.max(format.getInteger(MediaFormat.KEY_BIT_RATE, 0), format.getInteger("max-bitrate", 0));
+			if (audioCaps != null && !audioCaps.supports(format, bitrate)) return false;
+			if (videoCaps != null && !videoCaps.supports(format, bitrate)) return false;
 			for (String feature : DECODER_FEATURES) {
 				if (!format.containsKey("feature-" + feature))
 					continue;
@@ -262,9 +277,19 @@ public class MediaCodecInfo {
 			return true;
 		}
 	
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static android.media.MediaCodecInfo.CodecCapabilities createFromProfileLevel(String arg0, int arg1, int arg2) { return null; }
-}
+		public static CodecCapabilities createFromProfileLevel(String mime, int profile, int level) {
+			CodecCapabilities caps = new CodecCapabilities();
+			caps.mimeType = mime;
+			caps.profileLevels = new CodecProfileLevel[] {new CodecProfileLevel(profile, level)};
+			caps.audioCaps = AudioCapabilities.forType(mime);
+			if (caps.audioCaps == null) {
+				caps.videoCaps = VideoCapabilities.forLevel(mime, profile, level);
+				if (caps.videoCaps == null) return null;
+			}
+			caps.encoderCaps = new EncoderCapabilities(1 << EncoderCapabilities.BITRATE_MODE_VBR);
+			return caps;
+		}
+	}
 
 	public static final class CodecProfileLevel {
 		public static final int H263ProfileBaseline = 0x01;
@@ -638,64 +663,204 @@ public class MediaCodecInfo {
 		/* AOSP initWithPlatformLimits(): LazyHolder.SIZE_RANGE of a 64-bit process; a software codec publishes no
 		 * smaller limit, a VA-API codec its largest frame */
 		static final int MAX_SIZE = 32768;
-		private final android.util.Range<Integer> widths;
-		private final android.util.Range<Integer> heights;
+		private final Range<Integer> widths, heights, bitrate;
+		private final int blockSize, maxBlocks;
+		private final long blocksPerSecond;
 
 		VideoCapabilities(int maxWidth, int maxHeight) {
-			widths = new android.util.Range<Integer>(1, maxWidth);
-			heights = new android.util.Range<Integer>(1, maxHeight);
+			this(maxWidth, maxHeight, 2, Integer.MAX_VALUE, Long.MAX_VALUE, Integer.MAX_VALUE);
 		}
 
-		public android.util.Range<Integer> getSupportedWidths() {
-			return widths;
+		private VideoCapabilities(int width, int height, int blockSize, int maxBlocks, long rate, int maxBitrate) {
+			widths = Range.create(1, width);
+			heights = Range.create(1, height);
+			this.blockSize = blockSize;
+			this.maxBlocks = maxBlocks;
+			blocksPerSecond = rate;
+			bitrate = Range.create(1, maxBitrate);
 		}
 
-		public android.util.Range<Integer> getSupportedHeights() {
-			return heights;
+		// Android 36 MediaCodecInfo.applyLevelLimits. Each row contains blocks per
+		// frame, blocks per second, bitrate in kbps and maximum luma dimension.
+		// Levels are powers of two. HEVC interleaves main and high tiers.
+		private static final int[][] AVC = {
+			{ 99, 1485, 64, 448 }, // AVCLevel1
+			{ 99, 1485, 128, 448 }, // AVCLevel1b
+			{ 396, 3000, 192, 896 }, // AVCLevel11
+			{ 396, 6000, 384, 896 }, // AVCLevel12
+			{ 396, 11880, 768, 896 }, // AVCLevel13
+			{ 396, 11880, 2000, 896 }, // AVCLevel2
+			{ 792, 19800, 4000, 1264 }, // AVCLevel21
+			{ 1620, 20250, 4000, 1808 }, // AVCLevel22
+			{ 1620, 40500, 10000, 1808 }, // AVCLevel3
+			{ 3600, 108000, 14000, 2704 }, // AVCLevel31
+			{ 5120, 216000, 20000, 3232 }, // AVCLevel32
+			{ 8192, 245760, 20000, 4096 }, // AVCLevel4
+			{ 8192, 245760, 50000, 4096 }, // AVCLevel41
+			{ 8704, 522240, 50000, 4208 }, // AVCLevel42
+			{ 22080, 589824, 135000, 6720 }, // AVCLevel5
+			{ 36864, 983040, 240000, 8688 }, // AVCLevel51
+			{ 36864, 2073600, 240000, 8688 }, // AVCLevel52
+			{ 139264, 4177920, 240000, 16880 }, // AVCLevel6
+			{ 139264, 8355840, 480000, 16880 }, // AVCLevel61
+			{ 139264, 16711680, 800000, 16880 }, // AVCLevel62
+		};
+		private static final int[][] VP9 = {
+			{ 576, 12960, 200, 512 }, // VP9Level1
+			{ 1152, 43200, 800, 768 }, // VP9Level11
+			{ 1920, 72000, 1800, 960 }, // VP9Level2
+			{ 3840, 144000, 3600, 1344 }, // VP9Level21
+			{ 8640, 324000, 7200, 2048 }, // VP9Level3
+			{ 15360, 576000, 12000, 2752 }, // VP9Level31
+			{ 34816, 1305600, 18000, 4160 }, // VP9Level4
+			{ 34816, 2506752, 30000, 4160 }, // VP9Level41
+			{ 139264, 4874240, 60000, 8384 }, // VP9Level5
+			{ 139264, 9191424, 120000, 8384 }, // VP9Level51
+			{ 139264, 18382848, 180000, 8384 }, // VP9Level52
+			{ 557056, 18382848, 180000, 16832 }, // VP9Level6
+			{ 557056, 36765696, 240000, 16832 }, // VP9Level61
+			{ 557056, 73531392, 480000, 16832 }, // VP9Level62
+		};
+		private static final int[][] HEVC = {
+			{ 576, 8640, 128, 536 }, // HEVCMainTierLevel1
+			{ 576, 8640, 128, 536 }, // HEVCHighTierLevel1
+			{ 1920, 57600, 1500, 984 }, // HEVCMainTierLevel2
+			{ 1920, 57600, 1500, 984 }, // HEVCHighTierLevel2
+			{ 3840, 115200, 3000, 1400 }, // HEVCMainTierLevel21
+			{ 3840, 115200, 3000, 1400 }, // HEVCHighTierLevel21
+			{ 8640, 259200, 6000, 2096 }, // HEVCMainTierLevel3
+			{ 8640, 259200, 6000, 2096 }, // HEVCHighTierLevel3
+			{ 15360, 518400, 10000, 2800 }, // HEVCMainTierLevel31
+			{ 15360, 518400, 10000, 2800 }, // HEVCHighTierLevel31
+			{ 34816, 1044480, 12000, 4216 }, // HEVCMainTierLevel4
+			{ 34816, 1044480, 30000, 4216 }, // HEVCHighTierLevel4
+			{ 34816, 2088960, 20000, 4216 }, // HEVCMainTierLevel41
+			{ 34816, 2088960, 50000, 4216 }, // HEVCHighTierLevel41
+			{ 139264, 4177920, 25000, 8440 }, // HEVCMainTierLevel5
+			{ 139264, 4177920, 100000, 8440 }, // HEVCHighTierLevel5
+			{ 139264, 8355840, 40000, 8440 }, // HEVCMainTierLevel51
+			{ 139264, 8355840, 160000, 8440 }, // HEVCHighTierLevel51
+			{ 139264, 16711680, 60000, 8440 }, // HEVCMainTierLevel52
+			{ 139264, 16711680, 240000, 8440 }, // HEVCHighTierLevel52
+			{ 557056, 16711680, 60000, 16888 }, // HEVCMainTierLevel6
+			{ 557056, 16711680, 240000, 16888 }, // HEVCHighTierLevel6
+			{ 557056, 33423360, 120000, 16888 }, // HEVCMainTierLevel61
+			{ 557056, 33423360, 480000, 16888 }, // HEVCHighTierLevel61
+			{ 557056, 66846720, 240000, 16888 }, // HEVCMainTierLevel62
+			{ 557056, 66846720, 800000, 16888 }, // HEVCHighTierLevel62
+		};
+		private static final int[][] AV1 = {
+			{ 2304, 86400, 1500, 2048 }, // AV1Level2
+			{ 4356, 163350, 3000, 2816 }, // AV1Level21
+			{ 4356, 163350, 3000, 2816 }, // AV1Level22
+			{ 4356, 163350, 3000, 2816 }, // AV1Level23
+			{ 10404, 390150, 6000, 4352 }, // AV1Level3
+			{ 16641, 624038, 10000, 5504 }, // AV1Level31
+			{ 16641, 624038, 10000, 5504 }, // AV1Level32
+			{ 16641, 624038, 10000, 5504 }, // AV1Level33
+			{ 36864, 1216512, 12000, 6144 }, // AV1Level4
+			{ 36864, 2433024, 20000, 6144 }, // AV1Level41
+			{ 36864, 2433024, 20000, 6144 }, // AV1Level42
+			{ 36864, 2433024, 20000, 6144 }, // AV1Level43
+			{ 139264, 4276800, 30000, 8192 }, // AV1Level5
+			{ 139264, 8553600, 40000, 8192 }, // AV1Level51
+			{ 139264, 17107200, 60000, 8192 }, // AV1Level52
+			{ 139264, 18382848, 60000, 8192 }, // AV1Level53
+			{ 557056, 18382848, 60000, 16384 }, // AV1Level6
+			{ 557056, 34214400, 100000, 16384 }, // AV1Level61
+			{ 557056, 68428800, 160000, 16384 }, // AV1Level62
+			{ 557056, 73531392, 160000, 16384 }, // AV1Level63
+		};
+
+		private static VideoCapabilities forLevel(String mime, int profile, int level) {
+			if (level <= 0 || Integer.bitCount(level) != 1) return null;
+			int index = Integer.numberOfTrailingZeros(level);
+			int[][] table;
+			int scale = 1000, block = 8;
+			switch (mime.toLowerCase(Locale.ROOT)) {
+			case MediaFormat.MIMETYPE_VIDEO_AVC:
+				block = 16;
+				table = AVC;
+				switch (profile) {
+				case CodecProfileLevel.AVCProfileConstrainedHigh:
+				case CodecProfileLevel.AVCProfileHigh: scale = 1250; break;
+				case CodecProfileLevel.AVCProfileHigh10: scale = 3000; break;
+				case CodecProfileLevel.AVCProfileConstrainedBaseline:
+				case CodecProfileLevel.AVCProfileBaseline:
+				case CodecProfileLevel.AVCProfileMain: break;
+				default: return null;
+				}
+				break;
+			case MediaFormat.MIMETYPE_VIDEO_HEVC:
+				if (Integer.bitCount(profile) != 1 || (profile & 0x3007) == 0) return null;
+				table = HEVC;
+				break;
+			case MediaFormat.MIMETYPE_VIDEO_VP9:
+				if (Integer.bitCount(profile) != 1 || (profile & 0xf00f) == 0) return null;
+				table = VP9;
+				break;
+			case MediaFormat.MIMETYPE_VIDEO_AV1:
+				if (Integer.bitCount(profile) != 1 || (profile & 0x3003) == 0) return null;
+				table = AV1;
+				break;
+			case MediaFormat.MIMETYPE_VIDEO_VP8:
+				if (profile != CodecProfileLevel.VP8ProfileMain || index > 3) return null;
+				return new VideoCapabilities(MAX_SIZE, MAX_SIZE, 16, Integer.MAX_VALUE, Integer.MAX_VALUE, 100000000);
+			default: return null;
+			}
+			if (index >= table.length) return null;
+			int[] row = table[index];
+			int maxRate = (int)Math.min(Integer.MAX_VALUE, (long)row[2] * scale);
+			return new VideoCapabilities(row[3], row[3], block, row[0], row[1], maxRate);
 		}
 
-		/* AOSP getSupportedWidthsFor(): with the platform limits' full aspect-ratio and block ranges and
-		 * this alignment of 1 the result is the plain size range */
-		public android.util.Range<Integer> getSupportedWidthsFor(int height) {
-			if (!heights.contains(height) || (height % getHeightAlignment()) != 0)
-				throw new IllegalArgumentException("unsupported height");
-			return widths;
+		public Range<Integer> getSupportedWidths() { return widths; }
+		public Range<Integer> getSupportedHeights() { return heights; }
+
+		private int blocks(int length) {
+			return (length + blockSize - 1) / blockSize;
 		}
 
-		public android.util.Range<Integer> getSupportedHeightsFor(int width) {
-			if (!widths.contains(width) || (width % getWidthAlignment()) != 0)
-				throw new IllegalArgumentException("unsupported width");
-			return heights;
+		public Range<Integer> getSupportedWidthsFor(int height) {
+			if (!heights.contains(height)) throw new IllegalArgumentException("unsupported height");
+			return Range.create(1, (int)Math.min(widths.getUpper(), (long)(maxBlocks / blocks(height)) * blockSize));
 		}
 
-		/* AOSP FRAME_RATE_RANGE of initWithPlatformLimits() */
-		public android.util.Range<Integer> getSupportedFrameRates() {
-			return new android.util.Range<Integer>(0, 960);
+		public Range<Integer> getSupportedHeightsFor(int width) {
+			if (!widths.contains(width)) throw new IllegalArgumentException("unsupported width");
+			return Range.create(1, (int)Math.min(heights.getUpper(), (long)(maxBlocks / blocks(width)) * blockSize));
 		}
 
-		/* AOSP getSupportedFrameRatesFor() with the platform limits: 2x2 blocks and an unbounded
-		 * blocks-per-second range */
-		public android.util.Range<Double> getSupportedFrameRatesFor(int width, int height) {
-			if (!isSizeSupported(width, height))
-				throw new IllegalArgumentException("unsupported size");
-			long blockCount = (long)((width + 1) / 2) * ((height + 1) / 2);
-			return new android.util.Range<Double>(Math.max(1.0 / blockCount, 0.0), Math.min(Long.MAX_VALUE / (double)blockCount, 960.0));
+		public Range<Integer> getSupportedFrameRates() {
+			return Range.create(0, (int)Math.min(960, blocksPerSecond));
 		}
 
-		public int getWidthAlignment() {
-			return 1;
+		public Range<Double> getSupportedFrameRatesFor(int width, int height) {
+			if (!isSizeSupported(width, height)) throw new IllegalArgumentException("unsupported size");
+			long count = (long)blocks(width) * blocks(height);
+			return Range.create(1.0 / count, Math.min(blocksPerSecond / (double)count, 960.0));
 		}
 
-		public int getHeightAlignment() {
-			return 1;
-		}
+		public int getWidthAlignment() { return 1; }
+		public int getHeightAlignment() { return 1; }
 
 		public boolean areSizeAndRateSupported(int width, int height, double frameRate) {
-			return isSizeSupported(width, height) && frameRate > 0;
+			return isSizeSupported(width, height) && getSupportedFrameRatesFor(width, height).contains(frameRate);
 		}
 
 		public boolean isSizeSupported(int width, int height) {
-			return widths.contains(width) && heights.contains(height);
+			return widths.contains(width) && heights.contains(height) && (long)blocks(width) * blocks(height) <= maxBlocks;
+		}
+
+		private boolean supports(MediaFormat format, int rate) {
+			Integer width = (Integer)format.getMap().get(MediaFormat.KEY_WIDTH);
+			Integer height = (Integer)format.getMap().get(MediaFormat.KEY_HEIGHT);
+			Number fps = (Number)format.getMap().get(MediaFormat.KEY_FRAME_RATE);
+			if (width != null && !widths.contains(width) || height != null && !heights.contains(height)
+			    || rate > 0 && !bitrate.contains(rate)) return false;
+			if (width == null || height == null)
+				return fps == null || fps.doubleValue() >= 0 && fps.doubleValue() <= 960;
+			return fps == null ? isSizeSupported(width, height) : areSizeAndRateSupported(width, height, fps.doubleValue());
 		}
 
 		/* API 23: null, as AOSP's for a codec that published no measured frame rates (FFmpeg's here) */
@@ -705,9 +870,8 @@ public class MediaCodecInfo {
 			return null;
 		}
 
-		/* No codec-specific limits are published; report the full non-negative range. */
-		public android.util.Range<Integer> getBitrateRange() {
-			return new android.util.Range<Integer>(0, Integer.MAX_VALUE);
+		public Range<Integer> getBitrateRange() {
+			return bitrate;
 		}
 
 		/* API 29: an empty list means the codec does not publish performance points */
@@ -783,42 +947,73 @@ public class MediaCodecInfo {
 	}
 
 	public static class AudioCapabilities {
+		private final int[] rates;
+		private final Range<Integer> channels, bitrate, sampleRange;
 
-		/* AOSP: null when the rates are given as ranges (mSampleRates == null), as here */
-		public int[] getSupportedSampleRates() {
-			return null;
+		private AudioCapabilities(int count, int minBitrate, int maxBitrate, int minHz, int... rates) {
+			channels = Range.create(1, Math.min(30, count));
+			bitrate = Range.create(minBitrate, maxBitrate);
+			sampleRange = Range.create(minHz, 192000);
+			this.rates = rates.length == 0 ? null : rates;
 		}
 
-		public boolean isSampleRateSupported(int sampleRate) {
-			return true;
+		// Android 36 AudioCapabilities.applyLevelLimits intersected with platform limits.
+		private static AudioCapabilities forType(String mime) {
+			switch (mime.toLowerCase(Locale.ROOT)) {
+			case MediaFormat.MIMETYPE_AUDIO_MPEG:
+				return new AudioCapabilities(2, 8000, 320000, 8000,
+				    8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000);
+			case MediaFormat.MIMETYPE_AUDIO_AAC:
+				return new AudioCapabilities(48, 8000, 510000, 7350, 7350, 8000, 11025, 12000, 16000,
+				    22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000);
+			case MediaFormat.MIMETYPE_AUDIO_OPUS:
+				return new AudioCapabilities(255, 6000, 510000, 8000, 8000, 12000, 16000, 24000, 48000);
+			case MediaFormat.MIMETYPE_AUDIO_AMR_NB: return new AudioCapabilities(1, 4750, 12200, 8000, 8000);
+			case MediaFormat.MIMETYPE_AUDIO_AMR_WB: return new AudioCapabilities(1, 6600, 23850, 16000, 16000);
+			case MediaFormat.MIMETYPE_AUDIO_VORBIS: return new AudioCapabilities(255, 32000, 500000, 8000);
+			case MediaFormat.MIMETYPE_AUDIO_RAW: return new AudioCapabilities(24, 1, 10000000, 7350);
+			case MediaFormat.MIMETYPE_AUDIO_FLAC: return new AudioCapabilities(255, 0, Integer.MAX_VALUE, 7350);
+			case MediaFormat.MIMETYPE_AUDIO_G711_ALAW:
+			case MediaFormat.MIMETYPE_AUDIO_G711_MLAW: return new AudioCapabilities(30, 64000, 64000, 8000, 8000);
+			case MediaFormat.MIMETYPE_AUDIO_MSGSM: return new AudioCapabilities(1, 13000, 13000, 8000, 8000);
+			case MediaFormat.MIMETYPE_AUDIO_AC3: return new AudioCapabilities(6, 0, Integer.MAX_VALUE, 7350);
+			case MediaFormat.MIMETYPE_AUDIO_EAC3: return new AudioCapabilities(16, 0, Integer.MAX_VALUE, 7350);
+			case MediaFormat.MIMETYPE_AUDIO_EAC3_JOC: return new AudioCapabilities(16, 32000, 6144000, 48000, 48000);
+			case MediaFormat.MIMETYPE_AUDIO_AC4:
+				return new AudioCapabilities(24, 16000, 2688000, 44100, 44100, 48000, 96000, 192000);
+			case MediaFormat.MIMETYPE_AUDIO_DTS: return new AudioCapabilities(6, 96000, 1524000, 44100, 44100, 48000);
+			default: return null;
+			}
 		}
 
-		public int getMaxInputChannelCount() {
-			return 2;
+		private boolean supports(MediaFormat format, int rate) {
+			return (!format.containsKey(MediaFormat.KEY_SAMPLE_RATE) || isSampleRateSupported(format.getInteger(MediaFormat.KEY_SAMPLE_RATE)))
+			    && (!format.containsKey(MediaFormat.KEY_CHANNEL_COUNT) || channels.contains(format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)))
+			    && (rate <= 0 || bitrate.contains(rate));
 		}
 
-		/* AOSP: the lowest bound of getInputChannelCountRanges() */
-		public int getMinInputChannelCount() {
-			return 1;
+		public int[] getSupportedSampleRates() { return rates == null ? null : rates.clone(); }
+
+		public boolean isSampleRateSupported(int rate) {
+			return rates == null ? sampleRange.contains(rate) : Arrays.binarySearch(rates, rate) >= 0;
 		}
 
-		/* AOSP mInputChannelRanges: a single range [1..getMaxInputChannelCount()] */
-		public android.util.Range<Integer>[] getInputChannelCountRanges() {
-			@SuppressWarnings("unchecked")
-			android.util.Range<Integer>[] ranges = new android.util.Range[] {new android.util.Range<Integer>(1, getMaxInputChannelCount())};
-			return ranges;
+		public int getMaxInputChannelCount() { return channels.getUpper(); }
+		public int getMinInputChannelCount() { return channels.getLower(); }
+		public Range<Integer> getBitrateRange() { return bitrate; }
+
+		@SuppressWarnings("unchecked")
+		public Range<Integer>[] getInputChannelCountRanges() {
+			return new Range[] { channels };
 		}
 
-		/* No codec-specific limits are published; report the full non-negative range. */
-		public android.util.Range<Integer> getBitrateRange() {
-			return new android.util.Range<Integer>(0, Integer.MAX_VALUE);
-		}
-
-		/* every rate is accepted (see isSampleRateSupported); the range reaches up to FFmpeg's highest audio rate */
-		public android.util.Range<Integer>[] getSupportedSampleRateRanges() {
-			@SuppressWarnings("unchecked")
-			android.util.Range<Integer>[] ranges = new android.util.Range[] {new android.util.Range<Integer>(8000, 192000)};
-			return ranges;
+		@SuppressWarnings("unchecked")
+		public Range<Integer>[] getSupportedSampleRateRanges() {
+			if (rates == null) return new Range[] { sampleRange };
+			Range<Integer>[] result = new Range[rates.length];
+			for (int i = 0; i < rates.length; i++)
+				result[i] = Range.create(rates[i], rates[i]);
+			return result;
 		}
 	}
     /* AOSP 16 API; no backing hardware/service in ATL */

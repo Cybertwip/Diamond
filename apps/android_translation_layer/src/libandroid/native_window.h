@@ -71,6 +71,7 @@ PFN_vkVoidFunction atl_vk_remote_proc(VkInstance instance, const char *name);
 EGLSurface bionic_eglCreateWindowSurface(EGLDisplay display, EGLConfig config, struct ANativeWindow *native_window, EGLint const *attrib_list);
 EGLBoolean bionic_eglDestroySurface(EGLDisplay display, EGLSurface surface);
 EGLDisplay bionic_eglGetDisplay(NativeDisplayType native_display);
+EGLBoolean bionic_eglTerminate(EGLDisplay display);
 EGLBoolean bionic_eglMakeCurrent(EGLDisplay display, EGLSurface draw, EGLSurface read, EGLContext context);
 EGLBoolean bionic_eglSwapBuffers(EGLDisplay display, EGLSurface surface);
 EGLBoolean bionic_eglQuerySurface(EGLDisplay display, EGLSurface surface, EGLint attribute, EGLint *value);

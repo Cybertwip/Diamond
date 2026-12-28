@@ -147,14 +147,25 @@ public class Build {
 	/**
 	 * A hardware serial number, if available.  Alphanumeric only, case-insensitive.
 	 */
-	public static final String SERIAL = getString("ro.serialno");
+	public static final String SERIAL = UNKNOWN;
 
 	/**
-	 * Gets the hardware serial number, if available. AOSP asks the device identifiers policy, which
-	 * answers like SERIAL for a caller that may read it; ATL has no permission model.
+	 * Android's device identifier policy retains the pre-Q fallback only for
+	 * apps holding READ_PHONE_STATE. No carrier or owner roles are assigned here.
 	 */
 	public static String getSerial() {
-		return SERIAL;
+		return getSerialForCaller(android.app.ActivityThread.currentApplication());
+	}
+
+	static String getSerialForCaller(android.content.Context caller) {
+		if (caller.checkSelfPermission(android.Manifest.permission.READ_PRIVILEGED_PHONE_STATE)
+				== android.content.pm.PackageManager.PERMISSION_GRANTED)
+			return getString("ro.serialno");
+		if (caller.getApplicationInfo().targetSdkVersion < VERSION_CODES.Q
+				&& caller.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)
+						== android.content.pm.PackageManager.PERMISSION_GRANTED)
+			return UNKNOWN;
+		throw new SecurityException(android.Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
 	}
 
 	public static final String[] SUPPORTED_ABIS = getStringList("ro.product.cpu.abilist", ",");
@@ -1238,10 +1249,24 @@ public class Build {
 	public static final int BACKPORTED_FIX_STATUS_NOT_APPLICABLE = 2;
 	public static final int BACKPORTED_FIX_STATUS_NOT_FIXED = 3;
 
-	/* AOSP Build.getBackportedFixStatus(): FIXED only if the id's bit is set in ro.build.backported_fixes.alias_bitset
-	 * (BackportedFixesProperties), which ATL has no source for, so every id is UNKNOWN (AOSP's statsd report is
-	 * left out) */
 	public static int getBackportedFixStatus(long id) {
+		return backportedFixStatus(id, SystemProperties.get("ro.build.backported_fixes.alias_bitset.long_list"));
+	}
+
+	// BackportedFixesProperties stores signed decimal 64-bit words, least significant word first.
+	static int backportedFixStatus(long id, String bitset) {
+		if (id <= 0 || id > 1023 || bitset.isEmpty())
+			return BACKPORTED_FIX_STATUS_UNKNOWN;
+		String[] words = bitset.split(",", -1);
+		int index = (int)(id >>> 6);
+		if (index < words.length) {
+			try {
+				if ((Long.parseLong(words[index]) & (1L << (id & 63))) != 0)
+					return BACKPORTED_FIX_STATUS_FIXED;
+			} catch (NumberFormatException malformed) {
+				// A malformed word supplies no evidence for any fix.
+			}
+		}
 		return BACKPORTED_FIX_STATUS_UNKNOWN;
 	}
 
@@ -1262,7 +1287,8 @@ public class Build {
 	 * null (if, for instance, the radio is not currently on).
 	 */
 	public static String getRadioVersion() {
-		return null;
+		String baseband = SystemProperties.get("gsm.version.baseband");
+		return baseband.isEmpty() ? null : baseband;
 	}
 
 	/* AOSP Build.getMajorSdkVersion()/getMinorSdkVersion(): SDK_INT_FULL has the minor version in the last 5 digits

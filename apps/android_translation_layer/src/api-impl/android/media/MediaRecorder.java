@@ -323,14 +323,24 @@ public class MediaRecorder implements AudioRouting, MicrophoneDirection, AudioRe
 				if (size < 0) {
 					postError((int)size);
 					event = MEDIA_RECORDER_INFO_UNKNOWN;
-				} else if (size >= maxSize)
+				} else if (size >= maxSize) {
 					event = MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED;
-				else if (!warned && size >= maxSize - maxSize / 10) {
+					if (nextOutput != null) {
+						try {
+							switchOutput();
+							event = MEDIA_RECORDER_INFO_NEXT_OUTPUT_FILE_STARTED;
+						} catch (IOException failure) {
+							postError(0);
+							event = MEDIA_RECORDER_INFO_UNKNOWN;
+						}
+					}
+				} else if (!warned && size >= maxSize - maxSize / 10) {
 					warned = true;
 					event = MEDIA_RECORDER_INFO_MAX_FILESIZE_APPROACHING;
 				}
 			}
-			if (event == 0 || event == MEDIA_RECORDER_INFO_MAX_FILESIZE_APPROACHING) {
+			if (event == 0 || event == MEDIA_RECORDER_INFO_MAX_FILESIZE_APPROACHING
+			    || event == MEDIA_RECORDER_INFO_NEXT_OUTPUT_FILE_STARTED) {
 				scheduleLimit();
 			} else {
 				try {
@@ -392,16 +402,7 @@ public class MediaRecorder implements AudioRouting, MicrophoneDirection, AudioRe
 				throw new IllegalStateException("No audio or video source");
 			if (recordAudio() && !AudioRecord.microphoneAvailable())
 				throw new IOException("no microphone (outside a Flatpak only with ATL_UGLY_ENABLE_MICROPHONE)");
-			String mime = videoSource >= 0 ? videoMime(videoEncoder) : null;
-			int outputFd = fd != null ? fd.getInt$() : -1;
-			if (location == null && captureRate == 0)
-				recorder = nativePrepare(path, outputFd, outputFormat, recordAudio(), audioEncoder, samplingRate, channels,
-				    bitRate, mime, videoWidth, videoHeight, videoFrameRate, videoBitRate, orientationHint);
-			else
-				recorder = nativePrepareConfigured(path, outputFd, outputFormat, recordAudio(), audioEncoder, samplingRate, channels,
-				    bitRate, mime, videoWidth, videoHeight, videoFrameRate, videoBitRate, orientationHint, location, captureRate);
-			if (recorder == 0)
-				throw new IOException("prepare failed (microphone, encoder or file)");
+			prepareOutput(path, fd);
 			/* the frames of the video source come to an encoder's input surface: the app's (SURFACE) or the camera's
 			 * recording stream (CAMERA, AOSP CameraSource) */
 			if (videoSource >= 0)
@@ -539,10 +540,11 @@ public class MediaRecorder implements AudioRouting, MicrophoneDirection, AudioRe
 			if (!started)
 				throw new IllegalStateException();
 			cancelLimits();
+			closeNextOutput();
 			stopVideo();
 			boolean ok;
 			synchronized (this) {
-				ok = nativeStop(recorder);
+				ok = recorder != 0 && nativeStop(recorder);
 				recorder = 0;
 				started = false;
 			}
@@ -557,6 +559,7 @@ public class MediaRecorder implements AudioRouting, MicrophoneDirection, AudioRe
 
 	public void reset() {
 		synchronized (lifecycle) {
+			closeNextOutput();
 			stopVideo();
 			if (events != null)
 				events.removeCallbacksAndMessages(null);
@@ -625,10 +628,65 @@ public class MediaRecorder implements AudioRouting, MicrophoneDirection, AudioRe
 			setAudioEncoder(profile.audioCodec);
 		}
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void setNextOutputFile(java.io.File arg0) throws java.io.IOException {  }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void setNextOutputFile(java.io.FileDescriptor arg0) throws java.io.IOException {  }
+	private FileDescriptor nextOutput;
+
+	public void setNextOutputFile(File file) throws IOException {
+		try (java.io.RandomAccessFile out = new java.io.RandomAccessFile(file, "rw")) {
+			setNextOutputFile(out.getFD());
+		}
+	}
+
+	public void setNextOutputFile(FileDescriptor output) throws IOException {
+		synchronized (lifecycle) {
+			if (recorder == 0) throw new IllegalStateException();
+			if (nextOutput != null || output == null || !output.valid()) throw new IOException();
+			try {
+				nextOutput = android.system.Os.dup(output);
+			} catch (android.system.ErrnoException e) {
+				throw new IOException(e);
+			}
+		}
+	}
+
+	private void closeNextOutput() {
+		if (nextOutput != null) {
+			try {
+				android.system.Os.close(nextOutput);
+			} catch (android.system.ErrnoException ignored) {
+			}
+			nextOutput = null;
+		}
+	}
+
+	private void prepareOutput(String path, FileDescriptor fd) throws IOException {
+		String mime = videoSource >= 0 ? videoMime(videoEncoder) : null;
+		int outputFd = fd != null ? fd.getInt$() : -1;
+		if (location == null && captureRate == 0)
+			recorder = nativePrepare(path, outputFd, outputFormat, recordAudio(), audioEncoder, samplingRate, channels,
+			    bitRate, mime, videoWidth, videoHeight, videoFrameRate, videoBitRate, orientationHint);
+		else
+			recorder = nativePrepareConfigured(path, outputFd, outputFormat, recordAudio(), audioEncoder, samplingRate, channels,
+			    bitRate, mime, videoWidth, videoHeight, videoFrameRate, videoBitRate, orientationHint, location, captureRate);
+		if (recorder == 0)
+			throw new IOException("prepare failed (microphone, encoder or file)");
+	}
+
+	// The muxer owns its encoder and audio input. Reopen them at the boundary,
+	// retaining the video input surface, duration budget and routing callbacks.
+	// lifecycle serializes control calls, this excludes the video writer.
+	private synchronized void switchOutput() throws IOException {
+		long previous = recorder;
+		recorder = 0;
+		try {
+			if (!nativeStop(previous)) throw new IOException();
+			prepareOutput(null, nextOutput);
+			nativeStart(recorder);
+			warned = false;
+		} finally {
+			closeNextOutput();
+		}
+	}
+
 	@Override public void addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener, android.os.Handler handler) {
 		routes.add(listener, handler);
 	}

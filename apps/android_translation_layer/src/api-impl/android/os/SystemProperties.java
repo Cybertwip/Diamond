@@ -48,7 +48,8 @@ public class SystemProperties {
 			if (abi64.length() != 0)
 				properties.put("ro.product.cpu.abilist64", abi64.toString());
 		}
-		for (String key : new String[]{"dalvik.vm.heapgrowthlimit", "dalvik.vm.heapsize", "ro.config.low_ram"}) {
+		for (String key : new String[]{"dalvik.vm.heapgrowthlimit", "dalvik.vm.heapsize", "ro.config.low_ram",
+		        "qemu.sf.lcd_density", "ro.sf.lcd_density", "persist.security.efs.enabled"}) {
 			String value = System.getProperty(key);
 			if (value != null)
 				properties.put(key, value);

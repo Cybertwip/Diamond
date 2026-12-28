@@ -33,27 +33,31 @@ public class EGLImpl implements EGL10 {
 		return new EGLContext(native_egl_context);
 	}
 
-	private native boolean native_eglChooseConfig(long egl_display, int[] attrib_list, long[] egl_configs, int config_size, int[] num_config);
+	// Keep the Java array layout independent of the host's EGLConfig pointer width.
+	private static native boolean native_eglConfigs(long display, boolean choose, int[] attributes,
+	                                                long[] handles, int[] count);
+	private static native boolean native_eglReleaseThread();
+	private static native boolean native_eglTerminate(long display);
+
+	private boolean configs(EGLDisplay display, boolean choose, int[] attributes, EGLConfig[] configs, int size, int[] count) {
+		if (display == null || size < 0 || (configs != null && size > configs.length) || count == null || count.length < 1)
+			throw new IllegalArgumentException();
+		if (attributes != null) {
+			int i = 0;
+			while (i < attributes.length && attributes[i] != EGL_NONE) i += 2;
+			if (i >= attributes.length) throw new IllegalArgumentException("Missing EGL_NONE");
+		}
+		long[] handles = configs == null || size == 0 ? null : new long[size];
+		boolean ok = native_eglConfigs(display.native_egl_display, choose, attributes, handles, count);
+		if (ok && handles != null) {
+			for (int i = 0; i < Math.min(count[0], size); i++)
+				configs[i] = new EGLConfig(handles[i]);
+		}
+		return ok;
+	}
 
 	public boolean eglChooseConfig(EGLDisplay display, int[] attrib_list, EGLConfig[] configs, int config_size, int[] num_config) {
-		long[] native_egl_configs = null;
-
-		if (config_size != 0) {
-			if (configs == null) {
-				throw new java.lang.IllegalArgumentException("app error: eglChooseConfig called with non-zero 'config_size' (" + config_size + "), but with null 'configs' array");
-			}
-			native_egl_configs = new long[config_size];
-		}
-
-		boolean ret = native_eglChooseConfig(display.native_egl_display, attrib_list, native_egl_configs, config_size, num_config);
-
-		if (configs != null) {
-			for (int i = 0; i < configs.length; i++) {
-				configs[i] = new EGLConfig(native_egl_configs[i]);
-			}
-		}
-
-		return ret;
+		return configs(display, true, attrib_list, configs, config_size, num_config);
 	}
 
 	public EGLSurface eglCreateWindowSurface(EGLDisplay display, EGLConfig config, Object native_window, int[] attrib_list) {
@@ -132,10 +136,16 @@ public class EGLImpl implements EGL10 {
 		return native_eglQueryString(display.native_egl_display, name);
 	}
 
-	/* STUBS */
-	public boolean eglCopyBuffers(EGLDisplay display, EGLSurface surface, Object native_pixmap) { return false; }
-	public EGLSurface eglCreatePixmapSurface(EGLDisplay display, EGLConfig config, Object native_pixmap, int[] attrib_list) { return null; }
-	public boolean eglGetConfigs(EGLDisplay display, EGLConfig[] configs, int config_size, int[] num_config) { return false; }
+	// Android has no native pixmap object. Match the EGL14 exception contract.
+	public boolean eglCopyBuffers(EGLDisplay display, EGLSurface surface, Object native_pixmap) {
+		throw new UnsupportedOperationException("eglCopyBuffers");
+	}
+	public EGLSurface eglCreatePixmapSurface(EGLDisplay display, EGLConfig config, Object native_pixmap, int[] attrib_list) {
+		throw new UnsupportedOperationException("eglCreatePixmapSurface");
+	}
+	public boolean eglGetConfigs(EGLDisplay display, EGLConfig[] configs, int config_size, int[] num_config) {
+		return configs(display, false, null, configs, config_size, num_config);
+	}
 	public EGLDisplay eglGetCurrentDisplay() {
 		long native_egl_display = native_eglGetCurrentDisplay();
 		return native_egl_display == 0 ? EGL10.EGL_NO_DISPLAY : new EGLDisplay(native_egl_display);
@@ -144,7 +154,7 @@ public class EGLImpl implements EGL10 {
 	public boolean eglSwapInterval(EGLDisplay display, int interval) {
 		return native_eglSwapInterval(display.native_egl_display, interval);
 	}
-	public int eglGetError() { return EGL_SUCCESS; } // don't let yourself get fooled, this is also a stub :P
+	public int eglGetError() { return native_eglGetError(); }
 
 	/* AOSP EGLImpl.eglGetCurrentSurface()/eglQueryContext()/eglQuerySurface() (com_google_android_gles_jni_EGLImpl.cpp):
 	 * straight to the EGL functions */
@@ -167,10 +177,13 @@ public class EGLImpl implements EGL10 {
 	/**
 	 * @hide *
 	 */
-	public boolean eglReleaseThread() { return false; }
-	public boolean eglTerminate(EGLDisplay display) { return false; }
-	public boolean eglWaitGL() { return false; }
-	public boolean eglWaitNative(int engine, Object bindTarget) { return false; }
+	public boolean eglReleaseThread() { return native_eglReleaseThread(); }
+	public boolean eglTerminate(EGLDisplay display) {
+		if (display == null) throw new IllegalArgumentException();
+		return native_eglTerminate(display.native_egl_display);
+	}
+	public boolean eglWaitGL() { return android.opengl.EGL14.eglWaitGL(); }
+	public boolean eglWaitNative(int engine, Object bindTarget) { return android.opengl.EGL14.eglWaitNative(engine); }
 
 	/** @hide EGL14 only: EGL 1.2 */
 	public static native boolean native_eglBindAPI(int api);

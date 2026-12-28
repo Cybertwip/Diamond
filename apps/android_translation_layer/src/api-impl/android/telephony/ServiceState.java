@@ -317,6 +317,14 @@ public class ServiceState implements Parcelable {
     private boolean mIsEmergencyOnly;
 
     private boolean mCssIndicator;
+    // Android 16 still carries all six legacy CDMA fields in its parcel.
+    // A ModemManager snapshot without CDMA information has no SID or NID.
+    private int mNetworkId = UNKNOWN_ID;
+    private int mSystemId = UNKNOWN_ID;
+    private int mCdmaRoamingIndicator = -1;
+    private int mCdmaDefaultRoamingIndicator = -1;
+    private int mCdmaEriIconIndex = -1;
+    private int mCdmaEriIconMode = -1;
     private int mNrFrequencyRange;
     private int mChannelNumber;
     private int[] mCellBandwidths = new int[0];
@@ -398,6 +406,12 @@ public class ServiceState implements Parcelable {
         mOperatorNumeric = s.mOperatorNumeric;
         mIsManualNetworkSelection = s.mIsManualNetworkSelection;
         mCssIndicator = s.mCssIndicator;
+        mNetworkId = s.mNetworkId;
+        mSystemId = s.mSystemId;
+        mCdmaRoamingIndicator = s.mCdmaRoamingIndicator;
+        mCdmaDefaultRoamingIndicator = s.mCdmaDefaultRoamingIndicator;
+        mCdmaEriIconIndex = s.mCdmaEriIconIndex;
+        mCdmaEriIconMode = s.mCdmaEriIconMode;
         mIsEmergencyOnly = s.mIsEmergencyOnly;
         mChannelNumber = s.mChannelNumber;
         mCellBandwidths = s.mCellBandwidths == null ? null :
@@ -431,6 +445,12 @@ public class ServiceState implements Parcelable {
         mOperatorNumeric = in.readString();
         mIsManualNetworkSelection = in.readInt() != 0;
         mCssIndicator = (in.readInt() != 0);
+        mNetworkId = in.readInt();
+        mSystemId = in.readInt();
+        mCdmaRoamingIndicator = in.readInt();
+        mCdmaDefaultRoamingIndicator = in.readInt();
+        mCdmaEriIconIndex = in.readInt();
+        mCdmaEriIconMode = in.readInt();
         mIsEmergencyOnly = in.readInt() != 0;
         mArfcnRsrpBoost = in.readInt();
         synchronized (mNetworkRegistrationInfos) {
@@ -453,6 +473,12 @@ public class ServiceState implements Parcelable {
         out.writeString(mOperatorNumeric);
         out.writeInt(mIsManualNetworkSelection ? 1 : 0);
         out.writeInt(mCssIndicator ? 1 : 0);
+        out.writeInt(mNetworkId);
+        out.writeInt(mSystemId);
+        out.writeInt(mCdmaRoamingIndicator);
+        out.writeInt(mCdmaDefaultRoamingIndicator);
+        out.writeInt(mCdmaEriIconIndex);
+        out.writeInt(mCdmaEriIconMode);
         out.writeInt(mIsEmergencyOnly ? 1 : 0);
 
         out.writeInt(mArfcnRsrpBoost);
@@ -884,6 +910,12 @@ public class ServiceState implements Parcelable {
                     mOperatorNumeric,
                     mIsManualNetworkSelection,
                     mCssIndicator,
+                    mNetworkId,
+                    mSystemId,
+                    mCdmaRoamingIndicator,
+                    mCdmaDefaultRoamingIndicator,
+                    mCdmaEriIconIndex,
+                    mCdmaEriIconMode,
                     mIsEmergencyOnly,
                     mArfcnRsrpBoost,
                     mNetworkRegistrationInfos,
@@ -910,6 +942,12 @@ public class ServiceState implements Parcelable {
                     && equalsHandlesNulls(mOperatorAlphaShort, s.mOperatorAlphaShort)
                     && equalsHandlesNulls(mOperatorNumeric, s.mOperatorNumeric)
                     && equalsHandlesNulls(mCssIndicator, s.mCssIndicator)
+                    && mNetworkId == s.mNetworkId
+                    && mSystemId == s.mSystemId
+                    && mCdmaRoamingIndicator == s.mCdmaRoamingIndicator
+                    && mCdmaDefaultRoamingIndicator == s.mCdmaDefaultRoamingIndicator
+                    && mCdmaEriIconIndex == s.mCdmaEriIconIndex
+                    && mCdmaEriIconMode == s.mCdmaEriIconMode
                     && mIsEmergencyOnly == s.mIsEmergencyOnly
                     && equalsHandlesNulls(mOperatorAlphaLongRaw, s.mOperatorAlphaLongRaw)
                     && equalsHandlesNulls(mOperatorAlphaShortRaw, s.mOperatorAlphaShortRaw)
@@ -1115,6 +1153,12 @@ public class ServiceState implements Parcelable {
         mOperatorNumeric = null;
         mIsManualNetworkSelection = false;
         mCssIndicator = false;
+        mNetworkId = UNKNOWN_ID;
+        mSystemId = UNKNOWN_ID;
+        mCdmaRoamingIndicator = -1;
+        mCdmaDefaultRoamingIndicator = -1;
+        mCdmaEriIconIndex = -1;
+        mCdmaEriIconMode = -1;
         mIsEmergencyOnly = false;
         mArfcnRsrpBoost = 0;
         mNrFrequencyRange = FREQUENCY_RANGE_UNKNOWN;
@@ -1319,6 +1363,10 @@ public class ServiceState implements Parcelable {
         m.putInt("radioTechnology", getRilVoiceRadioTechnology());
         m.putInt("dataRadioTechnology", getRilDataRadioTechnology());
         m.putBoolean("cssIndicator", mCssIndicator);
+        m.putInt("networkId", mNetworkId);
+        m.putInt("systemId", mSystemId);
+        m.putInt("cdmaRoamingIndicator", mCdmaRoamingIndicator);
+        m.putInt("cdmaDefaultRoamingIndicator", mCdmaDefaultRoamingIndicator);
         m.putBoolean("emergencyOnly", mIsEmergencyOnly);
         m.putBoolean("isDataRoamingFromRegistration", getDataRoamingFromRegistration());
         m.putBoolean("isUsingCarrierAggregation", isUsingCarrierAggregation());
@@ -1430,7 +1478,26 @@ public class ServiceState implements Parcelable {
     /** @hide */
     @TestApi
     public void setCdmaSystemAndNetworkId(int systemId, int networkId) {
+        mSystemId = systemId;
+        mNetworkId = networkId;
     }
+
+    /** @hide */
+    public int getCdmaRoamingIndicator() { return mCdmaRoamingIndicator; }
+    /** @hide */
+    public int getCdmaDefaultRoamingIndicator() { return mCdmaDefaultRoamingIndicator; }
+    /** @hide */
+    public int getCdmaEriIconIndex() { return mCdmaEriIconIndex; }
+    /** @hide */
+    public int getCdmaEriIconMode() { return mCdmaEriIconMode; }
+    /** @hide */
+    public void setCdmaRoamingIndicator(int roaming) { mCdmaRoamingIndicator = roaming; }
+    /** @hide */
+    public void setCdmaDefaultRoamingIndicator(int roaming) { mCdmaDefaultRoamingIndicator = roaming; }
+    /** @hide */
+    public void setCdmaEriIconIndex(int index) { mCdmaEriIconIndex = index; }
+    /** @hide */
+    public void setCdmaEriIconMode(int mode) { mCdmaEriIconMode = mode; }
 
     /** @hide */
     public int getRilVoiceRadioTechnology() {
@@ -1649,14 +1716,14 @@ public class ServiceState implements Parcelable {
      * {@link android.Manifest.permission#ACCESS_COARSE_LOCATION}. Otherwise return
      * {@link #UNKNOWN_ID}.
      *
-     * @return {@link #UNKNOWN_ID} as CDMA is no longer supported.
+     * @return the network ID, or {@link #UNKNOWN_ID} if unavailable.
      */
     @RequiresPermission(anyOf = {
             android.Manifest.permission.ACCESS_FINE_LOCATION,
             android.Manifest.permission.ACCESS_COARSE_LOCATION
     })
     public int getCdmaNetworkId() {
-        return UNKNOWN_ID;
+        return mNetworkId;
     }
 
     /**
@@ -1667,14 +1734,14 @@ public class ServiceState implements Parcelable {
      * {@link android.Manifest.permission#ACCESS_COARSE_LOCATION}. Otherwise return
      * {@link #UNKNOWN_ID}.
      *
-     * @return {@link #UNKNOWN_ID} as CDMA is no longer supported.
+     * @return the system ID, or {@link #UNKNOWN_ID} if unavailable.
      */
     @RequiresPermission(anyOf = {
             android.Manifest.permission.ACCESS_FINE_LOCATION,
             android.Manifest.permission.ACCESS_COARSE_LOCATION
     })
     public int getCdmaSystemId() {
-        return UNKNOWN_ID;
+        return mSystemId;
     }
 
     /** @hide */
@@ -1953,6 +2020,8 @@ public class ServiceState implements Parcelable {
         state.mOperatorAlphaLong = null;
         state.mOperatorAlphaShort = null;
         state.mOperatorNumeric = null;
+        state.mNetworkId = UNKNOWN_ID;
+        state.mSystemId = UNKNOWN_ID;
 
         return state;
     }

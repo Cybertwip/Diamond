@@ -17,6 +17,13 @@
 package android.service.textservice;
 
 import android.content.Intent;
+import android.os.Binder;
+import android.text.method.WordIterator;
+import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Objects;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.view.textservice.SentenceSuggestionsInfo;
@@ -25,18 +32,31 @@ import android.view.textservice.TextInfo;
 
 /**
  * SpellCheckerService provides an abstract base class for a spell checker.
- * AOSP core/java/android/service/textservice/SpellCheckerService.java. The ISpellCheckerService binder and
- * InternalISpellCheckerSession are left out (the system never binds); onGetSentenceSuggestionsMultiple
- * (WordIterator based) is not ported.
+ * Sessions are created over the same-process service binder.
  */
 public abstract class SpellCheckerService extends android.app.Service {
 
 	public static final String SERVICE_INTERFACE = "android.service.textservice.SpellCheckerService";
 
+	private final ServiceBinder binder = new ServiceBinder();
+
 	@Override
-	public final IBinder onBind(final Intent intent) {
-		/* kein ISpellCheckerService-Stub, niemand bindet */
-		return null;
+	public final IBinder onBind(Intent intent) {
+		return binder;
+	}
+
+	/** @hide Local equivalent of ISpellCheckerService.getISpellCheckerSession. */
+	public final class ServiceBinder extends Binder {
+		private ServiceBinder() {}
+
+		public Session open(String locale, Bundle extras, int attributes) {
+			Session session = Objects.requireNonNull(createSession());
+			session.locale = locale;
+			session.extras = extras == null ? null : new Bundle(extras);
+			session.attributes = attributes;
+			session.onCreate();
+			return session;
+		}
 	}
 
 	public abstract Session createSession();
@@ -60,30 +80,68 @@ public abstract class SpellCheckerService extends android.app.Service {
 			return retval;
 		}
 
-		/* AOSP onGetSentenceSuggestionsMultiple(): no texts, or no locale of the session (getLocale() is null here, no
-		 * binder attaches the session) -> SentenceLevelAdapter.EMPTY_SENTENCE_SUGGESTIONS_INFOS, which is an empty array */
-		public SentenceSuggestionsInfo[] onGetSentenceSuggestionsMultiple(TextInfo[] textInfos, int suggestionsLimit) {
-			return new SentenceSuggestionsInfo[0];
+		private String locale;
+		private Bundle extras;
+		private int attributes;
+
+		public SentenceSuggestionsInfo[] onGetSentenceSuggestionsMultiple(TextInfo[] texts, int limit) {
+			String language = getLocale();
+			if (texts == null || texts.length == 0 || language == null || language.isEmpty())
+				return new SentenceSuggestionsInfo[0];
+			WordIterator words = new WordIterator(Locale.forLanguageTag(language.replace('_', '-')));
+			SentenceSuggestionsInfo[] result = new SentenceSuggestionsInfo[texts.length];
+			for (int i = 0; i < texts.length; i++)
+				result[i] = sentence(words, texts[i], limit);
+			return result;
 		}
 
-		/* AOSP: mInternalSession.getSupportedAttributes(), the attributes the session was created with: none here */
-		public int getSupportedAttributes() {
-			return 0;
+		private SentenceSuggestionsInfo sentence(WordIterator iterator, TextInfo text, int limit) {
+			String source = text.getText();
+			iterator.setCharSequence(source, 0, source.length());
+			ArrayList<TextInfo> words = new ArrayList<>();
+			ArrayList<Integer> starts = new ArrayList<>();
+			for (int end = iterator.following(0); end != -1; end = iterator.following(end)) {
+				int begin = iterator.getBeginning(end);
+				if (begin < 0 || begin >= end)
+					continue;
+				String word = source.substring(begin, end);
+				words.add(new TextInfo(word, text.getCookie(), word.hashCode()));
+				starts.add(begin);
+			}
+
+			SuggestionsInfo[] replies = onGetSuggestionsMultiple(words.toArray(new TextInfo[0]), limit, true);
+			if (replies == null || replies.length == 0)
+				return null;
+			// Services can reorder results. Repeated words share a sequence
+			// number, so consume at most one matching reply per occurrence.
+			HashMap<Integer, ArrayDeque<SuggestionsInfo>> pending = new HashMap<>();
+			for (SuggestionsInfo reply : replies)
+				if (reply != null)
+					pending.computeIfAbsent(reply.getSequence(), key -> new ArrayDeque<>()).add(reply);
+			int[] offsets = new int[words.size()];
+			int[] lengths = new int[words.size()];
+			SuggestionsInfo[] ordered = new SuggestionsInfo[words.size()];
+			for (int i = 0; i < words.size(); ++i) {
+				TextInfo word = words.get(i);
+				offsets[i] = starts.get(i);
+				lengths[i] = word.getText().length();
+				ArrayDeque<SuggestionsInfo> hits = pending.get(word.getSequence());
+				SuggestionsInfo hit = hits == null ? null : hits.poll();
+				if (hit != null)
+					hit.setCookieAndSequence(text.getCookie(), text.getSequence());
+				ordered[i] = hit == null ? new SuggestionsInfo(0, null) : hit;
+			}
+			return new SentenceSuggestionsInfo(ordered, offsets, lengths);
 		}
+
+		public int getSupportedAttributes() { return attributes; }
 
 		public void onCancel() {}
 
 		public void onClose() {}
 
-		/* AOSP: mInternalSession.getLocale(); the internal session is only attached by the binder (NPE
-		 * in AOSP before that), here simply null */
-		public String getLocale() {
-			return null;
-		}
+		public String getLocale() { return locale; }
 
-		/* AOSP: mInternalSession.getBundle(), see getLocale() */
-		public Bundle getBundle() {
-			return null;
-		}
+		public Bundle getBundle() { return extras; }
 	}
 }

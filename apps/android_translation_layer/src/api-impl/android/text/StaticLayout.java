@@ -9,16 +9,20 @@ public class StaticLayout extends Layout {
 	                    boolean includepad,
 	                    TextUtils.TruncateAt ellipsize, int ellipsizedWidth, int maxLines) {
 		super(source, paint, outerwidth, align, spacingmult, spacingadd);
+		includeFontPadding = includepad;
+		if (textDir != null) paragraphHeuristic = textDir;
 		mEllipsizedWidth = ellipsize != null ? ellipsizedWidth : outerwidth;
 	}
 
 	public StaticLayout(CharSequence source, TextPaint paint, int outerwidth, Alignment align, float spacingmult, float spacingadd, boolean includepad) {
 		super(source, paint, outerwidth, align, spacingmult, spacingadd);
+		includeFontPadding = includepad;
 		mEllipsizedWidth = outerwidth;
 	}
 
 	public StaticLayout(CharSequence source, int start, int end, TextPaint paint, int outerwidth, Alignment align, float spacingmult, float spacingadd, boolean includepad, TextUtils.TruncateAt ellipsize, int ellipsizedWidth) {
 		super(source, paint, outerwidth, align, spacingmult, spacingadd);
+		includeFontPadding = includepad;
 		if (ellipsize != null)
 			native_set_ellipsize(layout, ellipsize == null ? 0 : ellipsize.ordinal() + 1, ellipsizedWidth);
 		mEllipsizedWidth = ellipsize != null ? ellipsizedWidth : outerwidth;
@@ -26,6 +30,7 @@ public class StaticLayout extends Layout {
 
 	public StaticLayout(CharSequence source, int start, int end, TextPaint paint, int outerwidth, Alignment align, float spacingmult, float spacingadd, boolean includepad) {
 		super(source, paint, outerwidth, align, spacingmult, spacingadd);
+		includeFontPadding = includepad;
 		mEllipsizedWidth = outerwidth;
 	}
 
@@ -89,8 +94,8 @@ public class StaticLayout extends Layout {
 		}
 
 		/* AOSP adds the space between the font's top/bottom and its ascent/descent above the first and below
-		 * the last line; Pango's lines are the logical extents of the font, with that space (the paddings
-		 * Layout.getTopPadding()/getBottomPadding() answer are fixed), so the value is kept and not applied */
+		 * the last line; Pango's lines are the logical extents of the font, with that space (the reported padding
+		 * is computed from the actual Android font metrics) */
 		public Builder setIncludePad(boolean includepad) {
 			this.includePad = includepad;
 			return this;
@@ -162,6 +167,8 @@ public class StaticLayout extends Layout {
 			if (hyphenationFrequency >= 0)
 				layout.setHyphenation(hyphenationFrequency != 0);
 			layout.setMaxLines(maxLines, ellipsize);
+			layout.includeFontPadding = includePad;
+			if (textDir != null) layout.paragraphHeuristic = textDir;
 			layout.mUseBoundsForWidth = useBoundsForWidth;
 			layout.mFallbackLineSpacing = useLineSpacingFromFallbacks;
 			layout.mEllipsizedWidth = ellipsize != null ? ellipsizedWidth : layout.getWidth();

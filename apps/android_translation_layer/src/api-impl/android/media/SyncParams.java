@@ -115,6 +115,16 @@ public final class SyncParams {
 		}
 		return mFrameRate;
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public SyncParams() {}
+	public SyncParams() {}
+
+	// Updating a single field must preserve previously set options.
+	SyncParams merged(SyncParams update) {
+		SyncParams result = new SyncParams();
+		result.mSet = mSet | update.mSet;
+		result.mSyncSource = (update.mSet & SET_SYNC_SOURCE) == 0 ? mSyncSource : update.mSyncSource;
+		result.mAudioAdjustMode = (update.mSet & SET_AUDIO_ADJUST_MODE) == 0 ? mAudioAdjustMode : update.mAudioAdjustMode;
+		result.mTolerance = (update.mSet & SET_TOLERANCE) == 0 ? mTolerance : update.mTolerance;
+		result.mFrameRate = (update.mSet & SET_FRAME_RATE) == 0 ? mFrameRate : update.mFrameRate;
+		return result;
+	}
 }

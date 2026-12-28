@@ -3,7 +3,7 @@ package android.media;
 import android.atl.annotation.Export;
 import java.nio.ByteBuffer;
 
-public class AudioTrack implements AudioRouting {
+public class AudioTrack implements AudioRouting, VolumeAutomation {
 	public interface OnPlaybackPositionUpdateListener {
 		void onMarkerReached(AudioTrack track);
 
@@ -438,8 +438,10 @@ public class AudioTrack implements AudioRouting {
 				int count = buffer.fill(block);
 				if (count > 0) {
 					updateEffect();
-					int written = native_write(block, 0, count, volume, true);
+					float gain = volume * shapers.gain();
+					int written = native_write(block, 0, count, gain, true);
 					if (written > 0) {
+						visualize(block, 0, written, gain);
 						buffer.queued += written;
 						continue;
 					}
@@ -465,6 +467,7 @@ public class AudioTrack implements AudioRouting {
 			return;
 		native_play();
 		playbackState = PLAYSTATE_PLAYING;
+		shapers.playing(true);
 		routes.changed(this);
 		playbackOutput.update(mConfiguredAudioAttributes, pcm_handle != 0);
 		if (mode == MODE_STATIC) {
@@ -483,6 +486,7 @@ public class AudioTrack implements AudioRouting {
 		boolean wasPlaying = playbackState == PLAYSTATE_PLAYING;
 		boolean drain = wasPlaying && mode == MODE_STREAM;
 		playbackState = PLAYSTATE_STOPPED;
+		shapers.playing(false);
 		if (wasPlaying)
 			routes.changed(this);
 		staticWriter = null;
@@ -512,9 +516,11 @@ public class AudioTrack implements AudioRouting {
 	}
 
 	public synchronized void release() {
+		shapers.release();
 		routes.release();
 		playbackOutput.update(mConfiguredAudioAttributes, false);
 		playbackState = PLAYSTATE_STOPPED;
+		shapers.playing(false);
 		staticWriter = null;
 		native_stop(false);
 		synchronized (writeLock) {
@@ -622,6 +628,11 @@ public class AudioTrack implements AudioRouting {
 		return v == null ? null : java.nio.ByteBuffer.wrap(v).order(java.nio.ByteOrder.nativeOrder());
 	}
 
+	private void visualize(Object pcm, int offset, int frames, float gain) {
+		android.media.audiofx.Visualizer.onPcmWritten(sessionId, pcm, offset, frames, channelCount,
+		    encoding, sampleRateInHz, gain);
+	}
+
 	private int writeBytes(byte[] audioData, int offsetInBytes, int sizeInBytes, int writeMode) {
 		if ((writeMode != WRITE_BLOCKING) && (writeMode != WRITE_NON_BLOCKING)) {
 			return ERROR_BAD_VALUE;
@@ -641,9 +652,12 @@ public class AudioTrack implements AudioRouting {
 				return ERROR_INVALID_OPERATION;
 			int framesToWrite = sizeInBytes / frameSize();
 			updateEffect();
-			int ret = native_write(audioData, offsetInBytes, framesToWrite, volume, blocking(writeMode));
-			if (ret > 0)
+			float gain = volume * shapers.gain();
+			int ret = native_write(audioData, offsetInBytes, framesToWrite, gain, blocking(writeMode));
+			if (ret > 0) {
 				playbackHeadPosition += ret;
+				visualize(audioData, offsetInBytes, ret, gain);
+			}
 			return ret < 0 ? ret : ret * frameSize();
 		}
 	}
@@ -706,9 +720,12 @@ public class AudioTrack implements AudioRouting {
 				return ERROR_INVALID_OPERATION;
 			int framesToWrite = sizeInFloats / channelCount;
 			updateEffect();
-			int ret = native_write(audioData, offsetInFloats, framesToWrite, volume, blocking(writeMode));
-			if (ret > 0)
+			float gain = volume * shapers.gain();
+			int ret = native_write(audioData, offsetInFloats, framesToWrite, gain, blocking(writeMode));
+			if (ret > 0) {
 				playbackHeadPosition += ret;
+				visualize(audioData, offsetInFloats, ret, gain);
+			}
 			return ret < 0 ? ret : ret * channelCount;
 		}
 	}
@@ -738,9 +755,12 @@ public class AudioTrack implements AudioRouting {
 				return ERROR_INVALID_OPERATION;
 			int framesToWrite = sizeInShorts * 2 / frameSize();
 			updateEffect();
-			int ret = native_write(audioData, offsetInShorts, framesToWrite, volume, blocking(writeMode));
-			if (ret > 0)
+			float gain = volume * shapers.gain();
+			int ret = native_write(audioData, offsetInShorts, framesToWrite, gain, blocking(writeMode));
+			if (ret > 0) {
 				playbackHeadPosition += ret;
+				visualize(audioData, offsetInShorts, ret, gain);
+			}
 			return ret < 0 ? ret : ret * frameSize() / 2;
 		}
 	}
@@ -775,6 +795,7 @@ public class AudioTrack implements AudioRouting {
 		requireInitialized();
 		boolean wasPlaying = playbackState == PLAYSTATE_PLAYING;
 		playbackState = PLAYSTATE_PAUSED;
+		shapers.playing(false);
 		if (wasPlaying)
 			routes.changed(this);
 		staticWriter = null;
@@ -1394,6 +1415,11 @@ public class AudioTrack implements AudioRouting {
 	public int getAudioFormat() {
 		return audioFormat == AudioFormat.ENCODING_DEFAULT ? AudioFormat.ENCODING_PCM_16BIT : audioFormat;
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.media.VolumeShaper createVolumeShaper(android.media.VolumeShaper.Configuration arg0) { return null; }
+	private final VolumeShaper.Mixer shapers = new VolumeShaper.Mixer();
+
+	@Override public VolumeShaper createVolumeShaper(VolumeShaper.Configuration configuration) {
+		if (getState() == STATE_UNINITIALIZED)
+			throw new IllegalStateException();
+		return shapers.create(configuration);
+	}
 }

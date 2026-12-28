@@ -3,16 +3,17 @@ package android.speech;
 import android.app.Service;
 import android.content.AttributionSource;
 import android.content.Intent;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Binder;
+import java.lang.ref.WeakReference;
+import java.util.IdentityHashMap;
+import java.util.function.Consumer;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.RemoteException;
 
-/* AOSP frameworks/base core/java/android/speech/RecognitionService.java (Android 16): extends Service.
- * The public API and default bodies are taken over. ATL has no recognition system service and no binder
- * IPC to SpeechRecognizer clients (SpeechRecognizer.isRecognitionAvailable() finds no service), so like a
- * device without a recognizer nobody binds to it: onBind() returns no IRecognitionService binder, and
- * Callback/SupportCallback wrap the in-process listener interfaces instead of IRecognitionListener and
- * IRecognitionSupportCallback. */
+/** Base class for an app's recognition service. ATL supports local service bindings. */
 public abstract class RecognitionService extends Service {
 	public static final String SERVICE_INTERFACE = "android.speech.RecognitionService";
 	public static final String SERVICE_META_DATA = "android.speech";
@@ -49,10 +50,58 @@ public abstract class RecognitionService extends Service {
 		listener.onError(SpeechRecognizer.ERROR_CANNOT_LISTEN_TO_DOWNLOAD_EVENTS);
 	}
 
-	/* AOSP returns its RecognitionServiceBinder; ATL has no IRecognitionService to hand out */
-	@Override
-	public final IBinder onBind(final Intent intent) {
-		return null;
+	// A local binder cannot be used as a remote IRecognitionService proxy.
+	static final class LocalBinder extends Binder {
+		final WeakReference<RecognitionService> service;
+
+		LocalBinder(RecognitionService owner) {
+			super("android.speech.IRecognitionService");
+			service = new WeakReference<>(owner);
+		}
+	}
+
+	private final LocalBinder mBinder = new LocalBinder(this);
+	private final IdentityHashMap<SpeechRecognizer, Callback> mSessions = new IdentityHashMap<>();
+
+	@Override public final IBinder onBind(Intent intent) {
+		return mBinder;
+	}
+
+	@Override public void onDestroy() {
+		mBinder.service.clear();
+		mSessions.clear();
+		super.onDestroy();
+	}
+
+	final void start(SpeechRecognizer client, Context caller, Intent intent) {
+		if (mSessions.containsKey(client)) {
+			client.error(SpeechRecognizer.ERROR_CLIENT);
+		} else if (mSessions.size() >= getMaxConcurrentSessionsCount()) {
+			client.error(SpeechRecognizer.ERROR_RECOGNIZER_BUSY);
+		} else if (caller.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+				!= PackageManager.PERMISSION_GRANTED) {
+			client.error(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS);
+		} else {
+			Callback callback = new Callback(client, caller.getAttributionSource());
+			mSessions.put(client, callback);
+			try {
+				onStartListening(intent, callback);
+			} catch (RuntimeException e) {
+				mSessions.remove(client);
+				throw e;
+			}
+		}
+	}
+
+	final void stop(SpeechRecognizer client) {
+		Callback callback = mSessions.get(client);
+		if (callback == null) client.error(SpeechRecognizer.ERROR_CLIENT);
+		else onStopListening(callback);
+	}
+
+	final void cancel(SpeechRecognizer client) {
+		Callback callback = mSessions.remove(client);
+		if (callback != null) onCancel(callback);
 	}
 
 	public int getMaxConcurrentSessionsCount() {
@@ -60,56 +109,65 @@ public abstract class RecognitionService extends Service {
 	}
 
 	public class Callback {
-		private final RecognitionListener mListener;
+		private final SpeechRecognizer mClient;
 		private final AttributionSource mCallingAttributionSource;
 
-		private Callback(RecognitionListener listener, AttributionSource attributionSource) {
-			mListener = listener;
+		private Callback(SpeechRecognizer client, AttributionSource attributionSource) {
+			mClient = client;
 			mCallingAttributionSource = attributionSource;
 		}
 
+		private void send(boolean terminal, Consumer<RecognitionListener> event) {
+			mClient.runOnMain(() -> {
+				// Ignore callbacks from cancelled, completed, or superseded sessions.
+				if (mSessions.get(mClient) != this) return;
+				if (terminal) mSessions.remove(mClient);
+				mClient.deliver(event);
+			});
+		}
+
 		public void beginningOfSpeech() throws RemoteException {
-			mListener.onBeginningOfSpeech();
+			send(false, listener -> listener.onBeginningOfSpeech());
 		}
 
 		public void bufferReceived(byte[] buffer) throws RemoteException {
-			mListener.onBufferReceived(buffer);
+			send(false, listener -> listener.onBufferReceived(buffer));
 		}
 
 		public void endOfSpeech() throws RemoteException {
-			mListener.onEndOfSpeech();
+			send(false, listener -> listener.onEndOfSpeech());
 		}
 
 		public void error(int error) throws RemoteException {
-			mListener.onError(error);
+			send(true, listener -> listener.onError(error));
 		}
 
 		public void partialResults(Bundle partialResults) throws RemoteException {
-			mListener.onPartialResults(partialResults);
+			send(false, listener -> listener.onPartialResults(partialResults));
 		}
 
 		public void readyForSpeech(Bundle params) throws RemoteException {
-			mListener.onReadyForSpeech(params);
+			send(false, listener -> listener.onReadyForSpeech(params));
 		}
 
 		public void results(Bundle results) throws RemoteException {
-			mListener.onResults(results);
+			send(true, listener -> listener.onResults(results));
 		}
 
 		public void rmsChanged(float rmsdB) throws RemoteException {
-			mListener.onRmsChanged(rmsdB);
+			send(false, listener -> listener.onRmsChanged(rmsdB));
 		}
 
 		public void segmentResults(Bundle results) throws RemoteException {
-			mListener.onSegmentResults(results);
+			send(false, listener -> listener.onSegmentResults(results));
 		}
 
 		public void endOfSegmentedSession() throws RemoteException {
-			mListener.onEndOfSegmentedSession();
+			send(true, listener -> listener.onEndOfSegmentedSession());
 		}
 
 		public void languageDetection(Bundle results) {
-			mListener.onLanguageDetection(results);
+			send(false, listener -> listener.onLanguageDetection(results));
 		}
 
 		public int getCallingUid() {
@@ -124,7 +182,7 @@ public abstract class RecognitionService extends Service {
 	public static class SupportCallback {
 		private final RecognitionSupportCallback mCallback;
 
-		private SupportCallback(RecognitionSupportCallback callback) {
+		SupportCallback(RecognitionSupportCallback callback) {
 			this.mCallback = callback;
 		}
 

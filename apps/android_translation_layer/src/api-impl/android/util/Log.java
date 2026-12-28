@@ -97,8 +97,22 @@ public final class Log {
 	}
 
 	private static TerribleFailureHandler sWtfHandler = new TerribleFailureHandler() {
+		private final ThreadLocal<Boolean> reporting = new ThreadLocal<>();
+
 		public void onTerribleFailure(String tag, TerribleFailure what) {
-			// TODO
+			if (reporting.get() != null) return;
+			reporting.set(Boolean.TRUE);
+			try {
+				android.content.Context app = android.app.ActivityThread.currentApplication();
+				if (app == null) return;
+				android.os.DropBoxManager box = app.getSystemService(android.os.DropBoxManager.class);
+				if (box != null)
+					box.addText("data_app_wtf", tag + "\n" + getStackTraceString(what));
+			} catch (RuntimeException ignored) {
+				// Logging a failure must also work during early application startup.
+			} finally {
+				reporting.remove();
+			}
 		}
 	};
 

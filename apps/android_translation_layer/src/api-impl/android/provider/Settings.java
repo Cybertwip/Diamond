@@ -1,8 +1,12 @@
 package android.provider;
 
+import android.Manifest;
+import android.app.AppOpsManager;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Process;
 import android.util.AndroidException;
 import android.util.Slog;
 
@@ -177,18 +181,17 @@ public class Settings {
 		public static boolean putString(ContentResolver cr, String key, String value) {
 			throw new SecurityException("Permission denial: writing to settings requires " + "android.permission.WRITE_SETTINGS");
 		}
-		/* AOSP: null when the setting is not set, which none is here */
 		public static String getString(ContentResolver cr, String key) {
-			return null;
+			if ("font_scale".equals(key))
+				return String.valueOf(getFloatOrNull(cr, key));
+			Integer value = getIntOrNull(cr, key);
+			return value == null ? null : value.toString();
 		}
 
 		private final static String TAG = "Settings$System";
 
-		/* AOSP Settings.System.canWrite -> isCallingPackageAllowedToWriteSettings: true only once the user
-		 * granted WRITE_SETTINGS (app op). ATL has no such grant and no Settings.System.put*, so the app
-		 * sees the state of a fresh install: not allowed. */
 		public static boolean canWrite(Context context) {
-			return false;
+			return allowed(context, AppOpsManager.OPSTR_WRITE_SETTINGS, Manifest.permission.WRITE_SETTINGS);
 		}
 		public static final Uri CONTENT_URI = Uri.parse("content://settings/system");
 
@@ -368,8 +371,22 @@ public class Settings {
 		}
 	}
 
+	private static boolean allowed(Context context, String op, String permission) {
+		String pkg = context.getOpPackageName();
+		if (pkg == null)
+			return false;
+		AppOpsManager ops = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
+		if (ops == null)
+			return false;
+		int mode = ops.checkOpNoThrow(op, Process.myUid(), pkg);
+		return mode == AppOpsManager.MODE_ALLOWED || (mode == AppOpsManager.MODE_DEFAULT
+				&& context.checkCallingOrSelfPermission(permission) == PackageManager.PERMISSION_GRANTED);
+	}
+
 	public static boolean canDrawOverlays(Context context) {
-		return true;
+		return allowed(context, AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, Manifest.permission.SYSTEM_ALERT_WINDOW)
+				|| context.checkSelfPermission("android.permission.SYSTEM_APPLICATION_OVERLAY")
+						== PackageManager.PERMISSION_GRANTED;
 	}
 
 	/* AOSP Settings.ACTION_APPLICATION_DETAILS_SETTINGS */

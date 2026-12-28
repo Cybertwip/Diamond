@@ -56,11 +56,8 @@ import java.util.concurrent.Executor;
  * via IPC. Use {@link BluetoothAdapter#getProfileProxy} to get the BluetoothCsipSetCoordinator
  * proxy object.
  */
-/*
- * ATL: this proxy has no binder service behind it (ATL has no Bluetooth service), so it is never
- * attached. Each method keeps the code path AOSP takes while getService() is null; the service branches,
- * the AIDL types and the binder callback plumbing are left out.
- */
+/* A local binder may supply common profile queries. Profile-specific
+ * operations require the platform service that BlueZ does not publish. */
 public final class BluetoothCsipSetCoordinator implements BluetoothProfile, AutoCloseable {
     private static final String TAG = BluetoothCsipSetCoordinator.class.getSimpleName();
 
@@ -192,6 +189,7 @@ public final class BluetoothCsipSetCoordinator implements BluetoothProfile, Auto
     public static final int GROUP_ID_INVALID = -1;
 
     private final BluetoothAdapter mAdapter;
+    private volatile BluetoothProfile mService;
     /**
      * Create a BluetoothCsipSetCoordinator proxy object for interacting with the local Bluetooth
      * CSIS service.
@@ -214,6 +212,8 @@ public final class BluetoothCsipSetCoordinator implements BluetoothProfile, Auto
     /** @hide */
     @Override
     public void close() {
+        mCloseGuard.close();
+        onServiceDisconnected();
         mAdapter.closeProfileProxy(this);
     }
 
@@ -221,14 +221,14 @@ public final class BluetoothCsipSetCoordinator implements BluetoothProfile, Auto
     @Override
     @RequiresNoPermission
     public void onServiceConnected(IBinder service) {
-        // no service binder in ATL
+        mService = BluetoothAdapter.localProfile(service, "android.bluetooth.IBluetoothCsipSetCoordinator");
     }
 
     /** @hide */
     @Override
     @RequiresNoPermission
     public void onServiceDisconnected() {
-        // no service binder in ATL
+        mService = null;
     }
 
     /** @hide */
@@ -322,6 +322,9 @@ public final class BluetoothCsipSetCoordinator implements BluetoothProfile, Auto
     @Override
     @RequiresPermission(allOf = {"android.permission.BLUETOOTH_CONNECT", BLUETOOTH_PRIVILEGED})
     public @NonNull List<BluetoothDevice> getConnectedDevices() {
+        BluetoothProfile service = mService;
+        if (service != null)
+            return service.getConnectedDevices();
         if (VDBG) log("getConnectedDevices()");
         Log.w(TAG, "Proxy not attached to service");
         if (DBG) log(Log.getStackTraceString(new Throwable()));
@@ -334,6 +337,9 @@ public final class BluetoothCsipSetCoordinator implements BluetoothProfile, Auto
     @RequiresPermission(allOf = {"android.permission.BLUETOOTH_CONNECT", BLUETOOTH_PRIVILEGED})
     @NonNull
     public List<BluetoothDevice> getDevicesMatchingConnectionStates(@NonNull int[] states) {
+        BluetoothProfile service = mService;
+        if (service != null)
+            return service.getDevicesMatchingConnectionStates(states);
         if (VDBG) log("getDevicesMatchingStates(states=" + Arrays.toString(states) + ")");
         Log.w(TAG, "Proxy not attached to service");
         if (DBG) log(Log.getStackTraceString(new Throwable()));
@@ -346,6 +352,9 @@ public final class BluetoothCsipSetCoordinator implements BluetoothProfile, Auto
     @RequiresPermission(allOf = {"android.permission.BLUETOOTH_CONNECT", BLUETOOTH_PRIVILEGED})
     @BluetoothProfile.BtProfileState
     public int getConnectionState(@Nullable BluetoothDevice device) {
+        BluetoothProfile service = mService;
+        if (service != null)
+            return service.getConnectionState(device);
         if (VDBG) log("getState(" + device + ")");
         Log.w(TAG, "Proxy not attached to service");
         if (DBG) log(Log.getStackTraceString(new Throwable()));

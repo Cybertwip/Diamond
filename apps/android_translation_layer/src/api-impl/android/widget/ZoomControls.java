@@ -6,11 +6,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.AlphaAnimation;
 
-/**
- * AOSP ZoomControls (android16 core/java/android/widget/ZoomControls.java). AOSP inflates R.layout.zoom_controls, which is
- * not part of the AOSP sources (it is generated into framework-res with the zoom_plus/zoom_minus bitmaps); the two
- * ZoomButtons are created in code instead, without images.
- */
+/** Framework zoom controls built directly from the platform button drawables. */
 public class ZoomControls extends LinearLayout {
 	private final ZoomButton mZoomIn;
 	private final ZoomButton mZoomOut;
@@ -25,6 +21,8 @@ public class ZoomControls extends LinearLayout {
 		setOrientation(HORIZONTAL);
 		mZoomIn = new ZoomButton(context);
 		mZoomOut = new ZoomButton(context);
+		mZoomIn.setImageResource(com.android.internal.R.drawable.btn_plus);
+		mZoomOut.setImageResource(com.android.internal.R.drawable.btn_minus);
 		addView(mZoomIn, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 		addView(mZoomOut, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 	}

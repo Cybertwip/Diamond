@@ -8,7 +8,7 @@ import java.util.concurrent.Executor;
 /* AOSP BugreportManager (frameworks/base/core/java/android/os). It talks to the native dumpstate service, which ATL
  * does not have: the argument checks are AOSP's, a bug report cannot be taken, so startConnectivityBugreport()
  * reports BUGREPORT_ERROR_RUNTIME through the callback (as DumpstateListener.onError() would for a failed
- * dumpstate run) and cancelBugreport() has nothing to cancel. */
+ * dumpstate run). Cancellation still requires the service's privileged caller checks. */
 public final class BugreportManager {
 	private final Context mContext;
 
@@ -48,5 +48,9 @@ public final class BugreportManager {
 		executor.execute(() -> callback.onError(BugreportCallback.BUGREPORT_ERROR_RUNTIME));
 	}
 
-	public void cancelBugreport() {}
+	public void cancelBugreport() {
+		// BugreportManagerServiceImpl permits allowlisted DUMP callers or a
+		// carrier-privileged package. ATL grants neither role.
+		throw new SecurityException(mContext.getOpPackageName());
+	}
 }

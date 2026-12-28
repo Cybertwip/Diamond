@@ -22,6 +22,37 @@ public class SurfaceFramesTest extends TestCase {
 		holder = view.getHolder();
 	}
 
+	public void testFrameObserversAndRemoval() {
+		SurfaceControl control = view.getSurfaceControl();
+		java.util.ArrayList<SurfaceControl.JankData> frames = new java.util.ArrayList<>();
+		SurfaceControl.OnJankDataListenerRegistration registration = control.addOnJankDataListener(frames::addAll);
+		holder.unlockCanvasAndPost(holder.lockHardwareCanvas());
+		assertEquals(1, frames.size());
+		assertTrue(frames.get(0).getFrameIntervalNanos() > 0);
+		assertTrue(frames.get(0).getActualAppFrameTimeNanos() >= 0);
+		registration.removeAfter(frames.get(0).getVsyncId());
+		holder.unlockCanvasAndPost(holder.lockHardwareCanvas());
+		assertEquals(1, frames.size());
+		registration.release();
+	}
+
+	public void testQueuedFrameObserver() {
+		RootSurfaceControl root = new RootSurfaceControl();
+		java.util.ArrayList<Runnable> queue = new java.util.ArrayList<>();
+		java.util.ArrayList<SurfaceControl.JankData> frames = new java.util.ArrayList<>();
+		SurfaceControl.OnJankDataListenerRegistration registration = root.registerOnJankDataListener(queue::add, frames::addAll);
+		root.frames.finish(root.frames.begin());
+		root.frames.finish(root.frames.begin());
+		registration.flush();
+		assertEquals(1, queue.size());
+		queue.remove(0).run();
+		assertEquals(2, frames.size());
+		root.frames.finish(root.frames.begin());
+		registration.release();
+		queue.remove(0).run();
+		assertEquals(2, frames.size());
+	}
+
 	public void testBufferSizeAndSinglePost() {
 		holder.setFixedSize(80, 60);
 		assertEquals(new Rect(0, 0, 80, 60), holder.getSurfaceFrame());
@@ -47,6 +78,69 @@ public class SurfaceFramesTest extends TestCase {
 		assertEquals(160, canvas.getWidth());
 		assertEquals(96, canvas.getHeight());
 		holder.unlockCanvasAndPost(canvas);
+	}
+
+	public void testChildBuffersAndMergedTransactions() {
+		SurfaceControl base = view.getSurfaceControl();
+		SurfaceControl child = new SurfaceControl.Builder().setParent(base).setName("content")
+				.setBufferSize(40, 30).setFormat(PixelFormat.RGBA_8888).setOpaque(true).setHidden(true).build();
+		Surface target = new Surface(child);
+		try (SurfaceControl.Transaction t = new SurfaceControl.Transaction();
+				SurfaceControl.Transaction extra = new SurfaceControl.Transaction()) {
+			assertTrue(target.isValid());
+			assertTrue(target.widget != holder.getSurface().widget);
+			assertEquals(PixelFormat.RGBX_8888, target.atl_format);
+			Rect crop = new Rect(1, 2, 24, 26);
+			t.setBufferSize(child, 80, 64).setCrop(child, crop).setPosition(child, 3, 5).show(child);
+			crop.setEmpty();
+			extra.setLayer(child, 2).setAlpha(child, 0.4f).setBufferSize(child, 70, 50);
+			t.merge(extra);
+			extra.apply();
+			assertEquals(40, child.getWidth());
+			t.apply();
+			assertEquals(70, child.getWidth());
+			assertEquals(50, child.getHeight());
+			assertEquals(new Rect(1, 2, 24, 26), target.atlView.getClipBounds());
+			Canvas frame = target.lockHardwareCanvas();
+			assertEquals(70, frame.getWidth());
+			assertEquals(50, frame.getHeight());
+			frame.drawColor(Color.BLUE);
+			target.unlockCanvasAndPost(frame);
+			assertEquals(160, view.bufferWidth());
+			t.setCrop(child, null).reparent(child, null).hide(child).apply();
+			assertNull(target.atlView.getClipBounds());
+			t.reparent(child, base).show(child).apply();
+			t.setBufferSize(child, 12, 12).reparent(child, child);
+			try {
+				t.apply();
+				fail();
+			} catch (IllegalArgumentException expected) {}
+			assertEquals(70, child.getWidth());
+		} finally {
+			target.release();
+			child.release();
+		}
+		assertFalse(child.isValid());
+		assertTrue(base.isValid());
+	}
+
+	public void testFrameRateRequestsAndClosedTransaction() {
+		Surface surface = holder.getSurface();
+		surface.setFrameRate(30, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+		assertEquals(30f, view.getRequestedFrameRate(), 0f);
+		surface.setFrameRate(new Surface.FrameRateParams.Builder().setDesiredRateRange(50, 50).build());
+		assertEquals(50f, view.getRequestedFrameRate(), 0f);
+		surface.clearFrameRate();
+		assertTrue(Float.isNaN(view.getRequestedFrameRate()));
+		try {
+			surface.setFrameRate(Float.NaN, 1);
+			fail();
+		} catch (IllegalArgumentException expected) {}
+		SurfaceControl.Transaction t = new SurfaceControl.Transaction();
+		t.setBufferSize(view.getSurfaceControl(), 50, 20);
+		t.close();
+		try { t.apply(); fail(); } catch (IllegalStateException expected) {}
+		assertEquals(160, view.bufferWidth());
 	}
 
 	public void testCallbacksAndVisibility() {

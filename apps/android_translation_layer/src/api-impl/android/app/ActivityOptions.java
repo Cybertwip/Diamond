@@ -8,12 +8,28 @@ import android.view.View;
 
 public class ActivityOptions {
 
+	// Only the local activity path shares element snapshots. Do not parcel Views.
+	static final String SCENE_NAMES = "atl:scene.names";
+	static final String SCENE_IMAGES = "atl:scene.images";
+	public static final int ANIM_CUSTOM = 1;
+	public static final int ANIM_SCENE_TRANSITION = 5;
+	public static final String KEY_ANIM_ENTER_RES_ID = "android:activity.animEnterRes";
+	public static final String KEY_ANIM_EXIT_RES_ID = "android:activity.animExitRes";
+	public static final String KEY_ANIM_BACKGROUND_COLOR = "android:activity.backgroundColor";
+	private int mEnter, mExit, mBackground;
+	private Bundle mScene;
+
+	@SafeVarargs
 	public static ActivityOptions makeSceneTransitionAnimation(Activity activity, Pair<View, String>... pairs) {
-		return new ActivityOptions();
+		ActivityOptions opts = new ActivityOptions();
+		if (!activity.getWindow().hasFeature(android.view.Window.FEATURE_ACTIVITY_TRANSITIONS)) return opts;
+		opts.mAnimationType = ANIM_SCENE_TRANSITION;
+		opts.mScene = activity.captureSharedElements(pairs);
+		return opts;
 	}
 
 	public static ActivityOptions makeSceneTransitionAnimation(Activity activity, View view, String name) {
-		return new ActivityOptions();
+		return makeSceneTransitionAnimation(activity, Pair.create(view, name));
 	}
 
 	/**
@@ -29,16 +45,19 @@ public class ActivityOptions {
 	 * the activity is displayed.
 	 */
 	public static ActivityOptions makeCustomAnimation(Context context, int enterResId, int exitResId, int backgroundColor) {
-		/* activity transitions are not animated */
-		return new ActivityOptions();
+		ActivityOptions opts = new ActivityOptions();
+		opts.mAnimationType = ANIM_CUSTOM;
+		opts.mEnter = enterResId;
+		opts.mExit = exitResId;
+		opts.mBackground = backgroundColor;
+		return opts;
 	}
 
 	public static ActivityOptions makeBasic() {
 		return new ActivityOptions();
 	}
 
-	/* AOSP keys and animation types (ActivityOptions, ComponentOptions) for toBundle(); ATL does not animate
-	 * activity starts, the values are kept for toBundle(), update() and the getters only */
+	/* AOSP keys and animation types (ActivityOptions, ComponentOptions) for toBundle(). */
 	public static final String KEY_LAUNCH_BOUNDS = "android:activity.launchBounds";
 	public static final String KEY_ANIM_TYPE = "android:activity.animType";
 	public static final String KEY_ANIM_START_X = "android:activity.animStartX";
@@ -124,6 +143,10 @@ public class ActivityOptions {
 	public void update(ActivityOptions otherOptions) {
 		mUsageTimeReport = otherOptions.mUsageTimeReport;
 		mAnimationType = otherOptions.mAnimationType;
+		mScene = otherOptions.mScene == null ? null : new Bundle(otherOptions.mScene);
+		mEnter = otherOptions.mEnter;
+		mExit = otherOptions.mExit;
+		mBackground = otherOptions.mBackground;
 		switch (otherOptions.mAnimationType) {
 			case ANIM_SCALE_UP:
 			case ANIM_CLIP_REVEAL:
@@ -148,6 +171,14 @@ public class ActivityOptions {
 		if (mUsageTimeReport != null)
 			b.putParcelable(KEY_USAGE_TIME_REPORT, mUsageTimeReport);
 		switch (mAnimationType) {
+			case ANIM_CUSTOM:
+				b.putInt(KEY_ANIM_ENTER_RES_ID, mEnter);
+				b.putInt(KEY_ANIM_EXIT_RES_ID, mExit);
+				b.putInt(KEY_ANIM_BACKGROUND_COLOR, mBackground);
+				break;
+			case ANIM_SCENE_TRANSITION:
+				b.putAll(mScene);
+				break;
 			case ANIM_SCALE_UP:
 			case ANIM_CLIP_REVEAL:
 				b.putInt(KEY_ANIM_START_X, mStartX);

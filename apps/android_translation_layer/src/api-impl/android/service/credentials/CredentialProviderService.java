@@ -33,8 +33,7 @@ import android.os.OutcomeReceiver;
 /**
  * Service to be extended by credential providers (AOSP CredentialProviderService).
  *
- * <p>ATL has no ICredentialProviderService stub: the system credential manager never binds
- * to the provider, so only the lifecycle, the constants and the abstract hooks are ported.
+ * A bound same-process client can submit requests with cancellation and outcome callbacks.
  */
 public abstract class CredentialProviderService extends Service {
 	/** AOSP CredentialProviderService.EXTRA_CREATE_CREDENTIAL_REQUEST */
@@ -99,13 +98,38 @@ public abstract class CredentialProviderService extends Service {
 		mHandler = new Handler(Looper.getMainLooper(), null, true);
 	}
 
-	/**
-	 * AOSP CredentialProviderService.onBind returns the ICredentialProviderService binder for
-	 * SERVICE_INTERFACE; no ICredentialProviderService stub, nobody binds.
-	 */
+	/** @hide Same-process provider endpoint. All outcomes belong to the implementing service. */
+	public final class ProviderBinder extends android.os.Binder {
+		private ProviderBinder() {}
+
+		public CancellationSignal beginGet(BeginGetCredentialRequest request,
+		        OutcomeReceiver<BeginGetCredentialResponse, GetCredentialException> callback) {
+			return dispatch(signal -> onBeginGetCredential(request, signal, callback));
+		}
+
+		public CancellationSignal beginCreate(BeginCreateCredentialRequest request,
+		        OutcomeReceiver<BeginCreateCredentialResponse, CreateCredentialException> callback) {
+			return dispatch(signal -> onBeginCreateCredential(request, signal, callback));
+		}
+
+		public CancellationSignal clear(ClearCredentialStateRequest request,
+		        OutcomeReceiver<Void, ClearCredentialStateException> callback) {
+			return dispatch(signal -> onClearCredentialState(request, signal, callback));
+		}
+
+		private CancellationSignal dispatch(java.util.function.Consumer<CancellationSignal> operation) {
+			CancellationSignal signal = new CancellationSignal();
+			if (mHandler == null || !mHandler.post(() -> operation.accept(signal)))
+				signal.cancel();
+			return signal;
+		}
+	}
+
+	private final ProviderBinder binder = new ProviderBinder();
+
 	@Override
 	public final IBinder onBind(@NonNull Intent intent) {
-		return null;
+		return SERVICE_INTERFACE.equals(intent.getAction()) ? binder : null;
 	}
 
 	/** AOSP CredentialProviderService.onBeginGetCredential */

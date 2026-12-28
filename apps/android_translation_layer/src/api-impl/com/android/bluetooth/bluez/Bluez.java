@@ -25,6 +25,7 @@ public final class Bluez implements BluezBus.Listener {
 	public interface Observer {
 		void onInterfaceAdded(String path, String iface, Map<String, Object> properties);
 		void onInterfaceRemoved(String path, String iface, Map<String, Object> lastProperties);
+		default void onDeviceDisconnected(String path, String reason) {}
 		void onPropertiesChanged(String path, String iface, Map<String, Object> changed, String[] invalidated);
 		/* BlueZ went away (present false) or came (back) with a new object tree */
 		void onReset(boolean present);
@@ -144,7 +145,11 @@ public final class Bluez implements BluezBus.Listener {
 	@Override
 	@SuppressWarnings("unchecked")
 	public void onSignal(String path, String iface, String member, Object[] args) {
-		if ("org.freedesktop.DBus.ObjectManager".equals(iface) && "InterfacesAdded".equals(member)) {
+		if (DEVICE.equals(iface) && "Disconnected".equals(member)) {
+			if (args.length > 0 && args[0] instanceof String)
+				for (Observer o : observers())
+					o.onDeviceDisconnected(path, (String) args[0]);
+		} else if ("org.freedesktop.DBus.ObjectManager".equals(iface) && "InterfacesAdded".equals(member)) {
 			String objectPath = (String)args[0];
 			Map<String, Map<String, Object>> added = (Map<String, Map<String, Object>>)args[1];
 			synchronized (this) {
@@ -224,6 +229,19 @@ public final class Bluez implements BluezBus.Listener {
 	}
 
 	public static Object[] dict(Object... keysAndValues) {
+		// These options go to the native D-Bus writer as a{sv}.
+		if ((keysAndValues.length & 1) != 0)
+			throw new IllegalArgumentException();
+		java.util.HashSet<String> keys = new java.util.HashSet<>();
+		for (int i = 0; i < keysAndValues.length; i += 2) {
+			if (!(keysAndValues[i] instanceof String) || !keys.add((String) keysAndValues[i])
+			    || !(keysAndValues[i + 1] instanceof Object[]))
+				throw new IllegalArgumentException();
+			Object[] variant = (Object[]) keysAndValues[i + 1];
+			if (variant.length != 2 || !(variant[0] instanceof String)
+			    || ((String) variant[0]).isEmpty() || variant[1] == null)
+				throw new IllegalArgumentException();
+		}
 		return keysAndValues;
 	}
 

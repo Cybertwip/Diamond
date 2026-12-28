@@ -2,6 +2,8 @@ package android.widget;
 
 import android.atl.annotation.Export;
 import android.content.Context;
+import android.content.res.TypedArray;
+import com.android.internal.R;
 import android.util.AttributeSet;
 import java.util.Calendar;
 
@@ -35,6 +37,10 @@ public class DatePicker extends FrameLayout {
 
 	public DatePicker(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
 		super(context, attrs, defStyleAttr, defStyleRes);
+		TypedArray settings = context.obtainStyledAttributes(attrs, R.styleable.DatePicker, defStyleAttr, defStyleRes);
+		int firstDay = settings.getInt(R.styleable.DatePicker_firstDayOfWeek, 0);
+		settings.recycle();
+		if (firstDay != 0) setFirstDayOfWeek(firstDay);
 	}
 
 	/* GTK draws the picker (the native widget of this view), FrameLayout has no children to measure it
@@ -92,18 +98,18 @@ public class DatePicker extends FrameLayout {
 	}
 
 	public void init(int year, int monthOfYear, int dayOfMonth, OnDateChangedListener listener) {
+		// Reinitialization is silent, including when replacing an existing listener.
+		on_date_changed_listener = null;
 		updateDate(year, monthOfYear, dayOfMonth);
 		setOnDateChangedListener(listener);
 	}
 
-	/* AOSP DatePickerCalendarDelegate.setFirstDayOfWeek()/getFirstDayOfWeek(): 0 means the first day of the locale; an invalid day
-	 * of week is ignored. ATL's calendar does not draw the week header from it. */
-	private int mFirstDayOfWeek = 0;
+	// Zero is the internal locale default. The public setter takes a Calendar weekday.
+	private int mFirstDayOfWeek;
 
 	public void setFirstDayOfWeek(int firstDayOfWeek) {
-		if (firstDayOfWeek != 0 && (firstDayOfWeek < Calendar.SUNDAY || firstDayOfWeek > Calendar.SATURDAY)) {
-			return;
-		}
+		if (firstDayOfWeek < Calendar.SUNDAY || firstDayOfWeek > Calendar.SATURDAY)
+			throw new IllegalArgumentException("firstDayOfWeek must be between 1 and 7");
 		mFirstDayOfWeek = firstDayOfWeek;
 	}
 
@@ -170,14 +176,23 @@ public class DatePicker extends FrameLayout {
 
 	/* AOSP DatePickerCalendarDelegate (the default mode of DatePicker): the spinners and the calendar view are not shown
 	 * separately, setCalendarViewShown()/setSpinnersShown() do nothing and the getters return false */
+	@Deprecated
+	public CalendarView getCalendarView() {
+		throw new UnsupportedOperationException("Not supported by calendar-mode DatePicker");
+	}
+
+	@Deprecated
 	public void setCalendarViewShown(boolean shown) {}
 
+	@Deprecated
 	public boolean getCalendarViewShown() {
 		return false;
 	}
 
+	@Deprecated
 	public void setSpinnersShown(boolean shown) {}
 
+	@Deprecated
 	public boolean getSpinnersShown() {
 		return false;
 	}

@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.util.HashMap;
 import java.util.Objects;
 import java.util.StringTokenizer;
 
@@ -106,6 +107,28 @@ public class TrafficStats {
 	public static long getUidTcpTxSegments(int uid) { return UNSUPPORTED; }
 	public static long getUidUdpRxPackets(int uid) { return UNSUPPORTED; }
 	public static long getUidUdpTxPackets(int uid) { return UNSUPPORTED; }
-	public static void incrementOperationCount(int operationCount) {}
-	public static void incrementOperationCount(int tag, int operationCount) {}
+
+	/* Android charges operations to the calling app, even with a thread UID override.
+	 * ATL runs one app per process, so keep tag totals local. They do not imply any
+	 * number of bytes or packets on a shared interface. */
+	private static final HashMap<Integer, Long> sOperations = new HashMap<>();
+
+	public static void incrementOperationCount(int operationCount) {
+		incrementOperationCount(getThreadStatsTag(), operationCount);
+	}
+
+	public static void incrementOperationCount(int tag, int operationCount) {
+		if (operationCount < 0) throw new IllegalArgumentException("operation count can only be incremented");
+		if (tag == 0) throw new IllegalArgumentException("operation count must have specific tag");
+		if (operationCount == 0) return;
+		synchronized (sOperations) {
+			sOperations.merge(tag, (long) operationCount, Long::sum);
+		}
+	}
+
+	static long getOperationCount(int tag) {
+		synchronized (sOperations) {
+			return sOperations.getOrDefault(tag, 0L);
+		}
+	}
 }

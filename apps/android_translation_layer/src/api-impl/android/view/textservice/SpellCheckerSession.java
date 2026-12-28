@@ -1,21 +1,28 @@
 package android.view.textservice;
 
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.os.IBinder;
+import android.service.textservice.SpellCheckerService;
+import java.util.ArrayDeque;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-/**
- * AOSP frameworks/base core/java/android/view/textservice/SpellCheckerSession.java, reduced.
- *
- * A session with a spell checker service. TextServicesManager.newSpellCheckerSession()
- * returns null in ATL (no spell checker service), so apps never get one. A session that
- * is never connected to a service, as here, queues requests and delivers no results
- * (AOSP SpellCheckerSessionListenerImpl before onServiceConnected()).
- */
-public class SpellCheckerSession {
-
+/** Serializes requests to an in-process spell checker and delivers results on the caller's executor. */
+public class SpellCheckerSession implements AutoCloseable {
 	public static final String SERVICE_META_DATA = "android.view.textservice.scs";
 
 	private final SpellCheckerInfo mSpellCheckerInfo;
-	private final TextServicesManager mTextServicesManager;
+	private final ArrayDeque<Runnable> pending = new ArrayDeque<>();
+	private final ExecutorService worker = Executors.newSingleThreadExecutor();
+	private SpellCheckerService.Session session;
+	private Context context;
+	private ServiceConnection connection;
+	private boolean closed;
+	private int generation;
 	private final SpellCheckerSessionListener mSpellCheckerSessionListener;
 	private final Executor mExecutor;
 
@@ -26,28 +33,111 @@ public class SpellCheckerSession {
 			throw new NullPointerException();
 		}
 		mSpellCheckerInfo = info;
-		mTextServicesManager = tsm;
 		mSpellCheckerSessionListener = listener;
 		mExecutor = executor;
 	}
 
-	/* AOSP SpellCheckerSessionListenerImpl.isDisconnected(): mState != STATE_CONNECTED;
-	 * never connected here */
-	public boolean isSessionDisconnected() {
-		return true;
+	boolean bind(Context app, String locale, SpellCheckerSessionParams params) {
+		context = app;
+		connection = new ServiceConnection() {
+			@Override public void onServiceConnected(ComponentName name, IBinder binder) {
+				if (!(binder instanceof SpellCheckerService.ServiceBinder)) {
+					close();
+					return;
+				}
+				SpellCheckerService.ServiceBinder service = (SpellCheckerService.ServiceBinder) binder;
+				connected(service.open(locale, params.getExtras(), params.getSupportedAttributes()));
+			}
+			@Override public void onServiceDisconnected(ComponentName name) { close(); }
+			@Override public void onNullBinding(ComponentName name) { close(); }
+			@Override public void onBindingDied(ComponentName name) { close(); }
+		};
+		Intent intent = new Intent(SpellCheckerService.SERVICE_INTERFACE).setComponent(mSpellCheckerInfo.getComponent());
+		if (app.bindService(intent, connection, Context.BIND_AUTO_CREATE))
+			return !closed;
+		connection = null;
+		close();
+		return false;
+	}
+
+	synchronized void connected(SpellCheckerService.Session value) {
+		if (closed || session != null) {
+			value.onClose();
+			return;
+		}
+		session = value;
+		while (!pending.isEmpty())
+			worker.execute(pending.remove());
+	}
+
+	public synchronized boolean isSessionDisconnected() {
+		return closed || session == null;
 	}
 
 	public SpellCheckerInfo getSpellChecker() {
 		return mSpellCheckerInfo;
 	}
 
-	public void cancel() {
+	public synchronized void cancel() {
+		if (closed)
+			return;
+		generation++;
+		pending.clear();
+		if (session != null)
+			worker.execute(session::onCancel);
 	}
 
-	public void close() {
+	@Override public void close() {
+		ServiceConnection bound;
+		synchronized (this) {
+			if (closed)
+				return;
+			closed = true;
+			generation++;
+			pending.clear();
+			if (session != null)
+				worker.execute(session::onClose);
+			worker.shutdown();
+			session = null;
+			bound = connection;
+			connection = null;
+		}
+		if (bound != null)
+			context.unbindService(bound);
+	}
+
+	private synchronized void submit(java.util.function.Function<SpellCheckerService.Session, Runnable> request) {
+		if (closed)
+			return;
+		int ticket = generation;
+		Runnable task = () -> {
+			SpellCheckerService.Session target;
+			synchronized (this) {
+				if (closed || generation != ticket)
+					return;
+				target = session;
+			}
+			Runnable delivery = request.apply(target);
+			mExecutor.execute(() -> {
+				synchronized (this) {
+					if (closed || generation != ticket)
+						return;
+				}
+				delivery.run();
+			});
+		};
+		if (session == null)
+			pending.add(task);
+		else
+			worker.execute(task);
 	}
 
 	public void getSentenceSuggestions(TextInfo[] textInfos, int suggestionsLimit) {
+		TextInfo[] texts = textInfos.clone();
+		submit(service -> {
+			SentenceSuggestionsInfo[] results = service.onGetSentenceSuggestionsMultiple(texts, suggestionsLimit);
+			return () -> mSpellCheckerSessionListener.onGetSentenceSuggestions(results);
+		});
 	}
 
 	@Deprecated
@@ -57,9 +147,13 @@ public class SpellCheckerSession {
 
 	@Deprecated
 	public void getSuggestions(TextInfo[] textInfos, int suggestionsLimit, boolean sequentialWords) {
+		TextInfo[] texts = textInfos.clone();
+		submit(service -> {
+			SuggestionsInfo[] results = service.onGetSuggestionsMultiple(texts, suggestionsLimit, sequentialWords);
+			return () -> mSpellCheckerSessionListener.onGetSuggestions(results);
+		});
 	}
 
-	/* AOSP SpellCheckerSession.SpellCheckerSessionParams: parameters used to create a SpellCheckerSession */
 	public static class SpellCheckerSessionParams {
 		private final java.util.Locale mLocale;
 		private final boolean mShouldReferToSpellCheckerLanguageSettings;

@@ -502,9 +502,10 @@ public final class MediaRouter2 {
 			}
 		}
 
-		/* AOSP: asks the impl whether this app started the transfer; no transfer is ever started here */
 		public boolean wasTransferInitiatedBySelf() {
-			return false;
+			RoutingSessionInfo info = getRoutingSessionInfo();
+			return Objects.equals(android.os.Process.myUserHandle(), info.getTransferInitiatorUserHandle())
+			    && Objects.equals(mContext.getPackageName(), info.getTransferInitiatorPackageName());
 		}
 
 		@NonNull

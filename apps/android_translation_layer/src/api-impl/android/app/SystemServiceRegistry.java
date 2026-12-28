@@ -58,6 +58,8 @@ import android.nfc.NfcManager;
 import android.os.BatteryManager;
 import android.os.DropBoxManager;
 import android.os.PowerManager;
+import android.os.PowerWhitelistManager;
+import android.os.health.SystemHealthManager;
 import android.os.UserManager;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -221,6 +223,20 @@ public final class SystemServiceRegistry {
             @Override
             public PowerManager createService(ContextImpl ctx) {
                 return new PowerManager();
+            }});
+
+        registerService(Context.POWER_WHITELIST_MANAGER, PowerWhitelistManager.class,
+                new CachedServiceFetcher<PowerWhitelistManager>() {
+            @Override
+            public PowerWhitelistManager createService(ContextImpl ctx) {
+                return new PowerWhitelistManager();
+            }});
+
+        registerService(Context.SYSTEM_HEALTH_SERVICE, SystemHealthManager.class,
+                new CachedServiceFetcher<SystemHealthManager>() {
+            @Override
+            public SystemHealthManager createService(ContextImpl ctx) {
+                return new SystemHealthManager();
             }});
 
         registerService(Context.DISPLAY_SERVICE, DisplayManager.class,
@@ -518,7 +534,7 @@ public final class SystemServiceRegistry {
                 new CachedServiceFetcher<UsageStatsManager>() {
             @Override
             public UsageStatsManager createService(ContextImpl ctx) {
-                return new UsageStatsManager();
+                return new UsageStatsManager(ctx);
             }});
 
         registerService(Context.STORAGE_STATS_SERVICE, StorageStatsManager.class,

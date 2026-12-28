@@ -79,35 +79,35 @@ public final class SQLiteGlobal {
 	 * Gets the default journal mode when WAL is not in use.
 	 */
 	public static String getDefaultJournalMode() {
-		return "delete";
+		return android.os.SystemProperties.get("debug.sqlite.journalmode", "delete");
 	}
 
 	/**
 	 * Gets the journal size limit in bytes.
 	 */
 	public static int getJournalSizeLimit() {
-		return 10000;
+		return android.os.SystemProperties.getInt("debug.sqlite.journalsizelimit", 10000);
 	}
 
 	/**
 	 * Gets the default database synchronization mode when WAL is not in use.
 	 */
 	public static String getDefaultSyncMode() {
-		return "normal";
+		return android.os.SystemProperties.get("debug.sqlite.syncmode", "normal");
 	}
 
 	/**
 	 * Gets the database synchronization mode when in WAL mode.
 	 */
 	public static String getWALSyncMode() {
-		return "normal";
+		return android.os.SystemProperties.get("debug.sqlite.wal.syncmode", "normal");
 	}
 
 	/**
 	 * Gets the WAL auto-checkpoint integer in database pages.
 	 */
 	public static int getWALAutoCheckpoint() {
-		int value = 1000;
+		int value = android.os.SystemProperties.getInt("debug.sqlite.wal.autocheckpoint", 1000);
 		return Math.max(1, value);
 	}
 
@@ -115,7 +115,7 @@ public final class SQLiteGlobal {
 	 * Gets the connection pool size when in WAL mode.
 	 */
 	public static int getWALConnectionPoolSize() {
-		int value = 10;
+		int value = android.os.SystemProperties.getInt("debug.sqlite.wal.poolsize", 10);
 		return Math.max(2, value);
 	}
 }

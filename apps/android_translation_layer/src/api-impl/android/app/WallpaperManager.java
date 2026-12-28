@@ -12,6 +12,10 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Handler;
+import android.os.IBinder;
+import android.os.Bundle;
+import android.service.wallpaper.WallpaperService.Engine;
+import android.view.WindowInsets;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import java.io.ByteArrayOutputStream;
@@ -299,11 +303,79 @@ public class WallpaperManager {
 		if (minimumWidth <= 0 || minimumHeight <= 0) throw new IllegalArgumentException("dimensions");
 		width = Math.max(minimumWidth, resources().getDisplayMetrics().widthPixels);
 		height = Math.max(minimumHeight, resources().getDisplayMetrics().heightPixels);
+		for (Engine engine : engines.values().toArray(new Engine[0]))
+			engine.resize(width, height);
 	}
-	// Live wallpaper windows have no host in the desktop portal.
-	public void setDisplayPadding(Rect padding) {}
-	public void setWallpaperOffsets(android.os.IBinder windowToken, float xOffset, float yOffset) {}
-	public void setWallpaperOffsetSteps(float xStep, float yStep) {}
-	public void clearWallpaperOffsets(android.os.IBinder windowToken) {}
-	public void sendWallpaperCommand(android.os.IBinder windowToken, String action, int x, int y, int z, android.os.Bundle extras) {}
+	private final Map<IBinder, Engine> engines = new IdentityHashMap<>();
+	private float xStep = -1;
+	private float yStep = -1;
+	private Rect displayPadding;
+
+	/** @hide */
+	public void attachEngine(IBinder token, Engine engine) {
+		if (engines.containsKey(token))
+			throw new IllegalArgumentException();
+		engines.put(token, engine);
+		if (displayPadding != null)
+			engine.onApplyWindowInsets(new WindowInsets(new Rect(displayPadding)));
+	}
+
+	/** @hide */
+	public void detachEngine(IBinder token, Engine engine) {
+		if (engines.get(token) == engine)
+			engines.remove(token);
+	}
+
+	/** @hide */
+	public void reportEngineColors(IBinder token, WallpaperColors colors) {
+		Engine engine = engines.get(token);
+		if (engine == null)
+			return;
+		int flags = engine.getWallpaperFlags();
+		Map<OnColorsChangedListener, Handler> snapshot;
+		synchronized (this) {
+			snapshot = new IdentityHashMap<>(listeners);
+		}
+		for (Map.Entry<OnColorsChangedListener, Handler> entry : snapshot.entrySet()) {
+			entry.getValue().post(() -> {
+				synchronized (WallpaperManager.this) {
+					if (listeners.get(entry.getKey()) != entry.getValue())
+						return;
+				}
+				if (engines.get(token) == engine)
+					entry.getKey().onColorsChanged(colors, flags);
+			});
+		}
+	}
+
+	public void setDisplayPadding(Rect padding) {
+		if (padding.left < 0 || padding.right < 0 || padding.top < 0 || padding.bottom < 0)
+			throw new IllegalArgumentException();
+		displayPadding = new Rect(padding);
+		for (Engine engine : engines.values().toArray(new Engine[0]))
+			engine.onApplyWindowInsets(new WindowInsets(new Rect(padding)));
+	}
+
+	public void setWallpaperOffsets(IBinder token, float x, float y) {
+		Engine engine = engines.get(token);
+		if (engine != null)
+			engine.dispatchOffsets(x, y, xStep, yStep);
+	}
+
+	public void setWallpaperOffsetSteps(float xStep, float yStep) {
+		this.xStep = xStep;
+		this.yStep = yStep;
+	}
+
+	public void clearWallpaperOffsets(IBinder token) {
+		Engine engine = engines.get(token);
+		if (engine != null)
+			engine.dispatchOffsets(0, 0, -1, -1);
+	}
+
+	public void sendWallpaperCommand(IBinder token, String action, int x, int y, int z, Bundle extras) {
+		Engine engine = engines.get(token);
+		if (engine != null)
+			engine.onCommand(action, x, y, z, extras == null ? null : new Bundle(extras), false);
+	}
 }

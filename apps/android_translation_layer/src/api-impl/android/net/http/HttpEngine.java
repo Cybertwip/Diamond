@@ -10,10 +10,13 @@ import android.content.Context;
 import android.net.Network;
 
 import java.io.IOException;
+import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLConnection;
 import java.net.URLStreamHandlerFactory;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
 
@@ -44,6 +47,10 @@ public abstract class HttpEngine {
 		private boolean mEnableBrotli;
 		private int mHttpCacheMode = HTTP_CACHE_DISABLED;
 		private long mHttpCacheMaxSize;
+		// CronetEngineBuilderWrapper applies each options block in call order
+		// at build time. Keep its validation even on the URLConnection backend,
+		// which has no QUIC transport or configurable DNS cache.
+		private final ArrayList<Runnable> mOptionChecks = new ArrayList<>();
 
 		public Builder(@NonNull Context context) {
 			mContext = context;
@@ -132,31 +139,58 @@ public abstract class HttpEngine {
 
 		@NonNull
 		public Builder setQuicOptions(@NonNull QuicOptions quicOptions) {
+			mOptionChecks.add(() -> Objects.requireNonNull(quicOptions));
 			return this;
 		}
 
 		@NonNull
 		public Builder setDnsOptions(@NonNull DnsOptions dnsOptions) {
+			mOptionChecks.add(() -> {
+				// The wire format stores DNS durations as signed milliseconds.
+				// Duration.toMillis rejects unrepresentable values.
+				if (dnsOptions.getPersistHostCachePeriod() != null)
+					dnsOptions.getPersistHostCachePeriod().toMillis();
+				DnsOptions.StaleDnsOptions stale = dnsOptions.getStaleDnsOptions();
+				if (stale != null) {
+					if (stale.getFreshLookupTimeout() != null) stale.getFreshLookupTimeout().toMillis();
+					if (stale.getMaxExpiredDelay() != null) stale.getMaxExpiredDelay().toMillis();
+				}
+			});
 			return this;
 		}
 
 		@NonNull
 		public Builder setConnectionMigrationOptions(
-				@NonNull ConnectionMigrationOptions connectionMigrationOptions) {
+				@NonNull ConnectionMigrationOptions options) {
+			mOptionChecks.add(() -> {
+				int path = options.getPathDegradationMigration();
+				if (path != ConnectionMigrationOptions.MIGRATION_OPTION_UNSPECIFIED
+						&& path != ConnectionMigrationOptions.MIGRATION_OPTION_ENABLED
+						&& options.getAllowNonDefaultNetworkUsage() == ConnectionMigrationOptions.MIGRATION_OPTION_ENABLED) {
+					throw new IllegalArgumentException("Unable to turn on non-default network usage "
+							+ "without path degradation migration!");
+				}
+			});
 			return this;
 		}
 
 		@NonNull
 		public HttpEngine build() {
+			for (Runnable check : mOptionChecks) check.run();
 			return new HttpUrlConnectionEngine(mUserAgent != null ? mUserAgent : getDefaultUserAgent(),
 			                                   mHttpCacheMode != HTTP_CACHE_DISABLED);
 		}
 	}
 
-	/* AOSP: ApiVersion.getCronetVersion(), the Cronet build; there is none on ATL */
+	/* Identify the actual URLConnection implementation. Boot classes on ART
+	 * may lack package metadata, in which case identify the hosting runtime. */
 	@NonNull
 	public static String getVersionString() {
-		return "ATL-HttpURLConnection";
+		Package backend = HttpURLConnection.class.getPackage();
+		String version = backend == null ? null : backend.getImplementationVersion();
+		if (version != null) return "ATL-HttpURLConnection/" + version;
+		return "ATL-HttpURLConnection (" + System.getProperty("java.vm.name")
+				+ " " + System.getProperty("java.vm.version") + ")";
 	}
 
 	public abstract void shutdown();

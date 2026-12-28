@@ -345,10 +345,11 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		return new WindowManagerImpl();
 	}
 
-	/* AOSP Activity.getVoiceInteractor(): the interactor of the voice interaction session the activity runs in,
-	 * null for an activity that is not part of one. ATL has no voice interaction service, so no activity is. */
+	private VoiceInteractor localVoice;
+
 	public VoiceInteractor getVoiceInteractor() {
-		return null;
+		VoiceInteractor current = localVoice;
+		return current == null || current.isDestroyed() ? null : current;
 	}
 
 	/* AOSP: the package of the activity that started this one with startActivityForResult(); null if that one
@@ -825,6 +826,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 						return;
 					}
 					activity.mLaunchedFromPackage = getPackageName();
+					activity.applyLaunchOptions(options);
 					/* like AOSP, a negative request code asks for no result */
 					if (requestCode >= 0) {
 						activity.resultRequest = new ResultRequest(Activity.this, who, requestCode);
@@ -1153,6 +1155,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 		@Override
 		public void onDump(String prefix, java.io.FileDescriptor fd, java.io.PrintWriter writer, String[] args) {
+			Activity.this.dump(prefix, fd, writer, args);
 		}
 
 		@Override
@@ -1764,8 +1767,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 			else
 				enter = null;
 		}
-		if (enter != null)
-			entering.getWindow().getDecorView().startAnimation(enter);
+		if (enter != null) {
+			if (entering.enterPostponed)
+				entering.delayedEnter = enter;
+			else
+				entering.getWindow().getDecorView().startAnimation(enter);
+		}
 		leavingAnimation = exit;
 		leavingDuration = Math.max(exit != null ? exit.computeDurationHint() : 0, opening && enter != null ? enter.computeDurationHint() : 0);
 		return (int)leavingDuration;
@@ -1823,9 +1830,22 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 	public native boolean isTaskRoot();
 
-	public void postponeEnterTransition() {}
+	private boolean enterPostponed;
+	private Animation delayedEnter;
+	private Bundle pendingElements;
 
-	public void startPostponedEnterTransition() {}
+	public void postponeEnterTransition() {
+		enterPostponed = true;
+	}
+
+	public void startPostponedEnterTransition() {
+		if (!enterPostponed) return;
+		enterPostponed = false;
+		Animation enter = delayedEnter;
+		delayedEnter = null;
+		if (enter != null && !destroyed) getWindow().getDecorView().startAnimation(enter);
+		dispatchSharedElements();
+	}
 
 	/* AOSP: mParent != null */
 	public boolean isChild() {
@@ -2556,6 +2576,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	@Export
 	final void performResume() {
 		if (localParent == null) ActivityManager.records.resumed(this);
+		android.app.usage.UsageStatsManager.atlReportActivity(this, android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED, null);
 		resumedForTask = true;
 		if (!clientVisible) setVisible(false);
 		/* the activities of an app share one GtkWindow, which knows only the Window of the activity that
@@ -2572,6 +2593,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		mFragments.execPendingActions();
 		onPostResume();
 		dispatchActivityPostResumed();
+		dispatchSharedElements();
 		/* AOSP's NfcService polls while the screen is on; ATL's NFC adapter while the app is in front */
 		com.android.server.nfc.NeardAdapter.onActivityResumed(this);
 	}
@@ -2579,6 +2601,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	@Export
 	final void performPause() {
 		resumedForTask = false;
+		android.app.usage.UsageStatsManager.atlReportActivity(this, android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED, null);
 		dispatchActivityPrePaused();
 		mFragments.dispatchPause();
 		onPause();
@@ -2590,6 +2613,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	 * stopped, after onStop() for apps targeting API 28 and later, before it for older ones */
 	@Export
 	final void performStop(boolean saveState) {
+		android.app.usage.UsageStatsManager.atlReportActivity(this, android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED, null);
 		// Disallow entering picture-in-picture after the activity has been stopped
 		mCanEnterPictureInPicture = false;
 		saveState = saveState && !finishing;
@@ -2640,6 +2664,11 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 	@Export
 	final void performDestroy() {
+		stopLocalVoiceInteraction();
+		android.app.usage.UsageStatsManager.atlReportActivity(this, android.app.usage.UsageEvents.Event.ACTIVITY_DESTROYED, null);
+		delayedEnter = null;
+		pendingElements = null;
+		enterPostponed = false;
 		if (localParent == null) ActivityManager.records.destroyed(this);
 		if (!mChangingConfigurations) {
 			resultHost.owner = null;
@@ -2727,7 +2756,28 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		return window != null ? window.getCurrentFocus() : null;
 	}
 
-	public void setProgressBarIndeterminateVisibility(boolean indeterminate) {}
+	public void setProgressBarIndeterminateVisibility(boolean visible) {
+		getWindow().setFeatureInt(Window.FEATURE_INDETERMINATE_PROGRESS,
+				visible ? Window.PROGRESS_VISIBILITY_ON : Window.PROGRESS_VISIBILITY_OFF);
+	}
+
+	public final void setProgressBarVisibility(boolean visible) {
+		getWindow().setFeatureInt(Window.FEATURE_PROGRESS,
+				visible ? Window.PROGRESS_VISIBILITY_ON : Window.PROGRESS_VISIBILITY_OFF);
+	}
+
+	public final void setProgressBarIndeterminate(boolean indeterminate) {
+		getWindow().setFeatureInt(Window.FEATURE_PROGRESS,
+				indeterminate ? Window.PROGRESS_INDETERMINATE_ON : Window.PROGRESS_INDETERMINATE_OFF);
+	}
+
+	public final void setProgress(int progress) {
+		getWindow().setFeatureInt(Window.FEATURE_PROGRESS, Window.PROGRESS_START + progress);
+	}
+
+	public final void setSecondaryProgress(int progress) {
+		getWindow().setFeatureInt(Window.FEATURE_PROGRESS, Window.PROGRESS_SECONDARY_START + progress);
+	}
 
 	public int getChangingConfigurations() {
 		return mConfigChangeFlags;
@@ -2929,7 +2979,11 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	}
 
 	@Override
-	public void onWindowAttributesChanged(WindowManager.LayoutParams params) {}
+	public void onWindowAttributesChanged(WindowManager.LayoutParams params) {
+		View decor = window == null ? null : window.peekDecorView();
+		if (decor != null && decor.isAttachedToWindow() && decor.getParent() != null)
+			getWindowManager().updateViewLayout(decor, params);
+	}
 
 	@Override
 	public void onAttachedToWindow() {}
@@ -3365,9 +3419,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		throw new PackageManager.NameNotFoundException(requestedComponent.flattenToString() + " is not a VR listener service");
 	}
 
-	/* AOSP Activity.setLocusContext(): tells the system's shortcut, content capture and usage services what the
-	 * activity shows; ATL has none of them to tell */
+	/* Keep the locus associated with the activity in the application's usage history.
+	 * The additional bundle is intended for the content capture service only. */
 	public void setLocusContext(@Nullable LocusId locusId, @Nullable Bundle bundle) {
+		android.app.usage.UsageStatsManager.atlReportActivity(this, android.app.usage.UsageEvents.Event.LOCUS_ID_SET, locusId);
 	}
 
 	/* AOSP Activity.startActionMode(): the decor view starts it */
@@ -3469,6 +3524,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	/* AOSP Activity.requestShowKeyboardShortcuts(): a broadcast ACTION_SHOW_KEYBOARD_SHORTCUTS to the package of
 	 * SystemUI (config_systemUIServiceComponent). ATL has no SystemUI, nobody receives the broadcast. */
 	public final void requestShowKeyboardShortcuts() {
+		// Keep the explicit SystemUI destination even on desktops without the service.
+		sendBroadcast(new Intent(Intent.ACTION_SHOW_KEYBOARD_SHORTCUTS).setPackage("com.android.systemui"));
+	}
+
+	public final void dismissKeyboardShortcutsHelper() {
+		sendBroadcast(new Intent(Intent.ACTION_DISMISS_KEYBOARD_SHORTCUTS).setPackage("com.android.systemui"));
 	}
 
 	/* AOSP Activity.onProvideKeyboardShortcuts(): one group, named with the label of the application, with the
@@ -3661,9 +3722,104 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 		return onNavigateUp();
 	}
 
-	public void setExitSharedElementCallback(SharedElementCallback callback) {}
+	private SharedElementCallback enterCallback = SharedElementCallback.NULL_CALLBACK;
+	private SharedElementCallback exitCallback = SharedElementCallback.NULL_CALLBACK;
 
-	public void setEnterSharedElementCallback(SharedElementCallback callback) {}
+	public void setExitSharedElementCallback(SharedElementCallback callback) {
+		exitCallback = callback == null ? SharedElementCallback.NULL_CALLBACK : callback;
+	}
+
+	public void setEnterSharedElementCallback(SharedElementCallback callback) {
+		enterCallback = callback == null ? SharedElementCallback.NULL_CALLBACK : callback;
+	}
+
+	Bundle captureSharedElements(android.util.Pair<View, String>[] pairs) {
+		java.util.ArrayList<String> names = new java.util.ArrayList<>();
+		java.util.Map<String, View> elements = new java.util.LinkedHashMap<>();
+		if (pairs != null) for (android.util.Pair<View, String> pair : pairs) {
+			if (pair.second == null || pair.first == null) throw new IllegalArgumentException();
+			names.add(pair.second);
+			elements.put(pair.second, pair.first);
+		}
+		exitCallback.onMapSharedElements(names, elements);
+		java.util.ArrayList<android.os.Parcelable> images = new java.util.ArrayList<>();
+		java.util.ArrayList<View> views = new java.util.ArrayList<>();
+		for (java.util.Iterator<String> it = names.iterator(); it.hasNext();) {
+			View view = elements.get(it.next());
+			if (view == null) { it.remove(); continue; }
+			views.add(view);
+			android.graphics.Matrix matrix = new android.graphics.Matrix();
+			view.transformMatrixToGlobal(matrix);
+			android.graphics.RectF bounds = new android.graphics.RectF(0, 0, view.getWidth(), view.getHeight());
+			matrix.mapRect(bounds);
+			images.add(exitCallback.onCaptureSharedElementSnapshot(view, matrix, bounds));
+		}
+		Bundle scene = new Bundle();
+		scene.putStringArrayList(ActivityOptions.SCENE_NAMES, new java.util.ArrayList<>(names));
+		scene.putParcelableArrayList(ActivityOptions.SCENE_IMAGES, images);
+		exitCallback.onSharedElementStart(names, views, null);
+		exitCallback.onSharedElementEnd(names, views, null);
+		return scene;
+	}
+
+	void applyLaunchOptions(Bundle options) {
+		if (options == null) return;
+		int type = options.getInt(ActivityOptions.KEY_ANIM_TYPE, ActivityOptions.ANIM_UNDEFINED);
+		if (type == ActivityOptions.ANIM_CUSTOM) {
+			overridePendingTransition(options.getInt(ActivityOptions.KEY_ANIM_ENTER_RES_ID),
+					options.getInt(ActivityOptions.KEY_ANIM_EXIT_RES_ID),
+					options.getInt(ActivityOptions.KEY_ANIM_BACKGROUND_COLOR));
+		} else if (type == ActivityOptions.ANIM_SCENE_TRANSITION) {
+			pendingElements = new Bundle(options);
+		}
+	}
+
+	private static void findSharedViews(View v, java.util.Map<String, View> elements) {
+		if (v.getVisibility() != View.VISIBLE) return;
+		String name = v.getTransitionName();
+		if (name != null) elements.put(name, v);
+		if (v instanceof ViewGroup) {
+			ViewGroup group = (ViewGroup)v;
+			for (int i = 0; i < group.getChildCount(); i++) findSharedViews(group.getChildAt(i), elements);
+		}
+	}
+
+	void dispatchSharedElements() {
+		if (enterPostponed || pendingElements == null || destroyed || window == null) return;
+		Bundle scene = pendingElements;
+		pendingElements = null;
+		java.util.ArrayList<String> keys = scene.getStringArrayList(ActivityOptions.SCENE_NAMES);
+		java.util.ArrayList<android.os.Parcelable> images = scene.getParcelableArrayList(ActivityOptions.SCENE_IMAGES);
+		if (keys == null || images == null || keys.size() != images.size()) return;
+		java.util.Map<String, View> elements = new java.util.LinkedHashMap<>();
+		findSharedViews(getWindow().getDecorView(), elements);
+		elements.keySet().retainAll(keys);
+		java.util.ArrayList<String> names = new java.util.ArrayList<>(keys);
+		SharedElementCallback cb = enterCallback;
+		cb.onMapSharedElements(names, elements);
+		java.util.ArrayList<View> views = new java.util.ArrayList<>();
+		java.util.ArrayList<View> snapshots = new java.util.ArrayList<>();
+		for (java.util.Iterator<String> it = names.iterator(); it.hasNext();) {
+			String name = it.next();
+			View element = elements.get(name);
+			int index = keys.indexOf(name);
+			if (element == null || index < 0) { it.remove(); continue; }
+			views.add(element);
+			android.os.Parcelable image = images.get(index);
+			snapshots.add(image == null ? null : cb.onCreateSnapshotView(element.getContext(), image));
+		}
+		cb.onSharedElementsArrived(names, views, new SharedElementCallback.OnSharedElementsReadyListener() {
+			private boolean ready;
+			@Override public void onSharedElementsReady() {
+				runOnUiThread(() -> {
+					if (ready || destroyed) return;
+					ready = true;
+					cb.onSharedElementStart(names, views, snapshots);
+					cb.onSharedElementEnd(names, views, snapshots);
+				});
+			}
+		});
+	}
 
 	/* AOSP Activity members whose work is done by ActivityClient/ActivityTaskManager (no such service on the desktop):
 	 * what ActivityClient returns without a system server, and the state ActivityRecord would keep */
@@ -3672,14 +3828,51 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 
 	public boolean isImmersive() { return mImmersive; }
 	public void setImmersive(boolean i) { mImmersive = i; }
-	public final boolean isHandoffEnabled() { return false; }
-	public final boolean isHandoffFullTaskRecreationAllowed() { return false; }
-	public final void setHandoffEnabled(boolean handoffEnabled, boolean allowFullTaskRecreation) {}
-	public boolean isLocalVoiceInteractionSupported() { return false; }
-	public boolean isVoiceInteraction() { return false; }
-	public boolean isVoiceInteractionRoot() { return false; }
-	public void startLocalVoiceInteraction(Bundle privateOptions) {}
-	public void stopLocalVoiceInteraction() {}
+	private boolean handoffEnabled, fullTaskHandoff;
+	public final boolean isHandoffEnabled() { return handoffEnabled; }
+	public final boolean isHandoffFullTaskRecreationAllowed() { return fullTaskHandoff; }
+	public final void setHandoffEnabled(boolean handoffEnabled, boolean allowFullTaskRecreation) {
+		this.handoffEnabled = handoffEnabled;
+		fullTaskHandoff = handoffEnabled && allowFullTaskRecreation;
+	}
+	public boolean isLocalVoiceInteractionSupported() {
+		return android.service.voice.VoiceInteractionService.isLocalInteractionSupported(this);
+	}
+
+	public boolean isVoiceInteraction() {
+		return getVoiceInteractor() != null;
+	}
+
+	public boolean isVoiceInteractionRoot() {
+		// Only the initiating activity owns an in-process interaction.
+		return localVoice != null && !localVoice.isDestroyed();
+	}
+
+	public void startLocalVoiceInteraction(Bundle privateOptions) {
+		if (destroyed || finishing || localVoice != null)
+			return;
+		VoiceInteractor voice = android.service.voice.VoiceInteractionService.createLocalInteraction(this, privateOptions);
+		if (voice == null)
+			return;
+		localVoice = voice;
+		if (!voice.registerOnDestroyedCallback(this::runOnUiThread, () -> {
+			if (localVoice == voice) {
+				localVoice = null;
+				onLocalVoiceInteractionStopped();
+			}
+		})) {
+			localVoice = null;
+			return;
+		}
+		onLocalVoiceInteractionStarted();
+	}
+
+	public void stopLocalVoiceInteraction() {
+		VoiceInteractor voice = localVoice;
+		if (voice != null)
+			voice.destroy();
+	}
+
 	public void onLocalVoiceInteractionStarted() {}
 	public void onLocalVoiceInteractionStopped() {}
 	public void requestOpenInBrowserEducation() {}
@@ -3687,7 +3880,29 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
 	public void setInheritShowWhenLocked(boolean inheritShowWhenLocked) {}
 	public void setShouldDockBigOverlays(boolean shouldDockBigOverlays) { mShouldDockBigOverlays = shouldDockBigOverlays; }
 	public boolean shouldDockBigOverlays() { return mShouldDockBigOverlays; }
-	public boolean showAssist(Bundle args) { return false; }
+	public boolean showAssist(Bundle args) {
+		if (!isResumed() || isFinishing() || isDestroyed()) return false;
+		// Never broadcast application data. Only an explicitly selected assistant may receive it.
+		String selection = android.provider.Settings.Secure.getString(getContentResolver(), "assistant");
+		if (selection == null || selection.isEmpty()) return false;
+		ComponentName assistant = ComponentName.unflattenFromString(selection);
+		if (assistant == null || !assistant.getPackageName().equals(getPackageName())) return false;
+		Intent target = new Intent(Intent.ACTION_ASSIST).setComponent(assistant);
+		if (getPackageManager().resolveActivity(target, 0) == null) return false;
+		if (args != null) target.putExtras(args);
+		Bundle data = new Bundle();
+		getApplication().dispatchOnProvideAssistData(this, data);
+		onProvideAssistData(data);
+		target.putExtra(Intent.EXTRA_ASSIST_CONTEXT, data)
+				.putExtra(Intent.EXTRA_ASSIST_PACKAGE, getPackageName())
+				.putExtra(Intent.EXTRA_ASSIST_UID, android.os.Process.myUid());
+		try {
+			startActivity(target);
+			return true;
+		} catch (android.content.ActivityNotFoundException unavailable) {
+			return false;
+		}
+	}
 	public void showLockTaskEscapeMessage() {}
 	public void startLockTask() {}
 	public void stopLockTask() {}

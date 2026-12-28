@@ -290,11 +290,28 @@ public class Typeface {
 	}
 
 	public static Typeface createFromFamiliesWithDefault(FontFamily[] families) {
-		return DEFAULT;
+		return createFromFamiliesWithDefault(families, -1, -1);
 	}
 
-	public static Typeface createFromFamiliesWithDefault(FontFamily[] families, int dummy1, int dummy2) {
-		return createFromFamiliesWithDefault(families);
+	public static Typeface createFromFamiliesWithDefault(FontFamily[] families, int weight, int italic) {
+		return createFromFamiliesWithDefault(families, null, weight, italic);
+	}
+
+	public static Typeface createFromFamiliesWithDefault(FontFamily[] families, String fallback, int weight, int italic) {
+		CustomFallbackBuilder builder = null;
+		android.graphics.fonts.FontStyle first = null;
+		for (FontFamily family : families) {
+			android.graphics.fonts.FontFamily resolved = family.resolved();
+			if (resolved == null) continue;
+			if (builder == null) {
+				builder = new CustomFallbackBuilder(resolved);
+				first = resolved.getFont(0).getStyle();
+			} else builder.addCustomFallback(resolved);
+		}
+		if (builder == null) return getSystemDefaultTypeface(fallback);
+		if (fallback != null) builder.setSystemFallback(fallback);
+		return builder.setStyle(new android.graphics.fonts.FontStyle(
+				weight < 0 ? first.getWeight() : weight, italic < 0 ? first.getSlant() : italic)).build();
 	}
 
 	public int getWeight() {

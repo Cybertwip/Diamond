@@ -216,9 +216,22 @@ public final class DisplayManager {
 	public static final int MATCH_CONTENT_FRAMERATE_SEAMLESSS_ONLY = 1;
 	public static final int MATCH_CONTENT_FRAMERATE_ALWAYS = 2;
 
-	/* AOSP getMatchContentFrameRateUserPreference(): DisplayManagerService's default switching type is
-	 * SWITCHING_TYPE_WITHIN_GROUPS, which toMatchContentFrameRateSetting() maps to SEAMLESSS_ONLY */
+	// Settings.Secure.MATCH_CONTENT_FRAME_RATE. ATL passes read-only user
+	// preferences through the launcher's atl.settings.secure properties.
 	public int getMatchContentFrameRateUserPreference() {
-		return MATCH_CONTENT_FRAMERATE_SEAMLESSS_ONLY;
+		String value = System.getProperty("atl.settings.secure.match_content_frame_rate");
+		if (value == null)
+			return MATCH_CONTENT_FRAMERATE_SEAMLESSS_ONLY;
+		try {
+			switch (Integer.parseInt(value)) {
+				case 0: return MATCH_CONTENT_FRAMERATE_NEVER;
+				case 1:
+				case 3: return MATCH_CONTENT_FRAMERATE_SEAMLESSS_ONLY;
+				case 2: return MATCH_CONTENT_FRAMERATE_ALWAYS;
+				default: return MATCH_CONTENT_FRAMERATE_UNKNOWN;
+			}
+		} catch (NumberFormatException ignored) {
+			return MATCH_CONTENT_FRAMERATE_SEAMLESSS_ONLY;
+		}
 	}
 }

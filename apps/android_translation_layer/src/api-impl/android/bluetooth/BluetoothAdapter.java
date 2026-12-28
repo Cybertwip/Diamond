@@ -465,6 +465,16 @@ public final class BluetoothAdapter {
 
 	/* ---- profiles ---- */
 
+	// Equivalent of Stub.asInterface for in-process implementations of
+	// the common profile queries. A foreign or dead binder cannot supply
+	// connection state, and ATL does not publish a remote AIDL proxy.
+	static BluetoothProfile localProfile(android.os.IBinder service, String descriptor) {
+		if (service == null || !service.isBinderAlive())
+			return null;
+		android.os.IInterface owner = service.queryLocalInterface(descriptor);
+		return owner instanceof BluetoothProfile ? (BluetoothProfile) owner : null;
+	}
+
 	// BlueZ delivers adapter power changes on AdapterService's worker. Keep
 	// the connection alive across a power cycle and notify on the main thread.
 	static final class ProfileConnection {

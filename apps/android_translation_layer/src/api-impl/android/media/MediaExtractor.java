@@ -283,17 +283,44 @@ public final class MediaExtractor {
 		checkNotReleased();
 		return new java.util.ArrayList<>();
 	}
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public android.media.MediaExtractor.CasInfo getCasInfo(int arg0) { return null; }
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public void setMediaCas(android.media.MediaCas arg0) {  }
 
-    /* AOSP 16 API; no backing hardware/service in ATL */
-    public static final class CasInfo {
-        public byte[] getPrivateData() { return null; }
-        public android.media.MediaCas.Session getSession() { return null; }
-        public int getSystemId() { return 0; }
-    }
+	public CasInfo getCasInfo(int index) {
+		Map<String, Object> format = getTrackFormatNative(index);
+		Integer system = (Integer)format.get("ca-system-id");
+		if (system == null) return null;
+		ByteBuffer source = (ByteBuffer)format.get("ca-private-data");
+		byte[] data = null;
+		if (source != null) {
+			ByteBuffer bytes = source.duplicate();
+			bytes.rewind();
+			data = new byte[bytes.remaining()];
+			bytes.get(data);
+		}
+		// No CA service can supply a session. Expose only the container's metadata.
+		return new CasInfo(system, null, data);
+	}
+
+	public synchronized void setMediaCas(MediaCas mediaCas) {
+		checkNotReleased();
+		java.util.Objects.requireNonNull(mediaCas);
+		throw new UnsupportedOperationException();
+	}
+
+	public static final class CasInfo {
+		private final int systemId;
+		private final MediaCas.Session session;
+		private final byte[] privateData;
+
+		CasInfo(int systemId, MediaCas.Session session, byte[] privateData) {
+			this.systemId = systemId;
+			this.session = session;
+			this.privateData = privateData;
+		}
+
+		public byte[] getPrivateData() { return privateData; }
+		public MediaCas.Session getSession() { return session; }
+		public int getSystemId() { return systemId; }
+	}
 
     /* AOSP 16 API; no backing hardware/service in ATL */
     public static final class MetricsConstants {

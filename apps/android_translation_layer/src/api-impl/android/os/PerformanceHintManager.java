@@ -28,9 +28,15 @@ public final class PerformanceHintManager {
 	public static class Session implements java.io.Closeable {
 		private Session() {}
 
-		public void updateTargetWorkDuration(long targetDurationNanos) {}
+		public void updateTargetWorkDuration(long targetDurationNanos) {
+			if (targetDurationNanos <= 0)
+				throw new IllegalArgumentException("targetDurationNanos");
+		}
 
-		public void reportActualWorkDuration(long actualDurationNanos) {}
+		public void reportActualWorkDuration(long actualDurationNanos) {
+			if (actualDurationNanos <= 0)
+				throw new IllegalArgumentException("actualDurationNanos");
+		}
 
 		/* AOSP reportActualWorkDuration(WorkDuration): the checks, then the (absent) HAL gets the report */
 		public void reportActualWorkDuration(WorkDuration workDuration) {
