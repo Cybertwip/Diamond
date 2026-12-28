@@ -2,7 +2,7 @@
 //! A signed offer can be discovered in the background. Only the explicit
 //! Download action starts staging, and only the early installer writes slots.
 use diamond_j36::localization::translate as tr;
-use super::{fit_text, shared_dashboard::Rect, text_width, Screen};
+use super::{fit_text, shared_dashboard::{hints, Rect}, text_width, Screen};
 use std::{
     fs,
     io::{BufRead, BufReader},
@@ -14,6 +14,9 @@ use std::{
 };
 
 const CLIENT: &str = "/opt/diamond/runtime/usr/bin/diamond-ota";
+const RESTART_TITLE: &str = "Restarting to install";
+const RESTART_ACTION: &str = "Restart Later";
+const HINT_PREFIX: i32 = 24 + 6; // Dashboard button badge and label gap.
 // Count only time with the verified prompt visible and able to accept input.
 const RESTART_DELAY: Duration = Duration::from_secs(10);
 const MAX_OFFER_BYTES: usize = 32 << 10; // Matches diamond-ota, including 128 component offers.
@@ -480,8 +483,23 @@ impl Updates {
         }
     }
 
+    // Leave the full tap target on touch dashboards. On a controller the
+    // standard Y hint fits beside the title, or below the bar on narrow screens.
+    fn restart_title_room(&self, width: i32) -> Option<i32> {
+        if self.state != State::Ready || cfg!(feature = "touch-dashboard") {
+            return None;
+        }
+        let hint = HINT_PREFIX + text_width(tr(RESTART_ACTION), 1);
+        let room = width - 34 - 16 - hint - 20;
+        (text_width(tr(RESTART_TITLE), 1) <= room).then_some(room)
+    }
+
     pub fn bounds(&self, w: i32, h: i32) -> Option<Rect> {
         let (x, y, width) = bounds(w, h);
+        if self.restart_title_room(width).is_some() {
+            let height = 104;
+            return Some(Rect { x, y: (h - height) / 2, w: width, h: height });
+        }
         self.visible().then_some(Rect {
             x, y, w: width, h: if self.state == State::Download { 110 } else { 166 },
         })
@@ -492,7 +510,7 @@ impl Updates {
             State::Idle => return,
             State::Offer => ("An update is available", "Download"),
             State::Download => ("Downloading update", ""),
-            State::Ready => ("Restarting to install", "Restart Later"),
+            State::Ready => (RESTART_TITLE, RESTART_ACTION),
             State::Failed => ("Update paused", "Try again"),
         };
         let (title, action) = (tr(title), tr(action));
@@ -500,8 +518,11 @@ impl Updates {
         let (top, bottom) = if screen.light { (0xf5f9ff, 0xe0ecfb) } else { (0x243950, 0x122030) };
         screen.rounded_colors(x, y, w, h, 16, top, bottom);
         screen.rounded_colors(x + 18, y + 18, 5, 24, 2, 0x53b9ff, 0x297df8);
-        let scale = if text_width(title, 2) <= w - 44 { 2 } else { 1 };
-        screen.text_case(x + 34, y + 20, title, scale, 0xf0f6ff);
+        let title_room = self.restart_title_room(w);
+        let inline = title_room.is_some();
+        let scale = if text_width(title, 2) <= title_room.unwrap_or(w - 44) { 2 } else { 1 };
+        let title_y = if inline { y + 18 + (24 - 7 * scale) / 2 } else { y + 20 };
+        screen.text_case(x + 34, title_y, title, scale, 0xf0f6ff);
         screen.text_case(
             x + 20,
             y + 54,
@@ -518,12 +539,20 @@ impl Updates {
             let track = if screen.light { 0xbecfe5 } else { 0x0c1d31 };
             screen.rounded_colors(x + 20, y + 76, w - 40, 8, 4, track, track);
             screen.rounded_colors(x + 20, y + 76, fill, 8, 4, 0x54bdff, 0x2076f5);
-            let prefix = if cfg!(feature = "touch-dashboard") { "" } else { "Y   " };
-            let label = format!("{prefix}{action}");
-            let scale = if text_width(&label, 2) <= w - 44 { 2 } else { 1 };
+            if !cfg!(feature = "touch-dashboard") {
+                let left = if inline { 34 + text_width(title, scale) + 16 } else { 20 };
+                let room = w - left - 20;
+                let hint_scale = if HINT_PREFIX + text_width(action, 2) <= room { 2 } else { 1 };
+                let width = (HINT_PREFIX + text_width(action, hint_scale)).min(room);
+                let top = if inline { y + 18 } else { y + 112 };
+                // hints() includes 12 pixels of trailing spacing in its layout.
+                hints(screen, x + w - 20 - width, top, width + 12, &[("Y", RESTART_ACTION)]);
+                return;
+            }
+            let scale = if text_width(action, 2) <= w - 44 { 2 } else { 1 };
             let button = if self.press.is_some() { 0x5da8ef } else { 0x93caff };
             screen.rounded_colors(x + 14, y + 98, w - 28, 52, 10, button, button);
-            screen.text_case(x + (w - text_width(&label, scale)) / 2, y + 124 - 4 * scale, &label, scale, 0x0d2730);
+            screen.text_case(x + (w - text_width(action, scale)) / 2, y + 124 - 4 * scale, action, scale, 0x0d2730);
             return;
         }
         let hint = match self.state {
