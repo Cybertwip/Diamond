@@ -1,3 +1,7 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +13,29 @@
 
 /* the dynamic section */
 extern ElfW(Dyn) _DYNAMIC[];
+
+#if defined(__arm__) && defined(__GLIBC__) && DLFO_STRUCT_HAS_EH_COUNT
+/* libgcc's ARM unwinder asks the executable for the exception index. The
+ * APK linker maps native libraries itself, outside glibc's link map. Look
+ * up those frames first and keep glibc's lookup for host frames. This can
+ * run during signal handling, so avoid dlsym and the loader lock here. */
+extern unsigned long *bionic_dl_unwind_find_exidx(unsigned long *pc, int *count);
+
+unsigned long *__gnu_Unwind_Find_exidx(unsigned long *pc, int *count)
+{
+	unsigned long *table = bionic_dl_unwind_find_exidx(pc, count);
+	if (table)
+		return table;
+
+	struct dl_find_object obj;
+	if (_dl_find_object(pc, &obj) == 0 && obj.dlfo_eh_frame && obj.dlfo_eh_count > 0) {
+		*count = obj.dlfo_eh_count;
+		return obj.dlfo_eh_frame;
+	}
+	*count = 0;
+	return NULL;
+}
+#endif
 
 extern struct r_debug *_r_debug_ptr;
 /* this has to be called from the main executable, since that's the only one guaranteed to have the debug section filled in */

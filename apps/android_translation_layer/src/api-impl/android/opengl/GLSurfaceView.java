@@ -1257,7 +1257,10 @@ public class GLSurfaceView extends SurfaceView implements SurfaceHolder.Callback
 	 */
 	static class GLThread extends Thread {
 		GLThread(WeakReference<GLSurfaceView> glSurfaceViewWeakRef) {
-			super();
+			// The renderer calls native game code and the host GL driver on
+			// this thread. ART adds its own 1 MiB native allowance to this hint.
+			super(null, null, "GLThread", "1".equals(System.getenv("DIAMOND_APK_ENVIRONMENT"))
+					&& !dalvik.system.VMRuntime.getRuntime().is64Bit() ? 2L << 20 : 0L);
 			mWidth = 0;
 			mHeight = 0;
 			mRequestRender = true;

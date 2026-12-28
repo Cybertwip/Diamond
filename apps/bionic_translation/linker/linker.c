@@ -39,6 +39,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#if defined(__arm__)
+#include <stdatomic.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdnoreturn.h>
@@ -398,25 +401,42 @@ static void apkenv_free_info(soinfo *si)
 	apkenv_freelist = si;
 }
 
-/* For a given PC, find the .so that it belongs to.
- * Returns the base address of the .ARM.exidx section
- * for that .so, and the number of 8-byte entries
- * in that section (via *pcount).
- *
- * Intended to be called by libc's __gnu_Unwind_Find_exidx().
- *
- * This function is exposed via dlfcn.c and libdl.so.
- */
 #if defined(__arm__)
+/* An unwind can interrupt dlopen or run alongside dlclose. Publish only
+ * complete exception tables, without walking the mutable soinfo list or
+ * locking in the unwinder. Slots have the same lifetime as apkenv_sopool. */
+static struct arm_unwind_slot {
+	_Atomic uintptr_t base;
+	_Atomic size_t size;
+	_Atomic uintptr_t table;
+	_Atomic int count;
+} arm_unwind[SO_MAX];
+
+static void register_arm_unwind(soinfo *si)
+{
+	if (!si->ARM_exidx_count)
+		return;
+	struct arm_unwind_slot *slot = &arm_unwind[si - apkenv_sopool];
+	atomic_store_explicit(&slot->size, si->size, memory_order_relaxed);
+	atomic_store_explicit(&slot->table, si->base + (uintptr_t)si->ARM_exidx, memory_order_relaxed);
+	atomic_store_explicit(&slot->count, si->ARM_exidx_count, memory_order_relaxed);
+	atomic_store_explicit(&slot->base, si->base, memory_order_release);
+}
+
 _Unwind_Ptr bionic_dl_unwind_find_exidx(_Unwind_Ptr pc, int *pcount)
 {
-	soinfo *si;
-	intptr_t addr = (intptr_t)pc;
-	for (si = apkenv_solist; si != 0; si = si->next) {
-		if ((addr >= si->base) && (addr < (si->base + si->size))) {
-			*pcount = si->ARM_exidx_count;
-			return (_Unwind_Ptr)((uintptr_t)si->base + (uintptr_t)si->ARM_exidx);
-		}
+	uintptr_t addr = (uintptr_t)pc & ~(uintptr_t)1; /* Thumb bit */
+	for (size_t i = 0; i < SO_MAX; ++i) {
+		struct arm_unwind_slot *slot = &arm_unwind[i];
+		uintptr_t base = atomic_load_explicit(&slot->base, memory_order_acquire);
+		if (!base || addr - base >= atomic_load_explicit(&slot->size, memory_order_relaxed))
+			continue;
+		uintptr_t table = atomic_load_explicit(&slot->table, memory_order_relaxed);
+		int count = atomic_load_explicit(&slot->count, memory_order_relaxed);
+		if (base != atomic_load_explicit(&slot->base, memory_order_acquire))
+			continue;
+		*pcount = count;
+		return (_Unwind_Ptr)table;
 	}
 	*pcount = 0;
 	return NULL;
@@ -1316,8 +1336,12 @@ apkenv_load_segments(int fd, void *header, soinfo *si)
 #if defined(__arm__)
 			if (phdr->p_type == PT_ARM_EXIDX) {
 				DEBUG_DUMP_PHDR(phdr, "PT_ARM_EXIDX", apkenv_pid);
-				/* exidx entries (used for stack unwinding) are 8 bytes each.
-				 */
+				/* Each entry contains two aligned 32-bit words. */
+				if ((phdr->p_vaddr & 3) || (phdr->p_memsz & 7) ||
+				    phdr->p_vaddr > si->size || phdr->p_memsz > si->size - phdr->p_vaddr) {
+					DL_ERR("Invalid ARM exception index in '%s'", si->name);
+					goto fail;
+				}
 				si->ARM_exidx = (ElfW(Addr) *)phdr->p_vaddr;
 				si->ARM_exidx_count = phdr->p_memsz / 8;
 			}
@@ -1534,6 +1558,9 @@ apkenv_init_library(soinfo *si)
 		return NULL;
 	}
 
+#if defined(__arm__)
+	register_arm_unwind(si);
+#endif
 	return si;
 }
 
@@ -1646,6 +1673,10 @@ unsigned int apkenv_unload_library(soinfo *si)
 			}
 		}
 
+#if defined(__arm__)
+		if (si != &apkenv_libdl_info)
+			atomic_store_explicit(&arm_unwind[si - apkenv_sopool].base, 0, memory_order_release);
+#endif
 		munmap((char *)si->base, si->size);
 		apkenv_notify_gdb_of_unload(si);
 		apkenv_free_info(si);

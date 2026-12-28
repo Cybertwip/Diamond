@@ -1,5 +1,6 @@
 #include <dlfcn.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdbool.h>
 #include <unistd.h>
 #include <memory.h>
@@ -580,7 +581,14 @@ static int to_glibc_attr(const bionic_attr_t *attr, pthread_attr_t *glibc_attr)
 	if (attr->bionic.stack_base) {
 		ret = pthread_attr_setstack(glibc_attr, attr->bionic.stack_base, attr->bionic.stack_size);
 	} else {
-		ret = pthread_attr_setstacksize(glibc_attr, attr->bionic.stack_size < PTHREAD_STACK_MIN ? PTHREAD_STACK_MIN : attr->bionic.stack_size);
+		size_t size = attr->bionic.stack_size;
+#if defined(__arm__)
+		/* Android native render workers also run the host GL driver and
+		 * unwinder on their stack. Only grow stacks allocated by glibc. */
+		if (size < 2 * 1024 * 1024 && getenv("DIAMOND_APK_ENVIRONMENT"))
+			size = 2 * 1024 * 1024;
+#endif
+		ret = pthread_attr_setstacksize(glibc_attr, size < PTHREAD_STACK_MIN ? PTHREAD_STACK_MIN : size);
 		if (!ret)
 			ret = pthread_attr_setguardsize(glibc_attr, attr->bionic.guard_size);
 	}
