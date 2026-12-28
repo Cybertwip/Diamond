@@ -21,6 +21,7 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/time.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -1694,6 +1695,33 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_sessionReused
     return wolfSSL_session_reused(ssl);
 }
 
+#ifdef KEEP_PEER_CERT
+/* The session cache omits certificates too large for its fixed slots.
+ * The separately retained leaf is still available in that case and slot
+ * zero holds the first intermediate. Use the same indexing for both JNI
+ * calls, even when the cache is empty. */
+static int peerLeafOutsideChain(WOLFSSL* ssl, WOLFSSL_X509_CHAIN* chain)
+{
+    WOLFSSL_X509* leaf = wolfSSL_get_peer_certificate(ssl);
+    int length = 0;
+    const unsigned char* der;
+    const unsigned char* first;
+    int separate;
+
+    if (leaf == NULL)
+        return -1;
+    der = wolfSSL_X509_get_der(leaf, &length);
+    first = wolfSSL_get_chain_cert(chain, 0);
+    if (der == NULL || length <= 0)
+        separate = -1;
+    else
+        separate = first == NULL || length != wolfSSL_get_chain_length(chain, 0)
+                   || memcmp(der, first, (size_t)length) != 0;
+    wolfSSL_X509_free(leaf);
+    return separate;
+}
+#endif
+
 JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_getPeerCertificateNum
   (JNIEnv* jenv, jobject jcl, jlong sslPtr)
 {
@@ -1706,12 +1734,8 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_getPeerCertificateNum
         return (jlong)0;
     }
     WOLFSSL_X509_CHAIN* chain = wolfSSL_get_peer_chain(ssl);
-    jint count = wolfSSL_get_chain_count(chain);
-    if (count == 0 && wolfSSL_get_peer_certificate(ssl)) {
-        // WolfSSL was likely build without `--enable-sessioncerts`, but we always have the leaf certificate
-        count = 1;
-    }
-    return count;
+    int separate = peerLeafOutsideChain(ssl, chain);
+    return separate < 0 ? 0 : wolfSSL_get_chain_count(chain) + separate;
 #else
     (void)jenv;
     (void)jcl;
@@ -1732,11 +1756,13 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_getPeerCertificate
     if (ssl == NULL) {
         return (jlong)0;
     }
-    if (index == 0) {  // the leaf certificate can be too large to fit in WOLFSSL_X509_CHAIN in some cases, so get it separately
+    if (index == 0) {
         x509 = wolfSSL_get_peer_certificate(ssl);
-    } else {
+    } else if (index > 0) {
         WOLFSSL_X509_CHAIN* chain = wolfSSL_get_peer_chain(ssl);
-        x509 = wolfSSL_get_chain_X509(chain, index);
+        int separate = peerLeafOutsideChain(ssl, chain);
+        if (separate >= 0)
+            x509 = wolfSSL_get_chain_X509(chain, index - separate);
     }
 
     return (jlong)(uintptr_t)x509;
